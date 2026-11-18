@@ -1,0 +1,23 @@
+package android.content.pm;
+
+import android.os.Binder;
+import android.os.IBinder;
+import android.os.IInterface;
+import android.os.RemoteException;
+
+/** Compile-time subset of the device's IPackageManager. */
+public interface IPackageManager extends IInterface {
+    int getPackageUid(String packageName, int flags, int userId) throws RemoteException;
+
+    int getPackageUid(String packageName, long flags, int userId) throws RemoteException;
+
+    abstract class Stub extends Binder implements IPackageManager {
+        public Stub() {
+            throw new RuntimeException("Stub!");
+        }
+
+        public static IPackageManager asInterface(IBinder binder) {
+            throw new RuntimeException("Stub!");
+        }
+    }
+}

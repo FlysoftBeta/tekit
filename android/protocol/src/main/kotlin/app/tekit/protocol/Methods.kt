@@ -26,6 +26,15 @@ data class PingResult(val role: Role, val pid: Int, val uid: Int, val uptimeMs: 
 
 @Serializable data class ResolveUidResult(val packageName: String, val uid: Int)
 
+/** Always-on VPN of the device owner user. A null [packageName] turns always-on off. */
+@Serializable
+data class AlwaysOnVpn(
+    val packageName: String?,
+    val lockdown: Boolean,
+    /** Packages allowed to bypass the VPN while lockdown is on. */
+    val lockdownAllowlist: List<String>,
+)
+
 // cmdsrv
 
 @Serializable data class OpenPrivParams(val packageName: String, val uid: Int)
@@ -83,6 +92,10 @@ object Methods {
     val AdbResolveUid =
         Method("adb.resolveUid", ResolveUidParams.serializer(), ResolveUidResult.serializer())
 
+    /** Also grants ACTIVATE_VPN to [AlwaysOnVpn.packageName] so it needs no consent dialog. */
+    val AdbSetAlwaysOnVpn = Method("adb.setAlwaysOnVpn", AlwaysOnVpn.serializer(), Unit.serializer())
+    val AdbGetAlwaysOnVpn = Method("adb.getAlwaysOnVpn", Unit.serializer(), AlwaysOnVpn.serializer())
+
     val CmdSrvOpenPriv = Method("cmdsrv.openPriv", OpenPrivParams.serializer(), PrivInfo.serializer())
     val CmdSrvClosePriv = Method("cmdsrv.closePriv", PackageParams.serializer(), Unit.serializer())
     val CmdSrvListPriv =
@@ -102,6 +115,8 @@ object Methods {
         Method("eng.pingAll", Unit.serializer(), ListSerializer(PingReport.serializer()))
     val EngResolveUid =
         Method("eng.resolveUid", PackageParams.serializer(), ResolveUidResult.serializer())
+    val EngSetAlwaysOnVpn = Method("eng.setAlwaysOnVpn", AlwaysOnVpn.serializer(), Unit.serializer())
+    val EngGetAlwaysOnVpn = Method("eng.getAlwaysOnVpn", Unit.serializer(), AlwaysOnVpn.serializer())
     val EngStartCmdSrv = Method("eng.startCmdSrv", Unit.serializer(), Unit.serializer())
     val EngStopCmdSrv = Method("eng.stopCmdSrv", Unit.serializer(), Unit.serializer())
     val EngStopAdb = Method("eng.stopAdb", Unit.serializer(), Unit.serializer())

@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">tekit</string>
+    <string name="tab_topology">拓扑</string>
+    <string name="tab_capabilities">能力</string>
+    <string name="eng_connected">eng 已连接</string>
+    <string name="eng_connected_mode">eng 已连接 · %1$s</string>
+    <string name="eng_disconnected">eng 未连接</string>
+    <string name="eng_launch_instructions">eng 需要由外部入口以 root 或 shell 身份启动。</string>
+    <string name="eng_launch_command">启动 eng</string>
+    <string name="adb_launch_command">启动 adb</string>
+    <string name="launch_command">app_process -Djava.class.path=%1$s /system/bin %2$s</string>
+    <string name="copy_command">复制</string>
+    <string name="topology_waiting">正在等待拓扑快照…</string>
+    <string name="topology_mode">模式</string>
+    <string name="topology_revision">修订号</string>
+    <string name="topology_node_count">节点数</string>
+    <string name="mode_root">ROOT</string>
+    <string name="mode_adb">ADB</string>
+    <string name="role_eng">eng</string>
+    <string name="role_adb">adb</string>
+    <string name="role_cmdsrv">cmdsrv</string>
+    <string name="role_cmdsrvpriv">cmdsrvpriv</string>
+    <string name="node_pid">PID %1$d</string>
+    <string name="node_uid">UID %1$d</string>
+    <string name="node_online">在线</string>
+    <string name="node_starting">启动中</string>
+    <string name="node_stopping">停止中</string>
+    <string name="node_offline">离线</string>
+    <string name="node_failed">失败</string>
+    <string name="node_unavailable">不可用</string>
+
+    <string name="field_package_name">包名</string>
+    <string name="field_path">路径</string>
+    <string name="field_write_content">写入内容</string>
+    <string name="field_read_content">读取内容</string>
+    <string name="capability_ping">连通性</string>
+    <string name="capability_resolve_uid">查 UID（adb）</string>
+    <string name="capability_file">文件（cmdsrvpriv）</string>
+    <string name="action_ping_all">全部 ping</string>
+    <string name="action_query">查询</string>
+    <string name="action_start">启动</string>
+    <string name="action_stop">停止</string>
+    <string name="action_open">打开</string>
+    <string name="action_whoami">whoami</string>
+    <string name="action_close">关闭</string>
+    <string name="action_write">写入</string>
+    <string name="action_read">读取</string>
+    <string name="action_stop_adb">停止 adb</string>
+    <string name="action_running">执行中…</string>
+    <string name="action_may_have_executed">可能已执行</string>
+    <string name="action_not_executed">未执行</string>
+    <string name="action_error">%1$s · %2$s\n%3$s</string>
+    <string name="ping_empty">没有节点返回 ping 结果</string>
+    <string name="ping_incomplete">节点的 ping 结果不完整</string>
+    <string name="ping_success">%1$s · %2$d 毫秒\n%3$s · PID %4$d · UID %5$d</string>
+    <string name="ping_error">%1$s\n%2$s</string>
+    <string name="result_uid">%1$s · UID %2$d</string>
+    <string name="result_cmdsrv_started">cmdsrv 已启动</string>
+    <string name="result_cmdsrv_stopped">cmdsrv 已停止</string>
+    <string name="result_priv_opened">已为 %1$s 打开 cmdsrvpriv\nPID %2$d · UID %3$d</string>
+    <string name="result_whoami">PID %1$d · UID %2$d · GID %3$d</string>
+    <string name="result_priv_closed">cmdsrvpriv 已关闭</string>
+    <string name="result_file_written">已写入 %1$d 字节\n%2$s</string>
+    <string name="result_file_read">已读取 %1$s</string>
+    <string name="result_adb_stopped">adb 已停止</string>
+</resources>

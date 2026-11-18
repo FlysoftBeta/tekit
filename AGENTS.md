@@ -12,6 +12,7 @@
 ## 代码原则
 
 - 没有明确用处的路径一律删除：demo、实验开关、兼容分支、回退路径、过时工具。"可能有人用"不是保留理由；删除要彻底，不留 stub、别名或 TODO。回退路径只在实际会走到时保留。App 里的能力演示是产品需求，不属于这里说的 demo。
+- 测试与自动化用的钩子可以有（例如 instrumentation 测试里驱动 eng 调用），但不能进入最终产品：只放在 `androidTest`/`debug` source set 或按构建期条件剔除，并确认 release 产物里没有；完成使命后删除。
 - 职责清晰：每个状态只有一个所有者，模块之间通过窄接口和不可变快照交互，不读别人的字段。长生命周期对象用显式状态枚举/sealed 类型表达，不用标志位组合。
 - 统一错误模型：所有进程共用 `protocol` 里的 `ErrorCode`，错误码同时表达"是否可能已执行"；每个边界只转换一次，不按消息文本分支。消费方只按 code 处理，不写"出错就定时重来"、空 catch 或忽略结果。资源只有一个释放点。
 - 线格式严格：JSON 解码不忽略未知字段，必需字段必须存在；协议变化同步改所有端，不留旧形状兼容分支。
@@ -27,13 +28,13 @@
 
 ## 仓库与文档
 
-- 目录：`android/`（Gradle 工程：`protocol` 协议与 RPC、`hidden-api` 隐藏 API 编译桩、`bridge` App↔eng AIDL、`daemon` 各 daemon、`app` Compose App）、`docs/`（设计文档）、`tools/`（构建与 Codex 委派）。
+- 目录：`android/`（Gradle 工程：`protocol` 协议与 RPC、`hidden-api` 隐藏 API 编译桩、`bridge` App↔eng AIDL、`daemon` 各 daemon、`mitm` 路由表与 MITM 代理、`mihomo` Go 内核与 JNI、`vpn` VpnService、`app` Compose App）、`docs/`（设计文档）、`tools/`（构建与 Codex 委派）。
 - `docs/` 只放设计文档：设计意图、具体实现、子系统架构与被否决方案。不写开发日志、进度、测试通过数。改代码时同步改对应文档；文档描述现状，不追加历史。
 - 过程记录、实验证据放 `develop/tmp/`，不提交。
 
 ## 开发机与构建
 
-- Android SDK：`%LOCALAPPDATA%\Android\Sdk`（platform 37、build-tools 37.0.0，无 NDK）。JDK 用 Android Studio 自带的 `C:\Program Files\Android\Android Studio\jbr`。
+- Android SDK：`%LOCALAPPDATA%\Android\Sdk`（platform 37、build-tools 37.0.0、NDK 30.0.16248370）。JDK 用 Android Studio 自带的 `C:\Program Files\Android\Android Studio\jbr`。Go 在 `C:\Program Files\Go`（mihomo 构建用）。sdkmanager 的包名含 `;`，在 Git Bash 里用 `--package_file=` 传。缺工具可直接用 winget / Windows sudo 安装。
 - 构建：在 `android/` 下 `./gradlew assembleDebug`；JVM 单测 `./gradlew :protocol:test`。同一工程不要并发跑多个 Gradle 构建（会互相等锁）。
 - 迭代时只跑相关模块的编译与测试，完整构建在一批结束时跑一次。
 - 当前没有接入真机；模拟器镜像在 SDK `system-images/`（android-36 google_apis 可 `adb root`）。默认 non-interactive，不使用 Computer Use 抢鼠标、键盘或切窗口。

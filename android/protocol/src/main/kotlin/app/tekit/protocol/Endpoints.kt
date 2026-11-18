@@ -8,7 +8,6 @@ object Endpoints {
     const val BRIDGE_AUTHORITY = "app.tekit.bridge"
     const val BRIDGE_METHOD_ATTACH = "attach"
     const val BRIDGE_EXTRA_BINDER = "binder"
-    const val BRIDGE_EXTRA_UID = "uid"
 
     const val ADB_SOCKET_PATH = "/data/local/tmp/tekit-adb-eng.sock"
     const val CMDSRV_SOCKET_NAME = "tekit-cmdsrv"
