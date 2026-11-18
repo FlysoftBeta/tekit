@@ -1,6 +1,7 @@
 package app.tekit
 
 import android.content.ClipData
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Card
@@ -36,44 +38,59 @@ import app.tekit.protocol.Role
 import app.tekit.protocol.TopologySnapshot
 import app.tekit.protocol.WorkMode
 import app.tekit.ui.StatusChip
+import app.tekit.vpn.VpnState
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun TopologyScreen(state: EngState, apkPath: String, modifier: Modifier = Modifier) {
+internal fun TopologyScreen(
+    state: EngState,
+    vpnState: VpnState,
+    apkPath: String,
+    modifier: Modifier = Modifier,
+) {
     val snapshot = state.topology
-    when {
-        state.connection == Connection.Disconnected -> LaunchInstructions(apkPath, modifier)
-        snapshot != null -> TopologyTree(snapshot, modifier)
-        else -> Text(
-            text = stringResource(R.string.topology_waiting),
-            modifier = modifier.padding(16.dp),
-            style = MaterialTheme.typography.bodyMedium,
-        )
-    }
-}
-
-@Composable
-private fun LaunchInstructions(apkPath: String, modifier: Modifier) {
+    val entries = remember(snapshot?.nodes) { treeEntries(snapshot?.nodes.orEmpty()) }
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item {
-            Card(Modifier.fillMaxWidth()) {
+        when {
+            state.connection == Connection.Disconnected -> launchInstructions(apkPath)
+            snapshot != null -> topologyTree(snapshot, entries)
+            else -> item {
                 Text(
-                    text = stringResource(R.string.eng_launch_instructions),
-                    modifier = Modifier.padding(16.dp),
-                    style = MaterialTheme.typography.bodyLarge,
+                    text = stringResource(R.string.topology_waiting),
+                    style = MaterialTheme.typography.bodyMedium,
                 )
             }
         }
         item {
-            LaunchCommand(stringResource(R.string.eng_launch_command), apkPath, Endpoints.ENG_MAIN)
+            Text(
+                text = stringResource(R.string.topology_app),
+                modifier = Modifier.padding(top = 8.dp),
+                style = MaterialTheme.typography.titleMedium,
+            )
         }
-        item {
-            LaunchCommand(stringResource(R.string.adb_launch_command), apkPath, Endpoints.ADB_MAIN)
+        item { VpnNode(vpnState) }
+    }
+}
+
+private fun LazyListScope.launchInstructions(apkPath: String) {
+    item {
+        Card(Modifier.fillMaxWidth()) {
+            Text(
+                text = stringResource(R.string.eng_launch_instructions),
+                modifier = Modifier.padding(16.dp),
+                style = MaterialTheme.typography.bodyLarge,
+            )
         }
+    }
+    item {
+        LaunchCommand(stringResource(R.string.eng_launch_command), apkPath, Endpoints.ENG_MAIN)
+    }
+    item {
+        LaunchCommand(stringResource(R.string.adb_launch_command), apkPath, Endpoints.ADB_MAIN)
     }
 }
 
@@ -120,18 +137,10 @@ private fun treeEntries(nodes: List<NodeStatus>): List<TreeEntry> = buildList {
     appendChildren(null, 0)
 }
 
-@Composable
-private fun TopologyTree(snapshot: TopologySnapshot, modifier: Modifier = Modifier) {
-    val entries = remember(snapshot.nodes) { treeEntries(snapshot.nodes) }
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        item { TopologySummary(snapshot) }
-        items(entries, key = { it.node.id }) { (node, depth) ->
-            TopologyNode(node, Modifier.padding(start = 16.dp * depth))
-        }
+private fun LazyListScope.topologyTree(snapshot: TopologySnapshot, entries: List<TreeEntry>) {
+    item { TopologySummary(snapshot) }
+    items(entries, key = { it.node.id }) { (node, depth) ->
+        TopologyNode(node, Modifier.padding(start = 16.dp * depth))
     }
 }
 
@@ -165,6 +174,50 @@ private fun SummaryValue(label: Int, value: String, modifier: Modifier) {
 
 @Composable
 private fun TopologyNode(node: NodeStatus, modifier: Modifier) {
+    NodeRow(
+        role = stringResource(node.role.labelRes()),
+        id = node.id,
+        state = node.state,
+        detail = node.detail,
+        modifier = modifier,
+        pid = node.pid,
+        uid = node.uid,
+    )
+}
+
+@Composable
+private fun VpnNode(state: VpnState) {
+    val nodeState = when (state) {
+        VpnState.Stopped -> NodeState.OFFLINE
+        VpnState.Starting -> NodeState.STARTING
+        is VpnState.Running -> NodeState.ONLINE
+        is VpnState.Failed -> NodeState.FAILED
+    }
+    val detail = when (state) {
+        is VpnState.Running -> stringResource(R.string.topology_vpn_running, state.mitmPort, state.controller)
+        is VpnState.Failed -> state.message
+        VpnState.Stopped, VpnState.Starting -> null
+    }
+    NodeRow(
+        role = stringResource(R.string.topology_vpn_role),
+        id = stringResource(R.string.topology_vpn_id),
+        state = nodeState,
+        stateLabel = state.labelRes(),
+        detail = detail,
+    )
+}
+
+@Composable
+private fun NodeRow(
+    role: String,
+    id: String,
+    state: NodeState,
+    detail: String?,
+    modifier: Modifier = Modifier,
+    @StringRes stateLabel: Int = state.labelRes(),
+    pid: Int? = null,
+    uid: Int? = null,
+) {
     val colors = MaterialTheme.colorScheme
     OutlinedCard(modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -174,26 +227,26 @@ private fun TopologyNode(node: NodeStatus, modifier: Modifier) {
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        stringResource(node.role.labelRes()),
+                        role,
                         style = MaterialTheme.typography.titleSmall,
                     )
                     Text(
-                        node.id,
+                        id,
                         color = colors.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                NodeStateChip(node.state)
+                NodeStateChip(state, stateLabel)
             }
-            if (node.pid != null || node.uid != null) {
+            if (pid != null || uid != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    node.pid?.let {
+                    pid?.let {
                         Text(
                             stringResource(R.string.node_pid, it),
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
-                    node.uid?.let {
+                    uid?.let {
                         Text(
                             stringResource(R.string.node_uid, it),
                             style = MaterialTheme.typography.bodySmall,
@@ -201,10 +254,10 @@ private fun TopologyNode(node: NodeStatus, modifier: Modifier) {
                     }
                 }
             }
-            node.detail?.let {
+            detail?.let {
                 Text(
                     text = it,
-                    color = if (node.state == NodeState.FAILED) colors.error else colors.onSurfaceVariant,
+                    color = if (state == NodeState.FAILED) colors.error else colors.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -213,7 +266,7 @@ private fun TopologyNode(node: NodeStatus, modifier: Modifier) {
 }
 
 @Composable
-private fun NodeStateChip(state: NodeState) {
+private fun NodeStateChip(state: NodeState, @StringRes label: Int) {
     val colors = MaterialTheme.colorScheme
     val (container, content) = when (state) {
         NodeState.ONLINE -> colors.primaryContainer to colors.onPrimaryContainer
@@ -222,7 +275,7 @@ private fun NodeStateChip(state: NodeState) {
         NodeState.FAILED -> colors.errorContainer to colors.onErrorContainer
         NodeState.UNAVAILABLE -> colors.surfaceVariant to colors.onSurfaceVariant.copy(alpha = 0.38f)
     }
-    StatusChip(stringResource(state.labelRes()), container, content)
+    StatusChip(stringResource(label), container, content)
 }
 
 internal fun WorkMode.labelRes(): Int = when (this) {
@@ -246,7 +299,7 @@ private fun NodeState.labelRes(): Int = when (this) {
     NodeState.UNAVAILABLE -> R.string.node_unavailable
 }
 
-@Preview(showBackground = true, widthDp = 400, heightDp = 420)
+@Preview(showBackground = true, widthDp = 400, heightDp = 560)
 @Composable
 private fun TopologyTreePreview() {
     val nodes = listOf(
@@ -259,6 +312,14 @@ private fun TopologyTreePreview() {
         ),
     )
     MaterialTheme {
-        Surface { TopologyTree(TopologySnapshot(WorkMode.ROOT, 3, nodes)) }
+        Surface {
+            LazyColumn(
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                topologyTree(TopologySnapshot(WorkMode.ROOT, 3, nodes), treeEntries(nodes))
+                item { VpnNode(VpnState.Running("127.0.0.1:9097", "", 12345)) }
+            }
+        }
     }
 }

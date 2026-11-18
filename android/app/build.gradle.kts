@@ -33,6 +33,7 @@ kotlin.compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.J
 
 dependencies {
     implementation(project(":bridge"))
+    implementation(project(":vpn"))
     runtimeOnly(project(":daemon"))
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.material3)

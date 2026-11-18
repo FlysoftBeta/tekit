@@ -158,7 +158,7 @@ private fun CapabilityCard(
 }
 
 @Composable
-private fun ActionResult(state: ActionState) {
+internal fun ActionResult(state: ActionState) {
     val typography = MaterialTheme.typography
     val colors = MaterialTheme.colorScheme
     when (state) {
