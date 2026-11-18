@@ -118,7 +118,7 @@ eng 退出：断开 cmdsrv 链路 → cmdsrv 关闭全部 cmdsrvpriv → cmdsrv 
 
 ## App 侧 VPN
 
-VPN 是运行在 App 进程里的"App 侧 daemon"，由 App 自己管理，不在 eng 的拓扑快照里；App 的拓扑页把它作为 App 侧节点与 eng 快照并列显示。只有设置 Always-on 这类系统级操作经 eng → adb 完成。
+VPN 是运行在 App 进程里的"App 侧 daemon"，由 App 自己管理，不在 eng 的拓扑快照里；App 的拓扑页把它作为 App 侧节点与 eng 快照并列显示。只有设置 Always-on 这类系统级操作经 eng 完成。
 
 ### 数据路径
 
@@ -162,7 +162,8 @@ Go 侧拿到用户 profile（订阅 YAML 原文）和 `CoreOverrides`，合成�
 - `VpnController`（App 进程单例）是 VPN 状态的唯一所有者：`Stopped`、`Starting`、`Running(controller, secret, mitmPort)`、`Failed(message)`。启动顺序 MitmServer → `Builder.establish()` → `detachFd` 交给 mihomo；停止按相反顺序，`MihomoCore.stop()` 负责关闭 TUN fd。
 - 分应用：`ALL`、`ALLOW`（只代理名单内应用）、`DISALLOW`（名单内应用不走 VPN），设置持久化在 App 内。
 - 系统以 Always-on 拉起服务（`onStartCommand` 收到 `VpnService.SERVICE_INTERFACE`）或用户在 App 里启动时，都按保存的设置启动；`onRevoke` 停止。服务以 `specialUse`（子类型 `vpn`）类型前台运行。
-- Always-on 经 eng 编排：`eng.setAlwaysOnVpn` → adb 先用 appops 授予 `ACTIVATE_VPN`（免去 VpnService 授权对话框），再通过隐藏 API `IVpnManager.setAlwaysOnVpnPackage` 设置 Always-on、lockdown 与 lockdown 放行名单；`eng.getAlwaysOnVpn` 读回当前值。adb 不在线或权限不足时，App 提供打开系统 VPN 设置页的手动入口。
+- Always-on 由 eng 自己执行：`eng.setAlwaysOnVpn` 先用 appops 授予 `ACTIVATE_VPN`（免去 VpnService 授权对话框），再通过隐藏 API `IVpnManager.setAlwaysOnVpnPackage` 设置 Always-on、lockdown 与 lockdown 放行名单；`eng.getAlwaysOnVpn` 读回当前值。`IVpnManager` 的这些调用（含读取）要求签名权限 `CONTROL_ALWAYS_ON_VPN`，shell uid 没有、root 可以通过，所以只在 ROOT 模式可用，ADB 模式返回 `UNSUPPORTED_MODE`。
+- 被否决：放在 adb daemon 里执行——Android 16 上 shell 调用被 `SecurityException` 拒绝；只写 `Settings.Secure` 的 `always_on_vpn_app`——系统只在开机/切换用户时读取，不立即生效。ADB 模式或权限不足时，App 提供打开系统 VPN 设置页的手动入口。
 
 ## 错误模型
 
@@ -201,9 +202,9 @@ Go 侧拿到用户 profile（订阅 YAML 原文）和 `CoreOverrides`，合成�
 
 ## App
 
-单 Activity Compose，两个页签：
+单 Activity Compose，三个页签（拓扑 · 能力 · VPN），VPN 页签另有两个全屏子页（面板、订阅）：
 
-- **拓扑**：eng 连接状态与模式；按父子关系缩进的节点树，每个节点显示角色、状态、pid/uid、detail。eng 未连接时显示说明（eng 需由外部入口启动）。
+- **拓扑**：eng 连接状态与模式；按父子关系缩进的节点树，每个节点显示角色、状态、pid/uid、detail。eng 未连接时显示说明（eng 需由外部入口启动）。下方"App 侧"一节显示 VPN 节点（来自 `VpnController`，与 eng 是否连接无关）。
 - **能力**：每个能力一张卡片，结果（成功值或错误码 + 是否可能已执行）显示在卡片内。
   - 全部 ping：各节点往返耗时。
   - 查 UID：包名 → UID（经 adb）。
@@ -211,4 +212,11 @@ Go 侧拿到用户 profile（订阅 YAML 原文）和 `CoreOverrides`，合成�
   - cmdsrvpriv：包名 → 打开 / whoami / 关闭。
   - 文件：包名 + 路径 + 内容 → 写入 / 读取（路径默认 `/data/data/<包名>/files/tekit-demo.txt`）。
 
-状态归 `EngConnection`（Binder、listener、最新快照）所有，UI 通过 `StateFlow` 读取不可变状态。
+- **VPN**：
+  - 状态：启动 / 停止。启动前请求通知权限（拒绝不阻止启动），`VpnService.prepare` 需要授权时先走系统授权页。
+  - 分应用：全部 / 仅允许名单 / 排除名单，应用从可搜索的启动器应用列表中选，立即保存；运行中修改提示重启生效。
+  - Always-on：显示当前值，lockdown 开关与放行名单，"设为 Always-on" / "关闭"经 eng（仅 ROOT 模式）；"手动设置"始终可用，打开系统 VPN 设置页。
+  - 面板：VPN 运行时用 WebView 打开 yacd。
+  - 订阅：等宽全屏编辑器，保存前由 mihomo 校验，错误原文显示在编辑器上方；有未保存修改时返回需确认。
+
+状态归 `EngConnection`（Binder、listener、最新快照）与 `VpnController`（VPN 状态）所有，UI 通过 `StateFlow` 读取不可变状态。

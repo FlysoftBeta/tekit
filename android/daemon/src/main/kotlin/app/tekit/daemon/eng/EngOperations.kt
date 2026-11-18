@@ -31,14 +31,16 @@ internal class EngOperations(
     private val adb: AdbLink,
     private val cmdSrv: CmdSrvLink,
 ) {
+    private val alwaysOnVpn = AlwaysOnVpnControl(supervisor.mode)
+
     private data class OpenedPriv(val peer: RpcPeer, val info: PrivInfo)
 
     fun register(handlers: Handlers) = with(handlers) {
         on(Methods.EngTopology) { supervisor.snapshot.value }
         on(Methods.EngPingAll) { pingAll() }
         on(Methods.EngResolveUid) { resolveUid(it.packageName) }
-        on(Methods.EngSetAlwaysOnVpn) { adb.call(Methods.AdbSetAlwaysOnVpn, it) }
-        on(Methods.EngGetAlwaysOnVpn) { adb.call(Methods.AdbGetAlwaysOnVpn, Unit) }
+        on(Methods.EngSetAlwaysOnVpn, alwaysOnVpn::set)
+        on(Methods.EngGetAlwaysOnVpn) { alwaysOnVpn.get() }
         on(Methods.EngStartCmdSrv) { cmdSrv.ensureOnline() }
         on(Methods.EngStopCmdSrv) { cmdSrv.stop() }
         on(Methods.EngStopAdb) { adb.stop() }

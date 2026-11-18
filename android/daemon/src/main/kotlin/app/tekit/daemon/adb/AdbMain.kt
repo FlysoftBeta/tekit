@@ -105,8 +105,6 @@ object AdbMain {
                 shutdown.complete(Unit)
             }
             on(Methods.AdbResolveUid, AdbServices::resolveUid)
-            on(Methods.AdbSetAlwaysOnVpn, AdbServices::setAlwaysOnVpn)
-            on(Methods.AdbGetAlwaysOnVpn) { AdbServices.getAlwaysOnVpn() }
         }
         val peer = RpcPeer("eng", transport, handlers, {}, scope)
         peer.start()

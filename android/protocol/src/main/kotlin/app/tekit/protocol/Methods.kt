@@ -92,9 +92,6 @@ object Methods {
     val AdbResolveUid =
         Method("adb.resolveUid", ResolveUidParams.serializer(), ResolveUidResult.serializer())
 
-    /** Also grants ACTIVATE_VPN to [AlwaysOnVpn.packageName] so it needs no consent dialog. */
-    val AdbSetAlwaysOnVpn = Method("adb.setAlwaysOnVpn", AlwaysOnVpn.serializer(), Unit.serializer())
-    val AdbGetAlwaysOnVpn = Method("adb.getAlwaysOnVpn", Unit.serializer(), AlwaysOnVpn.serializer())
 
     val CmdSrvOpenPriv = Method("cmdsrv.openPriv", OpenPrivParams.serializer(), PrivInfo.serializer())
     val CmdSrvClosePriv = Method("cmdsrv.closePriv", PackageParams.serializer(), Unit.serializer())
