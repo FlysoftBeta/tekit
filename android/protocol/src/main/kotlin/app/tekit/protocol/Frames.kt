@@ -2,7 +2,6 @@ package app.tekit.protocol
 
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.io.EOFException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -79,12 +78,9 @@ object FrameCodec {
 
     /** Returns null on a clean end of stream before a frame starts. */
     fun read(input: DataInputStream): Frame? {
-        val length =
-            try {
-                input.readInt()
-            } catch (_: EOFException) {
-                return null
-            }
+        val firstByte = input.read()
+        if (firstByte == -1) return null
+        val length = (firstByte shl 24) or (input.readUnsignedShort() shl 8) or input.readUnsignedByte()
         if (length < 0 || length > MAX_FRAME_BYTES) {
             throw RpcException(ErrorCode.PROTOCOL, "invalid frame length $length")
         }

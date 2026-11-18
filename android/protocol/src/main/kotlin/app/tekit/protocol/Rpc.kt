@@ -125,7 +125,7 @@ class RpcPeer(
         val reply = CompletableDeferred<Frame>()
         pending[id] = reply
         try {
-            closedSignal.takeIf { it.isCompleted }?.let { throw RpcException.of(it.getCompleted()) }
+            if (closedSignal.isCompleted) throw RpcException(ErrorCode.DISCONNECTED, "$name: link closed")
             enqueue(Frame.Request(id, method, params))
             val frame =
                 withTimeoutOrNull(timeout) { reply.await() }
