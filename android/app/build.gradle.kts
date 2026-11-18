@@ -1,0 +1,46 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+}
+
+android {
+    namespace = "app.tekit"
+    compileSdk = 37
+    buildToolsVersion = "37.0.0"
+    defaultConfig {
+        applicationId = "app.tekit"
+        minSdk = 31
+        targetSdk = 37
+        versionCode = 1
+        versionName = "0.1"
+    }
+    buildFeatures {
+        compose = true
+    }
+    buildTypes {
+        // Daemon entry points are only named in app_process command lines, which R8 cannot see.
+        release {
+            isMinifyEnabled = false
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+kotlin.compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+
+dependencies {
+    implementation(project(":bridge"))
+    runtimeOnly(project(":daemon"))
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.material3)
+    implementation(libs.compose.ui)
+    implementation(libs.compose.tooling.preview)
+    implementation(libs.activity.compose)
+    implementation(libs.lifecycle.viewmodel.compose)
+    implementation(libs.lifecycle.runtime.compose)
+    implementation(libs.core)
+    implementation(libs.coroutines.android)
+}
