@@ -1,0 +1,366 @@
+package app.tekit.mitm
+
+import app.tekit.protocol.RpcException
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.SocketEffect
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.security.KeyStore
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManagerFactory
+
+class MitmServerTest {
+    @Test
+    fun tlsChoosesExampleCertificateAndRoutesBySniBeforeHost() = withServer { port ->
+        tlsTunnel(port, "example.com", "certs/example.com.pem", verifyHostname = true) { tls ->
+            assertEquals("http/1.1", tls.applicationProtocol)
+            tls.send("GET /ok?from=client HTTP/1.1\r\nHost: different.example\r\n\r\n")
+            val response = BufferedInputStream(tls.getInputStream()).readResponse()
+            assertEquals(200, response.status)
+            assertEquals("application/json; charset=utf-8", response.headers["content-type"])
+            assertEquals("12", response.headers["content-length"])
+            assertEquals("""{"code":200}""", response.body)
+        }
+    }
+
+    @Test
+    fun unlistedSniGetsDefaultCertificate() = withServer { port ->
+        tlsTunnel(port, "foo.bar", BuiltinMitm.defaultCert) { tls ->
+            assertEquals("CN=tekit-default", (tls.session.peerCertificates.first() as X509Certificate).subjectX500Principal.name)
+        }
+    }
+
+    @Test
+    fun withoutSniTlsRoutesByHostHeader() = withServer { port ->
+        tlsTunnel(port, null, BuiltinMitm.defaultCert) { tls ->
+            tls.send("GET /ok HTTP/1.1\r\nHost: example.com\r\n\r\n")
+            assertEquals("""{"code":200}""", tls.getInputStream().readResponse().body)
+        }
+    }
+
+    @Test
+    fun wildcardCertificateAndRejectRoute() = withServer { port ->
+        tlsTunnel(port, "reject.example.com", "certs/example.com.pem", verifyHostname = true) { tls ->
+            tls.send("GET /reject HTTP/1.1\r\nHost: reject.example.com\r\n\r\n")
+            val response = tls.getInputStream().readResponse()
+            assertEquals(403, response.status)
+            assertEquals("text/plain; charset=utf-8", response.headers["content-type"])
+            assertEquals("Forbidden", response.body)
+        }
+    }
+
+    @Test
+    fun echoHandlerAndKeepAliveOnSameTunnel() = withServer { port ->
+        tunnel(port, "fallback.test:80") { client ->
+            val input = BufferedInputStream(client.getInputStream())
+            client.send("POST /echo?x=1 HTTP/1.1\r\nHost: EXAMPLE.COM:80\r\nX-Demo: on\r\nContent-Length: 4\r\n\r\ndata")
+            val echo = input.readResponse()
+            assertEquals(200, echo.status)
+            assertEquals("text/plain; charset=utf-8", echo.headers["content-type"])
+            assertTrue(echo.body.startsWith("POST /echo?x=1\n"))
+            assertTrue(echo.body.contains("X-Demo: on\n"))
+            assertNull(echo.headers["connection"])
+
+            client.send("GET /ok HTTP/1.1\r\nHost: example.com\r\nConnection: keep-alive, CLOSE\r\n\r\n")
+            val mock = input.readResponse()
+            assertEquals("""{"code":200}""", mock.body)
+            assertEquals("close", mock.headers["connection"])
+            assertEquals(-1, input.read())
+        }
+    }
+
+    @Test
+    fun plainPassthroughForwardsChunkedRequestAndStreamsChunkedResponse() {
+        MockWebServer().use { origin ->
+            origin.start(InetAddress.getByName("127.0.0.1"), 0)
+            origin.enqueue(
+                MockResponse.Builder()
+                    .code(201)
+                    .addHeader("Connection", "x-origin-hop")
+                    .addHeader("X-Origin-Hop", "discard")
+                    .addHeader("X-Origin", "present")
+                    .body("origin response")
+                    .build(),
+            )
+            withServer { port ->
+                tunnel(port, "127.0.0.1:${origin.port}") { client ->
+                    client.send(
+                        "POST /from-origin?x=1 HTTP/1.1\r\n" +
+                            "Transfer-Encoding: chunked\r\nConnection: X-Request-Hop\r\n" +
+                            "X-Request-Hop: discard\r\nProxy-Authorization: discard\r\nX-Request: present\r\n\r\n" +
+                            "4;extension=sample\r\npart\r\n3\r\n123\r\n0\r\nTrailer-Field: discarded\r\n\r\n",
+                    )
+                    val response = BufferedInputStream(client.getInputStream()).readResponse()
+                    assertEquals(201, response.status)
+                    assertEquals("chunked", response.headers["transfer-encoding"])
+                    assertNull(response.headers["content-length"])
+                    assertNull(response.headers["x-origin-hop"])
+                    assertEquals("present", response.headers["x-origin"])
+                    assertEquals("origin response", response.body)
+
+                    val request = origin.takeRequest(5, TimeUnit.SECONDS)
+                    assertNotNull(request)
+                    checkNotNull(request)
+                    assertEquals("POST", request.method)
+                    assertEquals("/from-origin?x=1", request.target)
+                    assertEquals("127.0.0.1:${origin.port}", request.headers["Host"])
+                    assertEquals("part123", request.body?.utf8())
+                    assertEquals("present", request.headers["X-Request"])
+                    assertNull(request.headers["X-Request-Hop"])
+                    assertNull(request.headers["Proxy-Authorization"])
+                    assertNull(request.headers["Transfer-Encoding"])
+                }
+            }
+        }
+    }
+
+    @Test
+    fun handlerFailureUpgradeAndUpstreamFailureReturnHttpErrors() {
+        val routes = RouteTable(listOf(Route("example.com", "/fail", RouteAction.Handler("fail") { error("handler failed") })))
+        val upstream = OkHttpClient.Builder().addInterceptor { throw IOException("origin unavailable") }.build()
+        MitmServer(routes, BuiltinMitm.certs, BuiltinMitm.defaultCert, upstream).use { server ->
+            tunnel(server.start(), "example.com:80") { client ->
+                val input = BufferedInputStream(client.getInputStream())
+                client.send("GET /fail HTTP/1.1\r\nHost: example.com\r\n\r\n")
+                val failure = input.readResponse()
+                assertEquals(500, failure.status)
+                assertEquals("", failure.body)
+
+                client.send("GET /fail HTTP/1.1\r\nHost: example.com\r\nUpgrade: websocket\r\n\r\n")
+                assertEquals(502, input.readResponse().status)
+
+                client.send("GET /upstream HTTP/1.1\r\nHost: example.com\r\n\r\n")
+                val upstreamFailure = input.readResponse()
+                assertEquals(502, upstreamFailure.status)
+                assertEquals("Bad Gateway: origin unavailable", upstreamFailure.body)
+            }
+        }
+    }
+
+    @Test
+    fun originRedirectAndRetryResponseAreForwardedWithoutFollowUps() {
+        MockWebServer().use { origin ->
+            origin.start(InetAddress.getByName("127.0.0.1"), 0)
+            origin.enqueue(MockResponse.Builder().code(302).addHeader("Location", "/other").body("redirect").build())
+            origin.enqueue(MockResponse.Builder().code(503).addHeader("Retry-After", "0").body("unavailable").build())
+            origin.enqueue(MockResponse.Builder().body("unexpected follow-up").build())
+            withServer { port ->
+                tunnel(port, "127.0.0.1:${origin.port}") { client ->
+                    val input = BufferedInputStream(client.getInputStream())
+                    client.send("GET /redirect HTTP/1.1\r\n\r\n")
+                    val redirect = input.readResponse()
+                    assertEquals(302, redirect.status)
+                    assertEquals("/other", redirect.headers["location"])
+                    assertEquals("redirect", redirect.body)
+
+                    client.send("GET /unavailable HTTP/1.1\r\n\r\n")
+                    val unavailable = input.readResponse()
+                    assertEquals(503, unavailable.status)
+                    assertEquals("0", unavailable.headers["retry-after"])
+                    assertEquals("unavailable", unavailable.body)
+                    assertEquals(2, origin.requestCount)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun upstreamFailureAfterHeadersClosesTheConnectionWithoutFinishingTheBody() {
+        MockWebServer().use { origin ->
+            origin.start(InetAddress.getByName("127.0.0.1"), 0)
+            origin.enqueue(
+                MockResponse.Builder()
+                    .body("partial")
+                    .setHeader("Content-Length", 100)
+                    .onResponseEnd(SocketEffect.CloseSocket())
+                    .build(),
+            )
+            withServer { port ->
+                tunnel(port, "127.0.0.1:${origin.port}") { client ->
+                    client.send("GET /partial HTTP/1.1\r\n\r\n")
+                    val input = BufferedInputStream(client.getInputStream())
+                    assertTrue(input.wireLine().startsWith("HTTP/1.1 200 "))
+                    assertEquals("Transfer-Encoding: chunked", input.wireLine())
+                    assertEquals("", input.wireLine())
+                    assertEquals("7\r\npartial\r\n", input.readAllBytes().toString(Charsets.UTF_8))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun closesLiveClientsAndCanOnlyStartOnce() {
+        builtinServer().use { server ->
+            val port = server.start()
+            assertThrows(IllegalStateException::class.java) { server.start() }
+            tunnel(port, "example.com:80") { client ->
+                server.close()
+                server.close()
+                assertEquals(-1, client.getInputStream().read())
+            }
+            assertThrows(IllegalStateException::class.java) { server.start() }
+        }
+    }
+
+    @Test
+    fun closesAnIdleTlsConnection() {
+        builtinServer().use { server ->
+            tlsTunnel(server.start(), "example.com", "certs/example.com.pem") { tls ->
+                server.close()
+                assertEquals(-1, tls.getInputStream().read())
+            }
+        }
+    }
+
+    @Test
+    fun closeUnblocksTlsWhenTheClientStopsReading() {
+        val body = ByteArray(8 * 1024 * 1024) { 'x'.code.toByte() }
+        val action = RouteAction.Handler("largeResponse") { MitmResponse(200, emptyList(), body) }
+        val routes = RouteTable(listOf(Route("example.com", "/large", action)))
+        MitmServer(routes, BuiltinMitm.certs, BuiltinMitm.defaultCert).use { server ->
+            tlsTunnel(server.start(), "example.com", "certs/example.com.pem") { tls ->
+                tls.receiveBufferSize = 4096
+                tls.send("GET /large HTTP/1.1\r\nHost: example.com\r\n\r\n")
+                val input = tls.getInputStream()
+                assertTrue(input.wireLine().startsWith("HTTP/1.1 200 "))
+                assertEquals("Content-Length: ${body.size}", input.wireLine())
+                assertEquals("", input.wireLine())
+                assertEquals('x'.code, input.read())
+                CompletableFuture.runAsync(server::close).get(3, TimeUnit.SECONDS)
+            }
+        }
+    }
+
+    @Test
+    fun refusesNonConnectRequestsAndMissingCertificate() = withServer { port ->
+        openSocket(port).use { client ->
+            client.send("GET /ok HTTP/1.1\r\nHost: example.com\r\n\r\n")
+            assertEquals(405, client.getInputStream().readResponse().status)
+            assertEquals(-1, client.getInputStream().read())
+        }
+        openSocket(port).use { client ->
+            client.send("CONNECT example.com HTTP/1.1\r\n\r\n")
+            assertEquals(405, client.getInputStream().readResponse().status)
+        }
+        MitmServer(BuiltinMitm.routes, BuiltinMitm.certs, "certs/missing.pem").use { invalid ->
+            assertThrows(RpcException::class.java) { invalid.start() }
+            assertThrows(IllegalStateException::class.java) { invalid.start() }
+        }
+    }
+
+    private fun withServer(block: (Int) -> Unit) {
+        builtinServer().use { block(it.start()) }
+    }
+
+    private fun builtinServer() = MitmServer(BuiltinMitm.routes, BuiltinMitm.certs, BuiltinMitm.defaultCert)
+
+    private fun tlsTunnel(
+        port: Int,
+        host: String?,
+        resource: String,
+        verifyHostname: Boolean = false,
+        block: (SSLSocket) -> Unit,
+    ) = tunnel(port, "different.example:443") { raw ->
+        val certificate = javaClass.getResourceAsStream("/$resource")!!.use {
+            CertificateFactory.getInstance("X.509").generateCertificate(it)
+        }
+        val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+            load(null, null)
+            setCertificateEntry("placeholder", certificate)
+        }
+        val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(store) }
+        val factory = SSLContext.getInstance("TLS").apply { init(null, trust.trustManagers, null) }.socketFactory
+        val tls = factory.createSocket(raw, host ?: "127.0.0.1", 443, false) as SSLSocket
+        tls.use {
+            it.sslParameters = it.sslParameters.apply {
+                serverNames = if (host == null) emptyList() else listOf(SNIHostName(host))
+                applicationProtocols = arrayOf("h2", "http/1.1")
+                if (verifyHostname) endpointIdentificationAlgorithm = "HTTPS"
+            }
+            it.startHandshake()
+            assertArrayEquals(certificate.encoded, it.session.peerCertificates.first().encoded)
+            block(it)
+        }
+    }
+
+    private fun tunnel(port: Int, target: String, block: (Socket) -> Unit) {
+        openSocket(port).use {
+            it.send("CONNECT $target HTTP/1.1\r\nHost: $target\r\n\r\n")
+            val input = it.getInputStream()
+            assertEquals("HTTP/1.1 200 Connection Established", input.wireLine())
+            assertEquals("", input.wireLine())
+            block(it)
+        }
+    }
+
+    private fun openSocket(port: Int): Socket = Socket().apply {
+        soTimeout = 5000
+        connect(InetSocketAddress("127.0.0.1", port), 5000)
+    }
+
+    private fun Socket.send(text: String) {
+        getOutputStream().apply {
+            write(text.toByteArray())
+            flush()
+        }
+    }
+
+    private data class WireResponse(val status: Int, val headers: Map<String, String>, val body: String)
+
+    private fun InputStream.readResponse(): WireResponse {
+        val status = wireLine().split(' ')[1].toInt()
+        val headers = buildMap {
+            while (true) {
+                val line = wireLine()
+                if (line.isEmpty()) break
+                put(line.substringBefore(':').lowercase(), line.substringAfter(':').trim())
+            }
+        }
+        val bytes = if (headers["transfer-encoding"] == "chunked") {
+            val body = ByteArrayOutputStream()
+            while (true) {
+                val size = wireLine().toInt(16)
+                if (size == 0) break
+                body.write(readNBytes(size))
+                assertEquals("", wireLine())
+            }
+            assertEquals("", wireLine())
+            body.toByteArray()
+        } else {
+            readNBytes(headers["content-length"]?.toInt() ?: 0)
+        }
+        return WireResponse(status, headers, bytes.toString(Charsets.UTF_8))
+    }
+
+    private fun InputStream.wireLine(): String = buildString {
+        while (true) {
+            val byte = read()
+            check(byte >= 0) { "EOF before a complete HTTP line" }
+            if (byte == '\r'.code) {
+                assertEquals('\n'.code, read())
+                break
+            }
+            append(byte.toChar())
+        }
+    }
+}

@@ -55,8 +55,8 @@ tekit 由一个 Jetpack Compose App 和若干不同权限级的 daemon 组成。
 
 ### App ↔ eng
 
-- App 暴露 exported 的 `ContentProvider`（authority `app.tekit.bridge`）。eng 通过隐藏 API（`IActivityManager.getContentProviderExternal` + `IContentProvider.call`）调用其 `attach` 方法，extras 里放 eng 的 `IEngService` Binder。Provider 只接受调用方 UID 为 0 或 2000 的 `attach`，回传 App 自己的 UID。
-- eng 记住 App UID，`IEngService` 只服务这个 UID 的调用方，其余返回 `PERMISSION_DENIED`。
+- App 暴露 exported 的 `ContentProvider`（authority `app.tekit.bridge`）。eng 通过隐藏 API（`IActivityManager.getContentProviderExternal` + `IContentProvider.call`）调用其 `attach` 方法，extras 里放 eng 的 `IEngService` Binder。Provider 只接受调用方 UID 为 0 或 2000 的 `attach`。
+- eng 在调用 `attach` 之前从 `ContentProviderHolder.info.applicationInfo.uid` 取得 App UID（Provider 在 `attach` 内就会回调 `setListener`），`IEngService` 只服务这个 UID 的调用方，其余返回 `PERMISSION_DENIED`。
 - `IEngService.call(method, paramsJson)` 同步返回编码后的 `response`/`failure` 帧；App 在 IO 线程调用。`setListener(IEngListener)` 注册事件回调（oneway），eng 以此推送 `eng.topology` 快照。双方互相 `linkToDeath`。
 - 何时推送 Binder：eng 启动时推送一次（会在后台拉起 App 进程）；之后通过 `IActivityManager.registerUidObserver` 观察 App UID，App 进程重新变为 active 且 eng 未持有存活的 listener 时再推送。
 
@@ -116,6 +116,54 @@ eng 退出：断开 cmdsrv 链路 → cmdsrv 关闭全部 cmdsrvpriv → cmdsrv 
 - adb：socket 路径可连通即退出。
 - cmdsrv：abstract socket bind 失败即退出。
 
+## App 侧 VPN
+
+VPN 是运行在 App 进程里的"App 侧 daemon"，由 App 自己管理，不在 eng 的拓扑快照里；App 的拓扑页把它作为 App 侧节点与 eng 快照并列显示。只有设置 Always-on 这类系统级操作经 eng → adb 完成。
+
+### 数据路径
+
+```
+其他 App 流量 ─► TUN (VpnService) ─► mihomo (gVisor 栈 + 规则)
+                                         ├─ 命中 MITM 域名 ─► tekit-mitm (http 出站) ─► MitmServer 127.0.0.1:<随机端口>
+                                         │                                              ├─ mock / reject / handler：本地应答
+                                         │                                              └─ passthrough：直连源站
+                                         └─ 其余 ─► 订阅里的规则与代理 / DIRECT
+```
+
+- mihomo（Clash Meta）用 Go 编成 `libmihomo.so`，在 App 进程内运行，直接接管 VpnService 的 TUN fd（`tun.file-descriptor`）。协议栈只有这一套；没有订阅时也运行，此时规则只有 MITM 分流和 `MATCH,DIRECT`。
+- App 自身永远不经过 VPN（`addDisallowedApplication(自己)`；允许名单模式下自己本来就不在名单里），所以进程内 mihomo 的出站连接、MitmServer 的直连都不会回环，不需要 `protect()`。
+- 开启 sniffer（TLS/HTTP），域名规则在客户端直接连 IP 时也能命中；DNS 走 mihomo（fake-ip，`dns-hijack any:53`）。
+- TUN：`172.19.0.1/30`、`fdfe:dcba:9876::1/126`，路由 `0.0.0.0/0`、`::/0`，DNS `172.19.0.2`，MTU 9000。
+
+### MITM 路由表
+
+- 路由表与证书都写在代码里（`mitm` 模块的 `BuiltinMitm`）：`Route(host, path, action)`，`action` 为 `Mock`、`Reject`、`Handler`、`Passthrough`；第一个命中者生效，无命中即 passthrough。语义与参考实现 `proxy.js` 一致（glob，`*` 匹配任意串，主机名不区分大小写）。
+- 证书按域名配置：`CertEntry(hostPattern, pemResource)`，PEM 内含证书链和 PKCS#8 私钥，随 APK 打包；按 SNI 选证书，未命中用默认证书。目标设备信任这些证书，因此不做 CA 签发；当前证书是自签的占位。
+- MitmServer 是 127.0.0.1 上的 HTTP CONNECT 代理（mihomo 的 `http` 出站总是用 CONNECT）。CONNECT 之后看首字节：TLS ClientHello 则按 SNI 终结 TLS（ALPN 只给 `http/1.1`），否则按明文 HTTP 处理；之后逐个请求匹配路由。passthrough 用 OkHttp 请求源站（上游自动协商 h2），剥掉逐跳头后流式回传。Upgrade（WebSocket）请求回 502，暂不支持。
+- passthrough 直连源站，不回到订阅的代理；需要经代理出站时再扩展 mihomo 侧的子规则。
+- App 的 network security config 允许明文：passthrough 会从 App 进程直接向 http 源站转发。
+
+### mihomo 配置合成
+
+Go 侧拿到用户 profile（订阅 YAML 原文）和 `CoreOverrides`，合成最终配置；合成规则只在 Go 侧这一处：
+
+- 删除 profile 中的 `tun`、`port`/`socks-port`/`mixed-port`/`redir-port`/`tproxy-port`、`listeners`、`external-controller*`、`external-ui*`、`secret`、`interface-name`、`routing-mark`。
+- 写入 `tun`（enable、gvisor、file-descriptor、`auto-route: false`、`auto-detect-interface: false`、`dns-hijack: [any:53]`）、sniffer、`external-controller`/`secret`/`external-ui`；profile 没有 `dns` 时写入 fake-ip 的默认 DNS。
+- `proxies` 追加 `{name: tekit-mitm, type: http, server: 127.0.0.1, port: mitmProxyPort}`；`rules` 前置 `<mitmRule>,tekit-mitm`，之后接 profile 的规则，profile 没有规则时补 `MATCH,DIRECT`。
+- 主机模式到规则：`*.a.com` → `DOMAIN-SUFFIX,a.com`；不含 `*` → `DOMAIN,<host>`；其他含 `*` 的模式 → `DOMAIN-WILDCARD,<pattern>`。由 `vpn` 模块渲染，Go 侧只拼目标。
+
+### 控制面板与订阅
+
+- yacd 静态文件随 APK 打包，首次启动解压到 `files/mihomo/ui`，由 mihomo 的 `external-ui` 在 `/ui` 提供；控制器监听 `127.0.0.1:9097`，secret 每次启动随机生成。App 用 WebView 打开 `http://127.0.0.1:9097/ui/?hostname=127.0.0.1&port=9097&secret=<secret>`。
+- 订阅是一份 YAML 文本，存 `files/mihomo/profile.yaml`，App 内用简易文本编辑器编辑；保存前用 `MihomoCore.validate` 校验，VPN 运行中保存会用新配置重启内核。
+
+### 生命周期与 Always-on
+
+- `VpnController`（App 进程单例）是 VPN 状态的唯一所有者：`Stopped`、`Starting`、`Running(controller, secret, mitmPort)`、`Failed(message)`。启动顺序 MitmServer → `Builder.establish()` → `detachFd` 交给 mihomo；停止按相反顺序，`MihomoCore.stop()` 负责关闭 TUN fd。
+- 分应用：`ALL`、`ALLOW`（只代理名单内应用）、`DISALLOW`（名单内应用不走 VPN），设置持久化在 App 内。
+- 系统以 Always-on 拉起服务（`onStartCommand` 收到 `VpnService.SERVICE_INTERFACE`）或用户在 App 里启动时，都按保存的设置启动；`onRevoke` 停止。服务以 `specialUse`（子类型 `vpn`）类型前台运行。
+- Always-on 经 eng 编排：`eng.setAlwaysOnVpn` → adb 先用 appops 授予 `ACTIVATE_VPN`（免去 VpnService 授权对话框），再通过隐藏 API `IVpnManager.setAlwaysOnVpnPackage` 设置 Always-on、lockdown 与 lockdown 放行名单；`eng.getAlwaysOnVpn` 读回当前值。adb 不在线或权限不足时，App 提供打开系统 VPN 设置页的手动入口。
+
 ## 错误模型
 
 所有进程共用 `protocol` 的 `ErrorCode`，每个码声明 `mayHaveExecuted`：
@@ -146,7 +194,10 @@ eng 退出：断开 cmdsrv 链路 → cmdsrv 关闭全部 cmdsrvpriv → cmdsrv 
 - `hidden-api`（Java，`compileOnly`）：隐藏框架 API 的编译桩（`ServiceManager`、`IPackageManager`、`IActivityManager`、`IContentProvider`、`IUidObserver` 等）。运行时使用设备上的真实类。
 - `bridge`（Android library）：`IEngService` / `IEngListener` AIDL 与 Binder 侧的编解码辅助。App 和 eng 都依赖它。
 - `daemon`（Android library）：`app.tekit.daemon.{common,eng,adb,cmdsrv,priv}`，四个 `Main` 入口。
-- `app`（Compose）：`implementation(bridge)`、`runtimeOnly(daemon)`。App 代码在编译期看不到 daemon 内部，daemon 类只是随 APK 打包供 `app_process` 加载。
+- `mitm`（Kotlin/JVM）：路由表、内置路由与证书、MitmServer。依赖 OkHttp。
+- `mihomo`（Android library）：Go 源码（`src/main/go`）编成各 ABI 的 `libmihomo.so`，Kotlin 门面 `MihomoCore`。需要 Go 与 NDK。
+- `vpn`（Android library）：VpnService、`VpnController`、分应用与订阅存储、yacd 资源。
+- `app`（Compose）：`implementation(bridge, vpn)`、`runtimeOnly(daemon)`。App 代码在编译期看不到 daemon 内部，daemon 类只是随 APK 打包供 `app_process` 加载。
 
 ## App
 

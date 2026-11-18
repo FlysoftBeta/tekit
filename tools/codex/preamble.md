@@ -6,6 +6,7 @@ Working style:
 - Be direct. Report facts and judgments plainly; no hedging qualifiers, no "N tests passed" filler, no disclaimers.
 - Parallelize tool calls aggressively (read many files at once, run independent greps together).
 - Do NOT run builds or tests unless this task explicitly says so.
+- Never run `git commit`, `git add`, `git stash`, `git reset` or `git checkout`; the coordinator reviews and commits.
 - Do not write reports, notes or evidence files into the repository; your final message is the report. Evidence goes under `develop/tmp/` (not committed).
 - Never use Computer Use or anything that controls the real desktop mouse, keyboard or windows.
 - Gradle: run from `android/` with `JAVA_HOME="C:/Program Files/Android/Android Studio/jbr"`. Other agents may be building the same Gradle project at the same time; if Gradle waits on a lock, let it wait. Never delete `.gradle/` or `build/` directories owned by others, and never run `--stop` on Gradle daemons.
