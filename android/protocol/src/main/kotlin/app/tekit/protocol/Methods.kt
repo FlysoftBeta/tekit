@@ -1,11 +1,9 @@
 package app.tekit.protocol
 
 import kotlinx.serialization.KSerializer
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.json.JsonElement
 
 class Method<P, R>(
     val name: String,
@@ -18,7 +16,14 @@ class EventType<P>(val name: String, val payload: KSerializer<P>)
 // Common to every daemon.
 
 @Serializable
-data class PingResult(val role: Role, val pid: Int, val uid: Int, val uptimeMs: Long)
+data class PingResult(
+    val role: Role,
+    val pid: Int,
+    val uid: Int,
+    val uptimeMs: Long,
+    /** SELinux context; the installed policy is part of the fixed capability surface. */
+    val context: String,
+)
 
 // adb
 
@@ -35,47 +40,17 @@ data class AlwaysOnVpn(
     val lockdownAllowlist: List<String>,
 )
 
-// cmdsrv
-
-/** cmdsrv resolves the package UID itself; callers never pass UIDs. */
-@Serializable data class OpenPrivParams(val packageName: String)
+// eng, facing the App
 
 @Serializable data class PrivInfo(val packageName: String, val uid: Int, val pid: Int)
 
 @Serializable data class PackageParams(val packageName: String)
 
-@Serializable
-data class ForwardParams(val packageName: String, val method: String, val params: JsonElement)
-
-@Serializable
-enum class PrivState {
-    @SerialName("starting") STARTING,
-    @SerialName("online") ONLINE,
-    @SerialName("exited") EXITED,
-}
-
-@Serializable
-data class PrivStateEvent(
-    val packageName: String,
-    val uid: Int,
-    val state: PrivState,
-    val pid: Int?,
-    val exitCode: Int?,
-)
-
-// cmdsrvpriv
-
-@Serializable data class Identity(val uid: Int, val gid: Int, val pid: Int)
-
-@Serializable data class WriteFileParams(val path: String, val content: String)
+@Serializable data class Identity(val uid: Int, val gid: Int, val pid: Int, val context: String)
 
 @Serializable data class WriteFileResult(val path: String, val bytes: Long)
 
-@Serializable data class ReadFileParams(val path: String)
-
 @Serializable data class ReadFileResult(val path: String, val content: String)
-
-// eng, facing the App
 
 @Serializable
 data class PackageFileParams(val packageName: String, val path: String)
@@ -92,25 +67,6 @@ object Methods {
 
     val AdbResolveUid =
         Method("adb.resolveUid", ResolveUidParams.serializer(), ResolveUidResult.serializer())
-
-
-    val CmdSrvOpenPriv = Method("cmdsrv.openPriv", OpenPrivParams.serializer(), PrivInfo.serializer())
-    val CmdSrvClosePriv = Method("cmdsrv.closePriv", PackageParams.serializer(), Unit.serializer())
-    val CmdSrvListPriv =
-        Method("cmdsrv.listPriv", Unit.serializer(), ListSerializer(PrivInfo.serializer()))
-    /** Forwards [ForwardParams.method] to the cmdsrvpriv of [ForwardParams.packageName]. */
-    val CmdSrvForward =
-        Method("cmdsrv.forward", ForwardParams.serializer(), JsonElement.serializer())
-
-    val PrivWhoami = Method("priv.whoami", Unit.serializer(), Identity.serializer())
-    val PrivWriteFile =
-        Method("priv.writeFile", WriteFileParams.serializer(), WriteFileResult.serializer())
-    val PrivReadFile =
-        Method("priv.readFile", ReadFileParams.serializer(), ReadFileResult.serializer())
-    val PrivMdmUpsert = Method("priv.mdmUpsert", MdmApp.serializer(), MdmRowResult.serializer())
-    val PrivMdmRemove =
-        Method("priv.mdmRemove", PackageParams.serializer(), MdmDeleteCount.serializer())
-    val PrivMdmPackages = Method("priv.mdmPackages", Unit.serializer(), MdmPackages.serializer())
 
     val EngTopology = Method("eng.topology", Unit.serializer(), TopologySnapshot.serializer())
     val EngPingAll =
@@ -147,6 +103,5 @@ object Methods {
 }
 
 object Events {
-    val PrivStateChanged = EventType("cmdsrv.privState", PrivStateEvent.serializer())
     val TopologyChanged = EventType("eng.topology", TopologySnapshot.serializer())
 }

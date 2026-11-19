@@ -2,33 +2,29 @@ package app.tekit.daemon.eng
 
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
+import android.system.Os
 import app.tekit.daemon.common.DaemonEnv
-import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import java.io.File
 import java.io.IOException
+import java.util.zip.ZipFile
 
 internal interface CmdSrvLauncher {
     fun launch(token: String)
 }
 
 /**
- * Asks the engineering-mode command service to start cmdsrv. That service runs the command in its
- * own privileged context; cmdsrv is deliberately not a child of eng. The service is reachable only
- * through the abstract socket `cmd_skt` and takes one shell command line, exactly like the
- * prototype.
- *
- * The command is queued by writing it; the launcher does not wait for the service's echo. Reading
- * back would need a timeout, and Android reports that timeout as a generic EAGAIN IOException,
- * which is indistinguishable from a failed launch.
+ * Starts the static native cmdsrv through the engineering-mode command socket. No ART and no APK
+ * classpath are involved here: the command service only has to execute one self-contained binary,
+ * which is the same requirement the C prototype proved.
  */
 internal class CmdSktLauncher : CmdSrvLauncher {
     override fun launch(token: String) {
+        val binary = NativeBinary.ensureExtracted()
         val command = buildString {
-            append("nohup /system/bin/app_process -Djava.class.path=")
-            append(shellQuote(DaemonEnv.apkPath))
-            append(" /system/bin --nice-name=tekit-cmdsrv ")
-            append(Endpoints.CMDSRV_MAIN)
+            append("nohup ")
+            append(shellQuote(binary.absolutePath))
             append(" --token ")
             append(token)
             append(" </dev/null >/dev/null 2>&1 &")
@@ -61,5 +57,54 @@ internal class CmdSktLauncher : CmdSrvLauncher {
 
     private companion object {
         const val CMD_SKT = "cmd_skt"
+    }
+}
+
+/**
+ * The native daemon ships as an APK asset. It is extracted to /data/local/tmp because that is a
+ * directory the command service can execute from; app-private directories are not executable on
+ * modern Android.
+ */
+internal object NativeBinary {
+    private const val TARGET = "/data/local/tmp/tekit-cmdsrv"
+    private const val MODE = 0b111_101_101
+
+    @Volatile
+    private var extracted: File? = null
+
+    fun ensureExtracted(): File {
+        extracted?.let { if (it.isFile) return it }
+        synchronized(this) {
+            extracted?.let { if (it.isFile) return it }
+            val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull { it == "arm64-v8a" || it == "x86_64" }
+                ?: throw RpcException(ErrorCode.BAD_REQUEST, "unsupported ABI for the native daemon")
+            val entryName = "assets/cmdsrv/$abi/tekit-cmdsrv"
+            val target = File(TARGET)
+            val temp = File("$TARGET.tmp.${DaemonEnv.pid}")
+            try {
+                ZipFile(DaemonEnv.apkPath).use { zip ->
+                    val entry = zip.getEntry(entryName)
+                        ?: throw RpcException(ErrorCode.IO_ERROR, "APK has no $entryName")
+                    zip.getInputStream(entry).use { input ->
+                        temp.outputStream().use { output -> input.copyTo(output) }
+                    }
+                }
+                Os.chmod(temp.absolutePath, MODE)
+                if (!temp.renameTo(target)) {
+                    target.delete()
+                    if (!temp.renameTo(target)) {
+                        throw RpcException(ErrorCode.IO_ERROR, "could not move the native daemon into $TARGET")
+                    }
+                }
+                extracted = target
+                return target
+            } catch (failure: IOException) {
+                temp.delete()
+                throw RpcException(ErrorCode.IO_ERROR, "could not extract the native daemon: ${failure.message}", failure)
+            } catch (failure: RpcException) {
+                temp.delete()
+                throw failure
+            }
+        }
     }
 }

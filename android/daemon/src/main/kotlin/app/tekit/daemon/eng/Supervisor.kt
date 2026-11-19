@@ -4,8 +4,6 @@ import app.tekit.daemon.common.DaemonEnv
 import app.tekit.protocol.NodeIds
 import app.tekit.protocol.NodeState
 import app.tekit.protocol.NodeStatus
-import app.tekit.protocol.PrivState
-import app.tekit.protocol.PrivStateEvent
 import app.tekit.protocol.Role
 import app.tekit.protocol.TopologySnapshot
 import kotlinx.coroutines.channels.Channel
@@ -53,16 +51,14 @@ internal class Supervisor {
         ))
     }
 
-    fun privChanged(event: PrivStateEvent) = update {
-        val id = NodeIds.priv(event.packageName)
-        when (event.state) {
-            PrivState.STARTING, PrivState.ONLINE -> {
-                val state = if (event.state == PrivState.STARTING) NodeState.STARTING else NodeState.ONLINE
-                val node = NodeStatus(id, Role.CMDSRV_PRIV, NodeIds.CMDSRV, state, event.pid, event.uid, null)
-                copy(privs = privs + (id to node))
-            }
-            PrivState.EXITED -> copy(privs = privs - id)
-        }
+    fun privOnline(packageName: String, uid: Int, pid: Int) = update {
+        val id = NodeIds.priv(packageName)
+        val node = NodeStatus(id, Role.CMDSRV_PRIV, NodeIds.CMDSRV, NodeState.ONLINE, pid, uid, null)
+        copy(privs = privs + (id to node))
+    }
+
+    fun privExited(packageName: String) = update {
+        copy(privs = privs - NodeIds.priv(packageName))
     }
 
     fun clearPrivs() = update { copy(privs = emptyMap()) }

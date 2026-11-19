@@ -23,8 +23,8 @@ class RpcPeerTest {
     fun bothPeersCanCallConcurrently() = runBlocking {
         val leftStarted = CompletableDeferred<Unit>()
         val rightStarted = CompletableDeferred<Unit>()
-        val leftIdentity = PingResult(Role.ENG, 42, 0, 100)
-        val rightIdentity = PingResult(Role.ADB, 43, 2000, 200)
+        val leftIdentity = PingResult(Role.ENG, 42, 0, 100, "u:r:su:s0")
+        val rightIdentity = PingResult(Role.ADB, 43, 2000, 200, "u:r:shell:s0")
         val leftHandlers = Handlers().apply {
             on(Methods.Ping) {
                 leftStarted.complete(Unit)

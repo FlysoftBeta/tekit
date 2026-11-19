@@ -7,13 +7,13 @@ tekit 通过目标机上的 MDM 应用（`com.iflytek.mdmstore`、`com.iflytek.m
 ```
 工程模式 shell（root）
   └─ eng ──cmd_skt──> 工程模式命令服务（root）
-       └─ cmdsrv（root） ──stdio──> cmdsrvpriv（setuid 到目标包 UID）
+       └─ cmdsrv（root，静态 C） ──fork/exec──> cmdsrvpriv（setuid 到目标包 UID，静态 C）
 ```
 
-- `eng.mdmUpsert / eng.mdmRemove / eng.mdmPackages` 是 App 可用的方法；eng 编排：确保 cmdsrv 在线 → 对两个 MDM 包分别 `cmdsrv.openPriv(package)`（已存在则复用；cmdsrv 自己解析包 UID）→ `cmdsrv.forward(package, priv.mdm*)`。
+- `eng.mdmUpsert / eng.mdmRemove / eng.mdmPackages` 是 App 可用的方法；eng 编排：确保 cmdsrv 在线 → 对两个 MDM 包分别解析 UID、`OPEN(package, uid)`（已存在则复用）→ `FORWARD(package, priv.mdm*)`。
 - 一个 cmdsrvpriv 只 setuid 到某个 MDM 包，因此只能访问该包自己的数据库：`priv.mdmUpsert` 返回单库 `MdmRowResult`，`priv.mdmRemove` 返回单库 `MdmDeleteCount`，`priv.mdmPackages` 返回单库包名集合。eng 把两次调用合并成 `MdmWriteResult` / `MdmDeleteResult`，`eng.mdmPackages` 返回两库交集（已接入 = 两个数据库都有的包）。
 - `cmdsrvpriv` 以目标应用的 UID 运行，但保留启动时的 SELinux 域；它只能读写目标应用已存在的文件，不能列出或创建文件。数据库操作沿用这个限制：不新建数据库，只打开现有数据库。
-- 数据库访问用 framework 的 `SQLiteDatabase`，`PRAGMA locking_mode=EXCLUSIVE`；`-wal` 存在时保持 WAL，不存在时 `journal_mode=MEMORY` 避免创建临时日志文件。
+- 数据库访问用静态链接的 sqlite3，`PRAGMA locking_mode=EXCLUSIVE`；`-wal` 存在时保持 WAL，不存在时 `journal_mode=MEMORY` 避免创建临时日志文件。
 
 ## 数据库
 

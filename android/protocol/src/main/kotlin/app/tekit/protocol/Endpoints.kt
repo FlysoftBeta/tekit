@@ -24,6 +24,4 @@ object Endpoints {
 
     const val ENG_MAIN = "app.tekit.daemon.eng.EngMain"
     const val ADB_MAIN = "app.tekit.daemon.adb.AdbMain"
-    const val CMDSRV_MAIN = "app.tekit.daemon.cmdsrv.CmdSrvMain"
-    const val PRIV_MAIN = "app.tekit.daemon.priv.PrivMain"
 }

@@ -50,13 +50,13 @@
     <string name="action_error">%1$s · %2$s\n%3$s</string>
     <string name="ping_empty">没有节点返回 ping 结果</string>
     <string name="ping_incomplete">节点的 ping 结果不完整</string>
-    <string name="ping_success">%1$s · %2$d 毫秒\n%3$s · PID %4$d · UID %5$d</string>
+    <string name="ping_success">%1$s · %2$d 毫秒\n%3$s · PID %4$d · UID %5$d\n%6$s</string>
     <string name="ping_error">%1$s\n%2$s</string>
     <string name="result_uid">%1$s · UID %2$d</string>
     <string name="result_cmdsrv_started">cmdsrv 已启动</string>
     <string name="result_cmdsrv_stopped">cmdsrv 已停止</string>
     <string name="result_priv_opened">已为 %1$s 打开 cmdsrvpriv\nPID %2$d · UID %3$d</string>
-    <string name="result_whoami">PID %1$d · UID %2$d · GID %3$d</string>
+    <string name="result_whoami">PID %1$d · UID %2$d · GID %3$d\n%4$s</string>
     <string name="result_priv_closed">cmdsrvpriv 已关闭</string>
     <string name="result_file_written">已写入 %1$d 字节\n%2$s</string>
     <string name="result_file_read">已读取 %1$s</string>

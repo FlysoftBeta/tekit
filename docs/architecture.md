@@ -1,6 +1,6 @@
 # 系统架构
 
-tekit 由一个 Jetpack Compose App、一个管理设备与应用的 server、一个 host 侧 boot installer 和若干不同权限级的 daemon 组成。daemon 全部是 APK 内的 Kotlin 代码，用 `app_process -Djava.class.path=<apk> /system/bin <MainClass>` 运行。本文定义 daemon 拓扑、通信方式、生命周期与错误模型；各 daemon 的具体 hack 能力不在这里展开。
+tekit 由一个 Jetpack Compose App、一个管理设备与应用的 server、一个 host 侧 boot installer 和若干不同权限级的 daemon 组成。`eng` 与 `adb` 是 APK 内的 Kotlin 代码，用 `app_process -Djava.class.path=<apk> /system/bin <MainClass>` 运行；`cmdsrv` 与 `cmdsrvpriv` 是 APK asset 里的 **静态 C 可执行文件**，由 eng 解压到 `/data/local/tmp/tekit-cmdsrv` 后运行，不依赖 ART/APK。本文定义 daemon 拓扑、通信方式、生命周期与错误模型；各 daemon 的具体 hack 能力不在这里展开。
 
 ## 产品组成
 
@@ -20,8 +20,8 @@ tekit 由一个 Jetpack Compose App、一个管理设备与应用的 server、�
 | --- | --- | --- | --- | --- |
 | `eng` | 正常由工程模式以 uid 0 启动；`adb shell` 启动时 uid 2000，仅用于调试 | App 的 Accessibility 激活，或 boot installer | App、adb、cmdsrv | 决策与生命周期中心；固定的一组 RPC |
 | `adb` | shell (uid 2000) | boot installer，或调试时手动 | eng | `PackageManager` 查询；shell 侧的调试入口 |
-| `cmdsrv` | root | eng 经工程模式的 `cmd_skt` | eng、各 cmdsrvpriv | 管理 cmdsrvpriv，解析包 UID |
-| `cmdsrvpriv` | setuid 到目标包 UID | cmdsrv（子进程） | cmdsrv | 按目标 UID 读写已存在的文件、读写 MDM 数据库 |
+| `cmdsrv` | root，静态 C | eng 经工程模式的 `cmd_skt` | eng、各 cmdsrvpriv | 管理 cmdsrvpriv；UID 由 eng 解析后随 `OPEN` 传入 |
+| `cmdsrvpriv` | setuid 到目标包 UID，静态 C | cmdsrv（fork/exec 同一二进制） | cmdsrv | 按目标 UID 读写已存在的文件、读写 MDM 数据库 |
 
 没有 ROOT/ADB 工作模式。eng 的 uid 由启动方式决定，所有能力都是固定的 RPC 方法；某个方法当前 uid 做不到时返回系统给出的错误（通常是 `PERMISSION_DENIED`），不做模式判断，也不自动换身份。`eng` 必须在线，它是唯一的决策者：App 只和 eng 说话，eng 决定何时需要哪个 daemon、把请求编排到哪条链路上。`adb` 可以不在线，eng 视其为可选成员。
 
@@ -31,15 +31,16 @@ tekit 由一个 Jetpack Compose App、一个管理设备与应用的 server、�
 工程模式 Adb Shell（root）
   └─ /data/local/tmp/tekit-eng（app_process）
        └─ eng ── abstract "cmd_skt" ──> 工程模式命令服务（root）
-            └─ cmdsrv（root，abstract "tekit-cmdsrv"）
-                 └─ app_process PrivMain --package <pkg> --uid <uid>
-                      └─ cmdsrvpriv（setuid 到目标 UID）
+            └─ cmdsrv（root，静态 C，abstract "tekit-cmdsrv"）
+                 └─ fork/exec /data/local/tmp/tekit-cmdsrv --priv <pkg> <uid>
+                      └─ cmdsrvpriv（setuid 到目标 UID，静态 C）
 ```
 
 - eng 不直接 fork cmdsrv，也不假设自己拥有完整 root 权限。它连接工程模式的 abstract socket `cmd_skt`，发送一条启动 cmdsrv 的 shell 命令行；命令服务在自己的特权上下文里执行它。实际实现见 `CmdSktLauncher`。
-- cmdsrv 以随机 token 校验唯一控制连接，只接受 uid 0 的对端。它用 `PackageManager` 解析目标包 UID，再为每个包启动一个 cmdsrvpriv。
-- cmdsrvpriv 启动后先 `setgid`/`setuid`，确认生效后才回 `hello_ack`。它只能执行 `priv.*` 方法：读写已经存在的文件、写两个 MDM 数据库；不能创建目录、不能列目录、不能新建文件。
-- App 无法直接启动 adb daemon；但这不影响产品路径，因为 cmdsrv 自己解析 UID，eng 的 `resolveUid` 也直接查 PackageManager。adb daemon 只是调试与发现用的可选成员。
+- cmdsrv 是静态二进制，cmd_skt 的域只需要能执行 `/data/local/tmp` 下的文件；不需要 execute `app_process`、读 APK 或初始化 ART。这是与 C 原型一致的最小要求。
+- cmdsrv 以随机 token 校验唯一控制连接，只接受 uid 0 的对端。它不查 PackageManager：eng 用 PackageManager 解析目标包 UID，在 `OPEN` 里传入；cmdsrv 只校验 UID 是应用 UID 后 fork 出 cmdsrvpriv。
+- cmdsrvpriv 启动后先 `setgid`/`setuid`，确认生效后才回 `PRIV_HELLO`。它只能执行 `priv.*` 操作：读写已经存在的文件、写两个 MDM 数据库；不能创建目录、不能列目录、不能新建文件。
+- App 无法直接启动 adb daemon；但这不影响产品路径，因为 eng 的 `resolveUid` 直接查 PackageManager。adb daemon 只是调试与发现用的可选成员。
 
 ## 通信拓扑
 
@@ -53,16 +54,20 @@ tekit 由一个 Jetpack Compose App、一个管理设备与应用的 server、�
                                             └─ stdio ── cmdsrvpriv(pkgB)
 ```
 
-所有 daemon 间链路使用同一套帧协议（`protocol` 模块）；App↔eng 经 Binder，但请求的方法名、参数、结果和错误与 socket 链路完全相同，eng 用同一个 `Handlers` 分发表处理两种来源。
+所有 daemon 间链路使用长度前缀帧；**eng↔cmdsrv 与 cmdsrv↔cmdsrvpriv 用紧凑二进制帧**（`NativeProtocol` / C `proto.c`），**App↔eng 与 eng↔adb 用 `protocol` 的 JSON 帧**。App 的请求方法名、参数、结果和错误与 socket 链路保持同一套 DTO；eng 的 `Handlers` 分发表处理 Binder 与 adb 来源。
 
 ### 帧协议
+
+App↔eng、eng↔adb 使用 `protocol` 的 JSON 帧：
 
 - 帧：4 字节大端长度 + UTF-8 JSON，单帧上限 1 MiB。
 - JSON 严格：`classDiscriminator = "type"`，不忽略未知字段，数据类不带默认值（所有字段必需），`null` 显式编码。
 - 帧类型：`hello`、`hello_ack`、`request`、`response`、`failure`、`event`。
 - 每条链路先握手：发起连接的一方（父/上级）发 `hello{role, protocolVersion, pid, uid, token}`，接受方校验后回 `hello_ack{role, pid, uid}`；拒绝时回 `failure{id=0}` 并断开。握手 5 秒超时。
 - 握手后双向对等：任一方可发 `request`（带自增 `id`），对方回 `response` 或 `failure`；`event` 单向通知，无回复。
-- 方法用 `Method<P, R>`（名称 + 参数/结果 serializer）定义在 `protocol` 的 `Methods`，事件用 `EventType<P>` 定义在 `Events`。方法名带角色前缀：`eng.*` 面向 App，`adb.*`、`cmdsrv.*`、`priv.*` 是各 daemon 的能力，`ping`、`shutdown` 所有 daemon 都实现。
+- 方法用 `Method<P, R>`（名称 + 参数/结果 serializer）定义在 `protocol` 的 `Methods`，事件用 `EventType<P>` 定义在 `Events`。方法名带角色前缀：`eng.*` 面向 App，`adb.*` 是 adb 的能力，`ping`、`shutdown` 所有 daemon 都实现。
+
+eng↔cmdsrv、cmdsrv↔cmdsrvpriv 使用紧凑二进制帧（`NativeCmdSrv` / `cpp/proto.c`）：4 字节大端长度 + 1 字节类型 + 请求 id + 操作码/字段；字符串为 `u16` 长度 + UTF-8，blob 为 `u32` 长度 + 字节。C 侧不解析 JSON。控制帧类型为 `HELLO`、`HELLO_ACK`、`REQUEST`、`RESPONSE`、`ERROR`、`EVENT`，priv 帧为 `PRIV_HELLO`、`PRIV_REQUEST`、`PRIV_RESPONSE`。错误码与 `ErrorCode` 按名称一一对应，不按消息文本分支。
 
 ### App ↔ eng
 
@@ -80,17 +85,18 @@ tekit 由一个 Jetpack Compose App、一个管理设备与应用的 server、�
 
 ### eng ↔ cmdsrv
 
-- eng 启动 cmdsrv 时生成随机 token，把启动命令行经 abstract socket `cmd_skt` 交给工程模式命令服务。命令服务以 root 执行，cmdsrv 被 init 收养，不是 eng 的子进程。
-- cmdsrv 创建 abstract socket `tekit-cmdsrv` 并 listen。bind 失败说明已有实例，退出。只接受 UID 0 的对端，且 `hello.token` 必须等于自己的 token。
+- eng 启动 cmdsrv 时生成随机 token，把启动命令行经 abstract socket `cmd_skt` 交给工程模式命令服务。命令服务以 root 执行 `/data/local/tmp/tekit-cmdsrv --token <token>`，cmdsrv 被 init 收养，不是 eng 的子进程。
+- cmdsrv 创建 abstract socket `tekit-cmdsrv` 并 listen。bind 失败说明已有实例，退出。只接受 UID 0 的对端，且 `HELLO.token` 必须等于自己的 token。
 - eng 每 200 ms 尝试连接，10 秒内握手不成功则判定启动失败（`TIMEOUT`）。cmdsrv 10 秒内没有等到合法的控制连接则自行退出。
 - cmdsrv 只有一个控制连接；该连接断开（eng 退出或崩溃）时，cmdsrv 关闭全部 cmdsrvpriv 后退出。这就是"附属顺从主 daemon 生命周期"的实现：附属方以链路存续作为存活条件，不依赖父子进程关系。
 
 ### cmdsrv ↔ cmdsrvpriv
 
-- cmdsrv 用 `ProcessBuilder` 运行 `app_process … PrivMain --package <pkg> --uid <uid>`，子进程 stdin/stdout 即帧链路，stderr 由 cmdsrv 逐行转入日志。
-- cmdsrvpriv 启动后先保存原始 stdout 作为链路输出，再把 `System.out` 重定向到 stderr，防止日志污染链路；然后 `setgid`/`setuid` 到目标 UID 并确认生效，之后才回 `hello_ack`。
-- stdin EOF（cmdsrv 退出或主动关闭）即退出。cmdsrv 关闭一个 cmdsrvpriv 时先关它的 stdin，2 秒未退出则强杀；这是该子进程唯一的释放点。
-- cmdsrv 以包名为键，每包最多一个 cmdsrvpriv。状态变化（STARTING / ONLINE / EXITED）以 `cmdsrv.privState` 事件报告给 eng。
+- cmdsrv 用 `fork` + `exec` 同一静态二进制的 `--priv <pkg> <uid>` 模式，socketpair 的父端留在 cmdsrv，子端 dup 到 stdin/stdout；不经过 `app_process`，不加载 APK。
+- cmdsrvpriv 启动后先 `setgid`/`setuid` 到目标 UID 并确认生效，之后才发 `PRIV_HELLO{pid,uid,context}`；cmdsrv 校验 UID 与 `OPEN` 传入值一致。
+- cmdsrv 把 `FORWARD` 里的不透明 blob 原样转给对应子进程，不解析 `priv.*` 操作；子进程回 `PRIV_RESPONSE` 或 `ERROR`。文件/MDM 操作都在子进程里完成。
+- stdin EOF（cmdsrv 退出或主动关闭）即退出。cmdsrv 关闭一个 cmdsrvpriv 时先发 `PRIV_SHUTDOWN`，2 秒未退出则强杀。
+- cmdsrv 以包名为键，每包最多一个 cmdsrvpriv。子进程退出时 cmdsrv 通过 `EVENT PRIV_EXIT` 把包名、pid、uid、exit code 报告给 eng；eng 用它更新拓扑。
 
 ## 生命周期
 
@@ -105,7 +111,7 @@ eng 是拓扑状态的唯一所有者（`Supervisor`），对外只发布不可�
 | eng | 始终 `ONLINE` |
 | adb | `OFFLINE` ⇄ `ONLINE`（握手成功 / 链路断开） |
 | cmdsrv | `OFFLINE` → `STARTING` → `ONLINE` → `STOPPING` → `OFFLINE`；启动失败或意外断开 → `FAILED`（`detail` 写原因），下次需要时重新拉起 |
-| priv:pkg | 由 cmdsrv 事件驱动：`STARTING` → `ONLINE`，`EXITED` 时从快照中移除；cmdsrv 离线时其下节点全部移除 |
+| priv:pkg | `OPEN` 成功即 `ONLINE`；cmdsrv 的 `EVENT PRIV_EXIT` 或 eng 主动关闭时移除；cmdsrv 离线时其下节点全部移除 |
 
 每次变化 `revision` 加一并推送 `eng.topology` 事件给 App。
 
@@ -114,7 +120,7 @@ eng 是拓扑状态的唯一所有者（`Supervisor`），对外只发布不可�
 App 发起的复合操作由 eng 编排，失败在第一步停下并原样返回该步的错误码：
 
 - `eng.mdmUpsert / eng.mdmRemove / eng.mdmPackages`：对两个 MDM 包分别 `cmdsrv.openPriv(package)`（已存在则复用）→ `cmdsrv.forward(package, priv.mdm*)`，eng 合并两次结果。一个 cmdsrvpriv 只 setuid 到某个包，因此只能访问该包自己的数据库。
-- `eng.writeFile / eng.readFile / eng.privWhoami` 同理，走同一个 `PrivForwarder`。
+- `eng.writeFile / eng.readFile / eng.privWhoami` 同理，走同一个 `CmdSrvLink`（先 `OPEN(package, uid)`，再转发 `priv.*` blob）。
 - 同一时刻只有一个 cmdsrv 启动过程；并发请求等待同一次启动的结果。
 
 ### 关闭顺序
@@ -208,6 +214,13 @@ Go 侧拿到用户 profile（订阅 YAML 原文）和 `CoreOverrides`，合成�
 - 经 eng 转发的错误保持原 code，不重新包装。跨两个 MDM 数据库的写入没有原子性：第二个库失败时返回 `IO_ERROR`（可能已执行），重试是幂等的。
 - 不按消息文本分支，不做自动重试；adb 发现循环与 cmdsrv 启动握手等待属于发现/启动流程，不是错误重试。
 
+## 运行环境约束
+
+- `cmd_skt` 的 SELinux 域对 tekit 的要求被压到最小：能执行 `/data/local/tmp/tekit-cmdsrv` 并让 root 子进程 `setuid`。这正是 C 原型已经证明过的条件。静态二进制不依赖动态链接器、ART、APK 或 dalvik-cache。
+- 如果 `cmdsrv` 用 Kotlin/app_process，同一域还必须允许 execute `app_process`、读 APK、初始化 ART（dex/oat/JIT），这些不是原型要求，也没有真机证据；因此受权限约束的 `cmdsrv`/`cmdsrvpriv` 保持 C，不随着 App 的 Kotlin 化而改变。
+- `eng` 仍必须用 `app_process`，因为它要使用 Binder 与 `ContentProvider` 和 App 通信；正常路径由工程模式的 root shell 拉起，和 `cmd_skt` 的命令服务不是同一个域。若真机上该 root shell 也不能执行 `app_process`，整个 App↔eng 通信方案需要重新设计，而不是只换 daemon 语言。
+- `cmdsrvpriv` 的数据库访问权限由 `setuid` 后保留的 SELinux 域决定；C 与 Kotlin 在这点上相同。C 的优势是去掉了 setuid 之后才加载 ART/SQLite 类的额外失败点，并直接复用原型的 sqlite3 代码。
+
 ## 代码结构
 
 `android/` 是唯一的 Gradle 工程：
@@ -215,11 +228,11 @@ Go 侧拿到用户 profile（订阅 YAML 原文）和 `CoreOverrides`，合成�
 - `protocol`（Kotlin/JVM）：角色、拓扑类型、`ErrorCode`、帧与编解码、`Methods`/`Events`、`FrameTransport`、`RpcPeer`、`Handlers`、握手、server 与 App 共用的产品 DTO。只依赖 kotlinx serialization/coroutines，可在 JVM 上单测。
 - `hidden-api`（Java，`compileOnly`）：隐藏框架 API 的编译桩（`ServiceManager`、`IPackageManager`、`IActivityManager`、`IContentProvider`、`IUidObserver`、`IVpnManager`、`SystemProperties` 等）。运行时使用设备上的真实类。
 - `bridge`（Android library）：`IEngService` / `IEngListener` AIDL 与 Binder 侧的编解码辅助。App 和 eng 都依赖它。
-- `daemon`（Android library）：`app.tekit.daemon.{common,eng,adb,cmdsrv,priv}`，四个 `Main` 入口；eng 的 bootstrap/boot network 也在这里。
+- `daemon`（Android library）：`app.tekit.daemon.{common,eng,adb}` 的 Kotlin 代码（eng/adb 入口与 bootstrap/boot network），以及 `src/main/cpp` 的静态 C `cmdsrv/cmdsrvpriv`（`main.c`、`cmdsrv.c`、`priv.c`、`mdm.c`、`proto.c`、`third_party/sqlite3.c`）。CMake 构建 arm64-v8a/x86_64 可执行文件，Gradle 复制到 assets，eng 运行时解压到 `/data/local/tmp/tekit-cmdsrv`。
 - `mitm`（Kotlin/JVM）：路由表、内置 MDM 路由、APK 文件路由、证书加载、CONNECT/透明两种模式的 MitmServer。依赖 OkHttp。
 - `mihomo`（Android library）：Go 源码（`src/main/go`）编成各 ABI 的 `libmihomo.so`，Kotlin 门面 `MihomoCore`。需要 Go 与 NDK。
 - `vpn`（Android library）：VpnService、`VpnController`、设备配置存储、分应用与订阅存储、yacd 资源。
-- `app`（Compose）：`implementation(bridge, vpn)`、`runtimeOnly(daemon)`。App 代码在编译期看不到 daemon 内部，daemon 类只是随 APK 打包供 `app_process` 加载。
+- `app`（Compose）：`implementation(bridge, vpn)`、`runtimeOnly(daemon)`。App 代码在编译期看不到 daemon 内部；eng/adb 的 Kotlin 类随 APK 打包供 `app_process` 加载，C 二进制作为 asset 随 APK 分发。
 - `server`（Kotlin/JVM）：设备注册、bootstrap、目录、APK 分发与 admin API。
 
 ## App

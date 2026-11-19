@@ -99,7 +99,7 @@ no_daemons() {
 }
 
 kill_daemon tekit-eng && kill_daemon tekit-adb && kill_daemon tekit-cmd-skt &&
-    kill_daemon tekit-cmdsrv && no_daemons '^tekit-(eng$|adb$|cmd-skt$|cmdsrv$|priv[:])' ||
+    kill_daemon tekit-cmdsrv && no_daemons '^tekit-(eng$|adb$|cmd-skt$|cmdsrv$|priv$)' ||
     die "Old daemons did not exit."
 adb install -r -t "$(host_path "$repo/android/app/build/outputs/apk/debug/app-debug.apk")" &&
     adb install -r -t "$(host_path "$repo/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk")" ||
@@ -221,7 +221,7 @@ result 4 "$((file_status || owner_status))" "cmdsrv started through cmd_skt; pac
 test_method EngTest eng14PingAllNodes
 result 5 "$?" "ping results for eng, adb, cmdsrv and priv (eng14PingAllNodes.log)"
 
-test_method EngTest eng15ClosePriv && no_daemons '^tekit-priv:'
+test_method EngTest eng15ClosePriv && no_daemons '^tekit-priv$'
 priv_status=$?
 test_method EngTest eng16StopCmdSrv && no_daemons '^tekit-cmdsrv$'
 result 6 "$((priv_status || $?))" "close/stop removed topology nodes and processes (eng15ClosePriv.log, eng16StopCmdSrv.log)"
@@ -240,7 +240,7 @@ old_app_pid=
 if await_checkpoint kill-eng "$crash_job"; then
     old_app_pid=$(adb shell pidof "$app" | tr -d '\r')
     start_activity || crash_status=1
-    kill_daemon tekit-eng && no_daemons '^tekit-(cmdsrv$|priv:)' || crash_status=1
+    kill_daemon tekit-eng && no_daemons '^tekit-(cmdsrv$|priv$)' || crash_status=1
     resume kill-eng || crash_status=1
 else
     crash_status=1
@@ -316,7 +316,7 @@ passed "$vpn_log" vpn14aDisablesAlwaysOn && passed "$vpn_log" vpn14bStopsVpn && 
 result 15 "$?" "always-on off and TUN teardown (ip-stopped.log)"
 
 kill_daemon tekit-eng && kill_daemon tekit-adb && kill_daemon tekit-cmd-skt &&
-    no_daemons '^tekit-(eng$|adb$|cmd-skt$|cmdsrv$|priv[:])' || echo "WARN: daemons left running." >&2
+    no_daemons '^tekit-(eng$|adb$|cmd-skt$|cmdsrv$|priv$)' || echo "WARN: daemons left running." >&2
 
 echo "$serial left running. Evidence: $logs"
 (( failures == 0 ))

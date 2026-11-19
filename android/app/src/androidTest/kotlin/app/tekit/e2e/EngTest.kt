@@ -67,7 +67,8 @@ class EngTest {
         assertEquals(Process.myUid(), identity.uid)
         assertEquals(Process.myUid(), identity.gid)
         assertEquals(snapshot.node(privId).pid, identity.pid)
-        evidence("cmdsrv started through cmd_skt, $privId ONLINE, file round-trip, priv uid/gid=${identity.uid}/${identity.gid}")
+        assertTrue(identity.context.isNotBlank())
+        evidence("cmdsrv started through cmd_skt, $privId ONLINE, file round-trip, priv uid/gid=${identity.uid}/${identity.gid}, context=${identity.context}")
     }
 
     @Test
@@ -85,6 +86,7 @@ class EngTest {
             assertEquals(node.role, report.result?.role)
             assertEquals(node.pid, report.result?.pid)
             assertEquals(node.uid, report.result?.uid)
+            assertTrue(report.result?.context.orEmpty().isNotBlank())
         }
         evidence(reports.joinToString { "${it.nodeId}=${it.rttMs}ms" })
     }

@@ -35,22 +35,16 @@ object DaemonEnv {
 
     fun ack(role: Role): Frame.HelloAck = Frame.HelloAck(role, pid, uid)
 
+    fun context(): String = try {
+        java.io.File("/proc/self/attr/current").readText().trim()
+    } catch (failure: java.io.IOException) {
+        ""
+    }
+
     fun ping(role: Role): PingResult =
-        PingResult(role, pid, uid, SystemClock.elapsedRealtime() - startedAt)
+        PingResult(role, pid, uid, SystemClock.elapsedRealtime() - startedAt, context())
 
     fun tag(role: Role): String = "tekit-" + role.name.lowercase()
-}
-
-/** Command line that runs [mainClass] from our APK under app_process. */
-object AppProcess {
-    fun command(mainClass: String, niceName: String, args: List<String>): List<String> =
-        listOf(
-            "/system/bin/app_process",
-            "-Djava.class.path=${DaemonEnv.apkPath}",
-            "/system/bin",
-            "--nice-name=$niceName",
-            mainClass,
-        ) + args
 }
 
 /**

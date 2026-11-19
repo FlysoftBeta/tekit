@@ -1,0 +1,322 @@
+#include "proto.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+void tk_buf_init(tk_buf *buf) {
+    buf->data = NULL;
+    buf->len = 0;
+    buf->cap = 0;
+}
+
+void tk_buf_free(tk_buf *buf) {
+    free(buf->data);
+    tk_buf_init(buf);
+}
+
+void tk_buf_clear(tk_buf *buf) {
+    buf->len = 0;
+}
+
+static int tk_buf_reserve(tk_buf *buf, size_t extra) {
+    if (extra > TK_MAX_FRAME || buf->len > TK_MAX_FRAME - extra) {
+        return -1;
+    }
+    size_t needed = buf->len + extra;
+    if (needed <= buf->cap) {
+        return 0;
+    }
+    size_t cap = buf->cap == 0 ? 256 : buf->cap;
+    while (cap < needed) {
+        if (cap > TK_MAX_FRAME / 2) {
+            cap = TK_MAX_FRAME;
+            break;
+        }
+        cap *= 2;
+    }
+    uint8_t *next = realloc(buf->data, cap);
+    if (next == NULL) {
+        return -1;
+    }
+    buf->data = next;
+    buf->cap = cap;
+    return 0;
+}
+
+static int tk_buf_append(tk_buf *buf, const void *data, size_t length) {
+    if (tk_buf_reserve(buf, length) != 0) {
+        return -1;
+    }
+    memcpy(buf->data + buf->len, data, length);
+    buf->len += length;
+    return 0;
+}
+
+int tk_put_u8(tk_buf *buf, uint8_t value) {
+    return tk_buf_append(buf, &value, 1);
+}
+
+int tk_put_u16(tk_buf *buf, uint16_t value) {
+    uint8_t bytes[2] = {(uint8_t)(value >> 8), (uint8_t)value};
+    return tk_buf_append(buf, bytes, sizeof(bytes));
+}
+
+int tk_put_u32(tk_buf *buf, uint32_t value) {
+    uint8_t bytes[4] = {
+        (uint8_t)(value >> 24),
+        (uint8_t)(value >> 16),
+        (uint8_t)(value >> 8),
+        (uint8_t)value,
+    };
+    return tk_buf_append(buf, bytes, sizeof(bytes));
+}
+
+int tk_put_u64(tk_buf *buf, uint64_t value) {
+    uint8_t bytes[8] = {
+        (uint8_t)(value >> 56),
+        (uint8_t)(value >> 48),
+        (uint8_t)(value >> 40),
+        (uint8_t)(value >> 32),
+        (uint8_t)(value >> 24),
+        (uint8_t)(value >> 16),
+        (uint8_t)(value >> 8),
+        (uint8_t)value,
+    };
+    return tk_buf_append(buf, bytes, sizeof(bytes));
+}
+
+int tk_put_str(tk_buf *buf, const char *value) {
+    size_t length = strlen(value);
+    if (length > TK_MAX_STRING) {
+        return -1;
+    }
+    if (tk_put_u16(buf, (uint16_t)length) != 0) {
+        return -1;
+    }
+    return tk_buf_append(buf, value, length);
+}
+
+int tk_put_blob(tk_buf *buf, const void *data, uint32_t length) {
+    if (tk_put_u32(buf, length) != 0) {
+        return -1;
+    }
+    return tk_buf_append(buf, data, length);
+}
+
+int tk_get_u8(const uint8_t **cursor, size_t *remaining, uint8_t *value) {
+    if (*remaining < 1) {
+        return -1;
+    }
+    *value = **cursor;
+    *cursor += 1;
+    *remaining -= 1;
+    return 0;
+}
+
+int tk_get_u16(const uint8_t **cursor, size_t *remaining, uint16_t *value) {
+    if (*remaining < 2) {
+        return -1;
+    }
+    const uint8_t *p = *cursor;
+    *value = (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+    *cursor += 2;
+    *remaining -= 2;
+    return 0;
+}
+
+int tk_get_u32(const uint8_t **cursor, size_t *remaining, uint32_t *value) {
+    if (*remaining < 4) {
+        return -1;
+    }
+    const uint8_t *p = *cursor;
+    *value = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+    *cursor += 4;
+    *remaining -= 4;
+    return 0;
+}
+
+int tk_get_u64(const uint8_t **cursor, size_t *remaining, uint64_t *value) {
+    if (*remaining < 8) {
+        return -1;
+    }
+    const uint8_t *p = *cursor;
+    *value = ((uint64_t)p[0] << 56) | ((uint64_t)p[1] << 48) | ((uint64_t)p[2] << 40) |
+             ((uint64_t)p[3] << 32) | ((uint64_t)p[4] << 24) | ((uint64_t)p[5] << 16) |
+             ((uint64_t)p[6] << 8) | p[7];
+    *cursor += 8;
+    *remaining -= 8;
+    return 0;
+}
+
+int tk_get_str(const uint8_t **cursor, size_t *remaining, char *out, size_t out_size) {
+    uint16_t length = 0;
+    if (tk_get_u16(cursor, remaining, &length) != 0) {
+        return -1;
+    }
+    if (*remaining < length || (size_t)length + 1 > out_size) {
+        return -1;
+    }
+    memcpy(out, *cursor, length);
+    out[length] = '\0';
+    *cursor += length;
+    *remaining -= length;
+    return 0;
+}
+
+int tk_get_blob(const uint8_t **cursor, size_t *remaining, const uint8_t **data, uint32_t *length) {
+    if (tk_get_u32(cursor, remaining, length) != 0) {
+        return -1;
+    }
+    if (*remaining < *length) {
+        return -1;
+    }
+    *data = *cursor;
+    *cursor += *length;
+    *remaining -= *length;
+    return 0;
+}
+
+int tk_send(int fd, const void *data, size_t length) {
+    const uint8_t *p = data;
+    while (length > 0) {
+        ssize_t written = send(fd, p, length, MSG_NOSIGNAL);
+        if (written < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+        p += written;
+        length -= (size_t)written;
+    }
+    return 0;
+}
+
+int tk_recv(int fd, void *data, size_t length) {
+    uint8_t *p = data;
+    while (length > 0) {
+        ssize_t count = recv(fd, p, length, 0);
+        if (count < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+        if (count == 0) {
+            return -1;
+        }
+        p += count;
+        length -= (size_t)count;
+    }
+    return 0;
+}
+
+int tk_read_frame(int fd, tk_buf *buf, int timeout_ms) {
+    struct pollfd pfd = {.fd = fd, .events = POLLIN};
+    int ready;
+    do {
+        ready = poll(&pfd, 1, timeout_ms);
+    } while (ready < 0 && errno == EINTR);
+    if (ready == 0) {
+        return 0;
+    }
+    if (ready < 0 || (pfd.revents & POLLIN) == 0) {
+        return -1;
+    }
+    uint8_t header[4];
+    if (tk_recv(fd, header, sizeof(header)) != 0) {
+        return -1;
+    }
+    uint32_t length = ((uint32_t)header[0] << 24) | ((uint32_t)header[1] << 16) |
+                      ((uint32_t)header[2] << 8) | header[3];
+    if (length == 0 || length > TK_MAX_FRAME) {
+        return -1;
+    }
+    tk_buf_clear(buf);
+    if (tk_buf_reserve(buf, length) != 0) {
+        return -1;
+    }
+    if (tk_recv(fd, buf->data, length) != 0) {
+        return -1;
+    }
+    buf->len = length;
+    return 1;
+}
+
+int tk_write_frame(int fd, const tk_buf *buf) {
+    if (buf->len == 0 || buf->len > TK_MAX_FRAME) {
+        return -1;
+    }
+    uint8_t header[4] = {
+        (uint8_t)(buf->len >> 24),
+        (uint8_t)(buf->len >> 16),
+        (uint8_t)(buf->len >> 8),
+        (uint8_t)buf->len,
+    };
+    if (tk_send(fd, header, sizeof(header)) != 0) {
+        return -1;
+    }
+    return tk_send(fd, buf->data, buf->len);
+}
+
+int tk_write_error(int fd, uint32_t id, uint16_t code, const char *message) {
+    tk_buf frame;
+    tk_buf_init(&frame);
+    int result = -1;
+    if (tk_put_u8(&frame, TK_FRAME_ERROR) != 0 || tk_put_u32(&frame, id) != 0 ||
+        tk_put_u16(&frame, code) != 0 || tk_put_str(&frame, message == NULL ? "" : message) != 0) {
+        goto done;
+    }
+    result = tk_write_frame(fd, &frame);
+done:
+    tk_buf_free(&frame);
+    return result;
+}
+
+int tk_write_event(int fd, uint8_t event, const tk_buf *payload) {
+    tk_buf frame;
+    tk_buf_init(&frame);
+    int result = -1;
+    if (tk_put_u8(&frame, TK_FRAME_EVENT) != 0 || tk_put_u32(&frame, 0) != 0 ||
+        tk_put_u8(&frame, event) != 0 ||
+        tk_put_blob(&frame, payload->data, (uint32_t)payload->len) != 0) {
+        goto done;
+    }
+    result = tk_write_frame(fd, &frame);
+done:
+    tk_buf_free(&frame);
+    return result;
+}
+
+void tk_read_context(char *out, size_t out_size) {
+    out[0] = '\0';
+    int fd = open("/proc/self/attr/current", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return;
+    }
+    ssize_t length = read(fd, out, out_size - 1);
+    close(fd);
+    if (length <= 0) {
+        out[0] = '\0';
+        return;
+    }
+    out[length] = '\0';
+    while (length > 0 && (out[length - 1] == '\n' || out[length - 1] == '\0')) {
+        out[--length] = '\0';
+    }
+}
+
+/* Reserve a frame and start it with a type and an id. */
+int tk_frame_start(tk_buf *buf, uint8_t type, uint32_t id) {
+    tk_buf_clear(buf);
+    if (tk_put_u8(buf, type) != 0) {
+        return -1;
+    }
+    return tk_put_u32(buf, id);
+}

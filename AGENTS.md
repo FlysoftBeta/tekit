@@ -20,22 +20,22 @@
 
 ## 用户目标与边界
 
-- tekit 是 Android 玩机工具箱：Jetpack Compose App + 多个不同权限级的 daemon。daemon 都是 APK 内的 Kotlin 代码，通过 `app_process` 运行。
-- daemon 角色：`adb`（shell 权限，可独立启动，可不在线）、`eng`（决策与生命周期中心，必须在线；正常由工程模式以 root 启动，`adb shell` 启动只用于调试）、`cmdsrv`（root，由 eng 经工程模式 `cmd_skt` 拉起，非子进程）、`cmdsrvpriv`（cmdsrv 的子进程，setuid 到目标包 UID，每个包一个）。附属 daemon 顺从主 daemon 的生命周期。
+- tekit 是 Android 玩机工具箱：Jetpack Compose App + 多个不同权限级的 daemon。`eng`/`adb` 是 APK 内的 Kotlin 代码，通过 `app_process` 运行；`cmdsrv`/`cmdsrvpriv` 是 APK asset 内的静态 C 可执行文件，解压到 `/data/local/tmp` 后运行。
+- daemon 角色：`adb`（shell 权限，Kotlin/app_process，可独立启动，可不在线）、`eng`（决策与生命周期中心，Kotlin/app_process，必须在线；正常由工程模式以 root 启动，`adb shell` 启动只用于调试）、`cmdsrv`（root，静态 C，由 eng 经工程模式 `cmd_skt` 拉起，非子进程）、`cmdsrvpriv`（静态 C，cmdsrv fork/exec 的子进程，setuid 到目标包 UID，每个包一个）。附属 daemon 顺从主 daemon 的生命周期。
 - 没有 ROOT/ADB 工作模式：eng 的 uid 由启动方式决定，能力就是固定的 RPC 方法及其在目标系统上实际拥有的权限；不按模式分支。
 - 不追求 capability-based 等过度抽象的权限模型；能力是按角色划分的普通 RPC 方法。
 - eng 由 App 的 Accessibility 激活或 boot installer 在工程模式里拉起；拉起方式不在仓库内实现。eng 拉起 cmdsrv 的方式是固定的 `cmd_skt` 协议，接口保持可替换。
 
 ## 仓库与文档
 
-- 目录：`android/`（Gradle 工程：`protocol` 协议与 RPC、`hidden-api` 隐藏 API 编译桩、`bridge` App↔eng AIDL、`daemon` 各 daemon、`mitm` 路由表与 MITM 代理、`mihomo` Go 内核与 JNI、`vpn` VpnService、`app` Compose App）、`docs/`（设计文档）、`tools/`（构建与 Codex 委派）。
+- 目录：`android/`（Gradle 工程：`protocol` 协议与 RPC、`hidden-api` 隐藏 API 编译桩、`bridge` App↔eng AIDL、`daemon` 的 Kotlin eng/adb 与 `src/main/cpp` 静态 C cmdsrv/cmdsrvpriv、`mitm` 路由表与 MITM 代理、`mihomo` Go 内核与 JNI、`vpn` VpnService、`app` Compose App）、`docs/`（设计文档）、`tools/`（构建与 Codex 委派）。
 - `docs/` 只放设计文档：设计意图、具体实现、子系统架构与被否决方案。不写开发日志、进度、测试通过数。改代码时同步改对应文档；文档描述现状，不追加历史。
 - 过程记录、实验证据放 `develop/tmp/`，不提交。
 
 ## 开发机与构建
 
 - Android SDK：`%LOCALAPPDATA%\Android\Sdk`（platform 37、build-tools 37.0.0、NDK 30.0.16248370）。JDK 用 Android Studio 自带的 `C:\Program Files\Android\Android Studio\jbr`。Go 在 `C:\Program Files\Go`（mihomo 构建用）。sdkmanager 的包名含 `;`，在 Git Bash 里用 `--package_file=` 传。缺工具可直接用 winget / Windows sudo 安装。
-- 构建：在 `android/` 下 `./gradlew assembleDebug`；JVM 单测 `./gradlew :protocol:test`。同一工程不要并发跑多个 Gradle 构建（会互相等锁）。
+- 构建：在 `android/` 下 `./gradlew assembleDebug`；JVM 单测 `./gradlew :protocol:test`。C daemon 由 AGP 的 CMake/NDK 构建（SDK 里需要 `cmake;3.22.1`），静态可执行文件进入 APK assets。同一工程不要并发跑多个 Gradle 构建（会互相等锁）。
 - 迭代时只跑相关模块的编译与测试，完整构建在一批结束时跑一次。
 - 当前没有接入真机；模拟器镜像在 SDK `system-images/`（android-36 google_apis 可 `adb root`）。端到端验证用 AVD `tekit36`（android-36 google_apis x86_64，默认 `emulator-5556`）跑 `"C:\Program Files\Git\bin\bash.exe" tools/e2e/run.sh`（PowerShell 里的 `bash` 可能是 WSL，不能直接用）：构建安装 App 与 androidTest APK、按场景起停 daemon、逐场景输出 PASS/FAIL；不要动其他 AVD。默认 non-interactive，不使用 Computer Use 抢鼠标、键盘或切窗口。
 - Python 用 `C:\src\depot_tools\python3.bat`；不用 WindowsApps 空别名。

@@ -10,12 +10,11 @@ import app.tekit.protocol.NodeIds
 import app.tekit.protocol.NodeState
 import app.tekit.protocol.NodeStatus
 import app.tekit.protocol.PingReport
-import app.tekit.protocol.ReadFileParams
+import app.tekit.protocol.PrivInfo
 import app.tekit.protocol.ResolveUidResult
 import app.tekit.protocol.Role
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
-import app.tekit.protocol.WriteFileParams
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -24,7 +23,6 @@ internal class EngOperations(
     private val supervisor: Supervisor,
     private val adb: AdbLink,
     private val cmdSrv: CmdSrvLink,
-    private val priv: PrivForwarder,
     private val mdm: MdmOperations,
     private val bootstrap: EngBootstrap,
 ) {
@@ -36,17 +34,25 @@ internal class EngOperations(
         on(Methods.EngResolveUid) { resolveUid(it.packageName) }
         on(Methods.EngSetAlwaysOnVpn, alwaysOnVpn::set)
         on(Methods.EngGetAlwaysOnVpn) { alwaysOnVpn.get() }
-        on(Methods.EngStartCmdSrv) { cmdSrv.ensureOnline() }
+        on(Methods.EngStartCmdSrv) {
+            cmdSrv.ensureOnline()
+            Unit
+        }
         on(Methods.EngStopCmdSrv) { cmdSrv.stop() }
         on(Methods.EngStopAdb) { adb.stop() }
-        on(Methods.EngOpenPriv) { priv.open(it.packageName) }
-        on(Methods.EngClosePriv) { cmdSrv.peerIfOnline().call(Methods.CmdSrvClosePriv, it) }
-        on(Methods.EngPrivWhoami) { priv.forward(it.packageName, Methods.PrivWhoami, Unit) }
+        on(Methods.EngOpenPriv) { openPriv(it.packageName) }
+        on(Methods.EngClosePriv) { cmdSrv.closePriv(it.packageName) }
+        on(Methods.EngPrivWhoami) {
+            openPriv(it.packageName)
+            cmdSrv.whoami(it.packageName)
+        }
         on(Methods.EngWriteFile) {
-            priv.forward(it.packageName, Methods.PrivWriteFile, WriteFileParams(it.path, it.content))
+            openPriv(it.packageName)
+            cmdSrv.writeFile(it.packageName, it.path, it.content)
         }
         on(Methods.EngReadFile) {
-            priv.forward(it.packageName, Methods.PrivReadFile, ReadFileParams(it.path))
+            openPriv(it.packageName)
+            cmdSrv.readFile(it.packageName, it.path)
         }
 
         on(Methods.EngDeviceInfo) { EngDeviceInfo.read() }
@@ -59,8 +65,11 @@ internal class EngOperations(
         on(Methods.EngReboot) { EngReboot.reboot() }
     }
 
+    private suspend fun openPriv(packageName: String): PrivInfo =
+        cmdSrv.openPriv(packageName, resolveUid(packageName).uid)
+
     private fun resolveUid(packageName: String): ResolveUidResult = Framework.call("package manager query failed") {
-        ResolveUidResult(packageName, Framework.packageUid(packageName, 0))
+        ResolveUidResult(packageName, Framework.packageUid(packageName, USER_ID))
     }
 
     private suspend fun pingAll(): List<PingReport> = coroutineScope {
@@ -76,14 +85,16 @@ internal class EngOperations(
             val result = when (node.role) {
                 Role.ENG -> return PingReport(node.id, DaemonEnv.ping(Role.ENG), 0, null)
                 Role.ADB -> adb.call(Methods.Ping, Unit)
-                Role.CMDSRV -> cmdSrv.peerIfOnline().call(Methods.Ping, Unit)
-                Role.CMDSRV_PRIV -> priv.forward(
-                    node.id.removePrefix(NodeIds.priv("")), Methods.Ping, Unit,
-                )
+                Role.CMDSRV -> cmdSrv.ping()
+                Role.CMDSRV_PRIV -> cmdSrv.pingPriv(node.id.removePrefix(NodeIds.priv("")))
             }
             PingReport(node.id, result, SystemClock.elapsedRealtime() - startedAt, null)
         } catch (e: RpcException) {
             PingReport(node.id, null, null, e.toError())
         }
+    }
+
+    private companion object {
+        const val USER_ID = 0
     }
 }

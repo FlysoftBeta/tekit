@@ -1,51 +1,52 @@
 package app.tekit.daemon.eng
 
+import app.tekit.daemon.common.Framework
 import app.tekit.daemon.common.MdmTargets
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmApp
-import app.tekit.protocol.MdmDeleteCount
 import app.tekit.protocol.MdmDeleteResult
 import app.tekit.protocol.MdmPackages
-import app.tekit.protocol.MdmRowResult
 import app.tekit.protocol.MdmWriteResult
-import app.tekit.protocol.Methods
-import app.tekit.protocol.PackageParams
 import app.tekit.protocol.RpcException
 
 /**
- * MDM database operations for the App. A cmdsrvpriv can only reach the database of its own
- * package, so each operation runs once per MDM application and the results are merged here.
+ * MDM database operations for the App. The native cmdsrv starts one setuid cmdsrvpriv per MDM
+ * package, so each operation runs once per target and the results are merged here. eng resolves
+ * the UIDs because the native command chain has no PackageManager.
  */
-internal class MdmOperations(private val priv: PrivForwarder) {
+internal class MdmOperations(private val cmdSrv: CmdSrvLink) {
     suspend fun upsert(app: MdmApp): MdmWriteResult {
-        val (store, service) = onBothTargets("mdmUpsert") { target ->
-            priv.forward(target, Methods.PrivMdmUpsert, app).rowId
+        val (store, service) = onBothTargets("mdmUpsert") { target, uid ->
+            cmdSrv.upsertMdm(target, uid, app)
         }
         return MdmWriteResult(store, service)
     }
 
     suspend fun remove(packageName: String): MdmDeleteResult {
-        val params = PackageParams(packageName)
-        val (store, service) = onBothTargets("mdmRemove") { target ->
-            priv.forward(target, Methods.PrivMdmRemove, params).deleted
+        val (store, service) = onBothTargets("mdmRemove") { target, uid ->
+            cmdSrv.removeMdm(target, uid, packageName)
         }
         return MdmDeleteResult(store, service)
     }
 
     /** Only packages present in both databases count as fully managed. */
     suspend fun packages(): MdmPackages {
-        val (store, service) = onBothTargets("mdmPackages") { target ->
-            priv.forward(target, Methods.PrivMdmPackages, Unit).packages
+        val (store, service) = onBothTargets("mdmPackages") { target, uid ->
+            cmdSrv.listMdmPackages(target, uid)
         }
         val serviceSet = service.toSet()
         return MdmPackages(store.filter { it in serviceSet })
     }
 
-    private suspend fun <R> onBothTargets(operation: String, call: suspend (String) -> R): Pair<R, R> {
+    private suspend fun <R> onBothTargets(
+        operation: String,
+        call: suspend (target: String, uid: Int) -> R,
+    ): Pair<R, R> {
         val results = mutableListOf<R>()
         for (target in MdmTargets.all) {
+            val uid = Framework.packageUid(target, USER_ID)
             try {
-                results += call(target)
+                results += call(target, uid)
             } catch (failure: RpcException) {
                 if (results.isEmpty()) throw failure
                 val completed = MdmTargets.all.take(results.size).joinToString { it.removePrefix("com.iflytek.mdm") }
@@ -58,5 +59,9 @@ internal class MdmOperations(private val priv: PrivForwarder) {
             }
         }
         return results[0] to results[1]
+    }
+
+    private companion object {
+        const val USER_ID = 0
     }
 }

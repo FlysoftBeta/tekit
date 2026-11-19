@@ -40,12 +40,11 @@ object EngMain {
                 on(Methods.Ping) { DaemonEnv.ping(Role.ENG) }
             }
             val adb = AdbLink(scope, supervisor, peerHandlers)
-            val cmdSrv = CmdSrvLink(scope, supervisor, peerHandlers, CmdSktLauncher())
-            val priv = PrivForwarder(cmdSrv)
-            val mdm = MdmOperations(priv)
+            val cmdSrv = CmdSrvLink(scope, supervisor, CmdSktLauncher())
+            val mdm = MdmOperations(cmdSrv)
             val bootstrap = EngBootstrap(scope, mdm)
             val appHandlers = Handlers().also {
-                EngOperations(supervisor, adb, cmdSrv, priv, mdm, bootstrap).register(it)
+                EngOperations(supervisor, adb, cmdSrv, mdm, bootstrap).register(it)
             }
 
             try {

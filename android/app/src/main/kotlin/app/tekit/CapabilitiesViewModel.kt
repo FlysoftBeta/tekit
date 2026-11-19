@@ -89,7 +89,7 @@ internal class CapabilitiesViewModel(private val application: Application) : And
     }
 
     fun privWhoami() = runAction(Capability.CMDSRV_PRIV, Methods.EngPrivWhoami, packageParams()) {
-        ActionResult(application.getString(R.string.result_whoami, it.pid, it.uid, it.gid))
+        ActionResult(application.getString(R.string.result_whoami, it.pid, it.uid, it.gid, it.context))
     }
 
     fun closePriv() = runUnitAction(
@@ -160,6 +160,7 @@ internal class CapabilitiesViewModel(private val application: Application) : And
                 application.getString(identity.role.labelRes()),
                 identity.pid,
                 identity.uid,
+                identity.context,
             )
         }
         val error = report.error

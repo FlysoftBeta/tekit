@@ -19,7 +19,8 @@ bootstrap 期间 source of truth 是 boot installer 与 eng；App 安装并连�
 
 | 路径 | 写入者 | 用途 |
 | --- | --- | --- |
-| `/data/local/tmp/tekit.apk` | installer | bootstrap 期间 `app_process` 加载的 APK |
+| `/data/local/tmp/tekit.apk` | installer | bootstrap 期间 `app_process` 加载的 APK；内含 `assets/cmdsrv/<abi>/tekit-cmdsrv` |
+| `/data/local/tmp/tekit-cmdsrv` | eng | 从 APK asset 解压出的静态 C cmdsrv/cmdsrvpriv 二进制 |
 | `/data/local/tmp/tekit-eng-bootstrap` | installer | 启动 bootstrap eng 的脚本 |
 | `/data/local/tmp/tekit-bootstrap.json` | installer | `BootstrapConfig`，严格 JSON |
 | `/data/local/tmp/tekit-bootstrap-status.json` | eng | `BootstrapStatus`，installer 轮询 |
@@ -42,6 +43,8 @@ exec /system/bin/app_process -Djava.class.path="$(/system/bin/pm path app.tekit 
 ```
 
 两个脚本都由写入者 `chmod 0755`。状态文件由 eng 原子写入（临时文件 + rename），并设为 0644 以便 shell 读取。
+
+`cmdsrv` 不用启动脚本：eng 首次需要它时从自己加载的 APK 里读取 `assets/cmdsrv/<abi>/tekit-cmdsrv`，写到 `/data/local/tmp/tekit-cmdsrv` 并 `chmod 0755`，再由 `cmd_skt` 直接执行。boot installer 不需要额外推送这个二进制。
 
 ## bootstrap 配置
 
@@ -79,7 +82,7 @@ exec /system/bin/app_process -Djava.class.path="$(/system/bin/pm path app.tekit 
 3. 若状态文件已是 `COMPLETE` 且 `selfPackage` 已安装：保持 boot network 关闭，直接作为普通 daemon 运行。
 4. 写状态 `STARTING`。
 5. 启动 boot network，状态 `NETWORK_READY`。
-6. 对两个 MDM 包分别打开 cmdsrvpriv，把 `selfApp` 写入两个数据库（先删后插，幂等）。全部成功后状态 `MDM_WRITTEN`。
+6. eng 解析两个 MDM 包的 UID，经 `cmd_skt` 拉起静态 C cmdsrv，再由 cmdsrv fork 出 setuid 的 cmdsrvpriv，把 `selfApp` 写入两个数据库（先删后插，幂等）。全部成功后状态 `MDM_WRITTEN`。
 7. 每秒检查 `selfPackage` 是否已安装；安装后状态 `APP_INSTALLED`。
 8. 保持 boot network 运行，等待 App 调 `eng.bootstrapComplete`（App 会先把自己的 VPN 启动起来）。
 9. 拆除 boot network（只删自己加的 iptables 规则），状态 `COMPLETE`。
