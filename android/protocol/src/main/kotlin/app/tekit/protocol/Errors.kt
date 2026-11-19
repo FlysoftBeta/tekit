@@ -10,7 +10,6 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class ErrorCode(val mayHaveExecuted: Boolean) {
     @SerialName("unavailable") UNAVAILABLE(false),
-    @SerialName("unsupported_mode") UNSUPPORTED_MODE(false),
     @SerialName("bad_request") BAD_REQUEST(false),
     @SerialName("unknown_method") UNKNOWN_METHOD(false),
     @SerialName("not_found") NOT_FOUND(false),

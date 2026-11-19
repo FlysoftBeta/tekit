@@ -10,7 +10,6 @@ enum class NodeState {
     @SerialName("online") ONLINE,
     @SerialName("stopping") STOPPING,
     @SerialName("failed") FAILED,
-    @SerialName("unavailable") UNAVAILABLE,
 }
 
 object NodeIds {
@@ -35,4 +34,4 @@ data class NodeStatus(
 
 /** Immutable view of the whole daemon topology, owned and published by eng. */
 @Serializable
-data class TopologySnapshot(val mode: WorkMode, val revision: Long, val nodes: List<NodeStatus>)
+data class TopologySnapshot(val revision: Long, val nodes: List<NodeStatus>)

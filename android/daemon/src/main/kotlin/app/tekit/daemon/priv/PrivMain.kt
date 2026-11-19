@@ -34,8 +34,9 @@ object PrivMain {
         val output = FileOutputStream(FileDescriptor.out)
         System.setOut(System.err)
 
+        val packageName = args.getOrNull(1)
         val uid = args.getOrNull(3)?.toIntOrNull()
-        if (args.size != 4 || args[0] != "--package" || args[1].isBlank() ||
+        if (args.size != 4 || args[0] != "--package" || packageName.isNullOrBlank() ||
             args[2] != "--uid" || uid == null || uid < 10_000
         ) {
             Log.e(tag, "usage: PrivMain --package <pkg> --uid <uid>")
@@ -61,14 +62,14 @@ object PrivMain {
         exitProcess(runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             try {
-                serve(transport, scope)
+                serve(transport, packageName, scope)
             } finally {
                 scope.cancel()
             }
         })
     }
 
-    private suspend fun serve(transport: FrameTransport, scope: CoroutineScope): Int {
+    private suspend fun serve(transport: FrameTransport, packageName: String, scope: CoroutineScope): Int {
         val handshakeTransport = object : FrameTransport by transport {
             override fun close() {
                 // The standard-input stream borrows fd 0 and close cannot interrupt its read.
@@ -92,6 +93,9 @@ object PrivMain {
             on(Methods.PrivWhoami) { Identity(Os.getuid(), Os.getgid(), Os.getpid()) }
             on(Methods.PrivWriteFile, PrivFiles::write)
             on(Methods.PrivReadFile, PrivFiles::read)
+            on(Methods.PrivMdmUpsert) { MdmDatabases.upsert(packageName, it) }
+            on(Methods.PrivMdmRemove) { MdmDatabases.remove(packageName, it.packageName) }
+            on(Methods.PrivMdmPackages) { MdmDatabases.packages(packageName) }
         }
         val peer = RpcPeer("cmdsrv", transport, handlers, {}, scope)
         peer.start()

@@ -8,8 +8,6 @@ app=app.tekit
 runner=$app.test/androidx.test.runner.AndroidJUnitRunner
 tests=$app.e2e
 image='system-images;android-36;google_apis;x86_64'
-direct=http://connectivitycheck.gstatic.com/generate_204
-demo=/data/data/$app/files/tekit-demo.txt
 failures=0
 
 die() { echo "ERROR: $*" >&2; exit 1; }
@@ -100,8 +98,9 @@ no_daemons() {
     return 1
 }
 
-kill_daemon tekit-eng && kill_daemon tekit-adb &&
-    no_daemons '^tekit-(eng$|adb$|cmdsrv$|priv[:])' || die "Old daemons did not exit."
+kill_daemon tekit-eng && kill_daemon tekit-adb && kill_daemon tekit-cmd-skt &&
+    kill_daemon tekit-cmdsrv && no_daemons '^tekit-(eng$|adb$|cmd-skt$|cmdsrv$|priv[:])' ||
+    die "Old daemons did not exit."
 adb install -r -t "$(host_path "$repo/android/app/build/outputs/apk/debug/app-debug.apk")" &&
     adb install -r -t "$(host_path "$repo/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk")" ||
     die "APK installation failed."
@@ -110,7 +109,9 @@ apk=$(apk_path "$app")
 test_apk=$(apk_path "$app.test")
 uid=$(adb shell pm list packages -U "$app" | tr -d '\r' | sed -n "s/^package:app\.tekit uid:\([0-9]*\)$/\1/p")
 [[ -n $apk && -n $test_apk && -n $uid ]] || die "Unable to resolve installed APKs or App UID."
-adb shell "run-as $app sh -c 'rm -f cache/e2e-*-ready cache/e2e-*-resume'" || die "Cannot clear old checkpoints."
+adb shell pm clear "$app" >/dev/null || die "Cannot clear the App data."
+adb shell "run-as $app sh -c 'rm -f cache/e2e-*-ready cache/e2e-*-resume cache/e2e-apk-*; mkdir -p files; echo seed > files/e2e-file.txt'" ||
+    die "Cannot prepare the App files."
 
 start_daemon() {
     local name=$1 role=$2 identity=$3 command
@@ -120,6 +121,12 @@ start_daemon() {
     else
         adb shell "$command"
     fi
+}
+
+start_fake_cmd_skt() {
+    local command
+    command="nohup app_process -Djava.class.path=$test_apk /system/bin --nice-name=tekit-cmd-skt app.tekit.e2e.FakeCmdSkt < /dev/null > /dev/null 2>&1 &"
+    adb shell "$command"
 }
 
 start_activity() { adb shell am start -W -n "$app/.MainActivity" >>"$logs/activity.log"; }
@@ -180,42 +187,52 @@ await_checkpoint() {
 
 resume() { adb shell "run-as $app touch cache/e2e-$1-resume"; }
 
-root_tests=RootDaemonTest
-adb_tests=AdbModeTest
-vpn_tests=VpnTest
+shell_client() {
+    adb shell "su 2000 timeout -k 1s 10s app_process -Djava.class.path=$test_apk /system/bin app.tekit.e2e.ShellHttpClient '$1'"
+}
 
-start_activity && start_daemon eng eng.EngMain root &&
-    test_method "$root_tests" rootAttachedWithoutAdb
-root_status=$?
-start_daemon adb adb.AdbMain shell && test_method "$root_tests" adbOnline
-adb_status=$?
-result 1 "$((root_status || adb_status))" "ROOT eng, adb discovered, cmdsrv OFFLINE (rootAttachedWithoutAdb.log, adbOnline.log)"
+route_output() { shell_client "$1" 2>"$2.err" | tr -d '\r' >"$2"; }
 
-test_method "$root_tests" resolveAppUid
-result 2 "$?" "eng.resolveUid agrees with package manager (uid $uid)"
+expect_route() {
+    local url=$1 status=$2 body=$3 log=$4
+    route_output "$url" "$log" && [[ $(sed -n '1p' "$log") == "status=$status" ]] || return 1
+    [[ -z $body || $(sed '1d' "$log") == "$body" ]]
+}
 
-test_method "$root_tests" packageFileAndIdentity
+start_fake_cmd_skt && sleep 1
+start_daemon adb adb.AdbMain shell && sleep 1
+start_daemon eng eng.EngMain root && start_activity &&
+    test_method EngTest eng10EngAttached
+result 1 "$?" "eng attaches to the App (eng10EngAttached.log)"
+
+test_method EngTest eng11AdbOnline
+result 2 "$?" "adb daemon ONLINE as uid 2000 (eng11AdbOnline.log)"
+
+test_method EngTest eng12ResolveUid
+result 3 "$?" "eng.resolveUid agrees with package manager (uid $uid)"
+
+test_method EngTest eng13PackageFileAndIdentity
 file_status=$?
-owner=$(adb shell "stat -c '%u' '$demo'" 2>"$logs/stat.log" | tr -d '\r')
+owner=$(adb shell "stat -c '%u' /data/data/$app/files/e2e-file.txt" 2>"$logs/stat.log" | tr -d '\r')
 [[ $owner == "$uid" ]]
 owner_status=$?
-result 3 "$((file_status || owner_status))" "package file owner ${owner:-unknown}, read/write and priv identity (packageFileAndIdentity.log)"
+result 4 "$((file_status || owner_status))" "cmdsrv started through cmd_skt; package file owner ${owner:-unknown} (eng13PackageFileAndIdentity.log)"
 
-test_method "$root_tests" pingAllNodes
-result 4 "$?" "ping results for eng, adb, cmdsrv and priv (pingAllNodes.log)"
+test_method EngTest eng14PingAllNodes
+result 5 "$?" "ping results for eng, adb, cmdsrv and priv (eng14PingAllNodes.log)"
 
-test_method "$root_tests" closePriv && no_daemons '^tekit-priv:'
+test_method EngTest eng15ClosePriv && no_daemons '^tekit-priv:'
 priv_status=$?
-test_method "$root_tests" stopCmdSrv && no_daemons '^tekit-cmdsrv$'
-result 5 "$((priv_status || $?))" "close/stop removed topology nodes and processes (closePriv.log, stopCmdSrv.log)"
+test_method EngTest eng16StopCmdSrv && no_daemons '^tekit-cmdsrv$'
+result 6 "$((priv_status || $?))" "close/stop removed topology nodes and processes (eng15ClosePriv.log, eng16StopCmdSrv.log)"
 
-kill_daemon tekit-adb && test_method "$root_tests" adbOffline
+kill_daemon tekit-adb && test_method EngTest eng17AdbOffline
 offline_status=$?
-start_daemon adb adb.AdbMain shell && test_method "$root_tests" adbOnline
-result 6 "$((offline_status || $?))" "adb OFFLINE/UNAVAILABLE then ONLINE (adbOffline.log, adbOnline.log)"
+start_daemon adb adb.AdbMain shell && sleep 1 && test_method EngTest eng11AdbOnline
+result 7 "$((offline_status || $?))" "adb OFFLINE then ONLINE; UID resolution survives adb loss (eng17AdbOffline.log)"
 
 crash_log="$logs/eng-crash.log"
-instrument "$crash_log" "$tests.$root_tests#engCrashDisconnects,$tests.$root_tests#engRestartReattaches" &
+instrument "$crash_log" "$tests.EngTest#eng18EngCrashDisconnects,$tests.EngTest#eng19EngRestartReattaches" &
 crash_job=$!
 crash_status=0
 reattach_status=0
@@ -242,101 +259,43 @@ else
     reattach_status=1
 fi
 wait "$crash_job" || crash_status=1
-passed "$crash_log" engCrashDisconnects && passed "$crash_log" engRestartReattaches || crash_status=1
-result 7 "$((crash_status || reattach_status))" "SIGKILL cleanup and reattach in App pid ${old_app_pid:-unknown} (eng-crash.log)"
+passed "$crash_log" eng18EngCrashDisconnects && passed "$crash_log" eng19EngRestartReattaches || crash_status=1
+result 8 "$((crash_status || reattach_status))" "SIGKILL cleanup and reattach in App pid ${old_app_pid:-unknown} (eng-crash.log)"
 
-root_screen() {
-    local log=$1
-    dump_app_screen "$log" &&
-        grep -Fq 'text="ROOT"' "$log" && grep -Fq 'text="eng"' "$log"
-}
-
-wait_root_screen() {
-    local log=$1 deadline=$((SECONDS + 12))
-    while (( SECONDS < deadline )); do
-        root_screen "$log" && return 0
-    done
-    return 1
-}
-
-force_stop_check() {
-    local eng_pid app_pid
-    eng_pid=$(adb shell pidof tekit-eng | tr -d '\r') && [[ -n $eng_pid ]] || return 1
-    start_activity && wait_root_screen "$logs/uid-observer-before.xml" || return 1
-    app_pid=$(adb shell pidof "$app" | tr -d '\r') && [[ -n $app_pid ]] || return 1
-    adb shell am force-stop "$app" && start_activity && wait_root_screen "$logs/uid-observer-after.xml" || return 1
-    [[ -n $(adb shell pidof "$app") &&
-       $(adb shell pidof "$app" | tr -d '\r') != "$app_pid" &&
-       $(adb shell pidof tekit-eng | tr -d '\r') == "$eng_pid" ]]
-}
-
-force_stop_check
-result 8 "$?" "activity showed ROOT after force-stop with same eng (uid-observer-after.xml)"
-
-kill_daemon tekit-eng && no_daemons '^tekit-eng$' &&
-    start_daemon eng eng.EngMain shell && test_method "$adb_tests" shellModeDisablesWrites
-result 9 "$?" "shell eng ADB, cmdsrv UNAVAILABLE, write and always-on UNSUPPORTED_MODE (shellModeDisablesWrites.log)"
-
-shell_client() {
-    adb shell "su 2000 timeout -k 1s 10s app_process -Djava.class.path=$test_apk /system/bin app.tekit.e2e.ShellHttpClient '$1'"
-}
-
-route_output() { shell_client "$1" 2>"$2.err" | tr -d '\r' >"$2"; }
-
-expect_route() {
-    local url=$1 status=$2 body=$3 log=$4
-    route_output "$url" "$log" && [[ $(sed -n '1p' "$log") == "status=$status" ]] || return 1
-    [[ -z $body || $(sed '1d' "$log") == "$body" ]]
-}
-
-local_routes() {
-    local prefix=$1 status=0
-    expect_route http://example.com/ok 200 '{"code":200}' "$logs/$prefix-http" || status=1
-    expect_route https://example.com/ok 200 '{"code":200}' "$logs/$prefix-https" || status=1
-    expect_route https://reject.example.com/reject 403 '' "$logs/$prefix-reject" || status=1
-    expect_route https://example.com/echo 200 '' "$logs/$prefix-echo" &&
-        [[ $(sed -n '2p' "$logs/$prefix-echo") == 'GET /echo' ]] &&
-        grep -Fixqi 'X-Tekit-E2E: shell' "$logs/$prefix-echo" || status=1
-    return "$status"
-}
-
-kill_daemon tekit-eng && no_daemons '^tekit-eng$' && start_daemon eng eng.EngMain root ||
-    echo "Could not restart ROOT eng." >&2
-adb shell cmd appops set "$app" ACTIVATE_VPN default || die "Cannot reset the test app's VPN consent."
-expect_route "$direct" 204 '' "$logs/direct-without-vpn"
-baseline=$?
 vpn_log="$logs/vpn.log"
-instrument "$vpn_log" "$tests.$vpn_tests" &
+instrument "$vpn_log" "$tests.VpnTest" &
 vpn_job=$!
-appops_status=1
-routes_status=1
+apk_routes_status=1
+mock_status=0
+reject_status=0
 reload_status=1
 stop_status=1
-direct_evidence=
 tun=
 if await_checkpoint vpn-routes "$vpn_job" vpn-reload vpn-stopped; then
-    adb shell cmd appops get "$app" ACTIVATE_VPN >"$logs/appops.log" &&
-        grep -q 'ACTIVATE_VPN: allow' "$logs/appops.log"
-    appops_status=$?
+    md5=$(adb shell "run-as $app cat cache/e2e-apk-md5" | tr -d '\r') || md5=
+    [[ -n $md5 ]]
+    apk_routes_status=$?
+    expect_route "http://example.com/tekit/apk/$md5.apk" 200 'tekit e2e apk' "$logs/apk-route" || apk_routes_status=1
+    expect_route "http://api.changyan.com/mdm/sendMessageV3" 200 '{"message":"","class":"com.iflytek.edu.mdm.model.ResultModel","status":"200"}' \
+        "$logs/mdm-mock" || mock_status=1
+    expect_route "http://api.changyan.com/mdm/dev/queryApplicationByConditionV7" 403 'Forbidden' \
+        "$logs/mdm-reject" || reject_status=1
     adb shell ip -o address show >"$logs/ip-running.log"
     tun=$(awk '$4 == "172.19.0.1/30" { print $2; exit }' "$logs/ip-running.log")
-    local_routes routes
-    routes_status=$?
-    if expect_route "$direct" 204 '' "$logs/direct-with-vpn"; then
-        direct_evidence="DIRECT 204"
-    elif (( baseline != 0 )) && grep -Eq 'UnknownHostException|SocketTimeoutException|ConnectException|NoRouteToHostException|SocketException' "$logs/direct-without-vpn.err"; then
-        direct_evidence="DIRECT unavailable before VPN (direct-without-vpn.err)"
-    else
-        direct_evidence="DIRECT failed (direct-with-vpn)"
-        routes_status=1
-    fi
-    resume vpn-routes || routes_status=1
+    resume vpn-routes || apk_routes_status=1
 fi
+result 9 "$apk_routes_status" "APK served from the local cache through the VPN MITM (apk-route)"
+result 10 "$((mock_status || reject_status))" "MDM mock and reject routes (mdm-mock, mdm-reject)"
+
 if await_checkpoint vpn-reload "$vpn_job" vpn-stopped; then
-    local_routes reload
+    expect_route "http://example.com/tekit/apk/$md5.apk" 200 'tekit e2e apk' "$logs/apk-route-reload" &&
+        expect_route "http://api.changyan.com/mdm/sendMessageV3" 200 "" "$logs/mdm-reload" &&
+        expect_route "http://api.changyan.com/mdm/dev/queryApplicationByConditionV7" 403 "" "$logs/mdm-reload-reject"
     reload_status=$?
     resume vpn-reload || reload_status=1
 fi
+result 11 "$reload_status" "routes stay live after a profile reload (reload-*)"
+
 if await_checkpoint vpn-stopped "$vpn_job"; then
     if adb shell ip -o link show >"$logs/ip-stopped.log" && [[ -n $tun ]] &&
         ! awk -v tun="$tun:" '$2 == tun { found=1 } END { exit !found }' "$logs/ip-stopped.log"; then
@@ -346,17 +305,18 @@ if await_checkpoint vpn-stopped "$vpn_job"; then
 fi
 wait "$vpn_job" || echo "VPN instrumentation command failed." >&2
 
-passed "$vpn_log" vpn10aSetsAlwaysOn && passed "$vpn_log" vpn10bReadsAlwaysOn &&
-    passed "$vpn_log" vpn10cRunsWithoutConsent && (( appops_status == 0 ))
-result 10 "$?" "always-on set/read by root eng, consent-free start (vpn.log, appops.log)"
-passed "$vpn_log" vpn11ShellRoutes && (( routes_status == 0 ))
-result 11 "$?" "uid 2000 HTTP/TLS mocks, reject and echo; ${direct_evidence:-routes unavailable}"
-passed "$vpn_log" vpn12Controller
-result 12 "$?" "authenticated /version and bundled yacd /ui/ (vpn.log)"
-passed "$vpn_log" vpn13ProfileReload && (( reload_status == 0 ))
-result 13 "$?" "invalid profile unchanged, live rule reload and routes (vpn.log, reload-*)"
+passed "$vpn_log" vpn09aConfiguresTheProduct && passed "$vpn_log" vpn10aSetsAlwaysOn &&
+    passed "$vpn_log" vpn10bReadsAlwaysOn && passed "$vpn_log" vpn10cRunsWithoutConsent
+result 12 "$?" "config, always-on set/read and consent-free start (vpn.log)"
+passed "$vpn_log" vpn11ShellRoutes && passed "$vpn_log" vpn12Controller
+result 13 "$?" "ShellHttpClient routes, /version and bundled yacd (vpn.log)"
+passed "$vpn_log" vpn13ProfileReload
+result 14 "$?" "invalid profile unchanged and live rule reload (vpn.log)"
 passed "$vpn_log" vpn14aDisablesAlwaysOn && passed "$vpn_log" vpn14bStopsVpn && (( stop_status == 0 ))
-result 14 "$?" "always-on off and TUN teardown (vpn.log, ip-stopped.log)"
+result 15 "$?" "always-on off and TUN teardown (ip-stopped.log)"
+
+kill_daemon tekit-eng && kill_daemon tekit-adb && kill_daemon tekit-cmd-skt &&
+    no_daemons '^tekit-(eng$|adb$|cmd-skt$|cmdsrv$|priv[:])' || echo "WARN: daemons left running." >&2
 
 echo "$serial left running. Evidence: $logs"
 (( failures == 0 ))

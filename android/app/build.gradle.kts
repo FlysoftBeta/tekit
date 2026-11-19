@@ -34,6 +34,7 @@ kotlin.compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.J
 
 dependencies {
     implementation(project(":bridge"))
+    implementation(project(":protocol"))
     implementation(project(":vpn"))
     runtimeOnly(project(":daemon"))
     implementation(platform(libs.compose.bom))
@@ -46,6 +47,7 @@ dependencies {
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.core)
     implementation(libs.coroutines.android)
+    implementation(libs.okhttp)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.junit)
 }

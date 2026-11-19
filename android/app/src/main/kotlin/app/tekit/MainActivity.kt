@@ -16,6 +16,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -23,11 +24,16 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.tekit.protocol.NodeIds
 import app.tekit.ui.StatusChip
 import app.tekit.ui.TekitTheme
 import app.tekit.vpn.VpnController
@@ -47,6 +53,7 @@ class MainActivity : ComponentActivity() {
 
 private enum class Destination(val label: Int, val icon: Int) {
     Topology(R.string.tab_topology, R.drawable.ic_topology),
+    Apps(R.string.tab_apps, R.drawable.ic_apps),
     Capabilities(R.string.tab_capabilities, R.drawable.ic_capabilities),
     Vpn(R.string.tab_vpn, R.drawable.ic_vpn),
 }
@@ -83,6 +90,17 @@ private fun TekitApp(
     var screen by rememberSaveable(stateSaver = screenSaver) { mutableStateOf<Screen>(Screen.Main) }
     var selected by rememberSaveable { mutableIntStateOf(Destination.Topology.ordinal) }
     val vpnState by VpnController.state.collectAsStateWithLifecycle()
+    val activation by EngineerModeActivation.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) EngineerModeActivation.refreshEnabled(context)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     when (screen) {
         Screen.Main -> MainScreen(
             apkPath = apkPath,
@@ -90,6 +108,12 @@ private fun TekitApp(
             onSelect = { selected = it },
             capabilities = capabilities,
             vpnState = vpnState,
+            activation = activation,
+            onActivate = {
+                EngineerModeActivation.refreshEnabled(context)
+                EngineerModeActivation.start(context)
+            },
+            onAccessibilitySettings = { EngineerModeActivation.openAccessibilitySettings(context) },
             onDashboard = { screen = Screen.Dashboard },
             onProfile = { screen = Screen.ProfileEditor },
         )
@@ -109,11 +133,15 @@ private fun MainScreen(
     onSelect: (Int) -> Unit,
     capabilities: CapabilitiesViewModel,
     vpnState: VpnState,
+    activation: ActivationState,
+    onActivate: () -> Unit,
+    onAccessibilitySettings: () -> Unit,
     onDashboard: () -> Unit,
     onProfile: () -> Unit,
 ) {
     val engState by EngConnection.state.collectAsStateWithLifecycle()
     val engConnected = engState.connection is Connection.Connected
+    val product: ProductViewModel = viewModel()
     Scaffold(
         topBar = { TekitTopBar(engState) },
         bottomBar = {
@@ -131,7 +159,16 @@ private fun MainScreen(
     ) { padding ->
         val modifier = Modifier.padding(padding).consumeWindowInsets(padding)
         when (Destination.entries[selected]) {
-            Destination.Topology -> TopologyScreen(engState, vpnState, apkPath, modifier)
+            Destination.Topology -> TopologyScreen(
+                state = engState,
+                vpnState = vpnState,
+                apkPath = apkPath,
+                activation = activation,
+                onActivate = onActivate,
+                onAccessibilitySettings = onAccessibilitySettings,
+                modifier = modifier,
+            )
+            Destination.Apps -> AppsScreen(product, engConnected, modifier)
             Destination.Capabilities -> CapabilitiesScreen(capabilities, engConnected, modifier)
             Destination.Vpn -> {
                 val vpn: VpnViewModel = viewModel()
@@ -155,11 +192,11 @@ private fun MainScreen(
 @Composable
 private fun TekitTopBar(state: EngState) {
     val connected = state.connection is Connection.Connected
-    val mode = state.topology?.mode
+    val uid = state.topology?.nodes?.firstOrNull { it.id == NodeIds.ENG }?.uid
     val label = when {
         !connected -> stringResource(R.string.eng_disconnected)
-        mode == null -> stringResource(R.string.eng_connected)
-        else -> stringResource(R.string.eng_connected_mode, stringResource(mode.labelRes()))
+        uid != null -> stringResource(R.string.eng_connected_uid, uid)
+        else -> stringResource(R.string.eng_connected)
     }
     val colors = MaterialTheme.colorScheme
     TopAppBar(

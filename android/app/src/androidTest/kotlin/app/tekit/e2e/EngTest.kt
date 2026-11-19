@@ -10,7 +10,6 @@ import app.tekit.protocol.NodeIds
 import app.tekit.protocol.NodeState
 import app.tekit.protocol.PackageFileParams
 import app.tekit.protocol.PackageWriteParams
-import app.tekit.protocol.WorkMode
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -22,29 +21,30 @@ import org.junit.FixMethodOrder
 import org.junit.Test
 import org.junit.runners.MethodSorters
 
+/**
+ * Exercises the fixed daemon chain on an emulator. `cmd_skt` is provided by FakeCmdSkt, which the
+ * host driver starts as root, so eng really does start cmdsrv through the abstract command socket.
+ */
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
-class RootDaemonTest {
+class EngTest {
     @Test
-    fun rootAttachedWithoutAdb() = runBlocking {
+    fun eng10EngAttached() = runBlocking {
         val snapshot = topology()
-        assertEquals(WorkMode.ROOT, snapshot.mode)
         assertEquals(0, snapshot.node(NodeIds.ENG).uid)
         assertEquals(NodeState.ONLINE, snapshot.node(NodeIds.ENG).state)
-        assertEquals(NodeState.OFFLINE, snapshot.node(NodeIds.ADB).state)
         assertEquals(NodeState.OFFLINE, snapshot.node(NodeIds.CMDSRV).state)
-        evidence("ROOT eng ONLINE, adb and cmdsrv OFFLINE")
+        evidence("eng uid=0 ONLINE, cmdsrv OFFLINE")
     }
 
     @Test
-    fun adbOnline() = runBlocking {
+    fun eng11AdbOnline() = runBlocking {
         val adb = topology { it.hasState(NodeIds.ADB, NodeState.ONLINE) }.node(NodeIds.ADB)
         assertEquals(2000, adb.uid)
         evidence("adb ONLINE pid=${adb.pid} uid=${adb.uid}")
     }
 
     @Test
-    fun resolveAppUid() = runBlocking {
-        topology { it.hasState(NodeIds.ADB, NodeState.ONLINE) }
+    fun eng12ResolveUid() = runBlocking {
         val uid = EngConnection.call(Methods.EngResolveUid, appPackage).uid
         assertEquals(Process.myUid(), uid)
         val packageUid = requireNotNull(InstrumentationRegistry.getArguments().getString("appUid")).toInt()
@@ -53,26 +53,25 @@ class RootDaemonTest {
     }
 
     @Test
-    fun packageFileAndIdentity() = runBlocking {
-        topology { it.hasState(NodeIds.ADB, NodeState.ONLINE) }
+    fun eng13PackageFileAndIdentity() = runBlocking {
         val content = "tekit emulator verification\n"
-        val write = EngConnection.call(Methods.EngWriteFile, PackageWriteParams(APP, DEMO_PATH, content))
-        assertEquals(DEMO_PATH, write.path)
+        val write = EngConnection.call(Methods.EngWriteFile, PackageWriteParams(APP, E2E_FILE, content))
+        assertEquals(E2E_FILE, write.path)
         assertEquals(content.toByteArray().size.toLong(), write.bytes)
         val snapshot = topology {
             it.hasState(NodeIds.CMDSRV, NodeState.ONLINE) && it.hasState(privId, NodeState.ONLINE)
         }
-        val read = EngConnection.call(Methods.EngReadFile, PackageFileParams(APP, DEMO_PATH))
+        val read = EngConnection.call(Methods.EngReadFile, PackageFileParams(APP, E2E_FILE))
         assertEquals(content, read.content)
         val identity = EngConnection.call(Methods.EngPrivWhoami, appPackage)
         assertEquals(Process.myUid(), identity.uid)
         assertEquals(Process.myUid(), identity.gid)
         assertEquals(snapshot.node(privId).pid, identity.pid)
-        evidence("cmdsrv and $privId ONLINE, file round-trip, priv uid/gid=${identity.uid}/${identity.gid}")
+        evidence("cmdsrv started through cmd_skt, $privId ONLINE, file round-trip, priv uid/gid=${identity.uid}/${identity.gid}")
     }
 
     @Test
-    fun pingAllNodes() = runBlocking {
+    fun eng14PingAllNodes() = runBlocking {
         val snapshot = topology {
             it.hasState(NodeIds.ADB, NodeState.ONLINE) &&
                 it.hasState(NodeIds.CMDSRV, NodeState.ONLINE) && it.hasState(privId, NodeState.ONLINE)
@@ -91,7 +90,7 @@ class RootDaemonTest {
     }
 
     @Test
-    fun closePriv() = runBlocking {
+    fun eng15ClosePriv() = runBlocking {
         topology { it.hasState(privId, NodeState.ONLINE) }
         EngConnection.call(Methods.EngClosePriv, appPackage)
         topology { it.nodes.none { node -> node.id == privId } }
@@ -99,7 +98,7 @@ class RootDaemonTest {
     }
 
     @Test
-    fun stopCmdSrv() = runBlocking {
+    fun eng16StopCmdSrv() = runBlocking {
         topology { it.hasState(NodeIds.CMDSRV, NodeState.ONLINE) }
         EngConnection.call(Methods.EngStopCmdSrv, Unit)
         topology { it.hasState(NodeIds.CMDSRV, NodeState.OFFLINE) }
@@ -107,13 +106,15 @@ class RootDaemonTest {
     }
 
     @Test
-    fun adbOffline() = runBlocking {
+    fun eng17AdbOffline() = runBlocking {
         topology { it.hasState(NodeIds.ADB, NodeState.OFFLINE) }
-        expectRpcError(ErrorCode.UNAVAILABLE) { EngConnection.call(Methods.EngResolveUid, appPackage) }
+        // UID resolution goes through the package manager directly, so it keeps working.
+        assertEquals(Process.myUid(), EngConnection.call(Methods.EngResolveUid, appPackage).uid)
+        evidence("adb OFFLINE; eng.resolveUid still works")
     }
 
     @Test
-    fun engCrashDisconnects() = runBlocking {
+    fun eng18EngCrashDisconnects() = runBlocking {
         topology { it.hasState(NodeIds.ADB, NodeState.ONLINE) }
         val priv = EngConnection.call(Methods.EngOpenPriv, appPackage)
         val snapshot = topology { it.hasState(privId, NodeState.ONLINE) }
@@ -128,11 +129,10 @@ class RootDaemonTest {
     }
 
     @Test
-    fun engRestartReattaches() = runBlocking {
+    fun eng19EngRestartReattaches() = runBlocking {
         assertEquals(Connection.Disconnected, EngConnection.state.value.connection)
         hostCheck("restart-eng")
         val snapshot = topology { it.hasState(NodeIds.ADB, NodeState.ONLINE) }
-        assertEquals(WorkMode.ROOT, snapshot.mode)
         assertTrue(snapshot.hasState(NodeIds.CMDSRV, NodeState.OFFLINE))
         assertNotNull(snapshot.node(NodeIds.ENG).pid)
         evidence("Same App pid=${Process.myPid()} attached to eng pid=${snapshot.node(NodeIds.ENG).pid}")

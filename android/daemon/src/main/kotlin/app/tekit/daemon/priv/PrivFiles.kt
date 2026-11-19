@@ -19,25 +19,30 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.AccessDeniedException
-import java.nio.file.Files
 import java.nio.file.InvalidPathException
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.Paths
 
+/**
+ * File access of a cmdsrvpriv. The process runs as the target package but keeps the SELinux
+ * domain it was started in, which allows reading and overwriting files that already exist and
+ * forbids creating or listing anything. That is exactly the surface exposed here: no mkdir, no
+ * O_CREAT, no directory listing.
+ */
 internal object PrivFiles {
     private const val MAX_READ_BYTES = 512 * 1024
     private const val FILE_MODE = 0b110_110_110
-    private const val DIRECTORY_MODE = 0b111_111_111
 
     fun write(params: WriteFileParams): WriteFileResult {
         val path = absolutePath(params.path)
         val bytes = params.content.toByteArray(Charsets.UTF_8)
-        fileOperation(path) {
-            path.parent?.let(::createDirectories)
-            val flags = OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_TRUNC
-            withFile(path, flags) { fd ->
-                FileOutputStream(fd).use { it.write(bytes) }
+        fileOperation(path, missingIsNotFound = true) {
+            withFile(path, OsConstants.O_WRONLY or OsConstants.O_TRUNC) { fd ->
+                FileOutputStream(fd).run {
+                    write(bytes)
+                    flush()
+                }
             }
         }
         return WriteFileResult(params.path, bytes.size.toLong())
@@ -60,16 +65,15 @@ internal object PrivFiles {
     private fun readUtf8(fd: FileDescriptor, path: Path): String {
         if (Os.fstat(fd).st_size > MAX_READ_BYTES) throw readLimit(path)
         val bytes = ByteArray(MAX_READ_BYTES + 1)
-        return FileInputStream(fd).use { input ->
-            var length = 0
-            while (length < bytes.size) {
-                val count = input.read(bytes, length, bytes.size - length)
-                if (count == -1) break
-                length += count
-            }
-            if (length > MAX_READ_BYTES) throw readLimit(path)
-            String(bytes, 0, length, Charsets.UTF_8)
+        val input = FileInputStream(fd)
+        var length = 0
+        while (length < bytes.size) {
+            val count = input.read(bytes, length, bytes.size - length)
+            if (count == -1) break
+            length += count
         }
+        if (length > MAX_READ_BYTES) throw readLimit(path)
+        return String(bytes, 0, length, Charsets.UTF_8)
     }
 
     private fun readLimit(path: Path) = RpcException(ErrorCode.BAD_REQUEST, "$path exceeds 512 KiB")
@@ -82,25 +86,6 @@ internal object PrivFiles {
         }
         if (!path.isAbsolute) throw RpcException(ErrorCode.BAD_REQUEST, "path must be absolute")
         return path
-    }
-
-    private fun createDirectories(directory: Path) {
-        try {
-            createDirectory(directory)
-        } catch (failure: ErrnoException) {
-            val parent = directory.parent
-            if (failure.errno != OsConstants.ENOENT || parent == null) throw failure
-            createDirectories(parent)
-            createDirectory(directory)
-        }
-    }
-
-    private fun createDirectory(directory: Path) {
-        try {
-            Os.mkdir(directory.toString(), DIRECTORY_MODE)
-        } catch (failure: ErrnoException) {
-            if (failure.errno != OsConstants.EEXIST || !Files.isDirectory(directory)) throw failure
-        }
     }
 
     private inline fun <T> withFile(path: Path, flags: Int, operation: (FileDescriptor) -> T): T {

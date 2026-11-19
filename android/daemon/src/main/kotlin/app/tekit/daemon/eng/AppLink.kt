@@ -12,18 +12,20 @@ import android.util.Log
 import app.tekit.bridge.IEngListener
 import app.tekit.bridge.IEngService
 import app.tekit.daemon.common.DaemonEnv
+import app.tekit.daemon.common.Framework
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Events
 import app.tekit.protocol.Frame
 import app.tekit.protocol.FrameCodec
 import app.tekit.protocol.Handlers
-import app.tekit.protocol.Modes
+import app.tekit.protocol.Uids
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.TopologySnapshot
 import app.tekit.protocol.WireJson
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -34,7 +36,7 @@ internal class AppLink(
     private val supervisor: Supervisor,
     private val handlers: Handlers,
 ) {
-    private val callingPackage = if (DaemonEnv.uid == Modes.ROOT_UID) "root" else "com.android.shell"
+    private val callingPackage = if (DaemonEnv.uid == Uids.ROOT) "root" else "com.android.shell"
     private val engBinder = EngBinder()
     private val attachMutex = Mutex()
 
@@ -58,17 +60,30 @@ internal class AppLink(
             } catch (e: Exception) {
                 Log.e(engLogTag, "Could not register App UID observer", e)
             }
-            tryAttach()
+            // The App may be installed and started after eng, so attachment is also a discovery
+            // loop. The UID observer makes reattachment immediate; this loop covers cold starts.
+            while (true) {
+                attachMutex.withLock {
+                    val hasLiveListener = synchronized(listenerLock) {
+                        currentListener?.binder?.isBinderAlive == true
+                    }
+                    if (!hasLiveListener) tryAttachQuietly()
+                }
+                delay(1_000)
+            }
         }
     }
 
     private val uidObserver = object : IUidObserver.Stub() {
         override fun onUidActive(uid: Int) {
-            if (uid != appUid) return
+            // During bootstrap the App is installed after eng started, so the UID may only become
+            // resolvable now.
+            val expected = appUid ?: resolveAppUid() ?: return
+            if (uid != expected) return
             scope.launch(Dispatchers.IO) {
                 attachMutex.withLock {
                     val hasLiveListener = synchronized(listenerLock) { currentListener?.binder?.isBinderAlive == true }
-                    if (uid == appUid && !hasLiveListener) tryAttach()
+                    if (!hasLiveListener) tryAttach()
                 }
             }
         }
@@ -89,8 +104,23 @@ internal class AppLink(
         try {
             attach()
         } catch (e: Exception) {
-            Log.e(engLogTag, "Could not attach to the App", e)
+            Log.w(engLogTag, "Could not attach to the App", e)
         }
+    }
+
+    private fun tryAttachQuietly() {
+        try {
+            attach()
+        } catch (e: Exception) {
+            // Expected while the App is not installed yet or is still starting.
+            Log.d(engLogTag, "App is not attachable yet: ${e.message}")
+        }
+    }
+
+    private fun resolveAppUid(): Int? = try {
+        Framework.packageUid(Endpoints.APP_PACKAGE, USER_ID)
+    } catch (failure: app.tekit.protocol.RpcException) {
+        null
     }
 
     private fun attach() {

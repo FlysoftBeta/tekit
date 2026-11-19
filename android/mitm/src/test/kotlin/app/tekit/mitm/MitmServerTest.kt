@@ -45,14 +45,14 @@ class MitmServerTest {
 
     @Test
     fun unlistedSniGetsDefaultCertificate() = withServer { port ->
-        tlsTunnel(port, "foo.bar", BuiltinMitm.defaultCert) { tls ->
+        tlsTunnel(port, "foo.bar", "certs/default.pem") { tls ->
             assertEquals("CN=tekit-default", (tls.session.peerCertificates.first() as X509Certificate).subjectX500Principal.name)
         }
     }
 
     @Test
     fun withoutSniTlsRoutesByHostHeader() = withServer { port ->
-        tlsTunnel(port, null, BuiltinMitm.defaultCert) { tls ->
+        tlsTunnel(port, null, "certs/default.pem") { tls ->
             tls.send("GET /ok HTTP/1.1\r\nHost: example.com\r\n\r\n")
             assertEquals("""{"code":200}""", tls.getInputStream().readResponse().body)
         }
@@ -138,7 +138,7 @@ class MitmServerTest {
     fun handlerFailureUpgradeAndUpstreamFailureReturnHttpErrors() {
         val routes = RouteTable(listOf(Route("example.com", "/fail", RouteAction.Handler("fail") { error("handler failed") })))
         val upstream = OkHttpClient.Builder().addInterceptor { throw IOException("origin unavailable") }.build()
-        MitmServer(routes, BuiltinMitm.certs, BuiltinMitm.defaultCert, upstream).use { server ->
+        MitmServer(routes, TestMitm.certs, TestMitm.defaultCert, upstream = upstream).use { server ->
             tunnel(server.start(), "example.com:80") { client ->
                 val input = BufferedInputStream(client.getInputStream())
                 client.send("GET /fail HTTP/1.1\r\nHost: example.com\r\n\r\n")
@@ -237,7 +237,7 @@ class MitmServerTest {
         val body = ByteArray(8 * 1024 * 1024) { 'x'.code.toByte() }
         val action = RouteAction.Handler("largeResponse") { MitmResponse(200, emptyList(), body) }
         val routes = RouteTable(listOf(Route("example.com", "/large", action)))
-        MitmServer(routes, BuiltinMitm.certs, BuiltinMitm.defaultCert).use { server ->
+        MitmServer(routes, TestMitm.certs, TestMitm.defaultCert).use { server ->
             tlsTunnel(server.start(), "example.com", "certs/example.com.pem") { tls ->
                 tls.receiveBufferSize = 4096
                 tls.send("GET /large HTTP/1.1\r\nHost: example.com\r\n\r\n")
@@ -262,17 +262,103 @@ class MitmServerTest {
             client.send("CONNECT example.com HTTP/1.1\r\n\r\n")
             assertEquals(405, client.getInputStream().readResponse().status)
         }
-        MitmServer(BuiltinMitm.routes, BuiltinMitm.certs, "certs/missing.pem").use { invalid ->
-            assertThrows(RpcException::class.java) { invalid.start() }
-            assertThrows(IllegalStateException::class.java) { invalid.start() }
+        assertThrows(RpcException::class.java) {
+            MitmServer(TestMitm.routes, TestMitm.certs, CertSource.Resource("certs/missing.pem"))
         }
     }
 
+
+    @Test
+    fun transparentPlainHttpRoutesByHostHeader() = withTransparentServer { port ->
+        openSocket(port).use { client ->
+            client.send("GET /ok HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+            val response = client.getInputStream().readResponse()
+            assertEquals(200, response.status)
+            assertEquals("""{"code":200}""", response.body)
+        }
+    }
+
+    @Test
+    fun transparentTlsRoutesBySni() = withTransparentServer { port ->
+        transparentTls(port, "example.com", "certs/example.com.pem") { tls ->
+            assertEquals("http/1.1", tls.applicationProtocol)
+            tls.send("GET /ok HTTP/1.1\r\nHost: different.example\r\nConnection: close\r\n\r\n")
+            val response = BufferedInputStream(tls.getInputStream()).readResponse()
+            assertEquals(200, response.status)
+            assertEquals("""{"code":200}""", response.body)
+        }
+    }
+
+    @Test
+    fun transparentApkRouteServesTheLocalFile() {
+        val content = "apk bytes for the MDM download".toByteArray()
+        val file = java.nio.file.Files.createTempFile("tekit-apk", ".apk")
+        file.toFile().writeBytes(content)
+        val md5 = java.security.MessageDigest.getInstance("MD5").digest(content)
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        try {
+            val routes = BuiltinMitm.withApk("download.test", "/tekit/apk/", ApkFiles { requested ->
+                file.toFile().takeIf { requested == md5 }
+            })
+            MitmServer(routes, TestMitm.certs, TestMitm.defaultCert, mode = MitmMode.TRANSPARENT).use { server ->
+                val port = server.start()
+                openSocket(port).use { client ->
+                    client.send(
+                        "GET /tekit/apk/$md5.apk HTTP/1.1\r\nHost: download.test\r\n" +
+                            "Connection: close\r\n\r\n",
+                    )
+                    val response = client.getInputStream().readResponse()
+                    assertEquals(200, response.status)
+                    assertEquals("application/vnd.android.package-archive", response.headers["content-type"])
+                    assertEquals(content.size.toString(), response.headers["content-length"])
+                    assertEquals(String(content), response.body)
+                }
+                openSocket(port).use { client ->
+                    client.send(
+                        "GET /tekit/apk/${"0".repeat(32)}.apk HTTP/1.1\r\nHost: download.test\r\n" +
+                            "Connection: close\r\n\r\n",
+                    )
+                    assertEquals(404, client.getInputStream().readResponse().status)
+                }
+            }
+        } finally {
+            file.toFile().delete()
+        }
+    }
+
+    private fun withTransparentServer(block: (Int) -> Unit) {
+        MitmServer(TestMitm.routes, TestMitm.certs, TestMitm.defaultCert, mode = MitmMode.TRANSPARENT)
+            .use { block(it.start()) }
+    }
+
+    private fun transparentTls(port: Int, host: String, resource: String, block: (SSLSocket) -> Unit) {
+        val raw = openSocket(port)
+        val certificate = javaClass.getResourceAsStream("/$resource")!!.use {
+            CertificateFactory.getInstance("X.509").generateCertificate(it)
+        }
+        val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+            load(null, null)
+            setCertificateEntry("placeholder", certificate)
+        }
+        val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(store) }
+        val factory = SSLContext.getInstance("TLS").apply { init(null, trust.trustManagers, null) }.socketFactory
+        val tls = factory.createSocket(raw, host, 443, false) as SSLSocket
+        tls.use {
+            it.sslParameters = it.sslParameters.apply {
+                serverNames = listOf(SNIHostName(host))
+                applicationProtocols = arrayOf("h2", "http/1.1")
+                endpointIdentificationAlgorithm = "HTTPS"
+            }
+            it.startHandshake()
+            assertArrayEquals(certificate.encoded, it.session.peerCertificates.first().encoded)
+            block(it)
+        }
+    }
     private fun withServer(block: (Int) -> Unit) {
         builtinServer().use { block(it.start()) }
     }
 
-    private fun builtinServer() = MitmServer(BuiltinMitm.routes, BuiltinMitm.certs, BuiltinMitm.defaultCert)
+    private fun builtinServer() = MitmServer(TestMitm.routes, TestMitm.certs, TestMitm.defaultCert)
 
     private fun tlsTunnel(
         port: Int,
@@ -363,4 +449,28 @@ class MitmServerTest {
             append(byte.toChar())
         }
     }
+}
+
+private object TestMitm {
+    val routes = RouteTable(
+        listOf(
+            Route("example.com", "/ok", RouteAction.Mock(200, "application/json; charset=utf-8", """{"code":200}""")),
+            Route("reject.example.com", "/reject", RouteAction.Reject),
+            Route("example.com", "/echo", RouteAction.Handler("echo") { request ->
+                val body = buildString {
+                    appendLine("${request.method} ${request.target}")
+                    for ((name, value) in request.headers) {
+                        appendLine("$name: $value")
+                    }
+                }
+                MitmResponse(200, listOf("Content-Type" to "text/plain; charset=utf-8"), body.toByteArray())
+            }),
+        ),
+    )
+
+    val certs = listOf(
+        CertEntry("example.com", CertSource.Resource("certs/example.com.pem")),
+        CertEntry("*.example.com", CertSource.Resource("certs/example.com.pem")),
+    )
+    val defaultCert = CertSource.Resource("certs/default.pem")
 }

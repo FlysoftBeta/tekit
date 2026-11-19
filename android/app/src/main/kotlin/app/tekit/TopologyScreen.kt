@@ -13,7 +13,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.Card
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
@@ -36,7 +36,6 @@ import app.tekit.protocol.NodeState
 import app.tekit.protocol.NodeStatus
 import app.tekit.protocol.Role
 import app.tekit.protocol.TopologySnapshot
-import app.tekit.protocol.WorkMode
 import app.tekit.ui.StatusChip
 import app.tekit.vpn.VpnState
 import kotlinx.coroutines.launch
@@ -46,6 +45,9 @@ internal fun TopologyScreen(
     state: EngState,
     vpnState: VpnState,
     apkPath: String,
+    activation: ActivationState,
+    onActivate: () -> Unit,
+    onAccessibilitySettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val snapshot = state.topology
@@ -56,7 +58,12 @@ internal fun TopologyScreen(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         when {
-            state.connection == Connection.Disconnected -> launchInstructions(apkPath)
+            state.connection == Connection.Disconnected -> activationCard(
+                activation = activation,
+                onActivate = onActivate,
+                onAccessibilitySettings = onAccessibilitySettings,
+                apkPath = apkPath,
+            )
             snapshot != null -> topologyTree(snapshot, entries)
             else -> item {
                 Text(
@@ -76,31 +83,86 @@ internal fun TopologyScreen(
     }
 }
 
-private fun LazyListScope.launchInstructions(apkPath: String) {
+private fun LazyListScope.activationCard(
+    activation: ActivationState,
+    onActivate: () -> Unit,
+    onAccessibilitySettings: () -> Unit,
+    apkPath: String,
+) {
     item {
-        Card(Modifier.fillMaxWidth()) {
-            Text(
-                text = stringResource(R.string.eng_launch_instructions),
-                modifier = Modifier.padding(16.dp),
-                style = MaterialTheme.typography.bodyLarge,
-            )
+        OutlinedCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.activation_title), style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.activation_hint), style = MaterialTheme.typography.bodyMedium)
+                activation.message?.let { message ->
+                    Text(
+                        message,
+                        color = if (activation.step == ActivationStep.FAILED) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!activation.accessibilityEnabled) {
+                        Button(onClick = onAccessibilitySettings) {
+                            Text(stringResource(R.string.activation_enable_accessibility))
+                        }
+                    } else {
+                        val running = activation.step in runningSteps
+                        Button(onClick = onActivate, enabled = !running) {
+                            Text(
+                                stringResource(
+                                    if (activation.step == ActivationStep.FAILED) {
+                                        R.string.activation_retry
+                                    } else {
+                                        R.string.activation_start
+                                    },
+                                ),
+                            )
+                        }
+                    }
+                }
+                Text(
+                    stringResource(R.string.activation_script_missing),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
     item {
-        LaunchCommand(stringResource(R.string.eng_launch_command), apkPath, Endpoints.ENG_MAIN)
+        ManualCommand(
+            label = stringResource(R.string.activation_manual),
+            command = Endpoints.ENG_SCRIPT_PATH,
+            hint = stringResource(R.string.activation_manual_hint),
+        )
     }
     item {
-        LaunchCommand(stringResource(R.string.adb_launch_command), apkPath, Endpoints.ADB_MAIN)
+        ManualCommand(
+            label = stringResource(R.string.adb_launch_command),
+            command = stringResource(R.string.launch_command, apkPath, Endpoints.ADB_MAIN),
+        )
     }
 }
 
+private val runningSteps = setOf(
+    ActivationStep.OPENING_ENGINEER_MODE,
+    ActivationStep.DEBUG_LOG,
+    ActivationStep.ADB_SHELL,
+    ActivationStep.SCRIPT_PATH,
+    ActivationStep.START,
+    ActivationStep.WAITING_ENG,
+)
+
 @Composable
-private fun LaunchCommand(label: String, apkPath: String, mainClass: String) {
-    val command = stringResource(R.string.launch_command, apkPath, mainClass)
+private fun ManualCommand(label: String, command: String, hint: String? = null) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     OutlinedCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                 TextButton(
@@ -112,6 +174,9 @@ private fun LaunchCommand(label: String, apkPath: String, mainClass: String) {
                 ) {
                     Text(stringResource(R.string.copy_command))
                 }
+            }
+            hint?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             SelectionContainer {
                 Text(
@@ -146,14 +211,11 @@ private fun LazyListScope.topologyTree(snapshot: TopologySnapshot, entries: List
 
 @Composable
 private fun TopologySummary(snapshot: TopologySnapshot) {
-    Card(Modifier.fillMaxWidth()) {
+    OutlinedCard(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.padding(16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            SummaryValue(
-                R.string.topology_mode, stringResource(snapshot.mode.labelRes()), Modifier.weight(1f),
-            )
             SummaryValue(
                 R.string.topology_revision, snapshot.revision.toString(), Modifier.weight(1f),
             )
@@ -226,31 +288,18 @@ private fun NodeRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        role,
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Text(
-                        id,
-                        color = colors.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                    Text(role, style = MaterialTheme.typography.titleSmall)
+                    Text(id, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
                 NodeStateChip(state, stateLabel)
             }
             if (pid != null || uid != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     pid?.let {
-                        Text(
-                            stringResource(R.string.node_pid, it),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                        Text(stringResource(R.string.node_pid, it), style = MaterialTheme.typography.bodySmall)
                     }
                     uid?.let {
-                        Text(
-                            stringResource(R.string.node_uid, it),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                        Text(stringResource(R.string.node_uid, it), style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -273,14 +322,8 @@ private fun NodeStateChip(state: NodeState, @StringRes label: Int) {
         NodeState.STARTING, NodeState.STOPPING -> colors.tertiaryContainer to colors.onTertiaryContainer
         NodeState.OFFLINE -> colors.surfaceVariant to colors.onSurfaceVariant
         NodeState.FAILED -> colors.errorContainer to colors.onErrorContainer
-        NodeState.UNAVAILABLE -> colors.surfaceVariant to colors.onSurfaceVariant.copy(alpha = 0.38f)
     }
     StatusChip(stringResource(label), container, content)
-}
-
-internal fun WorkMode.labelRes(): Int = when (this) {
-    WorkMode.ROOT -> R.string.mode_root
-    WorkMode.ADB -> R.string.mode_adb
 }
 
 internal fun Role.labelRes(): Int = when (this) {
@@ -296,7 +339,6 @@ private fun NodeState.labelRes(): Int = when (this) {
     NodeState.STOPPING -> R.string.node_stopping
     NodeState.OFFLINE -> R.string.node_offline
     NodeState.FAILED -> R.string.node_failed
-    NodeState.UNAVAILABLE -> R.string.node_unavailable
 }
 
 @Preview(showBackground = true, widthDp = 400, heightDp = 560)
@@ -317,7 +359,7 @@ private fun TopologyTreePreview() {
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                topologyTree(TopologySnapshot(WorkMode.ROOT, 3, nodes), treeEntries(nodes))
+                topologyTree(TopologySnapshot(3, nodes), treeEntries(nodes))
                 item { VpnNode(VpnState.Running("127.0.0.1:9097", "", 12345)) }
             }
         }

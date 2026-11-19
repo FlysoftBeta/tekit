@@ -12,8 +12,6 @@ import app.tekit.protocol.Frame
 import app.tekit.protocol.FrameTransport
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.Handshake
-import app.tekit.protocol.Membership
-import app.tekit.protocol.Modes
 import app.tekit.protocol.NodeState
 import app.tekit.protocol.Role
 import app.tekit.protocol.RpcError
@@ -56,7 +54,6 @@ internal class CmdSrvLink(
     private val address = LocalSocketAddress(Endpoints.CMDSRV_SOCKET_NAME, LocalSocketAddress.Namespace.ABSTRACT)
 
     suspend fun ensureOnline(): RpcPeer {
-        requireSupportedMode()
         val result = mutex.withLock {
             when (val current = state) {
                 is State.Online -> return current.peer
@@ -72,7 +69,6 @@ internal class CmdSrvLink(
     }
 
     suspend fun peerIfOnline(): RpcPeer {
-        requireSupportedMode()
         return mutex.withLock {
             (state as? State.Online)?.peer
                 ?: throw RpcException(ErrorCode.UNAVAILABLE, "cmdsrv is not running")
@@ -80,7 +76,6 @@ internal class CmdSrvLink(
     }
 
     suspend fun stop() {
-        requireSupportedMode()
         val peer = mutex.withLock {
             val online = state as? State.Online ?: return
             if (!online.peer.isOpen) return
@@ -92,12 +87,6 @@ internal class CmdSrvLink(
             peer.shutdownAndClose()
         } finally {
             withContext(NonCancellable) { peerClosed(peer, peer.closed.await()) }
-        }
-    }
-
-    private fun requireSupportedMode() {
-        if (Modes.membership(supervisor.mode, Role.CMDSRV) == Membership.UNAVAILABLE) {
-            throw RpcException(ErrorCode.UNSUPPORTED_MODE, "cmdsrv is unavailable in ${supervisor.mode} mode")
         }
     }
 

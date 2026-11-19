@@ -39,7 +39,7 @@ internal data class CapabilitiesState(
     val actions: Map<Capability, ActionState> = emptyMap(),
 ) {
     val path: String
-        get() = customPath ?: "/data/data/$packageName/files/tekit-demo.txt"
+        get() = customPath ?: "/data/data/$packageName/files/capability.txt"
 
     operator fun get(capability: Capability): ActionState = actions[capability] ?: ActionState.Idle
 

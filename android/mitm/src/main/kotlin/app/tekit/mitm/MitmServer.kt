@@ -25,15 +25,24 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import kotlin.concurrent.thread
 
+/** How clients reach the server: an HTTP CONNECT proxy, or a transparently redirected TCP port. */
+enum class MitmMode {
+    CONNECT,
+    TRANSPARENT,
+}
+
 /**
- * Local HTTP CONNECT proxy on 127.0.0.1 that the VPN core sends diverted domains to. It
- * terminates TLS with the certificate chosen by SNI, applies [routes] per request and forwards
- * passthrough traffic to the origin.
+ * Local MITM server. In [MitmMode.CONNECT] it is the HTTP proxy the VPN core sends diverted
+ * domains to. In [MitmMode.TRANSPARENT] it is the target of an iptables REDIRECT and derives the
+ * destination from the TLS SNI or the HTTP Host header. Both modes share routing and TLS
+ * termination: the certificate is chosen by SNI, ALPN is forced to http/1.1, and requests are
+ * matched against [routes].
  */
 class MitmServer @JvmOverloads constructor(
     private val routes: RouteTable,
     private val certs: List<CertEntry>,
-    private val defaultCert: String,
+    private val defaultCert: CertSource? = null,
+    private val mode: MitmMode = MitmMode.CONNECT,
     private val upstream: OkHttpClient = productionClient(),
 ) : Closeable {
     private sealed interface State {
@@ -42,10 +51,18 @@ class MitmServer @JvmOverloads constructor(
         data object Closed : State
     }
 
+    private val tls: SSLSocketFactory = createTls()
     private var state: State = State.New
     private val clients = mutableSetOf<Client>()
     private val workers = Executors.newCachedThreadPool { task ->
         Thread(task, "tekit-mitm-client").apply { isDaemon = true }
+    }
+
+    private fun createTls(): SSLSocketFactory {
+        if (certs.isEmpty() && defaultCert == null) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "MITM has no certificate")
+        }
+        return tlsSocketFactory(certs, defaultCert ?: certs.first().source)
     }
 
     /** Binds an ephemeral loopback port, starts serving and returns the port. */
@@ -53,14 +70,13 @@ class MitmServer @JvmOverloads constructor(
     fun start(): Int {
         check(state == State.New) { "MITM server has already been started or closed" }
         try {
-            val tls = tlsSocketFactory(certs, defaultCert)
             val listener = try {
                 ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
             } catch (error: IOException) {
                 throw RpcException(ErrorCode.IO_ERROR, "Could not bind the MITM server", error)
             }
             state = State.Running(listener)
-            thread(name = "tekit-mitm-accept", isDaemon = true) { accept(listener, tls) }
+            thread(name = "tekit-mitm-accept", isDaemon = true) { accept(listener) }
             return listener.localPort
         } catch (error: Exception) {
             close()
@@ -81,7 +97,7 @@ class MitmServer @JvmOverloads constructor(
         upstream.connectionPool.evictAll()
     }
 
-    private fun accept(listener: ServerSocket, tls: SSLSocketFactory) {
+    private fun accept(listener: ServerSocket) {
         while (true) {
             val socket = try {
                 listener.accept()
@@ -99,41 +115,69 @@ class MitmServer @JvmOverloads constructor(
                     return
                 }
                 clients.add(client)
-                workers.execute { serveClient(client, socket, tls) }
+                workers.execute { serveClient(client, socket) }
             }
         }
     }
 
-    private fun serveClient(client: Client, socket: Socket, tls: SSLSocketFactory) {
+    private fun serveClient(client: Client, socket: Socket) {
         try {
-            val input = socket.getInputStream()
-            val output = socket.getOutputStream()
-            // Read the CONNECT head without prefetching tunnel bytes from the socket.
-            val connectTarget = acceptConnect(HttpReader(input), output) ?: return
-            when (val firstByte = input.read()) {
-                -1 -> return
-                0x16 -> {
-                    val secure = client.layerTls(tls, firstByte) ?: return
-                    secure.useClientMode = false
-                    secure.sslParameters = secure.sslParameters.apply {
-                        applicationProtocols = arrayOf("http/1.1")
-                    }
-                    secure.startHandshake()
-                    val reader = HttpReader(BufferedInputStream(secure.getInputStream()))
-                    val writer = BufferedOutputStream(secure.getOutputStream())
-                    serveHttp(client, reader, writer, "https", connectTarget, secure.session.sniHost())
-                }
-                else -> {
-                    val replay = PushbackInputStream(BufferedInputStream(input)).apply { unread(firstByte) }
-                    serveHttp(client, HttpReader(replay), BufferedOutputStream(output), "http", connectTarget, null)
-                }
+            when (mode) {
+                MitmMode.CONNECT -> serveConnect(client, socket)
+                MitmMode.TRANSPARENT -> serveTransparent(client, socket)
             }
         } catch (error: IOException) {
             logger.log(Level.FINE, "MITM connection ended", error)
+        } catch (error: RpcException) {
+            logger.log(Level.FINE, "MITM request rejected: ${error.message}")
         } finally {
             client.close()
             synchronized(this) { clients.remove(client) }
         }
+    }
+
+    private fun serveConnect(client: Client, socket: Socket) {
+        val input = socket.getInputStream()
+        val output = BufferedOutputStream(socket.getOutputStream())
+        val target = acceptConnect(HttpReader(input), output) ?: return
+        val firstByte = input.read()
+        if (firstByte == -1) return
+        if (firstByte == TLS_HANDSHAKE) {
+            val secure = startTls(client, socket, byteArrayOf(firstByte.toByte())) ?: return
+            val reader = HttpReader(BufferedInputStream(secure.getInputStream()))
+            val writer = BufferedOutputStream(secure.getOutputStream())
+            serveHttp(client, reader, writer, "https", target = null, sni = secure.session.sniHost())
+        } else {
+            val replay = PushbackInputStream(BufferedInputStream(input)).apply { unread(firstByte) }
+            serveHttp(client, HttpReader(replay), output, "http", target, sni = null)
+        }
+    }
+
+    private fun serveTransparent(client: Client, socket: Socket) {
+        val input = socket.getInputStream()
+        val output = BufferedOutputStream(socket.getOutputStream())
+        val firstByte = input.read()
+        if (firstByte == -1) return
+        if (firstByte == TLS_HANDSHAKE) {
+            val hello = readClientHello(input, firstByte)
+            val secure = startTls(client, socket, hello.records) ?: return
+            val reader = HttpReader(BufferedInputStream(secure.getInputStream()))
+            val writer = BufferedOutputStream(secure.getOutputStream())
+            serveHttp(client, reader, writer, "https", target = null, sni = hello.sni)
+        } else {
+            val replay = PushbackInputStream(BufferedInputStream(input)).apply { unread(firstByte) }
+            serveHttp(client, HttpReader(replay), output, "http", target = null, sni = null)
+        }
+    }
+
+    private fun startTls(client: Client, socket: Socket, prefix: ByteArray): SSLSocket? {
+        val secure = client.layerTls(tls, prefix) ?: return null
+        secure.useClientMode = false
+        secure.sslParameters = secure.sslParameters.apply {
+            applicationProtocols = arrayOf("http/1.1")
+        }
+        secure.startHandshake()
+        return secure
     }
 
     private fun acceptConnect(input: HttpReader, output: OutputStream): String? {
@@ -162,7 +206,7 @@ class MitmServer @JvmOverloads constructor(
         reader: HttpReader,
         output: OutputStream,
         scheme: String,
-        connectTarget: String,
+        target: String?,
         sni: String?,
     ) {
         while (true) {
@@ -170,7 +214,8 @@ class MitmServer @JvmOverloads constructor(
                 val head = reader.readHead() ?: return
                 val hosts = head.headers.values("Host")
                 if (hosts.size > 1) badRequest("Multiple Host headers")
-                val destination = origin(scheme, sni ?: hosts.firstOrNull() ?: connectTarget)
+                val host = sni ?: hosts.firstOrNull() ?: target ?: badRequest("Request has no destination")
+                val destination = origin(scheme, host)
                 if (!head.target.startsWith('/') || head.target.any { it.code <= 32 || it.code == 127 || it == '#' }) {
                     badRequest("Invalid request target")
                 }
@@ -213,7 +258,7 @@ class MitmServer @JvmOverloads constructor(
                 MitmResponse(500, emptyList(), emptyBody)
             }
             RouteAction.Passthrough -> {
-                forward(client, request, destination, output, close)
+                forward(client, output, request, destination, close)
                 return
             }
         }
@@ -222,9 +267,9 @@ class MitmServer @JvmOverloads constructor(
 
     private fun forward(
         client: Client,
+        output: OutputStream,
         request: MitmRequest,
         destination: HttpUrl,
-        output: OutputStream,
         close: Boolean,
     ) {
         val call = try {
@@ -285,15 +330,15 @@ class MitmServer @JvmOverloads constructor(
         private var call: Call? = null
 
         @Synchronized
-        fun layerTls(factory: SSLSocketFactory, firstByte: Int): SSLSocket? {
+        fun layerTls(factory: SSLSocketFactory, prefix: ByteArray): SSLSocket? {
             val raw = socket ?: return null
-            return factory.layer(raw, firstByte).also { socket = it }
+            return factory.layer(raw, prefix).also { socket = it }
         }
 
         @Synchronized
-        fun attach(call: Call): Boolean {
+        fun attach(next: Call): Boolean {
             if (socket == null) return false
-            this.call = call
+            call = next
             return true
         }
 
@@ -326,6 +371,7 @@ class MitmServer @JvmOverloads constructor(
 private val logger = Logger.getLogger(MitmServer::class.java.name)
 private val emptyBody = ByteArray(0)
 private val requiresBody = setOf("POST", "PUT", "PATCH", "PROPPATCH", "REPORT", "QUERY")
+private const val TLS_HANDSHAKE = 0x16
 
 private class OriginStatus(val code: Int)
 
@@ -350,9 +396,6 @@ private fun productionClient(): OkHttpClient = OkHttpClient.Builder()
         }
     }
     .build()
-
-private fun textResponse(status: Int, body: String, contentType: String = "text/plain; charset=utf-8"): MitmResponse =
-    MitmResponse(status, listOf("Content-Type" to contentType), body.toByteArray())
 
 private fun logRequest(request: MitmRequest, path: String, action: String) {
     logger.info("${request.scheme} ${request.method} ${request.host} $path -> $action")

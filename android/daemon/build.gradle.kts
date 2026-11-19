@@ -19,6 +19,7 @@ kotlin.compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.J
 
 dependencies {
     implementation(project(":bridge"))
+    implementation(project(":mitm"))
     compileOnly(project(":hidden-api"))
     testImplementation(libs.junit)
 }

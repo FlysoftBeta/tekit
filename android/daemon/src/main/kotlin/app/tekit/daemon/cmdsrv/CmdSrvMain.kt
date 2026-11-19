@@ -1,4 +1,4 @@
-package app.tekit.daemon.cmdsrv
+﻿package app.tekit.daemon.cmdsrv
 
 import android.net.LocalServerSocket
 import android.net.LocalSocket
@@ -18,7 +18,7 @@ import app.tekit.protocol.FrameTransport
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.Handshake
 import app.tekit.protocol.Methods
-import app.tekit.protocol.Modes
+import app.tekit.protocol.Uids
 import app.tekit.protocol.Role
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
@@ -46,7 +46,7 @@ object CmdSrvMain {
     @JvmStatic
     fun main(args: Array<String>) {
         val deadline = SystemClock.elapsedRealtime() + CONTROLLER_TIMEOUT_MS
-        if (Os.getuid() != Modes.ROOT_UID) {
+        if (Os.getuid() != Uids.ROOT) {
             Log.e(tag, "cmdsrv must run as root")
             exitProcess(1)
         }
@@ -103,7 +103,7 @@ object CmdSrvMain {
             on(Methods.Shutdown) {
                 shutdown.complete(Unit)
             }
-            on(Methods.CmdSrvOpenPriv) { privs.open(it.packageName, it.uid) }
+            on(Methods.CmdSrvOpenPriv) { privs.open(it.packageName) }
             on(Methods.CmdSrvClosePriv) { privs.close(it.packageName) }
             on(Methods.CmdSrvListPriv) { privs.list() }
             on(Methods.CmdSrvForward) { privs.forward(it.packageName, it.method, it.params) }
@@ -155,7 +155,7 @@ object CmdSrvMain {
                     try {
                         if (controller.isCompleted) break
                         val transport = acceptEng(socket) { hello ->
-                            if (socket.peerUid == Modes.ROOT_UID && hello.token == token) {
+                            if (socket.peerUid == Uids.ROOT && hello.token == token) {
                                 null
                             } else {
                                 RpcError(ErrorCode.PERMISSION_DENIED, "invalid controller credentials")

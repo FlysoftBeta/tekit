@@ -145,12 +145,12 @@ internal fun OutputStream.writeResponse(response: MitmResponse, method: String, 
     val status = response.status
     val headers = response.headers.endToEnd().withoutLength()
     val framed = if (carriesResponseLength(status) && status != 304) {
-        headers + ("Content-Length" to response.body.size.toString())
+        headers + ("Content-Length" to response.bodyLength.toString())
     } else {
         headers
     }
     writeHead(status, reason(status), framed, close)
-    if (hasResponseBody(method, status)) write(response.body)
+    if (hasResponseBody(method, status)) response.writeBodyTo(this)
     flush()
 }
 
@@ -181,10 +181,17 @@ internal fun OutputStream.writeChunks(input: InputStream) {
     flush()
 }
 
+internal fun textResponse(
+    status: Int,
+    body: String,
+    contentType: String = "text/plain; charset=utf-8",
+): MitmResponse = MitmResponse(status, listOf("Content-Type" to contentType), body.toByteArray())
+
 private fun reason(status: Int): String = when (status) {
     200 -> "OK"
     400 -> "Bad Request"
     403 -> "Forbidden"
+    404 -> "Not Found"
     405 -> "Method Not Allowed"
     500 -> "Internal Server Error"
     502 -> "Bad Gateway"

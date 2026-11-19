@@ -14,10 +14,14 @@ import androidx.core.app.ServiceCompat
 import app.tekit.mihomo.CoreOverrides
 import app.tekit.mihomo.MihomoCore
 import app.tekit.mihomo.MihomoException
+import app.tekit.mitm.ApkFiles
 import app.tekit.mitm.BuiltinMitm
+import app.tekit.mitm.CertEntry
+import app.tekit.mitm.CertSource
 import app.tekit.mitm.MitmServer
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import java.io.File
 import java.security.SecureRandom
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -95,8 +99,16 @@ class TekitVpnService : VpnService() {
             VpnController.starting()
 
             val uiDir = UiAssets.install(this)
-            val routes = BuiltinMitm.routes
-            val server = MitmServer(routes, BuiltinMitm.certs, BuiltinMitm.defaultCert)
+            val config = DeviceConfigStore(this).read()
+                ?: throw RpcException(ErrorCode.BAD_REQUEST, "device is not configured")
+            val apkDir = DeviceConfigStore.apkDir(this)
+            val routes = BuiltinMitm.withApk(
+                config.download.host,
+                config.download.pathPrefix,
+                ApkFiles { md5 -> File(apkDir, "$md5.apk").takeIf { it.isFile } },
+            )
+            val certs = config.mitm.certs.map { CertEntry(it.hostPattern, CertSource.Pem(it.pem)) }
+            val server = MitmServer(routes, certs)
             mitmServer = server
             val mitmPort = server.start()
 

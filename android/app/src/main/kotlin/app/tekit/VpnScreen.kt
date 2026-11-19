@@ -284,7 +284,7 @@ private fun AlwaysOnCard(
         }
         ActionResult(state.action)
         val error = (state.action as? ActionState.Failed)?.error
-        if (error?.code == ErrorCode.PERMISSION_DENIED || error?.code == ErrorCode.UNSUPPORTED_MODE) {
+        if (error?.code == ErrorCode.PERMISSION_DENIED) {
             Text(stringResource(R.string.vpn_always_on_manual_hint), style = MaterialTheme.typography.bodySmall)
         }
     }

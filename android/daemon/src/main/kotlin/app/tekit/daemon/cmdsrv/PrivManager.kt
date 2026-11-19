@@ -3,6 +3,7 @@ package app.tekit.daemon.cmdsrv
 import android.util.Log
 import app.tekit.daemon.common.AppProcess
 import app.tekit.daemon.common.DaemonEnv
+import app.tekit.daemon.common.Framework
 import app.tekit.daemon.common.closeWithLog
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
@@ -43,9 +44,15 @@ internal class PrivManager(
     private val entries = mutableMapOf<String, PrivProcess>()
     private var lifecycle = Lifecycle.ACTIVE
 
-    suspend fun open(packageName: String, uid: Int): PrivInfo {
-        if (packageName.isBlank() || uid < 10_000) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "invalid package name or app UID")
+    suspend fun open(packageName: String): PrivInfo {
+        if (packageName.isBlank()) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "package name is blank")
+        }
+        val uid = Framework.call("package manager query failed") {
+            Framework.packageUid(packageName, USER_ID)
+        }
+        if (uid < 10_000) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "$packageName does not run as an application UID")
         }
         val result = mutex.withLock {
             if (lifecycle == Lifecycle.CLOSING) {
@@ -209,6 +216,7 @@ internal class PrivManager(
     }
 
     private companion object {
+        const val USER_ID = 0
         val tag = DaemonEnv.tag(Role.CMDSRV)
 
         fun processTransport(process: Process): FrameTransport {

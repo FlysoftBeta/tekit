@@ -37,7 +37,8 @@ data class AlwaysOnVpn(
 
 // cmdsrv
 
-@Serializable data class OpenPrivParams(val packageName: String, val uid: Int)
+/** cmdsrv resolves the package UID itself; callers never pass UIDs. */
+@Serializable data class OpenPrivParams(val packageName: String)
 
 @Serializable data class PrivInfo(val packageName: String, val uid: Int, val pid: Int)
 
@@ -106,6 +107,10 @@ object Methods {
         Method("priv.writeFile", WriteFileParams.serializer(), WriteFileResult.serializer())
     val PrivReadFile =
         Method("priv.readFile", ReadFileParams.serializer(), ReadFileResult.serializer())
+    val PrivMdmUpsert = Method("priv.mdmUpsert", MdmApp.serializer(), MdmRowResult.serializer())
+    val PrivMdmRemove =
+        Method("priv.mdmRemove", PackageParams.serializer(), MdmDeleteCount.serializer())
+    val PrivMdmPackages = Method("priv.mdmPackages", Unit.serializer(), MdmPackages.serializer())
 
     val EngTopology = Method("eng.topology", Unit.serializer(), TopologySnapshot.serializer())
     val EngPingAll =
@@ -124,6 +129,21 @@ object Methods {
         Method("eng.writeFile", PackageWriteParams.serializer(), WriteFileResult.serializer())
     val EngReadFile =
         Method("eng.readFile", PackageFileParams.serializer(), ReadFileResult.serializer())
+
+    val EngDeviceInfo = Method("eng.deviceInfo", Unit.serializer(), DeviceInfo.serializer())
+    /** Configuration pushed by the boot installer; [ErrorCode.NOT_FOUND] without bootstrap. */
+    val EngBootstrapConfig =
+        Method("eng.bootstrapConfig", Unit.serializer(), BootstrapConfig.serializer())
+    /** Progress of the bootstrap this eng started, if any. */
+    val EngBootstrapStatus =
+        Method("eng.bootstrapStatus", Unit.serializer(), BootstrapStatus.serializer())
+    val EngMdmUpsert = Method("eng.mdmUpsert", MdmApp.serializer(), MdmWriteResult.serializer())
+    val EngMdmRemove =
+        Method("eng.mdmRemove", PackageParams.serializer(), MdmDeleteResult.serializer())
+    val EngMdmPackages = Method("eng.mdmPackages", Unit.serializer(), MdmPackages.serializer())
+    val EngReboot = Method("eng.reboot", Unit.serializer(), Unit.serializer())
+    /** App confirms that its own VPN has taken over; eng stops the boot network and finishes bootstrap. */
+    val EngBootstrapComplete = Method("eng.bootstrapComplete", Unit.serializer(), Unit.serializer())
 }
 
 object Events {

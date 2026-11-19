@@ -17,7 +17,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.fail
 
 internal const val APP = "app.tekit"
-internal const val DEMO_PATH = "/data/data/app.tekit/files/tekit-demo.txt"
+internal const val E2E_FILE = "/data/data/app.tekit/files/e2e-file.txt"
 internal val appPackage = PackageParams(APP)
 internal val privId = NodeIds.priv(APP)
 internal val instrumentation get() = InstrumentationRegistry.getInstrumentation()

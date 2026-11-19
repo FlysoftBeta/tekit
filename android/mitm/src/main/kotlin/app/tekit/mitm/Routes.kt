@@ -1,5 +1,6 @@
 package app.tekit.mitm
 
+import java.io.OutputStream
 import java.util.Locale
 import java.util.regex.Pattern
 
@@ -33,7 +34,38 @@ class MitmRequest(
     val body: ByteArray,
 )
 
-class MitmResponse(val status: Int, val headers: List<Pair<String, String>>, val body: ByteArray)
+/**
+ * A locally produced response. Buffered responses are the common case; [stream] lets a route write
+ * a large body (an APK) without holding it in memory.
+ */
+class MitmResponse private constructor(
+    val status: Int,
+    val headers: List<Pair<String, String>>,
+    val bodyLength: Long,
+    private val bodyWriter: (OutputStream) -> Unit,
+) {
+    constructor(status: Int, headers: List<Pair<String, String>>, body: ByteArray) : this(
+        status,
+        headers,
+        body.size.toLong(),
+        { output -> output.write(body) },
+    )
+
+    /** Writes exactly [bodyLength] bytes of body once the head has been sent. */
+    internal fun writeBodyTo(output: OutputStream) {
+        bodyWriter(output)
+    }
+
+    companion object {
+        /** A response framed with [length] whose body is produced on demand, e.g. streamed from a file. */
+        fun stream(
+            status: Int,
+            headers: List<Pair<String, String>>,
+            length: Long,
+            writeBody: (OutputStream) -> Unit,
+        ): MitmResponse = MitmResponse(status, headers, length, writeBody)
+    }
+}
 
 /** First matching route wins; no match means [RouteAction.Passthrough]. */
 class RouteTable(val routes: List<Route>) {
@@ -56,8 +88,17 @@ class RouteTable(val routes: List<Route>) {
         get() = routes.map { it.host.lowercase() }.distinct()
 }
 
-/** One certificate (chain + PKCS#8 key in one PEM classpath resource) per host pattern. */
-data class CertEntry(val hostPattern: String, val pemResource: String)
+/** Where one certificate (chain + PKCS#8 key in one PEM) comes from. */
+sealed interface CertSource {
+    /** PEM packaged as a classpath resource, e.g. `certs/default.pem`. */
+    data class Resource(val path: String) : CertSource
+
+    /** PEM supplied at runtime, e.g. by the server configuration. */
+    data class Pem(val pem: String) : CertSource
+}
+
+/** A certificate served for the hosts matching [hostPattern]. */
+data class CertEntry(val hostPattern: String, val source: CertSource)
 
 internal fun glob(pattern: String, ignoreCase: Boolean = false): Pattern {
     val literal = if (ignoreCase) foldHost(pattern) else pattern

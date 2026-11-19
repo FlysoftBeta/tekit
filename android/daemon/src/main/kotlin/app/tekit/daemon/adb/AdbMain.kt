@@ -1,4 +1,4 @@
-package app.tekit.daemon.adb
+﻿package app.tekit.daemon.adb
 
 import android.net.LocalServerSocket
 import android.net.LocalSocket
@@ -15,7 +15,7 @@ import app.tekit.protocol.FrameTransport
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.Handshake
 import app.tekit.protocol.Methods
-import app.tekit.protocol.Modes
+import app.tekit.protocol.Uids
 import app.tekit.protocol.Role
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.RpcPeer
@@ -36,7 +36,7 @@ object AdbMain {
 
     @JvmStatic
     fun main(args: Array<String>) {
-        if (Os.getuid() != Modes.SHELL_UID) {
+        if (Os.getuid() != Uids.SHELL) {
             Log.e(tag, "adb must run as shell")
             exitProcess(1)
         }
@@ -120,7 +120,7 @@ object AdbMain {
     private suspend fun acceptEng(socket: LocalSocket): FrameTransport? {
         val transport = try {
             val uid = socket.peerUid
-            if (uid != Modes.ROOT_UID && uid != Modes.SHELL_UID) {
+            if (uid != Uids.ROOT && uid != Uids.SHELL) {
                 Log.w(tag, "Rejected connection from UID $uid")
                 null
             } else {
