@@ -12,15 +12,20 @@ import java.nio.charset.StandardCharsets
  * list and removed with the same list; nothing is flushed. A rule left behind by a crashed eng is
  * removed before the replacement is added, so a restart does not stack redirects.
  */
-internal class IptablesRedirect(private val port: Int, private val uids: List<Int>) : Closeable {
+internal class IptablesRedirect(
+    private val port: Int,
+    private val uids: List<Int>,
+    ipv6: Boolean,
+) : Closeable {
     private data class Rule(val binary: String, val uid: Int)
 
     private val rules = mutableListOf<Rule>()
+    private val binaries = if (ipv6) listOf(IPV4, IPV6) else listOf(IPV4)
 
     fun add() {
         try {
             for (uid in uids) {
-                for (binary in BINARIES) {
+                for (binary in binaries) {
                     val rule = Rule(binary, uid)
                     removeStale(rule)
                     val result = execute(rule, "-A")
@@ -97,6 +102,7 @@ internal class IptablesRedirect(private val port: Int, private val uids: List<In
     private companion object {
         const val PORTS = "80,443"
         const val MAX_STALE_RULES = 8
-        val BINARIES = listOf("/system/bin/iptables", "/system/bin/ip6tables")
+        const val IPV4 = "/system/bin/iptables"
+        const val IPV6 = "/system/bin/ip6tables"
     }
 }

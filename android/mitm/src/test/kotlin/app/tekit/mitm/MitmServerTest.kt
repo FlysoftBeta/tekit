@@ -269,8 +269,23 @@ class MitmServerTest {
 
 
     @Test
-    fun transparentPlainHttpRoutesByHostHeader() = withTransparentServer { port ->
-        openSocket(port).use { client ->
+    fun ipv6LoopbackServesWhenAvailable() {
+        MitmServer(TestMitm.routes, TestMitm.certs, TestMitm.defaultCert, mode = MitmMode.TRANSPARENT).use { server ->
+            val port = server.start()
+            if (!server.hasIpv6()) return@use
+            Socket().use { client ->
+                client.soTimeout = 5000
+                client.connect(InetSocketAddress(InetAddress.getByName("::1"), port), 5000)
+                client.send("GET /ok HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+                val response = client.getInputStream().readResponse()
+                assertEquals(200, response.status)
+                assertEquals("""{"code":200}""", response.body)
+            }
+        }
+    }
+
+    @Test
+    fun transparentPlainHttpRoutesByHostHeader() = withTransparentServer { port ->        openSocket(port).use { client ->
             client.send("GET /ok HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
             val response = client.getInputStream().readResponse()
             assertEquals(200, response.status)

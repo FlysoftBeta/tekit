@@ -59,7 +59,7 @@ internal class BootNetwork private constructor(
                         Framework.packageUid(target, USER_ID)
                     }
                 }
-                val redirect = IptablesRedirect(port, uids)
+                val redirect = IptablesRedirect(port, uids, server.hasIpv6())
                 redirect.add()
                 return BootNetwork(server, redirect)
             } catch (failure: RpcException) {

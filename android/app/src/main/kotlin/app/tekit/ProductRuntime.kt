@@ -15,6 +15,7 @@ import app.tekit.vpn.VpnState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +31,7 @@ import kotlinx.coroutines.withContext
  */
 object ProductRuntime {
     private const val TAG = "ProductRuntime"
+    private const val BOOTSTRAP_RETRY_MS = 5_000L
 
     private lateinit var application: Application
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -38,6 +40,9 @@ object ProductRuntime {
     val config: StateFlow<DeviceConfig?> = mutableConfig.asStateFlow()
 
     private var started = false
+
+    @Volatile
+    private var bootstrapHandled = false
 
     fun start(application: Application) {
         if (started) return
@@ -61,6 +66,18 @@ object ProductRuntime {
                 if (state is VpnState.Running) completeBootstrap()
             }
         }
+        // The App may start its VPN before eng has observed the installation; keep retrying the
+        // handover while the VPN is up instead of waiting for another VPN state change.
+        scope.launch {
+            while (true) {
+                if (VpnController.state.value is VpnState.Running && mutableConfig.value != null &&
+                    !bootstrapHandled
+                ) {
+                    completeBootstrap()
+                }
+                delay(BOOTSTRAP_RETRY_MS)
+            }
+        }
     }
 
     fun apkDir() = DeviceConfigStore.apkDir(application)
@@ -68,12 +85,14 @@ object ProductRuntime {
     fun save(config: DeviceConfig) {
         store.save(config)
         mutableConfig.value = config
+        bootstrapHandled = false
         scope.launch(Dispatchers.IO) { applyVpnDefaults(config) }
     }
 
     fun clear() {
         store.clear()
         mutableConfig.value = null
+        bootstrapHandled = false
     }
 
     suspend fun reload() {
@@ -101,16 +120,23 @@ object ProductRuntime {
     }
 
     private suspend fun completeBootstrap() {
-        val config = mutableConfig.value ?: return
+        if (bootstrapHandled) return
+        mutableConfig.value ?: return
         val status = try {
             EngConnection.call(Methods.EngBootstrapStatus, Unit)
         } catch (failure: RpcException) {
+            if (failure.code == app.tekit.protocol.ErrorCode.NOT_FOUND) bootstrapHandled = true
+            return
+        }
+        if (status.phase == BootstrapPhase.COMPLETE) {
+            bootstrapHandled = true
             return
         }
         if (status.phase != BootstrapPhase.APP_INSTALLED) return
         try {
             EngConnection.call(Methods.EngBootstrapComplete, Unit)
-            Log.i(TAG, "Bootstrap complete for ${config.selfPackage}")
+            bootstrapHandled = true
+            Log.i(TAG, "Bootstrap complete")
         } catch (failure: RpcException) {
             Log.w(TAG, "Could not complete bootstrap", failure)
         }

@@ -15,6 +15,7 @@ import java.io.IOException
 import java.io.OutputStream
 import java.io.PushbackInputStream
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
@@ -47,7 +48,7 @@ class MitmServer @JvmOverloads constructor(
 ) : Closeable {
     private sealed interface State {
         data object New : State
-        class Running(val listener: ServerSocket) : State
+        class Running(val listeners: List<ServerSocket>, val hasIpv6: Boolean) : State
         data object Closed : State
     }
 
@@ -70,28 +71,52 @@ class MitmServer @JvmOverloads constructor(
     fun start(): Int {
         check(state == State.New) { "MITM server has already been started or closed" }
         try {
-            val listener = try {
+            val ipv4 = try {
                 ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
             } catch (error: IOException) {
                 throw RpcException(ErrorCode.IO_ERROR, "Could not bind the MITM server", error)
             }
-            state = State.Running(listener)
-            thread(name = "tekit-mitm-accept", isDaemon = true) { accept(listener) }
-            return listener.localPort
+            val ipv6 = bindIpv6(ipv4.localPort)
+            val listeners = listOfNotNull(ipv4, ipv6)
+            state = State.Running(listeners, ipv6 != null)
+            for (listener in listeners) {
+                thread(name = "tekit-mitm-accept", isDaemon = true) { accept(listener) }
+            }
+            return ipv4.localPort
         } catch (error: Exception) {
             close()
             throw error
         }
     }
 
-    override fun close() {
-        val (listener, liveClients) = synchronized(this) {
-            if (state == State.Closed) return
-            val listener = (state as? State.Running)?.listener
-            state = State.Closed
-            listener to clients.toList()
+    /** True when the server also accepts `::1`, so ip6tables redirects work. */
+    fun hasIpv6(): Boolean = (state as? State.Running)?.hasIpv6 == true
+
+    private fun bindIpv6(port: Int): ServerSocket? {
+        val socket = ServerSocket()
+        return try {
+            socket.reuseAddress = true
+            socket.bind(InetSocketAddress(InetAddress.getByName("::1"), port), 50)
+            socket
+        } catch (error: IOException) {
+            logger.log(Level.FINE, "IPv6 loopback listener unavailable; ip6tables will not redirect", error)
+            try {
+                socket.close()
+            } catch (closeError: IOException) {
+                logger.log(Level.FINEST, "Could not close the unused IPv6 listener", closeError)
+            }
+            null
         }
-        listener?.release()
+    }
+
+    override fun close() {
+        val (listeners, liveClients) = synchronized(this) {
+            if (state == State.Closed) return
+            val listeners = (state as? State.Running)?.listeners.orEmpty()
+            state = State.Closed
+            listeners to clients.toList()
+        }
+        listeners.forEach { it.release() }
         liveClients.forEach(Client::abort)
         workers.shutdownNow()
         upstream.connectionPool.evictAll()
