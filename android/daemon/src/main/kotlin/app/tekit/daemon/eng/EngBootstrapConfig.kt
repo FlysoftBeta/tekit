@@ -26,12 +26,19 @@ internal object EngBootstrapConfig {
                 failure,
             )
         }
-        return try {
+        val config = try {
             WireJson.json.decodeFromString(BootstrapConfig.serializer(), text)
         } catch (failure: SerializationException) {
             throw RpcException(ErrorCode.INTERNAL, "invalid bootstrap config: ${failure.message}", failure)
         } catch (failure: IllegalArgumentException) {
             throw RpcException(ErrorCode.INTERNAL, "invalid bootstrap config: ${failure.message}", failure)
         }
+        if (config.version != BootstrapConfig.VERSION) {
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "unsupported bootstrap config version ${config.version}, expected ${BootstrapConfig.VERSION}",
+            )
+        }
+        return config
     }
 }

@@ -96,7 +96,7 @@ internal object EngineerModeActivation {
         pump?.cancel()
         pump = CoroutineScope(SupervisorJob() + Dispatchers.Main).launch {
             while (System.currentTimeMillis() < deadline) {
-                tick()
+                tickSafely()
                 if (step == ActivationStep.DONE || step == ActivationStep.FAILED || step == ActivationStep.START) break
                 delay(400)
             }
@@ -118,7 +118,7 @@ internal object EngineerModeActivation {
     internal fun attach(service: AccessibilityService) {
         this.service = service
         refreshEnabled(service)
-        if (step == ActivationStep.OPENING_ENGINEER_MODE) tick()
+        if (step == ActivationStep.OPENING_ENGINEER_MODE) tickSafely()
     }
 
     internal fun detach(service: AccessibilityService) {
@@ -135,7 +135,16 @@ internal object EngineerModeActivation {
                 ActivationStep.START,
             )
         ) {
+            tickSafely()
+        }
+    }
+
+    private fun tickSafely() {
+        try {
             tick()
+        } catch (failure: Exception) {
+            val context = context ?: return
+            fail(context.getString(R.string.activation_ui_error, failure.message ?: failure.javaClass.simpleName))
         }
     }
 

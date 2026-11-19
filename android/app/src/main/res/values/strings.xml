@@ -84,6 +84,7 @@
     <string name="activation_manual">手动启动</string>
     <string name="activation_manual_hint">在工程模式的 Adb Shell 中执行下面的命令；脚本由第一次 bootstrap 写入，不存在时需要重新运行 boot installer。</string>
     <string name="activation_script_missing">启动脚本由 bootstrap 写入；如果激活一直失败，用 boot installer 重新安装一次。</string>
+    <string name="activation_ui_error">工程模式界面操作失败：%1$s</string>
 
     <string name="apps_title">应用目录</string>
     <string name="apps_setup_title">连接 server</string>
