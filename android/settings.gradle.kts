@@ -16,4 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "tekit"
 
-include(":protocol", ":hidden-api", ":bridge", ":daemon", ":mitm", ":mihomo", ":vpn", ":app", ":server")
+include(":protocol", ":hidden-api", ":bridge", ":daemon", ":mitm", ":mihomo", ":vpn", ":app")

@@ -8,7 +8,7 @@
 
 | 组件 | 运行位置 | 职责 |
 | --- | --- | --- |
-| boot installer | host（`tools/bootinstaller`） | 通过 adb 注册设备、取 bootstrap 数据、推送 APK/配置/启动脚本；启动 adb daemon；打开工程模式并在其中启动 eng；轮询状态文件 |
+| boot installer | host（`boot/installer`） | 通过 adb 注册设备、取 bootstrap 数据、推送 APK/配置/启动脚本；启动 adb daemon；打开工程模式并在其中启动 eng；轮询状态文件 |
 | boot network | host/外部代理 | 目标 MDM 流量由外部代理做 MITM；mock/reject 云端接口，并把 tekit APK 作为下载内容提供出去。eng 不启动 iptables |
 | bootstrap | eng 进程内 | 读配置；向两个 MDM 数据库写入 App 记录；监控 App 安装；把配置交给 App |
 | App 激活 | App 进程内 | AccessibilityService 驱动工程模式界面，以工程模式身份执行 `/data/local/tmp/tekit-eng` |
@@ -48,7 +48,7 @@ exec /system/bin/app_process -Djava.class.path="$(/system/bin/pm path app.tekit 
 
 ## bootstrap 配置
 
-`BootstrapConfig`（`protocol` 模块，server 下发、installer 组装）：
+`BootstrapConfig`（`protocol` 模块，installer 按 server 的 bootstrap 数据组装）：
 
 ```json
 {
@@ -97,6 +97,36 @@ MDM 应用 -> 外部 boot network/MITM -> 云端 mock/reject 或 tekit APK
 - `selfApp.downloadUrl` 指向外部 boot network 提供的 APK 地址。
 - eng 只写 MDM 数据库并等待商店安装完成，不启动、不关闭、不清理任何 iptables 规则。
 
+### 外部项目
+
+`boot/network` 是独立 Node.js 项目，只读同目录的 `config.json`，不接受命令行参数：
+
+```json
+{
+  "httpPort": 80,
+  "httpsPort": 443,
+  "cert": "../certs/iflytek.pem",
+  "dns": ["1.1.1.1", "8.8.8.8", "114.114.114.114"],
+  "apk": {
+    "host": "api.changyan.com",
+    "pathPrefix": "/tekit/apk/",
+    "file": "../apps/tekit.apk"
+  },
+  "routes": [
+    { "host": "api.changyan.com", "path": "/mdm/sendMessageV3", "mock": { "message": "", "class": "com.iflytek.edu.mdm.model.ResultModel", "status": "200" } },
+    { "host": "api.changyan.com", "path": "/mdm/dev/queryApplicationByConditionV7", "reject": true }
+  ]
+}
+```
+
+```bash
+cd boot
+pnpm install
+pnpm network
+```
+
+它和 `server` 是两套进程、两套配置；server 不读取也不启动它。
+
 ### 控制接口 mock
 
 与原型 `proxy.js` 一致：按 `host` + `path` glob 匹配，第一个命中生效，无命中即 passthrough。
@@ -109,14 +139,30 @@ MDM 应用 -> 外部 boot network/MITM -> 云端 mock/reject 或 tekit APK
 
 ## boot installer
 
-`tools/bootinstaller`（Node.js，无第三方依赖）。参数：
+`boot/installer`（Node.js，无第三方依赖）只读同目录的 `config.json`，不接受命令行参数。配置：
+```json
+{
+  "server": "http://192.168.110.42:8080",
+  "apk": "../apps/tekit.apk",
+  "serial": null,
+  "engineer": "com.sprd.engineermode/.EngineerModeActivity",
+  "timeoutSec": 1800,
+  "adb": null
+}
+```
 
-- `--server <url>`：server 地址（必填）。
-- `--apk <path>`：tekit APK；缺省从 server 的 `/api/v1/catalog/{selfPackage}/apk` 下载。
-- `--serial <sn>`：adb 设备序列号；缺省要求只有一个在线设备。
-- `--engineer <pkg/.Activity>`：工程模式 Activity，缺省 `com.sprd.engineermode/.EngineerModeActivity`。
-- `--timeout <sec>`：启动工程模式后等待安装完成的秒数，默认 1800。
-- `--adb <path>`：adb 可执行文件；缺省按 `ANDROID_HOME` / SDK 默认路径 / `PATH` 查找。
+- `server`：server 地址（必填）。
+- `apk`：tekit APK，相对 `config.json`。
+- `serial`：adb 设备序列号；`null` 要求只有一个在线设备。
+- `engineer`：工程模式 Activity。
+- `timeoutSec`：启动工程模式后等待安装完成的秒数。
+- `adb`：adb 可执行文件；`null` 按 `ANDROID_HOME` / SDK 默认路径 / `PATH` 查找。
+
+```bash
+cd boot
+pnpm install
+pnpm installer
+```
 
 步骤：
 

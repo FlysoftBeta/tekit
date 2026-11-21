@@ -1,0 +1,12 @@
+{
+  "name": "@tekit/network",
+  "private": true,
+  "version": "0.1.0",
+  "description": "tekit external boot network: config-driven MITM HTTP/HTTPS proxy serving MDM mocks and the tekit APK",
+  "type": "commonjs",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test"
+  }
+}

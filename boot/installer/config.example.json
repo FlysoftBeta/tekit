@@ -1,0 +1,8 @@
+{
+  "server": "http://127.0.0.1:8080",
+  "apk": "../apps/tekit.apk",
+  "serial": null,
+  "engineer": "com.sprd.engineermode/.EngineerModeActivity",
+  "timeoutSec": 1800,
+  "adb": null
+}

@@ -28,14 +28,14 @@
 
 ## 仓库与文档
 
-- 目录：`android/`（Gradle 工程：`protocol` 协议与 RPC、`hidden-api` 隐藏 API 编译桩、`bridge` App↔eng AIDL、`daemon` 的 Kotlin eng/adb 与 `src/main/cpp` 静态 C cmdsrv/cmdsrvpriv、`mitm` 路由表与 MITM 代理、`mihomo` Go 内核与 JNI、`vpn` VpnService、`app` Compose App）、`docs/`（设计文档）、`tools/`（构建与 Codex 委派）。
+- 目录：`android/`（Gradle 工程：`protocol` 协议与 RPC、`hidden-api` 隐藏 API 编译桩、`bridge` App↔eng AIDL、`daemon` 的 Kotlin eng/adb 与 `src/main/cpp` 静态 C cmdsrv/cmdsrvpriv、`mitm` 路由表与 MITM 代理、`mihomo` Go 内核与 JNI、`vpn` VpnService、`app` Compose App）、`boot/`（pnpm workspace：`server`、`network`、`installer` 三个独立 Node.js 项目）、`docs/`（设计文档）、`tools/`（构建与 Codex 委派）。只有 Android 侧是 Kotlin；boot 侧全部是 Node.js。
 - `docs/` 只放设计文档：设计意图、具体实现、子系统架构与被否决方案。不写开发日志、进度、测试通过数。改代码时同步改对应文档；文档描述现状，不追加历史。
 - 过程记录、实验证据放 `develop/tmp/`，不提交。
 
 ## 开发机与构建
 
 - Android SDK：`%LOCALAPPDATA%\Android\Sdk`（platform 37、build-tools 37.0.0、NDK 30.0.16248370）。JDK 用 Android Studio 自带的 `C:\Program Files\Android\Android Studio\jbr`。Go 在 `C:\Program Files\Go`（mihomo 构建用）。sdkmanager 的包名含 `;`，在 Git Bash 里用 `--package_file=` 传。缺工具可直接用 winget / Windows sudo 安装。
-- 构建：在 `android/` 下 `./gradlew assembleDebug`；JVM 单测 `./gradlew :protocol:test`。App `minSdk` 是 28（Android 9），C daemon 由 AGP 的 CMake/NDK 构建（SDK 里需要 `cmake;3.22.1`），静态可执行文件进入 APK assets。同一工程不要并发跑多个 Gradle 构建（会互相等锁）。
+- 构建：Android 在 `android/` 下 `./gradlew assembleDebug`；JVM 单测 `./gradlew :protocol:test`。App `minSdk` 是 28（Android 9），C daemon 由 AGP 的 CMake/NDK 构建（SDK 里需要 `cmake;3.22.1`），静态可执行文件进入 APK assets。boot 侧在 `boot/` 下用 pnpm：`pnpm install`，然后 `pnpm server` / `pnpm network` / `pnpm installer`；三个项目只读各自的 `config.json`，不接受命令行参数。同一工程不要并发跑多个 Gradle 构建（会互相等锁）。
 - 迭代时只跑相关模块的编译与测试，完整构建在一批结束时跑一次。
 - 当前没有接入真机；模拟器镜像在 SDK `system-images/`（android-36 google_apis 可 `adb root`）。端到端验证用 AVD `tekit36`（android-36 google_apis x86_64，默认 `emulator-5556`）跑 `"C:\Program Files\Git\bin\bash.exe" tools/e2e/run.sh`（PowerShell 里的 `bash` 可能是 WSL，不能直接用）：构建安装 App 与 androidTest APK、按场景起停 daemon、逐场景输出 PASS/FAIL；不要动其他 AVD。默认 non-interactive，不使用 Computer Use 抢鼠标、键盘或切窗口。
 - Python 用 `C:\src\depot_tools\python3.bat`；不用 WindowsApps 空别名。
