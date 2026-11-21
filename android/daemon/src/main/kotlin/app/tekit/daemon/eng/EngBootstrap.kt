@@ -101,9 +101,11 @@ internal class EngBootstrap(
     private suspend fun run(config: BootstrapConfig) {
         try {
             write(BootstrapPhase.STARTING, null)
-            val server = BootNetwork.start(config.bootNetwork, config.selfApp.md5)
-            network = server
-            write(BootstrapPhase.NETWORK_READY, null)
+            if (!installed(config.config.selfPackage)) {
+                val server = BootNetwork.start(config.bootNetwork, config.selfApp.md5)
+                network = server
+                write(BootstrapPhase.NETWORK_READY, null)
+            }
             mdm.upsert(config.selfApp)
             write(BootstrapPhase.MDM_WRITTEN, null)
             while (!installed(config.config.selfPackage)) delay(INSTALL_POLL_MS)

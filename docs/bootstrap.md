@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | boot installer | host（`tools/bootinstaller`） | 通过 adb 注册设备、取 bootstrap 数据、推送 APK/配置/启动脚本；启动 adb daemon；打开工程模式并在其中启动 eng；轮询状态文件 |
 | boot network | eng 进程内 | 目标包（MDM 应用）的 80/443 流量用 iptables REDIRECT 到透明 MITM；mock/reject 云端接口，并把 tekit APK 作为下载内容提供出去 |
-| bootstrap | eng 进程内 | 读配置、启动 boot network、向两个 MDM 数据库写入 App 记录、监控 App 安装、把配置交给 App、等待 App 接管后拆除 network |
+| bootstrap | eng 进程内 | 读配置；App 未安装时启动 boot network；向两个 MDM 数据库写入 App 记录；监控 App 安装；把配置交给 App；等待 App 接管后拆除 network |
 | App 激活 | App 进程内 | AccessibilityService 驱动工程模式界面，以工程模式身份执行 `/data/local/tmp/tekit-eng` |
 
 bootstrap 期间 source of truth 是 boot installer 与 eng；App 安装并连接 eng 后 source of truth 变为 App。
@@ -81,7 +81,7 @@ exec /system/bin/app_process -Djava.class.path="$(/system/bin/pm path app.tekit 
 2. 读 `/data/local/tmp/tekit-bootstrap.json`；缺失则不做 bootstrap。
 3. 若状态文件已是 `COMPLETE` 且 `selfPackage` 已安装：保持 boot network 关闭，直接作为普通 daemon 运行。
 4. 写状态 `STARTING`。
-5. 启动 boot network，状态 `NETWORK_READY`。
+5. 如果 App 未安装，启动 boot network，状态 `NETWORK_READY`；如果 App 已安装（例如 boot installer 用 `--install-apk` 预装），跳过 boot network。
 6. eng 解析两个 MDM 包的 UID，经 `cmd_skt` 拉起静态 C cmdsrv，再由 cmdsrv fork 出 setuid 的 cmdsrvpriv，把 `selfApp` 写入两个数据库（先删后插，幂等）。全部成功后状态 `MDM_WRITTEN`。
 7. 每秒检查 `selfPackage` 是否已安装；安装后状态 `APP_INSTALLED`。
 8. 保持 boot network 运行，等待 App 调 `eng.bootstrapComplete`（App 会先把自己的 VPN 启动起来）。
@@ -93,6 +93,8 @@ exec /system/bin/app_process -Djava.class.path="$(/system/bin/pm path app.tekit 
 MDM 应用从商店里下载 tekit APK 并安装这一步始终是手动的（工程机策略要求），eng 只等安装完成。
 
 ## boot network
+
+boot network 需要 root/CAP_NET_ADMIN 才能执行 iptables。eng 以工程模式 App uid 1000 运行时没有这个能力；这种机型用 `--install-apk` 预装 App，bootstrap 会跳过 boot network，只写 MDM 数据库并等待 App 接管。
 
 ### 数据路径
 
@@ -129,6 +131,7 @@ MDM 应用从商店里下载 tekit APK 并安装这一步始终是手动的（�
 - `--server <url>`：server 地址（必填）。
 - `--apk <path>`：tekit APK；缺省从 server 的 `/api/v1/catalog/{selfPackage}/apk` 下载。
 - `--serial <sn>`：adb 设备序列号；缺省要求只有一个在线设备。
+- `--install-apk`：推送后直接 `adb install -r` tekit APK，跳过 boot network 安装。适用于 eng 没有 root/CAP_NET_ADMIN、无法执行 iptables 的机型。
 - `--engineer <pkg/.Activity>`：工程模式 Activity，缺省 `com.sprd.engineermode/.EngineerModeActivity`。
 - `--timeout <sec>`：启动工程模式后等待安装完成的秒数，默认 1800。
 - `--adb <path>`：adb 可执行文件；缺省按 `ANDROID_HOME` / SDK 默认路径 / `PATH` 查找。
