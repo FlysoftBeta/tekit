@@ -23,7 +23,7 @@ bootstrap 期间 source of truth 是 boot installer 与 eng；App 安装并连�
 | `/data/local/tmp/tekit-cmdsrv` | installer | 从 APK asset 提取并 `chmod 0755` 的静态 C cmdsrv/cmdsrvpriv 二进制 |
 | `/data/local/tmp/tekit-eng-bootstrap` | installer | 启动 bootstrap eng 的脚本 |
 | `/data/local/tmp/tekit-bootstrap.json` | installer | `BootstrapConfig`，严格 JSON |
-| `/data/local/tmp/tekit-bootstrap-status.json` | eng | `BootstrapStatus`，installer 轮询 |
+| `/data/local/tmp/tekit-bootstrap-status.json` | installer + eng | installer 预创建为 0666；eng 写入 phase/detail |
 | `/data/local/tmp/tekit-eng` | eng | App 侧激活用的启动脚本，eng 每次启动时重写 |
 
 两个启动脚本内容不同，不做互相回退：
@@ -42,7 +42,7 @@ exec /system/bin/app_process -Djava.class.path="$(/system/bin/pm path app.tekit 
     /system/bin --nice-name=tekit-eng app.tekit.daemon.eng.EngMain
 ```
 
-两个脚本都由写入者 `chmod 0755`。状态文件由 eng 原子写入（临时文件 + rename），并设为 0644 以便 shell 读取。
+两个脚本都由写入者 `chmod 0755`。状态文件由 installer 预创建为 0666，eng 在不能创建临时文件时直接写目标文件；installer 仍可读。
 
 `cmdsrv` 不用启动脚本：boot installer 从 APK 里提取 `assets/cmdsrv/<abi>/tekit-cmdsrv`，推到 `/data/local/tmp/tekit-cmdsrv` 并 `chmod 0755`。App 激活时的 eng 以工程模式 App uid 1000 运行，不能写 `/data/local/tmp`，因此只使用这个已存在的文件；shell/root 调试路径仍可自解压。
 
@@ -138,7 +138,7 @@ MDM 应用从商店里下载 tekit APK 并安装这一步始终是手动的（�
 1. `adb getprop` 读 `ro.serialno`、`ro.product.model`、`ro.product.manufacturer`、`ro.build.version.sdk`。
 2. `POST /api/v1/devices` 注册（幂等）；`GET /api/v1/devices/{sn}/bootstrap` 取 bootstrap 数据。
 3. 读取或下载 APK，校验 `selfApp.md5` 与 `size`；写配置与两个启动脚本到临时目录。
-4. `adb push` APK、配置、bootstrap 启动脚本到 `/data/local/tmp`；`chmod 0644`/`0755`。
+4. `adb push` APK、cmdsrv、配置、bootstrap 启动脚本到 `/data/local/tmp`；预创建 0666 的状态文件；`chmod 0644`/`0755`/`0666`。
 5. 以 shell 身份启动 adb daemon（`app_process … AdbMain`）。
 6. 打开工程模式 Activity，用 `uiautomator dump` + `input tap` 依次点击 `DEBUG&LOG`、`Adb Shell`，在第一个 `EditText` 输入 `/data/local/tmp/tekit-eng-bootstrap`，点击第一个 `START`。
 7. 每秒 `cat` 状态文件，打印 phase；到 `APP_INSTALLED`/`COMPLETE` 后提示用户在 MDM 商店手动安装 tekit，退出 0。

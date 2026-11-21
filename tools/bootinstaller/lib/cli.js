@@ -16,6 +16,7 @@ const { UsageError } = require('./errors');
 const REMOTE_APK = '/data/local/tmp/tekit.apk';
 const REMOTE_CMDSRV = '/data/local/tmp/tekit-cmdsrv';
 const REMOTE_CONFIG = '/data/local/tmp/tekit-bootstrap.json';
+const REMOTE_STATUS = '/data/local/tmp/tekit-bootstrap-status.json';
 const REMOTE_SCRIPT = '/data/local/tmp/tekit-eng-bootstrap';
 const ENG_MAIN = 'app.tekit.daemon.eng.EngMain';
 const ADB_MAIN = 'app.tekit.daemon.adb.AdbMain';
@@ -227,6 +228,8 @@ async function run(options) {
         fs.writeFileSync(configPath, `${JSON.stringify(bootstrapConfig(payload), null, 2)}\n`, 'utf8');
         const scriptPath = path.join(stage, 'tekit-eng-bootstrap');
         fs.writeFileSync(scriptPath, bootstrapScript(), 'utf8');
+        const statusPath = path.join(stage, 'tekit-bootstrap-status.json');
+        fs.writeFileSync(statusPath, '', 'utf8');
 
         log(`推送 APK 到 ${REMOTE_APK}`);
         await pushFile(adb, localApk, REMOTE_APK);
@@ -248,6 +251,15 @@ async function run(options) {
         const chmod = await adb.shell(`chmod 755 ${quote(REMOTE_SCRIPT)}`);
         if (chmod.code !== 0) {
             throw new Error(`chmod 755 ${REMOTE_SCRIPT} 失败（exit ${chmod.code}）`);
+        }
+
+        // The engineering app runs as uid 1000 and cannot create files in /data/local/tmp.
+        // Pre-create the status file writable by it; eng writes in place when its temp+rename
+        // fallback cannot create a sibling file.
+        await adb.push(statusPath, REMOTE_STATUS);
+        const statusMode = await adb.shell(`chmod 0666 ${quote(REMOTE_STATUS)}`);
+        if (statusMode.code !== 0) {
+            throw new Error(`chmod 0666 ${REMOTE_STATUS} 失败（exit ${statusMode.code}）`);
         }
     } finally {
         fs.rmSync(stage, { recursive: true, force: true });

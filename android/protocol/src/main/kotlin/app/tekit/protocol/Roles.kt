@@ -14,5 +14,6 @@ enum class Role {
 /** UIDs the fixed mechanism distinguishes. Everything else is decided by the kernel. */
 object Uids {
     const val ROOT = 0
+    const val SYSTEM = 1000
     const val SHELL = 2000
 }

@@ -1,4 +1,4 @@
-﻿package app.tekit.daemon.adb
+package app.tekit.daemon.adb
 
 import android.net.LocalServerSocket
 import android.net.LocalSocket
@@ -120,7 +120,7 @@ object AdbMain {
     private suspend fun acceptEng(socket: LocalSocket): FrameTransport? {
         val transport = try {
             val uid = socket.peerUid
-            if (uid != Uids.ROOT && uid != Uids.SHELL) {
+            if (uid != Uids.ROOT && uid != Uids.SYSTEM && uid != Uids.SHELL) {
                 Log.w(tag, "Rejected connection from UID $uid")
                 null
             } else {
