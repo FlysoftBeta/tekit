@@ -18,6 +18,7 @@ const REMOTE_CMDSRV = '/data/local/tmp/tekit-cmdsrv';
 const REMOTE_CONFIG = '/data/local/tmp/tekit-bootstrap.json';
 const REMOTE_STATUS = '/data/local/tmp/tekit-bootstrap-status.json';
 const REMOTE_SCRIPT = '/data/local/tmp/tekit-eng-bootstrap';
+const REMOTE_ENG_SCRIPT = '/data/local/tmp/tekit-eng';
 const ENG_MAIN = 'app.tekit.daemon.eng.EngMain';
 const ADB_MAIN = 'app.tekit.daemon.adb.AdbMain';
 
@@ -149,6 +150,12 @@ exec app_process -Djava.class.path=${REMOTE_APK} /system/bin --nice-name=tekit-e
 `;
 }
 
+function activationScript(packageName) {
+    return `#!/system/bin/sh
+exec app_process -Djava.class.path="$(/system/bin/pm path ${packageName} | /system/bin/head -n 1 | /system/bin/sed 's/^package://')" /system/bin --nice-name=tekit-eng ${ENG_MAIN}
+`;
+}
+
 function bootstrapConfig(payload) {
     return {
         version: 1,
@@ -228,6 +235,8 @@ async function run(options) {
         fs.writeFileSync(configPath, `${JSON.stringify(bootstrapConfig(payload), null, 2)}\n`, 'utf8');
         const scriptPath = path.join(stage, 'tekit-eng-bootstrap');
         fs.writeFileSync(scriptPath, bootstrapScript(), 'utf8');
+        const engScriptPath = path.join(stage, 'tekit-eng');
+        fs.writeFileSync(engScriptPath, activationScript(payload.selfApp.packageName), 'utf8');
         const statusPath = path.join(stage, 'tekit-bootstrap-status.json');
         fs.writeFileSync(statusPath, '', 'utf8');
 
@@ -251,6 +260,11 @@ async function run(options) {
         const chmod = await adb.shell(`chmod 755 ${quote(REMOTE_SCRIPT)}`);
         if (chmod.code !== 0) {
             throw new Error(`chmod 755 ${REMOTE_SCRIPT} 失败（exit ${chmod.code}）`);
+        }
+        await adb.push(engScriptPath, REMOTE_ENG_SCRIPT);
+        const engMode = await adb.shell(`chmod 755 ${quote(REMOTE_ENG_SCRIPT)}`);
+        if (engMode.code !== 0) {
+            throw new Error(`chmod 755 ${REMOTE_ENG_SCRIPT} 失败（exit ${engMode.code}）`);
         }
 
         // The engineering app runs as uid 1000 and cannot create files in /data/local/tmp.

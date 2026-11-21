@@ -24,7 +24,7 @@ bootstrap 期间 source of truth 是 boot installer 与 eng；App 安装并连�
 | `/data/local/tmp/tekit-eng-bootstrap` | installer | 启动 bootstrap eng 的脚本 |
 | `/data/local/tmp/tekit-bootstrap.json` | installer | `BootstrapConfig`，严格 JSON |
 | `/data/local/tmp/tekit-bootstrap-status.json` | installer + eng | installer 预创建为 0666；eng 写入 phase/detail |
-| `/data/local/tmp/tekit-eng` | eng | App 侧激活用的启动脚本，eng 每次启动时重写 |
+| `/data/local/tmp/tekit-eng` | installer + eng | App 侧激活脚本；installer 预写，eng 每次启动尝试重写 |
 
 两个启动脚本内容不同，不做互相回退：
 
@@ -44,7 +44,7 @@ exec /system/bin/app_process -Djava.class.path="$(/system/bin/pm path app.tekit 
 
 两个脚本都由写入者 `chmod 0755`。状态文件由 installer 预创建为 0666，eng 在不能创建临时文件时直接写目标文件；installer 仍可读。
 
-`cmdsrv` 不用启动脚本：boot installer 从 APK 里提取 `assets/cmdsrv/<abi>/tekit-cmdsrv`，推到 `/data/local/tmp/tekit-cmdsrv` 并 `chmod 0755`。App 激活时的 eng 以工程模式 App uid 1000 运行，不能写 `/data/local/tmp`，因此只使用这个已存在的文件；shell/root 调试路径仍可自解压。
+`cmdsrv` 不用启动脚本：boot installer 从 APK 里提取 `assets/cmdsrv/<abi>/tekit-cmdsrv`，推到 `/data/local/tmp/tekit-cmdsrv` 并 `chmod 0755`。App 激活时的 eng 以工程模式 App uid 1000 运行，不能写 `/data/local/tmp`，因此只使用这个已存在的文件；shell/root 调试路径仍可自解压。`/data/local/tmp/tekit-eng` 也由 installer 预写，避免 uid 1000 的 eng 无法创建它。
 
 ## bootstrap 配置
 
@@ -77,7 +77,7 @@ exec /system/bin/app_process -Djava.class.path="$(/system/bin/pm path app.tekit 
 
 ## eng 启动顺序
 
-1. 写 `/data/local/tmp/tekit-eng` 启动脚本（失败只记日志）。
+1. 尝试写 `/data/local/tmp/tekit-eng` 启动脚本（installer 已预写；eng 写失败只记日志）。
 2. 读 `/data/local/tmp/tekit-bootstrap.json`；缺失则不做 bootstrap。
 3. 若状态文件已是 `COMPLETE` 且 `selfPackage` 已安装：保持 boot network 关闭，直接作为普通 daemon 运行。
 4. 写状态 `STARTING`。
