@@ -8,7 +8,7 @@ android {
     buildToolsVersion = "37.0.0"
     ndkVersion = "30.0.16248370"
     defaultConfig {
-        minSdk = 31
+        minSdk = 28
         externalNativeBuild {
             cmake {
                 targets += "tekit-cmdsrv"

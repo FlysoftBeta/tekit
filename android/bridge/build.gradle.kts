@@ -7,7 +7,7 @@ android {
     compileSdk = 37
     buildToolsVersion = "37.0.0"
     defaultConfig {
-        minSdk = 31
+        minSdk = 28
     }
     buildFeatures {
         aidl = true

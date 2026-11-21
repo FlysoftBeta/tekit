@@ -1,4 +1,4 @@
-﻿package app.tekit
+package app.tekit
 
 import android.content.ContentProvider
 import android.content.ContentValues
@@ -16,8 +16,8 @@ class BridgeProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         require(method == Endpoints.BRIDGE_METHOD_ATTACH) { "Unsupported bridge method: $method" }
         val callerUid = Binder.getCallingUid()
-        if (callerUid != Uids.ROOT && callerUid != Uids.SHELL) {
-            throw SecurityException("Bridge attach requires root or shell")
+        if (callerUid != Uids.ROOT && callerUid != Uids.SYSTEM && callerUid != Uids.SHELL) {
+            throw SecurityException("Bridge attach requires root, system or shell")
         }
         val binder = requireNotNull(extras?.getBinder(Endpoints.BRIDGE_EXTRA_BINDER)) {
             "Missing eng binder"

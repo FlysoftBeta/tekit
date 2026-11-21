@@ -7,6 +7,9 @@ import android.os.RemoteException;
 
 /** Compile-time subset of the device's IActivityManager. */
 public interface IActivityManager extends IInterface {
+    ContentProviderHolder getContentProviderExternal(String name, int userId, IBinder token)
+            throws RemoteException;
+
     ContentProviderHolder getContentProviderExternal(String name, int userId, IBinder token,
             String tag) throws RemoteException;
 

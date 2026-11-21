@@ -16,6 +16,8 @@ public interface IUidObserver extends IInterface {
     void onUidStateChanged(int uid, int procState, long procStateSeq, int capability)
             throws RemoteException;
 
+    void onUidStateChanged(int uid, int procState, long procStateSeq) throws RemoteException;
+
     void onUidCachedChanged(int uid, boolean cached) throws RemoteException;
 
     void onUidProcAdjChanged(int uid) throws RemoteException;

@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.VpnService
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.app.ServiceCompat
@@ -161,7 +162,9 @@ class TekitVpnService : VpnService() {
             .addRoute("::", 0)
             .addDnsServer("172.19.0.2")
             .setBlocking(false)
-            .setMetered(false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.setMetered(false)
+        }
         applyAppFilter(builder, VpnSettingsStore(this).read())
         return builder.establish() ?: throw RpcException(ErrorCode.PERMISSION_DENIED, "VPN permission revoked")
     }

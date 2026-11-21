@@ -2,8 +2,8 @@ package app.tekit.daemon.eng
 
 import android.app.IActivityManager
 import android.app.IUidObserver
-import android.content.AttributionSource
 import android.os.Binder
+import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.os.RemoteException
@@ -91,6 +91,8 @@ internal class AppLink(
         override fun onUidGone(uid: Int, disabled: Boolean) = Unit
         override fun onUidIdle(uid: Int, disabled: Boolean) = Unit
         override fun onUidStateChanged(uid: Int, procState: Int, procStateSeq: Long, capability: Int) = Unit
+
+        override fun onUidStateChanged(uid: Int, procState: Int, procStateSeq: Long) = Unit
         override fun onUidCachedChanged(uid: Int, cached: Boolean) = Unit
         override fun onUidProcAdjChanged(uid: Int) = Unit
         override fun onUidProcAdjChanged(uid: Int, adj: Int) = Unit
@@ -127,7 +129,12 @@ internal class AppLink(
         val activityManager = activityManager()
         val authority = Endpoints.BRIDGE_AUTHORITY
         val token = Binder()
-        val holder = checkNotNull(activityManager.getContentProviderExternal(authority, USER_ID, token, "tekit-eng")) {
+        val holder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            activityManager.getContentProviderExternal(authority, USER_ID, token, "tekit-eng")
+        } else {
+            activityManager.getContentProviderExternal(authority, USER_ID, token)
+        }
+        checkNotNull(holder) {
             "App bridge provider is unavailable"
         }
         try {
@@ -135,9 +142,8 @@ internal class AppLink(
             // known before calling it.
             appUid = checkNotNull(holder.info) { "App bridge holder has no provider info" }.applicationInfo.uid
             val provider = checkNotNull(holder.provider) { "App bridge holder has no provider" }
-            val source = AttributionSource.Builder(DaemonEnv.uid).setPackageName(callingPackage).build()
             val extras = Bundle().apply { putBinder(Endpoints.BRIDGE_EXTRA_BINDER, engBinder) }
-            provider.call(source, authority, Endpoints.BRIDGE_METHOD_ATTACH, null, extras)
+            ProviderCall.attach(provider, callingPackage, authority, extras)
         } finally {
             activityManager.removeContentProviderExternalAsUser(authority, token, USER_ID)
         }

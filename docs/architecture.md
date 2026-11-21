@@ -216,6 +216,7 @@ Go 侧拿到用户 profile（订阅 YAML 原文）和 `CoreOverrides`，合成�
 
 ## 运行环境约束
 
+- App 的 `minSdk` 是 28（Android 9）。Android 9 的 `IActivityManager.getContentProviderExternal` / `IContentProvider.call` / `IUidObserver` 使用旧签名，`AppLink` 按 API 级别走旧重载；Android 12+ 走 4 参数与 `AttributionSource`。
 - `cmd_skt` 的 SELinux 域对 tekit 的要求被压到最小：能执行 `/data/local/tmp/tekit-cmdsrv` 并让 root 子进程 `setuid`。这是兼容性边界：受支持机型的 `cmd_services` 必须允许搜索 `/data/local/tmp` 并执行该文件；不满足的 ROM 无法使用 cmdsrv。静态二进制不依赖动态链接器、ART、APK 或 dalvik-cache。
 - 如果 `cmdsrv` 用 Kotlin/app_process，同一域还必须允许 execute `app_process`、读 APK、初始化 ART（dex/oat/JIT），这些不是原型要求，也没有真机证据；因此受权限约束的 `cmdsrv`/`cmdsrvpriv` 保持 C，不随着 App 的 Kotlin 化而改变。
 - `eng` 仍必须用 `app_process`，因为它要使用 Binder 与 `ContentProvider` 和 App 通信；正常路径由工程模式的 root shell 拉起，和 `cmd_skt` 的命令服务不是同一个域。若真机上该 root shell 也不能执行 `app_process`，整个 App↔eng 通信方案需要重新设计，而不是只换 daemon 语言。
