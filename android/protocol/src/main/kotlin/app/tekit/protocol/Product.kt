@@ -105,26 +105,12 @@ data class DeviceConfig(
 
 // Bootstrap.
 
-@Serializable
-data class BootNetworkSpec(
-    /** Host the MDM download requests are addressed to; also intercepted for the control API. */
-    val serverHost: String,
-    val apkPathPrefix: String,
-    /** Packages whose HTTP(S) traffic is redirected to the boot network. */
-    val targets: List<String>,
-    val certs: List<MitmCert>,
-)
-
 /** Server response for `GET /api/v1/devices/{serial}/bootstrap`. */
 @Serializable
 data class BootstrapPayload(
     val config: DeviceConfig,
     val selfApp: MdmApp,
-    val bootNetwork: BootNetworkSpec,
 )
-
-@Serializable
-data class BootNetworkConfig(val apkPath: String, val spec: BootNetworkSpec)
 
 /** Pushed by the boot installer to [Endpoints.BOOTSTRAP_CONFIG_PATH]. */
 @Serializable
@@ -132,7 +118,6 @@ data class BootstrapConfig(
     val version: Int,
     val config: DeviceConfig,
     val selfApp: MdmApp,
-    val bootNetwork: BootNetworkConfig,
 ) {
     companion object {
         const val VERSION = 1
@@ -142,7 +127,6 @@ data class BootstrapConfig(
 @Serializable
 enum class BootstrapPhase {
     @SerialName("starting") STARTING,
-    @SerialName("network_ready") NETWORK_READY,
     @SerialName("mdm_written") MDM_WRITTEN,
     @SerialName("app_installed") APP_INSTALLED,
     @SerialName("complete") COMPLETE,

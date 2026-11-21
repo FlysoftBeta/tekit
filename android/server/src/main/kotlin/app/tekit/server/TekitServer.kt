@@ -1,6 +1,5 @@
 package app.tekit.server
 
-import app.tekit.protocol.BootNetworkSpec
 import app.tekit.protocol.BootstrapPayload
 import app.tekit.protocol.Catalog
 import app.tekit.protocol.CatalogApp
@@ -20,8 +19,7 @@ import kotlinx.serialization.builtins.ListSerializer
 
 private val SIGNATURE_MD5 = Regex("[0-9a-fA-F]{32}")
 
-/** The external boot network only intercepts the two MDM packages. */
-private val BOOT_NETWORK_TARGETS = listOf("com.iflytek.mdmstore", "com.iflytek.mdmservice")
+/** The external boot network only intercepts the two MDM packages; it is configured separately. */
 
 private const val APK_CONTENT_TYPE = "application/vnd.android.package-archive"
 
@@ -127,12 +125,6 @@ internal class TekitServer(
                 rating = self.rating,
                 signature = self.signature,
                 md5 = self.md5,
-            ),
-            bootNetwork = BootNetworkSpec(
-                serverHost = deviceConfig.download.host,
-                apkPathPrefix = deviceConfig.download.pathPrefix,
-                targets = BOOT_NETWORK_TARGETS,
-                certs = deviceConfig.mitm.certs,
             ),
         )
         Http.sendJson(exchange, 200, payload, BootstrapPayload.serializer())

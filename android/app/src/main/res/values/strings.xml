@@ -120,7 +120,6 @@
     <string name="apps_installed">已安装</string>
     <string name="apps_not_installed">未安装</string>
     <string name="bootstrap_starting">开始</string>
-    <string name="bootstrap_network_ready">boot network 已就绪</string>
     <string name="bootstrap_mdm_written">MDM 记录已写入</string>
     <string name="bootstrap_app_installed">App 已安装</string>
     <string name="bootstrap_complete">完成</string>

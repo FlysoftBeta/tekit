@@ -60,19 +60,13 @@ exec /system/bin/app_process -Djava.class.path="$(/system/bin/pm path app.tekit 
   "selfApp": { "appId": 1922656, "name": "tekit", "packageName": "app.tekit",
                "downloadUrl": "https://api.changyan.com/tekit/apk/<md5>.apk",
                "versionCode": 1, "versionName": "0.1", "size": 123,
-               "rating": 4, "signature": "<cert md5>", "md5": "<apk md5>" },
-  "bootNetwork": {
-    "apkPath": "/data/local/tmp/tekit.apk",
-    "spec": { "serverHost": "api.changyan.com", "apkPathPrefix": "/tekit/apk/",
-              "targets": ["com.iflytek.mdmstore", "com.iflytek.mdmservice"],
-              "certs": [{ "hostPattern": "*.changyan.com", "pem": "-----BEGIN..." }] }
-  }
+               "rating": 4, "signature": "<cert md5>", "md5": "<apk md5>" }
 }
 ```
 
 - `config` 是 App 之后直接访问 server、启动 VPN MITM 所需的全部配置；App 持久化后自行维护。
 - `selfApp` 是 tekit 自己写入 MDM 数据库的记录，`downloadUrl` 指向外部 boot network 的 APK 地址。
-- `bootNetwork.certs` 是外部 boot network 使用的证书（链 + PKCS#8 私钥）；eng 不使用，App 的 VPN 从 `config.mitm` 取证书。
+- 外部 boot network 的 host、targets、证书和 APK 路径由它自己的配置维护，不从 server/bootstrap 下发；server 不运行 boot network。
 - 配置缺失时 eng 按普通 daemon 运行；版本不符或 JSON 非法时写 `FAILED` 状态并继续作为普通 daemon 运行。
 
 ## eng 启动顺序
@@ -99,7 +93,7 @@ MDM 应用 -> 外部 boot network/MITM -> 云端 mock/reject 或 tekit APK
 ```
 
 - 外部代理按与 App VPN 相同的 host/path 路由语义处理 MDM 控制接口；具体部署不在这个仓库内。
-- 证书使用目标 MDM 应用信任的证书；server 的 `mitm.certs` 同时供外部 boot network 与 App VPN 使用。
+- 外部 boot network 使用目标 MDM 应用信任的证书，证书和 targets 由外部服务自己配置；server 的 `mitm.certs` 只供 App VPN 使用。
 - `selfApp.downloadUrl` 指向外部 boot network 提供的 APK 地址。
 - eng 只写 MDM 数据库并等待商店安装完成，不启动、不关闭、不清理任何 iptables 规则。
 

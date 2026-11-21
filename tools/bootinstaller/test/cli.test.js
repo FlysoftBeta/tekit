@@ -19,17 +19,15 @@ test('server paths keep an optional deployment prefix', () => {
     );
 });
 
-test('bootstrap config wraps the server payload with the device APK path', () => {
+test('bootstrap config wraps the server payload', () => {
     const payload = {
         config: { serverUrl: 'http://server' },
         selfApp: { md5: 'abc' },
-        bootNetwork: { serverHost: 'api.example' },
     };
     assert.deepEqual(bootstrapConfig(payload), {
         version: 1,
         config: { serverUrl: 'http://server' },
         selfApp: { md5: 'abc' },
-        bootNetwork: { apkPath: '/data/local/tmp/tekit.apk', spec: { serverHost: 'api.example' } },
     });
     assert.match(bootstrapScript(), /app\.tekit\.daemon\.eng\.EngMain/);
     assert.match(bootstrapScript(), /\/data\/local\/tmp\/tekit\.apk/);

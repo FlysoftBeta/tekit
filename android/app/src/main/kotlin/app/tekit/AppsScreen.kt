@@ -309,7 +309,6 @@ private fun AppRow(
 @StringRes
 private fun BootstrapPhase.labelRes(): Int = when (this) {
     BootstrapPhase.STARTING -> R.string.bootstrap_starting
-    BootstrapPhase.NETWORK_READY -> R.string.bootstrap_network_ready
     BootstrapPhase.MDM_WRITTEN -> R.string.bootstrap_mdm_written
     BootstrapPhase.APP_INSTALLED -> R.string.bootstrap_app_installed
     BootstrapPhase.COMPLETE -> R.string.bootstrap_complete

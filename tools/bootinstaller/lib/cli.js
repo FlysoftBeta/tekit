@@ -161,10 +161,6 @@ function bootstrapConfig(payload) {
         version: 1,
         config: payload.config,
         selfApp: payload.selfApp,
-        bootNetwork: {
-            apkPath: REMOTE_APK,
-            spec: payload.bootNetwork,
-        },
     };
 }
 
@@ -203,8 +199,7 @@ async function run(options) {
     const registration = await register(options.server, info);
     log(`已在 server 注册设备，token ${registration.token.slice(0, 8)}…`);
     const payload = await fetchBootstrap(options.server, registration.token, registration.serial);
-    log(`bootstrap 数据：self=${payload.selfApp.packageName} ${payload.selfApp.versionName}，` +
-        `boot network ${payload.bootNetwork.serverHost}${payload.bootNetwork.apkPathPrefix}`);
+    log(`bootstrap 数据：self=${payload.selfApp.packageName} ${payload.selfApp.versionName}`);
 
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'tekit-bootinstaller-'));
     try {

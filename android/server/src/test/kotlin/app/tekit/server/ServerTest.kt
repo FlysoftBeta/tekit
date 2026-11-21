@@ -174,7 +174,7 @@ class ServerTest {
     }
 
     @Test
-    fun `bootstrap describes the download and the boot network`() {
+    fun `bootstrap describes the download and app record`() {
         val apk = "tekit apk bytes".toByteArray()
         upload(SELF_PACKAGE, 12, "1.2", apk, appId = 42, name = "tekit")
         val device = register("SN-1")
@@ -200,11 +200,6 @@ class ServerTest {
         assertEquals(SIGNATURE, payload.selfApp.signature)
         assertEquals("https://api.changyan.com/tekit/apk/${md5Hex(apk)}.apk", payload.selfApp.downloadUrl)
         assertEquals(config.download.url(payload.selfApp.md5), payload.selfApp.downloadUrl)
-
-        assertEquals("api.changyan.com", payload.bootNetwork.serverHost)
-        assertEquals("/tekit/apk/", payload.bootNetwork.apkPathPrefix)
-        assertEquals(listOf(MDM_STORE, MDM_SERVICE), payload.bootNetwork.targets)
-        assertEquals(config.mitm.certs, payload.bootNetwork.certs)
     }
 
     @Test

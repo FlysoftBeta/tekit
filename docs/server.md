@@ -55,7 +55,7 @@ server/build/install/server/bin/server --data <dir> --listen 0.0.0.0 --port 8080
 | GET | `/api/v1/catalog/{packageName}/apk` | – | APK 字节 |
 
 - 注册幂等：已存在的 SN 返回原 token。
-- `BootstrapPayload{config, selfApp, bootNetwork}`：`config` 是 App 后续直接使用的 `DeviceConfig`；`selfApp` 是 `selfPackage` 最新版本的 `MdmApp`（`downloadUrl` 按 `download` 拼好）；`bootNetwork{serverHost, apkPathPrefix, targets, certs}` 供 installer 组装 `BootstrapConfig`。
+- `BootstrapPayload{config, selfApp}`：`config` 是 App 后续直接使用的 `DeviceConfig`；`selfApp` 是 `selfPackage` 最新版本的 `MdmApp`（`downloadUrl` 按 `download` 拼好）。外部 boot network 的配置不在 server 里。
 - `DeviceConfig{serverUrl, token, selfPackage, download, mitm, vpnPackages}`：App 持久化后直接访问 server、启动 VPN MITM。
 
 ### admin

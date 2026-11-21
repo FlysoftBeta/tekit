@@ -29,15 +29,6 @@ class ProductTest {
             signature = "aa",
             md5 = "abc",
         ),
-        bootNetwork = BootNetworkConfig(
-            apkPath = "/data/local/tmp/tekit.apk",
-            spec = BootNetworkSpec(
-                serverHost = "api.changyan.com",
-                apkPathPrefix = "/tekit/apk/",
-                targets = listOf("com.iflytek.mdmstore"),
-                certs = listOf(MitmCert("*.changyan.com", "pem")),
-            ),
-        ),
     )
 
     @Test
