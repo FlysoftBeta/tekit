@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const zlib = require('node:zlib');
 
 const { Adb, resolveAdb, selectDevice, shellQuote } = require('./adb');
 const { EngineerUi } = require('./engineer');
@@ -13,6 +14,7 @@ const { waitForPhase } = require('./status');
 const { UsageError } = require('./errors');
 
 const REMOTE_APK = '/data/local/tmp/tekit.apk';
+const REMOTE_CMDSRV = '/data/local/tmp/tekit-cmdsrv';
 const REMOTE_CONFIG = '/data/local/tmp/tekit-bootstrap.json';
 const REMOTE_SCRIPT = '/data/local/tmp/tekit-eng-bootstrap';
 const ENG_MAIN = 'app.tekit.daemon.eng.EngMain';
@@ -42,6 +44,63 @@ function md5File(file) {
         stream.on('error', reject);
         stream.on('end', () => resolve(hash.digest('hex')));
     });
+}
+
+/** Read one uncompressed or deflated entry from a ZIP/APK without external tools. */
+function extractApkEntry(apkPath, entryName) {
+    const data = fs.readFileSync(apkPath);
+    const eocdSignature = 0x06054b50;
+    let eocd = -1;
+    const earliest = Math.max(0, data.length - 22 - 0xffff);
+    for (let offset = data.length - 22; offset >= earliest; offset--) {
+        if (data.readUInt32LE(offset) === eocdSignature) {
+            eocd = offset;
+            break;
+        }
+    }
+    if (eocd < 0) {
+        throw new Error('APK 不是有效的 ZIP：找不到中央目录结尾');
+    }
+    const count = data.readUInt16LE(eocd + 10);
+    let cursor = data.readUInt32LE(eocd + 16);
+    for (let index = 0; index < count; index++) {
+        if (data.readUInt32LE(cursor) !== 0x02014b50) {
+            throw new Error(`APK ZIP 中央目录损坏（entry ${index}）`);
+        }
+        const method = data.readUInt16LE(cursor + 10);
+        const compressedSize = data.readUInt32LE(cursor + 20);
+        const nameLength = data.readUInt16LE(cursor + 28);
+        const extraLength = data.readUInt16LE(cursor + 30);
+        const commentLength = data.readUInt16LE(cursor + 32);
+        const localOffset = data.readUInt32LE(cursor + 42);
+        const name = data.subarray(cursor + 46, cursor + 46 + nameLength).toString('utf8');
+        if (name === entryName) {
+            if (data.readUInt32LE(localOffset) !== 0x04034b50) {
+                throw new Error(`APK ZIP 本地头损坏：${entryName}`);
+            }
+            const localNameLength = data.readUInt16LE(localOffset + 26);
+            const localExtraLength = data.readUInt16LE(localOffset + 28);
+            const start = localOffset + 30 + localNameLength + localExtraLength;
+            const payload = data.subarray(start, start + compressedSize);
+            if (method === 0) {
+                return Buffer.from(payload);
+            }
+            if (method === 8) {
+                return zlib.inflateRawSync(payload);
+            }
+            throw new Error(`APK 使用了不支持的 ZIP 压缩方式 ${method}：${entryName}`);
+        }
+        cursor += 46 + nameLength + extraLength + commentLength;
+    }
+    throw new Error(`APK 缺少 ${entryName}`);
+}
+
+async function deviceAbi(adb) {
+    const abi = (await adb.getprop('ro.product.cpu.abi')).trim();
+    if (abi !== 'arm64-v8a' && abi !== 'x86_64') {
+        throw new Error(`不支持的 ABI ${abi}；tekit 只提供 arm64-v8a 与 x86_64`);
+    }
+    return abi;
 }
 
 async function readDeviceInfo(adb) {
@@ -171,6 +230,17 @@ async function run(options) {
 
         log(`推送 APK 到 ${REMOTE_APK}`);
         await pushFile(adb, localApk, REMOTE_APK);
+
+        const abi = await deviceAbi(adb);
+        const localCmdsrv = path.join(stage, 'tekit-cmdsrv');
+        fs.writeFileSync(localCmdsrv, extractApkEntry(localApk, `assets/cmdsrv/${abi}/tekit-cmdsrv`));
+        log(`推送 cmdsrv 到 ${REMOTE_CMDSRV}（${abi}）`);
+        await adb.push(localCmdsrv, REMOTE_CMDSRV);
+        const cmdsrvMode = await adb.shell(`chmod 755 ${quote(REMOTE_CMDSRV)}`);
+        if (cmdsrvMode.code !== 0) {
+            throw new Error(`chmod 755 ${REMOTE_CMDSRV} 失败（exit ${cmdsrvMode.code}）`);
+        }
+
         log(`推送 bootstrap 配置到 ${REMOTE_CONFIG}`);
         await pushFile(adb, configPath, REMOTE_CONFIG);
         log(`推送启动脚本到 ${REMOTE_SCRIPT}`);
@@ -226,4 +296,12 @@ async function main(argv) {
     await run(options);
 }
 
-module.exports = { apiUrl, bootstrapConfig, bootstrapScript, main, md5File, readDeviceInfo };
+module.exports = {
+    apiUrl,
+    bootstrapConfig,
+    bootstrapScript,
+    extractApkEntry,
+    main,
+    md5File,
+    readDeviceInfo,
+};

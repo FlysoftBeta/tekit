@@ -435,6 +435,13 @@ static int handle_request(int control, uint32_t id, uint8_t op, const uint8_t *c
     }
 }
 
+static int controller_allowed(uid_t uid) {
+    // The normal App activation runs eng as the engineering app (uid 1000). The ADB bootstrap
+    // path uses shell (2000), and debugging can use root. The random token and the SELinux socket
+    // rules remain the access boundary; this only removes the accidental root-only assumption.
+    return uid == 0 || uid == 1000 || uid == 2000;
+}
+
 static int controller_hello(int fd) {
     tk_buf frame;
     tk_buf_init(&frame);
@@ -461,8 +468,9 @@ static int controller_hello(int fd) {
     tk_buf_free(&frame);
     struct ucred credentials;
     socklen_t length = sizeof(credentials);
-    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials, &length) != 0 || credentials.uid != 0) {
-        send_error(fd, 0, TK_ERR_PERMISSION_DENIED, "controller must be root");
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials, &length) != 0 ||
+        !controller_allowed(credentials.uid)) {
+        send_error(fd, 0, TK_ERR_PERMISSION_DENIED, "controller uid is not allowed");
         return -1;
     }
     if (g_token == NULL || strcmp(token, g_token) != 0) {

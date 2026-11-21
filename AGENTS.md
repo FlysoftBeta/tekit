@@ -20,8 +20,8 @@
 
 ## 用户目标与边界
 
-- tekit 是 Android 玩机工具箱：Jetpack Compose App + 多个不同权限级的 daemon。`eng`/`adb` 是 APK 内的 Kotlin 代码，通过 `app_process` 运行；`cmdsrv`/`cmdsrvpriv` 是 APK asset 内的静态 C 可执行文件，解压到 `/data/local/tmp` 后运行。
-- daemon 角色：`adb`（shell 权限，Kotlin/app_process，可独立启动，可不在线）、`eng`（决策与生命周期中心，Kotlin/app_process，必须在线；正常由工程模式以 root 启动，`adb shell` 启动只用于调试）、`cmdsrv`（root，静态 C，由 eng 经工程模式 `cmd_skt` 拉起，非子进程）、`cmdsrvpriv`（静态 C，cmdsrv fork/exec 的子进程，setuid 到目标包 UID，每个包一个）。附属 daemon 顺从主 daemon 的生命周期。
+- tekit 是 Android 玩机工具箱：Jetpack Compose App + 多个不同权限级的 daemon。`eng`/`adb` 是 APK 内的 Kotlin 代码，通过 `app_process` 运行；`cmdsrv`/`cmdsrvpriv` 是 APK asset 内的静态 C 可执行文件，由 boot installer 推送到 `/data/local/tmp` 后运行。
+- daemon 角色：`adb`（shell 权限，Kotlin/app_process，可独立启动，可不在线）、`eng`（决策与生命周期中心，Kotlin/app_process，必须在线；正常由工程模式 App 以 uid 1000 启动，`adb shell` 启动时 uid 2000，root shell 启动时 uid 0）、`cmdsrv`（root，静态 C，由 eng 经工程模式 `cmd_skt` 拉起，非子进程；控制端允许 uid 0/1000/2000 + token）、`cmdsrvpriv`（静态 C，cmdsrv fork/exec 的子进程，setuid 到目标包 UID，每个包一个）。附属 daemon 顺从主 daemon 的生命周期。
 - 没有 ROOT/ADB 工作模式：eng 的 uid 由启动方式决定，能力就是固定的 RPC 方法及其在目标系统上实际拥有的权限；不按模式分支。
 - 不追求 capability-based 等过度抽象的权限模型；能力是按角色划分的普通 RPC 方法。
 - eng 由 App 的 Accessibility 激活或 boot installer 在工程模式里拉起；拉起方式不在仓库内实现。eng 拉起 cmdsrv 的方式是固定的 `cmd_skt` 协议，接口保持可替换。

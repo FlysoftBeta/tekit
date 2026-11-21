@@ -73,6 +73,12 @@ internal object NativeBinary {
     private var extracted: File? = null
 
     fun ensureExtracted(): File {
+        // The App activation runs eng as uid 1000, which cannot create files in /data/local/tmp.
+        // In that case the boot installer is responsible for placing the binary; eng must not try
+        // to extract (or even stat) it. Shell/root bootstrap paths can still self-extract.
+        if (DaemonEnv.uid != 0 && DaemonEnv.uid != 2000) {
+            return File(TARGET)
+        }
         extracted?.let { if (it.isFile) return it }
         synchronized(this) {
             extracted?.let { if (it.isFile) return it }

@@ -20,7 +20,7 @@ bootstrap 期间 source of truth 是 boot installer 与 eng；App 安装并连�
 | 路径 | 写入者 | 用途 |
 | --- | --- | --- |
 | `/data/local/tmp/tekit.apk` | installer | bootstrap 期间 `app_process` 加载的 APK；内含 `assets/cmdsrv/<abi>/tekit-cmdsrv` |
-| `/data/local/tmp/tekit-cmdsrv` | eng | 从 APK asset 解压出的静态 C cmdsrv/cmdsrvpriv 二进制 |
+| `/data/local/tmp/tekit-cmdsrv` | installer | 从 APK asset 提取并 `chmod 0755` 的静态 C cmdsrv/cmdsrvpriv 二进制 |
 | `/data/local/tmp/tekit-eng-bootstrap` | installer | 启动 bootstrap eng 的脚本 |
 | `/data/local/tmp/tekit-bootstrap.json` | installer | `BootstrapConfig`，严格 JSON |
 | `/data/local/tmp/tekit-bootstrap-status.json` | eng | `BootstrapStatus`，installer 轮询 |
@@ -44,7 +44,7 @@ exec /system/bin/app_process -Djava.class.path="$(/system/bin/pm path app.tekit 
 
 两个脚本都由写入者 `chmod 0755`。状态文件由 eng 原子写入（临时文件 + rename），并设为 0644 以便 shell 读取。
 
-`cmdsrv` 不用启动脚本：eng 首次需要它时从自己加载的 APK 里读取 `assets/cmdsrv/<abi>/tekit-cmdsrv`，写到 `/data/local/tmp/tekit-cmdsrv` 并 `chmod 0755`，再由 `cmd_skt` 直接执行。boot installer 不需要额外推送这个二进制。
+`cmdsrv` 不用启动脚本：boot installer 从 APK 里提取 `assets/cmdsrv/<abi>/tekit-cmdsrv`，推到 `/data/local/tmp/tekit-cmdsrv` 并 `chmod 0755`。App 激活时的 eng 以工程模式 App uid 1000 运行，不能写 `/data/local/tmp`，因此只使用这个已存在的文件；shell/root 调试路径仍可自解压。
 
 ## bootstrap 配置
 
