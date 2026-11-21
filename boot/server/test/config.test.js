@@ -60,14 +60,14 @@ test('config.example.json is valid and resolves like the deployed server', () =>
         const config = loadConfig(configPath);
 
         assert.deepEqual(config.listen, { host: '0.0.0.0', port: 8080 });
-        assert.equal(config.publicUrl, 'http://192.168.110.42:8080');
+        assert.equal(config.publicUrl, 'http://127.0.0.1:8080');
         assert.equal(config.adminToken, 'change-me');
         assert.equal(config.selfPackage, 'app.tekit');
         assert.deepEqual(config.download, { scheme: 'https', host: 'api.changyan.com', pathPrefix: '/tekit/apk/' });
         assert.deepEqual(config.vpnPackages, ['com.iflytek.mdmstore', 'com.iflytek.mdmservice']);
         assert.deepEqual(config.apps, [
             {
-                apk: path.join(dir, '..', '..', 'android', 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk'),
+                apk: path.join(dir, '..', 'apps', 'tekit.apk'),
                 package: 'app.tekit',
                 appId: 1922656,
                 name: 'tekit',
