@@ -5,7 +5,7 @@ import app.tekit.protocol.RpcException
 import java.io.File
 
 /**
- * Routes for the OEM MDM cloud API. They are shared by the bootstrap boot network and by the VPN
+ * Routes for the OEM MDM cloud API. They are shared by the external boot network and by the VPN
  * MITM, so both phases answer the same way. Matching is host + path glob, first match wins; any
  * request that does not match is forwarded to the origin.
  */

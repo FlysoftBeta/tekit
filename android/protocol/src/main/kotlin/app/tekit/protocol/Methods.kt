@@ -98,7 +98,7 @@ object Methods {
         Method("eng.mdmRemove", PackageParams.serializer(), MdmDeleteResult.serializer())
     val EngMdmPackages = Method("eng.mdmPackages", Unit.serializer(), MdmPackages.serializer())
     val EngReboot = Method("eng.reboot", Unit.serializer(), Unit.serializer())
-    /** App confirms that its own VPN has taken over; eng stops the boot network and finishes bootstrap. */
+    /** App confirms that its own VPN has taken over and finishes bootstrap. */
     val EngBootstrapComplete = Method("eng.bootstrapComplete", Unit.serializer(), Unit.serializer())
 }
 

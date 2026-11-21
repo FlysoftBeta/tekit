@@ -1,6 +1,6 @@
 # 引导安装与激活
 
-本文描述把 tekit 装到目的机并让 eng 常驻的完整链路：boot installer（host 工具）、boot network（eng 内的临时 MITM）、bootstrap（eng 自主安装逻辑）与 App 激活（Accessibility 自动化）。
+本文描述把 tekit 装到目的机并让 eng 常驻的完整链路：boot installer（host 工具）、外部 boot network（host/外部代理）、bootstrap（eng 自主安装逻辑）与 App 激活（Accessibility 自动化）。
 
 产品的正常状态由 App 管理；bootstrap 只在目的机还没有 tekit App、无法设置 VpnService 时使用。
 
@@ -9,8 +9,8 @@
 | 组件 | 运行位置 | 职责 |
 | --- | --- | --- |
 | boot installer | host（`tools/bootinstaller`） | 通过 adb 注册设备、取 bootstrap 数据、推送 APK/配置/启动脚本；启动 adb daemon；打开工程模式并在其中启动 eng；轮询状态文件 |
-| boot network | eng 进程内 | 目标包（MDM 应用）的 80/443 流量用 iptables REDIRECT 到透明 MITM；mock/reject 云端接口，并把 tekit APK 作为下载内容提供出去 |
-| bootstrap | eng 进程内 | 读配置；App 未安装时启动 boot network；向两个 MDM 数据库写入 App 记录；监控 App 安装；把配置交给 App；等待 App 接管后拆除 network |
+| boot network | host/外部代理 | 目标 MDM 流量由外部代理做 MITM；mock/reject 云端接口，并把 tekit APK 作为下载内容提供出去。eng 不启动 iptables |
+| bootstrap | eng 进程内 | 读配置；向两个 MDM 数据库写入 App 记录；监控 App 安装；把配置交给 App |
 | App 激活 | App 进程内 | AccessibilityService 驱动工程模式界面，以工程模式身份执行 `/data/local/tmp/tekit-eng` |
 
 bootstrap 期间 source of truth 是 boot installer 与 eng；App 安装并连接 eng 后 source of truth 变为 App。
@@ -71,48 +71,37 @@ exec /system/bin/app_process -Djava.class.path="$(/system/bin/pm path app.tekit 
 ```
 
 - `config` 是 App 之后直接访问 server、启动 VPN MITM 所需的全部配置；App 持久化后自行维护。
-- `selfApp` 是 tekit 自己写入 MDM 数据库的记录，`downloadUrl` 指向 boot network 的 APK 地址。
-- `bootNetwork.certs` 是 boot network 使用的证书（链 + PKCS#8 私钥），直接放在配置里，不落单独文件。
+- `selfApp` 是 tekit 自己写入 MDM 数据库的记录，`downloadUrl` 指向外部 boot network 的 APK 地址。
+- `bootNetwork.certs` 是外部 boot network 使用的证书（链 + PKCS#8 私钥）；eng 不使用，App 的 VPN 从 `config.mitm` 取证书。
 - 配置缺失时 eng 按普通 daemon 运行；版本不符或 JSON 非法时写 `FAILED` 状态并继续作为普通 daemon 运行。
 
 ## eng 启动顺序
 
 1. 尝试写 `/data/local/tmp/tekit-eng` 启动脚本（installer 已预写；eng 写失败只记日志）。
 2. 读 `/data/local/tmp/tekit-bootstrap.json`；缺失则不做 bootstrap。
-3. 若状态文件已是 `COMPLETE` 且 `selfPackage` 已安装：保持 boot network 关闭，直接作为普通 daemon 运行。
+3. 若状态文件已是 `COMPLETE` 且 `selfPackage` 已安装：直接作为普通 daemon 运行。
 4. 写状态 `STARTING`。
-5. 如果 App 未安装，启动 boot network，状态 `NETWORK_READY`；如果 App 已安装（例如 boot installer 用 `--install-apk` 预装），跳过 boot network。
-6. eng 解析两个 MDM 包的 UID，经 `cmd_skt` 拉起静态 C cmdsrv，再由 cmdsrv fork 出 setuid 的 cmdsrvpriv，把 `selfApp` 写入两个数据库（先删后插，幂等）。全部成功后状态 `MDM_WRITTEN`。
-7. 每秒检查 `selfPackage` 是否已安装；安装后状态 `APP_INSTALLED`。
-8. 保持 boot network 运行，等待 App 调 `eng.bootstrapComplete`（App 会先把自己的 VPN 启动起来）。
-9. 拆除 boot network（只删自己加的 iptables 规则），状态 `COMPLETE`。
-10. 任何一步失败写 `FAILED` 与具体原因，并清理 boot network；eng 继续以普通 daemon 运行。
+5. 写入两个 MDM 数据库，状态 `MDM_WRITTEN`。
+6. 每秒检查 `selfPackage` 是否已安装；安装后状态 `APP_INSTALLED`。
+7. 等待 App 调 `eng.bootstrapComplete`（App 会先把自己的 VPN 启动起来），状态 `COMPLETE`。
+8. 任何一步失败写 `FAILED` 与具体原因；eng 继续以普通 daemon 运行。
 
 `BootstrapStatus` 字段：`phase`、`detail`、`updatedAt`（epoch 毫秒）。installer 轮询到 `APP_INSTALLED` 或 `COMPLETE` 即成功退出；`FAILED` 直接报 detail。
 
 MDM 应用从商店里下载 tekit APK 并安装这一步始终是手动的（工程机策略要求），eng 只等安装完成。
 
-## boot network
+## boot network（外部）
 
-boot network 需要 root/CAP_NET_ADMIN 才能执行 iptables。eng 以工程模式 App uid 1000 运行时没有这个能力；这种机型用 `--install-apk` 预装 App，bootstrap 会跳过 boot network，只写 MDM 数据库并等待 App 接管。
-
-### 数据路径
+boot network 不在 eng 内，也不在设备上执行 iptables。它是 host/外部代理：MDM 应用访问云端时经过它，返回 mock/reject 或 tekit APK。这样 eng 只需要 uid 1000 也能完成 bootstrap，不需要 root/CAP_NET_ADMIN。
 
 ```
-目标包（uid 由 PackageManager 解析）的 TCP 80/443
-  └─ iptables/ip6tables OUTPUT -m owner --uid-owner <uid> --dport 80,443 -j REDIRECT --to-ports <mitm>
-       └─ eng 内 MitmServer（TRANSPARENT 模式）
-            ├─ TLS：读 ClientHello，按 SNI 选证书后终结
-            └─ HTTP：按 Host 头
-                 ├─ MDM 域名控制接口：mock / reject / handler
-                 └─ <serverHost><apkPathPrefix><md5>.apk：返回 config.bootNetwork.apkPath
+MDM 应用 -> 外部 boot network/MITM -> 云端 mock/reject 或 tekit APK
 ```
 
-- 透明模式没有 CONNECT；TLS 由 ClientHello SNI 选证书，HTTP 从 Host 头取目标。
-- 证书必须使用目标 MDM 应用信任的证书（原型使用对应域名的真实证书）；由 server 配置下发，App 不打包任何私钥。
-- 只重定向目标包；其他流量不受影响。DNS 不拦截：解析照常，重定向按端口生效，不依赖 fake-ip。
-- MITM 同时尝试绑定 `127.0.0.1` 与 `::1`；只有 IPv6 loopback 绑定成功时才添加 ip6tables 规则，否则不拦截 IPv6 请求。
-- 添加规则前先删除同参数的残留规则（eng 崩溃留下的），再 `-A`；停止时用与添加完全相同的 `-D` 规则删除，不 flush 其他规则。
+- 外部代理按与 App VPN 相同的 host/path 路由语义处理 MDM 控制接口；具体部署不在这个仓库内。
+- 证书使用目标 MDM 应用信任的证书；server 的 `mitm.certs` 同时供外部 boot network 与 App VPN 使用。
+- `selfApp.downloadUrl` 指向外部 boot network 提供的 APK 地址。
+- eng 只写 MDM 数据库并等待商店安装完成，不启动、不关闭、不清理任何 iptables 规则。
 
 ### 控制接口 mock
 
@@ -122,7 +111,7 @@ boot network 需要 root/CAP_NET_ADMIN 才能执行 iptables。eng 以工程模�
 - reject：`/mdm/dev/queryApplicationByConditionV7`（403）。
 - 其余 MDM 接口 passthrough。
 
-这些路由是产品逻辑，放在 `mitm` 模块的 `BuiltinMitm`，boot network 与 App 的 VPN MITM 共用。
+这些路由的产品语义在 `mitm` 模块的 `BuiltinMitm`，外部 boot network 与 App 的 VPN MITM 保持一致。
 
 ## boot installer
 
@@ -131,7 +120,6 @@ boot network 需要 root/CAP_NET_ADMIN 才能执行 iptables。eng 以工程模�
 - `--server <url>`：server 地址（必填）。
 - `--apk <path>`：tekit APK；缺省从 server 的 `/api/v1/catalog/{selfPackage}/apk` 下载。
 - `--serial <sn>`：adb 设备序列号；缺省要求只有一个在线设备。
-- `--install-apk`：推送后直接 `adb install -r` tekit APK，跳过 boot network 安装。适用于 eng 没有 root/CAP_NET_ADMIN、无法执行 iptables 的机型。
 - `--engineer <pkg/.Activity>`：工程模式 Activity，缺省 `com.sprd.engineermode/.EngineerModeActivity`。
 - `--timeout <sec>`：启动工程模式后等待安装完成的秒数，默认 1800。
 - `--adb <path>`：adb 可执行文件；缺省按 `ANDROID_HOME` / SDK 默认路径 / `PATH` 查找。
@@ -165,4 +153,4 @@ App 在 eng 未连接时显示激活卡片：
 
 `tekit-eng` 脚本每次 eng 启动都会重写，指向当前安装路径，App 升级后无需重新配置。App 丢失（卸载）后 `/data/local/tmp/tekit-eng` 失效，需要重新跑 boot installer 或用工程模式手动执行启动命令。
 
-eng 异常退出时 boot network 的 iptables 规则可能残留；下一次 bootstrap 启动时会先删除同参数规则再加，不会累积。
+eng 异常退出不影响外部 boot network；设备侧没有需要清理的 iptables 规则。

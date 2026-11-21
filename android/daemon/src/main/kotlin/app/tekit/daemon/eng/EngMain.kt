@@ -56,7 +56,6 @@ object EngMain {
             adb.start()
             AppLink(scope, supervisor, appHandlers).start()
             bootstrap.start()
-            Runtime.getRuntime().addShutdownHook(Thread(bootstrap::stop, "tekit-eng-shutdown"))
             awaitCancellation()
         }
     }

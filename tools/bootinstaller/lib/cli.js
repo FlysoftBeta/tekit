@@ -275,11 +275,6 @@ async function run(options) {
         if (statusMode.code !== 0) {
             throw new Error(`chmod 0666 ${REMOTE_STATUS} 失败（exit ${statusMode.code}）`);
         }
-
-        if (options.installApk) {
-            log('通过 adb 安装 tekit APK（跳过 boot network 安装）');
-            await adb.install(localApk);
-        }
     } finally {
         fs.rmSync(stage, { recursive: true, force: true });
     }

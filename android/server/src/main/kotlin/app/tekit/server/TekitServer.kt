@@ -20,7 +20,7 @@ import kotlinx.serialization.builtins.ListSerializer
 
 private val SIGNATURE_MD5 = Regex("[0-9a-fA-F]{32}")
 
-/** The boot network only intercepts the two MDM packages. */
+/** The external boot network only intercepts the two MDM packages. */
 private val BOOT_NETWORK_TARGETS = listOf("com.iflytek.mdmstore", "com.iflytek.mdmservice")
 
 private const val APK_CONTENT_TYPE = "application/vnd.android.package-archive"

@@ -263,17 +263,6 @@ class Adb {
         }
         return result;
     }
-
-    async install(localPath, options = {}) {
-        const result = await this.run(['install', '-r', localPath], {
-            timeoutMs: 300_000,
-            ...options,
-        });
-        if (result.code !== 0) {
-            throw new Error(formatAdbFailure(`adb install ${localPath}`, result));
-        }
-        return result;
-    }
 }
 
 module.exports = {

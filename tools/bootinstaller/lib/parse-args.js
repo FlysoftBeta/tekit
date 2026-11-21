@@ -16,7 +16,6 @@ const USAGE = `tekit boot installer：通过 adb 把 tekit 推送到目的机，
   --server <url>              server 地址（http:// 或 https://），必填
   --apk <path>                tekit APK；缺省从 server 应用目录下载 selfPackage 的 APK
   --serial <sn>               adb 设备序列号；缺省要求只有一个在线设备
-  --install-apk                推送后直接用 adb 安装 APK，跳过 boot network 安装
   --engineer <pkg/.Activity>  工程模式 Activity（默认 ${DEFAULTS.engineer}）
   --timeout <sec>             启动工程模式后等待安装完成的秒数（默认 ${DEFAULTS.timeoutSec}）
   --adb <path>                adb 可执行文件；缺省按 ANDROID_HOME / ANDROID_SDK_ROOT / SDK 默认路径 / PATH 查找
@@ -62,7 +61,6 @@ function parseArgs(argv) {
         server: null,
         apk: null,
         serial: null,
-        installApk: false,
         engineer: DEFAULTS.engineer,
         timeoutSec: DEFAULTS.timeoutSec,
         adb: null,
@@ -72,10 +70,6 @@ function parseArgs(argv) {
         const raw = argv[index];
         if (raw === '-h' || raw === '--help') {
             options.help = true;
-            continue;
-        }
-        if (raw === '--install-apk') {
-            options.installApk = true;
             continue;
         }
         if (!raw.startsWith('--')) {

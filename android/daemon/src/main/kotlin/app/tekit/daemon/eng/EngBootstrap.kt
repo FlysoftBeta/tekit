@@ -21,11 +21,9 @@ import kotlinx.coroutines.launch
 
 /**
  * The autonomous install path used before the App can run. Source of truth is the configuration
- * pushed by the boot installer: bring up the boot network, write tekit into both OEM MDM
- * databases, wait for the user to install tekit from the MDM store, then hand over to the App.
- *
- * The boot network is kept alive after APP_INSTALLED because the App may need it until its own
- * VPN is running; the App confirms the handover with [complete].
+ * pushed by the boot installer: write tekit into both OEM MDM databases, wait for the user to
+ * install tekit from the MDM store, then hand over to the App. MDM traffic during bootstrap is
+ * handled by the external boot network, not by this process.
  */
 internal class EngBootstrap(
     private val scope: CoroutineScope,
@@ -41,7 +39,6 @@ internal class EngBootstrap(
 
     private val handover = CompletableDeferred<Unit>()
     private val finished = CompletableDeferred<Unit>()
-    private var network: BootNetwork? = null
 
     private fun load(): Loaded = try {
         Loaded(EngBootstrapConfig.read(), null)
@@ -64,7 +61,7 @@ internal class EngBootstrap(
         }
         scope.launch(Dispatchers.IO) {
             if (alreadyComplete(config)) {
-                Log.i(engLogTag, "Bootstrap already complete; keeping the boot network down")
+                Log.i(engLogTag, "Bootstrap already complete")
                 finished.complete(Unit)
                 return@launch
             }
@@ -101,33 +98,20 @@ internal class EngBootstrap(
     private suspend fun run(config: BootstrapConfig) {
         try {
             write(BootstrapPhase.STARTING, null)
-            if (!installed(config.config.selfPackage)) {
-                val server = BootNetwork.start(config.bootNetwork, config.selfApp.md5)
-                network = server
-                write(BootstrapPhase.NETWORK_READY, null)
-            }
             mdm.upsert(config.selfApp)
             write(BootstrapPhase.MDM_WRITTEN, null)
             while (!installed(config.config.selfPackage)) delay(INSTALL_POLL_MS)
             write(BootstrapPhase.APP_INSTALLED, null)
             handover.await()
-            closeNetwork()
             write(BootstrapPhase.COMPLETE, null)
         } catch (failure: CancellationException) {
-            closeNetwork()
             throw failure
         } catch (failure: Exception) {
             Log.e(engLogTag, "Bootstrap failed", failure)
-            closeNetwork()
             write(BootstrapPhase.FAILED, failure.message ?: failure.javaClass.simpleName)
         } finally {
             finished.complete(Unit)
         }
-    }
-
-    /** Best-effort cleanup for process shutdown; never changes the reported phase. */
-    fun stop() {
-        closeNetwork()
     }
 
     private fun alreadyComplete(config: BootstrapConfig): Boolean {
@@ -141,17 +125,6 @@ internal class EngBootstrap(
         true
     } catch (failure: RpcException) {
         false
-    }
-
-    @Synchronized
-    private fun closeNetwork() {
-        val server = network ?: return
-        network = null
-        try {
-            server.close()
-        } catch (failure: RpcException) {
-            Log.e(engLogTag, "Could not stop the boot network", failure)
-        }
     }
 
     private fun write(phase: BootstrapPhase, detail: String?) {

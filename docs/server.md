@@ -26,7 +26,7 @@ server/build/install/server/bin/server --data <dir> --listen 0.0.0.0 --port 8080
 }
 ```
 
-- `download`：MDM 数据库里 APK 下载地址的前缀。App/boot network 会用 `scheme://host<pathPrefix><md5>.apk` 提供 APK。
+- `download`：MDM 数据库里 APK 下载地址的前缀。外部 boot network 会用 `scheme://host<pathPrefix><md5>.apk` 提供 APK。
 - `mitm.certs`：HTTPS 拦截证书（链 + PKCS#8 私钥的 PEM），由 server 下发给 installer 与 App。必须使用目标 MDM 应用信任的证书。
 - 部署在 TLS 反代后面时把 `publicUrl` 写成外部地址；server 本身只说 HTTP。
 
@@ -82,7 +82,7 @@ tools/server/upload-app.sh --server http://127.0.0.1:8080 --admin-token <token> 
 
 ## 设备接入流程
 
-1. boot installer `POST /devices` 注册，取 bootstrap 数据，把 `selfApp` 写进 MDM 数据库（由 eng 执行），APK 由 boot network 提供。
+1. boot installer `POST /devices` 注册，取 bootstrap 数据，把 `selfApp` 写进 MDM 数据库（由 eng 执行），APK 由外部 boot network 提供。
 2. tekit App 安装后从 eng 取 `BootstrapConfig`，持久化 server 地址、token 与 MITM 配置。没有 bootstrap 的设备也可以在 App 的「应用」页输入 server 地址，由 App 用 SN 注册并拉取配置。
 3. 用户勾选要接入管理的应用：App 从 `/catalog/{pkg}/apk` 下载并校验 md5，组装 `MdmApp`（`downloadUrl` 按 `download` 拼好），经 eng 写入 MDM 数据库。MDM 商店之后经由 App 的 VPN MITM 下载。
 4. 设备卸载/换机由 admin 删除设备记录。

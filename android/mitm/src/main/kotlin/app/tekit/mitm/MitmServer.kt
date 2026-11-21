@@ -34,7 +34,7 @@ enum class MitmMode {
 
 /**
  * Local MITM server. In [MitmMode.CONNECT] it is the HTTP proxy the VPN core sends diverted
- * domains to. In [MitmMode.TRANSPARENT] it is the target of an iptables REDIRECT and derives the
+ * domains to. In [MitmMode.TRANSPARENT] it is the target of an external redirect and derives the
  * destination from the TLS SNI or the HTTP Host header. Both modes share routing and TLS
  * termination: the certificate is chosen by SNI, ALPN is forced to http/1.1, and requests are
  * matched against [routes].
