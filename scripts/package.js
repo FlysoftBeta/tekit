@@ -7,6 +7,11 @@ const { spawnSync } = require('node:child_process');
 const root = path.join(__dirname, '..');
 const bootRelease = path.join(root, 'boot', 'release');
 const apk = path.join(root, 'android', 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');
+const examples = [
+    ['server.json', path.join(root, 'boot', 'server', 'config.example.json')],
+    ['network.json', path.join(root, 'boot', 'network', 'config.example.json')],
+    ['installer.json', path.join(root, 'boot', 'installer', 'config.example.json')],
+];
 const outputDir = path.join(root, 'release');
 const archive = path.join(outputDir, 'tekit.tar.zst');
 const staging = path.join(outputDir, '.staging');
@@ -23,16 +28,25 @@ if (!fs.existsSync(path.join(bootRelease, 'chunks'))) {
 if (!fs.existsSync(apk)) {
     throw new Error(`APK is missing: ${apk}; run: node build.js android`);
 }
+for (const [name, file] of examples) {
+    if (!fs.existsSync(file)) {
+        throw new Error(`config example is missing: ${file}`);
+    }
+}
 
 fs.rmSync(staging, { recursive: true, force: true });
 fs.mkdirSync(path.join(payload, 'boot'), { recursive: true });
-fs.mkdirSync(path.join(payload, 'apk'), { recursive: true });
+fs.mkdirSync(path.join(payload, 'config.examples'), { recursive: true });
+fs.mkdirSync(path.join(payload, 'data', 'server', 'apps', 'app.tekit'), { recursive: true });
 
 for (const entry of ['server', 'network', 'installer', 'chunks']) {
     fs.cpSync(path.join(bootRelease, entry), path.join(payload, 'boot', entry), { recursive: true });
 }
 fs.copyFileSync(path.join(root, 'boot', 'README.md'), path.join(payload, 'boot', 'README.md'));
-fs.copyFileSync(apk, path.join(payload, 'apk', 'tekit.apk'));
+fs.copyFileSync(apk, path.join(payload, 'data', 'server', 'apps', 'app.tekit', '1.apk'));
+for (const [name, file] of examples) {
+    fs.copyFileSync(file, path.join(payload, 'config.examples', name));
+}
 fs.copyFileSync(path.join(root, 'docs', 'server.md'), path.join(payload, 'README-server.md'));
 fs.copyFileSync(path.join(root, 'docs', 'bootstrap.md'), path.join(payload, 'README-bootstrap.md'));
 
@@ -55,24 +69,35 @@ fs.writeFileSync(
     `# tekit release
 
 \`\`\`
-boot/      server, network, installer bundles
-apk/       tekit APK
+boot/                  server, network, installer bundles
+data/server/apps/      tekit APK（server 启动时自动加载）
+config.examples/       三个模块的配置示例
 \`\`\`
 
-部署时把本目录放在部署根，运行时数据放在同级的 \`data/\`：
+部署时把本目录放在部署根：
 
-\`\`\`
+\`\`\`text
 <deploy>/
   boot/
-  apk/
   data/
     config/server.json
     config/network.json
     config/installer.json
     server/apps/app.tekit/1.apk
+  config.examples/
 \`\`\`
 
-把 \`apk/tekit.apk\` 放进 \`data/server/apps/app.tekit/1.apk\`；server 启动时把 APK 扫描进内存，不需要数据库或额外 metadata。
+APK 已经在 \`data/server/apps/app.tekit/1.apk\`，不需要再复制。把 \`config.examples/*.json\`
+复制为 \`data/config/*.json\` 并修改地址：
+
+\`\`\`bash
+mkdir -p data/config
+cp config.examples/server.json data/config/server.json
+cp config.examples/network.json data/config/network.json
+cp config.examples/installer.json data/config/installer.json
+\`\`\`
+
+然后启动：
 
 \`\`\`bash
 cd <deploy>

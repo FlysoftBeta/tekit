@@ -72,16 +72,17 @@ node build.js package    # 用现有产物打包
 release/tekit.tar.zst
 ```
 
-包含 `tekit/boot`（三个 Node 模块的 Vite bundle）、`tekit/apk/tekit.apk` 与说明文档。目标机只需要 Node.js，不需要安装依赖；`data/` 不包含在发布包里。
+包含 `tekit/boot`（三个 Node 模块的 Vite bundle）、`tekit/data/server/apps/app.tekit/1.apk`、`tekit/config.examples/*.json` 与说明文档。目标机只需要 Node.js，不需要安装依赖；运行时配置从示例复制到 `data/config`。
 
 ## 运行
 
 ```bash
 mkdir -p /opt/tekit
 tar --zstd -xf release/tekit.tar.zst -C /opt/tekit
-mkdir -p /opt/tekit/data/config /opt/tekit/data/server/apps/app.tekit
-# 写 data/config/*.json
-# 把 tekit/apk/tekit.apk 放进 data/server/apps/app.tekit/1.apk
+mkdir -p /opt/tekit/data/config
+cp /opt/tekit/config.examples/server.json /opt/tekit/data/config/server.json
+cp /opt/tekit/config.examples/network.json /opt/tekit/data/config/network.json
+cp /opt/tekit/config.examples/installer.json /opt/tekit/data/config/installer.json
 
 cd /opt/tekit
 node boot/server/index.cjs
