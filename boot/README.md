@@ -78,7 +78,7 @@ release/tekit.tar.zst
 
 ```bash
 mkdir -p /opt/tekit
-tar --zstd -xf release/tekit.tar.zst -C /opt/tekit
+tar --zstd -xf release/tekit.tar.zst -C /opt/tekit --strip-components=1
 mkdir -p /opt/tekit/data/config
 cp /opt/tekit/config.examples/server.json /opt/tekit/data/config/server.json
 cp /opt/tekit/config.examples/network.json /opt/tekit/data/config/network.json

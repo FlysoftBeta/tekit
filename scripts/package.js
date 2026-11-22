@@ -87,6 +87,13 @@ config.examples/       三个模块的配置示例
   config.examples/
 \`\`\`
 
+解包：
+
+\`\`\`bash
+mkdir -p <deploy>
+tar --zstd -xf tekit.tar.zst -C <deploy> --strip-components=1
+\`\`\`
+
 APK 已经在 \`data/server/apps/app.tekit/1.apk\`，不需要再复制。把 \`config.examples/*.json\`
 复制为 \`data/config/*.json\` 并修改地址：
 
