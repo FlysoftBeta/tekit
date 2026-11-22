@@ -7,7 +7,7 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 
 const { Adb, resolveAdb, shellQuote } = require('./adb');
-const { EngineerUi } = require('./engineer');
+const { runBootstrap } = require('./uiautomator');
 const { download, requestJson } = require('./http');
 const { waitForPhase } = require('./status');
 
@@ -403,8 +403,7 @@ async function run(config) {
 
     try {
         log(`打开工程模式 ${ENGINEER_ACTIVITY}`);
-        const ui = new EngineerUi(adb, log);
-        await ui.startBootstrap(ENGINEER_ACTIVITY, REMOTE_SCRIPT);
+        await runBootstrap(adb, ENGINEER_ACTIVITY, REMOTE_SCRIPT, log);
 
         log(`等待 bootstrap 状态（最多 ${BOOTSTRAP_TIMEOUT_SEC} 秒）`);
         let status = await waitForPhase(adb, {
@@ -434,7 +433,7 @@ async function run(config) {
                 log('重启后重新启动 shell 身份的 adb daemon');
                 await startShellDaemon(adb);
                 log('重启后重新打开工程模式启动 eng');
-                await new EngineerUi(adb, log).startBootstrap(ENGINEER_ACTIVITY, REMOTE_SCRIPT);
+                await runBootstrap(adb, ENGINEER_ACTIVITY, REMOTE_SCRIPT, log);
             }
 
             log(`等待 tekit 安装（最多 ${BOOTSTRAP_TIMEOUT_SEC} 秒）`);
