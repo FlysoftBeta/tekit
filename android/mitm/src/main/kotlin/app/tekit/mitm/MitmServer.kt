@@ -198,8 +198,13 @@ class MitmServer @JvmOverloads constructor(
     private fun startTls(client: Client, socket: Socket, prefix: ByteArray): SSLSocket? {
         val secure = client.layerTls(tls, prefix) ?: return null
         secure.useClientMode = false
-        secure.sslParameters = secure.sslParameters.apply {
-            applicationProtocols = arrayOf("http/1.1")
+        try {
+            secure.sslParameters = secure.sslParameters.apply {
+                applicationProtocols = arrayOf("http/1.1")
+            }
+        } catch (_: NoSuchMethodError) {
+            // Android 9's SSLParameters has no ALPN setter. The server then advertises no
+            // protocol, so HTTP clients fall back to HTTP/1.1, which is what this proxy speaks.
         }
         secure.startHandshake()
         return secure
