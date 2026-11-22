@@ -2,6 +2,8 @@
 
 const { shellQuote } = require('./adb');
 
+const POLL_MS = 100;
+
 /** Decode the five XML entities uiautomator emits. */
 function decodeXml(value) {
     return value
@@ -97,7 +99,7 @@ class EngineerUi {
             } catch (error) {
                 lastError = error;
             }
-            await delay(400);
+            await delay(POLL_MS);
         }
         throw new Error(
             `在工程模式界面找不到 ${description}${lastError === null ? '' : `（${lastError.message}）`}`,
@@ -123,23 +125,38 @@ class EngineerUi {
             (candidate) => candidate.className.includes('EditText'),
             '命令行输入框',
         );
-        if (field.text.trim() === path) {
+        let current = field.text.trim();
+        if (current === path) {
             this.log('命令行输入框已有启动脚本，跳过输入');
             return;
         }
-        if (field.text.trim() !== '') {
-            throw new Error('命令行输入框已有其他内容；请回到工程模式主页面后重试');
+        if (current !== '') {
+            this.log(`命令行输入框已有内容，先清空（${current.length} 字符）`);
+            await this.tap(field);
+            await this.adb.shell('input keyevent 123');
+            const deletes = Math.min(current.length + 8, 128);
+            await this.adb.shell(
+                `i=0; while [ $i -lt ${deletes} ]; do input keyevent 67; i=$((i+1)); done`,
+            );
+            const cleared = await this.waitFor(
+                (candidate) => candidate.className.includes('EditText'),
+                '命令行输入框',
+            );
+            current = cleared.text.trim();
+            if (current !== '') {
+                throw new Error('命令行输入框无法清空；请在工程模式里手动清空后重试');
+            }
         }
         this.log('点击命令行输入框');
         await this.tap(field);
-        await delay(400);
+        await delay(150);
         const result = await this.adb.shell(`input text ${shellQuote(path)}`);
         if (result.code !== 0) {
             throw new Error(`input text 失败（exit ${result.code}）: ${(result.stderr || '').trim()}`);
         }
         // Hide the soft keyboard without leaving the engineering-mode screen.
         await this.adb.shell('input keyevent 111');
-        await delay(400);
+        await delay(150);
     }
 
     async startBootstrap(activity, scriptPath) {
@@ -147,7 +164,7 @@ class EngineerUi {
         if (result.code !== 0) {
             throw new Error(`无法打开工程模式 ${activity}（exit ${result.code}）: ${(result.stderr || result.stdout).trim()}`);
         }
-        await delay(1_000);
+        await delay(300);
 
         let nodes = await this.dump();
         const hasDebug = () => nodes.some((node) => matches(node, /DEBUG/i));
@@ -160,7 +177,7 @@ class EngineerUi {
             // EngineerMode keeps its previous sub-page when the Activity is reused.
             for (let attempt = 0; attempt < 3; attempt++) {
                 await this.adb.shell('input keyevent 4');
-                await delay(500);
+                await delay(200);
                 nodes = await this.dump();
                 if (hasDebug()) break;
             }
@@ -168,12 +185,9 @@ class EngineerUi {
 
         if (hasDebug()) {
             await this.clickText(/DEBUG/i, 'DEBUG&LOG');
-            await delay(800);
             await this.clickText(/adb\s*shell/i, 'Adb Shell');
-            await delay(800);
         } else if (hasAdbShell()) {
             await this.clickText(/adb\s*shell/i, 'Adb Shell');
-            await delay(800);
         } else if (hasShellPage()) {
             this.log('工程模式已在 Adb Shell 页面，跳过 DEBUG&LOG');
         } else {
@@ -182,7 +196,7 @@ class EngineerUi {
 
         await this.enterScript(scriptPath);
         await this.clickText(/^START$/i, 'START');
-        await delay(500);
+        await delay(300);
         await this.adb.shell('input keyevent 3');
     }
 }
