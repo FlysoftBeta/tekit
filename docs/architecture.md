@@ -232,7 +232,7 @@ Go 侧拿到用户 profile（订阅 YAML 原文）和 `CoreOverrides`，合成�
 - `network`：外部 boot network，HTTP/HTTPS MITM、SNI 证书、MDM mock/reject；不提供 APK。
 - `installer`：注册设备、从 server 下载 APK、通过 adb 推送并启动 eng。
 
-`boot` 的发布由 Vite 打成 bundle，项目根 `node build.js all` 产出 `release/tekit.tar.zst`（含 APK）；目标机只需要 Node.js，没有依赖安装。`data/` 与 `boot/`、发布包分离。
+`boot` 的发布由 Vite 打成 bundle，项目根 `node build.js all` 产出 `develop/release/tekit.tar.zst`（含 APK）；目标机只需要 Node.js，没有依赖安装。`data/` 与 `boot/`、发布包分离。
 
 `android/` 是 Gradle 工程，只有 Android 侧使用 Kotlin：
 

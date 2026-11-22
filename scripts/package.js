@@ -12,7 +12,7 @@ const examples = [
     ['network.json', path.join(root, 'boot', 'network', 'config.example.json')],
     ['installer.json', path.join(root, 'boot', 'installer', 'config.example.json')],
 ];
-const outputDir = path.join(root, 'release');
+const outputDir = path.join(root, 'develop', 'release');
 const archive = path.join(outputDir, 'tekit.tar.zst');
 const staging = path.join(outputDir, '.staging');
 const payload = path.join(staging, 'tekit');

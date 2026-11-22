@@ -58,7 +58,7 @@ network 不使用 data。installer 只用临时目录。
 
 ```bash
 cd ..
-node build.js all        # Android APK + boot bundles + release/tekit.tar.zst
+node build.js all        # Android APK + boot bundles + develop/release/tekit.tar.zst
 node build.js android    # 只构建 APK
 node build.js boot       # 只构建 boot bundles 到 boot/release
 node build.js package    # 用现有产物打包
@@ -69,7 +69,7 @@ node build.js package    # 用现有产物打包
 最终产物：
 
 ```
-release/tekit.tar.zst
+develop/release/tekit.tar.zst
 ```
 
 包含 `tekit/boot`（三个 Node 模块的 Vite bundle）、`tekit/data/server/apps/app.tekit/1.apk`、`tekit/data/config.examples/*.json` 与说明文档。目标机只需要 Node.js，不需要安装依赖；运行时配置从示例复制到 `data/config`。
@@ -78,7 +78,7 @@ release/tekit.tar.zst
 
 ```bash
 mkdir -p /opt/tekit
-tar --zstd -xf release/tekit.tar.zst -C /opt/tekit --strip-components=1
+tar --zstd -xf develop/release/tekit.tar.zst -C /opt/tekit --strip-components=1
 mkdir -p /opt/tekit/data/config
 cp /opt/tekit/data/config.examples/server.json /opt/tekit/data/config/server.json
 cp /opt/tekit/data/config.examples/network.json /opt/tekit/data/config/network.json
