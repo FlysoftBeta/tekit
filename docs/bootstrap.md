@@ -97,15 +97,16 @@ installer 写：
 
 无命令行参数。installer：
 
-1. 读配置，自动选择唯一在线 adb 设备；多于一个或没有设备直接报错。
+1. 等 adb 出现且只有一个在线设备；选中的 serial 绑定到之后所有 adb 命令（`adb -s <serial>`），不执行无 serial 的 shell。
 2. `POST /api/v1/devices` 注册，取 token。
 3. `GET /api/v1/devices/{sn}/bootstrap` 取 `selfApp`。
 4. 用 token `GET /api/v1/catalog/{selfPackage}/apk` 下载 APK 到临时目录，校验 `selfApp.md5` 与 `size`。
 5. 推送 APK、cmdsrv、bootstrap 配置、两个脚本、预创建状态文件；chmod 0644/0755/0666。
 6. 启动 shell 身份的 adb daemon，打开工程模式 Activity，点击 `DEBUG&LOG` → `Adb Shell`，在第一个 `EditText` 输入 `/data/local/tmp/tekit-eng-bootstrap`，点击 `START`。
-7. 每秒读状态；`APP_INSTALLED`/`COMPLETE` 成功退出，`FAILED` 报 detail；等待期间每 2 秒 `setprop persist.sys.cmdservice.enable enable`。
+7. 等状态到 `MDM_WRITTEN` 后自动重启一次（`/data/local/tmp/tekit-bootstrap-rebooted` 标记防止重复），按原 serial 等待 adb 重新上线并等 `sys.boot_completed=1`；重启后重新启动 adb daemon、重新打开工程模式启动 eng。
+8. 继续每秒读状态；`APP_INSTALLED`/`COMPLETE` 成功退出，`FAILED` 报 detail；等待期间每 2 秒 `setprop persist.sys.cmdservice.enable enable`。
 
-installer 不安装 APK，不启动 boot network；MDM 商店安装仍是手动步骤。
+MDM 写入必须重启才生效，所以安装发生在自动重启之后；installer 不安装 APK，不启动 boot network。
 
 ## boot network
 

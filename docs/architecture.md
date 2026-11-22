@@ -135,7 +135,7 @@ eng 退出：断开 cmdsrv 链路 → cmdsrv 关闭全部 cmdsrvpriv → cmdsrv 
 
 ## Bootstrap 与激活
 
-设备第一次安装时还没有 App，无法设置 VpnService。boot installer 注册设备、从 server 拉 APK，通过 adb 推送 APK、bootstrap 配置与启动脚本，启动 adb daemon，打开工程模式并触发 eng。eng 读取 `/data/local/tmp/tekit-bootstrap.json`，启动 loopback 上的本地 APK 服务，把自己写进两个 MDM 数据库，MDM 记录指向本地 APK；轮询等待用户在 MDM 商店手动安装 App。APK 推送后，bootstrap 不再依赖 server。
+设备第一次安装时还没有 App，无法设置 VpnService。boot installer 注册设备、从 server 拉 APK，通过 adb 推送 APK、bootstrap 配置与启动脚本，启动 adb daemon，打开工程模式并触发 eng。eng 读取 `/data/local/tmp/tekit-bootstrap.json`，启动 loopback 上的本地 APK 服务，把自己写进两个 MDM 数据库，MDM 记录指向本地 APK。installer 看到 `MDM_WRITTEN` 后自动重启设备一次，等原 serial 的 adb 和 `sys.boot_completed`，重新启动 adb daemon 与 eng，然后轮询等待用户在 MDM 商店手动安装 App。APK 推送后，bootstrap 不再依赖 server。
 
 App 安装并 attach 到 eng 后成为 source of truth：App 取走 bootstrap 配置，启动自己的 Always-on VPN；VPN 运行后 App 调 `eng.bootstrapComplete`，eng 把状态写成 `COMPLETE`。
 

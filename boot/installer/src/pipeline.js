@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 
-const { Adb, resolveAdb, selectDevice, shellQuote } = require('./adb');
+const { Adb, resolveAdb, shellQuote } = require('./adb');
 const { EngineerUi } = require('./engineer');
 const { download, requestJson } = require('./http');
 const { waitForPhase } = require('./status');
@@ -17,16 +17,115 @@ const REMOTE_CONFIG = '/data/local/tmp/tekit-bootstrap.json';
 const REMOTE_STATUS = '/data/local/tmp/tekit-bootstrap-status.json';
 const REMOTE_SCRIPT = '/data/local/tmp/tekit-eng-bootstrap';
 const REMOTE_ENG_SCRIPT = '/data/local/tmp/tekit-eng';
+const REMOTE_REBOOTED = '/data/local/tmp/tekit-bootstrap-rebooted';
 const ENG_MAIN = 'app.tekit.daemon.eng.EngMain';
 const ADB_MAIN = 'app.tekit.daemon.adb.AdbMain';
 
 const ENGINEER_ACTIVITY = 'com.sprd.engineermode/.EngineerModeActivity';
 const BOOTSTRAP_TIMEOUT_SEC = 1800;
+const ADB_WAIT_TIMEOUT_SEC = 120;
+const BOOT_WAIT_TIMEOUT_SEC = 300;
 /** eng serves the pushed APK from loopback during bootstrap; [bootstrapConfig] points MDM at it. */
 const LOCAL_APK_BASE_URL = 'http://127.0.0.1:18080';
 
 function log(message) {
     console.log(`[installer] ${message}`);
+}
+
+function delay(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Wait until exactly one adb device is online. The returned serial is then bound
+ * to every subsequent adb invocation; a second device can appear later without
+ * commands leaking to it.
+ */
+async function waitForSingleDevice(discovery, timeoutMs = ADB_WAIT_TIMEOUT_SEC * 1000) {
+    const deadline = Date.now() + timeoutMs;
+    let lastDevices = [];
+    while (Date.now() < deadline) {
+        lastDevices = await discovery.devices();
+        const online = lastDevices.filter((device) => device.state === 'device');
+        if (online.length === 1) {
+            return online[0];
+        }
+        if (online.length > 1) {
+            throw new Error(
+                `有多个在线 adb 设备，无法安全绑定: ${online.map((device) => device.serial).join(', ')}`,
+            );
+        }
+        await delay(1_000);
+    }
+    throw new Error(
+        `等待 adb 设备超时（${Math.round(timeoutMs / 1000)} 秒）。当前设备: ` +
+        (lastDevices.length === 0 ? '（没有设备）' : lastDevices.map((d) => `${d.serial}(${d.state})`).join(', ')),
+    );
+}
+
+async function waitForSerial(discovery, serial, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        const devices = await discovery.devices();
+        if (devices.some((device) => device.serial === serial && device.state === 'device')) {
+            return;
+        }
+        await delay(1_000);
+    }
+    throw new Error(`重启后等待 adb 设备 ${serial} 超时（${Math.round(timeoutMs / 1000)} 秒）`);
+}
+
+async function waitForBoot(adb, timeoutMs = BOOT_WAIT_TIMEOUT_SEC * 1000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        try {
+            const completed = (await adb.getprop('sys.boot_completed', { timeoutMs: 10_000 })).trim();
+            if (completed === '1') return;
+        } catch {
+            // adbd/boot is not ready yet.
+        }
+        await delay(1_000);
+    }
+    throw new Error(`等待设备启动完成超时（${Math.round(timeoutMs / 1000)} 秒）`);
+}
+
+async function rebootedMarker(adb) {
+    const result = await adb.shell(`test -f ${quote(REMOTE_REBOOTED)}`);
+    return result.code === 0;
+}
+
+async function markRebooted(adb) {
+    const result = await adb.shell(`touch ${quote(REMOTE_REBOOTED)}`);
+    if (result.code !== 0) {
+        throw new Error(`写入重启标记失败（exit ${result.code}）: ${(result.stderr || '').trim()}`);
+    }
+}
+
+async function waitForRebootStarted(adb) {
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+        try {
+            const completed = (await adb.getprop('sys.boot_completed', { timeoutMs: 2_000 })).trim();
+            if (completed !== '1') return;
+        } catch {
+            return;
+        }
+        await delay(500);
+    }
+    throw new Error('adb reboot 后 30 秒内设备仍未开始重启');
+}
+
+async function rebootAndWait(discovery, adb, serial) {
+    log(`重启设备 ${serial}，让 MDM 写入生效到 ROM 安装白名单`);
+    const result = await adb.run(['reboot'], { timeoutMs: 15_000 });
+    if (result.code !== 0) {
+        throw new Error(`adb reboot 失败（exit ${result.code}）: ${(result.stderr || '').trim()}`);
+    }
+    await waitForRebootStarted(adb);
+    await waitForSerial(discovery, serial, BOOT_WAIT_TIMEOUT_SEC * 1000);
+    log('设备重新连上 adb，等待启动完成');
+    await waitForBoot(adb);
+    log('设备启动完成');
 }
 
 function apiUrl(server, apiPath) {
@@ -221,9 +320,9 @@ async function pushExecutable(adb, local, remote) {
 async function run(config) {
     const adbPath = resolveAdb();
     const discovery = new Adb({ executable: adbPath });
-    const selected = selectDevice(await discovery.devices());
+    const selected = await waitForSingleDevice(discovery);
     const adb = new Adb({ executable: adbPath, serial: selected.serial });
-    log(`设备 ${selected.serial}`);
+    log(`绑定设备 ${selected.serial}`);
 
     const info = await readDeviceInfo(adb);
     log(`SN ${info.serial}，${info.manufacturer} ${info.model}，SDK ${info.sdkInt}`);
@@ -284,7 +383,9 @@ async function run(config) {
     log('启动 shell 身份的 adb daemon');
     await startShellDaemon(adb);
 
+    let rebooting = false;
     const setpropTimer = setInterval(() => {
+        if (rebooting) return;
         adb.shell('setprop persist.sys.cmdservice.enable enable').catch(() => {});
     }, 2_000);
     setpropTimer.unref();
@@ -294,8 +395,8 @@ async function run(config) {
         await ui.startBootstrap(ENGINEER_ACTIVITY, REMOTE_SCRIPT);
 
         log(`等待 bootstrap 状态（最多 ${BOOTSTRAP_TIMEOUT_SEC} 秒）`);
-        const status = await waitForPhase(adb, {
-            accept: (value) => ['app_installed', 'complete', 'failed'].includes(value.phase),
+        let status = await waitForPhase(adb, {
+            accept: (value) => ['mdm_written', 'app_installed', 'complete', 'failed'].includes(value.phase),
             onStatus: (value) => log(
                 `状态 ${value.phase}${value.detail ? `：${value.detail}` : ''}`,
             ),
@@ -307,7 +408,41 @@ async function run(config) {
         if (status.phase === 'failed') {
             throw new Error(`bootstrap 失败：${status.detail || '没有细节'}`);
         }
-        log('tekit 已写进 MDM 数据库。');
+
+        if (status.phase === 'mdm_written') {
+            if (await rebootedMarker(adb)) {
+                log('MDM 写入后已经重启过，跳过重启');
+            } else {
+                rebooting = true;
+                try {
+                    await rebootAndWait(discovery, adb, selected.serial);
+                    await markRebooted(adb);
+                } finally {
+                    rebooting = false;
+                }
+                log('重启后重新启动 shell 身份的 adb daemon');
+                await startShellDaemon(adb);
+                log('重启后重新打开工程模式启动 eng');
+                await new EngineerUi(adb, log).startBootstrap(ENGINEER_ACTIVITY, REMOTE_SCRIPT);
+            }
+
+            log(`等待 tekit 安装（最多 ${BOOTSTRAP_TIMEOUT_SEC} 秒）`);
+            status = await waitForPhase(adb, {
+                accept: (value) => ['app_installed', 'complete', 'failed'].includes(value.phase),
+                onStatus: (value) => log(
+                    `状态 ${value.phase}${value.detail ? `：${value.detail}` : ''}`,
+                ),
+                timeoutMs: BOOTSTRAP_TIMEOUT_SEC * 1000,
+            });
+        }
+
+        if (status === null) {
+            throw new Error('等待 App 安装时没有读到 bootstrap 状态文件');
+        }
+        if (status.phase === 'failed') {
+            throw new Error(`bootstrap 失败：${status.detail || '没有细节'}`);
+        }
+        log('tekit 已写进 MDM 数据库并完成安装。');
         log('现在请在 MDM 商店里手动安装 tekit，安装后打开 App 并在「应用」页接入需要的应用。');
         log('安装完成后 App 会自动接管；保持设备联网直到 App 成功连接 eng。');
     } finally {
