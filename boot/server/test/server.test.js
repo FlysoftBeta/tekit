@@ -3,53 +3,58 @@
 // End-to-end HTTP tests against a real server on an ephemeral port.
 
 const assert = require('node:assert/strict');
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
+const { CERT_PEM, DOWNLOAD, MITM, SELF_PACKAGE, VPN_PACKAGES } = require('../src/constants');
 const { createServer } = require('../src/server');
 const { Store } = require('../src/store');
+const { SIGNATURE, fakeAnalyzer, md5Hex, writePackage } = require('./support');
 
-const ADMIN_TOKEN = 'test-admin-token';
-const SIGNATURE = '0123456789abcdef0123456789abcdef';
-const PEM = '-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----\n';
+const PUBLIC_URL = 'http://tekit.test';
 
-function makeConfig(dataDir) {
+const SELF_APP = {
+    packageName: 'app.tekit',
+    metadata: { appId: 1922656, name: 'tekit', rating: 5 },
+    versions: [{ file: '1.apk', bytes: Buffer.from('tekit apk bytes') }],
+};
+
+const SELF_APP_V2 = Buffer.from('second apk body, longer than the first');
+
+function multiVersionSelfApp() {
     return {
-        listen: { host: '127.0.0.1', port: 0 },
-        publicUrl: 'http://tekit.test',
-        adminToken: ADMIN_TOKEN,
-        selfPackage: 'app.tekit',
-        download: { scheme: 'https', host: 'api.changyan.com', pathPrefix: '/tekit/apk/' },
-        vpnPackages: ['com.iflytek.mdmstore', 'com.iflytek.mdmservice'],
-        mitm: { certs: [{ hostPattern: '*.changyan.com', pem: PEM }] },
-        dataDir,
-        apps: [],
+        packageName: 'app.tekit',
+        metadata: { appId: 1922656, name: 'tekit', rating: 5 },
+        versions: [
+            { file: '1.apk', bytes: Buffer.from('first apk body') },
+            { file: '2.apk', bytes: SELF_APP_V2 },
+        ],
     };
 }
 
-function overrideConfig() {
+function toolApp() {
     return {
-        serverUrl: 'http://override.test:9000',
-        token: 'override-token',
-        selfPackage: 'app.tekit.override',
-        download: { scheme: 'http', host: 'download.test', pathPrefix: '/apk/' },
-        mitm: { certs: [{ hostPattern: '*.test', pem: 'PEM' }] },
-        vpnPackages: ['com.example.a', 'com.example.b'],
+        packageName: 'com.example.tool',
+        metadata: { appId: 7, name: 'Tool', rating: 4 },
+        versions: [{ file: '10.apk', bytes: Buffer.from('tool apk') }],
     };
 }
 
-function md5Hex(bytes) {
-    return crypto.createHash('md5').update(bytes).digest('hex');
+function makeConfig() {
+    return { listen: { host: '127.0.0.1', port: 0 }, publicUrl: PUBLIC_URL };
 }
 
-async function startServer() {
+async function startServer({ packages = [] } = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tekit-server-test-'));
-    const config = makeConfig(dir);
-    const store = new Store(dir);
+    const dataDir = path.join(dir, 'data');
+    for (const entry of packages) {
+        writePackage(dataDir, entry.packageName, entry.metadata, entry.versions);
+    }
+    const config = makeConfig();
+    const store = new Store(dataDir, { analyze: fakeAnalyzer() });
     const server = createServer({ config, store });
     await new Promise((resolve, reject) => {
         server.once('error', reject);
@@ -59,6 +64,7 @@ async function startServer() {
         config,
         store,
         dir,
+        dataDir,
         port: server.address().port,
         async close() {
             await new Promise((resolve) => server.close(resolve));
@@ -67,8 +73,12 @@ async function startServer() {
     };
 }
 
-async function withServer(fn) {
-    const context = await startServer();
+async function withServer(options, fn) {
+    if (typeof options === 'function') {
+        fn = options;
+        options = {};
+    }
+    const context = await startServer(options);
     try {
         return await fn(context);
     } finally {
@@ -90,8 +100,7 @@ function request(context, method, requestPath, { body, token, contentType } = {}
                 const chunks = [];
                 res.on('data', (chunk) => chunks.push(chunk));
                 res.on('end', () => {
-                    const responseBody = Buffer.concat(chunks);
-                    resolve({ status: res.statusCode, headers: res.headers, body: responseBody });
+                    resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) });
                 });
             },
         );
@@ -122,23 +131,6 @@ async function register(context, serial, overrides = {}) {
     return response.json;
 }
 
-function uploadApk(context, packageName, versionCode, versionName, bytes, options = {}) {
-    const appId = options.appId ?? 1001;
-    const name = options.name ?? 'App';
-    const rating = options.rating ?? 4;
-    const token = options.token ?? ADMIN_TOKEN;
-    const query =
-        `appId=${appId}&name=${encodeURIComponent(name)}&rating=${rating}` + `&signature=${SIGNATURE}`;
-    const requestPath =
-        `/api/v1/admin/apps/${encodeURIComponent(packageName)}/${versionCode}/` +
-        `${encodeURIComponent(versionName)}?${query}`;
-    return requestJson(context, 'PUT', requestPath, {
-        body: bytes,
-        token,
-        contentType: 'application/vnd.android.package-archive',
-    });
-}
-
 test('health is public and returns the wire version exactly', () =>
     withServer(async (context) => {
         const response = await requestJson(context, 'GET', '/api/v1/health');
@@ -150,23 +142,31 @@ test('health is public and returns the wire version exactly', () =>
 test('register is idempotent per serial and persisted', () =>
     withServer(async (context) => {
         const first = await register(context, 'SN-1');
+        assert.deepEqual(Object.keys(first).sort(), ['serial', 'serverUrl', 'token']);
         assert.equal(first.serial, 'SN-1');
-        assert.equal(first.serverUrl, context.config.publicUrl);
+        assert.equal(first.serverUrl, PUBLIC_URL);
         assert.match(first.token, /^[0-9a-f]{48}$/);
 
         const second = await register(context, 'SN-1', { model: 'Ignored' });
         assert.deepEqual(second, first);
 
-        const deviceFile = path.join(context.dir, 'devices', 'SN-1.json');
-        assert.ok(fs.existsSync(deviceFile));
-        const reloaded = new Store(context.dir);
+        const deviceFile = path.join(context.dataDir, 'devices', 'SN-1.json');
+        const stored = JSON.parse(fs.readFileSync(deviceFile, 'utf8'));
+        assert.deepEqual(Object.keys(stored).sort(), ['info', 'token']);
+        assert.deepEqual(stored.info, { serial: 'SN-1', model: 'Test', manufacturer: 'TeKit', sdkInt: 34 });
+
+        const reloaded = new Store(context.dataDir, { analyze: fakeAnalyzer() });
         assert.equal(reloaded.deviceByToken(first.token).info.model, 'Test');
     }));
 
 test('register rejects malformed and non-strict JSON bodies', () =>
     withServer(async (context) => {
         const cases = [
-            ['unknown field', { serial: 'SN-1', model: 'M', manufacturer: 'X', sdkInt: 34, extra: true }, /unknown field "extra"/],
+            [
+                'unknown field',
+                { serial: 'SN-1', model: 'M', manufacturer: 'X', sdkInt: 34, extra: true },
+                /unknown field "extra"/,
+            ],
             ['missing field', { serial: 'SN-1', model: 'M', manufacturer: 'X' }, /missing field "sdkInt"/],
             ['wrong sdkInt type', { serial: 'SN-1', model: 'M', manufacturer: 'X', sdkInt: '34' }, /must be an integer/],
             ['negative sdkInt', { serial: 'SN-1', model: 'M', manufacturer: 'X', sdkInt: -1 }, /must be >= 0/],
@@ -216,16 +216,8 @@ test('device endpoints only accept the token of that device', () =>
     }));
 
 test('bootstrap returns the device config and the self app without bootNetwork', () =>
-    withServer(async (context) => {
+    withServer({ packages: [multiVersionSelfApp()] }, async (context) => {
         const device = await register(context, 'SN-1');
-
-        const missing = await requestJson(context, 'GET', '/api/v1/devices/SN-1/bootstrap', { token: device.token });
-        assert.equal(missing.status, 404);
-        assert.equal(missing.json.error, 'NOT_FOUND');
-
-        const apk = Buffer.from('tekit apk bytes');
-        const upload = await uploadApk(context, 'app.tekit', 12, '1.2', apk, { appId: 42, name: 'tekit', rating: 3 });
-        assert.equal(upload.status, 200, upload.text);
 
         const response = await requestJson(context, 'GET', '/api/v1/devices/SN-1/bootstrap', { token: device.token });
         assert.equal(response.status, 200);
@@ -242,12 +234,15 @@ test('bootstrap returns the device config and the self app without bootNetwork',
             'token',
             'vpnPackages',
         ]);
-        assert.equal(config.serverUrl, context.config.publicUrl);
-        assert.equal(config.token, device.token);
-        assert.equal(config.selfPackage, 'app.tekit');
-        assert.deepEqual(config.download, context.config.download);
-        assert.deepEqual(config.mitm, { certs: [{ hostPattern: '*.changyan.com', pem: PEM }] });
-        assert.deepEqual(config.vpnPackages, context.config.vpnPackages);
+        assert.deepEqual(config, {
+            serverUrl: PUBLIC_URL,
+            token: device.token,
+            selfPackage: 'app.tekit',
+            download: DOWNLOAD,
+            mitm: MITM,
+            vpnPackages: VPN_PACKAGES,
+        });
+        assert.equal(config.mitm.certs[0].pem, CERT_PEM);
 
         const selfApp = payload.selfApp;
         assert.deepEqual(Object.keys(selfApp).sort(), [
@@ -262,247 +257,130 @@ test('bootstrap returns the device config and the self app without bootNetwork',
             'versionCode',
             'versionName',
         ]);
-        assert.equal(selfApp.appId, 42);
+        assert.equal(selfApp.appId, 1922656);
         assert.equal(selfApp.name, 'tekit');
-        assert.equal(selfApp.packageName, 'app.tekit');
-        assert.equal(selfApp.versionCode, 12);
-        assert.equal(selfApp.versionName, '1.2');
-        assert.equal(selfApp.size, apk.length);
-        assert.equal(selfApp.rating, 3);
+        assert.equal(selfApp.packageName, SELF_PACKAGE);
+        assert.equal(selfApp.versionCode, 2);
+        assert.equal(selfApp.versionName, '2.0');
+        assert.equal(selfApp.size, SELF_APP_V2.length);
+        assert.equal(selfApp.rating, 5);
         assert.equal(selfApp.signature, SIGNATURE);
-        assert.equal(selfApp.md5, md5Hex(apk));
-        assert.equal(selfApp.downloadUrl, `https://api.changyan.com/tekit/apk/${md5Hex(apk)}.apk`);
+        assert.equal(selfApp.md5, md5Hex(SELF_APP_V2));
+        assert.equal(selfApp.downloadUrl, `http://127.0.0.1:18080/${md5Hex(SELF_APP_V2)}.apk`);
 
         const configResponse = await requestJson(context, 'GET', '/api/v1/devices/SN-1/config', { token: device.token });
         assert.equal(configResponse.status, 200);
         assert.deepEqual(configResponse.json, config);
     }));
 
-test('admin device config override wins over the defaults and is persisted', () =>
-    withServer(async (context) => {
+test('bootstrap fails when the self package is not in the catalog', () =>
+    withServer({ packages: [toolApp()] }, async (context) => {
         const device = await register(context, 'SN-1');
-        const other = await register(context, 'SN-2');
+        const response = await requestJson(context, 'GET', '/api/v1/devices/SN-1/bootstrap', { token: device.token });
+        assert.equal(response.status, 404);
+        assert.equal(response.json.error, 'NOT_FOUND');
+        assert.match(response.json.message, /package app\.tekit is not in the catalog/);
 
-        const defaults = await requestJson(context, 'GET', '/api/v1/devices/SN-1/config', { token: device.token });
-        assert.equal(defaults.status, 200);
-        assert.equal(defaults.json.serverUrl, context.config.publicUrl);
-        assert.equal(defaults.json.token, device.token);
-        assert.equal(defaults.json.selfPackage, 'app.tekit');
-
-        const override = overrideConfig();
-        const put = await requestJson(context, 'PUT', '/api/v1/admin/devices/SN-1/config', {
-            token: ADMIN_TOKEN,
-            body: Buffer.from(JSON.stringify(override), 'utf8'),
-        });
-        assert.equal(put.status, 200, put.text);
-        assert.deepEqual(put.json, override);
-
-        const stored = await requestJson(context, 'GET', '/api/v1/devices/SN-1/config', { token: device.token });
-        assert.deepEqual(stored.json, override);
-
-        const otherStored = await requestJson(context, 'GET', '/api/v1/devices/SN-2/config', { token: other.token });
-        assert.equal(otherStored.json.serverUrl, context.config.publicUrl);
-        assert.equal(otherStored.json.token, other.token);
-
-        const devices = await requestJson(context, 'GET', '/api/v1/admin/devices', { token: ADMIN_TOKEN });
-        assert.equal(devices.status, 200);
-        assert.deepEqual(
-            devices.json.map((entry) => entry.serial),
-            ['SN-1', 'SN-2'],
-        );
-        assert.deepEqual(devices.json[0].config, override);
-        assert.equal(devices.json[1].config, null);
-        assert.equal(devices.json[0].token, device.token);
-        assert.equal(devices.json[0].model, 'Test');
-        assert.equal(devices.json[0].sdkInt, 34);
-
-        assert.deepEqual(new Store(context.dir).device('SN-1').config, override);
-
-        const unknown = await requestJson(context, 'PUT', '/api/v1/admin/devices/UNKNOWN/config', {
-            token: ADMIN_TOKEN,
-            body: Buffer.from(JSON.stringify(override), 'utf8'),
-        });
-        assert.equal(unknown.status, 404);
-
-        const withExtra = { ...override, extra: 1 };
-        const rejected = await requestJson(context, 'PUT', '/api/v1/admin/devices/SN-1/config', {
-            token: ADMIN_TOKEN,
-            body: Buffer.from(JSON.stringify(withExtra), 'utf8'),
-        });
-        assert.equal(rejected.status, 400);
-        assert.match(rejected.json.message, /unknown field "extra"/);
+        const config = await requestJson(context, 'GET', '/api/v1/devices/SN-1/config', { token: device.token });
+        assert.equal(config.status, 200);
     }));
 
-test('catalog and APK download serve the highest uploaded version byte for byte', () =>
-    withServer(async (context) => {
+test('catalog requires a device token and lists the highest version of every package', () =>
+    withServer({ packages: [multiVersionSelfApp(), toolApp()] }, async (context) => {
         const device = await register(context, 'SN-1');
-        const first = Buffer.from('first apk body');
-        const second = Buffer.from('second apk body, longer than the first');
-
-        const uploadFirst = await uploadApk(context, 'com.example.tool', 1, '1.0', first, {
-            appId: 7,
-            name: 'Tool One',
-        });
-        assert.equal(uploadFirst.status, 200, uploadFirst.text);
-        assert.equal(uploadFirst.json.packageName, 'com.example.tool');
-        assert.equal(uploadFirst.json.appId, 7);
-        assert.equal(uploadFirst.json.name, 'Tool One');
-        assert.equal(uploadFirst.json.versionCode, 1);
-        assert.equal(uploadFirst.json.versionName, '1.0');
-        assert.equal(uploadFirst.json.size, first.length);
-        assert.equal(uploadFirst.json.md5, md5Hex(first));
-        assert.equal(uploadFirst.json.rating, 4);
-        assert.equal(uploadFirst.json.signature, SIGNATURE);
-
-        const uploadSecond = await uploadApk(context, 'com.example.tool', 2, '2.0', second, {
-            appId: 7,
-            name: 'Tool Two',
-        });
-        assert.equal(uploadSecond.status, 200, uploadSecond.text);
-
-        const catalog = await requestJson(context, 'GET', '/api/v1/catalog', { token: device.token });
-        assert.equal(catalog.status, 200);
-        assert.equal(catalog.json.apps.length, 1);
-        assert.equal(catalog.json.apps[0].versionCode, 2);
-        assert.equal(catalog.json.apps[0].versionName, '2.0');
-        assert.equal(catalog.json.apps[0].md5, md5Hex(second));
-
-        const adminCatalog = await requestJson(context, 'GET', '/api/v1/admin/apps', { token: ADMIN_TOKEN });
-        assert.deepEqual(adminCatalog.json, catalog.json);
-
-        const download = await request(context, 'GET', '/api/v1/catalog/com.example.tool/apk', {
-            token: device.token,
-        });
-        assert.equal(download.status, 200);
-        assert.equal(download.headers['content-type'], 'application/vnd.android.package-archive');
-        assert.equal(Number(download.headers['content-length']), second.length);
-        assert.deepEqual(download.body, second);
-
-        const missingPackage = await requestJson(context, 'GET', '/api/v1/catalog/com.example.missing/apk', {
-            token: device.token,
-        });
-        assert.equal(missingPackage.status, 404);
 
         const noToken = await requestJson(context, 'GET', '/api/v1/catalog');
         assert.equal(noToken.status, 401);
 
-        const adminTokenIsNotADeviceToken = await requestJson(context, 'GET', '/api/v1/catalog', { token: ADMIN_TOKEN });
-        assert.equal(adminTokenIsNotADeviceToken.status, 401);
-    }));
-
-test('APK upload requires the admin token and all metadata query parameters', () =>
-    withServer(async (context) => {
-        const apk = Buffer.from('apk bytes');
-        const noToken = await requestJson(
-            context,
-            'PUT',
-            `/api/v1/admin/apps/com.example.tool/1/1.0?appId=1&name=Tool&rating=4&signature=${SIGNATURE}`,
-            { body: apk },
-        );
-        assert.equal(noToken.status, 401);
-        assert.equal(noToken.json.error, 'UNAUTHORIZED');
-
-        const base = '/api/v1/admin/apps/com.example.tool/1/1.0';
-        const missingQuery = await requestJson(context, 'PUT', base, { body: apk, token: ADMIN_TOKEN });
-        assert.equal(missingQuery.status, 400);
-        assert.match(missingQuery.json.message, /missing query parameter appId/);
-
-        const badSignature = await requestJson(
-            context,
-            'PUT',
-            `${base}?appId=1&name=Tool&rating=4&signature=not-hex`,
-            { body: apk, token: ADMIN_TOKEN },
-        );
-        assert.equal(badSignature.status, 400);
-        assert.match(badSignature.json.message, /signature must be the hex MD5/);
-
-        const emptyBody = await requestJson(
-            context,
-            'PUT',
-            `${base}?appId=1&name=Tool&rating=4&signature=${SIGNATURE}`,
-            { body: Buffer.alloc(0), token: ADMIN_TOKEN },
-        );
-        assert.equal(emptyBody.status, 400);
-        assert.match(emptyBody.json.message, /APK body is empty/);
-
-        const missingName = await requestJson(
-            context,
-            'PUT',
-            `${base}?appId=1&rating=4&signature=${SIGNATURE}`,
-            { body: apk, token: ADMIN_TOKEN },
-        );
-        assert.equal(missingName.status, 400);
-
-        const badVersionCode = await requestJson(
-            context,
-            'PUT',
-            `/api/v1/admin/apps/com.example.tool/abc/1.0?appId=1&name=Tool&rating=4&signature=${SIGNATURE}`,
-            { body: apk, token: ADMIN_TOKEN },
-        );
-        assert.equal(badVersionCode.status, 400);
-    }));
-
-test('admin endpoints require the admin token', () =>
-    withServer(async (context) => {
-        assert.equal((await requestJson(context, 'GET', '/api/v1/admin/apps')).status, 401);
-        assert.equal((await requestJson(context, 'GET', '/api/v1/admin/apps', { token: 'wrong' })).status, 401);
-        assert.equal((await requestJson(context, 'GET', '/api/v1/admin/devices', { token: 'wrong' })).status, 401);
-        assert.equal((await requestJson(context, 'DELETE', '/api/v1/admin/apps/com.example.tool')).status, 401);
-        assert.equal((await requestJson(context, 'PUT', '/api/v1/admin/devices/SN-1/config')).status, 401);
-
-        const accepted = await requestJson(context, 'GET', '/api/v1/admin/apps', { token: ADMIN_TOKEN });
-        assert.equal(accepted.status, 200);
-        assert.deepEqual(accepted.json, { apps: [] });
-    }));
-
-test('admin deletes remove packages and devices', () =>
-    withServer(async (context) => {
-        const device = await register(context, 'SN-1');
-        await uploadApk(context, 'com.example.tool', 1, '1.0', Buffer.from('apk'));
-
-        const deleteApp = await request(context, 'DELETE', '/api/v1/admin/apps/com.example.tool', {
-            token: ADMIN_TOKEN,
+        const response = await requestJson(context, 'GET', '/api/v1/catalog', { token: device.token });
+        assert.equal(response.status, 200);
+        assert.deepEqual(response.json, {
+            apps: [
+                {
+                    appId: 1922656,
+                    name: 'tekit',
+                    packageName: 'app.tekit',
+                    versionCode: 2,
+                    versionName: '2.0',
+                    size: SELF_APP_V2.length,
+                    rating: 5,
+                    signature: SIGNATURE,
+                    md5: md5Hex(SELF_APP_V2),
+                },
+                {
+                    appId: 7,
+                    name: 'Tool',
+                    packageName: 'com.example.tool',
+                    versionCode: 10,
+                    versionName: '10.0',
+                    size: Buffer.byteLength('tool apk'),
+                    rating: 4,
+                    signature: SIGNATURE,
+                    md5: md5Hex(Buffer.from('tool apk')),
+                },
+            ],
         });
-        assert.equal(deleteApp.status, 204);
+    }));
 
-        const catalog = await requestJson(context, 'GET', '/api/v1/catalog', { token: device.token });
-        assert.deepEqual(catalog.json, { apps: [] });
-        assert.ok(!fs.existsSync(path.join(context.dir, 'apps', 'com.example.tool')));
-        assert.equal(
-            (await requestJson(context, 'GET', '/api/v1/catalog/com.example.tool/apk', { token: device.token })).status,
-            404,
-        );
-        assert.equal(
-            (await requestJson(context, 'DELETE', '/api/v1/admin/apps/com.example.tool', { token: ADMIN_TOKEN })).status,
-            404,
-        );
+test('catalog APK serves the highest version byte for byte', () =>
+    withServer({ packages: [multiVersionSelfApp()] }, async (context) => {
+        const device = await register(context, 'SN-1');
 
-        const deleteDevice = await request(context, 'DELETE', '/api/v1/admin/devices/SN-1', { token: ADMIN_TOKEN });
-        assert.equal(deleteDevice.status, 204);
-        assert.equal(
-            (await requestJson(context, 'GET', '/api/v1/devices/SN-1/config', { token: device.token })).status,
-            401,
-        );
-        assert.ok(!fs.existsSync(path.join(context.dir, 'devices', 'SN-1.json')));
-        assert.equal(
-            (await requestJson(context, 'DELETE', '/api/v1/admin/devices/SN-1', { token: ADMIN_TOKEN })).status,
-            404,
-        );
+        const download = await request(context, 'GET', '/api/v1/catalog/app.tekit/apk', { token: device.token });
+        assert.equal(download.status, 200);
+        assert.equal(download.headers['content-type'], 'application/vnd.android.package-archive');
+        assert.equal(Number(download.headers['content-length']), SELF_APP_V2.length);
+        assert.deepEqual(download.body, SELF_APP_V2);
+
+        const noToken = await requestJson(context, 'GET', '/api/v1/catalog/app.tekit/apk');
+        assert.equal(noToken.status, 401);
+
+        const missingPackage = await requestJson(context, 'GET', '/api/v1/catalog/app.missing/apk', {
+            token: device.token,
+        });
+        assert.equal(missingPackage.status, 404);
+        assert.equal(missingPackage.json.error, 'NOT_FOUND');
+
+        const traversal = await requestJson(context, 'GET', '/api/v1/catalog/..%2Fsecret/apk', { token: device.token });
+        assert.equal(traversal.status, 400);
+        assert.match(traversal.json.message, /invalid package name/);
+
+        const badEncoding = await requestJson(context, 'GET', '/api/v1/catalog/%zz/apk', { token: device.token });
+        assert.equal(badEncoding.status, 400);
+        assert.match(badEncoding.json.message, /invalid path encoding/);
+    }));
+
+test('the admin API does not exist', () =>
+    withServer(async (context) => {
+        const cases = [
+            ['GET', '/api/v1/admin/apps'],
+            ['PUT', '/api/v1/admin/apps/app.tekit/1/1.0'],
+            ['DELETE', '/api/v1/admin/apps/app.tekit'],
+            ['GET', '/api/v1/admin/devices'],
+            ['PUT', '/api/v1/admin/devices/SN-1/config'],
+            ['DELETE', '/api/v1/admin/devices/SN-1'],
+        ];
+        for (const [method, requestPath] of cases) {
+            const response = await requestJson(context, method, requestPath, { token: 'anything' });
+            assert.equal(response.status, 404, `${method} ${requestPath}`);
+            assert.equal(response.json.error, 'NOT_FOUND', `${method} ${requestPath}`);
+        }
     }));
 
 test('unknown paths, methods and unsafe segments answer with JSON errors', () =>
     withServer(async (context) => {
         const cases = [
-            ['GET', '/api/v2/health', 404, 'NOT_FOUND'],
-            ['GET', '/public', 404, 'NOT_FOUND'],
-            ['GET', '/api/v1/devices', 404, 'NOT_FOUND'],
-            ['POST', '/api/v1/health', 404, 'NOT_FOUND'],
-            ['DELETE', '/api/v1/health', 404, 'NOT_FOUND'],
+            ['GET', '/api/v2/health'],
+            ['GET', '/public'],
+            ['GET', '/api/v1/devices'],
+            ['POST', '/api/v1/health'],
+            ['DELETE', '/api/v1/health'],
+            ['PUT', '/api/v1/catalog/app.tekit/apk'],
         ];
-        for (const [method, requestPath, status, code] of cases) {
+        for (const [method, requestPath] of cases) {
             const response = await requestJson(context, method, requestPath);
-            assert.equal(response.status, status, `${method} ${requestPath}`);
-            assert.equal(response.json.error, code, `${method} ${requestPath}`);
+            assert.equal(response.status, 404, `${method} ${requestPath}`);
+            assert.equal(response.json.error, 'NOT_FOUND', `${method} ${requestPath}`);
             assert.equal(typeof response.json.message, 'string');
         }
 
@@ -512,8 +390,4 @@ test('unknown paths, methods and unsafe segments answer with JSON errors', () =>
         });
         assert.equal(traversal.status, 400);
         assert.match(traversal.json.message, /invalid serial/);
-
-        const badEncoding = await requestJson(context, 'GET', '/api/v1/catalog/%zz/apk', { token: device.token });
-        assert.equal(badEncoding.status, 400);
-        assert.match(badEncoding.json.message, /invalid path encoding/);
     }));

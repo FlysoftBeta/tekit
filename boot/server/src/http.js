@@ -1,7 +1,7 @@
 'use strict';
 
-// HTTP plumbing: strict JSON bodies, bearer auth, path/query decoding and
-// responses. Handlers throw AppError; this module only renders it.
+// HTTP plumbing: strict JSON bodies, bearer auth, path decoding and responses.
+// Handlers throw AppError; this module only renders it.
 
 const fs = require('node:fs');
 
@@ -25,11 +25,6 @@ function sendJson(res, status, value) {
 
 function sendError(res, status, code, message) {
     sendJson(res, status, { error: code, message });
-}
-
-function sendNoContent(res, status) {
-    res.writeHead(status);
-    res.end();
 }
 
 function sendFile(res, filePath) {
@@ -105,12 +100,11 @@ function bearerToken(req) {
     return token;
 }
 
-/** Splits the raw request target into the still-encoded path and the query. */
-function requestTarget(req) {
+/** The still-encoded path of the request target, without the query. */
+function requestPath(req) {
     const target = req.url === undefined ? '/' : req.url;
     const queryIndex = target.indexOf('?');
-    if (queryIndex < 0) return { rawPath: target, rawQuery: '' };
-    return { rawPath: target.slice(0, queryIndex), rawQuery: target.slice(queryIndex + 1) };
+    return queryIndex < 0 ? target : target.slice(0, queryIndex);
 }
 
 function pathSegments(rawPath) {
@@ -128,42 +122,6 @@ function decodeSegment(segment) {
     }
 }
 
-/** Query parameters; the last occurrence of a duplicated key wins. */
-function queryParams(rawQuery) {
-    const params = new Map();
-    if (rawQuery === '') return params;
-    for (const pair of rawQuery.split('&')) {
-        if (pair === '') continue;
-        const separator = pair.indexOf('=');
-        const key = decodeQueryPart(separator < 0 ? pair : pair.slice(0, separator));
-        const value = decodeQueryPart(separator < 0 ? '' : pair.slice(separator + 1));
-        params.set(key, value);
-    }
-    return params;
-}
-
-function decodeQueryPart(value) {
-    try {
-        return decodeURIComponent(value.replace(/\+/g, ' '));
-    } catch {
-        throw badRequest(`invalid query encoding: ${value}`);
-    }
-}
-
-function requireQuery(params, name) {
-    const value = params.get(name);
-    if (value === undefined || value === '') throw badRequest(`missing query parameter ${name}`);
-    return value;
-}
-
-function queryInt(params, name) {
-    const text = requireQuery(params, name);
-    if (!/^-?\d+$/.test(text)) throw badRequest(`invalid ${name}: ${text}`);
-    const value = Number(text);
-    if (!Number.isSafeInteger(value)) throw badRequest(`invalid ${name}: ${text}`);
-    return value;
-}
-
 /** Rejects names that could escape the data directory when used as a path segment. */
 function requireSafeSegment(value, what) {
     if (!isSafeSegment(value)) throw badRequest(`invalid ${what}: ${value}`);
@@ -173,14 +131,10 @@ function requireSafeSegment(value, what) {
 module.exports = {
     sendJson,
     sendError,
-    sendNoContent,
     sendFile,
     readJson,
     bearerToken,
-    requestTarget,
+    requestPath,
     pathSegments,
-    queryParams,
-    requireQuery,
-    queryInt,
     requireSafeSegment,
 };

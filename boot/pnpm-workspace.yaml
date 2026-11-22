@@ -2,3 +2,6 @@ packages:
   - server
   - network
   - installer
+
+allowBuilds:
+  esbuild: true

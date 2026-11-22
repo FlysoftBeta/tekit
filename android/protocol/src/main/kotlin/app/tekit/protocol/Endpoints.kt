@@ -16,6 +16,10 @@ object Endpoints {
     /** Pushed by the boot installer; read by eng at startup. */
     const val BOOTSTRAP_CONFIG_PATH = "/data/local/tmp/tekit-bootstrap.json"
 
+    /** Pushed by the boot installer; served by eng's local APK listener during bootstrap. */
+    const val BOOTSTRAP_APK_PATH = "/data/local/tmp/tekit.apk"
+    const val BOOTSTRAP_APK_PORT = 18080
+
     /** Written by eng during bootstrap; polled by the boot installer. */
     const val BOOTSTRAP_STATUS_PATH = "/data/local/tmp/tekit-bootstrap-status.json"
 

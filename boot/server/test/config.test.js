@@ -2,154 +2,142 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const { loadConfig } = require('../src/config');
+const { configCandidates, findConfigFile, loadConfig, loadConfigFromSearch } = require('../src/config');
+const { withTempDir } = require('./support');
 
 const PACKAGE_DIR = path.join(__dirname, '..');
 const EXAMPLE_PATH = path.join(PACKAGE_DIR, 'config.example.json');
-const PEM = '-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----\n';
 
-function baseConfig() {
-    return {
-        listen: { host: '127.0.0.1', port: 8080 },
-        publicUrl: 'http://192.168.1.10:8080',
-        adminToken: 'admin-token',
-        selfPackage: 'app.tekit',
-        download: { scheme: 'https', host: 'api.changyan.com', pathPrefix: '/tekit/apk/' },
-        vpnPackages: ['com.iflytek.mdmstore', 'com.iflytek.mdmservice'],
-        mitm: { certs: [{ hostPattern: '*.changyan.com', pemFile: 'certs/iflytek.pem' }] },
-        dataDir: 'data',
-        apps: [{ apk: 'apks/tekit.apk', package: 'app.tekit', appId: 1922656, name: 'tekit', rating: 5 }],
-    };
+function minimalConfig() {
+    return { listen: { host: '127.0.0.1', port: 8080 }, publicUrl: 'http://192.168.1.10:8080' };
 }
 
-async function withTempDir(fn) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tekit-config-test-'));
-    try {
-        return await fn(dir);
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-}
-
-function writeConfig(dir, config) {
-    fs.mkdirSync(path.join(dir, 'certs'), { recursive: true });
-    fs.writeFileSync(path.join(dir, 'certs', 'iflytek.pem'), PEM);
-    const configPath = path.join(dir, 'config.json');
-    fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
+/** Writes `<root>/data/config/server.json` and returns its path. */
+function writeConfig(root, raw) {
+    const configPath = path.join(root, 'data', 'config', 'server.json');
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    fs.writeFileSync(configPath, typeof raw === 'string' ? raw : `${JSON.stringify(raw, null, 2)}\n`);
     return configPath;
 }
 
-function writeRawConfig(dir, text) {
-    const configPath = path.join(dir, 'config.json');
-    fs.writeFileSync(configPath, text);
-    return configPath;
-}
-
-test('config.example.json is valid and resolves like the deployed server', () =>
+test('config.example.json is the minimal deployed config', () =>
     withTempDir(async (dir) => {
         const example = JSON.parse(fs.readFileSync(EXAMPLE_PATH, 'utf8'));
-        // The example references the (gitignored) real certificate; point the
-        // fixture at a generated PEM so the test only validates the schema.
-        example.mitm.certs = [{ hostPattern: example.mitm.certs[0].hostPattern, pemFile: 'certs/iflytek.pem' }];
+        assert.deepEqual(Object.keys(example).sort(), ['listen', 'publicUrl']);
+        assert.deepEqual(Object.keys(example.listen).sort(), ['host', 'port']);
+
         const configPath = writeConfig(dir, example);
-
         const config = loadConfig(configPath);
-
         assert.deepEqual(config.listen, { host: '0.0.0.0', port: 8080 });
         assert.equal(config.publicUrl, 'http://127.0.0.1:8080');
-        assert.equal(config.adminToken, 'change-me');
-        assert.equal(config.selfPackage, 'app.tekit');
-        assert.deepEqual(config.download, { scheme: 'https', host: 'api.changyan.com', pathPrefix: '/tekit/apk/' });
-        assert.deepEqual(config.vpnPackages, ['com.iflytek.mdmstore', 'com.iflytek.mdmservice']);
-        assert.deepEqual(config.apps, [
-            {
-                apk: path.join(dir, '..', 'apps', 'tekit.apk'),
-                package: 'app.tekit',
-                appId: 1922656,
-                name: 'tekit',
-                rating: 5,
-            },
-        ]);
-        assert.equal(config.dataDir, path.join(dir, 'data'));
         assert.equal(config.configPath, configPath);
     }));
 
-test('resolves dataDir, app APKs and pem files against the config directory', () =>
-    withTempDir(async (dir) => {
-        const config = loadConfig(writeConfig(dir, baseConfig()));
-
-        assert.equal(config.dataDir, path.join(dir, 'data'));
-        assert.equal(config.apps[0].apk, path.join(dir, 'apks', 'tekit.apk'));
-        assert.deepEqual(config.mitm.certs, [{ hostPattern: '*.changyan.com', pem: PEM }]);
+test('derives the data root from the config location', () =>
+    withTempDir((dir) => {
+        const config = loadConfig(writeConfig(dir, minimalConfig()));
+        assert.equal(config.dataRoot, path.join(dir, 'data'));
+        assert.equal(config.dataDir, path.join(dir, 'data', 'server'));
     }));
 
-test('rejects unknown fields at the top level and in nested objects', () =>
-    withTempDir(async (dir) => {
-        const withBootNetwork = baseConfig();
-        withBootNetwork.bootNetwork = { httpPort: 8081 };
-        assert.throws(() => loadConfig(writeConfig(dir, withBootNetwork)), /config: unknown field "bootNetwork"/);
-
-        const withListenExtra = baseConfig();
-        withListenExtra.listen.timeout = 1;
-        assert.throws(() => loadConfig(writeConfig(dir, withListenExtra)), /config\.listen: unknown field "timeout"/);
-
-        const withCertExtra = baseConfig();
-        withCertExtra.mitm.certs[0].pem = PEM;
-        assert.throws(() => loadConfig(writeConfig(dir, withCertExtra)), /certs\[0\]: unknown field "pem"/);
+test('searches cwd, then the repository data directory, then a packaged data directory', () =>
+    withTempDir((dir) => {
+        const cwd = path.join(dir, 'run');
+        const dirname = path.join(dir, 'repo', 'boot', 'server', 'src');
+        assert.deepEqual(configCandidates({ cwd, dirname }), [
+            path.join(cwd, 'data', 'config', 'server.json'),
+            path.join(dir, 'repo', 'data', 'config', 'server.json'),
+            path.join(dir, 'repo', 'boot', 'data', 'config', 'server.json'),
+        ]);
     }));
 
-test('rejects missing fields', () =>
+test('finds the first existing config and derives its data directory', () =>
     withTempDir(async (dir) => {
-        const missingDataDir = baseConfig();
-        delete missingDataDir.dataDir;
-        assert.throws(() => loadConfig(writeConfig(dir, missingDataDir)), /config: missing field "dataDir"/);
+        const cwd = path.join(dir, 'run');
+        const dirname = path.join(dir, 'repo', 'boot', 'server', 'src');
+        const repoConfig = writeConfig(path.join(dir, 'repo'), { ...minimalConfig(), publicUrl: 'http://repo.test' });
+        const bootConfig = writeConfig(path.join(dir, 'repo', 'boot'), {
+            ...minimalConfig(),
+            publicUrl: 'http://boot.test',
+        });
+        const cwdConfig = writeConfig(cwd, { ...minimalConfig(), publicUrl: 'http://cwd.test' });
 
-        const missingApps = baseConfig();
-        delete missingApps.apps;
-        assert.throws(() => loadConfig(writeConfig(dir, missingApps)), /config: missing field "apps"/);
+        assert.equal(findConfigFile({ cwd, dirname }), cwdConfig);
+        assert.equal(loadConfigFromSearch({ cwd, dirname }).publicUrl, 'http://cwd.test');
 
-        const missingAppField = baseConfig();
-        delete missingAppField.apps[0].rating;
-        assert.throws(() => loadConfig(writeConfig(dir, missingAppField)), /apps\[0\]: missing field "rating"/);
+        fs.rmSync(cwdConfig);
+        assert.equal(findConfigFile({ cwd, dirname }), repoConfig);
+        assert.equal(loadConfigFromSearch({ cwd, dirname }).dataDir, path.join(dir, 'repo', 'data', 'server'));
+
+        fs.rmSync(repoConfig);
+        assert.equal(findConfigFile({ cwd, dirname }), bootConfig);
+        assert.equal(loadConfigFromSearch({ cwd, dirname }).publicUrl, 'http://boot.test');
+
+        fs.rmSync(bootConfig);
+        assert.throws(() => findConfigFile({ cwd, dirname }), /config file not found; looked for:/);
     }));
 
-test('rejects invalid values', () =>
-    withTempDir(async (dir) => {
+test('rejects unknown fields at the top level and in listen', () =>
+    withTempDir((dir) => {
         const cases = [
-            [(config) => (config.adminToken = ''), /field "adminToken" must not be empty/],
-            [(config) => (config.publicUrl = 'not a url'), /field "publicUrl" must be an absolute URL/],
-            [(config) => (config.publicUrl = 'ftp://host'), /field "publicUrl" must be an http\(s\) URL/],
-            [(config) => (config.listen.port = 70000), /field "port" must be between 0 and 65535/],
-            [(config) => (config.listen.port = '8080'), /field "port" must be an integer/],
-            [(config) => (config.vpnPackages = ['ok', '']), /vpnPackages\[1\]: must be a non-empty string/],
-            [(config) => (config.apps[0].package = '../evil'), /apps\[0\]: invalid package name/],
-            [(config) => (config.apps[0].rating = -1), /apps\[0\]: field "rating" must be >= 0/],
-            [(config) => (config.apps = {}), /apps: must be a JSON array/],
+            [(config) => (config.adminToken = 'secret'), /config: unknown field "adminToken"/],
+            [(config) => (config.bootNetwork = {}), /config: unknown field "bootNetwork"/],
+            [(config) => (config.dataDir = './data'), /config: unknown field "dataDir"/],
+            [(config) => (config.listen.timeout = 1), /config\.listen: unknown field "timeout"/],
         ];
         for (const [mutate, pattern] of cases) {
-            const config = baseConfig();
+            const config = minimalConfig();
             mutate(config);
             assert.throws(() => loadConfig(writeConfig(dir, config)), pattern);
         }
     }));
 
-test('reports a clear error when the config file is missing', () =>
-    withTempDir(async (dir) => {
-        assert.throws(
-            () => loadConfig(path.join(dir, 'missing.json')),
-            /config file not found: .*missing\.json \(copy config\.example\.json to config\.json and edit it\)/,
-        );
+test('rejects missing fields', () =>
+    withTempDir((dir) => {
+        const cases = [
+            [(config) => delete config.listen, /config: missing field "listen"/],
+            [(config) => delete config.publicUrl, /config: missing field "publicUrl"/],
+            [(config) => delete config.listen.port, /config\.listen: missing field "port"/],
+        ];
+        for (const [mutate, pattern] of cases) {
+            const config = minimalConfig();
+            mutate(config);
+            assert.throws(() => loadConfig(writeConfig(dir, config)), pattern);
+        }
     }));
 
-test('rejects malformed JSON and unreadable pem files', () =>
-    withTempDir(async (dir) => {
-        assert.throws(() => loadConfig(writeRawConfig(dir, '{"listen":')), /invalid .*config\.json: /);
+test('rejects invalid values', () =>
+    withTempDir((dir) => {
+        const cases = [
+            [(config) => (config.listen.host = ''), /field "host" must not be empty/],
+            [(config) => (config.listen.port = 70000), /field "port" must be between 0 and 65535/],
+            [(config) => (config.listen.port = '8080'), /field "port" must be an integer/],
+            [(config) => (config.publicUrl = 'not a url'), /field "publicUrl" must be an absolute URL/],
+            [(config) => (config.publicUrl = 'ftp://host'), /field "publicUrl" must be an http\(s\) URL/],
+            [(config) => (config.publicUrl = ''), /field "publicUrl" must not be empty/],
+            [(config) => (config.listen = '0.0.0.0:8080'), /config\.listen: must be a JSON object/],
+        ];
+        for (const [mutate, pattern] of cases) {
+            const config = minimalConfig();
+            mutate(config);
+            assert.throws(() => loadConfig(writeConfig(dir, config)), pattern);
+        }
+    }));
 
-        const config = baseConfig();
-        config.mitm.certs[0].pemFile = 'certs/missing.pem';
-        assert.throws(() => loadConfig(writeConfig(dir, config)), /certs\[0\]: cannot read pemFile .*missing\.pem/);
+test('reports missing and malformed config files', () =>
+    withTempDir((dir) => {
+        assert.throws(() => loadConfig(path.join(dir, 'missing.json')), /config file not found: .*missing\.json/);
+
+        const configPath = writeConfig(dir, '{"listen":');
+        assert.throws(() => loadConfig(configPath), /invalid .*server\.json: /);
+    }));
+
+test('tolerates a UTF-8 BOM from Windows editors', () =>
+    withTempDir((dir) => {
+        const config = minimalConfig();
+        const configPath = writeConfig(dir, `\ufeff${JSON.stringify(config)}`);
+        assert.equal(loadConfig(configPath).publicUrl, config.publicUrl);
     }));

@@ -8,7 +8,7 @@ const zlib = require('node:zlib');
 
 const { Adb, resolveAdb, selectDevice, shellQuote } = require('./adb');
 const { EngineerUi } = require('./engineer');
-const { requestJson } = require('./http');
+const { download, requestJson } = require('./http');
 const { waitForPhase } = require('./status');
 
 const REMOTE_APK = '/data/local/tmp/tekit.apk';
@@ -19,6 +19,11 @@ const REMOTE_SCRIPT = '/data/local/tmp/tekit-eng-bootstrap';
 const REMOTE_ENG_SCRIPT = '/data/local/tmp/tekit-eng';
 const ENG_MAIN = 'app.tekit.daemon.eng.EngMain';
 const ADB_MAIN = 'app.tekit.daemon.adb.AdbMain';
+
+const ENGINEER_ACTIVITY = 'com.sprd.engineermode/.EngineerModeActivity';
+const BOOTSTRAP_TIMEOUT_SEC = 1800;
+/** eng serves the pushed APK from loopback during bootstrap; [bootstrapConfig] points MDM at it. */
+const LOCAL_APK_BASE_URL = 'http://127.0.0.1:18080';
 
 function log(message) {
     console.log(`[installer] ${message}`);
@@ -134,6 +139,20 @@ async function fetchBootstrap(server, token, serial) {
     });
 }
 
+/**
+ * Download the self APK from the server catalog. The APK is server-owned: the
+ * installer never reads a local APK, it only verifies md5/size after downloading.
+ */
+async function downloadApk(server, token, selfPackage, destination) {
+    const url = apiUrl(server, `/api/v1/catalog/${encodeURIComponent(selfPackage)}/apk`);
+    await download({
+        url,
+        headers: { Authorization: `Bearer ${token}` },
+        destination,
+    });
+    return url;
+}
+
 function bootstrapScript() {
     return `#!/system/bin/sh
 exec app_process -Djava.class.path=${REMOTE_APK} /system/bin --nice-name=tekit-eng ${ENG_MAIN}
@@ -146,12 +165,18 @@ exec app_process -Djava.class.path="$(/system/bin/pm path ${packageName} | /syst
 `;
 }
 
-/** The bootstrap config eng reads; the server payload no longer carries a boot network section. */
+/**
+ * The bootstrap config eng reads. The MDM download URL is replaced with eng's
+ * loopback APK server so the MDM store installs the APK the installer pushed.
+ */
 function bootstrapConfig(payload) {
     return {
         version: 1,
         config: payload.config,
-        selfApp: payload.selfApp,
+        selfApp: {
+            ...payload.selfApp,
+            downloadUrl: `${LOCAL_APK_BASE_URL}/${payload.selfApp.md5}.apk`,
+        },
     };
 }
 
@@ -194,13 +219,9 @@ async function pushExecutable(adb, local, remote) {
 }
 
 async function run(config) {
-    const adbPath = resolveAdb({ explicitPath: config.adb });
+    const adbPath = resolveAdb();
     const discovery = new Adb({ executable: adbPath });
-    const devices = await discovery.devices();
-    const selected = selectDevice(devices, config.serial);
-    if (selected.state !== 'device') {
-        throw new Error(`设备 ${selected.serial} 的状态是 ${selected.state}，不是 device`);
-    }
+    const selected = selectDevice(await discovery.devices());
     const adb = new Adb({ executable: adbPath, serial: selected.serial });
     log(`设备 ${selected.serial}`);
 
@@ -212,11 +233,18 @@ async function run(config) {
     const payload = await fetchBootstrap(config.server, registration.token, registration.serial);
     log(`bootstrap 数据：self=${payload.selfApp.packageName} ${payload.selfApp.versionName}`);
 
-    log(`校验 APK ${config.apk}`);
-    await verifyApk(config.apk, payload.selfApp);
-
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'tekit-installer-'));
     try {
+        const apkPath = path.join(stage, 'tekit.apk');
+        const apkUrl = await downloadApk(
+            config.server,
+            registration.token,
+            payload.config.selfPackage,
+            apkPath,
+        );
+        log(`已从 server 下载 APK：${apkUrl}`);
+        await verifyApk(apkPath, payload.selfApp);
+
         const configPath = path.join(stage, 'tekit-bootstrap.json');
         fs.writeFileSync(configPath, `${JSON.stringify(bootstrapConfig(payload), null, 2)}\n`, 'utf8');
         const scriptPath = path.join(stage, 'tekit-eng-bootstrap');
@@ -228,10 +256,10 @@ async function run(config) {
 
         const abi = await deviceAbi(adb);
         const localCmdsrv = path.join(stage, 'tekit-cmdsrv');
-        fs.writeFileSync(localCmdsrv, extractApkEntry(config.apk, `assets/cmdsrv/${abi}/tekit-cmdsrv`));
+        fs.writeFileSync(localCmdsrv, extractApkEntry(apkPath, `assets/cmdsrv/${abi}/tekit-cmdsrv`));
 
         log(`推送 APK 到 ${REMOTE_APK}`);
-        await pushFile(adb, config.apk, REMOTE_APK);
+        await pushFile(adb, apkPath, REMOTE_APK);
         log(`推送 cmdsrv 到 ${REMOTE_CMDSRV}（${abi}）`);
         await pushExecutable(adb, localCmdsrv, REMOTE_CMDSRV);
 
@@ -261,17 +289,17 @@ async function run(config) {
     }, 2_000);
     setpropTimer.unref();
     try {
-        log(`打开工程模式 ${config.engineer}`);
+        log(`打开工程模式 ${ENGINEER_ACTIVITY}`);
         const ui = new EngineerUi(adb, log);
-        await ui.startBootstrap(config.engineer, REMOTE_SCRIPT);
+        await ui.startBootstrap(ENGINEER_ACTIVITY, REMOTE_SCRIPT);
 
-        log(`等待 bootstrap 状态（最多 ${config.timeoutSec} 秒）`);
+        log(`等待 bootstrap 状态（最多 ${BOOTSTRAP_TIMEOUT_SEC} 秒）`);
         const status = await waitForPhase(adb, {
             accept: (value) => ['app_installed', 'complete', 'failed'].includes(value.phase),
             onStatus: (value) => log(
                 `状态 ${value.phase}${value.detail ? `：${value.detail}` : ''}`,
             ),
-            timeoutMs: config.timeoutSec * 1000,
+            timeoutMs: BOOTSTRAP_TIMEOUT_SEC * 1000,
         });
         if (status === null) {
             throw new Error('没有读到 bootstrap 状态文件；确认 eng 已在工程模式中启动');
@@ -288,13 +316,14 @@ async function run(config) {
 }
 
 module.exports = {
+    BOOTSTRAP_TIMEOUT_SEC,
+    ENGINEER_ACTIVITY,
     activationScript,
     apiUrl,
     bootstrapConfig,
     bootstrapScript,
-    extractApkEntry,
+    downloadApk,
     md5File,
-    readDeviceInfo,
     run,
     verifyApk,
 };

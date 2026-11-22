@@ -1,30 +1,19 @@
 #!/usr/bin/env node
 'use strict';
 
-// Reads `<package>/config.json`, imports the configured APKs into the catalog,
-// then serves HTTP. There are no command-line arguments.
+// Reads `<data>/config/server.json`, scans `<data>/server/apps` into the catalog
+// and then serves HTTP. There are no command-line arguments.
 
-const path = require('node:path');
-
-const { loadConfig } = require('./config');
-const { importApps } = require('./import');
+const { loadConfigFromSearch } = require('./config');
 const { createServer } = require('./server');
 const { Store } = require('./store');
 
-const CONFIG_PATH = path.join(__dirname, '..', 'config.json');
-
 function main() {
     let config;
-    try {
-        config = loadConfig(CONFIG_PATH);
-    } catch (error) {
-        fail(error);
-        return;
-    }
     let store;
     try {
+        config = loadConfigFromSearch();
         store = new Store(config.dataDir);
-        importApps(store, config.apps);
     } catch (error) {
         fail(error);
         return;
@@ -39,6 +28,7 @@ function main() {
         console.log(`listening on http://${formatHost(config.listen.host)}:${address.port}`);
         console.log(`public URL ${config.publicUrl}`);
         console.log(`data directory ${config.dataDir}`);
+        console.log(`catalog ${store.catalog().apps.length} package(s)`);
     });
     process.on('SIGINT', () => shutdown(server));
     process.on('SIGTERM', () => shutdown(server));

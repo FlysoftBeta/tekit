@@ -11,26 +11,23 @@ function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+// Writes `<dir>/data/config/network.json` and returns its path.
 function writeConfigFile(dir, raw) {
-  const file = path.join(dir, 'config.json');
+  const configDir = path.join(dir, 'data', 'config');
+  fs.mkdirSync(configDir, { recursive: true });
+  const file = path.join(configDir, 'network.json');
   fs.writeFileSync(file, typeof raw === 'string' ? raw : JSON.stringify(raw, null, 2));
   return file;
 }
 
-function baseConfig(overrides = {}) {
-  return {
-    httpPort: 0,
-    httpsPort: null,
-    dns: ['1.1.1.1'],
-    routes: [],
-    ...overrides,
-  };
+function baseConfig(listen = {}) {
+  return { listen: { httpPort: 0, httpsPort: null, ...listen } };
 }
 
-async function startTestServers(dir, raw) {
+async function startTestServers(dir, raw, options = {}) {
   const configPath = writeConfigFile(dir, raw);
   const config = loadConfig(configPath);
-  const runtime = await startServers(config);
+  const runtime = await startServers(config, options);
   return {
     runtime,
     config,

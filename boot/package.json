@@ -8,6 +8,11 @@
     "server": "node server/src/index.js",
     "network": "node network/src/index.js",
     "installer": "node installer/src/index.js",
+    "build": "node scripts/build.js",
+    "package": "node scripts/package.js",
     "test": "node scripts/test.js"
+  },
+  "devDependencies": {
+    "vite": "6.0.0"
   }
 }

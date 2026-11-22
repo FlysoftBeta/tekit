@@ -7,6 +7,10 @@ const tls = require('node:tls');
 const net = require('node:net');
 const dns = require('node:dns');
 
+// Public resolvers for upstream connections, same as the prototype proxy. The
+// network config only describes the listeners, so DNS is not configurable.
+const DNS_SERVERS = ['1.1.1.1', '8.8.8.8', '114.114.114.114'];
+
 const HOP_BY_HOP = new Set([
   'connection', 'keep-alive', 'proxy-connection', 'transfer-encoding',
   'upgrade', 'te', 'trailer', 'proxy-authorization', 'proxy-authenticate',
@@ -23,11 +27,11 @@ function stripHeaders(headers) {
   return result;
 }
 
-// passthrough talks to the real origin. DNS goes through the configured
+// passthrough talks to the real origin. DNS goes through the built-in public
 // resolvers; TLS upstream reuses an HTTP/2 session when the origin supports it.
-function createUpstream(dnsServers) {
+function createUpstream() {
   const resolver = new dns.promises.Resolver({ timeout: 2000, tries: 2 });
-  resolver.setServers(dnsServers);
+  resolver.setServers(DNS_SERVERS);
   const dnsCache = new Map();
   const sessions = new Map();
 

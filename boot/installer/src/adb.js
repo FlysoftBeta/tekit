@@ -23,10 +23,6 @@ function shellQuote(value) {
     return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
-function buildShellCommand(...parts) {
-    return parts.map(shellQuote).join(' ');
-}
-
 function executableName(platform) {
     return platform === 'win32' ? 'adb.exe' : 'adb';
 }
@@ -52,11 +48,10 @@ function sdkRootCandidates(env, platform, homeDir) {
 }
 
 /**
- * Find the adb executable. `config.adb` wins; otherwise the Android SDK locations
- * are searched before PATH so a stale adb shim on PATH is never preferred over the SDK.
+ * Find the adb executable from the environment: Android SDK locations first, then
+ * PATH, so a stale adb shim on PATH is never preferred over the SDK.
  */
 function resolveAdb({
-    explicitPath = null,
     env = process.env,
     platform = process.platform,
     homeDir = os.homedir(),
@@ -64,12 +59,6 @@ function resolveAdb({
     pathDelimiter = path.delimiter,
 } = {}) {
     const executable = executableName(platform);
-    if (explicitPath !== null) {
-        if (fileExists(explicitPath)) {
-            return explicitPath;
-        }
-        throw new Error(`找不到 adb：config.adb 指定的文件不存在（${explicitPath}）`);
-    }
     const checked = [];
     const seen = new Set();
     const consider = (candidate) => {
@@ -96,7 +85,7 @@ function resolveAdb({
             return found;
         }
     }
-    throw new Error(`找不到 adb。请在 config.json 的 adb 字段指定 adb 路径，或设置 ANDROID_HOME。已检查:\n  ${checked.join('\n  ')}`);
+    throw new Error(`找不到 adb。请设置 ANDROID_HOME，或把 platform-tools 加入 PATH。已检查:\n  ${checked.join('\n  ')}`);
 }
 
 /** Parse `adb devices` output into `{serial, state}` entries. */
@@ -123,17 +112,7 @@ function describeDevices(devices) {
     return devices.map((device) => `${device.serial}(${device.state})`).join(', ');
 }
 
-function selectDevice(devices, requestedSerial = null) {
-    if (requestedSerial !== null) {
-        const match = devices.find((device) => device.serial === requestedSerial);
-        if (match === undefined) {
-            throw new Error(`config.serial ${requestedSerial} 不在 adb 设备列表里。当前设备: ${describeDevices(devices)}`);
-        }
-        if (match.state !== 'device') {
-            throw new Error(`设备 ${requestedSerial} 的状态是 ${match.state}，不是 device。请解锁并在设备上允许 USB 调试后重试。`);
-        }
-        return match;
-    }
+function selectDevice(devices) {
     const online = devices.filter((device) => device.state === 'device');
     if (online.length === 1) {
         return online[0];
@@ -141,7 +120,7 @@ function selectDevice(devices, requestedSerial = null) {
     if (online.length === 0) {
         throw new Error(`没有在线的 adb 设备。当前设备: ${describeDevices(devices)}。请连接设备并允许 USB 调试。`);
     }
-    throw new Error(`有多个在线 adb 设备，请在 config.json 的 serial 字段指定: ${online.map((device) => device.serial).join(', ')}`);
+    throw new Error(`有多个在线 adb 设备，必须只连接一台: ${online.map((device) => device.serial).join(', ')}`);
 }
 
 function truncate(text) {
@@ -267,7 +246,6 @@ class Adb {
 
 module.exports = {
     Adb,
-    buildShellCommand,
     formatAdbFailure,
     parseDevices,
     resolveAdb,

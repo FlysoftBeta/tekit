@@ -2,6 +2,7 @@
 'use strict';
 
 const { loadConfig } = require('./config');
+const { loadCertPem } = require('./cert');
 const { startServers } = require('./server');
 
 async function main() {
@@ -15,9 +16,9 @@ async function main() {
   }
 
   try {
-    const runtime = await startServers(config);
+    const certPem = config.httpsPort === null ? null : loadCertPem();
+    const runtime = await startServers(config, { certPem });
     console.log(`[network] config ${config.configPath}`);
-    console.log(`[network] routes ${config.routes.length}, apk ${config.apk ? config.apk.file : 'off'}`);
     if (runtime.httpServer) {
       console.log(`[network] http listening on :${runtime.httpServer.address().port}`);
     }

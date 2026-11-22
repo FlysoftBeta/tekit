@@ -1,14 +1,11 @@
 'use strict';
 
-const fs = require('node:fs');
 const http = require('node:http');
 const http2 = require('node:http2');
 const tls = require('node:tls');
-const { matchRoute, matchApkRequest } = require('./routes');
-const { createHandlers } = require('./handlers');
+const { matchRoute, JSON_CONTENT_TYPE } = require('./routes');
 const { createUpstream } = require('./upstream');
 
-const APK_CONTENT_TYPE = 'application/vnd.android.package-archive';
 const TEXT_CONTENT_TYPE = 'text/plain; charset=utf-8';
 
 function sendText(res, status, text) {
@@ -16,12 +13,9 @@ function sendText(res, status, text) {
   res.end(text);
 }
 
-function sendMock(res, mock) {
-  const json = typeof mock === 'object';
-  res.writeHead(200, {
-    'content-type': json ? 'application/json; charset=utf-8' : TEXT_CONTENT_TYPE,
-  });
-  res.end(json ? JSON.stringify(mock) : mock);
+function sendMock(res, route) {
+  res.writeHead(200, { 'content-type': JSON_CONTENT_TYPE });
+  res.end(route.body);
 }
 
 function failRequest(res, err) {
@@ -33,33 +27,7 @@ function failRequest(res, err) {
   sendText(res, 500, 'Internal Server Error');
 }
 
-async function serveApk(res, file) {
-  let stat;
-  try {
-    stat = await fs.promises.stat(file);
-    if (!stat.isFile()) {
-      throw Object.assign(new Error('not a regular file'), { code: 'ENOENT' });
-    }
-  } catch (err) {
-    console.error(`[apk] ${file}: ${err.code ?? err.message}`);
-    sendText(res, 404, 'Not Found');
-    return;
-  }
-
-  res.writeHead(200, {
-    'content-type': APK_CONTENT_TYPE,
-    'content-length': String(stat.size),
-  });
-  const stream = fs.createReadStream(file);
-  stream.on('error', err => {
-    console.error(`[apk] ${file}: ${err.code ?? err.message}`);
-    res.destroy();
-  });
-  res.on('close', () => stream.destroy());
-  stream.pipe(res);
-}
-
-function createRequestHandler({ routes, apk, handlers, passthrough }) {
+function createRequestHandler({ passthrough }) {
   return function handleFor(scheme) {
     return function handleRequest(req, res) {
       const authority = req.headers[':authority'] || req.headers.host || req.socket.servername || '';
@@ -72,32 +40,15 @@ function createRequestHandler({ routes, apk, handlers, passthrough }) {
       }
 
       const host = url.hostname.replace(/^\[|\]$/g, '');
-      const apkRequest = matchApkRequest(apk, host, url.pathname);
-      if (apkRequest) {
-        if (!apkRequest.md5) {
-          console.log(`${scheme} h${req.httpVersionMajor} ${req.method} ${host}${url.pathname} -> apk malformed`);
-          sendText(res, 404, 'Not Found');
-          return;
-        }
-        console.log(`${scheme} h${req.httpVersionMajor} ${req.method} ${host}${url.pathname} -> apk ${apkRequest.md5}`);
-        serveApk(res, apk.file).catch(err => failRequest(res, err));
-        return;
-      }
-
-      const route = matchRoute(routes, host, url.pathname);
-      const action = route
-        ? (route.action === 'handler' ? route.handler : route.action)
-        : 'passthrough';
+      const route = matchRoute(host, url.pathname);
+      const action = route ? route.action : 'passthrough';
       console.log(`${scheme} h${req.httpVersionMajor} ${req.method} ${host}${url.pathname} -> ${action}`);
 
       try {
-        if (route?.action === 'reject') {
+        if (route?.action === 'mock') {
+          sendMock(res, route);
+        } else if (route?.action === 'reject') {
           sendText(res, 403, 'Forbidden');
-        } else if (route?.action === 'mock') {
-          sendMock(res, route.mock);
-        } else if (route?.action === 'handler') {
-          Promise.resolve(handlers[route.handler](req, res, url))
-            .catch(err => failRequest(res, err));
         } else {
           Promise.resolve(passthrough(req, res, url))
             .catch(err => failRequest(res, err));
@@ -109,27 +60,21 @@ function createRequestHandler({ routes, apk, handlers, passthrough }) {
   };
 }
 
-function createSecureServer(config, handler) {
-  let pem;
-  try {
-    pem = fs.readFileSync(config.certPath);
-  } catch (err) {
-    throw new Error(`config: cannot read cert ${config.certPath}: ${err.code ?? err.message}`);
-  }
+function createSecureServer(certPem, handler) {
   let defaultContext;
   try {
-    defaultContext = tls.createSecureContext({ cert: pem, key: pem });
+    defaultContext = tls.createSecureContext({ cert: certPem, key: certPem });
   } catch (err) {
-    throw new Error(`config: invalid cert ${config.certPath}: ${err.message}`);
+    throw new Error(`cert: invalid PEM: ${err.message}`);
   }
 
-  // The config carries a single PEM, so every SNI name selects the default
-  // certificate.
+  // The PEM carries a single key and certificate chain, so every SNI name
+  // selects the default certificate.
   const sniCallback = (servername, callback) => callback(null, defaultContext);
 
   return http2.createSecureServer({
-    cert: pem,
-    key: pem,
+    cert: certPem,
+    key: certPem,
     allowHTTP1: true,
     SNICallback: sniCallback,
   }, handler);
@@ -158,15 +103,13 @@ function closeServer(server) {
   });
 }
 
-async function startServers(config) {
-  const upstream = createUpstream(config.dns);
-  const handlers = createHandlers({ passthrough: upstream.passthrough });
-  const handle = createRequestHandler({
-    routes: config.routes,
-    apk: config.apk,
-    handlers,
-    passthrough: upstream.passthrough,
-  });
+async function startServers(config, { certPem = null } = {}) {
+  if (config.httpsPort !== null && certPem === null) {
+    throw new Error('cert: a certificate PEM is required when listen.httpsPort is set');
+  }
+
+  const upstream = createUpstream();
+  const handle = createRequestHandler({ passthrough: upstream.passthrough });
 
   const servers = [];
   let httpServer = null;
@@ -178,7 +121,7 @@ async function startServers(config) {
       await listen(httpServer, config.httpPort, 'http');
     }
     if (config.httpsPort !== null) {
-      httpsServer = createSecureServer(config, handle('https'));
+      httpsServer = createSecureServer(certPem, handle('https'));
       servers.push(httpsServer);
       await listen(httpsServer, config.httpsPort, 'https');
     }

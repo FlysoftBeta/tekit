@@ -1,7 +1,9 @@
 'use strict';
 
+const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
+const { pipeline } = require('node:stream/promises');
 
 const USER_AGENT = 'tekit-installer/0.1.0';
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
@@ -135,7 +137,63 @@ async function requestJson(options) {
     }
 }
 
+/** Reads at most [maxBytes] of a response stream as text; the rest is discarded. */
+function readErrorBody(response, maxBytes) {
+    return new Promise((resolve, reject) => {
+        const chunks = [];
+        let length = 0;
+        response.on('data', (chunk) => {
+            if (length >= maxBytes) {
+                return;
+            }
+            const part = chunk.subarray(0, maxBytes - length);
+            chunks.push(part);
+            length += part.length;
+        });
+        response.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+        response.on('error', reject);
+    });
+}
+
+/**
+ * GET [url] and stream the response body into [destination]. Non-2xx responses
+ * become the same readable server failure as the JSON requests, so a large APK
+ * never has to fit in memory.
+ */
+async function download({ url, headers = {}, destination, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS }) {
+    const target = parseUrl(url);
+    const library = requestLibrary(target);
+    if (library === null) {
+        throw new Error(`不支持的 URL 协议: ${target.protocol}（${url}）`);
+    }
+    const response = await new Promise((resolve, reject) => {
+        const req = library.request(
+            target,
+            { method: 'GET', headers: { 'User-Agent': USER_AGENT, ...headers } },
+            resolve,
+        );
+        req.setTimeout(timeoutMs, () => {
+            req.destroy(new Error(`请求超时（${timeoutMs} ms）`));
+        });
+        req.on('error', (error) => {
+            reject(new Error(`HTTP 请求失败: GET ${url}: ${error.message}`));
+        });
+        req.end();
+    });
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+        const text = await readErrorBody(response, MAX_ERROR_BODY_BYTES);
+        throw new Error(formatServerFailure(response.statusCode, { method: 'GET', url }, text));
+    }
+    try {
+        await pipeline(response, fs.createWriteStream(destination));
+    } catch (error) {
+        throw new Error(`读取下载响应失败: GET ${url}: ${error.message}`);
+    }
+    return { status: response.statusCode, headers: response.headers };
+}
+
 module.exports = {
+    download,
     request,
     requestJson,
 };

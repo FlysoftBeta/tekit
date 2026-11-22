@@ -1,15 +1,14 @@
 'use strict';
 
+// Loads `data/config/installer.json`. The file is the only configuration source:
+// there are no command-line arguments. Relative paths in the config would resolve
+// against the file's directory, but the installer has no path fields.
+
 const fs = require('node:fs');
 const path = require('node:path');
 
-const PACKAGE_DIR = path.join(__dirname, '..');
-const DEFAULT_CONFIG_PATH = path.join(PACKAGE_DIR, 'config.json');
-
-const DEFAULT_ENGINEER = 'com.sprd.engineermode/.EngineerModeActivity';
-const DEFAULT_TIMEOUT_SEC = 1800;
-
-const CONFIG_KEYS = new Set(['server', 'apk', 'serial', 'engineer', 'timeoutSec', 'adb']);
+const CONFIG_RELATIVE_PATH = path.join('data', 'config', 'installer.json');
+const CONFIG_FIELDS = new Set(['server']);
 
 function isObject(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -34,65 +33,44 @@ function normalizeServer(value) {
     return value.replace(/\/+$/, '');
 }
 
-function normalizeOptionalString(value, field) {
-    if (value === undefined || value === null || value === '') {
-        return null;
-    }
-    if (typeof value !== 'string') {
-        throw new Error(`config.${field} 必须是字符串或 null`);
-    }
-    return value;
+/**
+ * Candidate config paths in priority order: the working directory first, then the
+ * source/bundle location, so both `pnpm installer` from `boot/` and a packaged
+ * release run find the same `data/config/installer.json`.
+ */
+function configCandidates({ cwd = process.cwd(), moduleDir = __dirname } = {}) {
+    return [
+        path.resolve(cwd, CONFIG_RELATIVE_PATH),
+        path.resolve(moduleDir, '..', '..', '..', CONFIG_RELATIVE_PATH),
+        path.resolve(moduleDir, '..', '..', CONFIG_RELATIVE_PATH),
+    ];
 }
 
-function normalizeEngineer(value) {
-    if (value === undefined) {
-        return DEFAULT_ENGINEER;
+function findConfigPath(options) {
+    const candidates = [...new Set(configCandidates(options))];
+    for (const candidate of candidates) {
+        let stat = null;
+        try {
+            stat = fs.statSync(candidate);
+        } catch {
+            // Missing candidate; try the next location.
+        }
+        if (stat !== null && stat.isFile()) {
+            return candidate;
+        }
     }
-    if (typeof value !== 'string' || !/^[^\s/]+\/\S+$/.test(value)) {
-        throw new Error(`config.engineer 必须是 <包名>/<Activity> 形式: ${JSON.stringify(value)}`);
-    }
-    return value;
+    throw new Error(`找不到配置文件 ${CONFIG_RELATIVE_PATH}；已检查:\n  ${candidates.join('\n  ')}`);
 }
 
-function normalizeTimeout(value) {
-    if (value === undefined) {
-        return DEFAULT_TIMEOUT_SEC;
-    }
-    if (!Number.isInteger(value) || value <= 0) {
-        throw new Error(`config.timeoutSec 必须是正整数: ${JSON.stringify(value)}`);
-    }
-    return value;
-}
-
-/** Resolve a config path against the directory that holds config.json. */
-function resolveConfigPath(configDir, value, field) {
-    if (typeof value !== 'string' || value === '') {
-        throw new Error(`config.${field} 必须是非空字符串`);
-    }
-    return path.resolve(configDir, value);
-}
-
-function normalizeConfig(raw, configDir) {
+function normalizeConfig(raw) {
     if (!isObject(raw)) {
-        throw new Error('config.json 顶层必须是 JSON 对象');
+        throw new Error('配置文件顶层必须是 JSON 对象');
     }
-    const unknown = Object.keys(raw).filter((key) => !CONFIG_KEYS.has(key));
+    const unknown = Object.keys(raw).filter((key) => !CONFIG_FIELDS.has(key));
     if (unknown.length > 0) {
-        throw new Error(`config.json 含未知字段: ${unknown.join(', ')}`);
+        throw new Error(`配置文件含未知字段: ${unknown.join(', ')}；只允许 server`);
     }
-    const apk = resolveConfigPath(configDir, raw.apk, 'apk');
-    if (!fs.existsSync(apk) || !fs.statSync(apk).isFile()) {
-        throw new Error(`config.apk 指定的文件不存在: ${apk}`);
-    }
-    const adb = normalizeOptionalString(raw.adb, 'adb');
-    return {
-        server: normalizeServer(raw.server),
-        apk,
-        serial: normalizeOptionalString(raw.serial, 'serial'),
-        engineer: normalizeEngineer(raw.engineer),
-        timeoutSec: normalizeTimeout(raw.timeoutSec),
-        adb: adb === null ? null : path.resolve(configDir, adb),
-    };
+    return { server: normalizeServer(raw.server) };
 }
 
 function readConfigFile(configPath) {
@@ -100,11 +78,10 @@ function readConfigFile(configPath) {
     try {
         text = fs.readFileSync(configPath, 'utf8');
     } catch (error) {
-        if (error.code === 'ENOENT') {
-            throw new Error(`找不到配置文件 ${configPath}；复制 config.example.json 为 config.json 后修改`);
-        }
         throw new Error(`读取配置文件失败 ${configPath}: ${error.message}`);
     }
+    // Windows PowerShell writes UTF-8 with a BOM; JSON.parse does not accept it.
+    text = text.replace(/^\uFEFF/, '');
     try {
         return JSON.parse(text);
     } catch (error) {
@@ -112,21 +89,15 @@ function readConfigFile(configPath) {
     }
 }
 
-/**
- * Load, validate and normalize boot/installer/config.json. Relative paths are
- * resolved against the config file's directory so the installer can be started
- * from any working directory.
- */
-function loadConfig({ configPath = DEFAULT_CONFIG_PATH } = {}) {
-    const resolvedConfigPath = path.resolve(configPath);
-    const raw = readConfigFile(resolvedConfigPath);
-    return normalizeConfig(raw, path.dirname(resolvedConfigPath));
+/** Loads and validates `data/config/installer.json`; throws an Error fit for the console. */
+function loadConfig(options) {
+    return normalizeConfig(readConfigFile(findConfigPath(options)));
 }
 
 module.exports = {
-    DEFAULT_CONFIG_PATH,
-    DEFAULT_ENGINEER,
-    DEFAULT_TIMEOUT_SEC,
+    CONFIG_RELATIVE_PATH,
+    configCandidates,
+    findConfigPath,
     loadConfig,
     normalizeConfig,
 };

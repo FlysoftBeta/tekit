@@ -33,6 +33,8 @@ function findOpenssl() {
 
 const openssl = findOpenssl();
 
+// The build-generated cert.data.js is not part of the checkout, so tests hand
+// their own PEM to startServers exactly like src/index.js does.
 function makeTlsPem(dir) {
   const keyFile = path.join(dir, 'key.pem');
   const certFile = path.join(dir, 'cert.pem');
@@ -42,10 +44,10 @@ function makeTlsPem(dir) {
     '-subj', '/CN=api.changyan.com',
     '-addext', 'subjectAltName=DNS:api.changyan.com',
   ], { stdio: 'ignore' });
-  fs.writeFileSync(path.join(dir, 'tls.pem'), Buffer.concat([
+  return Buffer.concat([
     fs.readFileSync(keyFile),
     fs.readFileSync(certFile),
-  ]));
+  ]).toString('utf8');
 }
 
 function httpsRequest(port, options = {}) {
@@ -79,7 +81,7 @@ function httpsRequest(port, options = {}) {
   });
 }
 
-test('https listener serves HTTP/1.1 and HTTP/2 through SNI with the configured cert', {
+test('https listener serves HTTP/1.1 and HTTP/2 through SNI with the built-in cert', {
   skip: openssl ? false : 'openssl not available to generate a test certificate',
 }, async t => {
   const dir = makeTempDir('tekit-network-tls-');
@@ -90,29 +92,23 @@ test('https listener serves HTTP/1.1 and HTTP/2 through SNI with the configured 
     }
     removeDir(dir);
   });
-  makeTlsPem(dir);
+  const certPem = makeTlsPem(dir);
 
-  const config = loadConfig(writeConfigFile(dir, baseConfig({
-    httpPort: null,
-    httpsPort: 0,
-    cert: 'tls.pem',
-    routes: [
-      { host: 'api.changyan.com', path: '/mdm/sendMessageV3', mock: MDM_OK },
-      { host: 'api.changyan.com', path: '/mdm/dev/queryApplicationByConditionV7', reject: true },
-    ],
-  })));
-  runtime = await startServers(config);
+  const config = loadConfig(writeConfigFile(dir, baseConfig({ httpPort: null, httpsPort: 0 })));
+  runtime = await startServers(config, { certPem });
   const port = runtime.httpsServer.address().port;
   assert.equal(runtime.httpServer, null);
 
   // allowHTTP1 path: TLS 1.3 client with an SNI name that only the single
-  // configured PEM can serve.
+  // built-in PEM can serve.
   const http1 = await httpsRequest(port, { requestPath: '/mdm/sendMessageV3' });
   assert.equal(http1.status, 200);
   assert.equal(http1.headers['content-type'], 'application/json; charset=utf-8');
   assert.deepEqual(JSON.parse(http1.body), MDM_OK);
 
-  const rejected = await httpsRequest(port, { requestPath: '/mdm/dev/queryApplicationByConditionV7' });
+  const rejected = await httpsRequest(port, {
+    requestPath: '/mdm/dev/queryApplicationByConditionV7',
+  });
   assert.equal(rejected.status, 403);
   assert.equal(rejected.body.toString('utf8'), 'Forbidden');
 
@@ -137,15 +133,19 @@ test('https listener serves HTTP/1.1 and HTTP/2 through SNI with the configured 
   }
 });
 
-test('startServers fails clearly for an invalid cert file', async t => {
+test('startServers refuses https without a certificate PEM', async t => {
+  const dir = makeTempDir('tekit-network-tls-');
+  t.after(() => removeDir(dir));
+  const config = loadConfig(writeConfigFile(dir, baseConfig({ httpPort: null, httpsPort: 0 })));
+  await assert.rejects(startServers(config), /cert: a certificate PEM is required/);
+});
+
+test('startServers fails clearly for an invalid certificate PEM', async t => {
   const dir = makeTempDir('tekit-network-badcert-');
   t.after(() => removeDir(dir));
-  fs.writeFileSync(path.join(dir, 'tls.pem'), 'not a certificate');
-
-  const config = loadConfig(writeConfigFile(dir, baseConfig({
-    httpPort: null,
-    httpsPort: 0,
-    cert: 'tls.pem',
-  })));
-  await assert.rejects(startServers(config), /config: invalid cert .*tls\.pem/);
+  const config = loadConfig(writeConfigFile(dir, baseConfig({ httpPort: null, httpsPort: 0 })));
+  await assert.rejects(
+    startServers(config, { certPem: 'not a certificate' }),
+    /cert: invalid PEM/,
+  );
 });

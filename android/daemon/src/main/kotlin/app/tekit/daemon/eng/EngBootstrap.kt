@@ -8,6 +8,7 @@ import app.tekit.protocol.BootstrapStatus
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -96,9 +97,11 @@ internal class EngBootstrap(
     }
 
     private suspend fun run(config: BootstrapConfig) {
+        val apkServer = LocalApkServer(File(Endpoints.BOOTSTRAP_APK_PATH), config.selfApp.md5)
         try {
             write(BootstrapPhase.STARTING, null)
-            mdm.upsert(config.selfApp)
+            apkServer.start()
+            mdm.upsert(config.selfApp.copy(downloadUrl = apkServer.url))
             write(BootstrapPhase.MDM_WRITTEN, null)
             while (!installed(config.config.selfPackage)) delay(INSTALL_POLL_MS)
             write(BootstrapPhase.APP_INSTALLED, null)
@@ -110,6 +113,7 @@ internal class EngBootstrap(
             Log.e(engLogTag, "Bootstrap failed", failure)
             write(BootstrapPhase.FAILED, failure.message ?: failure.javaClass.simpleName)
         } finally {
+            apkServer.close()
             finished.complete(Unit)
         }
     }

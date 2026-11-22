@@ -2,7 +2,7 @@
   "name": "@tekit/installer",
   "version": "0.1.0",
   "private": true,
-  "description": "Push the tekit APK, bootstrap config and scripts over adb, launch the bootstrap eng through the OEM engineering mode UI and wait for installation.",
+  "description": "Download the tekit APK from the server, push it with the bootstrap config and scripts over adb, launch the bootstrap eng through the OEM engineering mode UI and wait for installation.",
   "type": "commonjs",
   "scripts": {
     "start": "node src/index.js",

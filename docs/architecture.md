@@ -7,12 +7,12 @@ tekit 由一个 Jetpack Compose App、一个管理设备与应用的 server、�
 | 组件 | 运行位置 | 职责 | 文档 |
 | --- | --- | --- | --- |
 | App | 目的机 | 用户界面；激活 eng；应用目录、接入与 APK 管理；代理配置 | 本文「App」 |
-| server | 后台（Node） | 设备按 SN 注册、设备配置、应用目录与 APK 分发 | [server](server.md) |
-| boot installer | host（Node） | 通过 adb 完成首次安装：推送 APK/配置/启动脚本、启动 adb daemon、在工程模式里启动 eng | [引导安装与激活](bootstrap.md) |
-| boot network | host/外部代理（Node） | 没有 VpnService 时，用外部 MITM 处理 MDM 流量；eng 不执行 iptables | [引导安装与激活](bootstrap.md) |
-| daemon 拓扑 | 目的机 | 不同权限级的执行层，支撑 App 与 bootstrap 的能力 | 本文 |
+| server | 后台（Node） | 设备按 SN 注册、设备配置、应用目录与 APK 分发；唯一拥有 APK | [server](server.md) |
+| boot installer | host（Node） | 通过 adb 注册设备、从 server 拉 APK、推送 APK/配置/启动脚本、启动 adb daemon、在工程模式里启动 eng | [引导安装与激活](bootstrap.md) |
+| boot network | host/外部代理（Node） | 只 mock/reject MDM 云端接口；不提供 APK，eng 不执行 iptables | [引导安装与激活](bootstrap.md) |
+| eng-network | 目的机 eng 进程 | bootstrap 期间在 loopback 提供已推送的 APK，MDM 下载地址指向本地 | [引导安装与激活](bootstrap.md) |
 
-产品链路：`server` 提供应用与配置 → `boot installer` 把 tekit 与 bootstrap 配置推到目的机并启动 eng → 外部 boot network 提供 MDM 下载与 mock → eng 把自己写进 MDM 数据库，用户从 MDM 商店手动安装 → App 接管，从 server 拉应用目录，用户选择接入的应用后由 eng 写 MDM 数据库 → 之后 MDM 应用的下载与云端请求由 App 的 Always-on VPN + MITM 处理。MDM 数据库写入与代理细节见 [MDM 接入、应用管理与代理](mdm.md)。
+产品链路：`server` 拥有 APK 与配置 → `boot installer` 注册设备、从 server 拉 APK、推到目的机并启动 eng → eng 在本地 loopback 提供 APK、把自己写进 MDM 数据库，用户从 MDM 商店手动安装 → App 接管，从 server 拉应用目录，用户选择接入的应用后由 eng 写 MDM 数据库 → 之后 MDM 应用的下载与云端请求由 App 的 Always-on VPN + MITM 处理。MDM 数据库写入与代理细节见 [MDM 接入、应用管理与代理](mdm.md)。
 
 ## 进程与角色
 
@@ -135,7 +135,7 @@ eng 退出：断开 cmdsrv 链路 → cmdsrv 关闭全部 cmdsrvpriv → cmdsrv 
 
 ## Bootstrap 与激活
 
-设备第一次安装时还没有 App，无法设置 VpnService。boot installer 通过 adb 推送 APK、bootstrap 配置与启动脚本，启动 adb daemon，打开工程模式并触发 eng。eng 读取 `/data/local/tmp/tekit-bootstrap.json`，把自己写进两个 MDM 数据库，轮询等待用户在 MDM 商店手动安装 App。MDM 云端与 APK 下载由外部 boot network 处理，eng 不执行 iptables。
+设备第一次安装时还没有 App，无法设置 VpnService。boot installer 注册设备、从 server 拉 APK，通过 adb 推送 APK、bootstrap 配置与启动脚本，启动 adb daemon，打开工程模式并触发 eng。eng 读取 `/data/local/tmp/tekit-bootstrap.json`，启动 loopback 上的本地 APK 服务，把自己写进两个 MDM 数据库，MDM 记录指向本地 APK；轮询等待用户在 MDM 商店手动安装 App。APK 推送后，bootstrap 不再依赖 server。
 
 App 安装并 attach 到 eng 后成为 source of truth：App 取走 bootstrap 配置，启动自己的 Always-on VPN；VPN 运行后 App 调 `eng.bootstrapComplete`，eng 把状态写成 `COMPLETE`。
 
@@ -144,6 +144,8 @@ App 安装并 attach 到 eng 后成为 source of truth：App 取走 bootstrap �
 ## App 侧 VPN
 
 VPN 是运行在 App 进程里的"App 侧 daemon"，由 App 自己管理，不在 eng 的拓扑快照里；App 的拓扑页把它作为 App 侧节点与 eng 快照并列显示。只有设置 Always-on 这类系统级操作经 eng 完成。
+
+正式运行时，App 的 Always-on VPN 同时承担 eng-network 的 APK 分发与 network 的 MDM 过滤职责；`boot/network` 只在没有 App 的 bootstrap 阶段使用。
 
 ### 数据路径
 
@@ -224,18 +226,20 @@ Go 侧拿到用户 profile（订阅 YAML 原文）和 `CoreOverrides`，合成�
 
 ## 代码结构
 
-`boot/` 是 pnpm workspace，三个独立的 Node.js 项目，各自只读同目录的 `config.json`，不接受命令行参数：
+`boot/` 是 pnpm workspace，三个独立的 Node.js 项目；配置只读 `data/config/*.json`，不接受命令行参数：
 
-- `server`：设备注册、设备配置、目录、APK 分发与 admin API。
-- `network`：外部 boot network，HTTP/HTTPS MITM、SNI 证书、MDM mock/reject、APK 分发。
-- `installer`：通过 adb 完成首次安装：推送 APK/配置/启动脚本、启动 adb daemon、在工程模式里启动 eng。
+- `server`：设备注册、设备配置、目录、APK 分发；APK 只在 `data/server/apps` 里。
+- `network`：外部 boot network，HTTP/HTTPS MITM、SNI 证书、MDM mock/reject；不提供 APK。
+- `installer`：注册设备、从 server 下载 APK、通过 adb 推送并启动 eng。
+
+`boot` 的发布由 Vite 打成单个 `tar.zst`；目标机只需要 Node.js，没有依赖安装。`data/` 与 `boot/`、发布包分离。
 
 `android/` 是 Gradle 工程，只有 Android 侧使用 Kotlin：
 
 - `protocol`（Kotlin/JVM）：角色、拓扑类型、`ErrorCode`、帧与编解码、`Methods`/`Events`、`FrameTransport`、`RpcPeer`、`Handlers`、握手、App 与 installer 共用的产品 DTO。只依赖 kotlinx serialization/coroutines，可在 JVM 上单测。
 - `hidden-api`（Java，`compileOnly`）：隐藏框架 API 的编译桩（`ServiceManager`、`IPackageManager`、`IActivityManager`、`IContentProvider`、`IUidObserver`、`IVpnManager`、`SystemProperties` 等）。运行时使用设备上的真实类。
 - `bridge`（Android library）：`IEngService` / `IEngListener` AIDL 与 Binder 侧的编解码辅助。App 和 eng 都依赖它。
-- `daemon`（Android library）：`app.tekit.daemon.{common,eng,adb}` 的 Kotlin 代码（eng/adb 入口与 bootstrap），以及 `src/main/cpp` 的静态 C `cmdsrv/cmdsrvpriv`（`main.c`、`cmdsrv.c`、`priv.c`、`mdm.c`、`proto.c`、`third_party/sqlite3.c`）。CMake 构建 arm64-v8a/x86_64 可执行文件，Gradle 复制到 assets；boot installer 从 APK 提取并推送到 `/data/local/tmp/tekit-cmdsrv`，eng 不负责部署。
+- `daemon`（Android library）：`app.tekit.daemon.{common,eng,adb}` 的 Kotlin 代码（eng/adb 入口、bootstrap 与 `LocalApkServer`），以及 `src/main/cpp` 的静态 C `cmdsrv/cmdsrvpriv`（`main.c`、`cmdsrv.c`、`priv.c`、`mdm.c`、`proto.c`、`third_party/sqlite3.c`）。CMake 构建 arm64-v8a/x86_64 可执行文件，Gradle 复制到 assets；boot installer 从 APK 提取并推送到 `/data/local/tmp/tekit-cmdsrv`，eng 不负责部署。
 - `mitm`（Kotlin/JVM）：路由表、内置 MDM 路由、APK 文件路由、证书加载、CONNECT/透明两种模式的 MitmServer。依赖 OkHttp。
 - `mihomo`（Android library）：Go 源码（`src/main/go`）编成各 ABI 的 `libmihomo.so`，Kotlin 门面 `MihomoCore`。需要 Go 与 NDK。
 - `vpn`（Android library）：VpnService、`VpnController`、设备配置存储、分应用与订阅存储、yacd 资源。
