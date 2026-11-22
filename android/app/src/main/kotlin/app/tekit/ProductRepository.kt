@@ -31,7 +31,7 @@ internal class ProductRepository(private val application: Application) {
         .build()
 
     suspend fun catalog(config: DeviceConfig): Catalog = getJson(
-        url = url(config.serverUrl.toHttpUrl(), "api/v1/catalog"),
+        url = url(config.serverUrl.toHttpUrl(), "api", "v1", "catalog"),
         token = config.token,
         serializer = Catalog.serializer(),
     )
@@ -76,7 +76,7 @@ internal class ProductRepository(private val application: Application) {
         val temp = directory.resolve("${app.md5}.apk.tmp")
         try {
             val request = Request.Builder()
-                .url(url(config.serverUrl.toHttpUrl(), "api/v1/catalog", app.packageName, "apk"))
+                .url(url(config.serverUrl.toHttpUrl(), "api", "v1", "catalog", app.packageName, "apk"))
                 .header("Authorization", "Bearer ${config.token}")
                 .build()
             http.newCall(request).execute().use { response ->
@@ -147,7 +147,12 @@ internal class ProductRepository(private val application: Application) {
 
     private fun url(base: HttpUrl, vararg segments: String): HttpUrl {
         val builder = base.newBuilder()
-        for (segment in segments) builder.addPathSegment(segment)
+        for (segment in segments) {
+            // addPathSegment percent-encodes '/', so split path-shaped values defensively.
+            for (part in segment.split('/')) {
+                if (part.isNotEmpty()) builder.addPathSegment(part)
+            }
+        }
         return builder.build()
     }
 
