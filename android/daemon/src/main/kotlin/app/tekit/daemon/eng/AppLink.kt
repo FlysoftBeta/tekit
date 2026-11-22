@@ -145,7 +145,11 @@ internal class AppLink(
             val extras = Bundle().apply { putBinder(Endpoints.BRIDGE_EXTRA_BINDER, engBinder) }
             ProviderCall.attach(provider, callingPackage, authority, extras)
         } finally {
-            activityManager.removeContentProviderExternalAsUser(authority, token, USER_ID)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                activityManager.removeContentProviderExternalAsUser(authority, token, USER_ID)
+            } else {
+                activityManager.removeContentProviderExternal(authority, token)
+            }
         }
     }
 

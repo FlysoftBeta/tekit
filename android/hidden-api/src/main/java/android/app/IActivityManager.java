@@ -13,6 +13,8 @@ public interface IActivityManager extends IInterface {
     ContentProviderHolder getContentProviderExternal(String name, int userId, IBinder token,
             String tag) throws RemoteException;
 
+    void removeContentProviderExternal(String name, IBinder token) throws RemoteException;
+
     void removeContentProviderExternalAsUser(String name, IBinder token, int userId)
             throws RemoteException;
 
