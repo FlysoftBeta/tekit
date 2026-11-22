@@ -23,13 +23,10 @@ server 管理设备与应用分发：设备按 SN 注册，下发设备配置、
 
 ```
 data/server/
-  apps/<package>/metadata.json   { "appId": 1922656, "name": "tekit", "rating": 5 }
   apps/<package>/*.apk           server 拥有的 APK
-  devices/<serial>.json          注册信息与 token
-  catalog.json                   启动扫描得到的快照
 ```
 
-server 启动时扫描 `apps`：校验 metadata，分析每个 APK 的 versionCode/versionName/size/md5/signature，同一 package 取最高版本。APK 不放进代码目录或发布包。
+server 启动时扫描 `apps`，把 APK 分析结果放在内存；不写 catalog.json、devices/ 或任何数据库。`app.tekit` 的 appId/name/rating 编译在代码里，APK 提供 versionCode/versionName/size/md5/signature；其他 package 没有 metadata 时使用包名作为 name、appId 0、rating 5。注册设备也只在内存里，server 重启后由 installer/App 重新注册。
 
 ## API
 

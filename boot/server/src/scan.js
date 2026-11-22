@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { analyzeApk } = require('./apk');
+const { SELF_APP, SELF_PACKAGE } = require('./constants');
 const { ValidationError, expectObject, expectKeys, stringField, integerField } = require('./wire');
 
 const METADATA_FILE = 'metadata.json';
@@ -34,7 +35,7 @@ function scanApps(appsDir, { analyze = analyzeApk } = {}) {
 }
 
 function scanPackage(packageName, packageDir, analyze) {
-    const metadata = readMetadata(path.join(packageDir, METADATA_FILE));
+    const metadata = readMetadata(path.join(packageDir, METADATA_FILE), packageName);
     const apkFiles = fs
         .readdirSync(packageDir, { withFileTypes: true })
         .filter((entry) => entry.isFile() && !entry.name.startsWith('.') && entry.name.endsWith(APK_SUFFIX))
@@ -55,11 +56,18 @@ function scanPackage(packageName, packageDir, analyze) {
     return versions;
 }
 
-function readMetadata(metadataPath) {
+function readMetadata(metadataPath, packageName) {
     let text;
     try {
         text = fs.readFileSync(metadataPath, 'utf8');
     } catch (error) {
+        if (error.code === 'ENOENT') {
+            // The app item is loaded from the APK; self metadata is compiled in,
+            // other packages get a stable in-memory default.
+            return packageName === SELF_PACKAGE
+                ? { ...SELF_APP }
+                : { appId: 0, name: packageName, rating: 5 };
+        }
         throw new Error(`invalid ${metadataPath}: cannot read: ${error.message}`);
     }
     let raw;

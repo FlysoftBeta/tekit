@@ -63,16 +63,17 @@ test('ignores hidden entries and non-APK files', () =>
         assert.deepEqual([...packages.get('app.tekit').keys()], [1]);
     }));
 
-test('rejects a package without metadata.json', () =>
+test('loads app.tekit without metadata.json using compiled defaults', () =>
     withTempDir((dir) => {
         const appsDir = appsDirOf(dir);
         writePackage(path.join(dir, 'data'), 'app.tekit', undefined, [
             { file: '1.apk', bytes: Buffer.from('tekit') },
         ]);
-        assert.throws(
-            () => scanApps(appsDir, { analyze: fakeAnalyzer() }),
-            /invalid .*metadata\.json: cannot read: /,
-        );
+        const packages = scanApps(appsDir, { analyze: fakeAnalyzer() });
+        const app = packages.get('app.tekit').get(1);
+        assert.equal(app.appId, 1922656);
+        assert.equal(app.name, 'tekit');
+        assert.equal(app.rating, 5);
     }));
 
 test('rejects a package without APK files', () =>

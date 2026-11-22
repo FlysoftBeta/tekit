@@ -7,7 +7,6 @@ const { spawnSync } = require('node:child_process');
 const root = path.join(__dirname, '..');
 const bootRelease = path.join(root, 'boot', 'release');
 const apk = path.join(root, 'android', 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');
-const metadata = path.join(root, 'data', 'server', 'apps', 'app.tekit', 'metadata.json');
 const outputDir = path.join(root, 'release');
 const archive = path.join(outputDir, 'tekit.tar.zst');
 const staging = path.join(outputDir, '.staging');
@@ -34,9 +33,6 @@ for (const entry of ['server', 'network', 'installer', 'chunks']) {
 }
 fs.copyFileSync(path.join(root, 'boot', 'README.md'), path.join(payload, 'boot', 'README.md'));
 fs.copyFileSync(apk, path.join(payload, 'apk', 'tekit.apk'));
-if (fs.existsSync(metadata)) {
-    fs.copyFileSync(metadata, path.join(payload, 'apk', 'metadata.json'));
-}
 fs.copyFileSync(path.join(root, 'docs', 'server.md'), path.join(payload, 'README-server.md'));
 fs.copyFileSync(path.join(root, 'docs', 'bootstrap.md'), path.join(payload, 'README-bootstrap.md'));
 
@@ -60,7 +56,7 @@ fs.writeFileSync(
 
 \`\`\`
 boot/      server, network, installer bundles
-apk/       tekit APK 与 server 的 metadata.json
+apk/       tekit APK
 \`\`\`
 
 部署时把本目录放在部署根，运行时数据放在同级的 \`data/\`：
@@ -73,11 +69,10 @@ apk/       tekit APK 与 server 的 metadata.json
     config/server.json
     config/network.json
     config/installer.json
-    server/apps/app.tekit/metadata.json
     server/apps/app.tekit/1.apk
 \`\`\`
 
-把 \`apk/tekit.apk\` 与 \`apk/metadata.json\` 放进 \`data/server/apps/app.tekit/\`（APK 重命名为版本号，如 \`1.apk\`）。
+把 \`apk/tekit.apk\` 放进 \`data/server/apps/app.tekit/1.apk\`；server 启动时把 APK 扫描进内存，不需要数据库或额外 metadata。
 
 \`\`\`bash
 cd <deploy>

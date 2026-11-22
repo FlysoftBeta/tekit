@@ -6,6 +6,7 @@
 // time from the local PEM and is not committed.
 
 const SELF_PACKAGE = 'app.tekit';
+const SELF_APP = { appId: 1922656, name: 'tekit', rating: 5 };
 const DOWNLOAD = { scheme: 'https', host: 'api.changyan.com', pathPrefix: '/tekit/apk/' };
 const VPN_PACKAGES = ['com.iflytek.mdmstore', 'com.iflytek.mdmservice'];
 const MITM_HOST_PATTERN = '*.changyan.com';
@@ -30,4 +31,4 @@ function selfAppDownloadUrl(md5) {
     return `${SELF_APP_SERVER}/${md5}.apk`;
 }
 
-module.exports = { CERT_PEM, DOWNLOAD, MITM, SELF_PACKAGE, VPN_PACKAGES, selfAppDownloadUrl };
+module.exports = { CERT_PEM, DOWNLOAD, MITM, SELF_APP, SELF_PACKAGE, VPN_PACKAGES, selfAppDownloadUrl };

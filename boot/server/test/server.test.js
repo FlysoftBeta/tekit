@@ -18,7 +18,6 @@ const PUBLIC_URL = 'http://tekit.test';
 
 const SELF_APP = {
     packageName: 'app.tekit',
-    metadata: { appId: 1922656, name: 'tekit', rating: 5 },
     versions: [{ file: '1.apk', bytes: Buffer.from('tekit apk bytes') }],
 };
 
@@ -27,7 +26,6 @@ const SELF_APP_V2 = Buffer.from('second apk body, longer than the first');
 function multiVersionSelfApp() {
     return {
         packageName: 'app.tekit',
-        metadata: { appId: 1922656, name: 'tekit', rating: 5 },
         versions: [
             { file: '1.apk', bytes: Buffer.from('first apk body') },
             { file: '2.apk', bytes: SELF_APP_V2 },
@@ -139,7 +137,7 @@ test('health is public and returns the wire version exactly', () =>
         assert.match(response.headers['content-type'], /^application\/json; charset=utf-8$/);
     }));
 
-test('register is idempotent per serial and persisted', () =>
+test('register is idempotent per serial and kept in memory', () =>
     withServer(async (context) => {
         const first = await register(context, 'SN-1');
         assert.deepEqual(Object.keys(first).sort(), ['serial', 'serverUrl', 'token']);
@@ -150,13 +148,7 @@ test('register is idempotent per serial and persisted', () =>
         const second = await register(context, 'SN-1', { model: 'Ignored' });
         assert.deepEqual(second, first);
 
-        const deviceFile = path.join(context.dataDir, 'devices', 'SN-1.json');
-        const stored = JSON.parse(fs.readFileSync(deviceFile, 'utf8'));
-        assert.deepEqual(Object.keys(stored).sort(), ['info', 'token']);
-        assert.deepEqual(stored.info, { serial: 'SN-1', model: 'Test', manufacturer: 'TeKit', sdkInt: 34 });
-
-        const reloaded = new Store(context.dataDir, { analyze: fakeAnalyzer() });
-        assert.equal(reloaded.deviceByToken(first.token).info.model, 'Test');
+        assert.equal(context.store.deviceByToken(first.token).info.model, 'Test');
     }));
 
 test('register rejects malformed and non-strict JSON bodies', () =>

@@ -45,11 +45,10 @@ server 的数据在 `data/server`：
 
 ```
 data/server/
-  apps/<package>/metadata.json   {"appId":1922656,"name":"tekit","rating":5}
   apps/<package>/*.apk           server 拥有的 APK
-  devices/<serial>.json          注册设备
-  catalog.json                   启动扫描得到的快照
 ```
+
+server 启动时把 apps 下的 APK 扫描进内存；不写 catalog.json、devices/ 或任何数据库。`app.tekit` 的 appId/name/rating 编译在 server 里，APK 本身提供版本、签名和 md5。
 
 network 不使用 data。installer 只用临时目录。
 
@@ -73,7 +72,7 @@ node build.js package    # 用现有产物打包
 release/tekit.tar.zst
 ```
 
-包含 `tekit/boot`（三个 Node 模块的 Vite bundle）、`tekit/apk/tekit.apk`、`metadata.json` 与说明文档。目标机只需要 Node.js，不需要安装依赖；`data/` 不包含在发布包里。
+包含 `tekit/boot`（三个 Node 模块的 Vite bundle）、`tekit/apk/tekit.apk` 与说明文档。目标机只需要 Node.js，不需要安装依赖；`data/` 不包含在发布包里。
 
 ## 运行
 
@@ -82,7 +81,7 @@ mkdir -p /opt/tekit
 tar --zstd -xf release/tekit.tar.zst -C /opt/tekit
 mkdir -p /opt/tekit/data/config /opt/tekit/data/server/apps/app.tekit
 # 写 data/config/*.json
-# 把 tekit/apk/tekit.apk 与 metadata.json 放进 data/server/apps/app.tekit/
+# 把 tekit/apk/tekit.apk 放进 data/server/apps/app.tekit/1.apk
 
 cd /opt/tekit
 node boot/server/index.cjs
