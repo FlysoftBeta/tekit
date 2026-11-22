@@ -8,6 +8,7 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import java.io.File
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.zip.ZipFile
 
 internal interface CmdSrvLauncher {
@@ -32,17 +33,31 @@ internal class CmdSktLauncher : CmdSrvLauncher {
         val socket = LocalSocket()
         try {
             socket.connect(LocalSocketAddress(CMD_SKT, LocalSocketAddress.Namespace.ABSTRACT))
+            socket.soTimeout = RESPONSE_TIMEOUT_MS
             socket.getOutputStream().apply {
-                write(command.toByteArray(Charsets.UTF_8))
+                write((command + "\n").toByteArray(Charsets.UTF_8))
                 flush()
             }
-            // The command service writes its result and then closes; closing or shutting down
-            // the write side immediately can make it drop the command before popen() runs.
-            socket.inputStream.use { input ->
-                val buffer = ByteArray(256)
-                while (input.read(buffer) != -1) {
-                    // Drain output so the service can finish the command.
+            // The service reads until EOF, then popen()s the command and writes the result.
+            // Shutdown the write side only after the command is complete; keep reading so a
+            // short response is drained, but never wait forever for the service to close.
+            try {
+                socket.shutdownOutput()
+            } catch (_: IOException) {
+                // The service may have already closed; the command is already written.
+            }
+            try {
+                socket.getInputStream().use { input ->
+                    val buffer = ByteArray(256)
+                    while (input.read(buffer) != -1) {
+                        // Drain output; launching cmdsrv does not need its text.
+                    }
                 }
+            } catch (_: SocketTimeoutException) {
+                // The command has been delivered; some command-service builds keep the socket
+                // open after writing the result.
+            } catch (_: IOException) {
+                // The command service may close the socket after executing; launch already sent.
             }
         } catch (failure: IOException) {
             throw RpcException(
@@ -64,6 +79,7 @@ internal class CmdSktLauncher : CmdSrvLauncher {
 
     private companion object {
         const val CMD_SKT = "cmd_skt"
+        const val RESPONSE_TIMEOUT_MS = 5_000
     }
 }
 
