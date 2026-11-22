@@ -30,6 +30,7 @@
 
 - 目录：`android/`（Gradle 工程：`protocol` 协议与 RPC、`hidden-api` 隐藏 API 编译桩、`bridge` App↔eng AIDL、`daemon` 的 Kotlin eng/adb 与 `src/main/cpp` 静态 C cmdsrv/cmdsrvpriv、`mitm` 路由表与 MITM 代理、`mihomo` Go 内核与 JNI、`vpn` VpnService、`app` Compose App）、`boot/`（pnpm workspace：`server`、`network`、`installer` 三个独立 Node.js 项目，Vite 打包）、`data/`（运行时配置与数据，与代码/发布包分离）、`docs/`（设计文档）、`tools/`（构建与 Codex 委派）。只有 Android 侧是 Kotlin；boot 侧全部是 Node.js。
 - `docs/` 只放设计文档：设计意图、具体实现、子系统架构与被否决方案。不写开发日志、进度、测试通过数。改代码时同步改对应文档；文档描述现状，不追加历史。
+- 私有构建物放 `develop/release`：`cert/`（TLS 证书）、`keystore/`（Android 签名）、`keystore.properties`、`out/`（构建输出）；整个目录不提交。
 - 过程记录、实验证据放 `develop/tmp/`，不提交。
 
 ## 开发机与构建

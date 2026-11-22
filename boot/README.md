@@ -15,7 +15,8 @@ data/
   server/      server 的 APK
 
 develop/release/
-  cert/        构建时读入的私有证书（不提交）
+  cert/        构建时读入的私有 TLS 证书（不提交）
+  keystore/    Android 签名 keystore 与 keystore.properties（不提交）
   out/         构建产物（不提交）
 ```
 
@@ -55,7 +56,7 @@ network 不使用 data。installer 只用临时目录。
 
 ## 构建发布
 
-构建证书放在 `develop/release/cert/iflytek.pem`（不提交）。
+构建证书放在 `develop/release/cert/iflytek.pem`，签名 keystore 与密码在 `develop/release/keystore*`；都不提交。
 
 项目根目录提供全局构建脚本：
 

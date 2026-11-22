@@ -7,8 +7,6 @@ android/.idea/
 android/.kotlin/
 *.iml
 android/**/.cxx/
-android/keystore.properties
-android/keystore/
 server-data/
 data/
 boot/release/
