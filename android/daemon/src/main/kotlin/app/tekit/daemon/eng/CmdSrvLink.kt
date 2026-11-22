@@ -102,6 +102,11 @@ internal class CmdSrvLink(
         return ensureOnline().mdmPackages(packageName)
     }
 
+    suspend fun mtimeMdm(packageName: String, uid: Int): MdmFileStat {
+        openPriv(packageName, uid)
+        return ensureOnline().mdmMtime(packageName)
+    }
+
     suspend fun ping(): PingResult = ensureOnline().ping()
 
     suspend fun pingPriv(packageName: String): PingResult {

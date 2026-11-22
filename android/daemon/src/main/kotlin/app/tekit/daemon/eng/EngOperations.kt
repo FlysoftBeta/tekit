@@ -25,6 +25,7 @@ internal class EngOperations(
     private val cmdSrv: CmdSrvLink,
     private val mdm: MdmOperations,
     private val bootstrap: EngBootstrap,
+    private val systemUpdateWindow: SystemUpdateWindow,
 ) {
     private val alwaysOnVpn = AlwaysOnVpnControl()
 
@@ -34,6 +35,8 @@ internal class EngOperations(
         on(Methods.EngResolveUid) { resolveUid(it.packageName) }
         on(Methods.EngSetAlwaysOnVpn, alwaysOnVpn::set)
         on(Methods.EngGetAlwaysOnVpn) { alwaysOnVpn.get() }
+        on(Methods.EngSetSystemUpdateWindow) { systemUpdateWindow.set(it) }
+        on(Methods.EngGetSystemUpdateWindow) { systemUpdateWindow.current() }
         on(Methods.EngStartCmdSrv) {
             cmdSrv.ensureOnline()
             Unit

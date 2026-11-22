@@ -266,26 +266,24 @@ class MitmServer @JvmOverloads constructor(
             return
         }
         val action = routes.match(request.host, request.target)
-        val name = when (action) {
-            is RouteAction.Mock -> "mock"
-            RouteAction.Reject -> "reject"
-            is RouteAction.Handler -> action.name
-            RouteAction.Passthrough -> "passthrough"
+        val (name, response) = when (action) {
+            is RouteAction.Mock -> "mock" to textResponse(action.status, action.body, action.contentType)
+            RouteAction.Reject -> "reject" to textResponse(403, "Forbidden")
+            is RouteAction.Handler -> {
+                val handled = try {
+                    action.handle(request)
+                } catch (error: Exception) {
+                    logger.log(Level.WARNING, "MITM handler ${action.name} failed", error)
+                    MitmResponse(500, emptyList(), emptyBody)
+                }
+                (if (handled == null) "${action.name} -> passthrough" else action.name) to handled
+            }
+            RouteAction.Passthrough -> "passthrough" to null
         }
         logRequest(request, path, name)
-        val response = when (action) {
-            is RouteAction.Mock -> textResponse(action.status, action.body, action.contentType)
-            RouteAction.Reject -> textResponse(403, "Forbidden")
-            is RouteAction.Handler -> try {
-                action.handle(request)
-            } catch (error: Exception) {
-                logger.log(Level.WARNING, "MITM handler ${action.name} failed", error)
-                MitmResponse(500, emptyList(), emptyBody)
-            }
-            RouteAction.Passthrough -> {
-                forward(client, output, request, destination, close)
-                return
-            }
+        if (response == null) {
+            forward(client, output, request, destination, close)
+            return
         }
         output.writeResponse(response, request.method, close)
     }

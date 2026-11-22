@@ -35,6 +35,7 @@ internal object NativeProtocol {
     const val PRIV_MDM_UPSERT = 4
     const val PRIV_MDM_REMOVE = 5
     const val PRIV_MDM_PACKAGES = 6
+    const val PRIV_MDM_MTIME = 8
 
     fun read(input: DataInputStream): Frame {
         val length = try {

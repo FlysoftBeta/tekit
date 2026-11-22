@@ -314,7 +314,7 @@ class MitmServerTest {
         try {
             val routes = BuiltinMitm.withApk("download.test", "/tekit/apk/", ApkFiles { requested ->
                 file.toFile().takeIf { requested == md5 }
-            })
+            }) { false }
             MitmServer(routes, TestMitm.certs, TestMitm.defaultCert, mode = MitmMode.TRANSPARENT).use { server ->
                 val port = server.start()
                 openSocket(port).use { client ->
@@ -338,6 +338,28 @@ class MitmServerTest {
             }
         } finally {
             file.toFile().delete()
+        }
+    }
+
+    @Test
+    fun handlerReturningNullForwardsToTheOrigin() {
+        MockWebServer().use { origin ->
+            origin.start(InetAddress.getByName("127.0.0.1"), 0)
+            origin.enqueue(MockResponse.Builder().body("origin response").build())
+            val routes = RouteTable(
+                listOf(Route("127.0.0.1", "/forward", RouteAction.Handler("conditional") { null })),
+            )
+            MitmServer(routes, TestMitm.certs, TestMitm.defaultCert).use { server ->
+                tunnel(server.start(), "127.0.0.1:${origin.port}") { client ->
+                    client.send("GET /forward HTTP/1.1\r\n\r\n")
+                    val response = BufferedInputStream(client.getInputStream()).readResponse()
+                    assertEquals(200, response.status)
+                    assertEquals("origin response", response.body)
+                    val request = checkNotNull(origin.takeRequest(5, TimeUnit.SECONDS))
+                    assertEquals("GET", request.method)
+                    assertEquals("/forward", request.target)
+                }
+            }
         }
     }
 

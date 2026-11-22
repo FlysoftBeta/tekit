@@ -62,4 +62,5 @@ dependencies {
     implementation(project(":mitm"))
     compileOnly(project(":hidden-api"))
     testImplementation(libs.junit)
+    testImplementation(libs.coroutines.test)
 }

@@ -182,7 +182,12 @@ internal object EngineerModeActivation {
                 }
             }
             ActivationStep.SCRIPT_PATH -> {
-                if (clickText(root, "START", "Start")) moveTo(ActivationStep.START, app)
+                if (clickText(root, "START", "Start")) {
+                    moveTo(ActivationStep.START, app)
+                    // eng keeps starting in the background; closing the vendor UI avoids leaving it
+                    // on top of the App while activation waits for the Binder attach.
+                    service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+                }
             }
             else -> Unit
         }

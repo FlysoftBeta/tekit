@@ -1,7 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="vpn_notification_title">tekit VPN</string>
-    <string name="vpn_notification_starting">Starting</string>
-    <string name="vpn_notification_running">Running</string>
-    <string name="vpn_notification_stop">Stop</string>
+    <string name="vpn_notification_channel">VPN</string>
 </resources>

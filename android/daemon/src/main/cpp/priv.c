@@ -277,6 +277,19 @@ static int handle_mdm_packages(tk_buf *result, char *err, size_t err_size) {
     return TK_OK;
 }
 
+static int handle_mdm_mtime(tk_buf *result, char *err, size_t err_size) {
+    uint64_t mtime_ms = 0;
+    uint64_t size = 0;
+    int code = mdm_mtime(g_package, &mtime_ms, &size, err, err_size);
+    if (code != TK_OK) {
+        return code;
+    }
+    if (tk_put_u64(result, mtime_ms) != 0 || tk_put_u64(result, size) != 0) {
+        return TK_ERR_INTERNAL;
+    }
+    return TK_OK;
+}
+
 static int dispatch(const uint8_t *payload, size_t length, tk_buf *result, char *err, size_t err_size, int *shutdown) {
     const uint8_t *cursor = payload;
     size_t remaining = length;
@@ -317,6 +330,8 @@ static int dispatch(const uint8_t *payload, size_t length, tk_buf *result, char 
             return handle_mdm_remove(&cursor, &remaining, result, err, err_size);
         case PRIV_MDM_PACKAGES:
             return handle_mdm_packages(result, err, err_size);
+        case PRIV_MDM_MTIME:
+            return handle_mdm_mtime(result, err, err_size);
         case PRIV_SHUTDOWN:
             *shutdown = 1;
             return TK_OK;

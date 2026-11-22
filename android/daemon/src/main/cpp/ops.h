@@ -11,6 +11,7 @@ enum {
     PRIV_MDM_REMOVE = 5,
     PRIV_MDM_PACKAGES = 6,
     PRIV_SHUTDOWN = 7,
+    PRIV_MDM_MTIME = 8,
 };
 
 #endif

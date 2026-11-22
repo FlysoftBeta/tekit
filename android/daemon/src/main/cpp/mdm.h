@@ -22,5 +22,7 @@ int mdm_upsert(const char *own_package, const mdm_app *app, uint64_t *row_id, ch
 int mdm_remove(const char *own_package, const char *package_name, uint32_t *deleted, char *err, size_t err_size);
 /* Returns a malloc'ed newline-separated package list; caller frees. */
 int mdm_packages(const char *own_package, char **packages, size_t *length, char *err, size_t err_size);
+/* Modification time in milliseconds and file size of the database this package owns. */
+int mdm_mtime(const char *own_package, uint64_t *mtime_ms, uint64_t *size, char *err, size_t err_size);
 
 #endif

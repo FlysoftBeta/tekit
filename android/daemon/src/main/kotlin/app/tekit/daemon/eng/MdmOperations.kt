@@ -38,6 +38,14 @@ internal class MdmOperations(private val cmdSrv: CmdSrvLink) {
         return MdmPackages(store.filter { it in serviceSet })
     }
 
+    /** Modification time and size of both databases, keyed by target package. */
+    suspend fun mtime(): Map<String, MdmFileStat> {
+        val (store, service) = onBothTargets("mdmMtime") { target, uid ->
+            cmdSrv.mtimeMdm(target, uid)
+        }
+        return mapOf(MdmTargets.STORE to store, MdmTargets.SERVICE to service)
+    }
+
     private suspend fun <R> onBothTargets(
         operation: String,
         call: suspend (target: String, uid: Int) -> R,
@@ -52,8 +60,8 @@ internal class MdmOperations(private val cmdSrv: CmdSrvLink) {
                 val completed = MdmTargets.all.take(results.size).joinToString { it.removePrefix("com.iflytek.mdm") }
                 throw RpcException(
                     ErrorCode.IO_ERROR,
-                    "$operation wrote $completed but failed on " +
-                        "${target.removePrefix("com.iflytek.mdm")}: ${failure.code}: ${failure.message}",
+                    "$operation failed on ${target.removePrefix("com.iflytek.mdm")} after $completed: " +
+                        "${failure.code}: ${failure.message}",
                     failure,
                 )
             }

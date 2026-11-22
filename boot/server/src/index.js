@@ -28,7 +28,8 @@ function main() {
         console.log(`listening on http://${formatHost(config.listen.host)}:${address.port}`);
         console.log(`public URL ${config.publicUrl}`);
         console.log(`data directory ${config.dataDir}`);
-        console.log(`catalog ${store.catalog().apps.length} package(s)`);
+        const apps = store.catalog().apps.map((app) => app.packageName);
+        console.log(`catalog ${apps.length} package(s): ${apps.length === 0 ? '(none)' : apps.join(', ')}`);
     });
     process.on('SIGINT', () => shutdown(server));
     process.on('SIGTERM', () => shutdown(server));

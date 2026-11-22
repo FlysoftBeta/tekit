@@ -42,9 +42,11 @@ object EngMain {
             val adb = AdbLink(scope, supervisor, peerHandlers)
             val cmdSrv = CmdSrvLink(scope, supervisor, CmdSktLauncher())
             val mdm = MdmOperations(cmdSrv)
-            val bootstrap = EngBootstrap(scope, mdm)
+            val systemUpdateWindow = SystemUpdateWindow(scope)
+            val watchdog = SelfMdmWatchdog(scope, mdm, systemUpdateWindow)
+            val bootstrap = EngBootstrap(scope, mdm, watchdog)
             val appHandlers = Handlers().also {
-                EngOperations(supervisor, adb, cmdSrv, mdm, bootstrap).register(it)
+                EngOperations(supervisor, adb, cmdSrv, mdm, bootstrap, systemUpdateWindow).register(it)
             }
 
             try {

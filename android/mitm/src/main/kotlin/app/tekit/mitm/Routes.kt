@@ -18,8 +18,8 @@ sealed interface RouteAction {
     /** Forwards to the real origin and streams the answer back. */
     data object Passthrough : RouteAction
 
-    /** Custom logic in code. [name] appears in logs. */
-    class Handler(val name: String, val handle: (MitmRequest) -> MitmResponse) : RouteAction
+    /** Custom logic in code. Returning null means passthrough. [name] appears in logs. */
+    class Handler(val name: String, val handle: (MitmRequest) -> MitmResponse?) : RouteAction
 }
 
 data class Route(val host: String, val path: String, val action: RouteAction)

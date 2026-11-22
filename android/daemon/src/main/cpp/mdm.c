@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "proto.h"
@@ -322,4 +323,48 @@ done:
     sqlite3_finalize(statement);
     sqlite3_close(db);
     return result;
+}
+
+static uint64_t stat_mtime_ms(const struct stat *status) {
+    return (uint64_t)status->st_mtim.tv_sec * 1000u + (uint64_t)status->st_mtim.tv_nsec / 1000000u;
+}
+
+int mdm_mtime(const char *own_package, uint64_t *mtime_ms, uint64_t *size, char *err, size_t err_size) {
+    const db_target *target = find_target(own_package);
+    if (target == NULL) {
+        set_error(err, err_size, "unknown MDM package");
+        return TK_ERR_NOT_FOUND;
+    }
+    struct stat status;
+    if (stat(target->path, &status) != 0) {
+        int error = errno;
+        if (error == ENOENT) {
+            set_error(err, err_size, "MDM database does not exist");
+            return TK_ERR_NOT_FOUND;
+        }
+        if (error == EACCES || error == EPERM) {
+            set_error(err, err_size, "MDM database is not accessible");
+            return TK_ERR_PERMISSION_DENIED;
+        }
+        set_error(err, err_size, "could not stat the MDM database");
+        return TK_ERR_IO;
+    }
+    uint64_t mtime = stat_mtime_ms(&status);
+    /* In WAL mode a writer changes the -wal file before the main database file itself. */
+    char wal_path[512];
+    snprintf(wal_path, sizeof(wal_path), "%s-wal", target->path);
+    struct stat wal_status;
+    if (stat(wal_path, &wal_status) == 0) {
+        uint64_t wal_mtime = stat_mtime_ms(&wal_status);
+        if (wal_mtime > mtime) {
+            mtime = wal_mtime;
+        }
+    }
+    if (mtime_ms != NULL) {
+        *mtime_ms = mtime;
+    }
+    if (size != NULL) {
+        *size = (uint64_t)status.st_size;
+    }
+    return TK_OK;
 }

@@ -123,6 +123,13 @@ class EngineerUi {
             (candidate) => candidate.className.includes('EditText'),
             '命令行输入框',
         );
+        if (field.text.trim() === path) {
+            this.log('命令行输入框已有启动脚本，跳过输入');
+            return;
+        }
+        if (field.text.trim() !== '') {
+            throw new Error('命令行输入框已有其他内容；请回到工程模式主页面后重试');
+        }
         this.log('点击命令行输入框');
         await this.tap(field);
         await delay(400);
@@ -141,12 +148,42 @@ class EngineerUi {
             throw new Error(`无法打开工程模式 ${activity}（exit ${result.code}）: ${(result.stderr || result.stdout).trim()}`);
         }
         await delay(1_000);
-        await this.clickText(/DEBUG/i, 'DEBUG&LOG');
-        await delay(800);
-        await this.clickText(/adb\s*shell/i, 'Adb Shell');
-        await delay(800);
+
+        let nodes = await this.dump();
+        const hasDebug = () => nodes.some((node) => matches(node, /DEBUG/i));
+        const hasAdbShell = () => nodes.some((node) => matches(node, /adb\s*shell/i));
+        const hasShellPage = () => nodes.some(
+            (node) => node.className.includes('EditText') || matches(node, /^START$/i),
+        );
+
+        if (!hasDebug() && !hasAdbShell() && !hasShellPage()) {
+            // EngineerMode keeps its previous sub-page when the Activity is reused.
+            for (let attempt = 0; attempt < 3; attempt++) {
+                await this.adb.shell('input keyevent 4');
+                await delay(500);
+                nodes = await this.dump();
+                if (hasDebug()) break;
+            }
+        }
+
+        if (hasDebug()) {
+            await this.clickText(/DEBUG/i, 'DEBUG&LOG');
+            await delay(800);
+            await this.clickText(/adb\s*shell/i, 'Adb Shell');
+            await delay(800);
+        } else if (hasAdbShell()) {
+            await this.clickText(/adb\s*shell/i, 'Adb Shell');
+            await delay(800);
+        } else if (hasShellPage()) {
+            this.log('工程模式已在 Adb Shell 页面，跳过 DEBUG&LOG');
+        } else {
+            throw new Error('工程模式既不在主页面也不在 Adb Shell 页面');
+        }
+
         await this.enterScript(scriptPath);
         await this.clickText(/^START$/i, 'START');
+        await delay(500);
+        await this.adb.shell('input keyevent 3');
     }
 }
 

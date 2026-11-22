@@ -3,7 +3,6 @@ package app.tekit.vpn
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -90,15 +89,9 @@ class TekitVpnService : VpnService() {
     private fun bringUp(foregroundError: Exception?) {
         try {
             if (foregroundError != null) throw foregroundError
-            if (VpnController.state.value is VpnState.Running) {
-                showForegroundNotification(R.string.vpn_notification_running)
-                return
-            }
+            if (VpnController.state.value is VpnState.Running) return
 
-            // A preceding teardown may have removed the initial foreground notification.
-            showForegroundNotification(R.string.vpn_notification_starting)
             VpnController.starting()
-
             val uiDir = UiAssets.install(this)
             val config = DeviceConfigStore(this).read()
                 ?: throw RpcException(ErrorCode.BAD_REQUEST, "device is not configured")
@@ -107,7 +100,7 @@ class TekitVpnService : VpnService() {
                 config.download.host,
                 config.download.pathPrefix,
                 ApkFiles { md5 -> File(apkDir, "$md5.apk").takeIf { it.isFile } },
-            )
+            ) { MdmUpdateWindow.active.value }
             val certs = config.mitm.certs.map { CertEntry(it.hostPattern, CertSource.Pem(it.pem)) }
             val server = MitmServer(routes, certs)
             mitmServer = server
@@ -124,7 +117,6 @@ class TekitVpnService : VpnService() {
                 startCore(core, homeDir, profile, overrides)
             }
 
-            showForegroundNotification(R.string.vpn_notification_running)
             VpnController.running(this, VpnState.Running(CONTROLLER, secret, mitmPort))
         } catch (error: Exception) {
             fail("Could not start VPN", error)
@@ -165,32 +157,17 @@ class TekitVpnService : VpnService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
         }
-        applyAppFilter(builder, VpnSettingsStore(this).read())
+        applyAppFilter(builder)
         return builder.establish() ?: throw RpcException(ErrorCode.PERMISSION_DENIED, "VPN permission revoked")
     }
 
-    private fun applyAppFilter(builder: Builder, settings: VpnSettings) {
-        if (settings.mode != AppFilterMode.ALLOW) builder.addDisallowedApplication(packageName)
-        if (settings.mode == AppFilterMode.ALL) return
-
-        var allowed = 0
-        for (appPackage in settings.packages.distinct()) {
+    private fun applyAppFilter(builder: Builder) {
+        for (appPackage in vpnAllowedPackages()) {
             try {
-                // Some platform versions accept a package name even if it no longer resolves.
-                val installedPackage = packageManager.getApplicationInfo(appPackage, 0).packageName
-                if (installedPackage == packageName) continue
-                if (settings.mode == AppFilterMode.ALLOW) {
-                    builder.addAllowedApplication(installedPackage)
-                    allowed++
-                } else {
-                    builder.addDisallowedApplication(installedPackage)
-                }
+                builder.addAllowedApplication(appPackage)
             } catch (error: PackageManager.NameNotFoundException) {
-                Log.w(TAG, "Skipping unknown package $appPackage", error)
+                throw RpcException(ErrorCode.BAD_REQUEST, "MDM app $appPackage is not installed", error)
             }
-        }
-        if (settings.mode == AppFilterMode.ALLOW && allowed == 0) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "allow list is empty")
         }
     }
 
@@ -228,32 +205,27 @@ class TekitVpnService : VpnService() {
         notifications.createNotificationChannel(
             NotificationChannel(
                 CHANNEL,
-                getString(R.string.vpn_notification_title),
-                NotificationManager.IMPORTANCE_LOW,
-            ),
+                getString(R.string.vpn_notification_channel),
+                NotificationManager.IMPORTANCE_MIN,
+            ).apply {
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+            },
         )
-        val content = if (VpnController.state.value is VpnState.Running) {
-            R.string.vpn_notification_running
-        } else {
-            R.string.vpn_notification_starting
-        }
-        showForegroundNotification(content)
+        showForegroundNotification()
         null
     } catch (error: Exception) {
         error
     }
 
-    private fun showForegroundNotification(content: Int) {
-        val stopIntent = Intent(this, TekitVpnService::class.java).setAction(VpnController.ACTION_STOP)
-        val stop = PendingIntent.getService(this, 0, stopIntent, PendingIntent.FLAG_IMMUTABLE)
-        val action = Notification.Action.Builder(null, getString(R.string.vpn_notification_stop), stop).build()
+    /** A foreground service needs a notification, but the product shows no VPN UI. */
+    private fun showForegroundNotification() {
         val notification = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_vpn_notification)
-            .setContentTitle(getString(R.string.vpn_notification_title))
-            .setContentText(getString(content))
             .setOnlyAlertOnce(true)
             .setOngoing(true)
-            .addAction(action)
+            .setShowWhen(false)
             .build()
         ServiceCompat.startForeground(
             this,

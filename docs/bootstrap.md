@@ -82,8 +82,8 @@ installer 写：
 2. 读 `/data/local/tmp/tekit-bootstrap.json`；缺失则以普通 daemon 运行。
 3. 状态文件已是 `COMPLETE` 且 App 已安装：直接作为普通 daemon 运行。
 4. 写 `STARTING`；启动 `LocalApkServer`（`127.0.0.1:18080`，文件 `/data/local/tmp/tekit.apk`）。
-5. 通过 cmd_skt/C cmdsrv 把 `selfApp` 写入两个 MDM 数据库，downloadUrl 指向本地；状态 `MDM_WRITTEN`。
-6. 每秒检查 App 是否安装；安装后状态 `APP_INSTALLED`。
+5. 通过 cmd_skt/C cmdsrv 把 `selfApp` 写入两个 MDM 数据库，downloadUrl 指向本地；状态 `MDM_WRITTEN`。eng 在连接 cmd_skt 前自己 setprop 一次，并在 1 秒内等待 socket。之后启动 `SelfMdmWatchdog`，按 DB mtime 每 1000ms 维护 self 记录。
+6. 每秒检查 App 是否安装；安装后状态 `APP_INSTALLED`。installer 点击 START 后按 Home，避免 EngineerMode 挡住后续流程。
 7. 等待 App 调 `eng.bootstrapComplete`；App 先启动自己的 VPN。
 8. 关闭本地 APK 服务，状态 `COMPLETE`；任何异常写 `FAILED` 与具体原因。
 

@@ -43,20 +43,28 @@ tekit 通过目标机上的 MDM 应用（`com.iflytek.mdmstore`、`com.iflytek.m
 ## APK 服务
 
 - APK 文件由 App 保存在 `files/apps/<md5>.apk`，进程内 MITM 的 `ApkFiles` 按路径里的 MD5 取文件返回。
-- MITM 运行在 VPN 服务进程里，Always-on 保证开机后早于 MDM 应用下载即已就绪，因此下载不依赖 App UI 进程存活。
+- MITM 运行在 VPN 服务进程里；用户手动开启 Always-on 后，开机后 VPN 早于 MDM 应用下载即已就绪，因此下载不依赖 App UI 进程存活。
 - 下载地址不指向 127.0.0.1：MDM 应用的下载请求走 VPN，必须命中 mihomo 的域名规则并被转到 MITM；因此用 server 配置里的 `download.host`（MDM 信任的域名）加路径前缀。
-- MITM 证书来自 server 配置（`mitm.certs`），App 存在 `files/device.json`，VPN 启动时加载；没有证书时 VPN 启动失败并显示原因。
+- MITM 证书由 server 编译进 `DeviceConfig`，App 存在 `files/device.json`，VPN 启动时加载；没有证书时 VPN 启动失败并显示原因。
 
 ## 代理
 
-被代理的包来自 server 的 `vpnPackages`（默认 `com.iflytek.mdmstore`、`com.iflytek.mdmservice`）：
+被代理的包固定为 `com.iflytek.mdmstore`、`com.iflytek.mdmservice`；App 自身不走 VPN。不再有用户可配置的 ALL/ALLOW/DISALLOW 模式。
 
-- App 第一次保存 server 配置时，如果 VPN 分应用还是默认的"全部"，会把 `vpnPackages` 填成 ALLOW 名单；用户改过就不覆盖。App 自身在名单外或显式 disallowed，不受影响。
-- 必须设置 Always-on，避免 VPN 未启动的空档期。设置经 `eng.setAlwaysOnVpn`（要求 uid 0 和签名权限），并先用 appops 授予 `ACTIVATE_VPN` 避免授权对话框；eng 以 shell 身份启动时返回 `PERMISSION_DENIED`，App 提供手动入口。
+- 必须由用户在系统 VPN 设置里手动开启 Always-on VPN 与 Block connections；App 只读 `Settings.Secure` 检查并引导，不调用 `IVpnManager`。
 - mihomo 规则把 MITM 路由表里的域名全部转到 `tekit-mitm` 出站；MITM 按 `RouteTable` 处理：
   - MDM 控制接口：mock / reject / passthrough（见 `BuiltinMitm`）。
   - APK 下载路径：读本地文件返回。
-- 未设置 Always-on 或 eng 权限不足时，App 显示手动入口（打开系统 VPN 设置页）。
+- 系统更新窗口打开时，`queryApplicationByConditionV7` 仅当 POST 表单不含 `userId` 字段时放行；窗口关闭或含 `userId` 时仍 403。
+
+## 系统更新窗口
+
+Home 的“允许更新系统应用”开关只在 eng 已连接且 VPN 运行时可用，固定 5 分钟后自动关闭，eng 或 VPN 掉线时立即关闭。
+
+- `eng.setSystemUpdateWindow(true)` 让 eng 的 `SelfMdmWatchdog` 从 1000ms 切到 1ms，持续 5 分钟。
+- App 的 `MdmUpdateWindow` 保持同一窗口，VPN MITM 用它决定 queryApplication 是否放行。
+- 窗口开启期间，mdmstore 的不带 `userId` 的查询会 passthrough，允许系统应用更新；带 `userId` 的查询和 mdmservice 的查询仍返回 403。
+- 窗口结束后恢复 1000ms 周期和默认 reject。
 
 ## 数据流
 

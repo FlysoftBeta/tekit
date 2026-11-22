@@ -6,11 +6,8 @@ import app.tekit.protocol.BootstrapPhase
 import app.tekit.protocol.DeviceConfig
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
-import app.tekit.vpn.AppFilterMode
 import app.tekit.vpn.DeviceConfigStore
 import app.tekit.vpn.VpnController
-import app.tekit.vpn.VpnSettings
-import app.tekit.vpn.VpnSettingsStore
 import app.tekit.vpn.VpnState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,7 +19,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * App-side owner of the device configuration. It adopts the bootstrap configuration from eng
@@ -80,30 +76,10 @@ object ProductRuntime {
         }
     }
 
-    fun apkDir() = DeviceConfigStore.apkDir(application)
-
-    fun save(config: DeviceConfig) {
+    private fun save(config: DeviceConfig) {
         store.save(config)
         mutableConfig.value = config
         bootstrapHandled = false
-        scope.launch(Dispatchers.IO) { applyVpnDefaults(config) }
-    }
-
-    fun clear() {
-        store.clear()
-        mutableConfig.value = null
-        bootstrapHandled = false
-    }
-
-    suspend fun reload() {
-        mutableConfig.value = withContext(Dispatchers.IO) {
-            try {
-                store.read()
-            } catch (failure: IllegalStateException) {
-                Log.e(TAG, "Corrupt device config", failure)
-                null
-            }
-        }
     }
 
     private suspend fun adoptBootstrap() {
@@ -139,28 +115,6 @@ object ProductRuntime {
             Log.i(TAG, "Bootstrap complete")
         } catch (failure: RpcException) {
             Log.w(TAG, "Could not complete bootstrap", failure)
-        }
-    }
-
-    /**
-     * The product proxies exactly the MDM packages. Only fill in the default allow list; a user
-     * who changed the filter keeps their choice.
-     */
-    private fun applyVpnDefaults(config: DeviceConfig) {
-        val store = VpnSettingsStore(application)
-        val settings = try {
-            store.read()
-        } catch (failure: IllegalStateException) {
-            Log.e(TAG, "Corrupt VPN settings", failure)
-            return
-        }
-        if (settings.mode != AppFilterMode.ALL || settings.packages.isNotEmpty()) return
-        val packages = config.vpnPackages.filter { it.isNotBlank() }.distinct()
-        if (packages.isEmpty()) return
-        try {
-            store.save(VpnSettings(settings.version, AppFilterMode.ALLOW, packages))
-        } catch (failure: IllegalStateException) {
-            Log.e(TAG, "Could not save the default VPN filter", failure)
         }
     }
 }

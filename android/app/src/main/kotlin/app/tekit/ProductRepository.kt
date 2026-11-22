@@ -4,12 +4,9 @@ import android.app.Application
 import app.tekit.protocol.Catalog
 import app.tekit.protocol.CatalogApp
 import app.tekit.protocol.DeviceConfig
-import app.tekit.protocol.DeviceInfo
-import app.tekit.protocol.DeviceRegistration
 import app.tekit.protocol.ErrorCode
-import app.tekit.protocol.Methods
 import app.tekit.protocol.MdmApp
-import app.tekit.protocol.RegisterDeviceParams
+import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.WireJson
 import app.tekit.vpn.DeviceConfigStore
@@ -22,39 +19,16 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 
-/** Server and eng calls the App's product screens need. All failures are [RpcException]. */
+/** Server and eng calls the App's product screen needs. All failures are [RpcException]. */
 internal class ProductRepository(private val application: Application) {
     private val http = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
-
-    suspend fun register(serverUrl: String): DeviceConfig {
-        val base = normalizeServer(serverUrl)
-        val info: DeviceInfo = EngConnection.call(Methods.EngDeviceInfo, Unit)
-        val registration: DeviceRegistration = postJson(
-            url = base.newBuilder().addPathSegments("api/v1/devices").build(),
-            body = WireJson.json.encodeToString(
-                RegisterDeviceParams.serializer(),
-                RegisterDeviceParams(info.serial, info.model, info.manufacturer, info.sdkInt),
-            ),
-            token = null,
-            serializer = DeviceRegistration.serializer(),
-        )
-        val config: DeviceConfig = getJson(
-            url = url(registration.serverUrl.toHttpUrl(), "api/v1/devices", registration.serial, "config"),
-            token = registration.token,
-            serializer = DeviceConfig.serializer(),
-        )
-        ProductRuntime.save(config)
-        return config
-    }
 
     suspend fun catalog(config: DeviceConfig): Catalog = getJson(
         url = url(config.serverUrl.toHttpUrl(), "api/v1/catalog"),
@@ -86,7 +60,7 @@ internal class ProductRepository(private val application: Application) {
         EngConnection.call(Methods.EngMdmRemove, app.tekit.protocol.PackageParams(packageName))
     }
 
-    suspend fun download(config: DeviceConfig, app: CatalogApp): File = withContext(Dispatchers.IO) {
+    private suspend fun download(config: DeviceConfig, app: CatalogApp): File = withContext(Dispatchers.IO) {
         val directory = DeviceConfigStore.apkDir(application)
         directory.mkdirs()
         val target = directory.resolve("${app.md5}.apk")
@@ -108,9 +82,7 @@ internal class ProductRepository(private val application: Application) {
             http.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) throw httpError(response)
                 temp.outputStream().use { output ->
-                    response.body?.byteStream()?.copyTo(output) ?: throw RpcException(
-                        ErrorCode.IO_ERROR, "server returned an empty APK",
-                    )
+                    response.body.byteStream().copyTo(output)
                 }
             }
             val md5 = md5(temp)
@@ -142,19 +114,11 @@ internal class ProductRepository(private val application: Application) {
         return executeJson(request, serializer)
     }
 
-    private suspend fun <T> postJson(url: HttpUrl, body: String, token: String?, serializer: KSerializer<T>): T {
-        val builder = Request.Builder()
-            .url(url)
-            .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
-        if (token != null) builder.header("Authorization", "Bearer $token")
-        return executeJson(builder.build(), serializer)
-    }
-
     private suspend fun <T> executeJson(request: Request, serializer: KSerializer<T>): T = withContext(Dispatchers.IO) {
         val text = try {
             http.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) throw httpError(response)
-                response.body?.string() ?: throw RpcException(ErrorCode.PROTOCOL, "empty server response")
+                response.body.string()
             }
         } catch (failure: IOException) {
             throw RpcException(ErrorCode.IO_ERROR, "server request failed: ${failure.message}", failure)
@@ -174,7 +138,7 @@ internal class ProductRepository(private val application: Application) {
             else -> ErrorCode.IO_ERROR
         }
         val detail = try {
-            response.body?.string()?.take(300)
+            response.body.string().take(300)
         } catch (failure: IOException) {
             null
         }
@@ -185,19 +149,6 @@ internal class ProductRepository(private val application: Application) {
         val builder = base.newBuilder()
         for (segment in segments) builder.addPathSegment(segment)
         return builder.build()
-    }
-
-    private fun normalizeServer(value: String): HttpUrl {
-        val trimmed = value.trim().trimEnd('/')
-        val parsed = try {
-            trimmed.toHttpUrl()
-        } catch (failure: IllegalArgumentException) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "invalid server URL: $value", failure)
-        }
-        if (parsed.scheme != "http" && parsed.scheme != "https") {
-            throw RpcException(ErrorCode.BAD_REQUEST, "server URL must use http or https: $value")
-        }
-        return parsed
     }
 
     private fun md5(file: File): String {

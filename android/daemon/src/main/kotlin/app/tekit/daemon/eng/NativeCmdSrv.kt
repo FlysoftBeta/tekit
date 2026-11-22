@@ -31,6 +31,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class PrivExit(val packageName: String, val pid: Int, val uid: Int, val exitCode: Int)
 
+/** Modification time in milliseconds and file size of one MDM database. */
+internal data class MdmFileStat(val mtimeMs: Long, val size: Long)
+
 /** One established link to the static C cmdsrv. */
 internal class NativeCmdSrv(
     private val socket: LocalSocket,
@@ -136,6 +139,14 @@ internal class NativeCmdSrv(
         }
         reader.requireEnd()
         return packages
+    }
+
+    suspend fun mdmMtime(packageName: String): MdmFileStat {
+        val reader = forward(packageName, NativeProtocol.PRIV_MDM_MTIME)
+        val mtimeMs = reader.u64()
+        val size = reader.u64()
+        reader.requireEnd()
+        return MdmFileStat(mtimeMs, size)
     }
 
     suspend fun shutdown() {

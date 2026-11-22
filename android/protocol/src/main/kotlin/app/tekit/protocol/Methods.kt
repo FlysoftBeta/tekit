@@ -61,6 +61,13 @@ data class PackageWriteParams(val packageName: String, val path: String, val con
 @Serializable
 data class PingReport(val nodeId: String, val result: PingResult?, val rttMs: Long?, val error: RpcError?)
 
+/**
+ * Fixed five-minute window during which the MDM applications may update installed system apps.
+ * [expiresAt] is epoch milliseconds and is null whenever [active] is false.
+ */
+@Serializable
+data class SystemUpdateWindowState(val active: Boolean, val expiresAt: Long?)
+
 object Methods {
     val Ping = Method("ping", Unit.serializer(), PingResult.serializer())
     val Shutdown = Method("shutdown", Unit.serializer(), Unit.serializer())
@@ -75,6 +82,10 @@ object Methods {
         Method("eng.resolveUid", PackageParams.serializer(), ResolveUidResult.serializer())
     val EngSetAlwaysOnVpn = Method("eng.setAlwaysOnVpn", AlwaysOnVpn.serializer(), Unit.serializer())
     val EngGetAlwaysOnVpn = Method("eng.getAlwaysOnVpn", Unit.serializer(), AlwaysOnVpn.serializer())
+    val EngSetSystemUpdateWindow =
+        Method("eng.setSystemUpdateWindow", Boolean.serializer(), SystemUpdateWindowState.serializer())
+    val EngGetSystemUpdateWindow =
+        Method("eng.getSystemUpdateWindow", Unit.serializer(), SystemUpdateWindowState.serializer())
     val EngStartCmdSrv = Method("eng.startCmdSrv", Unit.serializer(), Unit.serializer())
     val EngStopCmdSrv = Method("eng.stopCmdSrv", Unit.serializer(), Unit.serializer())
     val EngStopAdb = Method("eng.stopAdb", Unit.serializer(), Unit.serializer())

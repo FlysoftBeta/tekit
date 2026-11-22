@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 internal class EngBootstrap(
     private val scope: CoroutineScope,
     private val mdm: MdmOperations,
+    private val watchdog: SelfMdmWatchdog,
 ) {
     private data class Loaded(val config: BootstrapConfig?, val failure: String?)
 
@@ -63,6 +64,7 @@ internal class EngBootstrap(
         scope.launch(Dispatchers.IO) {
             if (alreadyComplete(config)) {
                 Log.i(engLogTag, "Bootstrap already complete")
+                watchdog.start(config.selfApp)
                 finished.complete(Unit)
                 return@launch
             }
@@ -101,8 +103,10 @@ internal class EngBootstrap(
         try {
             write(BootstrapPhase.STARTING, null)
             apkServer.start()
-            mdm.upsert(config.selfApp.copy(downloadUrl = apkServer.url))
+            val record = config.selfApp.copy(downloadUrl = apkServer.url)
+            mdm.upsert(record)
             write(BootstrapPhase.MDM_WRITTEN, null)
+            watchdog.start(record)
             while (!installed(config.config.selfPackage)) delay(INSTALL_POLL_MS)
             write(BootstrapPhase.APP_INSTALLED, null)
             handover.await()

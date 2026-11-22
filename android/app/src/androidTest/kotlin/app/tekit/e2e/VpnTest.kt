@@ -9,12 +9,9 @@ import app.tekit.protocol.DownloadConfig
 import app.tekit.protocol.Methods
 import app.tekit.protocol.MitmCert
 import app.tekit.protocol.MitmConfig
-import app.tekit.vpn.AppFilterMode
 import app.tekit.vpn.DeviceConfigStore
 import app.tekit.vpn.ProfileStore
 import app.tekit.vpn.VpnController
-import app.tekit.vpn.VpnSettings
-import app.tekit.vpn.VpnSettingsStore
 import app.tekit.vpn.VpnState
 import java.net.HttpURLConnection
 import java.net.URL
@@ -50,7 +47,6 @@ class VpnTest {
             vpnPackages = listOf("com.iflytek.mdmstore", "com.iflytek.mdmservice"),
         )
         DeviceConfigStore(appContext).save(config)
-        VpnSettingsStore(appContext).save(VpnSettings(1, AppFilterMode.ALL, emptyList()))
 
         val bytes = "tekit e2e apk\n".toByteArray()
         val md5 = MessageDigest.getInstance("MD5").digest(bytes)

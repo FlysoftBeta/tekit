@@ -120,6 +120,8 @@ eng 是拓扑状态的唯一所有者（`Supervisor`），对外只发布不可�
 App 发起的复合操作由 eng 编排，失败在第一步停下并原样返回该步的错误码：
 
 - `eng.mdmUpsert / eng.mdmRemove / eng.mdmPackages`：对两个 MDM 包分别 `cmdsrv.openPriv(package)`（已存在则复用）→ `cmdsrv.forward(package, priv.mdm*)`，eng 合并两次结果。一个 cmdsrvpriv 只 setuid 到某个包，因此只能访问该包自己的数据库。
+- `SelfMdmWatchdog`：每 1000ms 通过 cmdsrvpriv 读取两个 MDM DB 的 mtime；变化时只重写 bootstrap 的 `selfApp`。系统更新窗口打开期间周期改为 1ms。`eng.setSystemUpdateWindow(Boolean)` 设置 5 分钟窗口，`eng.getSystemUpdateWindow` 读回。
+- cmd_skt 启动前 eng 自己 `SystemProperties.set("persist.sys.cmdservice.enable", "enable")` 一次；从调用开始 1 秒内轮询连接，不在 installer 里反复 setprop。
 - `eng.writeFile / eng.readFile / eng.privWhoami` 同理，走同一个 `CmdSrvLink`（先 `OPEN(package, uid)`，再转发 `priv.*` blob）。
 - 同一时刻只有一个 cmdsrv 启动过程；并发请求等待同一次启动的结果。
 
@@ -165,7 +167,7 @@ VPN 是运行在 App 进程里的"App 侧 daemon"，由 App 自己管理，不�
 ### MITM 路由表
 
 - 路由表在 `mitm` 模块的 `BuiltinMitm`：`Route(host, path, action)`，`action` 为 `Mock`、`Reject`、`Handler`、`Passthrough`；第一个命中者生效，无命中即 passthrough。语义与参考实现 `proxy.js` 一致（glob，`*` 匹配任意串，主机名不区分大小写）。
-- MDM 控制接口：`api.changyan.com` 的 `/mdm/sendMessageV3`、`/mdm/checkCodeV3`、`/mdm/dev/insertViolationRecord`、`/mdm/uploadViolationV4` 返回空成功体；`/mdm/dev/queryApplicationByConditionV7` 返回 403；`dcp.changyan.com` 的 `/dcp-upload/upload` 返回空成功体。
+- MDM 控制接口：`api.changyan.com` 的 `/mdm/sendMessageV3`、`/mdm/checkCodeV3`、`/mdm/dev/insertViolationRecord`、`/mdm/uploadViolationV4` 返回空成功体；`/mdm/dev/queryApplicationByConditionV7` 默认 403，系统更新窗口开启且 POST 表单不含 `userId` 时 passthrough；`dcp.changyan.com` 的 `/dcp-upload/upload` 返回空成功体。
 - APK 下载：`<download.host><pathPrefix><md5>.apk` 由 `BuiltinMitm.withApk` 注册，handler 从 `files/apps/<md5>.apk` 读文件返回，带 `Content-Length` 流式写出。
 - 证书按域名配置：`CertEntry(hostPattern, CertSource.Pem)`，PEM 内含证书链和 PKCS#8 私钥；仓库里不提交证书，构建时从 `develop/release/cert/iflytek.pem` 注入 server 与 network。按 SNI 选证书，未命中用第一个证书。目标设备信任这些证书，因此不做 CA 签发。
 - MitmServer 有 `CONNECT`（VPN 用）与 `TRANSPARENT`（外部 boot network 可用）两种模式。`CONNECT` 是 127.0.0.1 上的 HTTP 代理（mihomo 的 `http` 出站总是用 CONNECT）；`TRANSPARENT` 由外部重定向把目标流量转进来，从 ClientHello 的 SNI 或 HTTP Host 头取目标。两种模式共用 TLS 终结、路由与 passthrough。
@@ -242,26 +244,17 @@ Go 侧拿到用户 profile（订阅 YAML 原文）和 `CoreOverrides`，合成�
 - `daemon`（Android library）：`app.tekit.daemon.{common,eng,adb}` 的 Kotlin 代码（eng/adb 入口、bootstrap 与 `LocalApkServer`），以及 `src/main/cpp` 的静态 C `cmdsrv/cmdsrvpriv`（`main.c`、`cmdsrv.c`、`priv.c`、`mdm.c`、`proto.c`、`third_party/sqlite3.c`）。CMake 构建 arm64-v8a/x86_64 可执行文件，Gradle 复制到 assets；boot installer 从 APK 提取并推送到 `/data/local/tmp/tekit-cmdsrv`，eng 不负责部署。
 - `mitm`（Kotlin/JVM）：路由表、内置 MDM 路由、APK 文件路由、证书加载、CONNECT/透明两种模式的 MitmServer。依赖 OkHttp。
 - `mihomo`（Android library）：Go 源码（`src/main/go`）编成各 ABI 的 `libmihomo.so`，Kotlin 门面 `MihomoCore`。需要 Go 与 NDK。
-- `vpn`（Android library）：VpnService、`VpnController`、设备配置存储、分应用与订阅存储、yacd 资源。
+- `vpn`（Android library）：VpnService、`VpnController`、固定 MDM 分应用、设备配置存储、mihomo 配置与系统更新窗口。
 - `app`（Compose）：`implementation(bridge, vpn)`、`runtimeOnly(daemon)`。App 代码在编译期看不到 daemon 内部；eng/adb 的 Kotlin 类随 APK 打包供 `app_process` 加载，C 二进制作为 asset 随 APK 分发。
 
 ## App
 
-单 Activity Compose，四个页签（拓扑 · 应用 · 能力 · VPN），VPN 页签另有两个全屏子页（面板、订阅）：
+单 Activity Compose，三个页面（Home · Environment · Mihomo）：
 
-- **拓扑**：eng 连接状态与 uid；按父子关系缩进的节点树，每个节点显示角色、状态、pid/uid、detail。eng 未连接时显示激活卡片：启用无障碍、开始激活、当前步骤/错误、手动启动命令与脚本说明。下方"App 侧"一节显示 VPN 节点（来自 `VpnController`，与 eng 是否连接无关）。
-- **应用**：未配置时显示 server 地址输入与"注册设备"；已配置时显示 server/token/self 包、刷新目录、重新配置。目录里每个应用显示名称、包名、版本、大小、是否安装与"已接入"复选框。接入时先下载并校验 APK，再 `eng.mdmUpsert`；取消时 `eng.mdmRemove`。选入集合变化后提示需要重启，并提供重启按钮（经 eng）。bootstrap 未完成时显示阶段与"完成 bootstrap"。已接入集合的唯一来源是 `eng.mdmPackages`（两库交集）。
-- **能力**：每个能力一张卡片，结果（成功值或错误码 + 是否可能已执行）显示在卡片内。
-  - 全部 ping：各节点往返耗时。
-  - 查 UID：包名 → UID。
-  - cmdsrv：启动 / 停止。
-  - cmdsrvpriv：包名 → 打开 / whoami / 关闭。
-  - 文件：包名 + 路径 + 内容 → 写入 / 读取；只能修改已存在的文件，默认路径 `files/device.json`。
-- **VPN**：
-  - 状态：启动 / 停止。启动前请求通知权限（拒绝不阻止启动），`VpnService.prepare` 需要授权时先走系统授权页。
-  - 分应用：全部 / 仅允许名单 / 排除名单，应用从可搜索的启动器应用列表中选，立即保存；运行中修改提示重启生效。
-  - Always-on：显示当前值，lockdown 开关与放行名单，"设为 Always-on" / "关闭"经 eng；"手动设置"始终可用，打开系统 VPN 设置页。
-  - 面板：VPN 运行时用 WebView 打开 yacd。
-  - 订阅：等宽全屏编辑器，保存前由 mihomo 校验，错误原文显示在编辑器上方；有未保存修改时返回需确认。
+- **Home**：一个工作状态卡片，点击进入 Environment；“允许更新系统应用”开关；应用列表，按钮为订阅/取消订阅。订阅时下载并校验 APK，再 `eng.mdmUpsert`；取消时 `eng.mdmRemove`。已接入集合的唯一来源是 `eng.mdmPackages`。
+- **Environment**：eng 连接/激活；VPN 权限（`VpnService.prepare`）与启动；Always-on VPN / Block connections 只读 `Settings.Secure`，未开启时引导到系统 VPN 设置；mihomo 入口。
+- **Mihomo**：全屏 YAML 编辑器，保存前由 mihomo 校验；VPN 运行中保存会重载内核。
 
-状态归 `EngConnection`（Binder、listener、最新快照）、`ProductRuntime`（设备配置、bootstrap 交接）与 `VpnController`（VPN 状态）所有，UI 通过 `StateFlow` 读取不可变状态。
+启动时 `StartupCoordinator` 并行尝试 eng 激活和 VPN 启动，各只尝试一次；失败不阻塞，由 Home 状态卡片反映。eng 激活点击 START 后自动 Home 关闭 EngineerMode。
+
+状态归 `EngConnection`（Binder、listener、最新快照）、`ProductRuntime`（设备配置、bootstrap 交接）、`VpnController`（VPN 状态）与 `MdmUpdateWindow`（系统更新窗口）所有。

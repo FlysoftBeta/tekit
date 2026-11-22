@@ -6,6 +6,7 @@
 
 const fs = require('node:fs');
 const http = require('node:http');
+const path = require('node:path');
 
 const { DOWNLOAD, MITM, SELF_PACKAGE, VPN_PACKAGES, selfAppDownloadUrl } = require('./constants');
 const { AppError, unauthorized, forbidden, notFound } = require('./errors');
@@ -93,7 +94,13 @@ function bootstrap(context, req, res, serial) {
     const device = authorizeDevice(context, req, serial);
     const config = effectiveConfig(context.config, device);
     const self = context.store.latest(SELF_PACKAGE);
-    if (self === undefined) throw notFound(`package ${SELF_PACKAGE} is not in the catalog`);
+    if (self === undefined) {
+        throw notFound(
+            `package ${SELF_PACKAGE} is not in the catalog; expected ${path.join(
+                context.store.appsDir, SELF_PACKAGE,
+            )}/*.apk`,
+        );
+    }
     Http.sendJson(res, 200, { config, selfApp: toMdmApp(self) });
 }
 

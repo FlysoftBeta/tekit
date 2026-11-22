@@ -2,6 +2,7 @@ package app.tekit.daemon.eng
 
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
+import android.os.SystemProperties
 import android.system.Os
 import app.tekit.daemon.common.DaemonEnv
 import app.tekit.protocol.ErrorCode
@@ -22,6 +23,8 @@ internal interface CmdSrvLauncher {
  */
 internal class CmdSktLauncher : CmdSrvLauncher {
     override fun launch(token: String) {
+        val deadline = System.currentTimeMillis() + COMMAND_SERVICE_DEADLINE_MS
+        enableCommandService()
         val binary = NativeBinary.ensureExtracted()
         val command = buildString {
             append("nohup ")
@@ -30,9 +33,8 @@ internal class CmdSktLauncher : CmdSrvLauncher {
             append(token)
             append(" </dev/null >/dev/null 2>&1 &")
         }
-        val socket = LocalSocket()
+        val socket = connectCommandService(deadline)
         try {
-            socket.connect(LocalSocketAddress(CMD_SKT, LocalSocketAddress.Namespace.ABSTRACT))
             socket.soTimeout = RESPONSE_TIMEOUT_MS
             socket.getOutputStream().apply {
                 write((command + "\n").toByteArray(Charsets.UTF_8))
@@ -74,11 +76,60 @@ internal class CmdSktLauncher : CmdSrvLauncher {
         }
     }
 
+    private fun enableCommandService() {
+        try {
+            SystemProperties.set(CMD_SERVICE_PROPERTY, "enable")
+        } catch (failure: RuntimeException) {
+            throw RpcException(
+                ErrorCode.PERMISSION_DENIED,
+                "could not set $CMD_SERVICE_PROPERTY: ${failure.message}",
+                failure,
+            )
+        } catch (failure: LinkageError) {
+            throw RpcException(
+                ErrorCode.INTERNAL,
+                "could not set $CMD_SERVICE_PROPERTY: ${failure.message}",
+                failure,
+            )
+        }
+    }
+
+    private fun connectCommandService(deadline: Long): LocalSocket {
+        var last: IOException? = null
+        while (true) {
+            val socket = LocalSocket()
+            try {
+                socket.connect(LocalSocketAddress(CMD_SKT, LocalSocketAddress.Namespace.ABSTRACT))
+                return socket
+            } catch (failure: IOException) {
+                last = failure
+                try {
+                    socket.close()
+                } catch (_: IOException) {
+                    // Retry with a fresh socket.
+                }
+            }
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0) {
+                throw RpcException(
+                    ErrorCode.IO_ERROR,
+                    "could not start cmdsrv through the engineering-mode cmd_skt socket: " +
+                        (last.message ?: "socket did not appear"),
+                    last,
+                )
+            }
+            Thread.sleep(minOf(CONNECT_RETRY_MS, remaining))
+        }
+    }
+
     private fun shellQuote(value: String): String =
         "'" + value.replace("'", "'\\''") + "'"
 
     private companion object {
         const val CMD_SKT = "cmd_skt"
+        const val CMD_SERVICE_PROPERTY = "persist.sys.cmdservice.enable"
+        const val COMMAND_SERVICE_DEADLINE_MS = 1_000L
+        const val CONNECT_RETRY_MS = 100L
         const val RESPONSE_TIMEOUT_MS = 5_000
     }
 }

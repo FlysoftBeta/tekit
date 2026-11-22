@@ -401,12 +401,6 @@ async function run(config) {
     log('启动 shell 身份的 adb daemon');
     await startShellDaemon(adb);
 
-    let rebooting = false;
-    const setpropTimer = setInterval(() => {
-        if (rebooting) return;
-        adb.shell('setprop persist.sys.cmdservice.enable enable').catch(() => {});
-    }, 2_000);
-    setpropTimer.unref();
     try {
         log(`打开工程模式 ${ENGINEER_ACTIVITY}`);
         const ui = new EngineerUi(adb, log);
@@ -431,12 +425,7 @@ async function run(config) {
             if (await rebootedMarker(adb)) {
                 log('MDM 写入后已经重启过，跳过重启');
             } else {
-                rebooting = true;
-                try {
-                    await rebootAndWait(discovery, adb, selected.serial);
-                } finally {
-                    rebooting = false;
-                }
+                await rebootAndWait(discovery, adb, selected.serial);
                 // /data/local/tmp is on userdata and normally survives; re-push anyway so
                 // an OEM cleaner that wipes it does not leave eng without its inputs.
                 log('重启后重新推送 APK、cmdsrv、配置与脚本');
@@ -468,7 +457,6 @@ async function run(config) {
         log('现在请在 MDM 商店里手动安装 tekit，安装后打开 App 并在「应用」页接入需要的应用。');
         log('安装完成后 App 会自动接管；保持设备联网直到 App 成功连接 eng。');
     } finally {
-        clearInterval(setpropTimer);
         fs.rmSync(stage, { recursive: true, force: true });
     }
 }
