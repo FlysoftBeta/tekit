@@ -70,9 +70,10 @@ function matches(node, pattern) {
 }
 
 function isEngineeringPage(node) {
+    const label = `${node.text} ${node.description}`;
     return node.className.includes('EditText') ||
-        /DEBUG/i.test(node.text) ||
-        /adb\s*shell/i.test(node.text) ||
+        /DEBUG/i.test(label) ||
+        /adb\s*shell/i.test(label) ||
         /^START$/i.test(node.text);
 }
 
