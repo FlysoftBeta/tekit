@@ -80,7 +80,7 @@ internal class ProductRepository(private val application: Application) {
                 .header("Authorization", "Bearer ${config.token}")
                 .build()
             http.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) throw httpError(response)
+                if (!response.isSuccessful) throw httpError(response, request.url.toString())
                 temp.outputStream().use { output ->
                     response.body.byteStream().copyTo(output)
                 }
@@ -117,7 +117,7 @@ internal class ProductRepository(private val application: Application) {
     private suspend fun <T> executeJson(request: Request, serializer: KSerializer<T>): T = withContext(Dispatchers.IO) {
         val text = try {
             http.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) throw httpError(response)
+                if (!response.isSuccessful) throw httpError(response, request.url.toString())
                 response.body.string()
             }
         } catch (failure: IOException) {
@@ -130,7 +130,7 @@ internal class ProductRepository(private val application: Application) {
         }
     }
 
-    private fun httpError(response: Response): RpcException {
+    private fun httpError(response: Response, url: String): RpcException {
         val code = when (response.code) {
             400 -> ErrorCode.BAD_REQUEST
             401, 403 -> ErrorCode.PERMISSION_DENIED
@@ -142,7 +142,7 @@ internal class ProductRepository(private val application: Application) {
         } catch (failure: IOException) {
             null
         }
-        return RpcException(code, "server answered ${response.code}${detail?.let { ": $it" }.orEmpty()}")
+        return RpcException(code, "server answered ${response.code} for $url${detail?.let { ": $it" }.orEmpty()}")
     }
 
     private fun url(base: HttpUrl, vararg segments: String): HttpUrl {

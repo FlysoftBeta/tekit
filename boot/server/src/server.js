@@ -27,6 +27,11 @@ function createServer({ config, store }) {
 }
 
 async function handleRequest(context, req, res) {
+    res.on('finish', () => {
+        if (res.statusCode >= 400) {
+            console.error(`${req.method} ${req.url} -> ${res.statusCode}`);
+        }
+    });
     try {
         await route(context, req, res);
     } catch (error) {

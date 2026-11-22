@@ -12,6 +12,7 @@ import app.tekit.vpn.VpnState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,6 +36,7 @@ object ProductRuntime {
     private val mutableConfig = MutableStateFlow<DeviceConfig?>(null)
     val config: StateFlow<DeviceConfig?> = mutableConfig.asStateFlow()
 
+    private val configLoaded = CompletableDeferred<Unit>()
     private var started = false
 
     @Volatile
@@ -50,11 +52,16 @@ object ProductRuntime {
             } catch (failure: IllegalStateException) {
                 Log.e(TAG, "Corrupt device config", failure)
                 null
+            } finally {
+                configLoaded.complete(Unit)
             }
         }
         scope.launch {
             EngConnection.state.map { it.connection is Connection.Connected }.distinctUntilChanged().collect { connected ->
-                if (connected && mutableConfig.value == null) adoptBootstrap()
+                if (connected) {
+                    configLoaded.await()
+                    adoptBootstrap()
+                }
             }
         }
         scope.launch {
@@ -92,7 +99,7 @@ object ProductRuntime {
             return
         }
         Log.i(TAG, "Adopted the bootstrap config for ${config.serverUrl}")
-        save(config)
+        if (mutableConfig.value != config) save(config)
     }
 
     private suspend fun completeBootstrap() {
