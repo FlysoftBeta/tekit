@@ -100,11 +100,11 @@ installer 写：
 1. 等 adb 出现且只有一个在线设备；选中的 serial 绑定到之后所有 adb 命令（`adb -s <serial>`），不执行无 serial 的 shell。
 2. `POST /api/v1/devices` 注册，取 token。
 3. `GET /api/v1/devices/{sn}/bootstrap` 取 `selfApp`。
-4. 用 token `GET /api/v1/catalog/{selfPackage}/apk` 下载 APK 到临时目录，校验 `selfApp.md5` 与 `size`。
+4. 用 token `GET /api/v1/catalog/{selfPackage}/apk` 下载 APK；下载前先查 `data/cache/installer/<md5>.apk`，大小和 MD5 都匹配时直接使用缓存，不请求 server。下载到缓存目录的临时文件，校验 `selfApp.md5` 与 `size` 后原子改名为缓存文件，再复制到 staging。
 5. 推送 APK、cmdsrv、bootstrap 配置、两个脚本、预创建状态文件；chmod 0644/0755/0666。
 6. 启动 shell 身份的 adb daemon，打开工程模式 Activity；推送 `tekit-uiautomator.jar` 并在设备内执行 `uiautomator runtest`。测试类依次点击 `DEBUG&LOG` → `Adb Shell`，用 `UiObject.setText` 写入 `/data/local/tmp/tekit-eng-bootstrap`，点击 `START` 后按 Home。整个 UI 序列在设备内完成，不再从 host 反复 `uiautomator dump`，也不经过中文输入法。
 7. 等状态到 `MDM_WRITTEN` 后自动重启一次（`/data/local/tmp/tekit-bootstrap-rebooted` 标记防止重复），按原 serial 等待 adb 重新上线并等 `sys.boot_completed=1`；重启后重新推送 APK/cmdsrv/配置/脚本/状态文件，再启动 adb daemon、重新打开工程模式启动 eng。
-8. 继续每秒读状态；`APP_INSTALLED`/`COMPLETE` 成功退出，`FAILED` 报 detail；等待期间每 2 秒 `setprop persist.sys.cmdservice.enable enable`。
+8. 继续每秒读状态；`APP_INSTALLED`/`COMPLETE` 成功退出，`FAILED` 报 detail。cmd_skt 的 setprop 由 eng 在连接前执行一次，installer 不再循环设置。
 
 `/data/local/tmp` 在 userdata 上，普通重启通常保留；但 OEM 清理器可能清空它，所以重启后 installer 不依赖旧文件，会重新推送。`tekit-bootstrap-rebooted` 标记也是 best-effort：如果该目录被清空，下一次手动重跑 installer 可能再次重启。
 

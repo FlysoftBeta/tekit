@@ -291,6 +291,26 @@ async function verifyApk(apkPath, expected) {
     return { md5, size };
 }
 
+function apkCachePath(cacheDir, md5) {
+    if (typeof md5 !== 'string' || !/^[0-9a-f]{32}$/.test(md5)) {
+        throw new Error(`invalid APK md5: ${md5}`);
+    }
+    return path.join(cacheDir, `${md5}.apk`);
+}
+
+/** Returns a verified cached APK path, or null when the cache is missing or corrupt. */
+async function cachedApk(cacheDir, expected) {
+    const file = apkCachePath(cacheDir, expected.md5);
+    if (!fs.existsSync(file)) return null;
+    try {
+        if (fs.statSync(file).size !== expected.size) return null;
+        if (await md5File(file) !== expected.md5) return null;
+        return file;
+    } catch {
+        return null;
+    }
+}
+
 async function startShellDaemon(adb) {
     const command =
         `nohup app_process -Djava.class.path=${quote(REMOTE_APK)} /system/bin ` +
@@ -346,7 +366,7 @@ async function pushBootstrapFiles(adb, stage, abi) {
     }
 }
 
-async function run(config) {
+async function run(config, options = {}) {
     const adbPath = resolveAdb();
     const discovery = new Adb({ executable: adbPath });
     const selected = await waitForSingleDevice(discovery);
@@ -361,18 +381,39 @@ async function run(config) {
     const payload = await fetchBootstrap(config.server, registration.token, registration.serial);
     log(`bootstrap 数据：self=${payload.selfApp.packageName} ${payload.selfApp.versionName}`);
 
+    const cacheDir = options.cacheDir ?? path.join(os.tmpdir(), 'tekit-installer-cache');
+    fs.mkdirSync(cacheDir, { recursive: true });
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'tekit-installer-'));
     let abi;
     try {
         const apkPath = path.join(stage, 'tekit.apk');
-        const apkUrl = await downloadApk(
-            config.server,
-            registration.token,
-            payload.config.selfPackage,
-            apkPath,
-        );
-        log(`已从 server 下载 APK：${apkUrl}`);
-        await verifyApk(apkPath, payload.selfApp);
+        const cached = await cachedApk(cacheDir, payload.selfApp);
+        if (cached !== null) {
+            log(`使用 APK 缓存 ${cached}`);
+            fs.copyFileSync(cached, apkPath);
+        } else {
+            const cacheFile = apkCachePath(cacheDir, payload.selfApp.md5);
+            if (fs.existsSync(cacheFile)) {
+                log(`APK 缓存校验失败，重新下载：${cacheFile}`);
+                fs.rmSync(cacheFile, { force: true });
+            }
+            const partial = `${cacheFile}.part-${process.pid}-${Date.now()}`;
+            try {
+                const apkUrl = await downloadApk(
+                    config.server,
+                    registration.token,
+                    payload.config.selfPackage,
+                    partial,
+                );
+                log(`已从 server 下载 APK：${apkUrl}`);
+                await verifyApk(partial, payload.selfApp);
+                fs.rmSync(cacheFile, { force: true });
+                fs.renameSync(partial, cacheFile);
+                fs.copyFileSync(cacheFile, apkPath);
+            } finally {
+                fs.rmSync(partial, { force: true });
+            }
+        }
 
         fs.writeFileSync(
             path.join(stage, 'tekit-bootstrap.json'),
@@ -465,8 +506,10 @@ module.exports = {
     ENGINEER_ACTIVITY,
     activationScript,
     apiUrl,
+    apkCachePath,
     bootstrapConfig,
     bootstrapScript,
+    cachedApk,
     downloadApk,
     md5File,
     run,

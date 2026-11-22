@@ -13,8 +13,10 @@ const {
     ENGINEER_ACTIVITY,
     activationScript,
     apiUrl,
+    apkCachePath,
     bootstrapConfig,
     bootstrapScript,
+    cachedApk,
     downloadApk,
     md5File,
     verifyApk,
@@ -150,4 +152,20 @@ test('verifyApk rejects a wrong md5 and size', async (t) => {
     const digest = md5(Buffer.from('apk'));
     await assert.rejects(() => verifyApk(file, { md5: 'nope', size: 3 }), /MD5 不匹配/);
     await assert.rejects(() => verifyApk(file, { md5: digest, size: 4 }), /大小不匹配/);
+});
+
+test('cachedApk accepts a matching cache and rejects corrupt entries', async (t) => {
+    const directory = tempDir(t);
+    const bytes = Buffer.from('cached apk');
+    const digest = md5(bytes);
+    const expected = { md5: digest, size: bytes.length };
+    const file = apkCachePath(directory, digest);
+    fs.writeFileSync(file, bytes);
+    assert.equal(await cachedApk(directory, expected), file);
+
+    fs.writeFileSync(file, 'tampered');
+    assert.equal(await cachedApk(directory, expected), null);
+
+    fs.rmSync(file);
+    assert.equal(await cachedApk(directory, expected), null);
 });
