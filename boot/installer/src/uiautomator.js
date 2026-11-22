@@ -44,8 +44,8 @@ async function runBootstrap(adb, activity, scriptPath, log) {
         log(`uiautomator: ${line}`);
     }
     const failed = result.code !== 0 ||
-        /FAILURES!!!|INSTRUMENTATION_STATUS_CODE:\s*-[1-9]/.test(output) ||
-        (!/OK \(\d+ test/.test(output) && !/INSTRUMENTATION_STATUS_CODE:\s*0/.test(output));
+        /FAILURES!!!/.test(output) ||
+        !/OK \(\d+ test/.test(output);
     if (failed) {
         throw new Error(`engineering-mode uiautomator failed (exit ${result.code}): ${output.slice(-1200)}`);
     }
