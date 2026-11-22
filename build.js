@@ -31,7 +31,7 @@ function buildBoot() {
 }
 
 function packageRelease() {
-    run(process.execPath, [path.join(root, 'scripts', 'package.js')], root);
+    run(process.execPath, [path.join(root, 'tools', 'release', 'package.js')], root);
 }
 
 switch (target) {
