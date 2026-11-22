@@ -74,7 +74,7 @@ installer 写：
 }
 ```
 
-`selfApp.downloadUrl` 由 installer 改成 eng 本地地址；eng 启动后再次确保使用本地服务。`config` 是 App 后续直接访问 server、启动 VPN MITM 的全部配置。
+`selfApp.downloadUrl` 由 installer 改成 eng 本地地址；eng 启动后再次确保使用本地服务。`config` 是 App 后续直接访问 server、启动 VPN MITM 的全部配置。installer 会把 `config.serverUrl` 覆盖成自己的 `publicUrl`，因此 installer 控制面地址和设备公开地址可以不同。
 
 ## eng 启动顺序
 
@@ -92,10 +92,15 @@ installer 写：
 配置固定为 `data/config/installer.json`，只有：
 
 ```json
-{ "server": "http://192.168.110.42:8080" }
+{
+  "server": "http://192.168.110.42:8080",
+  "publicUrl": "https://tekit.example.com"
+}
 ```
 
-无命令行参数。installer：
+- `server`：installer 用来注册设备、拉 bootstrap、下载 APK 的控制面地址。
+- `publicUrl`：写入设备 `DeviceConfig.serverUrl` 的地址，供设备在正式拓扑里访问 server；它可以与 installer 的 `server` 不同。
+- 无命令行参数。installer：
 
 1. 等 adb 出现且只有一个在线设备；选中的 serial 绑定到之后所有 adb 命令（`adb -s <serial>`），不执行无 serial 的 shell。
 2. `POST /api/v1/devices` 注册，取 token。

@@ -36,10 +36,10 @@ develop/release/
 
 ```json
 // data/config/installer.json
-{"server":"http://192.168.110.42:8080"}
+{"server":"http://192.168.110.42:8080","publicUrl":"https://tekit.example.com"}
 ```
 
-配置只包含 listen 与模块间地址。证书、MDM 路由、下载前缀、VPN 包名、eng 本地 APK 端口都编译进代码。
+`installer.server` 是 installer 控制面地址；`installer.publicUrl` 是写入设备的 `DeviceConfig.serverUrl`，两者可以不同。配置只包含 listen、模块间地址与设备公开地址；证书、MDM 路由、下载前缀、VPN 包名、eng 本地 APK 端口都编译进代码。
 
 ## 数据
 

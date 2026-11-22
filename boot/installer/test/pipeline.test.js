@@ -76,15 +76,19 @@ test('bootstrap config wraps the payload and points the MDM record at the loopba
             md5: md5Value,
         },
     };
-    const config = bootstrapConfig(payload);
+    const config = bootstrapConfig(payload, 'http://device.example:8080');
     assert.deepEqual(Object.keys(config), ['version', 'config', 'selfApp']);
     assert.equal(config.version, 1);
-    assert.deepEqual(config.config, payload.config);
+    assert.deepEqual(config.config, {
+        ...payload.config,
+        serverUrl: 'http://device.example:8080',
+    });
     assert.deepEqual(config.selfApp, {
         ...payload.selfApp,
         downloadUrl: `http://127.0.0.1:18080/${md5Value}.apk`,
     });
     assert.equal(payload.selfApp.downloadUrl, 'https://api.changyan.com/tekit/apk/a.apk');
+    assert.throws(() => bootstrapConfig(payload), /publicUrl/);
 });
 
 test('bootstrap and activation scripts start eng with the expected class', () => {

@@ -8,27 +8,27 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const CONFIG_RELATIVE_PATH = path.join('data', 'config', 'installer.json');
-const CONFIG_FIELDS = new Set(['server']);
+const CONFIG_FIELDS = new Set(['server', 'publicUrl']);
 
 function isObject(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function normalizeServer(value) {
+function normalizeUrl(value, field) {
     if (typeof value !== 'string' || value === '') {
-        throw new Error('config.server 必须是非空字符串');
+        throw new Error(`${field} 必须是非空字符串`);
     }
     let url;
     try {
         url = new URL(value);
     } catch {
-        throw new Error(`config.server 不是合法的 URL: ${value}`);
+        throw new Error(`${field} 不是合法的 URL: ${value}`);
     }
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-        throw new Error(`config.server 必须以 http:// 或 https:// 开头: ${value}`);
+        throw new Error(`${field} 必须以 http:// 或 https:// 开头: ${value}`);
     }
     if (url.search !== '' || url.hash !== '') {
-        throw new Error(`config.server 不能带 query 或 fragment: ${value}`);
+        throw new Error(`${field} 不能带 query 或 fragment: ${value}`);
     }
     return value.replace(/\/+$/, '');
 }
@@ -68,9 +68,12 @@ function normalizeConfig(raw) {
     }
     const unknown = Object.keys(raw).filter((key) => !CONFIG_FIELDS.has(key));
     if (unknown.length > 0) {
-        throw new Error(`配置文件含未知字段: ${unknown.join(', ')}；只允许 server`);
+        throw new Error(`配置文件含未知字段: ${unknown.join(', ')}；只允许 server、publicUrl`);
     }
-    return { server: normalizeServer(raw.server) };
+    return {
+        server: normalizeUrl(raw.server, 'config.server'),
+        publicUrl: normalizeUrl(raw.publicUrl, 'config.publicUrl'),
+    };
 }
 
 function readConfigFile(configPath) {

@@ -16,8 +16,10 @@ server 管理设备与应用分发：设备按 SN 注册，下发设备配置、
 ```
 
 - `listen`：HTTP 监听地址与端口。
-- `publicUrl`：Android 访问 server 的地址。
+- `publicUrl`：Android 访问 server 的默认地址；boot installer 可以用自己的 `publicUrl` 覆盖写入设备的 `DeviceConfig.serverUrl`。
 - 其他所有内容编译进代码：cert（`develop/release/cert/iflytek.pem` 在构建时注入）、MDM 下载前缀、VPN 包名、self 包名、eng 本地 APK 地址。
+
+启动时会检查 `data/server/apps/app.tekit/*.apk`；找不到 self APK 直接退出，并打印实际扫描目录，避免 installer 收到无信息的 404。
 
 ## 数据
 

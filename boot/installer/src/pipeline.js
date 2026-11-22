@@ -268,10 +268,16 @@ exec app_process -Djava.class.path="$(/system/bin/pm path ${packageName} | /syst
  * The bootstrap config eng reads. The MDM download URL is replaced with eng's
  * loopback APK server so the MDM store installs the APK the installer pushed.
  */
-function bootstrapConfig(payload) {
+function bootstrapConfig(payload, publicUrl) {
+    if (typeof publicUrl !== 'string' || publicUrl === '') {
+        throw new Error('installer publicUrl is required');
+    }
     return {
         version: 1,
-        config: payload.config,
+        config: {
+            ...payload.config,
+            serverUrl: publicUrl,
+        },
         selfApp: {
             ...payload.selfApp,
             downloadUrl: `${LOCAL_APK_BASE_URL}/${payload.selfApp.md5}.apk`,
@@ -417,7 +423,7 @@ async function run(config, options = {}) {
 
         fs.writeFileSync(
             path.join(stage, 'tekit-bootstrap.json'),
-            `${JSON.stringify(bootstrapConfig(payload), null, 2)}\n`,
+            `${JSON.stringify(bootstrapConfig(payload, config.publicUrl), null, 2)}\n`,
             'utf8',
         );
         fs.writeFileSync(path.join(stage, 'tekit-eng-bootstrap'), bootstrapScript(), 'utf8');
