@@ -162,31 +162,76 @@ class EngineerUi {
             this.log('命令行输入框已有启动脚本，跳过输入');
             return;
         }
-        this.log('点击命令行输入框');
-        await this.tap(field);
-        await delay(150);
-        if (current !== '') {
-            this.log(`命令行输入框 text 属性非空，先清空（${current.length} 字符）`);
-            await this.adb.shell('input keyevent 123');
-            const deletes = Math.min(current.length + 8, 128);
-            await this.adb.shell(
-                `i=0; while [ $i -lt ${deletes} ]; do input keyevent 67; i=$((i+1)); done`,
+
+        const originalIme = await this.inputMethod();
+        const latinIme = await this.latinInputMethod();
+        let switched = false;
+        try {
+            if (latinIme !== null && latinIme !== originalIme) {
+                this.log(`临时切换输入法到 ${latinIme}`);
+                const switchedResult = await this.adb.shell(`ime set ${shellQuote(latinIme)}`);
+                if (switchedResult.code === 0) {
+                    switched = true;
+                    await delay(300);
+                } else {
+                    this.log(`切换输入法失败，继续使用隐藏键盘方式: ${(switchedResult.stderr || '').trim()}`);
+                }
+            }
+
+            this.log('点击命令行输入框');
+            await this.tap(field);
+            await delay(150);
+            if (!switched) {
+                // Without a Latin IME, hide the soft keyboard before injecting text so a
+                // Chinese IME cannot turn the path into a composition string.
+                await this.adb.shell('input keyevent 111');
+                await delay(100);
+            }
+            if (current !== '') {
+                this.log(`命令行输入框 text 属性非空，先清空（${current.length} 字符）`);
+                await this.adb.shell('input keyevent 123');
+                const deletes = Math.min(current.length + 8, 128);
+                await this.adb.shell(
+                    `i=0; while [ $i -lt ${deletes} ]; do input keyevent 67; i=$((i+1)); done`,
+                );
+            }
+            const result = await this.adb.shell(`input text ${shellQuote(path)}`);
+            if (result.code !== 0) {
+                throw new Error(`input text 失败（exit ${result.code}）: ${(result.stderr || '').trim()}`);
+            }
+            await delay(150);
+            const after = await this.waitFor(
+                (candidate) => candidate.className.includes('EditText'),
+                '命令行输入框',
             );
+            if (!after.text.includes(path)) {
+                throw new Error('启动脚本没有写入命令行输入框');
+            }
+            await this.adb.shell('input keyevent 111');
+            await delay(100);
+        } finally {
+            if (switched && originalIme !== null) {
+                this.log(`恢复输入法到 ${originalIme}`);
+                await this.adb.shell(`ime set ${shellQuote(originalIme)}`);
+            }
         }
-        const result = await this.adb.shell(`input text ${shellQuote(path)}`);
-        if (result.code !== 0) {
-            throw new Error(`input text 失败（exit ${result.code}）: ${(result.stderr || '').trim()}`);
-        }
-        // Hide the soft keyboard without leaving the engineering-mode screen.
-        await this.adb.shell('input keyevent 111');
-        await delay(150);
-        const after = await this.waitFor(
-            (candidate) => candidate.className.includes('EditText'),
-            '命令行输入框',
-        );
-        if (!after.text.includes(path)) {
-            throw new Error('启动脚本没有写入命令行输入框');
-        }
+    }
+
+    async inputMethod() {
+        const result = await this.adb.shell('settings get secure default_input_method');
+        if (result.code !== 0) return null;
+        const value = result.stdout.trim();
+        return value === '' || value === 'null' ? null : value;
+    }
+
+    async latinInputMethod() {
+        const result = await this.adb.shell('ime list -s');
+        if (result.code !== 0) return null;
+        const methods = result.stdout
+            .split(/\r?\n/)
+            .map((value) => value.trim())
+            .filter((value) => value !== '');
+        return methods.find((value) => /latin|gboard/i.test(value)) ?? null;
     }
 
     async startBootstrap(activity, scriptPath) {
