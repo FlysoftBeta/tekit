@@ -131,21 +131,13 @@ class EngineerUi {
             return;
         }
         if (current !== '') {
-            this.log(`命令行输入框已有内容，先清空（${current.length} 字符）`);
+            this.log(`命令行输入框 text 属性非空，先清空（${current.length} 字符）`);
             await this.tap(field);
             await this.adb.shell('input keyevent 123');
             const deletes = Math.min(current.length + 8, 128);
             await this.adb.shell(
                 `i=0; while [ $i -lt ${deletes} ]; do input keyevent 67; i=$((i+1)); done`,
             );
-            const cleared = await this.waitFor(
-                (candidate) => candidate.className.includes('EditText'),
-                '命令行输入框',
-            );
-            current = cleared.text.trim();
-            if (current !== '') {
-                throw new Error('命令行输入框无法清空；请在工程模式里手动清空后重试');
-            }
         }
         this.log('点击命令行输入框');
         await this.tap(field);
@@ -157,6 +149,13 @@ class EngineerUi {
         // Hide the soft keyboard without leaving the engineering-mode screen.
         await this.adb.shell('input keyevent 111');
         await delay(150);
+        const after = await this.waitFor(
+            (candidate) => candidate.className.includes('EditText'),
+            '命令行输入框',
+        );
+        if (!after.text.includes(path)) {
+            throw new Error('启动脚本没有写入命令行输入框');
+        }
     }
 
     async startBootstrap(activity, scriptPath) {
