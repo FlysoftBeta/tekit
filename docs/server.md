@@ -17,7 +17,7 @@ server 管理设备与应用分发：设备按 SN 注册，下发设备配置、
 
 - `listen`：HTTP 监听地址与端口。
 - `publicUrl`：Android 访问 server 的地址。
-- 其他所有内容编译进代码：cert（`data/cert/iflytek.pem` 在构建时注入）、MDM 下载前缀、VPN 包名、self 包名、eng 本地 APK 地址。
+- 其他所有内容编译进代码：cert（`develop/release/cert/iflytek.pem` 在构建时注入）、MDM 下载前缀、VPN 包名、self 包名、eng 本地 APK 地址。
 
 ## 数据
 

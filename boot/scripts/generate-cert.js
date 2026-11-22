@@ -5,7 +5,7 @@ const path = require('node:path');
 
 const root = path.join(__dirname, '..');
 const repo = path.join(root, '..');
-const certFile = path.join(repo, 'data', 'cert', 'iflytek.pem');
+const certFile = path.join(repo, 'develop', 'release', 'cert', 'iflytek.pem');
 
 function generateCertModule(target) {
     if (!fs.existsSync(certFile)) {

@@ -167,7 +167,7 @@ VPN 是运行在 App 进程里的"App 侧 daemon"，由 App 自己管理，不�
 - 路由表在 `mitm` 模块的 `BuiltinMitm`：`Route(host, path, action)`，`action` 为 `Mock`、`Reject`、`Handler`、`Passthrough`；第一个命中者生效，无命中即 passthrough。语义与参考实现 `proxy.js` 一致（glob，`*` 匹配任意串，主机名不区分大小写）。
 - MDM 控制接口：`api.changyan.com` 的 `/mdm/sendMessageV3`、`/mdm/checkCodeV3`、`/mdm/dev/insertViolationRecord`、`/mdm/uploadViolationV4` 返回空成功体；`/mdm/dev/queryApplicationByConditionV7` 返回 403；`dcp.changyan.com` 的 `/dcp-upload/upload` 返回空成功体。
 - APK 下载：`<download.host><pathPrefix><md5>.apk` 由 `BuiltinMitm.withApk` 注册，handler 从 `files/apps/<md5>.apk` 读文件返回，带 `Content-Length` 流式写出。
-- 证书按域名配置：`CertEntry(hostPattern, CertSource.Pem)`，PEM 内含证书链和 PKCS#8 私钥，来自 server 配置；按 SNI 选证书，未命中用第一个证书。目标设备信任这些证书，因此不做 CA 签发。
+- 证书按域名配置：`CertEntry(hostPattern, CertSource.Pem)`，PEM 内含证书链和 PKCS#8 私钥；仓库里不提交证书，构建时从 `develop/release/cert/iflytek.pem` 注入 server 与 network。按 SNI 选证书，未命中用第一个证书。目标设备信任这些证书，因此不做 CA 签发。
 - MitmServer 有 `CONNECT`（VPN 用）与 `TRANSPARENT`（外部 boot network 可用）两种模式。`CONNECT` 是 127.0.0.1 上的 HTTP 代理（mihomo 的 `http` 出站总是用 CONNECT）；`TRANSPARENT` 由外部重定向把目标流量转进来，从 ClientHello 的 SNI 或 HTTP Host 头取目标。两种模式共用 TLS 终结、路由与 passthrough。
 - passthrough 用 OkHttp 请求源站（上游自动协商 h2），剥掉逐跳头后流式回传。Upgrade（WebSocket）请求回 502，暂不支持。
 - passthrough 直连源站，不回到订阅的代理；需要经代理出站时再扩展 mihomo 侧的子规则。
@@ -232,7 +232,7 @@ Go 侧拿到用户 profile（订阅 YAML 原文）和 `CoreOverrides`，合成�
 - `network`：外部 boot network，HTTP/HTTPS MITM、SNI 证书、MDM mock/reject；不提供 APK。
 - `installer`：注册设备、从 server 下载 APK、通过 adb 推送并启动 eng。
 
-`boot` 的发布由 Vite 打成 bundle，项目根 `node build.js all` 产出 `develop/release/tekit.tar.zst`（含 APK）；目标机只需要 Node.js，没有依赖安装。`data/` 与 `boot/`、发布包分离。
+`boot` 的发布由 Vite 打成 bundle，项目根 `node build.js all` 产出 `develop/release/out/tekit.tar.zst`（含 APK）；目标机只需要 Node.js，没有依赖安装。`data/` 与 `boot/`、发布包分离。
 
 `android/` 是 Gradle 工程，只有 Android 侧使用 Kotlin：
 

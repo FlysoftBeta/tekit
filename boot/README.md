@@ -7,16 +7,17 @@ boot/
   server/      设备注册、DeviceConfig、应用目录、APK 分发（APK 只在 server 数据里）
   network/     外部 boot network：只 mock/reject MDM 云端接口，不提供 APK
   installer/   adb 首次安装：注册设备、从 server 拉 APK、推送并启动 eng
-  scripts/     构建、证书注入、打包
+  scripts/     Vite 构建与证书注入
   vite.config.mjs
 
 data/
-  config/      三个模块的配置
-  server/      server 的 APK、设备与 catalog 数据
-  cert/        构建时读入的证书（不提交）
-```
+  config/      三个模块的运行时配置
+  server/      server 的 APK
 
-`boot/` 与 `data/` 分离；发布包只包含 `boot` 的构建产物，不包含 `data`。
+develop/release/
+  cert/        构建时读入的私有证书（不提交）
+  out/         构建产物（不提交）
+```
 
 ## 配置
 
@@ -54,11 +55,13 @@ network 不使用 data。installer 只用临时目录。
 
 ## 构建发布
 
+构建证书放在 `develop/release/cert/iflytek.pem`（不提交）。
+
 项目根目录提供全局构建脚本：
 
 ```bash
 cd ..
-node build.js all        # Android APK + boot bundles + develop/release/tekit.tar.zst
+node build.js all        # Android APK + boot bundles + develop/release/out/tekit.tar.zst
 node build.js android    # 只构建 APK
 node build.js boot       # 只构建 boot bundles 到 boot/release
 node build.js package    # 用现有产物打包
@@ -69,7 +72,7 @@ node build.js package    # 用现有产物打包
 最终产物：
 
 ```
-develop/release/tekit.tar.zst
+develop/release/out/tekit.tar.zst
 ```
 
 包含 `tekit/boot`（三个 Node 模块的 Vite bundle）、`tekit/data/server/apps/app.tekit/1.apk`、`tekit/data/config.examples/*.json` 与说明文档。目标机只需要 Node.js，不需要安装依赖；运行时配置从示例复制到 `data/config`。
@@ -78,7 +81,7 @@ develop/release/tekit.tar.zst
 
 ```bash
 mkdir -p /opt/tekit
-tar --zstd -xf develop/release/tekit.tar.zst -C /opt/tekit --strip-components=1
+tar --zstd -xf develop/release/out/tekit.tar.zst -C /opt/tekit --strip-components=1
 mkdir -p /opt/tekit/data/config
 cp /opt/tekit/data/config.examples/server.json /opt/tekit/data/config/server.json
 cp /opt/tekit/data/config.examples/network.json /opt/tekit/data/config/network.json
