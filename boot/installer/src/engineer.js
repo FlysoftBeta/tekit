@@ -69,6 +69,13 @@ function matches(node, pattern) {
     return pattern.test(node.text) || pattern.test(node.description);
 }
 
+function isEngineeringPage(node) {
+    return node.className.includes('EditText') ||
+        /DEBUG/i.test(node.text) ||
+        /adb\s*shell/i.test(node.text) ||
+        /^START$/i.test(node.text);
+}
+
 class EngineerUi {
     constructor(adb, log) {
         this.adb = adb;
@@ -78,13 +85,37 @@ class EngineerUi {
     async dump() {
         const remote = '/data/local/tmp/tekit-installer-ui.xml';
         const result = await this.adb.shell(
-            `rm -f ${shellQuote(remote)}; uiautomator dump ${shellQuote(remote)} >/dev/null 2>&1; cat ${shellQuote(remote)}`,
+            `rm -f ${shellQuote(remote)}; ` +
+                `uiautomator dump ${shellQuote(remote)} 2>&1; code=$?; ` +
+                `if [ $code -ne 0 ]; then exit $code; fi; ` +
+                `cat ${shellQuote(remote)}`,
             { timeoutMs: 20_000 },
         );
         if (result.code !== 0 || result.stdout.trim() === '') {
-            throw new Error(`uiautomator dump 失败（exit ${result.code}）: ${(result.stderr || '').trim()}`);
+            throw new Error(
+                `uiautomator dump 失败（exit ${result.code}）: ${(result.stderr || result.stdout).trim()}`,
+            );
         }
         return parseNodes(result.stdout);
+    }
+
+    async waitForPage(timeoutMs = 5_000) {
+        const deadline = Date.now() + timeoutMs;
+        let lastError = null;
+        while (Date.now() < deadline) {
+            try {
+                const nodes = await this.dump();
+                if (nodes.some((node) => isEngineeringPage(node))) {
+                    return nodes;
+                }
+            } catch (error) {
+                lastError = error;
+            }
+            await delay(POLL_MS);
+        }
+        throw new Error(
+            `工程模式界面没有出现${lastError === null ? '' : `（${lastError.message}）`}`,
+        );
     }
 
     async waitFor(predicate, description, timeoutMs = 20_000) {
@@ -164,7 +195,7 @@ class EngineerUi {
         }
         await delay(300);
 
-        let nodes = await this.dump();
+        let nodes = await this.waitForPage();
         const hasDebug = () => nodes.some((node) => matches(node, /DEBUG/i));
         const hasAdbShell = () => nodes.some((node) => matches(node, /adb\s*shell/i));
         const hasShellPage = () => nodes.some(
