@@ -55,31 +55,34 @@ network 不使用 data。installer 只用临时目录。
 
 ## 构建发布
 
-构建机需要 Node.js、pnpm、`tar`（支持 zstd）。证书放在 `data/cert/iflytek.pem`。
+项目根目录提供全局构建脚本：
 
 ```bash
-cd boot
-pnpm install
-pnpm build
+cd ..
+node build.js all        # Android APK + boot bundles + release/tekit.tar.zst
+node build.js android    # 只构建 APK
+node build.js boot       # 只构建 boot bundles 到 boot/release
+node build.js package    # 用现有产物打包
 ```
 
-输出：
+也可以 `pnpm build` 只构建 boot 侧；产物为 `boot/release`，全局打包再读它。
+
+最终产物：
 
 ```
-boot/release/tekit-boot.tar.zst
+release/tekit.tar.zst
 ```
 
-发布包内容只有 `server/index.cjs`、`network/index.cjs`、`installer/index.cjs`、chunks、README 与 package.json。依赖已经由 Vite 打进 bundle；目标机不需要 `pnpm install`。
+包含 `tekit/boot`（三个 Node 模块的 Vite bundle）、`tekit/apk/tekit.apk`、`metadata.json` 与说明文档。目标机只需要 Node.js，不需要安装依赖；`data/` 不包含在发布包里。
 
 ## 运行
 
-把发布包解压到部署目录，并在其旁边放 `data/`：
-
 ```bash
-mkdir -p /opt/tekit/boot
-tar --zstd -xf tekit-boot.tar.zst -C /opt/tekit/boot
+mkdir -p /opt/tekit
+tar --zstd -xf release/tekit.tar.zst -C /opt/tekit
 mkdir -p /opt/tekit/data/config /opt/tekit/data/server/apps/app.tekit
-# 写 data/config/*.json，把 APK 与 metadata.json 放进 data/server/apps/app.tekit/
+# 写 data/config/*.json
+# 把 tekit/apk/tekit.apk 与 metadata.json 放进 data/server/apps/app.tekit/
 
 cd /opt/tekit
 node boot/server/index.cjs

@@ -13,4 +13,3 @@ function run(command, args) {
 
 run(process.execPath, [path.join(root, 'scripts', 'generate-cert.js')]);
 run(process.execPath, [path.join(root, 'node_modules', 'vite', 'bin', 'vite.js'), 'build']);
-run(process.execPath, [path.join(root, 'scripts', 'package.js')]);

@@ -1,0 +1,11 @@
+{
+  "name": "tekit",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "build": "node build.js all",
+    "build:android": "node build.js android",
+    "build:boot": "node build.js boot",
+    "build:package": "node build.js package"
+  }
+}
