@@ -114,7 +114,7 @@ MDM 写入必须重启才生效，所以安装发生在自动重启之后；inst
 
 `boot/network` 是独立的外部服务，只 mock/reject MDM 云端接口：
 
-- `api.changyan.com`：`sendMessageV3`、`checkCodeV3`、`dev/insertViolationRecord`、`uploadViolationV4` → 200 空成功体；`dev/queryApplicationByConditionV7` → 403 `Forbidden`。
+- `api.changyan.com`：`sendMessageV3`、`checkCodeV3`、`dev/insertViolationRecord`、`uploadViolationV4` → 200 空成功体；`dev/queryApplicationByConditionV7` → 403 `Forbidden`（正式运行时由 App 的系统更新窗口决定是否放行无 `userId` 的查询）。
 - `dcp.changyan.com/dcp-upload/upload` → 200 大数据空成功体。
 - 其余请求 passthrough。
 - 不提供 APK；boot 期间 APK 由 eng 的本地服务提供。

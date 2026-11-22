@@ -77,7 +77,7 @@ internal class UpdateWindowViewModel(application: Application) : AndroidViewMode
                     }
                     return@launch
                 }
-                MdmUpdateWindow.activate()
+                MdmUpdateWindow.activate(window.expiresAt ?: (System.currentTimeMillis() + WINDOW_MS))
                 mutableState.update { it.copy(enabled = true, busy = false, expiresAt = window.expiresAt) }
                 scheduleExpiry(window.expiresAt)
             } catch (failure: RpcException) {
@@ -124,7 +124,7 @@ internal class UpdateWindowViewModel(application: Application) : AndroidViewMode
                 turnOffLocally()
                 return@launch
             }
-            if (!MdmUpdateWindow.active.value) MdmUpdateWindow.activate()
+            MdmUpdateWindow.activate(window.expiresAt ?: (System.currentTimeMillis() + WINDOW_MS))
             mutableState.update { it.copy(enabled = true, expiresAt = window.expiresAt) }
             scheduleExpiry(window.expiresAt)
         }
@@ -145,5 +145,6 @@ internal class UpdateWindowViewModel(application: Application) : AndroidViewMode
 
     private companion object {
         const val TAG = "UpdateWindow"
+        const val WINDOW_MS = 5 * 60 * 1000L
     }
 }

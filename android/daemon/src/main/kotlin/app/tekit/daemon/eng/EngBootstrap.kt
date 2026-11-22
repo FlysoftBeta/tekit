@@ -7,6 +7,7 @@ import app.tekit.protocol.BootstrapPhase
 import app.tekit.protocol.BootstrapStatus
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.MdmApp
 import app.tekit.protocol.RpcException
 import java.io.File
 import java.io.IOException
@@ -64,7 +65,7 @@ internal class EngBootstrap(
         scope.launch(Dispatchers.IO) {
             if (alreadyComplete(config)) {
                 Log.i(engLogTag, "Bootstrap already complete")
-                watchdog.start(config.selfApp)
+                watchdog.start(productionRecord(config))
                 finished.complete(Unit)
                 return@launch
             }
@@ -110,6 +111,11 @@ internal class EngBootstrap(
             while (!installed(config.config.selfPackage)) delay(INSTALL_POLL_MS)
             write(BootstrapPhase.APP_INSTALLED, null)
             handover.await()
+            // The App's VPN now serves the production download URL; stop pointing MDM at the
+            // loopback server that is about to close.
+            val production = productionRecord(config)
+            watchdog.update(production)
+            mdm.upsert(production)
             write(BootstrapPhase.COMPLETE, null)
         } catch (failure: CancellationException) {
             throw failure
@@ -127,6 +133,9 @@ internal class EngBootstrap(
         if (previous.phase != BootstrapPhase.COMPLETE) return false
         return installed(config.config.selfPackage)
     }
+
+    private fun productionRecord(config: BootstrapConfig): MdmApp =
+        config.selfApp.copy(downloadUrl = config.config.download.url(config.selfApp.md5))
 
     private fun installed(packageName: String): Boolean = try {
         Framework.packageUid(packageName, USER_ID)

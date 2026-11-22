@@ -26,14 +26,19 @@ object MdmUpdateWindow {
     /** True while the window is open; flips to false when it expires or is cleared. */
     val active: StateFlow<Boolean> = mutableActive.asStateFlow()
 
-    /** Opens the window for five minutes from now; another call restarts the deadline. */
+    /** Opens the window until [until] (or five minutes from now); another call restarts it. */
     @Synchronized
-    fun activate() {
+    fun activate(until: Long = System.currentTimeMillis() + DURATION_MS) {
+        val remaining = until - System.currentTimeMillis()
+        if (remaining <= 0) {
+            clear()
+            return
+        }
         val current = ++generation
         mutableActive.value = true
         expiry?.cancel()
         expiry = scope.launch {
-            delay(DURATION_MS)
+            delay(remaining)
             synchronized(this@MdmUpdateWindow) {
                 if (generation == current) mutableActive.value = false
             }

@@ -26,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,10 +47,14 @@ import kotlinx.coroutines.delay
 internal fun HomeScreen(onEnvironment: () -> Unit) {
     val engState by EngConnection.state.collectAsStateWithLifecycle()
     val vpnState by VpnController.state.collectAsStateWithLifecycle()
+    val environment: EnvironmentViewModel = viewModel()
+    val environmentState by environment.state.collectAsStateWithLifecycle()
     val updates: UpdateWindowViewModel = viewModel()
     val updatesState by updates.state.collectAsStateWithLifecycle()
     val apps: AppListViewModel = viewModel()
     val appsState by apps.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    LaunchedEffect(Unit) { environment.refresh() }
     val engConnected = engState.connection is Connection.Connected
     val vpnRunning = vpnState is VpnState.Running
     val uid = engState.topology?.nodes?.firstOrNull { it.id == NodeIds.ENG }?.uid
@@ -82,7 +87,17 @@ internal fun HomeScreen(onEnvironment: () -> Unit) {
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item { StatusCard(vpnState, updatesState.enabled, onEnvironment) }
+            item {
+                StatusCard(
+                    engConnected = engConnected,
+                    vpnState = vpnState,
+                    vpnAuthorized = !environmentState.vpnConsentRequired,
+                    alwaysOn = environmentState.alwaysOnPackage == context.packageName,
+                    lockdown = environmentState.lockdown,
+                    updatesEnabled = updatesState.enabled,
+                    onClick = onEnvironment,
+                )
+            }
             item {
                 UpdateWindowCard(
                     state = updatesState,
@@ -161,7 +176,11 @@ internal fun HomeScreen(onEnvironment: () -> Unit) {
 
 @Composable
 private fun StatusCard(
+    engConnected: Boolean,
     vpnState: VpnState,
+    vpnAuthorized: Boolean,
+    alwaysOn: Boolean,
+    lockdown: Boolean,
     updatesEnabled: Boolean,
     onClick: () -> Unit,
 ) {
@@ -180,7 +199,19 @@ private fun StatusCard(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
+            StatusLine(
+                stringResource(R.string.home_status_eng),
+                stringResource(if (engConnected) R.string.status_connected else R.string.status_disconnected),
+            )
+            StatusLine(
+                stringResource(R.string.home_status_permission),
+                stringResource(if (vpnAuthorized) R.string.status_authorized else R.string.status_unauthorized),
+            )
             StatusLine(stringResource(R.string.home_status_vpn), stringResource(vpnState.labelRes()))
+            StatusLine(
+                stringResource(R.string.home_status_lockdown),
+                stringResource(if (alwaysOn && lockdown) R.string.status_on else R.string.status_off),
+            )
             StatusLine(
                 stringResource(R.string.home_status_updates),
                 stringResource(if (updatesEnabled) R.string.status_on else R.string.status_off),

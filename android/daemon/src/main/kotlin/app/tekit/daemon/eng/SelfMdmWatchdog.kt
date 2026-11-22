@@ -20,15 +20,29 @@ internal class SelfMdmWatchdog(
 ) {
     private val started = AtomicBoolean(false)
 
+    @Volatile
+    private var record: MdmApp? = null
+
     fun start(app: MdmApp) {
+        record = app
         if (!started.compareAndSet(false, true)) return
-        scope.launch(Dispatchers.IO) { watch(app) }
+        scope.launch(Dispatchers.IO) { watch() }
     }
 
-    private suspend fun watch(app: MdmApp) {
+    /** Replaces the record after bootstrap switches from the loopback APK URL to the VPN URL. */
+    fun update(app: MdmApp) {
+        record = app
+    }
+
+    private suspend fun watch() {
         val poll = MdmPollState()
         var failing = false
         while (true) {
+            val app = record
+            if (app == null) {
+                delay(IDLE_INTERVAL_MS)
+                continue
+            }
             val interval = if (window.state.value.active) WINDOW_INTERVAL_MS else IDLE_INTERVAL_MS
             try {
                 val current = mdm.mtime()
@@ -36,6 +50,8 @@ internal class SelfMdmWatchdog(
                     Log.i(engLogTag, "MDM databases changed; restoring ${app.packageName}")
                     mdm.upsert(app)
                     poll.restored(mdm.mtime())
+                } else {
+                    poll.restored(current)
                 }
                 failing = false
             } catch (failure: RpcException) {
@@ -55,17 +71,16 @@ internal class SelfMdmWatchdog(
 }
 
 /**
- * Baselines of both MDM databases between polls. The first observation only records a baseline;
- * after a restore the statistics from the write must become the new baseline, otherwise the
- * watchdog would react to its own write.
+ * Baselines of both MDM databases between polls. [changed] only compares; the baseline moves
+ * forward after the observation is accepted or after a successful restore. A failed restore
+ * therefore stays pending and is retried on the next poll.
  */
 internal class MdmPollState {
     private var baseline: Map<String, MdmFileStat>? = null
 
-    /** Records [current] and returns true when it differs from the previous observation. */
+    /** True when [current] differs from the last accepted observation. */
     fun changed(current: Map<String, MdmFileStat>): Boolean {
         val previous = baseline
-        baseline = current
         return previous != null && previous != current
     }
 

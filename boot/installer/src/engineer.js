@@ -78,7 +78,7 @@ class EngineerUi {
     async dump() {
         const remote = '/data/local/tmp/tekit-installer-ui.xml';
         const result = await this.adb.shell(
-            `uiautomator dump ${shellQuote(remote)} >/dev/null 2>&1 && cat ${shellQuote(remote)}`,
+            `rm -f ${shellQuote(remote)}; uiautomator dump ${shellQuote(remote)} >/dev/null 2>&1; cat ${shellQuote(remote)}`,
             { timeoutMs: 20_000 },
         );
         if (result.code !== 0 || result.stdout.trim() === '') {
@@ -130,18 +130,17 @@ class EngineerUi {
             this.log('命令行输入框已有启动脚本，跳过输入');
             return;
         }
+        this.log('点击命令行输入框');
+        await this.tap(field);
+        await delay(150);
         if (current !== '') {
             this.log(`命令行输入框 text 属性非空，先清空（${current.length} 字符）`);
-            await this.tap(field);
             await this.adb.shell('input keyevent 123');
             const deletes = Math.min(current.length + 8, 128);
             await this.adb.shell(
                 `i=0; while [ $i -lt ${deletes} ]; do input keyevent 67; i=$((i+1)); done`,
             );
         }
-        this.log('点击命令行输入框');
-        await this.tap(field);
-        await delay(150);
         const result = await this.adb.shell(`input text ${shellQuote(path)}`);
         if (result.code !== 0) {
             throw new Error(`input text 失败（exit ${result.code}）: ${(result.stderr || '').trim()}`);

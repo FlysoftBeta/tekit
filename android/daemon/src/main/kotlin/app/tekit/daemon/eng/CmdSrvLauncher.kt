@@ -23,7 +23,6 @@ internal interface CmdSrvLauncher {
  */
 internal class CmdSktLauncher : CmdSrvLauncher {
     override fun launch(token: String) {
-        val deadline = System.currentTimeMillis() + COMMAND_SERVICE_DEADLINE_MS
         enableCommandService()
         val binary = NativeBinary.ensureExtracted()
         val command = buildString {
@@ -33,6 +32,7 @@ internal class CmdSktLauncher : CmdSrvLauncher {
             append(token)
             append(" </dev/null >/dev/null 2>&1 &")
         }
+        val deadline = System.currentTimeMillis() + COMMAND_SERVICE_DEADLINE_MS
         val socket = connectCommandService(deadline)
         try {
             socket.soTimeout = RESPONSE_TIMEOUT_MS

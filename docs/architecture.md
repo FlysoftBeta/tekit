@@ -145,7 +145,7 @@ App 安装并 attach 到 eng 后成为 source of truth：App 取走 bootstrap �
 
 ## App 侧 VPN
 
-VPN 是运行在 App 进程里的"App 侧 daemon"，由 App 自己管理，不在 eng 的拓扑快照里；App 的拓扑页把它作为 App 侧节点与 eng 快照并列显示。只有设置 Always-on 这类系统级操作经 eng 完成。
+VPN 是运行在 App 进程里的"App 侧 daemon"，由 App 自己管理，不在 eng 的拓扑快照里。Always-on 和 Block connections 由用户在系统 VPN 设置里手动开启，App 只读 `Settings.Secure` 检查。
 
 正式运行时，App 的 Always-on VPN 同时承担 eng-network 的 APK 分发与 network 的 MDM 过滤职责；`boot/network` 只在没有 App 的 bootstrap 阶段使用。
 
@@ -160,7 +160,7 @@ VPN 是运行在 App 进程里的"App 侧 daemon"，由 App 自己管理，不�
 ```
 
 - mihomo（Clash Meta）用 Go 编成 `libmihomo.so`，在 App 进程内运行，直接接管 VpnService 的 TUN fd（`tun.file-descriptor`）。协议栈只有这一套；没有订阅时也运行，此时规则只有 MITM 分流和 `MATCH,DIRECT`。
-- App 自身永远不经过 VPN（`addDisallowedApplication(自己)`；允许名单模式下自己本来就不在名单里），所以进程内 mihomo 的出站连接、MitmServer 的直连都不会回环，不需要 `protect()`。
+- App 自身不经过 VPN（允许名单只有两个 MDM 包；`VpnService.Builder` 不能同时混用 allowed/disallowed），所以进程内 mihomo 的出站连接、MitmServer 的直连都不会回环，不需要 `protect()`。
 - 开启 sniffer（TLS/HTTP），域名规则在客户端直接连 IP 时也能命中；DNS 走 mihomo（fake-ip，`dns-hijack any:53`）。
 - TUN：`172.19.0.1/30`、`fdfe:dcba:9876::1/126`，路由 `0.0.0.0/0`、`::/0`，DNS `172.19.0.2`，MTU 9000。
 
@@ -184,18 +184,18 @@ Go 侧拿到用户 profile（订阅 YAML 原文）和 `CoreOverrides`，合成�
 - `proxies` 追加 `{name: tekit-mitm, type: http, server: 127.0.0.1, port: mitmProxyPort}`；`rules` 前置 `<mitmRule>,tekit-mitm`，之后接 profile 的规则，profile 没有规则时补 `MATCH,DIRECT`。
 - 主机模式到规则：`*.a.com` → `DOMAIN-SUFFIX,a.com`；不含 `*` → `DOMAIN,<host>`；其他含 `*` 的模式 → `DOMAIN-WILDCARD,<pattern>`。由 `vpn` 模块渲染，Go 侧只拼目标。
 
-### 控制面板与订阅
+### mihomo 配置编辑
 
-- yacd 静态文件随 APK 打包，首次启动解压到 `files/mihomo/ui`，由 mihomo 的 `external-ui` 在 `/ui` 提供；控制器监听 `127.0.0.1:9097`，secret 每次启动随机生成。App 用 WebView 打开 `http://127.0.0.1:9097/ui/?hostname=127.0.0.1&port=9097&secret=<secret>`。
-- 订阅是一份 YAML 文本，存 `files/mihomo/profile.yaml`，App 内用简易文本编辑器编辑；保存前用 `MihomoCore.validate` 校验，VPN 运行中保存会用新配置重启内核。
+- mihomo 仍然使用 `external-controller`/`external-ui` 和随 APK 打包的 yacd 文件；App 不再提供面板入口。
+- profile 是一份 YAML 文本，存 `files/mihomo/profile.yaml`，App 内用简易文本编辑器编辑；保存前用 `MihomoCore.validate` 校验，VPN 运行中保存会用新配置重启内核。
 
 ### 生命周期与 Always-on
 
 - `VpnController`（App 进程单例）是 VPN 状态的唯一所有者：`Stopped`、`Starting`、`Running(controller, secret, mitmPort)`、`Failed(message)`。启动顺序 MitmServer → `Builder.establish()` → `detachFd` 交给 mihomo；停止按相反顺序，`MihomoCore.stop()` 负责关闭 TUN fd。
-- 分应用：`ALL`、`ALLOW`（只代理名单内应用）、`DISALLOW`（名单内应用不走 VPN），设置持久化在 App 内。App 接入 server 后默认把 `vpnPackages` 填进 `ALLOW` 名单；用户改过就不覆盖。
-- 系统以 Always-on 拉起服务（`onStartCommand` 收到 `VpnService.SERVICE_INTERFACE`）或用户在 App 里启动时，都按保存的设置启动；`onRevoke` 停止。服务以 `specialUse`（子类型 `vpn`）类型前台运行。
-- Always-on 由 eng 执行：`eng.setAlwaysOnVpn` 先用 appops 授予 `ACTIVATE_VPN`（免去 VpnService 授权对话框），再通过隐藏 API `IVpnManager.setAlwaysOnVpnPackage` 设置 Always-on、lockdown 与 lockdown 放行名单；`eng.getAlwaysOnVpn` 读回当前值。这些调用要求 uid 0 和签名权限 `CONTROL_ALWAYS_ON_VPN`；eng 以 shell 身份启动时返回 `PERMISSION_DENIED`，App 显示手动入口。
-- 被否决：放在 adb daemon 里执行（Android 16 上 shell 调用被 `SecurityException` 拒绝）；只写 `Settings.Secure` 的 `always_on_vpn_app`（系统只在开机/切换用户时读取，不立即生效）。
+- 分应用固定为 `com.iflytek.mdmstore`、`com.iflytek.mdmservice`；不再有 `ALL`/`ALLOW`/`DISALLOW` 配置。两个包任一未安装时 VPN 启动失败。
+- 系统以 Always-on 拉起服务（`onStartCommand` 收到 `VpnService.SERVICE_INTERFACE`）或用户在 App 里启动时，都按固定名单启动；`onRevoke` 停止。服务以 `specialUse`（子类型 `vpn`）类型前台运行，并只有一条空白通知。
+- Always-on 和 Block connections 由用户在系统 VPN 设置里手动开启；App 通过 `Settings.Secure` 的 `always_on_vpn_app`、`always_on_vpn_lockdown` 检查，未开启时打开系统 VPN 设置页。App 不调用 `IVpnManager`，也不使用 appops 私有接口。
+- 被否决：由 eng 自动设置 Always-on；只写 `Settings.Secure` 试图立即生效；私有 `IVpnManager` 接口。
 
 ## 错误模型
 

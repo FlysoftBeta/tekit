@@ -11,10 +11,15 @@
     <string name="status_off">关</string>
     <string name="status_connected">eng 已连接</string>
     <string name="status_disconnected">eng 未连接</string>
+    <string name="status_authorized">已授权</string>
+    <string name="status_unauthorized">未授权</string>
 
     <string name="home_status_title">运行状态</string>
     <string name="home_status_detail">点击查看环境</string>
+    <string name="home_status_eng">eng</string>
+    <string name="home_status_permission">VPN 权限</string>
     <string name="home_status_vpn">VPN</string>
+    <string name="home_status_lockdown">Block connections</string>
     <string name="home_status_updates">系统更新</string>
     <string name="home_updates_title">允许系统应用更新</string>
     <string name="home_updates_hint">开启后 5 分钟内允许 MDM 检查系统应用更新。</string>

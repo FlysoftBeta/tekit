@@ -16,7 +16,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * configuration stays visible in the status surfaces instead of producing retries.
  */
 internal object StartupCoordinator {
-    private const val CONFIG_WAIT_MS = 10_000L
+    private const val CONFIG_WAIT_MS = 60_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var started = false
