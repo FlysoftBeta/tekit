@@ -36,7 +36,14 @@ internal class CmdSktLauncher : CmdSrvLauncher {
                 write(command.toByteArray(Charsets.UTF_8))
                 flush()
             }
-            socket.shutdownOutput()
+            // The command service writes its result and then closes; closing or shutting down
+            // the write side immediately can make it drop the command before popen() runs.
+            socket.inputStream.use { input ->
+                val buffer = ByteArray(256)
+                while (input.read(buffer) != -1) {
+                    // Drain output so the service can finish the command.
+                }
+            }
         } catch (failure: IOException) {
             throw RpcException(
                 ErrorCode.IO_ERROR,

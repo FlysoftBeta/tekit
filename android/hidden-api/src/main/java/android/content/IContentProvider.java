@@ -6,6 +6,9 @@ import android.os.RemoteException;
 
 /** Compile-time subset of the device's IContentProvider. */
 public interface IContentProvider extends IInterface {
+    Bundle call(String callingPackage, String method, String arg, Bundle extras)
+            throws RemoteException;
+
     Bundle call(String callingPackage, String authority, String method, String arg, Bundle extras)
             throws RemoteException;
 
