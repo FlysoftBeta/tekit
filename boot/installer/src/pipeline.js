@@ -317,6 +317,35 @@ async function pushExecutable(adb, local, remote) {
     }
 }
 
+async function pushBootstrapFiles(adb, stage, abi) {
+    const apkPath = path.join(stage, 'tekit.apk');
+    const configPath = path.join(stage, 'tekit-bootstrap.json');
+    const scriptPath = path.join(stage, 'tekit-eng-bootstrap');
+    const engScriptPath = path.join(stage, 'tekit-eng');
+    const statusPath = path.join(stage, 'tekit-bootstrap-status.json');
+    const localCmdsrv = path.join(stage, 'tekit-cmdsrv');
+
+    log(`推送 APK 到 ${REMOTE_APK}`);
+    await pushFile(adb, apkPath, REMOTE_APK);
+    log(`推送 cmdsrv 到 ${REMOTE_CMDSRV}（${abi}）`);
+    await pushExecutable(adb, localCmdsrv, REMOTE_CMDSRV);
+
+    log(`推送 bootstrap 配置到 ${REMOTE_CONFIG}`);
+    await pushFile(adb, configPath, REMOTE_CONFIG);
+    log(`推送启动脚本到 ${REMOTE_SCRIPT}`);
+    await pushExecutable(adb, scriptPath, REMOTE_SCRIPT);
+    await pushExecutable(adb, engScriptPath, REMOTE_ENG_SCRIPT);
+
+    // The engineering app runs as uid 1000 and cannot create files in /data/local/tmp.
+    // Pre-create the status file writable by it; eng writes in place when its temp+rename
+    // fallback cannot create a sibling file.
+    await adb.push(statusPath, REMOTE_STATUS);
+    const statusMode = await adb.shell(`chmod 0666 ${quote(REMOTE_STATUS)}`);
+    if (statusMode.code !== 0) {
+        throw new Error(`chmod 0666 ${REMOTE_STATUS} 失败（exit ${statusMode.code}）: ${(statusMode.stderr || '').trim()}`);
+    }
+}
+
 async function run(config) {
     const adbPath = resolveAdb();
     const discovery = new Adb({ executable: adbPath });
@@ -333,6 +362,7 @@ async function run(config) {
     log(`bootstrap 数据：self=${payload.selfApp.packageName} ${payload.selfApp.versionName}`);
 
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'tekit-installer-'));
+    let abi;
     try {
         const apkPath = path.join(stage, 'tekit.apk');
         const apkUrl = await downloadApk(
@@ -344,40 +374,28 @@ async function run(config) {
         log(`已从 server 下载 APK：${apkUrl}`);
         await verifyApk(apkPath, payload.selfApp);
 
-        const configPath = path.join(stage, 'tekit-bootstrap.json');
-        fs.writeFileSync(configPath, `${JSON.stringify(bootstrapConfig(payload), null, 2)}\n`, 'utf8');
-        const scriptPath = path.join(stage, 'tekit-eng-bootstrap');
-        fs.writeFileSync(scriptPath, bootstrapScript(), 'utf8');
-        const engScriptPath = path.join(stage, 'tekit-eng');
-        fs.writeFileSync(engScriptPath, activationScript(payload.selfApp.packageName), 'utf8');
-        const statusPath = path.join(stage, 'tekit-bootstrap-status.json');
-        fs.writeFileSync(statusPath, '', 'utf8');
+        fs.writeFileSync(
+            path.join(stage, 'tekit-bootstrap.json'),
+            `${JSON.stringify(bootstrapConfig(payload), null, 2)}\n`,
+            'utf8',
+        );
+        fs.writeFileSync(path.join(stage, 'tekit-eng-bootstrap'), bootstrapScript(), 'utf8');
+        fs.writeFileSync(
+            path.join(stage, 'tekit-eng'),
+            activationScript(payload.selfApp.packageName),
+            'utf8',
+        );
+        fs.writeFileSync(path.join(stage, 'tekit-bootstrap-status.json'), '', 'utf8');
 
-        const abi = await deviceAbi(adb);
-        const localCmdsrv = path.join(stage, 'tekit-cmdsrv');
-        fs.writeFileSync(localCmdsrv, extractApkEntry(apkPath, `assets/cmdsrv/${abi}/tekit-cmdsrv`));
-
-        log(`推送 APK 到 ${REMOTE_APK}`);
-        await pushFile(adb, apkPath, REMOTE_APK);
-        log(`推送 cmdsrv 到 ${REMOTE_CMDSRV}（${abi}）`);
-        await pushExecutable(adb, localCmdsrv, REMOTE_CMDSRV);
-
-        log(`推送 bootstrap 配置到 ${REMOTE_CONFIG}`);
-        await pushFile(adb, configPath, REMOTE_CONFIG);
-        log(`推送启动脚本到 ${REMOTE_SCRIPT}`);
-        await pushExecutable(adb, scriptPath, REMOTE_SCRIPT);
-        await pushExecutable(adb, engScriptPath, REMOTE_ENG_SCRIPT);
-
-        // The engineering app runs as uid 1000 and cannot create files in /data/local/tmp.
-        // Pre-create the status file writable by it; eng writes in place when its temp+rename
-        // fallback cannot create a sibling file.
-        await adb.push(statusPath, REMOTE_STATUS);
-        const statusMode = await adb.shell(`chmod 0666 ${quote(REMOTE_STATUS)}`);
-        if (statusMode.code !== 0) {
-            throw new Error(`chmod 0666 ${REMOTE_STATUS} 失败（exit ${statusMode.code}）: ${(statusMode.stderr || '').trim()}`);
-        }
-    } finally {
+        abi = await deviceAbi(adb);
+        fs.writeFileSync(
+            path.join(stage, 'tekit-cmdsrv'),
+            extractApkEntry(apkPath, `assets/cmdsrv/${abi}/tekit-cmdsrv`),
+        );
+        await pushBootstrapFiles(adb, stage, abi);
+    } catch (error) {
         fs.rmSync(stage, { recursive: true, force: true });
+        throw error;
     }
 
     log('启动 shell 身份的 adb daemon');
@@ -416,10 +434,14 @@ async function run(config) {
                 rebooting = true;
                 try {
                     await rebootAndWait(discovery, adb, selected.serial);
-                    await markRebooted(adb);
                 } finally {
                     rebooting = false;
                 }
+                // /data/local/tmp is on userdata and normally survives; re-push anyway so
+                // an OEM cleaner that wipes it does not leave eng without its inputs.
+                log('重启后重新推送 APK、cmdsrv、配置与脚本');
+                await pushBootstrapFiles(adb, stage, abi);
+                await markRebooted(adb);
                 log('重启后重新启动 shell 身份的 adb daemon');
                 await startShellDaemon(adb);
                 log('重启后重新打开工程模式启动 eng');
@@ -447,6 +469,7 @@ async function run(config) {
         log('安装完成后 App 会自动接管；保持设备联网直到 App 成功连接 eng。');
     } finally {
         clearInterval(setpropTimer);
+        fs.rmSync(stage, { recursive: true, force: true });
     }
 }
 
