@@ -36,7 +36,7 @@ for (const [name, file] of examples) {
 
 fs.rmSync(staging, { recursive: true, force: true });
 fs.mkdirSync(path.join(payload, 'boot'), { recursive: true });
-fs.mkdirSync(path.join(payload, 'config.examples'), { recursive: true });
+fs.mkdirSync(path.join(payload, 'data', 'config.examples'), { recursive: true });
 fs.mkdirSync(path.join(payload, 'data', 'server', 'apps', 'app.tekit'), { recursive: true });
 
 for (const entry of ['server', 'network', 'installer', 'chunks']) {
@@ -45,7 +45,7 @@ for (const entry of ['server', 'network', 'installer', 'chunks']) {
 fs.copyFileSync(path.join(root, 'boot', 'README.md'), path.join(payload, 'boot', 'README.md'));
 fs.copyFileSync(apk, path.join(payload, 'data', 'server', 'apps', 'app.tekit', '1.apk'));
 for (const [name, file] of examples) {
-    fs.copyFileSync(file, path.join(payload, 'config.examples', name));
+    fs.copyFileSync(file, path.join(payload, 'data', 'config.examples', name));
 }
 fs.copyFileSync(path.join(root, 'docs', 'server.md'), path.join(payload, 'README-server.md'));
 fs.copyFileSync(path.join(root, 'docs', 'bootstrap.md'), path.join(payload, 'README-bootstrap.md'));
@@ -71,7 +71,7 @@ fs.writeFileSync(
 \`\`\`
 boot/                  server, network, installer bundles
 data/server/apps/      tekit APK（server 启动时自动加载）
-config.examples/       三个模块的配置示例
+data/config.examples/  三个模块的配置示例
 \`\`\`
 
 部署时把本目录放在部署根：
@@ -83,8 +83,8 @@ config.examples/       三个模块的配置示例
     config/server.json
     config/network.json
     config/installer.json
+    config.examples/
     server/apps/app.tekit/1.apk
-  config.examples/
 \`\`\`
 
 解包：
@@ -94,14 +94,14 @@ mkdir -p <deploy>
 tar --zstd -xf tekit.tar.zst -C <deploy> --strip-components=1
 \`\`\`
 
-APK 已经在 \`data/server/apps/app.tekit/1.apk\`，不需要再复制。把 \`config.examples/*.json\`
+APK 已经在 \`data/server/apps/app.tekit/1.apk\`，不需要再复制。把 \`data/config.examples/*.json\`
 复制为 \`data/config/*.json\` 并修改地址：
 
 \`\`\`bash
 mkdir -p data/config
-cp config.examples/server.json data/config/server.json
-cp config.examples/network.json data/config/network.json
-cp config.examples/installer.json data/config/installer.json
+cp data/config.examples/server.json data/config/server.json
+cp data/config.examples/network.json data/config/network.json
+cp data/config.examples/installer.json data/config/installer.json
 \`\`\`
 
 然后启动：
