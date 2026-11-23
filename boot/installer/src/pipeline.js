@@ -9,7 +9,7 @@ const zlib = require('node:zlib');
 const { Adb, resolveAdb, shellQuote } = require('./adb');
 const { runBootstrap } = require('./uiautomator');
 const { download, requestJson } = require('./http');
-const { analyzeApk } = require('../../server/src/apk');
+const { analyzeApk } = require('../../catalog/src/apk');
 const { waitForPhase } = require('./status');
 
 const REMOTE_DIR = '/data/local/tmp/tekit';

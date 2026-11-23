@@ -1,15 +1,15 @@
 'use strict';
 
-// The only configuration source is `<data>/config/server.json`. The config
-// file's grandparent is the data root and the server state lives in
-// `<data>/server`. There are no command-line arguments.
+// The only configuration source is `<data>/config/catalog.json`. The config
+// file's grandparent is the data root and catalog state lives in
+// `<data>/catalog`. There are no command-line arguments.
 
 const fs = require('node:fs');
 const path = require('node:path');
 
 const { ValidationError, fail, expectObject, expectKeys, stringField, integerField } = require('./wire');
 
-const CONFIG_RELATIVE_PATH = path.join('data', 'config', 'server.json');
+const CONFIG_RELATIVE_PATH = path.join('data', 'config', 'catalog.json');
 const CONFIG_FIELDS = ['listen', 'publicUrl'];
 const LISTEN_FIELDS = ['host', 'port'];
 
@@ -86,7 +86,7 @@ function parseConfig(raw, absolutePath) {
     return {
         configPath: absolutePath,
         dataRoot,
-        dataDir: path.join(dataRoot, 'server'),
+        dataDir: path.join(dataRoot, 'catalog'),
         listen: { host, port },
         publicUrl,
     };

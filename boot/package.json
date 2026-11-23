@@ -3,9 +3,9 @@
   "private": true,
   "version": "0.1.0",
   "packageManager": "pnpm@12.21.0",
-  "description": "tekit boot-side Node.js services: server, external boot network, installer",
+  "description": "tekit boot-side Node.js services: catalog, external boot network, installer",
   "scripts": {
-    "server": "node server/src/index.js",
+    "catalog": "node catalog/src/index.js",
     "network": "node network/src/index.js",
     "installer": "node installer/src/index.js",
     "build": "node scripts/build.js",

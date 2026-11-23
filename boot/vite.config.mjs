@@ -1,4 +1,4 @@
-import { builtinModules } from 'node:module';
+﻿import { builtinModules } from 'node:module';
 import { defineConfig } from 'vite';
 
 const external = new Set([
@@ -23,7 +23,7 @@ export default defineConfig({
         },
         rollupOptions: {
             input: {
-                server: 'server/src/index.js',
+                catalog: 'catalog/src/index.js',
                 network: 'network/src/index.js',
                 installer: 'installer/src/index.js',
             },

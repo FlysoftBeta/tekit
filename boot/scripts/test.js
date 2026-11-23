@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 
 const { spawnSync } = require('node:child_process');
 const path = require('node:path');
@@ -11,7 +11,7 @@ const generate = spawnSync(process.execPath, [path.join(__dirname, 'generate-cer
 if (generate.error) throw generate.error;
 if (generate.status !== 0) process.exit(generate.status ?? 1);
 
-for (const project of ['server', 'network', 'installer']) {
+for (const project of ['catalog', 'network', 'installer']) {
     const result = spawnSync(process.execPath, ['--test'], {
         cwd: path.join(root, project),
         stdio: 'inherit',

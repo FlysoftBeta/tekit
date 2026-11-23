@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 
 // The scanner is tested against generated package directories; a real signed
 // APK is not committed as a test artifact, so the analyzer is injected.

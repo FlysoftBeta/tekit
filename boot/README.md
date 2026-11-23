@@ -1,4 +1,4 @@
-# boot
+﻿# boot
 
 tekit 的 boot 侧：三个独立 Node.js 项目，pnpm workspace 管理。最终发布是一个 `tar.zst`，目标机只需要 Node.js，不需要安装依赖。
 
@@ -25,7 +25,7 @@ develop/release/
 三个模块都只读 `data/config/<module>.json`，不接受命令行参数：
 
 ```json
-// data/config/server.json
+// data/config/catalog.json
 {"listen":{"host":"0.0.0.0","port":8080},"publicUrl":"http://192.168.110.42:8080"}
 ```
 
@@ -36,17 +36,17 @@ develop/release/
 
 ```json
 // data/config/installer.json
-{"server":"http://192.168.110.42:8080","publicUrl":"https://tekit.example.com"}
+{"catalog":"http://192.168.110.42:8080","publicUrl":"https://tekit.example.com"}
 ```
 
 `installer.server` 是 installer 控制面地址；`installer.publicUrl` 是写入设备的 `DeviceConfig.serverUrl`，两者可以不同。配置只包含 listen、模块间地址与设备公开地址；证书、MDM 路由、下载前缀、VPN 包名、eng 本地 APK 端口都编译进代码。
 
 ## 数据
 
-server 的数据在 `data/server`：
+server 的数据在 `data/catalog`：
 
 ```
-data/server/
+data/catalog/
   apps/<package>/*.apk           server 拥有的 APK
 ```
 
@@ -76,7 +76,7 @@ node build.js package    # 用现有产物打包
 develop/release/out/tekit.tar.zst
 ```
 
-包含 `tekit/boot`（三个 Node 模块的 Vite bundle）、`tekit/data/server/apps/app.tekit/1.apk`、`tekit/data/config.examples/*.json` 与说明文档。目标机只需要 Node.js，不需要安装依赖；运行时配置从示例复制到 `data/config`。
+包含 `tekit/boot`（三个 Node 模块的 Vite bundle）、`tekit/data/catalog/apps/app.tekit/1.apk`、`tekit/data/config.examples/*.json` 与说明文档。目标机只需要 Node.js，不需要安装依赖；运行时配置从示例复制到 `data/config`。
 
 ## 运行
 
@@ -84,12 +84,12 @@ develop/release/out/tekit.tar.zst
 mkdir -p /opt/tekit
 tar --zstd -xf develop/release/out/tekit.tar.zst -C /opt/tekit --strip-components=1
 mkdir -p /opt/tekit/data/config
-cp /opt/tekit/data/config.examples/server.json /opt/tekit/data/config/server.json
+cp /opt/tekit/data/config.examples/catalog.json /opt/tekit/data/config/catalog.json
 cp /opt/tekit/data/config.examples/network.json /opt/tekit/data/config/network.json
 cp /opt/tekit/data/config.examples/installer.json /opt/tekit/data/config/installer.json
 
 cd /opt/tekit
-node boot/server/index.cjs
+node boot/catalog/index.cjs
 node boot/network/index.cjs
 node boot/installer/index.cjs
 ```

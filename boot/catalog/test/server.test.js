@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 
 // End-to-end HTTP tests against a real server on an ephemeral port.
 

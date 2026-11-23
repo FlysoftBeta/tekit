@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -16,7 +16,7 @@ function generateCertModule(target) {
 }
 
 for (const target of [
-    path.join(root, 'server', 'src', 'cert.data.js'),
+    path.join(root, 'catalog', 'src', 'cert.data.js'),
     path.join(root, 'network', 'src', 'cert.data.js'),
 ]) {
     generateCertModule(target);

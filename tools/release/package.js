@@ -8,7 +8,7 @@ const root = path.join(__dirname, '..', '..');
 const bootRelease = path.join(root, 'boot', 'release');
 const apk = path.join(root, 'android', 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');
 const examples = [
-    ['server.json', path.join(root, 'boot', 'server', 'config.example.json')],
+    ['catalog.json', path.join(root, 'boot', 'catalog', 'catalog.example.json')],
     ['network.json', path.join(root, 'boot', 'network', 'config.example.json')],
     ['installer.json', path.join(root, 'boot', 'installer', 'config.example.json')],
 ];
@@ -17,7 +17,7 @@ const archive = path.join(outputDir, 'tekit.tar.zst');
 const staging = path.join(outputDir, '.staging');
 const payload = path.join(staging, 'tekit');
 
-for (const entry of ['server/index.cjs', 'network/index.cjs', 'installer/index.cjs']) {
+for (const entry of ['catalog/index.cjs', 'network/index.cjs', 'installer/index.cjs']) {
     if (!fs.existsSync(path.join(bootRelease, entry))) {
         throw new Error(`boot release is incomplete: missing ${entry}; run: node build.js boot`);
     }
@@ -41,18 +41,17 @@ fs.rmSync(staging, { recursive: true, force: true });
 fs.mkdirSync(path.join(payload, 'boot'), { recursive: true });
 fs.mkdirSync(path.join(payload, 'apk'), { recursive: true });
 fs.mkdirSync(path.join(payload, 'data', 'config.examples'), { recursive: true });
-fs.mkdirSync(path.join(payload, 'data', 'server', 'apps', 'app.tekit'), { recursive: true });
+fs.mkdirSync(path.join(payload, 'data', 'catalog', 'apps'), { recursive: true });
 
-for (const entry of ['server', 'network', 'installer', 'chunks']) {
+for (const entry of ['catalog', 'network', 'installer', 'chunks']) {
     fs.cpSync(path.join(bootRelease, entry), path.join(payload, 'boot', entry), { recursive: true });
 }
 fs.copyFileSync(path.join(root, 'boot', 'README.md'), path.join(payload, 'boot', 'README.md'));
 fs.copyFileSync(apk, path.join(payload, 'apk', 'tekit.apk'));
-fs.copyFileSync(apk, path.join(payload, 'data', 'server', 'apps', 'app.tekit', '1.apk'));
 for (const [name, file] of examples) {
     fs.copyFileSync(file, path.join(payload, 'data', 'config.examples', name));
 }
-fs.copyFileSync(path.join(root, 'docs', 'server.md'), path.join(payload, 'README-server.md'));
+fs.copyFileSync(path.join(root, 'docs', 'server.md'), path.join(payload, 'README-catalog.md'));
 fs.copyFileSync(path.join(root, 'docs', 'bootstrap.md'), path.join(payload, 'README-bootstrap.md'));
 
 fs.writeFileSync(
@@ -63,7 +62,7 @@ fs.writeFileSync(
         version: '0.1.0',
         engines: { node: '>=18' },
         scripts: {
-            server: 'node boot/server/index.cjs',
+            catalog: 'node boot/catalog/index.cjs',
             network: 'node boot/network/index.cjs',
             installer: 'node boot/installer/index.cjs',
         },
@@ -74,8 +73,9 @@ fs.writeFileSync(
     `# tekit release
 
 \`\`\`
-boot/                  server, network, installer bundles
-data/server/apps/      tekit APK（server 启动时自动加载）
+boot/                  catalog, network, installer bundles
+apk/tekit.apk          installer 使用的 tekit 版本
+data/catalog/apps/     catalog 的第三方应用 APK
 data/config.examples/  三个模块的配置示例
 \`\`\`
 
@@ -84,12 +84,13 @@ data/config.examples/  三个模块的配置示例
 \`\`\`text
 <deploy>/
   boot/
+  apk/tekit.apk
   data/
-    config/server.json
+    config/catalog.json
     config/network.json
     config/installer.json
     config.examples/
-    server/apps/app.tekit/1.apk
+    catalog/apps/
 \`\`\`
 
 解包：
@@ -99,12 +100,12 @@ mkdir -p <deploy>
 tar --zstd -xf tekit.tar.zst -C <deploy> --strip-components=1
 \`\`\`
 
-APK 已经在 \`data/server/apps/app.tekit/1.apk\`，不需要再复制。把 \`data/config.examples/*.json\`
+APK 已经在 \`apk/tekit.apk\`，不需要再复制。把 \`data/config.examples/*.json\`
 复制为 \`data/config/*.json\` 并修改地址：
 
 \`\`\`bash
 mkdir -p data/config
-cp data/config.examples/server.json data/config/server.json
+cp data/config.examples/catalog.json data/config/catalog.json
 cp data/config.examples/network.json data/config/network.json
 cp data/config.examples/installer.json data/config/installer.json
 \`\`\`
@@ -113,7 +114,7 @@ cp data/config.examples/installer.json data/config/installer.json
 
 \`\`\`bash
 cd <deploy>
-node boot/server/index.cjs
+node boot/catalog/index.cjs
 node boot/network/index.cjs
 node boot/installer/index.cjs
 \`\`\`

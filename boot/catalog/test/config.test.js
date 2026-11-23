@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -9,21 +9,21 @@ const { configCandidates, findConfigFile, loadConfig, loadConfigFromSearch } = r
 const { withTempDir } = require('./support');
 
 const PACKAGE_DIR = path.join(__dirname, '..');
-const EXAMPLE_PATH = path.join(PACKAGE_DIR, 'config.example.json');
+const EXAMPLE_PATH = path.join(PACKAGE_DIR, 'catalog.example.json');
 
 function minimalConfig() {
     return { listen: { host: '127.0.0.1', port: 8080 }, publicUrl: 'http://192.168.1.10:8080' };
 }
 
-/** Writes `<root>/data/config/server.json` and returns its path. */
+/** Writes `<root>/data/config/catalog.json` and returns its path. */
 function writeConfig(root, raw) {
-    const configPath = path.join(root, 'data', 'config', 'server.json');
+    const configPath = path.join(root, 'data', 'config', 'catalog.json');
     fs.mkdirSync(path.dirname(configPath), { recursive: true });
     fs.writeFileSync(configPath, typeof raw === 'string' ? raw : `${JSON.stringify(raw, null, 2)}\n`);
     return configPath;
 }
 
-test('config.example.json is the minimal deployed config', () =>
+test('catalog.example.json is the minimal deployed config', () =>
     withTempDir(async (dir) => {
         const example = JSON.parse(fs.readFileSync(EXAMPLE_PATH, 'utf8'));
         assert.deepEqual(Object.keys(example).sort(), ['listen', 'publicUrl']);
@@ -40,24 +40,24 @@ test('derives the data root from the config location', () =>
     withTempDir((dir) => {
         const config = loadConfig(writeConfig(dir, minimalConfig()));
         assert.equal(config.dataRoot, path.join(dir, 'data'));
-        assert.equal(config.dataDir, path.join(dir, 'data', 'server'));
+        assert.equal(config.dataDir, path.join(dir, 'data', 'catalog'));
     }));
 
 test('searches cwd, then the repository data directory, then a packaged data directory', () =>
     withTempDir((dir) => {
         const cwd = path.join(dir, 'run');
-        const dirname = path.join(dir, 'repo', 'boot', 'server', 'src');
+        const dirname = path.join(dir, 'repo', 'boot', 'catalog', 'src');
         assert.deepEqual(configCandidates({ cwd, dirname }), [
-            path.join(cwd, 'data', 'config', 'server.json'),
-            path.join(dir, 'repo', 'data', 'config', 'server.json'),
-            path.join(dir, 'repo', 'boot', 'data', 'config', 'server.json'),
+            path.join(cwd, 'data', 'config', 'catalog.json'),
+            path.join(dir, 'repo', 'data', 'config', 'catalog.json'),
+            path.join(dir, 'repo', 'boot', 'data', 'config', 'catalog.json'),
         ]);
     }));
 
 test('finds the first existing config and derives its data directory', () =>
     withTempDir(async (dir) => {
         const cwd = path.join(dir, 'run');
-        const dirname = path.join(dir, 'repo', 'boot', 'server', 'src');
+        const dirname = path.join(dir, 'repo', 'boot', 'catalog', 'src');
         const repoConfig = writeConfig(path.join(dir, 'repo'), { ...minimalConfig(), publicUrl: 'http://repo.test' });
         const bootConfig = writeConfig(path.join(dir, 'repo', 'boot'), {
             ...minimalConfig(),
@@ -70,7 +70,7 @@ test('finds the first existing config and derives its data directory', () =>
 
         fs.rmSync(cwdConfig);
         assert.equal(findConfigFile({ cwd, dirname }), repoConfig);
-        assert.equal(loadConfigFromSearch({ cwd, dirname }).dataDir, path.join(dir, 'repo', 'data', 'server'));
+        assert.equal(loadConfigFromSearch({ cwd, dirname }).dataDir, path.join(dir, 'repo', 'data', 'catalog'));
 
         fs.rmSync(repoConfig);
         assert.equal(findConfigFile({ cwd, dirname }), bootConfig);
@@ -132,7 +132,7 @@ test('reports missing and malformed config files', () =>
         assert.throws(() => loadConfig(path.join(dir, 'missing.json')), /config file not found: .*missing\.json/);
 
         const configPath = writeConfig(dir, '{"listen":');
-        assert.throws(() => loadConfig(configPath), /invalid .*server\.json: /);
+        assert.throws(() => loadConfig(configPath), /invalid .*catalog\.json: /);
     }));
 
 test('tolerates a UTF-8 BOM from Windows editors', () =>

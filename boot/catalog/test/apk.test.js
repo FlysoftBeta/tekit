@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 
 // The analyzer is tested against generated ZIP structures; a real signed APK is
 // not committed as a test artifact.
