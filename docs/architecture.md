@@ -160,7 +160,7 @@ VPN 是运行在 App 进程里的"App 侧 daemon"，由 App 自己管理，不�
 ```
 
 - mihomo（Clash Meta）用 Go 编成 `libmihomo.so`，在 App 进程内运行，直接接管 VpnService 的 TUN fd（`tun.file-descriptor`）。协议栈只有这一套；没有订阅时也运行，此时规则只有 MITM 分流和 `MATCH,DIRECT`。
-- App 自身不经过 VPN（允许名单只有两个 MDM 包；`VpnService.Builder` 不能同时混用 allowed/disallowed），所以进程内 mihomo 的出站连接、MitmServer 的直连都不会回环，不需要 `protect()`。
+- App 自身不经过 VPN（`addDisallowedApplication(app.tekit)`），所以进程内 mihomo 的出站连接、MitmServer 的直连都不会回环，不需要 `protect()`；其余所有应用都默认进入 VPN。
 - 开启 sniffer（TLS/HTTP），域名规则在客户端直接连 IP 时也能命中；DNS 走 mihomo（fake-ip，`dns-hijack any:53`）。
 - TUN：`172.19.0.1/30`、`fdfe:dcba:9876::1/126`，路由 `0.0.0.0/0`、`::/0`，DNS `172.19.0.2`，MTU 9000。
 
@@ -192,7 +192,7 @@ Go 侧拿到用户 profile（订阅 YAML 原文）和 `CoreOverrides`，合成�
 ### 生命周期与 Always-on
 
 - `VpnController`（App 进程单例）是 VPN 状态的唯一所有者：`Stopped`、`Starting`、`Running(controller, secret, mitmPort)`、`Failed(message)`。启动顺序 MitmServer → `Builder.establish()` → `detachFd` 交给 mihomo；停止按相反顺序，`MihomoCore.stop()` 负责关闭 TUN fd。
-- 分应用固定为 `com.iflytek.mdmstore`、`com.iflytek.mdmservice`；不再有 `ALL`/`ALLOW`/`DISALLOW` 配置。两个包任一未安装时 VPN 启动失败。
+- 分应用固定为“整机除 app.tekit”；不再有 `ALL`/`ALLOW`/`DISALLOW` 配置。App 自身被 disallow，其他所有包默认进入 TUN。
 - 系统以 Always-on 拉起服务（`onStartCommand` 收到 `VpnService.SERVICE_INTERFACE`）或用户在 App 里启动时，都按固定名单启动；`onRevoke` 停止。服务以 `specialUse`（子类型 `vpn`）类型前台运行，并只有一条空白通知。
 - Always-on 和 Block connections 由用户在系统 VPN 设置里手动开启；App 通过 `Settings.Secure` 的 `always_on_vpn_app`、`always_on_vpn_lockdown` 检查，未开启时打开系统 VPN 设置页。App 不调用 `IVpnManager`，也不使用 appops 私有接口。
 - 被否决：由 eng 自动设置 Always-on；只写 `Settings.Secure` 试图立即生效；私有 `IVpnManager` 接口。
@@ -244,7 +244,7 @@ Go 侧拿到用户 profile（订阅 YAML 原文）和 `CoreOverrides`，合成�
 - `daemon`（Android library）：`app.tekit.daemon.{common,eng,adb}` 的 Kotlin 代码（eng/adb 入口、bootstrap 与 `LocalApkServer`），以及 `src/main/cpp` 的静态 C `cmdsrv/cmdsrvpriv`（`main.c`、`cmdsrv.c`、`priv.c`、`mdm.c`、`proto.c`、`third_party/sqlite3.c`）。CMake 构建 arm64-v8a/x86_64 可执行文件，Gradle 复制到 assets；boot installer 从 APK 提取并推送到 `/data/local/tmp/tekit-cmdsrv`，eng 不负责部署。
 - `mitm`（Kotlin/JVM）：路由表、内置 MDM 路由、APK 文件路由、证书加载、CONNECT/透明两种模式的 MitmServer。依赖 OkHttp。
 - `mihomo`（Android library）：Go 源码（`src/main/go`）编成各 ABI 的 `libmihomo.so`，Kotlin 门面 `MihomoCore`。需要 Go 与 NDK。
-- `vpn`（Android library）：VpnService、`VpnController`、固定 MDM 分应用、设备配置存储、mihomo 配置与系统更新窗口。
+- `vpn`（Android library）：VpnService、`VpnController`、整机 VPN（仅排除自身）、设备配置存储、mihomo 配置与系统更新窗口。
 - `app`（Compose）：`implementation(bridge, vpn)`、`runtimeOnly(daemon)`。App 代码在编译期看不到 daemon 内部；eng/adb 的 Kotlin 类随 APK 打包供 `app_process` 加载，C 二进制作为 asset 随 APK 分发。
 
 ## App

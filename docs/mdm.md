@@ -49,9 +49,10 @@ tekit 通过目标机上的 MDM 应用（`com.iflytek.mdmstore`、`com.iflytek.m
 
 ## 代理
 
-被代理的包固定为 `com.iflytek.mdmstore`、`com.iflytek.mdmservice`；App 自身不走 VPN。不再有用户可配置的 ALL/ALLOW/DISALLOW 模式。
+VPN 接管整机流量：除 App 自身外，所有应用都进入 TUN。App 自身用 `addDisallowedApplication(app.tekit)` 排除，避免 mihomo/MITM 的 socket 回环；没有 `addAllowedApplication` 名单。
 
 - 必须由用户在系统 VPN 设置里手动开启 Always-on VPN 与 Block connections；App 只读 `Settings.Secure` 检查并引导，不调用 `IVpnManager`。
+- lockdown 是设备级：VPN 不在时整机断网，这是刻意选择，不再声称“只影响两个 MDM 应用”。
 - mihomo 规则把 MITM 路由表里的域名全部转到 `tekit-mitm` 出站；MITM 按 `RouteTable` 处理：
   - MDM 控制接口：mock / reject / passthrough（见 `BuiltinMitm`）。
   - APK 下载路径：读本地文件返回。

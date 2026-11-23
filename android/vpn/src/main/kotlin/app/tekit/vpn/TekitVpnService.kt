@@ -162,12 +162,12 @@ class TekitVpnService : VpnService() {
     }
 
     private fun applyAppFilter(builder: Builder) {
-        for (appPackage in vpnAllowedPackages()) {
-            try {
-                builder.addAllowedApplication(appPackage)
-            } catch (error: PackageManager.NameNotFoundException) {
-                throw RpcException(ErrorCode.BAD_REQUEST, "MDM app $appPackage is not installed", error)
-            }
+        // Capture every app. tekit itself is excluded so its server/MITM sockets do not loop
+        // back into the tunnel; lockdown still applies to all other apps.
+        try {
+            builder.addDisallowedApplication(packageName)
+        } catch (error: PackageManager.NameNotFoundException) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "cannot exclude $packageName from the VPN", error)
         }
     }
 
