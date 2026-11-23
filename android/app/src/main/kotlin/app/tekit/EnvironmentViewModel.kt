@@ -3,34 +3,62 @@ package app.tekit
 import android.app.Application
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import app.tekit.vpn.VpnController
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal data class EnvironmentUiState(
     val vpnConsentRequired: Boolean = false,
     val alwaysOnPackage: String? = null,
     val lockdown: Boolean = false,
+    val vpnSetup: VpnSetup? = null,
 )
 
-/** Reads the environment facts that live in system settings; the UI owns applying them. */
+/** Reads the environment facts that live in system settings and the VPN prerequisites. */
 internal class EnvironmentViewModel(application: Application) : AndroidViewModel(application) {
     private val mutableState = MutableStateFlow(EnvironmentUiState())
     val state: StateFlow<EnvironmentUiState> = mutableState.asStateFlow()
+    private var refreshing = false
+    private var refreshPending = false
 
     init {
         refresh()
+        viewModelScope.launch {
+            ProductRuntime.config.collect { refresh() }
+        }
     }
 
     fun refresh() {
+        if (refreshing) {
+            refreshPending = true
+            return
+        }
+        refreshing = true
         val context = getApplication<Application>()
-        val secure = context.contentResolver
-        mutableState.value = EnvironmentUiState(
-            vpnConsentRequired = VpnController.consentIntent(context) != null,
-            alwaysOnPackage = Settings.Secure.getString(secure, ALWAYS_ON_VPN_APP)?.takeIf { it.isNotBlank() },
-            lockdown = Settings.Secure.getString(secure, ALWAYS_ON_VPN_LOCKDOWN) == "1",
-        )
+        viewModelScope.launch {
+            try {
+                mutableState.value = withContext(Dispatchers.IO) {
+                    val secure = context.contentResolver
+                    EnvironmentUiState(
+                        vpnConsentRequired = VpnController.consentIntent(context) != null,
+                        alwaysOnPackage = Settings.Secure.getString(secure, ALWAYS_ON_VPN_APP)?.takeIf { it.isNotBlank() },
+                        lockdown = Settings.Secure.getString(secure, ALWAYS_ON_VPN_LOCKDOWN) == "1",
+                        vpnSetup = VpnSetupCheck.check(context, ProductRuntime.config.value),
+                    )
+                }
+            } finally {
+                refreshing = false
+                if (refreshPending) {
+                    refreshPending = false
+                    refresh()
+                }
+            }
+        }
     }
 
     private companion object {

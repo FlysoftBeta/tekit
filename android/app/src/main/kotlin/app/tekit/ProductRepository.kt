@@ -12,7 +12,6 @@ import app.tekit.protocol.WireJson
 import app.tekit.vpn.DeviceConfigStore
 import java.io.File
 import java.io.IOException
-import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -65,6 +64,10 @@ internal class ProductRepository(private val application: Application) {
         EngConnection.call(Methods.EngMdmUpsert, record)
     }
 
+    suspend fun upsert(app: MdmApp) {
+        EngConnection.call(Methods.EngMdmUpsert, app)
+    }
+
     suspend fun remove(packageName: String) {
         EngConnection.call(Methods.EngMdmRemove, app.tekit.protocol.PackageParams(packageName))
     }
@@ -75,7 +78,7 @@ internal class ProductRepository(private val application: Application) {
         val target = directory.resolve("${app.md5}.apk")
         if (target.isFile && target.length() == app.size) {
             val existing = try {
-                md5(target)
+                md5Hex(target)
             } catch (failure: IOException) {
                 null
             }
@@ -96,11 +99,11 @@ internal class ProductRepository(private val application: Application) {
                     response.body.byteStream().copyTo(output)
                 }
             }
-            val md5 = md5(temp)
-            if (md5 != app.md5) {
+            val actual = md5Hex(temp)
+            if (actual != app.md5) {
                 throw RpcException(
                     ErrorCode.IO_ERROR,
-                    "APK MD5 mismatch: server says ${app.md5}, downloaded $md5",
+                    "APK MD5 mismatch: server says ${app.md5}, downloaded $actual",
                 )
             }
             if (temp.length() != app.size) {
@@ -156,16 +159,4 @@ internal class ProductRepository(private val application: Application) {
         return RpcException(code, "server answered ${response.code} for $url${detail?.let { ": $it" }.orEmpty()}")
     }
 
-    private fun md5(file: File): String {
-        val digest = MessageDigest.getInstance("MD5")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                digest.update(buffer, 0, read)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
-    }
 }

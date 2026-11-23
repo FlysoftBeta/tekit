@@ -12,6 +12,15 @@ val keystoreProperties = Properties().apply {
     }
 }
 
+val defaultMitmPem = rootProject.file("../develop/release/cert/iflytek.pem")
+    .takeIf { it.isFile }
+    ?.readText()
+    ?.replace("\\", "\\\\")
+    ?.replace("\"", "\\\"")
+    ?.replace("\r", "")
+    ?.replace("\n", "\\n")
+    ?: ""
+
 android {
     namespace = "app.tekit"
     compileSdk = 37
@@ -20,12 +29,14 @@ android {
         applicationId = "app.tekit"
         minSdk = 28
         targetSdk = 37
-        versionCode = 11
-        versionName = "0.11"
+        versionCode = 12
+        versionName = "0.12"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "DEFAULT_MITM_PEM", "\"$defaultMitmPem\"")
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     signingConfigs {
         if (keystorePropertiesFile.isFile) {
@@ -58,6 +69,7 @@ dependencies {
     implementation(project(":bridge"))
     implementation(project(":protocol"))
     implementation(project(":vpn"))
+    implementation(project(":mihomo"))
     runtimeOnly(project(":daemon"))
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.material3)

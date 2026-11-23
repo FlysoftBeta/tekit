@@ -1,15 +1,9 @@
 package app.tekit
 
 import android.content.ClipData
-import android.content.Intent
-import android.provider.Settings
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -24,7 +18,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
@@ -36,66 +29,38 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.NodeIds
 import app.tekit.ui.DetailTopBar
 import app.tekit.ui.SectionCard
-import app.tekit.ui.labelRes
-import app.tekit.vpn.VpnController
-import app.tekit.vpn.VpnState
 import kotlinx.coroutines.launch
 
-private val runningSteps = setOf(
-    ActivationStep.OPENING_ENGINEER_MODE,
-    ActivationStep.DEBUG_LOG,
-    ActivationStep.ADB_SHELL,
-    ActivationStep.SCRIPT_PATH,
-    ActivationStep.START,
-    ActivationStep.WAITING_ENG,
-)
-
 @Composable
-internal fun EnvironmentScreen(onBack: () -> Unit, onMihomo: () -> Unit) {
+internal fun EnvironmentScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    val environment: EnvironmentViewModel = viewModel()
-    val environmentState by environment.state.collectAsStateWithLifecycle()
     val activation by EngineerModeActivation.state.collectAsStateWithLifecycle()
     val engState by EngConnection.state.collectAsStateWithLifecycle()
-    val vpnState by VpnController.state.collectAsStateWithLifecycle()
-    val config by ProductRuntime.config.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                EngineerModeActivation.refreshEnabled(context)
-                environment.refresh()
-            }
+            if (event == Lifecycle.Event.ON_RESUME) EngineerModeActivation.refreshEnabled(context)
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     BackHandler(onBack = onBack)
-    val consentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        environment.refresh()
-    }
-    val authorize = {
-        val intent = VpnController.consentIntent(context)
-        if (intent == null) {
-            environment.refresh()
-        } else {
-            consentLauncher.launch(intent)
-        }
-    }
     Scaffold(topBar = { DetailTopBar(R.string.environment_title, onBack) }) { padding ->
         LazyColumn(
-            modifier = Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize(),
+            modifier = Modifier
+                .padding(padding)
+                .consumeWindowInsets(padding)
+                .fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
                 EngineerModeCard(
-                    connected = engState.connection is Connection.Connected,
+                    daemon = engState.daemonStatus(),
                     engUid = engState.topology?.nodes?.firstOrNull { it.id == NodeIds.ENG }?.uid,
                     activation = activation,
                     onAccessibility = { EngineerModeActivation.openAccessibilitySettings(context) },
@@ -106,52 +71,42 @@ internal fun EnvironmentScreen(onBack: () -> Unit, onMihomo: () -> Unit) {
                 )
             }
             item { ManualGuideCard() }
-            item {
-                VpnCard(
-                    state = vpnState,
-                    consentRequired = environmentState.vpnConsentRequired,
-                    configured = config != null,
-                    onAuthorize = authorize,
-                    onStart = { VpnController.start(context) },
-                    onStop = { VpnController.stop(context) },
-                )
-            }
-            item {
-                AlwaysOnCard(
-                    state = environmentState,
-                    onOpenSettings = {
-                        context.startActivity(
-                            Intent(Settings.ACTION_VPN_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    },
-                )
-            }
-            item { MihomoCard(onMihomo) }
         }
     }
 }
 
 @Composable
 private fun EngineerModeCard(
-    connected: Boolean,
+    daemon: DaemonStatus,
     engUid: Int?,
     activation: ActivationState,
     onAccessibility: () -> Unit,
     onActivate: () -> Unit,
 ) {
-    val engLabel = when {
-        !connected -> stringResource(R.string.status_disconnected)
-        engUid != null -> stringResource(R.string.environment_eng_uid, engUid)
-        else -> stringResource(R.string.status_connected)
-    }
-    SectionCard(stringResource(R.string.environment_eng_title)) {
+    SectionCard(stringResource(R.string.environment_daemon_title)) {
         Text(
-            text = engLabel,
-            color = if (connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            text = when {
+                daemon is DaemonStatus.Disconnected -> stringResource(R.string.daemon_status_disconnected)
+                daemon is DaemonStatus.Abnormal -> stringResource(R.string.daemon_status_abnormal)
+                engUid != null -> stringResource(R.string.environment_daemon_uid, engUid)
+                else -> stringResource(R.string.daemon_status_connected)
+            },
+            color = when (daemon) {
+                DaemonStatus.Disconnected -> MaterialTheme.colorScheme.onSurfaceVariant
+                DaemonStatus.Connected -> MaterialTheme.colorScheme.primary
+                is DaemonStatus.Abnormal -> MaterialTheme.colorScheme.error
+            },
             style = MaterialTheme.typography.bodyLarge,
         )
+        if (daemon is DaemonStatus.Abnormal && daemon.detail != null) {
+            Text(
+                text = daemon.detail,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
         Text(
-            text = stringResource(R.string.environment_eng_hint),
+            text = stringResource(R.string.environment_daemon_hint),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
         )
@@ -221,99 +176,11 @@ private fun ManualGuideCard() {
     }
 }
 
-@Composable
-private fun VpnCard(
-    state: VpnState,
-    consentRequired: Boolean,
-    configured: Boolean,
-    onAuthorize: () -> Unit,
-    onStart: () -> Unit,
-    onStop: () -> Unit,
-) {
-    SectionCard(stringResource(R.string.environment_vpn_title)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = stringResource(state.labelRes()),
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.bodyLarge,
-            )
-        }
-        if (state is VpnState.Failed) {
-            Text(state.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-        }
-        Text(
-            text = stringResource(
-                if (consentRequired) R.string.environment_vpn_consent_required else R.string.environment_vpn_consent_granted,
-            ),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall,
-        )
-        if (!configured) {
-            Text(
-                text = stringResource(R.string.environment_vpn_unconfigured),
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (consentRequired) {
-                Button(onClick = onAuthorize) {
-                    Text(stringResource(R.string.environment_vpn_authorize))
-                }
-            }
-            when (state) {
-                is VpnState.Running -> Button(onClick = onStop) {
-                    Text(stringResource(R.string.environment_vpn_stop))
-                }
-                is VpnState.Starting -> Button(onClick = {}, enabled = false) {
-                    Text(stringResource(R.string.vpn_starting))
-                }
-                else -> Button(onClick = onStart, enabled = !consentRequired && configured) {
-                    Text(stringResource(R.string.environment_vpn_start))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AlwaysOnCard(state: EnvironmentUiState, onOpenSettings: () -> Unit) {
-    val context = LocalContext.current
-    val current = state.alwaysOnPackage
-    val packageLabel = when {
-        current == null -> stringResource(R.string.environment_always_on_unset)
-        current == context.packageName -> context.getString(R.string.app_name)
-        else -> current
-    }
-    SectionCard(stringResource(R.string.environment_always_on_title)) {
-        Text(stringResource(R.string.environment_always_on_current, packageLabel))
-        Text(
-            stringResource(
-                R.string.environment_always_on_lockdown,
-                stringResource(if (state.lockdown) R.string.status_on else R.string.status_off),
-            ),
-        )
-        Text(
-            text = stringResource(R.string.environment_always_on_hint),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall,
-        )
-        Button(onClick = onOpenSettings) {
-            Text(stringResource(R.string.environment_open_vpn_settings))
-        }
-    }
-}
-
-@Composable
-private fun MihomoCard(onMihomo: () -> Unit) {
-    SectionCard(stringResource(R.string.environment_mihomo_title)) {
-        Text(
-            text = stringResource(R.string.environment_mihomo_hint),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall,
-        )
-        Button(onClick = onMihomo) {
-            Text(stringResource(R.string.environment_mihomo_edit))
-        }
-    }
-}
+private val runningSteps = setOf(
+    ActivationStep.OPENING_ENGINEER_MODE,
+    ActivationStep.DEBUG_LOG,
+    ActivationStep.ADB_SHELL,
+    ActivationStep.SCRIPT_PATH,
+    ActivationStep.START,
+    ActivationStep.WAITING_ENG,
+)

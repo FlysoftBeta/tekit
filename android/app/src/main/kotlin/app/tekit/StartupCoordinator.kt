@@ -41,7 +41,10 @@ internal object StartupCoordinator {
         if (VpnController.consentIntent(context) != null) return
         scope.launch {
             // The configuration may still be adopting from eng when the UI first composes.
-            withTimeoutOrNull(CONFIG_WAIT_MS) { ProductRuntime.config.first { it != null } } ?: return@launch
+            val config = withTimeoutOrNull(CONFIG_WAIT_MS) {
+                ProductRuntime.config.first { it != null }
+            } ?: return@launch
+            if (!VpnSetupCheck.check(context, config).ready) return@launch
             if (VpnController.state.value !is VpnState.Stopped) return@launch
             VpnController.start(context)
         }

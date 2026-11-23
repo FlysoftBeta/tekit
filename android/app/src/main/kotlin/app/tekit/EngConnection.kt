@@ -65,24 +65,24 @@ object EngConnection {
                         attachment.unlink()
                     }
                 }
-                Log.w(TAG, "Unable to attach to eng", e)
+                Log.w(TAG, "Unable to attach to Daemon", e)
             }
         }
     }
 
     suspend fun <P, R> call(method: Method<P, R>, params: P): R = withContext(Dispatchers.IO) {
         val connection = state.value.connection as? Connection.Connected
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "eng is not connected")
+            ?: throw RpcException(ErrorCode.UNAVAILABLE, "Daemon is not connected")
         val paramsJson = encodeJson(method.params, params).toString()
         val reply = try {
             connection.service.call(method.name, paramsJson)
         } catch (e: RemoteException) {
-            throw RpcException(ErrorCode.DISCONNECTED, "eng Binder call failed: ${e.message}", e)
-        } ?: throw RpcException(ErrorCode.PROTOCOL, "eng returned no reply")
+            throw RpcException(ErrorCode.DISCONNECTED, "Daemon Binder call failed: ${e.message}", e)
+        } ?: throw RpcException(ErrorCode.PROTOCOL, "Daemon returned no reply")
         when (val frame = FrameCodec.decode(reply)) {
             is Frame.Response -> method.decodeResult(frame.result)
             is Frame.Failure -> throw RpcException.of(frame.error)
-            else -> throw RpcException(ErrorCode.PROTOCOL, "eng returned an unexpected frame")
+            else -> throw RpcException(ErrorCode.PROTOCOL, "Daemon returned an unexpected frame")
         }
     }
 

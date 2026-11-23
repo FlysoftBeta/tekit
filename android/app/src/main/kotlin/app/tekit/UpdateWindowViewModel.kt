@@ -73,7 +73,7 @@ internal class UpdateWindowViewModel(application: Application) : AndroidViewMode
                 val window = EngConnection.call(Methods.EngSetSystemUpdateWindow, true)
                 if (!window.active) {
                     mutableState.update {
-                        it.copy(busy = false, failure = RpcException(ErrorCode.INTERNAL, app.getString(R.string.home_updates_refused)).toError())
+                        it.copy(busy = false, failure = RpcException(ErrorCode.INTERNAL, app.getString(R.string.settings_updates_refused)).toError())
                     }
                     return@launch
                 }

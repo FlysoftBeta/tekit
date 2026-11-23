@@ -5,6 +5,8 @@ import android.util.Log
 import app.tekit.protocol.BootstrapPhase
 import app.tekit.protocol.AppConfig
 import app.tekit.protocol.Methods
+import app.tekit.protocol.MitmCert
+import app.tekit.protocol.MitmConfig
 import app.tekit.protocol.RpcException
 import app.tekit.vpn.DeviceConfigStore
 import app.tekit.vpn.VpnController
@@ -20,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * App-side owner of the device configuration. It adopts the bootstrap configuration from eng
@@ -48,7 +51,7 @@ object ProductRuntime {
         this.application = application
         scope.launch {
             mutableConfig.value = try {
-                store.read()
+                store.read()?.let(::withDefaults)
             } catch (failure: IllegalStateException) {
                 Log.e(TAG, "Corrupt device config", failure)
                 null
@@ -60,7 +63,7 @@ object ProductRuntime {
             EngConnection.state.map { it.connection is Connection.Connected }.distinctUntilChanged().collect { connected ->
                 if (connected) {
                     configLoaded.await()
-                    adoptBootstrap()
+                    if (mutableConfig.value == null) adoptBootstrap()
                 }
             }
         }
@@ -84,14 +87,30 @@ object ProductRuntime {
     }
 
     private fun save(config: AppConfig) {
-        store.save(config)
-        mutableConfig.value = config
+        val effective = withDefaults(config)
+        store.save(effective)
+        mutableConfig.value = effective
         bootstrapHandled = false
+    }
+
+    /** Persists App-side settings such as catalogs. */
+    suspend fun updateConfig(config: AppConfig) {
+        withContext(Dispatchers.IO) { save(config) }
+    }
+
+    /** Missing app-side fields get compiled defaults. */
+    private fun withDefaults(config: AppConfig): AppConfig {
+        if (config.mitm.certs.isNotEmpty() || BuildConfig.DEFAULT_MITM_PEM.isEmpty()) return config
+        return config.copy(
+            mitm = MitmConfig(
+                listOf(MitmCert("*.changyan.com", BuildConfig.DEFAULT_MITM_PEM)),
+            ),
+        )
     }
 
     private suspend fun adoptBootstrap() {
         val config = try {
-            EngConnection.call(Methods.EngBootstrapConfig, Unit).appConfig
+            withDefaults(EngConnection.call(Methods.EngBootstrapConfig, Unit).appConfig)
         } catch (failure: RpcException) {
             if (failure.code != app.tekit.protocol.ErrorCode.NOT_FOUND) {
                 Log.w(TAG, "Could not read the bootstrap config", failure)
