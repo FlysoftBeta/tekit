@@ -87,12 +87,23 @@ data class CatalogApp(
     val rating: Int,
     val signature: String,
     val md5: String,
+    val iconUrl: String? = null,
+    val apkUrl: String? = null,
+    val source: String? = null,
 )
 
 @Serializable
-data class Catalog(val apps: List<CatalogApp>)
+data class Catalog(val apps: List<CatalogApp>, val name: String? = null)
 
-/** Everything the App needs after bootstrap. Persisted by the App and owned by it afterwards. */
+/** App-side configuration; missing fields use these defaults. */
+@Serializable
+data class AppConfig(
+    val catalogs: List<String> = emptyList(),
+    val download: DownloadConfig = DownloadConfig("https", "api.changyan.com", "/tekit/apk/"),
+    val mitm: MitmConfig = MitmConfig(emptyList()),
+)
+
+/** Legacy bootstrap shape retained only for migration; new code uses [AppConfig]. */
 @Serializable
 data class DeviceConfig(
     val serverUrl: String,
@@ -118,20 +129,12 @@ data class BootstrapConfig(
     val version: Int,
     val config: DeviceConfig,
     val selfApp: MdmApp,
-    val appConfig: AppConfig? = null,
+    val appConfig: AppConfig = AppConfig(),
 ) {
     companion object {
-        const val VERSION = 1
+        const val VERSION = 2
     }
 }
-
-/** App-side configuration; missing fields are filled by App defaults. */
-@Serializable
-data class AppConfig(
-    val catalogs: List<String> = emptyList(),
-    val download: DownloadConfig? = null,
-    val mitm: MitmConfig? = null,
-)
 
 @Serializable
 enum class BootstrapPhase {

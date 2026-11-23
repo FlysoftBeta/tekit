@@ -1,9 +1,9 @@
 package app.tekit
 
 import android.app.Application
+import app.tekit.protocol.AppConfig
 import app.tekit.protocol.Catalog
 import app.tekit.protocol.CatalogApp
-import app.tekit.protocol.DeviceConfig
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmApp
 import app.tekit.protocol.Methods
@@ -30,16 +30,25 @@ internal class ProductRepository(private val application: Application) {
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    suspend fun catalog(config: DeviceConfig): Catalog = getJson(
-        url = url(config.serverUrl.toHttpUrl(), "api", "v1", "catalog"),
-        token = config.token,
-        serializer = Catalog.serializer(),
-    )
+    suspend fun catalog(config: AppConfig): List<CatalogApp> = withContext(Dispatchers.IO) {
+        val merged = LinkedHashMap<String, CatalogApp>()
+        for (catalogUrl in config.catalogs) {
+            val catalog = getJson(catalogUrl.toHttpUrl(), Catalog.serializer())
+            for (app in catalog.apps) {
+                val tagged = app.copy(source = app.source ?: catalog.name ?: catalogUrl)
+                val current = merged[app.packageName]
+                if (current == null || tagged.versionCode > current.versionCode) {
+                    merged[app.packageName] = tagged
+                }
+            }
+        }
+        merged.values.sortedBy { it.name.lowercase() }
+    }
 
     suspend fun managedPackages(): Set<String> =
         EngConnection.call(Methods.EngMdmPackages, Unit).packages.toSet()
 
-    suspend fun select(config: DeviceConfig, app: CatalogApp) {
+    suspend fun select(config: AppConfig, app: CatalogApp) {
         val apk = download(config, app)
         val record = MdmApp(
             appId = app.appId,
@@ -60,7 +69,7 @@ internal class ProductRepository(private val application: Application) {
         EngConnection.call(Methods.EngMdmRemove, app.tekit.protocol.PackageParams(packageName))
     }
 
-    private suspend fun download(config: DeviceConfig, app: CatalogApp): File = withContext(Dispatchers.IO) {
+    private suspend fun download(config: AppConfig, app: CatalogApp): File = withContext(Dispatchers.IO) {
         val directory = DeviceConfigStore.apkDir(application)
         directory.mkdirs()
         val target = directory.resolve("${app.md5}.apk")
@@ -76,8 +85,10 @@ internal class ProductRepository(private val application: Application) {
         val temp = directory.resolve("${app.md5}.apk.tmp")
         try {
             val request = Request.Builder()
-                .url(url(config.serverUrl.toHttpUrl(), "api", "v1", "catalog", app.packageName, "apk"))
-                .header("Authorization", "Bearer ${config.token}")
+                .url((app.apkUrl ?: throw RpcException(
+                    ErrorCode.BAD_REQUEST,
+                    "catalog has no APK URL for ${app.packageName}",
+                )).toHttpUrl())
                 .build()
             http.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) throw httpError(response, request.url.toString())
@@ -109,8 +120,8 @@ internal class ProductRepository(private val application: Application) {
         target
     }
 
-    private suspend fun <T> getJson(url: HttpUrl, token: String, serializer: KSerializer<T>): T {
-        val request = Request.Builder().url(url).header("Authorization", "Bearer $token").build()
+    private suspend fun <T> getJson(url: HttpUrl, serializer: KSerializer<T>): T {
+        val request = Request.Builder().url(url).build()
         return executeJson(request, serializer)
     }
 
@@ -143,17 +154,6 @@ internal class ProductRepository(private val application: Application) {
             null
         }
         return RpcException(code, "server answered ${response.code} for $url${detail?.let { ": $it" }.orEmpty()}")
-    }
-
-    private fun url(base: HttpUrl, vararg segments: String): HttpUrl {
-        val builder = base.newBuilder()
-        for (segment in segments) {
-            // addPathSegment percent-encodes '/', so split path-shaped values defensively.
-            for (part in segment.split('/')) {
-                if (part.isNotEmpty()) builder.addPathSegment(part)
-            }
-        }
-        return builder.build()
     }
 
     private fun md5(file: File): String {

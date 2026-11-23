@@ -3,7 +3,7 @@ package app.tekit
 import android.app.Application
 import android.util.Log
 import app.tekit.protocol.BootstrapPhase
-import app.tekit.protocol.DeviceConfig
+import app.tekit.protocol.AppConfig
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.vpn.DeviceConfigStore
@@ -33,8 +33,8 @@ object ProductRuntime {
     private lateinit var application: Application
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val store by lazy { DeviceConfigStore(application) }
-    private val mutableConfig = MutableStateFlow<DeviceConfig?>(null)
-    val config: StateFlow<DeviceConfig?> = mutableConfig.asStateFlow()
+    private val mutableConfig = MutableStateFlow<AppConfig?>(null)
+    val config: StateFlow<AppConfig?> = mutableConfig.asStateFlow()
 
     private val configLoaded = CompletableDeferred<Unit>()
     private var started = false
@@ -83,7 +83,7 @@ object ProductRuntime {
         }
     }
 
-    private fun save(config: DeviceConfig) {
+    private fun save(config: AppConfig) {
         store.save(config)
         mutableConfig.value = config
         bootstrapHandled = false
@@ -91,14 +91,14 @@ object ProductRuntime {
 
     private suspend fun adoptBootstrap() {
         val config = try {
-            EngConnection.call(Methods.EngBootstrapConfig, Unit).config
+            EngConnection.call(Methods.EngBootstrapConfig, Unit).appConfig
         } catch (failure: RpcException) {
             if (failure.code != app.tekit.protocol.ErrorCode.NOT_FOUND) {
                 Log.w(TAG, "Could not read the bootstrap config", failure)
             }
             return
         }
-        Log.i(TAG, "Adopted the bootstrap config for ${config.serverUrl}")
+        Log.i(TAG, "Adopted the bootstrap config with ${config.catalogs.size} catalog(s)")
         if (mutableConfig.value != config) save(config)
     }
 

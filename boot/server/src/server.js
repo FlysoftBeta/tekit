@@ -63,6 +63,7 @@ async function route(context, req, res) {
     const method = req.method;
 
     if (method === 'GET' && matches(rest, ['health'])) return health(res);
+    if (method === 'GET' && matches(rest, ['manifest'])) return manifest(context, req, res);
     if (method === 'POST' && matches(rest, ['devices'])) return register(context, req, res);
     if (method === 'GET' && matches(rest, ['devices', null, 'bootstrap'])) {
         return bootstrap(context, req, res, rest[1]);
@@ -114,8 +115,18 @@ function catalog(context, req, res) {
     Http.sendJson(res, 200, context.store.catalog());
 }
 
+function manifest(context, req, res) {
+    const base = context.config.publicUrl.replace(/\/+$/, '');
+    const apps = context.store.catalog().apps.map((app) => ({
+        ...app,
+        iconUrl: null,
+        apkUrl: `${base}/api/v1/catalog/${encodeURIComponent(app.packageName)}/apk`,
+        source: 'catalog',
+    }));
+    Http.sendJson(res, 200, { name: 'tekit catalog', apps });
+}
+
 function apk(context, req, res, packageName) {
-    requireDeviceToken(context, req);
     Http.requireSafeSegment(packageName, 'package name');
     const app = context.store.latest(packageName);
     if (app === undefined) throw notFound(`package ${packageName} is not in the catalog`);

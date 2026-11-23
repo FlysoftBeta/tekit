@@ -1,10 +1,10 @@
-package app.tekit
+﻿package app.tekit
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.tekit.protocol.CatalogApp
-import app.tekit.protocol.DeviceConfig
+import app.tekit.protocol.AppConfig
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 internal data class AppListUiState(
-    val config: DeviceConfig? = null,
+    val config: AppConfig? = null,
     val catalog: List<CatalogApp> = emptyList(),
     val managed: Set<String> = emptySet(),
     val busy: Set<String> = emptySet(),
@@ -72,7 +72,7 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
             var catalog = mutableState.value.catalog
             var catalogError: RpcError? = null
             try {
-                catalog = repository.catalog(config).apps
+                catalog = repository.catalog(config)
             } catch (failure: RpcException) {
                 catalogError = failure.toError()
             }

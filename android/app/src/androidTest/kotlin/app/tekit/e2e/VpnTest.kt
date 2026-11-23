@@ -4,7 +4,7 @@ import android.content.Intent
 import app.tekit.EngConnection
 import app.tekit.MainActivity
 import app.tekit.protocol.AlwaysOnVpn
-import app.tekit.protocol.DeviceConfig
+import app.tekit.protocol.AppConfig
 import app.tekit.protocol.DownloadConfig
 import app.tekit.protocol.Methods
 import app.tekit.protocol.MitmCert
@@ -38,13 +38,10 @@ class VpnTest {
     fun vpn09aConfiguresTheProduct() = runBlocking {
         val pem = javaClass.getResourceAsStream("/e2e/certs/example.com-key.pem")!!
             .use { it.readBytes().toString(Charsets.UTF_8) }
-        val config = DeviceConfig(
-            serverUrl = "http://127.0.0.1:1",
-            token = "e2e-token",
-            selfPackage = APP,
+        val config = AppConfig(
+            catalogs = listOf("http://127.0.0.1:1/api/v1/manifest"),
             download = DownloadConfig("http", "example.com", "/tekit/apk/"),
             mitm = MitmConfig(listOf(MitmCert("example.com", pem))),
-            vpnPackages = listOf("com.iflytek.mdmstore", "com.iflytek.mdmservice"),
         )
         DeviceConfigStore(appContext).save(config)
 

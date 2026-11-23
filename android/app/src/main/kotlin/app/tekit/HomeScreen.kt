@@ -133,9 +133,8 @@ internal fun HomeScreen(onEnvironment: () -> Unit) {
             if (!appsState.configured) {
                 item { Text(stringResource(R.string.home_apps_unconfigured), style = MaterialTheme.typography.bodyMedium) }
             } else {
-                val selfPackage = appsState.config?.selfPackage
                 val catalog = appsState.catalog.filter {
-                    it.packageName != selfPackage && it.packageName != Endpoints.APP_PACKAGE
+                    it.packageName != Endpoints.APP_PACKAGE
                 }
                 if (catalog.isEmpty() && !appsState.loading) {
                     item { Text(stringResource(R.string.home_apps_empty), style = MaterialTheme.typography.bodyMedium) }

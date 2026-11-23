@@ -324,8 +324,9 @@ test('catalog APK serves the highest version byte for byte', () =>
         assert.equal(Number(download.headers['content-length']), SELF_APP_V2.length);
         assert.deepEqual(download.body, SELF_APP_V2);
 
-        const noToken = await requestJson(context, 'GET', '/api/v1/catalog/app.tekit/apk');
-        assert.equal(noToken.status, 401);
+        const noToken = await request(context, 'GET', '/api/v1/catalog/app.tekit/apk');
+        assert.equal(noToken.status, 200);
+        assert.deepEqual(noToken.body, SELF_APP_V2);
 
         const missingPackage = await requestJson(context, 'GET', '/api/v1/catalog/app.missing/apk', {
             token: device.token,

@@ -95,6 +95,12 @@ class TekitVpnService : VpnService() {
             val uiDir = UiAssets.install(this)
             val config = DeviceConfigStore(this).read()
                 ?: throw RpcException(ErrorCode.BAD_REQUEST, "device is not configured")
+            if (config.catalogs.isEmpty()) {
+                throw RpcException(ErrorCode.BAD_REQUEST, "no catalog is configured")
+            }
+            if (config.mitm.certs.isEmpty()) {
+                throw RpcException(ErrorCode.BAD_REQUEST, "MITM certificate is not configured")
+            }
             val apkDir = DeviceConfigStore.apkDir(this)
             val routes = BuiltinMitm.withApk(
                 config.download.host,
