@@ -9,6 +9,7 @@ const zlib = require('node:zlib');
 const { Adb, resolveAdb, shellQuote } = require('./adb');
 const { runBootstrap } = require('./uiautomator');
 const { download, requestJson } = require('./http');
+const { analyzeApk } = require('../../server/src/apk');
 const { waitForPhase } = require('./status');
 
 const REMOTE_DIR = '/data/local/tmp/tekit';
@@ -36,8 +37,37 @@ const ENGINEER_ACTIVITY = 'com.sprd.engineermode/.EngineerModeActivity';
 const BOOTSTRAP_TIMEOUT_SEC = 1800;
 const ADB_WAIT_TIMEOUT_SEC = 120;
 const BOOT_WAIT_TIMEOUT_SEC = 300;
+const SELF_APP = { appId: 1922656, name: 'tekit', rating: 5 };
+const SELF_PACKAGE = 'app.tekit';
 /** eng serves the pushed APK from loopback during bootstrap; [bootstrapConfig] points MDM at it. */
 const LOCAL_APK_BASE_URL = 'http://127.0.0.1:18080';
+
+function localApkPath() {
+    const candidates = [
+        path.join(__dirname, '..', '..', 'apk', 'tekit.apk'),
+        path.join(__dirname, '..', '..', '..', 'apk', 'tekit.apk'),
+        path.join(__dirname, '..', '..', '..', 'data', 'server', 'apps', SELF_PACKAGE, '1.apk'),
+    ];
+    for (const candidate of candidates) {
+        if (fs.existsSync(candidate)) return candidate;
+    }
+    throw new Error(`找不到本地 tekit APK；检查 ${candidates.join(' 或 ')}`);
+}
+
+function localSelfApp(apkPath) {
+    const analysis = analyzeApk(apkPath);
+    if (analysis.signature === null) throw new Error(`APK 未签名或无法读取签名: ${apkPath}`);
+    return {
+        ...SELF_APP,
+        packageName: SELF_PACKAGE,
+        downloadUrl: `${LOCAL_APK_BASE_URL}/${analysis.md5}.apk`,
+        versionCode: analysis.versionCode,
+        versionName: analysis.versionName,
+        size: analysis.size,
+        signature: analysis.signature,
+        md5: analysis.md5,
+    };
+}
 
 function log(message) {
     console.log(`[installer] ${message}`);
@@ -409,51 +439,26 @@ async function run(config, options = {}) {
     const registration = await register(config.server, info);
     log(`已在 server 注册设备，token ${registration.token.slice(0, 8)}…`);
     const payload = await fetchBootstrap(config.server, registration.token, registration.serial);
-    log(`bootstrap 数据：self=${payload.selfApp.packageName} ${payload.selfApp.versionName}`);
+    const localApk = localApkPath();
+    const selfApp = localSelfApp(localApk);
+    const effectivePayload = { ...payload, selfApp };
+    log(`本地 tekit APK：${selfApp.versionName} (${selfApp.versionCode}) ${selfApp.md5}`);
 
-    const cacheDir = options.cacheDir ?? path.join(os.tmpdir(), 'tekit-installer-cache');
-    fs.mkdirSync(cacheDir, { recursive: true });
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'tekit-installer-'));
     let abi;
     try {
         const apkPath = path.join(stage, 'tekit.apk');
-        const cached = await cachedApk(cacheDir, payload.selfApp);
-        if (cached !== null) {
-            log(`使用 APK 缓存 ${cached}`);
-            fs.copyFileSync(cached, apkPath);
-        } else {
-            const cacheFile = apkCachePath(cacheDir, payload.selfApp.md5);
-            if (fs.existsSync(cacheFile)) {
-                log(`APK 缓存校验失败，重新下载：${cacheFile}`);
-                fs.rmSync(cacheFile, { force: true });
-            }
-            const partial = `${cacheFile}.part-${process.pid}-${Date.now()}`;
-            try {
-                const apkUrl = await downloadApk(
-                    config.server,
-                    registration.token,
-                    payload.config.selfPackage,
-                    partial,
-                );
-                log(`已从 server 下载 APK：${apkUrl}`);
-                await verifyApk(partial, payload.selfApp);
-                fs.rmSync(cacheFile, { force: true });
-                fs.renameSync(partial, cacheFile);
-                fs.copyFileSync(cacheFile, apkPath);
-            } finally {
-                fs.rmSync(partial, { force: true });
-            }
-        }
+        fs.copyFileSync(localApk, apkPath);
 
         fs.writeFileSync(
             path.join(stage, 'tekit-bootstrap.json'),
-            `${JSON.stringify(bootstrapConfig(payload, config.publicUrl), null, 2)}\n`,
+            `${JSON.stringify(bootstrapConfig(effectivePayload, config.publicUrl), null, 2)}\n`,
             'utf8',
         );
         fs.writeFileSync(path.join(stage, 'tekit-eng-bootstrap'), bootstrapScript(), 'utf8');
         fs.writeFileSync(
             path.join(stage, 'tekit-eng'),
-            activationScript(payload.selfApp.packageName),
+            activationScript(selfApp.packageName),
             'utf8',
         );
 

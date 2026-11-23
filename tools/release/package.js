@@ -39,6 +39,7 @@ for (const [name, file] of examples) {
 
 fs.rmSync(staging, { recursive: true, force: true });
 fs.mkdirSync(path.join(payload, 'boot'), { recursive: true });
+fs.mkdirSync(path.join(payload, 'apk'), { recursive: true });
 fs.mkdirSync(path.join(payload, 'data', 'config.examples'), { recursive: true });
 fs.mkdirSync(path.join(payload, 'data', 'server', 'apps', 'app.tekit'), { recursive: true });
 
@@ -46,6 +47,7 @@ for (const entry of ['server', 'network', 'installer', 'chunks']) {
     fs.cpSync(path.join(bootRelease, entry), path.join(payload, 'boot', entry), { recursive: true });
 }
 fs.copyFileSync(path.join(root, 'boot', 'README.md'), path.join(payload, 'boot', 'README.md'));
+fs.copyFileSync(apk, path.join(payload, 'apk', 'tekit.apk'));
 fs.copyFileSync(apk, path.join(payload, 'data', 'server', 'apps', 'app.tekit', '1.apk'));
 for (const [name, file] of examples) {
     fs.copyFileSync(file, path.join(payload, 'data', 'config.examples', name));
