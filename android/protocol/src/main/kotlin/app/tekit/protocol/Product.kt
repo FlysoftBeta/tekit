@@ -135,4 +135,13 @@ enum class BootstrapPhase {
 
 /** Written by eng to [Endpoints.BOOTSTRAP_STATUS_PATH]; polled by the boot installer. */
 @Serializable
-data class BootstrapStatus(val phase: BootstrapPhase, val detail: String?, val updatedAt: Long)
+data class BootstrapStatus(
+    val phase: BootstrapPhase,
+    val detail: String?,
+    val updatedAt: Long,
+    val installer: InstallerState = InstallerState(),
+    val whitelistedThisBoot: Boolean = false,
+)
+
+@Serializable
+data class InstallerState(val rebootedAt: Long? = null)

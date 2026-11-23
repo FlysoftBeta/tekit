@@ -11,13 +11,24 @@ const { runBootstrap } = require('./uiautomator');
 const { download, requestJson } = require('./http');
 const { waitForPhase } = require('./status');
 
-const REMOTE_APK = '/data/local/tmp/tekit.apk';
-const REMOTE_CMDSRV = '/data/local/tmp/tekit-cmdsrv';
-const REMOTE_CONFIG = '/data/local/tmp/tekit-bootstrap.json';
-const REMOTE_STATUS = '/data/local/tmp/tekit-bootstrap-status.json';
-const REMOTE_SCRIPT = '/data/local/tmp/tekit-eng-bootstrap';
-const REMOTE_ENG_SCRIPT = '/data/local/tmp/tekit-eng';
-const REMOTE_REBOOTED = '/data/local/tmp/tekit-bootstrap-rebooted';
+const REMOTE_DIR = '/data/local/tmp/tekit';
+const REMOTE_APK = `${REMOTE_DIR}/tekit.apk`;
+const REMOTE_CMDSRV = `${REMOTE_DIR}/cmdsrv`;
+const REMOTE_CONFIG = `${REMOTE_DIR}/bootstrap.json`;
+const REMOTE_STATUS = `${REMOTE_DIR}/state.json`;
+const REMOTE_SCRIPT = `${REMOTE_DIR}/bootstrap.sh`;
+const REMOTE_ENG_SCRIPT = `${REMOTE_DIR}/activate.sh`;
+const LEGACY_REMOTE_FILES = [
+    '/data/local/tmp/tekit.apk',
+    '/data/local/tmp/tekit-cmdsrv',
+    '/data/local/tmp/tekit-bootstrap.json',
+    '/data/local/tmp/tekit-bootstrap-status.json',
+    '/data/local/tmp/tekit-eng-bootstrap',
+    '/data/local/tmp/tekit-eng',
+    '/data/local/tmp/tekit-bootstrap-rebooted',
+    '/data/local/tmp/tekit-installer-ui.xml',
+    '/data/local/tmp/tekit-uiautomator.jar',
+];
 const ENG_MAIN = 'app.tekit.daemon.eng.EngMain';
 const ADB_MAIN = 'app.tekit.daemon.adb.AdbMain';
 
@@ -89,15 +100,37 @@ async function waitForBoot(adb, timeoutMs = BOOT_WAIT_TIMEOUT_SEC * 1000) {
     throw new Error(`等待设备启动完成超时（${Math.round(timeoutMs / 1000)} 秒）`);
 }
 
-async function rebootedMarker(adb) {
-    const result = await adb.shell(`test -f ${quote(REMOTE_REBOOTED)}`);
-    return result.code === 0;
+async function readState(adb) {
+    const result = await adb.shell(`cat ${quote(REMOTE_STATUS)} 2>/dev/null`);
+    if (result.code !== 0 || result.stdout.trim() === '') return null;
+    try {
+        return JSON.parse(result.stdout);
+    } catch {
+        return null;
+    }
 }
 
-async function markRebooted(adb) {
-    const result = await adb.shell(`touch ${quote(REMOTE_REBOOTED)}`);
+async function writeState(adb, state) {
+    const temp = path.join(os.tmpdir(), `tekit-state-${process.pid}-${Date.now()}.json`);
+    try {
+        fs.writeFileSync(temp, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+        await adb.push(temp, REMOTE_STATUS);
+        const mode = await adb.shell(`chmod 0666 ${quote(REMOTE_STATUS)}`);
+        if (mode.code !== 0) {
+            throw new Error(`chmod 0666 ${REMOTE_STATUS} 失败（exit ${mode.code}）`);
+        }
+    } finally {
+        fs.rmSync(temp, { force: true });
+    }
+}
+
+async function prepareRemoteDir(adb) {
+    const cleanup = LEGACY_REMOTE_FILES.map((file) => quote(file)).join(' ');
+    const result = await adb.shell(
+        `mkdir -p ${quote(REMOTE_DIR)} && chmod 0777 ${quote(REMOTE_DIR)} && rm -f ${cleanup}`,
+    );
     if (result.code !== 0) {
-        throw new Error(`写入重启标记失败（exit ${result.code}）: ${(result.stderr || '').trim()}`);
+        throw new Error(`创建 ${REMOTE_DIR} 失败（exit ${result.code}）: ${(result.stderr || '').trim()}`);
     }
 }
 
@@ -348,9 +381,9 @@ async function pushBootstrapFiles(adb, stage, abi) {
     const configPath = path.join(stage, 'tekit-bootstrap.json');
     const scriptPath = path.join(stage, 'tekit-eng-bootstrap');
     const engScriptPath = path.join(stage, 'tekit-eng');
-    const statusPath = path.join(stage, 'tekit-bootstrap-status.json');
     const localCmdsrv = path.join(stage, 'tekit-cmdsrv');
 
+    await prepareRemoteDir(adb);
     log(`推送 APK 到 ${REMOTE_APK}`);
     await pushFile(adb, apkPath, REMOTE_APK);
     log(`推送 cmdsrv 到 ${REMOTE_CMDSRV}（${abi}）`);
@@ -361,15 +394,6 @@ async function pushBootstrapFiles(adb, stage, abi) {
     log(`推送启动脚本到 ${REMOTE_SCRIPT}`);
     await pushExecutable(adb, scriptPath, REMOTE_SCRIPT);
     await pushExecutable(adb, engScriptPath, REMOTE_ENG_SCRIPT);
-
-    // The engineering app runs as uid 1000 and cannot create files in /data/local/tmp.
-    // Pre-create the status file writable by it; eng writes in place when its temp+rename
-    // fallback cannot create a sibling file.
-    await adb.push(statusPath, REMOTE_STATUS);
-    const statusMode = await adb.shell(`chmod 0666 ${quote(REMOTE_STATUS)}`);
-    if (statusMode.code !== 0) {
-        throw new Error(`chmod 0666 ${REMOTE_STATUS} 失败（exit ${statusMode.code}）: ${(statusMode.stderr || '').trim()}`);
-    }
 }
 
 async function run(config, options = {}) {
@@ -432,7 +456,6 @@ async function run(config, options = {}) {
             activationScript(payload.selfApp.packageName),
             'utf8',
         );
-        fs.writeFileSync(path.join(stage, 'tekit-bootstrap-status.json'), '', 'utf8');
 
         abi = await deviceAbi(adb);
         fs.writeFileSync(
@@ -467,16 +490,28 @@ async function run(config, options = {}) {
             throw new Error(`bootstrap 失败：${status.detail || '没有细节'}`);
         }
 
-        if (status.phase === 'mdm_written') {
-            if (await rebootedMarker(adb)) {
-                log('MDM 写入后已经重启过，跳过重启');
+        if (status.phase !== 'complete') {
+            const state = await readState(adb);
+            const rebooted = typeof state?.installer?.rebootedAt === 'number';
+            if (state?.whitelistedThisBoot === true) {
+                log('whitelisted this boot 已确认，跳过重启');
+            } else if (rebooted) {
+                log('installer 已执行过重启，等待 App 安装完成');
             } else {
                 await rebootAndWait(discovery, adb, selected.serial);
                 // /data/local/tmp is on userdata and normally survives; re-push anyway so
                 // an OEM cleaner that wipes it does not leave eng without its inputs.
                 log('重启后重新推送 APK、cmdsrv、配置与脚本');
                 await pushBootstrapFiles(adb, stage, abi);
-                await markRebooted(adb);
+                await writeState(adb, {
+                    ...(state ?? {}),
+                    version: 1,
+                    phase: status.phase,
+                    detail: status.detail ?? null,
+                    updatedAt: Date.now(),
+                    installer: { ...(state?.installer ?? {}), rebootedAt: Date.now() },
+                    whitelistedThisBoot: false,
+                });
                 log('重启后重新启动 shell 身份的 adb daemon');
                 await startShellDaemon(adb);
                 log('重启后重新打开工程模式启动 eng');

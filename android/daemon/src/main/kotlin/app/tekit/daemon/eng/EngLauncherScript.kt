@@ -1,4 +1,4 @@
-﻿package app.tekit.daemon.eng
+package app.tekit.daemon.eng
 
 import android.system.ErrnoException
 import android.system.Os
@@ -25,6 +25,7 @@ exec /system/bin/app_process -Djava.class.path="$(/system/bin/pm path ${Endpoint
     fun write() {
         val path = Paths.get(Endpoints.ENG_SCRIPT_PATH)
         try {
+            Files.createDirectories(path.parent)
             Files.write(path, CONTENT.toByteArray(StandardCharsets.UTF_8))
             Os.chmod(Endpoints.ENG_SCRIPT_PATH, SCRIPT_MODE)
         } catch (failure: IOException) {

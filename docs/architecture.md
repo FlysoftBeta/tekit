@@ -1,6 +1,6 @@
 # 系统架构
 
-tekit 由一个 Jetpack Compose App、一个管理设备与应用的 server、一个 host 侧 boot installer 和若干不同权限级的 daemon 组成。`eng` 与 `adb` 是 APK 内的 Kotlin 代码，用 `app_process -Djava.class.path=<apk> /system/bin <MainClass>` 运行；`cmdsrv` 与 `cmdsrvpriv` 是 APK asset 里的 **静态 C 可执行文件**，由 boot installer 从 APK 提取并推送到 `/data/local/tmp/tekit-cmdsrv` 后运行，不依赖 ART/APK。本文定义 daemon 拓扑、通信方式、生命周期与错误模型；各 daemon 的具体 hack 能力不在这里展开。
+tekit 由一个 Jetpack Compose App、一个管理设备与应用的 server、一个 host 侧 boot installer 和若干不同权限级的 daemon 组成。`eng` 与 `adb` 是 APK 内的 Kotlin 代码，用 `app_process -Djava.class.path=<apk> /system/bin <MainClass>` 运行；`cmdsrv` 与 `cmdsrvpriv` 是 APK asset 里的 **静态 C 可执行文件**，由 boot installer 从 APK 提取并推送到 `/data/local/tmp/tekit/cmdsrv` 后运行，不依赖 ART/APK。本文定义 daemon 拓扑、通信方式、生命周期与错误模型；各 daemon 的具体 hack 能力不在这里展开。
 
 ## 产品组成
 
@@ -29,10 +29,10 @@ tekit 由一个 Jetpack Compose App、一个管理设备与应用的 server、�
 
 ```
 工程模式 App（uid 1000；adb shell 调试为 2000，root shell 为 0）
-  └─ /data/local/tmp/tekit-eng（app_process，脚本由 boot installer 写入）
+  └─ /data/local/tmp/tekit/activate.sh（app_process，脚本由 boot installer 写入）
        └─ eng ── abstract "cmd_skt" ──> 工程模式命令服务（root）
             └─ cmdsrv（root，静态 C，abstract "tekit-cmdsrv"）
-                 └─ fork/exec /data/local/tmp/tekit-cmdsrv --priv <pkg> <uid>
+                 └─ fork/exec /data/local/tmp/tekit/cmdsrv --priv <pkg> <uid>
                       └─ cmdsrvpriv（setuid 到目标 UID，静态 C）
 ```
 
@@ -85,7 +85,7 @@ eng↔cmdsrv、cmdsrv↔cmdsrvpriv 使用紧凑二进制帧（`NativeCmdSrv` / `
 
 ### eng ↔ cmdsrv
 
-- eng 启动 cmdsrv 时生成随机 token，把启动命令行经 abstract socket `cmd_skt` 交给工程模式命令服务。命令服务以 root 执行 `/data/local/tmp/tekit-cmdsrv --token <token>`，cmdsrv 被 init 收养，不是 eng 的子进程。
+- eng 启动 cmdsrv 时生成随机 token，把启动命令行经 abstract socket `cmd_skt` 交给工程模式命令服务。命令服务以 root 执行 `/data/local/tmp/tekit/cmdsrv --token <token>`，cmdsrv 被 init 收养，不是 eng 的子进程。
 - cmdsrv 创建 abstract socket `tekit-cmdsrv` 并 listen。bind 失败说明已有实例，退出。只接受 uid 0/1000/2000 的对端，且 `HELLO.token` 必须等于自己的 token。
 - eng 每 200 ms 尝试连接，10 秒内握手不成功则判定启动失败（`TIMEOUT`）。cmdsrv 10 秒内没有等到合法的控制连接则自行退出。
 - cmdsrv 只有一个控制连接；该连接断开（eng 退出或崩溃）时，cmdsrv 关闭全部 cmdsrvpriv 后退出。这就是"附属顺从主 daemon 生命周期"的实现：附属方以链路存续作为存活条件，不依赖父子进程关系。
@@ -137,11 +137,11 @@ eng 退出：断开 cmdsrv 链路 → cmdsrv 关闭全部 cmdsrvpriv → cmdsrv 
 
 ## Bootstrap 与激活
 
-设备第一次安装时还没有 App，无法设置 VpnService。boot installer 注册设备、从 server 拉 APK，通过 adb 推送 APK、bootstrap 配置与启动脚本，启动 adb daemon，打开工程模式并触发 eng。eng 读取 `/data/local/tmp/tekit-bootstrap.json`，启动 loopback 上的本地 APK 服务，把自己写进两个 MDM 数据库，MDM 记录指向本地 APK。installer 看到 `MDM_WRITTEN` 后自动重启设备一次，等原 serial 的 adb 和 `sys.boot_completed`，重新启动 adb daemon 与 eng，然后轮询等待用户在 MDM 商店手动安装 App。APK 推送后，bootstrap 不再依赖 server。
+设备第一次安装时还没有 App，无法设置 VpnService。boot installer 从本地版本包推送 APK、bootstrap 配置与启动脚本到 `/data/local/tmp/tekit`，启动 adb daemon，打开工程模式并触发 eng。eng 读取 `/data/local/tmp/tekit/bootstrap.json`，启动 loopback 上的本地 APK 服务，把自己写进两个 MDM 数据库，MDM 记录指向本地 APK。installer 通过唯一的 `state.json` 判断是否需要重启，并在重启后确认 `installer.rebootedAt`；eng 在 App 已安装后写 `whitelistedThisBoot`，之后 installer 不再重启。APK 推送后，bootstrap 不再依赖远程 server。
 
 App 安装并 attach 到 eng 后成为 source of truth：App 取走 bootstrap 配置，启动自己的 Always-on VPN；VPN 运行后 App 调 `eng.bootstrapComplete`，eng 把状态写成 `COMPLETE`。
 
-之后 eng 掉线时，App 用 AccessibilityService 驱动 `com.sprd.engineermode` 的界面，重新执行 `/data/local/tmp/tekit-eng` 启动 eng；这条路径不启动 adb daemon。完整流程见 [引导安装与激活](bootstrap.md)。
+之后 eng 掉线时，App 用 AccessibilityService 驱动 `com.sprd.engineermode` 的界面，重新执行 `/data/local/tmp/tekit/activate.sh` 启动 eng；这条路径不启动 adb daemon。完整流程见 [引导安装与激活](bootstrap.md)。
 
 ## App 侧 VPN
 
@@ -221,7 +221,7 @@ Go 侧拿到用户 profile（订阅 YAML 原文）和 `CoreOverrides`，合成�
 ## 运行环境约束
 
 - App 的 `minSdk` 是 28（Android 9）。Android 9 的 `IActivityManager.getContentProviderExternal` / `IContentProvider.call` / `IUidObserver` 使用旧签名，`AppLink` 按 API 级别走旧重载；Android 12+ 走 4 参数与 `AttributionSource`。
-- `cmd_skt` 的 SELinux 域对 tekit 的要求被压到最小：能执行 `/data/local/tmp/tekit-cmdsrv` 并让 root 子进程 `setuid`。这是兼容性边界：受支持机型的 `cmd_services` 必须允许搜索 `/data/local/tmp` 并执行该文件；不满足的 ROM 无法使用 cmdsrv。静态二进制不依赖动态链接器、ART、APK 或 dalvik-cache。
+- `cmd_skt` 的 SELinux 域对 tekit 的要求被压到最小：能执行 `/data/local/tmp/tekit/cmdsrv` 并让 root 子进程 `setuid`。这是兼容性边界：受支持机型的 `cmd_services` 必须允许搜索 `/data/local/tmp` 并执行该文件；不满足的 ROM 无法使用 cmdsrv。静态二进制不依赖动态链接器、ART、APK 或 dalvik-cache。
 - 如果 `cmdsrv` 用 Kotlin/app_process，同一域还必须允许 execute `app_process`、读 APK、初始化 ART（dex/oat/JIT），这些不是原型要求，也没有真机证据；因此受权限约束的 `cmdsrv`/`cmdsrvpriv` 保持 C，不随着 App 的 Kotlin 化而改变。
 - `eng` 仍必须用 `app_process`，因为它要使用 Binder 与 `ContentProvider` 和 App 通信；正常路径由工程模式的 root shell 拉起，和 `cmd_skt` 的命令服务不是同一个域。若真机上该 root shell 也不能执行 `app_process`，整个 App↔eng 通信方案需要重新设计，而不是只换 daemon 语言。
 - `cmdsrvpriv` 的数据库访问权限由 `setuid` 后保留的 SELinux 域决定；C 与 Kotlin 在这点上相同。C 的优势是去掉了 setuid 之后才加载 ART/SQLite 类的额外失败点，并直接复用原型的 sqlite3 代码。
@@ -241,7 +241,7 @@ Go 侧拿到用户 profile（订阅 YAML 原文）和 `CoreOverrides`，合成�
 - `protocol`（Kotlin/JVM）：角色、拓扑类型、`ErrorCode`、帧与编解码、`Methods`/`Events`、`FrameTransport`、`RpcPeer`、`Handlers`、握手、App 与 installer 共用的产品 DTO。只依赖 kotlinx serialization/coroutines，可在 JVM 上单测。
 - `hidden-api`（Java，`compileOnly`）：隐藏框架 API 的编译桩（`ServiceManager`、`IPackageManager`、`IActivityManager`、`IContentProvider`、`IUidObserver`、`IVpnManager`、`SystemProperties` 等）。运行时使用设备上的真实类。
 - `bridge`（Android library）：`IEngService` / `IEngListener` AIDL 与 Binder 侧的编解码辅助。App 和 eng 都依赖它。
-- `daemon`（Android library）：`app.tekit.daemon.{common,eng,adb}` 的 Kotlin 代码（eng/adb 入口、bootstrap 与 `LocalApkServer`），以及 `src/main/cpp` 的静态 C `cmdsrv/cmdsrvpriv`（`main.c`、`cmdsrv.c`、`priv.c`、`mdm.c`、`proto.c`、`third_party/sqlite3.c`）。CMake 构建 arm64-v8a/x86_64 可执行文件，Gradle 复制到 assets；boot installer 从 APK 提取并推送到 `/data/local/tmp/tekit-cmdsrv`，eng 不负责部署。
+- `daemon`（Android library）：`app.tekit.daemon.{common,eng,adb}` 的 Kotlin 代码（eng/adb 入口、bootstrap 与 `LocalApkServer`），以及 `src/main/cpp` 的静态 C `cmdsrv/cmdsrvpriv`（`main.c`、`cmdsrv.c`、`priv.c`、`mdm.c`、`proto.c`、`third_party/sqlite3.c`）。CMake 构建 arm64-v8a/x86_64 可执行文件，Gradle 复制到 assets；boot installer 从 APK 提取并推送到 `/data/local/tmp/tekit/cmdsrv`，eng 不负责部署。
 - `mitm`（Kotlin/JVM）：路由表、内置 MDM 路由、APK 文件路由、证书加载、CONNECT/透明两种模式的 MitmServer。依赖 OkHttp。
 - `mihomo`（Android library）：Go 源码（`src/main/go`）编成各 ABI 的 `libmihomo.so`，Kotlin 门面 `MihomoCore`。需要 Go 与 NDK。
 - `vpn`（Android library）：VpnService、`VpnController`、整机 VPN（仅排除自身）、设备配置存储、mihomo 配置与系统更新窗口。

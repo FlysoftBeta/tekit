@@ -93,7 +93,7 @@ test('bootstrap config wraps the payload and points the MDM record at the loopba
 
 test('bootstrap and activation scripts start eng with the expected class', () => {
     assert.match(bootstrapScript(), /app\.tekit\.daemon\.eng\.EngMain/);
-    assert.match(bootstrapScript(), /\/data\/local\/tmp\/tekit\.apk/);
+    assert.match(bootstrapScript(), /\/data\/local\/tmp\/tekit\/tekit\.apk/);
     assert.match(activationScript('app.tekit'), /pm path app\.tekit/);
     assert.match(activationScript('app.tekit'), /--nice-name=tekit-eng/);
 });

@@ -2,7 +2,7 @@
 
 const { shellQuote } = require('./adb');
 
-const STATUS_PATH = '/data/local/tmp/tekit-bootstrap-status.json';
+const STATUS_PATH = '/data/local/tmp/tekit/state.json';
 
 async function readStatus(adb) {
     const result = await adb.shell(`cat ${shellQuote(STATUS_PATH)} 2>/dev/null`);

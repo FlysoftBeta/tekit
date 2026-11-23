@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const REMOTE_JAR = '/data/local/tmp/tekit-uiautomator.jar';
+const REMOTE_JAR = '/data/local/tmp/tekit/ui.jar';
 
 /** Locate the helper both from src/ during development and next to the bundled installer. */
 function helperJar() {

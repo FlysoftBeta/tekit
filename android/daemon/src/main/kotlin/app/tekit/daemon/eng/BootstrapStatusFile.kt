@@ -31,12 +31,32 @@ internal object BootstrapStatusFile {
     }
 
     fun write(status: BootstrapStatus) {
+        val previous = readOrNull()
+        val merged = status.copy(
+            installer = previous?.installer ?: status.installer,
+            whitelistedThisBoot = previous?.whitelistedThisBoot ?: status.whitelistedThisBoot,
+        )
+        writeRaw(merged)
+    }
+
+    fun markWhitelisted(): BootstrapStatus? {
+        val previous = readOrNull() ?: return null
+        if (previous.installer.rebootedAt == null || previous.whitelistedThisBoot) return previous
+        val updated = previous.copy(
+            whitelistedThisBoot = true,
+            updatedAt = System.currentTimeMillis(),
+        )
+        writeRaw(updated)
+        return updated
+    }
+
+    private fun writeRaw(status: BootstrapStatus) {
         val bytes = (WireJson.json.encodeToString(BootstrapStatus.serializer(), status) + "\n")
             .toByteArray(StandardCharsets.UTF_8)
         val parent = path.parent
         Files.createDirectories(parent)
         try {
-            val temp = Files.createTempFile(parent, "tekit-bootstrap-status", ".tmp")
+            val temp = Files.createTempFile(parent, "tekit-state", ".tmp")
             try {
                 Files.write(temp, bytes)
                 Files.move(temp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
@@ -54,7 +74,6 @@ internal object BootstrapStatusFile {
                 StandardOpenOption.WRITE,
             )
         }
-        // The boot installer reads this file as the shell uid.
         path.toFile().setReadable(true, false)
     }
 }

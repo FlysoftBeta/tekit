@@ -59,6 +59,7 @@ object AdbMain {
 
     private suspend fun serve(scope: CoroutineScope) {
         val path = Paths.get(Endpoints.ADB_SOCKET_PATH)
+        Files.createDirectories(path.parent)
         val address = LocalSocketAddress(path.toString(), LocalSocketAddress.Namespace.FILESYSTEM)
         if (isListening(address)) {
             Log.i(tag, "already running")

@@ -5,6 +5,7 @@ import android.net.LocalSocketAddress
 import android.os.SystemProperties
 import android.system.Os
 import app.tekit.daemon.common.DaemonEnv
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import java.io.File
@@ -140,7 +141,7 @@ internal class CmdSktLauncher : CmdSrvLauncher {
  * modern Android.
  */
 internal object NativeBinary {
-    private const val TARGET = "/data/local/tmp/tekit-cmdsrv"
+    private val TARGET = Endpoints.CMDSRV_PATH
     private const val MODE = 0b111_101_101
 
     @Volatile

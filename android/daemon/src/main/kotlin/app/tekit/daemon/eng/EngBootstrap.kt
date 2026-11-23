@@ -65,7 +65,9 @@ internal class EngBootstrap(
         scope.launch(Dispatchers.IO) {
             if (alreadyComplete(config)) {
                 Log.i(engLogTag, "Bootstrap already complete")
+                BootstrapStatusFile.markWhitelisted()
                 watchdog.start(productionRecord(config))
+                cleanupDeploymentArtifacts()
                 finished.complete(Unit)
                 return@launch
             }
@@ -110,6 +112,7 @@ internal class EngBootstrap(
             watchdog.start(record)
             while (!installed(config.config.selfPackage)) delay(INSTALL_POLL_MS)
             write(BootstrapPhase.APP_INSTALLED, null)
+            BootstrapStatusFile.markWhitelisted()?.let { mutableStatus.value = it }
             handover.await()
             // The App's VPN now serves the production download URL; stop pointing MDM at the
             // loopback server that is about to close.
@@ -117,6 +120,7 @@ internal class EngBootstrap(
             watchdog.update(production)
             mdm.upsert(production)
             write(BootstrapPhase.COMPLETE, null)
+            cleanupDeploymentArtifacts()
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: Exception) {
@@ -136,6 +140,21 @@ internal class EngBootstrap(
 
     private fun productionRecord(config: BootstrapConfig): MdmApp =
         config.selfApp.copy(downloadUrl = config.config.download.url(config.selfApp.md5))
+
+    private fun cleanupDeploymentArtifacts() {
+        for (path in listOf(
+            Endpoints.BOOTSTRAP_APK_PATH,
+            Endpoints.BOOTSTRAP_SCRIPT_PATH,
+            Endpoints.UI_AUTOMATOR_JAR_PATH,
+            Endpoints.UI_DUMP_PATH,
+        )) {
+            try {
+                File(path).delete()
+            } catch (failure: SecurityException) {
+                Log.w(engLogTag, "Could not remove $path", failure)
+            }
+        }
+    }
 
     private fun installed(packageName: String): Boolean = try {
         Framework.packageUid(packageName, USER_ID)
