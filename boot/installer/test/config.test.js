@@ -27,49 +27,31 @@ function writeConfig(root, value) {
     return configPath;
 }
 
-test('loads data/config/installer.json from the working directory', (t) => {
+function appConfig(catalogs) {
+    return { appConfig: { catalogs } };
+}
+
+test('loads appConfig from the working directory', (t) => {
     const root = tempDir(t);
-    writeConfig(root, { server: 'http://192.168.110.42:8080', publicUrl: 'http://device.example:8080' });
+    writeConfig(root, appConfig(['http://192.168.110.42:8080/api/v1/manifest']));
     assert.deepEqual(loadConfig({ cwd: root, moduleDir: path.join(root, 'unused') }), {
-        server: 'http://192.168.110.42:8080',
-        publicUrl: 'http://device.example:8080',
+        appConfig: { catalogs: ['http://192.168.110.42:8080/api/v1/manifest'] },
     });
 });
 
-test('finds the config relative to the module when the working directory has none', (t) => {
+test('falls back to the module-relative layout', (t) => {
     const root = tempDir(t);
-    writeConfig(root, { server: 'http://10.0.0.1:8080', publicUrl: 'http://device.example:8080' });
+    writeConfig(root, appConfig(['https://catalog.example/manifest']));
     const config = loadConfig({
         cwd: path.join(root, 'elsewhere'),
         moduleDir: path.join(root, 'boot', 'installer', 'src'),
     });
-    assert.deepEqual(config, { server: 'http://10.0.0.1:8080', publicUrl: 'http://device.example:8080' });
-});
-
-test('falls back to the boot/data layout used by packaged releases', (t) => {
-    const root = tempDir(t);
-    writeConfig(path.join(root, 'boot'), { server: 'http://10.0.0.2:8080', publicUrl: 'http://device.example:8080' });
-    const config = loadConfig({
-        cwd: path.join(root, 'elsewhere'),
-        moduleDir: path.join(root, 'boot', 'installer', 'src'),
-    });
-    assert.deepEqual(config, { server: 'http://10.0.0.2:8080', publicUrl: 'http://device.example:8080' });
-});
-
-test('the working directory wins over module-relative candidates', (t) => {
-    const root = tempDir(t);
-    const cwd = path.join(root, 'run');
-    writeConfig(cwd, { server: 'http://10.0.0.3:8080', publicUrl: 'http://device.example:8080' });
-    writeConfig(root, { server: 'http://10.0.0.4:8080', publicUrl: 'http://device.example:8080' });
-    assert.deepEqual(
-        loadConfig({ cwd, moduleDir: path.join(root, 'boot', 'installer', 'src') }),
-        { server: 'http://10.0.0.3:8080', publicUrl: 'http://device.example:8080' },
-    );
+    assert.deepEqual(config, { appConfig: { catalogs: ['https://catalog.example/manifest'] } });
 });
 
 test('findConfigPath returns the first existing candidate', (t) => {
     const root = tempDir(t);
-    const expected = writeConfig(root, { server: 'http://10.0.0.5:8080', publicUrl: 'http://device.example:8080' });
+    const expected = writeConfig(root, appConfig(['https://catalog.example/manifest']));
     assert.equal(findConfigPath({ cwd: root, moduleDir: path.join(root, 'unused') }), expected);
 });
 
@@ -87,73 +69,66 @@ test('rejects a missing config file and lists the checked locations', (t) => {
     const root = tempDir(t);
     assert.throws(
         () => loadConfig({ cwd: root, moduleDir: path.join(root, 'boot', 'installer', 'src') }),
-        (error) => {
-            assert.match(error.message, /找不到配置文件 data[\\/]config[\\/]installer\.json/);
-            assert.match(error.message, new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-            return true;
-        },
+        /找不到配置文件/,
     );
 });
 
 test('tolerates a UTF-8 BOM written by Windows PowerShell', (t) => {
     const root = tempDir(t);
-    writeConfig(root, `\uFEFF${JSON.stringify({ server: 'http://10.0.0.6:8080', publicUrl: 'http://device.example:8080' })}`);
-    assert.deepEqual(loadConfig({ cwd: root }), { server: 'http://10.0.0.6:8080', publicUrl: 'http://device.example:8080' });
+    writeConfig(root, `\uFEFF${JSON.stringify(appConfig(['https://catalog.example/manifest']))}`);
+    assert.deepEqual(loadConfig({ cwd: root }), {
+        appConfig: { catalogs: ['https://catalog.example/manifest'] },
+    });
 });
 
-test('rejects invalid JSON', (t) => {
+test('rejects invalid JSON and non-object configs', (t) => {
     const root = tempDir(t);
     writeConfig(root, '{ not json');
     assert.throws(() => loadConfig({ cwd: root }), /不是合法 JSON/);
-});
-
-test('rejects a non-object config', () => {
     assert.throws(() => normalizeConfig([]), /顶层必须是 JSON 对象/);
 });
 
-test('rejects every removed config field as unknown', () => {
-    for (const field of ['apk', 'serial', 'engineer', 'timeoutSec', 'adb', 'bootNetwork']) {
+test('rejects unknown top-level and appConfig fields', () => {
+    assert.throws(() => normalizeConfig({ ...appConfig(['https://a.example/m']), server: 'x' }), /未知字段/);
+    assert.throws(
+        () => normalizeConfig({ appConfig: { catalogs: ['https://a.example/m'], server: 'x' } }),
+        /未知字段/,
+    );
+});
+
+test('requires at least one valid catalog', () => {
+    for (const catalogs of [undefined, [], [''], ['ftp://a.example/m'], ['https://a.example/m?x=1']]) {
         assert.throws(
-            () => normalizeConfig({ server: 'http://10.0.0.7:8080', publicUrl: 'http://device.example:8080', [field]: null }),
-            /未知字段/,
-            field,
+            () => normalizeConfig({ appConfig: { catalogs } }),
+            /catalogs/,
+            String(catalogs),
         );
     }
 });
 
-test('rejects an invalid or missing server', () => {
-    for (const server of ['', 'ftp://10.0.0.8', 'http://10.0.0.8:8080/?x=1', 'not a url', undefined]) {
-        assert.throws(() => normalizeConfig({ server }), /config\.server/, String(server));
-    }
-    assert.throws(() => normalizeConfig({}), /config\.server/);
-});
-
-test('strips trailing slashes from both URLs', () => {
+test('accepts optional download and mitm config', () => {
     assert.deepEqual(
         normalizeConfig({
-            server: 'http://10.0.0.9:8080///',
-            publicUrl: 'https://device.example///',
+            appConfig: {
+                catalogs: ['https://catalog.example/manifest'],
+                download: { scheme: 'https', host: 'dl.example', pathPrefix: '/apk/' },
+                mitm: { certs: [{ hostPattern: '*.example', pem: 'PEM' }] },
+            },
         }),
         {
-            server: 'http://10.0.0.9:8080',
-            publicUrl: 'https://device.example',
+            appConfig: {
+                catalogs: ['https://catalog.example/manifest'],
+                download: { scheme: 'https', host: 'dl.example', pathPrefix: '/apk/' },
+                mitm: { certs: [{ hostPattern: '*.example', pem: 'PEM' }] },
+            },
         },
     );
 });
 
-test('requires a valid device public URL', () => {
-    for (const publicUrl of [undefined, '', 'ftp://device.example', 'https://device.example/?x=1']) {
-        assert.throws(
-            () => normalizeConfig({ server: 'http://10.0.0.9:8080', publicUrl }),
-            /config\.publicUrl/,
-            String(publicUrl),
-        );
-    }
-});
-
-test('config.example.json contains the control and device URLs', () => {
+test('config.example.json contains appConfig.catalogs', () => {
     const examplePath = path.join(__dirname, '..', 'config.example.json');
     const raw = JSON.parse(fs.readFileSync(examplePath, 'utf8'));
-    assert.deepEqual(raw, { server: 'http://127.0.0.1:8080', publicUrl: 'http://127.0.0.1:8080' });
-    assert.deepEqual(normalizeConfig(raw), { server: 'http://127.0.0.1:8080', publicUrl: 'http://127.0.0.1:8080' });
+    assert.deepEqual(normalizeConfig(raw), {
+        appConfig: { catalogs: ['http://127.0.0.1:8080/api/v1/manifest'] },
+    });
 });

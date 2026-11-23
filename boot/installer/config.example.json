@@ -1,1 +1,7 @@
-{"server":"http://127.0.0.1:8080","publicUrl":"http://127.0.0.1:8080"}
+{
+  "appConfig": {
+    "catalogs": [
+      "http://127.0.0.1:8080/api/v1/manifest"
+    ]
+  }
+}

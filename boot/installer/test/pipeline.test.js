@@ -59,36 +59,31 @@ test('server paths keep an optional deployment prefix', () => {
     );
 });
 
-test('bootstrap config wraps the payload and points the MDM record at the loopback APK server', () => {
+test('bootstrap config wraps selfApp and appConfig', () => {
     const md5Value = 'a'.repeat(32);
-    const payload = {
-        config: { selfPackage: 'app.tekit', token: 'device-token' },
-        selfApp: {
-            appId: 1,
-            name: 'tekit',
-            packageName: 'app.tekit',
-            downloadUrl: 'https://api.changyan.com/tekit/apk/a.apk',
-            versionCode: 1,
-            versionName: '0.1',
-            size: 3,
-            rating: 5,
-            signature: 'b'.repeat(32),
-            md5: md5Value,
-        },
+    const selfApp = {
+        appId: 1,
+        name: 'tekit',
+        packageName: 'app.tekit',
+        downloadUrl: 'https://api.changyan.com/tekit/apk/a.apk',
+        versionCode: 1,
+        versionName: '0.1',
+        size: 3,
+        rating: 5,
+        signature: 'b'.repeat(32),
+        md5: md5Value,
     };
-    const config = bootstrapConfig(payload, 'http://device.example:8080');
-    assert.deepEqual(Object.keys(config), ['version', 'config', 'selfApp']);
-    assert.equal(config.version, 1);
-    assert.deepEqual(config.config, {
-        ...payload.config,
-        serverUrl: 'http://device.example:8080',
-    });
+    const appConfig = { catalogs: ['https://catalog.example/manifest'] };
+    const config = bootstrapConfig(selfApp, appConfig);
+    assert.equal(config.version, 2);
+    assert.equal(config.appConfig, appConfig);
     assert.deepEqual(config.selfApp, {
-        ...payload.selfApp,
+        ...selfApp,
         downloadUrl: `http://127.0.0.1:18080/${md5Value}.apk`,
     });
-    assert.equal(payload.selfApp.downloadUrl, 'https://api.changyan.com/tekit/apk/a.apk');
-    assert.throws(() => bootstrapConfig(payload), /publicUrl/);
+    assert.equal(config.config.serverUrl, 'https://catalog.example');
+    assert.equal(config.config.token, '');
+    assert.equal(selfApp.downloadUrl, 'https://api.changyan.com/tekit/apk/a.apk');
 });
 
 test('bootstrap and activation scripts start eng with the expected class', () => {

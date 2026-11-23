@@ -8,7 +8,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const CONFIG_RELATIVE_PATH = path.join('data', 'config', 'installer.json');
-const CONFIG_FIELDS = new Set(['server', 'publicUrl']);
+const CONFIG_FIELDS = new Set(['appConfig']);
+const APP_CONFIG_FIELDS = new Set(['catalogs', 'download', 'mitm']);
 
 function isObject(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -62,18 +63,59 @@ function findConfigPath(options) {
     throw new Error(`找不到配置文件 ${CONFIG_RELATIVE_PATH}；已检查:\n  ${candidates.join('\n  ')}`);
 }
 
+function normalizeAppConfig(raw) {
+    const object = raw;
+    if (!isObject(object)) throw new Error('config.appConfig 必须是 JSON 对象');
+    const unknown = Object.keys(object).filter((key) => !APP_CONFIG_FIELDS.has(key));
+    if (unknown.length > 0) {
+        throw new Error(`config.appConfig 含未知字段: ${unknown.join(', ')}`);
+    }
+    if (!Array.isArray(object.catalogs) || object.catalogs.length === 0) {
+        throw new Error('config.appConfig.catalogs 必须是非空数组');
+    }
+    const catalogs = object.catalogs.map((value, index) =>
+        normalizeUrl(value, `config.appConfig.catalogs[${index}]`));
+    const appConfig = { catalogs };
+    if (object.download !== undefined) {
+        if (!isObject(object.download)) throw new Error('config.appConfig.download 必须是 JSON 对象');
+        appConfig.download = {
+            scheme: stringValue(object.download.scheme, 'config.appConfig.download.scheme'),
+            host: stringValue(object.download.host, 'config.appConfig.download.host'),
+            pathPrefix: stringValue(object.download.pathPrefix, 'config.appConfig.download.pathPrefix'),
+        };
+    }
+    if (object.mitm !== undefined) {
+        if (!isObject(object.mitm) || !Array.isArray(object.mitm.certs)) {
+            throw new Error('config.appConfig.mitm 必须包含 certs 数组');
+        }
+        appConfig.mitm = {
+            certs: object.mitm.certs.map((cert, index) => {
+                if (!isObject(cert)) throw new Error(`config.appConfig.mitm.certs[${index}] 必须是 JSON 对象`);
+                return {
+                    hostPattern: stringValue(cert.hostPattern, `config.appConfig.mitm.certs[${index}].hostPattern`),
+                    pem: stringValue(cert.pem, `config.appConfig.mitm.certs[${index}].pem`),
+                };
+            }),
+        };
+    }
+    return appConfig;
+}
+
+function stringValue(value, field) {
+    if (typeof value !== 'string' || value === '') throw new Error(`${field} 必须是非空字符串`);
+    return value;
+}
+
 function normalizeConfig(raw) {
     if (!isObject(raw)) {
         throw new Error('配置文件顶层必须是 JSON 对象');
     }
     const unknown = Object.keys(raw).filter((key) => !CONFIG_FIELDS.has(key));
     if (unknown.length > 0) {
-        throw new Error(`配置文件含未知字段: ${unknown.join(', ')}；只允许 server、publicUrl`);
+        throw new Error(`配置文件含未知字段: ${unknown.join(', ')}；只允许 appConfig`);
     }
-    return {
-        server: normalizeUrl(raw.server, 'config.server'),
-        publicUrl: normalizeUrl(raw.publicUrl, 'config.publicUrl'),
-    };
+    if (raw.appConfig === undefined) throw new Error('config.appConfig 缺失');
+    return { appConfig: normalizeAppConfig(raw.appConfig) };
 }
 
 function readConfigFile(configPath) {

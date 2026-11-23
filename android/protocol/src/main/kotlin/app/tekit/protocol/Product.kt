@@ -118,11 +118,20 @@ data class BootstrapConfig(
     val version: Int,
     val config: DeviceConfig,
     val selfApp: MdmApp,
+    val appConfig: AppConfig? = null,
 ) {
     companion object {
         const val VERSION = 1
     }
 }
+
+/** App-side configuration; missing fields are filled by App defaults. */
+@Serializable
+data class AppConfig(
+    val catalogs: List<String> = emptyList(),
+    val download: DownloadConfig? = null,
+    val mitm: MitmConfig? = null,
+)
 
 @Serializable
 enum class BootstrapPhase {

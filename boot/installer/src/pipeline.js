@@ -39,6 +39,8 @@ const ADB_WAIT_TIMEOUT_SEC = 120;
 const BOOT_WAIT_TIMEOUT_SEC = 300;
 const SELF_APP = { appId: 1922656, name: 'tekit', rating: 5 };
 const SELF_PACKAGE = 'app.tekit';
+const DEFAULT_DOWNLOAD = { scheme: 'https', host: 'api.changyan.com', pathPrefix: '/tekit/apk/' };
+const VPN_PACKAGES = ['com.iflytek.mdmstore', 'com.iflytek.mdmservice'];
 /** eng serves the pushed APK from loopback during bootstrap; [bootstrapConfig] points MDM at it. */
 const LOCAL_APK_BASE_URL = 'http://127.0.0.1:18080';
 
@@ -331,19 +333,24 @@ exec app_process -Djava.class.path="$(/system/bin/pm path ${packageName} | /syst
  * The bootstrap config eng reads. The MDM download URL is replaced with eng's
  * loopback APK server so the MDM store installs the APK the installer pushed.
  */
-function bootstrapConfig(payload, publicUrl) {
-    if (typeof publicUrl !== 'string' || publicUrl === '') {
-        throw new Error('installer publicUrl is required');
-    }
+function bootstrapConfig(selfApp, appConfig) {
+    const firstCatalog = new URL(appConfig.catalogs[0]);
     return {
-        version: 1,
-        config: {
-            ...payload.config,
-            serverUrl: publicUrl,
-        },
+        version: 2,
         selfApp: {
-            ...payload.selfApp,
-            downloadUrl: `${LOCAL_APK_BASE_URL}/${payload.selfApp.md5}.apk`,
+            ...selfApp,
+            downloadUrl: `${LOCAL_APK_BASE_URL}/${selfApp.md5}.apk`,
+        },
+        appConfig,
+        // Compatibility for the pre-catalogs App: it still decodes DeviceConfig until the next
+        // App migration. The new App uses appConfig.
+        config: {
+            serverUrl: firstCatalog.origin,
+            token: '',
+            selfPackage: SELF_PACKAGE,
+            download: appConfig.download ?? DEFAULT_DOWNLOAD,
+            mitm: appConfig.mitm ?? { certs: [] },
+            vpnPackages: VPN_PACKAGES,
         },
     };
 }
@@ -436,12 +443,8 @@ async function run(config, options = {}) {
     const info = await readDeviceInfo(adb);
     log(`SN ${info.serial}，${info.manufacturer} ${info.model}，SDK ${info.sdkInt}`);
 
-    const registration = await register(config.server, info);
-    log(`已在 server 注册设备，token ${registration.token.slice(0, 8)}…`);
-    const payload = await fetchBootstrap(config.server, registration.token, registration.serial);
     const localApk = localApkPath();
     const selfApp = localSelfApp(localApk);
-    const effectivePayload = { ...payload, selfApp };
     log(`本地 tekit APK：${selfApp.versionName} (${selfApp.versionCode}) ${selfApp.md5}`);
 
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'tekit-installer-'));
@@ -452,7 +455,7 @@ async function run(config, options = {}) {
 
         fs.writeFileSync(
             path.join(stage, 'tekit-bootstrap.json'),
-            `${JSON.stringify(bootstrapConfig(effectivePayload, config.publicUrl), null, 2)}\n`,
+            `${JSON.stringify(bootstrapConfig(selfApp, config.appConfig), null, 2)}\n`,
             'utf8',
         );
         fs.writeFileSync(path.join(stage, 'tekit-eng-bootstrap'), bootstrapScript(), 'utf8');
