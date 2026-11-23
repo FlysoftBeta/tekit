@@ -53,6 +53,7 @@ VPN 接管整机流量：除 App 自身外，所有应用都进入 TUN。App 自
 
 - 必须由用户在系统 VPN 设置里手动开启 Always-on VPN 与 Block connections；App 只读 `Settings.Secure` 检查并引导，不调用 `IVpnManager`。
 - lockdown 是设备级：VPN 不在时整机断网，这是刻意选择，不再声称“只影响两个 MDM 应用”。
+- Android 框架会把 VPN 应用自身 UID 从 lockdown 封锁集合中排除；因此 App 的 server 请求不会因为 lockdown 被切断。路由上仍显式 `addDisallowedApplication(app.tekit)`，不依赖这个框架豁免来避免回环。
 - mihomo 规则把 MITM 路由表里的域名全部转到 `tekit-mitm` 出站；MITM 按 `RouteTable` 处理：
   - MDM 控制接口：mock / reject / passthrough（见 `BuiltinMitm`）。
   - APK 下载路径：读本地文件返回。
