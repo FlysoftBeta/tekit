@@ -1,82 +1,90 @@
-﻿# boot
+# boot
 
-tekit 的 boot 侧：三个独立 Node.js 项目，pnpm workspace 管理。最终发布是一个 `tar.zst`，目标机只需要 Node.js，不需要安装依赖。
+tekit 的 host 侧：三个独立 Node.js 项目，pnpm workspace 管理。发布包只需要目标机有 Node.js，不需要安装依赖。
 
-```
+```text
 boot/
-  server/      设备注册、DeviceConfig、应用目录、APK 分发（APK 只在 server 数据里）
-  network/     外部 boot network：只 mock/reject MDM 云端接口，不提供 APK
-  installer/   adb 首次安装：注册设备、从 server 拉 APK、推送并启动 eng
-  scripts/     Vite 构建与证书注入
+  catalog/     独立应用源：manifest + 第三方 APK
+  network/     bootstrap 期间的 MDM 云端接口 mock/reject
+  installer/   adb 首次部署：本地 tekit APK、工程模式、bootstrap、状态
+  scripts/     Vite、证书注入、uiautomator helper 构建
   vite.config.mjs
-
-data/
-  config/      三个模块的运行时配置
-  server/      server 的 APK
-
-develop/release/
-  cert/        构建时读入的私有 TLS 证书（不提交）
-  keystore/    Android 签名 keystore 与 keystore.properties（不提交）
-  out/         构建产物（不提交）
 ```
 
 ## 配置
 
-三个模块都只读 `data/config/<module>.json`，不接受命令行参数：
+三个模块只读 `data/config/<module>.json`，不接受命令行参数。
+
+### catalog
 
 ```json
 // data/config/catalog.json
-{"listen":{"host":"0.0.0.0","port":8080},"publicUrl":"http://192.168.110.42:8080"}
+{
+  "listen": { "host": "0.0.0.0", "port": 8080 },
+  "publicUrl": "http://192.168.110.42:8080"
+}
 ```
+
+### network
 
 ```json
 // data/config/network.json
-{"listen":{"httpPort":80,"httpsPort":443}}
+{
+  "listen": { "httpPort": 80, "httpsPort": 443 }
+}
 ```
+
+### installer
 
 ```json
 // data/config/installer.json
-{"catalog":"http://192.168.110.42:8080","publicUrl":"https://tekit.example.com"}
+{
+  "appConfig": {
+    "catalogs": ["http://192.168.110.42:8080/api/v1/manifest"]
+  }
+}
 ```
 
-`installer.server` 是 installer 控制面地址；`installer.publicUrl` 是写入设备的 `DeviceConfig.serverUrl`，两者可以不同。配置只包含 listen、模块间地址与设备公开地址；证书、MDM 路由、下载前缀、VPN 包名、eng 本地 APK 端口都编译进代码。
+`appConfig` 的 `download` 和 `mitm` 可省略，App 使用编译默认值。installer 不需要 server 地址，也不再下载 APK。
 
 ## 数据
 
-server 的数据在 `data/catalog`：
-
-```
-data/catalog/
-  apps/<package>/*.apk           server 拥有的 APK
+```text
+data/catalog/apps/<package>/*.apk   catalog 的第三方应用
+data/config/                        运行时配置
 ```
 
-server 启动时把 apps 下的 APK 扫描进内存；不写 catalog.json、devices/ 或任何数据库。`app.tekit` 的 appId/name/rating 编译在 server 里，APK 本身提供版本、签名和 md5。
+catalog 启动时扫描 `data/catalog/apps`；不写数据库。tekit APK 不在 catalog 数据里，只在发布包的 `apk/tekit.apk`。
 
-network 不使用 data。installer 只用临时目录。
+network 不使用 data。installer 使用临时目录；设备端文件统一部署到 `/data/local/tmp/tekit`。
 
 ## 构建发布
 
-构建证书放在 `develop/release/cert/iflytek.pem`，签名 keystore 与密码在 `develop/release/keystore*`；都不提交。
-
-项目根目录提供全局构建脚本：
+构建证书在 `develop/release/cert/iflytek.pem`，签名 keystore 与密码在 `develop/release/keystore*`；都不提交。
 
 ```bash
-cd ..
-node build.js all        # Android APK + boot bundles + develop/release/out/tekit.tar.zst
-node build.js android    # 只构建 APK
-node build.js boot       # 只构建 boot bundles 到 boot/release
-node build.js package    # 用现有产物打包
+node build.js android    # APK
+node build.js boot       # catalog/network/installer bundle + uiautomator jar
+node build.js package    # develop/release/out/tekit.tar.zst
+node build.js all
 ```
 
-也可以 `pnpm build` 只构建 boot 侧；产物为 `boot/release`，全局打包再读它。
+installer 的 uiautomator helper 需要 JDK + Android SDK，构建时编译并打进 installer bundle。
 
-最终产物：
+发布包：
 
+```text
+tekit/
+  apk/tekit.apk
+  boot/catalog/index.cjs
+  boot/network/index.cjs
+  boot/installer/index.cjs
+  boot/installer/tekit-uiautomator.jar
+  data/config.examples/*.json
+  data/catalog/apps/
 ```
-develop/release/out/tekit.tar.zst
-```
 
-包含 `tekit/boot`（三个 Node 模块的 Vite bundle）、`tekit/data/catalog/apps/app.tekit/1.apk`、`tekit/data/config.examples/*.json` 与说明文档。目标机只需要 Node.js，不需要安装依赖；运行时配置从示例复制到 `data/config`。
+不包含源码、证书私钥、keystore。
 
 ## 运行
 
@@ -96,7 +104,8 @@ node boot/installer/index.cjs
 
 ## 边界
 
-- server 是唯一拥有 APK 的模块；installer 注册设备后从 server 的 catalog 下载 APK，再推给设备。
-- network 只过滤 MDM 云端接口；不提供 APK，不依赖 server。
-- bootstrap 期间 eng 在 loopback 上监听推送进来的 APK，MDM 记录指向本地；installer 完成后 eng 不再依赖 server。
-- 正式运行时 always-on VPN 承担 eng-network 与 network 的职责。
+- catalog 只提供第三方应用 manifest 与 APK，不拥有 tekit APK，不参与 tekit 安装。
+- installer 从发布包 `apk/tekit.apk` 部署 tekit；没有 catalog 也能安装。
+- network 只 mock/reject MDM 云端接口；不提供 APK，不依赖 catalog。
+- bootstrap 期间 eng 在 loopback 上提供 APK；installer 完成后不再依赖远程服务。
+- 正式运行由 App 的整机 VPN + MITM 承担 MDM 代理与 APK 下载。

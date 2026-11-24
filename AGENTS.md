@@ -1,4 +1,4 @@
-# tekit 开发约定
+﻿# tekit 开发约定
 
 新对话先读本文件，再读 [系统架构](docs/architecture.md)。本文件保存用户的长期要求与工作约束；设计、实现经验放在 `docs/` 对应主题文档里。
 
@@ -20,7 +20,7 @@
 
 ## 用户目标与边界
 
-- tekit 是 Android 玩机工具箱：Jetpack Compose App + 多个不同权限级的 daemon。`eng`/`adb` 是 APK 内的 Kotlin 代码，通过 `app_process` 运行；`cmdsrv`/`cmdsrvpriv` 是 APK asset 内的静态 C 可执行文件，由 boot installer 推送到 `/data/local/tmp` 后运行。
+- tekit 是 Android 玩机工具箱：Jetpack Compose App + 多个不同权限级的 daemon。`eng`/`adb` 是 APK 内的 Kotlin 代码，通过 `app_process` 运行；`cmdsrv`/`cmdsrvpriv` 是 APK asset 内的静态 C 可执行文件，由 boot installer 推送到 `/data/local/tmp/tekit` 后运行。
 - daemon 角色：`adb`（shell 权限，Kotlin/app_process，可独立启动，可不在线）、`eng`（决策与生命周期中心，Kotlin/app_process，必须在线；正常由工程模式 App 以 uid 1000 启动，`adb shell` 启动时 uid 2000，root shell 启动时 uid 0）、`cmdsrv`（root，静态 C，由 eng 经工程模式 `cmd_skt` 拉起，非子进程；控制端允许 uid 0/1000/2000 + token）、`cmdsrvpriv`（静态 C，cmdsrv fork/exec 的子进程，setuid 到目标包 UID，每个包一个）。附属 daemon 顺从主 daemon 的生命周期。
 - 没有 ROOT/ADB 工作模式：eng 的 uid 由启动方式决定，能力就是固定的 RPC 方法及其在目标系统上实际拥有的权限；不按模式分支。
 - 不追求 capability-based 等过度抽象的权限模型；能力是按角色划分的普通 RPC 方法。
@@ -28,7 +28,7 @@
 
 ## 仓库与文档
 
-- 目录：`android/`（Gradle 工程：`protocol` 协议与 RPC、`hidden-api` 隐藏 API 编译桩、`bridge` App↔eng AIDL、`daemon` 的 Kotlin eng/adb 与 `src/main/cpp` 静态 C cmdsrv/cmdsrvpriv、`mitm` 路由表与 MITM 代理、`mihomo` Go 内核与 JNI、`vpn` VpnService、`app` Compose App）、`boot/`（pnpm workspace：`server`、`network`、`installer` 三个独立 Node.js 项目，Vite 打包）、`data/`（运行时配置与数据，与代码/发布包分离）、`docs/`（设计文档）、`tools/`（构建与 Codex 委派）。只有 Android 侧是 Kotlin；boot 侧全部是 Node.js。
+- 目录：`android/`（Gradle 工程：`protocol` 协议与 RPC、`hidden-api` 隐藏 API 编译桩、`bridge` App↔eng AIDL、`daemon` 的 Kotlin eng/adb 与 `src/main/cpp` 静态 C cmdsrv/cmdsrvpriv、`mitm` 路由表与 MITM 代理、`mihomo` Go 内核与 JNI、`vpn` VpnService、`app` Compose App）、`boot/`（pnpm workspace：`catalog`、`network`、`installer` 三个独立 Node.js 项目，Vite 打包）、`data/`（运行时配置与 catalog 数据，与代码/发布包分离）、`docs/`（设计文档）、`tools/`（构建与 Codex 委派）。只有 Android 侧是 Kotlin；boot 侧全部是 Node.js。
 - `docs/` 只放设计文档：设计意图、具体实现、子系统架构与被否决方案。不写开发日志、进度、测试通过数。改代码时同步改对应文档；文档描述现状，不追加历史。
 - 私有构建物放 `develop/release`：`cert/`（TLS 证书）、`keystore/`（Android 签名）、`keystore.properties`、`out/`（构建输出）；整个目录不提交。
 - 过程记录、实验证据放 `develop/tmp/`，不提交。

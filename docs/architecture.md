@@ -1,260 +1,229 @@
 # 系统架构
 
-tekit 由一个 Jetpack Compose App、一个管理设备与应用的 server、一个 host 侧 boot installer 和若干不同权限级的 daemon 组成。`eng` 与 `adb` 是 APK 内的 Kotlin 代码，用 `app_process -Djava.class.path=<apk> /system/bin <MainClass>` 运行；`cmdsrv` 与 `cmdsrvpriv` 是 APK asset 里的 **静态 C 可执行文件**，由 boot installer 从 APK 提取并推送到 `/data/local/tmp/tekit/cmdsrv` 后运行，不依赖 ART/APK。本文定义 daemon 拓扑、通信方式、生命周期与错误模型；各 daemon 的具体 hack 能力不在这里展开。
+tekit 是一个 Android 设备管理与玩机工具箱，由 Android App、两个 Kotlin daemon、静态 C 提权链、整机 VPN/MITM 以及 host 侧部署工具组成。构建产物只有一个 Android APK 和一个 boot 侧 Node.js 发布包；catalog 是独立的应用源，不参与 tekit 版本定义。
 
-## 产品组成
+## 组件
 
-| 组件 | 运行位置 | 职责 | 文档 |
-| --- | --- | --- | --- |
-| App | 目的机 | 用户界面；激活 eng；应用目录、接入与 APK 管理；代理配置 | 本文「App」 |
-| server | 后台（Node） | 设备按 SN 注册、设备配置、应用目录与 APK 分发；唯一拥有 APK | [server](server.md) |
-| boot installer | host（Node） | 通过 adb 注册设备、从 server 拉 APK、推送 APK/配置/启动脚本、启动 adb daemon、在工程模式里启动 eng | [引导安装与激活](bootstrap.md) |
-| boot network | host/外部代理（Node） | 只 mock/reject MDM 云端接口；不提供 APK，eng 不执行 iptables | [引导安装与激活](bootstrap.md) |
-| eng-network | 目的机 eng 进程 | bootstrap 期间在 loopback 提供已推送的 APK，MDM 下载地址指向本地 | [引导安装与激活](bootstrap.md) |
+| 组件 | 运行位置 | 职责 |
+| --- | --- | --- |
+| App | Android，uid 10000+ | Compose UI、设备配置、catalog 聚合、VPN 生命周期、本地 APK 导入、APK 安装入口 |
+| `eng`（UI 中称 Daemon） | Android `app_process`，uid 1000/2000/0 | 决策与生命周期中心；MDM 数据库写入；bootstrap；向 App 提供固定 RPC |
+| `adb` | Android `app_process`，shell uid | 通过 adb 启动的辅助 daemon；eng 的备用链路 |
+| `cmdsrv` | Android 静态 C，root | 由 eng 经工程模式 `cmd_skt` 拉起；控制端鉴权；fork `cmdsrvpriv` |
+| `cmdsrvpriv` | Android 静态 C，目标包 UID | 单包作用域；读写该包的 MDM SQLite |
+| VPN/MITM | App 进程 | VpnService + mihomo + MITM；接管整机流量、过滤 MDM 云端接口、提供 APK 下载 |
+| catalog | host/后台 Node.js | 独立的第三方应用源；manifest 与 APK URL |
+| boot installer | host Node.js | 部署 tekit 版本：APK、daemon、bootstrap、uiautomator、状态 |
+| boot network | 外部服务 | bootstrap 期间的 MDM 云端接口 mock/reject；不属于 tekit 发布包 |
 
-产品链路：`server` 拥有 APK 与配置 → `boot installer` 注册设备、从 server 拉 APK、推到目的机并启动 eng → eng 在本地 loopback 提供 APK、把自己写进 MDM 数据库，用户从 MDM 商店手动安装 → App 接管，从 server 拉应用目录，用户选择接入的应用后由 eng 写 MDM 数据库 → 之后 MDM 应用的下载与云端请求由 App 的 Always-on VPN + MITM 处理。MDM 数据库写入与代理细节见 [MDM 接入、应用管理与代理](mdm.md)。
-
-## 进程与角色
-
-| 角色 | 运行身份 | 由谁拉起 | 与谁通信 | 能力 |
-| --- | --- | --- | --- | --- |
-| `eng` | 工程模式 App 进程 uid 1000；`adb shell` 启动时 uid 2000，仅用于调试；root shell 启动时 uid 0 | App 的 Accessibility 激活，或 boot installer | App、adb、cmdsrv | 决策与生命周期中心；固定的一组 RPC |
-| `adb` | shell (uid 2000) | boot installer，或调试时手动 | eng | `PackageManager` 查询；shell 侧的调试入口 |
-| `cmdsrv` | root，静态 C | eng 经工程模式的 `cmd_skt` | eng、各 cmdsrvpriv | 管理 cmdsrvpriv；UID 由 eng 解析后随 `OPEN` 传入 |
-| `cmdsrvpriv` | setuid 到目标包 UID，静态 C | cmdsrv（fork/exec 同一二进制） | cmdsrv | 按目标 UID 读写已存在的文件、读写 MDM 数据库 |
-
-没有 ROOT/ADB 工作模式。eng 的 uid 由启动方式决定，所有能力都是固定的 RPC 方法；某个方法当前 uid 做不到时返回系统给出的错误（通常是 `PERMISSION_DENIED`），不做模式判断，也不自动换身份。`eng` 必须在线，它是唯一的决策者：App 只和 eng 说话，eng 决定何时需要哪个 daemon、把请求编排到哪条链路上。`adb` 可以不在线，eng 视其为可选成员。
-
-## 权限链
-
-```
-工程模式 App（uid 1000；adb shell 调试为 2000，root shell 为 0）
-  └─ /data/local/tmp/tekit/activate.sh（app_process，脚本由 boot installer 写入）
-       └─ eng ── abstract "cmd_skt" ──> 工程模式命令服务（root）
-            └─ cmdsrv（root，静态 C，abstract "tekit-cmdsrv"）
-                 └─ fork/exec /data/local/tmp/tekit/cmdsrv --priv <pkg> <uid>
-                      └─ cmdsrvpriv（setuid 到目标 UID，静态 C）
+```text
+App ──Binder── eng ──cmd_skt── cmdsrv ──fork/exec── cmdsrvpriv(store)
+  │                         │                         └─ cmdsrvpriv(service)
+  ├─ VpnService ── mihomo ── MITM
+  └─ catalog HTTP ── manifest / APK
 ```
 
-- eng 不直接 fork cmdsrv，也不假设自己拥有完整 root 权限。它连接工程模式的 abstract socket `cmd_skt`，发送一条启动 cmdsrv 的 shell 命令行；命令服务在自己的特权上下文里执行它。实际实现见 `CmdSktLauncher`。
-- cmdsrv 是静态二进制，cmd_skt 的域只需要能执行 `/data/local/tmp` 下的文件；不需要 execute `app_process`、读 APK 或初始化 ART。这是与 C 原型一致的最小要求。
-- cmdsrv 以随机 token 校验唯一控制连接，只接受 uid 0、1000 或 2000 的对端。它不查 PackageManager：eng 用 PackageManager 解析目标包 UID，在 `OPEN` 里传入；cmdsrv 只校验 UID 是应用 UID 后 fork 出 cmdsrvpriv。
-- cmdsrvpriv 启动后先 `setgid`/`setuid`，确认生效后才回 `PRIV_HELLO`。它只能执行 `priv.*` 操作：读写已经存在的文件、写两个 MDM 数据库；不能创建目录、不能列目录、不能新建文件。
-- App 无法直接启动 adb daemon；但这不影响产品路径，因为 eng 的 `resolveUid` 直接查 PackageManager。adb daemon 只是调试与发现用的可选成员。
+## 版本与发布物
 
-## 通信拓扑
+一个 tekit 版本由以下内容共同定义：
 
-```
-          ContentProvider + Binder
-   App  <──────────────────────────>  eng ──── /data/local/tmp/tekit-adb-eng.sock ────  adb
-                                       │
-                                       │ abstract socket "tekit-cmdsrv"
-                                       │
-                                     cmdsrv ── stdio ── cmdsrvpriv(pkgA)
-                                            └─ stdio ── cmdsrvpriv(pkgB)
+```text
+apk/tekit.apk
+boot/catalog/       (独立应用源服务，见 catalog.md；不打包 tekit APK)
+boot/network/
+boot/installer/
+data/config.examples/
 ```
 
-所有 daemon 间链路使用长度前缀帧；**eng↔cmdsrv 与 cmdsrv↔cmdsrvpriv 用紧凑二进制帧**（`NativeProtocol` / C `proto.c`），**App↔eng 与 eng↔adb 用 `protocol` 的 JSON 帧**。App 的请求方法名、参数、结果和错误与 socket 链路保持同一套 DTO；eng 的 `Handlers` 分发表处理 Binder 与 adb 来源。
+catalog 只是建议的服务器，不属于 tekit 版本。tekit APK 也不由 catalog 提供；installer 只使用发布包里的 `apk/tekit.apk`。发布包结构见 [引导安装](bootstrap.md)。
 
-### 帧协议
+## 部署目录
 
-App↔eng、eng↔adb 使用 `protocol` 的 JSON 帧：
+所有设备端部署文件统一在：
 
-- 帧：4 字节大端长度 + UTF-8 JSON，单帧上限 1 MiB。
-- JSON 严格：`classDiscriminator = "type"`，不忽略未知字段，数据类不带默认值（所有字段必需），`null` 显式编码。
-- 帧类型：`hello`、`hello_ack`、`request`、`response`、`failure`、`event`。
-- 每条链路先握手：发起连接的一方（父/上级）发 `hello{role, protocolVersion, pid, uid, token}`，接受方校验后回 `hello_ack{role, pid, uid}`；拒绝时回 `failure{id=0}` 并断开。握手 5 秒超时。
-- 握手后双向对等：任一方可发 `request`（带自增 `id`），对方回 `response` 或 `failure`；`event` 单向通知，无回复。
-- 方法用 `Method<P, R>`（名称 + 参数/结果 serializer）定义在 `protocol` 的 `Methods`，事件用 `EventType<P>` 定义在 `Events`。方法名带角色前缀：`eng.*` 面向 App，`adb.*` 是 adb 的能力，`ping`、`shutdown` 所有 daemon 都实现。
-
-eng↔cmdsrv、cmdsrv↔cmdsrvpriv 使用紧凑二进制帧（`NativeCmdSrv` / `cpp/proto.c`）：4 字节大端长度 + 1 字节类型 + 请求 id + 操作码/字段；字符串为 `u16` 长度 + UTF-8，blob 为 `u32` 长度 + 字节。C 侧不解析 JSON。控制帧类型为 `HELLO`、`HELLO_ACK`、`REQUEST`、`RESPONSE`、`ERROR`、`EVENT`，priv 帧为 `PRIV_HELLO`、`PRIV_REQUEST`、`PRIV_RESPONSE`。错误码与 `ErrorCode` 按名称一一对应，不按消息文本分支。
-
-### App ↔ eng
-
-- App 暴露 exported 的 `ContentProvider`（authority `app.tekit.bridge`）。eng 通过隐藏 API（`IActivityManager.getContentProviderExternal` + `IContentProvider.call`）调用其 `attach` 方法，extras 里放 eng 的 `IEngService` Binder。Provider 只接受调用方 UID 为 0 或 2000 的 `attach`。
-- eng 在调用 `attach` 之前从 `ContentProviderHolder.info.applicationInfo.uid` 取得 App UID（Provider 在 `attach` 内就会回调 `setListener`），`IEngService` 只服务这个 UID 的调用方，其余返回 `PERMISSION_DENIED`。
-- `IEngService.call(method, paramsJson)` 同步返回编码后的 `response`/`failure` 帧；App 在 IO 线程调用。`setListener(IEngListener)` 注册事件回调（oneway），eng 以此推送 `eng.topology` 快照。双方互相 `linkToDeath`。
-- 何时推送 Binder：eng 启动时推送一次（会在后台拉起 App 进程）；之后通过 `IActivityManager.registerUidObserver` 观察 App UID，App 进程重新变为 active 且 eng 未持有存活的 listener 时再推送。
-
-### eng ↔ adb
-
-- adb 在 `/data/local/tmp/tekit-adb-eng.sock` 上 listen（文件在 shell 自己的目录里创建，root 连接 shell 的 socket 不受 SELinux 阻挡；反过来则不一定）。启动时若该路径能连通说明已有实例，直接退出；否则删除残留文件后 bind。
-- adb 只接受对端 UID 为 0 或 2000 的连接，同一时刻只服务一个 eng 连接。
-- eng 是发起方：adb 不在线时每 1 秒尝试连接一次，连接断开后回到这个发现循环。这是发现，不是错误重试。
-- adb 不是 eng 的附属：eng 断开后 adb 回到 accept 等待下一个 eng。eng 可以发 `shutdown` 让它退出（App 的"停止 adb"）。
-
-### eng ↔ cmdsrv
-
-- eng 启动 cmdsrv 时生成随机 token，把启动命令行经 abstract socket `cmd_skt` 交给工程模式命令服务。命令服务以 root 执行 `/data/local/tmp/tekit/cmdsrv --token <token>`，cmdsrv 被 init 收养，不是 eng 的子进程。
-- cmdsrv 创建 abstract socket `tekit-cmdsrv` 并 listen。bind 失败说明已有实例，退出。只接受 uid 0/1000/2000 的对端，且 `HELLO.token` 必须等于自己的 token。
-- eng 每 200 ms 尝试连接，10 秒内握手不成功则判定启动失败（`TIMEOUT`）。cmdsrv 10 秒内没有等到合法的控制连接则自行退出。
-- cmdsrv 只有一个控制连接；该连接断开（eng 退出或崩溃）时，cmdsrv 关闭全部 cmdsrvpriv 后退出。这就是"附属顺从主 daemon 生命周期"的实现：附属方以链路存续作为存活条件，不依赖父子进程关系。
-
-### cmdsrv ↔ cmdsrvpriv
-
-- cmdsrv 用 `fork` + `exec` 同一静态二进制的 `--priv <pkg> <uid>` 模式，socketpair 的父端留在 cmdsrv，子端 dup 到 stdin/stdout；不经过 `app_process`，不加载 APK。
-- cmdsrvpriv 启动后先 `setgid`/`setuid` 到目标 UID 并确认生效，之后才发 `PRIV_HELLO{pid,uid,context}`；cmdsrv 校验 UID 与 `OPEN` 传入值一致。
-- cmdsrv 把 `FORWARD` 里的不透明 blob 原样转给对应子进程，不解析 `priv.*` 操作；子进程回 `PRIV_RESPONSE` 或 `ERROR`。文件/MDM 操作都在子进程里完成。
-- stdin EOF（cmdsrv 退出或主动关闭）即退出。cmdsrv 关闭一个 cmdsrvpriv 时先发 `PRIV_SHUTDOWN`，2 秒未退出则强杀。
-- cmdsrv 以包名为键，每包最多一个 cmdsrvpriv。子进程退出时 cmdsrv 通过 `EVENT PRIV_EXIT` 把包名、pid、uid、exit code 报告给 eng；eng 用它更新拓扑。
-
-## 生命周期
-
-### 节点状态
-
-eng 是拓扑状态的唯一所有者（`Supervisor`），对外只发布不可变的 `TopologySnapshot{revision, nodes}`。每个节点：`NodeStatus{id, role, parent, state, pid, uid, detail}`，`id` 为 `eng`、`adb`、`cmdsrv` 或 `priv:<package>`。
-
-`NodeState`：`OFFLINE`、`STARTING`、`ONLINE`、`STOPPING`、`FAILED`。
-
-| 节点 | 状态流转 |
-| --- | --- |
-| eng | 始终 `ONLINE` |
-| adb | `OFFLINE` ⇄ `ONLINE`（握手成功 / 链路断开） |
-| cmdsrv | `OFFLINE` → `STARTING` → `ONLINE` → `STOPPING` → `OFFLINE`；启动失败或意外断开 → `FAILED`（`detail` 写原因），下次需要时重新拉起 |
-| priv:pkg | `OPEN` 成功即 `ONLINE`；cmdsrv 的 `EVENT PRIV_EXIT` 或 eng 主动关闭时移除；cmdsrv 离线时其下节点全部移除 |
-
-每次变化 `revision` 加一并推送 `eng.topology` 事件给 App。
-
-### 编排
-
-App 发起的复合操作由 eng 编排，失败在第一步停下并原样返回该步的错误码：
-
-- `eng.mdmUpsert / eng.mdmRemove / eng.mdmPackages`：对两个 MDM 包分别 `cmdsrv.openPriv(package)`（已存在则复用）→ `cmdsrv.forward(package, priv.mdm*)`，eng 合并两次结果。一个 cmdsrvpriv 只 setuid 到某个包，因此只能访问该包自己的数据库。
-- `SelfMdmWatchdog`：每 1000ms 通过 cmdsrvpriv 读取两个 MDM DB 的 mtime；变化时只重写 bootstrap 的 `selfApp`。系统更新窗口打开期间周期改为 1ms。`eng.setSystemUpdateWindow(Boolean)` 设置 5 分钟窗口，`eng.getSystemUpdateWindow` 读回。
-- cmd_skt 启动前 eng 自己 `SystemProperties.set("persist.sys.cmdservice.enable", "enable")` 一次；从调用开始 1 秒内轮询连接，不在 installer 里反复 setprop。
-- `eng.writeFile / eng.readFile / eng.privWhoami` 同理，走同一个 `CmdSrvLink`（先 `OPEN(package, uid)`，再转发 `priv.*` blob）。
-- 同一时刻只有一个 cmdsrv 启动过程；并发请求等待同一次启动的结果。
-
-### 关闭顺序
-
-eng 退出：断开 cmdsrv 链路 → cmdsrv 关闭全部 cmdsrvpriv → cmdsrv 退出；adb 链路断开后 adb 回到等待。eng 主动 `eng.stopCmdSrv` 时发送 `shutdown` 并等待链路关闭，状态经 `STOPPING` 回到 `OFFLINE`。
-
-### 单实例
-
-- eng：启动时 bind abstract socket `tekit-eng` 作为锁，失败即退出。
-- adb：socket 路径可连通即退出。
-- cmdsrv：abstract socket bind 失败即退出。
-
-## Bootstrap 与激活
-
-设备第一次安装时还没有 App，无法设置 VpnService。boot installer 从本地版本包推送 APK、bootstrap 配置与启动脚本到 `/data/local/tmp/tekit`，启动 adb daemon，打开工程模式并触发 eng。eng 读取 `/data/local/tmp/tekit/bootstrap.json`，启动 loopback 上的本地 APK 服务，把自己写进两个 MDM 数据库，MDM 记录指向本地 APK。installer 通过唯一的 `state.json` 判断是否需要重启，并在重启后确认 `installer.rebootedAt`；eng 在 App 已安装后写 `whitelistedThisBoot`，之后 installer 不再重启。APK 推送后，bootstrap 不再依赖远程 server。
-
-App 安装并 attach 到 eng 后成为 source of truth：App 取走 bootstrap 配置，启动自己的 Always-on VPN；VPN 运行后 App 调 `eng.bootstrapComplete`，eng 把状态写成 `COMPLETE`。
-
-之后 eng 掉线时，App 用 AccessibilityService 驱动 `com.sprd.engineermode` 的界面，重新执行 `/data/local/tmp/tekit/activate.sh` 启动 eng；这条路径不启动 adb daemon。完整流程见 [引导安装与激活](bootstrap.md)。
-
-## App 侧 VPN
-
-VPN 是运行在 App 进程里的"App 侧 daemon"，由 App 自己管理，不在 eng 的拓扑快照里。Always-on 和 Block connections 由用户在系统 VPN 设置里手动开启，App 只读 `Settings.Secure` 检查。
-
-正式运行时，App 的 Always-on VPN 同时承担 eng-network 的 APK 分发与 network 的 MDM 过滤职责；`boot/network` 只在没有 App 的 bootstrap 阶段使用。
-
-### 数据路径
-
-```
-其他 App 流量 ─► TUN (VpnService) ─► mihomo (gVisor 栈 + 规则)
-                                         ├─ 命中 MITM 域名 ─► tekit-mitm (http 出站) ─► MitmServer 127.0.0.1:<随机端口>
-                                         │                                              ├─ mock / reject / handler：本地应答
-                                         │                                              └─ passthrough：直连源站
-                                         └─ 其余 ─► 订阅里的规则与代理 / DIRECT
+```text
+/data/local/tmp/tekit/
+  tekit.apk          bootstrap 期间 app_process 加载，COMPLETE 后删除
+  cmdsrv             静态 C daemon，长期保留
+  bootstrap.json     installer 写入的部署配置，长期保留
+  bootstrap.sh       bootstrap 启动脚本，COMPLETE 后删除
+  activate.sh        App 激活脚本，长期保留
+  state.json         唯一部署状态
+  ui.jar             installer 的 uiautomator helper，COMPLETE 后删除
+  ui.xml             uiautomator 临时文件，COMPLETE 后删除
 ```
 
-- mihomo（Clash Meta）用 Go 编成 `libmihomo.so`，在 App 进程内运行，直接接管 VpnService 的 TUN fd（`tun.file-descriptor`）。协议栈只有这一套；没有订阅时也运行，此时规则只有 MITM 分流和 `MATCH,DIRECT`。
-- App 自身不经过 VPN（`addDisallowedApplication(app.tekit)`），所以进程内 mihomo 的出站连接、MitmServer 的直连都不会回环，不需要 `protect()`；其余所有应用都默认进入 VPN。
-- 开启 sniffer（TLS/HTTP），域名规则在客户端直接连 IP 时也能命中；DNS 走 mihomo（fake-ip，`dns-hijack any:53`）。
-- TUN：`172.19.0.1/30`、`fdfe:dcba:9876::1/126`，路由 `0.0.0.0/0`、`::/0`，DNS `172.19.0.2`，MTU 9000。
+不再使用 `/data/local/tmp/tekit-*` 散落文件。cleanup 只在 `COMPLETE` 后执行；失败时保留现场供 installer 重跑。
 
-### MITM 路由表
+## 状态所有权
 
-- 路由表在 `mitm` 模块的 `BuiltinMitm`：`Route(host, path, action)`，`action` 为 `Mock`、`Reject`、`Handler`、`Passthrough`；第一个命中者生效，无命中即 passthrough。语义与参考实现 `proxy.js` 一致（glob，`*` 匹配任意串，主机名不区分大小写）。
-- MDM 控制接口：`api.changyan.com` 的 `/mdm/sendMessageV3`、`/mdm/checkCodeV3`、`/mdm/dev/insertViolationRecord`、`/mdm/uploadViolationV4` 返回空成功体；`/mdm/dev/queryApplicationByConditionV7` 默认 403，系统更新窗口开启且 POST 表单不含 `userId` 时 passthrough；`dcp.changyan.com` 的 `/dcp-upload/upload` 返回空成功体。
-- APK 下载：`<download.host><pathPrefix><md5>.apk` 由 `BuiltinMitm.withApk` 注册，handler 从 `files/apps/<md5>.apk` 读文件返回，带 `Content-Length` 流式写出。
-- 证书按域名配置：`CertEntry(hostPattern, CertSource.Pem)`，PEM 内含证书链和 PKCS#8 私钥；仓库里不提交证书，构建时从 `develop/release/cert/iflytek.pem` 注入 server 与 network。按 SNI 选证书，未命中用第一个证书。目标设备信任这些证书，因此不做 CA 签发。
-- MitmServer 有 `CONNECT`（VPN 用）与 `TRANSPARENT`（外部 boot network 可用）两种模式。`CONNECT` 是 127.0.0.1 上的 HTTP 代理（mihomo 的 `http` 出站总是用 CONNECT）；`TRANSPARENT` 由外部重定向把目标流量转进来，从 ClientHello 的 SNI 或 HTTP Host 头取目标。两种模式共用 TLS 终结、路由与 passthrough。
-- passthrough 用 OkHttp 请求源站（上游自动协商 h2），剥掉逐跳头后流式回传。Upgrade（WebSocket）请求回 502，暂不支持。
-- passthrough 直连源站，不回到订阅的代理；需要经代理出站时再扩展 mihomo 侧的子规则。
-- App 的 network security config 允许明文：passthrough 会从 App 进程直接向 http 源站转发。
+### 部署状态
 
-### mihomo 配置合成
+`state.json` 是 installer 与 eng 之间唯一的部署状态：
 
-Go 侧拿到用户 profile（订阅 YAML 原文）和 `CoreOverrides`，合成最终配置；合成规则只在 Go 侧这一处：
+```json
+{
+  "phase": "starting | mdm_written | app_installed | complete | failed",
+  "detail": null,
+  "updatedAt": 0,
+  "installer": { "rebootedAt": null },
+  "whitelistedThisBoot": false
+}
+```
 
-- 删除 profile 中的 `tun`、`port`/`socks-port`/`mixed-port`/`redir-port`/`tproxy-port`、`listeners`、`external-controller*`、`external-ui*`、`secret`、`interface-name`、`routing-mark`。
-- 写入 `tun`（enable、gvisor、file-descriptor、`auto-route: false`、`auto-detect-interface: false`、`dns-hijack: [any:53]`）、sniffer、`external-controller`/`secret`/`external-ui`；profile 没有 `dns` 时写入 fake-ip 的默认 DNS。
-- `proxies` 追加 `{name: tekit-mitm, type: http, server: 127.0.0.1, port: mitmProxyPort}`；`rules` 前置 `<mitmRule>,tekit-mitm`，之后接 profile 的规则，profile 没有规则时补 `MATCH,DIRECT`。
-- 主机模式到规则：`*.a.com` → `DOMAIN-SUFFIX,a.com`；不含 `*` → `DOMAIN,<host>`；其他含 `*` 的模式 → `DOMAIN-WILDCARD,<pattern>`。由 `vpn` 模块渲染，Go 侧只拼目标。
+- eng 写 `phase/detail/updatedAt`。
+- installer 在重启后、eng 尚未启动时写 `installer.rebootedAt`。
+- eng 在 App 已安装且 `installer.rebootedAt` 存在后写 `whitelistedThisBoot=true`。
+- 判断是否需要重启看 `whitelistedThisBoot`，不再看独立标记文件。
+- 写入采用临时文件 + rename；读取失败时下一次轮询重试。
 
-### mihomo 配置编辑
+### App 配置
 
-- mihomo 仍然使用 `external-controller`/`external-ui` 和随 APK 打包的 yacd 文件；App 不再提供面板入口。
-- profile 是一份 YAML 文本，存 `files/mihomo/profile.yaml`，App 内用简易文本编辑器编辑；保存前用 `MihomoCore.validate` 校验，VPN 运行中保存会用新配置重启内核。
+`AppConfig` 由 App 持有，source of truth 在 App：
 
-### 生命周期与 Always-on
+```json
+{
+  "catalogs": ["https://catalog.example/api/v1/manifest"],
+  "download": { "scheme": "https", "host": "api.changyan.com", "pathPrefix": "/tekit/apk/" },
+  "mitm": { "certs": [{ "hostPattern": "*.changyan.com", "pem": "..." }] }
+}
+```
 
-- `VpnController`（App 进程单例）是 VPN 状态的唯一所有者：`Stopped`、`Starting`、`Running(controller, secret, mitmPort)`、`Failed(message)`。启动顺序 MitmServer → `Builder.establish()` → `detachFd` 交给 mihomo；停止按相反顺序，`MihomoCore.stop()` 负责关闭 TUN fd。
-- 分应用固定为“整机除 app.tekit”；不再有 `ALL`/`ALLOW`/`DISALLOW` 配置。App 自身被 disallow，其他所有包默认进入 TUN。
-- 系统以 Always-on 拉起服务（`onStartCommand` 收到 `VpnService.SERVICE_INTERFACE`）或用户在 App 里启动时，都按固定名单启动；`onRevoke` 停止。服务以 `specialUse`（子类型 `vpn`）类型前台运行，并只有一条空白通知。
-- Always-on 和 Block connections 由用户在系统 VPN 设置里手动开启；App 通过 `Settings.Secure` 的 `always_on_vpn_app`、`always_on_vpn_lockdown` 检查，未开启时打开系统 VPN 设置页。App 不调用 `IVpnManager`，也不使用 appops 私有接口。
-- 被否决：由 eng 自动设置 Always-on；只写 `Settings.Secure` 试图立即生效；私有 `IVpnManager` 接口。
+- `catalogs` 缺失时 App 无法启动 VPN。
+- `download` 缺失时使用编译默认值。
+- `mitm` 缺失时使用编译进 App 的默认证书。
+- bootstrap 期间 installer 把默认 `appConfig` 写入 `bootstrap.json`；App 首次连接 eng 时采纳并持久化到 `files/device.json`。
+- App 已经有本地配置时，不会被 eng 重连覆盖；设置页修改 catalog 后以 App 为准。
+- `BootstrapConfig` 中的 legacy `config` 字段只用于迁移旧 App，新版本不再使用。
+
+### 运行时状态
+
+- `EngConnection`：App 与 eng 的 Binder 连接、拓扑快照。
+- `VpnController`：VPN 状态唯一所有者：`Stopped/Starting/Running/Failed`。
+- `MdmUpdateWindow`：系统更新窗口的 App 侧镜像；eng 侧 `SystemUpdateWindow` 是权威计时器。
+- `ProductRuntime`：App 配置采纳、bootstrap 完成、VPN 联动。
+
+## daemon
+
+### eng
+
+eng 有两种启动语境：
+
+1. **bootstrap**：installer 通过工程模式 shell 执行 `app_process /data/local/tmp/tekit/tekit.apk`。eng 读取 `bootstrap.json`，启动本地 APK HTTP 服务，写 MDM，等待 App 安装，最后由 App 触发 `bootstrapComplete`。
+2. **普通 daemon**：App 激活脚本 `activate.sh` 启动。eng 不持有 App 配置；App 通过固定 RPC 使用 MDM 能力。
+
+eng 启动时：
+
+- 以 abstract socket `tekit-eng` 做单实例锁。
+- 启动 adb daemon、App Binder 推送、cmd_srv 管理器。
+- 连接 `cmd_skt` 前自己 `setprop persist.sys.cmdservice.enable enable` 一次，并在一秒 deadline 内等待 socket。
+- 若存在 bootstrap 配置且未完成，执行 bootstrap；否则作为普通 daemon。
+
+### cmdsrv / cmdsrvpriv
+
+- cmdsrv 是静态 C 可执行文件，不依赖 ART、APK 或动态链接器。
+- eng 通过 abstract 命令 socket `cmd_skt` 让工程模式以 root 执行 cmdsrv。
+- cmdsrv 创建 abstract `tekit-cmdsrv` 控制 socket，只接受 uid 0/1000/2000 且 token 匹配的控制端。
+- 每个 MDM 包最多一个 cmdsrvpriv；cmdsrvpriv setuid 到目标包 UID，只能访问该包数据库。
+- priv 退出事件回传 eng，用于拓扑状态。
+
+### adb
+
+- 独立 Kotlin daemon，shell uid，由 installer 或 eng 启动。
+- 通过 `ENG_SCRIPT_PATH` 的 filesystem socket 与 eng 建链，不作为 eng 的子进程。
+- 能力仅限固定 RPC，不按启动模式分支。
+
+## App 与 eng
+
+App 与 eng 通过 `app.tekit.bridge` ContentProvider 建立 Binder：
+
+- eng 只能向 root/system/shell UID 暴露 attach 入口，App 由 eng 主动推送 Binder。
+- App 侧 `EngConnection` 维护连接和 topology 快照。
+- 产品链路的固定 RPC：
+  - `eng.bootstrapConfig/status/complete`
+  - `eng.mdmUpsert/remove/packages`
+  - `eng.setSystemUpdateWindow/getSystemUpdateWindow`
+  - `eng.deviceInfo`
+  - `eng.reboot`（内部使用）
+- 历史能力 RPC（ping、拓扑、priv 文件、always-on VPN 等）仍存在于 daemon，但 App 不再使用；后续应收敛。
+
+## App UI
+
+单 Activity，三栏底部导航：
+
+- **首页**：状态卡（Daemon、VPN、系统更新）+ 应用摘要。
+- **应用**：聚合 catalog + 本地 APK；显示包名、已安装版本、catalog 版本、来源；按钮三态“接入 / 更新 / 移除”；右上角 `+` 导入 APK，⚙ 进入设置。
+- **代理**：VPN 权限、启动/停止、Always-on/Block connections、mihomo 编辑。
+- **设置**：catalog URL 列表、允许系统更新。
+- **环境**：Daemon 激活、手动启动指南。
+- **mihomo**：YAML 编辑。
+- APK `ACTION_VIEW` 导入本地 catalog 并跳到应用页。
+
+App 启动时 `StartupCoordinator` 并行尝试 Daemon 激活和 VPN 启动，各只尝试一次；失败不阻塞，由首页状态卡反映。Daemon 激活点击 START 后自动按 Home 关闭工程模式 Activity。
+
+VPN 启动条件：
+
+- 已配置至少一个 catalog；
+- 有 MITM 证书；
+- mihomo profile 可校验；
+- VPN 权限已授权是独立条件。
+
+## VPN / MITM
+
+- `TekitVpnService` 是整机 VPN：除 `app.tekit` 自身外所有应用进入 TUN；App 自身 disallow，避免 mihomo/MITM 回环。
+- mihomo 在 App 进程内运行，接管 TUN fd；规则前置 MITM 域名，再执行用户 profile 规则，最后 `MATCH,DIRECT`。
+- MITM 终结 TLS，按 host/path 路由表处理 MDM 接口；APK 下载由本地 `files/apps/<md5>.apk` 提供。
+- Always-on VPN 和 Block connections 由用户在系统 VPN 设置中手动开启；App 只读 `Settings.Secure` 检查并引导。
+- Android 会把 VPN 应用自身的 UID 排除出 lockdown 封锁；路由上仍通过 disallow 自身避免回环。
+- VPN 是整机级：VPN 不在时 lockdown 会封锁其他应用网络；App 自身 UID 例外。
+- 前台只有一条空白通知，用于保活；无标题、正文、按钮。
+
+MITM endpoint、系统更新窗口与 APK 路由细节见 [MDM 接入与代理](mdm.md)。
+
+## catalog 与 App 应用源
+
+- catalog 是独立 Node.js 服务，提供 `GET /api/v1/manifest` 与 APK。
+- manifest 中的应用字段包含 packageName、name、versionCode/versionName、size、md5、signature、iconUrl、apkUrl、source。
+- App 可配置多个 catalog；按 packageName 聚合，取最高 versionCode，并显示来源。
+- 本地 APK 导入后进入 App 私有本地 catalog；接入 MDM 时复制到 `files/apps/<md5>.apk`，MDM 下载 URL 使用 AppConfig 的 download 前缀。
+- catalog 不参与 tekit 安装，也不拥有 tekit APK。
+
+## 构建
+
+```bash
+node build.js android   # APK
+node build.js boot      # catalog/network/installer Vite bundle + uiautomator jar
+node build.js package   # develop/release/out/tekit.tar.zst
+node build.js all
+```
+
+- APK 签名来自 `develop/release/keystore`。
+- installer uiautomator helper 由 JDK + Android SDK 编译，并打进 installer bundle。
+- 发布包不含证书私钥、keystore、源码。
 
 ## 错误模型
 
-所有进程共用 `protocol` 的 `ErrorCode`，每个码声明 `mayHaveExecuted`：
+所有进程共用 `protocol` 的 `ErrorCode`。错误码表达“是否可能已执行”：
 
-| code | 可能已执行 | 含义 |
-| --- | --- | --- |
-| `UNAVAILABLE` | 否 | 目标 daemon 不在线 |
-| `BAD_REQUEST` | 否 | 参数不合法 |
-| `UNKNOWN_METHOD` | 否 | 对端没有该方法 |
-| `NOT_FOUND` | 否 | 目标对象不存在（如包名、文件、数据库） |
-| `PERMISSION_DENIED` | 否 | 调用方或执行方无权限 |
-| `PROTOCOL` | 否 | 握手失败、版本不符、帧非法 |
-| `TIMEOUT` | 是 | 等待超时 |
-| `DISCONNECTED` | 是 | 请求在途时链路断开 |
-| `IO_ERROR` | 是 | 执行中 I/O 失败 |
-| `INTERNAL` | 是 | 未预期的异常 |
+- `BAD_REQUEST`：参数/状态错误，未执行。
+- `PERMISSION_DENIED`：权限不足，未执行。
+- `UNAVAILABLE/DISCONNECTED/TIMEOUT`：链路不可用，结果未知。
+- `IO_ERROR`：可能已执行，例如两库写入中途失败。
+- `INTERNAL`：内部错误。
 
-- 处理器抛 `RpcException(code)` 即回 `failure`；其他异常一律转换为 `INTERNAL`。这是唯一的转换点。
-- 经 eng 转发的错误保持原 code，不重新包装。跨两个 MDM 数据库的写入没有原子性：第二个库失败时返回 `IO_ERROR`（可能已执行），重试是幂等的。
-- 不按消息文本分支，不做自动重试；adb 发现循环与 cmdsrv 启动握手等待属于发现/启动流程，不是错误重试。
+跨两个 MDM 数据库的写入不是原子的；第二个库失败时返回 `IO_ERROR` 并标明已完成部分。重试必须幂等。
 
-## 运行环境约束
+## 文档索引
 
-- App 的 `minSdk` 是 28（Android 9）。Android 9 的 `IActivityManager.getContentProviderExternal` / `IContentProvider.call` / `IUidObserver` 使用旧签名，`AppLink` 按 API 级别走旧重载；Android 12+ 走 4 参数与 `AttributionSource`。
-- `cmd_skt` 的 SELinux 域对 tekit 的要求被压到最小：能执行 `/data/local/tmp/tekit/cmdsrv` 并让 root 子进程 `setuid`。这是兼容性边界：受支持机型的 `cmd_services` 必须允许搜索 `/data/local/tmp` 并执行该文件；不满足的 ROM 无法使用 cmdsrv。静态二进制不依赖动态链接器、ART、APK 或 dalvik-cache。
-- 如果 `cmdsrv` 用 Kotlin/app_process，同一域还必须允许 execute `app_process`、读 APK、初始化 ART（dex/oat/JIT），这些不是原型要求，也没有真机证据；因此受权限约束的 `cmdsrv`/`cmdsrvpriv` 保持 C，不随着 App 的 Kotlin 化而改变。
-- `eng` 仍必须用 `app_process`，因为它要使用 Binder 与 `ContentProvider` 和 App 通信；正常路径由工程模式的 root shell 拉起，和 `cmd_skt` 的命令服务不是同一个域。若真机上该 root shell 也不能执行 `app_process`，整个 App↔eng 通信方案需要重新设计，而不是只换 daemon 语言。
-- `cmdsrvpriv` 的数据库访问权限由 `setuid` 后保留的 SELinux 域决定；C 与 Kotlin 在这点上相同。C 的优势是去掉了 setuid 之后才加载 ART/SQLite 类的额外失败点，并直接复用原型的 sqlite3 代码。
+- [App](app.md)：三栏 UI、catalog 聚合、本地 APK、设置与 VPN 门槛。
+- [引导安装](bootstrap.md)：installer、bootstrap、state.json、白名单重启。
+- [MDM 接入与代理](mdm.md)：MDM 数据库、系统更新窗口、MITM、VPN。
+- [catalog](catalog.md)：manifest、APK 源、数据与 API。
 
-## 代码结构
+## 约束
 
-`boot/` 是 pnpm workspace，三个独立的 Node.js 项目；配置只读 `data/config/*.json`，不接受命令行参数：
-
-- `server`：设备注册、设备配置、目录、APK 分发；APK 只在 `data/server/apps` 里。
-- `network`：外部 boot network，HTTP/HTTPS MITM、SNI 证书、MDM mock/reject；不提供 APK。
-- `installer`：注册设备、从 server 下载 APK、通过 adb 推送并启动 eng。
-
-`boot` 的发布由 Vite 打成 bundle，项目根 `node build.js all` 产出 `develop/release/out/tekit.tar.zst`（含 APK）；目标机只需要 Node.js，没有依赖安装。`data/` 与 `boot/`、发布包分离。
-
-`android/` 是 Gradle 工程，只有 Android 侧使用 Kotlin：
-
-- `protocol`（Kotlin/JVM）：角色、拓扑类型、`ErrorCode`、帧与编解码、`Methods`/`Events`、`FrameTransport`、`RpcPeer`、`Handlers`、握手、App 与 installer 共用的产品 DTO。只依赖 kotlinx serialization/coroutines，可在 JVM 上单测。
-- `hidden-api`（Java，`compileOnly`）：隐藏框架 API 的编译桩（`ServiceManager`、`IPackageManager`、`IActivityManager`、`IContentProvider`、`IUidObserver`、`IVpnManager`、`SystemProperties` 等）。运行时使用设备上的真实类。
-- `bridge`（Android library）：`IEngService` / `IEngListener` AIDL 与 Binder 侧的编解码辅助。App 和 eng 都依赖它。
-- `daemon`（Android library）：`app.tekit.daemon.{common,eng,adb}` 的 Kotlin 代码（eng/adb 入口、bootstrap 与 `LocalApkServer`），以及 `src/main/cpp` 的静态 C `cmdsrv/cmdsrvpriv`（`main.c`、`cmdsrv.c`、`priv.c`、`mdm.c`、`proto.c`、`third_party/sqlite3.c`）。CMake 构建 arm64-v8a/x86_64 可执行文件，Gradle 复制到 assets；boot installer 从 APK 提取并推送到 `/data/local/tmp/tekit/cmdsrv`，eng 不负责部署。
-- `mitm`（Kotlin/JVM）：路由表、内置 MDM 路由、APK 文件路由、证书加载、CONNECT/透明两种模式的 MitmServer。依赖 OkHttp。
-- `mihomo`（Android library）：Go 源码（`src/main/go`）编成各 ABI 的 `libmihomo.so`，Kotlin 门面 `MihomoCore`。需要 Go 与 NDK。
-- `vpn`（Android library）：VpnService、`VpnController`、整机 VPN（仅排除自身）、设备配置存储、mihomo 配置与系统更新窗口。
-- `app`（Compose）：`implementation(bridge, vpn)`、`runtimeOnly(daemon)`。App 代码在编译期看不到 daemon 内部；eng/adb 的 Kotlin 类随 APK 打包供 `app_process` 加载，C 二进制作为 asset 随 APK 分发。
-
-## App
-
-单 Activity Compose，三个页面（Home · Environment · Mihomo）：
-
-- **Home**：一个工作状态卡片，点击进入 Environment；“允许更新系统应用”开关；应用列表，按钮为订阅/取消订阅。订阅时下载并校验 APK，再 `eng.mdmUpsert`；取消时 `eng.mdmRemove`。已接入集合的唯一来源是 `eng.mdmPackages`。
-- **Environment**：eng 连接/激活；VPN 权限（`VpnService.prepare`）与启动；Always-on VPN / Block connections 只读 `Settings.Secure`，未开启时引导到系统 VPN 设置；mihomo 入口。
-- **Mihomo**：全屏 YAML 编辑器，保存前由 mihomo 校验；VPN 运行中保存会重载内核。
-
-启动时 `StartupCoordinator` 并行尝试 eng 激活和 VPN 启动，各只尝试一次；失败不阻塞，由 Home 状态卡片反映。eng 激活点击 START 后自动 Home 关闭 EngineerMode。
-
-状态归 `EngConnection`（Binder、listener、最新快照）、`ProductRuntime`（设备配置、bootstrap 交接）、`VpnController`（VPN 状态）与 `MdmUpdateWindow`（系统更新窗口）所有。
+- Android 9（SDK 28）是 minSdk 和目标兼容基线；隐藏 API 需要按 API 级别分支。
+- 不使用 ROOT/ADB 工作模式抽象；能力由启动方式和真实系统权限决定。
+- 不使用私有 `IVpnManager` 做 Always-on/lockdown 检查或设置。
+- catalog 不拥有 tekit APK，installer 不依赖 catalog 才能安装 tekit。
+- 部署文件只在 `/data/local/tmp/tekit/` 下；状态只在 `state.json`。

@@ -1,0 +1,133 @@
+# catalog
+
+catalog 是独立的应用源服务，不是 tekit 安装服务器。它提供应用 manifest 和 APK，由 App 作为多个 catalog 之一使用。tekit APK 由 installer 发布包携带，catalog 不再拥有 tekit 安装包。
+
+## 配置
+
+只读 `data/config/catalog.json`，不接受命令行参数：
+
+```json
+{
+  "listen": { "host": "0.0.0.0", "port": 8080 },
+  "publicUrl": "http://192.168.110.42:8080"
+}
+```
+
+- `listen`：HTTP 监听地址与端口。
+- `publicUrl`：生成绝对 `apkUrl` 时使用；应指向客户端可访问的 origin，可带部署前缀。
+- 证书、VPN 包名、下载前缀等不再由 catalog 提供；tekit 安装版本由 installer 定义。
+
+## 数据
+
+```text
+data/catalog/
+  apps/<package>/*.apk
+  apps/<package>/metadata.json   # 可选
+```
+
+- 每个目录名是 packageName。
+- 每个 `*.apk` 是一个版本。
+- `metadata.json` 可选，字段：`appId`、`name`、`rating`。
+- 缺少 metadata 时使用包名作为 name、appId 0、rating 5。
+- APK 的 versionCode/versionName/size/md5/签名证书 MD5 从 APK 读取。
+- catalog 启动时扫描目录到内存；不写数据库。
+
+## manifest
+
+```http
+GET /api/v1/manifest
+```
+
+响应：
+
+```json
+{
+  "name": "tekit catalog",
+  "apps": [
+    {
+      "appId": 0,
+      "name": "示例应用",
+      "packageName": "com.example.app",
+      "versionCode": 102,
+      "versionName": "1.0.2",
+      "size": 1234567,
+      "rating": 5,
+      "signature": "<cert md5>",
+      "md5": "<apk md5>",
+      "iconUrl": null,
+      "apkUrl": "http://192.168.110.42:8080/api/v1/catalog/com.example.app/apk",
+      "source": "catalog"
+    }
+  ]
+}
+```
+
+- `apkUrl` 是绝对 URL，由 `publicUrl` + APK 路由生成。
+- `iconUrl` 当前为 null；字段已保留给后续图标支持。
+- `source` 是 catalog 标识，App 聚合时用于显示来源。
+- 同一 package 只返回最高 versionCode。
+
+## API
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/health` | `{"version":1}` |
+| GET | `/api/v1/manifest` | 聚合 manifest |
+| GET | `/api/v1/catalog` | 兼容旧接口；需要 device token，App 新版本不使用 |
+| GET | `/api/v1/catalog/{packageName}/apk` | 公开 APK 下载，返回最高版本 |
+| POST | `/api/v1/devices` | 迁移期遗留，installer/App 新版本不使用 |
+| GET | `/api/v1/devices/{serial}/bootstrap` | 迁移期遗留，installer 新版本不使用 |
+| GET | `/api/v1/devices/{serial}/config` | 迁移期遗留 |
+
+新 App 只依赖 `/api/v1/manifest` 和 manifest 中的 `apkUrl`；这两个接口公开，不要求 device token。
+
+旧 device/bootstrap 接口保留用于旧 App/旧 installer 迁移，后续版本删除。它们不参与 tekit 0.12 的部署链路。
+
+## APK 下载
+
+- `GET /api/v1/catalog/{packageName}/apk` 直接流式返回最高版本 APK。
+- `Content-Type: application/vnd.android.package-archive`。
+- 不存在 package 返回 404 `NOT_FOUND`。
+- 文件名不存在返回 404。
+- packageName 做路径安全校验。
+
+## 构建与发布
+
+```bash
+node build.js boot
+```
+
+Vite 打包：
+
+```text
+boot/catalog/index.cjs
+```
+
+发布包中：
+
+```text
+boot/catalog/index.cjs
+data/config.examples/catalog.json
+data/catalog/apps/          # 空目录，管理员放第三方 APK
+```
+
+catalog 不包含 tekit APK。tekit APK 只在：
+
+```text
+apk/tekit.apk
+```
+
+## 与其他组件的边界
+
+- installer：不访问 catalog。tekit 安装不依赖任何 catalog。
+- App：把 catalog manifest URL 写入 `AppConfig.catalogs`；可配置多个。
+- App 应用列表：合并所有 catalog 与本地 APK catalog，按 packageName 取最高 versionCode。
+- catalog 不参与 MDM 白名单、不签发设备 token、不管理设备。
+- catalog 与 tekit 版本独立：可以换 catalog 而不换 tekit APK，反之亦然。
+
+## 失败与诊断
+
+- 404 时服务端打印 `METHOD path -> status`。
+- manifest 为空是合法状态；App 会显示本地 APK 或空列表。
+- 启动时不要求存在 tekit APK；catalog 只管理第三方应用。
+- APK 分析失败会导致启动失败并打印具体文件，避免运行期才发现坏 APK。

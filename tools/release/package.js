@@ -51,7 +51,7 @@ fs.copyFileSync(apk, path.join(payload, 'apk', 'tekit.apk'));
 for (const [name, file] of examples) {
     fs.copyFileSync(file, path.join(payload, 'data', 'config.examples', name));
 }
-fs.copyFileSync(path.join(root, 'docs', 'server.md'), path.join(payload, 'README-catalog.md'));
+fs.copyFileSync(path.join(root, 'docs', 'catalog.md'), path.join(payload, 'README-catalog.md'));
 fs.copyFileSync(path.join(root, 'docs', 'bootstrap.md'), path.join(payload, 'README-bootstrap.md'));
 
 fs.writeFileSync(

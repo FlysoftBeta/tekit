@@ -1,77 +1,143 @@
 # MDM 接入、应用管理与代理
 
-tekit 通过目标机上的 MDM 应用（`com.iflytek.mdmstore`、`com.iflytek.mdmservice`）的数据库接入应用列表，并用 VPN MITM 拦截它们的云端请求。本文描述数据库写入、App 侧管理流程与代理配置。
+tekit 通过 OEM 的两个 MDM 应用接入设备应用列表：
 
-## 权限链
+- `com.iflytek.mdmstore`
+- `com.iflytek.mdmservice`
 
-```
-工程模式 shell（root）
-  └─ eng ──cmd_skt──> 工程模式命令服务（root）
-       └─ cmdsrv（root，静态 C） ──fork/exec──> cmdsrvpriv（setuid 到目标包 UID，静态 C）
-```
-
-- `eng.mdmUpsert / eng.mdmRemove / eng.mdmPackages` 是 App 可用的方法；eng 编排：确保 cmdsrv 在线 → 对两个 MDM 包分别解析 UID、`OPEN(package, uid)`（已存在则复用）→ `FORWARD(package, priv.mdm*)`。
-- 一个 cmdsrvpriv 只 setuid 到某个 MDM 包，因此只能访问该包自己的数据库：`priv.mdmUpsert` 返回单库 `MdmRowResult`，`priv.mdmRemove` 返回单库 `MdmDeleteCount`，`priv.mdmPackages` 返回单库包名集合。eng 把两次调用合并成 `MdmWriteResult` / `MdmDeleteResult`，`eng.mdmPackages` 返回两库交集（已接入 = 两个数据库都有的包）。
-- `cmdsrvpriv` 以目标应用的 UID 运行，但保留启动时的 SELinux 域；它只能读写目标应用已存在的文件，不能列出或创建文件。数据库操作沿用这个限制：不新建数据库，只打开现有数据库。
-- 数据库访问用静态链接的 sqlite3，`PRAGMA locking_mode=EXCLUSIVE`；`-wal` 存在时保持 WAL，不存在时 `journal_mode=MEMORY` 避免创建临时日志文件。
+eng 通过 cmdsrvpriv 以各自包 UID 读写 SQLite；App 通过固定 RPC 让 eng 写入/删除记录。MDM 应用的云端请求由 App 的整机 VPN + MITM 处理。
 
 ## 数据库
 
-| 目标 | 包名 | 数据库 |
-| --- | --- | --- |
-| 商店 | `com.iflytek.mdmstore` | `/data/user/0/com.iflytek.mdmstore/databases/mdm_store.db` |
-| 服务 | `com.iflytek.mdmservice` | `/data/user/0/com.iflytek.mdmservice/databases/mdm_db` |
+| 包 | 数据库 |
+| --- | --- |
+| `com.iflytek.mdmstore` | `/data/user/0/com.iflytek.mdmstore/databases/mdm_store.db` |
+| `com.iflytek.mdmservice` | `/data/user/0/com.iflytek.mdmservice/databases/mdm_db` |
 
-`APP_INFO` 表的差异：`mdm_store` 有 `INNER_URL` 列、`RATING` 为 INTEGER；`mdm_db` 无 `INNER_URL`、`RATING` 为 REAL。两个库都要写同样的应用记录：
+两个库的 `APP_INFO` 表结构不完全相同：
 
-写入流程（每个库独立事务）：`DELETE FROM APP_INFO WHERE PACKAGE_NAME=?` → `INSERT`，列：`APP_ID, NAME, PACKAGE_NAME, DOWNLOAD_URL, TYPE=0, SOURCE=0, APP_SIGNATURE, MD5, SIZE, VERSION_CODE, VERSION_NAME, RATING, CATEGORY=0, APP_TYPE=0, FORCE_INSTALL=0, FORCE_INSTALL_RANK=0, FIREWALL=0, STATUS=0, IS_DYNAMIC_AUTHORIZE=0, IS_RECOMMEND=0, AUTH_SCOPE=0, COMMENT_COUNT=0, DOWNLOAD_COUNT=0, SHOW_HIDING=0`（store 额外 `INNER_URL=NULL`）。
+- mdmstore 有 `INNER_URL`，`RATING` 是整数。
+- mdmservice 没有 `INNER_URL`，`RATING` 是 REAL。
+- 两边都使用 `PACKAGE_NAME` 作为应用主键。
 
-跨两个库没有原子性：第二个库失败时返回 `IO_ERROR`（可能已执行），重试是幂等的（先删后插）。
+写入流程：
 
-`DOWNLOAD_URL` 指向 MITM 提供的地址：`scheme://<download.host><download.pathPrefix><md5>.apk`。
+1. eng 解析目标包 UID。
+2. `cmdsrv.openPriv(package, uid)`，已存在则复用。
+3. `cmdsrv.forward(package, priv.mdmUpsert/remove/list)`。
+4. cmdsrvpriv 以目标包 UID 打开数据库，执行 SQL。
+5. eng 合并两个库的结果。
 
-## 应用管理流程（App）
+跨两个库的写入不具备原子性：第一个成功、第二个失败时返回 `IO_ERROR`，并标明已完成部分。重试是幂等的：先按 `PACKAGE_NAME` 删除旧行，再插入新行。
 
-1. App 先取得 `DeviceConfig`：bootstrap 安装的设备从 `eng.bootstrapConfig` 接管；否则用户在「应用」页输入 server 地址，App 用 `eng.deviceInfo` 的 SN 调 `POST /api/v1/devices` 注册，再拉 `GET /api/v1/devices/{sn}/config`。配置持久化到 `files/device.json`。
-2. App 从 server 拉应用目录（`GET /api/v1/catalog`），展示包名、版本、大小、是否已安装、是否已接入。已接入集合的唯一来源是 `eng.mdmPackages`。
-3. 用户勾选一个应用 → App 下载 APK（`GET /api/v1/catalog/{pkg}/apk`）到 `files/apps/<md5>.apk`，校验 md5 与大小。
-4. App 组装 `MdmApp`（元数据来自目录，`downloadUrl` 指向 config 的 download 前缀），调用 `eng.mdmUpsert`；成功后该包出现在两个 MDM 数据库里。
-5. 用户取消勾选 → `eng.mdmRemove`，从数据库删除记录。
-6. 应用列表（选中的包集合）变化后提示"需要重启生效"：OEM 在启动时读数据库加载基于包名的白名单。版本升级不改变包集合，不需要重启；但需要重新 upsert 以更新数据库里的版本与 MD5。
-7. App 启动或 eng 重新连接后用 `eng.mdmPackages` 读回状态。
+## App 的应用模型
 
-## APK 服务
+App 维护两类应用来源：
 
-- APK 文件由 App 保存在 `files/apps/<md5>.apk`，进程内 MITM 的 `ApkFiles` 按路径里的 MD5 取文件返回。
-- MITM 运行在 VPN 服务进程里；用户手动开启 Always-on 后，开机后 VPN 早于 MDM 应用下载即已就绪，因此下载不依赖 App UI 进程存活。
-- 下载地址不指向 127.0.0.1：MDM 应用的下载请求走 VPN，必须命中 mihomo 的域名规则并被转到 MITM；因此用 server 配置里的 `download.host`（MDM 信任的域名）加路径前缀。
-- MITM 证书由 server 编译进 `DeviceConfig`，App 存在 `files/device.json`，VPN 启动时加载；没有证书时 VPN 启动失败并显示原因。
+1. **catalog**：远程 manifest，可配置多个。
+2. **本地 APK catalog**：用户通过 `+` 或 APK `ACTION_VIEW` 导入的 APK，位于 App 私有 `files/local-catalog/<md5>.apk`。
 
-## 代理
+App 合并来源：
 
-VPN 接管整机流量：除 App 自身外，所有应用都进入 TUN。App 自身用 `addDisallowedApplication(app.tekit)` 排除，避免 mihomo/MITM 的 socket 回环；没有 `addAllowedApplication` 名单。
+- 按 `packageName` 去重；
+- 取最高 `versionCode`；
+- 保留来源名、图标、APK URL、本地安装版本；
+- 自有包 `app.tekit` 不在列表中显示。
 
-- 必须由用户在系统 VPN 设置里手动开启 Always-on VPN 与 Block connections；App 只读 `Settings.Secure` 检查并引导，不调用 `IVpnManager`。
-- lockdown 是设备级：VPN 不在时整机断网，这是刻意选择，不再声称“只影响两个 MDM 应用”。
-- Android 框架会把 VPN 应用自身 UID 从 lockdown 封锁集合中排除；因此 App 的 server 请求不会因为 lockdown 被切断。路由上仍显式 `addDisallowedApplication(app.tekit)`，不依赖这个框架豁免来避免回环。
-- mihomo 规则把 MITM 路由表里的域名全部转到 `tekit-mitm` 出站；MITM 按 `RouteTable` 处理：
-  - MDM 控制接口：mock / reject / passthrough（见 `BuiltinMitm`）。
-  - APK 下载路径：读本地文件返回。
-- 系统更新窗口打开时，`queryApplicationByConditionV7` 仅当 POST 表单不含 `userId` 字段时放行；窗口关闭或含 `userId` 时仍 403。
+应用按钮状态：
+
+- 未接入 MDM：`接入`
+- 已接入 MDM 且已安装 versionCode < catalog 最新：`更新`
+- 已接入且已是最新/无需更新：`移除`
+
+接入时：
+
+- 远程应用：从 manifest `apkUrl` 下载，校验 size/md5，存入 `files/apps/<md5>.apk`。
+- 本地应用：把本地 catalog 的 APK 复制到 `files/apps/<md5>.apk`。
+- 生成 `MdmApp`：
+  - `downloadUrl` 使用 `AppConfig.download` 前缀 + md5；
+  - MDM 应用通过 VPN 从 MITM 取 APK；
+  - 写入两个 MDM 数据库。
+
+移除时调用 `eng.mdmRemove`，从两个库删除。App 显示的接管状态唯一来源是 `eng.mdmPackages`（两库交集）。
+
+## MDM 记录字段
+
+`MdmApp` 当前写入：
+
+```text
+APP_ID, NAME, PACKAGE_NAME, DOWNLOAD_URL, APP_SIGNATURE, MD5, SIZE,
+VERSION_CODE, VERSION_NAME, RATING
+```
+
+其余列使用固定值（`TYPE/SOURCE/CATEGORY/APP_TYPE/STATUS/... = 0`）。应用商店如果还缺少包名/版本以外的展示字段，需要按目标 ROM 的 `APP_INFO` schema 补齐；当前 App 内列表已显示包名、安装版本和 catalog 版本。
+
+## bootstrap self 记录
+
+installer 使用发布包内 `apk/tekit.apk` 生成本地 MDM 记录：
+
+- `downloadUrl` 先指向 eng 本地 `http://127.0.0.1:18080/<md5>.apk`；
+- App 完成 bootstrap 后，eng 把 self 记录切到正式 VPN 下载 URL；
+- `SelfMdmWatchdog` 每 1000ms 读取两个 DB 的 mtime；
+- mtime 变化时只重写 self 记录；
+- 系统更新窗口开启期间周期改为 1ms；
+- 失败不会推进 baseline，下一轮会重试。
+
+watchdog 不重写 App 订阅的其他应用；订阅记录由 App 显式维护。
 
 ## 系统更新窗口
 
-Home 的“允许更新系统应用”开关只在 eng 已连接且 VPN 运行时可用，固定 5 分钟后自动关闭，eng 或 VPN 掉线时立即关闭。
+App 设置页“允许系统应用更新”：
 
-- `eng.setSystemUpdateWindow(true)` 让 eng 的 `SelfMdmWatchdog` 从 1000ms 切到 1ms，持续 5 分钟。
-- App 的 `MdmUpdateWindow` 保持同一窗口，VPN MITM 用它决定 queryApplication 是否放行。
-- 窗口开启期间，mdmstore 的不带 `userId` 的查询会 passthrough，允许系统应用更新；带 `userId` 的查询和 mdmservice 的查询仍返回 403。
-- 窗口结束后恢复 1000ms 周期和默认 reject。
+- 只有 Daemon 已连接且 VPN Running 时可开；
+- 固定 5 分钟，超时自动关闭；
+- Daemon 或 VPN 掉线立即关闭；
+- eng `SystemUpdateWindow` 是权威计时器，App `MdmUpdateWindow` 是 VPN 路由侧镜像；
+- 窗口开启期间 eng watchdog 周期为 1ms。
 
-## 数据流
+MITM 对 `POST /mdm/dev/queryApplicationByConditionV7` 的处理：
 
-```
-MDM 应用 ──► TUN(VpnService) ──► mihomo ──命中域名规则──► tekit-mitm ──► MitmServer
-                                                               ├─ mock/reject 控制接口
-                                                               └─ <pathPrefix><md5>.apk → files/apps/<md5>.apk
-```
+- 窗口关闭：一律 403；
+- 窗口开启且 URL-encoded form body **不含** `userId`：passthrough；
+- 窗口开启且含 `userId`：403。
+
+这样允许 mdmstore 的无用户查询通过，带 `userId` 的查询仍禁止。
+
+## MITM 路由
+
+`BuiltinMitm` 按 host + path glob，首个匹配生效：
+
+- `api.changyan.com`：
+  - `/mdm/sendMessageV3`、`/mdm/checkCodeV3`、`/mdm/dev/insertViolationRecord`、`/mdm/uploadViolationV4`：空成功体；
+  - `/mdm/dev/queryApplicationByConditionV7`：上述窗口门控；
+- `dcp.changyan.com`：
+  - `/dcp-upload/upload`：大数据空成功体；
+- APK 下载：
+  - `AppConfig.download` host + pathPrefix + `<md5>.apk`；
+  - 从 `files/apps/<md5>.apk` 流式返回；
+  - 缺失返回 404。
+
+mihomo 把 MITM 域名规则插到用户规则前，用户 profile 规则在其后执行。
+
+## 证书
+
+- AppConfig 可带多个 `MitmCert(hostPattern, pem)`。
+- appConfig 未提供证书时，App 使用编译进 APK 的默认证书。
+- MITM 按 SNI 选证书；未命中用第一个。
+- 不支持 WebSocket Upgrade，返回 502。
+- Android 9 的 `SSLParameters` 没有 ALPN setter，MITM 捕获 `NoSuchMethodError` 后不宣告 ALPN，HTTP 客户端回退 HTTP/1.1。
+
+## VPN 与 lockdown
+
+- VpnService 只排除 `app.tekit`，其他应用全部进入 TUN。
+- App 自身 UID 被 Android 框架排除出 lockdown；路由上 disallow 自身是为了避免 mihomo/MITM 回环。
+- Always-on VPN 和 Block connections 由用户在系统 VPN 设置手动开启；App 只读 `Settings.Secure` 检查。
+- lockdown 是设备级：VPN 不在时其他应用断网；App 自身 UID 例外。
+- VPN 前台服务只有一条空白通知，无标题/正文/按钮。
+
+## 已知边界
+
+- MDM 商店的展示字段没有在目标设备逐列核实；当前记录含包名、名称、版本、签名、大小。
+- 两库写入非原子，重试依赖幂等。
+- 旧 versionCode 的 MDM 记录需要 App 更新时重新 upsert。
+- 应用列表变更是否需要重启取决于 OEM 白名单读取时机；UI 会提示重启。
