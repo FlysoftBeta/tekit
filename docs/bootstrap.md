@@ -1,4 +1,4 @@
-# 引导安装与激活
+﻿# 引导安装与激活
 
 boot installer 负责把一个 tekit 版本首次部署到设备：推 APK、启动工程模式、拉起 bootstrap eng、写 MDM、处理白名单重启、等待 App 安装、交给 App。catalog 不参与安装；installer 不从网络下载 tekit APK。
 
@@ -95,8 +95,8 @@ installer 写入：
     "name": "tekit",
     "packageName": "app.tekit",
     "downloadUrl": "http://127.0.0.1:18080/<md5>.apk",
-    "versionCode": 12,
-    "versionName": "0.12",
+    "versionCode": 13,
+    "versionName": "0.13",
     "size": 0,
     "rating": 5,
     "signature": "<cert md5>",
@@ -137,10 +137,10 @@ installer 写入：
 ```bash
 uiautomator runtest /data/local/tmp/tekit/ui.jar \
   -c app.tekit.bootstrap.BootstrapUi \
-  -e script /data/local/tmp/tekit/bootstrap.sh
+  -e command "sh /data/local/tmp/tekit/bootstrap.sh"
 ```
 
-8. 测试类在设备内点击 `DEBUG&LOG` → `Adb Shell`，用 `UiObject.setText` 写入 `/data/local/tmp/tekit/bootstrap.sh`，点击 `START` 后按 Home。
+8. 测试类在设备内点击 `DEBUG&LOG` → `Adb Shell`，只向输入框写入固定短命令 `sh /data/local/tmp/tekit/bootstrap.sh`；写入后回读校验，字符不一致时重试并逐字符修复，精确匹配后才点击 `START`，随后按 Home。`bootstrap.sh` 已由 installer 直接推送，不再通过输入框传输脚本内容。
 9. 轮询 `state.json`，接受 `mdm_written/app_installed/complete/failed`。
 10. 如果 `whitelistedThisBoot` 不为 true 且 `installer.rebootedAt` 为空：
     - 重启设备；
@@ -154,7 +154,9 @@ uiautomator runtest /data/local/tmp/tekit/ui.jar \
 ## 工程模式自动化
 
 - 使用设备内 legacy UI Automator 1（`uiautomator runtest`），不额外安装 instrumentation APK。
-- `BootstrapUi` 负责找按钮、setText、START、按 Home。
+- `BootstrapUi` 负责找按钮、写入短命令、回读、START、按 Home。
+- 输入框只接收固定短命令 `sh /data/local/tmp/tekit/bootstrap.sh`；长脚本不再经过 Accessibility 文本注入。
+- `setText` 后 `getText` 精确比较；不一致时重试，并逐字符构建前缀修复字符顺序；最终不匹配则失败并带回实际文本。
 - `Configurator.waitForIdleTimeout=0`，避免工程模式持续动画触发 10 秒 idle 等待。
 - 所有 UI 序列在设备内完成，不从 host 反复 `uiautomator dump`。
 - 中文输入法不参与：setText 通过 Accessibility ACTION_SET_TEXT。

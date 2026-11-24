@@ -26,7 +26,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal data class InstalledApp(val versionCode: Long, val versionName: String?)
+internal data class InstalledApp(
+    val versionCode: Long,
+    val versionName: String?,
+    val label: String,
+)
 
 internal enum class AppAction { SUBSCRIBE, UPDATE, REMOVE }
 
@@ -194,9 +198,13 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
                 ActionState.Succeeded(app.getString(R.string.apps_imported, apk.name))
             } catch (failure: RpcException) {
                 ActionState.Failed(failure.toError())
-            } catch (failure: IOException) {
+            } catch (failure: Exception) {
                 ActionState.Failed(
-                    RpcException(ErrorCode.IO_ERROR, failure.message ?: "import failed", failure).toError(),
+                    RpcException(
+                        ErrorCode.IO_ERROR,
+                        failure.message ?: "import failed",
+                        failure,
+                    ).toError(),
                 )
             }
             mutableState.update { it.copy(action = result) }
@@ -247,7 +255,7 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         if (item.local) return upsertLocal(config, item)
         val catalogApp = remote[item.packageName]
             ?: throw RpcException(ErrorCode.NOT_FOUND, "catalog entry ${item.packageName} is gone")
-        repository.select(config, catalogApp)
+        repository.select(config, catalogApp, mutableState.value.installed[item.packageName]?.label)
     }
 
     private suspend fun upsertLocal(config: AppConfig, item: AppItem) {
@@ -285,7 +293,18 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
                 } catch (failure: PackageManager.NameNotFoundException) {
                     return@mapNotNull null
                 }
-                packageName to InstalledApp(info.longVersionCode, info.versionName)
+                val label = info.applicationInfo?.let {
+                    try {
+                        packageManager.getApplicationLabel(it).toString()
+                    } catch (failure: RuntimeException) {
+                        null
+                    }
+                } ?: packageName
+                packageName to InstalledApp(
+                    info.longVersionCode,
+                    info.versionName,
+                    label,
+                )
             }.toMap()
         }
 

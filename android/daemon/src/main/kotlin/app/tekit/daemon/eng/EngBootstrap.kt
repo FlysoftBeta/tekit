@@ -67,6 +67,7 @@ internal class EngBootstrap(
                 Log.i(engLogTag, "Bootstrap already complete")
                 BootstrapStatusFile.markWhitelisted()
                 watchdog.start(productionRecord(config))
+                mdm.applyVisibility()
                 cleanupDeploymentArtifacts()
                 finished.complete(Unit)
                 return@launch
@@ -113,6 +114,7 @@ internal class EngBootstrap(
             while (!installed(config.config.selfPackage)) delay(INSTALL_POLL_MS)
             write(BootstrapPhase.APP_INSTALLED, null)
             BootstrapStatusFile.markWhitelisted()?.let { mutableStatus.value = it }
+            mdm.applyVisibility()
             handover.await()
             // The App's VPN now serves the production download URL; stop pointing MDM at the
             // loopback server that is about to close.

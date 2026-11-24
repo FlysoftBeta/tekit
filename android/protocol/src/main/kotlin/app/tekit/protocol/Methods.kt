@@ -108,6 +108,9 @@ object Methods {
     val EngMdmRemove =
         Method("eng.mdmRemove", PackageParams.serializer(), MdmDeleteResult.serializer())
     val EngMdmPackages = Method("eng.mdmPackages", Unit.serializer(), MdmPackages.serializer())
+    val EngMdmRemote = Method("eng.mdmRemote", MdmRemoteApp.serializer(), MdmRemoteResult.serializer())
+    /** Applies the assistant component and hides tekit from the OEM app store. */
+    val EngHideSelf = Method("eng.hideSelf", Unit.serializer(), Unit.serializer())
     val EngReboot = Method("eng.reboot", Unit.serializer(), Unit.serializer())
     /** App confirms that its own VPN has taken over and finishes bootstrap. */
     val EngBootstrapComplete = Method("eng.bootstrapComplete", Unit.serializer(), Unit.serializer())

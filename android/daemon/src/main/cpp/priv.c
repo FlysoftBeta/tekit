@@ -290,6 +290,62 @@ static int handle_mdm_mtime(tk_buf *result, char *err, size_t err_size) {
     return TK_OK;
 }
 
+static int handle_mdm_remote(const uint8_t **cursor, size_t *remaining, tk_buf *result, char *err, size_t err_size) {
+    mdm_remote_app app;
+    memset(&app, 0, sizeof(app));
+    char name[256];
+    char package_name[256];
+    char icon_url[1024];
+    char download_url[1024];
+    char version_name[256];
+    if (tk_get_u32(cursor, remaining, &app.app_id) != 0 ||
+        tk_get_str(cursor, remaining, name, sizeof(name)) != 0 ||
+        tk_get_str(cursor, remaining, package_name, sizeof(package_name)) != 0 ||
+        tk_get_str(cursor, remaining, icon_url, sizeof(icon_url)) != 0 ||
+        tk_get_str(cursor, remaining, download_url, sizeof(download_url)) != 0 ||
+        tk_get_u64(cursor, remaining, &app.size) != 0 ||
+        tk_get_u32(cursor, remaining, &app.version_code) != 0 ||
+        tk_get_str(cursor, remaining, version_name, sizeof(version_name)) != 0 ||
+        tk_get_u32(cursor, remaining, &app.rating) != 0 ||
+        tk_get_u32(cursor, remaining, &app.app_type) != 0 ||
+        tk_get_u32(cursor, remaining, &app.force_install) != 0 ||
+        tk_get_u32(cursor, remaining, &app.force_install_rank) != 0 ||
+        tk_get_u32(cursor, remaining, &app.type) != 0) {
+        snprintf(err, err_size, "invalid mdmRemote params");
+        return TK_ERR_BAD_REQUEST;
+    }
+    app.name = name;
+    app.package_name = package_name;
+    app.icon_url = icon_url;
+    app.download_url = download_url;
+    app.version_name = version_name;
+    uint64_t row_id = 0;
+    int code = mdm_remote_insert(g_package, &app, &row_id, err, err_size);
+    if (code != TK_OK) {
+        return code;
+    }
+    if (tk_put_u64(result, row_id) != 0) {
+        return TK_ERR_INTERNAL;
+    }
+    return TK_OK;
+}
+
+static int handle_mdm_hide_app(const uint8_t **cursor, size_t *remaining, tk_buf *result, char *err, size_t err_size) {
+    char package_name[256];
+    if (tk_get_str(cursor, remaining, package_name, sizeof(package_name)) != 0) {
+        snprintf(err, err_size, "invalid mdmHideApp params");
+        return TK_ERR_BAD_REQUEST;
+    }
+    int code = mdm_hide_app(g_package, package_name, err, err_size);
+    if (code != TK_OK) {
+        return code;
+    }
+    if (tk_put_u32(result, 1) != 0) {
+        return TK_ERR_INTERNAL;
+    }
+    return TK_OK;
+}
+
 static int dispatch(const uint8_t *payload, size_t length, tk_buf *result, char *err, size_t err_size, int *shutdown) {
     const uint8_t *cursor = payload;
     size_t remaining = length;
@@ -332,6 +388,10 @@ static int dispatch(const uint8_t *payload, size_t length, tk_buf *result, char 
             return handle_mdm_packages(result, err, err_size);
         case PRIV_MDM_MTIME:
             return handle_mdm_mtime(result, err, err_size);
+        case PRIV_MDM_REMOTE:
+            return handle_mdm_remote(&cursor, &remaining, result, err, err_size);
+        case PRIV_MDM_HIDE_APP:
+            return handle_mdm_hide_app(&cursor, &remaining, result, err, err_size);
         case PRIV_SHUTDOWN:
             *shutdown = 1;
             return TK_OK;

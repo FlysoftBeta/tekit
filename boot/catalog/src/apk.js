@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 
 // APK analysis without external tools: reads versionCode/versionName from the
 // binary AndroidManifest.xml, the signing certificate from the v1 PKCS#7 block
@@ -111,6 +111,8 @@ function parseAndroidManifest(buf) {
 
     let versionCode = null;
     let versionName = null;
+    let labelRef = 0;
+    let labelLiteral = null;
     while (off + 8 <= buf.length) {
         const type = buf.readUInt16LE(off);
         const chunkSize = buf.readUInt32LE(off + 4);
@@ -121,7 +123,7 @@ function parseAndroidManifest(buf) {
             const attrSize = buf.readUInt16LE(off + 26) || 20;
             const attrCount = buf.readUInt16LE(off + 28);
             const elemName = elemNameIdx >= 0 && elemNameIdx < strings.length ? strings[elemNameIdx] : '';
-            if (elemName === 'manifest') {
+            if (elemName === 'manifest' || elemName === 'application') {
                 const attrBase = off + 16 + attrStartRel;
                 for (let i = 0; i < attrCount; i++) {
                     const ao = attrBase + i * attrSize;
@@ -132,25 +134,99 @@ function parseAndroidManifest(buf) {
                     const tvData = buf.readUInt32LE(ao + 16);
                     const nameStr = aNameIdx >= 0 && aNameIdx < strings.length ? strings[aNameIdx] : '';
                     const resId = aNameIdx >= 0 && aNameIdx < resIds.length ? resIds[aNameIdx] : 0;
-                    if (resId === 0x0101021b || nameStr === 'versionCode') {
-                        versionCode = tvData >>> 0;
-                    }
-                    if (resId === 0x0101021c || nameStr === 'versionName') {
+                    if (elemName === 'manifest') {
+                        if (resId === 0x0101021b || nameStr === 'versionCode') {
+                            versionCode = tvData >>> 0;
+                        }
+                        if (resId === 0x0101021c || nameStr === 'versionName') {
+                            if (tvType === 0x03 && tvData < strings.length) {
+                                versionName = strings[tvData];
+                            } else if (aRawValue >= 0 && aRawValue < strings.length) {
+                                versionName = strings[aRawValue];
+                            } else {
+                                versionName = String(tvData);
+                            }
+                        }
+                    } else if (resId === 0x01010001 || nameStr === 'label') {
                         if (tvType === 0x03 && tvData < strings.length) {
-                            versionName = strings[tvData];
-                        } else if (aRawValue >= 0 && aRawValue < strings.length) {
-                            versionName = strings[aRawValue];
-                        } else {
-                            versionName = String(tvData);
+                            labelLiteral = strings[tvData];
+                        } else if (tvType === 0x01) {
+                            labelRef = tvData >>> 0;
                         }
                     }
                 }
-                break;
             }
         }
         off += chunkSize;
     }
-    return { versionCode, versionName };
+    return { versionCode, versionName, labelRef, labelLiteral };
+}
+
+// ───────────────────────── Resource table ─────────────────────
+
+function parseResources(buf) {
+    if (buf.length < 12 || buf.readUInt16LE(0) !== 0x0002) return null;
+    let off = buf.readUInt16LE(2);
+    let globalStrings = [];
+    if (off + 8 <= buf.length && buf.readUInt16LE(off) === 0x0001) {
+        globalStrings = parseStringPool(buf, off);
+        off += buf.readUInt32LE(off + 4);
+    }
+    while (off + 8 <= buf.length) {
+        const type = buf.readUInt16LE(off);
+        const headerSize = buf.readUInt16LE(off + 2);
+        const chunkSize = buf.readUInt32LE(off + 4);
+        if (chunkSize < 8) break;
+        if (type === 0x0200) {
+            const packageEnd = off + chunkSize;
+            const byType = new Map();
+            let p = off + headerSize;
+            while (p + 8 <= packageEnd) {
+                const childType = buf.readUInt16LE(p);
+                const childSize = buf.readUInt32LE(p + 4);
+                if (childSize < 8) break;
+                if (childType === 0x0201) {
+                    const typeId = buf[p + 8];
+                    const entryCount = buf.readUInt32LE(p + 12);
+                    const entriesStart = p + buf.readUInt32LE(p + 16);
+                    const childHeader = buf.readUInt16LE(p + 2);
+                    const offsetsStart = p + childHeader;
+                    const values = new Array(entryCount).fill(null);
+                    for (let i = 0; i < entryCount; i++) {
+                        const entryOffset = buf.readUInt32LE(offsetsStart + i * 4);
+                        if (entryOffset === 0xffffffff) continue;
+                        const valueOff = entriesStart + entryOffset;
+                        if (valueOff + 4 > packageEnd) continue;
+                        const entrySize = buf.readUInt16LE(valueOff);
+                        const resValue = valueOff + entrySize;
+                        if (resValue + 5 > packageEnd) continue;
+                        values[i] = {
+                            dataType: buf[resValue + 3],
+                            data: buf.readUInt32LE(resValue + 4),
+                        };
+                    }
+                    if (!byType.has(typeId)) byType.set(typeId, values);
+                }
+                p += childSize;
+            }
+            if (byType.size > 0) return { globalStrings, byType };
+        }
+        off += chunkSize;
+    }
+    return null;
+}
+
+function resolveLabel(resources, labelRef) {
+    if (!resources || labelRef === 0) return null;
+    const targetType = (labelRef >>> 16) & 0xff;
+    const targetEntry = labelRef & 0xffff;
+    const values = resources.byType.get(targetType);
+    const value = values?.[targetEntry];
+    if (!value) return null;
+    if (value.dataType === 0x03 && value.data < resources.globalStrings.length) {
+        return resources.globalStrings[value.data];
+    }
+    return null;
 }
 
 // ───────────────── ASN.1 DER / PKCS#7 certificate extraction ──
@@ -257,9 +333,21 @@ function analyzeApk(apkPath) {
     const { entries, cdOff } = zipEntries(apkBuf);
     const manifestEntry = entries.find((entry) => entry.name === 'AndroidManifest.xml');
     if (!manifestEntry) throw new Error('APK has no AndroidManifest.xml');
-    const { versionCode, versionName } = parseAndroidManifest(zipExtract(apkBuf, manifestEntry));
+    const manifest = parseAndroidManifest(zipExtract(apkBuf, manifestEntry));
+    const { versionCode, versionName } = manifest;
     if (!Number.isInteger(versionCode)) throw new Error('cannot read versionCode from AndroidManifest.xml');
     if (typeof versionName !== 'string') throw new Error('cannot read versionName from AndroidManifest.xml');
+    let label = manifest.labelLiteral;
+    if (!label && manifest.labelRef !== 0) {
+        const resourcesEntry = entries.find((entry) => entry.name === 'resources.arsc');
+        if (resourcesEntry) {
+            try {
+                label = resolveLabel(parseResources(zipExtract(apkBuf, resourcesEntry)), manifest.labelRef);
+            } catch (error) {
+                label = null;
+            }
+        }
+    }
 
     let certDer = null;
     for (const extension of ['.RSA', '.DSA', '.EC']) {
@@ -274,6 +362,7 @@ function analyzeApk(apkPath) {
     return {
         versionCode,
         versionName,
+        label: typeof label === 'string' && label !== '' ? label : null,
         size: apkBuf.length,
         md5: md5Hex(apkBuf),
         signature: certDer ? md5Hex(certDer) : null,

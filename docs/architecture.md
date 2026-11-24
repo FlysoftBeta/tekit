@@ -152,7 +152,8 @@ App 与 eng 通过 `app.tekit.bridge` ContentProvider 建立 Binder：
 单 Activity，三栏底部导航：
 
 - **首页**：状态卡（Daemon、VPN、系统更新）+ 应用摘要。
-- **应用**：聚合 catalog + 本地 APK；显示包名、已安装版本、catalog 版本、来源；按钮三态“接入 / 更新 / 移除”；右上角 `+` 导入 APK，⚙ 进入设置。
+- **应用**：聚合 catalog + 本地 APK；显示包名、已安装版本、catalog 版本、来源；按钮三态“接入 / 更新 / 移除”；右上角 `+` 导入 APK，⚙ 进入设置。接入后自动写 MDM、触发 `RemoteDownloadService`。
+- **assistant 抽屉**：无 launcher 图标；system assistant 由 eng 通过 root cmdsrv 设置；长按 Home 打开抽屉，搜索/启动应用，并可进入 tekit 控制台。
 - **代理**：VPN 权限、启动/停止、Always-on/Block connections、mihomo 编辑。
 - **设置**：catalog URL 列表、允许系统更新。
 - **环境**：Daemon 激活、手动启动指南。
@@ -215,10 +216,11 @@ node build.js all
 
 ## 文档索引
 
-- [App](app.md)：三栏 UI、catalog 聚合、本地 APK、设置与 VPN 门槛。
-- [引导安装](bootstrap.md)：installer、bootstrap、state.json、白名单重启。
-- [MDM 接入与代理](mdm.md)：MDM 数据库、系统更新窗口、MITM、VPN。
+- [App](app.md)：三栏 UI、assistant 抽屉、catalog 聚合、本地 APK、设置与 VPN 门槛。
+- [引导安装](bootstrap.md)：installer、bootstrap、state.json、白名单重启、uiautomator 文本校验。
+- [MDM 接入与代理](mdm.md)：MDM 数据库、应用商店隐藏、自动下载、系统更新窗口、MITM、VPN。
 - [catalog](catalog.md)：manifest、APK 源、数据与 API。
+- [隐藏入口、自动安装与部署增强](assistant.md)：assistant、HIDE_APP_DB、REMOTE_APP_INFO、文本可靠性。
 
 ## 约束
 

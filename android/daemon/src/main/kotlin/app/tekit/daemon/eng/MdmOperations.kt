@@ -6,6 +6,8 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmApp
 import app.tekit.protocol.MdmDeleteResult
 import app.tekit.protocol.MdmPackages
+import app.tekit.protocol.MdmRemoteApp
+import app.tekit.protocol.MdmRemoteResult
 import app.tekit.protocol.MdmWriteResult
 import app.tekit.protocol.RpcException
 
@@ -46,6 +48,46 @@ internal class MdmOperations(private val cmdSrv: CmdSrvLink) {
         return mapOf(MdmTargets.STORE to store, MdmTargets.SERVICE to service)
     }
 
+    /** Enqueues one mdmservice remote download and starts its service. */
+    suspend fun remote(app: MdmRemoteApp): MdmRemoteResult {
+        val uid = Framework.packageUid(MdmTargets.SERVICE, USER_ID)
+        val rowId = cmdSrv.remoteMdm(MdmTargets.SERVICE, uid, app)
+        val started = try {
+            cmdSrv.startRemoteDownload()
+            true
+        } catch (failure: RpcException) {
+            false
+        }
+        return MdmRemoteResult(rowId, started)
+    }
+
+    /** Hides tekit in the OEM store; missing store DB is not fatal during bootstrap. */
+    suspend fun hideSelf(): Boolean {
+        val uid = Framework.packageUid(MdmTargets.STORE, USER_ID)
+        return try {
+            cmdSrv.hideMdmApp(MdmTargets.STORE, uid, SELF_PACKAGE)
+            true
+        } catch (failure: RpcException) {
+            false
+        }
+    }
+
+    /** Sets the system assistant component through the root command server. */
+    suspend fun setAssistant(): Boolean {
+        return try {
+            cmdSrv.setAssistant(ASSISTANT_COMPONENT)
+            true
+        } catch (failure: RpcException) {
+            false
+        }
+    }
+
+    /** Best-effort visibility setup; each step is independent so a missing DB does not block. */
+    suspend fun applyVisibility(): Unit {
+        setAssistant()
+        hideSelf()
+    }
+
     private suspend fun <R> onBothTargets(
         operation: String,
         call: suspend (target: String, uid: Int) -> R,
@@ -71,5 +113,7 @@ internal class MdmOperations(private val cmdSrv: CmdSrvLink) {
 
     private companion object {
         const val USER_ID = 0
+        const val SELF_PACKAGE = "app.tekit"
+        const val ASSISTANT_COMPONENT = "app.tekit/app.tekit.AssistantActivity"
     }
 }

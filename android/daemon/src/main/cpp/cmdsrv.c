@@ -307,6 +307,45 @@ done:
     return result;
 }
 
+static int run_root_program(char *const argv[], char *err, size_t err_size) {
+    pid_t child = fork();
+    if (child < 0) {
+        snprintf(err, err_size, "fork failed: %s", strerror(errno));
+        return TK_ERR_IO;
+    }
+    if (child == 0) {
+        int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            close(devnull);
+        }
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    int status = 0;
+    for (int attempt = 0; attempt < 50; attempt++) {
+        pid_t result = waitpid(child, &status, WNOHANG);
+        if (result == child) {
+            if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+                return TK_OK;
+            }
+            snprintf(err, err_size, "%s exited with %d", argv[0],
+                     WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+            return TK_ERR_IO;
+        }
+        if (result < 0) {
+            snprintf(err, err_size, "waitpid failed: %s", strerror(errno));
+            return TK_ERR_IO;
+        }
+        usleep(100000);
+    }
+    kill(child, SIGKILL);
+    waitpid(child, NULL, 0);
+    snprintf(err, err_size, "%s timed out", argv[0]);
+    return TK_ERR_TIMEOUT;
+}
+
 static int handle_request(int control, uint32_t id, uint8_t op, const uint8_t *cursor, size_t remaining,
                           int *shutdown) {
     char err[512] = "";
@@ -426,6 +465,39 @@ static int handle_request(int control, uint32_t id, uint8_t op, const uint8_t *c
         }
         case 5: { /* SHUTDOWN */
             *shutdown = 1;
+            send_response_empty(control, id);
+            return TK_OK;
+        }
+        case 6: { /* SET_ASSISTANT: component */
+            char component[256];
+            if (tk_get_str(&cursor, &remaining, component, sizeof(component)) != 0 ||
+                component[0] == '\0' || strchr(component, ' ') != NULL) {
+                send_error(control, id, TK_ERR_BAD_REQUEST, "invalid setAssistant component");
+                return TK_OK;
+            }
+            char *argv[] = {
+                "/system/bin/settings", "put", "secure", "assistant", component, NULL,
+            };
+            int code = run_root_program(argv, err, sizeof(err));
+            if (code != TK_OK) {
+                send_error(control, id, (uint16_t)code, err);
+                return TK_OK;
+            }
+            send_response_empty(control, id);
+            return TK_OK;
+        }
+        case 7: { /* START_REMOTE_DOWNLOAD: fixed MDM service intent */
+            char *argv[] = {
+                "/system/bin/am", "startservice",
+                "-n", "com.iflytek.mdmservice/com.iflytek.mdmservice.service.RemoteDownloadService",
+                "--ei", "remotedownloadappinfo_now", "1",
+                NULL,
+            };
+            int code = run_root_program(argv, err, sizeof(err));
+            if (code != TK_OK) {
+                send_error(control, id, (uint16_t)code, err);
+                return TK_OK;
+            }
             send_response_empty(control, id);
             return TK_OK;
         }

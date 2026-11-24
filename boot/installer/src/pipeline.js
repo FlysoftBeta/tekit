@@ -18,6 +18,7 @@ const REMOTE_CMDSRV = `${REMOTE_DIR}/cmdsrv`;
 const REMOTE_CONFIG = `${REMOTE_DIR}/bootstrap.json`;
 const REMOTE_STATUS = `${REMOTE_DIR}/state.json`;
 const REMOTE_SCRIPT = `${REMOTE_DIR}/bootstrap.sh`;
+const BOOTSTRAP_COMMAND = `sh ${REMOTE_SCRIPT}`;
 const REMOTE_ENG_SCRIPT = `${REMOTE_DIR}/activate.sh`;
 const LEGACY_REMOTE_FILES = [
     '/data/local/tmp/tekit.apk',
@@ -481,7 +482,7 @@ async function run(config, options = {}) {
 
     try {
         log(`打开工程模式 ${ENGINEER_ACTIVITY}`);
-        await runBootstrap(adb, ENGINEER_ACTIVITY, REMOTE_SCRIPT, log);
+        await runBootstrap(adb, ENGINEER_ACTIVITY, BOOTSTRAP_COMMAND, log);
 
         log(`等待 bootstrap 状态（最多 ${BOOTSTRAP_TIMEOUT_SEC} 秒）`);
         let status = await waitForPhase(adb, {
@@ -523,7 +524,7 @@ async function run(config, options = {}) {
                 log('重启后重新启动 shell 身份的 adb daemon');
                 await startShellDaemon(adb);
                 log('重启后重新打开工程模式启动 eng');
-                await runBootstrap(adb, ENGINEER_ACTIVITY, REMOTE_SCRIPT, log);
+                await runBootstrap(adb, ENGINEER_ACTIVITY, BOOTSTRAP_COMMAND, log);
             }
 
             log(`等待 tekit 安装（最多 ${BOOTSTRAP_TIMEOUT_SEC} 秒）`);
@@ -551,6 +552,7 @@ async function run(config, options = {}) {
 }
 
 module.exports = {
+    BOOTSTRAP_COMMAND,
     BOOTSTRAP_TIMEOUT_SEC,
     ENGINEER_ACTIVITY,
     activationScript,

@@ -22,7 +22,7 @@ function shellQuote(value) {
     return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
-async function runBootstrap(adb, activity, scriptPath, log) {
+async function runBootstrap(adb, activity, commandText, log) {
     log(`启动工程模式 ${activity}`);
     const started = await adb.run(['shell', 'am', 'start', '-W', '-n', activity]);
     if (started.code !== 0) {
@@ -36,8 +36,8 @@ async function runBootstrap(adb, activity, scriptPath, log) {
     const command =
         `uiautomator runtest ${REMOTE_JAR} ` +
         `-c app.tekit.bootstrap.BootstrapUi ` +
-        `-e script ${shellQuote(scriptPath)}`;
-    log('在设备内执行 setText / START');
+        `-e command ${shellQuote(commandText)}`;
+    log('在设备内写入短启动命令并回读校验');
     const result = await adb.shell(command, { timeoutMs: 120_000 });
     const output = `${result.stdout || ''}\n${result.stderr || ''}`.trim();
     for (const line of output.split(/\r?\n/).filter((value) => value !== '')) {

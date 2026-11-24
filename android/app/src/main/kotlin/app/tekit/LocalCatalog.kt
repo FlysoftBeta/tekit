@@ -155,11 +155,16 @@ internal class LocalCatalog(private val context: Context) {
     }
 
     private fun signingCertificateMd5(info: PackageInfo): String? {
-        val signing = info.signingInfo ?: return null
-        val certificate = signing.apkContentsSigners?.firstOrNull()
-            ?: signing.signingCertificateHistory?.firstOrNull()
-            ?: return null
-        return md5Hex(certificate.toByteArray())
+        return try {
+            val signing = info.signingInfo ?: return null
+            val certificate = signing.apkContentsSigners?.firstOrNull()
+                ?: signing.signingCertificateHistory?.firstOrNull()
+                ?: return null
+            md5Hex(certificate.toByteArray())
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "Could not read the signing certificate of ${info.packageName}", failure)
+            null
+        }
     }
 
     private fun Drawable.toImageBitmap(): ImageBitmap {

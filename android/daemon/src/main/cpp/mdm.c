@@ -150,7 +150,7 @@ int mdm_upsert(const char *own_package, const mdm_app *app, uint64_t *row_id, ch
         "FORCE_INSTALL_RANK, FIREWALL, STATUS, IS_DYNAMIC_AUTHORIZE, IS_RECOMMEND, "
         "AUTH_SCOPE, COMMENT_COUNT, DOWNLOAD_COUNT, SHOW_HIDING";
     const char *values =
-        "?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0";
+        "?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ?";
     char sql[1024];
     if (target->has_inner_url) {
         snprintf(sql, sizeof(sql), "INSERT INTO APP_INFO (%s, INNER_URL) VALUES (%s, NULL);", columns, values);
@@ -172,6 +172,7 @@ int mdm_upsert(const char *own_package, const mdm_app *app, uint64_t *row_id, ch
     sqlite3_bind_int64(statement, 7, (sqlite3_int64)app->size);
     sqlite3_bind_int(statement, 8, (int)app->version_code);
     sqlite3_bind_text(statement, 9, app->version_name, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(statement, 11, strcmp(app->package_name, "app.tekit") == 0 ? 1 : 0);
     if (target->rating_is_real) {
         sqlite3_bind_double(statement, 10, (double)app->rating);
     } else {
@@ -187,6 +188,189 @@ int mdm_upsert(const char *own_package, const mdm_app *app, uint64_t *row_id, ch
     }
     if (row_id != NULL) {
         *row_id = (uint64_t)sqlite3_last_insert_rowid(db);
+    }
+    if (sqlite3_exec(db, "COMMIT;", NULL, NULL, &message) != SQLITE_OK) {
+        set_sqlite_error(err, err_size, db, "could not commit");
+        sqlite3_free(message);
+        result = TK_ERR_IO;
+        goto rollback;
+    }
+    sqlite3_close(db);
+    return TK_OK;
+
+rollback:
+    if (statement != NULL) {
+        sqlite3_finalize(statement);
+    }
+    sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+    sqlite3_close(db);
+    return result;
+}
+
+int mdm_remote_insert(const char *own_package, const mdm_remote_app *app, uint64_t *row_id, char *err, size_t err_size) {
+    const db_target *target = find_target(own_package);
+    if (target == NULL) {
+        set_error(err, err_size, "unknown MDM package");
+        return TK_ERR_NOT_FOUND;
+    }
+    if (strcmp(own_package, SERVICE_PACKAGE) != 0) {
+        set_error(err, err_size, "REMOTE_APP_INFO is owned by mdmservice");
+        return TK_ERR_BAD_REQUEST;
+    }
+    sqlite3 *db = NULL;
+    int result = open_database(target, &db, err, err_size);
+    if (result != TK_OK) {
+        return result;
+    }
+    char *message = NULL;
+    if (sqlite3_exec(db, "BEGIN EXCLUSIVE;", NULL, NULL, &message) != SQLITE_OK) {
+        set_sqlite_error(err, err_size, db, "could not begin a transaction");
+        sqlite3_free(message);
+        sqlite3_close(db);
+        return TK_ERR_IO;
+    }
+    sqlite3_stmt *statement = NULL;
+    int rc = sqlite3_prepare_v2(
+        db,
+        "DELETE FROM REMOTE_APP_INFO WHERE PACKAGE_NAME=?;",
+        -1,
+        &statement,
+        NULL
+    );
+    if (rc != SQLITE_OK) {
+        set_sqlite_error(err, err_size, db, "could not prepare the remote delete");
+        result = TK_ERR_IO;
+        goto rollback;
+    }
+    sqlite3_bind_text(statement, 1, app->package_name, -1, SQLITE_TRANSIENT);
+    rc = sqlite3_step(statement);
+    sqlite3_finalize(statement);
+    statement = NULL;
+    if (rc != SQLITE_DONE) {
+        set_sqlite_error(err, err_size, db, "could not delete the previous remote row");
+        result = TK_ERR_IO;
+        goto rollback;
+    }
+    rc = sqlite3_prepare_v2(
+        db,
+        "INSERT INTO REMOTE_APP_INFO (APP_ID, APP_NAME, PACKAGE_NAME, ICON_URL, DOWNLOAD_URL, "
+        "SIZE, VERSION_CODE, VERSION_NAME, RATING, APP_TYPE, FORCE_INSTALL, FORCE_INSTALL_RANK, TYPE) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+        -1,
+        &statement,
+        NULL
+    );
+    if (rc != SQLITE_OK) {
+        set_sqlite_error(err, err_size, db, "could not prepare the remote insert");
+        result = TK_ERR_IO;
+        goto rollback;
+    }
+    sqlite3_bind_int(statement, 1, (int)app->app_id);
+    sqlite3_bind_text(statement, 2, app->name, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 3, app->package_name, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 4, app->icon_url, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 5, app->download_url, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(statement, 6, (sqlite3_int64)app->size);
+    sqlite3_bind_int(statement, 7, (int)app->version_code);
+    sqlite3_bind_text(statement, 8, app->version_name, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(statement, 9, (int)app->rating);
+    sqlite3_bind_int(statement, 10, (int)app->app_type);
+    sqlite3_bind_int(statement, 11, (int)app->force_install);
+    sqlite3_bind_int(statement, 12, (int)app->force_install_rank);
+    sqlite3_bind_int(statement, 13, (int)app->type);
+    rc = sqlite3_step(statement);
+    sqlite3_finalize(statement);
+    statement = NULL;
+    if (rc != SQLITE_DONE) {
+        set_sqlite_error(err, err_size, db, "could not insert the remote row");
+        result = TK_ERR_IO;
+        goto rollback;
+    }
+    if (row_id != NULL) {
+        *row_id = (uint64_t)sqlite3_last_insert_rowid(db);
+    }
+    if (sqlite3_exec(db, "COMMIT;", NULL, NULL, &message) != SQLITE_OK) {
+        set_sqlite_error(err, err_size, db, "could not commit");
+        sqlite3_free(message);
+        result = TK_ERR_IO;
+        goto rollback;
+    }
+    sqlite3_close(db);
+    return TK_OK;
+
+rollback:
+    if (statement != NULL) {
+        sqlite3_finalize(statement);
+    }
+    sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+    sqlite3_close(db);
+    return result;
+}
+
+int mdm_hide_app(const char *own_package, const char *package_name, char *err, size_t err_size) {
+    const db_target *target = find_target(own_package);
+    if (target == NULL) {
+        set_error(err, err_size, "unknown MDM package");
+        return TK_ERR_NOT_FOUND;
+    }
+    if (strcmp(own_package, STORE_PACKAGE) != 0) {
+        set_error(err, err_size, "HIDE_APP_DB is owned by mdmstore");
+        return TK_ERR_BAD_REQUEST;
+    }
+    sqlite3 *db = NULL;
+    int result = open_database(target, &db, err, err_size);
+    if (result != TK_OK) {
+        return result;
+    }
+    char *message = NULL;
+    if (sqlite3_exec(db, "BEGIN EXCLUSIVE;", NULL, NULL, &message) != SQLITE_OK) {
+        set_sqlite_error(err, err_size, db, "could not begin a transaction");
+        sqlite3_free(message);
+        sqlite3_close(db);
+        return TK_ERR_IO;
+    }
+    sqlite3_stmt *statement = NULL;
+    int rc = sqlite3_prepare_v2(
+        db,
+        "DELETE FROM HIDE_APP_DB WHERE PACKAGE_NAME=? AND LEVEL=1;",
+        -1,
+        &statement,
+        NULL
+    );
+    if (rc != SQLITE_OK) {
+        set_sqlite_error(err, err_size, db, "could not prepare the hide delete");
+        result = TK_ERR_IO;
+        goto rollback;
+    }
+    sqlite3_bind_text(statement, 1, package_name, -1, SQLITE_TRANSIENT);
+    rc = sqlite3_step(statement);
+    sqlite3_finalize(statement);
+    statement = NULL;
+    if (rc != SQLITE_DONE) {
+        set_sqlite_error(err, err_size, db, "could not delete the previous hide rule");
+        result = TK_ERR_IO;
+        goto rollback;
+    }
+    rc = sqlite3_prepare_v2(
+        db,
+        "INSERT INTO HIDE_APP_DB (LEVEL, PACKAGE_NAME, HIDING_FLAG) VALUES (1, ?, 1);",
+        -1,
+        &statement,
+        NULL
+    );
+    if (rc != SQLITE_OK) {
+        set_sqlite_error(err, err_size, db, "could not prepare the hide insert");
+        result = TK_ERR_IO;
+        goto rollback;
+    }
+    sqlite3_bind_text(statement, 1, package_name, -1, SQLITE_TRANSIENT);
+    rc = sqlite3_step(statement);
+    sqlite3_finalize(statement);
+    statement = NULL;
+    if (rc != SQLITE_DONE) {
+        set_sqlite_error(err, err_size, db, "could not insert the hide rule");
+        result = TK_ERR_IO;
+        goto rollback;
     }
     if (sqlite3_exec(db, "COMMIT;", NULL, NULL, &message) != SQLITE_OK) {
         set_sqlite_error(err, err_size, db, "could not commit");

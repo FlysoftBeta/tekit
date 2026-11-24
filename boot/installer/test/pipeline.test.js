@@ -9,6 +9,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const {
+    BOOTSTRAP_COMMAND,
     BOOTSTRAP_TIMEOUT_SEC,
     ENGINEER_ACTIVITY,
     activationScript,
@@ -46,6 +47,7 @@ function md5(buffer) {
 test('the engineering mode activity and bootstrap timeout are fixed', () => {
     assert.equal(ENGINEER_ACTIVITY, 'com.sprd.engineermode/.EngineerModeActivity');
     assert.equal(BOOTSTRAP_TIMEOUT_SEC, 1800);
+    assert.equal(BOOTSTRAP_COMMAND, 'sh /data/local/tmp/tekit/bootstrap.sh');
 });
 
 test('server paths keep an optional deployment prefix', () => {

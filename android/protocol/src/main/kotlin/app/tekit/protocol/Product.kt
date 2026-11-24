@@ -50,6 +50,27 @@ data class MdmDeleteCount(val deleted: Int)
 @Serializable
 data class MdmPackages(val packages: List<String>)
 
+/** One row for mdmservice.REMOTE_APP_INFO; the service downloads/installs it without UI. */
+@Serializable
+data class MdmRemoteApp(
+    val appId: Int,
+    val name: String,
+    val packageName: String,
+    val iconUrl: String,
+    val downloadUrl: String,
+    val size: Long,
+    val versionCode: Int,
+    val versionName: String,
+    val rating: Int,
+    val appType: Int,
+    val forceInstall: Int,
+    val forceInstallRank: Int,
+    val type: Int,
+)
+
+@Serializable
+data class MdmRemoteResult(val rowId: Long, val serviceStarted: Boolean)
+
 // Server API.
 
 @Serializable

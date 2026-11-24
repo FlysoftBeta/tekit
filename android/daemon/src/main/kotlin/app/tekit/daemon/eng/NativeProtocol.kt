@@ -36,6 +36,10 @@ internal object NativeProtocol {
     const val PRIV_MDM_REMOVE = 5
     const val PRIV_MDM_PACKAGES = 6
     const val PRIV_MDM_MTIME = 8
+    const val PRIV_MDM_REMOTE = 9
+    const val PRIV_MDM_HIDE_APP = 10
+    const val CMD_SET_ASSISTANT = 6
+    const val CMD_START_REMOTE_DOWNLOAD = 7
 
     fun read(input: DataInputStream): Frame {
         val length = try {

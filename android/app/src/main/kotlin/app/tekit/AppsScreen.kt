@@ -175,7 +175,7 @@ private fun AppRow(
                 AppIcon(app)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = app.name,
+                        text = installed?.label?.takeIf { it.isNotBlank() } ?: app.name,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleSmall,

@@ -1,4 +1,4 @@
-# catalog
+﻿# catalog
 
 catalog 是独立的应用源服务，不是 tekit 安装服务器。它提供应用 manifest 和 APK，由 App 作为多个 catalog 之一使用。tekit APK 由 installer 发布包携带，catalog 不再拥有 tekit 安装包。
 
@@ -27,8 +27,9 @@ data/catalog/
 
 - 每个目录名是 packageName。
 - 每个 `*.apk` 是一个版本。
-- `metadata.json` 可选，字段：`appId`、`name`、`rating`。
-- 缺少 metadata 时使用包名作为 name、appId 0、rating 5。
+- `metadata.json` 可选，字段：`appId`、`name`、`rating`；显式 `name` 优先。
+- 缺少 name 时从 APK 的 `AndroidManifest.xml` + `resources.arsc` 解析 `application android:label`；再次失败才使用包名。
+- 缺少 metadata 时使用 appId 0、rating 5。
 - APK 的 versionCode/versionName/size/md5/签名证书 MD5 从 APK 读取。
 - catalog 启动时扫描目录到内存；不写数据库。
 
@@ -81,7 +82,7 @@ GET /api/v1/manifest
 
 新 App 只依赖 `/api/v1/manifest` 和 manifest 中的 `apkUrl`；这两个接口公开，不要求 device token。
 
-旧 device/bootstrap 接口保留用于旧 App/旧 installer 迁移，后续版本删除。它们不参与 tekit 0.12 的部署链路。
+旧 device/bootstrap 接口保留用于旧 App/旧 installer 迁移，后续版本删除。它们不参与 tekit 0.13 的部署链路。
 
 ## APK 下载
 

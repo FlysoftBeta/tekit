@@ -51,7 +51,10 @@ function scanPackage(packageName, packageDir, analyze) {
                 `invalid ${apkPath}: duplicate versionCode ${analysis.versionCode} in package ${packageName}`,
             );
         }
-        versions.set(analysis.versionCode, { ...metadata, ...analysis, file: apkPath });
+        const name = metadata.name ?? analysis.label ?? packageName;
+        const { label: ignoredLabel, ...analysisFields } = analysis;
+        void ignoredLabel;
+        versions.set(analysis.versionCode, { ...metadata, ...analysisFields, name, file: apkPath });
     }
     return versions;
 }
@@ -66,7 +69,7 @@ function readMetadata(metadataPath, packageName) {
             // other packages get a stable in-memory default.
             return packageName === SELF_PACKAGE
                 ? { ...SELF_APP }
-                : { appId: 0, name: packageName, rating: 5 };
+                : { appId: 0, name: null, rating: 5 };
         }
         throw new Error(`invalid ${metadataPath}: cannot read: ${error.message}`);
     }
@@ -114,6 +117,7 @@ function analyzeApkFile(apkPath, analyze) {
     }
     return {
         versionCode: analysis.versionCode,
+        label: analysis.label ?? null,
         versionName: analysis.versionName,
         size: analysis.size,
         md5: analysis.md5,

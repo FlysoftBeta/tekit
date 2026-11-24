@@ -7,20 +7,22 @@ import com.android.uiautomator.core.UiSelector;
 import com.android.uiautomator.testrunner.UiAutomatorTestCase;
 
 /**
- * Drives the SPRD engineering-mode screens entirely on-device. It is executed with
- * `uiautomator runtest` so button waits and text injection use Accessibility directly instead of
- * repeated `uiautomator dump` round trips from the installer host.
+ * Drives the SPRD engineering-mode screens entirely on-device. The shell command is a short fixed
+ * string that references an already-pushed script; it is read back before START so a ROM that
+ * reorders Accessibility text cannot silently execute a corrupted command.
  */
 public class BootstrapUi extends UiAutomatorTestCase {
     private static final long PAGE_TIMEOUT_MS = 8_000;
     private static final long FIELD_TIMEOUT_MS = 8_000;
     private static final long START_TIMEOUT_MS = 8_000;
+    private static final int SET_TEXT_ATTEMPTS = 3;
+    private static final int CHAR_ATTEMPTS = 5;
 
     public void testBootstrap() throws Exception {
         Configurator.getInstance().setWaitForIdleTimeout(0);
-        String script = getParams().getString("script");
-        if (script == null || script.isEmpty()) {
-            throw new IllegalArgumentException("missing script parameter");
+        String command = getParams().getString("command");
+        if (command == null || command.isEmpty()) {
+            throw new IllegalArgumentException("missing command parameter");
         }
 
         step("start");
@@ -33,8 +35,12 @@ public class BootstrapUi extends UiAutomatorTestCase {
         if (field == null) {
             throw new IllegalStateException("engineering mode command field did not appear");
         }
-        step("setText");
-        field.setText(script);
+        step("setText " + command);
+        String actual = setExactText(field, command);
+        if (!command.equals(actual)) {
+            throw new IllegalStateException(
+                "engineering mode command field mismatch: expected [" + command + "], got [" + actual + "]");
+        }
 
         step("find START");
         UiObject start = findByText(device, "START", START_TIMEOUT_MS);
@@ -46,6 +52,48 @@ public class BootstrapUi extends UiAutomatorTestCase {
         Thread.sleep(300);
         device.pressHome();
         step("home");
+    }
+
+    /**
+     * Sets the field and returns the normalized text actually present. A few ROMs deliver
+     * ACTION_SET_TEXT characters out of order; retry, then repair one character at a time.
+     */
+    private String setExactText(UiObject field, String command) throws Exception {
+        for (int attempt = 0; attempt < SET_TEXT_ATTEMPTS; attempt++) {
+            field.setText("");
+            Thread.sleep(80);
+            field.setText(command);
+            Thread.sleep(150);
+            String actual = readText(field);
+            if (command.equals(actual)) {
+                return actual;
+            }
+            step("setText mismatch " + (attempt + 1) + " [" + actual + "]");
+        }
+
+        field.setText("");
+        Thread.sleep(80);
+        for (int index = 1; index <= command.length(); index++) {
+            String prefix = command.substring(0, index);
+            boolean placed = false;
+            for (int attempt = 0; attempt < CHAR_ATTEMPTS; attempt++) {
+                field.setText(prefix);
+                Thread.sleep(70);
+                if (prefix.equals(readText(field))) {
+                    placed = true;
+                    break;
+                }
+            }
+            if (!placed) {
+                break;
+            }
+        }
+        return readText(field);
+    }
+
+    private String readText(UiObject field) throws Exception {
+        String value = field.getText();
+        return value == null ? "" : value.trim();
     }
 
     private boolean openShellPage(UiDevice device) throws Exception {
@@ -110,8 +158,15 @@ public class BootstrapUi extends UiAutomatorTestCase {
     }
 
     private UiObject findByClass(UiDevice device, String className, long timeoutMs) throws Exception {
-        UiObject object = new UiObject(new UiSelector().className(className).instance(0));
-        return object.waitForExists(timeoutMs) ? object : null;
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            UiObject object = new UiObject(new UiSelector().className(className).instance(0));
+            if (object.waitForExists(200)) {
+                return object;
+            }
+            Thread.sleep(100);
+        }
+        return null;
     }
 
     private void step(String message) {

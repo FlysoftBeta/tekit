@@ -1,4 +1,4 @@
-# MDM 接入、应用管理与代理
+﻿# MDM 接入、应用管理与代理
 
 tekit 通过 OEM 的两个 MDM 应用接入设备应用列表：
 
@@ -61,6 +61,24 @@ App 合并来源：
 
 移除时调用 `eng.mdmRemove`，从两个库删除。App 显示的接管状态唯一来源是 `eng.mdmPackages`（两库交集）。
 
+## 自动下载
+
+接入/更新时 App 在 `APP_INFO` 写入后调用 `eng.mdmRemote`：
+
+1. cmdsrvpriv 以 mdmservice UID 写入 `REMOTE_APP_INFO`（APP_ID/APP_NAME/PACKAGE_NAME/ICON_URL/DOWNLOAD_URL/SIZE/VERSION_CODE/VERSION_NAME/RATING/APP_TYPE/FORCE_INSTALL/FORCE_INSTALL_RANK/TYPE）；
+2. root cmdsrv 执行固定命令启动 `com.iflytek.mdmservice/com.iflytek.mdmservice.service.RemoteDownloadService`，`remotedownloadappinfo_now=1`；
+3. 服务读取 `REMOTE_APP_INFO` 后自动下载/安装，不需要用户进入商店点击。
+
+`DOWNLOAD_URL` 使用 `AppConfig.download` 前缀 + md5，由 VPN/MITM 提供 APK。服务启动失败会作为错误返回；`REMOTE_APP_INFO` 已写入，可重试。
+
+## 隐藏 tekit
+
+- `HIDE_APP_DB`（mdmstore）写 `LEVEL=1, PACKAGE_NAME=app.tekit, HIDING_FLAG=1`；先删除同包 level 1 再插入，幂等。
+- self `APP_INFO.SHOW_HIDING=1`。
+- launcher 不再声明 `MAIN/LAUNCHER`，入口改为 system assistant；长按 Home 打开 `AssistantActivity`。
+- eng 启动及 bootstrap App 安装后执行同样的幂等隐藏/assistant 设置，失败只记录。
+- 不修改 launcher 的 `mdm_appInfo`；无 launcher 入口且商店隐藏已覆盖目标。
+
 ## MDM 记录字段
 
 `MdmApp` 当前写入：
@@ -70,7 +88,7 @@ APP_ID, NAME, PACKAGE_NAME, DOWNLOAD_URL, APP_SIGNATURE, MD5, SIZE,
 VERSION_CODE, VERSION_NAME, RATING
 ```
 
-其余列使用固定值（`TYPE/SOURCE/CATEGORY/APP_TYPE/STATUS/... = 0`）。应用商店如果还缺少包名/版本以外的展示字段，需要按目标 ROM 的 `APP_INFO` schema 补齐；当前 App 内列表已显示包名、安装版本和 catalog 版本。
+其余列使用固定值（`TYPE/SOURCE/CATEGORY/APP_TYPE/STATUS/... = 0`）。App/商店的名称优先使用 APK 的 `application android:label`（catalog 从 resources.arsc 解析，App 对已安装/本地 APK 用 PackageManager），解析失败才回退包名。
 
 ## bootstrap self 记录
 

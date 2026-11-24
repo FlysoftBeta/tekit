@@ -65,6 +65,8 @@ internal class EngOperations(
         on(Methods.EngMdmUpsert, mdm::upsert)
         on(Methods.EngMdmRemove) { mdm.remove(it.packageName) }
         on(Methods.EngMdmPackages) { mdm.packages() }
+        on(Methods.EngMdmRemote, mdm::remote)
+        on(Methods.EngHideSelf) { mdm.applyVisibility() }
         on(Methods.EngReboot) { EngReboot.reboot() }
     }
 

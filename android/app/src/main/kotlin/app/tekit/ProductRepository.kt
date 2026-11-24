@@ -6,6 +6,7 @@ import app.tekit.protocol.Catalog
 import app.tekit.protocol.CatalogApp
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmApp
+import app.tekit.protocol.MdmRemoteApp
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.WireJson
@@ -47,11 +48,11 @@ internal class ProductRepository(private val application: Application) {
     suspend fun managedPackages(): Set<String> =
         EngConnection.call(Methods.EngMdmPackages, Unit).packages.toSet()
 
-    suspend fun select(config: AppConfig, app: CatalogApp) {
+    suspend fun select(config: AppConfig, app: CatalogApp, displayName: String? = null) {
         val apk = download(config, app)
         val record = MdmApp(
             appId = app.appId,
-            name = app.name,
+            name = displayName ?: app.name,
             packageName = app.packageName,
             downloadUrl = config.download.url(app.md5),
             versionCode = app.versionCode,
@@ -62,10 +63,40 @@ internal class ProductRepository(private val application: Application) {
             md5 = app.md5,
         )
         EngConnection.call(Methods.EngMdmUpsert, record)
+        remote(record, app.iconUrl)
     }
 
     suspend fun upsert(app: MdmApp) {
         EngConnection.call(Methods.EngMdmUpsert, app)
+        remote(app, null)
+    }
+
+    /** Writes REMOTE_APP_INFO and starts the MDM remote download service. */
+    private suspend fun remote(app: MdmApp, iconUrl: String?) {
+        val result = EngConnection.call(
+            Methods.EngMdmRemote,
+            MdmRemoteApp(
+                appId = app.appId.coerceAtLeast(1),
+                name = app.name,
+                packageName = app.packageName,
+                iconUrl = iconUrl ?: "",
+                downloadUrl = app.downloadUrl,
+                size = app.size,
+                versionCode = app.versionCode,
+                versionName = app.versionName,
+                rating = app.rating,
+                appType = 1,
+                forceInstall = 1,
+                forceInstallRank = 0,
+                type = 1,
+            ),
+        )
+        if (!result.serviceStarted) {
+            throw RpcException(
+                ErrorCode.IO_ERROR,
+                "MDM 已写入，但 RemoteDownloadService 启动失败；可重新点击接入重试",
+            )
+        }
     }
 
     suspend fun remove(packageName: String) {

@@ -43,11 +43,10 @@ internal class EnvironmentViewModel(application: Application) : AndroidViewModel
         viewModelScope.launch {
             try {
                 mutableState.value = withContext(Dispatchers.IO) {
-                    val secure = context.contentResolver
                     EnvironmentUiState(
                         vpnConsentRequired = VpnController.consentIntent(context) != null,
-                        alwaysOnPackage = Settings.Secure.getString(secure, ALWAYS_ON_VPN_APP)?.takeIf { it.isNotBlank() },
-                        lockdown = Settings.Secure.getString(secure, ALWAYS_ON_VPN_LOCKDOWN) == "1",
+                        alwaysOnPackage = readSecure(context, ALWAYS_ON_VPN_APP)?.takeIf { it.isNotBlank() },
+                        lockdown = readSecure(context, ALWAYS_ON_VPN_LOCKDOWN) == "1",
                         vpnSetup = VpnSetupCheck.check(context, ProductRuntime.config.value),
                     )
                 }
@@ -65,5 +64,12 @@ internal class EnvironmentViewModel(application: Application) : AndroidViewModel
         // Hidden framework keys: there is no public Settings.Secure constant on compileSdk 37.
         const val ALWAYS_ON_VPN_APP = "always_on_vpn_app"
         const val ALWAYS_ON_VPN_LOCKDOWN = "always_on_vpn_lockdown"
+
+        /** Hidden keys are not readable on newer Android versions; treat them as unset. */
+        fun readSecure(context: android.content.Context, key: String): String? = try {
+            Settings.Secure.getString(context.contentResolver, key)
+        } catch (failure: SecurityException) {
+            null
+        }
     }
 }

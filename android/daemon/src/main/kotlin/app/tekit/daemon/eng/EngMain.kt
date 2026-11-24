@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 
 internal val engLogTag = DaemonEnv.tag(Role.ENG)
 
@@ -57,6 +58,7 @@ object EngMain {
 
             adb.start()
             AppLink(scope, supervisor, appHandlers).start()
+            scope.launch(Dispatchers.IO) { mdm.applyVisibility() }
             bootstrap.start()
             awaitCancellation()
         }

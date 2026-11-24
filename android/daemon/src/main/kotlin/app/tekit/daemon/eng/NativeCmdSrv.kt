@@ -149,6 +149,39 @@ internal class NativeCmdSrv(
         return MdmFileStat(mtimeMs, size)
     }
 
+    suspend fun mdmRemote(packageName: String, app: app.tekit.protocol.MdmRemoteApp): Long {
+        val reader = forward(packageName, NativeProtocol.PRIV_MDM_REMOTE) {
+            u32(app.appId)
+            string(app.name)
+            string(app.packageName)
+            string(app.iconUrl)
+            string(app.downloadUrl)
+            u64(app.size)
+            u32(app.versionCode)
+            string(app.versionName)
+            u32(app.rating)
+            u32(app.appType)
+            u32(app.forceInstall)
+            u32(app.forceInstallRank)
+            u32(app.type)
+        }
+        val rowId = reader.u64()
+        reader.requireEnd()
+        return rowId
+    }
+
+    suspend fun mdmHideApp(packageName: String, target: String) {
+        forward(packageName, NativeProtocol.PRIV_MDM_HIDE_APP) { string(target) }.requireEnd()
+    }
+
+    suspend fun setAssistant(component: String) {
+        request(NativeProtocol.CMD_SET_ASSISTANT) { string(component) }.requireEnd()
+    }
+
+    suspend fun startRemoteDownload() {
+        request(NativeProtocol.CMD_START_REMOTE_DOWNLOAD).requireEnd()
+    }
+
     suspend fun shutdown() {
         request(NativeProtocol.CMD_SHUTDOWN).requireEnd()
     }

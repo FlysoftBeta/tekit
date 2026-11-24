@@ -12,6 +12,8 @@ enum {
     PRIV_MDM_PACKAGES = 6,
     PRIV_SHUTDOWN = 7,
     PRIV_MDM_MTIME = 8,
+    PRIV_MDM_REMOTE = 9,
+    PRIV_MDM_HIDE_APP = 10,
 };
 
 #endif

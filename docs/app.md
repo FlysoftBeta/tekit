@@ -2,6 +2,13 @@
 
 App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。它是设备配置、catalog、VPN 与本地 APK 的 source of truth。
 
+## 入口
+
+- 没有 launcher 图标；`MainActivity` 只保留 APK `ACTION_VIEW`。
+- `AssistantActivity` 注册 `android.intent.action.ASSIST`，由 eng 通过 root cmdsrv 设为系统 assistant。
+- 长按 Home 打开 assistant 抽屉：搜索、4 列应用图标、点击启动；第一项“tekit 控制台”打开 `MainActivity`。
+- 外部打开 APK 仍由 `MainActivity` 接收并导入本地 catalog。
+
 ## 导航
 
 底部三栏：
@@ -44,8 +51,11 @@ Daemon 行进入环境，VPN 行进入代理，系统更新行进入设置。
 每行显示：
 
 - 名称、包名、已安装版本、catalog 版本、来源；
+- 已安装应用名称优先用 PackageManager 的 label；未安装的 catalog 应用使用 catalog 从 APK `resources.arsc` 解析的 `android:label`，解析失败才回退包名；
 - 三态按钮：接入 / 更新 / 移除；
 - 本地 APK 缺签名时仍显示，但接入/更新禁用并提示。
+
+接入/更新时 App 会在写完 `APP_INFO` 后调用 `eng.mdmRemote` 写 `REMOTE_APP_INFO` 并启动 mdmservice 的 `RemoteDownloadService`，不需要用户去 MDM 商店点下载。服务启动失败会显示错误，但 MDM 记录已写入，可重新点击重试。
 
 导入本地 APK：
 
@@ -124,6 +134,12 @@ catalog 保存走 `ProductRuntime.updateConfig(AppConfig)`；本地配置存在�
 - 整个 App 只有一条空白通知：`IMPORTANCE_MIN`，无标题、正文、按钮、声音。
 - 停止由 App UI 控制，通知不提供操作。
 - 整机 VPN，仅 `app.tekit` disallow，避免 mihomo/MITM 回环。
+
+## 导入失败
+
+- `ACTION_VIEW` 的 `getType`、`openInputStream`、`getPackageArchiveInfo`、签名/图标读取都在边界捕获异常。
+- 损坏 APK、无权限 URI、无签名 APK 转为可读错误或“缺签名”状态，不崩溃。
+- 导入先写临时文件，校验 MD5 后原子改名。
 
 ## 错误显示
 

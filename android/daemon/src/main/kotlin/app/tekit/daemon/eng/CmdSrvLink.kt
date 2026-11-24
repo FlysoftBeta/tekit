@@ -107,6 +107,24 @@ internal class CmdSrvLink(
         return ensureOnline().mdmMtime(packageName)
     }
 
+    suspend fun remoteMdm(packageName: String, uid: Int, app: app.tekit.protocol.MdmRemoteApp): Long {
+        openPriv(packageName, uid)
+        return ensureOnline().mdmRemote(packageName, app)
+    }
+
+    suspend fun hideMdmApp(packageName: String, uid: Int, target: String) {
+        openPriv(packageName, uid)
+        ensureOnline().mdmHideApp(packageName, target)
+    }
+
+    suspend fun setAssistant(component: String) {
+        ensureOnline().setAssistant(component)
+    }
+
+    suspend fun startRemoteDownload() {
+        ensureOnline().startRemoteDownload()
+    }
+
     suspend fun ping(): PingResult = ensureOnline().ping()
 
     suspend fun pingPriv(packageName: String): PingResult {
