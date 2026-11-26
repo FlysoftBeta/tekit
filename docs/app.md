@@ -55,7 +55,7 @@ Daemon 行进入环境，VPN 行进入代理，系统更新行进入设置。
 - 三态按钮：接入 / 更新 / 移除；
 - 本地 APK 缺签名时仍显示，但接入/更新禁用并提示。
 
-接入/更新时 App 会在写完 `APP_INFO` 后调用 `eng.mdmRemote` 写 `REMOTE_APP_INFO` 并启动 mdmservice 的 `RemoteDownloadService`，不需要用户去 MDM 商店点下载。服务启动失败会显示错误，但 MDM 记录已写入，可重新点击重试。
+接入/更新时 App 自己下载 APK，复制到 `/data/local/tmp/tekit/apk/<md5>.apk`，通过绑定的 `MdmSdkService.IMdmInterface.silentInstall(path)` 交给 MDM 安装；完成后发送 `MdmRefeshServiceData` 广播刷新白名单。不使用 `am`、不依赖 `RemoteDownloadService`。
 
 导入本地 APK：
 

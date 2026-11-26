@@ -1,4 +1,4 @@
-﻿# MDM 接入、应用管理与代理
+# MDM 接入、应用管理与代理
 
 tekit 通过 OEM 的两个 MDM 应用接入设备应用列表：
 
@@ -61,15 +61,24 @@ App 合并来源：
 
 移除时调用 `eng.mdmRemove`，从两个库删除。App 显示的接管状态唯一来源是 `eng.mdmPackages`（两库交集）。
 
-## 自动下载
+## 自动安装
 
-接入/更新时 App 在 `APP_INFO` 写入后调用 `eng.mdmRemote`：
+App 自己完成下载和安装，不使用 `am`：
 
-1. cmdsrvpriv 以 mdmservice UID 写入 `REMOTE_APP_INFO`（APP_ID/APP_NAME/PACKAGE_NAME/ICON_URL/DOWNLOAD_URL/SIZE/VERSION_CODE/VERSION_NAME/RATING/APP_TYPE/FORCE_INSTALL/FORCE_INSTALL_RANK/TYPE）；
-2. root cmdsrv 执行固定命令启动 `com.iflytek.mdmservice/com.iflytek.mdmservice.service.RemoteDownloadService`，`remotedownloadappinfo_now=1`；
-3. 服务读取 `REMOTE_APP_INFO` 后自动下载/安装，不需要用户进入商店点击。
+1. App 从 catalog 下载 APK（校验 size/md5），本地 APK 直接取文件。
+2. App 复制到公开路径 `/data/local/tmp/tekit/apk/<md5>.apk`，权限 `0644`。
+3. eng 写两个 `APP_INFO`；`REMOTE_APP_INFO` 作为 best-effort 元数据由 `eng.mdmRemote` 写入。
+4. App 绑定导出的 `com.iflytek.mdmservice/com.iflytek.mdmservice.service.MdmSdkService`，通过 `IMdmInterface.silentInstall(path)`（transaction 6）交给 MDM 静默安装。
+5. App 发送显式广播到 `MdmRefeshServiceData`：
 
-`DOWNLOAD_URL` 使用 `AppConfig.download` 前缀 + md5，由 VPN/MITM 提供 APK。服务启动失败会作为错误返回；`REMOTE_APP_INFO` 已写入，可重试。
+```text
+action = com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA
+isOnlyWhiteList = true
+syncApplist = 1
+serviceSyncWhiteUrl = true
+```
+
+`MdmRefeshServiceData` 在目标 ROM 中 exported 且无权限限制，App 可直接 `sendBroadcast`，不需要 root/adb/am。移除应用后也发同一广播刷新白名单。
 
 ## 隐藏 tekit
 

@@ -25,6 +25,7 @@ import okhttp3.Response
 
 /** Server and eng calls the App's product screen needs. All failures are [RpcException]. */
 internal class ProductRepository(private val application: Application) {
+    private val installer = MdmInstaller(application)
     private val http = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -64,43 +65,46 @@ internal class ProductRepository(private val application: Application) {
         )
         EngConnection.call(Methods.EngMdmUpsert, record)
         remote(record, app.iconUrl)
+        installer.install(apk, app.md5)
+        installer.refreshWhitelist()
     }
 
-    suspend fun upsert(app: MdmApp) {
+    suspend fun upsert(app: MdmApp, apk: File) {
         EngConnection.call(Methods.EngMdmUpsert, app)
         remote(app, null)
+        installer.install(apk, app.md5)
+        installer.refreshWhitelist()
     }
 
-    /** Writes REMOTE_APP_INFO and starts the MDM remote download service. */
+    /** Writes REMOTE_APP_INFO for MDM policy consumers; install is App-driven. */
     private suspend fun remote(app: MdmApp, iconUrl: String?) {
-        val result = EngConnection.call(
-            Methods.EngMdmRemote,
-            MdmRemoteApp(
-                appId = app.appId.coerceAtLeast(1),
-                name = app.name,
-                packageName = app.packageName,
-                iconUrl = iconUrl ?: "",
-                downloadUrl = app.downloadUrl,
-                size = app.size,
-                versionCode = app.versionCode,
-                versionName = app.versionName,
-                rating = app.rating,
-                appType = 1,
-                forceInstall = 1,
-                forceInstallRank = 0,
-                type = 1,
-            ),
-        )
-        if (!result.serviceStarted) {
-            throw RpcException(
-                ErrorCode.IO_ERROR,
-                "MDM 已写入，但 RemoteDownloadService 启动失败；可重新点击接入重试",
+        try {
+            EngConnection.call(
+                Methods.EngMdmRemote,
+                MdmRemoteApp(
+                    appId = app.appId.coerceAtLeast(1),
+                    name = app.name,
+                    packageName = app.packageName,
+                    iconUrl = iconUrl ?: "",
+                    downloadUrl = app.downloadUrl,
+                    size = app.size,
+                    versionCode = app.versionCode,
+                    versionName = app.versionName,
+                    rating = app.rating,
+                    appType = 1,
+                    forceInstall = 1,
+                    forceInstallRank = 0,
+                    type = 1,
+                ),
             )
+        } catch (failure: RpcException) {
+            // The install path is App-driven; remote metadata is best-effort.
         }
     }
 
     suspend fun remove(packageName: String) {
         EngConnection.call(Methods.EngMdmRemove, app.tekit.protocol.PackageParams(packageName))
+        installer.refreshWhitelist()
     }
 
     private suspend fun download(config: AppConfig, app: CatalogApp): File = withContext(Dispatchers.IO) {

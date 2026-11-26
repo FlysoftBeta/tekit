@@ -486,21 +486,6 @@ static int handle_request(int control, uint32_t id, uint8_t op, const uint8_t *c
             send_response_empty(control, id);
             return TK_OK;
         }
-        case 7: { /* START_REMOTE_DOWNLOAD: fixed MDM service intent */
-            char *argv[] = {
-                "/system/bin/am", "startservice",
-                "-n", "com.iflytek.mdmservice/com.iflytek.mdmservice.service.RemoteDownloadService",
-                "--ei", "remotedownloadappinfo_now", "1",
-                NULL,
-            };
-            int code = run_root_program(argv, err, sizeof(err));
-            if (code != TK_OK) {
-                send_error(control, id, (uint16_t)code, err);
-                return TK_OK;
-            }
-            send_response_empty(control, id);
-            return TK_OK;
-        }
         default:
             send_error(control, id, TK_ERR_UNKNOWN_METHOD, "unknown cmdsrv method");
             return TK_OK;

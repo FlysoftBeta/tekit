@@ -276,6 +276,7 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
                 signature = signature,
                 md5 = item.md5,
             ),
+            file,
         )
     }
 

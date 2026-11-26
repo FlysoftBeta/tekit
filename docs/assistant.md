@@ -1,11 +1,11 @@
-# 隐藏入口、自动安装与部署增强
+﻿# 隐藏入口、自动安装与部署增强
 
-本文定义 tekit 0.13 的新入口、应用隐藏、MDM 自动下载、installer 文本可靠性和本地 APK 导入方案。
+本文定义 tekit 0.14 的新入口、应用隐藏、MDM 自动下载、installer 文本可靠性和本地 APK 导入方案。
 
 ## 目标
 
 1. engineering mode 的 uiautomator 文本注入不再依赖长字符串，提高部署可靠性。
-2. App 接入应用后不需要用户去 MDM 商店手动点下载；tekit 写入 `REMOTE_APP_INFO` 并触发 `com.iflytek.mdmservice` 的 `RemoteDownloadService`。
+2. App 接入应用后自己下载 APK，通过 mdmservice 的 `IMdmInterface.silentInstall` 交给 MDM 安装，并广播刷新白名单；不使用 `am`。
 3. tekit 不再出现在桌面和应用商店图标中；长按 Home 打开 tekit 自己的 assistant 抽屉，抽屉提供应用启动和 tekit 控制台入口。
 4. 从 APK 文件导入不再崩溃，失败以可读错误显示。
 5. 以上能力不依赖 adb 在线；只在 bootstrap 阶段使用 installer 的 adb，运行期全部由 App/eng/cmdsrv 完成。
@@ -121,44 +121,55 @@ CREATE TABLE REMOTE_APP_INFO (
 );
 ```
 
-### enqueue
+### App 自己安装
 
-App 点击接入/更新后：
+App 不需要 `am`，也不依赖 mdmservice 的 `RemoteDownloadService`：
 
-1. eng 写 `APP_INFO`（现有逻辑）；
-2. eng 以 mdmservice UID 插入 `REMOTE_APP_INFO`：
-   - `APP_ID`：catalog appId；本地 APK 用 1；
-   - `APP_NAME/PACKAGE_NAME/VERSION_CODE/VERSION_NAME/SIZE/RATING`：应用记录；
-   - `ICON_URL`：catalog iconUrl 或空；
-   - `DOWNLOAD_URL`：`AppConfig.download` 前缀 + md5（由 VPN MITM 提供）；
-   - `APP_TYPE=1`、`FORCE_INSTALL=1`、`FORCE_INSTALL_RANK=0`、`TYPE=1`；
-3. 删除同 package 的旧 remote 行后再插入，保证幂等；
-4. 通过 root cmdsrv 执行固定命令启动服务。
-
-### 触发
+1. App 从 catalog 下载 APK，校验 size/md5，存入私有 `files/apps/<md5>.apk`。
+2. App 把同一文件复制到公开目录：
 
 ```text
-/system/bin/am startservice \
-  -n com.iflytek.mdmservice/com.iflytek.mdmservice.service.RemoteDownloadService \
-  --ei remotedownloadappinfo_now 1
+/data/local/tmp/tekit/apk/<md5>.apk
 ```
 
-- 不拼接用户输入；参数固定。
-- root cmdsrv fork/exec，等待退出码；非零返回可诊断错误，但 `REMOTE_APP_INFO` 已写入，可重试触发。
-- 服务读取 `REMOTE_APP_INFO` 后走 MDM 自己的下载/安装流程。
-- 不需要用户进入 MDM 商店点击下载。
+   - 文件权限 `0644`，供 mdmservice 读取；
+   - 已存在且 MD5 一致时复用。
+3. eng 写 `APP_INFO`；`REMOTE_APP_INFO` 作为 best-effort 元数据。
+4. App 绑定导出服务：
+
+```text
+com.iflytek.mdmservice/com.iflytek.mdmservice.service.MdmSdkService
+```
+
+   通过 `com.iflytek.mdmservice.IMdmInterface` 的 `silentInstall(String)`（transaction 6）把公开 APK 路径交给 MDM 安装。
+5. 安装完成后发送白名单刷新：
+
+```java
+Intent intent = new Intent("com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA");
+intent.setComponent(new ComponentName(
+    "com.iflytek.mdmservice",
+    "com.iflytek.mdmservice.receiver.MdmRefeshServiceData"));
+intent.putExtra("isOnlyWhiteList", true);
+intent.putExtra("syncApplist", 1);
+intent.putExtra("serviceSyncWhiteUrl", true);
+context.sendBroadcast(intent);
+```
+
+   - `MdmRefeshServiceData` 在目标 ROM 中 `exported=true` 且无权限限制；
+   - 发送方是 App，不经 adb、不经 root、不执行 `am`。
+6. 移除应用后也发送同样的刷新，使 ROM 白名单立即更新。
+
+### REMOTE_APP_INFO
+
+`REMOTE_APP_INFO` 仍由 eng 写入，作为 MDM 自己的远程应用元数据；App 不再通过 root `am` 启动 `RemoteDownloadService`。写入失败不影响 App 自己下载/安装。
 
 ### 协议
-
-新增：
 
 ```text
 eng.mdmRemote(MdmRemoteApp) -> MdmRemoteResult
 ```
 
-`MdmRemoteApp` 是 REMOTE_APP_INFO 的显式字段；`MdmRemoteResult` 包含插入 rowId 和 service start 是否成功。
-
-只有 mdmservice 目标接受 enqueue；mdmstore 返回 `BAD_REQUEST`。
+`MdmRemoteApp` 是 REMOTE_APP_INFO 的显式字段。只有 mdmservice 目标接受写入；mdmstore 返回 `BAD_REQUEST`。
 
 ## 4. uiautomator 可靠性
 
@@ -206,7 +217,7 @@ sh /data/local/tmp/tekit/bootstrap.sh
 
 ## 6. 权限与边界
 
-- assistant 设置与 RemoteDownloadService 启动使用 root cmdsrv，不引入通用 root shell。
+- assistant 设置使用 root cmdsrv；应用下载/安装由 App 通过公开 Binder 与广播完成，不引入通用 root shell。
 - HIDE_APP_DB 只允许 `app.tekit`，不提供任意包隐藏。
 - 自动下载只允许当前订阅记录，URL 来自 AppConfig/MDM 记录。
 - 无 adb 运行期依赖；bootstrap 除外。
@@ -217,6 +228,6 @@ sh /data/local/tmp/tekit/bootstrap.sh
 - installer：输入框回读精确匹配后才启动；字符错乱重试；长脚本不再进输入框。
 - App：无 launcher 图标；长按 Home 打开抽屉；抽屉启动应用；可进入 tekit 控制台。
 - app store：HIDE_APP_DB 有 `app.tekit/level=1/flag=1`；列表不显示 tekit。
-- 接入应用后 `REMOTE_APP_INFO` 有行，`RemoteDownloadService` 启动，无需手动点击。
+- 接入应用后公开路径有 APK，`MdmSdkService.silentInstall` 被调用，白名单广播已发送，无需手动点击。
 - 从文件管理器打开 APK 不崩溃；损坏 APK 显示错误。
 - release 构建、boot 测试、App 编译、installer uiautomator jar 重建。

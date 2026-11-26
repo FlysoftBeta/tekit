@@ -48,17 +48,11 @@ internal class MdmOperations(private val cmdSrv: CmdSrvLink) {
         return mapOf(MdmTargets.STORE to store, MdmTargets.SERVICE to service)
     }
 
-    /** Enqueues one mdmservice remote download and starts its service. */
+    /** Writes one mdmservice.REMOTE_APP_INFO row; App performs download/install itself. */
     suspend fun remote(app: MdmRemoteApp): MdmRemoteResult {
         val uid = Framework.packageUid(MdmTargets.SERVICE, USER_ID)
         val rowId = cmdSrv.remoteMdm(MdmTargets.SERVICE, uid, app)
-        val started = try {
-            cmdSrv.startRemoteDownload()
-            true
-        } catch (failure: RpcException) {
-            false
-        }
-        return MdmRemoteResult(rowId, started)
+        return MdmRemoteResult(rowId, false)
     }
 
     /** Hides tekit in the OEM store; missing store DB is not fatal during bootstrap. */

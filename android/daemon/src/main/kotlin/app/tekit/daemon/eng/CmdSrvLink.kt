@@ -121,10 +121,6 @@ internal class CmdSrvLink(
         ensureOnline().setAssistant(component)
     }
 
-    suspend fun startRemoteDownload() {
-        ensureOnline().startRemoteDownload()
-    }
-
     suspend fun ping(): PingResult = ensureOnline().ping()
 
     suspend fun pingPriv(packageName: String): PingResult {

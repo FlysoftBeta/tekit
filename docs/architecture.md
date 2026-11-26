@@ -152,7 +152,7 @@ App 与 eng 通过 `app.tekit.bridge` ContentProvider 建立 Binder：
 单 Activity，三栏底部导航：
 
 - **首页**：状态卡（Daemon、VPN、系统更新）+ 应用摘要。
-- **应用**：聚合 catalog + 本地 APK；显示包名、已安装版本、catalog 版本、来源；按钮三态“接入 / 更新 / 移除”；右上角 `+` 导入 APK，⚙ 进入设置。接入后自动写 MDM、触发 `RemoteDownloadService`。
+- **应用**：聚合 catalog + 本地 APK；显示包名、已安装版本、catalog 版本、来源；按钮三态“接入 / 更新 / 移除”；右上角 `+` 导入 APK，⚙ 进入设置。接入后 App 自己下载 APK，通过 mdmservice 的 `IMdmInterface.silentInstall` 安装，并广播刷新白名单。
 - **assistant 抽屉**：无 launcher 图标；system assistant 由 eng 通过 root cmdsrv 设置；长按 Home 打开抽屉，搜索/启动应用，并可进入 tekit 控制台。
 - **代理**：VPN 权限、启动/停止、Always-on/Block connections、mihomo 编辑。
 - **设置**：catalog URL 列表、允许系统更新。

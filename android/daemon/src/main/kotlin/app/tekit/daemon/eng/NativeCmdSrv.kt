@@ -178,10 +178,6 @@ internal class NativeCmdSrv(
         request(NativeProtocol.CMD_SET_ASSISTANT) { string(component) }.requireEnd()
     }
 
-    suspend fun startRemoteDownload() {
-        request(NativeProtocol.CMD_START_REMOTE_DOWNLOAD).requireEnd()
-    }
-
     suspend fun shutdown() {
         request(NativeProtocol.CMD_SHUTDOWN).requireEnd()
     }
