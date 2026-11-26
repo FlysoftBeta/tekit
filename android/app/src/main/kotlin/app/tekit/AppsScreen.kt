@@ -40,7 +40,7 @@ import app.tekit.ui.ActionFeedback
 @Composable
 internal fun AppsScreen(apps: AppListViewModel) {
     val state by apps.state.collectAsStateWithLifecycle()
-    val engState by EngConnection.state.collectAsStateWithLifecycle()
+    val connection by SystemdConnection.state.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(Unit) { apps.refreshLocal() }
     DisposableEffect(lifecycleOwner) {
@@ -50,7 +50,7 @@ internal fun AppsScreen(apps: AppListViewModel) {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val daemonConnected = engState.connection is Connection.Connected
+    val daemonConnected = connection.connection is Connection.Connected
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -60,8 +60,15 @@ internal fun AppsScreen(apps: AppListViewModel) {
             ListHeader(
                 count = state.items.size,
                 loading = state.loading,
-                refreshEnabled = state.configured,
+                refreshEnabled = !state.loading,
                 onRefresh = apps::refresh,
+            )
+        }
+        item {
+            UpdateListCard(
+                update = state.update,
+                daemonConnected = daemonConnected,
+                onUpdate = apps::updateAppList,
             )
         }
         state.catalogError?.let { error ->
@@ -73,7 +80,7 @@ internal fun AppsScreen(apps: AppListViewModel) {
                 )
             }
         }
-        state.managedError?.let { error ->
+        state.mdmError?.let { error ->
             item {
                 Text(
                     text = stringResource(R.string.apps_managed_error, error.message),
@@ -85,9 +92,7 @@ internal fun AppsScreen(apps: AppListViewModel) {
         if (state.items.isEmpty() && !state.loading) {
             item {
                 Text(
-                    text = stringResource(
-                        if (state.configured) R.string.apps_empty else R.string.apps_unconfigured,
-                    ),
+                    text = stringResource(R.string.apps_empty),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -145,6 +150,49 @@ private fun ListHeader(count: Int, loading: Boolean, refreshEnabled: Boolean, on
 }
 
 @Composable
+private fun UpdateListCard(
+    update: AppListUpdateState,
+    daemonConnected: Boolean,
+    onUpdate: () -> Unit,
+) {
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = stringResource(R.string.apps_update_list_title),
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Button(onClick = onUpdate, enabled = daemonConnected && !update.running) {
+                    Text(
+                        stringResource(
+                            if (update.running) R.string.apps_update_list_running else R.string.apps_update_list_action,
+                        ),
+                    )
+                }
+            }
+            update.message?.let {
+                Text(
+                    text = it,
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            update.error?.let {
+                Text(
+                    text = it.message,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun AppRow(
     app: AppItem,
     state: AppListUiState,
@@ -153,16 +201,10 @@ private fun AppRow(
 ) {
     val action = state.actionFor(app)
     val busy = app.packageName in state.busy
-    val hint = when {
-        action != AppAction.REMOVE && !state.configured ->
-            stringResource(R.string.apps_unconfigured_download)
-        action != AppAction.REMOVE && app.signature == null ->
-            stringResource(R.string.apps_local_missing_signature)
-        else -> null
-    }
-    val enabled = !busy && daemonConnected && hint == null
-    val installed = state.installed[app.packageName]
-    val source = if (app.source.isEmpty()) stringResource(R.string.apps_source_unknown) else app.source
+    val enabled = !busy && daemonConnected
+    val installed = app.installed
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val sourcesText = app.sources.joinToString(" · ") { context.getString(it.label) }
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -189,7 +231,7 @@ private fun AppRow(
                 }
                 if (busy) {
                     Text(stringResource(R.string.apps_busy), style = MaterialTheme.typography.bodySmall)
-                } else {
+                } else if (action != AppAction.NONE) {
                     ActionButton(action = action, enabled = enabled, onClick = onToggle)
                 }
             }
@@ -206,18 +248,25 @@ private fun AppRow(
                 style = MaterialTheme.typography.bodySmall,
             )
             Text(
-                text = stringResource(R.string.apps_catalog_version, app.versionName, app.versionCode),
+                text = stringResource(R.string.apps_candidate_version, app.versionName, app.versionCode),
                 style = MaterialTheme.typography.bodySmall,
             )
             Text(
-                text = stringResource(R.string.apps_source, source),
+                text = stringResource(R.string.apps_source, sourcesText),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )
-            hint?.let {
+            if (app.managed) {
                 Text(
-                    text = it,
-                    color = MaterialTheme.colorScheme.error,
+                    text = stringResource(R.string.apps_managed),
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (action == AppAction.NONE) {
+                Text(
+                    text = stringResource(R.string.apps_no_subscription),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -237,6 +286,7 @@ private fun ActionButton(action: AppAction, enabled: Boolean, onClick: () -> Uni
         AppAction.REMOVE -> OutlinedButton(onClick = onClick, enabled = enabled) {
             Text(stringResource(R.string.apps_remove))
         }
+        AppAction.NONE -> Unit
     }
 }
 

@@ -25,7 +25,7 @@ void tk_buf_clear(tk_buf *buf) {
 }
 
 static int tk_buf_reserve(tk_buf *buf, size_t extra) {
-    if (extra > TK_MAX_FRAME || buf->len > TK_MAX_FRAME - extra) {
+    if (extra > TK_MAX_MESSAGE || buf->len > TK_MAX_MESSAGE - extra) {
         return -1;
     }
     size_t needed = buf->len + extra;
@@ -34,8 +34,8 @@ static int tk_buf_reserve(tk_buf *buf, size_t extra) {
     }
     size_t cap = buf->cap == 0 ? 256 : buf->cap;
     while (cap < needed) {
-        if (cap > TK_MAX_FRAME / 2) {
-            cap = TK_MAX_FRAME;
+        if (cap > TK_MAX_MESSAGE / 2) {
+            cap = TK_MAX_MESSAGE;
             break;
         }
         cap *= 2;
@@ -49,7 +49,10 @@ static int tk_buf_reserve(tk_buf *buf, size_t extra) {
     return 0;
 }
 
-static int tk_buf_append(tk_buf *buf, const void *data, size_t length) {
+int tk_put_bytes(tk_buf *buf, const void *data, size_t length) {
+    if (length == 0) {
+        return 0;
+    }
     if (tk_buf_reserve(buf, length) != 0) {
         return -1;
     }
@@ -59,12 +62,12 @@ static int tk_buf_append(tk_buf *buf, const void *data, size_t length) {
 }
 
 int tk_put_u8(tk_buf *buf, uint8_t value) {
-    return tk_buf_append(buf, &value, 1);
+    return tk_put_bytes(buf, &value, 1);
 }
 
 int tk_put_u16(tk_buf *buf, uint16_t value) {
     uint8_t bytes[2] = {(uint8_t)(value >> 8), (uint8_t)value};
-    return tk_buf_append(buf, bytes, sizeof(bytes));
+    return tk_put_bytes(buf, bytes, sizeof(bytes));
 }
 
 int tk_put_u32(tk_buf *buf, uint32_t value) {
@@ -74,7 +77,7 @@ int tk_put_u32(tk_buf *buf, uint32_t value) {
         (uint8_t)(value >> 8),
         (uint8_t)value,
     };
-    return tk_buf_append(buf, bytes, sizeof(bytes));
+    return tk_put_bytes(buf, bytes, sizeof(bytes));
 }
 
 int tk_put_u64(tk_buf *buf, uint64_t value) {
@@ -88,7 +91,7 @@ int tk_put_u64(tk_buf *buf, uint64_t value) {
         (uint8_t)(value >> 8),
         (uint8_t)value,
     };
-    return tk_buf_append(buf, bytes, sizeof(bytes));
+    return tk_put_bytes(buf, bytes, sizeof(bytes));
 }
 
 int tk_put_str(tk_buf *buf, const char *value) {
@@ -99,14 +102,14 @@ int tk_put_str(tk_buf *buf, const char *value) {
     if (tk_put_u16(buf, (uint16_t)length) != 0) {
         return -1;
     }
-    return tk_buf_append(buf, value, length);
+    return tk_put_bytes(buf, value, length);
 }
 
 int tk_put_blob(tk_buf *buf, const void *data, uint32_t length) {
     if (tk_put_u32(buf, length) != 0) {
         return -1;
     }
-    return tk_buf_append(buf, data, length);
+    return tk_put_bytes(buf, data, length);
 }
 
 int tk_get_u8(const uint8_t **cursor, size_t *remaining, uint8_t *value) {
@@ -182,7 +185,7 @@ int tk_get_blob(const uint8_t **cursor, size_t *remaining, const uint8_t **data,
     return 0;
 }
 
-int tk_send(int fd, const void *data, size_t length) {
+static int tk_send(int fd, const void *data, size_t length) {
     const uint8_t *p = data;
     while (length > 0) {
         ssize_t written = send(fd, p, length, MSG_NOSIGNAL);
@@ -198,7 +201,7 @@ int tk_send(int fd, const void *data, size_t length) {
     return 0;
 }
 
-int tk_recv(int fd, void *data, size_t length) {
+static int tk_recv(int fd, void *data, size_t length) {
     uint8_t *p = data;
     while (length > 0) {
         ssize_t count = recv(fd, p, length, 0);
@@ -217,7 +220,27 @@ int tk_recv(int fd, void *data, size_t length) {
     return 0;
 }
 
-int tk_read_frame(int fd, tk_buf *buf, int timeout_ms) {
+int tk_send_frame(int fd, const void *data, size_t length) {
+    if (length == 0 || length > TK_MAX_MESSAGE) {
+        return -1;
+    }
+    uint8_t header[4] = {
+        (uint8_t)(length >> 24),
+        (uint8_t)(length >> 16),
+        (uint8_t)(length >> 8),
+        (uint8_t)length,
+    };
+    if (tk_send(fd, header, sizeof(header)) != 0) {
+        return -1;
+    }
+    return tk_send(fd, data, length);
+}
+
+int tk_write_frame(int fd, const tk_buf *buf) {
+    return tk_send_frame(fd, buf->data, buf->len);
+}
+
+static int tk_read_frame_header(int fd, int timeout_ms, size_t max_length, tk_buf *buf) {
     struct pollfd pfd = {.fd = fd, .events = POLLIN};
     int ready;
     do {
@@ -235,8 +258,11 @@ int tk_read_frame(int fd, tk_buf *buf, int timeout_ms) {
     }
     uint32_t length = ((uint32_t)header[0] << 24) | ((uint32_t)header[1] << 16) |
                       ((uint32_t)header[2] << 8) | header[3];
-    if (length == 0 || length > TK_MAX_FRAME) {
+    if (length == 0) {
         return -1;
+    }
+    if (length > max_length) {
+        return -2;
     }
     tk_buf_clear(buf);
     if (tk_buf_reserve(buf, length) != 0) {
@@ -249,20 +275,13 @@ int tk_read_frame(int fd, tk_buf *buf, int timeout_ms) {
     return 1;
 }
 
-int tk_write_frame(int fd, const tk_buf *buf) {
-    if (buf->len == 0 || buf->len > TK_MAX_FRAME) {
-        return -1;
-    }
-    uint8_t header[4] = {
-        (uint8_t)(buf->len >> 24),
-        (uint8_t)(buf->len >> 16),
-        (uint8_t)(buf->len >> 8),
-        (uint8_t)buf->len,
-    };
-    if (tk_send(fd, header, sizeof(header)) != 0) {
-        return -1;
-    }
-    return tk_send(fd, buf->data, buf->len);
+int tk_read_frame_limited(int fd, tk_buf *buf, int timeout_ms, size_t max_length) {
+    size_t limit = max_length < TK_MAX_MESSAGE ? max_length : TK_MAX_MESSAGE;
+    return tk_read_frame_header(fd, timeout_ms, limit, buf);
+}
+
+int tk_read_frame(int fd, tk_buf *buf, int timeout_ms) {
+    return tk_read_frame_header(fd, timeout_ms, TK_MAX_FRAME, buf);
 }
 
 int tk_write_error(int fd, uint32_t id, uint16_t code, const char *message) {
@@ -271,6 +290,20 @@ int tk_write_error(int fd, uint32_t id, uint16_t code, const char *message) {
     int result = -1;
     if (tk_put_u8(&frame, TK_FRAME_ERROR) != 0 || tk_put_u32(&frame, id) != 0 ||
         tk_put_u16(&frame, code) != 0 || tk_put_str(&frame, message == NULL ? "" : message) != 0) {
+        goto done;
+    }
+    result = tk_write_frame(fd, &frame);
+done:
+    tk_buf_free(&frame);
+    return result;
+}
+
+int tk_write_response(int fd, uint32_t id, const void *body, size_t length) {
+    tk_buf frame;
+    tk_buf_init(&frame);
+    int result = -1;
+    if (tk_put_u8(&frame, TK_FRAME_RESPONSE) != 0 || tk_put_u32(&frame, id) != 0 ||
+        tk_put_bytes(&frame, body, length) != 0) {
         goto done;
     }
     result = tk_write_frame(fd, &frame);
@@ -294,9 +327,12 @@ done:
     return result;
 }
 
-void tk_read_context(char *out, size_t out_size) {
+void tk_read_process_name(char *out, size_t out_size) {
     out[0] = '\0';
-    int fd = open("/proc/self/attr/current", O_RDONLY | O_CLOEXEC);
+    if (out_size < 2) {
+        return;
+    }
+    int fd = open("/proc/self/comm", O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
         return;
     }
@@ -310,13 +346,4 @@ void tk_read_context(char *out, size_t out_size) {
     while (length > 0 && (out[length - 1] == '\n' || out[length - 1] == '\0')) {
         out[--length] = '\0';
     }
-}
-
-/* Reserve a frame and start it with a type and an id. */
-int tk_frame_start(tk_buf *buf, uint8_t type, uint32_t id) {
-    tk_buf_clear(buf);
-    if (tk_put_u8(buf, type) != 0) {
-        return -1;
-    }
-    return tk_put_u32(buf, id);
 }

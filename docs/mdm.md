@@ -1,170 +1,116 @@
-# MDM 接入、应用管理与代理
+# MDM 接入、应用管理与 network
 
 tekit 通过 OEM 的两个 MDM 应用接入设备应用列表：
 
-- `com.iflytek.mdmstore`
-- `com.iflytek.mdmservice`
-
-eng 通过 cmdsrvpriv 以各自包 UID 读写 SQLite；App 通过固定 RPC 让 eng 写入/删除记录。MDM 应用的云端请求由 App 的整机 VPN + MITM 处理。
+- `com.iflytek.mdmstore`（应用商店）
+- `com.iflytek.mdmservice`（管控平台）
 
 ## 数据库
 
-| 包 | 数据库 |
-| --- | --- |
-| `com.iflytek.mdmstore` | `/data/user/0/com.iflytek.mdmstore/databases/mdm_store.db` |
-| `com.iflytek.mdmservice` | `/data/user/0/com.iflytek.mdmservice/databases/mdm_db` |
+| 包 | 数据库 | tekit 使用的表 |
+| --- | --- | --- |
+| `com.iflytek.mdmstore` | `/data/user/0/com.iflytek.mdmstore/databases/mdm_store.db` | `APP_INFO`、`HIDE_APP_DB` |
+| `com.iflytek.mdmservice` | `/data/user/0/com.iflytek.mdmservice/databases/mdm_db` | `APP_INFO` |
 
-两个库的 `APP_INFO` 表结构不完全相同：
+两个库的 `APP_INFO` 不同构：mdmstore 多 `INNER_URL` 且 `RATING` 是整数，mdmservice 的 `RATING` 是 REAL；表上没有唯一约束，`PACKAGE_NAME` 只是逻辑键。`HIDE_APP_DB(LEVEL,PACKAGE_NAME,HIDING_FLAG)` 只在 mdmstore：`HIDING_FLAG=1` 隐藏，`LEVEL=1` 是覆盖层，`LEVEL=1,HIDING_FLAG=0` 可以取消 `LEVEL=0` 的隐藏。
 
-- mdmstore 有 `INNER_URL`，`RATING` 是整数。
-- mdmservice 没有 `INNER_URL`，`RATING` 是 REAL。
-- 两边都使用 `PACKAGE_NAME` 作为应用主键。
+## 帮助进程
 
-写入流程：
+MDM 数据库只能由包自己的 UID 打开。tekrootd 按 role fork 一个 JVM 帮助进程：
 
-1. eng 解析目标包 UID。
-2. `cmdsrv.openPriv(package, uid)`，已存在则复用。
-3. `cmdsrv.forward(package, priv.mdmUpsert/remove/list)`。
-4. cmdsrvpriv 以目标包 UID 打开数据库，执行 SQL。
-5. eng 合并两个库的结果。
+- `tekmdmstored`：setuid 到 `com.iflytek.mdmstore`，维护 `APP_INFO` 与 `HIDE_APP_DB`。
+- `tekmdmserviced`：setuid 到 `com.iflytek.mdmservice`，维护 `APP_INFO`，并执行应用列表的按值同步事务。
 
-跨两个库的写入不具备原子性：第一个成功、第二个失败时返回 `IO_ERROR`，并标明已完成部分。重试是幂等的：先按 `PACKAGE_NAME` 删除旧行，再插入新行。
+帮助进程用平台 SQLite API 打开数据库，事务语义：
 
-## App 的应用模型
+- 单行 upsert：`DELETE ... WHERE PACKAGE_NAME=?` + `INSERT`，同一事务。
+- `HIDE_APP_DB`：先 `UPDATE ... SET LEVEL=1,HIDING_FLAG=1 WHERE PACKAGE_NAME=?`（原地覆盖，不删除已有行），没有行时再插入。
+- mdmstore `APP_INFO` 全量替换：`DELETE FROM APP_INFO` + 批量插入，同一事务（与 OEM 商店客户端一致）。
+- mdmservice `APP_INFO` 按值同步：值未变的行保留，变化/新增的行插入，新列表里不存在的行按 `_id` 删除，tekit 自己的条目始终重新断言；全部在一个事务里。
 
-App 维护两类应用来源：
+两个库的写入是顺序执行、非原子的：第二个库失败返回 `IO_ERROR`，已完成的写入在错误信息里标明；重试按包名覆盖，幂等。
 
-1. **catalog**：远程 manifest，可配置多个。
-2. **本地 APK catalog**：用户通过 `+` 或 APK `ACTION_VIEW` 导入的 APK，位于 App 私有 `files/local-catalog/<md5>.apk`。
+## tekit 自身的条目
 
-App 合并来源：
+tekit 在两个库的 `APP_INFO` 都有条目，`SHOW_HIDING=1`，并在 mdmstore 的 `HIDE_APP_DB` 中隐藏（`LEVEL=1,HIDING_FLAG=1`）。写入发生在 bootstrap 阶段；之后的任何同步都会重新断言 tekit 条目且绝不删除它。
 
-- 按 `packageName` 去重；
-- 取最高 `versionCode`；
-- 保留来源名、图标、APK URL、本地安装版本；
-- 自有包 `app.tekit` 不在列表中显示。
+## 安装应用
 
-应用按钮状态：
+`silentInstall` 是 OEM 的导出 Binder 服务 `com.iflytek.mdmservice/.service.MdmSdkService`（`IMdmInterface` transaction 6），不需要特殊权限：
 
-- 未接入 MDM：`接入`
-- 已接入 MDM 且已安装 versionCode < catalog 最新：`更新`
-- 已接入且已是最新/无需更新：`移除`
+1. 由 App 或 teksystemd 把 APK 放到 `com.iflytek.mdmservice` 可读的位置（App 用 `/data/local/tmp/tekit/apk/<md5>.apk`，权限 0644；自更新用 `current/tekit.apk`）。
+2. 绑定 `MdmSdkService`，调用 `silentInstall(path)`。
+3. 接口同步返回、没有结果回调，调用方轮询 `PackageManager` 直到目标 versionCode 出现（自更新超时 180s，与 OEM 客户端基线一致）。
 
-接入时：
+App 订阅其他应用时：先经 `systemd.mdmUpsert` 写两个库，再把 APK 复制到 `/data/local/tmp/tekit/apk/<md5>.apk`，调用 `silentInstall`，最后广播刷新白名单。
 
-- 远程应用：从 manifest `apkUrl` 下载，校验 size/md5，存入 `files/apps/<md5>.apk`。
-- 本地应用：把本地 catalog 的 APK 复制到 `files/apps/<md5>.apk`。
-- 生成 `MdmApp`：
-  - `downloadUrl` 使用 `AppConfig.download` 前缀 + md5；
-  - MDM 应用通过 VPN 从 MITM 取 APK；
-  - 写入两个 MDM 数据库。
+## 白名单刷新
 
-移除时调用 `eng.mdmRemove`，从两个库删除。App 显示的接管状态唯一来源是 `eng.mdmPackages`（两库交集）。
-
-## 自动安装
-
-App 自己完成下载和安装，不使用 `am`：
-
-1. App 从 catalog 下载 APK（校验 size/md5），本地 APK 直接取文件。
-2. App 复制到公开路径 `/data/local/tmp/tekit/apk/<md5>.apk`，权限 `0644`。
-3. eng 写两个 `APP_INFO`；`REMOTE_APP_INFO` 作为 best-effort 元数据由 `eng.mdmRemote` 写入。
-4. App 绑定导出的 `com.iflytek.mdmservice/com.iflytek.mdmservice.service.MdmSdkService`，通过 `IMdmInterface.silentInstall(path)`（transaction 6）交给 MDM 静默安装。
-5. App 发送显式广播到 `MdmRefeshServiceData`：
+teksystemd 用系统 Context 发送显式广播：
 
 ```text
-action = com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA
-isOnlyWhiteList = true
-syncApplist = 1
-serviceSyncWhiteUrl = true
+component = com.iflytek.mdmservice/com.iflytek.mdmservice.receiver.MdmRefeshServiceData
+action    = com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA
+extras    = isOnlyWhiteList=true, syncApplist=1, serviceSyncWhiteUrl=true
 ```
 
-`MdmRefeshServiceData` 在目标 ROM 中 exported 且无权限限制，App 可直接 `sendBroadcast`，不需要 root/adb/am。移除应用后也发同一广播刷新白名单。
+广播是导出的且无权限限制。bootstrap 写库后、应用列表同步后各发一次。
 
-## 隐藏 tekit
+## 应用列表刷新
 
-- `HIDE_APP_DB`（mdmstore）写 `LEVEL=1, PACKAGE_NAME=app.tekit, HIDING_FLAG=1`；先删除同包 level 1 再插入，幂等。
-- self `APP_INFO.SHOW_HIDING=1`。
-- launcher 不再声明 `MAIN/LAUNCHER`，入口改为 system assistant；长按 Home 打开 `AssistantActivity`。
-- eng 启动及 bootstrap App 安装后执行同样的幂等隐藏/assistant 设置，失败只记录。
-- 不修改 launcher 的 `mdm_appInfo`；无 launcher 入口且商店隐藏已覆盖目标。
+App 的“更新应用列表”按钮（不是开关）：
 
-## MDM 记录字段
+1. 设备网络模块（MITM）平时会把 OEM 的 `POST /mdm/dev/queryApplicationByConditionV7` 一律 403 并记录最近若干条原始 form body（仅本机 device-protected storage，不上传）。
+2. 点击按钮时 App 读取最新一条 body，直接向源站重放该请求（App 自身不在 VPN 内，不经过自己的 reject）。
+3. 响应里的 `list` 被归一化成 `AppListPayload`，写入 device-protected storage 后交给 `systemd.appListSync`。
+4. teksystemd 读取 payload，按 `AppInfoDbSync` 的值比对语义同步 `mdmservice.APP_INFO`，全量替换 `mdmstore.APP_INFO`，补回 tekit 条目，然后广播 `MdmRefeshServiceData`。
+5. 返回同步计数；任一步失败返回明确错误，不修改已有数据（单库事务内失败回滚，跨库部分完成返回 `IO_ERROR`）。
 
-`MdmApp` 当前写入：
+因为 device 网络模块拒绝所有 OEM 发起 V7 请求，OEM 客户端不会用云端数据覆盖 tekit 写进去的条目，所以不需要周期性重写（旧版 `SelfMdmWatchdog` 已删除）。
 
-```text
-APP_ID, NAME, PACKAGE_NAME, DOWNLOAD_URL, APP_SIGNATURE, MD5, SIZE,
-VERSION_CODE, VERSION_NAME, RATING
-```
+## network 模块
 
-其余列使用固定值（`TYPE/SOURCE/CATEGORY/APP_TYPE/STATUS/... = 0`）。App/商店的名称优先使用 APK 的 `application android:label`（catalog 从 resources.arsc 解析，App 对已安装/本地 APK 用 PackageManager），解析失败才回退包名。
+### boot network（host）
 
-## bootstrap self 记录
+- 监听 MDM 劫持端口（默认 443）与 Tekit 私有端口（默认 44752，同一 TLS 证书）。
+- 私有接口前缀 `/edeb7378-8a9a-4d61-9ab3-569b84d9d37b`：
+  - `GET /status` → `{"network":"tekit","role":"boot","version":1}`；teksystemd 的 bootstrap 用它验证对端是 network。
+  - `WS /passthrough`：设备本地已有 network 时，把请求原样转发到该 WS，由 boot network 处理。
+- 固定 mock（`application/json;charset=utf-8`，可逐项关闭）：
+  - `POST /mdm/teaManage/getTeaManageData` → teamanage mock
+  - `POST /mdm/getUserStrategyListV4` → user mock
+  - `POST /mdm/getDevStrategyListV4` → dev mock
+  - `POST /mdm/site/getLatestWOBSiteListV6` → wob mock
+  - `POST /mdm/site/getAppSiteV1` → appsite mock
+- 其余既有 MDM 路由保持空成功；`queryApplicationByConditionV7` 一律 403 并把 body 记录到 host 本地；未命中路由直连源站。
+- mock JSON 的 md5 字段是服务端签名，部分素材的签名与当前内容不一致时 OEM 客户端会丢弃该响应；tekit 自身不依赖这些 mock 做决策。
 
-installer 使用发布包内 `apk/tekit.apk` 生成本地 MDM 记录：
+### device network（App 内 MITM）
 
-- `downloadUrl` 先指向 eng 本地 `http://127.0.0.1:18080/<md5>.apk`；
-- App 完成 bootstrap 后，eng 把 self 记录切到正式 VPN 下载 URL；
-- `SelfMdmWatchdog` 每 1000ms 读取两个 DB 的 mtime；
-- mtime 变化时只重写 self 记录；
-- 系统更新窗口开启期间周期改为 1ms；
-- 失败不会推进 baseline，下一轮会重试。
-
-watchdog 不重写 App 订阅的其他应用；订阅记录由 App 显式维护。
+- 在 VPN MITM 中提供同样的 5 个 mock（App 设置逐项开关）与私有 `status` 路由（role=device）。
+- 记录 V7 请求 body 供“更新应用列表”重放；记录只写本机 device-protected storage。
+- catalogs 为空不影响 VPN 与 network 模块，只影响应用列表里的远程条目。
 
 ## 系统更新窗口
 
-App 设置页“允许系统应用更新”：
-
-- 只有 Daemon 已连接且 VPN Running 时可开；
-- 固定 5 分钟，超时自动关闭；
-- Daemon 或 VPN 掉线立即关闭；
-- eng `SystemUpdateWindow` 是权威计时器，App `MdmUpdateWindow` 是 VPN 路由侧镜像；
-- 窗口开启期间 eng watchdog 周期为 1ms。
-
-MITM 对 `POST /mdm/dev/queryApplicationByConditionV7` 的处理：
-
-- 窗口关闭：一律 403；
-- 窗口开启且 URL-encoded form body **不含** `userId`：passthrough；
-- 窗口开启且含 `userId`：403。
-
-这样允许 mdmstore 的无用户查询通过，带 `userId` 的查询仍禁止。
-
-## MITM 路由
-
-`BuiltinMitm` 按 host + path glob，首个匹配生效：
-
-- `api.changyan.com`：
-  - `/mdm/sendMessageV3`、`/mdm/checkCodeV3`、`/mdm/dev/insertViolationRecord`、`/mdm/uploadViolationV4`：空成功体；
-  - `/mdm/dev/queryApplicationByConditionV7`：上述窗口门控；
-- `dcp.changyan.com`：
-  - `/dcp-upload/upload`：大数据空成功体；
-- APK 下载：
-  - `AppConfig.download` host + pathPrefix + `<md5>.apk`；
-  - 从 `files/apps/<md5>.apk` 流式返回；
-  - 缺失返回 404。
-
-mihomo 把 MITM 域名规则插到用户规则前，用户 profile 规则在其后执行。
+已删除。旧版本用“允许系统应用更新”窗口放行带 userId 的 V7 请求；新设计一律拒绝并改由 tekit 主动同步，因此 App 设置里不再有该开关。
 
 ## 证书
 
-- AppConfig 可带多个 `MitmCert(hostPattern, pem)`。
-- appConfig 未提供证书时，App 使用编译进 APK 的默认证书。
-- MITM 按 SNI 选证书；未命中用第一个。
-- 不支持 WebSocket Upgrade，返回 502。
+- AppConfig 可带多个 `MitmCert(hostPattern, pem)`；缺省时 App 使用编译进 APK 的默认证书。
+- MITM 按 SNI 选证书；boot network 对任意 SNI 返回同一张证书。
 - Android 9 的 `SSLParameters` 没有 ALPN setter，MITM 捕获 `NoSuchMethodError` 后不宣告 ALPN，HTTP 客户端回退 HTTP/1.1。
 
 ## VPN 与 lockdown
 
 - VpnService 只排除 `app.tekit`，其他应用全部进入 TUN。
-- App 自身 UID 被 Android 框架排除出 lockdown；路由上 disallow 自身是为了避免 mihomo/MITM 回环。
-- Always-on VPN 和 Block connections 由用户在系统 VPN 设置手动开启；App 只读 `Settings.Secure` 检查。
+- Always-on VPN 与 lockdown 由 teksystemd 的权限守卫写入，用户不需要在系统设置里维护；权限页只在写入失败时引导用户。
 - lockdown 是设备级：VPN 不在时其他应用断网；App 自身 UID 例外。
 - VPN 前台服务只有一条空白通知，无标题/正文/按钮。
 
 ## 已知边界
 
-- MDM 商店的展示字段没有在目标设备逐列核实；当前记录含包名、名称、版本、签名、大小。
-- 两库写入非原子，重试依赖幂等。
-- 旧 versionCode 的 MDM 记录需要 App 更新时重新 upsert。
-- 应用列表变更是否需要重启取决于 OEM 白名单读取时机；UI 会提示重启。
+- OEM `silentInstall` 的厂商实现随 ROM 分支不同；目标机需要真机验证。
+- 两个 MDM 库在 OEM 应用常开时可能短暂锁库；帮助进程设置了 busy timeout，失败按 `IO_ERROR` 返回。
+- MDM 商店缓存刷新是否立即生效取决于 OEM 应用自身的同步时机。
+- `AppInfoDbSync` 中 `MdmSdk.removeDisallowedRunningApp` 的副作用无法从外部复刻，tekit 只做数据库部分并显式保护自身条目。

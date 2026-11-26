@@ -7,9 +7,13 @@ import java.io.File
 import java.nio.charset.CharacterCodingException
 import kotlinx.serialization.SerializationException
 
-/** The App configuration after bootstrap. Owned by the App and read by the VPN service. */
+/**
+ * The App configuration after bootstrap. Owned by the App and read by the VPN service, including
+ * before the user unlocks the device, so it lives in device-protected storage.
+ */
 class DeviceConfigStore(context: Context) {
-    private val file = context.filesDir.resolve("device.json")
+    private val storage = context.createDeviceProtectedStorageContext()
+    private val file = storage.filesDir.resolve(FILE)
 
     fun read(): AppConfig? {
         val text = file.takeIf { it.isFile }?.readText() ?: return null
@@ -26,12 +30,11 @@ class DeviceConfigStore(context: Context) {
         file.writeAtomically(WireJson.json.encodeToString(AppConfig.serializer(), config) + "\n")
     }
 
-    fun clear() {
-        file.delete()
-    }
-
     companion object {
+        private const val FILE = "device.json"
+
         /** Directory of APKs the MITM serves; the file name is the APK MD5. */
-        fun apkDir(context: Context): File = context.filesDir.resolve("apps")
+        fun apkDir(context: Context): File =
+            context.createDeviceProtectedStorageContext().filesDir.resolve("apps")
     }
 }

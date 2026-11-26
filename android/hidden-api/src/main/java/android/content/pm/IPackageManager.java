@@ -11,6 +11,10 @@ public interface IPackageManager extends IInterface {
 
     int getPackageUid(String packageName, long flags, int userId) throws RemoteException;
 
+    PackageInfo getPackageInfo(String packageName, int flags, int userId) throws RemoteException;
+
+    PackageInfo getPackageInfo(String packageName, long flags, int userId) throws RemoteException;
+
     abstract class Stub extends Binder implements IPackageManager {
         public Stub() {
             throw new RuntimeException("Stub!");

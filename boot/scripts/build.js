@@ -12,6 +12,7 @@ function run(command, args) {
     if (result.status !== 0) throw new Error(`${command} exited with ${result.status}`);
 }
 
+run(process.execPath, [path.join(root, 'scripts', 'generate-mocks.js')]);
 run(process.execPath, [path.join(root, 'scripts', 'generate-cert.js')]);
 run(process.execPath, [path.join(root, 'installer', 'scripts', 'build-uiautomator.js')]);
 run(process.execPath, [path.join(root, 'node_modules', 'vite', 'bin', 'vite.js'), 'build']);

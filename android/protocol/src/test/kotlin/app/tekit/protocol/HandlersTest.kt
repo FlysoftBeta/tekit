@@ -9,24 +9,22 @@ import org.junit.Test
 
 class HandlersTest {
     private val handlers = Handlers()
-    private val method = Methods.AdbResolveUid
-    private val params = buildJsonObject {
-        put("packageName", "test.app")
-        put("userId", 10)
-    }
+    private val method = Methods.SystemdMdmRemove
+    private val params = buildJsonObject { put("packageName", "test.app") }
+    private val result = MdmDeleteResult(storeDeleted = 1, serviceDeleted = 2)
 
     @Test
     fun dispatchesTypedHandler() = runTest {
         handlers.on(method) { request ->
-            assertEquals(ResolveUidParams("test.app", 10), request)
-            ResolveUidResult(request.packageName, 1_010_042)
+            assertEquals(PackageParams("test.app"), request)
+            result
         }
 
-        val result = buildJsonObject {
-            put("packageName", "test.app")
-            put("uid", 1_010_042)
+        val encoded = buildJsonObject {
+            put("storeDeleted", 1)
+            put("serviceDeleted", 2)
         }
-        assertEquals(Frame.Response(42, result), handlers.dispatch(42, method.name, params))
+        assertEquals(Frame.Response(42, encoded), handlers.dispatch(42, method.name, params))
     }
 
     @Test
@@ -37,9 +35,9 @@ class HandlersTest {
     @Test
     fun malformedParamsReturnBadRequest() = runTest {
         handlers.on(method) { throw AssertionError("Malformed params reached the handler") }
-        val missingUserId = buildJsonObject { put("packageName", "test.app") }
+        val missingPackage = buildJsonObject { put("unrelated", "value") }
 
-        assertFailure(ErrorCode.BAD_REQUEST, handlers.dispatch(42, method.name, missingUserId))
+        assertFailure(ErrorCode.BAD_REQUEST, handlers.dispatch(42, method.name, missingPackage))
     }
 
     @Test
@@ -61,7 +59,6 @@ class HandlersTest {
 
     @Test
     fun rejectsDuplicateRegistration() = runTest {
-        val result = ResolveUidResult("test.app", 1_010_042)
         handlers.on(method) { result }
 
         assertThrows(IllegalArgumentException::class.java) {

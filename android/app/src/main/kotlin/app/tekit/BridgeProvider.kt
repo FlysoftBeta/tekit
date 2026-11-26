@@ -6,10 +6,14 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
-import app.tekit.bridge.IEngService
+import app.tekit.bridge.ISystemdService
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.Uids
 
+/**
+ * teksystemd reverse-connects through this provider and hands over its binder. Only root, system
+ * and shell may attach; the App never binds the daemon.
+ */
 class BridgeProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
 
@@ -20,9 +24,9 @@ class BridgeProvider : ContentProvider() {
             throw SecurityException("Bridge attach requires root, system or shell")
         }
         val binder = requireNotNull(extras?.getBinder(Endpoints.BRIDGE_EXTRA_BINDER)) {
-            "Missing eng binder"
+            "Missing systemd binder"
         }
-        EngConnection.attach(IEngService.Stub.asInterface(binder))
+        SystemdConnection.attach(ISystemdService.Stub.asInterface(binder))
         return null
     }
 

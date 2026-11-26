@@ -2,7 +2,7 @@
   "name": "@tekit/network",
   "private": true,
   "version": "0.1.0",
-  "description": "tekit external boot network: HTTP/HTTPS MITM filtering OEM MDM cloud traffic",
+  "description": "tekit external boot network: OEM MDM cloud mocks/reject over HTTP/HTTPS MITM plus the TLS private status/passthrough API",
   "type": "commonjs",
   "main": "src/index.js",
   "scripts": {

@@ -1,4 +1,4 @@
-package app.tekit.protocol
+﻿package app.tekit.protocol
 
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.async
@@ -12,21 +12,21 @@ class HandshakeTest {
     @get:Rule
     val deadline: Timeout = Timeout.seconds(15)
 
-    private val hello = Frame.Hello(Role.ENG, Endpoints.PROTOCOL_VERSION, 42, 0, "test-token")
-    private val ack = Frame.HelloAck(Role.ADB, 43, 2000)
+    private val hello = Frame.Hello(Role.SYSTEMD, Endpoints.PROTOCOL_VERSION, 42, 0, "test-token")
+    private val ack = Frame.HelloAck(Role.ROOTD, 43, 2000)
 
     @Test
     fun initiatorAndAcceptorReceiveEachOthersIdentity() {
         TestTransportPair().use { pipes ->
             runBlocking {
                 val accepted = async {
-                    Handshake.accept(pipes.right, ack, Role.ENG) { candidate ->
+                    Handshake.accept(pipes.right, ack, Role.SYSTEMD) { candidate ->
                         assertEquals(hello, candidate)
                         null
                     }
                 }
 
-                assertEquals(ack, Handshake.initiate(pipes.left, hello, Role.ADB))
+                assertEquals(ack, Handshake.initiate(pipes.left, hello, Role.ROOTD))
                 assertEquals(hello, accepted.await())
             }
         }
@@ -39,7 +39,7 @@ class HandshakeTest {
 
     @Test
     fun wrongRoleSendsProtocolFailure() {
-        assertRejection(hello.copy(role = Role.CMDSRV), ErrorCode.PROTOCOL)
+        assertRejection(hello.copy(role = Role.MDMSTORE), ErrorCode.PROTOCOL)
     }
 
     @Test
@@ -54,7 +54,7 @@ class HandshakeTest {
         TestTransportPair().use { pipes ->
             runBlocking {
                 assertRpcError(ErrorCode.TIMEOUT) {
-                    Handshake.initiate(pipes.left, hello, Role.ADB)
+                    Handshake.initiate(pipes.left, hello, Role.ROOTD)
                 }
             }
         }
@@ -73,10 +73,10 @@ class HandshakeTest {
 
             runBlocking {
                 val acceptor = async {
-                    assertRpcError(expectedCode) { Handshake.accept(pipes.right, ack, Role.ENG, validate) }
+                    assertRpcError(expectedCode) { Handshake.accept(pipes.right, ack, Role.SYSTEMD, validate) }
                 }
                 val initiatorFailure = assertRpcError(expectedCode) {
-                    Handshake.initiate(initiator, candidate, Role.ADB)
+                    Handshake.initiate(initiator, candidate, Role.ROOTD)
                 }
                 val acceptorFailure = acceptor.await()
 

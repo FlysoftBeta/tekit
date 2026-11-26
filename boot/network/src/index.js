@@ -16,7 +16,8 @@ async function main() {
   }
 
   try {
-    const certPem = config.httpsPort === null ? null : loadCertPem();
+    const needsTls = config.httpsPort !== null || config.privatePort !== null;
+    const certPem = needsTls ? loadCertPem() : null;
     const runtime = await startServers(config, { certPem });
     console.log(`[network] config ${config.configPath}`);
     if (runtime.httpServer) {
@@ -24,6 +25,9 @@ async function main() {
     }
     if (runtime.httpsServer) {
       console.log(`[network] https listening on :${runtime.httpsServer.address().port}`);
+    }
+    if (runtime.privateServer) {
+      console.log(`[network] private API listening on :${runtime.privateServer.address().port}`);
     }
   } catch (err) {
     console.error(`[network] ${err.message}`);

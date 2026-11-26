@@ -1,4 +1,4 @@
-﻿# catalog
+# catalog
 
 catalog 是独立的应用源服务，不是 tekit 安装服务器。它提供应用 manifest 和 APK，由 App 作为多个 catalog 之一使用。tekit APK 由 installer 发布包携带，catalog 不再拥有 tekit 安装包。
 
@@ -122,13 +122,13 @@ apk/tekit.apk
 
 - installer：不访问 catalog。tekit 安装不依赖任何 catalog。
 - App：把 catalog manifest URL 写入 `AppConfig.catalogs`；可配置多个。
-- App 应用列表：合并所有 catalog 与本地 APK catalog，按 packageName 取最高 versionCode。
+- App 应用列表：合并所有 catalog、本地 APK、MDM 托管记录与已安装应用；catalog 可以为空。
 - catalog 不参与 MDM 白名单、不签发设备 token、不管理设备。
 - catalog 与 tekit 版本独立：可以换 catalog 而不换 tekit APK，反之亦然。
 
 ## 失败与诊断
 
 - 404 时服务端打印 `METHOD path -> status`。
-- manifest 为空是合法状态；App 会显示本地 APK 或空列表。
+- manifest 为空是合法状态；App 仍会显示已安装与 MDM 托管应用。
 - 启动时不要求存在 tekit APK；catalog 只管理第三方应用。
 - APK 分析失败会导致启动失败并打印具体文件，避免运行期才发现坏 APK。

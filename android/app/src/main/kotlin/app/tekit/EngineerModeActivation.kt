@@ -83,6 +83,7 @@ internal object EngineerModeActivation {
             fail(app.getString(R.string.activation_need_accessibility))
             return
         }
+        if (step in runningSteps) return
         val intent = Intent().setComponent(ComponentName(ENGINEER_PACKAGE, ENGINEER_ACTIVITY))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (app.packageManager.resolveActivity(intent, 0) == null) {
@@ -153,7 +154,7 @@ internal object EngineerModeActivation {
         step = ActivationStep.WAITING_ENG
         mutableState.value = mutableState.value.copy(step = step, message = context.getString(R.string.activation_waiting_eng))
         val connected = withTimeoutOrNull(TIMEOUT_MS) {
-            EngConnection.state.first { it.connection is Connection.Connected }
+            SystemdConnection.state.first { it.connection is Connection.Connected }
             true
         } == true
         if (connected) {
@@ -177,7 +178,7 @@ internal object EngineerModeActivation {
             }
             ActivationStep.ADB_SHELL -> {
                 val field = findEditable(root)
-                if (field != null && setText(field, Endpoints.ENG_SCRIPT_PATH)) {
+                if (field != null && setText(field, Endpoints.SYSTEMD_SCRIPT)) {
                     moveTo(ActivationStep.SCRIPT_PATH, app)
                 }
             }
@@ -271,7 +272,7 @@ internal object EngineerModeActivation {
         return null
     }
 
-    private fun isAccessibilityEnabled(context: Context): Boolean {
+    fun isAccessibilityEnabled(context: Context): Boolean {
         val enabled = Settings.Secure.getString(
             context.contentResolver,
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
@@ -281,6 +282,15 @@ internal object EngineerModeActivation {
             ComponentName.unflattenFromString(it) == component
         }
     }
+
+    private val runningSteps = setOf(
+        ActivationStep.OPENING_ENGINEER_MODE,
+        ActivationStep.DEBUG_LOG,
+        ActivationStep.ADB_SHELL,
+        ActivationStep.SCRIPT_PATH,
+        ActivationStep.START,
+        ActivationStep.WAITING_ENG,
+    )
 }
 
 class EngineerModeActivationService : AccessibilityService() {

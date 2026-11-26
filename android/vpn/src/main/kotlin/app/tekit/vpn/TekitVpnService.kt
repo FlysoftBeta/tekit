@@ -20,6 +20,7 @@ import app.tekit.mitm.CertEntry
 import app.tekit.mitm.CertSource
 import app.tekit.mitm.MitmServer
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.MockToggles
 import app.tekit.protocol.RpcException
 import java.io.File
 import java.security.SecureRandom
@@ -74,18 +75,6 @@ class TekitVpnService : VpnService() {
         super.onDestroy()
     }
 
-    internal fun reloadProfile(homeDir: String, text: String): String? {
-        val overrides = checkNotNull(coreOverrides)
-        return try {
-            MihomoCore.start(homeDir, text, overrides)
-            null
-        } catch (error: MihomoException) {
-            val operation = "Could not reload VPN profile"
-            fail(operation, error)
-            error.message ?: operation
-        }
-    }
-
     private fun bringUp(foregroundError: Exception?) {
         try {
             if (foregroundError != null) throw foregroundError
@@ -95,9 +84,6 @@ class TekitVpnService : VpnService() {
             val uiDir = UiAssets.install(this)
             val config = DeviceConfigStore(this).read()
                 ?: throw RpcException(ErrorCode.BAD_REQUEST, "device is not configured")
-            if (config.catalogs.isEmpty()) {
-                throw RpcException(ErrorCode.BAD_REQUEST, "no catalog is configured")
-            }
             if (config.mitm.certs.isEmpty()) {
                 throw RpcException(ErrorCode.BAD_REQUEST, "MITM certificate is not configured")
             }
@@ -106,7 +92,10 @@ class TekitVpnService : VpnService() {
                 config.download.host,
                 config.download.pathPrefix,
                 ApkFiles { md5 -> File(apkDir, "$md5.apk").takeIf { it.isFile } },
-            ) { MdmUpdateWindow.active.value }
+                mocks = { readConfig()?.mocks ?: MockToggles() },
+                mockBody = MockAssets.reader(this),
+                v7Recorder = NetworkRecords(this)::recordV7,
+            )
             val certs = config.mitm.certs.map { CertEntry(it.hostPattern, CertSource.Pem(it.pem)) }
             val server = MitmServer(routes, certs)
             mitmServer = server
@@ -123,12 +112,20 @@ class TekitVpnService : VpnService() {
                 startCore(core, homeDir, profile, overrides)
             }
 
-            VpnController.running(this, VpnState.Running(CONTROLLER, secret, mitmPort))
+            VpnController.running(VpnState.Running(CONTROLLER, secret, mitmPort))
         } catch (error: Exception) {
             fail("Could not start VPN", error)
         } catch (error: LinkageError) {
             fail("Could not load VPN kernel", error)
         }
+    }
+
+    /** Re-reads the configuration for the mock toggles; the routes are otherwise fixed at start. */
+    private fun readConfig(): app.tekit.protocol.AppConfig? = try {
+        DeviceConfigStore(this).read()
+    } catch (error: IllegalStateException) {
+        Log.w(TAG, "Could not read the device config for the mock toggles", error)
+        null
     }
 
     private fun startCore(core: MihomoCore, homeDir: String, profile: String, overrides: CoreOverrides) {

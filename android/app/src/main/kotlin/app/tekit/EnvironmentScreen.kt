@@ -30,7 +30,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.protocol.Endpoints
-import app.tekit.protocol.NodeIds
 import app.tekit.ui.DetailTopBar
 import app.tekit.ui.SectionCard
 import kotlinx.coroutines.launch
@@ -39,7 +38,7 @@ import kotlinx.coroutines.launch
 internal fun EnvironmentScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val activation by EngineerModeActivation.state.collectAsStateWithLifecycle()
-    val engState by EngConnection.state.collectAsStateWithLifecycle()
+    val connection by SystemdConnection.state.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
@@ -59,9 +58,8 @@ internal fun EnvironmentScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                EngineerModeCard(
-                    daemon = engState.daemonStatus(),
-                    engUid = engState.topology?.nodes?.firstOrNull { it.id == NodeIds.ENG }?.uid,
+                DaemonCard(
+                    state = connection,
                     activation = activation,
                     onAccessibility = { EngineerModeActivation.openAccessibilitySettings(context) },
                     onActivate = {
@@ -76,33 +74,28 @@ internal fun EnvironmentScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun EngineerModeCard(
-    daemon: DaemonStatus,
-    engUid: Int?,
+private fun DaemonCard(
+    state: SystemdState,
     activation: ActivationState,
     onAccessibility: () -> Unit,
     onActivate: () -> Unit,
 ) {
+    val status = state.status
+    val connected = state.connection is Connection.Connected
     SectionCard(stringResource(R.string.environment_daemon_title)) {
         Text(
             text = when {
-                daemon is DaemonStatus.Disconnected -> stringResource(R.string.daemon_status_disconnected)
-                daemon is DaemonStatus.Abnormal -> stringResource(R.string.daemon_status_abnormal)
-                engUid != null -> stringResource(R.string.environment_daemon_uid, engUid)
+                !connected -> stringResource(R.string.daemon_status_disconnected)
+                status != null -> stringResource(R.string.environment_daemon_uid, status.uid, status.pid)
                 else -> stringResource(R.string.daemon_status_connected)
             },
-            color = when (daemon) {
-                DaemonStatus.Disconnected -> MaterialTheme.colorScheme.onSurfaceVariant
-                DaemonStatus.Connected -> MaterialTheme.colorScheme.primary
-                is DaemonStatus.Abnormal -> MaterialTheme.colorScheme.error
-            },
+            color = if (connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodyLarge,
         )
-        if (daemon is DaemonStatus.Abnormal && daemon.detail != null) {
+        status?.rootd?.let { rootd ->
             Text(
-                text = daemon.detail,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
+                text = stringResource(R.string.environment_rootd, rootd.pid, rootd.helpers.size),
+                style = MaterialTheme.typography.bodyMedium,
             )
         }
         Text(
@@ -126,7 +119,7 @@ private fun EngineerModeCard(
                 Text(stringResource(R.string.activation_enable_accessibility))
             }
         } else {
-            Button(onClick = onActivate, enabled = activation.step !in runningSteps) {
+            Button(onClick = onActivate, enabled = activation.step !in RUNNING_STEPS) {
                 Text(
                     stringResource(
                         if (activation.step == ActivationStep.FAILED) {
@@ -152,7 +145,7 @@ private fun ManualGuideCard() {
         )
         SelectionContainer {
             Text(
-                text = Endpoints.ENG_SCRIPT_PATH,
+                text = Endpoints.SYSTEMD_SCRIPT,
                 style = MaterialTheme.typography.bodyMedium,
                 fontFamily = FontFamily.Monospace,
             )
@@ -161,7 +154,7 @@ private fun ManualGuideCard() {
             onClick = {
                 scope.launch {
                     clipboard.setClipEntry(
-                        ClipEntry(ClipData.newPlainText(Endpoints.ENG_SCRIPT_PATH, Endpoints.ENG_SCRIPT_PATH)),
+                        ClipEntry(ClipData.newPlainText(Endpoints.SYSTEMD_SCRIPT, Endpoints.SYSTEMD_SCRIPT)),
                     )
                 }
             },
@@ -176,7 +169,7 @@ private fun ManualGuideCard() {
     }
 }
 
-private val runningSteps = setOf(
+private val RUNNING_STEPS = setOf(
     ActivationStep.OPENING_ENGINEER_MODE,
     ActivationStep.DEBUG_LOG,
     ActivationStep.ADB_SHELL,

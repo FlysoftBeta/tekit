@@ -3,10 +3,6 @@ package app.tekit
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.drawable.BitmapDrawable
-import android.graphics.drawable.Drawable
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -43,7 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -222,14 +217,4 @@ private fun ownIcon(context: Context): ImageBitmap? = try {
     context.packageManager.getApplicationIcon(context.packageName).toImageBitmap()
 } catch (failure: RuntimeException) {
     null
-}
-
-private fun Drawable.toImageBitmap(): ImageBitmap {
-    if (this is BitmapDrawable) return bitmap.asImageBitmap()
-    val width = intrinsicWidth.takeIf { it > 0 } ?: 96
-    val height = intrinsicHeight.takeIf { it > 0 } ?: 96
-    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    setBounds(0, 0, width, height)
-    draw(Canvas(bitmap))
-    return bitmap.asImageBitmap()
 }

@@ -134,6 +134,113 @@ function createUpstream() {
     return pending;
   }
 
+  function hasHeader(headers, name) {
+    return Object.keys(headers).some(key => key.toLowerCase() === name);
+  }
+
+  function headerPairs(headers) {
+    const pairs = [];
+    for (const [name, value] of Object.entries(headers)) {
+      if (HOP_BY_HOP.has(name) || name.startsWith(':')) {
+        continue;
+      }
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          pairs.push([name, item]);
+        }
+      } else {
+        pairs.push([name, value]);
+      }
+    }
+    return pairs;
+  }
+
+  function responseHeaderPairs(res) {
+    const pairs = [];
+    const raw = res.rawHeaders ?? [];
+    for (let i = 0; i + 1 < raw.length; i += 2) {
+      if (HOP_BY_HOP.has(raw[i].toLowerCase())) {
+        continue;
+      }
+      pairs.push([raw[i], raw[i + 1]]);
+    }
+    return pairs;
+  }
+
+  /**
+   * Issues one request to the origin and buffers the answer. Used by the private
+   * API's WebSocket passthrough; `headers` is a [[name, value]] list as received.
+   */
+  function relay({ method = 'GET', url, headers = [], body = null, timeoutMs = 120e3 }) {
+    let target;
+    try {
+      target = new URL(url);
+    } catch {
+      return Promise.reject(new Error(`invalid URL: ${url}`));
+    }
+    if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+      return Promise.reject(new Error(`unsupported URL protocol: ${target.protocol}`));
+    }
+    const host = target.hostname.replace(/^\[|\]$/g, '');
+    const requestHeaders = {};
+    for (const pair of Array.isArray(headers) ? headers : []) {
+      if (!Array.isArray(pair) || pair.length !== 2) {
+        continue;
+      }
+      const [name, value] = pair;
+      if (typeof name !== 'string' || typeof value !== 'string' || name === '') {
+        continue;
+      }
+      const lower = name.toLowerCase();
+      if (HOP_BY_HOP.has(lower) || lower === 'host') {
+        continue;
+      }
+      if (requestHeaders[name] === undefined) {
+        requestHeaders[name] = value;
+      } else if (Array.isArray(requestHeaders[name])) {
+        requestHeaders[name].push(value);
+      } else {
+        requestHeaders[name] = [requestHeaders[name], value];
+      }
+    }
+    if (body !== null && !hasHeader(requestHeaders, 'content-length')) {
+      requestHeaders['Content-Length'] = String(body.length);
+    }
+    const secure = target.protocol === 'https:';
+    const library = secure ? https : http;
+    return new Promise((resolve, reject) => {
+      const request = library.request({
+        host,
+        port: target.port === '' ? (secure ? 443 : 80) : target.port,
+        method,
+        path: `${target.pathname}${target.search}`,
+        headers: requestHeaders,
+        servername: net.isIP(host) ? undefined : host,
+        agent: secure ? httpsAgent : httpAgent,
+        lookup,
+        autoSelectFamily: true,
+        autoSelectFamilyAttemptTimeout: 250,
+      }, response => {
+        const chunks = [];
+        response.on('data', chunk => chunks.push(chunk));
+        response.on('end', () => resolve({
+          status: response.statusCode,
+          headers: responseHeaderPairs(response),
+          body: Buffer.concat(chunks),
+        }));
+        response.on('error', error => reject(new Error(`read response failed: ${error.message}`)));
+      });
+      request.setTimeout(timeoutMs, () => {
+        request.destroy(new Error(`request timeout (${timeoutMs} ms)`));
+      });
+      request.on('error', error => reject(new Error(`request failed: ${error.message}`)));
+      if (body !== null) {
+        request.write(body);
+      }
+      request.end();
+    });
+  }
+
   async function passthrough(req, res, url) {
     const host = url.hostname.replace(/^\[|\]$/g, '');
     let upstreamRequest;
@@ -216,7 +323,7 @@ function createUpstream() {
     httpsAgent.destroy();
   }
 
-  return { passthrough, close };
+  return { passthrough, relay, close };
 }
 
 module.exports = { createUpstream };

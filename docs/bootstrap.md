@@ -1,10 +1,10 @@
-﻿# 引导安装与激活
+# 引导安装与激活
 
-boot installer 负责把一个 tekit 版本首次部署到设备：推 APK、启动工程模式、拉起 bootstrap eng、写 MDM、处理白名单重启、等待 App 安装、交给 App。catalog 不参与安装；installer 不从网络下载 tekit APK。
+boot installer 负责把 tekit 首次部署到设备：推送部署文件、经工程模式启动 `teksystemd --bootstrap`，由 teksystemd 内部的 tekboot 完成网络校验、MDM 写库、白名单广播与安装，最后由 App 收尾。catalog 不参与安装；installer 不下载 tekit APK。
 
 ## 发布输入
 
-一个 tekit 版本包含：
+一个 tekit host 发布包包含：
 
 ```text
 apk/tekit.apk
@@ -15,7 +15,7 @@ boot/installer/tekit-uiautomator.jar
 data/config.examples/{catalog,network,installer}.json
 ```
 
-installer 从发布目录定位 `apk/tekit.apk`，解析 versionCode、versionName、size、md5、签名证书 MD5，生成 MDM selfApp。
+`apk/tekit.apk` 里带有 `assets/tekrootd/<abi>/tekrootd`（静态二进制），installer 在部署时提取。设备侧自更新包是另一个产物（`tekit-update.tar.zst`，见 architecture）。
 
 ## 配置
 
@@ -24,170 +24,83 @@ installer 只读 `data/config/installer.json`：
 ```json
 {
   "appConfig": {
-    "catalogs": [
-      "https://catalog.example/api/v1/manifest"
-    ],
-    "download": {
-      "scheme": "https",
-      "host": "api.changyan.com",
-      "pathPrefix": "/tekit/apk/"
-    },
-    "mitm": {
-      "certs": [
-        { "hostPattern": "*.changyan.com", "pem": "-----BEGIN CERTIFICATE-----\n..." }
-      ]
-    }
+    "catalogs": [],
+    "download": { "scheme": "https", "host": "api.changyan.com", "pathPrefix": "/tekit/apk/" },
+    "mitm": { "certs": [{ "hostPattern": "*.changyan.com", "pem": "-----BEGIN CERTIFICATE-----..." }] },
+    "mocks": { "teaManage": true, "userStrategy": true, "devStrategy": true, "wobSite": true, "appSite": true }
   }
 }
 ```
 
-- `catalogs` 必填、非空；每个是 catalog manifest URL。
-- `download` 可选；缺失时 App 使用编译默认值。
-- `mitm` 可选；缺失时 App 使用编译进 APK 的默认证书。
-- 不包含 server URL、设备 token、APK 路径。
+- `catalogs` 可以为空：没有 catalog 时 App 仍显示已安装与 MDM 托管应用。
+- `mitm.certs` 至少一条匹配 `api.changyan.com`：installer 把它写进 bootstrap 配置，tekboot 用它做证书固定的网络校验。
 - 配置是严格 JSON，未知字段拒绝。
-
-## 设备目录
-
-```text
-/data/local/tmp/tekit/
-  tekit.apk
-  cmdsrv
-  bootstrap.json
-  bootstrap.sh
-  activate.sh
-  state.json
-  ui.jar
-  ui.xml
-```
-
-installer 创建目录（0777），清理旧的 `/data/local/tmp/tekit-*` 文件。
-
-## state.json
-
-```json
-{
-  "phase": "starting | mdm_written | app_installed | complete | failed",
-  "detail": null,
-  "updatedAt": 0,
-  "installer": { "rebootedAt": null },
-  "whitelistedThisBoot": false
-}
-```
-
-所有权：
-
-- eng 写 `phase/detail/updatedAt`。
-- installer 在重启完成、eng 尚未启动时写 `installer.rebootedAt`。
-- eng 在 App 已安装且 `installer.rebootedAt` 存在后写 `whitelistedThisBoot=true`。
-- installer 只有在 `whitelistedThisBoot=true` 时认为本次启动已经加载过 MDM 白名单。
-- 写入使用临时文件 + rename；installer 读取失败时下一轮重试。
-
-## bootstrap.json
-
-installer 写入：
-
-```json
-{
-  "version": 2,
-  "selfApp": {
-    "appId": 1922656,
-    "name": "tekit",
-    "packageName": "app.tekit",
-    "downloadUrl": "http://127.0.0.1:18080/<md5>.apk",
-    "versionCode": 14,
-    "versionName": "0.14",
-    "size": 0,
-    "rating": 5,
-    "signature": "<cert md5>",
-    "md5": "<apk md5>"
-  },
-  "appConfig": {
-    "catalogs": ["https://catalog.example/api/v1/manifest"],
-    "download": { "scheme": "https", "host": "api.changyan.com", "pathPrefix": "/tekit/apk/" },
-    "mitm": { "certs": [] }
-  },
-  "config": {
-    "serverUrl": "https://catalog.example",
-    "token": "",
-    "selfPackage": "app.tekit",
-    "download": { "scheme": "https", "host": "api.changyan.com", "pathPrefix": "/tekit/apk/" },
-    "mitm": { "certs": [] },
-    "vpnPackages": ["com.iflytek.mdmstore", "com.iflytek.mdmservice"]
-  }
-}
-```
-
-- `appConfig` 是 App 配置的初始值。
-- `config` 是旧 App 的过渡解码结构，新 App 不使用；后续版本删除。
-- `selfApp.downloadUrl` 指向 eng 本地 APK 服务，仅在 bootstrap 阶段有效。
-- App 采纳 `appConfig` 后持久化到 `files/device.json`；之后以 App 为准，eng 重连不会覆盖本地设置。
-- 本地已有 App 配置时，App 不会再次采纳 bootstrap 的 `appConfig`。
 
 ## installer 流程
 
-1. 等待唯一在线 adb 设备，绑定 serial。
-2. 读取设备信息并记录。
-3. 从发布目录定位 `apk/tekit.apk`，解析 metadata。
-4. 生成 staging：APK、bootstrap.json、bootstrap.sh、activate.sh、cmdsrv（从 APK asset 提取）。
-5. 创建 `/data/local/tmp/tekit`，清理旧散落文件，推送文件并 chmod。
-6. 启动 shell 身份的 adb daemon。
-7. 打开工程模式 Activity，推送 `ui.jar`，执行：
+1. 等待唯一在线 adb 设备（120s），绑定 serial。
+2. 读取设备信息（serial/model/manufacturer/sdk）。
+3. 解析 `apk/tekit.apk`：versionCode、versionName、size、md5、签名证书 md5。
+4. 创建 `/data/local/tmp/tekit/{current,staging,state,previous}`（0777），清理旧散落文件与旧 `current/`。
+5. 推送：
+   - `current/tekit.apk`（0644）
+   - `current/tekrootd`（从 APK assets 提取，0755）
+   - `current/teksystemd`（固定启动脚本，0755）
+   - `current/version.json`（ReleaseManifest）
+   - `state/bootstrap.json`（BootstrapConfig v3：selfApp + appConfig）
+   - `state/token`（32 位随机 hex，0644；tekrootd 也可自行创建）
+   - `bootstrap.sh`（`exec sh /data/local/tmp/tekit/current/teksystemd --bootstrap`）
+   - `ui.jar`
+6. `am start -W` 打开工程模式；推送并运行 legacy UiAutomator helper，在 `DEBUG&LOG → Adb Shell` 输入框写入短命令 `sh /data/local/tmp/tekit/bootstrap.sh`，回读校验后点击 START，按 Home。
+7. 轮询 `state/state.json`：
+   - `failed`：带 detail 报错退出，保留现场。
+   - `app_installed`：执行一次 `am start -n app.tekit/.MainActivity`。
+   - `complete`：删除 `ui.jar`/`ui.xml`/`bootstrap.sh`，退出。
+   - 总超时 1800s。
+8. 不重启设备、不轮询白名单；白名单刷新由 teksystemd 的广播完成。
 
-```bash
-uiautomator runtest /data/local/tmp/tekit/ui.jar \
-  -c app.tekit.bootstrap.BootstrapUi \
-  -e command "sh /data/local/tmp/tekit/bootstrap.sh"
-```
+## 设备端 tekboot
 
-8. 测试类在设备内点击 `DEBUG&LOG` → `Adb Shell`，只向输入框写入固定短命令 `sh /data/local/tmp/tekit/bootstrap.sh`；写入后回读校验，字符不一致时重试并逐字符修复，精确匹配后才点击 `START`，随后按 Home。`bootstrap.sh` 已由 installer 直接推送，不再通过输入框传输脚本内容。
-9. 轮询 `state.json`，接受 `mdm_written/app_installed/complete/failed`。
-10. 如果 `whitelistedThisBoot` 不为 true 且 `installer.rebootedAt` 为空：
-    - 重启设备；
-    - 等待原 serial 上线和 `sys.boot_completed=1`；
-    - 重新推送文件；
-    - 在启动 eng 前写 `installer.rebootedAt`；
-    - 启动 adb daemon 和 eng。
-11. 等待用户在 MDM 商店安装 tekit；eng 检测到安装后写 `app_installed` 并在条件满足时写 `whitelistedThisBoot`。
-12. 等待 App 调用 `bootstrapComplete`，eng 写 `complete`，installer 退出。
+`teksystemd --bootstrap` 与普通启动走同一套逻辑：只要 `state/bootstrap.json` 存在且部署未完成，就执行 tekboot。
 
-## 工程模式自动化
+阶段（`state/state.json`）：
 
-- 使用设备内 legacy UI Automator 1（`uiautomator runtest`），不额外安装 instrumentation APK。
-- `BootstrapUi` 负责找按钮、写入短命令、回读、START、按 Home。
-- 输入框只接收固定短命令 `sh /data/local/tmp/tekit/bootstrap.sh`；长脚本不再经过 Accessibility 文本注入。
-- `setText` 后 `getText` 精确比较；不一致时重试，并逐字符构建前缀修复字符顺序；最终不匹配则失败并带回实际文本。
-- `Configurator.waitForIdleTimeout=0`，避免工程模式持续动画触发 10 秒 idle 等待。
-- 所有 UI 序列在设备内完成，不从 host 反复 `uiautomator dump`。
-- 中文输入法不参与：setText 通过 Accessibility ACTION_SET_TEXT。
-- installer 把 helper jar 推到 `/data/local/tmp/tekit/ui.jar`；部署完成后由 eng 清理。
+1. `starting`：确保 `tekrootd` 在线（必要时经 `setprop persist.sys.cmdservice.enable enable` + `cmd_skt` 拉起）。
+2. 网络校验：`GET https://api.changyan.com:44752/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status`，TLS 用 bootstrap 配置里的证书做固定校验，要求响应 `{"network":"tekit",...}`。失败即 `failed`（说明 DNS/TLS 劫持没有生效，或对端是源站）。
+3. `network_checked`：`tekmdmstored` 写 `mdmstore.APP_INFO` 的 tekit 条目并把 `HIDE_APP_DB` 中已有行原地覆盖为 `LEVEL=1,HIDING_FLAG=1`；`tekmdmserviced` 写 `mdmservice.APP_INFO` 的 tekit 条目。
+4. `mdm_written`：teksystemd 发显式广播 `com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA` 到 `MdmRefeshServiceData`（`isOnlyWhiteList=true`、`syncApplist=1`、`serviceSyncWhiteUrl=true`）。
+5. `installing`：绑定 `com.iflytek.mdmservice/.service.MdmSdkService`，调用 `IMdmInterface.silentInstall("/data/local/tmp/tekit/current/tekit.apk")`；每 1s 轮询安装结果，超时 180s。
+6. `app_installed`：等 App 启动后调用 `systemd.bootstrapComplete`。
+7. `complete`：清理安装辅助文件。
 
-## 重启与白名单
-
-MDM 白名单在启动时读取，写入 MDM 后通常需要重启一次。判断使用 `state.json`：
-
-- `installer.rebootedAt == null`：installer 尚未确认执行过重启。
-- `whitelistedThisBoot == true`：tekit 已安装，且 installer 已确认执行过重启；本次启动白名单已生效。
-- 只有 `whitelistedThisBoot` 为 true 且 App 已安装时，installer 不再重启。
-- App 未安装但已重启：不再重复重启，只等待安装。
-- state 丢失时 installer 重新判断，可能再次重启。
+失败时写 `failed` 并保留全部文件；installer 重跑是幂等的（MDM 写入按包名覆盖，广播与 silentInstall 可重复）。
 
 ## App 激活
 
 App 内 `EngineerModeActivation`：
 
-1. 打开 `com.sprd.engineermode/.EngineerModeActivity`。
-2. AccessibilityService 依次点击 `DEBUG&LOG` → `Adb Shell`。
-3. 写入 `/data/local/tmp/tekit/activate.sh`。
-4. 点击 START。
-5. 调用 `GLOBAL_ACTION_HOME` 关闭工程模式 Activity，eng 在后台等待 Binder attach。
-6. 等待 App 与 eng 建立 Binder。
+1. 检查无障碍服务已启用（未启用则指引用户到系统设置）。
+2. 打开 `com.sprd.engineermode/.EngineerModeActivity`。
+3. 无障碍服务依次点击 `DEBUG&LOG`、`Adb Shell`。
+4. 在输入框写入 `sh /data/local/tmp/tekit/current/teksystemd`，点击 START，按 Home。
+5. 等待 teksystemd 通过 bridge 推送 Binder。
 
-启动时 `StartupCoordinator` 并行尝试 Daemon 激活和 VPN 启动；每项只尝试一次，失败由 UI 状态呈现。
+`StartupCoordinator` 在 App 进程启动与 `BOOT_COMPLETED` 时执行：已连接则跳过激活；否则在无障碍可用时自动激活；随后按权限状态启动 VPN。两者各只尝试一次，失败在状态卡显示。
 
-## 清理与失败
+## 状态文件
 
-- `COMPLETE` 后 eng 删除 `tekit.apk`、`bootstrap.sh`、`ui.jar`、`ui.xml`。
-- 保留 `cmdsrv`、`activate.sh`、`state.json`、`bootstrap.json`。
-- bootstrap 失败时保留文件并写 `failed/detail`，installer 可重跑；重跑复用 `state.json` 与已推送文件。
-- `/data/local/tmp/tekit` 在 userdata 上，普通重启保留；OEM 清理器可能清空，installer 重跑会重新创建。
+`state/state.json`：
+
+```json
+{ "phase": "starting|network_checked|mdm_written|installing|app_installed|complete|failed",
+  "detail": null, "updatedAt": 0 }
+```
+
+写入经 tekrootd→tekfiled，先写临时位置再原子改名；installer 读取失败时下一轮重试。
+
+## 失败与重试
+
+- 网络校验失败：检查设备 DNS 是否指向 boot network、证书是否匹配，修正后重跑 installer。
+- MDM 写库失败：目标 OEM 应用缺失或数据库被占用；installer 重跑会重试。
+- 安装超时：`silentInstall` 依赖 OEM 厂商实现；保留现场，排查 OEM 服务后重试。
+- `state/state.json` 丢失：teksystemd 重新判定；App 已安装时直接进入等待 App 确认，不重复写安装。

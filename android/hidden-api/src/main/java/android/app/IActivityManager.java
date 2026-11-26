@@ -18,9 +18,6 @@ public interface IActivityManager extends IInterface {
     void removeContentProviderExternalAsUser(String name, IBinder token, int userId)
             throws RemoteException;
 
-    void registerUidObserver(IUidObserver observer, int which, int cutpoint, String callingPackage)
-            throws RemoteException;
-
     abstract class Stub extends Binder implements IActivityManager {
         public Stub() {
             throw new RuntimeException("Stub!");

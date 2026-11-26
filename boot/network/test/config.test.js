@@ -7,6 +7,14 @@ const { test } = require('node:test');
 const { loadConfig, resolveConfigPath, configCandidates } = require('../src/config');
 const { makeTempDir, writeConfigFile, baseConfig, removeDir } = require('./helpers');
 
+const DEFAULT_MOCKS = {
+  teaManage: true,
+  userStrategy: true,
+  devStrategy: true,
+  wobSite: true,
+  appSite: true,
+};
+
 function configCase(t, raw) {
   const dir = makeTempDir('tekit-network-config-');
   t.after(() => removeDir(dir));
@@ -36,13 +44,22 @@ test('loadConfig fails clearly for missing or invalid config files', t => {
   assert.throws(() => loadConfig(notObject), /config: top level must be a JSON object/);
 });
 
-test('loadConfig only accepts the listen block', t => {
+test('loadConfig applies the documented listener and mock defaults', t => {
+  const { file } = configCase(t, { listen: {} });
+  const config = loadConfig(file);
+  assert.equal(config.httpPort, null);
+  assert.equal(config.httpsPort, 443);
+  assert.equal(config.privatePort, 44752);
+  assert.deepEqual(config.mocks, DEFAULT_MOCKS);
+});
+
+test('loadConfig only accepts listen and mocks top-level fields', t => {
   assertConfigError(t, {}, /listen must be an object/);
   assertConfigError(t, { listen: 'nope' }, /listen must be an object/);
   assertConfigError(t, { ...baseConfig(), extra: true }, /unknown field "extra"/);
   assertConfigError(
     t,
-    { listen: { httpPort: 0, httpsPort: null, dns: ['1.1.1.1'] } },
+    { listen: { httpPort: 0, httpsPort: null, privatePort: null, dns: ['1.1.1.1'] } },
     /listen: unknown field "dns"/,
   );
 
@@ -51,29 +68,46 @@ test('loadConfig only accepts the listen block', t => {
   }
 });
 
-test('loadConfig requires httpPort and httpsPort and at least one listener', t => {
-  assertConfigError(t, { listen: { httpsPort: null } }, /listen\.httpPort is required/);
-  assertConfigError(t, { listen: { httpPort: 0 } }, /listen\.httpsPort is required/);
-  assertConfigError(t, { listen: { httpPort: null, httpsPort: null } }, /at least one of/);
+test('loadConfig requires at least one listener', t => {
+  assertConfigError(
+    t,
+    { listen: { httpPort: null, httpsPort: null, privatePort: null } },
+    /at least one of/,
+  );
 });
 
-test('loadConfig validates ports', t => {
+test('loadConfig validates every port and allows null to disable', t => {
   for (const value of ['80', -1, 70000, 80.5]) {
     assertConfigError(t, baseConfig({ httpPort: value }), /listen\.httpPort must be an integer/);
+    assertConfigError(t, baseConfig({ httpsPort: value }), /listen\.httpsPort must be an integer/);
+    assertConfigError(t, baseConfig({ privatePort: value }), /listen\.privatePort must be an integer/);
   }
-  assertConfigError(t, baseConfig({ httpsPort: '443' }), /listen\.httpsPort must be an integer/);
+
+  const { file } = configCase(t, baseConfig({ httpPort: null, httpsPort: 18443, privatePort: 0 }));
+  const config = loadConfig(file);
+  assert.equal(config.httpPort, null);
+  assert.equal(config.httpsPort, 18443);
+  assert.equal(config.privatePort, 0);
 });
 
-test('loadConfig normalizes a valid config without rewriting the ports', t => {
-  const { file } = configCase(t, baseConfig({ httpPort: 18080, httpsPort: 18443 }));
+test('loadConfig validates the mock toggles', t => {
+  const { file } = configCase(t, { ...baseConfig(), mocks: { teaManage: false } });
+  const config = loadConfig(file);
+  assert.deepEqual(config.mocks, { ...DEFAULT_MOCKS, teaManage: false });
+
+  assertConfigError(t, { ...baseConfig(), mocks: 'nope' }, /mocks must be an object/);
+  assertConfigError(t, { ...baseConfig(), mocks: [] }, /mocks must be an object/);
+  assertConfigError(t, { ...baseConfig(), mocks: { other: true } }, /mocks: unknown field "other"/);
+  assertConfigError(t, { ...baseConfig(), mocks: { userStrategy: 1 } }, /mocks\.userStrategy must be a boolean/);
+});
+
+test('loadConfig keeps explicit ports and the config path', t => {
+  const { file } = configCase(t, baseConfig({ httpPort: 18080, httpsPort: 18443, privatePort: 44753 }));
   const config = loadConfig(file);
   assert.equal(config.configPath, path.resolve(file));
   assert.equal(config.httpPort, 18080);
   assert.equal(config.httpsPort, 18443);
-
-  const httpOnly = loadConfig(configCase(t, baseConfig()).file);
-  assert.equal(httpOnly.httpPort, 0);
-  assert.equal(httpOnly.httpsPort, null);
+  assert.equal(config.privatePort, 44753);
 });
 
 test('loadConfig tolerates a UTF-8 BOM', t => {
@@ -111,4 +145,13 @@ test('loadConfig resolves data/config/network.json from the working directory', 
   const config = loadConfig();
   assert.equal(config.configPath, path.resolve(file));
   assert.equal(config.httpPort, 18083);
+});
+
+test('data/config.examples/network.json documents the new listener and mock structure', () => {
+  const examplePath = path.join(__dirname, '..', '..', '..', 'data', 'config.examples', (__filename.includes('network') ? 'network.json' : 'installer.json'));
+  const config = loadConfig(examplePath);
+  assert.equal(config.httpPort, null);
+  assert.equal(config.httpsPort, 443);
+  assert.equal(config.privatePort, 44752);
+  assert.deepEqual(config.mocks, DEFAULT_MOCKS);
 });

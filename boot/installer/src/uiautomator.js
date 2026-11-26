@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const REMOTE_JAR = '/data/local/tmp/tekit/ui.jar';
+const UI_COMMAND_CLASS = 'app.tekit.bootstrap.BootstrapUi';
 
 /** Locate the helper both from src/ during development and next to the bundled installer. */
 function helperJar() {
@@ -15,13 +16,14 @@ function helperJar() {
     for (const candidate of candidates) {
         if (fs.existsSync(candidate)) return candidate;
     }
-    throw new Error(`找不到 uiautomator helper；先运行 node boot/installer/scripts/build-uiautomator.js`);
+    throw new Error('找不到 uiautomator helper；先运行 node boot/installer/scripts/build-uiautomator.js');
 }
 
 function shellQuote(value) {
     return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
+/** Opens the engineer mode activity and runs the pushed helper with `commandText`. */
 async function runBootstrap(adb, activity, commandText, log) {
     log(`启动工程模式 ${activity}`);
     const started = await adb.run(['shell', 'am', 'start', '-W', '-n', activity]);
@@ -29,13 +31,9 @@ async function runBootstrap(adb, activity, commandText, log) {
         throw new Error(`无法打开工程模式 ${activity}（exit ${started.code}）: ${(started.stderr || started.stdout).trim()}`);
     }
 
-    const jar = helperJar();
-    log(`推送 uiautomator helper ${path.basename(jar)}`);
-    await adb.push(jar, REMOTE_JAR);
-
     const command =
         `uiautomator runtest ${REMOTE_JAR} ` +
-        `-c app.tekit.bootstrap.BootstrapUi ` +
+        `-c ${UI_COMMAND_CLASS} ` +
         `-e command ${shellQuote(commandText)}`;
     log('在设备内写入短启动命令并回读校验');
     const result = await adb.shell(command, { timeoutMs: 120_000 });
@@ -49,7 +47,7 @@ async function runBootstrap(adb, activity, commandText, log) {
     if (failed) {
         throw new Error(`engineering-mode uiautomator failed (exit ${result.code}): ${output.slice(-1200)}`);
     }
-    log(`工程模式已执行 START，helper 已按 Home`);
+    log('工程模式已执行 START，helper 已按 Home');
 }
 
-module.exports = { helperJar, runBootstrap };
+module.exports = { REMOTE_JAR, UI_COMMAND_CLASS, helperJar, runBootstrap };

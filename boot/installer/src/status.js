@@ -2,7 +2,12 @@
 
 const { shellQuote } = require('./adb');
 
-const STATUS_PATH = '/data/local/tmp/tekit/state.json';
+const STATUS_PATH = '/data/local/tmp/tekit/state/state.json';
+const DEFAULT_POLL_INTERVAL_MS = 1_000;
+
+function delay(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 async function readStatus(adb) {
     const result = await adb.shell(`cat ${shellQuote(STATUS_PATH)} 2>/dev/null`);
@@ -23,25 +28,32 @@ async function readStatus(adb) {
 
 /**
  * Poll the status file until `accept` returns true or the deadline passes.
- * Returns the last observed status, or null when it never appeared.
+ * `onStatus` may be async; it is awaited before the next poll. Returns the last
+ * observed status, or null when it never appeared.
  */
-async function waitForPhase(adb, { accept, onStatus, timeoutMs }) {
+async function waitForPhase(adb, {
+    accept = () => true,
+    onStatus = () => {},
+    timeoutMs,
+    pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+}) {
     const deadline = Date.now() + timeoutMs;
     let last = null;
     while (Date.now() < deadline) {
         const status = await readStatus(adb);
-        if (status !== null) {
-            if (last === null || status.phase !== last.phase || status.detail !== last.detail) {
-                onStatus(status);
-                last = status;
-            }
+        if (status !== null && (last === null || status.phase !== last.phase || status.detail !== last.detail)) {
+            last = status;
+            await onStatus(status);
             if (accept(status)) {
                 return status;
             }
         }
-        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        if (Date.now() >= deadline) {
+            break;
+        }
+        await delay(pollIntervalMs);
     }
     return last;
 }
 
-module.exports = { readStatus, waitForPhase };
+module.exports = { STATUS_PATH, readStatus, waitForPhase };

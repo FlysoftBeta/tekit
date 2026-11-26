@@ -2,19 +2,18 @@ package app.tekit
 
 import android.app.Application
 import android.util.Log
-import app.tekit.protocol.BootstrapPhase
 import app.tekit.protocol.AppConfig
+import app.tekit.protocol.BootstrapPhase
+import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.MitmCert
 import app.tekit.protocol.MitmConfig
 import app.tekit.protocol.RpcException
 import app.tekit.vpn.DeviceConfigStore
-import app.tekit.vpn.VpnController
-import app.tekit.vpn.VpnState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,13 +24,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * App-side owner of the device configuration. It adopts the bootstrap configuration from eng
- * when the device was installed through the boot installer, and completes the bootstrap handover
- * once the App's own VPN is running.
+ * App-side owner of the device configuration. It adopts the bootstrap configuration from teksystemd
+ * when the device was installed through the boot installer and finishes the bootstrap handover
+ * once the App is attached to the daemon.
  */
 object ProductRuntime {
     private const val TAG = "ProductRuntime"
-    private const val BOOTSTRAP_RETRY_MS = 5_000L
+    private const val RETRY_MS = 5_000L
 
     private lateinit var application: Application
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -60,30 +59,31 @@ object ProductRuntime {
             }
         }
         scope.launch {
-            EngConnection.state.map { it.connection is Connection.Connected }.distinctUntilChanged().collect { connected ->
-                if (connected) {
+            SystemdConnection.state
+                .map { it.connection is Connection.Connected }
+                .distinctUntilChanged()
+                .collect { connected ->
+                    if (!connected) return@collect
                     configLoaded.await()
                     if (mutableConfig.value == null) adoptBootstrap()
                 }
-            }
         }
-        scope.launch {
-            VpnController.state.collect { state ->
-                if (state is VpnState.Running) completeBootstrap()
-            }
-        }
-        // The App may start its VPN before eng has observed the installation; keep retrying the
-        // handover while the VPN is up instead of waiting for another VPN state change.
         scope.launch {
             while (true) {
-                if (VpnController.state.value is VpnState.Running && mutableConfig.value != null &&
+                if (SystemdConnection.state.value.connection is Connection.Connected &&
+                    mutableConfig.value != null &&
                     !bootstrapHandled
                 ) {
                     completeBootstrap()
                 }
-                delay(BOOTSTRAP_RETRY_MS)
+                delay(RETRY_MS)
             }
         }
+    }
+
+    /** Persists App-side settings such as the mock toggles. */
+    suspend fun updateConfig(config: AppConfig) {
+        withContext(Dispatchers.IO) { save(config) }
     }
 
     private fun save(config: AppConfig) {
@@ -93,12 +93,7 @@ object ProductRuntime {
         bootstrapHandled = false
     }
 
-    /** Persists App-side settings such as catalogs. */
-    suspend fun updateConfig(config: AppConfig) {
-        withContext(Dispatchers.IO) { save(config) }
-    }
-
-    /** Missing app-side fields get compiled defaults. */
+    /** Certificates delivered by the bootstrap config win; the build-time default fills the gap. */
     private fun withDefaults(config: AppConfig): AppConfig {
         if (config.mitm.certs.isNotEmpty() || BuildConfig.DEFAULT_MITM_PEM.isEmpty()) return config
         return config.copy(
@@ -110,9 +105,9 @@ object ProductRuntime {
 
     private suspend fun adoptBootstrap() {
         val config = try {
-            withDefaults(EngConnection.call(Methods.EngBootstrapConfig, Unit).appConfig)
+            withDefaults(SystemdConnection.call(Methods.SystemdBootstrapConfig, Unit).appConfig)
         } catch (failure: RpcException) {
-            if (failure.code != app.tekit.protocol.ErrorCode.NOT_FOUND) {
+            if (failure.code != ErrorCode.NOT_FOUND) {
                 Log.w(TAG, "Could not read the bootstrap config", failure)
             }
             return
@@ -122,25 +117,23 @@ object ProductRuntime {
     }
 
     private suspend fun completeBootstrap() {
-        if (bootstrapHandled) return
-        mutableConfig.value ?: return
         val status = try {
-            EngConnection.call(Methods.EngBootstrapStatus, Unit)
+            SystemdConnection.call(Methods.SystemdBootstrapStatus, Unit)
         } catch (failure: RpcException) {
-            if (failure.code == app.tekit.protocol.ErrorCode.NOT_FOUND) bootstrapHandled = true
+            if (failure.code == ErrorCode.NOT_FOUND) bootstrapHandled = true
             return
         }
-        if (status.phase == BootstrapPhase.COMPLETE) {
-            bootstrapHandled = true
-            return
-        }
-        if (status.phase != BootstrapPhase.APP_INSTALLED) return
-        try {
-            EngConnection.call(Methods.EngBootstrapComplete, Unit)
-            bootstrapHandled = true
-            Log.i(TAG, "Bootstrap complete")
-        } catch (failure: RpcException) {
-            Log.w(TAG, "Could not complete bootstrap", failure)
+        when (status.phase) {
+            BootstrapPhase.COMPLETE -> bootstrapHandled = true
+            BootstrapPhase.APP_INSTALLED -> try {
+                SystemdConnection.call(Methods.SystemdBootstrapComplete, Unit)
+                bootstrapHandled = true
+                Log.i(TAG, "Bootstrap complete")
+            } catch (failure: RpcException) {
+                Log.w(TAG, "Could not complete bootstrap", failure)
+            }
+            BootstrapPhase.FAILED -> Log.w(TAG, "Bootstrap failed: ${status.detail}")
+            else -> Unit
         }
     }
 }

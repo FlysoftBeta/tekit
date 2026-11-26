@@ -1,31 +1,57 @@
-#include <errno.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
-#include <sys/types.h>
 
-int cmdsrv_main(const char *token);
-int priv_main(const char *package_name, uid_t uid);
+#include "proto.h"
+
+int rootd_main(const char *token, const char *apk);
 
 static void usage(void) {
-    fprintf(stderr, "usage: tekit-cmdsrv --token <token>\n");
-    fprintf(stderr, "       tekit-cmdsrv --priv <package> <uid>\n");
+    fprintf(stderr, "usage: tekrootd --token <hex> --apk <absolute-path>\n");
+}
+
+static int is_hex_string(const char *value) {
+    size_t length = strlen(value);
+    if (length == 0 || length >= TK_MAX_SMALL_STRING) {
+        return 0;
+    }
+    for (size_t i = 0; i < length; i++) {
+        char character = value[i];
+        int is_digit = character >= '0' && character <= '9';
+        int is_lower = character >= 'a' && character <= 'f';
+        int is_upper = character >= 'A' && character <= 'F';
+        if (!is_digit && !is_lower && !is_upper) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int is_absolute_path(const char *value) {
+    size_t length = strlen(value);
+    if (length < 2 || length >= TK_MAX_PATH || value[0] != '/') {
+        return 0;
+    }
+    for (size_t i = 0; i < length; i++) {
+        unsigned char byte = (unsigned char)value[i];
+        if (byte < 0x20 || byte == 0x7f) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 int main(int argc, char **argv) {
-    if (argc == 3 && strcmp(argv[1], "--token") == 0 && argv[2][0] != '\0') {
-        return cmdsrv_main(argv[2]);
+    if (argc != 5 || strcmp(argv[1], "--token") != 0 || strcmp(argv[3], "--apk") != 0) {
+        usage();
+        return 2;
     }
-    if (argc == 4 && strcmp(argv[1], "--priv") == 0 && argv[2][0] != '\0') {
-        char *end = NULL;
-        errno = 0;
-        unsigned long uid = strtoul(argv[3], &end, 10);
-        if (errno != 0 || end == argv[3] || *end != '\0' || uid < 10000 || uid > 0x7fffffffUL) {
-            fprintf(stderr, "invalid uid: %s\n", argv[3]);
-            return 2;
-        }
-        return priv_main(argv[2], (uid_t)uid);
+    if (!is_hex_string(argv[2])) {
+        fprintf(stderr, "tekrootd: --token must be a non-empty hex string\n");
+        return 2;
     }
-    usage();
-    return 2;
+    if (!is_absolute_path(argv[4])) {
+        fprintf(stderr, "tekrootd: --apk must be an absolute path\n");
+        return 2;
+    }
+    return rootd_main(argv[2], argv[4]);
 }

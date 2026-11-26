@@ -1,13 +1,14 @@
 package app.tekit
 
 import android.app.Application
+import app.tekit.protocol.MdmApp
+import app.tekit.protocol.MdmAppRow
 import app.tekit.protocol.AppConfig
 import app.tekit.protocol.Catalog
 import app.tekit.protocol.CatalogApp
 import app.tekit.protocol.ErrorCode
-import app.tekit.protocol.MdmApp
-import app.tekit.protocol.MdmRemoteApp
 import app.tekit.protocol.Methods
+import app.tekit.protocol.PackageParams
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.WireJson
 import app.tekit.vpn.DeviceConfigStore
@@ -23,9 +24,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 
-/** Server and eng calls the App's product screen needs. All failures are [RpcException]. */
+/** Server and daemon calls the App's product screens need. All failures are [RpcException]. */
 internal class ProductRepository(private val application: Application) {
     private val installer = MdmInstaller(application)
+    private val localCatalog = LocalCatalog(application)
     private val http = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -46,103 +48,74 @@ internal class ProductRepository(private val application: Application) {
         merged.values.sortedBy { it.name.lowercase() }
     }
 
-    suspend fun managedPackages(): Set<String> =
-        EngConnection.call(Methods.EngMdmPackages, Unit).packages.toSet()
+    /** The rows teksystemd has in `mdmservice.APP_INFO`; the App manages those rows without a catalog. */
+    suspend fun managedRows(): List<MdmAppRow> = SystemdConnection.call(Methods.SystemdMdmApps, Unit)
 
-    suspend fun select(config: AppConfig, app: CatalogApp, displayName: String? = null) {
-        val apk = download(config, app)
+    /**
+     * Makes the APK available to the MITM at `files/apps/<md5>.apk` and installs it through the MDM
+     * service. The caller has already guaranteed that the subscription carries a readable APK.
+     */
+    suspend fun install(config: AppConfig, subscription: Subscription, apk: File, displayName: String? = null) {
         val record = MdmApp(
-            appId = app.appId,
-            name = displayName ?: app.name,
-            packageName = app.packageName,
-            downloadUrl = config.download.url(app.md5),
-            versionCode = app.versionCode,
-            versionName = app.versionName,
+            appId = subscription.appId,
+            name = displayName?.takeIf { it.isNotBlank() } ?: subscription.name,
+            packageName = subscription.packageName,
+            downloadUrl = config.download.url(subscription.md5),
+            versionCode = subscription.versionCode,
+            versionName = subscription.versionName,
             size = apk.length(),
-            rating = app.rating,
-            signature = app.signature,
-            md5 = app.md5,
+            rating = subscription.rating,
+            signature = subscription.signature,
+            md5 = subscription.md5,
         )
-        EngConnection.call(Methods.EngMdmUpsert, record)
-        remote(record, app.iconUrl)
-        installer.install(apk, app.md5)
+        SystemdConnection.call(Methods.SystemdMdmUpsert, record)
+        installer.install(apk, subscription.md5)
         installer.refreshWhitelist()
-    }
-
-    suspend fun upsert(app: MdmApp, apk: File) {
-        EngConnection.call(Methods.EngMdmUpsert, app)
-        remote(app, null)
-        installer.install(apk, app.md5)
-        installer.refreshWhitelist()
-    }
-
-    /** Writes REMOTE_APP_INFO for MDM policy consumers; install is App-driven. */
-    private suspend fun remote(app: MdmApp, iconUrl: String?) {
-        try {
-            EngConnection.call(
-                Methods.EngMdmRemote,
-                MdmRemoteApp(
-                    appId = app.appId.coerceAtLeast(1),
-                    name = app.name,
-                    packageName = app.packageName,
-                    iconUrl = iconUrl ?: "",
-                    downloadUrl = app.downloadUrl,
-                    size = app.size,
-                    versionCode = app.versionCode,
-                    versionName = app.versionName,
-                    rating = app.rating,
-                    appType = 1,
-                    forceInstall = 1,
-                    forceInstallRank = 0,
-                    type = 1,
-                ),
-            )
-        } catch (failure: RpcException) {
-            // The install path is App-driven; remote metadata is best-effort.
-        }
     }
 
     suspend fun remove(packageName: String) {
-        EngConnection.call(Methods.EngMdmRemove, app.tekit.protocol.PackageParams(packageName))
+        SystemdConnection.call(Methods.SystemdMdmRemove, PackageParams(packageName))
         installer.refreshWhitelist()
     }
 
-    private suspend fun download(config: AppConfig, app: CatalogApp): File = withContext(Dispatchers.IO) {
+    /** Returns the APK for [subscription], downloading it when it is not a locally imported one. */
+    suspend fun fetchApk(config: AppConfig, subscription: Subscription): File = withContext(Dispatchers.IO) {
+        if (subscription.local) {
+            return@withContext localCatalog.copyToApkDir(subscription.md5)
+        }
         val directory = DeviceConfigStore.apkDir(application)
         directory.mkdirs()
-        val target = directory.resolve("${app.md5}.apk")
-        if (target.isFile && target.length() == app.size) {
+        val target = directory.resolve("${subscription.md5}.apk")
+        if (target.isFile && target.length() == subscription.size) {
             val existing = try {
                 md5Hex(target)
             } catch (failure: IOException) {
                 null
             }
-            if (existing == app.md5) return@withContext target
+            if (existing == subscription.md5) return@withContext target
         }
 
-        val temp = directory.resolve("${app.md5}.apk.tmp")
+        val url = subscription.downloadUrl
+            ?: config.download.url(subscription.md5)
+        val temp = directory.resolve("${subscription.md5}.apk.tmp")
         try {
-            val request = Request.Builder()
-                .url((app.apkUrl ?: throw RpcException(
-                    ErrorCode.BAD_REQUEST,
-                    "catalog has no APK URL for ${app.packageName}",
-                )).toHttpUrl())
-                .build()
+            val request = Request.Builder().url(url.toHttpUrl()).build()
             http.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) throw httpError(response, request.url.toString())
-                temp.outputStream().use { output ->
-                    response.body.byteStream().copyTo(output)
-                }
+                temp.outputStream().use { output -> response.body.byteStream().copyTo(output) }
             }
             val actual = md5Hex(temp)
-            if (actual != app.md5) {
+            if (actual != subscription.md5) {
                 throw RpcException(
                     ErrorCode.IO_ERROR,
-                    "APK MD5 mismatch: server says ${app.md5}, downloaded $actual",
+                    "APK MD5 mismatch: server says ${subscription.md5}, downloaded $actual",
                 )
             }
-            if (temp.length() != app.size) {
-                throw RpcException(ErrorCode.IO_ERROR, "APK size mismatch: expected ${app.size}, got ${temp.length()}")
+            if (subscription.size > 0 && temp.length() != subscription.size) {
+                throw RpcException(
+                    ErrorCode.IO_ERROR,
+                    "APK size mismatch: expected ${subscription.size}, got ${temp.length()}",
+                )
             }
             if (!temp.renameTo(target)) {
                 target.delete()
@@ -151,7 +124,7 @@ internal class ProductRepository(private val application: Application) {
                 }
             }
         } catch (failure: IOException) {
-            throw RpcException(ErrorCode.IO_ERROR, "could not download ${app.packageName}: ${failure.message}", failure)
+            throw RpcException(ErrorCode.IO_ERROR, "could not download ${subscription.packageName}: ${failure.message}", failure)
         } finally {
             temp.delete()
         }
@@ -193,5 +166,4 @@ internal class ProductRepository(private val application: Application) {
         }
         return RpcException(code, "server answered ${response.code} for $url${detail?.let { ": $it" }.orEmpty()}")
     }
-
 }

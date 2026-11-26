@@ -1,86 +1,27 @@
 package app.tekit.daemon.common
 
-import android.net.LocalServerSocket
-import android.net.LocalSocket
-import android.os.SystemClock
-import android.system.ErrnoException
-import android.system.Os
-import android.system.OsConstants
-import android.util.Log
-import app.tekit.protocol.Endpoints
-import app.tekit.protocol.Frame
-import app.tekit.protocol.FrameTransport
-import app.tekit.protocol.PingResult
 import app.tekit.protocol.Role
-import app.tekit.protocol.StreamTransport
-import java.io.Closeable
-import java.io.FileDescriptor
-import java.io.IOException
+import java.io.File
 
 /** Facts about the current daemon process, shared by every role. */
 object DaemonEnv {
-    private val startedAt = SystemClock.elapsedRealtime()
-
     val pid: Int
-        get() = Os.getpid()
+        get() = android.system.Os.getpid()
 
     val uid: Int
-        get() = Os.getuid()
+        get() = android.system.Os.getuid()
 
-    /** The APK that app_process loaded us from; children are started from the same APK. */
-    val apkPath: String = System.getProperty("java.class.path")!!
+    /** The APK app_process loaded this process from. */
+    val apkPath: String = System.getProperty("java.class.path")
+        ?: throw IllegalStateException("java.class.path is not set; start through the teksystemd script")
 
-    fun hello(role: Role, token: String?): Frame.Hello =
-        Frame.Hello(role, Endpoints.PROTOCOL_VERSION, pid, uid, token)
-
-    fun ack(role: Role): Frame.HelloAck = Frame.HelloAck(role, pid, uid)
-
-    fun context(): String = try {
-        java.io.File("/proc/self/attr/current").readText().trim()
-    } catch (failure: java.io.IOException) {
-        ""
-    }
-
-    fun ping(role: Role): PingResult =
-        PingResult(role, pid, uid, SystemClock.elapsedRealtime() - startedAt, context())
-
-    fun tag(role: Role): String = "tekit-" + role.name.lowercase()
-}
-
-/**
- * Frames over a local socket. Closing shuts the socket down first: a native read blocked on
- * another thread is not woken by close(2) alone.
- */
-fun LocalSocket.transport(): FrameTransport =
-    StreamTransport(inputStream, outputStream, ::closeSocket)
-
-internal fun LocalSocket.closeSocket() = synchronized(this) {
-    shutdownAndClose(fileDescriptor, this)
-}
-
-internal fun LocalServerSocket.closeSocket() = synchronized(this) {
-    shutdownAndClose(fileDescriptor, this)
-}
-
-private fun shutdownAndClose(descriptor: FileDescriptor?, socket: Closeable) {
-    try {
-        if (descriptor != null && descriptor.valid()) {
-            Os.shutdown(descriptor, OsConstants.SHUT_RDWR)
+    /** Kernel process name (`prctl`/`--nice-name`); used to verify the peer. */
+    val processName: String
+        get() = try {
+            File("/proc/self/comm").readText().trim()
+        } catch (failure: java.io.IOException) {
+            ""
         }
-    } catch (e: ErrnoException) {
-        if (e.errno != OsConstants.ENOTCONN) throw IOException(e)
-    } finally {
-        socket.close()
-    }
-}
 
-internal inline fun closeWithLog(name: String, tag: String, close: () -> Unit) {
-    try {
-        close()
-    } catch (failure: IOException) {
-        Log.w(tag, "Could not close $name", failure)
-    }
+    fun tag(role: Role): String = role.processName
 }
-
-val LocalSocket.peerUid: Int
-    get() = peerCredentials.uid

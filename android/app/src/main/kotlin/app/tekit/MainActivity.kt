@@ -36,6 +36,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.tekit.ui.TekitTheme
 
@@ -50,7 +51,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             TekitTheme {
-                TekitApp(pendingApk = pendingApk, onApkConsumed = { pendingApk = null })
+                Root(pendingApk = pendingApk, onApkConsumed = { pendingApk = null })
             }
         }
     }
@@ -73,10 +74,9 @@ class MainActivity : ComponentActivity() {
 private enum class Tab(@StringRes val label: Int, @DrawableRes val icon: Int) {
     HOME(R.string.tab_home, R.drawable.ic_home),
     APPS(R.string.tab_apps, R.drawable.ic_apps),
-    PROXY(R.string.tab_proxy, R.drawable.ic_proxy),
 }
 
-private enum class Detail { ENVIRONMENT, SETTINGS, MIHOMO }
+private enum class Detail { ENVIRONMENT, SETTINGS }
 
 private val tabSaver = Saver<Tab, String>(
     save = { it.name },
@@ -88,27 +88,46 @@ private val detailSaver = Saver<Detail?, String>(
     restore = { value -> Detail.entries.firstOrNull { it.name == value } },
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TekitApp(pendingApk: Uri?, onApkConsumed: () -> Unit) {
-    var tab by rememberSaveable(stateSaver = tabSaver) { mutableStateOf(Tab.HOME) }
-    var detail by rememberSaveable(stateSaver = detailSaver) { mutableStateOf<Detail?>(null) }
+private fun Root(pendingApk: Uri?, onApkConsumed: () -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val gate: PermissionGateViewModel = viewModel()
+    val gateState by gate.state.collectAsStateWithLifecycle()
     val apps: AppListViewModel = viewModel()
-    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) apps.importLocalApk(uri)
-    }
     LaunchedEffect(Unit) {
         EngineerModeActivation.refreshEnabled(context)
         StartupCoordinator.start(context)
     }
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) EngineerModeActivation.refreshEnabled(context)
+            if (event == Lifecycle.Event.ON_RESUME) {
+                EngineerModeActivation.refreshEnabled(context)
+                gate.refresh()
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(gateState.daemonConnected) {
+        if (gateState.daemonConnected) gate.refresh()
+    }
+    val enterMain = gateState.snapshot?.satisfied == true &&
+        (!gateState.daemonConnected || gateState.fromDaemon)
+    if (enterMain) {
+        TekitApp(pendingApk = pendingApk, onApkConsumed = onApkConsumed, apps = apps)
+    } else {
+        PermissionGateScreen(gate)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TekitApp(pendingApk: Uri?, onApkConsumed: () -> Unit, apps: AppListViewModel) {
+    var tab by rememberSaveable(stateSaver = tabSaver) { mutableStateOf(Tab.HOME) }
+    var detail by rememberSaveable(stateSaver = detailSaver) { mutableStateOf<Detail?>(null) }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) apps.importLocalApk(uri)
     }
     LaunchedEffect(pendingApk) {
         if (pendingApk != null) {
@@ -120,31 +139,37 @@ private fun TekitApp(pendingApk: Uri?, onApkConsumed: () -> Unit) {
     }
     when (detail) {
         Detail.ENVIRONMENT -> EnvironmentScreen(onBack = { detail = null })
-        Detail.MIHOMO -> MihomoScreen(onBack = { detail = null })
-        Detail.SETTINGS -> SettingsScreen(onBack = { detail = null })
+        Detail.SETTINGS -> SettingsScreen(
+            onBack = { detail = null },
+            onEnvironment = { detail = Detail.ENVIRONMENT },
+        )
         null -> Scaffold(
             topBar = {
-                when (tab) {
-                    Tab.HOME -> TopAppBar(title = { Text(stringResource(R.string.app_name)) })
-                    Tab.APPS -> TopAppBar(
-                        title = { Text(stringResource(R.string.apps_title)) },
-                        actions = {
+                TopAppBar(
+                    title = {
+                        Text(
+                            stringResource(
+                                if (tab == Tab.HOME) R.string.app_name else R.string.apps_title,
+                            ),
+                        )
+                    },
+                    actions = {
+                        if (tab == Tab.APPS) {
                             IconButton(onClick = { importLauncher.launch(arrayOf(APK_MIME_TYPE)) }) {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_add),
                                     contentDescription = stringResource(R.string.apps_install_apk),
                                 )
                             }
-                            IconButton(onClick = { detail = Detail.SETTINGS }) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_settings),
-                                    contentDescription = stringResource(R.string.apps_open_settings),
-                                )
-                            }
-                        },
-                    )
-                    Tab.PROXY -> TopAppBar(title = { Text(stringResource(R.string.proxy_title)) })
-                }
+                        }
+                        IconButton(onClick = { detail = Detail.SETTINGS }) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_settings),
+                                contentDescription = stringResource(R.string.apps_open_settings),
+                            )
+                        }
+                    },
+                )
             },
             bottomBar = {
                 NavigationBar {
@@ -164,12 +189,9 @@ private fun TekitApp(pendingApk: Uri?, onApkConsumed: () -> Unit) {
                     Tab.HOME -> HomeScreen(
                         apps = apps,
                         onApps = { tab = Tab.APPS },
-                        onProxy = { tab = Tab.PROXY },
                         onEnvironment = { detail = Detail.ENVIRONMENT },
-                        onSettings = { detail = Detail.SETTINGS },
                     )
                     Tab.APPS -> AppsScreen(apps = apps)
-                    Tab.PROXY -> ProxyScreen(onMihomo = { detail = Detail.MIHOMO })
                 }
             }
         }

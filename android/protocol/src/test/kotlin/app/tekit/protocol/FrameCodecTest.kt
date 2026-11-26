@@ -1,4 +1,4 @@
-package app.tekit.protocol
+﻿package app.tekit.protocol
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -19,8 +19,8 @@ class FrameCodecTest {
     @Test
     fun roundTripsEveryFrameSubtype() {
         val frames = listOf(
-            Frame.Hello(Role.ENG, Endpoints.PROTOCOL_VERSION, 42, 2000, null),
-            Frame.HelloAck(Role.ADB, 43, 2000),
+            Frame.Hello(Role.SYSTEMD, Endpoints.PROTOCOL_VERSION, 42, 2000, null),
+            Frame.HelloAck(Role.ROOTD, 43, 2000),
             Frame.Request(4_294_967_296L, "test.echo", buildJsonObject { put("text", "caf\u00e9") }),
             Frame.Response(4_294_967_296L, JsonNull),
             Frame.Failure(12, RpcError(ErrorCode.NOT_FOUND, "missing")),
@@ -42,7 +42,7 @@ class FrameCodecTest {
 
     @Test
     fun rejectsMissingNullableField() {
-        assertMalformed("""{"type":"hello","role":"eng","protocolVersion":1,"pid":42,"uid":2000}""")
+        assertMalformed("""{"type":"hello","role":"systemd","protocolVersion":1,"pid":42,"uid":2000}""")
     }
 
     @Test

@@ -1,18 +1,31 @@
 'use strict';
 
 // Loads `data/config/installer.json`. The file is the only configuration source:
-// there are no command-line arguments. Relative paths in the config would resolve
-// against the file's directory, but the installer has no path fields.
+// there are no command-line arguments. The whole appConfig object is copied into
+// the device's state/bootstrap.json; catalogs may be empty (a device without a
+// catalog is supported), while download/mitm/mocks are optional and default to
+// the App's compiled-in values when omitted.
 
 const fs = require('node:fs');
 const path = require('node:path');
 
 const CONFIG_RELATIVE_PATH = path.join('data', 'config', 'installer.json');
 const CONFIG_FIELDS = new Set(['appConfig']);
-const APP_CONFIG_FIELDS = new Set(['catalogs', 'download', 'mitm']);
+const APP_CONFIG_FIELDS = new Set(['catalogs', 'download', 'mitm', 'mocks']);
+const DOWNLOAD_FIELDS = new Set(['scheme', 'host', 'pathPrefix']);
+const MITM_FIELDS = new Set(['certs']);
+const CERT_FIELDS = new Set(['hostPattern', 'pem']);
+const MOCK_FIELDS = new Set(['teaManage', 'userStrategy', 'devStrategy', 'wobSite', 'appSite']);
 
 function isObject(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function rejectUnknownFields(object, allowed, field) {
+    const unknown = Object.keys(object).filter((key) => !allowed.has(key));
+    if (unknown.length > 0) {
+        throw new Error(`${field} 含未知字段: ${unknown.join(', ')}`);
+    }
 }
 
 function normalizeUrl(value, field) {
@@ -63,47 +76,71 @@ function findConfigPath(options) {
     throw new Error(`找不到配置文件 ${CONFIG_RELATIVE_PATH}；已检查:\n  ${candidates.join('\n  ')}`);
 }
 
-function normalizeAppConfig(raw) {
-    const object = raw;
-    if (!isObject(object)) throw new Error('config.appConfig 必须是 JSON 对象');
-    const unknown = Object.keys(object).filter((key) => !APP_CONFIG_FIELDS.has(key));
-    if (unknown.length > 0) {
-        throw new Error(`config.appConfig 含未知字段: ${unknown.join(', ')}`);
-    }
-    if (!Array.isArray(object.catalogs) || object.catalogs.length === 0) {
-        throw new Error('config.appConfig.catalogs 必须是非空数组');
-    }
-    const catalogs = object.catalogs.map((value, index) =>
-        normalizeUrl(value, `config.appConfig.catalogs[${index}]`));
-    const appConfig = { catalogs };
-    if (object.download !== undefined) {
-        if (!isObject(object.download)) throw new Error('config.appConfig.download 必须是 JSON 对象');
-        appConfig.download = {
-            scheme: stringValue(object.download.scheme, 'config.appConfig.download.scheme'),
-            host: stringValue(object.download.host, 'config.appConfig.download.host'),
-            pathPrefix: stringValue(object.download.pathPrefix, 'config.appConfig.download.pathPrefix'),
-        };
-    }
-    if (object.mitm !== undefined) {
-        if (!isObject(object.mitm) || !Array.isArray(object.mitm.certs)) {
-            throw new Error('config.appConfig.mitm 必须包含 certs 数组');
-        }
-        appConfig.mitm = {
-            certs: object.mitm.certs.map((cert, index) => {
-                if (!isObject(cert)) throw new Error(`config.appConfig.mitm.certs[${index}] 必须是 JSON 对象`);
-                return {
-                    hostPattern: stringValue(cert.hostPattern, `config.appConfig.mitm.certs[${index}].hostPattern`),
-                    pem: stringValue(cert.pem, `config.appConfig.mitm.certs[${index}].pem`),
-                };
-            }),
-        };
-    }
-    return appConfig;
-}
-
 function stringValue(value, field) {
     if (typeof value !== 'string' || value === '') throw new Error(`${field} 必须是非空字符串`);
     return value;
+}
+
+function normalizeCatalogs(raw) {
+    if (raw === undefined) {
+        return [];
+    }
+    if (!Array.isArray(raw)) {
+        throw new Error('config.appConfig.catalogs 必须是数组（可以为空）');
+    }
+    return raw.map((value, index) => normalizeUrl(value, `config.appConfig.catalogs[${index}]`));
+}
+
+function normalizeDownload(raw) {
+    if (!isObject(raw)) throw new Error('config.appConfig.download 必须是 JSON 对象');
+    rejectUnknownFields(raw, DOWNLOAD_FIELDS, 'config.appConfig.download');
+    return {
+        scheme: stringValue(raw.scheme, 'config.appConfig.download.scheme'),
+        host: stringValue(raw.host, 'config.appConfig.download.host'),
+        pathPrefix: stringValue(raw.pathPrefix, 'config.appConfig.download.pathPrefix'),
+    };
+}
+
+function normalizeMitm(raw) {
+    if (!isObject(raw)) throw new Error('config.appConfig.mitm 必须是 JSON 对象');
+    rejectUnknownFields(raw, MITM_FIELDS, 'config.appConfig.mitm');
+    if (!Array.isArray(raw.certs)) {
+        throw new Error('config.appConfig.mitm.certs 必须是数组');
+    }
+    return {
+        certs: raw.certs.map((cert, index) => {
+            const field = `config.appConfig.mitm.certs[${index}]`;
+            if (!isObject(cert)) throw new Error(`${field} 必须是 JSON 对象`);
+            rejectUnknownFields(cert, CERT_FIELDS, field);
+            return {
+                hostPattern: stringValue(cert.hostPattern, `${field}.hostPattern`),
+                pem: stringValue(cert.pem, `${field}.pem`),
+            };
+        }),
+    };
+}
+
+function normalizeMocks(raw) {
+    if (!isObject(raw)) throw new Error('config.appConfig.mocks 必须是 JSON 对象');
+    rejectUnknownFields(raw, MOCK_FIELDS, 'config.appConfig.mocks');
+    const mocks = {};
+    for (const [key, value] of Object.entries(raw)) {
+        if (typeof value !== 'boolean') {
+            throw new Error(`config.appConfig.mocks.${key} 必须是布尔值`);
+        }
+        mocks[key] = value;
+    }
+    return mocks;
+}
+
+function normalizeAppConfig(raw) {
+    if (!isObject(raw)) throw new Error('config.appConfig 必须是 JSON 对象');
+    rejectUnknownFields(raw, APP_CONFIG_FIELDS, 'config.appConfig');
+    const appConfig = { catalogs: normalizeCatalogs(raw.catalogs) };
+    if (raw.download !== undefined) appConfig.download = normalizeDownload(raw.download);
+    if (raw.mitm !== undefined) appConfig.mitm = normalizeMitm(raw.mitm);
+    if (raw.mocks !== undefined) appConfig.mocks = normalizeMocks(raw.mocks);
+    return appConfig;
 }
 
 function normalizeConfig(raw) {

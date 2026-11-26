@@ -1,5 +1,6 @@
 plugins {
     alias(libs.plugins.android.library)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 android {
@@ -11,7 +12,7 @@ android {
         minSdk = 28
         externalNativeBuild {
             cmake {
-                targets += "tekit-cmdsrv"
+                targets += "tekrootd"
                 abiFilters += listOf("arm64-v8a", "x86_64")
             }
         }
@@ -35,17 +36,17 @@ kotlin.compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.J
 val prepareDebugNative = tasks.register<Copy>("prepareDebugNative") {
     dependsOn("externalNativeBuildDebug")
     from(layout.buildDirectory.dir("native")) {
-        include("*/tekit-cmdsrv")
+        include("*/tekrootd")
     }
-    into(layout.buildDirectory.dir("native-assets/debug/cmdsrv"))
+    into(layout.buildDirectory.dir("native-assets/debug/tekrootd"))
 }
 
 val prepareReleaseNative = tasks.register<Copy>("prepareReleaseNative") {
     dependsOn("externalNativeBuildRelease")
     from(layout.buildDirectory.dir("native")) {
-        include("*/tekit-cmdsrv")
+        include("*/tekrootd")
     }
-    into(layout.buildDirectory.dir("native-assets/release/cmdsrv"))
+    into(layout.buildDirectory.dir("native-assets/release/tekrootd"))
 }
 
 tasks.configureEach {

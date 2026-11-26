@@ -5,10 +5,26 @@
 #include <stdint.h>
 #include <sys/types.h>
 
-#define TK_MAX_FRAME (1u << 20)
-#define TK_MAX_STRING 65535u
+/*
+ * The tekrootd control protocol: a 4-byte big-endian length followed by the payload. The first
+ * payload byte is the frame type. All integers are big-endian; str is a u16 length plus UTF-8;
+ * blob is a u32 length plus bytes.
+ */
 
-/* Frame types. A frame is a 4-byte big-endian length followed by this payload. */
+/* Must equal app.tekit.protocol.Endpoints.PROTOCOL_VERSION. */
+#define TK_PROTOCOL_VERSION 2
+
+/* Inbound frames are capped at 1 MiB; a response may carry a 4 MiB file body or an 8 MiB helper
+ * reply, so outbound messages and helper reads allow up to 8 MiB. */
+#define TK_MAX_FRAME (1u << 20)
+#define TK_MAX_FILE_BYTES (4u << 20)
+#define TK_MAX_RESPONSE (8u << 20)
+#define TK_MAX_MESSAGE (TK_MAX_RESPONSE + 4096u)
+#define TK_MAX_STRING 65535u
+#define TK_MAX_PATH 1024u
+#define TK_MAX_SMALL_STRING 512u
+#define TK_MAX_ERROR 4096u
+
 enum {
     TK_FRAME_HELLO = 1,
     TK_FRAME_HELLO_ACK = 2,
@@ -16,13 +32,46 @@ enum {
     TK_FRAME_RESPONSE = 4,
     TK_FRAME_ERROR = 5,
     TK_FRAME_EVENT = 6,
-    TK_FRAME_PRIV_HELLO = 7,
-    TK_FRAME_PRIV_REQUEST = 8,
-    TK_FRAME_PRIV_RESPONSE = 9,
 };
 
 enum {
-    TK_EVT_PRIV_EXIT = 1,
+    TK_EVT_HELPER_EXIT = 1,
+};
+
+enum {
+    TK_OP_PING = 0,
+    TK_OP_OPEN_HELPER = 1,
+    TK_OP_CLOSE_HELPER = 2,
+    TK_OP_LIST_HELPERS = 3,
+    TK_OP_FORWARD = 4,
+    TK_OP_FILE = 5,
+    TK_OP_ROOT_OP = 6,
+    TK_OP_RESPAWN_SYSTEMD = 7,
+    TK_OP_SHUTDOWN = 8,
+};
+
+enum {
+    TK_ROLE_FILED = 0,
+    TK_ROLE_MDMSTORE = 1,
+    TK_ROLE_MDMSERVICE = 2,
+    TK_ROLE_COUNT = 3,
+};
+
+enum {
+    TK_FILE_WRITE = 0,
+    TK_FILE_READ = 1,
+    TK_FILE_MKDIR = 2,
+    TK_FILE_RENAME = 3,
+    TK_FILE_REMOVE = 4,
+    TK_FILE_CHMOD = 5,
+    TK_FILE_STAT = 6,
+};
+
+enum {
+    TK_ROOT_SETTINGS_PUT_SECURE = 0,
+    TK_ROOT_APPOPS_SET = 1,
+    TK_ROOT_START_APP = 2,
+    TK_ROOT_READ_FILE_AS_UID = 3,
 };
 
 /* Error codes are shared with the Kotlin protocol.ErrorCode enum by name; keep the order. */
@@ -56,6 +105,7 @@ int tk_put_u32(tk_buf *buf, uint32_t value);
 int tk_put_u64(tk_buf *buf, uint64_t value);
 int tk_put_str(tk_buf *buf, const char *value);
 int tk_put_blob(tk_buf *buf, const void *data, uint32_t length);
+int tk_put_bytes(tk_buf *buf, const void *data, size_t length);
 
 int tk_get_u8(const uint8_t **cursor, size_t *remaining, uint8_t *value);
 int tk_get_u16(const uint8_t **cursor, size_t *remaining, uint16_t *value);
@@ -64,16 +114,20 @@ int tk_get_u64(const uint8_t **cursor, size_t *remaining, uint64_t *value);
 int tk_get_str(const uint8_t **cursor, size_t *remaining, char *out, size_t out_size);
 int tk_get_blob(const uint8_t **cursor, size_t *remaining, const uint8_t **data, uint32_t *length);
 
-/* Read one frame. Returns 1 on a frame, 0 on timeout, -1 on EOF/error. */
+/* Read one length-prefixed frame: 1 on a frame, 0 on timeout, -1 on EOF/error, -2 when the
+ * declared length exceeds max_length (the stream must then be dropped). */
 int tk_read_frame(int fd, tk_buf *buf, int timeout_ms);
+int tk_read_frame_limited(int fd, tk_buf *buf, int timeout_ms, size_t max_length);
+
+/* Write a frame; every write is one 4-byte length plus the buffer contents. */
 int tk_write_frame(int fd, const tk_buf *buf);
+int tk_send_frame(int fd, const void *data, size_t length);
+
 int tk_write_error(int fd, uint32_t id, uint16_t code, const char *message);
+int tk_write_response(int fd, uint32_t id, const void *body, size_t length);
 int tk_write_event(int fd, uint8_t event, const tk_buf *payload);
 
-/* Reads /proc/self/attr/current without libselinux. */
-void tk_read_context(char *out, size_t out_size);
-int tk_frame_start(tk_buf *buf, uint8_t type, uint32_t id);
-int tk_send(int fd, const void *data, size_t length);
-int tk_recv(int fd, void *data, size_t length);
+/* Reads /proc/self/comm, e.g. "tekrootd". */
+void tk_read_process_name(char *out, size_t out_size);
 
 #endif

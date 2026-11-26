@@ -1,9 +1,10 @@
 package app.tekit.mitm
 
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.MockToggles
 import app.tekit.protocol.RpcException
 import java.io.File
-import java.net.URLDecoder
 
 /**
  * Routes for the OEM MDM cloud API. They are shared by the external boot network and by the VPN
@@ -12,43 +13,115 @@ import java.net.URLDecoder
  */
 object BuiltinMitm {
     private const val JSON = "application/json; charset=utf-8"
+
+    /** The network module's own responses use the compact content type the OEM clients expect. */
+    private const val JSON_COMPACT = "application/json;charset=utf-8"
     private const val MDM_OK = """{"message":"","class":"com.iflytek.edu.mdm.model.ResultModel","status":"200"}"""
     private const val BIGDATA_OK = """{"code":200,"message":"","data":""}"""
-    private const val MDM_HOST = "api.changyan.com"
+    private const val MDM_HOST = Endpoints.NETWORK_HOST
     private const val QUERY_APPLICATION_PATH = "/mdm/dev/queryApplicationByConditionV7"
+    private const val STATUS_PATH = Endpoints.PRIVATE_API_PATH + "/status"
+
+    /** The device role's answer to the network reachability check; the boot role answers on 44752. */
+    private val DEVICE_STATUS = """{"network":"${Endpoints.NETWORK_STATUS_REQUIRED_NETWORK}","role":"device","version":1}"""
 
     /**
-     * The built-in routes. [updateWindow] reports whether the MDM system update window is open.
-     * The application query is rejected while it is closed; while it is open only the unscoped
-     * list query passes through, a form body carrying `userId` stays rejected.
+     * The fixed mock endpoints. Each one is served from `assets/mock` on the device while its
+     * toggle is on; a toggle that is off lets the request reach the origin.
      */
-    fun routes(updateWindow: () -> Boolean): RouteTable = RouteTable(
-        listOf(
-            Route(MDM_HOST, "/mdm/sendMessageV3", RouteAction.Mock(200, JSON, MDM_OK)),
-            Route(MDM_HOST, "/mdm/checkCodeV3", RouteAction.Mock(200, JSON, MDM_OK)),
-            Route(MDM_HOST, "/mdm/dev/insertViolationRecord", RouteAction.Mock(200, JSON, MDM_OK)),
-            Route(MDM_HOST, "/mdm/uploadViolationV4", RouteAction.Mock(200, JSON, MDM_OK)),
-            Route(
-                MDM_HOST,
-                QUERY_APPLICATION_PATH,
-                RouteAction.Handler("queryApplication") { request ->
-                    val passesThrough = updateWindow() && !request.hasFormField("userId")
-                    if (passesThrough) null else textResponse(403, "Forbidden")
-                },
-            ),
-            Route("dcp.changyan.com", "/dcp-upload/upload", RouteAction.Mock(200, JSON, BIGDATA_OK)),
-        ),
+    private data class MockEndpoint(
+        val path: String,
+        val asset: String,
+        val enabled: (MockToggles) -> Boolean,
+    )
+
+    private val MOCK_ENDPOINTS = listOf(
+        MockEndpoint("/mdm/teaManage/getTeaManageData", "teamanage.json", MockToggles::teaManage),
+        MockEndpoint("/mdm/getUserStrategyListV4", "user.json", MockToggles::userStrategy),
+        MockEndpoint("/mdm/getDevStrategyListV4", "dev.json", MockToggles::devStrategy),
+        MockEndpoint("/mdm/site/getLatestWOBSiteListV6", "wob.json", MockToggles::wobSite),
+        MockEndpoint("/mdm/site/getAppSiteV1", "appsite.json", MockToggles::appSite),
+    )
+
+    /**
+     * The device-side routes. [mocks] is read per request so a settings change applies without
+     * restarting the VPN, [mockBody] returns a mock asset's text, and [v7Recorder] receives the form
+     * body of every application-list query (the App replays the latest one directly).
+     */
+    fun routes(
+        mocks: () -> MockToggles = { MockToggles() },
+        mockBody: (String) -> String? = { null },
+        v7Recorder: (ByteArray) -> Unit = {},
+    ): RouteTable = RouteTable(
+        buildList {
+            addAll(mdmControlRoutes)
+            add(queryApplicationRoute(v7Recorder))
+            add(statusRoute())
+            addAll(mockRoutes(mocks, mockBody))
+            add(Route("dcp.changyan.com", "/dcp-upload/upload", RouteAction.Mock(200, JSON, BIGDATA_OK)))
+        },
     )
 
     /**
      * Adds the APK download route next to [routes]. The MDM app downloads
      * `<prefix><md5>.apk` from [host]; the file comes from [files].
      */
-    fun withApk(host: String, prefix: String, files: ApkFiles, updateWindow: () -> Boolean): RouteTable {
+    fun withApk(
+        host: String,
+        prefix: String,
+        files: ApkFiles,
+        mocks: () -> MockToggles = { MockToggles() },
+        mockBody: (String) -> String? = { null },
+        v7Recorder: (ByteArray) -> Unit = {},
+    ): RouteTable {
         if (host.isBlank() || !prefix.startsWith('/') || !prefix.endsWith('/')) {
             throw RpcException(ErrorCode.BAD_REQUEST, "invalid APK route: $host$prefix")
         }
-        return RouteTable(routes(updateWindow).routes + apkRoute(host, prefix, files))
+        return RouteTable(routes(mocks, mockBody, v7Recorder).routes + apkRoute(host, prefix, files))
+    }
+
+    private val mdmControlRoutes = listOf(
+        Route(MDM_HOST, "/mdm/sendMessageV3", RouteAction.Mock(200, JSON, MDM_OK)),
+        Route(MDM_HOST, "/mdm/checkCodeV3", RouteAction.Mock(200, JSON, MDM_OK)),
+        Route(MDM_HOST, "/mdm/dev/insertViolationRecord", RouteAction.Mock(200, JSON, MDM_OK)),
+        Route(MDM_HOST, "/mdm/uploadViolationV4", RouteAction.Mock(200, JSON, MDM_OK)),
+    )
+
+    /** The app list query is never answered on the device; it is rejected and recorded instead. */
+    private fun queryApplicationRoute(v7Recorder: (ByteArray) -> Unit) =
+        Route(
+            MDM_HOST,
+            QUERY_APPLICATION_PATH,
+            RouteAction.Handler("queryApplicationV7") { request ->
+                v7Recorder(request.body)
+                textResponse(403, "Forbidden")
+            },
+        )
+
+    private fun statusRoute() = Route(
+        MDM_HOST,
+        STATUS_PATH,
+        RouteAction.Handler("networkStatus") { request ->
+            if (request.method == "GET") {
+                textResponse(200, DEVICE_STATUS, JSON_COMPACT)
+            } else {
+                textResponse(405, "Method Not Allowed")
+            }
+        },
+    )
+
+    private fun mockRoutes(
+        mocks: () -> MockToggles,
+        mockBody: (String) -> String?,
+    ): List<Route> = MOCK_ENDPOINTS.map { endpoint ->
+        Route(
+            MDM_HOST,
+            endpoint.path,
+            RouteAction.Handler("mock:${endpoint.asset}") { _ ->
+                val body = if (endpoint.enabled(mocks())) mockBody(endpoint.asset) else null
+                body?.let { textResponse(200, it, JSON_COMPACT) }
+            },
+        )
     }
 
     private fun apkRoute(host: String, prefix: String, files: ApkFiles): Route {
@@ -83,14 +156,4 @@ object BuiltinMitm {
 /** Locates a locally cached APK by the MD5 in its download URL. */
 fun interface ApkFiles {
     fun find(md5: String): File?
-}
-
-/** True when the URL-encoded form body contains a field named [name], whatever its value. */
-private fun MitmRequest.hasFormField(name: String): Boolean =
-    String(body, Charsets.UTF_8).split('&').any { field -> decodeFormName(field.substringBefore('=')) == name }
-
-private fun decodeFormName(field: String): String = try {
-    URLDecoder.decode(field, "UTF-8")
-} catch (_: IllegalArgumentException) {
-    field
 }

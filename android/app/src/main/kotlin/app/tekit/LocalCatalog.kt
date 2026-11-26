@@ -30,9 +30,10 @@ internal data class LocalApk(
     val icon: ImageBitmap?,
 )
 
-/** The user-imported APK catalog under `files/local-catalog`; file names are the APK MD5. */
+/** The user-imported APK catalog under device-protected `files/local-catalog`; file names are the APK MD5. */
 internal class LocalCatalog(private val context: Context) {
-    private val directory: File get() = context.filesDir.resolve(DIRECTORY)
+    private val storage = context.createDeviceProtectedStorageContext()
+    private val directory: File get() = storage.filesDir.resolve(DIRECTORY)
 
     /** Blocking; call on an IO dispatcher. Files that no longer parse are skipped. */
     fun list(): List<LocalApk> {
@@ -167,19 +168,19 @@ internal class LocalCatalog(private val context: Context) {
         }
     }
 
-    private fun Drawable.toImageBitmap(): ImageBitmap {
-        if (this is BitmapDrawable) return bitmap.asImageBitmap()
-        val width = intrinsicWidth.takeIf { it > 0 } ?: ICON_SIZE
-        val height = intrinsicHeight.takeIf { it > 0 } ?: ICON_SIZE
-        val bitmap = createBitmap(width, height)
-        setBounds(0, 0, width, height)
-        draw(Canvas(bitmap))
-        return bitmap.asImageBitmap()
-    }
-
     private companion object {
         const val TAG = "LocalCatalog"
         const val DIRECTORY = "local-catalog"
-        const val ICON_SIZE = 96
     }
+}
+
+/** Renders any drawable into a Compose bitmap so installed and packaged icons look the same. */
+internal fun Drawable.toImageBitmap(): ImageBitmap {
+    if (this is BitmapDrawable) return bitmap.asImageBitmap()
+    val width = intrinsicWidth.takeIf { it > 0 } ?: 96
+    val height = intrinsicHeight.takeIf { it > 0 } ?: 96
+    val bitmap = createBitmap(width, height)
+    setBounds(0, 0, width, height)
+    draw(Canvas(bitmap))
+    return bitmap.asImageBitmap()
 }

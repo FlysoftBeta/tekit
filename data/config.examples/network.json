@@ -1,0 +1,14 @@
+{
+  "listen": {
+    "httpPort": null,
+    "httpsPort": 443,
+    "privatePort": 44752
+  },
+  "mocks": {
+    "teaManage": true,
+    "userStrategy": true,
+    "devStrategy": true,
+    "wobSite": true,
+    "appSite": true
+  }
+}

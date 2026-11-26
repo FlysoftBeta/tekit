@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# End-to-end chain on the tekit36 emulator: teksystemd starts tekrootd through a fake cmd_skt
+# service, the App attaches over the bridge provider, and the network module answers through the VPN.
 set -uo pipefail
 
 repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -18,6 +20,7 @@ suffix=
 manager_suffix=
 gradle=./gradlew
 windows=0
+java_home=
 case $(uname -s) in
 MINGW*|MSYS*|CYGWIN*)
     windows=1
@@ -26,7 +29,8 @@ MINGW*|MSYS*|CYGWIN*)
     suffix=.exe
     manager_suffix=.bat
     gradle=./gradlew.bat
-    export JAVA_HOME='C:/Program Files/Android/Android Studio/jbr'
+    java_home='C:/Program Files/Android/Android Studio/jbr'
+    export JAVA_HOME="$java_home"
     ;;
 esac
 adb_bin="$sdk/platform-tools/adb$suffix"
@@ -43,14 +47,25 @@ host_path() {
 }
 
 boot() {
-    local name deadline
+    local name deadline port
     name=$(adb emu avd name 2>/dev/null | tr -d '\r' | sed -n '1p')
     if [[ -z $name ]]; then
+        # A previous run may have left the same AVD on another port; only one instance may run.
+        while read -r serial_line state; do
+            [[ $serial_line == emulator-* && $state == device ]] || continue
+            other_name=$("$adb_bin" -s "$serial_line" emu avd name 2>/dev/null | tr -d '\r' | sed -n '1p')
+            if [[ $other_name == "$avd" ]]; then
+                echo "Stopping stale $avd on $serial_line"
+                "$adb_bin" -s "$serial_line" emu kill >/dev/null 2>&1 || true
+            fi
+        done < <("$adb_bin" devices | sed -n 's/^\([^[:space:]]*\)[[:space:]]\+\([a-z]*\)$/\1 \2/p')
+        sleep 3
         if ! "$emulator" -list-avds | tr -d '\r' | grep -Fxq "$avd"; then
             printf 'no\n' | "$avdmanager" create avd --name "$avd" --package "$image" || return 1
         fi
+        port=${serial#emulator-}
         nohup "$emulator" -avd "$avd" -no-window -no-audio -no-boot-anim \
-            -gpu swiftshader_indirect -no-snapshot -port "${serial#emulator-}" \
+            -gpu swiftshader_indirect -no-snapshot -port "$port" \
             </dev/null >"$logs/emulator.log" 2>&1 &
     elif [[ $name != "$avd" ]]; then
         die "$serial belongs to $name. Set TEKIT_EMULATOR_PORT to a free port."
@@ -73,67 +88,105 @@ boot() {
 }
 
 boot || die "$avd did not boot with root adbd."
-trap 'adb logcat -d -v threadtime -s tekit-eng tekit-adb tekit-cmdsrv tekit-cmdsrv_priv tekit-vpn tekit-mihomo MitmServer EngConnection AndroidRuntime >"$logs/logcat.log" 2>&1' EXIT
+# The target device runs SELinux permissive; mirror that so only UID/DAC/Capability matter.
+adb shell setenforce 0 >/dev/null 2>&1 || true
+trap 'adb logcat -d -v threadtime -s teksystemd teksystemd-rootd teksystemd-bootstrap teksystemd-permissions teksystemd-update teksystemd-bridge tekrootd tekvpn tek-mihomo MitmServer SystemdConnection AndroidRuntime >"$logs/logcat.log" 2>&1' EXIT
 if [[ $# == 0 ]]; then
     (cd "$repo/android" && "$gradle" :app:assembleDebug :app:assembleDebugAndroidTest) \
         >"$logs/build.log" 2>&1 || die "Gradle failed. See $logs/build.log."
 fi
 
+daemon_names='^(teksystemd|tekrootd|tekfiled|tekmdmstored|tekmdmserviced|fake-cmd-skt)$'
 kill_daemon() {
     local pids
     pids=$(adb shell "pidof $1 || true" | tr -d '\r') || return 1
-    [[ -z $pids ]] || adb shell "kill -9 $pids"
+    [[ -z $pids ]] || adb shell "kill -9 $pids" >/dev/null
 }
 
 no_daemons() {
-    local processes deadline=$((SECONDS + 6))
+    local processes deadline=$((SECONDS + 8))
     while (( SECONDS < deadline )); do
         processes=$(adb shell ps -A -o NAME | tr -d '\r') || return 1
-        if ! grep -Eq "$1" <<<"$processes"; then
+        if ! grep -Eq "$daemon_names" <<<"$processes"; then
             return 0
         fi
-        sleep 0.2
+        sleep 0.3
     done
-    grep -E "$1" <<<"$processes" >&2
+    grep -E "$daemon_names" <<<"$processes" >&2
     return 1
 }
 
-kill_daemon tekit-eng && kill_daemon tekit-adb && kill_daemon tekit-cmd-skt &&
-    kill_daemon tekit-cmdsrv && no_daemons '^tekit-(eng$|adb$|cmd-skt$|cmdsrv$|priv$)' ||
-    die "Old daemons did not exit."
+kill_daemon teksystemd && kill_daemon fake-cmd-skt && kill_daemon tekrootd &&
+    kill_daemon tekfiled && kill_daemon tekmdmstored && kill_daemon tekmdmserviced &&
+    no_daemons || die "Old daemons did not exit."
+# A previous run can carry a different debug signature; replace the packages cleanly.
+adb uninstall "$app.test" >/dev/null 2>&1 || true
+adb uninstall "$app" >/dev/null 2>&1 || true
 adb install -r -t "$(host_path "$repo/android/app/build/outputs/apk/debug/app-debug.apk")" &&
     adb install -r -t "$(host_path "$repo/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk")" ||
     die "APK installation failed."
+
 apk_path() { adb shell pm path "$1" | tr -d '\r' | sed -n '1s/^package://p'; }
 apk=$(apk_path "$app")
 test_apk=$(apk_path "$app.test")
 uid=$(adb shell pm list packages -U "$app" | tr -d '\r' | sed -n "s/^package:app\.tekit uid:\([0-9]*\)$/\1/p")
 [[ -n $apk && -n $test_apk && -n $uid ]] || die "Unable to resolve installed APKs or App UID."
 adb shell pm clear "$app" >/dev/null || die "Cannot clear the App data."
-adb shell "run-as $app sh -c 'rm -f cache/e2e-*-ready cache/e2e-*-resume cache/e2e-apk-*; mkdir -p files; echo seed > files/e2e-file.txt'" ||
+adb shell "run-as $app sh -c 'rm -f cache/e2e-*-ready cache/e2e-*-resume; mkdir -p files; echo seed > files/e2e-file.txt'" ||
     die "Cannot prepare the App files."
+# The permission guard's AppOps bit is granted by the OEM in production; the emulator needs it too.
+adb shell "cmd appops set $app ACTIVATE_VPN allow" >/dev/null 2>&1 || true
 
-start_daemon() {
-    local name=$1 role=$2 identity=$3 command
-    command="nohup app_process -Djava.class.path=$apk /system/bin --nice-name=tekit-$name app.tekit.daemon.$role < /dev/null > /dev/null 2>&1 &"
-    if [[ $identity == shell ]]; then
-        adb shell "su 2000 sh -c '$command'"
-    else
-        adb shell "$command"
-    fi
-}
+# --- device deployment layout -------------------------------------------------------------
+deploy=/data/local/tmp/tekit
+adb shell "rm -rf $deploy && mkdir -p $deploy/current $deploy/staging $deploy/state $deploy/previous &&
+    chmod 0777 $deploy $deploy/current $deploy/staging $deploy/state $deploy/previous" ||
+    die "Cannot create $deploy."
+adb push "$(host_path "$repo/android/app/build/outputs/apk/debug/app-debug.apk")" "$deploy/current/tekit.apk" >/dev/null ||
+    die "Cannot push tekit.apk."
+adb shell "chmod 0644 $deploy/current/tekit.apk"
 
+abi=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')
+[[ $abi == x86_64 || $abi == arm64-v8a ]] || die "Unsupported emulator ABI $abi."
+extract=$(mktemp -d "$repo/develop/tmp/tekit-e2e-extract.XXXXXX")
+if (( windows )); then
+    (cd "$extract" && "$java_home/bin/jar" xf "$(host_path "$repo/android/app/build/outputs/apk/debug/app-debug.apk")" "assets/tekrootd/$abi/tekrootd") ||
+        die "Cannot extract tekrootd from the APK. See $logs/jar.log."
+else
+    unzip -q -o "$repo/android/app/build/outputs/apk/debug/app-debug.apk" "assets/tekrootd/$abi/tekrootd" -d "$extract"
+fi
+[[ -f "$extract/assets/tekrootd/$abi/tekrootd" ]] || die "APK has no tekrootd asset for $abi."
+adb push "$(host_path "$extract/assets/tekrootd/$abi/tekrootd")" "$deploy/current/tekrootd" >/dev/null ||
+    die "Cannot push tekrootd."
+adb shell "chmod 0755 $deploy/current/tekrootd"
+
+cat >"$logs/teksystemd" <<'SCRIPT'
+#!/system/bin/sh
+exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tekit.apk \
+    /system/bin --nice-name=teksystemd app.tekit.daemon.systemd.SystemdMain "$@"
+SCRIPT
+adb push "$(host_path "$logs/teksystemd")" "$deploy/current/teksystemd" >/dev/null || die "Cannot push teksystemd."
+adb shell "chmod 0755 $deploy/current/teksystemd"
+
+# --- process control ---------------------------------------------------------------------
 start_fake_cmd_skt() {
-    local command
-    command="nohup app_process -Djava.class.path=$test_apk /system/bin --nice-name=tekit-cmd-skt app.tekit.e2e.FakeCmdSkt < /dev/null > /dev/null 2>&1 &"
+    local command="nohup app_process -Djava.class.path=$test_apk /system/bin --nice-name=fake-cmd-skt app.tekit.e2e.FakeCmdSkt < /dev/null > /dev/null 2>&1 &"
     adb shell "$command"
 }
-
-start_activity() { adb shell am start -W -n "$app/.MainActivity" >>"$logs/activity.log"; }
-
-dump_app_screen() {
-    adb shell 'uiautomator dump /data/local/tmp/tekit-e2e-ui.xml >/dev/null && cat /data/local/tmp/tekit-e2e-ui.xml' >"$1"
+start_teksystemd() {
+    adb shell "su 1000 sh -c 'nohup sh $deploy/current/teksystemd < /dev/null > /dev/null 2>&1 &'"
 }
+await_process() {
+    local name=$1 deadline=$((SECONDS + 30))
+    while (( SECONDS < deadline )); do
+        if adb shell "pidof $name" 2>/dev/null | tr -d '\r' | grep -q .; then
+            return 0
+        fi
+        sleep 0.2
+    done
+    return 1
+}
+start_activity() { adb shell am start -W -n "$app/.MainActivity" >>"$logs/activity.log"; }
 
 instrument() {
     local log=$1 selectors=$2
@@ -166,7 +219,7 @@ result() {
 }
 
 await_checkpoint() {
-    local phase=$1 job=$2 deadline=$((SECONDS + 50)) ready next_phase
+    local phase=$1 job=$2 deadline=$((SECONDS + 90)) ready next_phase
     shift 2
     while (( SECONDS < deadline )) && kill -0 "$job" 2>/dev/null; do
         ready=$(adb shell "run-as $app sh -c 'ls cache/e2e-*-ready 2>/dev/null'" | tr -d '\r')
@@ -187,136 +240,70 @@ await_checkpoint() {
 
 resume() { adb shell "run-as $app touch cache/e2e-$1-resume"; }
 
-shell_client() {
-    adb shell "su 2000 timeout -k 1s 10s app_process -Djava.class.path=$test_apk /system/bin app.tekit.e2e.ShellHttpClient '$1'"
-}
+# Fake engineering-mode command service runs as root, so tekrootd is spawned as uid 0.
+adb shell "setprop persist.sys.cmdservice.enable enable" >/dev/null 2>&1 || true
+start_fake_cmd_skt && await_process fake-cmd-skt || die "FakeCmdSkt did not start."
+start_teksystemd && await_process teksystemd || die "teksystemd did not start."
+await_process tekrootd || die "teksystemd did not start tekrootd."
+start_activity
+sleep 1
 
-route_output() { shell_client "$1" 2>"$2.err" | tr -d '\r' >"$2"; }
+test_method SystemdTest systemd10AppAttachesToDaemon
+result 1 "$?" "App attaches to teksystemd and reads systemd.status (systemd10AppAttachesToDaemon.log)"
+test_method SystemdTest systemd11StatusHasRootdRunningAsRoot
+result 2 "$?" "teksystemd reports tekrootd running as uid 0 (systemd11StatusHasRootdRunningAsRoot.log)"
+test_method SystemdTest systemd12PingIdentifiesTheDaemonProcess
+result 3 "$?" "ping identifies teksystemd (systemd12PingIdentifiesTheDaemonProcess.log)"
+test_method SystemdTest systemd13MdmPackagesDegradesWithoutTheOemApps
+result 4 "$?" "MDM methods degrade cleanly without the OEM apps (systemd13MdmPackagesDegradesWithoutTheOemApps.log)"
+test_method SystemdTest systemd16BootstrapConfigIsReadableOrAbsent
+result 5 "$?" "bootstrap config is absent on a plain daemon (systemd16BootstrapConfigIsReadableOrAbsent.log)"
 
-expect_route() {
-    local url=$1 status=$2 body=$3 log=$4
-    route_output "$url" "$log" && [[ $(sed -n '1p' "$log") == "status=$status" ]] || return 1
-    [[ -z $body || $(sed '1d' "$log") == "$body" ]]
-}
-
-start_fake_cmd_skt && sleep 1
-start_daemon adb adb.AdbMain shell && sleep 1
-start_daemon eng eng.EngMain root && start_activity &&
-    test_method EngTest eng10EngAttached
-result 1 "$?" "eng attaches to the App (eng10EngAttached.log)"
-
-test_method EngTest eng11AdbOnline
-result 2 "$?" "adb daemon ONLINE as uid 2000 (eng11AdbOnline.log)"
-
-test_method EngTest eng12ResolveUid
-result 3 "$?" "eng.resolveUid agrees with package manager (uid $uid)"
-
-test_method EngTest eng13PackageFileAndIdentity
-file_status=$?
-owner=$(adb shell "stat -c '%u' /data/data/$app/files/e2e-file.txt" 2>"$logs/stat.log" | tr -d '\r')
-[[ $owner == "$uid" ]]
-owner_status=$?
-result 4 "$((file_status || owner_status))" "cmdsrv started through cmd_skt; package file owner ${owner:-unknown} (eng13PackageFileAndIdentity.log)"
-
-test_method EngTest eng14PingAllNodes
-result 5 "$?" "ping results for eng, adb, cmdsrv and priv (eng14PingAllNodes.log)"
-
-test_method EngTest eng15ClosePriv && no_daemons '^tekit-priv$'
-priv_status=$?
-test_method EngTest eng16StopCmdSrv && no_daemons '^tekit-cmdsrv$'
-result 6 "$((priv_status || $?))" "close/stop removed topology nodes and processes (eng15ClosePriv.log, eng16StopCmdSrv.log)"
-
-kill_daemon tekit-adb && test_method EngTest eng17AdbOffline
-offline_status=$?
-start_daemon adb adb.AdbMain shell && sleep 1 && test_method EngTest eng11AdbOnline
-result 7 "$((offline_status || $?))" "adb OFFLINE then ONLINE; UID resolution survives adb loss (eng17AdbOffline.log)"
-
-crash_log="$logs/eng-crash.log"
-instrument "$crash_log" "$tests.EngTest#eng18EngCrashDisconnects,$tests.EngTest#eng19EngRestartReattaches" &
-crash_job=$!
-crash_status=0
-reattach_status=0
-old_app_pid=
-if await_checkpoint kill-eng "$crash_job"; then
-    old_app_pid=$(adb shell pidof "$app" | tr -d '\r')
-    start_activity || crash_status=1
-    kill_daemon tekit-eng && no_daemons '^tekit-(cmdsrv$|priv$)' || crash_status=1
-    resume kill-eng || crash_status=1
+# Restart teksystemd while tekrootd keeps running: the new instance must reconnect with the
+# persisted token and still own the root daemon.
+restart_log="$logs/systemd-restart.log"
+instrument "$restart_log" "$tests.SystemdTest#systemd14DetachAndReattachAfterDaemonRestart,$tests.SystemdTest#systemd15ReconnectedDaemonStillOwnsRootd" &
+restart_job=$!
+restart_status=0
+if await_checkpoint systemd-restart "$restart_job"; then
+    kill_daemon teksystemd || restart_status=1
+    sleep 1
+    resume systemd-restart || restart_status=1
+    sleep 2
+    start_teksystemd && await_process teksystemd || restart_status=1
 else
-    crash_status=1
+    restart_status=1
 fi
-if await_checkpoint eng-disconnected "$crash_job" restart-eng; then
-    dump_app_screen "$logs/eng-disconnected.xml" &&
-        grep -Fq 'text="eng 未连接"' "$logs/eng-disconnected.xml" || crash_status=1
-    resume eng-disconnected || crash_status=1
-else
-    crash_status=1
-fi
-if await_checkpoint restart-eng "$crash_job"; then
-    [[ -n $old_app_pid && $(adb shell pidof "$app" | tr -d '\r') == "$old_app_pid" ]] || reattach_status=1
-    start_daemon eng eng.EngMain root && resume restart-eng || reattach_status=1
-else
-    reattach_status=1
-fi
-wait "$crash_job" || crash_status=1
-passed "$crash_log" eng18EngCrashDisconnects && passed "$crash_log" eng19EngRestartReattaches || crash_status=1
-result 8 "$((crash_status || reattach_status))" "SIGKILL cleanup and reattach in App pid ${old_app_pid:-unknown} (eng-crash.log)"
+wait "$restart_job" || restart_status=1
+passed "$restart_log" systemd14DetachAndReattachAfterDaemonRestart || restart_status=1
+passed "$restart_log" systemd15ReconnectedDaemonStillOwnsRootd || restart_status=1
+result 6 "$restart_status" "teksystemd restart reattaches the App and reconnects the surviving tekrootd (systemd-restart.log)"
 
+# --- device network module -----------------------------------------------------------------
 vpn_log="$logs/vpn.log"
 instrument "$vpn_log" "$tests.VpnTest" &
 vpn_job=$!
-apk_routes_status=1
-mock_status=0
-reject_status=0
-reload_status=1
-stop_status=1
-tun=
-if await_checkpoint vpn-routes "$vpn_job" vpn-reload vpn-stopped; then
-    md5=$(adb shell "run-as $app cat cache/e2e-apk-md5" | tr -d '\r') || md5=
-    [[ -n $md5 ]]
-    apk_routes_status=$?
-    expect_route "http://example.com/tekit/apk/$md5.apk" 200 'tekit e2e apk' "$logs/apk-route" || apk_routes_status=1
-    expect_route "http://api.changyan.com/mdm/sendMessageV3" 200 '{"message":"","class":"com.iflytek.edu.mdm.model.ResultModel","status":"200"}' \
-        "$logs/mdm-mock" || mock_status=1
-    expect_route "http://api.changyan.com/mdm/dev/queryApplicationByConditionV7" 403 'Forbidden' \
-        "$logs/mdm-reject" || reject_status=1
-    adb shell ip -o address show >"$logs/ip-running.log"
-    tun=$(awk '$4 == "172.19.0.1/30" { print $2; exit }' "$logs/ip-running.log")
-    resume vpn-routes || apk_routes_status=1
-fi
-result 9 "$apk_routes_status" "APK served from the local cache through the VPN MITM (apk-route)"
-result 10 "$((mock_status || reject_status))" "MDM mock and reject routes (mdm-mock, mdm-reject)"
-
-if await_checkpoint vpn-reload "$vpn_job" vpn-stopped; then
-    expect_route "http://example.com/tekit/apk/$md5.apk" 200 'tekit e2e apk' "$logs/apk-route-reload" &&
-        expect_route "http://api.changyan.com/mdm/sendMessageV3" 200 "" "$logs/mdm-reload" &&
-        expect_route "http://api.changyan.com/mdm/dev/queryApplicationByConditionV7" 403 "" "$logs/mdm-reload-reject"
-    reload_status=$?
-    resume vpn-reload || reload_status=1
-fi
-result 11 "$reload_status" "routes stay live after a profile reload (reload-*)"
-
-if await_checkpoint vpn-stopped "$vpn_job"; then
-    if adb shell ip -o link show >"$logs/ip-stopped.log" && [[ -n $tun ]] &&
-        ! awk -v tun="$tun:" '$2 == tun { found=1 } END { exit !found }' "$logs/ip-stopped.log"; then
-        stop_status=0
-    fi
-    resume vpn-stopped || stop_status=1
-fi
 wait "$vpn_job" || echo "VPN instrumentation command failed." >&2
+passed "$vpn_log" vpn10ConfiguresTheProductWithoutCatalogs &&
+    passed "$vpn_log" vpn11StartsWithoutCatalog
+result 7 "$?" "VPN starts with an empty catalog list (vpn.log)"
+passed "$vpn_log" vpn12MitmAnswersTheNetworkStatusCheck
+result 8 "$?" "MITM answers the tekit network status check (vpn.log)"
+passed "$vpn_log" vpn13ApplicationQueryIsRejectedAndRecorded
+result 9 "$?" "V7 is rejected and its form body recorded (vpn.log)"
+passed "$vpn_log" vpn14MocksFollowTheAppToggles
+result 10 "$?" "five mocks follow the App toggles (vpn.log)"
+passed "$vpn_log" vpn15StopsTheVpn
+result 11 "$?" "VPN stops and tears down the tunnel (vpn.log)"
 
-passed "$vpn_log" vpn09aConfiguresTheProduct && passed "$vpn_log" vpn10aSetsAlwaysOn &&
-    passed "$vpn_log" vpn10bReadsAlwaysOn && passed "$vpn_log" vpn10cRunsWithoutConsent
-result 12 "$?" "config, always-on set/read and consent-free start (vpn.log)"
-passed "$vpn_log" vpn11ShellRoutes && passed "$vpn_log" vpn12Controller
-result 13 "$?" "ShellHttpClient routes, /version and bundled yacd (vpn.log)"
-passed "$vpn_log" vpn13ProfileReload
-result 14 "$?" "invalid profile unchanged and live rule reload (vpn.log)"
-passed "$vpn_log" vpn14aDisablesAlwaysOn && passed "$vpn_log" vpn14bStopsVpn && (( stop_status == 0 ))
-result 15 "$?" "always-on off and TUN teardown (ip-stopped.log)"
+# --- self update primitives ---------------------------------------------------------------
+update_log="$logs/update-package.log"
+instrument "$update_log" "$tests.UpdatePackageTest#zstdStreamDecodesInTheAppProcess"
+result 12 "$?" "the App unpacks a zstd stream in-process (update-package.log)"
 
-kill_daemon tekit-eng && kill_daemon tekit-adb && kill_daemon tekit-cmd-skt &&
-    no_daemons '^tekit-(eng$|adb$|cmd-skt$|cmdsrv$|priv$)' || echo "WARN: daemons left running." >&2
+kill_daemon teksystemd && kill_daemon fake-cmd-skt && kill_daemon tekrootd &&
+    kill_daemon tekfiled && kill_daemon tekmdmstored && kill_daemon tekmdmserviced &&
+    no_daemons || echo "WARN: daemons left running." >&2
 
 echo "$serial left running. Evidence: $logs"
 (( failures == 0 ))

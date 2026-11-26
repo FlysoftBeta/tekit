@@ -9,14 +9,6 @@ import kotlinx.serialization.json.Json
 class ProductTest {
     private fun bootstrapConfig(): BootstrapConfig = BootstrapConfig(
         version = BootstrapConfig.VERSION,
-        config = DeviceConfig(
-            serverUrl = "http://192.168.1.10:8080",
-            token = "token",
-            selfPackage = Endpoints.APP_PACKAGE,
-            download = DownloadConfig("https", "api.changyan.com", "/tekit/apk/"),
-            mitm = MitmConfig(listOf(MitmCert("*.changyan.com", "pem"))),
-            vpnPackages = listOf("com.iflytek.mdmstore", "com.iflytek.mdmservice"),
-        ),
         selfApp = MdmApp(
             appId = 1001,
             name = "tekit",
@@ -28,6 +20,12 @@ class ProductTest {
             rating = 4,
             signature = "aa",
             md5 = "abc",
+        ),
+        appConfig = AppConfig(
+            catalogs = listOf("https://catalog.example/api/v1/manifest"),
+            download = DownloadConfig("https", "api.changyan.com", "/tekit/apk/"),
+            mitm = MitmConfig(listOf(MitmCert("*.changyan.com", "pem"))),
+            mocks = MockToggles(teaManage = true, userStrategy = false),
         ),
     )
 
@@ -64,5 +62,17 @@ class ProductTest {
         assertThrows(SerializationException::class.java) {
             decoder.decodeFromString(BootstrapStatus.serializer(), """{"phase":"mdm_written"}""")
         }
+    }
+
+    @Test
+    fun `permission snapshot is only satisfied when everything is true`() {
+        assertEquals(
+            false,
+            PermissionSnapshot(accessibility = true, activateVpn = true, alwaysOnVpn = true, lockdown = false).satisfied,
+        )
+        assertEquals(
+            true,
+            PermissionSnapshot(accessibility = true, activateVpn = true, alwaysOnVpn = true, lockdown = true).satisfied,
+        )
     }
 }

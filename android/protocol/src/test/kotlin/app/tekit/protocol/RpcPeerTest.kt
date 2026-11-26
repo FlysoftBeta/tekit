@@ -1,4 +1,4 @@
-package app.tekit.protocol
+﻿package app.tekit.protocol
 
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -8,12 +8,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -23,8 +20,8 @@ class RpcPeerTest {
     fun bothPeersCanCallConcurrently() = runBlocking {
         val leftStarted = CompletableDeferred<Unit>()
         val rightStarted = CompletableDeferred<Unit>()
-        val leftIdentity = PingResult(Role.ENG, 42, 0, 100, "u:r:su:s0")
-        val rightIdentity = PingResult(Role.ADB, 43, 2000, 200, "u:r:shell:s0")
+        val leftIdentity = PingResult(Role.SYSTEMD, 42, 1000, 100, "teksystemd")
+        val rightIdentity = PingResult(Role.ROOTD, 43, 0, 200, "tekrootd")
         val leftHandlers = Handlers().apply {
             on(Methods.Ping) {
                 leftStarted.complete(Unit)
@@ -46,22 +43,6 @@ class RpcPeerTest {
 
             assertEquals(rightIdentity, fromLeft.await())
             assertEquals(leftIdentity, fromRight.await())
-        }
-    }
-
-    @Test
-    fun deliversEventsInOrder() = runBlocking {
-        val eventType = EventType("test.sequence", Int.serializer())
-        val events = Channel<Frame.Event>(Channel.UNLIMITED)
-        val sequence = listOf(3, 1, 2)
-
-        withPeers(onRightEvent = { check(events.trySend(it).isSuccess) }) { left, _ ->
-            sequence.forEach { left.emit(eventType, it) }
-
-            assertEquals(
-                sequence.map { Frame.Event(eventType.name, JsonPrimitive(it)) },
-                List(sequence.size) { events.receive() },
-            )
         }
     }
 
@@ -105,10 +86,10 @@ class RpcPeerTest {
     fun helloAfterHandshakeClosesLinkWithProtocolError() = runBlocking {
         withTimeout(5.seconds) {
             TestTransportPair().use { pipes ->
-                val hello = Frame.Hello(Role.ENG, Endpoints.PROTOCOL_VERSION, 42, 0, null)
-                val ack = Frame.HelloAck(Role.ADB, 43, 2000)
-                val accepted = async { Handshake.accept(pipes.right, ack, Role.ENG) { null } }
-                Handshake.initiate(pipes.left, hello, Role.ADB)
+                val hello = Frame.Hello(Role.SYSTEMD, Endpoints.PROTOCOL_VERSION, 42, 0, null)
+                val ack = Frame.HelloAck(Role.ROOTD, 43, 2000)
+                val accepted = async { Handshake.accept(pipes.right, ack, Role.SYSTEMD) { null } }
+                Handshake.initiate(pipes.left, hello, Role.ROOTD)
                 accepted.await()
 
                 val peer = RpcPeer("right", pipes.right, Handlers(), {}, this)

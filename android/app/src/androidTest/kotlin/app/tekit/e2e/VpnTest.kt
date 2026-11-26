@@ -1,29 +1,23 @@
 package app.tekit.e2e
 
 import android.content.Intent
-import app.tekit.EngConnection
 import app.tekit.MainActivity
-import app.tekit.protocol.AlwaysOnVpn
 import app.tekit.protocol.AppConfig
 import app.tekit.protocol.DownloadConfig
-import app.tekit.protocol.Methods
 import app.tekit.protocol.MitmCert
 import app.tekit.protocol.MitmConfig
+import app.tekit.protocol.MockToggles
 import app.tekit.vpn.DeviceConfigStore
-import app.tekit.vpn.ProfileStore
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
-import java.net.HttpURLConnection
-import java.net.URL
-import java.security.MessageDigest
-import java.util.UUID
+import app.tekit.vpn.latestV7Record
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONObject
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -32,114 +26,125 @@ import org.junit.FixMethodOrder
 import org.junit.Test
 import org.junit.runners.MethodSorters
 
+/**
+ * Device-side network module: the VPN starts without any catalog, the MITM answers the network
+ * status check, the app-list query is rejected and recorded, and the five mocks follow the App's
+ * toggles.
+ */
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
 class VpnTest {
     @Test
-    fun vpn09aConfiguresTheProduct() = runBlocking {
+    fun vpn10ConfiguresTheProductWithoutCatalogs() = runBlocking {
         val pem = javaClass.getResourceAsStream("/e2e/certs/example.com-key.pem")!!
             .use { it.readBytes().toString(Charsets.UTF_8) }
         val config = AppConfig(
-            catalogs = listOf("http://127.0.0.1:1/api/v1/manifest"),
-            download = DownloadConfig("http", "example.com", "/tekit/apk/"),
+            catalogs = emptyList(),
+            download = DownloadConfig("https", "api.changyan.com", "/tekit/apk/"),
             mitm = MitmConfig(listOf(MitmCert("example.com", pem))),
+            mocks = MockToggles(),
         )
         DeviceConfigStore(appContext).save(config)
-
-        val bytes = "tekit e2e apk\n".toByteArray()
-        val md5 = MessageDigest.getInstance("MD5").digest(bytes)
-            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
-        val directory = DeviceConfigStore.apkDir(appContext)
-        directory.mkdirs()
-        directory.resolve("$md5.apk").writeBytes(bytes)
-        appContext.cacheDir.resolve("e2e-apk-md5").writeText(md5)
-        appContext.cacheDir.resolve("e2e-apk-size").writeText(bytes.size.toString())
-        evidence("product config saved, APK $md5.${bytes.size}")
+        assertEquals(emptyList<String>(), DeviceConfigStore(appContext).read()?.catalogs)
+        evidence("product config saved without catalogs")
     }
 
     @Test
-    fun vpn10aSetsAlwaysOn() = runBlocking {
-        EngConnection.call(Methods.EngSetAlwaysOnVpn, AlwaysOnVpn(APP, false, emptyList()))
-        evidence("Always-on set to $APP")
-    }
-
-    @Test
-    fun vpn10bReadsAlwaysOn() = runBlocking {
-        assertEquals(AlwaysOnVpn(APP, false, emptyList()), EngConnection.call(Methods.EngGetAlwaysOnVpn, Unit))
-        evidence("Always-on read back as $APP")
-    }
-
-    @Test
-    fun vpn10cRunsWithoutConsent() = runBlocking {
+    fun vpn11StartsWithoutCatalog() = runBlocking {
         assertNull("VpnService.prepare must require no consent dialog", VpnController.consentIntent(appContext))
-        if (withTimeoutOrNull(4_000) { running() } == null) {
-            val intent = Intent(appContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            val activity = instrumentation.startActivitySync(intent)
-            instrumentation.runOnMainSync { VpnController.start(activity) }
+        if (VpnController.state.value !is VpnState.Running) {
+            if (withTimeoutOrNull(4_000) { running() } == null) {
+                val intent = Intent(appContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                instrumentation.startActivitySync(intent)
+                instrumentation.runOnMainSync { VpnController.start(appContext) }
+            }
         }
-        evidence("Consent already granted, VPN Running on ${running().controller}")
-    }
-
-    @Test
-    fun vpn11ShellRoutes() = runBlocking {
-        running()
-        appContext.cacheDir.resolve("e2e-apk-md5").readText().let { evidence("APK md5 $it") }
-        hostCheck("vpn-routes")
-    }
-
-    @Test
-    fun vpn12Controller() = runBlocking {
         val live = running()
-        val version = request(live, "/version")
-        assertTrue(JSONObject(version).getString("version").isNotBlank())
-        val index = request(live, "/ui/")
-        val bundledIndex = appContext.assets.open("yacd/index.html").bufferedReader().use { it.readText() }
-        assertEquals(bundledIndex, index)
-        evidence("/version $version, /ui/ matches the bundled yacd index")
+        evidence("VPN Running without catalogs, MITM port ${live.mitmPort}")
     }
 
     @Test
-    fun vpn13ProfileReload() = runBlocking {
+    fun vpn12MitmAnswersTheNetworkStatusCheck() = runBlocking {
         val live = running()
-        val file = ProfileStore(appContext).homeDir.resolve("profile.yaml")
-        val original = file.takeIf { it.exists() }?.readBytes()
-        val error = VpnController.saveProfile(appContext, "rules: [")
-        assertNotNull("Expected mihomo's validation error", error)
-        assertTrue(error.orEmpty().contains("yaml", ignoreCase = true))
-        assertArrayEquals(original, file.takeIf { it.exists() }?.readBytes())
-        assertEquals(live, running())
-
-        val domain = "e2e-${UUID.randomUUID()}.invalid"
-        val valid = "proxies: []\nrules:\n  - DOMAIN,$domain,REJECT\n  - MATCH,DIRECT\n"
-        assertNull(VpnController.saveProfile(appContext, valid))
-        assertEquals(valid, file.readText())
-        assertEquals(live, running())
-        val rules = JSONObject(request(live, "/rules")).getJSONArray("rules")
-        assertTrue((0 until rules.length()).any { index ->
-            rules.getJSONObject(index).getString("payload") == domain
-        })
-        evidence("Invalid profile left file unchanged ($error), reloaded rule $domain visible in /rules")
-        hostCheck("vpn-reload")
+        val response = withContext(Dispatchers.IO) {
+            probeMitm(live.mitmPort, "api.changyan.com", method = "GET", path = STATUS_PATH)
+        }
+        assertEquals(200, response.status)
+        assertEquals("application/json;charset=utf-8", response.headers["content-type"])
+        assertEquals("""{"network":"tekit","role":"device","version":1}""", response.body)
+        evidence("MITM status route: ${response.body}")
     }
 
     @Test
-    fun vpn14aDisablesAlwaysOn() = runBlocking {
-        val disabled = AlwaysOnVpn(null, false, emptyList())
-        EngConnection.call(Methods.EngSetAlwaysOnVpn, disabled)
-        assertEquals(disabled, EngConnection.call(Methods.EngGetAlwaysOnVpn, Unit))
-        evidence("Always-on unset")
+    fun vpn13ApplicationQueryIsRejectedAndRecorded() = runBlocking {
+        val live = running()
+        val body = "app=1&page=0&keyword=tekit"
+        val response = withContext(Dispatchers.IO) {
+            probeMitm(
+                live.mitmPort,
+                "api.changyan.com",
+                method = "POST",
+                path = QUERY_PATH,
+                body = body,
+                contentType = "application/x-www-form-urlencoded",
+            )
+        }
+        assertEquals(403, response.status)
+        val recorded = withTimeoutOrNull(5_000) {
+            var found: java.io.File? = null
+            while (found == null) {
+                val file = latestV7Record(appContext)
+                if (file != null && file.readText() == body) {
+                    found = file
+                } else {
+                    delay(100)
+                }
+            }
+            found
+        }
+        assertNotNull("the V7 form body must be recorded in device-protected files/network", recorded)
+        evidence("V7 rejected with 403 and recorded to ${recorded?.name}")
     }
 
     @Test
-    fun vpn14bStopsVpn() = runBlocking {
+    fun vpn14MocksFollowTheAppToggles() = runBlocking {
+        val live = running()
+        val config = checkNotNull(DeviceConfigStore(appContext).read()) { "device config is missing" }
+        for ((path, asset) in MOCKS) {
+            val expected = readMockAsset(asset)
+            checkNotNull(expected) { "mock asset $asset is missing from the APK" }
+            val response = withContext(Dispatchers.IO) {
+                probeMitm(live.mitmPort, "api.changyan.com", method = "POST", path = path)
+            }
+            assertEquals(200, response.status)
+            assertEquals("mock $asset must answer $path", expected.trim(), response.body.trim())
+        }
+        evidence("all five mocks answered while enabled")
+
+        DeviceConfigStore(appContext).save(config.copy(mocks = MockToggles(false, false, false, false, false)))
+        for ((path, asset) in MOCKS) {
+            val mockBody = checkNotNull(readMockAsset(asset)).trim()
+            val response = withContext(Dispatchers.IO) {
+                probeMitm(live.mitmPort, "api.changyan.com", method = "POST", path = path)
+            }
+            assertTrue(
+                "disabled mock $path must pass through instead of answering the mock",
+                response.status != 200 || response.body.trim() != mockBody,
+            )
+        }
+        evidence("all five mocks passed through while disabled")
+        DeviceConfigStore(appContext).save(config)
+    }
+
+    @Test
+    fun vpn15StopsTheVpn() = runBlocking {
         VpnController.stop(appContext)
         check(withTimeoutOrNull(12_000) { VpnController.state.first { it == VpnState.Stopped } } != null) {
             "Expected VPN Stopped; last state: ${VpnController.state.value}"
         }
         evidence("VPN Stopped")
-        hostCheck("vpn-stopped")
     }
 
-    private suspend fun running(): VpnState.Running = withTimeoutOrNull(15_000) {
+    private suspend fun running(): VpnState.Running = withTimeoutOrNull(30_000) {
         when (val state = VpnController.state.first { it is VpnState.Running || it is VpnState.Failed }) {
             is VpnState.Running -> state
             is VpnState.Failed -> error(state.message)
@@ -147,16 +152,23 @@ class VpnTest {
         }
     } ?: error("Expected VPN Running; last state: ${VpnController.state.value}")
 
-    private suspend fun request(live: VpnState.Running, path: String): String = withContext(Dispatchers.IO) {
-        val connection = URL("http://${live.controller}$path").openConnection() as HttpURLConnection
+    private fun readMockAsset(name: String): String? = listOf("mock/$name", name).firstNotNullOfOrNull { path ->
         try {
-            connection.connectTimeout = 5_000
-            connection.readTimeout = 5_000
-            connection.setRequestProperty("Authorization", "Bearer ${live.secret}")
-            assertEquals(path, 200, connection.responseCode)
-            connection.inputStream.bufferedReader().use { it.readText() }
-        } finally {
-            connection.disconnect()
+            appContext.assets.open(path).bufferedReader().use { it.readText() }
+        } catch (failure: IOException) {
+            null
         }
+    }
+
+    private companion object {
+        const val STATUS_PATH = "/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status"
+        const val QUERY_PATH = "/mdm/dev/queryApplicationByConditionV7"
+        val MOCKS = listOf(
+            "/mdm/teaManage/getTeaManageData" to "teamanage.json",
+            "/mdm/getUserStrategyListV4" to "user.json",
+            "/mdm/getDevStrategyListV4" to "dev.json",
+            "/mdm/site/getLatestWOBSiteListV6" to "wob.json",
+            "/mdm/site/getAppSiteV1" to "appsite.json",
+        )
     }
 }

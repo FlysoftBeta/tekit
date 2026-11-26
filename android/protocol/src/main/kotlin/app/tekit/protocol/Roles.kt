@@ -3,12 +3,18 @@ package app.tekit.protocol
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
+/** Every process role in the deployment. Only [SYSTEMD] and [ROOTD] speak the frame protocol. */
 @Serializable
 enum class Role {
-    @SerialName("adb") ADB,
-    @SerialName("eng") ENG,
-    @SerialName("cmdsrv") CMDSRV,
-    @SerialName("cmdsrvpriv") CMDSRV_PRIV,
+    @SerialName("systemd") SYSTEMD,
+    @SerialName("rootd") ROOTD,
+    @SerialName("filed") FILED,
+    @SerialName("mdmstore") MDMSTORE,
+    @SerialName("mdmservice") MDMSERVICE,
+    ;
+
+    val processName: String
+        get() = "tek" + name.lowercase()
 }
 
 /** UIDs the fixed mechanism distinguishes. Everything else is decided by the kernel. */

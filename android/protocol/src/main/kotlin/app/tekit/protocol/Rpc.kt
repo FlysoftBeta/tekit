@@ -44,9 +44,6 @@ fun <P, R> Method<P, R>.decodeParams(element: JsonElement): P =
 fun <P, R> Method<P, R>.decodeResult(element: JsonElement): R =
     decodeJson(result, element, ErrorCode.PROTOCOL, "invalid result for $name")
 
-fun <P> EventType<P>.decodePayload(element: JsonElement): P =
-    decodeJson(payload, element, ErrorCode.PROTOCOL, "invalid payload for $name")
-
 /**
  * Method dispatch table. The single place where handler failures become [RpcError]: an
  * [RpcException] keeps its code, anything else becomes [ErrorCode.INTERNAL].
@@ -138,10 +135,6 @@ class RpcPeer(
         } finally {
             pending.remove(id)
         }
-    }
-
-    fun <P> emit(type: EventType<P>, payload: P) {
-        enqueue(Frame.Event(type.name, encodeJson(type.payload, payload)))
     }
 
     fun close(reason: RpcError = RpcError(ErrorCode.DISCONNECTED, "$name: closed locally")) {

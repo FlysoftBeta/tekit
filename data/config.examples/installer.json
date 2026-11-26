@@ -1,0 +1,17 @@
+{
+  "appConfig": {
+    "catalogs": [],
+    "download": {
+      "scheme": "https",
+      "host": "api.changyan.com",
+      "pathPrefix": "/tekit/apk/"
+    },
+    "mocks": {
+      "teaManage": true,
+      "userStrategy": true,
+      "devStrategy": true,
+      "wobSite": true,
+      "appSite": true
+    }
+  }
+}

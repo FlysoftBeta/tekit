@@ -1,4 +1,4 @@
-﻿import java.util.Properties
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -29,11 +29,12 @@ android {
         applicationId = "app.tekit"
         minSdk = 28
         targetSdk = 37
-        versionCode = 14
-        versionName = "0.14"
+        versionCode = 15
+        versionName = "0.15"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "DEFAULT_MITM_PEM", "\"$defaultMitmPem\"")
     }
+    sourceSets["main"].assets.srcDir(rootProject.file("../mock"))
     buildFeatures {
         compose = true
         buildConfig = true
@@ -82,6 +83,11 @@ dependencies {
     implementation(libs.core)
     implementation(libs.coroutines.android)
     implementation(libs.okhttp)
+    // Self update: the App unpacks tekit-update.tar.zst before streaming it to teksystemd.
+    // The @aar variant carries the Android ABI libzstd-jni.so files; the plain jar only carries
+    // JVM natives that AGP strips out of the APK.
+    implementation("com.github.luben:zstd-jni:1.5.7-6@aar")
+    implementation("org.apache.commons:commons-compress:1.27.1")
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.junit)
 }

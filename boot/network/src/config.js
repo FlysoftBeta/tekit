@@ -7,8 +7,19 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const CONFIG_FILE = path.join('data', 'config', 'network.json');
-const CONFIG_FIELDS = new Set(['listen']);
-const LISTEN_FIELDS = new Set(['httpPort', 'httpsPort']);
+const CONFIG_FIELDS = new Set(['listen', 'mocks']);
+const LISTEN_FIELDS = new Set(['httpPort', 'httpsPort', 'privatePort']);
+const MOCK_FIELDS = [
+  'teaManage',
+  'userStrategy',
+  'devStrategy',
+  'wobSite',
+  'appSite',
+].map(name => [name, true]);
+const MOCK_FIELD_NAMES = new Set(MOCK_FIELDS.map(([name]) => name));
+
+const DEFAULT_HTTPS_PORT = 443;
+const DEFAULT_PRIVATE_PORT = 44752;
 
 function configError(message) {
   return new Error(`config: ${message}`);
@@ -78,18 +89,45 @@ function normalizeConfig(raw, configPath) {
     }
   }
 
-  const httpPort = normalizePort(raw.listen.httpPort, 'listen.httpPort');
-  const httpsPort = normalizePort(raw.listen.httpsPort, 'listen.httpsPort');
-  if (httpPort === null && httpsPort === null) {
-    throw configError('at least one of listen.httpPort, listen.httpsPort must be a number');
+  const httpPort = normalizePort(raw.listen.httpPort, 'listen.httpPort', null);
+  const httpsPort = normalizePort(raw.listen.httpsPort, 'listen.httpsPort', DEFAULT_HTTPS_PORT);
+  const privatePort = normalizePort(raw.listen.privatePort, 'listen.privatePort', DEFAULT_PRIVATE_PORT);
+  if (httpPort === null && httpsPort === null && privatePort === null) {
+    throw configError('at least one of listen.httpPort, listen.httpsPort, listen.privatePort must be a number');
   }
 
-  return { configPath, httpPort, httpsPort };
+  return {
+    configPath,
+    httpPort,
+    httpsPort,
+    privatePort,
+    mocks: normalizeMocks(raw.mocks),
+  };
 }
 
-function normalizePort(value, name) {
+function normalizeMocks(raw) {
+  const mocks = Object.fromEntries(MOCK_FIELDS);
+  if (raw === undefined) {
+    return mocks;
+  }
+  if (!isPlainObject(raw)) {
+    throw configError('mocks must be an object');
+  }
+  for (const key of Object.keys(raw)) {
+    if (!MOCK_FIELD_NAMES.has(key)) {
+      throw configError(`mocks: unknown field "${key}"`);
+    }
+    if (typeof raw[key] !== 'boolean') {
+      throw configError(`mocks.${key} must be a boolean`);
+    }
+    mocks[key] = raw[key];
+  }
+  return mocks;
+}
+
+function normalizePort(value, name, defaultValue) {
   if (value === undefined) {
-    throw configError(`${name} is required (use null to disable)`);
+    return defaultValue;
   }
   if (value === null) {
     return null;

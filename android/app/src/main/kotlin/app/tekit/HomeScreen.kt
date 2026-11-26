@@ -16,7 +16,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,8 +23,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
-import app.tekit.protocol.NodeIds
 import app.tekit.ui.labelRes
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
@@ -34,24 +31,11 @@ import app.tekit.vpn.VpnState
 internal fun HomeScreen(
     apps: AppListViewModel,
     onApps: () -> Unit,
-    onProxy: () -> Unit,
     onEnvironment: () -> Unit,
-    onSettings: () -> Unit,
 ) {
-    val engState by EngConnection.state.collectAsStateWithLifecycle()
+    val connection by SystemdConnection.state.collectAsStateWithLifecycle()
     val vpnState by VpnController.state.collectAsStateWithLifecycle()
-    val environment: EnvironmentViewModel = viewModel()
-    val environmentState by environment.state.collectAsStateWithLifecycle()
-    val updates: UpdateWindowViewModel = viewModel()
-    val updatesState by updates.state.collectAsStateWithLifecycle()
     val appsState by apps.state.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { environment.refresh() }
-    val setup = environmentState.vpnSetup
-    val vpnLabel = when {
-        setup == null -> stringResource(R.string.home_vpn_checking)
-        !setup.ready -> stringResource(R.string.home_vpn_unconfigured)
-        else -> stringResource(vpnState.labelRes())
-    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -59,21 +43,15 @@ internal fun HomeScreen(
     ) {
         item {
             StatusCard(
-                daemon = engState.daemonStatus(),
-                engUid = engState.topology?.nodes?.firstOrNull { it.id == NodeIds.ENG }?.uid,
-                vpnLabel = vpnLabel,
-                vpnRunning = vpnState is VpnState.Running,
-                vpnFailure = (vpnState as? VpnState.Failed)?.message,
-                updatesEnabled = updatesState.enabled,
+                state = connection,
+                vpnState = vpnState,
                 onDaemon = onEnvironment,
-                onVpn = onProxy,
-                onUpdates = onSettings,
             )
         }
         item {
             AppsSummaryCard(
                 count = appsState.items.size,
-                managed = appsState.managed.size,
+                managed = appsState.items.count { it.managed },
                 loading = appsState.loading,
                 onClick = onApps,
             )
@@ -82,31 +60,15 @@ internal fun HomeScreen(
 }
 
 @Composable
-private fun StatusCard(
-    daemon: DaemonStatus,
-    engUid: Int?,
-    vpnLabel: String,
-    vpnRunning: Boolean,
-    vpnFailure: String?,
-    updatesEnabled: Boolean,
-    onDaemon: () -> Unit,
-    onVpn: () -> Unit,
-    onUpdates: () -> Unit,
-) {
+private fun StatusCard(state: SystemdState, vpnState: VpnState, onDaemon: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val connected = state.connection is Connection.Connected
     val (container, content) = when {
-        daemon is DaemonStatus.Disconnected || daemon is DaemonStatus.Abnormal ->
-            colors.errorContainer to colors.onErrorContainer
-        vpnRunning -> colors.primaryContainer to colors.onPrimaryContainer
+        !connected -> colors.errorContainer to colors.onErrorContainer
+        vpnState is VpnState.Running -> colors.primaryContainer to colors.onPrimaryContainer
         else -> colors.secondaryContainer to colors.onSecondaryContainer
     }
-    val daemonLabel = when (daemon) {
-        DaemonStatus.Disconnected -> stringResource(R.string.daemon_status_disconnected)
-        DaemonStatus.Connected -> stringResource(R.string.daemon_status_connected)
-        is DaemonStatus.Abnormal -> stringResource(R.string.daemon_status_abnormal)
-    }
     Card(
-        onClick = onVpn,
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = container, contentColor = content),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
@@ -118,32 +80,47 @@ private fun StatusCard(
             Text(stringResource(R.string.home_status_title), style = MaterialTheme.typography.titleMedium)
             StatusRow(
                 label = stringResource(R.string.home_status_daemon),
-                value = daemonLabel,
+                value = daemonValue(state),
                 onClick = onDaemon,
             )
-            if (daemon is DaemonStatus.Connected && engUid != null) {
+            Text(
+                text = rootdValue(state),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                text = stringResource(R.string.home_status_vpn_value, stringResource(vpnState.labelRes())),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            (vpnState as? VpnState.Failed)?.let {
+                Text(it.message, style = MaterialTheme.typography.bodySmall)
+            }
+            if (connected && state.status == null) {
                 Text(
-                    text = stringResource(R.string.environment_daemon_uid, engUid),
+                    text = stringResource(R.string.home_status_pending),
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            StatusRow(
-                label = stringResource(R.string.home_status_vpn),
-                value = vpnLabel,
-                onClick = onVpn,
-            )
-            StatusRow(
-                label = stringResource(R.string.home_status_updates),
-                value = stringResource(if (updatesEnabled) R.string.status_on else R.string.status_off),
-                onClick = onUpdates,
-            )
-            vpnFailure?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall)
-            }
-            if (daemon is DaemonStatus.Abnormal && daemon.detail != null) {
-                Text(daemon.detail, style = MaterialTheme.typography.bodySmall)
-            }
         }
+    }
+}
+
+@Composable
+private fun daemonValue(state: SystemdState): String {
+    val status = state.status
+    return when {
+        state.connection !is Connection.Connected -> stringResource(R.string.daemon_status_disconnected)
+        status != null -> stringResource(R.string.home_daemon_connected, status.uid, status.pid)
+        else -> stringResource(R.string.daemon_status_connected)
+    }
+}
+
+@Composable
+private fun rootdValue(state: SystemdState): String {
+    val rootd = state.status?.rootd
+    return when {
+        state.connection !is Connection.Connected -> stringResource(R.string.home_rootd_disconnected)
+        rootd == null -> stringResource(R.string.home_rootd_disconnected)
+        else -> stringResource(R.string.home_rootd_connected, rootd.pid, rootd.helpers.size)
     }
 }
 

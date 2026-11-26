@@ -8,9 +8,9 @@ const root = path.join(__dirname, '..', '..');
 const bootRelease = path.join(root, 'boot', 'release');
 const apk = path.join(root, 'android', 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');
 const examples = [
-    ['catalog.json', path.join(root, 'boot', 'catalog', 'catalog.example.json')],
-    ['network.json', path.join(root, 'boot', 'network', 'config.example.json')],
-    ['installer.json', path.join(root, 'boot', 'installer', 'config.example.json')],
+    ['catalog.json', path.join(root, 'data', 'config.examples', 'catalog.json')],
+    ['network.json', path.join(root, 'data', 'config.examples', 'network.json')],
+    ['installer.json', path.join(root, 'data', 'config.examples', 'installer.json')],
 ];
 const outputDir = path.join(root, 'develop', 'release', 'out');
 const archive = path.join(outputDir, 'tekit.tar.zst');

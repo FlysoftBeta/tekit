@@ -1,10 +1,13 @@
 package app.tekit
 
 import android.app.Application
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -12,7 +15,7 @@ import app.tekit.protocol.AppConfig
 import app.tekit.protocol.CatalogApp
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
-import app.tekit.protocol.MdmApp
+import app.tekit.protocol.MdmAppRow
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
 import java.io.IOException
@@ -26,63 +29,153 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** Where one row's data comes from; a row can carry several sources at once. */
+internal enum class AppSource(@StringRes val label: Int) {
+    CATALOG(R.string.apps_source_catalog),
+    LOCAL(R.string.apps_source_local),
+    MDM(R.string.apps_source_mdm),
+    INSTALLED(R.string.apps_source_installed),
+}
+
 internal data class InstalledApp(
     val versionCode: Long,
     val versionName: String?,
     val label: String,
+    val icon: ImageBitmap?,
 )
 
-internal enum class AppAction { SUBSCRIBE, UPDATE, REMOVE }
+internal enum class SubscriptionKind { CATALOG, LOCAL, MDM }
 
-/** One row of the Apps screen, built from the server catalog or a locally imported APK. */
+/**
+ * Everything the App needs to write the MDM row and install the APK for a list row. A row without
+ * a subscription can only be displayed (an installed app that is not distributed by tekit).
+ */
+internal data class Subscription(
+    val kind: SubscriptionKind,
+    val appId: Int,
+    val name: String,
+    val packageName: String,
+    val versionCode: Int,
+    val versionName: String,
+    val size: Long,
+    val md5: String,
+    val signature: String,
+    val rating: Int,
+    val downloadUrl: String?,
+    val local: Boolean,
+) {
+    companion object {
+        fun fromCatalog(app: CatalogApp, config: AppConfig): Subscription? {
+            if (app.md5.isBlank() || app.signature.isBlank() || app.packageName.isBlank()) return null
+            return Subscription(
+                kind = SubscriptionKind.CATALOG,
+                appId = app.appId,
+                name = app.name.ifBlank { app.packageName },
+                packageName = app.packageName,
+                versionCode = app.versionCode,
+                versionName = app.versionName,
+                size = app.size,
+                md5 = app.md5,
+                signature = app.signature,
+                rating = app.rating,
+                downloadUrl = app.apkUrl ?: config.download.url(app.md5),
+                local = false,
+            )
+        }
+
+        fun fromLocal(apk: LocalApk): Subscription? {
+            val signature = apk.signature ?: return null
+            return Subscription(
+                kind = SubscriptionKind.LOCAL,
+                appId = 0,
+                name = apk.name,
+                packageName = apk.packageName,
+                versionCode = apk.versionCode,
+                versionName = apk.versionName,
+                size = apk.size,
+                md5 = apk.md5,
+                signature = signature,
+                rating = 0,
+                downloadUrl = null,
+                local = true,
+            )
+        }
+
+        fun fromRow(row: MdmAppRow, config: AppConfig): Subscription? {
+            if (row.md5.isBlank() || row.androidSignature.isBlank() || row.packageName.isBlank()) return null
+            return Subscription(
+                kind = SubscriptionKind.MDM,
+                appId = row.appId,
+                name = row.name.ifBlank { row.packageName },
+                packageName = row.packageName,
+                versionCode = row.versionCode,
+                versionName = row.versionName,
+                size = row.size,
+                md5 = row.md5,
+                signature = row.androidSignature,
+                rating = row.rating.toInt(),
+                downloadUrl = row.downloadUrl.ifBlank { config.download.url(row.md5) },
+                local = false,
+            )
+        }
+    }
+}
+
+internal enum class AppAction { SUBSCRIBE, UPDATE, REMOVE, NONE }
+
+/** One row of the Apps screen, merged from the catalog, local APKs, MDM rows and the device. */
 internal data class AppItem(
     val packageName: String,
     val name: String,
     val versionCode: Int,
     val versionName: String,
-    val size: Long,
-    val md5: String,
-    val signature: String?,
-    val source: String,
-    val appId: Int,
-    val rating: Int,
-    val local: Boolean,
+    val sources: Set<AppSource>,
+    val managed: Boolean,
+    val installed: InstalledApp?,
+    val subscription: Subscription?,
     val icon: ImageBitmap? = null,
+)
+
+internal data class AppListUpdateState(
+    val running: Boolean = false,
+    val message: String? = null,
+    val error: RpcError? = null,
 )
 
 internal data class AppListUiState(
     val config: AppConfig? = null,
     val items: List<AppItem> = emptyList(),
-    val managed: Set<String> = emptySet(),
-    val installed: Map<String, InstalledApp> = emptyMap(),
     val busy: Set<String> = emptySet(),
     val loading: Boolean = false,
     val catalogError: RpcError? = null,
-    val managedError: RpcError? = null,
+    val mdmError: RpcError? = null,
     val action: ActionState = ActionState.Idle,
+    val update: AppListUpdateState = AppListUpdateState(),
 ) {
-    val configured: Boolean get() = config != null
-
     fun actionFor(item: AppItem): AppAction {
-        if (item.packageName !in managed) return AppAction.SUBSCRIBE
-        val installedVersion = installed[item.packageName]?.versionCode
-        return if (installedVersion != null && installedVersion < item.versionCode.toLong()) {
-            AppAction.UPDATE
-        } else {
-            AppAction.REMOVE
+        if (!item.managed) {
+            return if (item.subscription != null) AppAction.SUBSCRIBE else AppAction.NONE
         }
+        val installedVersion = item.installed?.versionCode
+        val canUpdate = installedVersion != null &&
+            item.versionCode > installedVersion &&
+            item.subscription != null
+        return if (canUpdate) AppAction.UPDATE else AppAction.REMOVE
     }
 }
 
 internal class AppListViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application
     private val repository = ProductRepository(application)
+    private val network = NetworkRepository(application)
     private val localCatalog = LocalCatalog(application)
     private val mutableState = MutableStateFlow(AppListUiState())
     val state: StateFlow<AppListUiState> = mutableState.asStateFlow()
 
     private var remote: Map<String, CatalogApp> = emptyMap()
     private var local: Map<String, LocalApk> = emptyMap()
+    private var managed: Map<String, MdmAppRow> = emptyMap()
+    private var installed: Map<String, InstalledApp> = emptyMap()
     private var refreshPending = false
 
     init {
@@ -91,68 +184,59 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
             ProductRuntime.config.collect { config ->
                 val previous = mutableState.value.config
                 mutableState.update { it.copy(config = config) }
-                when {
-                    config == null -> {
-                        remote = emptyMap()
-                        mutableState.update {
-                            it.copy(
-                                items = mergedItems(),
-                                managed = emptySet(),
-                                catalogError = null,
-                                managedError = null,
-                                action = ActionState.Idle,
-                            )
-                        }
-                    }
-                    previous != config -> refresh()
-                }
+                if (previous != config) refresh()
             }
         }
         viewModelScope.launch {
-            EngConnection.state
+            SystemdConnection.state
                 .map { it.connection is Connection.Connected }
                 .distinctUntilChanged()
                 .collect { connected ->
-                    if (connected && mutableState.value.configured) refresh()
+                    if (connected) refresh()
                 }
         }
     }
 
-    /** Reloads the server catalog and the MDM membership from eng. */
+    /** Reloads the catalog, the MDM rows and the installed apps. */
     fun refresh() {
-        val config = mutableState.value.config ?: return
         if (mutableState.value.loading) {
             refreshPending = true
             return
         }
-        mutableState.update { it.copy(loading = true, catalogError = null, managedError = null) }
+        mutableState.update { it.copy(loading = true, catalogError = null, mdmError = null) }
         viewModelScope.launch {
+            val config = mutableState.value.config
             var catalog = remote
             var catalogError: RpcError? = null
-            try {
-                catalog = repository.catalog(config).associateBy { it.packageName }
-            } catch (failure: RpcException) {
-                catalogError = failure.toError()
-            }
-            var managed = mutableState.value.managed
-            var managedError: RpcError? = null
-            if (EngConnection.state.value.connection is Connection.Connected) {
-                try {
-                    managed = repository.managedPackages()
-                } catch (failure: RpcException) {
-                    managedError = failure.toError()
+            if (config != null) {
+                if (config.catalogs.isEmpty()) {
+                    catalog = emptyMap()
+                } else {
+                    try {
+                        catalog = repository.catalog(config).associateBy { it.packageName }
+                    } catch (failure: RpcException) {
+                        catalogError = failure.toError()
+                    }
                 }
             }
-            val packageNames = catalog.values.map { it.packageName } + local.values.map { it.packageName }
-            val installed = installedVersions(packageNames)
+            var managedRows = managed
+            var mdmError: RpcError? = null
+            if (SystemdConnection.state.value.connection is Connection.Connected) {
+                try {
+                    managedRows = repository.managedRows().associateBy { it.packageName }
+                } catch (failure: RpcException) {
+                    mdmError = failure.toError()
+                }
+            }
+            val installedApps = scanInstalled()
             remote = catalog
+            managed = managedRows
+            installed = installedApps
             mutableState.update {
                 it.copy(
                     items = mergedItems(),
-                    managed = managed,
-                    installed = installed,
                     catalogError = catalogError,
-                    managedError = managedError,
+                    mdmError = mdmError,
                     loading = false,
                 )
             }
@@ -163,7 +247,7 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
-    /** Rescans local APKs and refreshes installed package versions; cheap and safe on resume. */
+    /** Rescans local APKs and the installed packages; cheap enough to run on every resume. */
     fun refreshLocal() {
         viewModelScope.launch {
             val apks = try {
@@ -173,15 +257,15 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
                 emptyList()
             }
             local = indexLocal(apks)
+            installed = scanInstalled()
             mutableState.update { it.copy(items = mergedItems()) }
-            refreshInstalled()
         }
     }
 
     fun refreshInstalled() {
         viewModelScope.launch {
-            val installed = installedVersions(mutableState.value.items.map { it.packageName })
-            mutableState.update { it.copy(installed = installed) }
+            installed = scanInstalled()
+            mutableState.update { it.copy(items = mergedItems()) }
         }
     }
 
@@ -193,8 +277,8 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
                 val apk = withContext(Dispatchers.IO) { localCatalog.import(uri) }
                 val apks = withContext(Dispatchers.IO) { localCatalog.list() }
                 local = indexLocal(apks)
+                installed = scanInstalled()
                 mutableState.update { it.copy(items = mergedItems()) }
-                refreshInstalled()
                 ActionState.Succeeded(app.getString(R.string.apps_imported, apk.name))
             } catch (failure: RpcException) {
                 ActionState.Failed(failure.toError())
@@ -213,13 +297,13 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
 
     fun toggle(item: AppItem) {
         val current = mutableState.value
-        val config = current.config
         if (item.packageName in current.busy) return
-        if (EngConnection.state.value.connection !is Connection.Connected) return
+        if (SystemdConnection.state.value.connection !is Connection.Connected) return
+        val config = current.config ?: return
         val action = current.actionFor(item)
-        if (action != AppAction.REMOVE) {
-            if (config == null || item.signature == null) return
-        }
+        if (action == AppAction.NONE) return
+        val subscription = item.subscription
+        if (action != AppAction.REMOVE && subscription == null) return
         mutableState.update {
             it.copy(busy = it.busy + item.packageName, action = ActionState.Running)
         }
@@ -228,132 +312,189 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
                 when (action) {
                     AppAction.REMOVE -> {
                         repository.remove(item.packageName)
-                        mutableState.update { it.copy(managed = it.managed - item.packageName) }
                         ActionState.Succeeded(app.getString(R.string.apps_unsubscribed, item.name))
                     }
                     AppAction.SUBSCRIBE -> {
-                        upsert(checkNotNull(config), item)
-                        mutableState.update { it.copy(managed = it.managed + item.packageName) }
+                        install(config, checkNotNull(subscription), item)
                         ActionState.Succeeded(app.getString(R.string.apps_subscribed, item.name))
                     }
                     AppAction.UPDATE -> {
-                        upsert(checkNotNull(config), item)
+                        install(config, checkNotNull(subscription), item)
                         ActionState.Succeeded(app.getString(R.string.apps_updated, item.name))
                     }
+                    AppAction.NONE -> ActionState.Idle
                 }
             } catch (failure: RpcException) {
                 ActionState.Failed(failure.toError())
+            } catch (failure: IOException) {
+                ActionState.Failed(
+                    RpcException(ErrorCode.IO_ERROR, failure.message ?: failure.javaClass.simpleName, failure).toError(),
+                )
             } finally {
                 mutableState.update { it.copy(busy = it.busy - item.packageName) }
             }
             mutableState.update { it.copy(action = result) }
-            refreshInstalled()
+            refresh()
         }
     }
 
-    private suspend fun upsert(config: AppConfig, item: AppItem) {
-        if (item.local) return upsertLocal(config, item)
-        val catalogApp = remote[item.packageName]
-            ?: throw RpcException(ErrorCode.NOT_FOUND, "catalog entry ${item.packageName} is gone")
-        repository.select(config, catalogApp, mutableState.value.installed[item.packageName]?.label)
+    private suspend fun install(config: AppConfig, subscription: Subscription, item: AppItem) {
+        val apk = repository.fetchApk(config, subscription)
+        repository.install(config, subscription, apk, item.installed?.label)
     }
 
-    private suspend fun upsertLocal(config: AppConfig, item: AppItem) {
-        val signature = item.signature
-            ?: throw RpcException(ErrorCode.BAD_REQUEST, "local APK has no signature")
-        val file = withContext(Dispatchers.IO) { localCatalog.copyToApkDir(item.md5) }
-        repository.upsert(
-            MdmApp(
-                // Local APKs have no server-side appId; the MDM lookup key is the package name.
-                appId = item.appId,
-                name = item.name,
-                packageName = item.packageName,
-                downloadUrl = config.download.url(item.md5),
-                versionCode = item.versionCode,
-                versionName = item.versionName,
-                size = file.length(),
-                rating = item.rating,
-                signature = signature,
-                md5 = item.md5,
-            ),
-            file,
+    /** Reacts to the "更新应用列表" button: replays the recorded V7 query and syncs both MDM DBs. */
+    fun updateAppList() {
+        if (mutableState.value.update.running) return
+        if (SystemdConnection.state.value.connection !is Connection.Connected) {
+            mutableState.update {
+                it.copy(
+                    update = AppListUpdateState(
+                        error = RpcException(
+                            ErrorCode.UNAVAILABLE,
+                            app.getString(R.string.apps_update_list_daemon_required),
+                        ).toError(),
+                    ),
+                )
+            }
+            return
+        }
+        mutableState.update { it.copy(update = AppListUpdateState(running = true)) }
+        viewModelScope.launch {
+            val update = try {
+                val refresh = network.refreshAppList()
+                AppListUpdateState(
+                    message = app.getString(
+                        R.string.apps_update_list_synced,
+                        refresh.sync.synced,
+                        refresh.sync.inserted,
+                        refresh.sync.deleted,
+                        refresh.dropped,
+                    ),
+                )
+            } catch (failure: RpcException) {
+                AppListUpdateState(error = failure.toError())
+            }
+            mutableState.update { it.copy(update = update) }
+            if (update.error == null) refresh()
+        }
+    }
+
+    /** Installed apps are part of the list; system packages are covered by catalogs and MDM rows. */
+    @Suppress("DEPRECATION")
+    private suspend fun scanInstalled(): Map<String, InstalledApp> = withContext(Dispatchers.IO) {
+        val packageManager = app.packageManager
+        val infos = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getInstalledPackages(PackageManager.PackageInfoFlags.of(0))
+            } else {
+                packageManager.getInstalledPackages(0)
+            }
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "Could not list the installed packages", failure)
+            return@withContext emptyMap()
+        }
+        infos.asSequence()
+            .filter { it.packageName != Endpoints.APP_PACKAGE }
+            .filter { info ->
+                val flags = info.applicationInfo?.flags ?: 0
+                flags and ApplicationInfo.FLAG_SYSTEM == 0 ||
+                    flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP != 0
+            }
+            .mapNotNull { info -> info.toInstalled(packageManager) }
+            .toMap()
+    }
+
+    private fun PackageInfo.toInstalled(packageManager: PackageManager): Pair<String, InstalledApp>? {
+        val application = applicationInfo ?: return null
+        val label = try {
+            packageManager.getApplicationLabel(application).toString().takeIf { it.isNotBlank() }
+        } catch (failure: RuntimeException) {
+            null
+        } ?: packageName
+        val icon = try {
+            packageManager.getApplicationIcon(application).toImageBitmap()
+        } catch (failure: RuntimeException) {
+            null
+        }
+        return packageName to InstalledApp(
+            versionCode = longVersionCode,
+            versionName = versionName,
+            label = label,
+            icon = icon,
         )
     }
 
-    @Suppress("DEPRECATION")
-    private suspend fun installedVersions(packages: Collection<String>): Map<String, InstalledApp> =
-        withContext(Dispatchers.IO) {
-            val packageManager = app.packageManager
-            packages.mapNotNull { packageName ->
-                val info = try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
-                    } else {
-                        packageManager.getPackageInfo(packageName, 0)
-                    }
-                } catch (failure: PackageManager.NameNotFoundException) {
-                    return@mapNotNull null
-                }
-                val label = info.applicationInfo?.let {
-                    try {
-                        packageManager.getApplicationLabel(it).toString()
-                    } catch (failure: RuntimeException) {
-                        null
-                    }
-                } ?: packageName
-                packageName to InstalledApp(
-                    info.longVersionCode,
-                    info.versionName,
-                    label,
-                )
-            }.toMap()
-        }
-
     private fun mergedItems(): List<AppItem> {
-        val merged = LinkedHashMap<String, AppItem>()
+        val config = mutableState.value.config ?: AppConfig()
+        val rows = LinkedHashMap<String, RowBuilder>()
         for (catalogApp in remote.values) {
-            merged[catalogApp.packageName] = catalogApp.toItem()
+            val subscription = Subscription.fromCatalog(catalogApp, config) ?: continue
+            rows.getOrPut(catalogApp.packageName) { RowBuilder(catalogApp.packageName) }.apply {
+                sources += AppSource.CATALOG
+                if (candidate == null) candidate = subscription
+            }
         }
         for (apk in local.values) {
-            merged[apk.packageName] = apk.toItem()
+            val subscription = Subscription.fromLocal(apk) ?: continue
+            rows.getOrPut(apk.packageName) { RowBuilder(apk.packageName) }.apply {
+                sources += AppSource.LOCAL
+                // A locally imported APK is the highest-priority install source.
+                candidate = subscription
+                icon = apk.icon
+            }
         }
-        return merged.values
-            .filter { it.packageName != Endpoints.APP_PACKAGE }
-            .sortedBy { it.name.lowercase() }
+        for (row in managed.values) {
+            val subscription = Subscription.fromRow(row, config)
+            rows.getOrPut(row.packageName) { RowBuilder(row.packageName) }.apply {
+                sources += AppSource.MDM
+                managed = true
+                if (candidate == null) candidate = subscription
+            }
+        }
+        for ((packageName, installedApp) in installed) {
+            rows.getOrPut(packageName) { RowBuilder(packageName) }.apply {
+                sources += AppSource.INSTALLED
+                installed = installedApp
+            }
+        }
+        return rows.values
+            .map { it.build() }
+            .sortedWith(compareBy({ it.name.lowercase() }, { it.packageName }))
     }
 
     /** Several imported APKs can share a package; the highest version represents it. */
     private fun indexLocal(apks: List<LocalApk>): Map<String, LocalApk> =
         apks.groupBy { it.packageName }.mapValues { (_, versions) -> versions.maxBy { it.versionCode } }
 
-    private fun CatalogApp.toItem(): AppItem = AppItem(
-        packageName = packageName,
-        name = name,
-        versionCode = versionCode,
-        versionName = versionName,
-        size = size,
-        md5 = md5,
-        signature = signature,
-        source = source ?: "",
-        appId = appId,
-        rating = rating,
-        local = false,
-    )
+    private class RowBuilder(val packageName: String) {
+        val sources = linkedSetOf<AppSource>()
+        var candidate: Subscription? = null
+        var managed = false
+        var installed: InstalledApp? = null
+        var icon: ImageBitmap? = null
 
-    private fun LocalApk.toItem(): AppItem = AppItem(
-        packageName = packageName,
-        name = name,
-        versionCode = versionCode,
-        versionName = versionName,
-        size = size,
-        md5 = md5,
-        signature = signature,
-        source = app.getString(R.string.apps_source_local),
-        appId = 0,
-        rating = 0,
-        local = true,
-        icon = icon,
-    )
+        fun build(): AppItem {
+            val installedApp = installed
+            val subscription = candidate
+            val name = installedApp?.label?.takeIf { it.isNotBlank() }
+                ?: subscription?.name?.takeIf { it.isNotBlank() }
+                ?: packageName
+            return AppItem(
+                packageName = packageName,
+                name = name,
+                versionCode = subscription?.versionCode ?: installedApp?.versionCode?.toInt() ?: 0,
+                versionName = subscription?.versionName
+                    ?: installedApp?.versionName
+                    ?: (installedApp?.versionCode?.toString()).orEmpty(),
+                sources = sources,
+                managed = managed,
+                installed = installedApp,
+                subscription = subscription,
+                icon = icon ?: installedApp?.icon,
+            )
+        }
+    }
 
     private companion object {
         const val TAG = "AppList"

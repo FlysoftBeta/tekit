@@ -34,6 +34,10 @@ function packageRelease() {
     run(process.execPath, [path.join(root, 'tools', 'release', 'package.js')], root);
 }
 
+function packageUpdate() {
+    run(process.execPath, [path.join(root, 'tools', 'release', 'update-package.js')], root);
+}
+
 switch (target) {
     case 'android':
         buildAndroid();
@@ -43,13 +47,18 @@ switch (target) {
         break;
     case 'package':
         packageRelease();
+        packageUpdate();
+        break;
+    case 'update':
+        packageUpdate();
         break;
     case 'all':
         buildAndroid();
         buildBoot();
         packageRelease();
+        packageUpdate();
         break;
     default:
-        console.error('usage: node build.js [android|boot|package|all]');
+        console.error('usage: node build.js [android|boot|package|update|all]');
         process.exit(2);
 }

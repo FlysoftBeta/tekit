@@ -8,6 +8,8 @@ android/.kotlin/
 *.iml
 android/**/.cxx/
 server-data/
-data/
+data/*
+!data/config.examples/
+!data/config.examples/**
 boot/release/
 develop/release/

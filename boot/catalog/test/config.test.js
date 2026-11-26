@@ -9,7 +9,7 @@ const { configCandidates, findConfigFile, loadConfig, loadConfigFromSearch } = r
 const { withTempDir } = require('./support');
 
 const PACKAGE_DIR = path.join(__dirname, '..');
-const EXAMPLE_PATH = path.join(PACKAGE_DIR, 'catalog.example.json');
+const EXAMPLE_PATH = path.join(__dirname, '..', '..', '..', 'data', 'config.examples', 'catalog.json');
 
 function minimalConfig() {
     return { listen: { host: '127.0.0.1', port: 8080 }, publicUrl: 'http://192.168.1.10:8080' };
@@ -23,7 +23,7 @@ function writeConfig(root, raw) {
     return configPath;
 }
 
-test('catalog.example.json is the minimal deployed config', () =>
+test('data/config.examples/catalog.json is the minimal deployed config', () =>
     withTempDir(async (dir) => {
         const example = JSON.parse(fs.readFileSync(EXAMPLE_PATH, 'utf8'));
         assert.deepEqual(Object.keys(example).sort(), ['listen', 'publicUrl']);
