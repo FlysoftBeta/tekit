@@ -98,10 +98,30 @@ internal class RootdLink(private val scope: CoroutineScope) {
             }
         }
         // Not running (or just shut down): spawn it through the engineering-mode command service.
+        // The daemon needs a moment to bind its socket after the command was accepted, so keep
+        // reconnecting instead of treating the first refusal as fatal.
         RootdLauncher.launch(value)
-        val client = connect(value)
+        val client = connectAfterLaunch(value)
         persistToken(client, value)
         return client
+    }
+
+    private suspend fun connectAfterLaunch(value: String): RootdClient {
+        val deadline = System.currentTimeMillis() + LAUNCH_CONNECT_TIMEOUT_MS
+        var last: RpcException? = null
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                return connect(value)
+            } catch (failure: RpcException) {
+                if (!failure.retryableLink()) throw failure
+                last = failure
+            }
+            delay(LAUNCH_CONNECT_RETRY_MS)
+        }
+        throw RpcException(
+            ErrorCode.TIMEOUT,
+            "tekrootd did not listen after the cmd_skt launch: ${last?.message ?: "no connection"}",
+        )
     }
 
     private suspend fun connect(value: String): RootdClient = RootdClient.connect(value, scope) { reason ->
@@ -184,6 +204,8 @@ internal class RootdLink(private val scope: CoroutineScope) {
         const val TAG = "teksystemd-rootd"
         const val RETRY_MS = 2_000L
         const val START_TIMEOUT_MS = 45_000L
+        const val LAUNCH_CONNECT_TIMEOUT_MS = 10_000L
+        const val LAUNCH_CONNECT_RETRY_MS = 200L
         const val LEGACY_PROTOCOL_VERSION = 2
         const val LEGACY_OP_SHUTDOWN = 8
         const val LEGACY_TIMEOUT_MS = 3_000

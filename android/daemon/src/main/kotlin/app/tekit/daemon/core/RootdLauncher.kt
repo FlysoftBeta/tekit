@@ -19,12 +19,12 @@ import java.security.SecureRandom
  */
 internal object RootdLauncher {
     fun launch(token: String) {
-        val socket = try {
-            connectCommandService(System.currentTimeMillis() + COMMAND_SERVICE_DEADLINE_MS)
-        } catch (failure: RpcException) {
-            enableCommandService()
-            connectCommandService(System.currentTimeMillis() + COMMAND_SERVICE_DEADLINE_MS)
-        }
+        // The engineering-mode command channel is single-use: the service closes it after one
+        // command and has to be re-armed with the property before the next connection. A stale
+        // listening socket can still accept connect(), so the property must be set on every launch
+        // instead of only when connect() fails.
+        enableCommandService()
+        val socket = connectCommandService(System.currentTimeMillis() + COMMAND_SERVICE_DEADLINE_MS)
         val command = buildString {
             append("nohup ")
             append(shellQuote(Endpoints.ROOTD_PATH))
@@ -126,7 +126,7 @@ internal object RootdLauncher {
 
     private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 
-    private const val COMMAND_SERVICE_DEADLINE_MS = 1_000L
+    private const val COMMAND_SERVICE_DEADLINE_MS = 2_000L
     private const val CONNECT_RETRY_MS = 100L
     private const val RESPONSE_TIMEOUT_MS = 5_000
 }
