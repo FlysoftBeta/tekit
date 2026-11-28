@@ -164,4 +164,24 @@
 
     <string name="daemon_status_disconnected">未连接</string>
     <string name="daemon_status_connected">已连接</string>
+    <string name="dock_recent_title">最近任务</string>
+    <plurals name="dock_task_count">
+        <item quantity="other">%d 个</item>
+    </plurals>
+    <string name="dock_clear_all">全部清除</string>
+    <string name="dock_all_apps">全部应用</string>
+    <string name="dock_console">tekit 控制台</string>
+    <string name="dock_back">返回</string>
+    <string name="dock_search">搜索应用</string>
+    <string name="dock_loading">正在加载…</string>
+    <string name="dock_no_match">没有匹配的应用</string>
+    <string name="dock_empty">没有最近任务</string>
+    <string name="dock_unavailable">teksystemd 未连接，暂时无法读取最近任务</string>
+    <string name="dock_failed">无法读取最近任务：%1$s</string>
+    <string name="dock_close_task">关闭任务</string>
+    <string name="dock_time_just_now">刚刚</string>
+    <string name="dock_time_minutes">%d 分钟前</string>
+    <string name="dock_time_hours">%d 小时前</string>
+    <string name="dock_time_yesterday">昨天</string>
+    <string name="dock_time_days">%d 天前</string>
 </resources>

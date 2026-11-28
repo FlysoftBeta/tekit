@@ -63,6 +63,13 @@ object Methods {
     val SystemdRepairPermissions =
         Method("systemd.repairPermissions", Unit.serializer(), PermissionSnapshot.serializer())
 
+    /** The system's recent tasks of user 0, most recent first; raw, the App decides what to show. */
+    val SystemdRecentTasks = Method("systemd.recentTasks", Unit.serializer(), RecentTasks.serializer())
+    /** Brings a recent task to the front the way the system recents screen does. */
+    val SystemdTaskStart = Method("systemd.taskStart", TaskParams.serializer(), Unit.serializer())
+    /** Removes a recent task (and finishes its activities), like swiping its card away; idempotent. */
+    val SystemdTaskRemove = Method("systemd.taskRemove", TaskParams.serializer(), Unit.serializer())
+
     val SystemdUpdateBegin =
         Method("systemd.updateBegin", UpdateBeginParams.serializer(), UpdateStatus.serializer())
     val SystemdUpdateWrite =
@@ -72,6 +79,29 @@ object Methods {
 }
 
 @Serializable data class PackageParams(val packageName: String)
+
+@Serializable data class TaskParams(val taskId: Int)
+
+/** One entry of the system recents list. */
+@Serializable
+data class RecentTask(
+    val taskId: Int,
+    /** Package of the task's root activity. */
+    val packageName: String,
+    /** Flattened component of the root and of the top activity; null when the system omits it. */
+    val baseActivity: String?,
+    val topActivity: String?,
+    /** `TaskDescription` label the app set for the task, if any. */
+    val label: String?,
+    /** `TaskDescription` primary color (ARGB), 0 when the app set none. */
+    val color: Int,
+    /** Wall-clock time (ms) the task was last active. */
+    val lastActiveAt: Long,
+    /** The task still has a live process; false for tasks restored from disk. */
+    val running: Boolean,
+)
+
+@Serializable data class RecentTasks(val tasks: List<RecentTask>)
 
 /** A locally readable APK plus the package/version PackageManager should report afterwards. */
 @Serializable

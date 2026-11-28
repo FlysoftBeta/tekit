@@ -1,10 +1,10 @@
-# assistant 抽屉、隐藏入口与激活可靠性
+# dock、隐藏入口与激活可靠性
 
-本文描述 tekit 的隐藏入口（assistant 抽屉）、自身在 OEM 商店中的隐藏，以及工程模式激活链路。
+本文描述 tekit 的隐藏入口（assistant dock）、自身在 OEM 商店中的隐藏，以及工程模式激活链路。
 
 ## 目标
 
-1. tekit 没有 launcher 图标，长按 Home 打开自己的 assistant 抽屉；抽屉提供应用启动和 tekit 控制台入口。
+1. tekit 没有 launcher 图标，长按 Home 打开自己的 dock；dock 提供最近任务、应用启动和 tekit 控制台入口。
 2. tekit 不在 OEM 应用商店出现；用户从 assistant 进入管理界面。
 3. 工程模式激活可靠：bootstrap 由 tekadbd、运行期由 App 的 AccessibilityService 驱动，二者共用同一套 `EngineerModeAutomator`。
 
@@ -12,7 +12,13 @@
 
 - `AssistantActivity` 注册 `android.intent.action.ASSIST`、`exported=true`、`excludeFromRecents=true`。
 - teksystemd 启动时经 system Context 把 `Settings.Secure.assistant` 设为 `app.tekit/app.tekit.AssistantActivity`（失败只记录）。
-- 抽屉：搜索、4 列应用图标（PackageManager 启动）、第一项“tekit 控制台”打开 `MainActivity`。
+- `AssistantActivity` 使用透明窗口主题 `Theme.Tekit.Dock`、`taskAffinity=""`，盖在前台应用之上，不把 tekit 自己的任务带到前台；进出场动画由 Compose 自己完成。
+- 布局以平板（目标设备）为主：宽度不小于 600dp 时 dock 是悬浮面板，四周留边并避开系统栏，四角圆角，最宽 1280dp；更窄的屏幕上是贴边的底部面板。任务卡片宽度按卡片行高取竖向比例（120–220dp），平板一行能显示四张以上。
+- **dock（收起）**：占下半屏的圆角面板，背后是半透明遮罩（点遮罩或返回键关闭）。左侧是横向滚动的最近任务卡片：图标、标题（任务的 `TaskDescription` 标签，没有时用应用名）、应用名、运行状态点和"N 分钟前"，卡片底色取自任务的 primary color。点卡片切到该任务，点 × 或上滑关闭任务；标题栏有"全部清除"。右侧固定一块"全部应用"磁贴，显示四个应用图标预览。
+- **全部应用（展开）**：点磁贴后面板展开到全屏，显示搜索框和自适应列数的应用网格（PackageManager 的 launcher activity），第一项"tekit 控制台"打开 `MainActivity`；返回键先收起回 dock。
+- 最近任务来自 teksystemd：`systemd.recentTasks` 返回用户 0 的系统最近任务原始列表（最多 32 个，跳过应用已不存在的任务），`systemd.taskStart` 等同于在系统最近任务里点卡片（`startActivityFromRecents`），`systemd.taskRemove` 等同于划掉卡片（`removeTask`），对已不存在的任务同样返回成功。Android 9 走 `IActivityManager`，Android 10 起走 `IActivityTaskManager`；uid 1000 持有所需的 `REAL_GET_TASKS`、`START_TASKS_FROM_RECENTS`、`REMOVE_TASKS`。teksystemd 未连接时 dock 显示提示，应用网格照常可用。
+- 任务被系统在列表读取之后移除时，点卡片会按包名重新启动该应用。
+- 展示层：`DockPresenter` 先去掉 tekit 自己的任务，再按包名分组，对每个包调用 `presentPackage` 生成卡片，最后按最近使用时间排序。默认每个任务一张卡；一张 `DockCard` 可以对应多个 taskId（点击切到第一个，关闭会移除全部）。以后的应用适配（隐藏某应用的琐碎 activity、把 WPS 的多个文档合成一张卡等）只替换对应包的 `presentPackage`，不改 daemon 接口。
 - App 没有 launcher activity；`MainActivity` 只保留 APK `ACTION_VIEW` 导入入口。
 
 ## 自身隐藏

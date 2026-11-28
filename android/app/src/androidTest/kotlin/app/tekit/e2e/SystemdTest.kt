@@ -1,15 +1,21 @@
 package app.tekit.e2e
 
+import android.content.Intent
 import android.os.Process
+import android.provider.Settings
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.Role
+import app.tekit.protocol.RecentTask
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.TaskParams
 import app.tekit.SystemdConnection
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -59,6 +65,45 @@ class SystemdTest {
         evidence("ping ${ping.role} pid=${ping.pid} uid=${ping.uid} processName=${ping.processName}")
     }
 
+    /** The dock's data path: list the system recents, bring a task to the front, remove it. */
+    @Test
+    fun systemd13RecentTasksFollowTheSystem() = runBlocking {
+        awaitSystemdStatus()
+        appContext.startActivity(
+            Intent(Settings.ACTION_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK),
+        )
+        val task = awaitRecentTask { it.packageName == SETTINGS_PACKAGE }
+            ?: error("the settings task never appeared in systemd.recentTasks")
+        assertTrue("the recent task must carry wall-clock time", task.lastActiveAt > 1_600_000_000_000)
+        evidence("recent task ${task.taskId} ${task.baseActivity} running=${task.running} label=${task.label}")
+
+        SystemdConnection.call(Methods.SystemdTaskStart, TaskParams(task.taskId))
+        evidence("systemd.taskStart brought task ${task.taskId} to the front")
+
+        SystemdConnection.call(Methods.SystemdTaskRemove, TaskParams(task.taskId))
+        val gone = withTimeoutOrNull(10_000) {
+            while (recentTasks().any { it.taskId == task.taskId }) delay(300)
+            true
+        } ?: false
+        assertTrue("task ${task.taskId} must leave the recents after systemd.taskRemove", gone)
+        SystemdConnection.call(Methods.SystemdTaskRemove, TaskParams(task.taskId))
+        evidence("task ${task.taskId} removed; removing it again succeeds")
+    }
+
+    private suspend fun recentTasks(): List<RecentTask> =
+        SystemdConnection.call(Methods.SystemdRecentTasks, Unit).tasks
+
+    private suspend fun awaitRecentTask(match: (RecentTask) -> Boolean): RecentTask? =
+        withTimeoutOrNull(15_000) {
+            var found = recentTasks().firstOrNull(match)
+            while (found == null) {
+                delay(300)
+                found = recentTasks().firstOrNull(match)
+            }
+            found
+        }
+
     @Test
     fun systemd14DetachAndReattachAfterDaemonRestart() = runBlocking {
         awaitSystemdStatus()
@@ -98,6 +143,10 @@ class SystemdTest {
             assertEquals(ErrorCode.NOT_FOUND, failure.code)
             evidence("systemd.deployStatus absent as expected: ${failure.message}")
         }
+    }
+
+    private companion object {
+        const val SETTINGS_PACKAGE = "com.android.settings"
     }
 
     private fun readComm(pid: Int): String? = try {

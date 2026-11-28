@@ -39,6 +39,7 @@ App ──VpnService── mihomo ── MITM（mock/reject/V7 记录）
   - AppOps `ACTIVATE_VPN`
   - always-on VPN 包与 lockdown（写 `Settings.Secure` 的 `always_on_vpn_app` / `always_on_vpn_lockdown`）
   - system assistant
+  - 系统最近任务的读取、切换与移除（dock 使用）
   - 广播（含 OEM silent install 通知与白名单刷新；App 自己不发 OEM 广播）、启动 App（`/system/bin/am start -W`）、重启设备
 - **tekrootd 只做文件/DAC**：FILE 操作、fork/setuid 出 filed 与 MDM helper、透明转发 helper 帧、SHUTDOWN。它不调用任何 Android 系统服务，也不执行 `settings/appops/am/reboot`。
 - tekadbd 使用 shell UID 只做无障碍驱动与 `am start` 工程模式，不做权限写操作。
@@ -141,7 +142,7 @@ node build.js all
 - [引导安装](bootstrap.md)：installer、tekadbd、tekboot、deploy.json。
 - [MDM 接入与代理](mdm.md)：数据库、增量写、列表刷新、network。
 - [catalog](catalog.md)：manifest、APK 源。
-- [assistant](assistant.md)：assistant 抽屉与激活可靠性。
+- [assistant](assistant.md)：assistant dock（最近任务、全部应用）、隐藏入口与激活可靠性。
 - [升级与迁移契约](upgrade.md)：自更新状态机、冻结契约、状态记录的版本迁移。
 
 ## 约束

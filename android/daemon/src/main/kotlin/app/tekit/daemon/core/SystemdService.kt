@@ -7,6 +7,7 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PingResult
+import app.tekit.protocol.RecentTasks
 import app.tekit.protocol.Role
 
 /** Registers the App-facing RPC surface. */
@@ -40,6 +41,9 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
             runtime.sdk.install(it.path, it.packageName, it.versionCode)
             runtime.system.sendRefreshDataBroadcast()
         }
+        on(Methods.SystemdRecentTasks) { RecentTasks(SystemTasks.recent()) }
+        on(Methods.SystemdTaskStart) { SystemTasks.start(it.taskId) }
+        on(Methods.SystemdTaskRemove) { SystemTasks.remove(it.taskId) }
         on(Methods.SystemdAppListBegin) { runtime.appList.begin(it) }
         on(Methods.SystemdAppListChunk) { runtime.appList.chunk(it) }
         on(Methods.SystemdAppListCommit) { runtime.appList.commit() }
