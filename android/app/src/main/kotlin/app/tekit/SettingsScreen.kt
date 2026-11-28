@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Button
@@ -73,6 +72,7 @@ internal fun SettingsScreen(onEnvironment: () -> Unit) {
                     )
                 }
                 state.catalogs.forEachIndexed { index, catalog ->
+                    val invalid = catalog.isNotBlank() && !isServerRoot(catalog.trim())
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
                             value = catalog,
@@ -80,9 +80,14 @@ internal fun SettingsScreen(onEnvironment: () -> Unit) {
                             modifier = Modifier.weight(1f),
                             placeholder = { Text(stringResource(R.string.settings_catalog_placeholder)) },
                             singleLine = true,
-                            enabled = !state.saving,
+                            isError = invalid,
+                            supportingText = if (invalid) {
+                                { Text(stringResource(R.string.settings_catalog_invalid)) }
+                            } else {
+                                null
+                            },
                         )
-                        IconButton(onClick = { settings.removeCatalog(index) }, enabled = !state.saving) {
+                        IconButton(onClick = { settings.removeCatalog(index) }) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_close),
                                 contentDescription = stringResource(R.string.settings_catalog_remove),
@@ -90,7 +95,7 @@ internal fun SettingsScreen(onEnvironment: () -> Unit) {
                         }
                     }
                 }
-                TextButton(onClick = settings::addCatalog, enabled = !state.saving) {
+                TextButton(onClick = settings::addCatalog) {
                     Text(stringResource(R.string.settings_catalogs_add))
                 }
             }
@@ -112,23 +117,9 @@ internal fun SettingsScreen(onEnvironment: () -> Unit) {
                         Switch(
                             checked = option.enabled(state.mocks),
                             onCheckedChange = { settings.setMock(option, it) },
-                            enabled = !state.saving,
                         )
                     }
                 }
-            }
-        }
-        item {
-            Button(
-                onClick = settings::save,
-                modifier = Modifier.fillMaxWidth(),
-                enabled = state.dirty && !state.saving,
-            ) {
-                Text(
-                    stringResource(
-                        if (state.saving) R.string.action_running else R.string.settings_save,
-                    ),
-                )
             }
         }
         item {
@@ -168,13 +159,6 @@ internal fun SettingsScreen(onEnvironment: () -> Unit) {
                     status.detail?.takeIf { it.isNotBlank() }?.let { detail ->
                         Text(detail, style = MaterialTheme.typography.bodySmall)
                     }
-                }
-                if (updateState.complete) {
-                    Text(
-                        text = stringResource(R.string.settings_update_restart),
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
                 }
                 updateState.error?.let { error ->
                     Text(

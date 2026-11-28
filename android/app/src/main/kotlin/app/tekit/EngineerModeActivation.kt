@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Path
 import android.provider.Settings
+import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
 import app.tekit.activation.AccessibilityUiNode
@@ -87,11 +88,15 @@ internal object EngineerModeActivation {
         val app = context.applicationContext
         this.context = app
         refreshEnabled(app)
+        Log.i(TAG, "Activation requested, accessibilityEnabled=${isAccessibilityEnabled(app)}")
         if (!isAccessibilityEnabled(app)) {
             fail(app.getString(R.string.activation_need_accessibility))
             return
         }
-        if (pump?.isActive == true) return
+        if (pump?.isActive == true) {
+            Log.i(TAG, "Activation is already running")
+            return
+        }
         val intent = Intent().setComponent(ComponentName(ENGINEER_PACKAGE, ENGINEER_ACTIVITY))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (app.packageManager.resolveActivity(intent, 0) == null) {
@@ -103,7 +108,13 @@ internal object EngineerModeActivation {
         started.start()
         deadline = System.currentTimeMillis() + TIMEOUT_MS
         publish(app, ActivationStep.OPENING_ENGINEER_MODE)
-        app.startActivity(intent)
+        Log.i(TAG, "Opening the engineering mode")
+        try {
+            app.startActivity(intent)
+        } catch (failure: RuntimeException) {
+            fail(app.getString(R.string.activation_ui_error, failure.message ?: failure.javaClass.simpleName))
+            return
+        }
         pump?.cancel()
         pump = CoroutineScope(SupervisorJob() + Dispatchers.Main).launch {
             awaitAutomation(app, started)
@@ -124,6 +135,7 @@ internal object EngineerModeActivation {
     internal fun attach(service: AccessibilityService) {
         this.service = service
         refreshEnabled(service)
+        Log.i(TAG, "Accessibility service connected, accessibilityEnabled=${isAccessibilityEnabled(service)}")
         if (automation != null) tickSafely()
     }
 
@@ -169,6 +181,7 @@ internal object EngineerModeActivation {
         } == true
         if (mutableState.value.step == ActivationStep.FAILED) return
         if (connected) {
+            Log.i(TAG, "The daemon connected after the activation")
             mutableState.value = mutableState.value.copy(
                 step = ActivationStep.DONE,
                 waitingForDaemon = false,
@@ -193,6 +206,7 @@ internal object EngineerModeActivation {
 
     private fun publish(app: Context, step: ActivationStep) {
         if (step == ActivationStep.FAILED) return
+        if (mutableState.value.step != step) Log.i(TAG, "Activation step $step")
         mutableState.value = mutableState.value.copy(
             step = step,
             waitingForDaemon = false,
@@ -212,6 +226,7 @@ internal object EngineerModeActivation {
     private fun stepName(app: Context, step: ActivationStep): String = app.getString(stepMessage(step))
 
     private fun fail(message: String) {
+        Log.w(TAG, "Activation failed: $message")
         pump?.cancel()
         pump = null
         automation = null
@@ -234,6 +249,7 @@ internal object EngineerModeActivation {
     }
 
     private const val TICK_MS = 400L
+    private const val TAG = "EngineerModeActivation"
 }
 
 class EngineerModeActivationService : AccessibilityService() {

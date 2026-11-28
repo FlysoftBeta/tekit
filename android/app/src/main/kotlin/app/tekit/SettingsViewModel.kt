@@ -9,6 +9,8 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MockToggles
 import app.tekit.protocol.RpcException
 import java.io.IOException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,33 +45,37 @@ internal enum class MockOption(@StringRes val label: Int) {
 }
 
 internal data class SettingsUiState(
-    val config: AppConfig? = null,
     val catalogs: List<String> = emptyList(),
     val mocks: MockToggles = MockToggles(),
+    /** A change is not persisted yet; blocks reloading the configuration under the user's edits. */
     val dirty: Boolean = false,
-    val saving: Boolean = false,
     val action: ActionState = ActionState.Idle,
 )
 
-/** Edits the App configuration: catalog server roots and the network mock toggles. */
+/**
+ * Edits the App configuration: catalog server roots and the network mock toggles. Every change is
+ * persisted automatically; rapid text edits are coalesced into one write.
+ */
 internal class SettingsViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application
     private val mutableState = MutableStateFlow(SettingsUiState())
     val state: StateFlow<SettingsUiState> = mutableState.asStateFlow()
+    private var saveJob: Job? = null
+    private var syncedConfig: AppConfig? = null
 
     init {
         load(ProductRuntime.config.value)
         viewModelScope.launch {
             ProductRuntime.config.collect { config ->
-                if (mutableState.value.saving || mutableState.value.dirty) return@collect
+                if (mutableState.value.dirty || config == syncedConfig) return@collect
                 load(config)
             }
         }
     }
 
     private fun load(config: AppConfig?) {
+        syncedConfig = config
         mutableState.value = SettingsUiState(
-            config = config,
             catalogs = config?.catalogs.orEmpty(),
             mocks = config?.mocks ?: MockToggles(),
         )
@@ -84,6 +90,7 @@ internal class SettingsViewModel(application: Application) : AndroidViewModel(ap
                 action = ActionState.Idle,
             )
         }
+        scheduleSave()
     }
 
     fun addCatalog() {
@@ -101,6 +108,7 @@ internal class SettingsViewModel(application: Application) : AndroidViewModel(ap
                 action = ActionState.Idle,
             )
         }
+        scheduleSave()
     }
 
     fun setMock(option: MockOption, enabled: Boolean) {
@@ -112,57 +120,52 @@ internal class SettingsViewModel(application: Application) : AndroidViewModel(ap
                 action = ActionState.Idle,
             )
         }
+        scheduleSave()
     }
 
-    fun save() {
-        val state = mutableState.value
-        if (state.saving) return
-        val catalogs = state.catalogs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        val invalid = catalogs.firstOrNull { !isServerRoot(it) }
-        if (invalid != null) {
-            mutableState.update {
-                it.copy(
-                    action = ActionState.Failed(
-                        RpcException(
-                            ErrorCode.BAD_REQUEST,
-                            app.getString(R.string.settings_catalog_invalid, invalid),
-                        ).toError(),
-                    ),
-                )
-            }
-            return
+    private fun scheduleSave() {
+        saveJob?.cancel()
+        saveJob = viewModelScope.launch {
+            delay(SAVE_DEBOUNCE_MS)
+            persist()
         }
-        mutableState.update { it.copy(saving = true, action = ActionState.Running) }
-        viewModelScope.launch {
-            try {
-                ProductRuntime.updateConfig(AppConfig(catalogs = catalogs, mocks = state.mocks))
-                mutableState.update {
-                    it.copy(
-                        catalogs = catalogs,
-                        config = ProductRuntime.config.value,
-                        dirty = false,
-                        saving = false,
-                        action = ActionState.Succeeded(app.getString(R.string.settings_saved)),
-                    )
+    }
+
+    /**
+     * Writes the current catalogs and mocks. An address that is not a server root keeps the edit
+     * local: the field shows the error and nothing is persisted until it is valid.
+     */
+    private suspend fun persist() {
+        val snapshot = mutableState.value
+        val catalogs = snapshot.catalogs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (catalogs.any { !isServerRoot(it) }) return
+        val config = AppConfig(catalogs = catalogs, mocks = snapshot.mocks)
+        try {
+            ProductRuntime.updateConfig(config)
+            syncedConfig = config
+            mutableState.update { current ->
+                if (current.catalogs == snapshot.catalogs && current.mocks == snapshot.mocks) {
+                    current.copy(dirty = false, action = ActionState.Idle)
+                } else {
+                    current
                 }
-            } catch (failure: kotlinx.coroutines.CancellationException) {
-                throw failure
-            } catch (failure: IOException) {
-                saveFailed(ErrorCode.IO_ERROR, failure)
-            } catch (failure: SecurityException) {
-                saveFailed(ErrorCode.PERMISSION_DENIED, failure)
-            } catch (failure: IllegalStateException) {
-                saveFailed(ErrorCode.INTERNAL, failure)
-            } catch (failure: Exception) {
-                saveFailed(ErrorCode.INTERNAL, failure)
             }
+        } catch (failure: kotlinx.coroutines.CancellationException) {
+            throw failure
+        } catch (failure: IOException) {
+            saveFailed(ErrorCode.IO_ERROR, failure)
+        } catch (failure: SecurityException) {
+            saveFailed(ErrorCode.PERMISSION_DENIED, failure)
+        } catch (failure: IllegalStateException) {
+            saveFailed(ErrorCode.INTERNAL, failure)
+        } catch (failure: Exception) {
+            saveFailed(ErrorCode.INTERNAL, failure)
         }
     }
 
     private fun saveFailed(code: ErrorCode, failure: Exception) {
         mutableState.update {
             it.copy(
-                saving = false,
                 action = ActionState.Failed(
                     RpcException(
                         code,
@@ -174,11 +177,15 @@ internal class SettingsViewModel(application: Application) : AndroidViewModel(ap
         }
     }
 
-    /** The catalog setting is the server root ending in `/`; the App appends the manifest path. */
-    private fun isServerRoot(text: String): Boolean {
-        if (!text.endsWith('/')) return false
-        val url = text.toHttpUrlOrNull() ?: return false
-        if (url.scheme != "http" && url.scheme != "https") return false
-        return url.encodedPath == "/" && url.query == null && url.fragment == null
+    private companion object {
+        const val SAVE_DEBOUNCE_MS = 400L
     }
+}
+
+/** The catalog setting is the server root ending in `/`; the App appends the manifest path. */
+internal fun isServerRoot(text: String): Boolean {
+    if (!text.endsWith('/')) return false
+    val url = text.toHttpUrlOrNull() ?: return false
+    if (url.scheme != "http" && url.scheme != "https") return false
+    return url.encodedPath == "/" && url.query == null && url.fragment == null
 }

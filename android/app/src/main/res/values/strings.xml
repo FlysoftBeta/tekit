@@ -57,18 +57,16 @@
     <string name="apps_update_list_daemon_required">连接 Daemon 后才能同步应用列表</string>
 
     <string name="settings_title">设置</string>
-    <string name="settings_saved">已保存</string>
     <string name="settings_save_failed">保存失败：%1$s</string>
-    <string name="settings_save">保存设置</string>
     <string name="settings_catalogs_title">应用目录</string>
     <string name="settings_catalogs_hint">填服务器根地址，必须以 / 结尾；App 会读取该地址下的 api/v1/manifest。</string>
     <string name="settings_catalogs_empty">还没有应用目录</string>
     <string name="settings_catalogs_add">添加目录</string>
     <string name="settings_catalog_placeholder">http://192.168.1.2:8080/</string>
     <string name="settings_catalog_remove">删除</string>
-    <string name="settings_catalog_invalid">无效的应用目录地址：%1$s（只填以 / 结尾的服务器根地址）</string>
+    <string name="settings_catalog_invalid">只填以 / 结尾的服务器根地址</string>
     <string name="settings_mocks_title">网络 Mock</string>
-    <string name="settings_mocks_hint">关闭后对应请求会透传到源站，保存后即时生效。</string>
+    <string name="settings_mocks_hint">关闭后对应请求会透传到源站，切换后即时生效。</string>
     <string name="mock_teamanage">/mdm/teaManage/getTeaManageData</string>
     <string name="mock_user_strategy">/mdm/getUserStrategyListV4</string>
     <string name="mock_dev_strategy">/mdm/getDevStrategyListV4</string>
@@ -79,7 +77,6 @@
     <string name="settings_update_pick">选择更新包</string>
     <string name="settings_update_running">正在更新…</string>
     <string name="settings_update_daemon_required">连接 Daemon 后才能更新</string>
-    <string name="settings_update_restart">更新完成，请重启 App</string>
     <string name="settings_entries_title">入口</string>
     <string name="settings_entry_environment">环境与激活</string>
     <string name="settings_entry_assistant">助手（应用抽屉）</string>

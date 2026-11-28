@@ -29,9 +29,7 @@ internal data class UpdateUiState(
     val running: Boolean = false,
     val status: UpdateStatus? = null,
     val error: RpcError? = null,
-) {
-    val complete: Boolean get() = status?.phase == UpdatePhase.COMPLETE
-}
+)
 
 /**
  * App-driven self update: unpack the selected `tar.zst`, verify `version.json`, stream the four

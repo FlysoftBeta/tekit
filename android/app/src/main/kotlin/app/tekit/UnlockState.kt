@@ -34,6 +34,7 @@ internal object UnlockState {
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(receiverContext: Context, intent: Intent) {
                     if (intent.action != Intent.ACTION_USER_UNLOCKED) return
+                    Log.i(TAG, "ACTION_USER_UNLOCKED received, running the deferred startup")
                     unregister(application)
                     action(application)
                 }

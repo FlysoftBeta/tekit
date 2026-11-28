@@ -33,9 +33,11 @@ internal object StartupCoordinator {
     fun start(context: Context) {
         val application = context.applicationContext
         if (!UnlockState.isUnlocked(application)) {
+            Log.i(TAG, "Startup is waiting for the user to unlock the device")
             UnlockState.runWhenUnlocked(application) { start(it) }
             return
         }
+        Log.i(TAG, "Startup begins")
         activate(application)
         if (vpnWatchStarted) return
         vpnWatchStarted = true
@@ -54,17 +56,42 @@ internal object StartupCoordinator {
     /** Drives the engineering-mode activation; safe to call on every resume. */
     private fun activate(context: Context) {
         EngineerModeActivation.refreshEnabled(context)
-        if (SystemdConnection.state.value.connection is Connection.Connected) return
-        if (!EngineerModeActivation.state.value.accessibilityEnabled) return
+        val connected = SystemdConnection.state.value.connection is Connection.Connected
+        val accessibilityEnabled = EngineerModeActivation.state.value.accessibilityEnabled
+        Log.i(TAG, "Activation: daemonConnected=$connected accessibilityEnabled=$accessibilityEnabled")
+        if (connected) return
+        if (!accessibilityEnabled) return
         EngineerModeActivation.start(context)
     }
 
     private suspend fun startVpnIfReady(context: Context) {
-        if (VpnController.state.value !is VpnState.Stopped) return
-        if (VpnController.consentIntent(context) != null) return
-        ProductRuntime.config.value ?: return
-        if (!profileValid(context)) return
+        if (VpnController.state.value !is VpnState.Stopped) {
+            logVpnSkip("the VPN is not in the stopped state")
+            return
+        }
+        if (VpnController.consentIntent(context) != null) {
+            logVpnSkip("the system still requires VPN consent")
+            return
+        }
+        if (ProductRuntime.config.value == null) {
+            logVpnSkip("the device config is missing")
+            return
+        }
+        if (!profileValid(context)) {
+            logVpnSkip("the mihomo profile is missing or invalid")
+            return
+        }
+        lastVpnSkip = null
+        Log.i(TAG, "Starting the VPN")
         VpnController.start(context)
+    }
+
+    private var lastVpnSkip: String? = null
+
+    private fun logVpnSkip(reason: String) {
+        if (lastVpnSkip == reason) return
+        lastVpnSkip = reason
+        Log.i(TAG, "VPN not started: $reason")
     }
 
     @Volatile

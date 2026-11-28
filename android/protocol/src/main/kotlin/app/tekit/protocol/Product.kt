@@ -142,8 +142,8 @@ object UploadLimits {
     /** Raw bytes per chunk; base64 keeps one Binder transaction well below its 1 MiB buffer. */
     const val MAX_CHUNK_BYTES = 256 * 1024
 
-    /** Largest single file of an update package. */
-    const val MAX_UPDATE_FILE_BYTES = 128L * 1024 * 1024
+    /** Largest single file of an update package; the APK carries the native libraries. */
+    const val MAX_UPDATE_FILE_BYTES = 512L * 1024 * 1024
 }
 
 @Serializable

@@ -10,12 +10,9 @@ import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.systemBars
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -181,11 +178,9 @@ private fun TekitApp(
     BoxWithConstraintsCompat { landscape ->
         if (landscape) {
             Row(Modifier.fillMaxSize()) {
-                NavigationRail(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .windowInsetsPadding(WindowInsets.systemBars),
-                ) {
+                // The rail pads its content for the system bars itself; insetting the modifier
+                // would shrink the rail surface and leave the bar areas unpainted.
+                NavigationRail(modifier = Modifier.fillMaxHeight()) {
                     Tab.entries.forEach { item ->
                         NavigationRailItem(
                             selected = tab == item,

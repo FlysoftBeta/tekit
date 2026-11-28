@@ -33,6 +33,7 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 
 - 竖屏：底部 `NavigationBar`，两栏：首页 / 应用。
 - 横屏：Material3 `NavigationRail` 固定在最左边，内容区在右侧。
+- 系统栏透明（edge-to-edge）：内容按系统栏 inset 留白，`NavigationBar` / `NavigationRail` 的容器背景延伸到状态栏与系统导航栏下方。
 - 全屏详情：设置 / 环境 / 运行状态修复。横屏时详情显示在内容区，导航栏保留；竖屏时详情占满内容区。
 - 首页：运行状态卡片、应用摘要。
 - 应用页：混合显示应用目录、本地 APK 和 tekit 已安装应用；右上角 `+` 用自写 FilePicker 选本地 APK，⚙ 进入设置；页内有“更新应用列表”按钮与刷新状态行。
@@ -102,7 +103,7 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 
 - 应用目录列表：服务器根地址（以 `/` 结尾），可增删。
 - 5 个 mock 开关（teaManage / userStrategy / devStrategy / wobSite / appSite）。
-- 应用目录和 mock 开关一起编辑，点“保存设置”写入 `AppState.config`。
+- 应用目录和 mock 开关修改后自动保存到 `AppState.config`；应用目录不是以 `/` 结尾的服务器根地址时输入框标红，存在无效地址期间不写入配置。
 - “从文件更新”：用自写 FilePicker 选择 `tar.zst`，App 内解包校验后分块上传给 teksystemd。
 - 环境/激活入口、assistant 入口。
 
@@ -125,7 +126,7 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
     "managedApps": ["com.example.app"]
   }
   ```
-- `config` 在 App 采纳 deploy 配置或用户保存设置前可以是 `null`。
+- `config` 在 App 采纳 deploy 配置或修改设置前可以是 `null`。
 - `ProductRuntime` 是唯一读写者；配置保存和 `managedApps` 更新通过同一个读-改-写流程，互不覆盖。
 - 一个进程内的所有 `AppStateStore` 实例共用一把锁。格式升级、备份与无法解码时的处理见 [升级与迁移契约](upgrade.md)：旧版本升级前原文备份到 `files/backup/app-state.json.v<N>`；无法解码的文件移到 `files/backup/app-state.json.corrupt-<ts>`，App 从空状态开始。
 - 本地没有配置时，从 `systemd.deployConfig` 取 `DeployInput.appConfig` 采纳一次并持久化；之后不再被覆盖。bootstrap 完成后 deploy 段被清除，`deployConfig` 返回 NOT_FOUND 属正常。
@@ -145,7 +146,7 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 
 ## 自更新
 
-1. 用户用 FilePicker 选择 `tar.zst`；App 用 zstd + tar 解包，只接受 `tekit/current/{tekit.apk,tekrootd,teksystemd,version.json}`。
+1. 用户用 FilePicker 选择 `tar.zst`；App 用 zstd + tar 解包，只接受 `tekit/current/{tekit.apk,tekrootd,teksystemd,version.json}`，单个文件上限 512 MiB。
 2. 校验 version.json（严格）与 versionCode 大于已安装版本。
 3. `systemd.updateBegin` → 四个文件 256KiB 分块 `systemd.updateWrite` → `systemd.updateCommit`。
 4. 轮询 `systemd.updateStatus`：preparing / switching / restarting / installing_app / complete / failed / rolling_back / rolled_back。
