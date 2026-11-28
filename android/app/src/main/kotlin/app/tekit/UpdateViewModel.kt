@@ -1,7 +1,6 @@
 package app.tekit
 
 import android.app.Application
-import android.net.Uri
 import android.util.Base64
 import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
@@ -41,12 +40,12 @@ internal class UpdateViewModel(application: Application) : AndroidViewModel(appl
     private val mutableState = MutableStateFlow(UpdateUiState())
     val state: StateFlow<UpdateUiState> = mutableState.asStateFlow()
 
-    fun install(uri: Uri) {
+    fun install(file: java.io.File) {
         if (mutableState.value.running) return
         mutableState.value = UpdateUiState(running = true)
         viewModelScope.launch {
             try {
-                val extracted = withContext(Dispatchers.IO) { UpdatePackage.extract(app, uri) }
+                val extracted = withContext(Dispatchers.IO) { UpdatePackage.extract(app, file) }
                 val begin = SystemdConnection.call(
                     Methods.SystemdUpdateBegin,
                     UpdateBeginParams(extracted.versionCode, extracted.versionName),

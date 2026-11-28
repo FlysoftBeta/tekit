@@ -2,7 +2,6 @@ package app.tekit
 
 import android.content.Context
 import android.content.pm.PackageManager
-import android.net.Uri
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ReleaseManifest
 import app.tekit.protocol.RpcException
@@ -36,14 +35,14 @@ internal object UpdatePackage {
     private val NAMES = listOf("tekit.apk", "tekrootd", "teksystemd", "version.json")
 
     /** Blocking; call on an IO dispatcher. Returns the verified manifest and the extracted files. */
-    fun extract(context: Context, uri: Uri): ExtractedUpdate {
+    fun extract(context: Context, file: File): ExtractedUpdate {
         val directory = context.createDeviceProtectedStorageContext().filesDir.resolve(DIRECTORY)
         directory.deleteRecursively()
         if (!directory.mkdirs()) {
             throw RpcException(ErrorCode.IO_ERROR, "无法创建更新解压目录")
         }
         val input = try {
-            context.contentResolver.openInputStream(uri)
+            file.inputStream()
         } catch (failure: IOException) {
             null
         } catch (failure: SecurityException) {

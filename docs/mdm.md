@@ -42,7 +42,7 @@ tekit 在两个库的 `APP_INFO` 都有条目，`SHOW_HIDING=1`，并在 mdmstor
 
 - `silentInstall`（boot、自更新与 App 普通安装）：teksystemd 先把 `current/tekit.apk` 复制到 `/sdcard/Download/tekit.apk`，再向导出的 `com.iflytek.mdmservice/.receiver.MdmSilentInstallReceiver` 发显式广播，action `com.iflytek.mdm.intent.ACTION_SILENT_INSTAll`，extras `package=com.iflytek.mdmstore`（receiver 的 trusted 包，不校验 `sign`）、`path=/sdcard/Download/tekit.apk`、`installPkg=app.tekit`（iFLYTEK 品牌必填）；`PackageManager` 检测到目标版本后删除该 APK。teksystemd 是 `app_process`，没有 AMS `ProcessRecord`，不能绑定 OEM 服务。App 的普通安装先把 APK 放在 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`，再调 `systemd.mdmInstall` 复用同一条广播路径。
 - 卸载由 `systemd.uninstall` 完成：teksystemd 用 `IPackageManager.deletePackageAsUser` 删除目标包，不经过 OEM 服务。
-- App 的订阅集合由 App 自己在 device-protected storage 维护，MDM 库只作为 OEM 侧的执行载体，不作为 App 列表的数据源。
+- App 的 tekit 安装清单（`AppState.managedApps`）由 App 自己在 device-protected storage 维护，MDM 库只作为 OEM 侧的执行载体，不作为 App 列表的数据源。
 
 ## 白名单刷新
 

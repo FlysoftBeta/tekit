@@ -4,7 +4,7 @@ import android.content.Intent
 import app.tekit.MainActivity
 import app.tekit.protocol.AppConfig
 import app.tekit.protocol.MockToggles
-import app.tekit.vpn.DeviceConfigStore
+import app.tekit.vpn.AppStateStore
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
 import app.tekit.vpn.latestV7Record
@@ -36,8 +36,8 @@ class VpnTest {
             catalogs = emptyList(),
             mocks = MockToggles(),
         )
-        DeviceConfigStore(appContext).save(config)
-        assertEquals(emptyList<String>(), DeviceConfigStore(appContext).read()?.catalogs)
+        AppStateStore(appContext).update { it.copy(config = config) }
+        assertEquals(emptyList<String>(), AppStateStore(appContext).read()?.config?.catalogs)
         evidence("product config saved without catalogs")
     }
 
@@ -101,7 +101,7 @@ class VpnTest {
     @Test
     fun vpn14MocksFollowTheAppToggles() = runBlocking {
         val live = running()
-        val config = checkNotNull(DeviceConfigStore(appContext).read()) { "device config is missing" }
+        val config = checkNotNull(AppStateStore(appContext).read()?.config) { "device config is missing" }
         for ((path, asset) in MOCKS) {
             val expected = readMockAsset(asset)
             checkNotNull(expected) { "mock asset $asset is missing from the APK" }
@@ -113,7 +113,7 @@ class VpnTest {
         }
         evidence("all five mocks answered while enabled")
 
-        DeviceConfigStore(appContext).save(config.copy(mocks = MockToggles(false, false, false, false, false)))
+        AppStateStore(appContext).update { it.copy(config = config.copy(mocks = MockToggles(false, false, false, false, false))) }
         for ((path, asset) in MOCKS) {
             val mockBody = checkNotNull(readMockAsset(asset)).trim()
             val response = withContext(Dispatchers.IO) {
@@ -125,7 +125,8 @@ class VpnTest {
             )
         }
         evidence("all five mocks passed through while disabled")
-        DeviceConfigStore(appContext).save(config)
+        AppStateStore(appContext).update { it.copy(config = config) }
+        Unit
     }
 
     @Test

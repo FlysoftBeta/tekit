@@ -180,6 +180,7 @@ data class MockToggles(
  */
 @Serializable
 data class AppConfig(
+    /** Catalog server roots ending in `/`; the App appends `api/v1/manifest`. */
     val catalogs: List<String> = emptyList(),
     val mocks: MockToggles = MockToggles(),
 )

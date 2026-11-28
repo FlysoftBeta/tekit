@@ -29,7 +29,7 @@ test('loadConfig derives the data root from data/config/installer.json', (t) => 
 
 test('appConfig is copied through unchanged', () => {
     const appConfig = {
-        catalogs: ['https://catalog.example/api/v1/manifest'],
+        catalogs: ['https://catalog.example/'],
         mocks: { teaManage: false },
         futureField: { nested: [1, 2, 3] },
     };

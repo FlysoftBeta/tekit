@@ -7,25 +7,28 @@ import app.tekit.protocol.DeployPhase
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
-import app.tekit.vpn.DeviceConfigStore
+import app.tekit.vpn.AppState
+import app.tekit.vpn.AppStateStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * App-side owner of the device configuration. The App's own device-protected `files/device.json`
- * is the source of truth; the deployment record only seeds it once, when the device was installed
- * through the boot installer. After adopting that seed the App finishes the handover so teksystemd
- * can clear the deploy section.
+ * App-side owner of `files/app-state.json`: the configuration and the packages tekit installed.
+ * The deployment record only seeds the configuration once; afterwards the App's file wins.
  */
 object ProductRuntime {
     private const val TAG = "ProductRuntime"
@@ -33,11 +36,16 @@ object ProductRuntime {
 
     private lateinit var application: Application
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val store by lazy { DeviceConfigStore(application) }
-    private val mutableConfig = MutableStateFlow<AppConfig?>(null)
-    val config: StateFlow<AppConfig?> = mutableConfig.asStateFlow()
+    private val store by lazy { AppStateStore(application) }
+    private val writeLock = Mutex()
 
-    private val configLoaded = CompletableDeferred<Unit>()
+    private val mutableState = MutableStateFlow<AppState?>(null)
+    val state: StateFlow<AppState?> = mutableState.asStateFlow()
+    val config: StateFlow<AppConfig?> = state
+        .map { it?.config }
+        .stateIn(scope, SharingStarted.Eagerly, null)
+
+    private val loaded = CompletableDeferred<Unit>()
     private var started = false
 
     @Volatile
@@ -51,11 +59,11 @@ object ProductRuntime {
             val local = try {
                 store.read()
             } catch (failure: Exception) {
-                Log.e(TAG, "Corrupt device config", failure)
+                Log.e(TAG, "Corrupt App state", failure)
                 null
             }
-            if (local != null) mutableConfig.value = local
-            configLoaded.complete(Unit)
+            if (local != null) mutableState.value = local
+            loaded.complete(Unit)
         }
         scope.launch {
             SystemdConnection.state
@@ -63,14 +71,14 @@ object ProductRuntime {
                 .distinctUntilChanged()
                 .collect { connected ->
                     if (!connected) return@collect
-                    configLoaded.await()
-                    if (mutableConfig.value == null) adoptDeploymentConfig()
+                    loaded.await()
+                    if (mutableState.value?.config == null) adoptDeploymentConfig()
                 }
         }
         scope.launch {
             while (true) {
                 if (SystemdConnection.state.value.connection is Connection.Connected &&
-                    mutableConfig.value != null &&
+                    mutableState.value?.config != null &&
                     !handoverDone
                 ) {
                     finishDeploymentHandover()
@@ -80,14 +88,20 @@ object ProductRuntime {
         }
     }
 
-    /** Persists App-side settings such as the mock toggles. */
     suspend fun updateConfig(config: AppConfig) {
-        save(config)
+        mutate { it.copy(config = config) }
     }
 
-    private suspend fun save(config: AppConfig) {
-        withContext(Dispatchers.IO) { store.save(config) }
-        mutableConfig.value = config
+    suspend fun updateManagedApps(packages: List<String>) {
+        mutate { it.copy(managedApps = packages.distinct().sorted()) }
+    }
+
+    private suspend fun mutate(transform: (AppState) -> AppState): AppState {
+        val updated = withContext(Dispatchers.IO) {
+            writeLock.withLock { store.update(transform) }
+        }
+        mutableState.value = updated
+        return updated
     }
 
     /** Adopts the installer-provided configuration once; afterwards the local file wins forever. */
@@ -101,8 +115,12 @@ object ProductRuntime {
             return
         }
         val config = input.appConfig
-        Log.i(TAG, "Adopted the deployment config with ${config.catalogs.size} catalog(s)")
-        save(config)
+        try {
+            mutate { it.copy(config = config) }
+            Log.i(TAG, "Adopted the deployment config with ${config.catalogs.size} catalog(s)")
+        } catch (failure: Exception) {
+            Log.e(TAG, "Could not persist the deployment config", failure)
+        }
     }
 
     private suspend fun finishDeploymentHandover() {

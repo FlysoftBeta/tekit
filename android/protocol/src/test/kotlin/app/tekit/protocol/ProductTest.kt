@@ -10,7 +10,7 @@ import org.junit.Test
 
 class ProductTest {
     private fun appConfig(): AppConfig = AppConfig(
-        catalogs = listOf("https://catalog.example/api/v1/manifest"),
+        catalogs = listOf("https://catalog.example/"),
         mocks = MockToggles(teaManage = true, userStrategy = false),
     )
 

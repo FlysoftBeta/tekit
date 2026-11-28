@@ -35,7 +35,8 @@ installer 只读 `data/config/installer.json`：
 ```
 
 - installer 只要求文件顶层是 JSON 对象且含 `appConfig`；`appConfig` 原样写入 `deploy.json`，
-  内容由设备侧 `protocol.AppConfig` 校验（`catalogs` 可以为空）。
+  内容由设备侧 `protocol.AppConfig` 校验（`catalogs` 可以为空；每项是服务器根地址并以 `/` 结尾，
+  App 追加 `api/v1/manifest`）。
 
 ## installer 流程
 

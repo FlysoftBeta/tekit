@@ -1,6 +1,6 @@
 # App
 
-App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是运行期状态的 source of truth：配置、订阅集合、V7 请求记录、mihomo profile 都在 App 的 device-protected storage。
+App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单、V7 请求记录、mihomo profile 都在 App 的 device-protected storage。
 
 ## 入口与启动
 
@@ -9,62 +9,81 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 - App 声明 `directBootAware`；`BootReceiver` 收到 `BOOT_COMPLETED` 后**等用户解锁**（`UserManager.isUserUnlocked`，未解锁则等 `ACTION_USER_UNLOCKED`）再执行 `StartupCoordinator`：自动激活 daemon、按权限状态启动 VPN。
 - `TekitVpnService` 也是 directBootAware，但任何激活/VPN/权限流程都不在解锁前执行。
 
-## 权限页
+## 权限与运行状态
 
-进入主界面前强制显示 `PermissionGate`，四项全部满足才能继续：
+冷启动时四项权限不满足就强制显示权限页，不能进入主界面：
 
 1. 无障碍服务 `app.tekit/app.tekit.EngineerModeActivationService` 已启用；
 2. AppOps `ACTIVATE_VPN` 为 allow；
 3. Always-on VPN 包是 `app.tekit`；
 4. Always-on VPN lockdown 已开启。
 
-进入权限页时调用 `systemd.repairPermissions` 让 daemon 尝试修复；仍不满足的项显示状态与标准系统设置按钮（无障碍设置、VPN 设置/`VpnService.prepare`）。daemon 未连接时用 App 本地检查做展示回退。`ON_RESUME` 重新检查。
+进入主界面后不再因为权限变化被踢回权限页；首页“运行状态”卡片显示：
+
+- **工作中**：四项权限满足、Daemon 已连接、rootd 存在、VPN 为 Starting/Running。
+- **状态异常**：其余情况。
+
+正常时卡片不可点击；异常时点击进入“运行状态修复”页。该页包含四项权限检查、Daemon 状态、VPN 状态与重试、环境与激活入口，不只处理权限问题。权限页和修复页的权限项仍提供标准系统设置按钮；进入权限流程时调用 `systemd.repairPermissions`，仍不满足的项显示状态。
+
+权限守卫由 teksystemd 每 10 秒轮询补齐；App 被 force-stop 后无障碍服务会被系统移除，轮询在下一次检查时恢复（≤10 秒）。guard 不使用 `registerReceiver`：teksystemd 的 system Context 不是经 AMS 注册的应用进程，Android 9 上注册接收器会抛 `SecurityException`。
 
 所有权限写入都由 teksystemd 完成（system UID + hidden API），App 不直接写 Settings。
 
 ## 导航
 
-底部两栏：首页 / 应用。全屏详情：设置 / 环境 / 助手。
+- 竖屏：底部 `NavigationBar`，两栏：首页 / 应用。
+- 横屏：Material3 `NavigationRail` 固定在最左边，内容区在右侧。
+- 全屏详情：设置 / 环境 / 运行状态修复。横屏时详情显示在内容区，导航栏保留；竖屏时详情占满内容区。
+- 首页：运行状态卡片、应用摘要。
+- 应用页：混合显示应用目录、本地 APK 和 tekit 已安装应用；右上角 `+` 用自写 FilePicker 选本地 APK，⚙ 进入设置；页内有“更新应用列表”按钮与刷新状态行。
 
-- 首页：Daemon 状态（连接/UID/rootd）、应用摘要。
-- 应用页：右上角 `+` 导入本地 APK，⚙ 进入设置；页内有“更新应用列表”按钮与刷新状态行。
-- 主界面不提供 VPN、always-on、系统更新等内部状态的编辑入口。
+主界面不提供 VPN、always-on、系统更新等内部状态的编辑入口。
 
 ## 应用列表
 
-数据源（**不读 MDM 数据库**）：
+应用页的行是以下集合的并集，**不扫描系统里其他已安装应用**：
 
-- App 自己维护的订阅集合（device-protected `files/subscriptions.json`，version=1）。
-- PackageManager 已安装集合（用于判断包是否存在、已安装版本、名称/图标）。
-- catalogs（可为空，按 packageName 取最高 versionCode 作为可用版本）。
-- 本地导入的 APK。
+- 应用目录（`AppConfig.catalogs`，每项是以 `/` 结尾的服务器根地址，可为空；按 packageName 取最高 versionCode）。
+- 本地导入 APK（device-protected `files/local-catalog`，文件名是 APK MD5）。
+- App 自己维护的 tekit 安装清单（`AppState.managedApps`，包名列表）。
 
-每行显示名称、包名、已安装版本、可用版本、来源；按钮：
+已安装状态、名称、图标和版本只对 `managedApps` 里的包查询 PackageManager。非托管包即使系统里已安装，也不作为已安装行显示。
+
+每行显示名称、包名、已安装版本、可用版本；动作：
 
 | 状态 | 按钮 |
 | --- | --- |
-| 未订阅且可用 | 接入 |
-| 已订阅、已安装、installed < available | 更新 |
-| 已订阅且已安装 | 卸载 |
-| 已订阅但未安装 | 接入（恢复） |
-| 仅已安装、没有可用来源 | 无操作（只展示） |
+| 非托管、有可用来源 | 安装 |
+| 已由 tekit 安装，可用 versionCode 更高 | 更新、卸载 |
+| 已由 tekit 安装，没有更高可用版本 | 卸载 |
 
-接入/更新：
+更新是可选的独立按钮，不会强制更新；卸载随时可用。可用版本取应用目录和本地 APK 中同包名的最高 versionCode，与来源无关。
 
-1. `systemd.mdmUpsert` 写两个 MDM 数据库；
-2. App 下载或复制 APK，校验 size/md5，写入 `files/apps/<md5>.apk`；
+`managedApps` 会在每次列表刷新、`ON_RESUME`、安装/卸载完成后按 PackageManager 校正：`NameNotFoundException` 的包从清单中删除并持久化，其他入口卸载造成的 hanging 条目不会保留。正在安装/更新/卸载的包跳过校正。
+
+安装/更新：
+
+1. 下载或复制 APK 到 App 私有目录，校验 size/md5；
+2. `systemd.mdmUpsert` 写两个 MDM 数据库；
 3. 复制到 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`，调 `systemd.mdmInstall`；
 4. teksystemd 复制到 `/sdcard/Download/tekit.apk`，向 `MdmSilentInstallReceiver` 发广播；
 5. `PackageManager` 确认版本后删除两个 APK；
 6. 广播 `MdmRefeshServiceData`；
-7. 订阅集合加入该包。
+7. `managedApps` 加入该包。
 
 卸载：
 
 1. `systemd.mdmRemove` 从两个库删除记录；
 2. `systemd.uninstall` 由 teksystemd 通过 PackageManager 删除包；
 3. 广播 `MdmRefeshServiceData`；
-4. 订阅集合移除该包。
+4. `managedApps` 移除该包。
+
+## 应用目录
+
+- 设置中的“应用目录”每行填一个服务器根地址，必须以 `/` 结尾。
+- App 固定追加 `api/v1/manifest`，不识别完整 manifest 地址，也不做 URL 归一化。
+- 地址只允许 http/https；读取失败时在应用页显示 server status、URL 和响应摘要。
+- 应用目录不是独立页面，它的可用应用直接混在应用页列表中。
 
 ## 更新应用列表
 
@@ -77,16 +96,37 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 3. 解析 `list`/`dataList`，归一化成 `AppListPayload`，空/重复包名丢弃并计数。
 4. gzip 后分块上传（`systemd.appListBegin/Chunk/Commit`），显示同步/新增/更新/删除/两库行数与丢弃数。
 
+该按钮只更新 OEM 的应用列表数据库，不改变 App 的 `managedApps`。
+
 ## 设置
 
-- 5 个 mock 开关（teaManage / userStrategy / devStrategy / wobSite / appSite），写入 `AppConfig.mocks`。
-- “从文件更新”：选择 `tar.zst`，App 内解包校验后分块上传给 teksystemd。
+- 应用目录列表：服务器根地址（以 `/` 结尾），可增删。
+- 5 个 mock 开关（teaManage / userStrategy / devStrategy / wobSite / appSite）。
+- 应用目录和 mock 开关一起编辑，点“保存设置”写入 `AppState.config`。
+- “从文件更新”：用自写 FilePicker 选择 `tar.zst`，App 内解包校验后分块上传给 teksystemd。
 - 环境/激活入口、assistant 入口。
 
-## 配置
+## 配置与状态
 
-- `AppConfig`：`catalogs`、`mocks`。
-- 持久化在 device-protected storage 的 `files/device.json`，是唯一 source of truth。
+- 唯一状态文件：device-protected `files/app-state.json`，严格 JSON，version=1：
+  ```json
+  {
+    "version": 1,
+    "config": {
+      "catalogs": ["http://192.168.1.2:8080/"],
+      "mocks": {
+        "teaManage": true,
+        "userStrategy": true,
+        "devStrategy": true,
+        "wobSite": true,
+        "appSite": true
+      }
+    },
+    "managedApps": ["com.example.app"]
+  }
+  ```
+- `config` 在 App 采纳 deploy 配置或用户保存设置前可以是 `null`。
+- `ProductRuntime` 是唯一读写者；配置保存和 `managedApps` 更新通过同一个读-改-写流程，互不覆盖。
 - 本地没有配置时，从 `systemd.deployConfig` 取 `DeployInput.appConfig` 采纳一次并持久化；之后不再被覆盖。bootstrap 完成后 deploy 段被清除，`deployConfig` 返回 NOT_FOUND 属正常。
 - 下载地址与 MITM 证书编译进包，不是配置项。
 
@@ -98,9 +138,13 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 - 流程：打开工程模式 Activity → DEBUG&LOG → Adb Shell → 输入 `sh /data/local/tmp/tekit/current/teksystemd daemon`（回读校验、失败重试）→ START → Home。
 - 失败步骤与错误显示在环境页。
 
+## 文件选择
+
+所有用户选择文件的地方都用 App 自写的 `FilePickerDialog`（应用页导入 APK、设置页选择更新包），不依赖系统 DocumentsUI。目标机是 Android 9，使用运行时 `READ_EXTERNAL_STORAGE` 直接浏览 `/sdcard`，默认从 Download 开始；没有更高版本的存储访问分支。
+
 ## 自更新
 
-1. 用户选择 `tar.zst`；App 用 zstd + tar 解包，只接受 `tekit/current/{tekit.apk,tekrootd,teksystemd,version.json}`。
+1. 用户用 FilePicker 选择 `tar.zst`；App 用 zstd + tar 解包，只接受 `tekit/current/{tekit.apk,tekrootd,teksystemd,version.json}`。
 2. 校验 version.json（严格）与 versionCode 大于已安装版本。
 3. `systemd.updateBegin` → 四个文件 256KiB 分块 `systemd.updateWrite` → `systemd.updateCommit`。
 4. 轮询 `systemd.updateStatus`：preparing / switching / restarting / installing_app / complete / failed / rolled_back。

@@ -14,7 +14,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.createBitmap
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
-import app.tekit.vpn.DeviceConfigStore
+import app.tekit.vpn.AppStateStore
 import java.io.File
 import java.io.IOException
 
@@ -53,7 +53,29 @@ internal class LocalCatalog(private val context: Context) {
         }.sortedBy { it.name.lowercase() }
     }
 
-    /** Blocking; copies [uri] into the catalog and returns its parsed metadata. */
+    /** Blocking; copies [file] into the catalog and returns its parsed metadata. */
+    fun import(file: File): LocalApk {
+        directory.mkdirs()
+        val md5 = md5Hex(file)
+        val target = directory.resolve("$md5.apk")
+        if (!target.isFile) {
+            val temp = File.createTempFile("import", ".tmp", directory)
+            try {
+                file.inputStream().use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
+                if (!temp.renameTo(target)) {
+                    target.delete()
+                    if (!temp.renameTo(target)) {
+                        throw RpcException(ErrorCode.IO_ERROR, "cannot store the APK")
+                    }
+                }
+            } finally {
+                temp.delete()
+            }
+        }
+        return read(target, md5)
+    }
+
+    /** Blocking; copies a content URI into the catalog through a cache file. */
     fun import(uri: Uri): LocalApk {
         directory.mkdirs()
         val temp = File.createTempFile("import", ".tmp", directory)
@@ -61,12 +83,7 @@ internal class LocalCatalog(private val context: Context) {
             val input = context.contentResolver.openInputStream(uri)
                 ?: throw RpcException(ErrorCode.IO_ERROR, "cannot open the APK URI")
             input.use { source -> temp.outputStream().use { sink -> source.copyTo(sink) } }
-            val md5 = md5Hex(temp)
-            val target = directory.resolve("$md5.apk")
-            if (!target.isFile && !temp.renameTo(target)) {
-                throw RpcException(ErrorCode.IO_ERROR, "cannot store the APK")
-            }
-            return read(target, md5)
+            return import(temp)
         } catch (failure: IOException) {
             throw RpcException(ErrorCode.IO_ERROR, "cannot copy the APK: ${failure.message}", failure)
         } catch (failure: SecurityException) {
@@ -82,7 +99,7 @@ internal class LocalCatalog(private val context: Context) {
     fun copyToApkDir(md5: String): File {
         val source = directory.resolve("$md5.apk")
         if (!source.isFile) throw RpcException(ErrorCode.NOT_FOUND, "local APK $md5 is missing")
-        val targetDirectory = DeviceConfigStore.apkDir(context)
+        val targetDirectory = AppStateStore.apkDir(context)
         targetDirectory.mkdirs()
         val target = targetDirectory.resolve("$md5.apk")
         if (target.isFile && target.length() == source.length()) return target

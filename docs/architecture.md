@@ -8,7 +8,7 @@ tekit 是一个 Android 设备管理与玩机工具箱：Jetpack Compose App、�
 
 | 组件 | 运行位置 | 身份 | 职责 |
 | --- | --- | --- | --- |
-| App | Android，应用 UID | 普通应用 | Compose UI、应用列表与订阅、VPN/MITM 网络模块、权限页、自更新入口、silentInstall/卸载 |
+| App | Android，应用 UID | 普通应用 | Compose UI、混合应用列表与 tekit 托管清单、VPN/MITM 网络模块、权限页/运行状态修复、自更新入口、silentInstall/卸载 |
 | `teksystemd` | `app_process`，uid 1000 | 由工程模式 shell 启动 | 系统侧决策中心：所有 Android 权限操作、App 桥、部署（tekboot）、运行期（tekdaemon）、MDM 编排、应用列表落库、自更新 |
 | `teksystemd` entry: `tekboot` | 同上 | 同上 | 部署期：网络校验、写 MDM、触发安装、启动 App、等待交接 |
 | `teksystemd` entry: `tekdaemon` | 同上 | 同上 | 运行期：无状态决策（状态在 App）、权限守卫、MDM/列表/更新服务 |
@@ -83,20 +83,23 @@ exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tek
 
 App 通过 `app.tekit.bridge` ContentProvider 反连 teksystemd，`ISystemdService.call(method, paramsJson)` 传输 `protocol` 的 JSON RPC 帧。方法清单在 `protocol/Methods.kt`。
 
-App 是运行期状态的 source of truth：配置、订阅集合、V7 请求记录、mihomo profile 等都在 App 的 device-protected storage。tekdaemon 不持久化状态（仅自更新临时状态与部署状态文件）。
+App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单、V7 请求记录、mihomo profile 等都在 App 的 device-protected storage。配置和托管清单放在同一个 `files/app-state.json`，由 `ProductRuntime` 统一读写。tekdaemon 不持久化状态（仅自更新临时状态与部署状态文件）。
 
 ## 权限门禁与守卫
 
-- 权限页要求四项全绿才进入主界面：无障碍服务、AppOps `ACTIVATE_VPN`、always-on VPN 包、lockdown。
-- teksystemd 的 `PermissionGuard` 每 10 秒轮询并补齐这四项；未解锁时不做修复。App 被 force-stop 后无障碍服务会被系统移除，轮询在下一次检查时恢复（≤10 秒）。guard 不使用 `registerReceiver`：teksystemd 的 system Context 不是经 AMS 注册的应用进程，Android 9 上注册接收器会抛 `SecurityException`。
+- 冷启动时权限页要求四项全绿才进入主界面：无障碍服务、AppOps `ACTIVATE_VPN`、always-on VPN 包、lockdown。
+- 进入主界面后运行状态由首页卡片表达：工作中 / 状态异常。状态异常包含权限缺失、Daemon 未连接、rootd 缺失、VPN Failed/Stopped；点击进入运行状态修复页，统一提供权限检查、Daemon 激活入口和 VPN 重试。
+- teksystemd 的 `PermissionGuard` 每 10 秒轮询并补齐四项权限；未解锁时不做修复。App 被 force-stop 后无障碍服务会被系统移除，轮询在下一次检查时恢复（≤10 秒）。guard 不使用 `registerReceiver`：teksystemd 的 system Context 不是经 AMS 注册的应用进程，Android 9 上注册接收器会抛 `SecurityException`。
 - directBootAware 组件在解锁前不执行激活/VPN/守卫流程；App 在 `BOOT_COMPLETED` 后等待 `ACTION_USER_UNLOCKED` 再开始。
 - 用户进入主界面后不暴露 VPN/always-on 等内部状态的编辑入口。
 
 ## 应用列表
 
-- 数据源：App 自己维护的订阅集合、PackageManager 已安装集合、catalogs（可空，取最高 versionCode）、本地导入 APK。**不读 MDM 数据库**。
-- “更新应用列表”按钮：appnetwork 先探测 bootnetwork；存在时通过其 WebSocket `passthrough` 原样取回真实源站响应（避免 bootnetwork 的二次处理、尊重 App 本地设置），不存在或返回无效数据则视为无 bootnetwork 直接访问源站。响应归一化后 gzip 上传给 tekdaemon，由一个 SQLite 事务（两个库各一个事务）按包名增量同步 `APP_INFO` 并保留 tekit 自己的条目，然后广播刷新。
-- 卸载按钮：从 MDM 移除记录并调用 `systemd.uninstall`（teksystemd 用 PackageManager 删除包）。
+- 数据源：应用目录（catalog，可空，按包名取最高 versionCode）、本地导入 APK、App 自己维护的 `managedApps` 包名清单。**不读 MDM 数据库**，也不枚举其他已安装应用。
+- PackageManager 只用于查询 `managedApps` 里的包是否仍存在、实际安装版本、名称和图标；不存在的条目在刷新时清理。
+- 已安装且可用 versionCode 更高时同时显示“更新”和“卸载”；没有更高版本时只显示“卸载”。未托管的可用条目显示“安装”。
+- “更新应用列表”按钮：appnetwork 先探测 bootnetwork；存在时通过其 WebSocket `passthrough` 原样取回真实源站响应（避免 bootnetwork 的二次处理、尊重 App 本地设置），不存在或返回无效数据则视为无 bootnetwork 直接访问源站。响应归一化后 gzip 上传给 tekdaemon，由一个 SQLite 事务（两个库各一个事务）按包名增量同步 `APP_INFO` 并保留 tekit 自己的条目，然后广播刷新。该操作不改变 App 的托管清单。
+- 卸载按钮：从 MDM 移除记录并调用 `systemd.uninstall`（teksystemd 用 PackageManager 删除包），成功后从 `managedApps` 移除。
 
 ## network 模块
 
@@ -135,7 +138,7 @@ node build.js all
 
 ## 文档索引
 
-- [App](app.md)：UI、权限页、应用列表/订阅/卸载、自更新。
+- [App](app.md)：UI、权限页/运行状态修复、应用列表/安装/更新/卸载、自更新。
 - [引导安装](bootstrap.md)：installer、tekadbd、tekboot、deploy.json。
 - [MDM 接入与代理](mdm.md)：数据库、增量写、列表刷新、network。
 - [catalog](catalog.md)：manifest、APK 源。

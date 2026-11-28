@@ -18,13 +18,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -39,7 +40,9 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
+import app.tekit.ui.labelRes
 import app.tekit.vpn.VpnController
+import app.tekit.vpn.VpnState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -97,10 +100,9 @@ internal data class PermissionGateUiState(
 )
 
 /**
- * The full-screen permission gate. teksystemd's guard repairs what it can, so the gate asks it to
- * repair on entry and once a minute and displays the daemon's authoritative snapshot; without a
- * daemon link the gate falls back to the App's own reads so the user can still enable accessibility
- * and start the activation.
+ * The permission state shown by the startup gate, the home status card and the repair page.
+ * teksystemd's guard repairs what it can; the App asks it for the authoritative snapshot and
+ * falls back to local reads when the daemon is not attached.
  */
 internal class PermissionGateViewModel(application: Application) : AndroidViewModel(application) {
     private val mutableState = MutableStateFlow(PermissionGateUiState())
@@ -181,96 +183,139 @@ internal class PermissionGateViewModel(application: Application) : AndroidViewMo
     }
 }
 
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+/** The forced startup gate: no back navigation until the four permissions are satisfied. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PermissionGateScreen(viewModel: PermissionGateViewModel) {
+    Scaffold(topBar = { TopAppBar(title = { Text(stringResource(R.string.gate_title)) }) }) { padding ->
+        PermissionContent(
+            viewModel = viewModel,
+            modifier = Modifier.padding(padding),
+        )
+    }
+}
+
+/** Permission checks plus the daemon/VPN entries; used by the gate and the repair page. */
+@Composable
+internal fun PermissionContent(
+    viewModel: PermissionGateViewModel,
+    modifier: Modifier = Modifier,
+    onEnvironment: (() -> Unit)? = null,
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val connection by SystemdConnection.state.collectAsStateWithLifecycle()
+    val vpnState by VpnController.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         viewModel.refresh()
     }
-    LaunchedEffect(Unit) { viewModel.startMonitoring() }
-    DisposableEffect(Unit) { onDispose { viewModel.stopMonitoring() } }
-    LaunchedEffect(connection.connection) { viewModel.refresh() }
-    val snapshot = state.snapshot
+    LaunchedEffect(Unit) { viewModel.refresh() }
     val open = { intent: Intent? ->
         viewModel.refresh()
         if (intent != null) launcher.launch(intent)
     }
-    Scaffold(
-        topBar = { TopAppBar(title = { Text(stringResource(R.string.gate_title)) }) },
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier.padding(padding).fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item {
-                Text(
-                    text = stringResource(R.string.gate_hint),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+    val snapshot = state.snapshot
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Text(
+                text = stringResource(if (onEnvironment == null) R.string.gate_hint else R.string.repair_hint),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        item {
+            GateItem(
+                title = stringResource(R.string.gate_accessibility),
+                detail = stringResource(R.string.gate_accessibility_hint),
+                ok = snapshot?.accessibility == true,
+                onSettings = { open(PermissionChecks.accessibilitySettings(context)) },
+            )
+        }
+        item {
+            GateItem(
+                title = stringResource(R.string.gate_activate_vpn),
+                detail = stringResource(R.string.gate_activate_vpn_hint),
+                ok = snapshot?.activateVpn == true,
+                onSettings = {
+                    open(PermissionChecks.vpnConsent(context) ?: PermissionChecks.vpnSettings())
+                },
+            )
+        }
+        item {
+            GateItem(
+                title = stringResource(R.string.gate_always_on),
+                detail = stringResource(R.string.gate_always_on_hint),
+                ok = snapshot?.alwaysOnVpn == true,
+                onSettings = { open(PermissionChecks.vpnSettings()) },
+            )
+        }
+        item {
+            GateItem(
+                title = stringResource(R.string.gate_lockdown),
+                detail = stringResource(R.string.gate_lockdown_hint),
+                ok = snapshot?.lockdown == true,
+                onSettings = { open(PermissionChecks.vpnSettings()) },
+            )
+        }
+        item {
+            val daemon = if (state.daemonConnected) {
+                stringResource(R.string.gate_daemon_connected)
+            } else {
+                stringResource(R.string.gate_daemon_disconnected)
             }
-            item {
-                GateItem(
-                    title = stringResource(R.string.gate_accessibility),
-                    detail = stringResource(R.string.gate_accessibility_hint),
-                    ok = snapshot?.accessibility == true,
-                    onSettings = { open(PermissionChecks.accessibilitySettings(context)) },
-                )
-            }
-            item {
-                GateItem(
-                    title = stringResource(R.string.gate_activate_vpn),
-                    detail = stringResource(R.string.gate_activate_vpn_hint),
-                    ok = snapshot?.activateVpn == true,
-                    onSettings = {
-                        open(PermissionChecks.vpnConsent(context) ?: PermissionChecks.vpnSettings())
-                    },
-                )
-            }
-            item {
-                GateItem(
-                    title = stringResource(R.string.gate_always_on),
-                    detail = stringResource(R.string.gate_always_on_hint),
-                    ok = snapshot?.alwaysOnVpn == true,
-                    onSettings = { open(PermissionChecks.vpnSettings()) },
-                )
-            }
-            item {
-                GateItem(
-                    title = stringResource(R.string.gate_lockdown),
-                    detail = stringResource(R.string.gate_lockdown_hint),
-                    ok = snapshot?.lockdown == true,
-                    onSettings = { open(PermissionChecks.vpnSettings()) },
-                )
-            }
-            item {
-                val daemon = if (state.daemonConnected) {
-                    stringResource(R.string.gate_daemon_connected)
+            Text(
+                text = stringResource(R.string.gate_daemon, daemon),
+                color = if (state.daemonConnected) {
+                    MaterialTheme.colorScheme.primary
                 } else {
-                    stringResource(R.string.gate_daemon_disconnected)
-                }
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            state.error?.let { error ->
                 Text(
-                    text = stringResource(R.string.gate_daemon, daemon),
-                    color = if (state.daemonConnected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = stringResource(R.string.gate_daemon_error, error.message),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
                 )
-                state.error?.let { error ->
-                    Text(
-                        text = stringResource(R.string.gate_daemon_error, error.message),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
+            }
+            Text(
+                text = stringResource(R.string.repair_vpn, stringResource(vpnState.labelRes())),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            (vpnState as? VpnState.Failed)?.let { failure ->
+                Text(
+                    text = failure.message,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = viewModel::refresh, enabled = !state.checking) {
                     Text(stringResource(R.string.gate_recheck))
+                }
+                if (vpnState is VpnState.Failed || vpnState is VpnState.Stopped) {
+                    TextButton(
+                        onClick = {
+                            val consent = PermissionChecks.vpnConsent(context)
+                            if (consent != null) {
+                                launcher.launch(consent)
+                            } else {
+                                VpnController.start(context)
+                                viewModel.refresh()
+                            }
+                        },
+                    ) {
+                        Text(stringResource(R.string.repair_vpn_retry))
+                    }
+                }
+            }
+            onEnvironment?.let { openEnvironment ->
+                TextButton(onClick = openEnvironment) {
+                    Text(stringResource(R.string.repair_environment))
                 }
             }
         }

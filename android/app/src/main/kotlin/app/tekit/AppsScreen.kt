@@ -80,10 +80,10 @@ internal fun AppsScreen(apps: AppListViewModel) {
                 )
             }
         }
-        state.subscriptionError?.let { error ->
+        state.managedError?.let { error ->
             item {
                 Text(
-                    text = stringResource(R.string.apps_subscription_error, error.message),
+                    text = error.message,
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -96,6 +96,11 @@ internal fun AppsScreen(apps: AppListViewModel) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                Text(
+                    text = stringResource(R.string.apps_empty_hint),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
         }
         items(state.items, key = { it.packageName }) { item ->
@@ -103,7 +108,7 @@ internal fun AppsScreen(apps: AppListViewModel) {
                 app = item,
                 state = state,
                 daemonConnected = daemonConnected,
-                onToggle = { apps.toggle(item) },
+                onAction = { action -> apps.perform(action, item) },
             )
         }
         if (!daemonConnected) {
@@ -197,15 +202,13 @@ private fun AppRow(
     app: AppItem,
     state: AppListUiState,
     daemonConnected: Boolean,
-    onToggle: () -> Unit,
+    onAction: (AppAction) -> Unit,
 ) {
-    val action = state.actionFor(app)
+    val actions = state.actionsFor(app)
     val busy = app.packageName in state.busy
     val enabled = !busy && daemonConnected
     val installed = app.installed
     val available = app.available
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val sourcesText = app.sources.joinToString(" · ") { context.getString(it.label) }
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -232,8 +235,8 @@ private fun AppRow(
                 }
                 if (busy) {
                     Text(stringResource(R.string.apps_busy), style = MaterialTheme.typography.bodySmall)
-                } else if (action != AppAction.NONE) {
-                    ActionButton(action = action, enabled = enabled, onClick = onToggle)
+                } else {
+                    ActionButtons(actions = actions, enabled = enabled, onAction = onAction)
                 }
             }
             Text(
@@ -254,42 +257,27 @@ private fun AppRow(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            Text(
-                text = stringResource(R.string.apps_source, sourcesText),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-            )
-            if (app.subscribed) {
-                Text(
-                    text = stringResource(R.string.apps_subscribed_state),
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            if (action == AppAction.NONE && available == null && !app.subscribed) {
-                Text(
-                    text = stringResource(R.string.apps_no_subscription),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
         }
     }
 }
 
 @Composable
-private fun ActionButton(action: AppAction, enabled: Boolean, onClick: () -> Unit) {
-    when (action) {
-        AppAction.SUBSCRIBE -> Button(onClick = onClick, enabled = enabled) {
-            Text(stringResource(R.string.apps_subscribe))
+private fun ActionButtons(actions: List<AppAction>, enabled: Boolean, onAction: (AppAction) -> Unit) {
+    if (actions.isEmpty()) return
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (action in actions) {
+            when (action) {
+                AppAction.INSTALL -> Button(onClick = { onAction(action) }, enabled = enabled) {
+                    Text(stringResource(R.string.apps_install))
+                }
+                AppAction.UPDATE -> Button(onClick = { onAction(action) }, enabled = enabled) {
+                    Text(stringResource(R.string.apps_update))
+                }
+                AppAction.UNINSTALL -> OutlinedButton(onClick = { onAction(action) }, enabled = enabled) {
+                    Text(stringResource(R.string.apps_uninstall))
+                }
+            }
         }
-        AppAction.UPDATE -> Button(onClick = onClick, enabled = enabled) {
-            Text(stringResource(R.string.apps_update))
-        }
-        AppAction.REMOVE -> OutlinedButton(onClick = onClick, enabled = enabled) {
-            Text(stringResource(R.string.apps_remove))
-        }
-        AppAction.NONE -> Unit
     }
 }
 

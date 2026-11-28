@@ -1,17 +1,13 @@
 package app.tekit
 
 import android.content.ClipData
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -31,12 +27,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.activation.ActivationStep
 import app.tekit.protocol.Endpoints
-import app.tekit.ui.DetailTopBar
 import app.tekit.ui.SectionCard
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun EnvironmentScreen(onBack: () -> Unit) {
+internal fun EnvironmentScreen() {
     val context = LocalContext.current
     val activation by EngineerModeActivation.state.collectAsStateWithLifecycle()
     val connection by SystemdConnection.state.collectAsStateWithLifecycle()
@@ -48,29 +43,23 @@ internal fun EnvironmentScreen(onBack: () -> Unit) {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    BackHandler(onBack = onBack)
-    Scaffold(topBar = { DetailTopBar(R.string.environment_title, onBack) }) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .padding(padding)
-                .consumeWindowInsets(padding)
-                .fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item {
-                DaemonCard(
-                    state = connection,
-                    activation = activation,
-                    onAccessibility = { EngineerModeActivation.openAccessibilitySettings(context) },
-                    onActivate = {
-                        EngineerModeActivation.refreshEnabled(context)
-                        EngineerModeActivation.start(context)
-                    },
-                )
-            }
-            item { ManualGuideCard() }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            DaemonCard(
+                state = connection,
+                activation = activation,
+                onAccessibility = { EngineerModeActivation.openAccessibilitySettings(context) },
+                onActivate = {
+                    EngineerModeActivation.refreshEnabled(context)
+                    EngineerModeActivation.start(context)
+                },
+            )
         }
+        item { ManualGuideCard() }
     }
 }
 

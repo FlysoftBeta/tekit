@@ -92,4 +92,5 @@ dependencies {
     implementation("org.apache.commons:commons-compress:1.27.1")
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.junit)
+    testImplementation(libs.junit)
 }

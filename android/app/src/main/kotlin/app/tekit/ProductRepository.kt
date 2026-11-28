@@ -10,7 +10,7 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.PackageParams
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.WireJson
-import app.tekit.vpn.DeviceConfigStore
+import app.tekit.vpn.AppStateStore
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -34,10 +34,10 @@ internal class ProductRepository(private val application: Application) {
 
     suspend fun catalog(config: AppConfig): List<CatalogApp> = withContext(Dispatchers.IO) {
         val merged = LinkedHashMap<String, CatalogApp>()
-        for (catalogUrl in config.catalogs) {
-            val catalog = getJson(catalogUrl.toHttpUrl(), Catalog.serializer())
+        for (base in config.catalogs) {
+            val catalog = getJson(manifestUrl(base), Catalog.serializer())
             for (app in catalog.apps) {
-                val tagged = app.copy(source = app.source ?: catalog.name ?: catalogUrl)
+                val tagged = app.copy(source = app.source ?: catalog.name ?: base)
                 val current = merged[app.packageName]
                 if (current == null || tagged.versionCode > current.versionCode) {
                     merged[app.packageName] = tagged
@@ -48,13 +48,25 @@ internal class ProductRepository(private val application: Application) {
     }
 
     /**
-     * Makes the APK available to the MITM at `files/apps/<md5>.apk`, writes the MDM row to both
-     * databases, installs through the MDM service and refreshes the OEM whitelist.
+     * Downloads or copies the APK, writes the MDM row to both databases, installs through the MDM
+     * service and refreshes the OEM whitelist. Downloading first keeps a network failure from
+     * leaving a half-installed MDM row behind.
      */
-    suspend fun install(config: AppConfig, available: AvailableApp, displayName: String? = null) {
-        SystemdConnection.call(Methods.SystemdMdmUpsert, available.toMdmApp(config, displayName))
-        val apk = fetchApk(config, available)
-        installer.install(apk, available.md5)
+    suspend fun install(available: AvailableApp, displayName: String? = null) {
+        val apk = fetchApk(available)
+        SystemdConnection.call(Methods.SystemdMdmUpsert, available.toMdmApp(displayName))
+        try {
+            installer.install(apk, available.md5)
+        } catch (failure: RpcException) {
+            // A request that may have executed must keep its MDM row: the install can still
+            // complete after a timeout, and removing the row would also remove the whitelist entry.
+            if (!failure.code.mayHaveExecuted) {
+                runCatching {
+                    SystemdConnection.call(Methods.SystemdMdmRemove, PackageParams(available.packageName))
+                }
+            }
+            throw failure
+        }
         installer.refreshWhitelist()
     }
 
@@ -66,11 +78,11 @@ internal class ProductRepository(private val application: Application) {
     }
 
     /** Returns the APK for [available], downloading it when it is not a locally imported one. */
-    suspend fun fetchApk(config: AppConfig, available: AvailableApp): File = withContext(Dispatchers.IO) {
+    suspend fun fetchApk(available: AvailableApp): File = withContext(Dispatchers.IO) {
         if (available.local) {
             return@withContext localCatalog.copyToApkDir(available.md5)
         }
-        val directory = DeviceConfigStore.apkDir(application)
+        val directory = AppStateStore.apkDir(application)
         directory.mkdirs()
         val target = directory.resolve("${available.md5}.apk")
         if (target.isFile && target.length() == available.size) {
@@ -118,6 +130,21 @@ internal class ProductRepository(private val application: Application) {
         target
     }
 
+    /**
+     * The catalog setting is the server root ending in `/`; the manifest path is fixed. No URL
+     * guessing: an entry that does not end in `/` or is not http(s) is a configuration error.
+     */
+    private fun manifestUrl(base: String): HttpUrl {
+        if (!base.endsWith('/')) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "应用目录地址必须以 / 结尾：$base")
+        }
+        return try {
+            (base + MANIFEST_PATH).toHttpUrl()
+        } catch (failure: IllegalArgumentException) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "无效的应用目录地址：$base", failure)
+        }
+    }
+
     private suspend fun <T> getJson(url: HttpUrl, serializer: KSerializer<T>): T {
         val request = Request.Builder().url(url).build()
         return executeJson(request, serializer)
@@ -152,5 +179,9 @@ internal class ProductRepository(private val application: Application) {
             null
         }
         return RpcException(code, "server answered ${response.code} for $url${detail?.let { ": $it" }.orEmpty()}")
+    }
+
+    private companion object {
+        const val MANIFEST_PATH = "api/v1/manifest"
     }
 }

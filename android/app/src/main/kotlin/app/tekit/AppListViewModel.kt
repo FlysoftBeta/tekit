@@ -1,13 +1,11 @@
 package app.tekit
 
 import android.app.Application
-import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.util.Log
-import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -18,7 +16,9 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmApp
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
+import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,15 +27,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-
-/** Where one row's data comes from; a row can carry several sources at once. */
-internal enum class AppSource(@StringRes val label: Int) {
-    CATALOG(R.string.apps_source_catalog),
-    LOCAL(R.string.apps_source_local),
-    SUBSCRIBED(R.string.apps_source_subscribed),
-    INSTALLED(R.string.apps_source_installed),
-}
 
 internal data class InstalledApp(
     val versionCode: Long,
@@ -59,7 +53,7 @@ internal data class AvailableApp(
     val local: Boolean,
     val icon: ImageBitmap? = null,
 ) {
-    fun toMdmApp(config: AppConfig, displayName: String?): MdmApp = MdmApp(
+    fun toMdmApp(displayName: String?): MdmApp = MdmApp(
         appId = appId,
         name = displayName?.takeIf { it.isNotBlank() } ?: name,
         packageName = packageName,
@@ -73,7 +67,7 @@ internal data class AvailableApp(
     )
 
     companion object {
-        fun fromCatalog(app: CatalogApp, config: AppConfig): AvailableApp? {
+        fun fromCatalog(app: CatalogApp): AvailableApp? {
             if (app.md5.isBlank() || app.signature.isBlank() || app.packageName.isBlank()) return null
             return AvailableApp(
                 appId = app.appId,
@@ -110,16 +104,15 @@ internal data class AvailableApp(
     }
 }
 
-internal enum class AppAction { SUBSCRIBE, UPDATE, REMOVE, NONE }
+internal enum class AppAction { INSTALL, UPDATE, UNINSTALL }
 
-/** One row of the Apps screen, merged from the subscription set, installed apps and catalogs. */
+/** One row of the mixed Apps screen: a catalog/local offer and/or a tekit-managed installation. */
 internal data class AppItem(
     val packageName: String,
     val name: String,
     val installed: InstalledApp?,
     val available: AvailableApp?,
-    val subscribed: Boolean,
-    val sources: Set<AppSource>,
+    val managed: Boolean,
     val icon: ImageBitmap? = null,
 )
 
@@ -135,24 +128,25 @@ internal data class AppListUiState(
     val busy: Set<String> = emptySet(),
     val loading: Boolean = false,
     val catalogError: RpcError? = null,
-    val subscriptionError: RpcError? = null,
+    val managedError: RpcError? = null,
     val action: ActionState = ActionState.Idle,
     val update: AppListUpdateState = AppListUpdateState(),
 ) {
-    fun actionFor(item: AppItem): AppAction {
+    /**
+     * INSTALL for a source that is not installed by tekit. An installed app always offers
+     * UNINSTALL; UPDATE is an extra choice when some source has a higher version code.
+     */
+    fun actionsFor(item: AppItem): List<AppAction> {
         val available = item.available
-        if (!item.subscribed) {
-            return if (available != null) AppAction.SUBSCRIBE else AppAction.NONE
+        if (!item.managed) {
+            return if (available != null) listOf(AppAction.INSTALL) else emptyList()
         }
-        val installedVersion = item.installed?.versionCode
-        if (installedVersion == null) {
-            return if (available != null) AppAction.SUBSCRIBE else AppAction.NONE
+        val installed = item.installed
+            ?: return if (available != null) listOf(AppAction.INSTALL) else emptyList()
+        if (available != null && installed.versionCode < available.versionCode.toLong()) {
+            return listOf(AppAction.UPDATE, AppAction.UNINSTALL)
         }
-        return if (available != null && installedVersion < available.versionCode.toLong()) {
-            AppAction.UPDATE
-        } else {
-            AppAction.REMOVE
-        }
+        return listOf(AppAction.UNINSTALL)
     }
 }
 
@@ -161,23 +155,27 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
     private val repository = ProductRepository(application)
     private val network = NetworkRepository(application)
     private val localCatalog = LocalCatalog(application)
-    private val subscriptions = SubscriptionStore(application)
     private val mutableState = MutableStateFlow(AppListUiState())
     val state: StateFlow<AppListUiState> = mutableState.asStateFlow()
 
+    private val reloadMutex = Mutex()
     private var remote: Map<String, CatalogApp> = emptyMap()
     private var local: Map<String, LocalApk> = emptyMap()
     private var installed: Map<String, InstalledApp> = emptyMap()
-    private var subscribed: Set<String> = emptySet()
+    private var managed: Set<String> = emptySet()
     private var refreshPending = false
 
     init {
         refreshLocal()
         viewModelScope.launch {
-            ProductRuntime.config.collect { config ->
-                val previous = mutableState.value.config
-                mutableState.update { it.copy(config = config) }
-                if (previous != config) refresh()
+            ProductRuntime.state.collect { state ->
+                val previousConfig = mutableState.value.config
+                mutableState.update { it.copy(config = state?.config) }
+                if (previousConfig != state?.config) {
+                    refresh()
+                } else if (state?.managedApps.orEmpty().toSet() != managed) {
+                    refreshLocal()
+                }
             }
         }
         viewModelScope.launch {
@@ -190,26 +188,24 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
-    /** Reloads the catalogs and the local state (subscription set, installed apps, imported APKs). */
+    /** Reloads the catalogs and the local state (managed apps, installed packages, imported APKs). */
     fun refresh() {
         if (mutableState.value.loading) {
             refreshPending = true
             return
         }
-        mutableState.update { it.copy(loading = true, catalogError = null, subscriptionError = null) }
+        mutableState.update { it.copy(loading = true, catalogError = null) }
         viewModelScope.launch {
             val config = mutableState.value.config
             var catalog = remote
             var catalogError: RpcError? = null
-            if (config != null) {
-                if (config.catalogs.isEmpty()) {
-                    catalog = emptyMap()
-                } else {
-                    try {
-                        catalog = repository.catalog(config).associateBy { it.packageName }
-                    } catch (failure: RpcException) {
-                        catalogError = failure.toError()
-                    }
+            if (config == null || config.catalogs.isEmpty()) {
+                catalog = emptyMap()
+            } else {
+                try {
+                    catalog = repository.catalog(config).associateBy { it.packageName }
+                } catch (failure: RpcException) {
+                    catalogError = failure.toError()
                 }
             }
             remote = catalog
@@ -228,7 +224,7 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
-    /** Rescans local APKs, installed packages and the subscription set; cheap enough for onResume. */
+    /** Rescans local APKs and managed packages; cheap enough for onResume. */
     fun refreshLocal() {
         viewModelScope.launch {
             reloadLocalState()
@@ -236,22 +232,64 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
+    fun importLocalApk(file: File) {
+        importLocal { localCatalog.import(file) }
+    }
+
     fun importLocalApk(uri: Uri) {
+        importLocal { localCatalog.import(uri) }
+    }
+
+    private fun importLocal(load: () -> LocalApk) {
         if (mutableState.value.action == ActionState.Running) return
         mutableState.update { it.copy(action = ActionState.Running) }
         viewModelScope.launch {
             val result = try {
-                val apk = withContext(Dispatchers.IO) { localCatalog.import(uri) }
+                val apk = withContext(Dispatchers.IO) { load() }
                 reloadLocalState()
                 mutableState.update { it.copy(items = mergedItems()) }
                 ActionState.Succeeded(app.getString(R.string.apps_imported, apk.name))
+            } catch (failure: CancellationException) {
+                throw failure
             } catch (failure: RpcException) {
                 ActionState.Failed(failure.toError())
-            } catch (failure: Exception) {
+            } catch (failure: IOException) {
                 ActionState.Failed(
                     RpcException(
                         ErrorCode.IO_ERROR,
                         failure.message ?: "import failed",
+                        failure,
+                    ).toError(),
+                )
+            } catch (failure: SecurityException) {
+                ActionState.Failed(
+                    RpcException(
+                        ErrorCode.PERMISSION_DENIED,
+                        failure.message ?: "cannot read the APK",
+                        failure,
+                    ).toError(),
+                )
+            } catch (failure: SecurityException) {
+                ActionState.Failed(
+                    RpcException(
+                        ErrorCode.PERMISSION_DENIED,
+                        failure.message ?: "permission denied",
+                        failure,
+                    ).toError(),
+                )
+            } catch (failure: IllegalStateException) {
+                ActionState.Failed(
+                    RpcException(
+                        ErrorCode.INTERNAL,
+                        failure.message ?: "cannot persist the App state",
+                        failure,
+                    ).toError(),
+                )
+            } catch (failure: Exception) {
+                ActionState.Failed(
+                    RpcException(
+                        ErrorCode.INTERNAL,
+                        failure.message ?: failure.javaClass.simpleName,
                         failure,
                     ).toError(),
                 )
@@ -260,43 +298,66 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
-    fun toggle(item: AppItem) {
+    fun perform(action: AppAction, item: AppItem) {
         val current = mutableState.value
         if (item.packageName in current.busy) return
         if (SystemdConnection.state.value.connection !is Connection.Connected) return
-        val action = current.actionFor(item)
-        if (action == AppAction.NONE) return
         val available = item.available
-        if (action != AppAction.REMOVE && available == null) return
-        val config = current.config ?: AppConfig()
+        if (action != AppAction.UNINSTALL && available == null) return
+        if (action == AppAction.UNINSTALL && !item.managed) return
         mutableState.update {
             it.copy(busy = it.busy + item.packageName, action = ActionState.Running)
         }
         viewModelScope.launch {
             val result = try {
                 when (action) {
-                    AppAction.REMOVE -> {
+                    AppAction.INSTALL, AppAction.UPDATE -> {
+                        repository.install(checkNotNull(available), item.installed?.label)
+                        addManaged(item.packageName)
+                        ActionState.Succeeded(
+                            app.getString(
+                                if (action == AppAction.INSTALL) R.string.apps_installed else R.string.apps_updated,
+                                item.name,
+                            ),
+                        )
+                    }
+                    AppAction.UNINSTALL -> {
                         repository.remove(item.packageName)
-                        persistSubscribed(subscribed - item.packageName)
-                        ActionState.Succeeded(app.getString(R.string.apps_unsubscribed, item.name))
+                        removeManaged(item.packageName)
+                        ActionState.Succeeded(app.getString(R.string.apps_uninstalled, item.name))
                     }
-                    AppAction.SUBSCRIBE -> {
-                        repository.install(config, checkNotNull(available), item.installed?.label)
-                        persistSubscribed(subscribed + item.packageName)
-                        ActionState.Succeeded(app.getString(R.string.apps_subscribed, item.name))
-                    }
-                    AppAction.UPDATE -> {
-                        repository.install(config, checkNotNull(available), item.installed?.label)
-                        persistSubscribed(subscribed + item.packageName)
-                        ActionState.Succeeded(app.getString(R.string.apps_updated, item.name))
-                    }
-                    AppAction.NONE -> ActionState.Idle
                 }
+            } catch (failure: CancellationException) {
+                throw failure
             } catch (failure: RpcException) {
                 ActionState.Failed(failure.toError())
             } catch (failure: IOException) {
                 ActionState.Failed(
                     RpcException(ErrorCode.IO_ERROR, failure.message ?: failure.javaClass.simpleName, failure).toError(),
+                )
+            } catch (failure: SecurityException) {
+                ActionState.Failed(
+                    RpcException(
+                        ErrorCode.PERMISSION_DENIED,
+                        failure.message ?: "permission denied",
+                        failure,
+                    ).toError(),
+                )
+            } catch (failure: IllegalStateException) {
+                ActionState.Failed(
+                    RpcException(
+                        ErrorCode.INTERNAL,
+                        failure.message ?: "cannot persist the App state",
+                        failure,
+                    ).toError(),
+                )
+            } catch (failure: Exception) {
+                ActionState.Failed(
+                    RpcException(
+                        ErrorCode.INTERNAL,
+                        failure.message ?: failure.javaClass.simpleName,
+                        failure,
+                    ).toError(),
                 )
             } finally {
                 mutableState.update { it.copy(busy = it.busy - item.packageName) }
@@ -346,10 +407,32 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
-    private suspend fun reloadLocalState() {
+    private suspend fun reloadLocalState() = reloadMutex.withLock {
+        mutableState.update { it.copy(managedError = null) }
         local = indexLocal(readLocalApks())
-        installed = scanInstalled()
-        subscribed = readSubscribed()
+        managed = ProductRuntime.state.value?.managedApps.orEmpty().toSet()
+        val scan = scanInstalled(managed)
+        installed = scan.installed
+        if (scan.absent.isNotEmpty()) {
+            val remaining = managed - scan.absent
+            try {
+                ProductRuntime.updateManagedApps(remaining.toList())
+                managed = remaining
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                val code = if (failure is IOException) ErrorCode.IO_ERROR else ErrorCode.INTERNAL
+                mutableState.update {
+                    it.copy(
+                        managedError = RpcException(
+                            code,
+                            app.getString(R.string.apps_managed_write_failed, failure.message.orEmpty()),
+                            failure,
+                        ).toError(),
+                    )
+                }
+            }
+        }
     }
 
     private suspend fun readLocalApks(): List<LocalApk> = withContext(Dispatchers.IO) {
@@ -361,62 +444,64 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
-    private suspend fun readSubscribed(): Set<String> {
-        var failure: IllegalStateException? = null
-        val stored = withContext(Dispatchers.IO) {
-            try {
-                subscriptions.read()
-            } catch (error: IllegalStateException) {
-                error.logSubscriptions()
-                failure = error
-                emptySet()
-            }
-        }
-        failure?.let { error ->
-            mutableState.update {
-                it.copy(
-                    subscriptionError = RpcException(
-                        ErrorCode.INTERNAL,
-                        app.getString(R.string.apps_subscription_error, error.message.orEmpty()),
-                    ).toError(),
-                )
-            }
-        }
-        return stored
+    private suspend fun addManaged(packageName: String) {
+        val updated = managed + packageName
+        ProductRuntime.updateManagedApps(updated.toList())
+        managed = updated
     }
 
-    private suspend fun persistSubscribed(updated: Set<String>) {
-        withContext(Dispatchers.IO) { subscriptions.write(updated) }
-        subscribed = updated
+    private suspend fun removeManaged(packageName: String) {
+        val updated = managed - packageName
+        ProductRuntime.updateManagedApps(updated.toList())
+        managed = updated
     }
 
-    /** Installed apps with a launcher entry are shown directly; everything else needs a source. */
-    private suspend fun scanInstalled(): Map<String, InstalledApp> = withContext(Dispatchers.IO) {
+    private data class InstalledScan(
+        val installed: Map<String, InstalledApp>,
+        /** Packages PackageManager definitively reports as not installed. */
+        val absent: Set<String>,
+    )
+
+    /**
+     * Queries PackageManager only for packages tekit manages. Other installed apps never reach
+     * the list. A package that vanished through another entry point is reported as absent so the
+     * caller can drop its record.
+     */
+    private suspend fun scanInstalled(packages: Set<String>): InstalledScan = withContext(Dispatchers.IO) {
         val packageManager = app.packageManager
-        val launchers = try {
-            packageManager.queryIntentActivities(
-                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
-                0,
-            ).mapNotNull { it.activityInfo?.packageName }.toSet()
-        } catch (failure: RuntimeException) {
-            Log.w(TAG, "Could not list the launcher activities", failure)
-            return@withContext emptyMap()
-        }
-        val infos = try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                packageManager.getInstalledPackages(PackageManager.PackageInfoFlags.of(0))
-            } else {
-                packageManager.getInstalledPackages(0)
+        val found = LinkedHashMap<String, InstalledApp>()
+        val absent = linkedSetOf<String>()
+        val busy = mutableState.value.busy
+        for (packageName in packages) {
+            val previous = installed[packageName]
+            if (packageName in busy) {
+                if (previous != null) found[packageName] = previous
+                continue
             }
-        } catch (failure: RuntimeException) {
-            Log.w(TAG, "Could not list the installed packages", failure)
-            return@withContext emptyMap()
+            val info = try {
+                packageInfo(packageManager, packageName)
+            } catch (failure: PackageManager.NameNotFoundException) {
+                absent += packageName
+                continue
+            } catch (failure: RuntimeException) {
+                Log.w(TAG, "Could not read $packageName from PackageManager", failure)
+                previous?.let { found[packageName] = it }
+                continue
+            }
+            info.toInstalled(packageManager)?.let { (name, installedApp) ->
+                found[name] = installedApp
+            }
         }
-        infos.asSequence()
-            .filter { it.packageName != Endpoints.APP_PACKAGE && it.packageName in launchers }
-            .mapNotNull { info -> info.toInstalled(packageManager) }
-            .toMap()
+        InstalledScan(found, absent)
     }
+
+    private fun packageInfo(packageManager: PackageManager, packageName: String): PackageInfo =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0)
+        }
 
     private fun PackageInfo.toInstalled(packageManager: PackageManager): Pair<String, InstalledApp>? {
         val application = applicationInfo ?: return null
@@ -438,38 +523,27 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         )
     }
 
+    /**
+     * Rows are the union of catalog offers, local APKs and tekit-managed installs. The installed
+     * state is attached only to managed packages, so an app installed outside tekit cannot leak
+     * into the list.
+     */
     private fun mergedItems(): List<AppItem> {
-        val config = mutableState.value.config ?: AppConfig()
         val rows = LinkedHashMap<String, RowBuilder>()
         for (catalogApp in remote.values) {
-            val available = AvailableApp.fromCatalog(catalogApp, config) ?: continue
-            rows.getOrPut(catalogApp.packageName) { RowBuilder(catalogApp.packageName) }.apply {
-                sources += AppSource.CATALOG
-                offer(available)
-            }
+            val available = AvailableApp.fromCatalog(catalogApp) ?: continue
+            rows.getOrPut(catalogApp.packageName) { RowBuilder(catalogApp.packageName) }.offer(available)
         }
         for (apk in local.values) {
             val available = AvailableApp.fromLocal(apk) ?: continue
-            rows.getOrPut(apk.packageName) { RowBuilder(apk.packageName) }.apply {
-                sources += AppSource.LOCAL
-                // A locally imported APK is the highest-priority install source.
-                offer(available)
-            }
+            rows.getOrPut(apk.packageName) { RowBuilder(apk.packageName) }.offer(available)
         }
-        for (packageName in subscribed) {
-            rows.getOrPut(packageName) { RowBuilder(packageName) }.apply {
-                sources += AppSource.SUBSCRIBED
-                subscribed = true
-            }
-        }
-        for ((packageName, installedApp) in installed) {
-            rows.getOrPut(packageName) { RowBuilder(packageName) }.apply {
-                sources += AppSource.INSTALLED
-                installed = installedApp
-            }
+        for (packageName in managed) {
+            rows.getOrPut(packageName) { RowBuilder(packageName) }.managed = true
         }
         return rows.values
             .map { it.build() }
+            .filter { it.packageName != Endpoints.APP_PACKAGE }
             .sortedWith(compareBy({ it.name.lowercase() }, { it.packageName }))
     }
 
@@ -477,19 +551,17 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
     private fun indexLocal(apks: List<LocalApk>): Map<String, LocalApk> =
         apks.groupBy { it.packageName }.mapValues { (_, versions) -> versions.maxBy { it.versionCode } }
 
-    private class RowBuilder(private val packageName: String) {
-        val sources = linkedSetOf<AppSource>()
+    private inner class RowBuilder(val packageName: String) {
         var candidate: AvailableApp? = null
-        var subscribed = false
-        var installed: InstalledApp? = null
+        var managed = false
 
         fun offer(available: AvailableApp) {
             val current = candidate
-            if (current == null || available.versionCode >= current.versionCode) candidate = available
+            if (current == null || available.versionCode > current.versionCode) candidate = available
         }
 
         fun build(): AppItem {
-            val installedApp = installed
+            val installedApp = if (managed) installed[packageName] else null
             val available = candidate
             val name = installedApp?.label?.takeIf { it.isNotBlank() }
                 ?: available?.name?.takeIf { it.isNotBlank() }
@@ -499,9 +571,8 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
                 name = name,
                 installed = installedApp,
                 available = available,
-                subscribed = subscribed,
-                sources = sources,
-                icon = available?.icon ?: installedApp?.icon,
+                managed = managed,
+                icon = installedApp?.icon ?: available?.icon,
             )
         }
     }

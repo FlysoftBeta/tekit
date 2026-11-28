@@ -39,6 +39,10 @@ data/catalog/
 GET /api/v1/manifest
 ```
 
+App 的 `AppConfig.catalogs` 每项是服务器根地址，必须以 `/` 结尾（例如 `http://192.168.1.2:8080/`）。
+App 固定追加 `api/v1/manifest` 后请求，不识别完整 manifest 地址，也不做 URL 归一化；服务器根路径 `/`
+不是 App 使用的接口。
+
 响应：
 
 ```json
@@ -65,13 +69,14 @@ GET /api/v1/manifest
 
 - `apkUrl` 是绝对 URL，由 `publicUrl` + APK 路由生成。
 - `iconUrl` 当前为 null；字段已保留给后续图标支持。
-- `source` 是 catalog 标识，App 聚合时用于显示来源。
+- `source` 是 catalog 标识；App 不按来源判断更新或展示来源，只按 versionCode 取最高版本。
 - 同一 package 只返回最高 versionCode。
 
 ## API
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
+| GET | `/` | 返回 404；App 不使用根路径，只请求 `/api/v1/manifest` |
 | GET | `/api/v1/health` | `{"version":1}` |
 | GET | `/api/v1/manifest` | 聚合 manifest |
 | GET | `/api/v1/catalog` | 兼容旧接口；需要 device token，App 新版本不使用 |
@@ -121,14 +126,14 @@ data/installer/update.tar.zst   # tekit/current/ 四文件
 ## 与其他组件的边界
 
 - installer：不访问 catalog。tekit 安装不依赖任何 catalog。
-- App：把 catalog manifest URL 写入 `AppConfig.catalogs`；可配置多个，也可以为空。
-- App 应用列表：订阅集合 + 已安装应用 + 所有 catalog（按包名取最高 versionCode）+ 本地导入 APK；不读 MDM 数据库。
+- App：把 catalog 服务器根地址写入 `AppConfig.catalogs`；可配置多个，也可以为空；App 追加 `api/v1/manifest` 请求。
+- App 应用列表：所有 catalog（按包名取最高 versionCode）+ 本地导入 APK + App 自己维护的 `managedApps`；PackageManager 只查询 `managedApps` 里的包，不读 MDM 数据库。
 - catalog 不参与 MDM 白名单、不签发设备 token、不管理设备。
 - catalog 与 tekit 版本独立：可以换 catalog 而不换 tekit APK，反之亦然。
 
 ## 失败与诊断
 
 - 404 时服务端打印 `METHOD path -> status`。
-- manifest 为空是合法状态；App 仍会显示已安装与已订阅应用。
+- manifest 为空是合法状态；App 仍会显示已安装的 tekit 托管应用与本地 APK。
 - 启动时不要求存在 tekit APK；catalog 只管理第三方应用。
 - APK 分析失败会导致启动失败并打印具体文件，避免运行期才发现坏 APK。

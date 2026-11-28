@@ -93,12 +93,13 @@ class TekitVpnService : VpnService() {
 
             VpnController.starting()
             val uiDir = UiAssets.install(this)
-            val config = DeviceConfigStore(this).read()
-                ?: throw RpcException(ErrorCode.BAD_REQUEST, "device is not configured")
+            if (AppStateStore(this).read()?.config == null) {
+                throw RpcException(ErrorCode.BAD_REQUEST, "device is not configured")
+            }
             if (BuildConfig.DEFAULT_MITM_PEM.isEmpty()) {
                 throw RpcException(ErrorCode.INTERNAL, "the compiled MITM certificate is missing")
             }
-            val apkDir = DeviceConfigStore.apkDir(this)
+            val apkDir = AppStateStore.apkDir(this)
             val routes = BuiltinMitm.withApk(
                 Endpoints.DOWNLOAD_HOST,
                 Endpoints.DOWNLOAD_PATH_PREFIX,
@@ -133,7 +134,7 @@ class TekitVpnService : VpnService() {
 
     /** Re-reads the configuration for the mock toggles; the routes are otherwise fixed at start. */
     private fun readConfig(): app.tekit.protocol.AppConfig? = try {
-        DeviceConfigStore(this).read()
+        AppStateStore(this).read()?.config
     } catch (error: IllegalStateException) {
         Log.w(TAG, "Could not read the device config for the mock toggles", error)
         null

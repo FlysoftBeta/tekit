@@ -3,6 +3,7 @@
     <string name="app_name">tekit</string>
     <string name="go_back">返回</string>
     <string name="copy_command">复制</string>
+    <string name="cancel">取消</string>
     <string name="action_running">执行中…</string>
     <string name="action_error">%1$s · %2$s\n%3$s</string>
     <string name="action_may_have_executed">可能已执行</string>
@@ -12,47 +13,35 @@
     <string name="tab_apps">应用</string>
 
     <string name="home_status_title">运行状态</string>
-    <string name="home_status_daemon">Daemon</string>
-    <string name="home_status_vpn_value">VPN：%1$s</string>
-    <string name="home_status_pending">正在读取 Daemon 状态…</string>
-    <string name="home_daemon_connected">已连接 · UID %1$d · pid %2$d</string>
-    <string name="home_rootd_connected">rootd pid %1$d · helper %2$d 个</string>
-    <string name="home_rootd_disconnected">rootd 未连接</string>
-    <string name="daemon_status_disconnected">未连接</string>
-    <string name="daemon_status_connected">已连接</string>
+    <string name="home_status_working">工作中</string>
+    <string name="home_status_abnormal">状态异常</string>
     <string name="home_apps_title">应用</string>
-    <string name="home_apps_summary">共 %1$d 个 · 已接入 %2$d 个</string>
+    <string name="home_apps_summary">已安装 %1$d 个 · 共 %2$d 个</string>
     <string name="home_apps_loading">正在加载…</string>
 
     <string name="apps_title">应用</string>
-    <string name="apps_install_apk">从 APK 导入</string>
+    <string name="apps_install_apk">从 APK 安装</string>
     <string name="apps_open_settings">设置</string>
     <string name="apps_count">共 %1$d 个</string>
     <string name="apps_refresh">刷新</string>
     <string name="apps_loading">正在加载…</string>
     <string name="apps_empty">没有可用的应用</string>
+    <string name="apps_empty_hint">在设置中添加应用目录，或从本地 APK 安装。</string>
     <string name="apps_catalog_error">无法读取应用目录：%1$s</string>
-    <string name="apps_subscription_error">无法读取订阅集合：%1$s</string>
+    <string name="apps_managed_write_failed">无法保存应用清单：%1$s</string>
     <string name="apps_installed_version">已安装 %1$s（%2$d）</string>
     <string name="apps_not_installed">未安装</string>
     <string name="apps_available_version">可用 %1$s（%2$d）</string>
-    <string name="apps_source">来源：%1$s</string>
-    <string name="apps_source_catalog">目录</string>
-    <string name="apps_source_local">本地 APK</string>
-    <string name="apps_source_subscribed">已订阅</string>
-    <string name="apps_source_installed">已安装</string>
     <string name="apps_busy">处理中…</string>
-    <string name="apps_subscribe">接入</string>
+    <string name="apps_install">安装</string>
     <string name="apps_update">更新</string>
-    <string name="apps_remove">卸载</string>
-    <string name="apps_subscribed">%1$s 已接入</string>
-    <string name="apps_unsubscribed">%1$s 已卸载</string>
+    <string name="apps_uninstall">卸载</string>
+    <string name="apps_installed">%1$s 已安装</string>
     <string name="apps_updated">%1$s 已更新</string>
+    <string name="apps_uninstalled">%1$s 已卸载</string>
     <string name="apps_daemon_required">连接 Daemon 后才能管理应用</string>
     <string name="apps_restart_hint">应用列表变更后需重启设备生效</string>
     <string name="apps_imported">已导入 %1$s</string>
-    <string name="apps_subscribed_state">已订阅</string>
-    <string name="apps_no_subscription">仅本机安装，没有可接入的下载信息</string>
 
     <string name="apps_update_list_title">应用列表</string>
     <string name="apps_update_list_action">更新应用列表</string>
@@ -70,8 +59,16 @@
     <string name="settings_title">设置</string>
     <string name="settings_saved">已保存</string>
     <string name="settings_save_failed">保存失败：%1$s</string>
+    <string name="settings_save">保存设置</string>
+    <string name="settings_catalogs_title">应用目录</string>
+    <string name="settings_catalogs_hint">填服务器根地址，必须以 / 结尾；App 会读取该地址下的 api/v1/manifest。</string>
+    <string name="settings_catalogs_empty">还没有应用目录</string>
+    <string name="settings_catalogs_add">添加目录</string>
+    <string name="settings_catalog_placeholder">http://192.168.1.2:8080/</string>
+    <string name="settings_catalog_remove">删除</string>
+    <string name="settings_catalog_invalid">无效的应用目录地址：%1$s（只填以 / 结尾的服务器根地址）</string>
     <string name="settings_mocks_title">网络 Mock</string>
-    <string name="settings_mocks_hint">关闭后对应请求会透传到源站，重新打开即时生效。</string>
+    <string name="settings_mocks_hint">关闭后对应请求会透传到源站，保存后即时生效。</string>
     <string name="mock_teamanage">/mdm/teaManage/getTeaManageData</string>
     <string name="mock_user_strategy">/mdm/getUserStrategyListV4</string>
     <string name="mock_dev_strategy">/mdm/getDevStrategyListV4</string>
@@ -116,6 +113,22 @@
     <string name="gate_ok">已完成</string>
     <string name="gate_open_settings">去设置</string>
 
+    <string name="repair_title">运行状态修复</string>
+    <string name="repair_hint">检查权限、Daemon 和 VPN；修复后返回首页。</string>
+    <string name="repair_vpn">VPN：%1$s</string>
+    <string name="repair_vpn_retry">重试 VPN</string>
+    <string name="repair_environment">环境与激活</string>
+
+    <string name="file_picker_up">上一级</string>
+    <string name="file_picker_loading">正在读取…</string>
+    <string name="file_picker_empty">此目录没有可选文件</string>
+    <string name="file_picker_error">无法读取目录：%1$s</string>
+    <string name="file_picker_select">选择</string>
+    <string name="file_picker_none">未选择文件</string>
+    <string name="file_picker_permission_hint">需要存储权限才能浏览文件。目标机是 Android 9，授予读取存储权限即可。</string>
+    <string name="file_picker_grant">授予权限</string>
+    <string name="file_picker_app_settings">应用设置</string>
+
     <string name="environment_title">环境</string>
     <string name="environment_daemon_title">Daemon</string>
     <string name="environment_daemon_uid">已连接 · UID %1$d · pid %2$d</string>
@@ -147,4 +160,7 @@
     <string name="vpn_starting">启动中</string>
     <string name="vpn_running">运行中</string>
     <string name="vpn_failed">失败</string>
+
+    <string name="daemon_status_disconnected">未连接</string>
+    <string name="daemon_status_connected">已连接</string>
 </resources>

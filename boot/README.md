@@ -71,7 +71,8 @@ installer 的 `appConfig` 原样透传，由设备侧按 `protocol.AppConfig` �
 ```
 
 `appConfig` 会原样写进设备 `state/deploy.json` 的 `deploy` 段（`protocol.DeployRecord` version 1，
-`deploy.appConfig` 为 `protocol.AppConfig`）。`catalogs` 可以为空（没有 catalog 也能安装）；`mocks`
+`deploy.appConfig` 为 `protocol.AppConfig`）。`catalogs` 可以为空（没有 catalog 也能安装）；每项是
+服务器根地址并以 `/` 结尾，App 追加 `api/v1/manifest` 后请求。`mocks`
 可省略，省略时部署记录里就没有该字段，由 App 的编译默认值补齐。下载地址（`https://api.changyan.com/tekit/apk/`）是编译进包的固定常量，不是配置项。MITM 证书编译进 App/daemon 包
 （来自 `develop/release/cert/iflytek.pem`），不是配置项。installer 不需要 server 地址，也不下载
 APK；只读 `<data>/installer/update.tar.zst`（tekit-update 格式，与 App 自更新包相同）。

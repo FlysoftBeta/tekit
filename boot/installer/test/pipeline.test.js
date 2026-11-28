@@ -53,7 +53,7 @@ const SYSTEMD_SCRIPT =
     '/system/bin --nice-name=teksystemd "$main" "$@"\n';
 
 const APP_CONFIG = {
-    catalogs: ['https://catalog.example/api/v1/manifest'],
+    catalogs: ['https://catalog.example/'],
     download: { scheme: 'http', host: 'dl.example', pathPrefix: '/apk/' },
     mitm: { certs: [{ hostPattern: '*.changyan.com', pem: 'PEM' }] },
     mocks: { teaManage: false, userStrategy: true, devStrategy: true, wobSite: true, appSite: true },
