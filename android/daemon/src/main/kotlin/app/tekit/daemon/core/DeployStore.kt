@@ -23,9 +23,9 @@ import kotlinx.coroutines.sync.withLock
  * deployment input; tekadbd and tekboot advance its status; the App confirms the handover through
  * `systemd.deployComplete`, which clears the input and completes [completed].
  *
- * Reads go straight to the readable state file so tekboot can look at the record before tekrootd
- * exists. Writes always go through [StateFiles], which writes a temporary file and renames it, so
- * the installer never observes a torn record.
+ * Reads and writes go straight to the state directory, so tekboot and tekadbd use the record
+ * before tekrootd exists. [StateFiles] writes a temporary file and renames it, so the installer
+ * never observes a torn record.
  */
 internal class DeployStore(private val files: StateFiles) {
     private val mutex = Mutex()
@@ -86,15 +86,15 @@ internal class DeployStore(private val files: StateFiles) {
     }
 
     /** An unreadable record is preserved below `state/backup/` before the failure record replaces it. */
-    private suspend fun backupUnreadableRecord(failure: RpcException) {
+    private fun backupUnreadableRecord(failure: RpcException) {
         if (failure.code != ErrorCode.BAD_REQUEST) return
         val file = File(Endpoints.DEPLOY_STATE_PATH)
         if (!file.isFile) return
         val target = "${Endpoints.STATE_BACKUP_DIR}/corrupt-${System.currentTimeMillis()}"
         try {
             val bytes = file.readBytes()
-            files.ensureDirectory(Endpoints.STATE_BACKUP_DIR, DIRECTORY_MODE)
-            files.ensureDirectory(target, DIRECTORY_MODE)
+            files.ensureDirectory(Endpoints.STATE_BACKUP_DIR)
+            files.ensureDirectory(target)
             files.write("$target/deploy.json", bytes)
         } catch (failure: IOException) {
             Log.e(TAG, "could not back up the unreadable deployment record", failure)
@@ -141,8 +141,8 @@ internal class DeployStore(private val files: StateFiles) {
             val stateText = if (stateFile.isFile) readTextOrNull(stateFile) else null
             if (bootstrapText == null && stateText == null) return@withLock
             val backupDirectory = "${Endpoints.STATE_BACKUP_DIR}/$LEGACY_BACKUP_DIRECTORY"
-            files.ensureDirectory(Endpoints.STATE_BACKUP_DIR, DIRECTORY_MODE)
-            files.ensureDirectory(backupDirectory, DIRECTORY_MODE)
+            files.ensureDirectory(Endpoints.STATE_BACKUP_DIR)
+            files.ensureDirectory(backupDirectory)
             if (bootstrapText != null) {
                 files.write("$backupDirectory/bootstrap.json", bootstrapText.toByteArray(Charsets.UTF_8))
             }
@@ -152,13 +152,12 @@ internal class DeployStore(private val files: StateFiles) {
             if (!File(Endpoints.DEPLOY_STATE_PATH).isFile) {
                 persist(StateRecords.synthesizeLegacyDeploy(bootstrapText, stateText))
             }
-            files.remove(Endpoints.LEGACY_BOOTSTRAP_CONFIG_PATH, recursive = false)
-            files.remove(Endpoints.LEGACY_STATE_PATH, recursive = false)
+            files.remove(Endpoints.LEGACY_BOOTSTRAP_CONFIG_PATH)
+            files.remove(Endpoints.LEGACY_STATE_PATH)
         }
     }
 
-    private suspend fun persist(record: DeployRecord) {
-        files.ensureDirectory(Endpoints.STATE_DIR, DIRECTORY_MODE)
+    private fun persist(record: DeployRecord) {
         files.write(Endpoints.DEPLOY_STATE_PATH, StateRecords.encodeDeploy(record).toByteArray(Charsets.UTF_8))
         mutableStatus.value = record.status
     }
@@ -174,7 +173,6 @@ internal class DeployStore(private val files: StateFiles) {
 
     private companion object {
         const val TAG = "teksystemd-deploy"
-        const val DIRECTORY_MODE = 0x1FF
         const val LEGACY_BACKUP_DIRECTORY = "legacy-0.15"
     }
 }

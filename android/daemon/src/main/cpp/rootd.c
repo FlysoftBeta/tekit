@@ -18,6 +18,7 @@
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -32,7 +33,8 @@
 #define TKU_MAX_HELPERS TK_ROLE_COUNT
 #define TKU_ACCEPT_BACKLOG 4
 #define TKU_HELLO_TIMEOUT_MS 10000
-#define TKU_HELPER_TIMEOUT_MS 10000
+/* Bounds one FILE or FORWARD round trip; RootdClient waits slightly longer for the reply. */
+#define TKU_HELPER_TIMEOUT_MS 30000
 #define TKU_REAP_INTERVAL_MS 250
 #define TKU_OPEN_HELPER_TIMEOUT_MS 5000
 #define TKU_MIN_APP_UID 10000u
@@ -115,8 +117,9 @@ static int token_matches(const char *given) {
     return difference == 0;
 }
 
+/* teksystemd (uid 1000) is the only controller. */
 static int controller_uid_allowed(uid_t uid) {
-    return uid == 0 || uid == 1000 || uid == 2000;
+    return uid == 1000;
 }
 
 static int peer_credentials(int fd, uid_t *uid, pid_t *pid) {
@@ -130,13 +133,13 @@ static int peer_credentials(int fd, uid_t *uid, pid_t *pid) {
     return 0;
 }
 
+/* Leaves the child with exactly uid:uid and no supplementary groups, or fails with errno set. */
 static int drop_privileges(uid_t uid) {
-    (void)setgroups(0, NULL);
-    (void)setgid(uid);
-    if (setuid(uid) != 0) {
+    if (setgroups(0, NULL) != 0 || setgid((gid_t)uid) != 0 || setuid(uid) != 0) {
         return -1;
     }
-    if (getuid() != uid || geteuid() != uid) {
+    if (getuid() != uid || geteuid() != uid || getgid() != (gid_t)uid || getegid() != (gid_t)uid) {
+        errno = EPERM;
         return -1;
     }
     return 0;
@@ -899,10 +902,21 @@ static int controller_adopt(void) {
     return 0;
 }
 
+/*
+ * Peers are filtered by SO_PEERCRED before they may occupy the single handshake slot, so another
+ * process connecting in a loop cannot keep teksystemd from completing its handshake.
+ */
 static void accept_connection(int listener) {
     int fd = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
     if (fd < 0) {
         log_message("accept failed: %s", strerror(errno));
+        return;
+    }
+    uid_t peer_uid = 0;
+    pid_t peer_pid = 0;
+    if (peer_credentials(fd, &peer_uid, &peer_pid) != 0 || !controller_uid_allowed(peer_uid)) {
+        log_message("rejected a connection from uid %u (pid %d)", (unsigned)peer_uid, (int)peer_pid);
+        close(fd);
         return;
     }
     int flags = fcntl(fd, F_GETFL, 0);
@@ -987,6 +1001,9 @@ int rootd_main(const char *token) {
     }
     g_pending.fd = -1;
     install_signal_handlers();
+    /* Files written by tekfiled must be readable by teksystemd and the installer whatever umask the
+     * vendor command service passed down; secrets are protected by explicit modes instead. */
+    umask(022);
     (void)prctl(PR_SET_NAME, "tekrootd", 0, 0, 0);
     /*
      * The engineering-mode command service is a one-shot init service: when it stops, its process

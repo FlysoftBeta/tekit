@@ -11,8 +11,8 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.Uids
 
 /**
- * teksystemd reverse-connects through this provider and hands over its binder. Only root, system
- * and shell may attach; the App never binds the daemon.
+ * teksystemd reverse-connects through this provider and hands over its binder. Only the system UID
+ * teksystemd runs as may attach; the App never binds the daemon.
  */
 class BridgeProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
@@ -20,8 +20,8 @@ class BridgeProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         require(method == Endpoints.BRIDGE_METHOD_ATTACH) { "Unsupported bridge method: $method" }
         val callerUid = Binder.getCallingUid()
-        if (callerUid != Uids.ROOT && callerUid != Uids.SYSTEM && callerUid != Uids.SHELL) {
-            throw SecurityException("Bridge attach requires root, system or shell")
+        if (callerUid != Uids.SYSTEM) {
+            throw SecurityException("Bridge attach requires the system UID")
         }
         val binder = requireNotNull(extras?.getBinder(Endpoints.BRIDGE_EXTRA_BINDER)) {
             "Missing systemd binder"

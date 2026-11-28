@@ -48,9 +48,9 @@ internal class ProductRepository(private val application: Application) {
     }
 
     /**
-     * Downloads or copies the APK, writes the MDM row to both databases, installs through the MDM
-     * service and refreshes the OEM whitelist. Downloading first keeps a network failure from
-     * leaving a half-installed MDM row behind.
+     * Downloads or copies the APK, writes the MDM row to both databases and installs through the
+     * OEM broadcast; teksystemd refreshes the OEM whitelist once the package is installed.
+     * Downloading first keeps a network failure from leaving a half-installed MDM row behind.
      */
     suspend fun install(available: AvailableApp, displayName: String? = null) {
         val apk = fetchApk(available)
@@ -61,20 +61,20 @@ internal class ProductRepository(private val application: Application) {
             // A request that may have executed must keep its MDM row: the install can still
             // complete after a timeout, and removing the row would also remove the whitelist entry.
             if (!failure.code.mayHaveExecuted) {
-                runCatching {
+                try {
                     SystemdConnection.call(Methods.SystemdMdmRemove, PackageParams(available.packageName))
+                } catch (cleanup: RpcException) {
+                    failure.addSuppressed(cleanup)
                 }
             }
             throw failure
         }
-        installer.refreshWhitelist()
     }
 
-    /** Removes the MDM row from both databases, uninstalls the package and refreshes the whitelist. */
+    /** Removes the MDM row from both databases and uninstalls the package; teksystemd refreshes the whitelist. */
     suspend fun remove(packageName: String) {
         SystemdConnection.call(Methods.SystemdMdmRemove, PackageParams(packageName))
         SystemdConnection.call(Methods.SystemdUninstall, PackageParams(packageName))
-        installer.refreshWhitelist()
     }
 
     /** Returns the APK for [available], downloading it when it is not a locally imported one. */

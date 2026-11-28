@@ -5,9 +5,9 @@ import android.util.Log
 import java.io.IOException
 
 /**
- * The App used to keep its files in credential-encrypted storage, which the VPN service cannot
- * read before the user unlocks the device. Copy the files that survived an upgrade into the
- * device-protected directory once, when the device-protected copy does not exist yet.
+ * The VPN service reads the mihomo profile before the user unlocks the device, so it must live in
+ * device-protected storage. A profile found in credential-encrypted storage is copied there once,
+ * when the device-protected copy does not exist yet.
  */
 internal object StorageMigration {
     private const val TAG = "StorageMigration"

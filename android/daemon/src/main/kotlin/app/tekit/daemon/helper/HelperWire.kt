@@ -1,5 +1,6 @@
 package app.tekit.daemon.helper
 
+import app.tekit.daemon.core.RootdProtocol
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmAppRow
 import app.tekit.protocol.RpcException
@@ -26,6 +27,7 @@ internal object HelperWire {
 
     data class ReplyFrame(val id: Int, val body: ByteArray)
 
+    /** Request bodies are built by teksystemd itself, so an oversized one is BAD_REQUEST. */
     fun encodeRequest(id: Int, op: Int, body: ByteArray): ByteArray {
         val payload = ByteArrayOutputStream(body.size + 6)
         DataOutputStream(payload).use { output ->
@@ -35,7 +37,9 @@ internal object HelperWire {
             output.write(body)
         }
         val bytes = payload.toByteArray()
-        require(bytes.size <= MAX_FRAME) { "helper request of ${bytes.size} bytes exceeds the limit" }
+        if (bytes.size > MAX_FRAME) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "helper request of ${bytes.size} bytes exceeds the limit")
+        }
         return ByteArrayOutputStream(bytes.size + 4).also { buffer ->
             DataOutputStream(buffer).use { output ->
                 output.writeInt(bytes.size)
@@ -58,7 +62,7 @@ internal object HelperWire {
         return when (type) {
             TYPE_REPLY -> ReplyFrame(id, body.readBytes())
             TYPE_ERROR -> {
-                val code = errorCode(body.readUnsignedShort())
+                val code = RootdProtocol.errorCode(body.readUnsignedShort())
                 throw RpcException(code, readString(body))
             }
             else -> throw IllegalArgumentException("unexpected helper frame type $type")
@@ -157,22 +161,11 @@ internal object HelperWire {
 
     private fun writeString(output: DataOutputStream, value: String) {
         val bytes = value.toByteArray(Charsets.UTF_8)
-        require(bytes.size <= 0xffff) { "helper string of ${bytes.size} bytes is too long" }
+        if (bytes.size > 0xffff) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "helper string of ${bytes.size} bytes is too long")
+        }
         output.writeShort(bytes.size)
         output.write(bytes)
-    }
-
-    private fun errorCode(code: Int): ErrorCode = when (code) {
-        1 -> ErrorCode.UNAVAILABLE
-        2 -> ErrorCode.BAD_REQUEST
-        3 -> ErrorCode.UNKNOWN_METHOD
-        4 -> ErrorCode.NOT_FOUND
-        5 -> ErrorCode.PERMISSION_DENIED
-        6 -> ErrorCode.PROTOCOL
-        7 -> ErrorCode.TIMEOUT
-        8 -> ErrorCode.DISCONNECTED
-        9 -> ErrorCode.IO_ERROR
-        else -> ErrorCode.INTERNAL
     }
 
     private const val MAX_ROWS = 20_000

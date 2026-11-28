@@ -11,7 +11,6 @@ import app.tekit.protocol.RpcException
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.io.EOFException
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -201,40 +200,49 @@ internal class RootdClient(
         }
     }
 
+    /** Every way the read loop ends closes the link, so no request waits for a dead reader. */
     private fun readLoop() {
-        try {
-            while (true) {
-                val frame = RootdProtocol.read(input)
-                when (frame.type) {
-                    RootdProtocol.RESPONSE, RootdProtocol.ERROR -> {
-                        val id = frame.reader.u32()
-                        pending[id]?.complete(frame)
-                    }
-                    RootdProtocol.EVENT -> {
-                        val id = frame.reader.u32()
-                        val event = frame.reader.u8()
-                        val payload = Reader(frame.reader.blob())
-                        if (event == RootdProtocol.EVENT_HELPER_EXIT) {
-                            // role u8, pid u32, uid u32, exit code u32. Helpers are reopened on demand.
-                            payload.u8()
-                            payload.u32()
-                            payload.u32()
-                            payload.u32()
-                            payload.requireEnd()
-                        } else {
-                            payload.requireEnd()
-                        }
-                        check(id == 0) { "event frame must carry id 0" }
-                    }
-                    else -> throw RpcException(ErrorCode.PROTOCOL, "unexpected tekrootd frame ${frame.type}")
-                }
-            }
-        } catch (failure: EOFException) {
-            closeWith("tekrootd closed the link")
+        val reason = try {
+            readFrames()
         } catch (failure: RpcException) {
-            closeWith(failure.message ?: "tekrootd protocol failure")
+            failure.message ?: "tekrootd protocol failure"
         } catch (failure: IOException) {
-            closeWith("tekrootd link failed: ${failure.message}")
+            "tekrootd link failed: ${failure.message}"
+        } catch (failure: RuntimeException) {
+            "tekrootd reader failed: $failure"
+        }
+        closeWith(reason)
+    }
+
+    private fun readFrames(): Nothing {
+        while (true) {
+            dispatch(RootdProtocol.read(input))
+        }
+    }
+
+    private fun dispatch(frame: Frame) {
+        when (frame.type) {
+            RootdProtocol.RESPONSE, RootdProtocol.ERROR -> {
+                val id = frame.reader.u32()
+                pending[id]?.complete(frame)
+            }
+            RootdProtocol.EVENT -> {
+                if (frame.reader.u32() != 0) {
+                    throw RpcException(ErrorCode.PROTOCOL, "tekrootd event frame must carry id 0")
+                }
+                val event = frame.reader.u8()
+                val payload = Reader(frame.reader.blob())
+                if (event == RootdProtocol.EVENT_HELPER_EXIT) {
+                    // role u8, pid u32, uid u32, exit code u32. Helpers are reopened on demand.
+                    payload.u8()
+                    payload.u32()
+                    payload.u32()
+                    payload.u32()
+                }
+                payload.requireEnd()
+                frame.reader.requireEnd()
+            }
+            else -> throw RpcException(ErrorCode.PROTOCOL, "unexpected tekrootd frame ${frame.type}")
         }
     }
 
@@ -270,8 +278,10 @@ internal class RootdClient(
 
     companion object {
         private const val REQUEST_TIMEOUT_MS = 10_000L
-        private const val FILE_TIMEOUT_MS = 30_000L
-        private const val FORWARD_TIMEOUT_MS = 60_000L
+
+        /** tekrootd gives filed and the MDM helpers 30 s (`TKU_HELPER_TIMEOUT_MS`); wait a bit longer. */
+        private const val FILE_TIMEOUT_MS = 35_000L
+        private const val FORWARD_TIMEOUT_MS = 35_000L
         private const val CONNECT_TIMEOUT_MS = 5_000L
         private const val RETRY_MS = 200L
 

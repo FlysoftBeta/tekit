@@ -12,7 +12,7 @@ tekit 是一个 Android 设备管理与玩机工具箱：Jetpack Compose App、�
 | `teksystemd` | `app_process`，uid 1000 | 由工程模式 shell 启动 | 系统侧决策中心：所有 Android 权限操作、App 桥、部署（tekboot）、运行期（tekdaemon）、MDM 编排、应用列表落库、自更新 |
 | `teksystemd` entry: `tekboot` | 同上 | 同上 | 部署期：网络校验、写 MDM、触发安装、启动 App、等待交接 |
 | `teksystemd` entry: `tekdaemon` | 同上 | 同上 | 运行期：无状态决策（状态在 App）、权限守卫、MDM/列表/更新服务 |
-| `tekrootd` | 静态 C，uid 0 | 由 teksystemd 经 `cmd_skt` 拉起，启动后 `setsid()` 脱离命令服务会话 | 唯一 root 锚点：长期驻留、控制 socket、fork 子进程；**只做文件/DAC 工作** |
+| `tekrootd` | 静态 C，uid 0 | 由 teksystemd 经 `cmd_skt` 拉起，启动后 `setsid()` 脱离命令服务会话 | 唯一 root 锚点：长期驻留、控制 socket（只接受 uid 1000 的 teksystemd）、fork 子进程；**只做文件/DAC 工作** |
 | `tekadbd` | `app_process`，uid 2000 | installer 用 `adb shell` 启动 | bootstrap 专用：用 Accessibility API（UiAutomation）驱动工程模式 UI，把 `teksystemd boot` 送进 Adb Shell |
 | `tekfiled` | 静态 C，uid 2000 | tekrootd fork | `/data/local/tmp/tekit` 下的文件操作（teksystemd 无权直接写） |
 | `tekmdmstored` | `tekrootd` 自身 fork+setuid，mdmstore UID | 同一静态二进制 `--priv 1 <uid>` | `mdm_store.db`：`APP_INFO`、`HIDE_APP_DB`（SQLite 直接链入 C） |
@@ -37,9 +37,9 @@ App ──VpnService── mihomo ── MITM（mock/reject/V7 记录）
 - **Android Permission 相关工作全部在 teksystemd**：UID 1000 在 system_server 侧权限很大，使用 system Context + hidden API 完成：
   - 无障碍设置（`Settings.Secure`，通过 settings provider 的外部 `IContentProvider.call`）
   - AppOps `ACTIVATE_VPN`
-  - always-on VPN 包与 lockdown（`Settings.Secure`，`VpnManagerService` 观察）
+  - always-on VPN 包与 lockdown（写 `Settings.Secure` 的 `always_on_vpn_app` / `always_on_vpn_lockdown`）
   - system assistant
-  - 广播（含 OEM silent install 通知）、启动 App（`/system/bin/am start -W`）、重启设备
+  - 广播（含 OEM silent install 通知与白名单刷新；App 自己不发 OEM 广播）、启动 App（`/system/bin/am start -W`）、重启设备
 - **tekrootd 只做文件/DAC**：FILE 操作、fork/setuid 出 filed 与 MDM helper、透明转发 helper 帧、SHUTDOWN。它不调用任何 Android 系统服务，也不执行 `settings/appops/am/reboot`。
 - tekadbd 使用 shell UID 只做无障碍驱动与 `am start` 工程模式，不做权限写操作。
 
@@ -63,7 +63,7 @@ App ──VpnService── mihomo ── MITM（mock/reject/V7 记录）
     backup/          跨版本迁移前的原始状态备份
 ```
 
-`state/` 只放部署状态、临时状态和通信凭据，**不保存配置**。配置由 installer 通过 `deploy.json` 的 `deploy` 段一次性交给 App；App 持久化到自己的 device-protected storage 之后成为唯一 source of truth，tekboot 在交接完成时把 `deploy` 段清空。
+`state/` 只放部署状态、临时状态和通信凭据，**不保存配置**。teksystemd 与 tekadbd 直接写 `state/`（临时文件 → fsync → rename，记录文件 0644、目录 0777，不继承启动方的 umask）；installer 覆盖记录前先删除旧文件。`tekrootd` 启动时 `umask(022)`，tekfiled 写文件与 rename 后 fsync。配置由 installer 通过 `deploy.json` 的 `deploy` 段一次性交给 App；App 持久化到自己的 device-protected storage 之后成为唯一 source of truth，tekboot 在交接完成时把 `deploy` 段清空。
 
 `current/teksystemd` 脚本：
 
@@ -81,9 +81,9 @@ exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tek
 
 ## App 与 teksystemd
 
-App 通过 `app.tekit.bridge` ContentProvider 反连 teksystemd，`ISystemdService.call(method, paramsJson)` 传输 `protocol` 的 JSON RPC 帧。方法清单在 `protocol/Methods.kt`。
+teksystemd 通过 App 的 `app.tekit.bridge` ContentProvider 把自己的 binder 交给 App（provider 只接受 uid 1000 的 attach，binder 只接受 App UID 的调用），`ISystemdService.call(method, paramsJson)` 传输 `protocol` 的 JSON RPC 帧。方法清单在 `protocol/Methods.kt`。
 
-App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单、V7 请求记录、mihomo profile 等都在 App 的 device-protected storage。配置和托管清单放在同一个 `files/app-state.json`，由 `ProductRuntime` 统一读写。tekdaemon 不持久化状态（仅自更新临时状态与部署状态文件）。
+App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单、V7 请求记录、mihomo profile 等都在 App 的 device-protected storage。配置和托管清单放在同一个 `files/app-state.json`，由 `ProductRuntime` 统一读写；0.16.15 的 `device.json`/`subscriptions.json` 在 `app-state.json` 不存在时合并一次并移到 `files/backup/`。tekdaemon 不持久化状态（仅自更新临时状态与部署状态文件）。
 
 ## 权限门禁与守卫
 
@@ -105,13 +105,15 @@ App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单�
 
 - 私有接口固定为 `https://api.changyan.com:44752/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/`：
   - `GET /status` → `{"network":"tekit","role":"boot"|"device","version":1}`
-  - `WS /passthrough`（bootnetwork）：客户端帧 `{id,method,url,headers,bodyBase64}` → 原样请求源站 → `{id,status,headers,bodyBase64}`。bootnetwork 无状态，只用于“绕过它的 mock 逻辑取真实数据”。
+  - `WS /passthrough`（bootnetwork）：客户端帧 `{id,method,url,headers,bodyBase64}` → 原样请求源站 → `{id,status,headers,bodyBase64}`（`protocol.PassthroughRequest/Response`）。只转发到 `api.changyan.com`，其他 host 回 502。bootnetwork 无状态，只用于“绕过它的 mock 逻辑取真实数据”。
 - bootnetwork 固定 mock（可逐项开关，`application/json;charset=utf-8`）：teamanage/user/dev/wob/appsite 五个端点；`queryApplicationByConditionV7` 一律 403 且不记录任何内容。
 - appnetwork（App MITM）提供同样的 mock（App 设置开关）、同路径 `status`（role=device）、V7 记录（仅本地，供列表刷新重放）。
 
 ## 自更新
 
-- App 选择 `tar.zst`，在 App 内解包校验后把 `current/` 四个文件分块交给 tekdaemon；tekdaemon 负责 staging 校验、`current`/`previous` 原子切换、重启自己、最后 `silentInstall` 新 APK；App 安装失败或超时先复查版本，未升级才回滚 daemons。App 失败不影响已切换 daemons 的一致性。
+- App 选择 `tar.zst`，在 App 内解包校验后把 `current/` 四个文件分块交给 tekdaemon；tekdaemon 负责 staging 校验（APK md5、PackageManager 解析出的包名/versionCode/签名证书 MD5，v1/v2/v3 签名均可）、`current`/`previous` 切换（第二步失败时撤回第一步）、重启自己、`silentInstall` 新 APK；App 安装失败或超时先复查版本，未升级才回滚 daemons。App 失败不影响已切换 daemons 的一致性。
+- 新 APK 装好后，tekdaemon 按新 `version.json` 重写两个库里 tekit 自己的 `APP_INFO` 行并广播刷新，再让旧 tekrootd 执行 SHUTDOWN、从新的 `current/tekrootd` 重新拉起；这两步失败只写进 `complete` 状态的 detail。
+- 每个阶段先写入 `update.json` 再执行；写不进状态时更新中止。校验失败结束本次会话并记 `failed`；新的 `updateBegin` 会丢弃未完成的上传会话（应用列表上传同理）。
 - 版本与状态格式变化：`deploy.json`/`update.json` 带 version；旧版本先备份到 `state/backup/`，`update.json` 处于切换中则必须按备份继续或回滚，不允许静默重置。
 - 从 0.15 升级到 0.16 时，0.15 的 tekrootd（协议 v2）可能仍占着抽象 socket：新 daemon 首次连接失败会识别版本不匹配，用 v2 的 shutdown 命令让旧 rootd 退出，再用同一 token 拉起 v3 rootd。这是唯一保留的旧协议路径，服务于真实升级场景。
 - 自更新失败/中断后，`state/update.json` 保留现场；daemon 重启按它继续或回滚。

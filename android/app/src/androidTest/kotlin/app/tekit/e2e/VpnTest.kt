@@ -8,7 +8,6 @@ import app.tekit.vpn.AppStateStore
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
 import app.tekit.vpn.latestV7Record
-import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -104,7 +103,6 @@ class VpnTest {
         val config = checkNotNull(AppStateStore(appContext).read()?.config) { "device config is missing" }
         for ((path, asset) in MOCKS) {
             val expected = readMockAsset(asset)
-            checkNotNull(expected) { "mock asset $asset is missing from the APK" }
             val response = withContext(Dispatchers.IO) {
                 probeMitm(live.mitmPort, "api.changyan.com", method = "POST", path = path)
             }
@@ -115,7 +113,7 @@ class VpnTest {
 
         AppStateStore(appContext).update { it.copy(config = config.copy(mocks = MockToggles(false, false, false, false, false))) }
         for ((path, asset) in MOCKS) {
-            val mockBody = checkNotNull(readMockAsset(asset)).trim()
+            val mockBody = readMockAsset(asset).trim()
             val response = withContext(Dispatchers.IO) {
                 probeMitm(live.mitmPort, "api.changyan.com", method = "POST", path = path)
             }
@@ -146,13 +144,7 @@ class VpnTest {
         }
     } ?: error("Expected VPN Running; last state: ${VpnController.state.value}")
 
-    private fun readMockAsset(name: String): String? = listOf("mock/$name", name).firstNotNullOfOrNull { path ->
-        try {
-            appContext.assets.open(path).bufferedReader().use { it.readText() }
-        } catch (failure: IOException) {
-            null
-        }
-    }
+    private fun readMockAsset(name: String): String = appContext.assets.open(name).bufferedReader().use { it.readText() }
 
     private companion object {
         const val STATUS_PATH = "/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status"

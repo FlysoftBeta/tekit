@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 void tk_buf_init(tk_buf *buf) {
@@ -201,9 +202,48 @@ static int tk_send(int fd, const void *data, size_t length) {
     return 0;
 }
 
-static int tk_recv(int fd, void *data, size_t length) {
+static int64_t tk_now_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+/*
+ * Waits until fd is readable: 1 ready, 0 deadline passed, -1 error. deadline_ms < 0 waits forever;
+ * a deadline that already passed still polls once, so a zero timeout checks without blocking.
+ */
+static int tk_wait_readable(int fd, int64_t deadline_ms) {
+    for (;;) {
+        int timeout = -1;
+        if (deadline_ms >= 0) {
+            int64_t remaining = deadline_ms - tk_now_ms();
+            if (remaining < 0) {
+                remaining = 0;
+            }
+            timeout = remaining > 0x7fffffff ? 0x7fffffff : (int)remaining;
+        }
+        struct pollfd pfd = {.fd = fd, .events = POLLIN};
+        int ready = poll(&pfd, 1, timeout);
+        if (ready < 0 && errno == EINTR) {
+            continue;
+        }
+        if (ready < 0) {
+            return -1;
+        }
+        if (ready == 0) {
+            return 0;
+        }
+        return (pfd.revents & (POLLIN | POLLHUP | POLLERR)) != 0 ? 1 : -1;
+    }
+}
+
+/* Reads exactly length bytes before deadline_ms (< 0: no deadline); -1 on EOF, error or timeout. */
+static int tk_recv(int fd, void *data, size_t length, int64_t deadline_ms) {
     uint8_t *p = data;
     while (length > 0) {
+        if (tk_wait_readable(fd, deadline_ms) != 1) {
+            return -1;
+        }
         ssize_t count = recv(fd, p, length, 0);
         if (count < 0) {
             if (errno == EINTR) {
@@ -240,20 +280,26 @@ int tk_write_frame(int fd, const tk_buf *buf) {
     return tk_send_frame(fd, buf->data, buf->len);
 }
 
+/*
+ * timeout_ms bounds the wait for the first byte (< 0: forever). Once a frame has started, the rest
+ * must arrive within max(timeout_ms, TK_FRAME_COMPLETE_MS), so a peer that stalls mid-frame cannot
+ * block the single-threaded caller.
+ */
 static int tk_read_frame_header(int fd, int timeout_ms, size_t max_length, tk_buf *buf) {
-    struct pollfd pfd = {.fd = fd, .events = POLLIN};
-    int ready;
-    do {
-        ready = poll(&pfd, 1, timeout_ms);
-    } while (ready < 0 && errno == EINTR);
+    int64_t start = tk_now_ms();
+    int ready = tk_wait_readable(fd, timeout_ms < 0 ? -1 : start + timeout_ms);
     if (ready == 0) {
         return 0;
     }
-    if (ready < 0 || (pfd.revents & POLLIN) == 0) {
+    if (ready < 0) {
         return -1;
     }
+    int64_t deadline = -1;
+    if (timeout_ms >= 0) {
+        deadline = start + (timeout_ms > TK_FRAME_COMPLETE_MS ? timeout_ms : TK_FRAME_COMPLETE_MS);
+    }
     uint8_t header[4];
-    if (tk_recv(fd, header, sizeof(header)) != 0) {
+    if (tk_recv(fd, header, sizeof(header), deadline) != 0) {
         return -1;
     }
     uint32_t length = ((uint32_t)header[0] << 24) | ((uint32_t)header[1] << 16) |
@@ -268,7 +314,7 @@ static int tk_read_frame_header(int fd, int timeout_ms, size_t max_length, tk_bu
     if (tk_buf_reserve(buf, length) != 0) {
         return -1;
     }
-    if (tk_recv(fd, buf->data, length) != 0) {
+    if (tk_recv(fd, buf->data, length, deadline) != 0) {
         return -1;
     }
     buf->len = length;

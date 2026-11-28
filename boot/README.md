@@ -55,7 +55,8 @@ installer 的 `appConfig` 原样透传，由设备侧按 `protocol.AppConfig` �
   - `WS /edeb7378-8a9a-4d61-9ab3-569b84d9d37b/passthrough`：客户端文本帧
     `{"id":N,"method","url","headers":[[k,v]],"bodyBase64"}`，host 原样请求源站后回
     `{"id":N,"status","headers":[[k,v]],"bodyBase64"}`。帧并发处理，支持 ping/pong/close。
-    请求/响应均丢弃 hop-by-hop 头；错误以 `status: 502` 和同样的 id 返回。
+    请求/响应均丢弃 hop-by-hop 头；错误以 `status: 502` 和同样的 id 返回。只转发到 `api.changyan.com`
+    （`network/src/upstream.js` 的 `RELAY_HOSTS`），其他 host 一律 502。
 - 未命中路由仍然直连上游（上游 DNS 用内置公共解析器，不读配置）。
 
 ### installer
@@ -114,7 +115,7 @@ network 的 mock 数据编译进 bundle，运行时不读 `data/`。
   `state/token` 为 32 位 hex，installer 首次写入，已有合法 token 时复用。
 - installer 流程：wait-for-device → 设备信息 → 解压并校验 `<data>/installer/update.tar.zst`（严格四文件、
   version.json、APK md5、teksystemd 脚本、rootd ELF 架构与设备 ABI 匹配）→ 建目录（已有
-  `deploy.json` 先备份到 `state/backup/installer-<ts>/`）→ push `current/` 四文件、`state/token`、
+  `deploy.json` 先备份到 `state/backup/installer-<ts>/`）→ 每个文件先 `rm -f` 再 push `current/` 四文件、`state/token`、
   `state/deploy.json`（phase=starting）→ `adb shell` 用推送上来的 APK 以 `app_process` 启动 tekadbd →
   每 1s 轮询 `state/deploy.json`：`launching/network_checked/mdm_written/installing/app_installed` 继续，
   `complete` 退出，`failed` 带 detail 报错，1800s 超时。

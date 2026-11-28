@@ -4,9 +4,10 @@ import app.tekit.protocol.AppListSyncResult
 import app.tekit.protocol.AppListUploadBegin
 import app.tekit.protocol.AppListUploadChunk
 import app.tekit.protocol.Endpoints
-import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmAppRow
+import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.UploadLimits
 import java.util.Base64
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -29,9 +30,11 @@ internal class AppListSync(
     private val mutex = Mutex()
     private var upload: Upload? = null
 
+    /** Starts an upload; an unfinished earlier upload (the App gave up on it) is discarded. */
     suspend fun begin(params: AppListUploadBegin) = mutex.withLock {
         if (upload != null) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "an application list upload is already in progress")
+            android.util.Log.w(TAG, "discarding an unfinished application list upload")
+            upload = null
         }
         if (params.compressedSize !in 1..AppListCodec.MAX_COMPRESSED_BYTES) {
             throw RpcException(
@@ -56,10 +59,10 @@ internal class AppListSync(
         } catch (failure: IllegalArgumentException) {
             throw RpcException(ErrorCode.BAD_REQUEST, "chunk ${params.index} is not valid base64", failure)
         }
-        if (data.isEmpty() || data.size > AppListCodec.MAX_CHUNK_BYTES) {
+        if (data.isEmpty() || data.size > UploadLimits.MAX_CHUNK_BYTES) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
-                "chunk ${params.index} is ${data.size} bytes, expected 1..${AppListCodec.MAX_CHUNK_BYTES}",
+                "chunk ${params.index} is ${data.size} bytes, expected 1..${UploadLimits.MAX_CHUNK_BYTES}",
             )
         }
         if (active.received + data.size > active.compressedSize) {
@@ -97,11 +100,7 @@ internal class AppListSync(
             applyRows(rows)
         } finally {
             upload = null
-            try {
-                removeTemporaryFile()
-            } catch (failure: RpcException) {
-                // The upload is already discarded; a stale temporary file is removed on the next begin.
-            }
+            removeTemporaryFile()
         }
     }
 
@@ -109,13 +108,9 @@ internal class AppListSync(
         val manifest = Release.manifestOrThrow()
         val currentStore = mdm.rows(MdmDatabase.STORE)
         val currentService = mdm.rows(MdmDatabase.SERVICE)
-        val selfStore = SelfRecord.forRefresh(manifest, currentStore.firstOrNull { it.packageName == Endpoints.APP_PACKAGE })
-        val selfService = SelfRecord.forRefresh(
-            manifest,
-            currentService.firstOrNull { it.packageName == Endpoints.APP_PACKAGE },
-        )
-        val storePlan = SyncPlan.compute(currentStore, rows, selfStore)
-        val servicePlan = SyncPlan.compute(currentService, rows, selfService)
+        val self = SelfRecord.row(manifest)
+        val storePlan = SyncPlan.compute(currentStore, rows, self)
+        val servicePlan = SyncPlan.compute(currentService, rows, self)
         val (store, service) = mdm.syncBoth(storePlan, servicePlan)
         system.sendRefreshDataBroadcast()
         return AppListSyncResult(

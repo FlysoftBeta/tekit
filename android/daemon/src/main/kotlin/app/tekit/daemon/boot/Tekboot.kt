@@ -71,7 +71,7 @@ internal class Tekboot(
             return
         }
 
-        val self = SelfRecord.forBootstrap(manifest)
+        val self = SelfRecord.row(manifest)
         // rootd is the only way to run the MDM helpers; bring it up first.
         runtime.rootd.client()
         val network = NetworkCheck.check()
@@ -131,7 +131,7 @@ internal class Tekboot(
      */
     private suspend fun awaitHandover() {
         while (true) {
-            if (runtime.awaitDeployComplete(HANDOVER_POLL_TIMEOUT.seconds)) {
+            if (runtime.awaitDeployComplete(HANDOVER_POLL_TIMEOUT)) {
                 Log.i(TAG, "the App confirmed the deployment handover")
                 return
             }
@@ -154,6 +154,6 @@ internal class Tekboot(
         const val TAG = "teksystemd-boot"
         const val INSTALL_TIMEOUT_MS = 180_000L
         const val INSTALL_POLL_MS = 1_000L
-        const val HANDOVER_POLL_TIMEOUT = 180_000L
+        val HANDOVER_POLL_TIMEOUT = 180.seconds
     }
 }

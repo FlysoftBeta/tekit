@@ -7,8 +7,8 @@ import app.tekit.activation.ActivationProgress
 import app.tekit.activation.ActivationStep
 import app.tekit.daemon.common.DaemonEnv
 import app.tekit.daemon.core.DeployStore
-import app.tekit.daemon.core.DirectStateFiles
 import app.tekit.daemon.core.ProcessLock
+import app.tekit.daemon.core.StateFiles
 import app.tekit.daemon.core.SystemContext
 import app.tekit.daemon.core.UserUnlock
 import app.tekit.protocol.DeployPhase
@@ -75,7 +75,7 @@ object TekAdbdMain {
     }
 
     private suspend fun run(system: SystemContext) {
-        val store = DeployStore(DirectStateFiles())
+        val store = DeployStore(StateFiles())
         try {
             UserUnlock.await(system)
         } catch (failure: RpcException) {
@@ -144,7 +144,7 @@ object TekAdbdMain {
     /** Records a failure that happened before the state machine could be entered. */
     private fun recordStartupFailure(detail: String) {
         try {
-            runBlocking { DeployStore(DirectStateFiles()).fail(detail) }
+            runBlocking { DeployStore(StateFiles()).fail(detail) }
         } catch (failure: RpcException) {
             Log.e(TAG, "could not record the startup failure: ${failure.message}", failure)
         }

@@ -76,12 +76,10 @@ internal object SettingsSecure {
             val provider = holder.provider
                 ?: throw RpcException(ErrorCode.UNAVAILABLE, "the settings provider has no binder")
             return block(provider)
-        } catch (failure: RpcException) {
-            throw failure
         } catch (failure: SecurityException) {
             throw RpcException(ErrorCode.PERMISSION_DENIED, "settings access was denied: ${failure.message}", failure)
         } catch (failure: RemoteException) {
-            throw RpcException(ErrorCode.INTERNAL, "settings access failed: ${failure.message}", failure)
+            throw RpcException(ErrorCode.UNAVAILABLE, "settings access failed: ${failure.message}", failure)
         } catch (failure: RuntimeException) {
             throw RpcException(ErrorCode.INTERNAL, "settings access failed: ${failure.message}", failure)
         } finally {

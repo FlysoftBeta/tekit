@@ -22,14 +22,14 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 internal class SystemdRuntime(private val scope: CoroutineScope, val system: SystemContext) {
     val rootd = RootdLink(scope)
-    private val files: StateFiles = PreferredStateFiles(rootd)
+    private val files = StateFiles()
     private val helpers = HelperClient(rootd)
     val mdm = MdmOperations(helpers)
     val deploy = DeployStore(files)
     val permissions = PermissionGuard(scope, system)
     val appList = AppListSync(rootd, mdm, system)
     val sdk = MdmSdkClient(system)
-    val updater = Updater(scope, files, rootd, system, sdk)
+    val updater = Updater(scope, files, rootd, system, sdk, mdm)
     private val handlers = Handlers()
     private val bridge = AppBridge(scope, handlers)
 
@@ -49,7 +49,6 @@ internal class SystemdRuntime(private val scope: CoroutineScope, val system: Sys
                 Log.e(TAG, "could not load ${Endpoints.DEPLOY_STATE_PATH}: ${failure.message}", failure)
             }
             try {
-                files.ensureDirectory(Endpoints.STATE_DIR, DIRECTORY_MODE)
                 deploy.migrateLegacy()
                 deploy.load()
             } catch (failure: RpcException) {
@@ -98,7 +97,6 @@ internal class SystemdRuntime(private val scope: CoroutineScope, val system: Sys
 
     private companion object {
         const val TAG = "teksystemd"
-        const val DIRECTORY_MODE = 0x1FF
         const val ROOTD_STATUS_TIMEOUT_MS = 2_000L
     }
 }

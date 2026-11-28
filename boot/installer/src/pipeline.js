@@ -186,20 +186,28 @@ async function backupDeployRecord(adb, updatedAt = Date.now()) {
     return directory;
 }
 
-async function pushFile(adb, local, remote) {
+/**
+ * Replaces one device file. The old file is unlinked first: a record teksystemd rewrote belongs to
+ * uid 1000, and shell can replace it in the 0777 directory but not write it in place.
+ */
+async function replaceFile(adb, local, remote, mode) {
+    const remove = await adb.shell(`rm -f ${shellQuote(remote)}`);
+    if (remove.code !== 0) {
+        throw new Error(`rm -f ${remote} 失败（exit ${remove.code}）: ${(remove.stderr || '').trim()}`);
+    }
     await adb.push(local, remote);
-    const chmod = await adb.shell(`chmod 644 ${shellQuote(remote)}`);
+    const chmod = await adb.shell(`chmod ${mode} ${shellQuote(remote)}`);
     if (chmod.code !== 0) {
-        throw new Error(`chmod 644 ${remote} 失败（exit ${chmod.code}）: ${(chmod.stderr || '').trim()}`);
+        throw new Error(`chmod ${mode} ${remote} 失败（exit ${chmod.code}）: ${(chmod.stderr || '').trim()}`);
     }
 }
 
+async function pushFile(adb, local, remote) {
+    await replaceFile(adb, local, remote, '644');
+}
+
 async function pushExecutable(adb, local, remote) {
-    await adb.push(local, remote);
-    const chmod = await adb.shell(`chmod 755 ${shellQuote(remote)}`);
-    if (chmod.code !== 0) {
-        throw new Error(`chmod 755 ${remote} 失败（exit ${chmod.code}）: ${(chmod.stderr || '').trim()}`);
-    }
+    await replaceFile(adb, local, remote, '755');
 }
 
 /**

@@ -18,7 +18,7 @@ import javax.net.ssl.TrustManagerFactory
 
 /**
  * Verifies that the device is talking to the tekit network module rather than the real origin.
- * The network module serves the certificate carried by the deployment input, so a certificate
+ * The network module serves the MITM certificate compiled into this build, so a certificate
  * pinned TLS handshake doubles as "the interception is active".
  */
 internal object NetworkCheck {
@@ -51,7 +51,11 @@ internal object NetworkCheck {
                     "the network module answered HTTP $code; the device is not using the boot network",
                 )
             }
-            val body = connection.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+            val body = try {
+                connection.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+            } catch (failure: java.io.IOException) {
+                throw RpcException(ErrorCode.UNAVAILABLE, "the network module closed the status response", failure)
+            }
             val status = try {
                 WireJson.json.decodeFromString(NetworkStatus.serializer(), body)
             } catch (failure: IllegalArgumentException) {

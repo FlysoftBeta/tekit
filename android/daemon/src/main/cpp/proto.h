@@ -110,8 +110,12 @@ int tk_get_u64(const uint8_t **cursor, size_t *remaining, uint64_t *value);
 int tk_get_str(const uint8_t **cursor, size_t *remaining, char *out, size_t out_size);
 int tk_get_blob(const uint8_t **cursor, size_t *remaining, const uint8_t **data, uint32_t *length);
 
-/* Read one length-prefixed frame: 1 on a frame, 0 on timeout, -1 on EOF/error, -2 when the
- * declared length exceeds max_length (the stream must then be dropped). */
+/* A frame that has started must be complete within this many milliseconds (see tk_read_frame). */
+#define TK_FRAME_COMPLETE_MS 10000
+
+/* Read one length-prefixed frame: 1 on a frame, 0 when no frame started within timeout_ms (< 0:
+ * wait forever), -1 on EOF/error/a frame left incomplete, -2 when the declared length exceeds
+ * max_length. After -1 or -2 the stream must be dropped. */
 int tk_read_frame(int fd, tk_buf *buf, int timeout_ms);
 int tk_read_frame_limited(int fd, tk_buf *buf, int timeout_ms, size_t max_length);
 

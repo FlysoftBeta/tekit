@@ -13,7 +13,10 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.NetworkStatus
+import app.tekit.protocol.PassthroughRequest
+import app.tekit.protocol.PassthroughResponse
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.UploadLimits
 import app.tekit.protocol.WireJson
 import app.tekit.vpn.latestV7Record
 import java.io.ByteArrayInputStream
@@ -37,13 +40,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.add
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -128,29 +124,19 @@ internal class NetworkRepository(private val application: Application) {
     private suspend fun passthroughAppList(body: ByteArray, certificate: X509Certificate): ByteArray? =
         withContext(Dispatchers.IO) {
             val client = pinnedClient(certificate)
-            val frame = buildJsonObject {
-                put("id", JsonPrimitive(REQUEST_ID))
-                put("method", JsonPrimitive("POST"))
-                put("url", JsonPrimitive(Endpoints.MDM_APP_LIST_URL))
-                put(
-                    "headers",
-                    buildJsonArray {
-                        add(
-                            buildJsonArray {
-                                add(JsonPrimitive("Content-Type"))
-                                add(JsonPrimitive(FORM_CONTENT_TYPE.toString()))
-                            },
-                        )
-                        add(
-                            buildJsonArray {
-                                add(JsonPrimitive("Accept"))
-                                add(JsonPrimitive("application/json"))
-                            },
-                        )
-                    },
-                )
-                put("bodyBase64", JsonPrimitive(Base64.encodeToString(body, Base64.NO_WRAP)))
-            }.toString()
+            val frame = WireJson.json.encodeToString(
+                PassthroughRequest.serializer(),
+                PassthroughRequest(
+                    id = REQUEST_ID,
+                    method = "POST",
+                    url = Endpoints.MDM_APP_LIST_URL,
+                    headers = listOf(
+                        listOf("Content-Type", FORM_CONTENT_TYPE.toString()),
+                        listOf("Accept", "application/json"),
+                    ),
+                    bodyBase64 = Base64.encodeToString(body, Base64.NO_WRAP),
+                ),
+            )
             val reply = CompletableDeferred<String?>()
             val listener = object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -186,22 +172,24 @@ internal class NetworkRepository(private val application: Application) {
             }
         }
 
+    /** The boot network is tekit's own service, so its frame is decoded strictly. */
     private fun parsePassthroughResponse(text: String): ByteArray? {
         val frame = try {
-            LENIENT.parseToJsonElement(text) as? JsonObject
+            WireJson.json.decodeFromString(PassthroughResponse.serializer(), text)
         } catch (failure: IllegalArgumentException) {
             Log.w(TAG, "Malformed bootnetwork passthrough frame", failure)
-            null
-        } ?: return null
-        if (frame["id"]?.jsonPrimitive?.intOrNull == null) return null
-        val status = frame["status"]?.jsonPrimitive?.intOrNull ?: return null
-        if (status !in 200..299) {
-            Log.i(TAG, "bootnetwork passthrough answered HTTP $status")
             return null
         }
-        val encoded = frame["bodyBase64"]?.jsonPrimitive?.contentOrNull ?: return null
+        if (frame.id != REQUEST_ID) {
+            Log.w(TAG, "bootnetwork passthrough answered request ${frame.id}, expected $REQUEST_ID")
+            return null
+        }
+        if (frame.status !in 200..299) {
+            Log.i(TAG, "bootnetwork passthrough answered HTTP ${frame.status}")
+            return null
+        }
         return try {
-            Base64.decode(encoded, Base64.DEFAULT)
+            Base64.decode(frame.bodyBase64, Base64.DEFAULT)
         } catch (failure: IllegalArgumentException) {
             Log.w(TAG, "Malformed bootnetwork passthrough body", failure)
             null
@@ -239,7 +227,7 @@ internal class NetworkRepository(private val application: Application) {
         var index = 0
         var offset = 0
         while (offset < compressed.size) {
-            val end = minOf(offset + CHUNK_BYTES, compressed.size)
+            val end = minOf(offset + UploadLimits.MAX_CHUNK_BYTES, compressed.size)
             val chunk = AppListUploadChunk(
                 index = index,
                 base64 = Base64.encodeToString(compressed.copyOfRange(offset, end), Base64.NO_WRAP),
@@ -373,7 +361,6 @@ internal class NetworkRepository(private val application: Application) {
         const val TAG = "NetworkRepository"
         const val REQUEST_ID = 1
         const val WEBSOCKET_NORMAL_CLOSURE = 1000
-        const val CHUNK_BYTES = 256 * 1024
         const val PASSTHROUGH_TIMEOUT_MS = 30_000L
         val FORM_CONTENT_TYPE = "application/x-www-form-urlencoded".toMediaType()
         val CERTIFICATE_BLOCK = Regex("""-----BEGIN CERTIFICATE-----([A-Za-z0-9+/=\s]+)-----END CERTIFICATE-----""")

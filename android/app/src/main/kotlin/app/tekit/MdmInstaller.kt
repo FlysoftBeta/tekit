@@ -1,10 +1,7 @@
 package app.tekit
 
-import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.util.Log
-import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmInstallParams
 import app.tekit.protocol.Methods
@@ -15,7 +12,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Stages a downloaded APK on shared storage and asks teksystemd to run the OEM broadcast install.
- * Uninstall goes through PackageManager in teksystemd; the App keeps no OEM binder.
+ * Uninstall goes through PackageManager in teksystemd; every OEM broadcast is sent by teksystemd.
  */
 internal class MdmInstaller(private val context: Context) {
     suspend fun install(apk: File, md5: String) = withContext(Dispatchers.IO) {
@@ -33,16 +30,6 @@ internal class MdmInstaller(private val context: Context) {
         if (!publicApk.delete()) {
             Log.w(TAG, "could not remove ${publicApk.absolutePath}")
         }
-    }
-
-    /** Refreshes the ROM app whitelist after both MDM databases have been written. */
-    fun refreshWhitelist() {
-        val intent = Intent(Endpoints.ACTION_REFRESH_SERVICE_DATA)
-            .setComponent(ComponentName(Endpoints.MDM_SERVICE_PACKAGE, REFRESH_RECEIVER_CLASS))
-            .putExtra("isOnlyWhiteList", true)
-            .putExtra("syncApplist", 1)
-            .putExtra("serviceSyncWhiteUrl", true)
-        context.sendBroadcast(intent)
     }
 
     private fun publish(apk: File, md5: String): File = try {
@@ -87,6 +74,5 @@ internal class MdmInstaller(private val context: Context) {
 
     private companion object {
         const val TAG = "tekit-mdm"
-        const val REFRESH_RECEIVER_CLASS = "com.iflytek.mdmservice.receiver.MdmRefeshServiceData"
     }
 }

@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ReleaseManifest
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.UploadLimits
 import app.tekit.protocol.WireJson
 import com.github.luben.zstd.ZstdInputStream
 import java.io.File
@@ -30,7 +31,6 @@ internal data class ExtractedUpdate(
 internal object UpdatePackage {
     private const val ROOT = "tekit/current/"
     private const val DIRECTORY = "update/extracted"
-    private const val MAX_FILE_BYTES = 128L * 1024 * 1024
 
     private val NAMES = listOf("tekit.apk", "tekrootd", "teksystemd", "version.json")
 
@@ -106,7 +106,7 @@ internal object UpdatePackage {
     }
 
     private fun writeEntry(input: InputStream, target: File, declaredSize: Long) {
-        if (declaredSize > MAX_FILE_BYTES) {
+        if (declaredSize > UploadLimits.MAX_UPDATE_FILE_BYTES) {
             throw RpcException(ErrorCode.PROTOCOL, "更新包文件过大: ${target.name}")
         }
         var total = 0L
@@ -116,7 +116,7 @@ internal object UpdatePackage {
                 val read = input.read(buffer)
                 if (read < 0) break
                 total += read
-                if (total > MAX_FILE_BYTES) {
+                if (total > UploadLimits.MAX_UPDATE_FILE_BYTES) {
                     throw RpcException(ErrorCode.PROTOCOL, "更新包文件过大: ${target.name}")
                 }
                 output.write(buffer, 0, read)

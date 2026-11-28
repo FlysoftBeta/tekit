@@ -17,10 +17,26 @@ class AppListCodecTest {
         return output.toByteArray()
     }
 
+    private fun entry(packageName: String) = AppListEntry(
+        appId = 0,
+        name = packageName,
+        iconUrl = "",
+        packageName = packageName,
+        downloadUrl = "",
+        signature = "",
+        md5 = "",
+        size = 0,
+        versionCode = 1,
+        versionName = "1",
+        rating = 0.0,
+        showHiding = 0,
+        source = 0,
+    )
+
     private fun payload(vararg packageNames: String): ByteArray = gzip(
         WireJson.json.encodeToString(
             AppListPayload.serializer(),
-            AppListPayload(packageNames.map { AppListEntry(packageName = it, name = it) }),
+            AppListPayload(packageNames.map(::entry)),
         ),
     )
 

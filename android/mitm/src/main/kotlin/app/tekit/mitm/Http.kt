@@ -45,6 +45,16 @@ internal fun origin(scheme: String, host: String, requirePort: Boolean = false):
     return "$scheme://$host/".toHttpUrlOrNull() ?: badRequest("Invalid authority")
 }
 
+/**
+ * Bounds of one request on an intercepted host. Bodies are buffered in memory before routing (a
+ * passthrough forwards them whole), so the limits keep one connection from exhausting the App.
+ */
+internal object HttpLimits {
+    const val MAX_LINE_BYTES = 16 * 1024
+    const val MAX_HEADER_FIELDS = 128
+    const val MAX_BODY_BYTES = 64 * 1024 * 1024
+}
+
 internal class HttpReader(private val input: InputStream) {
     fun readHead(): RequestHead? {
         val line = readLine() ?: return null
@@ -62,7 +72,8 @@ internal class HttpReader(private val input: InputStream) {
         if (lengths.size > 1) badRequest("Multiple Content-Length headers")
         val length = lengths.firstOrNull()?.let {
             if (!decimal.matches(it)) badRequest("Invalid Content-Length")
-            it.toIntOrNull() ?: badRequest("Content-Length is too large")
+            it.toIntOrNull()?.takeIf { length -> length <= HttpLimits.MAX_BODY_BYTES }
+                ?: badRequest("Content-Length is too large")
         } ?: 0
         val chunked = encoding.singleOrNull()?.equals("chunked", ignoreCase = true) == true
         if (encoding.isNotEmpty() && !chunked) badRequest("Unsupported Transfer-Encoding")
@@ -85,7 +96,7 @@ internal class HttpReader(private val input: InputStream) {
             if (!hexadecimal.matches(size)) badRequest("Invalid chunk size")
             val count = size.toIntOrNull(16) ?: badRequest("Chunk size is too large")
             if (count == 0) break
-            if (count > Int.MAX_VALUE - body.size()) badRequest("Chunked body is too large")
+            if (count > HttpLimits.MAX_BODY_BYTES - body.size()) badRequest("Chunked body is too large")
             copyBytes(count, body)
             if (input.read() != '\r'.code || input.read() != '\n'.code) badRequest("Missing chunk terminator")
         }
@@ -108,6 +119,7 @@ internal class HttpReader(private val input: InputStream) {
         while (true) {
             val line = requireLine()
             if (line.isEmpty()) break
+            if (size >= HttpLimits.MAX_HEADER_FIELDS) badRequest("Too many header fields")
             val name = line.substringBefore(':')
             if (name.length == line.length || !token.matches(name)) badRequest("Invalid header field name")
             val value = line.substring(name.length + 1).trim(' ', '\t')
@@ -128,7 +140,10 @@ internal class HttpReader(private val input: InputStream) {
                     return bytes.toString(Charsets.ISO_8859_1.name())
                 }
                 '\n'.code -> badRequest("Missing carriage return")
-                else -> bytes.write(byte)
+                else -> {
+                    if (bytes.size() >= HttpLimits.MAX_LINE_BYTES) badRequest("HTTP line is too long")
+                    bytes.write(byte)
+                }
             }
         }
     }

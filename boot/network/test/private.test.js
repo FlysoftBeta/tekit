@@ -15,6 +15,7 @@ const {
 const { connectWebSocket } = require('./ws-client');
 const { OPCODE } = require('../src/websocket');
 const { PASSTHROUGH_PATH, STATUS_BODY, STATUS_PATH } = require('../src/private');
+const { createUpstream } = require('../src/upstream');
 
 function base64(value) {
   return Buffer.from(value, 'utf8').toString('base64');
@@ -61,10 +62,10 @@ function headerValue(pairs, name) {
   return found === undefined ? null : found[1];
 }
 
-async function startPrivateNetwork(dir, certPem) {
+async function startPrivateNetwork(dir, certPem, options = {}) {
   return startTestServers(dir, {
     listen: { httpPort: null, httpsPort: null, privatePort: 0 },
-  }, { certPem });
+  }, { certPem, ...options });
 }
 
 test('the private listener exposes status and rejects everything else', {
@@ -110,7 +111,9 @@ test('the private WebSocket relays requests to the origin and keeps ids', {
   t.after(() => removeDir(dir));
   const certPem = makeTlsPem(dir);
   const origin = await startOrigin(t);
-  const started = await startPrivateNetwork(dir, certPem);
+  const started = await startPrivateNetwork(dir, certPem, {
+    createUpstreamImpl: () => createUpstream({ relayHosts: new Set(['127.0.0.1']) }),
+  });
   t.after(() => started.runtime.close());
   const connection = await connectWebSocket({
     port: started.privatePort,

@@ -10,7 +10,6 @@ object Endpoints {
     const val BRIDGE_EXTRA_BINDER = "binder"
 
     const val USER_ID = 0
-    const val OWNER_USER_ID = 0
 
     /** All deployed files live below this directory. */
     const val TEKIT_DIR = "/data/local/tmp/tekit"
@@ -72,10 +71,6 @@ object Endpoints {
 
     /** The shell-uid bootstrap helper that drives the engineering-mode UI. */
     const val TEKADBD_MAIN = "app.tekit.daemon.adbd.TekAdbdMain"
-
-    /** Arguments of the `teksystemd` launcher script. */
-    const val SYSTEMD_BOOT_ARG = "boot"
-    const val SYSTEMD_DAEMON_ARG = "daemon"
 
     /** Commands typed into the engineering-mode shell. */
     const val ENGINEER_BOOT_COMMAND = "sh $SYSTEMD_SCRIPT boot"

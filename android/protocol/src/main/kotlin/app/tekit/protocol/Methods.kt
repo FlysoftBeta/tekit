@@ -36,16 +36,18 @@ object Methods {
     /** The App confirms it adopted the deployment input and finished the handover. */
     val SystemdDeployComplete = Method("systemd.deployComplete", Unit.serializer(), Unit.serializer())
 
-    val SystemdDeviceInfo = Method("systemd.deviceInfo", Unit.serializer(), DeviceInfo.serializer())
     val SystemdReboot = Method("systemd.reboot", Unit.serializer(), Unit.serializer())
 
     val SystemdMdmUpsert = Method("systemd.mdmUpsert", MdmApp.serializer(), Unit.serializer())
     val SystemdMdmRemove = Method("systemd.mdmRemove", PackageParams.serializer(), Unit.serializer())
 
-    /** Deletes a package through PackageManager. */
+    /** Deletes a package through PackageManager, then refreshes the OEM whitelist. */
     val SystemdUninstall = Method("systemd.uninstall", PackageParams.serializer(), Unit.serializer())
 
-    /** Copies the APK to public storage, broadcasts the OEM silent-install request and waits. */
+    /**
+     * Copies the APK to public storage, broadcasts the OEM silent-install request, waits for
+     * PackageManager to report the version and refreshes the OEM whitelist.
+     */
     val SystemdMdmInstall =
         Method("systemd.mdmInstall", MdmInstallParams.serializer(), Unit.serializer())
 

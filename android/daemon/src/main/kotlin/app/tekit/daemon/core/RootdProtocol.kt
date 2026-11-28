@@ -6,6 +6,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.EOFException
 
 /**
  * Binary frames between teksystemd and tekrootd. The C side implements the same layout; ops that
@@ -47,17 +48,17 @@ internal object RootdProtocol {
 
     const val EVENT_HELPER_EXIT = 1
 
+    /** Reads one frame; end of stream becomes DISCONNECTED, a malformed frame PROTOCOL. */
     fun read(input: DataInputStream): Frame {
-        val length = try {
-            input.readInt()
-        } catch (failure: java.io.EOFException) {
+        val payload = try {
+            val length = input.readInt()
+            if (length <= 0 || length > MAX_RESPONSE) {
+                throw RpcException(ErrorCode.PROTOCOL, "tekrootd frame length $length is invalid")
+            }
+            ByteArray(length).also(input::readFully)
+        } catch (failure: EOFException) {
             throw RpcException(ErrorCode.DISCONNECTED, "tekrootd closed the link", failure)
         }
-        if (length <= 0 || length > MAX_RESPONSE) {
-            throw RpcException(ErrorCode.PROTOCOL, "tekrootd frame length $length is invalid")
-        }
-        val payload = ByteArray(length)
-        input.readFully(payload)
         val reader = Reader(payload)
         return Frame(reader.u8(), reader)
     }
@@ -101,20 +102,7 @@ internal object RootdProtocol {
         output.flush()
     }
 
-    fun errorCode(code: ErrorCode): Int = when (code) {
-        ErrorCode.UNAVAILABLE -> 1
-        ErrorCode.BAD_REQUEST -> 2
-        ErrorCode.UNKNOWN_METHOD -> 3
-        ErrorCode.NOT_FOUND -> 4
-        ErrorCode.PERMISSION_DENIED -> 5
-        ErrorCode.PROTOCOL -> 6
-        ErrorCode.TIMEOUT -> 7
-        ErrorCode.DISCONNECTED -> 8
-        ErrorCode.IO_ERROR -> 9
-        ErrorCode.INTERNAL -> 10
-    }
-
-    /** Error codes are shared with tekrootd by name; keep this order in sync with `proto.h`. */
+    /** Error codes of tekrootd and its helpers; keep this order in sync with `proto.h`. */
     fun errorCode(code: Int): ErrorCode = when (code) {
         1 -> ErrorCode.UNAVAILABLE
         2 -> ErrorCode.BAD_REQUEST
@@ -133,7 +121,6 @@ internal class Frame(val type: Int, val reader: Reader)
 
 internal class Writer(private val output: DataOutputStream) {
     fun u8(value: Int) = output.writeByte(value)
-    fun u16(value: Int) = output.writeShort(value)
     fun u32(value: Int) = output.writeInt(value)
     fun u64(value: Long) = output.writeLong(value)
 
@@ -150,29 +137,35 @@ internal class Writer(private val output: DataOutputStream) {
     }
 }
 
-internal class Reader(private val data: ByteArray) {
+/** Decodes one frame body; a truncated body is a protocol violation by tekrootd. */
+internal class Reader(data: ByteArray) {
     private val input = DataInputStream(ByteArrayInputStream(data))
 
-    fun u8(): Int = input.readUnsignedByte()
-    fun u16(): Int = input.readUnsignedShort()
-    fun u32(): Int = input.readInt()
-    fun u64(): Long = input.readLong()
+    fun u8(): Int = field { input.readUnsignedByte() }
+    fun u16(): Int = field { input.readUnsignedShort() }
+    fun u32(): Int = field { input.readInt() }
+    fun u64(): Long = field { input.readLong() }
 
-    fun string(): String {
-        val length = input.readUnsignedShort()
-        val bytes = ByteArray(length)
+    fun string(): String = field {
+        val bytes = ByteArray(input.readUnsignedShort())
         input.readFully(bytes)
-        return bytes.toString(Charsets.UTF_8)
+        bytes.toString(Charsets.UTF_8)
     }
 
-    fun blob(): ByteArray {
+    fun blob(): ByteArray = field {
         val length = input.readInt()
         if (length < 0 || length > RootdProtocol.MAX_RESPONSE) {
             throw RpcException(ErrorCode.PROTOCOL, "blob length $length is invalid")
         }
         val bytes = ByteArray(length)
         input.readFully(bytes)
-        return bytes
+        bytes
+    }
+
+    private inline fun <T> field(read: () -> T): T = try {
+        read()
+    } catch (failure: EOFException) {
+        throw RpcException(ErrorCode.PROTOCOL, "tekrootd frame is truncated", failure)
     }
 
     fun requireEnd() {

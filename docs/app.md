@@ -127,6 +127,7 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
   ```
 - `config` 在 App 采纳 deploy 配置或用户保存设置前可以是 `null`。
 - `ProductRuntime` 是唯一读写者；配置保存和 `managedApps` 更新通过同一个读-改-写流程，互不覆盖。
+- `app-state.json` 不存在而 0.16.15 的 `files/device.json`（配置）或 `files/subscriptions.json`（托管包）存在时，两者合并写入 `app-state.json`，原文件移到 `files/backup/`；任一文件损坏时报错，不静默丢弃。
 - 本地没有配置时，从 `systemd.deployConfig` 取 `DeployInput.appConfig` 采纳一次并持久化；之后不再被覆盖。bootstrap 完成后 deploy 段被清除，`deployConfig` 返回 NOT_FOUND 属正常。
 - 下载地址与 MITM 证书编译进包，不是配置项。
 
@@ -148,7 +149,8 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 2. 校验 version.json（严格）与 versionCode 大于已安装版本。
 3. `systemd.updateBegin` → 四个文件 256KiB 分块 `systemd.updateWrite` → `systemd.updateCommit`。
 4. 轮询 `systemd.updateStatus`：preparing / switching / restarting / installing_app / complete / failed / rolled_back。
-5. daemon 先切换并重启，再安装新的 APK；App 安装失败由 daemon 回滚到 `previous/`。
+5. daemon 先切换并重启，再安装新的 APK；App 安装失败由 daemon 回滚到 `previous/`。安装成功后 daemon 刷新 tekit 的 MDM 行并从新版本重新拉起 tekrootd。
+6. 上传或提交失败时 App 删除解包目录；daemon 在校验失败时清空 staging 并记 `failed`，下一次 `updateBegin` 丢弃残留会话，可直接重试。
 
 ## 错误显示
 

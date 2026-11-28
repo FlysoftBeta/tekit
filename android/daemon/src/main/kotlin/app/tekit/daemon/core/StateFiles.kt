@@ -1,140 +1,87 @@
 package app.tekit.daemon.core
 
-import android.util.Log
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 
 /**
- * Writes to the deployment directory. teksystemd reaches the directory through tekfiled because
- * uid 1000 may not write it; tekadbd runs as shell and writes it directly. Every write goes through
- * a temporary file and an atomic rename so a crash never leaves a torn state file.
+ * Writes below `state/`. The installer creates the directory world-writable, so teksystemd (uid
+ * 1000) and tekadbd (shell) both write it directly, before tekrootd exists.
+ *
+ * Every file is written to a temporary name, synced and renamed, so a crash never leaves a torn
+ * record. Modes are set explicitly instead of inheriting the launcher's umask: the installer reads
+ * the records as shell and replaces them, and the other daemon role must be able to do the same.
  */
-internal interface StateFiles {
-    suspend fun write(path: String, bytes: ByteArray)
-
-    suspend fun remove(path: String, recursive: Boolean)
-
-    suspend fun rename(from: String, to: String)
-
-    suspend fun ensureDirectory(path: String, mode: Int)
-}
-
-/** State files written through tekrootd's file helper, the only writable path for uid 1000. */
-internal class RootdStateFiles(private val rootd: RootdLink) : StateFiles {
-    override suspend fun write(path: String, bytes: ByteArray) {
-        val temporary = "$path.tmp"
-        rootd.withClient { client ->
-            client.fileWrite(temporary, offset = 0, truncate = true, data = bytes)
-            client.rename(temporary, path)
-        }
-    }
-
-    override suspend fun remove(path: String, recursive: Boolean) {
-        rootd.withClient { client ->
-            try {
-                client.remove(path, recursive)
-            } catch (failure: RpcException) {
-                if (failure.code != ErrorCode.NOT_FOUND) throw failure
-            }
-        }
-    }
-
-    override suspend fun rename(from: String, to: String) {
-        rootd.withClient { it.rename(from, to) }
-    }
-
-    override suspend fun ensureDirectory(path: String, mode: Int) {
-        if (File(path).isDirectory) return
-        rootd.withClient { client ->
-            try {
-                client.mkdir(path, mode)
-            } catch (failure: RpcException) {
-                // Another writer may have created it between the check and the mkdir.
-                if (failure.code != ErrorCode.IO_ERROR || !File(path).isDirectory) throw failure
-            }
-        }
-    }
-}
-
-/** Direct state writes for tekadbd, which runs as shell and can write the 0777 state directory. */
-internal class DirectStateFiles : StateFiles {
-    override suspend fun write(path: String, bytes: ByteArray) {
+internal class StateFiles {
+    fun write(path: String, bytes: ByteArray) {
         val temporary = File("$path.tmp")
         try {
-            temporary.writeBytes(bytes)
-            if (!temporary.renameTo(File(path))) {
-                throw IOException("could not rename ${temporary.path} to $path")
+            FileOutputStream(temporary).use { output ->
+                output.write(bytes)
+                output.fd.sync()
             }
+            Os.chmod(temporary.path, FILE_MODE)
+            Os.rename(temporary.path, path)
+            syncDirectory(File(path).parentFile ?: throw IOException("$path has no parent"))
         } catch (failure: IOException) {
             temporary.delete()
             throw RpcException(ErrorCode.IO_ERROR, "could not write $path: ${failure.message}", failure)
+        } catch (failure: ErrnoException) {
+            temporary.delete()
+            throw errnoFailure("could not write $path", failure)
         }
     }
 
-    override suspend fun remove(path: String, recursive: Boolean) {
-        val file = File(path)
-        val removed = if (recursive) file.deleteRecursively() else file.delete() || !file.exists()
-        if (!removed) {
-            throw RpcException(ErrorCode.IO_ERROR, "could not remove $path")
+    /** Removes one file; a file that is already gone counts as removed. */
+    fun remove(path: String) {
+        try {
+            Os.remove(path)
+        } catch (failure: ErrnoException) {
+            if (failure.errno != OsConstants.ENOENT) throw errnoFailure("could not remove $path", failure)
         }
     }
 
-    override suspend fun rename(from: String, to: String) {
-        if (!File(from).renameTo(File(to))) {
-            throw RpcException(ErrorCode.IO_ERROR, "could not rename $from to $to")
-        }
-    }
-
-    override suspend fun ensureDirectory(path: String, mode: Int) {
+    /** Creates [path] world-writable like the rest of the deployment directory. */
+    fun ensureDirectory(path: String) {
         val directory = File(path)
         if (directory.isDirectory) return
-        if (!directory.mkdirs()) {
-            throw RpcException(ErrorCode.IO_ERROR, "could not create $path")
-        }
-    }
-}
-
-/**
- * teksystemd's state writer. The installer makes `state/` world-writable, so a direct atomic
- * write/rename usually succeeds even for uid 1000 and works before tekrootd is online; when the
- * directory layout is older (not writable) it falls back to tekfiled through tekrootd.
- */
-internal class PreferredStateFiles(private val rootd: RootdLink) : StateFiles {
-    private val direct = DirectStateFiles()
-    private val viaRootd by lazy { RootdStateFiles(rootd) }
-
-    override suspend fun write(path: String, bytes: ByteArray) =
-        directOrRootd("write $path", { direct.write(path, bytes) }) { viaRootd.write(path, bytes) }
-
-    override suspend fun remove(path: String, recursive: Boolean) =
-        directOrRootd("remove $path", { direct.remove(path, recursive) }) { viaRootd.remove(path, recursive) }
-
-    override suspend fun rename(from: String, to: String) =
-        directOrRootd("rename $from", { direct.rename(from, to) }) { viaRootd.rename(from, to) }
-
-    override suspend fun ensureDirectory(path: String, mode: Int) {
-        if (File(path).isDirectory) return
-        // A directory that does not exist yet should be created with the documented mode.
-        viaRootd.ensureDirectory(path, mode)
-    }
-
-    private suspend fun directOrRootd(
-        operation: String,
-        directBlock: suspend () -> Unit,
-        rootdBlock: suspend () -> Unit,
-    ) {
         try {
-            directBlock()
-        } catch (failure: RpcException) {
-            if (failure.code != ErrorCode.IO_ERROR && failure.code != ErrorCode.PERMISSION_DENIED) throw failure
-            Log.w(TAG, "direct $operation failed, using tekrootd: ${failure.message}")
-            rootdBlock()
+            Os.mkdir(path, DIRECTORY_MODE)
+            Os.chmod(path, DIRECTORY_MODE)
+        } catch (failure: ErrnoException) {
+            // Another writer may have created it between the check and the mkdir.
+            if (failure.errno != OsConstants.EEXIST || !directory.isDirectory) {
+                throw errnoFailure("could not create $path", failure)
+            }
         }
+    }
+
+    private fun syncDirectory(directory: File) {
+        val descriptor = Os.open(directory.path, OsConstants.O_RDONLY, 0)
+        try {
+            Os.fsync(descriptor)
+        } finally {
+            Os.close(descriptor)
+        }
+    }
+
+    private fun errnoFailure(message: String, failure: ErrnoException): RpcException {
+        val code = when (failure.errno) {
+            OsConstants.EACCES, OsConstants.EPERM -> ErrorCode.PERMISSION_DENIED
+            OsConstants.ENOENT -> ErrorCode.NOT_FOUND
+            else -> ErrorCode.IO_ERROR
+        }
+        return RpcException(code, "$message: ${failure.message}", failure)
     }
 
     private companion object {
-        const val TAG = "teksystemd-state"
+        /** Readable by every daemon role and the installer; replaced, never edited in place. */
+        const val FILE_MODE = 0x1A4
+        const val DIRECTORY_MODE = 0x1FF
     }
 }

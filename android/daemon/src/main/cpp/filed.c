@@ -188,6 +188,13 @@ static int handle_write(const uint8_t **cursor, size_t *remaining, tk_buf *resul
         }
         written += (uint32_t)count;
     }
+    /* State records and staged releases are renamed into place next; their data must be durable. */
+    if (fsync(fd) != 0) {
+        error = errno;
+        close(fd);
+        snprintf(err, err_size, "could not sync %s: %s", path, strerror(error));
+        return io_error_code(error);
+    }
     if (close(fd) != 0) {
         error = errno;
         snprintf(err, err_size, "could not close %s: %s", path, strerror(error));
@@ -317,6 +324,11 @@ static int handle_rename(const uint8_t **cursor, size_t *remaining, char *err, s
     }
     int result = renameat(from_fd, from_leaf, to_fd, to_leaf);
     int error = errno;
+    /* Persist the directory entries so the rename survives a power loss. */
+    if (result == 0 && (fsync(to_fd) != 0 || fsync(from_fd) != 0)) {
+        result = -1;
+        error = errno;
+    }
     close(from_fd);
     close(to_fd);
     if (result != 0) {

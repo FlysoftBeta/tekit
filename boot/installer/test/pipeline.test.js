@@ -339,6 +339,9 @@ test('run pushes the update package files, the token and the deploy record', asy
         [REMOTE_DEPLOY, '644'],
     ]) {
         assert.ok(fake.commands.includes(`chmod ${mode} ${remote}`), `chmod ${mode} ${remote}`);
+        const removed = fake.commands.indexOf(`rm -f ${remote}`);
+        assert.ok(removed >= 0, `rm -f ${remote}`);
+        assert.ok(removed < fake.commands.indexOf(`chmod ${mode} ${remote}`), `${remote} is removed before the push`);
     }
 
     assert.equal(fake.commands.filter((value) => value === TEKADBD_START_COMMAND).length, 1);

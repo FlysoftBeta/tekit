@@ -7,6 +7,7 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmAppRow
 import app.tekit.protocol.RpcException
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -51,17 +52,18 @@ internal class HelperClient(private val rootd: RootdLink) {
         }
         val id = nextId.getAndIncrement()
         val replyBytes = rootd.withClient { it.forward(database.role, HelperWire.encodeRequest(id, op, body)) }
-        val reply = try {
-            HelperWire.decodeReply(replyBytes)
-        } catch (failure: RpcException) {
-            throw failure
+        // An error frame surfaces as the helper's RpcException; anything malformed is PROTOCOL.
+        return try {
+            val reply = HelperWire.decodeReply(replyBytes)
+            if (reply.id != id) {
+                throw RpcException(ErrorCode.PROTOCOL, "helper ${database.processName()} answered request ${reply.id}")
+            }
+            decode(reply.body)
+        } catch (failure: IOException) {
+            throw RpcException(ErrorCode.PROTOCOL, "helper ${database.processName()} reply is truncated", failure)
         } catch (failure: IllegalArgumentException) {
             throw RpcException(ErrorCode.PROTOCOL, "helper ${database.processName()} reply is invalid", failure)
         }
-        if (reply.id != id) {
-            throw RpcException(ErrorCode.PROTOCOL, "helper ${database.processName()} answered request ${reply.id}")
-        }
-        return decode(reply.body)
     }
 
     private fun uidOf(database: MdmDatabase): Int = try {

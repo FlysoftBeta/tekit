@@ -25,7 +25,6 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         on(Methods.SystemdDeployConfig) { runtime.deploy.deployConfig() }
         on(Methods.SystemdDeployStatus) { runtime.deployStatus() }
         on(Methods.SystemdDeployComplete) { runtime.deploy.complete() }
-        on(Methods.SystemdDeviceInfo) { DeviceInfoReader.read() }
         on(Methods.SystemdReboot) { runtime.system.reboot() }
         on(Methods.SystemdMdmUpsert) {
             runtime.mdm.upsert(it)
@@ -35,9 +34,11 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         }
         on(Methods.SystemdUninstall) {
             Framework.uninstall(it.packageName, Endpoints.USER_ID)
+            runtime.system.sendRefreshDataBroadcast()
         }
         on(Methods.SystemdMdmInstall) {
             runtime.sdk.install(it.path, it.packageName, it.versionCode)
+            runtime.system.sendRefreshDataBroadcast()
         }
         on(Methods.SystemdAppListBegin) { runtime.appList.begin(it) }
         on(Methods.SystemdAppListChunk) { runtime.appList.chunk(it) }

@@ -27,9 +27,14 @@ function stripHeaders(headers) {
   return result;
 }
 
+// The WebSocket passthrough only exists so the App can fetch the real MDM application list
+// past the boot network's own mocks; it relays to no other host.
+const RELAY_HOSTS = new Set(['api.changyan.com']);
+
 // passthrough talks to the real origin. DNS goes through the built-in public
 // resolvers; TLS upstream reuses an HTTP/2 session when the origin supports it.
-function createUpstream() {
+// relayHosts exists for tests that relay to a local origin; production uses RELAY_HOSTS.
+function createUpstream({ relayHosts = RELAY_HOSTS } = {}) {
   const resolver = new dns.promises.Resolver({ timeout: 2000, tries: 2 });
   resolver.setServers(DNS_SERVERS);
   const dnsCache = new Map();
@@ -182,6 +187,9 @@ function createUpstream() {
       return Promise.reject(new Error(`unsupported URL protocol: ${target.protocol}`));
     }
     const host = target.hostname.replace(/^\[|\]$/g, '');
+    if (!relayHosts.has(host.toLowerCase())) {
+      return Promise.reject(new Error(`relay to ${host} is not allowed`));
+    }
     const requestHeaders = {};
     for (const pair of Array.isArray(headers) ? headers : []) {
       if (!Array.isArray(pair) || pair.length !== 2) {
@@ -326,4 +334,4 @@ function createUpstream() {
   return { passthrough, relay, close };
 }
 
-module.exports = { createUpstream };
+module.exports = { RELAY_HOSTS, createUpstream };

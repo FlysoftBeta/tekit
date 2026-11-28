@@ -13,8 +13,10 @@ import app.tekit.protocol.UpdateBeginParams
 import app.tekit.protocol.UpdateFileChunk
 import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.UpdateStatus
+import app.tekit.protocol.UploadLimits
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,13 +48,16 @@ internal class UpdateViewModel(application: Application) : AndroidViewModel(appl
         viewModelScope.launch {
             try {
                 val extracted = withContext(Dispatchers.IO) { UpdatePackage.extract(app, file) }
-                val begin = SystemdConnection.call(
-                    Methods.SystemdUpdateBegin,
-                    UpdateBeginParams(extracted.versionCode, extracted.versionName),
-                )
-                mutableState.update { it.copy(status = begin) }
-                upload(extracted)
-                withContext(Dispatchers.IO) { extracted.directory.deleteRecursively() }
+                try {
+                    val begin = SystemdConnection.call(
+                        Methods.SystemdUpdateBegin,
+                        UpdateBeginParams(extracted.versionCode, extracted.versionName),
+                    )
+                    mutableState.update { it.copy(status = begin) }
+                    upload(extracted)
+                } finally {
+                    withContext(NonCancellable + Dispatchers.IO) { extracted.directory.deleteRecursively() }
+                }
                 val commit = SystemdConnection.call(Methods.SystemdUpdateCommit, Unit)
                 mutableState.update { it.copy(status = commit) }
                 pollStatus()
@@ -78,7 +83,7 @@ internal class UpdateViewModel(application: Application) : AndroidViewModel(appl
             val total = file.length()
             var offset = 0L
             file.inputStream().use { input ->
-                val buffer = ByteArray(CHUNK_BYTES)
+                val buffer = ByteArray(UploadLimits.MAX_CHUNK_BYTES)
                 while (offset < total) {
                     val read = input.read(buffer)
                     if (read < 0) break
@@ -155,7 +160,6 @@ internal class UpdateViewModel(application: Application) : AndroidViewModel(appl
     }
 
     private companion object {
-        const val CHUNK_BYTES = 256 * 1024
         const val POLL_INTERVAL_MS = 1_000L
         const val POLL_TIMEOUT_MS = 5 * 60_000L
     }

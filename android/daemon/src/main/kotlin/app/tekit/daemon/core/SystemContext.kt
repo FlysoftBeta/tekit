@@ -14,9 +14,9 @@ import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.TimeUnit
 
 /**
- * A system Context built inside app_process. It is what lets teksystemd send broadcasts, bind the
- * OEM SDK service, start the App, write secure settings and set app ops even though no package
- * context exists. Only teksystemd may use it; the process must have a prepared main Looper.
+ * A system Context built inside app_process. It is what lets teksystemd send broadcasts, parse
+ * APKs, start the App and set app ops even though no package context exists; secure settings go
+ * through [SettingsSecure]. Only teksystemd may use it; the process must have a prepared main Looper.
  */
 internal class SystemContext private constructor(val context: Context) {
     fun appOpsMode(packageName: String, uid: Int, operation: String): Int {

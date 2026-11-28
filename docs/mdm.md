@@ -36,7 +36,7 @@ SQLite 静态链接进 C，helper 直接打开数据库，不加载 APK；helper
 
 ## tekit 自身的条目
 
-tekit 在两个库的 `APP_INFO` 都有条目，`SHOW_HIDING=1`，并在 mdmstore 的 `HIDE_APP_DB` 中隐藏。self 记录由 `current/version.json`（versionCode/versionName/apkMd5/signature）+ 固定常量（appId 1922656、name tekit、package app.tekit、rating 5）+ 编译进包的下载地址推导，self 配置固化在包内常量中。
+tekit 在两个库的 `APP_INFO` 都有条目，`SHOW_HIDING=1`，并在 mdmstore 的 `HIDE_APP_DB` 中隐藏。self 记录由 `current/version.json`（versionCode/versionName/apkMd5/signature）+ 固定常量（appId 1922656、name tekit、package app.tekit、rating 5）+ 编译进包的下载地址 `https://api.changyan.com/tekit/apk/<apkMd5>.apk` 推导，self 配置固化在包内常量中。bootstrap、每次列表同步和自更新都写同一行，所以 DOWNLOAD_URL 与 MD5 始终对应当前 APK。
 
 ## 安装与卸载
 
@@ -54,7 +54,7 @@ action    = com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA
 extras    = isOnlyWhiteList=true, syncApplist=1, serviceSyncWhiteUrl=true
 ```
 
-bootstrap 写库后、应用列表同步后、卸载后各发一次。
+bootstrap 写库后、应用列表同步后、自更新写 self 行后、`systemd.mdmInstall` 安装完成后、`systemd.uninstall` 卸载后各发一次。App 不直接发这条广播。
 
 ## 应用列表刷新（App 按钮）
 
@@ -75,7 +75,7 @@ bootstrap 写库后、应用列表同步后、卸载后各发一次。
 - 监听 MDM 劫持端口（默认 443）与 Tekit 私有端口（默认 44752，同一 TLS 证书）。
 - 私有接口前缀 `/edeb7378-8a9a-4d61-9ab3-569b84d9d37b`：
   - `GET /status` → `{"network":"tekit","role":"boot","version":1}`，`application/json;charset=utf-8`。
-  - `WS /passthrough`：客户端帧 `{"id":N,"method","url","headers":[[k,v]],"bodyBase64"}`，原样请求源站后回 `{"id":N,"status","headers":[[k,v]],"bodyBase64"}`；错误回 502+id。
+  - `WS /passthrough`：客户端帧 `{"id":N,"method","url","headers":[[k,v]],"bodyBase64"}`，原样请求源站后回 `{"id":N,"status","headers":[[k,v]],"bodyBase64"}`；错误回 502+id。只转发到 `api.changyan.com`。
 - 固定 mock（`application/json;charset=utf-8`，可逐项关闭）：teamanage/user/dev/wob/appsite 五个端点。
 - `queryApplicationByConditionV7`：一律 403，**不记录任何内容**（无状态）。
 - 其余既有 MDM 路由空成功；未命中路由直连源站。

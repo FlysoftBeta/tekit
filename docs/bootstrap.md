@@ -48,7 +48,7 @@ installer 只读 `data/config/installer.json`：
    - `teksystemd` 是预期的 boot|daemon 启动脚本；
    - `tekrootd` 是 ELF64 静态可执行文件，其架构与设备 `ro.product.cpu.abi` 一致。
 3. 创建 `/data/local/tmp/tekit/{current,staging,previous,state}`（state 0777）。若已有旧 `state/deploy.json`，先备份到 `state/backup/installer-<ts>/`。
-4. 推送：
+4. 推送（每个文件先 `rm -f`：teksystemd 改写过的记录属于 uid 1000，shell 只能在 0777 目录里替换、不能原地写）：
    - `current/tekit.apk`（0644）
    - `current/tekrootd`（0755）
    - `current/teksystemd`（0755）

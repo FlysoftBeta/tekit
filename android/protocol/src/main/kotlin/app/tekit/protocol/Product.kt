@@ -4,17 +4,10 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
- * Product-level wire types shared by the App, the daemons, the boot installer and the boot
- * network. All of them are strict: every field required, unknown fields rejected by [WireJson].
+ * Product-level types shared by the App, the daemons, the boot installer and the boot network.
+ * [WireJson] rejects unknown fields; a default only exists where a field is documented as optional
+ * (configuration seeds and catalog manifests).
  */
-
-@Serializable
-data class DeviceInfo(
-    val serial: String,
-    val model: String,
-    val manufacturer: String,
-    val sdkInt: Int,
-)
 
 /** An application record of the OEM MDM databases. */
 @Serializable
@@ -36,9 +29,9 @@ data class MdmApp(
 
 /**
  * One `APP_INFO` row the way tekit reads and writes it. Only the columns tekit manages are
- * carried; the remaining NOT NULL columns keep the fixed values the OEM client uses.
+ * carried; the remaining NOT NULL columns keep the fixed values the OEM client uses. It travels
+ * only over the binary helper wire, never as JSON.
  */
-@Serializable
 data class MdmAppRow(
     val appId: Int = 0,
     val name: String = "",
@@ -109,19 +102,19 @@ data class MdmAppRow(
 /** One `list` / `dataList` element of `queryApplicationByConditionV7`, normalised by the App. */
 @Serializable
 data class AppListEntry(
-    val appId: Int = 0,
-    val name: String = "",
-    val iconUrl: String = "",
-    val packageName: String = "",
-    val downloadUrl: String = "",
-    val signature: String = "",
-    val md5: String = "",
-    val size: Long = 0,
-    val versionCode: Int = 0,
-    val versionName: String = "",
-    val rating: Double = 0.0,
-    val showHiding: Int = 0,
-    val source: Int = 0,
+    val appId: Int,
+    val name: String,
+    val iconUrl: String,
+    val packageName: String,
+    val downloadUrl: String,
+    val signature: String,
+    val md5: String,
+    val size: Long,
+    val versionCode: Int,
+    val versionName: String,
+    val rating: Double,
+    val showHiding: Int,
+    val source: Int,
 ) {
     fun toRow(): MdmAppRow = MdmAppRow(
         appId = appId,
@@ -143,6 +136,15 @@ data class AppListEntry(
 /** The App's normalised application list, uploaded gzip-compressed in chunks. */
 @Serializable
 data class AppListPayload(val dataList: List<AppListEntry>)
+
+/** Bounds of the chunked App-to-teksystemd uploads (application list and self update). */
+object UploadLimits {
+    /** Raw bytes per chunk; base64 keeps one Binder transaction well below its 1 MiB buffer. */
+    const val MAX_CHUNK_BYTES = 256 * 1024
+
+    /** Largest single file of an update package. */
+    const val MAX_UPDATE_FILE_BYTES = 128L * 1024 * 1024
+}
 
 @Serializable
 data class AppListUploadBegin(val compressedSize: Int)
@@ -259,6 +261,28 @@ data class NetworkStatus(
     val version: Int,
 )
 
+/**
+ * One frame of the boot network's `WS /passthrough`: the request is relayed to the origin as is,
+ * [headers] are `[name, value]` pairs.
+ */
+@Serializable
+data class PassthroughRequest(
+    val id: Int,
+    val method: String,
+    val url: String,
+    val headers: List<List<String>>,
+    val bodyBase64: String?,
+)
+
+/** The origin's answer to one [PassthroughRequest]; a relay failure is status 502. */
+@Serializable
+data class PassthroughResponse(
+    val id: Int,
+    val status: Int,
+    val headers: List<List<String>>,
+    val bodyBase64: String,
+)
+
 // ---------------------------------------------------------------------------------------------
 // Runtime status and permissions.
 
@@ -359,8 +383,4 @@ data class ReleaseManifest(
     val apkMd5: String,
     /** Hex MD5 of the signing certificate DER, same value as [MdmApp.signature]. */
     val signature: String,
-) {
-    companion object {
-        const val VERSION = 1
-    }
-}
+)

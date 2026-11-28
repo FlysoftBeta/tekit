@@ -16,9 +16,11 @@ import java.util.zip.GZIPInputStream
  * the database writer sees it.
  */
 internal object AppListCodec {
-    /** Rootd forwards helper frames through a 1 MiB inbound cap; 1024 rows stay well below it. */
+    /**
+     * Each database plan travels to its helper in one tekrootd request, which is capped at
+     * [RootdProtocol.MAX_REQUEST]; a list that does not fit is rejected there as BAD_REQUEST.
+     */
     const val MAX_ENTRIES = 1024
-    const val MAX_CHUNK_BYTES = 256 * 1024
     const val MAX_COMPRESSED_BYTES = 4 shl 20
     const val MAX_DECOMPRESSED_BYTES = 16 shl 20
 
