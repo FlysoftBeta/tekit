@@ -4,7 +4,6 @@ import android.app.AppOpsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.ServiceConnection
 import android.os.PowerManager
 import android.os.UserManager
 import android.provider.Settings
@@ -121,19 +120,11 @@ internal class SystemContext private constructor(val context: Context) {
         }
     }
 
-    fun bindService(intent: Intent, connection: ServiceConnection): Boolean = try {
-        context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
-    } catch (failure: SecurityException) {
-        throw RpcException(ErrorCode.PERMISSION_DENIED, "could not bind ${intent.component}", failure)
-    } catch (failure: RuntimeException) {
-        throw RpcException(ErrorCode.INTERNAL, "could not bind ${intent.component}", failure)
-    }
-
-    fun unbindService(connection: ServiceConnection) {
+    fun sendBroadcast(intent: Intent) {
         try {
-            context.unbindService(connection)
-        } catch (failure: IllegalArgumentException) {
-            // The remote process may already be gone; the binding is released either way.
+            context.sendBroadcast(intent)
+        } catch (failure: RuntimeException) {
+            throw RpcException(ErrorCode.INTERNAL, "could not send broadcast ${intent.action}", failure)
         }
     }
 

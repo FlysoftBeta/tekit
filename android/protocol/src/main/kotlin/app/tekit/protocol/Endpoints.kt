@@ -106,6 +106,17 @@ object Endpoints {
     const val MDM_SDK_INTERFACE = "com.iflytek.mdmservice.IMdmInterface"
     const val MDM_SDK_SILENT_INSTALL_TRANSACTION = 6
     const val MDM_SDK_SILENT_UNINSTALL_TRANSACTION = 7
+
+    /**
+     * The OEM broadcast API used by teksystemd for silent installs. The receiver's action is
+     * spelled `INSTAll`; it authorizes the request by the `package` extra, not by the sender.
+     */
+    const val MDM_SILENT_INSTALL_ACTION = "com.iflytek.mdm.intent.ACTION_SILENT_INSTAll"
+    const val MDM_SILENT_INSTALL_RECEIVER_CLASS =
+        "com.iflytek.mdmservice.receiver.MdmSilentInstallReceiver"
+
+    /** Trusted sender package in the OEM receiver's authorization list. */
+    const val MDM_INSTALL_SOURCE_PACKAGE = MDM_STORE_PACKAGE
     const val MDM_REFRESH_RECEIVER = "$MDM_SERVICE_PACKAGE/com.iflytek.mdmservice.receiver.MdmRefeshServiceData"
     const val ACTION_REFRESH_SERVICE_DATA = "com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA"
 

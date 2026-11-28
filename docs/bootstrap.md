@@ -93,7 +93,7 @@ installer 只读 `data/config/installer.json`：
 3. `network_checked`：确保 `tekrootd` 在线。每次拉起前都重新 `setprop persist.sys.cmdservice.enable enable`（`cmd_skt` 命令通道是一次性的，关闭后必须重新 arm），发送 `/data/local/tmp/tekit/current/tekrootd --token … &`（不依赖 `nohup` 等外部 applet）；`tekrootd` 启动后先 `setsid()` 脱离 `cmd_services` 的会话/进程组，再 bind 抽象 socket，启动与 bind 日志写 logcat tag `tekrootd`。teksystemd 先用 2s 做一次快速重连，失败则拉起；单次拉起后最多等 10s 连接，整体预算 30s，未上线会再次拉起。确认在线后做 bootnetwork 校验：
    `GET https://api.changyan.com:44752/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status`，TLS 用编译进 daemon 的证书（`develop/release/cert/iflytek.pem`）做固定校验，要求 `network=tekit`。失败即 `failed`（DNS/TLS 劫持没生效或对端是源站）。
 4. `mdm_written`：self MDM 记录由 `current/version.json` + 固定常量 + 编译进 daemon 的下载地址推导；`tekmdmstored`/`tekmdmserviced` 以增量 `sync`（ensureRow=self）写两个库，store 再原地隐藏 `app.tekit`（`HIDE_APP_DB` LEVEL=1/HIDING_FLAG=1）。
-5. `installing`：广播 `MdmRefeshServiceData`（`isOnlyWhiteList=true`、`syncApplist=1`、`serviceSyncWhiteUrl=true`），然后绑定 `MdmSdkService` 调用 `silentInstall(current/tekit.apk)`，每 1s 轮询安装，超时 180s。
+5. `installing`：广播 `MdmRefeshServiceData`（`isOnlyWhiteList=true`、`syncApplist=1`、`serviceSyncWhiteUrl=true`），然后向 `MdmSilentInstallReceiver` 发 `ACTION_SILENT_INSTAll`（`package=com.iflytek.mdmstore`、`path=current/tekit.apk`、`installPkg=app.tekit`），每 1s 轮询安装，超时 180s。
 6. `app_installed`：用 system Context 启动 App；等 App 采纳配置后调 `systemd.deployComplete`。
 7. `complete`：把 deploy 段清空；进程继续以运行态 daemon 存在（同一进程复用 core），App 通过 bridge 连接。
 

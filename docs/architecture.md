@@ -39,7 +39,7 @@ App ──VpnService── mihomo ── MITM（mock/reject/V7 记录）
   - AppOps `ACTIVATE_VPN`
   - always-on VPN 包与 lockdown（`Settings.Secure`，`VpnManagerService` 观察）
   - system assistant
-  - 广播、绑定 OEM `MdmSdkService`、启动 App、重启设备
+  - 广播（含 OEM silent install 通知）、启动 App、重启设备
 - **tekrootd 只做文件/DAC**：FILE 操作、fork/setuid 出 filed 与 MDM helper、透明转发 helper 帧、SHUTDOWN。它不调用任何 Android 系统服务，也不执行 `settings/appops/am/reboot`。
 - tekadbd 使用 shell UID 只做无障碍驱动与 `am start` 工程模式，不做权限写操作。
 

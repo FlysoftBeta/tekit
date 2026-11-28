@@ -2,89 +2,36 @@ package app.tekit.daemon.core
 
 import android.content.ComponentName
 import android.content.Intent
-import android.content.ServiceConnection
-import android.os.IBinder
-import android.os.Parcel
+import android.util.Log
 import app.tekit.protocol.Endpoints
-import app.tekit.protocol.ErrorCode
-import app.tekit.protocol.RpcException
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Calls `IMdmInterface.silentInstall` on the OEM mdmservice service. The service is exported and
- * permission-free, so a uid-1000 daemon binds it directly; the call itself is async on the OEM side,
- * which is why the caller polls the package manager afterwards.
+ * Requests an OEM silent install through the exported `MdmSilentInstallReceiver`.
+ *
+ * teksystemd runs from `app_process` without an ActivityManager ProcessRecord, so it cannot bind
+ * `MdmSdkService`; AMS rejects every `bindService` from the system Context. The receiver is a
+ * broadcast target and works from the same Context. It authorizes a request by the `package`
+ * extra; `com.iflytek.mdmstore` is in its fixed trusted list. The actual install is asynchronous,
+ * so callers poll the package manager.
  */
 internal class MdmSdkClient(private val system: SystemContext) {
-    suspend fun silentInstall(apkPath: String): Unit = withContext(Dispatchers.IO) {
-        val bound = bind()
-        try {
-            transactInstall(bound.binder, apkPath)
-        } finally {
-            system.unbindService(bound.connection)
-        }
-    }
-
-    private data class Bound(val connection: ServiceConnection, val binder: IBinder)
-
-    private suspend fun bind(): Bound {
-        val connected = CompletableDeferred<IBinder>()
-        val connection = object : ServiceConnection {
-            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                if (service == null) {
-                    connected.completeExceptionally(
-                        RpcException(ErrorCode.UNAVAILABLE, "the MDM SDK service returned no binder"),
-                    )
-                } else {
-                    connected.complete(service)
-                }
-            }
-
-            override fun onServiceDisconnected(name: ComponentName?) {
-                connected.completeExceptionally(RpcException(ErrorCode.DISCONNECTED, "the MDM SDK service disconnected"))
-            }
-        }
-        val intent = Intent().setComponent(component())
-        val accepted = system.bindService(intent, connection)
-        if (!accepted) {
-            throw RpcException(ErrorCode.UNAVAILABLE, "could not bind ${Endpoints.MDM_SDK_SERVICE}")
-        }
-        val binder = withTimeoutOrNull(BIND_TIMEOUT_MS) { connected.await() }
-        if (binder == null) {
-            system.unbindService(connection)
-            throw RpcException(ErrorCode.TIMEOUT, "binding the MDM SDK service timed out")
-        }
-        return Bound(connection, binder)
-    }
-
-    private fun transactInstall(binder: IBinder, apkPath: String) {
-        val data = Parcel.obtain()
-        val reply = Parcel.obtain()
-        try {
-            data.writeInterfaceToken(Endpoints.MDM_SDK_INTERFACE)
-            data.writeString(apkPath)
-            val handled = binder.transact(Endpoints.MDM_SDK_SILENT_INSTALL_TRANSACTION, data, reply, 0)
-            if (!handled) {
-                throw RpcException(ErrorCode.UNAVAILABLE, "IMdmInterface.silentInstall is not implemented")
-            }
-            reply.readException()
-        } catch (failure: RuntimeException) {
-            throw RpcException(ErrorCode.INTERNAL, "silentInstall failed: ${failure.message}", failure)
-        } finally {
-            reply.recycle()
-            data.recycle()
-        }
-    }
-
-    private fun component(): ComponentName {
-        val parts = Endpoints.MDM_SDK_SERVICE.split('/')
-        return ComponentName(parts[0], parts[1])
+    fun silentInstall(apkPath: String) {
+        val intent = Intent(Endpoints.MDM_SILENT_INSTALL_ACTION)
+            .setComponent(
+                ComponentName(
+                    Endpoints.MDM_SERVICE_PACKAGE,
+                    Endpoints.MDM_SILENT_INSTALL_RECEIVER_CLASS,
+                ),
+            )
+            .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+            .putExtra("package", Endpoints.MDM_INSTALL_SOURCE_PACKAGE)
+            .putExtra("path", apkPath)
+            .putExtra("installPkg", Endpoints.APP_PACKAGE)
+        system.sendBroadcast(intent)
+        Log.i(TAG, "requested silent install of $apkPath")
     }
 
     private companion object {
-        const val BIND_TIMEOUT_MS = 10_000L
+        const val TAG = "teksystemd-mdm"
     }
 }
