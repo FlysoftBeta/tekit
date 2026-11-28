@@ -61,7 +61,7 @@ internal class ProductRepository(private val application: Application) {
     /** Removes the MDM row from both databases, uninstalls the package and refreshes the whitelist. */
     suspend fun remove(packageName: String) {
         SystemdConnection.call(Methods.SystemdMdmRemove, PackageParams(packageName))
-        installer.uninstall(packageName)
+        SystemdConnection.call(Methods.SystemdUninstall, PackageParams(packageName))
         installer.refreshWhitelist()
     }
 

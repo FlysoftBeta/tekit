@@ -42,6 +42,13 @@ object Methods {
     val SystemdMdmUpsert = Method("systemd.mdmUpsert", MdmApp.serializer(), Unit.serializer())
     val SystemdMdmRemove = Method("systemd.mdmRemove", PackageParams.serializer(), Unit.serializer())
 
+    /** Deletes a package through PackageManager. */
+    val SystemdUninstall = Method("systemd.uninstall", PackageParams.serializer(), Unit.serializer())
+
+    /** Copies the APK to public storage, broadcasts the OEM silent-install request and waits. */
+    val SystemdMdmInstall =
+        Method("systemd.mdmInstall", MdmInstallParams.serializer(), Unit.serializer())
+
     /** Begins the App's application-list upload; the payload is gzip-compressed JSON. */
     val SystemdAppListBegin = Method("systemd.appListBegin", AppListUploadBegin.serializer(), Unit.serializer())
     val SystemdAppListChunk = Method("systemd.appListChunk", AppListUploadChunk.serializer(), Unit.serializer())
@@ -63,3 +70,11 @@ object Methods {
 }
 
 @Serializable data class PackageParams(val packageName: String)
+
+/** A locally readable APK plus the package/version PackageManager should report afterwards. */
+@Serializable
+data class MdmInstallParams(
+    val path: String,
+    val packageName: String,
+    val versionCode: Long,
+)

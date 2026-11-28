@@ -6,11 +6,12 @@ import android.content.Context
 import android.content.Intent
 import android.os.PowerManager
 import android.os.UserManager
-import android.provider.Settings
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import java.io.IOException
 import java.lang.reflect.InvocationTargetException
+import java.util.concurrent.TimeUnit
 
 /**
  * A system Context built inside app_process. It is what lets teksystemd send broadcasts, bind the
@@ -58,23 +59,10 @@ internal class SystemContext private constructor(val context: Context) {
         }
     }
 
-    fun secureString(key: String): String? = try {
-        Settings.Secure.getString(context.contentResolver, key)
-    } catch (failure: RuntimeException) {
-        throw RpcException(ErrorCode.INTERNAL, "could not read Settings.Secure.$key", failure)
-    }
+    fun secureString(key: String): String? = SettingsSecure.get(key)
 
     fun putSecureString(key: String, value: String) {
-        val written = try {
-            Settings.Secure.putString(context.contentResolver, key, value)
-        } catch (failure: SecurityException) {
-            throw RpcException(ErrorCode.PERMISSION_DENIED, "could not write Settings.Secure.$key", failure)
-        } catch (failure: RuntimeException) {
-            throw RpcException(ErrorCode.INTERNAL, "could not write Settings.Secure.$key", failure)
-        }
-        if (!written) {
-            throw RpcException(ErrorCode.INTERNAL, "Settings.Secure.$key was not written")
-        }
+        SettingsSecure.put(key, value)
     }
 
     fun isUserUnlocked(): Boolean {
@@ -84,14 +72,41 @@ internal class SystemContext private constructor(val context: Context) {
     }
 
     fun startApp() {
-        val intent = Intent(Intent.ACTION_MAIN)
-            .addCategory(Intent.CATEGORY_LAUNCHER)
-            .setComponent(mainActivity())
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        try {
-            context.startActivity(intent)
-        } catch (failure: RuntimeException) {
-            throw RpcException(ErrorCode.INTERNAL, "could not start ${Endpoints.APP_PACKAGE}: ${failure.message}", failure)
+        val component = mainActivity()
+        val command = listOf(
+            "/system/bin/am",
+            "start",
+            "-W",
+            "-n",
+            component.flattenToString(),
+            "--user",
+            Endpoints.USER_ID.toString(),
+        )
+        val process = try {
+            ProcessBuilder(command).redirectErrorStream(true).start()
+        } catch (failure: IOException) {
+            throw RpcException(ErrorCode.INTERNAL, "could not run am: ${failure.message}", failure)
+        }
+        val finished = try {
+            process.waitFor(30, TimeUnit.SECONDS)
+        } catch (failure: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (!finished) {
+            process.destroy()
+            throw RpcException(ErrorCode.TIMEOUT, "am did not start ${component.flattenToString()} within 30s")
+        }
+        val output = try {
+            process.inputStream.bufferedReader().use { it.readText() }
+        } catch (failure: IOException) {
+            throw RpcException(ErrorCode.INTERNAL, "could not read am output: ${failure.message}", failure)
+        }
+        if (process.exitValue() != 0) {
+            throw RpcException(
+                ErrorCode.INTERNAL,
+                "could not start ${component.flattenToString()}: ${output.trim()}",
+            )
         }
     }
 

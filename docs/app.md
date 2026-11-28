@@ -53,15 +53,16 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 
 1. `systemd.mdmUpsert` 写两个 MDM 数据库；
 2. App 下载或复制 APK，校验 size/md5，写入 `files/apps/<md5>.apk`；
-3. 复制到 `/data/local/tmp/tekit/apk/<md5>.apk`（0644）；
-4. 绑定 `MdmSdkService` 调 `IMdmInterface.silentInstall(path)`；
-5. 广播 `MdmRefeshServiceData`；
-6. 订阅集合加入该包。
+3. 复制到 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`，调 `systemd.mdmInstall`；
+4. teksystemd 复制到 `/sdcard/Download/tekit.apk`，向 `MdmSilentInstallReceiver` 发广播；
+5. `PackageManager` 确认版本后删除两个 APK；
+6. 广播 `MdmRefeshServiceData`；
+7. 订阅集合加入该包。
 
 卸载：
 
 1. `systemd.mdmRemove` 从两个库删除记录；
-2. 绑定 `MdmSdkService` 调 `IMdmInterface.silentUninstall(pkg)`；
+2. `systemd.uninstall` 由 teksystemd 通过 PackageManager 删除包；
 3. 广播 `MdmRefeshServiceData`；
 4. 订阅集合移除该包。
 

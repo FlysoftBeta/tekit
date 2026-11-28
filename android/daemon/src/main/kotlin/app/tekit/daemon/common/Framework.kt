@@ -1,11 +1,14 @@
 package app.tekit.daemon.common
 
+import android.content.pm.IPackageDeleteObserver
 import android.content.pm.IPackageManager
 import android.content.pm.PackageInfo
 import android.os.Build
 import android.os.ServiceManager
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Calls into system services through hidden binder interfaces, mapping their failures once. */
 internal object Framework {
@@ -35,6 +38,40 @@ internal object Framework {
         }
     }
 
+    /** Deletes a package through PackageManager; the system UID owns DELETE_PACKAGES. */
+    fun uninstall(packageName: String, userId: Int) {
+        if (packageName.isBlank()) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "package name is blank")
+        }
+        val result = intArrayOf(-1)
+        val latch = CountDownLatch(1)
+        val observer = object : IPackageDeleteObserver.Stub() {
+            override fun packageDeleted(name: String?, returnCode: Int) {
+                result[0] = returnCode
+                latch.countDown()
+            }
+        }
+        try {
+            packageManager().deletePackageAsUser(packageName, observer, userId, 0)
+        } catch (failure: SecurityException) {
+            throw RpcException(ErrorCode.PERMISSION_DENIED, "could not uninstall $packageName", failure)
+        } catch (failure: Exception) {
+            throw RpcException(ErrorCode.INTERNAL, "could not uninstall $packageName: ${failure.message}", failure)
+        }
+        val finished = try {
+            latch.await(UNINSTALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        } catch (failure: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (!finished) {
+            throw RpcException(ErrorCode.TIMEOUT, "uninstalling $packageName timed out")
+        }
+        if (result[0] != DELETE_SUCCEEDED) {
+            throw RpcException(ErrorCode.INTERNAL, "PackageManager refused to uninstall $packageName (${result[0]})")
+        }
+    }
+
     private fun packageInfo(packageName: String, userId: Int): PackageInfo {
         if (packageName.isBlank()) {
             throw RpcException(ErrorCode.BAD_REQUEST, "package name is blank")
@@ -54,4 +91,7 @@ internal object Framework {
     private fun packageManager(): IPackageManager =
         IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
             ?: throw RpcException(ErrorCode.INTERNAL, "package manager is unavailable")
+
+    private const val UNINSTALL_TIMEOUT_SECONDS = 60L
+    private const val DELETE_SUCCEEDED = 1
 }

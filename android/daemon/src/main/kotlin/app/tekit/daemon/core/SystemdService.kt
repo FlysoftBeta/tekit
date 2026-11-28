@@ -2,6 +2,8 @@ package app.tekit.daemon.core
 
 import android.os.SystemClock
 import app.tekit.daemon.common.DaemonEnv
+import app.tekit.daemon.common.Framework
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PingResult
@@ -27,11 +29,15 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         on(Methods.SystemdReboot) { runtime.system.reboot() }
         on(Methods.SystemdMdmUpsert) {
             runtime.mdm.upsert(it)
-            Unit
         }
         on(Methods.SystemdMdmRemove) {
             runtime.mdm.remove(it.packageName)
-            Unit
+        }
+        on(Methods.SystemdUninstall) {
+            Framework.uninstall(it.packageName, Endpoints.USER_ID)
+        }
+        on(Methods.SystemdMdmInstall) {
+            runtime.sdk.install(it.path, it.packageName, it.versionCode)
         }
         on(Methods.SystemdAppListBegin) { runtime.appList.begin(it) }
         on(Methods.SystemdAppListChunk) { runtime.appList.chunk(it) }

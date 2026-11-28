@@ -8,7 +8,7 @@ tekit 是一个 Android 设备管理与玩机工具箱：Jetpack Compose App、�
 
 | 组件 | 运行位置 | 身份 | 职责 |
 | --- | --- | --- | --- |
-| App | Android，应用 UID | 普通应用 | Compose UI、应用列表与订阅、VPN/MITM 网络模块、权限页、自更新入口、silentInstall/silentUninstall |
+| App | Android，应用 UID | 普通应用 | Compose UI、应用列表与订阅、VPN/MITM 网络模块、权限页、自更新入口、silentInstall/卸载 |
 | `teksystemd` | `app_process`，uid 1000 | 由工程模式 shell 启动 | 系统侧决策中心：所有 Android 权限操作、App 桥、部署（tekboot）、运行期（tekdaemon）、MDM 编排、应用列表落库、自更新 |
 | `teksystemd` entry: `tekboot` | 同上 | 同上 | 部署期：网络校验、写 MDM、触发安装、启动 App、等待交接 |
 | `teksystemd` entry: `tekdaemon` | 同上 | 同上 | 运行期：无状态决策（状态在 App）、权限守卫、MDM/列表/更新服务 |
@@ -35,11 +35,11 @@ App ──VpnService── mihomo ── MITM（mock/reject/V7 记录）
 ## 权限归属
 
 - **Android Permission 相关工作全部在 teksystemd**：UID 1000 在 system_server 侧权限很大，使用 system Context + hidden API 完成：
-  - 无障碍设置（`Settings.Secure`）
+  - 无障碍设置（`Settings.Secure`，通过 settings provider 的外部 `IContentProvider.call`）
   - AppOps `ACTIVATE_VPN`
   - always-on VPN 包与 lockdown（`Settings.Secure`，`VpnManagerService` 观察）
   - system assistant
-  - 广播（含 OEM silent install 通知）、启动 App、重启设备
+  - 广播（含 OEM silent install 通知）、启动 App（`/system/bin/am start -W`）、重启设备
 - **tekrootd 只做文件/DAC**：FILE 操作、fork/setuid 出 filed 与 MDM helper、透明转发 helper 帧、SHUTDOWN。它不调用任何 Android 系统服务，也不执行 `settings/appops/am/reboot`。
 - tekadbd 使用 shell UID 只做无障碍驱动与 `am start` 工程模式，不做权限写操作。
 
@@ -95,7 +95,7 @@ App 是运行期状态的 source of truth：配置、订阅集合、V7 请求记
 
 - 数据源：App 自己维护的订阅集合、PackageManager 已安装集合、catalogs（可空，取最高 versionCode）、本地导入 APK。**不读 MDM 数据库**。
 - “更新应用列表”按钮：appnetwork 先探测 bootnetwork；存在时通过其 WebSocket `passthrough` 原样取回真实源站响应（避免 bootnetwork 的二次处理、尊重 App 本地设置），不存在或返回无效数据则视为无 bootnetwork 直接访问源站。响应归一化后 gzip 上传给 tekdaemon，由一个 SQLite 事务（两个库各一个事务）按包名增量同步 `APP_INFO` 并保留 tekit 自己的条目，然后广播刷新。
-- 卸载按钮：从 MDM 移除记录并调用 `IMdmInterface.silentUninstall`。
+- 卸载按钮：从 MDM 移除记录并调用 `systemd.uninstall`（teksystemd 用 PackageManager 删除包）。
 
 ## network 模块
 

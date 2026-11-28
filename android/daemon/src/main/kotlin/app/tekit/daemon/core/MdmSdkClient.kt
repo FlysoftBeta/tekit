@@ -3,29 +3,42 @@ package app.tekit.daemon.core
 import android.content.ComponentName
 import android.content.Intent
 import android.util.Log
+import app.tekit.daemon.common.Framework
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
  * Requests an OEM silent install through the exported `MdmSilentInstallReceiver`.
  *
  * teksystemd runs from `app_process` without an ActivityManager ProcessRecord, so it cannot bind
- * `MdmSdkService`; AMS rejects every `bindService` from the system Context. The receiver is a
- * broadcast target and works from the same Context. It authorizes a request by the `package`
- * extra; `com.iflytek.mdmstore` is in its fixed trusted list.
+ * OEM services; the receiver is a broadcast target and works from the same Context. It authorizes
+ * a request by the `package` extra; `com.iflytek.mdmstore` is in its fixed trusted list.
  *
- * The receiver runs as the mdmservice UID and cannot read `/data/local/tmp`, so the APK is copied
- * to public storage before the request. The install itself is asynchronous; callers poll the
- * package manager.
+ * The receiver runs as the mdmservice UID and cannot read `/data/local/tmp`, so every install is
+ * staged at `/sdcard/Download/tekit.apk`. The boot and self-update callers poll PackageManager and
+ * remove the copy; [install] does that for the App's normal installs.
  */
 internal class MdmSdkClient(private val system: SystemContext) {
     suspend fun silentInstall(apkPath: String) = withContext(Dispatchers.IO) {
-        val published = publish(File(apkPath))
+        request(publish(File(apkPath)))
+    }
+
+    /** Used by the App's normal install path: stage, broadcast, wait for PackageManager, remove. */
+    suspend fun install(apkPath: String, packageName: String, versionCode: Long) =
+        withContext(Dispatchers.IO) {
+            val published = publish(File(apkPath))
+            request(published)
+            awaitInstalled(packageName, versionCode)
+            removePublishedApk()
+        }
+
+    private fun request(published: File) {
         val intent = Intent(Endpoints.MDM_SILENT_INSTALL_ACTION)
             .setComponent(
                 ComponentName(
@@ -70,7 +83,37 @@ internal class MdmSdkClient(private val system: SystemContext) {
         }
     }
 
+    private suspend fun awaitInstalled(packageName: String, versionCode: Long) {
+        val deadline = System.currentTimeMillis() + INSTALL_TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline) {
+            val installed = try {
+                Framework.versionCode(packageName, Endpoints.USER_ID).toLong()
+            } catch (failure: RpcException) {
+                -1L
+            }
+            if (installed >= versionCode) {
+                return
+            }
+            delay(INSTALL_POLL_MS)
+        }
+        throw RpcException(
+            ErrorCode.TIMEOUT,
+            "silentInstall did not install $packageName $versionCode within " +
+                "${INSTALL_TIMEOUT_MS / 1000}s",
+        )
+    }
+
+    /** Removes the public copy after PackageManager reports the installed version. */
+    fun removePublishedApk() {
+        val apk = File(Endpoints.PUBLIC_APK_PATH)
+        if (apk.exists() && !apk.delete()) {
+            Log.w(TAG, "could not remove ${apk.absolutePath}")
+        }
+    }
+
     private companion object {
         const val TAG = "teksystemd-mdm"
+        const val INSTALL_TIMEOUT_MS = 120_000L
+        const val INSTALL_POLL_MS = 1_000L
     }
 }

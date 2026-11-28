@@ -57,6 +57,7 @@ internal class Tekboot(
         val manifest = Release.manifestOrThrow()
         val installedVersion = installedVersionCode()
         if (installedVersion >= manifest.versionCode) {
+            runtime.sdk.removePublishedApk()
             if (record.status.phase == DeployPhase.COMPLETE) {
                 // A previous run finished everything except clearing the deployment input.
                 runtime.deploy.complete()
@@ -111,7 +112,10 @@ internal class Tekboot(
             } catch (failure: RpcException) {
                 -1
             }
-            if (installed >= versionCode) return
+            if (installed >= versionCode) {
+                runtime.sdk.removePublishedApk()
+                return
+            }
             delay(INSTALL_POLL_MS)
         }
         throw RpcException(

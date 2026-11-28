@@ -222,10 +222,12 @@ internal class Updater(
         try {
             sdk.silentInstall(Endpoints.CURRENT_APK)
             awaitVersionCode(persisted.versionCode)
+            sdk.removePublishedApk()
             setStatus(UpdatePhase.COMPLETE, null, persisted.versionCode, persisted.versionName)
             system.startApp()
         } catch (failure: RpcException) {
             if (installedVersionCode() >= persisted.versionCode) {
+                sdk.removePublishedApk()
                 setStatus(UpdatePhase.COMPLETE, null, persisted.versionCode, persisted.versionName)
                 system.startApp()
                 return
