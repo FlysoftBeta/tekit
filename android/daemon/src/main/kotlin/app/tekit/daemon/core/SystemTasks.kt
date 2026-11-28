@@ -62,8 +62,8 @@ internal object SystemTasks {
     @Suppress("DEPRECATION")
     private fun toRecentTask(info: ActivityManager.RecentTaskInfo, wallOffset: Long): RecentTask? {
         if (intField(info, "userId") != Endpoints.USER_ID) return null
-        val base = info.baseActivity ?: info.baseIntent?.component
-        val packageName = base?.packageName ?: info.baseIntent?.`package` ?: return null
+        val base = info.baseActivity ?: info.baseIntent.component
+        val packageName = base?.packageName ?: info.baseIntent.`package` ?: return null
         val taskId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) info.taskId else info.persistentId
         val running = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) info.isRunning else info.id != -1
         val description = info.taskDescription
