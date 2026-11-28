@@ -35,6 +35,9 @@ object Endpoints {
     const val SYSTEMD_SCRIPT = "$CURRENT_DIR/teksystemd"
     const val VERSION_PATH = "$CURRENT_DIR/version.json"
 
+    /** Public copy of the APK that the OEM mdmservice can read for silentInstall. */
+    const val PUBLIC_APK_PATH = "/sdcard/Download/tekit.apk"
+
     /** The single deployment record: `deploy` input + `status`, written by installer/daemons. */
     const val DEPLOY_STATE_PATH = "$STATE_DIR/deploy.json"
 

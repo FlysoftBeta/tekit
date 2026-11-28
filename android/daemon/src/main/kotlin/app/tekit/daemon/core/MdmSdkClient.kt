@@ -4,6 +4,12 @@ import android.content.ComponentName
 import android.content.Intent
 import android.util.Log
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.RpcException
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Requests an OEM silent install through the exported `MdmSilentInstallReceiver`.
@@ -11,11 +17,15 @@ import app.tekit.protocol.Endpoints
  * teksystemd runs from `app_process` without an ActivityManager ProcessRecord, so it cannot bind
  * `MdmSdkService`; AMS rejects every `bindService` from the system Context. The receiver is a
  * broadcast target and works from the same Context. It authorizes a request by the `package`
- * extra; `com.iflytek.mdmstore` is in its fixed trusted list. The actual install is asynchronous,
- * so callers poll the package manager.
+ * extra; `com.iflytek.mdmstore` is in its fixed trusted list.
+ *
+ * The receiver runs as the mdmservice UID and cannot read `/data/local/tmp`, so the APK is copied
+ * to public storage before the request. The install itself is asynchronous; callers poll the
+ * package manager.
  */
 internal class MdmSdkClient(private val system: SystemContext) {
-    fun silentInstall(apkPath: String) {
+    suspend fun silentInstall(apkPath: String) = withContext(Dispatchers.IO) {
+        val published = publish(File(apkPath))
         val intent = Intent(Endpoints.MDM_SILENT_INSTALL_ACTION)
             .setComponent(
                 ComponentName(
@@ -25,10 +35,39 @@ internal class MdmSdkClient(private val system: SystemContext) {
             )
             .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
             .putExtra("package", Endpoints.MDM_INSTALL_SOURCE_PACKAGE)
-            .putExtra("path", apkPath)
+            .putExtra("path", published.absolutePath)
             .putExtra("installPkg", Endpoints.APP_PACKAGE)
         system.sendBroadcast(intent)
-        Log.i(TAG, "requested silent install of $apkPath")
+        Log.i(TAG, "requested silent install of ${published.absolutePath}")
+    }
+
+    private fun publish(source: File): File {
+        val target = File(Endpoints.PUBLIC_APK_PATH)
+        val directory = target.parentFile
+            ?: throw RpcException(ErrorCode.IO_ERROR, "no directory for ${Endpoints.PUBLIC_APK_PATH}")
+        try {
+            if (source.canonicalFile == target.canonicalFile) {
+                return target
+            }
+            if (!directory.isDirectory && !directory.mkdirs()) {
+                throw IOException("could not create ${directory.absolutePath}")
+            }
+            source.copyTo(target, overwrite = true)
+            try {
+                if (!target.setReadable(true, false)) {
+                    Log.w(TAG, "could not make ${target.absolutePath} world-readable")
+                }
+            } catch (failure: RuntimeException) {
+                Log.w(TAG, "could not make ${target.absolutePath} world-readable: ${failure.message}")
+            }
+            return target
+        } catch (failure: IOException) {
+            throw RpcException(
+                ErrorCode.IO_ERROR,
+                "could not copy $source to $target: ${failure.message}",
+                failure,
+            )
+        }
     }
 
     private companion object {
