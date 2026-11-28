@@ -21,7 +21,7 @@
     <string name="daemon_status_disconnected">未连接</string>
     <string name="daemon_status_connected">已连接</string>
     <string name="home_apps_title">应用</string>
-    <string name="home_apps_summary">共 %1$d 个 · 托管 %2$d 个</string>
+    <string name="home_apps_summary">共 %1$d 个 · 已接入 %2$d 个</string>
     <string name="home_apps_loading">正在加载…</string>
 
     <string name="apps_title">应用</string>
@@ -32,32 +32,32 @@
     <string name="apps_loading">正在加载…</string>
     <string name="apps_empty">没有可用的应用</string>
     <string name="apps_catalog_error">无法读取应用目录：%1$s</string>
-    <string name="apps_managed_error">无法读取托管列表：%1$s</string>
+    <string name="apps_subscription_error">无法读取订阅集合：%1$s</string>
     <string name="apps_installed_version">已安装 %1$s（%2$d）</string>
     <string name="apps_not_installed">未安装</string>
-    <string name="apps_candidate_version">可接入 %1$s（%2$d）</string>
+    <string name="apps_available_version">可用 %1$s（%2$d）</string>
     <string name="apps_source">来源：%1$s</string>
     <string name="apps_source_catalog">目录</string>
     <string name="apps_source_local">本地 APK</string>
-    <string name="apps_source_mdm">MDM 托管</string>
+    <string name="apps_source_subscribed">已订阅</string>
     <string name="apps_source_installed">已安装</string>
     <string name="apps_busy">处理中…</string>
     <string name="apps_subscribe">接入</string>
     <string name="apps_update">更新</string>
-    <string name="apps_remove">移除</string>
+    <string name="apps_remove">卸载</string>
     <string name="apps_subscribed">%1$s 已接入</string>
-    <string name="apps_unsubscribed">%1$s 已移除</string>
+    <string name="apps_unsubscribed">%1$s 已卸载</string>
     <string name="apps_updated">%1$s 已更新</string>
     <string name="apps_daemon_required">连接 Daemon 后才能管理应用</string>
     <string name="apps_restart_hint">应用列表变更后需重启设备生效</string>
     <string name="apps_imported">已导入 %1$s</string>
-    <string name="apps_managed">托管中</string>
+    <string name="apps_subscribed_state">已订阅</string>
     <string name="apps_no_subscription">仅本机安装，没有可接入的下载信息</string>
 
     <string name="apps_update_list_title">应用列表</string>
     <string name="apps_update_list_action">更新应用列表</string>
     <string name="apps_update_list_running">正在更新…</string>
-    <string name="apps_update_list_synced">已同步 %1$d 条（新增 %2$d、删除 %3$d、丢弃 %4$d）</string>
+    <string name="apps_update_list_synced">已同步 %1$d 条（新增 %2$d、更新 %3$d、删除 %4$d；两库 %5$d/%6$d 行；丢弃 %7$d）</string>
     <string name="apps_update_list_no_record">没有可用的查询记录：请先让 MDM 客户端发起一次应用列表查询</string>
     <string name="apps_update_list_read_failed">无法读取查询记录</string>
     <string name="apps_update_list_http_error">查询失败：服务器返回 %1$d</string>
@@ -65,7 +65,6 @@
     <string name="apps_update_list_parse_error">响应解析失败：%1$s</string>
     <string name="apps_update_list_missing_list">响应里没有应用列表</string>
     <string name="apps_update_list_empty_list">响应里的应用列表为空</string>
-    <string name="apps_update_list_write_failed">无法写入应用列表文件</string>
     <string name="apps_update_list_daemon_required">连接 Daemon 后才能同步应用列表</string>
 
     <string name="settings_title">设置</string>
@@ -132,9 +131,8 @@
     <string name="activation_need_accessibility">请先启用 tekit 的无障碍服务</string>
     <string name="activation_no_engineer_mode">这台设备没有工程模式界面，只能手动启动 Daemon</string>
     <string name="activation_opening">正在打开工程模式…</string>
-    <string name="activation_open_debug_log">正在点击 DEBUG&amp;LOG…</string>
     <string name="activation_open_adb_shell">正在点击 Adb Shell…</string>
-    <string name="activation_enter_script">正在输入启动脚本…</string>
+    <string name="activation_enter_command">正在输入启动命令…</string>
     <string name="activation_press_start">正在点击 START…</string>
     <string name="activation_waiting_eng">正在等待 Daemon 连接…</string>
     <string name="activation_done">Daemon 已连接</string>

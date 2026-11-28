@@ -9,4 +9,3 @@ certs/
 apps/
 data/
 **/data/
-**/uiautomator/out/

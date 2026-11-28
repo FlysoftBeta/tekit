@@ -45,7 +45,7 @@ internal fun AppsScreen(apps: AppListViewModel) {
     LaunchedEffect(Unit) { apps.refreshLocal() }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) apps.refreshInstalled()
+            if (event == Lifecycle.Event.ON_RESUME) apps.refreshLocal()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -80,10 +80,10 @@ internal fun AppsScreen(apps: AppListViewModel) {
                 )
             }
         }
-        state.mdmError?.let { error ->
+        state.subscriptionError?.let { error ->
             item {
                 Text(
-                    text = stringResource(R.string.apps_managed_error, error.message),
+                    text = stringResource(R.string.apps_subscription_error, error.message),
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -203,6 +203,7 @@ private fun AppRow(
     val busy = app.packageName in state.busy
     val enabled = !busy && daemonConnected
     val installed = app.installed
+    val available = app.available
     val context = androidx.compose.ui.platform.LocalContext.current
     val sourcesText = app.sources.joinToString(" · ") { context.getString(it.label) }
     OutlinedCard(Modifier.fillMaxWidth()) {
@@ -217,7 +218,7 @@ private fun AppRow(
                 AppIcon(app)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = installed?.label?.takeIf { it.isNotBlank() } ?: app.name,
+                        text = app.name,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleSmall,
@@ -247,23 +248,25 @@ private fun AppRow(
                 },
                 style = MaterialTheme.typography.bodySmall,
             )
-            Text(
-                text = stringResource(R.string.apps_candidate_version, app.versionName, app.versionCode),
-                style = MaterialTheme.typography.bodySmall,
-            )
+            if (available != null) {
+                Text(
+                    text = stringResource(R.string.apps_available_version, available.versionName, available.versionCode),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             Text(
                 text = stringResource(R.string.apps_source, sourcesText),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )
-            if (app.managed) {
+            if (app.subscribed) {
                 Text(
-                    text = stringResource(R.string.apps_managed),
+                    text = stringResource(R.string.apps_subscribed_state),
                     color = MaterialTheme.colorScheme.primary,
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            if (action == AppAction.NONE) {
+            if (action == AppAction.NONE && available == null && !app.subscribed) {
                 Text(
                     text = stringResource(R.string.apps_no_subscription),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

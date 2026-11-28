@@ -25,7 +25,7 @@ void tk_buf_clear(tk_buf *buf) {
 }
 
 static int tk_buf_reserve(tk_buf *buf, size_t extra) {
-    if (extra > TK_MAX_MESSAGE || buf->len > TK_MAX_MESSAGE - extra) {
+    if (extra > TK_MAX_RESPONSE || buf->len > TK_MAX_RESPONSE - extra) {
         return -1;
     }
     size_t needed = buf->len + extra;
@@ -34,8 +34,8 @@ static int tk_buf_reserve(tk_buf *buf, size_t extra) {
     }
     size_t cap = buf->cap == 0 ? 256 : buf->cap;
     while (cap < needed) {
-        if (cap > TK_MAX_MESSAGE / 2) {
-            cap = TK_MAX_MESSAGE;
+        if (cap > TK_MAX_RESPONSE / 2) {
+            cap = TK_MAX_RESPONSE;
             break;
         }
         cap *= 2;
@@ -221,7 +221,7 @@ static int tk_recv(int fd, void *data, size_t length) {
 }
 
 int tk_send_frame(int fd, const void *data, size_t length) {
-    if (length == 0 || length > TK_MAX_MESSAGE) {
+    if (length == 0 || length > TK_MAX_RESPONSE) {
         return -1;
     }
     uint8_t header[4] = {
@@ -276,7 +276,7 @@ static int tk_read_frame_header(int fd, int timeout_ms, size_t max_length, tk_bu
 }
 
 int tk_read_frame_limited(int fd, tk_buf *buf, int timeout_ms, size_t max_length) {
-    size_t limit = max_length < TK_MAX_MESSAGE ? max_length : TK_MAX_MESSAGE;
+    size_t limit = max_length < TK_MAX_RESPONSE ? max_length : TK_MAX_RESPONSE;
     return tk_read_frame_header(fd, timeout_ms, limit, buf);
 }
 

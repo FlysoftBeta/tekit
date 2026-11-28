@@ -2,7 +2,7 @@ package app.tekit.protocol
 
 /** Fixed rendezvous points shared by every process. */
 object Endpoints {
-    const val PROTOCOL_VERSION = 2
+    const val PROTOCOL_VERSION = 3
 
     const val APP_PACKAGE = "app.tekit"
     const val BRIDGE_AUTHORITY = "app.tekit.bridge"
@@ -24,7 +24,10 @@ object Endpoints {
     /** The release the updater replaced last; kept for rollback. */
     const val PREVIOUS_DIR = "$TEKIT_DIR/previous"
 
-    /** Everything writable at runtime. Owned by uid 2000 so rootd can write it for systemd. */
+    /**
+     * Runtime state only: deployment status, temporary update status, the rootd token and short
+     * lived upload files. There is deliberately no configuration here.
+     */
     const val STATE_DIR = "$TEKIT_DIR/state"
 
     const val CURRENT_APK = "$CURRENT_DIR/tekit.apk"
@@ -32,28 +35,48 @@ object Endpoints {
     const val SYSTEMD_SCRIPT = "$CURRENT_DIR/teksystemd"
     const val VERSION_PATH = "$CURRENT_DIR/version.json"
 
-    /** Pushed by the boot installer; read by teksystemd. */
-    const val BOOTSTRAP_CONFIG_PATH = "$STATE_DIR/bootstrap.json"
+    /** The single deployment record: `deploy` input + `status`, written by installer/daemons. */
+    const val DEPLOY_STATE_PATH = "$STATE_DIR/deploy.json"
 
-    /** Written by teksystemd during bootstrap; polled by the boot installer. */
-    const val STATE_PATH = "$STATE_DIR/state.json"
+    /** Temporary self-update state; survives a daemon restart in the middle of a switch. */
+    const val UPDATE_STATE_PATH = "$STATE_DIR/update.json"
 
     /** Rootd control token shared across teksystemd restarts. */
     const val TOKEN_PATH = "$STATE_DIR/token"
 
-    /** Extracted update package before it is verified. */
-    const val UPDATE_INCOMING_PATH = "$STAGING_DIR/incoming.tar.zst"
+    /** Temporary gzip upload of the App's normalised application list. */
+    const val APP_LIST_TMP_PATH = "$STATE_DIR/applist.tmp.gz"
 
-    const val UI_AUTOMATOR_JAR_PATH = "$TEKIT_DIR/ui.jar"
-    const val UI_DUMP_PATH = "$TEKIT_DIR/ui.xml"
+    /** Backup directory for state formats that cannot be migrated in place. */
+    const val STATE_BACKUP_DIR = "$STATE_DIR/backup"
+
+    /** Legacy files from 0.15 that are migrated into [DEPLOY_STATE_PATH] once. */
+    const val LEGACY_BOOTSTRAP_CONFIG_PATH = "$STATE_DIR/bootstrap.json"
+    const val LEGACY_STATE_PATH = "$STATE_DIR/state.json"
 
     const val SYSTEMD_LOCK_NAME = "teksystemd"
+    const val ADBD_LOCK_NAME = "tekadbd"
     const val ROOTD_SOCKET_NAME = "tekrootd"
 
     const val APP_PROCESS = "/system/bin/app_process"
-    const val SYSTEMD_MAIN = "app.tekit.daemon.systemd.SystemdMain"
+
+    /** teksystemd entrypoints, split by responsibility. */
+    const val TEKBOOT_MAIN = "app.tekit.daemon.boot.TekbootMain"
+    const val TEKDAEMON_MAIN = "app.tekit.daemon.daemon.TekdaemonMain"
+
+    /** The shell-uid bootstrap helper that drives the engineering-mode UI. */
+    const val TEKADBD_MAIN = "app.tekit.daemon.adbd.TekAdbdMain"
+
     const val STORE_HELPER_MAIN = "app.tekit.daemon.helper.StoreDbHelper"
     const val SERVICE_HELPER_MAIN = "app.tekit.daemon.helper.ServiceDbHelper"
+
+    /** Arguments of the `teksystemd` launcher script. */
+    const val SYSTEMD_BOOT_ARG = "boot"
+    const val SYSTEMD_DAEMON_ARG = "daemon"
+
+    /** Commands typed into the engineering-mode shell. */
+    const val ENGINEER_BOOT_COMMAND = "sh $SYSTEMD_SCRIPT boot"
+    const val ENGINEER_DAEMON_COMMAND = "sh $SYSTEMD_SCRIPT daemon"
 
     const val MDM_STORE_PACKAGE = "com.iflytek.mdmstore"
     const val MDM_SERVICE_PACKAGE = "com.iflytek.mdmservice"
@@ -63,7 +86,13 @@ object Endpoints {
     const val NETWORK_PRIVATE_PORT = 44752
     const val NETWORK_HOST = "api.changyan.com"
     const val NETWORK_STATUS_URL = "https://$NETWORK_HOST:$NETWORK_PRIVATE_PORT$PRIVATE_API_PATH/status"
+    const val NETWORK_PASSTHROUGH_URL = "wss://$NETWORK_HOST:$NETWORK_PRIVATE_PORT$PRIVATE_API_PATH/passthrough"
     const val NETWORK_STATUS_REQUIRED_NETWORK = "tekit"
+    const val NETWORK_ROLE_BOOT = "boot"
+    const val NETWORK_ROLE_DEVICE = "device"
+
+    /** MDM cloud endpoint that carries the application list. */
+    const val MDM_APP_LIST_URL = "https://$NETWORK_HOST/mdm/dev/queryApplicationByConditionV7"
 
     const val MDM_STORE_DB = "/data/user/0/$MDM_STORE_PACKAGE/databases/mdm_store.db"
     const val MDM_SERVICE_DB = "/data/user/0/$MDM_SERVICE_PACKAGE/databases/mdm_db"
@@ -71,6 +100,7 @@ object Endpoints {
     const val MDM_SDK_SERVICE = "$MDM_SERVICE_PACKAGE/com.iflytek.mdmservice.service.MdmSdkService"
     const val MDM_SDK_INTERFACE = "com.iflytek.mdmservice.IMdmInterface"
     const val MDM_SDK_SILENT_INSTALL_TRANSACTION = 6
+    const val MDM_SDK_SILENT_UNINSTALL_TRANSACTION = 7
     const val MDM_REFRESH_RECEIVER = "$MDM_SERVICE_PACKAGE/com.iflytek.mdmservice.receiver.MdmRefeshServiceData"
     const val ACTION_REFRESH_SERVICE_DATA = "com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA"
 

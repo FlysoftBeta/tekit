@@ -8,13 +8,16 @@ const test = require('node:test');
 const zlib = require('node:zlib');
 
 const {
-    BOOTSTRAP_COMMAND,
-    BOOTSTRAP_TIMEOUT_SEC,
-    ENGINEER_ACTIVITY,
+    ADB_WAIT_TIMEOUT_SEC,
+    DEPLOY_POLL_INTERVAL_MS,
+    DEPLOY_RECORD_VERSION,
+    DEPLOY_STARTING_DETAIL,
+    DEPLOY_STARTING_PHASE,
+    DEPLOY_TIMEOUT_SEC,
     REMOTE_APK,
-    REMOTE_BOOTSTRAP_CONFIG,
-    REMOTE_BOOTSTRAP_SCRIPT,
+    REMOTE_BACKUP_DIR,
     REMOTE_CURRENT_DIR,
+    REMOTE_DEPLOY,
     REMOTE_DIR,
     REMOTE_PREVIOUS_DIR,
     REMOTE_ROOTD,
@@ -22,27 +25,34 @@ const {
     REMOTE_STATE_DIR,
     REMOTE_SYSTEMD,
     REMOTE_TOKEN,
-    REMOTE_UI_JAR,
     REMOTE_VERSION,
-    bootstrapConfig,
-    bootstrapScript,
+    TEKADBD_MAIN,
+    TEKADBD_START_COMMAND,
+    createToken,
+    deployRecord,
     deviceAbi,
     extractApkEntry,
-    localSelfApp,
     prepareRemoteDir,
+    readDeviceInfo,
     releaseManifest,
     run,
     teksystemdScript,
-    token,
     waitForSingleDevice,
 } = require('../src/pipeline');
 
 const ANALYSIS = {
-    versionCode: 15,
-    versionName: '0.15.0',
+    versionCode: 16,
+    versionName: '0.16.0',
     size: 4096,
     md5: 'a'.repeat(32),
     signature: 'b'.repeat(32),
+};
+
+const APP_CONFIG = {
+    catalogs: ['https://catalog.example/api/v1/manifest'],
+    download: { scheme: 'http', host: 'dl.example', pathPrefix: '/apk/' },
+    mitm: { certs: [{ hostPattern: '*.changyan.com', pem: 'PEM' }] },
+    mocks: { teaManage: false, userStrategy: true, devStrategy: true, wobSite: true, appSite: true },
 };
 
 function tempDir(t) {
@@ -51,7 +61,7 @@ function tempDir(t) {
     return dir;
 }
 
-// Minimal ZIP writer: the installer only needs the asset entry, not a valid APK.
+// Minimal ZIP writer: the installer only needs the rootd asset, not a valid APK.
 function makeZip(entries) {
     const localParts = [];
     const centralParts = [];
@@ -115,9 +125,11 @@ const PROPS = {
 };
 
 class FakeAdb {
-    constructor({ phases = [] } = {}) {
+    constructor({ phases = [], files = {} } = {}) {
         this.serial = 'SERIAL1';
         this.phases = phases;
+        this.files = files;
+        this.started = false;
         this.stateReads = 0;
         this.commands = [];
         this.pushes = [];
@@ -152,15 +164,27 @@ class FakeAdb {
 
     async shell(command) {
         this.commands.push(command);
-        if (command.startsWith('cat ')) {
-            const status = this.stateAt();
-            if (status === null) {
-                return { code: 0, stdout: '', stderr: '' };
-            }
-            return { code: 0, stdout: JSON.stringify({ ...status, updatedAt: Date.now() }), stderr: '' };
+        if (command === TEKADBD_START_COMMAND) {
+            this.started = true;
+            return { code: 0, stdout: '', stderr: '' };
         }
-        if (command.includes('uiautomator runtest')) {
-            return { code: 0, stdout: 'OK (1 test)', stderr: '' };
+        if (command.startsWith('cat ')) {
+            const remote = command.slice('cat '.length).replace(/ 2>\/dev\/null$/, '');
+            if (remote === REMOTE_DEPLOY && this.started) {
+                const status = this.stateAt();
+                if (status === null) {
+                    return { code: 0, stdout: '', stderr: '' };
+                }
+                return {
+                    code: 0,
+                    stdout: JSON.stringify({ version: 1, deploy: null, status: { ...status, updatedAt: 1 } }),
+                    stderr: '',
+                };
+            }
+            if (this.files[remote] !== undefined) {
+                return { code: 0, stdout: this.files[remote], stderr: '' };
+            }
+            return { code: 0, stdout: '', stderr: '' };
         }
         return { code: 0, stdout: '', stderr: '' };
     }
@@ -186,95 +210,90 @@ function pushed(fake, remote) {
     return found[0].content;
 }
 
-test('the engineering mode activity and bootstrap timing are fixed', () => {
-    assert.equal(ENGINEER_ACTIVITY, 'com.sprd.engineermode/.EngineerModeActivity');
-    assert.equal(BOOTSTRAP_TIMEOUT_SEC, 1800);
-    assert.equal(BOOTSTRAP_COMMAND, 'sh /data/local/tmp/tekit/bootstrap.sh');
+async function runFixture(t, options = {}) {
+    const dir = tempDir(t);
+    const apk = apkFixture(dir);
+    const logs = [];
+    const fake = new FakeAdb(options.fake);
+    const status = await run({ appConfig: options.appConfig ?? APP_CONFIG }, {
+        discovery: fakeDiscovery(),
+        adb: fake,
+        localApk: apk,
+        apkAnalysis: ANALYSIS,
+        log: (message) => logs.push(message),
+        pollIntervalMs: 1,
+        ...options.run,
+    });
+    return { fake, logs, status, apk };
+}
+
+test('timeouts, poll interval and the starting status are fixed', () => {
+    assert.equal(ADB_WAIT_TIMEOUT_SEC, 120);
+    assert.equal(DEPLOY_TIMEOUT_SEC, 1800);
+    assert.equal(DEPLOY_POLL_INTERVAL_MS, 1000);
+    assert.equal(DEPLOY_RECORD_VERSION, 1);
+    assert.equal(DEPLOY_STARTING_PHASE, 'starting');
+    assert.equal(DEPLOY_STARTING_DETAIL, 'installer deployed');
 });
 
-test('the deployment layout is the plan-015 release layout', () => {
+test('the deployment layout is the plan-016 release layout', () => {
     assert.equal(REMOTE_DIR, '/data/local/tmp/tekit');
     assert.equal(REMOTE_CURRENT_DIR, '/data/local/tmp/tekit/current');
     assert.equal(REMOTE_STAGING_DIR, '/data/local/tmp/tekit/staging');
     assert.equal(REMOTE_STATE_DIR, '/data/local/tmp/tekit/state');
     assert.equal(REMOTE_PREVIOUS_DIR, '/data/local/tmp/tekit/previous');
+    assert.equal(REMOTE_BACKUP_DIR, '/data/local/tmp/tekit/state/backup');
     assert.equal(REMOTE_APK, '/data/local/tmp/tekit/current/tekit.apk');
     assert.equal(REMOTE_ROOTD, '/data/local/tmp/tekit/current/tekrootd');
     assert.equal(REMOTE_SYSTEMD, '/data/local/tmp/tekit/current/teksystemd');
     assert.equal(REMOTE_VERSION, '/data/local/tmp/tekit/current/version.json');
-    assert.equal(REMOTE_BOOTSTRAP_CONFIG, '/data/local/tmp/tekit/state/bootstrap.json');
     assert.equal(REMOTE_TOKEN, '/data/local/tmp/tekit/state/token');
-    assert.equal(REMOTE_BOOTSTRAP_SCRIPT, '/data/local/tmp/tekit/bootstrap.sh');
-    assert.equal(REMOTE_UI_JAR, '/data/local/tmp/tekit/ui.jar');
+    assert.equal(REMOTE_DEPLOY, '/data/local/tmp/tekit/state/deploy.json');
 });
 
-test('teksystemd is the fixed launcher script of the Kotlin daemon', () => {
+test('teksystemd dispatches boot|daemon and execs the Kotlin entrypoint', () => {
     assert.equal(
         teksystemdScript(),
         '#!/system/bin/sh\n' +
+        'main=app.tekit.daemon.daemon.TekdaemonMain\n' +
+        '[ "$1" = boot ] && { main=app.tekit.daemon.boot.TekbootMain; shift; }\n' +
         'exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tekit.apk ' +
-        '/system/bin --nice-name=teksystemd app.tekit.daemon.systemd.SystemdMain "$@"\n',
+        '/system/bin --nice-name=teksystemd "$main" "$@"\n',
     );
 });
 
-test('bootstrap.sh execs teksystemd with --bootstrap', () => {
+test('tekadbd is started detached from the pushed APK', () => {
+    assert.equal(TEKADBD_MAIN, 'app.tekit.daemon.adbd.TekAdbdMain');
     assert.equal(
-        bootstrapScript(),
-        '#!/system/bin/sh\nexec sh /data/local/tmp/tekit/current/teksystemd --bootstrap\n',
+        TEKADBD_START_COMMAND,
+        'nohup app_process -Djava.class.path=/data/local/tmp/tekit/current/tekit.apk ' +
+        '/system/bin --nice-name=tekadbd app.tekit.daemon.adbd.TekAdbdMain ' +
+        '</dev/null >/dev/null 2>&1 &',
     );
 });
 
-test('bootstrapConfig is protocol.BootstrapConfig v3 with the app config as-is', () => {
-    const selfApp = { appId: 1922656, name: 'tekit', packageName: 'app.tekit' };
-    const appConfig = { catalogs: [] };
-    assert.deepEqual(bootstrapConfig(selfApp, appConfig), {
-        version: 3,
-        selfApp,
-        appConfig,
+test('deployRecord is protocol.DeployRecord with the installer appConfig', () => {
+    assert.deepEqual(deployRecord(APP_CONFIG, 1234), {
+        version: 1,
+        deploy: { appConfig: APP_CONFIG },
+        status: { phase: 'starting', detail: 'installer deployed', updatedAt: 1234 },
     });
+    assert.deepEqual(deployRecord({ catalogs: [] }, 0).deploy, { appConfig: { catalogs: [] } });
 });
 
-test('localSelfApp builds the MdmApp record from the analysed APK', () => {
-    const selfApp = localSelfApp(ANALYSIS, { catalogs: [] });
-    assert.deepEqual(selfApp, {
-        appId: 1922656,
-        name: 'tekit',
-        rating: 5,
-        packageName: 'app.tekit',
-        downloadUrl: `https://api.changyan.com/tekit/apk/${ANALYSIS.md5}.apk`,
-        versionCode: 15,
-        versionName: '0.15.0',
-        size: 4096,
-        signature: ANALYSIS.signature,
-        md5: ANALYSIS.md5,
-    });
-});
-
-test('localSelfApp uses appConfig.download when present', () => {
-    const selfApp = localSelfApp(ANALYSIS, {
-        catalogs: [],
-        download: { scheme: 'http', host: 'dl.example', pathPrefix: '/p/' },
-    });
-    assert.equal(selfApp.downloadUrl, `http://dl.example/p/${ANALYSIS.md5}.apk`);
-});
-
-test('localSelfApp and releaseManifest reject an unsigned APK', () => {
-    assert.throws(() => localSelfApp({ ...ANALYSIS, signature: null }, { catalogs: [] }), /APK/);
-    assert.throws(() => releaseManifest({ ...ANALYSIS, signature: null }), /APK/);
-});
-
-test('releaseManifest is protocol.ReleaseManifest JSON', () => {
+test('releaseManifest is protocol.ReleaseManifest and rejects an unsigned APK', () => {
     assert.deepEqual(releaseManifest(ANALYSIS), {
-        versionCode: 15,
-        versionName: '0.15.0',
+        versionCode: 16,
+        versionName: '0.16.0',
         apkMd5: ANALYSIS.md5,
         signature: ANALYSIS.signature,
     });
+    assert.throws(() => releaseManifest({ ...ANALYSIS, signature: null }), /签名/);
 });
 
-test('token is 32 random lowercase hex characters', () => {
-    const first = token();
-    const second = token();
+test('createToken is 32 random lowercase hex characters', () => {
+    const first = createToken();
+    const second = createToken();
     assert.match(first, /^[0-9a-f]{32}$/);
     assert.match(second, /^[0-9a-f]{32}$/);
     assert.notEqual(first, second);
@@ -303,6 +322,15 @@ test('deviceAbi only accepts arm64-v8a and x86_64', async () => {
     }
 });
 
+test('readDeviceInfo reads the protocol.DeviceInfo fields', async () => {
+    assert.deepEqual(await readDeviceInfo(new FakeAdb()), {
+        serial: 'SERIAL1',
+        model: 'P60',
+        manufacturer: 'iflytek',
+        sdkInt: 33,
+    });
+});
+
 test('waitForSingleDevice binds the only online device', async () => {
     const device = await waitForSingleDevice(fakeDiscovery(), 100);
     assert.deepEqual(device, { serial: 'SERIAL1', state: 'device' });
@@ -315,7 +343,7 @@ test('waitForSingleDevice binds the only online device', async () => {
     );
 });
 
-test('prepareRemoteDir creates the four directories and cleans the old layout', async () => {
+test('prepareRemoteDir creates the four directories with the documented modes', async () => {
     const fake = new FakeAdb();
     await prepareRemoteDir(fake);
     const command = fake.commands.find((value) => value.startsWith('mkdir -p'));
@@ -323,138 +351,133 @@ test('prepareRemoteDir creates the four directories and cleans the old layout', 
     for (const directory of [REMOTE_CURRENT_DIR, REMOTE_STAGING_DIR, REMOTE_STATE_DIR, REMOTE_PREVIOUS_DIR]) {
         assert.ok(command.includes(directory), `mkdir includes ${directory}`);
     }
-    assert.match(command, /chmod 0777 \/data\/local\/tmp\/tekit'?/);
-    assert.match(command, /chmod 0755 \/data\/local\/tmp\/tekit\/current'?/);
-    assert.match(command, /rm -f \/data\/local\/tmp\/tekit-\*/);
-    assert.match(command, /rm -rf \/data\/local\/tmp\/tekit\/current\/\*/);
-    assert.match(command, /state\.json/);
-    assert.match(command, /ui\.jar/);
-    assert.match(command, /bootstrap\.sh/);
+    assert.match(command, /chmod 0777 \/data\/local\/tmp\/tekit &/);
+    assert.match(command, /chmod 0755 \/data\/local\/tmp\/tekit\/current &/);
+    assert.match(command, /chmod 0777 \/data\/local\/tmp\/tekit\/staging \/data\/local\/tmp\/tekit\/state \/data\/local\/tmp\/tekit\/previous/);
+    assert.deepEqual(fake.commands.filter((value) => value.startsWith('rm ')), []);
 });
 
-test('run deploys the release, starts the app once and finishes on complete', async (t) => {
-    const dir = tempDir(t);
-    const apk = apkFixture(dir);
-    const jar = path.join(dir, 'tekit-uiautomator.jar');
-    fs.writeFileSync(jar, 'jar-bytes');
-    const fake = new FakeAdb({ phases: ['starting', 'installing', 'app_installed', 'complete'] });
-    const logs = [];
-
-    await run({ appConfig: { catalogs: [] } }, {
-        discovery: fakeDiscovery(),
-        adb: fake,
-        localApk: apk,
-        apkAnalysis: ANALYSIS,
-        helperJarPath: jar,
-        log: (message) => logs.push(message),
-        pollIntervalMs: 1,
+test('run pushes the release, the token and the deploy record, then waits for complete', async (t) => {
+    const { fake, logs, status, apk } = await runFixture(t, {
+        fake: {
+            phases: ['starting', 'launching', 'network_checked', 'mdm_written', 'installing', 'app_installed', 'complete'],
+        },
+        run: { now: 777 },
     });
 
+    assert.equal(status.phase, 'complete');
     assert.deepEqual(pushed(fake, REMOTE_APK), fs.readFileSync(apk));
     assert.equal(pushed(fake, REMOTE_ROOTD).toString(), 'rootd-binary');
     assert.equal(pushed(fake, REMOTE_SYSTEMD).toString(), teksystemdScript());
     assert.deepEqual(JSON.parse(pushed(fake, REMOTE_VERSION).toString('utf8')), releaseManifest(ANALYSIS));
-
-    const bootstrap = JSON.parse(pushed(fake, REMOTE_BOOTSTRAP_CONFIG).toString('utf8'));
-    assert.equal(bootstrap.version, 3);
-    assert.equal(bootstrap.selfApp.packageName, 'app.tekit');
-    assert.equal(bootstrap.selfApp.versionCode, 15);
-    assert.equal(
-        bootstrap.selfApp.downloadUrl,
-        `https://api.changyan.com/tekit/apk/${ANALYSIS.md5}.apk`,
-    );
-    assert.deepEqual(bootstrap.appConfig, { catalogs: [] });
     assert.match(pushed(fake, REMOTE_TOKEN).toString('utf8'), /^[0-9a-f]{32}$/);
-    assert.equal(pushed(fake, REMOTE_BOOTSTRAP_SCRIPT).toString(), bootstrapScript());
-    assert.deepEqual(pushed(fake, REMOTE_UI_JAR), Buffer.from('jar-bytes'));
+    assert.deepEqual(
+        JSON.parse(pushed(fake, REMOTE_DEPLOY).toString('utf8')),
+        deployRecord(APP_CONFIG, 777),
+    );
 
-    assert.ok(fake.commands.includes(`chmod 644 ${REMOTE_APK}`));
-    assert.ok(fake.commands.includes(`chmod 755 ${REMOTE_ROOTD}`));
-    assert.ok(fake.commands.includes(`chmod 755 ${REMOTE_SYSTEMD}`));
-    assert.ok(fake.commands.includes(`chmod 644 ${REMOTE_TOKEN}`));
-    assert.ok(fake.commands.some((value) => value.includes(`-e command 'sh /data/local/tmp/tekit/bootstrap.sh'`)));
-    assert.equal(fake.commands.filter((value) => value === 'am start -n app.tekit/.MainActivity').length, 1);
+    // The deploy record appears last, after the payload and the token.
+    assert.deepEqual(fake.pushes.map((entry) => entry.remote), [
+        REMOTE_APK,
+        REMOTE_ROOTD,
+        REMOTE_SYSTEMD,
+        REMOTE_VERSION,
+        REMOTE_TOKEN,
+        REMOTE_DEPLOY,
+    ]);
+    for (const [remote, mode] of [
+        [REMOTE_APK, '644'],
+        [REMOTE_ROOTD, '755'],
+        [REMOTE_SYSTEMD, '755'],
+        [REMOTE_VERSION, '644'],
+        [REMOTE_TOKEN, '644'],
+        [REMOTE_DEPLOY, '644'],
+    ]) {
+        assert.ok(fake.commands.includes(`chmod ${mode} ${remote}`), `chmod ${mode} ${remote}`);
+    }
 
-    const cleanup = fake.commands.find((value) => value.startsWith('rm -f') && value.includes('ui.jar'));
-    assert.ok(cleanup, 'cleanup command was issued');
-    assert.match(cleanup, /bootstrap\.sh/);
-    assert.ok(logs.some((value) => value.includes('bootstrap')))
+    assert.equal(fake.commands.filter((value) => value === TEKADBD_START_COMMAND).length, 1);
+    assert.ok(fake.commands.every((value) => !value.includes('am start')));
+    assert.ok(fake.commands.every((value) => !value.includes('uiautomator')));
+    assert.deepEqual(fake.commands.filter((value) => value.includes(REMOTE_BACKUP_DIR)), []);
+
+    for (const phase of ['launching', 'network_checked', 'mdm_written', 'installing', 'app_installed', 'complete']) {
+        assert.ok(logs.some((value) => value.includes(phase)), `phase ${phase} was logged`);
+    }
 });
 
-test('run fails with the bootstrap detail when state.json reports failed', async (t) => {
+test('run backs up an existing deploy record before overwriting it', async (t) => {
+    const { fake } = await runFixture(t, {
+        fake: {
+            phases: ['complete'],
+            files: { [REMOTE_DEPLOY]: '{"version":1,"deploy":null,"status":{"phase":"complete"}}' },
+        },
+        run: { now: 4242 },
+    });
+    const backup = `${REMOTE_BACKUP_DIR}/installer-4242`;
+    assert.ok(fake.commands.includes(
+        `mkdir -p ${backup} && cp ${REMOTE_DEPLOY} ${backup}/deploy.json`,
+    ));
+    assert.deepEqual(JSON.parse(pushed(fake, REMOTE_DEPLOY).toString('utf8')), deployRecord(APP_CONFIG, 4242));
+});
+
+test('run reuses a token that survived a previous deployment', async (t) => {
+    const existing = 'c'.repeat(32);
+    const { fake } = await runFixture(t, {
+        fake: { phases: ['complete'], files: { [REMOTE_TOKEN]: existing } },
+    });
+    assert.equal(pushed(fake, REMOTE_TOKEN).toString('utf8'), existing);
+});
+
+test('run generates a new token when the device token is missing or invalid', async (t) => {
+    const { fake } = await runFixture(t, {
+        fake: { phases: ['complete'], files: { [REMOTE_TOKEN]: 'not-a-token' } },
+    });
+    assert.match(pushed(fake, REMOTE_TOKEN).toString('utf8'), /^[0-9a-f]{32}$/);
+});
+
+test('run fails with the deploy detail when the status reports failed', async (t) => {
     const dir = tempDir(t);
     const apk = apkFixture(dir);
-    const jar = path.join(dir, 'helper.jar');
-    fs.writeFileSync(jar, 'jar');
     const fake = new FakeAdb({
         phases: ['starting', { phase: 'failed', detail: 'silentInstall returned -1' }],
     });
-    await assert.rejects(run({ appConfig: { catalogs: [] } }, {
+    await assert.rejects(run({ appConfig: APP_CONFIG }, {
         discovery: fakeDiscovery(),
         adb: fake,
         localApk: apk,
         apkAnalysis: ANALYSIS,
-        helperJarPath: jar,
         log: () => {},
         pollIntervalMs: 1,
     }), /silentInstall returned -1/);
 });
 
-test('run times out when the bootstrap never completes', async (t) => {
+test('run times out while the deployment stays in a running phase', async (t) => {
     const dir = tempDir(t);
     const apk = apkFixture(dir);
-    const jar = path.join(dir, 'helper.jar');
-    fs.writeFileSync(jar, 'jar');
-    const fake = new FakeAdb({ phases: ['starting', 'network_checked'] });
-    await assert.rejects(run({ appConfig: { catalogs: [] } }, {
+    const fake = new FakeAdb({ phases: ['starting'] });
+    await assert.rejects(run({ appConfig: APP_CONFIG }, {
         discovery: fakeDiscovery(),
         adb: fake,
         localApk: apk,
         apkAnalysis: ANALYSIS,
-        helperJarPath: jar,
         log: () => {},
         pollIntervalMs: 1,
-        bootstrapTimeoutMs: 40,
-    }), /bootstrap/);
+        deployTimeoutMs: 40,
+    }), /超时/);
 });
 
-test('run times out when state.json never appears', async (t) => {
+test('run times out when deploy.json never appears', async (t) => {
     const dir = tempDir(t);
     const apk = apkFixture(dir);
-    const jar = path.join(dir, 'helper.jar');
-    fs.writeFileSync(jar, 'jar');
     const fake = new FakeAdb({ phases: [] });
-    await assert.rejects(run({ appConfig: { catalogs: [] } }, {
+    await assert.rejects(run({ appConfig: APP_CONFIG }, {
         discovery: fakeDiscovery(),
         adb: fake,
         localApk: apk,
         apkAnalysis: ANALYSIS,
-        helperJarPath: jar,
         log: () => {},
         pollIntervalMs: 1,
-        bootstrapTimeoutMs: 40,
-    }), /state\.json/);
-});
-
-test('run uses the configured download host for the self record', async (t) => {
-    const dir = tempDir(t);
-    const apk = apkFixture(dir);
-    const jar = path.join(dir, 'helper.jar');
-    fs.writeFileSync(jar, 'jar');
-    const fake = new FakeAdb({ phases: ['complete'] });
-    const appConfig = {
-        catalogs: [],
-        download: { scheme: 'http', host: 'dl.example', pathPrefix: '/apk/' },
-    };
-    await run({ appConfig }, {
-        discovery: fakeDiscovery(),
-        adb: fake,
-        localApk: apk,
-        apkAnalysis: ANALYSIS,
-        helperJarPath: jar,
-        log: () => {},
-        pollIntervalMs: 1,
-    });
-    const bootstrap = JSON.parse(pushed(fake, REMOTE_BOOTSTRAP_CONFIG).toString('utf8'));
-    assert.equal(bootstrap.selfApp.downloadUrl, `http://dl.example/apk/${ANALYSIS.md5}.apk`);
+        deployTimeoutMs: 40,
+    }), /deploy\.json/);
 });

@@ -6,7 +6,6 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.io.EOFException
 import java.io.InputStream
 import java.io.OutputStream
 import kotlinx.serialization.Serializable
@@ -78,33 +77,24 @@ internal object HelperWire {
 
 // --- operation payloads -----------------------------------------------------------------------
 
-@Serializable data class PingParams(val unused: Int = 0)
-
-@Serializable data class PingReply(val pid: Int, val uid: Int)
-
-@Serializable data class RowParams(val row: MdmAppRow)
-
-@Serializable data class RowIdReply(val rowId: Long)
-
-@Serializable data class PackageParams(val packageName: String)
-
-@Serializable data class DeletedReply(val deleted: Int)
-
-@Serializable data class PackagesReply(val packages: List<String>)
-
-@Serializable data class RowsReply(val rows: List<MdmAppRow>)
-
-@Serializable data class ReplaceParams(val rows: List<MdmAppRow>)
-
-@Serializable data class ReplaceReply(val rows: Int)
-
-@Serializable data class HideReply(val updated: Int)
-
+/**
+ * One incremental database refresh. The rows are compared by `PACKAGE_NAME`: existing packages in
+ * [updateRows] are updated in place, [insertRows] are inserted, [deletePackages] disappear and
+ * [ensureRow] (tekit's own record) is always updated or inserted in the same transaction.
+ */
 @Serializable
 data class SyncParams(
-    val deleteIds: List<Long>,
+    val deletePackages: List<String>,
+    val updateRows: List<MdmAppRow>,
     val insertRows: List<MdmAppRow>,
     val ensureRow: MdmAppRow?,
 )
 
-@Serializable data class SyncReply(val inserted: Int, val deleted: Int, val total: Int)
+@Serializable
+data class SyncReply(val updated: Int, val inserted: Int, val deleted: Int, val total: Int)
+
+@Serializable data class RowsReply(val rows: List<MdmAppRow>)
+
+@Serializable data class PackageParams(val packageName: String)
+
+@Serializable data class HideReply(val updated: Int)

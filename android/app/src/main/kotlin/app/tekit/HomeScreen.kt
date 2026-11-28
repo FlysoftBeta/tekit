@@ -51,7 +51,7 @@ internal fun HomeScreen(
         item {
             AppsSummaryCard(
                 count = appsState.items.size,
-                managed = appsState.items.count { it.managed },
+                subscribed = appsState.items.count { it.subscribed },
                 loading = appsState.loading,
                 onClick = onApps,
             )
@@ -141,7 +141,7 @@ private fun StatusRow(label: String, value: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun AppsSummaryCard(count: Int, managed: Int, loading: Boolean, onClick: () -> Unit) {
+private fun AppsSummaryCard(count: Int, subscribed: Int, loading: Boolean, onClick: () -> Unit) {
     OutlinedCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.padding(16.dp),
@@ -153,7 +153,7 @@ private fun AppsSummaryCard(count: Int, managed: Int, loading: Boolean, onClick:
                     text = if (loading && count == 0) {
                         stringResource(R.string.home_apps_loading)
                     } else {
-                        stringResource(R.string.home_apps_summary, count, managed)
+                        stringResource(R.string.home_apps_summary, count, subscribed)
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,

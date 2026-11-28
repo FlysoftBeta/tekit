@@ -162,8 +162,10 @@ adb shell "chmod 0755 $deploy/current/tekrootd"
 
 cat >"$logs/teksystemd" <<'SCRIPT'
 #!/system/bin/sh
+main=app.tekit.daemon.daemon.TekdaemonMain
+[ "$1" = boot ] && { main=app.tekit.daemon.boot.TekbootMain; shift; }
 exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tekit.apk \
-    /system/bin --nice-name=teksystemd app.tekit.daemon.systemd.SystemdMain "$@"
+    /system/bin --nice-name=teksystemd "$main" "$@"
 SCRIPT
 adb push "$(host_path "$logs/teksystemd")" "$deploy/current/teksystemd" >/dev/null || die "Cannot push teksystemd."
 adb shell "chmod 0755 $deploy/current/teksystemd"
@@ -174,7 +176,7 @@ start_fake_cmd_skt() {
     adb shell "$command"
 }
 start_teksystemd() {
-    adb shell "su 1000 sh -c 'nohup sh $deploy/current/teksystemd < /dev/null > /dev/null 2>&1 &'"
+    adb shell "su 1000 sh -c 'nohup sh $deploy/current/teksystemd daemon < /dev/null > /dev/null 2>&1 &'"
 }
 await_process() {
     local name=$1 deadline=$((SECONDS + 30))
@@ -254,10 +256,8 @@ test_method SystemdTest systemd11StatusHasRootdRunningAsRoot
 result 2 "$?" "teksystemd reports tekrootd running as uid 0 (systemd11StatusHasRootdRunningAsRoot.log)"
 test_method SystemdTest systemd12PingIdentifiesTheDaemonProcess
 result 3 "$?" "ping identifies teksystemd (systemd12PingIdentifiesTheDaemonProcess.log)"
-test_method SystemdTest systemd13MdmPackagesDegradesWithoutTheOemApps
-result 4 "$?" "MDM methods degrade cleanly without the OEM apps (systemd13MdmPackagesDegradesWithoutTheOemApps.log)"
-test_method SystemdTest systemd16BootstrapConfigIsReadableOrAbsent
-result 5 "$?" "bootstrap config is absent on a plain daemon (systemd16BootstrapConfigIsReadableOrAbsent.log)"
+test_method SystemdTest systemd17DeployStateIsAbsentOnAPlainDaemon
+result 4 "$?" "a plain daemon has no deployment record (systemd17DeployStateIsAbsentOnAPlainDaemon.log)"
 
 # Restart teksystemd while tekrootd keeps running: the new instance must reconnect with the
 # persisted token and still own the root daemon.
@@ -277,7 +277,7 @@ fi
 wait "$restart_job" || restart_status=1
 passed "$restart_log" systemd14DetachAndReattachAfterDaemonRestart || restart_status=1
 passed "$restart_log" systemd15ReconnectedDaemonStillOwnsRootd || restart_status=1
-result 6 "$restart_status" "teksystemd restart reattaches the App and reconnects the surviving tekrootd (systemd-restart.log)"
+result 5 "$restart_status" "teksystemd restart reattaches the App and reconnects the surviving tekrootd (systemd-restart.log)"
 
 # --- device network module -----------------------------------------------------------------
 vpn_log="$logs/vpn.log"
@@ -286,20 +286,20 @@ vpn_job=$!
 wait "$vpn_job" || echo "VPN instrumentation command failed." >&2
 passed "$vpn_log" vpn10ConfiguresTheProductWithoutCatalogs &&
     passed "$vpn_log" vpn11StartsWithoutCatalog
-result 7 "$?" "VPN starts with an empty catalog list (vpn.log)"
+result 6 "$?" "VPN starts with an empty catalog list (vpn.log)"
 passed "$vpn_log" vpn12MitmAnswersTheNetworkStatusCheck
-result 8 "$?" "MITM answers the tekit network status check (vpn.log)"
+result 7 "$?" "MITM answers the tekit network status check (vpn.log)"
 passed "$vpn_log" vpn13ApplicationQueryIsRejectedAndRecorded
-result 9 "$?" "V7 is rejected and its form body recorded (vpn.log)"
+result 8 "$?" "V7 is rejected and its form body recorded (vpn.log)"
 passed "$vpn_log" vpn14MocksFollowTheAppToggles
-result 10 "$?" "five mocks follow the App toggles (vpn.log)"
+result 9 "$?" "five mocks follow the App toggles (vpn.log)"
 passed "$vpn_log" vpn15StopsTheVpn
-result 11 "$?" "VPN stops and tears down the tunnel (vpn.log)"
+result 10 "$?" "VPN stops and tears down the tunnel (vpn.log)"
 
 # --- self update primitives ---------------------------------------------------------------
 update_log="$logs/update-package.log"
 instrument "$update_log" "$tests.UpdatePackageTest#zstdStreamDecodesInTheAppProcess"
-result 12 "$?" "the App unpacks a zstd stream in-process (update-package.log)"
+result 11 "$?" "the App unpacks a zstd stream in-process (update-package.log)"
 
 kill_daemon teksystemd && kill_daemon fake-cmd-skt && kill_daemon tekrootd &&
     kill_daemon tekfiled && kill_daemon tekmdmstored && kill_daemon tekmdmserviced &&

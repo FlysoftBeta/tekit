@@ -36,13 +36,10 @@ data class MdmApp(
 
 /**
  * One `APP_INFO` row the way tekit reads and writes it. Only the columns tekit manages are
- * carried; the remaining NOT NULL columns are written with the same fixed values the OEM client
- * uses for unknown fields.
+ * carried; the remaining NOT NULL columns keep the fixed values the OEM client uses.
  */
 @Serializable
 data class MdmAppRow(
-    /** SQLite `_id`; 0 means "not read from a database" (fresh row). */
-    val id: Long = 0,
     val appId: Int = 0,
     val name: String = "",
     val iconUrl: String = "",
@@ -69,16 +66,42 @@ data class MdmAppRow(
         signature = androidSignature,
         md5 = md5,
     )
+
+    companion object {
+        fun fromMdmApp(app: MdmApp, showHiding: Int = 0): MdmAppRow = MdmAppRow(
+            appId = app.appId,
+            name = app.name,
+            packageName = app.packageName,
+            downloadUrl = app.downloadUrl,
+            androidSignature = app.signature,
+            md5 = app.md5,
+            size = app.size,
+            versionCode = app.versionCode,
+            versionName = app.versionName,
+            rating = app.rating.toDouble(),
+            showHiding = showHiding,
+        )
+
+        /**
+         * The fields the incremental sync compares. Rows with equal values are left untouched so
+         * the OEM database keeps its `_id` and the row count stays stable.
+         */
+        fun sameValues(left: MdmAppRow, right: MdmAppRow): Boolean =
+            left.appId == right.appId &&
+                left.name == right.name &&
+                left.iconUrl == right.iconUrl &&
+                left.packageName == right.packageName &&
+                left.downloadUrl == right.downloadUrl &&
+                left.androidSignature == right.androidSignature &&
+                left.md5 == right.md5 &&
+                left.size == right.size &&
+                left.versionCode == right.versionCode &&
+                left.versionName == right.versionName &&
+                left.rating == right.rating &&
+                left.showHiding == right.showHiding &&
+                left.source == right.source
+    }
 }
-
-@Serializable
-data class MdmWriteResult(val storeRowId: Long, val serviceRowId: Long)
-
-@Serializable
-data class MdmDeleteResult(val storeDeleted: Int, val serviceDeleted: Int)
-
-@Serializable
-data class MdmPackages(val packages: List<String>)
 
 // ---------------------------------------------------------------------------------------------
 // Application list refresh.
@@ -117,28 +140,28 @@ data class AppListEntry(
     )
 }
 
-/**
- * Written by the App next to the network module's fetch result; teksystemd reads it through the
- * shell helper and applies it to both MDM databases.
- */
+/** The App's normalised application list, uploaded gzip-compressed in chunks. */
 @Serializable
 data class AppListPayload(val dataList: List<AppListEntry>)
 
-/** Path of an App-private JSON file produced by the refresh button. */
 @Serializable
-data class AppListSyncParams(val path: String)
+data class AppListUploadBegin(val compressedSize: Int)
+
+@Serializable
+data class AppListUploadChunk(val index: Int, val base64: String)
 
 @Serializable
 data class AppListSyncResult(
     val synced: Int,
     val inserted: Int,
+    val updated: Int,
     val deleted: Int,
     val storeRows: Int,
     val serviceRows: Int,
 )
 
 // ---------------------------------------------------------------------------------------------
-// Configuration.
+// Configuration (owned by the App at runtime; the deploy record only seeds it).
 
 /** Where MDM downloads are served from: `<scheme>://<host><pathPrefix><md5>.apk`. */
 @Serializable
@@ -194,24 +217,18 @@ data class CatalogApp(
 data class Catalog(val apps: List<CatalogApp>, val name: String? = null)
 
 // ---------------------------------------------------------------------------------------------
-// Bootstrap.
+// Deployment record: `state/deploy.json`.
 
-/** Pushed by the boot installer to [Endpoints.BOOTSTRAP_CONFIG_PATH]. */
+/** The installer-provided deployment input; consumed once, then the App owns the configuration. */
 @Serializable
-data class BootstrapConfig(
-    val version: Int,
-    /** The MDM record tekit installs for itself in both OEM databases. */
-    val selfApp: MdmApp,
-    val appConfig: AppConfig = AppConfig(),
-) {
-    companion object {
-        const val VERSION = 3
-    }
-}
+data class DeployInput(val appConfig: AppConfig = AppConfig())
 
 @Serializable
-enum class BootstrapPhase {
+enum class DeployPhase {
+    /** The installer wrote the record; tekadbd has not started yet. */
     @SerialName("starting") STARTING,
+    /** tekadbd is driving the engineering-mode UI and launching tekboot. */
+    @SerialName("launching") LAUNCHING,
     @SerialName("network_checked") NETWORK_CHECKED,
     @SerialName("mdm_written") MDM_WRITTEN,
     @SerialName("installing") INSTALLING,
@@ -220,13 +237,27 @@ enum class BootstrapPhase {
     @SerialName("failed") FAILED,
 }
 
-/** Written by teksystemd to [Endpoints.STATE_PATH]; polled by the boot installer. */
 @Serializable
-data class BootstrapStatus(
-    val phase: BootstrapPhase,
+data class DeployStatus(
+    val phase: DeployPhase,
     val detail: String?,
     val updatedAt: Long,
 )
+
+/**
+ * The single deployment record. `deploy` is the installer input and is removed once the App has
+ * adopted the configuration and confirmed the handover; `status` is the deployment progress.
+ */
+@Serializable
+data class DeployRecord(
+    val version: Int = VERSION,
+    val deploy: DeployInput? = null,
+    val status: DeployStatus,
+) {
+    companion object {
+        const val VERSION = 1
+    }
+}
 
 /** The network module's answer to the bootstrap reachability check. */
 @Serializable
@@ -299,6 +330,17 @@ data class UpdateStatus(
     val versionName: String,
     val updatedAt: Long,
 )
+
+/** `state/update.json`; the envelope version exists so a future format can be migrated. */
+@Serializable
+data class UpdateRecord(
+    val version: Int = VERSION,
+    val status: UpdateStatus,
+) {
+    companion object {
+        const val VERSION = 1
+    }
+}
 
 /** The App selected an update package; the daemon opens a staging session. */
 @Serializable

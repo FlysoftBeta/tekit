@@ -8,10 +8,8 @@ const tls = require('node:tls');
 const { matchRoute, mockBody } = require('./routes');
 const { createUpstream } = require('./upstream');
 const { createPassthroughUpgradeHandler, createPrivateHandler } = require('./private');
-const { recordV7Form, v7Directory } = require('./v7');
 
 const TEXT_CONTENT_TYPE = 'text/plain; charset=utf-8';
-const MAX_V7_FORM_BYTES = 32 * 1024 * 1024;
 
 function sendText(res, status, text) {
   res.writeHead(status, { 'content-type': TEXT_CONTENT_TYPE });
@@ -33,40 +31,7 @@ function failRequest(res, err) {
   sendText(res, 500, 'Internal Server Error');
 }
 
-function readRequestBody(req) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let length = 0;
-    req.on('data', (chunk) => {
-      length += chunk.length;
-      if (length > MAX_V7_FORM_BYTES) {
-        req.destroy(new Error('v7 form body is too big'));
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
-  });
-}
-
-async function recordV7Request(req, res, formDirectory, log) {
-  let body = Buffer.alloc(0);
-  try {
-    body = await readRequestBody(req);
-  } catch (error) {
-    log(`[v7] cannot read form body: ${error.message}`);
-  }
-  try {
-    const file = recordV7Form(formDirectory, body);
-    log(`[v7] recorded ${body.length} bytes to ${file}`);
-  } catch (error) {
-    log(`[v7] cannot record form body: ${error.code ?? error.message}`);
-  }
-  sendText(res, 403, 'Forbidden');
-}
-
-function createRequestHandler({ passthrough, mocks, formDirectory, log = console.log }) {
+function createRequestHandler({ passthrough, mocks, log = console.log }) {
   return function handleFor(scheme) {
     return function handleRequest(req, res) {
       const authority = req.headers[':authority'] || req.headers.host || req.socket.servername || '';
@@ -88,8 +53,8 @@ function createRequestHandler({ passthrough, mocks, formDirectory, log = console
           Promise.resolve(passthrough(req, res, url)).catch(err => failRequest(res, err));
         } else if (route.action === 'mock') {
           sendMock(res, route);
-        } else if (route.action === 'record') {
-          recordV7Request(req, res, formDirectory, log).catch(err => failRequest(res, err));
+        } else if (route.action === 'forbidden') {
+          sendText(res, 403, 'Forbidden');
         } else {
           throw new Error(`unknown route action ${route.action}`);
         }
@@ -165,20 +130,15 @@ async function startServers(config, {
   createUpstreamImpl = createUpstream,
   log = console.log,
 } = {}) {
-  if (typeof config.configPath !== 'string' || config.configPath === '') {
-    throw new Error('config: configPath is required to record V7 bodies');
-  }
   const needsTls = config.httpsPort !== null || config.privatePort !== null;
   if (needsTls && certPem === null) {
     throw new Error('cert: a certificate PEM is required when listen.httpsPort or listen.privatePort is set');
   }
 
   const upstream = createUpstreamImpl();
-  const formDirectory = v7Directory(config.configPath);
   const handle = createRequestHandler({
     passthrough: upstream.passthrough,
     mocks: config.mocks,
-    formDirectory,
     log,
   });
   const privateHandler = createPrivateHandler({ log });

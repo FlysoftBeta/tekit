@@ -42,12 +42,22 @@ function recordingUpstream() {
   };
 }
 
-function v7Files(dir) {
-  const directory = path.join(dir, 'data', 'network', 'v7');
-  if (!fs.existsSync(directory)) {
-    return [];
+function recordedFiles(dir) {
+  const found = [];
+  const walk = (directory) => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const full = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.name.endsWith('.form')) {
+        found.push(full);
+      }
+    }
+  };
+  if (fs.existsSync(dir)) {
+    walk(dir);
   }
-  return fs.readdirSync(directory).filter(name => name.endsWith('.form'));
+  return found;
 }
 
 let dir;
@@ -108,7 +118,7 @@ test('the five strategy/site mocks answer 200 with the repository mock JSON', as
   }
 });
 
-test('the application query route answers 403 and records the original form body', async () => {
+test('the application query route answers 403 and records nothing', async () => {
   const body = 'condition=abc&currentPage=2&pageSize=50';
   const response = await httpRequest(httpPort, {
     method: 'POST',
@@ -121,10 +131,8 @@ test('the application query route answers 403 and records the original form body
   assert.equal(response.headers['content-type'], 'text/plain; charset=utf-8');
   assert.equal(response.body.toString('utf8'), 'Forbidden');
 
-  const files = v7Files(dir);
-  assert.equal(files.length, 1);
-  assert.match(files[0], /^\d+-[0-9a-f]+\.form$/);
-  assert.equal(fs.readFileSync(path.join(dir, 'data', 'network', 'v7', files[0]), 'utf8'), body);
+  assert.deepEqual(recordedFiles(dir), []);
+  assert.equal(fs.existsSync(path.join(dir, 'data', 'network')), false);
 });
 
 test('the dcp upload route answers the bigdata success body', async () => {
@@ -197,23 +205,23 @@ test('a disabled mock and every unmatched route go upstream', async () => {
   }
 });
 
-test('V7 keeps answering 403 when the form body cannot be recorded', async () => {
-  const localDir = makeTempDir('tekit-network-v7fail-');
-  // data/network must be a directory before the listener starts creating v7/.
-  fs.mkdirSync(path.join(localDir, 'data'), { recursive: true });
-  fs.writeFileSync(path.join(localDir, 'data', 'network'), 'not a directory');
+test('the V7 rejection is independent of the request body', async () => {
+  const localDir = makeTempDir('tekit-network-v7-');
   const started = await startTestServers(localDir, baseConfig(), {
     createUpstreamImpl: recordingUpstream,
   });
   try {
-    const response = await httpRequest(started.httpPort, {
-      method: 'POST',
-      requestPath: '/mdm/dev/queryApplicationByConditionV7',
-      host: 'api.changyan.com',
-      body: 'a=1',
-    });
-    assert.equal(response.status, 403);
-    assert.equal(response.body.toString('utf8'), 'Forbidden');
+    for (const body of ['a=1', '', JSON.stringify({ condition: 'x' })]) {
+      const response = await httpRequest(started.httpPort, {
+        method: 'POST',
+        requestPath: '/mdm/dev/queryApplicationByConditionV7',
+        host: 'api.changyan.com',
+        body,
+      });
+      assert.equal(response.status, 403);
+      assert.equal(response.body.toString('utf8'), 'Forbidden');
+    }
+    assert.deepEqual(recordedFiles(localDir), []);
   } finally {
     await started.runtime.close();
     removeDir(localDir);

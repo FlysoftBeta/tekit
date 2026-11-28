@@ -9,17 +9,22 @@
  * The tekrootd control protocol: a 4-byte big-endian length followed by the payload. The first
  * payload byte is the frame type. All integers are big-endian; str is a u16 length plus UTF-8;
  * blob is a u32 length plus bytes.
+ *
+ * tekrootd is only the fixed root anchor: the abstract control socket, the file helper it forks as
+ * uid 2000, and the MDM helpers it forks as the package UIDs. It runs no system command and owns no
+ * Android permission logic; everything else is opaque helper forwarding.
  */
 
-/* Must equal app.tekit.protocol.Endpoints.PROTOCOL_VERSION. */
-#define TK_PROTOCOL_VERSION 2
+/* Must equal app.tekit.protocol.Endpoints.PROTOCOL_VERSION (rootd wire version 3). */
+#define TK_PROTOCOL_VERSION 3
 
-/* Inbound frames are capped at 1 MiB; a response may carry a 4 MiB file body or an 8 MiB helper
- * reply, so outbound messages and helper reads allow up to 8 MiB. */
+/* Inbound frames are capped at 1 MiB. A FILE read reply carries at most a 4 MiB file body, and
+ * every outbound frame, envelope included, stays at or below 8 MiB. A helper reply is wrapped in a
+ * response frame, so it must leave room for that envelope. */
 #define TK_MAX_FRAME (1u << 20)
 #define TK_MAX_FILE_BYTES (4u << 20)
 #define TK_MAX_RESPONSE (8u << 20)
-#define TK_MAX_MESSAGE (TK_MAX_RESPONSE + 4096u)
+#define TK_MAX_HELPER_REPLY (TK_MAX_RESPONSE - 64u)
 #define TK_MAX_STRING 65535u
 #define TK_MAX_PATH 1024u
 #define TK_MAX_SMALL_STRING 512u
@@ -45,9 +50,7 @@ enum {
     TK_OP_LIST_HELPERS = 3,
     TK_OP_FORWARD = 4,
     TK_OP_FILE = 5,
-    TK_OP_ROOT_OP = 6,
-    TK_OP_RESPAWN_SYSTEMD = 7,
-    TK_OP_SHUTDOWN = 8,
+    TK_OP_SHUTDOWN = 6,
 };
 
 enum {
@@ -65,13 +68,6 @@ enum {
     TK_FILE_REMOVE = 4,
     TK_FILE_CHMOD = 5,
     TK_FILE_STAT = 6,
-};
-
-enum {
-    TK_ROOT_SETTINGS_PUT_SECURE = 0,
-    TK_ROOT_APPOPS_SET = 1,
-    TK_ROOT_START_APP = 2,
-    TK_ROOT_READ_FILE_AS_UID = 3,
 };
 
 /* Error codes are shared with the Kotlin protocol.ErrorCode enum by name; keep the order. */

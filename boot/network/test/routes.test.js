@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -78,10 +78,10 @@ test('each mock route is disabled by its own toggle only', () => {
   }
 });
 
-test('the application query route records the form body, dcp upload answers bigdata', () => {
+test('the application query route is a fixed 403, dcp upload answers bigdata', () => {
   assert.equal(
     matchRoute('api.changyan.com', '/mdm/dev/queryApplicationByConditionV7').action,
-    'record',
+    'forbidden',
   );
 
   const upload = matchRoute('dcp.changyan.com', '/dcp-upload/upload');

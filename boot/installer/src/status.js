@@ -1,51 +1,102 @@
 'use strict';
 
+// Polling of state/deploy.json. The file is rewritten atomically (temp + rename)
+// by every process, so a missing or unparsable read only means "try again next
+// poll"; only a well-formed record with a known phase is acted on.
+
 const { shellQuote } = require('./adb');
 
-const STATUS_PATH = '/data/local/tmp/tekit/state/state.json';
+const DEPLOY_PATH = '/data/local/tmp/tekit/state/deploy.json';
 const DEFAULT_POLL_INTERVAL_MS = 1_000;
+
+const PHASE_STARTING = 'starting';
+const PHASE_COMPLETE = 'complete';
+const PHASE_FAILED = 'failed';
+
+/** Phases the installer keeps waiting on; tekadbd/tekboot own the transitions. */
+const RUNNING_PHASES = new Set([
+    PHASE_STARTING,
+    'launching',
+    'network_checked',
+    'mdm_written',
+    'installing',
+    'app_installed',
+]);
 
 function delay(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function readStatus(adb) {
-    const result = await adb.shell(`cat ${shellQuote(STATUS_PATH)} 2>/dev/null`);
-    if (result.code !== 0 || result.stdout.trim() === '') {
-        return null;
-    }
+/** Extracts the status of one deploy record; null when the record is unusable. */
+function parseDeployStatus(text) {
+    let record;
     try {
-        const status = JSON.parse(result.stdout);
-        if (typeof status.phase !== 'string') {
-            return null;
-        }
-        return status;
+        record = JSON.parse(text);
     } catch {
-        // The file can be observed between the rename and a reader; retry next poll.
         return null;
     }
+    if (record === null || typeof record !== 'object' || Array.isArray(record)) {
+        return null;
+    }
+    const status = record.status;
+    if (status === null || typeof status !== 'object' || Array.isArray(status)) {
+        return null;
+    }
+    if (typeof status.phase !== 'string' || status.phase === '') {
+        return null;
+    }
+    return {
+        phase: status.phase,
+        detail: typeof status.detail === 'string' ? status.detail : null,
+        updatedAt: typeof status.updatedAt === 'number' ? status.updatedAt : null,
+    };
+}
+
+async function readDeployStatus(adb) {
+    const result = await adb.shell(`cat ${shellQuote(DEPLOY_PATH)} 2>/dev/null`);
+    if (result.code !== 0) {
+        return null;
+    }
+    const text = result.stdout.trim();
+    if (text === '') {
+        return null;
+    }
+    return parseDeployStatus(text);
+}
+
+function describe(status) {
+    return `${status.phase}${status.detail ? `：${status.detail}` : ''}`;
 }
 
 /**
- * Poll the status file until `accept` returns true or the deadline passes.
- * `onStatus` may be async; it is awaited before the next poll. Returns the last
- * observed status, or null when it never appeared.
+ * Polls state/deploy.json until the deployment is complete, failed or the
+ * deadline passes. Every status change is reported to `onStatus` (which may be
+ * async) before it is acted on.
  */
-async function waitForPhase(adb, {
-    accept = () => true,
-    onStatus = () => {},
+async function waitForDeployStatus(adb, {
     timeoutMs,
     pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+    onStatus = () => {},
 }) {
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+        throw new Error('waitForDeployStatus 需要正的 timeoutMs');
+    }
     const deadline = Date.now() + timeoutMs;
     let last = null;
-    while (Date.now() < deadline) {
-        const status = await readStatus(adb);
-        if (status !== null && (last === null || status.phase !== last.phase || status.detail !== last.detail)) {
+    for (;;) {
+        const status = await readDeployStatus(adb);
+        if (status !== null &&
+            (last === null || status.phase !== last.phase || status.detail !== last.detail)) {
             last = status;
             await onStatus(status);
-            if (accept(status)) {
+            if (status.phase === PHASE_COMPLETE) {
                 return status;
+            }
+            if (status.phase === PHASE_FAILED) {
+                throw new Error(`部署失败：${status.detail ?? '没有细节'}`);
+            }
+            if (!RUNNING_PHASES.has(status.phase)) {
+                throw new Error(`未知部署阶段 ${describe(status)}`);
             }
         }
         if (Date.now() >= deadline) {
@@ -53,7 +104,22 @@ async function waitForPhase(adb, {
         }
         await delay(pollIntervalMs);
     }
-    return last;
+    if (last === null) {
+        throw new Error(`等待部署状态超时（${Math.round(timeoutMs / 1000)} 秒），始终没有读到 ${DEPLOY_PATH}`);
+    }
+    throw new Error(
+        `等待部署状态超时（${Math.round(timeoutMs / 1000)} 秒），最后状态 ${describe(last)}`,
+    );
 }
 
-module.exports = { STATUS_PATH, readStatus, waitForPhase };
+module.exports = {
+    DEFAULT_POLL_INTERVAL_MS,
+    DEPLOY_PATH,
+    PHASE_COMPLETE,
+    PHASE_FAILED,
+    PHASE_STARTING,
+    RUNNING_PHASES,
+    parseDeployStatus,
+    readDeployStatus,
+    waitForDeployStatus,
+};

@@ -6,8 +6,8 @@ tekit 的 host 侧：三个独立 Node.js 项目，pnpm workspace 管理。发�
 boot/
   catalog/     独立应用源：manifest + 第三方 APK
   network/     bootstrap 期间的 MDM 云端接口 mock / V7 拒绝 + TLS 私有状态/转发 API
-  installer/   adb 首次部署：本地 APK、tekrootd/teksystemd、工程模式、bootstrap、状态
-  scripts/     Vite、证书/ mock 数据注入、uiautomator helper 构建、测试入口
+  installer/   adb 首次部署：本地 APK、tekrootd/teksystemd、启动 tekadbd、部署记录
+  scripts/     Vite、证书/ mock 数据注入、测试入口
   vite.config.mjs
 ```
 
@@ -46,8 +46,7 @@ boot/
   `getTeaManageData`、`getUserStrategyListV4`、`getDevStrategyListV4`、`getLatestWOBSiteListV6`、`getAppSiteV1`。
   关闭的端点不匹配内置路由，按未命中路由转发上游。
 - 内置路由（与设备侧 App 网络模块一致）：4 个 MDM 空成功 + dcp 上传空成功 + 上述 5 个 mock；
-  `POST /mdm/dev/queryApplicationByConditionV7` 一律 403，原始 form body 记录到
-  `data/network/v7/<时间戳>-<随机>.form`（目录自动创建；写失败只记日志，不影响 403）。
+  `POST /mdm/dev/queryApplicationByConditionV7` 一律 403，不读取、不记录、不转发（boot network 无状态）。
 - mock JSON 在构建时从仓库根 `mock/*.json` 生成 `network/src/mock.data.js`（gitignore，格式同 `cert.data.js`），运行时不需要 `mock/`。
 - 私有 API（`listen.privatePort`，同一证书）：
   - `GET /edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status` → `{"network":"tekit","role":"boot","version":1}`，
@@ -71,22 +70,22 @@ boot/
 }
 ```
 
-`appConfig` 会原样写进设备的 `state/bootstrap.json`（`protocol.BootstrapConfig` version 3，`appConfig` 为
-`protocol.AppConfig`）。`catalogs` 可以为空（没有 catalog 也能安装）；`download`、`mitm`、`mocks` 可省略，
-省略时 bootstrap 配置里就没有该字段。`mitm.certs` 是 bootstrap 网络校验的信任锚，需要时填入
-`*.changyan.com` 的 PEM（示例不含证书内容）。installer 不需要 server 地址，也不下载 APK；只读发布包里的
-`apk/tekit.apk`。
+`appConfig` 会原样写进设备 `state/deploy.json` 的 `deploy` 段（`protocol.DeployRecord` version 1，
+`deploy.appConfig` 为 `protocol.AppConfig`）。`catalogs` 可以为空（没有 catalog 也能安装）；`download`、`mitm`、
+`mocks` 可省略，省略时部署记录里就没有该字段，由 App 的编译默认值补齐。`mitm.certs` 是 bootnetwork 校验的
+信任锚，需要时填入 `*.changyan.com` 的 PEM（示例不含证书内容）。installer 不需要 server 地址，也不下载
+APK；只读发布包里的 `apk/tekit.apk`。
 
 ## 数据
 
 ```text
 data/catalog/apps/<package>/*.apk   catalog 的第三方应用
 data/config/                        运行时配置
-data/network/v7/*.form              network 记录的 V7 form body
 ```
 
 catalog 启动时扫描 `data/catalog/apps`；不写数据库。tekit APK 不在 catalog 数据里，只在发布包的 `apk/tekit.apk`。
-installer 使用临时目录；设备端文件统一部署到 `/data/local/tmp/tekit`。network 的 mock 数据编译进 bundle。
+installer 使用临时目录；设备端文件统一部署到 `/data/local/tmp/tekit`。network 的 mock 数据编译进 bundle，
+运行时不读 `data/`。
 
 ## 设备端部署布局
 
@@ -95,34 +94,39 @@ installer 使用临时目录；设备端文件统一部署到 `/data/local/tmp/t
   current/     tekit.apk  tekrootd  teksystemd(脚本)  version.json   0755/0644
   staging/     incoming.tar.zst / next/...                            0777
   previous/    更新回滚用                                              0777
-  state/       bootstrap.json  state.json  token  update.json          0777
-  ui.jar  ui.xml  bootstrap.sh           installer 辅助，bootstrap 完成后清理
+  state/       deploy.json  update.json  token  applist.tmp.gz  backup/  0777
 ```
 
-- `current/teksystemd` 由 installer 生成固定脚本：
-  `exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tekit.apk /system/bin --nice-name=teksystemd app.tekit.daemon.systemd.SystemdMain "$@"`
-- `current/version.json` 为 `protocol.ReleaseManifest`；`state/bootstrap.json` 为 `protocol.BootstrapConfig`；
-  `state/state.json` 为 `protocol.BootstrapStatus`；`state/token` 为 32 位 hex。
-- installer 流程：wait-for-device → 设备信息 → 解析 APK（复用 `catalog/src/apk.js`）→ 建目录并清理
-  旧散落 `tekit-*`/`current/*` → push current/state/bootstrap.sh/ui.jar → `am start` 工程模式并用
-  `uiautomator runtest ui.jar -c app.tekit.bootstrap.BootstrapUi -e command "sh /data/local/tmp/tekit/bootstrap.sh"` →
-  轮询 `state/state.json`；看到 `app_installed` 后 `am start -n app.tekit/.MainActivity`（一次），`complete` 后
-  清理 `ui.jar`/`bootstrap.sh`/`ui.xml` 并退出，`failed` 带 detail 报错，1800s 超时。不重启设备、不轮询白名单、
-  不启动 adb daemon、不注册 server。
+- `current/teksystemd` 由 installer 生成固定脚本，第一个参数 `boot|daemon` 选择 entrypoint：
+
+  ```sh
+  #!/system/bin/sh
+  main=app.tekit.daemon.daemon.TekdaemonMain
+  [ "$1" = boot ] && { main=app.tekit.daemon.boot.TekbootMain; shift; }
+  exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tekit.apk /system/bin --nice-name=teksystemd "$main" "$@"
+  ```
+
+- `current/version.json` 为 `protocol.ReleaseManifest`；`state/deploy.json` 为 `protocol.DeployRecord`
+  （`deploy.appConfig` 为 installer 配置，`status.phase` 从 `starting` 推进到 `complete`/`failed`）；
+  `state/token` 为 32 位 hex，installer 首次写入，已有合法 token 时复用。
+- installer 流程：wait-for-device → 设备信息 → 解析 APK（复用 `catalog/src/apk.js`）→ 建目录（已有
+  `deploy.json` 先备份到 `state/backup/installer-<ts>/`）→ push `current/` 四文件、`state/token`、
+  `state/deploy.json`（phase=starting）→ `adb shell` 用推送上来的 APK 以 `app_process` 启动 tekadbd →
+  每 1s 轮询 `state/deploy.json`：`launching/network_checked/mdm_written/installing/app_installed` 继续，
+  `complete` 退出，`failed` 带 detail 报错，1800s 超时。不 `am start` App、不重启设备、不轮询白名单、
+  不启动 adb daemon、不使用 uiautomator、不推送 `bootstrap.sh`/`ui.jar`/`ui.xml`。
 
 ## 构建发布
 
 构建证书在 `develop/release/cert/iflytek.pem`，签名 keystore 与密码在 `develop/release/keystore*`；都不提交。
-`boot/scripts/build.js` 依次生成 mock 数据、证书模块、uiautomator helper，再执行 Vite 打包。
+`boot/scripts/build.js` 依次生成 mock 数据、证书模块，再执行 Vite 打包。
 
 ```bash
 node build.js android    # APK
-node build.js boot       # catalog/network/installer bundle + uiautomator jar
-node build.js package    # develop/release/out/tekit.tar.zst
+node build.js boot       # catalog/network/installer bundle
+node build.js package    # develop/release/out/tekit.tar.zst + tekit-update.tar.zst
 node build.js all
 ```
-
-installer 的 uiautomator helper 需要 JDK + Android SDK，构建时编译并打进 installer bundle。
 
 发布包：
 
@@ -132,12 +136,11 @@ tekit/
   boot/catalog/index.cjs
   boot/network/index.cjs
   boot/installer/index.cjs
-  boot/installer/tekit-uiautomator.jar
   data/config.examples/*.json
   data/catalog/apps/
 ```
 
-不包含源码、证书私钥、keystore、`mock/`。
+不包含源码、证书私钥、keystore、`mock/`。更新包是另一个产物，顶层 `tekit/current/` 只含四个文件。
 
 ## 运行
 
@@ -163,5 +166,5 @@ node boot/installer/index.cjs
 - catalog 只提供第三方应用 manifest 与 APK，不拥有 tekit APK，不参与 tekit 安装。
 - installer 从发布包 `apk/tekit.apk` 部署 tekit，并从 APK assets 提取 `assets/tekrootd/<abi>/tekrootd`；
   没有 catalog 也能安装。
-- network 只 mock/reject MDM 云端接口并提供 bootstrap 私有 API；不提供 APK，不依赖 catalog。
+- network 只 mock/reject MDM 云端接口并提供无状态的 bootstrap 私有 API；不提供 APK，不依赖 catalog。
 - 正式运行由 App 的整机 VPN + MITM 承担 MDM 代理与 APK 下载。

@@ -29,6 +29,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.tekit.activation.ActivationStep
 import app.tekit.protocol.Endpoints
 import app.tekit.ui.DetailTopBar
 import app.tekit.ui.SectionCard
@@ -119,7 +120,7 @@ private fun DaemonCard(
                 Text(stringResource(R.string.activation_enable_accessibility))
             }
         } else {
-            Button(onClick = onActivate, enabled = activation.step !in RUNNING_STEPS) {
+            Button(onClick = onActivate, enabled = !running(activation)) {
                 Text(
                     stringResource(
                         if (activation.step == ActivationStep.FAILED) {
@@ -134,6 +135,16 @@ private fun DaemonCard(
     }
 }
 
+private fun running(activation: ActivationState): Boolean = activation.waitingForDaemon ||
+    activation.step in RUNNING_STEPS
+
+private val RUNNING_STEPS = setOf(
+    ActivationStep.OPENING_ENGINEER_MODE,
+    ActivationStep.DEBUG_LOG,
+    ActivationStep.ADB_SHELL,
+    ActivationStep.COMMAND,
+)
+
 @Composable
 private fun ManualGuideCard() {
     val clipboard = LocalClipboard.current
@@ -145,7 +156,7 @@ private fun ManualGuideCard() {
         )
         SelectionContainer {
             Text(
-                text = Endpoints.SYSTEMD_SCRIPT,
+                text = Endpoints.ENGINEER_DAEMON_COMMAND,
                 style = MaterialTheme.typography.bodyMedium,
                 fontFamily = FontFamily.Monospace,
             )
@@ -154,7 +165,7 @@ private fun ManualGuideCard() {
             onClick = {
                 scope.launch {
                     clipboard.setClipEntry(
-                        ClipEntry(ClipData.newPlainText(Endpoints.SYSTEMD_SCRIPT, Endpoints.SYSTEMD_SCRIPT)),
+                        ClipEntry(ClipData.newPlainText(Endpoints.ENGINEER_DAEMON_COMMAND, Endpoints.ENGINEER_DAEMON_COMMAND)),
                     )
                 }
             },
@@ -168,12 +179,3 @@ private fun ManualGuideCard() {
         )
     }
 }
-
-private val RUNNING_STEPS = setOf(
-    ActivationStep.OPENING_ENGINEER_MODE,
-    ActivationStep.DEBUG_LOG,
-    ActivationStep.ADB_SHELL,
-    ActivationStep.SCRIPT_PATH,
-    ActivationStep.START,
-    ActivationStep.WAITING_ENG,
-)

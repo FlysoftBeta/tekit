@@ -60,6 +60,7 @@ tasks.configureEach {
 
 dependencies {
     implementation(project(":bridge"))
+    implementation(project(":activation"))
     implementation(project(":mitm"))
     compileOnly(project(":hidden-api"))
     testImplementation(libs.junit)

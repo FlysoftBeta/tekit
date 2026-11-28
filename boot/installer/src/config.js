@@ -2,9 +2,10 @@
 
 // Loads `data/config/installer.json`. The file is the only configuration source:
 // there are no command-line arguments. The whole appConfig object is copied into
-// the device's state/bootstrap.json; catalogs may be empty (a device without a
-// catalog is supported), while download/mitm/mocks are optional and default to
-// the App's compiled-in values when omitted.
+// the `deploy` section of the device's state/deploy.json (protocol.DeployInput);
+// catalogs may be empty (a device without a catalog is supported), while
+// download/mitm/mocks are optional and default to the App's compiled-in values
+// when omitted.
 
 const fs = require('node:fs');
 const path = require('node:path');

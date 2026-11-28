@@ -3,7 +3,7 @@ package app.tekit
 import android.app.Application
 import android.util.Log
 import app.tekit.protocol.AppConfig
-import app.tekit.protocol.BootstrapPhase
+import app.tekit.protocol.DeployPhase
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.MitmCert
@@ -24,9 +24,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * App-side owner of the device configuration. It adopts the bootstrap configuration from teksystemd
- * when the device was installed through the boot installer and finishes the bootstrap handover
- * once the App is attached to the daemon.
+ * App-side owner of the device configuration. The App's own device-protected `files/device.json`
+ * is the source of truth; the deployment record only seeds it once, when the device was installed
+ * through the boot installer. After adopting that seed the App finishes the handover so teksystemd
+ * can clear the deploy section.
  */
 object ProductRuntime {
     private const val TAG = "ProductRuntime"
@@ -42,21 +43,21 @@ object ProductRuntime {
     private var started = false
 
     @Volatile
-    private var bootstrapHandled = false
+    private var handoverDone = false
 
     fun start(application: Application) {
         if (started) return
         started = true
         this.application = application
         scope.launch {
-            mutableConfig.value = try {
-                store.read()?.let(::withDefaults)
-            } catch (failure: IllegalStateException) {
+            val local = try {
+                store.read()
+            } catch (failure: Exception) {
                 Log.e(TAG, "Corrupt device config", failure)
                 null
-            } finally {
-                configLoaded.complete(Unit)
             }
+            if (local != null) mutableConfig.value = withDefaults(local)
+            configLoaded.complete(Unit)
         }
         scope.launch {
             SystemdConnection.state
@@ -65,16 +66,16 @@ object ProductRuntime {
                 .collect { connected ->
                     if (!connected) return@collect
                     configLoaded.await()
-                    if (mutableConfig.value == null) adoptBootstrap()
+                    if (mutableConfig.value == null) adoptDeploymentConfig()
                 }
         }
         scope.launch {
             while (true) {
                 if (SystemdConnection.state.value.connection is Connection.Connected &&
                     mutableConfig.value != null &&
-                    !bootstrapHandled
+                    !handoverDone
                 ) {
-                    completeBootstrap()
+                    finishDeploymentHandover()
                 }
                 delay(RETRY_MS)
             }
@@ -83,17 +84,16 @@ object ProductRuntime {
 
     /** Persists App-side settings such as the mock toggles. */
     suspend fun updateConfig(config: AppConfig) {
-        withContext(Dispatchers.IO) { save(config) }
+        save(config)
     }
 
-    private fun save(config: AppConfig) {
+    private suspend fun save(config: AppConfig) {
         val effective = withDefaults(config)
-        store.save(effective)
+        withContext(Dispatchers.IO) { store.save(effective) }
         mutableConfig.value = effective
-        bootstrapHandled = false
     }
 
-    /** Certificates delivered by the bootstrap config win; the build-time default fills the gap. */
+    /** Certificates delivered by the deployment config win; the build-time default fills the gap. */
     private fun withDefaults(config: AppConfig): AppConfig {
         if (config.mitm.certs.isNotEmpty() || BuildConfig.DEFAULT_MITM_PEM.isEmpty()) return config
         return config.copy(
@@ -103,36 +103,50 @@ object ProductRuntime {
         )
     }
 
-    private suspend fun adoptBootstrap() {
-        val config = try {
-            withDefaults(SystemdConnection.call(Methods.SystemdBootstrapConfig, Unit).appConfig)
+    /** Adopts the installer-provided configuration once; afterwards the local file wins forever. */
+    private suspend fun adoptDeploymentConfig() {
+        val input = try {
+            SystemdConnection.call(Methods.SystemdDeployConfig, Unit)
         } catch (failure: RpcException) {
             if (failure.code != ErrorCode.NOT_FOUND) {
-                Log.w(TAG, "Could not read the bootstrap config", failure)
+                Log.w(TAG, "Could not read the deployment config", failure)
             }
             return
         }
-        Log.i(TAG, "Adopted the bootstrap config with ${config.catalogs.size} catalog(s)")
-        if (mutableConfig.value != config) save(config)
+        val config = withDefaults(input.appConfig)
+        Log.i(TAG, "Adopted the deployment config with ${config.catalogs.size} catalog(s)")
+        save(config)
     }
 
-    private suspend fun completeBootstrap() {
+    private suspend fun finishDeploymentHandover() {
         val status = try {
-            SystemdConnection.call(Methods.SystemdBootstrapStatus, Unit)
+            SystemdConnection.call(Methods.SystemdDeployStatus, Unit)
         } catch (failure: RpcException) {
-            if (failure.code == ErrorCode.NOT_FOUND) bootstrapHandled = true
+            when (failure.code) {
+                ErrorCode.NOT_FOUND -> {
+                    handoverDone = true
+                    Log.i(TAG, "No deployment record, handover is not pending")
+                }
+                ErrorCode.UNAVAILABLE, ErrorCode.DISCONNECTED, ErrorCode.TIMEOUT -> Unit
+                else -> {
+                    handoverDone = true
+                    Log.w(TAG, "Could not read the deployment status", failure)
+                }
+            }
             return
         }
         when (status.phase) {
-            BootstrapPhase.COMPLETE -> bootstrapHandled = true
-            BootstrapPhase.APP_INSTALLED -> try {
-                SystemdConnection.call(Methods.SystemdBootstrapComplete, Unit)
-                bootstrapHandled = true
-                Log.i(TAG, "Bootstrap complete")
+            DeployPhase.APP_INSTALLED, DeployPhase.COMPLETE -> try {
+                SystemdConnection.call(Methods.SystemdDeployComplete, Unit)
+                handoverDone = true
+                Log.i(TAG, "Deployment handover complete")
             } catch (failure: RpcException) {
-                Log.w(TAG, "Could not complete bootstrap", failure)
+                Log.w(TAG, "Could not complete the deployment handover", failure)
             }
-            BootstrapPhase.FAILED -> Log.w(TAG, "Bootstrap failed: ${status.detail}")
+            DeployPhase.FAILED -> {
+                handoverDone = true
+                Log.w(TAG, "Deployment failed: ${status.detail}")
+            }
             else -> Unit
         }
     }

@@ -1,4 +1,4 @@
-package app.tekit.protocol
+﻿package app.tekit.protocol
 
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.buildJsonObject
@@ -11,20 +11,17 @@ class HandlersTest {
     private val handlers = Handlers()
     private val method = Methods.SystemdMdmRemove
     private val params = buildJsonObject { put("packageName", "test.app") }
-    private val result = MdmDeleteResult(storeDeleted = 1, serviceDeleted = 2)
 
     @Test
     fun dispatchesTypedHandler() = runTest {
+        var received: PackageParams? = null
         handlers.on(method) { request ->
-            assertEquals(PackageParams("test.app"), request)
-            result
+            received = request
+            Unit
         }
 
-        val encoded = buildJsonObject {
-            put("storeDeleted", 1)
-            put("serviceDeleted", 2)
-        }
-        assertEquals(Frame.Response(42, encoded), handlers.dispatch(42, method.name, params))
+        assertEquals(Frame.Response(42, buildJsonObject { }), handlers.dispatch(42, method.name, params))
+        assertEquals(PackageParams("test.app"), received)
     }
 
     @Test
@@ -59,13 +56,13 @@ class HandlersTest {
 
     @Test
     fun rejectsDuplicateRegistration() = runTest {
-        handlers.on(method) { result }
+        handlers.on(method) { Unit }
 
         assertThrows(IllegalArgumentException::class.java) {
             handlers.onRaw(method.name) { error("Duplicate handler was installed") }
         }
         assertEquals(
-            Frame.Response(42, encodeJson(method.result, result)),
+            Frame.Response(42, encodeJson(method.result, Unit)),
             handlers.dispatch(42, method.name, params),
         )
     }

@@ -18,6 +18,10 @@ import kotlinx.coroutines.withContext
  * teksystemd up and the VPN. Each one runs only when its prerequisites are already satisfied, so a
  * missing permission or configuration stays visible in the status surfaces instead of producing
  * retries that hide it.
+ *
+ * Everything here runs only after the user unlocked the device: directBootAware components may be
+ * alive while credential-encrypted storage (and the system user state activation depends on) is
+ * still unavailable.
  */
 internal object StartupCoordinator {
     private const val TAG = "StartupCoordinator"
@@ -28,6 +32,11 @@ internal object StartupCoordinator {
 
     fun start(context: Context) {
         val application = context.applicationContext
+        if (!UnlockState.isUnlocked(application)) {
+            UnlockState.runWhenUnlocked(application) { start(it) }
+            return
+        }
+        StorageMigration.run(application)
         activate(application)
         if (vpnWatchStarted) return
         vpnWatchStarted = true

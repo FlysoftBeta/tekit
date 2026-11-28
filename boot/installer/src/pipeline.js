@@ -1,9 +1,9 @@
 'use strict';
 
-// First deployment over adb: wait for the device, analyse the local release APK,
-// push one release directory and the bootstrap input, start the engineer mode
-// helper which asks teksystemd to bootstrap the device, and wait for
-// state/state.json to report complete/failed.
+// First deployment over adb: wait for the only online device, analyse the local
+// release APK, create the device layout, push the release plus the deployment
+// record, start tekadbd (the shell-side bootstrap helper) and poll
+// state/deploy.json until teksystemd reports complete/failed.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -12,36 +12,38 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 
 const { Adb, resolveAdb, shellQuote } = require('./adb');
-const { helperJar, runBootstrap } = require('./uiautomator');
 const { analyzeApk } = require('../../catalog/src/apk');
-const { waitForPhase } = require('./status');
+const { waitForDeployStatus } = require('./status');
 
 const REMOTE_DIR = '/data/local/tmp/tekit';
 const REMOTE_CURRENT_DIR = `${REMOTE_DIR}/current`;
 const REMOTE_STAGING_DIR = `${REMOTE_DIR}/staging`;
 const REMOTE_STATE_DIR = `${REMOTE_DIR}/state`;
 const REMOTE_PREVIOUS_DIR = `${REMOTE_DIR}/previous`;
+const REMOTE_BACKUP_DIR = `${REMOTE_STATE_DIR}/backup`;
 const REMOTE_APK = `${REMOTE_CURRENT_DIR}/tekit.apk`;
 const REMOTE_ROOTD = `${REMOTE_CURRENT_DIR}/tekrootd`;
 const REMOTE_SYSTEMD = `${REMOTE_CURRENT_DIR}/teksystemd`;
 const REMOTE_VERSION = `${REMOTE_CURRENT_DIR}/version.json`;
-const REMOTE_BOOTSTRAP_CONFIG = `${REMOTE_STATE_DIR}/bootstrap.json`;
+const REMOTE_DEPLOY = `${REMOTE_STATE_DIR}/deploy.json`;
 const REMOTE_TOKEN = `${REMOTE_STATE_DIR}/token`;
-const REMOTE_BOOTSTRAP_SCRIPT = `${REMOTE_DIR}/bootstrap.sh`;
-const REMOTE_UI_JAR = `${REMOTE_DIR}/ui.jar`;
-const REMOTE_UI_DUMP = `${REMOTE_DIR}/ui.xml`;
 
-const BOOTSTRAP_COMMAND = `sh ${REMOTE_BOOTSTRAP_SCRIPT}`;
-const ENGINEER_ACTIVITY = 'com.sprd.engineermode/.EngineerModeActivity';
-const APP_COMPONENT = 'app.tekit/.MainActivity';
-const SYSTEMD_MAIN = 'app.tekit.daemon.systemd.SystemdMain';
-const SELF_APP = { appId: 1922656, name: 'tekit', rating: 5 };
-const SELF_PACKAGE = 'app.tekit';
-const DEFAULT_DOWNLOAD = { scheme: 'https', host: 'api.changyan.com', pathPrefix: '/tekit/apk/' };
-const BOOTSTRAP_TIMEOUT_SEC = 1800;
+const DEPLOY_TIMEOUT_SEC = 1800;
 const ADB_WAIT_TIMEOUT_SEC = 120;
-const BOOTSTRAP_VERSION = 3;
-const ROOTD_ASSET_TEMPLATE = (abi) => `assets/tekrootd/${abi}/tekrootd`;
+const DEPLOY_POLL_INTERVAL_MS = 1000;
+
+// protocol.DeployRecord version; the record is strict JSON with only these keys.
+const DEPLOY_RECORD_VERSION = 1;
+const DEPLOY_STARTING_PHASE = 'starting';
+const DEPLOY_STARTING_DETAIL = 'installer deployed';
+
+// Entrypoint of the shell-uid bootstrap helper; it runs from the pushed APK as classpath.
+const TEKADBD_MAIN = 'app.tekit.daemon.adbd.TekAdbdMain';
+const TEKADBD_START_COMMAND =
+    `nohup app_process -Djava.class.path=${REMOTE_APK} /system/bin --nice-name=tekadbd ` +
+    `${TEKADBD_MAIN} </dev/null >/dev/null 2>&1 &`;
+
+const ROOTD_ASSET = (abi) => `assets/tekrootd/${abi}/tekrootd`;
 
 function log(message) {
     console.log(`[installer] ${message}`);
@@ -55,7 +57,6 @@ function localApkPath() {
     const candidates = [
         path.join(__dirname, '..', '..', 'apk', 'tekit.apk'),
         path.join(__dirname, '..', '..', '..', 'apk', 'tekit.apk'),
-        path.join(__dirname, '..', '..', '..', 'data', 'server', 'apps', SELF_PACKAGE, '1.apk'),
     ];
     for (const candidate of candidates) {
         if (fs.existsSync(candidate)) return candidate;
@@ -63,26 +64,9 @@ function localApkPath() {
     throw new Error(`找不到本地 tekit APK；检查 ${candidates.join(' 或 ')}`);
 }
 
-function downloadConfig(appConfig) {
-    return appConfig.download ?? DEFAULT_DOWNLOAD;
-}
-
-/** protocol.MdmApp record for tekit itself, from the analysed release APK. */
-function localSelfApp(analysis, appConfig) {
-    if (analysis.signature === null || analysis.signature === undefined) {
-        throw new Error('APK 未签名或无法读取签名，不能生成 selfApp');
-    }
-    const download = downloadConfig(appConfig);
-    return {
-        ...SELF_APP,
-        packageName: SELF_PACKAGE,
-        downloadUrl: `${download.scheme}://${download.host}${download.pathPrefix}${analysis.md5}.apk`,
-        versionCode: analysis.versionCode,
-        versionName: analysis.versionName,
-        size: analysis.size,
-        signature: analysis.signature,
-        md5: analysis.md5,
-    };
+/** Rootd control token: 32 lowercase hex characters. */
+function createToken() {
+    return crypto.randomBytes(16).toString('hex');
 }
 
 /** protocol.ReleaseManifest written to current/version.json. */
@@ -98,32 +82,26 @@ function releaseManifest(analysis) {
     };
 }
 
-/** protocol.BootstrapConfig v3 pushed to state/bootstrap.json. */
-function bootstrapConfig(selfApp, appConfig) {
+/** protocol.DeployRecord pushed to state/deploy.json before tekadbd starts. */
+function deployRecord(appConfig, updatedAt = Date.now()) {
     return {
-        version: BOOTSTRAP_VERSION,
-        selfApp,
-        appConfig,
+        version: DEPLOY_RECORD_VERSION,
+        deploy: { appConfig },
+        status: {
+            phase: DEPLOY_STARTING_PHASE,
+            detail: DEPLOY_STARTING_DETAIL,
+            updatedAt,
+        },
     };
 }
 
-/** current/teksystemd: fixed launcher of the Kotlin daemon. */
+/** current/teksystemd: fixed launcher script; the first argument selects the entrypoint. */
 function teksystemdScript() {
     return `#!/system/bin/sh
-exec /system/bin/app_process -Djava.class.path=${REMOTE_APK} /system/bin --nice-name=teksystemd ${SYSTEMD_MAIN} "$@"
+main=app.tekit.daemon.daemon.TekdaemonMain
+[ "$1" = boot ] && { main=app.tekit.daemon.boot.TekbootMain; shift; }
+exec /system/bin/app_process -Djava.class.path=${REMOTE_APK} /system/bin --nice-name=teksystemd "$main" "$@"
 `;
-}
-
-/** bootstrap.sh: what the engineer-mode helper runs inside the device shell. */
-function bootstrapScript() {
-    return `#!/system/bin/sh
-exec sh ${REMOTE_SYSTEMD} --bootstrap
-`;
-}
-
-/** Rootd control token: 32 lowercase hex characters, stable per install if the file survives. */
-function token() {
-    return crypto.randomBytes(16).toString('hex');
 }
 
 /**
@@ -223,11 +201,29 @@ function extractApkEntry(apkPath, entryName) {
     throw new Error(`APK 缺少 ${entryName}`);
 }
 
+/** Read a small device file, or null when it does not exist. */
+async function readRemoteFile(adb, remotePath) {
+    const result = await adb.shell(`cat ${shellQuote(remotePath)} 2>/dev/null`);
+    if (result.code !== 0) {
+        return null;
+    }
+    const text = result.stdout.trim();
+    return text === '' ? null : text;
+}
+
+/** The device token is reused when it survived a previous deployment. */
+async function readDeviceToken(adb) {
+    const text = await readRemoteFile(adb, REMOTE_TOKEN);
+    if (text === null || !/^[0-9a-f]{32}$/.test(text)) {
+        return null;
+    }
+    return text;
+}
+
 /**
- * Creates the deployment directories (root 0777, current 0755, staging/state/
- * previous 0777) and removes what previous installers left behind: the old
- * scattered /data/local/tmp/tekit-* files, the current release, the stale
- * status files and the installer helper files.
+ * Creates the deployment directories: root 0777, current 0755 and
+ * staging/state/previous 0777. Existing state (deploy.json, token) is kept; the
+ * caller backs it up before overwriting.
  */
 async function prepareRemoteDir(adb) {
     const command = [
@@ -237,12 +233,6 @@ async function prepareRemoteDir(adb) {
         `chmod 0755 ${shellQuote(REMOTE_CURRENT_DIR)}`,
         `chmod 0777 ${shellQuote(REMOTE_STAGING_DIR)} ${shellQuote(REMOTE_STATE_DIR)} ` +
         `${shellQuote(REMOTE_PREVIOUS_DIR)}`,
-        'rm -f /data/local/tmp/tekit-*',
-        `rm -rf ${shellQuote(REMOTE_CURRENT_DIR)}/*`,
-        `rm -f ${shellQuote(`${REMOTE_STATE_DIR}/state.json`)} ` +
-        `${shellQuote(`${REMOTE_STATE_DIR}/update.json`)}`,
-        `rm -f ${shellQuote(REMOTE_UI_JAR)} ${shellQuote(REMOTE_UI_DUMP)} ` +
-        `${shellQuote(REMOTE_BOOTSTRAP_SCRIPT)}`,
     ].join(' && ');
     const result = await adb.shell(command, { timeoutMs: 60_000 });
     if (result.code !== 0) {
@@ -251,6 +241,22 @@ async function prepareRemoteDir(adb) {
             `${(result.stderr || result.stdout || '').trim()}`,
         );
     }
+}
+
+/** Copies an existing deploy record below state/backup/installer-<ts>/ before overwriting. */
+async function backupDeployRecord(adb, updatedAt = Date.now()) {
+    const directory = `${REMOTE_BACKUP_DIR}/installer-${updatedAt}`;
+    const command =
+        `mkdir -p ${shellQuote(directory)} && cp ${shellQuote(REMOTE_DEPLOY)} ` +
+        `${shellQuote(`${directory}/deploy.json`)}`;
+    const result = await adb.shell(command, { timeoutMs: 60_000 });
+    if (result.code !== 0) {
+        throw new Error(
+            `备份旧 ${REMOTE_DEPLOY} 到 ${directory} 失败（exit ${result.code}）: ` +
+            `${(result.stderr || result.stdout || '').trim()}`,
+        );
+    }
+    return directory;
 }
 
 async function pushFile(adb, local, remote) {
@@ -269,10 +275,29 @@ async function pushExecutable(adb, local, remote) {
     }
 }
 
-/** Pushes one complete release plus its bootstrap input. */
-async function pushRelease(adb, stage, { jarPath, logger = log }) {
-    await prepareRemoteDir(adb);
+/** Writes every generated device file into the local staging directory. */
+function prepareStage(stage, { apkPath, analysis, appConfig, abi, token, updatedAt = Date.now() }) {
+    fs.copyFileSync(apkPath, path.join(stage, 'tekit.apk'));
+    fs.writeFileSync(path.join(stage, 'tekrootd'), extractApkEntry(apkPath, ROOTD_ASSET(abi)));
+    fs.writeFileSync(path.join(stage, 'teksystemd'), teksystemdScript(), 'utf8');
+    fs.writeFileSync(
+        path.join(stage, 'version.json'),
+        `${JSON.stringify(releaseManifest(analysis), null, 2)}\n`,
+        'utf8',
+    );
+    fs.writeFileSync(path.join(stage, 'token'), token, 'utf8');
+    fs.writeFileSync(
+        path.join(stage, 'deploy.json'),
+        `${JSON.stringify(deployRecord(appConfig, updatedAt), null, 2)}\n`,
+        'utf8',
+    );
+}
 
+/**
+ * Pushes the release (current/), the rootd token and, last, the deploy record.
+ * The record must only appear after the files and the token are on the device.
+ */
+async function pushRelease(adb, stage, { logger = log } = {}) {
     logger(`推送 APK 到 ${REMOTE_APK}`);
     await pushFile(adb, path.join(stage, 'tekit.apk'), REMOTE_APK);
 
@@ -285,56 +310,21 @@ async function pushRelease(adb, stage, { jarPath, logger = log }) {
     logger(`推送版本清单到 ${REMOTE_VERSION}`);
     await pushFile(adb, path.join(stage, 'version.json'), REMOTE_VERSION);
 
-    logger(`推送 bootstrap 配置到 ${REMOTE_BOOTSTRAP_CONFIG}`);
-    await pushFile(adb, path.join(stage, 'bootstrap.json'), REMOTE_BOOTSTRAP_CONFIG);
-
     logger(`推送 rootd token 到 ${REMOTE_TOKEN}`);
     await pushFile(adb, path.join(stage, 'token'), REMOTE_TOKEN);
 
-    logger(`推送启动脚本到 ${REMOTE_BOOTSTRAP_SCRIPT}`);
-    await pushExecutable(adb, path.join(stage, 'bootstrap.sh'), REMOTE_BOOTSTRAP_SCRIPT);
-
-    logger(`推送 uiautomator helper 到 ${REMOTE_UI_JAR}`);
-    await adb.push(jarPath, REMOTE_UI_JAR);
-    const chmod = await adb.shell(`chmod 644 ${shellQuote(REMOTE_UI_JAR)}`);
-    if (chmod.code !== 0) {
-        throw new Error(`chmod 644 ${REMOTE_UI_JAR} 失败（exit ${chmod.code}）`);
-    }
+    logger(`推送部署记录到 ${REMOTE_DEPLOY}`);
+    await pushFile(adb, path.join(stage, 'deploy.json'), REMOTE_DEPLOY);
 }
 
-/** Writes every generated device file into the local staging directory. */
-function prepareStage(stage, { apkPath, analysis, appConfig, abi }) {
-    const selfApp = localSelfApp(analysis, appConfig);
-    fs.copyFileSync(apkPath, path.join(stage, 'tekit.apk'));
-    fs.writeFileSync(path.join(stage, 'tekrootd'), extractApkEntry(apkPath, ROOTD_ASSET_TEMPLATE(abi)));
-    fs.writeFileSync(path.join(stage, 'teksystemd'), teksystemdScript(), 'utf8');
-    fs.writeFileSync(path.join(stage, 'version.json'), `${JSON.stringify(releaseManifest(analysis), null, 2)}\n`, 'utf8');
-    fs.writeFileSync(
-        path.join(stage, 'bootstrap.json'),
-        `${JSON.stringify(bootstrapConfig(selfApp, appConfig), null, 2)}\n`,
-        'utf8',
-    );
-    fs.writeFileSync(path.join(stage, 'token'), token(), 'utf8');
-    fs.writeFileSync(path.join(stage, 'bootstrap.sh'), bootstrapScript(), 'utf8');
-    return selfApp;
-}
-
-async function startApp(adb, logger) {
-    logger(`启动 App ${APP_COMPONENT}`);
-    const result = await adb.shell(`am start -n ${APP_COMPONENT}`, { timeoutMs: 30_000 });
+/** Starts tekadbd from the pushed APK; it drives the engineering-mode UI. */
+async function startTekadbd(adb, logger = log) {
+    logger('启动 tekadbd');
+    const result = await adb.shell(TEKADBD_START_COMMAND, { timeoutMs: 30_000 });
     if (result.code !== 0) {
         throw new Error(
-            `启动 ${APP_COMPONENT} 失败（exit ${result.code}）: ${(result.stderr || result.stdout || '').trim()}`,
+            `启动 tekadbd 失败（exit ${result.code}）: ${(result.stderr || result.stdout || '').trim()}`,
         );
-    }
-}
-
-async function cleanupHelperFiles(adb, logger) {
-    const result = await adb.shell(
-        `rm -f ${shellQuote(REMOTE_UI_JAR)} ${shellQuote(REMOTE_BOOTSTRAP_SCRIPT)} ${shellQuote(REMOTE_UI_DUMP)}`,
-    );
-    if (result.code !== 0) {
-        logger(`清理 installer 辅助文件失败（exit ${result.code}），忽略`);
     }
 }
 
@@ -344,6 +334,7 @@ async function cleanupHelperFiles(adb, logger) {
  */
 async function run(config, options = {}) {
     const logger = options.log ?? log;
+    const updatedAt = options.now ?? Date.now();
     const discovery = options.discovery ?? new Adb({ executable: resolveAdb() });
     const selected = await waitForSingleDevice(discovery, options.adbWaitTimeoutMs);
     logger(`绑定设备 ${selected.serial}`);
@@ -355,73 +346,63 @@ async function run(config, options = {}) {
 
     const apkPath = options.localApk ?? localApkPath();
     const analysis = options.apkAnalysis ?? analyzeApk(apkPath);
-    const selfApp = localSelfApp(analysis, config.appConfig);
-    logger(`本地 tekit APK：${selfApp.versionName} (${selfApp.versionCode}) ${selfApp.md5}`);
+    logger(`本地 tekit APK：${analysis.versionName} (${analysis.versionCode}) ${analysis.md5}`);
 
     const abi = await deviceAbi(adb);
     logger(`设备 ABI ${abi}`);
-    const jarPath = options.helperJarPath ?? helperJar();
-    if (!fs.existsSync(jarPath)) {
-        throw new Error(`找不到 uiautomator helper: ${jarPath}`);
+
+    await prepareRemoteDir(adb);
+
+    const token = (await readDeviceToken(adb)) ?? createToken();
+    if (await readRemoteFile(adb, REMOTE_DEPLOY) !== null) {
+        const backup = await backupDeployRecord(
+            adb,
+            options.backupTimestamp ?? updatedAt,
+        );
+        logger(`已备份旧 deploy.json 到 ${backup}`);
     }
 
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'tekit-installer-'));
     try {
-        prepareStage(stage, { apkPath, analysis, appConfig: config.appConfig, abi });
-        await pushRelease(adb, stage, { jarPath, logger });
+        prepareStage(stage, {
+            apkPath,
+            analysis,
+            appConfig: config.appConfig,
+            abi,
+            token,
+            updatedAt,
+        });
+        await pushRelease(adb, stage, { logger });
     } finally {
         fs.rmSync(stage, { recursive: true, force: true });
     }
 
-    logger(`打开工程模式并执行 ${BOOTSTRAP_COMMAND}`);
-    await runBootstrap(adb, ENGINEER_ACTIVITY, BOOTSTRAP_COMMAND, logger);
+    await startTekadbd(adb, logger);
 
-    const timeoutMs = options.bootstrapTimeoutMs ?? BOOTSTRAP_TIMEOUT_SEC * 1000;
-    logger(`等待 bootstrap 状态（最多 ${Math.round(timeoutMs / 1000)} 秒）`);
-    let appStarted = false;
-    const status = await waitForPhase(adb, {
-        accept: (value) => ['complete', 'failed'].includes(value.phase),
-        onStatus: async (value) => {
-            logger(`状态 ${value.phase}${value.detail ? `：${value.detail}` : ''}`);
-            if (value.phase === 'app_installed' && !appStarted) {
-                appStarted = true;
-                await startApp(adb, logger);
-            }
-        },
+    const timeoutMs = options.deployTimeoutMs ?? DEPLOY_TIMEOUT_SEC * 1000;
+    logger(`等待部署状态（最多 ${Math.round(timeoutMs / 1000)} 秒）`);
+    const status = await waitForDeployStatus(adb, {
         timeoutMs,
-        pollIntervalMs: options.pollIntervalMs,
+        pollIntervalMs: options.pollIntervalMs ?? DEPLOY_POLL_INTERVAL_MS,
+        onStatus: (value) => {
+            logger(`状态 ${value.phase}${value.detail ? `：${value.detail}` : ''}`);
+        },
     });
-
-    if (status === null) {
-        throw new Error(`等待 bootstrap 状态超时，始终没有读到 ${REMOTE_STATE_DIR}/state.json`);
-    }
-    if (status.phase === 'failed') {
-        throw new Error(`bootstrap 失败：${status.detail || '没有细节'}`);
-    }
-    if (status.phase !== 'complete') {
-        throw new Error(
-            `等待 bootstrap 完成超时（${Math.round(timeoutMs / 1000)} 秒），最后状态 ${status.phase}` +
-            (status.detail ? `：${status.detail}` : ''),
-        );
-    }
-
-    logger('bootstrap 完成，清理 installer 辅助文件');
-    await cleanupHelperFiles(adb, logger);
-    logger('tekit 已部署并完成 bootstrap。');
+    logger('部署完成。');
+    return status;
 }
 
 module.exports = {
     ADB_WAIT_TIMEOUT_SEC,
-    APP_COMPONENT,
-    BOOTSTRAP_COMMAND,
-    BOOTSTRAP_TIMEOUT_SEC,
-    BOOTSTRAP_VERSION,
-    DEFAULT_DOWNLOAD,
-    ENGINEER_ACTIVITY,
+    DEPLOY_POLL_INTERVAL_MS,
+    DEPLOY_RECORD_VERSION,
+    DEPLOY_STARTING_DETAIL,
+    DEPLOY_STARTING_PHASE,
+    DEPLOY_TIMEOUT_SEC,
     REMOTE_APK,
-    REMOTE_BOOTSTRAP_CONFIG,
-    REMOTE_BOOTSTRAP_SCRIPT,
+    REMOTE_BACKUP_DIR,
     REMOTE_CURRENT_DIR,
+    REMOTE_DEPLOY,
     REMOTE_DIR,
     REMOTE_PREVIOUS_DIR,
     REMOTE_ROOTD,
@@ -429,25 +410,23 @@ module.exports = {
     REMOTE_STATE_DIR,
     REMOTE_SYSTEMD,
     REMOTE_TOKEN,
-    REMOTE_UI_JAR,
     REMOTE_VERSION,
-    SELF_APP,
-    SELF_PACKAGE,
-    SYSTEMD_MAIN,
-    bootstrapConfig,
-    bootstrapScript,
-    cleanupHelperFiles,
+    TEKADBD_MAIN,
+    TEKADBD_START_COMMAND,
+    backupDeployRecord,
+    createToken,
+    deployRecord,
     deviceAbi,
     extractApkEntry,
     localApkPath,
-    localSelfApp,
     prepareRemoteDir,
     prepareStage,
+    pushRelease,
     readDeviceInfo,
+    readDeviceToken,
     releaseManifest,
     run,
-    startApp,
+    startTekadbd,
     teksystemdScript,
-    token,
     waitForSingleDevice,
 };

@@ -22,9 +22,6 @@ for (const entry of ['catalog/index.cjs', 'network/index.cjs', 'installer/index.
         throw new Error(`boot release is incomplete: missing ${entry}; run: node build.js boot`);
     }
 }
-if (!fs.existsSync(path.join(bootRelease, 'installer', 'tekit-uiautomator.jar'))) {
-    throw new Error('boot release is incomplete: missing installer uiautomator helper; run: node build.js boot');
-}
 if (!fs.existsSync(path.join(bootRelease, 'chunks'))) {
     throw new Error('boot release is incomplete: missing chunks; run: node build.js boot');
 }

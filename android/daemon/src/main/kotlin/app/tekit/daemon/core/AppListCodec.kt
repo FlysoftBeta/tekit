@@ -1,0 +1,85 @@
+package app.tekit.daemon.core
+
+import app.tekit.protocol.AppListPayload
+import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.MdmAppRow
+import app.tekit.protocol.RpcException
+import app.tekit.protocol.WireJson
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.util.zip.GZIPInputStream
+
+/**
+ * Decoding of the App's gzipped application list. The upload is untrusted input from another
+ * process, so it is bounded and validated here and normalised into strict [MdmAppRow] values before
+ * the database writer sees it.
+ */
+internal object AppListCodec {
+    /** Rootd forwards helper frames through a 1 MiB inbound cap; 1024 rows stay well below it. */
+    const val MAX_ENTRIES = 1024
+    const val MAX_CHUNK_BYTES = 256 * 1024
+    const val MAX_COMPRESSED_BYTES = 4 shl 20
+    const val MAX_DECOMPRESSED_BYTES = 16 shl 20
+
+    fun decode(compressed: ByteArray): List<MdmAppRow> {
+        val text = decompress(compressed)
+        val payload = try {
+            WireJson.json.decodeFromString(AppListPayload.serializer(), text)
+        } catch (failure: IllegalArgumentException) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "invalid app list payload: ${failure.message}", failure)
+        }
+        return validate(payload)
+    }
+
+    private fun validate(payload: AppListPayload): List<MdmAppRow> {
+        if (payload.dataList.size > MAX_ENTRIES) {
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "the app list has ${payload.dataList.size} entries, the limit is $MAX_ENTRIES",
+            )
+        }
+        val rows = payload.dataList.mapIndexed { index, entry ->
+            if (entry.packageName.isBlank()) {
+                throw RpcException(ErrorCode.BAD_REQUEST, "app list entry $index has no package name")
+            }
+            entry.toRow()
+        }
+        val duplicate = rows.groupingBy { it.packageName }.eachCount().entries.firstOrNull { it.value > 1 }
+        if (duplicate != null) {
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "the app list contains ${duplicate.value} entries for ${duplicate.key}",
+            )
+        }
+        return rows
+    }
+
+    private fun decompress(compressed: ByteArray): String {
+        if (compressed.isEmpty()) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "the app list upload is empty")
+        }
+        val output = ByteArrayOutputStream()
+        try {
+            GZIPInputStream(ByteArrayInputStream(compressed)).use { input ->
+                val buffer = ByteArray(64 * 1024)
+                var total = 0
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > MAX_DECOMPRESSED_BYTES) {
+                        throw RpcException(
+                            ErrorCode.BAD_REQUEST,
+                            "the app list exceeds $MAX_DECOMPRESSED_BYTES bytes after decompression",
+                        )
+                    }
+                    output.write(buffer, 0, read)
+                }
+            }
+        } catch (failure: IOException) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "the app list is not valid gzip: ${failure.message}", failure)
+        }
+        return output.toString(Charsets.UTF_8.name())
+    }
+}

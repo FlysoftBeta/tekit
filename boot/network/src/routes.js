@@ -8,8 +8,8 @@
 // controlled by data/config/network.json `mocks.<toggle>`. When a toggle is off
 // the route does not match and the request goes upstream like any other.
 //
-// queryApplicationByConditionV7 is never answered or forwarded: the caller gets
-// 403 and the original form body is recorded under data/network/v7.
+// queryApplicationByConditionV7 is never answered with data or forwarded: the
+// caller gets 403. The boot network is stateless, so nothing is recorded.
 
 const JSON_CONTENT_TYPE = 'application/json;charset=utf-8';
 const LEGACY_JSON_CONTENT_TYPE = 'application/json; charset=utf-8';
@@ -24,7 +24,7 @@ const ROUTES = [
   { host: 'api.changyan.com', path: '/mdm/checkCodeV3', action: 'mock', contentType: LEGACY_JSON_CONTENT_TYPE, body: MDM_OK },
   { host: 'api.changyan.com', path: '/mdm/dev/insertViolationRecord', action: 'mock', contentType: LEGACY_JSON_CONTENT_TYPE, body: MDM_OK },
   { host: 'api.changyan.com', path: '/mdm/uploadViolationV4', action: 'mock', contentType: LEGACY_JSON_CONTENT_TYPE, body: MDM_OK },
-  { host: 'api.changyan.com', path: '/mdm/dev/queryApplicationByConditionV7', action: 'record' },
+  { host: 'api.changyan.com', path: '/mdm/dev/queryApplicationByConditionV7', action: 'forbidden' },
   { host: 'dcp.changyan.com', path: '/dcp-upload/upload', action: 'mock', contentType: LEGACY_JSON_CONTENT_TYPE, body: BIGDATA_OK },
 
   // Fixed strategy/site answers used during bootstrap.

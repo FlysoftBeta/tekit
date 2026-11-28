@@ -2,7 +2,7 @@
   "name": "@tekit/installer",
   "version": "0.1.0",
   "private": true,
-  "description": "Push the release APK, tekrootd and teksystemd into /data/local/tmp/tekit over adb, start the bootstrap through the OEM engineering mode UI and wait for state.json.",
+  "description": "Push the release into /data/local/tmp/tekit over adb, start tekadbd to drive the engineering-mode bootstrap and wait for state/deploy.json to complete.",
   "type": "commonjs",
   "scripts": {
     "start": "node src/index.js",

@@ -33,7 +33,9 @@ fs.writeFileSync(
     path.join(current, 'teksystemd'),
     [
         '#!/system/bin/sh',
-        'exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tekit.apk /system/bin --nice-name=teksystemd app.tekit.daemon.systemd.SystemdMain "$@"',
+        'main=app.tekit.daemon.daemon.TekdaemonMain',
+        '[ "$1" = boot ] && { main=app.tekit.daemon.boot.TekbootMain; shift; }',
+        'exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tekit.apk /system/bin --nice-name=teksystemd "$main" "$@"',
         '',
     ].join('\n'),
     { mode: 0o755 },

@@ -13,6 +13,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.FixMethodOrder
 import org.junit.Test
 import org.junit.runners.MethodSorters
@@ -59,21 +60,6 @@ class SystemdTest {
     }
 
     @Test
-    fun systemd13MdmPackagesDegradesWithoutTheOemApps() = runBlocking {
-        try {
-            val packages = SystemdConnection.call(Methods.SystemdMdmPackages, Unit).packages
-            evidence("systemd.mdmPackages returned ${packages.size} package(s)")
-        } catch (failure: RpcException) {
-            assertEquals(
-                "Without the OEM MDM apps the daemon must answer unavailable",
-                ErrorCode.UNAVAILABLE,
-                failure.code,
-            )
-            evidence("systemd.mdmPackages unavailable as expected: ${failure.message}")
-        }
-    }
-
-    @Test
     fun systemd14DetachAndReattachAfterDaemonRestart() = runBlocking {
         awaitSystemdStatus()
         hostCheck("systemd-restart")
@@ -96,15 +82,21 @@ class SystemdTest {
     }
 
     @Test
-    fun systemd16BootstrapConfigIsReadableOrAbsent() = runBlocking {
+    fun systemd17DeployStateIsAbsentOnAPlainDaemon() = runBlocking {
         awaitSystemdStatus()
         try {
-            val config = SystemdConnection.call(Methods.SystemdBootstrapConfig, Unit)
-            assertEquals(3, config.version)
-            evidence("bootstrap config version=${config.version} catalogs=${config.appConfig.catalogs.size}")
+            val input = SystemdConnection.call(Methods.SystemdDeployConfig, Unit)
+            fail("a plain daemon must not expose a deployment input: $input")
         } catch (failure: RpcException) {
             assertEquals(ErrorCode.NOT_FOUND, failure.code)
-            evidence("no bootstrap config (plain daemon): ${failure.message}")
+            evidence("systemd.deployConfig absent as expected: ${failure.message}")
+        }
+        try {
+            val status = SystemdConnection.call(Methods.SystemdDeployStatus, Unit)
+            fail("a plain daemon must not expose a deployment status: ${status.phase}")
+        } catch (failure: RpcException) {
+            assertEquals(ErrorCode.NOT_FOUND, failure.code)
+            evidence("systemd.deployStatus absent as expected: ${failure.message}")
         }
     }
 

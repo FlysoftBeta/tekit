@@ -1,3 +1,9 @@
+/*
+ * tekrootd: the fixed root anchor. It owns the abstract control socket, forks the file helper
+ * tekfiled (uid 2000) and the MDM helpers (one per package UID), and forwards opaque
+ * length-prefixed frames between the controller and those helpers. It runs no system command and
+ * contains no Android permission logic; only SHUTDOWN or SIGTERM end its life.
+ */
 #define _GNU_SOURCE 1
 
 #include <errno.h>
@@ -12,7 +18,6 @@
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -29,17 +34,10 @@
 #define TKU_HELPER_TIMEOUT_MS 10000
 #define TKU_REAP_INTERVAL_MS 250
 #define TKU_OPEN_HELPER_TIMEOUT_MS 5000
-#define TKU_READ_FILE_TIMEOUT_MS 15000
-#define TKU_MAX_RESPAWN_DELAY_MS 60000u
 #define TKU_MIN_APP_UID 10000u
-#define TKU_MAX_ARGUMENT_LENGTH (TK_MAX_SMALL_STRING - 1u)
 #define TKU_FILED_UID 2000u
-#define TKU_SYSTEMD_UID 1000u
 
 #define TKU_APP_PROCESS "/system/bin/app_process"
-#define TKU_SETTINGS "/system/bin/settings"
-#define TKU_CMD "/system/bin/cmd"
-#define TKU_AM "/system/bin/am"
 
 typedef struct {
     int used;
@@ -82,14 +80,6 @@ static int64_t now_ms(void) {
     struct timespec time_value;
     clock_gettime(CLOCK_MONOTONIC, &time_value);
     return (int64_t)time_value.tv_sec * 1000 + time_value.tv_nsec / 1000000;
-}
-
-static void sleep_ms(unsigned int milliseconds) {
-    struct timespec time_value;
-    time_value.tv_sec = (time_t)(milliseconds / 1000u);
-    time_value.tv_nsec = (long)(milliseconds % 1000u) * 1000000L;
-    while (nanosleep(&time_value, &time_value) != 0 && errno == EINTR) {
-    }
 }
 
 static const char *role_name(uint8_t role) {
@@ -452,233 +442,6 @@ static int ensure_filed_helper(char *err, size_t err_size) {
     return spawn_helper(TK_ROLE_FILED, (uid_t)TKU_FILED_UID, err, err_size);
 }
 
-static int run_root_program(char *const argv[], char *err, size_t err_size) {
-    pid_t child = fork();
-    if (child < 0) {
-        snprintf(err, err_size, "fork failed: %s", strerror(errno));
-        return TK_ERR_INTERNAL;
-    }
-    if (child == 0) {
-        close_inherited_descriptors(-1);
-        int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
-        if (devnull >= 0) {
-            (void)dup2(devnull, STDOUT_FILENO);
-            (void)dup2(devnull, STDERR_FILENO);
-            if (devnull > STDERR_FILENO) {
-                close(devnull);
-            }
-        }
-        execv(argv[0], argv);
-        _exit(127);
-    }
-    int status = 0;
-    while (waitpid(child, &status, 0) < 0) {
-        if (errno == EINTR) {
-            continue;
-        }
-        snprintf(err, err_size, "waitpid failed: %s", strerror(errno));
-        return TK_ERR_INTERNAL;
-    }
-    int code = child_exit_code(status);
-    if (code != 0) {
-        snprintf(err, err_size, "%s exited with %d", argv[0], code);
-        return TK_ERR_IO;
-    }
-    return TK_OK;
-}
-
-static int valid_argument(const char *value) {
-    size_t length = strlen(value);
-    if (length == 0 || length > TKU_MAX_ARGUMENT_LENGTH) {
-        return 0;
-    }
-    if (value[0] == '-') {
-        return 0;
-    }
-    for (size_t i = 0; i < length; i++) {
-        unsigned char byte = (unsigned char)value[i];
-        if (byte < 0x20 || byte == 0x7f) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
-static int read_exact_timeout(int fd, void *buffer, size_t length, int64_t deadline) {
-    uint8_t *cursor = buffer;
-    size_t received = 0;
-    while (received < length) {
-        int64_t remaining = deadline - now_ms();
-        if (remaining <= 0) {
-            return 0;
-        }
-        struct pollfd pfd = {.fd = fd, .events = POLLIN};
-        int ready;
-        do {
-            ready = poll(&pfd, 1, (int)remaining);
-        } while (ready < 0 && errno == EINTR);
-        if (ready == 0) {
-            return 0;
-        }
-        if (ready < 0) {
-            return -1;
-        }
-        ssize_t count = read(fd, cursor + received, length - received);
-        if (count < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            return -1;
-        }
-        if (count == 0) {
-            return -1;
-        }
-        received += (size_t)count;
-    }
-    return 1;
-}
-
-static int child_error_code(uint32_t error) {
-    switch ((int)error) {
-        case EACCES:
-        case EPERM:
-            return TK_ERR_PERMISSION_DENIED;
-        case ENOENT:
-            return TK_ERR_NOT_FOUND;
-        case EINVAL:
-        case EFBIG:
-            return TK_ERR_BAD_REQUEST;
-        default:
-            return TK_ERR_IO;
-    }
-}
-
-static int read_file_as_uid(uint32_t uid, const char *path, tk_buf *response, char *err,
-                            size_t err_size) {
-    int pipe_fds[2] = {-1, -1};
-    if (pipe2(pipe_fds, O_CLOEXEC) != 0) {
-        snprintf(err, err_size, "pipe failed: %s", strerror(errno));
-        return TK_ERR_INTERNAL;
-    }
-    pid_t child = fork();
-    if (child < 0) {
-        snprintf(err, err_size, "fork failed: %s", strerror(errno));
-        close(pipe_fds[0]);
-        close(pipe_fds[1]);
-        return TK_ERR_INTERNAL;
-    }
-    if (child == 0) {
-        close(pipe_fds[0]);
-        close_inherited_descriptors(pipe_fds[1]);
-        uint32_t failure[2] = {0xffffffffu, 0};
-        if (drop_privileges((uid_t)uid) != 0) {
-            failure[1] = (uint32_t)(errno == 0 ? EPERM : errno);
-            (void)write_all(pipe_fds[1], failure, sizeof(failure));
-            _exit(1);
-        }
-        int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-        if (fd < 0) {
-            failure[1] = (uint32_t)(errno == 0 ? EIO : errno);
-            (void)write_all(pipe_fds[1], failure, sizeof(failure));
-            _exit(1);
-        }
-        struct stat status;
-        if (fstat(fd, &status) != 0) {
-            failure[1] = (uint32_t)(errno == 0 ? EIO : errno);
-            (void)write_all(pipe_fds[1], failure, sizeof(failure));
-            _exit(1);
-        }
-        if (!S_ISREG(status.st_mode)) {
-            failure[1] = EINVAL;
-            (void)write_all(pipe_fds[1], failure, sizeof(failure));
-            _exit(1);
-        }
-        if (status.st_size < 0 || (uint64_t)status.st_size > TK_MAX_FILE_BYTES) {
-            failure[1] = EFBIG;
-            (void)write_all(pipe_fds[1], failure, sizeof(failure));
-            _exit(1);
-        }
-        uint32_t size = (uint32_t)status.st_size;
-        uint8_t *content = malloc(size == 0 ? 1 : size);
-        if (content == NULL) {
-            failure[1] = ENOMEM;
-            (void)write_all(pipe_fds[1], failure, sizeof(failure));
-            _exit(1);
-        }
-        uint32_t total = 0;
-        while (total < size) {
-            ssize_t count = read(fd, content + total, size - total);
-            if (count < 0) {
-                if (errno == EINTR) {
-                    continue;
-                }
-                failure[1] = (uint32_t)(errno == 0 ? EIO : errno);
-                (void)write_all(pipe_fds[1], failure, sizeof(failure));
-                _exit(1);
-            }
-            if (count == 0) {
-                break;
-            }
-            total += (uint32_t)count;
-        }
-        close(fd);
-        uint32_t header = total;
-        int write_result = write_all(pipe_fds[1], &header, sizeof(header));
-        if (write_result == 0) {
-            write_result = write_all(pipe_fds[1], content, total);
-        }
-        free(content);
-        _exit(write_result == 0 ? 0 : 1);
-    }
-    close(pipe_fds[1]);
-    int64_t deadline = now_ms() + TKU_READ_FILE_TIMEOUT_MS;
-    uint32_t header = 0;
-    int read = read_exact_timeout(pipe_fds[0], &header, sizeof(header), deadline);
-    int result = TK_ERR_IO;
-    if (read == 0) {
-        snprintf(err, err_size, "reading %s timed out", path);
-        result = TK_ERR_TIMEOUT;
-    } else if (read < 0) {
-        snprintf(err, err_size, "reading %s failed", path);
-    } else if (header == 0xffffffffu) {
-        uint32_t child_error = 0;
-        if (read_exact_timeout(pipe_fds[0], &child_error, sizeof(child_error), deadline) != 1) {
-            snprintf(err, err_size, "reading %s failed", path);
-        } else {
-            snprintf(err, err_size, "could not read %s: %s", path, strerror((int)child_error));
-            result = child_error_code(child_error);
-        }
-    } else if (header > TK_MAX_FILE_BYTES) {
-        snprintf(err, err_size, "%s exceeds %u bytes", path, TK_MAX_FILE_BYTES);
-        result = TK_ERR_BAD_REQUEST;
-    } else {
-        uint8_t *content = malloc(header == 0 ? 1 : header);
-        if (content == NULL) {
-            snprintf(err, err_size, "out of memory");
-            result = TK_ERR_INTERNAL;
-        } else {
-            read = read_exact_timeout(pipe_fds[0], content, header, deadline);
-            if (read != 1) {
-                snprintf(err, err_size, "reading %s timed out", path);
-                result = TK_ERR_TIMEOUT;
-            } else if (tk_put_blob(response, content, header) != 0) {
-                snprintf(err, err_size, "out of memory");
-                result = TK_ERR_INTERNAL;
-            } else {
-                result = TK_OK;
-            }
-            free(content);
-        }
-    }
-    close(pipe_fds[0]);
-    if (result != TK_OK) {
-        (void)kill(child, SIGKILL);
-    }
-    while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {
-    }
-    return result;
-}
-
 static int handle_ping(tk_buf *response) {
     char process_name[64];
     tk_read_process_name(process_name, sizeof(process_name));
@@ -800,7 +563,8 @@ static int handle_forward(const uint8_t **cursor, size_t *remaining, tk_buf *res
     }
     tk_buf reply;
     tk_buf_init(&reply);
-    int read = tk_read_frame_limited(helper->fd, &reply, TKU_HELPER_TIMEOUT_MS, TK_MAX_RESPONSE);
+    int read =
+        tk_read_frame_limited(helper->fd, &reply, TKU_HELPER_TIMEOUT_MS, TK_MAX_HELPER_REPLY);
     int result;
     if (read == 0) {
         discard_helper(helper);
@@ -808,7 +572,8 @@ static int handle_forward(const uint8_t **cursor, size_t *remaining, tk_buf *res
         result = TK_ERR_TIMEOUT;
     } else if (read == -2) {
         discard_helper(helper);
-        snprintf(err, err_size, "helper %s reply exceeds %u bytes", role_name(role), TK_MAX_RESPONSE);
+        snprintf(err, err_size, "helper %s reply exceeds %u bytes", role_name(role),
+                 TK_MAX_HELPER_REPLY);
         result = TK_ERR_IO;
     } else if (read < 0) {
         discard_helper(helper);
@@ -851,7 +616,8 @@ static int handle_file(const uint8_t **cursor, size_t *remaining, tk_buf *respon
     }
     tk_buf reply;
     tk_buf_init(&reply);
-    int read = tk_read_frame_limited(helper->fd, &reply, TKU_HELPER_TIMEOUT_MS, TK_MAX_MESSAGE);
+    int read =
+        tk_read_frame_limited(helper->fd, &reply, TKU_HELPER_TIMEOUT_MS, TK_MAX_HELPER_REPLY);
     int result;
     if (read == 0) {
         discard_helper(helper);
@@ -859,7 +625,7 @@ static int handle_file(const uint8_t **cursor, size_t *remaining, tk_buf *respon
         result = TK_ERR_TIMEOUT;
     } else if (read == -2) {
         discard_helper(helper);
-        snprintf(err, err_size, "filed reply exceeds %u bytes", TK_MAX_MESSAGE);
+        snprintf(err, err_size, "filed reply exceeds %u bytes", TK_MAX_HELPER_REPLY);
         result = TK_ERR_IO;
     } else if (read < 0) {
         discard_helper(helper);
@@ -891,127 +657,6 @@ static int handle_file(const uint8_t **cursor, size_t *remaining, tk_buf *respon
     return result;
 }
 
-static int handle_root_op(const uint8_t **cursor, size_t *remaining, tk_buf *response, char *err,
-                          size_t err_size) {
-    uint8_t op = 0;
-    if (tk_get_u8(cursor, remaining, &op) != 0) {
-        snprintf(err, err_size, "invalid rootOp params");
-        return TK_ERR_BAD_REQUEST;
-    }
-    switch (op) {
-        case TK_ROOT_SETTINGS_PUT_SECURE: {
-            char key[TK_MAX_SMALL_STRING];
-            char value[TK_MAX_SMALL_STRING];
-            if (tk_get_str(cursor, remaining, key, sizeof(key)) != 0 ||
-                tk_get_str(cursor, remaining, value, sizeof(value)) != 0) {
-                snprintf(err, err_size, "invalid settingsPutSecure params");
-                return TK_ERR_BAD_REQUEST;
-            }
-            if (!valid_argument(key) || !valid_argument(value)) {
-                snprintf(err, err_size, "settings key or value is not a plain argument");
-                return TK_ERR_BAD_REQUEST;
-            }
-            char *argv[] = {(char *)TKU_SETTINGS, (char *)"put", (char *)"secure", key, value, NULL};
-            return run_root_program(argv, err, err_size);
-        }
-        case TK_ROOT_APPOPS_SET: {
-            char package_name[TK_MAX_SMALL_STRING];
-            char operation[TK_MAX_SMALL_STRING];
-            char mode[TK_MAX_SMALL_STRING];
-            if (tk_get_str(cursor, remaining, package_name, sizeof(package_name)) != 0 ||
-                tk_get_str(cursor, remaining, operation, sizeof(operation)) != 0 ||
-                tk_get_str(cursor, remaining, mode, sizeof(mode)) != 0) {
-                snprintf(err, err_size, "invalid appopsSet params");
-                return TK_ERR_BAD_REQUEST;
-            }
-            if (!valid_argument(package_name) || !valid_argument(operation) ||
-                !valid_argument(mode)) {
-                snprintf(err, err_size, "appops arguments are not plain arguments");
-                return TK_ERR_BAD_REQUEST;
-            }
-            char *argv[] = {(char *)TKU_CMD,  (char *)"appops", (char *)"set", package_name,
-                            operation,        mode,          NULL};
-            return run_root_program(argv, err, err_size);
-        }
-        case TK_ROOT_START_APP: {
-            char component[TK_MAX_SMALL_STRING];
-            if (tk_get_str(cursor, remaining, component, sizeof(component)) != 0) {
-                snprintf(err, err_size, "invalid startApp params");
-                return TK_ERR_BAD_REQUEST;
-            }
-            if (!valid_argument(component)) {
-                snprintf(err, err_size, "component is not a plain argument");
-                return TK_ERR_BAD_REQUEST;
-            }
-            char *argv[] = {(char *)TKU_AM, (char *)"start", (char *)"-n", component, NULL};
-            return run_root_program(argv, err, err_size);
-        }
-        case TK_ROOT_READ_FILE_AS_UID: {
-            uint32_t uid = 0;
-            char path[TK_MAX_PATH];
-            if (tk_get_u32(cursor, remaining, &uid) != 0 ||
-                tk_get_str(cursor, remaining, path, sizeof(path)) != 0) {
-                snprintf(err, err_size, "invalid readFileAsUid params");
-                return TK_ERR_BAD_REQUEST;
-            }
-            if (uid < TKU_MIN_APP_UID || uid > 0x7fffffffu) {
-                snprintf(err, err_size, "uid %u is not an application uid", (unsigned)uid);
-                return TK_ERR_BAD_REQUEST;
-            }
-            if (path[0] != '/' || strlen(path) >= TK_MAX_PATH) {
-                snprintf(err, err_size, "path must be absolute and shorter than %u bytes",
-                         TK_MAX_PATH - 1);
-                return TK_ERR_BAD_REQUEST;
-            }
-            return read_file_as_uid(uid, path, response, err, err_size);
-        }
-        default:
-            snprintf(err, err_size, "unknown root operation %u", (unsigned)op);
-            return TK_ERR_UNKNOWN_METHOD;
-    }
-}
-
-static int handle_respawn_systemd(const uint8_t **cursor, size_t *remaining, char *err,
-                                  size_t err_size) {
-    uint32_t delay_ms = 0;
-    if (tk_get_u32(cursor, remaining, &delay_ms) != 0) {
-        snprintf(err, err_size, "invalid respawnSystemd params");
-        return TK_ERR_BAD_REQUEST;
-    }
-    if (delay_ms > TKU_MAX_RESPAWN_DELAY_MS) {
-        snprintf(err, err_size, "respawn delay %u ms exceeds %u ms", (unsigned)delay_ms,
-                 TKU_MAX_RESPAWN_DELAY_MS);
-        return TK_ERR_BAD_REQUEST;
-    }
-    pid_t child = fork();
-    if (child < 0) {
-        snprintf(err, err_size, "fork failed: %s", strerror(errno));
-        return TK_ERR_INTERNAL;
-    }
-    if (child == 0) {
-        close_inherited_descriptors(-1);
-        sleep_ms(delay_ms);
-        set_exec_environment();
-        if (drop_privileges((uid_t)TKU_SYSTEMD_UID) != 0) {
-            _exit(127);
-        }
-        char classpath_argument[TK_MAX_PATH + 64];
-        snprintf(classpath_argument, sizeof(classpath_argument), "-Djava.class.path=%s", g_apk);
-        char *argv[] = {
-            (char *)TKU_APP_PROCESS,
-            classpath_argument,
-            (char *)"/system/bin",
-            (char *)"--nice-name=teksystemd",
-            (char *)"app.tekit.daemon.systemd.SystemdMain",
-            NULL,
-        };
-        execv(TKU_APP_PROCESS, argv);
-        _exit(127);
-    }
-    log_message("scheduled teksystemd respawn in %u ms", (unsigned)delay_ms);
-    return TK_OK;
-}
-
 static void handle_request(uint32_t id, uint8_t op, const uint8_t *body, size_t length) {
     const uint8_t *cursor = body;
     size_t remaining = length;
@@ -1037,12 +682,6 @@ static void handle_request(uint32_t id, uint8_t op, const uint8_t *body, size_t 
             break;
         case TK_OP_FILE:
             code = handle_file(&cursor, &remaining, &response, err, sizeof(err));
-            break;
-        case TK_OP_ROOT_OP:
-            code = handle_root_op(&cursor, &remaining, &response, err, sizeof(err));
-            break;
-        case TK_OP_RESPAWN_SYSTEMD:
-            code = handle_respawn_systemd(&cursor, &remaining, err, sizeof(err));
             break;
         case TK_OP_SHUTDOWN:
             g_shutdown = 1;

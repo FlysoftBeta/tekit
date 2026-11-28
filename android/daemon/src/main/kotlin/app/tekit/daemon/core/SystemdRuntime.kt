@@ -1,0 +1,104 @@
+package app.tekit.daemon.core
+
+import android.util.Log
+import app.tekit.daemon.common.DaemonEnv
+import app.tekit.protocol.DeployStatus
+import app.tekit.protocol.Endpoints
+import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.Handlers
+import app.tekit.protocol.RootdStatus
+import app.tekit.protocol.RpcException
+import app.tekit.protocol.SystemdStatus
+import kotlin.time.Duration
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * Everything both teksystemd entrypoints share: the rootd link, the MDM helpers, the deployment
+ * store, the permission guard, the application list sync, the updater and the App bridge. tekboot
+ * builds the same runtime and only adds the deployment state machine on top of it.
+ */
+internal class SystemdRuntime(private val scope: CoroutineScope, val system: SystemContext) {
+    val rootd = RootdLink(scope)
+    private val files: StateFiles = RootdStateFiles(rootd)
+    private val helpers = HelperClient(rootd)
+    val mdm = MdmOperations(helpers)
+    val deploy = DeployStore(files)
+    val permissions = PermissionGuard(scope, system)
+    val appList = AppListSync(rootd, mdm, system)
+    val sdk = MdmSdkClient(system)
+    val updater = Updater(scope, files, rootd, system, sdk)
+    private val handlers = Handlers()
+    private val bridge = AppBridge(scope, handlers)
+
+    init {
+        SystemdService(this).register(handlers)
+    }
+
+    fun start() {
+        rootd.start()
+        bridge.start()
+        updater.start()
+        permissions.start()
+        scope.launch(Dispatchers.IO) {
+            try {
+                deploy.load()
+            } catch (failure: RpcException) {
+                Log.e(TAG, "could not load ${Endpoints.DEPLOY_STATE_PATH}: ${failure.message}", failure)
+            }
+            try {
+                files.ensureDirectory(Endpoints.STATE_DIR, DIRECTORY_MODE)
+                deploy.migrateLegacy()
+                deploy.load()
+            } catch (failure: RpcException) {
+                Log.e(TAG, "could not migrate the legacy deployment state: ${failure.message}", failure)
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            try {
+                mdm.setAssistant(system)
+            } catch (failure: RpcException) {
+                Log.w(TAG, "could not set the assistant component: ${failure.message}")
+            }
+        }
+    }
+
+    suspend fun status(): SystemdStatus = SystemdStatus(
+        uid = DaemonEnv.uid,
+        pid = DaemonEnv.pid,
+        protocolVersion = Endpoints.PROTOCOL_VERSION,
+        rootd = rootdStatus(),
+        update = updater.currentStatus(),
+    )
+
+    suspend fun deployStatus(): DeployStatus =
+        deploy.read()?.status ?: throw RpcException(ErrorCode.NOT_FOUND, "there is no deployment record")
+
+    suspend fun snapshotPermissions() = permissions.snapshot()
+
+    suspend fun repairPermissions() = permissions.repair()
+
+    /** Waits for the App to confirm the handover; false means the timeout elapsed and it is still pending. */
+    suspend fun awaitDeployComplete(timeout: Duration): Boolean =
+        withTimeoutOrNull(timeout) {
+            deploy.completed.await()
+            true
+        } ?: false
+
+    private suspend fun rootdStatus(): RootdStatus? = withTimeoutOrNull(ROOTD_STATUS_TIMEOUT_MS) {
+        val client = rootd.currentOrNull() ?: return@withTimeoutOrNull null
+        try {
+            RootdStatus(pid = client.pid, uid = client.uid, helpers = client.listHelpers())
+        } catch (failure: RpcException) {
+            null
+        }
+    }
+
+    private companion object {
+        const val TAG = "teksystemd"
+        const val DIRECTORY_MODE = 0x1FF
+        const val ROOTD_STATUS_TIMEOUT_MS = 2_000L
+    }
+}

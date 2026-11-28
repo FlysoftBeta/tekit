@@ -1,0 +1,46 @@
+package app.tekit.daemon.core
+
+import android.os.SystemClock
+import app.tekit.daemon.common.DaemonEnv
+import app.tekit.protocol.Handlers
+import app.tekit.protocol.Methods
+import app.tekit.protocol.PingResult
+import app.tekit.protocol.Role
+
+/** Registers the App-facing RPC surface. */
+internal class SystemdService(private val runtime: SystemdRuntime) {
+    fun register(handlers: Handlers) = with(handlers) {
+        on(Methods.Ping) {
+            PingResult(
+                role = Role.SYSTEMD,
+                pid = DaemonEnv.pid,
+                uid = DaemonEnv.uid,
+                uptimeMs = SystemClock.elapsedRealtime(),
+                processName = DaemonEnv.processName,
+            )
+        }
+        on(Methods.SystemdStatus) { runtime.status() }
+        on(Methods.SystemdDeployConfig) { runtime.deploy.deployConfig() }
+        on(Methods.SystemdDeployStatus) { runtime.deployStatus() }
+        on(Methods.SystemdDeployComplete) { runtime.deploy.complete() }
+        on(Methods.SystemdDeviceInfo) { DeviceInfoReader.read() }
+        on(Methods.SystemdReboot) { runtime.system.reboot() }
+        on(Methods.SystemdMdmUpsert) {
+            runtime.mdm.upsert(it)
+            Unit
+        }
+        on(Methods.SystemdMdmRemove) {
+            runtime.mdm.remove(it.packageName)
+            Unit
+        }
+        on(Methods.SystemdAppListBegin) { runtime.appList.begin(it) }
+        on(Methods.SystemdAppListChunk) { runtime.appList.chunk(it) }
+        on(Methods.SystemdAppListCommit) { runtime.appList.commit() }
+        on(Methods.SystemdPermissions) { runtime.snapshotPermissions() }
+        on(Methods.SystemdRepairPermissions) { runtime.repairPermissions() }
+        on(Methods.SystemdUpdateBegin) { runtime.updater.begin(it) }
+        on(Methods.SystemdUpdateWrite) { runtime.updater.write(it) }
+        on(Methods.SystemdUpdateCommit) { runtime.updater.commit() }
+        on(Methods.SystemdUpdateStatus) { runtime.updater.currentStatus() }
+    }
+}

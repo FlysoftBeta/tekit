@@ -7,6 +7,7 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.Parcel
 import android.system.Os
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import java.io.File
@@ -17,17 +18,35 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * App-driven MDM install. The App downloads the APK itself and hands a readable path to the
- * exported mdmservice IMdmInterface, so no `am` or root command is involved.
+ * App-driven MDM install and uninstall. The App downloads the APK itself and hands a readable path
+ * to the exported mdmservice IMdmInterface, so no `am` or root command is involved.
  */
 internal class MdmInstaller(private val context: Context) {
     private data class Bound(val connection: ServiceConnection, val binder: IBinder)
 
     suspend fun install(apk: File, md5: String) = withContext(Dispatchers.IO) {
         val publicApk = publish(apk, md5)
+        transact { binder -> transactSilentInstall(binder, publicApk.absolutePath) }
+    }
+
+    suspend fun uninstall(packageName: String) = withContext(Dispatchers.IO) {
+        transact { binder -> transactSilentUninstall(binder, packageName) }
+    }
+
+    /** Refreshes the ROM app whitelist after both MDM databases have been written. */
+    fun refreshWhitelist() {
+        val intent = Intent(Endpoints.ACTION_REFRESH_SERVICE_DATA)
+            .setComponent(ComponentName(Endpoints.MDM_SERVICE_PACKAGE, REFRESH_RECEIVER_CLASS))
+            .putExtra("isOnlyWhiteList", true)
+            .putExtra("syncApplist", 1)
+            .putExtra("serviceSyncWhiteUrl", true)
+        context.sendBroadcast(intent)
+    }
+
+    private suspend fun transact(block: (IBinder) -> Unit) {
         val bound = bind()
         try {
-            transactInstall(bound.binder, publicApk.absolutePath)
+            block(bound.binder)
         } finally {
             try {
                 context.unbindService(bound.connection)
@@ -35,16 +54,6 @@ internal class MdmInstaller(private val context: Context) {
                 // The remote process may already be gone.
             }
         }
-    }
-
-    /** Refreshes the ROM app whitelist after both MDM databases have been written. */
-    fun refreshWhitelist() {
-        val intent = Intent(ACTION_REFRESH)
-            .setComponent(ComponentName(SERVICE_PACKAGE, RECEIVER_CLASS))
-            .putExtra("isOnlyWhiteList", true)
-            .putExtra("syncApplist", 1)
-            .putExtra("serviceSyncWhiteUrl", true)
-        context.sendBroadcast(intent)
     }
 
     private fun publish(apk: File, md5: String): File = try {
@@ -100,14 +109,14 @@ internal class MdmInstaller(private val context: Context) {
                 connected.completeExceptionally(RpcException(ErrorCode.DISCONNECTED, "MDM service disconnected"))
             }
         }
-        val intent = Intent().setComponent(ComponentName(SERVICE_PACKAGE, SERVICE_CLASS))
+        val intent = Intent().setComponent(ComponentName(Endpoints.MDM_SERVICE_PACKAGE, SERVICE_CLASS))
         val bound = try {
             context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
         } catch (failure: RuntimeException) {
             throw RpcException(ErrorCode.PERMISSION_DENIED, "无法绑定 MDM 服务: ${failure.message}", failure)
         }
         if (!bound) {
-            throw RpcException(ErrorCode.UNAVAILABLE, "无法绑定 $SERVICE_PACKAGE/$SERVICE_CLASS")
+            throw RpcException(ErrorCode.UNAVAILABLE, "无法绑定 ${Endpoints.MDM_SERVICE_PACKAGE}/$SERVICE_CLASS")
         }
         val binder = withTimeoutOrNull(BIND_TIMEOUT_MS) { connected.await() }
         if (binder == null) {
@@ -117,32 +126,42 @@ internal class MdmInstaller(private val context: Context) {
         return Bound(connection, binder)
     }
 
-    private fun transactInstall(binder: IBinder, path: String) {
+    private fun transactSilentInstall(binder: IBinder, path: String) {
+        val reply = transactString(binder, Endpoints.MDM_SDK_SILENT_INSTALL_TRANSACTION, path, "silentInstall")
+        reply.recycle()
+    }
+
+    private fun transactSilentUninstall(binder: IBinder, packageName: String) {
+        val reply = transactString(binder, Endpoints.MDM_SDK_SILENT_UNINSTALL_TRANSACTION, packageName, "silentUninstall")
+        reply.recycle()
+    }
+
+    private fun transactString(binder: IBinder, code: Int, argument: String, operation: String): Parcel {
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         try {
-            data.writeInterfaceToken(INTERFACE)
-            data.writeString(path)
-            if (!binder.transact(TRANSACTION_SILENT_INSTALL, data, reply, 0)) {
-                throw RpcException(ErrorCode.UNAVAILABLE, "MDM silentInstall 不可用")
+            data.writeInterfaceToken(Endpoints.MDM_SDK_INTERFACE)
+            data.writeString(argument)
+            if (!binder.transact(code, data, reply, 0)) {
+                throw RpcException(ErrorCode.UNAVAILABLE, "MDM $operation 不可用")
             }
             reply.readException()
-        } catch (failure: RuntimeException) {
-            throw RpcException(ErrorCode.INTERNAL, "MDM silentInstall 失败: ${failure.message}", failure)
-        } finally {
+            return reply
+        } catch (failure: RpcException) {
             reply.recycle()
+            throw failure
+        } catch (failure: RuntimeException) {
+            reply.recycle()
+            throw RpcException(ErrorCode.INTERNAL, "MDM $operation 失败: ${failure.message}", failure)
+        } finally {
             data.recycle()
         }
     }
 
     private companion object {
-        const val SERVICE_PACKAGE = "com.iflytek.mdmservice"
         const val SERVICE_CLASS = "com.iflytek.mdmservice.service.MdmSdkService"
-        const val RECEIVER_CLASS = "com.iflytek.mdmservice.receiver.MdmRefeshServiceData"
-        const val ACTION_REFRESH = "com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA"
-        const val INTERFACE = "com.iflytek.mdmservice.IMdmInterface"
-        const val TRANSACTION_SILENT_INSTALL = 6
-        const val PUBLIC_APK_DIR = "/data/local/tmp/tekit/apk"
+        const val REFRESH_RECEIVER_CLASS = "com.iflytek.mdmservice.receiver.MdmRefeshServiceData"
+        const val PUBLIC_APK_DIR = Endpoints.TEKIT_DIR + "/apk"
         const val PUBLIC_FILE_MODE = 420
         val BIND_TIMEOUT_MS = TimeUnit.SECONDS.toMillis(10)
     }

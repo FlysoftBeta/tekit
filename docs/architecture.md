@@ -1,35 +1,44 @@
 # 系统架构
 
-tekit 是一个 Android 设备管理与玩机工具箱：Jetpack Compose App、一个 Kotlin 系统守护进程、一个静态 C root 守护进程、两个 setuid 数据库帮助进程，以及 host 侧部署工具。设备基线是 Android 9（minSdk 28），SELinux 为 Permissive，能力边界只来自 UID/DAC 与 Capability。
+tekit 是一个 Android 设备管理与玩机工具箱：Jetpack Compose App、一个 Kotlin 系统守护进程、一个静态 C root 守护进程、一个 shell 侧 bootstrap 助手和若干 setuid 帮助进程，以及 host 侧部署工具。设备基线是 Android 9（minSdk 28），SELinux 为 Permissive，能力边界只来自 UID/DAC 与 Capability。
 
-## 组件
+## 进程
+
+`tek*d` 按权限级别划分；`teksystemd` 的职责按 entrypoint 划分。
 
 | 组件 | 运行位置 | 身份 | 职责 |
 | --- | --- | --- | --- |
-| App | Android，应用 UID | 普通应用 | Compose UI、应用列表、VPN/MITM、权限页、自更新入口、应用安装（silentInstall） |
-| `teksystemd` | `app_process`，uid 1000 | 由工程模式 shell 启动 | 决策与生命周期中心：App 桥、bootstrap/tekboot、MDM 编排、权限守卫、应用列表同步、自更新 |
-| `tekrootd` | 静态 C，uid 0 | 由 teksystemd 经 `cmd_skt` 拉起 | 唯一 root 锚点：长期驻留、控制 socket、fork 子进程、固定 root 命令 |
+| App | Android，应用 UID | 普通应用 | Compose UI、应用列表与订阅、VPN/MITM 网络模块、权限页、自更新入口、silentInstall/silentUninstall |
+| `teksystemd` | `app_process`，uid 1000 | 由工程模式 shell 启动 | 系统侧决策中心：所有 Android 权限操作、App 桥、部署（tekboot）、运行期（tekdaemon）、MDM 编排、应用列表落库、自更新 |
+| `teksystemd` entry: `tekboot` | 同上 | 同上 | 部署期：网络校验、写 MDM、触发安装、启动 App、等待交接 |
+| `teksystemd` entry: `tekdaemon` | 同上 | 同上 | 运行期：无状态决策（状态在 App）、权限守卫、MDM/列表/更新服务 |
+| `tekrootd` | 静态 C，uid 0 | 由 teksystemd 经 `cmd_skt` 拉起 | 唯一 root 锚点：长期驻留、控制 socket、fork 子进程；**只做文件/DAC 工作** |
+| `tekadbd` | `app_process`，uid 2000 | installer 用 `adb shell` 启动（不装 APK） | bootstrap 专用：用 Accessibility API（UiAutomation）驱动工程模式 UI，把 `teksystemd boot` 送进 Adb Shell |
 | `tekfiled` | 静态 C，uid 2000 | tekrootd fork | `/data/local/tmp/tekit` 下的文件操作（teksystemd 无权直接写） |
 | `tekmdmstored` | `app_process` JVM，mdmstore UID | tekrootd fork+setuid | `mdm_store.db`：`APP_INFO`、`HIDE_APP_DB` |
 | `tekmdmserviced` | `app_process` JVM，mdmservice UID | tekrootd fork+setuid | `mdm_db`：`APP_INFO` |
-| network（boot） | host Node.js | — | bootstrap 期间的 MDM mock/reject、Tekit 私有接口（status/passthrough） |
-| VPN/MITM | App 进程 | — | 整机 VPN；MDM 接口 mock/reject 与 request body 记录；本地 Tekit 私有 status 接口 |
-| catalog | host Node.js | — | 独立第三方应用源；catalogs 为空时 tekit 仍可用 |
-| boot installer | host Node.js | — | 部署与首次安装；只在 bootstrap 期间使用 adb |
+| boot installer | host Node.js | — | 首次部署：推文件、写部署记录、启动 tekadbd、轮询状态 |
+| boot network | host Node.js | — | bootstrap 期间的 MDM mock/reject、Tekit 私有接口（无状态） |
+| VPN/MITM（appnetwork） | App 进程 | — | 整机 VPN；MDM mock/reject；V7 请求记录；本地 Tekit 私有 status |
+| catalog | host Node.js | — | 独立第三方应用源；可为空 |
 
 ```text
-App ──Binder── teksystemd ──frame socket── tekrootd ──fork/setuid── tekfiled / tekmdmstored / tekmdmserviced
-  │                    │
-  ├─ VpnService ── mihomo ── MITM ── boot network（bootstrap 阶段经 DNS/TLS 劫持）
-  └─ catalog HTTP
+installer(adb) ──push/start── tekadbd(uid2000) ──accessibility── 工程模式 UI ──shell── tekboot(uid1000)
+tekboot ──file/DAC── tekrootd(uid0) ──fork/setuid── tekfiled / tekmdmstored / tekmdmserviced
+App ──Binder── tekdaemon(uid1000) ──同上── MDM 库 / 文件
+App ──VpnService── mihomo ── MITM（mock/reject/V7 记录）
 ```
 
-## 特权通道
+## 权限归属
 
-- teksystemd 以 uid 1000 运行，`/data/local/tmp` 归 root:shell，因此它**不直接写部署目录**。所有文件操作经 tekrootd 的 FILE 请求交给 `tekfiled`（uid 2000）执行，路径限定 `/data/local/tmp/tekit` 前缀。
-- teksystemd 需要 uid 0 才能调用的系统接口（`settings put secure`、`cmd appops`、`am start`）以固定参数的 ROOT_OP 交给 tekrootd，由它 fork+exec 系统二进制完成，不经过 shell。
-- MDM 数据库必须由包自己的 UID 打开，因此 tekrootd 按 role fork 一个 JVM 帮助进程并 setuid 到对应包 UID；teksystemd 与帮助进程之间是一条长度前缀 JSON 帧通道，tekrootd 只做透明转发。
-- tekrootd 长期驻留：控制器断开不退出，teksystemd 崩溃或重启后用 `state/token` 重连；只有 SHUTDOWN 才退出。tekrootd 重启 teksystemd 用 ROOT_OP 预先排程（切版本后由旧进程触发）。
+- **Android Permission 相关工作全部在 teksystemd**：UID 1000 在 system_server 侧权限很大，使用 system Context + hidden API 完成：
+  - 无障碍设置（`Settings.Secure`）
+  - AppOps `ACTIVATE_VPN`
+  - always-on VPN 包与 lockdown（`Settings.Secure`，`VpnManagerService` 观察）
+  - system assistant
+  - 广播、绑定 OEM `MdmSdkService`、启动 App、重启设备
+- **tekrootd 只做文件/DAC**：FILE 操作、fork/setuid 出 filed 与 MDM helper、透明转发 helper 帧、SHUTDOWN。它不调用任何 Android 系统服务，也不执行 `settings/appops/am/reboot`。
+- tekadbd 使用 shell UID 只做无障碍驱动与 `am start` 工程模式，不做权限写操作。
 
 ## 部署目录
 
@@ -38,95 +47,95 @@ App ──Binder── teksystemd ──frame socket── tekrootd ──fork/s
   current/
     tekit.apk        daemon 的 classpath，也是 silentInstall 的安装包
     tekrootd         静态 C root daemon
-    teksystemd       启动脚本；App 激活与 installer 都只运行它
+    teksystemd       boot|daemon 分发脚本
     version.json     ReleaseManifest（versionCode/versionName/apkMd5/signature）
-  staging/           自更新包的落地区与解包区
-  previous/          上一个版本；自更新失败时回滚
+  staging/           自更新落地区
+  previous/          上一个版本；回滚用
   state/
-    bootstrap.json   installer 写入的部署配置
-    state.json       teksystemd 写入的 bootstrap 状态，installer 轮询
-    update.json      自更新状态
-    token            tekrootd 控制 token（重启后重连用）
-  ui.jar / ui.xml / bootstrap.sh     installer 辅助文件，bootstrap 完成后删除
+    deploy.json      唯一部署记录：deploy（installer 配置种子）+ status（部署阶段）
+    update.json      自更新临时状态（跨重启继续/回滚）
+    token            tekrootd 控制 token
+    applist.tmp.gz   列表上传的临时文件（提交后删除）
+    backup/          跨版本迁移前的原始状态备份
 ```
 
-`current/teksystemd` 脚本内容是固定的：
+`state/` 只放部署状态、临时状态和通信凭据，**不保存配置**。配置由 installer 通过 `deploy.json` 的 `deploy` 段一次性交给 App；App 持久化到自己的 device-protected storage 之后成为唯一 source of truth，tekboot 在交接完成时把 `deploy` 段清空。
+
+`current/teksystemd` 脚本：
 
 ```sh
 #!/system/bin/sh
+main=app.tekit.daemon.daemon.TekdaemonMain
+[ "$1" = boot ] && { main=app.tekit.daemon.boot.TekbootMain; shift; }
 exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tekit.apk \
-    /system/bin --nice-name=teksystemd app.tekit.daemon.systemd.SystemdMain "$@"
+    /system/bin --nice-name=teksystemd "$main" "$@"
 ```
-
-App 激活（无障碍驱动工程模式）输入 `sh /data/local/tmp/tekit/current/teksystemd`；installer 输入同样的命令加 `--bootstrap`。
-
-## 状态所有权
-
-- **bootstrap**：`state/bootstrap.json` 由 installer 写；`state/state.json` 由 teksystemd 写，installer 只读。阶段：`starting / network_checked / mdm_written / installing / app_installed / complete / failed`。
-- **自更新**：`state/update.json` 是唯一更新状态，App 只轮询。
-- **App 配置**：App 是 source of truth，持久化在 device-protected storage 的 `files/device.json`；bootstrap 配置里的 `appConfig` 只在本地没有配置时采纳。
-- **权限**：teksystemd 的 `PermissionGuard` 是执行者，App 权限页只展示 `systemd.permissions` 的结果并引导用户。
-- **VPN**：`VpnController` 是 App 侧唯一所有者；daemon 不直接管理 TUN。
 
 ## bootstrap
 
-见 [引导安装](bootstrap.md)。要点：installer 推送 `current/` 与 `state/` 后经工程模式启动 `teksystemd --bootstrap`；teksystemd 先验证 bootnetwork（`https://api.changyan.com:44752/edeb…/status` 返回 `network=tekit`），再写两个 MDM 数据库、广播刷新白名单、通过 `IMdmInterface.silentInstall` 安装 tekit、轮询安装结果，最后由 App 调用 `systemd.bootstrapComplete` 收尾。
+见 [引导安装](bootstrap.md)。要点：installer 推 `current/` 与 `state/` 后启动 `tekadbd`；tekadbd 用 UiAutomation 驱动工程模式 UI，把 `sh .../teksystemd boot` 送进 Adb Shell；tekboot 先做 bootnetwork 证书固定校验，再写两个 MDM 库、广播刷新、`silentInstall`、启动 App；App 采纳配置后调 `systemd.deployComplete` 收尾。不再使用 uiautomator，也没有临时安装的 bootstrap APK。
 
 ## App 与 teksystemd
 
-App 通过 `app.tekit.bridge` ContentProvider 反连 teksystemd：
+App 通过 `app.tekit.bridge` ContentProvider 反连 teksystemd，`ISystemdService.call(method, paramsJson)` 传输 `protocol` 的 JSON RPC 帧。方法清单在 `protocol/Methods.kt`。
 
-- teksystemd 只能把 Binder 推给 root/system/shell UID 的调用方，App 侧校验 attach 的 binder 类型。
-- `ISystemdService.call(method, paramsJson)` 传输 `protocol` 的 JSON RPC 帧；方法清单在 `protocol/Methods.kt`。
-- App 连接后轮询 `systemd.status`；bootstrap 未完成时先取 `systemd.bootstrapConfig` 采纳配置，进入主界面前调用 `systemd.repairPermissions`。
+App 是运行期状态的 source of truth：配置、订阅集合、V7 请求记录、mihomo profile 等都在 App 的 device-protected storage。tekdaemon 不持久化状态（仅自更新临时状态与部署状态文件）。
 
-## 权限
+## 权限门禁与守卫
 
-- 权限页要求四项全部满足才进入主界面：无障碍服务、AppOps `ACTIVATE_VPN`、always-on VPN 包、lockdown。
-- teksystemd 在启动、每 60 秒、以及收到 `ACTION_PACKAGE_RESTARTED`（App 被 force-stop 后无障碍被系统移除）时重新写入这四项；无障碍恢复后系统会重新拉起 App 的无障碍进程。
-- 用户进入主界面后，VPN/always-on 等内部状态不再暴露可编辑入口；问题只在权限页解决。
+- 权限页要求四项全绿才进入主界面：无障碍服务、AppOps `ACTIVATE_VPN`、always-on VPN 包、lockdown。
+- teksystemd 的 `PermissionGuard` 在启动、每 60 秒、以及收到 `ACTION_PACKAGE_RESTARTED`（App 被 force-stop 后无障碍被移除）时重新写入这四项；未解锁时不做修复。
+- directBootAware 组件在解锁前不执行激活/VPN/守卫流程；App 在 `BOOT_COMPLETED` 后等待 `ACTION_USER_UNLOCKED` 再开始。
+- 用户进入主界面后不暴露 VPN/always-on 等内部状态的编辑入口。
 
-## 应用列表与 network
+## 应用列表
 
-- 列表数据源并集：catalog（可为空）、本地 APK、`systemd.mdmApps`（mdmservice `APP_INFO`）、已安装应用。
-- “更新应用列表”按钮：App 的网络模块记录 OEM 对 `queryApplicationByConditionV7` 的原始 form body（仅本地）；点击后 App 用该 body 直接请求源站，把响应归一化成 `AppListPayload` 交给 teksystemd；teksystemd 在一个 SQLite 事务里按值比对同步 `mdmservice.APP_INFO`，全量替换 `mdmstore.APP_INFO`，补回 tekit 自己的条目，然后广播 `MdmRefeshServiceData`。
-- 设备侧网络模块在 MITM 中提供同一组 mock（可在 App 设置逐项关闭）、Tekit 私有 `status` 路由，并记录 V7 body；host boot network 在 bootstrap 阶段提供同一私有接口与 mock。
+- 数据源：App 自己维护的订阅集合、PackageManager 已安装集合、catalogs（可空，取最高 versionCode）、本地导入 APK。**不读 MDM 数据库**。
+- “更新应用列表”按钮：appnetwork 先探测 bootnetwork；存在时通过其 WebSocket `passthrough` 原样取回真实源站响应（避免 bootnetwork 的二次处理、尊重 App 本地设置），不存在或返回无效数据则视为无 bootnetwork 直接访问源站。响应归一化后 gzip 上传给 tekdaemon，由一个 SQLite 事务（两个库各一个事务）按包名增量同步 `APP_INFO` 并保留 tekit 自己的条目，然后广播刷新。
+- 卸载按钮：从 MDM 移除记录并调用 `IMdmInterface.silentUninstall`。
+
+## network 模块
+
+- 私有接口固定为 `https://api.changyan.com:44752/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/`：
+  - `GET /status` → `{"network":"tekit","role":"boot"|"device","version":1}`
+  - `WS /passthrough`（bootnetwork）：客户端帧 `{id,method,url,headers,bodyBase64}` → 原样请求源站 → `{id,status,headers,bodyBase64}`。bootnetwork 无状态，只用于“绕过它的 mock 逻辑取真实数据”。
+- bootnetwork 固定 mock（可逐项开关，`application/json;charset=utf-8`）：teamanage/user/dev/wob/appsite 五个端点；`queryApplicationByConditionV7` 一律 403 且不记录任何内容。
+- appnetwork（App MITM）提供同样的 mock（App 设置开关）、同路径 `status`（role=device）、V7 记录（仅本地，供列表刷新重放）。
+
+## 自更新
+
+- App 选择 `tar.zst`，在 App 内解包校验后把 `current/` 四个文件分块交给 tekdaemon；tekdaemon 负责 staging 校验、`current`/`previous` 原子切换、重启自己、最后 `silentInstall` 新 APK；App 安装失败或超时先复查版本，未升级才回滚 daemons。App 失败不影响已切换 daemons 的一致性。
+- 版本与状态格式变化：`deploy.json`/`update.json` 带 version；旧版本先备份到 `state/backup/`，`update.json` 处于切换中则必须按备份继续或回滚，不允许静默重置。
+- 从 0.15 升级到 0.16 时，0.15 的 tekrootd（协议 v2）可能仍占着抽象 socket：新 daemon 首次连接失败会识别版本不匹配，用 v2 的 shutdown 命令让旧 rootd 退出，再用同一 token 拉起 v3 rootd。这是唯一保留的旧协议路径，服务于真实升级场景。
+- 自更新失败/中断后，`state/update.json` 保留现场；daemon 重启按它继续或回滚。
 
 ## 构建
 
 ```bash
-node build.js android   # APK（含 tekrootd 静态二进制 assets、引导脚本）
-node build.js boot      # catalog/network/installer Vite bundle + uiautomator jar
+node build.js android   # APK（含 tekrootd 静态二进制 assets、teksystemd 脚本模板）
+node build.js boot      # catalog/network/installer Vite bundle
 node build.js package   # tekit.tar.zst（host 部署包）+ tekit-update.tar.zst（App 自更新包）
 node build.js all
 ```
 
-- APK 签名来自 `develop/release/keystore`。
-- `tekit-update.tar.zst` 顶层是 `tekit/current/`，只含 `tekit.apk / tekrootd / teksystemd / version.json`。
+- 发布物只包含上述两个压缩包；不再单独产出 APK（APK 在两个包里都有）。
+- `tekit-update.tar.zst` 顶层 `tekit/current/`，只含四个文件。
 
 ## 错误模型
 
-所有进程共用 `protocol` 的 `ErrorCode`：
-
-- `BAD_REQUEST`：参数/状态错误，未执行。
-- `PERMISSION_DENIED`：权限不足，未执行。
-- `UNAVAILABLE/DISCONNECTED/TIMEOUT`：链路不可用，结果未知。
-- `IO_ERROR`：可能已执行，例如两个 MDM 库写入中途失败。
-- `INTERNAL`：内部错误。
-
-跨两个 MDM 数据库的写入不是原子的；第二个库失败时返回 `IO_ERROR`。重试必须幂等（upsert 按包名覆盖）。
+所有进程共用 `protocol` 的 `ErrorCode`：`BAD_REQUEST`（未执行）、`PERMISSION_DENIED`（未执行）、`UNAVAILABLE/DISCONNECTED/TIMEOUT`（结果未知）、`IO_ERROR`（可能已执行）、`INTERNAL`。两个 MDM 库的写入仍非原子；第二个失败返回 `IO_ERROR`，按包名的增量写入使其幂等。
 
 ## 文档索引
 
-- [App](app.md)：UI、权限页、应用列表、自更新。
-- [引导安装](bootstrap.md)：installer、tekboot、state.json。
-- [MDM 接入与代理](mdm.md)：数据库、帮助进程、安装、mock、network。
+- [App](app.md)：UI、权限页、应用列表/订阅/卸载、自更新。
+- [引导安装](bootstrap.md)：installer、tekadbd、tekboot、deploy.json。
+- [MDM 接入与代理](mdm.md)：数据库、增量写、列表刷新、network。
 - [catalog](catalog.md)：manifest、APK 源。
-- [assistant](assistant.md)：assistant 抽屉与隐藏入口。
+- [assistant](assistant.md)：assistant 抽屉与激活可靠性。
 
 ## 约束
 
 - Android 9（SDK 28）是 minSdk 和目标兼容基线；隐藏 API 按 API 级别分支。
 - 只依赖 UID/DAC 与 Capability；不写 SELinux 策略，也不依赖 SELinux 的放行或拦截。
-- 设备端不保留 adb daemon；adb 只用于 bootstrap 期间的 installer。
-- 部署文件只在 `/data/local/tmp/tekit/` 下；bootstrap 状态只在 `state/state.json`，更新状态只在 `state/update.json`。
+- 设备端运行期没有 adb daemon；adb 只在 bootstrap 期间由 installer 使用，tekadbd 由它启动后即退出。
+- 部署文件只在 `/data/local/tmp/tekit/` 下；`state/` 只含部署状态、临时状态与通信凭据。

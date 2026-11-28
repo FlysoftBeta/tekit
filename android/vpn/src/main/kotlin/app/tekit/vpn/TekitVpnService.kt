@@ -9,6 +9,7 @@ import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.UserManager
 import android.util.Log
 import androidx.core.app.ServiceCompat
 import app.tekit.mihomo.CoreOverrides
@@ -36,6 +37,15 @@ class TekitVpnService : VpnService() {
     private var latestStartId = 0
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // START_STICKY can restart the service before the user unlocks the device; the VPN reads
+        // the configuration from device-protected storage, but nothing about the product may run
+        // before the unlock, so the service declines and StartupCoordinator starts it later.
+        val userManager = getSystemService(UserManager::class.java)
+        if (userManager?.isUserUnlocked != true) {
+            Log.i(TAG, "Deferring the VPN until the user unlocks the device")
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         val action = intent?.action
         return when {
             action == VpnController.ACTION_STOP -> {

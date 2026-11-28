@@ -1,0 +1,66 @@
+package app.tekit.daemon.core
+
+import app.tekit.protocol.MdmAppRow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SyncPlanTest {
+    private fun row(
+        packageName: String,
+        versionCode: Int = 1,
+        name: String = packageName,
+        showHiding: Int = 0,
+    ): MdmAppRow = MdmAppRow(
+        packageName = packageName,
+        name = name,
+        versionCode = versionCode,
+        showHiding = showHiding,
+    )
+
+    @Test
+    fun `new packages are inserted, changed packages updated and missing ones deleted`() {
+        val current = listOf(row("a", versionCode = 1), row("b", versionCode = 1), row("gone"))
+        val desired = listOf(row("a", versionCode = 2), row("b", versionCode = 1), row("new"))
+        val plan = SyncPlan.compute(current, desired)
+        assertEquals(listOf("gone"), plan.deletePackages)
+        assertEquals(listOf("a"), plan.updateRows.map { it.packageName })
+        assertEquals(listOf("new"), plan.insertRows.map { it.packageName })
+    }
+
+    @Test
+    fun `unchanged values are not rewritten`() {
+        val current = listOf(row("a", versionCode = 2), row("b"))
+        val plan = SyncPlan.compute(current, current)
+        assertTrue(plan.deletePackages.isEmpty())
+        assertTrue(plan.updateRows.isEmpty())
+        assertTrue(plan.insertRows.isEmpty())
+    }
+
+    @Test
+    fun `the ensured row is never deleted and is reasserted`() {
+        val self = row("app.tekit", versionCode = 16, showHiding = 1)
+        val current = listOf(row("app.tekit", versionCode = 15), row("a"))
+        val plan = SyncPlan.compute(current, listOf(row("a")), self)
+        assertTrue(plan.deletePackages.isEmpty())
+        assertEquals(self, plan.ensureRow)
+        assertTrue(plan.updateRows.isEmpty())
+    }
+
+    @Test
+    fun `deleting an ensured package is impossible even when it is not desired`() {
+        val self = row("app.tekit")
+        val current = listOf(self)
+        val plan = SyncPlan.compute(current, emptyList(), self)
+        assertTrue(plan.deletePackages.isEmpty())
+    }
+
+    @Test
+    fun `upsert of a single row plans update or insert`() {
+        val current = listOf(row("a"))
+        assertEquals(listOf("a"), SyncPlan.upsert(current, row("a", versionCode = 2)).updateRows.map { it.packageName })
+        assertEquals(listOf("b"), SyncPlan.upsert(current, row("b")).insertRows.map { it.packageName })
+        assertTrue(SyncPlan.upsert(current, row("a")).insertRows.isEmpty())
+        assertTrue(SyncPlan.upsert(current, row("a")).updateRows.isEmpty())
+    }
+}

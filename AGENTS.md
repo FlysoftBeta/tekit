@@ -20,19 +20,21 @@
 
 ## 用户目标与边界
 
-- tekit 是 Android 玩机工具箱：Jetpack Compose App + 一个 Kotlin 系统守护进程 + 一个静态 C root 守护进程 + setuid 数据库帮助进程。目标系统 SELinux 为 Permissive；实现只依赖 UID/DAC 与 Capability，不为 SELinux 写策略或绕行。
-- 进程角色：
-  - `teksystemd`（Kotlin，`app_process`，uid 1000）：决策与生命周期中心，由工程模式 shell 启动（App 激活或 installer）。bootstrap/tekboot、MDM 编排、权限守卫、应用列表同步、自更新都在这里。
-  - `tekrootd`（静态 C，uid 0，只依赖 CAP_SETUID）：由 teksystemd 经工程模式 `cmd_skt` 拉起，长期驻留、允许 teksystemd 重连；fork 子进程并执行固定 root 命令。
+- tekit 是 Android 玩机工具箱：Jetpack Compose App + 一个 Kotlin 系统守护进程 + 一个静态 C root 守护进程 + 一个 shell 侧 bootstrap 助手 + setuid 数据库帮助进程。目标系统 SELinux 为 Permissive；实现只依赖 UID/DAC 与 Capability，不为 SELinux 写策略或绕行。
+- `tek*d` 按权限级别划分；`teksystemd` 的职责按 entrypoint 划分：
+  - `teksystemd`（Kotlin，`app_process`，uid 1000）：系统侧决策中心。entrypoint：`tekboot`（部署期，`app.tekit.daemon.boot.TekbootMain`）与 `tekdaemon`（运行期，`app.tekit.daemon.daemon.TekdaemonMain`）；两者共用 core。**所有 Android Permission 相关工作都在这里**（system Context + hidden API）：无障碍/AppOps/always-on VPN/assistant/广播/绑定 OEM 服务/启动 App/重启。`tekdaemon` 自己不持久化状态，App 是运行期状态的 source of truth。
+  - `tekadbd`（Kotlin，`app_process`，uid 2000，不装 APK）：由 installer 用 `adb shell` 启动的 bootstrap 助手，用系统 `UiAutomation` 驱动工程模式 UI，把 `sh .../teksystemd boot` 送进 Adb Shell；与 App 激活共用 `android/activation` 的 `EngineerModeAutomator`。不使用 uiautomator。
+  - `tekrootd`（静态 C，uid 0，只依赖 CAP_SETUID）：由 teksystemd 经工程模式 `cmd_skt` 拉起，长期驻留、允许 teksystemd 重连；**只做文件/DAC 工作**：文件操作、fork/setuid 出 filed/MDM helper、转发 helper 帧。不调用任何 Android 系统服务，不执行 settings/appops/am/reboot。
   - `tekfiled`（静态 C，uid 2000）：`/data/local/tmp/tekit` 下的文件操作。
   - `tekmdmstored` / `tekmdmserviced`（JVM，对应 OEM MDM 包 UID）：只操作自己包的 SQLite。
-- 没有 adb 侧守护进程。adb 只在 bootstrap 阶段由 host installer 使用。
+- 设备端运行期没有 adb daemon。adb 只在 bootstrap 阶段由 host installer 使用；系统不能自由安装 APK，因此 bootstrap 不使用任何临时 APK。
+- `state/` 只有部署状态（`deploy.json`，含 installer 的 deploy 种子与 status；交接完成后 deploy 段清空）、自更新临时状态（`update.json`）、通信凭据（`token`）与短命上传文件；**没有配置**。跨版本状态格式变化必须先备份到 `state/backup/`，可回滚。
 - 不追求 capability-based 等过度抽象的权限模型；能力按角色划分的固定 RPC 方法。
 - 工程模式 `cmd_skt` 协议保持可替换；拉起方式不在仓库内实现。
 
 ## 仓库与文档
 
-- 目录：`android/`（Gradle 工程：`protocol` 协议与 RPC、`hidden-api` 隐藏 API 编译桩、`bridge` App↔teksystemd AIDL、`daemon` 的 Kotlin teksystemd/帮助进程与 `src/main/cpp` 静态 C tekrootd/tekfiled、`mitm` 路由表与 MITM、`mihomo` Go 内核与 JNI、`vpn` VpnService、`app` Compose App）、`boot/`（pnpm workspace：`catalog`、`network`、`installer` 三个独立 Node.js 项目，Vite 打包）、`mock/`（network 模块的固定 mock 响应）、`data/`（运行时配置与 catalog 数据，与代码/发布包分离）、`docs/`（设计文档）、`tools/`（构建与 Codex 委派）。
+- 目录：`android/`（Gradle 工程：`protocol` 协议与 RPC、`hidden-api` 隐藏 API 编译桩、`bridge` App↔teksystemd AIDL、`activation` App 与 tekadbd 共用的工程模式激活逻辑、`daemon` 的 Kotlin teksystemd/tekadbd/帮助进程与 `src/main/cpp` 静态 C tekrootd/tekfiled、`mitm` 路由表与 MITM、`mihomo` Go 内核与 JNI、`vpn` VpnService、`app` Compose App）、`boot/`（pnpm workspace：`catalog`、`network`、`installer` 三个独立 Node.js 项目，Vite 打包）、`mock/`（network 模块的固定 mock 响应）、`data/`（运行时配置与 catalog 数据，与代码/发布包分离）、`docs/`（设计文档）、`tools/`（构建与 Codex 委派）。
 - `docs/` 只放设计文档：设计意图、具体实现、子系统架构与被否决方案。不写开发日志、进度、测试通过数。改代码时同步改对应文档；文档描述现状，不追加历史。
 - 私有构建物放 `develop/release`：`cert/`（TLS 证书）、`keystore/`（Android 签名）、`keystore.properties`、`out/`（构建输出）；整个目录不提交。
 - 过程记录、实验证据放 `develop/tmp/`，不提交。
@@ -40,9 +42,9 @@
 ## 开发机与构建
 
 - Android SDK：`%LOCALAPPDATA%\Android\Sdk`（platform 37、build-tools 37.0.0、NDK 30.0.16248370）。JDK 用 Android Studio 自带的 `C:\Program Files\Android\Android Studio\jbr`（`JAVA_HOME` 必须设置）。Go 在 `C:\Program Files\Go`（mihomo 构建用）。sdkmanager 的包名含 `;`，在 Git Bash 里用 `--package_file=` 传。缺工具可直接用 winget / Windows sudo 安装。
-- 构建：Android 在 `android/` 下 `./gradlew assembleDebug`；JVM 单测 `./gradlew :protocol:test`。App `minSdk` 是 28（Android 9），C daemon 由 AGP 的 CMake/NDK 构建（SDK 里需要 `cmake;3.22.1`），静态可执行文件进入 APK assets 的 `assets/tekrootd/<abi>/tekrootd`。项目根的 `node build.js all` 构建 APK、Vite bundle，并打出 `develop/release/out/tekit.tar.zst`（host 部署包）与 `tekit-update.tar.zst`（App 自更新包）。boot 侧依赖先 `cd boot && pnpm install`；目标机只需要 Node.js。三个 boot 项目只读 `data/config/*.json`，不接受命令行参数；证书、路由、下载前缀编译进代码。同一工程不要并发跑多个 Gradle 构建（会互相等锁）。
+- 构建：Android 在 `android/` 下 `./gradlew assembleDebug`；JVM 单测 `./gradlew :protocol:test :activation:test`。App `minSdk` 是 28（Android 9），C daemon 由 AGP 的 CMake/NDK 构建（SDK 里需要 `cmake;3.22.1`），静态可执行文件进入 APK assets 的 `assets/tekrootd/<abi>/tekrootd`。项目根的 `node build.js all` 构建 APK、Vite bundle，并打出 `develop/release/out/tekit.tar.zst`（host 部署包）与 `tekit-update.tar.zst`（App 自更新包）；发布物不再单独产出 APK。boot 侧依赖先 `cd boot && pnpm install`；目标机只需要 Node.js。三个 boot 项目只读 `data/config/*.json`，不接受命令行参数；证书、路由、下载前缀编译进代码。同一工程不要并发跑多个 Gradle 构建（会互相等锁）。
 - 迭代时只跑相关模块的编译与测试，完整构建在一批结束时跑一次。
-- 模拟器端到端验证用 AVD `tekit36`（android-36 google_apis x86_64，默认 `emulator-5556`）跑 `"C:\Program Files\Git\bin\bash.exe" tools/e2e/run.sh`（PowerShell 里的 `bash` 可能是 WSL，不能直接用）：构建安装 App 与 androidTest APK、用 test APK 的 `FakeCmdSkt` 模拟工程模式命令服务、按场景起停 daemon、逐场景输出 PASS/FAIL；不要动其他 AVD。默认 non-interactive，不使用 Computer Use 抢鼠标、键盘或切窗口。OEM MDM/工程模式/网络劫持只在真机验证。
+- 模拟器端到端验证用 AVD `tekit36`（android-36 google_apis x86_64，默认 `emulator-5556`）跑 `"C:\Program Files\Git\bin\bash.exe" tools/e2e/run.sh`（PowerShell 里的 `bash` 可能是 WSL，不能直接用）：构建安装 App 与 androidTest APK、用 test APK 的 `FakeCmdSkt` 模拟工程模式命令服务、按场景起停 daemon、逐场景输出 PASS/FAIL；不要动其他 AVD。默认 non-interactive，不使用 Computer Use 抢鼠标、键盘或切窗口。OEM MDM/工程模式/网络劫持/tekadbd 的 UiAutomation 只在真机验证。
 - Python 用 `C:\src\depot_tools\python3.bat`；不用 WindowsApps 空别名。
 
 ## 委派（Codex）

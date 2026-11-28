@@ -2,7 +2,6 @@ package app.tekit.protocol
 
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 
 class Method<P, R>(
@@ -27,31 +26,27 @@ data class PingResult(
 object Methods {
     val Ping = Method("ping", Unit.serializer(), PingResult.serializer())
 
-    /** One snapshot used by the App's status surfaces and by the permission guard. */
+    /** One snapshot used by the App's status surfaces. */
     val SystemdStatus = Method("systemd.status", Unit.serializer(), app.tekit.protocol.SystemdStatus.serializer())
 
-    /** Configuration pushed by the boot installer; [ErrorCode.NOT_FOUND] without bootstrap. */
-    val SystemdBootstrapConfig =
-        Method("systemd.bootstrapConfig", Unit.serializer(), BootstrapConfig.serializer())
-    val SystemdBootstrapStatus =
-        Method("systemd.bootstrapStatus", Unit.serializer(), BootstrapStatus.serializer())
-    /** The App confirms its daemon link and VPN, finishing the installer's bootstrap. */
-    val SystemdBootstrapComplete =
-        Method("systemd.bootstrapComplete", Unit.serializer(), Unit.serializer())
+    /** Deployment input for the App to adopt once; [ErrorCode.NOT_FOUND] after completion. */
+    val SystemdDeployConfig = Method("systemd.deployConfig", Unit.serializer(), DeployInput.serializer())
+    /** Deployment progress; also how the App notices a pending handover. */
+    val SystemdDeployStatus = Method("systemd.deployStatus", Unit.serializer(), DeployStatus.serializer())
+    /** The App confirms it adopted the deployment input and finished the handover. */
+    val SystemdDeployComplete = Method("systemd.deployComplete", Unit.serializer(), Unit.serializer())
 
     val SystemdDeviceInfo = Method("systemd.deviceInfo", Unit.serializer(), DeviceInfo.serializer())
     val SystemdReboot = Method("systemd.reboot", Unit.serializer(), Unit.serializer())
 
-    val SystemdMdmUpsert = Method("systemd.mdmUpsert", MdmApp.serializer(), MdmWriteResult.serializer())
-    val SystemdMdmRemove = Method("systemd.mdmRemove", PackageParams.serializer(), MdmDeleteResult.serializer())
-    val SystemdMdmPackages = Method("systemd.mdmPackages", Unit.serializer(), MdmPackages.serializer())
-    /** The rows of `mdmservice.APP_INFO`; the App lists managed apps without catalogs. */
-    val SystemdMdmApps =
-        Method("systemd.mdmApps", Unit.serializer(), ListSerializer(MdmAppRow.serializer()))
+    val SystemdMdmUpsert = Method("systemd.mdmUpsert", MdmApp.serializer(), Unit.serializer())
+    val SystemdMdmRemove = Method("systemd.mdmRemove", PackageParams.serializer(), Unit.serializer())
 
-    /** Applies an App-produced [AppListPayload] to both MDM databases and refreshes policy. */
-    val SystemdAppListSync =
-        Method("systemd.appListSync", AppListSyncParams.serializer(), AppListSyncResult.serializer())
+    /** Begins the App's application-list upload; the payload is gzip-compressed JSON. */
+    val SystemdAppListBegin = Method("systemd.appListBegin", AppListUploadBegin.serializer(), Unit.serializer())
+    val SystemdAppListChunk = Method("systemd.appListChunk", AppListUploadChunk.serializer(), Unit.serializer())
+    /** Applies the uploaded list to both MDM databases and refreshes the OEM policy. */
+    val SystemdAppListCommit = Method("systemd.appListCommit", Unit.serializer(), AppListSyncResult.serializer())
 
     val SystemdPermissions =
         Method("systemd.permissions", Unit.serializer(), PermissionSnapshot.serializer())
