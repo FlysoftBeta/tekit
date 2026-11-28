@@ -36,16 +36,20 @@ internal class Tekboot(
     private suspend fun run() {
         try {
             UserUnlock.await(runtime.system)
-            val record = runtime.deploy.load() ?: run {
+            val record = runtime.deploy.load()
+            if (record == null) {
                 Log.i(TAG, "no deployment record; running as the runtime daemon")
-                return
+            } else {
+                execute(record)
             }
-            execute(record)
         } catch (failure: RpcException) {
             fail(failure.message ?: failure.code.name)
         } catch (failure: Exception) {
             fail(failure.message ?: failure.javaClass.simpleName)
         }
+        // The boot flow used its own bounded rootd attempts; now that this process keeps running as
+        // the ordinary daemon, the background reconnect loop takes over.
+        runtime.rootd.start()
     }
 
     private suspend fun execute(record: DeployRecord) {

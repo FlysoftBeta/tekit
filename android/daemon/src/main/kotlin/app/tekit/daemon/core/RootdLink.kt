@@ -170,10 +170,10 @@ internal class RootdLink(private val scope: CoroutineScope) {
         if (!failure.retryableLink()) {
             throw failure
         }
-        val detail = RootdLauncher.launchDetail()?.let { "; $it" }.orEmpty()
+        val detail = RootdLauncher.launchDetail()
         throw RpcException(
             ErrorCode.TIMEOUT,
-            "tekrootd did not listen after the cmd_skt launch: ${failure.message}$detail",
+            "tekrootd did not listen after the cmd_skt launch: ${failure.message}; $detail",
             failure,
         )
     }
@@ -216,7 +216,7 @@ internal class RootdLink(private val scope: CoroutineScope) {
     private companion object {
         const val TAG = "teksystemd-rootd"
         const val RETRY_MS = 2_000L
-        const val CLIENT_TIMEOUT_MS = 30_000L
+        const val CLIENT_TIMEOUT_MS = 60_000L
         const val BACKGROUND_TIMEOUT_MS = 15_000L
         const val RECONNECT_TIMEOUT_MS = 2_000L
         const val LAUNCH_CONNECT_TIMEOUT_MS = 10_000L

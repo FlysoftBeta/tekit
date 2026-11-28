@@ -23,7 +23,10 @@ import kotlinx.coroutines.withContext
  *
  * The command service executes one shell line and exits; the launch line ignores SIGHUP through the
  * shell's own `trap` before it execs tekrootd, and writes the command's output to
- * [Endpoints.ROOTD_LAUNCH_LOG_PATH] so a launch that never binds leaves a reason behind.
+ * [Endpoints.ROOTD_LAUNCH_LOG_PATH] so a launch that never binds leaves a reason behind. The shell
+ * stays alive for a moment after forking tekrootd: the service reclaims a finished command's pty
+ * and process group, and a bare `&` would make the command "finish" before the daemon has left
+ * that process group.
  */
 internal object RootdLauncher {
     suspend fun launch(token: String) = withContext(Dispatchers.IO) {
@@ -33,7 +36,7 @@ internal object RootdLauncher {
         // instead of only when connect() fails.
         enableCommandService()
         val socket = connectCommandService(System.currentTimeMillis() + COMMAND_SERVICE_DEADLINE_MS)
-        clearLaunchLog()
+        writeLaunchMarker()
         val command = buildString {
             // The command service runs this line through a shell that exits as soon as the
             // background job is forked. trap/exec are shell builtins, so the target ignores
@@ -45,10 +48,15 @@ internal object RootdLauncher {
             append(shellQuote(token))
             append(" </dev/null >")
             append(Endpoints.ROOTD_LAUNCH_LOG_PATH)
-            append(" 2>&1 &")
+            append(" 2>&1 & ")
+            // The service reclaims the command's pty and process group once the shell returns.
+            // A bare `&` returns in the same instant as the fork, so a daemon that is slow to
+            // exec and call setsid() can be killed before it leaves that process group.
+            append(LAUNCH_HOLD_COMMAND)
         }
         var response = ""
         Log.i(TAG, "launching tekrootd through cmd_skt")
+        Log.i(TAG, "launch command: ${describe(command, token)}")
         try {
             socket.soTimeout = RESPONSE_TIMEOUT_MS
             socket.getOutputStream().apply {
@@ -104,28 +112,58 @@ internal object RootdLauncher {
         return output.toByteArray().toString(Charsets.UTF_8)
     }
 
-    /** Tail of the last launch command's output, for a failure detail; null when it wrote nothing. */
-    fun launchDetail(): String? {
+    /**
+     * State of the last launch command's log, for a failure detail. The launch line truncates a
+     * file that teksystemd pre-created, so the answer separates the three failure shapes: the
+     * command never ran (marker still present), it ran but the daemon died before its first log
+     * line (empty), and the daemon itself reported a reason (tail).
+     */
+    fun launchDetail(): String {
         val text = try {
             File(Endpoints.ROOTD_LAUNCH_LOG_PATH).readText()
         } catch (failure: IOException) {
-            return null
+            return "rootd launch log is missing at ${Endpoints.ROOTD_LAUNCH_LOG_PATH}"
         } catch (failure: SecurityException) {
-            return null
+            return "rootd launch log is unreadable at ${Endpoints.ROOTD_LAUNCH_LOG_PATH}"
+        }
+        if (text.startsWith(LAUNCH_MARKER_PREFIX)) {
+            return "cmd_skt did not run the launch line"
         }
         val collapsed = text.trim().replace('\n', ' ').replace('\r', ' ')
         if (collapsed.isEmpty()) {
-            return null
+            return "the launch line ran but tekrootd wrote nothing"
         }
         return "rootd launch log: " + collapsed.takeLast(MAX_DETAIL_CHARS)
     }
 
-    /** The launch command truncates the log itself; a leftover file only blurs the failure detail. */
-    private fun clearLaunchLog() {
+    /**
+     * Writes a marker that the launch line's `>` truncates, and leaves the file owned by uid 1000
+     * with a mode teksystemd can always read: a file created by the root shell would otherwise
+     * inherit the command service's umask and hide the daemon's output from the failure detail.
+     */
+    private fun writeLaunchMarker() {
+        val file = File(Endpoints.ROOTD_LAUNCH_LOG_PATH)
+        val marker = LAUNCH_MARKER_PREFIX + " " + System.currentTimeMillis() + "\n"
         try {
-            File(Endpoints.ROOTD_LAUNCH_LOG_PATH).delete()
+            file.writeText(marker)
+            return
+        } catch (failure: IOException) {
+            // An earlier launch may have left a file this uid cannot open; the state directory is
+            // 0777, so it can be replaced.
+            Log.w(TAG, "could not write the launch log marker: ${failure.message}")
         } catch (failure: SecurityException) {
-            // A stale log is harmless.
+            Log.w(TAG, "could not write the launch log marker: ${failure.message}")
+        }
+        try {
+            if (!file.delete() && file.exists()) {
+                Log.w(TAG, "could not replace the launch log")
+                return
+            }
+            file.writeText(marker)
+        } catch (failure: IOException) {
+            Log.w(TAG, "could not replace the launch log: ${failure.message}")
+        } catch (failure: SecurityException) {
+            Log.w(TAG, "could not replace the launch log: ${failure.message}")
         }
     }
 
@@ -196,5 +234,12 @@ internal object RootdLauncher {
     private const val MAX_RESPONSE_BYTES = 4 * 1024
     private const val MAX_LOG_CHARS = 1024
     private const val MAX_DETAIL_CHARS = 400
+    private const val LAUNCH_MARKER_PREFIX = "tekit launch marker"
+
+    /**
+     * Keeps the launcher shell alive for a moment after the fork. toybox provides `sleep` on every
+     * Android release the daemon targets.
+     */
+    private const val LAUNCH_HOLD_COMMAND = "/system/bin/sleep 1"
     private const val TAG = "teksystemd-rootd"
 }

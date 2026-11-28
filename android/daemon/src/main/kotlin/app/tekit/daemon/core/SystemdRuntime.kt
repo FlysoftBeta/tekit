@@ -37,8 +37,10 @@ internal class SystemdRuntime(private val scope: CoroutineScope, val system: Sys
         SystemdService(this).register(handlers)
     }
 
-    fun start() {
-        rootd.start()
+    fun start(backgroundRootd: Boolean) {
+        if (backgroundRootd) {
+            rootd.start()
+        }
         bridge.start()
         updater.start()
         permissions.start()

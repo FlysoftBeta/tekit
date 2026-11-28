@@ -44,7 +44,10 @@ internal object SystemdProcess {
         }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val runtime = SystemdRuntime(scope, system)
-        runtime.start()
+        // The boot entrypoint owns the rootd retries with its own bounded client() calls; a second
+        // loop in the background would only compete for the link and eat into that budget. It takes
+        // over once the deployment is done and Tekboot hands the process the runtime role.
+        runtime.start(backgroundRootd = startBoot == null)
         startBoot?.invoke(scope, runtime)
         Log.i(TAG, "teksystemd ($entrypoint) started as uid ${DaemonEnv.uid}")
         Looper.loop()

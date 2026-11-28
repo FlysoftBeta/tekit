@@ -59,7 +59,7 @@ App ──VpnService── mihomo ── MITM（mock/reject/V7 记录）
     deploy.json      唯一部署记录：deploy（installer 配置种子）+ status（部署阶段）
     update.json      自更新临时状态（跨重启继续/回滚）
     token            tekrootd 控制 token
-    rootd-launch.log 最近一次拉起 tekrootd 命令的输出（排障用，每次拉起覆盖）
+    rootd-launch.log teksystemd 预写的拉起日志：标记被命令截掉后是最近一次拉起命令的输出（排障用，每次拉起覆盖）
     applist.tmp.gz   列表上传的临时文件（提交后删除）
     backup/          跨版本迁移前的原始状态备份
 ```
