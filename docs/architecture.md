@@ -13,7 +13,7 @@ tekit 是一个 Android 设备管理与玩机工具箱：Jetpack Compose App、�
 | `teksystemd` entry: `tekboot` | 同上 | 同上 | 部署期：网络校验、写 MDM、触发安装、启动 App、等待交接 |
 | `teksystemd` entry: `tekdaemon` | 同上 | 同上 | 运行期：无状态决策（状态在 App）、权限守卫、MDM/列表/更新服务 |
 | `tekrootd` | 静态 C，uid 0 | 由 teksystemd 经 `cmd_skt` 拉起 | 唯一 root 锚点：长期驻留、控制 socket、fork 子进程；**只做文件/DAC 工作** |
-| `tekadbd` | `app_process`，uid 2000 | installer 用 `adb shell` 启动（不装 APK） | bootstrap 专用：用 Accessibility API（UiAutomation）驱动工程模式 UI，把 `teksystemd boot` 送进 Adb Shell |
+| `tekadbd` | `app_process`，uid 2000 | installer 用 `adb shell` 启动 | bootstrap 专用：用 Accessibility API（UiAutomation）驱动工程模式 UI，把 `teksystemd boot` 送进 Adb Shell |
 | `tekfiled` | 静态 C，uid 2000 | tekrootd fork | `/data/local/tmp/tekit` 下的文件操作（teksystemd 无权直接写） |
 | `tekmdmstored` | `tekrootd` 自身 fork+setuid，mdmstore UID | 同一静态二进制 `--priv 1 <uid>` | `mdm_store.db`：`APP_INFO`、`HIDE_APP_DB`（SQLite 直接链入 C） |
 | `tekmdmserviced` | `tekrootd` 自身 fork+setuid，mdmservice UID | 同一静态二进制 `--priv 2 <uid>` | `mdm_db`：`APP_INFO`（SQLite 直接链入 C） |
@@ -21,6 +21,9 @@ tekit 是一个 Android 设备管理与玩机工具箱：Jetpack Compose App、�
 | boot network | host Node.js | — | bootstrap 期间的 MDM mock/reject、Tekit 私有接口（无状态） |
 | VPN/MITM（appnetwork） | App 进程 | — | 整机 VPN；MDM mock/reject；V7 请求记录；本地 Tekit 私有 status |
 | catalog | host Node.js | — | 独立第三方应用源；可为空 |
+
+`tekmdmstored` / `tekmdmserviced` 是协议里的角色名；两者由 `tekrootd` fork 后 exec 同一静态二进制，
+没有单独修改进程名，`ps` 中显示为 `tekrootd`。
 
 ```text
 installer(adb) ──push/start── tekadbd(uid2000) ──accessibility── 工程模式 UI ──shell── tekboot(uid1000)
@@ -120,10 +123,10 @@ node build.js all
 ```
 
 - `tekrootd` 静态二进制只存在于 `android/daemon/build/native/<abi>/tekrootd`，由 `tools/release/update-package.js`
-  放进设备更新包的 `tekit/current/`；APK 内不再内嵌它。
-- host 包不再有 `apk/` 目录：installer 的唯一设备载荷是内嵌的
-  `data/installer/update.tar.zst`，与独立发布的 `tekit-update.tar.zst` 是同一个文件。
-- 发布物只包含两个压缩包；不再单独产出 APK。
+  与 APK 一起打进设备更新包的 `tekit/current/`。
+- host 包只有内嵌的 `data/installer/update.tar.zst` 作为设备载荷，没有单独的 `apk/` 目录；
+  它与独立发布的 `tekit-update.tar.zst` 是同一个文件。
+- 发布物包含两个压缩包（`tekit.tar.zst`、`tekit-update.tar.zst`）；APK 作为更新包的一部分发布。
 
 ## 错误模型
 

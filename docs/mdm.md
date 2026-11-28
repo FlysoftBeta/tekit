@@ -21,12 +21,14 @@ tekit 通过 OEM 的两个 MDM 应用接入设备应用列表与应用安装：
 - `tekmdmstored`：`tekrootd --priv 1 <uid>`，`com.iflytek.mdmstore`，维护 `APP_INFO` 与 `HIDE_APP_DB`。
 - `tekmdmserviced`：`tekrootd --priv 2 <uid>`，`com.iflytek.mdmservice`，维护 `APP_INFO`。
 
-SQLite 静态链接进 C，helper 不经过 `app_process`、不读 APK；helper 帧为二进制（teksystemd 侧
+这两个名字是协议角色名；进程由 `tekrootd` fork 后 exec 同一个静态二进制，`ps` 中显示为 `tekrootd`。
+
+SQLite 静态链接进 C，helper 直接打开数据库，不加载 APK；helper 帧为二进制（teksystemd 侧
 `HelperWire`，UTF-8 字符串 + big-endian 整数）。
 
 写入规则：
 
-- SELinux Permissive，允许创建文件，不再规避 `-wal`/`-shm`。
+- SELinux Permissive，允许创建文件，因此不需要规避 `-wal`/`-shm`。
 - **一个事务 = 本次同步 + tekit 自己的条目**。
 - **不 delete+insert 变化行**：按 `PACKAGE_NAME` 增量 `UPDATE`；新包 `INSERT`；消失的包 `DELETE`；tekit 自己的条目始终 update-or-insert（保 `_id` 稳定，不无限增大）。
 - 每次同步对每个库各开一个事务；两个库之间仍非原子，第二个库失败返回 `IO_ERROR`，按包名的增量写使重试幂等。
@@ -34,7 +36,7 @@ SQLite 静态链接进 C，helper 不经过 `app_process`、不读 APK；helper 
 
 ## tekit 自身的条目
 
-tekit 在两个库的 `APP_INFO` 都有条目，`SHOW_HIDING=1`，并在 mdmstore 的 `HIDE_APP_DB` 中隐藏。self 记录由 `current/version.json`（versionCode/versionName/apkMd5/signature）+ 固定常量（appId 1922656、name tekit、package app.tekit、rating 5）+ 编译进包的下载地址推导，不再需要单独的 self 配置。
+tekit 在两个库的 `APP_INFO` 都有条目，`SHOW_HIDING=1`，并在 mdmstore 的 `HIDE_APP_DB` 中隐藏。self 记录由 `current/version.json`（versionCode/versionName/apkMd5/signature）+ 固定常量（appId 1922656、name tekit、package app.tekit、rating 5）+ 编译进包的下载地址推导，self 配置固化在包内常量中。
 
 ## 安装与卸载
 

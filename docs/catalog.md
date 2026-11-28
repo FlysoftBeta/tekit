@@ -1,6 +1,6 @@
 # catalog
 
-catalog 是独立的应用源服务，不是 tekit 安装服务器。它提供应用 manifest 和 APK，由 App 作为多个 catalog 之一使用。tekit APK 由 installer 发布包携带，catalog 不再拥有 tekit 安装包。
+catalog 是独立的应用源服务，不是 tekit 安装服务器。它提供应用 manifest 和 APK，由 App 作为多个 catalog 之一使用。tekit APK 由 installer 发布包携带；catalog 只管理第三方应用。
 
 ## 配置
 
@@ -15,7 +15,7 @@ catalog 是独立的应用源服务，不是 tekit 安装服务器。它提供�
 
 - `listen`：HTTP 监听地址与端口。
 - `publicUrl`：生成绝对 `apkUrl` 时使用；应指向客户端可访问的 origin，可带部署前缀。
-- 证书、VPN 包名、下载前缀等不再由 catalog 提供；tekit 安装版本由 installer 定义。
+- 证书、VPN 包名、下载前缀等是编译进包的固定常量；tekit 安装版本由 installer 定义。
 
 ## 数据
 
@@ -82,7 +82,7 @@ GET /api/v1/manifest
 
 新 App 只依赖 `/api/v1/manifest` 和 manifest 中的 `apkUrl`；这两个接口公开，不要求 device token。
 
-旧 device/bootstrap 接口保留用于旧 App/旧 installer 迁移，后续版本删除。它们不参与 tekit 0.13 的部署链路。
+旧 device/bootstrap 接口保留用于旧 App/旧 installer 迁移，后续版本删除；当前 App 与 installer 不使用它们。
 
 ## APK 下载
 

@@ -34,7 +34,7 @@ tekit 的 MDM 条目在 tekboot 阶段写入：
 
 两个使用方：
 
-- **tekadbd**（uid 2000，bootstrap）：installer 用 `adb shell` 以 app_process 启动，通过反射获得系统 `UiAutomation` 并 `connect()`，把 `UiAutomation` 节点适配成 `UiNode`，输入 `sh /data/local/tmp/tekit/current/teksystemd boot`。它是纯 shell UID 工具，不需要安装 APK。
+- **tekadbd**（uid 2000，bootstrap）：installer 用 `adb shell` 以 app_process 启动，通过反射获得系统 `UiAutomation` 并 `connect()`，把 `UiAutomation` 节点适配成 `UiNode`，输入 `sh /data/local/tmp/tekit/current/teksystemd boot`。它是 shell UID 工具，直接用推送上来的 APK 作为 classpath。
 - **App**（已安装）：`EngineerModeActivation` 用 `AccessibilityService.rootInActiveWindow` 适配，输入 `sh /data/local/tmp/tekit/current/teksystemd daemon`。
 
 两者都由调用方负责打开 `com.sprd.engineermode/.EngineerModeActivity`、轮询 `tick()` 与超时/失败上报。tekadbd 另负责把 `state/deploy.json` 的 status 从 `starting` 推进到 `launching` 并在失败时写 `failed`。
@@ -43,8 +43,8 @@ tekit 的 MDM 条目在 tekboot 阶段写入：
 
 - App 与 tekadbd 的无障碍/UI 操作不写任何权限设置；权限修复只在 teksystemd。
 - `HIDE_APP_DB` 只写 `app.tekit`，不提供任意包隐藏。
-- 应用下载/安装由 App 通过公开 Binder 与广播完成；自更新由 teksystemd 触发。
-- 无 adb 运行期依赖；bootstrap 除外。
+- 应用下载/安装由 App 通过公开 Binder 与广播完成；自更新由 App 发起、teksystemd 执行。
+- 运行期不需要 adb；adb 只在 bootstrap 阶段由 installer 使用。
 
 ## 验收
 

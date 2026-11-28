@@ -6,7 +6,7 @@ tekit 的 host 侧：三个独立 Node.js 项目，pnpm workspace 管理。发�
 boot/
   catalog/     独立应用源：manifest + 第三方 APK
   network/     bootstrap 期间的 MDM 云端接口 mock / V7 拒绝 + TLS 私有状态/转发 API
-  installer/   adb 首次部署：本地 APK、tekrootd/teksystemd、启动 tekadbd、部署记录
+  installer/   adb 首次部署：解压 update 包、推送 tekrootd/teksystemd/APK、启动 tekadbd、写部署记录
   scripts/     Vite、证书/ mock 数据注入、测试入口
   vite.config.mjs
 ```
@@ -124,7 +124,7 @@ network 的 mock 数据编译进 bundle，运行时不读 `data/`。
 `boot/scripts/build.js` 依次生成 mock 数据、证书模块，再执行 Vite 打包。
 
 ```bash
-node build.js android    # APK（不内嵌 native）
+node build.js android    # APK（native 二进制在更新包中）
 node build.js boot       # catalog/network/installer bundle
 node build.js update     # develop/release/out/tekit-update.tar.zst
 node build.js package    # tekit-update.tar.zst + develop/release/out/tekit.tar.zst
@@ -162,8 +162,8 @@ node boot/network/index.cjs
 node boot/installer/index.cjs
 ```
 
-测试：`cd boot && node --test`（测试会自行生成 mock 数据；TLS 测试需要 openssl 生成临时自签证书，
-没有时跳过）。`pnpm test` 额外要求 `develop/release/cert/iflytek.pem`。
+测试：`cd boot && node --test`（会先生成 mock 数据与证书模块，因此需要 `develop/release/cert/iflytek.pem`；
+TLS 测试还需要 openssl 生成临时自签证书，没有时跳过）。
 
 ## 边界
 

@@ -15,8 +15,8 @@ data/config.examples/{catalog,network,installer}.json
 ```
 
 `data/installer/update.tar.zst` 就是设备自更新包 `tekit-update.tar.zst`，格式为顶层
-`tekit/current/{tekit.apk,tekrootd,teksystemd,version.json}`。installer 不再从 APK 里取
-native 二进制，APK 本身也不内嵌 `tekrootd`；host 包内嵌的更新包与独立发布的
+`tekit/current/{tekit.apk,tekrootd,teksystemd,version.json}`。installer 的设备载荷只来自更新包，
+`tekrootd`、`teksystemd` 与 APK 统一打包并由它分发。host 包内嵌的更新包与独立发布的
 `tekit-update.tar.zst` 是同一个文件。更新包由 `node build.js update` 生成，`node build.js package`
 负责把它放进 host 包。
 
@@ -81,7 +81,7 @@ installer 只读 `data/config/installer.json`：
      - 点击首个 `START` 按钮 `com.sprd.engineermode:id/start_btn1`，再按 Home。
    - 步骤推进以“下一页结构可见”为准（tab selected / `Adb shell` 行 / `adb_shell_cmd1` / `start_btn1`），
      不把 click/tap 的返回值当作成功。
-5. 轮询 `state/deploy.json` 直到 phase 不再是 `launching`（tekboot 已接管）或超时；失败/超时写 `failed` 并退出。
+4. 轮询 `state/deploy.json` 直到 phase 不再是 `launching`（tekboot 已接管）或超时；失败/超时写 `failed` 并退出。
    - 工程模式的行在无障碍树里通常不可点击（`Adb shell` 是 TextView 套在非 clickable 的容器里），所以没有可点击祖先时按节点 bounds 中心注入一次点击：tekadbd 用 `UiAutomation.injectInputEvent`，App 激活用 `AccessibilityService.dispatchGesture`。
 
 ## tekboot（uid 1000）
@@ -92,7 +92,7 @@ installer 只读 `data/config/installer.json`：
 2. `launching`：tekadbd 已完成注入（由 tekadbd 写）。
 3. `network_checked`：确保 `tekrootd` 在线：每次拉起前都重新 `setprop persist.sys.cmdservice.enable enable`（`cmd_skt` 命令通道是一次性的，关闭后必须重新 arm），发送 `nohup tekrootd --token … &` 后以 200ms 间隔重试连接 `tekrootd` 抽象 socket，最长等待 10s；确认在线后做 bootnetwork 校验：
    `GET https://api.changyan.com:44752/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status`，TLS 用编译进 daemon 的证书（`develop/release/cert/iflytek.pem`）做固定校验，要求 `network=tekit`。失败即 `failed`（DNS/TLS 劫持没生效或对端是源站）。
-4. `mdm_written`：self MDM 记录由 `current/version.json` + 固定常量+编译进 daemon 的下载地址推导；`tekmdmstored`/`tekmdmserviced` 以增量 `sync`（ensureRow=self）写两个库，store 再原地隐藏 `app.tekit`（`HIDE_APP_DB` LEVEL=1/HIDING_FLAG=1）。
+4. `mdm_written`：self MDM 记录由 `current/version.json` + 固定常量 + 编译进 daemon 的下载地址推导；`tekmdmstored`/`tekmdmserviced` 以增量 `sync`（ensureRow=self）写两个库，store 再原地隐藏 `app.tekit`（`HIDE_APP_DB` LEVEL=1/HIDING_FLAG=1）。
 5. `installing`：广播 `MdmRefeshServiceData`（`isOnlyWhiteList=true`、`syncApplist=1`、`serviceSyncWhiteUrl=true`），然后绑定 `MdmSdkService` 调用 `silentInstall(current/tekit.apk)`，每 1s 轮询安装，超时 180s。
 6. `app_installed`：用 system Context 启动 App；等 App 采纳配置后调 `systemd.deployComplete`。
 7. `complete`：把 deploy 段清空；进程继续以运行态 daemon 存在（同一进程复用 core），App 通过 bridge 连接。
