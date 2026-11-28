@@ -10,10 +10,6 @@ const { loadConfig, normalizeConfig } = require('../src/config');
 
 const EXAMPLE_PATH = path.join(__dirname, '..', '..', '..', 'data', 'config.examples', 'installer.json');
 
-function config(appConfig) {
-    return { appConfig };
-}
-
 function tempDir(t) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tekit-config-test-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -31,50 +27,23 @@ test('loadConfig derives the data root from data/config/installer.json', (t) => 
     });
 });
 
-test('catalogs may be empty and default to an empty array', () => {
-    assert.deepEqual(normalizeConfig(config({ catalogs: [] })), { appConfig: { catalogs: [] } });
-    assert.deepEqual(normalizeConfig(config({})), { appConfig: { catalogs: [] } });
+test('appConfig is copied through unchanged', () => {
+    const appConfig = {
+        catalogs: ['https://catalog.example/api/v1/manifest'],
+        mocks: { teaManage: false },
+        futureField: { nested: [1, 2, 3] },
+    };
+    assert.deepEqual(normalizeConfig({ appConfig }), { appConfig });
 });
 
-test('catalog urls are normalized and validated', () => {
-    assert.deepEqual(
-        normalizeConfig(config({ catalogs: ['https://catalog.example/api/v1/manifest'] })),
-        { appConfig: { catalogs: ['https://catalog.example/api/v1/manifest'] } },
-    );
-    assert.throws(() => normalizeConfig(config({ catalogs: ['ftp://catalog.example'] })), /http/);
-    assert.throws(() => normalizeConfig(config({ catalogs: ['https://a.example/x?y=1'] })), /query/);
-    assert.throws(() => normalizeConfig(config({ catalogs: 'https://a.example' })), /catalogs/);
-});
-
-test('mocks are optional and strictly validated', () => {
-    const full = normalizeConfig(
-        config({
-            catalogs: ['https://catalog.example/api/v1/manifest'],
-            mocks: { teaManage: false, userStrategy: true, devStrategy: true, wobSite: true, appSite: true },
-        }),
-    );
-    assert.equal(full.appConfig.mocks.teaManage, false);
-
-    assert.throws(() => normalizeConfig(config({ mocks: { bogus: true } })), /bogus/);
-    assert.throws(() => normalizeConfig(config({ mocks: { teaManage: 1 } })), /teaManage/);
-});
-
-test('top-level and appConfig unknown fields are rejected', () => {
-    assert.throws(() => normalizeConfig({ appConfig: { catalogs: [] }, extra: 1 }), /extra/);
-    assert.throws(() => normalizeConfig(config({ catalogs: [], extra: 1 })), /extra/);
+test('only the config envelope is checked', () => {
     assert.throws(() => normalizeConfig({}), /appConfig/);
     assert.throws(() => normalizeConfig([]), /JSON/);
+    assert.throws(() => normalizeConfig(null), /JSON/);
 });
 
-test('the deployed example documents catalogs and mocks', () => {
+test('the deployed example loads unchanged', () => {
     const raw = JSON.parse(fs.readFileSync(EXAMPLE_PATH, 'utf8'));
     const normalized = normalizeConfig(raw);
-    assert.deepEqual(normalized.appConfig.catalogs, []);
-    assert.deepEqual(normalized.appConfig.mocks, {
-        teaManage: true,
-        userStrategy: true,
-        devStrategy: true,
-        wobSite: true,
-        appSite: true,
-    });
+    assert.deepEqual(normalized.appConfig, raw.appConfig);
 });

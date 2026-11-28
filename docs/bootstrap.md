@@ -34,9 +34,8 @@ installer 只读 `data/config/installer.json`：
 }
 ```
 
-- `catalogs` 可以为空。
-
-- 严格 JSON，未知字段拒绝。
+- installer 只要求文件顶层是 JSON 对象且含 `appConfig`；`appConfig` 原样写入 `deploy.json`，
+  内容由设备侧 `protocol.AppConfig` 校验（`catalogs` 可以为空）。
 
 ## installer 流程
 
