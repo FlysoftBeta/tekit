@@ -112,14 +112,18 @@ App 是运行期状态的 source of truth：配置、订阅集合、V7 请求记
 ## 构建
 
 ```bash
-node build.js android   # APK（含 tekrootd 静态二进制 assets、teksystemd 脚本模板）
+node build.js android   # APK（不含 native 二进制）
 node build.js boot      # catalog/network/installer Vite bundle
-node build.js package   # tekit.tar.zst（host 部署包）+ tekit-update.tar.zst（App 自更新包）
+node build.js update    # tekit-update.tar.zst（设备更新包）
+node build.js package   # tekit-update.tar.zst + host 包 tekit.tar.zst
 node build.js all
 ```
 
-- 发布物只包含上述两个压缩包；不再单独产出 APK（APK 在两个包里都有）。
-- `tekit-update.tar.zst` 顶层 `tekit/current/`，只含四个文件。
+- `tekrootd` 静态二进制只存在于 `android/daemon/build/native/<abi>/tekrootd`，由 `tools/release/update-package.js`
+  放进设备更新包的 `tekit/current/`；APK 内不再内嵌它。
+- host 包不再有 `apk/` 目录：installer 的唯一设备载荷是内嵌的
+  `data/installer/update.tar.zst`，与独立发布的 `tekit-update.tar.zst` 是同一个文件。
+- 发布物只包含两个压缩包；不再单独产出 APK。
 
 ## 错误模型
 

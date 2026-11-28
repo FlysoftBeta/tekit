@@ -46,8 +46,8 @@ switch (target) {
         buildBoot();
         break;
     case 'package':
-        packageRelease();
         packageUpdate();
+        packageRelease();
         break;
     case 'update':
         packageUpdate();
@@ -55,8 +55,8 @@ switch (target) {
     case 'all':
         buildAndroid();
         buildBoot();
-        packageRelease();
         packageUpdate();
+        packageRelease();
         break;
     default:
         console.error('usage: node build.js [android|boot|package|update|all]');

@@ -148,15 +148,9 @@ adb shell "chmod 0644 $deploy/current/tekit.apk"
 
 abi=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')
 [[ $abi == x86_64 || $abi == arm64-v8a ]] || die "Unsupported emulator ABI $abi."
-extract=$(mktemp -d "$repo/develop/tmp/tekit-e2e-extract.XXXXXX")
-if (( windows )); then
-    (cd "$extract" && "$java_home/bin/jar" xf "$(host_path "$repo/android/app/build/outputs/apk/debug/app-debug.apk")" "assets/tekrootd/$abi/tekrootd") ||
-        die "Cannot extract tekrootd from the APK. See $logs/jar.log."
-else
-    unzip -q -o "$repo/android/app/build/outputs/apk/debug/app-debug.apk" "assets/tekrootd/$abi/tekrootd" -d "$extract"
-fi
-[[ -f "$extract/assets/tekrootd/$abi/tekrootd" ]] || die "APK has no tekrootd asset for $abi."
-adb push "$(host_path "$extract/assets/tekrootd/$abi/tekrootd")" "$deploy/current/tekrootd" >/dev/null ||
+rootd="$repo/android/daemon/build/native/$abi/tekrootd"
+[[ -f $rootd ]] || die "Native tekrootd was not built: $rootd"
+adb push "$(host_path "$rootd")" "$deploy/current/tekrootd" >/dev/null ||
     die "Cannot push tekrootd."
 adb shell "chmod 0755 $deploy/current/tekrootd"
 

@@ -7,14 +7,18 @@ boot installer 负责把 tekit 首次部署到设备：推送部署文件、启�
 一个 tekit host 发布包包含：
 
 ```text
-apk/tekit.apk
 boot/catalog/index.cjs
 boot/network/index.cjs
 boot/installer/index.cjs
+data/installer/update.tar.zst
 data/config.examples/{catalog,network,installer}.json
 ```
 
-`apk/tekit.apk` 里带有 `assets/tekrootd/<abi>/tekrootd`（静态二进制），installer 部署时提取。设备侧自更新包是另一个产物（`tekit-update.tar.zst`）。
+`data/installer/update.tar.zst` 就是设备自更新包 `tekit-update.tar.zst`，格式为顶层
+`tekit/current/{tekit.apk,tekrootd,teksystemd,version.json}`。installer 不再从 APK 里取
+native 二进制，APK 本身也不内嵌 `tekrootd`；host 包内嵌的更新包与独立发布的
+`tekit-update.tar.zst` 是同一个文件。更新包由 `node build.js update` 生成，`node build.js package`
+负责把它放进 host 包。
 
 ## 配置
 
@@ -37,15 +41,20 @@ installer 只读 `data/config/installer.json`：
 
 ## installer 流程
 
-1. 等待唯一在线 adb 设备，绑定 serial；读取设备信息。
-2. 解析 `apk/tekit.apk`：versionCode、versionName、size、md5、签名证书 md5。
+1. 等待唯一在线 adb 设备，绑定 serial；读取设备信息与 ABI。
+2. 解压 `<data>/installer/update.tar.zst` 并严格校验：
+   - 顶层只有 `tekit/current/`，恰好四个普通文件；
+   - `version.json`（ReleaseManifest）字段完整合法；
+   - `md5(tekit.apk)` 等于 `version.json.apkMd5`；
+   - `teksystemd` 是预期的 boot|daemon 启动脚本；
+   - `tekrootd` 是 ELF64 静态可执行文件，其架构与设备 `ro.product.cpu.abi` 一致。
 3. 创建 `/data/local/tmp/tekit/{current,staging,previous,state}`（state 0777）。若已有旧 `state/deploy.json`，先备份到 `state/backup/installer-<ts>/`。
 4. 推送：
    - `current/tekit.apk`（0644）
-   - `current/tekrootd`（从 APK assets 提取，0755）
-   - `current/teksystemd`（boot|daemon 分发脚本，0755）
-   - `current/version.json`（ReleaseManifest）
-   - `state/token`（32 位 hex，0644）
+   - `current/tekrootd`（0755）
+   - `current/teksystemd`（0755）
+   - `current/version.json`（0644）
+   - `state/token`（32 位 hex，0644；已有合法 token 时复用）
    - `state/deploy.json`：
      ```json
      { "version": 1,

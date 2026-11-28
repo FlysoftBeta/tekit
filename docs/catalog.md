@@ -112,10 +112,10 @@ data/config.examples/catalog.json
 data/catalog/apps/          # 空目录，管理员放第三方 APK
 ```
 
-catalog 不包含 tekit APK。tekit APK 只在：
+catalog 不包含 tekit APK。tekit 的设备载荷只在部署包内：
 
 ```text
-apk/tekit.apk
+data/installer/update.tar.zst   # tekit/current/ 四文件
 ```
 
 ## 与其他组件的边界

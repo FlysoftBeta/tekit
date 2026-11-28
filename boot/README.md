@@ -74,18 +74,19 @@ boot/
 `deploy.appConfig` 为 `protocol.AppConfig`）。`catalogs` 可以为空（没有 catalog 也能安装）；`download`、`mitm`、
 `mocks` 可省略，省略时部署记录里就没有该字段，由 App 的编译默认值补齐。`mitm.certs` 是 bootnetwork 校验的
 信任锚，需要时填入 `*.changyan.com` 的 PEM（示例不含证书内容）。installer 不需要 server 地址，也不下载
-APK；只读发布包里的 `apk/tekit.apk`。
+APK；只读 `<data>/installer/update.tar.zst`（tekit-update 格式，与 App 自更新包相同）。
 
 ## 数据
 
 ```text
 data/catalog/apps/<package>/*.apk   catalog 的第三方应用
 data/config/                        运行时配置
+data/installer/update.tar.zst       installer 的设备更新包
 ```
 
-catalog 启动时扫描 `data/catalog/apps`；不写数据库。tekit APK 不在 catalog 数据里，只在发布包的 `apk/tekit.apk`。
-installer 使用临时目录；设备端文件统一部署到 `/data/local/tmp/tekit`。network 的 mock 数据编译进 bundle，
-运行时不读 `data/`。
+catalog 启动时扫描 `data/catalog/apps`；不写数据库。tekit APK 不在 catalog 数据里，只存在于
+`data/installer/update.tar.zst` 内。installer 使用临时目录；设备端文件统一部署到 `/data/local/tmp/tekit`。
+network 的 mock 数据编译进 bundle，运行时不读 `data/`。
 
 ## 设备端部署布局
 
@@ -97,7 +98,8 @@ installer 使用临时目录；设备端文件统一部署到 `/data/local/tmp/t
   state/       deploy.json  update.json  token  applist.tmp.gz  backup/  0777
 ```
 
-- `current/teksystemd` 由 installer 生成固定脚本，第一个参数 `boot|daemon` 选择 entrypoint：
+- `current/teksystemd` 由 `tools/release/update-package.js` 生成并放进更新包，installer 原样推送，第一个参数
+  `boot|daemon` 选择 entrypoint：
 
   ```sh
   #!/system/bin/sh
@@ -109,7 +111,8 @@ installer 使用临时目录；设备端文件统一部署到 `/data/local/tmp/t
 - `current/version.json` 为 `protocol.ReleaseManifest`；`state/deploy.json` 为 `protocol.DeployRecord`
   （`deploy.appConfig` 为 installer 配置，`status.phase` 从 `starting` 推进到 `complete`/`failed`）；
   `state/token` 为 32 位 hex，installer 首次写入，已有合法 token 时复用。
-- installer 流程：wait-for-device → 设备信息 → 解析 APK（复用 `catalog/src/apk.js`）→ 建目录（已有
+- installer 流程：wait-for-device → 设备信息 → 解压并校验 `<data>/installer/update.tar.zst`（严格四文件、
+  version.json、APK md5、teksystemd 脚本、rootd ELF 架构与设备 ABI 匹配）→ 建目录（已有
   `deploy.json` 先备份到 `state/backup/installer-<ts>/`）→ push `current/` 四文件、`state/token`、
   `state/deploy.json`（phase=starting）→ `adb shell` 用推送上来的 APK 以 `app_process` 启动 tekadbd →
   每 1s 轮询 `state/deploy.json`：`launching/network_checked/mdm_written/installing/app_installed` 继续，
@@ -122,9 +125,10 @@ installer 使用临时目录；设备端文件统一部署到 `/data/local/tmp/t
 `boot/scripts/build.js` 依次生成 mock 数据、证书模块，再执行 Vite 打包。
 
 ```bash
-node build.js android    # APK
+node build.js android    # APK（不内嵌 native）
 node build.js boot       # catalog/network/installer bundle
-node build.js package    # develop/release/out/tekit.tar.zst + tekit-update.tar.zst
+node build.js update     # develop/release/out/tekit-update.tar.zst
+node build.js package    # tekit-update.tar.zst + develop/release/out/tekit.tar.zst
 node build.js all
 ```
 
@@ -132,15 +136,16 @@ node build.js all
 
 ```text
 tekit/
-  apk/tekit.apk
   boot/catalog/index.cjs
   boot/network/index.cjs
   boot/installer/index.cjs
+  data/installer/update.tar.zst
   data/config.examples/*.json
   data/catalog/apps/
 ```
 
-不包含源码、证书私钥、keystore、`mock/`。更新包是另一个产物，顶层 `tekit/current/` 只含四个文件。
+不包含源码、证书私钥、keystore、`mock/`、散装 APK 或 native 二进制。host 包内嵌的
+`data/installer/update.tar.zst` 与独立发布的 `tekit-update.tar.zst` 是同一个文件。
 
 ## 运行
 
@@ -164,7 +169,6 @@ node boot/installer/index.cjs
 ## 边界
 
 - catalog 只提供第三方应用 manifest 与 APK，不拥有 tekit APK，不参与 tekit 安装。
-- installer 从发布包 `apk/tekit.apk` 部署 tekit，并从 APK assets 提取 `assets/tekrootd/<abi>/tekrootd`；
-  没有 catalog 也能安装。
+- installer 从 `<data>/installer/update.tar.zst` 部署 tekit 的四个文件；没有 catalog 也能安装。
 - network 只 mock/reject MDM 云端接口并提供无状态的 bootstrap 私有 API；不提供 APK，不依赖 catalog。
 - 正式运行由 App 的整机 VPN + MITM 承担 MDM 代理与 APK 下载。

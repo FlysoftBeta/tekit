@@ -1,18 +1,22 @@
 'use strict';
 
+// Builds the host deployment package: boot bundles, config examples, the catalog data directory and
+// the device update archive at data/installer/update.tar.zst. The device payload exists exactly once
+// (no separate apk/ directory, no native binaries outside the update archive).
+
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const root = path.join(__dirname, '..', '..');
 const bootRelease = path.join(root, 'boot', 'release');
-const apk = path.join(root, 'android', 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');
 const examples = [
     ['catalog.json', path.join(root, 'data', 'config.examples', 'catalog.json')],
     ['network.json', path.join(root, 'data', 'config.examples', 'network.json')],
     ['installer.json', path.join(root, 'data', 'config.examples', 'installer.json')],
 ];
 const outputDir = path.join(root, 'develop', 'release', 'out');
+const updateArchive = path.join(outputDir, 'tekit-update.tar.zst');
 const archive = path.join(outputDir, 'tekit.tar.zst');
 const staging = path.join(outputDir, '.staging');
 const payload = path.join(staging, 'tekit');
@@ -25,8 +29,11 @@ for (const entry of ['catalog/index.cjs', 'network/index.cjs', 'installer/index.
 if (!fs.existsSync(path.join(bootRelease, 'chunks'))) {
     throw new Error('boot release is incomplete: missing chunks; run: node build.js boot');
 }
-if (!fs.existsSync(apk)) {
-    throw new Error(`APK is missing: ${apk}; run: node build.js android`);
+if (!fs.existsSync(updateArchive)) {
+    throw new Error(`update package is missing: ${updateArchive}; run: node build.js update`);
+}
+if (fs.statSync(updateArchive).size === 0) {
+    throw new Error(`update package is empty: ${updateArchive}`);
 }
 for (const [name, file] of examples) {
     if (!fs.existsSync(file)) {
@@ -36,7 +43,7 @@ for (const [name, file] of examples) {
 
 fs.rmSync(staging, { recursive: true, force: true });
 fs.mkdirSync(path.join(payload, 'boot'), { recursive: true });
-fs.mkdirSync(path.join(payload, 'apk'), { recursive: true });
+fs.mkdirSync(path.join(payload, 'data', 'installer'), { recursive: true });
 fs.mkdirSync(path.join(payload, 'data', 'config.examples'), { recursive: true });
 fs.mkdirSync(path.join(payload, 'data', 'catalog', 'apps'), { recursive: true });
 
@@ -44,7 +51,7 @@ for (const entry of ['catalog', 'network', 'installer', 'chunks']) {
     fs.cpSync(path.join(bootRelease, entry), path.join(payload, 'boot', entry), { recursive: true });
 }
 fs.copyFileSync(path.join(root, 'boot', 'README.md'), path.join(payload, 'boot', 'README.md'));
-fs.copyFileSync(apk, path.join(payload, 'apk', 'tekit.apk'));
+fs.copyFileSync(updateArchive, path.join(payload, 'data', 'installer', 'update.tar.zst'));
 for (const [name, file] of examples) {
     fs.copyFileSync(file, path.join(payload, 'data', 'config.examples', name));
 }
@@ -70,10 +77,10 @@ fs.writeFileSync(
     `# tekit release
 
 \`\`\`
-boot/                  catalog, network, installer bundles
-apk/tekit.apk          installer 使用的 tekit 版本
-data/catalog/apps/     catalog 的第三方应用 APK
-data/config.examples/  三个模块的配置示例
+boot/                           catalog, network, installer bundles
+data/installer/update.tar.zst   设备更新包（tekit-update 格式，tekit/current/ 四个文件）
+data/catalog/apps/              catalog 的第三方应用 APK
+data/config.examples/           三个模块的配置示例
 \`\`\`
 
 部署时把本目录放在部署根：
@@ -81,8 +88,8 @@ data/config.examples/  三个模块的配置示例
 \`\`\`text
 <deploy>/
   boot/
-  apk/tekit.apk
   data/
+    installer/update.tar.zst
     config/catalog.json
     config/network.json
     config/installer.json
@@ -97,8 +104,9 @@ mkdir -p <deploy>
 tar --zstd -xf tekit.tar.zst -C <deploy> --strip-components=1
 \`\`\`
 
-APK 已经在 \`apk/tekit.apk\`，不需要再复制。把 \`data/config.examples/*.json\`
-复制为 \`data/config/*.json\` 并修改地址：
+installer 只读取 \`data/installer/update.tar.zst\`（与 release 里的
+\`tekit-update.tar.zst\` 相同），不再从 APK 里取 tekrootd，也不需要单独放 APK。
+把 \`data/config.examples/*.json\` 复制为 \`data/config/*.json\` 并修改地址：
 
 \`\`\`bash
 mkdir -p data/config
@@ -115,6 +123,9 @@ node boot/catalog/index.cjs
 node boot/network/index.cjs
 node boot/installer/index.cjs
 \`\`\`
+
+设备已安装 tekit 时，App 的自更新直接使用 release 里的独立
+\`tekit-update.tar.zst\`（与 host 包内嵌的是同一个文件）。
 `,
 );
 

@@ -174,7 +174,14 @@ function readConfigFile(configPath) {
 
 /** Loads and validates `data/config/installer.json`; throws an Error fit for the console. */
 function loadConfig(options) {
-    return normalizeConfig(readConfigFile(findConfigPath(options)));
+    const configPath = path.resolve(findConfigPath(options));
+    const config = normalizeConfig(readConfigFile(configPath));
+    // Same convention as catalog: the config file's grandparent is the data root, so
+    // `<data>/installer/update.tar.zst` is resolved next to `<data>/config/installer.json`.
+    return {
+        appConfig: config.appConfig,
+        dataRoot: path.dirname(path.dirname(configPath)),
+    };
 }
 
 module.exports = {

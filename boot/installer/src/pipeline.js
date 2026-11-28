@@ -1,18 +1,17 @@
 'use strict';
 
-// First deployment over adb: wait for the only online device, analyse the local
-// release APK, create the device layout, push the release plus the deployment
-// record, start tekadbd (the shell-side bootstrap helper) and poll
-// state/deploy.json until teksystemd reports complete/failed.
+// First deployment over adb: wait for the only online device, open the deployment update package
+// (`<data>/installer/update.tar.zst`, the same tekit-update archive the App uses for self updates),
+// verify it, create the device layout, push its four files plus the deployment record, start
+// tekadbd (the shell-side bootstrap helper) and poll state/deploy.json until complete/failed.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const zlib = require('node:zlib');
 
 const { Adb, resolveAdb, shellQuote } = require('./adb');
-const { analyzeApk } = require('../../catalog/src/apk');
+const { archivePathFor, loadUpdatePackage } = require('./updatePackage');
 const { waitForDeployStatus } = require('./status');
 
 const REMOTE_DIR = '/data/local/tmp/tekit';
@@ -43,8 +42,6 @@ const TEKADBD_START_COMMAND =
     `nohup app_process -Djava.class.path=${REMOTE_APK} /system/bin --nice-name=tekadbd ` +
     `${TEKADBD_MAIN} </dev/null >/dev/null 2>&1 &`;
 
-const ROOTD_ASSET = (abi) => `assets/tekrootd/${abi}/tekrootd`;
-
 function log(message) {
     console.log(`[installer] ${message}`);
 }
@@ -53,33 +50,17 @@ function delay(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function localApkPath() {
-    const candidates = [
-        path.join(__dirname, '..', '..', 'apk', 'tekit.apk'),
-        path.join(__dirname, '..', '..', '..', 'apk', 'tekit.apk'),
-    ];
-    for (const candidate of candidates) {
-        if (fs.existsSync(candidate)) return candidate;
+/** The update archive path for a loaded installer config (`<data>/installer/update.tar.zst`). */
+function updateArchivePath(config) {
+    if (config === null || typeof config !== 'object' || typeof config.dataRoot !== 'string') {
+        throw new Error('installer 配置缺少 dataRoot，无法定位 data/installer/update.tar.zst');
     }
-    throw new Error(`找不到本地 tekit APK；检查 ${candidates.join(' 或 ')}`);
+    return archivePathFor(config.dataRoot);
 }
 
 /** Rootd control token: 32 lowercase hex characters. */
 function createToken() {
     return crypto.randomBytes(16).toString('hex');
-}
-
-/** protocol.ReleaseManifest written to current/version.json. */
-function releaseManifest(analysis) {
-    if (analysis.signature === null || analysis.signature === undefined) {
-        throw new Error('APK 未签名或无法读取签名，不能生成 version.json');
-    }
-    return {
-        versionCode: analysis.versionCode,
-        versionName: analysis.versionName,
-        apkMd5: analysis.md5,
-        signature: analysis.signature,
-    };
 }
 
 /** protocol.DeployRecord pushed to state/deploy.json before tekadbd starts. */
@@ -93,15 +74,6 @@ function deployRecord(appConfig, updatedAt = Date.now()) {
             updatedAt,
         },
     };
-}
-
-/** current/teksystemd: fixed launcher script; the first argument selects the entrypoint. */
-function teksystemdScript() {
-    return `#!/system/bin/sh
-main=app.tekit.daemon.daemon.TekdaemonMain
-[ "$1" = boot ] && { main=app.tekit.daemon.boot.TekbootMain; shift; }
-exec /system/bin/app_process -Djava.class.path=${REMOTE_APK} /system/bin --nice-name=teksystemd "$main" "$@"
-`;
 }
 
 /**
@@ -144,61 +116,9 @@ async function readDeviceInfo(adb) {
 async function deviceAbi(adb) {
     const abi = (await adb.getprop('ro.product.cpu.abi')).trim();
     if (abi !== 'arm64-v8a' && abi !== 'x86_64') {
-        throw new Error(`不支持的 ABI ${abi}；tekit 只提供 arm64-v8a 与 x86_64`);
+        throw new Error(`不支持的设备 ABI ${abi}；tekit 提供 arm64-v8a 与 x86_64 的更新包`);
     }
     return abi;
-}
-
-/** Read one uncompressed or deflated entry from a ZIP/APK without external tools. */
-function extractApkEntry(apkPath, entryName) {
-    const data = fs.readFileSync(apkPath);
-    if (data.length < 22) {
-        throw new Error('APK 不是有效的 ZIP：文件过小');
-    }
-    const eocdSignature = 0x06054b50;
-    let eocd = -1;
-    const earliest = Math.max(0, data.length - 22 - 0xffff);
-    for (let offset = data.length - 22; offset >= earliest; offset--) {
-        if (data.readUInt32LE(offset) === eocdSignature) {
-            eocd = offset;
-            break;
-        }
-    }
-    if (eocd < 0) {
-        throw new Error('APK 不是有效的 ZIP：找不到中央目录结尾');
-    }
-    const count = data.readUInt16LE(eocd + 10);
-    let cursor = data.readUInt32LE(eocd + 16);
-    for (let index = 0; index < count; index++) {
-        if (data.readUInt32LE(cursor) !== 0x02014b50) {
-            throw new Error(`APK ZIP 中央目录损坏（entry ${index}）`);
-        }
-        const method = data.readUInt16LE(cursor + 10);
-        const compressedSize = data.readUInt32LE(cursor + 20);
-        const nameLength = data.readUInt16LE(cursor + 28);
-        const extraLength = data.readUInt16LE(cursor + 30);
-        const commentLength = data.readUInt16LE(cursor + 32);
-        const localOffset = data.readUInt32LE(cursor + 42);
-        const name = data.subarray(cursor + 46, cursor + 46 + nameLength).toString('utf8');
-        if (name === entryName) {
-            if (data.readUInt32LE(localOffset) !== 0x04034b50) {
-                throw new Error(`APK ZIP 本地头损坏：${entryName}`);
-            }
-            const localNameLength = data.readUInt16LE(localOffset + 26);
-            const localExtraLength = data.readUInt16LE(localOffset + 28);
-            const start = localOffset + 30 + localNameLength + localExtraLength;
-            const payload = data.subarray(start, start + compressedSize);
-            if (method === 0) {
-                return Buffer.from(payload);
-            }
-            if (method === 8) {
-                return zlib.inflateRawSync(payload);
-            }
-            throw new Error(`APK 使用了不支持的 ZIP 压缩方式 ${method}：${entryName}`);
-        }
-        cursor += 46 + nameLength + extraLength + commentLength;
-    }
-    throw new Error(`APK 缺少 ${entryName}`);
 }
 
 /** Read a small device file, or null when it does not exist. */
@@ -275,16 +195,18 @@ async function pushExecutable(adb, local, remote) {
     }
 }
 
-/** Writes every generated device file into the local staging directory. */
-function prepareStage(stage, { apkPath, analysis, appConfig, abi, token, updatedAt = Date.now() }) {
-    fs.copyFileSync(apkPath, path.join(stage, 'tekit.apk'));
-    fs.writeFileSync(path.join(stage, 'tekrootd'), extractApkEntry(apkPath, ROOTD_ASSET(abi)));
-    fs.writeFileSync(path.join(stage, 'teksystemd'), teksystemdScript(), 'utf8');
-    fs.writeFileSync(
-        path.join(stage, 'version.json'),
-        `${JSON.stringify(releaseManifest(analysis), null, 2)}\n`,
-        'utf8',
-    );
+/**
+ * Writes the two generated device files plus a copy of the update package's four
+ * files into a local staging directory.
+ */
+function prepareStage(stage, { updatePackage, appConfig, token, updatedAt = Date.now() }) {
+    if (updatePackage === null || typeof updatePackage !== 'object' || updatePackage.files === undefined) {
+        throw new Error('缺少已加载的更新包');
+    }
+    fs.copyFileSync(updatePackage.files.apk, path.join(stage, 'tekit.apk'));
+    fs.copyFileSync(updatePackage.files.rootd, path.join(stage, 'tekrootd'));
+    fs.copyFileSync(updatePackage.files.systemd, path.join(stage, 'teksystemd'));
+    fs.copyFileSync(updatePackage.files.version, path.join(stage, 'version.json'));
     fs.writeFileSync(path.join(stage, 'token'), token, 'utf8');
     fs.writeFileSync(
         path.join(stage, 'deploy.json'),
@@ -330,7 +252,7 @@ async function startTekadbd(adb, logger = log) {
 
 /**
  * Runs the whole first deployment. Everything device-specific is injectable so
- * the tests can drive the flow without adb or a real APK.
+ * the tests can drive the flow without adb or a real update package.
  */
 async function run(config, options = {}) {
     const logger = options.log ?? log;
@@ -344,12 +266,22 @@ async function run(config, options = {}) {
     const info = await readDeviceInfo(adb);
     logger(`SN ${info.serial}，${info.manufacturer} ${info.model}，SDK ${info.sdkInt}`);
 
-    const apkPath = options.localApk ?? localApkPath();
-    const analysis = options.apkAnalysis ?? analyzeApk(apkPath);
-    logger(`本地 tekit APK：${analysis.versionName} (${analysis.versionCode}) ${analysis.md5}`);
+    const updatePackage = options.updatePackage ??
+        loadUpdatePackage({ archivePath: options.updateArchivePath ?? updateArchivePath(config) });
+    logger(
+        `更新包 ${updatePackage.manifest.versionName} ` +
+        `(${updatePackage.manifest.versionCode}) ${updatePackage.manifest.apkMd5}`,
+    );
 
     const abi = await deviceAbi(adb);
     logger(`设备 ABI ${abi}`);
+    if (updatePackage.abi !== abi) {
+        updatePackage.dispose?.();
+        throw new Error(
+            `更新包里的 tekrootd 是 ${updatePackage.abi}，设备是 ${abi}；` +
+            '请用匹配架构的更新包重新部署',
+        );
+    }
 
     await prepareRemoteDir(adb);
 
@@ -365,16 +297,15 @@ async function run(config, options = {}) {
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'tekit-installer-'));
     try {
         prepareStage(stage, {
-            apkPath,
-            analysis,
+            updatePackage,
             appConfig: config.appConfig,
-            abi,
             token,
             updatedAt,
         });
         await pushRelease(adb, stage, { logger });
     } finally {
         fs.rmSync(stage, { recursive: true, force: true });
+        updatePackage.dispose?.();
     }
 
     await startTekadbd(adb, logger);
@@ -417,16 +348,13 @@ module.exports = {
     createToken,
     deployRecord,
     deviceAbi,
-    extractApkEntry,
-    localApkPath,
     prepareRemoteDir,
     prepareStage,
     pushRelease,
     readDeviceInfo,
     readDeviceToken,
-    releaseManifest,
     run,
     startTekadbd,
-    teksystemdScript,
+    updateArchivePath,
     waitForSingleDevice,
 };

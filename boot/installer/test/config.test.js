@@ -2,16 +2,34 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const { normalizeConfig } = require('../src/config');
+const { loadConfig, normalizeConfig } = require('../src/config');
 
 const EXAMPLE_PATH = path.join(__dirname, '..', '..', '..', 'data', 'config.examples', 'installer.json');
 
 function config(appConfig) {
     return { appConfig };
 }
+
+function tempDir(t) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tekit-config-test-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    return dir;
+}
+
+test('loadConfig derives the data root from data/config/installer.json', (t) => {
+    const root = tempDir(t);
+    const configPath = path.join(root, 'data', 'config', 'installer.json');
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    fs.writeFileSync(configPath, JSON.stringify({ appConfig: { catalogs: [] } }));
+    assert.deepEqual(loadConfig({ cwd: root }), {
+        appConfig: { catalogs: [] },
+        dataRoot: path.join(root, 'data'),
+    });
+});
 
 test('catalogs may be empty and default to an empty array', () => {
     assert.deepEqual(normalizeConfig(config({ catalogs: [] })), { appConfig: { catalogs: [] } });
