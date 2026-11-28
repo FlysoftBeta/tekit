@@ -91,6 +91,7 @@
     <string name="update_phase_installing_app">安装新版本 App</string>
     <string name="update_phase_complete">更新完成</string>
     <string name="update_phase_failed">更新失败</string>
+    <string name="update_phase_rolling_back">正在回滚</string>
     <string name="update_phase_rolled_back">已回滚</string>
     <string name="update_failed_detail">更新失败：%1$s</string>
     <string name="update_status_unavailable">无法读取更新状态，请检查 Daemon 是否在线</string>

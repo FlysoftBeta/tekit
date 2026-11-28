@@ -68,6 +68,7 @@ enum {
     TK_FILE_REMOVE = 4,
     TK_FILE_CHMOD = 5,
     TK_FILE_STAT = 6,
+    TK_FILE_EXCHANGE = 7,
 };
 
 /* Error codes are shared with the Kotlin protocol.ErrorCode enum by name; keep the order. */

@@ -107,4 +107,3 @@ bootstrap 写库后、应用列表同步后、自更新写 self 行后、`system
 - 单次应用列表同步受 rootd 入站帧 1MiB 限制，最多约 1024 行（App 不截断，超限返回 `BAD_REQUEST` 并显示可读错误）；更大的列表需要分块同步协议。
 - OEM 的 `AppInfoDbSync` 会对下架包调用 `MdmSdk.removeDisallowedRunningApp`（解冻应用），该副作用无法从外部复刻；tekit 只做数据库部分并保护自身条目。设备网络模块拒绝 V7 后该差异只在“被其他策略冻结的 App 又从列表消失”时出现。
 - `MdmRefeshServiceData` 刷新白名单/策略；它的内部链路是否顺带触发上述解冻未完全证实，不能作为依赖。
-- 从 0.15 升级时旧 tekrootd（协议 v2）由新 daemon 用 v2 shutdown 命令关闭后重新拉起；这是唯一保留的旧协议路径。

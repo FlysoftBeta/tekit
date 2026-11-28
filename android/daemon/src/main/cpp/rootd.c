@@ -808,25 +808,21 @@ static int pending_pump(void) {
     }
 }
 
-static int hello_parse(const uint8_t *data, size_t length, char *token, size_t token_size,
-                       uint32_t *pid, uint32_t *uid, char *err, size_t err_size) {
+/*
+ * The HELLO layout (type, u16 version, str token, u32 pid, u32 uid) is frozen across releases, so
+ * a controller of any release can be authenticated before its version is looked at.
+ */
+static int hello_parse(const uint8_t *data, size_t length, uint16_t *version, char *token,
+                       size_t token_size, uint32_t *pid, uint32_t *uid, char *err, size_t err_size) {
     const uint8_t *cursor = data;
     size_t remaining = length;
     uint8_t type = 0;
-    uint16_t version = 0;
     if (tk_get_u8(&cursor, &remaining, &type) != 0 || type != TK_FRAME_HELLO) {
         snprintf(err, err_size, "expected a hello frame");
         return TK_ERR_PROTOCOL;
     }
-    if (tk_get_u16(&cursor, &remaining, &version) != 0) {
-        snprintf(err, err_size, "hello frame is truncated");
-        return TK_ERR_PROTOCOL;
-    }
-    if (version != TK_PROTOCOL_VERSION) {
-        snprintf(err, err_size, "unsupported protocol version %u", (unsigned)version);
-        return TK_ERR_PROTOCOL;
-    }
-    if (tk_get_str(&cursor, &remaining, token, token_size) != 0 ||
+    if (tk_get_u16(&cursor, &remaining, version) != 0 ||
+        tk_get_str(&cursor, &remaining, token, token_size) != 0 ||
         tk_get_u32(&cursor, &remaining, pid) != 0 || tk_get_u32(&cursor, &remaining, uid) != 0) {
         snprintf(err, err_size, "hello frame is malformed");
         return TK_ERR_PROTOCOL;
@@ -855,10 +851,11 @@ static int controller_adopt(void) {
         return -1;
     }
     char token[TK_MAX_SMALL_STRING];
+    uint16_t version = 0;
     uint32_t claimed_pid = 0;
     uint32_t claimed_uid = 0;
-    int code = hello_parse(g_pending.payload, g_pending.payload_length, token, sizeof(token),
-                           &claimed_pid, &claimed_uid, err, sizeof(err));
+    int code = hello_parse(g_pending.payload, g_pending.payload_length, &version, token,
+                           sizeof(token), &claimed_pid, &claimed_uid, err, sizeof(err));
     if (code != TK_OK) {
         (void)tk_write_error(fd, 0, (uint16_t)code, err);
         return -1;
@@ -870,6 +867,16 @@ static int controller_adopt(void) {
     if (claimed_pid != (uint32_t)peer_pid || claimed_uid != (uint32_t)peer_uid) {
         (void)tk_write_error(fd, 0, TK_ERR_PERMISSION_DENIED,
                              "claimed pid or uid does not match the peer credentials");
+        return -1;
+    }
+    if (version != TK_PROTOCOL_VERSION) {
+        /* Yield rule: an authenticated controller of another release replaces this tekrootd. It
+         * exits so that release can launch its own binary on the freed socket. */
+        snprintf(err, sizeof(err), "tekrootd speaks protocol %u, not %u; exiting for the controller",
+                 (unsigned)TK_PROTOCOL_VERSION, (unsigned)version);
+        log_message("%s", err);
+        (void)tk_write_error(fd, 0, TK_ERR_UNAVAILABLE, err);
+        g_shutdown = 1;
         return -1;
     }
     int flags = fcntl(fd, F_GETFL, 0);

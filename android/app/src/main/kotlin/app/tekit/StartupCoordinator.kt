@@ -36,7 +36,6 @@ internal object StartupCoordinator {
             UnlockState.runWhenUnlocked(application) { start(it) }
             return
         }
-        StorageMigration.run(application)
         activate(application)
         if (vpnWatchStarted) return
         vpnWatchStarted = true

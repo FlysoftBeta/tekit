@@ -114,10 +114,9 @@ App 的 `EngineerModeActivation` 使用与 tekadbd 相同的 `android/activation
 
 ## 状态文件与回滚
 
-`state/deploy.json`：见 architecture。旧 0.15 的 `state/bootstrap.json` + `state/state.json` 由 daemon 迁移：原样备份到 `state/backup/legacy-0.15/` 后合并为 `deploy.json`。
+`state/deploy.json`：见 architecture；格式变化与回滚时的恢复见 [升级与迁移契约](upgrade.md)。
 
-- teksystemd 的状态写入优先直写 `state/`（0777，临时文件+rename），写不了才回退 tekrootd；因此
-  rootd 之前的失败也能写进 `state/deploy.json`。
+- teksystemd 与 tekadbd 都直接写 `state/`（0777，临时文件 → fsync → rename，记录文件 0644），所以 tekrootd 上线之前的失败也能写进 `state/deploy.json`。
 - 失败处理：
 
   - 网络校验失败：检查设备 DNS 是否指向 boot network、证书是否匹配，修正后重跑 installer。
@@ -125,7 +124,6 @@ App 的 `EngineerModeActivation` 使用与 tekadbd 相同的 `android/activation
   - tekboot 失败：写 `failed` 后进程退出并释放 `teksystemd` 锁，installer 可以直接重跑；bootstrap 进行中重跑会被锁挡住，需要等待或重启设备。
   - 安装超时：OEM `silentInstall` 厂商实现问题，保留现场排查后重试。
   - `deploy.json` 丢失/损坏：备份到 `state/backup/`，installer 重跑会重新写入。
-  - 从 0.15 升级：旧的 `bootstrap.json`/`state.json` 会被迁移并备份；旧的 v2 tekrootd 由新 daemon 用 v2 shutdown 命令退出后重新拉起。
 
 ## 排障
 

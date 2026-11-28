@@ -1,14 +1,9 @@
 package app.tekit.daemon.core
 
-import android.net.LocalSocket
-import android.net.LocalSocketAddress
 import android.util.Log
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -150,17 +145,10 @@ internal class RootdLink(private val scope: CoroutineScope) {
                 try {
                     return connect(value, minOf(RECONNECT_TIMEOUT_MS, remaining))
                 } catch (failure: RpcException) {
-                    if (failure.isVersionMismatch()) {
-                        // A 0.15 tekrootd (UTF-8 token, protocol v2) may still own the abstract
-                        // socket after a self update. Ask it to shut down through its own protocol
-                        // first.
-                        Log.w(TAG, "a 0.15 tekrootd is still running; shutting it down before relaunching")
-                        shutdownLegacyRootd(value)
-                    } else if (failure.retryableLink()) {
-                        Log.w(TAG, "could not reconnect to tekrootd: ${failure.message}")
-                    } else {
-                        throw failure
-                    }
+                    // A tekrootd of another release answers UNAVAILABLE and exits (the yield rule
+                    // of docs/upgrade.md), so it falls through to the launch like a missing one.
+                    if (!failure.retryableLink()) throw failure
+                    Log.w(TAG, "could not reconnect to tekrootd: ${failure.message}")
                 }
             }
         }
@@ -205,54 +193,6 @@ internal class RootdLink(private val scope: CoroutineScope) {
         }
     }
 
-    /**
-     * Protocol v2 is only used for the one transition from an already deployed 0.15 install to
-     * this release: the old tekrootd validates HELLO version 2 and exits on op 8.
-     */
-    private suspend fun shutdownLegacyRootd(value: String) = withContext(Dispatchers.IO) {
-        val socket = LocalSocket()
-        try {
-            socket.inputStream
-            socket.soTimeout = LEGACY_TIMEOUT_MS
-            socket.connect(LocalSocketAddress(Endpoints.ROOTD_SOCKET_NAME, LocalSocketAddress.Namespace.ABSTRACT))
-            val input = DataInputStream(socket.inputStream)
-            val output = DataOutputStream(socket.outputStream)
-            writeLegacyHello(output, value)
-            val ack = RootdProtocol.read(input)
-            if (ack.type != RootdProtocol.HELLO_ACK) return@withContext
-            ack.reader.requireEnd()
-            RootdProtocol.writeRequest(output, id = 1, op = LEGACY_OP_SHUTDOWN) {}
-            try {
-                RootdProtocol.read(input)
-            } catch (failure: RpcException) {
-                // The old daemon may close the link straight after shutting down.
-            }
-        } catch (failure: Exception) {
-            Log.w(TAG, "could not shut down the 0.15 tekrootd: ${failure.message}")
-        } finally {
-            try {
-                socket.close()
-            } catch (failure: java.io.IOException) {
-                // Closing is the release point.
-            }
-        }
-        delay(LEGACY_SETTLE_MS)
-    }
-
-    private fun writeLegacyHello(output: DataOutputStream, value: String) {
-        val payload = ByteArrayOutputStream()
-        val data = DataOutputStream(payload)
-        data.writeByte(RootdProtocol.HELLO)
-        data.writeShort(LEGACY_PROTOCOL_VERSION)
-        Writer(data).apply {
-            string(value)
-            u32(android.system.Os.getpid())
-            u32(android.system.Os.getuid())
-        }
-        data.flush()
-        RootdProtocol.writePayload(output, payload.toByteArray())
-    }
-
     private suspend fun dropClosed() {
         mutex.withLock {
             if (current?.isOpen() == false) {
@@ -273,9 +213,6 @@ internal class RootdLink(private val scope: CoroutineScope) {
     private fun RpcException.retryableLink(): Boolean =
         code == ErrorCode.TIMEOUT || code == ErrorCode.UNAVAILABLE || code == ErrorCode.DISCONNECTED
 
-    private fun RpcException.isVersionMismatch(): Boolean =
-        code == ErrorCode.PROTOCOL || code == ErrorCode.BAD_REQUEST || code == ErrorCode.PERMISSION_DENIED
-
     private companion object {
         const val TAG = "teksystemd-rootd"
         const val RETRY_MS = 2_000L
@@ -283,10 +220,6 @@ internal class RootdLink(private val scope: CoroutineScope) {
         const val BACKGROUND_TIMEOUT_MS = 15_000L
         const val RECONNECT_TIMEOUT_MS = 2_000L
         const val LAUNCH_CONNECT_TIMEOUT_MS = 10_000L
-        const val LEGACY_PROTOCOL_VERSION = 2
-        const val LEGACY_OP_SHUTDOWN = 8
-        const val LEGACY_TIMEOUT_MS = 3_000
-        const val LEGACY_SETTLE_MS = 800L
         const val RESTART_SETTLE_MS = 500L
     }
 }

@@ -12,7 +12,7 @@ class ValidationError extends Error {
     }
 }
 
-// Package names and serials become file names inside the data directory.
+// Package names become file names inside the data directory.
 const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
 
 function isSafeSegment(value) {
@@ -56,18 +56,6 @@ function integerField(object, key, what, { min } = {}) {
     return value;
 }
 
-/** Body of `POST /api/v1/devices`. */
-function parseRegisterDeviceParams(value) {
-    const what = 'device registration';
-    const object = expectObject(value, what);
-    expectKeys(object, ['serial', 'model', 'manufacturer', 'sdkInt'], what);
-    return {
-        serial: stringField(object, 'serial', what),
-        model: stringField(object, 'model', what, { allowEmpty: true }),
-        manufacturer: stringField(object, 'manufacturer', what, { allowEmpty: true }),
-        sdkInt: integerField(object, 'sdkInt', what, { min: 0 }),
-    };
-}
 
 module.exports = {
     ValidationError,
@@ -76,6 +64,5 @@ module.exports = {
     expectKeys,
     stringField,
     integerField,
-    parseRegisterDeviceParams,
     isSafeSegment,
 };

@@ -1,134 +1,86 @@
 package app.tekit.daemon.core
 
-import app.tekit.protocol.AppConfig
-import app.tekit.protocol.DeployInput
-import app.tekit.protocol.DeployPhase
-import app.tekit.protocol.DeployRecord
-import app.tekit.protocol.DeployStatus
+import android.util.Log
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.RecordFormat
 import app.tekit.protocol.ReleaseManifest
 import app.tekit.protocol.RpcException
-import app.tekit.protocol.UpdateRecord
-import app.tekit.protocol.UpdateStatus
+import app.tekit.protocol.StoredRecord
 import app.tekit.protocol.WireJson
-import kotlinx.serialization.SerializationException
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.IOException
 
 /**
- * Encoding and decoding of the two state records, including the one-time translation of the 0.15
- * layout. The current formats are strict wire JSON; the legacy files are read leniently and
- * normalised into the strict types here, the only place that knows the old shapes.
+ * One versioned file below `state/` (see `docs/upgrade.md`):
+ *
+ * - an older version is upgraded; the original bytes are kept as `state/backup/<name>.v<N>` before
+ *   the upgraded record replaces the file, so the release that wrote it can come back;
+ * - a newer version (this release was rolled back to) is replaced by the
+ *   `state/backup/<name>.v<current>` copy the newer release made before upgrading it.
  */
-internal object StateRecords {
-    /** 0.15 wrote `state/bootstrap.json` with a self app and the same app config. */
-    @Serializable
-    private data class LegacyBootstrapConfig(
-        val version: Int = 0,
-        val appConfig: AppConfig = AppConfig(),
-    )
+internal class StateRecord<T>(
+    private val path: String,
+    private val format: RecordFormat<T>,
+    private val files: StateFiles,
+) {
+    private val name = File(path).name
 
-    private val legacyJson = Json {
-        ignoreUnknownKeys = true
-        isLenient = false
+    fun read(): T? {
+        val text = readText(File(path)) ?: return null
+        return when (val stored = format.decode(text)) {
+            is StoredRecord.Current -> stored.value
+            is StoredRecord.Upgraded -> {
+                files.ensureDirectory(Endpoints.STATE_BACKUP_DIR)
+                files.write(backupPath(stored.from), stored.original.toByteArray(Charsets.UTF_8))
+                write(stored.value)
+                Log.i(TAG, "upgraded $name from version ${stored.from} to ${format.current}")
+                stored.value
+            }
+            is StoredRecord.Newer -> restore(stored.version)
+        }
     }
 
-    fun decodeDeploy(text: String): DeployRecord {
-        val record = try {
-            WireJson.json.decodeFromString(DeployRecord.serializer(), text)
-        } catch (failure: SerializationException) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "invalid deploy record: ${failure.message}", failure)
-        } catch (failure: IllegalArgumentException) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "invalid deploy record: ${failure.message}", failure)
-        }
-        if (record.version != DeployRecord.VERSION) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "unsupported deploy record version ${record.version}, expected ${DeployRecord.VERSION}",
-            )
-        }
-        return record
+    fun write(value: T) {
+        files.write(path, format.encode(value).toByteArray(Charsets.UTF_8))
     }
 
-    fun encodeDeploy(record: DeployRecord): String =
-        WireJson.json.encodeToString(DeployRecord.serializer(), record) + "\n"
-
-    /**
-     * Merges the 0.15 `bootstrap.json` and `state.json` into the single deployment record. The
-     * legacy phases collapse into the three phases that are meaningful across the migration.
-     */
-    fun synthesizeLegacyDeploy(bootstrapText: String?, stateText: String?): DeployRecord {
-        val deploy = bootstrapText?.let { text ->
-            val config = try {
-                legacyJson.decodeFromString(LegacyBootstrapConfig.serializer(), text)
-            } catch (failure: SerializationException) {
-                throw RpcException(
-                    ErrorCode.BAD_REQUEST,
-                    "invalid legacy bootstrap.json: ${failure.message}",
-                    failure,
-                )
-            }
-            DeployInput(config.appConfig)
-        }
-        val legacyStatus = stateText?.let { text ->
-            try {
-                WireJson.json.decodeFromString(DeployStatus.serializer(), text)
-            } catch (failure: SerializationException) {
-                throw RpcException(
-                    ErrorCode.BAD_REQUEST,
-                    "invalid legacy state.json: ${failure.message}",
-                    failure,
-                )
-            }
-        }
-        val status = legacyStatus ?: DeployStatus(DeployPhase.STARTING, "migrated from 0.15", 0)
-        return DeployRecord(
-            deploy = deploy,
-            status = DeployStatus(legacyPhase(status.phase), status.detail, status.updatedAt),
+    private fun restore(newer: Int): T {
+        val backup = backupPath(format.current)
+        val text = readText(File(backup)) ?: throw RpcException(
+            ErrorCode.BAD_REQUEST,
+            "$name was written by a newer release (version $newer) and $backup does not exist",
         )
+        val value = (format.decode(text) as? StoredRecord.Current)?.value ?: throw RpcException(
+            ErrorCode.BAD_REQUEST,
+            "$backup is not a version ${format.current} $name",
+        )
+        write(value)
+        Log.i(TAG, "restored $name version ${format.current} from $backup")
+        return value
     }
 
-    fun decodeUpdate(text: String): UpdateRecord {
-        val record = try {
-            WireJson.json.decodeFromString(UpdateRecord.serializer(), text)
-        } catch (failure: SerializationException) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "invalid update record: ${failure.message}", failure)
-        } catch (failure: IllegalArgumentException) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "invalid update record: ${failure.message}", failure)
+    private fun backupPath(version: Int): String = "${Endpoints.STATE_BACKUP_DIR}/$name.v$version"
+
+    private fun readText(file: File): String? {
+        if (!file.isFile) return null
+        return try {
+            file.readText()
+        } catch (failure: IOException) {
+            throw RpcException(ErrorCode.IO_ERROR, "could not read ${file.path}: ${failure.message}", failure)
         }
-        if (record.version != UpdateRecord.VERSION) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "unsupported update record version ${record.version}, expected ${UpdateRecord.VERSION}",
-            )
-        }
-        return record
     }
 
-    fun encodeUpdate(record: UpdateRecord): String =
-        WireJson.json.encodeToString(UpdateRecord.serializer(), record) + "\n"
-
-    /** Wraps the bare `UpdateStatus` that 0.15 kept in `state/update.json`. */
-    fun wrapLegacyUpdate(text: String): UpdateRecord {
-        val status = try {
-            WireJson.json.decodeFromString(UpdateStatus.serializer(), text)
-        } catch (failure: SerializationException) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "invalid legacy update.json: ${failure.message}", failure)
-        }
-        return UpdateRecord(status = status)
+    private companion object {
+        const val TAG = "teksystemd-state"
     }
+}
 
-    fun decodeManifest(text: String): ReleaseManifest = try {
+/** `current/version.json`; part of the frozen upgrade contract, so it is never versioned. */
+internal object ManifestCodec {
+    fun decode(text: String): ReleaseManifest = try {
         WireJson.json.decodeFromString(ReleaseManifest.serializer(), text)
-    } catch (failure: SerializationException) {
-        throw RpcException(ErrorCode.BAD_REQUEST, "invalid version.json: ${failure.message}", failure)
     } catch (failure: IllegalArgumentException) {
         throw RpcException(ErrorCode.BAD_REQUEST, "invalid version.json: ${failure.message}", failure)
-    }
-
-    private fun legacyPhase(phase: DeployPhase): DeployPhase = when (phase) {
-        DeployPhase.COMPLETE -> DeployPhase.COMPLETE
-        DeployPhase.FAILED -> DeployPhase.FAILED
-        else -> DeployPhase.STARTING
     }
 }

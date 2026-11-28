@@ -6,7 +6,6 @@ import app.tekit.daemon.common.Framework
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ReleaseManifest
-import app.tekit.protocol.Role
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.UpdateBeginParams
 import app.tekit.protocol.UpdateFileChunk
@@ -15,7 +14,6 @@ import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.UpdateRecord
 import app.tekit.protocol.UpdateStatus
 import app.tekit.protocol.UploadLimits
-import app.tekit.protocol.WireJson
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -30,16 +28,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.json.JsonObject
 
 /**
- * Teksystemd-side self update. The App unpacks the `tar.zst` package and streams the four files of
- * `current/` here; this class validates them, swaps the version directories, restarts teksystemd,
- * installs the matching APK through the OEM broadcast, re-asserts tekit's MDM row and finally
- * relaunches tekrootd from the new release.
+ * Teksystemd-side self update; the state machine and its crash windows are specified in
+ * `docs/upgrade.md`. The App streams the four files of the new `current/` into `staging/current`;
+ * this class validates them, exchanges `staging/current` with `current` in one step, launches the
+ * new release's `teksystemd` and exits. The new release installs its APK, re-asserts tekit's MDM
+ * row and relaunches tekrootd; if the App install fails it exchanges `previous` back.
  *
- * Every phase is persisted before the step it describes, so a restart in the middle of the switch
- * continues or rolls back from `state/update.json`.
+ * Every phase is written to `state/update.json` before the step it names, so whichever release
+ * starts next can tell from the phase plus the active `version.json` what has happened.
  */
 internal class Updater(
     private val scope: CoroutineScope,
@@ -55,6 +53,7 @@ internal class Updater(
         val files = mutableMapOf<String, Progress>()
     }
 
+    private val record = StateRecord(Endpoints.UPDATE_STATE_PATH, UpdateRecord.FORMAT, files)
     private val mutex = Mutex()
     private var session: Session? = null
     private val mutableStatus = MutableStateFlow(idle())
@@ -62,23 +61,23 @@ internal class Updater(
 
     fun start() {
         scope.launch(Dispatchers.IO) {
-            loadPersistedStatus()
             try {
-                migrateLegacy()
-            } catch (failure: RpcException) {
-                Log.e(TAG, "could not migrate ${Endpoints.UPDATE_STATE_PATH}: ${failure.message}", failure)
-            }
-            loadPersistedStatus()
-            try {
-                resume()
+                mutex.withLock {
+                    mutableStatus.value = record.read()?.status ?: idle()
+                    resume()
+                }
             } catch (failure: RpcException) {
                 Log.e(TAG, "could not resume the pending update: ${failure.message}", failure)
             }
+            if (mutableStatus.value.phase == UpdatePhase.ROLLED_BACK) watchLateInstall()
         }
     }
 
     /** Opens a staging session; an unfinished earlier upload (the App gave up on it) is discarded. */
     suspend fun begin(params: UpdateBeginParams): UpdateStatus = mutex.withLock {
+        if (mutableStatus.value.phase in IN_FLIGHT) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "an update is being applied (${mutableStatus.value.phase})")
+        }
         if (session != null) Log.w(TAG, "discarding an unfinished update upload")
         session = null
         if (params.versionCode <= 0 || params.versionName.isBlank()) {
@@ -92,7 +91,7 @@ internal class Updater(
             )
         }
         clearStaging()
-        rootd.withClient { it.mkdir("${Endpoints.STAGING_DIR}/current", DIRECTORY_MODE) }
+        rootd.withClient { it.mkdir(STAGED_CURRENT, DIRECTORY_MODE) }
         session = Session(params.versionCode, params.versionName)
         setStatus(UpdatePhase.PREPARING, null, params.versionCode, params.versionName)
         mutableStatus.value
@@ -138,7 +137,7 @@ internal class Updater(
         }
         rootd.withClient { client ->
             client.fileWrite(
-                path = "${Endpoints.STAGING_DIR}/current/${chunk.name}",
+                path = "$STAGED_CURRENT/${chunk.name}",
                 offset = chunk.offset,
                 truncate = chunk.offset == 0L,
                 data = data,
@@ -162,10 +161,13 @@ internal class Updater(
             setStatus(UpdatePhase.FAILED, failure.message, active.versionCode, active.versionName)
             throw failure
         }
-        switchToStaged(manifest)
+        switchTo(manifest)
     }
 
     fun currentStatus(): UpdateStatus = mutableStatus.value
+
+    // ----------------------------------------------------------------------------------------
+    // Validation.
 
     private suspend fun validateStaged(active: Session): ReleaseManifest {
         for (name in ALLOWED_FILES) {
@@ -179,12 +181,13 @@ internal class Updater(
             }
         }
         rootd.withClient { client ->
-            client.chmod("${Endpoints.STAGING_DIR}/current/tekit.apk", FILE_MODE)
-            client.chmod("${Endpoints.STAGING_DIR}/current/version.json", FILE_MODE)
-            client.chmod("${Endpoints.STAGING_DIR}/current/tekrootd", EXECUTABLE_MODE)
-            client.chmod("${Endpoints.STAGING_DIR}/current/teksystemd", EXECUTABLE_MODE)
+            client.chmod("$STAGED_CURRENT/tekit.apk", FILE_MODE)
+            client.chmod("$STAGED_CURRENT/version.json", FILE_MODE)
+            client.chmod("$STAGED_CURRENT/tekrootd", EXECUTABLE_MODE)
+            client.chmod("$STAGED_CURRENT/teksystemd", EXECUTABLE_MODE)
         }
-        val manifest = readStagedManifest()
+        val manifest = manifestAt(STAGED_CURRENT)
+            ?: throw RpcException(ErrorCode.BAD_REQUEST, "the staged version.json is missing")
         if (manifest.versionCode != active.versionCode || manifest.versionName != active.versionName) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
@@ -200,196 +203,15 @@ internal class Updater(
         return manifest
     }
 
-    /** Leaves an empty `staging/`; the directory is written through tekfiled. */
-    private suspend fun clearStaging() {
-        rootd.withClient { client ->
-            try {
-                client.remove(Endpoints.STAGING_DIR, recursive = true)
-            } catch (failure: RpcException) {
-                if (failure.code != ErrorCode.NOT_FOUND) throw failure
-            }
-            client.mkdir(Endpoints.STAGING_DIR, DIRECTORY_MODE)
-            client.chmod(Endpoints.STAGING_DIR, DIRECTORY_MODE)
-        }
-    }
-
-    private suspend fun resume() {
-        val persisted = mutableStatus.value
-        when (persisted.phase) {
-            UpdatePhase.SWITCHING, UpdatePhase.RESTARTING, UpdatePhase.INSTALLING_APP -> resumeSwitch(persisted)
-            UpdatePhase.PREPARING -> {
-                clearStaging()
-                setStatus(UpdatePhase.IDLE, null, 0, "")
-            }
-            else -> Unit
-        }
-    }
-
-    private suspend fun resumeSwitch(persisted: UpdateStatus) {
-        val current = Release.manifest()
-        if (current == null || current.versionCode != persisted.versionCode) {
-            setStatus(
-                UpdatePhase.FAILED,
-                "the active release does not match the update being applied",
-                persisted.versionCode,
-                persisted.versionName,
-            )
-            return
-        }
-        installCurrentApp(persisted)
-    }
-
-    private suspend fun installCurrentApp(persisted: UpdateStatus) {
-        setStatus(UpdatePhase.INSTALLING_APP, null, persisted.versionCode, persisted.versionName)
-        try {
-            sdk.silentInstall(Endpoints.CURRENT_APK)
-            awaitVersionCode(persisted.versionCode)
-        } catch (failure: RpcException) {
-            if (installedVersionCode() < persisted.versionCode) {
-                rollback(failure.message ?: "the App installation failed")
-                return
-            }
-        }
-        sdk.removePublishedApk()
-        val detail = finishRelease()
-        setStatus(UpdatePhase.COMPLETE, detail, persisted.versionCode, persisted.versionName)
-        system.startApp()
-    }
-
-    /**
-     * The App runs the new release: re-assert tekit's MDM row for the new APK, then replace the
-     * tekrootd that survived the switch with the new binary. Neither step can be rolled back any
-     * more, so a failure is reported in the COMPLETE status detail instead of failing the update.
-     */
-    private suspend fun finishRelease(): String? {
-        val problems = mutableListOf<String>()
-        try {
-            mdm.syncBoth(SyncPlan(ensureRow = SelfRecord.row(Release.manifestOrThrow())))
-            system.sendRefreshDataBroadcast()
-        } catch (failure: RpcException) {
-            Log.e(TAG, "could not refresh tekit's MDM row: ${failure.message}", failure)
-            problems += "MDM row not refreshed: ${failure.message}"
-        }
-        try {
-            rootd.restart()
-        } catch (failure: RpcException) {
-            Log.e(TAG, "could not relaunch tekrootd: ${failure.message}", failure)
-            problems += "tekrootd not relaunched: ${failure.message}"
-        }
-        return problems.takeIf { it.isNotEmpty() }?.joinToString("; ")
-    }
-
-    private suspend fun awaitVersionCode(versionCode: Int) {
-        val deadline = System.currentTimeMillis() + INSTALL_TIMEOUT_MS
-        while (System.currentTimeMillis() < deadline) {
-            if (installedVersionCode() >= versionCode) return
-            delay(INSTALL_POLL_MS)
-        }
-        throw RpcException(
-            ErrorCode.TIMEOUT,
-            "the App was not updated to $versionCode within ${INSTALL_TIMEOUT_MS / 1000}s",
-        )
-    }
-
-    private fun installedVersionCode(): Int = try {
-        Framework.versionCode(Endpoints.APP_PACKAGE, Endpoints.USER_ID)
-    } catch (failure: RpcException) {
-        -1
-    }
-
-    private suspend fun rollback(detail: String) {
-        Log.e(TAG, "rolling the update back: $detail")
-        try {
-            rootd.withClient { client ->
-                try {
-                    client.remove("${Endpoints.STAGING_DIR}/failed", recursive = true)
-                } catch (failure: RpcException) {
-                    if (failure.code != ErrorCode.NOT_FOUND) throw failure
-                }
-                client.rename(Endpoints.CURRENT_DIR, "${Endpoints.STAGING_DIR}/failed")
-                client.rename(Endpoints.PREVIOUS_DIR, Endpoints.CURRENT_DIR)
-            }
-        } catch (failure: RpcException) {
-            setStatus(UpdatePhase.FAILED, "$detail; rollback failed: ${failure.message}", 0, "")
-            return
-        }
-        setStatus(UpdatePhase.ROLLED_BACK, detail, 0, "")
-        spawnDaemon()
-        delay(RESTART_DELAY_MS)
-        exitProcess(0)
-    }
-
-    /**
-     * Swaps `staging/current` in as `current`. When the second rename fails the first one is
-     * undone before the failure is reported, so `current/` always holds a complete release.
-     */
-    private suspend fun switchToStaged(manifest: ReleaseManifest): Nothing {
-        setStatus(UpdatePhase.SWITCHING, null, manifest.versionCode, manifest.versionName)
-        try {
-            rootd.withClient { client ->
-                try {
-                    client.remove(Endpoints.PREVIOUS_DIR, recursive = true)
-                } catch (failure: RpcException) {
-                    if (failure.code != ErrorCode.NOT_FOUND) throw failure
-                }
-                client.rename(Endpoints.CURRENT_DIR, Endpoints.PREVIOUS_DIR)
-                try {
-                    client.rename("${Endpoints.STAGING_DIR}/current", Endpoints.CURRENT_DIR)
-                } catch (failure: RpcException) {
-                    client.rename(Endpoints.PREVIOUS_DIR, Endpoints.CURRENT_DIR)
-                    throw failure
-                }
-            }
-        } catch (failure: RpcException) {
-            setStatus(UpdatePhase.FAILED, "could not switch releases: ${failure.message}", 0, "")
-            throw failure
-        }
-        setStatus(UpdatePhase.RESTARTING, null, manifest.versionCode, manifest.versionName)
-        spawnDaemon()
-        delay(RESTART_DELAY_MS)
-        Log.i(TAG, "switched to ${manifest.versionCode}/${manifest.versionName}; restarting teksystemd")
-        exitProcess(0)
-    }
-
-    private fun spawnDaemon() {
-        val command = listOf(
-            Endpoints.APP_PROCESS,
-            "-Djava.class.path=${Endpoints.CURRENT_APK}",
-            "/system/bin",
-            "--nice-name=${Role.SYSTEMD.processName}",
-            Endpoints.TEKDAEMON_MAIN,
-        )
-        try {
-            ProcessBuilder(command)
-                .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
-                .redirectOutput(ProcessBuilder.Redirect.to(File("/dev/null")))
-                .redirectError(ProcessBuilder.Redirect.to(File("/dev/null")))
-                .start()
-        } catch (failure: IOException) {
-            throw RpcException(ErrorCode.INTERNAL, "could not start the new teksystemd: ${failure.message}", failure)
-        }
-    }
-
-    private fun readStagedManifest(): ReleaseManifest {
-        val file = File(Endpoints.STAGING_DIR, "current/version.json")
-        if (!file.isFile) throw RpcException(ErrorCode.BAD_REQUEST, "the staged version.json is missing")
-        val text = try {
-            file.readText()
-        } catch (failure: IOException) {
-            throw RpcException(ErrorCode.IO_ERROR, "could not read ${file.path}: ${failure.message}", failure)
-        }
-        return StateRecords.decodeManifest(text)
-    }
-
     /**
      * Parses the staged APK the way PackageManager will (the parser verifies the v1/v2/v3
      * signatures) and checks it against the manifest: package, version, file MD5 and signer.
      */
     private fun verifyStagedApk(manifest: ReleaseManifest) {
-        val apk = File(Endpoints.STAGING_DIR, "current/tekit.apk")
+        val apk = File(STAGED_CURRENT, "tekit.apk")
         if (!apk.isFile) throw RpcException(ErrorCode.BAD_REQUEST, "the staged tekit.apk is missing")
         val md5 = try {
-            digestHex(apk)
+            md5Hex(apk)
         } catch (failure: IOException) {
             throw RpcException(ErrorCode.IO_ERROR, "could not read ${apk.path}: ${failure.message}", failure)
         }
@@ -419,7 +241,7 @@ internal class Updater(
         val signers = info.signingInfo?.apkContentsSigners ?: info.signatures
         val signer = signers?.singleOrNull()
             ?: throw RpcException(ErrorCode.BAD_REQUEST, "the staged tekit.apk must have exactly one signer")
-        val signature = md5Hex(signer.toByteArray())
+        val signature = MessageDigest.getInstance("MD5").digest(signer.toByteArray()).toHex()
         if (!signature.equals(manifest.signature, ignoreCase = true)) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
@@ -428,7 +250,245 @@ internal class Updater(
         }
     }
 
-    private fun digestHex(file: File): String {
+    // ----------------------------------------------------------------------------------------
+    // Switch, install, rollback. Every step below runs under [mutex].
+
+    /**
+     * Exchanges `staging/current` with `current` in one step, keeps the old release as `previous`
+     * and hands over to the new release's `teksystemd`.
+     */
+    private suspend fun switchTo(manifest: ReleaseManifest): Nothing {
+        setStatus(UpdatePhase.SWITCHING, null, manifest.versionCode, manifest.versionName)
+        try {
+            rootd.withClient { client ->
+                removeIfPresent(client, Endpoints.PREVIOUS_DIR)
+                client.exchange(STAGED_CURRENT, Endpoints.CURRENT_DIR)
+            }
+        } catch (failure: RpcException) {
+            clearStaging()
+            setStatus(UpdatePhase.FAILED, "could not switch releases: ${failure.message}", manifest.versionCode, manifest.versionName)
+            throw failure
+        }
+        keepPrevious()
+        setStatus(UpdatePhase.RESTARTING, null, manifest.versionCode, manifest.versionName)
+        try {
+            launchCurrentRelease()
+        } catch (failure: RpcException) {
+            rollback(mutableStatus.value, "could not start the new release: ${failure.message}", restart = false)
+            throw failure
+        }
+        Log.i(TAG, "switched to ${manifest.versionCode}/${manifest.versionName}; handing over")
+        delay(RESTART_DELAY_MS)
+        exitProcess(0)
+    }
+
+    /** What the next release finds in `update.json`, decided against the active `version.json`. */
+    private suspend fun resume() {
+        val persisted = mutableStatus.value
+        val active = Release.manifest()?.versionCode
+        when (persisted.phase) {
+            UpdatePhase.PREPARING -> {
+                clearStaging()
+                setStatus(UpdatePhase.IDLE, null, 0, "")
+            }
+            UpdatePhase.SWITCHING, UpdatePhase.RESTARTING, UpdatePhase.INSTALLING_APP ->
+                if (active == persisted.versionCode) {
+                    keepPrevious()
+                    installCurrentApp(persisted)
+                } else {
+                    clearStaging()
+                    setStatus(
+                        UpdatePhase.FAILED,
+                        "the switch to ${persisted.versionCode} did not happen",
+                        persisted.versionCode,
+                        persisted.versionName,
+                    )
+                }
+            UpdatePhase.ROLLING_BACK ->
+                if (active == persisted.versionCode) {
+                    rollback(persisted, persisted.detail ?: "rollback interrupted", restart = true)
+                } else {
+                    setStatus(UpdatePhase.ROLLED_BACK, persisted.detail, persisted.versionCode, persisted.versionName)
+                }
+            UpdatePhase.IDLE, UpdatePhase.COMPLETE, UpdatePhase.FAILED, UpdatePhase.ROLLED_BACK -> Unit
+        }
+    }
+
+    private suspend fun installCurrentApp(target: UpdateStatus) {
+        setStatus(UpdatePhase.INSTALLING_APP, null, target.versionCode, target.versionName)
+        if (installedVersionCode() < target.versionCode) {
+            try {
+                sdk.silentInstall(Endpoints.CURRENT_APK)
+                awaitVersionCode(target.versionCode)
+            } catch (failure: RpcException) {
+                if (installedVersionCode() < target.versionCode) {
+                    rollback(target, failure.message ?: "the App installation failed", restart = true)
+                    return
+                }
+            }
+        }
+        sdk.removePublishedApk()
+        val detail = finishRelease()
+        setStatus(UpdatePhase.COMPLETE, detail, target.versionCode, target.versionName)
+        system.startApp()
+    }
+
+    /**
+     * The App runs the new release: re-assert tekit's MDM row for the new APK, then replace the
+     * tekrootd that survived the switch with the new binary. Neither step can be rolled back any
+     * more, so a failure is reported in the COMPLETE status detail instead of failing the update.
+     */
+    private suspend fun finishRelease(): String? {
+        val problems = mutableListOf<String>()
+        try {
+            mdm.syncBoth(SyncPlan(ensureRow = SelfRecord.row(Release.manifestOrThrow())))
+            system.sendRefreshDataBroadcast()
+        } catch (failure: RpcException) {
+            Log.e(TAG, "could not refresh tekit's MDM row: ${failure.message}", failure)
+            problems += "MDM row not refreshed: ${failure.message}"
+        }
+        try {
+            rootd.restart()
+        } catch (failure: RpcException) {
+            Log.e(TAG, "could not relaunch tekrootd: ${failure.message}", failure)
+            problems += "tekrootd not relaunched: ${failure.message}"
+        }
+        return problems.takeIf { it.isNotEmpty() }?.joinToString("; ")
+    }
+
+    /**
+     * Exchanges `previous` (the release before [target]) back into `current`; the failed release
+     * stays in `previous` so a late App install can still switch forward to it. [restart] hands
+     * over to the restored release; false when this process already runs it.
+     */
+    private suspend fun rollback(target: UpdateStatus, detail: String, restart: Boolean) {
+        Log.e(TAG, "rolling ${target.versionCode} back: $detail")
+        if (!File(Endpoints.PREVIOUS_DIR, "version.json").isFile) {
+            setStatus(UpdatePhase.FAILED, "$detail; there is no previous release", target.versionCode, target.versionName)
+            return
+        }
+        setStatus(UpdatePhase.ROLLING_BACK, detail, target.versionCode, target.versionName)
+        try {
+            rootd.withClient { it.exchange(Endpoints.PREVIOUS_DIR, Endpoints.CURRENT_DIR) }
+        } catch (failure: RpcException) {
+            setStatus(
+                UpdatePhase.FAILED,
+                "$detail; rollback failed: ${failure.message}",
+                target.versionCode,
+                target.versionName,
+            )
+            return
+        }
+        setStatus(UpdatePhase.ROLLED_BACK, detail, target.versionCode, target.versionName)
+        if (!restart) return
+        launchCurrentRelease()
+        delay(RESTART_DELAY_MS)
+        exitProcess(0)
+    }
+
+    /**
+     * An OEM install that timed out may still complete. While the rolled-back release is active
+     * and the App reports the failed release's version, switch forward to it again.
+     */
+    private suspend fun watchLateInstall() {
+        while (true) {
+            val rolledBack = mutableStatus.value
+            if (rolledBack.phase != UpdatePhase.ROLLED_BACK) return
+            if (System.currentTimeMillis() - rolledBack.updatedAt > LATE_INSTALL_WINDOW_MS) return
+            if (installedVersionCode() >= rolledBack.versionCode) {
+                try {
+                    mutex.withLock { switchForward(rolledBack) }
+                } catch (failure: RpcException) {
+                    Log.e(TAG, "could not switch forward after a late install: ${failure.message}", failure)
+                }
+                return
+            }
+            delay(LATE_INSTALL_POLL_MS)
+        }
+    }
+
+    private suspend fun switchForward(target: UpdateStatus) {
+        if (mutableStatus.value != target) return
+        val parked = manifestAt(Endpoints.PREVIOUS_DIR)
+        if (parked?.versionCode != target.versionCode) return
+        Log.i(TAG, "the App reached ${target.versionCode} after the rollback; switching forward")
+        setStatus(UpdatePhase.SWITCHING, null, target.versionCode, target.versionName)
+        rootd.withClient { it.exchange(Endpoints.PREVIOUS_DIR, Endpoints.CURRENT_DIR) }
+        setStatus(UpdatePhase.RESTARTING, null, target.versionCode, target.versionName)
+        launchCurrentRelease()
+        delay(RESTART_DELAY_MS)
+        exitProcess(0)
+    }
+
+    /**
+     * Starts `current/teksystemd daemon`. The launcher script is the release's own entry point, so
+     * a release decides how it is started, never the release that hands over to it.
+     */
+    private fun launchCurrentRelease() {
+        try {
+            ProcessBuilder("/system/bin/sh", Endpoints.SYSTEMD_SCRIPT, DAEMON_ARGUMENT)
+                .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
+                .redirectOutput(ProcessBuilder.Redirect.to(File("/dev/null")))
+                .redirectError(ProcessBuilder.Redirect.to(File("/dev/null")))
+                .start()
+        } catch (failure: IOException) {
+            throw RpcException(ErrorCode.INTERNAL, "could not start ${Endpoints.SYSTEMD_SCRIPT}: ${failure.message}", failure)
+        }
+    }
+
+    /** After the exchange the old release sits at `staging/current`; it becomes `previous`. */
+    private suspend fun keepPrevious() {
+        if (File(Endpoints.PREVIOUS_DIR).exists() || manifestAt(STAGED_CURRENT) == null) return
+        rootd.withClient { it.rename(STAGED_CURRENT, Endpoints.PREVIOUS_DIR) }
+    }
+
+    /** Leaves an empty `staging/`; the directory is written through tekfiled. */
+    private suspend fun clearStaging() {
+        rootd.withClient { client ->
+            removeIfPresent(client, Endpoints.STAGING_DIR)
+            client.mkdir(Endpoints.STAGING_DIR, DIRECTORY_MODE)
+            client.chmod(Endpoints.STAGING_DIR, DIRECTORY_MODE)
+        }
+    }
+
+    private suspend fun removeIfPresent(client: RootdClient, path: String) {
+        try {
+            client.remove(path, recursive = true)
+        } catch (failure: RpcException) {
+            if (failure.code != ErrorCode.NOT_FOUND) throw failure
+        }
+    }
+
+    private suspend fun awaitVersionCode(versionCode: Int) {
+        val deadline = System.currentTimeMillis() + INSTALL_TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline) {
+            if (installedVersionCode() >= versionCode) return
+            delay(INSTALL_POLL_MS)
+        }
+        throw RpcException(
+            ErrorCode.TIMEOUT,
+            "the App was not updated to $versionCode within ${INSTALL_TIMEOUT_MS / 1000}s",
+        )
+    }
+
+    private fun installedVersionCode(): Int = try {
+        Framework.versionCode(Endpoints.APP_PACKAGE, Endpoints.USER_ID)
+    } catch (failure: RpcException) {
+        -1
+    }
+
+    private fun manifestAt(directory: String): ReleaseManifest? {
+        val file = File(directory, "version.json")
+        if (!file.isFile) return null
+        val text = try {
+            file.readText()
+        } catch (failure: IOException) {
+            throw RpcException(ErrorCode.IO_ERROR, "could not read ${file.path}: ${failure.message}", failure)
+        }
+        return ManifestCodec.decode(text)
+    }
+
+    private fun md5Hex(file: File): String {
         val digest = MessageDigest.getInstance("MD5")
         file.inputStream().use { input ->
             val buffer = ByteArray(256 * 1024)
@@ -441,91 +501,10 @@ internal class Updater(
         return digest.digest().toHex()
     }
 
-    private fun md5Hex(bytes: ByteArray): String = MessageDigest.getInstance("MD5").digest(bytes).toHex()
-
     private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 
-    private fun loadPersistedStatus() {
-        val file = File(Endpoints.UPDATE_STATE_PATH)
-        if (!file.isFile) {
-            mutableStatus.value = idle()
-            return
-        }
-        val text = try {
-            file.readText()
-        } catch (failure: IOException) {
-            Log.e(TAG, "could not read ${file.path}: ${failure.message}", failure)
-            mutableStatus.value = idle()
-            return
-        }
-        val record = try {
-            StateRecords.decodeUpdate(text)
-        } catch (failure: RpcException) {
-            mutableStatus.value = idle()
-            return
-        }
-        mutableStatus.value = record.status
-    }
-
-    /**
-     * Translates the 0.15 bare `UpdateStatus` into the current record, backing up the original
-     * first. A file that is neither format is backed up and reset: a switch that already happened
-     * cannot be inferred from it, and keeping the raw text is the only way back.
-     */
-    private suspend fun migrateLegacy() {
-        val file = File(Endpoints.UPDATE_STATE_PATH)
-        if (!file.isFile) return
-        val text = try {
-            file.readText()
-        } catch (failure: IOException) {
-            throw RpcException(ErrorCode.IO_ERROR, "could not read ${file.path}: ${failure.message}", failure)
-        }
-        try {
-            StateRecords.decodeUpdate(text)
-            return
-        } catch (failure: RpcException) {
-            // Not the current record; fall through to the legacy shape.
-            Log.d(TAG, "update.json is not the current record: ${failure.message}")
-        }
-        val bytes = text.toByteArray(Charsets.UTF_8)
-        val isEnvelope = try {
-            (WireJson.json.parseToJsonElement(text) as? JsonObject)?.containsKey("version") == true
-        } catch (failure: IllegalArgumentException) {
-            false
-        }
-        if (isEnvelope) {
-            backup(DIRECTORY_CORRUPT_PREFIX + System.currentTimeMillis(), bytes)
-            writeRecord(UpdateRecord(status = idle()))
-            return
-        }
-        val legacy = try {
-            StateRecords.wrapLegacyUpdate(text)
-        } catch (failure: RpcException) {
-            backup(DIRECTORY_CORRUPT_PREFIX + System.currentTimeMillis(), bytes)
-            writeRecord(UpdateRecord(status = idle()))
-            return
-        }
-        backup(DIRECTORY_LEGACY, bytes)
-        writeRecord(legacy)
-    }
-
-    private suspend fun backup(directory: String, bytes: ByteArray) {
-        val target = "${Endpoints.STATE_BACKUP_DIR}/$directory"
-        files.ensureDirectory(Endpoints.STATE_BACKUP_DIR)
-        files.ensureDirectory(target)
-        files.write("$target/update.json", bytes)
-    }
-
-    private suspend fun writeRecord(record: UpdateRecord) {
-        files.write(
-            Endpoints.UPDATE_STATE_PATH,
-            StateRecords.encodeUpdate(record).toByteArray(Charsets.UTF_8),
-        )
-        mutableStatus.value = record.status
-    }
-
     /** Persists the phase before the caller acts on it; a status that cannot be written stops the update. */
-    private suspend fun setStatus(phase: UpdatePhase, detail: String?, versionCode: Int, versionName: String) {
+    private fun setStatus(phase: UpdatePhase, detail: String?, versionCode: Int, versionName: String) {
         val status = UpdateStatus(
             phase = phase,
             detail = detail,
@@ -533,21 +512,30 @@ internal class Updater(
             versionName = versionName,
             updatedAt = System.currentTimeMillis(),
         )
-        writeRecord(UpdateRecord(status = status))
+        record.write(UpdateRecord(status = status))
+        mutableStatus.value = status
     }
 
     private fun idle(): UpdateStatus = UpdateStatus(UpdatePhase.IDLE, null, 0, "", System.currentTimeMillis())
 
     private companion object {
         const val TAG = "teksystemd-update"
+        const val STAGED_CURRENT = "${Endpoints.STAGING_DIR}/current"
+        const val DAEMON_ARGUMENT = "daemon"
         const val INSTALL_TIMEOUT_MS = 180_000L
         const val INSTALL_POLL_MS = 1_000L
+        const val LATE_INSTALL_WINDOW_MS = 10 * 60_000L
+        const val LATE_INSTALL_POLL_MS = 5_000L
         const val RESTART_DELAY_MS = 500L
         const val DIRECTORY_MODE = 0x1FF
         const val FILE_MODE = 0x1A4
         const val EXECUTABLE_MODE = 0x1ED
-        const val DIRECTORY_LEGACY = "legacy-0.15"
-        const val DIRECTORY_CORRUPT_PREFIX = "corrupt-"
         val ALLOWED_FILES = setOf("tekit.apk", "tekrootd", "teksystemd", "version.json")
+        val IN_FLIGHT = setOf(
+            UpdatePhase.SWITCHING,
+            UpdatePhase.RESTARTING,
+            UpdatePhase.INSTALLING_APP,
+            UpdatePhase.ROLLING_BACK,
+        )
     }
 }

@@ -134,6 +134,15 @@ internal class RootdClient(
         }.requireEnd()
     }
 
+    /** Atomically swaps two existing paths; both keep their names. */
+    suspend fun exchange(first: String, second: String) {
+        request(RootdProtocol.OP_FILE) {
+            u8(RootdProtocol.FILE_EXCHANGE)
+            string(first)
+            string(second)
+        }.requireEnd()
+    }
+
     suspend fun remove(path: String, recursive: Boolean) {
         request(RootdProtocol.OP_FILE) {
             u8(RootdProtocol.FILE_REMOVE)

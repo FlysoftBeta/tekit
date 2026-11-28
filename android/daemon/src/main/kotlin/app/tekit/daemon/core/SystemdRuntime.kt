@@ -48,12 +48,6 @@ internal class SystemdRuntime(private val scope: CoroutineScope, val system: Sys
             } catch (failure: RpcException) {
                 Log.e(TAG, "could not load ${Endpoints.DEPLOY_STATE_PATH}: ${failure.message}", failure)
             }
-            try {
-                deploy.migrateLegacy()
-                deploy.load()
-            } catch (failure: RpcException) {
-                Log.e(TAG, "could not migrate the legacy deployment state: ${failure.message}", failure)
-            }
         }
         scope.launch(Dispatchers.IO) {
             try {

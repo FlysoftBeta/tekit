@@ -1,17 +1,13 @@
 'use strict';
 
-// HTTP API: device registration, bootstrap/device configuration and the app
-// catalog with APK downloads. Handlers throw AppError; the server renders it as
-// strict JSON.
+// HTTP API: the public app manifest and APK downloads. Handlers throw AppError;
+// the server renders it as strict JSON.
 
 const fs = require('node:fs');
 const http = require('node:http');
-const path = require('node:path');
 
-const { SELF_PACKAGE, VPN_PACKAGES, selfAppDownloadUrl } = require('./constants');
-const { AppError, unauthorized, forbidden, notFound } = require('./errors');
+const { AppError, notFound } = require('./errors');
 const Http = require('./http');
-const Wire = require('./wire');
 
 /** Creates the HTTP server; the caller chooses where and when it listens. */
 function createServer({ config, store }) {
@@ -64,14 +60,6 @@ async function route(context, req, res) {
 
     if (method === 'GET' && matches(rest, ['health'])) return health(res);
     if (method === 'GET' && matches(rest, ['manifest'])) return manifest(context, req, res);
-    if (method === 'POST' && matches(rest, ['devices'])) return register(context, req, res);
-    if (method === 'GET' && matches(rest, ['devices', null, 'bootstrap'])) {
-        return bootstrap(context, req, res, rest[1]);
-    }
-    if (method === 'GET' && matches(rest, ['devices', null, 'config'])) {
-        return deviceConfig(context, req, res, rest[1]);
-    }
-    if (method === 'GET' && matches(rest, ['catalog'])) return catalog(context, req, res);
     if (method === 'GET' && matches(rest, ['catalog', null, 'apk'])) return apk(context, req, res, rest[1]);
     throw notFound('not found');
 }
@@ -83,36 +71,6 @@ function matches(segments, pattern) {
 
 function health(res) {
     Http.sendJson(res, 200, { version: 1 });
-}
-
-async function register(context, req, res) {
-    const params = await Http.readJson(req, Wire.parseRegisterDeviceParams);
-    Http.requireSafeSegment(params.serial, 'serial');
-    Http.sendJson(res, 200, context.store.register(params, context.config.publicUrl));
-}
-
-function deviceConfig(context, req, res, serial) {
-    const device = authorizeDevice(context, req, serial);
-    Http.sendJson(res, 200, effectiveConfig(context.config, device));
-}
-
-function bootstrap(context, req, res, serial) {
-    const device = authorizeDevice(context, req, serial);
-    const config = effectiveConfig(context.config, device);
-    const self = context.store.latest(SELF_PACKAGE);
-    if (self === undefined) {
-        throw notFound(
-            `package ${SELF_PACKAGE} is not in the catalog; expected ${path.join(
-                context.store.appsDir, SELF_PACKAGE,
-            )}/*.apk`,
-        );
-    }
-    Http.sendJson(res, 200, { config, selfApp: toMdmApp(self) });
-}
-
-function catalog(context, req, res) {
-    requireDeviceToken(context, req);
-    Http.sendJson(res, 200, context.store.catalog());
 }
 
 function manifest(context, req, res) {
@@ -132,45 +90,6 @@ function apk(context, req, res, packageName) {
     if (app === undefined) throw notFound(`package ${packageName} is not in the catalog`);
     if (!fs.existsSync(app.file)) throw notFound(`APK file for package ${packageName} is missing`);
     Http.sendFile(res, app.file);
-}
-
-function authorizeDevice(context, req, serial) {
-    Http.requireSafeSegment(serial, 'serial');
-    const token = Http.bearerToken(req);
-    const device = context.store.deviceByToken(token);
-    if (device === undefined) throw unauthorized('unknown device token');
-    if (device.info.serial !== serial) throw forbidden(`token does not belong to device ${serial}`);
-    return device;
-}
-
-function requireDeviceToken(context, req) {
-    const token = Http.bearerToken(req);
-    if (context.store.deviceByToken(token) === undefined) throw unauthorized('unknown device token');
-}
-
-/** The DeviceConfig every device gets: only the public URL and token vary. */
-function effectiveConfig(config, device) {
-    return {
-        serverUrl: config.publicUrl,
-        token: device.token,
-        selfPackage: SELF_PACKAGE,
-        vpnPackages: VPN_PACKAGES,
-    };
-}
-
-function toMdmApp(app) {
-    return {
-        appId: app.appId,
-        name: app.name,
-        packageName: SELF_PACKAGE,
-        downloadUrl: selfAppDownloadUrl(app.md5),
-        versionCode: app.versionCode,
-        versionName: app.versionName,
-        size: app.size,
-        rating: app.rating,
-        signature: app.signature,
-        md5: app.md5,
-    };
 }
 
 module.exports = { createServer };

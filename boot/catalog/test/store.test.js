@@ -50,19 +50,3 @@ test('an empty data directory has an empty catalog', () =>
         assert.deepEqual(store.catalog(), { apps: [] });
     }));
 
-test('registers devices in memory only', () =>
-    withTempDir((dir) => {
-        const dataDir = path.join(dir, 'data');
-        const store = new Store(dataDir, { analyze: fakeAnalyzer() });
-        const params = { serial: 'SN-1', model: 'Test', manufacturer: 'TeKit', sdkInt: 34 };
-
-        const first = store.register(params, 'http://server.test');
-        assert.deepEqual(first, { serial: 'SN-1', token: first.token, serverUrl: 'http://server.test' });
-        assert.match(first.token, /^[0-9a-f]{48}$/);
-
-        const again = store.register({ ...params, model: 'Ignored' }, 'http://server.test');
-        assert.deepEqual(again, first);
-        assert.equal(store.deviceByToken(first.token).info.model, 'Test');
-        assert.equal(store.deviceByToken('nope'), undefined);
-        assert.equal(fs.existsSync(path.join(dataDir, 'devices')), false);
-    }));

@@ -17,7 +17,7 @@ internal object Release {
         } catch (failure: IOException) {
             throw RpcException(ErrorCode.IO_ERROR, "could not read ${file.path}: ${failure.message}", failure)
         }
-        return StateRecords.decodeManifest(text)
+        return ManifestCodec.decode(text)
     }
 
     fun manifestOrThrow(): ReleaseManifest =

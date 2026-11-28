@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -18,6 +19,8 @@
 #define TK_MAX_COMPONENTS 32
 #define TK_MAX_TREE_DEPTH 64
 #define TK_MAX_TREE_ENTRIES (64u * 1024u)
+/* linux/fs.h RENAME_EXCHANGE; bionic only declares renameat2() from API 30. */
+#define TK_RENAME_EXCHANGE (1 << 1)
 
 static int io_error_code(int error) {
     switch (error) {
@@ -338,6 +341,46 @@ static int handle_rename(const uint8_t **cursor, size_t *remaining, char *err, s
     return TK_OK;
 }
 
+/*
+ * Swaps two existing paths in one step (renameat2 RENAME_EXCHANGE), so a release switch never
+ * leaves a moment without a complete current/.
+ */
+static int handle_exchange(const uint8_t **cursor, size_t *remaining, char *err, size_t err_size) {
+    char first[TK_MAX_PATH];
+    char second[TK_MAX_PATH];
+    if (tk_get_str(cursor, remaining, first, sizeof(first)) != 0 ||
+        tk_get_str(cursor, remaining, second, sizeof(second)) != 0) {
+        snprintf(err, err_size, "invalid exchange params");
+        return TK_ERR_BAD_REQUEST;
+    }
+    int first_fd = -1;
+    int second_fd = -1;
+    char first_leaf[TK_NAME_MAX + 1];
+    char second_leaf[TK_NAME_MAX + 1];
+    int code = path_resolve(first, &first_fd, first_leaf, sizeof(first_leaf), err, err_size);
+    if (code != TK_OK) {
+        return code;
+    }
+    code = path_resolve(second, &second_fd, second_leaf, sizeof(second_leaf), err, err_size);
+    if (code != TK_OK) {
+        close(first_fd);
+        return code;
+    }
+    long result = syscall(__NR_renameat2, first_fd, first_leaf, second_fd, second_leaf, TK_RENAME_EXCHANGE);
+    int error = errno;
+    if (result == 0 && (fsync(first_fd) != 0 || fsync(second_fd) != 0)) {
+        result = -1;
+        error = errno;
+    }
+    close(first_fd);
+    close(second_fd);
+    if (result != 0) {
+        snprintf(err, err_size, "could not exchange %s and %s: %s", first, second, strerror(error));
+        return io_error_code(error);
+    }
+    return TK_OK;
+}
+
 static int remove_tree(int parent_fd, const char *name, int depth, char *err, size_t err_size) {
     if (depth > TK_MAX_TREE_DEPTH) {
         snprintf(err, err_size, "directory tree at %s is too deep", name);
@@ -549,6 +592,8 @@ static int filed_dispatch(uint8_t op, const uint8_t **cursor, size_t *remaining,
             return handle_chmod(cursor, remaining, err, err_size);
         case TK_FILE_STAT:
             return handle_stat(cursor, remaining, result, err, err_size);
+        case TK_FILE_EXCHANGE:
+            return handle_exchange(cursor, remaining, err, err_size);
         default:
             snprintf(err, err_size, "unknown file operation %u", (unsigned)op);
             return TK_ERR_UNKNOWN_METHOD;

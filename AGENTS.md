@@ -27,7 +27,7 @@
   - `tekrootd`（静态 C，uid 0，只依赖 CAP_SETUID）：由 teksystemd 经工程模式 `cmd_skt` 拉起，长期驻留、允许 teksystemd 重连；**只做文件/DAC 工作**：文件操作、fork/setuid 出 filed/MDM helper、转发 helper 帧。不调用任何 Android 系统服务，不执行 settings/appops/am/reboot。
   - `tekfiled`（静态 C，uid 2000）：`/data/local/tmp/tekit` 下的文件操作。
   - `tekmdmstored` / `tekmdmserviced`（native helper，对应 OEM MDM 包 UID）：`tekrootd` fork 自身并 setuid，SQLite 直接链入 C，只操作自己包的数据库。
-- `state/` 只有部署状态（`deploy.json`，含 installer 的 deploy 种子与 status；交接完成后 deploy 段清空）、自更新临时状态（`update.json`）、通信凭据（`token`）与短命上传文件；**没有配置**。跨版本状态格式变化必须先备份到 `state/backup/`，可回滚。
+- `state/` 只有部署状态（`deploy.json`，含 installer 的 deploy 种子与 status；交接完成后 deploy 段清空）、自更新临时状态（`update.json`）、通信凭据（`token`）与短命上传文件；**没有配置**。跨版本状态格式变化必须先备份到 `state/backup/`，可回滚；冻结契约、版本化记录的升级步骤与更新状态机见 [升级与迁移契约](docs/upgrade.md)，改动前先读。
 - 不追求 capability-based 等过度抽象的权限模型；能力按角色划分的固定 RPC 方法。
 - 工程模式 `cmd_skt` 协议保持可替换；拉起方式不在仓库内实现。
 

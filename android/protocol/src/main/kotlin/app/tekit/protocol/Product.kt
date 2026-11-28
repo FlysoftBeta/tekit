@@ -248,6 +248,9 @@ data class DeployRecord(
 ) {
     companion object {
         const val VERSION = 1
+
+        /** `state/deploy.json`; versioned by the rules in `docs/upgrade.md`. */
+        val FORMAT = RecordFormat("deploy.json", VERSION, serializer())
     }
 }
 
@@ -333,6 +336,9 @@ enum class UpdatePhase {
     @SerialName("installing_app") INSTALLING_APP,
     @SerialName("complete") COMPLETE,
     @SerialName("failed") FAILED,
+    /** The App install failed; `current` and `previous` are being exchanged back. */
+    @SerialName("rolling_back") ROLLING_BACK,
+    /** The failed release sits in `previous/`; [UpdateStatus.versionCode] names it. */
     @SerialName("rolled_back") ROLLED_BACK,
 }
 
@@ -345,7 +351,11 @@ data class UpdateStatus(
     val updatedAt: Long,
 )
 
-/** `state/update.json`; the envelope version exists so a future format can be migrated. */
+/**
+ * `state/update.json`, the hand-over between the release that starts a self update and the one it
+ * switches to (and back, on rollback). Part of the frozen upgrade contract (`docs/upgrade.md`):
+ * the version stays 1 and [UpdateStatus]/[UpdatePhase] never change shape.
+ */
 @Serializable
 data class UpdateRecord(
     val version: Int = VERSION,
@@ -353,6 +363,8 @@ data class UpdateRecord(
 ) {
     companion object {
         const val VERSION = 1
+
+        val FORMAT = RecordFormat("update.json", VERSION, serializer())
     }
 }
 

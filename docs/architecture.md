@@ -83,7 +83,7 @@ exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tek
 
 teksystemd 通过 App 的 `app.tekit.bridge` ContentProvider 把自己的 binder 交给 App（provider 只接受 uid 1000 的 attach，binder 只接受 App UID 的调用），`ISystemdService.call(method, paramsJson)` 传输 `protocol` 的 JSON RPC 帧。方法清单在 `protocol/Methods.kt`。
 
-App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单、V7 请求记录、mihomo profile 等都在 App 的 device-protected storage。配置和托管清单放在同一个 `files/app-state.json`，由 `ProductRuntime` 统一读写；0.16.15 的 `device.json`/`subscriptions.json` 在 `app-state.json` 不存在时合并一次并移到 `files/backup/`。tekdaemon 不持久化状态（仅自更新临时状态与部署状态文件）。
+App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单、V7 请求记录、mihomo profile 等都在 App 的 device-protected storage。配置和托管清单放在同一个 `files/app-state.json`，由 `ProductRuntime` 统一读写；格式按 [升级与迁移契约](upgrade.md) 版本化。tekdaemon 不持久化状态（仅自更新临时状态与部署状态文件）。
 
 ## 权限门禁与守卫
 
@@ -111,12 +111,9 @@ App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单�
 
 ## 自更新
 
-- App 选择 `tar.zst`，在 App 内解包校验后把 `current/` 四个文件分块交给 tekdaemon；tekdaemon 负责 staging 校验（APK md5、PackageManager 解析出的包名/versionCode/签名证书 MD5，v1/v2/v3 签名均可）、`current`/`previous` 切换（第二步失败时撤回第一步）、重启自己、`silentInstall` 新 APK；App 安装失败或超时先复查版本，未升级才回滚 daemons。App 失败不影响已切换 daemons 的一致性。
-- 新 APK 装好后，tekdaemon 按新 `version.json` 重写两个库里 tekit 自己的 `APP_INFO` 行并广播刷新，再让旧 tekrootd 执行 SHUTDOWN、从新的 `current/tekrootd` 重新拉起；这两步失败只写进 `complete` 状态的 detail。
-- 每个阶段先写入 `update.json` 再执行；写不进状态时更新中止。校验失败结束本次会话并记 `failed`；新的 `updateBegin` 会丢弃未完成的上传会话（应用列表上传同理）。
-- 版本与状态格式变化：`deploy.json`/`update.json` 带 version；旧版本先备份到 `state/backup/`，`update.json` 处于切换中则必须按备份继续或回滚，不允许静默重置。
-- 从 0.15 升级到 0.16 时，0.15 的 tekrootd（协议 v2）可能仍占着抽象 socket：新 daemon 首次连接失败会识别版本不匹配，用 v2 的 shutdown 命令让旧 rootd 退出，再用同一 token 拉起 v3 rootd。这是唯一保留的旧协议路径，服务于真实升级场景。
-- 自更新失败/中断后，`state/update.json` 保留现场；daemon 重启按它继续或回滚。
+- App 选择 `tar.zst`，在 App 内解包校验后把 `current/` 四个文件分块交给 tekdaemon；tekdaemon 做 staging 校验（APK md5，以及 PackageManager 解析出的包名、versionCode、签名证书 MD5，v1/v2/v3 签名均可），用 `RENAME_EXCHANGE` 一次互换 `staging/current` 与 `current`，执行新 release 的 `current/teksystemd daemon` 后退出。
+- 新 release 负责 `silentInstall` 新 APK、按新 `version.json` 重写 tekit 自己的 `APP_INFO` 行，并从新的 `current/tekrootd` 重新拉起 tekrootd；App 安装失败时把 `previous` 互换回来。
+- 状态机、每个崩溃点的恢复方式、跨版本冻结契约、版本化记录的升级/备份/回滚规则，见 [升级与迁移契约](upgrade.md)。
 
 ## 构建
 
@@ -145,6 +142,7 @@ node build.js all
 - [MDM 接入与代理](mdm.md)：数据库、增量写、列表刷新、network。
 - [catalog](catalog.md)：manifest、APK 源。
 - [assistant](assistant.md)：assistant 抽屉与激活可靠性。
+- [升级与迁移契约](upgrade.md)：自更新状态机、冻结契约、状态记录的版本迁移。
 
 ## 约束
 

@@ -79,15 +79,9 @@ App 固定追加 `api/v1/manifest` 后请求，不识别完整 manifest 地址�
 | GET | `/` | 返回 404；App 不使用根路径，只请求 `/api/v1/manifest` |
 | GET | `/api/v1/health` | `{"version":1}` |
 | GET | `/api/v1/manifest` | 聚合 manifest |
-| GET | `/api/v1/catalog` | 兼容旧接口；需要 device token，App 新版本不使用 |
-| GET | `/api/v1/catalog/{packageName}/apk` | 公开 APK 下载，返回最高版本 |
-| POST | `/api/v1/devices` | 迁移期遗留，installer/App 新版本不使用 |
-| GET | `/api/v1/devices/{serial}/bootstrap` | 迁移期遗留，installer 新版本不使用 |
-| GET | `/api/v1/devices/{serial}/config` | 迁移期遗留 |
+| GET | `/api/v1/catalog/{packageName}/apk` | APK 下载，返回最高版本 |
 
-新 App 只依赖 `/api/v1/manifest` 和 manifest 中的 `apkUrl`；这两个接口公开，不要求 device token。
-
-旧 device/bootstrap 接口保留用于旧 App/旧 installer 迁移，后续版本删除；当前 App 与 installer 不使用它们。
+其他路径一律 404 `NOT_FOUND`。所有接口公开，catalog 不做设备注册或鉴权。
 
 ## APK 下载
 
@@ -128,7 +122,7 @@ data/installer/update.tar.zst   # tekit/current/ 四文件
 - installer：不访问 catalog。tekit 安装不依赖任何 catalog。
 - App：把 catalog 服务器根地址写入 `AppConfig.catalogs`；可配置多个，也可以为空；App 追加 `api/v1/manifest` 请求。
 - App 应用列表：所有 catalog（按包名取最高 versionCode）+ 本地导入 APK + App 自己维护的 `managedApps`；PackageManager 只查询 `managedApps` 里的包，不读 MDM 数据库。
-- catalog 不参与 MDM 白名单、不签发设备 token、不管理设备。
+- catalog 不参与 MDM 白名单，也不管理设备。
 - catalog 与 tekit 版本独立：可以换 catalog 而不换 tekit APK，反之亦然。
 
 ## 失败与诊断

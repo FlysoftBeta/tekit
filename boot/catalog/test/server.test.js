@@ -9,17 +9,12 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const { SELF_PACKAGE, VPN_PACKAGES } = require('../src/constants');
 const { createServer } = require('../src/server');
 const { Store } = require('../src/store');
 const { SIGNATURE, fakeAnalyzer, md5Hex, writePackage } = require('./support');
 
 const PUBLIC_URL = 'http://tekit.test';
 
-const SELF_APP = {
-    packageName: 'app.tekit',
-    versions: [{ file: '1.apk', bytes: Buffer.from('tekit apk bytes') }],
-};
 
 const SELF_APP_V2 = Buffer.from('second apk body, longer than the first');
 
@@ -84,16 +79,10 @@ async function withServer(options, fn) {
     }
 }
 
-function request(context, method, requestPath, { body, token, contentType } = {}) {
+function request(context, method, requestPath) {
     return new Promise((resolve, reject) => {
-        const headers = {};
-        if (body !== undefined) {
-            headers['Content-Type'] = contentType ?? 'application/json';
-            headers['Content-Length'] = String(body.length);
-        }
-        if (token !== undefined) headers.Authorization = `Bearer ${token}`;
         const req = http.request(
-            { host: '127.0.0.1', port: context.port, method, path: requestPath, headers, agent: false },
+            { host: '127.0.0.1', port: context.port, method, path: requestPath, agent: false },
             (res) => {
                 const chunks = [];
                 res.on('data', (chunk) => chunks.push(chunk));
@@ -103,13 +92,12 @@ function request(context, method, requestPath, { body, token, contentType } = {}
             },
         );
         req.on('error', reject);
-        if (body !== undefined) req.write(body);
         req.end();
     });
 }
 
-async function requestJson(context, method, requestPath, options = {}) {
-    const response = await request(context, method, requestPath, options);
+async function requestJson(context, method, requestPath) {
+    const response = await request(context, method, requestPath);
     const text = response.body.toString('utf8');
     return {
         status: response.status,
@@ -120,15 +108,6 @@ async function requestJson(context, method, requestPath, options = {}) {
     };
 }
 
-async function register(context, serial, overrides = {}) {
-    const body = { serial, model: 'Test', manufacturer: 'TeKit', sdkInt: 34, ...overrides };
-    const response = await requestJson(context, 'POST', '/api/v1/devices', {
-        body: Buffer.from(JSON.stringify(body), 'utf8'),
-    });
-    assert.equal(response.status, 200, response.text);
-    return response.json;
-}
-
 test('health is public and returns the wire version exactly', () =>
     withServer(async (context) => {
         const response = await requestJson(context, 'GET', '/api/v1/health');
@@ -137,151 +116,12 @@ test('health is public and returns the wire version exactly', () =>
         assert.match(response.headers['content-type'], /^application\/json; charset=utf-8$/);
     }));
 
-test('register is idempotent per serial and kept in memory', () =>
-    withServer(async (context) => {
-        const first = await register(context, 'SN-1');
-        assert.deepEqual(Object.keys(first).sort(), ['serial', 'serverUrl', 'token']);
-        assert.equal(first.serial, 'SN-1');
-        assert.equal(first.serverUrl, PUBLIC_URL);
-        assert.match(first.token, /^[0-9a-f]{48}$/);
-
-        const second = await register(context, 'SN-1', { model: 'Ignored' });
-        assert.deepEqual(second, first);
-
-        assert.equal(context.store.deviceByToken(first.token).info.model, 'Test');
-    }));
-
-test('register rejects malformed and non-strict JSON bodies', () =>
-    withServer(async (context) => {
-        const cases = [
-            [
-                'unknown field',
-                { serial: 'SN-1', model: 'M', manufacturer: 'X', sdkInt: 34, extra: true },
-                /unknown field "extra"/,
-            ],
-            ['missing field', { serial: 'SN-1', model: 'M', manufacturer: 'X' }, /missing field "sdkInt"/],
-            ['wrong sdkInt type', { serial: 'SN-1', model: 'M', manufacturer: 'X', sdkInt: '34' }, /must be an integer/],
-            ['negative sdkInt', { serial: 'SN-1', model: 'M', manufacturer: 'X', sdkInt: -1 }, /must be >= 0/],
-            ['unsafe serial', { serial: '../SN-1', model: 'M', manufacturer: 'X', sdkInt: 34 }, /invalid serial/],
-        ];
-        for (const [label, body, pattern] of cases) {
-            const response = await requestJson(context, 'POST', '/api/v1/devices', {
-                body: Buffer.from(JSON.stringify(body), 'utf8'),
-            });
-            assert.equal(response.status, 400, label);
-            assert.equal(response.json.error, 'BAD_REQUEST', label);
-            assert.match(response.json.message, pattern, label);
-        }
-
-        const empty = await requestJson(context, 'POST', '/api/v1/devices', { body: Buffer.alloc(0) });
-        assert.equal(empty.status, 400);
-        assert.match(empty.json.message, /request body is empty/);
-
-        const malformed = await requestJson(context, 'POST', '/api/v1/devices', {
-            body: Buffer.from('{"serial":', 'utf8'),
-        });
-        assert.equal(malformed.status, 400);
-        assert.match(malformed.json.message, /invalid JSON/);
-    }));
-
-test('device endpoints only accept the token of that device', () =>
-    withServer(async (context) => {
-        const device = await register(context, 'SN-1');
-        const other = await register(context, 'SN-2');
-
-        const noToken = await requestJson(context, 'GET', '/api/v1/devices/SN-1/bootstrap');
-        assert.equal(noToken.status, 401);
-        assert.equal(noToken.json.error, 'UNAUTHORIZED');
-
-        const wrongToken = await requestJson(context, 'GET', '/api/v1/devices/SN-1/config', { token: 'not-a-token' });
-        assert.equal(wrongToken.status, 401);
-
-        const noCatalogToken = await requestJson(context, 'GET', '/api/v1/catalog');
-        assert.equal(noCatalogToken.status, 401);
-
-        const forbidden = await requestJson(context, 'GET', '/api/v1/devices/SN-2/bootstrap', { token: device.token });
-        assert.equal(forbidden.status, 403);
-        assert.equal(forbidden.json.error, 'FORBIDDEN');
-
-        const forbiddenConfig = await requestJson(context, 'GET', '/api/v1/devices/SN-1/config', { token: other.token });
-        assert.equal(forbiddenConfig.status, 403);
-    }));
-
-test('bootstrap returns the device config and the self app without bootNetwork', () =>
-    withServer({ packages: [multiVersionSelfApp()] }, async (context) => {
-        const device = await register(context, 'SN-1');
-
-        const response = await requestJson(context, 'GET', '/api/v1/devices/SN-1/bootstrap', { token: device.token });
-        assert.equal(response.status, 200);
-        const payload = response.json;
-        assert.deepEqual(Object.keys(payload).sort(), ['config', 'selfApp']);
-        assert.equal(payload.bootNetwork, undefined);
-
-        const config = payload.config;
-        assert.deepEqual(Object.keys(config).sort(), [
-            'selfPackage',
-            'serverUrl',
-            'token',
-            'vpnPackages',
-        ]);
-        assert.deepEqual(config, {
-            serverUrl: PUBLIC_URL,
-            token: device.token,
-            selfPackage: 'app.tekit',
-            vpnPackages: VPN_PACKAGES,
-        });
-
-        const selfApp = payload.selfApp;
-        assert.deepEqual(Object.keys(selfApp).sort(), [
-            'appId',
-            'downloadUrl',
-            'md5',
-            'name',
-            'packageName',
-            'rating',
-            'signature',
-            'size',
-            'versionCode',
-            'versionName',
-        ]);
-        assert.equal(selfApp.appId, 1922656);
-        assert.equal(selfApp.name, 'tekit');
-        assert.equal(selfApp.packageName, SELF_PACKAGE);
-        assert.equal(selfApp.versionCode, 2);
-        assert.equal(selfApp.versionName, '2.0');
-        assert.equal(selfApp.size, SELF_APP_V2.length);
-        assert.equal(selfApp.rating, 5);
-        assert.equal(selfApp.signature, SIGNATURE);
-        assert.equal(selfApp.md5, md5Hex(SELF_APP_V2));
-        assert.equal(selfApp.downloadUrl, `http://127.0.0.1:18080/${md5Hex(SELF_APP_V2)}.apk`);
-
-        const configResponse = await requestJson(context, 'GET', '/api/v1/devices/SN-1/config', { token: device.token });
-        assert.equal(configResponse.status, 200);
-        assert.deepEqual(configResponse.json, config);
-    }));
-
-test('bootstrap fails when the self package is not in the catalog', () =>
-    withServer({ packages: [toolApp()] }, async (context) => {
-        const device = await register(context, 'SN-1');
-        const response = await requestJson(context, 'GET', '/api/v1/devices/SN-1/bootstrap', { token: device.token });
-        assert.equal(response.status, 404);
-        assert.equal(response.json.error, 'NOT_FOUND');
-        assert.match(response.json.message, /package app\.tekit is not in the catalog/);
-
-        const config = await requestJson(context, 'GET', '/api/v1/devices/SN-1/config', { token: device.token });
-        assert.equal(config.status, 200);
-    }));
-
-test('catalog requires a device token and lists the highest version of every package', () =>
+test('the manifest lists the highest version of every package with its public APK URL', () =>
     withServer({ packages: [multiVersionSelfApp(), toolApp()] }, async (context) => {
-        const device = await register(context, 'SN-1');
-
-        const noToken = await requestJson(context, 'GET', '/api/v1/catalog');
-        assert.equal(noToken.status, 401);
-
-        const response = await requestJson(context, 'GET', '/api/v1/catalog', { token: device.token });
+        const response = await requestJson(context, 'GET', '/api/v1/manifest');
         assert.equal(response.status, 200);
         assert.deepEqual(response.json, {
+            name: 'tekit catalog',
             apps: [
                 {
                     appId: 1922656,
@@ -293,6 +133,9 @@ test('catalog requires a device token and lists the highest version of every pac
                     rating: 5,
                     signature: SIGNATURE,
                     md5: md5Hex(SELF_APP_V2),
+                    iconUrl: null,
+                    apkUrl: `${PUBLIC_URL}/api/v1/catalog/app.tekit/apk`,
+                    source: 'catalog',
                 },
                 {
                     appId: 7,
@@ -304,6 +147,9 @@ test('catalog requires a device token and lists the highest version of every pac
                     rating: 4,
                     signature: SIGNATURE,
                     md5: md5Hex(Buffer.from('tool apk')),
+                    iconUrl: null,
+                    apkUrl: `${PUBLIC_URL}/api/v1/catalog/com.example.tool/apk`,
+                    source: 'catalog',
                 },
             ],
         });
@@ -311,29 +157,21 @@ test('catalog requires a device token and lists the highest version of every pac
 
 test('catalog APK serves the highest version byte for byte', () =>
     withServer({ packages: [multiVersionSelfApp()] }, async (context) => {
-        const device = await register(context, 'SN-1');
-
-        const download = await request(context, 'GET', '/api/v1/catalog/app.tekit/apk', { token: device.token });
+        const download = await request(context, 'GET', '/api/v1/catalog/app.tekit/apk');
         assert.equal(download.status, 200);
         assert.equal(download.headers['content-type'], 'application/vnd.android.package-archive');
         assert.equal(Number(download.headers['content-length']), SELF_APP_V2.length);
         assert.deepEqual(download.body, SELF_APP_V2);
 
-        const noToken = await request(context, 'GET', '/api/v1/catalog/app.tekit/apk');
-        assert.equal(noToken.status, 200);
-        assert.deepEqual(noToken.body, SELF_APP_V2);
-
-        const missingPackage = await requestJson(context, 'GET', '/api/v1/catalog/app.missing/apk', {
-            token: device.token,
-        });
+        const missingPackage = await requestJson(context, 'GET', '/api/v1/catalog/app.missing/apk');
         assert.equal(missingPackage.status, 404);
         assert.equal(missingPackage.json.error, 'NOT_FOUND');
 
-        const traversal = await requestJson(context, 'GET', '/api/v1/catalog/..%2Fsecret/apk', { token: device.token });
+        const traversal = await requestJson(context, 'GET', '/api/v1/catalog/..%2Fsecret/apk');
         assert.equal(traversal.status, 400);
         assert.match(traversal.json.message, /invalid package name/);
 
-        const badEncoding = await requestJson(context, 'GET', '/api/v1/catalog/%zz/apk', { token: device.token });
+        const badEncoding = await requestJson(context, 'GET', '/api/v1/catalog/%zz/apk');
         assert.equal(badEncoding.status, 400);
         assert.match(badEncoding.json.message, /invalid path encoding/);
     }));
@@ -349,7 +187,7 @@ test('the admin API does not exist', () =>
             ['DELETE', '/api/v1/admin/devices/SN-1'],
         ];
         for (const [method, requestPath] of cases) {
-            const response = await requestJson(context, method, requestPath, { token: 'anything' });
+            const response = await requestJson(context, method, requestPath);
             assert.equal(response.status, 404, `${method} ${requestPath}`);
             assert.equal(response.json.error, 'NOT_FOUND', `${method} ${requestPath}`);
         }
@@ -361,6 +199,8 @@ test('unknown paths, methods and unsafe segments answer with JSON errors', () =>
             ['GET', '/api/v2/health'],
             ['GET', '/public'],
             ['GET', '/api/v1/devices'],
+            ['POST', '/api/v1/devices'],
+            ['GET', '/api/v1/catalog'],
             ['POST', '/api/v1/health'],
             ['DELETE', '/api/v1/health'],
             ['PUT', '/api/v1/catalog/app.tekit/apk'],
@@ -371,11 +211,4 @@ test('unknown paths, methods and unsafe segments answer with JSON errors', () =>
             assert.equal(response.json.error, 'NOT_FOUND', `${method} ${requestPath}`);
             assert.equal(typeof response.json.message, 'string');
         }
-
-        const device = await register(context, 'SN-1');
-        const traversal = await requestJson(context, 'GET', '/api/v1/devices/..%2Fsecret/bootstrap', {
-            token: device.token,
-        });
-        assert.equal(traversal.status, 400);
-        assert.match(traversal.json.message, /invalid serial/);
     }));

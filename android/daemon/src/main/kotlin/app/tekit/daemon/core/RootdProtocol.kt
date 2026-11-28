@@ -45,6 +45,7 @@ internal object RootdProtocol {
     const val FILE_REMOVE = 4
     const val FILE_CHMOD = 5
     const val FILE_STAT = 6
+    const val FILE_EXCHANGE = 7
 
     const val EVENT_HELPER_EXIT = 1
 

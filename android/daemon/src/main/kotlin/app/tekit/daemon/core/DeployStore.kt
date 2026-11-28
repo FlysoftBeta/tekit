@@ -28,6 +28,7 @@ import kotlinx.coroutines.sync.withLock
  * never observes a torn record.
  */
 internal class DeployStore(private val files: StateFiles) {
+    private val record = StateRecord(Endpoints.DEPLOY_STATE_PATH, DeployRecord.FORMAT, files)
     private val mutex = Mutex()
     private val completedSignal = CompletableDeferred<Unit>()
     private val mutableStatus = MutableStateFlow<DeployStatus?>(null)
@@ -38,16 +39,8 @@ internal class DeployStore(private val files: StateFiles) {
     /** Completes once the App confirmed the handover (also when the record was already complete). */
     val completed: Deferred<Unit> = completedSignal
 
-    fun read(): DeployRecord? {
-        val file = File(Endpoints.DEPLOY_STATE_PATH)
-        if (!file.isFile) return null
-        val text = try {
-            file.readText()
-        } catch (failure: IOException) {
-            throw RpcException(ErrorCode.IO_ERROR, "could not read ${file.path}: ${failure.message}", failure)
-        }
-        return StateRecords.decodeDeploy(text)
-    }
+    /** Reads the record, upgrading an older or restoring after a rollback from a newer format. */
+    fun read(): DeployRecord? = record.read()
 
     /** Loads the record into [status] and returns it. */
     fun load(): DeployRecord? {
@@ -127,52 +120,16 @@ internal class DeployStore(private val files: StateFiles) {
         completedSignal.complete(Unit)
     }
 
-    /**
-     * Imports a 0.15 state directory: back the old files up, write deploy.json if it is missing and
-     * delete the old files. A deploy.json the installer already pushed wins; the legacy files are
-     * only archived and removed in that case.
-     */
-    suspend fun migrateLegacy() {
-        val bootstrapFile = File(Endpoints.LEGACY_BOOTSTRAP_CONFIG_PATH)
-        val stateFile = File(Endpoints.LEGACY_STATE_PATH)
-        if (!bootstrapFile.isFile && !stateFile.isFile) return
-        mutex.withLock {
-            val bootstrapText = if (bootstrapFile.isFile) readTextOrNull(bootstrapFile) else null
-            val stateText = if (stateFile.isFile) readTextOrNull(stateFile) else null
-            if (bootstrapText == null && stateText == null) return@withLock
-            val backupDirectory = "${Endpoints.STATE_BACKUP_DIR}/$LEGACY_BACKUP_DIRECTORY"
-            files.ensureDirectory(Endpoints.STATE_BACKUP_DIR)
-            files.ensureDirectory(backupDirectory)
-            if (bootstrapText != null) {
-                files.write("$backupDirectory/bootstrap.json", bootstrapText.toByteArray(Charsets.UTF_8))
-            }
-            if (stateText != null) {
-                files.write("$backupDirectory/state.json", stateText.toByteArray(Charsets.UTF_8))
-            }
-            if (!File(Endpoints.DEPLOY_STATE_PATH).isFile) {
-                persist(StateRecords.synthesizeLegacyDeploy(bootstrapText, stateText))
-            }
-            files.remove(Endpoints.LEGACY_BOOTSTRAP_CONFIG_PATH)
-            files.remove(Endpoints.LEGACY_STATE_PATH)
-        }
+    private fun persist(updated: DeployRecord) {
+        record.write(updated)
+        mutableStatus.value = updated.status
     }
 
-    private fun persist(record: DeployRecord) {
-        files.write(Endpoints.DEPLOY_STATE_PATH, StateRecords.encodeDeploy(record).toByteArray(Charsets.UTF_8))
-        mutableStatus.value = record.status
-    }
-
-    private fun readTextOrNull(file: File): String? = try {
-        file.readText()
-    } catch (failure: IOException) {
-        throw RpcException(ErrorCode.IO_ERROR, "could not read ${file.path}: ${failure.message}", failure)
-    }
 
     private fun noRecord(): RpcException =
         RpcException(ErrorCode.NOT_FOUND, "there is no deployment record at ${Endpoints.DEPLOY_STATE_PATH}")
 
     private companion object {
         const val TAG = "teksystemd-deploy"
-        const val LEGACY_BACKUP_DIRECTORY = "legacy-0.15"
     }
 }

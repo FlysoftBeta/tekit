@@ -52,12 +52,11 @@ object Endpoints {
     /** Temporary gzip upload of the App's normalised application list. */
     const val APP_LIST_TMP_PATH = "$STATE_DIR/applist.tmp.gz"
 
-    /** Backup directory for state formats that cannot be migrated in place. */
+    /**
+     * Copies of state records taken before a format upgrade (`<name>.v<N>`), the installer's
+     * `installer-<ts>/` copies and unreadable records; see `docs/upgrade.md`.
+     */
     const val STATE_BACKUP_DIR = "$STATE_DIR/backup"
-
-    /** Legacy files from 0.15 that are migrated into [DEPLOY_STATE_PATH] once. */
-    const val LEGACY_BOOTSTRAP_CONFIG_PATH = "$STATE_DIR/bootstrap.json"
-    const val LEGACY_STATE_PATH = "$STATE_DIR/state.json"
 
     const val SYSTEMD_LOCK_NAME = "teksystemd"
     const val ADBD_LOCK_NAME = "tekadbd"

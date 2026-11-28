@@ -36,7 +36,6 @@ internal class Tekboot(
     private suspend fun run() {
         try {
             UserUnlock.await(runtime.system)
-            runtime.deploy.migrateLegacy()
             val record = runtime.deploy.load() ?: run {
                 Log.i(TAG, "no deployment record; running as the runtime daemon")
                 return

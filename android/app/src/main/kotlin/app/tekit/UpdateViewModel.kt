@@ -174,5 +174,6 @@ internal fun UpdatePhase.labelRes(): Int = when (this) {
     UpdatePhase.INSTALLING_APP -> R.string.update_phase_installing_app
     UpdatePhase.COMPLETE -> R.string.update_phase_complete
     UpdatePhase.FAILED -> R.string.update_phase_failed
+    UpdatePhase.ROLLING_BACK -> R.string.update_phase_rolling_back
     UpdatePhase.ROLLED_BACK -> R.string.update_phase_rolled_back
 }

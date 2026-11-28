@@ -4,10 +4,11 @@ import android.content.Context
 import android.util.AtomicFile
 import android.util.Log
 import app.tekit.protocol.AppConfig
-import app.tekit.protocol.WireJson
+import app.tekit.protocol.RecordFormat
+import app.tekit.protocol.RpcException
+import app.tekit.protocol.StoredRecord
 import java.io.File
 import java.io.IOException
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
 
 /**
@@ -25,57 +26,87 @@ data class AppState(
 ) {
     companion object {
         const val VERSION = 1
+
+        /** `files/app-state.json`; versioned by the rules in `docs/upgrade.md`. */
+        val FORMAT = RecordFormat("app-state.json", VERSION, serializer())
     }
 }
 
 /**
- * Owns `files/app-state.json`. Every read-modify-write happens under one lock so a settings save
- * cannot drop a managed-app update (or the reverse).
+ * Owns `files/app-state.json`. Every read-modify-write in the process happens under one lock, so a
+ * settings save cannot drop a managed-app update (or the reverse), whichever component holds which
+ * instance.
  *
- * Releases up to 0.16.15 kept the configuration in `files/device.json` and the managed packages in
- * `files/subscriptions.json`. When `app-state.json` does not exist yet, those two files are merged
- * into it once and moved below `files/backup/`.
+ * An older format is upgraded after its original is copied to `files/backup/app-state.json.v<N>`.
+ * A file that cannot be decoded at all is moved to `files/backup/app-state.json.corrupt-<time>`
+ * and the App starts from an empty state; Android never installs an older App over a newer one, so
+ * a newer format cannot occur.
  */
 class AppStateStore(context: Context) {
     private val directory = context.createDeviceProtectedStorageContext().filesDir
     private val file = directory.resolve(FILE)
 
-    @Synchronized
-    fun read(): AppState? {
-        if (!file.isFile) return migrateSplitFiles()
-        return AppStateCodec.decode(readText(file))
-    }
+    fun read(): AppState? = synchronized(LOCK) { readLocked() }
 
     /** Reads the current state, applies [transform] and persists the result atomically. */
-    @Synchronized
-    fun update(transform: (AppState) -> AppState): AppState {
-        val updated = transform(read() ?: AppState()).copy(version = AppState.VERSION)
+    fun update(transform: (AppState) -> AppState): AppState = synchronized(LOCK) {
+        val updated = transform(readLocked() ?: AppState()).copy(version = AppState.VERSION)
         write(updated)
-        return updated
+        updated
     }
 
-    private fun migrateSplitFiles(): AppState? {
-        val legacy = LEGACY_FILES.map { directory.resolve(it) }.filter { it.isFile }
-        if (legacy.isEmpty()) return null
-        val device = directory.resolve(LEGACY_DEVICE).takeIf { it.isFile }?.let(::readText)
-        val subscriptions = directory.resolve(LEGACY_SUBSCRIPTIONS).takeIf { it.isFile }?.let(::readText)
-        val state = AppStateCodec.mergeSplitFiles(device, subscriptions)
-        write(state)
-        val backup = directory.resolve(BACKUP_DIRECTORY)
-        if (!backup.isDirectory && !backup.mkdirs()) {
-            throw IllegalStateException("could not create $backup")
+    private fun readLocked(): AppState? {
+        if (!file.isFile) return null
+        val text = try {
+            file.readText()
+        } catch (failure: IOException) {
+            throw IllegalStateException("could not read $file", failure)
         }
-        for (source in legacy) {
-            if (!source.renameTo(backup.resolve(source.name))) {
-                throw IllegalStateException("could not move $source into $backup")
+        val stored = try {
+            AppState.FORMAT.decode(text)
+        } catch (failure: RpcException) {
+            Log.e(TAG, "$FILE is unreadable; keeping a copy and starting empty", failure)
+            moveToBackup("$FILE.corrupt-${System.currentTimeMillis()}")
+            return null
+        }
+        return when (stored) {
+            is StoredRecord.Current -> stored.value
+            is StoredRecord.Upgraded -> {
+                backup("$FILE.v${stored.from}", stored.original)
+                write(stored.value)
+                Log.i(TAG, "upgraded $FILE from version ${stored.from}")
+                stored.value
             }
+            is StoredRecord.Newer -> throw IllegalStateException(
+                "$FILE has version ${stored.version}, newer than ${AppState.VERSION}",
+            )
         }
-        Log.i(TAG, "Merged ${legacy.joinToString { it.name }} into $FILE")
-        return state
+    }
+
+    private fun backup(name: String, text: String) {
+        val target = backupDirectory().resolve(name)
+        val atomic = AtomicFile(target)
+        val stream = atomic.startWrite()
+        try {
+            stream.write(text.toByteArray())
+            atomic.finishWrite(stream)
+        } catch (failure: IOException) {
+            atomic.failWrite(stream)
+            throw failure
+        }
+    }
+
+    private fun moveToBackup(name: String) {
+        val target = backupDirectory().resolve(name)
+        if (!file.renameTo(target)) throw IllegalStateException("could not move $file to $target")
+    }
+
+    private fun backupDirectory(): File = directory.resolve(BACKUP_DIRECTORY).also { backup ->
+        if (!backup.isDirectory && !backup.mkdirs()) throw IllegalStateException("could not create $backup")
     }
 
     private fun write(state: AppState) {
-        val text = AppStateCodec.encode(state)
+        val text = AppState.FORMAT.encode(state)
         file.parentFile?.mkdirs()
         val atomic = AtomicFile(file)
         val stream = atomic.startWrite()
@@ -88,76 +119,14 @@ class AppStateStore(context: Context) {
         }
     }
 
-    private fun readText(source: File): String = try {
-        source.readText()
-    } catch (failure: IOException) {
-        throw IllegalStateException("could not read $source", failure)
-    }
-
     companion object {
         private const val TAG = "AppStateStore"
         private const val FILE = "app-state.json"
-        private const val LEGACY_DEVICE = "device.json"
-        private const val LEGACY_SUBSCRIPTIONS = "subscriptions.json"
-        private val LEGACY_FILES = listOf(LEGACY_DEVICE, LEGACY_SUBSCRIPTIONS)
         private const val BACKUP_DIRECTORY = "backup"
+        private val LOCK = Any()
 
         /** Directory of APKs the MITM serves; the file name is the APK MD5. */
         fun apkDir(context: Context): File =
             context.createDeviceProtectedStorageContext().filesDir.resolve("apps")
-    }
-}
-
-/** Strict encoding of [AppState] and the one-time merge of the split 0.16.15 files. */
-internal object AppStateCodec {
-    /** `files/subscriptions.json` of 0.16.15. */
-    @Serializable
-    private data class SubscriptionRecord(val version: Int, val packages: List<String>)
-
-    private const val SUBSCRIPTION_VERSION = 1
-
-    fun encode(state: AppState): String = WireJson.json.encodeToString(AppState.serializer(), state) + "\n"
-
-    fun decode(text: String): AppState {
-        val state = try {
-            WireJson.json.decodeFromString(AppState.serializer(), text)
-        } catch (failure: SerializationException) {
-            throw IllegalStateException("corrupt App state", failure)
-        } catch (failure: IllegalArgumentException) {
-            throw IllegalStateException("corrupt App state", failure)
-        }
-        if (state.version != AppState.VERSION) {
-            throw IllegalStateException("unsupported App state version ${state.version}")
-        }
-        return state
-    }
-
-    fun mergeSplitFiles(deviceText: String?, subscriptionsText: String?): AppState {
-        val config = deviceText?.let { text ->
-            try {
-                WireJson.json.decodeFromString(AppConfig.serializer(), text)
-            } catch (failure: SerializationException) {
-                throw IllegalStateException("corrupt device.json", failure)
-            } catch (failure: IllegalArgumentException) {
-                throw IllegalStateException("corrupt device.json", failure)
-            }
-        }
-        val packages = subscriptionsText?.let { text ->
-            val record = try {
-                WireJson.json.decodeFromString(SubscriptionRecord.serializer(), text)
-            } catch (failure: SerializationException) {
-                throw IllegalStateException("corrupt subscriptions.json", failure)
-            } catch (failure: IllegalArgumentException) {
-                throw IllegalStateException("corrupt subscriptions.json", failure)
-            }
-            if (record.version != SUBSCRIPTION_VERSION) {
-                throw IllegalStateException("unsupported subscriptions.json version ${record.version}")
-            }
-            record.packages
-        }.orEmpty()
-        return AppState(
-            config = config,
-            managedApps = packages.filter { it.isNotBlank() }.distinct().sorted(),
-        )
     }
 }
