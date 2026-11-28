@@ -35,7 +35,7 @@ tekit 的 MDM 条目在 tekboot 阶段写入：
 模块 `android/activation` 提供：
 
 - `UiNode`/`RootSource`：对窗口节点与 Home 动作的抽象；
-- `EngineerModeAutomator`：DEBUG&LOG → Adb Shell → 固定命令（回读校验、重试、逐字符修复）→ START → Home 的状态机；
+- `EngineerModeAutomator`：DEBUG&LOG → Adb Shell → 固定命令（回读校验、重试、逐字符修复）→ START（同一按钮显示 END 时先结束命令）→ Home 的状态机；
 - JVM 单测用假节点树验证导航与回读重试。
 
 两个使用方：

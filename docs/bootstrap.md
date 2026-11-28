@@ -78,8 +78,8 @@ installer 只读 `data/config/installer.json`：
      `RETRIEVE_WINDOW_CONTENT`）。然后与 App 激活共用的 `EngineerModeAutomator` 按工程模式实际结构完成：
      - 先确认 `DEBUG&LOG` tab 处于 `selected`，未选中就点它（Activity 可能恢复上次 tab）；
      - 点击 `Adb shell` 行（该行在无障碍树里不可点击，按 bounds 中心注入 `SOURCE_TOUCHSCREEN` 的 tap）；
-     - 看到 `com.sprd.engineermode:id/adb_shell_cmd1` 后才在首个命令框写入固定命令并回读；
-     - 点击首个 `START` 按钮 `com.sprd.engineermode:id/start_btn1`，再按 Home。
+     - 看到 `com.sprd.engineermode:id/adb_shell_cmd1` 后检查首个命令行的 `start_btn1`：显示 `END` 说明上一次的命令还在运行，先点它恢复为 `START`；再写入固定命令并回读；
+     - 回读通过后点击 `start_btn1`（此时为 `START`），再按 Home。
    - 步骤推进以“下一页结构可见”为准（tab selected / `Adb shell` 行 / `adb_shell_cmd1` / `start_btn1`），
      不把 click/tap 的返回值当作成功。
 4. 轮询 `state/deploy.json` 直到 phase 不再是 `launching`（tekboot 已接管）或超时；失败/超时写 `failed` 并退出。

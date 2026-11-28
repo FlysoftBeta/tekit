@@ -100,6 +100,67 @@ class EngineerModeAutomatorTest {
         return root
     }
 
+    /** Adb shell page whose START/END button flips its label on every click. */
+    private fun togglingShellPage(initialLabel: String): Pair<FakeNode, FakeNode> {
+        lateinit var button: FakeNode
+        button = FakeNode(
+            text = initialLabel,
+            clickable = true,
+            clickAction = { button.text = if (button.text == "END") "START" else "END" },
+        )
+        button.viewId = "com.sprd.engineermode:id/start_btn1"
+        val root = FakeNode()
+        root.add(FakeNode(className = "android.widget.EditText", editable = true, viewId = "com.sprd.engineermode:id/adb_shell_cmd1"))
+        root.add(button)
+        return root to button
+    }
+
+    @Test
+    fun stopsTheRunningCommandBeforeEnteringTheCommand() {
+        val source = FakeSource()
+        val automator = EngineerModeAutomator(source, "sh boot")
+        automator.start()
+        val (root, button) = togglingShellPage("END")
+        source.root = root
+
+        // The command field is visible, so OPENING jumps straight to ADB_SHELL.
+        assertEquals(ActivationStep.ADB_SHELL, automator.tick().step)
+
+        // A command left running by an earlier activation is ended first; the field stays empty
+        // until the button reads START again.
+        val ending = automator.tick()
+        assertEquals(ActivationStep.ADB_SHELL, ending.step)
+        assertEquals("ending the command that is still running", ending.message)
+        assertEquals("START", button.text)
+        assertEquals(null, root.child(0)?.text)
+
+        assertEquals(ActivationStep.COMMAND, automator.tick().step)
+        assertEquals("sh boot", root.child(0)?.text)
+        assertEquals(ActivationStep.DONE, automator.tick().step)
+        assertTrue(source.homePressed)
+    }
+
+    @Test
+    fun stopsTheCommandAgainWhenItIsStillRunningAtTheStartPress() {
+        val source = FakeSource()
+        val automator = EngineerModeAutomator(source, "sh boot")
+        automator.start()
+        val (root, button) = togglingShellPage("START")
+        source.root = root
+        assertEquals(ActivationStep.ADB_SHELL, automator.tick().step)
+        assertEquals(ActivationStep.COMMAND, automator.tick().step)
+
+        // The command started between entering the text and the press; end it, enter the command
+        // again and press START.
+        button.text = "END"
+        val ending = automator.tick()
+        assertEquals(ActivationStep.ADB_SHELL, ending.step)
+        assertEquals("ending the command that is still running", ending.message)
+        assertEquals(ActivationStep.COMMAND, automator.tick().step)
+        assertEquals(ActivationStep.DONE, automator.tick().step)
+        assertTrue(source.homePressed)
+    }
+
     @Test
     fun walksThroughTheEngineeringModeScreens() {
         val source = FakeSource()

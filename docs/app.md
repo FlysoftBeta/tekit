@@ -137,7 +137,7 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 `EngineerModeActivation` 与 tekadbd 共用 `android/activation` 的 `EngineerModeAutomator`：
 
 - 节点来源：App 的 AccessibilityService（`rootInActiveWindow` / `GLOBAL_ACTION_HOME`）；tekadbd 用 UiAutomation。
-- 流程：打开工程模式 Activity → DEBUG&LOG → Adb Shell → 输入 `sh /data/local/tmp/tekit/current/teksystemd daemon`（回读校验、失败重试）→ START → Home。
+- 流程：打开工程模式 Activity → DEBUG&LOG → Adb Shell → 输入 `sh /data/local/tmp/tekit/current/teksystemd daemon`（回读校验、失败重试）→ START → Home。首个命令行的按钮显示 `END` 时先点它结束仍在运行的命令，再输入并点 `START`。
 - 失败步骤与错误显示在环境页。
 
 ## 文件选择

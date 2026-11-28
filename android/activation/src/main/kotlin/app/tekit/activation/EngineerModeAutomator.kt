@@ -22,7 +22,9 @@ data class ActivationProgress(val step: ActivationStep, val message: String? = n
  * - DEBUG&LOG content contains the `Adb shell` row, which is a non-clickable TextView inside a
  *   non-clickable LinearLayout/ListView; it has to be activated by injecting a tap at its bounds;
  * - the Adb shell page is identified by `com.sprd.engineermode:id/adb_shell_cmd1` (first command
- *   EditText) and `com.sprd.engineermode:id/start_btn1` (first START button).
+ *   EditText) and `com.sprd.engineermode:id/start_btn1` (first START button). The same button reads
+ *   END while its command runs; it is pressed first so the page returns to START before the
+ *   command is entered again.
  *
  * A step only advances when the *structure* of the next page is visible; a click or injected tap
  * returning true is not enough (the tap can be swallowed and the tab can be restored, which leaves
@@ -80,7 +82,7 @@ class EngineerModeAutomator(
                 }
             }
             ActivationStep.DEBUG_LOG -> when {
-                findCommandField(root) != null || findStartButton(root) != null -> {
+                findCommandField(root) != null || findCommandButton(root) != null -> {
                     advance(ActivationStep.ADB_SHELL)
                 }
                 debugTabState(root) == false -> selectDebugTab(root, "selecting the DEBUG&LOG tab")
@@ -88,21 +90,30 @@ class EngineerModeAutomator(
             }
             ActivationStep.ADB_SHELL -> {
                 val field = findCommandField(root)
-                if (field != null) {
-                    if (setTextVerified(field, command)) advance(ActivationStep.COMMAND)
-                    else ActivationProgress(step, "waiting for the command text readback")
-                } else {
-                    openShellPage(root)
+                val button = findCommandButton(root)
+                when {
+                    field == null -> openShellPage(root)
+                    // A command left running by an earlier activation shows END; entering the
+                    // command into the field while it runs would make the next press end it.
+                    button != null && commandRunning(button) -> endRunningCommand(button)
+                    setTextVerified(field, command) -> advance(ActivationStep.COMMAND)
+                    else -> ActivationProgress(step, "waiting for the command text readback")
                 }
             }
             ActivationStep.COMMAND -> {
-                val start = findStartButton(root)
-                if (start != null && activateNode(start)) {
-                    if (source.pressHome()) advance(ActivationStep.DONE) else fail("could not leave the engineering-mode UI")
-                } else if (findShellRow(root) != null) {
-                    openShellPage(root)
-                } else {
-                    ActivationProgress(step, "waiting for the START button")
+                val button = findCommandButton(root)
+                when {
+                    button != null && commandRunning(button) -> {
+                        // The field was edited while the command kept running; end it and enter
+                        // the command again, since ending can clear the field.
+                        step = ActivationStep.ADB_SHELL
+                        endRunningCommand(button)
+                    }
+                    button != null && activateNode(button) -> {
+                        if (source.pressHome()) advance(ActivationStep.DONE) else fail("could not leave the engineering-mode UI")
+                    }
+                    findShellRow(root) != null -> openShellPage(root)
+                    else -> ActivationProgress(step, "waiting for the START button")
                 }
             }
             else -> ActivationProgress(step)
@@ -181,13 +192,27 @@ class EngineerModeAutomator(
             ?: editables.firstOrNull()
     }
 
-    /** First command row's START button, matched by resource id first. */
-    private fun findStartButton(root: UiNode): UiNode? {
+    /**
+     * First command row's START/END toggle. The label switches to END while its command runs; the
+     * resource id stays the same.
+     */
+    private fun findCommandButton(root: UiNode): UiNode? {
         val all = nodes(root).toList()
         all.firstOrNull { it.viewId?.endsWith(START_BUTTON_ID) == true }
             ?.let { return it }
-        return all.firstOrNull { node -> nodeLabels(node).any { it == START_LABEL } }
+        return all.firstOrNull { node -> nodeLabels(node).any { it == START_LABEL || it == END_LABEL } }
     }
+
+    private fun commandRunning(button: UiNode): Boolean =
+        nodeLabels(button).contains(END_LABEL)
+
+    /** Presses END so the page returns to its idle state before the command is entered again. */
+    private fun endRunningCommand(button: UiNode): ActivationProgress =
+        if (activateNode(button)) {
+            ActivationProgress(step, "ending the command that is still running")
+        } else {
+            ActivationProgress(step, "waiting for the END button to respond")
+        }
 
     /** Clicks an element, otherwise injects a tap at its centre when it is not clickable. */
     private fun activateNode(node: UiNode?): Boolean {
@@ -259,6 +284,7 @@ class EngineerModeAutomator(
         const val DEBUG_LOG_TAB = "debuglog"
         const val ADB_SHELL_ROW = "adbshell"
         const val START_LABEL = "start"
+        const val END_LABEL = "end"
         const val COMMAND_FIELD_ID = "adb_shell_cmd1"
         const val START_BUTTON_ID = "start_btn1"
         val OTHER_TABS = setOf("telephony", "connectivity", "hardware")
