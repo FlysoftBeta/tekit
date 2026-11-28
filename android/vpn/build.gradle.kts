@@ -3,12 +3,25 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val defaultMitmPem = rootProject.file("../develop/release/cert/iflytek.pem")
+    .takeIf { it.isFile }
+    ?.readText()
+    ?.replace("\\", "\\\\")
+    ?.replace("\"", "\\\"")
+    ?.replace("\r", "")
+    ?.replace("\n", "\\n")
+    ?: ""
+
 android {
     namespace = "app.tekit.vpn"
     compileSdk = 37
     buildToolsVersion = "37.0.0"
     defaultConfig {
         minSdk = 28
+        buildConfigField("String", "DEFAULT_MITM_PEM", "\"$defaultMitmPem\"")
+    }
+    buildFeatures {
+        buildConfig = true
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

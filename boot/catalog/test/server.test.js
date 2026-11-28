@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 // End-to-end HTTP tests against a real server on an ephemeral port.
 
@@ -9,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const { CERT_PEM, DOWNLOAD, MITM, SELF_PACKAGE, VPN_PACKAGES } = require('../src/constants');
+const { SELF_PACKAGE, VPN_PACKAGES } = require('../src/constants');
 const { createServer } = require('../src/server');
 const { Store } = require('../src/store');
 const { SIGNATURE, fakeAnalyzer, md5Hex, writePackage } = require('./support');
@@ -219,8 +219,6 @@ test('bootstrap returns the device config and the self app without bootNetwork',
 
         const config = payload.config;
         assert.deepEqual(Object.keys(config).sort(), [
-            'download',
-            'mitm',
             'selfPackage',
             'serverUrl',
             'token',
@@ -230,11 +228,8 @@ test('bootstrap returns the device config and the self app without bootNetwork',
             serverUrl: PUBLIC_URL,
             token: device.token,
             selfPackage: 'app.tekit',
-            download: DOWNLOAD,
-            mitm: MITM,
             vpnPackages: VPN_PACKAGES,
         });
-        assert.equal(config.mitm.certs[0].pem, CERT_PEM);
 
         const selfApp = payload.selfApp;
         assert.deepEqual(Object.keys(selfApp).sort(), [

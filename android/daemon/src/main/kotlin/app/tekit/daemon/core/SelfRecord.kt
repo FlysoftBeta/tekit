@@ -1,6 +1,5 @@
 package app.tekit.daemon.core
 
-import app.tekit.protocol.DownloadConfig
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmAppRow
@@ -18,11 +17,11 @@ internal object SelfRecord {
     private const val RATING = 5
 
     /** The record written during bootstrap; [download] comes from the deployment input. */
-    fun forBootstrap(manifest: ReleaseManifest, download: DownloadConfig): MdmAppRow = MdmAppRow(
+    fun forBootstrap(manifest: ReleaseManifest): MdmAppRow = MdmAppRow(
         appId = APP_ID,
         name = NAME,
         packageName = Endpoints.APP_PACKAGE,
-        downloadUrl = download.url(manifest.apkMd5),
+        downloadUrl = Endpoints.downloadUrl(manifest.apkMd5),
         androidSignature = manifest.signature,
         md5 = manifest.apkMd5,
         size = Release.currentApkSize(),

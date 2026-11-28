@@ -11,8 +11,6 @@ import org.junit.Test
 class ProductTest {
     private fun appConfig(): AppConfig = AppConfig(
         catalogs = listOf("https://catalog.example/api/v1/manifest"),
-        download = DownloadConfig("https", "api.changyan.com", "/tekit/apk/"),
-        mitm = MitmConfig(listOf(MitmCert("*.changyan.com", "pem"))),
         mocks = MockToggles(teaManage = true, userStrategy = false),
     )
 
@@ -47,9 +45,8 @@ class ProductTest {
     }
 
     @Test
-    fun `download url is built from the configured prefix`() {
-        val download = DownloadConfig("https", "api.changyan.com", "/tekit/apk/")
-        assertEquals("https://api.changyan.com/tekit/apk/0123.apk", download.url("0123"))
+    fun `download url is built from the compiled prefix`() {
+        assertEquals("https://api.changyan.com/tekit/apk/0123.apk", Endpoints.downloadUrl("0123"))
     }
 
     @Test

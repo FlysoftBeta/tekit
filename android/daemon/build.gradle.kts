@@ -3,6 +3,15 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val defaultMitmPem = rootProject.file("../develop/release/cert/iflytek.pem")
+    .takeIf { it.isFile }
+    ?.readText()
+    ?.replace("\\", "\\\\")
+    ?.replace("\"", "\\\"")
+    ?.replace("\r", "")
+    ?.replace("\n", "\\n")
+    ?: ""
+
 android {
     namespace = "app.tekit.daemon"
     compileSdk = 37
@@ -10,12 +19,16 @@ android {
     ndkVersion = "30.0.16248370"
     defaultConfig {
         minSdk = 28
+        buildConfigField("String", "DEFAULT_MITM_PEM", "\"$defaultMitmPem\"")
         externalNativeBuild {
             cmake {
                 targets += "tekrootd"
                 abiFilters += listOf("arm64-v8a", "x86_64")
             }
         }
+    }
+    buildFeatures {
+        buildConfig = true
     }
     externalNativeBuild {
         cmake {

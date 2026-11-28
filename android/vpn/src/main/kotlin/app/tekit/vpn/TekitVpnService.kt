@@ -20,6 +20,7 @@ import app.tekit.mitm.BuiltinMitm
 import app.tekit.mitm.CertEntry
 import app.tekit.mitm.CertSource
 import app.tekit.mitm.MitmServer
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MockToggles
 import app.tekit.protocol.RpcException
@@ -94,19 +95,19 @@ class TekitVpnService : VpnService() {
             val uiDir = UiAssets.install(this)
             val config = DeviceConfigStore(this).read()
                 ?: throw RpcException(ErrorCode.BAD_REQUEST, "device is not configured")
-            if (config.mitm.certs.isEmpty()) {
-                throw RpcException(ErrorCode.BAD_REQUEST, "MITM certificate is not configured")
+            if (BuildConfig.DEFAULT_MITM_PEM.isEmpty()) {
+                throw RpcException(ErrorCode.INTERNAL, "the compiled MITM certificate is missing")
             }
             val apkDir = DeviceConfigStore.apkDir(this)
             val routes = BuiltinMitm.withApk(
-                config.download.host,
-                config.download.pathPrefix,
+                Endpoints.DOWNLOAD_HOST,
+                Endpoints.DOWNLOAD_PATH_PREFIX,
                 ApkFiles { md5 -> File(apkDir, "$md5.apk").takeIf { it.isFile } },
                 mocks = { readConfig()?.mocks ?: MockToggles() },
                 mockBody = MockAssets.reader(this),
                 v7Recorder = NetworkRecords(this)::recordV7,
             )
-            val certs = config.mitm.certs.map { CertEntry(it.hostPattern, CertSource.Pem(it.pem)) }
+            val certs = listOf(CertEntry("*." + Endpoints.NETWORK_HOST, CertSource.Pem(BuildConfig.DEFAULT_MITM_PEM)))
             val server = MitmServer(routes, certs)
             mitmServer = server
             val mitmPort = server.start()

@@ -63,7 +63,7 @@ internal data class AvailableApp(
         appId = appId,
         name = displayName?.takeIf { it.isNotBlank() } ?: name,
         packageName = packageName,
-        downloadUrl = downloadUrl ?: config.download.url(md5),
+        downloadUrl = downloadUrl ?: Endpoints.downloadUrl(md5),
         versionCode = versionCode,
         versionName = versionName,
         size = size,
@@ -85,7 +85,7 @@ internal data class AvailableApp(
                 md5 = app.md5,
                 signature = app.signature,
                 rating = app.rating,
-                downloadUrl = app.apkUrl ?: config.download.url(app.md5),
+                downloadUrl = app.apkUrl ?: Endpoints.downloadUrl(app.md5),
                 local = false,
             )
         }

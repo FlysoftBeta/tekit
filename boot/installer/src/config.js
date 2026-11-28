@@ -4,7 +4,7 @@
 // there are no command-line arguments. The whole appConfig object is copied into
 // the `deploy` section of the device's state/deploy.json (protocol.DeployInput);
 // catalogs may be empty (a device without a catalog is supported), while
-// download/mitm/mocks are optional and default to the App's compiled-in values
+// mocks are optional and default to the App's compiled-in values
 // when omitted.
 
 const fs = require('node:fs');
@@ -12,10 +12,7 @@ const path = require('node:path');
 
 const CONFIG_RELATIVE_PATH = path.join('data', 'config', 'installer.json');
 const CONFIG_FIELDS = new Set(['appConfig']);
-const APP_CONFIG_FIELDS = new Set(['catalogs', 'download', 'mitm', 'mocks']);
-const DOWNLOAD_FIELDS = new Set(['scheme', 'host', 'pathPrefix']);
-const MITM_FIELDS = new Set(['certs']);
-const CERT_FIELDS = new Set(['hostPattern', 'pem']);
+const APP_CONFIG_FIELDS = new Set(['catalogs', 'mocks']);
 const MOCK_FIELDS = new Set(['teaManage', 'userStrategy', 'devStrategy', 'wobSite', 'appSite']);
 
 function isObject(value) {
@@ -92,35 +89,6 @@ function normalizeCatalogs(raw) {
     return raw.map((value, index) => normalizeUrl(value, `config.appConfig.catalogs[${index}]`));
 }
 
-function normalizeDownload(raw) {
-    if (!isObject(raw)) throw new Error('config.appConfig.download 必须是 JSON 对象');
-    rejectUnknownFields(raw, DOWNLOAD_FIELDS, 'config.appConfig.download');
-    return {
-        scheme: stringValue(raw.scheme, 'config.appConfig.download.scheme'),
-        host: stringValue(raw.host, 'config.appConfig.download.host'),
-        pathPrefix: stringValue(raw.pathPrefix, 'config.appConfig.download.pathPrefix'),
-    };
-}
-
-function normalizeMitm(raw) {
-    if (!isObject(raw)) throw new Error('config.appConfig.mitm 必须是 JSON 对象');
-    rejectUnknownFields(raw, MITM_FIELDS, 'config.appConfig.mitm');
-    if (!Array.isArray(raw.certs)) {
-        throw new Error('config.appConfig.mitm.certs 必须是数组');
-    }
-    return {
-        certs: raw.certs.map((cert, index) => {
-            const field = `config.appConfig.mitm.certs[${index}]`;
-            if (!isObject(cert)) throw new Error(`${field} 必须是 JSON 对象`);
-            rejectUnknownFields(cert, CERT_FIELDS, field);
-            return {
-                hostPattern: stringValue(cert.hostPattern, `${field}.hostPattern`),
-                pem: stringValue(cert.pem, `${field}.pem`),
-            };
-        }),
-    };
-}
-
 function normalizeMocks(raw) {
     if (!isObject(raw)) throw new Error('config.appConfig.mocks 必须是 JSON 对象');
     rejectUnknownFields(raw, MOCK_FIELDS, 'config.appConfig.mocks');
@@ -138,8 +106,6 @@ function normalizeAppConfig(raw) {
     if (!isObject(raw)) throw new Error('config.appConfig 必须是 JSON 对象');
     rejectUnknownFields(raw, APP_CONFIG_FIELDS, 'config.appConfig');
     const appConfig = { catalogs: normalizeCatalogs(raw.catalogs) };
-    if (raw.download !== undefined) appConfig.download = normalizeDownload(raw.download);
-    if (raw.mitm !== undefined) appConfig.mitm = normalizeMitm(raw.mitm);
     if (raw.mocks !== undefined) appConfig.mocks = normalizeMocks(raw.mocks);
     return appConfig;
 }

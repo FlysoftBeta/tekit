@@ -34,7 +34,7 @@ SQLite 静态链接进 C，helper 不经过 `app_process`、不读 APK；helper 
 
 ## tekit 自身的条目
 
-tekit 在两个库的 `APP_INFO` 都有条目，`SHOW_HIDING=1`，并在 mdmstore 的 `HIDE_APP_DB` 中隐藏。self 记录由 `current/version.json`（versionCode/versionName/apkMd5/signature）+ 固定常量（appId 1922656、name tekit、package app.tekit、rating 5）+ `deploy.appConfig.download` 推导，不再需要单独的 self 配置。
+tekit 在两个库的 `APP_INFO` 都有条目，`SHOW_HIDING=1`，并在 mdmstore 的 `HIDE_APP_DB` 中隐藏。self 记录由 `current/version.json`（versionCode/versionName/apkMd5/signature）+ 固定常量（appId 1922656、name tekit、package app.tekit、rating 5）+ 编译进包的下载地址推导，不再需要单独的 self 配置。
 
 ## 安装与卸载
 
@@ -87,8 +87,8 @@ bootstrap 写库后、应用列表同步后、卸载后各发一次。
 
 ## 证书
 
-- AppConfig 可带多个 `MitmCert(hostPattern, pem)`；缺省时 App 使用编译进 APK 的默认证书。
-- MITM 按 SNI 选证书；boot network 对任意 SNI 返回同一张证书。
+- App/daemon 使用编译进包的证书（`develop/release/cert/iflytek.pem`），不是可配置项。
+- MITM 对 `*.changyan.com` 使用该证书；boot network 对任意 SNI 返回同一张证书。
 - Android 9 的 `SSLParameters` 没有 ALPN setter，MITM 捕获 `NoSuchMethodError` 后不宣告 ALPN，HTTP 客户端回退 HTTP/1.1。
 
 ## VPN 与 lockdown

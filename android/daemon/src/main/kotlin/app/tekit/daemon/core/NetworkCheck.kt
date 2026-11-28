@@ -1,6 +1,6 @@
 package app.tekit.daemon.core
 
-import app.tekit.protocol.AppConfig
+import app.tekit.daemon.BuildConfig
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.NetworkStatus
@@ -22,8 +22,8 @@ import javax.net.ssl.TrustManagerFactory
  * pinned TLS handshake doubles as "the interception is active".
  */
 internal object NetworkCheck {
-    fun check(config: AppConfig): NetworkStatus {
-        val certificate = selectCertificate(config)
+    fun check(): NetworkStatus {
+        val certificate = selectCertificate()
         val connection = try {
             URL(Endpoints.NETWORK_STATUS_URL).openConnection() as HttpsURLConnection
         } catch (failure: Exception) {
@@ -74,17 +74,15 @@ internal object NetworkCheck {
         }
     }
 
-    private fun selectCertificate(config: AppConfig): X509Certificate {
-        val entry = config.mitm.certs.firstOrNull { matches(it.hostPattern, Endpoints.NETWORK_HOST) }
-            ?: throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "the deployment input has no MITM certificate for ${Endpoints.NETWORK_HOST}",
-            )
+    /** Trust anchor: the first certificate of the PEM the boot network serves. */
+    private fun selectCertificate(): X509Certificate {
+        val pem = BuildConfig.DEFAULT_MITM_PEM.takeIf { it.isNotEmpty() }
+            ?: throw RpcException(ErrorCode.INTERNAL, "the compiled MITM certificate is missing")
         return try {
             CertificateFactory.getInstance("X.509")
-                .generateCertificate(ByteArrayInputStream(entry.pem.toByteArray(Charsets.UTF_8))) as X509Certificate
+                .generateCertificate(ByteArrayInputStream(pem.toByteArray(Charsets.UTF_8))) as X509Certificate
         } catch (failure: Exception) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "invalid MITM certificate: ${failure.message}", failure)
+            throw RpcException(ErrorCode.INTERNAL, "invalid compiled MITM certificate: ${failure.message}", failure)
         }
     }
 
@@ -97,12 +95,6 @@ internal object NetworkCheck {
         return SSLContext.getInstance("TLS").apply {
             init(null, factory.trustManagers, null)
         }
-    }
-
-    private fun matches(pattern: String, host: String): Boolean {
-        val folded = pattern.lowercase()
-        return folded == host.lowercase() ||
-            (folded.startsWith("*.") && host.lowercase().endsWith(folded.substring(1)))
     }
 
     private const val CONNECT_TIMEOUT_MS = 10_000

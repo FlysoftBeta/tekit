@@ -6,6 +6,9 @@ import app.tekit.protocol.WireJson
 import java.io.File
 import java.nio.charset.CharacterCodingException
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonObject
 
 /**
  * The App configuration after bootstrap. Owned by the App and read by the VPN service, including
@@ -20,10 +23,26 @@ class DeviceConfigStore(context: Context) {
         return try {
             WireJson.json.decodeFromString(AppConfig.serializer(), text)
         } catch (error: SerializationException) {
-            throw IllegalStateException("corrupt device config", error)
+            migrate(text) ?: throw IllegalStateException("corrupt device config", error)
         } catch (error: CharacterCodingException) {
             throw IllegalStateException("corrupt device config", error)
         }
+    }
+
+    /**
+     * Pre-0.16.8 configs still carried a `mitm` section. The certificate moved into the build, so
+     * dropping that one field yields a valid current config; anything else stays corrupt.
+     */
+    private fun migrate(text: String): AppConfig? = try {
+        val root = WireJson.json.parseToJsonElement(text).jsonObject
+        val migrated = JsonObject(root.filterKeys { it != "mitm" })
+        val config = WireJson.json.decodeFromJsonElement(AppConfig.serializer(), migrated)
+        save(config)
+        config
+    } catch (failure: IllegalArgumentException) {
+        null
+    } catch (failure: SerializationException) {
+        null
     }
 
     fun save(config: AppConfig) {

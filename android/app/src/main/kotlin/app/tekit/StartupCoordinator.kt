@@ -63,8 +63,7 @@ internal object StartupCoordinator {
     private suspend fun startVpnIfReady(context: Context) {
         if (VpnController.state.value !is VpnState.Stopped) return
         if (VpnController.consentIntent(context) != null) return
-        val config = ProductRuntime.config.value ?: return
-        if (config.mitm.certs.isEmpty()) return
+        ProductRuntime.config.value ?: return
         if (!profileValid(context)) return
         VpnController.start(context)
     }

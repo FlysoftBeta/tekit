@@ -163,18 +163,6 @@ data class AppListSyncResult(
 // ---------------------------------------------------------------------------------------------
 // Configuration (owned by the App at runtime; the deploy record only seeds it).
 
-/** Where MDM downloads are served from: `<scheme>://<host><pathPrefix><md5>.apk`. */
-@Serializable
-data class DownloadConfig(val scheme: String, val host: String, val pathPrefix: String) {
-    fun url(md5: String): String = "$scheme://$host$pathPrefix$md5.apk"
-}
-
-/** A TLS certificate (chain and PKCS#8 key in one PEM) plus the host pattern it is served for. */
-@Serializable
-data class MitmCert(val hostPattern: String, val pem: String)
-
-@Serializable
-data class MitmConfig(val certs: List<MitmCert>)
 
 /** Per-endpoint toggles for the network module's fixed mocks. */
 @Serializable
@@ -186,12 +174,13 @@ data class MockToggles(
     val appSite: Boolean = true,
 )
 
-/** App-side configuration; missing fields use these defaults. */
+/**
+ * App-side configuration; missing fields use these defaults. The MITM certificate and the MDM
+ * download location are compiled into the App and daemon build, not carried here.
+ */
 @Serializable
 data class AppConfig(
     val catalogs: List<String> = emptyList(),
-    val download: DownloadConfig = DownloadConfig("https", "api.changyan.com", "/tekit/apk/"),
-    val mitm: MitmConfig = MitmConfig(emptyList()),
     val mocks: MockToggles = MockToggles(),
 )
 

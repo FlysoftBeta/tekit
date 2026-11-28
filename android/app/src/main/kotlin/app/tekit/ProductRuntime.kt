@@ -6,8 +6,6 @@ import app.tekit.protocol.AppConfig
 import app.tekit.protocol.DeployPhase
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
-import app.tekit.protocol.MitmCert
-import app.tekit.protocol.MitmConfig
 import app.tekit.protocol.RpcException
 import app.tekit.vpn.DeviceConfigStore
 import kotlinx.coroutines.CompletableDeferred
@@ -56,7 +54,7 @@ object ProductRuntime {
                 Log.e(TAG, "Corrupt device config", failure)
                 null
             }
-            if (local != null) mutableConfig.value = withDefaults(local)
+            if (local != null) mutableConfig.value = local
             configLoaded.complete(Unit)
         }
         scope.launch {
@@ -88,19 +86,8 @@ object ProductRuntime {
     }
 
     private suspend fun save(config: AppConfig) {
-        val effective = withDefaults(config)
-        withContext(Dispatchers.IO) { store.save(effective) }
-        mutableConfig.value = effective
-    }
-
-    /** Certificates delivered by the deployment config win; the build-time default fills the gap. */
-    private fun withDefaults(config: AppConfig): AppConfig {
-        if (config.mitm.certs.isNotEmpty() || BuildConfig.DEFAULT_MITM_PEM.isEmpty()) return config
-        return config.copy(
-            mitm = MitmConfig(
-                listOf(MitmCert("*.changyan.com", BuildConfig.DEFAULT_MITM_PEM)),
-            ),
-        )
+        withContext(Dispatchers.IO) { store.save(config) }
+        mutableConfig.value = config
     }
 
     /** Adopts the installer-provided configuration once; afterwards the local file wins forever. */
@@ -113,7 +100,7 @@ object ProductRuntime {
             }
             return
         }
-        val config = withDefaults(input.appConfig)
+        val config = input.appConfig
         Log.i(TAG, "Adopted the deployment config with ${config.catalogs.size} catalog(s)")
         save(config)
     }

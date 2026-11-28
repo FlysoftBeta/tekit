@@ -64,16 +64,15 @@ boot/
 {
   "appConfig": {
     "catalogs": [],
-    "download": { "scheme": "https", "host": "api.changyan.com", "pathPrefix": "/tekit/apk/" },
     "mocks": { "teaManage": true, "userStrategy": true, "devStrategy": true, "wobSite": true, "appSite": true }
   }
 }
 ```
 
 `appConfig` 会原样写进设备 `state/deploy.json` 的 `deploy` 段（`protocol.DeployRecord` version 1，
-`deploy.appConfig` 为 `protocol.AppConfig`）。`catalogs` 可以为空（没有 catalog 也能安装）；`download`、`mitm`、
-`mocks` 可省略，省略时部署记录里就没有该字段，由 App 的编译默认值补齐。`mitm.certs` 是 bootnetwork 校验的
-信任锚，需要时填入 `*.changyan.com` 的 PEM（示例不含证书内容）。installer 不需要 server 地址，也不下载
+`deploy.appConfig` 为 `protocol.AppConfig`）。`catalogs` 可以为空（没有 catalog 也能安装）；`download`、
+`mocks` 可省略，省略时部署记录里就没有该字段，由 App 的编译默认值补齐。下载地址（`https://api.changyan.com/tekit/apk/`）是编译进包的固定常量，不是配置项。MITM 证书编译进 App/daemon 包
+（来自 `develop/release/cert/iflytek.pem`），不是配置项。installer 不需要 server 地址，也不下载
 APK；只读 `<data>/installer/update.tar.zst`（tekit-update 格式，与 App 自更新包相同）。
 
 ## 数据

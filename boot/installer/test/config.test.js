@@ -46,27 +46,17 @@ test('catalog urls are normalized and validated', () => {
     assert.throws(() => normalizeConfig(config({ catalogs: 'https://a.example' })), /catalogs/);
 });
 
-test('download, mitm and mocks are optional and strictly validated', () => {
+test('mocks are optional and strictly validated', () => {
     const full = normalizeConfig(
         config({
             catalogs: ['https://catalog.example/api/v1/manifest'],
-            download: { scheme: 'https', host: 'api.changyan.com', pathPrefix: '/tekit/apk/' },
-            mitm: { certs: [{ hostPattern: '*.changyan.com', pem: 'PEM' }] },
             mocks: { teaManage: false, userStrategy: true, devStrategy: true, wobSite: true, appSite: true },
         }),
     );
-    assert.deepEqual(full.appConfig.download, {
-        scheme: 'https',
-        host: 'api.changyan.com',
-        pathPrefix: '/tekit/apk/',
-    });
-    assert.equal(full.appConfig.mitm.certs[0].hostPattern, '*.changyan.com');
     assert.equal(full.appConfig.mocks.teaManage, false);
 
     assert.throws(() => normalizeConfig(config({ mocks: { bogus: true } })), /bogus/);
     assert.throws(() => normalizeConfig(config({ mocks: { teaManage: 1 } })), /teaManage/);
-    assert.throws(() => normalizeConfig(config({ mitm: { certs: 'x' } })), /certs/);
-    assert.throws(() => normalizeConfig(config({ download: { scheme: 1 } })), /download/);
 });
 
 test('top-level and appConfig unknown fields are rejected', () => {
@@ -76,15 +66,10 @@ test('top-level and appConfig unknown fields are rejected', () => {
     assert.throws(() => normalizeConfig([]), /JSON/);
 });
 
-test('the deployed example documents catalogs, download and mocks', () => {
+test('the deployed example documents catalogs and mocks', () => {
     const raw = JSON.parse(fs.readFileSync(EXAMPLE_PATH, 'utf8'));
     const normalized = normalizeConfig(raw);
     assert.deepEqual(normalized.appConfig.catalogs, []);
-    assert.deepEqual(normalized.appConfig.download, {
-        scheme: 'https',
-        host: 'api.changyan.com',
-        pathPrefix: '/tekit/apk/',
-    });
     assert.deepEqual(normalized.appConfig.mocks, {
         teaManage: true,
         userStrategy: true,

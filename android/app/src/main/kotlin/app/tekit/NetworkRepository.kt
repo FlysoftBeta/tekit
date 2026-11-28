@@ -79,7 +79,7 @@ internal class NetworkRepository(private val application: Application) {
         } catch (failure: IOException) {
             throw RpcException(ErrorCode.IO_ERROR, application.getString(R.string.apps_update_list_read_failed), failure)
         }
-        val text = fetchAppListResponse(config, body)
+        val text = fetchAppListResponse(body)
         val parsed = parsePayload(text)
         val compressed = compress(parsed.payload)
         Log.i(
@@ -94,8 +94,8 @@ internal class NetworkRepository(private val application: Application) {
      * Returns the raw OEM response. A valid bootnetwork status plus one passthrough frame wins;
      * any failure there means the bootnetwork is absent, so the origin is queried directly.
      */
-    private suspend fun fetchAppListResponse(config: AppConfig?, body: ByteArray): String {
-        val certificate = pinnedCertificate(config)
+    private suspend fun fetchAppListResponse(body: ByteArray): String {
+        val certificate = pinnedCertificate()
         if (certificate != null && probeBootNetwork(certificate)) {
             passthroughAppList(body, certificate)?.let { response ->
                 return String(response, Charsets.UTF_8)
@@ -337,12 +337,9 @@ internal class NetworkRepository(private val application: Application) {
         return output.toByteArray()
     }
 
-    /** Certificates from the App configuration, falling back to the compiled-in default. */
-    private fun pinnedCertificate(config: AppConfig?): X509Certificate? {
-        val entries = config?.mitm?.certs.orEmpty()
-        val pem = entries.firstOrNull { matchesHost(it.hostPattern, Endpoints.NETWORK_HOST) }?.pem
-            ?: BuildConfig.DEFAULT_MITM_PEM.takeIf { it.isNotEmpty() }
-            ?: return null
+    /** The MITM certificate is compiled into the App build. */
+    private fun pinnedCertificate(): X509Certificate? {
+        val pem = BuildConfig.DEFAULT_MITM_PEM.takeIf { it.isNotEmpty() } ?: return null
         val block = CERTIFICATE_BLOCK.find(pem) ?: return null
         return try {
             val der = java.util.Base64.getMimeDecoder().decode(block.groupValues[1])
@@ -354,11 +351,6 @@ internal class NetworkRepository(private val application: Application) {
         }
     }
 
-    private fun matchesHost(pattern: String, host: String): Boolean {
-        val folded = pattern.lowercase()
-        return folded == host.lowercase() ||
-            (folded.startsWith("*.") && host.lowercase().endsWith(folded.substring(1)))
-    }
 
     private fun pinnedClient(certificate: X509Certificate): OkHttpClient {
         val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply {

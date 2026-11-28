@@ -3,9 +3,6 @@ package app.tekit.e2e
 import android.content.Intent
 import app.tekit.MainActivity
 import app.tekit.protocol.AppConfig
-import app.tekit.protocol.DownloadConfig
-import app.tekit.protocol.MitmCert
-import app.tekit.protocol.MitmConfig
 import app.tekit.protocol.MockToggles
 import app.tekit.vpn.DeviceConfigStore
 import app.tekit.vpn.VpnController
@@ -35,12 +32,8 @@ import org.junit.runners.MethodSorters
 class VpnTest {
     @Test
     fun vpn10ConfiguresTheProductWithoutCatalogs() = runBlocking {
-        val pem = javaClass.getResourceAsStream("/e2e/certs/example.com-key.pem")!!
-            .use { it.readBytes().toString(Charsets.UTF_8) }
         val config = AppConfig(
             catalogs = emptyList(),
-            download = DownloadConfig("https", "api.changyan.com", "/tekit/apk/"),
-            mitm = MitmConfig(listOf(MitmCert("example.com", pem))),
             mocks = MockToggles(),
         )
         DeviceConfigStore(appContext).save(config)

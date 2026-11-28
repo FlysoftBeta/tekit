@@ -70,10 +70,10 @@ internal class Tekboot(
             return
         }
 
-        val self = SelfRecord.forBootstrap(manifest, deploy.appConfig.download)
+        val self = SelfRecord.forBootstrap(manifest)
         // rootd is the only way to run the MDM helpers; bring it up first.
         runtime.rootd.client()
-        val network = NetworkCheck.check(deploy.appConfig)
+        val network = NetworkCheck.check()
         Log.i(TAG, "the boot network answered as ${network.role} v${network.version}")
         runtime.deploy.writeStatus(DeployPhase.NETWORK_CHECKED)
 

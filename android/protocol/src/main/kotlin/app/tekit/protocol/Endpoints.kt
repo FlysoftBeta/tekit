@@ -82,6 +82,14 @@ object Endpoints {
     const val PRIVATE_API_PATH = "/edeb7378-8a9a-4d61-9ab3-569b84d9d37b"
     const val NETWORK_PRIVATE_PORT = 44752
     const val NETWORK_HOST = "api.changyan.com"
+
+    /** MDM APK download location; compiled in, never configured. */
+    const val DOWNLOAD_SCHEME = "https"
+    const val DOWNLOAD_HOST = NETWORK_HOST
+    const val DOWNLOAD_PATH_PREFIX = "/tekit/apk/"
+
+    fun downloadUrl(md5: String): String = "$DOWNLOAD_SCHEME://$DOWNLOAD_HOST$DOWNLOAD_PATH_PREFIX$md5.apk"
+
     const val NETWORK_STATUS_URL = "https://$NETWORK_HOST:$NETWORK_PRIVATE_PORT$PRIVATE_API_PATH/status"
     const val NETWORK_PASSTHROUGH_URL = "wss://$NETWORK_HOST:$NETWORK_PRIVATE_PORT$PRIVATE_API_PATH/passthrough"
     const val NETWORK_STATUS_REQUIRED_NETWORK = "tekit"

@@ -84,10 +84,10 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 
 ## 配置
 
-- `AppConfig`：`catalogs`、`download`、`mitm`、`mocks`。
+- `AppConfig`：`catalogs`、`download`、`mocks`。
 - 持久化在 device-protected storage 的 `files/device.json`，是唯一 source of truth。
 - 本地没有配置时，从 `systemd.deployConfig` 取 `DeployInput.appConfig` 采纳一次并持久化；之后不再被覆盖。bootstrap 完成后 deploy 段被清除，`deployConfig` 返回 NOT_FOUND 属正常。
-- 默认 download 与 MITM 证书编译进 APK。
+- 默认 download 与 MITM 证书编译进 APK；证书不是配置项。
 
 ## 激活
 

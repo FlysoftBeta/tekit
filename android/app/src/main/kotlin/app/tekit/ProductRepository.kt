@@ -1,6 +1,7 @@
 package app.tekit
 
 import android.app.Application
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.AppConfig
 import app.tekit.protocol.Catalog
 import app.tekit.protocol.CatalogApp
@@ -82,7 +83,7 @@ internal class ProductRepository(private val application: Application) {
         }
 
         val url = available.downloadUrl
-            ?: config.download.url(available.md5)
+            ?: Endpoints.downloadUrl(available.md5)
         val temp = directory.resolve("${available.md5}.apk.tmp")
         try {
             val request = Request.Builder().url(url.toHttpUrl()).build()

@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 
-const { DOWNLOAD, MITM, SELF_PACKAGE, VPN_PACKAGES, selfAppDownloadUrl } = require('./constants');
+const { SELF_PACKAGE, VPN_PACKAGES, selfAppDownloadUrl } = require('./constants');
 const { AppError, unauthorized, forbidden, notFound } = require('./errors');
 const Http = require('./http');
 const Wire = require('./wire');
@@ -154,8 +154,6 @@ function effectiveConfig(config, device) {
         serverUrl: config.publicUrl,
         token: device.token,
         selfPackage: SELF_PACKAGE,
-        download: DOWNLOAD,
-        mitm: MITM,
         vpnPackages: VPN_PACKAGES,
     };
 }
