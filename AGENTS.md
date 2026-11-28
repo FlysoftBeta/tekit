@@ -35,6 +35,16 @@
 
 - 目录：`android/`（Gradle 工程：`protocol` 协议与 RPC、`hidden-api` 隐藏 API 编译桩、`bridge` App↔teksystemd AIDL、`activation` App 与 tekadbd 共用的工程模式激活逻辑、`daemon` 的 Kotlin teksystemd/tekadbd/帮助进程与 `src/main/cpp` 静态 C tekrootd/tekfiled、`mitm` 路由表与 MITM、`mihomo` Go 内核与 JNI、`vpn` VpnService、`app` Compose App）、`boot/`（pnpm workspace：`catalog`、`network`、`installer` 三个独立 Node.js 项目，Vite 打包）、`mock/`（network 模块的固定 mock 响应）、`data/`（运行时配置与 catalog 数据，与代码/发布包分离）、`docs/`（设计文档）、`tools/`（构建与 Codex 委派）。
 - `docs/` 只放设计文档：设计意图、具体实现、子系统架构与被否决方案。不写开发日志、进度、测试通过数。改代码时同步改对应文档；文档描述现状，不追加历史。
+
+### 文档要求
+
+- **只写现状，不写历史叙事**：不写“不再/以前/旧方案不…”这类否定对比；直接说明现在做什么。只有真正保留的兼容路径才注明用途。
+- **写前对照代码**：字段与协议、配置 schema、文件路径与权限、阶段名、进程/角色名、构建测试命令，都以当前代码和产物为准，不凭印象。
+- **配置项同步所有位置**：删除/新增配置字段时，同步 protocol、installer/catalog/network、`data/config.examples/`、各 README 与 AGENTS；示例必须是代码实际接受的形状。
+- **同一事实全仓一致**：同一路径、阶段列表、命令、限制等出现在多个文档时全部同步；改前先 grep 全仓，确认没有旧字段、旧版本号、旧进程名、旧 API 的残留。
+- **进程名与角色名不同要写明**，例如 MDM helper 是协议角色名，实际进程是 `tekrootd`。
+- **构建与测试命令必须完整可执行**，并写明前置条件（例如 boot 测试会先生成 mock/证书模块，需要 `develop/release/cert/iflytek.pem`）。
+- **不写会过期的内容**：版本号、编号、大小上限、目录树等硬事实必须与代码或构建产物核对；目录/文件用相对链接，新增或删除文档时更新 `docs/architecture.md` 的文档索引。
 - 私有构建物放 `develop/release`：`cert/`（TLS 证书）、`keystore/`（Android 签名）、`keystore.properties`、`out/`（构建输出）；整个目录不提交。
 - 过程记录、实验证据放 `develop/tmp/`，不提交。
 
