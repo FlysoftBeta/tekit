@@ -152,8 +152,7 @@ object TekAdbdMain {
         val process = try {
             ProcessBuilder("/system/bin/am", "start", "-W", "-n", component)
                 .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
-                .redirectOutput(ProcessBuilder.Redirect.to(File("/dev/null")))
-                .redirectError(ProcessBuilder.Redirect.to(File("/dev/null")))
+                .redirectErrorStream(true)
                 .start()
         } catch (failure: IOException) {
             throw RpcException(ErrorCode.INTERNAL, "could not run am start: ${failure.message}", failure)
@@ -169,10 +168,16 @@ object TekAdbdMain {
             process.destroyForcibly()
             throw RpcException(ErrorCode.TIMEOUT, "am start -W did not finish within ${AM_TIMEOUT_MS / 1000}s")
         }
+        val output = try {
+            process.inputStream.bufferedReader().readText().trim()
+        } catch (failure: IOException) {
+            ""
+        }
+        if (output.isNotEmpty()) Log.i(TAG, "am start -W: $output")
         if (process.exitValue() != 0) {
             throw RpcException(
                 ErrorCode.INTERNAL,
-                "am start -W exited with ${process.exitValue()}; is ${Endpoints.ENGINEER_MODE_PACKAGE} installed?",
+                "could not start engineering mode ($component): ${output.ifBlank { "am exit ${process.exitValue()}" }}",
             )
         }
     }

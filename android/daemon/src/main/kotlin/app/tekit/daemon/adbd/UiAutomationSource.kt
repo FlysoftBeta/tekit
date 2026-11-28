@@ -1,5 +1,11 @@
 package app.tekit.daemon.adbd
 
+import android.accessibilityservice.AccessibilityService
+import android.app.UiAutomation
+import android.content.Context
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
 import app.tekit.activation.AccessibilityUiNode
 import app.tekit.activation.ActivationProgress
 import app.tekit.activation.ActivationStep
@@ -9,11 +15,6 @@ import app.tekit.activation.UiNode
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
-import android.accessibilityservice.AccessibilityService
-import android.app.UiAutomation
-import android.content.Context
-import android.os.SystemClock
-import android.util.Log
 import java.lang.reflect.InvocationTargetException
 
 /** Adapts the UiAutomation window to the node interface shared with the App's AccessibilityService. */
@@ -26,9 +27,15 @@ internal class UiAutomationSource(private val automation: UiAutomation) : RootSo
 }
 
 /**
- * Creates and connects a system `UiAutomation` through reflection. The class is a system API and
- * therefore absent from the public android.jar; both the constructor and `connect` grew overloads
- * over the platform versions, so the wider variant is tried first.
+ * Creates and connects the platform accessibility client (`android.app.UiAutomation`). This is not
+ * the `uiautomator` test framework: it is the system API that speaks the accessibility protocol and
+ * is the only way a shell-uid process can read and act on another app's window before tekit is
+ * installed. Its constructor changed over platform versions:
+ *
+ * - Android 9: `UiAutomation(Looper, IUiAutomationConnection)` with a locally created
+ *   `UiAutomationConnection` (uid 2000 holds `RETRIEVE_WINDOW_CONTENT`, which is what the
+ *   accessibility service checks);
+ * - Android 10+: `UiAutomation(Context, int flags)`.
  */
 internal object UiAutomationFactory {
     fun create(context: Context): UiAutomation {
@@ -44,17 +51,57 @@ internal object UiAutomationFactory {
     }
 
     private fun instantiate(type: Class<*>, context: Context): Any {
-        val constructor = try {
-            type.getDeclaredConstructor(Context::class.java, Int::class.javaPrimitiveType).apply { isAccessible = true }
-        } catch (failure: NoSuchMethodException) {
-            try {
-                type.getDeclaredConstructor(Context::class.java).apply { isAccessible = true }
-            } catch (fallbackFailure: NoSuchMethodException) {
-                throw RpcException(ErrorCode.INTERNAL, "UiAutomation has no usable constructor", fallbackFailure)
-            }
+        createLegacy(type)?.let { return it }
+        createModern(type, context)?.let { return it }
+        throw RpcException(
+            ErrorCode.INTERNAL,
+            "UiAutomation has no usable constructor: " +
+                type.declaredConstructors.joinToString { constructor ->
+                    constructor.parameterTypes.joinToString(prefix = "(", postfix = ")") { it.simpleName }
+                },
+        )
+    }
+
+    /** Android 9: a local connection object supplies the accessibility registration. */
+    private fun createLegacy(type: Class<*>): Any? {
+        val connection = try {
+            val connectionType = Class.forName("android.app.UiAutomationConnection")
+            connectionType.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        } catch (failure: ReflectiveOperationException) {
+            return null
         }
-        return checkNotNull(invoke("could not create UiAutomation") { constructor.newInstance(context, 0) }) {
-            "UiAutomation constructor returned null"
+        val interfaceType = try {
+            Class.forName("android.app.IUiAutomationConnection")
+        } catch (failure: ClassNotFoundException) {
+            return null
+        }
+        return construct(
+            type,
+            arrayOf<Class<*>>(Looper::class.java, interfaceType),
+            arrayOf<Any?>(Looper.getMainLooper(), connection),
+        )
+    }
+
+    /** Android 10+: the platform creates the connection internally. */
+    private fun createModern(type: Class<*>, context: Context): Any? =
+        construct(
+            type,
+            arrayOf<Class<*>>(Context::class.java, Int::class.javaPrimitiveType!!),
+            arrayOf<Any?>(context, 0),
+        ) ?: construct(type, arrayOf<Class<*>>(Context::class.java), arrayOf<Any?>(context))
+
+    private fun construct(type: Class<*>, parameterTypes: Array<Class<*>>, arguments: Array<Any?>): Any? {
+        val constructor = try {
+            type.getDeclaredConstructor(*parameterTypes).apply { isAccessible = true }
+        } catch (failure: NoSuchMethodException) {
+            return null
+        }
+        return try {
+            constructor.newInstance(*arguments)
+        } catch (failure: InvocationTargetException) {
+            throw translate("could not create UiAutomation", failure.targetException)
+        } catch (failure: ReflectiveOperationException) {
+            throw RpcException(ErrorCode.INTERNAL, "could not create UiAutomation: ${failure.message}", failure)
         }
     }
 
@@ -106,7 +153,8 @@ internal class UiAutomationDriver(private val context: Context) {
                 if (progress.step == ActivationStep.DONE || progress.step == ActivationStep.FAILED) return progress
                 Thread.sleep(TICK_MS)
             }
-            return automator.fail("the engineering-mode UI did not complete within ${DEADLINE_MS / 1000}s")
+            val stuck = progress.message?.let { " (${progress.step}: $it)" } ?: " (${progress.step})"
+            return automator.fail("the engineering-mode UI did not complete within ${DEADLINE_MS / 1000}s$stuck")
         } finally {
             disconnect(automation)
         }

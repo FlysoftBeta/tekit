@@ -66,7 +66,10 @@ installer 只读 `data/config/installer.json`：
 1. `UserManager.isUserUnlocked` 为 false 时等待解锁。
 2. 读 `state/deploy.json`：阶段不是 `starting/launching` 就直接退出；否则把 status 改为 `launching`（read-modify-write，保留 `deploy` 段）。
 3. `am start -W com.sprd.engineermode/.EngineerModeActivity`。
-4. 通过反射获得 `android.app.UiAutomation`（系统 API）并 `connect()`，用它与 App 激活共用的 `EngineerModeAutomator` 完成：
+4. 通过反射获得 `android.app.UiAutomation`（系统 API）并 `connect()`：Android 9 使用
+   `UiAutomation(Looper, IUiAutomationConnection)` + 本地 `UiAutomationConnection`（uid 2000 持有
+   `RETRIEVE_WINDOW_CONTENT`），Android 10+ 使用 `UiAutomation(Context, int)`。然后与 App 激活共用的
+   `EngineerModeAutomator` 完成：
    - 点击 `DEBUG&LOG`；
    - 点击 `Adb Shell`；
    - 在输入框写入固定短命令 `sh /data/local/tmp/tekit/current/teksystemd boot`，回读校验（失败重试与逐字符修复）；
