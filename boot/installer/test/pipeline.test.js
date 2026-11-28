@@ -25,6 +25,7 @@ const {
     REMOTE_SYSTEMD,
     REMOTE_TOKEN,
     REMOTE_VERSION,
+    STOP_STALE_TEKADBD_COMMAND,
     TEKADBD_MAIN,
     TEKADBD_START_COMMAND,
     createToken,
@@ -334,6 +335,7 @@ test('run pushes the update package files, the token and the deploy record', asy
     }
 
     assert.equal(fake.commands.filter((value) => value === TEKADBD_START_COMMAND).length, 1);
+    assert.equal(fake.commands.filter((value) => value === STOP_STALE_TEKADBD_COMMAND).length, 1);
     assert.ok(fake.commands.every((value) => !value.includes('am start')));
     assert.ok(fake.commands.every((value) => !value.includes('uiautomator')));
     assert.deepEqual(fake.commands.filter((value) => value.includes(REMOTE_BACKUP_DIR)), []);

@@ -41,6 +41,8 @@ const TEKADBD_MAIN = 'app.tekit.daemon.adbd.TekAdbdMain';
 const TEKADBD_START_COMMAND =
     `nohup app_process -Djava.class.path=${REMOTE_APK} /system/bin --nice-name=tekadbd ` +
     `${TEKADBD_MAIN} </dev/null >/dev/null 2>&1 &`;
+const STOP_STALE_TEKADBD_COMMAND =
+    `pkill -f ${TEKADBD_MAIN} 2>/dev/null || true`;
 
 function log(message) {
     console.log(`[installer] ${message}`);
@@ -239,6 +241,14 @@ async function pushRelease(adb, stage, { logger = log } = {}) {
     await pushFile(adb, path.join(stage, 'deploy.json'), REMOTE_DEPLOY);
 }
 
+/** Cleans up a helper left over from an interrupted earlier deployment. */
+async function stopStaleTekadbd(adb, logger = log) {
+    const result = await adb.shell(STOP_STALE_TEKADBD_COMMAND, { timeoutMs: 15_000 });
+    if (result.code !== 0) {
+        logger(`清理旧 tekadbd 失败（忽略）: ${(result.stderr || result.stdout || '').trim()}`);
+    }
+}
+
 /** Starts tekadbd from the pushed APK; it drives the engineering-mode UI. */
 async function startTekadbd(adb, logger = log) {
     logger('启动 tekadbd');
@@ -308,6 +318,7 @@ async function run(config, options = {}) {
         updatePackage.dispose?.();
     }
 
+    await stopStaleTekadbd(adb, logger);
     await startTekadbd(adb, logger);
 
     const timeoutMs = options.deployTimeoutMs ?? DEPLOY_TIMEOUT_SEC * 1000;
@@ -342,6 +353,7 @@ module.exports = {
     REMOTE_SYSTEMD,
     REMOTE_TOKEN,
     REMOTE_VERSION,
+    STOP_STALE_TEKADBD_COMMAND,
     TEKADBD_MAIN,
     TEKADBD_START_COMMAND,
     backupDeployRecord,
@@ -355,6 +367,7 @@ module.exports = {
     readDeviceToken,
     run,
     startTekadbd,
+    stopStaleTekadbd,
     updateArchivePath,
     waitForSingleDevice,
 };

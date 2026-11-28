@@ -1,9 +1,11 @@
 package app.tekit
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Path
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
@@ -42,6 +44,7 @@ internal object EngineerModeActivation {
     private const val ENGINEER_PACKAGE = "com.sprd.engineermode"
     private const val ENGINEER_ACTIVITY = "$ENGINEER_PACKAGE.EngineerModeActivity"
     private const val TIMEOUT_MS = 30_000L
+    private const val TAP_DURATION_MS = 50L
 
     private val mutableState = MutableStateFlow(ActivationState())
     val state: StateFlow<ActivationState> = mutableState.asStateFlow()
@@ -58,6 +61,16 @@ internal object EngineerModeActivation {
 
         override fun pressHome(): Boolean =
             service?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME) == true
+
+        /** Engineering-mode list rows are not clickable; an accessibility service may inject taps. */
+        override fun tap(x: Int, y: Int): Boolean {
+            val current = service ?: return false
+            val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0, TAP_DURATION_MS))
+                .build()
+            return current.dispatchGesture(gesture, null, null)
+        }
     }
 
     fun refreshEnabled(context: Context) {

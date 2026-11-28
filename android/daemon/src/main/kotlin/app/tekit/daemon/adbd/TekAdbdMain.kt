@@ -98,13 +98,13 @@ object TekAdbdMain {
         store.writeStatus(DeployPhase.LAUNCHING)
         val progress = try {
             startEngineerMode()
-            driveAutomation(system)
+            driveAutomation()
         } catch (failure: RpcException) {
             failSafely(store, failure.message ?: failure.code.name)
             throw failure
         }
         if (progress.step != ActivationStep.DONE) {
-            failSafely(store, progress.message ?: "the engineering-mode automation failed")
+            failSafely(store, progress.message?.take(MAX_DETAIL_CHARS) ?: "the engineering-mode automation failed")
             return
         }
         awaitTakeover(store)
@@ -182,11 +182,11 @@ object TekAdbdMain {
         }
     }
 
-    private fun driveAutomation(system: SystemContext): ActivationProgress {
+    private fun driveAutomation(): ActivationProgress {
         // UiAutomation is thread-confined: connect and the polling loop stay on this one thread.
         val executor = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "tekadbd-automation") }
         try {
-            val task = executor.submit(Callable { UiAutomationDriver(system.context).drive() })
+            val task = executor.submit(Callable { UiAutomationDriver().drive() })
             return task.get(AUTOMATION_DEADLINE_MS, TimeUnit.MILLISECONDS)
         } catch (failure: TimeoutException) {
             throw RpcException(ErrorCode.TIMEOUT, "the engineering-mode automation did not return in time", failure)
@@ -207,4 +207,7 @@ object TekAdbdMain {
     private const val AUTOMATION_DEADLINE_MS = 75_000L
     private const val TAKEOVER_TIMEOUT_MS = 120_000L
     private const val TAKEOVER_POLL_MS = 500L
+
+    /** The deploy record is strict JSON; visible-label dumps are informative but must stay small. */
+    private const val MAX_DETAIL_CHARS = 1200
 }
