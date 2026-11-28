@@ -73,7 +73,7 @@ exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tek
 
 ## bootstrap
 
-见 [引导安装](bootstrap.md)。要点：installer 推 `current/` 与 `state/` 后启动 `tekadbd`；tekadbd 用 UiAutomation 驱动工程模式 UI，把 `sh .../teksystemd boot` 送进 Adb Shell；tekboot 先做 bootnetwork 证书固定校验，再写两个 MDM 库、广播刷新、`silentInstall`、启动 App；App 采纳配置后调 `systemd.deployComplete` 收尾。不再使用 uiautomator，也没有临时安装的 bootstrap APK。
+见 [引导安装](bootstrap.md)。要点：installer 推 `current/` 与 `state/` 后启动 `tekadbd`；tekadbd 用 UiAutomation 驱动工程模式 UI，把 `sh .../teksystemd boot` 送进 Adb Shell；tekboot 先做 bootnetwork 证书固定校验，再写两个 MDM 库、广播刷新、`silentInstall`、启动 App；App 采纳配置后调 `systemd.deployComplete` 收尾。
 
 ## App 与 teksystemd
 
@@ -141,5 +141,4 @@ node build.js all
 
 - Android 9（SDK 28）是 minSdk 和目标兼容基线；隐藏 API 按 API 级别分支。
 - 只依赖 UID/DAC 与 Capability；不写 SELinux 策略，也不依赖 SELinux 的放行或拦截。
-- 设备端运行期没有 adb daemon；adb 只在 bootstrap 期间由 installer 使用，tekadbd 由它启动后即退出。
 - 部署文件只在 `/data/local/tmp/tekit/` 下；`state/` 只含部署状态、临时状态与通信凭据。

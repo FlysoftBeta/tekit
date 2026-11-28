@@ -23,11 +23,10 @@
 - tekit 是 Android 玩机工具箱：Jetpack Compose App + 一个 Kotlin 系统守护进程 + 一个静态 C root 守护进程 + 一个 shell 侧 bootstrap 助手 + setuid 数据库帮助进程。目标系统 SELinux 为 Permissive；实现只依赖 UID/DAC 与 Capability，不为 SELinux 写策略或绕行。
 - `tek*d` 按权限级别划分；`teksystemd` 的职责按 entrypoint 划分：
   - `teksystemd`（Kotlin，`app_process`，uid 1000）：系统侧决策中心。entrypoint：`tekboot`（部署期，`app.tekit.daemon.boot.TekbootMain`）与 `tekdaemon`（运行期，`app.tekit.daemon.daemon.TekdaemonMain`）；两者共用 core。**所有 Android Permission 相关工作都在这里**（system Context + hidden API）：无障碍/AppOps/always-on VPN/assistant/广播/绑定 OEM 服务/启动 App/重启。`tekdaemon` 自己不持久化状态，App 是运行期状态的 source of truth。
-  - `tekadbd`（Kotlin，`app_process`，uid 2000，不装 APK）：由 installer 用 `adb shell` 启动的 bootstrap 助手，用系统 `UiAutomation` 驱动工程模式 UI，把 `sh .../teksystemd boot` 送进 Adb Shell；与 App 激活共用 `android/activation` 的 `EngineerModeAutomator`。不使用 uiautomator。
+  - `tekadbd`（Kotlin，`app_process`，uid 2000）：由 installer 用 `adb shell` 启动的 bootstrap 助手，用系统 `UiAutomation` 驱动工程模式 UI，把 `sh .../teksystemd boot` 送进 Adb Shell；与 App 激活共用 `android/activation` 的 `EngineerModeAutomator`。
   - `tekrootd`（静态 C，uid 0，只依赖 CAP_SETUID）：由 teksystemd 经工程模式 `cmd_skt` 拉起，长期驻留、允许 teksystemd 重连；**只做文件/DAC 工作**：文件操作、fork/setuid 出 filed/MDM helper、转发 helper 帧。不调用任何 Android 系统服务，不执行 settings/appops/am/reboot。
   - `tekfiled`（静态 C，uid 2000）：`/data/local/tmp/tekit` 下的文件操作。
-  - `tekmdmstored` / `tekmdmserviced`（native helper，对应 OEM MDM 包 UID）：`tekrootd` fork 自身并 setuid，SQLite 直接链入 C，只操作自己包的数据库；不经过 `app_process`，不读 APK。
-- 设备端运行期没有 adb daemon。adb 只在 bootstrap 阶段由 host installer 使用；系统不能自由安装 APK，因此 bootstrap 不使用任何临时 APK。
+  - `tekmdmstored` / `tekmdmserviced`（native helper，对应 OEM MDM 包 UID）：`tekrootd` fork 自身并 setuid，SQLite 直接链入 C，只操作自己包的数据库。
 - `state/` 只有部署状态（`deploy.json`，含 installer 的 deploy 种子与 status；交接完成后 deploy 段清空）、自更新临时状态（`update.json`）、通信凭据（`token`）与短命上传文件；**没有配置**。跨版本状态格式变化必须先备份到 `state/backup/`，可回滚。
 - 不追求 capability-based 等过度抽象的权限模型；能力按角色划分的固定 RPC 方法。
 - 工程模式 `cmd_skt` 协议保持可替换；拉起方式不在仓库内实现。
@@ -46,10 +45,3 @@
 - 迭代时只跑相关模块的编译与测试，完整构建在一批结束时跑一次。
 - 模拟器端到端验证用 AVD `tekit36`（android-36 google_apis x86_64，默认 `emulator-5556`）跑 `"C:\Program Files\Git\bin\bash.exe" tools/e2e/run.sh`（PowerShell 里的 `bash` 可能是 WSL，不能直接用）：构建安装 App 与 androidTest APK、用 test APK 的 `FakeCmdSkt` 模拟工程模式命令服务、按场景起停 daemon、逐场景输出 PASS/FAIL；不要动其他 AVD。默认 non-interactive，不使用 Computer Use 抢鼠标、键盘或切窗口。OEM MDM/工程模式/网络劫持/tekadbd 的 UiAutomation 只在真机验证。
 - Python 用 `C:\src\depot_tools\python3.bat`；不用 WindowsApps 空别名。
-
-## 委派（Codex）
-
-- UI/UX 设计与架构设计之外的探索类、实现类任务可以直接交给 Codex；UI/UX 与架构设计由主对话完成。
-- 委派时：主对话负责架构设计、接口契约、取舍、拆分、审阅、集成与 commit，不把核心架构决策委派出去；`docs/` 由主对话亲自撰写。用法、提示写法、并行与审阅要点见 [tools/codex/README.md](tools/codex/README.md)。
-- 模型用 `gpt-6.2-sol`，使用 ChatGPT 桌面版自带的 Codex CLI（`tools/codex/run.sh` 自动定位）；不要升级或改用 PATH 上的旧 CLI。
-- 不频繁询问进度；有独立工作继续推进，等待使用合理长超时，不忙轮询。

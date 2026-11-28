@@ -6,8 +6,7 @@
 
 1. tekit 没有 launcher 图标，长按 Home 打开自己的 assistant 抽屉；抽屉提供应用启动和 tekit 控制台入口。
 2. tekit 不在 OEM 应用商店出现；用户从 assistant 进入管理界面。
-3. 工程模式激活可靠：bootstrap 由 tekadbd、运行期由 App 的 AccessibilityService 驱动，二者共用同一套 `EngineerModeAutomator`；不再使用外部 uiautomator。
-4. 以上能力不依赖 adb 常驻；adb 只在 bootstrap 阶段由 installer 使用。
+3. 工程模式激活可靠：bootstrap 由 tekadbd、运行期由 App 的 AccessibilityService 驱动，二者共用同一套 `EngineerModeAutomator`。
 
 ## assistant
 
@@ -39,8 +38,6 @@ tekit 的 MDM 条目在 tekboot 阶段写入：
 - **App**（已安装）：`EngineerModeActivation` 用 `AccessibilityService.rootInActiveWindow` 适配，输入 `sh /data/local/tmp/tekit/current/teksystemd daemon`。
 
 两者都由调用方负责打开 `com.sprd.engineermode/.EngineerModeActivity`、轮询 `tick()` 与超时/失败上报。tekadbd 另负责把 `state/deploy.json` 的 status 从 `starting` 推进到 `launching` 并在失败时写 `failed`。
-
-系统不能自由安装 APK，因此 bootstrap 不使用任何临时 APK；工程模式 UI 注入也不经过 uiautomator。
 
 ## 权限与边界
 

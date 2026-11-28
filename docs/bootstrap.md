@@ -59,14 +59,13 @@ installer 只读 `data/config/installer.json`：
        "deploy": { "appConfig": { ... } },
        "status": { "phase": "starting", "detail": "installer deployed", "updatedAt": 0 } }
      ```
-5. 启动 tekadbd（不安装 APK，用推送上来的 APK 作为 classpath）：
+5. 启动 tekadbd（用推送上来的 APK 作为 app_process classpath）：
    ```text
    nohup app_process -Djava.class.path=/data/local/tmp/tekit/current/tekit.apk \
        /system/bin --nice-name=tekadbd app.tekit.daemon.adbd.TekAdbdMain \
        </dev/null >/dev/null 2>&1 &
    ```
 6. 每 1s 轮询 `state/deploy.json`：`launching / network_checked / mdm_written / installing / app_installed` 继续；`complete` 成功退出；`failed` 带 detail 报错；总超时 1800s。
-7. 不重启设备、不轮询白名单、不启动 adb daemon、不 `am start` App、不使用 uiautomator。
 
 ## tekadbd（uid 2000，bootstrap 专用）
 
@@ -84,7 +83,6 @@ installer 只读 `data/config/installer.json`：
      不把 click/tap 的返回值当作成功。
 5. 轮询 `state/deploy.json` 直到 phase 不再是 `launching`（tekboot 已接管）或超时；失败/超时写 `failed` 并退出。
    - 工程模式的行在无障碍树里通常不可点击（`Adb shell` 是 TextView 套在非 clickable 的容器里），所以没有可点击祖先时按节点 bounds 中心注入一次点击：tekadbd 用 `UiAutomation.injectInputEvent`，App 激活用 `AccessibilityService.dispatchGesture`。
-6. 不使用 uiautomator，也不安装任何临时 APK（系统本来就不允许自由装 APK）。
 
 ## tekboot（uid 1000）
 

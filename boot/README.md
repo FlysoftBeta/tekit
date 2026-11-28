@@ -116,8 +116,7 @@ network 的 mock 数据编译进 bundle，运行时不读 `data/`。
   `deploy.json` 先备份到 `state/backup/installer-<ts>/`）→ push `current/` 四文件、`state/token`、
   `state/deploy.json`（phase=starting）→ `adb shell` 用推送上来的 APK 以 `app_process` 启动 tekadbd →
   每 1s 轮询 `state/deploy.json`：`launching/network_checked/mdm_written/installing/app_installed` 继续，
-  `complete` 退出，`failed` 带 detail 报错，1800s 超时。不 `am start` App、不重启设备、不轮询白名单、
-  不启动 adb daemon、不使用 uiautomator、不推送 `bootstrap.sh`/`ui.jar`/`ui.xml`。
+  `complete` 退出，`failed` 带 detail 报错，1800s 超时。
 
 ## 构建发布
 
