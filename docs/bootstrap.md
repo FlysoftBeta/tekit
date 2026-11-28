@@ -94,7 +94,7 @@ installer 只读 `data/config/installer.json`：
 
 1. `starting`：等待解锁（若尚未解锁）。
 2. `launching`：tekadbd 已完成注入（由 tekadbd 写）。
-3. `network_checked`：确保 `tekrootd` 在线：每次拉起前都重新 `setprop persist.sys.cmdservice.enable enable`（`cmd_skt` 命令通道是一次性的，关闭后必须重新 arm），发送 `nohup tekrootd --token … --apk … &` 后以 200ms 间隔重试连接 `tekrootd` 抽象 socket，最长等待 10s；确认在线后做 bootnetwork 校验：
+3. `network_checked`：确保 `tekrootd` 在线：每次拉起前都重新 `setprop persist.sys.cmdservice.enable enable`（`cmd_skt` 命令通道是一次性的，关闭后必须重新 arm），发送 `nohup tekrootd --token … &` 后以 200ms 间隔重试连接 `tekrootd` 抽象 socket，最长等待 10s；确认在线后做 bootnetwork 校验：
    `GET https://api.changyan.com:44752/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status`，TLS 用 `deploy.appConfig.mitm.certs` 中匹配 `api.changyan.com` 的证书做固定校验，要求 `network=tekit`。失败即 `failed`（DNS/TLS 劫持没生效或对端是源站）。
 4. `mdm_written`：self MDM 记录由 `current/version.json` + 固定常量 + `deploy.appConfig.download` 推导；`tekmdmstored`/`tekmdmserviced` 以增量 `sync`（ensureRow=self）写两个库，store 再原地隐藏 `app.tekit`（`HIDE_APP_DB` LEVEL=1/HIDING_FLAG=1）。
 5. `installing`：广播 `MdmRefeshServiceData`（`isOnlyWhiteList=true`、`syncApplist=1`、`serviceSyncWhiteUrl=true`），然后绑定 `MdmSdkService` 调用 `silentInstall(current/tekit.apk)`，每 1s 轮询安装，超时 180s。

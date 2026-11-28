@@ -1,12 +1,17 @@
+#include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
 
+#include "helper.h"
 #include "proto.h"
 
-int rootd_main(const char *token, const char *apk);
+int rootd_main(const char *token);
 
 static void usage(void) {
-    fprintf(stderr, "usage: tekrootd --token <hex> --apk <absolute-path>\n");
+    fprintf(stderr, "usage: tekrootd --token <hex>\n");
+    fprintf(stderr, "       tekrootd --priv <role 1|2> <uid>\n");
 }
 
 static int is_hex_string(const char *value) {
@@ -26,32 +31,56 @@ static int is_hex_string(const char *value) {
     return 1;
 }
 
-static int is_absolute_path(const char *value) {
-    size_t length = strlen(value);
-    if (length < 2 || length >= TK_MAX_PATH || value[0] != '/') {
+static int parse_role(const char *value, uint8_t *role) {
+    if (strcmp(value, "1") == 0) {
+        *role = TK_ROLE_MDMSTORE;
         return 0;
     }
-    for (size_t i = 0; i < length; i++) {
-        unsigned char byte = (unsigned char)value[i];
-        if (byte < 0x20 || byte == 0x7f) {
-            return 0;
-        }
+    if (strcmp(value, "2") == 0) {
+        *role = TK_ROLE_MDMSERVICE;
+        return 0;
     }
-    return 1;
+    return -1;
+}
+
+static int parse_uid(const char *value, uid_t *uid) {
+    if (value[0] == '\0') {
+        return -1;
+    }
+    char *end = NULL;
+    errno = 0;
+    unsigned long parsed = strtoul(value, &end, 10);
+    if (errno != 0 || end == value || *end != '\0' || parsed < 10000UL || parsed > 0x7fffffffUL) {
+        return -1;
+    }
+    *uid = (uid_t)parsed;
+    return 0;
 }
 
 int main(int argc, char **argv) {
-    if (argc != 5 || strcmp(argv[1], "--token") != 0 || strcmp(argv[3], "--apk") != 0) {
-        usage();
-        return 2;
+    if (argc == 3 && strcmp(argv[1], "--token") == 0) {
+        if (!is_hex_string(argv[2])) {
+            fprintf(stderr, "tekrootd: --token must be a non-empty hex string\n");
+            usage();
+            return 2;
+        }
+        return rootd_main(argv[2]);
     }
-    if (!is_hex_string(argv[2])) {
-        fprintf(stderr, "tekrootd: --token must be a non-empty hex string\n");
-        return 2;
+    if (argc == 4 && strcmp(argv[1], "--priv") == 0) {
+        uint8_t role = 0;
+        uid_t uid = 0;
+        if (parse_role(argv[2], &role) != 0) {
+            fprintf(stderr, "tekrootd: --priv role must be 1 or 2\n");
+            usage();
+            return 2;
+        }
+        if (parse_uid(argv[3], &uid) != 0) {
+            fprintf(stderr, "tekrootd: --priv uid must be a decimal application uid\n");
+            usage();
+            return 2;
+        }
+        return helper_main(role, uid);
     }
-    if (!is_absolute_path(argv[4])) {
-        fprintf(stderr, "tekrootd: --apk must be an absolute path\n");
-        return 2;
-    }
-    return rootd_main(argv[2], argv[4]);
+    usage();
+    return 2;
 }

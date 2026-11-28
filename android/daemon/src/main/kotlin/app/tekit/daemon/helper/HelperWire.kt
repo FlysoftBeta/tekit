@@ -1,100 +1,193 @@
 package app.tekit.daemon.helper
 
+import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmAppRow
-import app.tekit.protocol.WireJson
+import app.tekit.protocol.RpcException
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.io.InputStream
-import java.io.OutputStream
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonElement
 
 /**
- * Length-prefixed JSON frames between teksystemd and one MDM database helper. tekrootd forwards the
- * bytes verbatim; neither side needs to understand the other's DB layout.
+ * Length-prefixed binary frames between teksystemd and one native MDM database helper. tekrootd
+ * forwards the bytes verbatim; the helper is the same static C binary as tekrootd, forked and
+ * setuid'ed to the OEM package's UID, so it links SQLite directly and never loads an APK.
  */
 internal object HelperWire {
     const val MAX_FRAME = 8 shl 20
 
-    @Serializable
-    data class Request(val id: Int, val op: String, val params: JsonElement? = null)
+    const val TYPE_REQUEST = 1
+    const val TYPE_REPLY = 2
+    const val TYPE_ERROR = 3
 
-    @Serializable
-    data class Reply(
-        val id: Int,
-        val ok: Boolean,
-        val result: JsonElement? = null,
-        val code: String? = null,
-        val message: String? = null,
-    )
+    const val OP_LIST_ROWS = 1
+    const val OP_SYNC = 2
+    const val OP_HIDE_PACKAGE = 3
 
-    fun read(input: DataInputStream): Request? {
-        val first = input.read()
-        if (first == -1) return null
-        val length = (first shl 24) or (input.readUnsignedShort() shl 8) or input.readUnsignedByte()
-        require(length in 1..MAX_FRAME) { "helper frame length $length is invalid" }
-        val bytes = ByteArray(length)
-        input.readFully(bytes)
-        return WireJson.json.decodeFromString(Request.serializer(), String(bytes, Charsets.UTF_8))
-    }
+    data class ReplyFrame(val id: Int, val body: ByteArray)
 
-    fun write(output: DataOutputStream, reply: Reply) {
-        val bytes = WireJson.json.encodeToString(Reply.serializer(), reply).toByteArray(Charsets.UTF_8)
-        require(bytes.size <= MAX_FRAME) { "helper reply of ${bytes.size} bytes exceeds the limit" }
-        output.writeInt(bytes.size)
-        output.write(bytes)
-        output.flush()
-    }
-
-    fun encodeFrame(request: Request): ByteArray {
-        val payload = WireJson.json.encodeToString(Request.serializer(), request).toByteArray(Charsets.UTF_8)
-        require(payload.size <= MAX_FRAME) { "helper request of ${payload.size} bytes exceeds the limit" }
-        val buffer = ByteArrayOutputStream(payload.size + 4)
-        DataOutputStream(buffer).use { output ->
-            output.writeInt(payload.size)
-            output.write(payload)
+    fun encodeRequest(id: Int, op: Int, body: ByteArray): ByteArray {
+        val payload = ByteArrayOutputStream(body.size + 6)
+        DataOutputStream(payload).use { output ->
+            output.writeByte(TYPE_REQUEST)
+            output.writeInt(id)
+            output.writeByte(op)
+            output.write(body)
         }
-        return buffer.toByteArray()
+        val bytes = payload.toByteArray()
+        require(bytes.size <= MAX_FRAME) { "helper request of ${bytes.size} bytes exceeds the limit" }
+        return ByteArrayOutputStream(bytes.size + 4).also { buffer ->
+            DataOutputStream(buffer).use { output ->
+                output.writeInt(bytes.size)
+                output.write(bytes)
+            }
+        }.toByteArray()
     }
 
-    fun decodeFrame(bytes: ByteArray): Reply {
-        val input = DataInputStream(ByteArrayInputStream(bytes))
-        val first = input.read()
-        require(first != -1) { "empty helper reply" }
-        val length = (first shl 24) or (input.readUnsignedShort() shl 8) or input.readUnsignedByte()
+    /** Decodes one reply frame; an error frame is turned into [RpcException]. */
+    fun decodeReply(frame: ByteArray): ReplyFrame {
+        val input = DataInputStream(ByteArrayInputStream(frame))
+        val length = input.readInt()
         require(length in 1..MAX_FRAME) { "helper reply length $length is invalid" }
         val payload = ByteArray(length)
         input.readFully(payload)
         if (input.read() != -1) throw IllegalArgumentException("helper reply has trailing bytes")
-        return WireJson.json.decodeFromString(Reply.serializer(), String(payload, Charsets.UTF_8))
+        val body = DataInputStream(ByteArrayInputStream(payload))
+        val type = body.readUnsignedByte()
+        val id = body.readInt()
+        return when (type) {
+            TYPE_REPLY -> ReplyFrame(id, body.readBytes())
+            TYPE_ERROR -> {
+                val code = errorCode(body.readUnsignedShort())
+                throw RpcException(code, readString(body))
+            }
+            else -> throw IllegalArgumentException("unexpected helper frame type $type")
+        }
     }
 
-    fun stream(input: InputStream, output: OutputStream): Pair<DataInputStream, DataOutputStream> =
-        DataInputStream(input.buffered()) to DataOutputStream(output.buffered())
+    fun listRowsBody(): ByteArray = ByteArray(0)
+
+    fun parseRows(body: ByteArray): List<MdmAppRow> {
+        val input = DataInputStream(ByteArrayInputStream(body))
+        val count = input.readInt()
+        require(count in 0..MAX_ROWS) { "helper row count $count is invalid" }
+        val rows = ArrayList<MdmAppRow>(count)
+        repeat(count) { rows += readRow(input) }
+        return rows
+    }
+
+    fun syncBody(params: SyncParams): ByteArray {
+        val buffer = ByteArrayOutputStream()
+        DataOutputStream(buffer).use { output ->
+            output.writeInt(params.deletePackages.size)
+            for (packageName in params.deletePackages) writeString(output, packageName)
+            output.writeInt(params.updateRows.size)
+            for (row in params.updateRows) writeRow(output, row)
+            output.writeInt(params.insertRows.size)
+            for (row in params.insertRows) writeRow(output, row)
+            val ensure = params.ensureRow
+            output.writeByte(if (ensure == null) 0 else 1)
+            ensure?.let { writeRow(output, it) }
+        }
+        return buffer.toByteArray()
+    }
+
+    fun parseSyncReply(body: ByteArray): SyncReply {
+        val input = DataInputStream(ByteArrayInputStream(body))
+        val reply = SyncReply(
+            updated = input.readInt(),
+            inserted = input.readInt(),
+            deleted = input.readInt(),
+            total = input.readInt(),
+        )
+        if (input.read() != -1) throw IllegalArgumentException("sync reply has trailing bytes")
+        return reply
+    }
+
+    fun hideBody(packageName: String): ByteArray =
+        ByteArrayOutputStream().also { buffer ->
+            DataOutputStream(buffer).use { output -> writeString(output, packageName) }
+        }.toByteArray()
+
+    fun parseHideReply(body: ByteArray): Int {
+        val input = DataInputStream(ByteArrayInputStream(body))
+        val updated = input.readInt()
+        if (input.read() != -1) throw IllegalArgumentException("hide reply has trailing bytes")
+        return updated
+    }
+
+    private fun readRow(input: DataInputStream): MdmAppRow = MdmAppRow(
+        appId = input.readInt(),
+        name = readString(input),
+        iconUrl = readString(input),
+        packageName = readString(input),
+        downloadUrl = readString(input),
+        androidSignature = readString(input),
+        md5 = readString(input),
+        size = input.readLong(),
+        versionCode = input.readInt(),
+        versionName = readString(input),
+        rating = input.readDouble(),
+        showHiding = input.readInt(),
+        source = input.readInt(),
+    )
+
+    private fun writeRow(output: DataOutputStream, row: MdmAppRow) {
+        output.writeInt(row.appId)
+        writeString(output, row.name)
+        writeString(output, row.iconUrl)
+        writeString(output, row.packageName)
+        writeString(output, row.downloadUrl)
+        writeString(output, row.androidSignature)
+        writeString(output, row.md5)
+        output.writeLong(row.size)
+        output.writeInt(row.versionCode)
+        writeString(output, row.versionName)
+        output.writeDouble(row.rating)
+        output.writeInt(row.showHiding)
+        output.writeInt(row.source)
+    }
+
+    private fun readString(input: DataInputStream): String {
+        val length = input.readUnsignedShort()
+        val bytes = ByteArray(length)
+        input.readFully(bytes)
+        return String(bytes, Charsets.UTF_8)
+    }
+
+    private fun writeString(output: DataOutputStream, value: String) {
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        require(bytes.size <= 0xffff) { "helper string of ${bytes.size} bytes is too long" }
+        output.writeShort(bytes.size)
+        output.write(bytes)
+    }
+
+    private fun errorCode(code: Int): ErrorCode = when (code) {
+        1 -> ErrorCode.UNAVAILABLE
+        2 -> ErrorCode.BAD_REQUEST
+        3 -> ErrorCode.UNKNOWN_METHOD
+        4 -> ErrorCode.NOT_FOUND
+        5 -> ErrorCode.PERMISSION_DENIED
+        6 -> ErrorCode.PROTOCOL
+        7 -> ErrorCode.TIMEOUT
+        8 -> ErrorCode.DISCONNECTED
+        9 -> ErrorCode.IO_ERROR
+        else -> ErrorCode.INTERNAL
+    }
+
+    private const val MAX_ROWS = 20_000
 }
 
-// --- operation payloads -----------------------------------------------------------------------
-
 /**
- * One incremental database refresh. The rows are compared by `PACKAGE_NAME`: existing packages in
- * [updateRows] are updated in place, [insertRows] are inserted, [deletePackages] disappear and
- * [ensureRow] (tekit's own record) is always updated or inserted in the same transaction.
+ * One incremental database refresh. Rows are compared by `PACKAGE_NAME`: [updateRows] are updated in
+ * place, [insertRows] inserted, [deletePackages] removed, and [ensureRow] (tekit's own record) is
+ * always updated or inserted.
  */
-@Serializable
-data class SyncParams(
+internal data class SyncParams(
     val deletePackages: List<String>,
     val updateRows: List<MdmAppRow>,
     val insertRows: List<MdmAppRow>,
     val ensureRow: MdmAppRow?,
 )
 
-@Serializable
-data class SyncReply(val updated: Int, val inserted: Int, val deleted: Int, val total: Int)
-
-@Serializable data class RowsReply(val rows: List<MdmAppRow>)
-
-@Serializable data class PackageParams(val packageName: String)
-
-@Serializable data class HideReply(val updated: Int)
+internal data class SyncReply(val updated: Int, val inserted: Int, val deleted: Int, val total: Int)

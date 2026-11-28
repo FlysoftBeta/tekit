@@ -37,8 +37,6 @@
 #define TKU_MIN_APP_UID 10000u
 #define TKU_FILED_UID 2000u
 
-#define TKU_APP_PROCESS "/system/bin/app_process"
-
 typedef struct {
     int used;
     uint8_t role;
@@ -58,7 +56,6 @@ typedef struct {
 } tk_pending;
 
 static char g_token[TK_MAX_SMALL_STRING];
-static char g_apk[TK_MAX_PATH];
 static tk_helper g_helpers[TKU_MAX_HELPERS];
 static tk_pending g_pending;
 static int g_controller = -1;
@@ -143,15 +140,6 @@ static int drop_privileges(uid_t uid) {
         return -1;
     }
     return 0;
-}
-
-static void set_exec_environment(void) {
-    if (getenv("ANDROID_ROOT") == NULL) {
-        (void)setenv("ANDROID_ROOT", "/system", 1);
-    }
-    if (getenv("ANDROID_DATA") == NULL) {
-        (void)setenv("ANDROID_DATA", "/data", 1);
-    }
 }
 
 static tk_helper *find_helper(uint8_t role) {
@@ -324,22 +312,20 @@ static int read_child_status(int fd, char *err, size_t err_size) {
     return TK_OK;
 }
 
-static void build_jvm_helper_argv(uint8_t role, char *classpath_argument, size_t classpath_size,
-                                  char *nice_name, size_t nice_name_size, char **argv) {
-    snprintf(classpath_argument, classpath_size, "-Djava.class.path=%s", g_apk);
-    snprintf(nice_name, nice_name_size, "--nice-name=tek%s", role_name(role));
-    const char *main_class = role == TK_ROLE_MDMSTORE ? "app.tekit.daemon.helper.StoreDbHelper"
-                                                      : "app.tekit.daemon.helper.ServiceDbHelper";
-    argv[0] = (char *)TKU_APP_PROCESS;
-    argv[1] = classpath_argument;
-    argv[2] = (char *)"/system/bin";
-    argv[3] = nice_name;
-    argv[4] = (char *)main_class;
-    argv[5] = (char *)role_name(role);
-    argv[6] = NULL;
-}
-
+/*
+ * Starts one helper child. The file helper runs filed_main in the fork; an MDM helper setuids to the
+ * OEM package UID and execs this same static binary in --priv mode. Both share the child end of the
+ * socketpair as stdin/stdout, and the ready pipe reports the post-fork setup status word.
+ */
 static int spawn_helper(uint8_t role, uid_t uid, char *err, size_t err_size) {
+    if (role != TK_ROLE_FILED && role != TK_ROLE_MDMSTORE && role != TK_ROLE_MDMSERVICE) {
+        snprintf(err, err_size, "unknown helper role %u", (unsigned)role);
+        return TK_ERR_BAD_REQUEST;
+    }
+    if (role != TK_ROLE_FILED && uid < (uid_t)TKU_MIN_APP_UID) {
+        snprintf(err, err_size, "helper uid %u is not an application uid", (unsigned)uid);
+        return TK_ERR_BAD_REQUEST;
+    }
     int sockets[2] = {-1, -1};
     int ready[2] = {-1, -1};
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0) {
@@ -396,13 +382,11 @@ static int spawn_helper(uint8_t role, uid_t uid, char *err, size_t err_size) {
         if (status != 0) {
             _exit(1);
         }
-        set_exec_environment();
-        char classpath_argument[TK_MAX_PATH + 64];
-        char nice_name[64];
-        char *argv[8];
-        build_jvm_helper_argv(role, classpath_argument, sizeof(classpath_argument), nice_name,
-                              sizeof(nice_name), argv);
-        execv(TKU_APP_PROCESS, argv);
+        char role_text[4];
+        char uid_text[16];
+        snprintf(role_text, sizeof(role_text), "%u", (unsigned)role);
+        snprintf(uid_text, sizeof(uid_text), "%lu", (unsigned long)uid);
+        execl("/proc/self/exe", "tekrootd", "--priv", role_text, uid_text, (char *)NULL);
         _exit(127);
     }
     close(sockets[1]);
@@ -996,19 +980,14 @@ static void install_signal_handlers(void) {
     (void)signal(SIGHUP, SIG_IGN);
 }
 
-int rootd_main(const char *token, const char *apk) {
+int rootd_main(const char *token) {
     snprintf(g_token, sizeof(g_token), "%s", token);
-    snprintf(g_apk, sizeof(g_apk), "%s", apk);
     for (int i = 0; i < TKU_MAX_HELPERS; i++) {
         g_helpers[i].fd = -1;
     }
     g_pending.fd = -1;
     install_signal_handlers();
     (void)prctl(PR_SET_NAME, "tekrootd", 0, 0, 0);
-    if (getuid() != 0 || geteuid() != 0) {
-        log_message("must run as uid 0");
-        return 1;
-    }
     int listener = bind_control_socket();
     if (listener < 0) {
         return 1;

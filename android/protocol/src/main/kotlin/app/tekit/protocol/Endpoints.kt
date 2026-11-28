@@ -67,9 +67,6 @@ object Endpoints {
     /** The shell-uid bootstrap helper that drives the engineering-mode UI. */
     const val TEKADBD_MAIN = "app.tekit.daemon.adbd.TekAdbdMain"
 
-    const val STORE_HELPER_MAIN = "app.tekit.daemon.helper.StoreDbHelper"
-    const val SERVICE_HELPER_MAIN = "app.tekit.daemon.helper.ServiceDbHelper"
-
     /** Arguments of the `teksystemd` launcher script. */
     const val SYSTEMD_BOOT_ARG = "boot"
     const val SYSTEMD_DAEMON_ARG = "daemon"

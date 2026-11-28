@@ -15,8 +15,8 @@ tekit 是一个 Android 设备管理与玩机工具箱：Jetpack Compose App、�
 | `tekrootd` | 静态 C，uid 0 | 由 teksystemd 经 `cmd_skt` 拉起 | 唯一 root 锚点：长期驻留、控制 socket、fork 子进程；**只做文件/DAC 工作** |
 | `tekadbd` | `app_process`，uid 2000 | installer 用 `adb shell` 启动（不装 APK） | bootstrap 专用：用 Accessibility API（UiAutomation）驱动工程模式 UI，把 `teksystemd boot` 送进 Adb Shell |
 | `tekfiled` | 静态 C，uid 2000 | tekrootd fork | `/data/local/tmp/tekit` 下的文件操作（teksystemd 无权直接写） |
-| `tekmdmstored` | `app_process` JVM，mdmstore UID | tekrootd fork+setuid | `mdm_store.db`：`APP_INFO`、`HIDE_APP_DB` |
-| `tekmdmserviced` | `app_process` JVM，mdmservice UID | tekrootd fork+setuid | `mdm_db`：`APP_INFO` |
+| `tekmdmstored` | `tekrootd` 自身 fork+setuid，mdmstore UID | 同一静态二进制 `--priv 1 <uid>` | `mdm_store.db`：`APP_INFO`、`HIDE_APP_DB`（SQLite 直接链入 C） |
+| `tekmdmserviced` | `tekrootd` 自身 fork+setuid，mdmservice UID | 同一静态二进制 `--priv 2 <uid>` | `mdm_db`：`APP_INFO`（SQLite 直接链入 C） |
 | boot installer | host Node.js | — | 首次部署：推文件、写部署记录、启动 tekadbd、轮询状态 |
 | boot network | host Node.js | — | bootstrap 期间的 MDM mock/reject、Tekit 私有接口（无状态） |
 | VPN/MITM（appnetwork） | App 进程 | — | 整机 VPN；MDM mock/reject；V7 请求记录；本地 Tekit 私有 status |

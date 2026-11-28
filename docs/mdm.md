@@ -16,10 +16,13 @@ tekit 通过 OEM 的两个 MDM 应用接入设备应用列表与应用安装：
 
 ## 帮助进程与写入规则
 
-数据库只能由包自己的 UID 打开，tekrootd 按 role fork JVM 帮助进程并 setuid：
+数据库只能由包自己的 UID 打开，tekrootd 按 role fork 自身（同一静态二进制）并 setuid：
 
-- `tekmdmstored`：`com.iflytek.mdmstore`，维护 `APP_INFO` 与 `HIDE_APP_DB`。
-- `tekmdmserviced`：`com.iflytek.mdmservice`，维护 `APP_INFO`。
+- `tekmdmstored`：`tekrootd --priv 1 <uid>`，`com.iflytek.mdmstore`，维护 `APP_INFO` 与 `HIDE_APP_DB`。
+- `tekmdmserviced`：`tekrootd --priv 2 <uid>`，`com.iflytek.mdmservice`，维护 `APP_INFO`。
+
+SQLite 静态链接进 C，helper 不经过 `app_process`、不读 APK；helper 帧为二进制（teksystemd 侧
+`HelperWire`，UTF-8 字符串 + big-endian 整数）。
 
 写入规则：
 

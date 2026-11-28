@@ -9,9 +9,18 @@ add_executable(tekrootd
     proto.c
     rootd.c
     filed.c
+    helper.c
+    third_party/sqlite3.c
 )
 
 target_include_directories(tekrootd PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(tekrootd PRIVATE
+    SQLITE_THREADSAFE=0
+    SQLITE_OMIT_LOAD_EXTENSION=1
+    SQLITE_OMIT_DEPRECATED=1
+    SQLITE_DQS=0
+    SQLITE_DEFAULT_MEMSTATUS=0
+)
 target_compile_options(tekrootd PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
 target_link_options(tekrootd PRIVATE -static -s)
 

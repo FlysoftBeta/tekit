@@ -30,8 +30,6 @@ internal object RootdLauncher {
             append(shellQuote(Endpoints.ROOTD_PATH))
             append(" --token ")
             append(shellQuote(token))
-            append(" --apk ")
-            append(shellQuote(Endpoints.CURRENT_APK))
             append(" </dev/null >/dev/null 2>&1 &")
         }
         try {
