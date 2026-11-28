@@ -14,16 +14,19 @@ enum class ActivationStep {
 data class ActivationProgress(val step: ActivationStep, val message: String? = null)
 
 /**
- * Drives the vendor engineering-mode UI: the DEBUG&LOG tab, the "Adb shell" list row, the first
- * command field, its START button and Home. The exact labels and resource ids come from the vendor
- * dumps (`ui-debug-log.xml`, `ui-debug-log-2.xml`):
+ * Drives the vendor engineering-mode UI from the vendor dumps (`ui-debug-log.xml`,
+ * `ui-debug-log-2.xml`):
  *
- * - tabs: TELEPHONY / DEBUG&LOG / CONNECTIVITY / HARDWARE, the label sits in a clickable
+ * - tabs TELEPHONY / DEBUG&LOG / CONNECTIVITY / HARDWARE, the label sits in a clickable
  *   `ActionBar$Tab`;
- * - row: `Adb shell` is a non-clickable TextView inside a non-clickable LinearLayout/ListView, so
- *   it has to be activated by injecting a tap at its bounds centre;
- * - command page: `com.sprd.engineermode:id/adb_shell_cmd1` (EditText) and
- *   `com.sprd.engineermode:id/start_btn1` (Button, text START).
+ * - DEBUG&LOG content contains the `Adb shell` row, which is a non-clickable TextView inside a
+ *   non-clickable LinearLayout/ListView; it has to be activated by injecting a tap at its bounds;
+ * - the Adb shell page is identified by `com.sprd.engineermode:id/adb_shell_cmd1` (first command
+ *   EditText) and `com.sprd.engineermode:id/start_btn1` (first START button).
+ *
+ * A step only advances when the *structure* of the next page is visible; a click or injected tap
+ * returning true is not enough (the tap can be swallowed and the tab can be restored, which leaves
+ * the automator waiting on the wrong page).
  *
  * The caller polls [tick] with its own interval and deadline and starts the engineering-mode
  * activity itself; this class only reads the active window through [RootSource].
@@ -34,11 +37,15 @@ class EngineerModeAutomator(
 ) {
     private var step = ActivationStep.IDLE
 
+    /** True after the tab was clicked in the no-selection-metadata fallback. */
+    private var tabClicked = false
+
     val currentStep: ActivationStep
         get() = step
 
     fun start(): ActivationProgress {
         step = ActivationStep.OPENING_ENGINEER_MODE
+        tabClicked = false
         return ActivationProgress(step)
     }
 
@@ -47,7 +54,7 @@ class EngineerModeAutomator(
         return ActivationProgress(step, message)
     }
 
-    /** Advances the state machine as far as the current window allows. */
+    /** Advances the state machine based on the page that is actually visible. */
     fun tick(): ActivationProgress {
         if (step == ActivationStep.IDLE) return start()
         if (step == ActivationStep.DONE || step == ActivationStep.FAILED) {
@@ -57,24 +64,43 @@ class EngineerModeAutomator(
             ?: return ActivationProgress(step, "waiting for the engineering-mode window")
         return when (step) {
             ActivationStep.OPENING_ENGINEER_MODE -> {
-                if (activateExact(root, DEBUG_LOG_TAB)) advance(ActivationStep.DEBUG_LOG)
-                else ActivationProgress(step, "waiting for the DEBUG&LOG tab")
+                when {
+                    findCommandField(root) != null -> advance(ActivationStep.ADB_SHELL)
+                    debugTabState(root) == true && findShellRow(root) != null -> advance(ActivationStep.DEBUG_LOG)
+                    debugTabState(root) == false -> selectDebugTab(root, "selecting the DEBUG&LOG tab")
+                    findShellRow(root) != null -> {
+                        if (tabClicked) {
+                            advance(ActivationStep.DEBUG_LOG)
+                        } else {
+                            tabClicked = true
+                            selectDebugTab(root, "selecting the DEBUG&LOG tab")
+                        }
+                    }
+                    else -> selectDebugTab(root, "waiting for the DEBUG&LOG tab")
+                }
             }
-            ActivationStep.DEBUG_LOG -> {
-                if (activateExact(root, ADB_SHELL_ROW)) advance(ActivationStep.ADB_SHELL)
-                else ActivationProgress(step, "waiting for the Adb shell row")
+            ActivationStep.DEBUG_LOG -> when {
+                findCommandField(root) != null || findStartButton(root) != null -> {
+                    advance(ActivationStep.ADB_SHELL)
+                }
+                debugTabState(root) == false -> selectDebugTab(root, "selecting the DEBUG&LOG tab")
+                else -> openShellPage(root)
             }
             ActivationStep.ADB_SHELL -> {
                 val field = findCommandField(root)
-                if (field != null && setTextVerified(field, command)) {
-                    advance(ActivationStep.COMMAND)
+                if (field != null) {
+                    if (setTextVerified(field, command)) advance(ActivationStep.COMMAND)
+                    else ActivationProgress(step, "waiting for the command text readback")
                 } else {
-                    ActivationProgress(step, "waiting for the command field or text readback")
+                    openShellPage(root)
                 }
             }
             ActivationStep.COMMAND -> {
-                if (activateNode(root, findStartButton(root))) {
+                val start = findStartButton(root)
+                if (start != null && activateNode(start)) {
                     if (source.pressHome()) advance(ActivationStep.DONE) else fail("could not leave the engineering-mode UI")
+                } else if (findShellRow(root) != null) {
+                    openShellPage(root)
                 } else {
                     ActivationProgress(step, "waiting for the START button")
                 }
@@ -83,18 +109,88 @@ class EngineerModeAutomator(
         }
     }
 
+    private fun selectDebugTab(root: UiNode, message: String): ActivationProgress {
+        clickDebugTab(root)
+        return ActivationProgress(step, message)
+    }
+
+    /** Keeps tapping the Adb shell row (or its tab) until the Adb shell page is visible. */
+    private fun openShellPage(root: UiNode): ActivationProgress {
+        val row = findShellRow(root)
+        if (row != null && activateNode(row)) {
+            return ActivationProgress(step, "opening the Adb shell page")
+        }
+        if (clickDebugTab(root)) {
+            return ActivationProgress(step, "opening the DEBUG&LOG tab")
+        }
+        return ActivationProgress(step, "waiting for the Adb shell row")
+    }
+
     private fun advance(next: ActivationStep): ActivationProgress {
         step = next
+        tabClicked = false
         return ActivationProgress(step)
     }
 
-    /** Activates the first node whose label matches [label] exactly (normalised), ignoring case. */
-    private fun activateExact(root: UiNode, label: String): Boolean {
-        val target = nodes(root).firstOrNull { node -> nodeLabels(node).any { it == normalize(label) } }
-        return activateNode(root, target)
+    private fun clickDebugTab(root: UiNode): Boolean {
+        val tab = nodes(root).firstOrNull { node -> nodeLabels(node).any { it == DEBUG_LOG_TAB } }
+        return activateNode(tab)
     }
 
-    private fun activateNode(root: UiNode, node: UiNode?): Boolean {
+    /**
+     * Selected state of the DEBUG&LOG tab: true selected, false another known tab is selected,
+     * null when the platform does not expose tab selection (then the row itself decides).
+     */
+    private fun debugTabState(root: UiNode): Boolean? {
+        var anySelected = false
+        var debugSelected: Boolean? = null
+        for (node in nodes(root)) {
+            val labels = nodeLabels(node)
+            val isDebug = labels.any { it == DEBUG_LOG_TAB }
+            val isOther = labels.any { it in OTHER_TABS }
+            if (!isDebug && !isOther) continue
+            val selected = selectedWithAncestors(node)
+            if (selected) anySelected = true
+            if (isDebug) debugSelected = selected
+        }
+        return when {
+            debugSelected == true -> true
+            anySelected -> false
+            else -> null
+        }
+    }
+
+    private fun selectedWithAncestors(node: UiNode): Boolean {
+        var current: UiNode? = node
+        var depth = 0
+        while (current != null && depth < MAX_TAB_ANCESTORS) {
+            if (current.selected) return true
+            current = current.parent()
+            depth++
+        }
+        return false
+    }
+
+    private fun findShellRow(root: UiNode): UiNode? =
+        nodes(root).firstOrNull { node -> nodeLabels(node).any { it == ADB_SHELL_ROW } }
+
+    /** First command field; other rows belong to further commands. */
+    private fun findCommandField(root: UiNode): UiNode? {
+        val editables = nodes(root).filter { it.editable }.toList()
+        return editables.firstOrNull { it.viewId?.endsWith(COMMAND_FIELD_ID) == true }
+            ?: editables.firstOrNull()
+    }
+
+    /** First command row's START button, matched by resource id first. */
+    private fun findStartButton(root: UiNode): UiNode? {
+        val all = nodes(root).toList()
+        all.firstOrNull { it.viewId?.endsWith(START_BUTTON_ID) == true }
+            ?.let { return it }
+        return all.firstOrNull { node -> nodeLabels(node).any { it == START_LABEL } }
+    }
+
+    /** Clicks an element, otherwise injects a tap at its centre when it is not clickable. */
+    private fun activateNode(node: UiNode?): Boolean {
         if (node == null) return false
         if (clickTarget(node)) return true
         val point = node.tapPoint() ?: return false
@@ -111,21 +207,6 @@ class EngineerModeAutomator(
             depth++
         }
         return false
-    }
-
-    /** The first command row's EditText; other rows belong to further commands. */
-    private fun findCommandField(root: UiNode): UiNode? {
-        val editables = nodes(root).filter { it.editable }.toList()
-        return editables.firstOrNull { it.viewId?.endsWith(COMMAND_FIELD_ID) == true }
-            ?: editables.firstOrNull()
-    }
-
-    /** The first command row's START button, matched by resource id first. */
-    private fun findStartButton(root: UiNode): UiNode? {
-        val all = nodes(root).toList()
-        all.firstOrNull { it.viewId?.endsWith(START_BUTTON_ID) == true }
-            ?.let { return it }
-        return all.firstOrNull { node -> nodeLabels(node).any { it == normalize(START_LABEL) } }
     }
 
     private fun setTextVerified(node: UiNode, value: String): Boolean {
@@ -174,10 +255,12 @@ class EngineerModeAutomator(
         const val FULL_ATTEMPTS = 3
         const val MAX_NODES = 512
         const val MAX_DEPTH = 32
-        const val DEBUG_LOG_TAB = "DEBUG&LOG"
-        const val ADB_SHELL_ROW = "Adb shell"
-        const val START_LABEL = "START"
+        const val MAX_TAB_ANCESTORS = 3
+        const val DEBUG_LOG_TAB = "debuglog"
+        const val ADB_SHELL_ROW = "adbshell"
+        const val START_LABEL = "start"
         const val COMMAND_FIELD_ID = "adb_shell_cmd1"
         const val START_BUTTON_ID = "start_btn1"
+        val OTHER_TABS = setOf("telephony", "connectivity", "hardware")
     }
 }

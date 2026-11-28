@@ -26,6 +26,9 @@ class AccessibilityUiNode(private val node: android.view.accessibility.Accessibi
     override val scrollable: Boolean
         get() = node.isScrollable
 
+    override val selected: Boolean
+        get() = node.isSelected
+
     override val childCount: Int
         get() = node.childCount
 

@@ -14,6 +14,7 @@ interface UiNode {
     val editable: Boolean
     val clickable: Boolean
     val scrollable: Boolean
+    val selected: Boolean
     val childCount: Int
 
     fun child(index: Int): UiNode?

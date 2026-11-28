@@ -75,13 +75,15 @@ installer 只读 `data/config/installer.json`：
 1. `UserManager.isUserUnlocked` 为 false 时等待解锁。
 2. 读 `state/deploy.json`：阶段不是 `starting/launching` 就直接退出；否则把 status 改为 `launching`（read-modify-write，保留 `deploy` 段）。
 3. `am start -W com.sprd.engineermode/.EngineerModeActivity`。
-4. 通过反射获得 `android.app.UiAutomation`（系统 API）并 `connect()`：Android 9 使用
-   `UiAutomation(Looper, IUiAutomationConnection)` + 本地 `UiAutomationConnection`（uid 2000 持有
-   `RETRIEVE_WINDOW_CONTENT`）。然后与 App 激活共用的 `EngineerModeAutomator` 按工程模式实际结构完成：
-   - 点击 `DEBUG&LOG` tab；
-   - 点击 `Adb shell` 行（该行在无障碍树里不可点击，按 bounds 中心注入 tap）；
-   - 在首个命令框 `com.sprd.engineermode:id/adb_shell_cmd1` 写入固定命令并回读；
-   - 点击首个 `START` 按钮 `com.sprd.engineermode:id/start_btn1`，再按 Home。
+   - 通过反射获得 `android.app.UiAutomation`（系统 API）并 `connect()`：Android 9 使用
+     `UiAutomation(Looper, IUiAutomationConnection)` + 本地 `UiAutomationConnection`（uid 2000 持有
+     `RETRIEVE_WINDOW_CONTENT`）。然后与 App 激活共用的 `EngineerModeAutomator` 按工程模式实际结构完成：
+     - 先确认 `DEBUG&LOG` tab 处于 `selected`，未选中就点它（Activity 可能恢复上次 tab）；
+     - 点击 `Adb shell` 行（该行在无障碍树里不可点击，按 bounds 中心注入 `SOURCE_TOUCHSCREEN` 的 tap）；
+     - 看到 `com.sprd.engineermode:id/adb_shell_cmd1` 后才在首个命令框写入固定命令并回读；
+     - 点击首个 `START` 按钮 `com.sprd.engineermode:id/start_btn1`，再按 Home。
+   - 步骤推进以“下一页结构可见”为准（tab selected / `Adb shell` 行 / `adb_shell_cmd1` / `start_btn1`），
+     不把 click/tap 的返回值当作成功。
 5. 轮询 `state/deploy.json` 直到 phase 不再是 `launching`（tekboot 已接管）或超时；失败/超时写 `failed` 并退出。
    - 目标匹配精确（归一化）→包含→行内子文本合并；工程模式菜单不做滚动，目标应在当前可见窗口内。
    - 工程模式的行在无障碍树里通常不可点击（`Adb shell` 是 TextView 套在非 clickable 的容器里），所以没有可点击祖先时按节点 bounds 中心注入一次点击：tekadbd 用 `UiAutomation.injectInputEvent`，App 激活用 `AccessibilityService.dispatchGesture`。

@@ -5,6 +5,7 @@ import android.app.UiAutomation
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.InputDevice
 import android.view.MotionEvent
 import app.tekit.activation.AccessibilityUiNode
 import app.tekit.activation.ActivationProgress
@@ -29,8 +30,12 @@ internal class UiAutomationSource(private val automation: UiAutomation) : RootSo
     /** Engineering-mode list rows are not clickable; inject a tap at the node centre instead. */
     override fun tap(x: Int, y: Int): Boolean {
         val now = SystemClock.uptimeMillis()
-        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x.toFloat(), y.toFloat(), 0)
-        val up = MotionEvent.obtain(now, now + TAP_DURATION_MS, MotionEvent.ACTION_UP, x.toFloat(), y.toFloat(), 0)
+        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x.toFloat(), y.toFloat(), 0).apply {
+            source = InputDevice.SOURCE_TOUCHSCREEN
+        }
+        val up = MotionEvent.obtain(now, now + TAP_DURATION_MS, MotionEvent.ACTION_UP, x.toFloat(), y.toFloat(), 0).apply {
+            source = InputDevice.SOURCE_TOUCHSCREEN
+        }
         return try {
             automation.injectInputEvent(down, true) && automation.injectInputEvent(up, true)
         } finally {

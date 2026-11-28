@@ -15,6 +15,7 @@ class EngineerModeAutomatorTest {
         override var editable: Boolean = false,
         override var clickable: Boolean = false,
         override var scrollable: Boolean = false,
+        override var selected: Boolean = false,
         private val tapPointValue: Pair<Int, Int>? = null,
         private val clickAction: (() -> Unit)? = null,
         private val setTextAction: ((FakeNode, String) -> Boolean)? = null,
@@ -58,7 +59,7 @@ class EngineerModeAutomatorTest {
     private class FakeSource : RootSource {
         var root: FakeNode? = null
         var homePressed = false
-        var tapped: Pair<Int, Int>? = null
+        var taps = mutableListOf<Pair<Int, Int>>()
 
         override fun activeRoot(): UiNode? = root
 
@@ -68,7 +69,7 @@ class EngineerModeAutomatorTest {
         }
 
         override fun tap(x: Int, y: Int): Boolean {
-            tapped = x to y
+            taps += x to y
             return true
         }
     }
@@ -76,43 +77,101 @@ class EngineerModeAutomatorTest {
     private fun clickable(text: String, action: () -> Unit = {}): FakeNode =
         FakeNode(text = text, clickable = true, clickAction = action)
 
+    private fun debugTab(selected: Boolean): FakeNode = FakeNode(
+        text = "DEBUG&LOG",
+        clickable = true,
+        selected = selected,
+    )
+
+    private fun shellRow(): FakeNode =
+        FakeNode(text = "Adb shell", bounds = "[32,311][180,360]", tapPointValue = 106 to 335)
+
+    private fun debugRoot(selected: Boolean, withRow: Boolean = true): FakeNode {
+        val root = FakeNode()
+        root.add(debugTab(selected))
+        if (withRow) root.add(shellRow())
+        return root
+    }
+
+    private fun shellPageRoot(): FakeNode {
+        val root = FakeNode()
+        root.add(FakeNode(className = "android.widget.EditText", editable = true, viewId = "com.sprd.engineermode:id/adb_shell_cmd1"))
+        val start = clickable("START")
+        start.viewId = "com.sprd.engineermode:id/start_btn1"
+        root.add(start)
+        return root
+    }
+
     @Test
     fun walksThroughTheEngineeringModeScreens() {
         val source = FakeSource()
         val automator = EngineerModeAutomator(source, "sh /data/local/tmp/tekit/current/teksystemd boot")
-
         automator.start()
 
-        val debug = clickable("DEBUG&LOG") { source.root = debugRoot(source) }
-        source.root = FakeNode(className = "android.widget.FrameLayout").add(debug)
+        // OPENING: the DEBUG&LOG content is not visible yet; the step stays until the tab is
+        // selected and the Adb shell row is actually on screen.
+        source.root = debugRoot(selected = false)
+        assertEquals(ActivationStep.OPENING_ENGINEER_MODE, automator.tick().step)
+        source.root = debugRoot(selected = true)
         assertEquals(ActivationStep.DEBUG_LOG, automator.tick().step)
 
-        val shell = clickable("Adb Shell") { source.root = shellRoot(source) }
-        source.root = FakeNode().add(shell)
+        // DEBUG_LOG: the row is not clickable, so a tap is injected; the step only advances once the
+        // Adb shell page marker is visible.
+        assertEquals(ActivationStep.DEBUG_LOG, automator.tick().step)
+        assertEquals(listOf(106 to 335), source.taps)
+        source.root = shellPageRoot()
         assertEquals(ActivationStep.ADB_SHELL, automator.tick().step)
 
-        val field = FakeNode(className = "android.widget.EditText", editable = true)
-        source.root = FakeNode().add(field)
+        val field = source.root!!.child(0) as FakeNode
         assertEquals(ActivationStep.COMMAND, automator.tick().step)
         assertEquals("sh /data/local/tmp/tekit/current/teksystemd boot", field.text)
 
-        val start = clickable("START") {}
-        source.root = FakeNode().add(start)
         assertEquals(ActivationStep.DONE, automator.tick().step)
         assertTrue(source.homePressed)
     }
 
-    private fun debugRoot(source: FakeSource): FakeNode {
+    @Test
+    fun reselectsTheTabInsteadOfTappingARowOnAnotherTab() {
+        val source = FakeSource()
+        val automator = EngineerModeAutomator(source, "sh boot")
+        automator.start()
+
+        // The activity restored CONNECTIVITY; the DEBUG&LOG row may exist elsewhere but must not be
+        // tapped until our tab reports selected.
+        source.root = fakePage(selected = false)
+        assertEquals(ActivationStep.OPENING_ENGINEER_MODE, automator.tick().step)
+        assertEquals(ActivationStep.OPENING_ENGINEER_MODE, automator.tick().step)
+        assertTrue(source.taps.isEmpty())
+
+        source.root = debugRoot(selected = true)
+        assertEquals(ActivationStep.DEBUG_LOG, automator.tick().step)
+
+        // A tap that does not open the page keeps the step and is retried.
+        assertEquals(ActivationStep.DEBUG_LOG, automator.tick().step)
+        assertEquals(ActivationStep.DEBUG_LOG, automator.tick().step)
+        assertEquals(2, source.taps.size)
+    }
+
+    private fun fakePage(selected: Boolean): FakeNode {
         val root = FakeNode()
-        val shell = clickable("Adb Shell") { source.root = shellRoot(source) }
-        root.add(shell)
+        root.add(debugTab(selected))
+        root.add(FakeNode(text = "CONNECTIVITY", clickable = true, selected = !selected))
+        root.add(shellRow())
+        root.add(FakeNode(text = "Wifi"))
         return root
     }
 
-    private fun shellRoot(source: FakeSource): FakeNode {
-        val root = FakeNode()
-        root.add(FakeNode(className = "android.widget.EditText", editable = true))
-        return root
+    @Test
+    fun fallsBackWhenThePlatformDoesNotExposeTabSelection() {
+        val source = FakeSource()
+        val automator = EngineerModeAutomator(source, "sh boot")
+        automator.start()
+
+        // Only the DEBUG tab node exists; the platform reports it unselected even for the active
+        // tab. The row itself decides after one tab click.
+        source.root = debugRoot(selected = false)
+        assertEquals(ActivationStep.OPENING_ENGINEER_MODE, automator.tick().step)
+        assertEquals(ActivationStep.DEBUG_LOG, automator.tick().step)
     }
 
     @Test
@@ -125,6 +184,7 @@ class EngineerModeAutomatorTest {
         val field = FakeNode(
             className = "android.widget.EditText",
             editable = true,
+            viewId = "com.sprd.engineermode:id/adb_shell_cmd1",
             setTextAction = { node, value ->
                 attempts++
                 if (attempts < 2) {
@@ -136,16 +196,11 @@ class EngineerModeAutomatorTest {
                 }
             },
         )
-        source.root = FakeNode().add(field)
-
-        // Skip the first two screens.
-        automator.tick() // OPENING with no root: stays
-        val debug = clickable("DEBUG&LOG") {}
-        source.root = FakeNode().add(debug)
-        automator.tick() // -> DEBUG_LOG
-        val shell = clickable("Adb Shell") {}
-        source.root = FakeNode().add(shell).add(field)
-        automator.tick() // -> ADB_SHELL
+        val root = FakeNode()
+        root.add(field)
+        source.root = root
+        // OPENING sees the field first and jumps straight to ADB_SHELL.
+        assertEquals(ActivationStep.ADB_SHELL, automator.tick().step)
 
         val progress = automator.tick()
         assertEquals(ActivationStep.COMMAND, progress.step)
@@ -158,11 +213,6 @@ class EngineerModeAutomatorTest {
         val source = FakeSource()
         val automator = EngineerModeAutomator(source, "sh boot")
         automator.start()
-
-        source.root = FakeNode().add(clickable("DEBUG&LOG"))
-        automator.tick() // -> DEBUG_LOG
-        source.root = FakeNode().add(FakeNode(text = "Adb shell", tapPointValue = 10 to 10))
-        automator.tick() // -> ADB_SHELL
 
         var enteredRow = ""
         fun field(id: String, row: String) = FakeNode(
@@ -187,6 +237,7 @@ class EngineerModeAutomatorTest {
         root.add(start1)
         source.root = root
 
+        assertEquals(ActivationStep.ADB_SHELL, automator.tick().step)
         assertEquals(ActivationStep.COMMAND, automator.tick().step)
         assertEquals("cmd1", enteredRow)
         assertEquals(ActivationStep.DONE, automator.tick().step)
@@ -201,24 +252,6 @@ class EngineerModeAutomatorTest {
         automator.start()
         source.root = FakeNode().add(clickable("Debug settings"))
         assertEquals(ActivationStep.OPENING_ENGINEER_MODE, automator.tick().step)
-    }
-
-    @Test
-    fun tapsANonClickableListRowAtItsCentre() {
-        val source = FakeSource()
-        val automator = EngineerModeAutomator(source, "sh boot")
-        automator.start()
-
-        val debug = clickable("DEBUG&LOG")
-        source.root = FakeNode().add(debug)
-        automator.tick() // -> DEBUG_LOG
-
-        // The real engineering mode exposes "Adb shell" as a non-clickable TextView inside a
-        // non-clickable LinearLayout; only touch injection triggers the ListView item click.
-        val row = FakeNode(text = "Adb shell", bounds = "[32,311][180,360]", tapPointValue = 106 to 335)
-        source.root = FakeNode().add(row)
-        assertEquals(ActivationStep.ADB_SHELL, automator.tick().step)
-        assertEquals(106 to 335, source.tapped)
     }
 
     @Test
@@ -244,18 +277,19 @@ class EngineerModeAutomatorTest {
         val field = FakeNode(
             className = "android.widget.EditText",
             editable = true,
-            viewId = "com.sprd.engineermode:id/command",
+            viewId = "com.sprd.engineermode:id/adb_shell_cmd1",
             bounds = "[0,100][1080,160]",
         )
-        val shell = FakeNode(text = "Adb Shell", clickable = true, bounds = "[0,0][1080,100]")
+        val shell = FakeNode(text = "Adb shell", clickable = true, bounds = "[0,0][1080,100]")
         val root = FakeNode(className = "android.widget.FrameLayout")
         root.add(shell).add(field)
 
         val xml = UiTreeDump.dump(root)
-        assertTrue(xml.contains("text=\"Adb Shell\""))
+        assertTrue(xml.contains("text=\"Adb shell\""))
         assertTrue(xml.contains("editable=\"true\""))
-        assertTrue(xml.contains("com.sprd.engineermode:id/command"))
-        assertTrue(UiTreeDump.labels(root).contains("Adb Shell"))
+        assertTrue(xml.contains("selected=\"false\""))
+        assertTrue(xml.contains("com.sprd.engineermode:id/adb_shell_cmd1"))
+        assertTrue(UiTreeDump.labels(root).contains("Adb shell"))
         assertFalse(UiTreeDump.labels(root).isEmpty())
     }
 }

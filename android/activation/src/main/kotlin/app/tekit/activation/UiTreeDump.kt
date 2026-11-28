@@ -22,6 +22,7 @@ object UiTreeDump {
             attribute(builder, "bounds", node.bounds)
             attribute(builder, "clickable", node.clickable.toString())
             attribute(builder, "scrollable", node.scrollable.toString())
+            attribute(builder, "selected", node.selected.toString())
             attribute(builder, "editable", node.editable.toString())
             if (node.childCount == 0 || depth >= MAX_DEPTH) {
                 builder.append(" />\n")
