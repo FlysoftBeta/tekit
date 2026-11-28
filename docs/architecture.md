@@ -57,6 +57,7 @@ App ──VpnService── mihomo ── MITM（mock/reject/V7 记录）
     token            tekrootd 控制 token
     applist.tmp.gz   列表上传的临时文件（提交后删除）
     tekadbd-ui.xml   工程模式卡住时 tekadbd 导出的活动窗口树（诊断用）
+    teksystemd-*.log teksystemd 启动脚本捕获的 stdout/stderr（诊断用）
     backup/          跨版本迁移前的原始状态备份
 ```
 

@@ -121,11 +121,21 @@ App 的 `EngineerModeActivation` 使用与 tekadbd 相同的 `android/activation
 
 `state/deploy.json`：见 architecture。旧 0.15 的 `state/bootstrap.json` + `state/state.json` 由 daemon 迁移：原样备份到 `state/backup/legacy-0.15/` 后合并为 `deploy.json`。
 
-失败处理：
+- teksystemd 的状态写入优先直写 `state/`（0777，临时文件+rename），写不了才回退 tekrootd；因此
+  rootd 之前的失败也能写进 `state/deploy.json`。tekboot 在 rootd、网络校验、MDM 写库、启动 App 前
+  会更新 `status.detail`，installer 直接打印当前步骤。
+- `current/teksystemd` 启动脚本把 stdout/stderr 追加到 `state/teksystemd-<uid>.log`；
+  tekadbd 接管超时 240s，失败 detail 会带上 teksystemd 进程是否存在与该日志文件大小。
+- 失败处理：
 
-- 网络校验失败：检查设备 DNS 是否指向 boot network、证书是否匹配，修正后重跑 installer。
-- tekadbd 失败：`status.detail` 给出具体阶段（工程模式缺失、窗口未出现、输入回读失败等）。
-- tekboot 失败：写 `failed` 后进程退出并释放 `teksystemd` 锁，installer 可以直接重跑；bootstrap 进行中重跑会被锁挡住，需要等待或重启设备。
-- 安装超时：OEM `silentInstall` 厂商实现问题，保留现场排查后重试。
-- `deploy.json` 丢失/损坏：备份到 `state/backup/`，installer 重跑会重新写入。
-- 从 0.15 升级：旧的 `bootstrap.json`/`state.json` 会被迁移并备份；旧的 v2 tekrootd 由新 daemon 用 v2 shutdown 命令退出后重新拉起。
+  - 网络校验失败：检查设备 DNS 是否指向 boot network、证书是否匹配，修正后重跑 installer。
+  - tekadbd 失败：`status.detail` 给出具体阶段（工程模式缺失、窗口未出现、输入回读失败等）。
+  - tekboot 失败：写 `failed` 后进程退出并释放 `teksystemd` 锁，installer 可以直接重跑；bootstrap 进行中重跑会被锁挡住，需要等待或重启设备。
+  - 安装超时：OEM `silentInstall` 厂商实现问题，保留现场排查后重试。
+  - `deploy.json` 丢失/损坏：备份到 `state/backup/`，installer 重跑会重新写入。
+  - 从 0.15 升级：旧的 `bootstrap.json`/`state.json` 会被迁移并备份；旧的 v2 tekrootd 由新 daemon 用 v2 shutdown 命令退出后重新拉起。
+
+## 排障
+
+`state/deploy.json` 的 `status.detail` 是当前步骤；`state/teksystemd-<uid>.log` 是 JVM
+stdout/stderr；`state/tekadbd-ui.xml` 是工程模式卡住时的窗口树。

@@ -126,7 +126,28 @@ object TekAdbdMain {
             }
             delay(TAKEOVER_POLL_MS)
         }
-        failSafely(store, "teksystemd did not take over the deployment within ${TAKEOVER_TIMEOUT_MS / 1000}s")
+        failSafely(
+            store,
+            "teksystemd did not take over the deployment within ${TAKEOVER_TIMEOUT_MS / 1000}s; " +
+                teksystemdBootDiagnostics(),
+        )
+    }
+
+    /** Process and log evidence for the case where the engineering-mode command did not progress. */
+    private fun teksystemdBootDiagnostics(): String {
+        val running = File("/proc").listFiles()?.any { entry ->
+            if (!entry.isDirectory || !entry.name.all(Char::isDigit)) return@any false
+            try {
+                File(entry, "comm").readText().trim() == "teksystemd"
+            } catch (failure: java.io.IOException) {
+                false
+            }
+        } == true
+        val logs = File(Endpoints.STATE_DIR).listFiles()
+            ?.filter { it.name.startsWith("teksystemd-") && it.name.endsWith(".log") }
+            ?.joinToString { "${it.name}:${it.length()}" }
+            .orEmpty()
+        return "teksystemd running=$running" + if (logs.isEmpty()) "" else "; boot logs: $logs"
     }
 
     /** The failure record is the only way the installer learns why bootstrap stopped. */
@@ -205,7 +226,7 @@ object TekAdbdMain {
     private const val TAG = "tekadbd"
     private const val AM_TIMEOUT_MS = 10_000L
     private const val AUTOMATION_DEADLINE_MS = 75_000L
-    private const val TAKEOVER_TIMEOUT_MS = 120_000L
+    private const val TAKEOVER_TIMEOUT_MS = 240_000L
     private const val TAKEOVER_POLL_MS = 500L
 
     /** The deploy record is strict JSON; visible-label dumps are informative but must stay small. */

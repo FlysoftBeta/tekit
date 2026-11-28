@@ -55,6 +55,7 @@ internal class Tekboot(
             return
         }
         val manifest = Release.manifestOrThrow()
+        runtime.deploy.note("teksystemd boot started")
         val installedVersion = installedVersionCode()
         if (installedVersion >= manifest.versionCode) {
             if (record.status.phase == DeployPhase.COMPLETE) {
@@ -71,12 +72,16 @@ internal class Tekboot(
         }
 
         val self = SelfRecord.forBootstrap(manifest, deploy.appConfig.download)
-        // rootd is the only way teksystemd can write the state directory; bring it up first.
+        // rootd is the only way to run the MDM helpers; bring it up first and keep the deploy
+        // record informative so the installer can see which step is slow.
+        runtime.deploy.note("teksystemd boot started; starting tekrootd")
         runtime.rootd.client()
+        runtime.deploy.note("tekrootd online; checking the boot network")
         val network = NetworkCheck.check(deploy.appConfig)
         Log.i(TAG, "the boot network answered as ${network.role} v${network.version}")
-        runtime.deploy.writeStatus(DeployPhase.NETWORK_CHECKED)
+        runtime.deploy.writeStatus(DeployPhase.NETWORK_CHECKED, "boot network ${network.role} v${network.version}")
 
+        runtime.deploy.note("writing the MDM databases")
         runtime.mdm.syncBoth(SyncPlan(ensureRow = self))
         runtime.mdm.hideSelf()
         runtime.deploy.writeStatus(DeployPhase.MDM_WRITTEN)
@@ -92,6 +97,7 @@ internal class Tekboot(
         } catch (failure: RpcException) {
             Log.w(TAG, "could not repair the permissions before starting the App: ${failure.message}")
         }
+        runtime.deploy.note("starting the App and waiting for the handover")
         runtime.system.startApp()
         awaitHandover()
     }

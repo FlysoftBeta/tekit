@@ -1,5 +1,6 @@
 package app.tekit.daemon.core
 
+import android.util.Log
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import java.io.File
@@ -92,5 +93,48 @@ internal class DirectStateFiles : StateFiles {
         if (!directory.mkdirs()) {
             throw RpcException(ErrorCode.IO_ERROR, "could not create $path")
         }
+    }
+}
+
+/**
+ * teksystemd's state writer. The installer makes `state/` world-writable, so a direct atomic
+ * write/rename usually succeeds even for uid 1000 and works before tekrootd is online; when the
+ * directory layout is older (not writable) it falls back to tekfiled through tekrootd.
+ */
+internal class PreferredStateFiles(private val rootd: RootdLink) : StateFiles {
+    private val direct = DirectStateFiles()
+    private val viaRootd by lazy { RootdStateFiles(rootd) }
+
+    override suspend fun write(path: String, bytes: ByteArray) =
+        directOrRootd("write $path", { direct.write(path, bytes) }) { viaRootd.write(path, bytes) }
+
+    override suspend fun remove(path: String, recursive: Boolean) =
+        directOrRootd("remove $path", { direct.remove(path, recursive) }) { viaRootd.remove(path, recursive) }
+
+    override suspend fun rename(from: String, to: String) =
+        directOrRootd("rename $from", { direct.rename(from, to) }) { viaRootd.rename(from, to) }
+
+    override suspend fun ensureDirectory(path: String, mode: Int) {
+        if (File(path).isDirectory) return
+        // A directory that does not exist yet should be created with the documented mode.
+        viaRootd.ensureDirectory(path, mode)
+    }
+
+    private suspend fun directOrRootd(
+        operation: String,
+        directBlock: suspend () -> Unit,
+        rootdBlock: suspend () -> Unit,
+    ) {
+        try {
+            directBlock()
+        } catch (failure: RpcException) {
+            if (failure.code != ErrorCode.IO_ERROR && failure.code != ErrorCode.PERMISSION_DENIED) throw failure
+            Log.w(TAG, "direct $operation failed, using tekrootd: ${failure.message}")
+            rootdBlock()
+        }
+    }
+
+    private companion object {
+        const val TAG = "teksystemd-state"
     }
 }

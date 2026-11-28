@@ -22,7 +22,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 internal class SystemdRuntime(private val scope: CoroutineScope, val system: SystemContext) {
     val rootd = RootdLink(scope)
-    private val files: StateFiles = RootdStateFiles(rootd)
+    private val files: StateFiles = PreferredStateFiles(rootd)
     private val helpers = HelperClient(rootd)
     val mdm = MdmOperations(helpers)
     val deploy = DeployStore(files)
