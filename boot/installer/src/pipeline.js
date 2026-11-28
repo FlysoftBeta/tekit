@@ -11,8 +11,9 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { Adb, resolveAdb, shellQuote } = require('./adb');
+const { collectDiagnostics, isTekadbdRunning } = require('./diagnostics');
 const { archivePathFor, loadUpdatePackage } = require('./updatePackage');
-const { waitForDeployStatus } = require('./status');
+const { waitForDeployStatus, readDeployStatus } = require('./status');
 
 const REMOTE_DIR = '/data/local/tmp/tekit';
 const REMOTE_CURRENT_DIR = `${REMOTE_DIR}/current`;
@@ -30,10 +31,14 @@ const REMOTE_TOKEN = `${REMOTE_STATE_DIR}/token`;
 const DEPLOY_TIMEOUT_SEC = 1800;
 const ADB_WAIT_TIMEOUT_SEC = 120;
 const DEPLOY_POLL_INTERVAL_MS = 1000;
+// While the record is still starting/launching, every N polls the installer checks that the
+// bootstrap helper is alive; a dead helper means the record can never advance.
+const LIVENESS_POLL_INTERVAL = 10;
 
 // protocol.DeployRecord version; the record is strict JSON with only these keys.
 const DEPLOY_RECORD_VERSION = 1;
 const DEPLOY_STARTING_PHASE = 'starting';
+const DEPLOY_LAUNCHING_PHASE = 'launching';
 const DEPLOY_STARTING_DETAIL = 'installer deployed';
 
 // Entrypoint of the shell-uid bootstrap helper; it runs from the pushed APK as classpath.
@@ -323,13 +328,33 @@ async function run(config, options = {}) {
 
     const timeoutMs = options.deployTimeoutMs ?? DEPLOY_TIMEOUT_SEC * 1000;
     logger(`等待部署状态（最多 ${Math.round(timeoutMs / 1000)} 秒）`);
-    const status = await waitForDeployStatus(adb, {
-        timeoutMs,
-        pollIntervalMs: options.pollIntervalMs ?? DEPLOY_POLL_INTERVAL_MS,
-        onStatus: (value) => {
-            logger(`状态 ${value.phase}${value.detail ? `：${value.detail}` : ''}`);
-        },
-    });
+    let polls = 0;
+    let status;
+    try {
+        status = await waitForDeployStatus(adb, {
+            timeoutMs,
+            pollIntervalMs: options.pollIntervalMs ?? DEPLOY_POLL_INTERVAL_MS,
+            onStatus: (value) => {
+                logger(`状态 ${value.phase}${value.detail ? `：${value.detail}` : ''}`);
+            },
+            onPoll: async (value) => {
+                polls += 1;
+                if (polls % LIVENESS_POLL_INTERVAL !== 0) return;
+                if (value === null) return;
+                if (value.phase !== DEPLOY_STARTING_PHASE && value.phase !== DEPLOY_LAUNCHING_PHASE) return;
+                if (await isTekadbdRunning(adb)) return;
+                // tekadbd exits right after the record advances; re-read so that a poll that
+                // raced with that hand-off is not reported as a dead helper.
+                const latest = await readDeployStatus(adb);
+                if (latest !== null && latest.phase !== value.phase) return;
+                throw new Error(`tekadbd 已退出，部署卡在 ${value.phase}`);
+            },
+        });
+    } catch (error) {
+        const snapshot = await collectDiagnostics(adb).catch(() => '');
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(snapshot === '' ? message : `${message}\n\n设备现场：\n${snapshot}`);
+    }
     logger('部署完成。');
     return status;
 }
@@ -339,6 +364,7 @@ module.exports = {
     DEPLOY_POLL_INTERVAL_MS,
     DEPLOY_RECORD_VERSION,
     DEPLOY_STARTING_DETAIL,
+    DEPLOY_LAUNCHING_PHASE,
     DEPLOY_STARTING_PHASE,
     DEPLOY_TIMEOUT_SEC,
     REMOTE_APK,

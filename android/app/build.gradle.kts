@@ -30,8 +30,8 @@ android {
         applicationId = "app.tekit"
         minSdk = 28
         targetSdk = 37
-        versionCode = 30
-        versionName = "0.16.14"
+        versionCode = 31
+        versionName = "0.16.15"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "DEFAULT_MITM_PEM", "\"$defaultMitmPem\"")
     }

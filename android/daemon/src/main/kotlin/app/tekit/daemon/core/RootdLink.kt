@@ -158,9 +158,10 @@ internal class RootdLink(private val scope: CoroutineScope) {
         if (!failure.retryableLink()) {
             throw failure
         }
+        val detail = RootdLauncher.launchDetail()?.let { "; $it" }.orEmpty()
         throw RpcException(
             ErrorCode.TIMEOUT,
-            "tekrootd did not listen after the cmd_skt launch: ${failure.message}",
+            "tekrootd did not listen after the cmd_skt launch: ${failure.message}$detail",
             failure,
         )
     }

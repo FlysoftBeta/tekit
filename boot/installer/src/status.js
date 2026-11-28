@@ -71,12 +71,14 @@ function describe(status) {
 /**
  * Polls state/deploy.json until the deployment is complete, failed or the
  * deadline passes. Every status change is reported to `onStatus` (which may be
- * async) before it is acted on.
+ * async) before it is acted on; `onPoll`, when given, runs on every iteration
+ * with the last known status and may abort the wait by throwing.
  */
 async function waitForDeployStatus(adb, {
     timeoutMs,
     pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
     onStatus = () => {},
+    onPoll = null,
 }) {
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
         throw new Error('waitForDeployStatus 需要正的 timeoutMs');
@@ -98,6 +100,9 @@ async function waitForDeployStatus(adb, {
             if (!RUNNING_PHASES.has(status.phase)) {
                 throw new Error(`未知部署阶段 ${describe(status)}`);
             }
+        }
+        if (onPoll !== null) {
+            await onPoll(last);
         }
         if (Date.now() >= deadline) {
             break;

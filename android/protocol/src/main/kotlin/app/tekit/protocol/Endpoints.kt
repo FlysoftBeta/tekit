@@ -47,6 +47,9 @@ object Endpoints {
     /** Rootd control token shared across teksystemd restarts. */
     const val TOKEN_PATH = "$STATE_DIR/token"
 
+    /** stdout/stderr of the last tekrootd launch command; diagnostics only. */
+    const val ROOTD_LAUNCH_LOG_PATH = "$STATE_DIR/rootd-launch.log"
+
     /** Temporary gzip upload of the App's normalised application list. */
     const val APP_LIST_TMP_PATH = "$STATE_DIR/applist.tmp.gz"
 

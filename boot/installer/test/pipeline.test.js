@@ -101,10 +101,11 @@ function fakePackage(t, { abi = 'arm64-v8a', manifest = MANIFEST } = {}) {
 }
 
 class FakeAdb {
-    constructor({ phases = [], files = {} } = {}) {
+    constructor({ phases = [], files = {}, psNames = null } = {}) {
         this.serial = 'SERIAL1';
         this.phases = phases;
         this.files = files;
+        this.psNames = psNames;
         this.started = false;
         this.stateReads = 0;
         this.commands = [];
@@ -143,6 +144,12 @@ class FakeAdb {
         if (command === TEKADBD_START_COMMAND) {
             this.started = true;
             return { code: 0, stdout: '', stderr: '' };
+        }
+        if (command === 'ps -A -o NAME') {
+            if (this.psNames === null) {
+                return { code: 0, stdout: '', stderr: '' };
+            }
+            return { code: 0, stdout: ['NAME', ...this.psNames].join('\n'), stderr: '' };
         }
         if (command.startsWith('cat ')) {
             const remote = command.slice('cat '.length).replace(/ 2>\/dev\/null$/, '');
@@ -428,4 +435,21 @@ test('run times out when deploy.json never appears', async (t) => {
         pollIntervalMs: 1,
         deployTimeoutMs: 40,
     }), /deploy\.json/);
+});
+
+test('run aborts a starting record when tekadbd is gone and appends the device snapshot', async (t) => {
+    const updatePackage = fakePackage(t);
+    const fake = new FakeAdb({ phases: ['starting'], psNames: ['init', 'teksystemd'] });
+    await assert.rejects(run({ appConfig: APP_CONFIG }, {
+        discovery: fakeDiscovery(),
+        adb: fake,
+        updatePackage,
+        log: () => {},
+        pollIntervalMs: 1,
+        deployTimeoutMs: 10_000,
+    }), (error) => {
+        assert.match(error.message, /tekadbd 已退出/);
+        assert.match(error.message, /设备现场/);
+        return true;
+    });
 });

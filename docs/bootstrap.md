@@ -90,7 +90,7 @@ installer 只读 `data/config/installer.json`：
 
 1. `starting`：等待解锁（若尚未解锁）。
 2. `launching`：tekadbd 已完成注入（由 tekadbd 写）。
-3. `network_checked`：确保 `tekrootd` 在线。每次拉起前都重新 `setprop persist.sys.cmdservice.enable enable`（`cmd_skt` 命令通道是一次性的，关闭后必须重新 arm），发送 `/data/local/tmp/tekit/current/tekrootd --token … &`（不依赖 `nohup` 等外部 applet）；`tekrootd` 启动后先 `setsid()` 脱离 `cmd_services` 的会话/进程组，再 bind 抽象 socket，启动与 bind 日志写 logcat tag `tekrootd`。teksystemd 先用 2s 做一次快速重连，失败则拉起；单次拉起后最多等 10s 连接，整体预算 30s，未上线会再次拉起。确认在线后做 bootnetwork 校验：
+3. `network_checked`：确保 `tekrootd` 在线。每次拉起前都重新 `setprop persist.sys.cmdservice.enable enable`（`cmd_skt` 命令通道是一次性的，关闭后必须重新 arm），向 `cmd_skt` 发送 `trap '' HUP; exec /data/local/tmp/tekit/current/tekrootd --token … </dev/null >state/rootd-launch.log 2>&1 &`：`trap`/`exec` 是 shell 内建，`tekrootd` 从 exec 起就忽略 SIGHUP，不依赖 `nohup` 等外部 applet；命令输出落在 `state/rootd-launch.log`。`tekrootd` 启动后先 `setsid()` 脱离 `cmd_services` 的会话/进程组，再 bind 抽象 socket，启动与 bind 日志写 logcat tag `tekrootd`。teksystemd 先用 2s 做一次快速重连，失败则拉起；单次拉起后最多等 10s 连接，整体预算 30s，未上线会再次拉起；连接失败时 `rootd-launch.log` 尾部会带进错误的 detail。确认在线后做 bootnetwork 校验：
    `GET https://api.changyan.com:44752/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status`，TLS 用编译进 daemon 的证书（`develop/release/cert/iflytek.pem`）做固定校验，要求 `network=tekit`。失败即 `failed`（DNS/TLS 劫持没生效或对端是源站）。
 4. `mdm_written`：self MDM 记录由 `current/version.json` + 固定常量 + 编译进 daemon 的下载地址推导；`tekmdmstored`/`tekmdmserviced` 以增量 `sync`（ensureRow=self）写两个库，store 再原地隐藏 `app.tekit`（`HIDE_APP_DB` LEVEL=1/HIDING_FLAG=1）。
 5. `installing`：广播 `MdmRefeshServiceData`（`isOnlyWhiteList=true`、`syncApplist=1`、`serviceSyncWhiteUrl=true`），把 `current/tekit.apk` 复制到 `/sdcard/Download/tekit.apk`，然后向 `MdmSilentInstallReceiver` 发 `ACTION_SILENT_INSTAll`（`package=com.iflytek.mdmstore`、`path=/sdcard/Download/tekit.apk`、`installPkg=app.tekit`），每 1s 轮询安装，超时 180s；`PackageManager` 确认版本后删除该 APK。
@@ -131,3 +131,7 @@ App 的 `EngineerModeActivation` 使用与 tekadbd 相同的 `android/activation
 `state/deploy.json` 的 `status.detail` 是失败/当前步骤；teksystemd 的 JVM 日志在 logcat tag
 `teksystemd`（启动阶段崩溃看 `AndroidRuntime`），根守护进程的启动/bind 日志与 helper 启动记录在 tag
 `tekrootd`，`cmd_skt` 的返回输出在 tag `teksystemd-rootd`（控制 token 会脱敏）。
+
+`state/rootd-launch.log` 是最近一次拉起命令的 stdout/stderr；拉起失败时它的尾部会出现在
+`deploy.json` 的 `status.detail` 里。installer 在部署停滞或失败时会附带设备现场（deploy.json、
+相关进程、相关 logcat 尾部），不需要再手动开一次 logcat。
