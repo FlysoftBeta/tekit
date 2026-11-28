@@ -13,7 +13,6 @@ import app.tekit.activation.ActivationStep
 import app.tekit.activation.EngineerModeAutomator
 import app.tekit.activation.RootSource
 import app.tekit.activation.UiNode
-import app.tekit.activation.UiTreeDump
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
@@ -117,45 +116,23 @@ internal object UiAutomationFactory {
 /**
  * Drives the engineering-mode UI through UiAutomation on one thread. connect, the node polling and
  * disconnect all run on the same thread because the automation object is thread-confined.
- *
- * When the UI does not reach the expected screen, the window tree is written to
- * `state/tekadbd-ui.xml` and the visible labels are put into the deployment failure detail, so a
- * stuck bootstrap can be diagnosed without a second accessibility client (`uiautomator dump`
- * cannot attach while this connection is open).
  */
 internal class UiAutomationDriver {
     fun drive(): ActivationProgress {
         val automation = UiAutomationFactory.create()
         try {
-            val source = UiAutomationSource(automation)
-            val automator = EngineerModeAutomator(source, Endpoints.ENGINEER_BOOT_COMMAND)
+            val automator = EngineerModeAutomator(UiAutomationSource(automation), Endpoints.ENGINEER_BOOT_COMMAND)
             var progress = automator.start()
-            var lastRoot = source.activeRoot()
             val deadline = SystemClock.elapsedRealtime() + DEADLINE_MS
             while (SystemClock.elapsedRealtime() < deadline) {
                 progress = automator.tick()
-                lastRoot = source.activeRoot() ?: lastRoot
                 if (progress.step == ActivationStep.DONE || progress.step == ActivationStep.FAILED) return progress
                 Thread.sleep(TICK_MS)
             }
-            val labels = lastRoot?.let { UiTreeDump.labels(it) }.orEmpty()
-            lastRoot?.let { writeDump(UiTreeDump.dump(it)) }
             val stuck = progress.message?.let { " (${progress.step}: $it)" } ?: " (${progress.step})"
-            val visible = if (labels.isEmpty()) "" else "; visible: ${labels.joinToString(" | ")}"
-            return automator.fail("the engineering-mode UI did not complete within ${DEADLINE_MS / 1000}s$stuck$visible")
+            return automator.fail("the engineering-mode UI did not complete within ${DEADLINE_MS / 1000}s$stuck")
         } finally {
             disconnect(automation)
-        }
-    }
-
-    private fun writeDump(xml: String) {
-        if (xml.isEmpty()) return
-        val file = java.io.File(Endpoints.STATE_DIR, "tekadbd-ui.xml")
-        try {
-            file.writeText(xml, Charsets.UTF_8)
-            Log.i(TAG, "wrote the stuck UI tree to ${file.absolutePath}")
-        } catch (failure: java.io.IOException) {
-            Log.w(TAG, "could not write the UI tree: ${failure.message}")
         }
     }
 

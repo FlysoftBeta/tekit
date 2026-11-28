@@ -14,9 +14,6 @@ class AccessibilityUiNode(private val node: android.view.accessibility.Accessibi
     override val viewId: String?
         get() = node.viewIdResourceName
 
-    override val bounds: String?
-        get() = android.graphics.Rect().also { node.getBoundsInScreen(it) }.toShortString()
-
     override val editable: Boolean
         get() = node.isEditable
 

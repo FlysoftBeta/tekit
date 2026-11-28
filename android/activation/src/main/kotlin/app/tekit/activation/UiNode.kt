@@ -10,7 +10,6 @@ interface UiNode {
     val contentDescription: String?
     val className: String?
     val viewId: String?
-    val bounds: String?
     val editable: Boolean
     val clickable: Boolean
     val scrollable: Boolean

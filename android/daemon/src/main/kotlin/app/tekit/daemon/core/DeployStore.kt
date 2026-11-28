@@ -72,17 +72,6 @@ internal class DeployStore(private val files: StateFiles) {
         updated
     }
 
-    /** Updates only the detail of the current phase; used to show where a slow step is stuck. */
-    suspend fun note(detail: String): Unit = mutex.withLock {
-        val current = read() ?: throw noRecord()
-        persist(
-            current.copy(
-                status = current.status.copy(detail = detail, updatedAt = System.currentTimeMillis()),
-            ),
-        )
-        Unit
-    }
-
     /** Records a failure. A missing or unreadable record still gets a failed record written. */
     suspend fun fail(detail: String) = mutex.withLock {
         val current = try {

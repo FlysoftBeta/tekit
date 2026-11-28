@@ -56,8 +56,6 @@ App ──VpnService── mihomo ── MITM（mock/reject/V7 记录）
     update.json      自更新临时状态（跨重启继续/回滚）
     token            tekrootd 控制 token
     applist.tmp.gz   列表上传的临时文件（提交后删除）
-    tekadbd-ui.xml   工程模式卡住时 tekadbd 导出的活动窗口树（诊断用）
-    teksystemd-*.log teksystemd 启动脚本捕获的 stdout/stderr（诊断用）
     backup/          跨版本迁移前的原始状态备份
 ```
 
@@ -86,7 +84,7 @@ App 是运行期状态的 source of truth：配置、订阅集合、V7 请求记
 ## 权限门禁与守卫
 
 - 权限页要求四项全绿才进入主界面：无障碍服务、AppOps `ACTIVATE_VPN`、always-on VPN 包、lockdown。
-- teksystemd 的 `PermissionGuard` 在启动、每 60 秒、以及收到 `ACTION_PACKAGE_RESTARTED`（App 被 force-stop 后无障碍被移除）时重新写入这四项；未解锁时不做修复。
+- teksystemd 的 `PermissionGuard` 每 10 秒轮询并补齐这四项；未解锁时不做修复。App 被 force-stop 后无障碍服务会被系统移除，轮询在下一次检查时恢复（≤10 秒）。guard 不使用 `registerReceiver`：teksystemd 的 system Context 不是经 AMS 注册的应用进程，Android 9 上注册接收器会抛 `SecurityException`。
 - directBootAware 组件在解锁前不执行激活/VPN/守卫流程；App 在 `BOOT_COMPLETED` 后等待 `ACTION_USER_UNLOCKED` 再开始。
 - 用户进入主界面后不暴露 VPN/always-on 等内部状态的编辑入口。
 

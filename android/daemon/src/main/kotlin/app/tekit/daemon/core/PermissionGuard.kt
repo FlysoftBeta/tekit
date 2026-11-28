@@ -1,11 +1,5 @@
 package app.tekit.daemon.core
 
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
 import app.tekit.daemon.common.Framework
 import app.tekit.protocol.Endpoints
@@ -20,10 +14,15 @@ import kotlinx.coroutines.sync.withLock
 
 /**
  * Owns the four permissions the App depends on: the accessibility service, AppOps
- * `ACTIVATE_VPN`, the always-on VPN package and lockdown. The daemon re-applies them on start,
- * every minute, right after Android reports that the App was force-stopped (which silently removes
- * its accessibility service) and once the user unlocks. Nothing is written before the unlock
- * because the secure settings of the direct-boot protected user do not exist yet.
+ * `ACTIVATE_VPN`, the always-on VPN package and lockdown.
+ *
+ * Android removes the App's accessibility service on force-stop, so the guard re-checks the four
+ * settings every [POLL_MS] and writes the missing ones. Polling is used instead of a
+ * `PACKAGE_RESTARTED` receiver because teksystemd's system Context is not an app registered with
+ * ActivityManager and `registerReceiver` throws there.
+ *
+ * Nothing is written before the user unlocks because the secure settings of the direct-boot
+ * protected user do not exist yet.
  */
 internal class PermissionGuard(
     private val scope: CoroutineScope,
@@ -33,12 +32,10 @@ internal class PermissionGuard(
     private val accessibilityComponent = "${Endpoints.APP_PACKAGE}/${Endpoints.APP_PACKAGE}.EngineerModeActivationService"
 
     fun start() {
-        registerReceivers()
         scope.launch(Dispatchers.IO) {
-            repairQuietly("startup")
             while (true) {
-                delay(PERIOD_MS)
-                repairQuietly("periodic")
+                repairQuietly()
+                delay(POLL_MS)
             }
         }
     }
@@ -105,32 +102,12 @@ internal class PermissionGuard(
         return entries.joinToString(":")
     }
 
-    private suspend fun repairQuietly(reason: String) {
+    private suspend fun repairQuietly() {
         try {
             repair()
         } catch (failure: RpcException) {
-            Log.w(TAG, "permission repair ($reason) failed: ${failure.message}")
+            Log.w(TAG, "permission repair failed: ${failure.message}")
         }
-    }
-
-    private fun registerReceivers() {
-        val restarted = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                if (intent?.data?.schemeSpecificPart != Endpoints.APP_PACKAGE) return
-                // Wait for AccessibilityManagerService to persist its removal before overriding it.
-                Handler(Looper.getMainLooper()).postDelayed({
-                    scope.launch(Dispatchers.IO) { repairQuietly("after restart") }
-                }, RESTART_REPAIR_DELAY_MS)
-            }
-        }
-        val filter = IntentFilter(Intent.ACTION_PACKAGE_RESTARTED).apply { addDataScheme("package") }
-        system.registerReceiver(filter, restarted)
-        val unlocked = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                scope.launch(Dispatchers.IO) { repairQuietly("after unlock") }
-            }
-        }
-        system.registerReceiver(IntentFilter(Intent.ACTION_USER_UNLOCKED), unlocked)
     }
 
     private companion object {
@@ -141,7 +118,6 @@ internal class PermissionGuard(
             lockdown = false,
         )
         const val TAG = "teksystemd-permissions"
-        const val PERIOD_MS = 60_000L
-        const val RESTART_REPAIR_DELAY_MS = 300L
+        const val POLL_MS = 10_000L
     }
 }

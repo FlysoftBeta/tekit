@@ -1,7 +1,6 @@
 package app.tekit.activation
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -11,7 +10,6 @@ class EngineerModeAutomatorTest {
         override var contentDescription: String? = null,
         override var className: String? = null,
         override var viewId: String? = null,
-        override var bounds: String? = null,
         override var editable: Boolean = false,
         override var clickable: Boolean = false,
         override var scrollable: Boolean = false,
@@ -84,7 +82,7 @@ class EngineerModeAutomatorTest {
     )
 
     private fun shellRow(): FakeNode =
-        FakeNode(text = "Adb shell", bounds = "[32,311][180,360]", tapPointValue = 106 to 335)
+        FakeNode(text = "Adb shell", tapPointValue = 106 to 335)
 
     private fun debugRoot(selected: Boolean, withRow: Boolean = true): FakeNode {
         val root = FakeNode()
@@ -270,26 +268,5 @@ class EngineerModeAutomatorTest {
         automator.start()
         automator.fail("engineer mode is missing")
         assertEquals(ActivationStep.FAILED, automator.tick().step)
-    }
-
-    @Test
-    fun dumpDescribesTheVisibleTreeAndLabels() {
-        val field = FakeNode(
-            className = "android.widget.EditText",
-            editable = true,
-            viewId = "com.sprd.engineermode:id/adb_shell_cmd1",
-            bounds = "[0,100][1080,160]",
-        )
-        val shell = FakeNode(text = "Adb shell", clickable = true, bounds = "[0,0][1080,100]")
-        val root = FakeNode(className = "android.widget.FrameLayout")
-        root.add(shell).add(field)
-
-        val xml = UiTreeDump.dump(root)
-        assertTrue(xml.contains("text=\"Adb shell\""))
-        assertTrue(xml.contains("editable=\"true\""))
-        assertTrue(xml.contains("selected=\"false\""))
-        assertTrue(xml.contains("com.sprd.engineermode:id/adb_shell_cmd1"))
-        assertTrue(UiTreeDump.labels(root).contains("Adb shell"))
-        assertFalse(UiTreeDump.labels(root).isEmpty())
     }
 }

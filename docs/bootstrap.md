@@ -85,9 +85,7 @@ installer 只读 `data/config/installer.json`：
    - 步骤推进以“下一页结构可见”为准（tab selected / `Adb shell` 行 / `adb_shell_cmd1` / `start_btn1`），
      不把 click/tap 的返回值当作成功。
 5. 轮询 `state/deploy.json` 直到 phase 不再是 `launching`（tekboot 已接管）或超时；失败/超时写 `failed` 并退出。
-   - 目标匹配精确（归一化）→包含→行内子文本合并；工程模式菜单不做滚动，目标应在当前可见窗口内。
    - 工程模式的行在无障碍树里通常不可点击（`Adb shell` 是 TextView 套在非 clickable 的容器里），所以没有可点击祖先时按节点 bounds 中心注入一次点击：tekadbd 用 `UiAutomation.injectInputEvent`，App 激活用 `AccessibilityService.dispatchGesture`。
-   - 卡住时 tekadbd 用它现有的 UiAutomation 连接把活动窗口树写到 `state/tekadbd-ui.xml`，并把可见文案放进 `status.detail`（同时打 logcat tag `tekadbd`）。因此不要在 tekadbd 运行期间用外部 `uiautomator dump`（同一时刻只能有一个自动化客户端，会得到 `null root node`）。
 6. 不使用 uiautomator，也不安装任何临时 APK（系统本来就不允许自由装 APK）。
 
 ## tekboot（uid 1000）
@@ -122,10 +120,7 @@ App 的 `EngineerModeActivation` 使用与 tekadbd 相同的 `android/activation
 `state/deploy.json`：见 architecture。旧 0.15 的 `state/bootstrap.json` + `state/state.json` 由 daemon 迁移：原样备份到 `state/backup/legacy-0.15/` 后合并为 `deploy.json`。
 
 - teksystemd 的状态写入优先直写 `state/`（0777，临时文件+rename），写不了才回退 tekrootd；因此
-  rootd 之前的失败也能写进 `state/deploy.json`。tekboot 在 rootd、网络校验、MDM 写库、启动 App 前
-  会更新 `status.detail`，installer 直接打印当前步骤。
-- `current/teksystemd` 启动脚本把 stdout/stderr 追加到 `state/teksystemd-<uid>.log`；
-  tekadbd 接管超时 240s，失败 detail 会带上 teksystemd 进程是否存在与该日志文件大小。
+  rootd 之前的失败也能写进 `state/deploy.json`。
 - 失败处理：
 
   - 网络校验失败：检查设备 DNS 是否指向 boot network、证书是否匹配，修正后重跑 installer。
@@ -137,5 +132,5 @@ App 的 `EngineerModeActivation` 使用与 tekadbd 相同的 `android/activation
 
 ## 排障
 
-`state/deploy.json` 的 `status.detail` 是当前步骤；`state/teksystemd-<uid>.log` 是 JVM
-stdout/stderr；`state/tekadbd-ui.xml` 是工程模式卡住时的窗口树。
+`state/deploy.json` 的 `status.detail` 是失败/当前步骤；teksystemd 的 JVM 日志在 logcat tag
+`teksystemd`（启动阶段崩溃看 `AndroidRuntime`）。

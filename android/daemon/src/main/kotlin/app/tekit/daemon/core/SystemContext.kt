@@ -1,13 +1,10 @@
 package app.tekit.daemon.core
 
 import android.app.AppOpsManager
-import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.ServiceConnection
-import android.os.Build
 import android.os.PowerManager
 import android.os.UserManager
 import android.provider.Settings
@@ -121,19 +118,6 @@ internal class SystemContext private constructor(val context: Context) {
             context.sendBroadcast(intent)
         } catch (failure: RuntimeException) {
             throw RpcException(ErrorCode.INTERNAL, "could not send the MDM refresh broadcast", failure)
-        }
-    }
-
-    fun registerReceiver(filter: IntentFilter, receiver: BroadcastReceiver) {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
-            } else {
-                @Suppress("UnspecifiedRegisterReceiverFlag")
-                context.registerReceiver(receiver, filter)
-            }
-        } catch (failure: RuntimeException) {
-            throw RpcException(ErrorCode.INTERNAL, "could not register a receiver for $filter", failure)
         }
     }
 

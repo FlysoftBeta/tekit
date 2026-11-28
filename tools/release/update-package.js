@@ -35,13 +35,6 @@ fs.writeFileSync(
         '#!/system/bin/sh',
         'main=app.tekit.daemon.daemon.TekdaemonMain',
         '[ "$1" = boot ] && { main=app.tekit.daemon.boot.TekbootMain; shift; }',
-        // Keep the JVM output where the installer can fetch it when bootstrap stalls. The file is
-        // per uid because the engineering-mode shell may run as root or as the shell user.
-        'log=/data/local/tmp/tekit/state/teksystemd-$(id -u).log',
-        'echo "[$(date)] start arg=$1 uid=$(id -u)" >>"$log" 2>/dev/null || true',
-        'if : >>"$log" 2>/dev/null; then',
-        '    exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tekit.apk /system/bin --nice-name=teksystemd "$main" "$@" >>"$log" 2>&1',
-        'fi',
         'exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tekit.apk /system/bin --nice-name=teksystemd "$main" "$@"',
         '',
     ].join('\n'),
