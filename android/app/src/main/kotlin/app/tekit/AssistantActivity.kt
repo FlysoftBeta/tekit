@@ -22,7 +22,7 @@ class AssistantActivity : ComponentActivity() {
         override fun remove(card: DockCard) = dock.remove(card)
         override fun clearAll() = dock.clearAll()
         override fun launch(app: LauncherApp) {
-            launch(app)
+            this@AssistantActivity.launch(app)
             leave()
         }
         override fun dismiss() = leave()
