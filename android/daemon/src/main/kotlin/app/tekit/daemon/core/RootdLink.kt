@@ -17,17 +17,22 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Lifecycle owner of the tekrootd link. tekrootd outlives every teksystemd instance, so this class
  * reconnects with the persisted token and only launches the daemon when the link is absent. The
  * token is fixed for the lifetime of the process: regenerating it on every retry would race a
  * rootd that was already spawned with the previous one.
+ *
+ * A launch is a fire-and-forget command to the vendor command service, so a failed attempt is
+ * retried with another launch until the caller's deadline. The mutex makes one connection attempt
+ * at a time; callers that arrive while an attempt is running wait for it and then reuse the link.
  */
 internal class RootdLink(private val scope: CoroutineScope) {
     private val mutex = Mutex()
     private val token = AtomicReference(RootdLauncher.readToken() ?: RootdLauncher.newToken())
+
+    @Volatile
     private var current: RootdClient? = null
 
     @Volatile
@@ -37,11 +42,13 @@ internal class RootdLink(private val scope: CoroutineScope) {
         scope.launch(Dispatchers.IO) {
             while (!closed) {
                 try {
-                    client()
+                    client(BACKGROUND_TIMEOUT_MS)
                 } catch (failure: RpcException) {
                     Log.w(TAG, "tekrootd is not available yet: ${failure.message}")
                 }
-                delay(RETRY_MS)
+                if (!closed) {
+                    delay(RETRY_MS)
+                }
             }
         }
     }
@@ -64,70 +71,105 @@ internal class RootdLink(private val scope: CoroutineScope) {
     }
 
     /** The open link if tekrootd is already connected; never launches it. */
-    suspend fun currentOrNull(): RootdClient? = mutex.withLock {
-        current?.takeIf { it.isOpen() }
-    }
+    suspend fun currentOrNull(): RootdClient? = current?.takeIf { it.isOpen() }
 
-    /** Reconnects, launching tekrootd through the engineering-mode command service if needed. */
-    suspend fun client(): RootdClient {
-        val existing = withTimeoutOrNull(START_TIMEOUT_MS) {
-            mutex.withLock {
-                current?.takeIf { it.isOpen() }?.let { return@withLock it }
-                connectOrLaunch().also { current = it }
+    /** Reconnects or relaunches tekrootd until the boot budget is exhausted. */
+    suspend fun client(): RootdClient = client(CLIENT_TIMEOUT_MS)
+
+    private suspend fun client(timeoutMs: Long): RootdClient {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var last: RpcException? = null
+        while (!closed) {
+            current?.takeIf { it.isOpen() }?.let { return it }
+            if (System.currentTimeMillis() >= deadline) {
+                break
             }
-        }
-        return existing ?: throw RpcException(ErrorCode.TIMEOUT, "tekrootd did not come online")
-    }
-
-    private suspend fun connectOrLaunch(): RootdClient {
-        val value = token.get()
-        if (RootdLauncher.readToken() != null) {
             try {
-                return connect(value)
+                val client = withContext(Dispatchers.IO) {
+                    mutex.withLock {
+                        current?.takeIf { it.isOpen() } ?: connectOrLaunch(deadline).also {
+                            current = it
+                            Log.i(TAG, "connected to tekrootd (pid ${it.pid}, uid ${it.uid})")
+                        }
+                    }
+                }
+                return client
             } catch (failure: RpcException) {
-                if (failure.isVersionMismatch()) {
-                    // A 0.15 tekrootd (UTF-8 token, protocol v2) may still own the abstract socket
-                    // after a self update. Ask it to shut down through its own protocol first.
-                    Log.w(TAG, "a 0.15 tekrootd is still running; shutting it down before relaunching")
-                    shutdownLegacyRootd(value)
-                } else if (failure.retryableLink()) {
-                    Log.w(TAG, "could not reconnect to tekrootd: ${failure.message}")
-                } else {
+                last = failure
+                if (!failure.retryableLink()) {
                     throw failure
+                }
+                Log.w(TAG, "could not bring tekrootd online: ${failure.message}")
+                val remaining = deadline - System.currentTimeMillis()
+                if (remaining > 0) {
+                    delay(minOf(RETRY_MS, remaining))
                 }
             }
         }
-        // Not running (or just shut down): spawn it through the engineering-mode command service.
-        // The daemon needs a moment to bind its socket after the command was accepted, so keep
-        // reconnecting instead of treating the first refusal as fatal.
+        if (closed) {
+            throw RpcException(ErrorCode.UNAVAILABLE, "tekrootd link is closed")
+        }
+        throw RpcException(
+            ErrorCode.TIMEOUT,
+            "tekrootd did not come online within ${timeoutMs / 1000}s" +
+                (last?.let { ": ${it.message}" } ?: ""),
+            last,
+        )
+    }
+
+    private suspend fun connectOrLaunch(deadline: Long): RootdClient {
+        ensureOpen()
+        val value = token.get()
+        if (RootdLauncher.readToken() != null) {
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining > 0) {
+                try {
+                    return connect(value, minOf(RECONNECT_TIMEOUT_MS, remaining))
+                } catch (failure: RpcException) {
+                    if (failure.isVersionMismatch()) {
+                        // A 0.15 tekrootd (UTF-8 token, protocol v2) may still own the abstract
+                        // socket after a self update. Ask it to shut down through its own protocol
+                        // first.
+                        Log.w(TAG, "a 0.15 tekrootd is still running; shutting it down before relaunching")
+                        shutdownLegacyRootd(value)
+                    } else if (failure.retryableLink()) {
+                        Log.w(TAG, "could not reconnect to tekrootd: ${failure.message}")
+                    } else {
+                        throw failure
+                    }
+                }
+            }
+        }
+        ensureOpen()
+        val remaining = deadline - System.currentTimeMillis()
+        if (remaining <= 0) {
+            throw RpcException(ErrorCode.TIMEOUT, "no time left to launch tekrootd")
+        }
+        Log.i(TAG, "tekrootd is not running; launching it through cmd_skt")
         RootdLauncher.launch(value)
-        val client = connectAfterLaunch(value)
+        val client = connectAfterLaunch(value, minOf(LAUNCH_CONNECT_TIMEOUT_MS, remaining))
         persistToken(client, value)
         return client
     }
 
-    private suspend fun connectAfterLaunch(value: String): RootdClient {
-        val deadline = System.currentTimeMillis() + LAUNCH_CONNECT_TIMEOUT_MS
-        var last: RpcException? = null
-        while (System.currentTimeMillis() < deadline) {
-            try {
-                return connect(value)
-            } catch (failure: RpcException) {
-                if (!failure.retryableLink()) throw failure
-                last = failure
-            }
-            delay(LAUNCH_CONNECT_RETRY_MS)
+    private suspend fun connectAfterLaunch(value: String, timeoutMs: Long): RootdClient = try {
+        connect(value, timeoutMs)
+    } catch (failure: RpcException) {
+        if (!failure.retryableLink()) {
+            throw failure
         }
         throw RpcException(
             ErrorCode.TIMEOUT,
-            "tekrootd did not listen after the cmd_skt launch: ${last?.message ?: "no connection"}",
+            "tekrootd did not listen after the cmd_skt launch: ${failure.message}",
+            failure,
         )
     }
 
-    private suspend fun connect(value: String): RootdClient = RootdClient.connect(value, scope) { reason ->
-        scope.launch(Dispatchers.IO) { dropClosed() }
-        Log.w(TAG, "tekrootd link closed: $reason")
-    }
+    private suspend fun connect(value: String, timeoutMs: Long): RootdClient =
+        RootdClient.connect(value, scope, timeoutMs) { reason ->
+            scope.launch(Dispatchers.IO) { dropClosed() }
+            Log.w(TAG, "tekrootd link closed: $reason")
+        }
 
     private suspend fun persistToken(client: RootdClient, value: String) {
         try {
@@ -188,11 +230,20 @@ internal class RootdLink(private val scope: CoroutineScope) {
 
     private suspend fun dropClosed() {
         mutex.withLock {
-            if (current?.isOpen() == false) current = null
+            if (current?.isOpen() == false) {
+                current = null
+            }
         }
     }
 
-    suspend fun <R> withClient(block: suspend (RootdClient) -> R): R = block(client())
+    private fun ensureOpen() {
+        if (closed) {
+            throw RpcException(ErrorCode.UNAVAILABLE, "tekrootd link is closed")
+        }
+    }
+
+    suspend fun <R> withClient(block: suspend (RootdClient) -> R): R =
+        withContext(Dispatchers.IO) { block(client()) }
 
     private fun RpcException.retryableLink(): Boolean =
         code == ErrorCode.TIMEOUT || code == ErrorCode.UNAVAILABLE || code == ErrorCode.DISCONNECTED
@@ -203,9 +254,10 @@ internal class RootdLink(private val scope: CoroutineScope) {
     private companion object {
         const val TAG = "teksystemd-rootd"
         const val RETRY_MS = 2_000L
-        const val START_TIMEOUT_MS = 45_000L
+        const val CLIENT_TIMEOUT_MS = 30_000L
+        const val BACKGROUND_TIMEOUT_MS = 15_000L
+        const val RECONNECT_TIMEOUT_MS = 2_000L
         const val LAUNCH_CONNECT_TIMEOUT_MS = 10_000L
-        const val LAUNCH_CONNECT_RETRY_MS = 200L
         const val LEGACY_PROTOCOL_VERSION = 2
         const val LEGACY_OP_SHUTDOWN = 8
         const val LEGACY_TIMEOUT_MS = 3_000

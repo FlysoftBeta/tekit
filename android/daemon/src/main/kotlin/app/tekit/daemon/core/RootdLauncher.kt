@@ -3,13 +3,17 @@ package app.tekit.daemon.core
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.os.SystemProperties
+import android.util.Log
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.security.SecureRandom
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Starts tekrootd through the vendor engineering-mode command service: set the enable property,
@@ -18,7 +22,7 @@ import java.security.SecureRandom
  * with the same credential.
  */
 internal object RootdLauncher {
-    fun launch(token: String) {
+    suspend fun launch(token: String) = withContext(Dispatchers.IO) {
         // The engineering-mode command channel is single-use: the service closes it after one
         // command and has to be re-armed with the property before the next connection. A stale
         // listening socket can still accept connect(), so the property must be set on every launch
@@ -26,12 +30,13 @@ internal object RootdLauncher {
         enableCommandService()
         val socket = connectCommandService(System.currentTimeMillis() + COMMAND_SERVICE_DEADLINE_MS)
         val command = buildString {
-            append("nohup ")
             append(shellQuote(Endpoints.ROOTD_PATH))
             append(" --token ")
             append(shellQuote(token))
             append(" </dev/null >/dev/null 2>&1 &")
         }
+        var response = ""
+        Log.i(TAG, "launching tekrootd through cmd_skt")
         try {
             socket.soTimeout = RESPONSE_TIMEOUT_MS
             socket.getOutputStream().apply {
@@ -43,22 +48,15 @@ internal object RootdLauncher {
             } catch (failure: IOException) {
                 // The command is already written; a closed peer changes nothing.
             }
-            try {
-                socket.getInputStream().use { input ->
-                    val buffer = ByteArray(256)
-                    while (input.read(buffer) != -1) {
-                        // Drain the command service output; the launch result comes from tekrootd.
-                    }
-                }
-            } catch (failure: SocketTimeoutException) {
-                // Some command-service builds keep the socket open after writing the result.
-            } catch (failure: IOException) {
-                // The command service may close after executing.
-            }
+            response = drainResponse(socket)
+            Log.i(TAG, "cmd_skt response: ${describe(response, token)}")
         } catch (failure: IOException) {
+            val detail = describe(response, token)
+            Log.w(TAG, "cmd_skt launch failed: ${failure.message}; response: $detail", failure)
+            val suffix = if (response.isBlank()) "" else " (cmd_skt: $detail)"
             throw RpcException(
                 ErrorCode.IO_ERROR,
-                "could not start tekrootd through cmd_skt: ${failure.message}",
+                "could not start tekrootd through cmd_skt: ${failure.message}$suffix",
                 failure,
             )
         } finally {
@@ -68,6 +66,37 @@ internal object RootdLauncher {
                 // Closing is the release point.
             }
         }
+    }
+
+    /** Reads the command service output; a timeout means the service kept the socket open. */
+    private fun drainResponse(socket: LocalSocket): String {
+        val output = ByteArrayOutputStream()
+        try {
+            socket.getInputStream().use { input ->
+                val buffer = ByteArray(1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) {
+                        break
+                    }
+                    if (output.size() < MAX_RESPONSE_BYTES) {
+                        output.write(buffer, 0, minOf(read, MAX_RESPONSE_BYTES - output.size()))
+                    }
+                }
+            }
+        } catch (failure: SocketTimeoutException) {
+            Log.i(TAG, "cmd_skt kept the socket open after the launch")
+        } catch (failure: IOException) {
+            Log.i(TAG, "cmd_skt closed after the launch: ${failure.message}")
+        }
+        return output.toByteArray().toString(Charsets.UTF_8)
+    }
+
+    /** The response may echo the launch line; never put the control token in logcat or deploy.json. */
+    private fun describe(response: String, token: String): String {
+        val redacted = if (token.isEmpty()) response else response.replace(token, "<token>")
+        val text = redacted.trim().replace('\n', ' ').replace('\r', ' ')
+        return if (text.isEmpty()) "no output" else text.take(MAX_LOG_CHARS)
     }
 
     /** Persisted control token; readable by uid 1000 in the 0777 state directory. */
@@ -127,4 +156,7 @@ internal object RootdLauncher {
     private const val COMMAND_SERVICE_DEADLINE_MS = 2_000L
     private const val CONNECT_RETRY_MS = 100L
     private const val RESPONSE_TIMEOUT_MS = 5_000
+    private const val MAX_RESPONSE_BYTES = 4 * 1024
+    private const val MAX_LOG_CHARS = 1024
+    private const val TAG = "teksystemd-rootd"
 }

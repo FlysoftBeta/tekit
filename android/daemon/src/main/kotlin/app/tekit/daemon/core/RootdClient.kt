@@ -272,8 +272,7 @@ internal class RootdClient(
         private const val REQUEST_TIMEOUT_MS = 10_000L
         private const val FILE_TIMEOUT_MS = 30_000L
         private const val FORWARD_TIMEOUT_MS = 60_000L
-        private const val CONNECT_TIMEOUT_MS = 5_000
-        private const val CONNECT_DEADLINE_MS = 10_000L
+        private const val CONNECT_TIMEOUT_MS = 5_000L
         private const val RETRY_MS = 200L
 
         fun helperRole(role: Int): Role = when (role) {
@@ -286,9 +285,10 @@ internal class RootdClient(
         suspend fun connect(
             token: String,
             scope: CoroutineScope,
+            timeoutMs: Long,
             onClosed: (String) -> Unit,
         ): RootdClient {
-            val deadline = System.currentTimeMillis() + CONNECT_DEADLINE_MS
+            val deadline = System.currentTimeMillis() + timeoutMs
             var lastFailure: Exception? = null
             while (System.currentTimeMillis() < deadline) {
                 val socket = LocalSocket()
@@ -296,7 +296,8 @@ internal class RootdClient(
                     // LocalSocket only creates its native implementation on first stream access or
                     // connect; setSoTimeout before that fails with "socket not created".
                     socket.inputStream
-                    socket.soTimeout = CONNECT_TIMEOUT_MS
+                    val remaining = maxOf(1L, deadline - System.currentTimeMillis())
+                    socket.soTimeout = minOf(CONNECT_TIMEOUT_MS, remaining).toInt()
                     socket.connect(LocalSocketAddress(Endpoints.ROOTD_SOCKET_NAME, LocalSocketAddress.Namespace.ABSTRACT))
                     val input = DataInputStream(socket.inputStream)
                     val output = DataOutputStream(socket.outputStream)
@@ -333,7 +334,11 @@ internal class RootdClient(
                         throw failure
                     }
                 }
-                delay(RETRY_MS)
+                val remaining = deadline - System.currentTimeMillis()
+                if (remaining <= 0) {
+                    break
+                }
+                delay(minOf(RETRY_MS, remaining))
             }
             throw RpcException(
                 ErrorCode.TIMEOUT,

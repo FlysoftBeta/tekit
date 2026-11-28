@@ -5,6 +5,7 @@
 #include <sys/types.h>
 
 #include "helper.h"
+#include "log.h"
 #include "proto.h"
 
 int rootd_main(const char *token);
@@ -60,7 +61,7 @@ static int parse_uid(const char *value, uid_t *uid) {
 int main(int argc, char **argv) {
     if (argc == 3 && strcmp(argv[1], "--token") == 0) {
         if (!is_hex_string(argv[2])) {
-            fprintf(stderr, "tekrootd: --token must be a non-empty hex string\n");
+            tk_log("--token must be a non-empty hex string");
             usage();
             return 2;
         }
@@ -70,17 +71,18 @@ int main(int argc, char **argv) {
         uint8_t role = 0;
         uid_t uid = 0;
         if (parse_role(argv[2], &role) != 0) {
-            fprintf(stderr, "tekrootd: --priv role must be 1 or 2\n");
+            tk_log("--priv role must be 1 or 2");
             usage();
             return 2;
         }
         if (parse_uid(argv[3], &uid) != 0) {
-            fprintf(stderr, "tekrootd: --priv uid must be a decimal application uid\n");
+            tk_log("--priv uid must be a decimal application uid");
             usage();
             return 2;
         }
         return helper_main(role, uid);
     }
+    tk_log("invalid arguments");
     usage();
     return 2;
 }

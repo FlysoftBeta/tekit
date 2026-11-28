@@ -18,6 +18,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "log.h"
 #include "proto.h"
 #include "third_party/sqlite3.h"
 
@@ -933,19 +934,18 @@ static int parse_request(const tk_buf *raw, uint32_t *id, uint8_t *op, const uin
 int helper_main(uint8_t role, uid_t uid) {
     const tk_db_target *target = find_target(role);
     if (target == NULL) {
-        fprintf(stderr, "tekrootd: unknown helper role %u\n", (unsigned)role);
+        tk_log("unknown helper role %u", (unsigned)role);
         return 2;
     }
     (void)signal(SIGPIPE, SIG_IGN);
-    fprintf(stderr, "tekrootd: %s helper running as uid %u\n",
-            target->is_store ? "mdmstore" : "mdmservice", (unsigned)uid);
+    tk_log("%s helper running as uid %u", target->is_store ? "mdmstore" : "mdmservice", (unsigned)uid);
     for (;;) {
         tk_buf raw;
         tk_buf_init(&raw);
         int read = tk_read_frame_limited(STDIN_FILENO, &raw, -1, TK_HELPER_MAX_FRAME);
         if (read != 1) {
             if (read == -2) {
-                fprintf(stderr, "tekrootd: helper request exceeds the frame limit\n");
+                tk_log("helper request exceeds the frame limit");
                 (void)send_error_frame(0, TK_ERR_PROTOCOL, "helper request exceeds the frame limit");
             }
             tk_buf_free(&raw);

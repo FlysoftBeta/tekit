@@ -25,6 +25,7 @@
 #include <unistd.h>
 
 #include "filed.h"
+#include "log.h"
 #include "proto.h"
 
 #define TKU_SOCKET_NAME "tekrootd"
@@ -69,8 +70,7 @@ static void log_message(const char *format, ...) {
     va_start(arguments, format);
     vsnprintf(buffer, sizeof(buffer), format, arguments);
     va_end(arguments);
-    fprintf(stderr, "tekrootd: %s\n", buffer);
-    fflush(stderr);
+    tk_log("%s", buffer);
 }
 
 static int64_t now_ms(void) {
@@ -988,6 +988,22 @@ int rootd_main(const char *token) {
     g_pending.fd = -1;
     install_signal_handlers();
     (void)prctl(PR_SET_NAME, "tekrootd", 0, 0, 0);
+    /*
+     * The engineering-mode command service is a one-shot init service: when it stops, its process
+     * group is killed. nohup only ignores SIGHUP, so the daemon must leave that session before it
+     * can outlive the command that started it.
+     */
+    if (setsid() < 0) {
+        int saved = errno;
+        if (saved == EPERM) {
+            log_message("setsid: already a process-group leader; continuing detached");
+        } else {
+            log_message("setsid failed: %s (continuing in the launcher's session)", strerror(saved));
+        }
+    } else {
+        log_message("detached from the launcher's session");
+    }
+    log_message("starting as uid %u (pid %d)", (unsigned)getuid(), (int)getpid());
     int listener = bind_control_socket();
     if (listener < 0) {
         return 1;
