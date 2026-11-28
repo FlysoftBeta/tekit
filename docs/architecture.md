@@ -143,6 +143,7 @@ node build.js all
 - [MDM 接入与代理](mdm.md)：数据库、增量写、列表刷新、network。
 - [catalog](catalog.md)：manifest、APK 源。
 - [assistant](assistant.md)：assistant dock（最近任务、全部应用）、隐藏入口与激活可靠性。
+- [OkHttp](okhttp.md)：vendored 源码、移除的证书 blocklist、升级步骤。
 - [升级与迁移契约](upgrade.md)：自更新状态机、冻结契约、状态记录的版本迁移。
 
 ## 约束

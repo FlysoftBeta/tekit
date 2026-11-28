@@ -12,8 +12,15 @@ dependencyResolutionManagement {
         google()
         mavenCentral()
     }
+    versionCatalogs {
+        create("okhttpLibs") {
+            from(files("okhttp/gradle/libs.versions.toml"))
+        }
+    }
 }
 
 rootProject.name = "tekit"
 
-include(":protocol", ":hidden-api", ":bridge", ":activation", ":daemon", ":mitm", ":mihomo", ":vpn", ":app")
+include(":protocol", ":hidden-api", ":bridge", ":activation", ":daemon", ":mitm", ":mihomo", ":vpn", ":okhttp", ":app")
+include(":okhttp-idna-mapping-table")
+project(":okhttp-idna-mapping-table").projectDir = file("okhttp/idna")

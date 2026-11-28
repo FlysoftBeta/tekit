@@ -84,7 +84,7 @@ dependencies {
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.core)
     implementation(libs.coroutines.android)
-    implementation(libs.okhttp)
+    implementation(project(":okhttp"))
     // Self update: the App unpacks tekit-update.tar.zst before streaming it to teksystemd.
     // The @aar variant carries the Android ABI libzstd-jni.so files; the plain jar only carries
     // JVM natives that AGP strips out of the APK.
