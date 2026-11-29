@@ -6,10 +6,9 @@ import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.MdmAppRow
 
 /**
- * The incremental change that turns the rows one MDM database currently has into the desired rows.
- * Rows are compared by `PACKAGE_NAME` and by value, so equal rows are not rewritten and their
- * `_id` stays stable; [ensureRow] (tekit's own record) is never deleted and is always re-asserted.
- * [compute] also never deletes the packages it is told to keep.
+ * The incremental change applied to one MDM database. Rows are matched by `PACKAGE_NAME`; rows
+ * that are not rewritten keep their `_id`. [ensureRow] (tekit's own record) is never deleted and is
+ * always re-asserted.
  */
 internal data class SyncPlan(
     val deletePackages: List<String> = emptyList(),
@@ -33,8 +32,9 @@ internal data class SyncPlan(
 
     companion object {
         /**
-         * Computes the plan that turns [current] into [desired]. Rows of [keepPackages] and of
-         * [ensureRow]'s package are never deleted; [desired] still updates them.
+         * The application-list plan from [current] to [desired]: missing packages are inserted,
+         * packages whose [MdmAppRow.listChanges] are not empty are updated, and packages absent
+         * from [desired] are deleted unless they are [keepPackages] or [ensureRow]'s package.
          */
         fun compute(
             current: List<MdmAppRow>,
@@ -56,18 +56,18 @@ internal data class SyncPlan(
                 val existing = currentByPackage[row.packageName]
                 when {
                     existing == null -> inserts += row
-                    !MdmAppRow.sameValues(existing, row) -> updates += row
+                    MdmAppRow.listChanges(existing, row).isNotEmpty() -> updates += row
                 }
             }
             return SyncPlan(deleted, updates, inserts, ensureRow)
         }
 
-        /** The plan for asserting a single row without touching any other package. */
+        /** The plan for asserting a single row, compared on every column, without touching any other package. */
         fun upsert(current: List<MdmAppRow>, row: MdmAppRow): SyncPlan {
             val existing = current.firstOrNull { it.packageName == row.packageName }
             return if (existing == null) {
                 SyncPlan(insertRows = listOf(row))
-            } else if (MdmAppRow.sameValues(existing, row)) {
+            } else if (existing == row) {
                 SyncPlan()
             } else {
                 SyncPlan(updateRows = listOf(row))

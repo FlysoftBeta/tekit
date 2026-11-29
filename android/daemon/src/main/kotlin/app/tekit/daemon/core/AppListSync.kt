@@ -145,11 +145,7 @@ internal class AppListSync(
         return Session.Planned(rows, decoded.keepPackages)
     }
 
-    /**
-     * The store and service plans, in that order, against the rows the databases have now. The
-     * store's RATING column is an INTEGER, so its desired rows carry the rating the helper will
-     * store; otherwise a fractional rating would differ on every sync.
-     */
+    /** The store and service plans, in that order, against the rows the databases have now. */
     private suspend fun databasePlans(planned: Session.Planned): List<DatabasePlan> {
         val self = SelfRecord.row(Release.manifestOrThrow())
         return listOf(
@@ -157,12 +153,7 @@ internal class AppListSync(
             AppListDatabase.SERVICE to MdmDatabase.SERVICE,
         ).map { (name, database) ->
             val current = mdm.rows(database)
-            val desired = if (database == MdmDatabase.STORE) {
-                planned.rows.map { it.copy(rating = it.rating.toLong().toDouble()) }
-            } else {
-                planned.rows
-            }
-            DatabasePlan(name, current, SyncPlan.compute(current, desired, self, planned.keepPackages))
+            DatabasePlan(name, current, SyncPlan.compute(current, planned.rows, self, planned.keepPackages))
         }
     }
 

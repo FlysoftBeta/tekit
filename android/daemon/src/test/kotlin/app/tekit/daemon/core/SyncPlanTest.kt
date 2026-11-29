@@ -56,6 +56,20 @@ class SyncPlanTest {
     }
 
     @Test
+    fun `columns other than name and versionCode do not make an update`() {
+        val current = listOf(row("a").copy(appId = 1, iconUrl = "old", downloadUrl = "old"))
+        val desired = listOf(row("a").copy(appId = 2, iconUrl = "new", downloadUrl = "new"))
+        assertTrue(SyncPlan.compute(current, desired).updateRows.isEmpty())
+    }
+
+    @Test
+    fun `a single upsert compares every column`() {
+        val current = listOf(row("a").copy(downloadUrl = "old"))
+        val plan = SyncPlan.upsert(current, row("a").copy(downloadUrl = "new"))
+        assertEquals(listOf("a"), plan.updateRows.map { it.packageName })
+    }
+
+    @Test
     fun `kept packages are not deleted but are still updated`() {
         val current = listOf(row("managed", versionCode = 1), row("listed", versionCode = 1), row("gone"))
         val desired = listOf(row("managed", versionCode = 2))

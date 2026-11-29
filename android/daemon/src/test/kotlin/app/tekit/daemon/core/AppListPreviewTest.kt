@@ -63,16 +63,16 @@ class AppListPreviewTest {
     }
 
     @Test
-    fun `an update lists the fields that differ`() {
-        val current = listOf(row("same").copy(appId = 1, iconUrl = "old"))
-        val desired = listOf(row("same").copy(appId = 2, iconUrl = "new"))
+    fun `an update lists its name and versionCode changes`() {
+        val current = listOf(row("same").copy(name = "old", versionCode = 1))
+        val desired = listOf(row("same").copy(name = "new", versionCode = 2))
         val entries = AppListPreview.entries(
             listOf(DatabasePlan(AppListDatabase.STORE, current, SyncPlan.compute(current, desired))),
         )
         assertEquals(
             listOf(
-                AppListFieldChange(AppListField.APP_ID, "1", "2"),
-                AppListFieldChange(AppListField.ICON, "old", "new"),
+                AppListFieldChange(AppListField.NAME, "old", "new"),
+                AppListFieldChange(AppListField.VERSION_CODE, "1", "2"),
             ),
             entries.single().fields,
         )

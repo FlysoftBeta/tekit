@@ -63,49 +63,32 @@ data class MdmAppRow(
         )
 
         /**
-         * The fields the incremental sync compares. Rows with equal values are left untouched so
-         * the OEM database keeps its `_id` and the row count stays stable.
+         * What the application-list sync treats as a change of an existing package: its name or
+         * versionCode. Other columns drift between the server and the OEM-written rows without
+         * meaning anything, so they never make an update on their own; an update still writes
+         * the whole row.
          */
-        fun sameValues(left: MdmAppRow, right: MdmAppRow): Boolean = changes(left, right).isEmpty()
-
-        /** The compared fields whose values differ, with both values rendered as text. */
-        fun changes(current: MdmAppRow, incoming: MdmAppRow): List<AppListFieldChange> = buildList {
-            fun check(field: AppListField, left: Any, right: Any) {
-                if (left != right) add(AppListFieldChange(field, left.toString(), right.toString()))
+        fun listChanges(current: MdmAppRow, incoming: MdmAppRow): List<AppListFieldChange> = buildList {
+            if (current.name != incoming.name) {
+                add(AppListFieldChange(AppListField.NAME, current.name, incoming.name))
             }
-            check(AppListField.APP_ID, current.appId, incoming.appId)
-            check(AppListField.NAME, current.name, incoming.name)
-            check(AppListField.ICON, current.iconUrl, incoming.iconUrl)
-            check(AppListField.PACKAGE_NAME, current.packageName, incoming.packageName)
-            check(AppListField.DOWNLOAD_URL, current.downloadUrl, incoming.downloadUrl)
-            check(AppListField.SIGNATURE, current.androidSignature, incoming.androidSignature)
-            check(AppListField.MD5, current.md5, incoming.md5)
-            check(AppListField.SIZE, current.size, incoming.size)
-            check(AppListField.VERSION_CODE, current.versionCode, incoming.versionCode)
-            check(AppListField.VERSION_NAME, current.versionName, incoming.versionName)
-            check(AppListField.RATING, current.rating, incoming.rating)
-            check(AppListField.SHOW_HIDING, current.showHiding, incoming.showHiding)
-            check(AppListField.SOURCE, current.source, incoming.source)
+            if (current.versionCode != incoming.versionCode) {
+                val change = AppListFieldChange(
+                    AppListField.VERSION_CODE,
+                    current.versionCode.toString(),
+                    incoming.versionCode.toString(),
+                )
+                add(change)
+            }
         }
     }
 }
 
-/** The `APP_INFO` columns tekit compares, named after the columns. */
+/** The `APP_INFO` columns whose change makes an application-list update. */
 @Serializable
 enum class AppListField {
-    APP_ID,
     NAME,
-    ICON,
-    PACKAGE_NAME,
-    DOWNLOAD_URL,
-    SIGNATURE,
-    MD5,
-    SIZE,
     VERSION_CODE,
-    VERSION_NAME,
-    RATING,
-    SHOW_HIDING,
-    SOURCE,
 }
 
 @Serializable

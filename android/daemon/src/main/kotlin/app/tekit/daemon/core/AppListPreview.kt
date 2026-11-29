@@ -60,7 +60,7 @@ internal object AppListPreview {
                         current = existing?.version(),
                         incoming = row.version(),
                         databases = listOf(database),
-                        fields = existing?.let { MdmAppRow.changes(it, row) }.orEmpty(),
+                        fields = existing?.let { MdmAppRow.listChanges(it, row) }.orEmpty(),
                     )
                 }
             }

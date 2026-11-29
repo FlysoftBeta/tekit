@@ -64,14 +64,20 @@ class ProductTest {
     }
 
     @Test
-    fun `mdm rows compare by value without hidden identity`() {
+    fun `only name and versionCode make an app-list change`() {
         val left = MdmAppRow.fromMdmApp(
             MdmApp(5, "app", "com.example", "https://x/1.apk", 2, "1.0", 10, 4, "aa", "bb"),
             showHiding = 0,
         )
-        val right = left.copy(name = "other")
-        assertTrue(MdmAppRow.sameValues(left, left.copy()))
-        assertFalse(MdmAppRow.sameValues(left, right))
+        val drift = left.copy(appId = 9, iconUrl = "icon", downloadUrl = "other", rating = 1.5, md5 = "cc")
+        assertTrue(MdmAppRow.listChanges(left, drift).isEmpty())
+        assertEquals(
+            listOf(
+                AppListFieldChange(AppListField.NAME, "app", "other"),
+                AppListFieldChange(AppListField.VERSION_CODE, "2", "3"),
+            ),
+            MdmAppRow.listChanges(left, left.copy(name = "other", versionCode = 3)),
+        )
     }
 
     @Test
