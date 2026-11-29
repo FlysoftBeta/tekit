@@ -33,7 +33,7 @@ data class MdmApp(
  * only over the binary helper wire, never as JSON.
  */
 data class MdmAppRow(
-    val appId: Int = 0,
+    val appId: Long = 0,
     val name: String = "",
     val iconUrl: String = "",
     val packageName: String = "",
@@ -47,22 +47,9 @@ data class MdmAppRow(
     val showHiding: Int = 0,
     val source: Int = 0,
 ) {
-    fun toMdmApp(): MdmApp = MdmApp(
-        appId = appId,
-        name = name.ifBlank { packageName },
-        packageName = packageName,
-        downloadUrl = downloadUrl,
-        versionCode = versionCode,
-        versionName = versionName,
-        size = size,
-        rating = rating.toInt(),
-        signature = androidSignature,
-        md5 = md5,
-    )
-
     companion object {
         fun fromMdmApp(app: MdmApp, showHiding: Int = 0): MdmAppRow = MdmAppRow(
-            appId = app.appId,
+            appId = app.appId.toLong(),
             name = app.name,
             packageName = app.packageName,
             downloadUrl = app.downloadUrl,
@@ -79,22 +66,50 @@ data class MdmAppRow(
          * The fields the incremental sync compares. Rows with equal values are left untouched so
          * the OEM database keeps its `_id` and the row count stays stable.
          */
-        fun sameValues(left: MdmAppRow, right: MdmAppRow): Boolean =
-            left.appId == right.appId &&
-                left.name == right.name &&
-                left.iconUrl == right.iconUrl &&
-                left.packageName == right.packageName &&
-                left.downloadUrl == right.downloadUrl &&
-                left.androidSignature == right.androidSignature &&
-                left.md5 == right.md5 &&
-                left.size == right.size &&
-                left.versionCode == right.versionCode &&
-                left.versionName == right.versionName &&
-                left.rating == right.rating &&
-                left.showHiding == right.showHiding &&
-                left.source == right.source
+        fun sameValues(left: MdmAppRow, right: MdmAppRow): Boolean = changes(left, right).isEmpty()
+
+        /** The compared fields whose values differ, with both values rendered as text. */
+        fun changes(current: MdmAppRow, incoming: MdmAppRow): List<AppListFieldChange> = buildList {
+            fun check(field: AppListField, left: Any, right: Any) {
+                if (left != right) add(AppListFieldChange(field, left.toString(), right.toString()))
+            }
+            check(AppListField.APP_ID, current.appId, incoming.appId)
+            check(AppListField.NAME, current.name, incoming.name)
+            check(AppListField.ICON, current.iconUrl, incoming.iconUrl)
+            check(AppListField.PACKAGE_NAME, current.packageName, incoming.packageName)
+            check(AppListField.DOWNLOAD_URL, current.downloadUrl, incoming.downloadUrl)
+            check(AppListField.SIGNATURE, current.androidSignature, incoming.androidSignature)
+            check(AppListField.MD5, current.md5, incoming.md5)
+            check(AppListField.SIZE, current.size, incoming.size)
+            check(AppListField.VERSION_CODE, current.versionCode, incoming.versionCode)
+            check(AppListField.VERSION_NAME, current.versionName, incoming.versionName)
+            check(AppListField.RATING, current.rating, incoming.rating)
+            check(AppListField.SHOW_HIDING, current.showHiding, incoming.showHiding)
+            check(AppListField.SOURCE, current.source, incoming.source)
+        }
     }
 }
+
+/** The `APP_INFO` columns tekit compares, named after the columns. */
+@Serializable
+enum class AppListField {
+    APP_ID,
+    NAME,
+    ICON,
+    PACKAGE_NAME,
+    DOWNLOAD_URL,
+    SIGNATURE,
+    MD5,
+    SIZE,
+    VERSION_CODE,
+    VERSION_NAME,
+    RATING,
+    SHOW_HIDING,
+    SOURCE,
+}
+
+@Serializable
+data class AppListFieldChange(val field: AppListField, val current: String, val incoming: String)
 
 // ---------------------------------------------------------------------------------------------
 // Application list refresh.
@@ -102,7 +117,7 @@ data class MdmAppRow(
 /** One `list` / `dataList` element of `queryApplicationByConditionV7`, normalised by the App. */
 @Serializable
 data class AppListEntry(
-    val appId: Int,
+    val appId: Long,
     val name: String,
     val iconUrl: String,
     val packageName: String,
@@ -152,6 +167,7 @@ data class AppListVersion(val name: String, val code: Int)
 /**
  * One change of the pending sync, merged over both databases. [name] is the incoming name, or the
  * current one for a deletion; [current] is null for an insertion and [incoming] for a deletion.
+ * [fields] lists what an update changes, merged over the databases it applies to.
  */
 @Serializable
 data class AppListPlanEntry(
@@ -161,6 +177,7 @@ data class AppListPlanEntry(
     val current: AppListVersion?,
     val incoming: AppListVersion?,
     val databases: List<AppListDatabase>,
+    val fields: List<AppListFieldChange>,
 )
 
 /** The changes the uploaded list would make; [synced] is the number of uploaded rows. */

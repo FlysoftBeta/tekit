@@ -10,7 +10,7 @@ import app.tekit.protocol.ReleaseManifest
  * all assert the same row.
  */
 internal object SelfRecord {
-    private const val APP_ID = 1922656
+    private const val APP_ID = 1922656L
     private const val NAME = "tekit"
     private const val RATING = 5
 

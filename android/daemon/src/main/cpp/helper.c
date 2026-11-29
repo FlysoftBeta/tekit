@@ -48,7 +48,7 @@ typedef struct {
 } tk_wire_string;
 
 typedef struct {
-    uint32_t app_id;
+    uint64_t app_id;
     tk_wire_string name;
     tk_wire_string icon;
     tk_wire_string package_name;
@@ -269,7 +269,7 @@ static int wire_get_double(const uint8_t **cursor, size_t *remaining, double *va
 
 static int wire_get_row(const uint8_t **cursor, size_t *remaining, tk_mdm_row *row) {
     memset(row, 0, sizeof(*row));
-    if (tk_get_u32(cursor, remaining, &row->app_id) != 0 ||
+    if (tk_get_u64(cursor, remaining, &row->app_id) != 0 ||
         wire_get_string(cursor, remaining, &row->name) != 0 ||
         wire_get_string(cursor, remaining, &row->icon) != 0 ||
         wire_get_string(cursor, remaining, &row->package_name) != 0 ||
@@ -301,7 +301,7 @@ static int put_double(tk_buf *buf, double value) {
 }
 
 static int put_row(tk_buf *buf, const tk_mdm_row *row) {
-    if (tk_put_u32(buf, row->app_id) != 0 || put_string(buf, &row->name) != 0 ||
+    if (tk_put_u64(buf, row->app_id) != 0 || put_string(buf, &row->name) != 0 ||
         put_string(buf, &row->icon) != 0 || put_string(buf, &row->package_name) != 0 ||
         put_string(buf, &row->download_url) != 0 || put_string(buf, &row->signature) != 0 ||
         put_string(buf, &row->md5) != 0 || tk_put_u64(buf, row->size) != 0 ||
@@ -355,7 +355,7 @@ static int bind_text(sqlite3_stmt *statement, int index, const tk_wire_string *v
  */
 static int bind_row(sqlite3_stmt *statement, const tk_mdm_row *row, int is_store, int *index) {
     int position = *index;
-    if (sqlite3_bind_int(statement, position++, (int)row->app_id) != SQLITE_OK) {
+    if (sqlite3_bind_int64(statement, position++, (sqlite3_int64)row->app_id) != SQLITE_OK) {
         return -1;
     }
     if (bind_text(statement, position++, &row->name) != 0) {
@@ -411,7 +411,7 @@ static int bind_row(sqlite3_stmt *statement, const tk_mdm_row *row, int is_store
 
 static int column_row(sqlite3_stmt *statement, const tk_db_target *target, tk_mdm_row *row) {
     memset(row, 0, sizeof(*row));
-    row->app_id = (uint32_t)sqlite3_column_int(statement, 0);
+    row->app_id = (uint64_t)sqlite3_column_int64(statement, 0);
     if (column_text(statement, 1, &row->name) != 0 || column_text(statement, 2, &row->icon) != 0 ||
         column_text(statement, 3, &row->package_name) != 0 ||
         column_text(statement, 4, &row->download_url) != 0 ||

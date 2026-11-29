@@ -26,7 +26,16 @@ internal object AppListPreview {
             fun add(packageName: String, change: AppListChange, entry: () -> AppListPlanEntry) {
                 val key = packageName to change
                 val existing = merged[key]
-                merged[key] = existing?.copy(databases = existing.databases + database) ?: entry()
+                merged[key] = if (existing == null) {
+                    entry()
+                } else {
+                    val incoming = entry()
+                    val known = existing.fields.map { it.field }.toSet()
+                    existing.copy(
+                        databases = existing.databases + database,
+                        fields = existing.fields + incoming.fields.filter { it.field !in known },
+                    )
+                }
             }
             for (row in plan.insertRows) {
                 add(row.packageName, AppListChange.INSERT) {
@@ -37,18 +46,21 @@ internal object AppListPreview {
                         current = null,
                         incoming = row.version(),
                         databases = listOf(database),
+                        fields = emptyList(),
                     )
                 }
             }
             for (row in plan.updateRows) {
                 add(row.packageName, AppListChange.UPDATE) {
+                    val existing = currentByPackage[row.packageName]
                     AppListPlanEntry(
                         packageName = row.packageName,
                         change = AppListChange.UPDATE,
                         name = row.name,
-                        current = currentByPackage[row.packageName]?.version(),
+                        current = existing?.version(),
                         incoming = row.version(),
                         databases = listOf(database),
+                        fields = existing?.let { MdmAppRow.changes(it, row) }.orEmpty(),
                     )
                 }
             }
@@ -62,6 +74,7 @@ internal object AppListPreview {
                         current = row?.version(),
                         incoming = null,
                         databases = listOf(database),
+                        fields = emptyList(),
                     )
                 }
             }

@@ -85,7 +85,7 @@ bootstrap 写库后、应用列表同步后、自更新写 self 行后、`system
    - 没有 bootnetwork：App 网络模块直接请求源站（App 不在 VPN 内）。
    - 该端口不经过 MITM 路由/mock，也不经过 Android VPN/TUN。
 4. 响应 `list`/`dataList` 归一化为 `AppListPayload`，空/重复包名丢弃并计数；`keepPackages` 带上 App 当前的 `managedApps`；gzip 后分块上传给 tekdaemon（`systemd.appListBegin/Chunk`）。
-5. `systemd.appListPlan`：tekdaemon 解压解析，读两个库现有行，计算按包名的增量计划（delete/update/insert + ensure tekit self；`keepPackages` 与 self 不删除），把两库计划合并成 `AppListPlanEntry` 返回给 App 审阅，不写库。待定计划只在内存里，下一次 `appListBegin` 丢弃。
+5. `systemd.appListPlan`：tekdaemon 解压解析，读两个库现有行，计算按包名的增量计划（delete/update/insert + ensure tekit self；`keepPackages` 与 self 不删除），把两库计划合并成 `AppListPlanEntry` 返回给 App 审阅（更新条目带上值不同的列 `fields`），不写库。比较的列是 APP_ID、NAME、ICON、PACKAGE_NAME、DOWNLOAD_URL、APP_SIGNATURE、MD5、SIZE、VERSION_CODE、VERSION_NAME、RATING、SHOW_HIDING、SOURCE；`APP_ID` 取响应的 `appVersionId`，按 64 位整数从原文解析，helper 线格式与 SQLite 读写也是 64 位；mdmstore 的 `RATING` 是 INTEGER 列，比较前把期望值截断成整数。待定计划只在内存里，下一次 `appListBegin` 丢弃。
 6. `systemd.appListApply`：用当前库内容重算计划，只保留 App 选中的 `(packageName, change)` 条目（tekit self 总是写入），对 store 与 service 各一个事务写入 → 广播 `MdmRefeshServiceData` → 返回计数。无论成败，待定计划都被消费。
 7. 任一步失败返回明确错误，不修改已有数据（单库事务内回滚）。
 

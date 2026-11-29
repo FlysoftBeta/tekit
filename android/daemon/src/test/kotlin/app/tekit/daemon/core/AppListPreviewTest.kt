@@ -3,6 +3,8 @@ package app.tekit.daemon.core
 import app.tekit.protocol.AppListChange
 import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListDatabase
+import app.tekit.protocol.AppListField
+import app.tekit.protocol.AppListFieldChange
 import app.tekit.protocol.AppListVersion
 import app.tekit.protocol.MdmAppRow
 import org.junit.Assert.assertEquals
@@ -58,5 +60,21 @@ class AppListPreviewTest {
         assertEquals(emptyList<MdmAppRow>(), selected.updateRows)
         assertEquals(emptyList<String>(), selected.deletePackages)
         assertEquals(self, selected.ensureRow)
+    }
+
+    @Test
+    fun `an update lists the fields that differ`() {
+        val current = listOf(row("same").copy(appId = 1, iconUrl = "old"))
+        val desired = listOf(row("same").copy(appId = 2, iconUrl = "new"))
+        val entries = AppListPreview.entries(
+            listOf(DatabasePlan(AppListDatabase.STORE, current, SyncPlan.compute(current, desired))),
+        )
+        assertEquals(
+            listOf(
+                AppListFieldChange(AppListField.APP_ID, "1", "2"),
+                AppListFieldChange(AppListField.ICON, "old", "new"),
+            ),
+            entries.single().fields,
+        )
     }
 }

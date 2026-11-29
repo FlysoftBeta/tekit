@@ -168,7 +168,7 @@ internal object HelperWire {
     }
 
     private fun readRow(input: DataInputStream): MdmAppRow = MdmAppRow(
-        appId = input.readInt(),
+        appId = input.readLong(),
         name = readString(input),
         iconUrl = readString(input),
         packageName = readString(input),
@@ -184,7 +184,7 @@ internal object HelperWire {
     )
 
     private fun writeRow(output: DataOutputStream, row: MdmAppRow) {
-        output.writeInt(row.appId)
+        output.writeLong(row.appId)
         writeString(output, row.name)
         writeString(output, row.iconUrl)
         writeString(output, row.packageName)

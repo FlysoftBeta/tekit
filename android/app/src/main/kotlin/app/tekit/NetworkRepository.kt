@@ -219,7 +219,7 @@ internal class NetworkRepository(private val application: Application) {
         val packageName = string("package_name") ?: string("packageName") ?: return null
         if (packageName.isBlank()) return null
         return AppListEntry(
-            appId = int("appVersionId"),
+            appId = exactLong("appVersionId"),
             name = string("appName") ?: packageName,
             iconUrl = string("iconUrl").orEmpty(),
             packageName = packageName,
@@ -246,6 +246,10 @@ internal class NetworkRepository(private val application: Application) {
 
     private fun JsonObject.int(name: String): Int =
         primitive(name)?.content?.toDoubleOrNull()?.toInt() ?: 0
+
+    /** An integer that may exceed 2^53, so it is parsed from the text, not through a double. */
+    private fun JsonObject.exactLong(name: String): Long =
+        primitive(name)?.content?.let { it.toLongOrNull() ?: it.toDoubleOrNull()?.toLong() } ?: 0L
 
     private fun JsonObject.long(name: String): Long =
         primitive(name)?.content?.toDoubleOrNull()?.toLong() ?: 0L

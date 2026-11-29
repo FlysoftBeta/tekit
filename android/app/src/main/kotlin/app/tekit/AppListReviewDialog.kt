@@ -235,6 +235,16 @@ private fun EntryText(entry: AppListPlanEntry) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         style = MaterialTheme.typography.bodySmall,
     )
+    for (change in entry.fields) {
+        Text(
+            text = "${change.field.name}: ${change.current.ifEmpty { "∅" }} → ${change.incoming.ifEmpty { "∅" }}",
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            color = MaterialTheme.colorScheme.tertiary,
+            style = MaterialTheme.typography.bodySmall,
+            fontFamily = FontFamily.Monospace,
+        )
+    }
 }
 
 @Composable
