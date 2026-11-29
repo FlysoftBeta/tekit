@@ -113,7 +113,11 @@ internal class LocalApkStager(private val context: Context) {
                     PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
                 )
             } else {
-                packageManager.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+                // Android 9 only collects archive certificates for GET_SIGNATURES; signingInfo stays null without it.
+                packageManager.getPackageArchiveInfo(
+                    file.absolutePath,
+                    PackageManager.GET_SIGNATURES or PackageManager.GET_SIGNING_CERTIFICATES,
+                )
             }
         } catch (failure: RuntimeException) {
             Log.w(TAG, "Could not parse ${file.name}", failure)
