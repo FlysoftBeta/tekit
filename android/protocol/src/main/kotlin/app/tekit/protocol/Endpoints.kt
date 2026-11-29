@@ -59,6 +59,12 @@ object Endpoints {
     const val STATE_BACKUP_DIR = "$STATE_DIR/backup"
 
     const val SYSTEMD_LOCK_NAME = "teksystemd"
+
+    /**
+     * The single byte a uid-1000 peer writes to the [SYSTEMD_LOCK_NAME] socket to make the running
+     * teksystemd exit; the boot entrypoint of a redeployment sends it.
+     */
+    const val SYSTEMD_YIELD_REQUEST = 0x59
     const val ADBD_LOCK_NAME = "tekadbd"
     const val ROOTD_SOCKET_NAME = "tekrootd"
 

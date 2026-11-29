@@ -22,12 +22,15 @@ internal object SystemdProcess {
     private var instanceLock: LocalServerSocket? = null
 
     fun start(entrypoint: String, startBoot: ((CoroutineScope, SystemdRuntime) -> Unit)? = null) {
-        val lock = ProcessLock.acquire(Endpoints.SYSTEMD_LOCK_NAME)
+        // Only the boot entrypoint displaces a running instance: a redeployment must replace it,
+        // while a repeated runtime start leaves the running daemon alone.
+        val lock = SystemdLock.acquire(takeOver = startBoot != null)
         if (lock == null) {
             Log.e(TAG, "another teksystemd instance holds the ${Endpoints.SYSTEMD_LOCK_NAME} lock")
             exitProcess(1)
         }
         instanceLock = lock
+        SystemdLock.serve(lock)
         CgroupDetach.detach(Role.SYSTEMD.processName)
         DaemonEnv.setProcessName(Role.SYSTEMD.processName)
         if (DaemonEnv.uid != Uids.SYSTEM) {

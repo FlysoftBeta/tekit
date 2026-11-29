@@ -286,6 +286,26 @@ passed "$restart_log" systemd14DetachAndReattachAfterDaemonRestart || restart_st
 passed "$restart_log" systemd15ReconnectedDaemonStillOwnsRootd || restart_status=1
 result 5 "$restart_status" "teksystemd restart reattaches the App and reconnects the surviving tekrootd (systemd-restart.log)"
 
+# A redeployment types `teksystemd boot` while the runtime daemon still runs: the boot entrypoint
+# must make it yield the instance lock, and the App must attach to the replacement.
+takeover_status=0
+old_pid=$(adb shell "pidof -s teksystemd" | tr -d '\r')
+[[ -n $old_pid ]] || takeover_status=1
+adb shell "su 1000 sh -c 'nohup sh $deploy/current/teksystemd boot < /dev/null > /dev/null 2>&1 &'" || takeover_status=1
+takeover_deadline=$((SECONDS + 20))
+new_pid=
+while (( SECONDS < takeover_deadline )); do
+    new_pid=$(adb shell "pidof -s teksystemd" | tr -d '\r')
+    if [[ -n $new_pid && $new_pid != "$old_pid" ]] && ! adb shell "kill -0 $old_pid" 2>/dev/null; then
+        break
+    fi
+    new_pid=
+    sleep 0.3
+done
+[[ -n $new_pid ]] || takeover_status=1
+(( takeover_status == 0 )) && test_method SystemdTest systemd10AppAttachesToDaemon || takeover_status=1
+result 16 "$takeover_status" "teksystemd boot takes over from a running daemon (systemd10AppAttachesToDaemon.log)"
+
 # --- device network module -----------------------------------------------------------------
 vpn_log="$logs/vpn.log"
 instrument "$vpn_log" "$tests.VpnTest" &

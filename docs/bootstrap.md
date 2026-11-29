@@ -87,7 +87,11 @@ installer 只读 `data/config/installer.json`：
 
 ## tekboot（uid 1000）
 
-`teksystemd boot` 与普通 daemon 共用 core，只有启动决策不同。阶段（`state/deploy.json` 的 `status.phase`）：
+`teksystemd boot` 与普通 daemon 共用 core，只有启动决策不同。
+
+两个入口共用抽象 socket 实例锁 `teksystemd`。持锁进程在这个 socket 上 accept：对端 uid 为 1000 且写入单字节 `0x59` 时立即退出。`boot` 入口拿不到锁时先发这个请求，再按普通的 5s 重试拿锁，所以覆盖部署时仍在运行的运行期 daemon 会让位给新的 tekboot；`daemon` 入口不发请求，已有实例在运行时直接退出。发布本机制之前的 release 不会响应请求，覆盖它时新的 tekboot 仍会拿不到锁退出，需要先重启设备。
+
+阶段（`state/deploy.json` 的 `status.phase`）：
 
 1. `starting`：等待解锁（若尚未解锁）。
 2. `launching`：tekadbd 已完成注入（由 tekadbd 写）。

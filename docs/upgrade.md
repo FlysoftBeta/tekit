@@ -14,6 +14,7 @@
 | 更新包布局 | `tekit/current/` 下恰好四个文件 | 旧 App 解包，旧 daemon 校验 |
 | `version.json` | `ReleaseManifest{versionCode, versionName, apkMd5, signature}`，不带 version 字段 | 旧 daemon 校验新包 |
 | 启动入口 | `sh current/teksystemd daemon` 起运行期；`sh current/teksystemd boot` 起部署期；工程模式输入的就是这条命令 | 每个 release 用自己的脚本启动，交接方只执行脚本 |
+| teksystemd 实例锁 | 抽象 socket `teksystemd`；uid 1000 的对端写入单字节 `0x59` 时持锁进程退出 | 新 release 的 `boot` 入口让旧 daemon 让位（覆盖部署） |
 | `update.json` | `UpdateRecord` version 1：`{version, status:{phase, detail, versionCode, versionName, updatedAt}}`，`UpdatePhase` 的 9 个线上名 | 状态机交接（见下文） |
 | 更新 RPC | `systemd.updateBegin/updateWrite/updateCommit/updateStatus` 的名字、参数、`UpdateStatus` 结果；bridge 回复帧 `{"type":"response"\|"failure",...}` | 新 App 装好前，旧 App 轮询新 daemon |
 | tekrootd HELLO | `u8 type=1, u16 version, str token, u32 pid, u32 uid`；ERROR 帧 `u8 5, u32 id, u16 code, str message`；错误码 1 = UNAVAILABLE；抽象 socket `tekrootd`；`--token <hex>` 启动参数；`state/token` 的 32 位 hex | 新 daemon 连接旧 tekrootd（及回滚后的反向连接） |
