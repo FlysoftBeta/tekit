@@ -19,7 +19,7 @@
 - 最近任务来自 teksystemd：`systemd.recentTasks` 返回用户 0 的系统最近任务原始列表（最多 32 个，跳过应用已不存在的任务），`systemd.taskStart` 等同于在系统最近任务里点卡片（`startActivityFromRecents`），`systemd.taskRemove` 等同于划掉卡片（`removeTask`），对已不存在的任务同样返回成功。Android 9 走 `IActivityManager`，Android 10 起走 `IActivityTaskManager`；uid 1000 持有所需的 `REAL_GET_TASKS`、`START_TASKS_FROM_RECENTS`、`REMOVE_TASKS`。teksystemd 未连接时 dock 显示提示，应用网格照常可用。
 - 任务被系统在列表读取之后移除时，点卡片会按包名重新启动该应用。
 - 展示层：`DockPresenter` 先去掉 tekit 自己的任务，再按包名分组，对每个包调用 `presentPackage` 生成卡片，最后按最近使用时间排序。默认每个任务一张卡；一张 `DockCard` 可以对应多个 taskId（点击切到第一个，关闭会移除全部）。以后的应用适配（隐藏某应用的琐碎 activity、把 WPS 的多个文档合成一张卡等）只替换对应包的 `presentPackage`，不改 daemon 接口。
-- App 没有 launcher activity；`MainActivity` 只保留 APK `ACTION_VIEW` 导入入口。
+- App 没有 launcher activity；`MainActivity` 只保留 APK `ACTION_VIEW` 安装入口。
 
 ## 自身隐藏
 

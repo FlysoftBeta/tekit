@@ -41,7 +41,8 @@
     <string name="apps_uninstalled">%1$s 已卸载</string>
     <string name="apps_daemon_required">连接 Daemon 后才能管理应用</string>
     <string name="apps_restart_hint">应用列表变更后需重启设备生效</string>
-    <string name="apps_imported">已导入 %1$s</string>
+    <string name="apps_local_daemon_required">teksystemd 未连接，无法安装 APK</string>
+    <string name="apps_local_busy">%1$s 正在安装或卸载</string>
 
     <string name="apps_update_list_title">应用列表</string>
     <string name="apps_update_list_action">更新应用列表</string>

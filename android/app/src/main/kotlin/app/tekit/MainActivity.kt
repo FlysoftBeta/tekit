@@ -159,7 +159,7 @@ private fun TekitApp(
         if (pendingApk != null) {
             tab = Tab.APPS
             detail = null
-            apps.importLocalApk(pendingApk)
+            apps.installLocalApk(pendingApk)
             onApkConsumed()
         }
     }
@@ -170,7 +170,7 @@ private fun TekitApp(
             onDismiss = { showApkPicker = false },
             onPick = { file ->
                 showApkPicker = false
-                apps.importLocalApk(file)
+                apps.installLocalApk(file)
             },
         )
     }

@@ -37,7 +37,7 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 - 系统栏透明（edge-to-edge）：内容按系统栏 inset 留白，`NavigationBar` / `NavigationRail` 的容器背景延伸到状态栏与系统导航栏下方。
 - 全屏详情：设置 / 环境 / 运行状态修复。横屏时详情显示在内容区，导航栏保留；竖屏时详情占满内容区。
 - 首页：运行状态卡片、应用摘要。
-- 应用页：混合显示应用目录、本地 APK 和 tekit 已安装应用；右上角 `+` 用自写 FilePicker 选本地 APK，⚙ 进入设置；页内有“更新应用列表”按钮与刷新状态行。
+- 应用页：混合显示应用目录和 tekit 已安装应用；右上角 `+` 用自写 FilePicker 选本地 APK 并立即安装，⚙ 进入设置；页内有“更新应用列表”按钮与刷新状态行。
 
 主界面不提供 VPN、always-on、系统更新等内部状态的编辑入口。
 
@@ -46,7 +46,6 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 应用页的行是以下集合的并集，**不扫描系统里其他已安装应用**：
 
 - 应用目录（`AppConfig.catalogs`，每项是以 `/` 结尾的服务器根地址，可为空；按 packageName 取最高 versionCode）。
-- 本地导入 APK（device-protected `files/local-catalog`，文件名是 APK MD5）。
 - App 自己维护的 tekit 安装清单（`AppState.managedApps`，包名列表）。
 
 已安装状态、名称、图标和版本只对 `managedApps` 里的包查询 PackageManager。非托管包即使系统里已安装，也不作为已安装行显示。
@@ -59,19 +58,21 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 | 已由 tekit 安装，可用 versionCode 更高 | 更新、卸载 |
 | 已由 tekit 安装，没有更高可用版本 | 卸载 |
 
-更新是可选的独立按钮，不会强制更新；卸载随时可用。可用版本取应用目录和本地 APK 中同包名的最高 versionCode，与来源无关。
+更新是可选的独立按钮，不会强制更新；卸载随时可用。可用版本取应用目录中同包名的最高 versionCode。
 
 `managedApps` 会在每次列表刷新、`ON_RESUME`、安装/卸载完成后按 PackageManager 校正：`NameNotFoundException` 的包从清单中删除并持久化，其他入口卸载造成的 hanging 条目不会保留。正在安装/更新/卸载的包跳过校正；被清理出清单的包同时从 launcher 库按包名删除所有用户的行。
 
 安装/更新：
 
-1. 下载或复制 APK 到 App 私有目录，校验 size/md5；
+1. 应用目录条目下载到 App 私有目录（device-protected `files/apps/<md5>.apk`，MITM 从这里供 APK），校验 size/md5；本地 APK（`+` 或 `ACTION_VIEW`）复制到 `cache/local-apk` 临时文件并解析包名、版本与签名，无签名直接报错；
 2. `systemd.mdmUpsert` 写两个 MDM 数据库；
 3. 复制到 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`，调 `systemd.mdmInstall`；
 4. teksystemd 复制到 `/sdcard/Download/tekit.apk`，向 `MdmSilentInstallReceiver` 发广播；
 5. `PackageManager` 确认版本后删除两个 APK；
 6. 广播 `MdmRefeshServiceData`；
 7. `managedApps` 加入该包，并为当前登录用户在 launcher 库尽力插入隐藏行（失败只记录，等登录变化时的全量写入兜底）。
+
+本地 APK 的临时文件在安装结束（成功或失败）后立即删除，不留副本；安装后它作为托管应用出现在列表里，同包名已托管时按更新处理。teksystemd 未连接时直接报错，不暂存。
 
 卸载：
 
@@ -159,7 +160,7 @@ tekit 安装的 App 不出现在 OEM 桌面（`com.android.iflylauncher3` 的桌
 
 ## 文件选择
 
-所有用户选择文件的地方都用 App 自写的 `FilePickerDialog`（应用页导入 APK、设置页选择更新包），不依赖系统 DocumentsUI。目标机是 Android 9，使用运行时 `READ_EXTERNAL_STORAGE` 直接浏览 `/sdcard`，默认从 Download 开始；没有更高版本的存储访问分支。
+所有用户选择文件的地方都用 App 自写的 `FilePickerDialog`（应用页安装本地 APK、设置页选择更新包），不依赖系统 DocumentsUI。目标机是 Android 9，使用运行时 `READ_EXTERNAL_STORAGE` 直接浏览 `/sdcard`，默认从 Download 开始；没有更高版本的存储访问分支。
 
 ## 自更新
 

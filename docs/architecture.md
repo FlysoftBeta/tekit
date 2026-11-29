@@ -102,7 +102,7 @@ App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单�
 
 ## 应用列表与桌面
 
-- 数据源：应用目录（catalog，可空，按包名取最高 versionCode）、本地导入 APK、App 自己维护的 `managedApps` 包名清单。**不读 MDM 数据库**，也不枚举其他已安装应用。
+- 数据源：应用目录（catalog，可空，按包名取最高 versionCode）、App 自己维护的 `managedApps` 包名清单；本地 APK 选中即安装，不进入列表。**不读 MDM 数据库**，也不枚举其他已安装应用。
 - PackageManager 只用于查询 `managedApps` 里的包是否仍存在、实际安装版本、名称和图标；不存在的条目在刷新时清理。
 - 已安装且可用 versionCode 更高时同时显示“更新”和“卸载”；没有更高版本时只显示“卸载”。未托管的可用条目显示“安装”。
 - “更新应用列表”按钮：App 向 teksystemd 现场拉取 OEM 登录态（`userInfo.id`、`classInfo[0]` 的 `schoolId/id`），用编译进来的 OEM SDK 凭据构造 `queryApplicationByConditionV7` 请求（业务 `sign`/`timeStamp` 表单字段 + `S-Auth-*` 验签头），POST 到进程内 passthrough 端口；该端口有 bootnetwork 时走其 WebSocket `passthrough` 取真实源站响应，没有 bootnetwork 时由 App 网络模块直连源站，bootnetwork 存在但转发失败时报错、不回退直连。响应归一化后 gzip 上传给 tekdaemon，tekdaemon 返回按包名的增量计划；用户在确认对话框里勾选要应用的条目（黑名单包的条目默认不勾选、排在最后）后，tekdaemon 按所选条目写入（两个库各一个 SQLite 事务），保留 tekit 自己的条目与 `managedApps` 的条目，然后广播刷新。该操作不改变 App 的托管清单；没有可用登录态时提示无法查询。

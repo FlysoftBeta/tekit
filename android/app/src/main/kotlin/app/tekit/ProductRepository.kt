@@ -26,7 +26,6 @@ import okhttp3.Response
 /** Server and daemon calls the App's product screens need. All failures are [RpcException]. */
 internal class ProductRepository(private val application: Application) {
     private val installer = MdmInstaller(application)
-    private val localCatalog = LocalCatalog(application)
     private val http = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -48,12 +47,18 @@ internal class ProductRepository(private val application: Application) {
     }
 
     /**
-     * Downloads or copies the APK, writes the MDM row to both databases and installs through the
-     * OEM broadcast; teksystemd refreshes the OEM whitelist once the package is installed.
-     * Downloading first keeps a network failure from leaving a half-installed MDM row behind.
+     * Downloads the catalog APK and installs it. Downloading first keeps a network failure from
+     * leaving a half-installed MDM row behind.
      */
     suspend fun install(available: AvailableApp, displayName: String? = null) {
-        val apk = fetchApk(available)
+        installApk(available, fetchApk(available), displayName)
+    }
+
+    /**
+     * Writes the MDM row to both databases and installs [apk] through the OEM broadcast;
+     * teksystemd refreshes the OEM whitelist once the package is installed.
+     */
+    suspend fun installApk(available: AvailableApp, apk: File, displayName: String? = null) {
         SystemdConnection.call(Methods.SystemdMdmUpsert, available.toMdmApp(displayName))
         try {
             installer.install(apk, available.md5)
@@ -77,11 +82,8 @@ internal class ProductRepository(private val application: Application) {
         SystemdConnection.call(Methods.SystemdUninstall, PackageParams(packageName))
     }
 
-    /** Returns the APK for [available], downloading it when it is not a locally imported one. */
+    /** Returns the cached or freshly downloaded APK for a catalog entry. */
     suspend fun fetchApk(available: AvailableApp): File = withContext(Dispatchers.IO) {
-        if (available.local) {
-            return@withContext localCatalog.copyToApkDir(available.md5)
-        }
         val directory = AppStateStore.apkDir(application)
         directory.mkdirs()
         val target = directory.resolve("${available.md5}.apk")

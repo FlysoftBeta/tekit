@@ -14,11 +14,13 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.createBitmap
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
-import app.tekit.vpn.AppStateStore
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 
+/** A user-picked APK staged in the cache for one install; [LocalApkStager.discard] deletes [file]. */
 internal data class LocalApk(
+    val file: File,
     val packageName: String,
     val name: String,
     val versionCode: Int,
@@ -30,95 +32,42 @@ internal data class LocalApk(
     val icon: ImageBitmap?,
 )
 
-/** The user-imported APK catalog under device-protected `files/local-catalog`; file names are the APK MD5. */
-internal class LocalCatalog(private val context: Context) {
-    private val storage = context.createDeviceProtectedStorageContext()
-    private val directory: File get() = storage.filesDir.resolve(DIRECTORY)
+/** Copies a picked APK into `cache/local-apk` so it can be parsed and installed, then discarded. */
+internal class LocalApkStager(private val context: Context) {
+    private val directory: File get() = context.cacheDir.resolve(DIRECTORY)
 
-    /** Blocking; call on an IO dispatcher. Files that no longer parse are skipped. */
-    fun list(): List<LocalApk> {
-        val files = try {
-            directory.listFiles { file -> file.isFile && file.name.endsWith(".apk", ignoreCase = true) }
-        } catch (failure: SecurityException) {
-            Log.w(TAG, "Could not list the local APK catalog", failure)
-            null
-        } ?: return emptyList()
-        return files.mapNotNull { file ->
-            try {
-                read(file, file.nameWithoutExtension.lowercase())
-            } catch (failure: Exception) {
-                Log.w(TAG, "Skipping ${file.name}: ${failure.message}")
-                null
-            }
-        }.sortedBy { it.name.lowercase() }
+    /** Blocking; stages a copy of [file]. */
+    fun stage(file: File): LocalApk = stage { file.inputStream() }
+
+    /** Blocking; stages a copy of a content URI. */
+    fun stage(uri: Uri): LocalApk = stage {
+        context.contentResolver.openInputStream(uri)
+            ?: throw RpcException(ErrorCode.IO_ERROR, "cannot open the APK URI")
     }
 
-    /** Blocking; copies [file] into the catalog and returns its parsed metadata. */
-    fun import(file: File): LocalApk {
+    /** Deletes the staged copy; the single release point of a [LocalApk]. */
+    fun discard(apk: LocalApk) {
+        if (!apk.file.delete() && apk.file.exists()) {
+            Log.w(TAG, "could not remove ${apk.file.absolutePath}")
+        }
+    }
+
+    private fun stage(open: () -> InputStream): LocalApk {
         directory.mkdirs()
-        val md5 = md5Hex(file)
-        val target = directory.resolve("$md5.apk")
-        if (!target.isFile) {
-            val temp = File.createTempFile("import", ".tmp", directory)
-            try {
-                file.inputStream().use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
-                if (!temp.renameTo(target)) {
-                    target.delete()
-                    if (!temp.renameTo(target)) {
-                        throw RpcException(ErrorCode.IO_ERROR, "cannot store the APK")
-                    }
-                }
-            } finally {
-                temp.delete()
+        val temp = File.createTempFile("stage", ".apk", directory)
+        try {
+            open().use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
+            return read(temp, md5Hex(temp))
+        } catch (failure: Exception) {
+            temp.delete()
+            throw when (failure) {
+                is RpcException -> failure
+                is IOException -> RpcException(ErrorCode.IO_ERROR, "cannot copy the APK: ${failure.message}", failure)
+                is SecurityException ->
+                    RpcException(ErrorCode.PERMISSION_DENIED, "cannot read the APK: ${failure.message}", failure)
+                else -> RpcException(ErrorCode.INTERNAL, "cannot parse the APK: ${failure.message}", failure)
             }
         }
-        return read(target, md5)
-    }
-
-    /** Blocking; copies a content URI into the catalog through a cache file. */
-    fun import(uri: Uri): LocalApk {
-        directory.mkdirs()
-        val temp = File.createTempFile("import", ".tmp", directory)
-        try {
-            val input = context.contentResolver.openInputStream(uri)
-                ?: throw RpcException(ErrorCode.IO_ERROR, "cannot open the APK URI")
-            input.use { source -> temp.outputStream().use { sink -> source.copyTo(sink) } }
-            return import(temp)
-        } catch (failure: IOException) {
-            throw RpcException(ErrorCode.IO_ERROR, "cannot copy the APK: ${failure.message}", failure)
-        } catch (failure: SecurityException) {
-            throw RpcException(ErrorCode.PERMISSION_DENIED, "cannot read the APK: ${failure.message}", failure)
-        } catch (failure: RuntimeException) {
-            throw RpcException(ErrorCode.INTERNAL, "cannot parse the APK: ${failure.message}", failure)
-        } finally {
-            temp.delete()
-        }
-    }
-
-    /** Blocking; makes the APK available to the VPN at `files/apps/<md5>.apk`. */
-    fun copyToApkDir(md5: String): File {
-        val source = directory.resolve("$md5.apk")
-        if (!source.isFile) throw RpcException(ErrorCode.NOT_FOUND, "local APK $md5 is missing")
-        val targetDirectory = AppStateStore.apkDir(context)
-        targetDirectory.mkdirs()
-        val target = targetDirectory.resolve("$md5.apk")
-        if (target.isFile && target.length() == source.length()) return target
-        val temp = targetDirectory.resolve("$md5.apk.tmp")
-        try {
-            source.inputStream().use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
-            if (md5Hex(temp) != md5) throw RpcException(ErrorCode.IO_ERROR, "local APK $md5 changed on disk")
-            if (!temp.renameTo(target)) {
-                target.delete()
-                if (!temp.renameTo(target)) throw RpcException(ErrorCode.IO_ERROR, "cannot store the APK")
-            }
-        } catch (failure: IOException) {
-            throw RpcException(ErrorCode.IO_ERROR, "cannot copy the APK: ${failure.message}", failure)
-        } catch (failure: SecurityException) {
-            throw RpcException(ErrorCode.PERMISSION_DENIED, "cannot copy the APK: ${failure.message}", failure)
-        } finally {
-            temp.delete()
-        }
-        return target
     }
 
     private fun read(file: File, md5: String): LocalApk {
@@ -143,6 +92,7 @@ internal class LocalCatalog(private val context: Context) {
             null
         }
         return LocalApk(
+            file = file,
             packageName = info.packageName,
             name = name,
             versionCode = info.longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
@@ -186,8 +136,8 @@ internal class LocalCatalog(private val context: Context) {
     }
 
     private companion object {
-        const val TAG = "LocalCatalog"
-        const val DIRECTORY = "local-catalog"
+        const val TAG = "LocalApk"
+        const val DIRECTORY = "local-apk"
     }
 }
 

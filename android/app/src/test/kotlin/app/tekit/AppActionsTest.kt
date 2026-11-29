@@ -15,7 +15,6 @@ class AppActionsTest {
         signature = "signature",
         rating = 0,
         downloadUrl = null,
-        local = false,
     )
 
     private fun installed(versionCode: Long) = InstalledApp(

@@ -121,13 +121,13 @@ data/installer/update.tar.zst   # tekit/current/ 四文件
 
 - installer：不访问 catalog。tekit 安装不依赖任何 catalog。
 - App：把 catalog 服务器根地址写入 `AppConfig.catalogs`；可配置多个，也可以为空；App 追加 `api/v1/manifest` 请求。
-- App 应用列表：所有 catalog（按包名取最高 versionCode）+ 本地导入 APK + App 自己维护的 `managedApps`；PackageManager 只查询 `managedApps` 里的包，不读 MDM 数据库。
+- App 应用列表：所有 catalog（按包名取最高 versionCode）+ App 自己维护的 `managedApps`；PackageManager 只查询 `managedApps` 里的包，不读 MDM 数据库。
 - catalog 不参与 MDM 白名单，也不管理设备。
 - catalog 与 tekit 版本独立：可以换 catalog 而不换 tekit APK，反之亦然。
 
 ## 失败与诊断
 
 - 404 时服务端打印 `METHOD path -> status`。
-- manifest 为空是合法状态；App 仍会显示已安装的 tekit 托管应用与本地 APK。
+- manifest 为空是合法状态；App 仍会显示已安装的 tekit 托管应用。
 - 启动时不要求存在 tekit APK；catalog 只管理第三方应用。
 - APK 分析失败会导致启动失败并打印具体文件，避免运行期才发现坏 APK。
