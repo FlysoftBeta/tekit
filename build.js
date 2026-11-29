@@ -17,7 +17,7 @@ function run(command, args, cwd) {
 function buildAndroid() {
     const android = path.join(root, 'android');
     if (process.platform === 'win32') {
-        run('cmd.exe', ['/d', '/s', '/c', 'gradlew.bat :app:assembleRelease'], android);
+        run('cmd.exe', ['/d', '/s', '/c', '.\\gradlew.bat :app:assembleRelease'], android);
     } else {
         run('./gradlew', [':app:assembleRelease'], android);
     }
