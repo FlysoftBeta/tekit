@@ -54,7 +54,9 @@ internal fun AppsScreen(apps: AppListViewModel) {
     (state.update as? AppListUpdateState.Review)?.let { review ->
         AppListReviewDialog(
             review = review.review,
-            savedBlocklist = review.blocklist,
+            blocklist = review.blocklist,
+            blocklistError = review.blocklistError,
+            onSaveBlocklist = apps::saveAppListBlocklist,
             onConfirm = apps::confirmAppList,
             onDismiss = apps::dismissAppList,
         )

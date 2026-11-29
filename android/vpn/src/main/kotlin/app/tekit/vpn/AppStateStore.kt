@@ -16,7 +16,7 @@ import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * The App's single persistent state: the product configuration, the packages tekit installed and
- * the packages the application-list sync ignores.
+ * the application-list blocklist.
  * It lives in device-protected storage because the VPN service reads the configuration before the
  * user unlocks the device.
  */
@@ -27,7 +27,7 @@ data class AppState(
     val config: AppConfig? = null,
     /** Package names installed by tekit; PackageManager is the authority on whether they exist. */
     val managedApps: List<String> = emptyList(),
-    /** Packages the application-list sync neither writes nor deletes, sorted. */
+    /** Packages whose application-list changes start unselected in the review, sorted. */
     val appListBlocklist: List<String> = emptyList(),
 ) {
     companion object {

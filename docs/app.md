@@ -105,11 +105,12 @@ tekit 安装的 App 不出现在 OEM 桌面（`com.android.iflylauncher3` 的桌
    - 有 bootnetwork：经其 WebSocket `passthrough` 取真实源站响应；
    - 没有 bootnetwork：网络模块直连源站；
    - bootnetwork 存在但转发失败：显示错误，不回退直连。
-3. 解析 `list`/`dataList`，归一化成 `AppListPayload`：空/重复包名丢弃并计数，黑名单（`appListBlocklist`）里的包剔除并计数；`keepPackages` 填 `managedApps` 与黑名单，daemon 不删除这些包的 MDM 行。
+3. 解析 `list`/`dataList`，归一化成 `AppListPayload`，空/重复包名丢弃并计数；`keepPackages` 填 `managedApps`，daemon 不删除这些包的 MDM 行。
 4. gzip 后分块上传（`systemd.appListBegin/Chunk`），`systemd.appListPlan` 返回按包名合并两库的变更条目（新增/更新/删除、版本变化、涉及哪个库），此时不写库。
-5. 确认对话框列出全部条目，默认全部勾选，可全选/全不选；最后是“加入黑名单”区，列出本次条目涉及的包，默认不勾选；已在黑名单的包另列一区，默认勾选，取消勾选即移出。勾选加入黑名单的包，它的变更条目随之不应用。
-6. 点“应用所选”：先保存黑名单，再以 `systemd.appListApply` 提交所选条目；daemon 按当前库内容重算计划，只写所选条目，tekit 自己的行总是写入。显示同步/新增/更新/删除/两库行数、丢弃数与黑名单跳过数。点“取消”不写库，daemon 的待定计划在下一次上传开始时丢弃。
-7. 没有任何变更且黑名单为空时不弹对话框，直接提交（只重新断言 tekit 自己的行并广播刷新）。
+5. 确认对话框按新增/更新/删除分组列出条目，不在黑名单（`appListBlocklist`）里的包的条目默认勾选；黑名单包的条目排在最后的“黑名单”区，默认不勾选，也可以手动勾选本次应用。可全选/全不选。
+6. 按钮从左到右是“管理黑名单”“取消”“应用所选”。“管理黑名单”打开子对话框，列出本次条目涉及的包与已在黑名单的包，勾选即在黑名单；点“保存”立即写入 `AppState`，主对话框随之把新加入黑名单的包的条目移到最后并取消勾选，移出黑名单的包的条目移回原组并勾选。
+7. 点“应用所选”以 `systemd.appListApply` 提交所选条目；daemon 按当前库内容重算计划，只写所选条目，tekit 自己的行总是写入。显示同步/新增/更新/删除/两库行数与丢弃数。点“取消”不写库，daemon 的待定计划在下一次上传开始时丢弃。
+8. 没有任何变更时不弹对话框，直接提交（只重新断言 tekit 自己的行并广播刷新）。
 
 该按钮只更新 OEM 的应用列表数据库，不改变 App 的 `managedApps`。OEM 客户端自己发起的 V7 仍被 device network 的 MITM 403 拒绝，因此不需要等它先发起查询。
 
@@ -141,7 +142,7 @@ tekit 安装的 App 不出现在 OEM 桌面（`com.android.iflylauncher3` 的桌
     "appListBlocklist": ["com.example.ignored"]
   }
   ```
-- `appListBlocklist` 是应用列表同步忽略的包（不新增、不更新、不删除），只在确认对话框里修改。version 1 升级时补空数组。
+- `appListBlocklist` 是应用列表黑名单：这些包的同步变更在确认对话框里默认不勾选、排在最后；只在“管理黑名单”里修改。version 1 升级时补空数组。
 - `config` 在 App 采纳 deploy 配置或修改设置前可以是 `null`。
 - `ProductRuntime` 是唯一读写者；配置保存和 `managedApps` 更新通过同一个读-改-写流程，互不覆盖。
 - 一个进程内的所有 `AppStateStore` 实例共用一把锁。格式升级、备份与无法解码时的处理见 [升级与迁移契约](upgrade.md)：旧版本升级前原文备份到 `files/backup/app-state.json.v<N>`；无法解码的文件移到 `files/backup/app-state.json.corrupt-<ts>`，App 从空状态开始。

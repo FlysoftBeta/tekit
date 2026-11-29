@@ -124,8 +124,15 @@ internal sealed interface AppListUpdateState {
     /** Fetching the server list and uploading it for a plan. */
     data object Planning : AppListUpdateState
 
-    /** Waiting for the user to pick the changes; [blocklist] is the saved blocklist. */
-    data class Review(val review: AppListReview, val blocklist: List<String>) : AppListUpdateState
+    /**
+     * Waiting for the user to pick the changes. [blocklist] is the saved blocklist; [blocklistError]
+     * is set when the last attempt to save it failed.
+     */
+    data class Review(
+        val review: AppListReview,
+        val blocklist: List<String>,
+        val blocklistError: RpcError? = null,
+    ) : AppListUpdateState
 
     data object Applying : AppListUpdateState
 
@@ -396,47 +403,49 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         mutableState.update { it.copy(update = AppListUpdateState.Planning) }
         viewModelScope.launch {
             val review = try {
-                network.planAppList(appState.managedApps, appState.appListBlocklist.toSet())
+                network.planAppList(appState.managedApps)
             } catch (failure: RpcException) {
                 mutableState.update { it.copy(update = AppListUpdateState.Failed(failure.toError())) }
                 return@launch
             }
-            if (review.plan.entries.isEmpty() && appState.appListBlocklist.isEmpty()) {
+            if (review.plan.entries.isEmpty()) {
                 apply(review, emptyList())
             } else {
-                mutableState.update {
-                    it.copy(update = AppListUpdateState.Review(review, appState.appListBlocklist))
-                }
+                val blocklist = ProductRuntime.state.value?.appListBlocklist.orEmpty()
+                mutableState.update { it.copy(update = AppListUpdateState.Review(review, blocklist)) }
             }
         }
     }
 
-    /**
-     * Applies the [selected] plan entries after saving [blocklist]; entries of blocked packages are
-     * left out even when selected.
-     */
-    fun confirmAppList(selected: Set<AppListChangeKey>, blocklist: Set<String>) {
-        val review = (mutableState.value.update as? AppListUpdateState.Review)?.review ?: return
-        mutableState.update { it.copy(update = AppListUpdateState.Applying) }
+    /** Saves [packages] as the blocklist while the review stays open. */
+    fun saveAppListBlocklist(packages: Set<String>) {
+        if (mutableState.value.update !is AppListUpdateState.Review) return
         viewModelScope.launch {
-            if (ProductRuntime.state.value?.appListBlocklist?.toSet() != blocklist) {
-                try {
-                    ProductRuntime.updateAppListBlocklist(blocklist)
-                } catch (failure: CancellationException) {
-                    throw failure
-                } catch (failure: Exception) {
-                    val code = if (failure is IOException) ErrorCode.IO_ERROR else ErrorCode.INTERNAL
-                    val error = RpcException(
-                        code,
-                        app.getString(R.string.apps_update_list_blocklist_failed, failure.message.orEmpty()),
-                        failure,
-                    ).toError()
-                    mutableState.update { it.copy(update = AppListUpdateState.Failed(error)) }
-                    return@launch
-                }
+            val result = try {
+                ProductRuntime.updateAppListBlocklist(packages)
+                null
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                val code = if (failure is IOException) ErrorCode.IO_ERROR else ErrorCode.INTERNAL
+                RpcException(
+                    code,
+                    app.getString(R.string.apps_update_list_blocklist_failed, failure.message.orEmpty()),
+                    failure,
+                ).toError()
             }
-            apply(review, selected.filter { it.packageName !in blocklist })
+            mutableState.update { state ->
+                val review = state.update as? AppListUpdateState.Review ?: return@update state
+                val saved = ProductRuntime.state.value?.appListBlocklist.orEmpty()
+                state.copy(update = review.copy(blocklist = saved, blocklistError = result))
+            }
         }
+    }
+
+    /** Applies the [selected] plan entries. */
+    fun confirmAppList(selected: Set<AppListChangeKey>) {
+        val review = (mutableState.value.update as? AppListUpdateState.Review)?.review ?: return
+        viewModelScope.launch { apply(review, selected.toList()) }
     }
 
     /** Closes the review without writing; teksystemd drops the plan on the next upload. */
@@ -461,7 +470,6 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
                     result.storeRows,
                     result.serviceRows,
                     review.dropped,
-                    review.blocked,
                 ),
             )
         } catch (failure: RpcException) {

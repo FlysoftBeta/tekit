@@ -42,7 +42,7 @@ MDM 两库的写入规则：
 
 - SELinux Permissive，允许创建文件，因此不需要规避 `-wal`/`-shm`。
 - **一个事务 = 本次同步 + tekit 自己的条目**。
-- **不 delete+insert 变化行**：按 `PACKAGE_NAME` 增量 `UPDATE`；新包 `INSERT`；服务端列表里没有的包 `DELETE`，但上传里的 `keepPackages`（tekit 安装的包与 App 黑名单）保留；tekit 自己的条目始终 update-or-insert（保 `_id` 稳定，不无限增大）。
+- **不 delete+insert 变化行**：按 `PACKAGE_NAME` 增量 `UPDATE`；新包 `INSERT`；服务端列表里没有的包 `DELETE`，但上传里的 `keepPackages`（tekit 安装的包）保留；tekit 自己的条目始终 update-or-insert（保 `_id` 稳定，不无限增大）。
 - 每次同步对每个库各开一个事务；两个库之间仍非原子，第二个库失败返回 `IO_ERROR`，按包名的增量写使重试幂等。
 - `HIDE_APP_DB` 只针对 `app.tekit`：先 `UPDATE ... SET LEVEL=1,HIDING_FLAG=1 WHERE PACKAGE_NAME=?`，无行再插入。
 
@@ -84,7 +84,7 @@ bootstrap 写库后、应用列表同步后、自更新写 self 行后、`system
    - 探测到 bootnetwork（私有 `GET /status` 返回 `role=boot`）：经其 WebSocket `passthrough` 原样转发到源站，避免 bootnetwork 再处理一次；转发失败返回错误，不回退直连。
    - 没有 bootnetwork：App 网络模块直接请求源站（App 不在 VPN 内）。
    - 该端口不经过 MITM 路由/mock，也不经过 Android VPN/TUN。
-4. 响应 `list`/`dataList` 归一化为 `AppListPayload`，空/重复包名丢弃并计数，黑名单的包剔除；`keepPackages` 带上 App 当前的 `managedApps` 与黑名单；gzip 后分块上传给 tekdaemon（`systemd.appListBegin/Chunk`）。
+4. 响应 `list`/`dataList` 归一化为 `AppListPayload`，空/重复包名丢弃并计数；`keepPackages` 带上 App 当前的 `managedApps`；gzip 后分块上传给 tekdaemon（`systemd.appListBegin/Chunk`）。
 5. `systemd.appListPlan`：tekdaemon 解压解析，读两个库现有行，计算按包名的增量计划（delete/update/insert + ensure tekit self；`keepPackages` 与 self 不删除），把两库计划合并成 `AppListPlanEntry` 返回给 App 审阅，不写库。待定计划只在内存里，下一次 `appListBegin` 丢弃。
 6. `systemd.appListApply`：用当前库内容重算计划，只保留 App 选中的 `(packageName, change)` 条目（tekit self 总是写入），对 store 与 service 各一个事务写入 → 广播 `MdmRefeshServiceData` → 返回计数。无论成败，待定计划都被消费。
 7. 任一步失败返回明确错误，不修改已有数据（单库事务内回滚）。

@@ -45,7 +45,7 @@
 
     <string name="apps_update_list_title">应用列表</string>
     <string name="apps_update_list_action">更新应用列表</string>
-    <string name="apps_update_list_synced">已同步 %1$d 条（新增 %2$d、更新 %3$d、删除 %4$d；两库 %5$d/%6$d 行；丢弃 %7$d；黑名单跳过 %8$d）</string>
+    <string name="apps_update_list_synced">已同步 %1$d 条（新增 %2$d、更新 %3$d、删除 %4$d；两库 %5$d/%6$d 行；丢弃 %7$d）</string>
     <string name="apps_update_list_not_logged_in">登录信息不可用，无法查询应用列表</string>
     <string name="apps_update_list_passthrough_error">本地 passthrough 请求失败：HTTP %1$d</string>
     <string name="apps_update_list_http_error">查询失败：服务器返回 %1$d</string>
@@ -60,14 +60,15 @@
     <string name="apps_update_list_planning">正在获取…</string>
     <string name="apps_update_list_applying">正在写入…</string>
     <string name="apps_update_list_review_title">确认应用列表变更</string>
-    <string name="apps_update_list_review_summary">服务端 %1$d 条；勾选要应用的变更。未勾选的条目保持原样。</string>
-    <string name="apps_update_list_review_empty">没有需要应用的变更。</string>
+    <string name="apps_update_list_review_summary">服务端 %1$d 条；勾选要应用的变更，未勾选的条目保持原样。</string>
     <string name="apps_update_list_review_insert">新增 %1$d</string>
     <string name="apps_update_list_review_update">更新 %1$d</string>
     <string name="apps_update_list_review_delete">删除 %1$d</string>
-    <string name="apps_update_list_review_blocklist">加入黑名单（同步时忽略该包，不新增、不更新、不删除）</string>
-    <string name="apps_update_list_review_blocked">已在黑名单（取消勾选即移出）</string>
-    <string name="apps_update_list_review_databases_both">两库</string>
+    <string name="apps_update_list_review_blocked">黑名单（默认不应用）</string>
+    <string name="apps_update_list_review_manage">管理黑名单</string>
+    <string name="apps_update_list_blocklist_title">管理黑名单</string>
+    <string name="apps_update_list_blocklist_hint">勾选的包加入黑名单：它的变更默认不勾选，排在最后。</string>
+    <string name="apps_update_list_blocklist_save">保存</string>    <string name="apps_update_list_review_databases_both">两库</string>
     <string name="apps_update_list_review_databases_store">仅 mdmstore</string>
     <string name="apps_update_list_review_databases_service">仅 mdmservice</string>
     <string name="apps_update_list_review_apply">应用所选</string>

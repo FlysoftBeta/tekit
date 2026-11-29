@@ -135,8 +135,7 @@ data class AppListEntry(
 
 /**
  * The App's normalised application list, uploaded gzip-compressed in chunks. The sync never
- * deletes the MDM rows of [keepPackages]: the App's `managedApps` (rows written by tekit installs)
- * and its app-list blocklist (packages the sync ignores; they are also left out of [dataList]).
+ * deletes the MDM rows of [keepPackages], the App's `managedApps` (rows written by tekit installs).
  */
 @Serializable
 data class AppListPayload(val dataList: List<AppListEntry>, val keepPackages: List<String>)

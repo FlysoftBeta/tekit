@@ -16,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,26 +33,50 @@ import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListDatabase
 import app.tekit.protocol.AppListPlanEntry
 import app.tekit.protocol.AppListVersion
+import app.tekit.protocol.RpcError
 
 /**
- * Lets the user pick which planned changes to apply and which packages to put on, or take off,
- * the app-list blocklist. Every change starts selected; plan packages start off the blocklist and
- * come last, followed by the packages already on it.
+ * Lets the user pick which planned changes to apply. Changes of packages on the blocklist start
+ * unselected and come last; every other change starts selected. "管理黑名单" edits the blocklist,
+ * which is saved at once and moves the affected changes between the two parts.
  */
 @Composable
 internal fun AppListReviewDialog(
     review: AppListReview,
-    savedBlocklist: List<String>,
-    onConfirm: (selected: Set<AppListChangeKey>, blocklist: Set<String>) -> Unit,
+    blocklist: List<String>,
+    blocklistError: RpcError?,
+    onSaveBlocklist: (Set<String>) -> Unit,
+    onConfirm: (selected: Set<AppListChangeKey>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val entries = review.plan.entries
+    val blocked = blocklist.toSet()
     val allKeys = remember(review) { entries.map { it.key() }.toSet() }
-    var selected by remember(review) { mutableStateOf(allKeys) }
-    var blocklist by remember(review) { mutableStateOf(savedBlocklist.toSet()) }
-    val planPackages = remember(review) {
-        entries.distinctBy { it.packageName }.sortedBy { it.packageName }
+    var selected by remember(review) {
+        mutableStateOf(entries.filter { it.packageName !in blocked }.map { it.key() }.toSet())
     }
+    var shownBlocklist by remember(review) { mutableStateOf(blocked) }
+    LaunchedEffect(blocked) {
+        val added = blocked - shownBlocklist
+        val removed = shownBlocklist - blocked
+        selected = selected.filterNot { it.packageName in added }.toSet() +
+            entries.filter { it.packageName in removed }.map { it.key() }
+        shownBlocklist = blocked
+    }
+    var managing by remember { mutableStateOf(false) }
+    if (managing) {
+        BlocklistDialog(
+            packages = (entries.map { it.packageName } + blocklist).distinct().sorted(),
+            names = entries.associate { it.packageName to it.name },
+            blocklist = blocked,
+            onSave = {
+                managing = false
+                onSaveBlocklist(it)
+            },
+            onDismiss = { managing = false },
+        )
+    }
+    val (blockedEntries, openEntries) = entries.partition { it.packageName in blocked }
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -65,74 +90,94 @@ internal fun AppListReviewDialog(
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    if (entries.isNotEmpty()) {
-                        TextButton(onClick = { selected = allKeys }) {
-                            Text(stringResource(R.string.apps_update_list_review_select_all))
-                        }
-                        TextButton(onClick = { selected = emptySet() }) {
-                            Text(stringResource(R.string.apps_update_list_review_select_none))
-                        }
+                    TextButton(onClick = { selected = allKeys }) {
+                        Text(stringResource(R.string.apps_update_list_review_select_all))
+                    }
+                    TextButton(onClick = { selected = emptySet() }) {
+                        Text(stringResource(R.string.apps_update_list_review_select_none))
                     }
                 }
+                blocklistError?.let {
+                    Text(
+                        text = it.message,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 LazyColumn(Modifier.heightIn(max = 520.dp)) {
-                    if (entries.isEmpty()) {
-                        item {
-                            Text(
-                                text = stringResource(R.string.apps_update_list_review_empty),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        }
-                    }
                     for (change in AppListChange.entries) {
-                        val group = entries.filter { it.change == change }
+                        val group = openEntries.filter { it.change == change }
                         if (group.isEmpty()) continue
                         item(key = "header-$change") { SectionHeader(change.title(group.size)) }
                         items(group, key = { "${it.change}-${it.packageName}" }) { entry ->
-                            val blocked = entry.packageName in blocklist
-                            CheckRow(
-                                checked = entry.key() in selected && !blocked,
-                                enabled = !blocked,
-                                onToggle = { selected = selected.toggle(entry.key()) },
-                            ) {
-                                EntryText(entry)
-                            }
+                            EntryRow(entry, entry.key() in selected) { selected = selected.toggle(entry.key()) }
                         }
                     }
-                    if (planPackages.isNotEmpty()) {
-                        item(key = "header-blocklist") {
-                            SectionHeader(stringResource(R.string.apps_update_list_review_blocklist))
-                        }
-                        items(planPackages, key = { "block-${it.packageName}" }) { entry ->
-                            CheckRow(
-                                checked = entry.packageName in blocklist,
-                                enabled = true,
-                                onToggle = { blocklist = blocklist.toggle(entry.packageName) },
-                            ) {
-                                PackageText(entry.name, entry.packageName)
-                            }
-                        }
-                    }
-                    if (savedBlocklist.isNotEmpty()) {
+                    if (blockedEntries.isNotEmpty()) {
                         item(key = "header-blocked") {
                             SectionHeader(stringResource(R.string.apps_update_list_review_blocked))
                         }
-                        items(savedBlocklist, key = { "blocked-$it" }) { packageName ->
-                            CheckRow(
-                                checked = packageName in blocklist,
-                                enabled = true,
-                                onToggle = { blocklist = blocklist.toggle(packageName) },
-                            ) {
-                                PackageText(null, packageName)
-                            }
+                        items(blockedEntries, key = { "blocked-${it.change}-${it.packageName}" }) { entry ->
+                            EntryRow(entry, entry.key() in selected) { selected = selected.toggle(entry.key()) }
                         }
                     }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(selected, blocklist) }) {
+            TextButton(onClick = { onConfirm(selected) }) {
                 Text(stringResource(R.string.apps_update_list_review_apply))
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { managing = true }) {
+                    Text(stringResource(R.string.apps_update_list_review_manage))
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.apps_update_list_review_cancel))
+                }
+            }
+        },
+    )
+}
+
+/** Picks the blocklisted packages among [packages]; nothing is saved until "保存". */
+@Composable
+private fun BlocklistDialog(
+    packages: List<String>,
+    names: Map<String, String>,
+    blocklist: Set<String>,
+    onSave: (Set<String>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var checked by remember { mutableStateOf(blocklist) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.fillMaxWidth(0.6f),
+        title = { Text(stringResource(R.string.apps_update_list_blocklist_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.apps_update_list_blocklist_hint),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                LazyColumn(Modifier.heightIn(max = 480.dp)) {
+                    items(packages, key = { it }) { packageName ->
+                        CheckRow(
+                            checked = packageName in checked,
+                            onToggle = { checked = checked.toggle(packageName) },
+                        ) {
+                            PackageText(names[packageName], packageName)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(checked) }) {
+                Text(stringResource(R.string.apps_update_list_blocklist_save))
             }
         },
         dismissButton = {
@@ -141,6 +186,11 @@ internal fun AppListReviewDialog(
             }
         },
     )
+}
+
+@Composable
+private fun EntryRow(entry: AppListPlanEntry, checked: Boolean, onToggle: () -> Unit) {
+    CheckRow(checked = checked, onToggle = onToggle) { EntryText(entry) }
 }
 
 @Composable
@@ -158,17 +208,16 @@ private fun SectionHeader(text: String) {
 @Composable
 private fun CheckRow(
     checked: Boolean,
-    enabled: Boolean,
     onToggle: () -> Unit,
     content: @Composable () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onToggle),
+            .clickable(onClick = onToggle),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Checkbox(checked = checked, onCheckedChange = { onToggle() }, enabled = enabled)
+        Checkbox(checked = checked, onCheckedChange = { onToggle() })
         Column(Modifier.weight(1f)) { content() }
     }
 }
