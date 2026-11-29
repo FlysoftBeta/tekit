@@ -244,6 +244,15 @@ await_process tekrootd || die "teksystemd did not start tekrootd."
 start_activity
 sleep 1
 
+# Both daemons leave the launcher's per-process cgroup for one named after themselves.
+own_cgroup() {
+    local pid
+    pid=$(adb shell "pidof -s $1" | tr -d '\r') && [[ -n $pid ]] &&
+        adb shell "cat /proc/$pid/cgroup" | tr -d '\r' | grep -q "^0::/.*/uid_[0-9]*/$1\$"
+}
+own_cgroup teksystemd && own_cgroup tekrootd
+result 15 "$?" "teksystemd and tekrootd run in their own cgroups (logcat.log)"
+
 test_method SystemdTest systemd10AppAttachesToDaemon
 result 1 "$?" "App attaches to teksystemd and reads systemd.status (systemd10AppAttachesToDaemon.log)"
 test_method SystemdTest systemd11StatusHasRootdRunningAsRoot

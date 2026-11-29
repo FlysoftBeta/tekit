@@ -28,6 +28,7 @@ internal object SystemdProcess {
             exitProcess(1)
         }
         instanceLock = lock
+        CgroupDetach.detach(Role.SYSTEMD.processName)
         DaemonEnv.setProcessName(Role.SYSTEMD.processName)
         if (DaemonEnv.uid != Uids.SYSTEM) {
             Log.w(TAG, "teksystemd runs as uid ${DaemonEnv.uid}; some Android APIs may be denied")

@@ -25,6 +25,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "cgroup.h"
 #include "filed.h"
 #include "log.h"
 #include "proto.h"
@@ -1016,10 +1017,11 @@ int rootd_main(const char *token) {
     umask(022);
     (void)prctl(PR_SET_NAME, "tekrootd", 0, 0, 0);
     /*
-     * The engineering-mode command service is a one-shot init service: when it stops, its process
-     * group is killed. nohup only ignores SIGHUP, so the daemon must leave that session before it
-     * can outlive the command that started it.
+     * The engineering-mode command service is a one-shot init service: it reclaims a finished
+     * command's session and process group, and init kills the service's process cgroup when it
+     * stops it. The daemon leaves both before it can outlive the command that started it.
      */
+    tk_cgroup_detach("tekrootd");
     if (setsid() < 0) {
         int saved = errno;
         if (saved == EPERM) {

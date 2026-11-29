@@ -9,10 +9,10 @@ tekit 是一个 Android 设备管理与玩机工具箱：Jetpack Compose App、�
 | 组件 | 运行位置 | 身份 | 职责 |
 | --- | --- | --- | --- |
 | App | Android，应用 UID | 普通应用 | Compose UI、混合应用列表与 tekit 托管清单、VPN/MITM 网络模块与进程内 passthrough、OEM 登录态观察与桌面隐藏同步、权限页/运行状态修复、自更新入口、silentInstall/卸载 |
-| `teksystemd` | `app_process`，uid 1000 | 由工程模式 shell 启动 | 系统侧决策中心：所有 Android 权限操作、App 桥、OEM 登录态读取、部署（tekboot）、运行期（tekdaemon）、MDM/launcher 编排、应用列表落库、自更新 |
+| `teksystemd` | `app_process`，uid 1000 | 由工程模式 shell 启动，启动后迁出工程模式 App 的进程 cgroup | 系统侧决策中心：所有 Android 权限操作、App 桥、OEM 登录态读取、部署（tekboot）、运行期（tekdaemon）、MDM/launcher 编排、应用列表落库、自更新 |
 | `teksystemd` entry: `tekboot` | 同上 | 同上 | 部署期：网络校验、写 MDM、触发安装、启动 App、等待交接 |
 | `teksystemd` entry: `tekdaemon` | 同上 | 同上 | 运行期：无状态决策（状态在 App）、权限守卫、MDM/launcher/列表/更新服务 |
-| `tekrootd` | 静态 C，uid 0 | 由 teksystemd 经 `cmd_skt` 拉起，启动后 `setsid()` 脱离命令服务会话 | 唯一 root 锚点：长期驻留、控制 socket（只接受 uid 1000 的 teksystemd）、fork 子进程；**只做文件/DAC 工作** |
+| `tekrootd` | 静态 C，uid 0 | 由 teksystemd 经 `cmd_skt` 拉起，启动后迁出命令服务的进程 cgroup 并 `setsid()` 脱离其会话 | 唯一 root 锚点：长期驻留、控制 socket（只接受 uid 1000 的 teksystemd）、fork 子进程；**只做文件/DAC 工作** |
 | `tekadbd` | `app_process`，uid 2000 | installer 用 `adb shell` 启动 | bootstrap 专用：用 Accessibility API（UiAutomation）驱动工程模式 UI，把 `teksystemd boot` 送进 Adb Shell |
 | `tekfiled` | 静态 C，uid 2000 | tekrootd fork | `/data/local/tmp/tekit` 下的文件操作（teksystemd 无权直接写） |
 | `tekmdmstored` | `tekrootd` 自身 fork+setuid，mdmstore UID | 同一静态二进制 `--priv 1 <uid>` | `mdm_store.db`：`APP_INFO`、`HIDE_APP_DB`（SQLite 直接链入 C） |
@@ -25,6 +25,8 @@ tekit 是一个 Android 设备管理与玩机工具箱：Jetpack Compose App、�
 
 `tekmdmstored` / `tekmdmserviced` / `teklauncherd` 是协议里的角色名；三者由 `tekrootd` fork 后 exec 同一静态二进制，
 没有单独修改进程名，`ps` 中显示为 `tekrootd`。
+
+teksystemd 与 tekrootd 都从别人的进程派生：teksystemd 由工程模式 App（sharedUserId=system）的 Adb Shell 执行，tekrootd 由 init 服务 `cmd_services` 执行。Android 按进程 cgroup（`uid_<uid>/pid_<pid>`）整组杀进程：AMS force-stop 一个包时杀它进程的整组，init 停止服务时杀服务的整组，cached app freezer 也按组冻结；`setsid()` 不改变 cgroup。所以两者启动时各自读 `/proc/self/cgroup` 与 `/proc/self/mountinfo`，对每个末级为 `pid_<n>` 的层级（cgroup v2 的 `/sys/fs/cgroup/…`，v1 的 `/acct`、`/dev/memcg` 等），在同一 `uid_<uid>` 目录下建以自己进程名命名的组（`teksystemd`、`tekrootd`）并把自己的 pid 写进它的 `cgroup.procs`。这些目录属主是 system，uid 1000 与 root 都可写，普通应用 UID 不行。迁移失败只记日志（`teksystemd` / `tekrootd` tag）并继续运行，此时进程会随原组被杀或冻结。teksystemd 派生的进程（自更新拉起的新 teksystemd、tekrootd 的 helper 子进程）直接继承迁出后的组。
 
 ```text
 installer(adb) ──push/start── tekadbd(uid2000) ──accessibility── 工程模式 UI ──shell── tekboot(uid1000)
