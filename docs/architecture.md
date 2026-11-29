@@ -90,7 +90,7 @@ App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单�
 
 - 冷启动时权限页要求四项全绿才进入主界面：无障碍服务、AppOps `ACTIVATE_VPN`、always-on VPN 包、lockdown。
 - 进入主界面后运行状态由首页卡片表达：工作中 / 状态异常。状态异常包含权限缺失、Daemon 未连接、rootd 缺失、VPN Failed/Stopped；点击进入运行状态修复页，统一提供权限检查、Daemon 激活入口和 VPN 重试。
-- teksystemd 的 `PermissionGuard` 每 10 秒轮询并补齐四项权限；未解锁时不做修复。App 被 force-stop 后无障碍服务会被系统移除，轮询在下一次检查时恢复（≤10 秒）。guard 不使用 `registerReceiver`：teksystemd 的 system Context 不是经 AMS 注册的应用进程，Android 9 上注册接收器会抛 `SecurityException`。
+- teksystemd 的 `PermissionGuard` 每 10 秒轮询并补齐四项权限，并在 `icon_blacklist` 里保持 `vpn` 以隐藏状态栏 VPN 图标；未解锁时不做修复。App 被 force-stop 后无障碍服务会被系统移除，轮询在下一次检查时恢复（≤10 秒）。guard 不使用 `registerReceiver`：teksystemd 的 system Context 不是经 AMS 注册的应用进程，Android 9 上注册接收器会抛 `SecurityException`。
 - directBootAware 组件在解锁前不执行激活/VPN/守卫流程；App 在 `BOOT_COMPLETED` 后等待 `ACTION_USER_UNLOCKED` 再开始，工程模式激活再等锁屏解除（`ACTION_USER_PRESENT`）。
 - 用户进入主界面后不暴露 VPN/always-on 等内部状态的编辑入口。
 

@@ -25,7 +25,7 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 
 正常时卡片不可点击；异常时点击进入“运行状态修复”页。该页包含四项权限检查、Daemon 状态、VPN 状态与重试、环境与激活入口，不只处理权限问题。权限页和修复页的权限项仍提供标准系统设置按钮；进入权限流程时调用 `systemd.repairPermissions`，仍不满足的项显示状态。
 
-权限守卫由 teksystemd 每 10 秒轮询补齐；App 被 force-stop 后无障碍服务会被系统移除，轮询在下一次检查时恢复（≤10 秒）。guard 不使用 `registerReceiver`：teksystemd 的 system Context 不是经 AMS 注册的应用进程，Android 9 上注册接收器会抛 `SecurityException`。
+权限守卫由 teksystemd 每 10 秒轮询补齐，同时把 `vpn` 加进 SystemUI 的 `Settings.Secure` `icon_blacklist` 以隐藏状态栏 VPN 图标（设置不存在时先补上 SystemUI 默认的 `rotate,headset`；这一项不属于四项权限，不进权限页）；App 被 force-stop 后无障碍服务会被系统移除，轮询在下一次检查时恢复（≤10 秒）。guard 不使用 `registerReceiver`：teksystemd 的 system Context 不是经 AMS 注册的应用进程，Android 9 上注册接收器会抛 `SecurityException`。
 
 所有权限写入都由 teksystemd 完成（system UID + hidden API），App 不直接写 Settings。
 

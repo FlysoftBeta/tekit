@@ -14,7 +14,9 @@ import kotlinx.coroutines.sync.withLock
 
 /**
  * Owns the four permissions the App depends on: the accessibility service, AppOps
- * `ACTIVATE_VPN`, the always-on VPN package and lockdown.
+ * `ACTIVATE_VPN`, the always-on VPN package and lockdown. It also keeps the status-bar VPN icon
+ * hidden through SystemUI's `icon_blacklist`; that setting is not a prerequisite of the App and is
+ * not part of [PermissionSnapshot].
  *
  * Android removes the App's accessibility service on force-stop, so the guard re-checks the four
  * settings every [POLL_MS] and writes the missing ones. Polling is used instead of a
@@ -66,6 +68,9 @@ internal class PermissionGuard(
         if (!alwaysOnLockdown()) {
             system.putSecureString(Endpoints.SETTING_ALWAYS_ON_VPN_LOCKDOWN, "1")
         }
+        hideVpnIcon(system.secureString(SETTING_ICON_BLACKLIST))?.let {
+            system.putSecureString(SETTING_ICON_BLACKLIST, it)
+        }
         snapshot()
     }
 
@@ -110,14 +115,30 @@ internal class PermissionGuard(
         }
     }
 
-    private companion object {
-        val NOTHING_SET = PermissionSnapshot(
+    internal companion object {
+        private const val SETTING_ICON_BLACKLIST = "icon_blacklist"
+        private const val VPN_ICON_SLOT = "vpn"
+
+        /** SystemUI's blacklist when the setting is unset; writing the setting replaces it. */
+        private const val DEFAULT_ICON_BLACKLIST = "rotate,headset"
+
+        /** The blacklist with the VPN slot added, or null when it is already hidden. */
+        internal fun hideVpnIcon(current: String?): String? {
+            val entries = (current ?: DEFAULT_ICON_BLACKLIST)
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (VPN_ICON_SLOT in entries) return null
+            return (entries + VPN_ICON_SLOT).joinToString(",")
+        }
+
+        private val NOTHING_SET = PermissionSnapshot(
             accessibility = false,
             activateVpn = false,
             alwaysOnVpn = false,
             lockdown = false,
         )
-        const val TAG = "teksystemd-permissions"
-        const val POLL_MS = 10_000L
+        private const val TAG = "teksystemd-permissions"
+        private const val POLL_MS = 10_000L
     }
 }
