@@ -33,17 +33,35 @@ class AppListCodecTest {
         source = 0,
     )
 
-    private fun payload(vararg packageNames: String): ByteArray = gzip(
+    private fun payload(vararg packageNames: String, managed: List<String> = emptyList()): ByteArray = gzip(
         WireJson.json.encodeToString(
             AppListPayload.serializer(),
-            AppListPayload(packageNames.map(::entry)),
+            AppListPayload(packageNames.map(::entry), managed),
         ),
     )
 
     @Test
     fun `a gzipped payload decodes into rows`() {
-        val rows = AppListCodec.decode(payload("com.example.a", "com.example.b"))
-        assertEquals(listOf("com.example.a", "com.example.b"), rows.map { it.packageName })
+        val upload = AppListCodec.decode(
+            payload("com.example.a", "com.example.b", managed = listOf("com.example.m")),
+        )
+        assertEquals(listOf("com.example.a", "com.example.b"), upload.rows.map { it.packageName })
+        assertEquals(setOf("com.example.m"), upload.managedPackages)
+    }
+
+    @Test
+    fun `a blank managed package is rejected`() {
+        assertThrows(RpcException::class.java) { AppListCodec.decode(payload("com.example.a", managed = listOf(" "))) }
+    }
+
+    @Test
+    fun `a payload without managed packages is rejected`() {
+        val text = WireJson.json.encodeToString(
+            AppListPayload.serializer(),
+            AppListPayload(listOf(entry("a")), emptyList()),
+        )
+        val missing = text.replace(",\"managedPackages\":[]", "")
+        assertThrows(RpcException::class.java) { AppListCodec.decode(gzip(missing)) }
     }
 
     @Test
@@ -60,7 +78,7 @@ class AppListCodecTest {
 
     @Test
     fun `unknown entry fields are rejected`() {
-        val entry = """{"dataList":[{"packageName":"com.example.a","surprise":1}]}"""
+        val entry = """{"dataList":[{"packageName":"com.example.a","surprise":1}],"managedPackages":[]}"""
         assertThrows(RpcException::class.java) { AppListCodec.decode(gzip(entry)) }
     }
 

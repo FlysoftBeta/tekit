@@ -10,6 +10,9 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.zip.GZIPInputStream
 
+/** The decoded upload: the server rows and the packages tekit installed, which the sync keeps. */
+internal data class AppListUpload(val rows: List<MdmAppRow>, val managedPackages: Set<String>)
+
 /**
  * Decoding of the App's gzipped application list. The upload is untrusted input from another
  * process, so it is bounded and validated here and normalised into strict [MdmAppRow] values before
@@ -24,7 +27,7 @@ internal object AppListCodec {
     const val MAX_COMPRESSED_BYTES = 4 shl 20
     const val MAX_DECOMPRESSED_BYTES = 16 shl 20
 
-    fun decode(compressed: ByteArray): List<MdmAppRow> {
+    fun decode(compressed: ByteArray): AppListUpload {
         val text = decompress(compressed)
         val payload = try {
             WireJson.json.decodeFromString(AppListPayload.serializer(), text)
@@ -34,7 +37,7 @@ internal object AppListCodec {
         return validate(payload)
     }
 
-    private fun validate(payload: AppListPayload): List<MdmAppRow> {
+    private fun validate(payload: AppListPayload): AppListUpload {
         if (payload.dataList.size > MAX_ENTRIES) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
@@ -54,7 +57,16 @@ internal object AppListCodec {
                 "the app list contains ${duplicate.value} entries for ${duplicate.key}",
             )
         }
-        return rows
+        if (payload.managedPackages.size > MAX_ENTRIES) {
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "the app list names ${payload.managedPackages.size} managed packages, the limit is $MAX_ENTRIES",
+            )
+        }
+        if (payload.managedPackages.any { it.isBlank() }) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "the app list names a blank managed package")
+        }
+        return AppListUpload(rows, payload.managedPackages.toSet())
     }
 
     private fun decompress(compressed: ByteArray): String {

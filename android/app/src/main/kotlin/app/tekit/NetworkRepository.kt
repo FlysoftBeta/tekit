@@ -49,7 +49,8 @@ internal class NetworkRepository(private val application: Application) {
         .callTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    suspend fun refreshAppList(): AppListRefresh = withContext(Dispatchers.IO) {
+    /** [managedPackages] are the packages tekit installed; the sync keeps their MDM rows. */
+    suspend fun refreshAppList(managedPackages: List<String>): AppListRefresh = withContext(Dispatchers.IO) {
         val login = SystemdConnection.call(Methods.SystemdIflyLogin, Unit)
         if (!login.loggedIn) {
             throw RpcException(
@@ -58,7 +59,7 @@ internal class NetworkRepository(private val application: Application) {
             )
         }
         val text = fetchAppList(MdmApi().applicationList(login))
-        val parsed = parsePayload(text)
+        val parsed = parsePayload(text, managedPackages)
         val compressed = compress(parsed.payload)
         Log.i(
             TAG,
@@ -163,7 +164,7 @@ internal class NetworkRepository(private val application: Application) {
 
     private data class ParsedPayload(val payload: AppListPayload, val dropped: Int)
 
-    private fun parsePayload(text: String): ParsedPayload {
+    private fun parsePayload(text: String, managedPackages: List<String>): ParsedPayload {
         val root = try {
             LENIENT.parseToJsonElement(text)
         } catch (failure: IllegalArgumentException) {
@@ -186,7 +187,7 @@ internal class NetworkRepository(private val application: Application) {
         if (entries.isEmpty()) {
             throw RpcException(ErrorCode.PROTOCOL, application.getString(R.string.apps_update_list_empty_list))
         }
-        return ParsedPayload(AppListPayload(entries.values.toList()), dropped)
+        return ParsedPayload(AppListPayload(entries.values.toList(), managedPackages), dropped)
     }
 
     private fun JsonElement.findList(): JsonArray? = when (this) {

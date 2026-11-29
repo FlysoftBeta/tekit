@@ -96,21 +96,22 @@ internal class AppListSync(
                     "the uploaded file is ${compressed.size} bytes, expected ${active.compressedSize}",
                 )
             }
-            val rows = AppListCodec.decode(compressed).filter { it.packageName != Endpoints.APP_PACKAGE }
-            applyRows(rows)
+            val decoded = AppListCodec.decode(compressed)
+            val rows = decoded.rows.filter { it.packageName != Endpoints.APP_PACKAGE }
+            applyRows(rows, decoded.managedPackages)
         } finally {
             upload = null
             removeTemporaryFile()
         }
     }
 
-    private suspend fun applyRows(rows: List<MdmAppRow>): AppListSyncResult {
+    private suspend fun applyRows(rows: List<MdmAppRow>, managedPackages: Set<String>): AppListSyncResult {
         val manifest = Release.manifestOrThrow()
         val currentStore = mdm.rows(MdmDatabase.STORE)
         val currentService = mdm.rows(MdmDatabase.SERVICE)
         val self = SelfRecord.row(manifest)
-        val storePlan = SyncPlan.compute(currentStore, rows, self)
-        val servicePlan = SyncPlan.compute(currentService, rows, self)
+        val storePlan = SyncPlan.compute(currentStore, rows, self, managedPackages)
+        val servicePlan = SyncPlan.compute(currentService, rows, self, managedPackages)
         val (store, service) = mdm.syncBoth(storePlan, servicePlan)
         system.sendRefreshDataBroadcast()
         return AppListSyncResult(

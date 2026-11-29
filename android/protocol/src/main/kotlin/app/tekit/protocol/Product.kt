@@ -133,9 +133,13 @@ data class AppListEntry(
     )
 }
 
-/** The App's normalised application list, uploaded gzip-compressed in chunks. */
+/**
+ * The App's normalised application list, uploaded gzip-compressed in chunks. [managedPackages] is
+ * the App's `managedApps`: their MDM rows were written by tekit installs and are never deleted by
+ * the sync even when the server list does not contain them.
+ */
 @Serializable
-data class AppListPayload(val dataList: List<AppListEntry>)
+data class AppListPayload(val dataList: List<AppListEntry>, val managedPackages: List<String>)
 
 /** Bounds of the chunked App-to-teksystemd uploads (application list and self update). */
 object UploadLimits {

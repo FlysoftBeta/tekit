@@ -56,6 +56,15 @@ class SyncPlanTest {
     }
 
     @Test
+    fun `kept packages are not deleted but are still updated`() {
+        val current = listOf(row("managed", versionCode = 1), row("listed", versionCode = 1), row("gone"))
+        val desired = listOf(row("managed", versionCode = 2))
+        val plan = SyncPlan.compute(current, desired, keepPackages = setOf("managed", "listed"))
+        assertEquals(listOf("gone"), plan.deletePackages)
+        assertEquals(listOf("managed"), plan.updateRows.map { it.packageName })
+    }
+
+    @Test
     fun `upsert of a single row plans update or insert`() {
         val current = listOf(row("a"))
         assertEquals(listOf("a"), SyncPlan.upsert(current, row("a", versionCode = 2)).updateRows.map { it.packageName })

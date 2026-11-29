@@ -100,12 +100,12 @@ tekit 安装的 App 不出现在 OEM 桌面（`com.android.iflylauncher3` 的桌
 
 按钮（不是开关）：
 
-1. App 调 `systemd.iflyLogin` 拉取登录态；没有有效登录态时直接显示错误（无法构造 MDM 请求）。
-2. App 用编译进来的 OEM SDK 凭据与登录态构造 `queryApplicationByConditionV7`（参数 JSON、业务 `sign`/`timeStamp`、`S-Auth-*` 头），以 `PassthroughRequest` 帧发给 App 进程内的专用 passthrough 端口：
+1. App 调 `systemd.iflyLogin` 拉取登录态；没有有效登录态时直接显示错误（无法构造 MDM 请求）。App 状态（`managedApps`）尚未加载时同样直接显示错误。
+2. App 用编译进来的 OEM SDK 凭据与登录态构造 `queryApplicationByConditionV7`（参数 JSON、业务 `sign`/`timeStamp`、`S-Auth-*` 头；不带 `packageNames`，它是服务端过滤条件），以 `PassthroughRequest` 帧发给 App 进程内的专用 passthrough 端口：
    - 有 bootnetwork：经其 WebSocket `passthrough` 取真实源站响应；
    - 没有 bootnetwork：网络模块直连源站；
    - bootnetwork 存在但转发失败：显示错误，不回退直连。
-3. 解析 `list`/`dataList`，归一化成 `AppListPayload`，空/重复包名丢弃并计数。
+3. 解析 `list`/`dataList`，归一化成 `AppListPayload`，空/重复包名丢弃并计数；`managedPackages` 填当前 `managedApps`，daemon 不删除这些包的 MDM 行。
 4. gzip 后分块上传（`systemd.appListBegin/Chunk/Commit`），显示同步/新增/更新/删除/两库行数与丢弃数。
 
 该按钮只更新 OEM 的应用列表数据库，不改变 App 的 `managedApps`。OEM 客户端自己发起的 V7 仍被 device network 的 MITM 403 拒绝，因此不需要等它先发起查询。

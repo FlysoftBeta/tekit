@@ -34,7 +34,10 @@ internal class MdmApi(
     private val nonce: () -> String = { UUID.randomUUID().toString() },
     private val deviceId: () -> String = { Build.MODEL },
 ) {
-    /** The V7 application-list query: the whole catalogue for the logged-in school and class. */
+    /**
+     * The V7 application-list query: the whole catalogue for the logged-in school and class.
+     * `packageNames` is a server-side filter, so it is not sent.
+     */
     fun applicationList(login: IflyLoginState): MdmRequest {
         if (!login.loggedIn) {
             throw RpcException(ErrorCode.BAD_REQUEST, "the OEM login state is not available")
@@ -42,7 +45,6 @@ internal class MdmApi(
         val params = TreeMap<String, String>()
         params["classId"] = login.classId
         params["devId"] = deviceId()
-        params["packageNames"] = PACKAGE_NAMES
         params["platformId"] = PLATFORM_ID
         params["schoolId"] = login.schoolId
         params["serviceDueFlag"] = SERVICE_DUE_FLAG
@@ -94,7 +96,6 @@ internal class MdmApi(
         const val STAGE = "RELEASE"
         const val SDK_VERSION = "1.0.6"
         const val PLATFORM_ID = "563542604814225408"
-        const val PACKAGE_NAMES = "com.iflytek.mdmservice,com.iflytek.mdmstore"
         const val SERVICE_DUE_FLAG = "0"
         const val USER_AGENT = "ShieldAndroidSDK"
         const val FORM_CONTENT_TYPE = "application/x-www-form-urlencoded"

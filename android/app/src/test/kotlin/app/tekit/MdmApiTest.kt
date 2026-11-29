@@ -114,11 +114,10 @@ class MdmApiTest {
         // production code: timestamp 1700000000000, salt 0123456789abcdef, TreeMap key order,
         // compact JSON, lowercased signing source, MD5/salt interleaving, URL-encoded form body.
         const val EXPECTED_V7_BODY =
-            "param=%7B%22classId%22%3A%223003%22%2C%22devId%22%3A%22P30%22%2C%22packageNames%22%3A" +
-                "%22com.iflytek.mdmservice%2Ccom.iflytek.mdmstore%22%2C%22platformId%22%3A" +
+            "param=%7B%22classId%22%3A%223003%22%2C%22devId%22%3A%22P30%22%2C%22platformId%22%3A" +
                 "%22563542604814225408%22%2C%22schoolId%22%3A%222002%22%2C%22serviceDueFlag%22%3A" +
                 "%220%22%2C%22userId%22%3A%221001%22%7D&" +
-                "sign=901a1262e43534435f764575b8a7961a07bf1cd2ddee83fe&timeStamp=1700000000000"
+                "sign=a0fd1cd2283c847350368b77780c920accb73c65d79e93f1&timeStamp=1700000000000"
 
         // Base64(HMAC-SHA256("test-app-secret",
         //   "/mdm/dev/queryApplicationByConditionV7|00000000-0000-0000-0000-000000000000|1700000000000|test-app-id"))

@@ -7,6 +7,7 @@ import app.tekit.protocol.MdmAppRow
  * The incremental change that turns the rows one MDM database currently has into the desired rows.
  * Rows are compared by `PACKAGE_NAME` and by value, so equal rows are not rewritten and their
  * `_id` stays stable; [ensureRow] (tekit's own record) is never deleted and is always re-asserted.
+ * Packages tekit installed are kept by [compute] even when the desired rows do not contain them.
  */
 internal data class SyncPlan(
     val deletePackages: List<String> = emptyList(),
@@ -22,14 +23,22 @@ internal data class SyncPlan(
     )
 
     companion object {
-        /** Computes the plan that turns [current] into [desired], keeping [ensureRow]'s package. */
-        fun compute(current: List<MdmAppRow>, desired: List<MdmAppRow>, ensureRow: MdmAppRow? = null): SyncPlan {
+        /**
+         * Computes the plan that turns [current] into [desired]. Rows of [keepPackages] and of
+         * [ensureRow]'s package are never deleted; [desired] still updates them.
+         */
+        fun compute(
+            current: List<MdmAppRow>,
+            desired: List<MdmAppRow>,
+            ensureRow: MdmAppRow? = null,
+            keepPackages: Set<String> = emptySet(),
+        ): SyncPlan {
             val desiredByPackage = desired.associateBy { it.packageName }
             val currentByPackage = current.associateBy { it.packageName }
             val protectedPackage = ensureRow?.packageName
             val deleted = current.mapNotNull { row ->
                 row.packageName.takeIf {
-                    it.isNotEmpty() && it != protectedPackage && it !in desiredByPackage
+                    it.isNotEmpty() && it != protectedPackage && it !in keepPackages && it !in desiredByPackage
                 }
             }.distinct()
             val updates = mutableListOf<MdmAppRow>()

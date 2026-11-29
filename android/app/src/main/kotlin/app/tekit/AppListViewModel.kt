@@ -383,10 +383,24 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
             }
             return
         }
+        val appState = ProductRuntime.state.value
+        if (appState == null) {
+            mutableState.update {
+                it.copy(
+                    update = AppListUpdateState(
+                        error = RpcException(
+                            ErrorCode.UNAVAILABLE,
+                            app.getString(R.string.apps_update_list_state_unavailable),
+                        ).toError(),
+                    ),
+                )
+            }
+            return
+        }
         mutableState.update { it.copy(update = AppListUpdateState(running = true)) }
         viewModelScope.launch {
             val update = try {
-                val refresh = network.refreshAppList()
+                val refresh = network.refreshAppList(appState.managedApps)
                 AppListUpdateState(
                     message = app.getString(
                         R.string.apps_update_list_synced,

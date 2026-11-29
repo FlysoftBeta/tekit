@@ -55,6 +55,7 @@
     <string name="apps_update_list_missing_list">响应里没有应用列表</string>
     <string name="apps_update_list_empty_list">响应里的应用列表为空</string>
     <string name="apps_update_list_daemon_required">连接 Daemon 后才能同步应用列表</string>
+    <string name="apps_update_list_state_unavailable">App 状态尚未加载，暂时无法同步应用列表</string>
 
     <string name="settings_title">设置</string>
     <string name="settings_save_failed">保存失败：%1$s</string>

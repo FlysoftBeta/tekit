@@ -42,7 +42,7 @@ MDM 两库的写入规则：
 
 - SELinux Permissive，允许创建文件，因此不需要规避 `-wal`/`-shm`。
 - **一个事务 = 本次同步 + tekit 自己的条目**。
-- **不 delete+insert 变化行**：按 `PACKAGE_NAME` 增量 `UPDATE`；新包 `INSERT`；消失的包 `DELETE`；tekit 自己的条目始终 update-or-insert（保 `_id` 稳定，不无限增大）。
+- **不 delete+insert 变化行**：按 `PACKAGE_NAME` 增量 `UPDATE`；新包 `INSERT`；服务端列表里没有的包 `DELETE`，但 tekit 安装的包（上传里的 `managedPackages`）保留；tekit 自己的条目始终 update-or-insert（保 `_id` 稳定，不无限增大）。
 - 每次同步对每个库各开一个事务；两个库之间仍非原子，第二个库失败返回 `IO_ERROR`，按包名的增量写使重试幂等。
 - `HIDE_APP_DB` 只针对 `app.tekit`：先 `UPDATE ... SET LEVEL=1,HIDING_FLAG=1 WHERE PACKAGE_NAME=?`，无行再插入。
 
@@ -79,13 +79,13 @@ bootstrap 写库后、应用列表同步后、自更新写 self 行后、`system
 ## 应用列表刷新（App 按钮）
 
 1. App 调 `systemd.iflyLogin` 拉取登录态；teksystemd 现场读取 OEM 登录 provider（`userInfo.id`、`classInfo[0]` 的 `schoolId/id`）。没有有效登录态时无法构造请求，按钮直接显示错误。
-2. App 用编译进来的 OEM SDK 凭据（`APP_ID`/`APP_SECRET`/`GROUP_ID`，见构建输入）与登录态构造 `queryApplicationByConditionV7`：`TreeMap` 参数 JSON、业务 `sign`（16 位盐 + MD5 穿插）与 `timeStamp` 表单字段、`S-Auth-*` HMAC-SHA256 验签头和 `User-Agent: ShieldAndroidSDK`。
+2. App 用编译进来的 OEM SDK 凭据（`APP_ID`/`APP_SECRET`/`GROUP_ID`，见构建输入）与登录态构造 `queryApplicationByConditionV7`：`TreeMap` 参数 JSON、业务 `sign`（16 位盐 + MD5 穿插）与 `timeStamp` 表单字段（参数不带 `packageNames`：它是服务端过滤条件，带上后只返回所列的包）、`S-Auth-*` HMAC-SHA256 验签头和 `User-Agent: ShieldAndroidSDK`。
 3. 请求以 `PassthroughRequest` 帧发给 App 进程内的专用 passthrough 端口：
    - 探测到 bootnetwork（私有 `GET /status` 返回 `role=boot`）：经其 WebSocket `passthrough` 原样转发到源站，避免 bootnetwork 再处理一次；转发失败返回错误，不回退直连。
    - 没有 bootnetwork：App 网络模块直接请求源站（App 不在 VPN 内）。
    - 该端口不经过 MITM 路由/mock，也不经过 Android VPN/TUN。
-4. 响应 `list`/`dataList` 归一化为 `AppListPayload`，空/重复包名丢弃并计数；gzip 后分块上传给 tekdaemon（`systemd.appListBegin/Chunk/Commit`）。
-5. tekdaemon 解压解析后：读两个库现有行 → 计算按包名的增量计划（delete/update/insert + ensure tekit self）→ 对 service 与 store 各一个事务写入 → 广播 `MdmRefeshServiceData` → 返回计数。
+4. 响应 `list`/`dataList` 归一化为 `AppListPayload`，空/重复包名丢弃并计数，`managedPackages` 带上 App 当前的 `managedApps`；gzip 后分块上传给 tekdaemon（`systemd.appListBegin/Chunk/Commit`）。
+5. tekdaemon 解压解析后：读两个库现有行 → 计算按包名的增量计划（delete/update/insert + ensure tekit self；`managedPackages` 与 self 不删除）→ 对 service 与 store 各一个事务写入 → 广播 `MdmRefeshServiceData` → 返回计数。
 6. 任一步失败返回明确错误，不修改已有数据（单库事务内回滚）。
 
 OEM 客户端自己发起的 V7 仍被 appnetwork（MITM）一律 403 拒绝且不记录，所以 OEM 客户端不会用云端数据覆盖 tekit 写入的条目，不需要周期性重写。
