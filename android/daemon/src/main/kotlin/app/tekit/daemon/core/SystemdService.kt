@@ -47,7 +47,8 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         on(Methods.SystemdTaskRemove) { SystemTasks.remove(it.taskId) }
         on(Methods.SystemdAppListBegin) { runtime.appList.begin(it) }
         on(Methods.SystemdAppListChunk) { runtime.appList.chunk(it) }
-        on(Methods.SystemdAppListCommit) { runtime.appList.commit() }
+        on(Methods.SystemdAppListPlan) { runtime.appList.plan() }
+        on(Methods.SystemdAppListApply) { runtime.appList.apply(it) }
         on(Methods.SystemdIflyLogin) { IflyLogin.read() }
         on(Methods.SystemdLauncherEnsure) { runtime.launcher.ensure(it.userId, it.apps) }
         on(Methods.SystemdLauncherRemove) { LauncherRemoveResult(runtime.launcher.remove(it.packageName)) }

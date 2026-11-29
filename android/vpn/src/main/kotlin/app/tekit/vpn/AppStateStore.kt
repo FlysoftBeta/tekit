@@ -10,9 +10,13 @@ import app.tekit.protocol.StoredRecord
 import java.io.File
 import java.io.IOException
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * The App's single persistent state: the product configuration and the packages tekit installed.
+ * The App's single persistent state: the product configuration, the packages tekit installed and
+ * the packages the application-list sync ignores.
  * It lives in device-protected storage because the VPN service reads the configuration before the
  * user unlocks the device.
  */
@@ -23,12 +27,25 @@ data class AppState(
     val config: AppConfig? = null,
     /** Package names installed by tekit; PackageManager is the authority on whether they exist. */
     val managedApps: List<String> = emptyList(),
+    /** Packages the application-list sync neither writes nor deletes, sorted. */
+    val appListBlocklist: List<String> = emptyList(),
 ) {
     companion object {
-        const val VERSION = 1
+        const val VERSION = 2
 
         /** `files/app-state.json`; versioned by the rules in `docs/upgrade.md`. */
-        val FORMAT = RecordFormat("app-state.json", VERSION, serializer())
+        val FORMAT = RecordFormat(
+            name = "app-state.json",
+            current = VERSION,
+            serializer = serializer(),
+            upgrades = mapOf(
+                1 to { old ->
+                    JsonObject(
+                        old + mapOf("version" to JsonPrimitive(2), "appListBlocklist" to JsonArray(emptyList())),
+                    )
+                },
+            ),
+        )
     }
 }
 

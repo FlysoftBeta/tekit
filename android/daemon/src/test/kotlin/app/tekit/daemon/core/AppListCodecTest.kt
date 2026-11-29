@@ -33,34 +33,34 @@ class AppListCodecTest {
         source = 0,
     )
 
-    private fun payload(vararg packageNames: String, managed: List<String> = emptyList()): ByteArray = gzip(
+    private fun payload(vararg packageNames: String, keep: List<String> = emptyList()): ByteArray = gzip(
         WireJson.json.encodeToString(
             AppListPayload.serializer(),
-            AppListPayload(packageNames.map(::entry), managed),
+            AppListPayload(packageNames.map(::entry), keep),
         ),
     )
 
     @Test
     fun `a gzipped payload decodes into rows`() {
         val upload = AppListCodec.decode(
-            payload("com.example.a", "com.example.b", managed = listOf("com.example.m")),
+            payload("com.example.a", "com.example.b", keep = listOf("com.example.m")),
         )
         assertEquals(listOf("com.example.a", "com.example.b"), upload.rows.map { it.packageName })
-        assertEquals(setOf("com.example.m"), upload.managedPackages)
+        assertEquals(setOf("com.example.m"), upload.keepPackages)
     }
 
     @Test
-    fun `a blank managed package is rejected`() {
-        assertThrows(RpcException::class.java) { AppListCodec.decode(payload("com.example.a", managed = listOf(" "))) }
+    fun `a blank kept package is rejected`() {
+        assertThrows(RpcException::class.java) { AppListCodec.decode(payload("com.example.a", keep = listOf(" "))) }
     }
 
     @Test
-    fun `a payload without managed packages is rejected`() {
+    fun `a payload without kept packages is rejected`() {
         val text = WireJson.json.encodeToString(
             AppListPayload.serializer(),
             AppListPayload(listOf(entry("a")), emptyList()),
         )
-        val missing = text.replace(",\"managedPackages\":[]", "")
+        val missing = text.replace(",\"keepPackages\":[]", "")
         assertThrows(RpcException::class.java) { AppListCodec.decode(gzip(missing)) }
     }
 
@@ -78,7 +78,7 @@ class AppListCodecTest {
 
     @Test
     fun `unknown entry fields are rejected`() {
-        val entry = """{"dataList":[{"packageName":"com.example.a","surprise":1}],"managedPackages":[]}"""
+        val entry = """{"dataList":[{"packageName":"com.example.a","surprise":1}],"keepPackages":[]}"""
         assertThrows(RpcException::class.java) { AppListCodec.decode(gzip(entry)) }
     }
 

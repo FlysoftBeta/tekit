@@ -96,6 +96,10 @@ object ProductRuntime {
         mutate { it.copy(managedApps = packages.distinct().sorted()) }
     }
 
+    suspend fun updateAppListBlocklist(packages: Collection<String>) {
+        mutate { it.copy(appListBlocklist = packages.distinct().sorted()) }
+    }
+
     private suspend fun mutate(transform: (AppState) -> AppState): AppState {
         val updated = withContext(Dispatchers.IO) {
             writeLock.withLock { store.update(transform) }

@@ -1,13 +1,15 @@
 package app.tekit.daemon.core
 
 import app.tekit.daemon.helper.SyncParams
+import app.tekit.protocol.AppListChange
+import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.MdmAppRow
 
 /**
  * The incremental change that turns the rows one MDM database currently has into the desired rows.
  * Rows are compared by `PACKAGE_NAME` and by value, so equal rows are not rewritten and their
  * `_id` stays stable; [ensureRow] (tekit's own record) is never deleted and is always re-asserted.
- * Packages tekit installed are kept by [compute] even when the desired rows do not contain them.
+ * [compute] also never deletes the packages it is told to keep.
  */
 internal data class SyncPlan(
     val deletePackages: List<String> = emptyList(),
@@ -15,6 +17,13 @@ internal data class SyncPlan(
     val insertRows: List<MdmAppRow> = emptyList(),
     val ensureRow: MdmAppRow? = null,
 ) {
+    /** This plan restricted to the [selected] changes; [ensureRow] is kept. */
+    fun only(selected: Set<AppListChangeKey>): SyncPlan = copy(
+        deletePackages = deletePackages.filter { AppListChangeKey(it, AppListChange.DELETE) in selected },
+        updateRows = updateRows.filter { AppListChangeKey(it.packageName, AppListChange.UPDATE) in selected },
+        insertRows = insertRows.filter { AppListChangeKey(it.packageName, AppListChange.INSERT) in selected },
+    )
+
     fun toParams(): SyncParams = SyncParams(
         deletePackages = deletePackages,
         updateRows = updateRows,

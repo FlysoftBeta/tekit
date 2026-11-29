@@ -134,12 +134,46 @@ data class AppListEntry(
 }
 
 /**
- * The App's normalised application list, uploaded gzip-compressed in chunks. [managedPackages] is
- * the App's `managedApps`: their MDM rows were written by tekit installs and are never deleted by
- * the sync even when the server list does not contain them.
+ * The App's normalised application list, uploaded gzip-compressed in chunks. The sync never
+ * deletes the MDM rows of [keepPackages]: the App's `managedApps` (rows written by tekit installs)
+ * and its app-list blocklist (packages the sync ignores; they are also left out of [dataList]).
  */
 @Serializable
-data class AppListPayload(val dataList: List<AppListEntry>, val managedPackages: List<String>)
+data class AppListPayload(val dataList: List<AppListEntry>, val keepPackages: List<String>)
+
+@Serializable
+enum class AppListChange { INSERT, UPDATE, DELETE }
+
+@Serializable
+enum class AppListDatabase { STORE, SERVICE }
+
+@Serializable
+data class AppListVersion(val name: String, val code: Int)
+
+/**
+ * One change of the pending sync, merged over both databases. [name] is the incoming name, or the
+ * current one for a deletion; [current] is null for an insertion and [incoming] for a deletion.
+ */
+@Serializable
+data class AppListPlanEntry(
+    val packageName: String,
+    val change: AppListChange,
+    val name: String,
+    val current: AppListVersion?,
+    val incoming: AppListVersion?,
+    val databases: List<AppListDatabase>,
+)
+
+/** The changes the uploaded list would make; [synced] is the number of uploaded rows. */
+@Serializable
+data class AppListPlan(val synced: Int, val entries: List<AppListPlanEntry>)
+
+@Serializable
+data class AppListChangeKey(val packageName: String, val change: AppListChange)
+
+/** The plan entries to apply; tekit's own row is always re-asserted. */
+@Serializable
+data class AppListApply(val selected: List<AppListChangeKey>)
 
 /** Bounds of the chunked App-to-teksystemd uploads (application list and self update). */
 object UploadLimits {

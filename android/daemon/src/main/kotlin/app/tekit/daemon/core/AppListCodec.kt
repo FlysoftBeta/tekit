@@ -10,8 +10,8 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.zip.GZIPInputStream
 
-/** The decoded upload: the server rows and the packages tekit installed, which the sync keeps. */
-internal data class AppListUpload(val rows: List<MdmAppRow>, val managedPackages: Set<String>)
+/** The decoded upload: the server rows and the packages whose rows the sync never deletes. */
+internal data class AppListUpload(val rows: List<MdmAppRow>, val keepPackages: Set<String>)
 
 /**
  * Decoding of the App's gzipped application list. The upload is untrusted input from another
@@ -57,16 +57,16 @@ internal object AppListCodec {
                 "the app list contains ${duplicate.value} entries for ${duplicate.key}",
             )
         }
-        if (payload.managedPackages.size > MAX_ENTRIES) {
+        if (payload.keepPackages.size > MAX_ENTRIES) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
-                "the app list names ${payload.managedPackages.size} managed packages, the limit is $MAX_ENTRIES",
+                "the app list names ${payload.keepPackages.size} kept packages, the limit is $MAX_ENTRIES",
             )
         }
-        if (payload.managedPackages.any { it.isBlank() }) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "the app list names a blank managed package")
+        if (payload.keepPackages.any { it.isBlank() }) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "the app list names a blank kept package")
         }
-        return AppListUpload(rows, payload.managedPackages.toSet())
+        return AppListUpload(rows, payload.keepPackages.toSet())
     }
 
     private fun decompress(compressed: ByteArray): String {

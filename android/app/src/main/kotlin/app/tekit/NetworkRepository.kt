@@ -3,8 +3,11 @@ package app.tekit
 import android.app.Application
 import android.util.Base64
 import android.util.Log
+import app.tekit.protocol.AppListApply
+import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListEntry
 import app.tekit.protocol.AppListPayload
+import app.tekit.protocol.AppListPlan
 import app.tekit.protocol.AppListSyncResult
 import app.tekit.protocol.AppListUploadBegin
 import app.tekit.protocol.AppListUploadChunk
@@ -34,13 +37,17 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
-/** Result of one "update app list" run: the daemon counts plus the entries the App skipped. */
-internal data class AppListRefresh(val dropped: Int, val sync: AppListSyncResult)
+/**
+ * The planned changes of one "update app list" run, plus the entries the App left out: [dropped]
+ * malformed or duplicate ones and [blocked] ones on the blocklist.
+ */
+internal data class AppListReview(val plan: AppListPlan, val dropped: Int, val blocked: Int)
 
 /**
  * The App's half of the application-list refresh. It builds the OEM query from the current login
  * state, relays it through [NetworkPassthrough] (which decides where the request goes upstream),
- * normalises the OEM answer into [AppListPayload], and streams it gzip-compressed to teksystemd.
+ * normalises the OEM answer into [AppListPayload], streams it gzip-compressed to teksystemd and
+ * gets the planned changes back; [applyAppList] then applies the ones the user selected.
  */
 internal class NetworkRepository(private val application: Application) {
     private val http = OkHttpClient.Builder()
@@ -49,8 +56,14 @@ internal class NetworkRepository(private val application: Application) {
         .callTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    /** [managedPackages] are the packages tekit installed; the sync keeps their MDM rows. */
-    suspend fun refreshAppList(managedPackages: List<String>): AppListRefresh = withContext(Dispatchers.IO) {
+    /**
+     * Uploads the current server list and returns the changes it would make. The sync keeps the
+     * MDM rows of [managedPackages] (installed by tekit) and ignores [blocklist] entirely.
+     */
+    suspend fun planAppList(
+        managedPackages: List<String>,
+        blocklist: Set<String>,
+    ): AppListReview = withContext(Dispatchers.IO) {
         val login = SystemdConnection.call(Methods.SystemdIflyLogin, Unit)
         if (!login.loggedIn) {
             throw RpcException(
@@ -59,14 +72,21 @@ internal class NetworkRepository(private val application: Application) {
             )
         }
         val text = fetchAppList(MdmApi().applicationList(login))
-        val parsed = parsePayload(text, managedPackages)
+        val parsed = parsePayload(text, managedPackages, blocklist)
         val compressed = compress(parsed.payload)
         Log.i(
             TAG,
-            "Uploading ${parsed.payload.dataList.size} apps (${parsed.dropped} dropped) as ${compressed.size} gzip bytes",
+            "Uploading ${parsed.payload.dataList.size} apps (${parsed.dropped} dropped, ${parsed.blocked} blocked) " +
+                "as ${compressed.size} gzip bytes",
         )
-        val sync = upload(compressed)
-        AppListRefresh(dropped = parsed.dropped, sync = sync)
+        upload(compressed)
+        val plan = SystemdConnection.call(Methods.SystemdAppListPlan, Unit)
+        AppListReview(plan = plan, dropped = parsed.dropped, blocked = parsed.blocked)
+    }
+
+    /** Applies the [selected] changes of the plan [planAppList] returned. */
+    suspend fun applyAppList(selected: List<AppListChangeKey>): AppListSyncResult = withContext(Dispatchers.IO) {
+        SystemdConnection.call(Methods.SystemdAppListApply, AppListApply(selected))
     }
 
     /** Relays one signed OEM request through the in-process listener and returns the origin body. */
@@ -145,7 +165,7 @@ internal class NetworkRepository(private val application: Application) {
         }
     }
 
-    private suspend fun upload(compressed: ByteArray): AppListSyncResult {
+    private suspend fun upload(compressed: ByteArray) {
         SystemdConnection.call(Methods.SystemdAppListBegin, AppListUploadBegin(compressed.size))
         var index = 0
         var offset = 0
@@ -159,12 +179,11 @@ internal class NetworkRepository(private val application: Application) {
             offset = end
             index++
         }
-        return SystemdConnection.call(Methods.SystemdAppListCommit, Unit)
     }
 
-    private data class ParsedPayload(val payload: AppListPayload, val dropped: Int)
+    private data class ParsedPayload(val payload: AppListPayload, val dropped: Int, val blocked: Int)
 
-    private fun parsePayload(text: String, managedPackages: List<String>): ParsedPayload {
+    private fun parsePayload(text: String, managedPackages: List<String>, blocklist: Set<String>): ParsedPayload {
         val root = try {
             LENIENT.parseToJsonElement(text)
         } catch (failure: IllegalArgumentException) {
@@ -178,16 +197,20 @@ internal class NetworkRepository(private val application: Application) {
             ?: throw RpcException(ErrorCode.PROTOCOL, application.getString(R.string.apps_update_list_missing_list))
         val entries = LinkedHashMap<String, AppListEntry>()
         var dropped = 0
+        var blocked = 0
         for (element in list) {
             val entry = (element as? JsonObject)?.toEntry()
-            if (entry == null || entries.putIfAbsent(entry.packageName, entry) != null) {
-                dropped++
+            when {
+                entry == null -> dropped++
+                entry.packageName in blocklist -> blocked++
+                entries.putIfAbsent(entry.packageName, entry) != null -> dropped++
             }
         }
-        if (entries.isEmpty()) {
+        if (entries.isEmpty() && blocked == 0) {
             throw RpcException(ErrorCode.PROTOCOL, application.getString(R.string.apps_update_list_empty_list))
         }
-        return ParsedPayload(AppListPayload(entries.values.toList(), managedPackages), dropped)
+        val keep = (managedPackages + blocklist).distinct()
+        return ParsedPayload(AppListPayload(entries.values.toList(), keep), dropped, blocked)
     }
 
     private fun JsonElement.findList(): JsonArray? = when (this) {

@@ -51,6 +51,14 @@ internal fun AppsScreen(apps: AppListViewModel) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val daemonConnected = connection.connection is Connection.Connected
+    (state.update as? AppListUpdateState.Review)?.let { review ->
+        AppListReviewDialog(
+            review = review.review,
+            savedBlocklist = review.blocklist,
+            onConfirm = apps::confirmAppList,
+            onDismiss = apps::dismissAppList,
+        )
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -171,27 +179,30 @@ private fun UpdateListCard(
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.titleSmall,
                 )
-                Button(onClick = onUpdate, enabled = daemonConnected && !update.running) {
-                    Text(
-                        stringResource(
-                            if (update.running) R.string.apps_update_list_running else R.string.apps_update_list_action,
-                        ),
-                    )
+                val label = when (update) {
+                    AppListUpdateState.Planning -> R.string.apps_update_list_planning
+                    AppListUpdateState.Applying -> R.string.apps_update_list_applying
+                    else -> R.string.apps_update_list_action
+                }
+                val idle = update is AppListUpdateState.Idle ||
+                    update is AppListUpdateState.Done ||
+                    update is AppListUpdateState.Failed
+                Button(onClick = onUpdate, enabled = daemonConnected && idle) {
+                    Text(stringResource(label))
                 }
             }
-            update.message?.let {
-                Text(
-                    text = it,
+            when (update) {
+                is AppListUpdateState.Done -> Text(
+                    text = update.message,
                     color = MaterialTheme.colorScheme.primary,
                     style = MaterialTheme.typography.bodySmall,
                 )
-            }
-            update.error?.let {
-                Text(
-                    text = it.message,
+                is AppListUpdateState.Failed -> Text(
+                    text = update.error.message,
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
                 )
+                else -> Unit
             }
         }
     }

@@ -54,8 +54,14 @@ object Methods {
     /** Begins the App's application-list upload; the payload is gzip-compressed JSON. */
     val SystemdAppListBegin = Method("systemd.appListBegin", AppListUploadBegin.serializer(), Unit.serializer())
     val SystemdAppListChunk = Method("systemd.appListChunk", AppListUploadChunk.serializer(), Unit.serializer())
-    /** Applies the uploaded list to both MDM databases and refreshes the OEM policy. */
-    val SystemdAppListCommit = Method("systemd.appListCommit", Unit.serializer(), AppListSyncResult.serializer())
+    /** Finishes the upload and returns the changes it would make; nothing is written yet. */
+    val SystemdAppListPlan = Method("systemd.appListPlan", Unit.serializer(), AppListPlan.serializer())
+
+    /**
+     * Applies the selected entries of the planned list, recomputed against the databases as they
+     * are now, and refreshes the OEM policy. The plan is consumed whatever the outcome.
+     */
+    val SystemdAppListApply = Method("systemd.appListApply", AppListApply.serializer(), AppListSyncResult.serializer())
 
     /**
      * Reads the OEM login state now; teksystemd keeps no copy, so every pull is a fresh provider

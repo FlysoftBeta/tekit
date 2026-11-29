@@ -6,10 +6,12 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.tekit.protocol.AppConfig
+import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.CatalogApp
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
@@ -116,11 +118,21 @@ internal data class AppItem(
     val icon: ImageBitmap? = null,
 )
 
-internal data class AppListUpdateState(
-    val running: Boolean = false,
-    val message: String? = null,
-    val error: RpcError? = null,
-)
+internal sealed interface AppListUpdateState {
+    data object Idle : AppListUpdateState
+
+    /** Fetching the server list and uploading it for a plan. */
+    data object Planning : AppListUpdateState
+
+    /** Waiting for the user to pick the changes; [blocklist] is the saved blocklist. */
+    data class Review(val review: AppListReview, val blocklist: List<String>) : AppListUpdateState
+
+    data object Applying : AppListUpdateState
+
+    data class Done(val message: String) : AppListUpdateState
+
+    data class Failed(val error: RpcError) : AppListUpdateState
+}
 
 internal data class AppListUiState(
     val config: AppConfig? = null,
@@ -130,7 +142,7 @@ internal data class AppListUiState(
     val catalogError: RpcError? = null,
     val managedError: RpcError? = null,
     val action: ActionState = ActionState.Idle,
-    val update: AppListUpdateState = AppListUpdateState(),
+    val update: AppListUpdateState = AppListUpdateState.Idle,
 ) {
     /**
      * INSTALL for a source that is not installed by tekit. An installed app always offers
@@ -367,58 +379,101 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
-    /** Reacts to the "更新应用列表" button: refreshes the OEM list and syncs both MDM databases. */
+    /** Reacts to the "更新应用列表" button: uploads the server list and shows the planned changes. */
     fun updateAppList() {
-        if (mutableState.value.update.running) return
+        val current = mutableState.value.update
+        if (current == AppListUpdateState.Planning || current is AppListUpdateState.Review) return
+        if (current == AppListUpdateState.Applying) return
         if (SystemdConnection.state.value.connection !is Connection.Connected) {
-            mutableState.update {
-                it.copy(
-                    update = AppListUpdateState(
-                        error = RpcException(
-                            ErrorCode.UNAVAILABLE,
-                            app.getString(R.string.apps_update_list_daemon_required),
-                        ).toError(),
-                    ),
-                )
-            }
+            failUpdate(ErrorCode.UNAVAILABLE, R.string.apps_update_list_daemon_required)
             return
         }
         val appState = ProductRuntime.state.value
         if (appState == null) {
-            mutableState.update {
-                it.copy(
-                    update = AppListUpdateState(
-                        error = RpcException(
-                            ErrorCode.UNAVAILABLE,
-                            app.getString(R.string.apps_update_list_state_unavailable),
-                        ).toError(),
-                    ),
-                )
-            }
+            failUpdate(ErrorCode.UNAVAILABLE, R.string.apps_update_list_state_unavailable)
             return
         }
-        mutableState.update { it.copy(update = AppListUpdateState(running = true)) }
+        mutableState.update { it.copy(update = AppListUpdateState.Planning) }
         viewModelScope.launch {
-            val update = try {
-                val refresh = network.refreshAppList(appState.managedApps)
-                AppListUpdateState(
-                    message = app.getString(
-                        R.string.apps_update_list_synced,
-                        refresh.sync.synced,
-                        refresh.sync.inserted,
-                        refresh.sync.updated,
-                        refresh.sync.deleted,
-                        refresh.sync.storeRows,
-                        refresh.sync.serviceRows,
-                        refresh.dropped,
-                    ),
-                )
+            val review = try {
+                network.planAppList(appState.managedApps, appState.appListBlocklist.toSet())
             } catch (failure: RpcException) {
-                AppListUpdateState(error = failure.toError())
+                mutableState.update { it.copy(update = AppListUpdateState.Failed(failure.toError())) }
+                return@launch
             }
-            mutableState.update { it.copy(update = update) }
-            if (update.error == null) refresh()
+            if (review.plan.entries.isEmpty() && appState.appListBlocklist.isEmpty()) {
+                apply(review, emptyList())
+            } else {
+                mutableState.update {
+                    it.copy(update = AppListUpdateState.Review(review, appState.appListBlocklist))
+                }
+            }
         }
+    }
+
+    /**
+     * Applies the [selected] plan entries after saving [blocklist]; entries of blocked packages are
+     * left out even when selected.
+     */
+    fun confirmAppList(selected: Set<AppListChangeKey>, blocklist: Set<String>) {
+        val review = (mutableState.value.update as? AppListUpdateState.Review)?.review ?: return
+        mutableState.update { it.copy(update = AppListUpdateState.Applying) }
+        viewModelScope.launch {
+            if (ProductRuntime.state.value?.appListBlocklist?.toSet() != blocklist) {
+                try {
+                    ProductRuntime.updateAppListBlocklist(blocklist)
+                } catch (failure: CancellationException) {
+                    throw failure
+                } catch (failure: Exception) {
+                    val code = if (failure is IOException) ErrorCode.IO_ERROR else ErrorCode.INTERNAL
+                    val error = RpcException(
+                        code,
+                        app.getString(R.string.apps_update_list_blocklist_failed, failure.message.orEmpty()),
+                        failure,
+                    ).toError()
+                    mutableState.update { it.copy(update = AppListUpdateState.Failed(error)) }
+                    return@launch
+                }
+            }
+            apply(review, selected.filter { it.packageName !in blocklist })
+        }
+    }
+
+    /** Closes the review without writing; teksystemd drops the plan on the next upload. */
+    fun dismissAppList() {
+        if (mutableState.value.update !is AppListUpdateState.Review) return
+        mutableState.update {
+            it.copy(update = AppListUpdateState.Done(app.getString(R.string.apps_update_list_cancelled)))
+        }
+    }
+
+    private suspend fun apply(review: AppListReview, selected: List<AppListChangeKey>) {
+        mutableState.update { it.copy(update = AppListUpdateState.Applying) }
+        val update = try {
+            val result = network.applyAppList(selected)
+            AppListUpdateState.Done(
+                app.getString(
+                    R.string.apps_update_list_synced,
+                    result.synced,
+                    result.inserted,
+                    result.updated,
+                    result.deleted,
+                    result.storeRows,
+                    result.serviceRows,
+                    review.dropped,
+                    review.blocked,
+                ),
+            )
+        } catch (failure: RpcException) {
+            AppListUpdateState.Failed(failure.toError())
+        }
+        mutableState.update { it.copy(update = update) }
+        if (update is AppListUpdateState.Done) refresh()
+    }
+
+    private fun failUpdate(code: ErrorCode, @StringRes message: Int) {
+        val error = RpcException(code, app.getString(message)).toError()
+        mutableState.update { it.copy(update = AppListUpdateState.Failed(error)) }
     }
 
     private suspend fun reloadLocalState() = reloadMutex.withLock {
