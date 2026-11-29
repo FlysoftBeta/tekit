@@ -159,7 +159,7 @@ internal class UpdateViewModel(application: Application) : AndroidViewModel(appl
 
     private companion object {
         const val POLL_INTERVAL_MS = 1_000L
-        const val POLL_TIMEOUT_MS = 5 * 60_000L
+        const val POLL_TIMEOUT_MS = 15 * 60_000L
     }
 }
 

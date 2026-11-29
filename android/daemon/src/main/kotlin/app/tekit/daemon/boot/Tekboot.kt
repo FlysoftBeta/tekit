@@ -162,7 +162,7 @@ internal class Tekboot(
 
     private companion object {
         const val TAG = "teksystemd-boot"
-        const val INSTALL_TIMEOUT_MS = 180_000L
+        const val INSTALL_TIMEOUT_MS = 10 * 60_000L
         const val INSTALL_POLL_MS = 1_000L
         val HANDOVER_POLL_TIMEOUT = 180.seconds
     }

@@ -551,7 +551,7 @@ internal class Updater(
         const val TAG = "teksystemd-update"
         const val STAGED_CURRENT = "${Endpoints.STAGING_DIR}/current"
         const val DAEMON_ARGUMENT = "daemon"
-        const val INSTALL_TIMEOUT_MS = 180_000L
+        const val INSTALL_TIMEOUT_MS = 10 * 60_000L
         const val INSTALL_POLL_MS = 1_000L
         const val LATE_INSTALL_WINDOW_MS = 10 * 60_000L
         const val LATE_INSTALL_POLL_MS = 5_000L
