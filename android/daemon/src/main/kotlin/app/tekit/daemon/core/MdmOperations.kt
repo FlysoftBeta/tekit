@@ -13,7 +13,10 @@ import app.tekit.protocol.RpcException
  * second one is reported as IO_ERROR because the first may already be committed.
  */
 internal class MdmOperations(private val helpers: HelperClient) {
-    /** Writes tekit's own row (ensure) or one subscribed App row (update-or-insert) into both DBs. */
+    /**
+     * Writes one subscribed App row (update-or-insert) into both DBs. tekit's own row only goes to
+     * the service database here; its store row lives just for an install ([withSelfInStore]).
+     */
     suspend fun upsert(app: MdmApp) {
         if (app.packageName.isBlank()) {
             throw RpcException(ErrorCode.BAD_REQUEST, "the app record has no package name")
@@ -23,12 +26,32 @@ internal class MdmOperations(private val helpers: HelperClient) {
             showHiding = if (app.packageName == Endpoints.APP_PACKAGE) 1 else 0,
         )
         if (app.packageName == Endpoints.APP_PACKAGE) {
-            syncBoth(SyncPlan(ensureRow = row))
-        } else {
-            syncBoth(
-                storePlan = SyncPlan.upsert(rows(MdmDatabase.STORE), row),
-                servicePlan = SyncPlan.upsert(rows(MdmDatabase.SERVICE), row),
-            )
+            assertSelf(row)
+            return
+        }
+        syncBoth(
+            storePlan = SyncPlan.upsert(rows(MdmDatabase.STORE), row),
+            servicePlan = SyncPlan.upsert(rows(MdmDatabase.SERVICE), row),
+        )
+    }
+
+    /** tekit's own whitelist row; the service database keeps it, the store does not. */
+    suspend fun assertSelf(row: MdmAppRow) {
+        helpers.sync(MdmDatabase.SERVICE, SyncPlan(ensureRow = row))
+    }
+
+    /**
+     * Runs [install] with tekit's own row present in the store database, which is where the OEM
+     * store reads it while it installs the package. The row is deleted again whether the install
+     * succeeds or fails, so tekit does not stay listed in the store.
+     */
+    suspend fun withSelfInStore(row: MdmAppRow, install: suspend () -> Unit) {
+        helpers.sync(MdmDatabase.STORE, SyncPlan(ensureRow = row))
+        helpers.hidePackage(MdmDatabase.STORE, Endpoints.APP_PACKAGE)
+        try {
+            install()
+        } finally {
+            helpers.sync(MdmDatabase.STORE, SyncPlan(deletePackages = listOf(Endpoints.APP_PACKAGE)))
         }
     }
 
@@ -44,11 +67,6 @@ internal class MdmOperations(private val helpers: HelperClient) {
     }
 
     suspend fun rows(database: MdmDatabase): List<MdmAppRow> = helpers.listRows(database)
-
-    /** `HIDE_APP_DB` lives only in the store database. */
-    suspend fun hideSelf() {
-        helpers.hidePackage(MdmDatabase.STORE, Endpoints.APP_PACKAGE)
-    }
 
     /** Applies the same plan to both databases. */
     suspend fun syncBoth(plan: SyncPlan): Pair<SyncReply, SyncReply> = syncBoth(plan, plan)

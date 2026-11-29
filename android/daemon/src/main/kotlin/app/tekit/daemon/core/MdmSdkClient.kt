@@ -21,22 +21,33 @@ import kotlinx.coroutines.withContext
  * a request by the `package` extra; `com.iflytek.mdmstore` is in its fixed trusted list.
  *
  * The receiver runs as the mdmservice UID and cannot read `/data/local/tmp`, so every install is
- * staged at `/sdcard/Download/tekit.apk`. The boot and self-update callers poll PackageManager and
- * remove the copy; [install] does that for the App's normal installs.
+ * staged at `/sdcard/Download/tekit.apk`. Before the install request the whitelist refresh is sent
+ * and given a fixed pause, so the OEM service has already applied it. The boot and self-update
+ * callers poll PackageManager and remove the copy; [install] does that for the App's normal
+ * installs.
  */
 internal class MdmSdkClient(private val system: SystemContext) {
     suspend fun silentInstall(apkPath: String) = withContext(Dispatchers.IO) {
-        request(publish(File(apkPath)))
+        requestInstall(publish(File(apkPath)))
     }
 
     /** Used by the App's normal install path: stage, broadcast, wait for PackageManager, remove. */
     suspend fun install(apkPath: String, packageName: String, versionCode: Long) =
         withContext(Dispatchers.IO) {
-            val published = publish(File(apkPath))
-            request(published)
+            requestInstall(publish(File(apkPath)))
             awaitInstalled(packageName, versionCode)
             removePublishedApk()
         }
+
+    /**
+     * Refreshes the OEM whitelist before asking for the install. The refresh is delivered
+     * asynchronously, so the fixed pause keeps the install from overtaking it.
+     */
+    private suspend fun requestInstall(published: File) {
+        system.sendRefreshDataBroadcast()
+        delay(REFRESH_SETTLE_MS)
+        request(published)
+    }
 
     private fun request(published: File) {
         val intent = Intent(Endpoints.MDM_SILENT_INSTALL_ACTION)
@@ -115,5 +126,6 @@ internal class MdmSdkClient(private val system: SystemContext) {
         const val TAG = "teksystemd-mdm"
         const val INSTALL_TIMEOUT_MS = 120_000L
         const val INSTALL_POLL_MS = 1_000L
+        const val REFRESH_SETTLE_MS = 2_000L
     }
 }

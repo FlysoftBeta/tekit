@@ -67,10 +67,9 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 1. 应用目录条目下载到 App 私有目录（device-protected `files/apps/<md5>.apk`，MITM 从这里供 APK），校验 size/md5；本地 APK（`+` 或 `ACTION_VIEW`）复制到 `cache/local-apk` 临时文件并解析包名、版本与签名，无签名直接报错；
 2. `systemd.mdmUpsert` 写两个 MDM 数据库；
 3. 复制到 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`，调 `systemd.mdmInstall`；
-4. teksystemd 复制到 `/sdcard/Download/tekit.apk`，向 `MdmSilentInstallReceiver` 发广播；
+4. teksystemd 复制到 `/sdcard/Download/tekit.apk`，发白名单刷新广播并固定等待 2s，再向 `MdmSilentInstallReceiver` 发安装广播；
 5. `PackageManager` 确认版本后删除两个 APK；
-6. 广播 `MdmRefeshServiceData`；
-7. `managedApps` 加入该包；安装开始时包名已放进进程内 `PendingInstalls`，安装结束后移除。
+6. `managedApps` 加入该包；安装开始时包名已放进进程内 `PendingInstalls`，安装结束后移除。
 
 本地 APK 的临时文件在安装结束（成功或失败）后立即删除，不留副本；安装后它作为托管应用出现在列表里，同包名已托管时按更新处理。teksystemd 未连接时直接报错，不暂存。
 

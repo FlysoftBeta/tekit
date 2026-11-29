@@ -6,7 +6,6 @@ import app.tekit.daemon.common.InstalledPackage
 import app.tekit.daemon.core.NetworkCheck
 import app.tekit.daemon.core.Release
 import app.tekit.daemon.core.SelfRecord
-import app.tekit.daemon.core.SyncPlan
 import app.tekit.daemon.core.SystemdRuntime
 import app.tekit.daemon.core.UserUnlock
 import app.tekit.protocol.DeployPhase
@@ -86,14 +85,15 @@ internal class Tekboot(
         Log.i(TAG, "the boot network answered as ${network.role} v${network.version}")
         runtime.deploy.writeStatus(DeployPhase.NETWORK_CHECKED)
 
-        runtime.mdm.syncBoth(SyncPlan(ensureRow = self))
-        runtime.mdm.hideSelf()
+        runtime.mdm.assertSelf(self)
         runtime.deploy.writeStatus(DeployPhase.MDM_WRITTEN)
 
-        runtime.system.sendRefreshDataBroadcast()
         runtime.deploy.writeStatus(DeployPhase.INSTALLING)
-        runtime.sdk.silentInstall(Endpoints.CURRENT_APK)
-        awaitInstalled(manifest.versionCode, before)
+        // The store row exists only while the install runs; the service row above is the whitelist.
+        runtime.mdm.withSelfInStore(self) {
+            runtime.sdk.silentInstall(Endpoints.CURRENT_APK)
+            awaitInstalled(manifest.versionCode, before)
+        }
         runtime.deploy.writeStatus(DeployPhase.APP_INSTALLED)
 
         try {

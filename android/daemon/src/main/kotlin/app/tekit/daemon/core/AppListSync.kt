@@ -147,14 +147,27 @@ internal class AppListSync(
 
     /** The store and service plans, in that order, against the rows the databases have now. */
     private suspend fun databasePlans(planned: Session.Planned): List<DatabasePlan> {
-        val self = SelfRecord.row(Release.manifestOrThrow())
+        val store = mdm.rows(MdmDatabase.STORE)
+        val service = mdm.rows(MdmDatabase.SERVICE)
         return listOf(
-            AppListDatabase.STORE to MdmDatabase.STORE,
-            AppListDatabase.SERVICE to MdmDatabase.SERVICE,
-        ).map { (name, database) ->
-            val current = mdm.rows(database)
-            DatabasePlan(name, current, SyncPlan.compute(current, planned.rows, self, planned.keepPackages))
-        }
+            // tekit's own row belongs to the service database, so the store plan only deletes a
+            // leftover store row instead of re-asserting it.
+            DatabasePlan(
+                AppListDatabase.STORE,
+                store,
+                SyncPlan.compute(store, planned.rows, keepPackages = planned.keepPackages),
+            ),
+            DatabasePlan(
+                AppListDatabase.SERVICE,
+                service,
+                SyncPlan.compute(
+                    service,
+                    planned.rows,
+                    ensureRow = SelfRecord.row(Release.manifestOrThrow()),
+                    keepPackages = planned.keepPackages,
+                ),
+            ),
+        )
     }
 
     private suspend fun removeTemporaryFile() {

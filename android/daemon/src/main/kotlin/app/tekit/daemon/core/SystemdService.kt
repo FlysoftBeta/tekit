@@ -39,7 +39,6 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         }
         on(Methods.SystemdMdmInstall) {
             runtime.sdk.install(it.path, it.packageName, it.versionCode)
-            runtime.system.sendRefreshDataBroadcast()
         }
         on(Methods.SystemdRecentTasks) { RecentTasks(SystemTasks.recent()) }
         on(Methods.SystemdTaskStart) { SystemTasks.start(it.taskId) }

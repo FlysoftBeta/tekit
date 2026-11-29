@@ -25,10 +25,10 @@
 
 tekit 的 MDM 条目在 tekboot 阶段写入：
 
-- 两个库的 `APP_INFO.SHOW_HIDING = 1`（tekit 条目）。
-- mdmstore 的 `HIDE_APP_DB`：对已有行原地 `UPDATE ... SET LEVEL=1,HIDING_FLAG=1`，没有行时插入；不删除已有行。
+- mdmservice 的 `APP_INFO` 常驻 tekit 条目（`SHOW_HIDING=1`）。
+- mdmstore 的 `APP_INFO` 只在安装期间有同一个条目，同时写 `HIDE_APP_DB`（`app.tekit`，LEVEL=1/HIDING_FLAG=1）；`PackageManager` 报出包后立即删除该条目，所以商店里不会留下 tekit。
 
-写入由 `tekmdmstored` 以 `com.iflytek.mdmstore` UID 完成；之后的应用列表同步会重新断言 tekit 条目，且不会把它当作“下架应用”删除。
+写入由 `tekmdmstored`/`tekmdmserviced` 以各自包的 UID 完成；之后的应用列表同步只重新断言 service 库的 tekit 条目，且不会把它当作“下架应用”删除。
 
 ## 激活链路（共用代码）
 
@@ -55,6 +55,6 @@ tekit 的 MDM 条目在 tekboot 阶段写入：
 ## 验收
 
 - App：无 launcher 图标；长按 Home 打开抽屉；抽屉启动应用；可进入 tekit 控制台。
-- app store：`HIDE_APP_DB` 有 `app.tekit/LEVEL=1/HIDING_FLAG=1`，商店不显示 tekit。
+- app store：安装完成后 mdmstore 的 `APP_INFO` 没有 `app.tekit`；安装期间有该条目且 `HIDE_APP_DB` 为 `app.tekit/LEVEL=1/HIDING_FLAG=1`。
 - bootstrap：tekadbd 驱动工程模式启动 `teksystemd boot`，`state/deploy.json` 推进到 complete。
 - 运行期：App 重启/force-stop 后无障碍被移除时，teksystemd 的守卫恢复它并由系统重新拉起 App。
