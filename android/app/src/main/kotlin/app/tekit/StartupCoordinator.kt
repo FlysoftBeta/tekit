@@ -53,8 +53,17 @@ internal object StartupCoordinator {
         }
     }
 
-    /** Drives the engineering-mode activation; safe to call on every resume. */
+    /**
+     * Drives the engineering-mode activation; safe to call on every resume. The engineering-mode
+     * activity would open behind a showing lock screen and the automation would time out on the
+     * lock screen's window, so the activation waits until the lock screen is dismissed.
+     */
     private fun activate(context: Context) {
+        if (!UnlockState.isKeyguardDismissed(context)) {
+            Log.i(TAG, "Activation is waiting for the lock screen to be dismissed")
+            UnlockState.runWhenKeyguardDismissed(context) { activate(it) }
+            return
+        }
         EngineerModeActivation.refreshEnabled(context)
         val connected = SystemdConnection.state.value.connection is Connection.Connected
         val accessibilityEnabled = EngineerModeActivation.state.value.accessibilityEnabled

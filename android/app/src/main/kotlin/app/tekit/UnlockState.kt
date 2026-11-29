@@ -1,5 +1,6 @@
 package app.tekit
 
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -11,60 +12,91 @@ import androidx.core.content.ContextCompat
 /**
  * tekit is direct-boot aware, so components can run while credential-encrypted storage is still
  * unavailable. Activation, VPN startup and every other flow that touches CE storage must wait for
- * the user to unlock; [runWhenUnlocked] bridges that wait exactly once.
+ * the user to unlock. Driving another App's UI additionally needs the lock screen to be gone: a
+ * device without a credential unlocks the user at boot while the swipe lock screen still covers
+ * every activity started behind it.
+ *
+ * Each wait is keyed by its broadcast and registered at most once; every caller of the same wait
+ * runs the same startup step, so a second request while one is pending is dropped.
  */
 internal object UnlockState {
     private const val TAG = "UnlockState"
 
     private val lock = Any()
-    private var unlockReceiver: BroadcastReceiver? = null
+    private val pending = mutableMapOf<String, BroadcastReceiver>()
 
     fun isUnlocked(context: Context): Boolean =
         context.getSystemService(UserManager::class.java)?.isUserUnlocked == true
 
+    /** True when the user is unlocked and no lock screen is showing. */
+    fun isKeyguardDismissed(context: Context): Boolean =
+        isUnlocked(context) &&
+            context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != true
+
     /** Runs [action] now when the user is already unlocked, otherwise on ACTION_USER_UNLOCKED. */
     fun runWhenUnlocked(context: Context, action: (Context) -> Unit) {
+        runWhen(context, Intent.ACTION_USER_UNLOCKED, ::isUnlocked, action)
+    }
+
+    /** Runs [action] now when no lock screen is showing, otherwise on ACTION_USER_PRESENT. */
+    fun runWhenKeyguardDismissed(context: Context, action: (Context) -> Unit) {
+        runWhen(context, Intent.ACTION_USER_PRESENT, ::isKeyguardDismissed, action)
+    }
+
+    private fun runWhen(
+        context: Context,
+        broadcast: String,
+        ready: (Context) -> Boolean,
+        action: (Context) -> Unit,
+    ) {
         val application = context.applicationContext
-        if (isUnlocked(application)) {
+        if (ready(application)) {
             action(application)
             return
         }
-        synchronized(lock) {
-            if (unlockReceiver != null) return
-            val receiver = object : BroadcastReceiver() {
-                override fun onReceive(receiverContext: Context, intent: Intent) {
-                    if (intent.action != Intent.ACTION_USER_UNLOCKED) return
-                    Log.i(TAG, "ACTION_USER_UNLOCKED received, running the deferred startup")
-                    unregister(application)
-                    action(application)
-                }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(receiverContext: Context, intent: Intent) {
+                if (intent.action != broadcast) return
+                if (!unregister(application, broadcast, this)) return
+                Log.i(TAG, "$broadcast received, running the deferred startup")
+                action(application)
             }
-            unlockReceiver = receiver
+        }
+        synchronized(lock) {
+            if (broadcast in pending) return
+            pending[broadcast] = receiver
             try {
                 ContextCompat.registerReceiver(
                     application,
                     receiver,
-                    IntentFilter(Intent.ACTION_USER_UNLOCKED),
+                    IntentFilter(broadcast),
                     ContextCompat.RECEIVER_NOT_EXPORTED,
                 )
             } catch (failure: RuntimeException) {
-                unlockReceiver = null
-                Log.e(TAG, "Could not register the user-unlocked receiver", failure)
+                pending.remove(broadcast)
+                Log.e(TAG, "Could not register the $broadcast receiver", failure)
                 return
             }
         }
-        Log.i(TAG, "Waiting for ACTION_USER_UNLOCKED before starting")
+        // The broadcast may have been sent between the first check and the registration.
+        if (ready(application) && unregister(application, broadcast, receiver)) {
+            action(application)
+            return
+        }
+        Log.i(TAG, "Waiting for $broadcast before starting")
     }
 
-    private fun unregister(context: Context) {
+    /** Removes [receiver] when it is still the pending one; false when another path already did. */
+    private fun unregister(context: Context, broadcast: String, receiver: BroadcastReceiver): Boolean {
         synchronized(lock) {
-            val receiver = unlockReceiver ?: return
-            unlockReceiver = null
-            try {
-                context.unregisterReceiver(receiver)
-            } catch (failure: IllegalArgumentException) {
-                Log.w(TAG, "The user-unlocked receiver was not registered", failure)
-            }
+            if (pending[broadcast] !== receiver) return false
+            pending.remove(broadcast)
         }
+        try {
+            context.unregisterReceiver(receiver)
+        } catch (failure: IllegalArgumentException) {
+            Log.w(TAG, "The $broadcast receiver was not registered", failure)
+        }
+        return true
     }
 }
