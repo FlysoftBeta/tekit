@@ -3,6 +3,7 @@ package app.tekit.daemon.core
 import android.content.pm.PackageManager
 import android.util.Log
 import app.tekit.daemon.common.Framework
+import app.tekit.daemon.common.InstalledPackage
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ReleaseManifest
@@ -84,10 +85,10 @@ internal class Updater(
             throw RpcException(ErrorCode.BAD_REQUEST, "the update package has no version")
         }
         val current = Release.manifest()
-        if (current != null && params.versionCode <= current.versionCode) {
+        if (current != null && params.versionCode < current.versionCode) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
-                "package version ${params.versionCode} is not newer than the installed ${current.versionCode}",
+                "package version ${params.versionCode} is older than the installed ${current.versionCode}",
             )
         }
         clearStaging()
@@ -196,8 +197,8 @@ internal class Updater(
             )
         }
         val current = Release.manifest()
-        if (current != null && manifest.versionCode <= current.versionCode) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "the package is not newer than the installed version")
+        if (current != null && manifest.versionCode < current.versionCode) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "the package is older than the installed version")
         }
         verifyStagedApk(manifest)
         return manifest
@@ -314,21 +315,35 @@ internal class Updater(
         }
     }
 
+    /**
+     * Installs the release's APK unless a newer App is already installed. A same-version update
+     * reinstalls too and waits for the install time to move. If that reinstall fails, the App
+     * still runs the target version, so the update completes with the failure in its detail
+     * instead of rolling back.
+     */
     private suspend fun installCurrentApp(target: UpdateStatus) {
         setStatus(UpdatePhase.INSTALLING_APP, null, target.versionCode, target.versionName)
-        if (installedVersionCode() < target.versionCode) {
+        val before = installedPackage()
+        var installProblem: String? = null
+        if (before == null || before.versionCode <= target.versionCode) {
             try {
                 sdk.silentInstall(Endpoints.CURRENT_APK)
-                awaitVersionCode(target.versionCode)
+                awaitInstalled(target.versionCode, before)
             } catch (failure: RpcException) {
+                val message = failure.message ?: "the App installation failed"
                 if (installedVersionCode() < target.versionCode) {
-                    rollback(target, failure.message ?: "the App installation failed", restart = true)
+                    rollback(target, message, restart = true)
                     return
+                }
+                if (before?.versionCode == target.versionCode) {
+                    installProblem = "App not reinstalled: $message"
                 }
             }
         }
         sdk.removePublishedApk()
-        val detail = finishRelease()
+        val detail = listOfNotNull(installProblem, finishRelease())
+            .takeIf { it.isNotEmpty() }
+            ?.joinToString("; ")
         setStatus(UpdatePhase.COMPLETE, detail, target.versionCode, target.versionName)
         system.startApp()
     }
@@ -395,6 +410,10 @@ internal class Updater(
             val rolledBack = mutableStatus.value
             if (rolledBack.phase != UpdatePhase.ROLLED_BACK) return
             if (System.currentTimeMillis() - rolledBack.updatedAt > LATE_INSTALL_WINDOW_MS) return
+            // After a same-version rollback the installed App already reports the target version,
+            // which says nothing about a late install.
+            val active = Release.manifest()?.versionCode ?: return
+            if (active >= rolledBack.versionCode) return
             if (installedVersionCode() >= rolledBack.versionCode) {
                 try {
                     mutex.withLock { switchForward(rolledBack) }
@@ -459,22 +478,32 @@ internal class Updater(
         }
     }
 
-    private suspend fun awaitVersionCode(versionCode: Int) {
+    /**
+     * Waits for [versionCode] to be installed by this run. When the App was already installed
+     * ([before]), its install time must also have moved, so a same-version update waits for the
+     * reinstall instead of passing at once.
+     */
+    private suspend fun awaitInstalled(versionCode: Int, before: InstalledPackage?) {
         val deadline = System.currentTimeMillis() + INSTALL_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
-            if (installedVersionCode() >= versionCode) return
+            val installed = installedPackage()
+            val reinstalled = before == null || installed?.lastUpdateTime != before.lastUpdateTime
+            if (installed != null && installed.versionCode >= versionCode && reinstalled) return
             delay(INSTALL_POLL_MS)
         }
         throw RpcException(
             ErrorCode.TIMEOUT,
-            "the App was not updated to $versionCode within ${INSTALL_TIMEOUT_MS / 1000}s",
+            "the App was not installed at $versionCode within ${INSTALL_TIMEOUT_MS / 1000}s",
         )
     }
 
-    private fun installedVersionCode(): Int = try {
-        Framework.versionCode(Endpoints.APP_PACKAGE, Endpoints.USER_ID)
+    private fun installedVersionCode(): Int = installedPackage()?.versionCode ?: -1
+
+    private fun installedPackage(): InstalledPackage? = try {
+        Framework.installedPackage(Endpoints.APP_PACKAGE, Endpoints.USER_ID)
     } catch (failure: RpcException) {
-        -1
+        // NOT_FOUND: the App is not installed.
+        null
     }
 
     private fun manifestAt(directory: String): ReleaseManifest? {

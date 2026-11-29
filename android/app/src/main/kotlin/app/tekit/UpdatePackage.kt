@@ -84,10 +84,10 @@ internal object UpdatePackage {
         }
         val manifest = readManifest(File(directory, "version.json"))
         val installed = installedVersionCode(context)
-        if (manifest.versionCode <= installed) {
+        if (manifest.versionCode < installed) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
-                "更新包版本 ${manifest.versionCode} 不高于已安装版本 $installed",
+                "更新包版本 ${manifest.versionCode} 低于已安装版本 $installed",
             )
         }
         return ExtractedUpdate(manifest.versionCode, manifest.versionName, directory)

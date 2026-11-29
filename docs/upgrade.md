@@ -63,9 +63,9 @@ tekrootd 比 teksystemd 活得久，自更新后仍在运行的是旧 release �
 | `preparing` | App 上传到 `staging/current` | 清空 staging，记 `idle` |
 | `switching` | 删 `previous`，`renameat2(RENAME_EXCHANGE)` 互换 `staging/current` 与 `current`，再把换出来的旧 release 从 `staging/current` 移到 `previous` | `active == 目标`：互换已完成，缺 `previous` 时补做移动，然后继续安装；否则互换没有发生：清空 staging，记 `failed` |
 | `restarting` | 执行新 release 的 `current/teksystemd daemon`，旧进程退出 | 同 `switching` |
-| `installing_app` | 已安装版本低于目标时 `silentInstall`，等 PackageManager 报目标版本；然后写 self MDM 行、重拉 tekrootd，记 `complete` | 再执行一次；已安装目标版本时跳过安装 |
+| `installing_app` | 已安装版本不高于目标时 `silentInstall`，等 PackageManager 报不低于目标的版本，且（App 原本已安装时）`lastUpdateTime` 已变化；然后写 self MDM 行、重拉 tekrootd，记 `complete` | 再执行一次：同版本会再重装一次，已安装更高版本时跳过安装 |
 | `rolling_back` | 安装失败：互换 `previous` 与 `current`，失败的 release 留在 `previous` | `active == 目标`：互换尚未发生，重做；否则记 `rolled_back` |
-| `rolled_back` | 旧 release 运行中 | 在记录后 10 分钟内，若 App 迟到地装上了目标版本且 `previous` 正是目标 release，就再互换一次切换回目标（`switching` → `restarting`），由目标 release 完成收尾 |
+| `rolled_back` | 旧 release 运行中 | 当前 release 低于目标时，在记录后 10 分钟内，若 App 迟到地装上了目标版本且 `previous` 正是目标 release，就再互换一次切换回目标（`switching` → `restarting`），由目标 release 完成收尾 |
 | `complete` / `failed` / `idle` | 终态 | 无 |
 
 要点：
@@ -74,6 +74,7 @@ tekrootd 比 teksystemd 活得久，自更新后仍在运行的是旧 release �
 - 新 release 启动失败（执行脚本失败）时，旧进程立刻互换回去并记 `rolled_back`。
 - 只要阶段写不进 `update.json`，就不执行对应动作，本次更新中止。
 - 新 release 刷新 MDM 自身行或重拉 tekrootd 失败时，更新照样记 `complete`，失败原因写进 detail：此时新 APK 已经装好，不能再回滚。
+- 更新包 versionCode 不低于当前 release 即接受（App 解包、`updateBegin`、`updateCommit` 三处校验），同版本即覆盖安装。同版本时 App 重装失败不回滚：已安装的 App 就是目标版本，更新记 `complete`，失败原因写进 detail。同版本下 `active == 目标` 区分不了互换前后，崩溃恢复一律按已互换处理，结果仍是 `current/` 与已安装 App 版本一致。
 - 进行中的阶段（`switching`/`restarting`/`installing_app`/`rolling_back`）里调用 `systemd.updateBegin` 返回 `BAD_REQUEST`；其他时候 `updateBegin` 会丢弃未完成的上传会话。
 
 ## 需要真机验证

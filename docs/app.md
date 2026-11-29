@@ -165,7 +165,7 @@ tekit 安装的 App 不出现在 OEM 桌面（`com.android.iflylauncher3` 的桌
 ## 自更新
 
 1. 用户用 FilePicker 选择 `tar.zst`；App 用 zstd + tar 解包，只接受 `tekit/current/{tekit.apk,tekrootd,teksystemd,version.json}`，单个文件上限 512 MiB。
-2. 校验 version.json（严格）与 versionCode 大于已安装版本。
+2. 校验 version.json（严格）与 versionCode 不低于已安装版本；同版本即覆盖安装。
 3. `systemd.updateBegin` → 四个文件 256KiB 分块 `systemd.updateWrite` → `systemd.updateCommit`。
 4. 轮询 `systemd.updateStatus`：preparing / switching / restarting / installing_app / complete / failed / rolling_back / rolled_back。
 5. daemon 先切换并交给新 release，由新 release 安装新的 APK；App 安装失败时 daemon 把 `previous/` 互换回来。安装成功后 daemon 刷新 tekit 的 MDM 行并从新版本重新拉起 tekrootd。完整状态机见 [升级与迁移契约](upgrade.md)。
