@@ -11,6 +11,8 @@ import app.tekit.protocol.RpcException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
+internal data class InstalledPackage(val versionCode: Int, val lastUpdateTime: Long)
+
 /** Calls into system services through hidden binder interfaces, mapping their failures once. */
 internal object Framework {
     fun packageUid(packageName: String, userId: Int): Int {
@@ -33,6 +35,12 @@ internal object Framework {
 
     fun versionCode(packageName: String, userId: Int): Int {
         return packageInfo(packageName, userId).longVersionCode.toInt()
+    }
+
+    /** The installed versionCode and the time of its last install, which a same-version reinstall also moves. */
+    fun installedPackage(packageName: String, userId: Int): InstalledPackage {
+        val info = packageInfo(packageName, userId)
+        return InstalledPackage(info.longVersionCode.toInt(), info.lastUpdateTime)
     }
 
     /** Deletes a package through PackageManager; the system UID owns DELETE_PACKAGES. */

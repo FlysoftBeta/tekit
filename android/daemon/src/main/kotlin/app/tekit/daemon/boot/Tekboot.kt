@@ -2,6 +2,7 @@ package app.tekit.daemon.boot
 
 import android.util.Log
 import app.tekit.daemon.common.Framework
+import app.tekit.daemon.common.InstalledPackage
 import app.tekit.daemon.core.NetworkCheck
 import app.tekit.daemon.core.Release
 import app.tekit.daemon.core.SelfRecord
@@ -58,8 +59,13 @@ internal class Tekboot(
             return
         }
         val manifest = Release.manifestOrThrow()
-        val installedVersion = installedVersionCode()
-        if (installedVersion >= manifest.versionCode) {
+        val before = installedPackage()
+        val installedVersion = before?.versionCode ?: -1
+        // Only a run that already got this release's App installed resumes. A fresh installer run
+        // starts at `starting` and redeploys everything, also when the same version is installed.
+        val resumable = record.status.phase == DeployPhase.APP_INSTALLED ||
+            record.status.phase == DeployPhase.COMPLETE
+        if (resumable && installedVersion >= manifest.versionCode) {
             runtime.sdk.removePublishedApk()
             if (record.status.phase == DeployPhase.COMPLETE) {
                 // A previous run finished everything except clearing the deployment input.
@@ -68,7 +74,6 @@ internal class Tekboot(
             }
             // The App is installed but the handover did not happen yet: re-run only the tail. The
             // network check and the database writes already succeeded in the previous run.
-            runtime.deploy.writeStatus(DeployPhase.APP_INSTALLED)
             runtime.system.startApp()
             awaitHandover()
             return
@@ -88,7 +93,7 @@ internal class Tekboot(
         runtime.system.sendRefreshDataBroadcast()
         runtime.deploy.writeStatus(DeployPhase.INSTALLING)
         runtime.sdk.silentInstall(Endpoints.CURRENT_APK)
-        awaitInstalled(manifest.versionCode)
+        awaitInstalled(manifest.versionCode, before)
         runtime.deploy.writeStatus(DeployPhase.APP_INSTALLED)
 
         try {
@@ -100,22 +105,24 @@ internal class Tekboot(
         awaitHandover()
     }
 
-    private fun installedVersionCode(): Int = try {
-        Framework.versionCode(Endpoints.APP_PACKAGE, Endpoints.USER_ID)
+    private fun installedPackage(): InstalledPackage? = try {
+        Framework.installedPackage(Endpoints.APP_PACKAGE, Endpoints.USER_ID)
     } catch (failure: RpcException) {
         // NOT_FOUND is the normal "not installed" answer during a first deployment.
-        -1
+        null
     }
 
-    private suspend fun awaitInstalled(versionCode: Int) {
+    /**
+     * Waits for [versionCode] to be installed by this run. When the App was already installed
+     * ([before]), its install time must also have moved, so a same-version redeploy waits for the
+     * reinstall instead of passing at once.
+     */
+    private suspend fun awaitInstalled(versionCode: Int, before: InstalledPackage?) {
         val deadline = System.currentTimeMillis() + INSTALL_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
-            val installed = try {
-                Framework.versionCode(Endpoints.APP_PACKAGE, Endpoints.USER_ID)
-            } catch (failure: RpcException) {
-                -1
-            }
-            if (installed >= versionCode) {
+            val installed = installedPackage()
+            val reinstalled = before == null || installed?.lastUpdateTime != before.lastUpdateTime
+            if (installed != null && installed.versionCode >= versionCode && reinstalled) {
                 runtime.sdk.removePublishedApk()
                 return
             }
