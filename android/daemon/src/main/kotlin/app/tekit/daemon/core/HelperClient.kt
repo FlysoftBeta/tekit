@@ -5,8 +5,6 @@ import app.tekit.daemon.helper.HelperWire
 import app.tekit.daemon.helper.SyncReply
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
-import app.tekit.protocol.LauncherAppRow
-import app.tekit.protocol.LauncherEnsureResult
 import app.tekit.protocol.MdmAppRow
 import app.tekit.protocol.RpcException
 import java.io.IOException
@@ -18,61 +16,37 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 internal class HelperClient(private val rootd: RootdLink) {
     private val nextId = AtomicInteger(1)
-    private val launcherProcess = RootdClient.helperRole(RootdProtocol.HELPER_LAUNCHER).processName
 
     suspend fun listRows(database: MdmDatabase): List<MdmAppRow> = call(
-        role = database.role,
-        packageName = database.packageName,
-        processName = database.processName(),
+        database = database,
         op = HelperWire.OP_LIST_ROWS,
         body = HelperWire.listRowsBody(),
     ) { body -> HelperWire.parseRows(body) }
 
     suspend fun sync(database: MdmDatabase, plan: SyncPlan): SyncReply = call(
-        role = database.role,
-        packageName = database.packageName,
-        processName = database.processName(),
+        database = database,
         op = HelperWire.OP_SYNC,
         body = HelperWire.syncBody(plan.toParams()),
     ) { body -> HelperWire.parseSyncReply(body) }
 
     suspend fun hidePackage(database: MdmDatabase, packageName: String): Int = call(
-        role = database.role,
-        packageName = database.packageName,
-        processName = database.processName(),
+        database = database,
         op = HelperWire.OP_HIDE_PACKAGE,
         body = HelperWire.hideBody(packageName),
     ) { body -> HelperWire.parseHideReply(body) }
 
-    suspend fun launcherEnsure(userId: String, apps: List<LauncherAppRow>): LauncherEnsureResult = call(
-        role = RootdProtocol.HELPER_LAUNCHER,
-        packageName = Endpoints.LAUNCHER_PACKAGE,
-        processName = launcherProcess,
-        op = HelperWire.OP_LAUNCHER_ENSURE,
-        body = HelperWire.launcherEnsureBody(userId, apps),
-    ) { body -> HelperWire.parseLauncherEnsureReply(body) }
-
-    suspend fun launcherRemove(packageName: String): Int = call(
-        role = RootdProtocol.HELPER_LAUNCHER,
-        packageName = Endpoints.LAUNCHER_PACKAGE,
-        processName = launcherProcess,
-        op = HelperWire.OP_LAUNCHER_REMOVE,
-        body = HelperWire.launcherRemoveBody(packageName),
-    ) { body -> HelperWire.parseLauncherRemoveReply(body) }
-
     private suspend fun <R> call(
-        role: Int,
-        packageName: String,
-        processName: String,
+        database: MdmDatabase,
         op: Int,
         body: ByteArray,
         decode: (ByteArray) -> R,
     ): R {
-        val uid = uidOf(packageName)
+        val processName = database.processName()
+        val uid = uidOf(database.packageName)
         val opened = try {
-            rootd.withClient { it.openHelper(role, uid) }
+            rootd.withClient { it.openHelper(database.role, uid) }
         } catch (failure: RpcException) {
-            throw unavailable(role, processName, failure)
+            throw unavailable(processName, failure)
         }
         if (opened.uid != uid) {
             throw RpcException(
@@ -81,7 +55,7 @@ internal class HelperClient(private val rootd: RootdLink) {
             )
         }
         val id = nextId.getAndIncrement()
-        val replyBytes = rootd.withClient { it.forward(role, HelperWire.encodeRequest(id, op, body)) }
+        val replyBytes = rootd.withClient { it.forward(database.role, HelperWire.encodeRequest(id, op, body)) }
         // An error frame surfaces as the helper's RpcException; anything malformed is PROTOCOL.
         return try {
             val reply = HelperWire.decodeReply(replyBytes)
@@ -102,19 +76,16 @@ internal class HelperClient(private val rootd: RootdLink) {
         throw RpcException(ErrorCode.UNAVAILABLE, "$packageName is not installed", failure)
     }
 
-    private fun unavailable(role: Int, processName: String, failure: RpcException): RpcException =
+    private fun unavailable(processName: String, failure: RpcException): RpcException =
         if (failure.code == ErrorCode.UNAVAILABLE || failure.code == ErrorCode.NOT_FOUND) {
             RpcException(
                 ErrorCode.UNAVAILABLE,
-                "${helperKind(role)} helper $processName is unavailable: ${failure.message}",
+                "MDM helper $processName is unavailable: ${failure.message}",
                 failure,
             )
         } else {
             failure
         }
-
-    private fun helperKind(role: Int): String =
-        if (role == RootdProtocol.HELPER_LAUNCHER) "launcher" else "MDM"
 
     private fun MdmDatabase.processName(): String = RootdClient.helperRole(role).processName
 }

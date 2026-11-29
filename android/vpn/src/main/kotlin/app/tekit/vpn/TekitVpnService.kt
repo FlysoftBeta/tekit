@@ -99,13 +99,15 @@ class TekitVpnService : VpnService() {
             if (BuildConfig.DEFAULT_MITM_PEM.isEmpty()) {
                 throw RpcException(ErrorCode.INTERNAL, "the compiled MITM certificate is missing")
             }
+            val appState = AppStateStore(this)
             val apkDir = AppStateStore.apkDir(this)
             val routes = BuiltinMitm.withApk(
                 Endpoints.DOWNLOAD_HOST,
                 Endpoints.DOWNLOAD_PATH_PREFIX,
                 ApkFiles { md5 -> File(apkDir, "$md5.apk").takeIf { it.isFile } },
-                mocks = { readConfig()?.mocks ?: MockToggles() },
+                mocks = { readConfig(appState)?.mocks ?: MockToggles() },
                 mockBody = MockAssets.reader(this),
+                managedPackages = { readManagedPackages(appState) },
             )
             val certs = listOf(CertEntry("*." + Endpoints.NETWORK_HOST, CertSource.Pem(BuildConfig.DEFAULT_MITM_PEM)))
             val server = MitmServer(routes, certs, relay = NetworkPassthrough.mitmRelay())
@@ -132,11 +134,19 @@ class TekitVpnService : VpnService() {
     }
 
     /** Re-reads the configuration for the mock toggles; the routes are otherwise fixed at start. */
-    private fun readConfig(): app.tekit.protocol.AppConfig? = try {
-        AppStateStore(this).read()?.config
+    private fun readConfig(appState: AppStateStore): app.tekit.protocol.AppConfig? = try {
+        appState.read()?.config
     } catch (error: IllegalStateException) {
         Log.w(TAG, "Could not read the device config for the mock toggles", error)
         null
+    }
+
+    /** The packages the OEM launcher must hide; pending installs are added before they finish. */
+    private fun readManagedPackages(appState: AppStateStore): List<String> = try {
+        appState.read()?.managedApps.orEmpty() + PendingInstalls.snapshot()
+    } catch (error: IllegalStateException) {
+        Log.w(TAG, "Could not read the managed app list for getHidingApps", error)
+        PendingInstalls.snapshot()
     }
 
     private fun startCore(core: MihomoCore, homeDir: String, profile: String, overrides: CoreOverrides) {

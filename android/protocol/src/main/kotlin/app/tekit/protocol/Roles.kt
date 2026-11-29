@@ -15,7 +15,6 @@ enum class Role {
     @SerialName("filed") FILED,
     @SerialName("mdmstore") MDMSTORE,
     @SerialName("mdmservice") MDMSERVICE,
-    @SerialName("launcher") LAUNCHER,
     ;
 
     val processName: String

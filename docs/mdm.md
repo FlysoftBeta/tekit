@@ -1,10 +1,9 @@
 # MDM 接入、应用管理与 network
 
-tekit 通过 OEM 的三个包接入设备应用管理：
+tekit 通过 OEM 的两个包接入设备应用管理：
 
 - `com.iflytek.mdmstore`（应用商店）
 - `com.iflytek.mdmservice`（管控平台）
-- `com.android.iflylauncher3`（桌面）：tekit 只写它的 `mdm_appInfo`，按登录用户隐藏 tekit 托管的应用
 
 ## 数据库
 
@@ -12,18 +11,8 @@ tekit 通过 OEM 的三个包接入设备应用管理：
 | --- | --- | --- |
 | `com.iflytek.mdmstore` | `/data/user/0/com.iflytek.mdmstore/databases/mdm_store.db` | `APP_INFO`、`HIDE_APP_DB` |
 | `com.iflytek.mdmservice` | `/data/user/0/com.iflytek.mdmservice/databases/mdm_db` | `APP_INFO` |
-| `com.android.iflylauncher3` | `/data/user/0/com.android.iflylauncher3/databases/stu_launcher.db` | `mdm_appInfo` |
 
 两个 MDM 库的 `APP_INFO` 不同构：mdmstore 多 `INNER_URL` 且 `RATING` 是整数，mdmservice 的 `RATING` 是 REAL；表上没有唯一约束，`PACKAGE_NAME` 是逻辑键。`HIDE_APP_DB(LEVEL,PACKAGE_NAME,HIDING_FLAG)` 只在 mdmstore：`HIDING_FLAG=1` 隐藏，`LEVEL=1` 是覆盖层。
-
-launcher 的 `mdm_appInfo` 按登录用户记录应用是否从桌面隐藏：
-
-```sql
-CREATE TABLE IF NOT EXISTS `mdm_appInfo` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
-  `userId` TEXT, `appName` TEXT, `packageName` TEXT, `hidingFlag` INTEGER NOT NULL)
-```
-
-`userId` 是 OEM 登录态里的 `userInfo.id`；tekit 写入的行 `hidingFlag=1`。表上没有唯一约束，逻辑键是 `(userId, packageName)`，`id` 必须保持稳定（有则 UPDATE，没有才 INSERT）。
 
 ## 帮助进程与写入规则
 
@@ -31,9 +20,8 @@ CREATE TABLE IF NOT EXISTS `mdm_appInfo` (`id` INTEGER PRIMARY KEY AUTOINCREMENT
 
 - `tekmdmstored`：`tekrootd --priv 1 <uid>`，`com.iflytek.mdmstore`，维护 `APP_INFO` 与 `HIDE_APP_DB`。
 - `tekmdmserviced`：`tekrootd --priv 2 <uid>`，`com.iflytek.mdmservice`，维护 `APP_INFO`。
-- `teklauncherd`：`tekrootd --priv 3 <uid>`，`com.android.iflylauncher3`，维护 `mdm_appInfo`。
 
-这三个名字是协议角色名；进程由 `tekrootd` fork 后 exec 同一个静态二进制，`ps` 中显示为 `tekrootd`。
+这两个名字是协议角色名；进程由 `tekrootd` fork 后 exec 同一个静态二进制，`ps` 中显示为 `tekrootd`。
 
 SQLite 静态链接进 C，helper 直接打开数据库，不加载 APK；helper 帧为二进制（teksystemd 侧
 `HelperWire`，UTF-8 字符串 + big-endian 整数）。
@@ -46,13 +34,15 @@ MDM 两库的写入规则：
 - 每次同步对每个库各开一个事务；两个库之间仍非原子，第二个库失败返回 `IO_ERROR`，按包名的增量写使重试幂等。
 - `HIDE_APP_DB` 只针对 `app.tekit`：先 `UPDATE ... SET LEVEL=1,HIDING_FLAG=1 WHERE PACKAGE_NAME=?`，无行再插入。
 
-launcher 的写入规则：
+## 桌面隐藏
 
-- 登录用户变化：App 拉取新登录态后，对**每个** managed app 在该 `userId` 下 update-or-insert，`hidingFlag=1`；这是全量兜底路径。
-- 新增 App：App 只对当前登录用户尽力插入一行，失败只记录；下一次登录变化的全量写入会补齐。
-- 卸载或托管清单丢弃包：只按 `packageName` 删除**所有** `userId` 的行，不依赖登录态；launcher 包或库/表不存在视为 0 行删除（成功），helper/rootd 暂时不可用返回错误，App 在下次 daemon 连接时重试。
-- `CREATE TABLE IF NOT EXISTS` 在 helper 的事务内执行；库文件不存在时 ensure 返回 `NOT_FOUND`（App 尽力处理），remove 视为成功。
-- App 持有 OEM 登录 provider 的 `ContentObserver`；teksystemd 每次按需现场读取登录态，不缓存。provider 数据缺失/无效（如登出）返回空状态，不抛错。
+桌面隐藏由 appnetwork 的 MITM 完成；launcher 数据库与登录态都不参与：
+
+- `POST https://api.changyan.com/mdm/getHidingApps` 的响应在返回 OEM 客户端前被重写。
+- 找到 `data` 中 `level` 最大的 `AppHideModel`（同 level 取第一个）；`data` 为空时新建 `level: 0` 的 `AppHideModel`。
+- 把 `app.tekit`、`AppState.managedApps` 和进程内 `PendingInstalls` 的包名加入该层 `appHide`：新条目 `appName=""`、`hidingFlag=1`、`class="com.iflytek.edu.mdm.model.AppHide"`；已有同包条目只把 `hidingFlag` 置 1，不重复插入。
+- 原响应的其他层级、字段和 `class` 原样保留。响应为 identity/gzip 时先解码再重写，重写后以 identity 返回；其他 `Content-Encoding` 原样通过。
+- `PendingInstalls` 在安装开始前加入包名，`managedApps` 持久化后移除：OEM 客户端由 package-added 触发的 `getHidingApps` 请求会先于安装调用返回，也能拿到新包。
 
 ## tekit 自身的条目
 
@@ -61,8 +51,8 @@ tekit 在两个 MDM 库的 `APP_INFO` 都有条目，`SHOW_HIDING=1`，并在 md
 ## 安装与卸载
 
 - `silentInstall`（boot、自更新与 App 普通安装）：teksystemd 先把 `current/tekit.apk` 复制到 `/sdcard/Download/tekit.apk`，再向导出的 `com.iflytek.mdmservice/.receiver.MdmSilentInstallReceiver` 发显式广播，action `com.iflytek.mdm.intent.ACTION_SILENT_INSTAll`，extras `package=com.iflytek.mdmstore`（receiver 的 trusted 包，不校验 `sign`）、`path=/sdcard/Download/tekit.apk`、`installPkg=app.tekit`（iFLYTEK 品牌必填）；`PackageManager` 检测到目标版本后删除该 APK。teksystemd 是 `app_process`，没有 AMS `ProcessRecord`，不能绑定 OEM 服务。App 的普通安装先把 APK 放在 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`，再调 `systemd.mdmInstall` 复用同一条广播路径。
-- 卸载由 `systemd.uninstall` 完成：teksystemd 用 `IPackageManager.deletePackageAsUser` 删除目标包，不经过 OEM 服务。App 随后从 `managedApps` 移除该包，launcher 同步按包名删除所有用户的隐藏行。
-- App 的 tekit 安装清单（`AppState.managedApps`）由 App 自己在 device-protected storage 维护，MDM 库与 launcher 库只作为 OEM 侧的执行载体，不作为 App 列表的数据源。
+- 卸载由 `systemd.uninstall` 完成：teksystemd 用 `IPackageManager.deletePackageAsUser` 删除目标包，不经过 OEM 服务。App 随后从 `managedApps` 移除该包。
+- App 的 tekit 安装清单（`AppState.managedApps`）由 App 自己在 device-protected storage 维护，MDM 库只作为 OEM 侧的执行载体，不作为 App 列表的数据源。
 
 ## 白名单刷新
 
@@ -107,6 +97,7 @@ OEM 客户端自己发起的 V7 仍被 appnetwork（MITM）一律 403 拒绝且�
 ### appnetwork（App 内 MITM 与 passthrough）
 
 - 同样的 5 个 mock（App 设置逐项开关）与私有 `status` 路由（role=device）。
+- `POST /mdm/getHidingApps` 走 `Rewrite` 路由：原响应经 relay 或直连取得后按[桌面隐藏](#桌面隐藏)重写；bootnetwork 不实现该路由。
 - MITM 的 passthrough 上游：对 `api.changyan.com`，探测到 bootnetwork 时经其 WS `passthrough` 转发（失败回 502，不回退直连）；没有 bootnetwork 时直接请求源站。`dcp.changyan.com` 的请求永远不会转发出去。
 - App 自己发出的 MDM API 请求走进程内专用 passthrough 端口（`PassthroughRequest` 帧，`X-Tekit-Token` 会话 token），规则与 MITM 上游一致，但不经过 MITM 路由/mock，也不经过 VPN/TUN；端口随 App 进程生命周期存在。
 - catalogs 为空不影响 VPN 与 network 模块。
@@ -133,5 +124,5 @@ OEM 客户端自己发起的 V7 仍被 appnetwork（MITM）一律 403 拒绝且�
 - `MdmRefeshServiceData` 刷新白名单/策略；它的内部链路是否顺带触发上述解冻未完全证实，不能作为依赖。
 - bootnetwork 的 passthrough 单条 WebSocket 消息上限 8 MiB（base64 前），本地 passthrough 端口把请求/响应 body 限制在 5 MiB；当前 MDM API 请求远小于该上限，超限按错误返回。
 - bootnetwork 探测结果有约 30 秒缓存；探测失败按“没有 bootnetwork”处理，此时 MITM 上游直连源站，App 自己的请求也直连源站。
-- OEM launcher 的 `mdm_appInfo` 是否被 launcher 自身重建、以及写库后是否需要额外刷新信号，需真机验证；tekit 在每次登录变化和 daemon 可用（连接建立、tekrootd 替换）时重新全量 ensure 作为兜底。
-- 自更新交接期间新 daemon 可能先对着旧 `tekrootd` 运行：launcher helper 的请求在旧二进制上返回 `BAD_REQUEST`，rootd 换新后 App 的 daemon 可用触发会自动重试全量 ensure。
+- 桌面隐藏依赖 appnetwork 的 MITM 在 OEM 客户端拉取 `getHidingApps` 时运行；VPN 未运行时响应原样通过。响应只在 identity/gzip 且 JSON 可解析时重写，其他编码或格式原样通过。
+- `PendingInstalls` 只在 App 进程内保存，安装结束后移除；进程重启期间开始的安装不会进入该集合。

@@ -11,13 +11,12 @@
  * blob is a u32 length plus bytes.
  *
  * tekrootd is only the fixed root anchor: the abstract control socket, the file helper it forks as
- * uid 2000, and the database helpers it forks as the package UIDs (the two OEM MDM applications and
- * the OEM launcher). It runs no system command and owns no Android permission logic; everything else
- * is opaque helper forwarding.
+ * uid 2000, and the database helpers it forks as the two OEM MDM package UIDs. It runs no system
+ * command and owns no Android permission logic; everything else is opaque helper forwarding.
  */
 
-/* Must equal app.tekit.protocol.Endpoints.PROTOCOL_VERSION (rootd wire version 3). */
-#define TK_PROTOCOL_VERSION 3
+/* Must equal app.tekit.daemon.core.RootdProtocol.VERSION (rootd wire version 4). */
+#define TK_PROTOCOL_VERSION 4
 
 /* Inbound frames are capped at 1 MiB. A FILE read reply carries at most a 4 MiB file body, and
  * every outbound frame, envelope included, stays at or below 8 MiB. A helper reply is wrapped in a
@@ -58,8 +57,7 @@ enum {
     TK_ROLE_FILED = 0,
     TK_ROLE_MDMSTORE = 1,
     TK_ROLE_MDMSERVICE = 2,
-    TK_ROLE_LAUNCHER = 3,
-    TK_ROLE_COUNT = 4,
+    TK_ROLE_COUNT = 3,
 };
 
 enum {

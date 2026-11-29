@@ -20,7 +20,23 @@ sealed interface RouteAction {
 
     /** Custom logic in code. Returning null means passthrough. [name] appears in logs. */
     class Handler(val name: String, val handle: (MitmRequest) -> MitmResponse?) : RouteAction
+
+    /**
+     * Forwards to the origin, buffers its answer and lets [rewrite] replace it. Returning null
+     * keeps the origin answer unchanged. [name] appears in logs.
+     */
+    class Rewrite(
+        val name: String,
+        val rewrite: (MitmRequest, OriginResponse) -> MitmResponse?,
+    ) : RouteAction
 }
+
+/** One complete origin response, available to a [RouteAction.Rewrite]. */
+class OriginResponse(
+    val status: Int,
+    val headers: List<Pair<String, String>>,
+    val body: ByteArray,
+)
 
 data class Route(val host: String, val path: String, val action: RouteAction)
 

@@ -6,6 +6,5 @@ class TekitApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         ProductRuntime.start(this)
-        LauncherSync.start(this)
     }
 }

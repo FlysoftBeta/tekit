@@ -8,7 +8,7 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 - `AssistantActivity` 注册 `android.intent.action.ASSIST`。
 - App 声明 `directBootAware`；`BootReceiver` 收到 `BOOT_COMPLETED` 后**等用户解锁**（`UserManager.isUserUnlocked`，未解锁则等 `ACTION_USER_UNLOCKED`）再执行 `StartupCoordinator`：按权限状态启动 VPN；自动激活 daemon 还要等锁屏解除（`KeyguardManager.isKeyguardLocked`，锁屏显示时等 `ACTION_USER_PRESENT`），因为无凭据设备开机即解锁用户，滑动锁屏仍会盖住工程模式页面。
 - `TekitVpnService` 也是 directBootAware，但任何激活/VPN/权限流程都不在解锁前执行。
-- 解锁后启动 `LauncherSync` 并注册 OEM 登录 provider 的 `ContentObserver`（只感知用户切换，不读取数据）；daemon 连接后拉取登录态并全量写 launcher 隐藏行。
+- App 进程启动时 `ProductRuntime` 读取 device-protected 的 App 状态；OEM 登录态只在应用列表刷新时现场拉取。
 
 ## 权限与运行状态
 
@@ -60,7 +60,7 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 
 更新是可选的独立按钮，不会强制更新；卸载随时可用。可用版本取应用目录中同包名的最高 versionCode。
 
-`managedApps` 会在每次列表刷新、`ON_RESUME`、安装/卸载完成后按 PackageManager 校正：`NameNotFoundException` 的包从清单中删除并持久化，其他入口卸载造成的 hanging 条目不会保留。正在安装/更新/卸载的包跳过校正；被清理出清单的包同时从 launcher 库按包名删除所有用户的行。
+`managedApps` 会在每次列表刷新、`ON_RESUME`、安装/卸载完成后按 PackageManager 校正：`NameNotFoundException` 的包从清单中删除并持久化，其他入口卸载造成的 hanging 条目不会保留。正在安装/更新/卸载的包跳过校正。
 
 安装/更新：
 
@@ -70,7 +70,7 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 4. teksystemd 复制到 `/sdcard/Download/tekit.apk`，向 `MdmSilentInstallReceiver` 发广播；
 5. `PackageManager` 确认版本后删除两个 APK；
 6. 广播 `MdmRefeshServiceData`；
-7. `managedApps` 加入该包，并为当前登录用户在 launcher 库尽力插入隐藏行（失败只记录，等登录变化时的全量写入兜底）。
+7. `managedApps` 加入该包；安装开始时包名已放进进程内 `PendingInstalls`，安装结束后移除。
 
 本地 APK 的临时文件在安装结束（成功或失败）后立即删除，不留副本；安装后它作为托管应用出现在列表里，同包名已托管时按更新处理。teksystemd 未连接时直接报错，不暂存。
 
@@ -79,16 +79,15 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 1. `systemd.mdmRemove` 从两个库删除记录；
 2. `systemd.uninstall` 由 teksystemd 通过 PackageManager 删除包；
 3. 广播 `MdmRefeshServiceData`；
-4. `managedApps` 移除该包；launcher 同步按包名删除所有 `userId` 的行（不依赖登录态，库/行不存在视为成功）。
+4. `managedApps` 移除该包。
 
 ## 桌面隐藏
 
-tekit 安装的 App 不出现在 OEM 桌面（`com.android.iflylauncher3` 的桌面）：
+tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
 
-- App 持有 OEM 登录 provider 的 `ContentObserver`；登录用户变化时向 teksystemd 拉取最新登录态（teksystemd 现场读取，不缓存），并对新 `userId` 全量写入 `managedApps` 的隐藏行（有则更新、无则插入，`id` 稳定）。
-- `managedApps` 增加时对当前用户尽力插入一行；`managedApps` 减少（卸载或校正丢弃）时按包名删除所有用户的行。
-- 每次 daemon 可用（连接建立或 tekrootd 被替换）后重新拉登录态并全量 ensure，作为崩溃、重启、自更新交接和 launcher 库缺失时的兜底。
-- launcher 包或数据库不存在时隐藏无法生效，App 只记录日志，不影响安装/卸载。
+- appnetwork 的 MITM 在 `POST /mdm/getHidingApps` 响应返回前，把包名注入 `level` 最大的 `AppHideModel`（`hidingFlag=1`、`appName=""`）；`data` 为空时新建 `level: 0` 的模型。
+- 注入的包名是 `AppState.managedApps`、进程内 `PendingInstalls` 和 `app.tekit`。`PendingInstalls` 在安装调用发出前加入，`managedApps` 持久化后移除，覆盖 OEM 客户端在 package-added 时发起的请求。
+- 隐藏只依赖这次响应重写；launcher 数据库与登录态都不参与。VPN/MITM 未运行时响应原样通过。
 
 ## 应用目录
 

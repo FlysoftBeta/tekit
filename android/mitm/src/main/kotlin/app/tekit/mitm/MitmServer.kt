@@ -11,6 +11,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.IOException
 import java.io.OutputStream
@@ -285,6 +286,7 @@ class MitmServer @JvmOverloads constructor(
                 }
                 (if (handled == null) "${action.name} -> passthrough" else action.name) to handled
             }
+            is RouteAction.Rewrite -> action.name to bufferedRewrite(action, client, request, destination, path)
             RouteAction.Passthrough -> "passthrough" to null
         }
         logRequest(request, path, name)
@@ -322,6 +324,64 @@ class MitmServer @JvmOverloads constructor(
             logger.log(Level.WARNING, "MITM relay ${request.host}${request.target} failed", error)
             val reason = error.message ?: error.javaClass.simpleName
             textResponse(502, "Bad Gateway: $reason")
+        }
+    }
+
+    /**
+     * Executes the origin request for a [RouteAction.Rewrite] and applies the rewrite. The origin
+     * answer is buffered because a rewrite needs the complete body.
+     */
+    private fun bufferedRewrite(
+        action: RouteAction.Rewrite,
+        client: Client,
+        request: MitmRequest,
+        destination: HttpUrl,
+        path: String,
+    ): MitmResponse {
+        val origin = try {
+            bufferedOrigin(client, request, destination, path)
+        } catch (error: Exception) {
+            logger.log(Level.WARNING, "MITM rewrite ${action.name} upstream failed", error)
+            val reason = error.message ?: error.javaClass.simpleName
+            return textResponse(502, "Bad Gateway: $reason")
+        }
+        val rewritten = try {
+            action.rewrite(request, origin)
+        } catch (error: Exception) {
+            logger.log(Level.WARNING, "MITM rewrite ${action.name} failed", error)
+            null
+        }
+        return rewritten ?: MitmResponse(origin.status, origin.headers, origin.body)
+    }
+
+    private fun bufferedOrigin(
+        client: Client,
+        request: MitmRequest,
+        destination: HttpUrl,
+        path: String,
+    ): OriginResponse {
+        val relayed = relayedResponse(request, destination, path)
+        if (relayed != null) {
+            val body = ByteArrayOutputStream().also { relayed.writeBodyTo(it) }.toByteArray()
+            return OriginResponse(relayed.status, relayed.headers, body)
+        }
+        val call = upstream.newCall(upstreamRequest(request, destination))
+        if (!client.attach(call)) throw IOException("the MITM client is closed")
+        try {
+            return call.execute().use { response ->
+                val body = if (hasResponseBody(request.method, response.code)) {
+                    response.body.bytes()
+                } else {
+                    emptyBody
+                }
+                OriginResponse(
+                    status = response.code,
+                    headers = response.headers.map { field -> field.first to field.second },
+                    body = body,
+                )
+            }
+        } finally {
+            client.detach()
         }
     }
 

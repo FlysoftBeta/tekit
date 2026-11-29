@@ -69,13 +69,6 @@ object Methods {
      */
     val SystemdIflyLogin = Method("systemd.iflyLogin", Unit.serializer(), IflyLoginState.serializer())
 
-    /** Ensures tekit's managed apps are hidden for one launcher user; rows are updated, not replaced. */
-    val SystemdLauncherEnsure =
-        Method("systemd.launcherEnsure", LauncherEnsureParams.serializer(), LauncherEnsureResult.serializer())
-    /** Deletes a package from every launcher user; a missing database or rows are not an error. */
-    val SystemdLauncherRemove =
-        Method("systemd.launcherRemove", LauncherRemoveParams.serializer(), LauncherRemoveResult.serializer())
-
     val SystemdPermissions =
         Method("systemd.permissions", Unit.serializer(), PermissionSnapshot.serializer())
     /** Re-applies everything the guard can set; returns the resulting snapshot. */

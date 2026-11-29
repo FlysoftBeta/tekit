@@ -298,7 +298,6 @@ internal class RootdClient(
             RootdProtocol.HELPER_FILED -> Role.FILED
             RootdProtocol.HELPER_STORE -> Role.MDMSTORE
             RootdProtocol.HELPER_SERVICE -> Role.MDMSERVICE
-            RootdProtocol.HELPER_LAUNCHER -> Role.LAUNCHER
             else -> throw RpcException(ErrorCode.PROTOCOL, "unknown helper role $role")
         }
 

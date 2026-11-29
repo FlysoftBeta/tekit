@@ -2,8 +2,6 @@ package app.tekit.daemon.helper
 
 import app.tekit.daemon.core.RootdProtocol
 import app.tekit.protocol.ErrorCode
-import app.tekit.protocol.LauncherAppRow
-import app.tekit.protocol.LauncherEnsureResult
 import app.tekit.protocol.MdmAppRow
 import app.tekit.protocol.RpcException
 import java.io.ByteArrayInputStream
@@ -26,11 +24,6 @@ internal object HelperWire {
     const val OP_LIST_ROWS = 1
     const val OP_SYNC = 2
     const val OP_HIDE_PACKAGE = 3
-    const val OP_LAUNCHER_ENSURE = 4
-    const val OP_LAUNCHER_REMOVE = 5
-
-    /** Matches the native helper's launcher row cap (`TK_LAUNCHER_MAX_ROWS`). */
-    const val MAX_LAUNCHER_ROWS = 2048
 
     data class ReplyFrame(val id: Int, val body: ByteArray)
 
@@ -125,46 +118,6 @@ internal object HelperWire {
         val updated = input.readInt()
         if (input.read() != -1) throw IllegalArgumentException("hide reply has trailing bytes")
         return updated
-    }
-
-    /** One launcher ensure: the login user id, then one `packageName`/`appName` pair per row. */
-    fun launcherEnsureBody(userId: String, apps: List<LauncherAppRow>): ByteArray {
-        if (apps.size > MAX_LAUNCHER_ROWS) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "the launcher app list has ${apps.size} rows, the limit is $MAX_LAUNCHER_ROWS",
-            )
-        }
-        val buffer = ByteArrayOutputStream()
-        DataOutputStream(buffer).use { output ->
-            writeString(output, userId)
-            output.writeInt(apps.size)
-            for (app in apps) {
-                writeString(output, app.packageName)
-                writeString(output, app.appName)
-            }
-        }
-        return buffer.toByteArray()
-    }
-
-    fun parseLauncherEnsureReply(body: ByteArray): LauncherEnsureResult {
-        val input = DataInputStream(ByteArrayInputStream(body))
-        val inserted = input.readInt()
-        val updated = input.readInt()
-        if (input.read() != -1) throw IllegalArgumentException("launcher ensure reply has trailing bytes")
-        return LauncherEnsureResult(inserted = inserted, updated = updated)
-    }
-
-    fun launcherRemoveBody(packageName: String): ByteArray =
-        ByteArrayOutputStream().also { buffer ->
-            DataOutputStream(buffer).use { output -> writeString(output, packageName) }
-        }.toByteArray()
-
-    fun parseLauncherRemoveReply(body: ByteArray): Int {
-        val input = DataInputStream(ByteArrayInputStream(body))
-        val deleted = input.readInt()
-        if (input.read() != -1) throw IllegalArgumentException("launcher remove reply has trailing bytes")
-        return deleted
     }
 
     private fun readRow(input: DataInputStream): MdmAppRow = MdmAppRow(

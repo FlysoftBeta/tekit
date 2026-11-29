@@ -18,6 +18,7 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmApp
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
+import app.tekit.vpn.PendingInstalls
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -277,8 +278,13 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
                     busy = available.packageName
                     mutableState.update { it.copy(busy = it.busy + available.packageName) }
                     val installedApp = installed[available.packageName]?.takeIf { available.packageName in managed }
-                    repository.installApk(available, apk.file, installedApp?.label)
-                    addManaged(available.packageName)
+                    PendingInstalls.add(available.packageName)
+                    try {
+                        repository.installApk(available, apk.file, installedApp?.label)
+                        addManaged(available.packageName)
+                    } finally {
+                        PendingInstalls.remove(available.packageName)
+                    }
                     ActionState.Succeeded(
                         app.getString(
                             if (installedApp == null) R.string.apps_installed else R.string.apps_updated,
@@ -314,8 +320,13 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
             val result = try {
                 when (action) {
                     AppAction.INSTALL, AppAction.UPDATE -> {
-                        repository.install(checkNotNull(available), item.installed?.label)
-                        addManaged(item.packageName)
+                        PendingInstalls.add(item.packageName)
+                        try {
+                            repository.install(checkNotNull(available), item.installed?.label)
+                            addManaged(item.packageName)
+                        } finally {
+                            PendingInstalls.remove(item.packageName)
+                        }
                         ActionState.Succeeded(
                             app.getString(
                                 if (action == AppAction.INSTALL) R.string.apps_installed else R.string.apps_updated,

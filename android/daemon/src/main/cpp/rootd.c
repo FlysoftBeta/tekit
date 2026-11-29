@@ -90,8 +90,6 @@ static const char *role_name(uint8_t role) {
             return "mdmstore";
         case TK_ROLE_MDMSERVICE:
             return "mdmservice";
-        case TK_ROLE_LAUNCHER:
-            return "launcher";
         default:
             return "unknown";
     }
@@ -324,8 +322,7 @@ static int read_child_status(int fd, char *err, size_t err_size) {
  * socketpair as stdin/stdout, and the ready pipe reports the post-fork setup status word.
  */
 static int spawn_helper(uint8_t role, uid_t uid, char *err, size_t err_size) {
-    if (role != TK_ROLE_FILED && role != TK_ROLE_MDMSTORE && role != TK_ROLE_MDMSERVICE &&
-        role != TK_ROLE_LAUNCHER) {
+    if (role != TK_ROLE_FILED && role != TK_ROLE_MDMSTORE && role != TK_ROLE_MDMSERVICE) {
         snprintf(err, err_size, "unknown helper role %u", (unsigned)role);
         return TK_ERR_BAD_REQUEST;
     }

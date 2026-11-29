@@ -13,7 +13,7 @@ import java.io.EOFException
  * carry large blobs (files, helper frames) use the same frame as everything else.
  */
 internal object RootdProtocol {
-    const val VERSION = 3
+    const val VERSION = 4
 
     /** tekrootd rejects inbound frames above 1 MiB; replies may carry an 8 MiB helper result. */
     const val MAX_REQUEST = 1 shl 20
@@ -37,7 +37,6 @@ internal object RootdProtocol {
     const val HELPER_FILED = 0
     const val HELPER_STORE = 1
     const val HELPER_SERVICE = 2
-    const val HELPER_LAUNCHER = 3
 
     const val FILE_WRITE = 0
     const val FILE_READ = 1

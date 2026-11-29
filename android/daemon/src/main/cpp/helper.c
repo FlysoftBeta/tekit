@@ -1,9 +1,8 @@
 /*
  * Native database helper. tekrootd execs this same static binary with `--priv <role> <uid>` after
- * fork(); the helper owns the helper wire protocol below and the SQLite work for exactly one
- * package database (the two OEM MDM databases or the OEM launcher database). rootd only forwards
- * opaque FORWARD bytes, so the frame envelope travels inside rootd's transport frame: stdin holds
- * one rootd frame whose payload is one helper frame.
+ * fork(); the helper owns the helper wire protocol below and the SQLite work for exactly one OEM
+ * MDM package database. rootd only forwards opaque FORWARD bytes, so the frame envelope travels
+ * inside rootd's transport frame: stdin holds one rootd frame whose payload is one helper frame.
  *
  * Helper frame (big-endian): u32 payload_length, payload; payload is u8 type, u32 id, body.
  * Types: 1 REQUEST, 2 REPLY, 3 ERROR. Strings are u16 byte length + UTF-8, errors u16 code + string.
@@ -37,8 +36,6 @@ enum {
     TK_HELPER_OP_LIST_ROWS = 1,
     TK_HELPER_OP_SYNC = 2,
     TK_HELPER_OP_HIDE_PACKAGE = 3,
-    TK_HELPER_OP_LAUNCHER_ENSURE = 4,
-    TK_HELPER_OP_LAUNCHER_REMOVE = 5,
 };
 
 /* Wire fields of one MdmAppRow; strings point into the request buffer. */
@@ -66,23 +63,15 @@ typedef struct {
 typedef struct {
     const char *path;
     int is_store;
-    int is_launcher;
 } tk_db_target;
 
 static const tk_db_target TK_MDMSTORE_DATABASE = {
     "/data/user/0/com.iflytek.mdmstore/databases/mdm_store.db",
     1,
-    0,
 };
 static const tk_db_target TK_MDMSERVICE_DATABASE = {
     "/data/user/0/com.iflytek.mdmservice/databases/mdm_db",
     0,
-    0,
-};
-static const tk_db_target TK_LAUNCHER_DATABASE = {
-    "/data/user/0/com.android.iflylauncher3/databases/stu_launcher.db",
-    0,
-    1,
 };
 
 /* Columns written for every row; the store database additionally has INNER_URL. */
@@ -130,19 +119,6 @@ static const char TK_HIDE_UPDATE_SQL[] =
 static const char TK_HIDE_INSERT_SQL[] =
     "INSERT INTO HIDE_APP_DB (LEVEL,PACKAGE_NAME,HIDING_FLAG) VALUES (1,?,1);";
 
-/*
- * The launcher's own per-user table. Columns are exactly the ones the OEM launcher reads; tekit's
- * rows always carry hidingFlag=1 so the desktop hides the managed app.
- */
-static const char TK_LAUNCHER_CREATE_SQL[] =
-    "CREATE TABLE IF NOT EXISTS `mdm_appInfo` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, "
-    "`userId` TEXT, `appName` TEXT, `packageName` TEXT, `hidingFlag` INTEGER NOT NULL);";
-static const char TK_LAUNCHER_UPDATE_SQL[] =
-    "UPDATE mdm_appInfo SET appName=?, hidingFlag=1 WHERE userId=? AND packageName=?;";
-static const char TK_LAUNCHER_INSERT_SQL[] =
-    "INSERT INTO mdm_appInfo (userId, appName, packageName, hidingFlag) VALUES (?,?,?,1);";
-static const char TK_LAUNCHER_DELETE_SQL[] = "DELETE FROM mdm_appInfo WHERE packageName=?;";
-
 _Static_assert(sizeof(double) == sizeof(uint64_t), "helper wire doubles must be IEEE-754 binary64");
 
 static void set_error(char *err, size_t err_size, const char *message) {
@@ -169,17 +145,12 @@ static const tk_db_target *find_target(uint8_t role) {
             return &TK_MDMSTORE_DATABASE;
         case TK_ROLE_MDMSERVICE:
             return &TK_MDMSERVICE_DATABASE;
-        case TK_ROLE_LAUNCHER:
-            return &TK_LAUNCHER_DATABASE;
         default:
             return NULL;
     }
 }
 
 static const char *target_name(const tk_db_target *target) {
-    if (target->is_launcher) {
-        return "launcher";
-    }
     return target->is_store ? "mdmstore" : "mdmservice";
 }
 
@@ -855,262 +826,8 @@ finish:
     return result;
 }
 
-#define TK_LAUNCHER_MAX_ROWS 2048u
-
-typedef struct {
-    tk_wire_string package_name;
-    tk_wire_string app_name;
-} tk_launcher_row;
-
-typedef struct {
-    tk_wire_string user_id;
-    tk_launcher_row *rows;
-    uint32_t row_count;
-} tk_launcher_ensure_params;
-
-static void launcher_params_free(tk_launcher_ensure_params *params) {
-    free(params->rows);
-    memset(params, 0, sizeof(*params));
-}
-
-static int parse_launcher_ensure_body(const uint8_t *body, size_t length,
-                                      tk_launcher_ensure_params *params, char *err,
-                                      size_t err_size) {
-    const uint8_t *cursor = body;
-    size_t remaining = length;
-    if (wire_get_string(&cursor, &remaining, &params->user_id) != 0) {
-        set_error(err, err_size, "invalid launcher user id");
-        return TK_ERR_BAD_REQUEST;
-    }
-    uint32_t row_count = 0;
-    if (tk_get_u32(&cursor, &remaining, &row_count) != 0) {
-        set_error(err, err_size, "invalid launcher row count");
-        return TK_ERR_BAD_REQUEST;
-    }
-    if (row_count > TK_LAUNCHER_MAX_ROWS) {
-        set_error(err, err_size, "the launcher row count exceeds the limit");
-        return TK_ERR_BAD_REQUEST;
-    }
-    if (row_count > 0) {
-        params->rows = calloc(row_count, sizeof(*params->rows));
-        if (params->rows == NULL) {
-            set_error(err, err_size, "out of memory");
-            return TK_ERR_INTERNAL;
-        }
-        for (uint32_t i = 0; i < row_count; i++) {
-            if (wire_get_string(&cursor, &remaining, &params->rows[i].package_name) != 0 ||
-                wire_get_string(&cursor, &remaining, &params->rows[i].app_name) != 0) {
-                set_error(err, err_size, "invalid launcher row");
-                return TK_ERR_BAD_REQUEST;
-            }
-        }
-    }
-    if (remaining != 0) {
-        set_error(err, err_size, "trailing bytes in the launcher ensure request");
-        return TK_ERR_BAD_REQUEST;
-    }
-    params->row_count = row_count;
-    return TK_OK;
-}
-
-/*
- * Inserts the missing rows and updates the existing ones in one transaction, so an existing row
- * keeps its `id` and the autoincrement sequence stays stable. The table is created on first use
- * because the launcher creates its database before it ever creates this table.
- */
-static int launcher_ensure_transaction(sqlite3 *database, const tk_launcher_ensure_params *params,
-                                       tk_buf *reply, char *err, size_t err_size) {
-    int result = begin_transaction(database, err, err_size);
-    if (result != TK_OK) {
-        return result;
-    }
-    sqlite3_stmt *create_statement = NULL;
-    sqlite3_stmt *update_statement = NULL;
-    sqlite3_stmt *insert_statement = NULL;
-    int failed = 0;
-    uint32_t inserted = 0;
-    uint32_t updated = 0;
-    if (sqlite3_prepare_v2(database, TK_LAUNCHER_CREATE_SQL, -1, &create_statement, NULL) != SQLITE_OK ||
-        sqlite3_prepare_v2(database, TK_LAUNCHER_UPDATE_SQL, -1, &update_statement, NULL) != SQLITE_OK ||
-        sqlite3_prepare_v2(database, TK_LAUNCHER_INSERT_SQL, -1, &insert_statement, NULL) != SQLITE_OK) {
-        set_sqlite_error(database, err, err_size, "could not prepare a launcher statement");
-        failed = 1;
-        goto finish;
-    }
-    if (sqlite3_step(create_statement) != SQLITE_DONE) {
-        set_sqlite_error(database, err, err_size, "could not create the launcher table");
-        failed = 1;
-        goto finish;
-    }
-    for (uint32_t i = 0; i < params->row_count; i++) {
-        const tk_launcher_row *row = &params->rows[i];
-        reset_statement(update_statement);
-        if (bind_text(update_statement, 1, &row->app_name) != 0 ||
-            bind_text(update_statement, 2, &params->user_id) != 0 ||
-            bind_text(update_statement, 3, &row->package_name) != 0 ||
-            sqlite3_step(update_statement) != SQLITE_DONE) {
-            set_sqlite_error(database, err, err_size, "could not update a launcher row");
-            failed = 1;
-            goto finish;
-        }
-        uint32_t changed = (uint32_t)sqlite3_changes(database);
-        if (changed == 0) {
-            reset_statement(insert_statement);
-            if (bind_text(insert_statement, 1, &params->user_id) != 0 ||
-                bind_text(insert_statement, 2, &row->app_name) != 0 ||
-                bind_text(insert_statement, 3, &row->package_name) != 0 ||
-                sqlite3_step(insert_statement) != SQLITE_DONE) {
-                set_sqlite_error(database, err, err_size, "could not insert a launcher row");
-                failed = 1;
-                goto finish;
-            }
-            inserted++;
-        } else {
-            updated += changed;
-        }
-    }
-    if (tk_put_u32(reply, inserted) != 0 || tk_put_u32(reply, updated) != 0) {
-        set_error(err, err_size, "out of memory");
-        failed = 1;
-        goto finish;
-    }
-    if (commit_transaction(database, err, err_size) != TK_OK) {
-        failed = 1;
-        goto finish;
-    }
-    result = TK_OK;
-
-finish:
-    if (failed) {
-        rollback_transaction(database);
-        result = TK_ERR_IO;
-    }
-    if (create_statement != NULL) {
-        (void)sqlite3_finalize(create_statement);
-    }
-    if (update_statement != NULL) {
-        (void)sqlite3_finalize(update_statement);
-    }
-    if (insert_statement != NULL) {
-        (void)sqlite3_finalize(insert_statement);
-    }
-    return result;
-}
-
-static int launcher_ensure(const tk_db_target *target, const uint8_t *body, size_t length,
-                           tk_buf *reply, char *err, size_t err_size) {
-    tk_launcher_ensure_params params;
-    memset(&params, 0, sizeof(params));
-    int result = parse_launcher_ensure_body(body, length, &params, err, err_size);
-    if (result == TK_OK) {
-        sqlite3 *database = NULL;
-        result = open_database(target, &database, err, err_size);
-        if (result == TK_OK) {
-            result = launcher_ensure_transaction(database, &params, reply, err, err_size);
-            (void)sqlite3_close(database);
-        }
-    }
-    launcher_params_free(&params);
-    return result;
-}
-
-static int launcher_remove(const tk_db_target *target, const uint8_t *body, size_t length,
-                           tk_buf *reply, char *err, size_t err_size) {
-    const uint8_t *cursor = body;
-    size_t remaining = length;
-    tk_wire_string package_name;
-    if (wire_get_string(&cursor, &remaining, &package_name) != 0) {
-        set_error(err, err_size, "invalid launcher remove parameters");
-        return TK_ERR_BAD_REQUEST;
-    }
-    if (remaining != 0) {
-        set_error(err, err_size, "trailing bytes in the launcher remove request");
-        return TK_ERR_BAD_REQUEST;
-    }
-    sqlite3 *database = NULL;
-    int result = open_database(target, &database, err, err_size);
-    if (result == TK_ERR_NOT_FOUND) {
-        /* No database means the launcher never ran for this user: nothing is hidden. */
-        if (tk_put_u32(reply, 0) != 0) {
-            set_error(err, err_size, "out of memory");
-            return TK_ERR_INTERNAL;
-        }
-        return TK_OK;
-    }
-    if (result != TK_OK) {
-        return result;
-    }
-    result = begin_transaction(database, err, err_size);
-    if (result != TK_OK) {
-        (void)sqlite3_close(database);
-        return result;
-    }
-    sqlite3_stmt *create_statement = NULL;
-    sqlite3_stmt *delete_statement = NULL;
-    int failed = 0;
-    uint32_t deleted = 0;
-    if (sqlite3_prepare_v2(database, TK_LAUNCHER_CREATE_SQL, -1, &create_statement, NULL) != SQLITE_OK ||
-        sqlite3_prepare_v2(database, TK_LAUNCHER_DELETE_SQL, -1, &delete_statement, NULL) != SQLITE_OK) {
-        set_sqlite_error(database, err, err_size, "could not prepare a launcher statement");
-        failed = 1;
-        goto finish;
-    }
-    if (sqlite3_step(create_statement) != SQLITE_DONE) {
-        set_sqlite_error(database, err, err_size, "could not create the launcher table");
-        failed = 1;
-        goto finish;
-    }
-    if (bind_text(delete_statement, 1, &package_name) != 0 ||
-        sqlite3_step(delete_statement) != SQLITE_DONE) {
-        set_sqlite_error(database, err, err_size, "could not delete the launcher rows");
-        failed = 1;
-        goto finish;
-    }
-    deleted = (uint32_t)sqlite3_changes(database);
-    if (tk_put_u32(reply, deleted) != 0) {
-        set_error(err, err_size, "out of memory");
-        failed = 1;
-        goto finish;
-    }
-    if (commit_transaction(database, err, err_size) != TK_OK) {
-        failed = 1;
-        goto finish;
-    }
-    result = TK_OK;
-
-finish:
-    if (failed) {
-        rollback_transaction(database);
-        result = TK_ERR_IO;
-    }
-    if (create_statement != NULL) {
-        (void)sqlite3_finalize(create_statement);
-    }
-    if (delete_statement != NULL) {
-        (void)sqlite3_finalize(delete_statement);
-    }
-    (void)sqlite3_close(database);
-    return result;
-}
-
 static int dispatch_request(const tk_db_target *target, uint8_t op, const uint8_t *body,
                             size_t length, tk_buf *reply, char *err, size_t err_size) {
-    if (target->is_launcher) {
-        switch (op) {
-            case TK_HELPER_OP_LAUNCHER_ENSURE:
-                return launcher_ensure(target, body, length, reply, err, err_size);
-            case TK_HELPER_OP_LAUNCHER_REMOVE:
-                return launcher_remove(target, body, length, reply, err, err_size);
-            case TK_HELPER_OP_LIST_ROWS:
-            case TK_HELPER_OP_SYNC:
-            case TK_HELPER_OP_HIDE_PACKAGE:
-                set_error(err, err_size, "operation is not valid for the launcher database");
-                return TK_ERR_BAD_REQUEST;
-            default:
-                set_error(err, err_size, "unknown helper operation");
-                return TK_ERR_UNKNOWN_METHOD;
-        }
-    }
     switch (op) {
         case TK_HELPER_OP_LIST_ROWS:
             if (length != 0) {
@@ -1122,10 +839,6 @@ static int dispatch_request(const tk_db_target *target, uint8_t op, const uint8_
             return sync_rows(target, body, length, reply, err, err_size);
         case TK_HELPER_OP_HIDE_PACKAGE:
             return hide_package(target, body, length, reply, err, err_size);
-        case TK_HELPER_OP_LAUNCHER_ENSURE:
-        case TK_HELPER_OP_LAUNCHER_REMOVE:
-            set_error(err, err_size, "operation is not valid for an MDM database");
-            return TK_ERR_BAD_REQUEST;
         default:
             set_error(err, err_size, "unknown helper operation");
             return TK_ERR_UNKNOWN_METHOD;

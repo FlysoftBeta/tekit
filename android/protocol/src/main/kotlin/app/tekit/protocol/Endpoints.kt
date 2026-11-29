@@ -84,10 +84,6 @@ object Endpoints {
     const val MDM_STORE_PACKAGE = "com.iflytek.mdmstore"
     const val MDM_SERVICE_PACKAGE = "com.iflytek.mdmservice"
 
-    /** OEM launcher whose per-user `mdm_appInfo` table decides what the desktop shows. */
-    const val LAUNCHER_PACKAGE = "com.android.iflylauncher3"
-    const val LAUNCHER_DB = "/data/user/0/$LAUNCHER_PACKAGE/databases/stu_launcher.db"
-
     /**
      * The OEM login provider. teksystemd reads the file on demand; the App only watches the URI to
      * notice a user switch.

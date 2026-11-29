@@ -8,34 +8,33 @@ tekit 是一个 Android 设备管理与玩机工具箱：Jetpack Compose App、�
 
 | 组件 | 运行位置 | 身份 | 职责 |
 | --- | --- | --- | --- |
-| App | Android，应用 UID | 普通应用 | Compose UI、混合应用列表与 tekit 托管清单、VPN/MITM 网络模块与进程内 passthrough、OEM 登录态观察与桌面隐藏同步、权限页/运行状态修复、自更新入口、silentInstall/卸载 |
-| `teksystemd` | `app_process`，uid 1000 | 由工程模式 shell 启动，启动后迁出工程模式 App 的进程 cgroup | 系统侧决策中心：所有 Android 权限操作、App 桥、OEM 登录态读取、部署（tekboot）、运行期（tekdaemon）、MDM/launcher 编排、应用列表落库、自更新 |
+| App | Android，应用 UID | 普通应用 | Compose UI、混合应用列表与 tekit 托管清单、VPN/MITM 网络模块与进程内 passthrough、桌面隐藏响应重写、权限页/运行状态修复、自更新入口、silentInstall/卸载 |
+| `teksystemd` | `app_process`，uid 1000 | 由工程模式 shell 启动，启动后迁出工程模式 App 的进程 cgroup | 系统侧决策中心：所有 Android 权限操作、App 桥、OEM 登录态读取、部署（tekboot）、运行期（tekdaemon）、MDM 编排、应用列表落库、自更新 |
 | `teksystemd` entry: `tekboot` | 同上 | 同上 | 部署期：网络校验、写 MDM、触发安装、启动 App、等待交接 |
-| `teksystemd` entry: `tekdaemon` | 同上 | 同上 | 运行期：无状态决策（状态在 App）、权限守卫、MDM/launcher/列表/更新服务 |
+| `teksystemd` entry: `tekdaemon` | 同上 | 同上 | 运行期：无状态决策（状态在 App）、权限守卫、MDM/列表/更新服务 |
 | `tekrootd` | 静态 C，uid 0 | 由 teksystemd 经 `cmd_skt` 拉起，启动后迁出命令服务的进程 cgroup 并 `setsid()` 脱离其会话 | 唯一 root 锚点：长期驻留、控制 socket（只接受 uid 1000 的 teksystemd）、fork 子进程；**只做文件/DAC 工作** |
 | `tekadbd` | `app_process`，uid 2000 | installer 用 `adb shell` 启动 | bootstrap 专用：用 Accessibility API（UiAutomation）驱动工程模式 UI，把 `teksystemd boot` 送进 Adb Shell |
 | `tekfiled` | 静态 C，uid 2000 | tekrootd fork | `/data/local/tmp/tekit` 下的文件操作（teksystemd 无权直接写） |
 | `tekmdmstored` | `tekrootd` 自身 fork+setuid，mdmstore UID | 同一静态二进制 `--priv 1 <uid>` | `mdm_store.db`：`APP_INFO`、`HIDE_APP_DB`（SQLite 直接链入 C） |
 | `tekmdmserviced` | `tekrootd` 自身 fork+setuid，mdmservice UID | 同一静态二进制 `--priv 2 <uid>` | `mdm_db`：`APP_INFO`（SQLite 直接链入 C） |
-| `teklauncherd` | `tekrootd` 自身 fork+setuid，iflylauncher3 UID | 同一静态二进制 `--priv 3 <uid>` | `stu_launcher.db`：`mdm_appInfo`（SQLite 直接链入 C） |
 | boot installer | host Node.js | — | 首次部署：推文件、写部署记录、启动 tekadbd、轮询状态 |
 | boot network | host Node.js | — | bootstrap 期间的 MDM mock/reject、Tekit 私有接口（无状态） |
-| VPN/MITM（appnetwork） | App 进程 | — | 整机 VPN；MDM mock/reject；MITM 上游优先经 bootnetwork passthrough；App 自己请求的进程内 passthrough 端口；本地 Tekit 私有 status |
+| VPN/MITM（appnetwork） | App 进程 | — | 整机 VPN；MDM mock/reject；`getHidingApps` 响应重写；MITM 上游优先经 bootnetwork passthrough；App 自己请求的进程内 passthrough 端口；本地 Tekit 私有 status |
 | catalog | host Node.js | — | 独立第三方应用源；可为空 |
 
-`tekmdmstored` / `tekmdmserviced` / `teklauncherd` 是协议里的角色名；三者由 `tekrootd` fork 后 exec 同一静态二进制，
+`tekmdmstored` / `tekmdmserviced` 是协议里的角色名；两者由 `tekrootd` fork 后 exec 同一静态二进制，
 没有单独修改进程名，`ps` 中显示为 `tekrootd`。
 
 teksystemd 与 tekrootd 都从别人的进程派生：teksystemd 由工程模式 App（sharedUserId=system）的 Adb Shell 执行，tekrootd 由 init 服务 `cmd_services` 执行。Android 按进程 cgroup（`uid_<uid>/pid_<pid>`）整组杀进程：AMS force-stop 一个包时杀它进程的整组，init 停止服务时杀服务的整组，cached app freezer 也按组冻结；`setsid()` 不改变 cgroup。所以两者启动时各自读 `/proc/self/cgroup` 与 `/proc/self/mountinfo`，对每个末级为 `pid_<n>` 的层级（cgroup v2 的 `/sys/fs/cgroup/…`，v1 的 `/acct`、`/dev/memcg` 等），在同一 `uid_<uid>` 目录下建以自己进程名命名的组（`teksystemd`、`tekrootd`）并把自己的 pid 写进它的 `cgroup.procs`。这些目录属主是 system，uid 1000 与 root 都可写，普通应用 UID 不行。迁移失败只记日志（`teksystemd` / `tekrootd` tag）并继续运行，此时进程会随原组被杀或冻结。teksystemd 派生的进程（自更新拉起的新 teksystemd、tekrootd 的 helper 子进程）直接继承迁出后的组。
 
 ```text
 installer(adb) ──push/start── tekadbd(uid2000) ──accessibility── 工程模式 UI ──shell── tekboot(uid1000)
-tekboot ──file/DAC── tekrootd(uid0) ──fork/setuid── tekfiled / tekmdmstored / tekmdmserviced / teklauncherd
-App ──Binder── tekdaemon(uid1000) ──同上── MDM 库 / launcher 库 / 文件
-App ──VpnService── mihomo ── MITM（mock/reject；passthrough 经 bootnetwork） / 进程内 passthrough 端口
+tekboot ──file/DAC── tekrootd(uid0) ──fork/setuid── tekfiled / tekmdmstored / tekmdmserviced
+App ──Binder── tekdaemon(uid1000) ──同上── MDM 库 / 文件
+App ──VpnService── mihomo ── MITM（mock/reject/隐藏响应重写；passthrough 经 bootnetwork） / 进程内 passthrough 端口
 ```
 
-登录态由 teksystemd 从 OEM 登录 provider 现场读取（不缓存）；App 只注册 `ContentObserver`，用户切换时拉取新状态并给新 `userId` 全量写 launcher 库。
+登录态由 teksystemd 从 OEM 登录 provider 现场读取（不缓存），用于应用列表查询；桌面隐藏不需要登录态。
 
 ## 权限归属
 
@@ -47,7 +46,7 @@ App ──VpnService── mihomo ── MITM（mock/reject；passthrough 经 bo
   - 系统最近任务的读取、切换与移除（dock 使用）
   - OEM 登录 provider 的现场读取（external `IContentProvider.openAssetFile`，不缓存）
   - 广播（含 OEM silent install 通知与白名单刷新；App 自己不发 OEM 广播）、启动 App（`/system/bin/am start -W`）、重启设备
-- **tekrootd 只做文件/DAC**：FILE 操作、fork/setuid 出 filed、MDM helper 与 launcher helper、透明转发 helper 帧、SHUTDOWN。它不调用任何 Android 系统服务，也不执行 `settings/appops/am/reboot`。
+- **tekrootd 只做文件/DAC**：FILE 操作、fork/setuid 出 filed 与 MDM helper、透明转发 helper 帧、SHUTDOWN。它不调用任何 Android 系统服务，也不执行 `settings/appops/am/reboot`。
 - tekadbd 使用 shell UID 只做无障碍驱动与 `am start` 工程模式，不做权限写操作。
 
 ## 部署目录
@@ -106,8 +105,8 @@ App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单�
 - PackageManager 只用于查询 `managedApps` 里的包是否仍存在、实际安装版本、名称和图标；不存在的条目在刷新时清理。
 - 已安装且可用 versionCode 更高时同时显示“更新”和“卸载”；没有更高版本时只显示“卸载”。未托管的可用条目显示“安装”。
 - “更新应用列表”按钮：App 向 teksystemd 现场拉取 OEM 登录态（`userInfo.id`、`classInfo[0]` 的 `schoolId/id`），用编译进来的 OEM SDK 凭据构造 `queryApplicationByConditionV7` 请求（业务 `sign`/`timeStamp` 表单字段 + `S-Auth-*` 验签头），POST 到进程内 passthrough 端口；该端口有 bootnetwork 时走其 WebSocket `passthrough` 取真实源站响应，没有 bootnetwork 时由 App 网络模块直连源站，bootnetwork 存在但转发失败时报错、不回退直连。响应归一化后 gzip 上传给 tekdaemon，tekdaemon 返回按包名的增量计划；用户在确认对话框里勾选要应用的条目（黑名单包的条目默认不勾选、排在最后）后，tekdaemon 按所选条目写入（两个库各一个 SQLite 事务），保留 tekit 自己的条目与 `managedApps` 的条目，然后广播刷新。该操作不改变 App 的托管清单；没有可用登录态时提示无法查询。
-- 卸载按钮：从 MDM 移除记录、调用 `systemd.uninstall`（teksystemd 用 PackageManager 删除包）并从 launcher 库按包名删除所有用户的行，成功后从 `managedApps` 移除。
-- 桌面隐藏：tekit 安装的 App 不在 OEM 桌面显示。launcher 的 `mdm_appInfo` 由 `teklauncherd` 写入：登录用户变化时对新 `userId` 全量写入 `managedApps`（有则更新、无则插入，保 `id` 稳定）；新增 App 时为当前用户尽力插入一行；卸载时只按包名删除所有 `userId` 的行。App 持有 OEM 登录 provider 的 `ContentObserver`，teksystemd 每次现场读取登录态（不缓存）。
+- 卸载按钮：从 MDM 移除记录、调用 `systemd.uninstall`（teksystemd 用 PackageManager 删除包），成功后从 `managedApps` 移除。
+- 桌面隐藏：tekit 安装的 App 和 tekit 自身不在 OEM 桌面显示。appnetwork 的 MITM 在 `POST /mdm/getHidingApps` 返回前重写响应：取 `level` 最大的 `AppHideModel`，把 `managedApps`、`PendingInstalls` 与 `app.tekit` 加入它的 `appHide`（`hidingFlag=1`、`appName=""`）。安装开始时先把包名放进进程内 `PendingInstalls`，`managedApps` 持久化后移除，所以 package-added 触发的请求也能命中新包。桌面隐藏不依赖 launcher 数据库，也不需要登录态。
 
 ## network 模块
 
@@ -116,6 +115,7 @@ App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单�
   - `WS /passthrough`（bootnetwork）：客户端帧 `{id,method,url,headers,bodyBase64}` → 原样请求源站 → `{id,status,headers,bodyBase64}`（`protocol.PassthroughRequest/Response`）。只转发到 `api.changyan.com`，其他 host 回 502。bootnetwork 无状态，只用于“绕过它的 mock 逻辑取真实数据”。
 - bootnetwork 固定 mock（可逐项开关，`application/json;charset=utf-8`）：teamanage/user/dev/wob/appsite 五个端点；`queryApplicationByConditionV7` 一律 403 且不记录任何内容。
 - appnetwork（App MITM）提供同样的 mock（App 设置开关）与同路径 `status`（role=device）。
+- appnetwork 的 `POST /mdm/getHidingApps` 是 `Rewrite` 路由：先经 MITM 的上游（relay 或直连）取原响应，再把 `managedApps + PendingInstalls + app.tekit` 注入 `level` 最大的 `appHide`；`data` 为空时新建 `level: 0` 的 `AppHideModel`。支持 identity/gzip，其他编码原样通过。
 - MITM 的 passthrough 上游：探测到 bootnetwork 时对 `api.changyan.com` 的透传请求经其 WebSocket `passthrough` 转发（失败回 502，不回退直连）；没有 bootnetwork 时直接请求源站。App 自己发出的 MDM API 请求走进程内专用 passthrough 端口，规则相同且不经过 MITM 路由/mock，因此 App 本地 mock 开关不会被 bootnetwork 再处理一次。
 
 ## 自更新

@@ -364,6 +364,84 @@ class MitmServerTest {
     }
 
     @Test
+    fun rewriteRouteBuffersAndRewritesTheDirectOriginAnswer() {
+        MockWebServer().use { origin ->
+            origin.start(InetAddress.getByName("127.0.0.1"), 0)
+            origin.enqueue(
+                MockResponse.Builder()
+                    .addHeader("Content-Type", "application/json")
+                    .body("""{"data":[{"appHide":[],"level":1,"class":"m"}],"status":"200"}""")
+                    .build(),
+            )
+            val routes = RouteTable(
+                listOf(
+                    Route(
+                        "api.changyan.com",
+                        HidingApps.PATH,
+                        RouteAction.Rewrite("getHidingApps") { request, response ->
+                            HidingApps.rewrite(request, response, listOf("com.example.a"))
+                        },
+                    ),
+                ),
+            )
+            val upstream = OkHttpClient.Builder()
+                .dns { listOf(InetAddress.getByName("127.0.0.1")) }
+                .build()
+            MitmServer(routes, TestMitm.certs, TestMitm.defaultCert, upstream = upstream).use { server ->
+                tunnel(server.start(), "api.changyan.com:${origin.port}") { client ->
+                    client.send(
+                        "POST ${HidingApps.PATH} HTTP/1.1\r\n" +
+                            "Host: api.changyan.com:${origin.port}\r\nContent-Length: 0\r\n\r\n",
+                    )
+                    val response = BufferedInputStream(client.getInputStream()).readResponse()
+                    assertEquals(200, response.status)
+                    assertTrue(response.body.contains("\"app.tekit\""))
+                    assertTrue(response.body.contains("\"com.example.a\""))
+                }
+            }
+            val request = checkNotNull(origin.takeRequest(5, TimeUnit.SECONDS))
+            assertEquals(HidingApps.PATH, request.target)
+        }
+    }
+
+    @Test
+    fun rewriteRouteRewritesTheRelayedAnswer() {
+        val routes = RouteTable(
+            listOf(
+                Route(
+                    "api.changyan.com",
+                    HidingApps.PATH,
+                    RouteAction.Rewrite("getHidingApps") { request, response ->
+                        HidingApps.rewrite(request, response, listOf("com.example.a"))
+                    },
+                ),
+            ),
+        )
+        var relayed = false
+        val relay = MitmRelay { _, _, _, _ ->
+            relayed = true
+            MitmResponse(
+                200,
+                listOf("Content-Type" to "application/json"),
+                """{"data":[{"appHide":[],"level":4,"class":"m"}],"status":"200"}""".toByteArray(),
+            )
+        }
+        relayServer(routes, relay).use { server ->
+            tunnel(server.start(), "api.changyan.com:443") { client ->
+                client.send(
+                    "POST ${HidingApps.PATH} HTTP/1.1\r\n" +
+                        "Host: api.changyan.com\r\nContent-Length: 0\r\n\r\n",
+                )
+                val response = BufferedInputStream(client.getInputStream()).readResponse()
+                assertEquals(200, response.status)
+                assertTrue(response.body.contains("\"app.tekit\""))
+                assertTrue(response.body.contains("\"com.example.a\""))
+            }
+        }
+        assertTrue(relayed)
+    }
+
+    @Test
     fun relayResponseWinsOverTheOrigin() {
         MockWebServer().use { origin ->
             origin.start(InetAddress.getByName("127.0.0.1"), 0)
@@ -456,12 +534,14 @@ class MitmServerTest {
         }
     }
 
-    private fun relayServer(relay: MitmRelay): MitmServer {
+    private fun relayServer(relay: MitmRelay): MitmServer = relayServer(RouteTable(emptyList()), relay)
+
+    private fun relayServer(routes: RouteTable, relay: MitmRelay): MitmServer {
         val upstream = OkHttpClient.Builder()
             .dns { listOf(InetAddress.getByName("127.0.0.1")) }
             .build()
         return MitmServer(
-            RouteTable(emptyList()),
+            routes,
             TestMitm.certs,
             TestMitm.defaultCert,
             upstream = upstream,

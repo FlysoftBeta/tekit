@@ -10,8 +10,7 @@
  * (the other end of the socketpair rootd forwards opaque FORWARD frames over) and writes one OEM
  * SQLite database directly.
  *
- * role is 1 (mdmstore), 2 (mdmservice) or 3 (launcher); uid is the package UID the process already
- * runs as.
+ * role is 1 (mdmstore) or 2 (mdmservice); uid is the package UID the process already runs as.
  */
 int helper_main(uint8_t role, uid_t uid);
 

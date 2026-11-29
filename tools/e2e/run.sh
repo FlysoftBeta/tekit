@@ -261,8 +261,6 @@ test_method SystemdTest systemd12PingIdentifiesTheDaemonProcess
 result 3 "$?" "ping identifies teksystemd (systemd12PingIdentifiesTheDaemonProcess.log)"
 test_method SystemdTest systemd17DeployStateIsAbsentOnAPlainDaemon
 result 4 "$?" "a plain daemon has no deployment record (systemd17DeployStateIsAbsentOnAPlainDaemon.log)"
-test_method SystemdTest systemd18LauncherRemoveIsNoopWithoutLauncher
-result 14 "$?" "launcher cleanup is a no-op when the OEM launcher is absent (systemd18LauncherRemoveIsNoopWithoutLauncher.log)"
 test_method SystemdTest systemd13RecentTasksFollowTheSystem
 result 12 "$?" "systemd lists, starts and removes recent tasks (systemd13RecentTasksFollowTheSystem.log)"
 

@@ -50,11 +50,13 @@ object BuiltinMitm {
     fun routes(
         mocks: () -> MockToggles = { MockToggles() },
         mockBody: (String) -> String? = { null },
+        managedPackages: () -> List<String> = { emptyList() },
     ): RouteTable = RouteTable(
         buildList {
             addAll(mdmControlRoutes)
             // The OEM app-list query is never answered on the device.
             add(Route(MDM_HOST, QUERY_APPLICATION_PATH, RouteAction.Reject))
+            add(hidingAppsRoute(managedPackages))
             add(statusRoute())
             addAll(mockRoutes(mocks, mockBody))
             add(Route("dcp.changyan.com", "/dcp-upload/upload", RouteAction.Mock(200, JSON, BIGDATA_OK)))
@@ -71,11 +73,12 @@ object BuiltinMitm {
         files: ApkFiles,
         mocks: () -> MockToggles = { MockToggles() },
         mockBody: (String) -> String? = { null },
+        managedPackages: () -> List<String> = { emptyList() },
     ): RouteTable {
         if (host.isBlank() || !prefix.startsWith('/') || !prefix.endsWith('/')) {
             throw RpcException(ErrorCode.BAD_REQUEST, "invalid APK route: $host$prefix")
         }
-        return RouteTable(routes(mocks, mockBody).routes + apkRoute(host, prefix, files))
+        return RouteTable(routes(mocks, mockBody, managedPackages).routes + apkRoute(host, prefix, files))
     }
 
     private val mdmControlRoutes = listOf(
@@ -83,6 +86,14 @@ object BuiltinMitm {
         Route(MDM_HOST, "/mdm/checkCodeV3", RouteAction.Mock(200, JSON, MDM_OK)),
         Route(MDM_HOST, "/mdm/dev/insertViolationRecord", RouteAction.Mock(200, JSON, MDM_OK)),
         Route(MDM_HOST, "/mdm/uploadViolationV4", RouteAction.Mock(200, JSON, MDM_OK)),
+    )
+
+    private fun hidingAppsRoute(managedPackages: () -> List<String>) = Route(
+        MDM_HOST,
+        HidingApps.PATH,
+        RouteAction.Rewrite("getHidingApps") { request, origin ->
+            HidingApps.rewrite(request, origin, managedPackages())
+        },
     )
 
     private fun statusRoute() = Route(

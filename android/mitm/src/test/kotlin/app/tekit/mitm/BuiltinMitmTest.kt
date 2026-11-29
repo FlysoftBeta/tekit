@@ -62,6 +62,12 @@ class BuiltinMitmTest {
     }
 
     @Test
+    fun hidingAppsIsRewrittenAtTheOrigin() {
+        val routes = BuiltinMitm.routes(managedPackages = { listOf("com.example.a") })
+        assertTrue(routes.match("api.changyan.com", HidingApps.PATH) is RouteAction.Rewrite)
+    }
+
+    @Test
     fun applicationQueryIsAlwaysRejected() {
         val routes = BuiltinMitm.routes()
         assertEquals(RouteAction.Reject, routes.match("api.changyan.com", "/mdm/dev/queryApplicationByConditionV7"))

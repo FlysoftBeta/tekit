@@ -1,12 +1,10 @@
 package app.tekit.daemon.core
 
-import app.tekit.protocol.Endpoints
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -48,13 +46,6 @@ class RootdContractTest {
         assertEquals(RootdProtocol.HELPER_FILED, enumValue("TK_ROLE_FILED"))
         assertEquals(RootdProtocol.HELPER_STORE, enumValue("TK_ROLE_MDMSTORE"))
         assertEquals(RootdProtocol.HELPER_SERVICE, enumValue("TK_ROLE_MDMSERVICE"))
-        assertEquals(RootdProtocol.HELPER_LAUNCHER, enumValue("TK_ROLE_LAUNCHER"))
-        assertEquals(4, enumValue("TK_ROLE_COUNT"))
-    }
-
-    @Test
-    fun `the launcher database path is shared with the C helper`() {
-        val helper = File("src/main/cpp/helper.c").readText()
-        assertTrue(helper.contains("\"${Endpoints.LAUNCHER_DB}\""))
+        assertEquals(3, enumValue("TK_ROLE_COUNT"))
     }
 }
