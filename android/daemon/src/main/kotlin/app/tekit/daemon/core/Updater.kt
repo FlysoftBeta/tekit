@@ -327,10 +327,8 @@ internal class Updater(
         var installProblem: String? = null
         if (before == null || before.versionCode <= target.versionCode) {
             try {
-                mdm.withSelfInStore(SelfRecord.row(Release.manifestOrThrow())) {
-                    sdk.silentInstall(Endpoints.CURRENT_APK)
-                    awaitInstalled(target.versionCode, before)
-                }
+                sdk.silentInstall(Endpoints.CURRENT_APK)
+                awaitInstalled(target.versionCode, before)
             } catch (failure: RpcException) {
                 val message = failure.message ?: "the App installation failed"
                 if (installedVersionCode() < target.versionCode) {
@@ -351,15 +349,15 @@ internal class Updater(
     }
 
     /**
-     * The App runs the new release: re-assert tekit's MDM whitelist row for the new APK, then
-     * replace the tekrootd that survived the switch with the new binary. Neither step can be rolled
-     * back any more, so a failure is reported in the COMPLETE status detail instead of failing the
-     * update.
+     * The App runs the new release: re-assert tekit's MDM row in both databases for the new APK,
+     * then replace the tekrootd that survived the switch with the new binary. Neither step can be
+     * rolled back any more, so a failure is reported in the COMPLETE status detail instead of
+     * failing the update.
      */
     private suspend fun finishRelease(): String? {
         val problems = mutableListOf<String>()
         try {
-            mdm.assertSelf(SelfRecord.row(Release.manifestOrThrow()))
+            mdm.writeSelf()
             system.sendRefreshDataBroadcast()
         } catch (failure: RpcException) {
             Log.e(TAG, "could not refresh tekit's MDM row: ${failure.message}", failure)

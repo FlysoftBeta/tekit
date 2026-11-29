@@ -5,7 +5,6 @@ import app.tekit.daemon.common.Framework
 import app.tekit.daemon.common.InstalledPackage
 import app.tekit.daemon.core.NetworkCheck
 import app.tekit.daemon.core.Release
-import app.tekit.daemon.core.SelfRecord
 import app.tekit.daemon.core.SystemdRuntime
 import app.tekit.daemon.core.UserUnlock
 import app.tekit.protocol.DeployPhase
@@ -78,22 +77,18 @@ internal class Tekboot(
             return
         }
 
-        val self = SelfRecord.row(manifest)
         // rootd is the only way to run the MDM helpers; bring it up first.
         runtime.rootd.client()
         val network = NetworkCheck.check()
         Log.i(TAG, "the boot network answered as ${network.role} v${network.version}")
         runtime.deploy.writeStatus(DeployPhase.NETWORK_CHECKED)
 
-        runtime.mdm.assertSelf(self)
+        runtime.mdm.writeSelf()
         runtime.deploy.writeStatus(DeployPhase.MDM_WRITTEN)
 
         runtime.deploy.writeStatus(DeployPhase.INSTALLING)
-        // The store row exists only while the install runs; the service row above is the whitelist.
-        runtime.mdm.withSelfInStore(self) {
-            runtime.sdk.silentInstall(Endpoints.CURRENT_APK)
-            awaitInstalled(manifest.versionCode, before)
-        }
+        runtime.sdk.silentInstall(Endpoints.CURRENT_APK)
+        awaitInstalled(manifest.versionCode, before)
         runtime.deploy.writeStatus(DeployPhase.APP_INSTALLED)
 
         try {
