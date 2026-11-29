@@ -37,6 +37,7 @@ internal object RootdProtocol {
     const val HELPER_FILED = 0
     const val HELPER_STORE = 1
     const val HELPER_SERVICE = 2
+    const val HELPER_LAUNCHER = 3
 
     const val FILE_WRITE = 0
     const val FILE_READ = 1

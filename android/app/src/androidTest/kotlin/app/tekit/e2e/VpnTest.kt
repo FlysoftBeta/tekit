@@ -3,19 +3,25 @@ package app.tekit.e2e
 import android.content.Intent
 import app.tekit.MainActivity
 import app.tekit.protocol.AppConfig
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.MockToggles
+import app.tekit.protocol.PassthroughRequest
+import app.tekit.protocol.WireJson
 import app.tekit.vpn.AppStateStore
+import app.tekit.vpn.NetworkPassthrough
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
-import app.tekit.vpn.latestV7Record
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.FixMethodOrder
@@ -24,8 +30,9 @@ import org.junit.runners.MethodSorters
 
 /**
  * Device-side network module: the VPN starts without any catalog, the MITM answers the network
- * status check, the app-list query is rejected and recorded, and the five mocks follow the App's
- * toggles.
+ * status check, the app-list query is rejected without being recorded, the five mocks follow the
+ * App's toggles, and the in-process passthrough listener falls back to a direct origin request
+ * when no boot network exists.
  */
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
 class VpnTest {
@@ -67,7 +74,7 @@ class VpnTest {
     }
 
     @Test
-    fun vpn13ApplicationQueryIsRejectedAndRecorded() = runBlocking {
+    fun vpn13ApplicationQueryIsRejected() = runBlocking {
         val live = running()
         val body = "app=1&page=0&keyword=tekit"
         val response = withContext(Dispatchers.IO) {
@@ -81,20 +88,7 @@ class VpnTest {
             )
         }
         assertEquals(403, response.status)
-        val recorded = withTimeoutOrNull(5_000) {
-            var found: java.io.File? = null
-            while (found == null) {
-                val file = latestV7Record(appContext)
-                if (file != null && file.readText() == body) {
-                    found = file
-                } else {
-                    delay(100)
-                }
-            }
-            found
-        }
-        assertNotNull("the V7 form body must be recorded in device-protected files/network", recorded)
-        evidence("V7 rejected with 403 and recorded to ${recorded?.name}")
+        evidence("V7 rejected with 403")
     }
 
     @Test
@@ -134,6 +128,35 @@ class VpnTest {
             "Expected VPN Stopped; last state: ${VpnController.state.value}"
         }
         evidence("VPN Stopped")
+    }
+
+    /**
+     * The in-process passthrough listener is independent of the VPN. The emulator has no boot
+     * network, so the listener must fall back to a direct origin request; the target below refuses
+     * the connection, which surfaces as the listener's 502 instead of a direct-connection success.
+     */
+    @Test
+    fun vpn16LocalPassthroughFallsBackToDirectOrigin() = runBlocking {
+        val endpoint = NetworkPassthrough.ensureEndpoint()
+        val frame = PassthroughRequest(
+            id = 7,
+            method = "GET",
+            url = "https://127.0.0.1:1/tekit-e2e",
+            headers = emptyList(),
+            bodyBase64 = null,
+        )
+        val body = WireJson.json.encodeToString(PassthroughRequest.serializer(), frame)
+        val client = OkHttpClient.Builder().callTimeout(30, TimeUnit.SECONDS).build()
+        val code = withContext(Dispatchers.IO) {
+            val request = Request.Builder()
+                .url("http://127.0.0.1:${endpoint.port}${Endpoints.PASSTHROUGH_PATH}")
+                .header(Endpoints.PASSTHROUGH_TOKEN_HEADER, endpoint.token)
+                .post(body.toRequestBody("application/json".toMediaType()))
+                .build()
+            client.newCall(request).execute().use { it.code }
+        }
+        assertEquals(502, code)
+        evidence("local passthrough listener fell back to the direct origin path and reported 502")
     }
 
     private suspend fun running(): VpnState.Running = withTimeoutOrNull(30_000) {

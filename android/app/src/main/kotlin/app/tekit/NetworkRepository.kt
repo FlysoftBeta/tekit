@@ -8,32 +8,21 @@ import app.tekit.protocol.AppListPayload
 import app.tekit.protocol.AppListSyncResult
 import app.tekit.protocol.AppListUploadBegin
 import app.tekit.protocol.AppListUploadChunk
-import app.tekit.protocol.AppConfig
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
-import app.tekit.protocol.NetworkStatus
 import app.tekit.protocol.PassthroughRequest
 import app.tekit.protocol.PassthroughResponse
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.UploadLimits
 import app.tekit.protocol.WireJson
-import app.tekit.vpn.latestV7Record
-import java.io.ByteArrayInputStream
+import app.tekit.vpn.NetworkPassthrough
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.security.KeyStore
-import java.security.cert.CertificateFactory
-import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPOutputStream
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManagerFactory
-import javax.net.ssl.X509TrustManager
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -44,17 +33,13 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
 
 /** Result of one "update app list" run: the daemon counts plus the entries the App skipped. */
 internal data class AppListRefresh(val dropped: Int, val sync: AppListSyncResult)
 
 /**
- * The App's own half of the device network module. It replays the form body the VPN recorded for
- * `queryApplicationByConditionV7`, first trying the boot network's certificate-pinned passthrough
- * and otherwise requesting the origin directly (the App itself is excluded from the VPN),
+ * The App's half of the application-list refresh. It builds the OEM query from the current login
+ * state, relays it through [NetworkPassthrough] (which decides where the request goes upstream),
  * normalises the OEM answer into [AppListPayload], and streams it gzip-compressed to teksystemd.
  */
 internal class NetworkRepository(private val application: Application) {
@@ -64,18 +49,15 @@ internal class NetworkRepository(private val application: Application) {
         .callTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    suspend fun refreshAppList(config: AppConfig?): AppListRefresh = withContext(Dispatchers.IO) {
-        val record = latestV7Record(application)
-            ?: throw RpcException(
+    suspend fun refreshAppList(): AppListRefresh = withContext(Dispatchers.IO) {
+        val login = SystemdConnection.call(Methods.SystemdIflyLogin, Unit)
+        if (!login.loggedIn) {
+            throw RpcException(
                 ErrorCode.NOT_FOUND,
-                application.getString(R.string.apps_update_list_no_record),
+                application.getString(R.string.apps_update_list_not_logged_in),
             )
-        val body = try {
-            record.readBytes()
-        } catch (failure: IOException) {
-            throw RpcException(ErrorCode.IO_ERROR, application.getString(R.string.apps_update_list_read_failed), failure)
         }
-        val text = fetchAppListResponse(body)
+        val text = fetchAppList(MdmApi().applicationList(login))
         val parsed = parsePayload(text)
         val compressed = compress(parsed.payload)
         Log.i(
@@ -86,129 +68,36 @@ internal class NetworkRepository(private val application: Application) {
         AppListRefresh(dropped = parsed.dropped, sync = sync)
     }
 
-    /**
-     * Returns the raw OEM response. A valid bootnetwork status plus one passthrough frame wins;
-     * any failure there means the bootnetwork is absent, so the origin is queried directly.
-     */
-    private suspend fun fetchAppListResponse(body: ByteArray): String {
-        val certificate = pinnedCertificate()
-        if (certificate != null && probeBootNetwork(certificate)) {
-            passthroughAppList(body, certificate)?.let { response ->
-                return String(response, Charsets.UTF_8)
-            }
-            Log.i(TAG, "The bootnetwork passthrough returned no usable response; querying the origin")
-        }
-        return requestAppListDirectly(body)
-    }
-
-    /** Certificate-pinned `GET /status`; a valid answer proves the bootnetwork intercepts traffic. */
-    private fun probeBootNetwork(certificate: X509Certificate): Boolean {
-        val request = Request.Builder()
-            .url(Endpoints.NETWORK_STATUS_URL)
-            .header("Accept", "application/json")
-            .build()
-        return try {
-            pinnedClient(certificate).newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return false
-                val status = WireJson.json.decodeFromString(NetworkStatus.serializer(), response.body.string())
-                status.network == Endpoints.NETWORK_STATUS_REQUIRED_NETWORK &&
-                    status.role == Endpoints.NETWORK_ROLE_BOOT
-            }
-        } catch (failure: Exception) {
-            Log.i(TAG, "No bootnetwork at ${Endpoints.NETWORK_STATUS_URL}: ${failure.message}")
-            false
-        }
-    }
-
-    /** Sends the recorded V7 request through the bootnetwork WebSocket and returns the raw body. */
-    private suspend fun passthroughAppList(body: ByteArray, certificate: X509Certificate): ByteArray? =
-        withContext(Dispatchers.IO) {
-            val client = pinnedClient(certificate)
-            val frame = WireJson.json.encodeToString(
-                PassthroughRequest.serializer(),
-                PassthroughRequest(
-                    id = REQUEST_ID,
-                    method = "POST",
-                    url = Endpoints.MDM_APP_LIST_URL,
-                    headers = listOf(
-                        listOf("Content-Type", FORM_CONTENT_TYPE.toString()),
-                        listOf("Accept", "application/json"),
-                    ),
-                    bodyBase64 = Base64.encodeToString(body, Base64.NO_WRAP),
-                ),
+    /** Relays one signed OEM request through the in-process listener and returns the origin body. */
+    private fun fetchAppList(request: MdmRequest): String {
+        val endpoint = try {
+            NetworkPassthrough.ensureEndpoint()
+        } catch (failure: IOException) {
+            throw RpcException(
+                ErrorCode.IO_ERROR,
+                application.getString(R.string.apps_update_list_network_error, failure.message.orEmpty()),
+                failure,
             )
-            val reply = CompletableDeferred<String?>()
-            val listener = object : WebSocketListener() {
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    reply.complete(text)
-                }
-
-                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                    webSocket.close(WEBSOCKET_NORMAL_CLOSURE, null)
-                }
-
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    reply.complete(null)
-                }
-
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    Log.i(TAG, "bootnetwork passthrough failed: ${t.message}")
-                    reply.complete(null)
-                }
-            }
-            val request = Request.Builder().url(Endpoints.NETWORK_PASSTHROUGH_URL).build()
-            val socket = try {
-                client.newWebSocket(request, listener)
-            } catch (failure: IllegalArgumentException) {
-                Log.w(TAG, "Could not open the bootnetwork passthrough", failure)
-                return@withContext null
-            }
-            try {
-                if (!socket.send(frame)) return@withContext null
-                val text = withTimeoutOrNull(PASSTHROUGH_TIMEOUT_MS) { reply.await() }
-                text?.let(::parsePassthroughResponse)
-            } finally {
-                socket.cancel()
-            }
         }
-
-    /** The boot network is tekit's own service, so its frame is decoded strictly. */
-    private fun parsePassthroughResponse(text: String): ByteArray? {
-        val frame = try {
-            WireJson.json.decodeFromString(PassthroughResponse.serializer(), text)
-        } catch (failure: IllegalArgumentException) {
-            Log.w(TAG, "Malformed bootnetwork passthrough frame", failure)
-            return null
-        }
-        if (frame.id != REQUEST_ID) {
-            Log.w(TAG, "bootnetwork passthrough answered request ${frame.id}, expected $REQUEST_ID")
-            return null
-        }
-        if (frame.status !in 200..299) {
-            Log.i(TAG, "bootnetwork passthrough answered HTTP ${frame.status}")
-            return null
-        }
-        return try {
-            Base64.decode(frame.bodyBase64, Base64.DEFAULT)
-        } catch (failure: IllegalArgumentException) {
-            Log.w(TAG, "Malformed bootnetwork passthrough body", failure)
-            null
-        }
-    }
-
-    /** Fallback when no bootnetwork exists: the App is outside the VPN, so the origin is reachable. */
-    private fun requestAppListDirectly(body: ByteArray): String {
-        val request = Request.Builder()
-            .url(Endpoints.MDM_APP_LIST_URL)
-            .header("Accept", "application/json")
-            .post(body.toRequestBody(FORM_CONTENT_TYPE))
+        val frame = PassthroughRequest(
+            id = REQUEST_ID,
+            method = "POST",
+            url = "https://${Endpoints.NETWORK_HOST}${request.path}",
+            headers = request.headers.map { listOf(it.first, it.second) },
+            bodyBase64 = Base64.encodeToString(request.body, Base64.NO_WRAP),
+        )
+        val frameJson = WireJson.json.encodeToString(PassthroughRequest.serializer(), frame)
+        val httpRequest = Request.Builder()
+            .url("http://127.0.0.1:${endpoint.port}${Endpoints.PASSTHROUGH_PATH}")
+            .header(Endpoints.PASSTHROUGH_TOKEN_HEADER, endpoint.token)
+            .post(frameJson.toRequestBody(JSON_CONTENT_TYPE))
             .build()
-        return try {
-            http.newCall(request).execute().use { response ->
+        val text = try {
+            http.newCall(httpRequest).execute().use { response ->
                 if (!response.isSuccessful) {
                     throw RpcException(
                         ErrorCode.IO_ERROR,
-                        application.getString(R.string.apps_update_list_http_error, response.code),
+                        application.getString(R.string.apps_update_list_passthrough_error, response.code),
                     )
                 }
                 response.body.string()
@@ -217,6 +106,39 @@ internal class NetworkRepository(private val application: Application) {
             throw RpcException(
                 ErrorCode.IO_ERROR,
                 application.getString(R.string.apps_update_list_network_error, failure.message.orEmpty()),
+                failure,
+            )
+        }
+        val reply = try {
+            WireJson.json.decodeFromString(PassthroughResponse.serializer(), text)
+        } catch (failure: IllegalArgumentException) {
+            throw RpcException(
+                ErrorCode.PROTOCOL,
+                application.getString(R.string.apps_update_list_parse_error, failure.message.orEmpty()),
+                failure,
+            )
+        }
+        if (reply.id != REQUEST_ID) {
+            throw RpcException(
+                ErrorCode.PROTOCOL,
+                application.getString(
+                    R.string.apps_update_list_parse_error,
+                    "unexpected passthrough response id ${reply.id}",
+                ),
+            )
+        }
+        if (reply.status !in 200..299) {
+            throw RpcException(
+                ErrorCode.IO_ERROR,
+                application.getString(R.string.apps_update_list_http_error, reply.status),
+            )
+        }
+        return try {
+            String(Base64.decode(reply.bodyBase64, Base64.DEFAULT), Charsets.UTF_8)
+        } catch (failure: IllegalArgumentException) {
+            throw RpcException(
+                ErrorCode.PROTOCOL,
+                application.getString(R.string.apps_update_list_parse_error, failure.message.orEmpty()),
                 failure,
             )
         }
@@ -325,45 +247,10 @@ internal class NetworkRepository(private val application: Application) {
         return output.toByteArray()
     }
 
-    /** The MITM certificate is compiled into the App build. */
-    private fun pinnedCertificate(): X509Certificate? {
-        val pem = BuildConfig.DEFAULT_MITM_PEM.takeIf { it.isNotEmpty() } ?: return null
-        val block = CERTIFICATE_BLOCK.find(pem) ?: return null
-        return try {
-            val der = java.util.Base64.getMimeDecoder().decode(block.groupValues[1])
-            CertificateFactory.getInstance("X.509")
-                .generateCertificate(ByteArrayInputStream(der)) as X509Certificate
-        } catch (failure: Exception) {
-            Log.w(TAG, "Could not parse the MITM certificate", failure)
-            null
-        }
-    }
-
-
-    private fun pinnedClient(certificate: X509Certificate): OkHttpClient {
-        val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
-            load(null, null)
-            setCertificateEntry("bootnetwork", certificate)
-        }
-        val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
-            init(store)
-        }
-        val trustManager = factory.trustManagers.filterIsInstance<X509TrustManager>().first()
-        val context = SSLContext.getInstance("TLS").apply { init(null, factory.trustManagers, null) }
-        return http.newBuilder()
-            .callTimeout(0, TimeUnit.MILLISECONDS)
-            .sslSocketFactory(context.socketFactory, trustManager)
-            .hostnameVerifier { _, _ -> true }
-            .build()
-    }
-
     private companion object {
         const val TAG = "NetworkRepository"
         const val REQUEST_ID = 1
-        const val WEBSOCKET_NORMAL_CLOSURE = 1000
-        const val PASSTHROUGH_TIMEOUT_MS = 30_000L
-        val FORM_CONTENT_TYPE = "application/x-www-form-urlencoded".toMediaType()
-        val CERTIFICATE_BLOCK = Regex("""-----BEGIN CERTIFICATE-----([A-Za-z0-9+/=\s]+)-----END CERTIFICATE-----""")
+        val JSON_CONTENT_TYPE = "application/json".toMediaType()
         val LENIENT = Json {
             ignoreUnknownKeys = true
             isLenient = true

@@ -5,6 +5,7 @@ import app.tekit.daemon.common.DaemonEnv
 import app.tekit.daemon.common.Framework
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.Handlers
+import app.tekit.protocol.LauncherRemoveResult
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PingResult
 import app.tekit.protocol.RecentTasks
@@ -47,6 +48,9 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         on(Methods.SystemdAppListBegin) { runtime.appList.begin(it) }
         on(Methods.SystemdAppListChunk) { runtime.appList.chunk(it) }
         on(Methods.SystemdAppListCommit) { runtime.appList.commit() }
+        on(Methods.SystemdIflyLogin) { IflyLogin.read() }
+        on(Methods.SystemdLauncherEnsure) { runtime.launcher.ensure(it.userId, it.apps) }
+        on(Methods.SystemdLauncherRemove) { LauncherRemoveResult(runtime.launcher.remove(it.packageName)) }
         on(Methods.SystemdPermissions) { runtime.snapshotPermissions() }
         on(Methods.SystemdRepairPermissions) { runtime.repairPermissions() }
         on(Methods.SystemdUpdateBegin) { runtime.updater.begin(it) }

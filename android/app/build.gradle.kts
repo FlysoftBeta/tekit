@@ -13,14 +13,17 @@ val keystoreProperties = Properties().apply {
     }
 }
 
-val defaultMitmPem = rootProject.file("../develop/release/cert/iflytek.pem")
-    .takeIf { it.isFile }
-    ?.readText()
-    ?.replace("\\", "\\\\")
-    ?.replace("\"", "\\\"")
-    ?.replace("\r", "")
-    ?.replace("\n", "\\n")
-    ?: ""
+// OEM MDM SDK credentials are build inputs: they live in develop/release (never committed) and are
+// injected into BuildConfig.
+val mdmSdkPropertiesFile = rootProject.file("../develop/release/mdm-sdk.properties")
+val mdmSdkProperties = Properties().apply {
+    if (mdmSdkPropertiesFile.isFile) {
+        mdmSdkPropertiesFile.inputStream().use { load(it) }
+    }
+}
+val mdmSdkAppId = mdmSdkProperties.getProperty("appId", "")
+val mdmSdkAppSecret = mdmSdkProperties.getProperty("appSecret", "")
+val mdmSdkGroupId = mdmSdkProperties.getProperty("groupId", "")
 
 android {
     namespace = "app.tekit"
@@ -33,7 +36,9 @@ android {
         versionCode = 31
         versionName = "0.16.15"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        buildConfigField("String", "DEFAULT_MITM_PEM", "\"$defaultMitmPem\"")
+        buildConfigField("String", "MDM_SDK_APP_ID", "\"$mdmSdkAppId\"")
+        buildConfigField("String", "MDM_SDK_APP_SECRET", "\"$mdmSdkAppSecret\"")
+        buildConfigField("String", "MDM_SDK_GROUP_ID", "\"$mdmSdkGroupId\"")
     }
     sourceSets["main"].assets.srcDir(rootProject.file("../mock"))
     buildFeatures {

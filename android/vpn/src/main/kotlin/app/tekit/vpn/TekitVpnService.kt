@@ -106,10 +106,9 @@ class TekitVpnService : VpnService() {
                 ApkFiles { md5 -> File(apkDir, "$md5.apk").takeIf { it.isFile } },
                 mocks = { readConfig()?.mocks ?: MockToggles() },
                 mockBody = MockAssets.reader(this),
-                v7Recorder = NetworkRecords(this)::recordV7,
             )
             val certs = listOf(CertEntry("*." + Endpoints.NETWORK_HOST, CertSource.Pem(BuildConfig.DEFAULT_MITM_PEM)))
-            val server = MitmServer(routes, certs)
+            val server = MitmServer(routes, certs, relay = NetworkPassthrough.mitmRelay())
             mitmServer = server
             val mitmPort = server.start()
 

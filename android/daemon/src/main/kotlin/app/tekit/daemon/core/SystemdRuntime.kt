@@ -25,6 +25,7 @@ internal class SystemdRuntime(private val scope: CoroutineScope, val system: Sys
     private val files = StateFiles()
     private val helpers = HelperClient(rootd)
     val mdm = MdmOperations(helpers)
+    val launcher = LauncherOperations(helpers)
     val deploy = DeployStore(files)
     val permissions = PermissionGuard(scope, system)
     val appList = AppListSync(rootd, mdm, system)

@@ -1,5 +1,6 @@
 package app.tekit.mitm
 
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import okhttp3.Call
@@ -45,6 +46,7 @@ class MitmServer @JvmOverloads constructor(
     private val defaultCert: CertSource? = null,
     private val mode: MitmMode = MitmMode.CONNECT,
     private val upstream: OkHttpClient = productionClient(),
+    private val relay: MitmRelay? = null,
 ) : Closeable {
     private sealed interface State {
         data object New : State
@@ -287,10 +289,40 @@ class MitmServer @JvmOverloads constructor(
         }
         logRequest(request, path, name)
         if (response == null) {
-            forward(client, output, request, destination, close)
+            val relayed = relayedResponse(request, destination, path)
+            if (relayed != null) {
+                output.writeResponse(relayed, request.method, close)
+            } else {
+                forward(client, output, request, destination, close)
+            }
             return
         }
         output.writeResponse(response, request.method, close)
+    }
+
+    /**
+     * Answers through the boot network when a relay is configured and the request targets the MDM
+     * host. Null means there is no boot network and the caller forwards directly; once a boot
+     * network was detected a relay failure is answered locally and never falls back to the origin.
+     */
+    private fun relayedResponse(request: MitmRequest, destination: HttpUrl, path: String): MitmResponse? {
+        val activeRelay = relay ?: return null
+        if (!request.host.equals(Endpoints.NETWORK_HOST, ignoreCase = true)) {
+            return null
+        }
+        val body = if (request.body.isNotEmpty() || request.method in requiresBody) request.body else null
+        val url = destination.toString().removeSuffix("/") + request.target
+        return try {
+            val relayed = activeRelay.relay(request.method, url, request.headers.endToEnd(), body)
+            if (relayed != null) {
+                logRequest(request, path, "relay")
+            }
+            relayed
+        } catch (error: Exception) {
+            logger.log(Level.WARNING, "MITM relay ${request.host}${request.target} failed", error)
+            val reason = error.message ?: error.javaClass.simpleName
+            textResponse(502, "Bad Gateway: $reason")
+        }
     }
 
     private fun forward(

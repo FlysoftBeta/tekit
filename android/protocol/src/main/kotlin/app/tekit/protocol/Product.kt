@@ -163,6 +163,43 @@ data class AppListSyncResult(
 )
 
 // ---------------------------------------------------------------------------------------------
+// OEM login state and the launcher's per-user application table.
+
+/**
+ * The iFlytek login identity read on demand from the OEM login provider by teksystemd. Empty fields
+ * mean "not logged in": the App cannot build an MDM request without them.
+ */
+@Serializable
+data class IflyLoginState(
+    val userId: String = "",
+    val schoolId: String = "",
+    val classId: String = "",
+) {
+    val loggedIn: Boolean get() = userId.isNotEmpty() && userId != "0"
+}
+
+/** One row of the OEM launcher's `mdm_appInfo` table; `hidingFlag` is always 1 for tekit's rows. */
+@Serializable
+data class LauncherAppRow(val packageName: String, val appName: String)
+
+/**
+ * Ensures every row exists for [userId]. Existing rows are updated in place so their `id` and the
+ * table's autoincrement sequence stay stable.
+ */
+@Serializable
+data class LauncherEnsureParams(val userId: String, val apps: List<LauncherAppRow>)
+
+@Serializable
+data class LauncherEnsureResult(val inserted: Int, val updated: Int)
+
+/** Deletes the package from every user's rows; the user identity is deliberately not involved. */
+@Serializable
+data class LauncherRemoveParams(val packageName: String)
+
+@Serializable
+data class LauncherRemoveResult(val deleted: Int)
+
+// ---------------------------------------------------------------------------------------------
 // Configuration (owned by the App at runtime; the deploy record only seeds it).
 
 

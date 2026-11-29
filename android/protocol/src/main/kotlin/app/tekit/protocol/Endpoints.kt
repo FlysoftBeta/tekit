@@ -78,10 +78,30 @@ object Endpoints {
     const val MDM_STORE_PACKAGE = "com.iflytek.mdmstore"
     const val MDM_SERVICE_PACKAGE = "com.iflytek.mdmservice"
 
+    /** OEM launcher whose per-user `mdm_appInfo` table decides what the desktop shows. */
+    const val LAUNCHER_PACKAGE = "com.android.iflylauncher3"
+    const val LAUNCHER_DB = "/data/user/0/$LAUNCHER_PACKAGE/databases/stu_launcher.db"
+
+    /**
+     * The OEM login provider. teksystemd reads the file on demand; the App only watches the URI to
+     * notice a user switch.
+     */
+    const val IFLYLOGIN_AUTHORITY = "com.iflytek.iflylogin.userdata"
+    const val IFLYLOGIN_FILE = "cylogin.json"
+    const val IFLYLOGIN_URI = "content://$IFLYLOGIN_AUTHORITY/$IFLYLOGIN_FILE"
+
     /** Stable path of the network module's private API on api.changyan.com:44752. */
     const val PRIVATE_API_PATH = "/edeb7378-8a9a-4d61-9ab3-569b84d9d37b"
     const val NETWORK_PRIVATE_PORT = 44752
     const val NETWORK_HOST = "api.changyan.com"
+
+    /**
+     * The in-process passthrough listener: the App posts one `PassthroughRequest` frame per MDM
+     * request and the listener relays it through the boot network when one is present, otherwise it
+     * requests the origin directly.
+     */
+    const val PASSTHROUGH_PATH = "/passthrough"
+    const val PASSTHROUGH_TOKEN_HEADER = "X-Tekit-Token"
 
     /** MDM APK download location; compiled in, never configured. */
     const val DOWNLOAD_SCHEME = "https"
@@ -97,7 +117,8 @@ object Endpoints {
     const val NETWORK_ROLE_DEVICE = "device"
 
     /** MDM cloud endpoint that carries the application list. */
-    const val MDM_APP_LIST_URL = "https://$NETWORK_HOST/mdm/dev/queryApplicationByConditionV7"
+    const val MDM_APP_LIST_PATH = "/mdm/dev/queryApplicationByConditionV7"
+    const val MDM_APP_LIST_URL = "https://$NETWORK_HOST$MDM_APP_LIST_PATH"
 
     const val MDM_STORE_DB = "/data/user/0/$MDM_STORE_PACKAGE/databases/mdm_store.db"
     const val MDM_SERVICE_DB = "/data/user/0/$MDM_SERVICE_PACKAGE/databases/mdm_db"

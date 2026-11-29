@@ -47,8 +47,8 @@
     <string name="apps_update_list_action">更新应用列表</string>
     <string name="apps_update_list_running">正在更新…</string>
     <string name="apps_update_list_synced">已同步 %1$d 条（新增 %2$d、更新 %3$d、删除 %4$d；两库 %5$d/%6$d 行；丢弃 %7$d）</string>
-    <string name="apps_update_list_no_record">没有可用的查询记录：请先让 MDM 客户端发起一次应用列表查询</string>
-    <string name="apps_update_list_read_failed">无法读取查询记录</string>
+    <string name="apps_update_list_not_logged_in">登录信息不可用，无法查询应用列表</string>
+    <string name="apps_update_list_passthrough_error">本地 passthrough 请求失败：HTTP %1$d</string>
     <string name="apps_update_list_http_error">查询失败：服务器返回 %1$d</string>
     <string name="apps_update_list_network_error">查询失败：%1$s</string>
     <string name="apps_update_list_parse_error">响应解析失败：%1$s</string>

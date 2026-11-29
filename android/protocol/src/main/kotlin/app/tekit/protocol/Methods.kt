@@ -57,6 +57,19 @@ object Methods {
     /** Applies the uploaded list to both MDM databases and refreshes the OEM policy. */
     val SystemdAppListCommit = Method("systemd.appListCommit", Unit.serializer(), AppListSyncResult.serializer())
 
+    /**
+     * Reads the OEM login state now; teksystemd keeps no copy, so every pull is a fresh provider
+     * read. Cancelled or unreadable data is returned as an all-empty [IflyLoginState].
+     */
+    val SystemdIflyLogin = Method("systemd.iflyLogin", Unit.serializer(), IflyLoginState.serializer())
+
+    /** Ensures tekit's managed apps are hidden for one launcher user; rows are updated, not replaced. */
+    val SystemdLauncherEnsure =
+        Method("systemd.launcherEnsure", LauncherEnsureParams.serializer(), LauncherEnsureResult.serializer())
+    /** Deletes a package from every launcher user; a missing database or rows are not an error. */
+    val SystemdLauncherRemove =
+        Method("systemd.launcherRemove", LauncherRemoveParams.serializer(), LauncherRemoveResult.serializer())
+
     val SystemdPermissions =
         Method("systemd.permissions", Unit.serializer(), PermissionSnapshot.serializer())
     /** Re-applies everything the guard can set; returns the resulting snapshot. */

@@ -1,6 +1,6 @@
 /*
  * tekrootd: the fixed root anchor. It owns the abstract control socket, forks the file helper
- * tekfiled (uid 2000) and the MDM helpers (one per package UID), and forwards opaque
+ * tekfiled (uid 2000) and the packaged database helpers (one per package UID), and forwards opaque
  * length-prefixed frames between the controller and those helpers. It runs no system command and
  * contains no Android permission logic; only SHUTDOWN or SIGTERM end its life.
  */
@@ -89,6 +89,8 @@ static const char *role_name(uint8_t role) {
             return "mdmstore";
         case TK_ROLE_MDMSERVICE:
             return "mdmservice";
+        case TK_ROLE_LAUNCHER:
+            return "launcher";
         default:
             return "unknown";
     }
@@ -316,12 +318,13 @@ static int read_child_status(int fd, char *err, size_t err_size) {
 }
 
 /*
- * Starts one helper child. The file helper runs filed_main in the fork; an MDM helper setuids to the
- * OEM package UID and execs this same static binary in --priv mode. Both share the child end of the
+ * Starts one helper child. The file helper runs filed_main in the fork; a database helper setuids to
+ * the package UID and execs this same static binary in --priv mode. Both share the child end of the
  * socketpair as stdin/stdout, and the ready pipe reports the post-fork setup status word.
  */
 static int spawn_helper(uint8_t role, uid_t uid, char *err, size_t err_size) {
-    if (role != TK_ROLE_FILED && role != TK_ROLE_MDMSTORE && role != TK_ROLE_MDMSERVICE) {
+    if (role != TK_ROLE_FILED && role != TK_ROLE_MDMSTORE && role != TK_ROLE_MDMSERVICE &&
+        role != TK_ROLE_LAUNCHER) {
         snprintf(err, err_size, "unknown helper role %u", (unsigned)role);
         return TK_ERR_BAD_REQUEST;
     }

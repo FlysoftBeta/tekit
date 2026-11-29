@@ -12,7 +12,7 @@ int rootd_main(const char *token);
 
 static void usage(void) {
     fprintf(stderr, "usage: tekrootd --token <hex>\n");
-    fprintf(stderr, "       tekrootd --priv <role 1|2> <uid>\n");
+    fprintf(stderr, "       tekrootd --priv <role 1|2|3> <uid>\n");
 }
 
 static int is_hex_string(const char *value) {
@@ -39,6 +39,10 @@ static int parse_role(const char *value, uint8_t *role) {
     }
     if (strcmp(value, "2") == 0) {
         *role = TK_ROLE_MDMSERVICE;
+        return 0;
+    }
+    if (strcmp(value, "3") == 0) {
+        *role = TK_ROLE_LAUNCHER;
         return 0;
     }
     return -1;
@@ -71,7 +75,7 @@ int main(int argc, char **argv) {
         uint8_t role = 0;
         uid_t uid = 0;
         if (parse_role(argv[2], &role) != 0) {
-            tk_log("--priv role must be 1 or 2");
+            tk_log("--priv role must be 1, 2 or 3");
             usage();
             return 2;
         }

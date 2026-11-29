@@ -1,6 +1,6 @@
 # App
 
-App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单、V7 请求记录、mihomo profile 都在 App 的 device-protected storage。
+App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单、mihomo profile 都在 App 的 device-protected storage；OEM 登录态不落盘，由 teksystemd 按需现场读取。
 
 ## 入口与启动
 
@@ -8,6 +8,7 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 - `AssistantActivity` 注册 `android.intent.action.ASSIST`。
 - App 声明 `directBootAware`；`BootReceiver` 收到 `BOOT_COMPLETED` 后**等用户解锁**（`UserManager.isUserUnlocked`，未解锁则等 `ACTION_USER_UNLOCKED`）再执行 `StartupCoordinator`：按权限状态启动 VPN；自动激活 daemon 还要等锁屏解除（`KeyguardManager.isKeyguardLocked`，锁屏显示时等 `ACTION_USER_PRESENT`），因为无凭据设备开机即解锁用户，滑动锁屏仍会盖住工程模式页面。
 - `TekitVpnService` 也是 directBootAware，但任何激活/VPN/权限流程都不在解锁前执行。
+- 解锁后启动 `LauncherSync` 并注册 OEM 登录 provider 的 `ContentObserver`（只感知用户切换，不读取数据）；daemon 连接后拉取登录态并全量写 launcher 隐藏行。
 
 ## 权限与运行状态
 
@@ -60,7 +61,7 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 
 更新是可选的独立按钮，不会强制更新；卸载随时可用。可用版本取应用目录和本地 APK 中同包名的最高 versionCode，与来源无关。
 
-`managedApps` 会在每次列表刷新、`ON_RESUME`、安装/卸载完成后按 PackageManager 校正：`NameNotFoundException` 的包从清单中删除并持久化，其他入口卸载造成的 hanging 条目不会保留。正在安装/更新/卸载的包跳过校正。
+`managedApps` 会在每次列表刷新、`ON_RESUME`、安装/卸载完成后按 PackageManager 校正：`NameNotFoundException` 的包从清单中删除并持久化，其他入口卸载造成的 hanging 条目不会保留。正在安装/更新/卸载的包跳过校正；被清理出清单的包同时从 launcher 库按包名删除所有用户的行。
 
 安装/更新：
 
@@ -70,14 +71,23 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 4. teksystemd 复制到 `/sdcard/Download/tekit.apk`，向 `MdmSilentInstallReceiver` 发广播；
 5. `PackageManager` 确认版本后删除两个 APK；
 6. 广播 `MdmRefeshServiceData`；
-7. `managedApps` 加入该包。
+7. `managedApps` 加入该包，并为当前登录用户在 launcher 库尽力插入隐藏行（失败只记录，等登录变化时的全量写入兜底）。
 
 卸载：
 
 1. `systemd.mdmRemove` 从两个库删除记录；
 2. `systemd.uninstall` 由 teksystemd 通过 PackageManager 删除包；
 3. 广播 `MdmRefeshServiceData`；
-4. `managedApps` 移除该包。
+4. `managedApps` 移除该包；launcher 同步按包名删除所有 `userId` 的行（不依赖登录态，库/行不存在视为成功）。
+
+## 桌面隐藏
+
+tekit 安装的 App 不出现在 OEM 桌面（`com.android.iflylauncher3` 的桌面）：
+
+- App 持有 OEM 登录 provider 的 `ContentObserver`；登录用户变化时向 teksystemd 拉取最新登录态（teksystemd 现场读取，不缓存），并对新 `userId` 全量写入 `managedApps` 的隐藏行（有则更新、无则插入，`id` 稳定）。
+- `managedApps` 增加时对当前用户尽力插入一行；`managedApps` 减少（卸载或校正丢弃）时按包名删除所有用户的行。
+- 每次 daemon 可用（连接建立或 tekrootd 被替换）后重新拉登录态并全量 ensure，作为崩溃、重启、自更新交接和 launcher 库缺失时的兜底。
+- launcher 包或数据库不存在时隐藏无法生效，App 只记录日志，不影响安装/卸载。
 
 ## 应用目录
 
@@ -90,14 +100,15 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 
 按钮（不是开关）：
 
-1. App 读取 appnetwork 记录的最近一条 V7 form body；没有记录时提示先让 OEM 应用发起一次列表请求。
-2. 探测 bootnetwork（证书固定 TLS `GET https://api.changyan.com:44752/<uuid>/status`）：
-   - 有合法响应且 `role=boot`：通过 `wss://.../passthrough` 把请求原样转发，取回真实源站响应；
-   - 无有效数据：视为 bootnetwork 不存在，直接请求源站。
+1. App 调 `systemd.iflyLogin` 拉取登录态；没有有效登录态时直接显示错误（无法构造 MDM 请求）。
+2. App 用编译进来的 OEM SDK 凭据与登录态构造 `queryApplicationByConditionV7`（参数 JSON、业务 `sign`/`timeStamp`、`S-Auth-*` 头），以 `PassthroughRequest` 帧发给 App 进程内的专用 passthrough 端口：
+   - 有 bootnetwork：经其 WebSocket `passthrough` 取真实源站响应；
+   - 没有 bootnetwork：网络模块直连源站；
+   - bootnetwork 存在但转发失败：显示错误，不回退直连。
 3. 解析 `list`/`dataList`，归一化成 `AppListPayload`，空/重复包名丢弃并计数。
 4. gzip 后分块上传（`systemd.appListBegin/Chunk/Commit`），显示同步/新增/更新/删除/两库行数与丢弃数。
 
-该按钮只更新 OEM 的应用列表数据库，不改变 App 的 `managedApps`。
+该按钮只更新 OEM 的应用列表数据库，不改变 App 的 `managedApps`。OEM 客户端自己发起的 V7 仍被 device network 的 MITM 403 拒绝，因此不需要等它先发起查询。
 
 ## 设置
 
@@ -130,7 +141,7 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 - `ProductRuntime` 是唯一读写者；配置保存和 `managedApps` 更新通过同一个读-改-写流程，互不覆盖。
 - 一个进程内的所有 `AppStateStore` 实例共用一把锁。格式升级、备份与无法解码时的处理见 [升级与迁移契约](upgrade.md)：旧版本升级前原文备份到 `files/backup/app-state.json.v<N>`；无法解码的文件移到 `files/backup/app-state.json.corrupt-<ts>`，App 从空状态开始。
 - 本地没有配置时，从 `systemd.deployConfig` 取 `DeployInput.appConfig` 采纳一次并持久化；之后不再被覆盖。bootstrap 完成后 deploy 段被清除，`deployConfig` 返回 NOT_FOUND 属正常。
-- 下载地址与 MITM 证书编译进包，不是配置项。
+- 下载地址、MITM 证书与 OEM MDM SDK 凭据编译进包，不是配置项；SDK 凭据来自 `develop/release/mdm-sdk.properties`（构建输入，不提交）。
 
 ## 激活
 

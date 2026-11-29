@@ -252,6 +252,8 @@ test_method SystemdTest systemd12PingIdentifiesTheDaemonProcess
 result 3 "$?" "ping identifies teksystemd (systemd12PingIdentifiesTheDaemonProcess.log)"
 test_method SystemdTest systemd17DeployStateIsAbsentOnAPlainDaemon
 result 4 "$?" "a plain daemon has no deployment record (systemd17DeployStateIsAbsentOnAPlainDaemon.log)"
+test_method SystemdTest systemd18LauncherRemoveIsNoopWithoutLauncher
+result 14 "$?" "launcher cleanup is a no-op when the OEM launcher is absent (systemd18LauncherRemoveIsNoopWithoutLauncher.log)"
 test_method SystemdTest systemd13RecentTasksFollowTheSystem
 result 12 "$?" "systemd lists, starts and removes recent tasks (systemd13RecentTasksFollowTheSystem.log)"
 
@@ -285,17 +287,19 @@ passed "$vpn_log" vpn10ConfiguresTheProductWithoutCatalogs &&
 result 6 "$?" "VPN starts with an empty catalog list (vpn.log)"
 passed "$vpn_log" vpn12MitmAnswersTheNetworkStatusCheck
 result 7 "$?" "MITM answers the tekit network status check (vpn.log)"
-passed "$vpn_log" vpn13ApplicationQueryIsRejectedAndRecorded
-result 8 "$?" "V7 is rejected and its form body recorded (vpn.log)"
+passed "$vpn_log" vpn13ApplicationQueryIsRejected
+result 8 "$?" "V7 is rejected and not recorded (vpn.log)"
 passed "$vpn_log" vpn14MocksFollowTheAppToggles
 result 9 "$?" "five mocks follow the App toggles (vpn.log)"
 passed "$vpn_log" vpn15StopsTheVpn
 result 10 "$?" "VPN stops and tears down the tunnel (vpn.log)"
+passed "$vpn_log" vpn16LocalPassthroughFallsBackToDirectOrigin
+result 11 "$?" "local passthrough falls back to the direct origin when no boot network exists (vpn.log)"
 
 # --- self update primitives ---------------------------------------------------------------
 update_log="$logs/update-package.log"
 instrument "$update_log" "$tests.UpdatePackageTest#zstdStreamDecodesInTheAppProcess"
-result 11 "$?" "the App unpacks a zstd stream in-process (update-package.log)"
+result 13 "$?" "the App unpacks a zstd stream in-process (update-package.log)"
 
 kill_daemon teksystemd && kill_daemon fake-cmd-skt && kill_daemon tekrootd &&
     kill_daemon tekfiled && kill_daemon tekmdmstored && kill_daemon tekmdmserviced &&

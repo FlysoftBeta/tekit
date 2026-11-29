@@ -5,6 +5,7 @@ import android.os.Process
 import android.provider.Settings
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.LauncherRemoveParams
 import app.tekit.protocol.Methods
 import app.tekit.protocol.Role
 import app.tekit.protocol.RecentTask
@@ -103,6 +104,18 @@ class SystemdTest {
             }
             found
         }
+
+    /** Uninstall cleanup never depends on the launcher/user state: a missing launcher is a no-op. */
+    @Test
+    fun systemd18LauncherRemoveIsNoopWithoutLauncher() = runBlocking {
+        awaitSystemdStatus()
+        val result = SystemdConnection.call(
+            Methods.SystemdLauncherRemove,
+            LauncherRemoveParams("com.example.tekit.missing"),
+        )
+        assertEquals(0, result.deleted)
+        evidence("launcherRemove without the OEM launcher deleted ${result.deleted} rows")
+    }
 
     @Test
     fun systemd14DetachAndReattachAfterDaemonRestart() = runBlocking {

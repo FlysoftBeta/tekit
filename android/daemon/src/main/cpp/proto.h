@@ -11,8 +11,9 @@
  * blob is a u32 length plus bytes.
  *
  * tekrootd is only the fixed root anchor: the abstract control socket, the file helper it forks as
- * uid 2000, and the MDM helpers it forks as the package UIDs. It runs no system command and owns no
- * Android permission logic; everything else is opaque helper forwarding.
+ * uid 2000, and the database helpers it forks as the package UIDs (the two OEM MDM applications and
+ * the OEM launcher). It runs no system command and owns no Android permission logic; everything else
+ * is opaque helper forwarding.
  */
 
 /* Must equal app.tekit.protocol.Endpoints.PROTOCOL_VERSION (rootd wire version 3). */
@@ -57,7 +58,8 @@ enum {
     TK_ROLE_FILED = 0,
     TK_ROLE_MDMSTORE = 1,
     TK_ROLE_MDMSERVICE = 2,
-    TK_ROLE_COUNT = 3,
+    TK_ROLE_LAUNCHER = 3,
+    TK_ROLE_COUNT = 4,
 };
 
 enum {

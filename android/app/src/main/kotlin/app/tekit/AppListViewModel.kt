@@ -386,7 +386,7 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         mutableState.update { it.copy(update = AppListUpdateState(running = true)) }
         viewModelScope.launch {
             val update = try {
-                val refresh = network.refreshAppList(mutableState.value.config)
+                val refresh = network.refreshAppList()
                 AppListUpdateState(
                     message = app.getString(
                         R.string.apps_update_list_synced,

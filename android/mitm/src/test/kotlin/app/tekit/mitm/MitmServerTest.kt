@@ -314,7 +314,7 @@ class MitmServerTest {
         try {
             val routes = BuiltinMitm.withApk("download.test", "/tekit/apk/", ApkFiles { requested ->
                 file.toFile().takeIf { requested == md5 }
-            }) { false }
+            })
             MitmServer(routes, TestMitm.certs, TestMitm.defaultCert, mode = MitmMode.TRANSPARENT).use { server ->
                 val port = server.start()
                 openSocket(port).use { client ->
@@ -361,6 +361,112 @@ class MitmServerTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun relayResponseWinsOverTheOrigin() {
+        MockWebServer().use { origin ->
+            origin.start(InetAddress.getByName("127.0.0.1"), 0)
+            origin.enqueue(MockResponse.Builder().body("origin response").build())
+            var relayedMethod: String? = null
+            var relayedUrl: String? = null
+            var relayedHeaders: List<Pair<String, String>> = emptyList()
+            var relayedBody: String? = null
+            val relay = MitmRelay { method, url, headers, body ->
+                relayedMethod = method
+                relayedUrl = url
+                relayedHeaders = headers
+                relayedBody = body?.toString(Charsets.UTF_8)
+                MitmResponse(207, listOf("Content-Type" to "text/plain; charset=utf-8"), "relayed".toByteArray())
+            }
+            relayServer(relay).use { server ->
+                tunnel(server.start(), "api.changyan.com:${origin.port}") { client ->
+                    client.send(
+                        "POST /relay?x=1 HTTP/1.1\r\nHost: api.changyan.com:${origin.port}\r\n" +
+                            "Connection: keep-alive\r\nX-Request: present\r\nContent-Length: 4\r\n\r\ndata",
+                    )
+                    val response = BufferedInputStream(client.getInputStream()).readResponse()
+                    assertEquals(207, response.status)
+                    assertEquals("relayed", response.body)
+                }
+            }
+            assertEquals(0, origin.requestCount)
+            assertEquals("POST", relayedMethod)
+            assertEquals("http://api.changyan.com:${origin.port}/relay?x=1", relayedUrl)
+            assertEquals("data", relayedBody)
+            assertTrue(relayedHeaders.any { it.first.equals("X-Request", true) && it.second == "present" })
+            assertNull(relayedHeaders.firstOrNull { it.first.equals("Connection", true) })
+        }
+    }
+
+    @Test
+    fun relayReturningNullForwardsDirectlyToTheOrigin() {
+        MockWebServer().use { origin ->
+            origin.start(InetAddress.getByName("127.0.0.1"), 0)
+            origin.enqueue(MockResponse.Builder().body("origin response").build())
+            relayServer(MitmRelay { _, _, _, _ -> null }).use { server ->
+                tunnel(server.start(), "api.changyan.com:${origin.port}") { client ->
+                    client.send("GET /direct HTTP/1.1\r\nHost: api.changyan.com:${origin.port}\r\n\r\n")
+                    val response = BufferedInputStream(client.getInputStream()).readResponse()
+                    assertEquals(200, response.status)
+                    assertEquals("origin response", response.body)
+                }
+            }
+            val request = checkNotNull(origin.takeRequest(5, TimeUnit.SECONDS))
+            assertEquals("GET", request.method)
+            assertEquals("/direct", request.target)
+        }
+    }
+
+    @Test
+    fun relayFailureIsAnsweredWithoutTouchingTheOrigin() {
+        MockWebServer().use { origin ->
+            origin.start(InetAddress.getByName("127.0.0.1"), 0)
+            origin.enqueue(MockResponse.Builder().body("origin response").build())
+            val relay = MitmRelay { _, _, _, _ -> throw IOException("boot network down") }
+            relayServer(relay).use { server ->
+                tunnel(server.start(), "api.changyan.com:${origin.port}") { client ->
+                    client.send("GET /relay HTTP/1.1\r\nHost: api.changyan.com:${origin.port}\r\n\r\n")
+                    val response = BufferedInputStream(client.getInputStream()).readResponse()
+                    assertEquals(502, response.status)
+                    assertEquals("Bad Gateway: boot network down", response.body)
+                }
+            }
+            assertEquals(0, origin.requestCount)
+        }
+    }
+
+    @Test
+    fun relayOnlyHandlesTheNetworkHost() {
+        MockWebServer().use { origin ->
+            origin.start(InetAddress.getByName("127.0.0.1"), 0)
+            origin.enqueue(MockResponse.Builder().body("origin response").build())
+            val relay = MitmRelay { _, _, _, _ -> MitmResponse(502, emptyList(), ByteArray(0)) }
+            val routes = RouteTable(
+                listOf(Route("127.0.0.1", "/forward", RouteAction.Handler("conditional") { null })),
+            )
+            MitmServer(routes, TestMitm.certs, TestMitm.defaultCert, relay = relay).use { server ->
+                tunnel(server.start(), "127.0.0.1:${origin.port}") { client ->
+                    client.send("GET /forward HTTP/1.1\r\n\r\n")
+                    val response = BufferedInputStream(client.getInputStream()).readResponse()
+                    assertEquals(200, response.status)
+                    assertEquals("origin response", response.body)
+                }
+            }
+        }
+    }
+
+    private fun relayServer(relay: MitmRelay): MitmServer {
+        val upstream = OkHttpClient.Builder()
+            .dns { listOf(InetAddress.getByName("127.0.0.1")) }
+            .build()
+        return MitmServer(
+            RouteTable(emptyList()),
+            TestMitm.certs,
+            TestMitm.defaultCert,
+            upstream = upstream,
+            relay = relay,
+        )
     }
 
     private fun withTransparentServer(block: (Int) -> Unit) {

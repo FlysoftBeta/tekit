@@ -45,17 +45,16 @@ object BuiltinMitm {
 
     /**
      * The device-side routes. [mocks] is read per request so a settings change applies without
-     * restarting the VPN, [mockBody] returns a mock asset's text, and [v7Recorder] receives the form
-     * body of every application-list query (the App replays the latest one directly).
+     * restarting the VPN, and [mockBody] returns a mock asset's text.
      */
     fun routes(
         mocks: () -> MockToggles = { MockToggles() },
         mockBody: (String) -> String? = { null },
-        v7Recorder: (ByteArray) -> Unit = {},
     ): RouteTable = RouteTable(
         buildList {
             addAll(mdmControlRoutes)
-            add(queryApplicationRoute(v7Recorder))
+            // The OEM app-list query is never answered on the device.
+            add(Route(MDM_HOST, QUERY_APPLICATION_PATH, RouteAction.Reject))
             add(statusRoute())
             addAll(mockRoutes(mocks, mockBody))
             add(Route("dcp.changyan.com", "/dcp-upload/upload", RouteAction.Mock(200, JSON, BIGDATA_OK)))
@@ -72,12 +71,11 @@ object BuiltinMitm {
         files: ApkFiles,
         mocks: () -> MockToggles = { MockToggles() },
         mockBody: (String) -> String? = { null },
-        v7Recorder: (ByteArray) -> Unit = {},
     ): RouteTable {
         if (host.isBlank() || !prefix.startsWith('/') || !prefix.endsWith('/')) {
             throw RpcException(ErrorCode.BAD_REQUEST, "invalid APK route: $host$prefix")
         }
-        return RouteTable(routes(mocks, mockBody, v7Recorder).routes + apkRoute(host, prefix, files))
+        return RouteTable(routes(mocks, mockBody).routes + apkRoute(host, prefix, files))
     }
 
     private val mdmControlRoutes = listOf(
@@ -86,17 +84,6 @@ object BuiltinMitm {
         Route(MDM_HOST, "/mdm/dev/insertViolationRecord", RouteAction.Mock(200, JSON, MDM_OK)),
         Route(MDM_HOST, "/mdm/uploadViolationV4", RouteAction.Mock(200, JSON, MDM_OK)),
     )
-
-    /** The app list query is never answered on the device; it is rejected and recorded instead. */
-    private fun queryApplicationRoute(v7Recorder: (ByteArray) -> Unit) =
-        Route(
-            MDM_HOST,
-            QUERY_APPLICATION_PATH,
-            RouteAction.Handler("queryApplicationV7") { request ->
-                v7Recorder(request.body)
-                textResponse(403, "Forbidden")
-            },
-        )
 
     private fun statusRoute() = Route(
         MDM_HOST,

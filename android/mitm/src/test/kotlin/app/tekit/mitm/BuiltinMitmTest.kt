@@ -62,13 +62,13 @@ class BuiltinMitmTest {
     }
 
     @Test
-    fun applicationQueryIsAlwaysRejectedAndRecorded() {
-        val recorded = mutableListOf<String>()
-        val handler = BuiltinMitm.routes(v7Recorder = { recorded += String(it) })
-            .queryHandler()
-        assertEquals(403, checkNotNull(handler.handle(query("app=1&page=0"))).status)
-        assertEquals(403, checkNotNull(handler.handle(query("userId=10"))).status)
-        assertEquals(listOf("app=1&page=0", "userId=10"), recorded)
+    fun applicationQueryIsAlwaysRejected() {
+        val routes = BuiltinMitm.routes()
+        assertEquals(RouteAction.Reject, routes.match("api.changyan.com", "/mdm/dev/queryApplicationByConditionV7"))
+        assertEquals(
+            RouteAction.Reject,
+            routes.match("api.changyan.com", "/mdm/dev/queryApplicationByConditionV7?app=1&page=0"),
+        )
     }
 
     @Test
@@ -84,9 +84,6 @@ class BuiltinMitmTest {
 
     private fun RouteTable.mockHandler(path: String): RouteAction.Handler =
         match("api.changyan.com", path) as RouteAction.Handler
-
-    private fun RouteTable.queryHandler(): RouteAction.Handler =
-        match("api.changyan.com", "/mdm/dev/queryApplicationByConditionV7") as RouteAction.Handler
 
     private fun request(path: String): MitmRequest = MitmRequest(
         scheme = "https",
@@ -104,15 +101,6 @@ class BuiltinMitmTest {
         target = "/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status",
         headers = emptyList(),
         body = ByteArray(0),
-    )
-
-    private fun query(body: String): MitmRequest = MitmRequest(
-        scheme = "https",
-        method = "POST",
-        host = "api.changyan.com",
-        target = "/mdm/dev/queryApplicationByConditionV7",
-        headers = listOf("Content-Type" to "application/x-www-form-urlencoded"),
-        body = body.toByteArray(),
     )
 
     private companion object {

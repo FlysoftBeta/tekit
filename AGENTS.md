@@ -26,7 +26,7 @@
   - `tekadbd`（Kotlin，`app_process`，uid 2000）：由 installer 用 `adb shell` 启动的 bootstrap 助手，用系统 `UiAutomation` 驱动工程模式 UI，把 `sh .../teksystemd boot` 送进 Adb Shell；与 App 激活共用 `android/activation` 的 `EngineerModeAutomator`。
   - `tekrootd`（静态 C，uid 0，只依赖 CAP_SETUID）：由 teksystemd 经工程模式 `cmd_skt` 拉起，长期驻留、允许 teksystemd 重连；**只做文件/DAC 工作**：文件操作、fork/setuid 出 filed/MDM helper、转发 helper 帧。不调用任何 Android 系统服务，不执行 settings/appops/am/reboot。
   - `tekfiled`（静态 C，uid 2000）：`/data/local/tmp/tekit` 下的文件操作。
-  - `tekmdmstored` / `tekmdmserviced`（native helper，对应 OEM MDM 包 UID）：`tekrootd` fork 自身并 setuid，SQLite 直接链入 C，只操作自己包的数据库。
+  - `tekmdmstored` / `tekmdmserviced` / `teklauncherd`（native helper，分别对应两个 OEM MDM 包与 OEM launcher 的包 UID）：`tekrootd` fork 自身并 setuid，SQLite 直接链入 C，只操作自己包的数据库。
 - `state/` 只有部署状态（`deploy.json`，含 installer 的 deploy 种子与 status；交接完成后 deploy 段清空）、自更新临时状态（`update.json`）、通信凭据（`token`）与短命上传文件；**没有配置**。跨版本状态格式变化必须先备份到 `state/backup/`，可回滚；冻结契约、版本化记录的升级步骤与更新状态机见 [升级与迁移契约](docs/upgrade.md)，改动前先读。
 - 不追求 capability-based 等过度抽象的权限模型；能力按角色划分的固定 RPC 方法。
 - 工程模式 `cmd_skt` 协议保持可替换；拉起方式不在仓库内实现。
@@ -45,7 +45,7 @@
 - **进程名与角色名不同要写明**，例如 MDM helper 是协议角色名，实际进程是 `tekrootd`。
 - **构建与测试命令必须完整可执行**，并写明前置条件（例如 boot 测试会先生成 mock/证书模块，需要 `develop/release/cert/iflytek.pem`）。
 - **不写会过期的内容**：版本号、编号、大小上限、目录树等硬事实必须与代码或构建产物核对；目录/文件用相对链接，新增或删除文档时更新 `docs/architecture.md` 的文档索引。
-- 私有构建物放 `develop/release`：`cert/`（TLS 证书）、`keystore/`（Android 签名）、`keystore.properties`、`out/`（构建输出）；整个目录不提交。
+- 私有构建物放 `develop/release`：`cert/`（TLS 证书）、`keystore/`（Android 签名）、`keystore.properties`、`mdm-sdk.properties`（OEM MDM SDK 凭据，构建时注入 App）、`out/`（构建输出）；整个目录不提交。
 - 过程记录、实验证据放 `develop/tmp/`，不提交。
 
 ## 开发机与构建
