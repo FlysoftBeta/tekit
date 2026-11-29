@@ -38,9 +38,11 @@ MDM 两库的写入规则：
 
 桌面隐藏由 appnetwork 的 MITM 完成；launcher 数据库与登录态都不参与：
 
-- `POST https://api.changyan.com/mdm/getHidingApps` 的响应在返回 OEM 客户端前被重写。
+- 拦截并重写这些响应：
+  - `api.changyan.com` 的 `POST /mdm/getHidingApps`，条目和模型带 `class`。
+  - `xktptapi.changyan.com` 的 `POST /mdm/getHidingApps` 与 `POST /smdm/getHidingApps`，条目和模型不带 `class`。
 - 找到 `data` 中 `level` 最大的 `AppHideModel`（同 level 取第一个）；`data` 为空时新建 `level: 0` 的 `AppHideModel`。
-- 把 `app.tekit`、`AppState.managedApps` 和进程内 `PendingInstalls` 的包名加入该层 `appHide`：新条目 `appName=""`、`hidingFlag=1`、`class="com.iflytek.edu.mdm.model.AppHide"`；已有同包条目只把 `hidingFlag` 置 1，不重复插入。
+- 把 `app.tekit`、`AppState.managedApps` 和进程内 `PendingInstalls` 的包名加入该层 `appHide`：新条目 `appName=""`、`hidingFlag=1`，并按所属 API 的 schema 决定是否带 `class="com.iflytek.edu.mdm.model.AppHide"`；已有同包条目只把 `hidingFlag` 置 1，不重复插入。
 - 原响应的其他层级、字段和 `class` 原样保留。响应为 identity/gzip 时先解码再重写，重写后以 identity 返回；其他 `Content-Encoding` 原样通过。
 - `PendingInstalls` 在安装开始前加入包名，`managedApps` 持久化后移除：OEM 客户端由 package-added 触发的 `getHidingApps` 请求会先于安装调用返回，也能拿到新包。
 
@@ -97,7 +99,7 @@ OEM 客户端自己发起的 V7 仍被 appnetwork（MITM）一律 403 拒绝且�
 ### appnetwork（App 内 MITM 与 passthrough）
 
 - 同样的 5 个 mock（App 设置逐项开关）与私有 `status` 路由（role=device）。
-- `POST /mdm/getHidingApps` 走 `Rewrite` 路由：原响应经 relay 或直连取得后按[桌面隐藏](#桌面隐藏)重写；bootnetwork 不实现该路由。
+- `api.changyan.com` 的 `/mdm/getHidingApps` 与 `xktptapi.changyan.com` 的 `/mdm/getHidingApps`、`/smdm/getHidingApps` 走 `Rewrite` 路由：`api.changyan.com` 的原响应经 relay 或直连，xktptapi 直连源站；之后按[桌面隐藏](#桌面隐藏)重写。bootnetwork 不实现这些路由。
 - MITM 的 passthrough 上游：对 `api.changyan.com`，探测到 bootnetwork 时经其 WS `passthrough` 转发（失败回 502，不回退直连）；没有 bootnetwork 时直接请求源站。`dcp.changyan.com` 的请求永远不会转发出去。
 - App 自己发出的 MDM API 请求走进程内专用 passthrough 端口（`PassthroughRequest` 帧，`X-Tekit-Token` 会话 token），规则与 MITM 上游一致，但不经过 MITM 路由/mock，也不经过 VPN/TUN；端口随 App 进程生命周期存在。
 - catalogs 为空不影响 VPN 与 network 模块。

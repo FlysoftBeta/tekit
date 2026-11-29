@@ -65,6 +65,11 @@ class BuiltinMitmTest {
     fun hidingAppsIsRewrittenAtTheOrigin() {
         val routes = BuiltinMitm.routes(managedPackages = { listOf("com.example.a") })
         assertTrue(routes.match("api.changyan.com", HidingApps.PATH) is RouteAction.Rewrite)
+        for (path in listOf(XktptapiHidingApps.MDM_PATH, XktptapiHidingApps.SMDM_PATH)) {
+            assertTrue(routes.match("xktptapi.changyan.com", path) is RouteAction.Rewrite)
+        }
+        assertTrue("xktptapi.changyan.com" in routes.hostPatterns)
+        assertTrue(routes.match("api.changyan.com", XktptapiHidingApps.SMDM_PATH) !is RouteAction.Rewrite)
     }
 
     @Test

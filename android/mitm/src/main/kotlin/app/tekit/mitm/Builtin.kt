@@ -19,6 +19,7 @@ object BuiltinMitm {
     private const val MDM_OK = """{"message":"","class":"com.iflytek.edu.mdm.model.ResultModel","status":"200"}"""
     private const val BIGDATA_OK = """{"code":200,"message":"","data":""}"""
     private const val MDM_HOST = Endpoints.NETWORK_HOST
+    private const val XKTPTAPI_HOST = "xktptapi.changyan.com"
     private const val QUERY_APPLICATION_PATH = "/mdm/dev/queryApplicationByConditionV7"
     private const val STATUS_PATH = Endpoints.PRIVATE_API_PATH + "/status"
 
@@ -57,6 +58,8 @@ object BuiltinMitm {
             // The OEM app-list query is never answered on the device.
             add(Route(MDM_HOST, QUERY_APPLICATION_PATH, RouteAction.Reject))
             add(hidingAppsRoute(managedPackages))
+            add(xktptapiHidingAppsRoute(XktptapiHidingApps.MDM_PATH, managedPackages))
+            add(xktptapiHidingAppsRoute(XktptapiHidingApps.SMDM_PATH, managedPackages))
             add(statusRoute())
             addAll(mockRoutes(mocks, mockBody))
             add(Route("dcp.changyan.com", "/dcp-upload/upload", RouteAction.Mock(200, JSON, BIGDATA_OK)))
@@ -93,6 +96,14 @@ object BuiltinMitm {
         HidingApps.PATH,
         RouteAction.Rewrite("getHidingApps") { request, origin ->
             HidingApps.rewrite(request, origin, managedPackages())
+        },
+    )
+
+    private fun xktptapiHidingAppsRoute(path: String, managedPackages: () -> List<String>) = Route(
+        XKTPTAPI_HOST,
+        path,
+        RouteAction.Rewrite("xktptapiHidingApps") { request, origin ->
+            XktptapiHidingApps.rewrite(request, origin, managedPackages())
         },
     )
 

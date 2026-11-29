@@ -7,6 +7,7 @@ import mockwebserver3.SocketEffect
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -401,6 +402,48 @@ class MitmServerTest {
             }
             val request = checkNotNull(origin.takeRequest(5, TimeUnit.SECONDS))
             assertEquals(HidingApps.PATH, request.target)
+        }
+    }
+
+    @Test
+    fun xktptapiSmdmRewriteUsesThePlainSchema() {
+        MockWebServer().use { origin ->
+            origin.start(InetAddress.getByName("127.0.0.1"), 0)
+            origin.enqueue(
+                MockResponse.Builder()
+                    .addHeader("Content-Type", "application/json")
+                    .body("""{"status":"200","data":[]}""")
+                    .build(),
+            )
+            val routes = RouteTable(
+                listOf(
+                    Route(
+                        "xktptapi.changyan.com",
+                        XktptapiHidingApps.SMDM_PATH,
+                        RouteAction.Rewrite("xktptapiHidingApps") { request, response ->
+                            XktptapiHidingApps.rewrite(request, response, listOf("com.example.a"))
+                        },
+                    ),
+                ),
+            )
+            val upstream = OkHttpClient.Builder()
+                .dns { listOf(InetAddress.getByName("127.0.0.1")) }
+                .build()
+            MitmServer(routes, TestMitm.certs, TestMitm.defaultCert, upstream = upstream).use { server ->
+                tunnel(server.start(), "xktptapi.changyan.com:${origin.port}") { client ->
+                    client.send(
+                        "POST ${XktptapiHidingApps.SMDM_PATH} HTTP/1.1\r\n" +
+                            "Host: xktptapi.changyan.com:${origin.port}\r\nContent-Length: 0\r\n\r\n",
+                    )
+                    val response = BufferedInputStream(client.getInputStream()).readResponse()
+                    assertEquals(200, response.status)
+                    assertTrue(response.body.contains("\"app.tekit\""))
+                    assertTrue(response.body.contains("\"com.example.a\""))
+                    assertFalse(response.body.contains("\"class\""))
+                }
+            }
+            val request = checkNotNull(origin.takeRequest(5, TimeUnit.SECONDS))
+            assertEquals(XktptapiHidingApps.SMDM_PATH, request.target)
         }
     }
 

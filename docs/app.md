@@ -85,7 +85,7 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 
 tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
 
-- appnetwork 的 MITM 在 `POST /mdm/getHidingApps` 响应返回前，把包名注入 `level` 最大的 `AppHideModel`（`hidingFlag=1`、`appName=""`）；`data` 为空时新建 `level: 0` 的模型。
+- appnetwork 的 MITM 在 `api.changyan.com` 的 `POST /mdm/getHidingApps`，以及 `xktptapi.changyan.com` 的 `POST /mdm/getHidingApps`、`POST /smdm/getHidingApps` 响应返回前，把包名注入 `level` 最大的 `AppHideModel`（`hidingFlag=1`、`appName=""`）；`data` 为空时新建 `level: 0` 的模型。xktptapi 的条目不带 `class`。
 - 注入的包名是 `AppState.managedApps`、进程内 `PendingInstalls` 和 `app.tekit`。`PendingInstalls` 在安装调用发出前加入，`managedApps` 持久化后移除，覆盖 OEM 客户端在 package-added 时发起的请求。
 - 隐藏只依赖这次响应重写；launcher 数据库与登录态都不参与。VPN/MITM 未运行时响应原样通过。
 

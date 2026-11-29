@@ -115,7 +115,7 @@ App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单�
   - `WS /passthrough`（bootnetwork）：客户端帧 `{id,method,url,headers,bodyBase64}` → 原样请求源站 → `{id,status,headers,bodyBase64}`（`protocol.PassthroughRequest/Response`）。只转发到 `api.changyan.com`，其他 host 回 502。bootnetwork 无状态，只用于“绕过它的 mock 逻辑取真实数据”。
 - bootnetwork 固定 mock（可逐项开关，`application/json;charset=utf-8`）：teamanage/user/dev/wob/appsite 五个端点；`queryApplicationByConditionV7` 一律 403 且不记录任何内容。
 - appnetwork（App MITM）提供同样的 mock（App 设置开关）与同路径 `status`（role=device）。
-- appnetwork 的 `POST /mdm/getHidingApps` 是 `Rewrite` 路由：先经 MITM 的上游（relay 或直连）取原响应，再把 `managedApps + PendingInstalls + app.tekit` 注入 `level` 最大的 `appHide`；`data` 为空时新建 `level: 0` 的 `AppHideModel`。支持 identity/gzip，其他编码原样通过。
+- appnetwork 的隐藏响应是 `Rewrite` 路由：`api.changyan.com` 的 `/mdm/getHidingApps`，以及 `xktptapi.changyan.com` 的 `/mdm/getHidingApps` 和 `/smdm/getHidingApps`。先经 MITM 的上游取原响应（`api.changyan.com` 可走 relay 或直连，xktptapi 直连），再把 `managedApps + PendingInstalls + app.tekit` 注入 `level` 最大的 `appHide`；`data` 为空时新建 `level: 0` 的 `AppHideModel`。主 API 的条目带 `class`，xktptapi 的条目不带。支持 identity/gzip，其他编码原样通过。
 - MITM 的 passthrough 上游：探测到 bootnetwork 时对 `api.changyan.com` 的透传请求经其 WebSocket `passthrough` 转发（失败回 502，不回退直连）；没有 bootnetwork 时直接请求源站。App 自己发出的 MDM API 请求走进程内专用 passthrough 端口，规则相同且不经过 MITM 路由/mock，因此 App 本地 mock 开关不会被 bootnetwork 再处理一次。
 
 ## 自更新
