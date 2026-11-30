@@ -10,11 +10,12 @@ import org.junit.Test
 
 class AppStateTest {
     @Test
-    fun `config and managed apps round trip through one strict record`() {
+    fun `config, managed apps and mdm scope round trip through one strict record`() {
         val state = AppState(
             config = AppConfig(catalogs = listOf("http://192.168.1.2:8080/"), mocks = MockToggles()),
             managedApps = listOf("com.example.a", "com.example.b"),
             appListBlocklist = listOf("com.example.blocked"),
+            mdmScope = listOf("com.example.a", "com.example.b", "com.example.installing"),
         )
         val text = WireJson.json.encodeToString(AppState.serializer(), state)
         assertEquals(state, WireJson.json.decodeFromString(AppState.serializer(), text))
@@ -30,12 +31,31 @@ class AppStateTest {
     }
 
     @Test
-    fun `a version 1 record upgrades with an empty blocklist`() {
+    fun `a version 1 record upgrades with an empty blocklist and empty scope`() {
         val original = """{"version":1,"config":null,"managedApps":["com.example.a"]}"""
         val stored = AppState.FORMAT.decode(original)
         stored as StoredRecord.Upgraded
         assertEquals(1, stored.from)
         assertEquals(original, stored.original)
         assertEquals(AppState(config = null, managedApps = listOf("com.example.a")), stored.value)
+    }
+
+    @Test
+    fun `a version 2 record upgrades with an empty scope`() {
+        val original = """{"version":2,"config":null,"managedApps":["com.example.a"],""" +
+            """"appListBlocklist":["com.example.blocked"]}"""
+        val stored = AppState.FORMAT.decode(original)
+        stored as StoredRecord.Upgraded
+        assertEquals(2, stored.from)
+        assertEquals(original, stored.original)
+        assertEquals(
+            AppState(
+                config = null,
+                managedApps = listOf("com.example.a"),
+                appListBlocklist = listOf("com.example.blocked"),
+            ),
+            stored.value,
+        )
+        assertEquals(emptyList<String>(), stored.value.mdmScope)
     }
 }

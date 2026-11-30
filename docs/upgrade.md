@@ -2,7 +2,7 @@
 
 自更新时会有两个 release 的代码同时打交道：旧 teksystemd 校验并切换到新 release，新 teksystemd 读取旧版本写下的状态继续执行；回滚时方向反过来。新 App 安装完成之前，旧 App 也会轮询新 daemon。本文规定哪些东西跨版本不能变（冻结契约）、哪些可以变以及怎么变（版本化记录），还有更新状态机在每个崩溃点的行为。
 
-当前代码是基线版本：没有任何需要兼容的已发布格式，所有记录都是 version 1，代码里没有迁移步骤。
+部署与通信记录（`state/deploy.json`、`state/update.json`）是 version 1，没有迁移步骤；App 的 `files/app-state.json` 已到 version 3，带 1→2（补 `appListBlocklist`）、2→3（补 `mdmScope`）两步升级，规则见下文[版本化记录](#版本化记录)。
 
 ## 冻结契约
 

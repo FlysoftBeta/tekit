@@ -55,25 +55,14 @@ internal class ProductRepository(private val application: Application) {
     }
 
     /**
-     * Writes the MDM row to both databases and installs [apk] through the OEM broadcast;
-     * teksystemd refreshes the OEM whitelist once the package is installed.
+     * Installs [apk] through teksystemd, which writes the MDM row to both databases and runs the OEM
+     * broadcast install in one call. The caller claims the package in the App's MDM scope before
+     * this, so a failure leaves the row for the next startup reconcile to clean up — there is no
+     * row cleanup here, because a timed-out install can still complete and removing the row would
+     * also drop the whitelist entry.
      */
     suspend fun installApk(available: AvailableApp, apk: File, displayName: String? = null) {
-        SystemdConnection.call(Methods.SystemdMdmUpsert, available.toMdmApp(displayName))
-        try {
-            installer.install(apk, available.md5)
-        } catch (failure: RpcException) {
-            // A request that may have executed must keep its MDM row: the install can still
-            // complete after a timeout, and removing the row would also remove the whitelist entry.
-            if (!failure.code.mayHaveExecuted) {
-                try {
-                    SystemdConnection.call(Methods.SystemdMdmRemove, PackageParams(available.packageName))
-                } catch (cleanup: RpcException) {
-                    failure.addSuppressed(cleanup)
-                }
-            }
-            throw failure
-        }
+        installer.install(apk, available.toMdmApp(displayName), available.md5)
     }
 
     /** Removes the MDM row from both databases and uninstalls the package; teksystemd refreshes the whitelist. */

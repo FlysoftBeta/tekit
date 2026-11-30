@@ -27,18 +27,19 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         on(Methods.SystemdDeployStatus) { runtime.deployStatus() }
         on(Methods.SystemdDeployComplete) { runtime.deploy.complete() }
         on(Methods.SystemdReboot) { runtime.system.reboot() }
-        on(Methods.SystemdMdmUpsert) {
-            runtime.mdm.upsert(it)
-        }
         on(Methods.SystemdMdmRemove) {
             runtime.mdm.remove(it.packageName)
+        }
+        on(Methods.SystemdMdmReconcile) {
+            runtime.mdm.reconcile(it.scope.toSet(), it.managed.toSet())
         }
         on(Methods.SystemdUninstall) {
             Framework.uninstall(it.packageName, Endpoints.USER_ID)
             runtime.system.sendRefreshDataBroadcast()
         }
         on(Methods.SystemdMdmInstall) {
-            runtime.sdk.install(it.path, it.packageName, it.versionCode)
+            runtime.mdm.upsert(it.app)
+            runtime.sdk.install(it.path, it.app.packageName, it.app.versionCode.toLong())
         }
         on(Methods.SystemdRecentTasks) { RecentTasks(SystemTasks.recent()) }
         on(Methods.SystemdTaskStart) { SystemTasks.start(it.taskId) }

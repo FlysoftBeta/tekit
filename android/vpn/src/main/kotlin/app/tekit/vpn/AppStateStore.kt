@@ -29,9 +29,18 @@ data class AppState(
     val managedApps: List<String> = emptyList(),
     /** Packages whose application-list changes start unselected in the review, sorted. */
     val appListBlocklist: List<String> = emptyList(),
+    /**
+     * Packages tekit owns (or is installing) a row for in the OEM MDM databases: a superset of
+     * [managedApps] that also covers in-flight and not-yet-reconciled installs. It is written before
+     * an install writes the row, so a crash leaves the row for the next startup reconcile to clean
+     * up; reconcile deletes rows in this set that are no longer managed and then collapses it to
+     * [managedApps]. `app.tekit` is never listed here: its row is asserted separately and never
+     * deleted.
+     */
+    val mdmScope: List<String> = emptyList(),
 ) {
     companion object {
-        const val VERSION = 2
+        const val VERSION = 3
 
         /** `files/app-state.json`; versioned by the rules in `docs/upgrade.md`. */
         val FORMAT = RecordFormat(
@@ -42,6 +51,11 @@ data class AppState(
                 1 to { old ->
                     JsonObject(
                         old + mapOf("version" to JsonPrimitive(2), "appListBlocklist" to JsonArray(emptyList())),
+                    )
+                },
+                2 to { old ->
+                    JsonObject(
+                        old + mapOf("version" to JsonPrimitive(3), "mdmScope" to JsonArray(emptyList())),
                     )
                 },
             ),

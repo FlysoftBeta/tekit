@@ -62,6 +62,26 @@ internal data class SyncPlan(
             return SyncPlan(deleted, updates, inserts, ensureRow)
         }
 
+        /**
+         * The startup reconcile plan for one database: delete every row whose package is in [scope]
+         * but no longer in [keep], except [ensureRow]'s own package, and re-assert [ensureRow].
+         * Rows outside [scope] are tekit's ownership boundary and are never touched; managed rows in
+         * [keep] are left as they are (teksystemd has no authoritative data to rewrite them).
+         */
+        fun reconcile(
+            current: List<MdmAppRow>,
+            scope: Set<String>,
+            keep: Set<String>,
+            ensureRow: MdmAppRow,
+        ): SyncPlan {
+            val deletable = current.mapNotNull { row ->
+                row.packageName.takeIf {
+                    it.isNotEmpty() && it != ensureRow.packageName && it in scope && it !in keep
+                }
+            }.distinct()
+            return SyncPlan(deletePackages = deletable, ensureRow = ensureRow)
+        }
+
         /** The plan for asserting a single row, compared on every column, without touching any other package. */
         fun upsert(current: List<MdmAppRow>, row: MdmAppRow): SyncPlan {
             val existing = current.firstOrNull { it.packageName == row.packageName }

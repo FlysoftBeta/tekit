@@ -5,6 +5,7 @@ import android.util.Log
 import app.tekit.protocol.AppConfig
 import app.tekit.protocol.DeployPhase
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.MdmReconcileParams
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.vpn.AppState
@@ -51,6 +52,9 @@ object ProductRuntime {
     @Volatile
     private var handoverDone = false
 
+    @Volatile
+    private var reconcileDone = false
+
     fun start(application: Application) {
         if (started) return
         started = true
@@ -86,6 +90,16 @@ object ProductRuntime {
                 delay(RETRY_MS)
             }
         }
+        scope.launch {
+            loaded.await()
+            while (!reconcileDone) {
+                if (SystemdConnection.state.value.connection is Connection.Connected && reconcileMdm()) {
+                    reconcileDone = true
+                } else {
+                    delay(RETRY_MS)
+                }
+            }
+        }
     }
 
     suspend fun updateConfig(config: AppConfig) {
@@ -94,6 +108,16 @@ object ProductRuntime {
 
     suspend fun updateManagedApps(packages: List<String>) {
         mutate { it.copy(managedApps = packages.distinct().sorted()) }
+    }
+
+    /** Claims [packageName] in the MDM scope before an install writes its row. */
+    suspend fun addMdmScope(packageName: String) {
+        mutate { it.copy(mdmScope = (it.mdmScope + packageName).distinct().sorted()) }
+    }
+
+    /** Releases [packageName] from the MDM scope after its row is removed. */
+    suspend fun removeMdmScope(packageName: String) {
+        mutate { it.copy(mdmScope = (it.mdmScope - packageName).distinct().sorted()) }
     }
 
     suspend fun updateAppListBlocklist(packages: Collection<String>) {
@@ -125,6 +149,48 @@ object ProductRuntime {
         } catch (failure: Exception) {
             Log.e(TAG, "Could not persist the deployment config", failure)
         }
+    }
+
+    /**
+     * Startup reconcile of the OEM databases against this App's ownership. Returns true once it is
+     * done (reconciled or a permanent failure), false while the daemon or rootd is not ready yet so
+     * the caller retries. On success the scope collapses to [AppState.managedApps]: any in-flight or
+     * aborted install that never became managed has had its row deleted.
+     */
+    private suspend fun reconcileMdm(): Boolean {
+        val current = mutableState.value
+        val result = try {
+            SystemdConnection.call(
+                Methods.SystemdMdmReconcile,
+                MdmReconcileParams(
+                    scope = current?.mdmScope.orEmpty(),
+                    managed = current?.managedApps.orEmpty(),
+                ),
+            )
+        } catch (failure: RpcException) {
+            return when (failure.code) {
+                ErrorCode.UNAVAILABLE, ErrorCode.DISCONNECTED, ErrorCode.TIMEOUT -> false
+                else -> {
+                    Log.w(TAG, "Could not reconcile the MDM databases", failure)
+                    true
+                }
+            }
+        }
+        if (result.missing.isNotEmpty()) {
+            Log.w(TAG, "Managed packages missing an MDM row: ${result.missing}")
+        }
+        if (mutableState.value != null) {
+            try {
+                mutate { it.copy(mdmScope = it.managedApps) }
+            } catch (failure: Exception) {
+                Log.e(TAG, "Could not collapse the MDM scope after reconcile", failure)
+            }
+        }
+        Log.i(
+            TAG,
+            "Reconciled MDM: deleted ${result.deleted}, store ${result.storeRows}, service ${result.serviceRows}",
+        )
+        return true
     }
 
     private suspend fun finishDeploymentHandover() {

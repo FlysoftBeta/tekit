@@ -5,6 +5,7 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmApp
 import app.tekit.protocol.MdmAppRow
+import app.tekit.protocol.MdmReconcileResult
 import app.tekit.protocol.RpcException
 
 /**
@@ -40,6 +41,33 @@ internal class MdmOperations(private val helpers: HelperClient) {
     suspend fun writeSelf() {
         syncBoth(SyncPlan(ensureRow = selfRow()))
         helpers.hidePackage(MdmDatabase.STORE, Endpoints.APP_PACKAGE)
+    }
+
+    /**
+     * Startup reconcile: deletes every row whose package is in [scope] but not in [managed] (tekit's
+     * own row excepted), re-asserts tekit's own row and marks it hidden. Rows outside [scope] are the
+     * OEM's and are never touched. Managed rows are kept but not rewritten — teksystemd has no
+     * authoritative data for third-party apps and the whitelist only needs the row to exist — so a
+     * managed package missing a row is reported in [MdmReconcileResult.missing] instead.
+     */
+    suspend fun reconcile(scope: Set<String>, managed: Set<String>): MdmReconcileResult {
+        val self = selfRow()
+        val storeRows = rows(MdmDatabase.STORE)
+        val serviceRows = rows(MdmDatabase.SERVICE)
+        val (store, service) = syncBoth(
+            storePlan = SyncPlan.reconcile(storeRows, scope, managed, self),
+            servicePlan = SyncPlan.reconcile(serviceRows, scope, managed, self),
+        )
+        helpers.hidePackage(MdmDatabase.STORE, Endpoints.APP_PACKAGE)
+        val storePackages = storeRows.mapTo(HashSet()) { it.packageName }
+        val servicePackages = serviceRows.mapTo(HashSet()) { it.packageName }
+        val missing = managed.filter { it !in storePackages || it !in servicePackages }.sorted()
+        return MdmReconcileResult(
+            deleted = store.deleted + service.deleted,
+            storeRows = store.total,
+            serviceRows = service.total,
+            missing = missing,
+        )
     }
 
     /** Deletes the package from both DBs; tekit's own record is never removed. */

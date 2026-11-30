@@ -65,20 +65,21 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 安装/更新：
 
 1. 应用目录条目下载到 App 私有目录（device-protected `files/apps/<md5>.apk`，MITM 从这里供 APK），校验 size/md5；本地 APK（`+` 或 `ACTION_VIEW`）复制到 `cache/local-apk` 临时文件并解析包名、版本与签名，无签名直接报错；
-2. `systemd.mdmUpsert` 写两个 MDM 数据库；
-3. 复制到 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`，调 `systemd.mdmInstall`；
-4. teksystemd 复制到 `/sdcard/Download/tekit.apk`，发白名单刷新广播并固定等待 2s，再向 `MdmSilentInstallReceiver` 发安装广播；
-5. `PackageManager` 确认版本后删除两个 APK；
-6. `managedApps` 加入该包；安装开始时包名已放进进程内 `PendingInstalls`，安装结束后移除。
+2. 调 `mdmInstall` 之前：包名写入 `AppState.mdmScope` 持久化（改库前落盘，崩溃后由启动 reconcile 清理），并放进进程内 `PendingInstalls`（桌面隐藏）；
+3. 复制到 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`，调 `systemd.mdmInstall`（载荷 = 该包的 `MdmApp` 行 + APK 路径）：teksystemd 写两库该行并 commit → 复制到 `/sdcard/Download/tekit.apk` → 发白名单刷新广播并固定等待 2s → 向 `MdmSilentInstallReceiver` 发安装广播 → 轮询 `PackageManager` 到目标版本，**轮询 + silentInstall 超时 5 分钟** → 删除公开 APK；
+4. 成功后 `managedApps` 加入该包，`PendingInstalls` 移除该包；
+5. 失败不删行：超时的安装仍可能迟到完成，删行会连整机白名单条目一起删掉，该包留在 `scope` 由下次启动 reconcile 清理。
 
 本地 APK 的临时文件在安装结束（成功或失败）后立即删除，不留副本；安装后它作为托管应用出现在列表里，同包名已托管时按更新处理。teksystemd 未连接时直接报错，不暂存。
 
 卸载：
 
-1. `systemd.mdmRemove` 从两个库删除记录；
+1. `systemd.mdmRemove` 从两个库删除记录（单包 applydelta）；
 2. `systemd.uninstall` 由 teksystemd 通过 PackageManager 删除包；
 3. 广播 `MdmRefeshServiceData`；
-4. `managedApps` 移除该包。
+4. `managedApps` 与 `mdmScope` 移除该包。
+
+启动 reconcile：App 每次启动、daemon 与 rootd 就绪后调一次 `systemd.mdmReconcile(scope, managed)`（见 [MDM](mdm.md#安装卸载与-reconcile)），把两库里 `scope` 内已不在 `managedApps` 的行删掉、重断言 tekit self，然后把 `mdmScope` 收敛为 `managedApps`。每进程一次，发生在用户发起任何安装之前。
 
 ## 桌面隐藏
 
@@ -123,10 +124,10 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
 
 ## 配置与状态
 
-- 唯一状态文件：device-protected `files/app-state.json`，严格 JSON，version=2：
+- 唯一状态文件：device-protected `files/app-state.json`，严格 JSON，version=3：
   ```json
   {
-    "version": 2,
+    "version": 3,
     "config": {
       "catalogs": ["http://192.168.1.2:8080/"],
       "mocks": {
@@ -138,12 +139,14 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
       }
     },
     "managedApps": ["com.example.app"],
-    "appListBlocklist": ["com.example.ignored"]
+    "appListBlocklist": ["com.example.ignored"],
+    "mdmScope": ["com.example.app"]
   }
   ```
 - `appListBlocklist` 是应用列表黑名单：这些包的同步变更在确认对话框里默认不勾选、排在最后；只在“管理黑名单”里修改。version 1 升级时补空数组。
+- `mdmScope` 是 tekit 在两个 OEM MDM 库拥有（或正在安装）行的包名集合，是 `managedApps` 的超集：安装前先写入、改库后崩溃时由启动 reconcile 据它清理未交付的行，卸载后移除；稳态下等于 `managedApps`。不含 `app.tekit`（self 行单独断言、永不删除）。version 2 升级时补空数组。详见 [MDM](mdm.md#scope-与三种写入)。
 - `config` 在 App 采纳 deploy 配置或修改设置前可以是 `null`。
-- `ProductRuntime` 是唯一读写者；配置保存和 `managedApps` 更新通过同一个读-改-写流程，互不覆盖。
+- `ProductRuntime` 是唯一读写者；配置保存、`managedApps` 与 `mdmScope` 更新通过同一个读-改-写流程，互不覆盖。
 - 一个进程内的所有 `AppStateStore` 实例共用一把锁。格式升级、备份与无法解码时的处理见 [升级与迁移契约](upgrade.md)：旧版本升级前原文备份到 `files/backup/app-state.json.v<N>`；无法解码的文件移到 `files/backup/app-state.json.corrupt-<ts>`，App 从空状态开始。
 - 本地没有配置时，从 `systemd.deployConfig` 取 `DeployInput.appConfig` 采纳一次并持久化；之后不再被覆盖。bootstrap 完成后 deploy 段被清除，`deployConfig` 返回 NOT_FOUND 属正常。
 - 下载地址、MITM 证书与 OEM MDM SDK 凭据编译进包，不是配置项；SDK 凭据来自 `develop/release/mdm-sdk.properties`（构建输入，不提交）。

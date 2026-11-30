@@ -124,7 +124,7 @@ internal class MdmSdkClient(private val system: SystemContext) {
 
     private companion object {
         const val TAG = "teksystemd-mdm"
-        const val INSTALL_TIMEOUT_MS = 120_000L
+        const val INSTALL_TIMEOUT_MS = 300_000L
         const val INSTALL_POLL_MS = 1_000L
         const val REFRESH_SETTLE_MS = 2_000L
     }

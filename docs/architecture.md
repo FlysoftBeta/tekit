@@ -8,7 +8,7 @@ tekit 是一个 Android 设备管理与玩机工具箱：Jetpack Compose App、�
 
 | 组件 | 运行位置 | 身份 | 职责 |
 | --- | --- | --- | --- |
-| App | Android，应用 UID | 普通应用 | Compose UI、混合应用列表与 tekit 托管清单、VPN/MITM 网络模块与进程内 passthrough、桌面隐藏响应重写、权限页/运行状态修复、自更新入口、silentInstall/卸载 |
+| App | Android，应用 UID | 普通应用 | Compose UI、混合应用列表与 tekit 托管清单、VPN/MITM 网络模块与进程内 passthrough、桌面隐藏响应重写、权限页/运行状态修复、自更新入口、应用安装/卸载与 MDM 库 scope/启动 reconcile |
 | `teksystemd` | `app_process`，uid 1000 | 由工程模式 shell 启动，启动后迁出工程模式 App 的进程 cgroup | 系统侧决策中心：所有 Android 权限操作、App 桥、OEM 登录态读取、部署（tekboot）、运行期（tekdaemon）、MDM 编排、应用列表落库、自更新 |
 | `teksystemd` entry: `tekboot` | 同上 | 同上 | 部署期：网络校验、写 MDM、触发安装、启动 App、等待交接 |
 | `teksystemd` entry: `tekdaemon` | 同上 | 同上 | 运行期：无状态决策（状态在 App）、权限守卫、MDM/列表/更新服务 |
@@ -89,7 +89,7 @@ exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tek
 
 teksystemd 通过 App 的 `app.tekit.bridge` ContentProvider 把自己的 binder 交给 App（provider 只接受 uid 1000 的 attach，binder 只接受 App UID 的调用），`ISystemdService.call(method, paramsJson)` 传输 `protocol` 的 JSON RPC 帧。方法清单在 `protocol/Methods.kt`。
 
-App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单、mihomo profile 等都在 App 的 device-protected storage。配置和托管清单放在同一个 `files/app-state.json`，由 `ProductRuntime` 统一读写；格式按 [升级与迁移契约](upgrade.md) 版本化。OEM 登录态不落盘：teksystemd 每次按需现场读取 provider，App 只拉取使用。tekdaemon 不持久化状态（仅自更新临时状态与部署状态文件）。
+App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单、MDM scope、mihomo profile 等都在 App 的 device-protected storage。配置、托管清单与 MDM scope 放在同一个 `files/app-state.json`，由 `ProductRuntime` 统一读写；格式按 [升级与迁移契约](upgrade.md) 版本化。teksystemd 仍不持久化运行期状态：安装前先由 App 把包名写进 scope，teksystemd 只按 App 传入的 scope/managedApps 做单包 applydelta 写入或启动 reconcile。OEM 登录态不落盘：teksystemd 每次按需现场读取 provider，App 只拉取使用。tekdaemon 不持久化状态（仅自更新临时状态与部署状态文件）。
 
 ## 权限门禁与守卫
 

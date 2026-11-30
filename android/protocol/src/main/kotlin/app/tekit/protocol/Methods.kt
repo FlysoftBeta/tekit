@@ -38,15 +38,26 @@ object Methods {
 
     val SystemdReboot = Method("systemd.reboot", Unit.serializer(), Unit.serializer())
 
-    val SystemdMdmUpsert = Method("systemd.mdmUpsert", MdmApp.serializer(), Unit.serializer())
+    /** Deletes one package's row from both databases (the single-package part of applydelta). */
     val SystemdMdmRemove = Method("systemd.mdmRemove", PackageParams.serializer(), Unit.serializer())
+
+    /**
+     * Brings both databases into line with the App's ownership at startup: every row whose package
+     * is in `scope` but not in `managed` (and is not tekit's own) is deleted, tekit's own row is
+     * re-asserted, and rows outside `scope` are left untouched. The App then collapses its scope to
+     * `managed`.
+     */
+    val SystemdMdmReconcile =
+        Method("systemd.mdmReconcile", MdmReconcileParams.serializer(), MdmReconcileResult.serializer())
 
     /** Deletes a package through PackageManager, then refreshes the OEM whitelist. */
     val SystemdUninstall = Method("systemd.uninstall", PackageParams.serializer(), Unit.serializer())
 
     /**
-     * Copies the APK to public storage, broadcasts the OEM silent-install request, waits for
-     * PackageManager to report the version and refreshes the OEM whitelist.
+     * Writes the package's row to both databases (applydelta), copies the APK to public storage,
+     * refreshes the OEM whitelist, broadcasts the silent-install request and waits for
+     * PackageManager to report the version. The App records the package in its scope before the
+     * call, so a crash leaves the row for the next reconcile to clean up.
      */
     val SystemdMdmInstall =
         Method("systemd.mdmInstall", MdmInstallParams.serializer(), Unit.serializer())
@@ -115,10 +126,34 @@ data class RecentTask(
 
 @Serializable data class RecentTasks(val tasks: List<RecentTask>)
 
-/** A locally readable APK plus the package/version PackageManager should report afterwards. */
+/**
+ * One tekit install: the MDM row to write to both databases and the locally readable APK to
+ * publish and install. teksystemd waits for PackageManager to report [MdmApp.packageName] at
+ * [MdmApp.versionCode] or higher.
+ */
 @Serializable
 data class MdmInstallParams(
+    val app: MdmApp,
     val path: String,
-    val packageName: String,
-    val versionCode: Long,
+)
+
+/** The App's view, at startup, of what tekit owns in the two OEM databases. */
+@Serializable
+data class MdmReconcileParams(
+    /** Every package tekit may own a row for in either database; a superset of [managed]. */
+    val scope: List<String>,
+    /** Packages tekit still manages; their rows are kept, the rest of [scope] is deleted. */
+    val managed: List<String>,
+)
+
+@Serializable
+data class MdmReconcileResult(
+    val deleted: Int,
+    val storeRows: Int,
+    val serviceRows: Int,
+    /**
+     * Managed packages missing a row in at least one database. teksystemd has no authoritative row
+     * data for third-party apps, so it reports them instead of recreating them.
+     */
+    val missing: List<String>,
 )

@@ -3,6 +3,7 @@ package app.tekit
 import android.content.Context
 import android.util.Log
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.MdmApp
 import app.tekit.protocol.MdmInstallParams
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
@@ -11,21 +12,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Stages a downloaded APK on shared storage and asks teksystemd to run the OEM broadcast install.
- * Uninstall goes through PackageManager in teksystemd; every OEM broadcast is sent by teksystemd.
+ * Stages a downloaded APK on shared storage and asks teksystemd to write the MDM row and run the
+ * OEM broadcast install. Uninstall goes through PackageManager in teksystemd; every OEM broadcast
+ * is sent by teksystemd.
  */
 internal class MdmInstaller(private val context: Context) {
-    suspend fun install(apk: File, md5: String) = withContext(Dispatchers.IO) {
+    suspend fun install(apk: File, app: MdmApp, md5: String) = withContext(Dispatchers.IO) {
         val publicApk = publish(apk, md5)
-        val archive = context.packageManager.getPackageArchiveInfo(publicApk.absolutePath, 0)
-            ?: throw RpcException(ErrorCode.INTERNAL, "无法读取 ${publicApk.name} 的包信息")
         SystemdConnection.call(
             Methods.SystemdMdmInstall,
-            MdmInstallParams(
-                path = publicApk.absolutePath,
-                packageName = archive.packageName,
-                versionCode = archive.longVersionCode,
-            ),
+            MdmInstallParams(app = app, path = publicApk.absolutePath),
         )
         if (!publicApk.delete()) {
             Log.w(TAG, "could not remove ${publicApk.absolutePath}")

@@ -278,6 +278,7 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
                     busy = available.packageName
                     mutableState.update { it.copy(busy = it.busy + available.packageName) }
                     val installedApp = installed[available.packageName]?.takeIf { available.packageName in managed }
+                    ProductRuntime.addMdmScope(available.packageName)
                     PendingInstalls.add(available.packageName)
                     try {
                         repository.installApk(available, apk.file, installedApp?.label)
@@ -320,6 +321,7 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
             val result = try {
                 when (action) {
                     AppAction.INSTALL, AppAction.UPDATE -> {
+                        ProductRuntime.addMdmScope(item.packageName)
                         PendingInstalls.add(item.packageName)
                         try {
                             repository.install(checkNotNull(available), item.installed?.label)
@@ -337,6 +339,7 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
                     AppAction.UNINSTALL -> {
                         repository.remove(item.packageName)
                         removeManaged(item.packageName)
+                        ProductRuntime.removeMdmScope(item.packageName)
                         ActionState.Succeeded(app.getString(R.string.apps_uninstalled, item.name))
                     }
                 }

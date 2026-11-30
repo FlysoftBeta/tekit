@@ -86,4 +86,42 @@ class SyncPlanTest {
         assertTrue(SyncPlan.upsert(current, row("a")).insertRows.isEmpty())
         assertTrue(SyncPlan.upsert(current, row("a")).updateRows.isEmpty())
     }
+
+    @Test
+    fun `reconcile deletes scope rows no longer managed and reasserts self`() {
+        val self = row("app.tekit", versionCode = 16, showHiding = 1)
+        val current = listOf(row("app.tekit", versionCode = 15), row("kept"), row("aborted"), row("oem"))
+        val plan = SyncPlan.reconcile(
+            current,
+            scope = setOf("kept", "aborted"),
+            keep = setOf("kept"),
+            ensureRow = self,
+        )
+        assertEquals(listOf("aborted"), plan.deletePackages)
+        assertEquals(self, plan.ensureRow)
+        assertTrue(plan.updateRows.isEmpty())
+        assertTrue(plan.insertRows.isEmpty())
+    }
+
+    @Test
+    fun `reconcile never touches rows outside the scope`() {
+        val self = row("app.tekit")
+        val current = listOf(row("oem1"), row("oem2"), row("aborted"))
+        val plan = SyncPlan.reconcile(current, scope = setOf("aborted"), keep = emptySet(), ensureRow = self)
+        assertEquals(listOf("aborted"), plan.deletePackages)
+    }
+
+    @Test
+    fun `reconcile never deletes self even when it is in scope but not managed`() {
+        val self = row("app.tekit")
+        val current = listOf(self, row("managed"))
+        val plan = SyncPlan.reconcile(
+            current,
+            scope = setOf("app.tekit", "managed"),
+            keep = setOf("managed"),
+            ensureRow = self,
+        )
+        assertTrue(plan.deletePackages.isEmpty())
+        assertEquals(self, plan.ensureRow)
+    }
 }
