@@ -134,6 +134,7 @@ internal object HelperWire {
         rating = input.readDouble(),
         showHiding = input.readInt(),
         source = input.readInt(),
+        appType = input.readInt(),
     )
 
     private fun writeRow(output: DataOutputStream, row: MdmAppRow) {
@@ -150,6 +151,7 @@ internal object HelperWire {
         output.writeDouble(row.rating)
         output.writeInt(row.showHiding)
         output.writeInt(row.source)
+        output.writeInt(row.appType)
     }
 
     private fun readString(input: DataInputStream): String {

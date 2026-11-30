@@ -14,7 +14,12 @@ import app.tekit.protocol.RpcException
  * second one is reported as IO_ERROR because the first may already be committed.
  */
 internal class MdmOperations(private val helpers: HelperClient) {
-    /** Writes tekit's own row (ensure) or one subscribed App row (update-or-insert) into both DBs. */
+    /**
+     * Installs one app's MDM row: tekit's own row (ensure) or one subscribed App row
+     * (update-or-insert) into both DBs. Both go through the same disguise, so tekit's own app and
+     * every app tekit installs are written with a borrowed display identity and `APP_TYPE`
+     * [MdmAppRow.APP_TYPE_TEKIT].
+     */
     suspend fun upsert(app: MdmApp) {
         if (app.packageName.isBlank()) {
             throw RpcException(ErrorCode.BAD_REQUEST, "the app record has no package name")
@@ -23,7 +28,7 @@ internal class MdmOperations(private val helpers: HelperClient) {
             writeSelf()
             return
         }
-        val row = MdmAppRow.fromMdmApp(app)
+        val row = SelfRecord.disguise(MdmAppRow.fromMdmApp(app), borrow(app.packageName))
         syncBoth(
             storePlan = SyncPlan.upsert(rows(MdmDatabase.STORE), row),
             servicePlan = SyncPlan.upsert(rows(MdmDatabase.SERVICE), row),
@@ -35,7 +40,8 @@ internal class MdmOperations(private val helpers: HelperClient) {
      * store database lists it; losing the store row makes mdmservice silently uninstall tekit as an
      * unknown app. The display fields are borrowed from one randomly chosen existing entry.
      */
-    suspend fun selfRow(): MdmAppRow = SelfRecord.row(Release.manifestOrThrow(), disguise())
+    suspend fun selfRow(): MdmAppRow =
+        SelfRecord.disguise(SelfRecord.row(Release.manifestOrThrow()), borrow(Endpoints.APP_PACKAGE))
 
     /** Asserts tekit's own row in both databases and marks it hidden in the store. */
     suspend fun writeSelf() {
@@ -84,15 +90,18 @@ internal class MdmOperations(private val helpers: HelperClient) {
     suspend fun rows(database: MdmDatabase): List<MdmAppRow> = helpers.listRows(database)
 
     /**
-     * The existing entry whose display fields tekit's row borrows. It is chosen once and written to
-     * both databases, so the store and the service list tekit identically. The store database is
-     * preferred because it is the catalogue the OEM store shows.
+     * The existing entry whose display fields a tekit row borrows. It is chosen once and written to
+     * both databases, so the store and the service list the row identically. The store database is
+     * preferred because it is the catalogue the OEM store shows. [exclude] is the row's own package,
+     * so a re-install does not borrow from its own stale row.
      */
-    private suspend fun disguise(): MdmAppRow? {
+    private suspend fun borrow(exclude: String): MdmAppRow? {
         val store = rows(MdmDatabase.STORE)
         val candidates = if (store.isEmpty()) rows(MdmDatabase.SERVICE) else store
         return candidates
-            .filter { it.packageName != Endpoints.APP_PACKAGE && it.name.isNotBlank() }
+            .filter {
+                it.packageName != exclude && it.packageName != Endpoints.APP_PACKAGE && it.name.isNotBlank()
+            }
             .randomOrNull()
     }
 

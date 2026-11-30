@@ -58,6 +58,7 @@ typedef struct {
     double rating;
     uint32_t show_hiding;
     uint32_t source;
+    uint32_t app_type;
 } tk_mdm_row;
 
 typedef struct {
@@ -84,12 +85,12 @@ static const tk_db_target TK_MDMSERVICE_DATABASE = {
     "DISABLE_COMPONENTS"
 
 #define TK_APP_INFO_VALUES                                                                       \
-    "?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,0,0,0,0,0,NULL,NULL,NULL,0,0,0,NULL,0,0,0,NULL,NULL,?,NULL"
+    "?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,0,?,0,0,0,NULL,NULL,NULL,0,0,0,NULL,0,0,0,NULL,NULL,?,NULL"
 
 #define TK_APP_INFO_UPDATE_VALUES                                                                \
     "APP_ID=?,NAME=?,ICON=?,PACKAGE_NAME=?,DOWNLOAD_URL=?,TYPE=?,SOURCE=?,"                      \
     "IS_LIMIT_VERSION=NULL,APP_SIGNATURE=?,MD5=?,SIZE=?,VERSION_CODE=?,VERSION_NAME=?,"          \
-    "RATING=?,CATEGORY=0,APP_TYPE=0,FORCE_INSTALL=0,FORCE_INSTALL_RANK=0,FIREWALL=0,"            \
+    "RATING=?,CATEGORY=0,APP_TYPE=?,FORCE_INSTALL=0,FORCE_INSTALL_RANK=0,FIREWALL=0,"            \
     "INSTALL_TIME=NULL,DOWNLOAD_TIME=NULL,UNINSTALL_TIME=NULL,STATUS=0,"                         \
     "IS_DYNAMIC_AUTHORIZE=0,IS_RECOMMEND=0,USING_TIME_LIMIT=NULL,AUTH_SCOPE=0,"                  \
     "COMMENT_COUNT=0,DOWNLOAD_COUNT=0,SCREENSHOTS=NULL,INTRODUCTION=NULL,SHOW_HIDING=?,"         \
@@ -101,7 +102,7 @@ static const tk_db_target TK_MDMSERVICE_DATABASE = {
 
 static const char TK_LIST_ROWS_SQL[] =
     "SELECT APP_ID,NAME,ICON,PACKAGE_NAME,DOWNLOAD_URL,APP_SIGNATURE,MD5,SIZE,VERSION_CODE,"
-    "VERSION_NAME,RATING,SHOW_HIDING,SOURCE FROM APP_INFO ORDER BY PACKAGE_NAME;";
+    "VERSION_NAME,RATING,SHOW_HIDING,SOURCE,APP_TYPE FROM APP_INFO ORDER BY PACKAGE_NAME;";
 static const char TK_DELETE_SQL[] = "DELETE FROM APP_INFO WHERE PACKAGE_NAME=?;";
 static const char TK_INSERT_SQL[] =
     "INSERT INTO APP_INFO (" TK_APP_INFO_COLUMNS ") VALUES (" TK_APP_INFO_VALUES ");";
@@ -252,7 +253,8 @@ static int wire_get_row(const uint8_t **cursor, size_t *remaining, tk_mdm_row *r
         wire_get_string(cursor, remaining, &row->version_name) != 0 ||
         wire_get_double(cursor, remaining, &row->rating) != 0 ||
         tk_get_u32(cursor, remaining, &row->show_hiding) != 0 ||
-        tk_get_u32(cursor, remaining, &row->source) != 0) {
+        tk_get_u32(cursor, remaining, &row->source) != 0 ||
+        tk_get_u32(cursor, remaining, &row->app_type) != 0) {
         return -1;
     }
     return 0;
@@ -278,7 +280,7 @@ static int put_row(tk_buf *buf, const tk_mdm_row *row) {
         put_string(buf, &row->md5) != 0 || tk_put_u64(buf, row->size) != 0 ||
         tk_put_u32(buf, row->version_code) != 0 || put_string(buf, &row->version_name) != 0 ||
         put_double(buf, row->rating) != 0 || tk_put_u32(buf, row->show_hiding) != 0 ||
-        tk_put_u32(buf, row->source) != 0) {
+        tk_put_u32(buf, row->source) != 0 || tk_put_u32(buf, row->app_type) != 0) {
         return -1;
     }
     return 0;
@@ -373,6 +375,9 @@ static int bind_row(sqlite3_stmt *statement, const tk_mdm_row *row, int is_store
     } else if (sqlite3_bind_double(statement, position++, row->rating) != SQLITE_OK) {
         return -1;
     }
+    if (sqlite3_bind_int(statement, position++, (int)row->app_type) != SQLITE_OK) {
+        return -1;
+    }
     if (sqlite3_bind_int(statement, position++, (int)row->show_hiding) != SQLITE_OK) {
         return -1;
     }
@@ -399,6 +404,7 @@ static int column_row(sqlite3_stmt *statement, const tk_db_target *target, tk_md
                                    : sqlite3_column_double(statement, 10);
     row->show_hiding = (uint32_t)sqlite3_column_int(statement, 11);
     row->source = (uint32_t)sqlite3_column_int(statement, 12);
+    row->app_type = (uint32_t)sqlite3_column_int(statement, 13);
     return 0;
 }
 
@@ -508,7 +514,7 @@ static int parse_string_list(const uint8_t **cursor, size_t *remaining, tk_wire_
     return 0;
 }
 
-#define TK_ROW_MIN_WIRE_SIZE 46u
+#define TK_ROW_MIN_WIRE_SIZE 50u
 
 /* Returns 0, -1 for a malformed body, -2 when out of memory. */
 static int parse_row_list(const uint8_t **cursor, size_t *remaining, tk_mdm_row **rows,

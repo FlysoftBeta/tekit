@@ -46,8 +46,13 @@ data class MdmAppRow(
     val rating: Double = 0.0,
     val showHiding: Int = 0,
     val source: Int = 0,
+    /** `APP_INFO.APP_TYPE`; [APP_TYPE_TEKIT] on every row tekit owns, 0 on an OEM list row. */
+    val appType: Int = 0,
 ) {
     companion object {
+        /** `APP_TYPE` of a tekit-owned row: tekit's own app and every app tekit installs. */
+        const val APP_TYPE_TEKIT = 2
+
         fun fromMdmApp(app: MdmApp, showHiding: Int = 0): MdmAppRow = MdmAppRow(
             appId = app.appId.toLong(),
             name = app.name,

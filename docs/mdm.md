@@ -55,17 +55,20 @@ tekit 对两库的改动只有三类，都经同一个 `sync` helper op：
 - 原响应的其他层级、字段和 `class` 原样保留。响应为 identity/gzip 时先解码再重写，重写后以 identity 返回；其他 `Content-Encoding` 原样通过。
 - `PendingInstalls` 在安装开始前加入包名，`managedApps` 持久化后移除：OEM 客户端由 package-added 触发的 `getHidingApps` 请求会先于安装调用返回，也能拿到新包。
 
-## tekit 自身的条目
+## tekit 的条目与 disguise
 
-tekit 在 mdmservice 和 mdmstore 的 `APP_INFO` 都有 self 行（`SHOW_HIDING=1`），并在 mdmstore 的 `HIDE_APP_DB` 中隐藏。self 记录由 `current/version.json`（versionCode/versionName/apkMd5/signature）+ 固定常量（appId 1922656、package app.tekit、rating 5）+ 编译进包的下载地址 `https://api.changyan.com/tekit/apk/<apkMd5>.apk` 推导，self 配置固化在包内常量中；bootstrap、每次列表同步、自更新和每次启动 reconcile 都按同一份推导写行，所以 DOWNLOAD_URL 与 MD5 始终对应当前 APK。
+tekit 自己安装 app.tekit（self 行）与安装其他 App（applydelta 单包行）走同一套行推导：两条路径都先构造基础行，再经同一个 disguise 收尾，所以两类行形状一致。disguise 做两件事：
 
-`NAME`、`ICON`、`SOURCE` 不写 tekit 自己的值：每次写 self 行时从已有条目（优先 mdmstore，空时 service）随机挑一个包名非空的条目，借用它的 `NAME`/`ICON`/`SOURCE`，同一个选择同时写两个库，所以两库的 self 行一致；没有可选条目时回退为 `name=tekit`、空 ICON、`source=0`。其他字段（APP_ID、PACKAGE_NAME、DOWNLOAD_URL、APP_SIGNATURE、MD5、SIZE、VERSION_CODE、VERSION_NAME、RATING、SHOW_HIDING）保持固定推导。
+- **APP_TYPE=2**：tekit 拥有的每一行（self 与所有 tekit 安装的 App）`APP_TYPE` 都写 2，用来和服务端列表同步写入的 OEM 行（`APP_TYPE=0`）区分。
+- **借用展示字段**：从已有条目（优先 mdmstore，空时 service）随机挑一个包名非空、且不是本行自身包名的条目，借用它的 `NAME`/`ICON`/`SOURCE`；同一个选择同时写两个库，所以两库一致；没有可选条目时保留基础行的 `NAME`/`ICON`/`SOURCE`（self 回退为 `name=tekit`、空 ICON、`source=0`，安装的 App 回退为它自己的名字）。
+
+tekit 在 mdmservice 和 mdmstore 的 `APP_INFO` 都有 self 行（`SHOW_HIDING=1`），并在 mdmstore 的 `HIDE_APP_DB` 中隐藏（`HIDE_APP_DB` 只针对 `app.tekit`）。self 基础行由 `current/version.json`（versionCode/versionName/apkMd5/signature）+ 固定常量（appId 1922656、package app.tekit、rating 5）+ 编译进包的下载地址 `https://api.changyan.com/tekit/apk/<apkMd5>.apk` 推导，self 配置固化在包内常量中；bootstrap、每次列表同步、自更新和每次启动 reconcile 都按同一份推导写行，所以 DOWNLOAD_URL 与 MD5 始终对应当前 APK。disguise 之外的字段（APP_ID、PACKAGE_NAME、DOWNLOAD_URL、APP_SIGNATURE、MD5、SIZE、VERSION_CODE、VERSION_NAME、RATING、SHOW_HIDING）保持固定推导。
 
 mdmservice 把 mdmstore 的 `APP_INFO` 当整机白名单：`MdmRefeshServiceData` 触发的白名单同步，以及 PACKAGE_ADDED 时的非法应用检查，都会对"已安装但不在 mdmstore APP_INFO 里"的非系统应用调用 `MdmSdk.silentUninstall`（DeviceOwner 静默卸载）。因此 self 行不能只写 service 库，也不能在安装完成后删除。
 
 ## 安装、卸载与 reconcile
 
-- **App 普通安装（`systemd.mdmInstall`）**：App 先把包名写入 `scope` 持久化（崩溃安全），把 APK 放在 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`，再调 `systemd.mdmInstall`，载荷是该包的 `MdmApp` 行 + 本地 APK 路径。teksystemd 顺序执行：applydelta 写两库该行并 commit（返回即已落库）→ 复制到 `/sdcard/Download/tekit.apk` → 发白名单刷新广播、固定等 2s → 向导出的 `com.iflytek.mdmservice/.receiver.MdmSilentInstallReceiver` 发显式广播，action `com.iflytek.mdm.intent.ACTION_SILENT_INSTAll`，extras `package=com.iflytek.mdmstore`（receiver 的 trusted 包，不校验 `sign`）、`path=/sdcard/Download/tekit.apk`、`installPkg=app.tekit`（iFLYTEK 品牌必填）→ 轮询 `PackageManager` 到目标版本，**轮询 + silentInstall 超时 5 分钟** → 删除公开 APK。安装成功后 App 把包加入 `managedApps`。
+- **App 普通安装（`systemd.mdmInstall`）**：App 先把包名写入 `scope` 持久化（崩溃安全），把 APK 放在 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`，再调 `systemd.mdmInstall`，载荷是该包的 `MdmApp` 行 + 本地 APK 路径。teksystemd 顺序执行：applydelta 写两库该行（update-or-insert，经 [disguise](#tekit-的条目与-disguise) 借用展示字段并写 `APP_TYPE=2`）并 commit（返回即已落库）→ 复制到 `/sdcard/Download/tekit.apk` → 发白名单刷新广播、固定等 2s → 向导出的 `com.iflytek.mdmservice/.receiver.MdmSilentInstallReceiver` 发显式广播，action `com.iflytek.mdm.intent.ACTION_SILENT_INSTAll`，extras `package=com.iflytek.mdmstore`（receiver 的 trusted 包，不校验 `sign`）、`path=/sdcard/Download/tekit.apk`、`installPkg=app.tekit`（iFLYTEK 品牌必填）→ 轮询 `PackageManager` 到目标版本，**轮询 + silentInstall 超时 5 分钟** → 删除公开 APK。安装成功后 App 把包加入 `managedApps`。
 - **失败不回头删行**：超时的安装仍可能迟到完成，删行会连整机白名单条目一起删掉；留在库里的行由下次 reconcile 清理（该包在 `scope` 里但不在 `managedApps`）。
 - teksystemd 是 `app_process`，没有 AMS `ProcessRecord`，不能绑定 OEM 服务，所以用广播而非 bind。
 - **bootstrap 与自更新**不走 scope/mdmInstall：它们只写 self 行（`writeSelf`），并用 teksystemd 内部的 `silentInstall`（同样 refresh→2s→广播→轮询，但超时 10 分钟）把 `current/tekit.apk` 装上。
@@ -94,7 +97,7 @@ extras    = isOnlyWhiteList=true, syncApplist=1, serviceSyncWhiteUrl=true
    - 没有 bootnetwork：App 网络模块直接请求源站（App 不在 VPN 内）。
    - 该端口不经过 MITM 路由/mock，也不经过 Android VPN/TUN。
 4. 响应 `list`/`dataList` 归一化为 `AppListPayload`，空/重复包名丢弃并计数；`keepPackages` 带上 App 当前的 `managedApps`；gzip 后分块上传给 tekdaemon（`systemd.appListBegin/Chunk`）。
-5. `systemd.appListPlan`：tekdaemon 解压解析，读两个库现有行，计算按包名的增量计划（delete/update/insert + 两库 ensure tekit self；`keepPackages` 与 self 不删除；两库用同一个 self 行，`NAME`/`ICON`/`SOURCE` 取一次随机选择），把两库计划合并成 `AppListPlanEntry` 返回给 App 审阅（更新条目带上变化的列 `fields`），不写库。已有的包只有 NAME 或 VERSION_CODE 变化才算更新，其他列（图标、下载地址、APP_ID、评分等）在服务端与 OEM 写入的行之间本来就会不一致，单独变化不产生更新；一旦更新，整行按服务端的值写入。`APP_ID` 取响应的 `appVersionId`，按 64 位整数从原文解析，helper 线格式与 SQLite 读写也是 64 位。待定计划只在内存里，下一次 `appListBegin` 丢弃。
+5. `systemd.appListPlan`：tekdaemon 解压解析，读两个库现有行，计算按包名的增量计划（delete/update/insert + 两库 ensure tekit self；`keepPackages` 与 self 不删除；两库用同一个 self 行，`NAME`/`ICON`/`SOURCE` 取一次随机选择），把两库计划合并成 `AppListPlanEntry` 返回给 App 审阅（更新条目带上变化的列 `fields`），不写库。已有的包只有 NAME 或 VERSION_CODE 变化才算更新，其他列（图标、下载地址、APP_ID、评分等）在服务端与 OEM 写入的行之间本来就会不一致，单独变化不产生更新；一旦更新，整行按服务端的值写入（`APP_TYPE=0`，不走 disguise，与 tekit 自己的 `APP_TYPE=2` 条目区分；tekit self 行始终按 disguise 写入）。`APP_ID` 取响应的 `appVersionId`，按 64 位整数从原文解析，helper 线格式与 SQLite 读写也是 64 位。待定计划只在内存里，下一次 `appListBegin` 丢弃。
 6. `systemd.appListApply`：用当前库内容重算计划，只保留 App 选中的 `(packageName, change)` 条目（tekit self 总是写入），对 store 与 service 各一个事务写入 → 广播 `MdmRefeshServiceData` → 返回计数。无论成败，待定计划都被消费。
 7. 任一步失败返回明确错误，不修改已有数据（单库事务内回滚）。
 
