@@ -323,6 +323,23 @@ result 10 "$?" "VPN stops and tears down the tunnel (vpn.log)"
 passed "$vpn_log" vpn16LocalPassthroughFallsBackToDirectOrigin
 result 11 "$?" "local passthrough falls back to the direct origin when no boot network exists (vpn.log)"
 
+# --- proxy page ---------------------------------------------------------------------------
+yacd_log="$logs/yacd.log"
+instrument "$yacd_log" "$tests.YacdTest" &
+yacd_job=$!
+wait "$yacd_job" || echo "Yacd instrumentation command failed." >&2
+passed "$yacd_log" yacd09YacdUriKeepsTheControllerUrlOutOfHostname &&
+    passed "$yacd_log" yacd10StartsWithControllerOverrides
+result 17 "$?" "the yacd URL stays parseable and mihomo keeps its controller despite the profile overrides (yacd.log)"
+passed "$yacd_log" yacd11GeckoViewRendersYacd
+result 18 "$?" "GeckoView renders the yacd dashboard (yacd.log)"
+passed "$yacd_log" yacd12KernelReloadAppliesProfile
+result 19 "$?" "kernel reload applies a new profile without restarting the VPN (yacd.log)"
+passed "$yacd_log" yacd13InvalidReloadKeepsTheRunningKernel
+result 20 "$?" "an invalid profile fails the reload but keeps the old kernel running (yacd.log)"
+passed "$yacd_log" yacd14StopsTheVpn
+result 21 "$?" "the yacd page tears down its VPN cleanly (yacd.log)"
+
 # --- self update primitives ---------------------------------------------------------------
 update_log="$logs/update-package.log"
 instrument "$update_log" "$tests.UpdatePackageTest#zstdStreamDecodesInTheAppProcess"

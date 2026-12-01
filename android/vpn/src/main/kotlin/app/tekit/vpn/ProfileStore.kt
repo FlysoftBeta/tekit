@@ -12,9 +12,10 @@ class ProfileStore(context: Context) {
     val homeDir: File = storage.filesDir.resolve("mihomo")
     private val profile = homeDir.resolve(PROFILE)
 
-    fun read(): String = profile.readTextIfPresent() ?: "proxies: []\nrules:\n  - MATCH,DIRECT\n"
+    fun read(): String = profile.readTextIfPresent() ?: DEFAULT_PROFILE
 
-    private companion object {
+    companion object {
         const val PROFILE = "profile.yaml"
+        const val DEFAULT_PROFILE = "proxies: []\nrules:\n  - MATCH,DIRECT\n"
     }
 }

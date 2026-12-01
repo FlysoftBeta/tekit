@@ -56,6 +56,10 @@ class TekitVpnService : VpnService() {
                 }
                 START_NOT_STICKY
             }
+            action == VpnController.ACTION_RELOAD -> {
+                scope.launch { reloadKernel() }
+                START_NOT_STICKY
+            }
             intent == null || action == VpnController.ACTION_START || action == SERVICE_INTERFACE -> {
                 val foregroundError = enterForeground()
                 scope.launch {
@@ -147,6 +151,35 @@ class TekitVpnService : VpnService() {
     } catch (error: IllegalStateException) {
         Log.w(TAG, "Could not read the managed app list for getHidingApps", error)
         PendingInstalls.snapshot()
+    }
+
+    /**
+     * Applies a new profile to the running kernel. The TUN descriptor, controller, secret and MITM
+     * port stay unchanged, so the VPN interface never goes down and yacd keeps its API endpoint.
+     */
+    private fun reloadKernel() {
+        val overrides = coreOverrides
+        if (overrides == null) {
+            VpnController.reloadFailed("VPN is not running")
+            return
+        }
+        VpnController.reloading()
+        try {
+            val store = ProfileStore(this)
+            val profile = store.read()
+            MihomoCore.start(store.homeDir.absolutePath, profile, overrides)
+            VpnController.reloadSucceeded()
+            Log.i(TAG, "mihomo profile reloaded")
+        } catch (error: MihomoException) {
+            Log.e(TAG, "Could not reload the mihomo profile", error)
+            VpnController.reloadFailed(error.message ?: "could not reload the mihomo profile")
+        } catch (error: LinkageError) {
+            Log.e(TAG, "Could not load the VPN kernel for a reload", error)
+            VpnController.reloadFailed(error.message ?: "could not load the VPN kernel")
+        } catch (error: Exception) {
+            Log.e(TAG, "Could not read the mihomo profile for a reload", error)
+            VpnController.reloadFailed(error.message ?: "could not read the mihomo profile")
+        }
     }
 
     private fun startCore(core: MihomoCore, homeDir: String, profile: String, overrides: CoreOverrides) {

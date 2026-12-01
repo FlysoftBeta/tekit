@@ -1,0 +1,73 @@
+# 代理页
+
+代理页由 App 的 Compose UI、嵌入式 mihomo 内核和 yacd 静态资源组成。它不引入独立的代理进程，也不修改 VPN 的 Android 生命周期。
+
+## 页面与数据来源
+
+- App 启动 mihomo 时，`TekitVpnService` 把 yacd 资源安装到 device-protected `files/mihomo/ui`，再把该目录作为 `external-ui` 交给内核。mihomo 在 controller 上以 `/ui` 提供页面。
+- `VpnState.Running` 携带 controller 地址、随机 secret 和 MITM 端口，是代理页的唯一数据源。页面用 GeckoView 加载：
+
+  ```text
+  http://<controller>/ui/?hostname=<host>&port=<port>&secret=<secret>
+  ```
+
+  yacd 会对查询值再编码一次，并且只对 `hostname` 解码，所以这里把 host 和 port 分开传，避免把 `http://...` 整个作为 `hostname`。yacd 的查询参数优先于它自己的 localStorage 配置，因此每次 VPN 启动换 secret 后页面仍能连到当前控制端点。
+- VPN 处于 `Stopped`、`Starting` 或 `Failed` 时不创建 GeckoView，只显示对应状态。
+- 代理页顶栏有两个动作：编辑配置、重新加载内核。设置是导航栏的独立页，不再放在顶栏。
+
+## controller override
+
+用户配置不能移动或关闭 yacd 使用的控制端点。`mergeProfile` 在把 profile 交给 mihomo 前：
+
+- 删除用户配置里的 `external-controller*`、`external-ui*`、`secret`；
+- 写入 `127.0.0.1:9097`、每次启动生成的随机 secret 和已安装的 yacd 目录；
+- 把 MITM 主机规则插到用户 `rules` 前面，保证 `api.changyan.com` 等流量仍进入内置 MITM。
+
+这条合并路径同时服务 yacd 和 MITM 规则，不另设覆写机制。
+
+## 配置目录
+
+配置编辑器直接操作 mihomo 的 home：device-protected `files/mihomo`。
+
+- 树根显示用户文件；mihomo 生成的 `ui/`、`cache.db`、`.cache`、隐藏文件和临时文件不显示。
+- `MihomoConfigStore` 负责文件操作：
+  - 只接受相对路径，拒绝绝对路径、`..` 和指向根目录之外的 symlink；
+  - 文本上限 1 MiB，拒绝 UTF-8 非法和含 NUL 的文件；
+  - 保存写临时文件、fsync 后原子 rename；
+  - 新建文件/文件夹、重命名、递归删除、刷新。
+- 编辑器左侧是文件树，右侧是等宽字体文本区；有未保存修改时返回或切换文件会先确认。重命名在文件有未保存修改时禁用。
+- `profile.yaml` 是 mihomo 的启动配置。编辑器打开时若不存在会用默认内容创建；保存 `profile.yaml` 后调用 `MihomoCore.validate`，无效配置显示 mihomo 的错误但文件仍然保存，方便继续修改。
+
+## 内核重载
+
+重载是内核动作，不是 VPN 重启：
+
+- `VpnController.reload` 发送 `ACTION_RELOAD`，只在 `VpnState.Running` 时接受。
+- `TekitVpnService` 在同一个 worker 上重新读取 `profile.yaml`，然后用当前的 `CoreOverrides` 调用 `MihomoCore.start`。TUN fd、controller、secret 和 MITM 端口保持不变，Android VPN 接口不重建。
+- 内核侧对同一个 TUN fd 的 reload 走 `Tun.Equal` 的复用路径；解析失败发生在 `hub.ApplyConfig` 之前，旧内核继续运行。
+- `KernelReloadState` 表达 Idle / Running / Succeeded / Failed，代理页据此显示进度和错误。成功提示自动消失，失败保留到用户关闭或下一次重载。
+
+## 构建与 ABI
+
+- GeckoView 依赖按构建类型拆分：debug 使用 x86_64（模拟器 e2e），release 使用 arm64-v8a（发布更新包只携带 arm64-v8a `tekrootd`）。每个 APK 只包含一个 ABI 的 mihomo/GeckoView native 库。
+- 为了让 GeckoView 的 `libxul` 不把 APK 撑得过大，App 使用 legacy native packaging（`extractNativeLibs=true`）；GeckoView 和 mihomo 的 `System.loadLibrary` 从安装后的 native 库目录加载。
+- GeckoView 的版本在 `android/gradle/libs.versions.toml`；Mozilla Maven 仓库在 `android/settings.gradle.kts` 配置。
+- debug APK 不能直接在 arm64 真机上运行 GeckoView；真机使用 release 构建。
+
+## 验证
+
+模拟器 e2e 的 `YacdTest` 覆盖：
+
+- profile 故意设置 `external-controller`、`external-ui`、`secret` 后，controller 仍在 `127.0.0.1:9097`，`/ui/` 和 `/version` 可访问；
+- GeckoView 实际加载 yacd 页面；
+- 修改 profile 的 `mode` 后重载生效，且 VPN 不重启；
+- 非法 profile 重载失败后旧内核仍可访问。
+
+命令：
+
+```bash
+cd android
+./gradlew :vpn:test :app:assembleDebug :app:assembleDebugAndroidTest
+cd ..
+"C:\Program Files\Git\bin\bash.exe" tools/e2e/run.sh --no-build
+```

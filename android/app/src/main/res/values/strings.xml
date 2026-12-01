@@ -11,6 +11,48 @@
 
     <string name="tab_home">首页</string>
     <string name="tab_apps">应用</string>
+    <string name="tab_proxy">代理</string>
+
+    <string name="proxy_title">代理</string>
+    <string name="proxy_edit_config">编辑配置</string>
+    <string name="proxy_reload_kernel">重新加载内核</string>
+    <string name="proxy_vpn_stopped">VPN 未运行，无法加载 yacd</string>
+    <string name="proxy_vpn_starting">VPN 启动中…</string>
+    <string name="proxy_vpn_failed">VPN 失败：%1$s</string>
+    <string name="proxy_loading">正在加载 yacd…</string>
+    <string name="proxy_web_error">页面加载失败：%1$s</string>
+    <string name="proxy_reloading">正在重新加载内核…</string>
+    <string name="proxy_reload_succeeded">内核已重新加载</string>
+    <string name="proxy_reload_failed">重新加载失败：%1$s</string>
+    <string name="proxy_dismiss">关闭</string>
+
+    <string name="config_title">编辑配置</string>
+    <string name="config_save">保存</string>
+    <string name="config_saving">保存中…</string>
+    <string name="config_load_failed">读取失败：%1$s</string>
+    <string name="config_validation_failed">配置无效：%1$s</string>
+    <string name="config_dirty">未保存</string>
+    <string name="config_no_file">未选择文件</string>
+    <string name="config_pick_file">选择左侧文件开始编辑</string>
+    <string name="config_loading">正在读取…</string>
+    <string name="config_empty">没有配置文件</string>
+    <string name="config_discard_title">放弃修改？</string>
+    <string name="config_discard_message">当前文件有未保存的修改。</string>
+    <string name="config_discard">放弃</string>
+    <string name="config_keep_editing">继续编辑</string>
+    <string name="config_new_file">新建文件</string>
+    <string name="config_new_folder">新建文件夹</string>
+    <string name="config_refresh">刷新</string>
+    <string name="config_rename">重命名</string>
+    <string name="config_delete">删除</string>
+    <string name="config_name_hint">文件名或文件夹名</string>
+    <string name="config_name_invalid">名称不能为空，也不能包含 / 或 \\</string>
+    <string name="config_create">创建</string>
+    <string name="config_delete_title">删除？</string>
+    <string name="config_delete_message">将删除 %1$s，文件夹会连同内容一起删除。</string>
+    <string name="config_delete_confirm">删除</string>
+    <string name="config_cancel">取消</string>
+    <string name="config_file_error">文件操作失败：%1$s</string>
 
     <string name="home_status_title">运行状态</string>
     <string name="home_status_working">工作中</string>
@@ -21,7 +63,6 @@
 
     <string name="apps_title">应用</string>
     <string name="apps_install_apk">从 APK 安装</string>
-    <string name="apps_open_settings">设置</string>
     <string name="apps_count">共 %1$d 个</string>
     <string name="apps_refresh">刷新</string>
     <string name="apps_loading">正在加载…</string>

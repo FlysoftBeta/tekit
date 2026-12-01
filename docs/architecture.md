@@ -8,7 +8,7 @@ tekit 是一个 Android 设备管理与玩机工具箱：Jetpack Compose App、�
 
 | 组件 | 运行位置 | 身份 | 职责 |
 | --- | --- | --- | --- |
-| App | Android，应用 UID | 普通应用 | Compose UI、混合应用列表与 tekit 托管清单、VPN/MITM 网络模块与进程内 passthrough、桌面隐藏响应重写、权限页/运行状态修复、自更新入口、应用安装/卸载与 MDM 库 scope/启动 reconcile |
+| App | Android，应用 UID | 普通应用 | Compose UI、混合应用列表与 tekit 托管清单、代理页（yacd/GeckoView、mihomo 配置编辑与内核重载）、VPN/MITM 网络模块与进程内 passthrough、桌面隐藏响应重写、权限页/运行状态修复、自更新入口、应用安装/卸载与 MDM 库 scope/启动 reconcile |
 | `teksystemd` | `app_process`，uid 1000 | 由工程模式 shell 启动，启动后迁出工程模式 App 的进程 cgroup | 系统侧决策中心：所有 Android 权限操作、App 桥、OEM 登录态读取、部署（tekboot）、运行期（tekdaemon）、MDM 编排、应用列表落库、自更新 |
 | `teksystemd` entry: `tekboot` | 同上 | 同上 | 部署期：网络校验、写 MDM、触发安装、启动 App、等待交接 |
 | `teksystemd` entry: `tekdaemon` | 同上 | 同上 | 运行期：无状态决策（状态在 App）、权限守卫、MDM/列表/更新服务 |
@@ -148,6 +148,7 @@ node build.js all
 ## 文档索引
 
 - [App](app.md)：UI、权限页/运行状态修复、应用列表/安装/更新/卸载、自更新。
+- [代理页](proxy.md)：yacd/GeckoView、mihomo 配置目录编辑、内核重载。
 - [引导安装](bootstrap.md)：installer、tekadbd、tekboot、deploy.json。
 - [MDM 接入与代理](mdm.md)：数据库、增量写、列表刷新、network。
 - [catalog](catalog.md)：manifest、APK 源。

@@ -10,6 +10,7 @@ coroutines = "1.11.0"
 junit = "4.13.2"
 androidx-test-runner = "1.7.0"
 okhttp = "5.5.1"
+geckoview = "161.0.20261118180411"
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

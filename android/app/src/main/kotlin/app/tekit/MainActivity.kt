@@ -36,7 +36,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -44,6 +43,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.tekit.ui.DetailTopBar
 import app.tekit.ui.TekitTheme
+import app.tekit.vpn.KernelReloadState
+import app.tekit.vpn.VpnController
+import app.tekit.vpn.VpnState
 
 private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
 
@@ -79,10 +81,12 @@ class MainActivity : ComponentActivity() {
 private enum class Tab(@StringRes val label: Int, @DrawableRes val icon: Int) {
     HOME(R.string.tab_home, R.drawable.ic_home),
     APPS(R.string.tab_apps, R.drawable.ic_apps),
+    PROXY(R.string.tab_proxy, R.drawable.ic_proxy),
+    SETTINGS(R.string.settings_title, R.drawable.ic_settings),
 }
 
 private enum class Detail(@StringRes val title: Int) {
-    SETTINGS(R.string.settings_title),
+    CONFIG(R.string.config_title),
     ENVIRONMENT(R.string.environment_title),
     REPAIR(R.string.repair_title),
 }
@@ -152,9 +156,13 @@ private fun TekitApp(
     gate: PermissionGateViewModel,
     permission: PermissionGateUiState,
 ) {
+    val context = LocalContext.current
     var tab by rememberSaveable(stateSaver = tabSaver) { mutableStateOf(Tab.HOME) }
     var detail by rememberSaveable(stateSaver = detailSaver) { mutableStateOf<Detail?>(null) }
     var showApkPicker by remember { mutableStateOf(false) }
+    val vpnState by VpnController.state.collectAsStateWithLifecycle()
+    val reload by VpnController.kernelReload.collectAsStateWithLifecycle()
+    val reloadEnabled = vpnState is VpnState.Running && reload !is KernelReloadState.Running
     LaunchedEffect(pendingApk) {
         if (pendingApk != null) {
             tab = Tab.APPS
@@ -174,7 +182,8 @@ private fun TekitApp(
             },
         )
     }
-    BackHandler(enabled = detail != null) { detail = null }
+    // The configuration editor owns its top bar and its unsaved-changes dialog.
+    BackHandler(enabled = detail != null && detail != Detail.CONFIG) { detail = null }
     BoxWithConstraintsCompat { landscape ->
         if (landscape) {
             Row(Modifier.fillMaxSize()) {
@@ -193,34 +202,48 @@ private fun TekitApp(
                         )
                     }
                 }
-                Scaffold(
-                    modifier = Modifier.weight(1f),
-                    topBar = {
-                        if (detail == null) {
-                            MainTopBar(
+                if (detail == Detail.CONFIG) {
+                    ConfigEditorScreen(
+                        onBack = { detail = null },
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Scaffold(
+                        modifier = Modifier.weight(1f),
+                        topBar = {
+                            if (detail == null) {
+                                MainTopBar(
+                                    tab = tab,
+                                    onImportApk = { showApkPicker = true },
+                                    onEditConfig = { detail = Detail.CONFIG },
+                                    onReload = { VpnController.reload(context) },
+                                    reloadEnabled = reloadEnabled,
+                                )
+                            } else {
+                                DetailTopBar(title = detail!!.title, onBack = { detail = null })
+                            }
+                        },
+                    ) { padding ->
+                        Box(Modifier.padding(padding).fillMaxSize()) {
+                            Content(
                                 tab = tab,
-                                onImportApk = { showApkPicker = true },
-                                onSettings = { detail = Detail.SETTINGS },
+                                detail = detail,
+                                apps = apps,
+                                gate = gate,
+                                permission = permission,
+                                onFix = { detail = Detail.REPAIR },
+                                onApps = { tab = Tab.APPS },
+                                onEnvironment = { detail = Detail.ENVIRONMENT },
                             )
-                        } else {
-                            DetailTopBar(title = detail!!.title, onBack = { detail = null })
                         }
-                    },
-                ) { padding ->
-                    Box(Modifier.padding(padding).fillMaxSize()) {
-                        Content(
-                            tab = tab,
-                            detail = detail,
-                            apps = apps,
-                            gate = gate,
-                            permission = permission,
-                            onFix = { detail = Detail.REPAIR },
-                            onApps = { tab = Tab.APPS },
-                            onEnvironment = { detail = Detail.ENVIRONMENT },
-                        )
                     }
                 }
             }
+        } else if (detail == Detail.CONFIG) {
+            ConfigEditorScreen(
+                onBack = { detail = null },
+                modifier = Modifier.fillMaxSize(),
+            )
         } else if (detail != null) {
             Scaffold(
                 topBar = { DetailTopBar(title = detail!!.title, onBack = { detail = null }) },
@@ -244,7 +267,9 @@ private fun TekitApp(
                     MainTopBar(
                         tab = tab,
                         onImportApk = { showApkPicker = true },
-                        onSettings = { detail = Detail.SETTINGS },
+                        onEditConfig = { detail = Detail.CONFIG },
+                        onReload = { VpnController.reload(context) },
+                        reloadEnabled = reloadEnabled,
                     )
                 },
                 bottomBar = {
@@ -289,7 +314,7 @@ private fun Content(
     onEnvironment: () -> Unit,
 ) {
     when (detail) {
-        Detail.SETTINGS -> SettingsScreen(onEnvironment = onEnvironment)
+        Detail.CONFIG -> Unit
         Detail.ENVIRONMENT -> EnvironmentScreen()
         Detail.REPAIR -> PermissionContent(
             viewModel = gate,
@@ -303,35 +328,57 @@ private fun Content(
                 onApps = onApps,
             )
             Tab.APPS -> AppsScreen(apps = apps)
+            Tab.PROXY -> ProxyScreen()
+            Tab.SETTINGS -> SettingsScreen(onEnvironment = onEnvironment)
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MainTopBar(tab: Tab, onImportApk: () -> Unit, onSettings: () -> Unit) {
+private fun MainTopBar(
+    tab: Tab,
+    onImportApk: () -> Unit,
+    onEditConfig: () -> Unit,
+    onReload: () -> Unit,
+    reloadEnabled: Boolean,
+) {
     TopAppBar(
         title = {
             Text(
                 stringResource(
-                    if (tab == Tab.HOME) R.string.app_name else R.string.apps_title,
+                    when (tab) {
+                        Tab.HOME -> R.string.app_name
+                        Tab.APPS -> R.string.apps_title
+                        Tab.PROXY -> R.string.proxy_title
+                        Tab.SETTINGS -> R.string.settings_title
+                    },
                 ),
             )
         },
         actions = {
-            if (tab == Tab.APPS) {
-                IconButton(onClick = onImportApk) {
+            when (tab) {
+                Tab.APPS -> IconButton(onClick = onImportApk) {
                     Icon(
                         painter = painterResource(R.drawable.ic_add),
                         contentDescription = stringResource(R.string.apps_install_apk),
                     )
                 }
-            }
-            IconButton(onClick = onSettings) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_settings),
-                    contentDescription = stringResource(R.string.apps_open_settings),
-                )
+                Tab.PROXY -> {
+                    IconButton(onClick = onEditConfig) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_edit),
+                            contentDescription = stringResource(R.string.proxy_edit_config),
+                        )
+                    }
+                    IconButton(onClick = onReload, enabled = reloadEnabled) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_refresh),
+                            contentDescription = stringResource(R.string.proxy_reload_kernel),
+                        )
+                    }
+                }
+                Tab.HOME, Tab.SETTINGS -> Unit
             }
         },
     )

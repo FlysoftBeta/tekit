@@ -32,14 +32,16 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 
 ## 导航
 
-- 竖屏：底部 `NavigationBar`，两栏：首页 / 应用。
+- 竖屏：底部 `NavigationBar`，四栏：首页 / 应用 / 代理 / 设置。
 - 横屏：Material3 `NavigationRail` 固定在最左边，内容区在右侧。
 - 系统栏透明（edge-to-edge）：内容按系统栏 inset 留白，`NavigationBar` / `NavigationRail` 的容器背景延伸到状态栏与系统导航栏下方。
-- 全屏详情：设置 / 环境 / 运行状态修复。横屏时详情显示在内容区，导航栏保留；竖屏时详情占满内容区。
+- 全屏详情：环境 / 运行状态修复 / 配置编辑器。横屏时详情显示在内容区，导航栏保留；竖屏时详情占满内容区。配置编辑器自带顶栏和未保存确认，其他详情使用通用 `DetailTopBar`。
 - 首页：运行状态卡片、应用摘要。
-- 应用页：混合显示应用目录和 tekit 已安装应用；右上角 `+` 用自写 FilePicker 选本地 APK 并立即安装，⚙ 进入设置；页内有“更新应用列表”按钮与刷新状态行。
+- 应用页：混合显示应用目录和 tekit 已安装应用；右上角 `+` 用自写 FilePicker 选本地 APK 并立即安装；页内有“更新应用列表”按钮与刷新状态行。
+- 代理页：yacd，右上角“编辑配置”和“重新加载内核”两个按钮。
+- 设置页：应用目录、mock 开关、USB 调试、从文件更新、环境/助手入口。
 
-主界面不提供 VPN、always-on、系统更新等内部状态的编辑入口。
+首页、应用页和设置页不提供 VPN、always-on、系统更新等内部状态的编辑入口；代理页只编辑 mihomo 配置并重载内核。
 
 ## 应用列表
 
@@ -122,6 +124,16 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
 - 应用目录、mock 开关与 USB 调试开关修改后自动保存到 `AppState.config`；应用目录不是以 `/` 结尾的服务器根地址时输入框标红，存在无效地址期间不写入配置。
 - “从文件更新”：用自写 FilePicker 选择 `tar.zst`，App 内解包校验后分块上传给 teksystemd。
 - 环境/激活入口、assistant 入口。
+
+## 代理页
+
+- 主内容是 yacd，用 GeckoView 渲染。页面地址取当前 `VpnState.Running` 的 controller 和 secret，通过 yacd 的 `hostname` / `port` / `secret` 查询参数传入；VPN 未运行、启动中或失败时显示状态，不创建 GeckoView。
+- 右上角：
+  - “编辑配置”打开配置编辑器；
+  - “重新加载内核”只在 VPN `Running` 时可用，作用于正在运行的 mihomo 内核，不重建 VPN。
+- 配置编辑器根目录是 device-protected `files/mihomo`。文件树显示 `profile.yaml` 和用户自己的规则/provider 文件，隐藏 mihomo 生成的 `ui/`、`cache.db`、`.cache`、隐藏文件和临时文件。左侧树、右侧等宽字体编辑器；支持新建文件/文件夹、重命名、删除、刷新和保存。保存使用原子写入；`profile.yaml` 保存后调用 mihomo 校验，无效时显示原因但保留文件内容。
+- 内核重载由 `VpnController` 的 `ACTION_RELOAD` 触发；`TekitVpnService` 重新读取 `profile.yaml`，用原来的 `CoreOverrides`（同一个 TUN fd、controller、secret、MITM 端口）调用 `MihomoCore.start`。失败时旧内核继续运行，错误显示在代理页。
+- GeckoView 只在 debug 构建带 x86_64，release 构建带 arm64-v8a；native 库压缩打包，避免更新包过大。详细实现见 [代理页](proxy.md)。
 
 ## 配置与状态
 

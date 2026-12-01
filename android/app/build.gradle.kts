@@ -28,6 +28,7 @@ val mdmSdkGroupId = mdmSdkProperties.getProperty("groupId", "")
 android {
     namespace = "app.tekit"
     compileSdk = 37
+    compileSdkMinor = 2
     buildToolsVersion = "37.0.0"
     defaultConfig {
         applicationId = "app.tekit"
@@ -56,13 +57,26 @@ android {
         }
     }
     buildTypes {
+        debug {
+            ndk {
+                abiFilters += "x86_64"
+            }
+        }
         // Daemon entry points are only named in app_process command lines, which R8 cannot see.
         release {
             isMinifyEnabled = false
+            ndk {
+                abiFilters += "arm64-v8a"
+            }
             if (keystorePropertiesFile.isFile) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
+    }
+    packaging {
+        // GeckoView's libxul is large enough that storing every native library uncompressed
+        // makes the update package impractical to download.
+        jniLibs.useLegacyPackaging = true
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -90,6 +104,11 @@ dependencies {
     implementation(libs.core)
     implementation(libs.coroutines.android)
     implementation(project(":okhttp"))
+    // GeckoView is shipped per ABI: the debug APK runs on the x86_64 emulator, the release APK
+    // on the arm64-v8a device (the update package only carries arm64-v8a tekrootd).
+    val geckoviewVersion = libs.versions.geckoview.get()
+    debugImplementation("org.mozilla.geckoview:geckoview-x86_64:$geckoviewVersion")
+    releaseImplementation("org.mozilla.geckoview:geckoview-arm64-v8a:$geckoviewVersion")
     // Self update: the App unpacks tekit-update.tar.zst before streaming it to teksystemd.
     // The @aar variant carries the Android ABI libzstd-jni.so files; the plain jar only carries
     // JVM natives that AGP strips out of the APK.
