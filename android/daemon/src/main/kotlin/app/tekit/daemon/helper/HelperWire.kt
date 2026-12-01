@@ -24,6 +24,7 @@ internal object HelperWire {
     const val OP_LIST_ROWS = 1
     const val OP_SYNC = 2
     const val OP_HIDE_PACKAGE = 3
+    const val OP_UNHIDE_PACKAGE = 4
 
     data class ReplyFrame(val id: Int, val body: ByteArray)
 
@@ -108,16 +109,18 @@ internal object HelperWire {
         return reply
     }
 
-    fun hideBody(packageName: String): ByteArray =
+    /** The request body of the single-package ops (hide, un-hide): just the package name. */
+    fun packageBody(packageName: String): ByteArray =
         ByteArrayOutputStream().also { buffer ->
             DataOutputStream(buffer).use { output -> writeString(output, packageName) }
         }.toByteArray()
 
-    fun parseHideReply(body: ByteArray): Int {
+    /** The reply of the single-package ops: the number of affected rows. */
+    fun parseCountReply(body: ByteArray): Int {
         val input = DataInputStream(ByteArrayInputStream(body))
-        val updated = input.readInt()
-        if (input.read() != -1) throw IllegalArgumentException("hide reply has trailing bytes")
-        return updated
+        val count = input.readInt()
+        if (input.read() != -1) throw IllegalArgumentException("count reply has trailing bytes")
+        return count
     }
 
     private fun readRow(input: DataInputStream): MdmAppRow = MdmAppRow(

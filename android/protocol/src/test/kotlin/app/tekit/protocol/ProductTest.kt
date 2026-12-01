@@ -67,7 +67,6 @@ class ProductTest {
     fun `only name and versionCode make an app-list change`() {
         val left = MdmAppRow.fromMdmApp(
             MdmApp(5, "app", "com.example", "https://x/1.apk", 2, "1.0", 10, 4, "aa", "bb"),
-            showHiding = 0,
         )
         val drift = left.copy(appId = 9, iconUrl = "icon", downloadUrl = "other", rating = 1.5, md5 = "cc")
         assertTrue(MdmAppRow.listChanges(left, drift).isEmpty())

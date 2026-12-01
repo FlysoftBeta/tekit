@@ -4,19 +4,19 @@ import android.util.Log
 import app.tekit.daemon.common.Framework
 import app.tekit.daemon.common.InstalledPackage
 import app.tekit.daemon.core.NetworkCheck
+import app.tekit.daemon.core.OwnedApp
 import app.tekit.daemon.core.Release
 import app.tekit.daemon.core.SystemdRuntime
 import app.tekit.daemon.core.UserUnlock
 import app.tekit.protocol.DeployPhase
 import app.tekit.protocol.DeployRecord
 import app.tekit.protocol.Endpoints
-import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import kotlin.system.exitProcess
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -64,7 +64,7 @@ internal class Tekboot(
         val resumable = record.status.phase == DeployPhase.APP_INSTALLED ||
             record.status.phase == DeployPhase.COMPLETE
         if (resumable && installedVersion >= manifest.versionCode) {
-            runtime.sdk.removePublishedApk()
+            runtime.installer.removePublishedApk()
             if (record.status.phase == DeployPhase.COMPLETE) {
                 // A previous run finished everything except clearing the deployment input.
                 runtime.deploy.complete()
@@ -83,12 +83,11 @@ internal class Tekboot(
         Log.i(TAG, "the boot network answered as ${network.role} v${network.version}")
         runtime.deploy.writeStatus(DeployPhase.NETWORK_CHECKED)
 
-        runtime.mdm.writeSelf()
+        runtime.ownedApps.assert(OwnedApp.Self)
         runtime.deploy.writeStatus(DeployPhase.MDM_WRITTEN)
 
         runtime.deploy.writeStatus(DeployPhase.INSTALLING)
-        runtime.sdk.silentInstall(Endpoints.CURRENT_APK)
-        awaitInstalled(manifest.versionCode, before)
+        runtime.installer.install(Endpoints.CURRENT_APK, Endpoints.APP_PACKAGE, manifest.versionCode, INSTALL_TIMEOUT)
         runtime.deploy.writeStatus(DeployPhase.APP_INSTALLED)
 
         try {
@@ -105,29 +104,6 @@ internal class Tekboot(
     } catch (failure: RpcException) {
         // NOT_FOUND is the normal "not installed" answer during a first deployment.
         null
-    }
-
-    /**
-     * Waits for [versionCode] to be installed by this run. When the App was already installed
-     * ([before]), its install time must also have moved, so a same-version redeploy waits for the
-     * reinstall instead of passing at once.
-     */
-    private suspend fun awaitInstalled(versionCode: Int, before: InstalledPackage?) {
-        val deadline = System.currentTimeMillis() + INSTALL_TIMEOUT_MS
-        while (System.currentTimeMillis() < deadline) {
-            val installed = installedPackage()
-            val reinstalled = before == null || installed?.lastUpdateTime != before.lastUpdateTime
-            if (installed != null && installed.versionCode >= versionCode && reinstalled) {
-                runtime.sdk.removePublishedApk()
-                return
-            }
-            delay(INSTALL_POLL_MS)
-        }
-        throw RpcException(
-            ErrorCode.TIMEOUT,
-            "silentInstall did not install ${Endpoints.APP_PACKAGE} $versionCode within " +
-                "${INSTALL_TIMEOUT_MS / 1000}s",
-        )
     }
 
     /**
@@ -157,8 +133,7 @@ internal class Tekboot(
 
     private companion object {
         const val TAG = "teksystemd-boot"
-        const val INSTALL_TIMEOUT_MS = 10 * 60_000L
-        const val INSTALL_POLL_MS = 1_000L
+        val INSTALL_TIMEOUT = 10.minutes
         val HANDOVER_POLL_TIMEOUT = 180.seconds
     }
 }

@@ -23,7 +23,7 @@ class SelfRecordTest {
             packageName = "another.app",
             source = 3,
         )
-        val row = SelfRecord.disguise(SelfRecord.row(manifest), borrowed)
+        val row = SelfRecord.ownedRow(SelfRecord.row(manifest), borrowed)
         assertEquals("another app", row.name)
         assertEquals("https://example.test/icon.png", row.iconUrl)
         assertEquals(3, row.source)
@@ -41,19 +41,22 @@ class SelfRecordTest {
 
     @Test
     fun `without an entry to borrow the row keeps tekit's own name and is still a tekit app`() {
-        val row = SelfRecord.disguise(SelfRecord.row(manifest), null)
+        val row = SelfRecord.ownedRow(SelfRecord.row(manifest), null)
         assertEquals("tekit", row.name)
         assertEquals("", row.iconUrl)
         assertEquals(0, row.source)
         assertEquals(MdmAppRow.APP_TYPE_TEKIT, row.appType)
+        assertEquals(1, row.showHiding)
     }
 
     @Test
-    fun `an installed app keeps its identity when there is nothing to borrow and is a tekit app`() {
+    fun `an installed app row is disguised and hidden the same as self`() {
         val installed = MdmAppRow(name = "real app", packageName = "com.example", source = 7, appType = 0)
-        val row = SelfRecord.disguise(installed, null)
+        val row = SelfRecord.ownedRow(installed, null)
         assertEquals("real app", row.name)
         assertEquals(7, row.source)
         assertEquals(MdmAppRow.APP_TYPE_TEKIT, row.appType)
+        // Uniform with self: an installed app's owned row is hidden in the store too.
+        assertEquals(1, row.showHiding)
     }
 }

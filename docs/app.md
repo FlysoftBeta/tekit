@@ -66,7 +66,7 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 
 1. 应用目录条目下载到 App 私有目录（device-protected `files/apps/<md5>.apk`，MITM 从这里供 APK），校验 size/md5；本地 APK（`+` 或 `ACTION_VIEW`）复制到 `cache/local-apk` 临时文件并解析包名、版本与签名，无签名直接报错；
 2. 调 `mdmInstall` 之前：包名写入 `AppState.mdmScope` 持久化（改库前落盘，崩溃后由启动 reconcile 清理），并放进进程内 `PendingInstalls`（桌面隐藏）；
-3. 复制到 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`，调 `systemd.mdmInstall`（载荷 = 该包的 `MdmApp` 行 + APK 路径）：teksystemd 写两库该行并 commit → 复制到 `/sdcard/Download/tekit.apk` → 发白名单刷新广播并固定等待 2s → 向 `MdmSilentInstallReceiver` 发安装广播 → 轮询 `PackageManager` 到目标版本，**轮询 + silentInstall 超时 5 分钟** → 删除公开 APK；
+3. 复制到 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`，调 `systemd.mdmInstall`（载荷 = 该包的 `MdmApp` 行 + APK 路径）：teksystemd 写两库该行（`APP_TYPE=2`、`SHOW_HIDING=1`、借用展示字段）并 commit、在 store 的 `HIDE_APP_DB` 隐藏该包 → 复制到 `/sdcard/Download/tekit.apk` → 发白名单刷新广播并固定等待 2s → 向 `MdmSilentInstallReceiver` 发安装广播 → 轮询 `PackageManager` 到目标版本且（原本已安装时）`lastUpdateTime` 已变化，**轮询 + silentInstall 超时 5 分钟** → 删除公开 APK。因此本地同版本 APK 是覆盖安装，会等真正重装完成，而不是立即假成功；
 4. 成功后 `managedApps` 加入该包，`PendingInstalls` 移除该包；
 5. 失败不删行：超时的安装仍可能迟到完成，删行会连整机白名单条目一起删掉，该包留在 `scope` 由下次启动 reconcile 清理。
 

@@ -24,12 +24,12 @@ internal class SystemdRuntime(private val scope: CoroutineScope, val system: Sys
     val rootd = RootdLink(scope)
     private val files = StateFiles()
     private val helpers = HelperClient(rootd)
-    val mdm = MdmOperations(helpers)
+    val ownedApps = OwnedAppStore(helpers)
     val deploy = DeployStore(files)
     val permissions = PermissionGuard(scope, system)
-    val appList = AppListSync(rootd, mdm, system)
-    val sdk = MdmSdkClient(system)
-    val updater = Updater(scope, files, rootd, system, sdk, mdm)
+    val appList = AppListSync(rootd, ownedApps, system)
+    val installer = OemInstaller(system)
+    val updater = Updater(scope, files, rootd, system, installer, ownedApps)
     private val handlers = Handlers()
     private val bridge = AppBridge(scope, handlers)
 
@@ -53,7 +53,7 @@ internal class SystemdRuntime(private val scope: CoroutineScope, val system: Sys
         }
         scope.launch(Dispatchers.IO) {
             try {
-                mdm.setAssistant(system)
+                ownedApps.setAssistant(system)
             } catch (failure: RpcException) {
                 Log.w(TAG, "could not set the assistant component: ${failure.message}")
             }

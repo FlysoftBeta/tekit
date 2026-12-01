@@ -20,6 +20,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.Base64
 import kotlin.system.exitProcess
+import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -45,8 +46,8 @@ internal class Updater(
     private val files: StateFiles,
     private val rootd: RootdLink,
     private val system: SystemContext,
-    private val sdk: MdmSdkClient,
-    private val mdm: MdmOperations,
+    private val installer: OemInstaller,
+    private val ownedApps: OwnedAppStore,
 ) {
     private data class Progress(var received: Long, val total: Long)
 
@@ -327,8 +328,7 @@ internal class Updater(
         var installProblem: String? = null
         if (before == null || before.versionCode <= target.versionCode) {
             try {
-                sdk.silentInstall(Endpoints.CURRENT_APK)
-                awaitInstalled(target.versionCode, before)
+                installer.install(Endpoints.CURRENT_APK, Endpoints.APP_PACKAGE, target.versionCode, INSTALL_TIMEOUT)
             } catch (failure: RpcException) {
                 val message = failure.message ?: "the App installation failed"
                 if (installedVersionCode() < target.versionCode) {
@@ -340,7 +340,7 @@ internal class Updater(
                 }
             }
         }
-        sdk.removePublishedApk()
+        installer.removePublishedApk()
         val detail = listOfNotNull(installProblem, finishRelease())
             .takeIf { it.isNotEmpty() }
             ?.joinToString("; ")
@@ -357,7 +357,7 @@ internal class Updater(
     private suspend fun finishRelease(): String? {
         val problems = mutableListOf<String>()
         try {
-            mdm.writeSelf()
+            ownedApps.assert(OwnedApp.Self)
             system.sendRefreshDataBroadcast()
         } catch (failure: RpcException) {
             Log.e(TAG, "could not refresh tekit's MDM row: ${failure.message}", failure)
@@ -479,25 +479,6 @@ internal class Updater(
         }
     }
 
-    /**
-     * Waits for [versionCode] to be installed by this run. When the App was already installed
-     * ([before]), its install time must also have moved, so a same-version update waits for the
-     * reinstall instead of passing at once.
-     */
-    private suspend fun awaitInstalled(versionCode: Int, before: InstalledPackage?) {
-        val deadline = System.currentTimeMillis() + INSTALL_TIMEOUT_MS
-        while (System.currentTimeMillis() < deadline) {
-            val installed = installedPackage()
-            val reinstalled = before == null || installed?.lastUpdateTime != before.lastUpdateTime
-            if (installed != null && installed.versionCode >= versionCode && reinstalled) return
-            delay(INSTALL_POLL_MS)
-        }
-        throw RpcException(
-            ErrorCode.TIMEOUT,
-            "the App was not installed at $versionCode within ${INSTALL_TIMEOUT_MS / 1000}s",
-        )
-    }
-
     private fun installedVersionCode(): Int = installedPackage()?.versionCode ?: -1
 
     private fun installedPackage(): InstalledPackage? = try {
@@ -552,8 +533,7 @@ internal class Updater(
         const val TAG = "teksystemd-update"
         const val STAGED_CURRENT = "${Endpoints.STAGING_DIR}/current"
         const val DAEMON_ARGUMENT = "daemon"
-        const val INSTALL_TIMEOUT_MS = 10 * 60_000L
-        const val INSTALL_POLL_MS = 1_000L
+        val INSTALL_TIMEOUT = 10.minutes
         const val LATE_INSTALL_WINDOW_MS = 10 * 60_000L
         const val LATE_INSTALL_POLL_MS = 5_000L
         const val RESTART_DELAY_MS = 500L

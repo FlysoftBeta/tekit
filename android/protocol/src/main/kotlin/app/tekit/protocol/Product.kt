@@ -53,7 +53,12 @@ data class MdmAppRow(
         /** `APP_TYPE` of a tekit-owned row: tekit's own app and every app tekit installs. */
         const val APP_TYPE_TEKIT = 2
 
-        fun fromMdmApp(app: MdmApp, showHiding: Int = 0): MdmAppRow = MdmAppRow(
+        /**
+         * The base row for a third-party app tekit installs. `SHOW_HIDING` and the borrowed display
+         * identity are not set here: every tekit-owned row (self and installed apps alike) is finished
+         * by the same owned-row derivation, so this carries only the app's intrinsic metadata.
+         */
+        fun fromMdmApp(app: MdmApp): MdmAppRow = MdmAppRow(
             appId = app.appId.toLong(),
             name = app.name,
             packageName = app.packageName,
@@ -64,7 +69,6 @@ data class MdmAppRow(
             versionCode = app.versionCode,
             versionName = app.versionName,
             rating = app.rating.toDouble(),
-            showHiding = showHiding,
         )
 
         /**

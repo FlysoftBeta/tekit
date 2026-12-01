@@ -26,7 +26,7 @@ import kotlinx.coroutines.sync.withLock
  */
 internal class AppListSync(
     private val rootd: RootdLink,
-    private val mdm: MdmOperations,
+    private val ownedApps: OwnedAppStore,
     private val system: SystemContext,
 ) {
     private sealed interface Session {
@@ -114,7 +114,10 @@ internal class AppListSync(
         session = null
         val selected = params.selected.toSet()
         val (store, service) = databasePlans(planned).map { it.plan.only(selected) }
-        val (storeReply, serviceReply) = mdm.syncBoth(store, service)
+        val (storeReply, serviceReply) = ownedApps.syncBoth(store, service)
+        // The plan ensures tekit's own APP_INFO row; re-assert its store hiding alongside it so every
+        // site that writes the owned row leaves it hidden.
+        ownedApps.hideSelf()
         system.sendRefreshDataBroadcast()
         AppListSyncResult(
             synced = planned.rows.size,
@@ -147,12 +150,12 @@ internal class AppListSync(
 
     /** The store and service plans, in that order, against the rows the databases have now. */
     private suspend fun databasePlans(planned: Session.Planned): List<DatabasePlan> {
-        val self = mdm.selfRow()
+        val self = ownedApps.selfRow()
         return listOf(
             AppListDatabase.STORE to MdmDatabase.STORE,
             AppListDatabase.SERVICE to MdmDatabase.SERVICE,
         ).map { (name, database) ->
-            val current = mdm.rows(database)
+            val current = ownedApps.rows(database)
             DatabasePlan(name, current, SyncPlan.compute(current, planned.rows, self, planned.keepPackages))
         }
     }

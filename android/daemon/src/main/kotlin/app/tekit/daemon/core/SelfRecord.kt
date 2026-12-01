@@ -5,19 +5,21 @@ import app.tekit.protocol.MdmAppRow
 import app.tekit.protocol.ReleaseManifest
 
 /**
- * The derivation of a tekit-owned `APP_INFO` row. Both install paths share it: tekit's own row
- * ([row]) is built from the active release manifest and fixed constants, and every row is finished
- * by [disguise], which borrows the display identity and marks the row as a tekit app.
+ * The derivation of a tekit-owned `APP_INFO` row. Every owned row — tekit's own ([row]) and every
+ * app tekit installs — is finished by the same [ownedRow], so disguise and persistent hiding are
+ * identical regardless of which path writes the row; only the base row's intrinsic metadata differs
+ * (self is built from the active release manifest, an installed app from its catalog entry).
  *
- * `NAME`, `ICON` and `SOURCE` are borrowed from an existing entry so the store lists the row under
- * another app's identity; both databases use the same entry.
+ * [ownedRow] does three things uniformly: marks the row as a tekit app (`APP_TYPE`), sets
+ * `SHOW_HIDING`, and borrows `NAME`/`ICON`/`SOURCE` from an existing entry so the store lists the
+ * row under another app's identity (both databases use the same borrowed entry).
  */
 internal object SelfRecord {
     private const val APP_ID = 1922656L
     private const val NAME = "tekit"
     private const val RATING = 5
 
-    /** tekit's own fixed base row, before [disguise] overlays the borrowed identity. */
+    /** tekit's own fixed base row, before [ownedRow] overlays the owned-app identity. */
     fun row(manifest: ReleaseManifest): MdmAppRow = MdmAppRow(
         appId = APP_ID,
         name = NAME,
@@ -29,18 +31,19 @@ internal object SelfRecord {
         versionCode = manifest.versionCode,
         versionName = manifest.versionName,
         rating = RATING.toDouble(),
-        showHiding = 1,
     )
 
     /**
-     * Finishes a tekit row: its `APP_TYPE` becomes [MdmAppRow.APP_TYPE_TEKIT] and, when an entry is
-     * available to [borrowed] from, its `NAME`/`ICON`/`SOURCE` are taken so the store lists the row
-     * under another app's identity. With no entry to borrow, the base identity is kept.
+     * Finishes a tekit-owned row: its `APP_TYPE` becomes [MdmAppRow.APP_TYPE_TEKIT] and `SHOW_HIDING`
+     * is set, and when an entry is available to [borrowed] from, its `NAME`/`ICON`/`SOURCE` are taken
+     * so the store lists the row under another app's identity. With no entry to borrow, the base
+     * identity is kept.
      */
-    fun disguise(row: MdmAppRow, borrowed: MdmAppRow?): MdmAppRow = row.copy(
+    fun ownedRow(row: MdmAppRow, borrowed: MdmAppRow?): MdmAppRow = row.copy(
         name = borrowed?.name ?: row.name,
         iconUrl = borrowed?.iconUrl ?: row.iconUrl,
         source = borrowed?.source ?: row.source,
         appType = MdmAppRow.APP_TYPE_TEKIT,
+        showHiding = 1,
     )
 }

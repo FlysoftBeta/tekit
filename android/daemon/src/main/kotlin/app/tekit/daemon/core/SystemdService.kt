@@ -9,6 +9,7 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.PingResult
 import app.tekit.protocol.RecentTasks
 import app.tekit.protocol.Role
+import kotlin.time.Duration.Companion.minutes
 
 /** Registers the App-facing RPC surface. */
 internal class SystemdService(private val runtime: SystemdRuntime) {
@@ -28,18 +29,18 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         on(Methods.SystemdDeployComplete) { runtime.deploy.complete() }
         on(Methods.SystemdReboot) { runtime.system.reboot() }
         on(Methods.SystemdMdmRemove) {
-            runtime.mdm.remove(it.packageName)
+            runtime.ownedApps.forget(it.packageName)
         }
         on(Methods.SystemdMdmReconcile) {
-            runtime.mdm.reconcile(it.scope.toSet(), it.managed.toSet())
+            runtime.ownedApps.reconcile(it.scope.toSet(), it.managed.toSet())
         }
         on(Methods.SystemdUninstall) {
             Framework.uninstall(it.packageName, Endpoints.USER_ID)
             runtime.system.sendRefreshDataBroadcast()
         }
         on(Methods.SystemdMdmInstall) {
-            runtime.mdm.upsert(it.app)
-            runtime.sdk.install(it.path, it.app.packageName, it.app.versionCode.toLong())
+            runtime.ownedApps.assert(OwnedApp.of(it.app))
+            runtime.installer.install(it.path, it.app.packageName, it.app.versionCode, INSTALL_TIMEOUT)
         }
         on(Methods.SystemdRecentTasks) { RecentTasks(SystemTasks.recent()) }
         on(Methods.SystemdTaskStart) { SystemTasks.start(it.taskId) }
@@ -55,5 +56,10 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         on(Methods.SystemdUpdateWrite) { runtime.updater.write(it) }
         on(Methods.SystemdUpdateCommit) { runtime.updater.commit() }
         on(Methods.SystemdUpdateStatus) { runtime.updater.currentStatus() }
+    }
+
+    private companion object {
+        /** The App's normal install (OEM silent install + PackageManager poll). */
+        val INSTALL_TIMEOUT = 5.minutes
     }
 }

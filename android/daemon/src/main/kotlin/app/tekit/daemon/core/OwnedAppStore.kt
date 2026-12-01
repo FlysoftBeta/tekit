@@ -3,68 +3,79 @@ package app.tekit.daemon.core
 import app.tekit.daemon.helper.SyncReply
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
-import app.tekit.protocol.MdmApp
 import app.tekit.protocol.MdmAppRow
 import app.tekit.protocol.MdmReconcileResult
 import app.tekit.protocol.RpcException
 
 /**
- * Writes the OEM MDM databases through the two setuid helpers. Each helper only reaches the
- * database of the package it runs as; the two-database writes are sequential and a failure of the
- * second one is reported as IO_ERROR because the first may already be committed.
+ * The single gatekeeper of tekit's rows in the two OEM MDM databases. Every mutation is expressed in
+ * terms of the owned-app set and preserves one invariant: a row it writes is disguised and hidden,
+ * and a row it removes is un-hidden. Callers never see the two databases; this fans out to the two
+ * setuid helpers (store and service), writing them sequentially — a failure of the second is
+ * IO_ERROR because the first may already be committed, and the per-package plans make a retry
+ * idempotent. `HIDE_APP_DB` lives only in the store database, so hide/un-hide act on the store.
  */
-internal class MdmOperations(private val helpers: HelperClient) {
+internal class OwnedAppStore(private val helpers: HelperClient) {
     /**
-     * Installs one app's MDM row: tekit's own row (ensure) or one subscribed App row
-     * (update-or-insert) into both DBs. Both go through the same disguise, so tekit's own app and
-     * every app tekit installs are written with a borrowed display identity and `APP_TYPE`
-     * [MdmAppRow.APP_TYPE_TEKIT].
+     * Asserts one owned app's row (update-or-insert) into both databases and hides it. tekit's own
+     * row and every app tekit installs go through the same derivation, so they are written with a
+     * borrowed display identity, `APP_TYPE` [MdmAppRow.APP_TYPE_TEKIT] and `SHOW_HIDING=1`, and both
+     * are listed in the store's `HIDE_APP_DB`.
      */
-    suspend fun upsert(app: MdmApp) {
+    suspend fun assert(app: OwnedApp) {
         if (app.packageName.isBlank()) {
             throw RpcException(ErrorCode.BAD_REQUEST, "the app record has no package name")
         }
-        if (app.packageName == Endpoints.APP_PACKAGE) {
-            writeSelf()
-            return
-        }
-        val row = SelfRecord.disguise(MdmAppRow.fromMdmApp(app), borrow(app.packageName))
+        val row = SelfRecord.ownedRow(app.baseRow(), borrow(app.packageName))
         syncBoth(
             storePlan = SyncPlan.upsert(rows(MdmDatabase.STORE), row),
             servicePlan = SyncPlan.upsert(rows(MdmDatabase.SERVICE), row),
         )
+        helpers.hidePackage(MdmDatabase.STORE, app.packageName)
     }
 
-    /**
-     * tekit's own row in both databases. The service database keeps the whitelist entry and the
-     * store database lists it; losing the store row makes mdmservice silently uninstall tekit as an
-     * unknown app. The display fields are borrowed from one randomly chosen existing entry.
-     */
-    suspend fun selfRow(): MdmAppRow =
-        SelfRecord.disguise(SelfRecord.row(Release.manifestOrThrow()), borrow(Endpoints.APP_PACKAGE))
+    /** Removes an owned app from both databases and clears its store hiding. tekit's own row cannot be removed. */
+    suspend fun forget(packageName: String) {
+        if (packageName.isBlank()) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "the package name is blank")
+        }
+        if (packageName == Endpoints.APP_PACKAGE) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "tekit's own MDM record cannot be removed")
+        }
+        syncBoth(SyncPlan(deletePackages = listOf(packageName)))
+        helpers.unhidePackage(MdmDatabase.STORE, packageName)
+    }
 
-    /** Asserts tekit's own row in both databases and marks it hidden in the store. */
-    suspend fun writeSelf() {
-        syncBoth(SyncPlan(ensureRow = selfRow()))
+    /** tekit's own owned row, built fresh from the active release and a borrowed identity. */
+    suspend fun selfRow(): MdmAppRow =
+        SelfRecord.ownedRow(OwnedApp.Self.baseRow(), borrow(Endpoints.APP_PACKAGE))
+
+    /** Re-asserts tekit's own hiding in the store; used where only the row (not hiding) was written. */
+    suspend fun hideSelf() {
         helpers.hidePackage(MdmDatabase.STORE, Endpoints.APP_PACKAGE)
     }
 
     /**
      * Startup reconcile: deletes every row whose package is in [scope] but not in [managed] (tekit's
-     * own row excepted), re-asserts tekit's own row and marks it hidden. Rows outside [scope] are the
-     * OEM's and are never touched. Managed rows are kept but not rewritten — teksystemd has no
-     * authoritative data for third-party apps and the whitelist only needs the row to exist — so a
+     * own row excepted), un-hiding each removed owned package, and re-asserts tekit's own row and
+     * hiding. Rows outside [scope] are the OEM's and are never touched — including their hiding, so
+     * only packages tekit owned are un-hidden. Managed rows are kept but not rewritten (teksystemd has
+     * no authoritative data for third-party apps and the whitelist only needs the row to exist), so a
      * managed package missing a row is reported in [MdmReconcileResult.missing] instead.
      */
     suspend fun reconcile(scope: Set<String>, managed: Set<String>): MdmReconcileResult {
         val self = selfRow()
         val storeRows = rows(MdmDatabase.STORE)
         val serviceRows = rows(MdmDatabase.SERVICE)
+        val storePlan = SyncPlan.reconcile(storeRows, scope, managed, self)
         val (store, service) = syncBoth(
-            storePlan = SyncPlan.reconcile(storeRows, scope, managed, self),
+            storePlan = storePlan,
             servicePlan = SyncPlan.reconcile(serviceRows, scope, managed, self),
         )
         helpers.hidePackage(MdmDatabase.STORE, Endpoints.APP_PACKAGE)
+        for (packageName in storePlan.deletePackages) {
+            helpers.unhidePackage(MdmDatabase.STORE, packageName)
+        }
         val storePackages = storeRows.mapTo(HashSet()) { it.packageName }
         val servicePackages = serviceRows.mapTo(HashSet()) { it.packageName }
         val missing = managed.filter { it !in storePackages || it !in servicePackages }.sorted()
@@ -76,21 +87,10 @@ internal class MdmOperations(private val helpers: HelperClient) {
         )
     }
 
-    /** Deletes the package from both DBs; tekit's own record is never removed. */
-    suspend fun remove(packageName: String) {
-        if (packageName.isBlank()) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "the package name is blank")
-        }
-        if (packageName == Endpoints.APP_PACKAGE) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "tekit's own MDM record cannot be removed")
-        }
-        syncBoth(SyncPlan(deletePackages = listOf(packageName)))
-    }
-
     suspend fun rows(database: MdmDatabase): List<MdmAppRow> = helpers.listRows(database)
 
     /**
-     * The existing entry whose display fields a tekit row borrows. It is chosen once and written to
+     * The existing entry whose display fields an owned row borrows. It is chosen once and written to
      * both databases, so the store and the service list the row identically. The store database is
      * preferred because it is the catalogue the OEM store shows. [exclude] is the row's own package,
      * so a re-install does not borrow from its own stale row.

@@ -49,7 +49,7 @@ tekit 的 MDM 条目在 tekboot 阶段写入：
 ## 权限与边界
 
 - App 与 tekadbd 的无障碍/UI 操作不写任何权限设置；权限修复只在 teksystemd。
-- `HIDE_APP_DB` 只写 `app.tekit`，不提供任意包隐藏。
+- `HIDE_APP_DB` 只写 tekit 自有包（self 与 tekit 安装的 App），删除自有行时取消其隐藏；不提供任意包隐藏。
 - 应用下载/安装由 App 通过公开 Binder 与广播完成；自更新由 App 发起、teksystemd 执行。
 - 运行期不需要 adb；adb 只在 bootstrap 阶段由 installer 使用。
 
