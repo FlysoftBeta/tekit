@@ -15,8 +15,11 @@ internal data class SyncPlan(
     val updateRows: List<MdmAppRow> = emptyList(),
     val insertRows: List<MdmAppRow> = emptyList(),
     val ensureRow: MdmAppRow? = null,
+    /** Packages to hide / un-hide in `HIDE_APP_DB` within the same transaction (store database only). */
+    val hidePackages: List<String> = emptyList(),
+    val unhidePackages: List<String> = emptyList(),
 ) {
-    /** This plan restricted to the [selected] changes; [ensureRow] is kept. */
+    /** This plan restricted to the [selected] changes; [ensureRow] and the hide lists are kept. */
     fun only(selected: Set<AppListChangeKey>): SyncPlan = copy(
         deletePackages = deletePackages.filter { AppListChangeKey(it, AppListChange.DELETE) in selected },
         updateRows = updateRows.filter { AppListChangeKey(it.packageName, AppListChange.UPDATE) in selected },
@@ -28,6 +31,8 @@ internal data class SyncPlan(
         updateRows = updateRows,
         insertRows = insertRows,
         ensureRow = ensureRow,
+        hidePackages = hidePackages,
+        unhidePackages = unhidePackages,
     )
 
     companion object {

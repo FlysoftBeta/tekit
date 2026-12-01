@@ -88,6 +88,23 @@ class SyncPlanTest {
     }
 
     @Test
+    fun `only keeps the ensure row and the hide lists while filtering the selected changes`() {
+        val plan = SyncPlan(
+            deletePackages = listOf("drop"),
+            insertRows = listOf(row("add")),
+            ensureRow = row("app.tekit"),
+            hidePackages = listOf("app.tekit"),
+            unhidePackages = listOf("drop"),
+        )
+        val filtered = plan.only(emptySet())
+        assertTrue(filtered.deletePackages.isEmpty())
+        assertTrue(filtered.insertRows.isEmpty())
+        assertEquals(row("app.tekit"), filtered.ensureRow)
+        assertEquals(listOf("app.tekit"), filtered.hidePackages)
+        assertEquals(listOf("drop"), filtered.unhidePackages)
+    }
+
+    @Test
     fun `reconcile deletes scope rows no longer managed and reasserts self`() {
         val self = row("app.tekit", versionCode = 16, showHiding = 1)
         val current = listOf(row("app.tekit", versionCode = 15), row("kept"), row("aborted"), row("oem"))

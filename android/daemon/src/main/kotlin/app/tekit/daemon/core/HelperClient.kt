@@ -29,18 +29,6 @@ internal class HelperClient(private val rootd: RootdLink) {
         body = HelperWire.syncBody(plan.toParams()),
     ) { body -> HelperWire.parseSyncReply(body) }
 
-    suspend fun hidePackage(database: MdmDatabase, packageName: String): Int = call(
-        database = database,
-        op = HelperWire.OP_HIDE_PACKAGE,
-        body = HelperWire.packageBody(packageName),
-    ) { body -> HelperWire.parseCountReply(body) }
-
-    suspend fun unhidePackage(database: MdmDatabase, packageName: String): Int = call(
-        database = database,
-        op = HelperWire.OP_UNHIDE_PACKAGE,
-        body = HelperWire.packageBody(packageName),
-    ) { body -> HelperWire.parseCountReply(body) }
-
     private suspend fun <R> call(
         database: MdmDatabase,
         op: Int,

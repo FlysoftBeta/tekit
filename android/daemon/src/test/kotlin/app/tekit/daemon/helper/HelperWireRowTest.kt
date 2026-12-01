@@ -13,10 +13,12 @@ class HelperWireRowTest {
             versionCode = 3,
             appType = MdmAppRow.APP_TYPE_TEKIT,
         )
-        val body = HelperWire.syncBody(SyncParams(emptyList(), emptyList(), listOf(row), null))
-        // The deletes and updates counts come first, then the inserts in the row-list layout,
-        // then the byte that says there is no ensure row.
-        val rows = HelperWire.parseRows(body.copyOfRange(8, body.size - 1))
+        val body = HelperWire.syncBody(
+            SyncParams(emptyList(), emptyList(), listOf(row), null, emptyList(), emptyList()),
+        )
+        // The deletes and updates counts come first (8 bytes), then the inserts in the row-list
+        // layout; the trailing 9 bytes are the no-ensure-row byte plus the two empty hide-list counts.
+        val rows = HelperWire.parseRows(body.copyOfRange(8, body.size - 9))
         assertEquals(listOf(row), rows)
     }
 }

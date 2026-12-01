@@ -23,8 +23,6 @@ internal object HelperWire {
 
     const val OP_LIST_ROWS = 1
     const val OP_SYNC = 2
-    const val OP_HIDE_PACKAGE = 3
-    const val OP_UNHIDE_PACKAGE = 4
 
     data class ReplyFrame(val id: Int, val body: ByteArray)
 
@@ -93,6 +91,10 @@ internal object HelperWire {
             val ensure = params.ensureRow
             output.writeByte(if (ensure == null) 0 else 1)
             ensure?.let { writeRow(output, it) }
+            output.writeInt(params.hidePackages.size)
+            for (packageName in params.hidePackages) writeString(output, packageName)
+            output.writeInt(params.unhidePackages.size)
+            for (packageName in params.unhidePackages) writeString(output, packageName)
         }
         return buffer.toByteArray()
     }
@@ -107,20 +109,6 @@ internal object HelperWire {
         )
         if (input.read() != -1) throw IllegalArgumentException("sync reply has trailing bytes")
         return reply
-    }
-
-    /** The request body of the single-package ops (hide, un-hide): just the package name. */
-    fun packageBody(packageName: String): ByteArray =
-        ByteArrayOutputStream().also { buffer ->
-            DataOutputStream(buffer).use { output -> writeString(output, packageName) }
-        }.toByteArray()
-
-    /** The reply of the single-package ops: the number of affected rows. */
-    fun parseCountReply(body: ByteArray): Int {
-        val input = DataInputStream(ByteArrayInputStream(body))
-        val count = input.readInt()
-        if (input.read() != -1) throw IllegalArgumentException("count reply has trailing bytes")
-        return count
     }
 
     private fun readRow(input: DataInputStream): MdmAppRow = MdmAppRow(
@@ -177,15 +165,19 @@ internal object HelperWire {
 }
 
 /**
- * One incremental database refresh. Rows are compared by `PACKAGE_NAME`: [updateRows] are updated in
- * place, [insertRows] inserted, [deletePackages] removed, and [ensureRow] (tekit's own record) is
- * always updated or inserted.
+ * One incremental database refresh, applied in a single transaction. Rows are compared by
+ * `PACKAGE_NAME`: [updateRows] are updated in place, [insertRows] inserted, [deletePackages] removed,
+ * and [ensureRow] (tekit's own record) is always updated or inserted. [hidePackages] are asserted in
+ * `HIDE_APP_DB` and [unhidePackages] removed from it, in the same transaction — so an owned row and
+ * its hiding can never diverge. Both lists are store-database only; the service helper rejects them.
  */
 internal data class SyncParams(
     val deletePackages: List<String>,
     val updateRows: List<MdmAppRow>,
     val insertRows: List<MdmAppRow>,
     val ensureRow: MdmAppRow?,
+    val hidePackages: List<String>,
+    val unhidePackages: List<String>,
 )
 
 internal data class SyncReply(val updated: Int, val inserted: Int, val deleted: Int, val total: Int)

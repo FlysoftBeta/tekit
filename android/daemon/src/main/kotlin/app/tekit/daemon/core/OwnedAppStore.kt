@@ -13,14 +13,15 @@ import app.tekit.protocol.RpcException
  * and a row it removes is un-hidden. Callers never see the two databases; this fans out to the two
  * setuid helpers (store and service), writing them sequentially — a failure of the second is
  * IO_ERROR because the first may already be committed, and the per-package plans make a retry
- * idempotent. `HIDE_APP_DB` lives only in the store database, so hide/un-hide act on the store.
+ * idempotent. `HIDE_APP_DB` lives only in the store database and is written in the same transaction
+ * as the rows, so an owned row and its hiding never diverge.
  */
 internal class OwnedAppStore(private val helpers: HelperClient) {
     /**
      * Asserts one owned app's row (update-or-insert) into both databases and hides it. tekit's own
      * row and every app tekit installs go through the same derivation, so they are written with a
      * borrowed display identity, `APP_TYPE` [MdmAppRow.APP_TYPE_TEKIT] and `SHOW_HIDING=1`, and both
-     * are listed in the store's `HIDE_APP_DB`.
+     * are listed in the store's `HIDE_APP_DB` — the row write and the hide are one store transaction.
      */
     suspend fun assert(app: OwnedApp) {
         if (app.packageName.isBlank()) {
@@ -28,10 +29,10 @@ internal class OwnedAppStore(private val helpers: HelperClient) {
         }
         val row = SelfRecord.ownedRow(app.baseRow(), borrow(app.packageName))
         syncBoth(
-            storePlan = SyncPlan.upsert(rows(MdmDatabase.STORE), row),
+            storePlan = SyncPlan.upsert(rows(MdmDatabase.STORE), row)
+                .copy(hidePackages = listOf(app.packageName)),
             servicePlan = SyncPlan.upsert(rows(MdmDatabase.SERVICE), row),
         )
-        helpers.hidePackage(MdmDatabase.STORE, app.packageName)
     }
 
     /** Removes an owned app from both databases and clears its store hiding. tekit's own row cannot be removed. */
@@ -42,18 +43,18 @@ internal class OwnedAppStore(private val helpers: HelperClient) {
         if (packageName == Endpoints.APP_PACKAGE) {
             throw RpcException(ErrorCode.BAD_REQUEST, "tekit's own MDM record cannot be removed")
         }
-        syncBoth(SyncPlan(deletePackages = listOf(packageName)))
-        helpers.unhidePackage(MdmDatabase.STORE, packageName)
+        syncBoth(
+            storePlan = SyncPlan(deletePackages = listOf(packageName), unhidePackages = listOf(packageName)),
+            servicePlan = SyncPlan(deletePackages = listOf(packageName)),
+        )
     }
 
     /** tekit's own owned row, built fresh from the active release and a borrowed identity. */
     suspend fun selfRow(): MdmAppRow =
         SelfRecord.ownedRow(OwnedApp.Self.baseRow(), borrow(Endpoints.APP_PACKAGE))
 
-    /** Re-asserts tekit's own hiding in the store; used where only the row (not hiding) was written. */
-    suspend fun hideSelf() {
-        helpers.hidePackage(MdmDatabase.STORE, Endpoints.APP_PACKAGE)
-    }
+    /** The store plan that re-asserts tekit's own hiding; the self row itself is written by [plan]. */
+    fun hideSelfPlan(plan: SyncPlan): SyncPlan = plan.copy(hidePackages = plan.hidePackages + Endpoints.APP_PACKAGE)
 
     /**
      * Startup reconcile: deletes every row whose package is in [scope] but not in [managed] (tekit's
@@ -69,13 +70,12 @@ internal class OwnedAppStore(private val helpers: HelperClient) {
         val serviceRows = rows(MdmDatabase.SERVICE)
         val storePlan = SyncPlan.reconcile(storeRows, scope, managed, self)
         val (store, service) = syncBoth(
-            storePlan = storePlan,
+            storePlan = storePlan.copy(
+                hidePackages = listOf(Endpoints.APP_PACKAGE),
+                unhidePackages = storePlan.deletePackages,
+            ),
             servicePlan = SyncPlan.reconcile(serviceRows, scope, managed, self),
         )
-        helpers.hidePackage(MdmDatabase.STORE, Endpoints.APP_PACKAGE)
-        for (packageName in storePlan.deletePackages) {
-            helpers.unhidePackage(MdmDatabase.STORE, packageName)
-        }
         val storePackages = storeRows.mapTo(HashSet()) { it.packageName }
         val servicePackages = serviceRows.mapTo(HashSet()) { it.packageName }
         val missing = managed.filter { it !in storePackages || it !in servicePackages }.sorted()

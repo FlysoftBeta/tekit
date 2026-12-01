@@ -35,8 +35,6 @@ enum {
 enum {
     TK_HELPER_OP_LIST_ROWS = 1,
     TK_HELPER_OP_SYNC = 2,
-    TK_HELPER_OP_HIDE_PACKAGE = 3,
-    TK_HELPER_OP_UNHIDE_PACKAGE = 4,
 };
 
 /* Wire fields of one MdmAppRow; strings point into the request buffer. */
@@ -477,12 +475,19 @@ typedef struct {
     uint32_t insert_count;
     tk_mdm_row ensure_row;
     int has_ensure_row;
+    /* HIDE_APP_DB changes, applied in the same transaction (store database only). */
+    tk_wire_string *hides;
+    uint32_t hide_count;
+    tk_wire_string *unhides;
+    uint32_t unhide_count;
 } tk_sync_params;
 
 static void sync_params_free(tk_sync_params *params) {
     free(params->packages);
     free(params->updates);
     free(params->inserts);
+    free(params->hides);
+    free(params->unhides);
     memset(params, 0, sizeof(*params));
 }
 
@@ -594,6 +599,24 @@ static int parse_sync_body(const uint8_t *body, size_t length, tk_sync_params *p
         set_error(err, err_size, "invalid sync ensure flag");
         return TK_ERR_BAD_REQUEST;
     }
+    parsed = parse_string_list(&cursor, &remaining, &params->hides, &params->hide_count);
+    if (parsed == -2) {
+        set_error(err, err_size, "out of memory");
+        return TK_ERR_INTERNAL;
+    }
+    if (parsed != 0) {
+        set_error(err, err_size, "invalid sync hide list");
+        return TK_ERR_BAD_REQUEST;
+    }
+    parsed = parse_string_list(&cursor, &remaining, &params->unhides, &params->unhide_count);
+    if (parsed == -2) {
+        set_error(err, err_size, "out of memory");
+        return TK_ERR_INTERNAL;
+    }
+    if (parsed != 0) {
+        set_error(err, err_size, "invalid sync unhide list");
+        return TK_ERR_BAD_REQUEST;
+    }
     if (remaining != 0) {
         set_error(err, err_size, "trailing bytes in the sync request");
         return TK_ERR_BAD_REQUEST;
@@ -603,6 +626,11 @@ static int parse_sync_body(const uint8_t *body, size_t length, tk_sync_params *p
 
 static int sync_transaction(sqlite3 *database, const tk_db_target *target, const tk_sync_params *params,
                             tk_buf *reply, char *err, size_t err_size) {
+    /* HIDE_APP_DB exists only in the store database, so hide/unhide lists must not reach the service. */
+    if (!target->is_store && (params->hide_count > 0 || params->unhide_count > 0)) {
+        set_error(err, err_size, "hide/unhide lists are only valid for the store database");
+        return TK_ERR_BAD_REQUEST;
+    }
     int result = begin_transaction(database, err, err_size);
     if (result != TK_OK) {
         return result;
@@ -611,6 +639,9 @@ static int sync_transaction(sqlite3 *database, const tk_db_target *target, const
     sqlite3_stmt *update_statement = NULL;
     sqlite3_stmt *insert_statement = NULL;
     sqlite3_stmt *count_statement = NULL;
+    sqlite3_stmt *hide_update_statement = NULL;
+    sqlite3_stmt *hide_insert_statement = NULL;
+    sqlite3_stmt *unhide_statement = NULL;
     int failed = 0;
     uint32_t updated = 0;
     uint32_t inserted = 0;
@@ -624,6 +655,14 @@ static int sync_transaction(sqlite3 *database, const tk_db_target *target, const
         sqlite3_prepare_v2(database, insert_sql, -1, &insert_statement, NULL) != SQLITE_OK ||
         sqlite3_prepare_v2(database, TK_COUNT_SQL, -1, &count_statement, NULL) != SQLITE_OK) {
         set_sqlite_error(database, err, err_size, "could not prepare a sync statement");
+        failed = 1;
+        goto finish;
+    }
+    if (target->is_store &&
+        (sqlite3_prepare_v2(database, TK_HIDE_UPDATE_SQL, -1, &hide_update_statement, NULL) != SQLITE_OK ||
+         sqlite3_prepare_v2(database, TK_HIDE_INSERT_SQL, -1, &hide_insert_statement, NULL) != SQLITE_OK ||
+         sqlite3_prepare_v2(database, TK_UNHIDE_DELETE_SQL, -1, &unhide_statement, NULL) != SQLITE_OK)) {
+        set_sqlite_error(database, err, err_size, "could not prepare a hide statement");
         failed = 1;
         goto finish;
     }
@@ -692,6 +731,36 @@ static int sync_transaction(sqlite3 *database, const tk_db_target *target, const
         }
     }
 
+    /* HIDE_APP_DB, in the same transaction as the APP_INFO rows: owned rows are hidden and removed
+     * rows un-hidden, so a crash can never leave a written-but-unhidden or deleted-but-hidden row. */
+    for (uint32_t i = 0; i < params->unhide_count; i++) {
+        reset_statement(unhide_statement);
+        if (bind_text(unhide_statement, 1, &params->unhides[i]) != 0 ||
+            sqlite3_step(unhide_statement) != SQLITE_DONE) {
+            set_sqlite_error(database, err, err_size, "could not delete a hide row");
+            failed = 1;
+            goto finish;
+        }
+    }
+    for (uint32_t i = 0; i < params->hide_count; i++) {
+        reset_statement(hide_update_statement);
+        if (bind_text(hide_update_statement, 1, &params->hides[i]) != 0 ||
+            sqlite3_step(hide_update_statement) != SQLITE_DONE) {
+            set_sqlite_error(database, err, err_size, "could not update a hide row");
+            failed = 1;
+            goto finish;
+        }
+        if ((uint32_t)sqlite3_changes(database) == 0) {
+            reset_statement(hide_insert_statement);
+            if (bind_text(hide_insert_statement, 1, &params->hides[i]) != 0 ||
+                sqlite3_step(hide_insert_statement) != SQLITE_DONE) {
+                set_sqlite_error(database, err, err_size, "could not insert a hide row");
+                failed = 1;
+                goto finish;
+            }
+        }
+    }
+
     if (sqlite3_step(count_statement) != SQLITE_ROW) {
         set_sqlite_error(database, err, err_size, "could not count the rows");
         failed = 1;
@@ -732,6 +801,15 @@ finish:
     if (count_statement != NULL) {
         (void)sqlite3_finalize(count_statement);
     }
+    if (hide_update_statement != NULL) {
+        (void)sqlite3_finalize(hide_update_statement);
+    }
+    if (hide_insert_statement != NULL) {
+        (void)sqlite3_finalize(hide_insert_statement);
+    }
+    if (unhide_statement != NULL) {
+        (void)sqlite3_finalize(unhide_statement);
+    }
     return result;
 }
 
@@ -752,152 +830,6 @@ static int sync_rows(const tk_db_target *target, const uint8_t *body, size_t len
     return result;
 }
 
-static int hide_package(const tk_db_target *target, const uint8_t *body, size_t length, tk_buf *reply,
-                        char *err, size_t err_size) {
-    if (!target->is_store) {
-        set_error(err, err_size, "hidePackage is only valid for the store database");
-        return TK_ERR_BAD_REQUEST;
-    }
-    const uint8_t *cursor = body;
-    size_t remaining = length;
-    tk_wire_string package_name;
-    if (wire_get_string(&cursor, &remaining, &package_name) != 0) {
-        set_error(err, err_size, "invalid hidePackage parameters");
-        return TK_ERR_BAD_REQUEST;
-    }
-    if (remaining != 0) {
-        set_error(err, err_size, "trailing bytes in the hidePackage request");
-        return TK_ERR_BAD_REQUEST;
-    }
-    sqlite3 *database = NULL;
-    int result = open_database(target, &database, err, err_size);
-    if (result != TK_OK) {
-        return result;
-    }
-    if (begin_transaction(database, err, err_size) != TK_OK) {
-        (void)sqlite3_close(database);
-        return TK_ERR_IO;
-    }
-    sqlite3_stmt *update_statement = NULL;
-    sqlite3_stmt *insert_statement = NULL;
-    int failed = 0;
-    uint32_t updated = 0;
-    if (sqlite3_prepare_v2(database, TK_HIDE_UPDATE_SQL, -1, &update_statement, NULL) != SQLITE_OK) {
-        set_sqlite_error(database, err, err_size, "could not prepare the hide update");
-        failed = 1;
-        goto finish;
-    }
-    if (bind_text(update_statement, 1, &package_name) != 0 ||
-        sqlite3_step(update_statement) != SQLITE_DONE) {
-        set_sqlite_error(database, err, err_size, "could not update the hide row");
-        failed = 1;
-        goto finish;
-    }
-    updated = (uint32_t)sqlite3_changes(database);
-    if (updated == 0) {
-        if (sqlite3_prepare_v2(database, TK_HIDE_INSERT_SQL, -1, &insert_statement, NULL) != SQLITE_OK) {
-            set_sqlite_error(database, err, err_size, "could not prepare the hide insert");
-            failed = 1;
-            goto finish;
-        }
-        if (bind_text(insert_statement, 1, &package_name) != 0 ||
-            sqlite3_step(insert_statement) != SQLITE_DONE) {
-            set_sqlite_error(database, err, err_size, "could not insert the hide row");
-            failed = 1;
-            goto finish;
-        }
-        updated = 1;
-    }
-    if (tk_put_u32(reply, updated) != 0) {
-        set_error(err, err_size, "out of memory");
-        failed = 1;
-        goto finish;
-    }
-    if (commit_transaction(database, err, err_size) != TK_OK) {
-        failed = 1;
-        goto finish;
-    }
-    result = TK_OK;
-
-finish:
-    if (failed) {
-        rollback_transaction(database);
-        result = TK_ERR_IO;
-    }
-    if (update_statement != NULL) {
-        (void)sqlite3_finalize(update_statement);
-    }
-    if (insert_statement != NULL) {
-        (void)sqlite3_finalize(insert_statement);
-    }
-    (void)sqlite3_close(database);
-    return result;
-}
-
-static int unhide_package(const tk_db_target *target, const uint8_t *body, size_t length, tk_buf *reply,
-                          char *err, size_t err_size) {
-    if (!target->is_store) {
-        set_error(err, err_size, "unhidePackage is only valid for the store database");
-        return TK_ERR_BAD_REQUEST;
-    }
-    const uint8_t *cursor = body;
-    size_t remaining = length;
-    tk_wire_string package_name;
-    if (wire_get_string(&cursor, &remaining, &package_name) != 0) {
-        set_error(err, err_size, "invalid unhidePackage parameters");
-        return TK_ERR_BAD_REQUEST;
-    }
-    if (remaining != 0) {
-        set_error(err, err_size, "trailing bytes in the unhidePackage request");
-        return TK_ERR_BAD_REQUEST;
-    }
-    sqlite3 *database = NULL;
-    int result = open_database(target, &database, err, err_size);
-    if (result != TK_OK) {
-        return result;
-    }
-    if (begin_transaction(database, err, err_size) != TK_OK) {
-        (void)sqlite3_close(database);
-        return TK_ERR_IO;
-    }
-    sqlite3_stmt *delete_statement = NULL;
-    int failed = 0;
-    uint32_t deleted = 0;
-    if (sqlite3_prepare_v2(database, TK_UNHIDE_DELETE_SQL, -1, &delete_statement, NULL) != SQLITE_OK) {
-        set_sqlite_error(database, err, err_size, "could not prepare the unhide delete");
-        failed = 1;
-        goto finish;
-    }
-    if (bind_text(delete_statement, 1, &package_name) != 0 ||
-        sqlite3_step(delete_statement) != SQLITE_DONE) {
-        set_sqlite_error(database, err, err_size, "could not delete the hide row");
-        failed = 1;
-        goto finish;
-    }
-    deleted = (uint32_t)sqlite3_changes(database);
-    if (tk_put_u32(reply, deleted) != 0) {
-        set_error(err, err_size, "out of memory");
-        failed = 1;
-        goto finish;
-    }
-    if (commit_transaction(database, err, err_size) != TK_OK) {
-        failed = 1;
-        goto finish;
-    }
-    result = TK_OK;
-
-finish:
-    if (failed) {
-        rollback_transaction(database);
-        result = TK_ERR_IO;
-    }
-    if (delete_statement != NULL) {
-        (void)sqlite3_finalize(delete_statement);
-    }
-    (void)sqlite3_close(database);
-    return result;
-}
-
 static int dispatch_request(const tk_db_target *target, uint8_t op, const uint8_t *body,
                             size_t length, tk_buf *reply, char *err, size_t err_size) {
     switch (op) {
@@ -909,10 +841,6 @@ static int dispatch_request(const tk_db_target *target, uint8_t op, const uint8_
             return list_rows(target, reply, err, err_size);
         case TK_HELPER_OP_SYNC:
             return sync_rows(target, body, length, reply, err, err_size);
-        case TK_HELPER_OP_HIDE_PACKAGE:
-            return hide_package(target, body, length, reply, err, err_size);
-        case TK_HELPER_OP_UNHIDE_PACKAGE:
-            return unhide_package(target, body, length, reply, err, err_size);
         default:
             set_error(err, err_size, "unknown helper operation");
             return TK_ERR_UNKNOWN_METHOD;

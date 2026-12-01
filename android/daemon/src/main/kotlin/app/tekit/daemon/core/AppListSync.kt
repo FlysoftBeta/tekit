@@ -114,10 +114,9 @@ internal class AppListSync(
         session = null
         val selected = params.selected.toSet()
         val (store, service) = databasePlans(planned).map { it.plan.only(selected) }
-        val (storeReply, serviceReply) = ownedApps.syncBoth(store, service)
-        // The plan ensures tekit's own APP_INFO row; re-assert its store hiding alongside it so every
+        // The plan ensures tekit's own APP_INFO row; hide it in the same store transaction so every
         // site that writes the owned row leaves it hidden.
-        ownedApps.hideSelf()
+        val (storeReply, serviceReply) = ownedApps.syncBoth(ownedApps.hideSelfPlan(store), service)
         system.sendRefreshDataBroadcast()
         AppListSyncResult(
             synced = planned.rows.size,

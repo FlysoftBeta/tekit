@@ -30,8 +30,8 @@ MDM 两库的写入规则：
 
 - SELinux Permissive，允许创建文件，因此不需要规避 `-wal`/`-shm`。
 - **不 delete+insert 变化行**：按 `PACKAGE_NAME` 增量 `UPDATE`（应用列表同步只在 NAME 或 VERSION_CODE 变化时更新，单个 App 的安装写入比较整行）；新包 `INSERT`；tekit 自己的条目始终 update-or-insert（保 `_id` 稳定，不无限增大）。
-- 每次写入对每个库各开一个事务（helper 的 `sync` op：`BEGIN IMMEDIATE` → delete/update/insert + ensure self → `COMMIT`，返回即已落库）；两个库之间仍非原子，第二个库失败返回 `IO_ERROR`，按包名的增量写使重试幂等。
-- `HIDE_APP_DB` 覆盖所有 tekit 自有行（self 与 tekit 安装的每个 App），不涉及 OEM 行：隐藏先 `UPDATE ... SET LEVEL=1,HIDING_FLAG=1 WHERE PACKAGE_NAME=?`、无行再插入（`OP_HIDE_PACKAGE`），取消隐藏按包名 `DELETE`（`OP_UNHIDE_PACKAGE`）；两者都只对 store 库有效。写一条自有行时一起隐藏，删一条自有行时一起取消隐藏。
+- 每次写入对每个库各开一个事务（helper 的 `sync` op：`BEGIN IMMEDIATE` → delete/update/insert + ensure self + 该事务内的 hide/unhide → `COMMIT`，返回即已落库）；两个库之间仍非原子，第二个库失败返回 `IO_ERROR`，按包名的增量写使重试幂等。
+- `HIDE_APP_DB` 覆盖所有 tekit 自有行（self 与 tekit 安装的每个 App），不涉及 OEM 行。它不是单独的 op，而是 `sync` 请求里的两个包名列表，在与 `APP_INFO` 同一个事务里执行：hide 先 `UPDATE ... SET LEVEL=1,HIDING_FLAG=1 WHERE PACKAGE_NAME=?`、无行再插入，unhide 按包名 `DELETE`；两个列表只对 store 库有效（service 库带上即报 `BAD_REQUEST`）。因此写一条自有行必隐藏、删一条自有行必取消隐藏，不可能因崩溃而出现"写了行没隐藏"或"删了行还隐藏"。
 
 ## scope 与三种写入
 
@@ -71,7 +71,7 @@ mdmservice 把 mdmstore 的 `APP_INFO` 当整机白名单：`MdmRefeshServiceDat
 
 ## 安装、卸载与 reconcile
 
-- **App 普通安装（`systemd.mdmInstall`）**：App 先把包名写入 `scope` 持久化（崩溃安全），把 APK 放在 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`，再调 `systemd.mdmInstall`，载荷是该包的 `MdmApp` 行 + 本地 APK 路径。teksystemd 顺序执行：`OwnedAppStore.assert` 写两库该行（update-or-insert，经 [ownedRow](#tekit-的自有行disguise-与-hide) 借用展示字段、写 `APP_TYPE=2` 与 `SHOW_HIDING=1`）并 commit、再在 store 的 `HIDE_APP_DB` 隐藏该包（返回即已落库）→ `OemInstaller` 复制到 `/sdcard/Download/tekit.apk` → 发白名单刷新广播、固定等 2s → 向导出的 `com.iflytek.mdmservice/.receiver.MdmSilentInstallReceiver` 发显式广播，action `com.iflytek.mdm.intent.ACTION_SILENT_INSTAll`，extras `package=com.iflytek.mdmstore`（receiver 的 trusted 包，不校验 `sign`）、`path=/sdcard/Download/tekit.apk`、`installPkg=app.tekit`（iFLYTEK 品牌必填）→ 轮询 `PackageManager` 到目标版本、且（该包原本已安装时）`lastUpdateTime` 已变化，**轮询 + silentInstall 超时 5 分钟** → 删除公开 APK。因为按 `lastUpdateTime` 判定重装，同版本也会等真正重装完成，所以本地同版本 APK 是覆盖安装，而不是立即假成功。安装成功后 App 把包加入 `managedApps`。
+- **App 普通安装（`systemd.mdmInstall`）**：App 先把包名写入 `scope` 持久化（崩溃安全），把 APK 放在 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`，再调 `systemd.mdmInstall`，载荷是该包的 `MdmApp` 行 + 本地 APK 路径。teksystemd 顺序执行：`OwnedAppStore.assert` 写两库该行（update-or-insert，经 [ownedRow](#tekit-的自有行disguise-与-hide) 借用展示字段、写 `APP_TYPE=2` 与 `SHOW_HIDING=1`；store 事务内一并在 `HIDE_APP_DB` 隐藏该包）并 commit（返回即已落库）→ `OemInstaller` 复制到 `/sdcard/Download/tekit.apk` → 发白名单刷新广播、固定等 2s → 向导出的 `com.iflytek.mdmservice/.receiver.MdmSilentInstallReceiver` 发显式广播，action `com.iflytek.mdm.intent.ACTION_SILENT_INSTAll`，extras `package=com.iflytek.mdmstore`（receiver 的 trusted 包，不校验 `sign`）、`path=/sdcard/Download/tekit.apk`、`installPkg=app.tekit`（iFLYTEK 品牌必填）→ 轮询 `PackageManager` 到目标版本、且（该包原本已安装时）`lastUpdateTime` 已变化，**轮询 + silentInstall 超时 5 分钟** → 删除公开 APK。因为按 `lastUpdateTime` 判定重装，同版本也会等真正重装完成，所以本地同版本 APK 是覆盖安装，而不是立即假成功。安装成功后 App 把包加入 `managedApps`。
 - **失败不回头删行**：超时的安装仍可能迟到完成，删行会连整机白名单条目一起删掉；留在库里的行由下次 reconcile 清理（该包在 `scope` 里但不在 `managedApps`）。
 - teksystemd 是 `app_process`，没有 AMS `ProcessRecord`，不能绑定 OEM 服务，所以用广播而非 bind。
 - **bootstrap 与自更新**不走 scope/mdmInstall：它们只 `assert` self 行（同样 disguise+hide），用同一个 `OemInstaller` 把 `current/tekit.apk` 装上（refresh→2s→广播→轮询，超时 10 分钟）。bootstrap 先 assert 再装（未安装的包要先进白名单），自更新先装成功再 assert 新 self 行（装失败回滚时旧行仍真实）。
