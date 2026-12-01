@@ -1,8 +1,11 @@
 package app.tekit.daemon.common
 
-import android.content.pm.IPackageDeleteObserver
+import android.content.Intent
+import android.content.pm.IPackageDeleteObserver2
 import android.content.pm.IPackageManager
 import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.content.pm.VersionedPackage
 import android.os.Build
 import android.os.RemoteException
 import android.os.ServiceManager
@@ -10,6 +13,7 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 internal data class InstalledPackage(val versionCode: Int, val lastUpdateTime: Long)
 
@@ -43,25 +47,34 @@ internal object Framework {
         return InstalledPackage(info.longVersionCode.toInt(), info.lastUpdateTime)
     }
 
-    /** Deletes a package through PackageManager; the system UID owns DELETE_PACKAGES. */
+    /**
+     * Deletes a package through PackageManager; the system UID owns DELETE_PACKAGES.
+     * `VERSION_CODE_HIGHEST` removes whichever version is installed.
+     */
     fun uninstall(packageName: String, userId: Int) {
         if (packageName.isBlank()) {
             throw RpcException(ErrorCode.BAD_REQUEST, "package name is blank")
         }
-        val result = intArrayOf(-1)
+        val returnCode = AtomicInteger(PENDING)
         val latch = CountDownLatch(1)
-        val observer = object : IPackageDeleteObserver.Stub() {
-            override fun packageDeleted(name: String?, returnCode: Int) {
-                result[0] = returnCode
+        val observer = object : IPackageDeleteObserver2.Stub() {
+            override fun onUserActionRequired(intent: Intent) {
+                returnCode.compareAndSet(PENDING, AWAITING_USER)
+                latch.countDown()
+            }
+
+            override fun onPackageDeleted(name: String?, code: Int, message: String?) {
+                returnCode.set(code)
                 latch.countDown()
             }
         }
-        try {
-            packageManager().deletePackageAsUser(packageName, observer, userId, 0)
-        } catch (failure: SecurityException) {
-            throw RpcException(ErrorCode.PERMISSION_DENIED, "could not uninstall $packageName", failure)
-        } catch (failure: Exception) {
-            throw RpcException(ErrorCode.INTERNAL, "could not uninstall $packageName: ${failure.message}", failure)
+        binderCall("uninstall $packageName") {
+            packageManager().deletePackageVersioned(
+                VersionedPackage(packageName, PackageManager.VERSION_CODE_HIGHEST),
+                observer,
+                userId,
+                0,
+            )
         }
         val finished = try {
             latch.await(UNINSTALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -72,8 +85,16 @@ internal object Framework {
         if (!finished) {
             throw RpcException(ErrorCode.TIMEOUT, "uninstalling $packageName timed out")
         }
-        if (result[0] != DELETE_SUCCEEDED) {
-            throw RpcException(ErrorCode.INTERNAL, "PackageManager refused to uninstall $packageName (${result[0]})")
+        when (returnCode.get()) {
+            DELETE_SUCCEEDED -> Unit
+            AWAITING_USER -> throw RpcException(
+                ErrorCode.PERMISSION_DENIED,
+                "the system requires user confirmation to uninstall $packageName",
+            )
+            else -> throw RpcException(
+                ErrorCode.INTERNAL,
+                "PackageManager refused to uninstall $packageName (${returnCode.get()})",
+            )
         }
     }
 
@@ -110,4 +131,8 @@ internal object Framework {
 
     private const val UNINSTALL_TIMEOUT_SECONDS = 60L
     private const val DELETE_SUCCEEDED = 1
+
+    /** Placeholders the observer uses before PackageManager reports a real delete return code. */
+    private const val PENDING = Int.MIN_VALUE
+    private const val AWAITING_USER = Int.MIN_VALUE + 1
 }

@@ -75,7 +75,7 @@ mdmservice 把 mdmstore 的 `APP_INFO` 当整机白名单：`MdmRefeshServiceDat
 - **失败不回头删行**：超时的安装仍可能迟到完成，删行会连整机白名单条目一起删掉；留在库里的行由下次 reconcile 清理（该包在 `scope` 里但不在 `managedApps`）。
 - teksystemd 是 `app_process`，没有 AMS `ProcessRecord`，不能绑定 OEM 服务，所以用广播而非 bind。
 - **bootstrap 与自更新**不走 scope/mdmInstall：它们只 `assert` self 行（同样 disguise+hide），用同一个 `OemInstaller` 把 `current/tekit.apk` 装上（refresh→2s→广播→轮询，超时 10 分钟）。bootstrap 先 assert 再装（未安装的包要先进白名单），自更新先装成功再 assert 新 self 行（装失败回滚时旧行仍真实）。
-- **卸载**：`systemd.mdmRemove` → `OwnedAppStore.forget` 删两库该行并在 store 取消隐藏（applydelta）→ `systemd.uninstall` 用 `IPackageManager.deletePackageAsUser` 删包（不经过 OEM 服务）→ 广播刷新 → App 从 `managedApps` 与 `scope` 移除该包。
+- **卸载**：`systemd.mdmRemove` → `OwnedAppStore.forget` 删两库该行并在 store 取消隐藏（applydelta）→ `systemd.uninstall` 用 `IPackageManager.deletePackageVersioned`（`VersionedPackage(packageName, VERSION_CODE_HIGHEST)`，`IPackageDeleteObserver2` 回调）删包，不经过 OEM 服务 → 广播刷新 → App 从 `managedApps` 与 `scope` 移除该包。
 - **reconcile（`systemd.mdmReconcile`）**：App 每次启动、daemon 与 rootd 就绪后调一次，传入当前 `scope` 与 `managedApps`。teksystemd 对两库各一个事务：删掉 `scope` 内已不在 `managedApps` 的行（self 除外）并在 store 取消这些包的隐藏、重新断言 self 行并隐藏，`scope` 外的行与其隐藏都不动；返回删除数、两库行数，以及缺行的 `managedApps` 包（teksystemd 无第三方权威行数据，只报不补）。App 成功后把 `scope` 收敛为 `managedApps`。每进程只做一次，发生在用户发起任何安装之前。
 - App 的 tekit 安装清单（`AppState.managedApps`）与 `scope` 由 App 自己在 device-protected storage 维护，MDM 库只作为 OEM 侧的执行载体，不作为 App 列表的数据源。
 

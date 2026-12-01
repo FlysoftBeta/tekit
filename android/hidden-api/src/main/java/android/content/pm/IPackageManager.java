@@ -15,8 +15,8 @@ public interface IPackageManager extends IInterface {
 
     PackageInfo getPackageInfo(String packageName, long flags, int userId) throws RemoteException;
 
-    void deletePackageAsUser(String packageName, IPackageDeleteObserver observer, int userId, int flags)
-            throws RemoteException;
+    void deletePackageVersioned(VersionedPackage versionedPackage, IPackageDeleteObserver2 observer,
+            int userId, int flags) throws RemoteException;
 
     abstract class Stub extends Binder implements IPackageManager {
         public Stub() {
