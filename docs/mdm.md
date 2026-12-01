@@ -91,6 +91,17 @@ extras    = isOnlyWhiteList=true, syncApplist=1, serviceSyncWhiteUrl=true
 
 每次 `silentInstall` 之前（bootstrap、自更新、App 普通安装；发送后固定等待 2s 再请求安装）、应用列表同步后、自更新写 self 行后、`systemd.uninstall` 卸载后各发一次。App 不直接发这条广播。
 
+## USB 调试（adb）
+
+设置页的“启用 USB 调试”开关对应 `AppConfig.usbDebugging`；App 是唯一 source of truth，在 daemon 连接后与开关变化时各调一次 `systemd.setUsbDebugging`。teksystemd 幂等地把两处对齐到开关：
+
+- **MDM 设备策略**：在 mdmservice 的 `HELPER_POLICY` 中维护 tekit 的一行，`DEVICE = {3:1,19:1}`、`TYPE = 1`（`HelperPolicyType.HELPER_POLICY_USB_ENABLE`）。`3` 是 USB、`19` 是 ADB（`DevComponent.Code`；值 `0` 禁用、`1` 允许、`2` 未设）。这张表是本地覆盖通道，合并器按 helper > temp > admin > teaCtrl device > policyProvider > 默认串 的优先级计算（前一个来源该键的值优先，只有值为 `2` 时才被后面的来源覆盖），默认串里 `3:0,19:0`，所以没有任何来源设置时两者都禁用。开启时写入/保留该行，关闭时删除。
+- **`adb_enabled`**：随后直接写 `Settings.Global.adb_enabled` 并读回确认（`SettingsSecure`，与 `Settings.Secure` 共用 settings provider 的外部句柄）。OEM 的 `turnOnAdb` 随机型不同：MIA 调 `MiaMdmPolicyManager.setAdb(true)`，iFLYTEK/华为调 `setAdbDisabled(false)`，后者只解除调试限制、不主动打开 adb，所以这一步不依赖它。MDM 的策略重放是异步的，调试仍被 `DISALLOW_DEBUGGING_FEATURES` 用户限制挡住时 SettingsProvider 会静默拒绝写入，teksystemd 在 2 秒内重复断言，MDM 解除限制后即生效；仍不生效则留到下一次 ensure（App 启动或 daemon 重连）。
+
+写入经 mdmservice 自己的 `PolicyHelperProvider`（`content://com.iflytek.mdmservice.provider.PolicyHelperProvider/policy`），不走 setuid 裸写 `mdm_db`：写入发生在 mdmservice 进程、UID 正确，并且 provider 的 insert/update/delete 自带 `notifyChange`。helper 观察者把它转发到 `URI_POLICY_PROVIDER`，合并器随即重算、写 `device_policy_after_merge` 并重放设备策略（`19:1` → `turnOnAdb`，`3:1` 同时放行 USB），不需要另外发通知。tekit 只 update/delete `DEVICE` 等于自己那段字面量的行：行已存在时 update-in-place（不新增行、不产生“允许→禁用→允许”的中间态），不存在时才 insert；OEM 自己的 helper 策略不动。
+
+`UsbStatusReceiver` 在 USB 状态变化时按合并后的策略判断违规：`19:0` 而 adb 实际开着上报 type `"2"`，`3:0` 而 USB 实际可用上报 type `"1"`。tekit 的行把两个键都置 1，所以策略被应用后两种上报都不会发生；合并器还没重算时仍按旧值判断，这也是写入必须经 provider 的原因。
+
 ## 应用列表刷新（App 按钮）
 
 1. App 调 `systemd.iflyLogin` 拉取登录态；teksystemd 现场读取 OEM 登录 provider（`userInfo.id`、`classInfo[0]` 的 `schoolId/id`）。没有有效登录态时无法构造请求，按钮直接显示错误。
@@ -145,6 +156,7 @@ OEM 客户端自己发起的 V7 仍被 appnetwork（MITM）一律 403 拒绝且�
 - OEM `silentInstall` 的厂商实现随 ROM 分支不同；boot/自更新/App 普通安装依赖 `MdmSilentInstallReceiver` 的 trusted package 行为和 `/sdcard/Download/tekit.apk` 对 mdmservice 可读，需真机验证。卸载走 PackageManager，不依赖 OEM 实现。
 - reconcile 每进程只在启动、用户发起任何安装之前运行一次，所以不会删到正在安装的包（已在 `scope`、还没进 `managedApps`）。被其他入口卸载的托管应用，其 MDM 行与 `scope` 条目要到下次启动 reconcile 才清掉；reconcile 不发白名单刷新广播，避免启动时触发 OEM 的卸载扫描。
 - 两个 MDM 库在 OEM 应用常开时可能短暂锁库；帮助进程设置了 busy timeout，失败按 `IO_ERROR` 返回。
+- USB 调试：uid 1000 经外部 `IContentProvider` 句柄对 `PolicyHelperProvider` 的 insert/update/delete 是否被接受（provider 的 exported/权限）、各机型的 `turnOnAdb` 是否解除调试限制并打开 `adb_enabled`，都只能在真机验证；模拟器没有这两个 OEM 包，`FakeCmdSkt` 也不覆盖。
 - 单次应用列表同步受 rootd 入站帧 1MiB 限制，最多约 1024 行（App 不截断，超限返回 `BAD_REQUEST` 并显示可读错误）；更大的列表需要分块同步协议。
 - OEM 的 `AppInfoDbSync` 会对下架包调用 `MdmSdk.removeDisallowedRunningApp`（解冻应用），该副作用无法从外部复刻；tekit 只做数据库部分并保护自身条目。设备网络模块拒绝 V7 后该差异只在“被其他策略冻结的 App 又从列表消失”时出现。
 - mdmstore 的 `APP_INFO` 是 mdmservice 的整机白名单：`MdmRefeshServiceData` 触发的白名单同步（`t9.Z`/`t9.R0`）和 PACKAGE_ADDED 时的非法应用检查（`AppService`）都会对不在该表里的非系统应用调用 `MdmSdk.silentUninstall`（DeviceOwner 卸载）。删掉 tekit 的 self 行会让 tekit 在下一次刷新时被静默卸载，所以 self 行常驻两个库。

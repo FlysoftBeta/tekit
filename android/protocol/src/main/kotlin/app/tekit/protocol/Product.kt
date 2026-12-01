@@ -247,6 +247,8 @@ data class AppConfig(
     /** Catalog server roots ending in `/`; the App appends `api/v1/manifest`. */
     val catalogs: List<String> = emptyList(),
     val mocks: MockToggles = MockToggles(),
+    /** USB debugging (adb) toggle; the App is the source of truth and ensures it via teksystemd. */
+    val usbDebugging: Boolean = false,
 )
 
 /** A catalog manifest served by a host catalog. */

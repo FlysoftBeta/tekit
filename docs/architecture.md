@@ -45,6 +45,7 @@ App ──VpnService── mihomo ── MITM（mock/reject/隐藏响应重写�
   - system assistant
   - 系统最近任务的读取、切换与移除（dock 使用）
   - OEM 登录 provider 的现场读取（external `IContentProvider.openAssetFile`，不缓存）
+  - USB 调试：写 `Settings.Global.adb_enabled`，并经 mdmservice 的 `PolicyHelperProvider` 维护 tekit 的 helper 设备策略（允许 USB 与 adb，见 [MDM](mdm.md#usb-调试adb)）
   - 广播（含 OEM silent install 通知与白名单刷新；App 自己不发 OEM 广播）、启动 App（`/system/bin/am start -W`）、重启设备
 - **tekrootd 只做文件/DAC**：FILE 操作、fork/setuid 出 filed 与 MDM helper、透明转发 helper 帧、SHUTDOWN。它不调用任何 Android 系统服务，也不执行 `settings/appops/am/reboot`。
 - tekadbd 使用 shell UID 只做无障碍驱动与 `am start` 工程模式，不做权限写操作。

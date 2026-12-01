@@ -28,6 +28,7 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         on(Methods.SystemdDeployStatus) { runtime.deployStatus() }
         on(Methods.SystemdDeployComplete) { runtime.deploy.complete() }
         on(Methods.SystemdReboot) { runtime.system.reboot() }
+        on(Methods.SystemdSetUsbDebugging) { UsbDebugging.ensure(it.enabled) }
         on(Methods.SystemdMdmRemove) {
             runtime.ownedApps.forget(it.packageName)
         }

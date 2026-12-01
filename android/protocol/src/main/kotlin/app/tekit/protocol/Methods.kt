@@ -38,6 +38,14 @@ object Methods {
 
     val SystemdReboot = Method("systemd.reboot", Unit.serializer(), Unit.serializer())
 
+    /**
+     * Ensures the device's USB-debugging state matches the App's toggle: asserts (or removes) tekit's
+     * helper device policy in the OEM mdmservice so the MDM allows USB and adb, then sets
+     * `adb_enabled`. Called at startup and on change; idempotent.
+     */
+    val SystemdSetUsbDebugging =
+        Method("systemd.setUsbDebugging", SetUsbDebuggingParams.serializer(), Unit.serializer())
+
     /** Deletes one package's row from both databases (the single-package part of applydelta). */
     val SystemdMdmRemove = Method("systemd.mdmRemove", PackageParams.serializer(), Unit.serializer())
 
@@ -102,6 +110,9 @@ object Methods {
 }
 
 @Serializable data class PackageParams(val packageName: String)
+
+/** The App's USB-debugging toggle; the daemon converges the MDM policy and `adb_enabled` to it. */
+@Serializable data class SetUsbDebuggingParams(val enabled: Boolean)
 
 @Serializable data class TaskParams(val taskId: Int)
 

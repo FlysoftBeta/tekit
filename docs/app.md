@@ -118,16 +118,17 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
 
 - 应用目录列表：服务器根地址（以 `/` 结尾），可增删。
 - 5 个 mock 开关（teaManage / userStrategy / devStrategy / wobSite / appSite）。
-- 应用目录和 mock 开关修改后自动保存到 `AppState.config`；应用目录不是以 `/` 结尾的服务器根地址时输入框标红，存在无效地址期间不写入配置。
+- “启用 USB 调试”开关：保存为 `AppConfig.usbDebugging`。App 在 daemon 连接后与开关变化时调 `systemd.setUsbDebugging`，由 teksystemd 把 MDM 的 helper 设备策略与 `adb_enabled` 对齐；设备侧行为见 [MDM](mdm.md#usb-调试adb)。
+- 应用目录、mock 开关与 USB 调试开关修改后自动保存到 `AppState.config`；应用目录不是以 `/` 结尾的服务器根地址时输入框标红，存在无效地址期间不写入配置。
 - “从文件更新”：用自写 FilePicker 选择 `tar.zst`，App 内解包校验后分块上传给 teksystemd。
 - 环境/激活入口、assistant 入口。
 
 ## 配置与状态
 
-- 唯一状态文件：device-protected `files/app-state.json`，严格 JSON，version=3：
+- 唯一状态文件：device-protected `files/app-state.json`，严格 JSON，version=4：
   ```json
   {
-    "version": 3,
+    "version": 4,
     "config": {
       "catalogs": ["http://192.168.1.2:8080/"],
       "mocks": {
@@ -136,13 +137,15 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
         "devStrategy": true,
         "wobSite": true,
         "appSite": true
-      }
+      },
+      "usbDebugging": false
     },
     "managedApps": ["com.example.app"],
     "appListBlocklist": ["com.example.ignored"],
     "mdmScope": ["com.example.app"]
   }
   ```
+- `config.usbDebugging` 是 USB 调试开关，version 3 升级时补 `false`；开关本身由 App 持久化，设备侧由 `systemd.setUsbDebugging` 对齐（见 [设置](#设置)）。
 - `appListBlocklist` 是应用列表黑名单：这些包的同步变更在确认对话框里默认不勾选、排在最后；只在“管理黑名单”里修改。version 1 升级时补空数组。
 - `mdmScope` 是 tekit 在两个 OEM MDM 库拥有（或正在安装）行的包名集合，是 `managedApps` 的超集：安装前先写入、改库后崩溃时由启动 reconcile 据它清理未交付的行，卸载后移除；稳态下等于 `managedApps`。不含 `app.tekit`（self 行单独断言、永不删除）。version 2 升级时补空数组。详见 [MDM](mdm.md#scope-与三种写入)。
 - `config` 在 App 采纳 deploy 配置或修改设置前可以是 `null`。

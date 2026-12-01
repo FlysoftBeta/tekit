@@ -8,6 +8,7 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmReconcileParams
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.SetUsbDebuggingParams
 import app.tekit.vpn.AppState
 import app.tekit.vpn.AppStateStore
 import kotlinx.coroutines.CompletableDeferred
@@ -100,10 +101,38 @@ object ProductRuntime {
                 }
             }
         }
+        scope.launch {
+            SystemdConnection.state
+                .map { it.connection is Connection.Connected }
+                .distinctUntilChanged()
+                .collect { connected ->
+                    if (!connected) return@collect
+                    loaded.await()
+                    ensureUsbDebugging()
+                }
+        }
     }
 
     suspend fun updateConfig(config: AppConfig) {
+        val previous = mutableState.value?.config
         mutate { it.copy(config = config) }
+        if (previous?.usbDebugging != config.usbDebugging) {
+            ensureUsbDebugging()
+        }
+    }
+
+    /**
+     * Re-asserts the USB-debugging state teksystemd should hold, from the App's configuration. Runs
+     * at startup (once connected) and whenever the toggle changes; a disconnected daemon just means
+     * the next connect re-asserts. No-op until the configuration exists.
+     */
+    private suspend fun ensureUsbDebugging() {
+        val enabled = mutableState.value?.config?.usbDebugging ?: return
+        try {
+            SystemdConnection.call(Methods.SystemdSetUsbDebugging, SetUsbDebuggingParams(enabled))
+        } catch (failure: RpcException) {
+            Log.w(TAG, "Could not ensure USB debugging = $enabled", failure)
+        }
     }
 
     suspend fun updateManagedApps(packages: List<String>) {
@@ -146,6 +175,7 @@ object ProductRuntime {
         try {
             mutate { it.copy(config = config) }
             Log.i(TAG, "Adopted the deployment config with ${config.catalogs.size} catalog(s)")
+            ensureUsbDebugging()
         } catch (failure: Exception) {
             Log.e(TAG, "Could not persist the deployment config", failure)
         }

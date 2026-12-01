@@ -93,6 +93,9 @@
     <string name="mock_dev_strategy">/mdm/getDevStrategyListV4</string>
     <string name="mock_wob_site">/mdm/site/getLatestWOBSiteListV6</string>
     <string name="mock_app_site">/mdm/site/getAppSiteV1</string>
+    <string name="settings_usb_title">USB 调试</string>
+    <string name="settings_usb_hint">开启后由 Daemon 把 MDM 设备策略改为允许 USB 与 adb，并打开系统 adb 开关；关闭后恢复默认策略。</string>
+    <string name="settings_usb_label">启用 USB 调试</string>
     <string name="settings_update_title">从文件更新</string>
     <string name="settings_update_hint">选择 tekit-update.tar.zst；解包、校验与切换由 App 和 Daemon 共同完成。</string>
     <string name="settings_update_pick">选择更新包</string>

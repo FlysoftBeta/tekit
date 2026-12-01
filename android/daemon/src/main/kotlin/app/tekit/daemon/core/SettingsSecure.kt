@@ -12,7 +12,8 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 
 /**
- * Settings.Secure access through the settings provider's external provider handle.
+ * `Settings.Secure` and `Settings.Global` access through the settings provider's external provider
+ * handle.
  *
  * `Context.contentResolver` needs an ActivityManager ProcessRecord; the system Context created by
  * `ActivityThread.systemMain()` has none, so `Settings.Secure` through it is rejected. The external
@@ -25,26 +26,30 @@ internal object SettingsSecure {
     private const val VALUE_KEY = "value"
     private const val CALL_METHOD_GET_SECURE = "GET_secure"
     private const val CALL_METHOD_PUT_SECURE = "PUT_secure"
+    private const val CALL_METHOD_GET_GLOBAL = "GET_global"
+    private const val CALL_METHOD_PUT_GLOBAL = "PUT_global"
 
-    fun get(key: String): String? = withProvider { provider ->
-        val result = ProviderCall.call(
-            provider,
-            CALLING_PACKAGE,
-            AUTHORITY,
-            CALL_METHOD_GET_SECURE,
-            key,
-            userArguments(),
-        )
+    fun get(key: String): String? = read(CALL_METHOD_GET_SECURE, key)
+
+    fun put(key: String, value: String) = write(CALL_METHOD_PUT_SECURE, key, value)
+
+    /** `Settings.Global`; the same provider handle, a different call method. */
+    fun getGlobal(key: String): String? = read(CALL_METHOD_GET_GLOBAL, key)
+
+    fun putGlobal(key: String, value: String) = write(CALL_METHOD_PUT_GLOBAL, key, value)
+
+    private fun read(method: String, key: String): String? = withProvider { provider ->
+        val result = ProviderCall.call(provider, CALLING_PACKAGE, AUTHORITY, method, key, userArguments())
         result?.getString(VALUE_KEY)
     }
 
-    fun put(key: String, value: String) {
+    private fun write(method: String, key: String, value: String) {
         withProvider { provider ->
             ProviderCall.call(
                 provider,
                 CALLING_PACKAGE,
                 AUTHORITY,
-                CALL_METHOD_PUT_SECURE,
+                method,
                 key,
                 userArguments().apply { putString(VALUE_KEY, value) },
             )

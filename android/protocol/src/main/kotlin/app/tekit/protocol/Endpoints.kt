@@ -138,15 +138,43 @@ object Endpoints {
     const val MDM_REFRESH_RECEIVER = "$MDM_SERVICE_PACKAGE/com.iflytek.mdmservice.receiver.MdmRefeshServiceData"
     const val ACTION_REFRESH_SERVICE_DATA = "com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA"
 
+    /**
+     * The mdmservice helper-policy provider. Writing a row through it both persists it in mdmservice's
+     * own database (so its UID owns the write) and notifies its policy observer, which merges the
+     * sources and re-applies the device policy. tekit owns exactly the row whose `DEVICE` equals
+     * [MDM_USB_DEBUG_DEVICE_POLICY]; it never touches other rows.
+     */
+    const val MDM_POLICY_HELPER_AUTHORITY = "com.iflytek.mdmservice.provider.PolicyHelperProvider"
+    const val MDM_POLICY_HELPER_URI = "content://$MDM_POLICY_HELPER_AUTHORITY/policy"
+
+    /** `HELPER_POLICY` columns/keys: the provider's insert reads the lowercase keys, delete selects the column. */
+    const val MDM_POLICY_DEVICE_COLUMN = "DEVICE"
+    const val MDM_POLICY_DEVICE_KEY = "device"
+    const val MDM_POLICY_TYPE_KEY = "type"
+
+    /** Helper policy type that is read when > 0 (`HelperPolicyType.HELPER_POLICY_USB_ENABLE`). */
+    const val MDM_HELPER_POLICY_TYPE = 1
+
+    /**
+     * tekit's device-policy payload allowing USB (component 3) and ADB (component 19). The OEM writes
+     * unquoted integer keys and reads them back as integers, so this matches that shape exactly; the
+     * same literal identifies tekit's row for removal.
+     */
+    const val MDM_USB_DEBUG_DEVICE_POLICY = "{3:1,19:1}"
+
     const val ENGINEER_MODE_PACKAGE = "com.sprd.engineermode"
     const val ENGINEER_MODE_ACTIVITY = "$ENGINEER_MODE_PACKAGE.EngineerModeActivity"
     const val CMD_SKT = "cmd_skt"
     const val CMD_SERVICE_PROPERTY = "persist.sys.cmdservice.enable"
     const val CMD_SERVICE_ENABLED = "enable"
 
-    /** Always-on VPN and app-op keys the permission guard enforces. */
+    /**
+     * `Settings.Secure`/`Settings.Global` keys: always-on VPN and lockdown (permission guard), and
+     * `adb_enabled` (USB-debugging ensure).
+     */
     const val SETTING_ALWAYS_ON_VPN_APP = "always_on_vpn_app"
     const val SETTING_ALWAYS_ON_VPN_LOCKDOWN = "always_on_vpn_lockdown"
+    const val SETTING_ADB_ENABLED = "adb_enabled"
     const val APP_OP_ACTIVATE_VPN = "android:activate_vpn"
     const val ASSISTANT_COMPONENT = "$APP_PACKAGE/$APP_PACKAGE.AssistantActivity"
 }

@@ -40,7 +40,7 @@ data class AppState(
     val mdmScope: List<String> = emptyList(),
 ) {
     companion object {
-        const val VERSION = 3
+        const val VERSION = 4
 
         /** `files/app-state.json`; versioned by the rules in `docs/upgrade.md`. */
         val FORMAT = RecordFormat(
@@ -57,6 +57,15 @@ data class AppState(
                     JsonObject(
                         old + mapOf("version" to JsonPrimitive(3), "mdmScope" to JsonArray(emptyList())),
                     )
+                },
+                3 to { old ->
+                    val config = old["config"] as? JsonObject
+                    val upgraded = if (config == null || config.containsKey("usbDebugging")) {
+                        old
+                    } else {
+                        old + mapOf("config" to JsonObject(config + ("usbDebugging" to JsonPrimitive(false))))
+                    }
+                    JsonObject(upgraded + mapOf("version" to JsonPrimitive(4)))
                 },
             ),
         )

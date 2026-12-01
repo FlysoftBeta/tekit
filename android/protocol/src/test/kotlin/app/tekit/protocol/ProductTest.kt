@@ -45,6 +45,13 @@ class ProductTest {
     }
 
     @Test
+    fun `app config without usb debugging decodes with it off`() {
+        val text = """{"catalogs":[],"mocks":{"teaManage":true,"userStrategy":true,""" +
+            """"devStrategy":true,"wobSite":true,"appSite":true}}"""
+        assertEquals(AppConfig(), WireJson.json.decodeFromString(AppConfig.serializer(), text))
+    }
+
+    @Test
     fun `download url is built from the compiled prefix`() {
         assertEquals("https://api.changyan.com/tekit/apk/0123.apk", Endpoints.downloadUrl("0123"))
     }

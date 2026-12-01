@@ -47,14 +47,15 @@ internal enum class MockOption(@StringRes val label: Int) {
 internal data class SettingsUiState(
     val catalogs: List<String> = emptyList(),
     val mocks: MockToggles = MockToggles(),
+    val usbDebugging: Boolean = false,
     /** A change is not persisted yet; blocks reloading the configuration under the user's edits. */
     val dirty: Boolean = false,
     val action: ActionState = ActionState.Idle,
 )
 
 /**
- * Edits the App configuration: catalog server roots and the network mock toggles. Every change is
- * persisted automatically; rapid text edits are coalesced into one write.
+ * Edits the App configuration: catalog server roots, the network mock toggles and USB debugging.
+ * Every change is persisted automatically; rapid text edits are coalesced into one write.
  */
 internal class SettingsViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application
@@ -78,6 +79,7 @@ internal class SettingsViewModel(application: Application) : AndroidViewModel(ap
         mutableState.value = SettingsUiState(
             catalogs = config?.catalogs.orEmpty(),
             mocks = config?.mocks ?: MockToggles(),
+            usbDebugging = config?.usbDebugging ?: false,
         )
     }
 
@@ -123,6 +125,14 @@ internal class SettingsViewModel(application: Application) : AndroidViewModel(ap
         scheduleSave()
     }
 
+    fun setUsbDebugging(enabled: Boolean) {
+        mutableState.update { state ->
+            if (state.usbDebugging == enabled) return@update state
+            state.copy(usbDebugging = enabled, dirty = true, action = ActionState.Idle)
+        }
+        scheduleSave()
+    }
+
     private fun scheduleSave() {
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
@@ -132,19 +142,27 @@ internal class SettingsViewModel(application: Application) : AndroidViewModel(ap
     }
 
     /**
-     * Writes the current catalogs and mocks. An address that is not a server root keeps the edit
-     * local: the field shows the error and nothing is persisted until it is valid.
+     * Writes the current catalogs, mocks and USB-debugging toggle. An address that is not a server
+     * root keeps the edit local: the field shows the error and nothing is persisted until it is
+     * valid.
      */
     private suspend fun persist() {
         val snapshot = mutableState.value
         val catalogs = snapshot.catalogs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (catalogs.any { !isServerRoot(it) }) return
-        val config = AppConfig(catalogs = catalogs, mocks = snapshot.mocks)
+        val config = AppConfig(
+            catalogs = catalogs,
+            mocks = snapshot.mocks,
+            usbDebugging = snapshot.usbDebugging,
+        )
         try {
             ProductRuntime.updateConfig(config)
             syncedConfig = config
             mutableState.update { current ->
-                if (current.catalogs == snapshot.catalogs && current.mocks == snapshot.mocks) {
+                if (current.catalogs == snapshot.catalogs &&
+                    current.mocks == snapshot.mocks &&
+                    current.usbDebugging == snapshot.usbDebugging
+                ) {
                     current.copy(dirty = false, action = ActionState.Idle)
                 } else {
                     current

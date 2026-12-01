@@ -12,7 +12,11 @@ class AppStateTest {
     @Test
     fun `config, managed apps and mdm scope round trip through one strict record`() {
         val state = AppState(
-            config = AppConfig(catalogs = listOf("http://192.168.1.2:8080/"), mocks = MockToggles()),
+            config = AppConfig(
+                catalogs = listOf("http://192.168.1.2:8080/"),
+                mocks = MockToggles(),
+                usbDebugging = true,
+            ),
             managedApps = listOf("com.example.a", "com.example.b"),
             appListBlocklist = listOf("com.example.blocked"),
             mdmScope = listOf("com.example.a", "com.example.b", "com.example.installing"),
@@ -57,5 +61,28 @@ class AppStateTest {
             stored.value,
         )
         assertEquals(emptyList<String>(), stored.value.mdmScope)
+    }
+
+    @Test
+    fun `a version 3 record upgrades with usb debugging off`() {
+        val original = """{"version":3,"config":{"catalogs":[],"mocks":{"teaManage":true,""" +
+            """"userStrategy":true,"devStrategy":true,"wobSite":true,"appSite":true}},""" +
+            """"managedApps":["com.example.a"],"appListBlocklist":[],"mdmScope":[]}"""
+        val stored = AppState.FORMAT.decode(original)
+        stored as StoredRecord.Upgraded
+        assertEquals(3, stored.from)
+        assertEquals(original, stored.original)
+        assertEquals(
+            AppState(config = AppConfig(), managedApps = listOf("com.example.a")),
+            stored.value,
+        )
+    }
+
+    @Test
+    fun `a version 3 record without a config upgrades unchanged`() {
+        val original = """{"version":3,"config":null,"managedApps":[],"appListBlocklist":[],"mdmScope":[]}"""
+        val stored = AppState.FORMAT.decode(original)
+        stored as StoredRecord.Upgraded
+        assertEquals(AppState(), stored.value)
     }
 }

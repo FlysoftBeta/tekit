@@ -123,6 +123,26 @@ internal fun SettingsScreen(onEnvironment: () -> Unit) {
             }
         }
         item {
+            SectionCard(stringResource(R.string.settings_usb_title)) {
+                Text(
+                    text = stringResource(R.string.settings_usb_hint),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = stringResource(R.string.settings_usb_label),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Switch(
+                        checked = state.usbDebugging,
+                        onCheckedChange = settings::setUsbDebugging,
+                    )
+                }
+            }
+        }
+        item {
             SectionCard(stringResource(R.string.settings_update_title)) {
                 Text(
                     text = stringResource(R.string.settings_update_hint),
