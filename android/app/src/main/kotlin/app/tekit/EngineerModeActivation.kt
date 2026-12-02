@@ -5,9 +5,15 @@ import android.accessibilityservice.GestureDescription
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.PixelFormat
 import android.graphics.Path
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.Log
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
 import app.tekit.activation.AccessibilityUiNode
@@ -56,6 +62,15 @@ internal object EngineerModeActivation {
     private var automation: EngineerModeAutomator? = null
     private var deadline = 0L
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    // A full-screen touchable overlay hides the engineering-mode UI from the user while it is
+    // driven and blocks stray touches. It lives only for the duration of one activation.
+    private var windowManager: WindowManager? = null
+    private var overlayView: View? = null
+    private var overlayParams: WindowManager.LayoutParams? = null
+    private val blockTouchesAgain = Runnable { setOverlayPassThrough(false) }
+
     private val rootSource = object : RootSource {
         override fun activeRoot(): UiNode? =
             service?.rootInActiveWindow?.let { AccessibilityUiNode(it) }
@@ -70,7 +85,15 @@ internal object EngineerModeActivation {
             val gesture = GestureDescription.Builder()
                 .addStroke(GestureDescription.StrokeDescription(path, 0, TAP_DURATION_MS))
                 .build()
-            return current.dispatchGesture(gesture, null, null)
+            // The overlay is on top and touchable, so an injected tap would land on it instead of
+            // the engineering-mode UI. Let it pass through while taps are being injected, and block
+            // touches again shortly after the last one (the overlay flag update is asynchronous, so
+            // staying through this phase is what makes the tap land; the automator retries ticks).
+            mainHandler.removeCallbacks(blockTouchesAgain)
+            setOverlayPassThrough(true)
+            val dispatched = current.dispatchGesture(gesture, null, null)
+            mainHandler.postDelayed(blockTouchesAgain, OVERLAY_PASSTHROUGH_MS)
+            return dispatched
         }
     }
 
@@ -108,6 +131,7 @@ internal object EngineerModeActivation {
         started.start()
         deadline = System.currentTimeMillis() + TIMEOUT_MS
         publish(app, ActivationStep.OPENING_ENGINEER_MODE)
+        showOverlay()
         Log.i(TAG, "Opening the engineering mode")
         try {
             app.startActivity(intent)
@@ -125,6 +149,7 @@ internal object EngineerModeActivation {
         pump?.cancel()
         pump = null
         automation = null
+        hideOverlay()
         mutableState.value = mutableState.value.copy(
             step = ActivationStep.IDLE,
             waitingForDaemon = false,
@@ -136,11 +161,17 @@ internal object EngineerModeActivation {
         this.service = service
         refreshEnabled(service)
         Log.i(TAG, "Accessibility service connected, accessibilityEnabled=${isAccessibilityEnabled(service)}")
-        if (automation != null) tickSafely()
+        if (automation != null) {
+            showOverlay()
+            tickSafely()
+        }
     }
 
     internal fun detach(service: AccessibilityService) {
-        if (this.service === service) this.service = null
+        if (this.service === service) {
+            hideOverlay()
+            this.service = null
+        }
         refreshEnabled(service)
     }
 
@@ -182,6 +213,7 @@ internal object EngineerModeActivation {
         if (mutableState.value.step == ActivationStep.FAILED) return
         if (connected) {
             Log.i(TAG, "The daemon connected after the activation")
+            hideOverlay()
             mutableState.value = mutableState.value.copy(
                 step = ActivationStep.DONE,
                 waitingForDaemon = false,
@@ -230,11 +262,80 @@ internal object EngineerModeActivation {
         pump?.cancel()
         pump = null
         automation = null
+        hideOverlay()
         mutableState.value = mutableState.value.copy(
             step = ActivationStep.FAILED,
             waitingForDaemon = false,
             message = message,
         )
+    }
+
+    /** Adds the plain-white, touch-blocking overlay through the accessibility service's window. */
+    private fun showOverlay() {
+        val current = service ?: return
+        if (overlayView != null) return
+        val wm = current.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        )
+        val view = View(current).apply {
+            setBackgroundColor(Color.WHITE)
+            isClickable = true
+            var taps = 0
+            // Manual escape hatch if the automation stalls: ten taps close the overlay.
+            setOnClickListener {
+                taps += 1
+                if (taps >= DISMISS_TAPS) hideOverlay()
+            }
+        }
+        try {
+            wm.addView(view, params)
+        } catch (failure: Exception) {
+            Log.w(TAG, "Could not show the activation overlay", failure)
+            return
+        }
+        windowManager = wm
+        overlayView = view
+        overlayParams = params
+    }
+
+    private fun hideOverlay() {
+        mainHandler.removeCallbacks(blockTouchesAgain)
+        val view = overlayView ?: return
+        val wm = windowManager
+        overlayView = null
+        overlayParams = null
+        windowManager = null
+        try {
+            wm?.removeView(view)
+        } catch (failure: Exception) {
+            Log.w(TAG, "Could not remove the activation overlay", failure)
+        }
+    }
+
+    /** Toggles `FLAG_NOT_TOUCHABLE` so an injected tap can reach the engineering-mode UI. */
+    private fun setOverlayPassThrough(passThrough: Boolean) {
+        val view = overlayView ?: return
+        val params = overlayParams ?: return
+        val wm = windowManager ?: return
+        val flags = if (passThrough) {
+            params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        } else {
+            params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        }
+        if (flags == params.flags) return
+        params.flags = flags
+        try {
+            wm.updateViewLayout(view, params)
+        } catch (failure: Exception) {
+            Log.w(TAG, "Could not update the activation overlay", failure)
+        }
     }
 
     fun isAccessibilityEnabled(context: Context): Boolean {
@@ -249,6 +350,10 @@ internal object EngineerModeActivation {
     }
 
     private const val TICK_MS = 400L
+    private const val DISMISS_TAPS = 10
+    // Longer than a tick, so the overlay stays passable across consecutive injected taps and only
+    // blocks touches again once the automator has moved past the tapping phase.
+    private const val OVERLAY_PASSTHROUGH_MS = 700L
     private const val TAG = "EngineerModeActivation"
 }
 
