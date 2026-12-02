@@ -11,15 +11,18 @@ import app.tekit.protocol.RpcException
 import app.tekit.protocol.SetUsbDebuggingParams
 import app.tekit.vpn.AppState
 import app.tekit.vpn.AppStateStore
+import java.util.EnumSet
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -50,11 +53,11 @@ object ProductRuntime {
     private val loaded = CompletableDeferred<Unit>()
     private var started = false
 
-    @Volatile
-    private var handoverDone = false
+    /** Once-per-process work that needs the daemon; a task leaves the set once it is settled. */
+    private enum class StartupTask { HANDOVER, RECONCILE }
 
-    @Volatile
-    private var reconcileDone = false
+    /** Only touched by the connection collector, which runs one [onConnected] at a time. */
+    private val pendingTasks = EnumSet.allOf(StartupTask::class.java)
 
     fun start(application: Application) {
         if (started) return
@@ -71,45 +74,31 @@ object ProductRuntime {
             loaded.complete(Unit)
         }
         scope.launch {
-            SystemdConnection.state
-                .map { it.connection is Connection.Connected }
-                .distinctUntilChanged()
-                .collect { connected ->
-                    if (!connected) return@collect
-                    loaded.await()
-                    if (mutableState.value?.config == null) adoptDeploymentConfig()
-                }
-        }
-        scope.launch {
-            while (true) {
-                if (SystemdConnection.state.value.connection is Connection.Connected &&
-                    mutableState.value?.config != null &&
-                    !handoverDone
-                ) {
-                    finishDeploymentHandover()
-                }
-                delay(RETRY_MS)
-            }
-        }
-        scope.launch {
             loaded.await()
-            while (!reconcileDone) {
-                if (SystemdConnection.state.value.connection is Connection.Connected && reconcileMdm()) {
-                    reconcileDone = true
-                } else {
-                    delay(RETRY_MS)
-                }
-            }
-        }
-        scope.launch {
             SystemdConnection.state
                 .map { it.connection is Connection.Connected }
                 .distinctUntilChanged()
-                .collect { connected ->
-                    if (!connected) return@collect
-                    loaded.await()
-                    ensureUsbDebugging()
+                .collectLatest { connected -> if (connected) onConnected() }
+        }
+    }
+
+    /**
+     * Runs on every connect and is cancelled by the next disconnect: adopts the deployment
+     * configuration if there is none, re-asserts USB debugging, then retries the pending startup
+     * tasks until each is settled.
+     */
+    private suspend fun onConnected() {
+        if (mutableState.value?.config == null) adoptDeploymentConfig()
+        ensureUsbDebugging()
+        while (pendingTasks.isNotEmpty()) {
+            for (task in pendingTasks.toList()) {
+                val settled = when (task) {
+                    StartupTask.HANDOVER -> finishDeploymentHandover()
+                    StartupTask.RECONCILE -> reconcileMdm()
                 }
+                if (settled) pendingTasks.remove(task)
+            }
+            if (pendingTasks.isNotEmpty()) delay(RETRY_MS)
         }
     }
 
@@ -123,8 +112,8 @@ object ProductRuntime {
 
     /**
      * Re-asserts the USB-debugging state teksystemd should hold, from the App's configuration. Runs
-     * at startup (once connected) and whenever the toggle changes; a disconnected daemon just means
-     * the next connect re-asserts. No-op until the configuration exists.
+     * on every connect and whenever the toggle changes; a disconnected daemon just means the next
+     * connect re-asserts. No-op until the configuration exists.
      */
     private suspend fun ensureUsbDebugging() {
         val enabled = mutableState.value?.config?.usbDebugging ?: return
@@ -153,8 +142,9 @@ object ProductRuntime {
         mutate { it.copy(appListBlocklist = packages.distinct().sorted()) }
     }
 
+    /** Not cancellable: once the file is written, the in-memory state must follow it. */
     private suspend fun mutate(transform: (AppState) -> AppState): AppState {
-        val updated = withContext(Dispatchers.IO) {
+        val updated = withContext(Dispatchers.IO + NonCancellable) {
             writeLock.withLock { store.update(transform) }
         }
         mutableState.value = updated
@@ -175,7 +165,6 @@ object ProductRuntime {
         try {
             mutate { it.copy(config = config) }
             Log.i(TAG, "Adopted the deployment config with ${config.catalogs.size} catalog(s)")
-            ensureUsbDebugging()
         } catch (failure: Exception) {
             Log.e(TAG, "Could not persist the deployment config", failure)
         }
@@ -183,17 +172,19 @@ object ProductRuntime {
 
     /**
      * Startup reconcile of the OEM databases against this App's ownership. Returns true once it is
-     * done (reconciled or a permanent failure), false while the daemon or rootd is not ready yet so
-     * the caller retries. On success the scope collapses to [AppState.managedApps]: any in-flight or
-     * aborted install that never became managed has had its row deleted.
+     * settled (reconciled or a permanent failure), false while the daemon or rootd is not ready yet
+     * so the caller retries. On success the reconciled scope collapses to [AppState.managedApps]: an
+     * aborted install that never became managed has had its row deleted. Packages that entered the
+     * scope while the call ran belong to installs started since then and stay.
      */
     private suspend fun reconcileMdm(): Boolean {
         val current = mutableState.value
+        val sentScope = current?.mdmScope.orEmpty().toSet()
         val result = try {
             SystemdConnection.call(
                 Methods.SystemdMdmReconcile,
                 MdmReconcileParams(
-                    scope = current?.mdmScope.orEmpty(),
+                    scope = sentScope.sorted(),
                     managed = current?.managedApps.orEmpty(),
                 ),
             )
@@ -211,7 +202,10 @@ object ProductRuntime {
         }
         if (mutableState.value != null) {
             try {
-                mutate { it.copy(mdmScope = it.managedApps) }
+                mutate { state ->
+                    val added = state.mdmScope.filter { it !in sentScope }
+                    state.copy(mdmScope = (state.managedApps + added).distinct().sorted())
+                }
             } catch (failure: Exception) {
                 Log.e(TAG, "Could not collapse the MDM scope after reconcile", failure)
             }
@@ -223,36 +217,41 @@ object ProductRuntime {
         return true
     }
 
-    private suspend fun finishDeploymentHandover() {
+    /**
+     * Confirms the deployment handover once the configuration is adopted. Returns true once it is
+     * settled (confirmed, nothing pending, or a permanent failure), false to retry.
+     */
+    private suspend fun finishDeploymentHandover(): Boolean {
+        if (mutableState.value?.config == null) return false
         val status = try {
             SystemdConnection.call(Methods.SystemdDeployStatus, Unit)
         } catch (failure: RpcException) {
-            when (failure.code) {
+            return when (failure.code) {
                 ErrorCode.NOT_FOUND -> {
-                    handoverDone = true
                     Log.i(TAG, "No deployment record, handover is not pending")
+                    true
                 }
-                ErrorCode.UNAVAILABLE, ErrorCode.DISCONNECTED, ErrorCode.TIMEOUT -> Unit
+                ErrorCode.UNAVAILABLE, ErrorCode.DISCONNECTED, ErrorCode.TIMEOUT -> false
                 else -> {
-                    handoverDone = true
                     Log.w(TAG, "Could not read the deployment status", failure)
+                    true
                 }
             }
-            return
         }
-        when (status.phase) {
+        return when (status.phase) {
             DeployPhase.APP_INSTALLED, DeployPhase.COMPLETE -> try {
                 SystemdConnection.call(Methods.SystemdDeployComplete, Unit)
-                handoverDone = true
                 Log.i(TAG, "Deployment handover complete")
+                true
             } catch (failure: RpcException) {
                 Log.w(TAG, "Could not complete the deployment handover", failure)
+                false
             }
             DeployPhase.FAILED -> {
-                handoverDone = true
                 Log.w(TAG, "Deployment failed: ${status.detail}")
+                true
             }
-            else -> Unit
+            else -> false
         }
     }
 }

@@ -5,6 +5,7 @@ import java.io.DataOutputStream
 import java.io.File
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -47,5 +48,16 @@ class RootdContractTest {
         assertEquals(RootdProtocol.HELPER_STORE, enumValue("TK_ROLE_MDMSTORE"))
         assertEquals(RootdProtocol.HELPER_SERVICE, enumValue("TK_ROLE_MDMSERVICE"))
         assertEquals(3, enumValue("TK_ROLE_COUNT"))
+    }
+
+    @Test
+    fun `the reply timeout covers the longest request tekrootd may take`() {
+        val header = File("src/main/cpp/proto.h").readText()
+        fun define(name: String): Long =
+            Regex("""#define $name (\d+)""").find(header)?.groupValues?.get(1)?.toLong()
+                ?: error("$name is not defined in proto.h")
+
+        val longest = define("TK_OPEN_HELPER_TIMEOUT_MS") + define("TK_HELPER_TIMEOUT_MS")
+        assertTrue(RootdProtocol.REPLY_TIMEOUT_MS > longest)
     }
 }

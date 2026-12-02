@@ -53,7 +53,7 @@ internal class SystemdRuntime(private val scope: CoroutineScope, val system: Sys
         }
         scope.launch(Dispatchers.IO) {
             try {
-                ownedApps.setAssistant(system)
+                system.putSecureString("assistant", Endpoints.ASSISTANT_COMPONENT)
             } catch (failure: RpcException) {
                 Log.w(TAG, "could not set the assistant component: ${failure.message}")
             }

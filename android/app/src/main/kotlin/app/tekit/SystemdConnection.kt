@@ -76,19 +76,9 @@ object SystemdConnection {
     }
 
     suspend fun <P, R> call(method: Method<P, R>, params: P): R = withContext(Dispatchers.IO) {
-        val connection = state.value.connection as? Connection.Connected
+        val attachment = synchronized(lock) { current }
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "Daemon is not connected")
-        val paramsJson = encodeJson(method.params, params).toString()
-        val reply = try {
-            connection.service.call(method.name, paramsJson)
-        } catch (error: RemoteException) {
-            throw RpcException(ErrorCode.DISCONNECTED, "Daemon Binder call failed: ${error.message}", error)
-        } ?: throw RpcException(ErrorCode.PROTOCOL, "Daemon returned no reply")
-        when (val frame = FrameCodec.decode(reply)) {
-            is Frame.Response -> method.decodeResult(frame.result)
-            is Frame.Failure -> throw RpcException.of(frame.error)
-            else -> throw RpcException(ErrorCode.PROTOCOL, "Daemon returned an unexpected frame")
-        }
+        callOn(attachment, method, params)
     }
 
     private suspend fun pollStatus(attachment: Attachment) {
@@ -112,7 +102,7 @@ object SystemdConnection {
         }
     }
 
-    private suspend fun <P, R> callOn(attachment: Attachment, method: Method<P, R>, params: P): R {
+    private fun <P, R> callOn(attachment: Attachment, method: Method<P, R>, params: P): R {
         val paramsJson = encodeJson(method.params, params).toString()
         val reply = try {
             attachment.connection.service.call(method.name, paramsJson)
@@ -122,7 +112,6 @@ object SystemdConnection {
         return when (val frame = FrameCodec.decode(reply)) {
             is Frame.Response -> method.decodeResult(frame.result)
             is Frame.Failure -> throw RpcException.of(frame.error)
-            else -> throw RpcException(ErrorCode.PROTOCOL, "Daemon returned an unexpected frame")
         }
     }
 

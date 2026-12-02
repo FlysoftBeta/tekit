@@ -1,7 +1,6 @@
 package app.tekit.daemon.core
 
 import app.tekit.protocol.AppListApply
-import app.tekit.protocol.AppListDatabase
 import app.tekit.protocol.AppListPlan
 import app.tekit.protocol.AppListSyncResult
 import app.tekit.protocol.AppListUploadBegin
@@ -102,7 +101,7 @@ internal class AppListSync(
         } finally {
             removeTemporaryFile()
         }
-        val entries = AppListPreview.entries(databasePlans(planned))
+        val entries = ownedApps.previewAppList(planned.rows, planned.keepPackages)
         session = planned
         AppListPlan(synced = planned.rows.size, entries = entries)
     }
@@ -112,11 +111,8 @@ internal class AppListSync(
         val planned = session as? Session.Planned
             ?: throw RpcException(ErrorCode.BAD_REQUEST, "no application list plan is pending")
         session = null
-        val selected = params.selected.toSet()
-        val (store, service) = databasePlans(planned).map { it.plan.only(selected) }
-        // The plan ensures tekit's own APP_INFO row; hide it in the same store transaction so every
-        // site that writes the owned row leaves it hidden.
-        val (storeReply, serviceReply) = ownedApps.syncBoth(ownedApps.hideSelfPlan(store), service)
+        val (storeReply, serviceReply) =
+            ownedApps.applyAppList(planned.rows, planned.keepPackages, params.selected.toSet())
         system.sendRefreshDataBroadcast()
         AppListSyncResult(
             synced = planned.rows.size,
@@ -145,18 +141,6 @@ internal class AppListSync(
         val decoded = AppListCodec.decode(compressed)
         val rows = decoded.rows.filter { it.packageName != Endpoints.APP_PACKAGE }
         return Session.Planned(rows, decoded.keepPackages)
-    }
-
-    /** The store and service plans, in that order, against the rows the databases have now. */
-    private suspend fun databasePlans(planned: Session.Planned): List<DatabasePlan> {
-        val self = ownedApps.selfRow()
-        return listOf(
-            AppListDatabase.STORE to MdmDatabase.STORE,
-            AppListDatabase.SERVICE to MdmDatabase.SERVICE,
-        ).map { (name, database) ->
-            val current = ownedApps.rows(database)
-            DatabasePlan(name, current, SyncPlan.compute(current, planned.rows, self, planned.keepPackages))
-        }
     }
 
     private suspend fun removeTemporaryFile() {

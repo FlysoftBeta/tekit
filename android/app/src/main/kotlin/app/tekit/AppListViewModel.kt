@@ -372,7 +372,7 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         mutableState.update { it.copy(update = AppListUpdateState.Planning) }
         viewModelScope.launch {
             val review = try {
-                network.planAppList(appState.managedApps)
+                network.planAppList((appState.managedApps + appState.mdmScope).distinct())
             } catch (failure: RpcException) {
                 mutableState.update { it.copy(update = AppListUpdateState.Failed(failure.toError())) }
                 return@launch

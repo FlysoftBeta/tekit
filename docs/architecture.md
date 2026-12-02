@@ -143,7 +143,9 @@ node build.js all
 
 ## 错误模型
 
-所有进程共用 `protocol` 的 `ErrorCode`：`BAD_REQUEST`（未执行）、`PERMISSION_DENIED`（未执行）、`UNAVAILABLE/DISCONNECTED/TIMEOUT`（结果未知）、`IO_ERROR`（可能已执行）、`INTERNAL`。两个 MDM 库的写入仍非原子；第二个失败返回 `IO_ERROR`，按包名的增量写入使其幂等。
+所有进程共用 `protocol` 的 `ErrorCode`，每个码自带 `mayHaveExecuted`：`UNAVAILABLE`、`BAD_REQUEST`、`UNKNOWN_METHOD`、`NOT_FOUND`、`PERMISSION_DENIED`、`PROTOCOL` 表示未执行；`TIMEOUT`、`DISCONNECTED`、`IO_ERROR`、`INTERNAL` 表示可能已执行，消费方不能按“没发生”清理。
+
+teksystemd 与 tekrootd 之间同一时刻只有一个请求在线（tekrootd 本身串行处理）。tekrootd 保证每个请求在 `TK_OPEN_HELPER_TIMEOUT_MS + TK_HELPER_TIMEOUT_MS`（`proto.h`，5s + 30s）内回复，teksystemd 对每个请求从发出起等 `RootdProtocol.REPLY_TIMEOUT_MS`（40s）；超时说明 tekrootd 卡死，链路关闭，请求以 `TIMEOUT` 失败。调用方被取消时请求仍在 tekrootd 里执行，下一个请求先等它的回复再发出。重新连上 tekrootd 即说明它已处理完之前的所有请求，所以结果未知的文件操作（如自更新的目录互换）在重连后按文件系统实际状态判断。两个 MDM 库的写入仍非原子；第二个失败返回 `IO_ERROR`，按包名的增量写入使其幂等。
 
 ## 文档索引
 

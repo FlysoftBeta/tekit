@@ -29,6 +29,8 @@ tekrootd 比 teksystemd 活得久，自更新后仍在运行的是旧 release �
 - 版本不同时，tekrootd 回 `UNAVAILABLE`（"exiting for the controller"）并退出，释放抽象 socket。
 - teksystemd 把 `UNAVAILABLE` 当作 tekrootd 不在：重连超时后经 `cmd_skt` 拉起自己 release 的 `current/tekrootd`，token 不变。
 
+新拉起的 tekrootd 发现抽象 socket 已被占用时，用 `SO_PEERCRED` 找到监听者；确认它是 root 的 `tekrootd` 后发 SIGTERM，3 秒内仍未释放就 SIGKILL，再最多等 2 秒重新 bind。teksystemd 只在连不上正在运行的 tekrootd 时才拉起（重连超时、tekrootd 卡死，或它以 `PERMISSION_DENIED` 拒绝当前 token，即 `state/token` 丢失后换了新 token），所以拉起即替换。占用 socket 的不是 tekrootd 时，新进程直接退出。
+
 所以协议版本变化无需额外处理。版本相同时，新 release 在 App 装好后用 SHUTDOWN 让旧 tekrootd 退出，再从新的 `current/tekrootd` 拉起（`RootdLink.restart`），保证运行的二进制就是当前 release 的。
 
 ## 版本化记录
@@ -73,6 +75,7 @@ tekrootd 比 teksystemd 活得久，自更新后仍在运行的是旧 release �
 
 - `current/` 在任意时刻都是一个完整的 release：切换、回滚、切回都是单次 `RENAME_EXCHANGE`，没有"`current` 不存在"的中间态。
 - 新 release 启动失败（执行脚本失败）时，旧进程立刻互换回去并记 `rolled_back`。
+- 互换（切换、回滚、切回）报出结果未知的错误码（`TIMEOUT`/`DISCONNECTED` 等）时，不清理 staging：先等 tekrootd 重新可连（它已处理完此前的请求），再比较 `current/version.json` 与目标 release 的整个 manifest；相同就按已互换继续，不同才按失败处理。
 - 只要阶段写不进 `update.json`，就不执行对应动作，本次更新中止。
 - 新 release 刷新 MDM 自身行或重拉 tekrootd 失败时，更新照样记 `complete`，失败原因写进 detail：此时新 APK 已经装好，不能再回滚。
 - 更新包 versionCode 不低于当前 release 即接受（App 解包、`updateBegin`、`updateCommit` 三处校验），同版本即覆盖安装。同版本时 App 重装失败不回滚：已安装的 App 就是目标版本，更新记 `complete`，失败原因写进 detail。同版本下 `active == 目标` 区分不了互换前后，崩溃恢复一律按已互换处理，结果仍是 `current/` 与已安装 App 版本一致。

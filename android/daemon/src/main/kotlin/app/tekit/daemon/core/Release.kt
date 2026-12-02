@@ -7,10 +7,13 @@ import app.tekit.protocol.RpcException
 import java.io.File
 import java.io.IOException
 
-/** Reads the active release's files below `current/`; every daemon role may read them directly. */
+/** Reads release files below the deployment directory; every daemon role may read them directly. */
 internal object Release {
-    fun manifest(): ReleaseManifest? {
-        val file = File(Endpoints.VERSION_PATH)
+    fun manifest(): ReleaseManifest? = manifestAt(Endpoints.CURRENT_DIR)
+
+    /** The `version.json` of a release directory (`current/`, `staging/current`, `previous/`). */
+    fun manifestAt(directory: String): ReleaseManifest? {
+        val file = File(directory, "version.json")
         if (!file.isFile) return null
         val text = try {
             file.readText()

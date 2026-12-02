@@ -19,6 +19,13 @@ internal object RootdProtocol {
     const val MAX_REQUEST = 1 shl 20
     const val MAX_RESPONSE = 8 shl 20
 
+    /**
+     * How long one request waits for its reply once it is on the wire. tekrootd handles requests
+     * one at a time and answers each within `TK_OPEN_HELPER_TIMEOUT_MS + TK_HELPER_TIMEOUT_MS`
+     * (proto.h); a link that misses this bound is treated as hung.
+     */
+    const val REPLY_TIMEOUT_MS = 40_000L
+
     const val HELLO = 1
     const val HELLO_ACK = 2
     const val REQUEST = 3

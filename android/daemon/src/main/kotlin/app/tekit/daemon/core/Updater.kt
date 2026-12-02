@@ -188,7 +188,7 @@ internal class Updater(
             client.chmod("$STAGED_CURRENT/tekrootd", EXECUTABLE_MODE)
             client.chmod("$STAGED_CURRENT/teksystemd", EXECUTABLE_MODE)
         }
-        val manifest = manifestAt(STAGED_CURRENT)
+        val manifest = Release.manifestAt(STAGED_CURRENT)
             ?: throw RpcException(ErrorCode.BAD_REQUEST, "the staged version.json is missing")
         if (manifest.versionCode != active.versionCode || manifest.versionName != active.versionName) {
             throw RpcException(
@@ -262,10 +262,8 @@ internal class Updater(
     private suspend fun switchTo(manifest: ReleaseManifest): Nothing {
         setStatus(UpdatePhase.SWITCHING, null, manifest.versionCode, manifest.versionName)
         try {
-            rootd.withClient { client ->
-                removeIfPresent(client, Endpoints.PREVIOUS_DIR)
-                client.exchange(STAGED_CURRENT, Endpoints.CURRENT_DIR)
-            }
+            rootd.withClient { removeIfPresent(it, Endpoints.PREVIOUS_DIR) }
+            exchangeIntoCurrent(STAGED_CURRENT, manifest)
         } catch (failure: RpcException) {
             clearStaging()
             setStatus(UpdatePhase.FAILED, "could not switch releases: ${failure.message}", manifest.versionCode, manifest.versionName)
@@ -379,13 +377,14 @@ internal class Updater(
      */
     private suspend fun rollback(target: UpdateStatus, detail: String, restart: Boolean) {
         Log.e(TAG, "rolling ${target.versionCode} back: $detail")
-        if (!File(Endpoints.PREVIOUS_DIR, "version.json").isFile) {
+        val restored = Release.manifestAt(Endpoints.PREVIOUS_DIR)
+        if (restored == null) {
             setStatus(UpdatePhase.FAILED, "$detail; there is no previous release", target.versionCode, target.versionName)
             return
         }
         setStatus(UpdatePhase.ROLLING_BACK, detail, target.versionCode, target.versionName)
         try {
-            rootd.withClient { it.exchange(Endpoints.PREVIOUS_DIR, Endpoints.CURRENT_DIR) }
+            exchangeIntoCurrent(Endpoints.PREVIOUS_DIR, restored)
         } catch (failure: RpcException) {
             setStatus(
                 UpdatePhase.FAILED,
@@ -429,15 +428,38 @@ internal class Updater(
 
     private suspend fun switchForward(target: UpdateStatus) {
         if (mutableStatus.value != target) return
-        val parked = manifestAt(Endpoints.PREVIOUS_DIR)
-        if (parked?.versionCode != target.versionCode) return
+        val parked = Release.manifestAt(Endpoints.PREVIOUS_DIR)
+        if (parked == null || parked.versionCode != target.versionCode) return
         Log.i(TAG, "the App reached ${target.versionCode} after the rollback; switching forward")
         setStatus(UpdatePhase.SWITCHING, null, target.versionCode, target.versionName)
-        rootd.withClient { it.exchange(Endpoints.PREVIOUS_DIR, Endpoints.CURRENT_DIR) }
+        exchangeIntoCurrent(Endpoints.PREVIOUS_DIR, parked)
         setStatus(UpdatePhase.RESTARTING, null, target.versionCode, target.versionName)
         launchCurrentRelease()
         delay(RESTART_DELAY_MS)
         exitProcess(0)
+    }
+
+    /**
+     * Exchanges [source] with `current/` so that `current/` holds [incoming]. A failure whose code
+     * says the exchange may have run is not taken at its word: once tekrootd is reachable again it
+     * has finished every earlier request, so `current/version.json` then tells whether the swap
+     * happened. Releases with identical manifests are interchangeable, so equality is enough.
+     * Throws only when `current/` does not hold [incoming].
+     */
+    private suspend fun exchangeIntoCurrent(source: String, incoming: ReleaseManifest) {
+        try {
+            rootd.withClient { it.exchange(source, Endpoints.CURRENT_DIR) }
+        } catch (failure: RpcException) {
+            if (!failure.code.mayHaveExecuted) throw failure
+            try {
+                rootd.client()
+            } catch (unreachable: RpcException) {
+                // A tekrootd that cannot be reached runs nothing; the file system is final.
+                Log.w(TAG, "tekrootd is unreachable after the exchange: ${unreachable.message}")
+            }
+            if (Release.manifest() != incoming) throw failure
+            Log.w(TAG, "the exchange reported ${failure.code}, but current/ holds the incoming release")
+        }
     }
 
     /**
@@ -458,7 +480,7 @@ internal class Updater(
 
     /** After the exchange the old release sits at `staging/current`; it becomes `previous`. */
     private suspend fun keepPrevious() {
-        if (File(Endpoints.PREVIOUS_DIR).exists() || manifestAt(STAGED_CURRENT) == null) return
+        if (File(Endpoints.PREVIOUS_DIR).exists() || Release.manifestAt(STAGED_CURRENT) == null) return
         rootd.withClient { it.rename(STAGED_CURRENT, Endpoints.PREVIOUS_DIR) }
     }
 
@@ -486,17 +508,6 @@ internal class Updater(
     } catch (failure: RpcException) {
         // NOT_FOUND: the App is not installed.
         null
-    }
-
-    private fun manifestAt(directory: String): ReleaseManifest? {
-        val file = File(directory, "version.json")
-        if (!file.isFile) return null
-        val text = try {
-            file.readText()
-        } catch (failure: IOException) {
-            throw RpcException(ErrorCode.IO_ERROR, "could not read ${file.path}: ${failure.message}", failure)
-        }
-        return ManifestCodec.decode(text)
     }
 
     private fun md5Hex(file: File): String {

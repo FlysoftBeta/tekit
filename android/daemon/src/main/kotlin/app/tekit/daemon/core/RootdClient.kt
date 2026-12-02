@@ -15,6 +15,7 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +28,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class FileStat(val exists: Boolean, val size: Long, val mode: Int)
 
-/** One established link to tekrootd. */
+/**
+ * One established link to tekrootd. tekrootd handles one request at a time, so the client keeps at
+ * most one request on the wire: its reply is due within [RootdProtocol.REPLY_TIMEOUT_MS] of being
+ * sent. A request that misses that bound means tekrootd is hung; the link is closed and the request
+ * fails with TIMEOUT (it may or may not have run). A caller that is cancelled while waiting leaves
+ * the link open; its late reply is discarded by id.
+ */
 internal class RootdClient(
     private val socket: LocalSocket,
     private val input: DataInputStream,
@@ -38,7 +45,12 @@ internal class RootdClient(
     val uid: Int,
     val processName: String,
 ) : Closeable {
-    private val writeMutex = Mutex()
+    private class InFlight(val id: Int, val op: Int, val reply: CompletableDeferred<Frame>, val deadline: Long)
+
+    private val requestMutex = Mutex()
+
+    /** Guarded by [requestMutex]. */
+    private var abandoned: InFlight? = null
     private val pending = ConcurrentHashMap<Int, CompletableDeferred<Frame>>()
     private val nextId = AtomicInteger(1)
     private val closed = AtomicBoolean(false)
@@ -86,7 +98,7 @@ internal class RootdClient(
     }
 
     suspend fun forward(role: Int, payload: ByteArray): ByteArray {
-        val reader = request(RootdProtocol.OP_FORWARD, FORWARD_TIMEOUT_MS) {
+        val reader = request(RootdProtocol.OP_FORWARD) {
             u8(role)
             blob(payload)
         }
@@ -96,7 +108,7 @@ internal class RootdClient(
     }
 
     suspend fun fileWrite(path: String, offset: Long, truncate: Boolean, data: ByteArray): Long {
-        val reader = request(RootdProtocol.OP_FILE, FILE_TIMEOUT_MS) {
+        val reader = request(RootdProtocol.OP_FILE) {
             u8(RootdProtocol.FILE_WRITE)
             string(path)
             u64(offset)
@@ -109,7 +121,7 @@ internal class RootdClient(
     }
 
     suspend fun fileRead(path: String): ByteArray {
-        val reader = request(RootdProtocol.OP_FILE, FILE_TIMEOUT_MS) {
+        val reader = request(RootdProtocol.OP_FILE) {
             u8(RootdProtocol.FILE_READ)
             string(path)
         }
@@ -175,16 +187,15 @@ internal class RootdClient(
         request(RootdProtocol.OP_SHUTDOWN).requireEnd()
     }
 
-    private suspend fun request(
-        op: Int,
-        timeoutMs: Long = REQUEST_TIMEOUT_MS,
-        body: Writer.() -> Unit = {},
-    ): Reader {
-        val id = nextId.getAndIncrement()
-        val deferred = CompletableDeferred<Frame>()
-        pending[id] = deferred
-        try {
-            writeMutex.withLock {
+    private suspend fun request(op: Int, body: Writer.() -> Unit = {}): Reader {
+        val frame = requestMutex.withLock {
+            awaitAbandoned()
+            val id = nextId.getAndIncrement()
+            val deferred = CompletableDeferred<Frame>()
+            val deadline = System.nanoTime() + REPLY_TIMEOUT_NS
+            pending[id] = deferred
+            var keepPending = false
+            try {
                 try {
                     RootdProtocol.writeRequest(output, id, op, body)
                 } catch (failure: IOException) {
@@ -194,19 +205,46 @@ internal class RootdClient(
                         failure,
                     )
                 }
+                withTimeoutOrNull(RootdProtocol.REPLY_TIMEOUT_MS) { deferred.await() } ?: throw hung(op)
+            } catch (cancelled: CancellationException) {
+                if (!deferred.isCompleted) {
+                    abandoned = InFlight(id, op, deferred, deadline)
+                    keepPending = true
+                }
+                throw cancelled
+            } finally {
+                if (!keepPending) pending.remove(id)
             }
-            val frame = withTimeoutOrNull(timeoutMs) { deferred.await() }
-                ?: throw RpcException(ErrorCode.TIMEOUT, "tekrootd request timed out")
-            if (frame.type == RootdProtocol.ERROR) {
-                throw errorFrom(frame.reader)
-            }
-            if (frame.type != RootdProtocol.RESPONSE) {
-                throw RpcException(ErrorCode.PROTOCOL, "unexpected tekrootd frame ${frame.type}")
-            }
-            return frame.reader
-        } finally {
-            pending.remove(id)
         }
+        if (frame.type == RootdProtocol.ERROR) {
+            throw errorFrom(frame.reader)
+        }
+        if (frame.type != RootdProtocol.RESPONSE) {
+            throw RpcException(ErrorCode.PROTOCOL, "unexpected tekrootd frame ${frame.type}")
+        }
+        return frame.reader
+    }
+
+    /**
+     * A request whose caller was cancelled is still running in tekrootd; the next request goes on
+     * the wire only after its reply, within that request's own deadline. Runs under [requestMutex].
+     */
+    private suspend fun awaitAbandoned() {
+        val previous = abandoned ?: return
+        val remainingMs = (previous.deadline - System.nanoTime()) / 1_000_000
+        // Cancellation here leaves [abandoned] set for the next request; a closed link fails the
+        // await with DISCONNECTED.
+        val answered = remainingMs > 0 &&
+            withTimeoutOrNull(remainingMs) { previous.reply.await() } != null
+        abandoned = null
+        pending.remove(previous.id)
+        if (!answered) throw hung(previous.op)
+    }
+
+    private fun hung(op: Int): RpcException {
+        val reason = "tekrootd did not answer op $op within ${RootdProtocol.REPLY_TIMEOUT_MS} ms"
+        closeWith(reason)
+        return RpcException(ErrorCode.TIMEOUT, reason)
     }
 
     /** Every way the read loop ends closes the link, so no request waits for a dead reader. */
@@ -286,12 +324,8 @@ internal class RootdClient(
     }
 
     companion object {
-        private const val REQUEST_TIMEOUT_MS = 10_000L
-
-        /** tekrootd gives filed and the MDM helpers 30 s (`TKU_HELPER_TIMEOUT_MS`); wait a bit longer. */
-        private const val FILE_TIMEOUT_MS = 35_000L
-        private const val FORWARD_TIMEOUT_MS = 35_000L
         private const val CONNECT_TIMEOUT_MS = 5_000L
+        private const val REPLY_TIMEOUT_NS = RootdProtocol.REPLY_TIMEOUT_MS * 1_000_000
         private const val RETRY_MS = 200L
 
         fun helperRole(role: Int): Role = when (role) {

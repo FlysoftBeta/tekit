@@ -38,8 +38,10 @@ MDM 两库的写入规则：
 tekit 对两库的改动只有三类，都经同一个 `sync` helper op：
 
 - **applydelta（单包）**：安装写该包整行（update-or-insert），卸载删该包行。只动这一包，不扫全表、不碰 self。
-- **列表同步（`appListApply`）**：一个事务 = 本次同步 + tekit self（两库）。服务端列表里没有的包 `DELETE`，但 `keepPackages`（`managedApps`）与 self 保留。详见[下文](#应用列表刷新app-按钮)。
+- **列表同步（`appListApply`）**：一个事务 = 本次同步 + tekit self（两库）。服务端列表里没有的包 `DELETE`，但 `keepPackages`（`managedApps` ∪ `mdmScope`）与 self 保留。详见[下文](#应用列表刷新app-按钮)。
 - **reconcile（启动）**：按 App 传来的 `scope` 与 `managedApps` 核对两库，`scope` 内已不在 `managedApps` 的行删除（self 除外），self 重新断言。
+
+teksystemd 里三类写入（以及 `appListPlan` 的预览）都由 `OwnedAppStore` 执行，共用一把锁：读两库现有行、算计划、写库在锁内一次完成，不会有两个操作基于同一份快照算计划，也不会有写入插在另一个操作的读与写之间。
 
 `scope` 是 tekit 在两库拥有（或正在安装）行的包名集合，是 `managedApps` 的超集，持久化在 App 的 `app-state.json`（见 [App](app.md#配置与状态)）。安装前先把包名写入 `scope` 再改库，所以即使改库后进程重启，下次 reconcile 也能据 `scope` 认出并清掉未交付的行。`scope` 外的行是 OEM 的，任何写入都不碰。`app.tekit` 不进 `scope`：self 行单独断言、永不删除。
 
@@ -110,7 +112,7 @@ extras    = isOnlyWhiteList=true, syncApplist=1, serviceSyncWhiteUrl=true
    - 探测到 bootnetwork（私有 `GET /status` 返回 `role=boot`）：经其 WebSocket `passthrough` 原样转发到源站，避免 bootnetwork 再处理一次；转发失败返回错误，不回退直连。
    - 没有 bootnetwork：App 网络模块直接请求源站（App 不在 VPN 内）。
    - 该端口不经过 MITM 路由/mock，也不经过 Android VPN/TUN。
-4. 响应 `list`/`dataList` 归一化为 `AppListPayload`，空/重复包名丢弃并计数；`keepPackages` 带上 App 当前的 `managedApps`；gzip 后分块上传给 tekdaemon（`systemd.appListBegin/Chunk`）。
+4. 响应 `list`/`dataList` 归一化为 `AppListPayload`，空/重复包名丢弃并计数；`keepPackages` 带上 App 当前的 `managedApps` ∪ `mdmScope`；gzip 后分块上传给 tekdaemon（`systemd.appListBegin/Chunk`）。
 5. `systemd.appListPlan`：tekdaemon 解压解析，读两个库现有行，计算按包名的增量计划（delete/update/insert + 两库 ensure tekit self；`keepPackages` 与 self 不删除；两库用同一个 self 行，`NAME`/`ICON`/`SOURCE` 取一次随机选择），把两库计划合并成 `AppListPlanEntry` 返回给 App 审阅（更新条目带上变化的列 `fields`），不写库。已有的包只有 NAME 或 VERSION_CODE 变化才算更新，其他列（图标、下载地址、APP_ID、评分等）在服务端与 OEM 写入的行之间本来就会不一致，单独变化不产生更新；一旦更新，整行按服务端的值写入（`APP_TYPE=0`，不走 disguise，与 tekit 自己的 `APP_TYPE=2` 条目区分；tekit self 行始终按 disguise 写入）。`APP_ID` 取响应的 `appVersionId`，按 64 位整数从原文解析，helper 线格式与 SQLite 读写也是 64 位。待定计划只在内存里，下一次 `appListBegin` 丢弃。
 6. `systemd.appListApply`：用当前库内容重算计划，只保留 App 选中的 `(packageName, change)` 条目（tekit self 总是写入），对 store 与 service 各一个事务写入 → 广播 `MdmRefeshServiceData` → 返回计数。无论成败，待定计划都被消费。
 7. 任一步失败返回明确错误，不修改已有数据（单库事务内回滚）。

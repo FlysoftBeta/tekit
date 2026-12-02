@@ -114,6 +114,14 @@ int tk_get_blob(const uint8_t **cursor, size_t *remaining, const uint8_t **data,
 /* A frame that has started must be complete within this many milliseconds (see tk_read_frame). */
 #define TK_FRAME_COMPLETE_MS 10000
 
+/*
+ * tekrootd answers every request within TK_OPEN_HELPER_TIMEOUT_MS + TK_HELPER_TIMEOUT_MS: starting a
+ * helper waits at most the first, one FILE or FORWARD round trip with a helper at most the second.
+ * RootdProtocol.REPLY_TIMEOUT_MS waits a little longer than their sum.
+ */
+#define TK_OPEN_HELPER_TIMEOUT_MS 5000
+#define TK_HELPER_TIMEOUT_MS 30000
+
 /* Read one length-prefixed frame: 1 on a frame, 0 when no frame started within timeout_ms (< 0:
  * wait forever), -1 on EOF/error/a frame left incomplete, -2 when the declared length exceeds
  * max_length. After -1 or -2 the stream must be dropped. */

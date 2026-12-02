@@ -34,12 +34,12 @@
 #define TKU_MAX_HELPERS TK_ROLE_COUNT
 #define TKU_ACCEPT_BACKLOG 4
 #define TKU_HELLO_TIMEOUT_MS 10000
-/* Bounds one FILE or FORWARD round trip; RootdClient waits slightly longer for the reply. */
-#define TKU_HELPER_TIMEOUT_MS 30000
 #define TKU_REAP_INTERVAL_MS 250
-#define TKU_OPEN_HELPER_TIMEOUT_MS 5000
 #define TKU_MIN_APP_UID 10000u
 #define TKU_FILED_UID 2000u
+#define TKU_REPLACE_TERM_MS 3000
+#define TKU_REPLACE_KILL_MS 2000
+#define TKU_REPLACE_POLL_MS 50
 
 typedef struct {
     int used;
@@ -282,7 +282,7 @@ static int read_child_status(int fd, char *err, size_t err_size) {
     struct pollfd pfd = {.fd = fd, .events = POLLIN};
     int ready;
     do {
-        ready = poll(&pfd, 1, TKU_OPEN_HELPER_TIMEOUT_MS);
+        ready = poll(&pfd, 1, TK_OPEN_HELPER_TIMEOUT_MS);
     } while (ready < 0 && errno == EINTR);
     if (ready == 0) {
         snprintf(err, err_size, "helper setup timed out");
@@ -463,13 +463,14 @@ static int handle_open_helper(const uint8_t **cursor, size_t *remaining, tk_buf 
         uid = (uid_t)requested_uid;
     }
     tk_helper *helper = find_helper(role);
-    if (helper != NULL) {
-        if (helper->uid != uid) {
-            snprintf(err, err_size, "helper %s already runs as uid %u", role_name(role),
-                     (unsigned)helper->uid);
-            return TK_ERR_BAD_REQUEST;
-        }
-    } else {
+    if (helper != NULL && helper->uid != uid) {
+        /* The package was reinstalled under a new UID; the controller's UID is current. */
+        log_message("helper %s runs as uid %u, replacing it with uid %u", role_name(role),
+                    (unsigned)helper->uid, (unsigned)uid);
+        discard_helper(helper);
+        helper = NULL;
+    }
+    if (helper == NULL) {
         int code = spawn_helper(role, uid, err, err_size);
         if (code != TK_OK) {
             return code;
@@ -528,6 +529,36 @@ static int handle_list_helpers(tk_buf *response) {
     return TK_OK;
 }
 
+/*
+ * Sends one frame to a helper and reads its reply into *reply. A helper that cannot be written,
+ * times out, sends an oversized reply or disconnects is discarded; the next request starts it again.
+ */
+static int helper_round_trip(tk_helper *helper, const uint8_t *request, size_t length, tk_buf *reply,
+                             char *err, size_t err_size) {
+    const char *name = role_name(helper->role);
+    if (tk_send_frame(helper->fd, request, length) != 0) {
+        log_message("could not write to helper %s: %s", name, strerror(errno));
+        discard_helper(helper);
+        snprintf(err, err_size, "helper %s disconnected", name);
+        return TK_ERR_DISCONNECTED;
+    }
+    int read = tk_read_frame_limited(helper->fd, reply, TK_HELPER_TIMEOUT_MS, TK_MAX_HELPER_REPLY);
+    if (read == 1) {
+        return TK_OK;
+    }
+    discard_helper(helper);
+    if (read == 0) {
+        snprintf(err, err_size, "helper %s timed out", name);
+        return TK_ERR_TIMEOUT;
+    }
+    if (read == -2) {
+        snprintf(err, err_size, "helper %s reply exceeds %u bytes", name, TK_MAX_HELPER_REPLY);
+        return TK_ERR_IO;
+    }
+    snprintf(err, err_size, "helper %s disconnected", name);
+    return TK_ERR_DISCONNECTED;
+}
+
 static int handle_forward(const uint8_t **cursor, size_t *remaining, tk_buf *response, char *err,
                           size_t err_size) {
     uint8_t role = 0;
@@ -543,40 +574,18 @@ static int handle_forward(const uint8_t **cursor, size_t *remaining, tk_buf *res
         snprintf(err, err_size, "helper %s is not open", role_name(role));
         return TK_ERR_UNAVAILABLE;
     }
-    if (tk_send_frame(helper->fd, request, request_length) != 0) {
-        log_message("could not write to helper %s: %s", role_name(role), strerror(errno));
-        discard_helper(helper);
-        snprintf(err, err_size, "helper %s disconnected", role_name(role));
-        return TK_ERR_DISCONNECTED;
-    }
     tk_buf reply;
     tk_buf_init(&reply);
-    int read =
-        tk_read_frame_limited(helper->fd, &reply, TKU_HELPER_TIMEOUT_MS, TK_MAX_HELPER_REPLY);
-    int result;
-    if (read == 0) {
-        discard_helper(helper);
-        snprintf(err, err_size, "helper %s timed out", role_name(role));
-        result = TK_ERR_TIMEOUT;
-    } else if (read == -2) {
-        discard_helper(helper);
-        snprintf(err, err_size, "helper %s reply exceeds %u bytes", role_name(role),
-                 TK_MAX_HELPER_REPLY);
-        result = TK_ERR_IO;
-    } else if (read < 0) {
-        discard_helper(helper);
-        snprintf(err, err_size, "helper %s disconnected", role_name(role));
-        result = TK_ERR_DISCONNECTED;
-    } else if (tk_put_blob(response, reply.data, (uint32_t)reply.len) != 0) {
+    int result = helper_round_trip(helper, request, request_length, &reply, err, err_size);
+    if (result == TK_OK && tk_put_blob(response, reply.data, (uint32_t)reply.len) != 0) {
         snprintf(err, err_size, "out of memory");
         result = TK_ERR_INTERNAL;
-    } else {
-        result = TK_OK;
     }
     tk_buf_free(&reply);
     return result;
 }
 
+/* A FILE request goes to tekfiled, whose reply is a u16 code, then the result or an error string. */
 static int handle_file(const uint8_t **cursor, size_t *remaining, tk_buf *response, char *err,
                        size_t err_size) {
     const uint8_t *body = *cursor;
@@ -596,49 +605,24 @@ static int handle_file(const uint8_t **cursor, size_t *remaining, tk_buf *respon
         snprintf(err, err_size, "filed helper is not open");
         return TK_ERR_UNAVAILABLE;
     }
-    if (tk_send_frame(helper->fd, body, body_length) != 0) {
-        log_message("could not write to filed: %s", strerror(errno));
-        discard_helper(helper);
-        snprintf(err, err_size, "filed disconnected");
-        return TK_ERR_DISCONNECTED;
-    }
     tk_buf reply;
     tk_buf_init(&reply);
-    int read =
-        tk_read_frame_limited(helper->fd, &reply, TKU_HELPER_TIMEOUT_MS, TK_MAX_HELPER_REPLY);
-    int result;
-    if (read == 0) {
-        discard_helper(helper);
-        snprintf(err, err_size, "filed timed out");
-        result = TK_ERR_TIMEOUT;
-    } else if (read == -2) {
-        discard_helper(helper);
-        snprintf(err, err_size, "filed reply exceeds %u bytes", TK_MAX_HELPER_REPLY);
-        result = TK_ERR_IO;
-    } else if (read < 0) {
-        discard_helper(helper);
-        snprintf(err, err_size, "filed disconnected");
-        result = TK_ERR_DISCONNECTED;
-    } else {
+    int result = helper_round_trip(helper, body, body_length, &reply, err, err_size);
+    if (result == TK_OK) {
         const uint8_t *reply_cursor = reply.data;
         size_t reply_remaining = reply.len;
         uint16_t file_code = 0;
-        result = TK_ERR_PROTOCOL;
         if (tk_get_u16(&reply_cursor, &reply_remaining, &file_code) != 0) {
             snprintf(err, err_size, "invalid filed reply");
+            result = TK_ERR_PROTOCOL;
         } else if (file_code != TK_OK) {
             if (tk_get_str(&reply_cursor, &reply_remaining, err, err_size) != 0) {
                 snprintf(err, err_size, "file operation failed (%u)", (unsigned)file_code);
             }
-            result = (int)file_code;
-            if (result <= TK_OK || result > TK_ERR_INTERNAL) {
-                result = TK_ERR_INTERNAL;
-            }
+            result = file_code > TK_ERR_INTERNAL ? TK_ERR_INTERNAL : (int)file_code;
         } else if (tk_put_bytes(response, reply_cursor, reply_remaining) != 0) {
             snprintf(err, err_size, "out of memory");
             result = TK_ERR_INTERNAL;
-        } else {
-            result = TK_OK;
         }
     }
     tk_buf_free(&reply);
@@ -955,35 +939,120 @@ static void shutdown_helpers(void) {
     }
 }
 
-static int bind_control_socket(void) {
+static socklen_t control_socket_address(struct sockaddr_un *address) {
+    memset(address, 0, sizeof(*address));
+    address->sun_family = AF_UNIX;
+    size_t name_length = strlen(TKU_SOCKET_NAME);
+    address->sun_path[0] = '\0';
+    memcpy(address->sun_path + 1, TKU_SOCKET_NAME, name_length);
+    return (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + name_length);
+}
+
+_Static_assert(sizeof(TKU_SOCKET_NAME) < sizeof(((struct sockaddr_un *)0)->sun_path),
+               "the control socket name must fit sun_path");
+
+/* Binds and listens on the abstract control socket; on failure *error holds the errno. */
+static int bind_control_socket(int *error) {
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) {
-        log_message("socket failed: %s", strerror(errno));
+        *error = errno;
         return -1;
     }
     struct sockaddr_un address;
-    memset(&address, 0, sizeof(address));
-    address.sun_family = AF_UNIX;
-    size_t name_length = strlen(TKU_SOCKET_NAME);
-    if (name_length + 1 > sizeof(address.sun_path)) {
-        close(fd);
-        return -1;
-    }
-    address.sun_path[0] = '\0';
-    memcpy(address.sun_path + 1, TKU_SOCKET_NAME, name_length);
-    socklen_t address_length =
-        (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + name_length);
-    if (bind(fd, (struct sockaddr *)&address, address_length) != 0) {
-        log_message("could not bind abstract socket %s: %s", TKU_SOCKET_NAME, strerror(errno));
-        close(fd);
-        return -1;
-    }
-    if (listen(fd, TKU_ACCEPT_BACKLOG) != 0) {
-        log_message("listen failed: %s", strerror(errno));
+    socklen_t address_length = control_socket_address(&address);
+    if (bind(fd, (struct sockaddr *)&address, address_length) != 0 || listen(fd, TKU_ACCEPT_BACKLOG) != 0) {
+        *error = errno;
         close(fd);
         return -1;
     }
     return fd;
+}
+
+/* The pid of the root process listening on the control socket; SO_PEERCRED of a connecting
+ * client reports the listener's credentials. */
+static pid_t control_socket_holder(void) {
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) {
+        return -1;
+    }
+    struct sockaddr_un address;
+    socklen_t address_length = control_socket_address(&address);
+    pid_t holder = -1;
+    uid_t uid = 0;
+    pid_t pid = 0;
+    if (connect(fd, (struct sockaddr *)&address, address_length) == 0 &&
+        peer_credentials(fd, &uid, &pid) == 0 && uid == 0 && pid > 0 && pid != getpid()) {
+        holder = pid;
+    }
+    close(fd);
+    return holder;
+}
+
+static int process_is_tekrootd(pid_t pid) {
+    char path[64];
+    char name[32];
+    snprintf(path, sizeof(path), "/proc/%d/comm", (int)pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return 0;
+    }
+    ssize_t length = read(fd, name, sizeof(name) - 1);
+    close(fd);
+    if (length <= 0) {
+        return 0;
+    }
+    name[length] = '\0';
+    if (name[length - 1] == '\n') {
+        name[length - 1] = '\0';
+    }
+    return strcmp(name, "tekrootd") == 0;
+}
+
+/*
+ * Takes the control socket. A tekrootd is only launched when teksystemd cannot use the one that is
+ * running (its token is lost or it stopped answering), so a launch replaces the holder: it is asked
+ * to exit with SIGTERM and killed if it still holds the socket after TKU_REPLACE_TERM_MS.
+ */
+static int acquire_control_socket(void) {
+    int error = 0;
+    int fd = bind_control_socket(&error);
+    if (fd >= 0 || error != EADDRINUSE) {
+        if (fd < 0) {
+            log_message("could not bind abstract socket %s: %s", TKU_SOCKET_NAME, strerror(error));
+        }
+        return fd;
+    }
+    pid_t holder = control_socket_holder();
+    if (holder <= 0 || !process_is_tekrootd(holder)) {
+        log_message("abstract socket %s is held by a process that is not tekrootd", TKU_SOCKET_NAME);
+        return -1;
+    }
+    log_message("replacing the running tekrootd (pid %d)", (int)holder);
+    (void)kill(holder, SIGTERM);
+    int64_t kill_at = now_ms() + TKU_REPLACE_TERM_MS;
+    int64_t give_up = kill_at + TKU_REPLACE_KILL_MS;
+    int killed = 0;
+    for (;;) {
+        fd = bind_control_socket(&error);
+        if (fd >= 0 || error != EADDRINUSE) {
+            if (fd < 0) {
+                log_message("could not bind abstract socket %s: %s", TKU_SOCKET_NAME, strerror(error));
+            }
+            return fd;
+        }
+        int64_t now = now_ms();
+        if (now >= give_up) {
+            log_message("tekrootd pid %d did not release %s", (int)holder, TKU_SOCKET_NAME);
+            return -1;
+        }
+        if (!killed && now >= kill_at) {
+            log_message("tekrootd pid %d ignored SIGTERM; killing it", (int)holder);
+            (void)kill(holder, SIGKILL);
+            killed = 1;
+        }
+        struct timespec pause = {.tv_sec = 0, .tv_nsec = TKU_REPLACE_POLL_MS * 1000000L};
+        (void)nanosleep(&pause, NULL);
+    }
 }
 
 static void handle_signal(int signal_number) {
@@ -1030,7 +1099,7 @@ int rootd_main(const char *token) {
         log_message("detached from the launcher's session");
     }
     log_message("starting as uid %u (pid %d)", (unsigned)getuid(), (int)getpid());
-    int listener = bind_control_socket();
+    int listener = acquire_control_socket();
     if (listener < 0) {
         return 1;
     }

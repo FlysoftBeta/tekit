@@ -55,9 +55,9 @@ internal class NetworkRepository(private val application: Application) {
 
     /**
      * Uploads the current server list and returns the changes it would make. The sync never
-     * deletes the MDM rows of [managedPackages] (installed by tekit).
+     * deletes the MDM rows of [keepPackages]: the packages tekit installed or is installing.
      */
-    suspend fun planAppList(managedPackages: List<String>): AppListReview = withContext(Dispatchers.IO) {
+    suspend fun planAppList(keepPackages: List<String>): AppListReview = withContext(Dispatchers.IO) {
         val login = SystemdConnection.call(Methods.SystemdIflyLogin, Unit)
         if (!login.loggedIn) {
             throw RpcException(
@@ -66,7 +66,7 @@ internal class NetworkRepository(private val application: Application) {
             )
         }
         val text = fetchAppList(MdmApi().applicationList(login))
-        val parsed = parsePayload(text, managedPackages)
+        val parsed = parsePayload(text, keepPackages)
         val compressed = compress(parsed.payload)
         Log.i(
             TAG,
@@ -176,7 +176,7 @@ internal class NetworkRepository(private val application: Application) {
 
     private data class ParsedPayload(val payload: AppListPayload, val dropped: Int)
 
-    private fun parsePayload(text: String, managedPackages: List<String>): ParsedPayload {
+    private fun parsePayload(text: String, keepPackages: List<String>): ParsedPayload {
         val root = try {
             LENIENT.parseToJsonElement(text)
         } catch (failure: IllegalArgumentException) {
@@ -199,7 +199,7 @@ internal class NetworkRepository(private val application: Application) {
         if (entries.isEmpty()) {
             throw RpcException(ErrorCode.PROTOCOL, application.getString(R.string.apps_update_list_empty_list))
         }
-        return ParsedPayload(AppListPayload(entries.values.toList(), managedPackages), dropped)
+        return ParsedPayload(AppListPayload(entries.values.toList(), keepPackages), dropped)
     }
 
     private fun JsonElement.findList(): JsonArray? = when (this) {

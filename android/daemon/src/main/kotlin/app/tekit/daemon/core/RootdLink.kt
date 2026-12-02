@@ -147,7 +147,9 @@ internal class RootdLink(private val scope: CoroutineScope) {
                 } catch (failure: RpcException) {
                     // A tekrootd of another release answers UNAVAILABLE and exits (the yield rule
                     // of docs/upgrade.md), so it falls through to the launch like a missing one.
-                    if (!failure.retryableLink()) throw failure
+                    // One that rejects this token was started with a token that is lost; the
+                    // launched tekrootd replaces it.
+                    if (!failure.retryableLink() && failure.code != ErrorCode.PERMISSION_DENIED) throw failure
                     Log.w(TAG, "could not reconnect to tekrootd: ${failure.message}")
                 }
             }
