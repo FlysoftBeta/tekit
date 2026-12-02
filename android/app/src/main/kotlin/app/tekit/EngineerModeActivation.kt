@@ -22,6 +22,9 @@ import app.tekit.activation.EngineerModeAutomator
 import app.tekit.activation.RootSource
 import app.tekit.activation.UiNode
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.Methods
+import app.tekit.protocol.RpcException
+import app.tekit.protocol.TaskParams
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -121,7 +124,7 @@ internal object EngineerModeActivation {
             return
         }
         val intent = Intent().setComponent(ComponentName(ENGINEER_PACKAGE, ENGINEER_ACTIVITY))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
         if (app.packageManager.resolveActivity(intent, 0) == null) {
             fail(app.getString(R.string.activation_no_engineer_mode))
             return
@@ -133,12 +136,7 @@ internal object EngineerModeActivation {
         publish(app, ActivationStep.OPENING_ENGINEER_MODE)
         showOverlay()
         Log.i(TAG, "Opening the engineering mode")
-        try {
-            app.startActivity(intent)
-        } catch (failure: RuntimeException) {
-            fail(app.getString(R.string.activation_ui_error, failure.message ?: failure.javaClass.simpleName))
-            return
-        }
+        launchEngineerMode(app, intent)
         pump?.cancel()
         pump = CoroutineScope(SupervisorJob() + Dispatchers.Main).launch {
             awaitAutomation(app, started)
@@ -213,6 +211,7 @@ internal object EngineerModeActivation {
         if (mutableState.value.step == ActivationStep.FAILED) return
         if (connected) {
             Log.i(TAG, "The daemon connected after the activation")
+            closeEngineerMode()
             hideOverlay()
             mutableState.value = mutableState.value.copy(
                 step = ActivationStep.DONE,
@@ -221,6 +220,25 @@ internal object EngineerModeActivation {
             )
         } else {
             fail(app.getString(R.string.activation_eng_timeout))
+        }
+    }
+
+    /**
+     * Closes the engineering-mode task through the system recents API (removeTask, the same path as
+     * swiping its card away), not a force stop. Done while the overlay still covers the screen, so
+     * when the cover comes down the user lands back where they were instead of on the engineering
+     * shell. A failure here does not fail the activation.
+     */
+    private suspend fun closeEngineerMode() {
+        try {
+            val tasks = SystemdConnection.call(Methods.SystemdRecentTasks, Unit).tasks
+            for (task in tasks) {
+                if (task.packageName != ENGINEER_PACKAGE) continue
+                Log.i(TAG, "Closing the engineering-mode task ${task.taskId}")
+                SystemdConnection.call(Methods.SystemdTaskRemove, TaskParams(task.taskId))
+            }
+        } catch (failure: RpcException) {
+            Log.w(TAG, "Could not close the engineering mode through recents", failure)
         }
     }
 
@@ -268,6 +286,24 @@ internal object EngineerModeActivation {
             waitingForDaemon = false,
             message = message,
         )
+    }
+
+    /**
+     * Launches the engineering-mode activity only after the white overlay has drawn its first
+     * frame, so its UI never flashes before the cover is on screen: a runnable posted to the
+     * freshly added overlay view runs after that window's first traversal (attach, layout, draw).
+     * The open animation is suppressed on the intent so the activity appears instantly beneath it.
+     */
+    private fun launchEngineerMode(app: Context, intent: Intent) {
+        val launch = Runnable {
+            try {
+                app.startActivity(intent)
+            } catch (failure: RuntimeException) {
+                fail(app.getString(R.string.activation_ui_error, failure.message ?: failure.javaClass.simpleName))
+            }
+        }
+        val view = overlayView
+        if (view != null) view.post(launch) else launch.run()
     }
 
     /** Adds the plain-white, touch-blocking overlay through the accessibility service's window. */

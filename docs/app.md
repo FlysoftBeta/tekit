@@ -174,6 +174,8 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
 
 - 节点来源：App 的 AccessibilityService（`rootInActiveWindow` / `GLOBAL_ACTION_HOME`）；tekadbd 用 UiAutomation。
 - 流程：打开工程模式 Activity → DEBUG&LOG → Adb Shell → 输入 `sh /data/local/tmp/tekit/current/teksystemd daemon`（回读校验、失败重试）→ START → Home。首个命令行的按钮显示 `END` 时先点它结束仍在运行的命令，再输入并点 `START`。
+- 全程用无障碍白色 overlay（`TYPE_ACCESSIBILITY_OVERLAY`）遮住工程模式 UI。拉起工程模式 Activity 前先加 overlay，并把 `startActivity` 投递到 overlay 画出首帧之后执行、Activity 带 `FLAG_ACTIVITY_NO_ANIMATION`，保证白盖先上屏、工程模式不闪现；注入点击时临时置 `FLAG_NOT_TOUCHABLE` 放行触摸，点完一拍后再挡回。连点 10 次可手动撤掉 overlay（卡死逃生）。
+- 激活成功（daemon 连上）后，仍在白盖下经系统 recents 关闭工程模式任务（`systemd.recentTasks` 找到 `com.sprd.engineermode` 的 task，`systemd.taskRemove` 即 removeTask / 划卡，非 force-stop），再撤掉 overlay，用户回到原界面；关闭失败只记日志，不影响激活结果。
 - 失败步骤与错误显示在环境页。
 
 ## 文件选择
