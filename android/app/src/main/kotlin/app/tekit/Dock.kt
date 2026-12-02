@@ -13,8 +13,15 @@ internal data class DockCard(
     val subtitle: String?,
     /** When the card's tasks were last active, or for a [DockCardState.Recent] card the last use. */
     val lastActiveAt: Long,
+    /** The package's frecency; sizes the tile. */
+    val score: Double,
     val state: DockCardState,
 )
+
+/** The most recent tasks, the covered one first, and every other card by frecency. */
+internal data class DockBoard(val recent: List<DockCard>, val others: List<DockCard>) {
+    val cards: List<DockCard> get() = recent + others
+}
 
 internal sealed interface DockCardState {
     /**
@@ -45,8 +52,8 @@ internal data class DockInput(
 )
 
 /**
- * Turns recent tasks and the use history into dock cards. The task the dock covers comes first
- * and the most recent other task second, so going back is always one tap in the same place; every
+ * Turns recent tasks and the use history into dock cards. The most recent tasks, the one the
+ * dock covers first, keep fixed places, so going back is always one tap in the same spot; every
  * other card follows its package's frecency, which keeps the order stable between openings.
  *
  * Task presentation is split per package so an app adaptation (hiding an app's trivial
@@ -55,11 +62,15 @@ internal data class DockInput(
 internal object DockPresenter {
     const val MAX_RECENT_CARDS = 12
 
-    fun present(input: DockInput): List<DockCard> {
+    /** Tasks with a fixed place. */
+    const val RECENT_TASKS = 3
+
+    fun present(input: DockInput): DockBoard {
+        val scores = input.history.packages.associate { it.packageName to Frecency.score(it, input.now) }
         val visible = input.tasks.filter { it.baseActivity !in input.hiddenActivities }
         val byRecency = visible
             .groupBy { it.packageName }
-            .flatMap { (packageName, group) -> presentPackage(group, input.appLabel(packageName)) }
+            .flatMap { (packageName, group) -> presentPackage(group, input.appLabel(packageName), scores[packageName] ?: 0.0) }
             .sortedByDescending { it.lastActiveAt }
         val first = byRecency.firstOrNull()
         // The foreground package is whoever resumed last, which may be another app's activity
@@ -72,10 +83,10 @@ internal object DockPresenter {
         val current = first?.takeIf { covered }?.let { card ->
             card.copy(state = (card.state as DockCardState.Task).copy(current = true))
         }
-        val head = listOfNotNull(current, byRecency.getOrNull(if (current != null) 1 else 0))
+        val head = listOfNotNull(current) +
+            byRecency.drop(if (current != null) 1 else 0).take(RECENT_TASKS - if (current != null) 1 else 0)
         val headKeys = head.map { it.key }.toSet()
         val taskPackages = byRecency.map { it.packageName }.toSet()
-        val scores = input.history.packages.associate { it.packageName to Frecency.score(it, input.now) }
         val recent = input.history.packages
             .filter { it.fromDrawer && it.packageName !in taskPackages && input.installed(it.packageName) }
             .sortedByDescending { scores.getValue(it.packageName) }
@@ -88,21 +99,27 @@ internal object DockPresenter {
                     title = input.appLabel(use.packageName),
                     subtitle = null,
                     lastActiveAt = use.lastUsedAt,
+                    score = scores.getValue(use.packageName),
                     state = DockCardState.Recent,
                 )
             }
         val rest = byRecency.filter { it.key !in headKeys } + recent
         val latest = rest.groupBy { it.packageName }.mapValues { (_, cards) -> cards.maxOf { it.lastActiveAt } }
-        return head + rest.sortedWith(
-            compareByDescending<DockCard> { scores[it.packageName] ?: 0.0 }
+        val others = rest.sortedWith(
+            compareByDescending<DockCard> { it.score }
                 .thenByDescending { latest.getValue(it.packageName) }
                 .thenBy { it.packageName }
                 .thenByDescending { it.lastActiveAt },
         )
+        return DockBoard(head, others)
     }
 
     /** Default presentation: every task is its own card. */
-    private fun presentPackage(tasks: List<RecentTask>, appLabel: String): List<DockCard> = tasks.map { task ->
+    private fun presentPackage(
+        tasks: List<RecentTask>,
+        appLabel: String,
+        score: Double,
+    ): List<DockCard> = tasks.map { task ->
         val title = task.label ?: appLabel
         DockCard(
             key = "task-${task.taskId}",
@@ -111,6 +128,7 @@ internal object DockPresenter {
             title = title,
             subtitle = appLabel.takeIf { it != title },
             lastActiveAt = task.lastActiveAt,
+            score = score,
             state = DockCardState.Task(listOf(task.taskId), running = task.running, current = false),
         )
     }

@@ -40,22 +40,23 @@ class DockPresenterTest {
             appLabel = { labels[it] ?: it },
             installed = installed,
         ),
-    )
+    ).cards
 
     private val List<DockCard>.keys get() = map { it.key }
 
     @Test
-    fun `the covered task leads, the previous task follows, frecency orders the rest`() {
+    fun `the covered task and the two before it lead, frecency orders the rest`() {
         val cards = present(
             listOf(
                 task(1, "com.a", at = now - 1000),
                 task(2, "com.b", at = now - 2000),
                 task(3, "com.c", at = now - 3000),
                 task(4, "com.d", at = now - 4000),
+                task(5, "com.e", at = now - 5000),
             ),
-            DockHistory(foreground = "com.a", packages = listOf(use("com.c", 1.0), use("com.d", 5.0))),
+            DockHistory(foreground = "com.a", packages = listOf(use("com.d", 1.0), use("com.e", 5.0))),
         )
-        assertEquals(listOf("task-1", "task-2", "task-4", "task-3"), cards.keys)
+        assertEquals(listOf("task-1", "task-2", "task-3", "task-5", "task-4"), cards.keys)
         assertTrue((cards[0].state as DockCardState.Task).current)
         assertTrue(cards.drop(1).none { (it.state as DockCardState.Task).current })
     }
@@ -78,7 +79,7 @@ class DockPresenterTest {
             listOf(task(1, "com.a", at = now - 1000), task(2, "com.b", at = now - 2000), task(3, "com.c", at = now - 3000)),
             DockHistory(foreground = "com.launcher", packages = listOf(use("com.c", 2.0))),
         )
-        assertEquals(listOf("task-1", "task-3", "task-2"), cards.keys)
+        assertEquals(listOf("task-1", "task-2", "task-3"), cards.keys)
         assertTrue(cards.none { (it.state as DockCardState.Task).current })
     }
 

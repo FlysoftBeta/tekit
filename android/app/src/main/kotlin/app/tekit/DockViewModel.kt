@@ -33,7 +33,7 @@ import kotlinx.coroutines.withContext
 /** What the recent-task area of the dock shows. */
 internal sealed interface DockTasks {
     data object Loading : DockTasks
-    data class Ready(val cards: List<DockCard>) : DockTasks
+    data class Ready(val board: DockBoard) : DockTasks
     /** The recents list comes from teksystemd; without it only the app grid works. */
     data class Unavailable(val message: String) : DockTasks
 }
@@ -230,8 +230,9 @@ internal class DockViewModel(application: Application) : AndroidViewModel(applic
             appLabel = ::label,
             installed = ::isInstalled,
         )
-        val cards = withContext(Dispatchers.IO) { DockPresenter.present(input) }
-        mutableState.update { it.copy(tasks = DockTasks.Ready(cards)) }
+        val board = withContext(Dispatchers.IO) { DockPresenter.present(input) }
+        val cards = board.cards
+        mutableState.update { it.copy(tasks = DockTasks.Ready(board)) }
         // A tile has its icon's color until its thumbnail arrives.
         loadIcons(cards)
         for (card in cards) if (card.key !in mutableState.value.tints) tint(card)
