@@ -2,7 +2,7 @@
 
 自更新时会有两个 release 的代码同时打交道：旧 teksystemd 校验并切换到新 release，新 teksystemd 读取旧版本写下的状态继续执行；回滚时方向反过来。新 App 安装完成之前，旧 App 也会轮询新 daemon。本文规定哪些东西跨版本不能变（冻结契约）、哪些可以变以及怎么变（版本化记录），还有更新状态机在每个崩溃点的行为。
 
-部署与通信记录（`state/deploy.json`、`state/update.json`）是 version 1，没有迁移步骤；App 的 `files/app-state.json` 已到 version 4，带 1→2（补 `appListBlocklist`）、2→3（补 `mdmScope`）、3→4（补 `config.usbDebugging`）三步升级，规则见下文[版本化记录](#版本化记录)。
+部署与通信记录（`state/deploy.json`、`state/update.json`）是 version 1，没有迁移步骤；App 的 `files/app-state.json` 已到 version 4，带 1→2（补 `appListBlocklist`）、2→3（补 `mdmScope`）、3→4（补 `config.usbDebugging`）三步升级；dock 的 `files/dock/history.json` 是 version 1，没有迁移步骤。规则见下文[版本化记录](#版本化记录)。
 
 ## 冻结契约
 
@@ -41,13 +41,14 @@ tekrootd 比 teksystemd 活得久，自更新后仍在运行的是旧 release �
 | --- | --- | --- |
 | `state/deploy.json` | `DeployRecord.FORMAT` | tekadbd、tekboot、tekdaemon（`StateRecord`） |
 | App `files/app-state.json` | `AppState.FORMAT` | App 进程（`AppStateStore`） |
+| App `files/dock/history.json`（credential-encrypted 存储） | `DockHistory.FORMAT` | App 进程（`DockHistoryStore`） |
 
 每条记录都是带顶层整数 `version` 的 JSON 对象，由 `protocol.RecordFormat` 统一解码：
 
 - **version 等于当前版本**：严格解码，不认识的字段一律拒绝。
-- **version 较旧**：按 `upgrades[n]`（第 n 版 → 第 n+1 版的 JSON 变换）逐级升级，再严格解码。读取方先把原文写到备份位置，再写回升级后的记录：`state/backup/<name>.v<n>`，App 侧是 `files/backup/app-state.json.v<n>`。每次升级都覆盖同名备份，所以备份始终是"升级前那一刻"的内容。
+- **version 较旧**：按 `upgrades[n]`（第 n 版 → 第 n+1 版的 JSON 变换）逐级升级，再严格解码。读取方先把原文写到备份位置，再写回升级后的记录：`state/backup/<name>.v<n>`，App 侧是 `files/backup/app-state.json.v<n>` 与 `files/dock/backup/history.json.v<n>`。每次升级都覆盖同名备份，所以备份始终是"升级前那一刻"的内容。
 - **version 较新**（只会发生在 `state/`：自更新回滚到了旧 release）：读取方用 `state/backup/<name>.v<当前版本>` 恢复。这份备份是新 release 升级前留下的，回滚后状态随之回到升级前。没有备份时报 `BAD_REQUEST`，不做猜测。App 不会遇到这种情况，因为 Android 不允许低版本覆盖安装高版本。
-- **无法解码**：`deploy.json` 在写 `failed` 前把原文备份到 `state/backup/corrupt-<ts>/`；`app-state.json` 移到 `files/backup/app-state.json.corrupt-<ts>`，App 从空状态开始（配置需重新保存）。
+- **无法解码**：`deploy.json` 在写 `failed` 前把原文备份到 `state/backup/corrupt-<ts>/`；`app-state.json` 移到 `files/backup/app-state.json.corrupt-<ts>`，App 从空状态开始（配置需重新保存）；`dock/history.json` 移到 `files/dock/backup/history.json.corrupt-<ts>`，dock 从空历史开始。
 
 改变一个版本化格式时，同一次提交里必须：
 

@@ -100,6 +100,14 @@ object Methods {
     val SystemdTaskStart = Method("systemd.taskStart", TaskParams.serializer(), Unit.serializer())
     /** Removes a recent task (and finishes its activities), like swiping its card away; idempotent. */
     val SystemdTaskRemove = Method("systemd.taskRemove", TaskParams.serializer(), Unit.serializer())
+    /**
+     * The task's snapshot as the system persisted it when the task last left the screen, scaled
+     * down to a JPEG; NOT_FOUND when the system has none.
+     */
+    val SystemdTaskThumbnail = Method("systemd.taskThumbnail", TaskParams.serializer(), TaskThumbnail.serializer())
+    /** Foreground switches of user 0 from UsageStats; raw, the App decides what counts as a use. */
+    val SystemdForegroundSwitches =
+        Method("systemd.foregroundSwitches", ForegroundSwitchesParams.serializer(), ForegroundSwitches.serializer())
 
     val SystemdUpdateBegin =
         Method("systemd.updateBegin", UpdateBeginParams.serializer(), UpdateStatus.serializer())
@@ -136,6 +144,32 @@ data class RecentTask(
 )
 
 @Serializable data class RecentTasks(val tasks: List<RecentTask>)
+
+@Serializable data class TaskThumbnail(val jpegBase64: String)
+
+@Serializable
+data class ForegroundSwitchesParams(
+    /** Wall-clock start (ms, inclusive) of the window; the window ends now. */
+    val since: Long,
+    /** Flattened components whose resumes are skipped as if they never happened. */
+    val ignoredActivities: List<String>,
+)
+
+/** An activity resume of a package other than the one resumed before it. */
+@Serializable data class ForegroundSwitch(val packageName: String, val at: Long)
+
+@Serializable
+data class ForegroundSwitches(
+    /** Wall-clock end (ms, exclusive) of the window; the next query starts here. */
+    val until: Long,
+    /** Oldest first; at most [MAX_SWITCHES], the newest of the window. */
+    val switches: List<ForegroundSwitch>,
+) {
+    companion object {
+        /** Keeps the reply far below the binder transaction limit. */
+        const val MAX_SWITCHES = 2000
+    }
+}
 
 /**
  * One tekit install: the MDM row to write to both databases and the locally readable APK to

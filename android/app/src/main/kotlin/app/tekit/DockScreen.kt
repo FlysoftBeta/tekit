@@ -13,6 +13,13 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -77,7 +84,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * The dock: a panel over the current app. Collapsed it takes the lower half with the recent tasks
+ * The dock: a panel over the current app. Collapsed it takes 60% of the height with the recent cards
  * and an all-apps tile on the right; the tile expands it to the full-height app grid. Tablets (the
  * target device) get a floating panel, narrow screens an edge-to-edge bottom sheet.
  */
@@ -205,8 +212,13 @@ private fun DockPanel(
 /** What the dock asks its host to do. */
 internal interface DockActions {
     fun open(card: DockCard)
-    fun remove(card: DockCard)
-    fun clearAll()
+    /** Closes a task card's tasks; forgets a recent card's app. */
+    fun close(card: DockCard)
+    /** Closes the card's tasks and forgets its app. */
+    fun forget(card: DockCard)
+    fun appInfo(card: DockCard)
+    /** Closes every task; recent cards stay. */
+    fun closeAll()
     fun launch(app: LauncherApp)
     fun dismiss()
 }
@@ -252,8 +264,8 @@ private fun RecentPanel(state: DockUiState, actions: DockActions, tileWidth: Dp,
                 )
             }
             Spacer(Modifier.weight(1f))
-            TextButton(onClick = actions::clearAll, enabled = cards.isNotEmpty()) {
-                Text(stringResource(R.string.dock_clear_all))
+            TextButton(onClick = actions::closeAll, enabled = cards.any { it.state is DockCardState.Task }) {
+                Text(stringResource(R.string.dock_close_all))
             }
         }
         Row(
@@ -275,7 +287,7 @@ private fun RecentPanel(state: DockUiState, actions: DockActions, tileWidth: Dp,
                     is DockTasks.Ready -> if (tasks.cards.isEmpty()) {
                         Placeholder(stringResource(R.string.dock_empty))
                     } else {
-                        TaskRow(tasks.cards, state.icons, actions)
+                        TaskRow(tasks.cards, state.icons, state.thumbnails, actions)
                     }
                 }
             }
@@ -286,12 +298,20 @@ private fun RecentPanel(state: DockUiState, actions: DockActions, tileWidth: Dp,
 }
 
 @Composable
-private fun TaskRow(cards: List<DockCard>, icons: Map<String, ImageBitmap?>, actions: DockActions) {
+private fun TaskRow(
+    cards: List<DockCard>,
+    icons: Map<String, ImageBitmap?>,
+    thumbnails: Map<String, ImageBitmap>,
+    actions: DockActions,
+) {
     val now = remember(cards) { System.currentTimeMillis() }
+    val configuration = LocalConfiguration.current
+    val screenAspect = configuration.screenWidthDp.toFloat() / configuration.screenHeightDp.coerceAtLeast(1)
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        // Cards keep a portrait shape derived from the row height, so a tablet shows four or more
-        // at once; a narrow row still fits two.
-        val cardWidth = minOf(maxHeight * 0.72f, (maxWidth - CARD_SPACING) / 2).coerceIn(120.dp, 220.dp)
+        // The thumbnail area keeps the screen's shape, so snapshots fill it without letterboxing.
+        val thumbnailHeight = maxHeight - CARD_CHROME_HEIGHT
+        val cardWidth = (thumbnailHeight * screenAspect + CARD_PADDING * 2)
+            .coerceIn(MIN_CARD_WIDTH, maxOf(MIN_CARD_WIDTH, maxWidth * 0.9f))
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(CARD_SPACING),
             contentPadding = PaddingValues(end = 4.dp),
@@ -301,9 +321,9 @@ private fun TaskRow(cards: List<DockCard>, icons: Map<String, ImageBitmap?>, act
                 TaskCard(
                     card = card,
                     icon = icons[iconKey(card)],
+                    thumbnail = thumbnails[card.key],
                     elapsed = Elapsed.between(now, card.lastActiveAt),
-                    onOpen = { actions.open(card) },
-                    onRemove = { actions.remove(card) },
+                    actions = actions,
                     modifier = Modifier
                         .width(cardWidth)
                         .animateItem(),
@@ -313,21 +333,25 @@ private fun TaskRow(cards: List<DockCard>, icons: Map<String, ImageBitmap?>, act
     }
 }
 
-/** A task card; tap opens it, the close button or an upward swipe removes it. */
+/**
+ * A card: tap opens it, the close button or an upward swipe closes it, a long press offers the
+ * rest. A recent card (no task) shows its kept screen desaturated.
+ */
 @Composable
 private fun TaskCard(
     card: DockCard,
     icon: ImageBitmap?,
+    thumbnail: ImageBitmap?,
     elapsed: Elapsed,
-    onOpen: () -> Unit,
-    onRemove: () -> Unit,
+    actions: DockActions,
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
     val offset = remember { Animatable(0f) }
+    var menu by remember { mutableStateOf(false) }
     val dismissDistance = with(LocalDensity.current) { 96.dp.toPx() }
     val accent = if (card.color != 0) Color(card.color) else MaterialTheme.colorScheme.primary
-    val base = MaterialTheme.colorScheme.surfaceContainerHighest
+    val task = card.state as? DockCardState.Task
     Surface(
         modifier = modifier
             .fillMaxHeight()
@@ -341,7 +365,9 @@ private fun TaskCard(
                         scope.launch {
                             if (offset.value < -dismissDistance) {
                                 offset.animateTo(-size.height.toFloat(), tween(160))
-                                onRemove()
+                                actions.close(card)
+                                // A grid-launched app's card stays as a recent card under the same item.
+                                offset.snapTo(0f)
                             } else {
                                 offset.animateTo(0f, spring(dampingRatio = 0.7f))
                             }
@@ -350,95 +376,167 @@ private fun TaskCard(
                     onDragCancel = { scope.launch { offset.animateTo(0f) } },
                 ) { change, dragAmount ->
                     change.consume()
-                    // Downward drags meet resistance; only an upward swipe dismisses.
+                    // Downward drags meet resistance; only an upward swipe closes.
                     val next = offset.value + if (dragAmount > 0) dragAmount * 0.3f else dragAmount
                     scope.launch { offset.snapTo(next.coerceAtMost(48f)) }
                 }
             },
         shape = RoundedCornerShape(24.dp),
-        color = base,
-        onClick = onOpen,
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
     ) {
-        Box(
+        Column(
             Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(accent.copy(alpha = 0.30f), accent.copy(alpha = 0.08f), Color.Transparent),
-                    ),
-                ),
+                .combinedClickable(onClick = { actions.open(card) }, onLongClick = { menu = true })
+                .padding(CARD_PADDING),
         ) {
-            // A large faint copy of the icon fills the card body behind the text.
-            if (icon != null) {
-                Image(
-                    bitmap = icon,
-                    contentDescription = null,
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .offset(x = 28.dp, y = (-8).dp)
-                        .size(112.dp)
-                        .graphicsLayer { alpha = 0.10f },
-                )
-            }
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .padding(14.dp),
+            Row(
+                Modifier.height(CARD_HEADER_HEIGHT),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.Top) {
-                    Box(
-                        Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AppIcon(icon, card.title, size = 40)
+                AppIcon(icon, card.title, size = 28)
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        card.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    card.subtitle?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    Spacer(Modifier.weight(1f))
-                    IconButton(onClick = onRemove, modifier = Modifier.size(32.dp)) {
+                }
+                Box {
+                    IconButton(onClick = { actions.close(card) }, modifier = Modifier.size(32.dp)) {
                         Icon(
                             painterResource(R.drawable.ic_close),
-                            contentDescription = stringResource(R.string.dock_close_task),
+                            contentDescription = stringResource(
+                                if (task != null) R.string.dock_close_task else R.string.dock_forget,
+                            ),
                             modifier = Modifier.size(18.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    CardMenu(card, expanded = menu, actions = actions, onDismiss = { menu = false })
                 }
-                Spacer(Modifier.weight(1f))
-                Text(
-                    card.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+            }
+            Thumbnail(
+                card = card,
+                icon = icon,
+                thumbnail = thumbnail.takeUnless { task?.current == true },
+                accent = accent,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            )
+            Row(
+                Modifier.height(CARD_FOOTER_HEIGHT),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(if (task?.running == true) accent else MaterialTheme.colorScheme.outline),
                 )
-                card.subtitle?.let {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(if (card.running) accent else MaterialTheme.colorScheme.outline),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        elapsedText(elapsed),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    when {
+                        task == null -> stringResource(R.string.dock_not_running, elapsedText(elapsed))
+                        task.current -> stringResource(R.string.dock_current)
+                        else -> elapsedText(elapsed)
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The card body: the task's snapshot, or the app icon on its accent when there is none (the
+ * current task's screen is right behind the dock, so it never gets one).
+ */
+@Composable
+private fun Thumbnail(
+    card: DockCard,
+    icon: ImageBitmap?,
+    thumbnail: ImageBitmap?,
+    accent: Color,
+    modifier: Modifier,
+) {
+    val recent = card.state is DockCardState.Recent
+    Box(
+        modifier
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                Brush.verticalGradient(listOf(accent.copy(alpha = 0.28f), accent.copy(alpha = 0.10f))),
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        AnimatedContent(
+            targetState = thumbnail,
+            transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(160)) },
+            label = "thumbnail",
+        ) { image ->
+            if (image != null) {
+                Image(
+                    bitmap = image,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
+                    colorFilter = if (recent) DESATURATE else null,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = if (recent) 0.7f else 1f },
+                )
+            } else {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(Modifier.graphicsLayer { alpha = if (recent) 0.6f else 1f }) {
+                        AppIcon(icon, card.title, size = 56)
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CardMenu(card: DockCard, expanded: Boolean, actions: DockActions, onDismiss: () -> Unit) {
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        if (card.state is DockCardState.Task) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.dock_close_task)) },
+                onClick = {
+                    onDismiss()
+                    actions.close(card)
+                },
+            )
+        }
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.dock_forget)) },
+            onClick = {
+                onDismiss()
+                actions.forget(card)
+            },
+        )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.dock_app_info)) },
+            onClick = {
+                onDismiss()
+                actions.appInfo(card)
+            },
+        )
     }
 }
 
@@ -496,9 +594,18 @@ private fun elapsedText(elapsed: Elapsed): String = when (elapsed) {
 }
 
 private val CARD_SPACING = 12.dp
+private val CARD_PADDING = 10.dp
+private val CARD_HEADER_HEIGHT = 40.dp
+private val CARD_FOOTER_HEIGHT = 24.dp
+private val MIN_CARD_WIDTH = 160.dp
+
+/** Card height outside the thumbnail: padding, header, footer and the thumbnail's own margin. */
+private val CARD_CHROME_HEIGHT = CARD_PADDING * 2 + CARD_HEADER_HEIGHT + CARD_FOOTER_HEIGHT + 8.dp
+
+private val DESATURATE = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
 
 /** From this width on (tablets) the dock floats with margins instead of spanning the screen. */
 private val FLOATING_MIN_WIDTH = 600.dp
 private val MAX_PANEL_WIDTH = 1280.dp
-private const val COLLAPSED_FRACTION = 0.5f
+private const val COLLAPSED_FRACTION = 0.6f
 private const val EXIT_MS = 200

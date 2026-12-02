@@ -43,7 +43,7 @@ App ──VpnService── mihomo ── MITM（mock/reject/隐藏响应重写�
   - AppOps `ACTIVATE_VPN`
   - always-on VPN 包与 lockdown（写 `Settings.Secure` 的 `always_on_vpn_app` / `always_on_vpn_lockdown`）
   - system assistant
-  - 系统最近任务的读取、切换与移除（dock 使用）
+  - 系统最近任务的读取、切换、移除与快照读取，UsageStats 前台切换的读取（dock 使用）
   - OEM 登录 provider 的现场读取（external `IContentProvider.openAssetFile`，不缓存）
   - USB 调试：写 `Settings.Global.adb_enabled`，并经 mdmservice 的 `PolicyHelperProvider` 维护 tekit 的 helper 设备策略（允许 USB 与 adb，见 [MDM](mdm.md#usb-调试adb)）
   - 广播（含 OEM silent install 通知与白名单刷新；App 自己不发 OEM 广播）、启动 App（`/system/bin/am start -W`）、重启设备

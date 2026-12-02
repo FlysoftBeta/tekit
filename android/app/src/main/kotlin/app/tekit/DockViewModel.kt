@@ -2,16 +2,27 @@ package app.tekit
 
 import android.app.Application
 import android.content.ComponentName
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.util.Log
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.ForegroundSwitchesParams
 import app.tekit.protocol.Methods
+import app.tekit.protocol.RecentTask
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.TaskParams
+import java.io.IOException
+import java.util.Base64
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,12 +43,27 @@ internal data class DockUiState(
     val apps: List<LauncherApp>? = null,
     /** Card icons keyed by [DockCard.component] or, without one, by package name. */
     val icons: Map<String, ImageBitmap?> = emptyMap(),
+    /** Card thumbnails keyed by [DockCard.key]; a missing key shows the icon placeholder. */
+    val thumbnails: Map<String, ImageBitmap> = emptyMap(),
 )
 
+/**
+ * The dock's state. Each refresh reads the recents list, folds the UsageStats switches since the
+ * last refresh into [DockHistory] and presents both; task thumbnails load one at a time afterwards
+ * so their replies never pile up in the binder buffer.
+ */
 internal class DockViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application
     private val mutableState = MutableStateFlow(DockUiState())
     val state: StateFlow<DockUiState> = mutableState.asStateFlow()
+
+    /** History lives in credential-encrypted storage; before unlock the dock shows tasks only. */
+    private val store: DockHistoryStore? = if (UnlockState.isUnlocked(app)) DockHistoryStore(app) else null
+
+    /** The last recents list and history presented; closing cards re-presents them at once. */
+    private var tasks: List<RecentTask> = emptyList()
+    private var history = DockHistory()
+    private var thumbnailJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -48,56 +74,86 @@ internal class DockViewModel(application: Application) : AndroidViewModel(applic
 
     fun refresh() {
         viewModelScope.launch {
-            val tasks = try {
+            val recent = try {
                 SystemdConnection.call(Methods.SystemdRecentTasks, Unit).tasks
             } catch (failure: RpcException) {
                 mutableState.update { it.copy(tasks = DockTasks.Unavailable(unavailableMessage(failure))) }
                 return@launch
             }
-            val cards = withContext(Dispatchers.IO) {
-                DockPresenter.present(tasks, app.packageName, ::applicationLabel)
-            }
-            mutableState.update { it.copy(tasks = DockTasks.Ready(cards)) }
-            loadIcons(cards)
+            tasks = recent
+            history = readHistory(recent)
+            present()
         }
     }
 
-    /** Brings the card's task to the front; a task that vanished meanwhile is launched afresh. */
+    /** Brings a task card to the front or launches a recent app's card again. */
     fun open(card: DockCard, onDone: () -> Unit) {
         viewModelScope.launch {
-            try {
-                SystemdConnection.call(Methods.SystemdTaskStart, TaskParams(card.taskIds.first()))
-            } catch (failure: RpcException) {
-                if (failure.code != ErrorCode.NOT_FOUND) {
-                    Log.w(TAG, "could not bring task ${card.taskIds.first()} to the front", failure)
-                    refresh()
-                    return@launch
+            when (val state = card.state) {
+                is DockCardState.Task -> try {
+                    SystemdConnection.call(Methods.SystemdTaskStart, TaskParams(state.taskIds.first()))
+                } catch (failure: RpcException) {
+                    if (failure.code != ErrorCode.NOT_FOUND) {
+                        Log.w(TAG, "could not bring task ${state.taskIds.first()} to the front", failure)
+                        refresh()
+                        return@launch
+                    }
+                    app.launchPackage(card.packageName)
                 }
-                app.packageManager.getLaunchIntentForPackage(card.packageName)?.let {
-                    app.startActivity(it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-                }
+                DockCardState.Recent -> app.launchPackage(card.packageName)
             }
             onDone()
         }
     }
 
-    fun remove(card: DockCard) = removeAll(listOf(card))
-
-    fun clearAll() {
-        val ready = mutableState.value.tasks as? DockTasks.Ready ?: return
-        removeAll(ready.cards)
+    /**
+     * Remembers a launch from the app grid; the launch itself is the caller's. The dock closes
+     * right after, so the write runs outside the view model's scope.
+     */
+    fun launchedFromDrawer(packageName: String) {
+        val store = store ?: return
+        val now = System.currentTimeMillis()
+        persistScope.launch { store.update { Frecency.launchedFromDrawer(it, packageName, now) } }
     }
 
-    /** Drops the cards at once and removes their tasks; the list is re-read if a removal fails. */
-    private fun removeAll(cards: List<DockCard>) {
-        val keys = cards.map { it.key }.toSet()
-        mutableState.update { state ->
-            val ready = state.tasks as? DockTasks.Ready ?: return@update state
-            state.copy(tasks = DockTasks.Ready(ready.cards.filterNot { it.key in keys }))
+    /**
+     * Closes a task card (an app launched from the grid stays as a recent card) or, for a recent
+     * card, forgets the app.
+     */
+    fun close(card: DockCard) {
+        when (val state = card.state) {
+            is DockCardState.Task -> removeTasks(state.taskIds)
+            DockCardState.Recent -> forget(card.packageName)
         }
+    }
+
+    /** Closes the card's tasks and forgets the app, so it leaves the dock entirely. */
+    fun forgetCard(card: DockCard) {
+        (card.state as? DockCardState.Task)?.let { removeTasks(it.taskIds) }
+        forget(card.packageName)
+    }
+
+    /** Closes every task; recent cards stay. */
+    fun closeAll() {
+        removeTasks(tasks.filter { it.baseActivity !in HIDDEN_ACTIVITIES }.map { it.taskId })
+    }
+
+    private fun forget(packageName: String) {
+        val store = store ?: return
         viewModelScope.launch {
+            history = withContext(Dispatchers.IO) { store.update { Frecency.forget(it, packageName) } }
+            present()
+        }
+    }
+
+    /** Drops the tasks from the dock at once and removes them; the list is re-read if one fails. */
+    private fun removeTasks(taskIds: List<Int>) {
+        val ids = taskIds.toSet()
+        tasks = tasks.filterNot { it.taskId in ids }
+        viewModelScope.launch {
+            present()
             var failed = false
-            for (taskId in cards.flatMap { it.taskIds }) {
+            for (taskId in taskIds) {
                 try {
                     SystemdConnection.call(Methods.SystemdTaskRemove, TaskParams(taskId))
                 } catch (failure: RpcException) {
@@ -106,6 +162,100 @@ internal class DockViewModel(application: Application) : AndroidViewModel(applic
                 }
             }
             if (failed) refresh()
+        }
+    }
+
+    /**
+     * Folds the foreground switches since the last read into the history. Without them the dock
+     * still works on the stored history, so a failed read is logged and the cursor stays put.
+     */
+    private suspend fun readHistory(recent: List<RecentTask>): DockHistory {
+        val store = store ?: return DockHistory()
+        val stored = withContext(Dispatchers.IO) { store.read() }
+        val now = System.currentTimeMillis()
+        val params = ForegroundSwitchesParams(
+            since = stored.usageUntil ?: (now - Frecency.FORGET_AFTER_MS),
+            ignoredActivities = HIDDEN_ACTIVITIES.toList(),
+        )
+        val switches = try {
+            SystemdConnection.call(Methods.SystemdForegroundSwitches, params)
+        } catch (failure: RpcException) {
+            Log.w(TAG, "could not read foreground switches", failure)
+            null
+        }
+        val roots = recent.map { it.packageName }.toSet()
+        return withContext(Dispatchers.IO) {
+            store.update { history ->
+                val ingested = if (switches == null) {
+                    history
+                } else {
+                    Frecency.ingest(history, switches.until, switches.switches, roots)
+                }
+                Frecency.prune(ingested, now, ::isInstalled)
+            }
+        }
+    }
+
+    private suspend fun present() {
+        val input = DockInput(
+            tasks = tasks,
+            history = history,
+            now = System.currentTimeMillis(),
+            hiddenActivities = HIDDEN_ACTIVITIES,
+            appLabel = ::label,
+            installed = ::isInstalled,
+        )
+        val cards = withContext(Dispatchers.IO) { DockPresenter.present(input) }
+        mutableState.update { it.copy(tasks = DockTasks.Ready(cards)) }
+        loadThumbnails(cards)
+        loadIcons(cards)
+    }
+
+    /**
+     * Fetches the missing task snapshots in card order, one request at a time, and reads the kept
+     * screens of recent cards. The latest snapshot of a grid-launched app is kept for its recent
+     * card. A new presentation restarts the walk; cards that already have a thumbnail are skipped.
+     */
+    private fun loadThumbnails(cards: List<DockCard>) {
+        thumbnailJob?.cancel()
+        thumbnailJob = viewModelScope.launch {
+            val newestTask = tasks.groupBy { it.packageName }.mapValues { (_, group) ->
+                group.maxBy { it.lastActiveAt }.taskId
+            }
+            for (card in cards) {
+                if (card.key in mutableState.value.thumbnails) continue
+                val state = card.state
+                val jpeg = when {
+                    state is DockCardState.Task && !state.current -> taskThumbnail(state.taskIds.first())?.also {
+                        if (newestTask[card.packageName] == state.taskIds.first()) keepThumbnail(card.packageName, it)
+                    }
+                    state is DockCardState.Recent -> store?.let { withContext(Dispatchers.IO) { it.thumbnail(card.packageName) } }
+                    else -> null
+                } ?: continue
+                val bitmap = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) }
+                    ?: continue
+                mutableState.update { it.copy(thumbnails = it.thumbnails + (card.key to bitmap.asImageBitmap())) }
+            }
+        }
+    }
+
+    /** The task's snapshot, or null when the system kept none. */
+    private suspend fun taskThumbnail(taskId: Int): ByteArray? = try {
+        val reply = SystemdConnection.call(Methods.SystemdTaskThumbnail, TaskParams(taskId))
+        Base64.getDecoder().decode(reply.jpegBase64)
+    } catch (failure: RpcException) {
+        if (failure.code != ErrorCode.NOT_FOUND) Log.w(TAG, "could not read the snapshot of task $taskId", failure)
+        null
+    }
+
+    private suspend fun keepThumbnail(packageName: String, jpeg: ByteArray) {
+        val store = store ?: return
+        withContext(Dispatchers.IO) {
+            try {
+                store.keepThumbnail(packageName, jpeg)
+            } catch (failure: IOException) {
+                Log.w(TAG, "could not keep the thumbnail of $packageName", failure)
+            }
         }
     }
 
@@ -135,11 +285,22 @@ internal class DockViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    private fun applicationLabel(packageName: String): String = try {
-        val info = app.packageManager.getApplicationInfo(packageName, 0)
-        app.packageManager.getApplicationLabel(info).toString()
+    /** tekit's own tasks are its console, named as in the app grid. */
+    private fun label(packageName: String): String {
+        if (packageName == app.packageName) return app.getString(R.string.dock_console)
+        return try {
+            val info = app.packageManager.getApplicationInfo(packageName, 0)
+            app.packageManager.getApplicationLabel(info).toString()
+        } catch (failure: PackageManager.NameNotFoundException) {
+            packageName
+        }
+    }
+
+    private fun isInstalled(packageName: String): Boolean = try {
+        app.packageManager.getApplicationInfo(packageName, 0)
+        true
     } catch (failure: PackageManager.NameNotFoundException) {
-        packageName
+        false
     }
 
     private fun unavailableMessage(failure: RpcException): String = when (failure.code) {
@@ -149,7 +310,23 @@ internal class DockViewModel(application: Application) : AndroidViewModel(applic
 
     private companion object {
         const val TAG = "Dock"
+
+        /** Outlives the dock's window for writes that follow a launch. */
+        val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        /** The dock's own window: never a card, and its resumes are not app switches. */
+        val HIDDEN_ACTIVITIES = setOf(Endpoints.ASSISTANT_COMPONENT)
     }
 }
 
 internal fun iconKey(card: DockCard): String = card.component ?: card.packageName
+
+/** Opens an app's launcher entry in a new task; tekit's own entry is its console. */
+internal fun android.content.Context.launchPackage(packageName: String) {
+    val intent = if (packageName == this.packageName) {
+        Intent(this, MainActivity::class.java)
+    } else {
+        packageManager.getLaunchIntentForPackage(packageName) ?: return
+    }
+    startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+}

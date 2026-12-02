@@ -13,12 +13,23 @@
 - `AssistantActivity` 注册 `android.intent.action.ASSIST`、`exported=true`、`excludeFromRecents=true`。
 - teksystemd 启动时经 system Context 把 `Settings.Secure.assistant` 设为 `app.tekit/app.tekit.AssistantActivity`（失败只记录）。
 - `AssistantActivity` 使用透明窗口主题 `Theme.Tekit.Dock`、`taskAffinity=""`，盖在前台应用之上，不把 tekit 自己的任务带到前台；进出场动画由 Compose 自己完成。
-- 布局以平板（目标设备）为主：宽度不小于 600dp 时 dock 是悬浮面板，四周留边并避开系统栏，四角圆角，最宽 1280dp；更窄的屏幕上是贴边的底部面板。任务卡片宽度按卡片行高取竖向比例（120–220dp），平板一行能显示四张以上。
-- **dock（收起）**：占下半屏的圆角面板，背后是半透明遮罩（点遮罩或返回键关闭）。左侧是横向滚动的最近任务卡片：图标、标题（任务的 `TaskDescription` 标签，没有时用应用名）、应用名、运行状态点和"N 分钟前"，卡片底色取自任务的 primary color。点卡片切到该任务，点 × 或上滑关闭任务；标题栏有"全部清除"。右侧固定一块"全部应用"磁贴，显示四个应用图标预览。
-- **全部应用（展开）**：点磁贴后面板展开到全屏，显示搜索框和自适应列数的应用网格（PackageManager 的 launcher activity），第一项"tekit 控制台"打开 `MainActivity`；返回键先收起回 dock。
+- 布局以平板（目标设备）为主：宽度不小于 600dp 时 dock 是悬浮面板，四周留边并避开系统栏，四角圆角，最宽 1280dp；更窄的屏幕上是贴边的底部面板。卡片的缩略图区域保持屏幕宽高比（平板横屏时是横卡），卡片宽度由行高推出，至少 160dp、至多行宽的 90%。
+- **dock（收起）**：占屏高 60% 的圆角面板，背后是半透明遮罩（点遮罩或返回键关闭）。左侧是横向滚动的卡片，右侧固定一块"全部应用"磁贴，显示四个应用图标预览。卡片有两种：
+  - **任务卡**：一个系统最近任务。顶部是图标、标题（任务的 `TaskDescription` 标签，没有时用应用名）、应用名和 ×；中间是任务快照；底部是运行状态点和"N 分钟前"。点卡片切到该任务，点 × 或上滑关闭任务。dock 盖住的那个任务标"当前"，不显示快照（它的画面就在遮罩后面）。
+  - **最近应用卡**：从应用网格打开过、现在没有任务的应用。显示去色压暗的最后一张快照（没有时显示图标）和"未运行 · N 天前"。点卡片重新启动该应用，点 × 或上滑把它从列表移除。
+  - 长按卡片弹出菜单：关闭任务（仅任务卡）、从列表移除（关闭任务并忘掉该应用）、应用信息。标题栏的"关闭全部"关闭所有任务，最近应用卡保留。
+- **全部应用（展开）**：点磁贴后面板展开到全屏，显示搜索框和自适应列数的应用网格（PackageManager 的 launcher activity），第一项"tekit 控制台"打开 `MainActivity`；返回键先收起回 dock。从网格启动的应用（包括控制台）记为"从网格启动过"。
 - 最近任务来自 teksystemd：`systemd.recentTasks` 返回用户 0 的系统最近任务原始列表（最多 32 个，跳过应用已不存在的任务），`systemd.taskStart` 等同于在系统最近任务里点卡片（`startActivityFromRecents`），`systemd.taskRemove` 等同于划掉卡片（`removeTask`），对已不存在的任务同样返回成功。Android 9 走 `IActivityManager`，Android 10 起走 `IActivityTaskManager`；uid 1000 持有所需的 `REAL_GET_TASKS`、`START_TASKS_FROM_RECENTS`、`REMOVE_TASKS`。teksystemd 未连接时 dock 显示提示，应用网格照常可用。
 - 任务被系统在列表读取之后移除时，点卡片会按包名重新启动该应用。
-- 展示层：`DockPresenter` 先去掉 tekit 自己的任务，再按包名分组，对每个包调用 `presentPackage` 生成卡片，最后按最近使用时间排序。默认每个任务一张卡；一张 `DockCard` 可以对应多个 taskId（点击切到第一个，关闭会移除全部）。以后的应用适配（隐藏某应用的琐碎 activity、把 WPS 的多个文档合成一张卡等）只替换对应包的 `presentPackage`，不改 daemon 接口。
+- 快照：`systemd.taskThumbnail` 读系统 TaskSnapshotPersister 在任务离开屏幕时写下的 `/data/system_ce/0/snapshots/<taskId>_reduced.jpg`（属主 system，uid 1000 直接读），缩到最长边 960、JPEG 质量 85，以 base64 放进 JSON 回复；没有快照时返回 `NOT_FOUND`。不用 `getTaskSnapshot`：它返回的 `GraphicBuffer` 在 `app_process` 里没有 GPU 上下文可回读。App 按卡片顺序逐个请求，避免多个回复同时占用 binder 缓冲区；每个从网格启动过的包，最新任务的快照另存一份，供它变成最近应用卡后显示。
+- 使用记录：`systemd.foregroundSwitches` 用 system Context 的 `UsageStatsManager.queryEvents` 读用户 0 的 activity resume 事件（uid 1000 不需要 `PACKAGE_USAGE_STATS`），跳过调用方给出的 activity（dock 自己），把连续同包的 resume 合并成一次切换，返回窗口内最新的至多 2000 次切换和窗口终点。
+- 排序（`DockPresenter`，纯函数）：
+  1. 去掉 dock 自己的任务（`AssistantActivity`）；控制台（`MainActivity`）的任务照常显示，标题是"tekit 控制台"。
+  2. 按包名分组，对每个包调用 `presentPackage` 生成任务卡。默认每个任务一张卡；一张卡可以对应多个 taskId（点击切到第一个，关闭会移除全部）。以后的应用适配（隐藏某应用的琐碎 activity、把 WPS 的多个文档合成一张卡等）只替换对应包的 `presentPackage`，不改 daemon 接口。
+  3. 最近活跃的任务若是当前前台包（最后一次切换的包）所在的任务（根包或顶层 activity 的包是它），它排第一并标"当前"；接着是除它之外最近活跃的任务，保证切回上一个应用总在同一位置。dock 从桌面打开时没有"当前"，最近活跃的任务排第一。
+  4. 其余任务卡与最近应用卡（最多 12 张）按包的 frecency 从高到低排，同包相邻，同分按最近活跃时间。
+- frecency（`Frecency`）：每次使用加 1，分数每 3 天减半。每次打开 dock 时，App 把上次读到的位置之后的切换并入历史；一次切换只有在它的包是某个最近任务的根包时才算使用，所以别的应用在自己任务里拉起的界面（文件选择器、分享目标、登录页）不算被拉起应用的使用。13 天没用（单次使用衰减到 0.05 以下）或已卸载的包被遗忘；首次读取窗口也是最近 13 天。从网格启动只标记"从网格启动过"，不额外加分，使用次数只来自 UsageStats。
+- 历史存在 App 的 credential-encrypted 存储 `files/dock/history.json`（版本化记录，见 [升级与迁移契约](upgrade.md#版本化记录)），保存的快照在 `files/dock/thumbs/<包名>.jpg`；只保留仍"从网格启动过"的包的快照。解锁前 dock 只显示任务，不读写历史。
 - App 没有 launcher activity；`MainActivity` 只保留 APK `ACTION_VIEW` 安装入口。
 
 ## 自身隐藏

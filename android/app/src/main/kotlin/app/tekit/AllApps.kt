@@ -91,15 +91,6 @@ private inline fun runCatchingIcon(load: () -> ImageBitmap): ImageBitmap? = try 
     null
 }
 
-internal fun Context.launch(app: LauncherApp) {
-    val intent = if (app.own) {
-        Intent(this, MainActivity::class.java)
-    } else {
-        packageManager.getLaunchIntentForPackage(app.packageName) ?: return
-    }
-    startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-}
-
 @Composable
 internal fun AllAppsPanel(apps: List<LauncherApp>?, onBack: () -> Unit, onLaunch: (LauncherApp) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }

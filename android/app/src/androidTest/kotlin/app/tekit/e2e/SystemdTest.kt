@@ -1,18 +1,22 @@
 package app.tekit.e2e
 
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.os.Process
 import android.provider.Settings
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.ForegroundSwitchesParams
 import app.tekit.protocol.Methods
 import app.tekit.protocol.Role
 import app.tekit.protocol.RecentTask
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.TaskParams
+import app.tekit.protocol.TaskThumbnail
 import app.tekit.SystemdConnection
 import java.io.File
 import java.io.IOException
+import java.util.Base64
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -69,6 +73,7 @@ class SystemdTest {
     @Test
     fun systemd13RecentTasksFollowTheSystem() = runBlocking {
         awaitSystemdStatus()
+        val startedAt = System.currentTimeMillis()
         appContext.startActivity(
             Intent(Settings.ACTION_SETTINGS)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK),
@@ -80,6 +85,50 @@ class SystemdTest {
 
         SystemdConnection.call(Methods.SystemdTaskStart, TaskParams(task.taskId))
         evidence("systemd.taskStart brought task ${task.taskId} to the front")
+
+        // Leaving the task makes the system snapshot it; the persister writes the file shortly after.
+        appContext.startActivity(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        val thumbnail = withTimeoutOrNull(10_000) {
+            var reply: TaskThumbnail? = null
+            while (reply == null) {
+                reply = try {
+                    SystemdConnection.call(Methods.SystemdTaskThumbnail, TaskParams(task.taskId))
+                } catch (failure: RpcException) {
+                    if (failure.code != ErrorCode.NOT_FOUND) throw failure
+                    delay(300)
+                    null
+                }
+            }
+            reply
+        } ?: error("task ${task.taskId} never got a snapshot")
+        val jpeg = Base64.getDecoder().decode(thumbnail.jpegBase64)
+        val bitmap = checkNotNull(BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)) { "the thumbnail must be a JPEG" }
+        assertTrue(maxOf(bitmap.width, bitmap.height) <= 960)
+        evidence("task ${task.taskId} thumbnail ${bitmap.width}x${bitmap.height}, ${jpeg.size} bytes")
+        val missing = try {
+            SystemdConnection.call(Methods.SystemdTaskThumbnail, TaskParams(Int.MAX_VALUE))
+            null
+        } catch (failure: RpcException) {
+            failure.code
+        }
+        assertEquals(ErrorCode.NOT_FOUND, missing)
+
+        val switches = SystemdConnection.call(
+            Methods.SystemdForegroundSwitches,
+            ForegroundSwitchesParams(since = startedAt, ignoredActivities = emptyList()),
+        )
+        assertTrue("the window ends now", switches.until >= task.lastActiveAt)
+        assertTrue(
+            "the settings resume must be a switch: ${switches.switches}",
+            switches.switches.any { it.packageName == SETTINGS_PACKAGE && it.at >= startedAt },
+        )
+        assertTrue(
+            "consecutive switches name different packages",
+            switches.switches.zipWithNext().all { (a, b) -> a.packageName != b.packageName },
+        )
+        evidence("foreground switches since the test began: ${switches.switches.map { it.packageName }}")
 
         SystemdConnection.call(Methods.SystemdTaskRemove, TaskParams(task.taskId))
         val gone = withTimeoutOrNull(10_000) {
