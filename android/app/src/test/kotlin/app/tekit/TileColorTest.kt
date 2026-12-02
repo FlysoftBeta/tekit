@@ -28,12 +28,6 @@ class TileColorTest {
     }
 
     @Test
-    fun `a thumbnail's brightness picks the tone`() {
-        assertEquals(false, TileColor.isDark(IntArray(10) { white }))
-        assertEquals(true, TileColor.isDark(IntArray(10) { 0xFF101010.toInt() }))
-    }
-
-    @Test
     fun `text on a tile keeps a 7 to 1 contrast`() {
         for (seed in listOf(red, blue, 0xFFFFEB3B.toInt(), TileColor.NEUTRAL)) {
             for (dark in listOf(true, false)) {

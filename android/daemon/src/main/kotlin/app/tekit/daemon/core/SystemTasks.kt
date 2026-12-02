@@ -3,9 +3,8 @@ package app.tekit.daemon.core
 import android.app.ActivityManager
 import android.app.IActivityManager
 import android.app.IActivityTaskManager
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.os.ServiceManager
 import android.os.SystemClock
@@ -13,13 +12,8 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RecentTask
 import app.tekit.protocol.RpcException
-import app.tekit.protocol.TaskThumbnail
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
-import java.io.IOException
-import java.util.Base64
-import kotlin.math.roundToInt
 
 /**
  * The system recents list, read and driven the way SystemUI does it. Android 9 keeps the task
@@ -69,38 +63,18 @@ internal object SystemTasks {
     }
 
     /**
-     * Reads the reduced snapshot the system's TaskSnapshotPersister wrote when the task last left
-     * the screen (`/data/system_ce/<user>/snapshots/<id>_reduced.jpg`, owned by system), and scales
-     * it so the reply stays small. Reading the file avoids the GraphicBuffer that
-     * `getTaskSnapshot` returns, which this process cannot read back without a GPU context.
+     * Opens the reduced snapshot the system's TaskSnapshotPersister wrote when the task last left
+     * the screen (`/data/system_ce/<user>/snapshots/<id>_reduced.jpg`, owned by system). Reading
+     * the file avoids the GraphicBuffer that `getTaskSnapshot` returns, which this process cannot
+     * read back without a GPU context.
      */
-    fun thumbnail(taskId: Int): TaskThumbnail {
+    fun openSnapshot(taskId: Int): ParcelFileDescriptor {
         val file = File(SNAPSHOT_DIRECTORY, "${taskId}_reduced.jpg")
-        val bytes = try {
-            file.readBytes()
+        return try {
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         } catch (failure: FileNotFoundException) {
             throw RpcException(ErrorCode.NOT_FOUND, "task $taskId has no snapshot", failure)
-        } catch (failure: IOException) {
-            throw RpcException(ErrorCode.IO_ERROR, "could not read $file: ${failure.message}", failure)
         }
-        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            ?: throw RpcException(ErrorCode.INTERNAL, "$file is not a decodable image")
-        val scale = minOf(1f, THUMBNAIL_MAX_SIDE.toFloat() / maxOf(decoded.width, decoded.height))
-        val scaled = if (scale < 1f) {
-            Bitmap.createScaledBitmap(
-                decoded,
-                (decoded.width * scale).roundToInt().coerceAtLeast(1),
-                (decoded.height * scale).roundToInt().coerceAtLeast(1),
-                true,
-            )
-        } else {
-            decoded
-        }
-        val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, THUMBNAIL_QUALITY, out)
-        if (scaled !== decoded) scaled.recycle()
-        decoded.recycle()
-        return TaskThumbnail(Base64.getEncoder().encodeToString(out.toByteArray()))
     }
 
     @Suppress("DEPRECATION")
@@ -156,10 +130,6 @@ internal object SystemTasks {
     private const val MAX_TASKS = 32
 
     private val SNAPSHOT_DIRECTORY = File("/data/system_ce/${Endpoints.USER_ID}/snapshots")
-
-    /** Longest side of a returned thumbnail; enough for a dock card at tablet density. */
-    private const val THUMBNAIL_MAX_SIDE = 960
-    private const val THUMBNAIL_QUALITY = 85
 
     /** ActivityManager.RECENT_IGNORE_UNAVAILABLE: skip tasks whose app is gone. */
     private const val RECENT_IGNORE_UNAVAILABLE = 0x0002

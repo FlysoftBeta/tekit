@@ -18,9 +18,9 @@ internal data class DockCard(
     val state: DockCardState,
 )
 
-/** The most recent tasks, the covered one first, and every other card by frecency. */
-internal data class DockBoard(val recent: List<DockCard>, val others: List<DockCard>) {
-    val cards: List<DockCard> get() = recent + others
+/** The task to go back to, and every other card by last use. The covered task is not a card. */
+internal data class DockBoard(val previous: DockCard?, val others: List<DockCard>) {
+    val cards: List<DockCard> get() = listOfNotNull(previous) + others
 }
 
 internal sealed interface DockCardState {
@@ -32,8 +32,6 @@ internal sealed interface DockCardState {
         val taskIds: List<Int>,
         /** The task has a live process; false for tasks restored from disk. */
         val running: Boolean,
-        /** The task the dock is drawn over. */
-        val current: Boolean,
     ) : DockCardState
 
     /** An app launched from the app grid that has no task now; tapping launches it again. */
@@ -52,18 +50,15 @@ internal data class DockInput(
 )
 
 /**
- * Turns recent tasks and the use history into dock cards. The most recent tasks, the one the
- * dock covers first, keep fixed places, so going back is always one tap in the same spot; every
- * other card follows its package's frecency, which keeps the order stable between openings.
+ * Turns recent tasks and the use history into dock cards. The task the dock covers is left out;
+ * the most recent of the others keeps a fixed place, so going back is always one tap in the same
+ * spot, and the rest follow their last use.
  *
  * Task presentation is split per package so an app adaptation (hiding an app's trivial
  * activities, merging its documents into one card) only has to replace [presentPackage].
  */
 internal object DockPresenter {
     const val MAX_RECENT_CARDS = 12
-
-    /** Tasks with a fixed place. */
-    const val RECENT_TASKS = 3
 
     fun present(input: DockInput): DockBoard {
         val scores = input.history.packages.associate { it.packageName to Frecency.score(it, input.now) }
@@ -80,12 +75,7 @@ internal object DockPresenter {
         }
         val firstTop = firstTask?.let { it.topActivity?.substringBefore('/') ?: it.packageName }
         val covered = first != null && input.history.foreground.let { it == first.packageName || it == firstTop }
-        val current = first?.takeIf { covered }?.let { card ->
-            card.copy(state = (card.state as DockCardState.Task).copy(current = true))
-        }
-        val head = listOfNotNull(current) +
-            byRecency.drop(if (current != null) 1 else 0).take(RECENT_TASKS - if (current != null) 1 else 0)
-        val headKeys = head.map { it.key }.toSet()
+        val shown = if (covered) byRecency.drop(1) else byRecency
         val taskPackages = byRecency.map { it.packageName }.toSet()
         val recent = input.history.packages
             .filter { it.fromDrawer && it.packageName !in taskPackages && input.installed(it.packageName) }
@@ -103,15 +93,8 @@ internal object DockPresenter {
                     state = DockCardState.Recent,
                 )
             }
-        val rest = byRecency.filter { it.key !in headKeys } + recent
-        val latest = rest.groupBy { it.packageName }.mapValues { (_, cards) -> cards.maxOf { it.lastActiveAt } }
-        val others = rest.sortedWith(
-            compareByDescending<DockCard> { it.score }
-                .thenByDescending { latest.getValue(it.packageName) }
-                .thenBy { it.packageName }
-                .thenByDescending { it.lastActiveAt },
-        )
-        return DockBoard(head, others)
+        val others = (shown.drop(1) + recent).sortedByDescending { it.lastActiveAt }
+        return DockBoard(shown.firstOrNull(), others)
     }
 
     /** Default presentation: every task is its own card. */
@@ -129,7 +112,7 @@ internal object DockPresenter {
             subtitle = appLabel.takeIf { it != title },
             lastActiveAt = task.lastActiveAt,
             score = score,
-            state = DockCardState.Task(listOf(task.taskId), running = task.running, current = false),
+            state = DockCardState.Task(listOf(task.taskId), running = task.running),
         )
     }
 }

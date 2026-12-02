@@ -2,6 +2,7 @@ package app.tekit.e2e
 
 import android.content.Intent
 import android.graphics.BitmapFactory
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.provider.Settings
 import app.tekit.protocol.DisplayBaselineParams
@@ -15,11 +16,9 @@ import app.tekit.protocol.Role
 import app.tekit.protocol.RecentTask
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.TaskParams
-import app.tekit.protocol.TaskThumbnail
 import app.tekit.SystemdConnection
 import java.io.File
 import java.io.IOException
-import java.util.Base64
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -89,15 +88,17 @@ class SystemdTest {
         SystemdConnection.call(Methods.SystemdTaskStart, TaskParams(task.taskId))
         evidence("systemd.taskStart brought task ${task.taskId} to the front")
 
-        // Leaving the task makes the system snapshot it; the persister writes the file shortly after.
+        // Leaving the task makes the system snapshot it, if it has been drawn; the persister writes the
+        // file shortly after.
+        delay(3_000)
         appContext.startActivity(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
         val thumbnail = withTimeoutOrNull(10_000) {
-            var reply: TaskThumbnail? = null
+            var reply: ParcelFileDescriptor? = null
             while (reply == null) {
                 reply = try {
-                    SystemdConnection.call(Methods.SystemdTaskThumbnail, TaskParams(task.taskId))
+                    SystemdConnection.openTaskSnapshot(task.taskId)
                 } catch (failure: RpcException) {
                     if (failure.code != ErrorCode.NOT_FOUND) throw failure
                     delay(300)
@@ -106,12 +107,11 @@ class SystemdTest {
             }
             reply
         } ?: error("task ${task.taskId} never got a snapshot")
-        val jpeg = Base64.getDecoder().decode(thumbnail.jpegBase64)
+        val jpeg = ParcelFileDescriptor.AutoCloseInputStream(thumbnail).use { it.readBytes() }
         val bitmap = checkNotNull(BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)) { "the thumbnail must be a JPEG" }
-        assertTrue(maxOf(bitmap.width, bitmap.height) <= 960)
         evidence("task ${task.taskId} thumbnail ${bitmap.width}x${bitmap.height}, ${jpeg.size} bytes")
         val missing = try {
-            SystemdConnection.call(Methods.SystemdTaskThumbnail, TaskParams(Int.MAX_VALUE))
+            SystemdConnection.openTaskSnapshot(Int.MAX_VALUE).close()
             null
         } catch (failure: RpcException) {
             failure.code

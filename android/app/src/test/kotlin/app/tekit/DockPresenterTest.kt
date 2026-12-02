@@ -27,7 +27,7 @@ class DockPresenterTest {
 
     private val labels = mapOf("com.a" to "Alpha", "com.b" to "Beta", "com.c" to "Gamma", "com.d" to "Delta")
 
-    private fun present(
+    private fun board(
         tasks: List<RecentTask>,
         history: DockHistory = DockHistory(),
         installed: (String) -> Boolean = { true },
@@ -40,29 +40,33 @@ class DockPresenterTest {
             appLabel = { labels[it] ?: it },
             installed = installed,
         ),
-    ).cards
+    )
+
+    private fun present(
+        tasks: List<RecentTask>,
+        history: DockHistory = DockHistory(),
+        installed: (String) -> Boolean = { true },
+    ) = board(tasks, history, installed).cards
 
     private val List<DockCard>.keys get() = map { it.key }
 
     @Test
-    fun `the covered task and the two before it lead, frecency orders the rest`() {
-        val cards = present(
+    fun `the covered task is left out, the one before it is previous and the rest follow their last use`() {
+        val board = board(
             listOf(
-                task(1, "com.a", at = now - 1000),
-                task(2, "com.b", at = now - 2000),
                 task(3, "com.c", at = now - 3000),
+                task(1, "com.a", at = now - 1000),
                 task(4, "com.d", at = now - 4000),
-                task(5, "com.e", at = now - 5000),
+                task(2, "com.b", at = now - 2000),
             ),
-            DockHistory(foreground = "com.a", packages = listOf(use("com.d", 1.0), use("com.e", 5.0))),
+            DockHistory(foreground = "com.a", packages = listOf(use("com.d", 5.0), use("com.c", 1.0))),
         )
-        assertEquals(listOf("task-1", "task-2", "task-3", "task-5", "task-4"), cards.keys)
-        assertTrue((cards[0].state as DockCardState.Task).current)
-        assertTrue(cards.drop(1).none { (it.state as DockCardState.Task).current })
+        assertEquals("task-2", board.previous?.key)
+        assertEquals(listOf("task-3", "task-4"), board.others.keys)
     }
 
     @Test
-    fun `a task covered by another app's activity is still current`() {
+    fun `a task covered by another app's activity is left out`() {
         val cards = present(
             listOf(
                 task(1, "com.a", at = now - 1000).copy(topActivity = "com.signin/com.signin.Page"),
@@ -70,35 +74,36 @@ class DockPresenterTest {
             ),
             DockHistory(foreground = "com.signin"),
         )
-        assertTrue((cards[0].state as DockCardState.Task).current)
+        assertEquals(listOf("task-2"), cards.keys)
     }
 
     @Test
-    fun `without a covered task the most recent task leads`() {
-        val cards = present(
-            listOf(task(1, "com.a", at = now - 1000), task(2, "com.b", at = now - 2000), task(3, "com.c", at = now - 3000)),
-            DockHistory(foreground = "com.launcher", packages = listOf(use("com.c", 2.0))),
-        )
-        assertEquals(listOf("task-1", "task-2", "task-3"), cards.keys)
-        assertTrue(cards.none { (it.state as DockCardState.Task).current })
-    }
-
-    @Test
-    fun `grid-launched apps without tasks become recent cards ranked with the tasks`() {
-        val cards = present(
+    fun `without a covered task the most recent task is previous`() {
+        val board = board(
             listOf(task(1, "com.a", at = now - 1000), task(2, "com.b", at = now - 2000)),
+            DockHistory(foreground = "com.launcher"),
+        )
+        assertEquals("task-1", board.previous?.key)
+        assertEquals(listOf("task-2"), board.others.keys)
+    }
+
+    @Test
+    fun `grid-launched apps without tasks become recent cards among the tasks`() {
+        val board = board(
+            listOf(task(1, "com.a", at = now - 1000), task(2, "com.b", at = now - 2000), task(3, "com.e", at = now - 9000)),
             DockHistory(
                 foreground = "com.a",
                 packages = listOf(
-                    use("com.b", 1.0, fromDrawer = true),
-                    use("com.c", 3.0, fromDrawer = true),
+                    use("com.a", 1.0, fromDrawer = true),
+                    use("com.c", 3.0, fromDrawer = true, at = now - 5000),
                     use("com.d", 9.0),
                 ),
             ),
         )
-        assertEquals(listOf("task-1", "task-2", "app-com.c"), cards.keys)
-        assertEquals(DockCardState.Recent, cards[2].state)
-        assertEquals("Gamma", cards[2].title)
+        assertEquals("task-2", board.previous?.key)
+        assertEquals(listOf("app-com.c", "task-3"), board.others.keys)
+        assertEquals(DockCardState.Recent, board.others[0].state)
+        assertEquals("Gamma", board.others[0].title)
     }
 
     @Test

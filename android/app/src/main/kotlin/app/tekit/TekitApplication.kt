@@ -12,8 +12,9 @@ class TekitApplication : Application() {
         if (getProcessName() != packageName) return
         ProductRuntime.start(this)
         // onCreate runs on every process start, whatever component triggered it, so this is the one
-        // place both background tracks need to be armed: the VPN bring-up and the activation monitor.
+        // place to arm the background tracks: the VPN bring-up, the activation monitor and the dock.
         StartupCoordinator.start(this)
         ActivationMonitor.start(this)
+        DockController.start(this)
     }
 }

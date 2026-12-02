@@ -138,7 +138,7 @@ internal object Frecency {
 /**
  * Owns `files/dock/history.json` and the per-package card thumbnails beside it, all in
  * credential-encrypted storage: they record what the user did and show their screens, and the dock
- * reads them only after unlock. Every read-modify-write in the process holds one lock.
+ * reads them only after unlock. [DockController] owns the history in memory and saves each change.
  *
  * A file that cannot be decoded is moved to `files/dock/backup/history.json.corrupt-<time>` and
  * the dock starts from an empty history.
@@ -150,30 +150,17 @@ internal class DockHistoryStore(context: Context) {
 
     fun read(): DockHistory = synchronized(LOCK) { readLocked() }
 
-    fun update(transform: (DockHistory) -> DockHistory): DockHistory = synchronized(LOCK) {
-        val updated = transform(readLocked()).copy(version = DockHistory.VERSION)
-        write(updated)
-        val kept = updated.packages.filter { it.fromDrawer }.map { thumbnailName(it.packageName) }.toSet()
+    fun save(history: DockHistory) = synchronized(LOCK) {
+        write(history)
+        val kept = history.packages.filter { it.fromDrawer }.map { thumbnailName(it.packageName) }.toSet()
         thumbnails.listFiles()?.filter { it.name !in kept }?.forEach { it.delete() }
-        updated
     }
 
-    /** The last screen of [packageName]'s most recent task, for its card once the task is gone. */
-    fun thumbnail(packageName: String): ByteArray? = synchronized(LOCK) {
-        val file = thumbnails.resolve(thumbnailName(packageName))
-        if (!file.isFile) return null
-        try {
-            file.readBytes()
-        } catch (failure: IOException) {
-            Log.w(TAG, "could not read $file", failure)
-            null
-        }
-    }
+    /** Where the last screen of [packageName]'s most recent task is kept for its recent card. */
+    fun thumbnail(packageName: String): File = thumbnails.resolve(thumbnailName(packageName))
 
-    /** Keeps [jpeg] for [packageName] if the package is offered after its tasks end. */
     fun keepThumbnail(packageName: String, jpeg: ByteArray) = synchronized(LOCK) {
-        if (readLocked().packages.none { it.packageName == packageName && it.fromDrawer }) return
-        writeAtomically(thumbnails.resolve(thumbnailName(packageName)), jpeg)
+        writeAtomically(thumbnail(packageName), jpeg)
     }
 
     private fun readLocked(): DockHistory {

@@ -2,6 +2,7 @@ package app.tekit
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import kotlin.random.Random
 import org.junit.Test
 
 class TileLayoutTest {
@@ -16,54 +17,67 @@ class TileLayoutTest {
         state = DockCardState.Recent,
     )
 
-    private val recent = listOf(card("r1"), card("r2"), card("r3"))
-
-    private fun List<PlacedTile>.of(key: String) = single { it.card.key == key }
+    private fun assertFilled(grid: TileGrid, cards: List<DockCard>) {
+        assertEquals(cards.map { it.key }.toSet(), grid.tiles.map { it.card.key }.toSet())
+        assertEquals(cards.size, grid.tiles.size)
+        val cells = mutableSetOf<Pair<Int, Int>>()
+        for (tile in grid.tiles) {
+            for (column in tile.column until tile.column + tile.size.columns) {
+                for (row in tile.row until tile.row + tile.size.rows) {
+                    assertTrue(column < grid.columns * 2 && row < grid.rows * 2)
+                    assertTrue("overlap at $column,$row", cells.add(column to row))
+                }
+            }
+        }
+        assertEquals("the grid has a hole", grid.columns * 2 * grid.rows * 2, cells.size)
+    }
 
     @Test
-    fun `recent tasks fill the bottom left whatever the others are`() {
-        for (others in listOf(emptyList(), (1..30).map { card("o$it", 31.0 - it) })) {
-            for (rows in 1..3) {
-                val tiles = TileLayout.arrange(DockBoard(recent, others), rows)
-                recent.forEachIndexed { index, card ->
-                    assertEquals(PlacedTile(card, TileSize.MEDIUM, index * 2, rows * 2 - 2), tiles.of(card.key))
+    fun `tiles fill the whole grid whatever their number and scores`() {
+        val random = Random(1)
+        for (count in 1..40) {
+            repeat(20) { round ->
+                val cards = (1..count).map { index ->
+                    val score = if (round == 0) 0.0 else Math.pow(random.nextDouble(), round / 2.0) * 30
+                    card("c$index", score, packageName = if (round % 3 == 1) "p${index / 2}" else "c$index")
                 }
+                for (rows in 1..3) assertFilled(TileLayout.arrange(cards, rows), cards)
             }
         }
     }
 
     @Test
-    fun `tiles never overlap and stay inside the rows`() {
-        val others = (1..30).map { card("o$it", 1000.0 / (it * it)) } +
-            listOf(card("d1", 0.5, "docs"), card("d2", 0.5, "docs"))
-        for (rows in 1..3) {
-            val cells = mutableSetOf<Pair<Int, Int>>()
-            for (tile in TileLayout.arrange(DockBoard(recent, others), rows)) {
-                assertTrue(tile.row + tile.size.rows <= rows * 2)
-                for (column in tile.column until tile.column + tile.size.columns) {
-                    for (row in tile.row until tile.row + tile.size.rows) assertTrue(cells.add(column to row))
-                }
-            }
-        }
+    fun `cards keep their order from the left`() {
+        val cards = (1..6).map { card("c$it") }
+        val grid = TileLayout.arrange(cards, 2)
+        assertEquals(3, grid.columns)
+        assertEquals(cards.map { it.key }, grid.tiles.sortedBy { it.column * 10 + it.row }.map { it.card.key })
     }
 
     @Test
-    fun `frecency decides the size`() {
-        val others = listOf(card("a", 10.0), card("b", 4.0), card("c", 1.0), card("d", 0.0))
-        val tiles = TileLayout.arrange(DockBoard(recent, others), 2)
-        assertEquals(PlacedTile(others[0], TileSize.WIDE, 0, 0), tiles.of("a"))
-        assertEquals(PlacedTile(others[1], TileSize.MEDIUM, 4, 0), tiles.of("b"))
-        assertEquals(PlacedTile(others[2], TileSize.SMALL, 6, 0), tiles.of("c"))
-        assertEquals(PlacedTile(others[3], TileSize.SMALL, 7, 0), tiles.of("d"))
+    fun `frecency decides the size, not the place`() {
+        val cards = listOf(card("s1", 0.1), card("m", 4.0), card("s2"), card("w", 10.0), card("s3"), card("s4"))
+        val tiles = TileLayout.arrange(cards, 1).tiles.associateBy { it.card.key }
+        assertEquals(PlacedTile(cards[0], TileSize.SMALL, 0, 0), tiles["s1"])
+        assertEquals(PlacedTile(cards[1], TileSize.MEDIUM, 2, 0), tiles["m"])
+        assertEquals(PlacedTile(cards[3], TileSize.WIDE, 4, 0), tiles["w"])
+        assertEquals(PlacedTile(cards[5], TileSize.SMALL, 1, 1), tiles["s4"])
+    }
+
+    @Test
+    fun `small tiles come in fours`() {
+        val cards = listOf(card("top", 10.0), card("a", 0.4), card("b", 0.3), card("c", 0.2), card("d", 0.1), card("e"))
+        val sizes = TileLayout.arrange(cards, 1).tiles.associate { it.card.key to it.size }
+        assertEquals(TileSize.MEDIUM, sizes["a"])
+        assertEquals(4, sizes.values.count { it == TileSize.SMALL })
     }
 
     @Test
     fun `without use data and for several tasks of one app tiles are medium`() {
-        val unused = TileLayout.arrange(DockBoard(emptyList(), listOf(card("a"), card("b"))), 2)
-        assertTrue(unused.all { it.size == TileSize.MEDIUM })
+        assertTrue(TileLayout.arrange(listOf(card("a"), card("b")), 2).tiles.all { it.size == TileSize.MEDIUM })
         val documents = listOf(card("top", 10.0), card("d1", 0.1, "docs"), card("d2", 0.1, "docs"))
-        val tiles = TileLayout.arrange(DockBoard(emptyList(), documents), 2)
-        assertEquals(TileSize.MEDIUM, tiles.of("d1").size)
-        assertEquals(TileSize.MEDIUM, tiles.of("d2").size)
+        val sizes = TileLayout.arrange(documents, 1).tiles.associate { it.card.key to it.size }
+        assertEquals(TileSize.MEDIUM, sizes["d1"])
+        assertEquals(TileSize.MEDIUM, sizes["d2"])
     }
 }

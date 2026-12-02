@@ -16,6 +16,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -42,7 +43,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -51,7 +51,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -64,17 +63,15 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -85,17 +82,20 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * The dock: a panel over the current app. Collapsed it is a few rows of task tiles
- * and an all-apps tile on the right; the tile expands it to the full-height app grid. Tablets (the
+ * The dock: a panel over the current app. Collapsed it is the previous task and one to
+ * three rows of task tiles, and an all-apps tile on the right; the tile expands it to the full-height app grid. Tablets (the
  * target device) get a floating panel, narrow screens an edge-to-edge bottom sheet.
  */
 @Composable
@@ -103,7 +103,12 @@ internal fun DockScreen(state: DockUiState, actions: DockActions) {
     var visible by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(Unit) { visible = true }
+    val currentTasks by rememberUpdatedState(state.tasks)
+    // The panel slides in at its final size; a slow daemon does not hold it back for long.
+    LaunchedEffect(Unit) {
+        withTimeoutOrNull(PREPARE_MS) { snapshotFlow { currentTasks }.first { it !is DockTasks.Loading } }
+        visible = !leaving
+    }
     LaunchedEffect(leaving) {
         if (leaving) {
             visible = false
@@ -145,21 +150,35 @@ internal fun DockScreen(state: DockUiState, actions: DockActions) {
             // A narrow panel pads itself for the navigation bar.
             val inset = if (floating) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             val chrome = HANDLE_HEIGHT + PANEL_BOTTOM + inset
-            val blockRows = ((maxHeight * COLLAPSED_FRACTION - chrome + TILE_GAP) / (BLOCK + TILE_GAP))
+            val maxRows = ((maxHeight * COLLAPSED_FRACTION - chrome + TILE_GAP) / (BLOCK + TILE_GAP))
                 .toInt().coerceIn(1, MAX_BLOCK_ROWS)
-            val collapsedHeight = minOf(maxHeight, chrome + blockSpan(blockRows * 2))
+            val panelWidth = minOf(maxWidth, MAX_PANEL_WIDTH)
+            val padding = if (floating) FLOATING_PADDING else NARROW_PADDING
+            val sideWidth = if (floating) 88.dp else 76.dp
+            val board = (state.tasks as? DockTasks.Ready)?.board
+            val contentWidth = panelWidth - padding * 2 - sideWidth - SIDE_GAP
+            val layout = remember(board, contentWidth, maxRows, floating) {
+                board?.let { DockLayout.of(it, contentWidth, maxRows, floating) }
+            }
+            val collapsedWidth = when {
+                !floating -> maxWidth
+                layout == null || board?.cards.isNullOrEmpty() -> minOf(panelWidth, MESSAGE_PANEL_WIDTH)
+                else -> panelWidth - (contentWidth - layout.width).coerceAtLeast(0.dp)
+            }
+            val collapsedHeight = minOf(maxHeight, chrome + blockSpan((layout?.grid?.rows ?: 1) * 2))
             AnimatedVisibility(
                 visible = visible,
                 enter = slideInVertically(tween(260)) { it } + fadeIn(tween(200)),
                 exit = slideOutVertically(tween(EXIT_MS)) { it } + fadeOut(tween(EXIT_MS)),
             ) {
+                val shownWidth by animateDpAsState(collapsedWidth, label = "dock-width")
+                val shownHeight by animateDpAsState(collapsedHeight, label = "dock-height")
                 DockPanel(
                     floating = floating,
                     expanded = expanded,
                     modifier = Modifier
-                        .widthIn(max = MAX_PANEL_WIDTH)
-                        .fillMaxWidth()
-                        .height(lerp(collapsedHeight, maxHeight, expansion)),
+                        .width(lerp(shownWidth, panelWidth, expansion))
+                        .height(lerp(shownHeight, maxHeight, expansion)),
                 ) {
                     AnimatedContent(
                         targetState = expanded,
@@ -177,8 +196,8 @@ internal fun DockScreen(state: DockUiState, actions: DockActions) {
                             RecentPanel(
                                 state = state,
                                 actions = actions,
-                                blockRows = blockRows,
-                                tileWidth = if (floating) 88.dp else 76.dp,
+                                layout = layout,
+                                sideWidth = sideWidth,
                                 onAllApps = { expanded = true },
                             )
                         }
@@ -219,7 +238,7 @@ private fun DockPanel(
         shadowElevation = 16.dp,
     ) {
         Column(
-            insets.padding(horizontal = if (floating) 24.dp else 16.dp),
+            insets.padding(horizontal = if (floating) FLOATING_PADDING else NARROW_PADDING),
         ) {
             Handle()
             content()
@@ -235,7 +254,7 @@ internal interface DockActions {
     /** Closes the card's tasks and forgets its app. */
     fun forget(card: DockCard)
     fun appInfo(packageName: String)
-    /** Closes every task; recent cards stay. */
+    /** Closes every task the dock shows; recent cards stay. */
     fun closeAll()
     fun launch(app: LauncherApp)
     fun setPinned(app: LauncherApp, pinned: Boolean)
@@ -263,16 +282,33 @@ private fun Handle() {
 private fun RecentPanel(
     state: DockUiState,
     actions: DockActions,
-    blockRows: Int,
-    tileWidth: Dp,
+    layout: DockLayout?,
+    sideWidth: Dp,
     onAllApps: () -> Unit,
 ) {
     val cards = (state.tasks as? DockTasks.Ready)?.board?.cards.orEmpty()
+    val now = remember(state.tasks) { System.currentTimeMillis() }
     Row(
         Modifier
             .fillMaxSize()
             .padding(bottom = PANEL_BOTTOM),
     ) {
+        val previous = layout?.previous
+        if (previous != null) {
+            key(previous.key) {
+                TaskTile(
+                    card = previous,
+                    form = TileForm.TALL,
+                    state = state,
+                    now = now,
+                    actions = actions,
+                    modifier = Modifier
+                        .width(layout.previousWidth)
+                        .fillMaxHeight(),
+                )
+            }
+            Spacer(Modifier.width(TILE_GAP))
+        }
         Box(
             Modifier
                 .weight(1f)
@@ -285,19 +321,23 @@ private fun RecentPanel(
                 is DockTasks.Unavailable -> Placeholder(tasks.message)
                 is DockTasks.Ready -> if (cards.isEmpty()) {
                     Placeholder(stringResource(R.string.dock_empty))
-                } else {
-                    TileBoard(tasks.board, blockRows, state, actions)
+                } else if (layout != null) {
+                    TileBoard(layout.grid, state, now, actions)
                 }
             }
         }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.width(tileWidth)) {
-            AllAppsTile(state.apps, Modifier.weight(1f), onClick = onAllApps)
+        Spacer(Modifier.width(SIDE_GAP))
+        Column(Modifier.width(sideWidth)) {
+            // One row leaves no height for the icon preview.
+            val preview = state.apps.takeIf { (layout?.grid?.rows ?: 1) > 1 }
+            AllAppsTile(preview, Modifier.weight(1f), onClick = onAllApps)
             Spacer(Modifier.height(4.dp))
             TextButton(
                 onClick = actions::closeAll,
                 enabled = cards.any { it.state is DockCardState.Task },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(32.dp),
                 contentPadding = PaddingValues(horizontal = 4.dp),
             ) {
                 Text(stringResource(R.string.dock_close_all), style = MaterialTheme.typography.labelMedium)
@@ -306,32 +346,55 @@ private fun RecentPanel(
     }
 }
 
+/** The collapsed dock's measures: the previous task's tall tile beside the grid of the others. */
+private class DockLayout(val previous: DockCard?, val previousWidth: Dp, val grid: TileGrid) {
+    val width: Dp
+        get() = blockSpan(grid.columns * 2).coerceAtLeast(0.dp) +
+            if (previous == null) 0.dp else previousWidth + TILE_GAP
+
+    companion object {
+        /** The fewest rows whose tiles fit [width]; past [maxRows] the grid scrolls. */
+        fun of(board: DockBoard, width: Dp, maxRows: Int, floating: Boolean): DockLayout {
+            var layout = of(board, 1, floating)
+            for (rows in 2..maxRows) {
+                if (layout.width <= width) break
+                layout = of(board, rows, floating)
+            }
+            return layout
+        }
+
+        private fun of(board: DockBoard, rows: Int, floating: Boolean): DockLayout {
+            val grid = TileLayout.arrange(board.others, rows)
+            val width = TALL_WIDTHS[grid.rows - 1]
+            return DockLayout(board.previous, if (floating) width else minOf(width, NARROW_TALL_WIDTH), grid)
+        }
+    }
+}
+
 /** The tiles on their block grid; a tile that moves or changes size glides to its new place. */
 @Composable
-private fun TileBoard(board: DockBoard, blockRows: Int, state: DockUiState, actions: DockActions) {
-    val now = remember(board) { System.currentTimeMillis() }
-    val tiles = remember(board, blockRows) { TileLayout.arrange(board, blockRows) }
-    val columns = tiles.maxOf { it.column + it.size.columns }
+private fun TileBoard(grid: TileGrid, state: DockUiState, now: Long, actions: DockActions) {
     Box(
         Modifier
             .fillMaxSize()
             .horizontalScroll(rememberScrollState()),
     ) {
-        Box(Modifier.size(blockSpan(columns), blockSpan(blockRows * 2))) {
-            for (tile in tiles) {
-                val card = tile.card
-                key(card.key) {
+        Box(Modifier.size(blockSpan(grid.columns * 2).coerceAtLeast(0.dp), blockSpan(grid.rows * 2))) {
+            for (tile in grid.tiles) {
+                key(tile.card.key) {
                     val x by animateDpAsState(HALF_STEP * tile.column, label = "tile-x")
                     val y by animateDpAsState(HALF_STEP * tile.row, label = "tile-y")
                     val width by animateDpAsState(blockSpan(tile.size.columns), label = "tile-width")
                     val height by animateDpAsState(blockSpan(tile.size.rows), label = "tile-height")
                     TaskTile(
-                        card = card,
-                        tileSize = tile.size,
-                        icon = state.icons[iconKey(card)],
-                        thumbnail = state.thumbnails[card.key],
-                        tint = state.tints[card.key] ?: TileTint.Neutral,
-                        elapsed = Elapsed.between(now, card.lastActiveAt),
+                        card = tile.card,
+                        form = when (tile.size) {
+                            TileSize.SMALL -> TileForm.SMALL
+                            TileSize.MEDIUM -> TileForm.MEDIUM
+                            TileSize.WIDE -> TileForm.WIDE
+                        },
+                        state = state,
+                        now = now,
                         actions = actions,
                         modifier = Modifier
                             .offset(x, y)
@@ -343,22 +406,23 @@ private fun TileBoard(board: DockBoard, blockRows: Int, state: DockUiState, acti
     }
 }
 
+/** How a tile draws itself; only the previous task's is tall. */
+private enum class TileForm { SMALL, MEDIUM, WIDE, TALL }
+
 /** The extent of [halves] half blocks, without the gap after the last one. */
 private fun blockSpan(halves: Int): Dp = HALF_STEP * halves - TILE_GAP
 
 /**
- * A tile: the cropped screen fills it, and the icon, title and last use sit on a gradient of the tile's
- * own color. Tap opens it, the close button or an upward swipe closes it, a long press offers the
- * rest. A recent tile (no task) shows its kept screen desaturated. A small tile is the icon alone.
+ * A tile: the cropped screen fills it, and the icon, title and last use sit on a gradient of the
+ * icon's color. Tap opens it, an upward swipe closes it, a long press offers the rest. An app that
+ * is not running is faded. A small tile is the icon alone.
  */
 @Composable
 private fun TaskTile(
     card: DockCard,
-    tileSize: TileSize,
-    icon: ImageBitmap?,
-    thumbnail: ImageBitmap?,
-    tint: TileTint,
-    elapsed: Elapsed,
+    form: TileForm,
+    state: DockUiState,
+    now: Long,
     actions: DockActions,
     modifier: Modifier = Modifier,
 ) {
@@ -366,12 +430,13 @@ private fun TaskTile(
     val offset = remember { Animatable(0f) }
     var menu by remember { mutableStateOf(false) }
     val dismissDistance = with(LocalDensity.current) { 48.dp.toPx() }
-    val dark = tint.dark ?: isSystemInDarkTheme()
-    val colors = remember(tint.seed, dark) { TileColor.colors(tint.seed, dark) }
+    val dark = isSystemInDarkTheme()
+    val icon = state.icons[iconKey(card)]
+    val seed = icon?.seed ?: TileColor.NEUTRAL
+    val colors = remember(seed, dark) { TileColor.colors(seed, dark) }
     val container by animateColorAsState(colors.container, label = "tile-container")
-    val task = card.state as? DockCardState.Task
-    // The current task's screen is right behind the dock.
-    val image = thumbnail.takeUnless { task?.current == true }
+    val image = state.thumbnails[card.key]
+    val running = (card.state as? DockCardState.Task)?.running == true
     Surface(
         modifier = modifier
             .graphicsLayer {
@@ -400,7 +465,7 @@ private fun TaskTile(
                     scope.launch { offset.snapTo(next.coerceAtMost(48f)) }
                 }
             },
-        shape = RoundedCornerShape(if (tileSize == TileSize.SMALL) 14.dp else 18.dp),
+        shape = RoundedCornerShape(if (form == TileForm.SMALL) 14.dp else 18.dp),
         color = container,
         contentColor = colors.content,
     ) {
@@ -411,18 +476,25 @@ private fun TaskTile(
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .combinedClickable(onClick = { actions.open(card) }, onLongClick = { menu = true }),
         ) {
-            if (tileSize == TileSize.SMALL) {
+            if (form == TileForm.SMALL) {
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .semantics { contentDescription = card.title }
-                        .graphicsLayer { alpha = if (task == null) 0.6f else 1f },
+                        .semantics { contentDescription = card.title },
                     contentAlignment = Alignment.Center,
                 ) {
-                    AppIcon(icon, card.title, size = 34)
+                    Box(Modifier.graphicsLayer { alpha = runningAlpha(running) }) {
+                        AppIcon(icon?.image, card.title, size = 34)
+                    }
+                    RunningDot(
+                        running,
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 4.dp),
+                    )
                 }
             } else {
-                TileImage(card, icon, image)
+                TileImage(card, running, icon?.image, image)
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -436,45 +508,15 @@ private fun TaskTile(
                 )
                 TileLabel(
                     card = card,
-                    icon = icon.takeIf { image != null },
-                    elapsed = elapsed,
-                    tileSize = tileSize,
+                    running = running,
+                    icon = icon?.image.takeIf { image != null },
+                    elapsed = Elapsed.between(now, card.lastActiveAt),
+                    form = form,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 )
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        // Fades out of the corner, so the icon stays readable without a visible shape.
-                        .drawBehind {
-                            val corner = Offset(size.width, 0f)
-                            val radius = size.width * 1.6f
-                            drawCircle(
-                                Brush.radialGradient(
-                                    0f to container.copy(alpha = 0.6f),
-                                    1f to container.copy(alpha = 0f),
-                                    center = corner,
-                                    radius = radius,
-                                ),
-                                radius = radius,
-                                center = corner,
-                            )
-                        }
-                        .padding(2.dp),
-                ) {
-                    IconButton(onClick = { actions.close(card) }, modifier = Modifier.size(32.dp)) {
-                        Icon(
-                            painterResource(R.drawable.ic_close),
-                            contentDescription = stringResource(
-                                if (task != null) R.string.dock_close_task else R.string.dock_forget,
-                            ),
-                            modifier = Modifier.size(16.dp),
-                            tint = colors.content,
-                        )
-                    }
-                }
             }
             CardMenu(card, expanded = menu, actions = actions, onDismiss = { menu = false })
         }
@@ -483,8 +525,8 @@ private fun TaskTile(
 
 /** The tile's screen, or the app icon when there is none to show. */
 @Composable
-private fun TileImage(card: DockCard, icon: ImageBitmap?, thumbnail: ImageBitmap?) {
-    val recent = card.state is DockCardState.Recent
+private fun TileImage(card: DockCard, running: Boolean, icon: ImageBitmap?, thumbnail: ImageBitmap?) {
+    // A cached screen is there from the first frame; only a new one fades in.
     AnimatedContent(
         targetState = thumbnail,
         transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(160)) },
@@ -496,10 +538,9 @@ private fun TileImage(card: DockCard, icon: ImageBitmap?, thumbnail: ImageBitmap
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 alignment = Alignment.TopCenter,
-                colorFilter = if (recent) DESATURATE else null,
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer { alpha = if (recent) 0.7f else 1f },
+                    .graphicsLayer { alpha = runningAlpha(running) },
             )
         } else {
             Box(
@@ -508,7 +549,7 @@ private fun TileImage(card: DockCard, icon: ImageBitmap?, thumbnail: ImageBitmap
                     .padding(bottom = 36.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Box(Modifier.graphicsLayer { alpha = if (recent) 0.6f else 1f }) {
+                Box(Modifier.graphicsLayer { alpha = runningAlpha(running) }) {
                     AppIcon(icon, card.title, size = 40)
                 }
             }
@@ -517,51 +558,82 @@ private fun TileImage(card: DockCard, icon: ImageBitmap?, thumbnail: ImageBitmap
 }
 
 @Composable
-private fun TileLabel(card: DockCard, icon: ImageBitmap?, elapsed: Elapsed, tileSize: TileSize, modifier: Modifier) {
-    val task = card.state as? DockCardState.Task
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        if (icon != null) {
-            AppIcon(icon, card.title, size = if (tileSize == TileSize.WIDE) 28 else 22)
-            Spacer(Modifier.width(6.dp))
+private fun TileLabel(
+    card: DockCard,
+    running: Boolean,
+    icon: ImageBitmap?,
+    elapsed: Elapsed,
+    form: TileForm,
+    modifier: Modifier,
+) {
+    if (form == TileForm.TALL) {
+        Column(modifier) {
+            if (icon != null) {
+                LabelIcon(card, running, icon, size = 28)
+                Spacer(Modifier.height(4.dp))
+            }
+            LabelText(card, running, elapsed, MaterialTheme.typography.titleSmall)
         }
-        Column(Modifier.weight(1f)) {
-            Text(
-                card.title,
-                style = if (tileSize == TileSize.WIDE) {
-                    MaterialTheme.typography.titleSmall
-                } else {
-                    MaterialTheme.typography.labelMedium
-                },
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val lastUse = when {
-                task == null -> stringResource(R.string.dock_not_running, elapsedText(elapsed))
-                task.current -> stringResource(R.string.dock_current)
-                else -> elapsedText(elapsed)
+    } else {
+        Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+            if (icon != null) {
+                LabelIcon(card, running, icon, size = if (form == TileForm.WIDE) 28 else 22)
+                Spacer(Modifier.width(6.dp))
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (task?.running == true) {
-                    Box(
-                        Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(LocalContentColor.current),
-                    )
-                    Spacer(Modifier.width(5.dp))
-                }
-                Text(
-                    // The time comes first: a long application name is what gets cut off.
-                    card.subtitle?.let { stringResource(R.string.dock_last_use_app, lastUse, it) } ?: lastUse,
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            val title = MaterialTheme.typography.run { if (form == TileForm.WIDE) titleSmall else labelMedium }
+            LabelText(card, running, elapsed, title)
         }
     }
 }
+
+@Composable
+private fun LabelIcon(card: DockCard, running: Boolean, icon: ImageBitmap, size: Int) {
+    Box(Modifier.graphicsLayer { alpha = runningAlpha(running) }) {
+        AppIcon(icon, card.title, size)
+    }
+}
+
+@Composable
+private fun LabelText(card: DockCard, running: Boolean, elapsed: Elapsed, title: TextStyle) {
+    Column {
+        Text(
+            card.title,
+            style = title,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RunningDot(running)
+            Spacer(Modifier.width(5.dp))
+            val lastUse = elapsedText(elapsed)
+            Text(
+                // The time comes first: a long application name is what gets cut off.
+                card.subtitle?.let { stringResource(R.string.dock_last_use_app, lastUse, it) } ?: lastUse,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** Filled while the app runs, hollow when it does not. */
+@Composable
+private fun RunningDot(running: Boolean, modifier: Modifier = Modifier) {
+    val description = stringResource(if (running) R.string.dock_running else R.string.dock_not_running)
+    val color = LocalContentColor.current
+    Box(
+        modifier
+            .size(6.dp)
+            .semantics { contentDescription = description }
+            .then(
+                if (running) Modifier.background(color, CircleShape) else Modifier.border(1.dp, color, CircleShape),
+            ),
+    )
+}
+
+private fun runningAlpha(running: Boolean): Float = if (running) 1f else 0.45f
 
 @Composable
 private fun CardMenu(card: DockCard, expanded: Boolean, actions: DockActions, onDismiss: () -> Unit) {
@@ -653,11 +725,20 @@ private val HANDLE_HEIGHT = 20.dp
 private val PANEL_BOTTOM = 16.dp
 
 /** The most of the height the collapsed dock takes. */
-private const val COLLAPSED_FRACTION = 0.65f
+private const val COLLAPSED_FRACTION = 0.85f
 
-private val DESATURATE = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+/** The width of the previous task's tile beside one, two and three rows. */
+private val TALL_WIDTHS = listOf(88.dp, 160.dp, 208.dp)
+private val NARROW_TALL_WIDTH = 88.dp
+private val SIDE_GAP = 12.dp
+private val FLOATING_PADDING = 24.dp
+private val NARROW_PADDING = 16.dp
+
+/** The panel's width while it has no tiles to show. */
+private val MESSAGE_PANEL_WIDTH = 480.dp
 
 /** From this width on (tablets) the dock floats with margins instead of spanning the screen. */
 private val FLOATING_MIN_WIDTH = 600.dp
 private val MAX_PANEL_WIDTH = 1280.dp
 private const val EXIT_MS = 200
+private const val PREPARE_MS = 250L

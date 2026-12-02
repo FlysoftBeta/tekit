@@ -1,6 +1,7 @@
 package app.tekit
 
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.util.Log
 import app.tekit.bridge.ISystemdService
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
 
 sealed interface Connection {
     data object Disconnected : Connection
@@ -76,10 +78,18 @@ object SystemdConnection {
     }
 
     suspend fun <P, R> call(method: Method<P, R>, params: P): R = withContext(Dispatchers.IO) {
-        val attachment = synchronized(lock) { current }
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "Daemon is not connected")
-        callOn(attachment, method, params)
+        callOn(attached(), method, params)
     }
+
+    /** The system's snapshot file of a task; the caller closes it. */
+    suspend fun openTaskSnapshot(taskId: Int): ParcelFileDescriptor = withContext(Dispatchers.IO) {
+        val snapshot = arrayOfNulls<ParcelFileDescriptor>(1)
+        result(attached()) { it.openTaskSnapshot(taskId, snapshot) }
+        snapshot[0] ?: throw RpcException(ErrorCode.PROTOCOL, "Daemon returned no snapshot")
+    }
+
+    private fun attached(): Attachment = synchronized(lock) { current }
+        ?: throw RpcException(ErrorCode.UNAVAILABLE, "Daemon is not connected")
 
     private suspend fun pollStatus(attachment: Attachment) {
         while (currentCoroutineContext().isActive) {
@@ -104,13 +114,17 @@ object SystemdConnection {
 
     private fun <P, R> callOn(attachment: Attachment, method: Method<P, R>, params: P): R {
         val paramsJson = encodeJson(method.params, params).toString()
+        return method.decodeResult(result(attachment) { it.call(method.name, paramsJson) })
+    }
+
+    private inline fun result(attachment: Attachment, call: (ISystemdService) -> String?): JsonElement {
         val reply = try {
-            attachment.connection.service.call(method.name, paramsJson)
+            call(attachment.connection.service)
         } catch (error: RemoteException) {
             throw RpcException(ErrorCode.DISCONNECTED, "Daemon Binder call failed: ${error.message}", error)
         } ?: throw RpcException(ErrorCode.PROTOCOL, "Daemon returned no reply")
         return when (val frame = FrameCodec.decode(reply)) {
-            is Frame.Response -> method.decodeResult(frame.result)
+            is Frame.Response -> frame.result
             is Frame.Failure -> throw RpcException.of(frame.error)
         }
     }

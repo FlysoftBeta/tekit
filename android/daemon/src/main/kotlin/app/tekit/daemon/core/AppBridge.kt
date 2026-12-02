@@ -6,6 +6,7 @@ import android.os.Binder
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.ServiceManager
 import android.util.Log
 import app.tekit.bridge.ISystemdService
@@ -25,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonNull
 
 /**
  * Pushes teksystemd's binder into the App through the exported bridge provider. The App is
@@ -39,13 +41,7 @@ internal class AppBridge(
     private val mutex = Mutex()
     private val service = object : ISystemdService.Stub() {
         override fun call(method: String?, paramsJson: String?): String {
-            val uid = Binder.getCallingUid()
-            val expected = appUid
-            if (expected == null || uid != expected) {
-                return FrameCodec.encode(
-                    Frame.Failure(0, RpcError(ErrorCode.PERMISSION_DENIED, "only the App may call teksystemd")),
-                )
-            }
+            callerFailure()?.let { return FrameCodec.encode(it) }
             if (method == null || paramsJson == null) {
                 return FrameCodec.encode(
                     Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "method and params JSON are required")),
@@ -59,6 +55,28 @@ internal class AppBridge(
                 )
             }
             return FrameCodec.encode(runBlocking { handlers.dispatch(0, method, params) })
+        }
+
+        override fun openTaskSnapshot(taskId: Int, snapshot: Array<ParcelFileDescriptor?>?): String {
+            callerFailure()?.let { return FrameCodec.encode(it) }
+            if (snapshot == null || snapshot.size != 1) {
+                return FrameCodec.encode(
+                    Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "the snapshot array must hold one descriptor")),
+                )
+            }
+            val frame = try {
+                snapshot[0] = SystemTasks.openSnapshot(taskId)
+                Frame.Response(0, JsonNull)
+            } catch (failure: RpcException) {
+                Frame.Failure(0, failure.toError())
+            }
+            return FrameCodec.encode(frame)
+        }
+
+        private fun callerFailure(): Frame.Failure? {
+            val expected = appUid
+            if (expected != null && Binder.getCallingUid() == expected) return null
+            return Frame.Failure(0, RpcError(ErrorCode.PERMISSION_DENIED, "only the App may call teksystemd"))
         }
     }
 

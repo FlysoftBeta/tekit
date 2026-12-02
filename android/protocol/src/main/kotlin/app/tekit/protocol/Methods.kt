@@ -104,7 +104,6 @@ object Methods {
      * The task's snapshot as the system persisted it when the task last left the screen, scaled
      * down to a JPEG; NOT_FOUND when the system has none.
      */
-    val SystemdTaskThumbnail = Method("systemd.taskThumbnail", TaskParams.serializer(), TaskThumbnail.serializer())
     /** Foreground switches of user 0 from UsageStats; raw, the App decides what counts as a use. */
     val SystemdForegroundSwitches =
         Method("systemd.foregroundSwitches", ForegroundSwitchesParams.serializer(), ForegroundSwitches.serializer())
@@ -155,8 +154,6 @@ data class RecentTask(
 )
 
 @Serializable data class RecentTasks(val tasks: List<RecentTask>)
-
-@Serializable data class TaskThumbnail(val jpegBase64: String)
 
 @Serializable
 data class DisplayBaselineParams(

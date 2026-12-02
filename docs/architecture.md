@@ -89,7 +89,7 @@ exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tek
 
 ## App 与 teksystemd
 
-teksystemd 通过 App 的 `app.tekit.bridge` ContentProvider 把自己的 binder 交给 App（provider 只接受 uid 1000 的 attach，binder 只接受 App UID 的调用），`ISystemdService.call(method, paramsJson)` 传输 `protocol` 的 JSON RPC 帧。方法清单在 `protocol/Methods.kt`。
+teksystemd 通过 App 的 `app.tekit.bridge` ContentProvider 把自己的 binder 交给 App（provider 只接受 uid 1000 的 attach，binder 只接受 App UID 的调用），`ISystemdService.call(method, paramsJson)` 传输 `protocol` 的 JSON RPC 帧；任务快照经 `openTaskSnapshot` 以文件描述符返回，错误用同样的帧。方法清单在 `protocol/Methods.kt`。
 
 App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单、MDM scope、mihomo profile 等都在 App 的 device-protected storage。配置、托管清单与 MDM scope 放在同一个 `files/app-state.json`，由 `ProductRuntime` 统一读写；格式按 [升级与迁移契约](upgrade.md) 版本化。teksystemd 仍不持久化运行期状态：安装前先由 App 把包名写进 scope，teksystemd 只按 App 传入的 scope/managedApps 做单包 applydelta 写入或启动 reconcile。OEM 登录态不落盘：teksystemd 每次按需现场读取 provider，App 只拉取使用。tekdaemon 不持久化状态（仅自更新临时状态与部署状态文件）。
 

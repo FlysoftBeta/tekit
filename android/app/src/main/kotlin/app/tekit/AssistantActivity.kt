@@ -7,7 +7,6 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.ui.TekitTheme
@@ -18,33 +17,32 @@ import app.tekit.ui.TekitTheme
  * app is in front.
  */
 class AssistantActivity : ComponentActivity() {
-    private val dock: DockViewModel by viewModels()
-
     private val actions = object : DockActions {
-        override fun open(card: DockCard) = dock.open(card) { leave() }
-        override fun close(card: DockCard) = dock.close(card)
-        override fun forget(card: DockCard) = dock.forgetCard(card)
+        override fun open(card: DockCard) = DockController.open(card) { leave() }
+        override fun close(card: DockCard) = DockController.close(card)
+        override fun forget(card: DockCard) = DockController.forgetCard(card)
         override fun appInfo(packageName: String) {
             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
             startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             leave()
         }
-        override fun closeAll() = dock.closeAll()
+        override fun closeAll() = DockController.closeAll()
         override fun launch(app: LauncherApp) {
-            dock.launchedFromDrawer(app.packageName)
+            DockController.launchedFromDrawer(app.packageName)
             launchPackage(app.packageName)
             leave()
         }
-        override fun setPinned(app: LauncherApp, pinned: Boolean) = dock.setPinned(app.packageName, pinned)
+        override fun setPinned(app: LauncherApp, pinned: Boolean) = DockController.setPinned(app.packageName, pinned)
         override fun dismiss() = leave()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        DockController.beginOpening()
         setContent {
             TekitTheme {
-                val state by dock.state.collectAsStateWithLifecycle()
+                val state by DockController.state.collectAsStateWithLifecycle()
                 DockScreen(state, actions)
             }
         }
@@ -52,7 +50,7 @@ class AssistantActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        dock.refresh()
+        DockController.refresh()
     }
 
     /** The dock animates itself; the window leaves without the default activity transition. */
