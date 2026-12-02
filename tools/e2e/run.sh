@@ -263,6 +263,8 @@ test_method SystemdTest systemd17DeployStateIsAbsentOnAPlainDaemon
 result 4 "$?" "a plain daemon has no deployment record (systemd17DeployStateIsAbsentOnAPlainDaemon.log)"
 test_method SystemdTest systemd13RecentTasksFollowTheSystem
 result 12 "$?" "systemd lists, starts and removes recent tasks (systemd13RecentTasksFollowTheSystem.log)"
+test_method SystemdTest systemd18DisplayDensityTrialIsUndoneUnlessConfirmed
+result 22 "$?" "a display density is undone unless confirmed (systemd18DisplayDensityTrialIsUndoneUnlessConfirmed.log)"
 
 # Restart teksystemd while tekrootd keeps running: the new instance must reconnect with the
 # persisted token and still own the root daemon.

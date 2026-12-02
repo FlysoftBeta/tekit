@@ -11,6 +11,7 @@ import java.io.File
 import java.io.IOException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -38,9 +39,11 @@ data class AppState(
      * deleted.
      */
     val mdmScope: List<String> = emptyList(),
+    /** Display density without an override, as teksystemd measured it; null until the first one. */
+    val displayBaseDensity: Int? = null,
 ) {
     companion object {
-        const val VERSION = 4
+        const val VERSION = 5
 
         /** `files/app-state.json`; versioned by the rules in `docs/upgrade.md`. */
         val FORMAT = RecordFormat(
@@ -66,6 +69,11 @@ data class AppState(
                         old + mapOf("config" to JsonObject(config + ("usbDebugging" to JsonPrimitive(false))))
                     }
                     JsonObject(upgraded + mapOf("version" to JsonPrimitive(4)))
+                },
+                4 to { old ->
+                    JsonObject(
+                        old + mapOf("version" to JsonPrimitive(5), "displayBaseDensity" to JsonNull),
+                    )
                 },
             ),
         )

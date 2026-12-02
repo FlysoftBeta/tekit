@@ -48,6 +48,7 @@ internal class Updater(
     private val system: SystemContext,
     private val installer: OemInstaller,
     private val ownedApps: OwnedAppStore,
+    private val display: DisplayDensity,
 ) {
     private data class Progress(var received: Long, val total: Long)
 
@@ -325,6 +326,11 @@ internal class Updater(
         val before = installedPackage()
         var installProblem: String? = null
         if (before == null || before.versionCode <= target.versionCode) {
+            try {
+                display.measure()
+            } catch (failure: RpcException) {
+                Log.w(TAG, "could not measure the display density: ${failure.message}", failure)
+            }
             try {
                 installer.install(Endpoints.CURRENT_APK, Endpoints.APP_PACKAGE, target.versionCode, INSTALL_TIMEOUT)
             } catch (failure: RpcException) {

@@ -109,6 +109,19 @@ object Methods {
     val SystemdForegroundSwitches =
         Method("systemd.foregroundSwitches", ForegroundSwitchesParams.serializer(), ForegroundSwitches.serializer())
 
+    /**
+     * The display density the device falls back to after `wm density reset`, measured before the
+     * last App install by this daemon process; NOT_FOUND when it has none and may not measure now.
+     */
+    val SystemdDisplayBaseline =
+        Method("systemd.displayBaseline", DisplayBaselineParams.serializer(), DisplayBaseline.serializer())
+    /** Applies a density that teksystemd undoes after [DisplayTrial.TIMEOUT_MS] unless confirmed. */
+    val SystemdDisplayTry = Method("systemd.displayTry", DisplayDensityParams.serializer(), Unit.serializer())
+    /** Keeps the density on trial; NOT_FOUND when it was already undone. */
+    val SystemdDisplayConfirm = Method("systemd.displayConfirm", Unit.serializer(), Unit.serializer())
+    /** Undoes the density on trial now; idempotent. */
+    val SystemdDisplayCancel = Method("systemd.displayCancel", Unit.serializer(), Unit.serializer())
+
     val SystemdUpdateBegin =
         Method("systemd.updateBegin", UpdateBeginParams.serializer(), UpdateStatus.serializer())
     val SystemdUpdateWrite =
@@ -135,8 +148,6 @@ data class RecentTask(
     val topActivity: String?,
     /** `TaskDescription` label the app set for the task, if any. */
     val label: String?,
-    /** `TaskDescription` primary color (ARGB), 0 when the app set none. */
-    val color: Int,
     /** Wall-clock time (ms) the task was last active. */
     val lastActiveAt: Long,
     /** The task still has a live process; false for tasks restored from disk. */
@@ -146,6 +157,20 @@ data class RecentTask(
 @Serializable data class RecentTasks(val tasks: List<RecentTask>)
 
 @Serializable data class TaskThumbnail(val jpegBase64: String)
+
+@Serializable
+data class DisplayBaselineParams(
+    /** Measure now when this daemon process has no measurement. */
+    val measure: Boolean,
+)
+
+@Serializable data class DisplayBaseline(val density: Int)
+
+@Serializable data class DisplayDensityParams(val density: Int)
+
+object DisplayTrial {
+    const val TIMEOUT_MS = 10_000L
+}
 
 @Serializable
 data class ForegroundSwitchesParams(

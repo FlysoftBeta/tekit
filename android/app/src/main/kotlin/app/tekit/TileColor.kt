@@ -1,0 +1,75 @@
+package app.tekit
+
+import android.graphics.Bitmap
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import com.materialkolor.hct.Hct
+import com.materialkolor.palettes.TonalPalette
+import com.materialkolor.quantize.QuantizerCelebi
+import com.materialkolor.score.Score
+
+/** A tile's background and the color of everything drawn on it. */
+@Immutable
+internal data class TileColors(val container: Color, val content: Color)
+
+/** What a tile's colors derive from; [dark] is null when the theme decides. */
+@Immutable
+internal data class TileTint(val seed: Int, val dark: Boolean?) {
+    companion object {
+        val Neutral = TileTint(TileColor.NEUTRAL, dark = null)
+    }
+}
+
+/** Material 3 color extraction for task tiles: one seed per tile. */
+internal object TileColor {
+    /**
+     * The tile blends into its thumbnail: its hue, and light or dark like it. A tile without one
+     * takes the icon's hue and follows the theme.
+     */
+    fun tint(icon: ImageBitmap?, thumbnail: ImageBitmap?): TileTint = when {
+        thumbnail != null -> pixels(thumbnail).let { TileTint(seed(it), isDark(it)) }
+        icon != null -> TileTint(seed(pixels(icon)), dark = null)
+        else -> TileTint.Neutral
+    }
+
+    fun isDark(pixels: IntArray): Boolean = pixels
+        .map { 0.299 * (it shr 16 and 0xFF) + 0.587 * (it shr 8 and 0xFF) + 0.114 * (it and 0xFF) }
+        .average() < 128
+
+    /** An image without a usable color gives [NEUTRAL]. */
+    fun seed(pixels: IntArray): Int {
+        val opaque = pixels.filter { it ushr 24 == 0xFF }.toIntArray()
+        if (opaque.isEmpty()) return NEUTRAL
+        return Score.score(QuantizerCelebi.quantize(opaque, MAX_COLORS), 1, NEUTRAL).first()
+    }
+
+    /** Both colors come from one palette, far enough apart in tone for any text size. */
+    fun colors(seed: Int, dark: Boolean): TileColors {
+        val hct = Hct.fromInt(seed)
+        val palette = TonalPalette.fromHueAndChroma(hct.hue, minOf(hct.chroma, MAX_CHROMA))
+        return if (dark) {
+            TileColors(container = Color(palette.tone(17)), content = Color(palette.tone(95)))
+        } else {
+            TileColors(container = Color(palette.tone(88)), content = Color(palette.tone(10)))
+        }
+    }
+
+    private fun pixels(image: ImageBitmap): IntArray {
+        val source = image.asAndroidBitmap()
+        // Hardware bitmaps cannot be read back.
+        val readable = if (source.config == Bitmap.Config.HARDWARE) {
+            source.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            source
+        }
+        val scaled = Bitmap.createScaledBitmap(readable, SIDE, SIDE, true)
+        return IntArray(SIDE * SIDE).also { scaled.getPixels(it, 0, SIDE, 0, 0, SIDE, SIDE) }
+    }
+
+    const val NEUTRAL = 0xFF808080.toInt()
+    private const val SIDE = 64
+    private const val MAX_COLORS = 64
+    private const val MAX_CHROMA = 40.0
+}

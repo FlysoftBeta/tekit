@@ -48,6 +48,10 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         on(Methods.SystemdTaskRemove) { SystemTasks.remove(it.taskId) }
         on(Methods.SystemdTaskThumbnail) { SystemTasks.thumbnail(it.taskId) }
         on(Methods.SystemdForegroundSwitches) { ForegroundUsage.switches(runtime.system, it) }
+        on(Methods.SystemdDisplayBaseline) { runtime.display.baseline(it.measure) }
+        on(Methods.SystemdDisplayTry) { runtime.display.attempt(it.density) }
+        on(Methods.SystemdDisplayConfirm) { runtime.display.confirm() }
+        on(Methods.SystemdDisplayCancel) { runtime.display.cancel() }
         on(Methods.SystemdAppListBegin) { runtime.appList.begin(it) }
         on(Methods.SystemdAppListChunk) { runtime.appList.chunk(it) }
         on(Methods.SystemdAppListPlan) { runtime.appList.plan() }

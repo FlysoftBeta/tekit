@@ -39,7 +39,7 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 - 首页：运行状态卡片、应用摘要。
 - 应用页：混合显示应用目录和 tekit 已安装应用；右上角 `+` 用自写 FilePicker 选本地 APK 并立即安装；页内有“更新应用列表”按钮与刷新状态行。
 - 代理页：yacd，右上角“编辑配置”和“重新加载内核”两个按钮。
-- 设置页：应用目录、mock 开关、USB 调试、从文件更新、环境/助手入口。
+- 设置页：应用目录、mock 开关、USB 调试、最小宽度、从文件更新、环境/助手入口。
 
 首页、应用页和设置页不提供 VPN、always-on、系统更新等内部状态的编辑入口；代理页只编辑 mihomo 配置并重载内核。
 
@@ -83,7 +83,7 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 
 启动 reconcile：App 每次启动、daemon 与 rootd 就绪后调一次 `systemd.mdmReconcile(scope, managed)`（见 [MDM](mdm.md#安装卸载与-reconcile)），把两库里 `scope` 内已不在 `managedApps` 的行删掉、重断言 tekit self，然后把这次传出的 `mdmScope` 收敛为 `managedApps`（调用期间新加入 scope 的包属于之后发起的安装，保留）。每进程一次。
 
-`ProductRuntime` 在每次连上 daemon 时执行一条流水线：没有配置时采纳部署配置 → 重断言 USB 调试 → 重试尚未完成的一次性任务（部署交接、启动 reconcile），每 5 秒一轮，直到全部完成；断开连接即取消，下次连上继续。
+`ProductRuntime` 在每次连上 daemon 时执行一条流水线：没有配置时采纳部署配置 → 重断言 USB 调试 → 采纳显示密度基准 → 重试尚未完成的一次性任务（部署交接、启动 reconcile），每 5 秒一轮，直到全部完成；断开连接即取消，下次连上继续。
 
 ## 桌面隐藏
 
@@ -124,6 +124,9 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
 - 5 个 mock 开关（teaManage / userStrategy / devStrategy / wobSite / appSite）。
 - “启用 USB 调试”开关：保存为 `AppConfig.usbDebugging`。App 在 daemon 连接后与开关变化时调 `systemd.setUsbDebugging`，由 teksystemd 把 MDM 的 helper 设备策略与 `adb_enabled` 对齐；设备侧行为见 [MDM](mdm.md#usb-调试adb)。
 - 应用目录、mock 开关与 USB 调试开关修改后自动保存到 `AppState.config`；应用目录不是以 `/` 结尾的服务器根地址时输入框标红，存在无效地址期间不写入配置。
+- “最小宽度”滑块：70%–150%，步进 5%，100% 是设备默认值；最小宽度与密度成反比，目标密度 = 基准密度 × 100 / 百分比。当前值直接由系统密度算出，App 只保存基准 `AppState.displayBaseDensity`。
+  - 基准由 teksystemd 测量：每次安装 tekit 之前（tekboot 与自更新）执行等同 `wm density reset` 的重置，读出密度，再恢复原来的覆盖值。结果留在该进程内存里，App 连上后用 `systemd.displayBaseline` 取走保存；App 从未存过基准时让 teksystemd 当场测量。
+  - 松手后调 `systemd.displayTry` 试用新密度，弹出 10 秒倒计时对话框：“确认”（`systemd.displayConfirm`）保留，点空白处或返回键（`systemd.displayCancel`）立即恢复，超时自动恢复。试用与超时归 teksystemd（`DisplayDensity`），App 界面不可用或进程退出时也会恢复；倒计时只是显示。保留的值由系统窗口管理器持久化，等于设备默认密度时清除覆盖。
 - “从文件更新”：用自写 FilePicker 选择 `tar.zst`，App 内解包校验后分块上传给 teksystemd。
 - 环境/激活入口、assistant 入口。
 
@@ -139,10 +142,10 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
 
 ## 配置与状态
 
-- 唯一状态文件：device-protected `files/app-state.json`，严格 JSON，version=4：
+- 唯一状态文件：device-protected `files/app-state.json`，严格 JSON，version=5：
   ```json
   {
-    "version": 4,
+    "version": 5,
     "config": {
       "catalogs": ["http://192.168.1.2:8080/"],
       "mocks": {
@@ -156,12 +159,14 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
     },
     "managedApps": ["com.example.app"],
     "appListBlocklist": ["com.example.ignored"],
-    "mdmScope": ["com.example.app"]
+    "mdmScope": ["com.example.app"],
+    "displayBaseDensity": 240
   }
   ```
 - `config.usbDebugging` 是 USB 调试开关，version 3 升级时补 `false`；开关本身由 App 持久化，设备侧由 `systemd.setUsbDebugging` 对齐（见 [设置](#设置)）。
 - `appListBlocklist` 是应用列表黑名单：这些包的同步变更在确认对话框里默认不勾选、排在最后；只在“管理黑名单”里修改。version 1 升级时补空数组。
 - `mdmScope` 是 tekit 在两个 OEM MDM 库拥有（或正在安装）行的包名集合，是 `managedApps` 的超集：安装前先写入、改库后崩溃时由启动 reconcile 据它清理未交付的行，卸载后移除；稳态下等于 `managedApps`。不含 `app.tekit`（self 行单独断言、永不删除）。version 2 升级时补空数组。详见 [MDM](mdm.md#scope-与三种写入)。
+- `displayBaseDensity` 是没有覆盖时的显示密度，测量前为 `null`；version 4 升级时补 `null`（见 [设置](#设置)）。
 - `config` 在 App 采纳 deploy 配置或修改设置前可以是 `null`。
 - `ProductRuntime` 是唯一读写者；配置保存、`managedApps` 与 `mdmScope` 更新通过同一个读-改-写流程，互不覆盖。
 - 一个进程内的所有 `AppStateStore` 实例共用一把锁。格式升级、备份与无法解码时的处理见 [升级与迁移契约](upgrade.md)：旧版本升级前原文备份到 `files/backup/app-state.json.v<N>`；无法解码的文件移到 `files/backup/app-state.json.corrupt-<ts>`，App 从空状态开始。

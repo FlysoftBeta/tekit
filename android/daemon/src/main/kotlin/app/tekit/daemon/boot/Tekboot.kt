@@ -87,6 +87,11 @@ internal class Tekboot(
         runtime.deploy.writeStatus(DeployPhase.MDM_WRITTEN)
 
         runtime.deploy.writeStatus(DeployPhase.INSTALLING)
+        try {
+            runtime.display.measure()
+        } catch (failure: RpcException) {
+            Log.w(TAG, "could not measure the display density: ${failure.message}", failure)
+        }
         runtime.installer.install(Endpoints.CURRENT_APK, Endpoints.APP_PACKAGE, manifest.versionCode, INSTALL_TIMEOUT)
         runtime.deploy.writeStatus(DeployPhase.APP_INSTALLED)
 

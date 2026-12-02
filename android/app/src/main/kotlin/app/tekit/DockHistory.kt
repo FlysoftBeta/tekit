@@ -3,6 +3,7 @@ package app.tekit
 import android.content.Context
 import android.util.AtomicFile
 import android.util.Log
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ForegroundSwitch
 import app.tekit.protocol.RecordFormat
 import app.tekit.protocol.RpcException
@@ -11,10 +12,13 @@ import java.io.File
 import java.io.IOException
 import kotlin.math.pow
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * What the dock remembers about app use: one frecency record per package and the UsageStats
- * cursor. Only packages launched from the dock's app grid ([PackageUse.fromDrawer]) are offered
+ * What the dock remembers about app use: one frecency record per package, the UsageStats cursor
+ * and the pinned apps. Only packages launched from the dock's app grid ([PackageUse.fromDrawer]) are offered
  * again once their tasks are gone; the others are kept only to rank their running tasks.
  */
 @Serializable
@@ -25,12 +29,34 @@ internal data class DockHistory(
     /** The package in the foreground at [usageUntil]. */
     val foreground: String? = null,
     val packages: List<PackageUse> = emptyList(),
+    /** Packages of the pinned section of the app grid, in pin order. */
+    val pinned: List<String> = DEFAULT_PINNED,
 ) {
+    fun withPin(packageName: String, pin: Boolean): DockHistory =
+        copy(pinned = if (pin) (pinned - packageName) + packageName else pinned - packageName)
+
     companion object {
-        const val VERSION = 1
+        const val VERSION = 2
+
+        /** The console starts pinned: the grid is its only entry. */
+        val DEFAULT_PINNED = listOf(Endpoints.APP_PACKAGE)
 
         /** `files/dock/history.json` in credential-encrypted storage; see `docs/upgrade.md`. */
-        val FORMAT = RecordFormat(name = "dock/history.json", current = VERSION, serializer = serializer())
+        val FORMAT = RecordFormat(
+            name = "dock/history.json",
+            current = VERSION,
+            serializer = serializer(),
+            upgrades = mapOf(
+                1 to { old ->
+                    JsonObject(
+                        old + mapOf(
+                            "version" to JsonPrimitive(2),
+                            "pinned" to JsonArray(DEFAULT_PINNED.map { JsonPrimitive(it) }),
+                        ),
+                    )
+                },
+            ),
+        )
     }
 }
 
@@ -98,10 +124,14 @@ internal object Frecency {
     fun forget(history: DockHistory, packageName: String): DockHistory =
         history.copy(packages = history.packages.filterNot { it.packageName == packageName })
 
-    /** Drops packages unused for [FORGET_AFTER_MS] and packages that are no longer installed. */
+    /**
+     * Drops packages unused for [FORGET_AFTER_MS] and packages that are no longer installed; pins
+     * only leave with their package.
+     */
     fun prune(history: DockHistory, now: Long, installed: (String) -> Boolean): DockHistory =
         history.copy(
             packages = history.packages.filter { now - it.lastUsedAt <= FORGET_AFTER_MS && installed(it.packageName) },
+            pinned = history.pinned.filter(installed),
         )
 }
 

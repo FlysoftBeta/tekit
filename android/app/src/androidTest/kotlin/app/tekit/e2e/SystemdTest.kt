@@ -4,6 +4,9 @@ import android.content.Intent
 import android.graphics.BitmapFactory
 import android.os.Process
 import android.provider.Settings
+import app.tekit.protocol.DisplayBaselineParams
+import app.tekit.protocol.DisplayDensityParams
+import app.tekit.protocol.DisplayTrial
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ForegroundSwitchesParams
@@ -152,6 +155,52 @@ class SystemdTest {
             }
             found
         }
+
+    /** A density is kept only when confirmed; cancelling and the timeout both undo it. */
+    @Test
+    fun systemd18DisplayDensityTrialIsUndoneUnlessConfirmed() = runBlocking {
+        awaitSystemdStatus()
+        val baseline = SystemdConnection.call(
+            Methods.SystemdDisplayBaseline,
+            DisplayBaselineParams(measure = true),
+        ).density
+        val trial = DisplayDensityParams(baseline * 10 / 11)
+        awaitDensity(baseline)
+
+        SystemdConnection.call(Methods.SystemdDisplayTry, trial)
+        awaitDensity(trial.density)
+        SystemdConnection.call(Methods.SystemdDisplayCancel, Unit)
+        awaitDensity(baseline)
+
+        SystemdConnection.call(Methods.SystemdDisplayTry, trial)
+        awaitDensity(trial.density)
+        delay(DisplayTrial.TIMEOUT_MS)
+        awaitDensity(baseline)
+        val late = try {
+            SystemdConnection.call(Methods.SystemdDisplayConfirm, Unit)
+            null
+        } catch (failure: RpcException) {
+            failure.code
+        }
+        assertEquals(ErrorCode.NOT_FOUND, late)
+
+        SystemdConnection.call(Methods.SystemdDisplayTry, trial)
+        SystemdConnection.call(Methods.SystemdDisplayConfirm, Unit)
+        delay(DisplayTrial.TIMEOUT_MS + 1_000)
+        awaitDensity(trial.density)
+        SystemdConnection.call(Methods.SystemdDisplayTry, DisplayDensityParams(baseline))
+        SystemdConnection.call(Methods.SystemdDisplayConfirm, Unit)
+        awaitDensity(baseline)
+        evidence("density baseline $baseline; trial ${trial.density} undone, then kept")
+    }
+
+    private suspend fun awaitDensity(expected: Int) {
+        val reached = withTimeoutOrNull(5_000) {
+            while (appContext.resources.configuration.densityDpi != expected) delay(100)
+            true
+        }
+        assertEquals("density must become $expected, is ${appContext.resources.configuration.densityDpi}", true, reached)
+    }
 
     @Test
     fun systemd14DetachAndReattachAfterDaemonRestart() = runBlocking {

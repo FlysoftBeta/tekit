@@ -102,6 +102,7 @@ dependencies {
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.core)
+    implementation(libs.material.color.utilities)
     implementation(libs.coroutines.android)
     implementation(project(":okhttp"))
     // GeckoView is shipped per ABI: the debug APK runs on the x86_64 emulator, the release APK

@@ -20,6 +20,7 @@ class AppStateTest {
             managedApps = listOf("com.example.a", "com.example.b"),
             appListBlocklist = listOf("com.example.blocked"),
             mdmScope = listOf("com.example.a", "com.example.b", "com.example.installing"),
+            displayBaseDensity = 240,
         )
         val text = WireJson.json.encodeToString(AppState.serializer(), state)
         assertEquals(state, WireJson.json.decodeFromString(AppState.serializer(), text))
@@ -84,5 +85,18 @@ class AppStateTest {
         val stored = AppState.FORMAT.decode(original)
         stored as StoredRecord.Upgraded
         assertEquals(AppState(), stored.value)
+    }
+
+    @Test
+    fun `a version 4 record upgrades without a display baseline`() {
+        val original = """{"version":4,"config":null,"managedApps":["com.example.a"],""" +
+            """"appListBlocklist":[],"mdmScope":["com.example.a"]}"""
+        val stored = AppState.FORMAT.decode(original)
+        stored as StoredRecord.Upgraded
+        assertEquals(4, stored.from)
+        assertEquals(
+            AppState(managedApps = listOf("com.example.a"), mdmScope = listOf("com.example.a")),
+            stored.value,
+        )
     }
 }

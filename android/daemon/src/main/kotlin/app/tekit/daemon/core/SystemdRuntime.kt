@@ -29,7 +29,8 @@ internal class SystemdRuntime(private val scope: CoroutineScope, val system: Sys
     val permissions = PermissionGuard(scope, system)
     val appList = AppListSync(rootd, ownedApps, system)
     val installer = OemInstaller(system)
-    val updater = Updater(scope, files, rootd, system, installer, ownedApps)
+    val display = DisplayDensity(scope)
+    val updater = Updater(scope, files, rootd, system, installer, ownedApps, display)
     private val handlers = Handlers()
     private val bridge = AppBridge(scope, handlers)
 

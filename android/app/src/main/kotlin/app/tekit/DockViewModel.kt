@@ -40,11 +40,15 @@ internal sealed interface DockTasks {
 
 internal data class DockUiState(
     val tasks: DockTasks = DockTasks.Loading,
-    val apps: List<LauncherApp>? = null,
+    val apps: AppGrid? = null,
     /** Card icons keyed by [DockCard.component] or, without one, by package name. */
     val icons: Map<String, ImageBitmap?> = emptyMap(),
     /** Card thumbnails keyed by [DockCard.key]; a missing key shows the icon placeholder. */
     val thumbnails: Map<String, ImageBitmap> = emptyMap(),
+    /** Tile tints keyed by [DockCard.key]. */
+    val tints: Map<String, TileTint> = emptyMap(),
+    /** Pins live in the history, which is readable only after unlock. */
+    val canPin: Boolean = false,
 )
 
 /**
@@ -54,26 +58,31 @@ internal data class DockUiState(
  */
 internal class DockViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application
-    private val mutableState = MutableStateFlow(DockUiState())
-    val state: StateFlow<DockUiState> = mutableState.asStateFlow()
-
     /** History lives in credential-encrypted storage; before unlock the dock shows tasks only. */
     private val store: DockHistoryStore? = if (UnlockState.isUnlocked(app)) DockHistoryStore(app) else null
 
+    private val mutableState = MutableStateFlow(DockUiState(canPin = store != null))
+    val state: StateFlow<DockUiState> = mutableState.asStateFlow()
+
     /** The last recents list and history presented; closing cards re-presents them at once. */
     private var tasks: List<RecentTask> = emptyList()
-    private var history = DockHistory()
+    private var history: DockHistory? = null
+    private var launcherApps: List<LauncherApp>? = null
     private var thumbnailJob: Job? = null
 
     init {
         viewModelScope.launch {
-            val apps = withContext(Dispatchers.IO) { loadLauncherApps(app) }
-            mutableState.update { it.copy(apps = apps) }
+            launcherApps = withContext(Dispatchers.IO) { loadLauncherApps(app) }
+            presentApps()
         }
     }
 
     fun refresh() {
         viewModelScope.launch {
+            if (history == null) {
+                history = withContext(Dispatchers.IO) { store?.read() } ?: DockHistory()
+                presentApps()
+            }
             val recent = try {
                 SystemdConnection.call(Methods.SystemdRecentTasks, Unit).tasks
             } catch (failure: RpcException) {
@@ -82,6 +91,7 @@ internal class DockViewModel(application: Application) : AndroidViewModel(applic
             }
             tasks = recent
             history = readHistory(recent)
+            presentApps()
             present()
         }
     }
@@ -138,12 +148,27 @@ internal class DockViewModel(application: Application) : AndroidViewModel(applic
         removeTasks(tasks.filter { it.baseActivity !in HIDDEN_ACTIVITIES }.map { it.taskId })
     }
 
+    fun setPinned(packageName: String, pinned: Boolean) {
+        val store = store ?: return
+        viewModelScope.launch {
+            history = withContext(Dispatchers.IO) { store.update { it.withPin(packageName, pinned) } }
+            presentApps()
+        }
+    }
+
     private fun forget(packageName: String) {
         val store = store ?: return
         viewModelScope.launch {
             history = withContext(Dispatchers.IO) { store.update { Frecency.forget(it, packageName) } }
+            presentApps()
             present()
         }
+    }
+
+    private fun presentApps() {
+        val apps = launcherApps ?: return
+        val history = history ?: return
+        mutableState.update { it.copy(apps = AppGrid.arrange(apps, history, System.currentTimeMillis())) }
     }
 
     /** Drops the tasks from the dock at once and removes them; the list is re-read if one fails. */
@@ -199,7 +224,7 @@ internal class DockViewModel(application: Application) : AndroidViewModel(applic
     private suspend fun present() {
         val input = DockInput(
             tasks = tasks,
-            history = history,
+            history = history ?: DockHistory(),
             now = System.currentTimeMillis(),
             hiddenActivities = HIDDEN_ACTIVITIES,
             appLabel = ::label,
@@ -207,8 +232,20 @@ internal class DockViewModel(application: Application) : AndroidViewModel(applic
         )
         val cards = withContext(Dispatchers.IO) { DockPresenter.present(input) }
         mutableState.update { it.copy(tasks = DockTasks.Ready(cards)) }
-        loadThumbnails(cards)
+        // A tile has its icon's color until its thumbnail arrives.
         loadIcons(cards)
+        for (card in cards) if (card.key !in mutableState.value.tints) tint(card)
+        loadThumbnails(cards)
+    }
+
+    private suspend fun tint(card: DockCard) {
+        val state = mutableState.value
+        // The current task's screen is never shown, so it does not color the tile either.
+        val current = (card.state as? DockCardState.Task)?.current == true
+        val tint = withContext(Dispatchers.Default) {
+            TileColor.tint(state.icons[iconKey(card)], state.thumbnails[card.key].takeUnless { current })
+        }
+        mutableState.update { it.copy(tints = it.tints + (card.key to tint)) }
     }
 
     /**
@@ -235,6 +272,7 @@ internal class DockViewModel(application: Application) : AndroidViewModel(applic
                 val bitmap = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) }
                     ?: continue
                 mutableState.update { it.copy(thumbnails = it.thumbnails + (card.key to bitmap.asImageBitmap())) }
+                tint(card)
             }
         }
     }

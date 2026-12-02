@@ -4,6 +4,7 @@ import android.app.Application
 import android.util.Log
 import app.tekit.protocol.AppConfig
 import app.tekit.protocol.DeployPhase
+import app.tekit.protocol.DisplayBaselineParams
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmReconcileParams
 import app.tekit.protocol.Methods
@@ -11,6 +12,7 @@ import app.tekit.protocol.RpcException
 import app.tekit.protocol.SetUsbDebuggingParams
 import app.tekit.vpn.AppState
 import app.tekit.vpn.AppStateStore
+import java.io.IOException
 import java.util.EnumSet
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -84,12 +86,13 @@ object ProductRuntime {
 
     /**
      * Runs on every connect and is cancelled by the next disconnect: adopts the deployment
-     * configuration if there is none, re-asserts USB debugging, then retries the pending startup
-     * tasks until each is settled.
+     * configuration if there is none, re-asserts USB debugging, adopts the display baseline, then
+     * retries the pending startup tasks until each is settled.
      */
     private suspend fun onConnected() {
         if (mutableState.value?.config == null) adoptDeploymentConfig()
         ensureUsbDebugging()
+        adoptDisplayBaseline()
         while (pendingTasks.isNotEmpty()) {
             for (task in pendingTasks.toList()) {
                 val settled = when (task) {
@@ -121,6 +124,25 @@ object ProductRuntime {
             SystemdConnection.call(Methods.SystemdSetUsbDebugging, SetUsbDebuggingParams(enabled))
         } catch (failure: RpcException) {
             Log.w(TAG, "Could not ensure USB debugging = $enabled", failure)
+        }
+    }
+
+    /**
+     * Stores the density teksystemd measured before the last install, or has it measured now when
+     * none was ever stored. A failure is retried on the next connect.
+     */
+    private suspend fun adoptDisplayBaseline() {
+        val stored = mutableState.value?.displayBaseDensity
+        try {
+            val baseline = SystemdConnection.call(
+                Methods.SystemdDisplayBaseline,
+                DisplayBaselineParams(measure = stored == null),
+            ).density
+            if (baseline != stored) mutate { it.copy(displayBaseDensity = baseline) }
+        } catch (failure: RpcException) {
+            if (failure.code != ErrorCode.NOT_FOUND) Log.w(TAG, "Could not read the display baseline", failure)
+        } catch (failure: IOException) {
+            Log.e(TAG, "Could not persist the display baseline", failure)
         }
     }
 

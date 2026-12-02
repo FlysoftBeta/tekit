@@ -24,8 +24,8 @@ class AssistantActivity : ComponentActivity() {
         override fun open(card: DockCard) = dock.open(card) { leave() }
         override fun close(card: DockCard) = dock.close(card)
         override fun forget(card: DockCard) = dock.forgetCard(card)
-        override fun appInfo(card: DockCard) {
-            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", card.packageName, null))
+        override fun appInfo(packageName: String) {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
             startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             leave()
         }
@@ -35,6 +35,7 @@ class AssistantActivity : ComponentActivity() {
             launchPackage(app.packageName)
             leave()
         }
+        override fun setPinned(app: LauncherApp, pinned: Boolean) = dock.setPinned(app.packageName, pinned)
         override fun dismiss() = leave()
     }
 

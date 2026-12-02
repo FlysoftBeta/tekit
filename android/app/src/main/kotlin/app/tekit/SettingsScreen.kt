@@ -142,6 +142,7 @@ internal fun SettingsScreen(onEnvironment: () -> Unit) {
                 }
             }
         }
+        item { DisplaySection(daemonConnected) }
         item {
             SectionCard(stringResource(R.string.settings_update_title)) {
                 Text(

@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             TekitTheme {
                 Root(pendingApk = pendingApk, onApkConsumed = { pendingApk = null })
+                DisplayTrialDialog()
             }
         }
     }

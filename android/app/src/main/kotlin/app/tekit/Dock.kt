@@ -11,8 +11,6 @@ internal data class DockCard(
     val title: String,
     /** The application label, shown under [title] when the two differ. */
     val subtitle: String?,
-    /** `TaskDescription` primary color (ARGB) or 0 for the theme accent. */
-    val color: Int,
     /** When the card's tasks were last active, or for a [DockCardState.Recent] card the last use. */
     val lastActiveAt: Long,
     val state: DockCardState,
@@ -89,7 +87,6 @@ internal object DockPresenter {
                     component = null,
                     title = input.appLabel(use.packageName),
                     subtitle = null,
-                    color = 0,
                     lastActiveAt = use.lastUsedAt,
                     state = DockCardState.Recent,
                 )
@@ -113,10 +110,29 @@ internal object DockPresenter {
             component = task.baseActivity,
             title = title,
             subtitle = appLabel.takeIf { it != title },
-            color = task.color,
             lastActiveAt = task.lastActiveAt,
             state = DockCardState.Task(listOf(task.taskId), running = task.running, current = false),
         )
+    }
+}
+
+/** The app grid's two sections; an app is in exactly one. */
+internal data class AppGrid(val pinned: List<LauncherApp>, val others: List<LauncherApp>) {
+    companion object {
+        /** Pinned apps keep their pin order; the rest follow frecency, unused ones by label. */
+        fun arrange(apps: List<LauncherApp>, history: DockHistory, now: Long): AppGrid {
+            val byPackage = apps.associateBy { it.packageName }
+            val scores = history.packages.associate { it.packageName to Frecency.score(it, now) }
+            return AppGrid(
+                pinned = history.pinned.mapNotNull(byPackage::get),
+                others = apps
+                    .filter { it.packageName !in history.pinned }
+                    .sortedWith(
+                        compareByDescending<LauncherApp> { scores[it.packageName] ?: 0.0 }
+                            .thenBy { it.label.lowercase() },
+                    ),
+            )
+        }
     }
 }
 

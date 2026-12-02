@@ -2,6 +2,7 @@ package app.tekit
 
 import app.tekit.protocol.ForegroundSwitch
 import app.tekit.protocol.RecentTask
+import app.tekit.protocol.StoredRecord
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -17,7 +18,6 @@ class DockPresenterTest {
         baseActivity = base ?: "$packageName/$packageName.Main",
         topActivity = null,
         label = label,
-        color = 0,
         lastActiveAt = at,
         running = true,
     )
@@ -199,5 +199,45 @@ class DockPresenterTest {
         assertEquals(Elapsed.Hours(3), Elapsed.between(now, now - 200 * minute))
         assertEquals(Elapsed.Yesterday, Elapsed.between(now, now - 30 * 60 * minute))
         assertEquals(Elapsed.Days(3), Elapsed.between(now, now - 3 * 24 * 60 * minute))
+    }
+
+    private fun app(packageName: String, label: String) = LauncherApp(packageName, label, icon = null, own = false)
+
+    @Test
+    fun `pinned apps keep pin order and the others follow frecency then label`() {
+        val apps = listOf(app("com.a", "Alpha"), app("com.b", "beta"), app("com.c", "Gamma"), app("com.d", "Delta"))
+        val history = DockHistory(
+            packages = listOf(use("com.c", 2.0), use("com.d", 9.0)),
+            pinned = listOf("com.d", "com.gone"),
+        )
+        val grid = AppGrid.arrange(apps, history, now)
+        assertEquals(listOf("com.d"), grid.pinned.map { it.packageName })
+        assertEquals(listOf("com.c", "com.a", "com.b"), grid.others.map { it.packageName })
+    }
+
+    @Test
+    fun `pins append, unpin and leave with their package`() {
+        val history = DockHistory(pinned = listOf("com.a")).withPin("com.b", true).withPin("com.a", true)
+        assertEquals(listOf("com.b", "com.a"), history.pinned)
+        assertEquals(listOf("com.b"), history.withPin("com.a", false).pinned)
+        assertEquals(listOf("com.a"), Frecency.prune(history, now) { it == "com.a" }.pinned)
+    }
+
+    @Test
+    fun `a version 1 history upgrades with the console pinned`() {
+        val original = """{"version":1,"usageUntil":5,"foreground":"com.a","packages":[{"packageName":"com.a",""" +
+            """"score":1.0,"scoredAt":4,"lastUsedAt":4,"fromDrawer":true}]}"""
+        val stored = DockHistory.FORMAT.decode(original)
+        stored as StoredRecord.Upgraded
+        assertEquals(1, stored.from)
+        assertEquals(
+            DockHistory(
+                usageUntil = 5,
+                foreground = "com.a",
+                packages = listOf(PackageUse("com.a", 1.0, 4, 4, fromDrawer = true)),
+                pinned = listOf("app.tekit"),
+            ),
+            stored.value,
+        )
     }
 }

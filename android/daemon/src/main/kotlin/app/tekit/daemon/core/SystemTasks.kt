@@ -117,7 +117,6 @@ internal object SystemTasks {
             baseActivity = base?.flattenToString(),
             topActivity = info.topActivity?.flattenToString(),
             label = description?.label?.takeIf { it.isNotBlank() },
-            color = description?.primaryColor ?: 0,
             lastActiveAt = longField(info, "lastActiveTime") + wallOffset,
             running = running,
         )

@@ -2,9 +2,10 @@ package app.tekit
 
 import android.content.Context
 import android.content.Intent
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,10 +19,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,7 +59,7 @@ internal data class LauncherApp(
     val own: Boolean,
 )
 
-/** Every launcher activity's package, the tekit console first, the rest by label. Blocking. */
+/** The tekit console and every launcher activity's package. Blocking. */
 internal fun loadLauncherApps(context: Context): List<LauncherApp> {
     val packageManager = context.packageManager
     val console = LauncherApp(
@@ -80,7 +85,6 @@ internal fun loadLauncherApps(context: Context): List<LauncherApp> {
                 own = false,
             )
         }
-        .sortedBy { it.label.lowercase() }
     return listOf(console) + others
 }
 
@@ -92,13 +96,14 @@ private inline fun runCatchingIcon(load: () -> ImageBitmap): ImageBitmap? = try 
 }
 
 @Composable
-internal fun AllAppsPanel(apps: List<LauncherApp>?, onBack: () -> Unit, onLaunch: (LauncherApp) -> Unit) {
+internal fun AllAppsPanel(apps: AppGrid?, canPin: Boolean, actions: DockActions, onBack: () -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     val filtered = remember(apps, query) {
         val needle = query.trim().lowercase()
-        apps.orEmpty().filter {
-            needle.isEmpty() || it.label.lowercase().contains(needle) || it.packageName.contains(needle)
+        val matches = { app: LauncherApp ->
+            needle.isEmpty() || app.label.lowercase().contains(needle) || app.packageName.contains(needle)
         }
+        apps?.let { AppGrid(it.pinned.filter(matches), it.others.filter(matches)) }
     }
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -130,31 +135,79 @@ internal fun AllAppsPanel(apps: List<LauncherApp>?, onBack: () -> Unit, onLaunch
             ),
         )
         when {
-            apps == null -> Placeholder(stringResource(R.string.dock_loading))
-            filtered.isEmpty() -> Placeholder(stringResource(R.string.dock_no_match))
+            filtered == null -> Placeholder(stringResource(R.string.dock_loading))
+            filtered.pinned.isEmpty() && filtered.others.isEmpty() -> Placeholder(stringResource(R.string.dock_no_match))
             else -> LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 96.dp),
                 contentPadding = PaddingValues(vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                items(filtered, key = { it.packageName }) { app ->
-                    AppEntry(app) { onLaunch(app) }
-                }
+                section(R.string.dock_pinned, filtered.pinned, pinned = true, canPin, actions)
+                section(R.string.dock_all_apps, filtered.others, pinned = false, canPin, actions)
             }
         }
     }
 }
 
+private fun LazyGridScope.section(
+    @StringRes title: Int,
+    apps: List<LauncherApp>,
+    pinned: Boolean,
+    canPin: Boolean,
+    actions: DockActions,
+) {
+    if (apps.isEmpty()) return
+    item(key = title, span = { GridItemSpan(maxLineSpan) }) {
+        Text(
+            stringResource(title),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .animateItem()
+                .padding(start = 4.dp, top = 8.dp),
+        )
+    }
+    items(apps, key = { it.packageName }) { app ->
+        AppEntry(app, pinned, canPin, actions, Modifier.animateItem())
+    }
+}
+
+/** Tap launches the app; a long press offers pinning and its system settings page. */
 @Composable
-private fun AppEntry(app: LauncherApp, onClick: () -> Unit) {
+private fun AppEntry(
+    app: LauncherApp,
+    pinned: Boolean,
+    canPin: Boolean,
+    actions: DockActions,
+    modifier: Modifier,
+) {
+    var menu by remember { mutableStateOf(false) }
     Column(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = { actions.launch(app) }, onLongClick = { menu = true })
             .padding(vertical = 8.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            if (canPin) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(if (pinned) R.string.dock_unpin else R.string.dock_pin)) },
+                    onClick = {
+                        menu = false
+                        actions.setPinned(app, !pinned)
+                    },
+                )
+            }
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.dock_app_info)) },
+                onClick = {
+                    menu = false
+                    actions.appInfo(app.packageName)
+                },
+            )
+        }
         AppIcon(app.icon, app.label, size = 52)
         Spacer(Modifier.size(6.dp))
         Text(

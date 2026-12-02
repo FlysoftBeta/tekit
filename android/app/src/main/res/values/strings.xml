@@ -137,6 +137,15 @@
     <string name="settings_usb_title">USB 调试</string>
     <string name="settings_usb_hint">开启后由 Daemon 把 MDM 设备策略改为允许 USB 与 adb，并打开系统 adb 开关；关闭后恢复默认策略。</string>
     <string name="settings_usb_label">启用 USB 调试</string>
+    <string name="settings_display_title">最小宽度</string>
+    <string name="settings_display_hint">调整界面的最小宽度（dp）：越大内容越小、一屏显示越多。100% 是设备的默认值。</string>
+    <string name="settings_display_value">%1$d%%（%2$d dp）</string>
+    <string name="settings_display_unmeasured">还没有基准值，连接 Daemon 后自动获取</string>
+    <string name="settings_display_daemon_required">连接 Daemon 后才能调整</string>
+    <string name="settings_display_confirm_title">保留这个最小宽度？</string>
+    <string name="settings_display_confirm_text">%1$d 秒后恢复原来的设置。点击空白处立即恢复。</string>
+    <string name="settings_display_confirm">确认</string>
+    <string name="settings_display_expired">已超时，恢复了原来的设置</string>
     <string name="settings_update_title">从文件更新</string>
     <string name="settings_update_hint">选择 tekit-update.tar.zst；解包、校验与切换由 App 和 Daemon 共同完成。</string>
     <string name="settings_update_pick">选择更新包</string>
@@ -226,11 +235,11 @@
 
     <string name="daemon_status_disconnected">未连接</string>
     <string name="daemon_status_connected">已连接</string>
-    <string name="dock_recent_title">最近任务</string>
-    <plurals name="dock_task_count">
-        <item quantity="other">%d 个</item>
-    </plurals>
     <string name="dock_close_all">关闭全部</string>
+    <string name="dock_pinned">已固定</string>
+    <string name="dock_pin">固定</string>
+    <string name="dock_unpin">取消固定</string>
+    <string name="dock_last_use_app">%1$s · %2$s</string>
     <string name="dock_all_apps">全部应用</string>
     <string name="dock_console">tekit 控制台</string>
     <string name="dock_back">返回</string>
