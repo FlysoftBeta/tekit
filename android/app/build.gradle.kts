@@ -42,6 +42,8 @@ android {
         buildConfigField("String", "MDM_SDK_GROUP_ID", "\"$mdmSdkGroupId\"")
     }
     sourceSets["main"].assets.srcDir(rootProject.file("../mock"))
+    // aapt drops directories starting with an underscore by default; metacubexd ships _nuxt.
+    androidResources.ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~"
     buildFeatures {
         compose = true
         buildConfig = true

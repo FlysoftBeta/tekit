@@ -16,10 +16,10 @@
     <string name="proxy_title">代理</string>
     <string name="proxy_edit_config">编辑配置</string>
     <string name="proxy_reload_kernel">重新加载内核</string>
-    <string name="proxy_vpn_stopped">VPN 未运行，无法加载 yacd</string>
+    <string name="proxy_vpn_stopped">VPN 未运行，无法加载 metacubexd</string>
     <string name="proxy_vpn_starting">VPN 启动中…</string>
     <string name="proxy_vpn_failed">VPN 失败：%1$s</string>
-    <string name="proxy_loading">正在加载 yacd…</string>
+    <string name="proxy_loading">正在加载 metacubexd…</string>
     <string name="proxy_web_error">页面加载失败：%1$s</string>
     <string name="proxy_reloading">正在重新加载内核…</string>
     <string name="proxy_reload_succeeded">内核已重新加载</string>

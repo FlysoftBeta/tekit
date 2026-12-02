@@ -14,10 +14,10 @@ data class CoreOverrides(
     val mitmProxyPort: Int,
     /** Rule payloads without the target, e.g. `DOMAIN-SUFFIX,example.com`. */
     val mitmRules: List<String>,
-    /** `127.0.0.1:<port>` for the external controller (yacd talks to it). */
+    /** `127.0.0.1:<port>` for the external controller (metacubexd talks to it). */
     val controller: String,
     val secret: String,
-    /** Directory with the yacd static files, served at `/ui`. */
+    /** Directory with the metacubexd static files, served at `/ui`. */
     val uiDir: String,
 )
 

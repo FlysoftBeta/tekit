@@ -155,7 +155,7 @@ class TekitVpnService : VpnService() {
 
     /**
      * Applies a new profile to the running kernel. The TUN descriptor, controller, secret and MITM
-     * port stay unchanged, so the VPN interface never goes down and yacd keeps its API endpoint.
+     * port stay unchanged, so the VPN interface never goes down and metacubexd keeps its API endpoint.
      */
     private fun reloadKernel() {
         val overrides = coreOverrides

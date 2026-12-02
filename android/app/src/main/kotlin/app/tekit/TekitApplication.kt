@@ -5,7 +5,7 @@ import android.app.Application
 class TekitApplication : Application() {
     override fun onCreate() {
         super.onCreate()
-        // GeckoView (the yacd page) runs its GPU, content and crash-helper services in child
+        // GeckoView (the metacubexd page) runs its GPU, content and crash-helper services in child
         // processes of this package, and each of them creates the Application too. Only the main
         // process holds the teksystemd link, so the runtime and the background tracks stay there;
         // a child process would never see the daemon connect and would drive the activation.

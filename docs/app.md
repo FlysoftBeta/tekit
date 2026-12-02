@@ -38,7 +38,7 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 - 全屏详情：环境 / 运行状态修复 / 配置编辑器。横屏时详情显示在内容区，导航栏保留；竖屏时详情占满内容区。配置编辑器自带顶栏和未保存确认，其他详情使用通用 `DetailTopBar`。
 - 首页：运行状态卡片、应用摘要。
 - 应用页：混合显示应用目录和 tekit 已安装应用；右上角 `+` 用自写 FilePicker 选本地 APK 并立即安装；页内有“更新应用列表”按钮与刷新状态行。
-- 代理页：yacd，右上角“编辑配置”和“重新加载内核”两个按钮。
+- 代理页：metacubexd，右上角“编辑配置”和“重新加载内核”两个按钮。
 - 设置页：应用目录、mock 开关、USB 调试、最小宽度、从文件更新、环境/助手入口。
 
 首页、应用页和设置页不提供 VPN、always-on、系统更新等内部状态的编辑入口；代理页只编辑 mihomo 配置并重载内核。
@@ -132,7 +132,7 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
 
 ## 代理页
 
-- 主内容是 yacd，用 GeckoView 渲染。页面地址取当前 `VpnState.Running` 的 controller 和 secret，通过 yacd 的 `hostname` / `port` / `secret` 查询参数传入；VPN 未运行、启动中或失败时显示状态，不创建 GeckoView。
+- 主内容是 metacubexd，用 GeckoView 渲染。页面地址取当前 `VpnState.Running` 的 controller 和 secret，通过 metacubexd `#/setup` 路由的 `hostname` / `port` / `secret` 查询参数传入；VPN 未运行、启动中或失败时显示状态，不创建 GeckoView。
 - 右上角：
   - “编辑配置”打开配置编辑器；
   - “重新加载内核”只在 VPN `Running` 时可用，作用于正在运行的 mihomo 内核，不重建 VPN。

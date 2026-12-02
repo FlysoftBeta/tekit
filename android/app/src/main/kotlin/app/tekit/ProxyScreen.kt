@@ -38,7 +38,7 @@ internal fun ProxyScreen(modifier: Modifier = Modifier) {
     }
     Box(modifier.fillMaxSize()) {
         when (val state = vpnState) {
-            is VpnState.Running -> YacdView(
+            is VpnState.Running -> DashboardView(
                 controller = state.controller,
                 secret = state.secret,
                 modifier = Modifier.fillMaxSize(),

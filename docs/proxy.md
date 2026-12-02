@@ -1,29 +1,34 @@
 # 代理页
 
-代理页由 App 的 Compose UI、嵌入式 mihomo 内核和 yacd 静态资源组成。它不引入独立的代理进程，也不修改 VPN 的 Android 生命周期。
+代理页由 App 的 Compose UI、嵌入式 mihomo 内核和 metacubexd 静态资源组成。它不引入独立的代理进程，也不修改 VPN 的 Android 生命周期。
 
 ## 页面与数据来源
 
-- App 启动 mihomo 时，`TekitVpnService` 把 yacd 资源安装到 device-protected `files/mihomo/ui`，再把该目录作为 `external-ui` 交给内核。mihomo 在 controller 上以 `/ui` 提供页面。
+- App 启动 mihomo 时，`TekitVpnService` 把 metacubexd 资源安装到 device-protected `files/mihomo/ui`，再把该目录作为 `external-ui` 交给内核。mihomo 在 controller 上以 `/ui` 提供页面。
 - `VpnState.Running` 携带 controller 地址、随机 secret 和 MITM 端口，是代理页的唯一数据源。页面用 GeckoView 加载：
 
   ```text
-  http://<controller>/ui/?hostname=<host>&port=<port>&secret=<secret>
+  http://<controller>/ui/#/setup?hostname=<host>&port=<port>&secret=<secret>
   ```
 
-  yacd 会对查询值再编码一次，并且只对 `hostname` 解码，所以这里把 host 和 port 分开传，避免把 `http://...` 整个作为 `hostname`。yacd 的查询参数优先于它自己的 localStorage 配置，因此每次 VPN 启动换 secret 后页面仍能连到当前控制端点。
+  metacubexd 用 hash 路由，只有 `/setup` 在已有保存端点时仍处理连接参数：检查 API 成功后按 URL 更新已保存端点的 secret 并进入 `/overview`，因此每次 VPN 启动换 secret 后页面仍能连到当前控制端点。页面加载绕过 HTTP 缓存，避免 App 更新后旧 `index.html` 引用已删除的文件。
+- 资源在 `android/vpn/src/main/assets/metacubexd`，取自 metacubexd release 的 `compressed-dist.tgz`，另有两个自有文件：
+  - `config.js` 在 `theme` 未设置时写入 `corporate`，用户在页面里选的主题保留；
+  - `sw.js` 清空缓存并注销自身，替换升级设备上 yacd 在同一 URL 注册的 service worker，也让 metacubexd 不跨版本缓存资源。`workbox-*.js` 和静态托管用的 `200.html`、`404.html` 不打包。
+
+  更新版本时保留这两个文件，并修改 `UiAssets` 的 `VERSION`。aapt 默认忽略下划线开头的目录，`vpn` 与 `app` 用 `ignoreAssetsPattern` 保留 `_nuxt`。
 - VPN 处于 `Stopped`、`Starting` 或 `Failed` 时不创建 GeckoView，只显示对应状态。
 - 代理页顶栏有两个动作：编辑配置、重新加载内核。设置是导航栏的独立页，不再放在顶栏。
 
 ## controller override
 
-用户配置不能移动或关闭 yacd 使用的控制端点。`mergeProfile` 在把 profile 交给 mihomo 前：
+用户配置不能移动或关闭 metacubexd 使用的控制端点。`mergeProfile` 在把 profile 交给 mihomo 前：
 
 - 删除用户配置里的 `external-controller*`、`external-ui*`、`secret`；
-- 写入 `127.0.0.1:9097`、每次启动生成的随机 secret 和已安装的 yacd 目录；
+- 写入 `127.0.0.1:9097`、每次启动生成的随机 secret 和已安装的 metacubexd 目录；
 - 把 MITM 主机规则插到用户 `rules` 前面，保证 `api.changyan.com` 等流量仍进入内置 MITM。
 
-这条合并路径同时服务 yacd 和 MITM 规则，不另设覆写机制。
+这条合并路径同时服务 metacubexd 和 MITM 规则，不另设覆写机制。
 
 ## 配置目录
 
@@ -56,10 +61,10 @@
 
 ## 验证
 
-模拟器 e2e 的 `YacdTest` 覆盖：
+模拟器 e2e 的 `DashboardTest` 覆盖：
 
 - profile 故意设置 `external-controller`、`external-ui`、`secret` 后，controller 仍在 `127.0.0.1:9097`，`/ui/` 和 `/version` 可访问；
-- GeckoView 实际加载 yacd 页面；
+- GeckoView 实际加载 metacubexd，并由它连上 mihomo 控制端点；
 - 修改 profile 的 `mode` 后重载生效，且 VPN 不重启；
 - 非法 profile 重载失败后旧内核仍可访问。
 

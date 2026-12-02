@@ -7,15 +7,15 @@ import java.io.IOException
 import java.nio.file.Files
 
 object UiAssets {
-    private const val ASSET_DIR = "yacd"
-    private const val VERSION = "yacd-0.3.8"
+    private const val ASSET_DIR = "metacubexd"
+    private const val VERSION = "metacubexd-1.278.1"
 
     fun install(context: Context): File {
         val directory = ProfileStore(context).homeDir.resolve("ui")
         val marker = directory.resolve(".version")
         if (marker.readTextIfPresent() == VERSION) return directory
 
-        if (!directory.deleteRecursively()) throw IOException("Cannot replace yacd assets")
+        if (!directory.deleteRecursively()) throw IOException("Cannot replace metacubexd assets")
         copyAssets(context.assets, ASSET_DIR, directory)
         marker.writeAtomically(VERSION)
         return directory

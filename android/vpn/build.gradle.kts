@@ -20,6 +20,8 @@ android {
         minSdk = 28
         buildConfigField("String", "DEFAULT_MITM_PEM", "\"$defaultMitmPem\"")
     }
+    // aapt drops directories starting with an underscore by default; metacubexd ships _nuxt.
+    androidResources.ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~"
     buildFeatures {
         buildConfig = true
     }
