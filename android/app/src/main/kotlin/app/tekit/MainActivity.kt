@@ -111,7 +111,6 @@ private fun Root(pendingApk: Uri?, onApkConsumed: () -> Unit) {
     var enteredMain by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         EngineerModeActivation.refreshEnabled(context)
-        StartupCoordinator.start(context)
         gate.startMonitoring()
     }
     DisposableEffect(lifecycleOwner, context) {

@@ -132,8 +132,6 @@ internal class PermissionGateViewModel(application: Application) : AndroidViewMo
 
     private suspend fun refreshNow() {
         val context = getApplication<Application>()
-        runCatching { StartupCoordinator.start(context) }
-            .onFailure { Log.w(TAG, "Could not start the activation", it) }
         val connected = SystemdConnection.state.value.connection is Connection.Connected
         if (!connected) {
             mutableState.value = PermissionGateUiState(

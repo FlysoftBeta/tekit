@@ -12,18 +12,18 @@ import androidx.core.content.ContextCompat
 /**
  * tekit is direct-boot aware, so components can run while credential-encrypted storage is still
  * unavailable. Activation, VPN startup and every other flow that touches CE storage must wait for
- * the user to unlock. Driving another App's UI additionally needs the lock screen to be gone: a
- * device without a credential unlocks the user at boot while the swipe lock screen still covers
- * every activity started behind it.
+ * the user to unlock.
  *
- * Each wait is keyed by its broadcast and registered at most once; every caller of the same wait
- * runs the same startup step, so a second request while one is pending is dropped.
+ * Several independent tracks wait on the same unlock edge (the VPN bring-up and the activation
+ * monitor), so a single receiver is registered per boot and every queued action runs when it fires.
  */
 internal object UnlockState {
     private const val TAG = "UnlockState"
 
     private val lock = Any()
-    private val pending = mutableMapOf<String, BroadcastReceiver>()
+    private val waits = mutableMapOf<String, Wait>()
+
+    private class Wait(val receiver: BroadcastReceiver, val actions: MutableList<(Context) -> Unit>)
 
     fun isUnlocked(context: Context): Boolean =
         context.getSystemService(UserManager::class.java)?.isUserUnlocked == true
@@ -38,11 +38,6 @@ internal object UnlockState {
         runWhen(context, Intent.ACTION_USER_UNLOCKED, ::isUnlocked, action)
     }
 
-    /** Runs [action] now when no lock screen is showing, otherwise on ACTION_USER_PRESENT. */
-    fun runWhenKeyguardDismissed(context: Context, action: (Context) -> Unit) {
-        runWhen(context, Intent.ACTION_USER_PRESENT, ::isKeyguardDismissed, action)
-    }
-
     private fun runWhen(
         context: Context,
         broadcast: String,
@@ -54,49 +49,51 @@ internal object UnlockState {
             action(application)
             return
         }
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(receiverContext: Context, intent: Intent) {
-                if (intent.action != broadcast) return
-                if (!unregister(application, broadcast, this)) return
-                Log.i(TAG, "$broadcast received, running the deferred startup")
-                action(application)
-            }
-        }
-        synchronized(lock) {
-            if (broadcast in pending) return
-            pending[broadcast] = receiver
-            try {
-                ContextCompat.registerReceiver(
-                    application,
-                    receiver,
-                    IntentFilter(broadcast),
-                    ContextCompat.RECEIVER_NOT_EXPORTED,
-                )
-            } catch (failure: RuntimeException) {
-                pending.remove(broadcast)
-                Log.e(TAG, "Could not register the $broadcast receiver", failure)
+        val receiver = synchronized(lock) {
+            val existing = waits[broadcast]
+            if (existing != null) {
+                existing.actions.add(action)
                 return
             }
+            val fresh = object : BroadcastReceiver() {
+                override fun onReceive(receiverContext: Context, intent: Intent) {
+                    if (intent.action == broadcast) fire(application, broadcast, this)
+                }
+            }
+            waits[broadcast] = Wait(fresh, mutableListOf(action))
+            fresh
         }
-        // The broadcast may have been sent between the first check and the registration.
-        if (ready(application) && unregister(application, broadcast, receiver)) {
-            action(application)
+        try {
+            ContextCompat.registerReceiver(
+                application,
+                receiver,
+                IntentFilter(broadcast),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        } catch (failure: RuntimeException) {
+            synchronized(lock) { waits.remove(broadcast) }
+            Log.e(TAG, "Could not register the $broadcast receiver", failure)
             return
         }
-        Log.i(TAG, "Waiting for $broadcast before starting")
+        // The broadcast may have been sent between the first check and the registration.
+        if (ready(application)) fire(application, broadcast, receiver)
+        else Log.i(TAG, "Waiting for $broadcast before starting")
     }
 
-    /** Removes [receiver] when it is still the pending one; false when another path already did. */
-    private fun unregister(context: Context, broadcast: String, receiver: BroadcastReceiver): Boolean {
-        synchronized(lock) {
-            if (pending[broadcast] !== receiver) return false
-            pending.remove(broadcast)
+    /** Drains and runs the queued actions once, when [receiver] is still the registered one. */
+    private fun fire(context: Context, broadcast: String, receiver: BroadcastReceiver) {
+        val actions = synchronized(lock) {
+            val wait = waits[broadcast] ?: return
+            if (wait.receiver !== receiver) return
+            waits.remove(broadcast)
+            wait.actions
         }
         try {
             context.unregisterReceiver(receiver)
         } catch (failure: IllegalArgumentException) {
             Log.w(TAG, "The $broadcast receiver was not registered", failure)
         }
-        return true
+        Log.i(TAG, "$broadcast ready; running ${actions.size} deferred startup action(s)")
+        actions.forEach { it(context) }
     }
 }

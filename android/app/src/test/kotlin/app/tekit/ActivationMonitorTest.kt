@@ -1,0 +1,72 @@
+package app.tekit
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class ActivationMonitorTest {
+    private fun gate(
+        unlocked: Boolean = true,
+        everConnected: Boolean = false,
+        connected: Boolean = false,
+        accessibilityEnabled: Boolean = true,
+        keyguardDismissed: Boolean = true,
+        inFlight: Boolean = false,
+    ) = ActivationGate(
+        unlocked = unlocked,
+        everConnected = everConnected,
+        connected = connected,
+        accessibilityEnabled = accessibilityEnabled,
+        keyguardDismissed = keyguardDismissed,
+        inFlight = inFlight,
+    )
+
+    @Test
+    fun `cold start with all gates satisfied activates`() {
+        assertEquals(ActivationDecision.PROCEED, decideActivation(gate()))
+    }
+
+    @Test
+    fun `a daemon that was ever connected is not reactivated`() {
+        // teksystemd died while this process stayed alive: the automatic path leaves it alone.
+        assertEquals(
+            ActivationDecision.SKIP_EVER_CONNECTED,
+            decideActivation(gate(everConnected = true, connected = false)),
+        )
+    }
+
+    @Test
+    fun `ever-connected outranks every other satisfied gate`() {
+        assertEquals(
+            ActivationDecision.SKIP_EVER_CONNECTED,
+            decideActivation(gate(everConnected = true, accessibilityEnabled = true, keyguardDismissed = true)),
+        )
+    }
+
+    @Test
+    fun `an already connected daemon is not activated`() {
+        assertEquals(ActivationDecision.SKIP_CONNECTED, decideActivation(gate(connected = true)))
+    }
+
+    @Test
+    fun `no activation before the user unlocks`() {
+        assertEquals(ActivationDecision.SKIP_NOT_UNLOCKED, decideActivation(gate(unlocked = false)))
+    }
+
+    @Test
+    fun `no activation without the accessibility service`() {
+        assertEquals(
+            ActivationDecision.SKIP_NO_ACCESSIBILITY,
+            decideActivation(gate(accessibilityEnabled = false)),
+        )
+    }
+
+    @Test
+    fun `no activation behind the lock screen`() {
+        assertEquals(ActivationDecision.SKIP_LOCKED, decideActivation(gate(keyguardDismissed = false)))
+    }
+
+    @Test
+    fun `an in-flight activation is not started again`() {
+        assertEquals(ActivationDecision.SKIP_IN_FLIGHT, decideActivation(gate(inFlight = true)))
+    }
+}

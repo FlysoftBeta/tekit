@@ -116,7 +116,7 @@ App 的 `EngineerModeActivation` 使用与 tekadbd 相同的 `android/activation
 - 输入 `sh /data/local/tmp/tekit/current/teksystemd daemon`，START，Home。
 - 等待 teksystemd 通过 bridge 推送 Binder。
 
-`StartupCoordinator` 在 App 进程启动与 `BOOT_COMPLETED` 后执行；**directBootAware 只保证组件可启动，流程必须等用户解锁**（未解锁时等待 `ACTION_USER_UNLOCKED` 再开始）。激活还要求锁屏已解除：锁屏显示时工程模式 Activity 会开在锁屏之后，`rootInActiveWindow` 是锁屏窗口，所以锁屏显示时等待 `ACTION_USER_PRESENT` 再开始激活。
+App 的后台轨道在 App 进程启动（含 `BOOT_COMPLETED`）时经 `TekitApplication.onCreate` 武装；**directBootAware 只保证组件可启动，流程必须等用户解锁**（未解锁时等待 `ACTION_USER_UNLOCKED` 再开始）。激活还要求锁屏已解除：锁屏显示时工程模式 Activity 会开在锁屏之后，`rootInActiveWindow` 是锁屏窗口，所以 `ActivationMonitor` 的门禁要求锁屏已解除（监听 `ACTION_USER_PRESENT`）再激活。
 
 ## 状态文件与回滚
 

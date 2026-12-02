@@ -14,14 +14,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Starts the two independent prerequisites once per App process: the eng activation that brings
- * teksystemd up and the VPN. Each one runs only when its prerequisites are already satisfied, so a
- * missing permission or configuration stays visible in the status surfaces instead of producing
- * retries that hide it.
+ * Brings the VPN up whenever a background start spins the App process up. It is not gated by the
+ * activation policy: each background entry point (BOOT_COMPLETED, an always-on VPN start, the
+ * accessibility service, the App itself) runs through [Application.onCreate], which calls [start],
+ * and the attempt no-ops when a prerequisite is missing, so a missing permission or configuration
+ * stays visible in the status surfaces instead of producing retries that hide it.
  *
  * Everything here runs only after the user unlocked the device: directBootAware components may be
- * alive while credential-encrypted storage (and the system user state activation depends on) is
- * still unavailable.
+ * alive while credential-encrypted storage is still unavailable. teksystemd bring-up is a separate
+ * concern owned by [ActivationMonitor].
  */
 internal object StartupCoordinator {
     private const val TAG = "StartupCoordinator"
@@ -33,14 +34,13 @@ internal object StartupCoordinator {
     fun start(context: Context) {
         val application = context.applicationContext
         if (!UnlockState.isUnlocked(application)) {
-            Log.i(TAG, "Startup is waiting for the user to unlock the device")
+            Log.i(TAG, "VPN startup is waiting for the user to unlock the device")
             UnlockState.runWhenUnlocked(application) { start(it) }
             return
         }
-        Log.i(TAG, "Startup begins")
-        activate(application)
         if (vpnWatchStarted) return
         vpnWatchStarted = true
+        Log.i(TAG, "VPN watch begins")
         scope.launch {
             while (true) {
                 try {
@@ -51,26 +51,6 @@ internal object StartupCoordinator {
                 delay(VPN_RETRY_MS)
             }
         }
-    }
-
-    /**
-     * Drives the engineering-mode activation; safe to call on every resume. The engineering-mode
-     * activity would open behind a showing lock screen and the automation would time out on the
-     * lock screen's window, so the activation waits until the lock screen is dismissed.
-     */
-    private fun activate(context: Context) {
-        if (!UnlockState.isKeyguardDismissed(context)) {
-            Log.i(TAG, "Activation is waiting for the lock screen to be dismissed")
-            UnlockState.runWhenKeyguardDismissed(context) { activate(it) }
-            return
-        }
-        EngineerModeActivation.refreshEnabled(context)
-        val connected = SystemdConnection.state.value.connection is Connection.Connected
-        val accessibilityEnabled = EngineerModeActivation.state.value.accessibilityEnabled
-        Log.i(TAG, "Activation: daemonConnected=$connected accessibilityEnabled=$accessibilityEnabled")
-        if (connected) return
-        if (!accessibilityEnabled) return
-        EngineerModeActivation.start(context)
     }
 
     private suspend fun startVpnIfReady(context: Context) {
