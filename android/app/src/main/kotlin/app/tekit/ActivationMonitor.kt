@@ -1,10 +1,13 @@
 package app.tekit
 
+import android.app.Activity
+import android.app.Application
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.database.ContentObserver
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -69,9 +72,10 @@ internal fun decideActivation(gate: ActivationGate): ActivationDecision = when {
  * time. A second `teksystemd daemon` would in any case lose the instance lock and exit, leaving the
  * first daemon in place.
  *
- * Re-evaluation is event driven: the daemon connection, the accessibility setting and the lock
- * screen each re-run the gates on change. There is no periodic retry, so a failed activation stays
- * quiet until one of those edges moves again.
+ * Re-evaluation is event driven: the daemon connection, the accessibility setting, the lock screen
+ * and any App activity coming to the foreground (the assistant included) each re-run the gates.
+ * There is no periodic retry, so a failed activation stays quiet until one of those edges moves
+ * again.
  */
 internal object ActivationMonitor {
     private const val TAG = "ActivationMonitor"
@@ -113,6 +117,7 @@ internal object ActivationMonitor {
         }
         registerAccessibilityObserver(app)
         registerUserPresentReceiver(app)
+        registerActivityResumeCallback(app)
         evaluate(app)
     }
 
@@ -140,16 +145,41 @@ internal object ActivationMonitor {
                 if (intent.action == Intent.ACTION_USER_PRESENT) evaluate(app)
             }
         }
+        // USER_PRESENT comes from SystemUI, which runs under its own app UID. Below Android 13
+        // ContextCompat emulates RECEIVER_NOT_EXPORTED with a signature permission SystemUI does not
+        // hold, so the broadcast would never arrive. It is a protected broadcast that no app can
+        // send, so the receiver is exported.
         try {
             ContextCompat.registerReceiver(
                 app,
                 receiver,
                 IntentFilter(Intent.ACTION_USER_PRESENT),
-                ContextCompat.RECEIVER_NOT_EXPORTED,
+                ContextCompat.RECEIVER_EXPORTED,
             )
         } catch (failure: RuntimeException) {
             Log.w(TAG, "Could not register the USER_PRESENT receiver", failure)
         }
+    }
+
+    private fun registerActivityResumeCallback(app: Context) {
+        val application = app as Application
+        application.registerActivityLifecycleCallbacks(
+            object : Application.ActivityLifecycleCallbacks {
+                override fun onActivityResumed(activity: Activity) = evaluate(app)
+
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+
+                override fun onActivityStarted(activity: Activity) = Unit
+
+                override fun onActivityPaused(activity: Activity) = Unit
+
+                override fun onActivityStopped(activity: Activity) = Unit
+
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+
+                override fun onActivityDestroyed(activity: Activity) = Unit
+            },
+        )
     }
 
     private fun evaluate(app: Context) {
@@ -186,9 +216,12 @@ internal object ActivationMonitor {
                 Log.i(TAG, "Driving the engineering-mode activation")
                 withContext(Dispatchers.Main) { EngineerModeActivation.start(app) }
                 // Hold inFlight until the activation settles so re-evaluations during the UI
-                // driving do not open new grace windows.
+                // driving do not open new grace windows. start() has already left IDLE, so IDLE
+                // here means the user cancelled it from the environment screen.
                 EngineerModeActivation.state.first {
-                    it.step == ActivationStep.DONE || it.step == ActivationStep.FAILED
+                    it.step == ActivationStep.DONE ||
+                        it.step == ActivationStep.FAILED ||
+                        it.step == ActivationStep.IDLE
                 }
             } finally {
                 synchronized(lock) { inFlight = false }

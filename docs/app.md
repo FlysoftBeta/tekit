@@ -6,7 +6,7 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 
 - 没有 launcher 图标；`MainActivity` 只保留 APK `ACTION_VIEW`。
 - `AssistantActivity` 注册 `android.intent.action.ASSIST`。
-- App 声明 `directBootAware`；任何后台入口（含 `BootReceiver` 收到 `BOOT_COMPLETED`）创建进程都经过 `TekitApplication.onCreate`，在那里武装两条后台轨道，各自**等用户解锁**（`UserManager.isUserUnlocked`，未解锁则等 `ACTION_USER_UNLOCKED`）：`StartupCoordinator` 按权限状态启动 VPN（不受激活门禁）；`ActivationMonitor` 事件驱动地自动激活 daemon，门禁与"本进程连过就不自动重拉"见 [激活链路](assistant.md#app-侧自动激活策略)。
+- App 声明 `directBootAware`；任何后台入口（含 `BootReceiver` 收到 `BOOT_COMPLETED`）创建进程都经过 `TekitApplication.onCreate`，在那里武装两条后台轨道，各自**等用户解锁**（`UserManager.isUserUnlocked`，未解锁则等 `ACTION_USER_UNLOCKED`）：`StartupCoordinator` 按权限状态启动 VPN（不受激活门禁）；`ActivationMonitor` 事件驱动地自动激活 daemon，门禁与"本进程连过就不自动重拉"见 [激活链路](assistant.md#app-侧自动激活策略)。GeckoView 的子进程（`app.tekit:gpu…`、`:tab…`、`:crashhelper…`）也会创建 `TekitApplication`，`onCreate` 按 `Application.getProcessName()` 只在主进程启动 `ProductRuntime` 与两条后台轨道：子进程连不到 teksystemd，否则会在宽限期后驱动工程模式。
 - `TekitVpnService` 也是 directBootAware，但任何激活/VPN/权限流程都不在解锁前执行。
 - App 进程启动时 `ProductRuntime` 读取 device-protected 的 App 状态；OEM 登录态只在应用列表刷新时现场拉取。
 

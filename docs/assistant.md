@@ -48,7 +48,7 @@ tekit 的 MDM 条目在 tekboot 阶段写入：
 
 ## App 侧自动激活策略
 
-App 的自动激活由 `ActivationMonitor`（进程单例，`TekitApplication.onCreate` 武装）驱动。事件触发——守护连接变化、无障碍设置 `ContentObserver`、`ACTION_USER_PRESENT`——后按五个门禁重算，全部满足才驱动一次 `EngineerModeActivation`：
+App 的自动激活由 `ActivationMonitor`（主进程单例，`TekitApplication.onCreate` 武装）驱动。事件触发——守护连接变化、无障碍设置 `ContentObserver`、`ACTION_USER_PRESENT`、App 任一 Activity（含助手）`onResume`——后按五个门禁重算，全部满足才驱动一次 `EngineerModeActivation`：
 
 1. 已解锁（`ACTION_USER_UNLOCKED` 之后）；
 2. 本 App 进程从未连上过 teksystemd（`everConnected` 闩锁）；
@@ -56,7 +56,7 @@ App 的自动激活由 `ActivationMonitor`（进程单例，`TekitApplication.on
 4. 无障碍服务已开；
 5. 锁屏已解除（屏幕亮且解锁）。
 
-第 2 条使得 teksystemd 在 App 存活期间挂掉时不被自动重拉；这种情况由用户在环境页手动激活。App 无法主动 bind teksystemd（是 teksystemd 经 `AppBridge` 每秒反向 attach），所以驱动工程模式前先留约 3 秒宽限等待这次 attach，避免在 daemon 其实活着时重拉；即便重拉，第二个 `teksystemd daemon` 也会抢不到实例锁而退出，保留第一个。激活失败不紧轮询，仅在上述事件再次出现边沿时重试。环境页的手动激活不受这些门禁限制。
+第 2 条使得 teksystemd 在 App 存活期间挂掉时不被自动重拉；这种情况由用户在环境页手动激活。App 无法主动 bind teksystemd（是 teksystemd 经 `AppBridge` 每秒反向 attach），所以驱动工程模式前先留约 3 秒宽限等待这次 attach，避免在 daemon 其实活着时重拉；即便重拉，第二个 `teksystemd daemon` 也会抢不到实例锁而退出，保留第一个。激活失败不紧轮询，仅在上述事件再次出现边沿时重试；环境页取消激活（回到 `IDLE`）同样结束这一次。`ACTION_USER_PRESENT` 由 SystemUI（独立应用 UID）发出，而 Android 13 以下 `ContextCompat` 用签名权限模拟 `RECEIVER_NOT_EXPORTED`，SystemUI 不持有，所以该接收器以 `RECEIVER_EXPORTED` 注册（受保护广播，应用无法伪造）。环境页的手动激活不受这些门禁限制。
 
 ## 权限与边界
 
