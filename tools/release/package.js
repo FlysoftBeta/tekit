@@ -4,9 +4,10 @@
 // the device update archive at data/installer/update.tar.zst. The device payload exists exactly once
 // (no separate apk/ directory, no native binaries outside the update archive).
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { createTarZst } = require('./tar');
 
 const root = path.join(__dirname, '..', '..');
 const bootRelease = path.join(root, 'boot', 'release');
@@ -19,6 +20,7 @@ const outputDir = path.join(root, 'develop', 'release', 'out');
 const updateArchive = path.join(outputDir, 'tekit-update.tar.zst');
 const archive = path.join(outputDir, 'tekit.tar.zst');
 const staging = path.join(outputDir, '.staging');
+const checksums = path.join(outputDir, 'SHA256SUMS');
 const payload = path.join(staging, 'tekit');
 
 for (const entry of ['catalog/index.cjs', 'network/index.cjs', 'installer/index.cjs']) {
@@ -130,11 +132,18 @@ node boot/installer/index.cjs
 );
 
 fs.rmSync(archive, { force: true });
-const result = spawnSync('tar', ['--zstd', '-cf', archive, '-C', staging, 'tekit'], {
-    cwd: root,
-    stdio: 'inherit',
-});
-if (result.error) throw result.error;
-if (result.status !== 0) throw new Error(`tar exited with ${result.status}`);
+createTarZst(archive, staging, 'tekit');
 fs.rmSync(staging, { recursive: true, force: true });
 console.log(`release package: ${archive}`);
+
+// The release assets are the two archives plus this file, in `sha256sum -c` text format.
+fs.writeFileSync(
+    checksums,
+    [updateArchive, archive]
+        .map((file) => {
+            const digest = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+            return `${digest}  ${path.basename(file)}\n`;
+        })
+        .join(''),
+);
+console.log(`checksums: ${checksums}`);

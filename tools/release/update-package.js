@@ -6,7 +6,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { spawnSync } = require('node:child_process');
+const { createTarZst } = require('./tar');
 const { analyzeApk } = require(path.join(__dirname, '..', '..', 'boot', 'catalog', 'src', 'apk.js'));
 
 const root = path.join(__dirname, '..', '..');
@@ -51,12 +51,7 @@ fs.writeFileSync(
 );
 
 fs.rmSync(archive, { force: true });
-const result = spawnSync('tar', ['--zstd', '-cf', archive, '-C', staging, 'tekit'], {
-    cwd: root,
-    stdio: 'inherit',
-});
-if (result.error) throw result.error;
-if (result.status !== 0) throw new Error(`tar exited with ${result.status}`);
+createTarZst(archive, staging, 'tekit');
 fs.rmSync(staging, { recursive: true, force: true });
 console.log(`update package: ${archive}`);
 console.log(`  version ${metadata.versionCode} / ${metadata.versionName}`);
