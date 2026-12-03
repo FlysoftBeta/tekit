@@ -220,6 +220,12 @@ internal object DockController {
         presentApps()
     }
 
+    /** Gives the pinned apps the given order; pins left out keep their place. */
+    fun reorderPinned(order: List<String>) {
+        updateHistory { it.withPinnedOrder(order) }
+        presentApps()
+    }
+
     private fun forget(packageName: String) {
         updateHistory { Frecency.forget(it, packageName) }
         presentApps()

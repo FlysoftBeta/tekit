@@ -239,6 +239,7 @@
     <string name="dock_pinned">已固定</string>
     <string name="dock_pin">固定</string>
     <string name="dock_unpin">取消固定</string>
+    <string name="dock_reorder">拖动重排</string>
     <string name="dock_last_use_app">%1$s · %2$s</string>
     <string name="dock_all_apps">全部应用</string>
     <string name="dock_console">tekit 控制台</string>
@@ -251,7 +252,6 @@
     <string name="dock_failed">无法读取最近任务：%1$s</string>
     <string name="dock_close_task">关闭任务</string>
     <string name="dock_forget">从列表移除</string>
-    <string name="dock_app_info">应用信息</string>
     <string name="dock_running">运行中</string>
     <string name="dock_not_running">未运行</string>
     <string name="dock_time_just_now">刚刚</string>

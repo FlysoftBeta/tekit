@@ -35,6 +35,15 @@ internal data class DockHistory(
     fun withPin(packageName: String, pin: Boolean): DockHistory =
         copy(pinned = if (pin) (pinned - packageName) + packageName else pinned - packageName)
 
+    /** Gives the apps in [order] those places among the pins; pins left out keep theirs. */
+    fun withPinnedOrder(order: List<String>): DockHistory {
+        val wanted = order.distinct().filter { it in pinned }
+        if (wanted.isEmpty()) return this
+        val ranked = wanted.toSet()
+        val next = wanted.iterator()
+        return copy(pinned = pinned.map { if (it in ranked) next.next() else it })
+    }
+
     companion object {
         const val VERSION = 2
 

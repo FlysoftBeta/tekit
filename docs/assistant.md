@@ -20,10 +20,10 @@
   - **任务磁贴**：一个系统最近任务。标题是任务的 `TaskDescription` 标签，没有时用应用名。点磁贴切到该任务，上滑关闭任务。
   - **最近应用磁贴**：从应用网格打开过、现在没有任务的应用，显示最后一张快照（没有时显示图标）。点磁贴重新启动该应用，上滑把它从列表移除。
   - 运行状态：有存活进程的任务是实心圆点；没有进程的任务和最近应用是空心圆点，快照与图标的不透明度降到 45%。
-  - 长按磁贴弹出菜单：关闭任务（仅任务磁贴）、从列表移除（关闭任务并忘掉该应用）、应用信息。
+  - 长按磁贴弹出菜单：关闭任务（仅任务磁贴）、从列表移除（关闭任务并忘掉该应用）。
   - 取色（`TileColor`）：用 material-color-utilities 的 `QuantizerCelebi` + `Score` 从磁贴显示的缩略图取种子色，生成同色相的底色与文字色；缩略图的平均亮度决定用浅色还是深色底，渐变因此与画面衔接。只显示图标的小磁贴和没有缩略图的磁贴从应用图标取色并跟随系统主题；取不到有彩度的颜色时是中性灰。
 - **状态与缓存（`DockController`）**：dock 的状态属于 App 进程而不是 dock 窗口。应用网格、图标、应用名、历史和快照及其取色都留在内存里，进程启动、解锁和 teksystemd 连上时预先加载；应用安装/更新/卸载和语言变化时丢弃图标、取色与应用名并重读。打开 dock 时并行读最近任务与前台切换，面板等任务列表到达（至多 250ms）再滑入，不显示上次的列表。历史以内存为准，写盘在后台按顺序进行。
-- **全部应用（展开）**：点磁贴后面板展开到全屏，显示搜索框和自适应列数的应用网格（PackageManager 的 launcher activity，加上打开 `MainActivity` 的"tekit 控制台"），分"已固定"和"全部应用"两段：已固定按固定的先后排列，全部应用不含已固定的，按 frecency 从高到低、同分按名称。长按应用可固定/取消固定、打开应用信息；控制台默认已固定。返回键先收起回 dock。从网格启动的应用（包括控制台）记为"从网格启动过"。
+- **全部应用（展开）**：点磁贴后面板展开到全屏，显示搜索框和自适应列数的应用网格（PackageManager 的 launcher activity，加上打开 `MainActivity` 的"tekit 控制台"），分"已固定"和"全部应用"两段：已固定按固定的先后排列，全部应用不含已固定的，按 frecency 从高到低、同分按名称。长按应用可固定/取消固定；已固定的应用右上角有手柄，拖动它重排固定顺序（搜索时不显示手柄）。控制台默认已固定。返回键先收起回 dock。从网格启动的应用（包括控制台）记为"从网格启动过"。
 - 最近任务来自 teksystemd：`systemd.recentTasks` 返回用户 0 的系统最近任务原始列表（最多 32 个，跳过应用已不存在的任务），`systemd.taskStart` 等同于在系统最近任务里点卡片（`startActivityFromRecents`），`systemd.taskRemove` 等同于划掉卡片（`removeTask`），对已不存在的任务同样返回成功。Android 9 走 `IActivityManager`，Android 10 起走 `IActivityTaskManager`；uid 1000 持有所需的 `REAL_GET_TASKS`、`START_TASKS_FROM_RECENTS`、`REMOVE_TASKS`。teksystemd 未连接时 dock 显示提示，应用网格照常可用。
 - 任务被系统在列表读取之后移除时，点卡片会按包名重新启动该应用。
 - 快照：`ISystemdService.openTaskSnapshot` 打开系统 TaskSnapshotPersister 在任务离开屏幕时写下的 `/data/system_ce/0/snapshots/<taskId>_reduced.jpg`（属主 system，uid 1000 直接读），把只读文件描述符交给 App，没有快照时返回 `NOT_FOUND`；图片因此不经 JSON，也不在 teksystemd 里重新编码。App 最多四个并行、上一个任务优先，文件修改时间与缓存相同就不再读取；解码成 RGB_565，最长边超过 1200 时逐次减半。不用 `getTaskSnapshot`：它返回的 `GraphicBuffer` 在 `app_process` 里没有 GPU 上下文可回读。每个从网格启动过的包，最新任务的快照另存一份，供它变成最近应用卡后显示。

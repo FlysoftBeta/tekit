@@ -6,6 +6,7 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,8 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DropdownMenu
@@ -37,12 +40,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -105,6 +113,13 @@ internal fun AllAppsPanel(apps: AppGrid?, canPin: Boolean, actions: DockActions,
         }
         apps?.let { AppGrid(it.pinned.filter(matches), it.others.filter(matches)) }
     }
+    val gridState = rememberLazyGridState()
+    var gridCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    // The local order while a pin is dragged; nil means the history's order.
+    var dragOrder by remember(apps, query) { mutableStateOf<List<LauncherApp>?>(null) }
+    var dragging by remember { mutableStateOf<String?>(null) }
+    var startOrder by remember { mutableStateOf<List<LauncherApp>>(emptyList()) }
+    var slots by remember { mutableStateOf<List<DragSlot>>(emptyList()) }
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) {
@@ -137,14 +152,66 @@ internal fun AllAppsPanel(apps: AppGrid?, canPin: Boolean, actions: DockActions,
         when {
             filtered == null -> Placeholder(stringResource(R.string.dock_loading))
             filtered.pinned.isEmpty() && filtered.others.isEmpty() -> Placeholder(stringResource(R.string.dock_no_match))
-            else -> LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 96.dp),
-                contentPadding = PaddingValues(vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                section(R.string.dock_pinned, filtered.pinned, pinned = true, canPin, actions)
-                section(R.string.dock_all_apps, filtered.others, pinned = false, canPin, actions)
+            else -> {
+                val pinned = dragOrder ?: filtered.pinned
+                // Reordering a search result would not say where the app lands in the full list.
+                val drag = if (canPin && query.isBlank()) {
+                    PinnedDrag(
+                        dragging = dragging,
+                        onStart = { packageName ->
+                            dragging = packageName
+                            startOrder = pinned
+                            dragOrder = pinned
+                            slots = gridState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                                val key = info.key as? String ?: return@mapNotNull null
+                                if (pinned.none { it.packageName == key }) return@mapNotNull null
+                                DragSlot(key, info.offset.x, info.offset.y, info.size.width, info.size.height)
+                            }
+                        },
+                        onMove = { windowPosition ->
+                            val order = dragOrder
+                            val packageName = dragging
+                            val coordinates = gridCoordinates
+                            if (order != null && packageName != null && coordinates != null) {
+                                val point = coordinates.windowToLocal(windowPosition)
+                                val slot = slots.firstOrNull { it.contains(point) }
+                                // Slots keep their place while the tiles move, so a pointer in one
+                                // cell always means the same position.
+                                val target = slot?.let { dropped ->
+                                    startOrder.indexOfFirst { it.packageName == dropped.packageName }
+                                } ?: -1
+                                val from = order.indexOfFirst { it.packageName == packageName }
+                                if (target >= 0 && from >= 0 && target != from) {
+                                    dragOrder = order.toMutableList().apply { add(target, removeAt(from)) }
+                                }
+                            }
+                        },
+                        onEnd = {
+                            val order = dragOrder
+                            if (order != null && order.map { it.packageName } != startOrder.map { it.packageName }) {
+                                actions.reorderPinned(order.map { it.packageName })
+                            }
+                            dragging = null
+                            startOrder = emptyList()
+                            slots = emptyList()
+                        },
+                    )
+                } else {
+                    null
+                }
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 96.dp),
+                    contentPadding = PaddingValues(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    state = gridState,
+                    userScrollEnabled = dragging == null,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onGloballyPositioned { gridCoordinates = it },
+                ) {
+                    section(R.string.dock_pinned, pinned, pinned = true, canPin, actions, drag)
+                    section(R.string.dock_all_apps, filtered.others, pinned = false, canPin, actions)
+                }
             }
         }
     }
@@ -156,6 +223,7 @@ private fun LazyGridScope.section(
     pinned: Boolean,
     canPin: Boolean,
     actions: DockActions,
+    drag: PinnedDrag? = null,
 ) {
     if (apps.isEmpty()) return
     item(key = title, span = { GridItemSpan(maxLineSpan) }) {
@@ -169,54 +237,133 @@ private fun LazyGridScope.section(
         )
     }
     items(apps, key = { it.packageName }) { app ->
-        AppEntry(app, pinned, canPin, actions, Modifier.animateItem())
+        AppEntry(app, pinned, canPin, actions, drag, Modifier.animateItem())
     }
 }
 
-/** Tap launches the app; a long press offers pinning and its system settings page. */
+/** The pinned order while one is dragged; [dragging] is the package under the finger. */
+private class PinnedDrag(
+    val dragging: String?,
+    val onStart: (String) -> Unit,
+    val onMove: (Offset) -> Unit,
+    val onEnd: () -> Unit,
+)
+
+/** The grid cell a pin occupied when its drag began, in grid coordinates. */
+private data class DragSlot(
+    val packageName: String,
+    val left: Int,
+    val top: Int,
+    val width: Int,
+    val height: Int,
+) {
+    fun contains(point: Offset): Boolean =
+        point.x >= left && point.x < left + width && point.y >= top && point.y < top + height
+}
+
+/** Tap launches the app; a long press pins or unpins it. Pinned apps also carry a drag handle. */
 @Composable
 private fun AppEntry(
     app: LauncherApp,
     pinned: Boolean,
     canPin: Boolean,
     actions: DockActions,
+    drag: PinnedDrag?,
     modifier: Modifier,
 ) {
     var menu by remember { mutableStateOf(false) }
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .combinedClickable(onClick = { actions.launch(app) }, onLongClick = { menu = true })
-            .padding(vertical = 8.dp, horizontal = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            if (canPin) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(if (pinned) R.string.dock_unpin else R.string.dock_pin)) },
-                    onClick = {
-                        menu = false
-                        actions.setPinned(app, !pinned)
+    val dragging = drag?.dragging == app.packageName
+    Box(modifier) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .then(
+                    if (dragging) {
+                        Modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                    } else {
+                        Modifier
                     },
                 )
-            }
+                .combinedClickable(
+                    onClick = { actions.launch(app) },
+                    onLongClick = if (canPin) {
+                        { menu = true }
+                    } else {
+                        null
+                    },
+                )
+                .padding(vertical = 8.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            AppIcon(app.icon, app.label, size = 52)
+            Spacer(Modifier.size(6.dp))
+            Text(
+                text = app.label,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.width(72.dp),
+            )
+        }
+        if (drag != null) {
+            PinnedDragHandle(
+                onStart = { drag.onStart(app.packageName) },
+                onMove = drag.onMove,
+                onEnd = drag.onEnd,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 2.dp, end = 2.dp),
+            )
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(
-                text = { Text(stringResource(R.string.dock_app_info)) },
+                text = { Text(stringResource(if (pinned) R.string.dock_unpin else R.string.dock_pin)) },
                 onClick = {
                     menu = false
-                    actions.appInfo(app.packageName)
+                    actions.setPinned(app, !pinned)
                 },
             )
         }
-        AppIcon(app.icon, app.label, size = 52)
-        Spacer(Modifier.size(6.dp))
-        Text(
-            text = app.label,
-            style = MaterialTheme.typography.labelMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.width(72.dp),
+    }
+}
+
+/** The grip of a pinned tile; dragging it reorders the pinned section. */
+@Composable
+private fun PinnedDragHandle(
+    onStart: () -> Unit,
+    onMove: (Offset) -> Unit,
+    onEnd: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val start by rememberUpdatedState(onStart)
+    val move by rememberUpdatedState(onMove)
+    val end by rememberUpdatedState(onEnd)
+    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    Box(
+        modifier = modifier
+            .size(28.dp)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f), CircleShape)
+            .onGloballyPositioned { coordinates = it }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { start() },
+                    onDrag = { change, _ ->
+                        change.consume()
+                        coordinates?.let { move(it.localToWindow(change.position)) }
+                    },
+                    onDragEnd = { end() },
+                    onDragCancel = { end() },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painterResource(R.drawable.ic_drag),
+            contentDescription = stringResource(R.string.dock_reorder),
+            modifier = Modifier.size(14.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

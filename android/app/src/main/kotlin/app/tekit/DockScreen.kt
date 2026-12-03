@@ -253,11 +253,12 @@ internal interface DockActions {
     fun close(card: DockCard)
     /** Closes the card's tasks and forgets its app. */
     fun forget(card: DockCard)
-    fun appInfo(packageName: String)
     /** Closes every task the dock shows; recent cards stay. */
     fun closeAll()
     fun launch(app: LauncherApp)
     fun setPinned(app: LauncherApp, pinned: Boolean)
+    /** Gives the pinned apps the given order. */
+    fun reorderPinned(order: List<String>)
     fun dismiss()
 }
 
@@ -656,13 +657,6 @@ private fun CardMenu(card: DockCard, expanded: Boolean, actions: DockActions, on
             onClick = {
                 onDismiss()
                 actions.forget(card)
-            },
-        )
-        DropdownMenuItem(
-            text = { Text(stringResource(R.string.dock_app_info)) },
-            onClick = {
-                onDismiss()
-                actions.appInfo(card.packageName)
             },
         )
     }

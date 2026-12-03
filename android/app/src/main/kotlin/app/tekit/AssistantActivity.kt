@@ -1,9 +1,6 @@
 package app.tekit
 
-import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -21,11 +18,6 @@ class AssistantActivity : ComponentActivity() {
         override fun open(card: DockCard) = DockController.open(card) { leave() }
         override fun close(card: DockCard) = DockController.close(card)
         override fun forget(card: DockCard) = DockController.forgetCard(card)
-        override fun appInfo(packageName: String) {
-            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
-            startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            leave()
-        }
         override fun closeAll() = DockController.closeAll()
         override fun launch(app: LauncherApp) {
             DockController.launchedFromDrawer(app.packageName)
@@ -33,6 +25,7 @@ class AssistantActivity : ComponentActivity() {
             leave()
         }
         override fun setPinned(app: LauncherApp, pinned: Boolean) = DockController.setPinned(app.packageName, pinned)
+        override fun reorderPinned(order: List<String>) = DockController.reorderPinned(order)
         override fun dismiss() = leave()
     }
 
