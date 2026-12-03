@@ -414,8 +414,9 @@ private fun blockSpan(halves: Int): Dp = HALF_STEP * halves - TILE_GAP
 
 /**
  * A tile: the cropped screen fills it, and the icon, title and last use sit on a gradient of the
- * icon's color. Tap opens it, an upward swipe closes it, a long press offers the rest. An app that
- * is not running is faded. A small tile is the icon alone.
+ * screen's color, or of the icon's when there is no screen. Tap opens it, an upward swipe closes
+ * it, a long press offers the rest. An app that is not running is faded. A small tile is the icon
+ * alone.
  */
 @Composable
 private fun TaskTile(
@@ -430,12 +431,15 @@ private fun TaskTile(
     val offset = remember { Animatable(0f) }
     var menu by remember { mutableStateOf(false) }
     val dismissDistance = with(LocalDensity.current) { 48.dp.toPx() }
-    val dark = isSystemInDarkTheme()
     val icon = state.icons[iconKey(card)]
-    val seed = icon?.seed ?: TileColor.NEUTRAL
-    val colors = remember(seed, dark) { TileColor.colors(seed, dark) }
+    val thumbnail = state.thumbnails[card.key]
+    // A small tile is icon-only even when the card has a screen; only a shown screen tints it.
+    val thumbnailTint = if (form == TileForm.SMALL) null else thumbnail?.tint
+    val tint = TileColor.tileTint(thumbnailTint, icon?.seed)
+    val dark = tint.dark ?: isSystemInDarkTheme()
+    val colors = remember(tint.seed, dark) { TileColor.colors(tint.seed, dark) }
     val container by animateColorAsState(colors.container, label = "tile-container")
-    val image = state.thumbnails[card.key]
+    val image = thumbnail?.image
     val running = (card.state as? DockCardState.Task)?.running == true
     Surface(
         modifier = modifier

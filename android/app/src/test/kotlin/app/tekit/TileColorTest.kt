@@ -28,6 +28,20 @@ class TileColorTest {
     }
 
     @Test
+    fun `a thumbnail's brightness picks the tone`() {
+        assertEquals(false, TileColor.isDark(IntArray(10) { white }))
+        assertEquals(true, TileColor.isDark(IntArray(10) { 0xFF101010.toInt() }))
+    }
+
+    @Test
+    fun `a shown screen decides over the icon, an icon-only tile follows the theme`() {
+        val screen = TileTint(blue, dark = true)
+        assertEquals(screen, TileColor.tileTint(screen, red))
+        assertEquals(TileTint(red, dark = null), TileColor.tileTint(null, red))
+        assertEquals(TileTint.Neutral, TileColor.tileTint(null, null))
+    }
+
+    @Test
     fun `text on a tile keeps a 7 to 1 contrast`() {
         for (seed in listOf(red, blue, 0xFFFFEB3B.toInt(), TileColor.NEUTRAL)) {
             for (dark in listOf(true, false)) {

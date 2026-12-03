@@ -57,13 +57,16 @@ internal sealed interface DockTasks {
 /** A package's icon and the seed color of its tiles. */
 internal data class TileIcon(val image: ImageBitmap, val seed: Int)
 
+/** A card's screen and the tint its tile takes from it. */
+internal data class DockThumbnail(val image: ImageBitmap, val tint: TileTint)
+
 internal data class DockUiState(
     val tasks: DockTasks = DockTasks.Loading,
     val apps: AppGrid? = null,
     /** Card icons keyed by [iconKey]. */
     val icons: Map<String, TileIcon> = emptyMap(),
     /** Card thumbnails keyed by [DockCard.key]; a missing key shows the icon placeholder. */
-    val thumbnails: Map<String, ImageBitmap> = emptyMap(),
+    val thumbnails: Map<String, DockThumbnail> = emptyMap(),
     /** Pins live in the history, which is readable only after unlock. */
     val canPin: Boolean = false,
 )
@@ -414,13 +417,13 @@ internal object DockController {
 
     /** False when [jpeg] does not decode, for instance while the system is still writing it. */
     private suspend fun showThumbnail(card: DockCard, time: Long, jpeg: ByteArray): Boolean {
-        val bitmap = withContext(Dispatchers.Default) { decodeThumbnail(jpeg) } ?: return false
+        val thumbnail = withContext(Dispatchers.Default) { decodeThumbnail(jpeg) } ?: return false
         thumbnailTimes[card.key] = time
-        mutableState.update { it.copy(thumbnails = it.thumbnails + (card.key to bitmap)) }
+        mutableState.update { it.copy(thumbnails = it.thumbnails + (card.key to thumbnail)) }
         return true
     }
 
-    private fun decodeThumbnail(jpeg: ByteArray): ImageBitmap? {
+    private fun decodeThumbnail(jpeg: ByteArray): DockThumbnail? {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options)
         options.inJustDecodeBounds = false
@@ -430,7 +433,8 @@ internal object DockController {
         }
         // Screens are opaque and stay in memory; half the size is worth the color depth.
         options.inPreferredConfig = Bitmap.Config.RGB_565
-        return BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options)?.asImageBitmap()
+        val image = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options)?.asImageBitmap() ?: return null
+        return DockThumbnail(image, TileColor.thumbnailTint(image))
     }
 
     private suspend fun keepThumbnail(packageName: String, jpeg: ByteArray) {

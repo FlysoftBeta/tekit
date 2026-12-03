@@ -14,8 +14,31 @@ import com.materialkolor.score.Score
 @Immutable
 internal data class TileColors(val container: Color, val content: Color)
 
+/** What a tile's colors derive from; [dark] is null when the theme decides. */
+@Immutable
+internal data class TileTint(val seed: Int, val dark: Boolean?) {
+    companion object {
+        val Neutral = TileTint(TileColor.NEUTRAL, dark = null)
+    }
+}
+
 /** Material 3 color extraction for task tiles: one seed per tile. */
 internal object TileColor {
+    /**
+     * A tile showing a screen takes that screen's tint; an icon-only tile takes the icon's color
+     * and follows the theme.
+     */
+    fun tileTint(thumbnail: TileTint?, icon: Int?): TileTint =
+        thumbnail ?: icon?.let { TileTint(it, dark = null) } ?: TileTint.Neutral
+
+    /** The tint of a thumbnail: its dominant color, light or dark like the screen. */
+    fun thumbnailTint(thumbnail: ImageBitmap): TileTint =
+        pixels(thumbnail).let { TileTint(seed(it), isDark(it)) }
+
+    fun isDark(pixels: IntArray): Boolean = pixels
+        .map { 0.299 * (it shr 16 and 0xFF) + 0.587 * (it shr 8 and 0xFF) + 0.114 * (it and 0xFF) }
+        .average() < 128
+
     /** The seed of an app's icon. */
     fun seed(icon: ImageBitmap): Int = seed(pixels(icon))
 
