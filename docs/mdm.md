@@ -67,16 +67,16 @@ tekit 的自有行有两类成员——self（`app.tekit`）与 tekit 安装的�
 
 每条自有行写入时都在 mdmstore 的 `HIDE_APP_DB` 隐藏（`LEVEL=1/HIDING_FLAG=1`），删除时取消隐藏；OEM 行不碰 `HIDE_APP_DB`。self 行额外不可删除：tekit 在 mdmservice 和 mdmstore 的 `APP_INFO` 都有 self 行，self 基础行由 `current/version.json`（versionCode/versionName/apkMd5/signature）+ 固定常量（appId 1922656、package app.tekit、rating 5）+ 编译进包的下载地址 `https://api.changyan.com/tekit/apk/<apkMd5>.apk` 推导，self 配置固化在包内常量中；bootstrap、每次列表同步、自更新和每次启动 reconcile 都按同一份推导写行，所以 DOWNLOAD_URL 与 MD5 始终对应当前 APK。`ownedRow` 之外的字段（APP_ID、PACKAGE_NAME、DOWNLOAD_URL、APP_SIGNATURE、MD5、SIZE、VERSION_CODE、VERSION_NAME、RATING）保持各自基础行的推导。
 
-写库与装包是两件正交的事：写自有行（含 disguise+hide）由 `OwnedAppStore` 负责，把 APK 真正装上由 `OemInstaller` 负责（publish→刷新白名单→广播→轮询 PackageManager）。bootstrap、自更新、App 普通安装三条路径共用这两个部件，只在“基础行来源、APK 路径、超时、写行与装包的先后”上不同。
+写库与装包是两件正交的事：写自有行（含 disguise+hide）由 `OwnedAppStore` 负责，把 APK 真正装上由 `OemInstaller` 负责（加入 `install_whitelist`→刷新 MDM 白名单并等 2s→PackageInstaller 会话安装→确认）。bootstrap、自更新、App 普通安装三条路径共用这两个部件，只在“基础行来源、APK 路径、超时、写行与装包的先后”上不同。
 
 mdmservice 把 mdmstore 的 `APP_INFO` 当整机白名单：`MdmRefeshServiceData` 触发的白名单同步，以及 PACKAGE_ADDED 时的非法应用检查，都会对"已安装但不在 mdmstore APP_INFO 里"的非系统应用调用 `MdmSdk.silentUninstall`（DeviceOwner 静默卸载）。因此 self 行不能只写 service 库，也不能在安装完成后删除。
 
 ## 安装、卸载与 reconcile
 
-- **App 普通安装（`systemd.mdmInstall`）**：App 先把包名写入 `scope` 持久化（崩溃安全），把 APK 放在 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`，再调 `systemd.mdmInstall`，载荷是该包的 `MdmApp` 行 + 本地 APK 路径。teksystemd 顺序执行：`OwnedAppStore.assert` 写两库该行（update-or-insert，经 [ownedRow](#tekit-的自有行disguise-与-hide) 借用展示字段、写 `APP_TYPE=2` 与 `SHOW_HIDING=1`；store 事务内一并在 `HIDE_APP_DB` 隐藏该包）并 commit（返回即已落库）→ `OemInstaller` 复制到 `/sdcard/Download/tekit.apk` → 发白名单刷新广播、固定等 2s → 向导出的 `com.iflytek.mdmservice/.receiver.MdmSilentInstallReceiver` 发显式广播，action `com.iflytek.mdm.intent.ACTION_SILENT_INSTAll`，extras `package=com.iflytek.mdmstore`（receiver 的 trusted 包，不校验 `sign`）、`path=/sdcard/Download/tekit.apk`、`installPkg=app.tekit`（iFLYTEK 品牌必填）→ 轮询 `PackageManager` 到目标版本、且（该包原本已安装时）`lastUpdateTime` 已变化，**轮询 + silentInstall 超时 5 分钟** → 删除公开 APK。因为按 `lastUpdateTime` 判定重装，同版本也会等真正重装完成，所以本地同版本 APK 是覆盖安装，而不是立即假成功。安装成功后 App 把包加入 `managedApps`。
+- **App 普通安装（`systemd.mdmInstall`）**：App 先把包名写入 `scope` 持久化（崩溃安全），把 APK 放在 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`，再调 `systemd.mdmInstall`，载荷是该包的 `MdmApp` 行 + 本地 APK 路径。teksystemd 顺序执行：`OwnedAppStore.assert` 写两库该行（update-or-insert，经 [ownedRow](#tekit-的自有行disguise-与-hide) 借用展示字段、写 `APP_TYPE=2` 与 `SHOW_HIDING=1`；store 事务内一并在 `HIDE_APP_DB` 隐藏该包）并 commit（返回即已落库）→ `OemInstaller` 把该包加入 `install_whitelist`（`Settings.Global`，`;a;b;` 形状，已在则不动）→ 发 MDM 白名单刷新广播、固定等 2s（让 OEM 在 PACKAGE_ADDED 的非法应用检查前应用好 mdmstore 行，不是启用安装）→ 以系统 UID 开 `PackageInstaller` 会话（installer=`com.android.packageinstaller`，`MODE_FULL_INSTALL`，置 `INSTALL_REPLACE_EXISTING|INSTALL_ALLOW_DOWNGRADE`），把 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk` 作为只读 fd 交给会话 `write`（不复制到公开目录）→ commit，结果经本地 `IIntentSender` binder 读回（`STATUS_PENDING_USER_ACTION` 说明没进白名单/installer 不对，报 `PERMISSION_DENIED`），再确认 `PackageManager` 版本不低于目标，**超时 5 分钟**。安装成功后 App 把包加入 `managedApps`。
 - **失败不回头删行**：超时的安装仍可能迟到完成，删行会连整机白名单条目一起删掉；留在库里的行由下次 reconcile 清理（该包在 `scope` 里但不在 `managedApps`）。
-- teksystemd 是 `app_process`，没有 AMS `ProcessRecord`，不能绑定 OEM 服务，所以用广播而非 bind。
-- **bootstrap 与自更新**不走 scope/mdmInstall：它们只 `assert` self 行（同样 disguise+hide），用同一个 `OemInstaller` 把 `current/tekit.apk` 装上（refresh→2s→广播→轮询，超时 10 分钟）。bootstrap 先 assert 再装（未安装的包要先进白名单），自更新先装成功再 assert 新 self 行（装失败回滚时旧行仍真实）。
+- teksystemd 是 `app_process`，没有 AMS `ProcessRecord`，不能绑定 OEM 服务、也不能注册广播接收器：MDM 白名单刷新用系统 Context 发广播，`PackageInstaller` 的 commit 结果用一个本地 `IIntentSender` binder 读回（而非注册接收器）。
+- **bootstrap 与自更新**不走 scope/mdmInstall：它们只 `assert` self 行（同样 disguise+hide），用同一个 `OemInstaller` 把 `current/tekit.apk` 装上（加入 `install_whitelist`→refresh→2s→`PackageInstaller` 会话→确认，超时 10 分钟）。bootstrap 先 assert 再装（未安装的包要先进白名单），自更新先装成功再 assert 新 self 行（装失败回滚时旧行仍真实）。
 - **卸载**：`systemd.mdmRemove` → `OwnedAppStore.forget` 删两库该行并在 store 取消隐藏（applydelta）→ `systemd.uninstall` 用 `IPackageManager.deletePackageVersioned`（`VersionedPackage(packageName, VERSION_CODE_HIGHEST)`，`IPackageDeleteObserver2` 回调）删包，不经过 OEM 服务 → 广播刷新 → App 从 `managedApps` 与 `scope` 移除该包。
 - **reconcile（`systemd.mdmReconcile`）**：App 每次启动、daemon 与 rootd 就绪后调一次，传入当前 `scope` 与 `managedApps`。teksystemd 对两库各一个事务：删掉 `scope` 内已不在 `managedApps` 的行（self 除外）并在 store 取消这些包的隐藏、重新断言 self 行并隐藏，`scope` 外的行与其隐藏都不动；返回删除数、两库行数，以及缺行的 `managedApps` 包（teksystemd 无第三方权威行数据，只报不补）。App 成功后把 `scope` 收敛为 `managedApps`。每进程只做一次，发生在用户发起任何安装之前。
 - App 的 tekit 安装清单（`AppState.managedApps`）与 `scope` 由 App 自己在 device-protected storage 维护，MDM 库只作为 OEM 侧的执行载体，不作为 App 列表的数据源。
@@ -91,7 +91,9 @@ action    = com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA
 extras    = isOnlyWhiteList=true, syncApplist=1, serviceSyncWhiteUrl=true
 ```
 
-每次 `silentInstall` 之前（bootstrap、自更新、App 普通安装；发送后固定等待 2s 再请求安装）、应用列表同步后、自更新写 self 行后、`systemd.uninstall` 卸载后各发一次。App 不直接发这条广播。
+每次安装之前（bootstrap、自更新、App 普通安装；发送后固定等待 2s 再开始安装）、应用列表同步后、自更新写 self 行后、`systemd.uninstall` 卸载后各发一次。App 不直接发这条广播。
+
+这条刷新针对的是 mdmstore `APP_INFO` 这张整机白名单，和装包用的 `install_whitelist`（`Settings.Global`，决定哪些包可无提示安装）是两回事：安装前 `OemInstaller` 既把目标包加入 `install_whitelist`，也发这条刷新，让 OEM 在 PACKAGE_ADDED 的非法应用检查前应用好 mdmstore 行。
 
 ## USB 调试（adb）
 
@@ -155,7 +157,7 @@ OEM 客户端自己发起的 V7 仍被 appnetwork（MITM）一律 403 拒绝且�
 
 ## 已知边界
 
-- OEM `silentInstall` 的厂商实现随 ROM 分支不同；boot/自更新/App 普通安装依赖 `MdmSilentInstallReceiver` 的 trusted package 行为和 `/sdcard/Download/tekit.apk` 对 mdmservice 可读，需真机验证。卸载走 PackageManager，不依赖 OEM 实现。
+- 无提示安装依赖 OEM 对 `install_whitelist` + installer=`com.android.packageinstaller` 的放行（框架在白名单内的包上跳过用户确认）；boot/自更新/App 普通安装都走这条，需真机验证。`LocalIntentReceiver` 的 `IIntentSender.send` 签名按 API 28（含 `whitelistToken`）固定，目标机是 Android 9；更高版本签名不同需同步改。卸载走 PackageManager，不依赖 OEM 实现。
 - reconcile 每进程只在启动、用户发起任何安装之前运行一次，所以不会删到正在安装的包（已在 `scope`、还没进 `managedApps`）。被其他入口卸载的托管应用，其 MDM 行与 `scope` 条目要到下次启动 reconcile 才清掉；reconcile 不发白名单刷新广播，避免启动时触发 OEM 的卸载扫描。
 - 两个 MDM 库在 OEM 应用常开时可能短暂锁库；帮助进程设置了 busy timeout，失败按 `IO_ERROR` 返回。
 - USB 调试：uid 1000 经外部 `IContentProvider` 句柄对 `PolicyHelperProvider` 的 insert/update/delete 是否被接受（provider 的 exported/权限）、各机型的 `turnOnAdb` 是否解除调试限制并打开 `adb_enabled`，都只能在真机验证；模拟器没有这两个 OEM 包，`FakeCmdSkt` 也不覆盖。

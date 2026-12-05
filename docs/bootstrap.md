@@ -98,11 +98,11 @@ installer 只读 `data/config/installer.json`：
 3. `network_checked`：确保 `tekrootd` 在线。每次拉起前都重新 `setprop persist.sys.cmdservice.enable enable`（`cmd_skt` 命令通道是一次性的，关闭后必须重新 arm），向 `cmd_skt` 发送 `trap '' HUP; exec /data/local/tmp/tekit/current/tekrootd --token … </dev/null >state/rootd-launch.log 2>&1 & /system/bin/sleep 1`：`trap`/`exec` 是 shell 内建，`tekrootd` 从 exec 起就忽略 SIGHUP；命令最后让 shell 多活 1s，因为 `cmd_skt` 在 shell 返回后会回收命令的 pty 与进程组，裸 `&` 会让命令在 fork 的同一瞬间“结束”，启动慢的守护进程可能在 `setsid()` 之前被一起回收。`tekrootd` 启动后先迁出 `cmd_services` 的进程 cgroup（见 [系统架构](architecture.md#进程)），再 `setsid()` 脱离它的会话/进程组，然后 bind 抽象 socket（已被另一个 `tekrootd` 占用时替换它，见 [升级与迁移契约](upgrade.md#tekrootd-的让位规则)），启动与 bind 日志写 logcat tag `tekrootd`。teksystemd 拉起前先把 `rootd-launch.log` 写成带标记的文件（uid 1000，保证可读），命令的 `>` 会截掉标记。teksystemd 先用 2s 做一次快速重连，失败则拉起；单次拉起后最多等 10s 连接，整体预算 60s，未上线会再次拉起；连接失败时 `status.detail` 会说明日志是缺失、标记仍在（命令服务没执行这行）、为空（执行了但 `tekrootd` 没写出输出），还是带上日志尾部。确认在线后做 bootnetwork 校验：
    `GET https://api.changyan.com:44752/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status`，TLS 用编译进 daemon 的证书（`develop/release/cert/iflytek.pem`）做固定校验，要求 `network=tekit`。失败即 `failed`（DNS/TLS 劫持没生效或对端是源站）。
 4. `mdm_written`：self MDM 记录由 `current/version.json` + 固定常量 + 编译进 daemon 的下载地址推导；`NAME`/`ICON`/`SOURCE` 借用已有条目（随机一个包名非空的条目，两库同一个选择），`tekmdmstored`/`tekmdmserviced` 以增量 `sync`（ensureRow=self）写两个库，store 再原地隐藏 `app.tekit`（`HIDE_APP_DB` LEVEL=1/HIDING_FLAG=1）。
-5. `installing`：测量显示密度基准（见 [App 设置](app.md#设置)，失败只记日志），再广播 `MdmRefeshServiceData`（`isOnlyWhiteList=true`、`syncApplist=1`、`serviceSyncWhiteUrl=true`）并固定等待 2s，把 `current/tekit.apk` 复制到 `/sdcard/Download/tekit.apk`，然后向 `MdmSilentInstallReceiver` 发 `ACTION_SILENT_INSTAll`（`package=com.iflytek.mdmstore`、`path=/sdcard/Download/tekit.apk`、`installPkg=app.tekit`），每 1s 轮询安装，超时 10 分钟；`PackageManager` 报告版本不低于目标、且（App 原本已安装时）`lastUpdateTime` 已变化后删除该 APK，所以同版本重新部署也会等到真正重装完成。
+5. `installing`：测量显示密度基准（见 [App 设置](app.md#设置)，失败只记日志），把 `app.tekit` 加入 `install_whitelist`（`Settings.Global`），再广播 `MdmRefeshServiceData`（`isOnlyWhiteList=true`、`syncApplist=1`、`serviceSyncWhiteUrl=true`）并固定等待 2s，然后以系统 UID 开 `PackageInstaller` 会话（installer=`com.android.packageinstaller`），把 `current/tekit.apk` 作为只读 fd 写入会话并 commit，结果经本地 `IIntentSender` 读回、再确认 `PackageManager` 版本不低于目标，超时 10 分钟。
 6. `app_installed`：用 system Context 启动 App；等 App 采纳配置后调 `systemd.deployComplete`。
 7. `complete`：把 deploy 段清空；进程继续以运行态 daemon 存在（同一进程复用 core），App 通过 bridge 连接。
 
-失败时写 `failed` 并保留现场；installer 重跑幂等（MDM 按包名增量写，广播与 silentInstall 可重复）。
+失败时写 `failed` 并保留现场；installer 重跑幂等（MDM 按包名增量写，`install_whitelist` 幂等加入，刷新广播与安装会话可重复）。
 
 tekboot 启动时只有记录已到 `app_installed` 或 `complete`、且已安装 App 的 versionCode 不低于 release 时才续跑：`complete` 直接清空 deploy 段，`app_installed` 只重做启动 App 与等待交接。其他阶段（包括 installer 新写的 `starting`）一律完整执行，已安装同版本或更高版本的 App 也会重新写库并重装，因此允许同版本部署。
 
@@ -128,7 +128,7 @@ App 的后台轨道在 App 进程启动（含 `BOOT_COMPLETED`）时经 `TekitAp
   - 网络校验失败：检查设备 DNS 是否指向 boot network、证书是否匹配，修正后重跑 installer。
   - tekadbd 失败：`status.detail` 给出具体阶段（工程模式缺失、窗口未出现、输入回读失败等）。
   - tekboot 失败：写 `failed` 后进程退出并释放 `teksystemd` 锁，installer 可以直接重跑；bootstrap 进行中重跑会被锁挡住，需要等待或重启设备。
-  - 安装超时：OEM `silentInstall` 厂商实现问题，保留现场排查后重试。
+  - 安装超时或 `PERMISSION_DENIED`：目标包未进 `install_whitelist`，或 OEM 对 installer=`com.android.packageinstaller` 的无提示安装放行与预期不符，保留现场排查后重试。
   - `deploy.json` 丢失/损坏：备份到 `state/backup/`，installer 重跑会重新写入。
 
 ## 排障

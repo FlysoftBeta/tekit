@@ -67,7 +67,7 @@ tekrootd 比 teksystemd 活得久，自更新后仍在运行的是旧 release �
 | `preparing` | App 上传到 `staging/current` | 清空 staging，记 `idle` |
 | `switching` | 删 `previous`，`renameat2(RENAME_EXCHANGE)` 互换 `staging/current` 与 `current`，再把换出来的旧 release 从 `staging/current` 移到 `previous` | `active == 目标`：互换已完成，缺 `previous` 时补做移动，然后继续安装；否则互换没有发生：清空 staging，记 `failed` |
 | `restarting` | 执行新 release 的 `current/teksystemd daemon`，旧进程退出 | 同 `switching` |
-| `installing_app` | 已安装版本不高于目标时先测量显示密度基准（失败只记日志），再 `silentInstall`（先刷新白名单并等待 2s），等 PackageManager 报不低于目标的版本，且（App 原本已安装时）`lastUpdateTime` 已变化；然后写两个库的 self MDM 行（`NAME`/`ICON`/`SOURCE` 借用已有条目）、重拉 tekrootd，记 `complete` | 再执行一次：同版本会再重装一次，已安装更高版本时跳过安装 |
+| `installing_app` | 已安装版本不高于目标时先测量显示密度基准（失败只记日志），把 `app.tekit` 加入 `install_whitelist`，刷新 MDM 白名单并等 2s，再用 `PackageInstaller` 会话装包（installer=`com.android.packageinstaller`），读回 commit 结果并确认 PackageManager 版本不低于目标；然后写两个库的 self MDM 行（`NAME`/`ICON`/`SOURCE` 借用已有条目）、重拉 tekrootd，记 `complete` | 再执行一次：同版本会再重装一次（`INSTALL_REPLACE_EXISTING`），已安装更高版本时跳过安装 |
 | `rolling_back` | 安装失败：互换 `previous` 与 `current`，失败的 release 留在 `previous` | `active == 目标`：互换尚未发生，重做；否则记 `rolled_back` |
 | `rolled_back` | 旧 release 运行中 | 当前 release 低于目标时，在记录后 10 分钟内，若 App 迟到地装上了目标版本且 `previous` 正是目标 release，就再互换一次切换回目标（`switching` → `restarting`），由目标 release 完成收尾 |
 | `complete` / `failed` / `idle` | 终态 | 无 |
@@ -85,4 +85,4 @@ tekrootd 比 teksystemd 活得久，自更新后仍在运行的是旧 release �
 ## 需要真机验证
 
 - `cmd_skt` 在运行期能否重新 arm 并拉起 tekrootd：`RootdLink.restart` 与让位规则都依赖这一点，模拟器上的 `FakeCmdSkt` 不能证明真机行为。
-- OEM `silentInstall` 在超时后迟到完成的情况，会走上表里 `rolled_back` 切回目标的路径。
+- 安装会话在超时后迟到完成的情况，会走上表里 `rolled_back` 切回目标的路径。

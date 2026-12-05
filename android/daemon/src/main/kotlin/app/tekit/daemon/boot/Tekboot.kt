@@ -64,7 +64,6 @@ internal class Tekboot(
         val resumable = record.status.phase == DeployPhase.APP_INSTALLED ||
             record.status.phase == DeployPhase.COMPLETE
         if (resumable && installedVersion >= manifest.versionCode) {
-            runtime.installer.removePublishedApk()
             if (record.status.phase == DeployPhase.COMPLETE) {
                 // A previous run finished everything except clearing the deployment input.
                 runtime.deploy.complete()

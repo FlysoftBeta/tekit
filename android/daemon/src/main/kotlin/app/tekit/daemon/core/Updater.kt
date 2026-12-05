@@ -344,7 +344,6 @@ internal class Updater(
                 }
             }
         }
-        installer.removePublishedApk()
         val detail = listOfNotNull(installProblem, finishRelease())
             .takeIf { it.isNotEmpty() }
             ?.joinToString("; ")

@@ -34,9 +34,6 @@ object Endpoints {
     const val SYSTEMD_SCRIPT = "$CURRENT_DIR/teksystemd"
     const val VERSION_PATH = "$CURRENT_DIR/version.json"
 
-    /** Public copy of the APK that the OEM mdmservice can read for silentInstall. */
-    const val PUBLIC_APK_PATH = "/sdcard/Download/tekit.apk"
-
     /** The single deployment record: `deploy` input + `status`, written by installer/daemons. */
     const val DEPLOY_STATE_PATH = "$STATE_DIR/deploy.json"
 
@@ -126,15 +123,15 @@ object Endpoints {
     const val MDM_SERVICE_DB = "/data/user/0/$MDM_SERVICE_PACKAGE/databases/mdm_db"
 
     /**
-     * The OEM broadcast API used by teksystemd for silent installs. The receiver's action is
-     * spelled `INSTAll`; it authorizes the request by the `package` extra, not by the sender.
+     * `Settings.Global` list of packages the OEM framework lets be installed without a user prompt,
+     * delimited and bounded by semicolons (`;a;b;`). teksystemd adds the target package before each
+     * install and leaves it there.
      */
-    const val MDM_SILENT_INSTALL_ACTION = "com.iflytek.mdm.intent.ACTION_SILENT_INSTAll"
-    const val MDM_SILENT_INSTALL_RECEIVER_CLASS =
-        "com.iflytek.mdmservice.receiver.MdmSilentInstallReceiver"
+    const val INSTALL_WHITELIST_KEY = "install_whitelist"
 
-    /** Trusted sender package in the OEM receiver's authorization list. */
-    const val MDM_INSTALL_SOURCE_PACKAGE = MDM_STORE_PACKAGE
+    /** The installer package the OEM framework trusts for a silent install session. */
+    const val PACKAGE_INSTALLER_PACKAGE = "com.android.packageinstaller"
+
     const val MDM_REFRESH_RECEIVER = "$MDM_SERVICE_PACKAGE/com.iflytek.mdmservice.receiver.MdmRefeshServiceData"
     const val ACTION_REFRESH_SERVICE_DATA = "com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA"
 

@@ -47,7 +47,7 @@ App ──VpnService── mihomo ── MITM（mock/reject/隐藏响应重写�
   - 系统最近任务的读取、切换、移除与快照读取，UsageStats 前台切换的读取（dock 使用）
   - OEM 登录 provider 的现场读取（external `IContentProvider.openAssetFile`，不缓存）
   - USB 调试：写 `Settings.Global.adb_enabled`，并经 mdmservice 的 `PolicyHelperProvider` 维护 tekit 的 helper 设备策略（允许 USB 与 adb，见 [MDM](mdm.md#usb-调试adb)）
-  - 广播（含 OEM silent install 通知与白名单刷新；App 自己不发 OEM 广播）、启动 App（`/system/bin/am start -W`）、重启设备
+  - 装包（系统 UID 的 `PackageInstaller` 会话，目标包先进 `install_whitelist`）、广播（MDM 白名单刷新；App 自己不发 OEM 广播）、启动 App（`/system/bin/am start -W`）、重启设备
 - **tekrootd 只做文件/DAC**：FILE 操作、fork/setuid 出 filed 与 MDM helper、透明转发 helper 帧、SHUTDOWN。它不调用任何 Android 系统服务，也不执行 `settings/appops/am/reboot`。
 - tekadbd 使用 shell UID 只做无障碍驱动与 `am start` 工程模式，不做权限写操作。
 
@@ -56,7 +56,7 @@ App ──VpnService── mihomo ── MITM（mock/reject/隐藏响应重写�
 ```text
 /data/local/tmp/tekit/
   current/
-    tekit.apk        daemon 的 classpath，也是 silentInstall 的安装包
+    tekit.apk        daemon 的 classpath，也是安装会话的安装包
     tekrootd         静态 C root daemon
     teksystemd       boot|daemon 分发脚本
     version.json     ReleaseManifest（versionCode/versionName/apkMd5/signature）
@@ -85,7 +85,7 @@ exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tek
 
 ## bootstrap
 
-见 [引导安装](bootstrap.md)。要点：installer 推 `current/` 与 `state/` 后启动 `tekadbd`；tekadbd 用 UiAutomation 驱动工程模式 UI，把 `sh .../teksystemd boot` 送进 Adb Shell；tekboot 先做 bootnetwork 证书固定校验，再写两个 MDM 库的 self 行、刷新白名单、`silentInstall`、启动 App；App 采纳配置后调 `systemd.deployComplete` 收尾。
+见 [引导安装](bootstrap.md)。要点：installer 推 `current/` 与 `state/` 后启动 `tekadbd`；tekadbd 用 UiAutomation 驱动工程模式 UI，把 `sh .../teksystemd boot` 送进 Adb Shell；tekboot 先做 bootnetwork 证书固定校验，再写两个 MDM 库的 self 行、把 self 加入 `install_whitelist` 并刷新 MDM 白名单、用 `PackageInstaller` 会话装 App、启动 App；App 采纳配置后调 `systemd.deployComplete` 收尾。
 
 ## App 与 teksystemd
 
@@ -123,7 +123,7 @@ App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单�
 ## 自更新
 
 - App 选择 `tar.zst`，在 App 内解包校验后把 `current/` 四个文件分块交给 tekdaemon；tekdaemon 做 staging 校验（APK md5，以及 PackageManager 解析出的包名、versionCode、签名证书 MD5，v1/v2/v3 签名均可），用 `RENAME_EXCHANGE` 一次互换 `staging/current` 与 `current`，执行新 release 的 `current/teksystemd daemon` 后退出。
-- 新 release 负责 `silentInstall` 新 APK、按新 `version.json` 重写 tekit 自己的 `APP_INFO` 行，并从新的 `current/tekrootd` 重新拉起 tekrootd；App 安装失败时把 `previous` 互换回来。
+- 新 release 负责用 `PackageInstaller` 会话装新 APK、按新 `version.json` 重写 tekit 自己的 `APP_INFO` 行，并从新的 `current/tekrootd` 重新拉起 tekrootd；App 安装失败时把 `previous` 互换回来。
 - 状态机、每个崩溃点的恢复方式、跨版本冻结契约、版本化记录的升级/备份/回滚规则，见 [升级与迁移契约](upgrade.md)。
 
 ## 构建

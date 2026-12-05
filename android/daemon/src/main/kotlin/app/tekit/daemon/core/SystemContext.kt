@@ -65,6 +65,20 @@ internal class SystemContext private constructor(val context: Context) {
         SettingsSecure.put(key, value)
     }
 
+    /**
+     * Adds [packageName] to the OEM silent-install whitelist (`Settings.Global`) when it is not
+     * already listed, keeping the `;a;b;` shape. Idempotent; the entry is left in place.
+     */
+    fun ensureInstallWhitelisted(packageName: String) {
+        val current = SettingsSecure.getGlobal(Endpoints.INSTALL_WHITELIST_KEY).orEmpty()
+        val packages = current.split(';').filter { it.isNotEmpty() }
+        if (packages.contains(packageName)) {
+            return
+        }
+        val updated = (packages + packageName).joinToString(separator = ";", prefix = ";", postfix = ";")
+        SettingsSecure.putGlobal(Endpoints.INSTALL_WHITELIST_KEY, updated)
+    }
+
     fun isUserUnlocked(): Boolean {
         val manager = context.getSystemService(UserManager::class.java)
             ?: throw RpcException(ErrorCode.INTERNAL, "user service is unavailable")
