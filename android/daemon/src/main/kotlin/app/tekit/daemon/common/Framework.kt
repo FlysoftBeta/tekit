@@ -15,14 +15,13 @@ import android.content.pm.VersionedPackage
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
-import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.os.ServiceManager
+import android.util.Log
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import java.io.File
-import java.io.FileNotFoundException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.TimeUnit
@@ -134,22 +133,24 @@ internal object Framework {
         if (!apk.isFile) {
             throw RpcException(ErrorCode.IO_ERROR, "no APK to install at $apkPath")
         }
-        val installer = binderCall("open the package installer") { packageManager().getPackageInstaller() }
+        val installer = installStep("open the package installer") { packageManager().getPackageInstaller() }
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package installer is unavailable")
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(packageName)
         params.setSize(apk.length())
         allowReplaceAndDowngrade(params)
-        val sessionId = binderCall("create an install session for $packageName") {
+        val sessionId = installStep("create an install session for $packageName") {
             installer.createSession(params, installerPackage, userId)
         }
-        val session = binderCall("open install session $sessionId") { installer.openSession(sessionId) }
+        val raw = installStep("open install session $sessionId") { installer.openSession(sessionId) }
             ?: throw RpcException(ErrorCode.INTERNAL, "install session $sessionId is unavailable")
+        val session = wrapSession(raw)
+        Log.i(TAG, "install session $sessionId open for $packageName (installer=$installerPackage)")
         val receiver = LocalIntentReceiver()
         try {
             writeSession(session, apk)
-            binderCall("commit the install of $packageName") {
-                session.commit(receiver.intentSender(), false)
+            installStep("commit the install of $packageName") {
+                session.commit(receiver.intentSender())
             }
         } catch (failure: RpcException) {
             abandonQuietly(session)
@@ -159,17 +160,46 @@ internal object Framework {
         confirmInstalled(packageName, targetVersion, userId)
     }
 
-    private fun writeSession(session: IPackageInstallerSession, apk: File) {
-        val fd = try {
-            ParcelFileDescriptor.open(apk, ParcelFileDescriptor.MODE_READ_ONLY)
-        } catch (failure: FileNotFoundException) {
-            throw RpcException(ErrorCode.IO_ERROR, "could not open $apk: ${failure.message}", failure)
-        }
-        fd.use {
-            binderCall("write the APK into the install session") {
-                session.write("base.apk", 0, apk.length(), it)
+    /**
+     * Wraps the raw session binder in the public [PackageInstaller.Session] (hidden constructor), so
+     * its `openWrite` speaks the version's write protocol (FileBridge on API 28). The provided-fd
+     * `write` variant is "reverse mode" and only the shell UID may use it, so teksystemd (system)
+     * streams the bytes in instead.
+     */
+    private fun wrapSession(raw: IPackageInstallerSession): PackageInstaller.Session {
+        val constructor = PackageInstaller.Session::class.java
+            .getDeclaredConstructor(IPackageInstallerSession::class.java)
+        constructor.isAccessible = true
+        return constructor.newInstance(raw) as PackageInstaller.Session
+    }
+
+    private fun writeSession(session: PackageInstaller.Session, apk: File) {
+        try {
+            session.openWrite("base.apk", 0, apk.length()).use { out ->
+                apk.inputStream().use { input -> input.copyTo(out) }
+                session.fsync(out)
             }
+        } catch (failure: Exception) {
+            Log.e(TAG, "writing the APK into the install session failed", failure)
+            throw RpcException(
+                ErrorCode.IO_ERROR,
+                "could not write the APK into the install session: " +
+                    "${failure.javaClass.simpleName}: ${failure.message}",
+                failure,
+            )
         }
+    }
+
+    /** Like [binderCall], but keeps the failing exception's class and message for the install path. */
+    private inline fun <T> installStep(step: String, call: () -> T): T = try {
+        call()
+    } catch (failure: RemoteException) {
+        Log.e(TAG, "install step failed: $step", failure)
+        throw RpcException(ErrorCode.UNAVAILABLE, "could not $step: ${failure.message}", failure)
+    } catch (failure: RuntimeException) {
+        Log.e(TAG, "install step failed: $step", failure)
+        val code = if (failure is SecurityException) ErrorCode.PERMISSION_DENIED else ErrorCode.INTERNAL
+        throw RpcException(code, "could not $step: ${failure.javaClass.simpleName}: ${failure.message}", failure)
     }
 
     /** Lets a same-version write overwrite and a rollback reinstall an earlier version. */
@@ -209,13 +239,11 @@ internal object Framework {
         }
     }
 
-    private fun abandonQuietly(session: IPackageInstallerSession) {
+    private fun abandonQuietly(session: PackageInstaller.Session) {
         try {
             session.abandon()
-        } catch (failure: RemoteException) {
-            // The session service may already be gone; there is nothing local to release.
         } catch (failure: RuntimeException) {
-            // Same as above.
+            // The session service may already be gone; there is nothing local to release.
         }
     }
 
@@ -305,6 +333,7 @@ internal object Framework {
         IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
             ?: throw RpcException(ErrorCode.INTERNAL, "package manager is unavailable")
 
+    private const val TAG = "teksystemd-mdm"
     private const val UNINSTALL_TIMEOUT_SECONDS = 60L
     private const val DELETE_SUCCEEDED = 1
 
