@@ -9,11 +9,8 @@
     <string name="action_may_have_executed">可能已执行</string>
     <string name="action_not_executed">未执行</string>
 
-    <string name="tab_home">首页</string>
     <string name="tab_apps">应用</string>
-    <string name="tab_proxy">代理</string>
 
-    <string name="proxy_title">代理</string>
     <string name="proxy_edit_config">编辑配置</string>
     <string name="proxy_reload_kernel">重新加载内核</string>
     <string name="proxy_vpn_stopped">VPN 未运行，无法加载 metacubexd</string>
@@ -54,20 +51,16 @@
     <string name="config_cancel">取消</string>
     <string name="config_file_error">文件操作失败：%1$s</string>
 
-    <string name="home_status_title">运行状态</string>
-    <string name="home_status_working">工作中</string>
-    <string name="home_status_abnormal">状态异常</string>
-    <string name="home_apps_title">应用</string>
-    <string name="home_apps_summary">已安装 %1$d 个 · 共 %2$d 个</string>
-    <string name="home_apps_loading">正在加载…</string>
+    <string name="status_title">运行状态</string>
+    <string name="status_working">工作中</string>
+    <string name="status_abnormal">状态异常</string>
 
-    <string name="apps_title">应用</string>
     <string name="apps_install_apk">从 APK 安装</string>
     <string name="apps_count">共 %1$d 个</string>
     <string name="apps_refresh">刷新</string>
     <string name="apps_loading">正在加载…</string>
     <string name="apps_empty">没有可用的应用</string>
-    <string name="apps_empty_hint">在设置中添加应用目录，或从本地 APK 安装。</string>
+    <string name="apps_empty_hint">用右上角的应用目录按钮添加服务器，或从本地 APK 安装。</string>
     <string name="apps_catalog_error">无法读取应用目录：%1$s</string>
     <string name="apps_managed_write_failed">无法保存应用清单：%1$s</string>
     <string name="apps_installed_version">已安装 %1$s（%2$d）</string>
@@ -118,42 +111,35 @@
     <string name="apps_update_list_review_select_all">全选</string>
     <string name="apps_update_list_review_select_none">全不选</string>
 
-    <string name="settings_title">设置</string>
-    <string name="settings_save_failed">保存失败：%1$s</string>
-    <string name="settings_catalogs_title">应用目录</string>
-    <string name="settings_catalogs_hint">填服务器根地址，必须以 / 结尾；App 会读取该地址下的 api/v1/manifest。</string>
-    <string name="settings_catalogs_empty">还没有应用目录</string>
-    <string name="settings_catalogs_add">添加目录</string>
-    <string name="settings_catalog_placeholder">http://192.168.1.2:8080/</string>
-    <string name="settings_catalog_remove">删除</string>
-    <string name="settings_catalog_invalid">只填以 / 结尾的服务器根地址</string>
-    <string name="settings_mocks_title">网络 Mock</string>
-    <string name="settings_mocks_hint">关闭后对应请求会透传到源站，切换后即时生效。</string>
+    <string name="config_save_failed">保存失败：%1$s</string>
+    <string name="catalogs_title">应用目录</string>
+    <string name="catalogs_hint">填服务器根地址，必须以 / 结尾；App 会读取该地址下的 api/v1/manifest。</string>
+    <string name="catalogs_empty">还没有应用目录</string>
+    <string name="catalogs_add">添加目录</string>
+    <string name="catalog_placeholder">http://192.168.1.2:8080/</string>
+    <string name="catalog_remove">删除</string>
+    <string name="catalog_invalid">只填以 / 结尾的服务器根地址</string>
+    <string name="mocks_title">网络 Mock</string>
+    <string name="mocks_hint">关闭后对应请求会透传到源站，切换后即时生效。</string>
     <string name="mock_teamanage">/mdm/teaManage/getTeaManageData</string>
     <string name="mock_user_strategy">/mdm/getUserStrategyListV4</string>
     <string name="mock_dev_strategy">/mdm/getDevStrategyListV4</string>
     <string name="mock_wob_site">/mdm/site/getLatestWOBSiteListV6</string>
     <string name="mock_app_site">/mdm/site/getAppSiteV1</string>
-    <string name="settings_usb_title">USB 调试</string>
-    <string name="settings_usb_hint">开启后由 Daemon 把 MDM 设备策略改为允许 USB 与 adb，并打开系统 adb 开关；关闭后恢复默认策略。</string>
-    <string name="settings_usb_label">启用 USB 调试</string>
-    <string name="settings_display_title">最小宽度</string>
-    <string name="settings_display_hint">调整界面的最小宽度（dp）：越大内容越小、一屏显示越多。100% 是设备的默认值。</string>
-    <string name="settings_display_value">%1$d%%（%2$d dp）</string>
-    <string name="settings_display_unmeasured">还没有基准值，连接 Daemon 后自动获取</string>
-    <string name="settings_display_daemon_required">连接 Daemon 后才能调整</string>
-    <string name="settings_display_confirm_title">保留这个最小宽度？</string>
-    <string name="settings_display_confirm_text">%1$d 秒后恢复原来的设置。点击空白处立即恢复。</string>
-    <string name="settings_display_confirm">确认</string>
-    <string name="settings_display_expired">已超时，恢复了原来的设置</string>
-    <string name="settings_update_title">从文件更新</string>
-    <string name="settings_update_hint">选择 tekit-update.tar.zst；解包、校验与切换由 App 和 Daemon 共同完成。</string>
-    <string name="settings_update_pick">选择更新包</string>
-    <string name="settings_update_running">正在更新…</string>
-    <string name="settings_update_daemon_required">连接 Daemon 后才能更新</string>
-    <string name="settings_entries_title">入口</string>
-    <string name="settings_entry_environment">环境与激活</string>
-    <string name="settings_entry_assistant">助手（应用抽屉）</string>
+    <string name="system_usb_title">USB 调试</string>
+    <string name="system_usb_hint">开启后由 Daemon 把 MDM 设备策略改为允许 USB 与 adb，并打开系统 adb 开关；关闭后恢复默认策略。</string>
+    <string name="system_usb_label">启用 USB 调试</string>
+    <string name="display_title">最小宽度</string>
+    <string name="display_hint">调整界面的最小宽度（dp）：越大内容越小、一屏显示越多。100% 是设备的默认值。</string>
+    <string name="display_value">%1$d%%（%2$d dp）</string>
+    <string name="display_unmeasured">还没有基准值，连接 Daemon 后自动获取</string>
+    <string name="display_confirm_title">保留这个最小宽度？</string>
+    <string name="display_confirm_text">%1$d 秒后恢复原来的设置。点击空白处立即恢复。</string>
+    <string name="display_confirm">确认</string>
+    <string name="display_expired">已超时，恢复了原来的设置</string>
+    <string name="system_update_title">从文件更新</string>
+    <string name="system_update_pick">选择更新包</string>
+    <string name="system_update_running">正在更新…</string>
 
     <string name="update_phase_idle">空闲</string>
     <string name="update_phase_preparing">准备中</string>
@@ -177,19 +163,13 @@
     <string name="gate_always_on_hint">系统 VPN 设置里把 always-on VPN 设为 tekit。</string>
     <string name="gate_lockdown">锁定连接（lockdown）</string>
     <string name="gate_lockdown_hint">始终开启的 VPN 需要开启 Block connections without VPN。</string>
-    <string name="gate_daemon">Daemon：%1$s</string>
-    <string name="gate_daemon_connected">已连接</string>
-    <string name="gate_daemon_disconnected">未连接（启用无障碍并激活工程模式后自动连接）</string>
-    <string name="gate_daemon_error">Daemon 检查失败：%1$s</string>
+    <string name="status_daemon_error">权限检查失败：%1$s</string>
     <string name="gate_recheck">重新检查</string>
     <string name="gate_ok">已完成</string>
+    <string name="gate_unknown">App 无法读取，等 Daemon 确认</string>
     <string name="gate_open_settings">去设置</string>
 
-    <string name="repair_title">运行状态修复</string>
-    <string name="repair_hint">检查权限、Daemon 和 VPN；修复后返回首页。</string>
-    <string name="repair_vpn">VPN：%1$s</string>
-    <string name="repair_vpn_retry">重试 VPN</string>
-    <string name="repair_environment">环境与激活</string>
+    <string name="status_vpn_retry">启动 VPN</string>
 
     <string name="file_picker_up">上一级</string>
     <string name="file_picker_loading">正在读取…</string>
@@ -201,14 +181,13 @@
     <string name="file_picker_grant">授予权限</string>
     <string name="file_picker_app_settings">应用设置</string>
 
-    <string name="environment_title">环境</string>
-    <string name="environment_daemon_title">Daemon</string>
-    <string name="environment_daemon_uid">已连接 · UID %1$d · pid %2$d</string>
-    <string name="environment_rootd">rootd pid %1$d · helper %2$d 个</string>
-    <string name="environment_daemon_hint">Daemon 由工程模式启动；启用无障碍后 tekit 会自动完成需要的点击。</string>
-    <string name="environment_manual_title">手动启动</string>
-    <string name="environment_manual_hint">在工程模式的 Adb Shell 中执行：</string>
-    <string name="environment_script_hint">脚本由安装器写入；不存在时重新运行 boot installer。</string>
+    <string name="status_daemon_title">Daemon</string>
+    <string name="status_daemon_uid">已连接 · UID %1$d · pid %2$d</string>
+    <string name="status_rootd">rootd pid %1$d · helper %2$d 个</string>
+    <string name="status_daemon_hint">Daemon 由工程模式启动；启用无障碍后 tekit 会自动完成需要的点击。</string>
+    <string name="status_manual_title">手动启动</string>
+    <string name="status_manual_hint">在工程模式的 Adb Shell 中执行：</string>
+    <string name="status_script_hint">脚本由安装器写入；不存在时重新运行 boot installer。</string>
 
     <string name="activation_enable_accessibility">启用无障碍</string>
     <string name="activation_start">开始激活</string>
@@ -233,8 +212,8 @@
     <string name="vpn_running">运行中</string>
     <string name="vpn_failed">失败</string>
 
-    <string name="daemon_status_disconnected">未连接</string>
-    <string name="daemon_status_connected">已连接</string>
+    <string name="status_daemon_disconnected">未连接</string>
+    <string name="status_daemon_connected">已连接</string>
     <string name="dock_close_all">关闭全部</string>
     <string name="dock_pinned">已固定</string>
     <string name="dock_pin">固定</string>
@@ -259,4 +238,16 @@
     <string name="dock_time_hours">%d 小时前</string>
     <string name="dock_time_yesterday">昨天</string>
     <string name="dock_time_days">%d 天前</string>
+    <string name="tab_status">状态</string>
+    <string name="tab_network">网络</string>
+    <string name="tab_system">系统</string>
+    <string name="dialog_done">完成</string>
+    <string name="daemon_required">连接 Daemon 后才能使用</string>
+    <string name="status_permissions_title">系统权限</string>
+    <string name="status_rootd_missing">rootd 未运行</string>
+    <string name="status_vpn_title">VPN</string>
+    <string name="system_update_hint">当前版本 %1$s（%2$d）。选择 tekit-update.tar.zst；解包、校验与切换由 App 和 Daemon 共同完成。</string>
+    <string name="system_dock_title">助手</string>
+    <string name="system_dock_hint">最近任务与应用抽屉；也可以用系统的助手手势打开。</string>
+    <string name="system_dock_open">打开助手</string>
 </resources>

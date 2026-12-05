@@ -3,15 +3,19 @@ package app.tekit
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -21,6 +25,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -41,7 +46,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import app.tekit.ui.DetailTopBar
 import app.tekit.ui.TekitTheme
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnController
@@ -79,27 +83,20 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** The four areas; each owns its own top-bar actions. */
 private enum class Tab(@StringRes val label: Int, @DrawableRes val icon: Int) {
-    HOME(R.string.tab_home, R.drawable.ic_home),
+    STATUS(R.string.tab_status, R.drawable.ic_home),
     APPS(R.string.tab_apps, R.drawable.ic_apps),
-    PROXY(R.string.tab_proxy, R.drawable.ic_proxy),
-    SETTINGS(R.string.settings_title, R.drawable.ic_settings),
+    NETWORK(R.string.tab_network, R.drawable.ic_proxy),
+    SYSTEM(R.string.tab_system, R.drawable.ic_system),
 }
 
-private enum class Detail(@StringRes val title: Int) {
-    CONFIG(R.string.config_title),
-    ENVIRONMENT(R.string.environment_title),
-    REPAIR(R.string.repair_title),
-}
+/** Dialogs opened from a tab's top bar. */
+private enum class TabDialog { APK, CATALOGS, MOCKS }
 
 private val tabSaver = Saver<Tab, String>(
     save = { it.name },
-    restore = { value -> Tab.entries.firstOrNull { it.name == value } ?: Tab.HOME },
-)
-
-private val detailSaver = Saver<Detail?, String>(
-    save = { it?.name.orEmpty() },
-    restore = { value -> Detail.entries.firstOrNull { it.name == value } },
+    restore = { value -> Tab.entries.firstOrNull { it.name == value } ?: Tab.STATUS },
 )
 
 @Composable
@@ -131,20 +128,14 @@ private fun Root(pendingApk: Uri?, onApkConsumed: () -> Unit) {
     LaunchedEffect(gateState.daemonConnected) {
         if (gateState.daemonConnected) gate.refresh()
     }
-    val permissionsSatisfied = gateState.snapshot?.satisfied == true
+    val permissionsSatisfied = gateState.snapshot?.missing == false
     LaunchedEffect(permissionsSatisfied) {
         if (permissionsSatisfied) enteredMain = true
     }
     if (!enteredMain && !permissionsSatisfied) {
         PermissionGateScreen(gate)
     } else {
-        TekitApp(
-            pendingApk = pendingApk,
-            onApkConsumed = onApkConsumed,
-            apps = apps,
-            gate = gate,
-            permission = gateState,
-        )
+        TekitApp(pendingApk = pendingApk, onApkConsumed = onApkConsumed, apps = apps, gate = gate)
     }
 }
 
@@ -154,38 +145,73 @@ private fun TekitApp(
     onApkConsumed: () -> Unit,
     apps: AppListViewModel,
     gate: PermissionGateViewModel,
-    permission: PermissionGateUiState,
 ) {
     val context = LocalContext.current
-    var tab by rememberSaveable(stateSaver = tabSaver) { mutableStateOf(Tab.HOME) }
-    var detail by rememberSaveable(stateSaver = detailSaver) { mutableStateOf<Detail?>(null) }
-    var showApkPicker by remember { mutableStateOf(false) }
+    val config: ConfigViewModel = viewModel()
+    var tab by rememberSaveable(stateSaver = tabSaver) { mutableStateOf(Tab.STATUS) }
+    var editingConfig by rememberSaveable { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf<TabDialog?>(null) }
     val vpnState by VpnController.state.collectAsStateWithLifecycle()
     val reload by VpnController.kernelReload.collectAsStateWithLifecycle()
     val reloadEnabled = vpnState is VpnState.Running && reload !is KernelReloadState.Running
     LaunchedEffect(pendingApk) {
         if (pendingApk != null) {
             tab = Tab.APPS
-            detail = null
+            editingConfig = false
             apps.installLocalApk(pendingApk)
             onApkConsumed()
         }
     }
-    if (showApkPicker) {
-        FilePickerDialog(
+    when (dialog) {
+        TabDialog.APK -> FilePickerDialog(
             title = stringResource(R.string.apps_install_apk),
             extensions = setOf(".apk"),
-            onDismiss = { showApkPicker = false },
+            onDismiss = { dialog = null },
             onPick = { file ->
-                showApkPicker = false
+                dialog = null
                 apps.installLocalApk(file)
             },
         )
+        TabDialog.CATALOGS -> CatalogsDialog(config = config, onDismiss = { dialog = null })
+        TabDialog.MOCKS -> MocksDialog(config = config, onDismiss = { dialog = null })
+        null -> Unit
     }
-    // The configuration editor owns its top bar and its unsaved-changes dialog.
-    BackHandler(enabled = detail != null && detail != Detail.CONFIG) { detail = null }
-    BoxWithConstraintsCompat { landscape ->
-        if (landscape) {
+    val select = { item: Tab ->
+        tab = item
+        editingConfig = false
+    }
+    // Below the portrait navigation bar the bar itself pads for the system navigation bar.
+    val page: @Composable (Modifier, WindowInsets) -> Unit = { modifier, insets ->
+        if (editingConfig) {
+            // The configuration editor owns its top bar, back handling and unsaved-changes dialog.
+            ConfigEditorScreen(onBack = { editingConfig = false }, modifier = modifier)
+        } else {
+            Scaffold(
+                modifier = modifier,
+                contentWindowInsets = insets,
+                topBar = {
+                    MainTopBar(
+                        tab = tab,
+                        onDialog = { dialog = it },
+                        onEditConfig = { editingConfig = true },
+                        onReload = { VpnController.reload(context) },
+                        reloadEnabled = reloadEnabled,
+                    )
+                },
+            ) { padding ->
+                Box(Modifier.padding(padding).fillMaxSize()) {
+                    when (tab) {
+                        Tab.STATUS -> StatusScreen(gate = gate)
+                        Tab.APPS -> AppsScreen(apps = apps)
+                        Tab.NETWORK -> ProxyScreen()
+                        Tab.SYSTEM -> SystemScreen(config = config)
+                    }
+                }
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        if (maxWidth > maxHeight) {
             Row(Modifier.fillMaxSize()) {
                 // The rail pads its content for the system bars itself; insetting the modifier
                 // would shrink the rail surface and leave the bar areas unpainted.
@@ -193,143 +219,33 @@ private fun TekitApp(
                     Tab.entries.forEach { item ->
                         NavigationRailItem(
                             selected = tab == item,
-                            onClick = {
-                                tab = item
-                                detail = null
-                            },
+                            onClick = { select(item) },
                             icon = { Icon(painterResource(item.icon), contentDescription = null) },
                             label = { Text(stringResource(item.label)) },
                         )
                     }
                 }
-                if (detail == Detail.CONFIG) {
-                    ConfigEditorScreen(
-                        onBack = { detail = null },
-                        modifier = Modifier.weight(1f),
-                    )
-                } else {
-                    Scaffold(
-                        modifier = Modifier.weight(1f),
-                        topBar = {
-                            if (detail == null) {
-                                MainTopBar(
-                                    tab = tab,
-                                    onImportApk = { showApkPicker = true },
-                                    onEditConfig = { detail = Detail.CONFIG },
-                                    onReload = { VpnController.reload(context) },
-                                    reloadEnabled = reloadEnabled,
-                                )
-                            } else {
-                                DetailTopBar(title = detail!!.title, onBack = { detail = null })
-                            }
-                        },
-                    ) { padding ->
-                        Box(Modifier.padding(padding).fillMaxSize()) {
-                            Content(
-                                tab = tab,
-                                detail = detail,
-                                apps = apps,
-                                gate = gate,
-                                permission = permission,
-                                onFix = { detail = Detail.REPAIR },
-                                onApps = { tab = Tab.APPS },
-                                onEnvironment = { detail = Detail.ENVIRONMENT },
-                            )
-                        }
-                    }
-                }
-            }
-        } else if (detail == Detail.CONFIG) {
-            ConfigEditorScreen(
-                onBack = { detail = null },
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else if (detail != null) {
-            Scaffold(
-                topBar = { DetailTopBar(title = detail!!.title, onBack = { detail = null }) },
-            ) { padding ->
-                Box(Modifier.padding(padding).fillMaxSize()) {
-                    Content(
-                        tab = tab,
-                        detail = detail,
-                        apps = apps,
-                        gate = gate,
-                        permission = permission,
-                        onFix = { detail = Detail.REPAIR },
-                        onApps = { tab = Tab.APPS },
-                        onEnvironment = { detail = Detail.ENVIRONMENT },
-                    )
-                }
+                page(Modifier.weight(1f), ScaffoldDefaults.contentWindowInsets)
             }
         } else {
-            Scaffold(
-                topBar = {
-                    MainTopBar(
-                        tab = tab,
-                        onImportApk = { showApkPicker = true },
-                        onEditConfig = { detail = Detail.CONFIG },
-                        onReload = { VpnController.reload(context) },
-                        reloadEnabled = reloadEnabled,
-                    )
-                },
-                bottomBar = {
+            Column(Modifier.fillMaxSize()) {
+                page(
+                    Modifier.weight(1f),
+                    ScaffoldDefaults.contentWindowInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                )
+                if (!editingConfig) {
                     NavigationBar {
                         Tab.entries.forEach { item ->
                             NavigationBarItem(
                                 selected = tab == item,
-                                onClick = { tab = item },
+                                onClick = { select(item) },
                                 icon = { Icon(painterResource(item.icon), contentDescription = null) },
                                 label = { Text(stringResource(item.label)) },
                             )
                         }
                     }
-                },
-            ) { padding ->
-                Box(Modifier.padding(padding).fillMaxSize()) {
-                    Content(
-                        tab = tab,
-                        detail = null,
-                        apps = apps,
-                        gate = gate,
-                        permission = permission,
-                        onFix = { detail = Detail.REPAIR },
-                        onApps = { tab = Tab.APPS },
-                        onEnvironment = { detail = Detail.ENVIRONMENT },
-                    )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun Content(
-    tab: Tab,
-    detail: Detail?,
-    apps: AppListViewModel,
-    gate: PermissionGateViewModel,
-    permission: PermissionGateUiState,
-    onFix: () -> Unit,
-    onApps: () -> Unit,
-    onEnvironment: () -> Unit,
-) {
-    when (detail) {
-        Detail.CONFIG -> Unit
-        Detail.ENVIRONMENT -> EnvironmentScreen()
-        Detail.REPAIR -> PermissionContent(
-            viewModel = gate,
-            onEnvironment = onEnvironment,
-        )
-        null -> when (tab) {
-            Tab.HOME -> HomeScreen(
-                apps = apps,
-                permission = permission,
-                onFix = onFix,
-                onApps = onApps,
-            )
-            Tab.APPS -> AppsScreen(apps = apps)
-            Tab.PROXY -> ProxyScreen()
-            Tab.SETTINGS -> SettingsScreen(onEnvironment = onEnvironment)
         }
     }
 }
@@ -338,55 +254,38 @@ private fun Content(
 @Composable
 private fun MainTopBar(
     tab: Tab,
-    onImportApk: () -> Unit,
+    onDialog: (TabDialog) -> Unit,
     onEditConfig: () -> Unit,
     onReload: () -> Unit,
     reloadEnabled: Boolean,
 ) {
     TopAppBar(
-        title = {
-            Text(
-                stringResource(
-                    when (tab) {
-                        Tab.HOME -> R.string.app_name
-                        Tab.APPS -> R.string.apps_title
-                        Tab.PROXY -> R.string.proxy_title
-                        Tab.SETTINGS -> R.string.settings_title
-                    },
-                ),
-            )
-        },
+        title = { Text(stringResource(if (tab == Tab.STATUS) R.string.app_name else tab.label)) },
         actions = {
             when (tab) {
-                Tab.APPS -> IconButton(onClick = onImportApk) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_add),
-                        contentDescription = stringResource(R.string.apps_install_apk),
-                    )
+                Tab.APPS -> {
+                    TopBarAction(R.drawable.ic_folder, R.string.catalogs_title) { onDialog(TabDialog.CATALOGS) }
+                    TopBarAction(R.drawable.ic_add, R.string.apps_install_apk) { onDialog(TabDialog.APK) }
                 }
-                Tab.PROXY -> {
-                    IconButton(onClick = onEditConfig) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_edit),
-                            contentDescription = stringResource(R.string.proxy_edit_config),
-                        )
-                    }
-                    IconButton(onClick = onReload, enabled = reloadEnabled) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_refresh),
-                            contentDescription = stringResource(R.string.proxy_reload_kernel),
-                        )
-                    }
+                Tab.NETWORK -> {
+                    TopBarAction(R.drawable.ic_settings, R.string.mocks_title) { onDialog(TabDialog.MOCKS) }
+                    TopBarAction(R.drawable.ic_edit, R.string.proxy_edit_config, onClick = onEditConfig)
+                    TopBarAction(R.drawable.ic_refresh, R.string.proxy_reload_kernel, reloadEnabled, onReload)
                 }
-                Tab.HOME, Tab.SETTINGS -> Unit
+                Tab.STATUS, Tab.SYSTEM -> Unit
             }
         },
     )
 }
 
 @Composable
-private fun BoxWithConstraintsCompat(content: @Composable (Boolean) -> Unit) {
-    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
-        content(maxWidth > maxHeight)
+private fun TopBarAction(
+    @DrawableRes icon: Int,
+    @StringRes description: Int,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    IconButton(onClick = onClick, enabled = enabled) {
+        Icon(painter = painterResource(icon), contentDescription = stringResource(description))
     }
 }

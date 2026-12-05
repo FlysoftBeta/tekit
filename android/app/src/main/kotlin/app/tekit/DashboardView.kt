@@ -22,6 +22,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import app.tekit.protocol.describe
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
@@ -56,9 +57,9 @@ internal fun DashboardView(controller: String, secret: String, modifier: Modifie
         try {
             runtime = DashboardRuntime.get(context)
         } catch (failure: RuntimeException) {
-            runtimeError = failure.message ?: "could not start GeckoView"
+            runtimeError = "could not start GeckoView: ${failure.describe()}"
         } catch (failure: LinkageError) {
-            runtimeError = failure.message ?: "could not load GeckoView"
+            runtimeError = "could not load GeckoView: ${failure.describe()}"
         }
     }
 

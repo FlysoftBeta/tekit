@@ -108,7 +108,7 @@ internal object ActivationMonitor {
             // Re-evaluate on connect/disconnect transitions only; the 5s status poll emits new
             // snapshots while connected, which would add nothing here.
             SystemdConnection.state
-                .map { it.connection is Connection.Connected }
+                .map { it.connected }
                 .distinctUntilChanged()
                 .collect { connected ->
                     if (connected) everConnected = true
@@ -186,7 +186,7 @@ internal object ActivationMonitor {
         val gate = ActivationGate(
             unlocked = UnlockState.isUnlocked(app),
             everConnected = everConnected,
-            connected = SystemdConnection.state.value.connection is Connection.Connected,
+            connected = SystemdConnection.state.value.connected,
             accessibilityEnabled = EngineerModeActivation.isAccessibilityEnabled(app),
             keyguardDismissed = UnlockState.isKeyguardDismissed(app),
             inFlight = inFlight,
@@ -206,7 +206,7 @@ internal object ActivationMonitor {
             try {
                 Log.i(TAG, "Daemon not connected; waiting ${DAEMON_GRACE_MS}ms for a reattach")
                 val reattached = withTimeoutOrNull(DAEMON_GRACE_MS) {
-                    SystemdConnection.state.first { it.connection is Connection.Connected }
+                    SystemdConnection.state.first { it.connected }
                     true
                 } == true
                 if (reattached) {

@@ -15,6 +15,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.tekit.ui.ActionFeedback
+import app.tekit.ui.DaemonRequired
+import app.tekit.ui.Hint
 import app.tekit.ui.SectionCard
 import kotlin.math.roundToInt
 
@@ -26,19 +28,11 @@ internal fun DisplaySection(daemonConnected: Boolean) {
     val appState by ProductRuntime.state.collectAsStateWithLifecycle()
     val configuration = LocalConfiguration.current
     val density = configuration.densityDpi
-    SectionCard(stringResource(R.string.settings_display_title)) {
-        Text(
-            text = stringResource(R.string.settings_display_hint),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall,
-        )
+    SectionCard(stringResource(R.string.display_title)) {
+        Hint(stringResource(R.string.display_hint))
         val baseline = appState?.displayBaseDensity
         if (baseline == null) {
-            Text(
-                text = stringResource(R.string.settings_display_unmeasured),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-            )
+            Hint(stringResource(R.string.display_unmeasured))
         } else {
             val current = DisplayScale.percent(baseline, density)
             // Any state change (undone, failed) puts the thumb back to the actual value.
@@ -50,7 +44,7 @@ internal fun DisplaySection(daemonConnected: Boolean) {
             val selected = percentAt(position)
             val width = configuration.smallestScreenWidthDp * density.toFloat() / DisplayScale.density(baseline, selected)
             Text(
-                text = stringResource(R.string.settings_display_value, selected, width.roundToInt()),
+                text = stringResource(R.string.display_value, selected, width.roundToInt()),
                 style = MaterialTheme.typography.bodyMedium,
             )
             Slider(
@@ -65,13 +59,7 @@ internal fun DisplaySection(daemonConnected: Boolean) {
                 steps = (DisplayScale.MAX_PERCENT - DisplayScale.MIN_PERCENT) / DisplayScale.STEP_PERCENT - 1,
                 enabled = daemonConnected && !state.changing && state.secondsLeft == null,
             )
-            if (!daemonConnected) {
-                Text(
-                    text = stringResource(R.string.settings_display_daemon_required),
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
+            if (!daemonConnected) DaemonRequired()
         }
         ActionFeedback(state.action)
     }
@@ -85,10 +73,10 @@ internal fun DisplayTrialDialog() {
     val seconds = state.secondsLeft ?: return
     AlertDialog(
         onDismissRequest = display::cancel,
-        title = { Text(stringResource(R.string.settings_display_confirm_title)) },
-        text = { Text(stringResource(R.string.settings_display_confirm_text, seconds)) },
+        title = { Text(stringResource(R.string.display_confirm_title)) },
+        text = { Text(stringResource(R.string.display_confirm_text, seconds)) },
         confirmButton = {
-            TextButton(onClick = display::confirm) { Text(stringResource(R.string.settings_display_confirm)) }
+            TextButton(onClick = display::confirm) { Text(stringResource(R.string.display_confirm)) }
         },
     )
 }

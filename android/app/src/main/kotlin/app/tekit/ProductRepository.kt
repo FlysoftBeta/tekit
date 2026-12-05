@@ -10,6 +10,7 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.PackageParams
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.WireJson
+import app.tekit.protocol.describe
 import app.tekit.vpn.AppStateStore
 import java.io.File
 import java.io.IOException
@@ -55,8 +56,8 @@ internal class ProductRepository(private val application: Application) {
     }
 
     /**
-     * Installs [apk] through teksystemd, which writes the MDM row to both databases and runs the OEM
-     * broadcast install in one call. The caller claims the package in the App's MDM scope before
+     * Installs [apk] through teksystemd, which writes the MDM row to both databases and installs the
+     * package in one call. The caller claims the package in the App's MDM scope before
      * this, so a failure leaves the row for the next startup reconcile to clean up — there is no
      * row cleanup here, because a timed-out install can still complete and removing the row would
      * also drop the whitelist entry.
@@ -87,9 +88,14 @@ internal class ProductRepository(private val application: Application) {
 
         val url = available.downloadUrl
             ?: Endpoints.downloadUrl(available.md5)
+        val httpUrl = try {
+            url.toHttpUrl()
+        } catch (failure: IllegalArgumentException) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "invalid download URL $url: ${failure.describe()}", failure)
+        }
         val temp = directory.resolve("${available.md5}.apk.tmp")
         try {
-            val request = Request.Builder().url(url.toHttpUrl()).build()
+            val request = Request.Builder().url(httpUrl).build()
             http.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) throw httpError(response, request.url.toString())
                 temp.outputStream().use { output -> response.body.byteStream().copyTo(output) }
@@ -114,7 +120,7 @@ internal class ProductRepository(private val application: Application) {
                 }
             }
         } catch (failure: IOException) {
-            throw RpcException(ErrorCode.IO_ERROR, "could not download ${available.packageName}: ${failure.message}", failure)
+            throw RpcException(ErrorCode.IO_ERROR, "could not download ${available.packageName}: ${failure.describe()}", failure)
         } finally {
             temp.delete()
         }
@@ -148,12 +154,12 @@ internal class ProductRepository(private val application: Application) {
                 response.body.string()
             }
         } catch (failure: IOException) {
-            throw RpcException(ErrorCode.IO_ERROR, "server request failed: ${failure.message}", failure)
+            throw RpcException(ErrorCode.IO_ERROR, "server request failed: ${failure.describe()}", failure)
         }
         try {
             WireJson.json.decodeFromString(serializer, text)
         } catch (failure: IllegalArgumentException) {
-            throw RpcException(ErrorCode.PROTOCOL, "invalid server JSON: ${failure.message}", failure)
+            throw RpcException(ErrorCode.PROTOCOL, "invalid server JSON: ${failure.describe()}", failure)
         }
     }
 

@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.createBitmap
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -62,10 +63,10 @@ internal class LocalApkStager(private val context: Context) {
             temp.delete()
             throw when (failure) {
                 is RpcException -> failure
-                is IOException -> RpcException(ErrorCode.IO_ERROR, "cannot copy the APK: ${failure.message}", failure)
+                is IOException -> RpcException(ErrorCode.IO_ERROR, "cannot copy the APK: ${failure.describe()}", failure)
                 is SecurityException ->
-                    RpcException(ErrorCode.PERMISSION_DENIED, "cannot read the APK: ${failure.message}", failure)
-                else -> RpcException(ErrorCode.INTERNAL, "cannot parse the APK: ${failure.message}", failure)
+                    RpcException(ErrorCode.PERMISSION_DENIED, "cannot read the APK: ${failure.describe()}", failure)
+                else -> RpcException(ErrorCode.INTERNAL, "cannot parse the APK: ${failure.describe()}", failure)
             }
         }
     }

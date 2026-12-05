@@ -20,8 +20,6 @@ import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
 import app.tekit.vpn.PendingInstalls
 import java.io.File
-import java.io.IOException
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -197,7 +195,7 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         }
         viewModelScope.launch {
             SystemdConnection.state
-                .map { it.connection is Connection.Connected }
+                .map { it.connected }
                 .distinctUntilChanged()
                 .collect { connected ->
                     if (connected) refresh()
@@ -260,7 +258,7 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
     /** Stages the picked APK, installs it at once like a catalog entry and deletes the staged copy. */
     private fun installLocal(stage: () -> LocalApk) {
         if (mutableState.value.action == ActionState.Running) return
-        if (SystemdConnection.state.value.connection !is Connection.Connected) {
+        if (!SystemdConnection.state.value.connected) {
             val error = RpcException(ErrorCode.UNAVAILABLE, app.getString(R.string.apps_local_daemon_required))
             mutableState.update { it.copy(action = ActionState.Failed(error.toError())) }
             return
@@ -295,10 +293,8 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
                 } finally {
                     withContext(Dispatchers.IO) { localApks.discard(apk) }
                 }
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (failure: Exception) {
-                ActionState.Failed(failure.toActionError())
+            } catch (failure: RpcException) {
+                ActionState.Failed(failure.toError())
             } finally {
                 busy?.let { packageName -> mutableState.update { it.copy(busy = it.busy - packageName) } }
             }
@@ -310,7 +306,7 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
     fun perform(action: AppAction, item: AppItem) {
         val current = mutableState.value
         if (item.packageName in current.busy) return
-        if (SystemdConnection.state.value.connection !is Connection.Connected) return
+        if (!SystemdConnection.state.value.connected) return
         val available = item.available
         if (action != AppAction.UNINSTALL && available == null) return
         if (action == AppAction.UNINSTALL && !item.managed) return
@@ -343,10 +339,8 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
                         ActionState.Succeeded(app.getString(R.string.apps_uninstalled, item.name))
                     }
                 }
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (failure: Exception) {
-                ActionState.Failed(failure.toActionError())
+            } catch (failure: RpcException) {
+                ActionState.Failed(failure.toError())
             } finally {
                 mutableState.update { it.copy(busy = it.busy - item.packageName) }
             }
@@ -360,7 +354,7 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         val current = mutableState.value.update
         if (current == AppListUpdateState.Planning || current is AppListUpdateState.Review) return
         if (current == AppListUpdateState.Applying) return
-        if (SystemdConnection.state.value.connection !is Connection.Connected) {
+        if (!SystemdConnection.state.value.connected) {
             failUpdate(ErrorCode.UNAVAILABLE, R.string.apps_update_list_daemon_required)
             return
         }
@@ -393,15 +387,8 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
             val result = try {
                 ProductRuntime.updateAppListBlocklist(packages)
                 null
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (failure: Exception) {
-                val code = if (failure is IOException) ErrorCode.IO_ERROR else ErrorCode.INTERNAL
-                RpcException(
-                    code,
-                    app.getString(R.string.apps_update_list_blocklist_failed, failure.message.orEmpty()),
-                    failure,
-                ).toError()
+            } catch (failure: RpcException) {
+                RpcError(failure.code, app.getString(R.string.apps_update_list_blocklist_failed, failure.message))
             }
             mutableState.update { state ->
                 val review = state.update as? AppListUpdateState.Review ?: return@update state
@@ -463,19 +450,9 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
             try {
                 ProductRuntime.updateManagedApps(remaining.toList())
                 managed = remaining
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (failure: Exception) {
-                val code = if (failure is IOException) ErrorCode.IO_ERROR else ErrorCode.INTERNAL
-                mutableState.update {
-                    it.copy(
-                        managedError = RpcException(
-                            code,
-                            app.getString(R.string.apps_managed_write_failed, failure.message.orEmpty()),
-                            failure,
-                        ).toError(),
-                    )
-                }
+            } catch (failure: RpcException) {
+                val error = RpcError(failure.code, app.getString(R.string.apps_managed_write_failed, failure.message))
+                mutableState.update { it.copy(managedError = error) }
             }
         }
     }
@@ -603,15 +580,6 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
                 icon = installedApp?.icon ?: available?.icon,
             )
         }
-    }
-
-    private fun Exception.toActionError(): RpcError = when (this) {
-        is RpcException -> toError()
-        is IOException -> RpcException(ErrorCode.IO_ERROR, message ?: javaClass.simpleName, this).toError()
-        is SecurityException -> RpcException(ErrorCode.PERMISSION_DENIED, message ?: "permission denied", this).toError()
-        is IllegalStateException ->
-            RpcException(ErrorCode.INTERNAL, message ?: "cannot persist the App state", this).toError()
-        else -> RpcException(ErrorCode.INTERNAL, message ?: javaClass.simpleName, this).toError()
     }
 
     private companion object {

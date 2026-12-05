@@ -50,7 +50,7 @@ internal fun AppsScreen(apps: AppListViewModel) {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val daemonConnected = connection.connection is Connection.Connected
+    val daemonConnected = connection.connected
     (state.update as? AppListUpdateState.Review)?.let { review ->
         AppListReviewDialog(
             review = review.review,

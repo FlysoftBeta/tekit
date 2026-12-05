@@ -7,13 +7,15 @@ import app.tekit.protocol.MdmApp
 import app.tekit.protocol.MdmInstallParams
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Stages a downloaded APK on shared storage and asks teksystemd to write the MDM row and run the
- * OEM broadcast install. Uninstall goes through PackageManager in teksystemd; every OEM broadcast
+ * Stages a downloaded APK on shared storage and asks teksystemd to write the MDM row and install
+ * it. Uninstall goes through PackageManager in teksystemd; every OEM broadcast
  * is sent by teksystemd.
  */
 internal class MdmInstaller(private val context: Context) {
@@ -33,7 +35,7 @@ internal class MdmInstaller(private val context: Context) {
     } catch (failure: RpcException) {
         throw failure
     } catch (failure: Exception) {
-        throw RpcException(ErrorCode.IO_ERROR, "无法公开 APK: ${failure.message}", failure)
+        throw RpcException(ErrorCode.IO_ERROR, "无法公开 APK: ${failure.describe()}", failure)
     }
 
     private fun publishInternal(apk: File, md5: String): File {
@@ -49,8 +51,8 @@ internal class MdmInstaller(private val context: Context) {
                 if (md5Hex(target) == md5) {
                     return target
                 }
-            } catch (failure: Exception) {
-                // Re-copy below.
+            } catch (failure: IOException) {
+                Log.w(TAG, "could not verify ${target.absolutePath}; copying it again", failure)
             }
         }
         val temp = File(directory, "$md5.apk.tmp")

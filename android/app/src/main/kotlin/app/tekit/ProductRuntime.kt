@@ -10,6 +10,7 @@ import app.tekit.protocol.MdmReconcileParams
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.SetUsbDebuggingParams
+import app.tekit.protocol.describe
 import app.tekit.vpn.AppState
 import app.tekit.vpn.AppStateStore
 import java.io.IOException
@@ -78,7 +79,7 @@ object ProductRuntime {
         scope.launch {
             loaded.await()
             SystemdConnection.state
-                .map { it.connection is Connection.Connected }
+                .map { it.connected }
                 .distinctUntilChanged()
                 .collectLatest { connected -> if (connected) onConnected() }
         }
@@ -140,9 +141,7 @@ object ProductRuntime {
             ).density
             if (baseline != stored) mutate { it.copy(displayBaseDensity = baseline) }
         } catch (failure: RpcException) {
-            if (failure.code != ErrorCode.NOT_FOUND) Log.w(TAG, "Could not read the display baseline", failure)
-        } catch (failure: IOException) {
-            Log.e(TAG, "Could not persist the display baseline", failure)
+            if (failure.code != ErrorCode.NOT_FOUND) Log.w(TAG, "Could not adopt the display baseline", failure)
         }
     }
 
@@ -164,10 +163,27 @@ object ProductRuntime {
         mutate { it.copy(appListBlocklist = packages.distinct().sorted()) }
     }
 
-    /** Not cancellable: once the file is written, the in-memory state must follow it. */
+    /**
+     * Not cancellable: once the file is written, the in-memory state must follow it. The one place a
+     * failure to persist the App state becomes an [RpcException]; the message carries the original.
+     */
     private suspend fun mutate(transform: (AppState) -> AppState): AppState {
         val updated = withContext(Dispatchers.IO + NonCancellable) {
-            writeLock.withLock { store.update(transform) }
+            writeLock.withLock {
+                try {
+                    store.update(transform)
+                } catch (failure: IOException) {
+                    throw RpcException(ErrorCode.IO_ERROR, "could not write the App state: ${failure.describe()}", failure)
+                } catch (failure: SecurityException) {
+                    throw RpcException(
+                        ErrorCode.PERMISSION_DENIED,
+                        "could not write the App state: ${failure.describe()}",
+                        failure,
+                    )
+                } catch (failure: IllegalStateException) {
+                    throw RpcException(ErrorCode.IO_ERROR, "could not read the App state: ${failure.describe()}", failure)
+                }
+            }
         }
         mutableState.value = updated
         return updated
@@ -187,7 +203,7 @@ object ProductRuntime {
         try {
             mutate { it.copy(config = config) }
             Log.i(TAG, "Adopted the deployment config with ${config.catalogs.size} catalog(s)")
-        } catch (failure: Exception) {
+        } catch (failure: RpcException) {
             Log.e(TAG, "Could not persist the deployment config", failure)
         }
     }
@@ -228,7 +244,7 @@ object ProductRuntime {
                     val added = state.mdmScope.filter { it !in sentScope }
                     state.copy(mdmScope = (state.managedApps + added).distinct().sorted())
                 }
-            } catch (failure: Exception) {
+            } catch (failure: RpcException) {
                 Log.e(TAG, "Could not collapse the MDM scope after reconcile", failure)
             }
         }

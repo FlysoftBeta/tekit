@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import app.tekit.protocol.describe
 import java.io.File
 import java.io.IOException
 import java.text.DateFormat
@@ -89,10 +90,10 @@ internal fun FilePickerDialog(
             error = null
         } catch (failure: IOException) {
             entries = emptyList()
-            error = failure.message ?: currentDir.absolutePath
+            error = "${currentDir.absolutePath}: ${failure.describe()}"
         } catch (failure: SecurityException) {
             entries = emptyList()
-            error = failure.message ?: currentDir.absolutePath
+            error = "${currentDir.absolutePath}: ${failure.describe()}"
         } finally {
             loading = false
         }

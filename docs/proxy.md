@@ -1,11 +1,11 @@
-# 代理页
+# 网络页
 
-代理页由 App 的 Compose UI、嵌入式 mihomo 内核和 metacubexd 静态资源组成。它不引入独立的代理进程，也不修改 VPN 的 Android 生命周期。
+网络页由 App 的 Compose UI、嵌入式 mihomo 内核和 metacubexd 静态资源组成。它不引入独立的代理进程，也不修改 VPN 的 Android 生命周期。
 
 ## 页面与数据来源
 
 - App 启动 mihomo 时，`TekitVpnService` 把 metacubexd 资源安装到 device-protected `files/mihomo/ui`，再把该目录作为 `external-ui` 交给内核。mihomo 在 controller 上以 `/ui` 提供页面。
-- `VpnState.Running` 携带 controller 地址、随机 secret 和 MITM 端口，是代理页的唯一数据源。页面用 GeckoView 加载：
+- `VpnState.Running` 携带 controller 地址、随机 secret 和 MITM 端口，是网络页的唯一数据源。页面用 GeckoView 加载：
 
   ```text
   http://<controller>/ui/#/setup?hostname=<host>&port=<port>&secret=<secret>
@@ -18,7 +18,7 @@
 
   更新版本时保留这两个文件，并修改 `UiAssets` 的 `VERSION`。aapt 默认忽略下划线开头的目录，`vpn` 与 `app` 用 `ignoreAssetsPattern` 保留 `_nuxt`。
 - VPN 处于 `Stopped`、`Starting` 或 `Failed` 时不创建 GeckoView，只显示对应状态。
-- 代理页顶栏有两个动作：编辑配置、重新加载内核。设置是导航栏的独立页，不再放在顶栏。
+- 网络页顶栏有三个动作：网络 Mock（对话框）、编辑配置、重新加载内核。
 
 ## controller override
 
@@ -50,7 +50,7 @@
 - `VpnController.reload` 发送 `ACTION_RELOAD`，只在 `VpnState.Running` 时接受。
 - `TekitVpnService` 在同一个 worker 上重新读取 `profile.yaml`，然后用当前的 `CoreOverrides` 调用 `MihomoCore.start`。TUN fd、controller、secret 和 MITM 端口保持不变，Android VPN 接口不重建。
 - 内核侧对同一个 TUN fd 的 reload 走 `Tun.Equal` 的复用路径；解析失败发生在 `hub.ApplyConfig` 之前，旧内核继续运行。
-- `KernelReloadState` 表达 Idle / Running / Succeeded / Failed，代理页据此显示进度和错误。成功提示自动消失，失败保留到用户关闭或下一次重载。
+- `KernelReloadState` 表达 Idle / Running / Succeeded / Failed，网络页据此显示进度和错误。成功提示自动消失，失败保留到用户关闭或下一次重载。
 
 ## 构建与 ABI
 

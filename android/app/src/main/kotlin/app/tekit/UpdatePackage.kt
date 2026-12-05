@@ -7,6 +7,7 @@ import app.tekit.protocol.ReleaseManifest
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.UploadLimits
 import app.tekit.protocol.WireJson
+import app.tekit.protocol.describe
 import com.github.luben.zstd.ZstdInputStream
 import java.io.File
 import java.io.IOException
@@ -44,10 +45,10 @@ internal object UpdatePackage {
         val input = try {
             file.inputStream()
         } catch (failure: IOException) {
-            null
+            throw RpcException(ErrorCode.IO_ERROR, "无法读取更新文件: ${failure.describe()}", failure)
         } catch (failure: SecurityException) {
-            null
-        } ?: throw RpcException(ErrorCode.IO_ERROR, "无法读取更新文件")
+            throw RpcException(ErrorCode.PERMISSION_DENIED, "无法读取更新文件: ${failure.describe()}", failure)
+        }
         input.use { raw ->
             try {
                 ZstdInputStream(raw).use { zstd ->
@@ -67,15 +68,15 @@ internal object UpdatePackage {
             } catch (failure: RpcException) {
                 throw failure
             } catch (failure: IOException) {
-                throw RpcException(ErrorCode.IO_ERROR, "无法解压更新包: ${failure.message}", failure)
+                throw RpcException(ErrorCode.IO_ERROR, "无法解压更新包: ${failure.describe()}", failure)
             } catch (failure: LinkageError) {
                 throw RpcException(
                     ErrorCode.INTERNAL,
-                    "当前构建缺少可用的 zstd 解压库: ${failure.message}",
+                    "当前构建缺少可用的 zstd 解压库: ${failure.describe()}",
                     failure,
                 )
             } catch (failure: RuntimeException) {
-                throw RpcException(ErrorCode.PROTOCOL, "更新包格式错误: ${failure.message}", failure)
+                throw RpcException(ErrorCode.PROTOCOL, "更新包格式错误: ${failure.describe()}", failure)
             }
         }
         val missing = NAMES.filter { File(directory, it).length() <= 0L }
@@ -127,11 +128,11 @@ internal object UpdatePackage {
     private fun readManifest(file: File): ReleaseManifest = try {
         WireJson.json.decodeFromString(ReleaseManifest.serializer(), file.readText())
     } catch (failure: SerializationException) {
-        throw RpcException(ErrorCode.PROTOCOL, "version.json 无效: ${failure.message}", failure)
+        throw RpcException(ErrorCode.PROTOCOL, "version.json 无效: ${failure.describe()}", failure)
     } catch (failure: IllegalArgumentException) {
-        throw RpcException(ErrorCode.PROTOCOL, "version.json 无效: ${failure.message}", failure)
+        throw RpcException(ErrorCode.PROTOCOL, "version.json 无效: ${failure.describe()}", failure)
     } catch (failure: IOException) {
-        throw RpcException(ErrorCode.IO_ERROR, "无法读取 version.json: ${failure.message}", failure)
+        throw RpcException(ErrorCode.IO_ERROR, "无法读取 version.json: ${failure.describe()}", failure)
     }
 
     @Suppress("DEPRECATION")

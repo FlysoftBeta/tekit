@@ -14,6 +14,7 @@ import app.tekit.protocol.UpdateFileChunk
 import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.UpdateStatus
 import app.tekit.protocol.UploadLimits
+import app.tekit.protocol.describe
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -67,7 +68,7 @@ internal class UpdateViewModel(application: Application) : AndroidViewModel(appl
                         running = false,
                         error = RpcException(
                             ErrorCode.IO_ERROR,
-                            failure.message ?: failure.javaClass.simpleName,
+                            failure.describe(),
                             failure,
                         ).toError(),
                     )

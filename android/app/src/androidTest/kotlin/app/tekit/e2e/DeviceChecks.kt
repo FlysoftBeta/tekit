@@ -2,7 +2,6 @@ package app.tekit.e2e
 
 import android.os.Bundle
 import androidx.test.platform.app.InstrumentationRegistry
-import app.tekit.Connection
 import app.tekit.SystemdConnection
 import app.tekit.SystemdState
 import app.tekit.protocol.ErrorCode
@@ -43,17 +42,17 @@ internal suspend fun hostCheck(phase: String) {
 
 internal suspend fun awaitSystemdConnection(timeoutMs: Long = 120_000): SystemdState =
     withTimeoutOrNull(timeoutMs) {
-        SystemdConnection.state.first { it.connection is Connection.Connected }
+        SystemdConnection.state.first { it.connected }
     } ?: error("Expected the App to attach to teksystemd; last state: ${SystemdConnection.state.value}")
 
 internal suspend fun awaitSystemdStatus(timeoutMs: Long = 30_000): app.tekit.protocol.SystemdStatus =
     withTimeoutOrNull(timeoutMs) {
-        SystemdConnection.state.first { it.connection is Connection.Connected && it.status != null }.status!!
+        SystemdConnection.state.first { it.connected && it.status != null }.status!!
     } ?: error("Expected teksystemd to answer systemd.status; last state: ${SystemdConnection.state.value}")
 
 internal suspend fun awaitDaemonDisconnect(timeoutMs: Long = 30_000) {
     check(withTimeoutOrNull(timeoutMs) {
-        SystemdConnection.state.first { it.connection !is Connection.Connected }
+        SystemdConnection.state.first { !it.connected }
         true
     } == true) { "Expected the daemon link to drop; last state: ${SystemdConnection.state.value}" }
 }

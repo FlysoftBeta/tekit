@@ -50,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.tekit.mihomo.MihomoCore
+import app.tekit.protocol.describe
 import app.tekit.ui.DetailTopBar
 import app.tekit.vpn.ConfigEntry
 import app.tekit.vpn.MihomoConfigStore
@@ -111,7 +112,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
             val current = selected
             if (current != null && findNode(nodes, current) == null) selected = null
         } catch (failure: Exception) {
-            treeError = failure.message ?: failure.toString()
+            treeError = failure.describe()
         } finally {
             treeLoading = false
         }
@@ -154,15 +155,15 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
                             MihomoCore.validate(store.root.absolutePath, content)
                         }
                     } catch (failure: RuntimeException) {
-                        failure.message ?: failure.toString()
+                        failure.describe()
                     } catch (failure: LinkageError) {
-                        failure.message ?: failure.toString()
+                        failure.describe()
                     }
                 } else {
                     null
                 }
             } catch (failure: Exception) {
-                fileError = failure.message ?: failure.toString()
+                fileError = failure.describe()
             } finally {
                 saving = false
             }
@@ -176,7 +177,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
                 fileError = null
                 loadTreeNow()
             } catch (failure: Exception) {
-                fileError = failure.message ?: failure.toString()
+                fileError = failure.describe()
             }
         }
     }
@@ -186,7 +187,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
             withContext(Dispatchers.IO) { store.ensureProfile() }
             loadTreeNow()
         } catch (failure: Exception) {
-            treeError = failure.message ?: failure.toString()
+            treeError = failure.describe()
             treeLoading = false
         }
     }
@@ -213,7 +214,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
             text = ""
             saved = ""
             validation = null
-            fileError = failure.message ?: failure.toString()
+            fileError = failure.describe()
         } finally {
             loadingFile = false
         }
@@ -405,7 +406,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
                                             fileError = null
                                             loadTreeNow()
                                         } catch (failure: Exception) {
-                                            fileError = failure.message ?: failure.toString()
+                                            fileError = failure.describe()
                                         }
                                     }
                                 }
@@ -513,7 +514,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
                             fileError = null
                             loadTreeNow()
                         } catch (failure: Exception) {
-                            fileError = failure.message ?: failure.toString()
+                            fileError = failure.describe()
                         }
                     }
                 }) {

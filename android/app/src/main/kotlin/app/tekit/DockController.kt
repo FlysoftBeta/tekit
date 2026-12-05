@@ -24,6 +24,7 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RecentTask
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.TaskParams
+import app.tekit.protocol.describe
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
@@ -137,9 +138,9 @@ internal object DockController {
         // The first opening already finds everything loaded.
         scope.launch {
             SystemdConnection.state
-                .map { it.connection }
+                .map { it.connected }
                 .distinctUntilChanged()
-                .collect { if (it is Connection.Connected) refresh() }
+                .collect { connected -> if (connected) refresh() }
         }
     }
 
@@ -244,7 +245,7 @@ internal object DockController {
         mutableState.update { it.copy(canPin = true) }
         // Before unlock the package manager hides the apps that are not direct-boot aware.
         reloadPackages()
-        if (SystemdConnection.state.value.connection is Connection.Connected) refresh()
+        if (SystemdConnection.state.value.connected) refresh()
     }
 
     private fun updateHistory(transform: (DockHistory) -> DockHistory) {
@@ -502,7 +503,7 @@ internal object DockController {
 
     private fun unavailableMessage(failure: RpcException): String = when (failure.code) {
         ErrorCode.UNAVAILABLE, ErrorCode.DISCONNECTED -> app.getString(R.string.dock_unavailable)
-        else -> app.getString(R.string.dock_failed, failure.message.orEmpty())
+        else -> app.getString(R.string.dock_failed, failure.describe())
     }
 }
 

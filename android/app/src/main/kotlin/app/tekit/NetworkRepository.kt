@@ -19,6 +19,7 @@ import app.tekit.protocol.PassthroughResponse
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.UploadLimits
 import app.tekit.protocol.WireJson
+import app.tekit.protocol.describe
 import app.tekit.vpn.NetworkPassthrough
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -89,7 +90,7 @@ internal class NetworkRepository(private val application: Application) {
         } catch (failure: IOException) {
             throw RpcException(
                 ErrorCode.IO_ERROR,
-                application.getString(R.string.apps_update_list_network_error, failure.message.orEmpty()),
+                application.getString(R.string.apps_update_list_network_error, failure.describe()),
                 failure,
             )
         }
@@ -119,7 +120,7 @@ internal class NetworkRepository(private val application: Application) {
         } catch (failure: IOException) {
             throw RpcException(
                 ErrorCode.IO_ERROR,
-                application.getString(R.string.apps_update_list_network_error, failure.message.orEmpty()),
+                application.getString(R.string.apps_update_list_network_error, failure.describe()),
                 failure,
             )
         }
@@ -128,7 +129,7 @@ internal class NetworkRepository(private val application: Application) {
         } catch (failure: IllegalArgumentException) {
             throw RpcException(
                 ErrorCode.PROTOCOL,
-                application.getString(R.string.apps_update_list_parse_error, failure.message.orEmpty()),
+                application.getString(R.string.apps_update_list_parse_error, failure.describe()),
                 failure,
             )
         }
@@ -152,7 +153,7 @@ internal class NetworkRepository(private val application: Application) {
         } catch (failure: IllegalArgumentException) {
             throw RpcException(
                 ErrorCode.PROTOCOL,
-                application.getString(R.string.apps_update_list_parse_error, failure.message.orEmpty()),
+                application.getString(R.string.apps_update_list_parse_error, failure.describe()),
                 failure,
             )
         }
@@ -182,7 +183,7 @@ internal class NetworkRepository(private val application: Application) {
         } catch (failure: IllegalArgumentException) {
             throw RpcException(
                 ErrorCode.PROTOCOL,
-                application.getString(R.string.apps_update_list_parse_error, failure.message.orEmpty()),
+                application.getString(R.string.apps_update_list_parse_error, failure.describe()),
                 failure,
             )
         }

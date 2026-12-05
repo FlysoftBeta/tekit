@@ -13,6 +13,7 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.SystemdStatus
 import app.tekit.protocol.decodeResult
+import app.tekit.protocol.describe
 import app.tekit.protocol.encodeJson
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,7 +36,9 @@ sealed interface Connection {
 }
 
 /** The Binder link to teksystemd plus the status snapshot its poll keeps fresh. */
-data class SystemdState(val connection: Connection, val status: SystemdStatus?)
+data class SystemdState(val connection: Connection, val status: SystemdStatus?) {
+    val connected: Boolean get() = connection is Connection.Connected
+}
 
 /**
  * teksystemd attaches its [ISystemdService] through [BridgeProvider]; the App can only talk to it
@@ -121,7 +124,7 @@ object SystemdConnection {
         val reply = try {
             call(attachment.connection.service)
         } catch (error: RemoteException) {
-            throw RpcException(ErrorCode.DISCONNECTED, "Daemon Binder call failed: ${error.message}", error)
+            throw RpcException(ErrorCode.DISCONNECTED, "Daemon Binder call failed: ${error.describe()}", error)
         } ?: throw RpcException(ErrorCode.PROTOCOL, "Daemon returned no reply")
         return when (val frame = FrameCodec.decode(reply)) {
             is Frame.Response -> frame.result

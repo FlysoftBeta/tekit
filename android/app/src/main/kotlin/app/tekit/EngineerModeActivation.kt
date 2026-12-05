@@ -25,6 +25,7 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.TaskParams
+import app.tekit.protocol.describe
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -205,7 +206,7 @@ internal object EngineerModeActivation {
             message = app.getString(R.string.activation_waiting_eng),
         )
         val connected = withTimeoutOrNull(TIMEOUT_MS) {
-            SystemdConnection.state.first { it.connection is Connection.Connected }
+            SystemdConnection.state.first { it.connected }
             true
         } == true
         if (mutableState.value.step == ActivationStep.FAILED) return
@@ -250,7 +251,7 @@ internal object EngineerModeActivation {
             val progress = started.tick()
             publish(app, progress.step)
         } catch (failure: Exception) {
-            fail(app.getString(R.string.activation_ui_error, failure.message ?: failure.javaClass.simpleName))
+            fail(app.getString(R.string.activation_ui_error, failure.describe()))
         }
     }
 
@@ -299,7 +300,7 @@ internal object EngineerModeActivation {
             try {
                 app.startActivity(intent)
             } catch (failure: RuntimeException) {
-                fail(app.getString(R.string.activation_ui_error, failure.message ?: failure.javaClass.simpleName))
+                fail(app.getString(R.string.activation_ui_error, failure.describe()))
             }
         }
         val view = overlayView

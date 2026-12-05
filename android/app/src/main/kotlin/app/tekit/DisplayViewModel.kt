@@ -77,7 +77,7 @@ internal class DisplayViewModel(application: Application) : AndroidViewModel(app
             } catch (failure: RpcException) {
                 if (failure.code == ErrorCode.NOT_FOUND) {
                     ActionState.Failed(
-                        RpcException(ErrorCode.NOT_FOUND, app.getString(R.string.settings_display_expired), failure).toError(),
+                        RpcException(ErrorCode.NOT_FOUND, app.getString(R.string.display_expired), failure).toError(),
                     )
                 } else {
                     ActionState.Failed(failure.toError())

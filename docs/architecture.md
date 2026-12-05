@@ -8,7 +8,7 @@ tekit 是一个 Android 设备管理与玩机工具箱：Jetpack Compose App、�
 
 | 组件 | 运行位置 | 身份 | 职责 |
 | --- | --- | --- | --- |
-| App | Android，应用 UID | 普通应用 | Compose UI、混合应用列表与 tekit 托管清单、代理页（metacubexd/GeckoView、mihomo 配置编辑与内核重载）、VPN/MITM 网络模块与进程内 passthrough、桌面隐藏响应重写、权限页/运行状态修复、自更新入口、应用安装/卸载与 MDM 库 scope/启动 reconcile |
+| App | Android，应用 UID | 普通应用 | Compose UI、混合应用列表与 tekit 托管清单、网络页（metacubexd/GeckoView、mihomo 配置编辑、mock 开关与内核重载）、VPN/MITM 网络模块与进程内 passthrough、桌面隐藏响应重写、权限页与状态页、自更新入口、应用安装/卸载与 MDM 库 scope/启动 reconcile |
 | `teksystemd` | `app_process`，uid 1000 | 由工程模式 shell 启动，启动后迁出工程模式 App 的进程 cgroup | 系统侧决策中心：所有 Android 权限操作、App 桥、OEM 登录态读取、部署（tekboot）、运行期（tekdaemon）、MDM 编排、应用列表落库、自更新 |
 | `teksystemd` entry: `tekboot` | 同上 | 同上 | 部署期：网络校验、写 MDM、触发安装、启动 App、等待交接 |
 | `teksystemd` entry: `tekdaemon` | 同上 | 同上 | 运行期：无状态决策（状态在 App）、权限守卫、MDM/列表/更新服务 |
@@ -43,7 +43,7 @@ App ──VpnService── mihomo ── MITM（mock/reject/隐藏响应重写�
   - AppOps `ACTIVATE_VPN`
   - always-on VPN 包与 lockdown（写 `Settings.Secure` 的 `always_on_vpn_app` / `always_on_vpn_lockdown`）
   - system assistant
-  - 显示密度的重置、测量、试用与恢复（`IWindowManager`，设置页的最小宽度）
+  - 显示密度的重置、测量、试用与恢复（`IWindowManager`，系统页的最小宽度）
   - 系统最近任务的读取、切换、移除与快照读取，UsageStats 前台切换的读取（dock 使用）
   - OEM 登录 provider 的现场读取（external `IContentProvider.openAssetFile`，不缓存）
   - USB 调试：写 `Settings.Global.adb_enabled`，并经 mdmservice 的 `PolicyHelperProvider` 维护 tekit 的 helper 设备策略（允许 USB 与 adb，见 [MDM](mdm.md#usb-调试adb)）
@@ -96,7 +96,7 @@ App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单�
 ## 权限门禁与守卫
 
 - 冷启动时权限页要求四项全绿才进入主界面：无障碍服务、AppOps `ACTIVATE_VPN`、always-on VPN 包、lockdown。
-- 进入主界面后运行状态由首页卡片表达：工作中 / 状态异常。状态异常包含权限缺失、Daemon 未连接、rootd 缺失、VPN Failed/Stopped；点击进入运行状态修复页，统一提供权限检查、Daemon 激活入口和 VPN 重试。
+- 进入主界面后运行状态由状态页表达：总览为工作中 / 状态异常（权限缺失、Daemon 未连接、rootd 缺失、VPN Failed/Stopped）；同页逐项列出权限检查、Daemon 激活入口和 VPN 启动。
 - teksystemd 的 `PermissionGuard` 每 10 秒轮询并补齐四项权限，并在 `icon_blacklist` 里保持 `vpn` 以隐藏状态栏 VPN 图标；未解锁时不做修复。App 被 force-stop 后无障碍服务会被系统移除，轮询在下一次检查时恢复（≤10 秒）。guard 不使用 `registerReceiver`：teksystemd 的 system Context 不是经 AMS 注册的应用进程，Android 9 上注册接收器会抛 `SecurityException`。
 - directBootAware 组件在解锁前不执行激活/VPN/守卫流程。App 的两条后台轨道都在 `TekitApplication.onCreate`（任何后台入口创建进程都会经过它）武装，各自等 `ACTION_USER_UNLOCKED`：VPN 不受激活门禁，解锁后每次后台拉起都尝试 `startVpnIfReady`（前置不满足即空操作）；teksystemd 激活由 `ActivationMonitor` 事件驱动、仅在五门禁齐备时驱动一次，且本进程连过 daemon 后不自动重拉（见 [激活链路](assistant.md#app-侧自动激活策略)）。
 - 用户进入主界面后不暴露 VPN/always-on 等内部状态的编辑入口。
@@ -146,12 +146,24 @@ node build.js all
 
 所有进程共用 `protocol` 的 `ErrorCode`，每个码自带 `mayHaveExecuted`：`UNAVAILABLE`、`BAD_REQUEST`、`UNKNOWN_METHOD`、`NOT_FOUND`、`PERMISSION_DENIED`、`PROTOCOL` 表示未执行；`TIMEOUT`、`DISCONNECTED`、`IO_ERROR`、`INTERNAL` 表示可能已执行，消费方不能按“没发生”清理。
 
+### 错误信息
+
+RPC 帧只携带 `code` 与 `message`，异常的 cause 链不会过线，所以错误信息要在转换处写全。下面是建议做法：
+
+- 边界转换时，消息最好写成“做什么、对什么”的上下文加原始描述：`"could not read $path: ${failure.describe()}"`。`protocol` 的 `Throwable.describe()` 给出类名、消息和 cause 链（`RpcException` 只取消息，避免重复类名）；单独的 `failure.message` 经常为空或缺少类名，不足以定位。
+- 回退到 `null`/默认值时，尽量只针对预期的那一种失败（例如 `NOT_FOUND`、`ENOENT`）；其他失败照常抛出，至少记录日志。整段吞掉会把权限错误、文件损坏当成“没有”。
+- `catch` 的宽度与要处理的异常对应：只处理 `RpcException` 的地方不 `catch (Exception)`。RPC `Handlers` 是例外，它兜住所有 `Throwable`（隐藏 API 可能抛 `LinkageError`），对非 `RpcException` 先记录完整堆栈再转成 `INTERNAL`。
+- App 本地状态（`AppState`）的读写失败在 `ProductRuntime.mutate` 一处转换成 `IO_ERROR`/`PERMISSION_DENIED`，调用方只按 code 处理。
+- 解析或改写外部载荷时，区分“不适用”和“形状不对”：MITM 的 `RouteAction.Rewrite` 返回 `null` 表示无需改写；源站应答无法按预期解析时抛 `UnexpectedOriginResponse`，`MitmServer` 记录后原样放行。代理生成的 400/502 正文带上 `describe()` 的结果。
+- 诊断、汇总类输出（如 installer 的诊断报告）里某一段读取失败时，写出失败原因，不让这一段静默消失。
+- UI 显示错误时用 `RpcError.message`；本地化前缀与原始消息拼接（如 `config_save_failed`），不替换掉原始消息。
+
 teksystemd 与 tekrootd 之间同一时刻只有一个请求在线（tekrootd 本身串行处理）。tekrootd 保证每个请求在 `TK_OPEN_HELPER_TIMEOUT_MS + TK_HELPER_TIMEOUT_MS`（`proto.h`，5s + 30s）内回复，teksystemd 对每个请求从发出起等 `RootdProtocol.REPLY_TIMEOUT_MS`（40s）；超时说明 tekrootd 卡死，链路关闭，请求以 `TIMEOUT` 失败。调用方被取消时请求仍在 tekrootd 里执行，下一个请求先等它的回复再发出。重新连上 tekrootd 即说明它已处理完之前的所有请求，所以结果未知的文件操作（如自更新的目录互换）在重连后按文件系统实际状态判断。两个 MDM 库的写入仍非原子；第二个失败返回 `IO_ERROR`，按包名的增量写入使其幂等。
 
 ## 文档索引
 
-- [App](app.md)：UI、权限页/运行状态修复、应用列表/安装/更新/卸载、自更新。
-- [代理页](proxy.md)：metacubexd/GeckoView、mihomo 配置目录编辑、内核重载。
+- [App](app.md)：UI 导航（状态/应用/网络/系统）、权限页与状态页、应用列表/安装/更新/卸载、自更新。
+- [网络页](proxy.md)：metacubexd/GeckoView、mihomo 配置目录编辑、内核重载。
 - [引导安装](bootstrap.md)：installer、tekadbd、tekboot、deploy.json。
 - [MDM 接入与代理](mdm.md)：数据库、增量写、列表刷新、network。
 - [catalog](catalog.md)：manifest、APK 源。
