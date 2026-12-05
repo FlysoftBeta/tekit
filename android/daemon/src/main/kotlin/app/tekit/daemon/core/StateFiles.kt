@@ -5,6 +5,7 @@ import android.system.Os
 import android.system.OsConstants
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -30,7 +31,7 @@ internal class StateFiles {
             syncDirectory(File(path).parentFile ?: throw IOException("$path has no parent"))
         } catch (failure: IOException) {
             temporary.delete()
-            throw RpcException(ErrorCode.IO_ERROR, "could not write $path: ${failure.message}", failure)
+            throw RpcException(ErrorCode.IO_ERROR, "could not write $path: ${failure.describe()}", failure)
         } catch (failure: ErrnoException) {
             temporary.delete()
             throw errnoFailure("could not write $path", failure)
@@ -76,7 +77,7 @@ internal class StateFiles {
             OsConstants.ENOENT -> ErrorCode.NOT_FOUND
             else -> ErrorCode.IO_ERROR
         }
-        return RpcException(code, "$message: ${failure.message}", failure)
+        return RpcException(code, "$message: ${failure.describe()}", failure)
     }
 
     private companion object {

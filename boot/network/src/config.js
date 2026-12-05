@@ -55,7 +55,7 @@ function loadConfig(configPath = resolveConfigPath()) {
   try {
     text = fs.readFileSync(absolutePath, 'utf8');
   } catch (err) {
-    throw configError(`cannot read ${absolutePath}: ${err.code ?? err.message}`);
+    throw configError(`cannot read ${absolutePath}: ${err.message}`);
   }
   if (text.charCodeAt(0) === 0xfeff) {
     text = text.slice(1);

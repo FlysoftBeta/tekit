@@ -24,6 +24,7 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MockToggles
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import java.io.File
 import java.security.SecureRandom
 import kotlinx.coroutines.CoroutineScope
@@ -172,13 +173,13 @@ class TekitVpnService : VpnService() {
             Log.i(TAG, "mihomo profile reloaded")
         } catch (error: MihomoException) {
             Log.e(TAG, "Could not reload the mihomo profile", error)
-            VpnController.reloadFailed(error.message ?: "could not reload the mihomo profile")
+            VpnController.reloadFailed("could not reload the mihomo profile: ${error.describe()}")
         } catch (error: LinkageError) {
             Log.e(TAG, "Could not load the VPN kernel for a reload", error)
-            VpnController.reloadFailed(error.message ?: "could not load the VPN kernel")
+            VpnController.reloadFailed("could not load the VPN kernel: ${error.describe()}")
         } catch (error: Exception) {
             Log.e(TAG, "Could not read the mihomo profile for a reload", error)
-            VpnController.reloadFailed(error.message ?: "could not read the mihomo profile")
+            VpnController.reloadFailed("could not read the mihomo profile: ${error.describe()}")
         }
     }
 
@@ -230,7 +231,7 @@ class TekitVpnService : VpnService() {
 
     private fun fail(operation: String, error: Throwable) {
         Log.e(TAG, operation, error)
-        tearDown(VpnState.Failed(error.message ?: operation))
+        tearDown(VpnState.Failed("$operation: ${error.describe()}"))
         stopSelf(latestStartId)
     }
 

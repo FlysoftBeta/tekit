@@ -7,6 +7,7 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmAppRow
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -74,7 +75,7 @@ internal class HelperClient(private val rootd: RootdLink) {
         if (failure.code == ErrorCode.UNAVAILABLE || failure.code == ErrorCode.NOT_FOUND) {
             RpcException(
                 ErrorCode.UNAVAILABLE,
-                "MDM helper $processName is unavailable: ${failure.message}",
+                "MDM helper $processName is unavailable: ${failure.describe()}",
                 failure,
             )
         } else {

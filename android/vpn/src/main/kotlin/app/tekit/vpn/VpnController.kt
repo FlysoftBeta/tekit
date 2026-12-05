@@ -3,6 +3,7 @@ package app.tekit.vpn
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
+import app.tekit.protocol.describe
 import java.util.concurrent.Executors
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,7 +61,7 @@ object VpnController {
         try {
             context.startService(Intent(context, TekitVpnService::class.java).setAction(ACTION_RELOAD))
         } catch (failure: RuntimeException) {
-            mutableKernelReload.value = KernelReloadState.Failed(failure.message ?: "could not request a reload")
+            mutableKernelReload.value = KernelReloadState.Failed("could not request a reload: ${failure.describe()}")
         }
     }
 

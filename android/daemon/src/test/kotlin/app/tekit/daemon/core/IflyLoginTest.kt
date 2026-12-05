@@ -1,7 +1,10 @@
 package app.tekit.daemon.core
 
+import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.IflyLoginState
+import app.tekit.protocol.RpcException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 /**
@@ -32,7 +35,14 @@ class IflyLoginTest {
     }
 
     @Test
-    fun `invalid json is an all-empty state`() {
-        assertEquals(IflyLoginState(), parseLoginState("not json"))
+    fun `invalid json is a protocol failure`() {
+        val failure = assertThrows(RpcException::class.java) { parseLoginState("not json") }
+        assertEquals(ErrorCode.PROTOCOL, failure.code)
+    }
+
+    @Test
+    fun `a wrongly shaped userInfo is a protocol failure`() {
+        val failure = assertThrows(RpcException::class.java) { parseLoginState("""{"userInfo":"1001"}""") }
+        assertEquals(ErrorCode.PROTOCOL, failure.code)
     }
 }

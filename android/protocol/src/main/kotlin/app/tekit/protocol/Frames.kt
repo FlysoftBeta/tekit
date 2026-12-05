@@ -39,8 +39,8 @@ object FrameCodec {
         try {
             WireJson.json.decodeFromString(Frame.serializer(), text)
         } catch (e: SerializationException) {
-            throw RpcException(ErrorCode.PROTOCOL, "malformed frame: ${e.message}", e)
+            throw RpcException(ErrorCode.PROTOCOL, "malformed frame: ${e.describe()}", e)
         } catch (e: IllegalArgumentException) {
-            throw RpcException(ErrorCode.PROTOCOL, "malformed frame: ${e.message}", e)
+            throw RpcException(ErrorCode.PROTOCOL, "malformed frame: ${e.describe()}", e)
         }
 }

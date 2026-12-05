@@ -9,6 +9,7 @@ import app.tekit.protocol.Handlers
 import app.tekit.protocol.RootdStatus
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.SystemdStatus
+import app.tekit.protocol.describe
 import kotlin.time.Duration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +32,9 @@ internal class SystemdRuntime(private val scope: CoroutineScope, val system: Sys
     val installer = OemInstaller(system)
     val display = DisplayDensity(scope)
     val updater = Updater(scope, files, rootd, system, installer, ownedApps, display)
-    private val handlers = Handlers()
+    private val handlers = Handlers { method, failure ->
+        Log.e(TAG, "unexpected failure in $method", failure)
+    }
     private val bridge = AppBridge(scope, handlers)
 
     init {
@@ -49,14 +52,14 @@ internal class SystemdRuntime(private val scope: CoroutineScope, val system: Sys
             try {
                 deploy.load()
             } catch (failure: RpcException) {
-                Log.e(TAG, "could not load ${Endpoints.DEPLOY_STATE_PATH}: ${failure.message}", failure)
+                Log.e(TAG, "could not load ${Endpoints.DEPLOY_STATE_PATH}: ${failure.describe()}", failure)
             }
         }
         scope.launch(Dispatchers.IO) {
             try {
                 system.putSecureString("assistant", Endpoints.ASSISTANT_COMPONENT)
             } catch (failure: RpcException) {
-                Log.w(TAG, "could not set the assistant component: ${failure.message}")
+                Log.w(TAG, "could not set the assistant component: ${failure.describe()}")
             }
         }
     }
@@ -88,6 +91,8 @@ internal class SystemdRuntime(private val scope: CoroutineScope, val system: Sys
         try {
             RootdStatus(pid = client.pid, uid = client.uid, helpers = client.listHelpers())
         } catch (failure: RpcException) {
+            // The status then reports rootd as missing; the log keeps why.
+            Log.w(TAG, "could not read the tekrootd status", failure)
             null
         }
     }

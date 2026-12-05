@@ -91,7 +91,8 @@ async function handlePassthroughMessage(connection, text, { relay, log = console
   let message;
   try {
     message = JSON.parse(text);
-  } catch {
+  } catch (error) {
+    log(`[private] passthrough frame is not JSON: ${error.message}`);
     closeWithPolicyViolation(connection, 'invalid JSON');
     return;
   }

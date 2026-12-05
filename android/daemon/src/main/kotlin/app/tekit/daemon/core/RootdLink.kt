@@ -4,6 +4,7 @@ import android.util.Log
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,7 +40,7 @@ internal class RootdLink(private val scope: CoroutineScope) {
                 try {
                     client(BACKGROUND_TIMEOUT_MS)
                 } catch (failure: RpcException) {
-                    Log.w(TAG, "tekrootd is not available yet: ${failure.message}")
+                    Log.w(TAG, "tekrootd is not available yet: ${failure.describe()}")
                 }
                 if (!closed) {
                     delay(RETRY_MS)
@@ -60,7 +61,7 @@ internal class RootdLink(private val scope: CoroutineScope) {
                 client?.close()
             } catch (failure: RuntimeException) {
                 // Nothing remains to release.
-                Log.w(TAG, "could not close the tekrootd link: ${failure.message}")
+                Log.w(TAG, "could not close the tekrootd link: ${failure.describe()}")
             }
         }
     }
@@ -118,7 +119,7 @@ internal class RootdLink(private val scope: CoroutineScope) {
                 if (!failure.retryableLink()) {
                     throw failure
                 }
-                Log.w(TAG, "could not bring tekrootd online: ${failure.message}")
+                Log.w(TAG, "could not bring tekrootd online: ${failure.describe()}")
                 val remaining = deadline - System.currentTimeMillis()
                 if (remaining > 0) {
                     delay(minOf(RETRY_MS, remaining))
@@ -150,7 +151,7 @@ internal class RootdLink(private val scope: CoroutineScope) {
                     // One that rejects this token was started with a token that is lost; the
                     // launched tekrootd replaces it.
                     if (!failure.retryableLink() && failure.code != ErrorCode.PERMISSION_DENIED) throw failure
-                    Log.w(TAG, "could not reconnect to tekrootd: ${failure.message}")
+                    Log.w(TAG, "could not reconnect to tekrootd: ${failure.describe()}")
                 }
             }
         }
@@ -175,7 +176,7 @@ internal class RootdLink(private val scope: CoroutineScope) {
         val detail = RootdLauncher.launchDetail()
         throw RpcException(
             ErrorCode.TIMEOUT,
-            "tekrootd did not listen after the cmd_skt launch: ${failure.message}; $detail",
+            "tekrootd did not listen after the cmd_skt launch: ${failure.describe()}; $detail",
             failure,
         )
     }
@@ -191,7 +192,7 @@ internal class RootdLink(private val scope: CoroutineScope) {
             client.fileWrite(Endpoints.TOKEN_PATH, offset = 0, truncate = true, data = value.toByteArray(Charsets.UTF_8))
             client.chmod(Endpoints.TOKEN_PATH, 0x1A4)
         } catch (failure: RpcException) {
-            Log.w(TAG, "could not persist the tekrootd token: ${failure.message}")
+            Log.w(TAG, "could not persist the tekrootd token: ${failure.describe()}")
         }
     }
 

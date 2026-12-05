@@ -15,6 +15,7 @@ import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.UpdateRecord
 import app.tekit.protocol.UpdateStatus
 import app.tekit.protocol.UploadLimits
+import app.tekit.protocol.describe
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -70,7 +71,7 @@ internal class Updater(
                     resume()
                 }
             } catch (failure: RpcException) {
-                Log.e(TAG, "could not resume the pending update: ${failure.message}", failure)
+                Log.e(TAG, "could not resume the pending update: ${failure.describe()}", failure)
             }
             if (mutableStatus.value.phase == UpdatePhase.ROLLED_BACK) watchLateInstall()
         }
@@ -216,7 +217,7 @@ internal class Updater(
         val md5 = try {
             md5Hex(apk)
         } catch (failure: IOException) {
-            throw RpcException(ErrorCode.IO_ERROR, "could not read ${apk.path}: ${failure.message}", failure)
+            throw RpcException(ErrorCode.IO_ERROR, "could not read ${apk.path}: ${failure.describe()}", failure)
         }
         if (!md5.equals(manifest.apkMd5, ignoreCase = true)) {
             throw RpcException(ErrorCode.BAD_REQUEST, "staged tekit.apk md5 $md5 does not match ${manifest.apkMd5}")
@@ -226,7 +227,7 @@ internal class Updater(
         val info = try {
             system.context.packageManager.getPackageArchiveInfo(apk.path, flags)
         } catch (failure: RuntimeException) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "could not parse the staged tekit.apk: ${failure.message}", failure)
+            throw RpcException(ErrorCode.BAD_REQUEST, "could not parse the staged tekit.apk: ${failure.describe()}", failure)
         } ?: throw RpcException(ErrorCode.BAD_REQUEST, "the staged tekit.apk is not a valid signed package")
         if (info.packageName != Endpoints.APP_PACKAGE) {
             throw RpcException(
@@ -267,7 +268,7 @@ internal class Updater(
             exchangeIntoCurrent(STAGED_CURRENT, manifest)
         } catch (failure: RpcException) {
             clearStaging()
-            setStatus(UpdatePhase.FAILED, "could not switch releases: ${failure.message}", manifest.versionCode, manifest.versionName)
+            setStatus(UpdatePhase.FAILED, "could not switch releases: ${failure.describe()}", manifest.versionCode, manifest.versionName)
             throw failure
         }
         keepPrevious()
@@ -275,7 +276,7 @@ internal class Updater(
         try {
             launchCurrentRelease()
         } catch (failure: RpcException) {
-            rollback(mutableStatus.value, "could not start the new release: ${failure.message}", restart = false)
+            rollback(mutableStatus.value, "could not start the new release: ${failure.describe()}", restart = false)
             throw failure
         }
         Log.i(TAG, "switched to ${manifest.versionCode}/${manifest.versionName}; handing over")
@@ -329,12 +330,12 @@ internal class Updater(
             try {
                 display.measure()
             } catch (failure: RpcException) {
-                Log.w(TAG, "could not measure the display density: ${failure.message}", failure)
+                Log.w(TAG, "could not measure the display density: ${failure.describe()}", failure)
             }
             try {
                 installer.install(Endpoints.CURRENT_APK, Endpoints.APP_PACKAGE, target.versionCode, INSTALL_TIMEOUT)
             } catch (failure: RpcException) {
-                val message = failure.message ?: "the App installation failed"
+                val message = failure.describe()
                 if (installedVersionCode() < target.versionCode) {
                     rollback(target, message, restart = true)
                     return
@@ -363,14 +364,14 @@ internal class Updater(
             ownedApps.assert(OwnedApp.Self)
             system.sendRefreshDataBroadcast()
         } catch (failure: RpcException) {
-            Log.e(TAG, "could not refresh tekit's MDM row: ${failure.message}", failure)
-            problems += "MDM row not refreshed: ${failure.message}"
+            Log.e(TAG, "could not refresh tekit's MDM row: ${failure.describe()}", failure)
+            problems += "MDM row not refreshed: ${failure.describe()}"
         }
         try {
             rootd.restart()
         } catch (failure: RpcException) {
-            Log.e(TAG, "could not relaunch tekrootd: ${failure.message}", failure)
-            problems += "tekrootd not relaunched: ${failure.message}"
+            Log.e(TAG, "could not relaunch tekrootd: ${failure.describe()}", failure)
+            problems += "tekrootd not relaunched: ${failure.describe()}"
         }
         return problems.takeIf { it.isNotEmpty() }?.joinToString("; ")
     }
@@ -393,7 +394,7 @@ internal class Updater(
         } catch (failure: RpcException) {
             setStatus(
                 UpdatePhase.FAILED,
-                "$detail; rollback failed: ${failure.message}",
+                "$detail; rollback failed: ${failure.describe()}",
                 target.versionCode,
                 target.versionName,
             )
@@ -423,7 +424,7 @@ internal class Updater(
                 try {
                     mutex.withLock { switchForward(rolledBack) }
                 } catch (failure: RpcException) {
-                    Log.e(TAG, "could not switch forward after a late install: ${failure.message}", failure)
+                    Log.e(TAG, "could not switch forward after a late install: ${failure.describe()}", failure)
                 }
                 return
             }
@@ -479,7 +480,7 @@ internal class Updater(
                 .redirectError(ProcessBuilder.Redirect.to(File("/dev/null")))
                 .start()
         } catch (failure: IOException) {
-            throw RpcException(ErrorCode.INTERNAL, "could not start ${Endpoints.SYSTEMD_SCRIPT}: ${failure.message}", failure)
+            throw RpcException(ErrorCode.INTERNAL, "could not start ${Endpoints.SYSTEMD_SCRIPT}: ${failure.describe()}", failure)
         }
     }
 

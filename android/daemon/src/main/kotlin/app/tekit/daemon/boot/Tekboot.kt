@@ -12,6 +12,7 @@ import app.tekit.protocol.DeployPhase
 import app.tekit.protocol.DeployRecord
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import kotlin.system.exitProcess
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -41,10 +42,8 @@ internal class Tekboot(
             } else {
                 execute(record)
             }
-        } catch (failure: RpcException) {
-            fail(failure.message ?: failure.code.name)
         } catch (failure: Exception) {
-            fail(failure.message ?: failure.javaClass.simpleName)
+            fail(failure)
         }
         // The boot flow used its own bounded rootd attempts; now that this process keeps running as
         // the ordinary daemon, the background reconnect loop takes over.
@@ -89,7 +88,7 @@ internal class Tekboot(
         try {
             runtime.display.measure()
         } catch (failure: RpcException) {
-            Log.w(TAG, "could not measure the display density: ${failure.message}", failure)
+            Log.w(TAG, "could not measure the display density: ${failure.describe()}", failure)
         }
         runtime.installer.install(Endpoints.CURRENT_APK, Endpoints.APP_PACKAGE, manifest.versionCode, INSTALL_TIMEOUT)
         runtime.deploy.writeStatus(DeployPhase.APP_INSTALLED)
@@ -97,7 +96,7 @@ internal class Tekboot(
         try {
             runtime.permissions.repair()
         } catch (failure: RpcException) {
-            Log.w(TAG, "could not repair the permissions before starting the App: ${failure.message}")
+            Log.w(TAG, "could not repair the permissions before starting the App: ${failure.describe()}")
         }
         runtime.system.startApp()
         awaitHandover()
@@ -124,12 +123,13 @@ internal class Tekboot(
         }
     }
 
-    private suspend fun fail(detail: String) {
-        Log.e(TAG, "deployment failed: $detail")
+    private suspend fun fail(failure: Exception) {
+        val detail = failure.describe()
+        Log.e(TAG, "deployment failed: $detail", failure)
         try {
             runtime.deploy.fail(detail)
         } catch (failure: RpcException) {
-            Log.e(TAG, "could not record the deployment failure: ${failure.message}", failure)
+            Log.e(TAG, "could not record the deployment failure: ${failure.describe()}", failure)
         }
         // Exit so the instance lock is released and a rerun of the installer can boot again.
         exitProcess(1)

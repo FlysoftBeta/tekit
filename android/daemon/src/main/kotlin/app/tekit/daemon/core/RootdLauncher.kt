@@ -7,6 +7,7 @@ import android.util.Log
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -72,11 +73,11 @@ internal object RootdLauncher {
             Log.i(TAG, "cmd_skt response: ${describe(response, token)}")
         } catch (failure: IOException) {
             val detail = describe(response, token)
-            Log.w(TAG, "cmd_skt launch failed: ${failure.message}; response: $detail", failure)
+            Log.w(TAG, "cmd_skt launch failed: ${failure.describe()}; response: $detail", failure)
             val suffix = if (response.isBlank()) "" else " (cmd_skt: $detail)"
             throw RpcException(
                 ErrorCode.IO_ERROR,
-                "could not start tekrootd through cmd_skt: ${failure.message}$suffix",
+                "could not start tekrootd through cmd_skt: ${failure.describe()}$suffix",
                 failure,
             )
         } finally {
@@ -107,7 +108,7 @@ internal object RootdLauncher {
         } catch (failure: SocketTimeoutException) {
             Log.i(TAG, "cmd_skt kept the socket open after the launch")
         } catch (failure: IOException) {
-            Log.i(TAG, "cmd_skt closed after the launch: ${failure.message}")
+            Log.i(TAG, "cmd_skt closed after the launch: ${failure.describe()}")
         }
         return output.toByteArray().toString(Charsets.UTF_8)
     }
@@ -122,9 +123,9 @@ internal object RootdLauncher {
         val text = try {
             File(Endpoints.ROOTD_LAUNCH_LOG_PATH).readText()
         } catch (failure: IOException) {
-            return "rootd launch log is missing at ${Endpoints.ROOTD_LAUNCH_LOG_PATH}"
+            return "rootd launch log is unreadable at ${Endpoints.ROOTD_LAUNCH_LOG_PATH}: ${failure.describe()}"
         } catch (failure: SecurityException) {
-            return "rootd launch log is unreadable at ${Endpoints.ROOTD_LAUNCH_LOG_PATH}"
+            return "rootd launch log is unreadable at ${Endpoints.ROOTD_LAUNCH_LOG_PATH}: ${failure.describe()}"
         }
         if (text.startsWith(LAUNCH_MARKER_PREFIX)) {
             return "cmd_skt did not run the launch line"
@@ -150,9 +151,9 @@ internal object RootdLauncher {
         } catch (failure: IOException) {
             // An earlier launch may have left a file this uid cannot open; the state directory is
             // 0777, so it can be replaced.
-            Log.w(TAG, "could not write the launch log marker: ${failure.message}")
+            Log.w(TAG, "could not write the launch log marker: ${failure.describe()}")
         } catch (failure: SecurityException) {
-            Log.w(TAG, "could not write the launch log marker: ${failure.message}")
+            Log.w(TAG, "could not write the launch log marker: ${failure.describe()}")
         }
         try {
             if (!file.delete() && file.exists()) {
@@ -161,9 +162,9 @@ internal object RootdLauncher {
             }
             file.writeText(marker)
         } catch (failure: IOException) {
-            Log.w(TAG, "could not replace the launch log: ${failure.message}")
+            Log.w(TAG, "could not replace the launch log: ${failure.describe()}")
         } catch (failure: SecurityException) {
-            Log.w(TAG, "could not replace the launch log: ${failure.message}")
+            Log.w(TAG, "could not replace the launch log: ${failure.describe()}")
         }
     }
 

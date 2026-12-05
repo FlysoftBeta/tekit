@@ -8,6 +8,7 @@ import app.tekit.protocol.HelperStatus
 import app.tekit.protocol.PingResult
 import app.tekit.protocol.Role
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -201,7 +202,7 @@ internal class RootdClient(
                 } catch (failure: IOException) {
                     throw RpcException(
                         ErrorCode.DISCONNECTED,
-                        "could not write to tekrootd: ${failure.message}",
+                        "could not write to tekrootd: ${failure.describe()}",
                         failure,
                     )
                 }
@@ -252,11 +253,11 @@ internal class RootdClient(
         val reason = try {
             readFrames()
         } catch (failure: RpcException) {
-            failure.message ?: "tekrootd protocol failure"
+            failure.describe()
         } catch (failure: IOException) {
-            "tekrootd link failed: ${failure.message}"
+            "tekrootd link failed: ${failure.describe()}"
         } catch (failure: RuntimeException) {
-            "tekrootd reader failed: $failure"
+            "tekrootd reader failed: ${failure.describe()}"
         }
         closeWith(reason)
     }

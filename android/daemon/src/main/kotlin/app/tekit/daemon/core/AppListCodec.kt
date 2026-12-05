@@ -5,6 +5,7 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmAppRow
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.WireJson
+import app.tekit.protocol.describe
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -32,7 +33,7 @@ internal object AppListCodec {
         val payload = try {
             WireJson.json.decodeFromString(AppListPayload.serializer(), text)
         } catch (failure: IllegalArgumentException) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "invalid app list payload: ${failure.message}", failure)
+            throw RpcException(ErrorCode.BAD_REQUEST, "invalid app list payload: ${failure.describe()}", failure)
         }
         return validate(payload)
     }
@@ -92,7 +93,7 @@ internal object AppListCodec {
                 }
             }
         } catch (failure: IOException) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "the app list is not valid gzip: ${failure.message}", failure)
+            throw RpcException(ErrorCode.BAD_REQUEST, "the app list is not valid gzip: ${failure.describe()}", failure)
         }
         return output.toString(Charsets.UTF_8.name())
     }

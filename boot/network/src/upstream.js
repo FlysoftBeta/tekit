@@ -259,7 +259,7 @@ function createUpstream({ relayHosts = RELAY_HOSTS } = {}) {
         return;
       }
       res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
-      res.end(`Bad Gateway: ${err.code ?? err.message}`);
+      res.end(`Bad Gateway: ${err.message}`);
     };
 
     const secure = url.protocol === 'https:';

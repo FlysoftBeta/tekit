@@ -1,6 +1,7 @@
 package app.tekit.daemon.core
 
 import android.util.Log
+import app.tekit.protocol.describe
 import java.io.File
 import java.io.IOException
 
@@ -35,7 +36,7 @@ internal object CgroupDetach {
         val moves = try {
             plan(File(SELF_CGROUP).readText(), File(SELF_MOUNTINFO).readText(), name)
         } catch (failure: IOException) {
-            Log.e(TAG, "cannot read the process cgroups: ${failure.message}", failure)
+            Log.e(TAG, "cannot read the process cgroups: ${failure.describe()}", failure)
             return
         }
         val pid = android.os.Process.myPid().toString()
@@ -50,7 +51,7 @@ internal object CgroupDetach {
             } catch (failure: IOException) {
                 Log.e(
                     TAG,
-                    "cannot leave cgroup ${move.source} for ${move.target}: ${failure.message}; " +
+                    "cannot leave cgroup ${move.source} for ${move.target}: ${failure.describe()}; " +
                         "the process is killed and frozen together with that group",
                     failure,
                 )

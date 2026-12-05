@@ -47,12 +47,16 @@ async function isTekadbdRunning(adb) {
     return names.includes('tekadbd');
 }
 
-/** Multi-line snapshot for an error message; empty sections are omitted. */
+/**
+ * Multi-line snapshot for an error message; empty sections are omitted. A section that could not be
+ * read says why instead of disappearing.
+ */
 async function collectDiagnostics(adb) {
+    const unreadable = (error) => `（读取失败：${error instanceof Error ? error.message : String(error)}）`;
     const [record, processes, logcat] = await Promise.all([
-        readText(adb, `cat ${shellQuote(DEPLOY_PATH)} 2>/dev/null`).catch(() => ''),
-        readProcesses(adb).catch(() => ''),
-        readLogcat(adb).catch(() => ''),
+        readText(adb, `cat ${shellQuote(DEPLOY_PATH)} 2>/dev/null`).catch(unreadable),
+        readProcesses(adb).catch(unreadable),
+        readLogcat(adb).catch(unreadable),
     ]);
     const sections = [];
     if (record !== '') {

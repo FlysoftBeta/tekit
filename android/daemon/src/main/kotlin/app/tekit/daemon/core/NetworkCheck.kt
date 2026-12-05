@@ -6,6 +6,7 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.NetworkStatus
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.WireJson
+import app.tekit.protocol.describe
 import java.io.ByteArrayInputStream
 import java.net.URL
 import java.security.KeyStore
@@ -41,7 +42,7 @@ internal object NetworkCheck {
             } catch (failure: Exception) {
                 throw RpcException(
                     ErrorCode.UNAVAILABLE,
-                    "the network module is unreachable at ${Endpoints.NETWORK_STATUS_URL}: ${failure.message}",
+                    "the network module is unreachable at ${Endpoints.NETWORK_STATUS_URL}: ${failure.describe()}",
                     failure,
                 )
             }
@@ -86,7 +87,7 @@ internal object NetworkCheck {
             CertificateFactory.getInstance("X.509")
                 .generateCertificate(ByteArrayInputStream(pem.toByteArray(Charsets.UTF_8))) as X509Certificate
         } catch (failure: Exception) {
-            throw RpcException(ErrorCode.INTERNAL, "invalid compiled MITM certificate: ${failure.message}", failure)
+            throw RpcException(ErrorCode.INTERNAL, "invalid compiled MITM certificate: ${failure.describe()}", failure)
         }
     }
 

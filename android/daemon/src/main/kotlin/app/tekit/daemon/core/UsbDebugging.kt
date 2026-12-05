@@ -15,6 +15,7 @@ import android.util.Log
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import kotlinx.coroutines.delay
@@ -148,15 +149,15 @@ internal object UsbDebugging {
         is RpcException -> cause
         is SecurityException -> RpcException(
             ErrorCode.PERMISSION_DENIED,
-            "the MDM denied the policy write: ${cause.message}",
+            "the MDM denied the policy write: ${cause.describe()}",
             cause,
         )
         is RemoteException -> RpcException(
             ErrorCode.UNAVAILABLE,
-            "the MDM policy write failed: ${cause.message}",
+            "the MDM policy write failed: ${cause.describe()}",
             cause,
         )
-        else -> RpcException(ErrorCode.INTERNAL, "the MDM policy write failed: ${cause.message}", cause)
+        else -> RpcException(ErrorCode.INTERNAL, "the MDM policy write failed: ${cause.describe()}", cause)
     }
 
     private suspend fun <T> withProvider(block: (IContentProvider) -> T): T {
@@ -190,19 +191,19 @@ internal object UsbDebugging {
         } catch (failure: SecurityException) {
             throw RpcException(
                 ErrorCode.PERMISSION_DENIED,
-                "the MDM policy provider denied access: ${failure.message}",
+                "the MDM policy provider denied access: ${failure.describe()}",
                 failure,
             )
         } catch (failure: RemoteException) {
             throw RpcException(
                 ErrorCode.UNAVAILABLE,
-                "could not open the MDM policy provider: ${failure.message}",
+                "could not open the MDM policy provider: ${failure.describe()}",
                 failure,
             )
         } catch (failure: RuntimeException) {
             throw RpcException(
                 ErrorCode.INTERNAL,
-                "could not open the MDM policy provider: ${failure.message}",
+                "could not open the MDM policy provider: ${failure.describe()}",
                 failure,
             )
         }

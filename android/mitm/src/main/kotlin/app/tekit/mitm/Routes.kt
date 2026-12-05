@@ -23,13 +23,18 @@ sealed interface RouteAction {
 
     /**
      * Forwards to the origin, buffers its answer and lets [rewrite] replace it. Returning null
-     * keeps the origin answer unchanged. [name] appears in logs.
+     * keeps the origin answer unchanged because nothing applies to it; an origin answer the rewrite
+     * cannot understand is an [UnexpectedOriginResponse], which is logged before the answer passes
+     * through unchanged. [name] appears in logs.
      */
     class Rewrite(
         val name: String,
         val rewrite: (MitmRequest, OriginResponse) -> MitmResponse?,
     ) : RouteAction
 }
+
+/** The origin answered in a shape a [RouteAction.Rewrite] does not understand. */
+class UnexpectedOriginResponse(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /** One complete origin response, available to a [RouteAction.Rewrite]. */
 class OriginResponse(

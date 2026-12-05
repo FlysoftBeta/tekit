@@ -9,6 +9,7 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmAppRow
 import app.tekit.protocol.MdmReconcileResult
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -153,7 +154,7 @@ internal class OwnedAppStore(private val helpers: HelperClient) {
         } catch (failure: RpcException) {
             throw RpcException(
                 ErrorCode.IO_ERROR,
-                "the store database was written but the service database failed: ${failure.message}",
+                "the store database was written but the service database failed: ${failure.describe()}",
                 failure,
             )
         }

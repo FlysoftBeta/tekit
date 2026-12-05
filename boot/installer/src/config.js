@@ -35,8 +35,9 @@ function findConfigPath(options) {
         let stat = null;
         try {
             stat = fs.statSync(candidate);
-        } catch {
-            // Missing candidate; try the next location.
+        } catch (error) {
+            // Missing candidate; try the next location. Anything else (EACCES, ...) is reported.
+            if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
         }
         if (stat !== null && stat.isFile()) {
             return candidate;

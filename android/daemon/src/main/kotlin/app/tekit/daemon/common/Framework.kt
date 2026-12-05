@@ -21,6 +21,7 @@ import android.util.Log
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.SynchronousQueue
@@ -183,23 +184,25 @@ internal object Framework {
             Log.e(TAG, "writing the APK into the install session failed", failure)
             throw RpcException(
                 ErrorCode.IO_ERROR,
-                "could not write the APK into the install session: " +
-                    "${failure.javaClass.simpleName}: ${failure.message}",
+                "could not write the APK into the install session: ${failure.describe()}",
                 failure,
             )
         }
     }
 
-    /** Like [binderCall], but keeps the failing exception's class and message for the install path. */
+    /**
+     * Like [binderCall], but also maps any other runtime failure of the install path to INTERNAL and
+     * logs each failure with its stack, since installs fail in OEM-specific ways.
+     */
     private inline fun <T> installStep(step: String, call: () -> T): T = try {
         call()
     } catch (failure: RemoteException) {
         Log.e(TAG, "install step failed: $step", failure)
-        throw RpcException(ErrorCode.UNAVAILABLE, "could not $step: ${failure.message}", failure)
+        throw RpcException(ErrorCode.UNAVAILABLE, "could not $step: ${failure.describe()}", failure)
     } catch (failure: RuntimeException) {
         Log.e(TAG, "install step failed: $step", failure)
         val code = if (failure is SecurityException) ErrorCode.PERMISSION_DENIED else ErrorCode.INTERNAL
-        throw RpcException(code, "could not $step: ${failure.javaClass.simpleName}: ${failure.message}", failure)
+        throw RpcException(code, "could not $step: ${failure.describe()}", failure)
     }
 
     /** Lets a same-version write overwrite and a rollback reinstall an earlier version. */
@@ -324,9 +327,9 @@ internal object Framework {
     private inline fun <T> binderCall(what: String, call: () -> T): T = try {
         call()
     } catch (failure: RemoteException) {
-        throw RpcException(ErrorCode.UNAVAILABLE, "could not $what: ${failure.message}", failure)
+        throw RpcException(ErrorCode.UNAVAILABLE, "could not $what: ${failure.describe()}", failure)
     } catch (failure: SecurityException) {
-        throw RpcException(ErrorCode.PERMISSION_DENIED, "could not $what", failure)
+        throw RpcException(ErrorCode.PERMISSION_DENIED, "could not $what: ${failure.describe()}", failure)
     }
 
     private fun packageManager(): IPackageManager =

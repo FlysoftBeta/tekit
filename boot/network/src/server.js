@@ -98,7 +98,7 @@ function listen(server, port, label) {
   return new Promise((resolve, reject) => {
     const onError = err => {
       server.off('listening', onListening);
-      reject(new Error(`cannot listen on ${label} port ${port}: ${err.code ?? err.message}`));
+      reject(new Error(`cannot listen on ${label} port ${port}: ${err.message}`));
     };
     const onListening = () => {
       server.off('error', onError);

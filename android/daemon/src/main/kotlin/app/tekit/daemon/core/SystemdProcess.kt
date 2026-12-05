@@ -8,6 +8,7 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.Role
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.Uids
+import app.tekit.protocol.describe
 import kotlin.system.exitProcess
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,7 +44,7 @@ internal object SystemdProcess {
         val system = try {
             SystemContext.create()
         } catch (failure: RpcException) {
-            Log.e(TAG, "cannot start without a system Context: ${failure.message}", failure)
+            Log.e(TAG, "cannot start without a system Context: ${failure.describe()}", failure)
             exitProcess(1)
         }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

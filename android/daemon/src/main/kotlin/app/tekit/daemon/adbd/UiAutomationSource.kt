@@ -16,6 +16,7 @@ import app.tekit.activation.UiNode
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import java.lang.reflect.InvocationTargetException
 
 /** Adapts the UiAutomation window to the node interface shared with the App's AccessibilityService. */
@@ -76,7 +77,7 @@ internal object UiAutomationFactory {
         } catch (failure: InvocationTargetException) {
             throw translate("could not create UiAutomation", failure.targetException)
         } catch (failure: ReflectiveOperationException) {
-            throw RpcException(ErrorCode.INTERNAL, "could not create UiAutomation: ${failure.message}", failure)
+            throw RpcException(ErrorCode.INTERNAL, "could not create UiAutomation: ${failure.describe()}", failure)
         }
         invoke("could not connect UiAutomation") {
             type.getMethod("connect").invoke(instance)
@@ -96,7 +97,7 @@ internal object UiAutomationFactory {
     } catch (failure: InvocationTargetException) {
         throw translate("could not create ${type.name}", failure.targetException)
     } catch (failure: ReflectiveOperationException) {
-        throw RpcException(ErrorCode.INTERNAL, "could not create ${type.name}: ${failure.message}", failure)
+        throw RpcException(ErrorCode.INTERNAL, "could not create ${type.name}: ${failure.describe()}", failure)
     }
 
     private fun invoke(message: String, block: () -> Any?): Any? = try {
@@ -104,12 +105,12 @@ internal object UiAutomationFactory {
     } catch (failure: InvocationTargetException) {
         throw translate(message, failure.targetException)
     } catch (failure: ReflectiveOperationException) {
-        throw RpcException(ErrorCode.INTERNAL, "$message: ${failure.message}", failure)
+        throw RpcException(ErrorCode.INTERNAL, "$message: ${failure.describe()}", failure)
     }
 
     private fun translate(message: String, cause: Throwable): RpcException = when (cause) {
         is SecurityException -> RpcException(ErrorCode.PERMISSION_DENIED, message, cause)
-        else -> RpcException(ErrorCode.INTERNAL, "$message: ${cause.message}", cause)
+        else -> RpcException(ErrorCode.INTERNAL, "$message: ${cause.describe()}", cause)
     }
 }
 
@@ -140,9 +141,9 @@ internal class UiAutomationDriver {
         try {
             UiAutomation::class.java.getMethod("disconnect").invoke(automation)
         } catch (failure: ReflectiveOperationException) {
-            Log.w(TAG, "could not disconnect UiAutomation: ${failure.message}")
+            Log.w(TAG, "could not disconnect UiAutomation: ${failure.describe()}")
         } catch (failure: SecurityException) {
-            Log.w(TAG, "could not disconnect UiAutomation: ${failure.message}")
+            Log.w(TAG, "could not disconnect UiAutomation: ${failure.describe()}")
         }
     }
 

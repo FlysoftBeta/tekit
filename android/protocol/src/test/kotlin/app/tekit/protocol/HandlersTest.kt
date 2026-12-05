@@ -8,7 +8,8 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class HandlersTest {
-    private val handlers = Handlers()
+    private val unexpected = mutableListOf<Throwable>()
+    private val handlers = Handlers { _, failure -> unexpected += failure }
     private val method = Methods.SystemdMdmRemove
     private val params = buildJsonObject { put("packageName", "test.app") }
 
@@ -49,9 +50,31 @@ class HandlersTest {
 
     @Test
     fun unexpectedExceptionReturnsInternal() = runTest {
-        handlers.on(method) { throw IllegalStateException("handler failed") }
+        val thrown = IllegalStateException("handler failed", java.io.IOException("disk gone"))
+        handlers.on(method) { throw thrown }
 
-        assertFailure(ErrorCode.INTERNAL, handlers.dispatch(42, method.name, params))
+        val frame = handlers.dispatch(42, method.name, params)
+
+        assertFailure(ErrorCode.INTERNAL, frame)
+        assertEquals(
+            "${method.name}: IllegalStateException: handler failed ← IOException: disk gone",
+            (frame as Frame.Failure).error.message,
+        )
+        assertEquals(listOf<Throwable>(thrown), unexpected)
+    }
+
+    @Test
+    fun describeKeepsRpcMessageAndAddsNewCauses() {
+        val failure = RpcException(
+            ErrorCode.IO_ERROR,
+            "could not read state",
+            java.io.IOException("java.io.FileNotFoundException: state (EACCES)", java.io.FileNotFoundException("state (EACCES)")),
+        )
+
+        assertEquals(
+            "could not read state ← IOException: java.io.FileNotFoundException: state (EACCES)",
+            failure.describe(),
+        )
     }
 
     @Test

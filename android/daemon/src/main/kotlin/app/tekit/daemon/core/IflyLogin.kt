@@ -15,6 +15,7 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.IflyLoginState
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -56,19 +57,19 @@ internal object IflyLogin {
             } catch (failure: SecurityException) {
                 throw RpcException(
                     ErrorCode.PERMISSION_DENIED,
-                    "the OEM login provider denied access: ${failure.message}",
+                    "the OEM login provider denied access: ${failure.describe()}",
                     failure,
                 )
             } catch (failure: RemoteException) {
                 throw RpcException(
                     ErrorCode.UNAVAILABLE,
-                    "could not open the OEM login provider: ${failure.message}",
+                    "could not open the OEM login provider: ${failure.describe()}",
                     failure,
                 )
             } catch (failure: RuntimeException) {
                 throw RpcException(
                     ErrorCode.INTERNAL,
-                    "could not open the OEM login provider: ${failure.message}",
+                    "could not open the OEM login provider: ${failure.describe()}",
                     failure,
                 )
             }
@@ -126,19 +127,19 @@ internal object IflyLogin {
     } catch (failure: SecurityException) {
         throw RpcException(
             ErrorCode.PERMISSION_DENIED,
-            "the OEM login provider denied access: ${failure.message}",
+            "the OEM login provider denied access: ${failure.describe()}",
             failure,
         )
     } catch (failure: FileNotFoundException) {
         throw RpcException(ErrorCode.UNAVAILABLE, "the OEM login file is absent", failure)
     } catch (failure: RemoteException) {
-        throw RpcException(ErrorCode.UNAVAILABLE, "the OEM login read failed: ${failure.message}", failure)
+        throw RpcException(ErrorCode.UNAVAILABLE, "the OEM login read failed: ${failure.describe()}", failure)
     } catch (failure: IOException) {
-        throw RpcException(ErrorCode.UNAVAILABLE, "could not read the OEM login file: ${failure.message}", failure)
+        throw RpcException(ErrorCode.UNAVAILABLE, "could not read the OEM login file: ${failure.describe()}", failure)
     } catch (failure: RuntimeException) {
         throw RpcException(
             ErrorCode.INTERNAL,
-            "could not read the OEM login file: ${failure.message}",
+            "could not read the OEM login file: ${failure.describe()}",
             failure,
         )
     }
@@ -194,7 +195,7 @@ internal object IflyLogin {
         } catch (failure: ReflectiveOperationException) {
             throw RpcException(
                 ErrorCode.INTERNAL,
-                "could not build the OEM login calling identity: ${failure.message}",
+                "could not build the OEM login calling identity: ${failure.describe()}",
                 failure,
             )
         }
@@ -236,7 +237,9 @@ internal object IflyLogin {
 /**
  * The provider serves an OEM file, not a strict wire format, so it is decoded leniently at this
  * boundary and normalised into the strict [IflyLoginState]. Missing, blank or `"0"` identities and
- * absent school/class fields mean "not logged in"; invalid data never fails the RPC.
+ * absent school/class fields mean "not logged in". A file that is not JSON, or whose `userInfo` /
+ * `classInfo` have the wrong shape, is a PROTOCOL failure: reporting it as "not logged in" would
+ * hide what the provider actually returned.
  */
 internal fun parseLoginState(json: String): IflyLoginState = try {
     val userInfo = LOGIN_JSON.parseToJsonElement(json).jsonObject["userInfo"]?.jsonObject
@@ -250,7 +253,7 @@ internal fun parseLoginState(json: String): IflyLoginState = try {
         IflyLoginState(userId = userId, schoolId = schoolId, classId = classId)
     }
 } catch (failure: IllegalArgumentException) {
-    IflyLoginState()
+    throw RpcException(ErrorCode.PROTOCOL, "the OEM login file is unreadable: ${failure.describe()}", failure)
 }
 
 private val LOGIN_JSON = Json {

@@ -16,6 +16,7 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Role
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.Callable
@@ -55,8 +56,8 @@ object TekAdbdMain {
         val system = try {
             SystemContext.create()
         } catch (failure: RpcException) {
-            Log.e(TAG, "cannot start without a system Context: ${failure.message}", failure)
-            recordStartupFailure("could not create a system Context: ${failure.message}")
+            Log.e(TAG, "cannot start without a system Context: ${failure.describe()}", failure)
+            recordStartupFailure("could not create a system Context: ${failure.describe()}")
             exitProcess(1)
         }
         val exitCode = runBlocking(Dispatchers.IO) {
@@ -64,7 +65,7 @@ object TekAdbdMain {
                 run(system)
                 0
             } catch (failure: RpcException) {
-                Log.e(TAG, "bootstrap helper failed: ${failure.message}", failure)
+                Log.e(TAG, "bootstrap helper failed: ${failure.describe()}", failure)
                 1
             } catch (failure: Exception) {
                 Log.e(TAG, "bootstrap helper failed", failure)
@@ -79,13 +80,13 @@ object TekAdbdMain {
         try {
             UserUnlock.await(system)
         } catch (failure: RpcException) {
-            failSafely(store, failure.message ?: "the device was not unlocked")
+            failSafely(store, "the device was not unlocked: ${failure.describe()}")
             throw failure
         }
         val record = try {
             store.read()
         } catch (failure: RpcException) {
-            failSafely(store, failure.message ?: "the deployment record is unreadable")
+            failSafely(store, "the deployment record is unreadable: ${failure.describe()}")
             throw failure
         } ?: run {
             Log.i(TAG, "no deployment record; nothing to launch")
@@ -100,7 +101,7 @@ object TekAdbdMain {
             startEngineerMode()
             driveAutomation()
         } catch (failure: RpcException) {
-            failSafely(store, failure.message ?: failure.code.name)
+            failSafely(store, failure.describe())
             throw failure
         }
         if (progress.step != ActivationStep.DONE) {
@@ -117,7 +118,7 @@ object TekAdbdMain {
             val status = try {
                 store.read()?.status
             } catch (failure: RpcException) {
-                Log.w(TAG, "could not read the deployment status: ${failure.message}")
+                Log.w(TAG, "could not read the deployment status: ${failure.describe()}")
                 null
             }
             if (status != null && status.phase != DeployPhase.LAUNCHING) {
@@ -137,7 +138,7 @@ object TekAdbdMain {
         try {
             store.fail(detail)
         } catch (failure: RpcException) {
-            Log.e(TAG, "could not record the failure: ${failure.message}", failure)
+            Log.e(TAG, "could not record the failure: ${failure.describe()}", failure)
         }
     }
 
@@ -146,7 +147,7 @@ object TekAdbdMain {
         try {
             runBlocking { DeployStore(StateFiles()).fail(detail) }
         } catch (failure: RpcException) {
-            Log.e(TAG, "could not record the startup failure: ${failure.message}", failure)
+            Log.e(TAG, "could not record the startup failure: ${failure.describe()}", failure)
         }
     }
 
@@ -158,7 +159,7 @@ object TekAdbdMain {
                 .redirectErrorStream(true)
                 .start()
         } catch (failure: IOException) {
-            throw RpcException(ErrorCode.INTERNAL, "could not run am start: ${failure.message}", failure)
+            throw RpcException(ErrorCode.INTERNAL, "could not run am start: ${failure.describe()}", failure)
         }
         val finished = try {
             process.waitFor(AM_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -174,6 +175,7 @@ object TekAdbdMain {
         val output = try {
             process.inputStream.bufferedReader().readText().trim()
         } catch (failure: IOException) {
+            Log.w(TAG, "could not read the am start output", failure)
             ""
         }
         if (output.isNotEmpty()) Log.i(TAG, "am start -W: $output")

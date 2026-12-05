@@ -19,6 +19,7 @@ import app.tekit.protocol.Handlers
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.WireJson
+import app.tekit.protocol.describe
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -51,7 +52,7 @@ internal class AppBridge(
                 WireJson.json.parseToJsonElement(paramsJson)
             } catch (failure: IllegalArgumentException) {
                 return FrameCodec.encode(
-                    Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "invalid params JSON: ${failure.message}")),
+                    Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "invalid params JSON: ${failure.describe()}")),
                 )
             }
             return FrameCodec.encode(runBlocking { handlers.dispatch(0, method, params) })
@@ -98,10 +99,10 @@ internal class AppBridge(
                     try {
                         attach()
                     } catch (failure: RpcException) {
-                        Log.d(TAG, "App bridge attach pending: ${failure.message}")
+                        Log.d(TAG, "App bridge attach pending: ${failure.describe()}")
                     } catch (failure: RuntimeException) {
                         // Provider/binder internals may throw non-RPC failures while the App restarts.
-                        Log.d(TAG, "App bridge attach failed: ${failure.message}")
+                        Log.d(TAG, "App bridge attach failed: ${failure.describe()}")
                     }
                 }
                 delay(RETRY_MS)

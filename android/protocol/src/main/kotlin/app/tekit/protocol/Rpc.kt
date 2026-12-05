@@ -10,9 +10,9 @@ private fun <T> decodeJson(serializer: KSerializer<T>, element: JsonElement, cod
     try {
         WireJson.json.decodeFromJsonElement(serializer, element)
     } catch (e: SerializationException) {
-        throw RpcException(code, "$what: ${e.message}", e)
+        throw RpcException(code, "$what: ${e.describe()}", e)
     } catch (e: IllegalArgumentException) {
-        throw RpcException(code, "$what: ${e.message}", e)
+        throw RpcException(code, "$what: ${e.describe()}", e)
     }
 
 fun <T> encodeJson(serializer: KSerializer<T>, value: T): JsonElement =
@@ -28,9 +28,11 @@ fun <P, R> Method<P, R>.decodeResult(element: JsonElement): R =
 
 /**
  * Method dispatch table. The single place where handler failures become [RpcError]: an
- * [RpcException] keeps its code, anything else becomes [ErrorCode.INTERNAL].
+ * [RpcException] keeps its code, anything else becomes [ErrorCode.INTERNAL]. The wire only carries a
+ * message, so [onUnexpected] receives the original of every non-[RpcException] failure to log its
+ * stack where the handler ran.
  */
-class Handlers {
+class Handlers(private val onUnexpected: (method: String, failure: Throwable) -> Unit) {
     private val table = ConcurrentHashMap<String, suspend (JsonElement) -> JsonElement>()
 
     fun <P, R> on(method: Method<P, R>, handler: suspend (P) -> R) {
@@ -54,7 +56,9 @@ class Handlers {
         } catch (e: RpcException) {
             Frame.Failure(id, e.toError())
         } catch (e: Throwable) {
-            Frame.Failure(id, RpcError(ErrorCode.INTERNAL, "$method: $e"))
+            // Includes LinkageError: a hidden API missing on this ROM fails one method, not the process.
+            onUnexpected(method, e)
+            Frame.Failure(id, RpcError(ErrorCode.INTERNAL, "$method: ${e.describe()}"))
         }
     }
 }

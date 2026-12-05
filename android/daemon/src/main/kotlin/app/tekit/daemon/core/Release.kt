@@ -4,6 +4,7 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ReleaseManifest
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import java.io.File
 import java.io.IOException
 
@@ -18,7 +19,7 @@ internal object Release {
         val text = try {
             file.readText()
         } catch (failure: IOException) {
-            throw RpcException(ErrorCode.IO_ERROR, "could not read ${file.path}: ${failure.message}", failure)
+            throw RpcException(ErrorCode.IO_ERROR, "could not read ${file.path}: ${failure.describe()}", failure)
         }
         return ManifestCodec.decode(text)
     }

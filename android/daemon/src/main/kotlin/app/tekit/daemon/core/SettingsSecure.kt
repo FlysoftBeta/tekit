@@ -10,6 +10,7 @@ import android.os.ServiceManager
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 
 /**
  * `Settings.Secure` and `Settings.Global` access through the settings provider's external provider
@@ -73,20 +74,20 @@ internal object SettingsSecure {
                 activityManager.getContentProviderExternal(AUTHORITY, Endpoints.USER_ID, token)
             }
         } catch (failure: RemoteException) {
-            throw RpcException(ErrorCode.UNAVAILABLE, "could not open the settings provider: ${failure.message}", failure)
+            throw RpcException(ErrorCode.UNAVAILABLE, "could not open the settings provider: ${failure.describe()}", failure)
         } catch (failure: RuntimeException) {
-            throw RpcException(ErrorCode.INTERNAL, "could not open the settings provider: ${failure.message}", failure)
+            throw RpcException(ErrorCode.INTERNAL, "could not open the settings provider: ${failure.describe()}", failure)
         } ?: throw RpcException(ErrorCode.UNAVAILABLE, "the settings provider is unavailable")
         try {
             val provider = holder.provider
                 ?: throw RpcException(ErrorCode.UNAVAILABLE, "the settings provider has no binder")
             return block(provider)
         } catch (failure: SecurityException) {
-            throw RpcException(ErrorCode.PERMISSION_DENIED, "settings access was denied: ${failure.message}", failure)
+            throw RpcException(ErrorCode.PERMISSION_DENIED, "settings access was denied: ${failure.describe()}", failure)
         } catch (failure: RemoteException) {
-            throw RpcException(ErrorCode.UNAVAILABLE, "settings access failed: ${failure.message}", failure)
+            throw RpcException(ErrorCode.UNAVAILABLE, "settings access failed: ${failure.describe()}", failure)
         } catch (failure: RuntimeException) {
-            throw RpcException(ErrorCode.INTERNAL, "settings access failed: ${failure.message}", failure)
+            throw RpcException(ErrorCode.INTERNAL, "settings access failed: ${failure.describe()}", failure)
         } finally {
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

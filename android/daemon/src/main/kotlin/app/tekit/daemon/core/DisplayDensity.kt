@@ -10,6 +10,7 @@ import app.tekit.protocol.DisplayTrial
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -91,7 +92,7 @@ internal class DisplayDensity(private val scope: CoroutineScope) {
             apply(trial.restore)
             Log.i(TAG, "density trial expired; restored ${trial.restore}")
         } catch (failure: RpcException) {
-            Log.e(TAG, "could not restore density ${trial.restore}: ${failure.message}", failure)
+            Log.e(TAG, "could not restore density ${trial.restore}: ${failure.describe()}", failure)
         }
         state = State.Stable
     }
@@ -120,9 +121,9 @@ internal class DisplayDensity(private val scope: CoroutineScope) {
         return try {
             manager.block()
         } catch (failure: RemoteException) {
-            throw RpcException(ErrorCode.DISCONNECTED, "the window manager call failed: ${failure.message}", failure)
+            throw RpcException(ErrorCode.DISCONNECTED, "the window manager call failed: ${failure.describe()}", failure)
         } catch (failure: SecurityException) {
-            throw RpcException(ErrorCode.PERMISSION_DENIED, "the window manager refused: ${failure.message}", failure)
+            throw RpcException(ErrorCode.PERMISSION_DENIED, "the window manager refused: ${failure.describe()}", failure)
         }
     }
 

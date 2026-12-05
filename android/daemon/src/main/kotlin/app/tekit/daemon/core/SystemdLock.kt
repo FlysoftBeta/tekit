@@ -6,6 +6,7 @@ import android.net.LocalSocketAddress
 import android.util.Log
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.Uids
+import app.tekit.protocol.describe
 import java.io.IOException
 import kotlin.concurrent.thread
 import kotlin.system.exitProcess
@@ -35,7 +36,7 @@ internal object SystemdLock {
                 val peer = try {
                     lock.accept()
                 } catch (failure: IOException) {
-                    Log.e(TAG, "the lock socket stopped accepting: ${failure.message}", failure)
+                    Log.e(TAG, "the lock socket stopped accepting: ${failure.describe()}", failure)
                     return@thread
                 }
                 peer.use { handle(it) }
@@ -57,7 +58,7 @@ internal object SystemdLock {
                 return
             }
         } catch (failure: IOException) {
-            Log.w(TAG, "could not read a lock request: ${failure.message}")
+            Log.w(TAG, "could not read a lock request: ${failure.describe()}")
             return
         }
         Log.i(TAG, "a new teksystemd boot asked this instance to yield; exiting")
@@ -78,7 +79,7 @@ internal object SystemdLock {
         } catch (failure: IOException) {
             // The holder may have exited between the failed acquire and the connect; the acquire
             // below decides.
-            Log.w(TAG, "could not ask the running teksystemd to yield: ${failure.message}")
+            Log.w(TAG, "could not ask the running teksystemd to yield: ${failure.describe()}")
         }
     }
 

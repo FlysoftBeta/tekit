@@ -7,6 +7,7 @@ import app.tekit.protocol.PassthroughRequest
 import app.tekit.protocol.PassthroughResponse
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.WireJson
+import app.tekit.protocol.describe
 import java.io.ByteArrayInputStream
 import java.io.Closeable
 import java.io.IOException
@@ -206,7 +207,7 @@ class BootNetworkPassthrough(
                     status.role == Endpoints.NETWORK_ROLE_BOOT
             }
         } catch (error: Exception) {
-            logger.log(Level.FINE, "Boot network probe failed: ${error.message}")
+            logger.log(Level.FINE, "Boot network probe failed: ${error.describe()}")
             false
         }
     }
@@ -224,7 +225,7 @@ class BootNetworkPassthrough(
                 .method(method, directBody(method, body))
                 .build()
         } catch (error: IllegalArgumentException) {
-            throw IOException("invalid passthrough request: ${error.message}", error)
+            throw IOException("invalid passthrough request: ${error.describe()}", error)
         }
         return try {
             directClient.newCall(request).execute().use { response ->

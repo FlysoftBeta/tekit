@@ -359,7 +359,9 @@ async function run(config, options = {}) {
             },
         });
     } catch (error) {
-        const snapshot = await collectDiagnostics(adb).catch(() => '');
+        const snapshot = await collectDiagnostics(adb).catch(
+            (failure) => `（无法收集：${failure instanceof Error ? failure.message : String(failure)}）`,
+        );
         const message = error instanceof Error ? error.message : String(error);
         throw new Error(snapshot === '' ? message : `${message}\n\n设备现场：\n${snapshot}`);
     }

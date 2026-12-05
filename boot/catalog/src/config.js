@@ -92,11 +92,13 @@ function parseConfig(raw, absolutePath) {
     };
 }
 
+/** False only when nothing is there; an unreadable path is an error worth seeing. */
 function isFile(filePath) {
     try {
         return fs.statSync(filePath).isFile();
-    } catch {
-        return false;
+    } catch (error) {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+        throw error;
     }
 }
 

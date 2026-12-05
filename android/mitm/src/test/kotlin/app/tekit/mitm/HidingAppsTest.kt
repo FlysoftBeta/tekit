@@ -12,6 +12,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -109,12 +110,10 @@ class HidingAppsTest {
     }
 
     @Test
-    fun `non post non 200 non json and malformed levels are left unchanged`() {
+    fun `non post, non 200 and a failed payload status are left unchanged`() {
         assertNull(HidingApps.rewrite(request(method = "GET"), origin("""{"data":[]}"""), listOf("com.example.a")))
         assertNull(HidingApps.rewrite(request(), OriginResponse(500, emptyList(), """{"data":[]}""".toByteArray()), listOf("com.example.a")))
-        assertNull(HidingApps.rewrite(request(), origin("not json"), listOf("com.example.a")))
         assertNull(HidingApps.rewrite(request(), origin("""{"data":[],"status":"500"}"""), listOf("com.example.a")))
-        assertNull(HidingApps.rewrite(request(), origin("""{"data":[{"level":"x"}],"status":"200"}"""), listOf("com.example.a")))
     }
 
     private fun request(method: String = "POST") = MitmRequest(
@@ -143,4 +142,13 @@ class HidingAppsTest {
 
     private fun MitmResponse.text(): String =
         ByteArrayOutputStream().also { writeBodyTo(it) }.toString(Charsets.UTF_8.name())
+
+    @Test
+    fun malformedOriginAnswersAreReportedNotSkipped() {
+        for (body in listOf("not json", """["x"]""", """{"data":{}}""", """{"data":[{"level":"x"}],"status":"200"}""")) {
+            assertThrows(UnexpectedOriginResponse::class.java) {
+                HidingApps.rewrite(request(), origin(body), listOf("com.example.a"))
+            }
+        }
+    }
 }

@@ -10,6 +10,7 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmAppRow
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.UploadLimits
+import app.tekit.protocol.describe
 import java.util.Base64
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -154,7 +155,7 @@ internal class AppListSync(
             }
         } catch (failure: RpcException) {
             // Best effort: a stale upload file is overwritten by the next begin.
-            android.util.Log.w(TAG, "could not remove ${Endpoints.APP_LIST_TMP_PATH}: ${failure.message}")
+            android.util.Log.w(TAG, "could not remove ${Endpoints.APP_LIST_TMP_PATH}: ${failure.describe()}")
         }
     }
 

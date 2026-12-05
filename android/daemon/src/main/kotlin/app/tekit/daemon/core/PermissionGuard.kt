@@ -3,8 +3,10 @@ package app.tekit.daemon.core
 import android.util.Log
 import app.tekit.daemon.common.Framework
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -74,9 +76,11 @@ internal class PermissionGuard(
         snapshot()
     }
 
+    /** Null only while the App is not installed; any other failure reaches the caller. */
     private fun appUid(): Int? = try {
         Framework.packageUid(Endpoints.APP_PACKAGE, Endpoints.USER_ID)
     } catch (failure: RpcException) {
+        if (failure.code != ErrorCode.NOT_FOUND) throw failure
         null
     }
 
@@ -89,7 +93,7 @@ internal class PermissionGuard(
         system.appOpsMode(Endpoints.APP_PACKAGE, appUid, Endpoints.APP_OP_ACTIVATE_VPN) ==
             android.app.AppOpsManager.MODE_ALLOWED
     } catch (failure: RpcException) {
-        Log.w(TAG, "could not read the ACTIVATE_VPN app op: ${failure.message}")
+        Log.w(TAG, "could not read the ACTIVATE_VPN app op: ${failure.describe()}")
         false
     }
 
@@ -111,7 +115,7 @@ internal class PermissionGuard(
         try {
             repair()
         } catch (failure: RpcException) {
-            Log.w(TAG, "permission repair failed: ${failure.message}")
+            Log.w(TAG, "permission repair failed: ${failure.describe()}")
         }
     }
 

@@ -12,6 +12,7 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RecentTask
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import java.io.File
 import java.io.FileNotFoundException
 
@@ -105,18 +106,18 @@ internal object SystemTasks {
         info.javaClass.getField(name).get(info)
             ?: throw RpcException(ErrorCode.INTERNAL, "RecentTaskInfo.$name is null")
     } catch (failure: ReflectiveOperationException) {
-        throw RpcException(ErrorCode.INTERNAL, "RecentTaskInfo.$name is unavailable: ${failure.message}", failure)
+        throw RpcException(ErrorCode.INTERNAL, "RecentTaskInfo.$name is unavailable: ${failure.describe()}", failure)
     }
 
     /** A dead system service is UNAVAILABLE; a refused call PERMISSION_DENIED; an unknown task NOT_FOUND. */
     private inline fun <T> call(what: String, block: () -> T): T = try {
         block()
     } catch (failure: RemoteException) {
-        throw RpcException(ErrorCode.UNAVAILABLE, "could not $what: ${failure.message}", failure)
+        throw RpcException(ErrorCode.UNAVAILABLE, "could not $what: ${failure.describe()}", failure)
     } catch (failure: SecurityException) {
-        throw RpcException(ErrorCode.PERMISSION_DENIED, "could not $what: ${failure.message}", failure)
+        throw RpcException(ErrorCode.PERMISSION_DENIED, "could not $what: ${failure.describe()}", failure)
     } catch (failure: IllegalArgumentException) {
-        throw RpcException(ErrorCode.NOT_FOUND, "could not $what: ${failure.message}", failure)
+        throw RpcException(ErrorCode.NOT_FOUND, "could not $what: ${failure.describe()}", failure)
     }
 
     private fun activityManager(): IActivityManager =

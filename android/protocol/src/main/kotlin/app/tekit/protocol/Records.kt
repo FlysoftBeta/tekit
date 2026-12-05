@@ -44,7 +44,7 @@ class RecordFormat<T>(
         val root = try {
             WireJson.json.parseToJsonElement(text) as? JsonObject
         } catch (failure: IllegalArgumentException) {
-            throw corrupt("not JSON: ${failure.message}", failure)
+            throw corrupt("not JSON: ${failure.describe()}", failure)
         } ?: throw corrupt("not a JSON object")
         val version = (root["version"] as? JsonPrimitive)?.takeIf { it.isString.not() }?.intOrNull
             ?: throw corrupt("no integer version")
@@ -70,7 +70,7 @@ class RecordFormat<T>(
     private fun strict(root: JsonObject): T = try {
         WireJson.json.decodeFromJsonElement(serializer, root)
     } catch (failure: IllegalArgumentException) {
-        throw corrupt("does not match version $current: ${failure.message}", failure)
+        throw corrupt("does not match version $current: ${failure.describe()}", failure)
     }
 
     private fun corrupt(detail: String, cause: Throwable? = null): RpcException =

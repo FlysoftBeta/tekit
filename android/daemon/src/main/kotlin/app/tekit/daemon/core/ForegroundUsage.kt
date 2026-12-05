@@ -7,6 +7,7 @@ import app.tekit.protocol.ForegroundSwitch
 import app.tekit.protocol.ForegroundSwitches
 import app.tekit.protocol.ForegroundSwitchesParams
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 
 /**
  * Which package came to the foreground when, read from UsageStats. The system Context's calls
@@ -22,9 +23,9 @@ internal object ForegroundUsage {
         val events = try {
             manager.queryEvents(params.since, until)
         } catch (failure: SecurityException) {
-            throw RpcException(ErrorCode.PERMISSION_DENIED, "could not read usage events: ${failure.message}", failure)
+            throw RpcException(ErrorCode.PERMISSION_DENIED, "could not read usage events: ${failure.describe()}", failure)
         } catch (failure: RuntimeException) {
-            throw RpcException(ErrorCode.UNAVAILABLE, "could not read usage events: ${failure.message}", failure)
+            throw RpcException(ErrorCode.UNAVAILABLE, "could not read usage events: ${failure.describe()}", failure)
         }
         val ignored = params.ignoredActivities.toSet()
         val switches = ArrayDeque<ForegroundSwitch>()

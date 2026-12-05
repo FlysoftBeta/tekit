@@ -3,6 +3,7 @@ package app.tekit.mitm
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import okhttp3.Call
 import okhttp3.Headers
 import okhttp3.HttpUrl
@@ -157,7 +158,7 @@ class MitmServer @JvmOverloads constructor(
         } catch (error: IOException) {
             logger.log(Level.FINE, "MITM connection ended", error)
         } catch (error: RpcException) {
-            logger.log(Level.FINE, "MITM request rejected: ${error.message}")
+            logger.log(Level.FINE, "MITM request rejected: ${error.describe()}")
         } finally {
             client.close()
             synchronized(this) { clients.remove(client) }
@@ -322,7 +323,7 @@ class MitmServer @JvmOverloads constructor(
             relayed
         } catch (error: Exception) {
             logger.log(Level.WARNING, "MITM relay ${request.host}${request.target} failed", error)
-            val reason = error.message ?: error.javaClass.simpleName
+            val reason = error.describe()
             textResponse(502, "Bad Gateway: $reason")
         }
     }
@@ -342,7 +343,7 @@ class MitmServer @JvmOverloads constructor(
             bufferedOrigin(client, request, destination, path)
         } catch (error: Exception) {
             logger.log(Level.WARNING, "MITM rewrite ${action.name} upstream failed", error)
-            val reason = error.message ?: error.javaClass.simpleName
+            val reason = error.describe()
             return textResponse(502, "Bad Gateway: $reason")
         }
         val rewritten = try {
@@ -439,7 +440,7 @@ class MitmServer @JvmOverloads constructor(
 
     private fun upstreamFailed(request: MitmRequest, output: OutputStream, close: Boolean, error: Exception) {
         logger.log(Level.WARNING, "MITM upstream ${request.host}${request.target} failed", error)
-        val reason = error.message ?: error.javaClass.simpleName
+        val reason = error.describe()
         output.writeResponse(textResponse(502, "Bad Gateway: $reason"), request.method, close)
     }
 

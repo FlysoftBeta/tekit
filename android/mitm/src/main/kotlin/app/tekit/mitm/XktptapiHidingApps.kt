@@ -25,8 +25,9 @@ internal object XktptapiHidingApps {
     private const val MAX_BODY_BYTES = 4 * 1024 * 1024
 
     /**
-     * Returns the rewritten answer, or null when the origin answer is not the expected POST/200
-     * JSON or nothing changed. [managedPackages] are the packages installed by tekit; tekit itself
+     * Returns the rewritten answer, or null when nothing applies: not a POST, not HTTP 200, a
+     * payload `status` other than 200, an encoding other than identity/gzip, or nothing to add. A 200
+     * answer that cannot be read as the expected JSON throws [UnexpectedOriginResponse]. [managedPackages] are the packages installed by tekit; tekit itself
      * is always added.
      */
     fun rewrite(
@@ -44,12 +45,13 @@ internal object XktptapiHidingApps {
         if (decoded.size > MAX_BODY_BYTES) {
             return null
         }
-        val root = parseObject(decoded) ?: return null
+        val root = parseObject(decoded)
         val status = (root["status"] as? JsonPrimitive)?.contentOrNull
         if (status != null && status != "200") {
             return null
         }
-        val data = root["data"] as? JsonArray ?: return null
+        val data = root["data"] as? JsonArray
+            ?: throw UnexpectedOriginResponse("getHidingApps: data is ${root["data"]?.let { it::class.simpleName }}, not an array")
         val packages = buildList {
             add(Endpoints.APP_PACKAGE)
             addAll(managedPackages)
@@ -68,8 +70,10 @@ internal object XktptapiHidingApps {
         var highestLevel = Int.MIN_VALUE
         var highestIndex = -1
         data.forEachIndexed { index, element ->
-            val item = element as? JsonObject ?: return null
-            val level = (item["level"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: return null
+            val item = element as? JsonObject
+                ?: throw UnexpectedOriginResponse("getHidingApps: data[$index] is not an object")
+            val level = (item["level"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                ?: throw UnexpectedOriginResponse("getHidingApps: data[$index].level ${item["level"]} is not a number")
             if (level > highestLevel) {
                 highestLevel = level
                 highestIndex = index
@@ -127,10 +131,13 @@ internal object XktptapiHidingApps {
     private fun JsonElement.packageName(): String? =
         ((this as? JsonObject)?.get("packageName") as? JsonPrimitive)?.contentOrNull
 
-    private fun parseObject(body: ByteArray): JsonObject? = try {
-        Json.parseToJsonElement(body.toString(Charsets.UTF_8)) as? JsonObject
-    } catch (error: IllegalArgumentException) {
-        null
+    private fun parseObject(body: ByteArray): JsonObject {
+        val element = try {
+            Json.parseToJsonElement(body.toString(Charsets.UTF_8))
+        } catch (error: IllegalArgumentException) {
+            throw UnexpectedOriginResponse("getHidingApps: the body is not JSON", error)
+        }
+        return element as? JsonObject ?: throw UnexpectedOriginResponse("getHidingApps: the body is not a JSON object")
     }
 
     /** Decodes the body when the answer is identity or gzip; other encodings are left untouched. */
@@ -145,7 +152,7 @@ internal object XktptapiHidingApps {
             encodings == listOf("gzip") -> try {
                 GZIPInputStream(ByteArrayInputStream(body)).use { it.readBytes() }
             } catch (error: IOException) {
-                null
+                throw UnexpectedOriginResponse("getHidingApps: the gzip body is corrupt", error)
             }
             else -> null
         }

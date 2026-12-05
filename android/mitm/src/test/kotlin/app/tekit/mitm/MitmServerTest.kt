@@ -153,7 +153,7 @@ class MitmServerTest {
                 client.send("GET /upstream HTTP/1.1\r\nHost: example.com\r\n\r\n")
                 val upstreamFailure = input.readResponse()
                 assertEquals(502, upstreamFailure.status)
-                assertEquals("Bad Gateway: origin unavailable", upstreamFailure.body)
+                assertEquals("Bad Gateway: IOException: origin unavailable", upstreamFailure.body)
             }
         }
     }
@@ -550,7 +550,7 @@ class MitmServerTest {
                     client.send("GET /relay HTTP/1.1\r\nHost: api.changyan.com:${origin.port}\r\n\r\n")
                     val response = BufferedInputStream(client.getInputStream()).readResponse()
                     assertEquals(502, response.status)
-                    assertEquals("Bad Gateway: boot network down", response.body)
+                    assertEquals("Bad Gateway: IOException: boot network down", response.body)
                 }
             }
             assertEquals(0, origin.requestCount)

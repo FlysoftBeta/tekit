@@ -55,7 +55,7 @@ class LocalPassthroughServerTest {
             val port = server.start()
             val relayed = post(port, Endpoints.PASSTHROUGH_PATH, TOKEN, requestFrame(1, null))
             assertEquals(502, relayed.status)
-            assertEquals("Bad Gateway: relay failed", relayed.body)
+            assertEquals("Bad Gateway: IOException: relay failed", relayed.body)
             val crashed = post(port, Endpoints.PASSTHROUGH_PATH, TOKEN, requestFrame(2, null))
             assertEquals(500, crashed.status)
         }

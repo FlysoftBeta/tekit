@@ -5,6 +5,7 @@ import app.tekit.protocol.PassthroughRequest
 import app.tekit.protocol.PassthroughResponse
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.WireJson
+import app.tekit.protocol.describe
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.Closeable
@@ -127,13 +128,13 @@ class LocalPassthroughServer(
         val request = try {
             WireJson.json.decodeFromString(PassthroughRequest.serializer(), body.toString(Charsets.UTF_8))
         } catch (error: IllegalArgumentException) {
-            respond(output, textResponse(400, "Bad Request"), head.method)
+            respond(output, textResponse(400, "Bad Request: ${error.describe()}"), head.method)
             return
         }
         val response = try {
             handler(request)
         } catch (error: IOException) {
-            val reason = error.message ?: error.javaClass.simpleName
+            val reason = error.describe()
             respond(output, textResponse(502, "Bad Gateway: $reason"), head.method)
             return
         } catch (error: Exception) {

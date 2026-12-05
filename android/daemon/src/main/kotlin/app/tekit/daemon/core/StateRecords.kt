@@ -8,6 +8,7 @@ import app.tekit.protocol.ReleaseManifest
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.StoredRecord
 import app.tekit.protocol.WireJson
+import app.tekit.protocol.describe
 import java.io.File
 import java.io.IOException
 
@@ -67,7 +68,7 @@ internal class StateRecord<T>(
         return try {
             file.readText()
         } catch (failure: IOException) {
-            throw RpcException(ErrorCode.IO_ERROR, "could not read ${file.path}: ${failure.message}", failure)
+            throw RpcException(ErrorCode.IO_ERROR, "could not read ${file.path}: ${failure.describe()}", failure)
         }
     }
 
@@ -81,6 +82,6 @@ internal object ManifestCodec {
     fun decode(text: String): ReleaseManifest = try {
         WireJson.json.decodeFromString(ReleaseManifest.serializer(), text)
     } catch (failure: IllegalArgumentException) {
-        throw RpcException(ErrorCode.BAD_REQUEST, "invalid version.json: ${failure.message}", failure)
+        throw RpcException(ErrorCode.BAD_REQUEST, "invalid version.json: ${failure.describe()}", failure)
     }
 }

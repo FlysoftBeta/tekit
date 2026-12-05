@@ -9,6 +9,7 @@ import android.os.UserManager
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import java.io.IOException
 import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.TimeUnit
@@ -55,7 +56,7 @@ internal class SystemContext private constructor(val context: Context) {
         } catch (failure: SecurityException) {
             throw RpcException(ErrorCode.PERMISSION_DENIED, "could not allow app op $operation", failure)
         } catch (failure: ReflectiveOperationException) {
-            throw RpcException(ErrorCode.INTERNAL, "could not allow app op $operation: ${failure.message}", failure)
+            throw RpcException(ErrorCode.INTERNAL, "could not allow app op $operation: ${failure.describe()}", failure)
         }
     }
 
@@ -99,7 +100,7 @@ internal class SystemContext private constructor(val context: Context) {
         val process = try {
             ProcessBuilder(command).redirectErrorStream(true).start()
         } catch (failure: IOException) {
-            throw RpcException(ErrorCode.INTERNAL, "could not run am: ${failure.message}", failure)
+            throw RpcException(ErrorCode.INTERNAL, "could not run am: ${failure.describe()}", failure)
         }
         val finished = try {
             process.waitFor(30, TimeUnit.SECONDS)
@@ -114,7 +115,7 @@ internal class SystemContext private constructor(val context: Context) {
         val output = try {
             process.inputStream.bufferedReader().use { it.readText() }
         } catch (failure: IOException) {
-            throw RpcException(ErrorCode.INTERNAL, "could not read am output: ${failure.message}", failure)
+            throw RpcException(ErrorCode.INTERNAL, "could not read am output: ${failure.describe()}", failure)
         }
         if (process.exitValue() != 0) {
             throw RpcException(
@@ -170,7 +171,7 @@ internal class SystemContext private constructor(val context: Context) {
 
     private fun reflectFailure(message: String, cause: Throwable): RpcException = when (cause) {
         is SecurityException -> RpcException(ErrorCode.PERMISSION_DENIED, message, cause)
-        else -> RpcException(ErrorCode.INTERNAL, "$message: ${cause.message}", cause)
+        else -> RpcException(ErrorCode.INTERNAL, "$message: ${cause.describe()}", cause)
     }
 
     companion object {
@@ -182,17 +183,17 @@ internal class SystemContext private constructor(val context: Context) {
         } catch (failure: InvocationTargetException) {
             throw RpcException(
                 ErrorCode.INTERNAL,
-                "could not create a system Context: ${failure.targetException.message}",
+                "could not create a system Context: ${failure.targetException.describe()}",
                 failure.targetException,
             )
         } catch (failure: ReflectiveOperationException) {
             throw RpcException(
                 ErrorCode.INTERNAL,
-                "could not create a system Context: ${failure.message}",
+                "could not create a system Context: ${failure.describe()}",
                 failure,
             )
         } catch (failure: LinkageError) {
-            throw RpcException(ErrorCode.INTERNAL, "could not create a system Context: ${failure.message}", failure)
+            throw RpcException(ErrorCode.INTERNAL, "could not create a system Context: ${failure.describe()}", failure)
         }
     }
 }
