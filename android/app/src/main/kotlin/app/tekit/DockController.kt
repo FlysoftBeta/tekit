@@ -446,7 +446,7 @@ internal object DockController {
 
     private suspend fun keepThumbnail(packageName: String, jpeg: ByteArray) {
         val store = store ?: return
-        if (history.packages.none { it.packageName == packageName && it.fromDrawer }) return
+        if (history.packages.none { it.packageName == packageName && history.offers(it) }) return
         withContext(saves) {
             try {
                 store.keepThumbnail(packageName, jpeg)

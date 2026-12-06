@@ -107,6 +107,23 @@ class DockPresenterTest {
     }
 
     @Test
+    fun `pinned apps with a use record compete with grid-launched apps for recent cards`() {
+        val board = board(
+            emptyList(),
+            DockHistory(
+                packages = listOf(
+                    use("com.a", 1.0, fromDrawer = true, at = now - 3000),
+                    use("com.b", 2.0, at = now - 1000),
+                    use("com.c", 9.0, at = now - 2000),
+                ),
+                pinned = listOf("com.b", "com.d"),
+            ),
+        )
+        // com.c is used but neither pinned nor grid-launched; com.d is pinned but unused.
+        assertEquals(listOf("app-com.b", "app-com.a"), board.cards.keys)
+    }
+
+    @Test
     fun `recent cards skip uninstalled apps and stop at the limit`() {
         val packages = (1..20).map { use("com.r$it", it.toDouble(), fromDrawer = true) }
         val cards = present(emptyList(), DockHistory(packages = packages), installed = { it != "com.r20" })

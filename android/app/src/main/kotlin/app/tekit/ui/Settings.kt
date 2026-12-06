@@ -63,29 +63,7 @@ internal class SettingsSectionScope {
         onClick: (() -> Unit)? = null,
         trailing: (@Composable () -> Unit)? = null,
         supporting: (@Composable () -> Unit)? = null,
-    ) = row { shapes ->
-        val supportingContent: (@Composable () -> Unit)? = supporting ?: summary?.let { { Text(it) } }
-        if (onClick != null) {
-            SegmentedListItem(
-                onClick = onClick,
-                shapes = shapes,
-                colors = rowColors(),
-                trailingContent = trailing,
-                supportingContent = supportingContent,
-            ) {
-                Text(title, color = titleColor)
-            }
-        } else {
-            SegmentedListItem(
-                shapes = shapes,
-                colors = rowColors(),
-                trailingContent = trailing,
-                supportingContent = supportingContent,
-            ) {
-                Text(title, color = titleColor)
-            }
-        }
-    }
+    ) = row { shapes -> SettingsItem(shapes, title, summary, titleColor, onClick, trailing, supporting) }
 
     fun switchItem(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit, summary: String? = null) =
         row { shapes ->
@@ -114,6 +92,40 @@ internal class SettingsSectionScope {
                 Text(title)
             }
         }
+}
+
+/** The body of [SettingsSectionScope.item], for rows that wrap it. */
+@Composable
+internal fun SettingsItem(
+    shapes: ListItemShapes,
+    title: String,
+    summary: String? = null,
+    titleColor: Color = Color.Unspecified,
+    onClick: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    supporting: (@Composable () -> Unit)? = null,
+) {
+    val supportingContent: (@Composable () -> Unit)? = supporting ?: summary?.let { { Text(it) } }
+    if (onClick != null) {
+        SegmentedListItem(
+            onClick = onClick,
+            shapes = shapes,
+            colors = rowColors(),
+            trailingContent = trailing,
+            supportingContent = supportingContent,
+        ) {
+            Text(title, color = titleColor)
+        }
+    } else {
+        SegmentedListItem(
+            shapes = shapes,
+            colors = rowColors(),
+            trailingContent = trailing,
+            supportingContent = supportingContent,
+        ) {
+            Text(title, color = titleColor)
+        }
+    }
 }
 
 /** Segmented rows default to the page's own surface; a container tone keeps each group visible. */

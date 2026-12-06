@@ -18,8 +18,9 @@ import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * What the dock remembers about app use: one frecency record per package, the UsageStats cursor
- * and the pinned apps. Only packages launched from the dock's app grid ([PackageUse.fromDrawer]) are offered
- * again once their tasks are gone; the others are kept only to rank their running tasks.
+ * and the pinned apps. Packages launched from the dock's app grid ([PackageUse.fromDrawer]) and
+ * pinned packages are offered again once their tasks are gone ([offers]); the others are kept only
+ * to rank their running tasks.
  */
 @Serializable
 internal data class DockHistory(
@@ -32,6 +33,13 @@ internal data class DockHistory(
     /** Packages of the pinned section of the app grid, in pin order. */
     val pinned: List<String> = DEFAULT_PINNED,
 ) {
+    /**
+     * Whether [use]'s app stays in the dock as a recent card after its tasks end. A pinned app
+     * qualifies however it was opened, but only while it has a use record, so pins the user has not
+     * opened lately do not crowd out the apps they have.
+     */
+    fun offers(use: PackageUse): Boolean = use.fromDrawer || use.packageName in pinned
+
     fun withPin(packageName: String, pin: Boolean): DockHistory =
         copy(pinned = if (pin) (pinned - packageName) + packageName else pinned - packageName)
 
@@ -161,7 +169,7 @@ internal class DockHistoryStore(context: Context) {
 
     fun save(history: DockHistory) = synchronized(LOCK) {
         write(history)
-        val kept = history.packages.filter { it.fromDrawer }.map { thumbnailName(it.packageName) }.toSet()
+        val kept = history.packages.filter(history::offers).map { thumbnailName(it.packageName) }.toSet()
         thumbnails.listFiles()?.filter { it.name !in kept }?.forEach { it.delete() }
     }
 

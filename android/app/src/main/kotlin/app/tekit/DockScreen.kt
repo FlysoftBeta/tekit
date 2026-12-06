@@ -94,9 +94,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * The dock: a panel over the current app. Collapsed it is the previous task and one to
- * three rows of task tiles, and an all-apps tile on the right; the tile expands it to the full-height app grid. Tablets (the
- * target device) get a floating panel, narrow screens an edge-to-edge bottom sheet.
+ * The dock: a panel over the current app. Collapsed it is one to three rows of task tiles led by
+ * the previous task, and an all-apps tile on the right; the tile expands it to the full-height app
+ * grid. Tablets (the target device) get a floating panel, narrow screens an edge-to-edge bottom
+ * sheet.
  */
 @Composable
 internal fun DockScreen(state: DockUiState, actions: DockActions) {
@@ -157,8 +158,8 @@ internal fun DockScreen(state: DockUiState, actions: DockActions) {
             val sideWidth = if (floating) 88.dp else 76.dp
             val board = (state.tasks as? DockTasks.Ready)?.board
             val contentWidth = panelWidth - padding * 2 - sideWidth - SIDE_GAP
-            val layout = remember(board, contentWidth, maxRows, floating) {
-                board?.let { DockLayout.of(it, contentWidth, maxRows, floating) }
+            val layout = remember(board, contentWidth, maxRows) {
+                board?.let { DockLayout.of(it, contentWidth, maxRows) }
             }
             val collapsedWidth = when {
                 !floating -> maxWidth
@@ -294,22 +295,6 @@ private fun RecentPanel(
             .fillMaxSize()
             .padding(bottom = PANEL_BOTTOM),
     ) {
-        val previous = layout?.previous
-        if (previous != null) {
-            key(previous.key) {
-                TaskTile(
-                    card = previous,
-                    form = TileForm.TALL,
-                    state = state,
-                    now = now,
-                    actions = actions,
-                    modifier = Modifier
-                        .width(layout.previousWidth)
-                        .fillMaxHeight(),
-                )
-            }
-            Spacer(Modifier.width(TILE_GAP))
-        }
         Box(
             Modifier
                 .weight(1f)
@@ -323,7 +308,7 @@ private fun RecentPanel(
                 is DockTasks.Ready -> if (cards.isEmpty()) {
                     Placeholder(stringResource(R.string.dock_empty))
                 } else if (layout != null) {
-                    TileBoard(layout.grid, state, now, actions)
+                    TileBoard(layout, state, now, actions)
                 }
             }
         }
@@ -347,43 +332,68 @@ private fun RecentPanel(
     }
 }
 
-/** The collapsed dock's measures: the previous task's tall tile beside the grid of the others. */
-private class DockLayout(val previous: DockCard?, val previousWidth: Dp, val grid: TileGrid) {
-    val width: Dp
-        get() = blockSpan(grid.columns * 2).coerceAtLeast(0.dp) +
-            if (previous == null) 0.dp else previousWidth + TILE_GAP
+/**
+ * The collapsed dock's measures: the previous task's tile leads the grid of the others. Beside
+ * one row it is a wide tile, beside more it is tall and as high as the grid.
+ */
+private class DockLayout(val previous: DockCard?, val grid: TileGrid) {
+    val previousForm: TileForm get() = if (grid.rows == 1) TileForm.WIDE else TileForm.TALL
+
+    val previousWidth: Dp
+        get() = if (grid.rows == 1) blockSpan(TileSize.WIDE.columns) else TALL_WIDTHS.getValue(grid.rows)
+
+    /** Where the grid of the others starts. */
+    val gridStart: Dp get() = if (previous == null) 0.dp else previousWidth + TILE_GAP
+
+    val width: Dp get() = gridStart + blockSpan(grid.columns * 2).coerceAtLeast(0.dp)
 
     companion object {
-        /** The fewest rows whose tiles fit [width]; past [maxRows] the grid scrolls. */
-        fun of(board: DockBoard, width: Dp, maxRows: Int, floating: Boolean): DockLayout {
-            var layout = of(board, 1, floating)
+        /** The fewest rows whose tiles fit [width]; past [maxRows] the tiles scroll. */
+        fun of(board: DockBoard, width: Dp, maxRows: Int): DockLayout {
+            var layout = of(board, 1)
             for (rows in 2..maxRows) {
                 if (layout.width <= width) break
-                layout = of(board, rows, floating)
+                layout = of(board, rows)
             }
             return layout
         }
 
-        private fun of(board: DockBoard, rows: Int, floating: Boolean): DockLayout {
-            val grid = TileLayout.arrange(board.others, rows)
-            val width = TALL_WIDTHS[grid.rows - 1]
-            return DockLayout(board.previous, if (floating) width else minOf(width, NARROW_TALL_WIDTH), grid)
-        }
+        private fun of(board: DockBoard, rows: Int): DockLayout =
+            DockLayout(board.previous, TileLayout.arrange(board.others, rows))
     }
 }
 
-/** The tiles on their block grid; a tile that moves or changes size glides to its new place. */
+/**
+ * The previous task and the other tiles on their block grid, scrolling together; a tile that moves
+ * or changes size glides to its new place.
+ */
 @Composable
-private fun TileBoard(grid: TileGrid, state: DockUiState, now: Long, actions: DockActions) {
+private fun TileBoard(layout: DockLayout, state: DockUiState, now: Long, actions: DockActions) {
+    val grid = layout.grid
     Box(
         Modifier
             .fillMaxSize()
             .horizontalScroll(rememberScrollState()),
     ) {
-        Box(Modifier.size(blockSpan(grid.columns * 2).coerceAtLeast(0.dp), blockSpan(grid.rows * 2))) {
+        Box(Modifier.size(layout.width.coerceAtLeast(0.dp), blockSpan(grid.rows * 2))) {
+            layout.previous?.let { previous ->
+                key(previous.key) {
+                    val width by animateDpAsState(layout.previousWidth, label = "previous-width")
+                    TaskTile(
+                        card = previous,
+                        form = layout.previousForm,
+                        state = state,
+                        now = now,
+                        actions = actions,
+                        modifier = Modifier
+                            .width(width)
+                            .fillMaxHeight(),
+                    )
+                }
+            }
             for (tile in grid.tiles) {
                 key(tile.card.key) {
-                    val x by animateDpAsState(HALF_STEP * tile.column, label = "tile-x")
+                    val x by animateDpAsState(layout.gridStart + HALF_STEP * tile.column, label = "tile-x")
                     val y by animateDpAsState(HALF_STEP * tile.row, label = "tile-y")
                     val width by animateDpAsState(blockSpan(tile.size.columns), label = "tile-width")
                     val height by animateDpAsState(blockSpan(tile.size.rows), label = "tile-height")
@@ -407,7 +417,7 @@ private fun TileBoard(grid: TileGrid, state: DockUiState, now: Long, actions: Do
     }
 }
 
-/** How a tile draws itself; only the previous task's is tall. */
+/** How a tile draws itself; only the previous task's is tall, beside more than one row. */
 private enum class TileForm { SMALL, MEDIUM, WIDE, TALL }
 
 /** The extent of [halves] half blocks, without the gap after the last one. */
@@ -725,9 +735,8 @@ private val PANEL_BOTTOM = 16.dp
 /** The most of the height the collapsed dock takes. */
 private const val COLLAPSED_FRACTION = 0.85f
 
-/** The width of the previous task's tile beside one, two and three rows. */
-private val TALL_WIDTHS = listOf(88.dp, 160.dp, 208.dp)
-private val NARROW_TALL_WIDTH = 88.dp
+/** The width of the previous task's tall tile beside two and three rows. */
+private val TALL_WIDTHS = mapOf(2 to 160.dp, 3 to 208.dp)
 private val SIDE_GAP = 12.dp
 private val FLOATING_PADDING = 24.dp
 private val NARROW_PADDING = 16.dp

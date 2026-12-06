@@ -21,6 +21,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -32,6 +33,7 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
+import app.tekit.ui.SettingsItem
 import app.tekit.ui.SettingsPage
 import app.tekit.ui.SettingsSection
 import app.tekit.ui.SettingsSectionScope
@@ -268,24 +270,29 @@ internal fun SettingsSectionScope.permissionRows(context: Context, snapshot: Per
     )
 }
 
-private fun SettingsSectionScope.permissionRow(title: String, detail: String, ok: Boolean?, onSettings: () -> Unit) {
-    item(
-        title = title,
-        onClick = if (ok == true) null else onSettings,
-        supporting = {
-            Column {
-                Text(detail)
-                if (ok == null) {
-                    Text(stringResource(R.string.gate_unknown), color = MaterialTheme.colorScheme.tertiary)
-                }
-            }
-        },
-        trailing = {
-            if (ok == true) {
-                Text(stringResource(R.string.gate_ok), color = MaterialTheme.colorScheme.primary)
-            } else {
-                FilledTonalButton(onClick = onSettings) { Text(stringResource(R.string.gate_open_settings)) }
-            }
-        },
-    )
-}
+private fun SettingsSectionScope.permissionRow(title: String, detail: String, ok: Boolean?, onSettings: () -> Unit) =
+    row { shapes ->
+        // A clickable segmented row keeps the height it had when its status line was shown.
+        key(ok) {
+            SettingsItem(
+                shapes = shapes,
+                title = title,
+                onClick = if (ok == true) null else onSettings,
+                supporting = {
+                    Column {
+                        Text(detail)
+                        if (ok == null) {
+                            Text(stringResource(R.string.gate_unknown), color = MaterialTheme.colorScheme.tertiary)
+                        }
+                    }
+                },
+                trailing = {
+                    if (ok == true) {
+                        Text(stringResource(R.string.gate_ok), color = MaterialTheme.colorScheme.primary)
+                    } else {
+                        FilledTonalButton(onClick = onSettings) { Text(stringResource(R.string.gate_open_settings)) }
+                    }
+                },
+            )
+        }
+    }

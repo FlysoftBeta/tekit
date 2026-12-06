@@ -78,7 +78,7 @@ internal object DockPresenter {
         val shown = if (covered) byRecency.drop(1) else byRecency
         val taskPackages = byRecency.map { it.packageName }.toSet()
         val recent = input.history.packages
-            .filter { it.fromDrawer && it.packageName !in taskPackages && input.installed(it.packageName) }
+            .filter { input.history.offers(it) && it.packageName !in taskPackages && input.installed(it.packageName) }
             .sortedByDescending { scores.getValue(it.packageName) }
             .take(MAX_RECENT_CARDS)
             .map { use ->
