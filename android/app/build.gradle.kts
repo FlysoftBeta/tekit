@@ -115,8 +115,8 @@ dependencies {
     // Self update: the App unpacks tekit-update.tar.zst before streaming it to teksystemd.
     // The @aar variant carries the Android ABI libzstd-jni.so files; the plain jar only carries
     // JVM natives that AGP strips out of the APK.
-    implementation("com.github.luben:zstd-jni:1.5.7-6@aar")
-    implementation("org.apache.commons:commons-compress:1.27.1")
+    implementation("com.github.luben:zstd-jni:1.6.0-1@aar")
+    implementation("org.apache.commons:commons-compress:1.28.0")
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.junit)
     testImplementation(libs.junit)

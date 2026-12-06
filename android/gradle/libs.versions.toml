@@ -1,17 +1,17 @@
 [versions]
-agp = "9.5.1"
-kotlin = "2.4.21"
-compose = "2026.09.00"
+agp = "9.5.3"
+kotlin = "2.5.0"
+compose = "2026.12.00"
 activity = "1.13.0"
-lifecycle = "2.11.0"
+lifecycle = "2.11.1"
 core = "1.19.1"
-serialization = "1.12.0"
+serialization = "1.13.0"
 coroutines = "1.11.0"
 junit = "4.13.2"
 androidx-test-runner = "1.7.0"
 okhttp = "5.5.1"
 material-color = "6.1.0"
-geckoview = "161.0.20261118180411"
+geckoview = "161.0.20261130185826"
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

@@ -1,12 +1,12 @@
 [versions]
 okhttp = "5.5.1"
-okio = "3.18.1"
-kotlinpoet = "2.3.0"
-animal-sniffer-annotations = "1.27"
-conscrypt = "2.6.2"
+okio = "3.18.2"
+kotlinpoet = "2.4.0"
+animal-sniffer-annotations = "1.29.2"
+conscrypt = "2.10.0"
 openjsse = "1.1.14"
-bouncycastle = "1.85"
-androidx-annotation = "1.10.0"
+bouncycastle = "1.87"
+androidx-annotation = "1.11.0"
 androidx-startup = "1.2.0"
 
 [libraries]

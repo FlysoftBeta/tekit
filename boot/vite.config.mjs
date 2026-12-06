@@ -17,11 +17,7 @@ export default defineConfig({
         minify: false,
         sourcemap: false,
         ssr: true,
-        commonjsOptions: {
-            include: [/node_modules/, /\/src\//],
-            transformMixedEsModules: true,
-        },
-        rollupOptions: {
+        rolldownOptions: {
             input: {
                 network: 'network/src/index.js',
                 installer: 'installer/src/index.js',

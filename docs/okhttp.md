@@ -13,6 +13,9 @@ OkHttp 5.5.1 在 `ConnectPlan.connectTls` 中用 `CertificateBlocklist` 拒绝�
 - 源码中没有 `okhttp3/internal/tls/CertificateBlocklist.kt`；
 - `ConnectPlan` 只做主机名校验和 `CertificatePinner` 校验。
 
+`HttpUrl.Builder` 的 `removeAllQueryParameters` 与 `removeAllEncodedQueryParameters` 是表达式体里带
+`return this` 的函数，Kotlin 2.5 起必须声明返回类型，这两个函数补了 `: Builder`，行为不变。
+
 回归测试 `android/okhttp/src/jvmTest/kotlin/okhttp3/CompromisedCertificateTest.kt` 用其中一张
 中间证书（公钥 SHA-256 `63ecefee431d49523bc1136c4e72d0206a477086caf606cd5cf025686c109cf8`）
 建立 TLS 服务端，断言请求可达。
@@ -29,7 +32,7 @@ OkHttp 5.5.1 在 `ConnectPlan.connectTls` 中用 `CertificateBlocklist` 拒绝�
 ## 升级
 
 1. 用新 tag 覆盖 `src/commonJvmAndroid`、`src/jvmMain`、`src/androidMain` 与 `idna/src`，重新删除
-   `CertificateBlocklist.kt` 和 `ConnectPlan` 中的检查；
+   `CertificateBlocklist.kt` 和 `ConnectPlan` 中的检查，上游仍未声明返回类型时重新给 `HttpUrl.Builder` 的两个函数补上；
 2. 更新 `android/okhttp/gradle/libs.versions.toml` 的 `okhttp`、`okio` 等版本，以及根
    `android/gradle/libs.versions.toml` 中 `mockwebserver3` 用的 `okhttp` 版本；
 3. 在 `android/` 下运行：

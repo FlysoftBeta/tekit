@@ -1160,7 +1160,7 @@ class HttpUrl private constructor(
       addEncodedQueryParameter(encodedName, encodedValue)
     }
 
-    fun removeAllQueryParameters(name: String) =
+    fun removeAllQueryParameters(name: String): Builder =
       apply {
         if (encodedQueryNamesAndValues == null) return this
         val nameToRemove =
@@ -1171,7 +1171,7 @@ class HttpUrl private constructor(
         removeAllCanonicalQueryParameters(nameToRemove)
       }
 
-    fun removeAllEncodedQueryParameters(encodedName: String) =
+    fun removeAllEncodedQueryParameters(encodedName: String): Builder =
       apply {
         if (encodedQueryNamesAndValues == null) return this
         removeAllCanonicalQueryParameters(
