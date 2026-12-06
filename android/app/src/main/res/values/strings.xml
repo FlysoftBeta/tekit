@@ -117,6 +117,8 @@
     <string name="update_phase_rolling_back">正在回滚</string>
     <string name="update_phase_rolled_back">已回滚</string>
     <string name="update_failed_detail">更新失败：%1$s</string>
+    <string name="update_volume_pick">更新包不完整，请选择第 %1$d 卷</string>
+    <string name="update_volume_cancelled">未选择第 %1$d 卷，更新已取消</string>
     <string name="update_status_unavailable">无法获取更新进度，请确认 Daemon 已连接</string>
 
     <string name="gate_title">权限检查</string>

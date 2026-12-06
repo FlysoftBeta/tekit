@@ -34,51 +34,30 @@ internal object UpdatePackage {
     private const val DIRECTORY = "update/extracted"
 
     private val NAMES = listOf("tekit.apk", "tekrootd", "teksystemd", "version.json")
+    private val FILE_NAME = Regex(""".*\.tar\.zst(\.\d{3})?""", RegexOption.IGNORE_CASE)
 
-    /** Blocking; call on an IO dispatcher. Returns the verified manifest and the extracted files. */
-    fun extract(context: Context, file: File): ExtractedUpdate {
+    /** A whole package (`*.tar.zst`) or one of its volumes (`*.tar.zst.001`, ...). */
+    fun isPackageFile(name: String): Boolean = FILE_NAME.matches(name)
+
+    /**
+     * Blocking; call on an IO dispatcher. Returns the verified manifest and the extracted files.
+     * [nextVolume] is called on this thread when [file] is one volume of a split package; it
+     * returns the requested volume or throws to cancel.
+     */
+    fun extract(context: Context, file: File, nextVolume: (number: Int) -> File): ExtractedUpdate {
         val directory = context.createDeviceProtectedStorageContext().filesDir.resolve(DIRECTORY)
         directory.deleteRecursively()
         if (!directory.mkdirs()) {
             throw RpcException(ErrorCode.IO_ERROR, "无法创建更新解压目录")
         }
         val input = try {
-            file.inputStream()
+            VolumeInputStream(file, nextVolume)
         } catch (failure: IOException) {
             throw RpcException(ErrorCode.IO_ERROR, "无法读取更新文件: ${failure.describe()}", failure)
         } catch (failure: SecurityException) {
             throw RpcException(ErrorCode.PERMISSION_DENIED, "无法读取更新文件: ${failure.describe()}", failure)
         }
-        input.use { raw ->
-            try {
-                ZstdInputStream(raw).use { zstd ->
-                    TarArchiveInputStream(zstd).use { tar ->
-                        while (true) {
-                            val entry = tar.nextEntry ?: break
-                            if (entry.isDirectory) continue
-                            val name = entryName(entry.name)
-                                ?: throw RpcException(
-                                    ErrorCode.PROTOCOL,
-                                    "更新包包含不允许的文件: ${entry.name}",
-                                )
-                            writeEntry(tar, File(directory, name), entry.size)
-                        }
-                    }
-                }
-            } catch (failure: RpcException) {
-                throw failure
-            } catch (failure: IOException) {
-                throw RpcException(ErrorCode.IO_ERROR, "无法解压更新包: ${failure.describe()}", failure)
-            } catch (failure: LinkageError) {
-                throw RpcException(
-                    ErrorCode.INTERNAL,
-                    "当前构建缺少可用的 zstd 解压库: ${failure.describe()}",
-                    failure,
-                )
-            } catch (failure: RuntimeException) {
-                throw RpcException(ErrorCode.PROTOCOL, "更新包格式错误: ${failure.describe()}", failure)
-            }
-        }
+        input.use { unpack(it, directory) }
         val missing = NAMES.filter { File(directory, it).length() <= 0L }
         if (missing.isNotEmpty()) {
             throw RpcException(ErrorCode.PROTOCOL, "更新包缺少文件: ${missing.joinToString()}")
@@ -92,6 +71,40 @@ internal object UpdatePackage {
             )
         }
         return ExtractedUpdate(manifest.versionCode, manifest.versionName, directory)
+    }
+
+    /** Unpacks the allowed files of the `tar.zst` stream [input] into [directory]. */
+    fun unpack(input: InputStream, directory: File) {
+        try {
+            ZstdInputStream(input).use { zstd ->
+                TarArchiveInputStream(zstd).use { tar ->
+                    while (true) {
+                        val entry = tar.nextEntry ?: break
+                        if (entry.isDirectory) continue
+                        val name = entryName(entry.name)
+                            ?: throw RpcException(
+                                ErrorCode.PROTOCOL,
+                                "更新包包含不允许的文件: ${entry.name}",
+                            )
+                        writeEntry(tar, File(directory, name), entry.size)
+                    }
+                }
+            }
+        } catch (failure: RpcException) {
+            throw failure
+        } catch (failure: IOException) {
+            throw RpcException(ErrorCode.IO_ERROR, "无法解压更新包: ${failure.describe()}", failure)
+        } catch (failure: SecurityException) {
+            throw RpcException(ErrorCode.PERMISSION_DENIED, "无法读取分卷: ${failure.describe()}", failure)
+        } catch (failure: LinkageError) {
+            throw RpcException(
+                ErrorCode.INTERNAL,
+                "当前构建缺少可用的 zstd 解压库: ${failure.describe()}",
+                failure,
+            )
+        } catch (failure: RuntimeException) {
+            throw RpcException(ErrorCode.PROTOCOL, "更新包格式错误: ${failure.describe()}", failure)
+        }
     }
 
     /** The four files in upload order. */

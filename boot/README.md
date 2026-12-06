@@ -133,6 +133,8 @@ tekit/
 
 ## 运行
 
+从 Gitee 下载的是分卷，先按序合并：`cat tekit.tar.zst.0* > tekit.tar.zst`。
+
 ```bash
 mkdir -p /opt/tekit
 tar --zstd -xf develop/release/out/tekit.tar.zst -C /opt/tekit --strip-components=1

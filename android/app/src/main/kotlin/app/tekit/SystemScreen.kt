@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -33,13 +34,25 @@ internal fun SystemScreen(config: ConfigViewModel) {
     if (showUpdatePicker) {
         FilePickerDialog(
             title = stringResource(R.string.system_update_pick),
-            extensions = setOf(".tar.zst"),
+            accept = UpdatePackage::isPackageFile,
             onDismiss = { showUpdatePicker = false },
             onPick = { file ->
                 showUpdatePicker = false
                 updates.install(file)
             },
         )
+    }
+    updateState.volumeRequest?.let { request ->
+        // Keyed by volume so each request opens a fresh picker in the previous volume's folder.
+        key(request.number) {
+            FilePickerDialog(
+                title = stringResource(R.string.update_volume_pick, request.number),
+                accept = UpdatePackage::isPackageFile,
+                onDismiss = { updates.provideVolume(null) },
+                onPick = updates::provideVolume,
+                initialDirectory = request.directory,
+            )
+        }
     }
     if (showUninstall) UninstallDialog(onDismiss = { showUninstall = false })
     val updateSummary = updateSummary(updateState)

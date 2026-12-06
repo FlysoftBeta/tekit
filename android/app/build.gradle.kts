@@ -64,9 +64,9 @@ android {
                 abiFilters += "x86_64"
             }
         }
-        // Daemon entry points are only named in app_process command lines, which R8 cannot see.
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             ndk {
                 abiFilters += "arm64-v8a"
             }
@@ -74,11 +74,6 @@ android {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
-    }
-    packaging {
-        // GeckoView's libxul is large enough that storing every native library uncompressed
-        // makes the update package impractical to download.
-        jniLibs.useLegacyPackaging = true
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -120,4 +115,6 @@ dependencies {
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.junit)
     testImplementation(libs.junit)
+    // The plain jar carries the desktop natives that JVM unit tests need for zstd.
+    testImplementation("com.github.luben:zstd-jni:1.6.0-1")
 }

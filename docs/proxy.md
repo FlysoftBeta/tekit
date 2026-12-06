@@ -63,7 +63,7 @@
 ## 构建与 ABI
 
 - GeckoView 依赖按构建类型拆分：debug 使用 x86_64（模拟器 e2e），release 使用 arm64-v8a（发布更新包只携带 arm64-v8a `tekrootd`）。每个 APK 只包含一个 ABI 的 mihomo/GeckoView native 库。
-- 为了让 GeckoView 的 `libxul` 不把 APK 撑得过大，App 使用 legacy native packaging（`extractNativeLibs=true`）；GeckoView 和 mihomo 的 `System.loadLibrary` 从安装后的 native 库目录加载。
+- native 库与 dex 不压缩、页对齐地存放在 APK 里（AGP 默认打包），GeckoView 和 mihomo 的 `System.loadLibrary` 直接从 APK 映射加载。APK 本身因此较大，体积由更新包的 zstd 压缩负责：zstd 对未压缩的 `libxul` 比 APK 内的 deflate 小得多，见 [构建](architecture.md#构建)。
 - GeckoView 的版本在 `android/gradle/libs.versions.toml`；Mozilla Maven 仓库在 `android/settings.gradle.kts` 配置。
 - debug APK 不能直接在 arm64 真机上运行 GeckoView；真机使用 release 构建。
 

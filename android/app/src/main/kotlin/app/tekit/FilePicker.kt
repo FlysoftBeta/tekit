@@ -64,7 +64,7 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun FilePickerDialog(
     title: String,
-    extensions: Set<String>,
+    accept: (name: String) -> Boolean,
     onDismiss: () -> Unit,
     onPick: (File) -> Unit,
     initialDirectory: File? = null,
@@ -86,7 +86,7 @@ internal fun FilePickerDialog(
         if (!granted) return@LaunchedEffect
         loading = true
         try {
-            entries = withContext(Dispatchers.IO) { listDirectory(currentDir, extensions) }
+            entries = withContext(Dispatchers.IO) { listDirectory(currentDir, accept) }
             error = null
         } catch (failure: IOException) {
             entries = emptyList()
@@ -274,20 +274,14 @@ private fun defaultDirectory(): File =
         .takeIf { it.isDirectory }
         ?: Environment.getExternalStorageDirectory()
 
-private fun listDirectory(directory: File, extensions: Set<String>): List<File> {
+private fun listDirectory(directory: File, accept: (String) -> Boolean): List<File> {
     val children = directory.listFiles() ?: throw IOException("无法读取 ${directory.absolutePath}")
     return children
         .asSequence()
         .filter { !it.name.startsWith(".") }
-        .filter { it.isDirectory || (it.isFile && matches(it.name, extensions)) }
+        .filter { it.isDirectory || (it.isFile && accept(it.name)) }
         .sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
         .toList()
-}
-
-private fun matches(name: String, extensions: Set<String>): Boolean {
-    if (extensions.isEmpty()) return true
-    val lower = name.lowercase()
-    return extensions.any { lower.endsWith(it) }
 }
 
 private fun openAppSettings(context: Context) {

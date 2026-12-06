@@ -148,6 +148,14 @@ node build.js all
 - host 包只有内嵌的 `data/installer/update.tar.zst` 作为设备载荷，没有单独的 `apk/` 目录；
   它与独立发布的 `tekit-update.tar.zst` 是同一个文件。
 - 发布物包含两个压缩包（`tekit.tar.zst`、`tekit-update.tar.zst`）；APK 作为更新包的一部分发布。
+- release APK 开启 R8 压缩与优化，但不混淆（`-dontobfuscate`），保留类名便于读日志；`app.tekit.daemon.**`
+  整体保留，因为 teksystemd/tekadbd 由 `app_process` 按类名启动，且实现了只在设备框架里存在的
+  hidden-api 接口。规则在 `android/app/proguard-rules.pro`，其中的 `-dontwarn` 列表与
+  `android/hidden-api` 的类一一对应。
+- APK 内的 native 库与 dex 不压缩存放，两个压缩包用 zstd 19 级多线程（`tools/release/tar.js`）压缩。
+- Gitee 单个附件上限 100 MB，`tools/release/package.js` 另把两个压缩包按 90 MiB 切成分卷，和
+  `SHA256SUMS` 一起放在 `develop/release/out/volumes/`（`tekit-update.tar.zst.001`…、`tekit.tar.zst.001`…）。
+  App 自更新直接逐卷读取；host 包分卷需先 `cat tekit.tar.zst.0* > tekit.tar.zst` 合并。
 
 ## 错误模型
 

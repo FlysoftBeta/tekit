@@ -15,7 +15,9 @@ import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.UpdateStatus
 import app.tekit.protocol.UploadLimits
 import app.tekit.protocol.describe
+import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -24,13 +26,18 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 internal data class UpdateUiState(
     val running: Boolean = false,
     val status: UpdateStatus? = null,
     val error: RpcError? = null,
+    val volumeRequest: VolumeRequest? = null,
 )
+
+/** Unpacking waits for the user to pick volume [number]; [directory] holds the previous volume. */
+internal data class VolumeRequest(val number: Int, val directory: File)
 
 /**
  * App-driven self update: unpack the selected `tar.zst`, verify `version.json`, stream the four
@@ -41,12 +48,20 @@ internal class UpdateViewModel(application: Application) : AndroidViewModel(appl
     private val mutableState = MutableStateFlow(UpdateUiState())
     val state: StateFlow<UpdateUiState> = mutableState.asStateFlow()
 
-    fun install(file: java.io.File) {
+    @Volatile
+    private var pendingVolume: CompletableDeferred<File?>? = null
+
+    fun install(file: File) {
         if (mutableState.value.running) return
         mutableState.value = UpdateUiState(running = true)
         viewModelScope.launch {
             try {
-                val extracted = withContext(Dispatchers.IO) { UpdatePackage.extract(app, file) }
+                val extracted = withContext(Dispatchers.IO) {
+                    var previous = file
+                    UpdatePackage.extract(app, file) { number ->
+                        awaitVolume(VolumeRequest(number, previous.parentFile ?: previous)).also { previous = it }
+                    }
+                }
                 try {
                     val begin = SystemdConnection.call(
                         Methods.SystemdUpdateBegin,
@@ -75,6 +90,32 @@ internal class UpdateViewModel(application: Application) : AndroidViewModel(appl
                 }
             }
         }
+    }
+
+    /** Answers the open [UpdateUiState.volumeRequest]; null cancels the update. */
+    fun provideVolume(file: File?) {
+        pendingVolume?.complete(file)
+    }
+
+    override fun onCleared() {
+        pendingVolume?.complete(null)
+    }
+
+    /** Runs on the unpacking thread, which blocks until the user answers the request. */
+    private fun awaitVolume(request: VolumeRequest): File {
+        val answer = CompletableDeferred<File?>()
+        pendingVolume = answer
+        mutableState.update { it.copy(volumeRequest = request) }
+        val file = try {
+            runBlocking { answer.await() }
+        } finally {
+            pendingVolume = null
+            mutableState.update { it.copy(volumeRequest = null) }
+        }
+        return file ?: throw RpcException(
+            ErrorCode.BAD_REQUEST,
+            app.getString(R.string.update_volume_cancelled, request.number),
+        )
     }
 
     private suspend fun upload(extracted: ExtractedUpdate) {

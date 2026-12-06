@@ -129,7 +129,7 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
   - “允许自动激活”复选框：保存为 `AppConfig.autoActivation`（默认 `true`）。关闭后 `ActivationMonitor` 不再自动驱动工程模式，状态页的“激活”按钮仍可手动使用；见 [激活链路](assistant.md#app-侧自动激活策略)。
 - **更新与卸载**
   - “当前版本”：versionName (versionCode)。
-  - “安装更新包”（Daemon 已连接时显示）：用自写 FilePicker 选择 `tar.zst`，App 内解包校验后分块上传给 teksystemd；更新进度显示在这一行。
+  - “安装更新包”（Daemon 已连接时显示）：用自写 FilePicker 选择 `tar.zst` 或其第一卷 `tar.zst.001`，App 内解包校验后分块上传给 teksystemd；更新进度显示在这一行。
   - “卸载”（红色）：打开卸载对话框，见 [卸载](#卸载)。
 
 ## 卸载
@@ -159,7 +159,7 @@ Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载
   - “重新加载内核”只在 VPN `Running` 时可用，作用于正在运行的 mihomo 内核，不重建 VPN。
 - 配置编辑器根目录是 device-protected `files/mihomo`。文件树显示 `profile.yaml` 和用户自己的规则/provider 文件，隐藏 mihomo 生成的 `ui/`、`cache.db`、`.cache`、隐藏文件和临时文件。左侧树、右侧等宽字体编辑器；支持新建文件/文件夹、重命名、删除和保存，回到前台时重新读取文件树。保存使用原子写入；`profile.yaml` 保存后调用 mihomo 校验，无效时显示原因但保留文件内容。
 - 内核重载由 `VpnController` 的 `ACTION_RELOAD` 触发；`TekitVpnService` 重新读取 `profile.yaml`，用原来的 `CoreOverrides`（同一个 TUN fd、controller、secret、MITM 端口）调用 `MihomoCore.start`。失败时旧内核继续运行，错误显示在网络页。
-- GeckoView 只在 debug 构建带 x86_64，release 构建带 arm64-v8a；native 库压缩打包，避免更新包过大。详细实现见 [网络页](proxy.md)。
+- GeckoView 只在 debug 构建带 x86_64，release 构建带 arm64-v8a；native 库不压缩存放在 APK 里，由更新包的 zstd 压缩。详细实现见 [网络页](proxy.md)。
 
 ## 配置与状态
 
@@ -211,7 +211,8 @@ Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载
 
 ## 自更新
 
-1. 用户用 FilePicker 选择 `tar.zst`；App 用 zstd + tar 解包，只接受 `tekit/current/{tekit.apk,tekrootd,teksystemd,version.json}`，单个文件上限 512 MiB。
+1. 用户用 FilePicker 选择 `tar.zst` 或分卷 `tar.zst.001`；App 用 zstd + tar 流式解包（`UpdatePackage`），只接受 `tekit/current/{tekit.apk,tekrootd,teksystemd,version.json}`，单个文件上限 512 MiB。
+   - 分卷：解包读的是 `VolumeInputStream`。选中的文件读完而 tar 还没到结束记录时，说明包不完整：解包线程暂停，`UpdateViewModel` 发出 `VolumeRequest`，系统页在上一卷所在目录弹出“更新包不完整，请选择第 N 卷”的 FilePicker，选好后接着读；取消则以 `BAD_REQUEST` 结束这次更新。完整的单个包读不到文件末尾，不会弹框。分卷只是把整包按字节切开，顺序选错时 zstd/tar 报格式错误。
 2. 校验 version.json（严格）与 versionCode 不低于已安装版本；同版本即覆盖安装。
 3. `systemd.updateBegin` → 四个文件 256KiB 分块 `systemd.updateWrite` → `systemd.updateCommit`。
 4. 轮询 `systemd.updateStatus`：preparing / switching / restarting / installing_app / complete / failed / rolling_back / rolled_back。

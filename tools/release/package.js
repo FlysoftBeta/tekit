@@ -21,6 +21,8 @@ const archive = path.join(outputDir, 'tekit.tar.zst');
 const staging = path.join(outputDir, '.staging');
 const checksums = path.join(outputDir, 'SHA256SUMS');
 const payload = path.join(staging, 'tekit');
+const volumeDir = path.join(outputDir, 'volumes');
+const VOLUME_BYTES = 90 * 1024 * 1024;
 
 for (const entry of ['network/index.cjs', 'installer/index.cjs']) {
     if (!fs.existsSync(path.join(bootRelease, entry))) {
@@ -92,7 +94,8 @@ data/config.examples/           两个模块的配置示例
     config.examples/
 \`\`\`
 
-解包：
+解包（从 Gitee 下载的是分卷 \`tekit.tar.zst.001\`、\`.002\`…，先按序合并成
+\`tekit.tar.zst\`：\`cat tekit.tar.zst.0* > tekit.tar.zst\`）：
 
 \`\`\`bash
 mkdir -p <deploy>
@@ -118,7 +121,8 @@ node boot/installer/index.cjs
 \`\`\`
 
 设备已安装 tekit 时，App 的自更新直接使用 release 里的独立
-\`tekit-update.tar.zst\`（与 host 包内嵌的是同一个文件）。
+\`tekit-update.tar.zst\`（与 host 包内嵌的是同一个文件）；分卷不用合并，选第一卷
+\`tekit-update.tar.zst.001\`，App 读到卷尾时会再弹出文件选择器要下一卷。
 `,
 );
 
@@ -138,3 +142,24 @@ fs.writeFileSync(
         .join(''),
 );
 console.log(`checksums: ${checksums}`);
+
+// Gitee caps release attachments at 100 MB, so its assets are fixed-size volumes of both archives
+// (`<archive>.001`, `.002`, ...) next to the same SHA256SUMS of the whole archives.
+fs.rmSync(volumeDir, { recursive: true, force: true });
+fs.mkdirSync(volumeDir);
+for (const file of [updateArchive, archive]) {
+    const input = fs.openSync(file, 'r');
+    const buffer = Buffer.alloc(VOLUME_BYTES);
+    try {
+        for (let index = 1; ; index += 1) {
+            const length = fs.readSync(input, buffer, 0, VOLUME_BYTES, null);
+            if (length === 0) break;
+            const volume = path.join(volumeDir, `${path.basename(file)}.${String(index).padStart(3, '0')}`);
+            fs.writeFileSync(volume, buffer.subarray(0, length));
+        }
+    } finally {
+        fs.closeSync(input);
+    }
+}
+fs.copyFileSync(checksums, path.join(volumeDir, 'SHA256SUMS'));
+console.log(`volumes: ${volumeDir}`);
