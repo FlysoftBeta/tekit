@@ -9,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const { analyzeApk } = require('../src/apk');
+const { analyzeApk } = require('./apk');
 
 /** Builds a ZIP with store-only entries; enough for the server's APK reader. */
 function storedZip(entries) {

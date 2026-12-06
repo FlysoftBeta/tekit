@@ -202,7 +202,7 @@ object ProductRuntime {
         val config = input.appConfig
         try {
             mutate { it.copy(config = config) }
-            Log.i(TAG, "Adopted the deployment config with ${config.catalogs.size} catalog(s)")
+            Log.i(TAG, "Adopted the deployment config")
         } catch (failure: RpcException) {
             Log.e(TAG, "Could not persist the deployment config", failure)
         }

@@ -33,14 +33,14 @@
 
 ## 仓库与文档
 
-- 目录：`android/`（Gradle 工程：`protocol` 协议与 RPC、`hidden-api` 隐藏 API 编译桩、`bridge` App↔teksystemd AIDL、`activation` App 与 tekadbd 共用的工程模式激活逻辑、`daemon` 的 Kotlin teksystemd/tekadbd/帮助进程与 `src/main/cpp` 静态 C tekrootd/tekfiled、`mitm` 路由表与 MITM、`okhttp` vendored OkHttp（移除证书 blocklist）、`mihomo` Go 内核与 JNI、`vpn` VpnService、`app` Compose App）、`boot/`（pnpm workspace：`catalog`、`network`、`installer` 三个独立 Node.js 项目，Vite 打包）、`mock/`（network 模块的固定 mock 响应）、`data/`（运行时配置与 catalog 数据，与代码/发布包分离）、`docs/`（设计文档）、`tools/`（构建与 Codex 委派）。
+- 目录：`android/`（Gradle 工程：`protocol` 协议与 RPC、`hidden-api` 隐藏 API 编译桩、`bridge` App↔teksystemd AIDL、`activation` App 与 tekadbd 共用的工程模式激活逻辑、`daemon` 的 Kotlin teksystemd/tekadbd/帮助进程与 `src/main/cpp` 静态 C tekrootd/tekfiled、`mitm` 路由表与 MITM、`okhttp` vendored OkHttp（移除证书 blocklist）、`mihomo` Go 内核与 JNI、`vpn` VpnService、`app` Compose App）、`boot/`（pnpm workspace：`network`、`installer` 两个独立 Node.js 项目，Vite 打包）、`mock/`（network 模块的固定 mock 响应）、`data/`（运行时配置与配置示例，与代码/发布包分离）、`docs/`（设计文档）、`tools/`（构建与 Codex 委派）。
 - `docs/` 只放设计文档：设计意图、具体实现、子系统架构与被否决方案。不写开发日志、进度、测试通过数。改代码时同步改对应文档；文档描述现状，不追加历史。
 
 ### 文档要求
 
 - **只写现状，不写历史叙事**：不写“不再/以前/旧方案不…”这类否定对比；直接说明现在做什么。只有真正保留的兼容路径才注明用途。
 - **写前对照代码**：字段与协议、配置 schema、文件路径与权限、阶段名、进程/角色名、构建测试命令，都以当前代码和产物为准，不凭印象。
-- **配置项同步所有位置**：删除/新增配置字段时，同步 protocol、installer/catalog/network、`data/config.examples/`、各 README 与 AGENTS；示例必须是代码实际接受的形状。
+- **配置项同步所有位置**：删除/新增配置字段时，同步 protocol、installer/network、`data/config.examples/`、各 README 与 AGENTS；示例必须是代码实际接受的形状。
 - **同一事实全仓一致**：同一路径、阶段列表、命令、限制等出现在多个文档时全部同步；改前先 grep 全仓，确认没有旧字段、旧版本号、旧进程名、旧 API 的残留。
 - **进程名与角色名不同要写明**，例如 MDM helper 是协议角色名，实际进程是 `tekrootd`。
 - **构建与测试命令必须完整可执行**，并写明前置条件（例如 boot 测试会先生成 mock/证书模块，需要 `develop/release/cert/iflytek.pem`）。
@@ -51,7 +51,7 @@
 ## 开发机与构建
 
 - Android SDK：`%LOCALAPPDATA%\Android\Sdk`（platform 37.2、build-tools 37.0.0、NDK 30.0.16248370）。JDK 用 Android Studio 自带的 `C:\Program Files\Android\Android Studio\jbr`（`JAVA_HOME` 必须设置）。Go 在 `C:\Program Files\Go`（mihomo 构建用）。sdkmanager 的包名含 `;`，在 Git Bash 里用 `--package_file=` 传。缺工具可直接用 winget / Windows sudo 安装。
-- 构建：Android 在 `android/` 下 `./gradlew assembleDebug`；JVM 单测 `./gradlew :protocol:test :activation:test :daemon:testDebugUnitTest :vpn:test :mitm:test :okhttp:jvmTest`。App `minSdk` 是 28（Android 9），C daemon 由 AGP 的 CMake/NDK 构建（SDK 里需要 `cmake;3.22.1`），静态可执行文件只存在于 `android/daemon/build/native/<abi>/tekrootd`，不进入 APK；它由 `tools/release/update-package.js` 打包进 `tekit/current/`。项目根的 `node build.js all` 构建 APK、Vite bundle、设备更新包，并打出 `develop/release/out/tekit-update.tar.zst` 与 host 部署包 `tekit.tar.zst`（host 包的设备载荷只有内嵌的 `data/installer/update.tar.zst`）；发布物包含两个压缩包与 `SHA256SUMS`，APK 在更新包内。打包在 Windows 上固定用系统自带的 bsdtar（`%SystemRoot%\System32	ar.exe`，内置 zstd），在 Git Bash 或 PowerShell 里都能跑。boot 侧依赖先 `cd boot && pnpm install`；目标机只需要 Node.js。三个 boot 项目只读 `data/config/*.json`，不接受命令行参数；证书、路由、下载前缀编译进代码。同一工程不要并发跑多个 Gradle 构建（会互相等锁）。
+- 构建：Android 在 `android/` 下 `./gradlew assembleDebug`；JVM 单测 `./gradlew :protocol:test :activation:test :daemon:testDebugUnitTest :vpn:test :mitm:test :okhttp:jvmTest`。App `minSdk` 是 28（Android 9），C daemon 由 AGP 的 CMake/NDK 构建（SDK 里需要 `cmake;3.22.1`），静态可执行文件只存在于 `android/daemon/build/native/<abi>/tekrootd`，不进入 APK；它由 `tools/release/update-package.js` 打包进 `tekit/current/`。项目根的 `node build.js all` 构建 APK、Vite bundle、设备更新包，并打出 `develop/release/out/tekit-update.tar.zst` 与 host 部署包 `tekit.tar.zst`（host 包的设备载荷只有内嵌的 `data/installer/update.tar.zst`）；发布物包含两个压缩包与 `SHA256SUMS`，APK 在更新包内。打包在 Windows 上固定用系统自带的 bsdtar（`%SystemRoot%\System32	ar.exe`，内置 zstd），在 Git Bash 或 PowerShell 里都能跑。boot 侧依赖先 `cd boot && pnpm install`；目标机只需要 Node.js。两个 boot 项目只读 `data/config/*.json`，不接受命令行参数；证书、路由、下载前缀编译进代码。同一工程不要并发跑多个 Gradle 构建（会互相等锁）。
 - 迭代时只跑相关模块的编译与测试，完整构建在一批结束时跑一次。
 - 发布：构建（`node build.js all`）可以自行执行；**上传与更新版本必须由用户明确说明**才做，构建完成不等于可以上传，上传请求也不包含改版本。版本在 `android/app/build.gradle.kts` 的 `versionCode` / `versionName`，单独一个 commit。产物用 gh CLI 上传到 `flysoftbeta/study` 的 release，tag 为 `tekit-<versionName>`、标题 `tekit <versionName>`、说明 `tekit <versionName> (versionCode <n>)`，资产是 `develop/release/out/` 下的 `tekit-update.tar.zst`、`tekit.tar.zst` 与 `SHA256SUMS`（打包步骤生成，不手写）：新版本用 `gh release create tekit-<v> -R flysoftbeta/study --target main --title "tekit <v>" --notes "tekit <v> (versionCode <n>)" <资产...>`；用户明确要求覆盖已有版本时才用 `gh release upload tekit-<v> -R flysoftbeta/study --clobber <资产...>`。
 - 模拟器端到端验证用 AVD `tekit36`（android-36 google_apis x86_64，默认 `emulator-5556`）跑 `"C:\Program Files\Git\bin\bash.exe" tools/e2e/run.sh`（PowerShell 里的 `bash` 可能是 WSL，不能直接用）：构建安装 App 与 androidTest APK、用 test APK 的 `FakeCmdSkt` 模拟工程模式命令服务、按场景起停 daemon、逐场景输出 PASS/FAIL；不要动其他 AVD。默认 non-interactive，不使用 Computer Use 抢鼠标、键盘或切窗口。OEM MDM/工程模式/网络劫持/tekadbd 的 UiAutomation 只在真机验证。

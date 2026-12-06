@@ -311,9 +311,9 @@ vpn_log="$logs/vpn.log"
 instrument "$vpn_log" "$tests.VpnTest" &
 vpn_job=$!
 wait "$vpn_job" || echo "VPN instrumentation command failed." >&2
-passed "$vpn_log" vpn10ConfiguresTheProductWithoutCatalogs &&
-    passed "$vpn_log" vpn11StartsWithoutCatalog
-result 6 "$?" "VPN starts with an empty catalog list (vpn.log)"
+passed "$vpn_log" vpn10SavesTheProductConfig &&
+    passed "$vpn_log" vpn11StartsTheVpn
+result 6 "$?" "VPN starts from the product config (vpn.log)"
 passed "$vpn_log" vpn12MitmAnswersTheNetworkStatusCheck
 result 7 "$?" "MITM answers the tekit network status check (vpn.log)"
 passed "$vpn_log" vpn13ApplicationQueryIsRejected

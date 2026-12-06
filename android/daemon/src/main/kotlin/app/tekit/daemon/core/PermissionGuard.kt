@@ -9,6 +9,8 @@ import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -35,12 +37,52 @@ internal class PermissionGuard(
     private val mutex = Mutex()
     private val accessibilityComponent = "${Endpoints.APP_PACKAGE}/${Endpoints.APP_PACKAGE}.EngineerModeActivationService"
 
+    /** The polling loop while the guard runs; null while it is stopped for an uninstall. */
+    private var poller: Job? = null
+
     fun start() {
-        scope.launch(Dispatchers.IO) {
-            while (true) {
-                repairQuietly()
-                delay(POLL_MS)
+        synchronized(this) {
+            if (poller?.isActive == true) return
+            poller = scope.launch(Dispatchers.IO) {
+                while (true) {
+                    repairQuietly()
+                    delay(POLL_MS)
+                }
             }
+        }
+    }
+
+    /** Stops polling; a repair already running finishes first. */
+    suspend fun stop() {
+        val running = synchronized(this) {
+            val current = poller
+            poller = null
+            current
+        }
+        running?.cancelAndJoin()
+    }
+
+    /**
+     * Undoes what the guard keeps for the App: the accessibility service, always-on VPN, lockdown
+     * and the hidden VPN icon. The App's AppOps grant goes with its package. Call [stop] first, or
+     * the next poll writes everything back.
+     */
+    suspend fun restore() = mutex.withLock {
+        val services = system.secureString("enabled_accessibility_services").orEmpty()
+            .split(':')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (accessibilityComponent in services) {
+            val remaining = services - accessibilityComponent
+            system.putSecureString("enabled_accessibility_services", remaining.joinToString(":"))
+            if (remaining.isEmpty()) system.putSecureString("accessibility_enabled", "0")
+        }
+        if (alwaysOnPackage() == Endpoints.APP_PACKAGE) {
+            system.putSecureString(Endpoints.SETTING_ALWAYS_ON_VPN_LOCKDOWN, "0")
+            system.clearSecureString(Endpoints.SETTING_ALWAYS_ON_VPN_APP)
+        }
+        showVpnIcon(system.secureString(SETTING_ICON_BLACKLIST))?.let {
+            system.putSecureString(SETTING_ICON_BLACKLIST, it)
         }
     }
 
@@ -54,7 +96,13 @@ internal class PermissionGuard(
         )
     }
 
-    suspend fun repair(): PermissionSnapshot = mutex.withLock {
+    /** The App's repair request; a stopped guard (tekit is being uninstalled) only reports. */
+    suspend fun repair(): PermissionSnapshot {
+        if (synchronized(this) { poller == null }) return snapshot()
+        return repairNow()
+    }
+
+    private suspend fun repairNow(): PermissionSnapshot = mutex.withLock {
         if (!UserUnlock.isUnlocked(system)) return snapshot()
         val appUid = appUid() ?: return NOTHING_SET
         if (!accessibilityEnabled()) {
@@ -113,7 +161,7 @@ internal class PermissionGuard(
 
     private suspend fun repairQuietly() {
         try {
-            repair()
+            repairNow()
         } catch (failure: RpcException) {
             Log.w(TAG, "permission repair failed: ${failure.describe()}")
         }
@@ -134,6 +182,13 @@ internal class PermissionGuard(
                 .filter { it.isNotEmpty() }
             if (VPN_ICON_SLOT in entries) return null
             return (entries + VPN_ICON_SLOT).joinToString(",")
+        }
+
+        /** The blacklist without the VPN slot, or null when it is not hidden. */
+        internal fun showVpnIcon(current: String?): String? {
+            val entries = current?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: return null
+            if (VPN_ICON_SLOT !in entries) return null
+            return (entries - VPN_ICON_SLOT).joinToString(",")
         }
 
         private val NOTHING_SET = PermissionSnapshot(

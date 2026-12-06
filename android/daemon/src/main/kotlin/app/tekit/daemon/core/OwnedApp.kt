@@ -21,7 +21,7 @@ internal sealed interface OwnedApp {
         override fun baseRow(): MdmAppRow = SelfRecord.row(Release.manifestOrThrow())
     }
 
-    /** A third-party app tekit installs: metadata from its catalog entry or local APK. */
+    /** A third-party app tekit installs: metadata from its local APK. */
     data class Managed(val app: MdmApp) : OwnedApp {
         override val packageName: String = app.packageName
         override fun baseRow(): MdmAppRow = MdmAppRow.fromMdmApp(app)

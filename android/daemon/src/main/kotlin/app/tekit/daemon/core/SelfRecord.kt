@@ -8,7 +8,7 @@ import app.tekit.protocol.ReleaseManifest
  * The derivation of a tekit-owned `APP_INFO` row. Every owned row — tekit's own ([row]) and every
  * app tekit installs — is finished by the same [ownedRow], so disguise and persistent hiding are
  * identical regardless of which path writes the row; only the base row's intrinsic metadata differs
- * (self is built from the active release manifest, an installed app from its catalog entry).
+ * (self is built from the active release manifest, an installed app from its local APK).
  *
  * [ownedRow] does three things uniformly: marks the row as a tekit app (`APP_TYPE`), sets
  * `SHOW_HIDING`, and borrows `NAME`/`ICON`/`SOURCE` from an existing entry so the store lists the

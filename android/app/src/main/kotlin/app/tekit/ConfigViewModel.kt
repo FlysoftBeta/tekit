@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** The five fixed network mock endpoints; each switch is one [MockToggles] field. */
 internal enum class MockOption(@StringRes val label: Int) {
@@ -44,18 +43,18 @@ internal enum class MockOption(@StringRes val label: Int) {
 }
 
 internal data class ConfigUiState(
-    val catalogs: List<String> = emptyList(),
     val mocks: MockToggles = MockToggles(),
     val usbDebugging: Boolean = false,
+    val autoActivation: Boolean = true,
     /** A change is not persisted yet; blocks reloading the configuration under the user's edits. */
     val dirty: Boolean = false,
     val action: ActionState = ActionState.Idle,
 )
 
 /**
- * Edits the App configuration: catalog server roots (apps tab), the network mock toggles (network
- * tab) and USB debugging (system tab). One instance per activity serves all three.
- * Every change is persisted automatically; rapid text edits are coalesced into one write.
+ * Edits the App configuration: the network mock toggles (network tab), USB debugging and auto
+ * activation (system tab). One instance per activity serves both tabs. Every change is persisted
+ * automatically; rapid changes are coalesced into one write.
  */
 internal class ConfigViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application
@@ -76,41 +75,12 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
 
     private fun load(config: AppConfig?) {
         syncedConfig = config
+        val defaults = AppConfig()
         mutableState.value = ConfigUiState(
-            catalogs = config?.catalogs.orEmpty(),
-            mocks = config?.mocks ?: MockToggles(),
-            usbDebugging = config?.usbDebugging ?: false,
+            mocks = config?.mocks ?: defaults.mocks,
+            usbDebugging = config?.usbDebugging ?: defaults.usbDebugging,
+            autoActivation = config?.autoActivation ?: defaults.autoActivation,
         )
-    }
-
-    fun updateCatalog(index: Int, value: String) {
-        mutableState.update { state ->
-            if (index !in state.catalogs.indices) return@update state
-            state.copy(
-                catalogs = state.catalogs.toMutableList().also { it[index] = value },
-                dirty = true,
-                action = ActionState.Idle,
-            )
-        }
-        scheduleSave()
-    }
-
-    fun addCatalog() {
-        mutableState.update {
-            it.copy(catalogs = it.catalogs + "", dirty = true, action = ActionState.Idle)
-        }
-    }
-
-    fun removeCatalog(index: Int) {
-        mutableState.update { state ->
-            if (index !in state.catalogs.indices) return@update state
-            state.copy(
-                catalogs = state.catalogs.filterIndexed { at, _ -> at != index },
-                dirty = true,
-                action = ActionState.Idle,
-            )
-        }
-        scheduleSave()
     }
 
     fun setMock(option: MockOption, enabled: Boolean) {
@@ -133,6 +103,14 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
         scheduleSave()
     }
 
+    fun setAutoActivation(enabled: Boolean) {
+        mutableState.update { state ->
+            if (state.autoActivation == enabled) return@update state
+            state.copy(autoActivation = enabled, dirty = true, action = ActionState.Idle)
+        }
+        scheduleSave()
+    }
+
     private fun scheduleSave() {
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
@@ -141,28 +119,21 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
-    /**
-     * Writes the current catalogs, mocks and USB-debugging toggle. An address that is not a server
-     * root keeps the edit local: the field shows the error and nothing is persisted until it is
-     * valid.
-     */
     private suspend fun persist() {
         val snapshot = mutableState.value
-        val catalogs = snapshot.catalogs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (catalogs.any { !isServerRoot(it) }) return
         val config = AppConfig(
-            catalogs = catalogs,
             mocks = snapshot.mocks,
             usbDebugging = snapshot.usbDebugging,
+            autoActivation = snapshot.autoActivation,
         )
         try {
             ProductRuntime.updateConfig(config)
             syncedConfig = config
             mutableState.update { current ->
-                if (current.catalogs == snapshot.catalogs &&
-                    current.mocks == snapshot.mocks &&
-                    current.usbDebugging == snapshot.usbDebugging
-                ) {
+                val unchanged = current.mocks == snapshot.mocks &&
+                    current.usbDebugging == snapshot.usbDebugging &&
+                    current.autoActivation == snapshot.autoActivation
+                if (unchanged) {
                     current.copy(dirty = false, action = ActionState.Idle)
                 } else {
                     current
@@ -177,12 +148,4 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
     private companion object {
         const val SAVE_DEBOUNCE_MS = 400L
     }
-}
-
-/** The catalog setting is the server root ending in `/`; the App appends the manifest path. */
-internal fun isServerRoot(text: String): Boolean {
-    if (!text.endsWith('/')) return false
-    val url = text.toHttpUrlOrNull() ?: return false
-    if (url.scheme != "http" && url.scheme != "https") return false
-    return url.encodedPath == "/" && url.query == null && url.fragment == null
 }

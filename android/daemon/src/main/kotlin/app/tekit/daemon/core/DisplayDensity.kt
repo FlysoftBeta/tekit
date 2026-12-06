@@ -86,6 +86,13 @@ internal class DisplayDensity(private val scope: CoroutineScope) {
         state = State.Stable
     }
 
+    /** Drops any trial and the override, leaving the device's own density. */
+    suspend fun reset() = mutex.withLock {
+        (state as? State.Trial)?.timer?.cancel()
+        state = State.Stable
+        call { clearForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, Endpoints.USER_ID) }
+    }
+
     private suspend fun expire() = mutex.withLock {
         val trial = state as? State.Trial ?: return@withLock
         try {

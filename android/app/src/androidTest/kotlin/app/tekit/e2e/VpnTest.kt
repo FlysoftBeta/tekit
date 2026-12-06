@@ -29,7 +29,7 @@ import org.junit.Test
 import org.junit.runners.MethodSorters
 
 /**
- * Device-side network module: the VPN starts without any catalog, the MITM answers the network
+ * Device-side network module: the VPN starts from the product config, the MITM answers the network
  * status check, the app-list query is rejected without being recorded, the five mocks follow the
  * App's toggles, and the in-process passthrough listener falls back to a direct origin request
  * when no boot network exists.
@@ -37,18 +37,15 @@ import org.junit.runners.MethodSorters
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
 class VpnTest {
     @Test
-    fun vpn10ConfiguresTheProductWithoutCatalogs() = runBlocking {
-        val config = AppConfig(
-            catalogs = emptyList(),
-            mocks = MockToggles(),
-        )
+    fun vpn10SavesTheProductConfig() = runBlocking {
+        val config = AppConfig(mocks = MockToggles())
         AppStateStore(appContext).update { it.copy(config = config) }
-        assertEquals(emptyList<String>(), AppStateStore(appContext).read()?.config?.catalogs)
-        evidence("product config saved without catalogs")
+        assertEquals(config, AppStateStore(appContext).read()?.config)
+        evidence("product config saved")
     }
 
     @Test
-    fun vpn11StartsWithoutCatalog() = runBlocking {
+    fun vpn11StartsTheVpn() = runBlocking {
         assertNull("VpnService.prepare must require no consent dialog", VpnController.consentIntent(appContext))
         if (VpnController.state.value !is VpnState.Running) {
             if (withTimeoutOrNull(4_000) { running() } == null) {
@@ -58,7 +55,7 @@ class VpnTest {
             }
         }
         val live = running()
-        evidence("VPN Running without catalogs, MITM port ${live.mitmPort}")
+        evidence("VPN Running, MITM port ${live.mitmPort}")
     }
 
     @Test

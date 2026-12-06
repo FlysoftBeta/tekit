@@ -8,8 +8,8 @@ tekit 是一个 Android 设备管理与玩机工具箱：Jetpack Compose App、�
 
 | 组件 | 运行位置 | 身份 | 职责 |
 | --- | --- | --- | --- |
-| App | Android，应用 UID | 普通应用 | Compose UI、混合应用列表与 tekit 托管清单、网络页（metacubexd/GeckoView、mihomo 配置编辑、mock 开关与内核重载）、VPN/MITM 网络模块与进程内 passthrough、桌面隐藏响应重写、权限页与状态页、自更新入口、应用安装/卸载与 MDM 库 scope/启动 reconcile |
-| `teksystemd` | `app_process`，uid 1000 | 由工程模式 shell 启动，启动后迁出工程模式 App 的进程 cgroup | 系统侧决策中心：所有 Android 权限操作、App 桥、OEM 登录态读取、部署（tekboot）、运行期（tekdaemon）、MDM 编排、应用列表落库、自更新 |
+| App | Android，应用 UID | 普通应用 | Compose UI、tekit 托管应用列表、网络页（metacubexd/GeckoView、mihomo 配置编辑、mock 开关与内核重载）、VPN/MITM 网络模块与进程内 passthrough、桌面隐藏响应重写、权限页与状态页、自更新入口、应用安装/卸载与 MDM 库 scope/启动 reconcile、整体卸载入口 |
+| `teksystemd` | `app_process`，uid 1000 | 由工程模式 shell 启动，启动后迁出工程模式 App 的进程 cgroup | 系统侧决策中心：所有 Android 权限操作、App 桥、OEM 登录态读取、部署（tekboot）、运行期（tekdaemon）、MDM 编排、应用列表落库、自更新、整体卸载（`systemd.teardown`） |
 | `teksystemd` entry: `tekboot` | 同上 | 同上 | 部署期：网络校验、写 MDM、触发安装、启动 App、等待交接 |
 | `teksystemd` entry: `tekdaemon` | 同上 | 同上 | 运行期：无状态决策（状态在 App）、权限守卫、MDM/列表/更新服务 |
 | `tekrootd` | 静态 C，uid 0 | 由 teksystemd 经 `cmd_skt` 拉起，启动后迁出命令服务的进程 cgroup 并 `setsid()` 脱离其会话 | 唯一 root 锚点：长期驻留、控制 socket（只接受 uid 1000 的 teksystemd）、fork 子进程；**只做文件/DAC 工作** |
@@ -20,7 +20,6 @@ tekit 是一个 Android 设备管理与玩机工具箱：Jetpack Compose App、�
 | boot installer | host Node.js | — | 首次部署：推文件、写部署记录、启动 tekadbd、轮询状态 |
 | boot network | host Node.js | — | bootstrap 期间的 MDM mock/reject、Tekit 私有接口（无状态） |
 | VPN/MITM（appnetwork） | App 进程 | — | 整机 VPN；MDM mock/reject；`getHidingApps` 响应重写；MITM 上游优先经 bootnetwork passthrough；App 自己请求的进程内 passthrough 端口；本地 Tekit 私有 status |
-| catalog | host Node.js | — | 独立第三方应用源；可为空 |
 
 `tekmdmstored` / `tekmdmserviced` 是协议里的角色名；两者由 `tekrootd` fork 后 exec 同一静态二进制，
 没有单独修改进程名，`ps` 中显示为 `tekrootd`。
@@ -34,7 +33,7 @@ App ──Binder── tekdaemon(uid1000) ──同上── MDM 库 / 文件
 App ──VpnService── mihomo ── MITM（mock/reject/隐藏响应重写；passthrough 经 bootnetwork） / 进程内 passthrough 端口
 ```
 
-登录态由 teksystemd 从 OEM 登录 provider 现场读取（不缓存），用于应用列表查询；桌面隐藏不需要登录态。
+登录态由 teksystemd 从 OEM 登录 provider 现场读取（不缓存），用于更新系统应用；桌面隐藏不需要登录态。
 
 ## 权限归属
 
@@ -96,19 +95,27 @@ App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单�
 ## 权限门禁与守卫
 
 - 冷启动时权限页要求四项全绿才进入主界面：无障碍服务、AppOps `ACTIVATE_VPN`、always-on VPN 包、lockdown。
-- 进入主界面后运行状态由状态页表达：总览为工作中 / 状态异常（权限缺失、Daemon 未连接、rootd 缺失、VPN Failed/Stopped）；同页逐项列出权限检查、Daemon 激活入口和 VPN 启动。
+- 进入主界面后运行状态由状态页表达：运行状态卡为工作中 / 状态异常（权限缺失、Daemon 未连接、rootd 缺失、VPN Failed/Stopped）；异常时只为出问题的部分追加系统权限、激活 Daemon、VPN 卡片。
 - teksystemd 的 `PermissionGuard` 每 10 秒轮询并补齐四项权限，并在 `icon_blacklist` 里保持 `vpn` 以隐藏状态栏 VPN 图标；未解锁时不做修复。App 被 force-stop 后无障碍服务会被系统移除，轮询在下一次检查时恢复（≤10 秒）。guard 不使用 `registerReceiver`：teksystemd 的 system Context 不是经 AMS 注册的应用进程，Android 9 上注册接收器会抛 `SecurityException`。
-- directBootAware 组件在解锁前不执行激活/VPN/守卫流程。App 的两条后台轨道都在 `TekitApplication.onCreate`（任何后台入口创建进程都会经过它）武装，各自等 `ACTION_USER_UNLOCKED`：VPN 不受激活门禁，解锁后每次后台拉起都尝试 `startVpnIfReady`（前置不满足即空操作）；teksystemd 激活由 `ActivationMonitor` 事件驱动、仅在五门禁齐备时驱动一次，且本进程连过 daemon 后不自动重拉（见 [激活链路](assistant.md#app-侧自动激活策略)）。
+- directBootAware 组件在解锁前不执行激活/VPN/守卫流程。App 的两条后台轨道都在 `TekitApplication.onCreate`（任何后台入口创建进程都会经过它）武装，各自等 `ACTION_USER_UNLOCKED`：VPN 不受激活门禁，解锁后每次后台拉起都尝试 `startVpnIfReady`（前置不满足即空操作）；teksystemd 激活由 `ActivationMonitor` 事件驱动、仅在六门禁齐备时驱动一次，且本进程连过 daemon 后不自动重拉（见 [激活链路](assistant.md#app-侧自动激活策略)）。
 - 用户进入主界面后不暴露 VPN/always-on 等内部状态的编辑入口。
 
 ## 应用列表与桌面
 
-- 数据源：应用目录（catalog，可空，按包名取最高 versionCode）、App 自己维护的 `managedApps` 包名清单；本地 APK 选中即安装，不进入列表。**不读 MDM 数据库**，也不枚举其他已安装应用。
-- PackageManager 只用于查询 `managedApps` 里的包是否仍存在、实际安装版本、名称和图标；不存在的条目在刷新时清理。
-- 已安装且可用 versionCode 更高时同时显示“更新”和“卸载”；没有更高版本时只显示“卸载”。未托管的可用条目显示“安装”。
-- “更新应用列表”按钮：App 向 teksystemd 现场拉取 OEM 登录态（`userInfo.id`、`classInfo[0]` 的 `schoolId/id`），用编译进来的 OEM SDK 凭据构造 `queryApplicationByConditionV7` 请求（业务 `sign`/`timeStamp` 表单字段 + `S-Auth-*` 验签头），POST 到进程内 passthrough 端口；该端口有 bootnetwork 时走其 WebSocket `passthrough` 取真实源站响应，没有 bootnetwork 时由 App 网络模块直连源站，bootnetwork 存在但转发失败时报错、不回退直连。响应归一化后 gzip 上传给 tekdaemon，tekdaemon 返回按包名的增量计划；用户在确认对话框里勾选要应用的条目（黑名单包的条目默认不勾选、排在最后）后，tekdaemon 按所选条目写入（两个库各一个 SQLite 事务），保留 tekit 自己的条目与 `managedApps` 的条目，然后广播刷新。该操作不改变 App 的托管清单；没有可用登录态时提示无法查询。
-- 卸载按钮：从 MDM 移除记录、调用 `systemd.uninstall`（teksystemd 用 PackageManager 删除包），成功后从 `managedApps` 移除。
+- 数据源：App 自己维护的 `managedApps` 包名清单；本地 APK（“安装应用”或 `ACTION_VIEW`）选中即安装，成功后进入清单。**不读 MDM 数据库**，也不枚举其他已安装应用。
+- PackageManager 只用于查询 `managedApps` 里的包是否仍存在、实际安装版本、名称和图标；不存在的条目在回到前台或清单变化时清理。
+- “更新系统应用”按钮：App 向 teksystemd 现场拉取 OEM 登录态（`userInfo.id`、`classInfo[0]` 的 `schoolId/id`），用编译进来的 OEM SDK 凭据构造 `queryApplicationByConditionV7` 请求（业务 `sign`/`timeStamp` 表单字段 + `S-Auth-*` 验签头），POST 到进程内 passthrough 端口；该端口有 bootnetwork 时走其 WebSocket `passthrough` 取真实源站响应，没有 bootnetwork 时由 App 网络模块直连源站，bootnetwork 存在但转发失败时报错、不回退直连。响应归一化后 gzip 上传给 tekdaemon，tekdaemon 返回按包名的增量计划；用户在确认对话框里勾选要应用的条目（黑名单包的条目默认不勾选、排在最后）后，tekdaemon 按所选条目写入（两个库各一个 SQLite 事务），保留 tekit 自己的条目与 `managedApps` 的条目，然后广播刷新。该操作不改变 App 的托管清单；没有可用登录态时提示无法查询。
+- 行尾“卸载”：从 MDM 移除记录、调用 `systemd.uninstall`（teksystemd 用 PackageManager 删除包），成功后从 `managedApps` 移除。
 - 桌面隐藏：tekit 安装的 App 和 tekit 自身不在 OEM 桌面显示。appnetwork 的 MITM 在 `POST /mdm/getHidingApps` 返回前重写响应：取 `level` 最大的 `AppHideModel`，把 `managedApps`、`PendingInstalls` 与 `app.tekit` 加入它的 `appHide`（`hidingFlag=1`、`appName=""`）。安装开始时先把包名放进进程内 `PendingInstalls`，`managedApps` 持久化后移除，所以 package-added 触发的请求也能命中新包。桌面隐藏不依赖 launcher 数据库，也不需要登录态。
+
+## 整体卸载
+
+系统页“卸载”打开的对话框按当前状态列出完整方案（不可编辑，不能执行的步骤置灰并写明原因），确认后执行：
+
+- Daemon 已连接：`systemd.teardown` 依次卸载托管应用、清理两个 MDM 库（需要 rootd）、移除 MDM 策略覆盖与 `install_whitelist` 条目、恢复 Android 设置（无障碍、always-on、VPN 图标、assistant、最小宽度、USB 调试），期间停掉权限守卫。前四步全部成功后，teksystemd 回复 App，再删除 `/data/local/tmp/tekit`（需要 rootd）、让 tekrootd 退出、卸载 `app.tekit` 并退出；有失败时保留数据与 App，恢复守卫，可重试。
+- Daemon 未连接：只能手动卸载——依次对托管应用发 `ACTION_DELETE`，`app.tekit` 最后。
+
+细节见 [App](app.md#卸载)。
 
 ## network 模块
 
@@ -130,7 +137,7 @@ App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单�
 
 ```bash
 node build.js android   # APK（不含 native 二进制）
-node build.js boot      # catalog/network/installer Vite bundle
+node build.js boot      # network/installer Vite bundle
 node build.js update    # tekit-update.tar.zst（设备更新包）
 node build.js package   # tekit-update.tar.zst + host 包 tekit.tar.zst
 node build.js all
@@ -162,11 +169,10 @@ teksystemd 与 tekrootd 之间同一时刻只有一个请求在线（tekrootd �
 
 ## 文档索引
 
-- [App](app.md)：UI 导航（状态/应用/网络/系统）、权限页与状态页、应用列表/安装/更新/卸载、自更新。
+- [App](app.md)：UI 导航（状态/应用/网络/系统）、权限页与状态页、应用列表/安装/卸载、整体卸载、自更新。
 - [网络页](proxy.md)：metacubexd/GeckoView、mihomo 配置目录编辑、内核重载。
 - [引导安装](bootstrap.md)：installer、tekadbd、tekboot、deploy.json。
 - [MDM 接入与代理](mdm.md)：数据库、增量写、列表刷新、network。
-- [catalog](catalog.md)：manifest、APK 源。
 - [assistant](assistant.md)：assistant dock（最近任务、全部应用）、隐藏入口与激活可靠性。
 - [OkHttp](okhttp.md)：vendored 源码、移除的证书 blocklist、升级步骤。
 - [升级与迁移契约](upgrade.md)：自更新状态机、冻结契约、状态记录的版本迁移。

@@ -44,6 +44,15 @@ internal object UsbDebugging {
                 removePolicy(provider)
             }
         }
+        setAdb(enabled)
+    }
+
+    /** Deletes tekit's helper policy and leaves `adb_enabled` alone; part of uninstalling tekit. */
+    suspend fun removePolicy() {
+        withProvider { provider -> removePolicy(provider) }
+    }
+
+    suspend fun setAdb(enabled: Boolean) {
         // The MDM applies the policy asynchronously after the provider write, and while its
         // debugging restriction is still in place SettingsProvider refuses `adb_enabled=1`.
         // Re-assert until the value sticks; a later ensure retries if it does not.

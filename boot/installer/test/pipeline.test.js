@@ -53,9 +53,7 @@ const SYSTEMD_SCRIPT =
     '/system/bin --nice-name=teksystemd "$main" "$@"\n';
 
 const APP_CONFIG = {
-    catalogs: ['https://catalog.example/'],
-    download: { scheme: 'http', host: 'dl.example', pathPrefix: '/apk/' },
-    mitm: { certs: [{ hostPattern: '*.changyan.com', pem: 'PEM' }] },
+    autoActivation: false,
     mocks: { teaManage: false, userStrategy: true, devStrategy: true, wobSite: true, appSite: true },
 };
 
@@ -202,7 +200,7 @@ test('timeouts, poll interval and the starting status are fixed', () => {
     assert.equal(ADB_WAIT_TIMEOUT_SEC, 120);
     assert.equal(DEPLOY_TIMEOUT_SEC, 1800);
     assert.equal(DEPLOY_POLL_INTERVAL_MS, 1000);
-    assert.equal(DEPLOY_RECORD_VERSION, 1);
+    assert.equal(DEPLOY_RECORD_VERSION, 2);
     assert.equal(DEPLOY_STARTING_PHASE, 'starting');
     assert.equal(DEPLOY_STARTING_DETAIL, 'installer deployed');
 });
@@ -240,11 +238,11 @@ test('tekadbd is started detached from the pushed APK', () => {
 
 test('deployRecord is protocol.DeployRecord with the installer appConfig', () => {
     assert.deepEqual(deployRecord(APP_CONFIG, 1234), {
-        version: 1,
+        version: 2,
         deploy: { appConfig: APP_CONFIG },
         status: { phase: 'starting', detail: 'installer deployed', updatedAt: 1234 },
     });
-    assert.deepEqual(deployRecord({ catalogs: [] }, 0).deploy, { appConfig: { catalogs: [] } });
+    assert.deepEqual(deployRecord({ usbDebugging: true }, 0).deploy, { appConfig: { usbDebugging: true } });
 });
 
 test('createToken is 32 random lowercase hex characters', () => {

@@ -15,7 +15,6 @@ import androidx.core.app.ServiceCompat
 import app.tekit.mihomo.CoreOverrides
 import app.tekit.mihomo.MihomoCore
 import app.tekit.mihomo.MihomoException
-import app.tekit.mitm.ApkFiles
 import app.tekit.mitm.BuiltinMitm
 import app.tekit.mitm.CertEntry
 import app.tekit.mitm.CertSource
@@ -25,7 +24,6 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MockToggles
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
-import java.io.File
 import java.security.SecureRandom
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -105,11 +103,7 @@ class TekitVpnService : VpnService() {
                 throw RpcException(ErrorCode.INTERNAL, "the compiled MITM certificate is missing")
             }
             val appState = AppStateStore(this)
-            val apkDir = AppStateStore.apkDir(this)
-            val routes = BuiltinMitm.withApk(
-                Endpoints.DOWNLOAD_HOST,
-                Endpoints.DOWNLOAD_PATH_PREFIX,
-                ApkFiles { md5 -> File(apkDir, "$md5.apk").takeIf { it.isFile } },
+            val routes = BuiltinMitm.routes(
                 mocks = { readConfig(appState)?.mocks ?: MockToggles() },
                 mockBody = MockAssets.reader(this),
                 managedPackages = { readManagedPackages(appState) },

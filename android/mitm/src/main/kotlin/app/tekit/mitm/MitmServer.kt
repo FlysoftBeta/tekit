@@ -12,7 +12,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
-import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.IOException
 import java.io.OutputStream
@@ -363,8 +362,7 @@ class MitmServer @JvmOverloads constructor(
     ): OriginResponse {
         val relayed = relayedResponse(request, destination, path)
         if (relayed != null) {
-            val body = ByteArrayOutputStream().also { relayed.writeBodyTo(it) }.toByteArray()
-            return OriginResponse(relayed.status, relayed.headers, body)
+            return OriginResponse(relayed.status, relayed.headers, relayed.body)
         }
         val call = upstream.newCall(upstreamRequest(request, destination))
         if (!client.attach(call)) throw IOException("the MITM client is closed")

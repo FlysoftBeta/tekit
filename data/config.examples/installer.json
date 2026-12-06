@@ -1,6 +1,5 @@
 {
   "appConfig": {
-    "catalogs": [],
     "mocks": {
       "teaManage": true,
       "userStrategy": true,

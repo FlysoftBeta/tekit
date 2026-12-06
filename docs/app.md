@@ -8,7 +8,7 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 - `AssistantActivity` 注册 `android.intent.action.ASSIST`。
 - App 声明 `directBootAware`；任何后台入口（含 `BootReceiver` 收到 `BOOT_COMPLETED`）创建进程都经过 `TekitApplication.onCreate`，在那里武装两条后台轨道，各自**等用户解锁**（`UserManager.isUserUnlocked`，未解锁则等 `ACTION_USER_UNLOCKED`）：`StartupCoordinator` 按权限状态启动 VPN（不受激活门禁）；`ActivationMonitor` 事件驱动地自动激活 daemon，门禁与"本进程连过就不自动重拉"见 [激活链路](assistant.md#app-侧自动激活策略)。GeckoView 的子进程（`app.tekit:gpu…`、`:tab…`、`:crashhelper…`）也会创建 `TekitApplication`，`onCreate` 按 `Application.getProcessName()` 只在主进程启动 `ProductRuntime` 与两条后台轨道：子进程连不到 teksystemd，否则会在宽限期后驱动工程模式。
 - `TekitVpnService` 也是 directBootAware，但任何激活/VPN/权限流程都不在解锁前执行。
-- App 进程启动时 `ProductRuntime` 读取 device-protected 的 App 状态；OEM 登录态只在应用列表刷新时现场拉取。
+- App 进程启动时 `ProductRuntime` 读取 device-protected 的 App 状态；OEM 登录态只在更新系统应用时现场拉取。
 
 ## 权限与运行状态
 
@@ -21,12 +21,15 @@ App 是 Jetpack Compose 单 Activity 应用，minSdk 28，targetSdk 37。App 是
 
 teksystemd 已连接时以它的 `systemd.permissions` 快照为准；未连接时 App 自己读取。Android 12 起应用读不到隐藏的 `Settings.Secure` 键（`always_on_vpn_app`），这类项显示“App 无法读取，等 Daemon 确认”，不挡住权限页，只有确知未满足的项才挡。
 
-进入主界面后，权限变化不会把界面踢回权限页；状态页顶部的总览卡显示：
+进入主界面后，权限变化不会把界面踢回权限页。状态页最上面是“运行状态”卡：
 
-- **工作中**：四项权限满足、Daemon 已连接、rootd 存在、VPN 为 Starting/Running。
-- **状态异常**：其余情况。
+- **工作中**：四项权限满足、Daemon 已连接、rootd 存在、VPN 为 Starting/Running。此时只显示这一张卡。
+- **状态异常**：其余情况。卡内逐行列出系统权限（已满足/未满足）、Daemon（未连接/部分组件未运行/已连接）与 VPN 状态，下面只为出问题的部分追加修复卡：
+  - “系统权限”：未满足的项提供标准系统设置按钮；
+  - “激活 Daemon”（未连接时）：分三部分——Daemon 状态（已连接/未连接）；自动激活（“激活”按钮，无障碍服务未启用时不可用，激活进度与失败原因显示在这里）；手动启动（工程模式命令、“复制”与“打开工程模式”按钮）；
+  - “VPN”：状态与失败原因，Stopped/Failed 时可启动。
 
-总览卡下面逐项列出状态及修复入口：四项权限（未满足的项提供标准系统设置按钮）、Daemon（UID/pid、rootd 与 helper 数；未连接时显示激活进度与“启用无障碍”/“开始激活”按钮）、VPN（状态与失败原因；Stopped/Failed 时可启动）、手动启动命令。宽屏时分两列：左列总览与权限，右列 Daemon、VPN 与手动启动。权限检查期间调用 `systemd.repairPermissions`，仍不满足的项显示状态。
+状态全部自动更新，没有手动刷新：权限每 5 秒重查，期间调用 `systemd.repairPermissions`（限频），Daemon 与 VPN 状态随连接与服务状态变化。App 界面里不出现内部进程名，统一称 Daemon。
 
 权限守卫由 teksystemd 每 10 秒轮询补齐，同时把 `vpn` 加进 SystemUI 的 `Settings.Secure` `icon_blacklist` 以隐藏状态栏 VPN 图标（设置不存在时先补上 SystemUI 默认的 `rotate,headset`；这一项不属于四项权限，不进权限页）；App 被 force-stop 后无障碍服务会被系统移除，轮询在下一次检查时恢复（≤10 秒）。guard 不使用 `registerReceiver`：teksystemd 的 system Context 不是经 AMS 注册的应用进程，Android 9 上注册接收器会抛 `SecurityException`。
 
@@ -38,50 +41,38 @@ teksystemd 已连接时以它的 `systemd.permissions` 快照为准；未连接�
 
 | 栏 | 内容 | 顶栏动作 |
 | --- | --- | --- |
-| 状态 | 总览、四项权限、Daemon 与激活、VPN、手动启动 | — |
-| 应用 | 混合显示应用目录和 tekit 已安装应用；“更新应用列表”按钮与刷新状态行 | 应用目录（对话框）、`+` 用 FilePicker 选本地 APK 并立即安装 |
-| 网络 | metacubexd | 网络 Mock（对话框）、编辑配置、重新加载内核 |
-| 系统 | USB 调试、最小宽度、从文件更新（含当前版本）、助手入口 | — |
+| 状态 | 运行状态；异常时追加系统权限、激活 Daemon、VPN 卡片 | — |
+| 应用 | tekit 安装的应用列表 | “更新系统应用”、“安装应用”（FilePicker 选本地 APK 并立即安装）；Daemon 未连接时隐藏 |
+| 网络 | metacubexd | 网络 Mock（对话框）、编辑配置；“重新加载内核”只在 VPN Running 时显示 |
+| 系统 | 高级系统设置、激活、更新与卸载三个分区 | — |
 
 - 竖屏：底部 `NavigationBar`；横屏：Material3 `NavigationRail` 固定在最左边，内容区在右侧。
 - 系统栏透明（edge-to-edge）：内容按系统栏 inset 留白，`NavigationBar` / `NavigationRail` 的容器背景延伸到状态栏与系统导航栏下方。
 - 唯一的全屏详情是配置编辑器：横屏时显示在内容区、导航栏保留；竖屏时占满屏幕。它自带顶栏、返回处理和未保存确认。
-- 应用目录与网络 Mock 对话框、系统页的 USB 调试开关编辑同一份 `AppConfig`（`ConfigViewModel`，每个 Activity 一个实例），修改后自动保存到 `AppState.config`（400 ms 合并连续输入），保存失败显示在对应对话框或卡片内。
+- 网络 Mock 对话框与系统页的开关编辑同一份 `AppConfig`（`ConfigViewModel`，每个 Activity 一个实例），修改后自动保存到 `AppState.config`（400 ms 合并连续输入），保存失败显示在对应对话框或页面顶部。
+- 当前状态下读不到的信息和用不了的功能直接隐藏（例如 Daemon 未连接时的安装、卸载、最小宽度、安装更新包）；只存进 `AppConfig` 的开关不依赖 Daemon，始终可用；网络页的 Mock 与配置编辑不依赖 VPN。
 
 各栏不提供 VPN、always-on 等内部状态的编辑入口；网络页只编辑 mihomo 配置、mock 开关并重载内核。
 
 ## 应用列表
 
-应用页的行是以下集合的并集，**不扫描系统里其他已安装应用**：
+应用页只列出 App 自己维护的 tekit 安装清单（`AppState.managedApps`，包名列表），**不扫描系统里其他已安装应用**，也不列 `app.tekit` 自己。名称、图标和版本对这些包查询 PackageManager。
 
-- 应用目录（`AppConfig.catalogs`，每项是以 `/` 结尾的服务器根地址，可为空；按 packageName 取最高 versionCode）。
-- App 自己维护的 tekit 安装清单（`AppState.managedApps`，包名列表）。
+列表是紧凑的一行一个应用：图标、名称、版本（`versionName (versionCode)`）；Daemon 已连接时行尾有红色“卸载”，进行中的包显示进度。安装、卸载、更新系统应用的结果显示在列表顶部的消息条里，直到用户关闭。
 
-已安装状态、名称、图标和版本只对 `managedApps` 里的包查询 PackageManager。非托管包即使系统里已安装，也不作为已安装行显示。
+`managedApps` 在 `ON_RESUME`、清单变化、安装/卸载完成后按 PackageManager 校正：`NameNotFoundException` 的包从清单中删除并持久化，其他入口卸载造成的 hanging 条目不会保留。正在安装/卸载的包跳过校正。
 
-每行显示名称、包名、已安装版本、可用版本；动作：
+安装（顶栏“安装应用”或 APK `ACTION_VIEW`）：
 
-| 状态 | 按钮 |
-| --- | --- |
-| 非托管、有可用来源 | 安装 |
-| 已由 tekit 安装，可用 versionCode 更高 | 更新、卸载 |
-| 已由 tekit 安装，没有更高可用版本 | 卸载 |
-
-更新是可选的独立按钮，不会强制更新；卸载随时可用。可用版本取应用目录中同包名的最高 versionCode。
-
-`managedApps` 会在每次列表刷新、`ON_RESUME`、安装/卸载完成后按 PackageManager 校正：`NameNotFoundException` 的包从清单中删除并持久化，其他入口卸载造成的 hanging 条目不会保留。正在安装/更新/卸载的包跳过校正。
-
-安装/更新：
-
-1. 应用目录条目下载到 App 私有目录（device-protected `files/apps/<md5>.apk`，MITM 从这里供 APK），校验 size/md5；本地 APK（`+` 或 `ACTION_VIEW`）复制到 `cache/local-apk` 临时文件并解析包名、版本与签名，无签名直接报错；
+1. 本地 APK 复制到 `cache/local-apk` 临时文件并解析包名、版本与签名，无签名直接报错；
 2. 调 `mdmInstall` 之前：包名写入 `AppState.mdmScope` 持久化（改库前落盘，崩溃后由启动 reconcile 清理），并放进进程内 `PendingInstalls`（桌面隐藏）；
 3. 复制到 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`，调 `systemd.mdmInstall`（载荷 = 该包的 `MdmApp` 行 + APK 路径）：teksystemd 写两库该行（`APP_TYPE=2`、`SHOW_HIDING=1`、借用展示字段）并 commit、在 store 的 `HIDE_APP_DB` 隐藏该包 → 把该包加入 `install_whitelist`（`Settings.Global`）→ 发 MDM 白名单刷新广播并固定等待 2s → 以系统 UID 开 `PackageInstaller` 会话（installer=`com.android.packageinstaller`），把本地 APK 作为只读 fd 写入会话并 commit，结果经本地 `IIntentSender` 读回、再确认 `PackageManager` 版本，**超时 5 分钟**；
 4. 成功后 `managedApps` 加入该包，`PendingInstalls` 移除该包；
 5. 失败不删行：超时的安装仍可能迟到完成，删行会连整机白名单条目一起删掉，该包留在 `scope` 由下次启动 reconcile 清理。
 
-本地 APK 的临时文件在安装结束（成功或失败）后立即删除，不留副本；安装后它作为托管应用出现在列表里，同包名已托管时按更新处理。teksystemd 未连接时直接报错，不暂存。
+临时文件在安装结束（成功或失败）后立即删除，不留副本；同包名已托管时按更新处理，沿用已安装的名称。行里的 `DOWNLOAD_URL` 是编译进包的占位地址，安装不经过下载。
 
-卸载：
+卸载（行尾“卸载”，确认后）：
 
 1. `systemd.mdmRemove` 从两个库删除记录（单包 applydelta）；
 2. `systemd.uninstall` 由 teksystemd 通过 PackageManager 删除包；
@@ -100,17 +91,9 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
 - 注入的包名是 `AppState.managedApps`、进程内 `PendingInstalls` 和 `app.tekit`。`PendingInstalls` 在安装调用发出前加入，`managedApps` 持久化后移除，覆盖 OEM 客户端在 package-added 时发起的请求。
 - 隐藏只依赖这次响应重写；launcher 数据库与登录态都不参与。VPN/MITM 未运行时响应原样通过。
 
-## 应用目录
+## 更新系统应用
 
-- 应用页顶栏的“应用目录”对话框每行填一个服务器根地址，必须以 `/` 结尾。
-- 不是以 `/` 结尾的服务器根地址时输入框标红，存在无效地址期间不写入配置。
-- App 固定追加 `api/v1/manifest`，不识别完整 manifest 地址，也不做 URL 归一化。
-- 地址只允许 http/https；读取失败时在应用页显示 server status、URL 和响应摘要。
-- 应用目录不是独立页面，它的可用应用直接混在应用页列表中。
-
-## 更新应用列表
-
-按钮（不是开关）：
+应用页顶栏的“更新系统应用”按钮：
 
 1. App 调 `systemd.iflyLogin` 拉取登录态；没有有效登录态时直接显示错误（无法构造 MDM 请求）；登录文件不是预期形状的 JSON 时 teksystemd 返回 `PROTOCOL` 与解析原因。App 状态（`managedApps`）尚未加载时同样直接显示错误。
 2. App 用编译进来的 OEM SDK 凭据与登录态构造 `queryApplicationByConditionV7`（参数 JSON、业务 `sign`/`timeStamp`、`S-Auth-*` 头；不带 `packageNames`，它是服务端过滤条件），以 `PassthroughRequest` 帧发给 App 进程内的专用 passthrough 端口：
@@ -132,12 +115,39 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
 
 ## 系统页
 
-- “启用 USB 调试”开关：保存为 `AppConfig.usbDebugging`。App 在 daemon 连接后与开关变化时调 `systemd.setUsbDebugging`，由 teksystemd 把 MDM 的 helper 设备策略与 `adb_enabled` 对齐；设备侧行为见 [MDM](mdm.md#usb-调试adb)。
-- “最小宽度”滑块：70%–150%，步进 5%，100% 是设备默认值；最小宽度与密度成反比，目标密度 = 基准密度 × 100 / 百分比。当前值直接由系统密度算出，App 只保存基准 `AppState.displayBaseDensity`。
-  - 基准由 teksystemd 测量：每次安装 tekit 之前（tekboot 与自更新）执行等同 `wm density reset` 的重置，读出密度，再恢复原来的覆盖值。结果留在该进程内存里，App 连上后用 `systemd.displayBaseline` 取走保存；App 从未存过基准时让 teksystemd 当场测量。
-  - 松手后调 `systemd.displayTry` 试用新密度，弹出 10 秒倒计时对话框：“确认”（`systemd.displayConfirm`）保留，点空白处或返回键（`systemd.displayCancel`）立即恢复，超时自动恢复。试用与超时归 teksystemd（`DisplayDensity`），App 界面不可用或进程退出时也会恢复；倒计时只是显示。保留的值由系统窗口管理器持久化，等于设备默认密度时清除覆盖。
-- “从文件更新”：显示当前 versionName/versionCode；用自写 FilePicker 选择 `tar.zst`，App 内解包校验后分块上传给 teksystemd。
-- “助手”：打开 `AssistantActivity`（最近任务与应用抽屉）。
+系统设置式的紧凑行，分三个分区；需要 Daemon 的行在未连接时隐藏，没有说明文字。
+
+- **高级系统设置**
+  - “USB 调试”开关：保存为 `AppConfig.usbDebugging`，不依赖 Daemon。App 在 daemon 连接后与开关变化时调 `systemd.setUsbDebugging`，由 teksystemd 把 MDM 的 helper 设备策略与 `adb_enabled` 对齐；设备侧行为见 [MDM](mdm.md#usb-调试adb)。
+  - “最小宽度”（Daemon 已连接且有基准时显示）：当前百分比 + 滑块，70%–150%，步进 5%，100% 是设备默认值；最小宽度与密度成反比，目标密度 = 基准密度 × 100 / 百分比。当前值直接由系统密度算出，App 只保存基准 `AppState.displayBaseDensity`。
+    - 基准由 teksystemd 测量：每次安装 tekit 之前（tekboot 与自更新）执行等同 `wm density reset` 的重置，读出密度，再恢复原来的覆盖值。结果留在该进程内存里，App 连上后用 `systemd.displayBaseline` 取走保存；App 从未存过基准时让 teksystemd 当场测量。
+    - 松手后调 `systemd.displayTry` 试用新密度，弹出 10 秒倒计时对话框：“确认”（`systemd.displayConfirm`）保留，点空白处或返回键（`systemd.displayCancel`）立即恢复，超时自动恢复。试用与超时归 teksystemd（`DisplayDensity`），App 界面不可用或进程退出时也会恢复；倒计时只是显示。保留的值由系统窗口管理器持久化，等于设备默认密度时清除覆盖。
+  - “助手”：打开 `AssistantActivity`（最近任务与应用抽屉）。
+- **激活**
+  - “允许自动激活”复选框：保存为 `AppConfig.autoActivation`（默认 `true`）。关闭后 `ActivationMonitor` 不再自动驱动工程模式，状态页的“激活”按钮仍可手动使用；见 [激活链路](assistant.md#app-侧自动激活策略)。
+- **更新与卸载**
+  - “当前版本”：versionName (versionCode)。
+  - “安装更新包”（Daemon 已连接时显示）：用自写 FilePicker 选择 `tar.zst`，App 内解包校验后分块上传给 teksystemd；更新进度显示在这一行。
+  - “卸载”（红色）：打开卸载对话框，见 [卸载](#卸载)。
+
+## 卸载
+
+卸载对话框按当前状态给出可行的最优方案，**完整列出所有步骤**：能执行的打勾，不能执行的置灰并写明原因。方案不能编辑，用户确认后整体执行。
+
+Daemon 已连接时，方案是 `systemd.teardown` 的六步（按顺序）：
+
+| 步骤 | 内容 | 前提 |
+| --- | --- | --- |
+| `uninstall_apps` | 卸载 `managedApps` 里的应用（未安装的跳过） | — |
+| `mdm_databases` | 两个 MDM 库里删除这些包与 `app.tekit` 的行并取消隐藏 | rootd |
+| `mdm_policy` | 移除 tekit 写入的 USB 调试策略覆盖；从 `install_whitelist` 去掉这些包与 `app.tekit` | — |
+| `system` | 恢复 Android 设置：移除无障碍服务、关闭 always-on lockdown 并清除 always-on 包（仅当它是 tekit）、取消隐藏 VPN 图标、清除 assistant（仅当它是 tekit）、恢复默认最小宽度、关闭 USB 调试 | — |
+| `daemon_data` | 删除 `/data/local/tmp/tekit` | rootd |
+| `uninstall_self` | 卸载 `app.tekit` | — |
+
+teksystemd 执行期间先停掉权限守卫，避免它把设置写回去；自更新进行中时拒绝。前四步立即执行，逐步收集失败（`TeardownResult.failures`，每项带 `RpcError`），一步失败不影响后面的步骤。全部成功时 teksystemd 先回复，然后等 1 秒、经 rootd 删除部署目录、让 rootd 退出、卸载 `app.tekit`、广播 MDM 刷新并退出进程；App 显示“正在完成”，随后被系统卸载。有失败时不做删除数据与卸载自身，恢复权限守卫，对话框列出失败项并可重试。
+
+Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载”：依次对 `managedApps` 里的每个包发 `ACTION_DELETE`（系统卸载确认界面），`app.tekit` 放在最后。用户在系统界面取消任何一个，队列继续下一个；`app.tekit` 被卸载后 App 进程结束，卸载未发生时对话框提示并可重试。这条路径无法恢复 MDM 库、策略与 Android 设置。
 
 ## 网络页
 
@@ -145,18 +155,17 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
 - 右上角：
   - “编辑配置”打开配置编辑器；
   - “重新加载内核”只在 VPN `Running` 时可用，作用于正在运行的 mihomo 内核，不重建 VPN。
-- 配置编辑器根目录是 device-protected `files/mihomo`。文件树显示 `profile.yaml` 和用户自己的规则/provider 文件，隐藏 mihomo 生成的 `ui/`、`cache.db`、`.cache`、隐藏文件和临时文件。左侧树、右侧等宽字体编辑器；支持新建文件/文件夹、重命名、删除、刷新和保存。保存使用原子写入；`profile.yaml` 保存后调用 mihomo 校验，无效时显示原因但保留文件内容。
+- 配置编辑器根目录是 device-protected `files/mihomo`。文件树显示 `profile.yaml` 和用户自己的规则/provider 文件，隐藏 mihomo 生成的 `ui/`、`cache.db`、`.cache`、隐藏文件和临时文件。左侧树、右侧等宽字体编辑器；支持新建文件/文件夹、重命名、删除和保存，回到前台时重新读取文件树。保存使用原子写入；`profile.yaml` 保存后调用 mihomo 校验，无效时显示原因但保留文件内容。
 - 内核重载由 `VpnController` 的 `ACTION_RELOAD` 触发；`TekitVpnService` 重新读取 `profile.yaml`，用原来的 `CoreOverrides`（同一个 TUN fd、controller、secret、MITM 端口）调用 `MihomoCore.start`。失败时旧内核继续运行，错误显示在网络页。
 - GeckoView 只在 debug 构建带 x86_64，release 构建带 arm64-v8a；native 库压缩打包，避免更新包过大。详细实现见 [网络页](proxy.md)。
 
 ## 配置与状态
 
-- 唯一状态文件：device-protected `files/app-state.json`，严格 JSON，version=5：
+- 唯一状态文件：device-protected `files/app-state.json`，严格 JSON，version=6：
   ```json
   {
-    "version": 5,
+    "version": 6,
     "config": {
-      "catalogs": ["http://192.168.1.2:8080/"],
       "mocks": {
         "teaManage": true,
         "userStrategy": true,
@@ -164,7 +173,8 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
         "wobSite": true,
         "appSite": true
       },
-      "usbDebugging": false
+      "usbDebugging": false,
+      "autoActivation": true
     },
     "managedApps": ["com.example.app"],
     "appListBlocklist": ["com.example.ignored"],
@@ -172,10 +182,11 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
     "displayBaseDensity": 240
   }
   ```
-- `config.usbDebugging` 是 USB 调试开关，version 3 升级时补 `false`；开关本身由 App 持久化，设备侧由 `systemd.setUsbDebugging` 对齐（见 [设置](#设置)）。
+- `config.usbDebugging` 是 USB 调试开关，version 3 升级时补 `false`；开关本身由 App 持久化，设备侧由 `systemd.setUsbDebugging` 对齐（见 [系统页](#系统页)）。
+- `config.autoActivation` 是“允许自动激活”，version 6 升级时补 `true`。
 - `appListBlocklist` 是应用列表黑名单：这些包的同步变更在确认对话框里默认不勾选、排在最后；只在“管理黑名单”里修改。version 1 升级时补空数组。
 - `mdmScope` 是 tekit 在两个 OEM MDM 库拥有（或正在安装）行的包名集合，是 `managedApps` 的超集：安装前先写入、改库后崩溃时由启动 reconcile 据它清理未交付的行，卸载后移除；稳态下等于 `managedApps`。不含 `app.tekit`（self 行单独断言、永不删除）。version 2 升级时补空数组。详见 [MDM](mdm.md#scope-与三种写入)。
-- `displayBaseDensity` 是没有覆盖时的显示密度，测量前为 `null`；version 4 升级时补 `null`（见 [设置](#设置)）。
+- `displayBaseDensity` 是没有覆盖时的显示密度，测量前为 `null`；version 4 升级时补 `null`（见 [系统页](#系统页)）。
 - `config` 在 App 采纳 deploy 配置或修改设置前可以是 `null`。
 - `ProductRuntime` 是唯一读写者；配置保存、`managedApps` 与 `mdmScope` 更新通过同一个读-改-写流程，互不覆盖。
 - 一个进程内的所有 `AppStateStore` 实例共用一把锁。格式升级、备份与无法解码时的处理见 [升级与迁移契约](upgrade.md)：旧版本升级前原文备份到 `files/backup/app-state.json.v<N>`；无法解码的文件移到 `files/backup/app-state.json.corrupt-<ts>`，App 从空状态开始。
@@ -190,11 +201,11 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
 - 流程：打开工程模式 Activity → DEBUG&LOG → Adb Shell → 输入 `sh /data/local/tmp/tekit/current/teksystemd daemon`（回读校验、失败重试）→ START → Home。首个命令行的按钮显示 `END` 时先点它结束仍在运行的命令，再输入并点 `START`。
 - 全程用无障碍白色 overlay（`TYPE_ACCESSIBILITY_OVERLAY`）遮住工程模式 UI。拉起工程模式 Activity 前先加 overlay，并把 `startActivity` 投递到 overlay 画出首帧之后执行、Activity 带 `FLAG_ACTIVITY_NO_ANIMATION`，保证白盖先上屏、工程模式不闪现；注入点击时临时置 `FLAG_NOT_TOUCHABLE` 放行触摸，点完一拍后再挡回。连点 10 次可手动撤掉 overlay（卡死逃生）。
 - 激活成功（daemon 连上）后，仍在白盖下经系统 recents 关闭工程模式任务（`systemd.recentTasks` 找到 `com.sprd.engineermode` 的 task，`systemd.taskRemove` 即 removeTask / 划卡，非 force-stop），再撤掉 overlay，用户回到原界面；关闭失败只记日志，不影响激活结果。
-- 失败步骤与错误显示在状态页的 Daemon 卡片。
+- 激活进度、失败步骤与错误显示在状态页“激活 Daemon”卡片的自动激活部分。
 
 ## 文件选择
 
-所有用户选择文件的地方都用 App 自写的 `FilePickerDialog`（应用页安装本地 APK、系统页选择更新包），不依赖系统 DocumentsUI。目标机是 Android 9，使用运行时 `READ_EXTERNAL_STORAGE` 直接浏览 `/sdcard`，默认从 Download 开始；没有更高版本的存储访问分支。
+所有用户选择文件的地方都用 App 自写的 `FilePickerDialog`（应用页安装应用、系统页安装更新包），不依赖系统 DocumentsUI。目标机是 Android 9，使用运行时 `READ_EXTERNAL_STORAGE` 直接浏览 `/sdcard`，默认从 Download 开始；没有更高版本的存储访问分支。
 
 ## 自更新
 
@@ -208,5 +219,4 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
 ## 错误显示
 
 - RPC 错误使用 `ErrorCode` 与 `message`。
-- Server HTTP 错误显示 status、URL 和响应摘要。
-- 应用/配置/更新失败在对应控件内显示，不使用全局阻塞对话框。
+- 应用/配置/更新失败在对应页面的消息条或行内显示，不使用全局阻塞对话框。

@@ -160,12 +160,12 @@ internal fun OutputStream.writeResponse(response: MitmResponse, method: String, 
     val status = response.status
     val headers = response.headers.endToEnd().withoutLength()
     val framed = if (carriesResponseLength(status) && status != 304) {
-        headers + ("Content-Length" to response.bodyLength.toString())
+        headers + ("Content-Length" to response.body.size.toString())
     } else {
         headers
     }
     writeHead(status, reason(status), framed, close)
-    if (hasResponseBody(method, status)) response.writeBodyTo(this)
+    if (hasResponseBody(method, status)) write(response.body)
     flush()
 }
 

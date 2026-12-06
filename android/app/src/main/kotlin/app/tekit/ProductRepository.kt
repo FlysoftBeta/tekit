@@ -2,68 +2,25 @@ package app.tekit
 
 import android.app.Application
 import app.tekit.protocol.Endpoints
-import app.tekit.protocol.AppConfig
-import app.tekit.protocol.Catalog
-import app.tekit.protocol.CatalogApp
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.MdmApp
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PackageParams
 import app.tekit.protocol.RpcException
-import app.tekit.protocol.WireJson
-import app.tekit.protocol.describe
-import app.tekit.vpn.AppStateStore
-import java.io.File
-import java.io.IOException
-import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlinx.serialization.KSerializer
-import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
 
-/** Server and daemon calls the App's product screens need. All failures are [RpcException]. */
-internal class ProductRepository(private val application: Application) {
+/** Daemon calls behind the Apps screen. All failures are [RpcException]. */
+internal class ProductRepository(application: Application) {
     private val installer = MdmInstaller(application)
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
-
-    suspend fun catalog(config: AppConfig): List<CatalogApp> = withContext(Dispatchers.IO) {
-        val merged = LinkedHashMap<String, CatalogApp>()
-        for (base in config.catalogs) {
-            val catalog = getJson(manifestUrl(base), Catalog.serializer())
-            for (app in catalog.apps) {
-                val tagged = app.copy(source = app.source ?: catalog.name ?: base)
-                val current = merged[app.packageName]
-                if (current == null || tagged.versionCode > current.versionCode) {
-                    merged[app.packageName] = tagged
-                }
-            }
-        }
-        merged.values.sortedBy { it.name.lowercase() }
-    }
-
-    /**
-     * Downloads the catalog APK and installs it. Downloading first keeps a network failure from
-     * leaving a half-installed MDM row behind.
-     */
-    suspend fun install(available: AvailableApp, displayName: String? = null) {
-        installApk(available, fetchApk(available), displayName)
-    }
 
     /**
      * Installs [apk] through teksystemd, which writes the MDM row to both databases and installs the
-     * package in one call. The caller claims the package in the App's MDM scope before
-     * this, so a failure leaves the row for the next startup reconcile to clean up — there is no
-     * row cleanup here, because a timed-out install can still complete and removing the row would
-     * also drop the whitelist entry.
+     * package in one call. The caller claims the package in the App's MDM scope before this, so a
+     * failure leaves the row for the next startup reconcile to clean up — there is no row cleanup
+     * here, because a timed-out install can still complete and removing the row would also drop the
+     * whitelist entry.
      */
-    suspend fun installApk(available: AvailableApp, apk: File, displayName: String? = null) {
-        installer.install(apk, available.toMdmApp(displayName), available.md5)
+    suspend fun install(apk: LocalApk, displayName: String?) {
+        installer.install(apk.file, apk.toMdmApp(displayName), apk.md5)
     }
 
     /** Removes the MDM row from both databases and uninstalls the package; teksystemd refreshes the whitelist. */
@@ -72,113 +29,21 @@ internal class ProductRepository(private val application: Application) {
         SystemdConnection.call(Methods.SystemdUninstall, PackageParams(packageName))
     }
 
-    /** Returns the cached or freshly downloaded APK for a catalog entry. */
-    suspend fun fetchApk(available: AvailableApp): File = withContext(Dispatchers.IO) {
-        val directory = AppStateStore.apkDir(application)
-        directory.mkdirs()
-        val target = directory.resolve("${available.md5}.apk")
-        if (target.isFile && target.length() == available.size) {
-            val existing = try {
-                md5Hex(target)
-            } catch (failure: IOException) {
-                null
-            }
-            if (existing == available.md5) return@withContext target
-        }
-
-        val url = available.downloadUrl
-            ?: Endpoints.downloadUrl(available.md5)
-        val httpUrl = try {
-            url.toHttpUrl()
-        } catch (failure: IllegalArgumentException) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "invalid download URL $url: ${failure.describe()}", failure)
-        }
-        val temp = directory.resolve("${available.md5}.apk.tmp")
-        try {
-            val request = Request.Builder().url(httpUrl).build()
-            http.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) throw httpError(response, request.url.toString())
-                temp.outputStream().use { output -> response.body.byteStream().copyTo(output) }
-            }
-            val actual = md5Hex(temp)
-            if (actual != available.md5) {
-                throw RpcException(
-                    ErrorCode.IO_ERROR,
-                    "APK MD5 mismatch: server says ${available.md5}, downloaded $actual",
-                )
-            }
-            if (available.size > 0 && temp.length() != available.size) {
-                throw RpcException(
-                    ErrorCode.IO_ERROR,
-                    "APK size mismatch: expected ${available.size}, got ${temp.length()}",
-                )
-            }
-            if (!temp.renameTo(target)) {
-                target.delete()
-                if (!temp.renameTo(target)) {
-                    throw RpcException(ErrorCode.IO_ERROR, "could not move the APK into ${target.parent}")
-                }
-            }
-        } catch (failure: IOException) {
-            throw RpcException(ErrorCode.IO_ERROR, "could not download ${available.packageName}: ${failure.describe()}", failure)
-        } finally {
-            temp.delete()
-        }
-        target
-    }
-
-    /**
-     * The catalog setting is the server root ending in `/`; the manifest path is fixed. No URL
-     * guessing: an entry that does not end in `/` or is not http(s) is a configuration error.
-     */
-    private fun manifestUrl(base: String): HttpUrl {
-        if (!base.endsWith('/')) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "应用目录地址必须以 / 结尾：$base")
-        }
-        return try {
-            (base + MANIFEST_PATH).toHttpUrl()
-        } catch (failure: IllegalArgumentException) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "无效的应用目录地址：$base", failure)
-        }
-    }
-
-    private suspend fun <T> getJson(url: HttpUrl, serializer: KSerializer<T>): T {
-        val request = Request.Builder().url(url).build()
-        return executeJson(request, serializer)
-    }
-
-    private suspend fun <T> executeJson(request: Request, serializer: KSerializer<T>): T = withContext(Dispatchers.IO) {
-        val text = try {
-            http.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) throw httpError(response, request.url.toString())
-                response.body.string()
-            }
-        } catch (failure: IOException) {
-            throw RpcException(ErrorCode.IO_ERROR, "server request failed: ${failure.describe()}", failure)
-        }
-        try {
-            WireJson.json.decodeFromString(serializer, text)
-        } catch (failure: IllegalArgumentException) {
-            throw RpcException(ErrorCode.PROTOCOL, "invalid server JSON: ${failure.describe()}", failure)
-        }
-    }
-
-    private fun httpError(response: Response, url: String): RpcException {
-        val code = when (response.code) {
-            400 -> ErrorCode.BAD_REQUEST
-            401, 403 -> ErrorCode.PERMISSION_DENIED
-            404 -> ErrorCode.NOT_FOUND
-            else -> ErrorCode.IO_ERROR
-        }
-        val detail = try {
-            response.body.string().take(300)
-        } catch (failure: IOException) {
-            null
-        }
-        return RpcException(code, "server answered ${response.code} for $url${detail?.let { ": $it" }.orEmpty()}")
-    }
-
-    private companion object {
-        const val MANIFEST_PATH = "api/v1/manifest"
+    /** The row teksystemd writes for a local APK; [displayName] keeps an installed app's label on update. */
+    private fun LocalApk.toMdmApp(displayName: String?): MdmApp {
+        val signature = signature
+            ?: throw RpcException(ErrorCode.BAD_REQUEST, "APK $packageName has no readable signature")
+        return MdmApp(
+            appId = 0,
+            name = displayName?.takeIf { it.isNotBlank() } ?: name,
+            packageName = packageName,
+            downloadUrl = Endpoints.downloadUrl(md5),
+            versionCode = versionCode,
+            versionName = versionName,
+            size = size,
+            rating = 0,
+            signature = signature,
+            md5 = md5,
+        )
     }
 }

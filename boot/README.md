@@ -1,10 +1,9 @@
 # boot
 
-tekit 的 host 侧：三个独立 Node.js 项目，pnpm workspace 管理。发布包只需要目标机有 Node.js，不需要安装依赖。
+tekit 的 host 侧：两个独立 Node.js 项目，pnpm workspace 管理。发布包只需要目标机有 Node.js，不需要安装依赖。
 
 ```text
 boot/
-  catalog/     独立应用源：manifest + 第三方 APK
   network/     bootstrap 期间的 MDM 云端接口 mock / V7 拒绝 + TLS 私有状态/转发 API
   installer/   adb 首次部署：解压 update 包、推送 tekrootd/teksystemd/APK、启动 tekadbd、写部署记录
   scripts/     Vite、证书/ mock 数据注入、测试入口
@@ -13,18 +12,8 @@ boot/
 
 ## 配置
 
-三个模块只读 `data/config/<module>.json`，不接受命令行参数；catalog/network 的配置会做字段校验，
+两个模块只读 `data/config/<module>.json`，不接受命令行参数；network 的配置会做字段校验，
 installer 的 `appConfig` 原样透传，由设备侧按 `protocol.AppConfig` 校验。
-
-### catalog
-
-```json
-// data/config/catalog.json
-{
-  "listen": { "host": "0.0.0.0", "port": 8080 },
-  "publicUrl": "http://192.168.110.42:8080"
-}
-```
 
 ### network
 
@@ -65,29 +54,25 @@ installer 的 `appConfig` 原样透传，由设备侧按 `protocol.AppConfig` �
 // data/config/installer.json
 {
   "appConfig": {
-    "catalogs": [],
     "mocks": { "teaManage": true, "userStrategy": true, "devStrategy": true, "wobSite": true, "appSite": true }
   }
 }
 ```
 
-`appConfig` 会原样写进设备 `state/deploy.json` 的 `deploy` 段（`protocol.DeployRecord` version 1，
-`deploy.appConfig` 为 `protocol.AppConfig`）。`catalogs` 可以为空（没有 catalog 也能安装）；每项是
-服务器根地址并以 `/` 结尾，App 追加 `api/v1/manifest` 后请求。`mocks`
-可省略，省略时部署记录里就没有该字段，由 App 的编译默认值补齐。下载地址（`https://api.changyan.com/tekit/apk/`）是编译进包的固定常量，不是配置项。MITM 证书编译进 App/daemon 包
+`appConfig` 会原样写进设备 `state/deploy.json` 的 `deploy` 段（`protocol.DeployRecord` version 2，
+`deploy.appConfig` 为 `protocol.AppConfig`）。`mocks`、`usbDebugging`、`autoActivation` 都可省略，
+省略时部署记录里就没有该字段，由 App 的编译默认值补齐。下载地址（`https://api.changyan.com/tekit/apk/`）是编译进包的固定常量，不是配置项。MITM 证书编译进 App/daemon 包
 （来自 `develop/release/cert/iflytek.pem`），不是配置项。installer 不需要 server 地址，也不下载
 APK；只读 `<data>/installer/update.tar.zst`（tekit-update 格式，与 App 自更新包相同）。
 
 ## 数据
 
 ```text
-data/catalog/apps/<package>/*.apk   catalog 的第三方应用
 data/config/                        运行时配置
 data/installer/update.tar.zst       installer 的设备更新包
 ```
 
-catalog 启动时扫描 `data/catalog/apps`；不写数据库。tekit APK 不在 catalog 数据里，只存在于
-`data/installer/update.tar.zst` 内。installer 使用临时目录；设备端文件统一部署到 `/data/local/tmp/tekit`。
+tekit APK 只存在于 `data/installer/update.tar.zst` 内。installer 使用临时目录；设备端文件统一部署到 `/data/local/tmp/tekit`。
 network 的 mock 数据编译进 bundle，运行时不读 `data/`。
 
 ## 设备端部署布局
@@ -127,7 +112,7 @@ network 的 mock 数据编译进 bundle，运行时不读 `data/`。
 
 ```bash
 node build.js android    # APK（native 二进制在更新包中）
-node build.js boot       # catalog/network/installer bundle
+node build.js boot       # network/installer bundle
 node build.js update     # develop/release/out/tekit-update.tar.zst
 node build.js package    # tekit-update.tar.zst + develop/release/out/tekit.tar.zst
 node build.js all
@@ -137,12 +122,10 @@ node build.js all
 
 ```text
 tekit/
-  boot/catalog/index.cjs
   boot/network/index.cjs
   boot/installer/index.cjs
   data/installer/update.tar.zst
   data/config.examples/*.json
-  data/catalog/apps/
 ```
 
 不包含源码、证书私钥、keystore、`mock/`、散装 APK 或 native 二进制。host 包内嵌的
@@ -154,12 +137,10 @@ tekit/
 mkdir -p /opt/tekit
 tar --zstd -xf develop/release/out/tekit.tar.zst -C /opt/tekit --strip-components=1
 mkdir -p /opt/tekit/data/config
-cp /opt/tekit/data/config.examples/catalog.json /opt/tekit/data/config/catalog.json
 cp /opt/tekit/data/config.examples/network.json /opt/tekit/data/config/network.json
 cp /opt/tekit/data/config.examples/installer.json /opt/tekit/data/config/installer.json
 
 cd /opt/tekit
-node boot/catalog/index.cjs
 node boot/network/index.cjs
 node boot/installer/index.cjs
 ```
@@ -169,7 +150,6 @@ TLS 测试还需要 openssl 生成临时自签证书，没有时跳过）。
 
 ## 边界
 
-- catalog 只提供第三方应用 manifest 与 APK，不拥有 tekit APK，不参与 tekit 安装。
-- installer 从 `<data>/installer/update.tar.zst` 部署 tekit 的四个文件；没有 catalog 也能安装。
-- network 只 mock/reject MDM 云端接口并提供无状态的 bootstrap 私有 API；不提供 APK，不依赖 catalog。
-- 正式运行由 App 的整机 VPN + MITM 承担 MDM 代理与 APK 下载。
+- installer 从 `<data>/installer/update.tar.zst` 部署 tekit 的四个文件。
+- network 只 mock/reject MDM 云端接口并提供无状态的 bootstrap 私有 API；不提供 APK。
+- 正式运行由 App 的整机 VPN + MITM 承担 MDM 代理。

@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { createTarZst } = require('./tar');
-const { analyzeApk } = require(path.join(__dirname, '..', '..', 'boot', 'catalog', 'src', 'apk.js'));
+const { analyzeApk } = require('./apk');
 
 const root = path.join(__dirname, '..', '..');
 const apk = path.join(root, 'android', 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');

@@ -82,6 +82,20 @@ internal class OwnedAppStore(private val helpers: HelperClient) {
     }
 
     /**
+     * Uninstalling tekit: deletes the rows of [packages] and tekit's own row from both databases and
+     * clears their store hiding. Rows of other packages are left untouched.
+     */
+    suspend fun clear(packages: Collection<String>) {
+        val owned = (packages.filter { it.isNotBlank() } + Endpoints.APP_PACKAGE).distinct()
+        mutex.withLock {
+            syncBoth(
+                storePlan = SyncPlan(deletePackages = owned, unhidePackages = owned),
+                servicePlan = SyncPlan(deletePackages = owned),
+            )
+        }
+    }
+
+    /**
      * Startup reconcile: deletes every row whose package is in [scope] but not in [managed] (tekit's
      * own row excepted), un-hiding each removed owned package, and re-asserts tekit's own row and
      * hiding. Rows outside [scope] are the OEM's and are never touched — including their hiding, so

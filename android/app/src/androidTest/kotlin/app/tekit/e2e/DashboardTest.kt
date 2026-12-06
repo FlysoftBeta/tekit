@@ -237,7 +237,7 @@ class DashboardTest {
     private fun ensureConfig() {
         if (AppStateStore(appContext).read()?.config != null) return
         AppStateStore(appContext).update {
-            it.copy(config = AppConfig(catalogs = emptyList(), mocks = MockToggles()))
+            it.copy(config = AppConfig(mocks = MockToggles()))
         }
     }
 

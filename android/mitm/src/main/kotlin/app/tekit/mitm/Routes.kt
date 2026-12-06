@@ -1,6 +1,5 @@
 package app.tekit.mitm
 
-import java.io.OutputStream
 import java.util.Locale
 import java.util.regex.Pattern
 
@@ -55,38 +54,12 @@ class MitmRequest(
     val body: ByteArray,
 )
 
-/**
- * A locally produced response. Buffered responses are the common case; [stream] lets a route write
- * a large body (an APK) without holding it in memory.
- */
-class MitmResponse private constructor(
+/** A locally produced response. */
+class MitmResponse(
     val status: Int,
     val headers: List<Pair<String, String>>,
-    val bodyLength: Long,
-    private val bodyWriter: (OutputStream) -> Unit,
-) {
-    constructor(status: Int, headers: List<Pair<String, String>>, body: ByteArray) : this(
-        status,
-        headers,
-        body.size.toLong(),
-        { output -> output.write(body) },
-    )
-
-    /** Writes exactly [bodyLength] bytes of body once the head has been sent. */
-    internal fun writeBodyTo(output: OutputStream) {
-        bodyWriter(output)
-    }
-
-    companion object {
-        /** A response framed with [length] whose body is produced on demand, e.g. streamed from a file. */
-        fun stream(
-            status: Int,
-            headers: List<Pair<String, String>>,
-            length: Long,
-            writeBody: (OutputStream) -> Unit,
-        ): MitmResponse = MitmResponse(status, headers, length, writeBody)
-    }
-}
+    val body: ByteArray,
+)
 
 /** First matching route wins; no match means [RouteAction.Passthrough]. */
 class RouteTable(val routes: List<Route>) {

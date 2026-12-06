@@ -27,6 +27,7 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -92,7 +93,7 @@ private enum class Tab(@StringRes val label: Int, @DrawableRes val icon: Int) {
 }
 
 /** Dialogs opened from a tab's top bar. */
-private enum class TabDialog { APK, CATALOGS, MOCKS }
+private enum class TabDialog { APK, MOCKS }
 
 private val tabSaver = Saver<Tab, String>(
     save = { it.name },
@@ -116,7 +117,7 @@ private fun Root(pendingApk: Uri?, onApkConsumed: () -> Unit) {
             if (event == Lifecycle.Event.ON_RESUME) {
                 EngineerModeActivation.refreshEnabled(context)
                 gate.refresh()
-                apps.refreshLocal()
+                apps.reload()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -153,7 +154,8 @@ private fun TekitApp(
     var dialog by remember { mutableStateOf<TabDialog?>(null) }
     val vpnState by VpnController.state.collectAsStateWithLifecycle()
     val reload by VpnController.kernelReload.collectAsStateWithLifecycle()
-    val reloadEnabled = vpnState is VpnState.Running && reload !is KernelReloadState.Running
+    val connection by SystemdConnection.state.collectAsStateWithLifecycle()
+    val appsState by apps.state.collectAsStateWithLifecycle()
     LaunchedEffect(pendingApk) {
         if (pendingApk != null) {
             tab = Tab.APPS
@@ -172,7 +174,6 @@ private fun TekitApp(
                 apps.installLocalApk(file)
             },
         )
-        TabDialog.CATALOGS -> CatalogsDialog(config = config, onDismiss = { dialog = null })
         TabDialog.MOCKS -> MocksDialog(config = config, onDismiss = { dialog = null })
         null -> Unit
     }
@@ -192,10 +193,14 @@ private fun TekitApp(
                 topBar = {
                     MainTopBar(
                         tab = tab,
+                        daemonConnected = connection.connected,
+                        appListUpdating = appsState.update.running,
+                        vpnRunning = vpnState is VpnState.Running,
+                        reloading = reload is KernelReloadState.Running,
                         onDialog = { dialog = it },
+                        onUpdateAppList = apps::updateAppList,
                         onEditConfig = { editingConfig = true },
                         onReload = { VpnController.reload(context) },
-                        reloadEnabled = reloadEnabled,
                     )
                 },
             ) { padding ->
@@ -250,27 +255,38 @@ private fun TekitApp(
     }
 }
 
+/** Each tab's actions; an action that cannot work in the current state is not shown. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MainTopBar(
     tab: Tab,
+    daemonConnected: Boolean,
+    appListUpdating: Boolean,
+    vpnRunning: Boolean,
+    reloading: Boolean,
     onDialog: (TabDialog) -> Unit,
+    onUpdateAppList: () -> Unit,
     onEditConfig: () -> Unit,
     onReload: () -> Unit,
-    reloadEnabled: Boolean,
 ) {
     TopAppBar(
         title = { Text(stringResource(if (tab == Tab.STATUS) R.string.app_name else tab.label)) },
         actions = {
             when (tab) {
-                Tab.APPS -> {
-                    TopBarAction(R.drawable.ic_folder, R.string.catalogs_title) { onDialog(TabDialog.CATALOGS) }
-                    TopBarAction(R.drawable.ic_add, R.string.apps_install_apk) { onDialog(TabDialog.APK) }
+                Tab.APPS -> if (daemonConnected) {
+                    TextButton(onClick = onUpdateAppList, enabled = !appListUpdating) {
+                        Text(stringResource(R.string.apps_update_system_apps))
+                    }
+                    TextButton(onClick = { onDialog(TabDialog.APK) }) {
+                        Text(stringResource(R.string.apps_install_apk))
+                    }
                 }
                 Tab.NETWORK -> {
                     TopBarAction(R.drawable.ic_settings, R.string.mocks_title) { onDialog(TabDialog.MOCKS) }
                     TopBarAction(R.drawable.ic_edit, R.string.proxy_edit_config, onClick = onEditConfig)
-                    TopBarAction(R.drawable.ic_refresh, R.string.proxy_reload_kernel, reloadEnabled, onReload)
+                    if (vpnRunning) {
+                        TopBarAction(R.drawable.ic_refresh, R.string.proxy_reload_kernel, !reloading, onReload)
+                    }
                 }
                 Tab.STATUS, Tab.SYSTEM -> Unit
             }

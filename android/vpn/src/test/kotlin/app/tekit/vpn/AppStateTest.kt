@@ -13,9 +13,9 @@ class AppStateTest {
     fun `config, managed apps and mdm scope round trip through one strict record`() {
         val state = AppState(
             config = AppConfig(
-                catalogs = listOf("http://192.168.1.2:8080/"),
                 mocks = MockToggles(),
                 usbDebugging = true,
+                autoActivation = false,
             ),
             managedApps = listOf("com.example.a", "com.example.b"),
             appListBlocklist = listOf("com.example.blocked"),
@@ -96,6 +96,23 @@ class AppStateTest {
         assertEquals(4, stored.from)
         assertEquals(
             AppState(managedApps = listOf("com.example.a"), mdmScope = listOf("com.example.a")),
+            stored.value,
+        )
+    }
+
+    @Test
+    fun `a version 5 record drops the catalogs and allows auto activation`() {
+        val original = """{"version":5,"config":{"catalogs":["http://192.168.1.2:8080/"],"mocks":{"teaManage":false,""" +
+            """"userStrategy":true,"devStrategy":true,"wobSite":true,"appSite":true},"usbDebugging":true},""" +
+            """"managedApps":[],"appListBlocklist":[],"mdmScope":[],"displayBaseDensity":240}"""
+        val stored = AppState.FORMAT.decode(original)
+        stored as StoredRecord.Upgraded
+        assertEquals(5, stored.from)
+        assertEquals(
+            AppState(
+                config = AppConfig(mocks = MockToggles(teaManage = false), usbDebugging = true, autoActivation = true),
+                displayBaseDensity = 240,
+            ),
             stored.value,
         )
     }

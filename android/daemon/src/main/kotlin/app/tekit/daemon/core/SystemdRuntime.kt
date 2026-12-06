@@ -32,6 +32,7 @@ internal class SystemdRuntime(private val scope: CoroutineScope, val system: Sys
     val installer = OemInstaller(system)
     val display = DisplayDensity(scope)
     val updater = Updater(scope, files, rootd, system, installer, ownedApps, display)
+    val teardown = Teardown(scope, system, permissions, ownedApps, display, rootd, updater)
     private val handlers = Handlers { method, failure ->
         Log.e(TAG, "unexpected failure in $method", failure)
     }

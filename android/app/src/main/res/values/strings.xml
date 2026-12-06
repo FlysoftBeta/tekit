@@ -39,7 +39,6 @@
     <string name="config_keep_editing">继续编辑</string>
     <string name="config_new_file">新建文件</string>
     <string name="config_new_folder">新建文件夹</string>
-    <string name="config_refresh">刷新</string>
     <string name="config_rename">重命名</string>
     <string name="config_delete">删除</string>
     <string name="config_name_hint">文件名或文件夹名</string>
@@ -55,31 +54,16 @@
     <string name="status_working">工作中</string>
     <string name="status_abnormal">状态异常</string>
 
-    <string name="apps_install_apk">从 APK 安装</string>
-    <string name="apps_count">共 %1$d 个</string>
-    <string name="apps_refresh">刷新</string>
-    <string name="apps_loading">正在加载…</string>
-    <string name="apps_empty">没有可用的应用</string>
-    <string name="apps_empty_hint">用右上角的应用目录按钮添加服务器，或从本地 APK 安装。</string>
-    <string name="apps_catalog_error">无法读取应用目录：%1$s</string>
+    <string name="apps_install_apk">安装应用</string>
+    <string name="apps_empty">还没有通过 tekit 安装的应用</string>
     <string name="apps_managed_write_failed">无法保存应用清单：%1$s</string>
-    <string name="apps_installed_version">已安装 %1$s（%2$d）</string>
-    <string name="apps_not_installed">未安装</string>
-    <string name="apps_available_version">可用 %1$s（%2$d）</string>
-    <string name="apps_busy">处理中…</string>
-    <string name="apps_install">安装</string>
-    <string name="apps_update">更新</string>
     <string name="apps_uninstall">卸载</string>
     <string name="apps_installed">%1$s 已安装</string>
     <string name="apps_updated">%1$s 已更新</string>
     <string name="apps_uninstalled">%1$s 已卸载</string>
-    <string name="apps_daemon_required">连接 Daemon 后才能管理应用</string>
-    <string name="apps_restart_hint">应用列表变更后需重启设备生效</string>
-    <string name="apps_local_daemon_required">teksystemd 未连接，无法安装 APK</string>
+    <string name="apps_local_daemon_required">Daemon 未连接，无法安装 APK</string>
     <string name="apps_local_busy">%1$s 正在安装或卸载</string>
 
-    <string name="apps_update_list_title">应用列表</string>
-    <string name="apps_update_list_action">更新应用列表</string>
     <string name="apps_update_list_synced">已同步 %1$d 条（新增 %2$d、更新 %3$d、删除 %4$d；两库 %5$d/%6$d 行；丢弃 %7$d）</string>
     <string name="apps_update_list_not_logged_in">登录信息不可用，无法查询应用列表</string>
     <string name="apps_update_list_passthrough_error">本地 passthrough 请求失败：HTTP %1$d</string>
@@ -103,7 +87,8 @@
     <string name="apps_update_list_review_manage">管理黑名单</string>
     <string name="apps_update_list_blocklist_title">管理黑名单</string>
     <string name="apps_update_list_blocklist_hint">勾选的包加入黑名单：它的变更默认不勾选，排在最后。</string>
-    <string name="apps_update_list_blocklist_save">保存</string>    <string name="apps_update_list_review_databases_both">两库</string>
+    <string name="apps_update_list_blocklist_save">保存</string>
+    <string name="apps_update_list_review_databases_both">两库</string>
     <string name="apps_update_list_review_databases_store">仅 mdmstore</string>
     <string name="apps_update_list_review_databases_service">仅 mdmservice</string>
     <string name="apps_update_list_review_apply">应用所选</string>
@@ -112,13 +97,6 @@
     <string name="apps_update_list_review_select_none">全不选</string>
 
     <string name="config_save_failed">保存失败：%1$s</string>
-    <string name="catalogs_title">应用目录</string>
-    <string name="catalogs_hint">填服务器根地址，必须以 / 结尾；App 会读取该地址下的 api/v1/manifest。</string>
-    <string name="catalogs_empty">还没有应用目录</string>
-    <string name="catalogs_add">添加目录</string>
-    <string name="catalog_placeholder">http://192.168.1.2:8080/</string>
-    <string name="catalog_remove">删除</string>
-    <string name="catalog_invalid">只填以 / 结尾的服务器根地址</string>
     <string name="mocks_title">网络 Mock</string>
     <string name="mocks_hint">关闭后对应请求会透传到源站，切换后即时生效。</string>
     <string name="mock_teamanage">/mdm/teaManage/getTeaManageData</string>
@@ -126,20 +104,13 @@
     <string name="mock_dev_strategy">/mdm/getDevStrategyListV4</string>
     <string name="mock_wob_site">/mdm/site/getLatestWOBSiteListV6</string>
     <string name="mock_app_site">/mdm/site/getAppSiteV1</string>
-    <string name="system_usb_title">USB 调试</string>
-    <string name="system_usb_hint">开启后由 Daemon 把 MDM 设备策略改为允许 USB 与 adb，并打开系统 adb 开关；关闭后恢复默认策略。</string>
-    <string name="system_usb_label">启用 USB 调试</string>
     <string name="display_title">最小宽度</string>
-    <string name="display_hint">调整界面的最小宽度（dp）：越大内容越小、一屏显示越多。100% 是设备的默认值。</string>
     <string name="display_value">%1$d%%（%2$d dp）</string>
-    <string name="display_unmeasured">还没有基准值，连接 Daemon 后自动获取</string>
     <string name="display_confirm_title">保留这个最小宽度？</string>
     <string name="display_confirm_text">%1$d 秒后恢复原来的设置。点击空白处立即恢复。</string>
     <string name="display_confirm">确认</string>
     <string name="display_expired">已超时，恢复了原来的设置</string>
-    <string name="system_update_title">从文件更新</string>
-    <string name="system_update_pick">选择更新包</string>
-    <string name="system_update_running">正在更新…</string>
+    <string name="system_update_pick">安装更新包</string>
 
     <string name="update_phase_idle">空闲</string>
     <string name="update_phase_preparing">准备中</string>
@@ -163,8 +134,6 @@
     <string name="gate_always_on_hint">系统 VPN 设置里把 always-on VPN 设为 tekit。</string>
     <string name="gate_lockdown">锁定连接（lockdown）</string>
     <string name="gate_lockdown_hint">始终开启的 VPN 需要开启 Block connections without VPN。</string>
-    <string name="status_daemon_error">权限检查失败：%1$s</string>
-    <string name="gate_recheck">重新检查</string>
     <string name="gate_ok">已完成</string>
     <string name="gate_unknown">App 无法读取，等 Daemon 确认</string>
     <string name="gate_open_settings">去设置</string>
@@ -182,16 +151,10 @@
     <string name="file_picker_app_settings">应用设置</string>
 
     <string name="status_daemon_title">Daemon</string>
-    <string name="status_daemon_uid">已连接 · UID %1$d · pid %2$d</string>
-    <string name="status_rootd">rootd pid %1$d · helper %2$d 个</string>
-    <string name="status_daemon_hint">Daemon 由工程模式启动；启用无障碍后 tekit 会自动完成需要的点击。</string>
     <string name="status_manual_title">手动启动</string>
     <string name="status_manual_hint">在工程模式的 Adb Shell 中执行：</string>
-    <string name="status_script_hint">脚本由安装器写入；不存在时重新运行 boot installer。</string>
 
-    <string name="activation_enable_accessibility">启用无障碍</string>
-    <string name="activation_start">开始激活</string>
-    <string name="activation_retry">重试</string>
+    <string name="activation_start">激活</string>
     <string name="activation_need_accessibility">请先启用 tekit 的无障碍服务</string>
     <string name="activation_no_engineer_mode">这台设备没有工程模式界面，只能手动启动 Daemon</string>
     <string name="activation_opening">正在打开工程模式…</string>
@@ -227,7 +190,7 @@
     <string name="dock_loading">正在加载…</string>
     <string name="dock_no_match">没有匹配的应用</string>
     <string name="dock_empty">没有最近任务</string>
-    <string name="dock_unavailable">teksystemd 未连接，暂时无法读取最近任务</string>
+    <string name="dock_unavailable">Daemon 未连接，暂时无法读取最近任务</string>
     <string name="dock_failed">无法读取最近任务：%1$s</string>
     <string name="dock_close_task">关闭任务</string>
     <string name="dock_forget">从列表移除</string>
@@ -242,12 +205,50 @@
     <string name="tab_network">网络</string>
     <string name="tab_system">系统</string>
     <string name="dialog_done">完成</string>
-    <string name="daemon_required">连接 Daemon 后才能使用</string>
     <string name="status_permissions_title">系统权限</string>
-    <string name="status_rootd_missing">rootd 未运行</string>
     <string name="status_vpn_title">VPN</string>
-    <string name="system_update_hint">当前版本 %1$s（%2$d）。选择 tekit-update.tar.zst；解包、校验与切换由 App 和 Daemon 共同完成。</string>
-    <string name="system_dock_title">助手</string>
-    <string name="system_dock_hint">最近任务与应用抽屉；也可以用系统的助手手势打开。</string>
-    <string name="system_dock_open">打开助手</string>
+    <string name="dismiss">关闭</string>
+    <string name="apps_update_system_apps">更新系统应用</string>
+    <string name="apps_version">%1$s（%2$d）</string>
+    <string name="apps_uninstall_title">卸载 %1$s？</string>
+    <string name="apps_uninstall_text">应用会从设备和 MDM 应用列表中移除。</string>
+
+    <string name="status_permissions_ok">已满足</string>
+    <string name="status_permissions_missing">缺失</string>
+    <string name="status_daemon_incomplete">部分组件未运行</string>
+    <string name="status_check_error">权限检查失败：%1$s</string>
+    <string name="status_activation_title">激活 Daemon</string>
+    <string name="status_auto_activation">自动激活</string>
+    <string name="status_auto_activation_hint">tekit 用无障碍服务自动打开工程模式并启动 Daemon。</string>
+    <string name="status_auto_activation_needs_accessibility">需要先开启 tekit 的无障碍服务。</string>
+    <string name="status_open_engineer_mode">打开工程模式</string>
+
+    <string name="system_advanced">高级系统设置</string>
+    <string name="system_usb">USB 调试</string>
+    <string name="system_dock">助手</string>
+    <string name="system_activation">激活</string>
+    <string name="system_auto_activation">允许自动激活</string>
+    <string name="system_update_and_uninstall">更新与卸载</string>
+    <string name="system_version">当前版本</string>
+    <string name="system_version_value">%1$s（%2$d）</string>
+    <string name="system_uninstall">卸载</string>
+
+    <string name="uninstall_title">卸载 tekit</string>
+    <string name="uninstall_hint">按当前状态能做到的最完整方案执行；灰色的步骤这次做不到。</string>
+    <string name="uninstall_step_apps">卸载 tekit 安装的应用</string>
+    <string name="uninstall_step_mdm_databases">从 MDM 应用库移除 tekit 的条目</string>
+    <string name="uninstall_step_mdm_policy">移除对 MDM 策略的修改</string>
+    <string name="uninstall_step_system">恢复系统设置（助手、VPN 图标、始终开启的 VPN、最小宽度、USB 调试）</string>
+    <string name="uninstall_step_daemon_data">移除 Daemon 数据</string>
+    <string name="uninstall_step_self">卸载 tekit</string>
+    <string name="uninstall_step_manual">逐个确认卸载 tekit 安装的应用，最后卸载 tekit</string>
+    <string name="uninstall_needs_daemon">Daemon 未连接</string>
+    <string name="uninstall_needs_rootd">Daemon 部分组件未运行</string>
+    <string name="uninstall_confirm">卸载</string>
+    <string name="uninstall_retry">重试</string>
+    <string name="uninstall_running">正在卸载…</string>
+    <string name="uninstall_finishing">正在移除 Daemon 并卸载 tekit…</string>
+    <string name="uninstall_manual_running">等待确认卸载 %1$s…</string>
+    <string name="uninstall_manual_stopped">tekit 没有被卸载</string>
+    <string name="uninstall_step_failed">%1$s失败：%2$s</string>
 </resources>

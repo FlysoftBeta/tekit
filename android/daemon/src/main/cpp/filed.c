@@ -15,6 +15,8 @@
 
 #define TK_FILE_ROOT "/data/local/tmp/tekit"
 #define TK_FILE_ROOT_LENGTH (sizeof(TK_FILE_ROOT) - 1)
+#define TK_FILE_ROOT_PARENT "/data/local/tmp"
+#define TK_FILE_ROOT_NAME "tekit"
 #define TK_NAME_MAX 255
 #define TK_MAX_COMPONENTS 32
 #define TK_MAX_TREE_DEPTH 64
@@ -484,6 +486,22 @@ static int handle_remove(const uint8_t **cursor, size_t *remaining, char *err, s
         tk_get_u8(cursor, remaining, &recursive) != 0) {
         snprintf(err, err_size, "invalid remove params");
         return TK_ERR_BAD_REQUEST;
+    }
+    if (strcmp(path, TK_FILE_ROOT) == 0) {
+        /* Removing the whole deployment is the last file operation of uninstalling tekit. */
+        if (recursive == 0) {
+            snprintf(err, err_size, "%s can only be removed recursively", TK_FILE_ROOT);
+            return TK_ERR_BAD_REQUEST;
+        }
+        int root_parent = open(TK_FILE_ROOT_PARENT, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+        if (root_parent < 0) {
+            int error = errno;
+            snprintf(err, err_size, "could not open %s: %s", TK_FILE_ROOT_PARENT, strerror(error));
+            return io_error_code(error);
+        }
+        int removed = remove_tree(root_parent, TK_FILE_ROOT_NAME, 0, err, err_size);
+        close(root_parent);
+        return removed;
     }
     int parent_fd = -1;
     char leaf[TK_NAME_MAX + 1];

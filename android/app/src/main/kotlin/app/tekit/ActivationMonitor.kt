@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
 import app.tekit.activation.ActivationStep
+import app.tekit.protocol.AppConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,6 +26,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal enum class ActivationDecision {
+    SKIP_DISABLED,
     SKIP_NOT_UNLOCKED,
     SKIP_EVER_CONNECTED,
     SKIP_CONNECTED,
@@ -34,8 +36,10 @@ internal enum class ActivationDecision {
     PROCEED,
 }
 
-/** The five gates the auto activation is allowed under, read fresh on every re-evaluation. */
+/** The gates the auto activation is allowed under, read fresh on every re-evaluation. */
 internal data class ActivationGate(
+    /** The user's "允许自动激活" setting. */
+    val allowed: Boolean,
     val unlocked: Boolean,
     val everConnected: Boolean,
     val connected: Boolean,
@@ -52,6 +56,7 @@ internal data class ActivationGate(
  * path exists for.
  */
 internal fun decideActivation(gate: ActivationGate): ActivationDecision = when {
+    !gate.allowed -> ActivationDecision.SKIP_DISABLED
     !gate.unlocked -> ActivationDecision.SKIP_NOT_UNLOCKED
     gate.everConnected -> ActivationDecision.SKIP_EVER_CONNECTED
     gate.connected -> ActivationDecision.SKIP_CONNECTED
@@ -72,8 +77,9 @@ internal fun decideActivation(gate: ActivationGate): ActivationDecision = when {
  * time. A second `teksystemd daemon` would in any case lose the instance lock and exit, leaving the
  * first daemon in place.
  *
- * Re-evaluation is event driven: the daemon connection, the accessibility setting, the lock screen
- * and any App activity coming to the foreground (the assistant included) each re-run the gates.
+ * Re-evaluation is event driven: the daemon connection, the auto-activation setting, the
+ * accessibility setting, the lock screen and any App activity coming to the foreground (the
+ * assistant included) each re-run the gates.
  * There is no periodic retry, so a failed activation stays quiet until one of those edges moves
  * again.
  */
@@ -114,6 +120,12 @@ internal object ActivationMonitor {
                     if (connected) everConnected = true
                     evaluate(app)
                 }
+        }
+        scope.launch {
+            ProductRuntime.config
+                .map { it.allowsAutoActivation() }
+                .distinctUntilChanged()
+                .collect { evaluate(app) }
         }
         registerAccessibilityObserver(app)
         registerUserPresentReceiver(app)
@@ -184,6 +196,7 @@ internal object ActivationMonitor {
 
     private fun evaluate(app: Context) {
         val gate = ActivationGate(
+            allowed = ProductRuntime.config.value.allowsAutoActivation(),
             unlocked = UnlockState.isUnlocked(app),
             everConnected = everConnected,
             connected = SystemdConnection.state.value.connected,
@@ -229,3 +242,6 @@ internal object ActivationMonitor {
         }
     }
 }
+
+/** A device without a configuration yet behaves like the default configuration. */
+private fun AppConfig?.allowsAutoActivation(): Boolean = (this ?: AppConfig()).autoActivation

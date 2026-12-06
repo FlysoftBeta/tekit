@@ -17,7 +17,7 @@ function generate(script) {
 generate('generate-mocks.js');
 generate('generate-cert.js');
 
-for (const project of ['catalog', 'network', 'installer']) {
+for (const project of ['network', 'installer']) {
     const result = spawnSync(process.execPath, ['--test'], {
         cwd: path.join(root, project),
         stdio: 'inherit',

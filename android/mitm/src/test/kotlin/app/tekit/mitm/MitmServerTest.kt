@@ -306,43 +306,6 @@ class MitmServerTest {
     }
 
     @Test
-    fun transparentApkRouteServesTheLocalFile() {
-        val content = "apk bytes for the MDM download".toByteArray()
-        val file = java.nio.file.Files.createTempFile("tekit-apk", ".apk")
-        file.toFile().writeBytes(content)
-        val md5 = java.security.MessageDigest.getInstance("MD5").digest(content)
-            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
-        try {
-            val routes = BuiltinMitm.withApk("download.test", "/tekit/apk/", ApkFiles { requested ->
-                file.toFile().takeIf { requested == md5 }
-            })
-            MitmServer(routes, TestMitm.certs, TestMitm.defaultCert, mode = MitmMode.TRANSPARENT).use { server ->
-                val port = server.start()
-                openSocket(port).use { client ->
-                    client.send(
-                        "GET /tekit/apk/$md5.apk HTTP/1.1\r\nHost: download.test\r\n" +
-                            "Connection: close\r\n\r\n",
-                    )
-                    val response = client.getInputStream().readResponse()
-                    assertEquals(200, response.status)
-                    assertEquals("application/vnd.android.package-archive", response.headers["content-type"])
-                    assertEquals(content.size.toString(), response.headers["content-length"])
-                    assertEquals(String(content), response.body)
-                }
-                openSocket(port).use { client ->
-                    client.send(
-                        "GET /tekit/apk/${"0".repeat(32)}.apk HTTP/1.1\r\nHost: download.test\r\n" +
-                            "Connection: close\r\n\r\n",
-                    )
-                    assertEquals(404, client.getInputStream().readResponse().status)
-                }
-            }
-        } finally {
-            file.toFile().delete()
-        }
-    }
-
-    @Test
     fun handlerReturningNullForwardsToTheOrigin() {
         MockWebServer().use { origin ->
             origin.start(InetAddress.getByName("127.0.0.1"), 0)

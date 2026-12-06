@@ -34,6 +34,9 @@ internal object SettingsSecure {
 
     fun put(key: String, value: String) = write(CALL_METHOD_PUT_SECURE, key, value)
 
+    /** Stores null, which readers see as an unset setting. */
+    fun clear(key: String) = write(CALL_METHOD_PUT_SECURE, key, null)
+
     /** `Settings.Global`; the same provider handle, a different call method. */
     fun getGlobal(key: String): String? = read(CALL_METHOD_GET_GLOBAL, key)
 
@@ -44,7 +47,7 @@ internal object SettingsSecure {
         result?.getString(VALUE_KEY)
     }
 
-    private fun write(method: String, key: String, value: String) {
+    private fun write(method: String, key: String, value: String?) {
         withProvider { provider ->
             ProviderCall.call(
                 provider,

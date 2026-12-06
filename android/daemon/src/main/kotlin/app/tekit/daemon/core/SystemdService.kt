@@ -58,6 +58,7 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         on(Methods.SystemdIflyLogin) { IflyLogin.read() }
         on(Methods.SystemdPermissions) { runtime.snapshotPermissions() }
         on(Methods.SystemdRepairPermissions) { runtime.repairPermissions() }
+        on(Methods.SystemdTeardown) { runtime.teardown.run(it) }
         on(Methods.SystemdUpdateBegin) { runtime.updater.begin(it) }
         on(Methods.SystemdUpdateWrite) { runtime.updater.write(it) }
         on(Methods.SystemdUpdateCommit) { runtime.updater.commit() }

@@ -10,8 +10,8 @@ import org.junit.Test
 
 class ProductTest {
     private fun appConfig(): AppConfig = AppConfig(
-        catalogs = listOf("https://catalog.example/"),
         mocks = MockToggles(teaManage = true, userStrategy = false),
+        autoActivation = false,
     )
 
     private fun deployRecord(): DeployRecord = DeployRecord(
@@ -45,10 +45,30 @@ class ProductTest {
     }
 
     @Test
-    fun `app config without usb debugging decodes with it off`() {
-        val text = """{"catalogs":[],"mocks":{"teaManage":true,"userStrategy":true,""" +
+    fun `app config without optional fields decodes with their defaults`() {
+        val text = """{"mocks":{"teaManage":true,"userStrategy":true,""" +
             """"devStrategy":true,"wobSite":true,"appSite":true}}"""
         assertEquals(AppConfig(), WireJson.json.decodeFromString(AppConfig.serializer(), text))
+    }
+
+    @Test
+    fun `deploy record version 1 drops the catalogs of its seed`() {
+        val v1 = """{"version":1,"deploy":{"appConfig":{"catalogs":["http://c/"],"mocks":{"teaManage":false,""" +
+            """"userStrategy":true,"devStrategy":true,"wobSite":true,"appSite":true},"usbDebugging":true}},""" +
+            """"status":{"phase":"starting","detail":null,"updatedAt":1}}"""
+        val stored = DeployRecord.FORMAT.decode(v1) as StoredRecord.Upgraded
+        assertEquals(1, stored.from)
+        assertEquals(
+            AppConfig(mocks = MockToggles(teaManage = false), usbDebugging = true),
+            stored.value.deploy?.appConfig,
+        )
+    }
+
+    @Test
+    fun `completed deploy record version 1 upgrades without a seed`() {
+        val v1 = """{"version":1,"deploy":null,"status":{"phase":"complete","detail":null,"updatedAt":1}}"""
+        val stored = DeployRecord.FORMAT.decode(v1) as StoredRecord.Upgraded
+        assertEquals(null, stored.value.deploy)
     }
 
     @Test

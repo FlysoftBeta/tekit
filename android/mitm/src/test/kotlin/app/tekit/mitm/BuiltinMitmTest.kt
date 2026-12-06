@@ -82,14 +82,6 @@ class BuiltinMitmTest {
         )
     }
 
-    @Test
-    fun apkHostBecomesPartOfTheRoutes() {
-        val routes = BuiltinMitm.withApk("api.changyan.com", "/tekit/apk/", ApkFiles { null })
-        assertTrue("api.changyan.com" in routes.hostPatterns)
-        val action = routes.match("api.changyan.com", "/tekit/apk/${"a".repeat(32)}.apk")
-        assertTrue(action is RouteAction.Handler)
-    }
-
     private fun RouteTable.statusHandler(): RouteAction.Handler =
         match("api.changyan.com", "/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status") as RouteAction.Handler
 
@@ -128,8 +120,4 @@ class BuiltinMitmTest {
 /** Test-only access to a buffered response body and headers. */
 private fun MitmResponse.header(name: String): String? = headers.firstOrNull { it.first.equals(name, true) }?.second
 
-private fun MitmResponse.bodyText(): String {
-    val output = java.io.ByteArrayOutputStream()
-    writeBodyTo(output)
-    return output.toString(Charsets.UTF_8.name())
-}
+private fun MitmResponse.bodyText(): String = body.toString(Charsets.UTF_8)

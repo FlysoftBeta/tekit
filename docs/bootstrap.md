@@ -1,17 +1,16 @@
 # 引导安装与激活
 
-boot installer 负责把 tekit 首次部署到设备：推送部署文件、启动 shell 侧的 `tekadbd`、由它驱动工程模式把 `teksystemd boot` 交给 uid 1000，之后 tekboot 完成网络校验、MDM 写库、白名单广播、应用安装与 App 交接。catalog 不参与安装。
+boot installer 负责把 tekit 首次部署到设备：推送部署文件、启动 shell 侧的 `tekadbd`、由它驱动工程模式把 `teksystemd boot` 交给 uid 1000，之后 tekboot 完成网络校验、MDM 写库、白名单广播、应用安装与 App 交接。
 
 ## 发布输入
 
 一个 tekit host 发布包包含：
 
 ```text
-boot/catalog/index.cjs
 boot/network/index.cjs
 boot/installer/index.cjs
 data/installer/update.tar.zst
-data/config.examples/{catalog,network,installer}.json
+data/config.examples/{network,installer}.json
 ```
 
 `data/installer/update.tar.zst` 就是设备自更新包 `tekit-update.tar.zst`，格式为顶层
@@ -27,16 +26,14 @@ installer 只读 `data/config/installer.json`：
 ```json
 {
   "appConfig": {
-    "catalogs": [],
-
     "mocks": { "teaManage": true, "userStrategy": true, "devStrategy": true, "wobSite": true, "appSite": true }
   }
 }
 ```
 
 - installer 只要求文件顶层是 JSON 对象且含 `appConfig`；`appConfig` 原样写入 `deploy.json`，
-  内容由设备侧 `protocol.AppConfig` 校验（`catalogs` 可以为空；每项是服务器根地址并以 `/` 结尾，
-  App 追加 `api/v1/manifest`）。
+  内容由设备侧 `protocol.AppConfig` 校验（`mocks`、`usbDebugging`、`autoActivation` 都可省略，
+  由 App 的默认值补齐）。
 
 ## installer 流程
 
@@ -56,7 +53,7 @@ installer 只读 `data/config/installer.json`：
    - `state/token`（32 位 hex，0644；已有合法 token 时复用）
    - `state/deploy.json`：
      ```json
-     { "version": 1,
+     { "version": 2,
        "deploy": { "appConfig": { ... } },
        "status": { "phase": "starting", "detail": "installer deployed", "updatedAt": 0 } }
      ```

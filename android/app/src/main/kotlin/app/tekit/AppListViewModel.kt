@@ -10,12 +10,9 @@ import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import app.tekit.protocol.AppConfig
 import app.tekit.protocol.AppListChangeKey
-import app.tekit.protocol.CatalogApp
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
-import app.tekit.protocol.MdmApp
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
 import app.tekit.vpn.PendingInstalls
@@ -32,87 +29,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-internal data class InstalledApp(
-    val versionCode: Long,
-    val versionName: String?,
-    val label: String,
-    val icon: ImageBitmap?,
-)
-
-/** An APK the App could install: a highest-version catalog entry or a staged local APK. */
-internal data class AvailableApp(
-    val appId: Int,
-    val name: String,
-    val packageName: String,
-    val versionCode: Int,
-    val versionName: String,
-    val size: Long,
-    val md5: String,
-    val signature: String,
-    val rating: Int,
-    val downloadUrl: String?,
-    val icon: ImageBitmap? = null,
-) {
-    fun toMdmApp(displayName: String?): MdmApp = MdmApp(
-        appId = appId,
-        name = displayName?.takeIf { it.isNotBlank() } ?: name,
-        packageName = packageName,
-        downloadUrl = downloadUrl ?: Endpoints.downloadUrl(md5),
-        versionCode = versionCode,
-        versionName = versionName,
-        size = size,
-        rating = rating,
-        signature = signature,
-        md5 = md5,
-    )
-
-    companion object {
-        fun fromCatalog(app: CatalogApp): AvailableApp? {
-            if (app.md5.isBlank() || app.signature.isBlank() || app.packageName.isBlank()) return null
-            return AvailableApp(
-                appId = app.appId,
-                name = app.name.ifBlank { app.packageName },
-                packageName = app.packageName,
-                versionCode = app.versionCode,
-                versionName = app.versionName,
-                size = app.size,
-                md5 = app.md5,
-                signature = app.signature,
-                rating = app.rating,
-                downloadUrl = app.apkUrl ?: Endpoints.downloadUrl(app.md5),
-            )
-        }
-
-        fun fromLocal(apk: LocalApk): AvailableApp {
-            val signature = apk.signature
-                ?: throw RpcException(ErrorCode.BAD_REQUEST, "APK ${apk.packageName} has no readable signature")
-            return AvailableApp(
-                appId = 0,
-                name = apk.name,
-                packageName = apk.packageName,
-                versionCode = apk.versionCode,
-                versionName = apk.versionName,
-                size = apk.size,
-                md5 = apk.md5,
-                signature = signature,
-                rating = 0,
-                downloadUrl = null,
-                icon = apk.icon,
-            )
-        }
-    }
-}
-
-internal enum class AppAction { INSTALL, UPDATE, UNINSTALL }
-
-/** One row of the mixed Apps screen: a catalog offer and/or a tekit-managed installation. */
+/** One app tekit installed, as PackageManager reports it now. */
 internal data class AppItem(
     val packageName: String,
     val name: String,
-    val installed: InstalledApp?,
-    val available: AvailableApp?,
-    val managed: Boolean,
-    val icon: ImageBitmap? = null,
+    val versionName: String?,
+    val versionCode: Long,
+    val icon: ImageBitmap?,
 )
 
 internal sealed interface AppListUpdateState {
@@ -138,34 +61,24 @@ internal sealed interface AppListUpdateState {
     data class Failed(val error: RpcError) : AppListUpdateState
 }
 
+internal val AppListUpdateState.running: Boolean
+    get() = this == AppListUpdateState.Planning ||
+        this == AppListUpdateState.Applying ||
+        this is AppListUpdateState.Review
+
 internal data class AppListUiState(
-    val config: AppConfig? = null,
     val items: List<AppItem> = emptyList(),
     val busy: Set<String> = emptySet(),
-    val loading: Boolean = false,
-    val catalogError: RpcError? = null,
     val managedError: RpcError? = null,
     val action: ActionState = ActionState.Idle,
     val update: AppListUpdateState = AppListUpdateState.Idle,
-) {
-    /**
-     * INSTALL for a source that is not installed by tekit. An installed app always offers
-     * UNINSTALL; UPDATE is an extra choice when some source has a higher version code.
-     */
-    fun actionsFor(item: AppItem): List<AppAction> {
-        val available = item.available
-        if (!item.managed) {
-            return if (available != null) listOf(AppAction.INSTALL) else emptyList()
-        }
-        val installed = item.installed
-            ?: return if (available != null) listOf(AppAction.INSTALL) else emptyList()
-        if (available != null && installed.versionCode < available.versionCode.toLong()) {
-            return listOf(AppAction.UPDATE, AppAction.UNINSTALL)
-        }
-        return listOf(AppAction.UNINSTALL)
-    }
-}
+)
 
+/**
+ * The apps tekit installed (`AppState.managedApps`), local APK installs, uninstalls and the OEM
+ * application-list sync. The list follows the App state and PackageManager by itself: it is rebuilt
+ * whenever the managed set changes and whenever the screen resumes.
+ */
 internal class AppListViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application
     private val repository = ProductRepository(application)
@@ -175,75 +88,23 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
     val state: StateFlow<AppListUiState> = mutableState.asStateFlow()
 
     private val reloadMutex = Mutex()
-    private var remote: Map<String, CatalogApp> = emptyMap()
-    private var installed: Map<String, InstalledApp> = emptyMap()
+    private var installed: Map<String, AppItem> = emptyMap()
     private var managed: Set<String> = emptySet()
-    private var refreshPending = false
 
     init {
-        refreshLocal()
         viewModelScope.launch {
-            ProductRuntime.state.collect { state ->
-                val previousConfig = mutableState.value.config
-                mutableState.update { it.copy(config = state?.config) }
-                if (previousConfig != state?.config) {
-                    refresh()
-                } else if (state?.managedApps.orEmpty().toSet() != managed) {
-                    refreshLocal()
-                }
-            }
-        }
-        viewModelScope.launch {
-            SystemdConnection.state
-                .map { it.connected }
+            ProductRuntime.state
+                .map { it?.managedApps.orEmpty().toSet() }
                 .distinctUntilChanged()
-                .collect { connected ->
-                    if (connected) refresh()
-                }
+                .collect { reload() }
         }
     }
 
-    /** Reloads the catalogs and the local state (managed apps, installed packages). */
-    fun refresh() {
-        if (mutableState.value.loading) {
-            refreshPending = true
-            return
-        }
-        mutableState.update { it.copy(loading = true, catalogError = null) }
-        viewModelScope.launch {
-            val config = mutableState.value.config
-            var catalog = remote
-            var catalogError: RpcError? = null
-            if (config == null || config.catalogs.isEmpty()) {
-                catalog = emptyMap()
-            } else {
-                try {
-                    catalog = repository.catalog(config).associateBy { it.packageName }
-                } catch (failure: RpcException) {
-                    catalogError = failure.toError()
-                }
-            }
-            remote = catalog
-            reloadLocalState()
-            mutableState.update {
-                it.copy(
-                    items = mergedItems(),
-                    catalogError = catalogError,
-                    loading = false,
-                )
-            }
-            if (refreshPending) {
-                refreshPending = false
-                refresh()
-            }
-        }
-    }
-
-    /** Rescans managed packages; cheap enough for onResume. */
-    fun refreshLocal() {
+    /** Re-reads PackageManager; apps can be removed outside tekit while the App is in the background. */
+    fun reload() {
         viewModelScope.launch {
             reloadLocalState()
-            mutableState.update { it.copy(items = mergedItems()) }
+            mutableState.update { it.copy(items = sortedItems()) }
         }
     }
 
@@ -255,7 +116,7 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         installLocal { localApks.stage(uri) }
     }
 
-    /** Stages the picked APK, installs it at once like a catalog entry and deletes the staged copy. */
+    /** Stages the picked APK, installs it at once and deletes the staged copy. */
     private fun installLocal(stage: () -> LocalApk) {
         if (mutableState.value.action == ActionState.Running) return
         if (!SystemdConnection.state.value.connected) {
@@ -269,25 +130,24 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
             val result = try {
                 val apk = withContext(Dispatchers.IO) { stage() }
                 try {
-                    val available = AvailableApp.fromLocal(apk)
-                    if (available.packageName in mutableState.value.busy) {
-                        throw RpcException(ErrorCode.UNAVAILABLE, app.getString(R.string.apps_local_busy, available.name))
+                    if (apk.packageName in mutableState.value.busy) {
+                        throw RpcException(ErrorCode.UNAVAILABLE, app.getString(R.string.apps_local_busy, apk.name))
                     }
-                    busy = available.packageName
-                    mutableState.update { it.copy(busy = it.busy + available.packageName) }
-                    val installedApp = installed[available.packageName]?.takeIf { available.packageName in managed }
-                    ProductRuntime.addMdmScope(available.packageName)
-                    PendingInstalls.add(available.packageName)
+                    busy = apk.packageName
+                    mutableState.update { it.copy(busy = it.busy + apk.packageName) }
+                    val previous = installed[apk.packageName]?.takeIf { apk.packageName in managed }
+                    ProductRuntime.addMdmScope(apk.packageName)
+                    PendingInstalls.add(apk.packageName)
                     try {
-                        repository.installApk(available, apk.file, installedApp?.label)
-                        addManaged(available.packageName)
+                        repository.install(apk, previous?.name)
+                        addManaged(apk.packageName)
                     } finally {
-                        PendingInstalls.remove(available.packageName)
+                        PendingInstalls.remove(apk.packageName)
                     }
                     ActionState.Succeeded(
                         app.getString(
-                            if (installedApp == null) R.string.apps_installed else R.string.apps_updated,
-                            installedApp?.label ?: available.name,
+                            if (previous == null) R.string.apps_installed else R.string.apps_updated,
+                            previous?.name ?: apk.name,
                         ),
                     )
                 } finally {
@@ -299,61 +159,35 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
                 busy?.let { packageName -> mutableState.update { it.copy(busy = it.busy - packageName) } }
             }
             mutableState.update { it.copy(action = result) }
-            refreshLocal()
+            reload()
         }
     }
 
-    fun perform(action: AppAction, item: AppItem) {
-        val current = mutableState.value
-        if (item.packageName in current.busy) return
+    fun uninstall(item: AppItem) {
+        if (item.packageName in mutableState.value.busy) return
         if (!SystemdConnection.state.value.connected) return
-        val available = item.available
-        if (action != AppAction.UNINSTALL && available == null) return
-        if (action == AppAction.UNINSTALL && !item.managed) return
         mutableState.update {
             it.copy(busy = it.busy + item.packageName, action = ActionState.Running)
         }
         viewModelScope.launch {
             val result = try {
-                when (action) {
-                    AppAction.INSTALL, AppAction.UPDATE -> {
-                        ProductRuntime.addMdmScope(item.packageName)
-                        PendingInstalls.add(item.packageName)
-                        try {
-                            repository.install(checkNotNull(available), item.installed?.label)
-                            addManaged(item.packageName)
-                        } finally {
-                            PendingInstalls.remove(item.packageName)
-                        }
-                        ActionState.Succeeded(
-                            app.getString(
-                                if (action == AppAction.INSTALL) R.string.apps_installed else R.string.apps_updated,
-                                item.name,
-                            ),
-                        )
-                    }
-                    AppAction.UNINSTALL -> {
-                        repository.remove(item.packageName)
-                        removeManaged(item.packageName)
-                        ProductRuntime.removeMdmScope(item.packageName)
-                        ActionState.Succeeded(app.getString(R.string.apps_uninstalled, item.name))
-                    }
-                }
+                repository.remove(item.packageName)
+                removeManaged(item.packageName)
+                ProductRuntime.removeMdmScope(item.packageName)
+                ActionState.Succeeded(app.getString(R.string.apps_uninstalled, item.name))
             } catch (failure: RpcException) {
                 ActionState.Failed(failure.toError())
             } finally {
                 mutableState.update { it.copy(busy = it.busy - item.packageName) }
             }
             mutableState.update { it.copy(action = result) }
-            refreshLocal()
+            reload()
         }
     }
 
-    /** Reacts to the "更新应用列表" button: uploads the server list and shows the planned changes. */
+    /** The "更新系统应用" action: uploads the server list and shows the planned changes. */
     fun updateAppList() {
-        val current = mutableState.value.update
-        if (current == AppListUpdateState.Planning || current is AppListUpdateState.Review) return
-        if (current == AppListUpdateState.Applying) return
+        if (mutableState.value.update.running) return
         if (!SystemdConnection.state.value.connected) {
             failUpdate(ErrorCode.UNAVAILABLE, R.string.apps_update_list_daemon_required)
             return
@@ -412,6 +246,16 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
+    /** Hides the last outcome message of an install, uninstall or list sync. */
+    fun dismissMessages() {
+        mutableState.update { state ->
+            state.copy(
+                action = if (state.action == ActionState.Running) state.action else ActionState.Idle,
+                update = if (state.update.running) state.update else AppListUpdateState.Idle,
+            )
+        }
+    }
+
     private suspend fun apply(review: AppListReview, selected: List<AppListChangeKey>) {
         mutableState.update { it.copy(update = AppListUpdateState.Applying) }
         val update = try {
@@ -432,7 +276,6 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
             AppListUpdateState.Failed(failure.toError())
         }
         mutableState.update { it.copy(update = update) }
-        if (update is AppListUpdateState.Done) refresh()
     }
 
     private fun failUpdate(code: ErrorCode, @StringRes message: Int) {
@@ -470,19 +313,19 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
     }
 
     private data class InstalledScan(
-        val installed: Map<String, InstalledApp>,
+        val installed: Map<String, AppItem>,
         /** Packages PackageManager definitively reports as not installed. */
         val absent: Set<String>,
     )
 
     /**
-     * Queries PackageManager only for packages tekit manages. Other installed apps never reach
+     * Queries PackageManager only for packages tekit manages, so other installed apps never reach
      * the list. A package that vanished through another entry point is reported as absent so the
      * caller can drop its record.
      */
     private suspend fun scanInstalled(packages: Set<String>): InstalledScan = withContext(Dispatchers.IO) {
         val packageManager = app.packageManager
-        val found = LinkedHashMap<String, InstalledApp>()
+        val found = LinkedHashMap<String, AppItem>()
         val absent = linkedSetOf<String>()
         val busy = mutableState.value.busy
         for (packageName in packages) {
@@ -501,9 +344,7 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
                 previous?.let { found[packageName] = it }
                 continue
             }
-            info.toInstalled(packageManager)?.let { (name, installedApp) ->
-                found[name] = installedApp
-            }
+            info.toItem(packageManager)?.let { found[packageName] = it }
         }
         InstalledScan(found, absent)
     }
@@ -516,7 +357,7 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
             packageManager.getPackageInfo(packageName, 0)
         }
 
-    private fun PackageInfo.toInstalled(packageManager: PackageManager): Pair<String, InstalledApp>? {
+    private fun PackageInfo.toItem(packageManager: PackageManager): AppItem? {
         val application = applicationInfo ?: return null
         val label = try {
             packageManager.getApplicationLabel(application).toString().takeIf { it.isNotBlank() }
@@ -528,59 +369,18 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         } catch (failure: RuntimeException) {
             null
         }
-        return packageName to InstalledApp(
-            versionCode = longVersionCode,
+        return AppItem(
+            packageName = packageName,
+            name = label,
             versionName = versionName,
-            label = label,
+            versionCode = longVersionCode,
             icon = icon,
         )
     }
 
-    /**
-     * Rows are the union of catalog offers and tekit-managed installs. The installed
-     * state is attached only to managed packages, so an app installed outside tekit cannot leak
-     * into the list.
-     */
-    private fun mergedItems(): List<AppItem> {
-        val rows = LinkedHashMap<String, RowBuilder>()
-        for (catalogApp in remote.values) {
-            val available = AvailableApp.fromCatalog(catalogApp) ?: continue
-            rows.getOrPut(catalogApp.packageName) { RowBuilder(catalogApp.packageName) }.offer(available)
-        }
-        for (packageName in managed) {
-            rows.getOrPut(packageName) { RowBuilder(packageName) }.managed = true
-        }
-        return rows.values
-            .map { it.build() }
-            .filter { it.packageName != Endpoints.APP_PACKAGE }
-            .sortedWith(compareBy({ it.name.lowercase() }, { it.packageName }))
-    }
-
-    private inner class RowBuilder(val packageName: String) {
-        var candidate: AvailableApp? = null
-        var managed = false
-
-        fun offer(available: AvailableApp) {
-            val current = candidate
-            if (current == null || available.versionCode > current.versionCode) candidate = available
-        }
-
-        fun build(): AppItem {
-            val installedApp = if (managed) installed[packageName] else null
-            val available = candidate
-            val name = installedApp?.label?.takeIf { it.isNotBlank() }
-                ?: available?.name?.takeIf { it.isNotBlank() }
-                ?: packageName
-            return AppItem(
-                packageName = packageName,
-                name = name,
-                installed = installedApp,
-                available = available,
-                managed = managed,
-                icon = installedApp?.icon ?: available?.icon,
-            )
-        }
-    }
+    private fun sortedItems(): List<AppItem> = installed.values
+        .filter { it.packageName in managed && it.packageName != Endpoints.APP_PACKAGE }
+        .sortedWith(compareBy({ it.name.lowercase() }, { it.packageName }))
 
     private companion object {
         const val TAG = "AppList"

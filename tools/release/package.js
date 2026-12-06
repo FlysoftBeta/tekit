@@ -1,7 +1,7 @@
 'use strict';
 
-// Builds the host deployment package: boot bundles, config examples, the catalog data directory and
-// the device update archive at data/installer/update.tar.zst. The device payload exists exactly once
+// Builds the host deployment package: boot bundles, config examples and the device update archive
+// at data/installer/update.tar.zst. The device payload exists exactly once
 // (no separate apk/ directory, no native binaries outside the update archive).
 
 const crypto = require('node:crypto');
@@ -12,7 +12,6 @@ const { createTarZst } = require('./tar');
 const root = path.join(__dirname, '..', '..');
 const bootRelease = path.join(root, 'boot', 'release');
 const examples = [
-    ['catalog.json', path.join(root, 'data', 'config.examples', 'catalog.json')],
     ['network.json', path.join(root, 'data', 'config.examples', 'network.json')],
     ['installer.json', path.join(root, 'data', 'config.examples', 'installer.json')],
 ];
@@ -23,7 +22,7 @@ const staging = path.join(outputDir, '.staging');
 const checksums = path.join(outputDir, 'SHA256SUMS');
 const payload = path.join(staging, 'tekit');
 
-for (const entry of ['catalog/index.cjs', 'network/index.cjs', 'installer/index.cjs']) {
+for (const entry of ['network/index.cjs', 'installer/index.cjs']) {
     if (!fs.existsSync(path.join(bootRelease, entry))) {
         throw new Error(`boot release is incomplete: missing ${entry}; run: node build.js boot`);
     }
@@ -47,9 +46,8 @@ fs.rmSync(staging, { recursive: true, force: true });
 fs.mkdirSync(path.join(payload, 'boot'), { recursive: true });
 fs.mkdirSync(path.join(payload, 'data', 'installer'), { recursive: true });
 fs.mkdirSync(path.join(payload, 'data', 'config.examples'), { recursive: true });
-fs.mkdirSync(path.join(payload, 'data', 'catalog', 'apps'), { recursive: true });
 
-for (const entry of ['catalog', 'network', 'installer', 'chunks']) {
+for (const entry of ['network', 'installer', 'chunks']) {
     fs.cpSync(path.join(bootRelease, entry), path.join(payload, 'boot', entry), { recursive: true });
 }
 fs.copyFileSync(path.join(root, 'boot', 'README.md'), path.join(payload, 'boot', 'README.md'));
@@ -57,7 +55,6 @@ fs.copyFileSync(updateArchive, path.join(payload, 'data', 'installer', 'update.t
 for (const [name, file] of examples) {
     fs.copyFileSync(file, path.join(payload, 'data', 'config.examples', name));
 }
-fs.copyFileSync(path.join(root, 'docs', 'catalog.md'), path.join(payload, 'README-catalog.md'));
 fs.copyFileSync(path.join(root, 'docs', 'bootstrap.md'), path.join(payload, 'README-bootstrap.md'));
 
 fs.writeFileSync(
@@ -68,7 +65,6 @@ fs.writeFileSync(
         version: '0.1.0',
         engines: { node: '>=18' },
         scripts: {
-            catalog: 'node boot/catalog/index.cjs',
             network: 'node boot/network/index.cjs',
             installer: 'node boot/installer/index.cjs',
         },
@@ -79,10 +75,9 @@ fs.writeFileSync(
     `# tekit release
 
 \`\`\`
-boot/                           catalog, network, installer bundles
+boot/                           network, installer bundles
 data/installer/update.tar.zst   设备更新包（tekit-update 格式，tekit/current/ 四个文件）
-data/catalog/apps/              catalog 的第三方应用 APK
-data/config.examples/           三个模块的配置示例
+data/config.examples/           两个模块的配置示例
 \`\`\`
 
 部署时把本目录放在部署根：
@@ -92,11 +87,9 @@ data/config.examples/           三个模块的配置示例
   boot/
   data/
     installer/update.tar.zst
-    config/catalog.json
     config/network.json
     config/installer.json
     config.examples/
-    catalog/apps/
 \`\`\`
 
 解包：
@@ -112,7 +105,6 @@ installer 只读取 \`data/installer/update.tar.zst\`（与 release 里的
 
 \`\`\`bash
 mkdir -p data/config
-cp data/config.examples/catalog.json data/config/catalog.json
 cp data/config.examples/network.json data/config/network.json
 cp data/config.examples/installer.json data/config/installer.json
 \`\`\`
@@ -121,7 +113,6 @@ cp data/config.examples/installer.json data/config/installer.json
 
 \`\`\`bash
 cd <deploy>
-node boot/catalog/index.cjs
 node boot/network/index.cjs
 node boot/installer/index.cjs
 \`\`\`

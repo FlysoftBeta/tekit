@@ -59,7 +59,7 @@ teksystemd 里三类写入（以及 `appListPlan` 的预览）都由 `OwnedAppSt
 
 ## tekit 的自有行：disguise 与 hide
 
-tekit 的自有行有两类成员——self（`app.tekit`）与 tekit 安装的每个 App——但 disguise 与隐藏对两者完全一致，只有基础行的固有字段不同（self 由 release manifest 推导，安装的 App 由它的 catalog 条目/本地 APK 推导）。两者都先构造基础行，再经同一个 `ownedRow` 收尾，所以形状一致。`ownedRow` 做三件事：
+tekit 的自有行有两类成员——self（`app.tekit`）与 tekit 安装的每个 App——但 disguise 与隐藏对两者完全一致，只有基础行的固有字段不同（self 由 release manifest 推导，安装的 App 由本地 APK 推导）。两者都先构造基础行，再经同一个 `ownedRow` 收尾，所以形状一致。`ownedRow` 做三件事：
 
 - **APP_TYPE=2**：每条自有行 `APP_TYPE` 都写 2，用来和服务端列表同步写入的 OEM 行（`APP_TYPE=0`）区分。
 - **SHOW_HIDING=1**：每条自有行两库的 `APP_INFO` 都写 `SHOW_HIDING=1`。
@@ -140,7 +140,6 @@ OEM 客户端自己发起的 V7 仍被 appnetwork（MITM）一律 403 拒绝且�
 - `api.changyan.com` 的 `/mdm/getHidingApps` 与 `xktptapi.changyan.com` 的 `/mdm/getHidingApps`、`/smdm/getHidingApps` 走 `Rewrite` 路由：`api.changyan.com` 的原响应经 relay 或直连，xktptapi 直连源站；之后按[桌面隐藏](#桌面隐藏)重写。bootnetwork 不实现这些路由。
 - MITM 的 passthrough 上游：对 `api.changyan.com`，探测到 bootnetwork 时经其 WS `passthrough` 转发（失败回 502，不回退直连）；没有 bootnetwork 时直接请求源站。`dcp.changyan.com` 的请求永远不会转发出去。
 - App 自己发出的 MDM API 请求走进程内专用 passthrough 端口（`PassthroughRequest` 帧，`X-Tekit-Token` 会话 token），规则与 MITM 上游一致，但不经过 MITM 路由/mock，也不经过 VPN/TUN；端口随 App 进程生命周期存在。
-- catalogs 为空不影响 VPN 与 network 模块。
 
 ## 证书
 

@@ -2,6 +2,7 @@ package app.tekit
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -107,10 +108,6 @@ internal object EngineerModeActivation {
         mutableState.value = mutableState.value.copy(accessibilityEnabled = enabled)
     }
 
-    fun openAccessibilitySettings(context: Context) {
-        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }
-
     fun start(context: Context) {
         val app = context.applicationContext
         this.context = app
@@ -124,8 +121,7 @@ internal object EngineerModeActivation {
             Log.i(TAG, "Activation is already running")
             return
         }
-        val intent = Intent().setComponent(ComponentName(ENGINEER_PACKAGE, ENGINEER_ACTIVITY))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        val intent = engineerModeIntent().addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
         if (app.packageManager.resolveActivity(intent, 0) == null) {
             fail(app.getString(R.string.activation_no_engineer_mode))
             return
@@ -143,6 +139,19 @@ internal object EngineerModeActivation {
             awaitAutomation(app, started)
         }
     }
+
+    /** Opens the engineering mode for the user to run the start command by hand. */
+    fun openEngineerMode(context: Context) {
+        val app = context.applicationContext
+        try {
+            app.startActivity(engineerModeIntent())
+        } catch (failure: ActivityNotFoundException) {
+            fail(app.getString(R.string.activation_no_engineer_mode))
+        }
+    }
+
+    private fun engineerModeIntent(): Intent =
+        Intent().setComponent(ComponentName(ENGINEER_PACKAGE, ENGINEER_ACTIVITY)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     fun cancel() {
         pump?.cancel()

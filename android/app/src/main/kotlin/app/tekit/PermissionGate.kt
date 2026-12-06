@@ -124,7 +124,6 @@ internal object PermissionChecks {
 internal data class PermissionGateUiState(
     val snapshot: PermissionView? = null,
     val daemonConnected: Boolean = false,
-    val checking: Boolean = true,
     val error: RpcError? = null,
 )
 
@@ -145,7 +144,7 @@ internal class PermissionGateViewModel(application: Application) : AndroidViewMo
         monitoring = viewModelScope.launch {
             while (true) {
                 refreshNow()
-                delay(REPAIR_INTERVAL_MS)
+                delay(POLL_INTERVAL_MS)
             }
         }
     }
@@ -166,7 +165,6 @@ internal class PermissionGateViewModel(application: Application) : AndroidViewMo
             mutableState.value = PermissionGateUiState(
                 snapshot = PermissionChecks.read(context),
                 daemonConnected = false,
-                checking = false,
             )
             return
         }
@@ -177,7 +175,6 @@ internal class PermissionGateViewModel(application: Application) : AndroidViewMo
             mutableState.value = PermissionGateUiState(
                 snapshot = PermissionChecks.read(context),
                 daemonConnected = true,
-                checking = false,
                 error = failure.toError(),
             )
             return
@@ -185,7 +182,6 @@ internal class PermissionGateViewModel(application: Application) : AndroidViewMo
         mutableState.value = PermissionGateUiState(
             snapshot = PermissionView.of(permissions),
             daemonConnected = true,
-            checking = false,
         )
     }
 
@@ -202,7 +198,8 @@ internal class PermissionGateViewModel(application: Application) : AndroidViewMo
 
     private companion object {
         const val TAG = "PermissionGate"
-        const val REPAIR_INTERVAL_MS = 60_000L
+        /** The screens have no refresh button; this poll is what keeps them current. */
+        const val POLL_INTERVAL_MS = 5_000L
         const val REPAIR_MIN_INTERVAL_MS = 10_000L
     }
 }
@@ -228,11 +225,6 @@ internal fun PermissionGateScreen(viewModel: PermissionGateViewModel) {
                 )
             }
             item { PermissionCard(snapshot = state.snapshot, open = open) }
-            item {
-                Button(onClick = viewModel::refresh, enabled = !state.checking) {
-                    Text(stringResource(R.string.gate_recheck))
-                }
-            }
         }
     }
 }

@@ -36,7 +36,7 @@ const DEPLOY_POLL_INTERVAL_MS = 1000;
 const LIVENESS_POLL_INTERVAL = 10;
 
 // protocol.DeployRecord version; the record is strict JSON with only these keys.
-const DEPLOY_RECORD_VERSION = 1;
+const DEPLOY_RECORD_VERSION = 2;
 const DEPLOY_STARTING_PHASE = 'starting';
 const DEPLOY_LAUNCHING_PHASE = 'launching';
 const DEPLOY_STARTING_DETAIL = 'installer deployed';

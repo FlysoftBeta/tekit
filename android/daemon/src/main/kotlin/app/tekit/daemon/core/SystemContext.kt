@@ -66,6 +66,10 @@ internal class SystemContext private constructor(val context: Context) {
         SettingsSecure.put(key, value)
     }
 
+    fun clearSecureString(key: String) {
+        SettingsSecure.clear(key)
+    }
+
     /**
      * Adds [packageName] to the OEM silent-install whitelist (`Settings.Global`) when it is not
      * already listed, keeping the `;a;b;` shape. Idempotent; the entry is left in place.
@@ -77,6 +81,16 @@ internal class SystemContext private constructor(val context: Context) {
             return
         }
         val updated = (packages + packageName).joinToString(separator = ";", prefix = ";", postfix = ";")
+        SettingsSecure.putGlobal(Endpoints.INSTALL_WHITELIST_KEY, updated)
+    }
+
+    /** Drops [packages] from the OEM silent-install whitelist; packages it does not list are ignored. */
+    fun removeInstallWhitelisted(packages: Collection<String>) {
+        val current = SettingsSecure.getGlobal(Endpoints.INSTALL_WHITELIST_KEY) ?: return
+        val listed = current.split(';').filter { it.isNotEmpty() }
+        val remaining = listed.filter { it !in packages }
+        if (remaining.size == listed.size) return
+        val updated = if (remaining.isEmpty()) "" else remaining.joinToString(separator = ";", prefix = ";", postfix = ";")
         SettingsSecure.putGlobal(Endpoints.INSTALL_WHITELIST_KEY, updated)
     }
 

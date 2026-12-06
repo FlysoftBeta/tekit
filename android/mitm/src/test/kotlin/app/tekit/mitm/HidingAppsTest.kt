@@ -141,7 +141,7 @@ class HidingAppsTest {
     }
 
     private fun MitmResponse.text(): String =
-        ByteArrayOutputStream().also { writeBodyTo(it) }.toString(Charsets.UTF_8.name())
+        body.toString(Charsets.UTF_8)
 
     @Test
     fun malformedOriginAnswersAreReportedNotSkipped() {

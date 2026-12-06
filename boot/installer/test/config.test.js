@@ -20,16 +20,16 @@ test('loadConfig derives the data root from data/config/installer.json', (t) => 
     const root = tempDir(t);
     const configPath = path.join(root, 'data', 'config', 'installer.json');
     fs.mkdirSync(path.dirname(configPath), { recursive: true });
-    fs.writeFileSync(configPath, JSON.stringify({ appConfig: { catalogs: [] } }));
+    fs.writeFileSync(configPath, JSON.stringify({ appConfig: { usbDebugging: false } }));
     assert.deepEqual(loadConfig({ cwd: root }), {
-        appConfig: { catalogs: [] },
+        appConfig: { usbDebugging: false },
         dataRoot: path.join(root, 'data'),
     });
 });
 
 test('appConfig is copied through unchanged', () => {
     const appConfig = {
-        catalogs: ['https://catalog.example/'],
+        autoActivation: false,
         mocks: { teaManage: false },
         futureField: { nested: [1, 2, 3] },
     };

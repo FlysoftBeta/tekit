@@ -2,11 +2,13 @@ package app.tekit.protocol
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Product-level types shared by the App, the daemons, the boot installer and the boot network.
  * [WireJson] rejects unknown fields; a default only exists where a field is documented as optional
- * (configuration seeds and catalog manifests).
+ * (configuration seeds).
  */
 
 /** An application record of the OEM MDM databases. */
@@ -245,33 +247,12 @@ data class MockToggles(
  */
 @Serializable
 data class AppConfig(
-    /** Catalog server roots ending in `/`; the App appends `api/v1/manifest`. */
-    val catalogs: List<String> = emptyList(),
     val mocks: MockToggles = MockToggles(),
     /** USB debugging (adb) toggle; the App is the source of truth and ensures it via teksystemd. */
     val usbDebugging: Boolean = false,
+    /** Lets the App drive the engineering mode on its own while the daemon is not connected. */
+    val autoActivation: Boolean = true,
 )
-
-/** A catalog manifest served by a host catalog. */
-@Serializable
-data class CatalogApp(
-    val appId: Int,
-    val name: String,
-    val packageName: String,
-    val versionCode: Int,
-    val versionName: String,
-    val size: Long,
-    val rating: Int,
-    val signature: String,
-    val md5: String,
-    val iconUrl: String? = null,
-    val apkUrl: String? = null,
-    val source: String? = null,
-    val label: String? = null,
-)
-
-@Serializable
-data class Catalog(val apps: List<CatalogApp>, val name: String? = null)
 
 // ---------------------------------------------------------------------------------------------
 // Deployment record: `state/deploy.json`.
@@ -312,10 +293,27 @@ data class DeployRecord(
     val status: DeployStatus,
 ) {
     companion object {
-        const val VERSION = 1
+        const val VERSION = 2
 
         /** `state/deploy.json`; versioned by the rules in `docs/upgrade.md`. */
-        val FORMAT = RecordFormat("deploy.json", VERSION, serializer())
+        val FORMAT = RecordFormat(
+            name = "deploy.json",
+            current = VERSION,
+            serializer = serializer(),
+            upgrades = mapOf(1 to ::dropCatalogs),
+        )
+
+        /** Version 1 seeded `deploy.appConfig.catalogs`; [AppConfig] has no catalogs since version 2. */
+        private fun dropCatalogs(old: JsonObject): JsonObject {
+            val deploy = old["deploy"] as? JsonObject
+            val appConfig = deploy?.get("appConfig") as? JsonObject
+            val upgraded = if (deploy == null || appConfig == null) {
+                old
+            } else {
+                old + ("deploy" to JsonObject(deploy + ("appConfig" to JsonObject(appConfig - "catalogs"))))
+            }
+            return JsonObject(upgraded + ("version" to JsonPrimitive(2)))
+        }
     }
 }
 

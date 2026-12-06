@@ -23,7 +23,6 @@ export default defineConfig({
         },
         rollupOptions: {
             input: {
-                catalog: 'catalog/src/index.js',
                 network: 'network/src/index.js',
                 installer: 'installer/src/index.js',
             },

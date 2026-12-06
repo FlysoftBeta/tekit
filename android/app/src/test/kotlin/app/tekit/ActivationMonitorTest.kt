@@ -5,6 +5,7 @@ import org.junit.Test
 
 class ActivationMonitorTest {
     private fun gate(
+        allowed: Boolean = true,
         unlocked: Boolean = true,
         everConnected: Boolean = false,
         connected: Boolean = false,
@@ -12,6 +13,7 @@ class ActivationMonitorTest {
         keyguardDismissed: Boolean = true,
         inFlight: Boolean = false,
     ) = ActivationGate(
+        allowed = allowed,
         unlocked = unlocked,
         everConnected = everConnected,
         connected = connected,
@@ -23,6 +25,11 @@ class ActivationMonitorTest {
     @Test
     fun `cold start with all gates satisfied activates`() {
         assertEquals(ActivationDecision.PROCEED, decideActivation(gate()))
+    }
+
+    @Test
+    fun `no activation when the user turned it off`() {
+        assertEquals(ActivationDecision.SKIP_DISABLED, decideActivation(gate(allowed = false)))
     }
 
     @Test

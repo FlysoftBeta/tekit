@@ -67,6 +67,27 @@ internal class RootdLink(private val scope: CoroutineScope) {
     }
 
     /**
+     * Closes the link for good and stops the connected tekrootd; nothing reconnects or relaunches
+     * it afterwards. Uninstalling tekit uses it once the deployment directory is gone.
+     */
+    suspend fun shutdown() {
+        closed = true
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val old = current?.takeIf { it.isOpen() }
+                current = null
+                if (old != null) {
+                    try {
+                        old.shutdown()
+                    } finally {
+                        old.close()
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * Stops the running tekrootd and launches `current/tekrootd` again with the same token. The
      * self update uses it once the new release is active, so the new binary replaces the old one
      * without a reboot.

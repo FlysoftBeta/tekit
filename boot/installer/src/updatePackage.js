@@ -2,8 +2,8 @@
 
 // The installer's only device payload is the same `tekit-update` archive the App uses for self
 // updates: `tekit/current/{tekit.apk,tekrootd,teksystemd,version.json}`. The archive lives at
-// `<data>/installer/update.tar.zst`; the data root is derived from the config file exactly like
-// the catalog derives `<data>/catalog` from `<data>/config/catalog.json`.
+// `<data>/installer/update.tar.zst`; the data root is the grandparent of
+// `<data>/config/installer.json`.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');

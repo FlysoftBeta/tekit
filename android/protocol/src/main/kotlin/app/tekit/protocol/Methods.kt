@@ -1,6 +1,7 @@
 package app.tekit.protocol
 
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.serializer
 
@@ -121,6 +122,14 @@ object Methods {
     /** Undoes the density on trial now; idempotent. */
     val SystemdDisplayCancel = Method("systemd.displayCancel", Unit.serializer(), Unit.serializer())
 
+    /**
+     * Removes what tekit changed on the device, running the requested [TeardownStep]s in their
+     * declared order. A failed step does not stop the following ones, except that
+     * [TeardownStep.DAEMON_DATA] and [TeardownStep.UNINSTALL_SELF] run only when nothing failed.
+     * Both run after the reply is sent, and teksystemd exits after them.
+     */
+    val SystemdTeardown = Method("systemd.teardown", TeardownParams.serializer(), TeardownResult.serializer())
+
     val SystemdUpdateBegin =
         Method("systemd.updateBegin", UpdateBeginParams.serializer(), UpdateStatus.serializer())
     val SystemdUpdateWrite =
@@ -130,6 +139,49 @@ object Methods {
 }
 
 @Serializable data class PackageParams(val packageName: String)
+
+/** One part of removing tekit from the device; declared in the order teksystemd runs them. */
+@Serializable
+enum class TeardownStep {
+    /** Uninstalls every app tekit installed. */
+    @SerialName("uninstall_apps") UNINSTALL_APPS,
+
+    /** Deletes tekit's rows (its own and every app it owns) from both MDM databases and un-hides them. */
+    @SerialName("mdm_databases") MDM_DATABASES,
+
+    /** Removes the USB-debugging helper policy and tekit's `install_whitelist` entries. */
+    @SerialName("mdm_policy") MDM_POLICY,
+
+    /**
+     * Stops the permission guard and restores the system settings it kept: the assistant, the
+     * status-bar VPN icon, always-on VPN and lockdown, the accessibility service, the display
+     * density override and `adb_enabled`.
+     */
+    @SerialName("system") SYSTEM,
+
+    /** Deletes `/data/local/tmp/tekit` and stops tekrootd. */
+    @SerialName("daemon_data") DAEMON_DATA,
+
+    /** Uninstalls `app.tekit` itself. */
+    @SerialName("uninstall_self") UNINSTALL_SELF,
+}
+
+@Serializable
+data class TeardownParams(
+    val steps: List<TeardownStep>,
+    /** Packages tekit installed; [TeardownStep.UNINSTALL_APPS] removes them. */
+    val managedApps: List<String>,
+    /** Packages tekit may own an MDM row for, without `app.tekit`; [TeardownStep.MDM_DATABASES] deletes them. */
+    val mdmPackages: List<String>,
+)
+
+@Serializable data class TeardownFailure(val step: TeardownStep, val error: RpcError)
+
+@Serializable
+data class TeardownResult(
+    /** Empty when every step ran; the deferred steps then follow the reply. */
+    val failures: List<TeardownFailure>,
+)
 
 /** The App's USB-debugging toggle; the daemon converges the MDM policy and `adb_enabled` to it. */
 @Serializable data class SetUsbDebuggingParams(val enabled: Boolean)
