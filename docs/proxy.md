@@ -20,6 +20,14 @@
 - VPN 处于 `Stopped`、`Starting` 或 `Failed` 时不创建 GeckoView，只显示对应状态。
 - 网络页顶栏有三个动作：网络 Mock（对话框）、编辑配置、重新加载内核。
 
+## GeckoView 显示
+
+- 整个 App 进程共用一个 `GeckoRuntime`（`DashboardRuntime`）；网络页每次进入创建一个 `GeckoSession`，离开时关闭。
+- GeckoView 用 TextureView 后端（`BACKEND_TEXTURE_VIEW`），和其余 Compose UI 一起合成；默认的 SurfaceView 在窗口上打洞，离开网络页时会闪一帧黑屏。
+- GeckoView 在首帧绘制前用页面背景色（Material `surface`）覆盖，加载中在顶部显示圆角的“正在加载”提示，页面加载失败或内容进程崩溃时在底部显示错误。
+- GeckoView 不自带网页弹窗，`<select>` 菜单、`alert`、`confirm`、`prompt` 经 `WebPromptDelegate` 交给 Compose 对话框：单选 `<select>` 点一项即确定，多选勾选后点“确定”，`<optgroup>` 显示为分组标题；页面撤回弹窗或网络页关闭时对话框随之关闭并回复 dismiss。其他类型的弹窗直接 dismiss。
+- 网页的 CSS 像素跟随系统显示密度，也就是系统页的“最小宽度”。Gecko 只在首次读取时取显示密度并一直沿用，网络页因此在 runtime 就绪后以及每次密度变化时，用 `GeckoPreferenceController.setGeckoPref` 把 `layout.css.devPixelsPerPx` 设为当前 `density`（`DashboardRuntime.applyDensity`），已打开的页面按新比例重新布局。
+
 ## controller override
 
 用户配置不能移动或关闭 metacubexd 使用的控制端点。`mergeProfile` 在把 profile 交给 mihomo 前：

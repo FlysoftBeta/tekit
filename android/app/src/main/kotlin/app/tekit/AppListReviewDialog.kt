@@ -30,7 +30,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import app.tekit.protocol.AppListChange
 import app.tekit.protocol.AppListChangeKey
-import app.tekit.protocol.AppListDatabase
 import app.tekit.protocol.AppListPlanEntry
 import app.tekit.protocol.AppListVersion
 import app.tekit.protocol.RpcError
@@ -231,7 +230,7 @@ private fun EntryText(entry: AppListPlanEntry) {
         AppListChange.DELETE -> entry.current.label()
     }
     Text(
-        text = "$version · ${databasesLabel(entry.databases)}",
+        text = version,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         style = MaterialTheme.typography.bodySmall,
     )
@@ -270,13 +269,6 @@ private fun AppListChange.title(count: Int): String = when (this) {
     AppListChange.INSERT -> stringResource(R.string.apps_update_list_review_insert, count)
     AppListChange.UPDATE -> stringResource(R.string.apps_update_list_review_update, count)
     AppListChange.DELETE -> stringResource(R.string.apps_update_list_review_delete, count)
-}
-
-@Composable
-private fun databasesLabel(databases: List<AppListDatabase>): String = when (databases.toSet()) {
-    setOf(AppListDatabase.STORE) -> stringResource(R.string.apps_update_list_review_databases_store)
-    setOf(AppListDatabase.SERVICE) -> stringResource(R.string.apps_update_list_review_databases_service)
-    else -> stringResource(R.string.apps_update_list_review_databases_both)
 }
 
 private fun AppListVersion?.label(): String = when {

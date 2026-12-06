@@ -104,7 +104,13 @@ private fun ReloadBanner(state: KernelReloadState, modifier: Modifier = Modifier
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
-    Surface(modifier = modifier, color = container, contentColor = content, tonalElevation = 3.dp) {
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.large,
+        color = container,
+        contentColor = content,
+        shadowElevation = 2.dp,
+    ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,

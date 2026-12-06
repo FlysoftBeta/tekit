@@ -1,14 +1,8 @@
 package app.tekit
 
 import android.content.Intent
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -21,7 +15,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.tekit.ui.ActionFeedback
-import app.tekit.ui.SettingsRow
+import app.tekit.ui.SettingsPage
 import app.tekit.ui.SettingsSection
 
 /** Device-level settings in system-settings style rows; rows that need the daemon hide without it. */
@@ -31,6 +25,7 @@ internal fun SystemScreen(config: ConfigViewModel) {
     val updates: UpdateViewModel = viewModel()
     val updateState by updates.state.collectAsStateWithLifecycle()
     val connection by SystemdConnection.state.collectAsStateWithLifecycle()
+    val appState by ProductRuntime.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val daemonConnected = connection.connected
     var showUpdatePicker by remember { mutableStateOf(false) }
@@ -47,42 +42,43 @@ internal fun SystemScreen(config: ConfigViewModel) {
         )
     }
     if (showUninstall) UninstallDialog(onDismiss = { showUninstall = false })
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        ActionFeedback(state.action, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+    val updateSummary = updateSummary(updateState)
+    val versionValue = stringResource(R.string.system_version_value, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+    val errorColor = MaterialTheme.colorScheme.error
+    SettingsPage {
+        ActionFeedback(state.action, Modifier.padding(horizontal = 32.dp, vertical = 8.dp))
         SettingsSection(stringResource(R.string.system_advanced)) {
-            SettingsRow(
-                title = stringResource(R.string.system_usb),
-                onClick = { config.setUsbDebugging(!state.usbDebugging) },
-                trailing = { Switch(checked = state.usbDebugging, onCheckedChange = config::setUsbDebugging) },
+            switchItem(
+                title = context.getString(R.string.system_usb),
+                checked = state.usbDebugging,
+                onCheckedChange = config::setUsbDebugging,
             )
-            if (daemonConnected) DisplayRow()
-            SettingsRow(
-                title = stringResource(R.string.system_dock),
+            val baseline = appState?.displayBaseDensity
+            if (daemonConnected && baseline != null) row { shapes -> DisplayRow(baseline, shapes) }
+            item(
+                title = context.getString(R.string.system_dock),
                 onClick = { context.startActivity(Intent(context, AssistantActivity::class.java)) },
             )
         }
         SettingsSection(stringResource(R.string.system_activation)) {
-            SettingsRow(
-                title = stringResource(R.string.system_auto_activation),
-                onClick = { config.setAutoActivation(!state.autoActivation) },
-                trailing = { Checkbox(checked = state.autoActivation, onCheckedChange = config::setAutoActivation) },
+            checkboxItem(
+                title = context.getString(R.string.system_auto_activation),
+                checked = state.autoActivation,
+                onCheckedChange = config::setAutoActivation,
             )
         }
         SettingsSection(stringResource(R.string.system_update_and_uninstall)) {
-            SettingsRow(
-                title = stringResource(R.string.system_version),
-                summary = stringResource(R.string.system_version_value, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
-            )
+            item(title = context.getString(R.string.system_version), summary = versionValue)
             if (daemonConnected) {
-                SettingsRow(
-                    title = stringResource(R.string.system_update_pick),
-                    summary = updateSummary(updateState),
+                item(
+                    title = context.getString(R.string.system_update_pick),
+                    summary = updateSummary,
                     onClick = if (updateState.running) null else ({ showUpdatePicker = true }),
                 )
             }
-            SettingsRow(
-                title = stringResource(R.string.system_uninstall),
-                titleColor = MaterialTheme.colorScheme.error,
+            item(
+                title = context.getString(R.string.system_uninstall),
+                titleColor = errorColor,
                 onClick = { showUninstall = true },
             )
         }

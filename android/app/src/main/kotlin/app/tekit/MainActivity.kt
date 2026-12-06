@@ -24,11 +24,15 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -274,12 +278,8 @@ private fun MainTopBar(
         actions = {
             when (tab) {
                 Tab.APPS -> if (daemonConnected) {
-                    TextButton(onClick = onUpdateAppList, enabled = !appListUpdating) {
-                        Text(stringResource(R.string.apps_update_system_apps))
-                    }
-                    TextButton(onClick = { onDialog(TabDialog.APK) }) {
-                        Text(stringResource(R.string.apps_install_apk))
-                    }
+                    TopBarAction(R.drawable.ic_sync, R.string.apps_update_system_apps, !appListUpdating, onUpdateAppList)
+                    TopBarAction(R.drawable.ic_add, R.string.apps_install_apk) { onDialog(TabDialog.APK) }
                 }
                 Tab.NETWORK -> {
                     TopBarAction(R.drawable.ic_settings, R.string.mocks_title) { onDialog(TabDialog.MOCKS) }
@@ -294,6 +294,8 @@ private fun MainTopBar(
     )
 }
 
+/** An icon action whose name shows as a tooltip on long press. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TopBarAction(
     @DrawableRes icon: Int,
@@ -301,7 +303,14 @@ private fun TopBarAction(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    IconButton(onClick = onClick, enabled = enabled) {
-        Icon(painter = painterResource(icon), contentDescription = stringResource(description))
+    val label = stringResource(description)
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Below),
+        tooltip = { PlainTooltip { Text(label) } },
+        state = rememberTooltipState(),
+    ) {
+        IconButton(onClick = onClick, enabled = enabled) {
+            Icon(painter = painterResource(icon), contentDescription = label)
+        }
     }
 }

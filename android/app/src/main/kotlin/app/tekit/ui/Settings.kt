@@ -1,18 +1,26 @@
 package app.tekit.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemColors
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -23,36 +31,120 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.tekit.R
 
-/** A titled group of [SettingsRow]s, like a section of the system settings. */
+/** The scrolling, width-capped column the settings-style pages share. */
 @Composable
-internal fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth()) {
-        Text(
-            text = title,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 4.dp),
-            color = MaterialTheme.colorScheme.primary,
-            style = MaterialTheme.typography.labelLarge,
+internal fun SettingsPage(content: @Composable ColumnScope.() -> Unit) {
+    Box(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            modifier = Modifier.widthIn(max = SETTINGS_WIDTH).fillMaxWidth().padding(bottom = 16.dp),
+            content = content,
         )
-        content()
     }
 }
 
-/** One settings line: a title, an optional summary below it and an optional control at the end. */
+private val SETTINGS_WIDTH = 720.dp
+
+/** Collects the rows of a [SettingsSection]; each row is drawn with its place in the group. */
+internal class SettingsSectionScope {
+    internal val rows = mutableListOf<@Composable (ListItemShapes) -> Unit>()
+
+    fun row(content: @Composable (ListItemShapes) -> Unit) {
+        rows += content
+    }
+
+    /** A line with a title, an optional summary below it and an optional control at the end. */
+    fun item(
+        title: String,
+        summary: String? = null,
+        titleColor: Color = Color.Unspecified,
+        onClick: (() -> Unit)? = null,
+        trailing: (@Composable () -> Unit)? = null,
+        supporting: (@Composable () -> Unit)? = null,
+    ) = row { shapes ->
+        val supportingContent: (@Composable () -> Unit)? = supporting ?: summary?.let { { Text(it) } }
+        if (onClick != null) {
+            SegmentedListItem(
+                onClick = onClick,
+                shapes = shapes,
+                colors = rowColors(),
+                trailingContent = trailing,
+                supportingContent = supportingContent,
+            ) {
+                Text(title, color = titleColor)
+            }
+        } else {
+            SegmentedListItem(
+                shapes = shapes,
+                colors = rowColors(),
+                trailingContent = trailing,
+                supportingContent = supportingContent,
+            ) {
+                Text(title, color = titleColor)
+            }
+        }
+    }
+
+    fun switchItem(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit, summary: String? = null) =
+        row { shapes ->
+            SegmentedListItem(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                shapes = shapes,
+                colors = rowColors(),
+                trailingContent = { Switch(checked = checked, onCheckedChange = null) },
+                supportingContent = summary?.let { { Text(it) } },
+            ) {
+                Text(title)
+            }
+        }
+
+    fun checkboxItem(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit, summary: String? = null) =
+        row { shapes ->
+            SegmentedListItem(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                shapes = shapes,
+                colors = rowColors(),
+                trailingContent = { Checkbox(checked = checked, onCheckedChange = null) },
+                supportingContent = summary?.let { { Text(it) } },
+            ) {
+                Text(title)
+            }
+        }
+}
+
+/** Segmented rows default to the page's own surface; a container tone keeps each group visible. */
 @Composable
-internal fun SettingsRow(
-    title: String,
-    summary: String? = null,
-    titleColor: Color = Color.Unspecified,
-    onClick: (() -> Unit)? = null,
-    trailing: (@Composable () -> Unit)? = null,
-) {
-    ListItem(
-        modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
-        headlineContent = { Text(title, color = titleColor) },
-        supportingContent = summary?.let { { Text(it) } },
-        trailingContent = trailing,
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+internal fun rowColors(): ListItemColors =
+    ListItemDefaults.segmentedColors(
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        selectedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
     )
+
+/**
+ * A titled group of segmented rows, like a section of the system settings. A section whose rows
+ * are all hidden in the current state is not drawn at all.
+ */
+@Composable
+internal fun SettingsSection(title: String?, content: SettingsSectionScope.() -> Unit) {
+    val rows = SettingsSectionScope().apply(content).rows
+    if (rows.isEmpty()) return
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        if (title != null) {
+            Text(
+                text = title,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp),
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+            rows.forEachIndexed { index, row -> row(ListItemDefaults.segmentedShapes(index, rows.size)) }
+        }
+    }
 }
 
 /** A message strip at the top of a list that stays until the user closes it. */
@@ -65,7 +157,7 @@ internal fun MessageBanner(
     val colors = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        shape = MaterialTheme.shapes.medium,
+        shape = MaterialTheme.shapes.large,
         color = if (error) colors.errorContainer else colors.secondaryContainer,
         contentColor = if (error) colors.onErrorContainer else colors.onSecondaryContainer,
     ) {

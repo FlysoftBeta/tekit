@@ -38,8 +38,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
-/** The planned changes of one "update app list" run and the malformed or duplicate entries dropped. */
-internal data class AppListReview(val plan: AppListPlan, val dropped: Int)
+/** The planned changes of one "update system apps" run. */
+internal data class AppListReview(val plan: AppListPlan)
 
 /**
  * The App's half of the application-list refresh. It builds the OEM query from the current login
@@ -75,12 +75,14 @@ internal class NetworkRepository(private val application: Application) {
         )
         upload(compressed)
         val plan = SystemdConnection.call(Methods.SystemdAppListPlan, Unit)
-        AppListReview(plan = plan, dropped = parsed.dropped)
+        AppListReview(plan = plan)
     }
 
     /** Applies the [selected] changes of the plan [planAppList] returned. */
     suspend fun applyAppList(selected: List<AppListChangeKey>): AppListSyncResult = withContext(Dispatchers.IO) {
-        SystemdConnection.call(Methods.SystemdAppListApply, AppListApply(selected))
+        val result = SystemdConnection.call(Methods.SystemdAppListApply, AppListApply(selected))
+        Log.i(TAG, "Applied the app list: $result")
+        result
     }
 
     /** Relays one signed OEM request through the in-process listener and returns the origin body. */

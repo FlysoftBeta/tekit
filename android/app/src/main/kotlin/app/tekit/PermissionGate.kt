@@ -9,16 +9,11 @@ import android.provider.Settings
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -26,7 +21,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -38,7 +32,9 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
-import app.tekit.ui.SectionCard
+import app.tekit.ui.SettingsPage
+import app.tekit.ui.SettingsSection
+import app.tekit.ui.SettingsSectionScope
 import app.tekit.vpn.VpnController
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -210,21 +206,21 @@ internal class PermissionGateViewModel(application: Application) : AndroidViewMo
 internal fun PermissionGateScreen(viewModel: PermissionGateViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val open = rememberSettingsLauncher(viewModel)
+    val context = LocalContext.current
     LaunchedEffect(Unit) { viewModel.refresh() }
     Scaffold(topBar = { TopAppBar(title = { Text(stringResource(R.string.gate_title)) }) }) { padding ->
-        LazyColumn(
-            modifier = Modifier.padding(padding).fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item {
+        Box(Modifier.padding(padding)) {
+            SettingsPage {
                 Text(
                     text = stringResource(R.string.gate_hint),
+                    modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                SettingsSection(title = null) {
+                    permissionRows(context, state.snapshot, open)
+                }
             }
-            item { PermissionCard(snapshot = state.snapshot, open = open) }
         }
     }
 }
@@ -244,70 +240,52 @@ internal fun rememberSettingsLauncher(viewModel: PermissionGateViewModel): (Inte
     }
 }
 
-/** The four prerequisites, each with its system settings entry while it is missing. */
-@Composable
-internal fun PermissionCard(snapshot: PermissionView?, open: (Intent?) -> Unit) {
-    val context = LocalContext.current
-    SectionCard(stringResource(R.string.status_permissions_title)) {
-        PermissionRow(
-            title = stringResource(R.string.gate_accessibility),
-            detail = stringResource(R.string.gate_accessibility_hint),
-            ok = snapshot?.accessibility,
-            onSettings = { open(PermissionChecks.accessibilitySettings(context)) },
-        )
-        PermissionRow(
-            title = stringResource(R.string.gate_activate_vpn),
-            detail = stringResource(R.string.gate_activate_vpn_hint),
-            ok = snapshot?.activateVpn,
-            onSettings = { open(PermissionChecks.vpnConsent(context) ?: PermissionChecks.vpnSettings()) },
-        )
-        PermissionRow(
-            title = stringResource(R.string.gate_always_on),
-            detail = stringResource(R.string.gate_always_on_hint),
-            ok = snapshot?.alwaysOnVpn,
-            onSettings = { open(PermissionChecks.vpnSettings()) },
-        )
-        PermissionRow(
-            title = stringResource(R.string.gate_lockdown),
-            detail = stringResource(R.string.gate_lockdown_hint),
-            ok = snapshot?.lockdown,
-            onSettings = { open(PermissionChecks.vpnSettings()) },
-        )
-    }
+/** The four prerequisites; a missing one opens its system settings screen. */
+internal fun SettingsSectionScope.permissionRows(context: Context, snapshot: PermissionView?, open: (Intent?) -> Unit) {
+    permissionRow(
+        title = context.getString(R.string.gate_accessibility),
+        detail = context.getString(R.string.gate_accessibility_hint),
+        ok = snapshot?.accessibility,
+        onSettings = { open(PermissionChecks.accessibilitySettings(context)) },
+    )
+    permissionRow(
+        title = context.getString(R.string.gate_activate_vpn),
+        detail = context.getString(R.string.gate_activate_vpn_hint),
+        ok = snapshot?.activateVpn,
+        onSettings = { open(PermissionChecks.vpnConsent(context) ?: PermissionChecks.vpnSettings()) },
+    )
+    permissionRow(
+        title = context.getString(R.string.gate_always_on),
+        detail = context.getString(R.string.gate_always_on_hint),
+        ok = snapshot?.alwaysOnVpn,
+        onSettings = { open(PermissionChecks.vpnSettings()) },
+    )
+    permissionRow(
+        title = context.getString(R.string.gate_lockdown),
+        detail = context.getString(R.string.gate_lockdown_hint),
+        ok = snapshot?.lockdown,
+        onSettings = { open(PermissionChecks.vpnSettings()) },
+    )
 }
 
-@Composable
-private fun PermissionRow(title: String, detail: String, ok: Boolean?, onSettings: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(
-                text = detail,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-            )
-            if (ok == null) {
-                Text(
-                    text = stringResource(R.string.gate_unknown),
-                    color = MaterialTheme.colorScheme.tertiary,
-                    style = MaterialTheme.typography.bodySmall,
-                )
+private fun SettingsSectionScope.permissionRow(title: String, detail: String, ok: Boolean?, onSettings: () -> Unit) {
+    item(
+        title = title,
+        onClick = if (ok == true) null else onSettings,
+        supporting = {
+            Column {
+                Text(detail)
+                if (ok == null) {
+                    Text(stringResource(R.string.gate_unknown), color = MaterialTheme.colorScheme.tertiary)
+                }
             }
-        }
-        if (ok == true) {
-            Text(
-                text = stringResource(R.string.gate_ok),
-                color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        } else {
-            Button(onClick = onSettings) {
-                Text(stringResource(R.string.gate_open_settings))
+        },
+        trailing = {
+            if (ok == true) {
+                Text(stringResource(R.string.gate_ok), color = MaterialTheme.colorScheme.primary)
+            } else {
+                FilledTonalButton(onClick = onSettings) { Text(stringResource(R.string.gate_open_settings)) }
             }
-        }
-    }
+        },
+    )
 }
