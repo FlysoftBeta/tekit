@@ -61,7 +61,7 @@ internal fun SystemScreen(config: ConfigViewModel) {
             )
         }
         SettingsSection(stringResource(R.string.system_activation)) {
-            checkboxItem(
+            switchItem(
                 title = context.getString(R.string.system_auto_activation),
                 checked = state.autoActivation,
                 onCheckedChange = config::setAutoActivation,

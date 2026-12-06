@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemColors
@@ -25,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -79,19 +79,6 @@ internal class SettingsSectionScope {
             }
         }
 
-    fun checkboxItem(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit, summary: String? = null) =
-        row { shapes ->
-            SegmentedListItem(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                shapes = shapes,
-                colors = rowColors(),
-                trailingContent = { Checkbox(checked = checked, onCheckedChange = null) },
-                supportingContent = summary?.let { { Text(it) } },
-            ) {
-                Text(title)
-            }
-        }
 }
 
 /** The body of [SettingsSectionScope.item], for rows that wrap it. */
@@ -154,7 +141,12 @@ internal fun SettingsSection(title: String?, content: SettingsSectionScope.() ->
             )
         }
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-            rows.forEachIndexed { index, row -> row(ListItemDefaults.segmentedShapes(index, rows.size)) }
+            rows.forEachIndexed { index, row ->
+                // One fixed shape per row: the state morphs (checked, pressed) round the wrong
+                // corners, and the clip keeps the ripple inside the row.
+                val shape = ListItemDefaults.segmentedShapes(index, rows.size).shape
+                Box(Modifier.clip(shape)) { row(ListItemShapes(shape, shape, shape, shape, shape, shape)) }
+            }
         }
     }
 }
