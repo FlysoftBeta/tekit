@@ -43,7 +43,7 @@ data class AppState(
     val displayBaseDensity: Int? = null,
 ) {
     companion object {
-        const val VERSION = 6
+        const val VERSION = 7
 
         /** `files/app-state.json`; versioned by the rules in `docs/upgrade.md`. */
         val FORMAT = RecordFormat(
@@ -83,6 +83,15 @@ data class AppState(
                         old + ("config" to JsonObject(config - "catalogs" + ("autoActivation" to JsonPrimitive(true))))
                     }
                     JsonObject(upgraded + ("version" to JsonPrimitive(6)))
+                },
+                6 to { old ->
+                    val config = old["config"] as? JsonObject
+                    val upgraded = if (config == null) {
+                        old
+                    } else {
+                        old + ("config" to JsonObject(config + ("findProcess" to JsonPrimitive(false))))
+                    }
+                    JsonObject(upgraded + ("version" to JsonPrimitive(7)))
                 },
             ),
         )

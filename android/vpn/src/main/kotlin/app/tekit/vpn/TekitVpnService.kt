@@ -34,6 +34,7 @@ class TekitVpnService : VpnService() {
     private val scope = CoroutineScope(SupervisorJob() + VpnController.worker)
     private var mitmServer: MitmServer? = null
     private var coreOverrides: CoreOverrides? = null
+    private var connectionOwners: ConnectionOwners? = null
     private var latestStartId = 0
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -118,9 +119,19 @@ class TekitVpnService : VpnService() {
             val homeDir = store.homeDir.absolutePath
             val rules = MitmRules.render(routes.hostPatterns)
             val secret = ByteArray(16).also(SecureRandom()::nextBytes).toHexString()
+            val findProcess = readConfig(appState)?.findProcess ?: false
+            applyFindProcess(findProcess)
             establishTun().use { tun ->
                 val core = MihomoCore
-                val overrides = CoreOverrides(tun.detachFd(), mitmPort, rules, CONTROLLER, secret, uiDir.absolutePath)
+                val overrides = CoreOverrides(
+                    tunFd = tun.detachFd(),
+                    mitmProxyPort = mitmPort,
+                    mitmRules = rules,
+                    controller = CONTROLLER,
+                    secret = secret,
+                    uiDir = uiDir.absolutePath,
+                    findProcess = findProcess,
+                )
                 startCore(core, homeDir, profile, overrides)
             }
 
@@ -149,20 +160,25 @@ class TekitVpnService : VpnService() {
     }
 
     /**
-     * Applies a new profile to the running kernel. The TUN descriptor, controller, secret and MITM
-     * port stay unchanged, so the VPN interface never goes down and metacubexd keeps its API endpoint.
+     * Applies a new profile and the current process-lookup setting to the running kernel. The TUN
+     * descriptor, controller, secret and MITM port stay unchanged, so the VPN interface never goes
+     * down and metacubexd keeps its API endpoint.
      */
     private fun reloadKernel() {
-        val overrides = coreOverrides
-        if (overrides == null) {
+        val running = coreOverrides
+        if (running == null) {
             VpnController.reloadFailed("VPN is not running")
             return
         }
         VpnController.reloading()
         try {
+            val findProcess = readConfig(AppStateStore(this))?.findProcess ?: false
+            val overrides = running.copy(findProcess = findProcess)
             val store = ProfileStore(this)
             val profile = store.read()
+            applyFindProcess(findProcess)
             MihomoCore.start(store.homeDir.absolutePath, profile, overrides)
+            coreOverrides = overrides
             VpnController.reloadSucceeded()
             Log.i(TAG, "mihomo profile reloaded")
         } catch (error: MihomoException) {
@@ -175,6 +191,25 @@ class TekitVpnService : VpnService() {
             Log.e(TAG, "Could not read the mihomo profile for a reload", error)
             VpnController.reloadFailed("could not read the mihomo profile: ${error.describe()}")
         }
+    }
+
+    /** Registers the connection owner lookup only while the setting is on. */
+    private fun applyFindProcess(enabled: Boolean) {
+        val current = connectionOwners
+        if (enabled && current == null) {
+            val owners = ConnectionOwners(this)
+            connectionOwners = owners
+            MihomoCore.ownerResolver = owners
+        } else if (!enabled && current != null) {
+            closeConnectionOwners()
+        }
+    }
+
+    private fun closeConnectionOwners() {
+        val owners = connectionOwners ?: return
+        connectionOwners = null
+        MihomoCore.ownerResolver = null
+        owners.close()
     }
 
     private fun startCore(core: MihomoCore, homeDir: String, profile: String, overrides: CoreOverrides) {
@@ -240,6 +275,7 @@ class TekitVpnService : VpnService() {
                 Log.e(TAG, "Could not stop VPN kernel", error)
             }
         }
+        closeConnectionOwners()
         val server = mitmServer
         mitmServer = null
         try {

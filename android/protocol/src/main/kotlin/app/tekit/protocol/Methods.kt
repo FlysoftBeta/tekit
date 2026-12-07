@@ -40,6 +40,12 @@ object Methods {
     val SystemdReboot = Method("systemd.reboot", Unit.serializer(), Unit.serializer())
 
     /**
+     * Stops teksystemd once the reply is sent; tekrootd keeps running. [ErrorCode.BAD_REQUEST]
+     * while a self-update is in progress.
+     */
+    val SystemdStop = Method("systemd.stop", Unit.serializer(), Unit.serializer())
+
+    /**
      * Ensures the device's USB-debugging state matches the App's toggle: asserts (or removes) tekit's
      * helper device policy in the OEM mdmservice so the MDM allows USB and adb, then sets
      * `adb_enabled`. Called at startup and on change; idempotent.

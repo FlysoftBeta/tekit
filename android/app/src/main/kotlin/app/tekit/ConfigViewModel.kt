@@ -8,6 +8,8 @@ import app.tekit.protocol.AppConfig
 import app.tekit.protocol.MockToggles
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
+import app.tekit.vpn.VpnController
+import app.tekit.vpn.VpnState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,14 +48,15 @@ internal data class ConfigUiState(
     val mocks: MockToggles = MockToggles(),
     val usbDebugging: Boolean = false,
     val autoActivation: Boolean = true,
+    val findProcess: Boolean = false,
     /** A change is not persisted yet; blocks reloading the configuration under the user's edits. */
     val dirty: Boolean = false,
     val action: ActionState = ActionState.Idle,
 )
 
 /**
- * Edits the App configuration: the network mock toggles (network tab), USB debugging and auto
- * activation (system tab). One instance per activity serves both tabs. Every change is persisted
+ * Edits the App configuration shown on the system tab: the network mock toggles, the process
+ * lookup, USB debugging and auto activation. Every change is persisted
  * automatically; rapid changes are coalesced into one write.
  */
 internal class ConfigViewModel(application: Application) : AndroidViewModel(application) {
@@ -80,6 +83,7 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
             mocks = config?.mocks ?: defaults.mocks,
             usbDebugging = config?.usbDebugging ?: defaults.usbDebugging,
             autoActivation = config?.autoActivation ?: defaults.autoActivation,
+            findProcess = config?.findProcess ?: defaults.findProcess,
         )
     }
 
@@ -111,6 +115,14 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
         scheduleSave()
     }
 
+    fun setFindProcess(enabled: Boolean) {
+        mutableState.update { state ->
+            if (state.findProcess == enabled) return@update state
+            state.copy(findProcess = enabled, dirty = true, action = ActionState.Idle)
+        }
+        scheduleSave()
+    }
+
     private fun scheduleSave() {
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
@@ -125,14 +137,21 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
             mocks = snapshot.mocks,
             usbDebugging = snapshot.usbDebugging,
             autoActivation = snapshot.autoActivation,
+            findProcess = snapshot.findProcess,
         )
+        val previous = syncedConfig ?: AppConfig()
         try {
             ProductRuntime.updateConfig(config)
             syncedConfig = config
+            // The kernel takes the process-lookup setting only when it (re)loads its config.
+            if (previous.findProcess != config.findProcess && VpnController.state.value is VpnState.Running) {
+                VpnController.reload(app)
+            }
             mutableState.update { current ->
                 val unchanged = current.mocks == snapshot.mocks &&
                     current.usbDebugging == snapshot.usbDebugging &&
-                    current.autoActivation == snapshot.autoActivation
+                    current.autoActivation == snapshot.autoActivation &&
+                    current.findProcess == snapshot.findProcess
                 if (unchanged) {
                     current.copy(dirty = false, action = ActionState.Idle)
                 } else {

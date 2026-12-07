@@ -60,7 +60,7 @@ installer 的 `appConfig` 原样透传，由设备侧按 `protocol.AppConfig` �
 ```
 
 `appConfig` 会原样写进设备 `state/deploy.json` 的 `deploy` 段（`protocol.DeployRecord` version 2，
-`deploy.appConfig` 为 `protocol.AppConfig`）。`mocks`、`usbDebugging`、`autoActivation` 都可省略，
+`deploy.appConfig` 为 `protocol.AppConfig`）。`mocks`、`usbDebugging`、`autoActivation`、`findProcess` 都可省略，
 省略时部署记录里就没有该字段，由 App 的编译默认值补齐。下载地址（`https://api.changyan.com/tekit/apk/`）是编译进包的固定常量，不是配置项。MITM 证书编译进 App/daemon 包
 （来自 `develop/release/cert/iflytek.pem`），不是配置项。installer 不需要 server 地址，也不下载
 APK；只读 `<data>/installer/update.tar.zst`（tekit-update 格式，与 App 自更新包相同）。

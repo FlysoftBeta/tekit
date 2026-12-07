@@ -65,6 +65,23 @@ internal class Teardown(
         TeardownResult(failures)
     }
 
+    /**
+     * Stops this daemon on the App's request: the guard stops, the reply goes out and teksystemd
+     * exits. tekrootd keeps running, so the next activation reconnects to it instead of launching it
+     * through the engineering mode again.
+     */
+    suspend fun stopDaemon(): Unit = mutex.withLock {
+        if (updater.currentStatus().phase in UPDATE_RUNNING) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "a self-update is in progress")
+        }
+        permissions.stop()
+        scope.launch(Dispatchers.IO) {
+            delay(REPLY_GRACE_MS)
+            Log.i(TAG, "stopped on the App's request; exiting")
+            exitProcess(0)
+        }
+    }
+
     private suspend fun runStep(step: TeardownStep, params: TeardownParams) {
         when (step) {
             TeardownStep.UNINSTALL_APPS -> params.managedApps.forEach { uninstall(it) }

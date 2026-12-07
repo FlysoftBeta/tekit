@@ -252,6 +252,12 @@ data class AppConfig(
     val usbDebugging: Boolean = false,
     /** Lets the App drive the engineering mode on its own while the daemon is not connected. */
     val autoActivation: Boolean = true,
+    /**
+     * Lets mihomo name the app behind each connection for PROCESS-NAME rules. Off by default: the
+     * lookup costs a uid query per matched connection, and without it the kernel runs with
+     * `find-process-mode: off`.
+     */
+    val findProcess: Boolean = false,
 )
 
 // ---------------------------------------------------------------------------------------------

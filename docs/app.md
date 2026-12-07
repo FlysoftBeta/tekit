@@ -45,16 +45,16 @@ teksystemd 已连接时以它的 `systemd.permissions` 快照为准；未连接�
 | --- | --- | --- |
 | 状态 | 运行状态；异常时追加系统权限、激活 Daemon、VPN 卡片 | — |
 | 应用 | tekit 安装的应用列表 | 图标按钮“更新系统应用”、“安装应用”（FilePicker 选本地 APK 并立即安装），长按或悬停显示名称；Daemon 未连接时隐藏 |
-| 网络 | metacubexd | 网络 Mock（对话框）、编辑配置；“重新加载内核”只在 VPN Running 时显示 |
-| 系统 | 高级系统设置、激活、更新与卸载三个分区 | — |
+| 网络 | metacubexd | 编辑配置；“重新加载内核”只在 VPN Running 时显示 |
+| 系统 | 网络、高级系统设置、激活、更新与卸载四个分区 | — |
 
 - 竖屏：底部 `NavigationBar`；横屏：Material3 `NavigationRail` 固定在最左边，内容区在右侧。
 - 系统栏透明（edge-to-edge）：内容按系统栏 inset 留白，`NavigationBar` / `NavigationRail` 的容器背景延伸到状态栏与系统导航栏下方。
 - 唯一的全屏详情是配置编辑器：横屏时显示在内容区、导航栏保留；竖屏时占满屏幕。它自带顶栏、返回处理和未保存确认。
-- 网络 Mock 对话框与系统页的开关编辑同一份 `AppConfig`（`ConfigViewModel`，每个 Activity 一个实例），修改后自动保存到 `AppState.config`（400 ms 合并连续输入），保存失败显示在对应对话框或页面顶部。
-- 当前状态下读不到的信息和用不了的功能直接隐藏（例如 Daemon 未连接时的安装、卸载、最小宽度、安装更新包）；只存进 `AppConfig` 的开关不依赖 Daemon，始终可用；网络页的 Mock 与配置编辑不依赖 VPN。
+- 系统页的开关编辑同一份 `AppConfig`（`ConfigViewModel`，每个 Activity 一个实例），修改后自动保存到 `AppState.config`（400 ms 合并连续输入），保存失败显示在页面顶部。
+- 当前状态下读不到的信息和用不了的功能直接隐藏（例如 Daemon 未连接时的安装、卸载、最小宽度、安装更新包）；只存进 `AppConfig` 的开关不依赖 Daemon，始终可用；Mock 开关与配置编辑不依赖 VPN。
 
-各栏不提供 VPN、always-on 等内部状态的编辑入口；网络页只编辑 mihomo 配置、mock 开关并重载内核。
+各栏不提供 VPN、always-on 等内部状态的编辑入口；网络页只编辑 mihomo 配置并重载内核，网络相关开关在系统页的“网络”分区。
 
 ## 应用列表
 
@@ -111,14 +111,13 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
 
 该按钮只更新 OEM 的应用列表数据库，不改变 App 的 `managedApps`。OEM 客户端自己发起的 V7 仍被 device network 的 MITM 403 拒绝，因此不需要等它先发起查询。
 
-## 网络 Mock
-
-网络页顶栏的“网络 Mock”对话框有 5 个开关（teaManage / userStrategy / devStrategy / wobSite / appSite），保存为 `AppConfig.mocks`，切换后即时生效。
-
 ## 系统页
 
-系统设置式的紧凑行，分三个分区；需要 Daemon 的行在未连接时隐藏，没有说明文字。
+系统设置式的紧凑行，分四个分区；需要 Daemon 的行在未连接时隐藏。
 
+- **网络**
+  - “获取请求来源”开关：保存为 `AppConfig.findProcess`（默认 `false`）。开启后 mihomo 的 PROCESS-NAME 规则能按应用匹配；关闭时内核以 `find-process-mode: off` 运行，不查询连接所属应用。切换后若 VPN 在运行，自动触发一次内核重载。实现见 [网络页](proxy.md#请求来源)。
+  - 5 个 Mock 开关（teaManage / userStrategy / devStrategy / wobSite / appSite，标题为接口路径）：保存为 `AppConfig.mocks`，切换后即时生效（MITM 每次请求重读配置）。
 - **高级系统设置**
   - “USB 调试”开关：保存为 `AppConfig.usbDebugging`，不依赖 Daemon。App 在 daemon 连接后与开关变化时调 `systemd.setUsbDebugging`，由 teksystemd 把 MDM 的 helper 设备策略与 `adb_enabled` 对齐；设备侧行为见 [MDM](mdm.md#usb-调试adb)。
   - “最小宽度”（Daemon 已连接且有基准时显示）：当前百分比 + 滑块，70%–150%，步进 5%，100% 是设备默认值；最小宽度与密度成反比，目标密度 = 基准密度 × 100 / 百分比。当前值直接由系统密度算出，App 只保存基准 `AppState.displayBaseDensity`。
@@ -127,6 +126,7 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
   - “助手”：打开 `AssistantActivity`（最近任务与应用抽屉）。
 - **激活**
   - “允许自动激活”复选框：保存为 `AppConfig.autoActivation`（默认 `true`）。关闭后 `ActivationMonitor` 不再自动驱动工程模式，状态页的“激活”按钮仍可手动使用；见 [激活链路](assistant.md#app-侧自动激活策略)。
+  - “停止 Daemon”（Daemon 已连接时显示）：确认后调 `systemd.stop`。teksystemd 停掉权限守卫、回复后约 1 秒退出；tekrootd 不停，下次激活的 teksystemd 直接重连它。自更新进行中时 teksystemd 拒绝（`BAD_REQUEST`），错误留在对话框里。本进程连过 daemon，`ActivationMonitor` 不会自动重拉；App 进程重启后若“允许自动激活”开启，会重新自动激活。
 - **更新与卸载**
   - “当前版本”：versionName (versionCode)。
   - “安装更新包”（Daemon 已连接时显示）：用自写 FilePicker 选择 `tar.zst` 或其第一卷 `tar.zst.001`，App 内解包校验后分块上传给 teksystemd；更新进度显示在这一行。
@@ -163,10 +163,10 @@ Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载
 
 ## 配置与状态
 
-- 唯一状态文件：device-protected `files/app-state.json`，严格 JSON，version=6：
+- 唯一状态文件：device-protected `files/app-state.json`，严格 JSON，version=7：
   ```json
   {
-    "version": 6,
+    "version": 7,
     "config": {
       "mocks": {
         "teaManage": true,
@@ -176,7 +176,8 @@ Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载
         "appSite": true
       },
       "usbDebugging": false,
-      "autoActivation": true
+      "autoActivation": true,
+      "findProcess": false
     },
     "managedApps": ["com.example.app"],
     "appListBlocklist": ["com.example.ignored"],
@@ -186,6 +187,7 @@ Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载
   ```
 - `config.usbDebugging` 是 USB 调试开关，version 3 升级时补 `false`；开关本身由 App 持久化，设备侧由 `systemd.setUsbDebugging` 对齐（见 [系统页](#系统页)）。
 - `config.autoActivation` 是“允许自动激活”，version 6 升级时补 `true`。
+- `config.findProcess` 是“获取请求来源”，version 7 升级时补 `false`。
 - `appListBlocklist` 是应用列表黑名单：这些包的同步变更在确认对话框里默认不勾选、排在最后；只在“管理黑名单”里修改。version 1 升级时补空数组。
 - `mdmScope` 是 tekit 在两个 OEM MDM 库拥有（或正在安装）行的包名集合，是 `managedApps` 的超集：安装前先写入、改库后崩溃时由启动 reconcile 据它清理未交付的行，卸载后移除；稳态下等于 `managedApps`。不含 `app.tekit`（self 行单独断言、永不删除）。version 2 升级时补空数组。详见 [MDM](mdm.md#scope-与三种写入)。
 - `displayBaseDensity` 是没有覆盖时的显示密度，测量前为 `null`；version 4 升级时补 `null`（见 [系统页](#系统页)）。

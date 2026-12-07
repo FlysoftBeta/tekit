@@ -28,3 +28,8 @@
 
 # Keep class names so error descriptions and daemon logs stay readable on the device.
 -dontobfuscate
+
+# libmihomo calls back into the kernel object by name (owner.go).
+-keepclassmembers class app.tekit.mihomo.MihomoCore {
+    private static java.lang.String resolvePackage(int, java.lang.String, int, java.lang.String, int);
+}

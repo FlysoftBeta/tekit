@@ -1,5 +1,8 @@
 package app.tekit.mihomo
 
+import android.util.Log
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -19,15 +22,32 @@ data class CoreOverrides(
     val secret: String,
     /** Directory with the metacubexd static files, served at `/ui`. */
     val uiDir: String,
+    /** False forces `find-process-mode: off`; true keeps the profile's mode for PROCESS-NAME rules. */
+    val findProcess: Boolean,
 )
 
 class MihomoException(message: String) : Exception(message)
 
+/** Names the app that owns a connection, for mihomo's PROCESS-NAME rules. */
+fun interface ConnectionOwnerResolver {
+    /**
+     * Called on a kernel thread while the connection waits for its rule match, so it must not
+     * block for long. [protocol] is `IPPROTO_TCP` or `IPPROTO_UDP`; null when the owner is unknown.
+     */
+    fun resolve(protocol: Int, source: InetSocketAddress, target: InetSocketAddress): String?
+}
+
 /** In-process mihomo (Clash Meta) kernel, built from Go into libmihomo.so. One instance per process. */
 object MihomoCore {
+    @Volatile
+    var ownerResolver: ConnectionOwnerResolver? = null
+
     init {
         System.loadLibrary("mihomo")
+        check(nativeInit()) { "mihomo could not register the connection owner callback" }
     }
+
+    private const val TAG = "tekit-mihomo"
 
     external fun version(): String
 
@@ -42,6 +62,30 @@ object MihomoCore {
 
     /** Stops the kernel and closes the TUN fd it owns. Idempotent. */
     external fun stop()
+
+    /** Called from native code; see `owner.go`. */
+    @JvmStatic
+    private fun resolvePackage(
+        protocol: Int,
+        sourceIp: String,
+        sourcePort: Int,
+        targetIp: String,
+        targetPort: Int,
+    ): String? {
+        val resolver = ownerResolver ?: return null
+        return try {
+            resolver.resolve(
+                protocol,
+                InetSocketAddress(InetAddress.getByName(sourceIp), sourcePort),
+                InetSocketAddress(InetAddress.getByName(targetIp), targetPort),
+            )
+        } catch (failure: Exception) {
+            Log.w(TAG, "Could not resolve the owner of $sourceIp:$sourcePort", failure)
+            null
+        }
+    }
+
+    private external fun nativeInit(): Boolean
 
     private external fun nativeValidate(homeDir: String, profileYaml: String): String?
 

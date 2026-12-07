@@ -8,8 +8,8 @@ tekit 是一个 Android 设备管理与玩机工具箱：Jetpack Compose App、�
 
 | 组件 | 运行位置 | 身份 | 职责 |
 | --- | --- | --- | --- |
-| App | Android，应用 UID | 普通应用 | Compose UI、tekit 托管应用列表、网络页（metacubexd/GeckoView、mihomo 配置编辑、mock 开关与内核重载）、VPN/MITM 网络模块与进程内 passthrough、桌面隐藏响应重写、权限页与状态页、自更新入口、应用安装/卸载与 MDM 库 scope/启动 reconcile、整体卸载入口 |
-| `teksystemd` | `app_process`，uid 1000 | 由工程模式 shell 启动，启动后迁出工程模式 App 的进程 cgroup | 系统侧决策中心：所有 Android 权限操作、App 桥、OEM 登录态读取、部署（tekboot）、运行期（tekdaemon）、MDM 编排、应用列表落库、自更新、整体卸载（`systemd.teardown`） |
+| App | Android，应用 UID | 普通应用 | Compose UI、tekit 托管应用列表、网络页（metacubexd/GeckoView、mihomo 配置编辑与内核重载，PROCESS-NAME 的连接所属应用查询）、VPN/MITM 网络模块与进程内 passthrough、桌面隐藏响应重写、权限页与状态页、自更新入口、应用安装/卸载与 MDM 库 scope/启动 reconcile、整体卸载入口 |
+| `teksystemd` | `app_process`，uid 1000 | 由工程模式 shell 启动，启动后迁出工程模式 App 的进程 cgroup | 系统侧决策中心：所有 Android 权限操作、App 桥、OEM 登录态读取、部署（tekboot）、运行期（tekdaemon）、MDM 编排、应用列表落库、自更新、整体卸载（`systemd.teardown`）、按 App 请求退出（`systemd.stop`） |
 | `teksystemd` entry: `tekboot` | 同上 | 同上 | 部署期：网络校验、写 MDM、触发安装、启动 App、等待交接 |
 | `teksystemd` entry: `tekdaemon` | 同上 | 同上 | 运行期：无状态决策（状态在 App）、权限守卫、MDM/列表/更新服务 |
 | `tekrootd` | 静态 C，uid 0 | 由 teksystemd 经 `cmd_skt` 拉起，启动后迁出命令服务的进程 cgroup 并 `setsid()` 脱离其会话 | 唯一 root 锚点：长期驻留、控制 socket（只接受 uid 1000 的 teksystemd）、fork 子进程；**只做文件/DAC 工作** |

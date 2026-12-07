@@ -32,7 +32,7 @@ installer 只读 `data/config/installer.json`：
 ```
 
 - installer 只要求文件顶层是 JSON 对象且含 `appConfig`；`appConfig` 原样写入 `deploy.json`，
-  内容由设备侧 `protocol.AppConfig` 校验（`mocks`、`usbDebugging`、`autoActivation` 都可省略，
+  内容由设备侧 `protocol.AppConfig` 校验（`mocks`、`usbDebugging`、`autoActivation`、`findProcess` 都可省略，
   由 App 的默认值补齐）。
 
 ## installer 流程

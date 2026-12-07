@@ -21,6 +21,7 @@ type coreOverrides struct {
 	controller    string
 	secret        string
 	uiDir         string
+	findProcess   bool
 }
 
 func decodeOverrides(data string) (coreOverrides, error) {
@@ -31,6 +32,7 @@ func decodeOverrides(data string) (coreOverrides, error) {
 		Controller    *string  `json:"controller"`
 		Secret        *string  `json:"secret"`
 		UIDir         *string  `json:"uiDir"`
+		FindProcess   *bool    `json:"findProcess"`
 	}
 	overrides := coreOverrides{tunFD: -1}
 	err := json.Unmarshal([]byte(data), &fields, json.RejectUnknownMembers(true))
@@ -41,7 +43,7 @@ func decodeOverrides(data string) (coreOverrides, error) {
 		return overrides, fmt.Errorf("invalid core overrides: %w", err)
 	}
 	if fields.TunFD == nil || fields.MitmProxyPort == nil || fields.MitmRules == nil ||
-		fields.Controller == nil || fields.Secret == nil || fields.UIDir == nil {
+		fields.Controller == nil || fields.Secret == nil || fields.UIDir == nil || fields.FindProcess == nil {
 		return overrides, errors.New("core overrides must contain all fields with non-null values")
 	}
 	overrides.mitmProxyPort = *fields.MitmProxyPort
@@ -49,6 +51,7 @@ func decodeOverrides(data string) (coreOverrides, error) {
 	overrides.controller = *fields.Controller
 	overrides.secret = *fields.Secret
 	overrides.uiDir = *fields.UIDir
+	overrides.findProcess = *fields.FindProcess
 	return overrides, nil
 }
 
@@ -104,6 +107,9 @@ func mergeProfile(profile string, overrides coreOverrides) ([]byte, error) {
 			"TLS":  map[string]any{"ports": []string{"1-65535"}},
 			"HTTP": map[string]any{"ports": []string{"1-65535"}},
 		},
+	}
+	if !overrides.findProcess {
+		settings["find-process-mode"] = "off"
 	}
 	settings["external-controller"] = overrides.controller
 	settings["secret"] = overrides.secret

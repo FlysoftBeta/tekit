@@ -97,7 +97,7 @@ private enum class Tab(@StringRes val label: Int, @DrawableRes val icon: Int) {
 }
 
 /** Dialogs opened from a tab's top bar. */
-private enum class TabDialog { APK, MOCKS }
+private enum class TabDialog { APK }
 
 private val tabSaver = Saver<Tab, String>(
     save = { it.name },
@@ -178,7 +178,6 @@ private fun TekitApp(
                 apps.installLocalApk(file)
             },
         )
-        TabDialog.MOCKS -> MocksDialog(config = config, onDismiss = { dialog = null })
         null -> Unit
     }
     val select = { item: Tab ->
@@ -282,7 +281,6 @@ private fun MainTopBar(
                     TopBarAction(R.drawable.ic_add, R.string.apps_install_apk) { onDialog(TabDialog.APK) }
                 }
                 Tab.NETWORK -> {
-                    TopBarAction(R.drawable.ic_settings, R.string.mocks_title) { onDialog(TabDialog.MOCKS) }
                     TopBarAction(R.drawable.ic_edit, R.string.proxy_edit_config, onClick = onEditConfig)
                     if (vpnRunning) {
                         TopBarAction(R.drawable.ic_refresh, R.string.proxy_reload_kernel, !reloading, onReload)

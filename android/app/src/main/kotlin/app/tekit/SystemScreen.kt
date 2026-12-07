@@ -1,13 +1,19 @@
 package app.tekit
 
 import android.content.Intent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -15,9 +21,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.tekit.protocol.Methods
+import app.tekit.protocol.RpcException
 import app.tekit.ui.ActionFeedback
 import app.tekit.ui.SettingsPage
 import app.tekit.ui.SettingsSection
+import kotlinx.coroutines.launch
 
 /** Device-level settings in system-settings style rows; rows that need the daemon hide without it. */
 @Composable
@@ -31,6 +40,7 @@ internal fun SystemScreen(config: ConfigViewModel) {
     val daemonConnected = connection.connected
     var showUpdatePicker by remember { mutableStateOf(false) }
     var showUninstall by remember { mutableStateOf(false) }
+    var showStopDaemon by remember { mutableStateOf(false) }
     if (showUpdatePicker) {
         FilePickerDialog(
             title = stringResource(R.string.system_update_pick),
@@ -55,11 +65,28 @@ internal fun SystemScreen(config: ConfigViewModel) {
         }
     }
     if (showUninstall) UninstallDialog(onDismiss = { showUninstall = false })
+    if (showStopDaemon) StopDaemonDialog(onDismiss = { showStopDaemon = false })
     val updateSummary = updateSummary(updateState)
     val versionValue = stringResource(R.string.system_version_value, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
     val errorColor = MaterialTheme.colorScheme.error
     SettingsPage {
         ActionFeedback(state.action, Modifier.padding(horizontal = 32.dp, vertical = 8.dp))
+        SettingsSection(stringResource(R.string.system_network)) {
+            switchItem(
+                title = context.getString(R.string.system_find_process),
+                summary = context.getString(R.string.system_find_process_summary),
+                checked = state.findProcess,
+                onCheckedChange = config::setFindProcess,
+            )
+            for (option in MockOption.entries) {
+                switchItem(
+                    title = context.getString(option.label),
+                    summary = context.getString(R.string.mock_summary),
+                    checked = option.enabled(state.mocks),
+                    onCheckedChange = { config.setMock(option, it) },
+                )
+            }
+        }
         SettingsSection(stringResource(R.string.system_advanced)) {
             switchItem(
                 title = context.getString(R.string.system_usb),
@@ -79,6 +106,13 @@ internal fun SystemScreen(config: ConfigViewModel) {
                 checked = state.autoActivation,
                 onCheckedChange = config::setAutoActivation,
             )
+            if (daemonConnected) {
+                item(
+                    title = context.getString(R.string.system_stop_daemon),
+                    summary = context.getString(R.string.system_stop_daemon_summary),
+                    onClick = { showStopDaemon = true },
+                )
+            }
         }
         SettingsSection(stringResource(R.string.system_update_and_uninstall)) {
             item(title = context.getString(R.string.system_version), summary = versionValue)
@@ -105,4 +139,41 @@ private fun updateSummary(state: UpdateUiState): String? {
     val phase = stringResource(status.phase.labelRes())
     val detail = status.detail?.takeIf { it.isNotBlank() }
     return if (detail == null) phase else "$phase · $detail"
+}
+
+/** Confirms and sends `systemd.stop`; the dialog stays open with the error when the daemon refuses. */
+@Composable
+private fun StopDaemonDialog(onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var action by remember { mutableStateOf<ActionState>(ActionState.Idle) }
+    val running = action == ActionState.Running
+    AlertDialog(
+        onDismissRequest = { if (!running) onDismiss() },
+        title = { Text(stringResource(R.string.system_stop_daemon)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.system_stop_daemon_confirm))
+                ActionFeedback(action)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !running,
+                onClick = {
+                    action = ActionState.Running
+                    scope.launch {
+                        try {
+                            SystemdConnection.call(Methods.SystemdStop, Unit)
+                            onDismiss()
+                        } catch (failure: RpcException) {
+                            action = ActionState.Failed(failure.toError())
+                        }
+                    }
+                },
+            ) { Text(stringResource(R.string.system_stop_daemon_action)) }
+        },
+        dismissButton = {
+            TextButton(enabled = !running, onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+    )
 }

@@ -2,7 +2,7 @@
 
 自更新时会有两个 release 的代码同时打交道：旧 teksystemd 校验并切换到新 release，新 teksystemd 读取旧版本写下的状态继续执行；回滚时方向反过来。新 App 安装完成之前，旧 App 也会轮询新 daemon。本文规定哪些东西跨版本不能变（冻结契约）、哪些可以变以及怎么变（版本化记录），还有更新状态机在每个崩溃点的行为。
 
-`state/update.json` 是 version 1，没有迁移步骤；`state/deploy.json` 已到 version 2，带 1→2（从 `deploy.appConfig` 删除 `catalogs`）一步升级；App 的 `files/app-state.json` 已到 version 6，带 1→2（补 `appListBlocklist`）、2→3（补 `mdmScope`）、3→4（补 `config.usbDebugging`）、4→5（补 `displayBaseDensity`）、5→6（从 `config` 删除 `catalogs`，补 `config.autoActivation: true`）五步升级；dock 的 `files/dock/history.json` 已到 version 2，带 1→2（补 `pinned`，默认固定控制台）一步升级。规则见下文[版本化记录](#版本化记录)。
+`state/update.json` 是 version 1，没有迁移步骤；`state/deploy.json` 已到 version 2，带 1→2（从 `deploy.appConfig` 删除 `catalogs`）一步升级；App 的 `files/app-state.json` 已到 version 7，带 1→2（补 `appListBlocklist`）、2→3（补 `mdmScope`）、3→4（补 `config.usbDebugging`）、4→5（补 `displayBaseDensity`）、5→6（从 `config` 删除 `catalogs`，补 `config.autoActivation: true`）、6→7（补 `config.findProcess: false`）六步升级；dock 的 `files/dock/history.json` 已到 version 2，带 1→2（补 `pinned`，默认固定控制台）一步升级。规则见下文[版本化记录](#版本化记录)。
 
 ## 冻结契约
 

@@ -92,8 +92,7 @@
     <string name="apps_update_list_review_select_none">全不选</string>
 
     <string name="config_save_failed">保存失败：%1$s</string>
-    <string name="mocks_title">网络 Mock</string>
-    <string name="mocks_hint">关闭后对应请求直接发往服务器，切换后立即生效。</string>
+    <string name="mock_summary">Mock 此接口；关闭后请求直接发往服务器</string>
     <string name="mock_teamanage">/mdm/teaManage/getTeaManageData</string>
     <string name="mock_user_strategy">/mdm/getUserStrategyListV4</string>
     <string name="mock_dev_strategy">/mdm/getDevStrategyListV4</string>
@@ -200,7 +199,6 @@
     <string name="tab_status">状态</string>
     <string name="tab_network">网络</string>
     <string name="tab_system">系统</string>
-    <string name="dialog_done">完成</string>
     <string name="dialog_ok">确定</string>
     <string name="proxy_page_failed">页面没有加载完成</string>
     <string name="proxy_page_crashed">页面意外退出</string>
@@ -223,6 +221,13 @@
     <string name="system_dock">助手</string>
     <string name="system_activation">激活</string>
     <string name="system_auto_activation">允许自动激活</string>
+    <string name="system_stop_daemon">停止 Daemon</string>
+    <string name="system_stop_daemon_summary">退出 teksystemd；tekrootd 保持运行，重新激活后恢复</string>
+    <string name="system_stop_daemon_confirm">停止后权限守卫、安装、更新与卸载等功能不可用，直到重新激活 Daemon。tekit 下次启动时若允许自动激活，会自动重新激活。</string>
+    <string name="system_stop_daemon_action">停止</string>
+    <string name="system_network">网络</string>
+    <string name="system_find_process">获取请求来源</string>
+    <string name="system_find_process_summary">查询每个连接所属的应用，供 PROCESS-NAME 规则使用；开启会增加开销</string>
     <string name="system_update_and_uninstall">更新与卸载</string>
     <string name="system_version">当前版本</string>
     <string name="system_version_value">%1$s（%2$d）</string>

@@ -18,7 +18,7 @@
 
   更新版本时保留这两个文件，并修改 `UiAssets` 的 `VERSION`。aapt 默认忽略下划线开头的目录，`vpn` 与 `app` 用 `ignoreAssetsPattern` 保留 `_nuxt`。
 - VPN 处于 `Stopped`、`Starting` 或 `Failed` 时不创建 GeckoView，只显示对应状态。
-- 网络页顶栏有三个动作：网络 Mock（对话框）、编辑配置、重新加载内核。
+- 网络页顶栏有两个动作：编辑配置、重新加载内核。Mock 与“获取请求来源”开关在系统页的“网络”分区。
 
 ## GeckoView 显示
 
@@ -34,9 +34,19 @@
 
 - 删除用户配置里的 `external-controller*`、`external-ui*`、`secret`；
 - 写入 `127.0.0.1:9097`、每次启动生成的随机 secret 和已安装的 metacubexd 目录；
-- 把 MITM 主机规则插到用户 `rules` 前面，保证 `api.changyan.com` 等流量仍进入内置 MITM。
+- 把 MITM 主机规则插到用户 `rules` 前面，保证 `api.changyan.com` 等流量仍进入内置 MITM；
+- `CoreOverrides.findProcess` 为 `false` 时写入 `find-process-mode: off`，为 `true` 时保留用户配置的模式（默认 `strict`）。
 
 这条合并路径同时服务 metacubexd 和 MITM 规则，不另设覆写机制。
+
+## 请求来源
+
+mihomo 以 `cmfa` tag 构建，规则匹配需要进程名时只调用 `process.DefaultPackageNameResolver`，自己不查 netlink。`libmihomo` 加载时 `MihomoCore.nativeInit` 缓存 `JavaVM` 与回调方法并注册该 resolver（`owner.go`）；resolver 取 TUN 栈记录的原始源/目的地址（`RawSrcAddr`/`RawDstAddr`，fake-ip 改写不影响），在内核线程上 attach JVM、调 `MihomoCore.resolvePackage`，结束后 detach。规则匹配发生在出站拨号之前，连接在查询期间被扣住，所属应用的 socket 仍存在。
+
+- 开关是 `AppConfig.findProcess`（系统页“获取请求来源”，默认关闭）。关闭时 `CoreOverrides.findProcess=false`，内核以 `find-process-mode: off` 运行，`MihomoCore.ownerResolver` 为空；开启时 `TekitVpnService` 创建 `ConnectionOwners` 并设为 resolver。启动与每次内核重载都按当前配置重新决定；App 改开关后若 VPN 在运行会自动重载。
+- uid 查询：Android 9 读 `/proc/net/tcp`、`tcp6`（UDP 读 `udp`、`udp6`），按本地端口匹配，本地地址相同优先、通配绑定（`0.0.0.0`/`::`）次之；IPv4 连接在 v6 表里以 `::ffff:a.b.c.d` 出现，IPv4 源两张表都查。Android 10 起应用不能读这些表，改用 `ConnectivityManager.getConnectionOwnerUid`（只回答当前 VPN 应用）。
+- uid → 名称：`getInstalledPackages(0)` 按 `sharedUserId`（没有则包名）分组，组里只有一个包用包名，多个包用 `sharedUserId` 字符串；以 app id（`uid % 100000`）为键缓存。`ConnectionOwners` 注册 `PACKAGE_ADDED/REMOVED/REPLACED/CHANGED`，收到即丢弃缓存，下一次查询重建，避免重装后 uid 变化导致名字错配。VPN 停止或开关关闭时注销接收器。
+- PROCESS-NAME 规则因此写包名，例如 `PROCESS-NAME,com.tencent.mm,PROXY`；共享 uid 的系统组件写 `sharedUserId`，例如 `android.uid.system`。
 
 ## 配置目录
 
@@ -56,7 +66,7 @@
 重载是内核动作，不是 VPN 重启：
 
 - `VpnController.reload` 发送 `ACTION_RELOAD`，只在 `VpnState.Running` 时接受。
-- `TekitVpnService` 在同一个 worker 上重新读取 `profile.yaml`，然后用当前的 `CoreOverrides` 调用 `MihomoCore.start`。TUN fd、controller、secret 和 MITM 端口保持不变，Android VPN 接口不重建。
+- `TekitVpnService` 在同一个 worker 上重新读取 `profile.yaml` 与 `AppConfig.findProcess`，然后用当前的 `CoreOverrides`（只更新 `findProcess`）调用 `MihomoCore.start`。TUN fd、controller、secret 和 MITM 端口保持不变，Android VPN 接口不重建。
 - 内核侧对同一个 TUN fd 的 reload 走 `Tun.Equal` 的复用路径；解析失败发生在 `hub.ApplyConfig` 之前，旧内核继续运行。
 - `KernelReloadState` 表达 Idle / Running / Succeeded / Failed，网络页据此显示进度和错误。成功提示自动消失，失败保留到用户关闭或下一次重载。
 

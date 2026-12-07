@@ -116,4 +116,15 @@ class AppStateTest {
             stored.value,
         )
     }
+
+    @Test
+    fun `a version 6 record upgrades with the process lookup off`() {
+        val original = """{"version":6,"config":{"mocks":{"teaManage":true,"userStrategy":true,""" +
+            """"devStrategy":true,"wobSite":true,"appSite":true},"usbDebugging":false,"autoActivation":false},""" +
+            """"managedApps":[],"appListBlocklist":[],"mdmScope":[],"displayBaseDensity":null}"""
+        val stored = AppState.FORMAT.decode(original)
+        stored as StoredRecord.Upgraded
+        assertEquals(6, stored.from)
+        assertEquals(AppState(config = AppConfig(autoActivation = false, findProcess = false)), stored.value)
+    }
 }

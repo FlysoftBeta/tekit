@@ -1,0 +1,92 @@
+package app.tekit.vpn
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageInfo
+import android.net.ConnectivityManager
+import android.os.Build
+import android.os.Process
+import android.util.Log
+import androidx.core.content.ContextCompat
+import app.tekit.mihomo.ConnectionOwnerResolver
+import java.net.InetSocketAddress
+
+/**
+ * Resolves the app behind a VPN connection for mihomo's PROCESS-NAME rules: Android 9 reads the
+ * owner uid from `/proc/net`, later releases ask ConnectivityManager (which answers the active VPN
+ * app). The uid is then named after its package, or after its `sharedUserId` when several packages
+ * share it.
+ *
+ * The uid table is cached and dropped whenever a package is added, removed or replaced, because a
+ * reinstall may give a package a different uid. [close] is the single release point.
+ */
+internal class ConnectionOwners(private val context: Context) : ConnectionOwnerResolver {
+    private val lock = Any()
+    private var names: Map<Int, String>? = null
+
+    private val packageChanges = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            synchronized(lock) { names = null }
+        }
+    }
+
+    init {
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addDataScheme("package")
+        }
+        ContextCompat.registerReceiver(context, packageChanges, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+
+    override fun resolve(protocol: Int, source: InetSocketAddress, target: InetSocketAddress): String? {
+        val uid = ownerUid(protocol, source, target) ?: return null
+        return nameOf(uid)
+    }
+
+    fun close() {
+        context.unregisterReceiver(packageChanges)
+    }
+
+    private fun ownerUid(protocol: Int, source: InetSocketAddress, target: InetSocketAddress): Int? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return ProcNetSockets.ownerUid(protocol, source)
+        }
+        val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return null
+        val uid = connectivity.getConnectionOwnerUid(protocol, source, target)
+        return uid.takeIf { it != Process.INVALID_UID }
+    }
+
+    private fun nameOf(uid: Int): String? {
+        val table = synchronized(lock) { names ?: loadNames().also { names = it } }
+        return table[uid % PER_USER_RANGE]
+    }
+
+    /** Keyed by app id, so a package resolves the same way in every user. */
+    private fun loadNames(): Map<Int, String> {
+        val started = System.nanoTime()
+        val table = context.packageManager.getInstalledPackages(0)
+            .filter { it.applicationInfo != null }
+            .groupBy { it.uniqueUidName() }
+            .map { (shared, packages) ->
+                val info = packages[0]
+                val name = if (packages.size == 1) info.packageName else shared
+                info.applicationInfo!!.uid % PER_USER_RANGE to name
+            }
+            .toMap()
+        Log.i(TAG, "Mapped ${table.size} uids in ${(System.nanoTime() - started) / 1_000_000} ms")
+        return table
+    }
+
+    private fun PackageInfo.uniqueUidName(): String =
+        sharedUserId?.takeIf { it.isNotBlank() } ?: packageName
+
+    private companion object {
+        const val TAG = "tekit-vpn"
+        const val PER_USER_RANGE = 100_000
+    }
+}
