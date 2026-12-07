@@ -61,6 +61,24 @@
     <string name="apps_uninstalled">%1$s 已卸载</string>
     <string name="apps_local_daemon_required">Daemon 未连接，无法安装应用</string>
     <string name="apps_local_busy">%1$s 正在安装或卸载</string>
+    <string name="install_staging">正在读取安装包…</string>
+    <string name="install_package">包名：%1$s</string>
+    <string name="install_version">版本：</string>
+    <string name="install_size">大小：</string>
+    <string name="install_chip_new">新安装</string>
+    <string name="install_chip_upgrade">升级</string>
+    <string name="install_chip_downgrade">降级</string>
+    <string name="install_chip_same">相同</string>
+    <string name="install_action_install">安装</string>
+    <string name="install_action_update">更新</string>
+    <string name="install_action_downgrade">降级安装</string>
+    <string name="install_action_reinstall">重新安装</string>
+    <string name="install_running">正在安装…</string>
+    <string name="install_splits">拆分 APK（已选 %1$d / %2$d）</string>
+    <string name="install_split_abi">架构</string>
+    <string name="install_split_density">屏幕密度</string>
+    <string name="install_split_language">语言</string>
+    <string name="install_split_other">功能</string>
 
     <string name="apps_update_list_synced">系统应用已更新：新增 %1$d、更新 %2$d、删除 %3$d</string>
     <string name="apps_update_list_not_logged_in">设备未登录，无法获取系统应用列表</string>

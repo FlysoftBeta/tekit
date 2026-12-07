@@ -259,7 +259,8 @@ data class ForegroundSwitches(
 @Serializable
 data class MdmInstallParams(
     val app: MdmApp,
-    val path: String,
+    /** The base APK first, then the selected splits; all are written into one install session. */
+    val paths: List<String>,
 )
 
 /** The App's view, at startup, of what tekit owns in the two OEM databases. */

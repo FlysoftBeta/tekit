@@ -41,7 +41,7 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         }
         on(Methods.SystemdMdmInstall) {
             runtime.ownedApps.assert(OwnedApp.of(it.app))
-            runtime.installer.install(it.path, it.app.packageName, it.app.versionCode, INSTALL_TIMEOUT)
+            runtime.installer.install(it.paths, it.app.packageName, it.app.versionCode, INSTALL_TIMEOUT)
         }
         on(Methods.SystemdRecentTasks) { RecentTasks(SystemTasks.recent()) }
         on(Methods.SystemdTaskStart) { SystemTasks.start(it.taskId) }

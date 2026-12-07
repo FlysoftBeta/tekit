@@ -18,24 +18,45 @@ import app.tekit.protocol.describe
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.util.zip.ZipException
+import java.util.zip.ZipFile
 
-/** A user-picked APK staged in the cache for one install; [LocalApkStager.discard] deletes [file]. */
-internal data class LocalApk(
+/** One split APK of a bundle; [recommended] is the default selection for this device. */
+internal data class LocalSplit(
     val file: File,
+    val name: String,
+    val kind: SplitKind,
+    val size: Long,
+    val recommended: Boolean,
+)
+
+/**
+ * A user-picked APK or APK bundle (xapk, apks, apkm, …) staged in the cache for one install;
+ * [LocalApkStager.discard] deletes [directory]. [base] and its metadata describe the base APK.
+ */
+internal data class LocalApk(
+    val directory: File,
+    val base: File,
     val packageName: String,
     val name: String,
     val versionCode: Int,
     val versionName: String,
-    val size: Long,
+    /** Hex MD5 of the base APK. */
     val md5: String,
     /** Hex MD5 of the signing certificate DER, or null when the APK has no readable signature. */
     val signature: String?,
     val icon: ImageBitmap?,
+    /** Empty for a plain APK. */
+    val splits: List<LocalSplit>,
 )
 
-/** Copies a picked APK into `cache/local-apk` so it can be parsed and installed, then discarded. */
+/**
+ * Copies a picked file into `cache/local-apk/<id>/`, unpacks it when it is a bundle and reads the
+ * base APK. A bundle is any zip of APKs: exactly one of them must be a base APK, every other one a
+ * split of the same package. bundletool's `standalones/` variants are skipped.
+ */
 internal class LocalApkStager(private val context: Context) {
-    private val directory: File get() = context.cacheDir.resolve(DIRECTORY)
+    private val root: File get() = context.cacheDir.resolve(DIRECTORY)
 
     /** Blocking; stages a copy of [file]. */
     fun stage(file: File): LocalApk = stage { file.inputStream() }
@@ -46,21 +67,29 @@ internal class LocalApkStager(private val context: Context) {
             ?: throw RpcException(ErrorCode.IO_ERROR, "cannot open the APK URI")
     }
 
-    /** Deletes the staged copy; the single release point of a [LocalApk]. */
+    /** Deletes the staged files; the single release point of a [LocalApk]. */
     fun discard(apk: LocalApk) {
-        if (!apk.file.delete() && apk.file.exists()) {
-            Log.w(TAG, "could not remove ${apk.file.absolutePath}")
+        if (!apk.directory.deleteRecursively()) {
+            Log.w(TAG, "could not remove ${apk.directory.absolutePath}")
         }
     }
 
     private fun stage(open: () -> InputStream): LocalApk {
-        directory.mkdirs()
-        val temp = File.createTempFile("stage", ".apk", directory)
+        root.mkdirs()
+        val directory = File.createTempFile("stage", "", root).also { it.delete() }
+        if (!directory.mkdirs()) throw RpcException(ErrorCode.IO_ERROR, "cannot create $directory")
         try {
-            open().use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
-            return read(temp, md5Hex(temp))
+            val source = directory.resolve(SOURCE)
+            open().use { input -> source.outputStream().use { output -> input.copyTo(output) } }
+            return if (isPlainApk(source)) {
+                val base = directory.resolve("base.apk")
+                if (!source.renameTo(base)) throw RpcException(ErrorCode.IO_ERROR, "cannot stage the APK")
+                read(directory, base, emptyList())
+            } else {
+                unpackBundle(directory, source)
+            }
         } catch (failure: Exception) {
-            temp.delete()
+            directory.deleteRecursively()
             throw when (failure) {
                 is RpcException -> failure
                 is IOException -> RpcException(ErrorCode.IO_ERROR, "cannot copy the APK: ${failure.describe()}", failure)
@@ -71,8 +100,50 @@ internal class LocalApkStager(private val context: Context) {
         }
     }
 
-    private fun read(file: File, md5: String): LocalApk {
-        if (!file.isFile) throw RpcException(ErrorCode.NOT_FOUND, "APK $md5 is missing")
+    private fun isPlainApk(file: File): Boolean = try {
+        ZipFile(file).use { it.getEntry("AndroidManifest.xml") != null }
+    } catch (failure: ZipException) {
+        throw RpcException(ErrorCode.BAD_REQUEST, "not an APK or APK bundle", failure)
+    }
+
+    private fun unpackBundle(directory: File, source: File): LocalApk {
+        val apks = mutableListOf<Pair<File, ApkIdentity>>()
+        ZipFile(source).use { zip ->
+            val entries = zip.entries().toList().filter { entry ->
+                !entry.isDirectory &&
+                    entry.name.endsWith(".apk", ignoreCase = true) &&
+                    entry.name.split('/').none { it.equals("standalones", ignoreCase = true) }
+            }
+            if (entries.isEmpty()) throw RpcException(ErrorCode.BAD_REQUEST, "the bundle contains no APK")
+            for ((index, entry) in entries.withIndex()) {
+                val file = directory.resolve("part$index.apk")
+                zip.getInputStream(entry).use { input -> file.outputStream().use { input.copyTo(it) } }
+                val identity = ApkManifest.read(file)
+                    ?: throw RpcException(ErrorCode.BAD_REQUEST, "${entry.name} is not a readable APK")
+                apks += file to identity
+            }
+        }
+        source.delete()
+        val bases = apks.filter { it.second.split == null }
+        val base = bases.singleOrNull()
+            ?: throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                if (bases.isEmpty()) "the bundle has no base APK" else "the bundle has ${bases.size} base APKs",
+            )
+        val packageName = base.second.packageName
+        val parts = apks.filter { it !== base }.map { (file, identity) ->
+            if (identity.packageName != packageName) {
+                throw RpcException(
+                    ErrorCode.BAD_REQUEST,
+                    "split ${identity.split} belongs to ${identity.packageName}, not $packageName",
+                )
+            }
+            file to identity.split!!
+        }
+        return read(directory, base.first, SplitDefaults.classify(context, parts))
+    }
+
+    private fun read(directory: File, file: File, splits: List<LocalSplit>): LocalApk {
         val packageManager = context.packageManager
         val info = archiveInfo(packageManager, file)
             ?: throw RpcException(ErrorCode.BAD_REQUEST, "not an APK: ${file.name}")
@@ -93,15 +164,16 @@ internal class LocalApkStager(private val context: Context) {
             null
         }
         return LocalApk(
-            file = file,
+            directory = directory,
+            base = file,
             packageName = info.packageName,
             name = name,
             versionCode = info.longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
             versionName = info.versionName?.takeIf { it.isNotBlank() } ?: info.longVersionCode.toString(),
-            size = file.length(),
-            md5 = md5,
+            md5 = md5Hex(file),
             signature = signingCertificateMd5(info),
             icon = icon,
+            splits = splits,
         )
     }
 
@@ -140,9 +212,16 @@ internal class LocalApkStager(private val context: Context) {
         }
     }
 
-    private companion object {
-        const val TAG = "LocalApk"
-        const val DIRECTORY = "local-apk"
+    internal companion object {
+        private const val TAG = "LocalApk"
+        private const val DIRECTORY = "local-apk"
+        private const val SOURCE = "source"
+
+        /** What the file picker offers; the content decides how a file is installed. */
+        fun isInstallable(name: String): Boolean =
+            EXTENSIONS.any { name.endsWith(it, ignoreCase = true) }
+
+        private val EXTENSIONS = listOf(".apk", ".apks", ".xapk", ".apkm")
     }
 }
 

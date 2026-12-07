@@ -19,8 +19,9 @@ internal class ProductRepository(application: Application) {
      * here, because a timed-out install can still complete and removing the row would also drop the
      * whitelist entry.
      */
-    suspend fun install(apk: LocalApk, displayName: String?) {
-        installer.install(apk.file, apk.toMdmApp(displayName), apk.md5)
+    suspend fun install(apk: LocalApk, splits: List<LocalSplit>, displayName: String?) {
+        val files = listOf(apk.base) + splits.map { it.file }
+        installer.install(files, apk.toMdmApp(displayName, files.sumOf { it.length() }), apk.md5)
     }
 
     /** Removes the MDM row from both databases and uninstalls the package; teksystemd refreshes the whitelist. */
@@ -30,7 +31,7 @@ internal class ProductRepository(application: Application) {
     }
 
     /** The row teksystemd writes for a local APK; [displayName] keeps an installed app's label on update. */
-    private fun LocalApk.toMdmApp(displayName: String?): MdmApp {
+    private fun LocalApk.toMdmApp(displayName: String?, size: Long): MdmApp {
         val signature = signature
             ?: throw RpcException(ErrorCode.BAD_REQUEST, "APK $packageName has no readable signature")
         return MdmApp(

@@ -112,15 +112,16 @@ internal object Framework {
     }
 
     /**
-     * Installs [apkPath] through a PackageInstaller session committed as [installerPackage]. The
+     * Installs [apkPaths] (base APK first, then splits) through one PackageInstaller session
+     * committed as [installerPackage]. The
      * system UID owns INSTALL_PACKAGES; the OEM framework lets the install run without a user prompt
      * when the target package is in the install whitelist and the installer is the one it trusts.
-     * The APK is handed to the session as an open read-only fd, so no public copy is needed. The
+     * The APKs are streamed into the session from where they are, so no public copy is needed. The
      * commit result is read back through a local binder [LocalIntentReceiver] (teksystemd has no
      * ActivityManager ProcessRecord to receive a broadcast), then confirmed against PackageManager.
      */
     fun sessionInstall(
-        apkPath: String,
+        apkPaths: List<String>,
         packageName: String,
         targetVersion: Int,
         installerPackage: String,
@@ -130,15 +131,18 @@ internal object Framework {
         if (packageName.isBlank()) {
             throw RpcException(ErrorCode.BAD_REQUEST, "package name is blank")
         }
-        val apk = File(apkPath)
-        if (!apk.isFile) {
-            throw RpcException(ErrorCode.IO_ERROR, "no APK to install at $apkPath")
+        if (apkPaths.isEmpty()) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "no APK to install for $packageName")
+        }
+        val apks = apkPaths.map(::File)
+        apks.firstOrNull { !it.isFile }?.let { missing ->
+            throw RpcException(ErrorCode.IO_ERROR, "no APK to install at ${missing.path}")
         }
         val installer = installStep("open the package installer") { packageManager().getPackageInstaller() }
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package installer is unavailable")
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(packageName)
-        params.setSize(apk.length())
+        params.setSize(apks.sumOf { it.length() })
         allowReplaceAndDowngrade(params)
         val sessionId = installStep("create an install session for $packageName") {
             installer.createSession(params, installerPackage, userId)
@@ -149,7 +153,9 @@ internal object Framework {
         Log.i(TAG, "install session $sessionId open for $packageName (installer=$installerPackage)")
         val receiver = LocalIntentReceiver()
         try {
-            writeSession(session, apk)
+            apks.forEachIndexed { index, apk ->
+                writeSession(session, if (index == 0) "base.apk" else "split$index.apk", apk)
+            }
             installStep("commit the install of $packageName") {
                 session.commit(receiver.intentSender())
             }
@@ -174,9 +180,9 @@ internal object Framework {
         return constructor.newInstance(raw) as PackageInstaller.Session
     }
 
-    private fun writeSession(session: PackageInstaller.Session, apk: File) {
+    private fun writeSession(session: PackageInstaller.Session, name: String, apk: File) {
         try {
-            session.openWrite("base.apk", 0, apk.length()).use { out ->
+            session.openWrite(name, 0, apk.length()).use { out ->
                 apk.inputStream().use { input -> input.copyTo(out) }
                 session.fsync(out)
             }

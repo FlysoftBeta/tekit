@@ -9,53 +9,45 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import java.io.File
-import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Stages a downloaded APK on shared storage and asks teksystemd to write the MDM row and install
- * it. Uninstall goes through PackageManager in teksystemd; every OEM broadcast
+ * Stages the APKs of one package (base first, then splits) on shared storage and asks teksystemd to
+ * write the MDM row and install them in one session. Uninstall goes through PackageManager in teksystemd; every OEM broadcast
  * is sent by teksystemd.
  */
 internal class MdmInstaller(private val context: Context) {
-    suspend fun install(apk: File, app: MdmApp, md5: String) = withContext(Dispatchers.IO) {
-        val publicApk = publish(apk, md5)
+    suspend fun install(apks: List<File>, app: MdmApp, md5: String) = withContext(Dispatchers.IO) {
+        val published = apks.mapIndexed { index, apk ->
+            publish(apk, if (index == 0) "$md5.apk" else "$md5.split$index.apk")
+        }
         SystemdConnection.call(
             Methods.SystemdMdmInstall,
-            MdmInstallParams(app = app, path = publicApk.absolutePath),
+            MdmInstallParams(app = app, paths = published.map { it.absolutePath }),
         )
-        if (!publicApk.delete()) {
-            Log.w(TAG, "could not remove ${publicApk.absolutePath}")
+        for (file in published) {
+            if (!file.delete()) Log.w(TAG, "could not remove ${file.absolutePath}")
         }
     }
 
-    private fun publish(apk: File, md5: String): File = try {
-        publishInternal(apk, md5)
+    private fun publish(apk: File, name: String): File = try {
+        publishInternal(apk, name)
     } catch (failure: RpcException) {
         throw failure
     } catch (failure: Exception) {
         throw RpcException(ErrorCode.IO_ERROR, "无法公开 APK: ${failure.describe()}", failure)
     }
 
-    private fun publishInternal(apk: File, md5: String): File {
+    private fun publishInternal(apk: File, name: String): File {
         val external = context.getExternalFilesDir(null)
             ?: throw RpcException(ErrorCode.IO_ERROR, "外部存储不可用")
         val directory = File(external, "tekit")
         if (!directory.isDirectory && !directory.mkdirs()) {
             throw RpcException(ErrorCode.IO_ERROR, "无法创建 ${directory.absolutePath}")
         }
-        val target = File(directory, "$md5.apk")
-        if (target.isFile && target.length() == apk.length()) {
-            try {
-                if (md5Hex(target) == md5) {
-                    return target
-                }
-            } catch (failure: IOException) {
-                Log.w(TAG, "could not verify ${target.absolutePath}; copying it again", failure)
-            }
-        }
-        val temp = File(directory, "$md5.apk.tmp")
+        val target = File(directory, name)
+        val temp = File(directory, "$name.tmp")
         try {
             apk.inputStream().use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
             if (!temp.renameTo(target)) {

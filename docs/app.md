@@ -44,7 +44,7 @@ teksystemd 已连接时以它的 `systemd.permissions` 快照为准；未连接�
 | 栏 | 内容 | 顶栏动作 |
 | --- | --- | --- |
 | 状态 | 运行状态；异常时追加系统权限、激活 Daemon、VPN 卡片 | — |
-| 应用 | tekit 安装的应用列表 | 图标按钮“更新系统应用”、“安装应用”（FilePicker 选本地 APK 并立即安装），长按或悬停显示名称；Daemon 未连接时隐藏 |
+| 应用 | tekit 安装的应用列表 | 图标按钮“更新系统应用”、“安装应用”（FilePicker 选本地 APK 或 bundle，确认对话框后安装），长按或悬停显示名称；Daemon 未连接时隐藏 |
 | 网络 | metacubexd | 编辑配置；“重新加载内核”只在 VPN Running 时显示 |
 | 系统 | 网络、高级系统设置、激活、更新与卸载四个分区 | — |
 
@@ -64,15 +64,16 @@ teksystemd 已连接时以它的 `systemd.permissions` 快照为准；未连接�
 
 `managedApps` 在 `ON_RESUME`、清单变化、安装/卸载完成后按 PackageManager 校正：`NameNotFoundException` 的包从清单中删除并持久化，其他入口卸载造成的 hanging 条目不会保留。正在安装/卸载的包跳过校正。
 
-安装（顶栏“安装应用”或 APK `ACTION_VIEW`）：
+安装（顶栏“安装应用”或 `ACTION_VIEW`）。FilePicker 列出 `.apk`、`.apks`、`.xapk`、`.apkm`；`ACTION_VIEW` 接受 `application/vnd.android.package-archive`、`application/xapk-package-archive`、`application/vnd.apkm`、`application/vnd.android.apks`。格式按内容判断，不看扩展名：
 
-1. 本地 APK 复制到 `cache/local-apk` 临时文件并解析包名、版本与签名，无签名直接报错；
-2. 调 `mdmInstall` 之前：包名写入 `AppState.mdmScope` 持久化（改库前落盘，崩溃后由启动 reconcile 清理），并放进进程内 `PendingInstalls`（桌面隐藏）；
-3. 复制到 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`，调 `systemd.mdmInstall`（载荷 = 该包的 `MdmApp` 行 + APK 路径）：teksystemd 写两库该行（`APP_TYPE=2`、`SHOW_HIDING=1`、借用展示字段）并 commit、在 store 的 `HIDE_APP_DB` 隐藏该包 → 把该包加入 `install_whitelist`（`Settings.Global`）→ 发 MDM 白名单刷新广播并固定等待 2s → 以系统 UID 开 `PackageInstaller` 会话（installer=`com.android.packageinstaller`），把本地 APK 作为只读 fd 写入会话并 commit，结果经本地 `IIntentSender` 读回、再确认 `PackageManager` 版本，**超时 5 分钟**；
-4. 成功后 `managedApps` 加入该包，`PendingInstalls` 移除该包；
-5. 失败不删行：超时的安装仍可能迟到完成，删行会连整机白名单条目一起删掉，该包留在 `scope` 由下次启动 reconcile 清理。
+1. 选中的文件复制到 `cache/local-apk/<临时目录>/`（`LocalApkStager`）。zip 根目录有 `AndroidManifest.xml` 的是普通 APK；否则当作 bundle：解出其中所有 `.apk`（跳过 bundletool 的 `standalones/`），用 `ApkManifest` 读每个 APK 的二进制清单的 `package` 与 `split`，必须恰好有一个基础 APK（没有 `split`），其余 split 的包名必须与它相同。xapk 里的 OBB 等其他文件不安装。基础 APK 再经 `getPackageArchiveInfo` 解析名称、图标、版本与签名，无签名直接报错；
+2. 弹出安装对话框（`LocalInstallDialog`）：读取中显示进度；读完显示图标、名称、包名、`已装版本 ▸ 新版本`（不同时新版本用主题色）、所选文件总大小，以及“新安装 / 升级 / 降级 / 相同”标签；主按钮对应“安装 / 更新 / 降级安装 / 重新安装”，下方“取消”。bundle 另列出 split 勾选列表（名称、类型、大小），默认勾选（`SplitDefaults`）：`config.<abi>` 只选 `Build.SUPPORTED_ABIS` 中最优先的一个，`config.<density>` 只选最接近设备 `densityDpi` 的一个（相等时取高的），`config.<语言>` 选用户语言列表里的语言，其他 split（功能 split、`config.night` 等）全选。“已装版本”查 PackageManager，不限于托管清单。取消或安装结束后删除临时目录；
+3. 确认后、调 `mdmInstall` 之前：包名写入 `AppState.mdmScope` 持久化（改库前落盘，崩溃后由启动 reconcile 清理），并放进进程内 `PendingInstalls`（桌面隐藏）；
+4. 基础 APK 复制到 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`，所选 split 复制为同目录的 `<md5>.split<N>.apk`（`<md5>` 是基础 APK 的 MD5），调 `systemd.mdmInstall`（载荷 = 该包的 `MdmApp` 行 + APK 路径列表，基础 APK 在前；行的 `SIZE` 是所选文件总大小）：teksystemd 写两库该行（`APP_TYPE=2`、`SHOW_HIDING=1`、借用展示字段）并 commit、在 store 的 `HIDE_APP_DB` 隐藏该包 → 把该包加入 `install_whitelist`（`Settings.Global`）→ 发 MDM 白名单刷新广播并固定等待 2s → 以系统 UID 开 `PackageInstaller` 会话（installer=`com.android.packageinstaller`），把每个 APK 依次写入同一会话（`base.apk`、`split<N>.apk`）并 commit，结果经本地 `IIntentSender` 读回、再确认 `PackageManager` 版本，**超时 5 分钟**；
+5. 成功后 `managedApps` 加入该包，`PendingInstalls` 移除该包；
+6. 失败不删行：超时的安装仍可能迟到完成，删行会连整机白名单条目一起删掉，该包留在 `scope` 由下次启动 reconcile 清理。
 
-临时文件在安装结束（成功或失败）后立即删除，不留副本；同包名已托管时按更新处理，沿用已安装的名称。行里的 `DOWNLOAD_URL` 是编译进包的占位地址，安装不经过下载。
+临时文件与公开副本在安装结束（成功或失败）后立即删除，不留副本；同包名已托管时沿用已安装的名称。安装进行中对话框保持打开、按钮禁用，结束后关闭，结果显示在列表顶部的消息条。行里的 `DOWNLOAD_URL` 是编译进包的占位地址，安装不经过下载。
 
 卸载（行尾“卸载”，确认后）：
 

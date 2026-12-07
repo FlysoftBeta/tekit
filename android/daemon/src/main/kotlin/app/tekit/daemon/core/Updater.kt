@@ -333,7 +333,7 @@ internal class Updater(
                 Log.w(TAG, "could not measure the display density: ${failure.describe()}", failure)
             }
             try {
-                installer.install(Endpoints.CURRENT_APK, Endpoints.APP_PACKAGE, target.versionCode, INSTALL_TIMEOUT)
+                installer.install(listOf(Endpoints.CURRENT_APK), Endpoints.APP_PACKAGE, target.versionCode, INSTALL_TIMEOUT)
             } catch (failure: RpcException) {
                 val message = failure.describe()
                 if (installedVersionCode() < target.versionCode) {

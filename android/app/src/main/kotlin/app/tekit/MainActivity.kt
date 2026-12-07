@@ -171,7 +171,7 @@ private fun TekitApp(
     when (dialog) {
         TabDialog.APK -> FilePickerDialog(
             title = stringResource(R.string.apps_install_apk),
-            accept = { it.endsWith(".apk", ignoreCase = true) },
+            accept = LocalApkStager::isInstallable,
             onDismiss = { dialog = null },
             onPick = { file ->
                 dialog = null

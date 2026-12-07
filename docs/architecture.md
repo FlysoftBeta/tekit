@@ -102,7 +102,7 @@ App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单�
 
 ## 应用列表与桌面
 
-- 数据源：App 自己维护的 `managedApps` 包名清单；本地 APK（“安装应用”或 `ACTION_VIEW`）选中即安装，成功后进入清单。**不读 MDM 数据库**，也不枚举其他已安装应用。
+- 数据源：App 自己维护的 `managedApps` 包名清单；本地 APK 或 APK bundle（xapk/apks/apkm，“安装应用”或 `ACTION_VIEW`）选中后在确认对话框里选择 split 并安装，成功后进入清单。**不读 MDM 数据库**，也不枚举其他已安装应用。
 - PackageManager 只用于查询 `managedApps` 里的包是否仍存在、实际安装版本、名称和图标；不存在的条目在回到前台或清单变化时清理。
 - “更新系统应用”按钮：App 向 teksystemd 现场拉取 OEM 登录态（`userInfo.id`、`classInfo[0]` 的 `schoolId/id`），用编译进来的 OEM SDK 凭据构造 `queryApplicationByConditionV7` 请求（业务 `sign`/`timeStamp` 表单字段 + `S-Auth-*` 验签头），POST 到进程内 passthrough 端口；该端口有 bootnetwork 时走其 WebSocket `passthrough` 取真实源站响应，没有 bootnetwork 时由 App 网络模块直连源站，bootnetwork 存在但转发失败时报错、不回退直连。响应归一化后 gzip 上传给 tekdaemon，tekdaemon 返回按包名的增量计划；用户在确认对话框里勾选要应用的条目（黑名单包的条目默认不勾选、排在最后）后，tekdaemon 按所选条目写入（两个库各一个 SQLite 事务），保留 tekit 自己的条目与 `managedApps` 的条目，然后广播刷新。该操作不改变 App 的托管清单；没有可用登录态时提示无法查询。
 - 行尾“卸载”：从 MDM 移除记录、调用 `systemd.uninstall`（teksystemd 用 PackageManager 删除包），成功后从 `managedApps` 移除。

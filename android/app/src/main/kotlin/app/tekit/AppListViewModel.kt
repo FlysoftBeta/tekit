@@ -66,12 +66,29 @@ internal val AppListUpdateState.running: Boolean
         this == AppListUpdateState.Applying ||
         this is AppListUpdateState.Review
 
+/** The installed version a local install would replace. */
+internal data class InstalledVersion(val versionName: String, val versionCode: Long)
+
+/** A local APK or bundle on its way from the file picker to PackageManager. */
+internal sealed interface LocalInstallState {
+    data object Idle : LocalInstallState
+
+    /** Copying and unpacking the picked file. */
+    data object Staging : LocalInstallState
+
+    /** Waiting for the user to confirm and pick the splits. */
+    data class Confirm(val apk: LocalApk, val installed: InstalledVersion?) : LocalInstallState
+
+    data class Installing(val apk: LocalApk, val installed: InstalledVersion?) : LocalInstallState
+}
+
 internal data class AppListUiState(
     val items: List<AppItem> = emptyList(),
     val busy: Set<String> = emptySet(),
     val managedError: RpcError? = null,
     val action: ActionState = ActionState.Idle,
     val update: AppListUpdateState = AppListUpdateState.Idle,
+    val local: LocalInstallState = LocalInstallState.Idle,
 )
 
 /**
@@ -109,58 +126,91 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
     }
 
     fun installLocalApk(file: File) {
-        installLocal { localApks.stage(file) }
+        prepareLocal { localApks.stage(file) }
     }
 
     fun installLocalApk(uri: Uri) {
-        installLocal { localApks.stage(uri) }
+        prepareLocal { localApks.stage(uri) }
     }
 
-    /** Stages the picked APK, installs it at once and deletes the staged copy. */
-    private fun installLocal(stage: () -> LocalApk) {
-        if (mutableState.value.action == ActionState.Running) return
+    /** Stages the picked file and opens the confirmation; nothing is installed yet. */
+    private fun prepareLocal(stage: () -> LocalApk) {
+        if (mutableState.value.local != LocalInstallState.Idle) return
         if (!SystemdConnection.state.value.connected) {
             val error = RpcException(ErrorCode.UNAVAILABLE, app.getString(R.string.apps_local_daemon_required))
             mutableState.update { it.copy(action = ActionState.Failed(error.toError())) }
             return
         }
-        mutableState.update { it.copy(action = ActionState.Running) }
+        mutableState.update { it.copy(local = LocalInstallState.Staging, action = ActionState.Idle) }
+        viewModelScope.launch {
+            val next = try {
+                val apk = withContext(Dispatchers.IO) { stage() }
+                LocalInstallState.Confirm(apk, withContext(Dispatchers.IO) { installedVersion(apk.packageName) })
+            } catch (failure: RpcException) {
+                mutableState.update { it.copy(action = ActionState.Failed(failure.toError())) }
+                LocalInstallState.Idle
+            }
+            mutableState.update { it.copy(local = next) }
+        }
+    }
+
+    fun cancelLocalInstall() {
+        val confirm = mutableState.value.local as? LocalInstallState.Confirm ?: return
+        mutableState.update { it.copy(local = LocalInstallState.Idle) }
+        viewModelScope.launch(Dispatchers.IO) { localApks.discard(confirm.apk) }
+    }
+
+    /** Installs the confirmed package with [splits], then deletes the staged files. */
+    fun confirmLocalInstall(splits: List<LocalSplit>) {
+        val confirm = mutableState.value.local as? LocalInstallState.Confirm ?: return
+        val apk = confirm.apk
+        mutableState.update {
+            it.copy(local = LocalInstallState.Installing(apk, confirm.installed), action = ActionState.Running)
+        }
         viewModelScope.launch {
             var busy: String? = null
             val result = try {
-                val apk = withContext(Dispatchers.IO) { stage() }
-                try {
-                    if (apk.packageName in mutableState.value.busy) {
-                        throw RpcException(ErrorCode.UNAVAILABLE, app.getString(R.string.apps_local_busy, apk.name))
-                    }
-                    busy = apk.packageName
-                    mutableState.update { it.copy(busy = it.busy + apk.packageName) }
-                    val previous = installed[apk.packageName]?.takeIf { apk.packageName in managed }
-                    ProductRuntime.addMdmScope(apk.packageName)
-                    PendingInstalls.add(apk.packageName)
-                    try {
-                        repository.install(apk, previous?.name)
-                        addManaged(apk.packageName)
-                    } finally {
-                        PendingInstalls.remove(apk.packageName)
-                    }
-                    ActionState.Succeeded(
-                        app.getString(
-                            if (previous == null) R.string.apps_installed else R.string.apps_updated,
-                            previous?.name ?: apk.name,
-                        ),
-                    )
-                } finally {
-                    withContext(Dispatchers.IO) { localApks.discard(apk) }
+                if (apk.packageName in mutableState.value.busy) {
+                    throw RpcException(ErrorCode.UNAVAILABLE, app.getString(R.string.apps_local_busy, apk.name))
                 }
+                busy = apk.packageName
+                mutableState.update { it.copy(busy = it.busy + apk.packageName) }
+                val previous = installed[apk.packageName]?.takeIf { apk.packageName in managed }
+                ProductRuntime.addMdmScope(apk.packageName)
+                PendingInstalls.add(apk.packageName)
+                try {
+                    repository.install(apk, splits, previous?.name)
+                    addManaged(apk.packageName)
+                } finally {
+                    PendingInstalls.remove(apk.packageName)
+                }
+                ActionState.Succeeded(
+                    app.getString(
+                        if (confirm.installed == null) R.string.apps_installed else R.string.apps_updated,
+                        previous?.name ?: apk.name,
+                    ),
+                )
             } catch (failure: RpcException) {
                 ActionState.Failed(failure.toError())
             } finally {
                 busy?.let { packageName -> mutableState.update { it.copy(busy = it.busy - packageName) } }
+                withContext(Dispatchers.IO) { localApks.discard(apk) }
             }
-            mutableState.update { it.copy(action = result) }
+            mutableState.update { it.copy(action = result, local = LocalInstallState.Idle) }
             reload()
         }
+    }
+
+    /** The version of [packageName] installed now, whether or not tekit manages it. */
+    private fun installedVersion(packageName: String): InstalledVersion? = try {
+        val info = packageInfo(app.packageManager, packageName)
+        InstalledVersion(info.versionName?.takeIf { it.isNotBlank() } ?: info.longVersionCode.toString(), info.longVersionCode)
+    } catch (failure: PackageManager.NameNotFoundException) {
+        null
+    }
+
+    override fun onCleared() {
+        (mutableState.value.local as? LocalInstallState.Confirm)?.let { localApks.discard(it.apk) }
     }
 
     fun uninstall(item: AppItem) {

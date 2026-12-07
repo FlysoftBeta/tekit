@@ -49,6 +49,11 @@ internal fun AppsScreen(apps: AppListViewModel) {
     }
     val daemonConnected = connection.connected
     var confirmUninstall by remember { mutableStateOf<AppItem?>(null) }
+    LocalInstallDialog(
+        state = state.local,
+        onConfirm = apps::confirmLocalInstall,
+        onCancel = apps::cancelLocalInstall,
+    )
     (state.update as? AppListUpdateState.Review)?.let { review ->
         AppListReviewDialog(
             review = review.review,
