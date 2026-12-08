@@ -8,6 +8,7 @@ import kotlin.system.exitProcess
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -25,6 +26,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal class SystemdLifecycle(
     private val scope: CoroutineScope,
     private val lock: InstanceLock,
+    private val exit: (Int) -> Nothing = ::exitProcess,
+    private val yieldDrainMs: Long = YIELD_DRAIN_MS,
 ) {
     /** The instance lock as the lifecycle uses it; [SystemdLock] is the process-wide one. */
     interface InstanceLock {
@@ -48,13 +51,22 @@ internal class SystemdLifecycle(
 
         class Exclusive(val operation: String) : State
 
+        /** The exit is decided and new work is refused; the exit sequence has not begun. */
         data object Exiting : State
+
+        /** The exit hooks run or are about to; only one caller ever gets here. */
+        data object Terminating : State
     }
+
+    private fun State.isExiting() = this == State.Exiting || this == State.Terminating
+
+    /** Whether [terminate] runs the exit hooks. */
+    private enum class Cleanup { RUN, SKIP }
 
     private val guard = Any()
 
-    /** Guarded by [guard]. */
-    private var state: State = State.Serving
+    /** Written under [guard]; observable for waiting. */
+    private val state = MutableStateFlow<State>(State.Serving)
 
     /** Running leases by id, with what they do; guarded by [guard]. */
     private val leases = mutableMapOf<Long, String>()
@@ -62,9 +74,6 @@ internal class SystemdLifecycle(
 
     /** Lease count, observable for draining. */
     private val leaseCount = MutableStateFlow(0)
-
-    /** Becomes Serving again whenever an exclusive holder releases; observable for waiting. */
-    private val serving = MutableStateFlow(true)
 
     private val exitHooks = mutableListOf<Pair<String, suspend () -> Unit>>()
     private val handoverHooks = mutableListOf<HandoverHooks>()
@@ -88,11 +97,11 @@ internal class SystemdLifecycle(
     /** Runs [block] as device-changing work that an exclusive operation waits for. */
     suspend fun <T> lease(operation: String, block: suspend () -> T): T {
         val id = synchronized(guard) {
-            when (val current = state) {
+            when (val current = state.value) {
                 State.Serving -> Unit
                 is State.Draining -> throw busy(current.operation)
                 is State.Exclusive -> throw busy(current.operation)
-                State.Exiting -> throw RpcException(ErrorCode.UNAVAILABLE, "teksystemd is exiting")
+                State.Exiting, State.Terminating -> throw exiting()
             }
             val id = nextLease++
             leases[id] = operation
@@ -116,23 +125,23 @@ internal class SystemdLifecycle(
      */
     suspend fun exclusive(operation: String, drainMs: Long): Exclusive {
         synchronized(guard) {
-            when (val current = state) {
-                State.Serving -> state = State.Draining(operation)
+            when (val current = state.value) {
+                State.Serving -> state.value = State.Draining(operation)
                 is State.Draining -> throw busy(current.operation)
                 is State.Exclusive -> throw busy(current.operation)
-                State.Exiting -> throw RpcException(ErrorCode.UNAVAILABLE, "teksystemd is exiting")
+                State.Exiting, State.Terminating -> throw exiting()
             }
-            serving.value = false
         }
         val drained = withTimeoutOrNull(drainMs) { leaseCount.first { it == 0 } } != null
         synchronized(guard) {
+            // An exit decided while draining wins over the operation.
+            if (state.value.isExiting()) throw exiting()
             if (!drained) {
                 val running = leases.values.distinct().joinToString()
-                state = State.Serving
-                serving.value = true
+                state.value = State.Serving
                 throw RpcException(ErrorCode.UNAVAILABLE, "teksystemd is busy: $running; $operation did not start")
             }
-            state = State.Exclusive(operation)
+            state.value = State.Exclusive(operation)
         }
         Log.i(TAG, "$operation holds the instance")
         return Exclusive(operation)
@@ -143,7 +152,7 @@ internal class SystemdLifecycle(
         val deadline = System.currentTimeMillis() + waitMs
         while (true) {
             val remaining = deadline - System.currentTimeMillis()
-            withTimeoutOrNull(maxOf(remaining, 0)) { serving.first { it } }
+            withTimeoutOrNull(maxOf(remaining, 0)) { state.first { it == State.Serving || it.isExiting() } }
             try {
                 return exclusive(operation, maxOf(deadline - System.currentTimeMillis(), 0))
             } catch (failure: RpcException) {
@@ -155,40 +164,57 @@ internal class SystemdLifecycle(
     /**
      * A new deployment asked this instance to yield. Running work gets [YIELD_DRAIN_MS] to finish;
      * after that the instance exits anyway, because a deployment must not wait on a stuck instance.
+     * An exclusive operation that is still running then owns the device state it is changing, so the
+     * exit hooks, which would run concurrently with it, are skipped; the operation's own recovery
+     * (update.json, a rerun of the deployment) covers the interrupted work. Leases serialize with
+     * the hooks on the mutexes of the components they touch.
      */
     private fun yieldToNewInstance() {
-        synchronized(guard) { if (state == State.Exiting) return }
+        if (state.value.isExiting()) return
         scope.launch(Dispatchers.IO) {
+            var cleanup = Cleanup.RUN
             val exclusive = try {
-                exclusiveWhenFree("yielding to a new deployment", YIELD_DRAIN_MS)
+                exclusiveWhenFree("yielding to a new deployment", yieldDrainMs)
             } catch (failure: RpcException) {
                 Log.w(TAG, "exiting for a new deployment while busy: ${failure.describe()}")
+                if (state.value is State.Draining || state.value is State.Exclusive) cleanup = Cleanup.SKIP
                 null
             }
-            if (exclusive != null) exclusive.exitNow(0) else terminate(0)
+            if (exclusive != null) exclusive.exitNow(0) else terminate(0, cleanup)
         }
     }
 
     private fun busy(operation: String) =
         RpcException(ErrorCode.UNAVAILABLE, "teksystemd is busy: $operation")
 
-    private suspend fun terminate(code: Int): Nothing {
+    private fun exiting() = RpcException(ErrorCode.UNAVAILABLE, "teksystemd is exiting")
+
+    /**
+     * The only exit. The first caller runs the hooks and exits the process; any later caller waits
+     * for that to happen instead of running them again. A hook failing, whatever it throws, skips
+     * only that hook.
+     */
+    private suspend fun terminate(code: Int, cleanup: Cleanup = Cleanup.RUN): Nothing {
         val hooks = synchronized(guard) {
-            state = State.Exiting
+            if (state.value == State.Terminating) return@synchronized null
+            state.value = State.Terminating
             exitHooks.toList()
         }
-        withContext(NonCancellable + Dispatchers.IO) {
-            for ((name, hook) in hooks) {
-                try {
-                    withTimeoutOrNull(EXIT_HOOK_TIMEOUT_MS) { hook() }
-                        ?: Log.w(TAG, "exit hook $name did not finish in time")
-                } catch (failure: RpcException) {
-                    Log.w(TAG, "exit hook $name failed: ${failure.describe()}")
+        if (hooks == null) awaitCancellation()
+        if (cleanup == Cleanup.RUN) {
+            withContext(NonCancellable + Dispatchers.IO) {
+                for ((name, hook) in hooks) {
+                    try {
+                        withTimeoutOrNull(EXIT_HOOK_TIMEOUT_MS) { hook() }
+                            ?: Log.w(TAG, "exit hook $name did not finish in time")
+                    } catch (failure: Throwable) {
+                        Log.w(TAG, "exit hook $name failed: ${failure.describe()}", failure)
+                    }
                 }
             }
         }
         Log.i(TAG, "exiting with code $code")
-        exitProcess(code)
+        exit(code)
     }
 
     /** The instance taken by [exclusive]; exactly one of its terminal calls ends it. */
@@ -196,10 +222,9 @@ internal class SystemdLifecycle(
         /** Returns the instance to serving. */
         fun release() {
             synchronized(guard) {
-                val current = state
+                val current = state.value
                 if (current !is State.Exclusive || current.operation != operation) return
-                state = State.Serving
-                serving.value = true
+                state.value = State.Serving
             }
             Log.i(TAG, "$operation released the instance")
         }
@@ -212,12 +237,12 @@ internal class SystemdLifecycle(
          * reach the App; [finish] runs before the exit hooks.
          */
         fun exitAfterReply(finish: suspend () -> Unit = {}) {
-            synchronized(guard) { state = State.Exiting }
+            synchronized(guard) { if (state.value is State.Exclusive) state.value = State.Exiting }
             scope.launch(Dispatchers.IO) {
                 delay(REPLY_GRACE_MS)
                 try {
                     finish()
-                } catch (failure: RpcException) {
+                } catch (failure: Throwable) {
                     Log.e(TAG, "$operation could not finish: ${failure.describe()}", failure)
                 }
                 terminate(0)

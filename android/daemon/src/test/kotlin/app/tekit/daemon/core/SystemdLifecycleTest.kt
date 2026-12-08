@@ -2,6 +2,8 @@ package app.tekit.daemon.core
 
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,7 +28,10 @@ class SystemdLifecycleTest {
         var heldElsewhere = listOf(false)
         private var probes = 0
 
+        var yieldRequest: () -> Unit = {}
+
         override fun serve(onYield: () -> Unit) {
+            yieldRequest = onYield
             events += "serve"
         }
 
@@ -44,7 +49,16 @@ class SystemdLifecycleTest {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lock = FakeLock()
-    private val lifecycle = SystemdLifecycle(scope, lock)
+    private val exitCodes = CompletableDeferred<Int>()
+    private val lifecycle = SystemdLifecycle(
+        scope,
+        lock,
+        exit = { code ->
+            exitCodes.complete(code)
+            throw CancellationException("exit $code")
+        },
+        yieldDrainMs = 300,
+    )
 
     @After
     fun tearDown() {
@@ -133,6 +147,78 @@ class SystemdLifecycleTest {
         assertTrue(reason, reason.contains("exited right after it started"))
         assertEquals(listOf("release", "reacquire"), lock.events)
         exclusive.release()
+    }
+
+    @Test
+    fun concurrentExitsRunTheHooksOnce() = runBlocking {
+        val runs = AtomicInteger()
+        lifecycle.onExit("counting") {
+            runs.incrementAndGet()
+            delay(100)
+        }
+        val exclusive = lifecycle.exclusive("stopping", DRAIN_MS)
+        exclusive.exitAfterReply()
+        val second = async(Dispatchers.Default) { exclusive.exitNow(3) }
+        assertEquals(3, withTimeout(5_000) { exitCodes.await() })
+        // The exit scheduled by exitAfterReply fires after its grace and finds the exit under way.
+        delay(SystemdLifecycle.REPLY_GRACE_MS + 300)
+        assertEquals(1, runs.get())
+        second.cancel()
+        assertUnavailable("exiting") { lifecycle.lease("installing") {} }
+    }
+
+    @Test
+    fun hookFailureOfAnyKindSkipsOnlyThatHook() = runBlocking {
+        val ran = mutableListOf<String>()
+        lifecycle.onExit("rpc") { throw RpcException(ErrorCode.IO_ERROR, "failed") }
+        lifecycle.onExit("linkage") { throw LinkageError("hidden api") }
+        lifecycle.onExit("runtime") { throw IllegalStateException("broken") }
+        lifecycle.onExit("last") { ran += "last" }
+        val exclusive = lifecycle.exclusive("stopping", DRAIN_MS)
+        exclusive.exitAfterReply { throw IllegalArgumentException("finish failed") }
+        assertEquals(0, withTimeout(5_000) { exitCodes.await() })
+        assertEquals(listOf("last"), ran)
+    }
+
+    @Test
+    fun yieldWithoutHolderExitsAfterTheHooks() = runBlocking {
+        val ran = mutableListOf<String>()
+        lifecycle.onExit("hook") { ran += "hook" }
+        lifecycle.start()
+        lock.yieldRequest()
+        assertEquals(0, withTimeout(5_000) { exitCodes.await() })
+        assertEquals(listOf("hook"), ran)
+    }
+
+    @Test
+    fun forcedYieldDoesNotRunHooksAlongsideTheHolder() = runBlocking {
+        val ran = mutableListOf<String>()
+        lifecycle.onExit("hook") { ran += "hook" }
+        lifecycle.start()
+        val holder = lifecycle.exclusive("switching", DRAIN_MS)
+        lock.yieldRequest()
+        assertEquals(0, withTimeout(5_000) { exitCodes.await() })
+        assertTrue(ran.isEmpty())
+        // The holder's own exit finds the exit already under way.
+        val late = async(Dispatchers.Default) { holder.exitNow(7) }
+        delay(100)
+        assertFalse(late.isCompleted)
+        late.cancel()
+        assertEquals(0, exitCodes.await())
+    }
+
+    @Test
+    fun yieldWaitsForTheHolderToRelease() = runBlocking {
+        val ran = mutableListOf<String>()
+        lifecycle.onExit("hook") { ran += "hook" }
+        lifecycle.start()
+        val holder = lifecycle.exclusive("switching", DRAIN_MS)
+        lock.yieldRequest()
+        delay(50)
+        assertFalse(exitCodes.isCompleted)
+        holder.release()
+        assertEquals(0, withTimeout(5_000) { exitCodes.await() })
+        assertEquals(listOf("hook"), ran)
     }
 
     private suspend fun assertUnavailable(naming: String, block: suspend () -> Unit) {
