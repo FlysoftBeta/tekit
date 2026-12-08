@@ -53,9 +53,9 @@ internal class PendingReplies(
     private fun disconnected(message: String, cause: Throwable? = null) =
         RpcException(ErrorCode.DISCONNECTED, message, cause)
 
-    private class BinderCallback(private val onFrame: (String) -> Unit) : ISystemdCallback.Stub() {
+    private class BinderCallback(private val deliver: (String) -> Unit) : ISystemdCallback.Stub() {
         override fun onFrame(frame: String?) {
-            if (frame != null) onFrame(frame)
+            if (frame != null) deliver(frame)
         }
     }
 }
