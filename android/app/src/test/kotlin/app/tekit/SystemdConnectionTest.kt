@@ -15,6 +15,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -112,7 +113,11 @@ class SystemdConnectionTest {
         ) { proxy, method, args ->
             when (method.name) {
                 "asBinder" -> binder
-                "callAsync" -> called.complete(Unit).let { null }
+                "callAsync" -> {
+                    // The status poller also sends calls; only the test's own method counts.
+                    if (args[0] == Methods.Ping.name) called.complete(Unit)
+                    null
+                }
                 "equals" -> proxy === args[0]
                 "hashCode" -> System.identityHashCode(proxy)
                 else -> error("not called")
@@ -122,11 +127,15 @@ class SystemdConnectionTest {
 
     @Test
     fun `a replaced instance that dies fails its waiting calls and leaves the current one`() = runBlocking {
+        withTimeout(TIMEOUT_MS) { replacedInstanceDies() }
+    }
+
+    private suspend fun replacedInstanceDies() = coroutineScope {
         val old = FakeDaemon()
         val new = FakeDaemon()
         SystemdConnection.attach(old.service, fakeReplies())
         val waiting = async(start = CoroutineStart.UNDISPATCHED) {
-            runCatching { SystemdConnection.call(Methods.SystemdStatus, Unit) }
+            runCatching { SystemdConnection.call(Methods.Ping, Unit) }
         }
         // call() hops to another thread; replace the instance only once its call is registered.
         withTimeout(TIMEOUT_MS) { old.called.await() }
