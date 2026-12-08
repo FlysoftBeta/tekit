@@ -15,4 +15,16 @@ interface ISystemdService {
      * reply. Returns a frame like call(); a task without a snapshot is NOT_FOUND.
      */
     String openTaskSnapshot(int taskId, out ParcelFileDescriptor[] snapshot);
+
+    /**
+     * Plans the application list read from [list] (gzip JSON, closed by the callee); a read-only
+     * preview. Returns a frame like call() whose result is the plan.
+     */
+    String appListPlan(in ParcelFileDescriptor list);
+
+    /**
+     * Applies the selected changes (paramsJson) of the application list read from [list], planned
+     * against the databases as they are now. Returns a frame like call().
+     */
+    String appListApply(in ParcelFileDescriptor list, String paramsJson);
 }

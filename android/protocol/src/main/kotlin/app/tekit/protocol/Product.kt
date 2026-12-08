@@ -143,7 +143,7 @@ data class AppListEntry(
 }
 
 /**
- * The App's normalised application list, uploaded gzip-compressed in chunks. The sync never
+ * The App's normalised application list, passed to teksystemd gzip-compressed as a file descriptor. The sync never
  * deletes the MDM rows of [keepPackages]: the App's `managedApps` plus its `mdmScope`, so an install
  * that has written its row but is not managed yet keeps it.
  */
@@ -182,14 +182,11 @@ data class AppListPlan(val synced: Int, val entries: List<AppListPlanEntry>)
 @Serializable
 data class AppListChangeKey(val packageName: String, val change: AppListChange)
 
-/**
- * The plan entries to apply; tekit's own row is always re-asserted. [keepPackages] is the App's keep
- * set at apply time: installs that started after the upload are kept together with the uploaded set.
- */
+/** The plan entries to apply; tekit's own row is always re-asserted. */
 @Serializable
-data class AppListApply(val selected: List<AppListChangeKey>, val keepPackages: List<String>)
+data class AppListApply(val selected: List<AppListChangeKey>)
 
-/** Bounds of the chunked App-to-teksystemd uploads (application list and self update). */
+/** Bounds of the chunked App-to-teksystemd upload of a self update. */
 object UploadLimits {
     /** Raw bytes per chunk; base64 keeps one Binder transaction well below its 1 MiB buffer. */
     const val MAX_CHUNK_BYTES = 256 * 1024
@@ -197,12 +194,6 @@ object UploadLimits {
     /** Largest single file of an update package; the APK carries the native libraries. */
     const val MAX_UPDATE_FILE_BYTES = 512L * 1024 * 1024
 }
-
-@Serializable
-data class AppListUploadBegin(val compressedSize: Int)
-
-@Serializable
-data class AppListUploadChunk(val index: Int, val base64: String)
 
 @Serializable
 data class AppListSyncResult(

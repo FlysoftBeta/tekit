@@ -9,15 +9,12 @@ import app.tekit.protocol.AppListEntry
 import app.tekit.protocol.AppListPayload
 import app.tekit.protocol.AppListPlan
 import app.tekit.protocol.AppListSyncResult
-import app.tekit.protocol.AppListUploadBegin
-import app.tekit.protocol.AppListUploadChunk
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PassthroughRequest
 import app.tekit.protocol.PassthroughResponse
 import app.tekit.protocol.RpcException
-import app.tekit.protocol.UploadLimits
 import app.tekit.protocol.WireJson
 import app.tekit.protocol.describe
 import app.tekit.vpn.NetworkPassthrough
@@ -39,13 +36,14 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
 /** The planned changes of one "update system apps" run. */
-internal data class AppListReview(val plan: AppListPlan)
+internal data class AppListReview(val plan: AppListPlan, val list: AppListPayload)
 
 /**
  * The App's half of the application-list refresh. It builds the OEM query from the current login
  * state, relays it through [NetworkPassthrough] (which decides where the request goes upstream),
- * normalises the OEM answer into [AppListPayload], streams it gzip-compressed to teksystemd and
- * gets the planned changes back; [applyAppList] then applies the ones the user selected.
+ * normalises the OEM answer into [AppListPayload], hands it gzip-compressed to teksystemd as a file
+ * descriptor and gets the planned changes back; [applyAppList] hands the same list over again with
+ * the changes the user selected, so teksystemd keeps nothing between the two calls.
  */
 internal class NetworkRepository(private val application: Application) {
     private val http = OkHttpClient.Builder()
@@ -55,7 +53,7 @@ internal class NetworkRepository(private val application: Application) {
         .build()
 
     /**
-     * Uploads the current server list and returns the changes it would make. The sync never
+     * Sends the current server list and returns the changes it would make. The sync never
      * deletes the MDM rows of [keepPackages]: the packages tekit installed or is installing.
      */
     suspend fun planAppList(keepPackages: List<String>): AppListReview = withContext(Dispatchers.IO) {
@@ -71,23 +69,26 @@ internal class NetworkRepository(private val application: Application) {
         val compressed = compress(parsed.payload)
         Log.i(
             TAG,
-            "Uploading ${parsed.payload.dataList.size} apps (${parsed.dropped} dropped) as ${compressed.size} gzip bytes",
+            "Planning ${parsed.payload.dataList.size} apps (${parsed.dropped} dropped) as ${compressed.size} gzip bytes",
         )
-        upload(compressed)
-        val plan = SystemdConnection.call(Methods.SystemdAppListPlan, Unit)
-        AppListReview(plan = plan)
+        AppListReview(plan = SystemdConnection.appListPlan(compressed), list = parsed.payload)
     }
 
     /**
-     * Applies the [selected] changes of the plan [planAppList] returned; the rows of [keepPackages]
-     * are kept as well as those of the uploaded keep set.
+     * Applies the [selected] changes of [review]'s list. The list is sent again and planned against
+     * the databases as they are now; [keepPackages] is the keep set at apply time, so an install
+     * that started after the review keeps its row.
      */
-    suspend fun applyAppList(selected: List<AppListChangeKey>, keepPackages: List<String>): AppListSyncResult =
-        withContext(Dispatchers.IO) {
-            val result = SystemdConnection.call(Methods.SystemdAppListApply, AppListApply(selected, keepPackages))
-            Log.i(TAG, "Applied the app list: $result")
-            result
-        }
+    suspend fun applyAppList(
+        review: AppListReview,
+        selected: List<AppListChangeKey>,
+        keepPackages: List<String>,
+    ): AppListSyncResult = withContext(Dispatchers.IO) {
+        val compressed = compress(review.list.copy(keepPackages = keepPackages))
+        val result = SystemdConnection.appListApply(compressed, AppListApply(selected))
+        Log.i(TAG, "Applied the app list: $result")
+        result
+    }
 
     /** Relays one signed OEM request through the in-process listener and returns the origin body. */
     private fun fetchAppList(request: MdmRequest): String {
@@ -162,22 +163,6 @@ internal class NetworkRepository(private val application: Application) {
                 application.getString(R.string.apps_update_list_parse_error, failure.describe()),
                 failure,
             )
-        }
-    }
-
-    private suspend fun upload(compressed: ByteArray) {
-        SystemdConnection.call(Methods.SystemdAppListBegin, AppListUploadBegin(compressed.size))
-        var index = 0
-        var offset = 0
-        while (offset < compressed.size) {
-            val end = minOf(offset + UploadLimits.MAX_CHUNK_BYTES, compressed.size)
-            val chunk = AppListUploadChunk(
-                index = index,
-                base64 = Base64.encodeToString(compressed.copyOfRange(offset, end), Base64.NO_WRAP),
-            )
-            SystemdConnection.call(Methods.SystemdAppListChunk, chunk)
-            offset = end
-            index++
         }
     }
 

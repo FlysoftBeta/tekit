@@ -5,6 +5,9 @@ import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.util.Log
 import app.tekit.bridge.ISystemdService
+import app.tekit.protocol.AppListApply
+import app.tekit.protocol.AppListPlan
+import app.tekit.protocol.AppListSyncResult
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Frame
 import app.tekit.protocol.FrameCodec
@@ -18,6 +21,7 @@ import app.tekit.protocol.encodeJson
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -32,6 +36,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 
 sealed interface Connection {
@@ -108,6 +113,50 @@ object SystemdConnection {
         val snapshot = arrayOfNulls<ParcelFileDescriptor>(1)
         result(attached()) { it.openTaskSnapshot(taskId, snapshot) }
         snapshot[0] ?: throw RpcException(ErrorCode.PROTOCOL, "Daemon returned no snapshot")
+    }
+
+    /** The changes the gzip application list [compressed] would make; nothing is written. */
+    suspend fun appListPlan(compressed: ByteArray): AppListPlan = withContext(Dispatchers.IO) {
+        val attachment = attached()
+        withList(compressed) { list ->
+            Methods.SystemdAppListPlan.decodeResult(result(attachment) { it.appListPlan(list) })
+        }
+    }
+
+    /** Applies the [selected] changes of the gzip application list [compressed]. */
+    suspend fun appListApply(compressed: ByteArray, selected: AppListApply): AppListSyncResult =
+        withContext(Dispatchers.IO) {
+            val attachment = attached()
+            val paramsJson = encodeJson(Methods.SystemdAppListApply.params, selected).toString()
+            withList(compressed) { list ->
+                Methods.SystemdAppListApply.decodeResult(result(attachment) { it.appListApply(list, paramsJson) })
+            }
+        }
+
+    /**
+     * Streams [compressed] to the daemon through a pipe for the duration of [call]; a pipe holds far
+     * less than the list, so a writer feeds it while the daemon reads. The daemon's reply decides the
+     * outcome; the writer only fails when the daemon stopped reading.
+     */
+    private suspend fun <T> withList(compressed: ByteArray, call: (ParcelFileDescriptor) -> T): T = coroutineScope {
+        val (reader, writer) = try {
+            ParcelFileDescriptor.createPipe().let { it[0] to it[1] }
+        } catch (error: IOException) {
+            throw RpcException(ErrorCode.IO_ERROR, "Could not create a pipe: ${error.describe()}", error)
+        }
+        val writing = launch(Dispatchers.IO) {
+            try {
+                ParcelFileDescriptor.AutoCloseOutputStream(writer).use { it.write(compressed) }
+            } catch (error: IOException) {
+                Log.w(TAG, "The daemon stopped reading the list: ${error.describe()}")
+            }
+        }
+        try {
+            call(reader)
+        } finally {
+            reader.close()
+            writing.join()
+        }
     }
 
     private fun attached(): Attachment = synchronized(lock) { current }

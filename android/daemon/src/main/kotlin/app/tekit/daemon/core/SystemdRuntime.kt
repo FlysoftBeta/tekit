@@ -32,7 +32,7 @@ internal class SystemdRuntime(
     val ownedApps = OwnedAppStore(helpers)
     val deploy = DeployStore(files)
     val permissions = PermissionGuard(scope, system)
-    val appList = AppListSync(rootd, ownedApps, system)
+    val appList = AppListSync(ownedApps, system, lifecycle)
     val installer = OemInstaller(system)
     val display = DisplayDensity(scope)
     val updater = Updater(scope, files, rootd, system, installer, ownedApps, display, lifecycle)
@@ -40,7 +40,7 @@ internal class SystemdRuntime(
     private val handlers = Handlers { method, failure ->
         Log.e(TAG, "unexpected failure in $method", failure)
     }
-    private val bridge = AppBridge(scope, handlers)
+    private val bridge = AppBridge(scope, handlers, appList)
 
     init {
         SystemdService(this).register(handlers)
@@ -60,7 +60,6 @@ internal class SystemdRuntime(
         lifecycle.onExit("permission guard") { permissions.stop() }
         lifecycle.onExit("display density trial") { display.cancel() }
         lifecycle.onExit("update upload") { updater.abandonUpload() }
-        lifecycle.onExit("application list upload") { appList.abandon() }
     }
 
     /** The App asked this instance to attach to it again. */

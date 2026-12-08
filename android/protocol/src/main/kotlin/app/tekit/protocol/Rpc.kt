@@ -49,8 +49,13 @@ class Handlers(private val onUnexpected: (method: String, failure: Throwable) ->
         val handler =
             table[method]
                 ?: return Frame.Failure(id, RpcError(ErrorCode.UNKNOWN_METHOD, "no method $method"))
+        return guard(id, method) { handler(params) }
+    }
+
+    /** Runs [block] and converts its outcome into the reply frame for [method]; the one place that does so. */
+    suspend fun guard(id: Long, method: String, block: suspend () -> JsonElement): Frame {
         return try {
-            Frame.Response(id, handler(params))
+            Frame.Response(id, block())
         } catch (e: CancellationException) {
             throw e
         } catch (e: RpcException) {

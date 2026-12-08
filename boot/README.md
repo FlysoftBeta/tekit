@@ -82,7 +82,7 @@ network 的 mock 数据编译进 bundle，运行时不读 `data/`。
   current/     tekit.apk  tekrootd  teksystemd(脚本)  version.json   0755/0644
   staging/     incoming.tar.zst / next/...                            0777
   previous/    更新回滚用                                              0777
-  state/       deploy.json  update.json  token  applist.tmp.gz  backup/  0777
+  state/       deploy.json  update.json  token  backup/  0777
 ```
 
 - `current/teksystemd` 由 `tools/release/update-package.js` 生成并放进更新包，installer 原样推送，第一个参数

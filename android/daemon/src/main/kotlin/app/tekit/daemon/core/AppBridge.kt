@@ -20,7 +20,11 @@ import app.tekit.protocol.Handlers
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.WireJson
+import app.tekit.protocol.decodeParams
+import app.tekit.protocol.encodeJson
+import app.tekit.protocol.Methods
 import app.tekit.protocol.describe
+import java.io.InputStream
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +33,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 
 /**
@@ -40,6 +45,7 @@ import kotlinx.serialization.json.JsonNull
 internal class AppBridge(
     private val scope: CoroutineScope,
     private val handlers: Handlers,
+    private val appList: AppListSync,
 ) {
     /** One attachment: the App's provider binder and the uid it runs as. */
     private class Attachment(val binder: IBinder, val uid: Int) : IBinder.DeathRecipient {
@@ -60,11 +66,9 @@ internal class AppBridge(
                 )
             }
             val params = try {
-                WireJson.json.parseToJsonElement(paramsJson)
-            } catch (failure: IllegalArgumentException) {
-                return FrameCodec.encode(
-                    Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "invalid params JSON: ${failure.describe()}")),
-                )
+                parseParams(paramsJson)
+            } catch (failure: RpcException) {
+                return FrameCodec.encode(Frame.Failure(0, failure.toError()))
             }
             return FrameCodec.encode(runBlocking { handlers.dispatch(0, method, params) })
         }
@@ -83,6 +87,46 @@ internal class AppBridge(
                 Frame.Failure(0, failure.toError())
             }
             return FrameCodec.encode(frame)
+        }
+
+        override fun appListPlan(list: ParcelFileDescriptor?): String =
+            withList(list, Methods.SystemdAppListPlan.name) { input ->
+                encodeJson(Methods.SystemdAppListPlan.result, appList.plan(input))
+            }
+
+        override fun appListApply(list: ParcelFileDescriptor?, paramsJson: String?): String =
+            withList(list, Methods.SystemdAppListApply.name) { input ->
+                val params = Methods.SystemdAppListApply.decodeParams(parseParams(paramsJson))
+                encodeJson(Methods.SystemdAppListApply.result, appList.apply(input, params))
+            }
+
+        /** Runs [block] on the list stream; the descriptor is closed whatever happens. */
+        private fun withList(
+            list: ParcelFileDescriptor?,
+            method: String,
+            block: suspend (InputStream) -> JsonElement,
+        ): String {
+            try {
+                callerFailure()?.let { return FrameCodec.encode(it) }
+                if (list == null) {
+                    return FrameCodec.encode(Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "the list descriptor is required")))
+                }
+                val frame = runBlocking {
+                    handlers.guard(0, method) { ParcelFileDescriptor.AutoCloseInputStream(list).use { block(it) } }
+                }
+                return FrameCodec.encode(frame)
+            } finally {
+                list?.close()
+            }
+        }
+
+        private fun parseParams(paramsJson: String?): JsonElement {
+            if (paramsJson == null) throw RpcException(ErrorCode.BAD_REQUEST, "params JSON is required")
+            return try {
+                WireJson.json.parseToJsonElement(paramsJson)
+            } catch (failure: IllegalArgumentException) {
+                throw RpcException(ErrorCode.BAD_REQUEST, "invalid params JSON: ${failure.describe()}", failure)
+            }
         }
 
         private fun callerFailure(): Frame.Failure? {

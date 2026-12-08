@@ -106,11 +106,11 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
    - 有 bootnetwork：经其 WebSocket `passthrough` 取真实源站响应；
    - 没有 bootnetwork：网络模块直连源站；
    - bootnetwork 存在但转发失败：显示错误，不回退直连。
-3. 解析 `list`/`dataList`，归一化成 `AppListPayload`，空/重复包名丢弃并计数；`keepPackages` 填 `managedApps` ∪ `mdmScope`（已写行但尚未托管的安装也算），daemon 不删除这些包的 MDM 行。点“应用所选”时 App 再取一次当前的集合随 `systemd.appListApply` 发出，daemon 用两者的并集，预览之后才开始的安装也保留。
-4. gzip 后分块上传（`systemd.appListBegin/Chunk`），`systemd.appListPlan` 返回按包名合并两库的变更条目（新增/更新/删除、版本变化、涉及哪个库），此时不写库。
+3. 解析 `list`/`dataList`，归一化成 `AppListPayload`，空/重复包名丢弃并计数；`keepPackages` 填 `managedApps` ∪ `mdmScope`（已写行但尚未托管的安装也算），daemon 不删除这些包的 MDM 行。点“应用所选”时 App 再取一次当前的集合写进重新传入的列表，预览之后才开始的安装也保留。
+4. gzip 后经管道以文件描述符传给 daemon（`ISystemdService.appListPlan`，不持租约），返回按包名合并两库的变更条目（新增/更新/删除、版本变化、涉及哪个库），此时不写库。
 5. 确认对话框按新增/更新/删除分组列出条目（名称与版本，不显示涉及哪个库），更新条目下列出变化的 NAME / VERSION_CODE（`字段: 旧值 → 新值`），不在黑名单（`appListBlocklist`）里的包的条目默认勾选；黑名单包的条目排在最后的“黑名单”区，默认不勾选，也可以手动勾选本次应用。可全选/全不选。
 6. 按钮从左到右是“管理黑名单”“取消”“应用所选”。“管理黑名单”打开子对话框，列出本次条目涉及的包与已在黑名单的包，勾选即在黑名单；点“保存”立即写入 `AppState`，主对话框随之把新加入黑名单的包的条目移到最后并取消勾选，移出黑名单的包的条目移回原组并勾选。
-7. 点“应用所选”以 `systemd.appListApply` 提交所选条目；daemon 按当前库内容重算计划，只写所选条目，tekit 自己的行总是写入。结果消息只显示新增/更新/删除条数；同步行数与两库行数只写日志，丢弃数在上传时写日志。点“取消”不写库，daemon 的待定计划在下一次上传开始时丢弃。
+7. 点“应用所选”以 `ISystemdService.appListApply` 再次传入同一份列表与所选条目；daemon 持租约、按当前库内容重算计划，只写所选条目，tekit 自己的行总是写入。结果消息只显示新增/更新/删除条数；同步行数与两库行数只写日志，丢弃数在计划时写日志。点“取消”不写库，daemon 没有待丢弃的状态。
 8. 没有任何变更时不弹对话框，直接提交（只重新断言 tekit 自己的行并广播刷新）。
 
 该按钮只更新 OEM 的应用列表数据库，不改变 App 的 `managedApps`。OEM 客户端自己发起的 V7 仍被 device network 的 MITM 403 拒绝，因此不需要等它先发起查询。

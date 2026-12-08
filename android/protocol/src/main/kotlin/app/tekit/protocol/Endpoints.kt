@@ -46,9 +46,6 @@ object Endpoints {
     /** stdout/stderr of the last tekrootd launch command; diagnostics only. */
     const val ROOTD_LAUNCH_LOG_PATH = "$STATE_DIR/rootd-launch.log"
 
-    /** Temporary gzip upload of the App's normalised application list. */
-    const val APP_LIST_TMP_PATH = "$STATE_DIR/applist.tmp.gz"
-
     /**
      * Copies of state records taken before a format upgrade (`<name>.v<N>`), the installer's
      * `installer-<ts>/` copies and unreadable records; see `docs/upgrade.md`.

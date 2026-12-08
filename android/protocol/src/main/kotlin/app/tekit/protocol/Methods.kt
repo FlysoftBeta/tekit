@@ -77,15 +77,17 @@ object Methods {
     val SystemdMdmInstall =
         Method("systemd.mdmInstall", MdmInstallParams.serializer(), Unit.serializer())
 
-    /** Begins the App's application-list upload; the payload is gzip-compressed JSON. */
-    val SystemdAppListBegin = Method("systemd.appListBegin", AppListUploadBegin.serializer(), Unit.serializer())
-    val SystemdAppListChunk = Method("systemd.appListChunk", AppListUploadChunk.serializer(), Unit.serializer())
-    /** Finishes the upload and returns the changes it would make; nothing is written yet. */
+    /**
+     * Bridge-only: carried by `ISystemdService.appListPlan`, which passes the App's gzip list as a
+     * file descriptor, so [Handlers] never registers it. Returns the changes the list would make;
+     * nothing is written.
+     */
     val SystemdAppListPlan = Method("systemd.appListPlan", Unit.serializer(), AppListPlan.serializer())
 
     /**
-     * Applies the selected entries of the planned list, recomputed against the databases as they
-     * are now, and refreshes the OEM policy. The plan is consumed whatever the outcome.
+     * Bridge-only: carried by `ISystemdService.appListApply` with the same gzip list as a file
+     * descriptor. Applies the selected entries, planned against the databases as they are now, and
+     * refreshes the OEM policy.
      */
     val SystemdAppListApply = Method("systemd.appListApply", AppListApply.serializer(), AppListSyncResult.serializer())
 

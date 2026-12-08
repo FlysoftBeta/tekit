@@ -39,9 +39,9 @@ App ──VpnService── mihomo ── MITM（mock/reject/隐藏响应重写�
 
 一个 teksystemd 进程的存续由 `SystemdLifecycle` 单独掌管，状态是 `Serving` → `Draining(操作)` → `Exclusive(操作)` → `Serving`，或经 `Exiting`（退出已决定、拒绝新工作）进入 `Terminating`（退出序列已开始）：
 
-- 会改动设备的 RPC（安装、卸载、MDM 写入、显示密度、列表上传与应用、权限修复、更新上传、USB 调试、重启、确认部署）在执行期间持有**租约**；只读 RPC 不持有。
+- 会改动设备的 RPC（安装、卸载、MDM 写入、显示密度、列表应用、权限修复、更新上传、USB 调试、重启、确认部署）在执行期间持有**租约**；只读 RPC 不持有。
 - 不能与这些工作重叠的操作**独占**实例：自更新提交与切换、启动后恢复自更新、`systemd.teardown`、`systemd.stop`、tekboot 部署、让位给新部署。独占先拒绝新租约，再等正在运行的租约结束；App 发起的独占最多等 5s，等不到就返回 `UNAVAILABLE`（消息写明正在做什么），什么也不做。实例被独占或正在退出时，租约请求同样返回 `UNAVAILABLE`。
-- 进程只经一个入口退出：先依次运行退出钩子（停权限守卫、恢复未确认的显示密度试用、丢弃未完成的更新上传与列表上传，每个最多 10s；钩子抛出任何 `Throwable` 都只记日志并跳过该钩子），再 `exitProcess`。入口幂等：第一个调用者进入 `Terminating` 并运行钩子，之后的调用者不再运行，只等进程退出。需要回复 App 的退出（`stop`、`teardown`）先进入 `Exiting`，1s 后再执行收尾与退出钩子，让回复先到达 App。
+- 进程只经一个入口退出：先依次运行退出钩子（停权限守卫、恢复未确认的显示密度试用、丢弃未完成的更新上传，每个最多 10s；钩子抛出任何 `Throwable` 都只记日志并跳过该钩子），再 `exitProcess`。入口幂等：第一个调用者进入 `Terminating` 并运行钩子，之后的调用者不再运行，只等进程退出。需要回复 App 的退出（`stop`、`teardown`）先进入 `Exiting`，1s 后再执行收尾与退出钩子，让回复先到达 App。
 - 实例锁（抽象 socket `teksystemd`）由持锁进程 accept：uid 1000 的对端写入 `0x59` 是新部署的让位请求，实例最多等 30s 让正在运行的工作结束，然后无论是否等到都退出。等不到时若仍有独占操作在运行（自更新、teardown、tekboot 部署），退出钩子会与它并发，所以跳过钩子直接退出：独占操作自己管理它改动的设备状态，被中断的工作由它的恢复机制承接（自更新见 [升级与迁移契约](upgrade.md#更新状态机) 的 `update.json` 崩溃恢复，部署由 installer 重跑）；只剩租约时照常运行钩子，钩子与租约在各组件自己的互斥锁上串行；boot 入口最多等 45s 拿锁。App 进程（uid 等于 App 包当前 uid）写入 `0x41` 是 attach 请求：实例让 `AppBridge` 立即再 attach 一次；其他 uid 的 `0x41`、非 uid 1000 的 `0x59` 被忽略，既非 1000 也非 App uid 的连接不读取。只连接不写入的连接是探测，不改变持锁进程；App 用连接是否成功判断 daemon 是否在运行。
 - 自更新交接：独占者停权限守卫、挂起 tekrootd 链路（tekrootd 一次只服务一个控制者），释放实例锁后启动下一个 release，等它在 20s 内拿到锁并持续持有 3s 才退出；否则重新拿锁、恢复链路与 App 桥、重启守卫，由自更新把 `current/` 互换回来（见 [升级与迁移契约](upgrade.md#更新状态机)）。重新拿锁时若已被别的实例拿走，本进程退出。
 
@@ -76,7 +76,6 @@ App ──VpnService── mihomo ── MITM（mock/reject/隐藏响应重写�
     update.json      自更新临时状态（跨重启继续/回滚）
     token            tekrootd 控制 token
     rootd-launch.log teksystemd 预写的拉起日志：标记被命令截掉后是最近一次拉起命令的输出（排障用，每次拉起覆盖）
-    applist.tmp.gz   列表上传的临时文件（提交后删除）
     backup/          跨版本迁移前的原始状态备份
 ```
 
@@ -98,7 +97,7 @@ exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tek
 
 ## App 与 teksystemd
 
-teksystemd 通过 App 的 `app.tekit.bridge` ContentProvider 把自己的 binder 交给 App（provider 只接受 uid 1000 的 attach，binder 只接受 App UID 的调用），`ISystemdService.call(method, paramsJson)` 传输 `protocol` 的 JSON RPC 帧；任务快照经 `openTaskSnapshot` 以文件描述符返回，错误用同样的帧。方法清单在 `protocol/Methods.kt`。
+teksystemd 通过 App 的 `app.tekit.bridge` ContentProvider 把自己的 binder 交给 App（provider 只接受 uid 1000 的 attach，binder 只接受 App UID 的调用），`ISystemdService.call(method, paramsJson)` 传输 `protocol` 的 JSON RPC 帧；任务快照经 `openTaskSnapshot` 以文件描述符返回；应用列表经 `appListPlan` / `appListApply` 以文件描述符（管道）传入，每次调用都是自包含的单次 RPC，daemon 不保留跨调用状态。这些调用的错误用同样的帧。方法清单在 `protocol/Methods.kt`。
 
 App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单、MDM scope、mihomo profile 等都在 App 的 device-protected storage。配置、托管清单与 MDM scope 放在同一个 `files/app-state.json`，由 `ProductRuntime` 统一读写，写盘与发布内存状态在同一把锁内；VPN 服务经 `AppStateSource` 读 `ProductRuntime` 发布的状态，不自己读文件；格式按 [升级与迁移契约](upgrade.md) 版本化。托管应用的安装、卸载、启动 reconcile 与列表应用由 App 进程级的 `ManagedApps` 逐个执行，界面离开只是不再等结果，不会中断操作。teksystemd 仍不持久化运行期状态：安装前先由 App 把包名写进 scope，teksystemd 只按 App 传入的 scope/managedApps 做单包 applydelta 写入或启动 reconcile。OEM 登录态不落盘：teksystemd 每次按需现场读取 provider，App 只拉取使用。tekdaemon 不持久化状态（仅自更新临时状态与部署状态文件）。
 

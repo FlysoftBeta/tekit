@@ -132,10 +132,10 @@ internal object ManagedApps {
      * Applies the [selected] changes of the reviewed plan. The keep set is taken now, so an install
      * that started after the plan keeps its row.
      */
-    suspend fun applyAppList(selected: List<AppListChangeKey>): AppListSyncResult = operate(null) {
+    suspend fun applyAppList(review: AppListReview, selected: List<AppListChangeKey>): AppListSyncResult = operate(null) {
         val state = ProductRuntime.state.value
         val keep = (state?.managedApps.orEmpty() + state?.mdmScope.orEmpty()).distinct()
-        network.applyAppList(selected, keep)
+        network.applyAppList(review, selected, keep)
     }
 
     /**

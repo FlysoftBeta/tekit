@@ -2,6 +2,7 @@ package app.tekit.daemon.core
 
 import app.tekit.protocol.AppListEntry
 import app.tekit.protocol.AppListPayload
+import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.WireJson
 import java.io.ByteArrayOutputStream
@@ -85,5 +86,36 @@ class AppListCodecTest {
     @Test
     fun `a payload that is not gzip is rejected`() {
         assertThrows(RpcException::class.java) { AppListCodec.decode("not gzip".toByteArray(Charsets.UTF_8)) }
+    }
+
+    @Test
+    fun `read returns the whole stream`() {
+        val bytes = payload("a.app")
+        assertEquals(bytes.toList(), AppListCodec.read(bytes.inputStream()).toList())
+    }
+
+    @Test
+    fun `read rejects a stream over the compressed limit`() {
+        val failure = assertThrows(RpcException::class.java) {
+            AppListCodec.read(ByteArray(AppListCodec.MAX_COMPRESSED_BYTES + 1).inputStream())
+        }
+        assertEquals(ErrorCode.BAD_REQUEST, failure.code)
+    }
+
+    @Test
+    fun `read accepts a stream of exactly the limit`() {
+        assertEquals(
+            AppListCodec.MAX_COMPRESSED_BYTES,
+            AppListCodec.read(ByteArray(AppListCodec.MAX_COMPRESSED_BYTES).inputStream()).size,
+        )
+    }
+
+    @Test
+    fun `a failing stream is an IO error`() {
+        val broken = object : java.io.InputStream() {
+            override fun read(): Int = throw java.io.IOException("pipe broke")
+        }
+        val failure = assertThrows(RpcException::class.java) { AppListCodec.read(broken) }
+        assertEquals(ErrorCode.IO_ERROR, failure.code)
     }
 }

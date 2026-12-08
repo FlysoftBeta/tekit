@@ -26,6 +26,25 @@ class HandlersTest {
     }
 
     @Test
+    fun guardConvertsOutcomesLikeDispatch() = runTest {
+        assertEquals(Frame.Response(42, buildJsonObject { }), handlers.guard(42, "x") { buildJsonObject { } })
+        assertEquals(
+            Frame.Failure(42, RpcError(ErrorCode.IO_ERROR, "disk")),
+            handlers.guard(42, "x") { throw RpcException(ErrorCode.IO_ERROR, "disk") },
+        )
+        assertFailure(ErrorCode.INTERNAL, handlers.guard(42, "x") { throw IllegalStateException("boom") })
+        assertEquals(1, unexpected.size)
+    }
+
+    @Test
+    fun appListMethodsAreBridgeOnly() = runTest {
+        assertFailure(
+            ErrorCode.UNKNOWN_METHOD,
+            handlers.dispatch(42, Methods.SystemdAppListPlan.name, buildJsonObject { }),
+        )
+    }
+
+    @Test
     fun unknownMethodReturnsUnknownMethod() = runTest {
         assertFailure(ErrorCode.UNKNOWN_METHOD, handlers.dispatch(42, method.name, params))
     }

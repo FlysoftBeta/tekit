@@ -55,10 +55,6 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         on(Methods.SystemdDisplayTry) { lease("trying a display density") { runtime.display.attempt(it.density) } }
         on(Methods.SystemdDisplayConfirm) { lease("confirming the display density") { runtime.display.confirm() } }
         on(Methods.SystemdDisplayCancel) { lease("restoring the display density") { runtime.display.cancel() } }
-        on(Methods.SystemdAppListBegin) { lease("receiving the application list") { runtime.appList.begin(it) } }
-        on(Methods.SystemdAppListChunk) { lease("receiving the application list") { runtime.appList.chunk(it) } }
-        on(Methods.SystemdAppListPlan) { lease("planning the application list") { runtime.appList.plan() } }
-        on(Methods.SystemdAppListApply) { lease("applying the application list") { runtime.appList.apply(it) } }
         on(Methods.SystemdIflyLogin) { IflyLogin.read() }
         on(Methods.SystemdPermissions) { runtime.snapshotPermissions() }
         on(Methods.SystemdRepairPermissions) { lease("repairing permissions") { runtime.repairPermissions() } }

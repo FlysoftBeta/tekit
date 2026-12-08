@@ -9,6 +9,7 @@ import app.tekit.protocol.describe
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.util.zip.GZIPInputStream
 
 /** The decoded upload: the server rows and the packages whose rows the sync never deletes. */
@@ -27,6 +28,28 @@ internal object AppListCodec {
     const val MAX_ENTRIES = 1024
     const val MAX_COMPRESSED_BYTES = 4 shl 20
     const val MAX_DECOMPRESSED_BYTES = 16 shl 20
+
+    /** Reads the whole upload from [input]; more than [MAX_COMPRESSED_BYTES] is rejected, not truncated. */
+    fun read(input: InputStream): ByteArray {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        try {
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (output.size() + read > MAX_COMPRESSED_BYTES) {
+                    throw RpcException(
+                        ErrorCode.BAD_REQUEST,
+                        "the app list upload exceeds $MAX_COMPRESSED_BYTES bytes",
+                    )
+                }
+                output.write(buffer, 0, read)
+            }
+        } catch (failure: IOException) {
+            throw RpcException(ErrorCode.IO_ERROR, "could not read the app list upload: ${failure.describe()}", failure)
+        }
+        return output.toByteArray()
+    }
 
     fun decode(compressed: ByteArray): AppListUpload {
         val text = decompress(compressed)

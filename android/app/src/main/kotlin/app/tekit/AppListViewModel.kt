@@ -234,7 +234,7 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
                 return@launch
             }
             if (review.plan.entries.isEmpty()) {
-                apply(emptyList())
+                apply(review, emptyList())
             } else {
                 val blocklist = ProductRuntime.state.value?.appListBlocklist.orEmpty()
                 mutableState.update { it.copy(update = AppListUpdateState.Review(review, blocklist)) }
@@ -263,10 +263,11 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
     /** Applies the [selected] plan entries. */
     fun confirmAppList(selected: Set<AppListChangeKey>) {
         if (mutableState.value.update !is AppListUpdateState.Review) return
-        viewModelScope.launch { apply(selected.toList()) }
+        val review = (mutableState.value.update as AppListUpdateState.Review).review
+        viewModelScope.launch { apply(review, selected.toList()) }
     }
 
-    /** Closes the review without writing; teksystemd drops the plan on the next upload. */
+    /** Closes the review without writing; nothing was written. */
     fun dismissAppList() {
         if (mutableState.value.update !is AppListUpdateState.Review) return
         mutableState.update {
@@ -284,10 +285,10 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
-    private suspend fun apply(selected: List<AppListChangeKey>) {
+    private suspend fun apply(review: AppListReview, selected: List<AppListChangeKey>) {
         mutableState.update { it.copy(update = AppListUpdateState.Applying) }
         val update = try {
-            val result = ManagedApps.applyAppList(selected)
+            val result = ManagedApps.applyAppList(review, selected)
             AppListUpdateState.Done(
                 app.getString(
                     R.string.apps_update_list_synced,
