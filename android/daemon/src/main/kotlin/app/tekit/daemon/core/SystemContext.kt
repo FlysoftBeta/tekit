@@ -70,26 +70,29 @@ internal class SystemContext private constructor(val context: Context) {
         SettingsSecure.clear(key)
     }
 
+    /** Serializes the read-modify-write of the whitelist; concurrent installs would drop entries. */
+    private val whitelistLock = Any()
+
     /**
      * Adds [packageName] to the OEM silent-install whitelist (`Settings.Global`) when it is not
      * already listed, keeping the `;a;b;` shape. Idempotent; the entry is left in place.
      */
-    fun ensureInstallWhitelisted(packageName: String) {
+    fun ensureInstallWhitelisted(packageName: String) = synchronized(whitelistLock) {
         val current = SettingsSecure.getGlobal(Endpoints.INSTALL_WHITELIST_KEY).orEmpty()
         val packages = current.split(';').filter { it.isNotEmpty() }
         if (packages.contains(packageName)) {
-            return
+            return@synchronized
         }
         val updated = (packages + packageName).joinToString(separator = ";", prefix = ";", postfix = ";")
         SettingsSecure.putGlobal(Endpoints.INSTALL_WHITELIST_KEY, updated)
     }
 
     /** Drops [packages] from the OEM silent-install whitelist; packages it does not list are ignored. */
-    fun removeInstallWhitelisted(packages: Collection<String>) {
-        val current = SettingsSecure.getGlobal(Endpoints.INSTALL_WHITELIST_KEY) ?: return
+    fun removeInstallWhitelisted(packages: Collection<String>) = synchronized(whitelistLock) {
+        val current = SettingsSecure.getGlobal(Endpoints.INSTALL_WHITELIST_KEY) ?: return@synchronized
         val listed = current.split(';').filter { it.isNotEmpty() }
         val remaining = listed.filter { it !in packages }
-        if (remaining.size == listed.size) return
+        if (remaining.size == listed.size) return@synchronized
         val updated = if (remaining.isEmpty()) "" else remaining.joinToString(separator = ";", prefix = ";", postfix = ";")
         SettingsSecure.putGlobal(Endpoints.INSTALL_WHITELIST_KEY, updated)
     }

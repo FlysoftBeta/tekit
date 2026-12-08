@@ -21,6 +21,7 @@ class AppStateTest {
             appListBlocklist = listOf("com.example.blocked"),
             mdmScope = listOf("com.example.a", "com.example.b", "com.example.installing"),
             displayBaseDensity = 240,
+            installClaims = listOf(InstallClaim("com.example.installing", 12, 1_000)),
         )
         val text = WireJson.json.encodeToString(AppState.serializer(), state)
         assertEquals(state, WireJson.json.decodeFromString(AppState.serializer(), text))
@@ -126,5 +127,22 @@ class AppStateTest {
         stored as StoredRecord.Upgraded
         assertEquals(6, stored.from)
         assertEquals(AppState(config = AppConfig(autoActivation = false, findProcess = false)), stored.value)
+    }
+
+    @Test
+    fun `a version 7 record upgrades without install claims`() {
+        val original = """{"version":7,"config":null,"managedApps":["com.example.a"],"appListBlocklist":[],""" +
+            """"mdmScope":["com.example.a","com.example.b"],"displayBaseDensity":320}"""
+        val stored = AppState.FORMAT.decode(original)
+        stored as StoredRecord.Upgraded
+        assertEquals(7, stored.from)
+        assertEquals(
+            AppState(
+                managedApps = listOf("com.example.a"),
+                mdmScope = listOf("com.example.a", "com.example.b"),
+                displayBaseDensity = 320,
+            ),
+            stored.value,
+        )
     }
 }

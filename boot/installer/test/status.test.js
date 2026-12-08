@@ -44,6 +44,7 @@ test('the deploy record lives at state/deploy.json and is polled every second', 
 test('the running phase set matches protocol.DeployPhase', () => {
     assert.deepEqual([...RUNNING_PHASES].sort(), [
         'app_installed',
+        'booting',
         'installing',
         'launching',
         'mdm_written',
@@ -106,7 +107,7 @@ test('waitForDeployStatus reports every change once and returns complete', async
 });
 
 test('waitForDeployStatus keeps waiting through every running phase', async () => {
-    const running = ['starting', 'launching', 'network_checked', 'mdm_written', 'installing', 'app_installed'];
+    const running = ['starting', 'launching', 'booting', 'network_checked', 'mdm_written', 'installing', 'app_installed'];
     const adb = fakeAdb({ outputs: [...running.map((phase) => deploy({ phase })), deploy({ phase: 'complete' })] });
     const seen = [];
     const status = await waitForDeployStatus(adb, {

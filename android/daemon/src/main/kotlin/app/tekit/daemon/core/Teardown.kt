@@ -9,15 +9,7 @@ import app.tekit.protocol.TeardownFailure
 import app.tekit.protocol.TeardownParams
 import app.tekit.protocol.TeardownResult
 import app.tekit.protocol.TeardownStep
-import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.describe
-import kotlin.system.exitProcess
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /**
  * Removes tekit from the device on the App's request. Each [TeardownStep] is idempotent, so the App
@@ -27,24 +19,44 @@ import kotlinx.coroutines.sync.withLock
  * [TeardownStep.DAEMON_DATA] and [TeardownStep.UNINSTALL_SELF] cannot be retried once done (the
  * daemon's own files and the App are gone), so they run only when every earlier step succeeded,
  * and only after the reply has been sent. teksystemd then exits.
+ *
+ * Both requests hold the instance exclusively: they wait briefly for running work and are refused
+ * while a self-update or another exclusive operation holds the instance.
  */
 internal class Teardown(
-    private val scope: CoroutineScope,
     private val system: SystemContext,
     private val permissions: PermissionGuard,
     private val ownedApps: OwnedAppStore,
     private val display: DisplayDensity,
     private val rootd: RootdLink,
     private val updater: Updater,
+    private val lifecycle: SystemdLifecycle,
 ) {
-    private val mutex = Mutex()
-
-    suspend fun run(params: TeardownParams): TeardownResult = mutex.withLock {
-        if (updater.currentStatus().phase in UPDATE_RUNNING) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "a self-update is in progress")
-        }
+    suspend fun run(params: TeardownParams): TeardownResult {
+        val exclusive = lifecycle.exclusive("removing tekit", SystemdLifecycle.USER_DRAIN_MS)
         val steps = params.steps.toSet()
-        permissions.stop()
+        val failures = mutableListOf<TeardownFailure>()
+        try {
+            updater.abandonUpload()
+            permissions.stop()
+            failures += runImmediate(steps, params)
+        } catch (failure: Throwable) {
+            permissions.start()
+            exclusive.release()
+            throw failure
+        }
+        val deferred = DEFERRED.filter { it in steps }
+        if (failures.isEmpty() && deferred.isNotEmpty()) {
+            exclusive.exitAfterReply { finish(deferred) }
+        } else {
+            // tekit stays installed, so it keeps its permissions until the App retries.
+            permissions.start()
+            exclusive.release()
+        }
+        return TeardownResult(failures)
+    }
+
+    private suspend fun runImmediate(steps: Set<TeardownStep>, params: TeardownParams): List<TeardownFailure> {
         val failures = mutableListOf<TeardownFailure>()
         for (step in IMMEDIATE.filter { it in steps }) {
             try {
@@ -55,31 +67,18 @@ internal class Teardown(
                 failures += TeardownFailure(step, failure.toError())
             }
         }
-        val deferred = DEFERRED.filter { it in steps }
-        if (failures.isEmpty() && deferred.isNotEmpty()) {
-            scope.launch(Dispatchers.IO) { finish(deferred) }
-        } else {
-            // tekit stays installed, so it keeps its permissions until the App retries.
-            permissions.start()
-        }
-        TeardownResult(failures)
+        return failures
     }
 
     /**
-     * Stops this daemon on the App's request: the guard stops, the reply goes out and teksystemd
-     * exits. tekrootd keeps running, so the next activation reconnects to it instead of launching it
-     * through the engineering mode again.
+     * Stops this daemon on the App's request: the reply goes out and teksystemd exits through the
+     * exit hooks. tekrootd keeps running, so the next activation reconnects to it instead of
+     * launching it through the engineering mode again.
      */
-    suspend fun stopDaemon(): Unit = mutex.withLock {
-        if (updater.currentStatus().phase in UPDATE_RUNNING) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "a self-update is in progress")
-        }
-        permissions.stop()
-        scope.launch(Dispatchers.IO) {
-            delay(REPLY_GRACE_MS)
-            Log.i(TAG, "stopped on the App's request; exiting")
-            exitProcess(0)
-        }
+    suspend fun stopDaemon() {
+        val exclusive = lifecycle.exclusive("stopping on the App's request", SystemdLifecycle.USER_DRAIN_MS)
+        Log.i(TAG, "stopping on the App's request")
+        exclusive.exitAfterReply()
     }
 
     private suspend fun runStep(step: TeardownStep, params: TeardownParams) {
@@ -118,7 +117,6 @@ internal class Teardown(
 
     /** Runs once the reply is on its way; nothing is left to report to, so failures are only logged. */
     private suspend fun finish(steps: List<TeardownStep>) {
-        delay(REPLY_GRACE_MS)
         if (TeardownStep.DAEMON_DATA in steps) {
             try {
                 rootd.withClient { client -> client.remove(Endpoints.TEKIT_DIR, recursive = true) }
@@ -145,26 +143,14 @@ internal class Teardown(
         } catch (failure: RpcException) {
             Log.w(TAG, "could not refresh the MDM whitelist: ${failure.describe()}")
         }
-        Log.i(TAG, "teardown finished; exiting")
-        exitProcess(0)
+        Log.i(TAG, "teardown finished")
     }
 
     private companion object {
         const val TAG = "teksystemd-teardown"
         const val SETTING_ASSISTANT = "assistant"
 
-        /** Lets the binder reply reach the App before its package and this daemon go away. */
-        const val REPLY_GRACE_MS = 1_000L
-
         val DEFERRED = listOf(TeardownStep.DAEMON_DATA, TeardownStep.UNINSTALL_SELF)
         val IMMEDIATE = TeardownStep.entries - DEFERRED.toSet()
-
-        val UPDATE_RUNNING = setOf(
-            UpdatePhase.PREPARING,
-            UpdatePhase.SWITCHING,
-            UpdatePhase.RESTARTING,
-            UpdatePhase.INSTALLING_APP,
-            UpdatePhase.ROLLING_BACK,
-        )
     }
 }

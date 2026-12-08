@@ -19,15 +19,21 @@ import kotlinx.coroutines.withContext
  */
 internal class MdmInstaller(private val context: Context) {
     suspend fun install(apks: List<File>, app: MdmApp, md5: String) = withContext(Dispatchers.IO) {
-        val published = apks.mapIndexed { index, apk ->
-            publish(apk, if (index == 0) "$md5.apk" else "$md5.split$index.apk")
-        }
-        SystemdConnection.call(
-            Methods.SystemdMdmInstall,
-            MdmInstallParams(app = app, paths = published.map { it.absolutePath }),
-        )
-        for (file in published) {
-            if (!file.delete()) Log.w(TAG, "could not remove ${file.absolutePath}")
+        val published = mutableListOf<File>()
+        try {
+            apks.forEachIndexed { index, apk ->
+                published += publish(apk, if (index == 0) "$md5.apk" else "$md5.split$index.apk")
+            }
+            SystemdConnection.call(
+                Methods.SystemdMdmInstall,
+                MdmInstallParams(app = app, paths = published.map { it.absolutePath }),
+            )
+        } finally {
+            // The binder call returns once teksystemd committed the session (it streamed the files
+            // before), or once teksystemd is gone; either way nothing reads the files any more.
+            for (file in published) {
+                if (!file.delete()) Log.w(TAG, "could not remove ${file.absolutePath}")
+            }
         }
     }
 

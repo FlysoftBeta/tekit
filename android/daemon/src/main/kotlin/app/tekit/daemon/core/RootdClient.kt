@@ -9,6 +9,7 @@ import app.tekit.protocol.PingResult
 import app.tekit.protocol.Role
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
+import app.tekit.protocol.transient
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -55,6 +56,7 @@ internal class RootdClient(
     private val pending = ConcurrentHashMap<Int, CompletableDeferred<Frame>>()
     private val nextId = AtomicInteger(1)
     private val closed = AtomicBoolean(false)
+    private val closedSignal = CompletableDeferred<String>()
     private val reader: Job = scope.launch(Dispatchers.IO) { readLoop() }
 
     fun isOpen(): Boolean = !closed.get()
@@ -294,6 +296,7 @@ internal class RootdClient(
         }
     }
 
+    /** The one release point: closes the socket, fails every waiting request and reports why. */
     private fun closeWith(reason: String) {
         if (!closed.compareAndSet(false, true)) return
         try {
@@ -306,26 +309,21 @@ internal class RootdClient(
             reply.completeExceptionally(error)
         }
         pending.clear()
+        closedSignal.complete(reason)
         onClosed(reason)
     }
 
+    /** Suspends until the link is closed, by either side, and returns why. */
+    suspend fun awaitClosed(): String = closedSignal.await()
+
     override fun close() {
-        closed.set(true)
-        try {
-            socket.close()
-        } catch (failure: IOException) {
-            // Nothing remains to release.
-        }
+        closeWith("tekrootd link closed by teksystemd")
         reader.cancel()
-        val error = RpcException(ErrorCode.DISCONNECTED, "tekrootd link closed")
-        for ((_, reply) in pending) {
-            reply.completeExceptionally(error)
-        }
-        pending.clear()
     }
 
     companion object {
-        private const val CONNECT_TIMEOUT_MS = 5_000L
+        private const val LAUNCH_HELLO_TIMEOUT_MS = 5_000L
+        private const val TIMEOUT_SLACK_MS = 50L
         private const val REPLY_TIMEOUT_NS = RootdProtocol.REPLY_TIMEOUT_MS * 1_000_000
         private const val RETRY_MS = 200L
 
@@ -336,63 +334,85 @@ internal class RootdClient(
             else -> throw RpcException(ErrorCode.PROTOCOL, "unknown helper role $role")
         }
 
-        suspend fun connect(
+        /**
+         * One connection attempt. Nothing listening is UNAVAILABLE at once; a tekrootd that accepts
+         * but does not answer the hello within [helloTimeoutMs] is TIMEOUT. tekrootd answers a new
+         * controller only between requests, and a request takes up to
+         * [RootdProtocol.REPLY_TIMEOUT_MS], so a busy tekrootd needs that long to look alive.
+         */
+        fun connectOnce(
+            token: String,
+            scope: CoroutineScope,
+            helloTimeoutMs: Long,
+            onClosed: (String) -> Unit,
+        ): RootdClient {
+            val socket = LocalSocket()
+            try {
+                try {
+                    socket.connect(LocalSocketAddress(Endpoints.ROOTD_SOCKET_NAME, LocalSocketAddress.Namespace.ABSTRACT))
+                } catch (failure: IOException) {
+                    throw RpcException(ErrorCode.UNAVAILABLE, "nothing listens on the tekrootd socket: ${failure.describe()}", failure)
+                }
+                socket.soTimeout = helloTimeoutMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+                val input = DataInputStream(socket.inputStream)
+                val output = DataOutputStream(socket.outputStream)
+                val started = System.currentTimeMillis()
+                val frame = try {
+                    RootdProtocol.writeHello(output, token, android.system.Os.getpid(), android.system.Os.getuid())
+                    RootdProtocol.read(input)
+                } catch (failure: IOException) {
+                    // A receive timeout surfaces as a plain IOException on LocalSocket.
+                    val waited = System.currentTimeMillis() - started
+                    if (waited >= helloTimeoutMs - TIMEOUT_SLACK_MS) {
+                        throw RpcException(ErrorCode.TIMEOUT, "tekrootd did not answer the hello within $helloTimeoutMs ms", failure)
+                    }
+                    throw RpcException(ErrorCode.DISCONNECTED, "the tekrootd hello failed: ${failure.describe()}", failure)
+                }
+                if (frame.type == RootdProtocol.ERROR) {
+                    frame.reader.u32()
+                    throw errorFrom(frame.reader)
+                }
+                if (frame.type != RootdProtocol.HELLO_ACK) {
+                    throw RpcException(ErrorCode.PROTOCOL, "expected hello_ack, got ${frame.type}")
+                }
+                val pid = frame.reader.u32()
+                val uid = frame.reader.u32()
+                val name = frame.reader.string()
+                frame.reader.requireEnd()
+                if (name != Role.ROOTD.processName) {
+                    throw RpcException(ErrorCode.PROTOCOL, "unexpected root daemon process '$name'")
+                }
+                socket.soTimeout = 0
+                return RootdClient(socket, input, output, scope, onClosed, pid, uid, name)
+            } catch (failure: Throwable) {
+                try {
+                    socket.close()
+                } catch (closeFailure: IOException) {
+                    // Nothing remains to release.
+                }
+                throw failure
+            }
+        }
+
+        /** Retries [connectOnce] while nothing listens yet, until [timeoutMs] after a launch. */
+        suspend fun connectAfterLaunch(
             token: String,
             scope: CoroutineScope,
             timeoutMs: Long,
             onClosed: (String) -> Unit,
         ): RootdClient {
             val deadline = System.currentTimeMillis() + timeoutMs
-            var lastFailure: Exception? = null
-            while (System.currentTimeMillis() < deadline) {
-                val socket = LocalSocket()
-                try {
-                    // LocalSocket only creates its native implementation on first stream access or
-                    // connect; setSoTimeout before that fails with "socket not created".
-                    socket.inputStream
-                    val remaining = maxOf(1L, deadline - System.currentTimeMillis())
-                    socket.soTimeout = minOf(CONNECT_TIMEOUT_MS, remaining).toInt()
-                    socket.connect(LocalSocketAddress(Endpoints.ROOTD_SOCKET_NAME, LocalSocketAddress.Namespace.ABSTRACT))
-                    val input = DataInputStream(socket.inputStream)
-                    val output = DataOutputStream(socket.outputStream)
-                    RootdProtocol.writeHello(output, token, android.system.Os.getpid(), android.system.Os.getuid())
-                    val frame = RootdProtocol.read(input)
-                    if (frame.type == RootdProtocol.ERROR) {
-                        frame.reader.u32()
-                        throw errorFrom(frame.reader)
-                    }
-                    if (frame.type != RootdProtocol.HELLO_ACK) {
-                        throw RpcException(ErrorCode.PROTOCOL, "expected hello_ack, got ${frame.type}")
-                    }
-                    val pid = frame.reader.u32()
-                    val uid = frame.reader.u32()
-                    val name = frame.reader.string()
-                    frame.reader.requireEnd()
-                    if (name != Role.ROOTD.processName) {
-                        throw RpcException(ErrorCode.PROTOCOL, "unexpected root daemon process '$name'")
-                    }
-                    socket.soTimeout = 0
-                    return RootdClient(socket, input, output, scope, onClosed, pid, uid, name)
-                } catch (failure: Exception) {
-                    lastFailure = failure
-                    try {
-                        socket.close()
-                    } catch (closeFailure: IOException) {
-                        // Nothing remains to release.
-                    }
-                    if (failure is RpcException &&
-                        failure.code != ErrorCode.UNAVAILABLE &&
-                        failure.code != ErrorCode.DISCONNECTED &&
-                        failure.code != ErrorCode.TIMEOUT
-                    ) {
-                        throw failure
-                    }
-                }
+            var lastFailure: RpcException? = null
+            while (true) {
                 val remaining = deadline - System.currentTimeMillis()
-                if (remaining <= 0) {
-                    break
+                if (remaining <= 0) break
+                try {
+                    return connectOnce(token, scope, minOf(LAUNCH_HELLO_TIMEOUT_MS, remaining), onClosed)
+                } catch (failure: RpcException) {
+                    lastFailure = failure
+                    if (!failure.code.transient) throw failure
                 }
-                delay(minOf(RETRY_MS, remaining))
+                delay(minOf(RETRY_MS, maxOf(deadline - System.currentTimeMillis(), 1)))
             }
             throw RpcException(
                 ErrorCode.TIMEOUT,

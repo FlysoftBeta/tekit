@@ -20,6 +20,11 @@ internal object UserUnlock {
         }
     }
 
+    /** For background work that has nothing to do before the user unlocks, however long that takes. */
+    suspend fun awaitIndefinitely(system: SystemContext) {
+        while (!system.isUserUnlocked()) delay(POLL_MS)
+    }
+
     fun isUnlocked(system: SystemContext): Boolean = system.isUserUnlocked()
 
     private val DEFAULT_TIMEOUT = 120.seconds

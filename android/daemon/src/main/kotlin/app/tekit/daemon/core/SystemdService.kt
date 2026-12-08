@@ -26,45 +26,53 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         on(Methods.SystemdStatus) { runtime.status() }
         on(Methods.SystemdDeployConfig) { runtime.deploy.deployConfig() }
         on(Methods.SystemdDeployStatus) { runtime.deployStatus() }
-        on(Methods.SystemdDeployComplete) { runtime.deploy.complete() }
-        on(Methods.SystemdReboot) { runtime.system.reboot() }
-        on(Methods.SystemdSetUsbDebugging) { UsbDebugging.ensure(it.enabled) }
+        on(Methods.SystemdDeployComplete) { lease("confirming the deployment") { runtime.deploy.complete() } }
+        on(Methods.SystemdReboot) { lease("rebooting") { runtime.system.reboot() } }
+        on(Methods.SystemdSetUsbDebugging) { lease("setting USB debugging") { UsbDebugging.ensure(it.enabled) } }
         on(Methods.SystemdMdmRemove) {
-            runtime.ownedApps.forget(it.packageName)
+            lease("removing an MDM row") { runtime.ownedApps.forget(it.packageName) }
         }
         on(Methods.SystemdMdmReconcile) {
-            runtime.ownedApps.reconcile(it.scope.toSet(), it.managed.toSet())
+            lease("reconciling the MDM rows") { runtime.ownedApps.reconcile(it.scope.toSet(), it.managed.toSet()) }
         }
         on(Methods.SystemdUninstall) {
-            Framework.uninstall(it.packageName, Endpoints.USER_ID)
-            runtime.system.sendRefreshDataBroadcast()
+            lease("uninstalling ${it.packageName}") {
+                Framework.uninstall(it.packageName, Endpoints.USER_ID)
+                runtime.system.sendRefreshDataBroadcast()
+            }
         }
         on(Methods.SystemdMdmInstall) {
-            runtime.ownedApps.assert(OwnedApp.of(it.app))
-            runtime.installer.install(it.paths, it.app.packageName, it.app.versionCode, INSTALL_TIMEOUT)
+            lease("installing ${it.app.packageName}") {
+                runtime.ownedApps.assert(OwnedApp.of(it.app))
+                runtime.installer.install(it.paths, it.app.packageName, it.app.versionCode, INSTALL_TIMEOUT)
+            }
         }
         on(Methods.SystemdRecentTasks) { RecentTasks(SystemTasks.recent()) }
         on(Methods.SystemdTaskStart) { SystemTasks.start(it.taskId) }
         on(Methods.SystemdTaskRemove) { SystemTasks.remove(it.taskId) }
         on(Methods.SystemdForegroundSwitches) { ForegroundUsage.switches(runtime.system, it) }
-        on(Methods.SystemdDisplayBaseline) { runtime.display.baseline(it.measure) }
-        on(Methods.SystemdDisplayTry) { runtime.display.attempt(it.density) }
-        on(Methods.SystemdDisplayConfirm) { runtime.display.confirm() }
-        on(Methods.SystemdDisplayCancel) { runtime.display.cancel() }
-        on(Methods.SystemdAppListBegin) { runtime.appList.begin(it) }
-        on(Methods.SystemdAppListChunk) { runtime.appList.chunk(it) }
-        on(Methods.SystemdAppListPlan) { runtime.appList.plan() }
-        on(Methods.SystemdAppListApply) { runtime.appList.apply(it) }
+        on(Methods.SystemdDisplayBaseline) { lease("measuring the display") { runtime.display.baseline(it.measure) } }
+        on(Methods.SystemdDisplayTry) { lease("trying a display density") { runtime.display.attempt(it.density) } }
+        on(Methods.SystemdDisplayConfirm) { lease("confirming the display density") { runtime.display.confirm() } }
+        on(Methods.SystemdDisplayCancel) { lease("restoring the display density") { runtime.display.cancel() } }
+        on(Methods.SystemdAppListBegin) { lease("receiving the application list") { runtime.appList.begin(it) } }
+        on(Methods.SystemdAppListChunk) { lease("receiving the application list") { runtime.appList.chunk(it) } }
+        on(Methods.SystemdAppListPlan) { lease("planning the application list") { runtime.appList.plan() } }
+        on(Methods.SystemdAppListApply) { lease("applying the application list") { runtime.appList.apply(it) } }
         on(Methods.SystemdIflyLogin) { IflyLogin.read() }
         on(Methods.SystemdPermissions) { runtime.snapshotPermissions() }
-        on(Methods.SystemdRepairPermissions) { runtime.repairPermissions() }
+        on(Methods.SystemdRepairPermissions) { lease("repairing permissions") { runtime.repairPermissions() } }
         on(Methods.SystemdTeardown) { runtime.teardown.run(it) }
         on(Methods.SystemdStop) { runtime.teardown.stopDaemon() }
-        on(Methods.SystemdUpdateBegin) { runtime.updater.begin(it) }
-        on(Methods.SystemdUpdateWrite) { runtime.updater.write(it) }
+        on(Methods.SystemdUpdateBegin) { lease("receiving a self-update") { runtime.updater.begin(it) } }
+        on(Methods.SystemdUpdateWrite) { lease("receiving a self-update") { runtime.updater.write(it) } }
         on(Methods.SystemdUpdateCommit) { runtime.updater.commit() }
         on(Methods.SystemdUpdateStatus) { runtime.updater.currentStatus() }
     }
+
+    /** Device-changing work: exclusive operations (update, teardown, stop) wait for it or refuse. */
+    private suspend fun <T> lease(operation: String, block: suspend () -> T): T =
+        runtime.lifecycle.lease(operation, block)
 
     private companion object {
         /** The App's normal install (OEM silent install + PackageManager poll). */

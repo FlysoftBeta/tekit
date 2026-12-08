@@ -90,24 +90,23 @@ class TekitVpnService : VpnService() {
         super.onDestroy()
     }
 
-    private fun bringUp(foregroundError: Exception?) {
+    private suspend fun bringUp(foregroundError: Exception?) {
         try {
             if (foregroundError != null) throw foregroundError
             if (VpnController.state.value is VpnState.Running) return
 
             VpnController.starting()
             val uiDir = UiAssets.install(this)
-            if (AppStateStore(this).read()?.config == null) {
+            if (AppStateSource.await()?.config == null) {
                 throw RpcException(ErrorCode.BAD_REQUEST, "device is not configured")
             }
             if (BuildConfig.DEFAULT_MITM_PEM.isEmpty()) {
                 throw RpcException(ErrorCode.INTERNAL, "the compiled MITM certificate is missing")
             }
-            val appState = AppStateStore(this)
             val routes = BuiltinMitm.routes(
-                mocks = { readConfig(appState)?.mocks ?: MockToggles() },
+                mocks = { AppStateSource.current()?.config?.mocks ?: MockToggles() },
                 mockBody = MockAssets.reader(this),
-                managedPackages = { readManagedPackages(appState) },
+                managedPackages = { AppStateSource.current()?.managedApps.orEmpty() + PendingInstalls.snapshot() },
             )
             val certs = listOf(CertEntry("*." + Endpoints.NETWORK_HOST, CertSource.Pem(BuildConfig.DEFAULT_MITM_PEM)))
             val server = MitmServer(routes, certs, relay = NetworkPassthrough.mitmRelay())
@@ -119,7 +118,7 @@ class TekitVpnService : VpnService() {
             val homeDir = store.homeDir.absolutePath
             val rules = MitmRules.render(routes.hostPatterns)
             val secret = ByteArray(16).also(SecureRandom()::nextBytes).toHexString()
-            val findProcess = readConfig(appState)?.findProcess ?: false
+            val findProcess = AppStateSource.current()?.config?.findProcess ?: false
             applyFindProcess(findProcess)
             establishTun().use { tun ->
                 val core = MihomoCore
@@ -143,22 +142,6 @@ class TekitVpnService : VpnService() {
         }
     }
 
-    /** Re-reads the configuration for the mock toggles; the routes are otherwise fixed at start. */
-    private fun readConfig(appState: AppStateStore): app.tekit.protocol.AppConfig? = try {
-        appState.read()?.config
-    } catch (error: IllegalStateException) {
-        Log.w(TAG, "Could not read the device config for the mock toggles", error)
-        null
-    }
-
-    /** The packages the OEM launcher must hide; pending installs are added before they finish. */
-    private fun readManagedPackages(appState: AppStateStore): List<String> = try {
-        appState.read()?.managedApps.orEmpty() + PendingInstalls.snapshot()
-    } catch (error: IllegalStateException) {
-        Log.w(TAG, "Could not read the managed app list for getHidingApps", error)
-        PendingInstalls.snapshot()
-    }
-
     /**
      * Applies a new profile and the current process-lookup setting to the running kernel. The TUN
      * descriptor, controller, secret and MITM port stay unchanged, so the VPN interface never goes
@@ -172,7 +155,7 @@ class TekitVpnService : VpnService() {
         }
         VpnController.reloading()
         try {
-            val findProcess = readConfig(AppStateStore(this))?.findProcess ?: false
+            val findProcess = AppStateSource.current()?.config?.findProcess ?: false
             val overrides = running.copy(findProcess = findProcess)
             val store = ProfileStore(this)
             val profile = store.read()

@@ -41,9 +41,16 @@ data class AppState(
     val mdmScope: List<String> = emptyList(),
     /** Display density without an override, as teksystemd measured it; null until the first one. */
     val displayBaseDensity: Int? = null,
+    /**
+     * Installs that started and have not ended with a definite answer, each also in [mdmScope]. An
+     * install whose reply was lost (a timeout, the App process died) may still complete; the next
+     * reconcile adopts the package into [managedApps] if it is installed at the claimed version or
+     * newer, and keeps the row of a claim younger than [InstallClaim.WINDOW_MS].
+     */
+    val installClaims: List<InstallClaim> = emptyList(),
 ) {
     companion object {
-        const val VERSION = 7
+        const val VERSION = 8
 
         /** `files/app-state.json`; versioned by the rules in `docs/upgrade.md`. */
         val FORMAT = RecordFormat(
@@ -93,8 +100,22 @@ data class AppState(
                     }
                     JsonObject(upgraded + ("version" to JsonPrimitive(7)))
                 },
+                7 to { old ->
+                    JsonObject(
+                        old + mapOf("version" to JsonPrimitive(8), "installClaims" to JsonArray(emptyList())),
+                    )
+                },
             ),
         )
+    }
+}
+
+/** An install of [packageName] at [versionCode] that tekit started at [claimedAt] (epoch ms). */
+@Serializable
+data class InstallClaim(val packageName: String, val versionCode: Long, val claimedAt: Long) {
+    companion object {
+        /** Longer than teksystemd's install timeout: an install older than this has ended. */
+        const val WINDOW_MS = 10 * 60_000L
     }
 }
 

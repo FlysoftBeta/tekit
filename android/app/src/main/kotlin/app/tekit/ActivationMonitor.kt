@@ -13,7 +13,6 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
-import app.tekit.activation.ActivationStep
 import app.tekit.protocol.AppConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -229,13 +228,9 @@ internal object ActivationMonitor {
                 Log.i(TAG, "Driving the engineering-mode activation")
                 withContext(Dispatchers.Main) { EngineerModeActivation.start(app) }
                 // Hold inFlight until the activation settles so re-evaluations during the UI
-                // driving do not open new grace windows. start() has already left IDLE, so IDLE
-                // here means the user cancelled it from the environment screen.
-                EngineerModeActivation.state.first {
-                    it.step == ActivationStep.DONE ||
-                        it.step == ActivationStep.FAILED ||
-                        it.step == ActivationStep.IDLE
-                }
+                // driving do not open new grace windows. start() has already left Idle when it
+                // runs, so Idle here means the user cancelled it from the environment screen.
+                EngineerModeActivation.state.first { !it.running }
             } finally {
                 synchronized(lock) { inFlight = false }
             }

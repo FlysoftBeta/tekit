@@ -10,13 +10,13 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import java.io.File
 import java.io.IOException
+import app.tekit.protocol.describe
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Owner of `state/deploy.json`, the single deployment record. The installer seeds it with the
@@ -25,29 +25,20 @@ import kotlinx.coroutines.sync.withLock
  *
  * Reads and writes go straight to the state directory, so tekboot and tekadbd use the record
  * before tekrootd exists. [StateFiles] writes a temporary file and renames it, so the installer
- * never observes a torn record.
+ * never observes a torn record. tekadbd and tekboot are separate processes, so every
+ * read-modify-write holds [Endpoints.DEPLOY_LOCK_NAME] and names the phases it may advance from:
+ * a writer never overwrites a phase another process already moved past.
  */
 internal class DeployStore(private val files: StateFiles) {
     private val record = StateRecord(Endpoints.DEPLOY_STATE_PATH, DeployRecord.FORMAT, files)
     private val mutex = Mutex()
     private val completedSignal = CompletableDeferred<Unit>()
-    private val mutableStatus = MutableStateFlow<DeployStatus?>(null)
-
-    /** Progress of the current deployment; null until a record is loaded or written. */
-    val status: StateFlow<DeployStatus?> = mutableStatus.asStateFlow()
 
     /** Completes once the App confirmed the handover (also when the record was already complete). */
     val completed: Deferred<Unit> = completedSignal
 
     /** Reads the record, upgrading an older or restoring after a rollback from a newer format. */
     fun read(): DeployRecord? = record.read()
-
-    /** Loads the record into [status] and returns it. */
-    fun load(): DeployRecord? {
-        val record = read()
-        mutableStatus.value = record?.status
-        return record
-    }
 
     suspend fun deployConfig(): DeployInput {
         val record = read() ?: throw noRecord()
@@ -57,25 +48,39 @@ internal class DeployStore(private val files: StateFiles) {
         )
     }
 
-    /** Advances the status, preserving the deployment input. */
-    suspend fun writeStatus(phase: DeployPhase, detail: String? = null): DeployRecord = mutex.withLock {
-        val current = read() ?: throw noRecord()
-        val updated = current.copy(status = DeployStatus(phase, detail, System.currentTimeMillis()))
-        persist(updated)
-        updated
+    /**
+     * Moves the status to [phase], preserving the deployment input, if the record is in one of
+     * [from]. Returns the updated record, or null when there is no record or another process moved
+     * it elsewhere.
+     */
+    suspend fun advance(from: Set<DeployPhase>, phase: DeployPhase, detail: String? = null): DeployRecord? = locked {
+        val current = read()
+        if (current == null || current.status.phase !in from) {
+            null
+        } else {
+            current.copy(status = DeployStatus(phase, detail, System.currentTimeMillis())).also(record::write)
+        }
     }
 
-    /** Records a failure. A missing or unreadable record still gets a failed record written. */
-    suspend fun fail(detail: String) = mutex.withLock {
+    /**
+     * Records a failure if the record is in one of [from]; with null, whatever it holds. A missing
+     * or unreadable record still gets a failed record written. Returns whether it was written.
+     */
+    suspend fun fail(detail: String, from: Set<DeployPhase>?): Boolean = locked {
         val current = try {
             read()
         } catch (failure: RpcException) {
             backupUnreadableRecord(failure)
             null
         }
-        val status = DeployStatus(DeployPhase.FAILED, detail, System.currentTimeMillis())
-        persist(current?.copy(status = status) ?: DeployRecord(deploy = null, status = status))
-        Unit
+        if (from != null && current != null && current.status.phase !in from) {
+            Log.w(TAG, "not recording \"$detail\": the deployment moved on to ${current.status.phase}")
+            false
+        } else {
+            val status = DeployStatus(DeployPhase.FAILED, detail, System.currentTimeMillis())
+            record.write(current?.copy(status = status) ?: DeployRecord(deploy = null, status = status))
+            true
+        }
     }
 
     /** An unreadable record is preserved below `state/backup/` before the failure record replaces it. */
@@ -100,36 +105,51 @@ internal class DeployStore(private val files: StateFiles) {
      * The App adopted the deployment input: record the complete phase and clear the input in one
      * write, then wake every waiter. Repeating the call is harmless.
      */
-    suspend fun complete(): Unit = mutex.withLock {
-        val current = read() ?: throw noRecord()
-        when {
-            current.deploy == null && current.status.phase == DeployPhase.COMPLETE -> Unit
-            current.status.phase == DeployPhase.APP_INSTALLED || current.status.phase == DeployPhase.COMPLETE -> {
-                persist(
-                    current.copy(
-                        deploy = null,
-                        status = DeployStatus(DeployPhase.COMPLETE, null, System.currentTimeMillis()),
-                    ),
+    suspend fun complete() {
+        locked {
+            val current = read() ?: throw noRecord()
+            when {
+                current.deploy == null && current.status.phase == DeployPhase.COMPLETE -> Unit
+                current.status.phase == DeployPhase.APP_INSTALLED || current.status.phase == DeployPhase.COMPLETE ->
+                    record.write(
+                        current.copy(
+                            deploy = null,
+                            status = DeployStatus(DeployPhase.COMPLETE, null, System.currentTimeMillis()),
+                        ),
+                    )
+                else -> throw RpcException(
+                    ErrorCode.BAD_REQUEST,
+                    "the deployment is in ${current.status.phase} and cannot complete yet",
                 )
             }
-            else -> throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "the deployment is in ${current.status.phase} and cannot complete yet",
-            )
         }
         completedSignal.complete(Unit)
     }
 
-    private fun persist(updated: DeployRecord) {
-        record.write(updated)
-        mutableStatus.value = updated.status
+    /** Runs [block] holding the record in this process and across tekadbd and tekboot. */
+    private suspend fun <T> locked(block: () -> T): T = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val lock = ProcessLock.acquire(Endpoints.DEPLOY_LOCK_NAME, LOCK_TIMEOUT_MS) ?: throw RpcException(
+                ErrorCode.UNAVAILABLE,
+                "${Endpoints.DEPLOY_STATE_PATH} stayed locked by another process for ${LOCK_TIMEOUT_MS / 1000}s",
+            )
+            try {
+                block()
+            } finally {
+                try {
+                    lock.close()
+                } catch (failure: IOException) {
+                    Log.w(TAG, "could not release the deployment record lock: ${failure.describe()}")
+                }
+            }
+        }
     }
-
 
     private fun noRecord(): RpcException =
         RpcException(ErrorCode.NOT_FOUND, "there is no deployment record at ${Endpoints.DEPLOY_STATE_PATH}")
 
     private companion object {
         const val TAG = "teksystemd-deploy"
+        const val LOCK_TIMEOUT_MS = 10_000L
     }
 }

@@ -63,6 +63,12 @@ object Endpoints {
      */
     const val SYSTEMD_YIELD_REQUEST = 0x59
     const val ADBD_LOCK_NAME = "tekadbd"
+
+    /**
+     * Abstract socket held for one read-modify-write of `state/deploy.json`; tekadbd and tekboot
+     * both advance the record.
+     */
+    const val DEPLOY_LOCK_NAME = "tekdeploy"
     const val ROOTD_SOCKET_NAME = "tekrootd"
 
     const val APP_PROCESS = "/system/bin/app_process"

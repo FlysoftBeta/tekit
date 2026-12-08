@@ -17,6 +17,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
+import androidx.annotation.StringRes
 import app.tekit.activation.AccessibilityUiNode
 import app.tekit.activation.ActivationStep
 import app.tekit.activation.EngineerModeAutomator
@@ -39,18 +40,36 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
+/** Where one activation is. */
+internal sealed interface ActivationSession {
+    data object Idle : ActivationSession
+
+    /** The automator drives the engineering-mode UI and is at [step]. */
+    data class Driving(val step: ActivationStep) : ActivationSession
+
+    /** The start command ran; waiting for teksystemd to attach. */
+    data object AwaitingDaemon : ActivationSession
+
+    data object Done : ActivationSession
+
+    data class Failed(val message: String) : ActivationSession
+}
+
 internal data class ActivationState(
-    val step: ActivationStep = ActivationStep.IDLE,
+    val session: ActivationSession = ActivationSession.Idle,
     val accessibilityEnabled: Boolean = false,
-    val waitingForDaemon: Boolean = false,
-    val message: String? = null,
-)
+) {
+    val running: Boolean
+        get() = session is ActivationSession.Driving || session == ActivationSession.AwaitingDaemon
+}
 
 /**
  * Drives the SPRD engineering-mode UI with an AccessibilityService. The App cannot start the
  * daemon directly; the engineering mode exposes a shell that runs a command as the privileged
  * user, and the only supported entry point is its UI. The UI steps are shared with tekadbd through
  * [EngineerModeAutomator]; this object only supplies the AccessibilityService node source.
+ *
+ * Everything here runs on the main thread: the accessibility callbacks, the UI and the pump.
  */
 internal object EngineerModeActivation {
     private const val ENGINEER_PACKAGE = "com.sprd.engineermode"
@@ -61,11 +80,14 @@ internal object EngineerModeActivation {
     private val mutableState = MutableStateFlow(ActivationState())
     val state: StateFlow<ActivationState> = mutableState.asStateFlow()
 
+    /** The resources of the activation in progress; null while none runs. */
+    private class Run(val automator: EngineerModeAutomator, val deadline: Long) {
+        var pump: Job? = null
+    }
+
     private var context: Context? = null
     private var service: AccessibilityService? = null
-    private var pump: Job? = null
-    private var automation: EngineerModeAutomator? = null
-    private var deadline = 0L
+    private var run: Run? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -117,7 +139,7 @@ internal object EngineerModeActivation {
             fail(app.getString(R.string.activation_need_accessibility))
             return
         }
-        if (pump?.isActive == true) {
+        if (run != null) {
             Log.i(TAG, "Activation is already running")
             return
         }
@@ -126,16 +148,17 @@ internal object EngineerModeActivation {
             fail(app.getString(R.string.activation_no_engineer_mode))
             return
         }
-        val started = EngineerModeAutomator(rootSource, Endpoints.ENGINEER_DAEMON_COMMAND)
-        automation = started
-        started.start()
-        deadline = System.currentTimeMillis() + TIMEOUT_MS
-        publish(app, ActivationStep.OPENING_ENGINEER_MODE)
+        val started = Run(
+            EngineerModeAutomator(rootSource, Endpoints.ENGINEER_DAEMON_COMMAND),
+            System.currentTimeMillis() + TIMEOUT_MS,
+        )
+        run = started
+        started.automator.start()
+        publish(ActivationStep.OPENING_ENGINEER_MODE)
         showOverlay()
         Log.i(TAG, "Opening the engineering mode")
         launchEngineerMode(app, intent)
-        pump?.cancel()
-        pump = CoroutineScope(SupervisorJob() + Dispatchers.Main).launch {
+        started.pump = CoroutineScope(SupervisorJob() + Dispatchers.Main).launch {
             awaitAutomation(app, started)
         }
     }
@@ -154,22 +177,14 @@ internal object EngineerModeActivation {
         Intent().setComponent(ComponentName(ENGINEER_PACKAGE, ENGINEER_ACTIVITY)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     fun cancel() {
-        pump?.cancel()
-        pump = null
-        automation = null
-        hideOverlay()
-        mutableState.value = mutableState.value.copy(
-            step = ActivationStep.IDLE,
-            waitingForDaemon = false,
-            message = null,
-        )
+        end(ActivationSession.Idle)
     }
 
     internal fun attach(service: AccessibilityService) {
         this.service = service
         refreshEnabled(service)
         Log.i(TAG, "Accessibility service connected, accessibilityEnabled=${isAccessibilityEnabled(service)}")
-        if (automation != null) {
+        if (run != null) {
             showOverlay()
             tickSafely()
         }
@@ -184,8 +199,8 @@ internal object EngineerModeActivation {
     }
 
     internal fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (mutableState.value.waitingForDaemon) return
-        val step = automation?.currentStep ?: return
+        if (mutableState.value.session !is ActivationSession.Driving) return
+        val step = run?.automator?.currentStep ?: return
         if (step != ActivationStep.OPENING_ENGINEER_MODE &&
             step != ActivationStep.DEBUG_LOG &&
             step != ActivationStep.ADB_SHELL &&
@@ -196,38 +211,30 @@ internal object EngineerModeActivation {
         tickSafely()
     }
 
-    private suspend fun awaitAutomation(app: Context, started: EngineerModeAutomator) {
-        while (started.currentStep != ActivationStep.DONE) {
-            if (System.currentTimeMillis() > deadline) {
-                fail(app.getString(R.string.activation_timeout, stepName(app, started.currentStep)))
+    private suspend fun awaitAutomation(app: Context, started: Run) {
+        while (started.automator.currentStep != ActivationStep.DONE) {
+            if (System.currentTimeMillis() > started.deadline) {
+                fail(app.getString(R.string.activation_timeout, app.getString(started.automator.currentStep.messageRes())))
                 return
             }
             tickSafely()
             delay(TICK_MS)
         }
-        awaitDaemon(app)
+        awaitDaemon(app, started)
     }
 
-    private suspend fun awaitDaemon(app: Context) {
-        mutableState.value = mutableState.value.copy(
-            step = ActivationStep.COMMAND,
-            waitingForDaemon = true,
-            message = app.getString(R.string.activation_waiting_eng),
-        )
+    private suspend fun awaitDaemon(app: Context, started: Run) {
+        mutableState.value = mutableState.value.copy(session = ActivationSession.AwaitingDaemon)
         val connected = withTimeoutOrNull(TIMEOUT_MS) {
             SystemdConnection.state.first { it.connected }
             true
         } == true
-        if (mutableState.value.step == ActivationStep.FAILED) return
+        if (run !== started) return
         if (connected) {
             Log.i(TAG, "The daemon connected after the activation")
+            // The overlay still covers the screen while the task closes.
             closeEngineerMode()
-            hideOverlay()
-            mutableState.value = mutableState.value.copy(
-                step = ActivationStep.DONE,
-                waitingForDaemon = false,
-                message = app.getString(R.string.activation_done),
-            )
+            end(ActivationSession.Done)
         } else {
             fail(app.getString(R.string.activation_eng_timeout))
         }
@@ -254,48 +261,34 @@ internal object EngineerModeActivation {
 
     private fun tickSafely() {
         val app = context ?: return
-        val started = automation ?: return
-        if (mutableState.value.waitingForDaemon) return
+        val started = run ?: return
+        if (mutableState.value.session !is ActivationSession.Driving) return
         try {
-            val progress = started.tick()
-            publish(app, progress.step)
+            publish(started.automator.tick().step)
         } catch (failure: Exception) {
             fail(app.getString(R.string.activation_ui_error, failure.describe()))
         }
     }
 
-    private fun publish(app: Context, step: ActivationStep) {
-        if (step == ActivationStep.FAILED) return
-        if (mutableState.value.step != step) Log.i(TAG, "Activation step $step")
-        mutableState.value = mutableState.value.copy(
-            step = step,
-            waitingForDaemon = false,
-            message = app.getString(stepMessage(step)),
-        )
+    /** A step the automator reached while driving; DONE and FAILED end the driving elsewhere. */
+    private fun publish(step: ActivationStep) {
+        if (step == ActivationStep.FAILED || step == ActivationStep.DONE) return
+        val next = ActivationSession.Driving(step)
+        if (mutableState.value.session != next) Log.i(TAG, "Activation step $step")
+        mutableState.value = mutableState.value.copy(session = next)
     }
-
-    private fun stepMessage(step: ActivationStep): Int = when (step) {
-        ActivationStep.OPENING_ENGINEER_MODE, ActivationStep.IDLE -> R.string.activation_opening
-        ActivationStep.DEBUG_LOG -> R.string.activation_open_adb_shell
-        ActivationStep.ADB_SHELL -> R.string.activation_enter_command
-        ActivationStep.COMMAND -> R.string.activation_press_start
-        ActivationStep.DONE -> R.string.activation_done
-        ActivationStep.FAILED -> R.string.activation_ui_error
-    }
-
-    private fun stepName(app: Context, step: ActivationStep): String = app.getString(stepMessage(step))
 
     private fun fail(message: String) {
         Log.w(TAG, "Activation failed: $message")
-        pump?.cancel()
-        pump = null
-        automation = null
+        end(ActivationSession.Failed(message))
+    }
+
+    /** The single place an activation ends: the run and its overlay go, [session] is published. */
+    private fun end(session: ActivationSession) {
+        run?.pump?.cancel()
+        run = null
         hideOverlay()
-        mutableState.value = mutableState.value.copy(
-            step = ActivationStep.FAILED,
-            waitingForDaemon = false,
-            message = message,
-        )
+        mutableState.value = mutableState.value.copy(session = session)
     }
 
     /**
@@ -401,6 +394,16 @@ internal object EngineerModeActivation {
     // blocks touches again once the automator has moved past the tapping phase.
     private const val OVERLAY_PASSTHROUGH_MS = 700L
     private const val TAG = "EngineerModeActivation"
+}
+
+@StringRes
+internal fun ActivationStep.messageRes(): Int = when (this) {
+    ActivationStep.OPENING_ENGINEER_MODE, ActivationStep.IDLE -> R.string.activation_opening
+    ActivationStep.DEBUG_LOG -> R.string.activation_open_adb_shell
+    ActivationStep.ADB_SHELL -> R.string.activation_enter_command
+    ActivationStep.COMMAND -> R.string.activation_press_start
+    ActivationStep.DONE -> R.string.activation_done
+    ActivationStep.FAILED -> R.string.activation_ui_error
 }
 
 class EngineerModeActivationService : AccessibilityService() {

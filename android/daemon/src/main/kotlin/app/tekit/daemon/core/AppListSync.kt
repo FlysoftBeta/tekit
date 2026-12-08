@@ -113,7 +113,7 @@ internal class AppListSync(
             ?: throw RpcException(ErrorCode.BAD_REQUEST, "no application list plan is pending")
         session = null
         val (storeReply, serviceReply) =
-            ownedApps.applyAppList(planned.rows, planned.keepPackages, params.selected.toSet())
+            ownedApps.applyAppList(planned.rows, planned.keepPackages + params.keepPackages, params.selected.toSet())
         system.sendRefreshDataBroadcast()
         AppListSyncResult(
             synced = planned.rows.size,
@@ -123,6 +123,13 @@ internal class AppListSync(
             storeRows = storeReply.total,
             serviceRows = serviceReply.total,
         )
+    }
+
+    /** Drops an unfinished upload or an unapplied plan; the exit hooks call it. */
+    suspend fun abandon() = mutex.withLock {
+        val dropped = session ?: return@withLock
+        session = null
+        if (dropped is Session.Uploading) removeTemporaryFile()
     }
 
     private suspend fun readUpload(active: Session.Uploading): Session.Planned {

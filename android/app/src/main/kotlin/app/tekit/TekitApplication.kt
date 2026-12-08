@@ -11,6 +11,7 @@ class TekitApplication : Application() {
         // a child process would never see the daemon connect and would drive the activation.
         if (getProcessName() != packageName) return
         ProductRuntime.start(this)
+        SelfUpdate.start(this)
         // onCreate runs on every process start, whatever component triggered it, so this is the one
         // place to arm the background tracks: the VPN bring-up, the activation monitor and the dock.
         StartupCoordinator.start(this)

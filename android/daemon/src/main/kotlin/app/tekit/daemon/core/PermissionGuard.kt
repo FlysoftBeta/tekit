@@ -34,33 +34,46 @@ internal class PermissionGuard(
     private val scope: CoroutineScope,
     private val system: SystemContext,
 ) {
+    private sealed interface State {
+        class Running(val poller: Job) : State
+
+        /** Stopped for a removal of tekit, a handover or the exit: nothing is written. */
+        data object Stopped : State
+    }
+
+    /** Held by every write, so a stopped guard has no write left in flight. */
     private val mutex = Mutex()
     private val accessibilityComponent = "${Endpoints.APP_PACKAGE}/${Endpoints.APP_PACKAGE}.EngineerModeActivationService"
 
-    /** The polling loop while the guard runs; null while it is stopped for an uninstall. */
-    private var poller: Job? = null
+    /** Guarded by `this`. */
+    private var state: State = State.Stopped
 
     fun start() {
         synchronized(this) {
-            if (poller?.isActive == true) return
-            poller = scope.launch(Dispatchers.IO) {
-                while (true) {
-                    repairQuietly()
-                    delay(POLL_MS)
-                }
-            }
+            if (state is State.Running) return
+            state = State.Running(
+                scope.launch(Dispatchers.IO) {
+                    while (true) {
+                        repairQuietly()
+                        delay(POLL_MS)
+                    }
+                },
+            )
         }
     }
 
-    /** Stops polling; a repair already running finishes first. */
+    /** Stops polling and waits for a write in flight; repair requests then only report. */
     suspend fun stop() {
         val running = synchronized(this) {
-            val current = poller
-            poller = null
-            current
+            val current = state
+            state = State.Stopped
+            current as? State.Running
         }
-        running?.cancelAndJoin()
+        running?.poller?.cancelAndJoin()
+        mutex.withLock { }
     }
+
+    private fun running(): Boolean = synchronized(this) { state is State.Running }
 
     /**
      * Undoes what the guard keeps for the App: the accessibility service, always-on VPN, lockdown
@@ -97,13 +110,8 @@ internal class PermissionGuard(
     }
 
     /** The App's repair request; a stopped guard (tekit is being uninstalled) only reports. */
-    suspend fun repair(): PermissionSnapshot {
-        if (synchronized(this) { poller == null }) return snapshot()
-        return repairNow()
-    }
-
-    private suspend fun repairNow(): PermissionSnapshot = mutex.withLock {
-        if (!UserUnlock.isUnlocked(system)) return snapshot()
+    suspend fun repair(): PermissionSnapshot = mutex.withLock {
+        if (!running() || !UserUnlock.isUnlocked(system)) return snapshot()
         val appUid = appUid() ?: return NOTHING_SET
         if (!accessibilityEnabled()) {
             system.putSecureString("enabled_accessibility_services", mergeAccessibility())
@@ -161,7 +169,7 @@ internal class PermissionGuard(
 
     private suspend fun repairQuietly() {
         try {
-            repairNow()
+            repair()
         } catch (failure: RpcException) {
             Log.w(TAG, "permission repair failed: ${failure.describe()}")
         }

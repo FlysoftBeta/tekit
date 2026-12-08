@@ -72,6 +72,17 @@ class ProductTest {
     }
 
     @Test
+    fun `deploy record version 2 upgrades to the booting phase format unchanged`() {
+        val v2 = """{"version":2,"deploy":{"appConfig":{}},""" +
+            """"status":{"phase":"launching","detail":null,"updatedAt":5}}"""
+        val stored = DeployRecord.FORMAT.decode(v2) as StoredRecord.Upgraded
+        assertEquals(2, stored.from)
+        assertEquals(DeployRecord.VERSION, stored.value.version)
+        assertEquals(DeployInput(AppConfig()), stored.value.deploy)
+        assertEquals(DeployStatus(DeployPhase.LAUNCHING, null, 5), stored.value.status)
+    }
+
+    @Test
     fun `download url is built from the compiled prefix`() {
         assertEquals("https://api.changyan.com/tekit/apk/0123.apk", Endpoints.downloadUrl("0123"))
     }

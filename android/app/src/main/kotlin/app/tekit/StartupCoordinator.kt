@@ -16,9 +16,10 @@ import kotlinx.coroutines.withContext
 /**
  * Brings the VPN up whenever a background start spins the App process up. It is not gated by the
  * activation policy: each background entry point (BOOT_COMPLETED, an always-on VPN start, the
- * accessibility service, the App itself) runs through [Application.onCreate], which calls [start],
- * and the attempt no-ops when a prerequisite is missing, so a missing permission or configuration
- * stays visible in the status surfaces instead of producing retries that hide it.
+ * accessibility service, the App itself) runs through [Application.onCreate], which calls [start].
+ * The watch re-checks the prerequisites every [VPN_RETRY_MS], because the VPN consent and the
+ * profile file change without a callback here; a missing prerequisite is logged once per reason
+ * and stays visible in the status surfaces.
  *
  * Everything here runs only after the user unlocked the device: directBootAware components may be
  * alive while credential-encrypted storage is still unavailable. teksystemd bring-up is a separate
@@ -29,6 +30,9 @@ internal object StartupCoordinator {
     private const val VPN_RETRY_MS = 5_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lock = Any()
+
+    /** Guarded by [lock]; [start] runs on the main thread and on the unlock callback. */
     private var vpnWatchStarted = false
 
     fun start(context: Context) {
@@ -38,8 +42,10 @@ internal object StartupCoordinator {
             UnlockState.runWhenUnlocked(application) { start(it) }
             return
         }
-        if (vpnWatchStarted) return
-        vpnWatchStarted = true
+        synchronized(lock) {
+            if (vpnWatchStarted) return
+            vpnWatchStarted = true
+        }
         Log.i(TAG, "VPN watch begins")
         scope.launch {
             while (true) {
@@ -75,6 +81,7 @@ internal object StartupCoordinator {
         VpnController.start(context)
     }
 
+    /** Only touched by the watch loop, like the validation cache below. */
     private var lastVpnSkip: String? = null
 
     private fun logVpnSkip(reason: String) {
@@ -83,11 +90,8 @@ internal object StartupCoordinator {
         Log.i(TAG, "VPN not started: $reason")
     }
 
-    @Volatile
-    private var validatedProfile: String? = null
-
-    @Volatile
-    private var validationResult = false
+    /** The last profile text validated and whether it was valid. */
+    private var validated: Pair<String, Boolean>? = null
 
     private suspend fun profileValid(context: Context): Boolean = withContext(Dispatchers.IO) {
         val store = ProfileStore(context)
@@ -97,7 +101,7 @@ internal object StartupCoordinator {
             Log.w(TAG, "Could not read the mihomo profile", failure)
             return@withContext false
         }
-        if (text == validatedProfile) return@withContext validationResult
+        validated?.let { (profile, valid) -> if (profile == text) return@withContext valid }
         val valid = try {
             MihomoCore.validate(store.homeDir.absolutePath, text) == null
         } catch (failure: RuntimeException) {
@@ -107,8 +111,7 @@ internal object StartupCoordinator {
             Log.e(TAG, "Could not load the mihomo kernel", failure)
             false
         }
-        validatedProfile = text
-        validationResult = valid
+        validated = text to valid
         valid
     }
 }

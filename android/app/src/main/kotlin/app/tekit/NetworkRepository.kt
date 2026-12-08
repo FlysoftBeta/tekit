@@ -78,12 +78,16 @@ internal class NetworkRepository(private val application: Application) {
         AppListReview(plan = plan)
     }
 
-    /** Applies the [selected] changes of the plan [planAppList] returned. */
-    suspend fun applyAppList(selected: List<AppListChangeKey>): AppListSyncResult = withContext(Dispatchers.IO) {
-        val result = SystemdConnection.call(Methods.SystemdAppListApply, AppListApply(selected))
-        Log.i(TAG, "Applied the app list: $result")
-        result
-    }
+    /**
+     * Applies the [selected] changes of the plan [planAppList] returned; the rows of [keepPackages]
+     * are kept as well as those of the uploaded keep set.
+     */
+    suspend fun applyAppList(selected: List<AppListChangeKey>, keepPackages: List<String>): AppListSyncResult =
+        withContext(Dispatchers.IO) {
+            val result = SystemdConnection.call(Methods.SystemdAppListApply, AppListApply(selected, keepPackages))
+            Log.i(TAG, "Applied the app list: $result")
+            result
+        }
 
     /** Relays one signed OEM request through the in-process listener and returns the origin body. */
     private fun fetchAppList(request: MdmRequest): String {

@@ -21,6 +21,14 @@ enum class ErrorCode(val mayHaveExecuted: Boolean) {
     @SerialName("internal") INTERNAL(true),
 }
 
+/**
+ * The peer was not ready, was busy, or stopped answering: the same request may succeed when retried
+ * later. Retrying is still only safe where the request is idempotent, since two of these codes say
+ * it may have executed.
+ */
+val ErrorCode.transient: Boolean
+    get() = this == ErrorCode.UNAVAILABLE || this == ErrorCode.DISCONNECTED || this == ErrorCode.TIMEOUT
+
 @Serializable data class RpcError(val code: ErrorCode, val message: String)
 
 class RpcException(val code: ErrorCode, message: String, cause: Throwable? = null) :

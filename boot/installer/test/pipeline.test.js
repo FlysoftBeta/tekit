@@ -200,7 +200,7 @@ test('timeouts, poll interval and the starting status are fixed', () => {
     assert.equal(ADB_WAIT_TIMEOUT_SEC, 120);
     assert.equal(DEPLOY_TIMEOUT_SEC, 1800);
     assert.equal(DEPLOY_POLL_INTERVAL_MS, 1000);
-    assert.equal(DEPLOY_RECORD_VERSION, 2);
+    assert.equal(DEPLOY_RECORD_VERSION, 3);
     assert.equal(DEPLOY_STARTING_PHASE, 'starting');
     assert.equal(DEPLOY_STARTING_DETAIL, 'installer deployed');
 });
@@ -238,7 +238,7 @@ test('tekadbd is started detached from the pushed APK', () => {
 
 test('deployRecord is protocol.DeployRecord with the installer appConfig', () => {
     assert.deepEqual(deployRecord(APP_CONFIG, 1234), {
-        version: 2,
+        version: 3,
         deploy: { appConfig: APP_CONFIG },
         status: { phase: 'starting', detail: 'installer deployed', updatedAt: 1234 },
     });
@@ -302,7 +302,7 @@ test('prepareRemoteDir creates the four directories with the documented modes', 
 test('run pushes the update package files, the token and the deploy record', async (t) => {
     const { fake, logs, status, updatePackage } = await runFixture(t, {
         fake: {
-            phases: ['starting', 'launching', 'network_checked', 'mdm_written', 'installing', 'app_installed', 'complete'],
+            phases: ['starting', 'launching', 'booting', 'network_checked', 'mdm_written', 'installing', 'app_installed', 'complete'],
         },
         run: { now: 777 },
     });
@@ -349,7 +349,7 @@ test('run pushes the update package files, the token and the deploy record', asy
     assert.deepEqual(fake.commands.filter((value) => value.includes(REMOTE_BACKUP_DIR)), []);
 
     assert.ok(logs.some((value) => value.includes('0.16.2')));
-    for (const phase of ['launching', 'network_checked', 'mdm_written', 'installing', 'app_installed', 'complete']) {
+    for (const phase of ['launching', 'booting', 'network_checked', 'mdm_written', 'installing', 'app_installed', 'complete']) {
         assert.ok(logs.some((value) => value.includes(phase)), `phase ${phase} was logged`);
     }
 });

@@ -80,38 +80,38 @@ object TekAdbdMain {
         try {
             UserUnlock.await(system)
         } catch (failure: RpcException) {
-            failSafely(store, "the device was not unlocked: ${failure.describe()}")
+            failSafely(store, "the device was not unlocked: ${failure.describe()}", OWNED_PHASES)
             throw failure
         }
         val record = try {
-            store.read()
+            store.advance(OWNED_PHASES, DeployPhase.LAUNCHING)
         } catch (failure: RpcException) {
-            failSafely(store, "the deployment record is unreadable: ${failure.describe()}")
+            failSafely(store, "the deployment record is unreadable: ${failure.describe()}", from = null)
             throw failure
-        } ?: run {
-            Log.i(TAG, "no deployment record; nothing to launch")
+        }
+        if (record == null) {
+            Log.i(TAG, "there is no deployment waiting for tekadbd; nothing to launch")
             return
         }
-        if (record.status.phase != DeployPhase.STARTING && record.status.phase != DeployPhase.LAUNCHING) {
-            Log.i(TAG, "the deployment is already in ${record.status.phase}; nothing to launch")
-            return
-        }
-        store.writeStatus(DeployPhase.LAUNCHING)
         val progress = try {
             startEngineerMode()
             driveAutomation()
         } catch (failure: RpcException) {
-            failSafely(store, failure.describe())
+            failSafely(store, failure.describe(), LAUNCHING)
             throw failure
         }
         if (progress.step != ActivationStep.DONE) {
-            failSafely(store, progress.message ?: "the engineering-mode automation failed")
+            failSafely(store, progress.message ?: "the engineering-mode automation failed", LAUNCHING)
             return
         }
         awaitTakeover(store)
     }
 
-    /** Polls the record until tekboot has advanced the phase past [DeployPhase.LAUNCHING]. */
+    /**
+     * Polls the record until tekboot has claimed it ([DeployPhase.BOOTING] or later). The failure
+     * on timeout is written only while the record is still [DeployPhase.LAUNCHING], so a tekboot
+     * that claimed it meanwhile keeps the deployment.
+     */
     private suspend fun awaitTakeover(store: DeployStore) {
         val deadline = System.currentTimeMillis() + TAKEOVER_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
@@ -130,13 +130,14 @@ object TekAdbdMain {
         failSafely(
             store,
             "teksystemd did not take over the deployment within ${TAKEOVER_TIMEOUT_MS / 1000}s",
+            LAUNCHING,
         )
     }
 
     /** The failure record is the only way the installer learns why bootstrap stopped. */
-    private suspend fun failSafely(store: DeployStore, detail: String) {
+    private suspend fun failSafely(store: DeployStore, detail: String, from: Set<DeployPhase>?) {
         try {
-            store.fail(detail)
+            store.fail(detail, from)
         } catch (failure: RpcException) {
             Log.e(TAG, "could not record the failure: ${failure.describe()}", failure)
         }
@@ -145,7 +146,7 @@ object TekAdbdMain {
     /** Records a failure that happened before the state machine could be entered. */
     private fun recordStartupFailure(detail: String) {
         try {
-            runBlocking { DeployStore(StateFiles()).fail(detail) }
+            runBlocking { DeployStore(StateFiles()).fail(detail, OWNED_PHASES) }
         } catch (failure: RpcException) {
             Log.e(TAG, "could not record the startup failure: ${failure.describe()}", failure)
         }
@@ -212,4 +213,8 @@ object TekAdbdMain {
     private const val AUTOMATION_DEADLINE_MS = 75_000L
     private const val TAKEOVER_TIMEOUT_MS = 240_000L
     private const val TAKEOVER_POLL_MS = 500L
+
+    /** The phases tekadbd may move the record from; tekboot owns every later one. */
+    private val OWNED_PHASES = setOf(DeployPhase.STARTING, DeployPhase.LAUNCHING)
+    private val LAUNCHING = setOf(DeployPhase.LAUNCHING)
 }

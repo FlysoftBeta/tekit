@@ -38,19 +38,23 @@ internal class HelperClient(private val rootd: RootdLink) {
     ): R {
         val processName = database.processName()
         val uid = uidOf(database.packageName)
-        val opened = try {
-            rootd.withClient { it.openHelper(database.role, uid) }
-        } catch (failure: RpcException) {
-            throw unavailable(processName, failure)
-        }
-        if (opened.uid != uid) {
-            throw RpcException(
-                ErrorCode.PROTOCOL,
-                "helper $processName runs as uid ${opened.uid}, expected $uid",
-            )
-        }
         val id = nextId.getAndIncrement()
-        val replyBytes = rootd.withClient { it.forward(database.role, HelperWire.encodeRequest(id, op, body)) }
+        // One client for both requests: a helper opened on one tekrootd link is unknown to the
+        // tekrootd behind the next one.
+        val replyBytes = rootd.withClient { client ->
+            val opened = try {
+                client.openHelper(database.role, uid)
+            } catch (failure: RpcException) {
+                throw unavailable(processName, failure)
+            }
+            if (opened.uid != uid) {
+                throw RpcException(
+                    ErrorCode.PROTOCOL,
+                    "helper $processName runs as uid ${opened.uid}, expected $uid",
+                )
+            }
+            client.forward(database.role, HelperWire.encodeRequest(id, op, body))
+        }
         // An error frame surfaces as the helper's RpcException; anything malformed is PROTOCOL.
         return try {
             val reply = HelperWire.decodeReply(replyBytes)

@@ -21,7 +21,11 @@ import kotlinx.coroutines.withTimeoutOrNull
  * store, the permission guard, the application list sync, the updater and the App bridge. tekboot
  * builds the same runtime and only adds the deployment state machine on top of it.
  */
-internal class SystemdRuntime(private val scope: CoroutineScope, val system: SystemContext) {
+internal class SystemdRuntime(
+    private val scope: CoroutineScope,
+    val system: SystemContext,
+    val lifecycle: SystemdLifecycle,
+) {
     val rootd = RootdLink(scope)
     private val files = StateFiles()
     private val helpers = HelperClient(rootd)
@@ -31,8 +35,8 @@ internal class SystemdRuntime(private val scope: CoroutineScope, val system: Sys
     val appList = AppListSync(rootd, ownedApps, system)
     val installer = OemInstaller(system)
     val display = DisplayDensity(scope)
-    val updater = Updater(scope, files, rootd, system, installer, ownedApps, display)
-    val teardown = Teardown(scope, system, permissions, ownedApps, display, rootd, updater)
+    val updater = Updater(scope, files, rootd, system, installer, ownedApps, display, lifecycle)
+    val teardown = Teardown(system, permissions, ownedApps, display, rootd, updater, lifecycle)
     private val handlers = Handlers { method, failure ->
         Log.e(TAG, "unexpected failure in $method", failure)
     }
@@ -40,22 +44,33 @@ internal class SystemdRuntime(private val scope: CoroutineScope, val system: Sys
 
     init {
         SystemdService(this).register(handlers)
+        lifecycle.onHandover(
+            SystemdLifecycle.HandoverHooks(
+                prepare = {
+                    permissions.stop()
+                    rootd.suspendLink()
+                },
+                recover = {
+                    rootd.resumeLink()
+                    bridge.reattach()
+                    permissions.start()
+                },
+            ),
+        )
+        lifecycle.onExit("permission guard") { permissions.stop() }
+        lifecycle.onExit("display density trial") { display.cancel() }
+        lifecycle.onExit("update upload") { updater.abandonUpload() }
+        lifecycle.onExit("application list upload") { appList.abandon() }
     }
 
-    fun start(backgroundRootd: Boolean) {
-        if (backgroundRootd) {
+    /** Starts the background work; with [boot], Tekboot starts the rootd link and the updater itself. */
+    fun start(boot: Boolean) {
+        if (!boot) {
             rootd.start()
+            updater.start()
         }
         bridge.start()
-        updater.start()
         permissions.start()
-        scope.launch(Dispatchers.IO) {
-            try {
-                deploy.load()
-            } catch (failure: RpcException) {
-                Log.e(TAG, "could not load ${Endpoints.DEPLOY_STATE_PATH}: ${failure.describe()}", failure)
-            }
-        }
         scope.launch(Dispatchers.IO) {
             try {
                 system.putSecureString("assistant", Endpoints.ASSISTANT_COMPONENT)

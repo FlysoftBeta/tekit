@@ -2,9 +2,9 @@ package app.tekit.e2e
 
 import android.content.Intent
 import app.tekit.MainActivity
+import app.tekit.ProductRuntime
 import app.tekit.protocol.AppConfig
 import app.tekit.protocol.MockToggles
-import app.tekit.vpn.AppStateStore
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.MihomoConfigStore
 import app.tekit.vpn.ProfileStore
@@ -235,10 +235,8 @@ class DashboardTest {
         } == true
 
     private fun ensureConfig() {
-        if (AppStateStore(appContext).read()?.config != null) return
-        AppStateStore(appContext).update {
-            it.copy(config = AppConfig(mocks = MockToggles()))
-        }
+        if (ProductRuntime.state.value?.config != null) return
+        runBlocking { ProductRuntime.update { it.copy(config = AppConfig(mocks = MockToggles())) } }
     }
 
     private fun profile(mode: String): String = """

@@ -2,12 +2,12 @@ package app.tekit.e2e
 
 import android.content.Intent
 import app.tekit.MainActivity
+import app.tekit.ProductRuntime
 import app.tekit.protocol.AppConfig
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.MockToggles
 import app.tekit.protocol.PassthroughRequest
 import app.tekit.protocol.WireJson
-import app.tekit.vpn.AppStateStore
 import app.tekit.vpn.NetworkPassthrough
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
@@ -39,8 +39,8 @@ class VpnTest {
     @Test
     fun vpn10SavesTheProductConfig() = runBlocking {
         val config = AppConfig(mocks = MockToggles())
-        AppStateStore(appContext).update { it.copy(config = config) }
-        assertEquals(config, AppStateStore(appContext).read()?.config)
+        ProductRuntime.update { it.copy(config = config) }
+        assertEquals(config, ProductRuntime.state.value?.config)
         evidence("product config saved")
     }
 
@@ -91,7 +91,7 @@ class VpnTest {
     @Test
     fun vpn14MocksFollowTheAppToggles() = runBlocking {
         val live = running()
-        val config = checkNotNull(AppStateStore(appContext).read()?.config) { "device config is missing" }
+        val config = checkNotNull(ProductRuntime.state.value?.config) { "device config is missing" }
         for ((path, asset) in MOCKS) {
             val expected = readMockAsset(asset)
             val response = withContext(Dispatchers.IO) {
@@ -102,7 +102,7 @@ class VpnTest {
         }
         evidence("all five mocks answered while enabled")
 
-        AppStateStore(appContext).update { it.copy(config = config.copy(mocks = MockToggles(false, false, false, false, false))) }
+        ProductRuntime.update { it.copy(config = config.copy(mocks = MockToggles(false, false, false, false, false))) }
         for ((path, asset) in MOCKS) {
             val mockBody = readMockAsset(asset).trim()
             val response = withContext(Dispatchers.IO) {
@@ -114,7 +114,7 @@ class VpnTest {
             )
         }
         evidence("all five mocks passed through while disabled")
-        AppStateStore(appContext).update { it.copy(config = config) }
+        ProductRuntime.update { it.copy(config = config) }
         Unit
     }
 

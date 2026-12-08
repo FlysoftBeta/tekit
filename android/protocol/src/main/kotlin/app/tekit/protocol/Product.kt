@@ -182,9 +182,12 @@ data class AppListPlan(val synced: Int, val entries: List<AppListPlanEntry>)
 @Serializable
 data class AppListChangeKey(val packageName: String, val change: AppListChange)
 
-/** The plan entries to apply; tekit's own row is always re-asserted. */
+/**
+ * The plan entries to apply; tekit's own row is always re-asserted. [keepPackages] is the App's keep
+ * set at apply time: installs that started after the upload are kept together with the uploaded set.
+ */
 @Serializable
-data class AppListApply(val selected: List<AppListChangeKey>)
+data class AppListApply(val selected: List<AppListChangeKey>, val keepPackages: List<String>)
 
 /** Bounds of the chunked App-to-teksystemd uploads (application list and self update). */
 object UploadLimits {
@@ -273,6 +276,8 @@ enum class DeployPhase {
     @SerialName("starting") STARTING,
     /** tekadbd is driving the engineering-mode UI and launching tekboot. */
     @SerialName("launching") LAUNCHING,
+    /** tekboot took the deployment over from tekadbd and is bringing tekrootd up. */
+    @SerialName("booting") BOOTING,
     @SerialName("network_checked") NETWORK_CHECKED,
     @SerialName("mdm_written") MDM_WRITTEN,
     @SerialName("installing") INSTALLING,
@@ -299,15 +304,22 @@ data class DeployRecord(
     val status: DeployStatus,
 ) {
     companion object {
-        const val VERSION = 2
+        const val VERSION = 3
 
         /** `state/deploy.json`; versioned by the rules in `docs/upgrade.md`. */
         val FORMAT = RecordFormat(
             name = "deploy.json",
             current = VERSION,
             serializer = serializer(),
-            upgrades = mapOf(1 to ::dropCatalogs),
+            upgrades = mapOf(1 to ::dropCatalogs, 2 to ::addBootingPhase),
         )
+
+        /**
+         * Version 3 adds the [DeployPhase.BOOTING] phase. A version 2 record holds none of it, so
+         * only the version changes; an older release reading a version 3 record restores its backup.
+         */
+        private fun addBootingPhase(old: JsonObject): JsonObject =
+            JsonObject(old + ("version" to JsonPrimitive(3)))
 
         /** Version 1 seeded `deploy.appConfig.catalogs`; [AppConfig] has no catalogs since version 2. */
         private fun dropCatalogs(old: JsonObject): JsonObject {

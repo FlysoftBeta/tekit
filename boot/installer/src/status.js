@@ -17,6 +17,7 @@ const PHASE_FAILED = 'failed';
 const RUNNING_PHASES = new Set([
     PHASE_STARTING,
     'launching',
+    'booting',
     'network_checked',
     'mdm_written',
     'installing',

@@ -20,7 +20,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.ui.ActionFeedback
@@ -32,8 +31,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun SystemScreen(config: ConfigViewModel) {
     val state by config.state.collectAsStateWithLifecycle()
-    val updates: UpdateViewModel = viewModel()
-    val updateState by updates.state.collectAsStateWithLifecycle()
+    val updateState by SelfUpdate.state.collectAsStateWithLifecycle()
     val connection by SystemdConnection.state.collectAsStateWithLifecycle()
     val appState by ProductRuntime.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -48,18 +46,18 @@ internal fun SystemScreen(config: ConfigViewModel) {
             onDismiss = { showUpdatePicker = false },
             onPick = { file ->
                 showUpdatePicker = false
-                updates.install(file)
+                SelfUpdate.install(file)
             },
         )
     }
-    updateState.volumeRequest?.let { request ->
+    (updateState as? SelfUpdateState.Unpacking)?.volumeRequest?.let { request ->
         // Keyed by volume so each request opens a fresh picker in the previous volume's folder.
         key(request.number) {
             FilePickerDialog(
                 title = stringResource(R.string.update_volume_pick, request.number),
                 accept = UpdatePackage::isPackageFile,
-                onDismiss = { updates.provideVolume(null) },
-                onPick = updates::provideVolume,
+                onDismiss = { SelfUpdate.provideVolume(null) },
+                onPick = SelfUpdate::provideVolume,
                 initialDirectory = request.directory,
             )
         }
@@ -133,9 +131,14 @@ internal fun SystemScreen(config: ConfigViewModel) {
 }
 
 @Composable
-private fun updateSummary(state: UpdateUiState): String? {
-    state.error?.let { return it.message }
-    val status = state.status ?: return null
+private fun updateSummary(state: SelfUpdateState): String? {
+    val status = when (state) {
+        SelfUpdateState.Idle, is SelfUpdateState.Unpacking -> null
+        is SelfUpdateState.Uploading -> state.status
+        is SelfUpdateState.Applying -> state.status
+        is SelfUpdateState.Done -> state.status
+        is SelfUpdateState.Failed -> return state.error.message
+    } ?: return null
     val phase = stringResource(status.phase.labelRes())
     val detail = status.detail?.takeIf { it.isNotBlank() }
     return if (detail == null) phase else "$phase · $detail"

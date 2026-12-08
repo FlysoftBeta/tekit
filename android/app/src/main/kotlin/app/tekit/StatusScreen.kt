@@ -24,7 +24,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.tekit.activation.ActivationStep
 import app.tekit.protocol.Endpoints
 import app.tekit.ui.SettingsPage
 import app.tekit.ui.SettingsSection
@@ -162,10 +161,17 @@ private fun AutoActivationSummary(activation: ActivationState) {
                 },
             ),
         )
-        activation.message?.let { message ->
+        val message = when (val session = activation.session) {
+            ActivationSession.Idle -> null
+            is ActivationSession.Driving -> stringResource(session.step.messageRes())
+            ActivationSession.AwaitingDaemon -> stringResource(R.string.activation_waiting_eng)
+            ActivationSession.Done -> stringResource(R.string.activation_done)
+            is ActivationSession.Failed -> session.message
+        }
+        message?.let {
             Text(
-                text = message,
-                color = if (activation.step == ActivationStep.FAILED) {
+                text = it,
+                color = if (activation.session is ActivationSession.Failed) {
                     MaterialTheme.colorScheme.error
                 } else {
                     MaterialTheme.colorScheme.onSurface
@@ -193,12 +199,3 @@ private fun ManualStart(onCopy: () -> Unit, onOpenEngineerMode: () -> Unit) {
     }
 }
 
-private val ActivationState.running: Boolean
-    get() = waitingForDaemon || step in RUNNING_STEPS
-
-private val RUNNING_STEPS = setOf(
-    ActivationStep.OPENING_ENGINEER_MODE,
-    ActivationStep.DEBUG_LOG,
-    ActivationStep.ADB_SHELL,
-    ActivationStep.COMMAND,
-)

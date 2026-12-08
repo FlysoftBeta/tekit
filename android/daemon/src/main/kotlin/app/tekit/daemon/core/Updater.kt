@@ -20,14 +20,10 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.Base64
-import kotlin.system.exitProcess
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -35,12 +31,15 @@ import kotlinx.coroutines.sync.withLock
 /**
  * Teksystemd-side self update; the state machine and its crash windows are specified in
  * `docs/upgrade.md`. The App streams the four files of the new `current/` into `staging/current`;
- * this class validates them, exchanges `staging/current` with `current` in one step, launches the
- * new release's `teksystemd` and exits. The new release installs its APK, re-asserts tekit's MDM
- * row and relaunches tekrootd; if the App install fails it exchanges `previous` back.
+ * [commit] validates them, exchanges `staging/current` with `current` in one step, answers the App
+ * and hands the instance over to the new release's `teksystemd`. The new release installs its APK,
+ * re-asserts tekit's MDM row and relaunches tekrootd; if the App install fails it exchanges
+ * `previous` back and hands over to it.
  *
  * Every phase is written to `state/update.json` before the step it names, so whichever release
- * starts next can tell from the phase plus the active `version.json` what has happened.
+ * starts next can tell from the phase plus the active `version.json` what has happened. Every
+ * switch of releases runs with the instance held exclusively ([SystemdLifecycle]) and ends in an
+ * acknowledged handover: a release that does not take the instance lock is switched back.
  */
 internal class Updater(
     private val scope: CoroutineScope,
@@ -50,37 +49,76 @@ internal class Updater(
     private val installer: OemInstaller,
     private val ownedApps: OwnedAppStore,
     private val display: DisplayDensity,
+    private val lifecycle: SystemdLifecycle,
 ) {
     private data class Progress(var received: Long, val total: Long)
 
+    /** The upload of one package into `staging/current`; it exists only while the phase is PREPARING. */
     private class Session(val versionCode: Int, val versionName: String) {
         val files = mutableMapOf<String, Progress>()
     }
 
     private val record = StateRecord(Endpoints.UPDATE_STATE_PATH, UpdateRecord.FORMAT, files)
     private val mutex = Mutex()
-    private var session: Session? = null
-    private val mutableStatus = MutableStateFlow(idle())
-    val status: StateFlow<UpdateStatus> = mutableStatus.asStateFlow()
 
+    /** Guarded by [mutex]. */
+    private var session: Session? = null
+
+    @Volatile
+    private var status: UpdateStatus = idle()
+
+    /**
+     * Picks the update up where the previous instance left it, once the user has unlocked. A switch
+     * in flight is resumed with the instance held exclusively.
+     */
     fun start() {
         scope.launch(Dispatchers.IO) {
-            try {
-                mutex.withLock {
-                    mutableStatus.value = record.read()?.status ?: idle()
-                    resume()
-                }
+            UserUnlock.awaitIndefinitely(system)
+            val persisted = try {
+                record.read()?.status ?: idle()
             } catch (failure: RpcException) {
-                Log.e(TAG, "could not resume the pending update: ${failure.describe()}", failure)
+                Log.e(TAG, "could not read the update state: ${failure.describe()}", failure)
+                return@launch
             }
-            if (mutableStatus.value.phase == UpdatePhase.ROLLED_BACK) watchLateInstall()
+            status = persisted
+            if (persisted.phase in RESUMED) {
+                val exclusive = try {
+                    lifecycle.exclusiveWhenFree("resuming the self-update", RESUME_WAIT_MS)
+                } catch (failure: RpcException) {
+                    Log.e(TAG, "could not resume the pending update: ${failure.describe()}", failure)
+                    return@launch
+                }
+                try {
+                    mutex.withLock { resume(exclusive) }
+                } catch (failure: RpcException) {
+                    Log.e(TAG, "could not resume the pending update: ${failure.describe()}", failure)
+                } finally {
+                    exclusive.release()
+                }
+            }
+            if (status.phase == UpdatePhase.ROLLED_BACK) watchLateInstall()
         }
+    }
+
+    /**
+     * A new deployment replaces whatever an earlier self-update left: staging, the parked previous
+     * release and the update record. tekboot calls it before it deploys and before [start].
+     */
+    suspend fun resetForDeployment() = mutex.withLock {
+        session = null
+        rootd.withClient { client ->
+            removeIfPresent(client, Endpoints.PREVIOUS_DIR)
+            removeIfPresent(client, Endpoints.STAGING_DIR)
+            client.mkdir(Endpoints.STAGING_DIR, DIRECTORY_MODE)
+            client.chmod(Endpoints.STAGING_DIR, DIRECTORY_MODE)
+        }
+        setStatus(UpdatePhase.IDLE, null, 0, "")
     }
 
     /** Opens a staging session; an unfinished earlier upload (the App gave up on it) is discarded. */
     suspend fun begin(params: UpdateBeginParams): UpdateStatus = mutex.withLock {
-        if (mutableStatus.value.phase in IN_FLIGHT) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "an update is being applied (${mutableStatus.value.phase})")
+        if (status.phase in IN_FLIGHT) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "an update is being applied (${status.phase})")
         }
         if (session != null) Log.w(TAG, "discarding an unfinished update upload")
         session = null
@@ -96,9 +134,9 @@ internal class Updater(
         }
         clearStaging()
         rootd.withClient { it.mkdir(STAGED_CURRENT, DIRECTORY_MODE) }
-        session = Session(params.versionCode, params.versionName)
         setStatus(UpdatePhase.PREPARING, null, params.versionCode, params.versionName)
-        mutableStatus.value
+        session = Session(params.versionCode, params.versionName)
+        status
     }
 
     suspend fun write(chunk: UpdateFileChunk): UpdateFileResult = mutex.withLock {
@@ -152,23 +190,68 @@ internal class Updater(
     }
 
     /**
-     * Validates the staged release and switches to it. A package that fails validation ends the
-     * session: staging is cleared and the status records why, so the App can start over.
+     * Validates the staged release, switches to it and answers with `restarting`; the handover to
+     * the new release follows the reply. A package that fails validation ends the session: staging
+     * is cleared and the status records why, so the App can start over.
      */
-    suspend fun commit(): UpdateStatus = mutex.withLock {
-        val active = session ?: throw RpcException(ErrorCode.BAD_REQUEST, "no update is being uploaded")
-        session = null
-        val manifest = try {
-            validateStaged(active)
-        } catch (failure: RpcException) {
-            clearStaging()
-            setStatus(UpdatePhase.FAILED, failure.message, active.versionCode, active.versionName)
+    suspend fun commit(): UpdateStatus {
+        val exclusive = lifecycle.exclusive("applying the self-update", SystemdLifecycle.USER_DRAIN_MS)
+        try {
+            mutex.withLock {
+                val active = session ?: throw RpcException(ErrorCode.BAD_REQUEST, "no update is being uploaded")
+                session = null
+                val manifest = try {
+                    validateStaged(active)
+                } catch (failure: RpcException) {
+                    clearStagingQuietly()
+                    setStatusAfterFailure(UpdatePhase.FAILED, failure.message, active.versionCode, active.versionName)
+                    throw failure
+                }
+                switchTo(manifest)
+            }
+        } catch (failure: Throwable) {
+            exclusive.release()
             throw failure
         }
-        switchTo(manifest)
+        val switched = status
+        scope.launch(Dispatchers.IO) {
+            try {
+                delay(SystemdLifecycle.REPLY_GRACE_MS)
+                val reason = exclusive.handOver(::launchCurrentRelease)
+                mutex.withLock { rollBackInPlace(switched, "the new release did not start: $reason") }
+            } catch (failure: RpcException) {
+                Log.e(TAG, "the handover to ${switched.versionCode} failed: ${failure.describe()}", failure)
+            } finally {
+                exclusive.release()
+            }
+        }
+        return switched
     }
 
-    fun currentStatus(): UpdateStatus = mutableStatus.value
+    fun currentStatus(): UpdateStatus = status
+
+    /**
+     * Drops an unfinished upload and its staged files. Teardown and the exit hooks call it; an
+     * upload never outlives this instance or a removal of tekit. A held [mutex] means a switch owns
+     * the update and there is no upload to drop.
+     */
+    suspend fun abandonUpload() {
+        if (!mutex.tryLock()) return
+        try {
+            if (session == null && status.phase != UpdatePhase.PREPARING) return
+            session = null
+            Log.i(TAG, "abandoning the unfinished update upload")
+            try {
+                clearStaging()
+                setStatus(UpdatePhase.IDLE, null, 0, "")
+            } catch (failure: RpcException) {
+                Log.w(TAG, "could not clear the abandoned upload: ${failure.describe()}")
+                status = idle()
+            }
+        } finally {
+            mutex.unlock()
+        }
+    }
 
     // ----------------------------------------------------------------------------------------
     // Validation.
@@ -255,38 +338,57 @@ internal class Updater(
     }
 
     // ----------------------------------------------------------------------------------------
-    // Switch, install, rollback. Every step below runs under [mutex].
+    // Switch, install, rollback. Every step below runs under [mutex] with the instance exclusive.
 
     /**
-     * Exchanges `staging/current` with `current` in one step, keeps the old release as `previous`
-     * and hands over to the new release's `teksystemd`.
+     * Exchanges `staging/current` with `current`, keeps the old release as `previous` and records
+     * `restarting`. Whatever fails leaves `current/` holding this process's release and the reason
+     * in the status.
      */
-    private suspend fun switchTo(manifest: ReleaseManifest): Nothing {
+    private suspend fun switchTo(manifest: ReleaseManifest) {
+        val running = Release.manifest()
+            ?: throw RpcException(ErrorCode.INTERNAL, "${Endpoints.CURRENT_DIR}/version.json is missing")
         setStatus(UpdatePhase.SWITCHING, null, manifest.versionCode, manifest.versionName)
         try {
             rootd.withClient { removeIfPresent(it, Endpoints.PREVIOUS_DIR) }
             exchangeIntoCurrent(STAGED_CURRENT, manifest)
         } catch (failure: RpcException) {
-            clearStaging()
-            setStatus(UpdatePhase.FAILED, "could not switch releases: ${failure.describe()}", manifest.versionCode, manifest.versionName)
+            clearStagingQuietly()
+            setStatusAfterFailure(
+                UpdatePhase.FAILED,
+                "could not switch releases: ${failure.describe()}",
+                manifest.versionCode,
+                manifest.versionName,
+            )
             throw failure
         }
-        keepPrevious()
-        setStatus(UpdatePhase.RESTARTING, null, manifest.versionCode, manifest.versionName)
         try {
-            launchCurrentRelease()
+            keepPrevious()
+            setStatus(UpdatePhase.RESTARTING, null, manifest.versionCode, manifest.versionName)
         } catch (failure: RpcException) {
-            rollback(mutableStatus.value, "could not start the new release: ${failure.describe()}", restart = false)
+            // Without a parked previous release (or a record of the switch) there is no way back
+            // after the handover, so this process's release goes back into current/.
+            val detail = "could not prepare the handover: ${failure.describe()}"
+            val parked = if (Release.manifestAt(Endpoints.PREVIOUS_DIR) == running) Endpoints.PREVIOUS_DIR else STAGED_CURRENT
+            try {
+                exchangeIntoCurrent(parked, running)
+                clearStagingQuietly()
+                setStatusAfterFailure(UpdatePhase.FAILED, detail, manifest.versionCode, manifest.versionName)
+            } catch (back: RpcException) {
+                setStatusAfterFailure(
+                    UpdatePhase.FAILED,
+                    "$detail; could not switch back: ${back.describe()}",
+                    manifest.versionCode,
+                    manifest.versionName,
+                )
+            }
             throw failure
         }
-        Log.i(TAG, "switched to ${manifest.versionCode}/${manifest.versionName}; handing over")
-        delay(RESTART_DELAY_MS)
-        exitProcess(0)
     }
 
     /** What the next release finds in `update.json`, decided against the active `version.json`. */
-    private suspend fun resume() {
-        val persisted = mutableStatus.value
+    private suspend fun resume(exclusive: SystemdLifecycle.Exclusive) {
+        val persisted = status
         val active = Release.manifest()?.versionCode
         when (persisted.phase) {
             UpdatePhase.PREPARING -> {
@@ -296,7 +398,7 @@ internal class Updater(
             UpdatePhase.SWITCHING, UpdatePhase.RESTARTING, UpdatePhase.INSTALLING_APP ->
                 if (active == persisted.versionCode) {
                     keepPrevious()
-                    installCurrentApp(persisted)
+                    installCurrentApp(persisted, exclusive)
                 } else {
                     clearStaging()
                     setStatus(
@@ -308,7 +410,7 @@ internal class Updater(
                 }
             UpdatePhase.ROLLING_BACK ->
                 if (active == persisted.versionCode) {
-                    rollback(persisted, persisted.detail ?: "rollback interrupted", restart = true)
+                    rollBackAndHandOver(persisted, persisted.detail ?: "rollback interrupted", exclusive)
                 } else {
                     setStatus(UpdatePhase.ROLLED_BACK, persisted.detail, persisted.versionCode, persisted.versionName)
                 }
@@ -318,11 +420,10 @@ internal class Updater(
 
     /**
      * Installs the release's APK unless a newer App is already installed. A same-version update
-     * reinstalls too and waits for the install time to move. If that reinstall fails, the App
-     * still runs the target version, so the update completes with the failure in its detail
-     * instead of rolling back.
+     * reinstalls too. If that reinstall fails, the App still runs the target version, so the update
+     * completes with the failure in its detail instead of rolling back.
      */
-    private suspend fun installCurrentApp(target: UpdateStatus) {
+    private suspend fun installCurrentApp(target: UpdateStatus, exclusive: SystemdLifecycle.Exclusive) {
         setStatus(UpdatePhase.INSTALLING_APP, null, target.versionCode, target.versionName)
         val before = installedPackage()
         var installProblem: String? = null
@@ -337,7 +438,7 @@ internal class Updater(
             } catch (failure: RpcException) {
                 val message = failure.describe()
                 if (installedVersionCode() < target.versionCode) {
-                    rollback(target, message, restart = true)
+                    rollBackAndHandOver(target, message, exclusive)
                     return
                 }
                 if (before?.versionCode == target.versionCode) {
@@ -349,7 +450,11 @@ internal class Updater(
             .takeIf { it.isNotEmpty() }
             ?.joinToString("; ")
         setStatus(UpdatePhase.COMPLETE, detail, target.versionCode, target.versionName)
-        system.startApp()
+        try {
+            system.startApp()
+        } catch (failure: RpcException) {
+            Log.w(TAG, "could not start the App after the update: ${failure.describe()}")
+        }
     }
 
     /**
@@ -377,11 +482,38 @@ internal class Updater(
     }
 
     /**
-     * Exchanges `previous` (the release before [target]) back into `current`; the failed release
-     * stays in `previous` so a late App install can still switch forward to it. [restart] hands
-     * over to the restored release; false when this process already runs it.
+     * This process runs the release the switch left behind and the new one did not start: exchange
+     * `previous` (this process's release) back into `current`. The failed release stays in
+     * `previous`.
      */
-    private suspend fun rollback(target: UpdateStatus, detail: String, restart: Boolean) {
+    private suspend fun rollBackInPlace(target: UpdateStatus, detail: String) {
+        Log.e(TAG, "rolling ${target.versionCode} back: $detail")
+        val restored = Release.manifestAt(Endpoints.PREVIOUS_DIR)
+        if (restored == null) {
+            setStatusAfterFailure(UpdatePhase.FAILED, "$detail; there is no previous release", target.versionCode, target.versionName)
+            return
+        }
+        try {
+            setStatus(UpdatePhase.ROLLING_BACK, detail, target.versionCode, target.versionName)
+            exchangeIntoCurrent(Endpoints.PREVIOUS_DIR, restored)
+            setStatus(UpdatePhase.ROLLED_BACK, detail, target.versionCode, target.versionName)
+        } catch (failure: RpcException) {
+            setStatusAfterFailure(
+                UpdatePhase.FAILED,
+                "$detail; rollback failed: ${failure.describe()}",
+                target.versionCode,
+                target.versionName,
+            )
+        }
+    }
+
+    /**
+     * The App install of [target] failed: exchange `previous` (the release before [target]) back into
+     * `current` and hand over to it. The failed release stays in `previous` so a late App install
+     * can still switch forward to it. If the restored release does not start, this release goes
+     * back into `current/` and keeps running.
+     */
+    private suspend fun rollBackAndHandOver(target: UpdateStatus, detail: String, exclusive: SystemdLifecycle.Exclusive) {
         Log.e(TAG, "rolling ${target.versionCode} back: $detail")
         val restored = Release.manifestAt(Endpoints.PREVIOUS_DIR)
         if (restored == null) {
@@ -392,7 +524,7 @@ internal class Updater(
         try {
             exchangeIntoCurrent(Endpoints.PREVIOUS_DIR, restored)
         } catch (failure: RpcException) {
-            setStatus(
+            setStatusAfterFailure(
                 UpdatePhase.FAILED,
                 "$detail; rollback failed: ${failure.describe()}",
                 target.versionCode,
@@ -401,10 +533,27 @@ internal class Updater(
             return
         }
         setStatus(UpdatePhase.ROLLED_BACK, detail, target.versionCode, target.versionName)
-        if (!restart) return
-        launchCurrentRelease()
-        delay(RESTART_DELAY_MS)
-        exitProcess(0)
+        val reason = exclusive.handOver(::launchCurrentRelease)
+        switchBackAfterFailedStart(target, "$detail; the restored release did not start: $reason")
+    }
+
+    /**
+     * The release this process handed over to did not start. This process's release sits in
+     * `previous`; it goes back into `current/`, and the update ends as failed.
+     */
+    private suspend fun switchBackAfterFailedStart(target: UpdateStatus, detail: String) {
+        val own = Release.manifestAt(Endpoints.PREVIOUS_DIR)
+        try {
+            if (own != null) exchangeIntoCurrent(Endpoints.PREVIOUS_DIR, own)
+            setStatusAfterFailure(UpdatePhase.FAILED, detail, target.versionCode, target.versionName)
+        } catch (failure: RpcException) {
+            setStatusAfterFailure(
+                UpdatePhase.FAILED,
+                "$detail; could not switch back: ${failure.describe()}",
+                target.versionCode,
+                target.versionName,
+            )
+        }
     }
 
     /**
@@ -413,7 +562,7 @@ internal class Updater(
      */
     private suspend fun watchLateInstall() {
         while (true) {
-            val rolledBack = mutableStatus.value
+            val rolledBack = status
             if (rolledBack.phase != UpdatePhase.ROLLED_BACK) return
             if (System.currentTimeMillis() - rolledBack.updatedAt > LATE_INSTALL_WINDOW_MS) return
             // After a same-version rollback the installed App already reports the target version,
@@ -421,10 +570,19 @@ internal class Updater(
             val active = Release.manifest()?.versionCode ?: return
             if (active >= rolledBack.versionCode) return
             if (installedVersionCode() >= rolledBack.versionCode) {
+                val exclusive = try {
+                    lifecycle.exclusive("switching to the late-installed release", SystemdLifecycle.USER_DRAIN_MS)
+                } catch (failure: RpcException) {
+                    Log.i(TAG, "postponing the switch forward: ${failure.describe()}")
+                    delay(LATE_INSTALL_POLL_MS)
+                    continue
+                }
                 try {
-                    mutex.withLock { switchForward(rolledBack) }
+                    mutex.withLock { switchForward(rolledBack, exclusive) }
                 } catch (failure: RpcException) {
                     Log.e(TAG, "could not switch forward after a late install: ${failure.describe()}", failure)
+                } finally {
+                    exclusive.release()
                 }
                 return
             }
@@ -432,17 +590,16 @@ internal class Updater(
         }
     }
 
-    private suspend fun switchForward(target: UpdateStatus) {
-        if (mutableStatus.value != target) return
+    private suspend fun switchForward(target: UpdateStatus, exclusive: SystemdLifecycle.Exclusive) {
+        if (status != target) return
         val parked = Release.manifestAt(Endpoints.PREVIOUS_DIR)
         if (parked == null || parked.versionCode != target.versionCode) return
         Log.i(TAG, "the App reached ${target.versionCode} after the rollback; switching forward")
         setStatus(UpdatePhase.SWITCHING, null, target.versionCode, target.versionName)
         exchangeIntoCurrent(Endpoints.PREVIOUS_DIR, parked)
         setStatus(UpdatePhase.RESTARTING, null, target.versionCode, target.versionName)
-        launchCurrentRelease()
-        delay(RESTART_DELAY_MS)
-        exitProcess(0)
+        val reason = exclusive.handOver(::launchCurrentRelease)
+        switchBackAfterFailedStart(target, "the switch forward to ${target.versionCode} did not start: $reason")
     }
 
     /**
@@ -490,6 +647,14 @@ internal class Updater(
         rootd.withClient { it.rename(STAGED_CURRENT, Endpoints.PREVIOUS_DIR) }
     }
 
+    private suspend fun clearStagingQuietly() {
+        try {
+            clearStaging()
+        } catch (failure: RpcException) {
+            Log.w(TAG, "could not clear ${Endpoints.STAGING_DIR}: ${failure.describe()}")
+        }
+    }
+
     /** Leaves an empty `staging/`; the directory is written through tekfiled. */
     private suspend fun clearStaging() {
         rootd.withClient { client ->
@@ -533,15 +698,22 @@ internal class Updater(
 
     /** Persists the phase before the caller acts on it; a status that cannot be written stops the update. */
     private fun setStatus(phase: UpdatePhase, detail: String?, versionCode: Int, versionName: String) {
-        val status = UpdateStatus(
-            phase = phase,
-            detail = detail,
-            versionCode = versionCode,
-            versionName = versionName,
-            updatedAt = System.currentTimeMillis(),
-        )
-        record.write(UpdateRecord(status = status))
-        mutableStatus.value = status
+        val next = UpdateStatus(phase, detail, versionCode, versionName, System.currentTimeMillis())
+        record.write(UpdateRecord(status = next))
+        status = next
+    }
+
+    /**
+     * Records the end of a failed step. The App learns the outcome even when the record cannot be
+     * written; the next start then decides from the phase on disk and the active release.
+     */
+    private fun setStatusAfterFailure(phase: UpdatePhase, detail: String?, versionCode: Int, versionName: String) {
+        try {
+            setStatus(phase, detail, versionCode, versionName)
+        } catch (failure: RpcException) {
+            Log.e(TAG, "could not record $phase: ${failure.describe()}", failure)
+            status = UpdateStatus(phase, detail, versionCode, versionName, System.currentTimeMillis())
+        }
     }
 
     private fun idle(): UpdateStatus = UpdateStatus(UpdatePhase.IDLE, null, 0, "", System.currentTimeMillis())
@@ -553,11 +725,18 @@ internal class Updater(
         val INSTALL_TIMEOUT = 10.minutes
         const val LATE_INSTALL_WINDOW_MS = 10 * 60_000L
         const val LATE_INSTALL_POLL_MS = 5_000L
-        const val RESTART_DELAY_MS = 500L
         const val DIRECTORY_MODE = 0x1FF
         const val FILE_MODE = 0x1A4
         const val EXECUTABLE_MODE = 0x1ED
         val ALLOWED_FILES = setOf("tekit.apk", "tekrootd", "teksystemd", "version.json")
+        const val RESUME_WAIT_MS = 60_000L
+        val RESUMED = setOf(
+            UpdatePhase.PREPARING,
+            UpdatePhase.SWITCHING,
+            UpdatePhase.RESTARTING,
+            UpdatePhase.INSTALLING_APP,
+            UpdatePhase.ROLLING_BACK,
+        )
         val IN_FLIGHT = setOf(
             UpdatePhase.SWITCHING,
             UpdatePhase.RESTARTING,

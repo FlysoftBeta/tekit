@@ -15,7 +15,6 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
-import app.tekit.vpn.PendingInstalls
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -98,7 +97,6 @@ internal data class AppListUiState(
  */
 internal class AppListViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application
-    private val repository = ProductRepository(application)
     private val network = NetworkRepository(application)
     private val localApks = LocalApkStager(application)
     private val mutableState = MutableStateFlow(AppListUiState())
@@ -106,7 +104,6 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
 
     private val reloadMutex = Mutex()
     private var installed: Map<String, AppItem> = emptyMap()
-    private var managed: Set<String> = emptySet()
 
     init {
         viewModelScope.launch {
@@ -114,6 +111,9 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
                 .map { it?.managedApps.orEmpty().toSet() }
                 .distinctUntilChanged()
                 .collect { reload() }
+        }
+        viewModelScope.launch {
+            ManagedApps.busy.collect { busy -> mutableState.update { it.copy(busy = busy) } }
         }
     }
 
@@ -168,22 +168,9 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
             it.copy(local = LocalInstallState.Installing(apk, confirm.installed), action = ActionState.Running)
         }
         viewModelScope.launch {
-            var busy: String? = null
+            val previous = installed[apk.packageName]?.takeIf { apk.packageName in managed() }
             val result = try {
-                if (apk.packageName in mutableState.value.busy) {
-                    throw RpcException(ErrorCode.UNAVAILABLE, app.getString(R.string.apps_local_busy, apk.name))
-                }
-                busy = apk.packageName
-                mutableState.update { it.copy(busy = it.busy + apk.packageName) }
-                val previous = installed[apk.packageName]?.takeIf { apk.packageName in managed }
-                ProductRuntime.addMdmScope(apk.packageName)
-                PendingInstalls.add(apk.packageName)
-                try {
-                    repository.install(apk, splits, previous?.name)
-                    addManaged(apk.packageName)
-                } finally {
-                    PendingInstalls.remove(apk.packageName)
-                }
+                ManagedApps.install(apk, splits, previous?.name) { localApks.discard(apk) }
                 ActionState.Succeeded(
                     app.getString(
                         if (confirm.installed == null) R.string.apps_installed else R.string.apps_updated,
@@ -192,9 +179,6 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
                 )
             } catch (failure: RpcException) {
                 ActionState.Failed(failure.toError())
-            } finally {
-                busy?.let { packageName -> mutableState.update { it.copy(busy = it.busy - packageName) } }
-                withContext(Dispatchers.IO) { localApks.discard(apk) }
             }
             mutableState.update { it.copy(action = result, local = LocalInstallState.Idle) }
             reload()
@@ -216,19 +200,13 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
     fun uninstall(item: AppItem) {
         if (item.packageName in mutableState.value.busy) return
         if (!SystemdConnection.state.value.connected) return
-        mutableState.update {
-            it.copy(busy = it.busy + item.packageName, action = ActionState.Running)
-        }
+        mutableState.update { it.copy(action = ActionState.Running) }
         viewModelScope.launch {
             val result = try {
-                repository.remove(item.packageName)
-                removeManaged(item.packageName)
-                ProductRuntime.removeMdmScope(item.packageName)
+                ManagedApps.uninstall(item.packageName)
                 ActionState.Succeeded(app.getString(R.string.apps_uninstalled, item.name))
             } catch (failure: RpcException) {
                 ActionState.Failed(failure.toError())
-            } finally {
-                mutableState.update { it.copy(busy = it.busy - item.packageName) }
             }
             mutableState.update { it.copy(action = result) }
             reload()
@@ -309,7 +287,7 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
     private suspend fun apply(selected: List<AppListChangeKey>) {
         mutableState.update { it.copy(update = AppListUpdateState.Applying) }
         val update = try {
-            val result = network.applyAppList(selected)
+            val result = ManagedApps.applyAppList(selected)
             AppListUpdateState.Done(
                 app.getString(
                     R.string.apps_update_list_synced,
@@ -331,14 +309,11 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
 
     private suspend fun reloadLocalState() = reloadMutex.withLock {
         mutableState.update { it.copy(managedError = null) }
-        managed = ProductRuntime.state.value?.managedApps.orEmpty().toSet()
-        val scan = scanInstalled(managed)
+        val scan = scanInstalled(managed())
         installed = scan.installed
         if (scan.absent.isNotEmpty()) {
-            val remaining = managed - scan.absent
             try {
-                ProductRuntime.updateManagedApps(remaining.toList())
-                managed = remaining
+                ManagedApps.dropAbsent(scan.absent)
             } catch (failure: RpcException) {
                 val error = RpcError(failure.code, app.getString(R.string.apps_managed_write_failed, failure.message))
                 mutableState.update { it.copy(managedError = error) }
@@ -346,17 +321,8 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
-    private suspend fun addManaged(packageName: String) {
-        val updated = managed + packageName
-        ProductRuntime.updateManagedApps(updated.toList())
-        managed = updated
-    }
-
-    private suspend fun removeManaged(packageName: String) {
-        val updated = managed - packageName
-        ProductRuntime.updateManagedApps(updated.toList())
-        managed = updated
-    }
+    /** The managed set as the App state holds it now; [ManagedApps] is its only writer. */
+    private fun managed(): Set<String> = ProductRuntime.state.value?.managedApps.orEmpty().toSet()
 
     private data class InstalledScan(
         val installed: Map<String, AppItem>,
@@ -373,7 +339,7 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         val packageManager = app.packageManager
         val found = LinkedHashMap<String, AppItem>()
         val absent = linkedSetOf<String>()
-        val busy = mutableState.value.busy
+        val busy = ManagedApps.busy.value
         for (packageName in packages) {
             val previous = installed[packageName]
             if (packageName in busy) {
@@ -424,9 +390,12 @@ internal class AppListViewModel(application: Application) : AndroidViewModel(app
         )
     }
 
-    private fun sortedItems(): List<AppItem> = installed.values
-        .filter { it.packageName in managed && it.packageName != Endpoints.APP_PACKAGE }
-        .sortedWith(compareBy({ it.name.lowercase() }, { it.packageName }))
+    private fun sortedItems(): List<AppItem> {
+        val managed = managed()
+        return installed.values
+            .filter { it.packageName in managed && it.packageName != Endpoints.APP_PACKAGE }
+            .sortedWith(compareBy({ it.name.lowercase() }, { it.packageName }))
+    }
 
     private companion object {
         const val TAG = "AppList"
