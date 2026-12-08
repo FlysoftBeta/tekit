@@ -34,8 +34,8 @@ android {
         applicationId = "app.tekit"
         minSdk = 28
         targetSdk = 37
-        versionCode = 48
-        versionName = "1.1.1"
+        versionCode = 49
+        versionName = "1.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "MDM_SDK_APP_ID", "\"$mdmSdkAppId\"")
         buildConfigField("String", "MDM_SDK_APP_SECRET", "\"$mdmSdkAppSecret\"")
