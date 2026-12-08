@@ -23,7 +23,7 @@ import kotlin.concurrent.thread
  * the lock until that release holds it. A release that never takes it is rolled back by the holder,
  * which takes the lock again.
  */
-internal class SystemdLock private constructor(socket: LocalServerSocket) {
+internal class SystemdLock private constructor(socket: LocalServerSocket) : SystemdLifecycle.InstanceLock {
     private sealed interface State {
         class Held(val socket: LocalServerSocket) : State
 
@@ -39,7 +39,7 @@ internal class SystemdLock private constructor(socket: LocalServerSocket) {
     private var onYield: () -> Unit = {}
 
     /** Serves yield requests and probes while the lock is held; [onYield] runs on the lock thread. */
-    fun serve(onYield: () -> Unit) {
+    override fun serve(onYield: () -> Unit) {
         this.onYield = onYield
         val held = synchronized(guard) { state as? State.Held } ?: return
         startServer(held)
@@ -49,7 +49,7 @@ internal class SystemdLock private constructor(socket: LocalServerSocket) {
      * Gives the lock up so another instance can take it. A thread blocked in accept keeps the socket
      * bound, so the socket is shut down first to wake it.
      */
-    fun release() {
+    override fun release() {
         val held = synchronized(guard) {
             val current = state as? State.Held ?: return
             state = State.Released
@@ -67,13 +67,19 @@ internal class SystemdLock private constructor(socket: LocalServerSocket) {
         }
     }
 
-    /** Takes the lock back after [release]; false when another instance holds it by then. */
-    fun reacquire(timeoutMs: Long): Boolean {
+    override fun reacquire(timeoutMs: Long): Boolean {
         val socket = ProcessLock.acquire(Endpoints.SYSTEMD_LOCK_NAME, timeoutMs) ?: return false
         val held = State.Held(socket)
         synchronized(guard) { state = held }
         startServer(held)
         return true
+    }
+
+    override fun isHeldElsewhere(): Boolean = try {
+        LocalSocket().use { it.connect(address()) }
+        true
+    } catch (failure: IOException) {
+        false
     }
 
     private fun startServer(held: State.Held) {
@@ -135,14 +141,6 @@ internal class SystemdLock private constructor(socket: LocalServerSocket) {
             Log.i(TAG, "a teksystemd instance is running; asking it to yield")
             requestYield()
             return ProcessLock.acquire(Endpoints.SYSTEMD_LOCK_NAME, TAKEOVER_TIMEOUT_MS)?.let(::SystemdLock)
-        }
-
-        /** Whether some process holds the lock; only meaningful while this process does not. */
-        fun isHeldElsewhere(): Boolean = try {
-            LocalSocket().use { it.connect(address()) }
-            true
-        } catch (failure: IOException) {
-            false
         }
 
         private fun requestYield() {

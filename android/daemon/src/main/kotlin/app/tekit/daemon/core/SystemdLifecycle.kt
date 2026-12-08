@@ -24,8 +24,22 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 internal class SystemdLifecycle(
     private val scope: CoroutineScope,
-    private val lock: SystemdLock,
+    private val lock: InstanceLock,
 ) {
+    /** The instance lock as the lifecycle uses it; [SystemdLock] is the process-wide one. */
+    interface InstanceLock {
+        /** Serves yield requests while held; [onYield] runs when a new deployment asks. */
+        fun serve(onYield: () -> Unit)
+
+        fun release()
+
+        /** Takes the lock back after [release]; false when another instance holds it by then. */
+        fun reacquire(timeoutMs: Long): Boolean
+
+        /** Whether another process holds the lock; only meaningful after [release]. */
+        fun isHeldElsewhere(): Boolean
+    }
+
     private sealed interface State {
         data object Serving : State
 
@@ -243,7 +257,7 @@ internal class SystemdLifecycle(
         /** Null once another process took the lock and kept it; otherwise why not. */
         private suspend fun awaitSuccessor(): String? {
             val deadline = System.currentTimeMillis() + HANDOVER_TIMEOUT_MS
-            while (!SystemdLock.isHeldElsewhere()) {
+            while (!lock.isHeldElsewhere()) {
                 if (System.currentTimeMillis() >= deadline) {
                     return "the next release did not take the instance lock within ${HANDOVER_TIMEOUT_MS / 1000}s"
                 }
@@ -252,7 +266,7 @@ internal class SystemdLifecycle(
             val settled = System.currentTimeMillis() + HANDOVER_SETTLE_MS
             while (System.currentTimeMillis() < settled) {
                 delay(PROBE_MS)
-                if (!SystemdLock.isHeldElsewhere()) return "the next release exited right after it started"
+                if (!lock.isHeldElsewhere()) return "the next release exited right after it started"
             }
             return null
         }

@@ -36,6 +36,10 @@ android {
             version = "3.22.1"
         }
     }
+    testOptions {
+        // android.util.Log in the code under test answers nothing instead of throwing.
+        unitTests.isReturnDefaultValues = true
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
