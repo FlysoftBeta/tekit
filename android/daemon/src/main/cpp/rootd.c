@@ -2,7 +2,7 @@
  * tekrootd: the fixed root anchor. It owns the abstract control socket, forks the file helper
  * tekfiled (uid 2000) and the packaged database helpers (one per package UID), and forwards opaque
  * length-prefixed frames between the controller and those helpers. It runs no system command and
- * contains no Android permission logic; only SHUTDOWN or SIGTERM end its life.
+ * contains no Android permission logic; only SHUTDOWN, SIGTERM or 60 s without a controller end its life.
  */
 #define _GNU_SOURCE 1
 
@@ -65,6 +65,8 @@ static tk_pending g_pending;
 static int g_controller = -1;
 static int g_listener = -1;
 static int g_shutdown = 0;
+/* When the controller was last present, or when tekrootd started while there is none. */
+static int64_t g_controller_seen_ms;
 static volatile sig_atomic_t g_terminate = 0;
 
 static void log_message(const char *format, ...) {
@@ -1105,10 +1107,17 @@ int rootd_main(const char *token) {
     }
     g_listener = listener;
     log_message("listening for controllers");
+    g_controller_seen_ms = now_ms();
 
     while (!g_shutdown && !g_terminate) {
         reap_children();
         int timeout = TKU_REAP_INTERVAL_MS;
+        if (g_controller >= 0 || g_pending.fd >= 0) {
+            g_controller_seen_ms = now_ms();
+        } else if (now_ms() - g_controller_seen_ms >= TK_NO_CONTROLLER_EXIT_MS) {
+            log_message("no controller for %d ms; exiting", TK_NO_CONTROLLER_EXIT_MS);
+            break;
+        }
         struct pollfd fds[3];
         nfds_t count = 0;
         int controller_index = -1;

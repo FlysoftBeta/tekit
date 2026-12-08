@@ -130,7 +130,7 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
   - “助手”：打开 `AssistantActivity`（最近任务与应用抽屉）。
 - **激活**
   - “允许自动激活”复选框：保存为 `AppConfig.autoActivation`（默认 `true`）。关闭后 `ActivationMonitor` 不再自动驱动工程模式，状态页的“激活”按钮仍可手动使用；见 [激活链路](assistant.md#app-侧自动激活策略)。
-  - “停止 Daemon”（Daemon 已连接时显示）：确认后调 `systemd.stop`。teksystemd 停掉权限守卫、回复后约 1 秒退出；tekrootd 不停，下次激活的 teksystemd 直接重连它。自更新进行中时 teksystemd 拒绝（`BAD_REQUEST`），错误留在对话框里。本进程连过 daemon，`ActivationMonitor` 不会自动重拉；App 进程重启后若“允许自动激活”开启，会重新自动激活。
+  - “停止 Daemon”（Daemon 已连接时显示）：确认后调 `systemd.stop`。teksystemd 停掉权限守卫、回复后约 1 秒先让 tekrootd 退出（失败只记日志）再退出。自更新进行中时 teksystemd 拒绝（`BAD_REQUEST`），错误留在对话框里。本进程连过 daemon，`ActivationMonitor` 不会自动重拉；App 进程重启后若“允许自动激活”开启，会重新自动激活。
 - **更新与卸载**
   - “当前版本”：versionName (versionCode)。
   - “安装更新包”（Daemon 已连接时显示）：用自写 FilePicker 选择 `tar.zst` 或其第一卷 `tar.zst.001`，App 内解包校验后分块上传给 teksystemd；更新进度显示在这一行。

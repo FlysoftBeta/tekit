@@ -26,6 +26,9 @@ internal object RootdProtocol {
      */
     const val REPLY_TIMEOUT_MS = 40_000L
 
+    /** tekrootd exits after this long without a controller; mirrors `TK_NO_CONTROLLER_EXIT_MS`. */
+    const val NO_CONTROLLER_EXIT_MS = 60_000L
+
     const val HELLO = 1
     const val HELLO_ACK = 2
     const val REQUEST = 3

@@ -120,6 +120,11 @@ int tk_get_blob(const uint8_t **cursor, size_t *remaining, const uint8_t **data,
  * RootdProtocol.REPLY_TIMEOUT_MS waits a little longer than their sum.
  */
 #define TK_OPEN_HELPER_TIMEOUT_MS 5000
+
+/* tekrootd exits once it has had no controller for this long (also counted from its start). It
+ * covers the controller handover of a self-update (lock wait of up to 20 s plus 3 s of stability)
+ * and the 45 s lock wait of a boot entrypoint. Mirrors RootdProtocol.NO_CONTROLLER_EXIT_MS. */
+#define TK_NO_CONTROLLER_EXIT_MS 60000
 #define TK_HELPER_TIMEOUT_MS 30000
 
 /* Read one length-prefixed frame: 1 on a frame, 0 when no frame started within timeout_ms (< 0:

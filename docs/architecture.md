@@ -12,7 +12,7 @@ tekit 是一个 Android 设备管理与玩机工具箱：Jetpack Compose App、�
 | `teksystemd` | `app_process`，uid 1000 | 由工程模式 shell 启动，启动后迁出工程模式 App 的进程 cgroup | 系统侧决策中心：所有 Android 权限操作、App 桥、OEM 登录态读取、部署（tekboot）、运行期（tekdaemon）、MDM 编排、应用列表落库、自更新、整体卸载（`systemd.teardown`）、按 App 请求退出（`systemd.stop`） |
 | `teksystemd` entry: `tekboot` | 同上 | 同上 | 部署期：网络校验、写 MDM、触发安装、启动 App、等待交接 |
 | `teksystemd` entry: `tekdaemon` | 同上 | 同上 | 运行期：无状态决策（状态在 App）、权限守卫、MDM/列表/更新服务 |
-| `tekrootd` | 静态 C，uid 0 | 由 teksystemd 经 `cmd_skt` 拉起，启动后迁出命令服务的进程 cgroup 并 `setsid()` 脱离其会话 | 唯一 root 锚点：长期驻留、控制 socket（只接受 uid 1000 的 teksystemd）、fork 子进程；**只做文件/DAC 工作** |
+| `tekrootd` | 静态 C，uid 0 | 由 teksystemd 经 `cmd_skt` 拉起，启动后迁出命令服务的进程 cgroup 并 `setsid()` 脱离其会话 | 唯一 root 锚点：有控制者时驻留，失去控制者（含启动后尚无控制者）60s 后退出，控制 socket（只接受 uid 1000 的 teksystemd）、fork 子进程；**只做文件/DAC 工作** |
 | `tekadbd` | `app_process`，uid 2000 | installer 用 `adb shell` 启动 | bootstrap 专用：用 Accessibility API（UiAutomation）驱动工程模式 UI，把 `teksystemd boot` 送进 Adb Shell |
 | `tekfiled` | 静态 C，uid 2000 | tekrootd fork | `/data/local/tmp/tekit` 下的文件操作（teksystemd 无权直接写） |
 | `tekmdmstored` | `tekrootd` 自身 fork+setuid，mdmstore UID | 同一静态二进制 `--priv 1 <uid>` | `mdm_store.db`：`APP_INFO`、`HIDE_APP_DB`（SQLite 直接链入 C） |
@@ -185,7 +185,7 @@ RPC 帧只携带 `code` 与 `message`，异常的 cause 链不会过线，所以
 
 `ErrorCode.transient`（`UNAVAILABLE`、`DISCONNECTED`、`TIMEOUT`）表示对端未就绪、忙或没有应答，同一请求稍后可能成功；只有幂等的请求才按它重试（App 连接后的配置采纳、USB 调试、显示基准、部署交接与 reconcile，teksystemd 的 tekrootd 重连）。
 
-teksystemd 与 tekrootd 之间同一时刻只有一个请求在线（tekrootd 本身串行处理）。tekrootd 保证每个请求在 `TK_OPEN_HELPER_TIMEOUT_MS + TK_HELPER_TIMEOUT_MS`（`proto.h`，5s + 30s）内回复，teksystemd 对每个请求从发出起等 `RootdProtocol.REPLY_TIMEOUT_MS`（40s）；超时说明 tekrootd 卡死，链路关闭，请求以 `TIMEOUT` 失败。tekrootd 只在两个请求之间接受新的控制者，所以重连时 HELLO 最多等一个请求的时长（40s + 2s）才判定监听中的 tekrootd 已死并拉起替换者；socket 上没有监听者时立即拉起。打开 helper 与经它转发请求用同一条链路，链路中途换掉时请求失败，不会转发到新链路上未打开的 helper。调用方被取消时请求仍在 tekrootd 里执行，下一个请求先等它的回复再发出。重新连上 tekrootd 即说明它已处理完之前的所有请求，所以结果未知的文件操作（如自更新的目录互换）在重连后按文件系统实际状态判断。两个 MDM 库的写入仍非原子；第二个失败返回 `IO_ERROR`，按包名的增量写入使其幂等。
+teksystemd 与 tekrootd 之间同一时刻只有一个请求在线（tekrootd 本身串行处理）。tekrootd 保证每个请求在 `TK_OPEN_HELPER_TIMEOUT_MS + TK_HELPER_TIMEOUT_MS`（`proto.h`，5s + 30s）内回复，teksystemd 对每个请求从发出起等 `RootdProtocol.REPLY_TIMEOUT_MS`（40s）；超时说明 tekrootd 卡死，链路关闭，请求以 `TIMEOUT` 失败。tekrootd 失去控制者后保留 `TK_NO_CONTROLLER_EXIT_MS`（`proto.h`，60s；`RootdProtocol.NO_CONTROLLER_EXIT_MS`）：这段时间内的重连直接接管，超时则按 SHUTDOWN 的路径退出（关闭 helper、释放抽象 socket）；该时长覆盖自更新交接（20s 拿锁 + 3s 稳定）与 tekboot 等锁（45s）。tekrootd 只在两个请求之间接受新的控制者，所以重连时 HELLO 最多等一个请求的时长（40s + 2s）才判定监听中的 tekrootd 已死并拉起替换者；socket 上没有监听者时立即拉起。打开 helper 与经它转发请求用同一条链路，链路中途换掉时请求失败，不会转发到新链路上未打开的 helper。调用方被取消时请求仍在 tekrootd 里执行，下一个请求先等它的回复再发出。重新连上 tekrootd 即说明它已处理完之前的所有请求，所以结果未知的文件操作（如自更新的目录互换）在重连后按文件系统实际状态判断。两个 MDM 库的写入仍非原子；第二个失败返回 `IO_ERROR`，按包名的增量写入使其幂等。
 
 ## 文档索引
 

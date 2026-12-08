@@ -23,7 +23,7 @@ tekrootd 的其他内容（请求帧、op、helper 帧）可以随 `TK_PROTOCOL_
 
 ## tekrootd 的让位规则
 
-tekrootd 比 teksystemd 活得久，自更新后仍在运行的是旧 release 的 tekrootd。规则如下：
+tekrootd 比 teksystemd 活得久，自更新后仍在运行的是旧 release 的 tekrootd；它在失去控制者 60s（`TK_NO_CONTROLLER_EXIT_MS`）后自行退出，所以交接中的新实例须在此时间内重连（自更新交接最多 20s 拿锁 + 3s 稳定，boot 入口等锁 45s）。`systemd.stop` 与整体卸载先 SHUTDOWN 再退出。规则如下：
 
 - tekrootd 先校验 HELLO 的对端 uid（只接受 1000）、token、pid/uid，再看协议版本。
 - 版本不同时，tekrootd 回 `UNAVAILABLE`（"exiting for the controller"）并退出，释放抽象 socket。

@@ -60,4 +60,12 @@ class RootdContractTest {
         val longest = define("TK_OPEN_HELPER_TIMEOUT_MS") + define("TK_HELPER_TIMEOUT_MS")
         assertTrue(RootdProtocol.REPLY_TIMEOUT_MS > longest)
     }
+
+    @Test
+    fun `the no-controller exit time matches proto h`() {
+        val header = File("src/main/cpp/proto.h").readText()
+        val value = Regex("""#define TK_NO_CONTROLLER_EXIT_MS (\d+)""").find(header)?.groupValues?.get(1)?.toLong()
+            ?: error("TK_NO_CONTROLLER_EXIT_MS is not defined in proto.h")
+        assertEquals(RootdProtocol.NO_CONTROLLER_EXIT_MS, value)
+    }
 }

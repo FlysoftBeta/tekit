@@ -24,7 +24,7 @@
 - `tek*d` 按权限级别划分；`teksystemd` 的职责按 entrypoint 划分：
   - `teksystemd`（Kotlin，`app_process`，uid 1000）：系统侧决策中心。entrypoint：`tekboot`（部署期，`app.tekit.daemon.boot.TekbootMain`）与 `tekdaemon`（运行期，`app.tekit.daemon.daemon.TekdaemonMain`）；两者共用 core。**所有 Android Permission 相关工作都在这里**（system Context + hidden API）：无障碍/AppOps/always-on VPN/assistant/广播（含 OEM silent install 通知）/启动 App/重启。`tekdaemon` 自己不持久化状态，App 是运行期状态的 source of truth。
   - `tekadbd`（Kotlin，`app_process`，uid 2000）：由 installer 用 `adb shell` 启动的 bootstrap 助手，用系统 `UiAutomation` 驱动工程模式 UI，把 `sh .../teksystemd boot` 送进 Adb Shell；与 App 激活共用 `android/activation` 的 `EngineerModeAutomator`。
-  - `tekrootd`（静态 C，uid 0，只依赖 CAP_SETUID）：由 teksystemd 经工程模式 `cmd_skt` 拉起，长期驻留、允许 teksystemd 重连；**只做文件/DAC 工作**：文件操作、fork/setuid 出 filed/MDM helper、转发 helper 帧。不调用任何 Android 系统服务，不执行 settings/appops/am/reboot。
+  - `tekrootd`（静态 C，uid 0，只依赖 CAP_SETUID）：由 teksystemd 经工程模式 `cmd_skt` 拉起，有控制者时驻留，失去控制者 60s 后退出；允许 teksystemd 在此期间重连；**只做文件/DAC 工作**：文件操作、fork/setuid 出 filed/MDM helper、转发 helper 帧。不调用任何 Android 系统服务，不执行 settings/appops/am/reboot。
   - `tekfiled`（静态 C，uid 2000）：`/data/local/tmp/tekit` 下的文件操作。
   - `tekmdmstored` / `tekmdmserviced`（native helper，分别对应两个 OEM MDM 包的 UID）：`tekrootd` fork 自身并 setuid，SQLite 直接链入 C，只操作自己包的数据库。
 - `state/` 只有部署状态（`deploy.json`，含 installer 的 deploy 种子与 status；交接完成后 deploy 段清空）、自更新临时状态（`update.json`）、通信凭据（`token`）与短命上传文件；**没有配置**。跨版本状态格式变化必须先备份到 `state/backup/`，可回滚；冻结契约、版本化记录的升级步骤与更新状态机见 [升级与迁移契约](docs/upgrade.md)，改动前先读。
