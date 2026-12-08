@@ -83,15 +83,17 @@ object SystemdConnection {
     private var current: Attachment? = null
     private var polling: Job? = null
 
-    fun attach(service: ISystemdService) {
-        val attachment = Attachment(service, attachCount.incrementAndGet())
+    fun attach(service: ISystemdService) = attach(service, PendingReplies())
+
+    internal fun attach(service: ISystemdService, replies: PendingReplies) {
+        val attachment = Attachment(service, attachCount.incrementAndGet(), replies)
         synchronized(lock) {
-            val previous = current
+            // The replaced attachment stays linked: its death must still fail the calls that wait on
+            // its instance. It no longer touches the state, which only follows `current`.
             current = null
             polling?.cancel()
             polling = null
             mutableState.value = disconnected
-            previous?.unlink()
             try {
                 attachment.binder.linkToDeath(attachment, 0)
             } catch (error: RemoteException) {
@@ -206,10 +208,9 @@ object SystemdConnection {
         is Frame.Failure -> throw RpcException.of(frame.error)
     }
 
-    private class Attachment(service: ISystemdService, instance: Long) : IBinder.DeathRecipient {
+    private class Attachment(service: ISystemdService, instance: Long, val replies: PendingReplies) : IBinder.DeathRecipient {
         val binder: IBinder = service.asBinder()
         val connection = Connection.Connected(service, instance)
-        val replies = PendingReplies()
 
         override fun binderDied() {
             replies.close()
@@ -220,14 +221,6 @@ object SystemdConnection {
                     polling = null
                     mutableState.value = disconnected
                 }
-            }
-        }
-
-        fun unlink() {
-            try {
-                binder.unlinkToDeath(this, 0)
-            } catch (_: IllegalArgumentException) {
-                // Already dead; nothing is registered any more.
             }
         }
     }
