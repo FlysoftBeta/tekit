@@ -27,7 +27,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -91,14 +90,14 @@ object ProductRuntime {
         scope.launch {
             loaded.await()
             SystemdConnection.state
-                .map { it.connected }
-                .distinctUntilChanged()
-                .collectLatest { connected -> if (connected) onConnected() }
+                .connectedInstances()
+                .collectLatest { instance -> if (instance != null) onConnected() }
         }
     }
 
     /**
-     * Runs on every connect and is cancelled by the next disconnect: adopts the deployment
+     * Runs for every teksystemd instance and is cancelled by the next disconnect or the next
+     * instance, which starts it over (the new instance has not seen the connect work): adopts the deployment
      * configuration if there is none, re-asserts USB debugging, adopts the display baseline and
      * runs the pending startup tasks, retrying each until it is settled.
      */

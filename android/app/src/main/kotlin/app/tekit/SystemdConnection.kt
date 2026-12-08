@@ -21,24 +21,42 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
+import java.util.concurrent.atomic.AtomicLong
 
 sealed interface Connection {
     data object Disconnected : Connection
-    data class Connected(val service: ISystemdService) : Connection
+
+    /**
+     * [instance] numbers the attach: every [SystemdConnection.attach] gets the next one, so a new
+     * teksystemd (self-update handover attaches before the old one exits) is a different connection
+     * even when the state never visibly passed through [Disconnected].
+     */
+    data class Connected(val service: ISystemdService, val instance: Long) : Connection
 }
 
 /** The Binder link to teksystemd plus the status snapshot its poll keeps fresh. */
 data class SystemdState(val connection: Connection, val status: SystemdStatus?) {
     val connected: Boolean get() = connection is Connection.Connected
 }
+
+/**
+ * The attach number of each connected teksystemd instance; null while disconnected. Consumers that
+ * redo work per connection collect this instead of [SystemdState.connected], which a handover
+ * from one instance to the next never changes.
+ */
+internal fun Flow<SystemdState>.connectedInstances(): Flow<Long?> =
+    map { (it.connection as? Connection.Connected)?.instance }.distinctUntilChanged()
 
 /**
  * teksystemd attaches its [ISystemdService] through [BridgeProvider]; the App can only talk to it
@@ -55,11 +73,12 @@ object SystemdConnection {
     val state: StateFlow<SystemdState> = mutableState.asStateFlow()
 
     private val lock = Any()
+    private val attachCount = AtomicLong()
     private var current: Attachment? = null
     private var polling: Job? = null
 
     fun attach(service: ISystemdService) {
-        val attachment = Attachment(service)
+        val attachment = Attachment(service, attachCount.incrementAndGet())
         synchronized(lock) {
             val previous = current
             current = null
@@ -132,9 +151,9 @@ object SystemdConnection {
         }
     }
 
-    private class Attachment(service: ISystemdService) : IBinder.DeathRecipient {
+    private class Attachment(service: ISystemdService, instance: Long) : IBinder.DeathRecipient {
         val binder: IBinder = service.asBinder()
-        val connection = Connection.Connected(service)
+        val connection = Connection.Connected(service, instance)
 
         override fun binderDied() {
             synchronized(lock) {

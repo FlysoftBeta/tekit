@@ -87,7 +87,7 @@ teksystemd 已连接时以它的 `systemd.permissions` 快照为准；未连接�
 
 启动 reconcile：App 每次启动、daemon 与 rootd 就绪后执行一次（见 [MDM](mdm.md#安装卸载与-reconcile)）。先处理 `installClaims`：已安装版本不低于 claim 的包直接加入 `managedApps`（安装迟到完成或回复丢失），开始超过 10 分钟的 claim 丢弃；剩下的 claim 是 teksystemd 里可能仍在执行的安装。然后调 `systemd.mdmReconcile(scope, managed)`，`scope` 不含剩下的 claim，把两库里 `scope` 内已不在 `managedApps` 的行删掉、重断言 tekit self，最后把 `mdmScope` 收敛为 `managedApps` ∪ 剩下的 claim。
 
-`ProductRuntime` 在每次连上 daemon 时执行一条流水线：没有配置时采纳部署配置 → 重断言 USB 调试 → 采纳显示密度基准 → 重试尚未完成的一次性任务（部署交接、启动 reconcile），每 5 秒一轮，直到全部完成；断开连接即取消，下次连上继续。
+`ProductRuntime` 对每个 teksystemd 实例执行一条流水线（`SystemdConnection` 给每次 attach 编一个递增的实例号，自更新交接时新实例在旧实例退出前 attach，即使连接状态没有出现断开也按新实例重跑）：没有配置时采纳部署配置 → 重断言 USB 调试 → 采纳显示密度基准 → 重试尚未完成的一次性任务（部署交接、启动 reconcile），每 5 秒一轮，直到全部完成；断开连接或出现新实例即取消并重新开始；一次性任务只在进程内做一次，换实例后继续未完成的部分。`DockController` 同样按实例刷新任务板。
 
 ## 桌面隐藏
 

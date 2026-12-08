@@ -39,7 +39,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -138,9 +137,8 @@ internal object DockController {
         // The first opening already finds everything loaded.
         scope.launch {
             SystemdConnection.state
-                .map { it.connected }
-                .distinctUntilChanged()
-                .collect { connected -> if (connected) refresh() }
+                .connectedInstances()
+                .collect { instance -> if (instance != null) refresh() }
         }
     }
 
