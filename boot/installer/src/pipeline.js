@@ -6,10 +6,11 @@
 // tekadbd (the shell-side bootstrap helper) and poll state/deploy.json until this run is
 // complete/failed.
 //
-// The installer never rewrites a running deployment. A device without a release gets the files in
-// current/ directly (no daemon exists yet). A device that has one gets them in incoming/ and the
-// record as state/deploy-seed.json: tekadbd adopts the seed under the deployment lock and tekboot
-// exchanges incoming/ into current/ once it holds the daemon instance.
+// The installer never rewrites a running deployment. A device without a release, or whose release
+// predates atomic deployment (see FIRST_ATOMIC_DEPLOY_VERSION_CODE), gets the files in current/
+// directly. A device with a newer release gets them in incoming/ and the record as
+// state/deploy-seed.json: tekadbd adopts the seed under the deployment lock and tekboot exchanges
+// incoming/ into current/ once it holds the daemon instance.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -35,6 +36,13 @@ const REMOTE_VERSION = `${REMOTE_CURRENT_DIR}/version.json`;
 const REMOTE_DEPLOY = `${REMOTE_STATE_DIR}/deploy.json`;
 const REMOTE_SEED = `${REMOTE_STATE_DIR}/deploy-seed.json`;
 const REMOTE_TOKEN = `${REMOTE_STATE_DIR}/token`;
+
+// versionCode of the first release whose tekboot adopts incoming/ and reads version 4 deploy
+// records. It must equal the versionCode of the first published release containing that change.
+// A device release below it would run its own old tekboot for the engineering-mode command, which
+// cannot use incoming/; deploying over such a device (a redeploy of an old device) writes
+// current/ directly instead.
+const FIRST_ATOMIC_DEPLOY_VERSION_CODE = 49;
 
 const DEPLOY_TIMEOUT_SEC = 1800;
 const ADB_WAIT_TIMEOUT_SEC = 120;
@@ -161,6 +169,31 @@ async function readRemoteFile(adb, remotePath) {
     }
     const text = result.stdout.trim();
     return text === '' ? null : text;
+}
+
+/**
+ * versionCode of the release on the device, or null when there is none or its version.json cannot
+ * be read as a manifest. An unreadable manifest marks an incomplete release (version.json is
+ * written last): nothing can be running from it, so it is replaced like a missing one.
+ */
+async function readDeviceVersionCode(adb) {
+    const text = await readRemoteFile(adb, REMOTE_VERSION);
+    if (text === null) return null;
+    let raw;
+    try {
+        raw = JSON.parse(text);
+    } catch {
+        return null;
+    }
+    const code = raw !== null && typeof raw === 'object' ? raw.versionCode : undefined;
+    return Number.isSafeInteger(code) && code > 0 ? code : null;
+}
+
+/** current/ is written directly unless the device runs a release that can exchange incoming/. */
+function releaseDirFor(deviceVersionCode) {
+    return deviceVersionCode !== null && deviceVersionCode >= FIRST_ATOMIC_DEPLOY_VERSION_CODE
+        ? REMOTE_INCOMING_DIR
+        : REMOTE_CURRENT_DIR;
 }
 
 /** The device token is reused when it survived a previous deployment. */
@@ -336,13 +369,18 @@ async function run(config, options = {}) {
         );
     }
 
-    // A device with a complete release has a daemon that may be running from it: leave it alone.
-    const releaseDir = (await readRemoteFile(adb, REMOTE_VERSION)) === null
-        ? REMOTE_CURRENT_DIR
-        : REMOTE_INCOMING_DIR;
-    logger(releaseDir === REMOTE_CURRENT_DIR
-        ? '设备没有 release，直接推送到 current/'
-        : '设备已有 release，推送到 incoming/，由 tekboot 在持有实例后切换');
+    // A release that supports atomic deployment may have a daemon running from current/: leave it
+    // alone. Older or missing releases are written in place; a daemon of an older release may be
+    // running from current/ and is not protected during the push.
+    const deviceVersionCode = await readDeviceVersionCode(adb);
+    const releaseDir = releaseDirFor(deviceVersionCode);
+    if (releaseDir === REMOTE_INCOMING_DIR) {
+        logger(`设备已有 release ${deviceVersionCode}，推送到 incoming/，由 tekboot 在持有实例后切换`);
+    } else if (deviceVersionCode === null) {
+        logger('设备没有可用 release，直接推送到 current/');
+    } else {
+        logger(`设备 release ${deviceVersionCode} 早于原子化部署（${FIRST_ATOMIC_DEPLOY_VERSION_CODE}），直接推送到 current/`);
+    }
     await prepareRemoteDir(adb, { releaseDir });
 
     const deviceToken = await readDeviceToken(adb);
@@ -413,6 +451,7 @@ async function run(config, options = {}) {
 }
 
 module.exports = {
+    FIRST_ATOMIC_DEPLOY_VERSION_CODE,
     ADB_WAIT_TIMEOUT_SEC,
     DEPLOY_POLL_INTERVAL_MS,
     DEPLOY_RECORD_VERSION,

@@ -82,7 +82,7 @@ network 的 mock 数据编译进 bundle，运行时不读 `data/`。
   current/     tekit.apk  tekrootd  teksystemd(脚本)  version.json   0755/0644
   staging/     incoming.tar.zst / next/...                            0777
   previous/    更新回滚用                                              0777
-  incoming/    已有 release 的设备上，installer 推送的新 release          0755
+  incoming/    versionCode ≥ 49 的 release 的设备上，installer 推送的新 release          0755
   state/       deploy-seed.json  deploy.json  update.json  token  backup/  0777
 ```
 
@@ -102,7 +102,7 @@ network 的 mock 数据编译进 bundle，运行时不读 `data/`。
   `state/token` 为 32 位 hex，installer 只在设备没有合法 token 时写入。
 - installer 流程：wait-for-device → 设备信息 → 解压并校验 `<data>/installer/update.tar.zst`（严格四文件、
   version.json、APK md5、teksystemd 脚本、rootd ELF 架构与设备 ABI 匹配）→ 建目录（已有
-  `deploy.json` 先备份到 `state/backup/installer-<ts>/`）→ 每个文件先 `rm -f` 再 push 四文件（设备没有 release 时到
+  `deploy.json` 先备份到 `state/backup/installer-<ts>/`）→ 每个文件先 `rm -f` 再 push 四文件（设备没有 release、release 不完整或 versionCode 小于 49 时到
   `current/`，否则到新建的 `incoming/`，由 tekboot 持实例后与 `current/` 交换）、缺失时的 `state/token`、
   `state/deploy-seed.json`（phase=starting，带 `deployId`）→ `adb shell` 用推送上来的 APK 以 `app_process` 启动 tekadbd →
   每 1s 轮询 `state/deploy.json`（只认本次 `deployId`）：`launching/booting/network_checked/mdm_written/installing/app_installed` 继续，

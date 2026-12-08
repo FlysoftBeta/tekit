@@ -80,7 +80,7 @@ tekrootd 比 teksystemd 活得久，自更新后仍在运行的是旧 release �
 - 每次切换（提交、恢复、回滚、切回）都独占 teksystemd 实例（见 [系统架构](architecture.md#teksystemd-实例生命周期)）：`updateCommit` 最多等 5s 让运行中的写操作结束，等不到就返回 `UNAVAILABLE`，什么都不做；独占期间 App 的写操作返回 `UNAVAILABLE`。切换期间新部署的让位请求等不到切换结束（30s）时，实例跳过退出钩子直接退出，被打断的切换按 `update.json` 的崩溃恢复继续。
 - 互换之后、交接之前，保存 `previous` 或写 `restarting` 失败时，把本进程的 release 换回 `current` 并记 `failed`：没有 `previous` 就无法在交接失败后回滚。
 - `update.json` 在用户解锁后才读入。`Updater` 的内存状态是密封类型：`Loading`（未读入）、`Unreadable`（读失败）、`Loaded`（缓存磁盘记录的 `UpdateStatus`，`preparing` 时附带上传会话）；磁盘上的阶段是唯一真相，内存只缓存它。读入完成前 `updateStatus`/`updateBegin`/`updateWrite`/`updateCommit` 返回 `UNAVAILABLE`（暂时不可用，App 继续轮询），`systemd.status` 的 `update` 字段为 `null`；读失败时这些调用返回读取失败的错误码。读入后的状态发布与恢复在同一次持有互斥内完成，恢复期间到达的 `updateBegin`/`updateWrite`/`updateCommit` 等恢复结束；`updateStatus` 返回记录里的阶段。
-- 部署切换 `current/` 与自更新用同一原语：installer 把新 release 推到 `incoming/`，tekboot 持有实例后经 tekrootd 对 `incoming/` 与 `current/` 做 `RENAME_EXCHANGE`，所以部署也不会让 `current/` 处于半新半旧（见 [引导安装](bootstrap.md#原子化部署)）。
+- 部署切换 `current/` 与自更新用同一原语：installer 把新 release 推到 `incoming/`，tekboot 持有实例后经 tekrootd 对 `incoming/` 与 `current/` 做 `RENAME_EXCHANGE`，所以部署也不会让 `current/` 处于半新半旧（见 [引导安装](bootstrap.md#原子化部署)）。设备 release 的 versionCode 小于 49（`boot/installer/src/pipeline.js` 的 `FIRST_ATOMIC_DEPLOY_VERSION_CODE`）时 installer 直接写 `current/`；该常量必须等于包含部署切换的首个发布的 versionCode，发布时 versionCode 与它不同要同步。
 - 中断的切换在用户解锁后独占实例恢复。`boot` 入口先完成部署决策：全新部署（installer 新写的记录）清空 `staging/`、`previous/` 并把 `update.json` 记为 `idle`，之后才恢复。
 - 互换（切换、回滚、切回）报出结果未知的错误码（`TIMEOUT`/`DISCONNECTED` 等）时，不清理 staging：先等 tekrootd 重新可连（它已处理完此前的请求），再比较 `current/version.json` 与目标 release 的整个 manifest；相同就按已互换继续，不同才按失败处理。
 - 只要阶段写不进 `update.json`，就不执行对应动作，本次更新中止。

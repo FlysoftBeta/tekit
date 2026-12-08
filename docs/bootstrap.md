@@ -44,7 +44,7 @@ installer 只读 `data/config/installer.json`：
    - `md5(tekit.apk)` 等于 `version.json.apkMd5`；
    - `teksystemd` 是预期的 boot|daemon 启动脚本；
    - `tekrootd` 是 ELF64 静态可执行文件，其架构与设备 `ro.product.cpu.abi` 一致。
-3. 以 `current/version.json` 是否存在判断设备上有没有 release，决定落点 `<release>`：没有则是 `current/`（首次部署），有则是 `incoming/`（先 `rm -rf incoming`，再创建，0755）。同时创建 `/data/local/tmp/tekit/{staging,previous,state}`（0777）。若已有旧 `state/deploy.json`，先备份到 `state/backup/installer-<ts>/`。
+3. 读 `current/version.json` 的 `versionCode`，决定落点 `<release>`：没有 release、`version.json` 无法解析（不完整的 release）或 `versionCode` 小于 49（`FIRST_ATOMIC_DEPLOY_VERSION_CODE`，首个包含原子化部署的 release）时是 `current/`；`versionCode` 不小于 49 时是 `incoming/`（先 `rm -rf incoming`，再创建，0755）。同时创建 `/data/local/tmp/tekit/{staging,previous,state}`（0777）。若已有旧 `state/deploy.json`，先备份到 `state/backup/installer-<ts>/`。
 4. 生成本次的 `deployId`（32 位 hex），推送（每个文件先 `rm -f`；`<release>` 是新目录或首次部署，没有别的进程在读它）：
    - `<release>/tekit.apk`（0644）
    - `<release>/tekrootd`（0755）
@@ -117,13 +117,13 @@ tekboot 启动时只有记录已到 `app_installed` 或 `complete`、且已安�
 | 对象 | installer 推送到 | 谁、持什么锁、怎样生效 |
 | --- | --- | --- |
 | 部署记录 | `state/deploy-seed.json` | tekadbd 持 `tekdeploy` 锁，把种子写成 `state/deploy.json` 并删除种子；写入前后记录都是完整文件（临时文件 → rename） |
-| release | 已有 release：`incoming/`；没有 release：直接 `current/` | tekboot 持 teksystemd 实例（实例锁与独占），经 tekrootd 把 `incoming/` 与 `current/` 做一次 `RENAME_EXCHANGE` |
+| release | 设备 release 的 versionCode ≥ 49：`incoming/`；没有、不完整或更早的 release：直接 `current/` | tekboot 持 teksystemd 实例（实例锁与独占），经 tekrootd 把 `incoming/` 与 `current/` 做一次 `RENAME_EXCHANGE` |
 
-- **首次部署**设备上没有 release，也就没有旧实例和旧记录，installer 直接写 `current/`（`version.json` 最后推送，被中断的推送不会留下看起来完整的 release；重跑时没有 `version.json` 仍走直接写入）。种子里的 `deploy.release` 与 `current/version.json` 相同，tekboot 无需切换。
+- **直接写 `current/`** 用于首次部署（没有旧实例和旧记录），以及设备 release 的 versionCode 小于 49 的重新部署。`version.json` 最后推送，被中断的推送不会留下看起来完整的 release；`version.json` 缺失或无法解析时重跑仍直接写入。tekadbd 从 `current/tekit.apk` 启动；种子里的 `deploy.release` 与 `current/version.json` 相同，tekboot 只清理 `incoming/`，不会交换。
 - **deployId**：种子里的 `deployId` 标识一次 installer 运行；tekadbd、tekboot、`DeployStore.fail` 的每次写入都在 `tekdeploy` 锁内比较记录里的 `deployId`，不符就不写（阶段集合只负责"只从自己负责的阶段推进"的语义）。`complete`（App 确认交接）在同一把锁内读出记录再写回，保留 `deployId`。installer 只认自己的 `deployId`，所以旧记录、旧 tekboot 的失败都不会被当成本次结果。
 - **切换在 tekboot 里发生**：tekboot 拿到实例锁（旧实例已让位）并认领记录（`booting`）、tekrootd 在线之后，比较 `deploy.release` 与 `current/version.json`。不同时要求 `incoming/version.json` 等于 `deploy.release`，交换 `incoming/` 与 `current/`，删除换出来的旧 release（现在在 `incoming/`），再经实例交接启动新 release 的 `current/teksystemd boot`；新的 tekboot 看到 `current/` 已是目标 release，从已认领的记录继续。交换结果未知时按 `current/version.json` 判断（同自更新）。相同时只清理 `incoming/`。比较 manifest 使每一步都可重入：崩溃在交换之后、清理之前，重启后 `current/` 已是目标，不会换回。
 - **为什么不在 tekadbd 里切换**：tekadbd（uid 2000）拿不到实例锁，旧实例仍可能同时切换 `current/`；Java 层没有 `RENAME_EXCHANGE`，两次 rename 之间 `current/` 不存在。**为什么 tekadbd 总是从新 release 的 APK 启动**：键入工程模式的命令固定是 `sh current/teksystemd boot`，在切换之前它运行的是旧 release；所以采纳部署记录的逻辑放在 tekadbd（新 APK）里，切换之后的步骤放在 tekboot 里，切换只用旧 release 里已有的 tekrootd 的 `FILE_EXCHANGE`。
-- **限制**：切换由旧 release 的 tekboot 执行，所以设备上的 release 必须已经包含本机制；覆盖更早的 release 时旧 tekboot 读不懂版本 4 的记录，部署失败，需要先用 App 自更新到包含本机制的 release。
+- **直接写入的并发窗口**：`incoming/` 切换由设备上 release 的 tekboot 执行，所以只有包含本机制的 release（versionCode ≥ 49）走它；更早的 release 的 tekboot 不认识 `incoming/`，也读不了版本 4 的记录。覆盖它们时 installer 直接写 `current/`，推送期间这类设备上仍在运行的旧 daemon 不受保护（可能从 `current/` 启动或自更新切换），这个窗口只在重新部署旧设备时出现。`FIRST_ATOMIC_DEPLOY_VERSION_CODE`（`boot/installer/src/pipeline.js`）必须等于包含本机制的首个发布的 versionCode。
 
 ## App 激活（已安装后）
 

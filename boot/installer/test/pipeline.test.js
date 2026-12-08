@@ -18,6 +18,7 @@ const {
     REMOTE_CURRENT_DIR,
     REMOTE_DEPLOY,
     REMOTE_DIR,
+    FIRST_ATOMIC_DEPLOY_VERSION_CODE,
     REMOTE_INCOMING_DIR,
     REMOTE_PREVIOUS_DIR,
     REMOTE_ROOTD,
@@ -397,7 +398,7 @@ test('a device with a release gets the new one in incoming/ and never has curren
         fake: {
             phases: PHASES,
             files: {
-                [REMOTE_VERSION]: JSON.stringify({ ...MANIFEST, versionCode: 17 }),
+                [REMOTE_VERSION]: JSON.stringify({ ...MANIFEST, versionCode: FIRST_ATOMIC_DEPLOY_VERSION_CODE }),
                 [REMOTE_TOKEN]: 'e'.repeat(32),
             },
         },
@@ -427,6 +428,51 @@ test('a device with a release gets the new one in incoming/ and never has curren
     assert.equal(fake.startCommand, tekadbdStartCommand(REMOTE_INCOMING_DIR));
     assert.ok(fake.commands.some((value) => value.startsWith(`rm -rf ${REMOTE_INCOMING_DIR} && mkdir -p`)));
 });
+
+async function deployOver(t, versionJson) {
+    return runFixture(t, {
+        fake: { phases: PHASES, files: { [REMOTE_VERSION]: versionJson } },
+        run: { now: 5 },
+    });
+}
+
+test('the first atomic deployment versionCode is 49', () => {
+    assert.equal(FIRST_ATOMIC_DEPLOY_VERSION_CODE, 49);
+});
+
+for (const [name, versionCode] of [
+    ['just below the first atomic release', FIRST_ATOMIC_DEPLOY_VERSION_CODE - 1],
+    ['an old release', 17],
+]) {
+    test(`a device release ${name} is overwritten in current/ and tekadbd starts from it`, async (t) => {
+        const { fake } = await deployOver(t, JSON.stringify({ ...MANIFEST, versionCode }));
+
+        assert.equal(fake.pushes.at(-1).remote, REMOTE_SEED);
+        assert.equal(fake.pushes[3].remote, REMOTE_VERSION, 'version.json closes the payload');
+        assert.ok(fake.pushes.every((entry) => !entry.remote.startsWith(REMOTE_INCOMING_DIR)));
+        assert.ok(fake.commands.every((value) => !value.includes(REMOTE_INCOMING_DIR)));
+        assert.equal(fake.startCommand, tekadbdStartCommand(REMOTE_CURRENT_DIR));
+    });
+}
+
+test('a device release above the first atomic release uses incoming/', async (t) => {
+    const { fake } = await deployOver(t, JSON.stringify({ ...MANIFEST, versionCode: FIRST_ATOMIC_DEPLOY_VERSION_CODE + 5 }));
+
+    assert.equal(fake.startCommand, tekadbdStartCommand(REMOTE_INCOMING_DIR));
+});
+
+for (const [name, text] of [
+    ['not JSON', '{broken'],
+    ['without versionCode', JSON.stringify({ versionName: 'x' })],
+    ['with a non-integer versionCode', JSON.stringify({ versionCode: '60' })],
+]) {
+    test(`a device version.json ${name} is an incomplete release and current/ is written directly`, async (t) => {
+        const { fake } = await deployOver(t, text);
+
+        assert.equal(fake.startCommand, tekadbdStartCommand(REMOTE_CURRENT_DIR));
+        assert.ok(fake.commands.every((value) => !value.includes(REMOTE_INCOMING_DIR)));
+    });
+}
 
 test('run refuses an update package built for a different ABI', async (t) => {
     const updatePackage = fakePackage(t, { abi: 'x86_64' });
