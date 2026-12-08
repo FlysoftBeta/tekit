@@ -18,7 +18,6 @@ const {
     REMOTE_CURRENT_DIR,
     REMOTE_DEPLOY,
     REMOTE_DIR,
-    FIRST_ATOMIC_DEPLOY_VERSION_CODE,
     REMOTE_INCOMING_DIR,
     REMOTE_PREVIOUS_DIR,
     REMOTE_ROOTD,
@@ -51,9 +50,10 @@ const MANIFEST = {
 
 const SYSTEMD_SCRIPT =
     '#!/system/bin/sh\n' +
+    'release=${0%/*}\n' +
     'main=app.tekit.daemon.daemon.TekdaemonMain\n' +
     '[ "$1" = boot ] && { main=app.tekit.daemon.boot.TekbootMain; shift; }\n' +
-    'exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tekit.apk ' +
+    'exec /system/bin/app_process -Djava.class.path="$release/tekit.apk" ' +
     '/system/bin --nice-name=teksystemd "$main" "$@"\n';
 
 const DEPLOY_ID = 'd'.repeat(32);
@@ -398,7 +398,7 @@ test('a device with a release gets the new one in incoming/ and never has curren
         fake: {
             phases: PHASES,
             files: {
-                [REMOTE_VERSION]: JSON.stringify({ ...MANIFEST, versionCode: FIRST_ATOMIC_DEPLOY_VERSION_CODE }),
+                [REMOTE_VERSION]: JSON.stringify({ ...MANIFEST, versionCode: 50 }),
                 [REMOTE_TOKEN]: 'e'.repeat(32),
             },
         },
@@ -436,30 +436,14 @@ async function deployOver(t, versionJson) {
     });
 }
 
-test('the first atomic deployment versionCode is 49', () => {
-    assert.equal(FIRST_ATOMIC_DEPLOY_VERSION_CODE, 49);
-});
-
-for (const [name, versionCode] of [
-    ['just below the first atomic release', FIRST_ATOMIC_DEPLOY_VERSION_CODE - 1],
-    ['an old release', 17],
-]) {
-    test(`a device release ${name} is overwritten in current/ and tekadbd starts from it`, async (t) => {
+for (const versionCode of [17, 49]) {
+    test(`a complete release ${versionCode} on the device is replaced through incoming/`, async (t) => {
         const { fake } = await deployOver(t, JSON.stringify({ ...MANIFEST, versionCode }));
 
-        assert.equal(fake.pushes.at(-1).remote, REMOTE_SEED);
-        assert.equal(fake.pushes[3].remote, REMOTE_VERSION, 'version.json closes the payload');
-        assert.ok(fake.pushes.every((entry) => !entry.remote.startsWith(REMOTE_INCOMING_DIR)));
-        assert.ok(fake.commands.every((value) => !value.includes(REMOTE_INCOMING_DIR)));
-        assert.equal(fake.startCommand, tekadbdStartCommand(REMOTE_CURRENT_DIR));
+        assert.ok(fake.pushes.every((entry) => [REMOTE_SEED, REMOTE_TOKEN].includes(entry.remote) || entry.remote.startsWith(REMOTE_INCOMING_DIR)));
+        assert.equal(fake.startCommand, tekadbdStartCommand(REMOTE_INCOMING_DIR));
     });
 }
-
-test('a device release above the first atomic release uses incoming/', async (t) => {
-    const { fake } = await deployOver(t, JSON.stringify({ ...MANIFEST, versionCode: FIRST_ATOMIC_DEPLOY_VERSION_CODE + 5 }));
-
-    assert.equal(fake.startCommand, tekadbdStartCommand(REMOTE_INCOMING_DIR));
-});
 
 for (const [name, text] of [
     ['not JSON', '{broken'],

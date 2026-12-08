@@ -26,14 +26,16 @@ installer 只读 `data/config/installer.json`：
 ```json
 {
   "appConfig": {
-    "mocks": { "teaManage": true, "userStrategy": true, "devStrategy": true, "wobSite": true, "appSite": true }
+    "mocks": { "teaManage": true, "userStrategy": true },
+    "findProcess": false
   }
 }
 ```
 
-- installer 只要求文件顶层是 JSON 对象且含 `appConfig`；`appConfig` 原样写入 `deploy.json`，
-  内容由设备侧 `protocol.AppConfig` 校验（`mocks`、`usbDebugging`、`autoActivation`、`findProcess` 都可省略，
-  由 App 的默认值补齐）。
+- installer 只要求文件顶层是 JSON 对象且含 `appConfig`（JSON 对象）；`appConfig` 原样写入 `deploy.json`。
+  tekadbd、tekboot 与 tekdaemon 只原样传递它，只有 App 按 `protocol.AppConfig` 严格解码（字段见
+  [App 配置](app.md#配置与状态)；都可省略，由默认值补齐）。App 解码失败时调 `systemd.deployFail`，记录变为
+  `failed`，installer 报告该错误。
 
 ## installer 流程
 
@@ -44,7 +46,7 @@ installer 只读 `data/config/installer.json`：
    - `md5(tekit.apk)` 等于 `version.json.apkMd5`；
    - `teksystemd` 是预期的 boot|daemon 启动脚本；
    - `tekrootd` 是 ELF64 静态可执行文件，其架构与设备 `ro.product.cpu.abi` 一致。
-3. 读 `current/version.json` 的 `versionCode`，决定落点 `<release>`：没有 release、`version.json` 无法解析（不完整的 release）或 `versionCode` 小于 49（`FIRST_ATOMIC_DEPLOY_VERSION_CODE`，首个包含原子化部署的 release）时是 `current/`；`versionCode` 不小于 49 时是 `incoming/`（先 `rm -rf incoming`，再创建，0755）。同时创建 `/data/local/tmp/tekit/{staging,previous,state}`（0777）。若已有旧 `state/deploy.json`，先备份到 `state/backup/installer-<ts>/`。
+3. 读 `current/version.json`，决定落点 `<release>`：没有 release 或 `version.json` 无法解析（不完整的 release）时是 `current/`；否则是 `incoming/`（先 `rm -rf incoming`，再创建，0755）。同时创建 `/data/local/tmp/tekit/{staging,previous,state}`（0777）。若已有旧 `state/deploy.json`，先备份到 `state/backup/installer-<ts>/`。
 4. 生成本次的 `deployId`（32 位 hex），推送（每个文件先 `rm -f`；`<release>` 是新目录或首次部署，没有别的进程在读它）：
    - `<release>/tekit.apk`（0644）
    - `<release>/tekrootd`（0755）
@@ -79,7 +81,7 @@ installer 只读 `data/config/installer.json`：
      `RETRIEVE_WINDOW_CONTENT`）。然后与 App 激活共用的 `EngineerModeAutomator` 按工程模式实际结构完成：
      - 先确认 `DEBUG&LOG` tab 处于 `selected`，未选中就点它（Activity 可能恢复上次 tab）；
      - 点击 `Adb shell` 行（该行在无障碍树里不可点击，按 bounds 中心注入 `SOURCE_TOUCHSCREEN` 的 tap）；
-     - 看到 `com.sprd.engineermode:id/adb_shell_cmd1` 后检查首个命令行的 `start_btn1`：显示 `END` 说明上一次的命令还在运行，先点它恢复为 `START`；再写入固定命令并回读；
+     - 看到 `com.sprd.engineermode:id/adb_shell_cmd1` 后检查首个命令行的 `start_btn1`：显示 `END` 说明上一次的命令还在运行，先点它恢复为 `START`；再写入 `sh <release>/teksystemd boot`（`<release>` 是 tekadbd 自己 APK 所在的目录）并回读；
      - 回读通过后点击 `start_btn1`（此时为 `START`），再按 Home。
    - 步骤推进以“下一页结构可见”为准（tab selected / `Adb shell` 行 / `adb_shell_cmd1` / `start_btn1`），
      不把 click/tap 的返回值当作成功。
@@ -96,12 +98,12 @@ installer 只读 `data/config/installer.json`：
 
 1. `starting`：installer 写入；等待解锁（若尚未解锁）。
 2. `launching`：tekadbd 正在注入（由 tekadbd 写）。
-3. `booting`：tekboot 解锁后接管记录（只从 `starting` 到 `app_installed` 之间的阶段接管）。随后确保 `tekrootd` 在线，再让 `current/` 持有 installer 推送的 release（见[原子化部署](#原子化部署)）。每次拉起前都重新 `setprop persist.sys.cmdservice.enable enable`（`cmd_skt` 命令通道是一次性的，关闭后必须重新 arm），向 `cmd_skt` 发送 `trap '' HUP; exec /data/local/tmp/tekit/current/tekrootd --token … </dev/null >state/rootd-launch.log 2>&1 & /system/bin/sleep 1`：`trap`/`exec` 是 shell 内建，`tekrootd` 从 exec 起就忽略 SIGHUP；命令最后让 shell 多活 1s，因为 `cmd_skt` 在 shell 返回后会回收命令的 pty 与进程组，裸 `&` 会让命令在 fork 的同一瞬间“结束”，启动慢的守护进程可能在 `setsid()` 之前被一起回收。`tekrootd` 启动后先迁出 `cmd_services` 的进程 cgroup（见 [系统架构](architecture.md#进程)），再 `setsid()` 脱离它的会话/进程组，然后 bind 抽象 socket（已被另一个 `tekrootd` 占用时替换它，见 [升级与迁移契约](upgrade.md#tekrootd-的让位规则)），启动与 bind 日志写 logcat tag `tekrootd`。teksystemd 拉起前先把 `rootd-launch.log` 写成带标记的文件（uid 1000，保证可读），命令的 `>` 会截掉标记。socket 上没有监听者时立即拉起；有监听者但 HELLO 没有应答时，先等一个请求的时长（42s，它可能正在执行请求）再拉起替换；单次拉起后最多等 10s 连接，整体预算 90s，未上线会再次拉起；连接失败时 `status.detail` 会说明日志是缺失、标记仍在（命令服务没执行这行）、为空（执行了但 `tekrootd` 没写出输出），还是带上日志尾部。tekrootd 上线后清掉上一次自更新留在 `staging/`、`previous/` 的内容，把 `update.json` 记为 `idle`：全新部署覆盖未完成的自更新，自更新状态机在部署结束后才开始恢复。
+3. `booting`：tekboot 解锁后接管记录（只从 `starting` 到 `app_installed` 之间的阶段接管）。从 `incoming/` 启动时切换 release 并交接（见[原子化部署](#原子化部署)）；从 `current/` 启动时确保 `tekrootd` 在线，再确认 `current/` 是 installer 推送的 release。每次拉起前都重新 `setprop persist.sys.cmdservice.enable enable`（`cmd_skt` 命令通道是一次性的，关闭后必须重新 arm），向 `cmd_skt` 发送 `trap '' HUP; exec /data/local/tmp/tekit/<release>/tekrootd --token … </dev/null >state/rootd-launch.log 2>&1 & /system/bin/sleep 1`：`trap`/`exec` 是 shell 内建，`tekrootd` 从 exec 起就忽略 SIGHUP；命令最后让 shell 多活 1s，因为 `cmd_skt` 在 shell 返回后会回收命令的 pty 与进程组，裸 `&` 会让命令在 fork 的同一瞬间“结束”，启动慢的守护进程可能在 `setsid()` 之前被一起回收。`tekrootd` 启动后先迁出 `cmd_services` 的进程 cgroup（见 [系统架构](architecture.md#进程)），再 `setsid()` 脱离它的会话/进程组，然后 bind 抽象 socket（已被另一个 `tekrootd` 占用时替换它，见 [升级与迁移契约](upgrade.md#tekrootd-的让位规则)），启动与 bind 日志写 logcat tag `tekrootd`。teksystemd 拉起前先把 `rootd-launch.log` 写成带标记的文件（uid 1000，保证可读），命令的 `>` 会截掉标记。socket 上没有监听者时立即拉起；有监听者但 HELLO 没有应答时，先等一个请求的时长（42s，它可能正在执行请求）再拉起替换；单次拉起后最多等 10s 连接，整体预算 90s，未上线会再次拉起；连接失败时 `status.detail` 会说明日志是缺失、标记仍在（命令服务没执行这行）、为空（执行了但 `tekrootd` 没写出输出），还是带上日志尾部。tekrootd 上线后清掉上一次自更新留在 `staging/`、`previous/` 的内容，把 `update.json` 记为 `idle`：全新部署覆盖未完成的自更新，自更新状态机在部署结束后才开始恢复。
 4. `network_checked`：做 bootnetwork 校验：
    `GET https://api.changyan.com:44752/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status`，TLS 用编译进 daemon 的证书（`develop/release/cert/iflytek.pem`）做固定校验，要求 `network=tekit`。失败即 `failed`（DNS/TLS 劫持没生效或对端是源站）。
 5. `mdm_written`：self MDM 记录由 `current/version.json` + 固定常量 + 编译进 daemon 的下载地址推导；`NAME`/`ICON`/`SOURCE` 借用已有条目（随机一个包名非空的条目，两库同一个选择），`tekmdmstored`/`tekmdmserviced` 以增量 `sync`（ensureRow=self）写两个库，store 再原地隐藏 `app.tekit`（`HIDE_APP_DB` LEVEL=1/HIDING_FLAG=1）。
 6. `installing`：测量显示密度基准（见 [App 设置](app.md#设置)，失败只记日志），把 `app.tekit` 加入 `install_whitelist`（`Settings.Global`），再广播 `MdmRefeshServiceData`（`isOnlyWhiteList=true`、`syncApplist=1`、`serviceSyncWhiteUrl=true`）并固定等待 2s，然后以系统 UID 开 `PackageInstaller` 会话（installer=`com.android.packageinstaller`），把 `current/tekit.apk` 作为只读 fd 写入会话并 commit，结果经本地 `IIntentSender` 读回、再确认 `PackageManager` 版本不低于目标，超时 10 分钟。
-7. `app_installed`：用 system Context 启动 App；等 App 采纳配置后调 `systemd.deployComplete`。
+7. `app_installed`：用 system Context 启动 App；App 采纳配置后调 `systemd.deployComplete`，读不了 `deploy.appConfig` 时调 `systemd.deployFail`（记录变为 `failed`）。
 8. `complete`：把 deploy 段清空；进程继续以运行态 daemon 存在（同一进程复用 core），App 通过 bridge 连接。
 
 tekboot 从开始到 `app_installed` 一直独占实例（期间 App 的写操作返回 `UNAVAILABLE`）。每次推进都持 `tekdeploy` 锁确认记录仍是本进程读到的 `deployId`、且处在本进程上一次写入的阶段；记录已被重跑的 installer 的 tekadbd 换成了新的 `deployId` 时，本次部署失败退出（不写 `failed`），由新的 tekboot 接管。
@@ -117,13 +119,13 @@ tekboot 启动时只有记录已到 `app_installed` 或 `complete`、且已安�
 | 对象 | installer 推送到 | 谁、持什么锁、怎样生效 |
 | --- | --- | --- |
 | 部署记录 | `state/deploy-seed.json` | tekadbd 持 `tekdeploy` 锁，把种子写成 `state/deploy.json` 并删除种子；写入前后记录都是完整文件（临时文件 → rename） |
-| release | 设备 release 的 versionCode ≥ 49：`incoming/`；没有、不完整或更早的 release：直接 `current/` | tekboot 持 teksystemd 实例（实例锁与独占），经 tekrootd 把 `incoming/` 与 `current/` 做一次 `RENAME_EXCHANGE` |
+| release | 设备上已有完整 release：`incoming/`；没有或不完整的 release：直接 `current/` | 新 release 自己的 tekboot 从 `incoming/` 启动，持 teksystemd 实例（实例锁与独占），经 tekrootd 把 `incoming/` 与 `current/` 做一次 `RENAME_EXCHANGE` |
 
-- **直接写 `current/`** 用于首次部署（没有旧实例和旧记录），以及设备 release 的 versionCode 小于 49 的重新部署。`version.json` 最后推送，被中断的推送不会留下看起来完整的 release；`version.json` 缺失或无法解析时重跑仍直接写入。tekadbd 从 `current/tekit.apk` 启动；种子里的 `deploy.release` 与 `current/version.json` 相同，tekboot 只清理 `incoming/`，不会交换。
-- **deployId**：种子里的 `deployId` 标识一次 installer 运行；tekadbd、tekboot、`DeployStore.fail` 的每次写入都在 `tekdeploy` 锁内比较记录里的 `deployId`，不符就不写（阶段集合只负责"只从自己负责的阶段推进"的语义）。`complete`（App 确认交接）在同一把锁内读出记录再写回，保留 `deployId`。installer 只认自己的 `deployId`，所以旧记录、旧 tekboot 的失败都不会被当成本次结果。
-- **切换在 tekboot 里发生**：tekboot 拿到实例锁（旧实例已让位）并认领记录（`booting`）、tekrootd 在线之后，比较 `deploy.release` 与 `current/version.json`。不同时要求 `incoming/version.json` 等于 `deploy.release`，交换 `incoming/` 与 `current/`，删除换出来的旧 release（现在在 `incoming/`），再经实例交接启动新 release 的 `current/teksystemd boot`；新的 tekboot 看到 `current/` 已是目标 release，从已认领的记录继续。交换结果未知时按 `current/version.json` 判断（同自更新）。相同时只清理 `incoming/`。比较 manifest 使每一步都可重入：崩溃在交换之后、清理之前，重启后 `current/` 已是目标，不会换回。
-- **为什么不在 tekadbd 里切换**：tekadbd（uid 2000）拿不到实例锁，旧实例仍可能同时切换 `current/`；Java 层没有 `RENAME_EXCHANGE`，两次 rename 之间 `current/` 不存在。**为什么 tekadbd 总是从新 release 的 APK 启动**：键入工程模式的命令固定是 `sh current/teksystemd boot`，在切换之前它运行的是旧 release；所以采纳部署记录的逻辑放在 tekadbd（新 APK）里，切换之后的步骤放在 tekboot 里，切换只用旧 release 里已有的 tekrootd 的 `FILE_EXCHANGE`。
-- **直接写入的并发窗口**：`incoming/` 切换由设备上 release 的 tekboot 执行，所以只有包含本机制的 release（versionCode ≥ 49）走它；更早的 release 的 tekboot 不认识 `incoming/`，也读不了版本 4 的记录。覆盖它们时 installer 直接写 `current/`，推送期间这类设备上仍在运行的旧 daemon 不受保护（可能从 `current/` 启动或自更新切换），这个窗口只在重新部署旧设备时出现。`FIRST_ATOMIC_DEPLOY_VERSION_CODE`（`boot/installer/src/pipeline.js`）必须等于包含本机制的首个发布的 versionCode。
+- **每个 release 从自己的目录启动**：`teksystemd` 脚本用 `release=${0%/*}` 取自己所在目录作 classpath；daemon 从 classpath 得出 release 目录（`Release.home`，只能是 `current/` 或 `incoming/`），拉起 tekrootd 用 `<release>/tekrootd`，tekadbd 键入工程模式的命令是 `sh <release>/teksystemd boot`。所以推到 `incoming/` 的 release 由它自己的 tekboot 切换，设备上正在运行的旧 release 不参与部署，也不会读到新 release 写的部署记录。
+- **直接写 `current/`** 只用于设备上没有完整 release（首次部署，或 `version.json` 缺失、无法解析）。`version.json` 最后推送，被中断的推送不会留下看起来完整的 release，重跑仍直接写入。这时没有可让位的旧实例，tekboot 从 `current/` 启动，种子里的 `deploy.release` 等于 `current/version.json`。
+- **deployId**：种子里的 `deployId` 标识一次 installer 运行；tekadbd、tekboot、`DeployStore.fail`/`reject` 的每次写入都在 `tekdeploy` 锁内比较记录里的 `deployId`，不符就不写（阶段集合只负责"只从自己负责的阶段推进"的语义）。`complete`（App 确认交接）在同一把锁内读出记录再写回，保留 `deployId`。installer 只认自己的 `deployId`，所以旧记录、旧 tekboot 的失败都不会被当成本次结果。
+- **切换**：从 `incoming/` 启动的 tekboot 拿到实例锁（旧实例已让位）后认领记录（`booting`），要求 `incoming/version.json` 等于 `deploy.release`，确保 tekrootd 在线（不在或协议不同时从 `incoming/tekrootd` 拉起），交换 `incoming/` 与 `current/`，再经实例交接启动 `current/teksystemd boot`。交换结果未知时按 `current/version.json` 判断（同自更新）。从 `current/` 启动的 tekboot 要求 `current/version.json` 等于 `deploy.release`，然后删除 `incoming/`（换出来的旧 release 或空），从已认领的记录继续部署。崩溃在交换之后、交接之前时，重跑 installer 会重新推送 `incoming/`，从头再来一次。
+- **为什么不在 tekadbd 里切换**：tekadbd（uid 2000）拿不到实例锁，旧实例仍可能同时切换 `current/`；Java 层没有 `RENAME_EXCHANGE`，两次 rename 之间 `current/` 不存在。
 
 ## App 激活（已安装后）
 

@@ -21,8 +21,9 @@ import kotlinx.coroutines.withContext
 /**
  * Owner of `state/deploy.json`, the single deployment record. The installer pushes the record as a
  * seed (`deploy-seed.json`) that tekadbd adopts; tekadbd and tekboot advance its status; the App
- * confirms the handover through `systemd.deployComplete`, which clears the input and completes
- * [completed].
+ * confirms the handover through `systemd.deployComplete`, which clears the input, or rejects the
+ * input it cannot adopt through `systemd.deployFail`; either settles [handover]. The input's App
+ * configuration is the App's to decode; it passes through here unread.
  *
  * Reads and writes go straight to the state directory, so tekboot and tekadbd use the record
  * before tekrootd exists. [StateFiles] writes a temporary file and renames it, so the installer
@@ -34,10 +35,10 @@ internal class DeployStore(private val files: StateFiles) {
     private val record = StateRecord(Endpoints.DEPLOY_STATE_PATH, DeployRecord.FORMAT, files)
     private val seed = StateRecord(Endpoints.DEPLOY_SEED_PATH, DeployRecord.FORMAT, files)
     private val mutex = Mutex()
-    private val completedSignal = CompletableDeferred<Unit>()
+    private val handoverSignal = CompletableDeferred<Unit>()
 
-    /** Completes once the App confirmed the handover (also when the record was already complete). */
-    val completed: Deferred<Unit> = completedSignal
+    /** Completes once the App confirmed (also when already complete) or rejected the handover. */
+    val handover: Deferred<Unit> = handoverSignal
 
     /** Reads the record, upgrading an older or restoring after a rollback from a newer format. */
     fun read(): DeployRecord? = record.read()
@@ -135,7 +136,29 @@ internal class DeployStore(private val files: StateFiles) {
                 )
             }
         }
-        completedSignal.complete(Unit)
+        handoverSignal.complete(Unit)
+    }
+
+    /**
+     * The App cannot adopt the deployment input: the installed run fails with [detail], which the
+     * installer reports. Only a run waiting for its handover can be rejected.
+     */
+    suspend fun reject(detail: String) {
+        locked {
+            val current = read() ?: throw noRecord()
+            val failed = DeployTransitions.fail(
+                current,
+                current.deployId,
+                setOf(DeployPhase.APP_INSTALLED),
+                detail,
+                System.currentTimeMillis(),
+            ) ?: throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "the deployment is in ${current.status.phase} and is not waiting for the App",
+            )
+            record.write(failed)
+        }
+        handoverSignal.complete(Unit)
     }
 
     /** Runs [block] holding the record in this process and across tekadbd and tekboot. */

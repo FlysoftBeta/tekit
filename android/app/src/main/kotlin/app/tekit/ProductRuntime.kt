@@ -3,12 +3,14 @@ package app.tekit
 import android.app.Application
 import android.util.Log
 import app.tekit.protocol.AppConfig
+import app.tekit.protocol.DeployFailParams
 import app.tekit.protocol.DeployPhase
 import app.tekit.protocol.DisplayBaselineParams
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.SetUsbDebuggingParams
+import app.tekit.protocol.WireJson
 import app.tekit.protocol.describe
 import app.tekit.protocol.transient
 import app.tekit.vpn.AppState
@@ -33,6 +35,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 
 /**
  * App-side owner of `files/app-state.json`: the configuration and the packages tekit installed.
@@ -198,8 +201,9 @@ object ProductRuntime {
         }
 
     /**
-     * Adopts the installer-provided configuration once; afterwards the local file wins forever.
-     * Returns false while the daemon is not ready.
+     * Adopts the installer-provided configuration once; afterwards the local file wins forever. The
+     * seed reaches the App undecoded: a seed this App cannot read fails the deployment, so the
+     * installer reports it. Returns false while the daemon is not ready.
      */
     private suspend fun adoptDeploymentConfig(): Boolean {
         val input = try {
@@ -210,13 +214,30 @@ object ProductRuntime {
             }
             return !failure.code.transient
         }
+        val config = try {
+            WireJson.json.decodeFromJsonElement(AppConfig.serializer(), input.appConfig)
+        } catch (failure: SerializationException) {
+            return rejectDeploymentConfig("the App cannot read deploy.appConfig: ${failure.describe()}")
+        }
         try {
-            update { it.copy(config = input.appConfig) }
+            update { it.copy(config = config) }
             Log.i(TAG, "Adopted the deployment config")
         } catch (failure: RpcException) {
             Log.e(TAG, "Could not persist the deployment config", failure)
         }
         return true
+    }
+
+    /** Fails the deployment with [detail]; false while the daemon is not ready. */
+    private suspend fun rejectDeploymentConfig(detail: String): Boolean {
+        Log.e(TAG, "Rejecting the deployment: $detail")
+        return try {
+            SystemdConnection.call(Methods.SystemdDeployFail, DeployFailParams(detail))
+            true
+        } catch (failure: RpcException) {
+            Log.w(TAG, "Could not fail the deployment", failure)
+            !failure.code.transient
+        }
     }
 
     /**

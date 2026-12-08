@@ -2,7 +2,7 @@
 
 自更新时会有两个 release 的代码同时打交道：旧 teksystemd 校验并切换到新 release，新 teksystemd 读取旧版本写下的状态继续执行；回滚时方向反过来。新 App 安装完成之前，旧 App 也会轮询新 daemon。本文规定哪些东西跨版本不能变（冻结契约）、哪些可以变以及怎么变（版本化记录），还有更新状态机在每个崩溃点的行为。
 
-`state/update.json` 是 version 1，没有迁移步骤；`state/deploy.json` 已到 version 4，带 1→2（从 `deploy.appConfig` 删除 `catalogs`）、2→3（加入 `booting` 阶段，只改版本号）、3→4（加入 `deployId`，旧记录取固定的 `upgraded-from-v3`；有 `deploy` 段时补 `deploy.release: null`）三步升级；App 的 `files/app-state.json` 已到 version 8，带 1→2（补 `appListBlocklist`）、2→3（补 `mdmScope`）、3→4（补 `config.usbDebugging`）、4→5（补 `displayBaseDensity`）、5→6（从 `config` 删除 `catalogs`，补 `config.autoActivation: true`）、6→7（补 `config.findProcess: false`）、7→8（补 `installClaims: []`）七步升级；dock 的 `files/dock/history.json` 已到 version 2，带 1→2（补 `pinned`，默认固定控制台）一步升级。规则见下文[版本化记录](#版本化记录)。
+`state/update.json` 是 version 1，没有迁移步骤；`state/deploy.json` 已到 version 4，带 1→2（从 `deploy.appConfig` 删除 `catalogs`）、2→3（加入 `booting` 阶段，只改版本号）、3→4（加入 `deployId`，旧记录取固定的 `upgraded-from-v3`；有 `deploy` 段时补 `deploy.release: null`）三步升级；App 的 `files/app-state.json` 已到 version 9，带 1→2（补 `appListBlocklist`）、2→3（补 `mdmScope`）、3→4（补 `config.usbDebugging`）、4→5（补 `displayBaseDensity`）、5→6（从 `config` 删除 `catalogs`，补 `config.autoActivation: true`）、6→7（补 `config.findProcess: false`）、7→8（补 `installClaims: []`）、8→9（`config.mocks` 增加每个被拦截接口的开关，只改版本号，缺失的开关解码为 `true`）八步升级；dock 的 `files/dock/history.json` 已到 version 2，带 1→2（补 `pinned`，默认固定控制台）一步升级。规则见下文[版本化记录](#版本化记录)。
 
 ## 冻结契约
 
@@ -13,7 +13,7 @@
 | 部署路径 | `current/`、`staging/`、`previous/`、`current/{tekit.apk,tekrootd,teksystemd,version.json}`、`state/{update.json,deploy.json,token,backup/}`；加法：`incoming/`、`state/deploy-seed.json`（只有部署流程读写，旧 release 不会读它们） | 旧 daemon 写，新 daemon 读 |
 | 更新包布局 | `tekit/current/` 下恰好四个文件 | 旧 App 解包，旧 daemon 校验 |
 | `version.json` | `ReleaseManifest{versionCode, versionName, apkMd5, signature}`，不带 version 字段 | 旧 daemon 校验新包 |
-| 启动入口 | `sh current/teksystemd daemon` 起运行期；`sh current/teksystemd boot` 起部署期；工程模式输入的就是这条命令 | 每个 release 用自己的脚本启动，交接方只执行脚本 |
+| 启动入口 | `sh current/teksystemd daemon` 起运行期；`sh <release>/teksystemd boot` 起部署期（`<release>` 是 `current/` 或 `incoming/`，脚本从自己所在目录取 classpath）；工程模式输入的就是这条命令 | 每个 release 用自己的脚本启动，交接方只执行脚本 |
 | teksystemd 实例锁 | 抽象 socket `teksystemd`；uid 1000 的对端写入单字节 `0x59` 时持锁进程让位退出（先最多等 30s 让运行中的工作结束）；只连接不写入是探测，持锁进程忽略；单字节 `0x41` 是 App 请求 attach（对端 uid 须等于 App 包 uid，否则忽略），属于加法，发布后同样冻结 | 新 release 的 `boot` 入口让旧 daemon 让位（覆盖部署） |
 | `update.json` | `UpdateRecord` version 1：`{version, status:{phase, detail, versionCode, versionName, updatedAt}}`，`UpdatePhase` 的 9 个线上名 | 状态机交接（见下文） |
 | 更新 RPC | `systemd.updateBegin/updateWrite/updateCommit/updateStatus` 的名字、参数、`UpdateStatus` 结果；bridge 回复帧 `{"type":"response"\|"failure",...}`；`ISystemdService` 的事务码（按声明顺序）：同步 `call` = 1、`openTaskSnapshot` = 2，只能在 AIDL 末尾追加新方法 | 新 App 装好前，旧 App 轮询新 daemon |
@@ -29,7 +29,7 @@ tekrootd 比 teksystemd 活得久，自更新后仍在运行的是旧 release �
 
 - tekrootd 先校验 HELLO 的对端 uid（只接受 1000）、token、pid/uid，再看协议版本。
 - 版本不同时，tekrootd 回 `UNAVAILABLE`（"exiting for the controller"）并退出，释放抽象 socket。
-- teksystemd 把 `UNAVAILABLE` 当作 tekrootd 不在：重连超时后经 `cmd_skt` 拉起自己 release 的 `current/tekrootd`，token 不变。
+- teksystemd 把 `UNAVAILABLE` 当作 tekrootd 不在：重连超时后经 `cmd_skt` 拉起自己 release 目录里的 `tekrootd`（运行期是 `current/tekrootd`），token 不变。
 
 新拉起的 tekrootd 发现抽象 socket 已被占用时，用 `SO_PEERCRED` 找到监听者；确认它是 root 的 `tekrootd` 后发 SIGTERM，3 秒内仍未释放就 SIGKILL，再最多等 2 秒重新 bind。teksystemd 只在连不上正在运行的 tekrootd 时才拉起（重连超时、tekrootd 卡死，或它以 `PERMISSION_DENIED` 拒绝当前 token，即 `state/token` 丢失后换了新 token），所以拉起即替换。占用 socket 的不是 tekrootd 时，新进程直接退出。
 
@@ -44,6 +44,8 @@ tekrootd 比 teksystemd 活得久，自更新后仍在运行的是旧 release �
 | `state/deploy.json`、`state/deploy-seed.json` | `DeployRecord.FORMAT` | tekadbd、tekboot、tekdaemon（`StateRecord`）；种子由 installer 写、tekadbd 读 |
 | App `files/app-state.json` | `AppState.FORMAT` | App 进程（`AppStateStore`） |
 | App `files/dock/history.json`（credential-encrypted 存储） | `DockHistory.FORMAT` | App 进程（`DockHistoryStore`） |
+
+`deploy.appConfig` 对 tekadbd 与 teksystemd 是不解析的 JSON 对象，只有 App 按 `AppConfig` 解码：`AppConfig` 的变化只改 `app-state.json` 的版本，不改 `DeployRecord`。
 
 每条记录都是带顶层整数 `version` 的 JSON 对象，由 `protocol.RecordFormat` 统一解码：
 
@@ -80,7 +82,7 @@ tekrootd 比 teksystemd 活得久，自更新后仍在运行的是旧 release �
 - 每次切换（提交、恢复、回滚、切回）都独占 teksystemd 实例（见 [系统架构](architecture.md#teksystemd-实例生命周期)）：`updateCommit` 最多等 5s 让运行中的写操作结束，等不到就返回 `UNAVAILABLE`，什么都不做；独占期间 App 的写操作返回 `UNAVAILABLE`。切换期间新部署的让位请求等不到切换结束（30s）时，实例跳过退出钩子直接退出，被打断的切换按 `update.json` 的崩溃恢复继续。
 - 互换之后、交接之前，保存 `previous` 或写 `restarting` 失败时，把本进程的 release 换回 `current` 并记 `failed`：没有 `previous` 就无法在交接失败后回滚。
 - `update.json` 在用户解锁后才读入。`Updater` 的内存状态是密封类型：`Loading`（未读入）、`Unreadable`（读失败）、`Loaded`（缓存磁盘记录的 `UpdateStatus`，`preparing` 时附带上传会话）；磁盘上的阶段是唯一真相，内存只缓存它。读入完成前 `updateStatus`/`updateBegin`/`updateWrite`/`updateCommit` 返回 `UNAVAILABLE`（暂时不可用，App 继续轮询），`systemd.status` 的 `update` 字段为 `null`；读失败时这些调用返回读取失败的错误码。读入后的状态发布与恢复在同一次持有互斥内完成，恢复期间到达的 `updateBegin`/`updateWrite`/`updateCommit` 等恢复结束；`updateStatus` 返回记录里的阶段。
-- 部署切换 `current/` 与自更新用同一原语：installer 把新 release 推到 `incoming/`，tekboot 持有实例后经 tekrootd 对 `incoming/` 与 `current/` 做 `RENAME_EXCHANGE`，所以部署也不会让 `current/` 处于半新半旧（见 [引导安装](bootstrap.md#原子化部署)）。设备 release 的 versionCode 小于 49（`boot/installer/src/pipeline.js` 的 `FIRST_ATOMIC_DEPLOY_VERSION_CODE`）时 installer 直接写 `current/`；该常量必须等于包含部署切换的首个发布的 versionCode，发布时 versionCode 与它不同要同步。
+- 部署切换 `current/` 与自更新用同一原语：installer 把新 release 推到 `incoming/`，新 release 自己的 tekboot 从 `incoming/` 启动、持有实例后经 tekrootd 对 `incoming/` 与 `current/` 做 `RENAME_EXCHANGE`，再交接给 `current/` 里的自己，所以部署也不会让 `current/` 处于半新半旧（见 [引导安装](bootstrap.md#原子化部署)）。设备上正在运行的 release 只让位，不参与部署，因此部署记录与部署流程不构成跨版本契约。
 - 中断的切换在用户解锁后独占实例恢复。`boot` 入口先完成部署决策：全新部署（installer 新写的记录）清空 `staging/`、`previous/` 并把 `update.json` 记为 `idle`，之后才恢复。
 - 互换（切换、回滚、切回）报出结果未知的错误码（`TIMEOUT`/`DISCONNECTED` 等）时，不清理 staging：先等 tekrootd 重新可连（它已处理完此前的请求），再比较 `current/version.json` 与目标 release 的整个 manifest；相同就按已互换继续，不同才按失败处理。
 - 只要阶段写不进 `update.json`，就不执行对应动作，本次更新中止。

@@ -223,17 +223,96 @@ data class IflyLoginState(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Configuration (owned by the App at runtime; the deploy record only seeds it).
+// Configuration (owned by the App at runtime; the deploy record only carries the installer's seed).
 
+/**
+ * What the MITM does to one OEM interface while its toggle is on; with the toggle off the request
+ * reaches the origin unchanged.
+ */
+enum class MockKind {
+    /** Answers with a fixed body. */
+    MOCK,
 
-/** Per-endpoint toggles for the network module's fixed mocks. */
+    /** Answers 403 and records nothing. */
+    REJECT,
+
+    /** Adds tekit's apps to the origin's hidden-app answer. */
+    HIDE_APPS,
+}
+
+/**
+ * Every OEM interface the MITM intercepts, each switched by one [MockToggles] field. The network
+ * module's own status API is not here: it is never switched off.
+ */
+enum class MockEndpoint(val host: String, val path: String, val kind: MockKind) {
+    SEND_MESSAGE(Endpoints.NETWORK_HOST, "/mdm/sendMessageV3", MockKind.MOCK),
+    CHECK_CODE(Endpoints.NETWORK_HOST, "/mdm/checkCodeV3", MockKind.MOCK),
+    INSERT_VIOLATION_RECORD(Endpoints.NETWORK_HOST, "/mdm/dev/insertViolationRecord", MockKind.MOCK),
+    UPLOAD_VIOLATION(Endpoints.NETWORK_HOST, "/mdm/uploadViolationV4", MockKind.MOCK),
+    QUERY_APPLICATION(Endpoints.NETWORK_HOST, Endpoints.MDM_APP_LIST_PATH, MockKind.REJECT),
+    HIDING_APPS(Endpoints.NETWORK_HOST, "/mdm/getHidingApps", MockKind.HIDE_APPS),
+    XKTPTAPI_HIDING_APPS(Endpoints.XKTPTAPI_HOST, "/mdm/getHidingApps", MockKind.HIDE_APPS),
+    XKTPTAPI_SMDM_HIDING_APPS(Endpoints.XKTPTAPI_HOST, "/smdm/getHidingApps", MockKind.HIDE_APPS),
+    TEA_MANAGE(Endpoints.NETWORK_HOST, "/mdm/teaManage/getTeaManageData", MockKind.MOCK),
+    USER_STRATEGY(Endpoints.NETWORK_HOST, "/mdm/getUserStrategyListV4", MockKind.MOCK),
+    DEV_STRATEGY(Endpoints.NETWORK_HOST, "/mdm/getDevStrategyListV4", MockKind.MOCK),
+    WOB_SITE(Endpoints.NETWORK_HOST, "/mdm/site/getLatestWOBSiteListV6", MockKind.MOCK),
+    APP_SITE(Endpoints.NETWORK_HOST, "/mdm/site/getAppSiteV1", MockKind.MOCK),
+    DCP_UPLOAD(Endpoints.DCP_HOST, "/dcp-upload/upload", MockKind.MOCK),
+    ;
+
+    fun enabled(toggles: MockToggles): Boolean = when (this) {
+        SEND_MESSAGE -> toggles.sendMessage
+        CHECK_CODE -> toggles.checkCode
+        INSERT_VIOLATION_RECORD -> toggles.insertViolationRecord
+        UPLOAD_VIOLATION -> toggles.uploadViolation
+        QUERY_APPLICATION -> toggles.queryApplication
+        HIDING_APPS -> toggles.hidingApps
+        XKTPTAPI_HIDING_APPS -> toggles.xktptapiHidingApps
+        XKTPTAPI_SMDM_HIDING_APPS -> toggles.xktptapiSmdmHidingApps
+        TEA_MANAGE -> toggles.teaManage
+        USER_STRATEGY -> toggles.userStrategy
+        DEV_STRATEGY -> toggles.devStrategy
+        WOB_SITE -> toggles.wobSite
+        APP_SITE -> toggles.appSite
+        DCP_UPLOAD -> toggles.dcpUpload
+    }
+
+    fun toggle(toggles: MockToggles, enabled: Boolean): MockToggles = when (this) {
+        SEND_MESSAGE -> toggles.copy(sendMessage = enabled)
+        CHECK_CODE -> toggles.copy(checkCode = enabled)
+        INSERT_VIOLATION_RECORD -> toggles.copy(insertViolationRecord = enabled)
+        UPLOAD_VIOLATION -> toggles.copy(uploadViolation = enabled)
+        QUERY_APPLICATION -> toggles.copy(queryApplication = enabled)
+        HIDING_APPS -> toggles.copy(hidingApps = enabled)
+        XKTPTAPI_HIDING_APPS -> toggles.copy(xktptapiHidingApps = enabled)
+        XKTPTAPI_SMDM_HIDING_APPS -> toggles.copy(xktptapiSmdmHidingApps = enabled)
+        TEA_MANAGE -> toggles.copy(teaManage = enabled)
+        USER_STRATEGY -> toggles.copy(userStrategy = enabled)
+        DEV_STRATEGY -> toggles.copy(devStrategy = enabled)
+        WOB_SITE -> toggles.copy(wobSite = enabled)
+        APP_SITE -> toggles.copy(appSite = enabled)
+        DCP_UPLOAD -> toggles.copy(dcpUpload = enabled)
+    }
+}
+
+/** One switch per [MockEndpoint]; everything is intercepted by default. */
 @Serializable
 data class MockToggles(
+    val sendMessage: Boolean = true,
+    val checkCode: Boolean = true,
+    val insertViolationRecord: Boolean = true,
+    val uploadViolation: Boolean = true,
+    val queryApplication: Boolean = true,
+    val hidingApps: Boolean = true,
+    val xktptapiHidingApps: Boolean = true,
+    val xktptapiSmdmHidingApps: Boolean = true,
     val teaManage: Boolean = true,
     val userStrategy: Boolean = true,
     val devStrategy: Boolean = true,
     val wobSite: Boolean = true,
     val appSite: Boolean = true,
+    val dcpUpload: Boolean = true,
 )
 
 /**
@@ -260,13 +339,13 @@ data class AppConfig(
 
 /**
  * The installer-provided deployment input; consumed once, then the App owns the configuration.
- * [release] is the manifest `current/` must hold before tekboot deploys: the installer pushes a
- * release over a running one to `incoming/`, and tekboot exchanges it into `current/` while it
- * holds the instance. Null when `current/` already is the release (the installer pushed it
- * directly, or the record was written before the field existed).
+ * [appConfig] is the App configuration seed exactly as the installer read it: only the App decodes
+ * it, every process in between passes it on unread. [release] is the release the installer pushed;
+ * the deployment exchanges it into `current/` when it was pushed to `incoming/`. Null only in a
+ * record upgraded from version 3, which did not name it.
  */
 @Serializable
-data class DeployInput(val appConfig: AppConfig = AppConfig(), val release: ReleaseManifest?)
+data class DeployInput(val appConfig: JsonObject = JsonObject(emptyMap()), val release: ReleaseManifest?)
 
 @Serializable
 enum class DeployPhase {

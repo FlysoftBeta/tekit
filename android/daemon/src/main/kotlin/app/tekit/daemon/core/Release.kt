@@ -10,9 +10,24 @@ import java.io.IOException
 
 /** Reads release files below the deployment directory; every daemon role may read them directly. */
 internal object Release {
+    /**
+     * The release directory this process runs from: `teksystemd` and tekadbd are started with
+     * `<release>/tekit.apk` as their classpath. A deployment boots the release it pushed from
+     * `incoming/` before exchanging it into `current/`, so it starts its own release's tekrootd and
+     * names its own boot command from here.
+     */
+    val home: String by lazy {
+        val classpath = System.getProperty("java.class.path").orEmpty()
+        val apk = File(classpath)
+        check(apk.name == "tekit.apk" && apk.parent in setOf(Endpoints.CURRENT_DIR, Endpoints.INCOMING_DIR)) {
+            "not started from a release: java.class.path is $classpath"
+        }
+        apk.parent
+    }
+
     fun manifest(): ReleaseManifest? = manifestAt(Endpoints.CURRENT_DIR)
 
-    /** The `version.json` of a release directory (`current/`, `staging/current`, `previous/`). */
+    /** The `version.json` of a release directory (`current/`, `incoming/`, `staging/current`, `previous/`). */
     fun manifestAt(directory: String): ReleaseManifest? {
         val file = File(directory, "version.json")
         if (!file.isFile) return null

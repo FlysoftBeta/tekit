@@ -1,5 +1,6 @@
 package app.tekit.mitm
 
+import app.tekit.protocol.MockEndpoint
 import app.tekit.protocol.Endpoints
 import java.io.ByteArrayOutputStream
 import java.util.zip.GZIPOutputStream
@@ -104,7 +105,7 @@ class XktptapiHidingAppsTest {
         scheme = "https",
         method = method,
         host = "xktptapi.changyan.com",
-        target = XktptapiHidingApps.SMDM_PATH,
+        target = MockEndpoint.XKTPTAPI_SMDM_HIDING_APPS.path,
         headers = listOf("Content-Type" to "application/x-www-form-urlencoded"),
         body = ByteArray(0),
     )

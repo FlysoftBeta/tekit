@@ -92,6 +92,28 @@ internal object ManagedApps {
     }
 
     /**
+     * Forces [packageName] into or out of the managed set, for a state that no longer matches the
+     * device. A package moved in also enters the MDM scope, so its row is kept; one moved out leaves
+     * both and its claims, and its row is no longer tekit's to delete. No OEM row is written here.
+     */
+    suspend fun setManaged(packageName: String, managed: Boolean) = operate(packageName) {
+        ProductRuntime.update { state ->
+            if (managed) {
+                state.copy(
+                    managedApps = (state.managedApps + packageName).distinct().sorted(),
+                    mdmScope = (state.mdmScope + packageName).distinct().sorted(),
+                )
+            } else {
+                state.copy(
+                    managedApps = state.managedApps - packageName,
+                    mdmScope = state.mdmScope - packageName,
+                    installClaims = state.installClaims.filter { it.packageName != packageName },
+                )
+            }
+        }
+    }
+
+    /**
      * Startup reconcile of the OEM databases against this App's ownership. Claimed installs that
      * reached their version are adopted first; the rows of the MDM scope that are neither managed
      * nor claimed within [InstallClaim.WINDOW_MS] are deleted, and the scope collapses to what is

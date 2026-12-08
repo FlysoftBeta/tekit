@@ -13,7 +13,7 @@ tekit 是一个 Android 设备管理与玩机工具箱：Jetpack Compose App、�
 | `teksystemd` entry: `tekboot` | 同上 | 同上 | 部署期：网络校验、写 MDM、触发安装、启动 App、等待交接 |
 | `teksystemd` entry: `tekdaemon` | 同上 | 同上 | 运行期：无状态决策（状态在 App）、权限守卫、MDM/列表/更新服务 |
 | `tekrootd` | 静态 C，uid 0 | 由 teksystemd 经 `cmd_skt` 拉起，启动后迁出命令服务的进程 cgroup 并 `setsid()` 脱离其会话 | 唯一 root 锚点：有控制者时驻留，失去控制者（含启动后尚无控制者）60s 后退出，控制 socket（只接受 uid 1000 的 teksystemd）、fork 子进程；**只做文件/DAC 工作** |
-| `tekadbd` | `app_process`，uid 2000 | installer 用 `adb shell` 启动 | bootstrap 专用：用 Accessibility API（UiAutomation）驱动工程模式 UI，把 `teksystemd boot` 送进 Adb Shell |
+| `tekadbd` | `app_process`，uid 2000 | installer 用 `adb shell` 启动 | bootstrap 专用：用 Accessibility API（UiAutomation）驱动工程模式 UI，把 `sh <release>/teksystemd boot` 送进 Adb Shell |
 | `tekfiled` | 静态 C，uid 2000 | tekrootd fork | `/data/local/tmp/tekit` 下的文件操作（teksystemd 无权直接写） |
 | `tekmdmstored` | `tekrootd` 自身 fork+setuid，mdmstore UID | 同一静态二进制 `--priv 1 <uid>` | `mdm_store.db`：`APP_INFO`、`HIDE_APP_DB`（SQLite 直接链入 C） |
 | `tekmdmserviced` | `tekrootd` 自身 fork+setuid，mdmservice UID | 同一静态二进制 `--priv 2 <uid>` | `mdm_db`：`APP_INFO`（SQLite 直接链入 C） |
@@ -71,7 +71,7 @@ App ──VpnService── mihomo ── MITM（mock/reject/隐藏响应重写�
     version.json     ReleaseManifest（versionCode/versionName/apkMd5/signature）
   staging/           自更新落地区
   previous/          上一个版本；回滚用
-  incoming/          installer 推到已有 release 设备上的新 release；tekboot 与 current/ 交换后清空
+  incoming/          installer 推到已有 release 设备上的新 release；它自己的 tekboot 与 current/ 交换后删除
   state/
     deploy-seed.json installer 推送的部署记录种子；tekadbd 持 tekdeploy 锁采纳为 deploy.json 后删除
     deploy.json      唯一部署记录：deployId（一次 installer 运行）+ deploy（installer 配置种子与期望的 release）+ status（部署阶段）
@@ -83,19 +83,21 @@ App ──VpnService── mihomo ── MITM（mock/reject/隐藏响应重写�
 
 `state/` 只放部署状态、临时状态和通信凭据，**不保存配置**。teksystemd 与 tekadbd 直接写 `state/`（临时文件 → fsync → rename，记录文件 0644、目录 0777，不继承启动方的 umask）；installer 不写 `deploy.json` 与已有的 `current/`，只推种子与 `incoming/`（见 [引导安装](bootstrap.md#原子化部署)）。tekadbd 与 tekboot 是两个进程，对 `deploy.json` 的每次读-改-写都持有抽象 socket 锁 `tekdeploy`，只写自己 `deployId` 的记录，并且只从自己负责的阶段推进（见 [引导安装](bootstrap.md#阶段)）。`tekrootd` 启动时 `umask(022)`，tekfiled 写文件与 rename 后 fsync。配置由 installer 通过 `deploy.json` 的 `deploy` 段一次性交给 App；App 持久化到自己的 device-protected storage 之后成为唯一 source of truth，tekboot 在交接完成时把 `deploy` 段清空。
 
-`current/teksystemd` 脚本：
+`teksystemd` 脚本（`tools/release/update-package.js` 生成）从自己所在的 release 目录启动，所以 `incoming/` 里的 release 也运行自己的代码：
 
 ```sh
 #!/system/bin/sh
+release=${0%/*}
 main=app.tekit.daemon.daemon.TekdaemonMain
 [ "$1" = boot ] && { main=app.tekit.daemon.boot.TekbootMain; shift; }
-exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tekit.apk \
-    /system/bin --nice-name=teksystemd "$main" "$@"
+exec /system/bin/app_process -Djava.class.path="$release/tekit.apk" /system/bin --nice-name=teksystemd "$main" "$@"
 ```
+
+daemon 从 classpath 得出自己的 release 目录（`Release.home`），拉起 tekrootd 与 tekadbd 键入的命令都用这个目录。
 
 ## bootstrap
 
-见 [引导安装](bootstrap.md)。要点：installer 把 release 推到 `current/`（首次部署）或 `incoming/`、把记录种子推到 `state/` 后启动 `tekadbd`（从新 release 的 APK 运行，采纳种子）；tekadbd 用 UiAutomation 驱动工程模式 UI，把 `sh .../teksystemd boot` 送进 Adb Shell；tekboot 认领记录、必要时把 `incoming/` 与 `current/` 交换并交接给新 release 的 tekboot，再做 bootnetwork 证书固定校验，再写两个 MDM 库的 self 行、把 self 加入 `install_whitelist` 并刷新 MDM 白名单、用 `PackageInstaller` 会话装 App、启动 App；App 采纳配置后调 `systemd.deployComplete` 收尾。
+见 [引导安装](bootstrap.md)。要点：installer 把 release 推到 `current/`（首次部署）或 `incoming/`、把记录种子推到 `state/` 后启动 `tekadbd`（从新 release 的 APK 运行，采纳种子）；tekadbd 用 UiAutomation 驱动工程模式 UI，把 `sh <release>/teksystemd boot` 送进 Adb Shell；从 `incoming/` 启动的 tekboot 认领记录、把 `incoming/` 与 `current/` 交换并交接给 `current/` 里的自己；tekboot 再做 bootnetwork 证书固定校验，再写两个 MDM 库的 self 行、把 self 加入 `install_whitelist` 并刷新 MDM 白名单、用 `PackageInstaller` 会话装 App、启动 App；App 采纳配置后调 `systemd.deployComplete` 收尾（`deploy.appConfig` 只有 App 解码，读不了时调 `systemd.deployFail`）。
 
 ## App 与 teksystemd
 
@@ -133,8 +135,9 @@ App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单�
 - 私有接口固定为 `https://api.changyan.com:44752/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/`：
   - `GET /status` → `{"network":"tekit","role":"boot"|"device","version":1}`
   - `WS /passthrough`（bootnetwork）：客户端帧 `{id,method,url,headers,bodyBase64}` → 原样请求源站 → `{id,status,headers,bodyBase64}`（`protocol.PassthroughRequest/Response`）。只转发到 `api.changyan.com`，其他 host 回 502。bootnetwork 无状态，只用于“绕过它的 mock 逻辑取真实数据”。
-- bootnetwork 固定 mock（可逐项开关，`application/json;charset=utf-8`）：teamanage/user/dev/wob/appsite 五个端点；`queryApplicationByConditionV7` 一律 403 且不记录任何内容。
-- appnetwork（App MITM）提供同样的 mock（App 设置开关）与同路径 `status`（role=device）。
+- 每个被拦截的接口都可单独开关，名字与 `protocol.MockEndpoint` / `MockToggles` 一致；关闭的接口不匹配路由，请求直接发往服务器。bootnetwork 的开关在 `data/config/network.json` 的 `mocks`，appnetwork 的在 App 的 `AppConfig.mocks`（系统页“MITM 选项”）。
+- bootnetwork 的路由：4 个 MDM 空成功、dcp 上传空成功、teamanage/user/dev/wob/appsite 五个固定 mock（`application/json;charset=utf-8`）；`queryApplicationByConditionV7` 回 403 且不记录任何内容。
+- appnetwork（App MITM）提供同样的路由、三个 `getHidingApps` 重写与同路径 `status`（role=device，不可关闭）。
 - appnetwork 的隐藏响应是 `Rewrite` 路由：`api.changyan.com` 的 `/mdm/getHidingApps`，以及 `xktptapi.changyan.com` 的 `/mdm/getHidingApps` 和 `/smdm/getHidingApps`。先经 MITM 的上游取原响应（`api.changyan.com` 可走 relay 或直连，xktptapi 直连），再把 `managedApps + PendingInstalls + app.tekit` 注入 `level` 最大的 `appHide`；`data` 为空时新建 `level: 0` 的 `AppHideModel`。主 API 的条目带 `class`，xktptapi 的条目不带。支持 identity/gzip，其他编码原样通过。
 - MITM 的 passthrough 上游：探测到 bootnetwork 时对 `api.changyan.com` 的透传请求经其 WebSocket `passthrough` 转发（失败回 502，不回退直连）；没有 bootnetwork 时直接请求源站。App 自己发出的 MDM API 请求走进程内专用 passthrough 端口，规则相同且不经过 MITM 路由/mock，因此 App 本地 mock 开关不会被 bootnetwork 再处理一次。
 

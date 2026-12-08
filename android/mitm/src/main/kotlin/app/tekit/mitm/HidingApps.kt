@@ -22,8 +22,6 @@ import kotlinx.serialization.json.intOrNull
  * present for the same package only have `hidingFlag` raised to 1 so they are not duplicated.
  */
 internal object HidingApps {
-    const val PATH = "/mdm/getHidingApps"
-
     private const val MAX_BODY_BYTES = 4 * 1024 * 1024
     private const val APP_HIDE_CLASS = "com.iflytek.edu.mdm.model.AppHide"
     private const val APP_HIDE_MODEL_CLASS = "com.iflytek.edu.mdm.model.AppHideModel"

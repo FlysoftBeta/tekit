@@ -6,17 +6,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
+const { DEFAULT_MOCKS, MOCK_TOGGLES } = require('./routes');
+
 const CONFIG_FILE = path.join('data', 'config', 'network.json');
 const CONFIG_FIELDS = new Set(['listen', 'mocks']);
 const LISTEN_FIELDS = new Set(['httpPort', 'httpsPort', 'privatePort']);
-const MOCK_FIELDS = [
-  'teaManage',
-  'userStrategy',
-  'devStrategy',
-  'wobSite',
-  'appSite',
-].map(name => [name, true]);
-const MOCK_FIELD_NAMES = new Set(MOCK_FIELDS.map(([name]) => name));
+const MOCK_FIELD_NAMES = new Set(MOCK_TOGGLES);
 
 const DEFAULT_HTTPS_PORT = 443;
 const DEFAULT_PRIVATE_PORT = 44752;
@@ -106,7 +101,7 @@ function normalizeConfig(raw, configPath) {
 }
 
 function normalizeMocks(raw) {
-  const mocks = Object.fromEntries(MOCK_FIELDS);
+  const mocks = { ...DEFAULT_MOCKS };
   if (raw === undefined) {
     return mocks;
   }

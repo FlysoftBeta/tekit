@@ -13,7 +13,7 @@ boot/
 ## 配置
 
 两个模块只读 `data/config/<module>.json`，不接受命令行参数；network 的配置会做字段校验，
-installer 的 `appConfig` 原样透传，由设备侧按 `protocol.AppConfig` 校验。
+installer 的 `appConfig` 原样透传，只有设备上的 App 按 `protocol.AppConfig` 校验。
 
 ### network
 
@@ -22,21 +22,30 @@ installer 的 `appConfig` 原样透传，由设备侧按 `protocol.AppConfig` �
 {
   "listen": { "httpPort": null, "httpsPort": 443, "privatePort": 44752 },
   "mocks": {
+    "sendMessage": true,
+    "checkCode": true,
+    "insertViolationRecord": true,
+    "uploadViolation": true,
+    "queryApplication": true,
     "teaManage": true,
     "userStrategy": true,
     "devStrategy": true,
     "wobSite": true,
-    "appSite": true
+    "appSite": true,
+    "dcpUpload": true
   }
 }
 ```
 
 - `listen.httpPort` 默认 `null`（关闭明文监听）；`listen.httpsPort` 默认 `443`（MITM 监听）；`listen.privatePort` 默认 `44752`（TLS 私有 API）。三者为 `null` 表示关闭，至少保留一个。
-- `mocks` 的五个布尔默认 `true`。对应五个固定 mock 端点（host 均为 `api.changyan.com`）：
-  `getTeaManageData`、`getUserStrategyListV4`、`getDevStrategyListV4`、`getLatestWOBSiteListV6`、`getAppSiteV1`。
-  关闭的端点不匹配内置路由，按未命中路由转发上游。
-- 内置路由（与设备侧 App 网络模块一致）：4 个 MDM 空成功 + dcp 上传空成功 + 上述 5 个 mock；
-  `POST /mdm/dev/queryApplicationByConditionV7` 一律 403，不读取、不记录、不转发（boot network 无状态）。
+- 内置路由（与设备侧 App 网络模块一致，`mocks` 里每个路由一个布尔，默认 `true`）：
+  - `api.changyan.com`：`sendMessage`（`/mdm/sendMessageV3`）、`checkCode`（`/mdm/checkCodeV3`）、
+    `insertViolationRecord`（`/mdm/dev/insertViolationRecord`）、`uploadViolation`（`/mdm/uploadViolationV4`）空成功；
+    `queryApplication`（`/mdm/dev/queryApplicationByConditionV7`）回 403，不读取、不记录、不转发（boot network 无状态）；
+    `teaManage`、`userStrategy`、`devStrategy`、`wobSite`、`appSite`（`getTeaManageData`、`getUserStrategyListV4`、
+    `getDevStrategyListV4`、`getLatestWOBSiteListV6`、`getAppSiteV1`）返回 `mock/*.json`。
+  - `dcp.changyan.com`：`dcpUpload`（`/dcp-upload/upload`）空成功。
+  - 关闭的路由不匹配，按未命中路由转发上游。字段名与 App 的 `MockToggles` 一致。
 - mock JSON 在构建时从仓库根 `mock/*.json` 生成 `network/src/mock.data.js`（gitignore，格式同 `cert.data.js`），运行时不需要 `mock/`。
 - 私有 API（`listen.privatePort`，同一证书）：
   - `GET /edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status` → `{"network":"tekit","role":"boot","version":1}`，
@@ -54,14 +63,16 @@ installer 的 `appConfig` 原样透传，由设备侧按 `protocol.AppConfig` �
 // data/config/installer.json
 {
   "appConfig": {
-    "mocks": { "teaManage": true, "userStrategy": true, "devStrategy": true, "wobSite": true, "appSite": true }
+    "mocks": { "teaManage": true, "userStrategy": true },
+    "findProcess": false
   }
 }
 ```
 
 `appConfig` 会原样写进部署记录种子 `state/deploy-seed.json` 的 `deploy` 段，由 tekadbd 采纳为 `state/deploy.json`（`protocol.DeployRecord` version 4，
-`deploy.appConfig` 为 `protocol.AppConfig`）。`mocks`、`usbDebugging`、`autoActivation`、`findProcess` 都可省略，
-省略时部署记录里就没有该字段，由 App 的编译默认值补齐。下载地址（`https://api.changyan.com/tekit/apk/`）是编译进包的固定常量，不是配置项。MITM 证书编译进 App/daemon 包
+`deploy.appConfig` 是 JSON 对象，tekadbd 与 teksystemd 不解析它）。App 首次启动时按 `protocol.AppConfig` 严格解码：
+`mocks`（每个字段同上）、`usbDebugging`、`autoActivation`、`findProcess` 都可省略，由 App 的编译默认值补齐；
+解码失败时部署失败，installer 报告 App 给出的原因。下载地址（`https://api.changyan.com/tekit/apk/`）是编译进包的固定常量，不是配置项。MITM 证书编译进 App/daemon 包
 （来自 `develop/release/cert/iflytek.pem`），不是配置项。installer 不需要 server 地址，也不下载
 APK；只读 `<data>/installer/update.tar.zst`（tekit-update 格式，与 App 自更新包相同）。
 
@@ -82,18 +93,19 @@ network 的 mock 数据编译进 bundle，运行时不读 `data/`。
   current/     tekit.apk  tekrootd  teksystemd(脚本)  version.json   0755/0644
   staging/     incoming.tar.zst / next/...                            0777
   previous/    更新回滚用                                              0777
-  incoming/    versionCode ≥ 49 的 release 的设备上，installer 推送的新 release          0755
+  incoming/    设备上已有完整 release 时，installer 推送的新 release                   0755
   state/       deploy-seed.json  deploy.json  update.json  token  backup/  0777
 ```
 
-- `current/teksystemd` 由 `tools/release/update-package.js` 生成并放进更新包，installer 原样推送，第一个参数
-  `boot|daemon` 选择 entrypoint：
+- `teksystemd` 由 `tools/release/update-package.js` 生成并放进更新包，installer 原样推送，从自己所在的 release 目录
+  （`current/` 或 `incoming/`）启动，第一个参数 `boot|daemon` 选择 entrypoint：
 
   ```sh
   #!/system/bin/sh
+  release=${0%/*}
   main=app.tekit.daemon.daemon.TekdaemonMain
   [ "$1" = boot ] && { main=app.tekit.daemon.boot.TekbootMain; shift; }
-  exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tekit.apk /system/bin --nice-name=teksystemd "$main" "$@"
+  exec /system/bin/app_process -Djava.class.path="$release/tekit.apk" /system/bin --nice-name=teksystemd "$main" "$@"
   ```
 
 - `current/version.json` 为 `protocol.ReleaseManifest`；`state/deploy.json` 为 `protocol.DeployRecord`
@@ -102,8 +114,8 @@ network 的 mock 数据编译进 bundle，运行时不读 `data/`。
   `state/token` 为 32 位 hex，installer 只在设备没有合法 token 时写入。
 - installer 流程：wait-for-device → 设备信息 → 解压并校验 `<data>/installer/update.tar.zst`（严格四文件、
   version.json、APK md5、teksystemd 脚本、rootd ELF 架构与设备 ABI 匹配）→ 建目录（已有
-  `deploy.json` 先备份到 `state/backup/installer-<ts>/`）→ 每个文件先 `rm -f` 再 push 四文件（设备没有 release、release 不完整或 versionCode 小于 49 时到
-  `current/`，否则到新建的 `incoming/`，由 tekboot 持实例后与 `current/` 交换）、缺失时的 `state/token`、
+  `deploy.json` 先备份到 `state/backup/installer-<ts>/`）→ 每个文件先 `rm -f` 再 push 四文件（设备没有 release 或 release 不完整时到
+  `current/`，否则到新建的 `incoming/`，由新 release 自己的 tekboot 持实例后与 `current/` 交换）、缺失时的 `state/token`、
   `state/deploy-seed.json`（phase=starting，带 `deployId`）→ `adb shell` 用推送上来的 APK 以 `app_process` 启动 tekadbd →
   每 1s 轮询 `state/deploy.json`（只认本次 `deployId`）：`launching/booting/network_checked/mdm_written/installing/app_installed` 继续，
   `complete` 退出，`failed` 带 detail 报错，1800s 超时。

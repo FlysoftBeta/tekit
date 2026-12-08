@@ -42,7 +42,13 @@ class OriginResponse(
     val body: ByteArray,
 )
 
-data class Route(val host: String, val path: String, val action: RouteAction)
+/** A route whose [enabled] is false (read per request) does not match. */
+data class Route(
+    val host: String,
+    val path: String,
+    val action: RouteAction,
+    val enabled: () -> Boolean = { true },
+)
 
 class MitmRequest(
     val scheme: String,
@@ -61,7 +67,7 @@ class MitmResponse(
     val body: ByteArray,
 )
 
-/** First matching route wins; no match means [RouteAction.Passthrough]. */
+/** First enabled matching route wins; no match means [RouteAction.Passthrough]. */
 class RouteTable(val routes: List<Route>) {
     private class CompiledRoute(val route: Route) {
         val host = glob(route.host, ignoreCase = true)
@@ -73,8 +79,9 @@ class RouteTable(val routes: List<Route>) {
     fun match(host: String, path: String): RouteAction {
         val hostname = foldHost(host)
         val pathname = path.substringBefore('?')
-        return compiled.firstOrNull { it.host.matcher(hostname).matches() && it.path.matcher(pathname).matches() }
-            ?.route?.action ?: RouteAction.Passthrough
+        return compiled.firstOrNull {
+            it.host.matcher(hostname).matches() && it.path.matcher(pathname).matches() && it.route.enabled()
+        }?.route?.action ?: RouteAction.Passthrough
     }
 
     /** Distinct host patterns the VPN core must divert to the MITM server. */

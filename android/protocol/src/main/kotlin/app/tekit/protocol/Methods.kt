@@ -37,11 +37,17 @@ object Methods {
     /** The App confirms it adopted the deployment input and finished the handover. */
     val SystemdDeployComplete = Method("systemd.deployComplete", Unit.serializer(), Unit.serializer())
 
+    /**
+     * The App cannot adopt the deployment input (its configuration seed does not decode): the
+     * deployment fails with [DeployFailParams.detail], which the installer reports.
+     */
+    val SystemdDeployFail = Method("systemd.deployFail", DeployFailParams.serializer(), Unit.serializer())
+
     val SystemdReboot = Method("systemd.reboot", Unit.serializer(), Unit.serializer())
 
     /**
-     * Stops teksystemd once the reply is sent; tekrootd keeps running. [ErrorCode.BAD_REQUEST]
-     * while a self-update is in progress.
+     * Stops tekrootd and then teksystemd once the reply is sent. [ErrorCode.BAD_REQUEST] while a
+     * self-update is in progress.
      */
     val SystemdStop = Method("systemd.stop", Unit.serializer(), Unit.serializer())
 
@@ -147,6 +153,8 @@ object Methods {
 }
 
 @Serializable data class PackageParams(val packageName: String)
+
+@Serializable data class DeployFailParams(val detail: String)
 
 /** One part of removing tekit from the device; declared in the order teksystemd runs them. */
 @Serializable

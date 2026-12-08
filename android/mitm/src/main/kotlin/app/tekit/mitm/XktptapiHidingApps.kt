@@ -19,9 +19,6 @@ import kotlinx.serialization.json.intOrNull
  * model match that shape instead of the main API's model classes.
  */
 internal object XktptapiHidingApps {
-    const val MDM_PATH = "/mdm/getHidingApps"
-    const val SMDM_PATH = "/smdm/getHidingApps"
-
     private const val MAX_BODY_BYTES = 4 * 1024 * 1024
 
     /**

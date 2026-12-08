@@ -4,36 +4,38 @@
 // as the App's BuiltinMitm routes: matching is case-insensitive host + exact
 // path, first match wins; a request that does not match is forwarded upstream.
 //
-// Five strategy/site endpoints are mocked from <repo>/mock/*.json; each is
-// controlled by data/config/network.json `mocks.<toggle>`. When a toggle is off
+// Every route is switched by data/config/network.json `mocks.<toggle>`, named
+// like the App's MockToggles field for the same interface. When a toggle is off
 // the route does not match and the request goes upstream like any other.
 //
-// queryApplicationByConditionV7 is never answered with data or forwarded: the
-// caller gets 403. The boot network is stateless, so nothing is recorded.
+// The five strategy/site endpoints are mocked from <repo>/mock/*.json.
+// queryApplicationByConditionV7 is answered 403 and never forwarded; the boot
+// network is stateless, so nothing is recorded.
 
 const JSON_CONTENT_TYPE = 'application/json;charset=utf-8';
 const LEGACY_JSON_CONTENT_TYPE = 'application/json; charset=utf-8';
 const MDM_OK = '{"message":"","class":"com.iflytek.edu.mdm.model.ResultModel","status":"200"}';
 const BIGDATA_OK = '{"code":200,"message":"","data":""}';
 
-const MOCK_TOGGLES = ['teaManage', 'userStrategy', 'devStrategy', 'wobSite', 'appSite'];
-
 const ROUTES = [
   // Legacy empty-success answers of the MDM client.
-  { host: 'api.changyan.com', path: '/mdm/sendMessageV3', action: 'mock', contentType: LEGACY_JSON_CONTENT_TYPE, body: MDM_OK },
-  { host: 'api.changyan.com', path: '/mdm/checkCodeV3', action: 'mock', contentType: LEGACY_JSON_CONTENT_TYPE, body: MDM_OK },
-  { host: 'api.changyan.com', path: '/mdm/dev/insertViolationRecord', action: 'mock', contentType: LEGACY_JSON_CONTENT_TYPE, body: MDM_OK },
-  { host: 'api.changyan.com', path: '/mdm/uploadViolationV4', action: 'mock', contentType: LEGACY_JSON_CONTENT_TYPE, body: MDM_OK },
-  { host: 'api.changyan.com', path: '/mdm/dev/queryApplicationByConditionV7', action: 'forbidden' },
-  { host: 'dcp.changyan.com', path: '/dcp-upload/upload', action: 'mock', contentType: LEGACY_JSON_CONTENT_TYPE, body: BIGDATA_OK },
+  { toggle: 'sendMessage', host: 'api.changyan.com', path: '/mdm/sendMessageV3', action: 'mock', contentType: LEGACY_JSON_CONTENT_TYPE, body: MDM_OK },
+  { toggle: 'checkCode', host: 'api.changyan.com', path: '/mdm/checkCodeV3', action: 'mock', contentType: LEGACY_JSON_CONTENT_TYPE, body: MDM_OK },
+  { toggle: 'insertViolationRecord', host: 'api.changyan.com', path: '/mdm/dev/insertViolationRecord', action: 'mock', contentType: LEGACY_JSON_CONTENT_TYPE, body: MDM_OK },
+  { toggle: 'uploadViolation', host: 'api.changyan.com', path: '/mdm/uploadViolationV4', action: 'mock', contentType: LEGACY_JSON_CONTENT_TYPE, body: MDM_OK },
+  { toggle: 'queryApplication', host: 'api.changyan.com', path: '/mdm/dev/queryApplicationByConditionV7', action: 'forbidden' },
 
   // Fixed strategy/site answers used during bootstrap.
-  { host: 'api.changyan.com', path: '/mdm/teaManage/getTeaManageData', action: 'mock', contentType: JSON_CONTENT_TYPE, mock: 'teaManage' },
-  { host: 'api.changyan.com', path: '/mdm/getUserStrategyListV4', action: 'mock', contentType: JSON_CONTENT_TYPE, mock: 'userStrategy' },
-  { host: 'api.changyan.com', path: '/mdm/getDevStrategyListV4', action: 'mock', contentType: JSON_CONTENT_TYPE, mock: 'devStrategy' },
-  { host: 'api.changyan.com', path: '/mdm/site/getLatestWOBSiteListV6', action: 'mock', contentType: JSON_CONTENT_TYPE, mock: 'wobSite' },
-  { host: 'api.changyan.com', path: '/mdm/site/getAppSiteV1', action: 'mock', contentType: JSON_CONTENT_TYPE, mock: 'appSite' },
+  { toggle: 'teaManage', host: 'api.changyan.com', path: '/mdm/teaManage/getTeaManageData', action: 'mock', contentType: JSON_CONTENT_TYPE, mock: 'teaManage' },
+  { toggle: 'userStrategy', host: 'api.changyan.com', path: '/mdm/getUserStrategyListV4', action: 'mock', contentType: JSON_CONTENT_TYPE, mock: 'userStrategy' },
+  { toggle: 'devStrategy', host: 'api.changyan.com', path: '/mdm/getDevStrategyListV4', action: 'mock', contentType: JSON_CONTENT_TYPE, mock: 'devStrategy' },
+  { toggle: 'wobSite', host: 'api.changyan.com', path: '/mdm/site/getLatestWOBSiteListV6', action: 'mock', contentType: JSON_CONTENT_TYPE, mock: 'wobSite' },
+  { toggle: 'appSite', host: 'api.changyan.com', path: '/mdm/site/getAppSiteV1', action: 'mock', contentType: JSON_CONTENT_TYPE, mock: 'appSite' },
+
+  { toggle: 'dcpUpload', host: 'dcp.changyan.com', path: '/dcp-upload/upload', action: 'mock', contentType: LEGACY_JSON_CONTENT_TYPE, body: BIGDATA_OK },
 ];
+
+const MOCK_TOGGLES = ROUTES.map(route => route.toggle);
 
 const DEFAULT_MOCKS = Object.fromEntries(MOCK_TOGGLES.map(name => [name, true]));
 
@@ -62,7 +64,7 @@ function matchRoute(hostname, pathname, mocks = DEFAULT_MOCKS) {
     if (route.host !== host || route.path !== pathname) {
       continue;
     }
-    if (route.mock !== undefined && mocks[route.mock] === false) {
+    if (mocks[route.toggle] === false) {
       return null;
     }
     return route;

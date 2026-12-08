@@ -30,8 +30,9 @@ object Endpoints {
     const val STATE_DIR = "$TEKIT_DIR/state"
 
     /**
-     * The installer pushes a release over a running one here; tekboot exchanges it with `current/`
-     * while it holds the instance. Not part of the frozen layout: an old release never reads it.
+     * The installer pushes a release over a running one here; that release's own tekboot boots from
+     * it and exchanges it with `current/` while it holds the instance. Not part of the frozen
+     * layout: an old release never reads it.
      */
     const val INCOMING_DIR = "$TEKIT_DIR/incoming"
 
@@ -96,8 +97,11 @@ object Endpoints {
     /** The shell-uid bootstrap helper that drives the engineering-mode UI. */
     const val TEKADBD_MAIN = "app.tekit.daemon.adbd.TekAdbdMain"
 
-    /** Commands typed into the engineering-mode shell. */
-    const val ENGINEER_BOOT_COMMAND = "sh $SYSTEMD_SCRIPT boot"
+    /**
+     * Commands typed into the engineering-mode shell. A deployment boots the release it pushed,
+     * from `current/` or `incoming/`; the runtime daemon always starts from `current/`.
+     */
+    fun engineerBootCommand(releaseDir: String): String = "sh $releaseDir/teksystemd boot"
     const val ENGINEER_DAEMON_COMMAND = "sh $SYSTEMD_SCRIPT daemon"
 
     const val MDM_STORE_PACKAGE = "com.iflytek.mdmstore"
@@ -115,6 +119,10 @@ object Endpoints {
     const val PRIVATE_API_PATH = "/edeb7378-8a9a-4d61-9ab3-569b84d9d37b"
     const val NETWORK_PRIVATE_PORT = 44752
     const val NETWORK_HOST = "api.changyan.com"
+
+    /** Other OEM cloud hosts the MITM intercepts. */
+    const val XKTPTAPI_HOST = "xktptapi.changyan.com"
+    const val DCP_HOST = "dcp.changyan.com"
 
     /**
      * The in-process passthrough listener: the App posts one `PassthroughRequest` frame per MDM

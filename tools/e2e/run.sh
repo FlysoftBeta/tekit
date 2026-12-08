@@ -156,9 +156,10 @@ adb shell "chmod 0755 $deploy/current/tekrootd"
 
 cat >"$logs/teksystemd" <<'SCRIPT'
 #!/system/bin/sh
+release=${0%/*}
 main=app.tekit.daemon.daemon.TekdaemonMain
 [ "$1" = boot ] && { main=app.tekit.daemon.boot.TekbootMain; shift; }
-exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tekit.apk \
+exec /system/bin/app_process -Djava.class.path="$release/tekit.apk" \
     /system/bin --nice-name=teksystemd "$main" "$@"
 SCRIPT
 adb push "$(host_path "$logs/teksystemd")" "$deploy/current/teksystemd" >/dev/null || die "Cannot push teksystemd."
@@ -346,6 +347,38 @@ result 21 "$?" "the metacubexd page tears down its VPN cleanly (dashboard.log)"
 update_log="$logs/update-package.log"
 instrument "$update_log" "$tests.UpdatePackageTest#zstdStreamDecodesInTheAppProcess"
 result 13 "$?" "the App unpacks a zstd stream in-process (update-package.log)"
+
+# --- redeployment from incoming/ -----------------------------------------------------------
+# A redeployment boots the pushed release from incoming/ while the runtime daemon still runs: it
+# takes the instance, exchanges incoming/ into current/ and hands over to the release now in
+# current/, which removes the switched-out one before it deploys. The emulator has no boot
+# network, so the deployment itself stops at the network check afterwards.
+incoming_status=0
+incoming_manifest='{"versionCode":999999,"versionName":"e2e-incoming","apkMd5":"e2e","signature":"e2e"}'
+printf '%s' "$incoming_manifest" >"$logs/incoming-version.json"
+printf '{"version":4,"deployId":"e2e-incoming","deploy":{"appConfig":{},"release":%s},"status":{"phase":"starting","detail":null,"updatedAt":0}}' \
+    "$incoming_manifest" >"$logs/incoming-deploy.json"
+adb shell "rm -rf $deploy/incoming && mkdir $deploy/incoming && chmod 0777 $deploy/incoming &&
+    cp $deploy/current/tekit.apk $deploy/current/tekrootd $deploy/current/teksystemd $deploy/incoming/" &&
+    adb push "$(host_path "$logs/incoming-version.json")" "$deploy/incoming/version.json" >/dev/null &&
+    adb push "$(host_path "$logs/incoming-deploy.json")" "$deploy/state/deploy.json" >/dev/null &&
+    adb shell "chmod 0666 $deploy/state/deploy.json" &&
+    adb shell "su 1000 sh -c 'nohup sh $deploy/incoming/teksystemd boot < /dev/null > /dev/null 2>&1 &'" ||
+    incoming_status=1
+incoming_deadline=$((SECONDS + 90))
+switched=
+while (( incoming_status == 0 && SECONDS < incoming_deadline )); do
+    if adb shell "[ ! -e $deploy/incoming ]" &&
+        adb shell "cat $deploy/current/version.json" | grep -q e2e-incoming; then
+        switched=1
+        break
+    fi
+    sleep 0.5
+done
+[[ -n $switched ]] || incoming_status=1
+adb shell "cat $deploy/state/deploy.json" | tee "$logs/incoming-record.json" | grep -q '"deployId":"e2e-incoming"' ||
+    incoming_status=1
+result 23 "$incoming_status" "a pushed release boots from incoming/, switches itself into current/ and hands over (incoming-record.json, logcat.log)"
 
 kill_daemon teksystemd && kill_daemon fake-cmd-skt && kill_daemon tekrootd &&
     kill_daemon tekfiled && kill_daemon tekmdmstored && kill_daemon tekmdmserviced &&

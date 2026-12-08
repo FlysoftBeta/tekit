@@ -11,6 +11,7 @@ const {
   LEGACY_JSON_CONTENT_TYPE,
   MDM_OK,
   MOCK_TOGGLES,
+  ROUTES,
   matchRoute,
   mockBody,
 } = require('../src/routes');
@@ -62,20 +63,21 @@ test('generated mock bodies match the repository mock JSON files', () => {
   }
 });
 
-test('each mock route is disabled by its own toggle only', () => {
-  for (const [toggle, requestPath] of MOCK_PATHS) {
-    assert.equal(matchRoute('api.changyan.com', requestPath, { ...DEFAULT_MOCKS, [toggle]: false }), null);
-    for (const [otherToggle, otherPath] of MOCK_PATHS) {
-      if (otherToggle === toggle) {
-        continue;
+test('every route is disabled by its own toggle only', () => {
+  for (const route of ROUTES) {
+    const off = { ...DEFAULT_MOCKS, [route.toggle]: false };
+    assert.equal(matchRoute(route.host, route.path, off), null);
+    for (const other of ROUTES) {
+      if (other !== route) {
+        assert.equal(matchRoute(other.host, other.path, off), other, `${route.toggle}=false must not disable ${other.path}`);
       }
-      assert.notEqual(
-        matchRoute('api.changyan.com', otherPath, { ...DEFAULT_MOCKS, [toggle]: false }),
-        null,
-        `${toggle}=false must not disable ${otherPath}`,
-      );
     }
   }
+});
+
+test('every toggle names exactly one route', () => {
+  assert.equal(new Set(MOCK_TOGGLES).size, ROUTES.length);
+  assert.ok(ROUTES.every(route => typeof route.toggle === 'string'));
 });
 
 test('the application query route is a fixed 403, dcp upload answers bigdata', () => {
@@ -104,5 +106,4 @@ test('there are no APK or unrelated strategy routes', () => {
   assert.equal(matchRoute('api.changyan.com', `/tekit/apk/${'a'.repeat(32)}.apk`), null);
   assert.equal(matchRoute('api.changyan.com', '/tekit/apk/tekit.apk'), null);
   assert.equal(matchRoute('api.changyan.com', '/mdm/getUserStrategyListV3'), null);
-  assert.equal(MOCK_TOGGLES.length, 5);
 });

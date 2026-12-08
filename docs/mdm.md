@@ -129,16 +129,17 @@ OEM 客户端自己发起的 V7 仍被 appnetwork（MITM）一律 403 拒绝且�
 - 私有接口前缀 `/edeb7378-8a9a-4d61-9ab3-569b84d9d37b`：
   - `GET /status` → `{"network":"tekit","role":"boot","version":1}`，`application/json;charset=utf-8`。
   - `WS /passthrough`：客户端帧 `{"id":N,"method","url","headers":[[k,v]],"bodyBase64"}`，原样请求源站后回 `{"id":N,"status","headers":[[k,v]],"bodyBase64"}`；错误回 502+id。只转发到 `api.changyan.com`。
-- 固定 mock（`application/json;charset=utf-8`，可逐项关闭）：teamanage/user/dev/wob/appsite 五个端点。
-- `queryApplicationByConditionV7`：一律 403，**不记录任何内容**（无状态）。
-- 其余既有 MDM 路由空成功；未命中路由直连源站。
+- 固定 mock（`application/json;charset=utf-8`）：teamanage/user/dev/wob/appsite 五个端点。
+- `queryApplicationByConditionV7`：403，**不记录任何内容**（无状态）。
+- 4 个 MDM 上报接口与 dcp 上传空成功；未命中路由直连源站。
+- 每个路由都可在 `data/config/network.json` 的 `mocks` 里单独关闭，关闭后直连源站。
 - mock JSON 的 md5 字段是服务端签名，部分素材的签名与当前内容不一致时 OEM 客户端会丢弃该响应；tekit 自身不依赖这些 mock 做决策。
 
 ### appnetwork（App 内 MITM 与 passthrough）
 
-- 同样的 5 个 mock（App 设置逐项开关）与私有 `status` 路由（role=device）。
+- 与 bootnetwork 相同的路由（系统页“MITM 选项”逐项开关）与私有 `status` 路由（role=device）。
 - `api.changyan.com` 的 `/mdm/getHidingApps` 与 `xktptapi.changyan.com` 的 `/mdm/getHidingApps`、`/smdm/getHidingApps` 走 `Rewrite` 路由：`api.changyan.com` 的原响应经 relay 或直连，xktptapi 直连源站；之后按[桌面隐藏](#桌面隐藏)重写。bootnetwork 不实现这些路由。
-- MITM 的 passthrough 上游：对 `api.changyan.com`，探测到 bootnetwork 时经其 WS `passthrough` 转发（失败回 502，不回退直连）；没有 bootnetwork 时直接请求源站。`dcp.changyan.com` 的请求永远不会转发出去。
+- MITM 的 passthrough 上游：对 `api.changyan.com`，探测到 bootnetwork 时经其 WS `passthrough` 转发（失败回 502，不回退直连）；没有 bootnetwork 时直接请求源站。其他 host（`dcp.changyan.com`、xktptapi）直连源站，不经 bootnetwork。
 - App 自己发出的 MDM API 请求走进程内专用 passthrough 端口（`PassthroughRequest` 帧，`X-Tekit-Token` 会话 token），规则与 MITM 上游一致，但不经过 MITM 路由/mock，也不经过 VPN/TUN；端口随 App 进程生命周期存在。
 
 ## 证书

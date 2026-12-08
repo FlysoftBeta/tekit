@@ -1,11 +1,12 @@
 package app.tekit.mitm
 
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.MockEndpoint
 import app.tekit.protocol.MockToggles
 
 /**
- * Routes for the OEM MDM cloud API. They are shared by the external boot network and by the VPN
- * MITM, so both phases answer the same way. Matching is host + path glob, first match wins; any
+ * Routes for the OEM MDM cloud API on the device. The external boot network answers the endpoints
+ * it shares with these the same way. Matching is host + path glob, first enabled match wins; any
  * request that does not match is forwarded to the origin.
  */
 object BuiltinMitm {
@@ -15,79 +16,63 @@ object BuiltinMitm {
     private const val JSON_COMPACT = "application/json;charset=utf-8"
     private const val MDM_OK = """{"message":"","class":"com.iflytek.edu.mdm.model.ResultModel","status":"200"}"""
     private const val BIGDATA_OK = """{"code":200,"message":"","data":""}"""
-    private const val MDM_HOST = Endpoints.NETWORK_HOST
-    private const val XKTPTAPI_HOST = "xktptapi.changyan.com"
-    private const val QUERY_APPLICATION_PATH = "/mdm/dev/queryApplicationByConditionV7"
     private const val STATUS_PATH = Endpoints.PRIVATE_API_PATH + "/status"
 
     /** The device role's answer to the network reachability check; the boot role answers on 44752. */
     private val DEVICE_STATUS = """{"network":"${Endpoints.NETWORK_STATUS_REQUIRED_NETWORK}","role":"device","version":1}"""
 
     /**
-     * The fixed mock endpoints. Each one is served from `assets/mock` on the device while its
-     * toggle is on; a toggle that is off lets the request reach the origin.
-     */
-    private data class MockEndpoint(
-        val path: String,
-        val asset: String,
-        val enabled: (MockToggles) -> Boolean,
-    )
-
-    private val MOCK_ENDPOINTS = listOf(
-        MockEndpoint("/mdm/teaManage/getTeaManageData", "teamanage.json", MockToggles::teaManage),
-        MockEndpoint("/mdm/getUserStrategyListV4", "user.json", MockToggles::userStrategy),
-        MockEndpoint("/mdm/getDevStrategyListV4", "dev.json", MockToggles::devStrategy),
-        MockEndpoint("/mdm/site/getLatestWOBSiteListV6", "wob.json", MockToggles::wobSite),
-        MockEndpoint("/mdm/site/getAppSiteV1", "appsite.json", MockToggles::appSite),
-    )
-
-    /**
-     * The device-side routes. [mocks] is read per request so a settings change applies without
-     * restarting the VPN, and [mockBody] returns a mock asset's text.
+     * The device-side routes: one per [MockEndpoint], switched by its [MockToggles] field, plus the
+     * network status. [mocks] is read per request so a settings change applies without restarting
+     * the VPN, and [mockBody] returns the text of a strategy/site mock asset.
      */
     fun routes(
         mocks: () -> MockToggles = { MockToggles() },
         mockBody: (String) -> String? = { null },
         managedPackages: () -> List<String> = { emptyList() },
     ): RouteTable = RouteTable(
-        buildList {
-            addAll(mdmControlRoutes)
-            // The OEM app-list query is never answered on the device.
-            add(Route(MDM_HOST, QUERY_APPLICATION_PATH, RouteAction.Reject))
-            add(hidingAppsRoute(managedPackages))
-            add(xktptapiHidingAppsRoute(XktptapiHidingApps.MDM_PATH, managedPackages))
-            add(xktptapiHidingAppsRoute(XktptapiHidingApps.SMDM_PATH, managedPackages))
-            add(statusRoute())
-            addAll(mockRoutes(mocks, mockBody))
-            add(Route("dcp.changyan.com", "/dcp-upload/upload", RouteAction.Mock(200, JSON, BIGDATA_OK)))
-        },
+        MockEndpoint.entries.map { endpoint ->
+            Route(endpoint.host, endpoint.path, action(endpoint, mockBody, managedPackages)) {
+                endpoint.enabled(mocks())
+            }
+        } + statusRoute(),
     )
 
-    private val mdmControlRoutes = listOf(
-        Route(MDM_HOST, "/mdm/sendMessageV3", RouteAction.Mock(200, JSON, MDM_OK)),
-        Route(MDM_HOST, "/mdm/checkCodeV3", RouteAction.Mock(200, JSON, MDM_OK)),
-        Route(MDM_HOST, "/mdm/dev/insertViolationRecord", RouteAction.Mock(200, JSON, MDM_OK)),
-        Route(MDM_HOST, "/mdm/uploadViolationV4", RouteAction.Mock(200, JSON, MDM_OK)),
-    )
-
-    private fun hidingAppsRoute(managedPackages: () -> List<String>) = Route(
-        MDM_HOST,
-        HidingApps.PATH,
-        RouteAction.Rewrite("getHidingApps") { request, origin ->
+    private fun action(
+        endpoint: MockEndpoint,
+        mockBody: (String) -> String?,
+        managedPackages: () -> List<String>,
+    ): RouteAction = when (endpoint) {
+        MockEndpoint.SEND_MESSAGE,
+        MockEndpoint.CHECK_CODE,
+        MockEndpoint.INSERT_VIOLATION_RECORD,
+        MockEndpoint.UPLOAD_VIOLATION,
+        -> RouteAction.Mock(200, JSON, MDM_OK)
+        MockEndpoint.DCP_UPLOAD -> RouteAction.Mock(200, JSON, BIGDATA_OK)
+        MockEndpoint.QUERY_APPLICATION -> RouteAction.Reject
+        MockEndpoint.HIDING_APPS -> RouteAction.Rewrite("getHidingApps") { request, origin ->
             HidingApps.rewrite(request, origin, managedPackages())
-        },
-    )
-
-    private fun xktptapiHidingAppsRoute(path: String, managedPackages: () -> List<String>) = Route(
-        XKTPTAPI_HOST,
-        path,
-        RouteAction.Rewrite("xktptapiHidingApps") { request, origin ->
+        }
+        MockEndpoint.XKTPTAPI_HIDING_APPS,
+        MockEndpoint.XKTPTAPI_SMDM_HIDING_APPS,
+        -> RouteAction.Rewrite("xktptapiHidingApps") { request, origin ->
             XktptapiHidingApps.rewrite(request, origin, managedPackages())
-        },
-    )
+        }
+        MockEndpoint.TEA_MANAGE -> assetMock("teamanage.json", mockBody)
+        MockEndpoint.USER_STRATEGY -> assetMock("user.json", mockBody)
+        MockEndpoint.DEV_STRATEGY -> assetMock("dev.json", mockBody)
+        MockEndpoint.WOB_SITE -> assetMock("wob.json", mockBody)
+        MockEndpoint.APP_SITE -> assetMock("appsite.json", mockBody)
+    }
+
+    /** Served from `assets/mock`; a missing asset lets the request reach the origin. */
+    private fun assetMock(asset: String, mockBody: (String) -> String?) =
+        RouteAction.Handler("mock:$asset") { _ ->
+            mockBody(asset)?.let { textResponse(200, it, JSON_COMPACT) }
+        }
 
     private fun statusRoute() = Route(
-        MDM_HOST,
+        Endpoints.NETWORK_HOST,
         STATUS_PATH,
         RouteAction.Handler("networkStatus") { request ->
             if (request.method == "GET") {
@@ -97,18 +82,4 @@ object BuiltinMitm {
             }
         },
     )
-
-    private fun mockRoutes(
-        mocks: () -> MockToggles,
-        mockBody: (String) -> String?,
-    ): List<Route> = MOCK_ENDPOINTS.map { endpoint ->
-        Route(
-            MDM_HOST,
-            endpoint.path,
-            RouteAction.Handler("mock:${endpoint.asset}") { _ ->
-                val body = if (endpoint.enabled(mocks())) mockBody(endpoint.asset) else null
-                body?.let { textResponse(200, it, JSON_COMPACT) }
-            },
-        )
-    }
 }

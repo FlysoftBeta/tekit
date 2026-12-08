@@ -8,11 +8,17 @@ const { loadConfig, resolveConfigPath, configCandidates } = require('../src/conf
 const { makeTempDir, writeConfigFile, baseConfig, removeDir } = require('./helpers');
 
 const DEFAULT_MOCKS = {
+  sendMessage: true,
+  checkCode: true,
+  insertViolationRecord: true,
+  uploadViolation: true,
+  queryApplication: true,
   teaManage: true,
   userStrategy: true,
   devStrategy: true,
   wobSite: true,
   appSite: true,
+  dcpUpload: true,
 };
 
 function configCase(t, raw) {

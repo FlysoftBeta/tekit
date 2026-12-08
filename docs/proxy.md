@@ -18,7 +18,7 @@
 
   更新版本时保留这两个文件，并修改 `UiAssets` 的 `VERSION`。aapt 默认忽略下划线开头的目录，`vpn` 与 `app` 用 `ignoreAssetsPattern` 保留 `_nuxt`。
 - VPN 处于 `Stopped`、`Starting` 或 `Failed` 时不创建 GeckoView，只显示对应状态。
-- 网络页顶栏有两个动作：编辑配置、重新加载内核。Mock 与“获取请求来源”开关在系统页的“网络”分区。
+- 网络页顶栏有两个动作：编辑配置、重新加载内核。“获取请求来源”开关与“MITM 选项”（每个被拦截接口的开关）在系统页的“网络”分区。
 
 ## GeckoView 显示
 

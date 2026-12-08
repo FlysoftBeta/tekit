@@ -96,6 +96,9 @@ private enum class Tab(@StringRes val label: Int, @DrawableRes val icon: Int) {
     SYSTEM(R.string.tab_system, R.drawable.ic_system),
 }
 
+/** Full-screen pages that replace the tabs until the user goes back. */
+private enum class Detail { CONFIG_EDITOR, MITM_OPTIONS, MANAGED_APPS }
+
 /** Dialogs opened from a tab's top bar. */
 private enum class TabDialog { APK }
 
@@ -154,7 +157,7 @@ private fun TekitApp(
     val context = LocalContext.current
     val config: ConfigViewModel = viewModel()
     var tab by rememberSaveable(stateSaver = tabSaver) { mutableStateOf(Tab.STATUS) }
-    var editingConfig by rememberSaveable { mutableStateOf(false) }
+    var detail by rememberSaveable { mutableStateOf<Detail?>(null) }
     var dialog by remember { mutableStateOf<TabDialog?>(null) }
     val vpnState by VpnController.state.collectAsStateWithLifecycle()
     val reload by VpnController.kernelReload.collectAsStateWithLifecycle()
@@ -163,7 +166,7 @@ private fun TekitApp(
     LaunchedEffect(pendingApk) {
         if (pendingApk != null) {
             tab = Tab.APPS
-            editingConfig = false
+            detail = null
             apps.installLocalApk(pendingApk)
             onApkConsumed()
         }
@@ -182,37 +185,45 @@ private fun TekitApp(
     }
     val select = { item: Tab ->
         tab = item
-        editingConfig = false
+        detail = null
     }
     // Below the portrait navigation bar the bar itself pads for the system navigation bar.
     val page: @Composable (Modifier, WindowInsets) -> Unit = { modifier, insets ->
-        if (editingConfig) {
-            // The configuration editor owns its top bar, back handling and unsaved-changes dialog.
-            ConfigEditorScreen(onBack = { editingConfig = false }, modifier = modifier)
-        } else {
-            Scaffold(
-                modifier = modifier,
-                contentWindowInsets = insets,
-                topBar = {
-                    MainTopBar(
-                        tab = tab,
-                        daemonConnected = connection.connected,
-                        appListUpdating = appsState.update.running,
-                        vpnRunning = vpnState is VpnState.Running,
-                        reloading = reload is KernelReloadState.Running,
-                        onDialog = { dialog = it },
-                        onUpdateAppList = apps::updateAppList,
-                        onEditConfig = { editingConfig = true },
-                        onReload = { VpnController.reload(context) },
-                    )
-                },
-            ) { padding ->
-                Box(Modifier.padding(padding).fillMaxSize()) {
-                    when (tab) {
-                        Tab.STATUS -> StatusScreen(gate = gate)
-                        Tab.APPS -> AppsScreen(apps = apps)
-                        Tab.NETWORK -> ProxyScreen()
-                        Tab.SYSTEM -> SystemScreen(config = config)
+        val back = { detail = null }
+        when (detail) {
+            // Each detail page owns its top bar and back handling.
+            Detail.CONFIG_EDITOR -> ConfigEditorScreen(onBack = back, modifier = modifier)
+            Detail.MITM_OPTIONS -> MitmOptionsScreen(config = config, onBack = back, modifier = modifier)
+            Detail.MANAGED_APPS -> ManagedAppsScreen(onBack = back, modifier = modifier)
+            null -> {
+                Scaffold(
+                    modifier = modifier,
+                    contentWindowInsets = insets,
+                    topBar = {
+                        MainTopBar(
+                            tab = tab,
+                            daemonConnected = connection.connected,
+                            appListUpdating = appsState.update.running,
+                            vpnRunning = vpnState is VpnState.Running,
+                            reloading = reload is KernelReloadState.Running,
+                            onDialog = { dialog = it },
+                            onUpdateAppList = apps::updateAppList,
+                            onEditConfig = { detail = Detail.CONFIG_EDITOR },
+                            onReload = { VpnController.reload(context) },
+                        )
+                    },
+                ) { padding ->
+                    Box(Modifier.padding(padding).fillMaxSize()) {
+                        when (tab) {
+                            Tab.STATUS -> StatusScreen(gate = gate)
+                            Tab.APPS -> AppsScreen(apps = apps)
+                            Tab.NETWORK -> ProxyScreen()
+                            Tab.SYSTEM -> SystemScreen(
+                                config = config,
+                                onMitmOptions = { detail = Detail.MITM_OPTIONS },
+                                onManagedApps = { detail = Detail.MANAGED_APPS },
+                            )
+                        }
                     }
                 }
             }
@@ -241,7 +252,7 @@ private fun TekitApp(
                     Modifier.weight(1f),
                     ScaffoldDefaults.contentWindowInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
                 )
-                if (!editingConfig) {
+                if (detail == null) {
                     NavigationBar {
                         Tab.entries.forEach { item ->
                             NavigationBarItem(

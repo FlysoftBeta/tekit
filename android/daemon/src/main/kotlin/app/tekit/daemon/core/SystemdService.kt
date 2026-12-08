@@ -27,6 +27,7 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         on(Methods.SystemdDeployConfig) { runtime.deploy.deployConfig() }
         on(Methods.SystemdDeployStatus) { runtime.deployStatus() }
         on(Methods.SystemdDeployComplete) { lease("confirming the deployment") { runtime.deploy.complete() } }
+        on(Methods.SystemdDeployFail) { params -> lease("failing the deployment") { runtime.deploy.reject(params.detail) } }
         on(Methods.SystemdReboot) { lease("rebooting") { runtime.system.reboot() } }
         on(Methods.SystemdSetUsbDebugging) { lease("setting USB debugging") { UsbDebugging.ensure(it.enabled) } }
         on(Methods.SystemdMdmRemove) {

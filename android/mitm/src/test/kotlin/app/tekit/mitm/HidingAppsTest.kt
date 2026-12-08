@@ -1,5 +1,6 @@
 package app.tekit.mitm
 
+import app.tekit.protocol.MockEndpoint
 import app.tekit.protocol.Endpoints
 import java.io.ByteArrayOutputStream
 import java.util.zip.GZIPOutputStream
@@ -120,7 +121,7 @@ class HidingAppsTest {
         scheme = "https",
         method = method,
         host = Endpoints.NETWORK_HOST,
-        target = HidingApps.PATH,
+        target = MockEndpoint.HIDING_APPS.path,
         headers = listOf("Content-Type" to "application/x-www-form-urlencoded"),
         body = ByteArray(0),
     )

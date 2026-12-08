@@ -97,10 +97,13 @@ internal class SystemdRuntime(
 
     suspend fun repairPermissions() = permissions.repair()
 
-    /** Waits for the App to confirm the handover; false means the timeout elapsed and it is still pending. */
-    suspend fun awaitDeployComplete(timeout: Duration): Boolean =
+    /**
+     * Waits for the App to confirm or reject the handover; false means the timeout elapsed and it
+     * is still pending.
+     */
+    suspend fun awaitHandover(timeout: Duration): Boolean =
         withTimeoutOrNull(timeout) {
-            deploy.completed.await()
+            deploy.handover.await()
             true
         } ?: false
 

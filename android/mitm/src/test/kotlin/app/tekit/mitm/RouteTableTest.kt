@@ -25,6 +25,22 @@ class RouteTableTest {
     }
 
     @Test
+    fun disabledRoutesDoNotMatch() {
+        var enabled = false
+        val mock = RouteAction.Mock(200, "text/plain", "switched")
+        val table = RouteTable(
+            listOf(
+                Route("example.com", "/x", mock) { enabled },
+                Route("example.com", "/*", RouteAction.Reject),
+            ),
+        )
+
+        assertSame(RouteAction.Reject, table.match("example.com", "/x"))
+        enabled = true
+        assertSame(mock, table.match("example.com", "/x"))
+    }
+
+    @Test
     fun starCanBeEmptyAndRegexMetacharactersAreLiteral() {
         val table = RouteTable(listOf(Route("a**b.test", "/[x]+.*(ends)$", RouteAction.Reject)))
 

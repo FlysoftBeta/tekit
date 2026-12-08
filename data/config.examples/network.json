@@ -5,10 +5,16 @@
     "privatePort": 44752
   },
   "mocks": {
+    "sendMessage": true,
+    "checkCode": true,
+    "insertViolationRecord": true,
+    "uploadViolation": true,
+    "queryApplication": true,
     "teaManage": true,
     "userStrategy": true,
     "devStrategy": true,
     "wobSite": true,
-    "appSite": true
+    "appSite": true,
+    "dcpUpload": true
   }
 }

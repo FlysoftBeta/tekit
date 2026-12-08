@@ -50,7 +50,7 @@ data class AppState(
     val installClaims: List<InstallClaim> = emptyList(),
 ) {
     companion object {
-        const val VERSION = 8
+        const val VERSION = 9
 
         /** `files/app-state.json`; versioned by the rules in `docs/upgrade.md`. */
         val FORMAT = RecordFormat(
@@ -105,6 +105,8 @@ data class AppState(
                         old + mapOf("version" to JsonPrimitive(8), "installClaims" to JsonArray(emptyList())),
                     )
                 },
+                // Version 9 adds a toggle for every intercepted endpoint; missing toggles decode as on.
+                8 to { old -> JsonObject(old + ("version" to JsonPrimitive(9))) },
             ),
         )
     }

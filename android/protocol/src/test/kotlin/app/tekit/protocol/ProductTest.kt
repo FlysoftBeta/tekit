@@ -2,6 +2,9 @@ package app.tekit.protocol
 
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -9,10 +12,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProductTest {
-    private fun appConfig(): AppConfig = AppConfig(
-        mocks = MockToggles(teaManage = true, userStrategy = false),
-        autoActivation = false,
-    )
+    private fun appConfig(): JsonObject = buildJsonObject {
+        put("mocks", buildJsonObject { put("teaManage", false) })
+        put("autoActivation", false)
+    }
 
     private fun deployRecord(): DeployRecord = DeployRecord(
         deployId = "run-1",
@@ -53,6 +56,25 @@ class ProductTest {
     }
 
     @Test
+    fun `the deploy input carries the app config without reading it`() {
+        // A seed for another App version, with a field this build does not know, passes through.
+        val seed = """{"version":4,"deployId":"a","deploy":{"appConfig":{"futureSetting":[1,2]},""" +
+            """"release":null},"status":{"phase":"starting","detail":null,"updatedAt":1}}"""
+        val record = WireJson.json.decodeFromString(DeployRecord.serializer(), seed)
+        assertEquals("[1,2]", record.deploy?.appConfig?.get("futureSetting").toString())
+    }
+
+    @Test
+    fun `every mock endpoint has its own toggle`() {
+        for (endpoint in MockEndpoint.entries) {
+            val off = endpoint.toggle(MockToggles(), false)
+            assertFalse(endpoint.name, endpoint.enabled(off))
+            assertEquals(endpoint.name, 1, MockEndpoint.entries.count { !it.enabled(off) })
+            assertTrue(endpoint.enabled(endpoint.toggle(off, true)))
+        }
+    }
+
+    @Test
     fun `deploy record version 1 drops the catalogs of its seed`() {
         val v1 = """{"version":1,"deploy":{"appConfig":{"catalogs":["http://c/"],"mocks":{"teaManage":false,""" +
             """"userStrategy":true,"devStrategy":true,"wobSite":true,"appSite":true},"usbDebugging":true}},""" +
@@ -60,8 +82,9 @@ class ProductTest {
         val stored = DeployRecord.FORMAT.decode(v1) as StoredRecord.Upgraded
         assertEquals(1, stored.from)
         assertEquals(
-            AppConfig(mocks = MockToggles(teaManage = false), usbDebugging = true),
-            stored.value.deploy?.appConfig,
+            """{"mocks":{"teaManage":false,"userStrategy":true,"devStrategy":true,"wobSite":true,""" +
+                """"appSite":true},"usbDebugging":true}""",
+            stored.value.deploy?.appConfig.toString(),
         )
     }
 
@@ -79,7 +102,7 @@ class ProductTest {
         val stored = DeployRecord.FORMAT.decode(v2) as StoredRecord.Upgraded
         assertEquals(2, stored.from)
         assertEquals(DeployRecord.VERSION, stored.value.version)
-        assertEquals(DeployInput(AppConfig(), release = null), stored.value.deploy)
+        assertEquals(DeployInput(JsonObject(emptyMap()), release = null), stored.value.deploy)
         assertEquals(DeployStatus(DeployPhase.LAUNCHING, null, 5), stored.value.status)
     }
 
@@ -106,7 +129,7 @@ class ProductTest {
         assertEquals(
             DeployRecord(
                 deployId = DeployRecord.UPGRADED_DEPLOY_ID,
-                deploy = DeployInput(AppConfig(), release = null),
+                deploy = DeployInput(JsonObject(emptyMap()), release = null),
                 status = DeployStatus(DeployPhase.APP_INSTALLED, null, 9),
             ),
             stored.value,

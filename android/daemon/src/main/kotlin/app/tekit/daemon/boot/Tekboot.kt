@@ -82,6 +82,7 @@ internal class Tekboot(
             Log.i(TAG, "the deployment input was already handed over; running as the runtime daemon")
             return false
         }
+        if (Release.home == Endpoints.INCOMING_DIR) switchIn(input.release, exclusive)
         val manifest = Release.manifestOrThrow()
         val installedVersion = installedPackage()?.versionCode ?: -1
         when (record.status.phase) {
@@ -110,7 +111,7 @@ internal class Tekboot(
 
         // rootd is the only way to run the MDM helpers; bring it up first.
         runtime.rootd.client()
-        adoptRelease(input.release, exclusive)
+        requireRelease(input.release)
         runtime.updater.resetForDeployment()
         val network = NetworkCheck.check()
         Log.i(TAG, "the boot network answered as ${network.role} v${network.version}")
@@ -138,24 +139,24 @@ internal class Tekboot(
     }
 
     /**
-     * Makes `current/` hold the release the installer pushed. A release pushed over a running one
-     * waits in `incoming/`; exchanging it in is one step, so `current/` is always a whole release,
-     * and happens here because this process holds the instance: nothing else switches or starts
-     * from `current/` meanwhile. The process then hands over to the new release's own boot
-     * entrypoint, which finds `current/` in place and continues from the claimed record.
+     * This process is the release the installer pushed over a running one into `incoming/`: it
+     * claims the record, exchanges `incoming/` with `current/` and hands over to its own release's
+     * boot entrypoint in `current/`, which deploys from the claimed record. The exchange is one
+     * step, so `current/` is always a whole release, and happens here because this process holds
+     * the instance: nothing else switches or starts from `current/` meanwhile. The release that was
+     * running takes no part, so it never reads a record a newer release wrote.
      */
-    private suspend fun adoptRelease(expected: ReleaseManifest?, exclusive: SystemdLifecycle.Exclusive) {
-        if (expected == null || Release.manifest() == expected) {
-            removeIncoming()
-            return
-        }
-        val pushed = Release.manifestAt(Endpoints.INCOMING_DIR)
-        if (pushed != expected) {
+    private suspend fun switchIn(expected: ReleaseManifest?, exclusive: SystemdLifecycle.Exclusive): Nothing {
+        owned = CLAIMABLE
+        advance(DeployPhase.BOOTING)
+        if (expected == null || Release.manifestAt(Endpoints.INCOMING_DIR) != expected) {
             throw RpcException(
                 ErrorCode.NOT_FOUND,
-                "${Endpoints.INCOMING_DIR} does not hold the release ${expected.versionCode} the installer pushed",
+                "${Endpoints.INCOMING_DIR} does not hold the release the installer pushed",
             )
         }
+        // Started from this release's own tekrootd when the running one speaks another protocol.
+        runtime.rootd.client()
         Log.i(TAG, "switching to the pushed release ${expected.versionCode}")
         try {
             runtime.rootd.withClient { it.exchange(Endpoints.INCOMING_DIR, Endpoints.CURRENT_DIR) }
@@ -165,9 +166,22 @@ internal class Tekboot(
             runtime.rootd.client()
             if (Release.manifest() != expected) throw failure
         }
-        removeIncoming()
         val reason = exclusive.handOver { Release.launch(BOOT_ARGUMENT) }
-        throw RpcException(ErrorCode.UNAVAILABLE, "the pushed release did not start: $reason")
+        throw RpcException(ErrorCode.UNAVAILABLE, "the pushed release did not start from current/: $reason")
+    }
+
+    /**
+     * The deployment runs from `current/`, which must hold the release the installer pushed;
+     * `incoming/` then holds nothing or the release that was switched out.
+     */
+    private suspend fun requireRelease(expected: ReleaseManifest?) {
+        if (expected != null && Release.manifest() != expected) {
+            throw RpcException(
+                ErrorCode.NOT_FOUND,
+                "${Endpoints.CURRENT_DIR} does not hold the release ${expected.versionCode} the installer pushed",
+            )
+        }
+        removeIncoming()
     }
 
     /** `incoming/` is empty or holds the release that was switched out; tekrootd removes it. */
@@ -200,13 +214,14 @@ internal class Tekboot(
     }
 
     /**
-     * The handover is confirmed by the App through `systemd.deployComplete`. A timeout only means
-     * the App is not there yet; the deployment record stays so the handover survives a daemon restart.
+     * The App confirms the handover through `systemd.deployComplete`, or rejects an input it cannot
+     * adopt through `systemd.deployFail`. A timeout only means the App is not there yet; the
+     * deployment record stays so the handover survives a daemon restart.
      */
     private suspend fun awaitHandover() {
         while (true) {
-            if (runtime.awaitDeployComplete(HANDOVER_POLL_TIMEOUT)) {
-                Log.i(TAG, "the App confirmed the deployment handover")
+            if (runtime.awaitHandover(HANDOVER_POLL_TIMEOUT)) {
+                Log.i(TAG, "the App settled the deployment handover: ${runtime.deploy.read()?.status?.phase}")
                 return
             }
             Log.i(TAG, "the App has not confirmed the handover yet; keeping the deployment record")

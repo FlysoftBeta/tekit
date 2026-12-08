@@ -19,9 +19,10 @@ const {
 
 const SYSTEMD_SCRIPT =
     '#!/system/bin/sh\n' +
+    'release=${0%/*}\n' +
     'main=app.tekit.daemon.daemon.TekdaemonMain\n' +
     '[ "$1" = boot ] && { main=app.tekit.daemon.boot.TekbootMain; shift; }\n' +
-    'exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tekit.apk ' +
+    'exec /system/bin/app_process -Djava.class.path="$release/tekit.apk" ' +
     '/system/bin --nice-name=teksystemd "$main" "$@"\n';
 
 function tempDir(t, prefix = 'tekit-update-test-') {

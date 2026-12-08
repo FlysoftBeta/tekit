@@ -5,6 +5,7 @@ import app.tekit.MainActivity
 import app.tekit.ProductRuntime
 import app.tekit.protocol.AppConfig
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.MockEndpoint
 import app.tekit.protocol.MockToggles
 import app.tekit.protocol.PassthroughRequest
 import app.tekit.protocol.WireJson
@@ -102,7 +103,8 @@ class VpnTest {
         }
         evidence("all five mocks answered while enabled")
 
-        ProductRuntime.update { it.copy(config = config.copy(mocks = MockToggles(false, false, false, false, false))) }
+        val allMocksOff = MockEndpoint.entries.fold(MockToggles()) { toggles, endpoint -> endpoint.toggle(toggles, false) }
+        ProductRuntime.update { it.copy(config = config.copy(mocks = allMocksOff)) }
         for ((path, asset) in MOCKS) {
             val mockBody = readMockAsset(asset).trim()
             val response = withContext(Dispatchers.IO) {

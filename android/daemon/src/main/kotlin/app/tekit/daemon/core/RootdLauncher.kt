@@ -44,7 +44,7 @@ internal object RootdLauncher {
             // SIGHUP from its first instruction instead of after it reaches main; an external
             // nohup would only narrow the same window and add an applet dependency.
             append("trap '' HUP; exec ")
-            append(shellQuote(Endpoints.ROOTD_PATH))
+            append(shellQuote("${Release.home}/tekrootd"))
             append(" --token ")
             append(shellQuote(token))
             append(" </dev/null >")

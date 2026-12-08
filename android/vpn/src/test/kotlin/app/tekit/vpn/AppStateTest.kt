@@ -145,4 +145,16 @@ class AppStateTest {
             stored.value,
         )
     }
+
+    @Test
+    fun `a version 8 record upgrades with every new endpoint toggle on`() {
+        val original = """{"version":8,"config":{"mocks":{"teaManage":false,"userStrategy":true,""" +
+            """"devStrategy":true,"wobSite":true,"appSite":true},"usbDebugging":false,"autoActivation":true,""" +
+            """"findProcess":false},"managedApps":[],"appListBlocklist":[],"mdmScope":[],""" +
+            """"displayBaseDensity":null,"installClaims":[]}"""
+        val stored = AppState.FORMAT.decode(original)
+        stored as StoredRecord.Upgraded
+        assertEquals(8, stored.from)
+        assertEquals(AppState(config = AppConfig(mocks = MockToggles(teaManage = false))), stored.value)
+    }
 }

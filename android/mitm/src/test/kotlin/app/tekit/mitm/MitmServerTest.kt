@@ -1,5 +1,6 @@
 package app.tekit.mitm
 
+import app.tekit.protocol.MockEndpoint
 import app.tekit.protocol.RpcException
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -341,7 +342,7 @@ class MitmServerTest {
                 listOf(
                     Route(
                         "api.changyan.com",
-                        HidingApps.PATH,
+                        MockEndpoint.HIDING_APPS.path,
                         RouteAction.Rewrite("getHidingApps") { request, response ->
                             HidingApps.rewrite(request, response, listOf("com.example.a"))
                         },
@@ -354,7 +355,7 @@ class MitmServerTest {
             MitmServer(routes, TestMitm.certs, TestMitm.defaultCert, upstream = upstream).use { server ->
                 tunnel(server.start(), "api.changyan.com:${origin.port}") { client ->
                     client.send(
-                        "POST ${HidingApps.PATH} HTTP/1.1\r\n" +
+                        "POST ${MockEndpoint.HIDING_APPS.path} HTTP/1.1\r\n" +
                             "Host: api.changyan.com:${origin.port}\r\nContent-Length: 0\r\n\r\n",
                     )
                     val response = BufferedInputStream(client.getInputStream()).readResponse()
@@ -364,7 +365,7 @@ class MitmServerTest {
                 }
             }
             val request = checkNotNull(origin.takeRequest(5, TimeUnit.SECONDS))
-            assertEquals(HidingApps.PATH, request.target)
+            assertEquals(MockEndpoint.HIDING_APPS.path, request.target)
         }
     }
 
@@ -382,7 +383,7 @@ class MitmServerTest {
                 listOf(
                     Route(
                         "xktptapi.changyan.com",
-                        XktptapiHidingApps.SMDM_PATH,
+                        MockEndpoint.XKTPTAPI_SMDM_HIDING_APPS.path,
                         RouteAction.Rewrite("xktptapiHidingApps") { request, response ->
                             XktptapiHidingApps.rewrite(request, response, listOf("com.example.a"))
                         },
@@ -395,7 +396,7 @@ class MitmServerTest {
             MitmServer(routes, TestMitm.certs, TestMitm.defaultCert, upstream = upstream).use { server ->
                 tunnel(server.start(), "xktptapi.changyan.com:${origin.port}") { client ->
                     client.send(
-                        "POST ${XktptapiHidingApps.SMDM_PATH} HTTP/1.1\r\n" +
+                        "POST ${MockEndpoint.XKTPTAPI_SMDM_HIDING_APPS.path} HTTP/1.1\r\n" +
                             "Host: xktptapi.changyan.com:${origin.port}\r\nContent-Length: 0\r\n\r\n",
                     )
                     val response = BufferedInputStream(client.getInputStream()).readResponse()
@@ -406,7 +407,7 @@ class MitmServerTest {
                 }
             }
             val request = checkNotNull(origin.takeRequest(5, TimeUnit.SECONDS))
-            assertEquals(XktptapiHidingApps.SMDM_PATH, request.target)
+            assertEquals(MockEndpoint.XKTPTAPI_SMDM_HIDING_APPS.path, request.target)
         }
     }
 
@@ -416,7 +417,7 @@ class MitmServerTest {
             listOf(
                 Route(
                     "api.changyan.com",
-                    HidingApps.PATH,
+                    MockEndpoint.HIDING_APPS.path,
                     RouteAction.Rewrite("getHidingApps") { request, response ->
                         HidingApps.rewrite(request, response, listOf("com.example.a"))
                     },
@@ -435,7 +436,7 @@ class MitmServerTest {
         relayServer(routes, relay).use { server ->
             tunnel(server.start(), "api.changyan.com:443") { client ->
                 client.send(
-                    "POST ${HidingApps.PATH} HTTP/1.1\r\n" +
+                    "POST ${MockEndpoint.HIDING_APPS.path} HTTP/1.1\r\n" +
                         "Host: api.changyan.com\r\nContent-Length: 0\r\n\r\n",
                 )
                 val response = BufferedInputStream(client.getInputStream()).readResponse()

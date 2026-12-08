@@ -1,10 +1,10 @@
 package app.tekit
 
 import android.app.Application
-import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.tekit.protocol.AppConfig
+import app.tekit.protocol.MockEndpoint
 import app.tekit.protocol.MockToggles
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
@@ -18,32 +18,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** The five fixed network mock endpoints; each switch is one [MockToggles] field. */
-internal enum class MockOption(@StringRes val label: Int) {
-    TEA_MANAGE(R.string.mock_teamanage),
-    USER_STRATEGY(R.string.mock_user_strategy),
-    DEV_STRATEGY(R.string.mock_dev_strategy),
-    WOB_SITE(R.string.mock_wob_site),
-    APP_SITE(R.string.mock_app_site),
-    ;
-
-    fun enabled(toggles: MockToggles): Boolean = when (this) {
-        TEA_MANAGE -> toggles.teaManage
-        USER_STRATEGY -> toggles.userStrategy
-        DEV_STRATEGY -> toggles.devStrategy
-        WOB_SITE -> toggles.wobSite
-        APP_SITE -> toggles.appSite
-    }
-
-    fun toggle(toggles: MockToggles, enabled: Boolean): MockToggles = when (this) {
-        TEA_MANAGE -> toggles.copy(teaManage = enabled)
-        USER_STRATEGY -> toggles.copy(userStrategy = enabled)
-        DEV_STRATEGY -> toggles.copy(devStrategy = enabled)
-        WOB_SITE -> toggles.copy(wobSite = enabled)
-        APP_SITE -> toggles.copy(appSite = enabled)
-    }
-}
-
 internal data class ConfigUiState(
     val mocks: MockToggles = MockToggles(),
     val usbDebugging: Boolean = false,
@@ -55,7 +29,7 @@ internal data class ConfigUiState(
 )
 
 /**
- * Edits the App configuration shown on the system tab: the network mock toggles, the process
+ * Edits the App configuration shown on the system tab: the MITM endpoint toggles, the process
  * lookup, USB debugging and auto activation. Every change is persisted
  * automatically; rapid changes are coalesced into one write.
  */
@@ -87,11 +61,11 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
         )
     }
 
-    fun setMock(option: MockOption, enabled: Boolean) {
+    fun setMock(endpoint: MockEndpoint, enabled: Boolean) {
         mutableState.update { state ->
-            if (option.enabled(state.mocks) == enabled) return@update state
+            if (endpoint.enabled(state.mocks) == enabled) return@update state
             state.copy(
-                mocks = option.toggle(state.mocks, enabled),
+                mocks = endpoint.toggle(state.mocks, enabled),
                 dirty = true,
                 action = ActionState.Idle,
             )

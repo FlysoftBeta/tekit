@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
 
 /** Device-level settings in system-settings style rows; rows that need the daemon hide without it. */
 @Composable
-internal fun SystemScreen(config: ConfigViewModel) {
+internal fun SystemScreen(config: ConfigViewModel, onMitmOptions: () -> Unit, onManagedApps: () -> Unit) {
     val state by config.state.collectAsStateWithLifecycle()
     val updateState by SelfUpdate.state.collectAsStateWithLifecycle()
     val connection by SystemdConnection.state.collectAsStateWithLifecycle()
@@ -76,14 +76,14 @@ internal fun SystemScreen(config: ConfigViewModel) {
                 checked = state.findProcess,
                 onCheckedChange = config::setFindProcess,
             )
-            for (option in MockOption.entries) {
-                switchItem(
-                    title = context.getString(option.label),
-                    summary = context.getString(R.string.mock_summary),
-                    checked = option.enabled(state.mocks),
-                    onCheckedChange = { config.setMock(option, it) },
-                )
-            }
+            item(title = context.getString(R.string.mitm_options), onClick = onMitmOptions)
+        }
+        SettingsSection(stringResource(R.string.system_apps)) {
+            item(
+                title = context.getString(R.string.managed_apps),
+                summary = context.getString(R.string.managed_apps_summary),
+                onClick = onManagedApps,
+            )
         }
         SettingsSection(stringResource(R.string.system_advanced)) {
             switchItem(
@@ -107,7 +107,6 @@ internal fun SystemScreen(config: ConfigViewModel) {
             if (daemonConnected) {
                 item(
                     title = context.getString(R.string.system_stop_daemon),
-                    summary = context.getString(R.string.system_stop_daemon_summary),
                     onClick = { showStopDaemon = true },
                 )
             }

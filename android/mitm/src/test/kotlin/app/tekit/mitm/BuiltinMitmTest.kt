@@ -1,5 +1,6 @@
 package app.tekit.mitm
 
+import app.tekit.protocol.MockEndpoint
 import app.tekit.protocol.MockToggles
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -46,17 +47,10 @@ class BuiltinMitmTest {
             assertEquals("application/json;charset=utf-8", response.header("Content-Type"))
             assertEquals("BODY:$asset", response.bodyText())
         }
-        // A disabled toggle falls through to the origin; the route hands the request to the origin.
-        assertNull(
-            BuiltinMitm.routes(mocks = { MockToggles(teaManage = false) }, mockBody = { "BODY" })
-                .mockHandler("/mdm/teaManage/getTeaManageData")
-                .handle(request("/mdm/teaManage/getTeaManageData")),
-        )
-        assertNull(
-            BuiltinMitm.routes(mocks = { MockToggles(appSite = false) }, mockBody = { "BODY" })
-                .mockHandler("/mdm/site/getAppSiteV1")
-                .handle(request("/mdm/site/getAppSiteV1")),
-        )
+        // A disabled toggle does not match, so the request reaches the origin.
+        val off = BuiltinMitm.routes(mocks = { MockToggles(teaManage = false) }, mockBody = { "BODY" })
+        assertEquals(RouteAction.Passthrough, off.match("api.changyan.com", "/mdm/teaManage/getTeaManageData"))
+        assertTrue(off.match("api.changyan.com", "/mdm/site/getAppSiteV1") is RouteAction.Handler)
         // A mock that is on but has no body falls through to the origin instead of answering empty.
         assertNull(BuiltinMitm.routes().mockHandler("/mdm/getUserStrategyListV4").handle(request("/mdm/getUserStrategyListV4")))
     }
@@ -64,16 +58,30 @@ class BuiltinMitmTest {
     @Test
     fun hidingAppsIsRewrittenAtTheOrigin() {
         val routes = BuiltinMitm.routes(managedPackages = { listOf("com.example.a") })
-        assertTrue(routes.match("api.changyan.com", HidingApps.PATH) is RouteAction.Rewrite)
-        for (path in listOf(XktptapiHidingApps.MDM_PATH, XktptapiHidingApps.SMDM_PATH)) {
+        assertTrue(routes.match("api.changyan.com", MockEndpoint.HIDING_APPS.path) is RouteAction.Rewrite)
+        for (path in listOf(MockEndpoint.XKTPTAPI_HIDING_APPS.path, MockEndpoint.XKTPTAPI_SMDM_HIDING_APPS.path)) {
             assertTrue(routes.match("xktptapi.changyan.com", path) is RouteAction.Rewrite)
         }
         assertTrue("xktptapi.changyan.com" in routes.hostPatterns)
-        assertTrue(routes.match("api.changyan.com", XktptapiHidingApps.SMDM_PATH) !is RouteAction.Rewrite)
+        assertTrue(routes.match("api.changyan.com", MockEndpoint.XKTPTAPI_SMDM_HIDING_APPS.path) !is RouteAction.Rewrite)
     }
 
     @Test
-    fun applicationQueryIsAlwaysRejected() {
+    fun everyEndpointFollowsItsToggle() {
+        for (endpoint in MockEndpoint.entries) {
+            val on = BuiltinMitm.routes()
+            val off = BuiltinMitm.routes(mocks = { endpoint.toggle(MockToggles(), false) })
+            assertTrue(endpoint.name, on.match(endpoint.host, endpoint.path) != RouteAction.Passthrough)
+            assertEquals(endpoint.name, RouteAction.Passthrough, off.match(endpoint.host, endpoint.path))
+            assertTrue(endpoint.host.lowercase() in on.hostPatterns)
+        }
+        // The status API is not switchable.
+        val allOff = MockEndpoint.entries.fold(MockToggles()) { toggles, endpoint -> endpoint.toggle(toggles, false) }
+        assertEquals(405, checkNotNull(BuiltinMitm.routes(mocks = { allOff }).statusHandler().handle(statusRequest("POST"))).status)
+    }
+
+    @Test
+    fun applicationQueryIsRejected() {
         val routes = BuiltinMitm.routes()
         assertEquals(RouteAction.Reject, routes.match("api.changyan.com", "/mdm/dev/queryApplicationByConditionV7"))
         assertEquals(

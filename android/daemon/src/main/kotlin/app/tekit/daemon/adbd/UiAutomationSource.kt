@@ -13,6 +13,7 @@ import app.tekit.activation.ActivationStep
 import app.tekit.activation.EngineerModeAutomator
 import app.tekit.activation.RootSource
 import app.tekit.activation.UiNode
+import app.tekit.daemon.core.Release
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
@@ -122,7 +123,7 @@ internal class UiAutomationDriver {
     fun drive(): ActivationProgress {
         val automation = UiAutomationFactory.create()
         try {
-            val automator = EngineerModeAutomator(UiAutomationSource(automation), Endpoints.ENGINEER_BOOT_COMMAND)
+            val automator = EngineerModeAutomator(UiAutomationSource(automation), Endpoints.engineerBootCommand(Release.home))
             var progress = automator.start()
             val deadline = SystemClock.elapsedRealtime() + DEADLINE_MS
             while (SystemClock.elapsedRealtime() < deadline) {
