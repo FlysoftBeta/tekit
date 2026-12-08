@@ -11,12 +11,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.async
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+
+private const val TIMEOUT_MS = 10_000L
 
 class SystemdConnectionTest {
     private fun service(): ISystemdService = Proxy.newProxyInstance(
@@ -85,6 +89,7 @@ class SystemdConnectionTest {
     private class FakeDaemon {
         val recipients = mutableListOf<IBinder.DeathRecipient>()
         val unlinked = mutableListOf<IBinder.DeathRecipient>()
+        val called = CompletableDeferred<Unit>()
 
         private val binder = Proxy.newProxyInstance(
             IBinder::class.java.classLoader,
@@ -107,7 +112,7 @@ class SystemdConnectionTest {
         ) { proxy, method, args ->
             when (method.name) {
                 "asBinder" -> binder
-                "callAsync" -> null
+                "callAsync" -> called.complete(Unit).let { null }
                 "equals" -> proxy === args[0]
                 "hashCode" -> System.identityHashCode(proxy)
                 else -> error("not called")
@@ -123,14 +128,15 @@ class SystemdConnectionTest {
         val waiting = async(start = CoroutineStart.UNDISPATCHED) {
             runCatching { SystemdConnection.call(Methods.SystemdStatus, Unit) }
         }
-        yield()
+        // call() hops to another thread; replace the instance only once its call is registered.
+        withTimeout(TIMEOUT_MS) { old.called.await() }
         SystemdConnection.attach(new.service, fakeReplies())
         assertTrue(old.unlinked.isEmpty())
 
         old.recipients.single().binderDied()
 
         try {
-            waiting.await().getOrThrow()
+            withTimeout(TIMEOUT_MS) { waiting.await() }.getOrThrow()
             fail("expected DISCONNECTED")
         } catch (error: RpcException) {
             assertEquals(ErrorCode.DISCONNECTED, error.code)
