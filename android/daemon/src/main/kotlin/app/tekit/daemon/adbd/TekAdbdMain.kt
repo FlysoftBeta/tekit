@@ -77,34 +77,46 @@ object TekAdbdMain {
 
     private suspend fun run(system: SystemContext) {
         val store = DeployStore(StateFiles())
+        // The seed becomes the record before anything else: from here on every write names its run.
+        val adopted = try {
+            store.adoptSeed() ?: store.read()
+        } catch (failure: RpcException) {
+            Log.e(TAG, "could not adopt the deployment seed: ${failure.describe()}", failure)
+            throw failure
+        }
+        if (adopted == null) {
+            Log.i(TAG, "there is no deployment waiting for tekadbd; nothing to launch")
+            return
+        }
+        val deployId = adopted.deployId
         try {
             UserUnlock.await(system)
         } catch (failure: RpcException) {
-            failSafely(store, "the device was not unlocked: ${failure.describe()}", OWNED_PHASES)
+            failSafely(store, "the device was not unlocked: ${failure.describe()}", deployId, OWNED_PHASES)
             throw failure
         }
         val record = try {
-            store.advance(OWNED_PHASES, DeployPhase.LAUNCHING)
+            store.advance(deployId, OWNED_PHASES, DeployPhase.LAUNCHING)
         } catch (failure: RpcException) {
-            failSafely(store, "the deployment record is unreadable: ${failure.describe()}", from = null)
+            failSafely(store, "the deployment record is unreadable: ${failure.describe()}", deployId, from = null)
             throw failure
         }
         if (record == null) {
-            Log.i(TAG, "there is no deployment waiting for tekadbd; nothing to launch")
+            Log.i(TAG, "deployment $deployId is not waiting for tekadbd; nothing to launch")
             return
         }
         val progress = try {
             startEngineerMode()
             driveAutomation()
         } catch (failure: RpcException) {
-            failSafely(store, failure.describe(), LAUNCHING)
+            failSafely(store, failure.describe(), deployId, LAUNCHING)
             throw failure
         }
         if (progress.step != ActivationStep.DONE) {
-            failSafely(store, progress.message ?: "the engineering-mode automation failed", LAUNCHING)
+            failSafely(store, progress.message ?: "the engineering-mode automation failed", deployId, LAUNCHING)
             return
         }
-        awaitTakeover(store)
+        awaitTakeover(store, deployId)
     }
 
     /**
@@ -112,17 +124,21 @@ object TekAdbdMain {
      * on timeout is written only while the record is still [DeployPhase.LAUNCHING], so a tekboot
      * that claimed it meanwhile keeps the deployment.
      */
-    private suspend fun awaitTakeover(store: DeployStore) {
+    private suspend fun awaitTakeover(store: DeployStore, deployId: String) {
         val deadline = System.currentTimeMillis() + TAKEOVER_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
-            val status = try {
-                store.read()?.status
+            val record = try {
+                store.read()
             } catch (failure: RpcException) {
                 Log.w(TAG, "could not read the deployment status: ${failure.describe()}")
                 null
             }
-            if (status != null && status.phase != DeployPhase.LAUNCHING) {
-                Log.i(TAG, "teksystemd took over the deployment (${status.phase})")
+            if (record != null && record.deployId != deployId) {
+                Log.i(TAG, "deployment ${record.deployId} replaced $deployId; leaving it to its own run")
+                return
+            }
+            if (record != null && record.status.phase != DeployPhase.LAUNCHING) {
+                Log.i(TAG, "teksystemd took over the deployment (${record.status.phase})")
                 return
             }
             delay(TAKEOVER_POLL_MS)
@@ -130,14 +146,15 @@ object TekAdbdMain {
         failSafely(
             store,
             "teksystemd did not take over the deployment within ${TAKEOVER_TIMEOUT_MS / 1000}s",
+            deployId,
             LAUNCHING,
         )
     }
 
     /** The failure record is the only way the installer learns why bootstrap stopped. */
-    private suspend fun failSafely(store: DeployStore, detail: String, from: Set<DeployPhase>?) {
+    private suspend fun failSafely(store: DeployStore, detail: String, deployId: String?, from: Set<DeployPhase>?) {
         try {
-            store.fail(detail, from)
+            store.fail(detail, deployId, from)
         } catch (failure: RpcException) {
             Log.e(TAG, "could not record the failure: ${failure.describe()}", failure)
         }
@@ -146,7 +163,7 @@ object TekAdbdMain {
     /** Records a failure that happened before the state machine could be entered. */
     private fun recordStartupFailure(detail: String) {
         try {
-            runBlocking { DeployStore(StateFiles()).fail(detail, OWNED_PHASES) }
+            runBlocking { DeployStore(StateFiles()).fail(detail, null, OWNED_PHASES) }
         } catch (failure: RpcException) {
             Log.e(TAG, "could not record the startup failure: ${failure.describe()}", failure)
         }

@@ -27,5 +27,21 @@ internal object Release {
     fun manifestOrThrow(): ReleaseManifest =
         manifest() ?: throw RpcException(ErrorCode.NOT_FOUND, "${Endpoints.VERSION_PATH} is missing")
 
+    /**
+     * Starts `current/teksystemd <argument>`. The launcher script is the release's own entry point,
+     * so a release decides how it is started, never the release that hands over to it.
+     */
+    fun launch(argument: String) {
+        try {
+            ProcessBuilder("/system/bin/sh", Endpoints.SYSTEMD_SCRIPT, argument)
+                .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
+                .redirectOutput(ProcessBuilder.Redirect.to(File("/dev/null")))
+                .redirectError(ProcessBuilder.Redirect.to(File("/dev/null")))
+                .start()
+        } catch (failure: IOException) {
+            throw RpcException(ErrorCode.INTERNAL, "could not start ${Endpoints.SYSTEMD_SCRIPT}: ${failure.describe()}", failure)
+        }
+    }
+
     fun currentApkSize(): Long = File(Endpoints.CURRENT_APK).length()
 }

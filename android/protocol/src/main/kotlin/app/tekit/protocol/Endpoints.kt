@@ -29,6 +29,12 @@ object Endpoints {
      */
     const val STATE_DIR = "$TEKIT_DIR/state"
 
+    /**
+     * The installer pushes a release over a running one here; tekboot exchanges it with `current/`
+     * while it holds the instance. Not part of the frozen layout: an old release never reads it.
+     */
+    const val INCOMING_DIR = "$TEKIT_DIR/incoming"
+
     const val CURRENT_APK = "$CURRENT_DIR/tekit.apk"
     const val ROOTD_PATH = "$CURRENT_DIR/tekrootd"
     const val SYSTEMD_SCRIPT = "$CURRENT_DIR/teksystemd"
@@ -36,6 +42,12 @@ object Endpoints {
 
     /** The single deployment record: `deploy` input + `status`, written by installer/daemons. */
     const val DEPLOY_STATE_PATH = "$STATE_DIR/deploy.json"
+
+    /**
+     * The deployment record the installer pushes; tekadbd adopts it as [DEPLOY_STATE_PATH] under
+     * the [DEPLOY_LOCK_NAME] lock and removes it.
+     */
+    const val DEPLOY_SEED_PATH = "$STATE_DIR/deploy-seed.json"
 
     /** Temporary self-update state; survives a daemon restart in the middle of a switch. */
     const val UPDATE_STATE_PATH = "$STATE_DIR/update.json"
@@ -69,8 +81,8 @@ object Endpoints {
     const val ADBD_LOCK_NAME = "tekadbd"
 
     /**
-     * Abstract socket held for one read-modify-write of `state/deploy.json`; tekadbd and tekboot
-     * both advance the record.
+     * Abstract socket held for one read-modify-write of `state/deploy.json` (and for adopting
+     * [DEPLOY_SEED_PATH]); tekadbd and tekboot both write the record.
      */
     const val DEPLOY_LOCK_NAME = "tekdeploy"
     const val ROOTD_SOCKET_NAME = "tekrootd"

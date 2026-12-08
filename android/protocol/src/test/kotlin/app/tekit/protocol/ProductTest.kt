@@ -15,7 +15,8 @@ class ProductTest {
     )
 
     private fun deployRecord(): DeployRecord = DeployRecord(
-        deploy = DeployInput(appConfig()),
+        deployId = "run-1",
+        deploy = DeployInput(appConfig(), ReleaseManifest(32, "0.16.16", "aa", "bb")),
         status = DeployStatus(DeployPhase.STARTING, "installer deployed", 7),
     )
 
@@ -37,10 +38,10 @@ class ProductTest {
 
     @Test
     fun `deploy input is optional and status is required`() {
-        val completed = """{"version":1,"deploy":null,"status":{"phase":"complete","detail":null,"updatedAt":1}}"""
+        val completed = """{"version":4,"deployId":"a","deploy":null,"status":{"phase":"complete","detail":null,"updatedAt":1}}"""
         assertEquals(DeployPhase.COMPLETE, WireJson.json.decodeFromString(DeployRecord.serializer(), completed).status.phase)
         assertThrows(SerializationException::class.java) {
-            WireJson.json.decodeFromString(DeployRecord.serializer(), """{"version":1,"deploy":null}""")
+            WireJson.json.decodeFromString(DeployRecord.serializer(), """{"version":4,"deployId":"a","deploy":null}""")
         }
     }
 
@@ -78,8 +79,46 @@ class ProductTest {
         val stored = DeployRecord.FORMAT.decode(v2) as StoredRecord.Upgraded
         assertEquals(2, stored.from)
         assertEquals(DeployRecord.VERSION, stored.value.version)
-        assertEquals(DeployInput(AppConfig()), stored.value.deploy)
+        assertEquals(DeployInput(AppConfig(), release = null), stored.value.deploy)
         assertEquals(DeployStatus(DeployPhase.LAUNCHING, null, 5), stored.value.status)
+    }
+
+    @Test
+    fun `deploy record requires its id and the release of its input`() {
+        val withoutId = """{"version":4,"deploy":null,"status":{"phase":"complete","detail":null,"updatedAt":1}}"""
+        assertThrows(SerializationException::class.java) {
+            WireJson.json.decodeFromString(DeployRecord.serializer(), withoutId)
+        }
+        val withoutRelease = """{"version":4,"deployId":"a","deploy":{"appConfig":{}},""" +
+            """"status":{"phase":"starting","detail":null,"updatedAt":1}}"""
+        assertThrows(SerializationException::class.java) {
+            WireJson.json.decodeFromString(DeployRecord.serializer(), withoutRelease)
+        }
+    }
+
+    @Test
+    fun `deploy record version 3 gets the upgraded id and a release-less input`() {
+        val v3 = """{"version":3,"deploy":{"appConfig":{}},""" +
+            """"status":{"phase":"app_installed","detail":null,"updatedAt":9}}"""
+        val stored = DeployRecord.FORMAT.decode(v3) as StoredRecord.Upgraded
+        assertEquals(3, stored.from)
+        assertEquals(v3, stored.original)
+        assertEquals(
+            DeployRecord(
+                deployId = DeployRecord.UPGRADED_DEPLOY_ID,
+                deploy = DeployInput(AppConfig(), release = null),
+                status = DeployStatus(DeployPhase.APP_INSTALLED, null, 9),
+            ),
+            stored.value,
+        )
+    }
+
+    @Test
+    fun `completed deploy record version 3 upgrades without an input`() {
+        val v3 = """{"version":3,"deploy":null,"status":{"phase":"complete","detail":null,"updatedAt":2}}"""
+        val stored = DeployRecord.FORMAT.decode(v3) as StoredRecord.Upgraded
+        assertEquals(DeployRecord.UPGRADED_DEPLOY_ID, stored.value.deployId)
+        assertEquals(null, stored.value.deploy)
     }
 
     @Test

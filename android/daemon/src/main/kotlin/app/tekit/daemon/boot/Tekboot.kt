@@ -13,6 +13,7 @@ import app.tekit.protocol.DeployPhase
 import app.tekit.protocol.DeployRecord
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.ReleaseManifest
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import kotlin.time.Duration.Companion.minutes
@@ -31,6 +32,13 @@ internal class Tekboot(
     private val scope: CoroutineScope,
     private val runtime: SystemdRuntime,
 ) {
+    /**
+     * The installer run this process deploys, known once it has read the record. Every write names
+     * it, so a run that a newer installer run replaced stops writing. Only [run]'s coroutine
+     * touches it.
+     */
+    private var deployId: String? = null
+
     /**
      * The phases the record may be in for this process to write it: tekadbd's until tekboot claims
      * the record, then only the phase this process wrote last. Only [run]'s coroutine touches it.
@@ -55,7 +63,8 @@ internal class Tekboot(
                 Log.i(TAG, "no deployment record; running as the runtime daemon")
                 false
             } else {
-                execute(record)
+                deployId = record.deployId
+                execute(record, exclusive)
             }
         } catch (failure: Exception) {
             fail(failure, exclusive)
@@ -67,8 +76,9 @@ internal class Tekboot(
     }
 
     /** Deploys as far as the App start; true when the App's handover confirmation is pending. */
-    private suspend fun execute(record: DeployRecord): Boolean {
-        if (record.deploy == null) {
+    private suspend fun execute(record: DeployRecord, exclusive: SystemdLifecycle.Exclusive): Boolean {
+        val input = record.deploy
+        if (input == null) {
             Log.i(TAG, "the deployment input was already handed over; running as the runtime daemon")
             return false
         }
@@ -100,6 +110,7 @@ internal class Tekboot(
 
         // rootd is the only way to run the MDM helpers; bring it up first.
         runtime.rootd.client()
+        adoptRelease(input.release, exclusive)
         runtime.updater.resetForDeployment()
         val network = NetworkCheck.check()
         Log.i(TAG, "the boot network answered as ${network.role} v${network.version}")
@@ -127,11 +138,54 @@ internal class Tekboot(
     }
 
     /**
-     * Advances the record from the phase this process wrote last. A record in any other phase was
-     * reseeded by a new installer run, whose own tekboot takes over from this process.
+     * Makes `current/` hold the release the installer pushed. A release pushed over a running one
+     * waits in `incoming/`; exchanging it in is one step, so `current/` is always a whole release,
+     * and happens here because this process holds the instance: nothing else switches or starts
+     * from `current/` meanwhile. The process then hands over to the new release's own boot
+     * entrypoint, which finds `current/` in place and continues from the claimed record.
+     */
+    private suspend fun adoptRelease(expected: ReleaseManifest?, exclusive: SystemdLifecycle.Exclusive) {
+        if (expected == null || Release.manifest() == expected) {
+            removeIncoming()
+            return
+        }
+        val pushed = Release.manifestAt(Endpoints.INCOMING_DIR)
+        if (pushed != expected) {
+            throw RpcException(
+                ErrorCode.NOT_FOUND,
+                "${Endpoints.INCOMING_DIR} does not hold the release ${expected.versionCode} the installer pushed",
+            )
+        }
+        Log.i(TAG, "switching to the pushed release ${expected.versionCode}")
+        try {
+            runtime.rootd.withClient { it.exchange(Endpoints.INCOMING_DIR, Endpoints.CURRENT_DIR) }
+        } catch (failure: RpcException) {
+            // An outcome-unknown failure is settled by what `current/` holds once tekrootd answers again.
+            if (!failure.code.mayHaveExecuted) throw failure
+            runtime.rootd.client()
+            if (Release.manifest() != expected) throw failure
+        }
+        removeIncoming()
+        val reason = exclusive.handOver { Release.launch(BOOT_ARGUMENT) }
+        throw RpcException(ErrorCode.UNAVAILABLE, "the pushed release did not start: $reason")
+    }
+
+    /** `incoming/` is empty or holds the release that was switched out; tekrootd removes it. */
+    private suspend fun removeIncoming() {
+        try {
+            runtime.rootd.withClient { it.remove(Endpoints.INCOMING_DIR, recursive = true) }
+        } catch (failure: RpcException) {
+            if (failure.code != ErrorCode.NOT_FOUND) throw failure
+        }
+    }
+
+    /**
+     * Advances the record from the phase this process wrote last. A record of another run was
+     * reseeded by a newer installer run, whose own tekboot takes over from this process.
      */
     private suspend fun advance(phase: DeployPhase) {
-        runtime.deploy.advance(owned, phase) ?: throw RpcException(
+        val id = checkNotNull(deployId) { "the deployment record was not read" }
+        runtime.deploy.advance(id, owned, phase) ?: throw RpcException(
             ErrorCode.UNAVAILABLE,
             "a new deployment replaced this one before $phase",
         )
@@ -163,7 +217,7 @@ internal class Tekboot(
         val detail = failure.describe()
         Log.e(TAG, "deployment failed: $detail", failure)
         try {
-            runtime.deploy.fail(detail, owned)
+            runtime.deploy.fail(detail, deployId, owned)
         } catch (failure: RpcException) {
             Log.e(TAG, "could not record the deployment failure: ${failure.describe()}", failure)
         }
@@ -173,6 +227,7 @@ internal class Tekboot(
 
     private companion object {
         const val TAG = "teksystemd-boot"
+        const val BOOT_ARGUMENT = "boot"
         val INSTALL_TIMEOUT = 10.minutes
         val HANDOVER_POLL_TIMEOUT = 180.seconds
 

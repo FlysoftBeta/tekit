@@ -7,6 +7,7 @@
 const { shellQuote } = require('./adb');
 
 const DEPLOY_PATH = '/data/local/tmp/tekit/state/deploy.json';
+const DEPLOY_SEED_PATH = '/data/local/tmp/tekit/state/deploy-seed.json';
 const PROCESS_PATTERN = /(teksystemd|tekrootd|tekadbd|cmd_services)/;
 const LOG_PATTERN = /(teksystemd|tekrootd|tekadbd|cmd_services|cmd_skt)/;
 const MAX_LOG_LINES = 40;
@@ -53,14 +54,18 @@ async function isTekadbdRunning(adb) {
  */
 async function collectDiagnostics(adb) {
     const unreadable = (error) => `（读取失败：${error instanceof Error ? error.message : String(error)}）`;
-    const [record, processes, logcat] = await Promise.all([
+    const [record, seed, processes, logcat] = await Promise.all([
         readText(adb, `cat ${shellQuote(DEPLOY_PATH)} 2>/dev/null`).catch(unreadable),
+        readText(adb, `cat ${shellQuote(DEPLOY_SEED_PATH)} 2>/dev/null`).catch(unreadable),
         readProcesses(adb).catch(unreadable),
         readLogcat(adb).catch(unreadable),
     ]);
     const sections = [];
     if (record !== '') {
         sections.push(`deploy.json: ${record}`);
+    }
+    if (seed !== '') {
+        sections.push(`deploy-seed.json（tekadbd 尚未采纳）: ${seed}`);
     }
     if (processes !== '') {
         sections.push(`进程:\n${processes}`);
@@ -74,6 +79,7 @@ async function collectDiagnostics(adb) {
 
 module.exports = {
     DEPLOY_PATH,
+    DEPLOY_SEED_PATH,
     collectDiagnostics,
     isTekadbdRunning,
 };

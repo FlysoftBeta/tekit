@@ -59,7 +59,7 @@ installer 的 `appConfig` 原样透传，由设备侧按 `protocol.AppConfig` �
 }
 ```
 
-`appConfig` 会原样写进设备 `state/deploy.json` 的 `deploy` 段（`protocol.DeployRecord` version 3，
+`appConfig` 会原样写进部署记录种子 `state/deploy-seed.json` 的 `deploy` 段，由 tekadbd 采纳为 `state/deploy.json`（`protocol.DeployRecord` version 4，
 `deploy.appConfig` 为 `protocol.AppConfig`）。`mocks`、`usbDebugging`、`autoActivation`、`findProcess` 都可省略，
 省略时部署记录里就没有该字段，由 App 的编译默认值补齐。下载地址（`https://api.changyan.com/tekit/apk/`）是编译进包的固定常量，不是配置项。MITM 证书编译进 App/daemon 包
 （来自 `develop/release/cert/iflytek.pem`），不是配置项。installer 不需要 server 地址，也不下载
@@ -82,7 +82,8 @@ network 的 mock 数据编译进 bundle，运行时不读 `data/`。
   current/     tekit.apk  tekrootd  teksystemd(脚本)  version.json   0755/0644
   staging/     incoming.tar.zst / next/...                            0777
   previous/    更新回滚用                                              0777
-  state/       deploy.json  update.json  token  backup/  0777
+  incoming/    已有 release 的设备上，installer 推送的新 release          0755
+  state/       deploy-seed.json  deploy.json  update.json  token  backup/  0777
 ```
 
 - `current/teksystemd` 由 `tools/release/update-package.js` 生成并放进更新包，installer 原样推送，第一个参数
@@ -96,13 +97,15 @@ network 的 mock 数据编译进 bundle，运行时不读 `data/`。
   ```
 
 - `current/version.json` 为 `protocol.ReleaseManifest`；`state/deploy.json` 为 `protocol.DeployRecord`
-  （`deploy.appConfig` 为 installer 配置，`status.phase` 从 `starting` 推进到 `complete`/`failed`）；
-  `state/token` 为 32 位 hex，installer 首次写入，已有合法 token 时复用。
+  （`deployId` 标识一次 installer 运行，`deploy.appConfig` 为 installer 配置，`deploy.release` 为期望的 release，
+  `status.phase` 从 `starting` 推进到 `complete`/`failed`），由 tekadbd 持 `tekdeploy` 锁从种子采纳，installer 不写；
+  `state/token` 为 32 位 hex，installer 只在设备没有合法 token 时写入。
 - installer 流程：wait-for-device → 设备信息 → 解压并校验 `<data>/installer/update.tar.zst`（严格四文件、
   version.json、APK md5、teksystemd 脚本、rootd ELF 架构与设备 ABI 匹配）→ 建目录（已有
-  `deploy.json` 先备份到 `state/backup/installer-<ts>/`）→ 每个文件先 `rm -f` 再 push `current/` 四文件、`state/token`、
-  `state/deploy.json`（phase=starting）→ `adb shell` 用推送上来的 APK 以 `app_process` 启动 tekadbd →
-  每 1s 轮询 `state/deploy.json`：`launching/booting/network_checked/mdm_written/installing/app_installed` 继续，
+  `deploy.json` 先备份到 `state/backup/installer-<ts>/`）→ 每个文件先 `rm -f` 再 push 四文件（设备没有 release 时到
+  `current/`，否则到新建的 `incoming/`，由 tekboot 持实例后与 `current/` 交换）、缺失时的 `state/token`、
+  `state/deploy-seed.json`（phase=starting，带 `deployId`）→ `adb shell` 用推送上来的 APK 以 `app_process` 启动 tekadbd →
+  每 1s 轮询 `state/deploy.json`（只认本次 `deployId`）：`launching/booting/network_checked/mdm_written/installing/app_installed` 继续，
   `complete` 退出，`failed` 带 detail 报错，1800s 超时。
 
 ## 构建发布

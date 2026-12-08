@@ -49,6 +49,13 @@ test('collectDiagnostics keeps the deploy record, tekit processes and matching l
     assert.doesNotMatch(snapshot, /unrelated: noise/);
 });
 
+test('collectDiagnostics shows a seed that was not adopted', async () => {
+    const adb = fakeAdb({
+        'cat /data/local/tmp/tekit/state/deploy-seed.json 2>/dev/null': '{"version":4,"deployId":"x"}',
+    });
+    assert.match(await collectDiagnostics(adb), /deploy-seed\.json（tekadbd 尚未采纳）: \{"version":4/);
+});
+
 test('collectDiagnostics omits empty sections', async () => {
     const adb = fakeAdb({
         'cat /data/local/tmp/tekit/state/deploy.json 2>/dev/null': '',

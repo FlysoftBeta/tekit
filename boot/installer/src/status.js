@@ -2,7 +2,9 @@
 
 // Polling of state/deploy.json. The file is rewritten atomically (temp + rename)
 // by every process, so a missing or unparsable read only means "try again next
-// poll"; only a well-formed record with a known phase is acted on.
+// poll"; only a well-formed record with a known phase is acted on. The record
+// of an earlier installer run stays in place until tekadbd adopts this run's seed,
+// so a record is this run's only when it carries this run's deployId.
 
 const { shellQuote } = require('./adb');
 
@@ -46,14 +48,19 @@ function parseDeployStatus(text) {
     if (typeof status.phase !== 'string' || status.phase === '') {
         return null;
     }
+    if (typeof record.deployId !== 'string' || record.deployId === '') {
+        return null;
+    }
     return {
+        deployId: record.deployId,
         phase: status.phase,
         detail: typeof status.detail === 'string' ? status.detail : null,
         updatedAt: typeof status.updatedAt === 'number' ? status.updatedAt : null,
     };
 }
 
-async function readDeployStatus(adb) {
+/** The status of the record of run `deployId`; null while another run's record (or none) is in place. */
+async function readDeployStatus(adb, deployId) {
     const result = await adb.shell(`cat ${shellQuote(DEPLOY_PATH)} 2>/dev/null`);
     if (result.code !== 0) {
         return null;
@@ -62,7 +69,8 @@ async function readDeployStatus(adb) {
     if (text === '') {
         return null;
     }
-    return parseDeployStatus(text);
+    const status = parseDeployStatus(text);
+    return status !== null && status.deployId === deployId ? status : null;
 }
 
 function describe(status) {
@@ -70,12 +78,13 @@ function describe(status) {
 }
 
 /**
- * Polls state/deploy.json until the deployment is complete, failed or the
+ * Polls state/deploy.json for run `deployId` until the deployment is complete, failed or the
  * deadline passes. Every status change is reported to `onStatus` (which may be
  * async) before it is acted on; `onPoll`, when given, runs on every iteration
  * with the last known status and may abort the wait by throwing.
  */
 async function waitForDeployStatus(adb, {
+    deployId,
     timeoutMs,
     pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
     onStatus = () => {},
@@ -87,7 +96,7 @@ async function waitForDeployStatus(adb, {
     const deadline = Date.now() + timeoutMs;
     let last = null;
     for (;;) {
-        const status = await readDeployStatus(adb);
+        const status = await readDeployStatus(adb, deployId);
         if (status !== null &&
             (last === null || status.phase !== last.phase || status.detail !== last.detail)) {
             last = status;
@@ -111,7 +120,7 @@ async function waitForDeployStatus(adb, {
         await delay(pollIntervalMs);
     }
     if (last === null) {
-        throw new Error(`等待部署状态超时（${Math.round(timeoutMs / 1000)} 秒），始终没有读到 ${DEPLOY_PATH}`);
+        throw new Error(`等待部署状态超时（${Math.round(timeoutMs / 1000)} 秒），始终没有读到本次部署（${deployId}）的 ${DEPLOY_PATH}`);
     }
     throw new Error(
         `等待部署状态超时（${Math.round(timeoutMs / 1000)} 秒），最后状态 ${describe(last)}`,

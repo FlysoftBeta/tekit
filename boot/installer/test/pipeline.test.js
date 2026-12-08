@@ -18,8 +18,10 @@ const {
     REMOTE_CURRENT_DIR,
     REMOTE_DEPLOY,
     REMOTE_DIR,
+    REMOTE_INCOMING_DIR,
     REMOTE_PREVIOUS_DIR,
     REMOTE_ROOTD,
+    REMOTE_SEED,
     REMOTE_STAGING_DIR,
     REMOTE_STATE_DIR,
     REMOTE_SYSTEMD,
@@ -27,13 +29,14 @@ const {
     REMOTE_VERSION,
     STOP_STALE_TEKADBD_COMMAND,
     TEKADBD_MAIN,
-    TEKADBD_START_COMMAND,
+    createDeployId,
     createToken,
     deployRecord,
     deviceAbi,
     prepareRemoteDir,
     readDeviceInfo,
     run,
+    tekadbdStartCommand,
     updateArchivePath,
     waitForSingleDevice,
 } = require('../src/pipeline');
@@ -51,6 +54,8 @@ const SYSTEMD_SCRIPT =
     '[ "$1" = boot ] && { main=app.tekit.daemon.boot.TekbootMain; shift; }\n' +
     'exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tekit.apk ' +
     '/system/bin --nice-name=teksystemd "$main" "$@"\n';
+
+const DEPLOY_ID = 'd'.repeat(32);
 
 const APP_CONFIG = {
     autoActivation: false,
@@ -105,6 +110,7 @@ class FakeAdb {
         this.files = files;
         this.psNames = psNames;
         this.started = false;
+        this.startCommand = null;
         this.stateReads = 0;
         this.commands = [];
         this.pushes = [];
@@ -139,8 +145,9 @@ class FakeAdb {
 
     async shell(command) {
         this.commands.push(command);
-        if (command === TEKADBD_START_COMMAND) {
+        if (command.startsWith('nohup app_process')) {
             this.started = true;
+            this.startCommand = command;
             return { code: 0, stdout: '', stderr: '' };
         }
         if (command === 'ps -A -o NAME') {
@@ -158,7 +165,7 @@ class FakeAdb {
                 }
                 return {
                     code: 0,
-                    stdout: JSON.stringify({ version: 1, deploy: null, status: { ...status, updatedAt: 1 } }),
+                    stdout: JSON.stringify({ version: 4, deployId: status.deployId ?? DEPLOY_ID, deploy: null, status: { phase: status.phase, detail: status.detail, updatedAt: 1 } }),
                     stderr: '',
                 };
             }
@@ -191,6 +198,7 @@ async function runFixture(t, options = {}) {
         updatePackage,
         log: (message) => logs.push(message),
         pollIntervalMs: 1,
+        deployId: DEPLOY_ID,
         ...options.run,
     });
     return { fake, logs, status, updatePackage };
@@ -200,7 +208,7 @@ test('timeouts, poll interval and the starting status are fixed', () => {
     assert.equal(ADB_WAIT_TIMEOUT_SEC, 120);
     assert.equal(DEPLOY_TIMEOUT_SEC, 1800);
     assert.equal(DEPLOY_POLL_INTERVAL_MS, 1000);
-    assert.equal(DEPLOY_RECORD_VERSION, 3);
+    assert.equal(DEPLOY_RECORD_VERSION, 4);
     assert.equal(DEPLOY_STARTING_PHASE, 'starting');
     assert.equal(DEPLOY_STARTING_DETAIL, 'installer deployed');
 });
@@ -218,6 +226,8 @@ test('the deployment layout is the plan-016 release layout', () => {
     assert.equal(REMOTE_VERSION, '/data/local/tmp/tekit/current/version.json');
     assert.equal(REMOTE_TOKEN, '/data/local/tmp/tekit/state/token');
     assert.equal(REMOTE_DEPLOY, '/data/local/tmp/tekit/state/deploy.json');
+    assert.equal(REMOTE_SEED, '/data/local/tmp/tekit/state/deploy-seed.json');
+    assert.equal(REMOTE_INCOMING_DIR, '/data/local/tmp/tekit/incoming');
 });
 
 test('the update archive lives at <data>/installer/update.tar.zst', () => {
@@ -229,20 +239,29 @@ test('the update archive lives at <data>/installer/update.tar.zst', () => {
 test('tekadbd is started detached from the pushed APK', () => {
     assert.equal(TEKADBD_MAIN, 'app.tekit.daemon.adbd.TekAdbdMain');
     assert.equal(
-        TEKADBD_START_COMMAND,
-        'nohup app_process -Djava.class.path=/data/local/tmp/tekit/current/tekit.apk ' +
+        tekadbdStartCommand(REMOTE_INCOMING_DIR),
+        'nohup app_process -Djava.class.path=/data/local/tmp/tekit/incoming/tekit.apk ' +
         '/system/bin --nice-name=tekadbd app.tekit.daemon.adbd.TekAdbdMain ' +
         '</dev/null >/dev/null 2>&1 &',
     );
 });
 
-test('deployRecord is protocol.DeployRecord with the installer appConfig', () => {
-    assert.deepEqual(deployRecord(APP_CONFIG, 1234), {
-        version: 3,
-        deploy: { appConfig: APP_CONFIG },
+test('deployRecord is protocol.DeployRecord with the run id, appConfig and release', () => {
+    assert.deepEqual(deployRecord(APP_CONFIG, MANIFEST, DEPLOY_ID, 1234), {
+        version: 4,
+        deployId: DEPLOY_ID,
+        deploy: { appConfig: APP_CONFIG, release: MANIFEST },
         status: { phase: 'starting', detail: 'installer deployed', updatedAt: 1234 },
     });
-    assert.deepEqual(deployRecord({ usbDebugging: true }, 0).deploy, { appConfig: { usbDebugging: true } });
+    assert.deepEqual(
+        deployRecord({ usbDebugging: true }, MANIFEST, DEPLOY_ID, 0).deploy,
+        { appConfig: { usbDebugging: true }, release: MANIFEST },
+    );
+});
+
+test('createDeployId is 32 random lowercase hex characters', () => {
+    assert.match(createDeployId(), /^[0-9a-f]{32}$/);
+    assert.notEqual(createDeployId(), createDeployId());
 });
 
 test('createToken is 32 random lowercase hex characters', () => {
@@ -285,6 +304,16 @@ test('waitForSingleDevice binds the only online device', async () => {
     );
 });
 
+test('prepareRemoteDir creates a fresh incoming directory next to a running release', async () => {
+    const fake = new FakeAdb();
+    await prepareRemoteDir(fake, { releaseDir: REMOTE_INCOMING_DIR });
+    const command = fake.commands.find((value) => value.startsWith('rm -rf'));
+    assert.ok(command, 'incoming is recreated');
+    assert.match(command, /^rm -rf \/data\/local\/tmp\/tekit\/incoming && mkdir -p \/data\/local\/tmp\/tekit\/incoming /);
+    assert.ok(!command.includes(REMOTE_CURRENT_DIR), 'current/ is not touched');
+    assert.match(command, /chmod 0755 \/data\/local\/tmp\/tekit\/incoming &/);
+});
+
 test('prepareRemoteDir creates the four directories with the documented modes', async () => {
     const fake = new FakeAdb();
     await prepareRemoteDir(fake);
@@ -299,11 +328,27 @@ test('prepareRemoteDir creates the four directories with the documented modes', 
     assert.deepEqual(fake.commands.filter((value) => value.startsWith('rm ')), []);
 });
 
-test('run pushes the update package files, the token and the deploy record', async (t) => {
+const PHASES = ['starting', 'launching', 'booting', 'network_checked', 'mdm_written', 'installing', 'app_installed', 'complete'];
+
+const MODES = (releaseDir) => [
+    [`${releaseDir}/tekit.apk`, '644'],
+    [`${releaseDir}/tekrootd`, '755'],
+    [`${releaseDir}/teksystemd`, '755'],
+    [`${releaseDir}/version.json`, '644'],
+    [REMOTE_TOKEN, '644'],
+    [REMOTE_SEED, '644'],
+];
+
+function assertReplaced(fake, remote, mode) {
+    assert.ok(fake.commands.includes(`chmod ${mode} ${remote}`), `chmod ${mode} ${remote}`);
+    const removed = fake.commands.indexOf(`rm -f ${remote}`);
+    assert.ok(removed >= 0, `rm -f ${remote}`);
+    assert.ok(removed < fake.commands.indexOf(`chmod ${mode} ${remote}`), `${remote} is removed before the push`);
+}
+
+test('the first deployment pushes straight into current/ and seeds the record', async (t) => {
     const { fake, logs, status, updatePackage } = await runFixture(t, {
-        fake: {
-            phases: ['starting', 'launching', 'booting', 'network_checked', 'mdm_written', 'installing', 'app_installed', 'complete'],
-        },
+        fake: { phases: PHASES },
         run: { now: 777 },
     });
 
@@ -314,44 +359,73 @@ test('run pushes the update package files, the token and the deploy record', asy
     assert.deepEqual(JSON.parse(pushed(fake, REMOTE_VERSION).toString('utf8')), MANIFEST);
     assert.match(pushed(fake, REMOTE_TOKEN).toString('utf8'), /^[0-9a-f]{32}$/);
     assert.deepEqual(
-        JSON.parse(pushed(fake, REMOTE_DEPLOY).toString('utf8')),
-        deployRecord(APP_CONFIG, 777),
+        JSON.parse(pushed(fake, REMOTE_SEED).toString('utf8')),
+        deployRecord(APP_CONFIG, MANIFEST, DEPLOY_ID, 777),
     );
     assert.equal(updatePackage.disposed, true);
 
-    // The deploy record appears last, after the payload and the token.
+    // The seed appears last, after the payload (version.json closes it) and the token.
     assert.deepEqual(fake.pushes.map((entry) => entry.remote), [
         REMOTE_APK,
         REMOTE_ROOTD,
         REMOTE_SYSTEMD,
         REMOTE_VERSION,
         REMOTE_TOKEN,
-        REMOTE_DEPLOY,
+        REMOTE_SEED,
     ]);
-    for (const [remote, mode] of [
-        [REMOTE_APK, '644'],
-        [REMOTE_ROOTD, '755'],
-        [REMOTE_SYSTEMD, '755'],
-        [REMOTE_VERSION, '644'],
-        [REMOTE_TOKEN, '644'],
-        [REMOTE_DEPLOY, '644'],
-    ]) {
-        assert.ok(fake.commands.includes(`chmod ${mode} ${remote}`), `chmod ${mode} ${remote}`);
-        const removed = fake.commands.indexOf(`rm -f ${remote}`);
-        assert.ok(removed >= 0, `rm -f ${remote}`);
-        assert.ok(removed < fake.commands.indexOf(`chmod ${mode} ${remote}`), `${remote} is removed before the push`);
+    for (const [remote, mode] of MODES(REMOTE_CURRENT_DIR)) {
+        assertReplaced(fake, remote, mode);
     }
+    assert.ok(fake.pushes.every((entry) => entry.remote !== REMOTE_DEPLOY), 'the installer never writes deploy.json');
+    assert.ok(fake.commands.every((value) => !value.includes(REMOTE_INCOMING_DIR)));
 
-    assert.equal(fake.commands.filter((value) => value === TEKADBD_START_COMMAND).length, 1);
+    assert.equal(fake.startCommand, tekadbdStartCommand(REMOTE_CURRENT_DIR));
+    assert.equal(fake.commands.filter((value) => value.startsWith('nohup app_process')).length, 1);
     assert.equal(fake.commands.filter((value) => value === STOP_STALE_TEKADBD_COMMAND).length, 1);
     assert.ok(fake.commands.every((value) => !value.includes('am start')));
     assert.ok(fake.commands.every((value) => !value.includes('uiautomator')));
     assert.deepEqual(fake.commands.filter((value) => value.includes(REMOTE_BACKUP_DIR)), []);
 
     assert.ok(logs.some((value) => value.includes('0.16.2')));
-    for (const phase of ['launching', 'booting', 'network_checked', 'mdm_written', 'installing', 'app_installed', 'complete']) {
+    for (const phase of PHASES.slice(1)) {
         assert.ok(logs.some((value) => value.includes(phase)), `phase ${phase} was logged`);
     }
+});
+
+test('a device with a release gets the new one in incoming/ and never has current/ rewritten', async (t) => {
+    const { fake } = await runFixture(t, {
+        fake: {
+            phases: PHASES,
+            files: {
+                [REMOTE_VERSION]: JSON.stringify({ ...MANIFEST, versionCode: 17 }),
+                [REMOTE_TOKEN]: 'e'.repeat(32),
+            },
+        },
+        run: { now: 5 },
+    });
+
+    const incoming = (name) => `${REMOTE_INCOMING_DIR}/${name}`;
+    assert.deepEqual(fake.pushes.map((entry) => entry.remote), [
+        incoming('tekit.apk'),
+        incoming('tekrootd'),
+        incoming('teksystemd'),
+        incoming('version.json'),
+        REMOTE_SEED,
+    ]);
+    for (const [remote, mode] of MODES(REMOTE_INCOMING_DIR).filter(([remote]) => remote !== REMOTE_TOKEN)) {
+        assertReplaced(fake, remote, mode);
+    }
+    assert.ok(
+        fake.commands.every((value) => !value.includes(`${REMOTE_CURRENT_DIR}/`) || value.startsWith('cat ')),
+        'only reads touch current/',
+    );
+    assert.ok(fake.commands.every((value) => !value.includes(REMOTE_TOKEN) || value.startsWith('cat ')), 'the token is kept');
+    assert.deepEqual(
+        JSON.parse(pushed(fake, REMOTE_SEED).toString('utf8')),
+        deployRecord(APP_CONFIG, MANIFEST, DEPLOY_ID, 5),
+    );
+    assert.equal(fake.startCommand, tekadbdStartCommand(REMOTE_INCOMING_DIR));
+    assert.ok(fake.commands.some((value) => value.startsWith(`rm -rf ${REMOTE_INCOMING_DIR} && mkdir -p`)));
 });
 
 test('run refuses an update package built for a different ABI', async (t) => {
@@ -363,12 +437,13 @@ test('run refuses an update package built for a different ABI', async (t) => {
         updatePackage,
         log: () => {},
         pollIntervalMs: 1,
+        deployId: DEPLOY_ID,
     }), /arm64-v8a/);
     assert.equal(updatePackage.disposed, true);
     assert.deepEqual(fake.pushes, []);
 });
 
-test('run backs up an existing deploy record before overwriting it', async (t) => {
+test('run backs up an existing deploy record before tekadbd replaces it', async (t) => {
     const { fake } = await runFixture(t, {
         fake: {
             phases: ['complete'],
@@ -380,15 +455,18 @@ test('run backs up an existing deploy record before overwriting it', async (t) =
     assert.ok(fake.commands.includes(
         `mkdir -p ${backup} && cp ${REMOTE_DEPLOY} ${backup}/deploy.json`,
     ));
-    assert.deepEqual(JSON.parse(pushed(fake, REMOTE_DEPLOY).toString('utf8')), deployRecord(APP_CONFIG, 4242));
+    assert.deepEqual(
+        JSON.parse(pushed(fake, REMOTE_SEED).toString('utf8')),
+        deployRecord(APP_CONFIG, MANIFEST, DEPLOY_ID, 4242),
+    );
 });
 
-test('run reuses a token that survived a previous deployment', async (t) => {
+test('run keeps a token that survived a previous deployment untouched', async (t) => {
     const existing = 'c'.repeat(32);
     const { fake } = await runFixture(t, {
         fake: { phases: ['complete'], files: { [REMOTE_TOKEN]: existing } },
     });
-    assert.equal(pushed(fake, REMOTE_TOKEN).toString('utf8'), existing);
+    assert.deepEqual(fake.pushes.filter((entry) => entry.remote === REMOTE_TOKEN), []);
 });
 
 test('run generates a new token when the device token is missing or invalid', async (t) => {
@@ -409,6 +487,7 @@ test('run fails with the deploy detail when the status reports failed', async (t
         updatePackage,
         log: () => {},
         pollIntervalMs: 1,
+        deployId: DEPLOY_ID,
     }), /silentInstall returned -1/);
 });
 
@@ -421,6 +500,7 @@ test('run times out while the deployment stays in a running phase', async (t) =>
         updatePackage,
         log: () => {},
         pollIntervalMs: 1,
+        deployId: DEPLOY_ID,
         deployTimeoutMs: 40,
     }), /超时/);
 });
@@ -434,6 +514,7 @@ test('run times out when deploy.json never appears', async (t) => {
         updatePackage,
         log: () => {},
         pollIntervalMs: 1,
+        deployId: DEPLOY_ID,
         deployTimeoutMs: 40,
     }), /deploy\.json/);
 });
@@ -447,10 +528,39 @@ test('run aborts a starting record when tekadbd is gone and appends the device s
         updatePackage,
         log: () => {},
         pollIntervalMs: 1,
+        deployId: DEPLOY_ID,
         deployTimeoutMs: 10_000,
     }), (error) => {
         assert.match(error.message, /tekadbd 已退出/);
         assert.match(error.message, /设备现场/);
         return true;
     });
+});
+
+test('run ignores the record of another run until the seed is adopted', async (t) => {
+    const updatePackage = fakePackage(t);
+    const fake = new FakeAdb({ phases: [{ phase: 'complete', deployId: 'e'.repeat(32) }] });
+    await assert.rejects(run({ appConfig: APP_CONFIG }, {
+        discovery: fakeDiscovery(),
+        adb: fake,
+        updatePackage,
+        log: () => {},
+        pollIntervalMs: 1,
+        deployId: DEPLOY_ID,
+        deployTimeoutMs: 40,
+    }), /本次部署.*deploy\.json/);
+});
+
+test('run aborts when tekadbd is gone before it adopted the seed', async (t) => {
+    const updatePackage = fakePackage(t);
+    const fake = new FakeAdb({ phases: [], psNames: ['init', 'teksystemd'] });
+    await assert.rejects(run({ appConfig: APP_CONFIG }, {
+        discovery: fakeDiscovery(),
+        adb: fake,
+        updatePackage,
+        log: () => {},
+        pollIntervalMs: 1,
+        deployId: DEPLOY_ID,
+        deployTimeoutMs: 10_000,
+    }), /tekadbd 已退出，部署记录种子没有被采纳/);
 });

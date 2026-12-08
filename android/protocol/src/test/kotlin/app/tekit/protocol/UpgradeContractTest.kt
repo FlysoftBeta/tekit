@@ -23,6 +23,8 @@ class UpgradeContractTest {
         assertEquals("/data/local/tmp/tekit/state/deploy.json", Endpoints.DEPLOY_STATE_PATH)
         assertEquals("/data/local/tmp/tekit/state/token", Endpoints.TOKEN_PATH)
         assertEquals("/data/local/tmp/tekit/state/backup", Endpoints.STATE_BACKUP_DIR)
+        assertEquals("/data/local/tmp/tekit/incoming", Endpoints.INCOMING_DIR)
+        assertEquals("/data/local/tmp/tekit/state/deploy-seed.json", Endpoints.DEPLOY_SEED_PATH)
         assertEquals("tekrootd", Endpoints.ROOTD_SOCKET_NAME)
         assertEquals("teksystemd", Endpoints.SYSTEMD_LOCK_NAME)
         assertEquals(0x59, Endpoints.SYSTEMD_YIELD_REQUEST)

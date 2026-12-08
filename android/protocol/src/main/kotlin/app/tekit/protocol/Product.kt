@@ -2,6 +2,7 @@ package app.tekit.protocol
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -257,9 +258,15 @@ data class AppConfig(
 // ---------------------------------------------------------------------------------------------
 // Deployment record: `state/deploy.json`.
 
-/** The installer-provided deployment input; consumed once, then the App owns the configuration. */
+/**
+ * The installer-provided deployment input; consumed once, then the App owns the configuration.
+ * [release] is the manifest `current/` must hold before tekboot deploys: the installer pushes a
+ * release over a running one to `incoming/`, and tekboot exchanges it into `current/` while it
+ * holds the instance. Null when `current/` already is the release (the installer pushed it
+ * directly, or the record was written before the field existed).
+ */
 @Serializable
-data class DeployInput(val appConfig: AppConfig = AppConfig())
+data class DeployInput(val appConfig: AppConfig = AppConfig(), val release: ReleaseManifest?)
 
 @Serializable
 enum class DeployPhase {
@@ -285,24 +292,30 @@ data class DeployStatus(
 )
 
 /**
- * The single deployment record. `deploy` is the installer input and is removed once the App has
- * adopted the configuration and confirmed the handover; `status` is the deployment progress.
+ * The single deployment record. `deployId` names one installer run: every writer changes the
+ * record only while it still carries the id it works for, so a run that was replaced never writes
+ * over its successor. `deploy` is the installer input and is removed once the App has adopted the
+ * configuration and confirmed the handover; `status` is the deployment progress.
  */
 @Serializable
 data class DeployRecord(
     val version: Int = VERSION,
+    val deployId: String,
     val deploy: DeployInput? = null,
     val status: DeployStatus,
 ) {
     companion object {
-        const val VERSION = 3
+        const val VERSION = 4
+
+        /** The id of a record upgraded from version 3, which had none; every reader derives the same one. */
+        const val UPGRADED_DEPLOY_ID = "upgraded-from-v3"
 
         /** `state/deploy.json`; versioned by the rules in `docs/upgrade.md`. */
         val FORMAT = RecordFormat(
             name = "deploy.json",
             current = VERSION,
             serializer = serializer(),
-            upgrades = mapOf(1 to ::dropCatalogs, 2 to ::addBootingPhase),
+            upgrades = mapOf(1 to ::dropCatalogs, 2 to ::addBootingPhase, 3 to ::addDeployId),
         )
 
         /**
@@ -311,6 +324,17 @@ data class DeployRecord(
          */
         private fun addBootingPhase(old: JsonObject): JsonObject =
             JsonObject(old + ("version" to JsonPrimitive(3)))
+
+        /**
+         * Version 4 names each installer run ([UPGRADED_DEPLOY_ID] for the run a version 3 record
+         * belongs to) and lets the input carry the release it expects in `current/`. A version 3
+         * input was pushed straight into `current/`, so its release is null.
+         */
+        private fun addDeployId(old: JsonObject): JsonObject {
+            val deploy = old["deploy"] as? JsonObject
+            val upgraded = if (deploy == null) old else old + ("deploy" to JsonObject(deploy + ("release" to JsonNull)))
+            return JsonObject(upgraded + mapOf("version" to JsonPrimitive(4), "deployId" to JsonPrimitive(UPGRADED_DEPLOY_ID)))
+        }
 
         /** Version 1 seeded `deploy.appConfig.catalogs`; [AppConfig] has no catalogs since version 2. */
         private fun dropCatalogs(old: JsonObject): JsonObject {

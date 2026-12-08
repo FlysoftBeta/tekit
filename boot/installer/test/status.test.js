@@ -15,9 +15,12 @@ const {
     waitForDeployStatus,
 } = require('../src/status');
 
+const ID = 'a'.repeat(32);
+
 function deploy(status) {
     return JSON.stringify({
-        version: 1,
+        version: 4,
+        deployId: status.deployId ?? ID,
         deploy: null,
         status: { phase: status.phase, detail: status.detail ?? null, updatedAt: 1 },
     });
@@ -58,28 +61,31 @@ test('the running phase set matches protocol.DeployPhase', () => {
 
 test('readDeployStatus parses the status and tolerates transient states', async () => {
     const valid = fakeAdb({ outputs: [deploy({ phase: 'app_installed' })] });
-    assert.deepEqual(await readDeployStatus(valid), {
+    assert.deepEqual(await readDeployStatus(valid, ID), {
+        deployId: ID,
         phase: 'app_installed',
         detail: null,
         updatedAt: 1,
     });
 
-    assert.equal(await readDeployStatus(fakeAdb({ outputs: [''] })), null);
-    assert.equal(await readDeployStatus(fakeAdb({ outputs: ['not json'] })), null);
-    assert.equal(await readDeployStatus(fakeAdb({ outputs: ['{"deploy":null}'] })), null);
-    assert.equal(await readDeployStatus(fakeAdb({ outputs: ['{"status":{}}'] })), null);
-    assert.equal(await readDeployStatus(fakeAdb({ outputs: ['[]'] })), null);
-    assert.equal(await readDeployStatus(fakeAdb({ outputs: [deploy({ phase: 'complete' })], code: 1 })), null);
+    assert.equal(await readDeployStatus(fakeAdb({ outputs: [''] }), ID), null);
+    assert.equal(await readDeployStatus(fakeAdb({ outputs: ['not json'] }), ID), null);
+    assert.equal(await readDeployStatus(fakeAdb({ outputs: ['{"deploy":null}'] }), ID), null);
+    assert.equal(await readDeployStatus(fakeAdb({ outputs: ['{"status":{}}'] }), ID), null);
+    assert.equal(await readDeployStatus(fakeAdb({ outputs: ['[]'] }), ID), null);
+    assert.equal(await readDeployStatus(fakeAdb({ outputs: [deploy({ phase: 'complete' })], code: 1 }), ID), null);
     assert.equal(valid.commands[0], 'cat /data/local/tmp/tekit/state/deploy.json 2>/dev/null');
 });
 
 test('parseDeployStatus defaults a missing detail and updatedAt to null', () => {
-    assert.deepEqual(parseDeployStatus('{"status":{"phase":"launching"}}'), {
+    assert.deepEqual(parseDeployStatus('{"deployId":"x","status":{"phase":"launching"}}'), {
+        deployId: 'x',
         phase: 'launching',
         detail: null,
         updatedAt: null,
     });
-    assert.deepEqual(parseDeployStatus('{"status":{"phase":"failed","detail":"boom","updatedAt":7}}'), {
+    assert.deepEqual(parseDeployStatus('{"deployId":"x","status":{"phase":"failed","detail":"boom","updatedAt":7}}'), {
+        deployId: 'x',
         phase: 'failed',
         detail: 'boom',
         updatedAt: 7,
@@ -98,6 +104,7 @@ test('waitForDeployStatus reports every change once and returns complete', async
     });
     const seen = [];
     const status = await waitForDeployStatus(adb, {
+        deployId: ID,
         timeoutMs: 100,
         pollIntervalMs: 1,
         onStatus: (value) => seen.push(value.phase),
@@ -111,6 +118,7 @@ test('waitForDeployStatus keeps waiting through every running phase', async () =
     const adb = fakeAdb({ outputs: [...running.map((phase) => deploy({ phase })), deploy({ phase: 'complete' })] });
     const seen = [];
     const status = await waitForDeployStatus(adb, {
+        deployId: ID,
         timeoutMs: 100,
         pollIntervalMs: 1,
         onStatus: (value) => seen.push(value.phase),
@@ -123,13 +131,13 @@ test('waitForDeployStatus throws the failed detail', async () => {
     const adb = fakeAdb({
         outputs: [deploy({ phase: 'starting' }), deploy({ phase: 'failed', detail: 'silentInstall returned -1' })],
     });
-    await assert.rejects(waitForDeployStatus(adb, { timeoutMs: 100, pollIntervalMs: 1 }), /silentInstall returned -1/);
+    await assert.rejects(waitForDeployStatus(adb, { deployId: ID, timeoutMs: 100, pollIntervalMs: 1 }), /silentInstall returned -1/);
 });
 
 test('waitForDeployStatus rejects an unknown phase', async () => {
     const adb = fakeAdb({ outputs: [deploy({ phase: 'bogus', detail: 'from another version' })] });
     await assert.rejects(
-        waitForDeployStatus(adb, { timeoutMs: 100, pollIntervalMs: 1 }),
+        waitForDeployStatus(adb, { deployId: ID, timeoutMs: 100, pollIntervalMs: 1 }),
         /未知部署阶段 bogus：from another version/,
     );
 });
@@ -138,6 +146,7 @@ test('waitForDeployStatus awaits an async onStatus before accepting', async () =
     const adb = fakeAdb({ outputs: [deploy({ phase: 'complete' })] });
     const order = [];
     const status = await waitForDeployStatus(adb, {
+        deployId: ID,
         timeoutMs: 100,
         pollIntervalMs: 1,
         onStatus: async () => {
@@ -153,18 +162,24 @@ test('waitForDeployStatus awaits an async onStatus before accepting', async () =
 test('waitForDeployStatus reports the last phase on timeout', async () => {
     const adb = fakeAdb({ outputs: [deploy({ phase: 'network_checked', detail: 'x' })] });
     await assert.rejects(
-        waitForDeployStatus(adb, { timeoutMs: 20, pollIntervalMs: 1 }),
+        waitForDeployStatus(adb, { deployId: ID, timeoutMs: 20, pollIntervalMs: 1 }),
         /超时.*network_checked：x/,
     );
 });
 
 test('waitForDeployStatus reports a record that never appears', async () => {
     await assert.rejects(
-        waitForDeployStatus(fakeAdb({ outputs: [''] }), { timeoutMs: 10, pollIntervalMs: 1 }),
+        waitForDeployStatus(fakeAdb({ outputs: [''] }), { deployId: ID, timeoutMs: 10, pollIntervalMs: 1 }),
         /deploy\.json/,
     );
 });
 
 test('waitForDeployStatus requires a positive timeout', async () => {
-    await assert.rejects(waitForDeployStatus(fakeAdb(), { timeoutMs: 0 }), /timeoutMs/);
+    await assert.rejects(waitForDeployStatus(fakeAdb(), { deployId: ID, timeoutMs: 0 }), /timeoutMs/);
+});
+
+test('readDeployStatus only returns the record of the asked run', async () => {
+    const other = fakeAdb({ outputs: [deploy({ phase: 'failed', detail: 'old', deployId: 'b'.repeat(32) })] });
+    assert.equal(await readDeployStatus(other, ID), null);
+    assert.equal(await readDeployStatus(fakeAdb({ outputs: ['{"status":{"phase":"complete"}}'] }), ID), null);
 });

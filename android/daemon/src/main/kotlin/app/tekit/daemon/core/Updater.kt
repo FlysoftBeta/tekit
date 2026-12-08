@@ -634,21 +634,7 @@ internal class Updater(
         }
     }
 
-    /**
-     * Starts `current/teksystemd daemon`. The launcher script is the release's own entry point, so
-     * a release decides how it is started, never the release that hands over to it.
-     */
-    private fun launchCurrentRelease() {
-        try {
-            ProcessBuilder("/system/bin/sh", Endpoints.SYSTEMD_SCRIPT, DAEMON_ARGUMENT)
-                .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
-                .redirectOutput(ProcessBuilder.Redirect.to(File("/dev/null")))
-                .redirectError(ProcessBuilder.Redirect.to(File("/dev/null")))
-                .start()
-        } catch (failure: IOException) {
-            throw RpcException(ErrorCode.INTERNAL, "could not start ${Endpoints.SYSTEMD_SCRIPT}: ${failure.describe()}", failure)
-        }
-    }
+    private fun launchCurrentRelease() = Release.launch(DAEMON_ARGUMENT)
 
     /** After the exchange the old release sits at `staging/current`; it becomes `previous`. */
     private suspend fun keepPrevious() {

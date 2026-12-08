@@ -17,7 +17,7 @@ tekit 是一个 Android 设备管理与玩机工具箱：Jetpack Compose App、�
 | `tekfiled` | 静态 C，uid 2000 | tekrootd fork | `/data/local/tmp/tekit` 下的文件操作（teksystemd 无权直接写） |
 | `tekmdmstored` | `tekrootd` 自身 fork+setuid，mdmstore UID | 同一静态二进制 `--priv 1 <uid>` | `mdm_store.db`：`APP_INFO`、`HIDE_APP_DB`（SQLite 直接链入 C） |
 | `tekmdmserviced` | `tekrootd` 自身 fork+setuid，mdmservice UID | 同一静态二进制 `--priv 2 <uid>` | `mdm_db`：`APP_INFO`（SQLite 直接链入 C） |
-| boot installer | host Node.js | — | 首次部署：推文件、写部署记录、启动 tekadbd、轮询状态 |
+| boot installer | host Node.js | — | 部署：推文件与部署记录种子、启动 tekadbd、按 deployId 轮询状态 |
 | boot network | host Node.js | — | bootstrap 期间的 MDM mock/reject、Tekit 私有接口（无状态） |
 | VPN/MITM（appnetwork） | App 进程 | — | 整机 VPN；MDM mock/reject；`getHidingApps` 响应重写；MITM 上游优先经 bootnetwork passthrough；App 自己请求的进程内 passthrough 端口；本地 Tekit 私有 status |
 
@@ -64,22 +64,24 @@ App ──VpnService── mihomo ── MITM（mock/reject/隐藏响应重写�
 
 ```text
 /data/local/tmp/tekit/
-  current/
+  current/           任意时刻都是完整的 release
     tekit.apk        daemon 的 classpath，也是安装会话的安装包
     tekrootd         静态 C root daemon
     teksystemd       boot|daemon 分发脚本
     version.json     ReleaseManifest（versionCode/versionName/apkMd5/signature）
   staging/           自更新落地区
   previous/          上一个版本；回滚用
+  incoming/          installer 推到已有 release 设备上的新 release；tekboot 与 current/ 交换后清空
   state/
-    deploy.json      唯一部署记录：deploy（installer 配置种子）+ status（部署阶段）
+    deploy-seed.json installer 推送的部署记录种子；tekadbd 持 tekdeploy 锁采纳为 deploy.json 后删除
+    deploy.json      唯一部署记录：deployId（一次 installer 运行）+ deploy（installer 配置种子与期望的 release）+ status（部署阶段）
     update.json      自更新临时状态（跨重启继续/回滚）
     token            tekrootd 控制 token
     rootd-launch.log teksystemd 预写的拉起日志：标记被命令截掉后是最近一次拉起命令的输出（排障用，每次拉起覆盖）
     backup/          跨版本迁移前的原始状态备份
 ```
 
-`state/` 只放部署状态、临时状态和通信凭据，**不保存配置**。teksystemd 与 tekadbd 直接写 `state/`（临时文件 → fsync → rename，记录文件 0644、目录 0777，不继承启动方的 umask）；installer 覆盖记录前先删除旧文件。tekadbd 与 tekboot 是两个进程，对 `deploy.json` 的每次读-改-写都持有抽象 socket 锁 `tekdeploy`，并且只从自己负责的阶段推进（见 [引导安装](bootstrap.md#阶段)）。`tekrootd` 启动时 `umask(022)`，tekfiled 写文件与 rename 后 fsync。配置由 installer 通过 `deploy.json` 的 `deploy` 段一次性交给 App；App 持久化到自己的 device-protected storage 之后成为唯一 source of truth，tekboot 在交接完成时把 `deploy` 段清空。
+`state/` 只放部署状态、临时状态和通信凭据，**不保存配置**。teksystemd 与 tekadbd 直接写 `state/`（临时文件 → fsync → rename，记录文件 0644、目录 0777，不继承启动方的 umask）；installer 不写 `deploy.json` 与已有的 `current/`，只推种子与 `incoming/`（见 [引导安装](bootstrap.md#原子化部署)）。tekadbd 与 tekboot 是两个进程，对 `deploy.json` 的每次读-改-写都持有抽象 socket 锁 `tekdeploy`，只写自己 `deployId` 的记录，并且只从自己负责的阶段推进（见 [引导安装](bootstrap.md#阶段)）。`tekrootd` 启动时 `umask(022)`，tekfiled 写文件与 rename 后 fsync。配置由 installer 通过 `deploy.json` 的 `deploy` 段一次性交给 App；App 持久化到自己的 device-protected storage 之后成为唯一 source of truth，tekboot 在交接完成时把 `deploy` 段清空。
 
 `current/teksystemd` 脚本：
 
@@ -93,7 +95,7 @@ exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tek
 
 ## bootstrap
 
-见 [引导安装](bootstrap.md)。要点：installer 推 `current/` 与 `state/` 后启动 `tekadbd`；tekadbd 用 UiAutomation 驱动工程模式 UI，把 `sh .../teksystemd boot` 送进 Adb Shell；tekboot 先做 bootnetwork 证书固定校验，再写两个 MDM 库的 self 行、把 self 加入 `install_whitelist` 并刷新 MDM 白名单、用 `PackageInstaller` 会话装 App、启动 App；App 采纳配置后调 `systemd.deployComplete` 收尾。
+见 [引导安装](bootstrap.md)。要点：installer 把 release 推到 `current/`（首次部署）或 `incoming/`、把记录种子推到 `state/` 后启动 `tekadbd`（从新 release 的 APK 运行，采纳种子）；tekadbd 用 UiAutomation 驱动工程模式 UI，把 `sh .../teksystemd boot` 送进 Adb Shell；tekboot 认领记录、必要时把 `incoming/` 与 `current/` 交换并交接给新 release 的 tekboot，再做 bootnetwork 证书固定校验，再写两个 MDM 库的 self 行、把 self 加入 `install_whitelist` 并刷新 MDM 白名单、用 `PackageInstaller` 会话装 App、启动 App；App 采纳配置后调 `systemd.deployComplete` 收尾。
 
 ## App 与 teksystemd
 
