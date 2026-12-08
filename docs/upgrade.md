@@ -2,7 +2,7 @@
 
 自更新时会有两个 release 的代码同时打交道：旧 teksystemd 校验并切换到新 release，新 teksystemd 读取旧版本写下的状态继续执行；回滚时方向反过来。新 App 安装完成之前，旧 App 也会轮询新 daemon。本文规定哪些东西跨版本不能变（冻结契约）、哪些可以变以及怎么变（版本化记录），还有更新状态机在每个崩溃点的行为。
 
-`state/update.json` 是 version 1，没有迁移步骤；`state/deploy.json` 已到 version 2，带 1→2（从 `deploy.appConfig` 删除 `catalogs`）一步升级；App 的 `files/app-state.json` 已到 version 7，带 1→2（补 `appListBlocklist`）、2→3（补 `mdmScope`）、3→4（补 `config.usbDebugging`）、4→5（补 `displayBaseDensity`）、5→6（从 `config` 删除 `catalogs`，补 `config.autoActivation: true`）、6→7（补 `config.findProcess: false`）六步升级；dock 的 `files/dock/history.json` 已到 version 2，带 1→2（补 `pinned`，默认固定控制台）一步升级。规则见下文[版本化记录](#版本化记录)。
+`state/update.json` 是 version 1，没有迁移步骤；`state/deploy.json` 已到 version 3，带 1→2（从 `deploy.appConfig` 删除 `catalogs`）、2→3（加入 `booting` 阶段，只改版本号）两步升级；App 的 `files/app-state.json` 已到 version 8，带 1→2（补 `appListBlocklist`）、2→3（补 `mdmScope`）、3→4（补 `config.usbDebugging`）、4→5（补 `displayBaseDensity`）、5→6（从 `config` 删除 `catalogs`，补 `config.autoActivation: true`）、6→7（补 `config.findProcess: false`）、7→8（补 `installClaims: []`）七步升级；dock 的 `files/dock/history.json` 已到 version 2，带 1→2（补 `pinned`，默认固定控制台）一步升级。规则见下文[版本化记录](#版本化记录)。
 
 ## 冻结契约
 
@@ -14,7 +14,7 @@
 | 更新包布局 | `tekit/current/` 下恰好四个文件 | 旧 App 解包，旧 daemon 校验 |
 | `version.json` | `ReleaseManifest{versionCode, versionName, apkMd5, signature}`，不带 version 字段 | 旧 daemon 校验新包 |
 | 启动入口 | `sh current/teksystemd daemon` 起运行期；`sh current/teksystemd boot` 起部署期；工程模式输入的就是这条命令 | 每个 release 用自己的脚本启动，交接方只执行脚本 |
-| teksystemd 实例锁 | 抽象 socket `teksystemd`；uid 1000 的对端写入单字节 `0x59` 时持锁进程退出 | 新 release 的 `boot` 入口让旧 daemon 让位（覆盖部署） |
+| teksystemd 实例锁 | 抽象 socket `teksystemd`；uid 1000 的对端写入单字节 `0x59` 时持锁进程让位退出（先最多等 30s 让运行中的工作结束）；只连接不写入是探测，持锁进程忽略 | 新 release 的 `boot` 入口让旧 daemon 让位（覆盖部署） |
 | `update.json` | `UpdateRecord` version 1：`{version, status:{phase, detail, versionCode, versionName, updatedAt}}`，`UpdatePhase` 的 9 个线上名 | 状态机交接（见下文） |
 | 更新 RPC | `systemd.updateBegin/updateWrite/updateCommit/updateStatus` 的名字、参数、`UpdateStatus` 结果；bridge 回复帧 `{"type":"response"\|"failure",...}` | 新 App 装好前，旧 App 轮询新 daemon |
 | tekrootd HELLO | `u8 type=1, u16 version, str token, u32 pid, u32 uid`；ERROR 帧 `u8 5, u32 id, u16 code, str message`；错误码 1 = UNAVAILABLE；抽象 socket `tekrootd`；`--token <hex>` 启动参数；`state/token` 的 32 位 hex | 新 daemon 连接旧 tekrootd（及回滚后的反向连接） |
@@ -64,18 +64,20 @@ tekrootd 比 teksystemd 活得久，自更新后仍在运行的是旧 release �
 
 | 阶段 | 正在做 | 重启后（`active` = 当前 `current/` 的 versionCode） |
 | --- | --- | --- |
-| `preparing` | App 上传到 `staging/current` | 清空 staging，记 `idle` |
+| `preparing` | App 上传到 `staging/current` | 清空 staging，记 `idle`；进程退出前的 exit hook、卸载与下一次 `updateBegin` 也会丢弃未完成的上传 |
 | `switching` | 删 `previous`，`renameat2(RENAME_EXCHANGE)` 互换 `staging/current` 与 `current`，再把换出来的旧 release 从 `staging/current` 移到 `previous` | `active == 目标`：互换已完成，缺 `previous` 时补做移动，然后继续安装；否则互换没有发生：清空 staging，记 `failed` |
-| `restarting` | 执行新 release 的 `current/teksystemd daemon`，旧进程退出 | 同 `switching` |
+| `restarting` | `updateCommit` 先回复 App，再交接：旧进程释放实例锁、执行新 release 的 `current/teksystemd daemon`，新进程 20s 内拿到锁并持有 3s 后旧进程退出；否则旧进程拿回锁，把自己的 release 从 `previous` 换回 `current`，记 `rolled_back` | 同 `switching` |
 | `installing_app` | 已安装版本不高于目标时先测量显示密度基准（失败只记日志），把 `app.tekit` 加入 `install_whitelist`，刷新 MDM 白名单并等 2s，再用 `PackageInstaller` 会话装包（installer=`com.android.packageinstaller`），读回 commit 结果并确认 PackageManager 版本不低于目标；然后写两个库的 self MDM 行（`NAME`/`ICON`/`SOURCE` 借用已有条目）、重拉 tekrootd，记 `complete` | 再执行一次：同版本会再重装一次（`INSTALL_REPLACE_EXISTING`），已安装更高版本时跳过安装 |
-| `rolling_back` | 安装失败：互换 `previous` 与 `current`，失败的 release 留在 `previous` | `active == 目标`：互换尚未发生，重做；否则记 `rolled_back` |
-| `rolled_back` | 旧 release 运行中 | 当前 release 低于目标时，在记录后 10 分钟内，若 App 迟到地装上了目标版本且 `previous` 正是目标 release，就再互换一次切换回目标（`switching` → `restarting`），由目标 release 完成收尾 |
+| `rolling_back` | 安装失败：互换 `previous` 与 `current`，失败的 release 留在 `previous`，再按上面的方式交接给恢复的 release；它没有启动时换回本进程的 release，记 `failed` | `active == 目标`：互换尚未发生，重做；否则记 `rolled_back` |
+| `rolled_back` | 旧 release 运行中 | 当前 release 低于目标时，在记录后 10 分钟内，若 App 迟到地装上了目标版本且 `previous` 正是目标 release，就再互换一次切换回目标（`switching` → `restarting`），交接给目标 release 完成收尾；目标没有启动时换回，记 `failed` |
 | `complete` / `failed` / `idle` | 终态 | 无 |
 
 要点：
 
 - `current/` 在任意时刻都是一个完整的 release：切换、回滚、切回都是单次 `RENAME_EXCHANGE`，没有"`current` 不存在"的中间态。
-- 新 release 启动失败（执行脚本失败）时，旧进程立刻互换回去并记 `rolled_back`。
+- 每次切换（提交、恢复、回滚、切回）都独占 teksystemd 实例（见 [系统架构](architecture.md#teksystemd-实例生命周期)）：`updateCommit` 最多等 5s 让运行中的写操作结束，等不到就返回 `UNAVAILABLE`，什么都不做；独占期间 App 的写操作返回 `UNAVAILABLE`。
+- 互换之后、交接之前，保存 `previous` 或写 `restarting` 失败时，把本进程的 release 换回 `current` 并记 `failed`：没有 `previous` 就无法在交接失败后回滚。
+- 中断的切换在用户解锁后独占实例恢复。`boot` 入口先完成部署决策：全新部署（installer 新写的记录）清空 `staging/`、`previous/` 并把 `update.json` 记为 `idle`，之后才恢复。
 - 互换（切换、回滚、切回）报出结果未知的错误码（`TIMEOUT`/`DISCONNECTED` 等）时，不清理 staging：先等 tekrootd 重新可连（它已处理完此前的请求），再比较 `current/version.json` 与目标 release 的整个 manifest；相同就按已互换继续，不同才按失败处理。
 - 只要阶段写不进 `update.json`，就不执行对应动作，本次更新中止。
 - 新 release 刷新 MDM 自身行或重拉 tekrootd 失败时，更新照样记 `complete`，失败原因写进 detail：此时新 APK 已经装好，不能再回滚。

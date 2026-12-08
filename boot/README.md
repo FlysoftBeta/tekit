@@ -59,7 +59,7 @@ installer 的 `appConfig` 原样透传，由设备侧按 `protocol.AppConfig` �
 }
 ```
 
-`appConfig` 会原样写进设备 `state/deploy.json` 的 `deploy` 段（`protocol.DeployRecord` version 2，
+`appConfig` 会原样写进设备 `state/deploy.json` 的 `deploy` 段（`protocol.DeployRecord` version 3，
 `deploy.appConfig` 为 `protocol.AppConfig`）。`mocks`、`usbDebugging`、`autoActivation`、`findProcess` 都可省略，
 省略时部署记录里就没有该字段，由 App 的编译默认值补齐。下载地址（`https://api.changyan.com/tekit/apk/`）是编译进包的固定常量，不是配置项。MITM 证书编译进 App/daemon 包
 （来自 `develop/release/cert/iflytek.pem`），不是配置项。installer 不需要 server 地址，也不下载
@@ -102,7 +102,7 @@ network 的 mock 数据编译进 bundle，运行时不读 `data/`。
   version.json、APK md5、teksystemd 脚本、rootd ELF 架构与设备 ABI 匹配）→ 建目录（已有
   `deploy.json` 先备份到 `state/backup/installer-<ts>/`）→ 每个文件先 `rm -f` 再 push `current/` 四文件、`state/token`、
   `state/deploy.json`（phase=starting）→ `adb shell` 用推送上来的 APK 以 `app_process` 启动 tekadbd →
-  每 1s 轮询 `state/deploy.json`：`launching/network_checked/mdm_written/installing/app_installed` 继续，
+  每 1s 轮询 `state/deploy.json`：`launching/booting/network_checked/mdm_written/installing/app_installed` 继续，
   `complete` 退出，`failed` 带 detail 报错，1800s 超时。
 
 ## 构建发布

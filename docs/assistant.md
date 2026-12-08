@@ -60,7 +60,7 @@ tekit 的 MDM 条目在 tekboot 阶段写入：
 - **tekadbd**（uid 2000，bootstrap）：installer 用 `adb shell` 以 app_process 启动，通过反射获得系统 `UiAutomation` 并 `connect()`，把 `UiAutomation` 节点适配成 `UiNode`，输入 `sh /data/local/tmp/tekit/current/teksystemd boot`。它是 shell UID 工具，直接用推送上来的 APK 作为 classpath。
 - **App**（已安装）：`EngineerModeActivation` 用 `AccessibilityService.rootInActiveWindow` 适配，输入 `sh /data/local/tmp/tekit/current/teksystemd daemon`。激活期间经无障碍服务加一个铺满全屏的纯白 `TYPE_ACCESSIBILITY_OVERLAY` 盖住工程模式 UI 并拦截触摸，完成/失败/超时/取消时移除；用户连点 10 下可手动关闭。overlay 可触摸会挡掉自己注入的点击，所以 `tap()` 注入手势期间临时给窗口加 `FLAG_NOT_TOUCHABLE` 放行、最后一次注入点击之后（去抖，比一个 tick 长）再恢复拦截。
 
-两者都由调用方负责打开 `com.sprd.engineermode/.EngineerModeActivity`、轮询 `tick()` 与超时/失败上报。tekadbd 另负责把 `state/deploy.json` 的 status 从 `starting` 推进到 `launching` 并在失败时写 `failed`。
+两者都由调用方负责打开 `com.sprd.engineermode/.EngineerModeActivity`、轮询 `tick()` 与超时/失败上报。tekadbd 另负责把 `state/deploy.json` 的 status 从 `starting` 推进到 `launching`，失败时只在记录仍是 `launching` 时写 `failed`；两次写入都持 `tekdeploy` 锁比较阶段（见 [Bootstrap](bootstrap.md#阶段)）。
 
 ## App 侧自动激活策略
 

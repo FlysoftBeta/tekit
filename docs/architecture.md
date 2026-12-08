@@ -35,6 +35,16 @@ App ──VpnService── mihomo ── MITM（mock/reject/隐藏响应重写�
 
 登录态由 teksystemd 从 OEM 登录 provider 现场读取（不缓存），用于更新系统应用；桌面隐藏不需要登录态。
 
+## teksystemd 实例生命周期
+
+一个 teksystemd 进程的存续由 `SystemdLifecycle` 单独掌管，状态是 `Serving` → `Draining(操作)` → `Exclusive(操作)` → `Serving`，或进入 `Exiting`：
+
+- 会改动设备的 RPC（安装、卸载、MDM 写入、显示密度、列表上传与应用、权限修复、更新上传、USB 调试、重启、确认部署）在执行期间持有**租约**；只读 RPC 不持有。
+- 不能与这些工作重叠的操作**独占**实例：自更新提交与切换、启动后恢复自更新、`systemd.teardown`、`systemd.stop`、tekboot 部署、让位给新部署。独占先拒绝新租约，再等正在运行的租约结束；App 发起的独占最多等 5s，等不到就返回 `UNAVAILABLE`（消息写明正在做什么），什么也不做。实例被独占或正在退出时，租约请求同样返回 `UNAVAILABLE`。
+- 进程只经独占者退出：先依次运行退出钩子（停权限守卫、恢复未确认的显示密度试用、丢弃未完成的更新上传与列表上传，每个最多 10s），再 `exitProcess`。需要回复 App 的退出（`stop`、`teardown`）先进入 `Exiting`，1s 后再执行收尾与退出钩子，让回复先到达 App。
+- 实例锁（抽象 socket `teksystemd`）由持锁进程 accept：uid 1000 的对端写入 `0x59` 是新部署的让位请求，实例最多等 30s 让正在运行的工作结束，然后无论是否等到都退出；boot 入口最多等 45s 拿锁。只连接不写入的连接是探测，不改变持锁进程。
+- 自更新交接：独占者停权限守卫、挂起 tekrootd 链路（tekrootd 一次只服务一个控制者），释放实例锁后启动下一个 release，等它在 20s 内拿到锁并持续持有 3s 才退出；否则重新拿锁、恢复链路与 App 桥、重启守卫，由自更新把 `current/` 互换回来（见 [升级与迁移契约](upgrade.md#更新状态机)）。重新拿锁时若已被别的实例拿走，本进程退出。
+
 ## 权限归属
 
 - **Android Permission 相关工作全部在 teksystemd**：UID 1000 在 system_server 侧权限很大，使用 system Context + hidden API 完成：
@@ -70,7 +80,7 @@ App ──VpnService── mihomo ── MITM（mock/reject/隐藏响应重写�
     backup/          跨版本迁移前的原始状态备份
 ```
 
-`state/` 只放部署状态、临时状态和通信凭据，**不保存配置**。teksystemd 与 tekadbd 直接写 `state/`（临时文件 → fsync → rename，记录文件 0644、目录 0777，不继承启动方的 umask）；installer 覆盖记录前先删除旧文件。`tekrootd` 启动时 `umask(022)`，tekfiled 写文件与 rename 后 fsync。配置由 installer 通过 `deploy.json` 的 `deploy` 段一次性交给 App；App 持久化到自己的 device-protected storage 之后成为唯一 source of truth，tekboot 在交接完成时把 `deploy` 段清空。
+`state/` 只放部署状态、临时状态和通信凭据，**不保存配置**。teksystemd 与 tekadbd 直接写 `state/`（临时文件 → fsync → rename，记录文件 0644、目录 0777，不继承启动方的 umask）；installer 覆盖记录前先删除旧文件。tekadbd 与 tekboot 是两个进程，对 `deploy.json` 的每次读-改-写都持有抽象 socket 锁 `tekdeploy`，并且只从自己负责的阶段推进（见 [引导安装](bootstrap.md#阶段)）。`tekrootd` 启动时 `umask(022)`，tekfiled 写文件与 rename 后 fsync。配置由 installer 通过 `deploy.json` 的 `deploy` 段一次性交给 App；App 持久化到自己的 device-protected storage 之后成为唯一 source of truth，tekboot 在交接完成时把 `deploy` 段清空。
 
 `current/teksystemd` 脚本：
 
@@ -90,7 +100,7 @@ exec /system/bin/app_process -Djava.class.path=/data/local/tmp/tekit/current/tek
 
 teksystemd 通过 App 的 `app.tekit.bridge` ContentProvider 把自己的 binder 交给 App（provider 只接受 uid 1000 的 attach，binder 只接受 App UID 的调用），`ISystemdService.call(method, paramsJson)` 传输 `protocol` 的 JSON RPC 帧；任务快照经 `openTaskSnapshot` 以文件描述符返回，错误用同样的帧。方法清单在 `protocol/Methods.kt`。
 
-App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单、MDM scope、mihomo profile 等都在 App 的 device-protected storage。配置、托管清单与 MDM scope 放在同一个 `files/app-state.json`，由 `ProductRuntime` 统一读写；格式按 [升级与迁移契约](upgrade.md) 版本化。teksystemd 仍不持久化运行期状态：安装前先由 App 把包名写进 scope，teksystemd 只按 App 传入的 scope/managedApps 做单包 applydelta 写入或启动 reconcile。OEM 登录态不落盘：teksystemd 每次按需现场读取 provider，App 只拉取使用。tekdaemon 不持久化状态（仅自更新临时状态与部署状态文件）。
+App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单、MDM scope、mihomo profile 等都在 App 的 device-protected storage。配置、托管清单与 MDM scope 放在同一个 `files/app-state.json`，由 `ProductRuntime` 统一读写，写盘与发布内存状态在同一把锁内；VPN 服务经 `AppStateSource` 读 `ProductRuntime` 发布的状态，不自己读文件；格式按 [升级与迁移契约](upgrade.md) 版本化。托管应用的安装、卸载、启动 reconcile 与列表应用由 App 进程级的 `ManagedApps` 逐个执行，界面离开只是不再等结果，不会中断操作。teksystemd 仍不持久化运行期状态：安装前先由 App 把包名写进 scope，teksystemd 只按 App 传入的 scope/managedApps 做单包 applydelta 写入或启动 reconcile。OEM 登录态不落盘：teksystemd 每次按需现场读取 provider，App 只拉取使用。tekdaemon 不持久化状态（仅自更新临时状态与部署状态文件）。
 
 ## 权限门禁与守卫
 
@@ -129,8 +139,8 @@ App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单�
 
 ## 自更新
 
-- App 选择 `tar.zst`，在 App 内解包校验后把 `current/` 四个文件分块交给 tekdaemon；tekdaemon 做 staging 校验（APK md5，以及 PackageManager 解析出的包名、versionCode、签名证书 MD5，v1/v2/v3 签名均可），用 `RENAME_EXCHANGE` 一次互换 `staging/current` 与 `current`，执行新 release 的 `current/teksystemd daemon` 后退出。
-- 新 release 负责用 `PackageInstaller` 会话装新 APK、按新 `version.json` 重写 tekit 自己的 `APP_INFO` 行，并从新的 `current/tekrootd` 重新拉起 tekrootd；App 安装失败时把 `previous` 互换回来。
+- App 选择 `tar.zst`，在 App 内解包校验后把 `current/` 四个文件分块交给 tekdaemon；tekdaemon 独占实例，做 staging 校验（APK md5，以及 PackageManager 解析出的包名、versionCode、签名证书 MD5，v1/v2/v3 签名均可），用 `RENAME_EXCHANGE` 一次互换 `staging/current` 与 `current`，回复 App `restarting`，再把实例交接给新 release 的 `current/teksystemd daemon`；新 release 没有拿到实例锁时换回旧 release 继续运行。
+- 新 release 负责用 `PackageInstaller` 会话装新 APK、按新 `version.json` 重写 tekit 自己的 `APP_INFO` 行，并从新的 `current/tekrootd` 重新拉起 tekrootd；App 安装失败时把 `previous` 互换回来并交接给它。
 - 状态机、每个崩溃点的恢复方式、跨版本冻结契约、版本化记录的升级/备份/回滚规则，见 [升级与迁移契约](upgrade.md)。
 
 ## 构建
@@ -168,12 +178,14 @@ RPC 帧只携带 `code` 与 `message`，异常的 cause 链不会过线，所以
 - 边界转换时，消息最好写成“做什么、对什么”的上下文加原始描述：`"could not read $path: ${failure.describe()}"`。`protocol` 的 `Throwable.describe()` 给出类名、消息和 cause 链（`RpcException` 只取消息，避免重复类名）；单独的 `failure.message` 经常为空或缺少类名，不足以定位。
 - 回退到 `null`/默认值时，尽量只针对预期的那一种失败（例如 `NOT_FOUND`、`ENOENT`）；其他失败照常抛出，至少记录日志。整段吞掉会把权限错误、文件损坏当成“没有”。
 - `catch` 的宽度与要处理的异常对应：只处理 `RpcException` 的地方不 `catch (Exception)`。RPC `Handlers` 是例外，它兜住所有 `Throwable`（隐藏 API 可能抛 `LinkageError`），对非 `RpcException` 先记录完整堆栈再转成 `INTERNAL`。
-- App 本地状态（`AppState`）的读写失败在 `ProductRuntime.mutate` 一处转换成 `IO_ERROR`/`PERMISSION_DENIED`，调用方只按 code 处理。
+- App 本地状态（`AppState`）的读写失败在 `ProductRuntime.update` 一处转换成 `IO_ERROR`/`PERMISSION_DENIED`，调用方只按 code 处理。
 - 解析或改写外部载荷时，区分“不适用”和“形状不对”：MITM 的 `RouteAction.Rewrite` 返回 `null` 表示无需改写；源站应答无法按预期解析时抛 `UnexpectedOriginResponse`，`MitmServer` 记录后原样放行。代理生成的 400/502 正文带上 `describe()` 的结果。
 - 诊断、汇总类输出（如 installer 的诊断报告）里某一段读取失败时，写出失败原因，不让这一段静默消失。
 - UI 显示错误时用 `RpcError.message`；本地化前缀与原始消息拼接（如 `config_save_failed`），不替换掉原始消息。
 
-teksystemd 与 tekrootd 之间同一时刻只有一个请求在线（tekrootd 本身串行处理）。tekrootd 保证每个请求在 `TK_OPEN_HELPER_TIMEOUT_MS + TK_HELPER_TIMEOUT_MS`（`proto.h`，5s + 30s）内回复，teksystemd 对每个请求从发出起等 `RootdProtocol.REPLY_TIMEOUT_MS`（40s）；超时说明 tekrootd 卡死，链路关闭，请求以 `TIMEOUT` 失败。调用方被取消时请求仍在 tekrootd 里执行，下一个请求先等它的回复再发出。重新连上 tekrootd 即说明它已处理完之前的所有请求，所以结果未知的文件操作（如自更新的目录互换）在重连后按文件系统实际状态判断。两个 MDM 库的写入仍非原子；第二个失败返回 `IO_ERROR`，按包名的增量写入使其幂等。
+`ErrorCode.transient`（`UNAVAILABLE`、`DISCONNECTED`、`TIMEOUT`）表示对端未就绪、忙或没有应答，同一请求稍后可能成功；只有幂等的请求才按它重试（App 连接后的配置采纳、USB 调试、显示基准、部署交接与 reconcile，teksystemd 的 tekrootd 重连）。
+
+teksystemd 与 tekrootd 之间同一时刻只有一个请求在线（tekrootd 本身串行处理）。tekrootd 保证每个请求在 `TK_OPEN_HELPER_TIMEOUT_MS + TK_HELPER_TIMEOUT_MS`（`proto.h`，5s + 30s）内回复，teksystemd 对每个请求从发出起等 `RootdProtocol.REPLY_TIMEOUT_MS`（40s）；超时说明 tekrootd 卡死，链路关闭，请求以 `TIMEOUT` 失败。tekrootd 只在两个请求之间接受新的控制者，所以重连时 HELLO 最多等一个请求的时长（40s + 2s）才判定监听中的 tekrootd 已死并拉起替换者；socket 上没有监听者时立即拉起。打开 helper 与经它转发请求用同一条链路，链路中途换掉时请求失败，不会转发到新链路上未打开的 helper。调用方被取消时请求仍在 tekrootd 里执行，下一个请求先等它的回复再发出。重新连上 tekrootd 即说明它已处理完之前的所有请求，所以结果未知的文件操作（如自更新的目录互换）在重连后按文件系统实际状态判断。两个 MDM 库的写入仍非原子；第二个失败返回 `IO_ERROR`，按包名的增量写入使其幂等。
 
 ## 文档索引
 

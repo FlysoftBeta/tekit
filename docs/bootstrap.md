@@ -53,7 +53,7 @@ installer 只读 `data/config/installer.json`：
    - `state/token`（32 位 hex，0644；已有合法 token 时复用）
    - `state/deploy.json`：
      ```json
-     { "version": 2,
+     { "version": 3,
        "deploy": { "appConfig": { ... } },
        "status": { "phase": "starting", "detail": "installer deployed", "updatedAt": 0 } }
      ```
@@ -63,12 +63,12 @@ installer 只读 `data/config/installer.json`：
        /system/bin --nice-name=tekadbd app.tekit.daemon.adbd.TekAdbdMain \
        </dev/null >/dev/null 2>&1 &
    ```
-6. 每 1s 轮询 `state/deploy.json`：`launching / network_checked / mdm_written / installing / app_installed` 继续；`complete` 成功退出；`failed` 带 detail 报错；总超时 1800s。
+6. 每 1s 轮询 `state/deploy.json`：`launching / booting / network_checked / mdm_written / installing / app_installed` 继续；`complete` 成功退出；`failed` 带 detail 报错；总超时 1800s。
 
 ## tekadbd（uid 2000，bootstrap 专用）
 
 1. `UserManager.isUserUnlocked` 为 false 时等待解锁。
-2. 读 `state/deploy.json`：阶段不是 `starting/launching` 就直接退出；否则把 status 改为 `launching`（read-modify-write，保留 `deploy` 段）。
+2. 读 `state/deploy.json`：阶段不是 `starting/launching` 就直接退出；否则把 status 改为 `launching`（持 `tekdeploy` 锁 read-modify-write，保留 `deploy` 段）。
 3. `am start -W com.sprd.engineermode/.EngineerModeActivity`。
    - 通过反射获得 `android.app.UiAutomation`（系统 API）并 `connect()`：Android 9 使用
      `UiAutomation(Looper, IUiAutomationConnection)` + 本地 `UiAutomationConnection`（uid 2000 持有
@@ -79,29 +79,32 @@ installer 只读 `data/config/installer.json`：
      - 回读通过后点击 `start_btn1`（此时为 `START`），再按 Home。
    - 步骤推进以“下一页结构可见”为准（tab selected / `Adb shell` 行 / `adb_shell_cmd1` / `start_btn1`），
      不把 click/tap 的返回值当作成功。
-4. 轮询 `state/deploy.json` 直到 phase 不再是 `launching`（tekboot 已接管）或超时；失败/超时写 `failed` 并退出。
+4. 轮询 `state/deploy.json` 直到 phase 不再是 `launching`（tekboot 已写 `booting` 接管）或超时；自动化失败或超时时，只在记录仍是 `launching` 时写 `failed`（同样持锁比较），然后退出。
    - 工程模式的行在无障碍树里通常不可点击（`Adb shell` 是 TextView 套在非 clickable 的容器里），所以没有可点击祖先时按节点 bounds 中心注入一次点击：tekadbd 用 `UiAutomation.injectInputEvent`，App 激活用 `AccessibilityService.dispatchGesture`。
 
 ## tekboot（uid 1000）
 
 `teksystemd boot` 与普通 daemon 共用 core，只有启动决策不同。
 
-两个入口共用抽象 socket 实例锁 `teksystemd`。持锁进程在这个 socket 上 accept：对端 uid 为 1000 且写入单字节 `0x59` 时立即退出。`boot` 入口拿不到锁时先发这个请求，再按普通的 5s 重试拿锁，所以覆盖部署时仍在运行的运行期 daemon 会让位给新的 tekboot；`daemon` 入口不发请求，已有实例在运行时直接退出。发布本机制之前的 release 不会响应请求，覆盖它时新的 tekboot 仍会拿不到锁退出，需要先重启设备。
+两个入口共用抽象 socket 实例锁 `teksystemd`。持锁进程在这个 socket 上 accept：对端 uid 为 1000 且写入单字节 `0x59` 时让位：最多等 30s 让正在运行的工作结束，然后退出（见 [系统架构](architecture.md#teksystemd-实例生命周期)）。`boot` 入口拿不到锁时先发这个请求，再最多等 45s 拿锁，所以覆盖部署时仍在运行的 daemon（包括仍在部署的 tekboot）会让位给新的 tekboot；`daemon` 入口不发请求，只等 5s，已有实例在运行时直接退出。发布本机制之前的 release 不会响应请求，覆盖它时新的 tekboot 仍会拿不到锁退出，需要先重启设备。
 
 阶段（`state/deploy.json` 的 `status.phase`）：
 
-1. `starting`：等待解锁（若尚未解锁）。
-2. `launching`：tekadbd 已完成注入（由 tekadbd 写）。
-3. `network_checked`：确保 `tekrootd` 在线。每次拉起前都重新 `setprop persist.sys.cmdservice.enable enable`（`cmd_skt` 命令通道是一次性的，关闭后必须重新 arm），向 `cmd_skt` 发送 `trap '' HUP; exec /data/local/tmp/tekit/current/tekrootd --token … </dev/null >state/rootd-launch.log 2>&1 & /system/bin/sleep 1`：`trap`/`exec` 是 shell 内建，`tekrootd` 从 exec 起就忽略 SIGHUP；命令最后让 shell 多活 1s，因为 `cmd_skt` 在 shell 返回后会回收命令的 pty 与进程组，裸 `&` 会让命令在 fork 的同一瞬间“结束”，启动慢的守护进程可能在 `setsid()` 之前被一起回收。`tekrootd` 启动后先迁出 `cmd_services` 的进程 cgroup（见 [系统架构](architecture.md#进程)），再 `setsid()` 脱离它的会话/进程组，然后 bind 抽象 socket（已被另一个 `tekrootd` 占用时替换它，见 [升级与迁移契约](upgrade.md#tekrootd-的让位规则)），启动与 bind 日志写 logcat tag `tekrootd`。teksystemd 拉起前先把 `rootd-launch.log` 写成带标记的文件（uid 1000，保证可读），命令的 `>` 会截掉标记。teksystemd 先用 2s 做一次快速重连，失败则拉起；单次拉起后最多等 10s 连接，整体预算 60s，未上线会再次拉起；连接失败时 `status.detail` 会说明日志是缺失、标记仍在（命令服务没执行这行）、为空（执行了但 `tekrootd` 没写出输出），还是带上日志尾部。确认在线后做 bootnetwork 校验：
+1. `starting`：installer 写入；等待解锁（若尚未解锁）。
+2. `launching`：tekadbd 正在注入（由 tekadbd 写）。
+3. `booting`：tekboot 解锁后接管记录（只从 `starting` 到 `app_installed` 之间的阶段接管）。随后确保 `tekrootd` 在线。每次拉起前都重新 `setprop persist.sys.cmdservice.enable enable`（`cmd_skt` 命令通道是一次性的，关闭后必须重新 arm），向 `cmd_skt` 发送 `trap '' HUP; exec /data/local/tmp/tekit/current/tekrootd --token … </dev/null >state/rootd-launch.log 2>&1 & /system/bin/sleep 1`：`trap`/`exec` 是 shell 内建，`tekrootd` 从 exec 起就忽略 SIGHUP；命令最后让 shell 多活 1s，因为 `cmd_skt` 在 shell 返回后会回收命令的 pty 与进程组，裸 `&` 会让命令在 fork 的同一瞬间“结束”，启动慢的守护进程可能在 `setsid()` 之前被一起回收。`tekrootd` 启动后先迁出 `cmd_services` 的进程 cgroup（见 [系统架构](architecture.md#进程)），再 `setsid()` 脱离它的会话/进程组，然后 bind 抽象 socket（已被另一个 `tekrootd` 占用时替换它，见 [升级与迁移契约](upgrade.md#tekrootd-的让位规则)），启动与 bind 日志写 logcat tag `tekrootd`。teksystemd 拉起前先把 `rootd-launch.log` 写成带标记的文件（uid 1000，保证可读），命令的 `>` 会截掉标记。socket 上没有监听者时立即拉起；有监听者但 HELLO 没有应答时，先等一个请求的时长（42s，它可能正在执行请求）再拉起替换；单次拉起后最多等 10s 连接，整体预算 90s，未上线会再次拉起；连接失败时 `status.detail` 会说明日志是缺失、标记仍在（命令服务没执行这行）、为空（执行了但 `tekrootd` 没写出输出），还是带上日志尾部。tekrootd 上线后清掉上一次自更新留在 `staging/`、`previous/` 的内容，把 `update.json` 记为 `idle`：全新部署覆盖未完成的自更新，自更新状态机在部署结束后才开始恢复。
+4. `network_checked`：做 bootnetwork 校验：
    `GET https://api.changyan.com:44752/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status`，TLS 用编译进 daemon 的证书（`develop/release/cert/iflytek.pem`）做固定校验，要求 `network=tekit`。失败即 `failed`（DNS/TLS 劫持没生效或对端是源站）。
-4. `mdm_written`：self MDM 记录由 `current/version.json` + 固定常量 + 编译进 daemon 的下载地址推导；`NAME`/`ICON`/`SOURCE` 借用已有条目（随机一个包名非空的条目，两库同一个选择），`tekmdmstored`/`tekmdmserviced` 以增量 `sync`（ensureRow=self）写两个库，store 再原地隐藏 `app.tekit`（`HIDE_APP_DB` LEVEL=1/HIDING_FLAG=1）。
-5. `installing`：测量显示密度基准（见 [App 设置](app.md#设置)，失败只记日志），把 `app.tekit` 加入 `install_whitelist`（`Settings.Global`），再广播 `MdmRefeshServiceData`（`isOnlyWhiteList=true`、`syncApplist=1`、`serviceSyncWhiteUrl=true`）并固定等待 2s，然后以系统 UID 开 `PackageInstaller` 会话（installer=`com.android.packageinstaller`），把 `current/tekit.apk` 作为只读 fd 写入会话并 commit，结果经本地 `IIntentSender` 读回、再确认 `PackageManager` 版本不低于目标，超时 10 分钟。
-6. `app_installed`：用 system Context 启动 App；等 App 采纳配置后调 `systemd.deployComplete`。
-7. `complete`：把 deploy 段清空；进程继续以运行态 daemon 存在（同一进程复用 core），App 通过 bridge 连接。
+5. `mdm_written`：self MDM 记录由 `current/version.json` + 固定常量 + 编译进 daemon 的下载地址推导；`NAME`/`ICON`/`SOURCE` 借用已有条目（随机一个包名非空的条目，两库同一个选择），`tekmdmstored`/`tekmdmserviced` 以增量 `sync`（ensureRow=self）写两个库，store 再原地隐藏 `app.tekit`（`HIDE_APP_DB` LEVEL=1/HIDING_FLAG=1）。
+6. `installing`：测量显示密度基准（见 [App 设置](app.md#设置)，失败只记日志），把 `app.tekit` 加入 `install_whitelist`（`Settings.Global`），再广播 `MdmRefeshServiceData`（`isOnlyWhiteList=true`、`syncApplist=1`、`serviceSyncWhiteUrl=true`）并固定等待 2s，然后以系统 UID 开 `PackageInstaller` 会话（installer=`com.android.packageinstaller`），把 `current/tekit.apk` 作为只读 fd 写入会话并 commit，结果经本地 `IIntentSender` 读回、再确认 `PackageManager` 版本不低于目标，超时 10 分钟。
+7. `app_installed`：用 system Context 启动 App；等 App 采纳配置后调 `systemd.deployComplete`。
+8. `complete`：把 deploy 段清空；进程继续以运行态 daemon 存在（同一进程复用 core），App 通过 bridge 连接。
+
+tekboot 从开始到 `app_installed` 一直独占实例（期间 App 的写操作返回 `UNAVAILABLE`）。每次推进都持 `tekdeploy` 锁确认记录仍是本进程上一次写入的阶段；记录已被重跑的 installer 改写时，本次部署失败退出（不写 `failed`），由新的 tekboot 接管。
 
 失败时写 `failed` 并保留现场；installer 重跑幂等（MDM 按包名增量写，`install_whitelist` 幂等加入，刷新广播与安装会话可重复）。
 
-tekboot 启动时只有记录已到 `app_installed` 或 `complete`、且已安装 App 的 versionCode 不低于 release 时才续跑：`complete` 直接清空 deploy 段，`app_installed` 只重做启动 App 与等待交接。其他阶段（包括 installer 新写的 `starting`）一律完整执行，已安装同版本或更高版本的 App 也会重新写库并重装，因此允许同版本部署。
+tekboot 启动时只有记录已到 `app_installed` 或 `complete`、且已安装 App 的 versionCode 不低于 release 时才续跑：`complete` 直接清空 deploy 段，`app_installed` 只重做启动 App 与等待交接。记录是 `failed` 时不部署（installer 已报告失败，重跑 installer 才重新部署），进程以运行期 daemon 继续。其他阶段（包括 installer 新写的 `starting`）一律完整执行，已安装同版本或更高版本的 App 也会重新写库并重装，因此允许同版本部署。
 
 ## App 激活（已安装后）
 
@@ -119,12 +122,12 @@ App 的后台轨道在 App 进程启动（含 `BOOT_COMPLETED`）时经 `TekitAp
 
 `state/deploy.json`：见 architecture；格式变化与回滚时的恢复见 [升级与迁移契约](upgrade.md)。
 
-- teksystemd 与 tekadbd 都直接写 `state/`（0777，临时文件 → fsync → rename，记录文件 0644），所以 tekrootd 上线之前的失败也能写进 `state/deploy.json`。
+- teksystemd 与 tekadbd 都直接写 `state/`（0777，临时文件 → fsync → rename，记录文件 0644），所以 tekrootd 上线之前的失败也能写进 `state/deploy.json`。两者的每次读-改-写都持抽象 socket 锁 `tekdeploy`，并且只从自己负责的阶段写：tekadbd 只写 `starting`/`launching`，tekboot 接管后只从自己上一次写入的阶段推进。
 - 失败处理：
 
   - 网络校验失败：检查设备 DNS 是否指向 boot network、证书是否匹配，修正后重跑 installer。
   - tekadbd 失败：`status.detail` 给出具体阶段（工程模式缺失、窗口未出现、输入回读失败等）。
-  - tekboot 失败：写 `failed` 后进程退出并释放 `teksystemd` 锁，installer 可以直接重跑；bootstrap 进行中重跑会被锁挡住，需要等待或重启设备。
+  - tekboot 失败：写 `failed` 后进程退出并释放 `teksystemd` 锁，installer 可以直接重跑；bootstrap 进行中重跑时，新的 tekboot 请旧实例让位，旧实例最多等 30s 后退出。
   - 安装超时或 `PERMISSION_DENIED`：目标包未进 `install_whitelist`，或 OEM 对 installer=`com.android.packageinstaller` 的无提示安装放行与预期不符，保留现场排查后重试。
   - `deploy.json` 丢失/损坏：备份到 `state/backup/`，installer 重跑会重新写入。
 

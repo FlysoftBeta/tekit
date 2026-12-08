@@ -43,7 +43,7 @@ tekit 对两库的改动只有三类，都经同一个 `sync` helper op：
 
 teksystemd 里三类写入（以及 `appListPlan` 的预览）都由 `OwnedAppStore` 执行，共用一把锁：读两库现有行、算计划、写库在锁内一次完成，不会有两个操作基于同一份快照算计划，也不会有写入插在另一个操作的读与写之间。
 
-`scope` 是 tekit 在两库拥有（或正在安装）行的包名集合，是 `managedApps` 的超集，持久化在 App 的 `app-state.json`（见 [App](app.md#配置与状态)）。安装前先把包名写入 `scope` 再改库，所以即使改库后进程重启，下次 reconcile 也能据 `scope` 认出并清掉未交付的行。`scope` 外的行是 OEM 的，任何写入都不碰。`app.tekit` 不进 `scope`：self 行单独断言、永不删除。
+`scope` 是 tekit 在两库拥有（或正在安装）行的包名集合，是 `managedApps` 的超集，持久化在 App 的 `app-state.json`（见 [App](app.md#配置与状态)）。安装前先把包名写入 `scope`、并记一条带目标 versionCode 的安装 claim 再改库，所以即使改库后进程重启，下次 reconcile 也能据 `scope` 与 claim 认出迟到完成的安装或清掉未交付的行。`scope` 外的行是 OEM 的，任何写入都不碰。`app.tekit` 不进 `scope`：self 行单独断言、永不删除。
 
 ## 桌面隐藏
 
@@ -73,12 +73,12 @@ mdmservice 把 mdmstore 的 `APP_INFO` 当整机白名单：`MdmRefeshServiceDat
 
 ## 安装、卸载与 reconcile
 
-- **App 普通安装（`systemd.mdmInstall`）**：App 先把包名写入 `scope` 持久化（崩溃安全），把基础 APK 放在 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`、所选 split 放在同目录 `<md5>.split<N>.apk`，再调 `systemd.mdmInstall`，载荷是该包的 `MdmApp` 行 + 本地 APK 路径列表（基础 APK 在前）。teksystemd 顺序执行：`OwnedAppStore.assert` 写两库该行（update-or-insert，经 [ownedRow](#tekit-的自有行disguise-与-hide) 借用展示字段、写 `APP_TYPE=2` 与 `SHOW_HIDING=1`；store 事务内一并在 `HIDE_APP_DB` 隐藏该包）并 commit（返回即已落库）→ `OemInstaller` 把该包加入 `install_whitelist`（`Settings.Global`，`;a;b;` 形状，已在则不动）→ 发 MDM 白名单刷新广播、固定等 2s（让 OEM 在 PACKAGE_ADDED 的非法应用检查前应用好 mdmstore 行，不是启用安装）→ 以系统 UID 开 `PackageInstaller` 会话（installer=`com.android.packageinstaller`，`MODE_FULL_INSTALL`，置 `INSTALL_REPLACE_EXISTING|INSTALL_ALLOW_DOWNGRADE`），把列表里的 APK 依次写入同一会话（`base.apk`、`split<N>.apk`，会话大小为总和；不再复制）→ commit，结果经本地 `IIntentSender` binder 读回（`STATUS_PENDING_USER_ACTION` 说明没进白名单/installer 不对，报 `PERMISSION_DENIED`），再确认 `PackageManager` 版本不低于目标，**超时 5 分钟**。安装成功后 App 把包加入 `managedApps`。
-- **失败不回头删行**：超时的安装仍可能迟到完成，删行会连整机白名单条目一起删掉；留在库里的行由下次 reconcile 清理（该包在 `scope` 里但不在 `managedApps`）。
+- **App 普通安装（`systemd.mdmInstall`）**：App 先把包名写入 `scope` 并记安装 claim，持久化（崩溃安全），把基础 APK 放在 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`、所选 split 放在同目录 `<md5>.split<N>.apk`，再调 `systemd.mdmInstall`，载荷是该包的 `MdmApp` 行 + 本地 APK 路径列表（基础 APK 在前）。teksystemd 顺序执行：`OwnedAppStore.assert` 写两库该行（update-or-insert，经 [ownedRow](#tekit-的自有行disguise-与-hide) 借用展示字段、写 `APP_TYPE=2` 与 `SHOW_HIDING=1`；store 事务内一并在 `HIDE_APP_DB` 隐藏该包）并 commit（返回即已落库）→ `OemInstaller` 把该包加入 `install_whitelist`（`Settings.Global`，`;a;b;` 形状，已在则不动）→ 发 MDM 白名单刷新广播、固定等 2s（让 OEM 在 PACKAGE_ADDED 的非法应用检查前应用好 mdmstore 行，不是启用安装）→ 以系统 UID 开 `PackageInstaller` 会话（installer=`com.android.packageinstaller`，`MODE_FULL_INSTALL`，置 `INSTALL_REPLACE_EXISTING|INSTALL_ALLOW_DOWNGRADE`），把列表里的 APK 依次写入同一会话（`base.apk`、`split<N>.apk`，会话大小为总和；不再复制）→ commit，结果经本地 `IIntentSender` binder 读回（`STATUS_PENDING_USER_ACTION` 说明没进白名单/installer 不对，报 `PERMISSION_DENIED`），再确认 `PackageManager` 版本不低于目标，**超时 5 分钟**。安装成功后 App 把包加入 `managedApps` 并删除 claim；回复丢失但 PackageManager 已报告目标版本时同样算成功。
+- **失败不回头删行**：超时的安装仍可能迟到完成，删行会连整机白名单条目一起删掉；claim 保留到下次 reconcile：包已到目标版本就收为托管，claim 超过 10 分钟仍没到就清掉库里的行（该包在 `scope` 里但不在 `managedApps`）。
 - teksystemd 是 `app_process`，没有 AMS `ProcessRecord`，不能绑定 OEM 服务、也不能注册广播接收器：MDM 白名单刷新用系统 Context 发广播，`PackageInstaller` 的 commit 结果用一个本地 `IIntentSender` binder 读回（而非注册接收器）。
 - **bootstrap 与自更新**不走 scope/mdmInstall：它们只 `assert` self 行（同样 disguise+hide），用同一个 `OemInstaller` 把 `current/tekit.apk` 装上（加入 `install_whitelist`→refresh→2s→`PackageInstaller` 会话→确认，超时 10 分钟）。bootstrap 先 assert 再装（未安装的包要先进白名单），自更新先装成功再 assert 新 self 行（装失败回滚时旧行仍真实）。
-- **卸载**：`systemd.mdmRemove` → `OwnedAppStore.forget` 删两库该行并在 store 取消隐藏（applydelta）→ `systemd.uninstall` 用 `IPackageManager.deletePackageVersioned`（`VersionedPackage(packageName, VERSION_CODE_HIGHEST)`，`IPackageDeleteObserver2` 回调）删包，不经过 OEM 服务 → 广播刷新 → App 从 `managedApps` 与 `scope` 移除该包。
-- **reconcile（`systemd.mdmReconcile`）**：App 每次启动、daemon 与 rootd 就绪后调一次，传入当前 `scope` 与 `managedApps`。teksystemd 对两库各一个事务：删掉 `scope` 内已不在 `managedApps` 的行（self 除外）并在 store 取消这些包的隐藏、重新断言 self 行并隐藏，`scope` 外的行与其隐藏都不动；返回删除数、两库行数，以及缺行的 `managedApps` 包（teksystemd 无第三方权威行数据，只报不补）。App 成功后把 `scope` 收敛为 `managedApps`。每进程只做一次，发生在用户发起任何安装之前。
+- **卸载**：`systemd.uninstall` 用 `IPackageManager.deletePackageVersioned`（`VersionedPackage(packageName, VERSION_CODE_HIGHEST)`，`IPackageDeleteObserver2` 回调）删包，不经过 OEM 服务 → 广播刷新 → `systemd.mdmRemove` → `OwnedAppStore.forget` 删两库该行并在 store 取消隐藏（applydelta）→ App 从 `managedApps`、`scope` 与 claim 中移除该包。先删包再删行：没有包的行无害，没有行的包会被 OEM 当作非法应用。
+- **reconcile（`systemd.mdmReconcile`）**：App 每次启动、daemon 与 rootd 就绪后调一次。调用前先处理 claim：已安装版本不低于 claim 的包收为托管，超过 10 分钟的 claim 丢弃；然后传入不含剩余 claim 的 `scope` 与 `managedApps`。teksystemd 对两库各一个事务：删掉 `scope` 内已不在 `managedApps` 的行（self 除外）并在 store 取消这些包的隐藏、重新断言 self 行并隐藏，`scope` 外的行与其隐藏都不动；返回删除数、两库行数，以及缺行的 `managedApps` 包（teksystemd 无第三方权威行数据，只报不补）。App 成功后把 `scope` 收敛为 `managedApps` ∪ 剩余 claim。每进程只做一次。
 - App 的 tekit 安装清单（`AppState.managedApps`）与 `scope` 由 App 自己在 device-protected storage 维护，MDM 库只作为 OEM 侧的执行载体，不作为 App 列表的数据源。
 
 ## 白名单刷新
@@ -116,7 +116,7 @@ extras    = isOnlyWhiteList=true, syncApplist=1, serviceSyncWhiteUrl=true
    - 该端口不经过 MITM 路由/mock，也不经过 Android VPN/TUN。
 4. 响应 `list`/`dataList` 归一化为 `AppListPayload`，空/重复包名丢弃并计数；`keepPackages` 带上 App 当前的 `managedApps` ∪ `mdmScope`；gzip 后分块上传给 tekdaemon（`systemd.appListBegin/Chunk`）。
 5. `systemd.appListPlan`：tekdaemon 解压解析，读两个库现有行，计算按包名的增量计划（delete/update/insert + 两库 ensure tekit self；`keepPackages` 与 self 不删除；两库用同一个 self 行，`NAME`/`ICON`/`SOURCE` 取一次随机选择），把两库计划合并成 `AppListPlanEntry` 返回给 App 审阅（更新条目带上变化的列 `fields`），不写库。已有的包只有 NAME 或 VERSION_CODE 变化才算更新，其他列（图标、下载地址、APP_ID、评分等）在服务端与 OEM 写入的行之间本来就会不一致，单独变化不产生更新；一旦更新，整行按服务端的值写入（`APP_TYPE=0`，不走 disguise，与 tekit 自己的 `APP_TYPE=2` 条目区分；tekit self 行始终按 disguise 写入）。`APP_ID` 取响应的 `appVersionId`，按 64 位整数从原文解析，helper 线格式与 SQLite 读写也是 64 位。待定计划只在内存里，下一次 `appListBegin` 丢弃。
-6. `systemd.appListApply`：用当前库内容重算计划，只保留 App 选中的 `(packageName, change)` 条目（tekit self 总是写入），对 store 与 service 各一个事务写入 → 广播 `MdmRefeshServiceData` → 返回计数。无论成败，待定计划都被消费。
+6. `systemd.appListApply`：载荷是选中的条目与 App 此刻的 `managedApps` ∪ `mdmScope`（与上传时的 `keepPackages` 取并集）；用当前库内容重算计划，只保留 App 选中的 `(packageName, change)` 条目（tekit self 总是写入），对 store 与 service 各一个事务写入 → 广播 `MdmRefeshServiceData` → 返回计数。无论成败，待定计划都被消费。
 7. 任一步失败返回明确错误，不修改已有数据（单库事务内回滚）。
 
 OEM 客户端自己发起的 V7 仍被 appnetwork（MITM）一律 403 拒绝且不记录，所以 OEM 客户端不会用云端数据覆盖 tekit 写入的条目，不需要周期性重写。
@@ -157,7 +157,7 @@ OEM 客户端自己发起的 V7 仍被 appnetwork（MITM）一律 403 拒绝且�
 ## 已知边界
 
 - 无提示安装依赖 OEM 对 `install_whitelist` + installer=`com.android.packageinstaller` 的放行（框架在白名单内的包上跳过用户确认）；boot/自更新/App 普通安装都走这条，需真机验证。`LocalIntentReceiver` 的 `IIntentSender.send` 签名按 API 28（含 `whitelistToken`）固定，目标机是 Android 9；更高版本签名不同需同步改。卸载走 PackageManager，不依赖 OEM 实现。
-- reconcile 每进程只在启动、用户发起任何安装之前运行一次，所以不会删到正在安装的包（已在 `scope`、还没进 `managedApps`）。被其他入口卸载的托管应用，其 MDM 行与 `scope` 条目要到下次启动 reconcile 才清掉；reconcile 不发白名单刷新广播，避免启动时触发 OEM 的卸载扫描。
+- App 的安装、卸载、reconcile 与应用列表同步由 `ManagedApps` 逐个执行，reconcile 不会与本进程的安装交错；上一个进程留下、10 分钟内的 claim 不进 reconcile 的 `scope`，所以也不会删到 teksystemd 里可能仍在执行的安装。被其他入口卸载的托管应用，其 MDM 行与 `scope` 条目要到下次启动 reconcile 才清掉；reconcile 不发白名单刷新广播，避免启动时触发 OEM 的卸载扫描。
 - 两个 MDM 库在 OEM 应用常开时可能短暂锁库；帮助进程设置了 busy timeout，失败按 `IO_ERROR` 返回。
 - USB 调试：uid 1000 经外部 `IContentProvider` 句柄对 `PolicyHelperProvider` 的 insert/update/delete 是否被接受（provider 的 exported/权限）、各机型的 `turnOnAdb` 是否解除调试限制并打开 `adb_enabled`，都只能在真机验证；模拟器没有这两个 OEM 包，`FakeCmdSkt` 也不覆盖。
 - 单次应用列表同步受 rootd 入站帧 1MiB 限制，最多约 1024 行（App 不截断，超限返回 `BAD_REQUEST` 并显示可读错误）；更大的列表需要分块同步协议。
@@ -167,4 +167,4 @@ OEM 客户端自己发起的 V7 仍被 appnetwork（MITM）一律 403 拒绝且�
 - bootnetwork 的 passthrough 单条 WebSocket 消息上限 8 MiB（base64 前），本地 passthrough 端口把请求/响应 body 限制在 5 MiB；当前 MDM API 请求远小于该上限，超限按错误返回。
 - bootnetwork 探测结果有约 30 秒缓存；探测失败按“没有 bootnetwork”处理，此时 MITM 上游直连源站，App 自己的请求也直连源站。
 - 桌面隐藏依赖 appnetwork 的 MITM 在 OEM 客户端拉取 `getHidingApps` 时运行；VPN 未运行时响应原样通过。响应只在 identity/gzip 且 JSON 可解析时重写，其他编码或格式原样通过。
-- `PendingInstalls` 只在 App 进程内保存，安装结束后移除；进程重启期间开始的安装不会进入该集合。
+- `PendingInstalls` 只在 App 进程内保存，安装结束后移除；App 进程重启前开始、仍在 teksystemd 里执行的安装不在新进程的集合里，这段时间该包不会被桌面隐藏。

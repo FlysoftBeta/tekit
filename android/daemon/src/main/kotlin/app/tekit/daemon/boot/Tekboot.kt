@@ -31,6 +31,12 @@ internal class Tekboot(
     private val scope: CoroutineScope,
     private val runtime: SystemdRuntime,
 ) {
+    /**
+     * The phases the record may be in for this process to write it: tekadbd's until tekboot claims
+     * the record, then only the phase this process wrote last. Only [run]'s coroutine touches it.
+     */
+    private var owned = setOf(DeployPhase.STARTING, DeployPhase.LAUNCHING)
+
     fun start() {
         scope.launch(Dispatchers.IO) { run() }
     }
@@ -89,6 +95,7 @@ internal class Tekboot(
         }
         // A fresh installer run starts at `starting` and redeploys everything, also when the same
         // version is installed.
+        owned = CLAIMABLE
         advance(DeployPhase.BOOTING)
 
         // rootd is the only way to run the MDM helpers; bring it up first.
@@ -120,14 +127,15 @@ internal class Tekboot(
     }
 
     /**
-     * Advances the record from any phase this deployment may be in. A record outside them was
+     * Advances the record from the phase this process wrote last. A record in any other phase was
      * reseeded by a new installer run, whose own tekboot takes over from this process.
      */
     private suspend fun advance(phase: DeployPhase) {
-        runtime.deploy.advance(OWNED_PHASES, phase) ?: throw RpcException(
+        runtime.deploy.advance(owned, phase) ?: throw RpcException(
             ErrorCode.UNAVAILABLE,
             "a new deployment replaced this one before $phase",
         )
+        owned = setOf(phase)
     }
 
     private fun installedPackage(): InstalledPackage? = try {
@@ -155,7 +163,7 @@ internal class Tekboot(
         val detail = failure.describe()
         Log.e(TAG, "deployment failed: $detail", failure)
         try {
-            runtime.deploy.fail(detail, OWNED_PHASES)
+            runtime.deploy.fail(detail, owned)
         } catch (failure: RpcException) {
             Log.e(TAG, "could not record the deployment failure: ${failure.describe()}", failure)
         }
@@ -168,8 +176,8 @@ internal class Tekboot(
         val INSTALL_TIMEOUT = 10.minutes
         val HANDOVER_POLL_TIMEOUT = 180.seconds
 
-        /** The phases from which tekboot advances the record: tekadbd's and its own. */
-        val OWNED_PHASES = setOf(
+        /** The phases a fresh deployment claims the record from: tekadbd's and an earlier tekboot's. */
+        val CLAIMABLE = setOf(
             DeployPhase.STARTING,
             DeployPhase.LAUNCHING,
             DeployPhase.BOOTING,
