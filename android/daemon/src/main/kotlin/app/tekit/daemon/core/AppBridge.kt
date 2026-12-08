@@ -10,6 +10,7 @@ import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.os.ServiceManager
 import android.util.Log
+import app.tekit.bridge.ISystemdCallback
 import app.tekit.bridge.ISystemdService
 import app.tekit.daemon.common.Framework
 import app.tekit.protocol.Endpoints
@@ -56,21 +57,20 @@ internal class AppBridge(
         }
     }
 
+    private val replies = AsyncReplies(scope)
     private val kick = Channel<Unit>(Channel.CONFLATED)
     private val service = object : ISystemdService.Stub() {
+        // A synchronous reply cannot wait for a coroutine, so this holds its binder thread for the
+        // whole method. The App releases that predate callAsync (the old App polling a newly
+        // deployed daemon) only know this call.
         override fun call(method: String?, paramsJson: String?): String {
             callerFailure()?.let { return FrameCodec.encode(it) }
-            if (method == null || paramsJson == null) {
-                return FrameCodec.encode(
-                    Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "method and params JSON are required")),
-                )
-            }
-            val params = try {
-                parseParams(paramsJson)
-            } catch (failure: RpcException) {
-                return FrameCodec.encode(Frame.Failure(0, failure.toError()))
-            }
-            return FrameCodec.encode(runBlocking { handlers.dispatch(0, method, params) })
+            return FrameCodec.encode(runBlocking { dispatch(method, paramsJson) })
+        }
+
+        override fun callAsync(method: String?, paramsJson: String?, callback: ISystemdCallback?) {
+            val denied = callerFailure()
+            replies.reply(callback) { denied ?: dispatch(method, paramsJson) }
         }
 
         override fun openTaskSnapshot(taskId: Int, snapshot: Array<ParcelFileDescriptor?>?): String {
@@ -89,35 +89,46 @@ internal class AppBridge(
             return FrameCodec.encode(frame)
         }
 
-        override fun appListPlan(list: ParcelFileDescriptor?): String =
-            withList(list, Methods.SystemdAppListPlan.name) { input ->
+        override fun appListPlan(list: ParcelFileDescriptor?, callback: ISystemdCallback?) {
+            withList(list, callback, Methods.SystemdAppListPlan.name) { input ->
                 encodeJson(Methods.SystemdAppListPlan.result, appList.plan(input))
             }
+        }
 
-        override fun appListApply(list: ParcelFileDescriptor?, paramsJson: String?): String =
-            withList(list, Methods.SystemdAppListApply.name) { input ->
+        override fun appListApply(list: ParcelFileDescriptor?, paramsJson: String?, callback: ISystemdCallback?) {
+            withList(list, callback, Methods.SystemdAppListApply.name) { input ->
                 val params = Methods.SystemdAppListApply.decodeParams(parseParams(paramsJson))
                 encodeJson(Methods.SystemdAppListApply.result, appList.apply(input, params))
             }
+        }
 
-        /** Runs [block] on the list stream; the descriptor is closed whatever happens. */
+        /** Runs [block] on the list stream; the executing coroutine closes the descriptor. */
         private fun withList(
             list: ParcelFileDescriptor?,
+            callback: ISystemdCallback?,
             method: String,
             block: suspend (InputStream) -> JsonElement,
-        ): String {
-            try {
-                callerFailure()?.let { return FrameCodec.encode(it) }
-                if (list == null) {
-                    return FrameCodec.encode(Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "the list descriptor is required")))
+        ) {
+            val denied = callerFailure()
+            replies.reply(callback, onDone = { list?.close() }) {
+                when {
+                    denied != null -> denied
+                    list == null -> Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "the list descriptor is required"))
+                    else -> handlers.guard(0, method) { ParcelFileDescriptor.AutoCloseInputStream(list).use { block(it) } }
                 }
-                val frame = runBlocking {
-                    handlers.guard(0, method) { ParcelFileDescriptor.AutoCloseInputStream(list).use { block(it) } }
-                }
-                return FrameCodec.encode(frame)
-            } finally {
-                list?.close()
             }
+        }
+
+        private suspend fun dispatch(method: String?, paramsJson: String?): Frame {
+            if (method == null || paramsJson == null) {
+                return Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "method and params JSON are required"))
+            }
+            val params = try {
+                parseParams(paramsJson)
+            } catch (failure: RpcException) {
+                return Frame.Failure(0, failure.toError())
+            }
+            return handlers.dispatch(0, method, params)
         }
 
         private fun parseParams(paramsJson: String?): JsonElement {

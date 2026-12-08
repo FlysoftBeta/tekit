@@ -4,6 +4,7 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.util.Log
+import app.tekit.bridge.ISystemdCallback
 import app.tekit.bridge.ISystemdService
 import app.tekit.protocol.AppListApply
 import app.tekit.protocol.AppListPlan
@@ -96,6 +97,7 @@ object SystemdConnection {
             } catch (error: RemoteException) {
                 if (current === attachment) current = null
                 Log.w(TAG, "The daemon binder is already dead", error)
+                attachment.replies.close()
                 return
             }
             current = attachment
@@ -111,7 +113,13 @@ object SystemdConnection {
     /** The system's snapshot file of a task; the caller closes it. */
     suspend fun openTaskSnapshot(taskId: Int): ParcelFileDescriptor = withContext(Dispatchers.IO) {
         val snapshot = arrayOfNulls<ParcelFileDescriptor>(1)
-        result(attached()) { it.openTaskSnapshot(taskId, snapshot) }
+        val service = attached().connection.service
+        val reply = try {
+            service.openTaskSnapshot(taskId, snapshot)
+        } catch (error: RemoteException) {
+            throw RpcException(ErrorCode.DISCONNECTED, "Daemon Binder call failed: ${error.describe()}", error)
+        } ?: throw RpcException(ErrorCode.PROTOCOL, "Daemon returned no reply")
+        resultOf(reply)
         snapshot[0] ?: throw RpcException(ErrorCode.PROTOCOL, "Daemon returned no snapshot")
     }
 
@@ -119,7 +127,7 @@ object SystemdConnection {
     suspend fun appListPlan(compressed: ByteArray): AppListPlan = withContext(Dispatchers.IO) {
         val attachment = attached()
         withList(compressed) { list ->
-            Methods.SystemdAppListPlan.decodeResult(result(attachment) { it.appListPlan(list) })
+            Methods.SystemdAppListPlan.decodeResult(result(attachment) { service, callback -> service.appListPlan(list, callback) })
         }
     }
 
@@ -129,7 +137,7 @@ object SystemdConnection {
             val attachment = attached()
             val paramsJson = encodeJson(Methods.SystemdAppListApply.params, selected).toString()
             withList(compressed) { list ->
-                Methods.SystemdAppListApply.decodeResult(result(attachment) { it.appListApply(list, paramsJson) })
+                Methods.SystemdAppListApply.decodeResult(result(attachment) { service, callback -> service.appListApply(list, paramsJson, callback) })
             }
         }
 
@@ -138,7 +146,7 @@ object SystemdConnection {
      * less than the list, so a writer feeds it while the daemon reads. The daemon's reply decides the
      * outcome; the writer only fails when the daemon stopped reading.
      */
-    private suspend fun <T> withList(compressed: ByteArray, call: (ParcelFileDescriptor) -> T): T = coroutineScope {
+    private suspend fun <T> withList(compressed: ByteArray, call: suspend (ParcelFileDescriptor) -> T): T = coroutineScope {
         val (reader, writer) = try {
             ParcelFileDescriptor.createPipe().let { it[0] to it[1] }
         } catch (error: IOException) {
@@ -183,28 +191,28 @@ object SystemdConnection {
         }
     }
 
-    private fun <P, R> callOn(attachment: Attachment, method: Method<P, R>, params: P): R {
+    private suspend fun <P, R> callOn(attachment: Attachment, method: Method<P, R>, params: P): R {
         val paramsJson = encodeJson(method.params, params).toString()
-        return method.decodeResult(result(attachment) { it.call(method.name, paramsJson) })
+        return method.decodeResult(result(attachment) { service, callback -> service.callAsync(method.name, paramsJson, callback) })
     }
 
-    private inline fun result(attachment: Attachment, call: (ISystemdService) -> String?): JsonElement {
-        val reply = try {
-            call(attachment.connection.service)
-        } catch (error: RemoteException) {
-            throw RpcException(ErrorCode.DISCONNECTED, "Daemon Binder call failed: ${error.describe()}", error)
-        } ?: throw RpcException(ErrorCode.PROTOCOL, "Daemon returned no reply")
-        return when (val frame = FrameCodec.decode(reply)) {
-            is Frame.Response -> frame.result
-            is Frame.Failure -> throw RpcException.of(frame.error)
-        }
+    /** Sends one asynchronous request through [send] and waits for its frame. */
+    private suspend fun result(attachment: Attachment, send: (ISystemdService, ISystemdCallback) -> Unit): JsonElement {
+        return resultOf(attachment.replies.await { callback -> send(attachment.connection.service, callback) })
+    }
+
+    private fun resultOf(reply: String): JsonElement = when (val frame = FrameCodec.decode(reply)) {
+        is Frame.Response -> frame.result
+        is Frame.Failure -> throw RpcException.of(frame.error)
     }
 
     private class Attachment(service: ISystemdService, instance: Long) : IBinder.DeathRecipient {
         val binder: IBinder = service.asBinder()
         val connection = Connection.Connected(service, instance)
+        val replies = PendingReplies()
 
         override fun binderDied() {
+            replies.close()
             synchronized(lock) {
                 if (current === this) {
                     current = null

@@ -1,12 +1,14 @@
 package app.tekit.bridge;
 
 import android.os.ParcelFileDescriptor;
+import app.tekit.bridge.ISystemdCallback;
 
 /** teksystemd's binder, handed to the App through its ContentProvider. */
 interface ISystemdService {
     /**
      * Runs one App-facing teksystemd method. Returns an encoded protocol frame: "response" or
-     * "failure". Blocks until done; call it off the main thread.
+     * "failure". Blocks until done; call it off the main thread. teksystemd keeps it so releases
+     * that predate callAsync (the App that polls a newly deployed daemon) keep working.
      */
     String call(String method, String paramsJson);
 
@@ -17,14 +19,21 @@ interface ISystemdService {
     String openTaskSnapshot(int taskId, out ParcelFileDescriptor[] snapshot);
 
     /**
-     * Plans the application list read from [list] (gzip JSON, closed by the callee); a read-only
-     * preview. Returns a frame like call() whose result is the plan.
+     * Runs one App-facing teksystemd method without holding the binder thread: returns at once and
+     * delivers the frame call() would return to [callback] when the method finishes. The long
+     * methods (install, teardown, reconnecting tekrootd) are called this way.
      */
-    String appListPlan(in ParcelFileDescriptor list);
+    oneway void callAsync(String method, String paramsJson, ISystemdCallback callback);
+
+    /**
+     * Plans the application list read from [list] (gzip JSON, closed by the callee); a read-only
+     * preview. The frame delivered to [callback] has the plan as its result.
+     */
+    oneway void appListPlan(in ParcelFileDescriptor list, ISystemdCallback callback);
 
     /**
      * Applies the selected changes (paramsJson) of the application list read from [list], planned
-     * against the databases as they are now. Returns a frame like call().
+     * against the databases as they are now. The frame goes to [callback].
      */
-    String appListApply(in ParcelFileDescriptor list, String paramsJson);
+    oneway void appListApply(in ParcelFileDescriptor list, String paramsJson, ISystemdCallback callback);
 }
