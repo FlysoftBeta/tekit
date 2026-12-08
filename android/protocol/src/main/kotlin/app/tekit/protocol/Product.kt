@@ -387,7 +387,8 @@ data class SystemdStatus(
     val pid: Int,
     val protocolVersion: Int,
     val rootd: RootdStatus?,
-    val update: UpdateStatus,
+    /** Null while the daemon has not loaded `state/update.json` (waiting for the user to unlock). */
+    val update: UpdateStatus?,
 )
 
 /**

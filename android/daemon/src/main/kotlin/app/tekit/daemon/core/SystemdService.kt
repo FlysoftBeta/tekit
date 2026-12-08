@@ -67,7 +67,7 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         on(Methods.SystemdUpdateBegin) { lease("receiving a self-update") { runtime.updater.begin(it) } }
         on(Methods.SystemdUpdateWrite) { lease("receiving a self-update") { runtime.updater.write(it) } }
         on(Methods.SystemdUpdateCommit) { runtime.updater.commit() }
-        on(Methods.SystemdUpdateStatus) { runtime.updater.currentStatus() }
+        on(Methods.SystemdUpdateStatus) { runtime.updater.requireStatus() }
     }
 
     /** Device-changing work: exclusive operations (update, teardown, stop) wait for it or refuse. */

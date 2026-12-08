@@ -51,25 +51,17 @@ internal class Updater(
     private val display: DisplayDensity,
     private val lifecycle: SystemdLifecycle,
 ) {
-    private data class Progress(var received: Long, val total: Long)
-
-    /** The upload of one package into `staging/current`; it exists only while the phase is PREPARING. */
-    private class Session(val versionCode: Int, val versionName: String) {
-        val files = mutableMapOf<String, Progress>()
-    }
-
     private val record = StateRecord(Endpoints.UPDATE_STATE_PATH, UpdateRecord.FORMAT, files)
     private val mutex = Mutex()
 
-    /** Guarded by [mutex]. */
-    private var session: Session? = null
-
+    /** Transitions hold [mutex]; reads are lock-free. */
     @Volatile
-    private var status: UpdateStatus = idle()
+    private var state: UpdaterState = UpdaterState.Loading
 
     /**
-     * Picks the update up where the previous instance left it, once the user has unlocked. A switch
-     * in flight is resumed with the instance held exclusively.
+     * Reads the update record once the user has unlocked, then picks the update up where the previous
+     * instance left it: a switch in flight is resumed with the instance held exclusively. Until the
+     * record is loaded the update RPCs answer UNAVAILABLE.
      */
     fun start() {
         scope.launch(Dispatchers.IO) {
@@ -78,25 +70,31 @@ internal class Updater(
                 record.read()?.status ?: idle()
             } catch (failure: RpcException) {
                 Log.e(TAG, "could not read the update state: ${failure.describe()}", failure)
+                state = UpdaterState.Unreadable(failure)
                 return@launch
             }
-            status = persisted
-            if (persisted.phase in RESUMED) {
-                val exclusive = try {
+            val exclusive = if (persisted.phase in RESUMED) {
+                try {
                     lifecycle.exclusiveWhenFree("resuming the self-update", RESUME_WAIT_MS)
                 } catch (failure: RpcException) {
                     Log.e(TAG, "could not resume the pending update: ${failure.describe()}", failure)
+                    mutex.withLock { state = UpdaterState.Loaded(persisted) }
                     return@launch
                 }
-                try {
-                    mutex.withLock { resume(exclusive) }
-                } catch (failure: RpcException) {
-                    Log.e(TAG, "could not resume the pending update: ${failure.describe()}", failure)
-                } finally {
-                    exclusive.release()
-                }
+            } else {
+                null
             }
-            if (status.phase == UpdatePhase.ROLLED_BACK) watchLateInstall()
+            try {
+                mutex.withLock {
+                    state = UpdaterState.Loaded(persisted)
+                    if (exclusive != null) resume(persisted, exclusive)
+                }
+            } catch (failure: RpcException) {
+                Log.e(TAG, "could not resume the pending update: ${failure.describe()}", failure)
+            } finally {
+                exclusive?.release()
+            }
+            if (state.statusOrNull()?.phase == UpdatePhase.ROLLED_BACK) watchLateInstall()
         }
     }
 
@@ -105,7 +103,6 @@ internal class Updater(
      * release and the update record. tekboot calls it before it deploys and before [start].
      */
     suspend fun resetForDeployment() = mutex.withLock {
-        session = null
         rootd.withClient { client ->
             removeIfPresent(client, Endpoints.PREVIOUS_DIR)
             removeIfPresent(client, Endpoints.STAGING_DIR)
@@ -117,11 +114,10 @@ internal class Updater(
 
     /** Opens a staging session; an unfinished earlier upload (the App gave up on it) is discarded. */
     suspend fun begin(params: UpdateBeginParams): UpdateStatus = mutex.withLock {
-        if (status.phase in IN_FLIGHT) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "an update is being applied (${status.phase})")
+        val loaded = state.loaded()
+        if (loaded.status.phase in IN_FLIGHT) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "an update is being applied (${loaded.status.phase})")
         }
-        if (session != null) Log.w(TAG, "discarding an unfinished update upload")
-        session = null
         if (params.versionCode <= 0 || params.versionName.isBlank()) {
             throw RpcException(ErrorCode.BAD_REQUEST, "the update package has no version")
         }
@@ -132,15 +128,22 @@ internal class Updater(
                 "package version ${params.versionCode} is older than the installed ${current.versionCode}",
             )
         }
+        if (loaded.upload != null) Log.w(TAG, "discarding an unfinished update upload")
         clearStaging()
         rootd.withClient { it.mkdir(STAGED_CURRENT, DIRECTORY_MODE) }
-        setStatus(UpdatePhase.PREPARING, null, params.versionCode, params.versionName)
-        session = Session(params.versionCode, params.versionName)
-        status
+        setStatus(
+            UpdatePhase.PREPARING,
+            null,
+            params.versionCode,
+            params.versionName,
+            UploadSession(params.versionCode, params.versionName),
+        )
+        requireStatus()
     }
 
     suspend fun write(chunk: UpdateFileChunk): UpdateFileResult = mutex.withLock {
-        val active = session ?: throw RpcException(ErrorCode.BAD_REQUEST, "no update is being uploaded")
+        val active = state.loaded().upload
+            ?: throw RpcException(ErrorCode.BAD_REQUEST, "no update is being uploaded")
         if (chunk.name !in ALLOWED_FILES) {
             throw RpcException(ErrorCode.BAD_REQUEST, "unexpected update file ${chunk.name}")
         }
@@ -163,7 +166,7 @@ internal class Updater(
             if (chunk.offset != 0L) {
                 throw RpcException(ErrorCode.BAD_REQUEST, "${chunk.name} must start at offset 0")
             }
-            progress = Progress(received = 0, total = chunk.totalSize)
+            progress = UploadProgress(received = 0, total = chunk.totalSize)
             active.files[chunk.name] = progress
         } else if (progress.total != chunk.totalSize) {
             throw RpcException(ErrorCode.BAD_REQUEST, "${chunk.name} changed size during the upload")
@@ -195,11 +198,12 @@ internal class Updater(
      * is cleared and the status records why, so the App can start over.
      */
     suspend fun commit(): UpdateStatus {
+        state.loaded()
         val exclusive = lifecycle.exclusive("applying the self-update", SystemdLifecycle.USER_DRAIN_MS)
         try {
             mutex.withLock {
-                val active = session ?: throw RpcException(ErrorCode.BAD_REQUEST, "no update is being uploaded")
-                session = null
+                val active = state.loaded().upload
+                    ?: throw RpcException(ErrorCode.BAD_REQUEST, "no update is being uploaded")
                 val manifest = try {
                     validateStaged(active)
                 } catch (failure: RpcException) {
@@ -213,7 +217,7 @@ internal class Updater(
             exclusive.release()
             throw failure
         }
-        val switched = status
+        val switched = requireStatus()
         scope.launch(Dispatchers.IO) {
             try {
                 delay(SystemdLifecycle.REPLY_GRACE_MS)
@@ -228,7 +232,11 @@ internal class Updater(
         return switched
     }
 
-    fun currentStatus(): UpdateStatus = status
+    /** The status the update RPCs answer with; UNAVAILABLE until the record is loaded. */
+    fun requireStatus(): UpdateStatus = state.loaded().status
+
+    /** The status for the daemon's own status report; null until the record is loaded. */
+    fun currentStatus(): UpdateStatus? = state.statusOrNull()
 
     /**
      * Drops an unfinished upload and its staged files. Teardown and the exit hooks call it; an
@@ -238,15 +246,15 @@ internal class Updater(
     suspend fun abandonUpload() {
         if (!mutex.tryLock()) return
         try {
-            if (session == null && status.phase != UpdatePhase.PREPARING) return
-            session = null
+            val loaded = state as? UpdaterState.Loaded ?: return
+            if (loaded.upload == null && loaded.status.phase != UpdatePhase.PREPARING) return
             Log.i(TAG, "abandoning the unfinished update upload")
             try {
                 clearStaging()
                 setStatus(UpdatePhase.IDLE, null, 0, "")
             } catch (failure: RpcException) {
                 Log.w(TAG, "could not clear the abandoned upload: ${failure.describe()}")
-                status = idle()
+                state = UpdaterState.Loaded(idle())
             }
         } finally {
             mutex.unlock()
@@ -256,7 +264,7 @@ internal class Updater(
     // ----------------------------------------------------------------------------------------
     // Validation.
 
-    private suspend fun validateStaged(active: Session): ReleaseManifest {
+    private suspend fun validateStaged(active: UploadSession): ReleaseManifest {
         for (name in ALLOWED_FILES) {
             val progress = active.files[name]
                 ?: throw RpcException(ErrorCode.BAD_REQUEST, "update file $name is missing")
@@ -387,8 +395,7 @@ internal class Updater(
     }
 
     /** What the next release finds in `update.json`, decided against the active `version.json`. */
-    private suspend fun resume(exclusive: SystemdLifecycle.Exclusive) {
-        val persisted = status
+    private suspend fun resume(persisted: UpdateStatus, exclusive: SystemdLifecycle.Exclusive) {
         val active = Release.manifest()?.versionCode
         when (persisted.phase) {
             UpdatePhase.PREPARING -> {
@@ -562,7 +569,7 @@ internal class Updater(
      */
     private suspend fun watchLateInstall() {
         while (true) {
-            val rolledBack = status
+            val rolledBack = state.statusOrNull() ?: return
             if (rolledBack.phase != UpdatePhase.ROLLED_BACK) return
             if (System.currentTimeMillis() - rolledBack.updatedAt > LATE_INSTALL_WINDOW_MS) return
             // After a same-version rollback the installed App already reports the target version,
@@ -591,7 +598,7 @@ internal class Updater(
     }
 
     private suspend fun switchForward(target: UpdateStatus, exclusive: SystemdLifecycle.Exclusive) {
-        if (status != target) return
+        if (state.statusOrNull() != target) return
         val parked = Release.manifestAt(Endpoints.PREVIOUS_DIR)
         if (parked == null || parked.versionCode != target.versionCode) return
         Log.i(TAG, "the App reached ${target.versionCode} after the rollback; switching forward")
@@ -697,10 +704,16 @@ internal class Updater(
     private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 
     /** Persists the phase before the caller acts on it; a status that cannot be written stops the update. */
-    private fun setStatus(phase: UpdatePhase, detail: String?, versionCode: Int, versionName: String) {
+    private fun setStatus(
+        phase: UpdatePhase,
+        detail: String?,
+        versionCode: Int,
+        versionName: String,
+        upload: UploadSession? = null,
+    ) {
         val next = UpdateStatus(phase, detail, versionCode, versionName, System.currentTimeMillis())
         record.write(UpdateRecord(status = next))
-        status = next
+        state = UpdaterState.Loaded(next, upload)
     }
 
     /**
@@ -712,7 +725,7 @@ internal class Updater(
             setStatus(phase, detail, versionCode, versionName)
         } catch (failure: RpcException) {
             Log.e(TAG, "could not record $phase: ${failure.describe()}", failure)
-            status = UpdateStatus(phase, detail, versionCode, versionName, System.currentTimeMillis())
+            state = UpdaterState.Loaded(UpdateStatus(phase, detail, versionCode, versionName, System.currentTimeMillis()))
         }
     }
 
