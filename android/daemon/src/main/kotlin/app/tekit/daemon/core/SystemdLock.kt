@@ -7,7 +7,9 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
+import app.tekit.daemon.common.Framework
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.RpcException
 import app.tekit.protocol.Uids
 import app.tekit.protocol.describe
 import java.io.IOException
@@ -17,7 +19,8 @@ import kotlin.concurrent.thread
  * The teksystemd instance lock: the abstract socket [Endpoints.SYSTEMD_LOCK_NAME], held for as long
  * as the process wants to be the instance. Its holder accepts connections on it: a uid-1000 peer
  * that writes [Endpoints.SYSTEMD_YIELD_REQUEST] asks it to yield (the boot entrypoint replacing a
- * running daemon); any other connection is only a probe that the lock is held.
+ * running daemon), and a peer with the App's uid that writes [Endpoints.SYSTEMD_ATTACH_REQUEST]
+ * asks it to attach to the App again; any other connection is only a probe that the lock is held.
  *
  * The self-update hands the lock over: the holder releases it, starts the next release and watches
  * the lock until that release holds it. A release that never takes it is rolled back by the holder,
@@ -38,9 +41,13 @@ internal class SystemdLock private constructor(socket: LocalServerSocket) : Syst
     @Volatile
     private var onYield: () -> Unit = {}
 
-    /** Serves yield requests and probes while the lock is held; [onYield] runs on the lock thread. */
-    override fun serve(onYield: () -> Unit) {
+    @Volatile
+    private var onAttach: () -> Unit = {}
+
+    /** Serves requests and probes while the lock is held; the callbacks run on the lock thread. */
+    override fun serve(onYield: () -> Unit, onAttach: () -> Unit) {
         this.onYield = onYield
+        this.onAttach = onAttach
         val held = synchronized(guard) { state as? State.Held } ?: return
         startServer(held)
     }
@@ -92,34 +99,54 @@ internal class SystemdLock private constructor(socket: LocalServerSocket) : Syst
                     if (!released) Log.e(TAG, "the lock socket stopped accepting: ${failure.describe()}", failure)
                     return@thread
                 }
-                val yieldRequested = peer.use { handle(it) }
-                if (yieldRequested) onYield()
+                when (peer.use { handle(it) }) {
+                    Request.YIELD -> onYield()
+                    Request.ATTACH -> onAttach()
+                    Request.NONE -> Unit
+                }
             }
         }
     }
 
-    /** True for a yield request from uid 1000; a peer that only connects is probing the lock. */
-    private fun handle(peer: LocalSocket): Boolean {
+    private enum class Request { NONE, YIELD, ATTACH }
+
+    /** The request a peer made; a peer that only connects is probing the lock. */
+    private fun handle(peer: LocalSocket): Request {
         try {
             val uid = peer.peerCredentials.uid
-            if (uid != Uids.SYSTEM) {
+            // Only these two peers are read from: anyone else could hold the lock thread for the
+            // read timeout.
+            val fromSystem = uid == Uids.SYSTEM
+            if (!fromSystem && uid != appUid()) {
                 Log.w(TAG, "ignoring a lock connection from uid $uid")
-                return false
+                return Request.NONE
             }
             peer.soTimeout = READ_TIMEOUT_MS
-            val request = peer.inputStream.read()
-            if (request == -1) return false
-            if (request != Endpoints.SYSTEMD_YIELD_REQUEST) {
-                Log.w(TAG, "ignoring lock request $request")
-                return false
+            return when (val request = peer.inputStream.read()) {
+                -1 -> Request.NONE
+                Endpoints.SYSTEMD_YIELD_REQUEST if fromSystem -> {
+                    Log.i(TAG, "a new teksystemd boot asked this instance to yield")
+                    Request.YIELD
+                }
+                Endpoints.SYSTEMD_ATTACH_REQUEST if !fromSystem -> {
+                    Log.i(TAG, "the App asked this instance to attach")
+                    Request.ATTACH
+                }
+                else -> {
+                    Log.w(TAG, "ignoring lock request $request from uid $uid")
+                    Request.NONE
+                }
             }
         } catch (failure: IOException) {
             Log.w(TAG, "could not read a lock request: ${failure.describe()}")
-            return false
+            return Request.NONE
+        } catch (failure: RpcException) {
+            Log.w(TAG, "could not resolve the App uid for a lock connection: ${failure.describe()}")
+            return Request.NONE
         }
-        Log.i(TAG, "a new teksystemd boot asked this instance to yield")
-        return true
     }
+
+    private fun appUid(): Int = Framework.packageUid(Endpoints.APP_PACKAGE, Endpoints.USER_ID)
 
     companion object {
         private const val TAG = "teksystemd"

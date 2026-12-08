@@ -218,6 +218,8 @@ internal class Updater(
             throw failure
         }
         val switched = requireStatus()
+        // Only RpcException is an expected failure; any other exception is a bug and propagates,
+        // but the finally still gives the instance back.
         scope.launch(Dispatchers.IO) {
             try {
                 delay(SystemdLifecycle.REPLY_GRACE_MS)

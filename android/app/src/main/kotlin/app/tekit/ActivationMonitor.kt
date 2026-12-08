@@ -35,20 +35,44 @@ internal enum class ActivationDecision {
     PROCEED,
 }
 
+/**
+ * What the automatic path knows about the daemon in this App process. Only [Fresh] may start an
+ * activation; once this process has seen a connection the path never drives the engineering mode
+ * again.
+ */
+internal enum class ActivationPhase {
+    /** No connection seen yet and no activation running. */
+    Fresh,
+
+    /** An activation attempt is running. */
+    Activating,
+
+    /** This process has been connected to a daemon. */
+    Seen,
+}
+
+/** The transitions of [ActivationPhase]; null where the transition does not apply. */
+internal fun ActivationPhase.begin(): ActivationPhase? = if (this == ActivationPhase.Fresh) ActivationPhase.Activating else null
+
+internal fun ActivationPhase.connected(): ActivationPhase = ActivationPhase.Seen
+
+/** The attempt ended; a connection that arrived meanwhile stays seen. */
+internal fun ActivationPhase.settled(): ActivationPhase =
+    if (this == ActivationPhase.Activating) ActivationPhase.Fresh else this
+
 /** The gates the auto activation is allowed under, read fresh on every re-evaluation. */
 internal data class ActivationGate(
     /** The user's "允许自动激活" setting. */
     val allowed: Boolean,
     val unlocked: Boolean,
-    val everConnected: Boolean,
+    val phase: ActivationPhase,
     val connected: Boolean,
     val accessibilityEnabled: Boolean,
     val keyguardDismissed: Boolean,
-    val inFlight: Boolean,
 )
 
 /**
- * The auto-activation policy. [everConnected] is what keeps a daemon that dies while this App
+ * The auto-activation policy. [ActivationPhase.Seen] is what keeps a daemon that dies while this App
  * process is alive from being restarted: once this process has seen a connection, the automatic
  * path never drives the engineering mode again; the user restarts it by hand from the environment
  * screen. A daemon that was never connected in this process is the cold-start case the automatic
@@ -57,11 +81,11 @@ internal data class ActivationGate(
 internal fun decideActivation(gate: ActivationGate): ActivationDecision = when {
     !gate.allowed -> ActivationDecision.SKIP_DISABLED
     !gate.unlocked -> ActivationDecision.SKIP_NOT_UNLOCKED
-    gate.everConnected -> ActivationDecision.SKIP_EVER_CONNECTED
+    gate.phase == ActivationPhase.Seen -> ActivationDecision.SKIP_EVER_CONNECTED
     gate.connected -> ActivationDecision.SKIP_CONNECTED
     !gate.accessibilityEnabled -> ActivationDecision.SKIP_NO_ACCESSIBILITY
     !gate.keyguardDismissed -> ActivationDecision.SKIP_LOCKED
-    gate.inFlight -> ActivationDecision.SKIP_IN_FLIGHT
+    gate.phase == ActivationPhase.Activating -> ActivationDecision.SKIP_IN_FLIGHT
     else -> ActivationDecision.PROCEED
 }
 
@@ -70,11 +94,10 @@ internal fun decideActivation(gate: ActivationGate): ActivationDecision = when {
  * met. teksystemd is not a boot service, so the App is the only component that can bring it up, but
  * only on a fresh process: see [decideActivation].
  *
- * The App cannot bind teksystemd; teksystemd reverse-attaches through [BridgeProvider] on its own
- * poll (`AppBridge`, ~1s). So before driving the disruptive engineering-mode UI the monitor waits a
- * short grace window for that reattach, which keeps a running daemon from being activated a second
- * time. A second `teksystemd daemon` would in any case lose the instance lock and exit, leaving the
- * first daemon in place.
+ * The App cannot bind teksystemd; teksystemd reverse-attaches through [BridgeProvider]. Before
+ * driving the disruptive engineering-mode UI the monitor asks [DaemonLock] whether a daemon holds
+ * the instance lock: a holder is asked to attach and waited for, and only an unheld lock means no
+ * daemon runs.
  *
  * Re-evaluation is event driven: the daemon connection, the auto-activation setting, the
  * accessibility setting, the lock screen and any App activity coming to the foreground (the
@@ -85,8 +108,8 @@ internal fun decideActivation(gate: ActivationGate): ActivationDecision = when {
 internal object ActivationMonitor {
     private const val TAG = "ActivationMonitor"
 
-    /** Covers one AppBridge poll (~1s) plus the attach round-trip. */
-    private const val DAEMON_GRACE_MS = 3_000L
+    /** How long a running daemon gets to attach after it was asked to. */
+    private const val ATTACH_WAIT_MS = 5_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
@@ -94,10 +117,7 @@ internal object ActivationMonitor {
     private var started = false
 
     @Volatile
-    private var everConnected = false
-
-    @Volatile
-    private var inFlight = false
+    private var phase = ActivationPhase.Fresh
 
     fun start(context: Context) {
         val app = context.applicationContext
@@ -116,7 +136,7 @@ internal object ActivationMonitor {
                 .map { it.connected }
                 .distinctUntilChanged()
                 .collect { connected ->
-                    if (connected) everConnected = true
+                    if (connected) synchronized(lock) { phase = phase.connected() }
                     evaluate(app)
                 }
         }
@@ -197,11 +217,10 @@ internal object ActivationMonitor {
         val gate = ActivationGate(
             allowed = ProductRuntime.config.value.allowsAutoActivation(),
             unlocked = UnlockState.isUnlocked(app),
-            everConnected = everConnected,
+            phase = phase,
             connected = SystemdConnection.state.value.connected,
             accessibilityEnabled = EngineerModeActivation.isAccessibilityEnabled(app),
             keyguardDismissed = UnlockState.isKeyguardDismissed(app),
-            inFlight = inFlight,
         )
         when (val decision = decideActivation(gate)) {
             ActivationDecision.PROCEED -> beginActivation(app)
@@ -211,30 +230,36 @@ internal object ActivationMonitor {
 
     private fun beginActivation(app: Context) {
         synchronized(lock) {
-            if (inFlight) return
-            inFlight = true
+            phase = phase.begin() ?: return
         }
         scope.launch {
             try {
-                Log.i(TAG, "Daemon not connected; waiting ${DAEMON_GRACE_MS}ms for a reattach")
-                val reattached = withTimeoutOrNull(DAEMON_GRACE_MS) {
-                    SystemdConnection.state.first { it.connected }
-                    true
-                } == true
-                if (reattached) {
-                    Log.i(TAG, "The daemon reattached during the grace window; not activating")
-                    return@launch
-                }
-                Log.i(TAG, "Driving the engineering-mode activation")
+                if (daemonIsRunning()) return@launch
+                Log.i(TAG, "No daemon holds the instance lock; driving the engineering-mode activation")
                 withContext(Dispatchers.Main) { EngineerModeActivation.start(app) }
-                // Hold inFlight until the activation settles so re-evaluations during the UI
-                // driving do not open new grace windows. start() has already left Idle when it
+                // Hold the phase until the activation settles so re-evaluations during the UI
+                // driving do not start another one. start() has already left Idle when it
                 // runs, so Idle here means the user cancelled it from the environment screen.
                 EngineerModeActivation.state.first { !it.running }
             } finally {
-                synchronized(lock) { inFlight = false }
+                synchronized(lock) { phase = phase.settled() }
             }
         }
+    }
+
+    /** Asks a lock holder to attach and waits for it; false means no daemon runs. */
+    private suspend fun daemonIsRunning(): Boolean {
+        if (!DaemonLock.requestAttach()) return false
+        val attached = withTimeoutOrNull(ATTACH_WAIT_MS) {
+            SystemdConnection.state.first { it.connected }
+            true
+        } == true
+        if (attached) {
+            Log.i(TAG, "The running daemon attached; not activating")
+        } else {
+            Log.w(TAG, "A daemon holds the instance lock but did not attach within ${ATTACH_WAIT_MS}ms; not activating")
+        }
+        return true
     }
 }
 

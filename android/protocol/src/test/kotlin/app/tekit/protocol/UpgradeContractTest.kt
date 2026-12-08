@@ -26,6 +26,7 @@ class UpgradeContractTest {
         assertEquals("tekrootd", Endpoints.ROOTD_SOCKET_NAME)
         assertEquals("teksystemd", Endpoints.SYSTEMD_LOCK_NAME)
         assertEquals(0x59, Endpoints.SYSTEMD_YIELD_REQUEST)
+        assertEquals(0x41, Endpoints.SYSTEMD_ATTACH_REQUEST)
         assertEquals("sh /data/local/tmp/tekit/current/teksystemd daemon", Endpoints.ENGINEER_DAEMON_COMMAND)
     }
 

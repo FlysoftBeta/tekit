@@ -68,12 +68,12 @@ App 的自动激活由 `ActivationMonitor`（主进程单例，`TekitApplication
 
 1. 系统页“允许自动激活”开启（`AppConfig.autoActivation`；还没有配置时按默认值 `true`）；
 2. 已解锁（`ACTION_USER_UNLOCKED` 之后）；
-3. 本 App 进程从未连上过 teksystemd（`everConnected` 闩锁）；
+3. 本 App 进程从未连上过 teksystemd（`ActivationPhase.Seen`，连上后不再离开）；
 4. 当前未连接；
 5. 无障碍服务已开；
 6. 锁屏已解除（屏幕亮且解锁）。
 
-第 3 条使得 teksystemd 在 App 存活期间挂掉时不被自动重拉；这种情况由用户在状态页手动激活。App 无法主动 bind teksystemd（是 teksystemd 经 `AppBridge` 每秒反向 attach），所以驱动工程模式前先留约 3 秒宽限等待这次 attach，避免在 daemon 其实活着时重拉；即便重拉，第二个 `teksystemd daemon` 也会抢不到实例锁而退出，保留第一个。激活失败不紧轮询，仅在上述事件再次出现边沿时重试；状态页取消激活（回到 `IDLE`）同样结束这一次。`ACTION_USER_PRESENT` 由 SystemUI（独立应用 UID）发出，而 Android 13 以下 `ContextCompat` 用签名权限模拟 `RECEIVER_NOT_EXPORTED`，SystemUI 不持有，所以该接收器以 `RECEIVER_EXPORTED` 注册（受保护广播，应用无法伪造）。状态页的手动激活不受这些门禁限制。
+第 3 条使得 teksystemd 在 App 存活期间挂掉时不被自动重拉；这种情况由用户在状态页手动激活。App 无法主动 bind teksystemd（是 teksystemd 经 `AppBridge` 反向 attach），所以驱动工程模式前先用 `DaemonLock` 连接实例锁抽象 socket `teksystemd` 判断 daemon 是否在运行：连接成功说明有持锁实例，App 写入 `0x41`（attach 请求，持锁方校验对端 uid 等于 App 包 uid 后让 `AppBridge` 立即再 attach），并最多等 5 秒 attach，期间不驱动工程模式（等不到也不激活，记日志，由用户在状态页处理）；连接被拒绝说明没有 daemon 在运行，才驱动工程模式。自更新交接时旧实例释放锁到新实例持锁之间的短暂空窗会被当作“没有 daemon”，但只有从未连上过 daemon 的 App 进程才会走到这一步。阶段 `Fresh`（可启动）、`Activating`（一次尝试进行中，含工程模式驱动）、`Seen`（已连上过）是单一状态；尝试结束时只有仍是 `Activating` 才回到 `Fresh`。激活失败不紧轮询，仅在上述事件再次出现边沿时重试；状态页取消激活（回到 `IDLE`）同样结束这一次。`ACTION_USER_PRESENT` 由 SystemUI（独立应用 UID）发出，而 Android 13 以下 `ContextCompat` 用签名权限模拟 `RECEIVER_NOT_EXPORTED`，SystemUI 不持有，所以该接收器以 `RECEIVER_EXPORTED` 注册（受保护广播，应用无法伪造）。状态页的手动激活不受这些门禁限制。
 
 ## 权限与边界
 

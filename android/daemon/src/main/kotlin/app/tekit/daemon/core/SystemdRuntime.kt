@@ -63,6 +63,9 @@ internal class SystemdRuntime(
         lifecycle.onExit("application list upload") { appList.abandon() }
     }
 
+    /** The App asked this instance to attach to it again. */
+    fun reattachApp() = bridge.reattach()
+
     /** Starts the background work; with [boot], Tekboot starts the rootd link and the updater itself. */
     fun start(boot: Boolean) {
         if (!boot) {

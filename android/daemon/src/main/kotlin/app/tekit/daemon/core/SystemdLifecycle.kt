@@ -31,8 +31,11 @@ internal class SystemdLifecycle(
 ) {
     /** The instance lock as the lifecycle uses it; [SystemdLock] is the process-wide one. */
     interface InstanceLock {
-        /** Serves yield requests while held; [onYield] runs when a new deployment asks. */
-        fun serve(onYield: () -> Unit)
+        /**
+         * Serves requests while held: [onYield] runs when a new deployment asks to take over,
+         * [onAttach] when the App asks this instance to attach to it.
+         */
+        fun serve(onYield: () -> Unit, onAttach: () -> Unit)
 
         fun release()
 
@@ -90,8 +93,8 @@ internal class SystemdLifecycle(
         synchronized(guard) { handoverHooks += hooks }
     }
 
-    fun start() {
-        lock.serve(onYield = ::yieldToNewInstance)
+    fun start(onAttach: () -> Unit) {
+        lock.serve(onYield = ::yieldToNewInstance, onAttach = onAttach)
     }
 
     /** Runs [block] as device-changing work that an exclusive operation waits for. */

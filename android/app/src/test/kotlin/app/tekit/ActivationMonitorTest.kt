@@ -1,25 +1,24 @@
 package app.tekit
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ActivationMonitorTest {
     private fun gate(
         allowed: Boolean = true,
         unlocked: Boolean = true,
-        everConnected: Boolean = false,
+        phase: ActivationPhase = ActivationPhase.Fresh,
         connected: Boolean = false,
         accessibilityEnabled: Boolean = true,
         keyguardDismissed: Boolean = true,
-        inFlight: Boolean = false,
     ) = ActivationGate(
         allowed = allowed,
         unlocked = unlocked,
-        everConnected = everConnected,
+        phase = phase,
         connected = connected,
         accessibilityEnabled = accessibilityEnabled,
         keyguardDismissed = keyguardDismissed,
-        inFlight = inFlight,
     )
 
     @Test
@@ -37,7 +36,7 @@ class ActivationMonitorTest {
         // teksystemd died while this process stayed alive: the automatic path leaves it alone.
         assertEquals(
             ActivationDecision.SKIP_EVER_CONNECTED,
-            decideActivation(gate(everConnected = true, connected = false)),
+            decideActivation(gate(phase = ActivationPhase.Seen, connected = false)),
         )
     }
 
@@ -45,7 +44,7 @@ class ActivationMonitorTest {
     fun `ever-connected outranks every other satisfied gate`() {
         assertEquals(
             ActivationDecision.SKIP_EVER_CONNECTED,
-            decideActivation(gate(everConnected = true, accessibilityEnabled = true, keyguardDismissed = true)),
+            decideActivation(gate(phase = ActivationPhase.Seen, accessibilityEnabled = true, keyguardDismissed = true)),
         )
     }
 
@@ -74,6 +73,25 @@ class ActivationMonitorTest {
 
     @Test
     fun `an in-flight activation is not started again`() {
-        assertEquals(ActivationDecision.SKIP_IN_FLIGHT, decideActivation(gate(inFlight = true)))
+        assertEquals(ActivationDecision.SKIP_IN_FLIGHT, decideActivation(gate(phase = ActivationPhase.Activating)))
+    }
+
+    @Test
+    fun `only a fresh phase begins an activation`() {
+        assertEquals(ActivationPhase.Activating, ActivationPhase.Fresh.begin())
+        assertNull(ActivationPhase.Activating.begin())
+        assertNull(ActivationPhase.Seen.begin())
+    }
+
+    @Test
+    fun `a connection during an activation outlives it`() {
+        val seen = ActivationPhase.Activating.connected()
+        assertEquals(ActivationPhase.Seen, seen)
+        assertEquals(ActivationPhase.Seen, seen.settled())
+    }
+
+    @Test
+    fun `an activation that ends without a connection can start again`() {
+        assertEquals(ActivationPhase.Fresh, ActivationPhase.Activating.settled())
     }
 }

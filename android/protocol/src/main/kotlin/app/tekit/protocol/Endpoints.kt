@@ -62,6 +62,13 @@ object Endpoints {
      * teksystemd exit; the boot entrypoint of a redeployment sends it.
      */
     const val SYSTEMD_YIELD_REQUEST = 0x59
+
+    /**
+     * The single byte the App writes to the [SYSTEMD_LOCK_NAME] socket to ask the running teksystemd
+     * to attach to it again; only the peer whose uid is the App package's is served. Connecting
+     * without writing probes whether an instance holds the lock.
+     */
+    const val SYSTEMD_ATTACH_REQUEST = 0x41
     const val ADBD_LOCK_NAME = "tekadbd"
 
     /**

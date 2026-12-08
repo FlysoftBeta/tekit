@@ -30,52 +30,39 @@ import kotlinx.coroutines.withContext
  * wait for it and then reuse the link.
  */
 internal class RootdLink(private val scope: CoroutineScope) {
-    private enum class Mode {
-        /** Connects on demand; [start] also keeps a link up in the background. */
-        OPEN,
-
-        /** Another teksystemd instance is taking over; no link is made until [resumeLink]. */
-        SUSPENDED,
-
-        /** tekit is being removed; no link is ever made again. */
-        CLOSED,
-    }
-
     private val mutex = Mutex()
     private val token = RootdLauncher.readToken() ?: RootdLauncher.newToken()
 
+    /** Changed only through [change], which serializes the transitions. */
     @Volatile
-    private var mode = Mode.OPEN
+    private var mode: LinkMode = LinkMode.Open()
 
     @Volatile
     private var current: RootdClient? = null
 
-    /** Guarded by `this`: whether the background keeper is wanted, and the running one. */
-    private var keepWanted = false
-    private var keeper: Job? = null
-
     /** Keeps a link up in the background from now on: reconnects whenever the link closes. */
     fun start() {
-        synchronized(this) {
-            keepWanted = true
-            launchKeeperLocked()
+        change { it.keepAlive(::launchKeeper) }
+    }
+
+    private fun launchKeeper(): Job = scope.launch(Dispatchers.IO) {
+        while (mode is LinkMode.Open) {
+            val client = try {
+                client(BACKGROUND_TIMEOUT_MS)
+            } catch (failure: RpcException) {
+                Log.w(TAG, "tekrootd is not available yet: ${failure.describe()}")
+                delay(RETRY_MS)
+                continue
+            }
+            client.awaitClosed()
         }
     }
 
-    private fun launchKeeperLocked() {
-        if (!keepWanted || mode != Mode.OPEN || keeper?.isActive == true) return
-        keeper = scope.launch(Dispatchers.IO) {
-            while (mode == Mode.OPEN) {
-                val client = try {
-                    client(BACKGROUND_TIMEOUT_MS)
-                } catch (failure: RpcException) {
-                    Log.w(TAG, "tekrootd is not available yet: ${failure.describe()}")
-                    delay(RETRY_MS)
-                    continue
-                }
-                client.awaitClosed()
-            }
-        }
+    /** Applies a transition atomically and returns the keeper it retired. */
+    private fun change(transition: (LinkMode) -> LinkMode.Change): Job? = synchronized(this) {
+        val result = transition(mode)
+        mode = result.next
+        result.stop
     }
 
     /**
@@ -83,9 +70,7 @@ internal class RootdLink(private val scope: CoroutineScope) {
      * instance hands over, and tekrootd serves one controller, so the two must not take turns.
      */
     suspend fun suspendLink() {
-        mode = Mode.SUSPENDED
-        val running = synchronized(this) { keeper.also { keeper = null } }
-        running?.cancelAndJoin()
+        change { it.suspend() }?.cancelAndJoin()
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 current?.close()
@@ -96,11 +81,7 @@ internal class RootdLink(private val scope: CoroutineScope) {
 
     /** Connects again after [suspendLink]: the handover did not happen. */
     fun resumeLink() {
-        synchronized(this) {
-            if (mode != Mode.SUSPENDED) return
-            mode = Mode.OPEN
-            launchKeeperLocked()
-        }
+        change { it.resume(::launchKeeper) }
     }
 
     /**
@@ -109,9 +90,7 @@ internal class RootdLink(private val scope: CoroutineScope) {
      * connected right now is reached by a reconnect, never by a launch.
      */
     suspend fun shutdown() {
-        mode = Mode.CLOSED
-        val running = synchronized(this) { keeper.also { keeper = null } }
-        running?.cancelAndJoin()
+        change { it.close() }?.cancelAndJoin()
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 val link = current?.takeIf { it.isOpen() } ?: try {
@@ -182,7 +161,7 @@ internal class RootdLink(private val scope: CoroutineScope) {
                 }
             } catch (failure: RpcException) {
                 last = failure
-                if (!failure.code.transient || mode != Mode.OPEN) throw failure
+                if (!failure.code.transient || mode !is LinkMode.Open) throw failure
                 Log.w(TAG, "could not bring tekrootd online: ${failure.describe()}")
                 val remaining = deadline - System.currentTimeMillis()
                 if (remaining > 0) delay(minOf(RETRY_MS, remaining))
@@ -256,9 +235,9 @@ internal class RootdLink(private val scope: CoroutineScope) {
 
     private fun ensureOpen() {
         when (mode) {
-            Mode.OPEN -> Unit
-            Mode.SUSPENDED -> throw RpcException(ErrorCode.UNAVAILABLE, "the tekrootd link is suspended for a handover")
-            Mode.CLOSED -> throw RpcException(ErrorCode.UNAVAILABLE, "the tekrootd link is closed")
+            is LinkMode.Open -> Unit
+            is LinkMode.Suspended -> throw RpcException(ErrorCode.UNAVAILABLE, "the tekrootd link is suspended for a handover")
+            LinkMode.Closed -> throw RpcException(ErrorCode.UNAVAILABLE, "the tekrootd link is closed")
         }
     }
 

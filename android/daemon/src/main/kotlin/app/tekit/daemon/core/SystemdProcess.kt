@@ -45,7 +45,7 @@ internal object SystemdProcess {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val lifecycle = SystemdLifecycle(scope, lock)
         val runtime = SystemdRuntime(scope, system, lifecycle)
-        lifecycle.start()
+        lifecycle.start(onAttach = runtime::reattachApp)
         // The boot entrypoint owns the rootd retries with its own bounded client() calls and decides
         // the update state before the updater resumes; Tekboot starts both once the deployment is
         // done and the process takes the runtime role.

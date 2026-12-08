@@ -30,7 +30,7 @@ class SystemdLifecycleTest {
 
         var yieldRequest: () -> Unit = {}
 
-        override fun serve(onYield: () -> Unit) {
+        override fun serve(onYield: () -> Unit, onAttach: () -> Unit) {
             yieldRequest = onYield
             events += "serve"
         }
@@ -184,7 +184,7 @@ class SystemdLifecycleTest {
     fun yieldWithoutHolderExitsAfterTheHooks() = runBlocking {
         val ran = mutableListOf<String>()
         lifecycle.onExit("hook") { ran += "hook" }
-        lifecycle.start()
+        lifecycle.start(onAttach = {})
         lock.yieldRequest()
         assertEquals(0, withTimeout(5_000) { exitCodes.await() })
         assertEquals(listOf("hook"), ran)
@@ -194,7 +194,7 @@ class SystemdLifecycleTest {
     fun forcedYieldDoesNotRunHooksAlongsideTheHolder() = runBlocking {
         val ran = mutableListOf<String>()
         lifecycle.onExit("hook") { ran += "hook" }
-        lifecycle.start()
+        lifecycle.start(onAttach = {})
         val holder = lifecycle.exclusive("switching", DRAIN_MS)
         lock.yieldRequest()
         assertEquals(0, withTimeout(5_000) { exitCodes.await() })
@@ -211,7 +211,7 @@ class SystemdLifecycleTest {
     fun yieldWaitsForTheHolderToRelease() = runBlocking {
         val ran = mutableListOf<String>()
         lifecycle.onExit("hook") { ran += "hook" }
-        lifecycle.start()
+        lifecycle.start(onAttach = {})
         val holder = lifecycle.exclusive("switching", DRAIN_MS)
         lock.yieldRequest()
         delay(50)
