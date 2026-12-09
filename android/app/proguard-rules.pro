@@ -21,6 +21,8 @@
 -dontwarn android.content.pm.IPackageManager
 -dontwarn android.content.pm.IPackageManager$*
 -dontwarn android.content.pm.ParceledListSlice
+-dontwarn android.os.IUserManager
+-dontwarn android.os.IUserManager$*
 -dontwarn android.os.ServiceManager
 -dontwarn android.os.SystemProperties
 -dontwarn android.view.IWindowManager
