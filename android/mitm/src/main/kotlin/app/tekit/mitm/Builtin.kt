@@ -26,15 +26,18 @@ object BuiltinMitm {
      * The device-side routes: one per [MockEndpoint], enabled by its [MockGroup], plus the network
      * status. [config] and [localAdminActive] are read per request so a settings change applies
      * without restarting the VPN; [mockBody] returns the text of a strategy/site mock asset.
+     * [onLocalAdminCheck] runs when the verify-code request is served, which only happens while
+     * [localAdminActive] is true.
      */
     fun routes(
         config: () -> AppConfig = { AppConfig() },
         localAdminActive: () -> Boolean = { false },
+        onLocalAdminCheck: () -> Unit = {},
         mockBody: (String) -> String? = { null },
         managedPackages: () -> List<String> = { emptyList() },
     ): RouteTable = RouteTable(
         MockEndpoint.entries.map { endpoint ->
-            Route(endpoint.host, endpoint.path, action(endpoint, mockBody, managedPackages)) {
+            Route(endpoint.host, endpoint.path, action(endpoint, mockBody, managedPackages, onLocalAdminCheck)) {
                 enabled(endpoint, config(), localAdminActive)
             }
         } + statusRoute(),
@@ -52,9 +55,13 @@ object BuiltinMitm {
         endpoint: MockEndpoint,
         mockBody: (String) -> String?,
         managedPackages: () -> List<String>,
+        onLocalAdminCheck: () -> Unit,
     ): RouteAction = when (endpoint) {
+        MockEndpoint.CHECK_CODE -> RouteAction.Handler("checkCode") { _ ->
+            onLocalAdminCheck()
+            textResponse(200, MDM_OK, JSON)
+        }
         MockEndpoint.SEND_MESSAGE,
-        MockEndpoint.CHECK_CODE,
         MockEndpoint.INSERT_VIOLATION_RECORD,
         MockEndpoint.UPLOAD_VIOLATION,
         -> RouteAction.Mock(200, JSON, MDM_OK)

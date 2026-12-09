@@ -15,7 +15,6 @@ class BuiltinMitmTest {
         val routes = BuiltinMitm.routes(localAdminActive = { true })
         for (path in listOf(
             "/mdm/sendMessageV3",
-            "/mdm/checkCodeV3",
             "/mdm/dev/insertViolationRecord",
             "/mdm/uploadViolationV4",
         )) {
@@ -26,6 +25,10 @@ class BuiltinMitmTest {
         }
         val bigdata = routes.match("dcp.changyan.com", "/dcp-upload/upload") as RouteAction.Mock
         assertTrue(bigdata.body.contains("\"code\":200"))
+        val check = checkNotNull(routes.mockHandler("/mdm/checkCodeV3").handle(request("/mdm/checkCodeV3")))
+        assertEquals(200, check.status)
+        assertEquals("application/json; charset=utf-8", check.header("Content-Type"))
+        assertTrue(check.bodyText().contains("\"status\":\"200\""))
         assertEquals(RouteAction.Passthrough, routes.match("api.changyan.com", "/mdm/other"))
         assertEquals(RouteAction.Passthrough, routes.match("example.com", "/mdm/sendMessageV3"))
     }
@@ -97,6 +100,20 @@ class BuiltinMitmTest {
         val switched = BuiltinMitm.routes(localAdminActive = { active })
         active = true
         assertTrue(switched.match(MockEndpoint.SEND_MESSAGE.host, MockEndpoint.SEND_MESSAGE.path) is RouteAction.Mock)
+    }
+
+    @Test
+    fun checkCodeReportsItsHitOnlyWhileLocalAdminIsActive() {
+        var active = true
+        var hits = 0
+        val routes = BuiltinMitm.routes(localAdminActive = { active }, onLocalAdminCheck = { hits++ })
+        val path = MockEndpoint.CHECK_CODE.path
+        val response = checkNotNull(routes.mockHandler(path).handle(request(path)))
+        assertEquals(200, response.status)
+        assertEquals(1, hits)
+        active = false
+        assertEquals(RouteAction.Passthrough, routes.match(MockEndpoint.CHECK_CODE.host, path))
+        assertEquals(1, hits)
     }
 
     @Test

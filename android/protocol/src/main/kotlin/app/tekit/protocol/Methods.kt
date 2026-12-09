@@ -45,6 +45,9 @@ object Methods {
 
     val SystemdReboot = Method("systemd.reboot", Unit.serializer(), Unit.serializer())
 
+    /** Starts the activity of a flattened `package/class` component as the user, like `am start -W -n`. */
+    val SystemdStartActivity = Method("systemd.startActivity", StartActivityParams.serializer(), Unit.serializer())
+
     /**
      * Stops tekrootd and then teksystemd once the reply is sent. [ErrorCode.BAD_REQUEST] while a
      * self-update is in progress.
@@ -159,6 +162,8 @@ object Methods {
 @Serializable data class PackageParams(val packageName: String)
 
 @Serializable data class DeployFailParams(val detail: String)
+
+@Serializable data class StartActivityParams(val component: String)
 
 /** One part of removing tekit from the device; declared in the order teksystemd runs them. */
 @Serializable

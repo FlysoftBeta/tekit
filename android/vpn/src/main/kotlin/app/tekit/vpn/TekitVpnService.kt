@@ -105,6 +105,8 @@ class TekitVpnService : VpnService() {
             }
             val routes = BuiltinMitm.routes(
                 config = { AppStateSource.current()?.config ?: AppConfig() },
+                localAdminActive = { LocalAdminController.active.value },
+                onLocalAdminCheck = { LocalAdminController.onCheckServed() },
                 mockBody = MockAssets.reader(this),
                 managedPackages = { AppStateSource.current()?.managedApps.orEmpty() + PendingInstalls.snapshot() },
             )

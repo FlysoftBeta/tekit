@@ -162,6 +162,9 @@ object Endpoints {
     /** The installer package the OEM framework trusts for a silent install session. */
     const val PACKAGE_INSTALLER_PACKAGE = "com.android.packageinstaller"
 
+    const val MDM_ADMIN_PACKAGE = "com.iflytek.mdmadmin"
+    const val MDM_ADMIN_LOGIN_ACTIVITY = "$MDM_ADMIN_PACKAGE/$MDM_ADMIN_PACKAGE.ui.LoginActivity"
+
     const val MDM_REFRESH_RECEIVER = "$MDM_SERVICE_PACKAGE/com.iflytek.mdmservice.receiver.MdmRefeshServiceData"
     const val ACTION_REFRESH_SERVICE_DATA = "com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA"
 

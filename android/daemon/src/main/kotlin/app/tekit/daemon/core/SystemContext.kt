@@ -181,8 +181,15 @@ internal class SystemContext private constructor(val context: Context) {
         return manager.isUserUnlocked
     }
 
-    fun startApp() {
-        val component = mainActivity()
+    fun startApp() = startActivity(mainActivity())
+
+    fun startActivity(component: String) {
+        val parsed = ComponentName.unflattenFromString(component)
+            ?: throw RpcException(ErrorCode.BAD_REQUEST, "not a component name: $component")
+        startActivity(parsed)
+    }
+
+    private fun startActivity(component: ComponentName) {
         val command = listOf(
             "/system/bin/am",
             "start",

@@ -1,5 +1,7 @@
 package app.tekit
 
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,11 +22,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.tekit.protocol.Endpoints
+import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
+import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.StartActivityParams
+import app.tekit.protocol.describe
 import app.tekit.ui.ActionFeedback
 import app.tekit.ui.SettingsPage
 import app.tekit.ui.SettingsSection
+import app.tekit.vpn.LocalAdminController
 import kotlinx.coroutines.launch
 
 /** Device-level settings in system-settings style rows; rows that need the daemon hide without it. */
@@ -39,6 +47,8 @@ internal fun SystemScreen(config: ConfigViewModel, onManagedApps: () -> Unit, on
     var showUpdatePicker by remember { mutableStateOf(false) }
     var showUninstall by remember { mutableStateOf(false) }
     var showStopDaemon by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    var localAdmin by remember { mutableStateOf<ActionState>(ActionState.Idle) }
     if (showUpdatePicker) {
         FilePickerDialog(
             title = stringResource(R.string.system_update_pick),
@@ -69,6 +79,7 @@ internal fun SystemScreen(config: ConfigViewModel, onManagedApps: () -> Unit, on
     val errorColor = MaterialTheme.colorScheme.error
     SettingsPage {
         ActionFeedback(state.action, Modifier.padding(horizontal = 32.dp, vertical = 8.dp))
+        ActionFeedback(localAdmin, Modifier.padding(horizontal = 32.dp, vertical = 8.dp))
         SettingsSection(stringResource(R.string.system_network)) {
             switchItem(
                 title = context.getString(R.string.system_find_process),
@@ -118,6 +129,18 @@ internal fun SystemScreen(config: ConfigViewModel, onManagedApps: () -> Unit, on
             item(
                 title = context.getString(R.string.system_dock),
                 onClick = { context.startActivity(Intent(context, AssistantActivity::class.java)) },
+            )
+            item(
+                title = context.getString(R.string.system_local_admin),
+                summary = context.getString(R.string.system_local_admin_summary),
+                onClick = {
+                    localAdmin = ActionState.Idle
+                    scope.launch {
+                        // The routes mock before the login activity runs its first request.
+                        LocalAdminController.activate()
+                        launchLocalAdmin(context, daemonConnected)?.let { localAdmin = ActionState.Failed(it) }
+                    }
+                },
             )
             switchItem(
                 title = context.getString(R.string.system_block_telemetry),
@@ -170,6 +193,27 @@ internal fun SystemScreen(config: ConfigViewModel, onManagedApps: () -> Unit, on
                 onClick = { showUninstall = true },
             )
         }
+    }
+}
+
+/** Opens the OEM admin login through the daemon when it is connected, else from the App; null on success. */
+private suspend fun launchLocalAdmin(context: Context, daemonConnected: Boolean): RpcError? {
+    var daemonFailure: String? = null
+    if (daemonConnected) {
+        try {
+            SystemdConnection.call(Methods.SystemdStartActivity, StartActivityParams(Endpoints.MDM_ADMIN_LOGIN_ACTIVITY))
+            return null
+        } catch (failure: RpcException) {
+            daemonFailure = failure.describe()
+        }
+    }
+    val component = checkNotNull(ComponentName.unflattenFromString(Endpoints.MDM_ADMIN_LOGIN_ACTIVITY))
+    return try {
+        context.startActivity(Intent().setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        null
+    } catch (failure: RuntimeException) {
+        val reason = listOfNotNull(daemonFailure, failure.describe()).joinToString("; ")
+        RpcError(ErrorCode.UNAVAILABLE, context.getString(R.string.system_local_admin_failed, reason))
     }
 }
 

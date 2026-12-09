@@ -134,6 +134,7 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
   - “最小宽度”（Daemon 已连接且有基准时显示）：当前百分比 + 滑块，70%–150%，步进 5%，100% 是设备默认值；最小宽度与密度成反比，目标密度 = 基准密度 × 100 / 百分比。当前值直接由系统密度算出，App 只保存基准 `AppState.displayBaseDensity`。
     - 基准由 teksystemd 测量：每次安装 tekit 之前（tekboot 与自更新）执行等同 `wm density reset` 的重置，读出密度，再恢复原来的覆盖值。结果留在该进程内存里，App 连上后用 `systemd.displayBaseline` 取走保存；App 从未存过基准时让 teksystemd 当场测量。
     - 松手后调 `systemd.displayTry` 试用新密度，弹出 10 秒倒计时对话框：“确认”（`systemd.displayConfirm`）保留，点空白处或返回键（`systemd.displayCancel`）立即恢复，超时自动恢复。试用与超时归 teksystemd（`DisplayDensity`），App 界面不可用或进程退出时也会恢复；倒计时只是显示。保留的值由系统窗口管理器持久化，等于设备默认密度时清除覆盖。
+  - “打开本机管理”（说明：登录验证在本机完成，首次验证通过或 5 分钟后恢复转发）：不依赖 Daemon。先调 `LocalAdminController.activate()` 让 `sendMessageV3`、`checkCodeV3` 本地返回成功并开始 5 分钟计时，再启动 OEM 管理端 `com.iflytek.mdmadmin.ui.LoginActivity`：Daemon 已连接时经 `systemd.startActivity`，未连接或失败时由 App 直接 `startActivity`；两者都失败时在页面顶部显示错误。`checkCodeV3` 被响应或计时结束后路由恢复透传。
   - “助手”：打开 `AssistantActivity`（最近任务与应用抽屉）。
   - “屏蔽遥测”开关：保存为 `AppConfig.blockTelemetry`（默认 `true`）。开启时 MITM 对违规记录（`insertViolationRecord`、`uploadViolationV4`）与 dcp 上传（`dcp-upload/upload`）直接空成功，不发往服务器。
   - “使用本地策略”开关：保存为 `AppConfig.useLocalPolicy`（默认 `true`）。开启时 MITM 用 `assets/mock` 的固定响应替换服务器的策略与网址名单；开关打开时其下缩进显示 5 个子开关，保存为 `AppConfig.localPolicy` 的同名字段（默认 `true`）：教师管控数据（`teaManage`）、用户策略（`userStrategy`）、设备策略（`devStrategy`）、网址黑白名单（`wobSite`）、应用网址名单（`appSite`）。关闭的接口不匹配路由，请求直接发往服务器；切换后即时生效（MITM 每次请求重读配置）。

@@ -29,6 +29,9 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         on(Methods.SystemdDeployComplete) { lease("confirming the deployment") { runtime.deploy.complete() } }
         on(Methods.SystemdDeployFail) { params -> lease("failing the deployment") { runtime.deploy.reject(params.detail) } }
         on(Methods.SystemdReboot) { lease("rebooting") { runtime.system.reboot() } }
+        on(Methods.SystemdStartActivity) {
+            lease("starting an activity") { runtime.system.startActivity(it.component) }
+        }
         on(Methods.SystemdSetPolicy) { lease("applying the device policy") { runtime.ensure.setPolicy(it) } }
         on(Methods.SystemdMdmRemove) {
             lease("removing an MDM row") { runtime.ownedApps.forget(it.packageName) }
