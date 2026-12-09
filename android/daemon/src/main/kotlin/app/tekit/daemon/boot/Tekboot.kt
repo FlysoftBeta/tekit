@@ -130,7 +130,7 @@ internal class Tekboot(
         advance(DeployPhase.APP_INSTALLED)
 
         try {
-            runtime.permissions.repair()
+            runtime.ensure.repair()
         } catch (failure: RpcException) {
             Log.w(TAG, "could not repair the permissions before starting the App: ${failure.describe()}")
         }

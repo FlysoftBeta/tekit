@@ -109,7 +109,7 @@ App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单�
 
 - 冷启动时权限页要求四项全绿才进入主界面：无障碍服务、AppOps `ACTIVATE_VPN`、always-on VPN 包、lockdown。
 - 进入主界面后运行状态由状态页表达：运行状态卡为工作中 / 状态异常（权限缺失、Daemon 未连接、rootd 缺失、VPN Failed/Stopped）；异常时只为出问题的部分追加系统权限、激活 Daemon、VPN 卡片。
-- teksystemd 的 `PermissionGuard` 每 10 秒轮询并补齐四项权限，并在 `icon_blacklist` 里保持 `vpn` 以隐藏状态栏 VPN 图标；未解锁时不做修复。App 被 force-stop 后无障碍服务会被系统移除，轮询在下一次检查时恢复（≤10 秒）。guard 不使用 `registerReceiver`：teksystemd 的 system Context 不是经 AMS 注册的应用进程，Android 9 上注册接收器会抛 `SecurityException`。
+- teksystemd 的 `EnsureEngine`（`daemon/core/ensure/`）每 10 秒依次运行一组 `Ensurer`，各自读取设备状态并补齐缺失项：无障碍服务、AppOps `ACTIVATE_VPN`、always-on VPN 与 lockdown（这四项是权限门禁，`systemd.permissions` 的 `PermissionSnapshot` 只报告它们）、`icon_blacklist` 里的 `vpn`（隐藏状态栏 VPN 图标）、`assistant` 与 USB 调试。App 在连接后与配置变化时调 `systemd.setPolicy` 推送 `DevicePolicy`（目前只有 `usbDebugging`），引擎立即执行一轮；App 推送策略前，跟随策略的 USB 调试不被处理。每个写操作都持有同一把互斥锁，`stop()` 等待在途写入，停止后的引擎只报告；未解锁或 App 未安装时不做修复；单个 Ensurer 失败只记录，不影响其余。卸载时 `restore` 以相反顺序撤销各 Ensurer 保留的状态。App 被 force-stop 后无障碍服务会被系统移除，轮询在下一次检查时恢复（≤10 秒）。引擎不使用 `registerReceiver`：teksystemd 的 system Context 不是经 AMS 注册的应用进程，Android 9 上注册接收器会抛 `SecurityException`。
 - directBootAware 组件在解锁前不执行激活/VPN/守卫流程。App 的两条后台轨道都在 `TekitApplication.onCreate`（任何后台入口创建进程都会经过它）武装，各自等 `ACTION_USER_UNLOCKED`：VPN 不受激活门禁，解锁后每次后台拉起都尝试 `startVpnIfReady`（前置不满足即空操作）；teksystemd 激活由 `ActivationMonitor` 事件驱动、仅在六门禁齐备时驱动一次，且本进程连过 daemon 后不自动重拉（见 [激活链路](assistant.md#app-侧自动激活策略)）。
 - 用户进入主界面后不暴露 VPN/always-on 等内部状态的编辑入口。
 

@@ -1,4 +1,4 @@
-package app.tekit.daemon.core
+package app.tekit.daemon.core.ensure
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -7,21 +7,21 @@ import org.junit.Test
 class VpnIconBlacklistTest {
     @Test
     fun unsetSettingKeepsTheSystemUiDefaults() {
-        assertEquals("rotate,headset,vpn", PermissionGuard.hideVpnIcon(null))
+        assertEquals("rotate,headset,vpn", VpnIconEnsurer.hideVpnIcon(null))
     }
 
     @Test
     fun existingEntriesArePreserved() {
-        assertEquals("rotate,volume,vpn", PermissionGuard.hideVpnIcon("rotate, volume,"))
+        assertEquals("rotate,volume,vpn", VpnIconEnsurer.hideVpnIcon("rotate, volume,"))
     }
 
     @Test
     fun emptySettingOnlyHidesTheVpnIcon() {
-        assertEquals("vpn", PermissionGuard.hideVpnIcon(""))
+        assertEquals("vpn", VpnIconEnsurer.hideVpnIcon(""))
     }
 
     @Test
     fun alreadyHiddenNeedsNoWrite() {
-        assertNull(PermissionGuard.hideVpnIcon("rotate,vpn,headset"))
+        assertNull(VpnIconEnsurer.hideVpnIcon("rotate,vpn,headset"))
     }
 }

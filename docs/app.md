@@ -127,7 +127,7 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
 - **应用**
   - “受管理的应用”（说明：将应用强行移入或移除 tekit 应用列表）：打开详情页，列出已安装的非系统应用与已受管理的应用（不含 tekit 自身），受管理的排在前面。勾选经 `ManagedApps.setManaged` 串行执行：移入时加入 `managedApps` 与 `mdmScope`，移除时从 `managedApps`、`mdmScope` 与 `installClaims` 删除；不写、不删 OEM MDM 行，行由启动 reconcile 按新的归属处理。用于跨大版本升级或 tekit 状态损坏后，让应用列表与设备实际重新一致。
 - **高级系统设置**
-  - “USB 调试”开关：保存为 `AppConfig.usbDebugging`，不依赖 Daemon。App 在 daemon 连接后与开关变化时调 `systemd.setUsbDebugging`，由 teksystemd 把 MDM 的 helper 设备策略与 `adb_enabled` 对齐；设备侧行为见 [MDM](mdm.md#usb-调试adb)。
+  - “USB 调试”开关：保存为 `AppConfig.usbDebugging`，不依赖 Daemon。App 在 daemon 连接后与开关变化时经 `systemd.setPolicy` 推送 `DevicePolicy`，由 teksystemd 把 MDM 的 helper 设备策略与 `adb_enabled` 对齐；设备侧行为见 [MDM](mdm.md#usb-调试adb)。
   - “最小宽度”（Daemon 已连接且有基准时显示）：当前百分比 + 滑块，70%–150%，步进 5%，100% 是设备默认值；最小宽度与密度成反比，目标密度 = 基准密度 × 100 / 百分比。当前值直接由系统密度算出，App 只保存基准 `AppState.displayBaseDensity`。
     - 基准由 teksystemd 测量：每次安装 tekit 之前（tekboot 与自更新）执行等同 `wm density reset` 的重置，读出密度，再恢复原来的覆盖值。结果留在该进程内存里，App 连上后用 `systemd.displayBaseline` 取走保存；App 从未存过基准时让 teksystemd 当场测量。
     - 松手后调 `systemd.displayTry` 试用新密度，弹出 10 秒倒计时对话框：“确认”（`systemd.displayConfirm`）保留，点空白处或返回键（`systemd.displayCancel`）立即恢复，超时自动恢复。试用与超时归 teksystemd（`DisplayDensity`），App 界面不可用或进程退出时也会恢复；倒计时只是显示。保留的值由系统窗口管理器持久化，等于设备默认密度时清除覆盖。
@@ -205,7 +205,7 @@ Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载
     ]
   }
   ```
-- `config.usbDebugging` 是 USB 调试开关，version 3 升级时补 `false`；开关本身由 App 持久化，设备侧由 `systemd.setUsbDebugging` 对齐（见 [系统页](#系统页)）。
+- `config.usbDebugging` 是 USB 调试开关，version 3 升级时补 `false`；开关本身由 App 持久化，设备侧由 `systemd.setPolicy` 对齐（见 [系统页](#系统页)）。
 - `config.autoActivation` 是“允许自动激活”，version 6 升级时补 `true`。
 - `config.findProcess` 是“获取请求来源”，version 7 升级时补 `false`。
 - `config.mocks` 每个字段对应一个 `MockEndpoint`，默认 `true`；version 8 升级只改版本号，缺失的字段按默认值解码为 `true`。

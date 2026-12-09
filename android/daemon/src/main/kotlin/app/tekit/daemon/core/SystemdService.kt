@@ -29,7 +29,7 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         on(Methods.SystemdDeployComplete) { lease("confirming the deployment") { runtime.deploy.complete() } }
         on(Methods.SystemdDeployFail) { params -> lease("failing the deployment") { runtime.deploy.reject(params.detail) } }
         on(Methods.SystemdReboot) { lease("rebooting") { runtime.system.reboot() } }
-        on(Methods.SystemdSetUsbDebugging) { lease("setting USB debugging") { UsbDebugging.ensure(it.enabled) } }
+        on(Methods.SystemdSetPolicy) { lease("applying the device policy") { runtime.ensure.setPolicy(it) } }
         on(Methods.SystemdMdmRemove) {
             lease("removing an MDM row") { runtime.ownedApps.forget(it.packageName) }
         }
@@ -57,8 +57,8 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         on(Methods.SystemdDisplayConfirm) { lease("confirming the display density") { runtime.display.confirm() } }
         on(Methods.SystemdDisplayCancel) { lease("restoring the display density") { runtime.display.cancel() } }
         on(Methods.SystemdIflyLogin) { IflyLogin.read() }
-        on(Methods.SystemdPermissions) { runtime.snapshotPermissions() }
-        on(Methods.SystemdRepairPermissions) { lease("repairing permissions") { runtime.repairPermissions() } }
+        on(Methods.SystemdPermissions) { runtime.ensure.snapshot() }
+        on(Methods.SystemdRepairPermissions) { lease("repairing permissions") { runtime.ensure.repair() } }
         on(Methods.SystemdTeardown) { runtime.teardown.run(it) }
         on(Methods.SystemdStop) { runtime.teardown.stopDaemon() }
         on(Methods.SystemdUpdateBegin) { lease("receiving a self-update") { runtime.updater.begin(it) } }

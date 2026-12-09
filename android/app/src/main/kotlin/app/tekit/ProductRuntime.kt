@@ -9,7 +9,7 @@ import app.tekit.protocol.DisplayBaselineParams
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
-import app.tekit.protocol.SetUsbDebuggingParams
+import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.WireJson
 import app.tekit.protocol.describe
 import app.tekit.protocol.transient
@@ -62,7 +62,7 @@ object ProductRuntime {
     private var started = false
 
     /** Work done on every connect; each step is retried while the daemon is not ready. */
-    private enum class ConnectTask { CONFIG, USB_DEBUGGING, DISPLAY_BASELINE }
+    private enum class ConnectTask { CONFIG, POLICY, DISPLAY_BASELINE }
 
     /** Once-per-process work that needs the daemon; a task leaves the set once it is settled. */
     private enum class StartupTask { HANDOVER, RECONCILE }
@@ -101,7 +101,7 @@ object ProductRuntime {
     /**
      * Runs for every teksystemd instance and is cancelled by the next disconnect or the next
      * instance, which starts it over (the new instance has not seen the connect work): adopts the deployment
-     * configuration if there is none, re-asserts USB debugging, adopts the display baseline and
+     * configuration if there is none, pushes the device policy, adopts the display baseline and
      * runs the pending startup tasks, retrying each until it is settled.
      */
     private suspend fun onConnected() {
@@ -110,8 +110,8 @@ object ProductRuntime {
             for (task in pendingConnect.toList()) {
                 val settled = when (task) {
                     ConnectTask.CONFIG -> mutableState.value?.config != null || adoptDeploymentConfig()
-                    // USB debugging follows the configuration, so it waits for the adoption.
-                    ConnectTask.USB_DEBUGGING -> ConnectTask.CONFIG !in pendingConnect && ensureUsbDebugging()
+                    // The device policy follows the configuration, so it waits for the adoption.
+                    ConnectTask.POLICY -> ConnectTask.CONFIG !in pendingConnect && ensurePolicy()
                     ConnectTask.DISPLAY_BASELINE -> adoptDisplayBaseline()
                 }
                 if (settled) pendingConnect.remove(task)
@@ -130,26 +130,28 @@ object ProductRuntime {
     suspend fun updateConfig(config: AppConfig) {
         val previous = mutableState.value?.config
         update { it.copy(config = config) }
-        if (previous?.usbDebugging != config.usbDebugging) {
-            ensureUsbDebugging()
+        if (previous?.let(::devicePolicy) != devicePolicy(config)) {
+            ensurePolicy()
         }
     }
 
     /**
-     * Re-asserts the USB-debugging state teksystemd should hold, from the App's configuration. Runs
-     * on every connect and whenever the toggle changes. Returns false while the daemon is not ready,
-     * so the connect loop retries; nothing to do until the configuration exists.
+     * Pushes the device policy teksystemd should hold, derived from the App's configuration. Runs
+     * on every connect and whenever a policy field changes. Returns false while the daemon is not
+     * ready, so the connect loop retries; nothing to do until the configuration exists.
      */
-    private suspend fun ensureUsbDebugging(): Boolean {
-        val enabled = mutableState.value?.config?.usbDebugging ?: return true
+    private suspend fun ensurePolicy(): Boolean {
+        val policy = mutableState.value?.config?.let(::devicePolicy) ?: return true
         return try {
-            SystemdConnection.call(Methods.SystemdSetUsbDebugging, SetUsbDebuggingParams(enabled))
+            SystemdConnection.call(Methods.SystemdSetPolicy, policy)
             true
         } catch (failure: RpcException) {
-            Log.w(TAG, "Could not ensure USB debugging = $enabled", failure)
+            Log.w(TAG, "Could not push the device policy $policy", failure)
             !failure.code.transient
         }
     }
+
+    private fun devicePolicy(config: AppConfig) = DevicePolicy(usbDebugging = config.usbDebugging)
 
     /**
      * Stores the density teksystemd measured before the last install, or has it measured now when

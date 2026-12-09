@@ -56,8 +56,7 @@ object Methods {
      * helper device policy in the OEM mdmservice so the MDM allows USB and adb, then sets
      * `adb_enabled`. Called at startup and on change; idempotent.
      */
-    val SystemdSetUsbDebugging =
-        Method("systemd.setUsbDebugging", SetUsbDebuggingParams.serializer(), Unit.serializer())
+    val SystemdSetPolicy = Method("systemd.setPolicy", DevicePolicy.serializer(), Unit.serializer())
 
     /** Deletes one package's row from both databases (the single-package part of applydelta). */
     val SystemdMdmRemove = Method("systemd.mdmRemove", PackageParams.serializer(), Unit.serializer())
@@ -174,7 +173,7 @@ enum class TeardownStep {
     @SerialName("mdm_policy") MDM_POLICY,
 
     /**
-     * Stops the permission guard and restores the system settings it kept: the assistant, the
+     * Stops the ensure engine and restores the system settings it kept: the assistant, the
      * status-bar VPN icon, always-on VPN and lockdown, the accessibility service, the display
      * density override and `adb_enabled`.
      */
@@ -203,9 +202,6 @@ data class TeardownResult(
     /** Empty when every step ran; the deferred steps then follow the reply. */
     val failures: List<TeardownFailure>,
 )
-
-/** The App's USB-debugging toggle; the daemon converges the MDM policy and `adb_enabled` to it. */
-@Serializable data class SetUsbDebuggingParams(val enabled: Boolean)
 
 @Serializable data class TaskParams(val taskId: Int)
 

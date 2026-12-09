@@ -312,6 +312,10 @@ data class MockToggles(
     val dcpUpload: Boolean = true,
 )
 
+/** The subset of the App configuration teksystemd ensures on the device; pushed by the App on connect and on change. */
+@Serializable
+data class DevicePolicy(val usbDebugging: Boolean = false)
+
 /**
  * App-side configuration; missing fields use these defaults. The MITM certificate and the MDM
  * download location are compiled into the App and daemon build, not carried here.

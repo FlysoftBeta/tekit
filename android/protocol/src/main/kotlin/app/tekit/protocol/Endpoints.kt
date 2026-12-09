@@ -196,7 +196,7 @@ object Endpoints {
     const val CMD_SERVICE_ENABLED = "enable"
 
     /**
-     * `Settings.Secure`/`Settings.Global` keys: always-on VPN and lockdown (permission guard), and
+     * `Settings.Secure`/`Settings.Global` keys: always-on VPN and lockdown (ensure engine), and
      * `adb_enabled` (USB-debugging ensure).
      */
     const val SETTING_ALWAYS_ON_VPN_APP = "always_on_vpn_app"

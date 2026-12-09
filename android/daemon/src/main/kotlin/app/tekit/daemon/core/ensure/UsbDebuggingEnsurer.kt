@@ -1,4 +1,4 @@
-package app.tekit.daemon.core
+package app.tekit.daemon.core.ensure
 
 import android.app.ContentProviderHolder
 import android.app.IActivityManager
@@ -12,6 +12,8 @@ import android.os.Process
 import android.os.RemoteException
 import android.os.ServiceManager
 import android.util.Log
+import app.tekit.daemon.core.SettingsSecure
+import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
@@ -21,7 +23,7 @@ import java.lang.reflect.Method
 import kotlinx.coroutines.delay
 
 /**
- * USB-debugging (adb) enforcement through the OEM mdmservice.
+ * Keeps USB debugging (adb) at [DevicePolicy.usbDebugging] through the OEM mdmservice.
  *
  * The policy part makes the MDM allow USB and adb: tekit keeps one helper-policy row
  * ([Endpoints.MDM_USB_DEBUG_DEVICE_POLICY], type [Endpoints.MDM_HELPER_POLICY_TYPE]) in mdmservice's
@@ -35,8 +37,31 @@ import kotlinx.coroutines.delay
  * The provider is reached through the external-provider handle, the same mechanism [IflyLogin] uses;
  * the system Context from `ActivityThread.systemMain()` has no ContentResolver.
  */
-internal object UsbDebugging {
-    suspend fun ensure(enabled: Boolean) {
+internal class UsbDebuggingEnsurer : Ensurer {
+    override val id = "usb-debugging"
+    override val requiresPolicy = true
+
+    /** The value last brought to the device; guarded by the engine's write mutex. */
+    private var settled: Boolean? = null
+
+    override suspend fun apply(desired: DevicePolicy) {
+        val enabled = desired.usbDebugging
+        // Re-asserting the helper policy notifies the MDM observer, so a state that already holds is left alone.
+        if (settled == enabled && adbEnabled() == enabled) return
+        ensure(enabled)
+        settled = enabled
+    }
+
+    override suspend fun restore(desired: DevicePolicy) {
+        // The helper-policy row is removed by the teardown MDM_POLICY step (removeUsbPolicy); restore
+        // here only undoes the setting this ensurer keeps live.
+        settled = null
+        setAdb(false)
+    }
+
+    private fun adbEnabled(): Boolean = SettingsSecure.getGlobal(Endpoints.SETTING_ADB_ENABLED) == "1"
+
+    private suspend fun ensure(enabled: Boolean) {
         withProvider { provider ->
             if (enabled) {
                 assertPolicy(provider)
@@ -52,7 +77,7 @@ internal object UsbDebugging {
         withProvider { provider -> removePolicy(provider) }
     }
 
-    suspend fun setAdb(enabled: Boolean) {
+    private suspend fun setAdb(enabled: Boolean) {
         // The MDM applies the policy asynchronously after the provider write, and while its
         // debugging restriction is still in place SettingsProvider refuses `adb_enabled=1`.
         // Re-assert until the value sticks; a later ensure retries if it does not.
@@ -239,18 +264,20 @@ internal object UsbDebugging {
             ?: throw RpcException(ErrorCode.INTERNAL, "the calling identity is null")
     }
 
-    private val uri: Uri = Uri.parse(Endpoints.MDM_POLICY_HELPER_URI)
-    private val selectionArgs = arrayOf(Endpoints.MDM_USB_DEBUG_DEVICE_POLICY)
-    private const val AUTHORITY = Endpoints.MDM_POLICY_HELPER_AUTHORITY
-    private const val CALLING_PACKAGE = "android"
-    private const val ATTRIBUTION_SOURCE_CLASS = "android.content.AttributionSource"
-    private const val ATTRIBUTION_SOURCE_BUILDER_CLASS = "android.content.AttributionSource\$Builder"
-    private const val QUERY_ARG_SQL_SELECTION = "android:query-arg-sql-selection"
-    private const val QUERY_ARG_SQL_SELECTION_ARGS = "android:query-arg-sql-selection-args"
-    private const val SELECTION = "${Endpoints.MDM_POLICY_DEVICE_COLUMN}=?"
-    private const val ACQUIRE_TIMEOUT_MS = 2_000L
-    private const val RETRY_MS = 200L
-    private const val SETTLE_TIMEOUT_MS = 2_000L
-    private const val SETTLE_RETRY_MS = 200L
-    private const val TAG = "teksystemd-usbdebug"
+    private companion object {
+        private val uri: Uri = Uri.parse(Endpoints.MDM_POLICY_HELPER_URI)
+        private val selectionArgs = arrayOf(Endpoints.MDM_USB_DEBUG_DEVICE_POLICY)
+        private const val AUTHORITY = Endpoints.MDM_POLICY_HELPER_AUTHORITY
+        private const val CALLING_PACKAGE = "android"
+        private const val ATTRIBUTION_SOURCE_CLASS = "android.content.AttributionSource"
+        private const val ATTRIBUTION_SOURCE_BUILDER_CLASS = "android.content.AttributionSource\$Builder"
+        private const val QUERY_ARG_SQL_SELECTION = "android:query-arg-sql-selection"
+        private const val QUERY_ARG_SQL_SELECTION_ARGS = "android:query-arg-sql-selection-args"
+        private const val SELECTION = "${Endpoints.MDM_POLICY_DEVICE_COLUMN}=?"
+        private const val ACQUIRE_TIMEOUT_MS = 2_000L
+        private const val RETRY_MS = 200L
+        private const val SETTLE_TIMEOUT_MS = 2_000L
+        private const val SETTLE_RETRY_MS = 200L
+        private const val TAG = "teksystemd-usbdebug"
+    }
 }

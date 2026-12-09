@@ -2,6 +2,7 @@ package app.tekit.daemon.core
 
 import android.util.Log
 import app.tekit.daemon.common.DaemonEnv
+import app.tekit.daemon.core.ensure.EnsureEngine
 import app.tekit.protocol.DeployStatus
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
@@ -9,16 +10,13 @@ import app.tekit.protocol.Handlers
 import app.tekit.protocol.RootdStatus
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.SystemdStatus
-import app.tekit.protocol.describe
 import kotlin.time.Duration
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Everything both teksystemd entrypoints share: the rootd link, the MDM helpers, the deployment
- * store, the permission guard, the application list sync, the updater and the App bridge. tekboot
+ * store, the ensure engine, the application list sync, the updater and the App bridge. tekboot
  * builds the same runtime and only adds the deployment state machine on top of it.
  */
 internal class SystemdRuntime(
@@ -31,12 +29,12 @@ internal class SystemdRuntime(
     private val helpers = HelperClient(rootd)
     val ownedApps = OwnedAppStore(helpers)
     val deploy = DeployStore(files)
-    val permissions = PermissionGuard(scope, system)
+    val ensure = EnsureEngine(scope, system)
     val appList = AppListSync(ownedApps, system, lifecycle)
     val installer = OemInstaller(system)
     val display = DisplayDensity(scope)
     val updater = Updater(scope, files, rootd, system, installer, ownedApps, display, lifecycle)
-    val teardown = Teardown(system, permissions, ownedApps, display, rootd, updater, lifecycle)
+    val teardown = Teardown(system, ensure, ownedApps, display, rootd, updater, lifecycle)
     private val handlers = Handlers { method, failure ->
         Log.e(TAG, "unexpected failure in $method", failure)
     }
@@ -47,17 +45,17 @@ internal class SystemdRuntime(
         lifecycle.onHandover(
             SystemdLifecycle.HandoverHooks(
                 prepare = {
-                    permissions.stop()
+                    ensure.stop()
                     rootd.suspendLink()
                 },
                 recover = {
                     rootd.resumeLink()
                     bridge.reattach()
-                    permissions.start()
+                    ensure.start()
                 },
             ),
         )
-        lifecycle.onExit("permission guard") { permissions.stop() }
+        lifecycle.onExit("ensure engine") { ensure.stop() }
         lifecycle.onExit("display density trial") { display.cancel() }
         lifecycle.onExit("update upload") { updater.abandonUpload() }
     }
@@ -72,14 +70,7 @@ internal class SystemdRuntime(
             updater.start()
         }
         bridge.start()
-        permissions.start()
-        scope.launch(Dispatchers.IO) {
-            try {
-                system.putSecureString("assistant", Endpoints.ASSISTANT_COMPONENT)
-            } catch (failure: RpcException) {
-                Log.w(TAG, "could not set the assistant component: ${failure.describe()}")
-            }
-        }
+        ensure.start()
     }
 
     suspend fun status(): SystemdStatus = SystemdStatus(
@@ -92,10 +83,6 @@ internal class SystemdRuntime(
 
     suspend fun deployStatus(): DeployStatus =
         deploy.read()?.status ?: throw RpcException(ErrorCode.NOT_FOUND, "there is no deployment record")
-
-    suspend fun snapshotPermissions() = permissions.snapshot()
-
-    suspend fun repairPermissions() = permissions.repair()
 
     /**
      * Waits for the App to confirm or reject the handover; false means the timeout elapsed and it

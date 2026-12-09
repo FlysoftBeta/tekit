@@ -2,6 +2,7 @@ package app.tekit.daemon.core
 
 import android.util.Log
 import app.tekit.daemon.common.Framework
+import app.tekit.daemon.core.ensure.EnsureEngine
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
@@ -25,7 +26,7 @@ import app.tekit.protocol.describe
  */
 internal class Teardown(
     private val system: SystemContext,
-    private val permissions: PermissionGuard,
+    private val ensure: EnsureEngine,
     private val ownedApps: OwnedAppStore,
     private val display: DisplayDensity,
     private val rootd: RootdLink,
@@ -38,10 +39,10 @@ internal class Teardown(
         val failures = mutableListOf<TeardownFailure>()
         try {
             updater.abandonUpload()
-            permissions.stop()
+            ensure.stop()
             failures += runImmediate(steps, params)
         } catch (failure: Throwable) {
-            permissions.start()
+            ensure.start()
             exclusive.release()
             throw failure
         }
@@ -50,7 +51,7 @@ internal class Teardown(
             exclusive.exitAfterReply { finish(deferred) }
         } else {
             // tekit stays installed, so it keeps its permissions until the App retries.
-            permissions.start()
+            ensure.start()
             exclusive.release()
         }
         return TeardownResult(failures)
@@ -87,7 +88,7 @@ internal class Teardown(
             TeardownStep.UNINSTALL_APPS -> params.managedApps.forEach { uninstall(it) }
             TeardownStep.MDM_DATABASES -> ownedApps.clear(params.mdmPackages)
             TeardownStep.MDM_POLICY -> {
-                UsbDebugging.removePolicy()
+                ensure.removeUsbPolicy()
                 system.removeInstallWhitelisted(params.mdmPackages + Endpoints.APP_PACKAGE)
             }
             TeardownStep.SYSTEM -> restoreSystem()
@@ -97,12 +98,8 @@ internal class Teardown(
     }
 
     private suspend fun restoreSystem() {
-        permissions.restore()
-        if (system.secureString(SETTING_ASSISTANT) == Endpoints.ASSISTANT_COMPONENT) {
-            system.clearSecureString(SETTING_ASSISTANT)
-        }
+        ensure.restore()
         display.reset()
-        UsbDebugging.setAdb(false)
     }
 
     /** Uninstalls [packageName]; one that is already gone counts as done. */
@@ -154,8 +151,6 @@ internal class Teardown(
                 Log.e(TAG, "could not stop tekrootd: ${failure.describe()}", failure)
             }
         }
-
-        private const val SETTING_ASSISTANT = "assistant"
 
         private val DEFERRED = listOf(TeardownStep.DAEMON_DATA, TeardownStep.UNINSTALL_SELF)
         private val IMMEDIATE = TeardownStep.entries - DEFERRED.toSet()
