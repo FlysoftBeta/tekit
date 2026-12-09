@@ -26,7 +26,9 @@ installer 只读 `data/config/installer.json`：
 ```json
 {
   "appConfig": {
-    "mocks": { "teaManage": true, "userStrategy": true },
+    "localPolicy": { "teaManage": true, "userStrategy": true },
+    "allowBluetooth": false,
+    "alwaysRunApps": [],
     "findProcess": false
   }
 }

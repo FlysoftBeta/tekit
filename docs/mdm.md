@@ -106,6 +106,10 @@ extras    = isOnlyWhiteList=true, syncApplist=1, serviceSyncWhiteUrl=true
 
 `UsbStatusReceiver` 在 USB 状态变化时按合并后的策略判断违规：`19:0` 而 adb 实际开着上报 type `"2"`，`3:0` 而 USB 实际可用上报 type `"1"`。tekit 的行把两个键都置 1，所以策略被应用后两种上报都不会发生；合并器还没重算时仍按旧值判断，这也是写入必须经 provider 的原因。
 
+## 其他由 EnsureEngine 保持的设置
+
+`DevicePolicy` 的另外几项由同一个 `EnsureEngine` 保持，不经过 OEM MDM 的 helper 策略：文件应用（`com.android.documentsui` 的启用状态）、`Settings.System` `show_navigationbar`、`no_bluetooth`/`no_config_bluetooth` 用户限制与 `Settings.Global` `persistent_app_white_list`。写入都发生在 teksystemd（uid 1000）内，细节见 [架构](architecture.md)；MDM 若重新施加它们，下一轮 ensure（≤10 秒）再对齐。
+
 ## 应用列表刷新（App 按钮）
 
 1. App 调 `systemd.iflyLogin` 拉取登录态；teksystemd 现场读取 OEM 登录 provider（`userInfo.id`、`classInfo[0]` 的 `schoolId/id`）。没有有效登录态时无法构造请求，按钮直接显示错误。

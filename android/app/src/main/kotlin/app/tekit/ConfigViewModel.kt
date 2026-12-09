@@ -48,6 +48,10 @@ internal data class ConfigUiState(
     val useLocalPolicy: Boolean = true,
     val localPolicy: LocalPolicyRoutes = LocalPolicyRoutes(),
     val usbDebugging: Boolean = false,
+    val allowDocumentsUi: Boolean = false,
+    val allowStatusBarExpand: Boolean = false,
+    val allowBluetooth: Boolean = false,
+    val alwaysRunApps: List<String> = emptyList(),
     val autoActivation: Boolean = true,
     val findProcess: Boolean = false,
     /** A change is not persisted yet; blocks reloading the configuration under the user's edits. */
@@ -57,7 +61,7 @@ internal data class ConfigUiState(
 
 /**
  * Edits the App configuration shown on the system tab: telemetry blocking, local policy, the
- * process lookup, USB debugging and auto activation. Every change is persisted
+ * process lookup, the device-capability switches, the always-run apps and auto activation. Every change is persisted
  * automatically; rapid changes are coalesced into one write.
  */
 internal class ConfigViewModel(application: Application) : AndroidViewModel(application) {
@@ -85,6 +89,10 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
             useLocalPolicy = config?.useLocalPolicy ?: defaults.useLocalPolicy,
             localPolicy = config?.localPolicy ?: defaults.localPolicy,
             usbDebugging = config?.usbDebugging ?: defaults.usbDebugging,
+            allowDocumentsUi = config?.allowDocumentsUi ?: defaults.allowDocumentsUi,
+            allowStatusBarExpand = config?.allowStatusBarExpand ?: defaults.allowStatusBarExpand,
+            allowBluetooth = config?.allowBluetooth ?: defaults.allowBluetooth,
+            alwaysRunApps = config?.alwaysRunApps ?: defaults.alwaysRunApps,
             autoActivation = config?.autoActivation ?: defaults.autoActivation,
             findProcess = config?.findProcess ?: defaults.findProcess,
         )
@@ -122,6 +130,39 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
         scheduleSave()
     }
 
+    fun setAllowDocumentsUi(enabled: Boolean) {
+        mutableState.update { state ->
+            if (state.allowDocumentsUi == enabled) return@update state
+            state.copy(allowDocumentsUi = enabled, dirty = true, action = ActionState.Idle)
+        }
+        scheduleSave()
+    }
+
+    fun setAllowStatusBarExpand(enabled: Boolean) {
+        mutableState.update { state ->
+            if (state.allowStatusBarExpand == enabled) return@update state
+            state.copy(allowStatusBarExpand = enabled, dirty = true, action = ActionState.Idle)
+        }
+        scheduleSave()
+    }
+
+    fun setAllowBluetooth(enabled: Boolean) {
+        mutableState.update { state ->
+            if (state.allowBluetooth == enabled) return@update state
+            state.copy(allowBluetooth = enabled, dirty = true, action = ActionState.Idle)
+        }
+        scheduleSave()
+    }
+
+    fun setAlwaysRunApp(packageName: String, enabled: Boolean) {
+        mutableState.update { state ->
+            if ((packageName in state.alwaysRunApps) == enabled) return@update state
+            val apps = if (enabled) (state.alwaysRunApps + packageName).sorted() else state.alwaysRunApps - packageName
+            state.copy(alwaysRunApps = apps, dirty = true, action = ActionState.Idle)
+        }
+        scheduleSave()
+    }
+
     fun setAutoActivation(enabled: Boolean) {
         mutableState.update { state ->
             if (state.autoActivation == enabled) return@update state
@@ -153,6 +194,10 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
             useLocalPolicy = snapshot.useLocalPolicy,
             localPolicy = snapshot.localPolicy,
             usbDebugging = snapshot.usbDebugging,
+            allowDocumentsUi = snapshot.allowDocumentsUi,
+            allowStatusBarExpand = snapshot.allowStatusBarExpand,
+            allowBluetooth = snapshot.allowBluetooth,
+            alwaysRunApps = snapshot.alwaysRunApps,
             autoActivation = snapshot.autoActivation,
             findProcess = snapshot.findProcess,
         )
@@ -169,6 +214,10 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
                     current.useLocalPolicy == snapshot.useLocalPolicy &&
                     current.localPolicy == snapshot.localPolicy &&
                     current.usbDebugging == snapshot.usbDebugging &&
+                    current.allowDocumentsUi == snapshot.allowDocumentsUi &&
+                    current.allowStatusBarExpand == snapshot.allowStatusBarExpand &&
+                    current.allowBluetooth == snapshot.allowBluetooth &&
+                    current.alwaysRunApps == snapshot.alwaysRunApps &&
                     current.autoActivation == snapshot.autoActivation &&
                     current.findProcess == snapshot.findProcess
                 if (unchanged) {

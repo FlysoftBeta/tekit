@@ -97,7 +97,7 @@ private enum class Tab(@StringRes val label: Int, @DrawableRes val icon: Int) {
 }
 
 /** Full-screen pages that replace the tabs until the user goes back. */
-private enum class Detail { CONFIG_EDITOR, MANAGED_APPS }
+private enum class Detail { CONFIG_EDITOR, MANAGED_APPS, ALWAYS_RUN_APPS }
 
 /** Dialogs opened from a tab's top bar. */
 private enum class TabDialog { APK }
@@ -194,6 +194,7 @@ private fun TekitApp(
             // Each detail page owns its top bar and back handling.
             Detail.CONFIG_EDITOR -> ConfigEditorScreen(onBack = back, modifier = modifier)
             Detail.MANAGED_APPS -> ManagedAppsScreen(onBack = back, modifier = modifier)
+            Detail.ALWAYS_RUN_APPS -> AlwaysRunAppsScreen(config = config, onBack = back, modifier = modifier)
             null -> {
                 Scaffold(
                     modifier = modifier,
@@ -220,6 +221,7 @@ private fun TekitApp(
                             Tab.SYSTEM -> SystemScreen(
                                 config = config,
                                 onManagedApps = { detail = Detail.MANAGED_APPS },
+                                onAlwaysRunApps = { detail = Detail.ALWAYS_RUN_APPS },
                             )
                         }
                     }

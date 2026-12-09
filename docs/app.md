@@ -125,8 +125,12 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
   - “获取请求来源”开关：保存为 `AppConfig.findProcess`（默认 `false`）。开启后 mihomo 的 PROCESS-NAME 规则能按应用匹配；关闭时内核以 `find-process-mode: off` 运行，不查询连接所属应用。切换后若 VPN 在运行，自动触发一次内核重载。实现见 [网络页](proxy.md#请求来源)。
 - **应用**
   - “受管理的应用”（说明：将应用强行移入或移除 tekit 应用列表）：打开详情页，列出已安装的非系统应用与已受管理的应用（不含 tekit 自身），受管理的排在前面。勾选经 `ManagedApps.setManaged` 串行执行：移入时加入 `managedApps` 与 `mdmScope`，移除时从 `managedApps`、`mdmScope` 与 `installClaims` 删除；不写、不删 OEM MDM 行，行由启动 reconcile 按新的归属处理。用于跨大版本升级或 tekit 状态损坏后，让应用列表与设备实际重新一致。
+  - “始终运行的应用”（说明：从 tekit 管理的应用中选择，保持在系统常驻列表中）：打开详情页，列出已安装的受管理应用，勾选保存为 `AppConfig.alwaysRunApps`；只有受管理的应用可选。应用被卸载或移出受管理集合时，`ManagedApps` 在同一次状态更新里把它从 `alwaysRunApps` 删除。变化经 `systemd.setPolicy` 推送，由 teksystemd 写入 `persistent_app_white_list`（tekit 自身始终在列表中）。
 - **高级系统设置**
   - “USB 调试”开关：保存为 `AppConfig.usbDebugging`，不依赖 Daemon。App 在 daemon 连接后与开关变化时经 `systemd.setPolicy` 推送 `DevicePolicy`，由 teksystemd 把 MDM 的 helper 设备策略与 `adb_enabled` 对齐；设备侧行为见 [MDM](mdm.md#usb-调试adb)。
+  - “允许文件应用”开关：保存为 `AppConfig.allowDocumentsUi`（默认 `false`）。开启时系统文件应用（`com.android.documentsui`）被置为启用，关闭时恢复其默认状态。
+  - “允许展开状态栏”开关：保存为 `AppConfig.allowStatusBarExpand`（默认 `false`）。开启时写 `Settings.System` `show_navigationbar=1`，关闭时清除该项。
+  - “允许蓝牙”开关：保存为 `AppConfig.allowBluetooth`（默认 `false`）。开启时解除 `no_bluetooth` 与 `no_config_bluetooth` 用户限制，关闭时施加。
   - “最小宽度”（Daemon 已连接且有基准时显示）：当前百分比 + 滑块，70%–150%，步进 5%，100% 是设备默认值；最小宽度与密度成反比，目标密度 = 基准密度 × 100 / 百分比。当前值直接由系统密度算出，App 只保存基准 `AppState.displayBaseDensity`。
     - 基准由 teksystemd 测量：每次安装 tekit 之前（tekboot 与自更新）执行等同 `wm density reset` 的重置，读出密度，再恢复原来的覆盖值。结果留在该进程内存里，App 连上后用 `systemd.displayBaseline` 取走保存；App 从未存过基准时让 teksystemd 当场测量。
     - 松手后调 `systemd.displayTry` 试用新密度，弹出 10 秒倒计时对话框：“确认”（`systemd.displayConfirm`）保留，点空白处或返回键（`systemd.displayCancel`）立即恢复，超时自动恢复。试用与超时归 teksystemd（`DisplayDensity`），App 界面不可用或进程退出时也会恢复；倒计时只是显示。保留的值由系统窗口管理器持久化，等于设备默认密度时清除覆盖。
@@ -152,7 +156,7 @@ Daemon 已连接时，方案是 `systemd.teardown` 的六步（按顺序）：
 | `uninstall_apps` | 卸载 `managedApps` 里的应用（未安装的跳过） | — |
 | `mdm_databases` | 两个 MDM 库里删除这些包与 `app.tekit` 的行并取消隐藏 | rootd |
 | `mdm_policy` | 移除 tekit 写入的 USB 调试策略覆盖；从 `install_whitelist` 去掉这些包与 `app.tekit` | — |
-| `system` | 恢复 Android 设置：移除无障碍服务、关闭 always-on lockdown 并清除 always-on 包（仅当它是 tekit）、取消隐藏 VPN 图标、清除 assistant（仅当它是 tekit）、恢复默认最小宽度、关闭 USB 调试 | — |
+| `system` | 恢复 Android 设置：移除无障碍服务、关闭 always-on lockdown 并清除 always-on 包（仅当它是 tekit）、取消隐藏 VPN 图标、清除 assistant（仅当它是 tekit）、恢复默认最小宽度、关闭 USB 调试、文件应用恢复默认状态、清除 `show_navigationbar`、重新施加蓝牙限制、从 `persistent_app_white_list` 去掉 tekit 与 `alwaysRunApps` | — |
 | `daemon_data` | 删除 `/data/local/tmp/tekit` | rootd |
 | `uninstall_self` | 卸载 `app.tekit` | — |
 
@@ -172,10 +176,10 @@ Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载
 
 ## 配置与状态
 
-- 唯一状态文件：device-protected `files/app-state.json`，严格 JSON，version=10：
+- 唯一状态文件：device-protected `files/app-state.json`，严格 JSON，version=11：
   ```json
   {
-    "version": 10,
+    "version": 11,
     "config": {
       "blockTelemetry": true,
       "useLocalPolicy": true,
@@ -187,6 +191,10 @@ Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载
         "appSite": true
       },
       "usbDebugging": false,
+      "allowDocumentsUi": false,
+      "allowStatusBarExpand": false,
+      "allowBluetooth": false,
+      "alwaysRunApps": ["com.example.app"],
       "autoActivation": true,
       "findProcess": false
     },
@@ -200,6 +208,7 @@ Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载
   }
   ```
 - `config.usbDebugging` 是 USB 调试开关，version 3 升级时补 `false`；开关本身由 App 持久化，设备侧由 `systemd.setPolicy` 对齐（见 [系统页](#系统页)）。
+- `config.allowDocumentsUi`、`config.allowStatusBarExpand`、`config.allowBluetooth` 是三个设备能力开关，`config.alwaysRunApps` 是始终运行的应用（受管理应用的子集）；version 11 升级时补 `false`、`false`、`false` 与空数组，设备侧同样由 `systemd.setPolicy` 对齐。
 - `config.autoActivation` 是“允许自动激活”，version 6 升级时补 `true`。
 - `config.findProcess` 是“获取请求来源”，version 7 升级时补 `false`。
 - `config.blockTelemetry`、`config.useLocalPolicy` 与 `config.localPolicy` 是“屏蔽遥测”“使用本地策略”及其 5 个子开关，默认都是 `true`；version 10 升级由旧的 `config.mocks` 换算（见 [升级与迁移契约](upgrade.md)）。其余被拦截的接口（隐藏应用、拒绝应用列表查询、本地管理的验证码接口）不是配置，由 `protocol.MockGroup` 决定。

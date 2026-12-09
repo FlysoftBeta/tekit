@@ -295,7 +295,14 @@ data class LocalPolicyRoutes(
 
 /** The subset of the App configuration teksystemd ensures on the device; pushed by the App on connect and on change. */
 @Serializable
-data class DevicePolicy(val usbDebugging: Boolean = false)
+data class DevicePolicy(
+    val usbDebugging: Boolean = false,
+    val allowDocumentsUi: Boolean = false,
+    val allowStatusBarExpand: Boolean = false,
+    val allowBluetooth: Boolean = false,
+    /** Packages kept in `Settings.Global` `persistent_app_white_list` alongside the App itself. */
+    val alwaysRunApps: List<String> = emptyList(),
+)
 
 /**
  * App-side configuration; missing fields use these defaults. The MITM certificate and the MDM
@@ -311,6 +318,14 @@ data class AppConfig(
     val localPolicy: LocalPolicyRoutes = LocalPolicyRoutes(),
     /** USB debugging (adb) toggle; the App is the source of truth and ensures it via teksystemd. */
     val usbDebugging: Boolean = false,
+    /** Keeps the system file manager (DocumentsUI) enabled; off restores its default state. */
+    val allowDocumentsUi: Boolean = false,
+    /** Lets the status bar expand; off clears the OEM setting that blocks it. */
+    val allowStatusBarExpand: Boolean = false,
+    /** Lifts the Bluetooth user restrictions; off applies them. */
+    val allowBluetooth: Boolean = false,
+    /** Managed apps kept in the system's persistent-app list; the App itself is always kept. */
+    val alwaysRunApps: List<String> = emptyList(),
     /** Lets the App drive the engineering mode on its own while the daemon is not connected. */
     val autoActivation: Boolean = true,
     /**

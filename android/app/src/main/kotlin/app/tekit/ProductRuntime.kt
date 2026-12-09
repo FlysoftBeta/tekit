@@ -128,11 +128,7 @@ object ProductRuntime {
     }
 
     suspend fun updateConfig(config: AppConfig) {
-        val previous = mutableState.value?.config
         update { it.copy(config = config) }
-        if (previous?.let(::devicePolicy) != devicePolicy(config)) {
-            ensurePolicy()
-        }
     }
 
     /**
@@ -151,7 +147,13 @@ object ProductRuntime {
         }
     }
 
-    private fun devicePolicy(config: AppConfig) = DevicePolicy(usbDebugging = config.usbDebugging)
+    private fun devicePolicy(config: AppConfig) = DevicePolicy(
+        usbDebugging = config.usbDebugging,
+        allowDocumentsUi = config.allowDocumentsUi,
+        allowStatusBarExpand = config.allowStatusBarExpand,
+        allowBluetooth = config.allowBluetooth,
+        alwaysRunApps = config.alwaysRunApps,
+    )
 
     /**
      * Stores the density teksystemd measured before the last install, or has it measured now when
@@ -179,11 +181,23 @@ object ProductRuntime {
     /**
      * The one read-modify-write of the App state. Not cancellable: once the file is written, the
      * published state must follow it. The one place a failure to persist the App state becomes an
-     * [RpcException]; the message carries the original.
+     * [RpcException]; the message carries the original. A change of the derived [DevicePolicy] is
+     * pushed to teksystemd right after the write, whichever caller made it.
      */
-    internal suspend fun update(transform: (AppState) -> AppState): AppState =
+    internal suspend fun update(transform: (AppState) -> AppState): AppState {
+        val (previous, updated) = write(transform)
+        val policy = updated.config?.let(::devicePolicy)
+        if (policy != null && previous != policy) {
+            ensurePolicy()
+        }
+        return updated
+    }
+
+    /** The policy derived from the state before the write, and the state written. */
+    private suspend fun write(transform: (AppState) -> AppState): Pair<DevicePolicy?, AppState> =
         withContext(Dispatchers.IO + NonCancellable) {
             writeLock.withLock {
+                val previous = mutableState.value?.config?.let(::devicePolicy)
                 val updated = try {
                     store.update(transform)
                 } catch (failure: IOException) {
@@ -198,7 +212,7 @@ object ProductRuntime {
                     throw RpcException(ErrorCode.IO_ERROR, "could not read the App state: ${failure.describe()}", failure)
                 }
                 mutableState.value = updated
-                updated
+                previous to updated
             }
         }
 
@@ -285,4 +299,10 @@ object ProductRuntime {
             else -> false
         }
     }
+}
+
+/** The state without [removed] in the always-run list; the packages left the managed set. */
+internal fun AppState.withoutAlwaysRun(removed: Collection<String>): AppState {
+    val current = config ?: return this
+    return copy(config = current.copy(alwaysRunApps = current.alwaysRunApps - removed.toSet()))
 }

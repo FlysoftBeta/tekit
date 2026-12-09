@@ -4,7 +4,12 @@ import android.app.AppOpsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.IPackageManager
+import android.content.pm.PackageManager
+import android.os.IUserManager
 import android.os.PowerManager
+import android.os.RemoteException
+import android.os.ServiceManager
 import android.os.UserManager
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
@@ -95,6 +100,79 @@ internal class SystemContext private constructor(val context: Context) {
         if (remaining.size == listed.size) return@synchronized
         val updated = if (remaining.isEmpty()) "" else remaining.joinToString(separator = ";", prefix = ";", postfix = ";")
         SettingsSecure.putGlobal(Endpoints.INSTALL_WHITELIST_KEY, updated)
+    }
+
+    /** Serializes the read-modify-write of the persistent-app list. */
+    private val persistentAppsLock = Any()
+
+    /** Adds the missing [packages] to the OEM persistent-app list; others stay. The list is comma-separated. */
+    fun ensurePersistentApps(packages: Collection<String>) = synchronized(persistentAppsLock) {
+        val current = SettingsSecure.getGlobal(Endpoints.SETTING_PERSISTENT_APP_WHITE_LIST)
+        val merged = mergePersistentApps(current, packages) ?: return@synchronized
+        SettingsSecure.putGlobal(Endpoints.SETTING_PERSISTENT_APP_WHITE_LIST, merged)
+    }
+
+    /** Drops [packages] from the persistent-app list; packages it does not list are ignored. */
+    fun removePersistentApps(packages: Collection<String>) = synchronized(persistentAppsLock) {
+        val current = SettingsSecure.getGlobal(Endpoints.SETTING_PERSISTENT_APP_WHITE_LIST) ?: return@synchronized
+        val remaining = withoutPersistentApps(current, packages) ?: return@synchronized
+        SettingsSecure.putGlobal(Endpoints.SETTING_PERSISTENT_APP_WHITE_LIST, remaining)
+    }
+
+    /** The enabled state of [packageName] (`PackageManager.COMPONENT_ENABLED_STATE_*`); NOT_FOUND when it is absent. */
+    fun applicationEnabledSetting(packageName: String): Int =
+        packageCall("read the enabled state of $packageName") {
+            it.getApplicationEnabledSetting(packageName, Endpoints.USER_ID)
+        }
+
+    /** Enables [packageName] (true) or returns it to its manifest default (null). */
+    fun setApplicationEnabled(packageName: String, enabled: Boolean?) {
+        val state = if (enabled == true) {
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        } else {
+            PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+        }
+        packageCall("set the enabled state of $packageName") {
+            it.setApplicationEnabledSetting(packageName, state, 0, Endpoints.USER_ID, CALLING_PACKAGE)
+        }
+    }
+
+    fun userRestriction(key: String): Boolean = userCall("read user restriction $key") {
+        it.getUserRestrictions(Endpoints.USER_ID)?.getBoolean(key) ?: false
+    }
+
+    fun setUserRestriction(key: String, value: Boolean) {
+        userCall("set user restriction $key") { it.setUserRestriction(key, value, Endpoints.USER_ID) }
+    }
+
+    private fun <T> packageCall(what: String, call: (IPackageManager) -> T): T {
+        val manager = IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
+            ?: throw RpcException(ErrorCode.INTERNAL, "package manager is unavailable")
+        return try {
+            call(manager)
+        } catch (failure: IllegalArgumentException) {
+            throw RpcException(ErrorCode.NOT_FOUND, "could not $what: ${failure.describe()}", failure)
+        } catch (failure: SecurityException) {
+            throw RpcException(ErrorCode.PERMISSION_DENIED, "could not $what: ${failure.describe()}", failure)
+        } catch (failure: RemoteException) {
+            throw RpcException(ErrorCode.UNAVAILABLE, "could not $what: ${failure.describe()}", failure)
+        } catch (failure: RuntimeException) {
+            throw RpcException(ErrorCode.INTERNAL, "could not $what: ${failure.describe()}", failure)
+        }
+    }
+
+    private fun <T> userCall(what: String, call: (IUserManager) -> T): T {
+        val manager = IUserManager.Stub.asInterface(ServiceManager.getService("user"))
+            ?: throw RpcException(ErrorCode.INTERNAL, "user manager is unavailable")
+        return try {
+            call(manager)
+        } catch (failure: SecurityException) {
+            throw RpcException(ErrorCode.PERMISSION_DENIED, "could not $what: ${failure.describe()}", failure)
+        } catch (failure: RemoteException) {
+            throw RpcException(ErrorCode.UNAVAILABLE, "could not $what: ${failure.describe()}", failure)
+        } catch (failure: RuntimeException) {
+            throw RpcException(ErrorCode.INTERNAL, "could not $what: ${failure.describe()}", failure)
+        }
     }
 
     fun isUserUnlocked(): Boolean {
@@ -192,6 +270,27 @@ internal class SystemContext private constructor(val context: Context) {
     }
 
     companion object {
+        private const val CALLING_PACKAGE = "android"
+
+        /** The list with [wanted] added, or null when it already holds all of them. */
+        internal fun mergePersistentApps(current: String?, wanted: Collection<String>): String? {
+            val listed = persistentApps(current)
+            val missing = wanted.filter { it !in listed }.distinct()
+            if (missing.isEmpty()) return null
+            return (listed + missing).joinToString(",")
+        }
+
+        /** The list without [removed], or null when it lists none of them. */
+        internal fun withoutPersistentApps(current: String, removed: Collection<String>): String? {
+            val listed = persistentApps(current)
+            val remaining = listed.filter { it !in removed }
+            if (remaining.size == listed.size) return null
+            return remaining.joinToString(",")
+        }
+
+        private fun persistentApps(value: String?): List<String> =
+            value.orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+
         fun create(): SystemContext = try {
             val threadClass = Class.forName("android.app.ActivityThread")
             val thread = threadClass.getMethod("systemMain").invoke(null)

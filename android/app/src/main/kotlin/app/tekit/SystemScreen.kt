@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
 
 /** Device-level settings in system-settings style rows; rows that need the daemon hide without it. */
 @Composable
-internal fun SystemScreen(config: ConfigViewModel, onManagedApps: () -> Unit) {
+internal fun SystemScreen(config: ConfigViewModel, onManagedApps: () -> Unit, onAlwaysRunApps: () -> Unit) {
     val state by config.state.collectAsStateWithLifecycle()
     val updateState by SelfUpdate.state.collectAsStateWithLifecycle()
     val connection by SystemdConnection.state.collectAsStateWithLifecycle()
@@ -83,12 +83,35 @@ internal fun SystemScreen(config: ConfigViewModel, onManagedApps: () -> Unit) {
                 summary = context.getString(R.string.managed_apps_summary),
                 onClick = onManagedApps,
             )
+            item(
+                title = context.getString(R.string.always_run_apps),
+                summary = context.getString(R.string.always_run_apps_summary),
+                onClick = onAlwaysRunApps,
+            )
         }
         SettingsSection(stringResource(R.string.system_advanced)) {
             switchItem(
                 title = context.getString(R.string.system_usb),
                 checked = state.usbDebugging,
                 onCheckedChange = config::setUsbDebugging,
+            )
+            switchItem(
+                title = context.getString(R.string.system_documents_ui),
+                summary = context.getString(R.string.system_documents_ui_summary),
+                checked = state.allowDocumentsUi,
+                onCheckedChange = config::setAllowDocumentsUi,
+            )
+            switchItem(
+                title = context.getString(R.string.system_status_bar_expand),
+                summary = context.getString(R.string.system_status_bar_expand_summary),
+                checked = state.allowStatusBarExpand,
+                onCheckedChange = config::setAllowStatusBarExpand,
+            )
+            switchItem(
+                title = context.getString(R.string.system_bluetooth),
+                summary = context.getString(R.string.system_bluetooth_summary),
+                checked = state.allowBluetooth,
+                onCheckedChange = config::setAllowBluetooth,
             )
             val baseline = appState?.displayBaseDensity
             if (daemonConnected && baseline != null) row { shapes -> DisplayRow(baseline, shapes) }

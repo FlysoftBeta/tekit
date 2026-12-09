@@ -8,6 +8,13 @@
       "devStrategy": true,
       "wobSite": true,
       "appSite": true
-    }
+    },
+    "usbDebugging": false,
+    "allowDocumentsUi": false,
+    "allowStatusBarExpand": false,
+    "allowBluetooth": false,
+    "alwaysRunApps": [],
+    "autoActivation": true,
+    "findProcess": false
   }
 }

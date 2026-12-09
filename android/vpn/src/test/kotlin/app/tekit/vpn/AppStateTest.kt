@@ -187,4 +187,27 @@ class AppStateTest {
         stored as StoredRecord.Upgraded
         assertEquals(AppState(), stored.value)
     }
+
+    @Test
+    fun `a version 10 record upgrades with the device capabilities off`() {
+        val original = """{"version":10,"config":{"blockTelemetry":true,"useLocalPolicy":true,"usbDebugging":true,""" +
+            """"autoActivation":true,"findProcess":false},"managedApps":["com.example.a"],"appListBlocklist":[],""" +
+            """"mdmScope":[],"displayBaseDensity":null,"installClaims":[]}"""
+        val stored = AppState.FORMAT.decode(original)
+        stored as StoredRecord.Upgraded
+        assertEquals(10, stored.from)
+        assertEquals(
+            AppState(config = AppConfig(usbDebugging = true), managedApps = listOf("com.example.a")),
+            stored.value,
+        )
+    }
+
+    @Test
+    fun `a version 10 record without a config only changes its version`() {
+        val original = """{"version":10,"config":null,"managedApps":[],"appListBlocklist":[],"mdmScope":[],""" +
+            """"displayBaseDensity":null,"installClaims":[]}"""
+        val stored = AppState.FORMAT.decode(original)
+        stored as StoredRecord.Upgraded
+        assertEquals(AppState(), stored.value)
+    }
 }

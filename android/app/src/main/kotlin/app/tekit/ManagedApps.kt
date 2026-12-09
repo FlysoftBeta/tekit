@@ -87,7 +87,7 @@ internal object ManagedApps {
                 managedApps = state.managedApps - packageName,
                 mdmScope = state.mdmScope - packageName,
                 installClaims = state.installClaims.filter { it.packageName != packageName },
-            )
+            ).withoutAlwaysRun(listOf(packageName))
         }
     }
 
@@ -108,7 +108,7 @@ internal object ManagedApps {
                     managedApps = state.managedApps - packageName,
                     mdmScope = state.mdmScope - packageName,
                     installClaims = state.installClaims.filter { it.packageName != packageName },
-                )
+                ).withoutAlwaysRun(listOf(packageName))
             }
         }
     }
@@ -167,7 +167,7 @@ internal object ManagedApps {
     suspend fun dropAbsent(candidates: Set<String>) = operate(null) {
         val absent = candidates.filter { installedVersion(it) == null }.toSet()
         if (absent.isEmpty()) return@operate
-        ProductRuntime.update { it.copy(managedApps = it.managedApps - absent) }
+        ProductRuntime.update { it.copy(managedApps = it.managedApps - absent).withoutAlwaysRun(absent) }
     }
 
     private suspend fun installClaimed(apk: LocalApk, splits: List<LocalSplit>, displayName: String?) {

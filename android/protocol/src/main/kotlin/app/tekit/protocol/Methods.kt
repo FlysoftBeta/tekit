@@ -175,7 +175,9 @@ enum class TeardownStep {
     /**
      * Stops the ensure engine and restores the system settings it kept: the assistant, the
      * status-bar VPN icon, always-on VPN and lockdown, the accessibility service, the display
-     * density override and `adb_enabled`.
+     * density override, `adb_enabled`, DocumentsUI back to its default state, `show_navigationbar`
+     * cleared, the Bluetooth user restrictions applied again and tekit removed from
+     * `persistent_app_white_list`.
      */
     @SerialName("system") SYSTEM,
 

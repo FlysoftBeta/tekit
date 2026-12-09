@@ -202,6 +202,13 @@ object Endpoints {
     const val SETTING_ALWAYS_ON_VPN_APP = "always_on_vpn_app"
     const val SETTING_ALWAYS_ON_VPN_LOCKDOWN = "always_on_vpn_lockdown"
     const val SETTING_ADB_ENABLED = "adb_enabled"
+    const val SETTING_PERSISTENT_APP_WHITE_LIST = "persistent_app_white_list"
+    const val SETTING_SHOW_NAVIGATIONBAR = "show_navigationbar"
+    const val DOCUMENTS_UI_PACKAGE = "com.android.documentsui"
+
+    /** `UserManager.DISALLOW_BLUETOOTH` and `DISALLOW_CONFIG_BLUETOOTH`. */
+    const val USER_RESTRICTION_BLUETOOTH = "no_bluetooth"
+    const val USER_RESTRICTION_CONFIG_BLUETOOTH = "no_config_bluetooth"
     const val APP_OP_ACTIVATE_VPN = "android:activate_vpn"
     const val ASSISTANT_COMPONENT = "$APP_PACKAGE/$APP_PACKAGE.AssistantActivity"
 }

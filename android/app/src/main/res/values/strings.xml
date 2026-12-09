@@ -249,6 +249,15 @@
     <string name="system_apps">应用</string>
     <string name="managed_apps">受管理的应用</string>
     <string name="managed_apps_summary">将应用强行移入或移除 tekit 应用列表</string>
+    <string name="always_run_apps">始终运行的应用</string>
+    <string name="always_run_apps_summary">从 tekit 管理的应用中选择，保持在系统常驻列表中</string>
+    <string name="always_run_apps_empty">没有受管理的应用</string>
+    <string name="system_documents_ui">允许文件应用</string>
+    <string name="system_documents_ui_summary">启用系统自带的文件管理应用；关闭则恢复其默认状态</string>
+    <string name="system_status_bar_expand">允许展开状态栏</string>
+    <string name="system_status_bar_expand_summary">关闭则清除系统的相关设置</string>
+    <string name="system_bluetooth">允许蓝牙</string>
+    <string name="system_bluetooth_summary">关闭则施加蓝牙使用限制</string>
     <string name="managed_apps_empty">没有可选的应用</string>
     <string name="managed_apps_loading">正在读取应用列表</string>
     <string name="system_find_process">获取请求来源</string>

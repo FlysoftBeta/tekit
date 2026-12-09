@@ -51,7 +51,7 @@ data class AppState(
     val installClaims: List<InstallClaim> = emptyList(),
 ) {
     companion object {
-        const val VERSION = 10
+        const val VERSION = 11
 
         /** `files/app-state.json`; versioned by the rules in `docs/upgrade.md`. */
         val FORMAT = RecordFormat(
@@ -109,8 +109,26 @@ data class AppState(
                 // Version 9 adds a toggle for every intercepted endpoint; missing toggles decode as on.
                 8 to { old -> JsonObject(old + ("version" to JsonPrimitive(9))) },
                 9 to ::semanticSwitches,
+                10 to ::deviceCapabilities,
             ),
         )
+
+        /** Version 11 adds the device-capability switches and the always-run list to the configuration. */
+        private fun deviceCapabilities(old: JsonObject): JsonObject {
+            val config = old["config"] as? JsonObject
+            val upgraded = if (config == null) {
+                old
+            } else {
+                val added = mapOf(
+                    "allowDocumentsUi" to JsonPrimitive(false),
+                    "allowStatusBarExpand" to JsonPrimitive(false),
+                    "allowBluetooth" to JsonPrimitive(false),
+                    "alwaysRunApps" to JsonArray(emptyList()),
+                )
+                old + ("config" to JsonObject(config + added))
+            }
+            return JsonObject(upgraded + ("version" to JsonPrimitive(11)))
+        }
 
         private val LOCAL_POLICY_ROUTES = listOf("teaManage", "userStrategy", "devStrategy", "wobSite", "appSite")
         private val TELEMETRY_ROUTES = listOf("insertViolationRecord", "uploadViolation", "dcpUpload")

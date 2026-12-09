@@ -23,6 +23,9 @@ import kotlinx.coroutines.sync.withLock
  * `PACKAGE_RESTARTED` receiver because teksystemd's system Context is not an app registered with
  * ActivityManager and `registerReceiver` throws there.
  *
+ * Ensurers that follow the App's [DevicePolicy] wait for its first push; the persistent-app list
+ * keeps tekit itself from the first pass.
+ *
  * Four of the ensurers are the permissions the App needs to start; [snapshot] reports exactly
  * those. Nothing is written before the user unlocks because the secure settings of the
  * direct-boot protected user do not exist yet, nor while the App is not installed.
@@ -49,6 +52,10 @@ internal class EnsureEngine(
         VpnIconEnsurer(system),
         AssistantEnsurer(system),
         usb,
+        DocumentsUiEnsurer(system),
+        StatusBarExpandEnsurer(),
+        BluetoothEnsurer(system),
+        PersistentAppsEnsurer(system),
     )
 
     /** Held by every write, so a stopped engine has no write left in flight. */
