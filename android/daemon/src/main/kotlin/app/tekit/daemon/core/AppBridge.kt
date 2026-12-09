@@ -47,6 +47,7 @@ internal class AppBridge(
     private val scope: CoroutineScope,
     private val handlers: Handlers,
     private val appList: AppListSync,
+    private val updater: Updater,
 ) {
     /** One attachment: the App's provider binder and the uid it runs as. */
     private class Attachment(val binder: IBinder, val uid: Int) : IBinder.DeathRecipient {
@@ -90,31 +91,40 @@ internal class AppBridge(
         }
 
         override fun appListPlan(list: ParcelFileDescriptor?, callback: ISystemdCallback?) {
-            withList(list, callback, Methods.SystemdAppListPlan.name) { input ->
+            withStream(list, callback, Methods.SystemdAppListPlan.name) { input ->
                 encodeJson(Methods.SystemdAppListPlan.result, appList.plan(input))
             }
         }
 
         override fun appListApply(list: ParcelFileDescriptor?, paramsJson: String?, callback: ISystemdCallback?) {
-            withList(list, callback, Methods.SystemdAppListApply.name) { input ->
+            withStream(list, callback, Methods.SystemdAppListApply.name) { input ->
                 val params = Methods.SystemdAppListApply.decodeParams(parseParams(paramsJson))
                 encodeJson(Methods.SystemdAppListApply.result, appList.apply(input, params))
             }
         }
 
-        /** Runs [block] on the list stream; the executing coroutine closes the descriptor. */
-        private fun withList(
-            list: ParcelFileDescriptor?,
+        override fun updateWrite(paramsJson: String?, file: ParcelFileDescriptor?, callback: ISystemdCallback?) {
+            withStream(file, callback, Methods.SystemdUpdateWrite.name) { input ->
+                val params = Methods.SystemdUpdateWrite.decodeParams(parseParams(paramsJson))
+                encodeJson(Methods.SystemdUpdateWrite.result, updater.write(params, input))
+            }
+        }
+
+        /** Runs [block] on the descriptor's stream; the executing coroutine closes the descriptor. */
+        private fun withStream(
+            descriptor: ParcelFileDescriptor?,
             callback: ISystemdCallback?,
             method: String,
             block: suspend (InputStream) -> JsonElement,
         ) {
             val denied = callerFailure()
-            replies.reply(callback, onDone = { list?.close() }) {
+            replies.reply(callback, onDone = { descriptor?.close() }) {
                 when {
                     denied != null -> denied
-                    list == null -> Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "the list descriptor is required"))
-                    else -> handlers.guard(0, method) { ParcelFileDescriptor.AutoCloseInputStream(list).use { block(it) } }
+                    descriptor == null -> Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "the file descriptor is required"))
+                    else -> handlers.guard(0, method) {
+                        ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { block(it) }
+                    }
                 }
             }
         }

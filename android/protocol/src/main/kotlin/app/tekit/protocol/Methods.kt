@@ -146,8 +146,13 @@ object Methods {
 
     val SystemdUpdateBegin =
         Method("systemd.updateBegin", UpdateBeginParams.serializer(), UpdateStatus.serializer())
-    val SystemdUpdateWrite =
-        Method("systemd.updateWrite", UpdateFileChunk.serializer(), UpdateFileResult.serializer())
+
+    /**
+     * Bridge-only: carried by `ISystemdService.updateWrite`, which passes the file's bytes as a file
+     * descriptor, so [Handlers] never registers it. Writes one whole file into the staging session.
+     */
+    val SystemdUpdateWrite = Method("systemd.updateWrite", UpdateFileParams.serializer(), Unit.serializer())
+
     val SystemdUpdateCommit = Method("systemd.updateCommit", Unit.serializer(), UpdateStatus.serializer())
     val SystemdUpdateStatus = Method("systemd.updateStatus", Unit.serializer(), UpdateStatus.serializer())
 }

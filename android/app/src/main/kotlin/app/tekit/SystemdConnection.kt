@@ -16,6 +16,7 @@ import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.SystemdStatus
+import app.tekit.protocol.UpdateFileParams
 import app.tekit.protocol.decodeResult
 import app.tekit.protocol.describe
 import app.tekit.protocol.encodeJson
@@ -37,6 +38,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 
@@ -142,6 +144,21 @@ object SystemdConnection {
                 Methods.SystemdAppListApply.decodeResult(result(attachment) { service, callback -> service.appListApply(list, paramsJson, callback) })
             }
         }
+
+    /** Writes [file] whole as the update file [name] of the open self-update upload. */
+    suspend fun updateWrite(name: String, file: File) = withContext(Dispatchers.IO) {
+        val attachment = attached()
+        val params = UpdateFileParams(name, file.length())
+        val paramsJson = encodeJson(Methods.SystemdUpdateWrite.params, params).toString()
+        val descriptor = try {
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        } catch (error: IOException) {
+            throw RpcException(ErrorCode.IO_ERROR, "Could not open ${file.name}: ${error.describe()}", error)
+        }
+        descriptor.use {
+            Methods.SystemdUpdateWrite.decodeResult(result(attachment) { service, callback -> service.updateWrite(paramsJson, it, callback) })
+        }
+    }
 
     /**
      * Streams [compressed] to the daemon through a pipe for the duration of [call]; a pipe holds far

@@ -1,17 +1,14 @@
 package app.tekit
 
 import android.app.Application
-import android.util.Base64
 import androidx.annotation.StringRes
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.UpdateBeginParams
-import app.tekit.protocol.UpdateFileChunk
 import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.UpdateStatus
-import app.tekit.protocol.UploadLimits
 import app.tekit.protocol.describe
 import app.tekit.protocol.transient
 import java.io.File
@@ -140,27 +137,7 @@ internal object SelfUpdate {
 
     private suspend fun upload(extracted: ExtractedUpdate) {
         for ((name, file) in UpdatePackage.files(extracted.directory)) {
-            val total = file.length()
-            var offset = 0L
-            withContext(Dispatchers.IO) { file.inputStream() }.use { input ->
-                val buffer = ByteArray(UploadLimits.MAX_CHUNK_BYTES)
-                while (offset < total) {
-                    val read = withContext(Dispatchers.IO) { input.read(buffer) }
-                    if (read < 0) break
-                    val bytes = if (read == buffer.size) buffer else buffer.copyOf(read)
-                    val chunk = UpdateFileChunk(
-                        name = name,
-                        offset = offset,
-                        totalSize = total,
-                        base64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
-                    )
-                    SystemdConnection.call(Methods.SystemdUpdateWrite, chunk)
-                    offset += read
-                }
-            }
-            if (offset != total) {
-                throw RpcException(ErrorCode.IO_ERROR, "读取更新文件 $name 失败")
-            }
+            SystemdConnection.updateWrite(name, file)
         }
     }
 

@@ -36,4 +36,10 @@ interface ISystemdService {
      * against the databases as they are now. The frame goes to [callback].
      */
     oneway void appListApply(in ParcelFileDescriptor list, String paramsJson, ISystemdCallback callback);
+
+    /**
+     * Writes one whole file of the open self-update upload (paramsJson: name and size) from [file],
+     * closed by the callee. The frame goes to [callback].
+     */
+    oneway void updateWrite(String paramsJson, in ParcelFileDescriptor file, ISystemdCallback callback);
 }

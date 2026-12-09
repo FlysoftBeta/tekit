@@ -187,14 +187,8 @@ data class AppListChangeKey(val packageName: String, val change: AppListChange)
 @Serializable
 data class AppListApply(val selected: List<AppListChangeKey>)
 
-/** Bounds of the chunked App-to-teksystemd upload of a self update. */
+/** Bounds of the App-to-teksystemd upload of a self update. */
 object UploadLimits {
-    /**
-     * Raw bytes per chunk. It travels as a base64 UTF-16 string in a oneway callAsync, whose
-     * transactions share half of the 1 MiB Binder buffer: 64 KiB becomes about 175 KiB.
-     */
-    const val MAX_CHUNK_BYTES = 64 * 1024
-
     /** Largest single file of an update package; the APK carries the native libraries. */
     const val MAX_UPDATE_FILE_BYTES = 512L * 1024 * 1024
 }
@@ -552,19 +546,12 @@ data class UpdateRecord(
 data class UpdateBeginParams(val versionCode: Int, val versionName: String)
 
 /**
- * One chunk of one file of the extracted update package. [name] is a path below the package's
- * `current/` directory (`tekit.apk`, `tekrootd`, `teksystemd`, `version.json`).
+ * One whole file of the extracted update package, whose bytes travel as a file descriptor. [name]
+ * is a path below the package's `current/` directory (`tekit.apk`, `tekrootd`, `teksystemd`,
+ * `version.json`); [size] is its length in bytes.
  */
 @Serializable
-data class UpdateFileChunk(
-    val name: String,
-    val offset: Long,
-    val totalSize: Long,
-    val base64: String,
-)
-
-@Serializable
-data class UpdateFileResult(val received: Long)
+data class UpdateFileParams(val name: String, val size: Long)
 
 /** `current/version.json` inside a release directory. */
 @Serializable

@@ -70,7 +70,6 @@ class UpgradeContractTest {
     @Test
     fun `the update RPC surface keeps its names`() {
         assertEquals("systemd.updateBegin", Methods.SystemdUpdateBegin.name)
-        assertEquals("systemd.updateWrite", Methods.SystemdUpdateWrite.name)
         assertEquals("systemd.updateCommit", Methods.SystemdUpdateCommit.name)
         assertEquals("systemd.updateStatus", Methods.SystemdUpdateStatus.name)
     }

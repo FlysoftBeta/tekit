@@ -101,7 +101,7 @@ daemon 从 classpath 得出自己的 release 目录（`Release.home`），拉起
 
 ## App 与 teksystemd
 
-teksystemd 通过 App 的 `app.tekit.bridge` ContentProvider 把自己的 binder 交给 App（provider 只接受 uid 1000 的 attach，binder 只接受 App UID 的调用），App 经 `ISystemdService.callAsync(method, paramsJson, callback)` 传输 `protocol` 的 JSON RPC 帧：这是 oneway 调用，binder 线程立即返回，daemon 在自己的协程作用域里执行 `Handlers.dispatch`，完成后把同样的 response/failure 帧字符串交给 App 传来的 `ISystemdCallback.onFrame`。长 RPC（安装、teardown、重连 tekrootd）因此既不占 daemon 的 binder 线程，也不阻塞 App 的调用线程。调用方身份校验（只接受 App UID）在 oneway 入口的 binder 线程上执行，不通过时回调一个 `PERMISSION_DENIED` 帧。App 侧每个 attach 有一组等待回复的调用（`PendingReplies`）：daemon 实例的 binder 死亡时，等待中的调用以 `DISCONNECTED` 失败（可能已执行）；App 协程取消只是不再等结果，daemon 继续执行。同步的 `call` 只给尚未升级的旧 App 轮询新 daemon 用（见 [升级与迁移契约](upgrade.md)），新 App 不调用它。任务快照经同步的 `openTaskSnapshot` 以文件描述符返回（只读一个文件，很短）；应用列表经 `appListPlan` / `appListApply` 以文件描述符（管道）传入，同样是 oneway 加回调，描述符由 daemon 侧执行协程在结束时关闭，每次调用都是自包含的单次 RPC，daemon 不保留跨调用状态。这些调用的错误用同样的帧。方法清单在 `protocol/Methods.kt`。
+teksystemd 通过 App 的 `app.tekit.bridge` ContentProvider 把自己的 binder 交给 App（provider 只接受 uid 1000 的 attach，binder 只接受 App UID 的调用），App 经 `ISystemdService.callAsync(method, paramsJson, callback)` 传输 `protocol` 的 JSON RPC 帧：这是 oneway 调用，binder 线程立即返回，daemon 在自己的协程作用域里执行 `Handlers.dispatch`，完成后把同样的 response/failure 帧字符串交给 App 传来的 `ISystemdCallback.onFrame`。长 RPC（安装、teardown、重连 tekrootd）因此既不占 daemon 的 binder 线程，也不阻塞 App 的调用线程。调用方身份校验（只接受 App UID）在 oneway 入口的 binder 线程上执行，不通过时回调一个 `PERMISSION_DENIED` 帧。App 侧每个 attach 有一组等待回复的调用（`PendingReplies`）：daemon 实例的 binder 死亡时，等待中的调用以 `DISCONNECTED` 失败（可能已执行）；App 协程取消只是不再等结果，daemon 继续执行。同步的 `call` 只给尚未升级的旧 App 轮询新 daemon 用（见 [升级与迁移契约](upgrade.md)），新 App 不调用它。任务快照经同步的 `openTaskSnapshot` 以文件描述符返回（只读一个文件，很短）；应用列表经 `appListPlan` / `appListApply` 以文件描述符（管道）传入，同样是 oneway 加回调，描述符由 daemon 侧执行协程在结束时关闭，每次调用都是自包含的单次 RPC，daemon 不保留跨调用状态。自更新的文件经 `updateWrite(paramsJson, file, callback)` 逐个以文件描述符传入，同样是 oneway 加回调。这些调用的错误用同样的帧。方法清单在 `protocol/Methods.kt`。
 
 App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单、MDM scope、mihomo profile 等都在 App 的 device-protected storage。配置、托管清单与 MDM scope 放在同一个 `files/app-state.json`，由 `ProductRuntime` 统一读写，写盘与发布内存状态在同一把锁内；VPN 服务经 `AppStateSource` 读 `ProductRuntime` 发布的状态，不自己读文件；格式按 [升级与迁移契约](upgrade.md) 版本化。托管应用的安装、卸载、启动 reconcile 与列表应用由 App 进程级的 `ManagedApps` 逐个执行，界面离开只是不再等结果，不会中断操作。teksystemd 仍不持久化运行期状态：安装前先由 App 把包名写进 scope，teksystemd 只按 App 传入的 scope/managedApps 做单包 applydelta 写入或启动 reconcile。OEM 登录态不落盘：teksystemd 每次按需现场读取 provider，App 只拉取使用。tekdaemon 不持久化状态（仅自更新临时状态与部署状态文件）。
 
@@ -143,7 +143,7 @@ App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单�
 
 ## 自更新
 
-- App 选择 `tar.zst`，在 App 内解包校验后把 `current/` 四个文件分块交给 tekdaemon；tekdaemon 独占实例，做 staging 校验（APK md5，以及 PackageManager 解析出的包名、versionCode、签名证书 MD5，v1/v2/v3 签名均可），用 `RENAME_EXCHANGE` 一次互换 `staging/current` 与 `current`，回复 App `restarting`，再把实例交接给新 release 的 `current/teksystemd daemon`；新 release 没有拿到实例锁时换回旧 release 继续运行。
+- App 选择 `tar.zst`，在 App 内解包校验后把 `current/` 四个文件逐个以文件描述符交给 tekdaemon；tekdaemon 独占实例，做 staging 校验（APK md5，以及 PackageManager 解析出的包名、versionCode、签名证书 MD5，v1/v2/v3 签名均可），用 `RENAME_EXCHANGE` 一次互换 `staging/current` 与 `current`，回复 App `restarting`，再把实例交接给新 release 的 `current/teksystemd daemon`；新 release 没有拿到实例锁时换回旧 release 继续运行。
 - 新 release 负责用 `PackageInstaller` 会话装新 APK、按新 `version.json` 重写 tekit 自己的 `APP_INFO` 行，并从新的 `current/tekrootd` 重新拉起 tekrootd；App 安装失败时把 `previous` 互换回来并交接给它。
 - 状态机、每个崩溃点的恢复方式、跨版本冻结契约、版本化记录的升级/备份/回滚规则，见 [升级与迁移契约](upgrade.md)。
 

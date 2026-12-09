@@ -62,7 +62,6 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         on(Methods.SystemdTeardown) { runtime.teardown.run(it) }
         on(Methods.SystemdStop) { runtime.teardown.stopDaemon() }
         on(Methods.SystemdUpdateBegin) { lease("receiving a self-update") { runtime.updater.begin(it) } }
-        on(Methods.SystemdUpdateWrite) { lease("receiving a self-update") { runtime.updater.write(it) } }
         on(Methods.SystemdUpdateCommit) { runtime.updater.commit() }
         on(Methods.SystemdUpdateStatus) { runtime.updater.requireStatus() }
     }

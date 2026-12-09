@@ -9,8 +9,7 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ReleaseManifest
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.UpdateBeginParams
-import app.tekit.protocol.UpdateFileChunk
-import app.tekit.protocol.UpdateFileResult
+import app.tekit.protocol.UpdateFileParams
 import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.UpdateRecord
 import app.tekit.protocol.UpdateStatus
@@ -18,8 +17,8 @@ import app.tekit.protocol.UploadLimits
 import app.tekit.protocol.describe
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.security.MessageDigest
-import java.util.Base64
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +26,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Teksystemd-side self update; the state machine and its crash windows are specified in
@@ -141,55 +141,69 @@ internal class Updater(
         requireStatus()
     }
 
-    suspend fun write(chunk: UpdateFileChunk): UpdateFileResult = mutex.withLock {
-        val active = state.loaded().upload
-            ?: throw RpcException(ErrorCode.BAD_REQUEST, "no update is being uploaded")
-        if (chunk.name !in ALLOWED_FILES) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "unexpected update file ${chunk.name}")
+    /**
+     * Copies one whole file from [input] into `staging/current`, replacing an earlier copy of it in
+     * this session. The copy goes to tekrootd in [WRITE_PIECE_BYTES] pieces, each under [mutex] and
+     * only while the session that opened the file is still the active one.
+     */
+    suspend fun write(params: UpdateFileParams, input: InputStream) = lifecycle.lease("receiving a self-update") {
+        if (params.name !in ALLOWED_FILES) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "unexpected update file ${params.name}")
         }
-        val data = try {
-            Base64.getDecoder().decode(chunk.base64)
-        } catch (failure: IllegalArgumentException) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "invalid base64 chunk for ${chunk.name}", failure)
+        if (params.size <= 0 || params.size > UploadLimits.MAX_UPDATE_FILE_BYTES) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "invalid file size ${params.size}")
         }
-        if (data.isEmpty() || data.size > UploadLimits.MAX_CHUNK_BYTES) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "chunk of ${data.size} bytes is outside 1..${UploadLimits.MAX_CHUNK_BYTES}",
-            )
+        val path = "$STAGED_CURRENT/${params.name}"
+        val (session, progress) = mutex.withLock {
+            val active = state.loaded().upload
+                ?: throw RpcException(ErrorCode.BAD_REQUEST, "no update is being uploaded")
+            val fresh = UploadProgress(received = 0, total = params.size)
+            active.files[params.name] = fresh
+            active to fresh
         }
-        if (chunk.totalSize <= 0 || chunk.totalSize > UploadLimits.MAX_UPDATE_FILE_BYTES) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "invalid file size ${chunk.totalSize}")
-        }
-        var progress = active.files[chunk.name]
-        if (progress == null) {
-            if (chunk.offset != 0L) {
-                throw RpcException(ErrorCode.BAD_REQUEST, "${chunk.name} must start at offset 0")
+        val buffer = ByteArray(WRITE_PIECE_BYTES)
+        while (true) {
+            val read = withContext(Dispatchers.IO) { readPiece(input, buffer, params.name) }
+            if (read == 0) break
+            if (progress.received + read > progress.total) {
+                throw RpcException(ErrorCode.BAD_REQUEST, "${params.name} exceeds its declared size")
             }
-            progress = UploadProgress(received = 0, total = chunk.totalSize)
-            active.files[chunk.name] = progress
-        } else if (progress.total != chunk.totalSize) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "${chunk.name} changed size during the upload")
+            mutex.withLock {
+                if (state.loaded().upload !== session || session.files[params.name] !== progress) {
+                    throw RpcException(ErrorCode.BAD_REQUEST, "the upload of ${params.name} was replaced")
+                }
+                rootd.withClient { client ->
+                    client.fileWrite(
+                        path = path,
+                        offset = progress.received,
+                        truncate = progress.received == 0L,
+                        data = if (read == buffer.size) buffer else buffer.copyOf(read),
+                    )
+                }
+                progress.received += read
+            }
         }
-        if (chunk.offset != progress.received) {
+        if (progress.received != progress.total) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
-                "${chunk.name} chunk starts at ${chunk.offset}, expected ${progress.received}",
+                "${params.name} ended after ${progress.received} of ${progress.total} bytes",
             )
         }
-        if (progress.received + data.size > progress.total) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "${chunk.name} exceeds its declared size")
+    }
+
+    /** Fills [buffer] as far as the stream allows; 0 only at the end of the stream. */
+    private fun readPiece(input: InputStream, buffer: ByteArray, name: String): Int {
+        var filled = 0
+        try {
+            while (filled < buffer.size) {
+                val read = input.read(buffer, filled, buffer.size - filled)
+                if (read < 0) break
+                filled += read
+            }
+        } catch (failure: IOException) {
+            throw RpcException(ErrorCode.IO_ERROR, "could not read $name: ${failure.describe()}", failure)
         }
-        rootd.withClient { client ->
-            client.fileWrite(
-                path = "$STAGED_CURRENT/${chunk.name}",
-                offset = chunk.offset,
-                truncate = chunk.offset == 0L,
-                data = data,
-            )
-        }
-        progress.received += data.size
-        UpdateFileResult(progress.received)
+        return filled
     }
 
     /**
@@ -729,6 +743,9 @@ internal class Updater(
         const val DIRECTORY_MODE = 0x1FF
         const val FILE_MODE = 0x1A4
         const val EXECUTABLE_MODE = 0x1ED
+
+        /** Raw bytes per tekrootd write; a request frame is at most 1 MiB. */
+        const val WRITE_PIECE_BYTES = 512 * 1024
         val ALLOWED_FILES = setOf("tekit.apk", "tekrootd", "teksystemd", "version.json")
         const val RESUME_WAIT_MS = 60_000L
         val RESUMED = setOf(

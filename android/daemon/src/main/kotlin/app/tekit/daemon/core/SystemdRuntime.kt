@@ -40,7 +40,7 @@ internal class SystemdRuntime(
     private val handlers = Handlers { method, failure ->
         Log.e(TAG, "unexpected failure in $method", failure)
     }
-    private val bridge = AppBridge(scope, handlers, appList)
+    private val bridge = AppBridge(scope, handlers, appList, updater)
 
     init {
         SystemdService(this).register(handlers)

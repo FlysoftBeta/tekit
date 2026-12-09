@@ -16,7 +16,9 @@
 | 启动入口 | `sh current/teksystemd daemon` 起运行期；`sh <release>/teksystemd boot` 起部署期（`<release>` 是 `current/` 或 `incoming/`，脚本从自己所在目录取 classpath）；工程模式输入的就是这条命令 | 每个 release 用自己的脚本启动，交接方只执行脚本 |
 | teksystemd 实例锁 | 抽象 socket `teksystemd`；uid 1000 的对端写入单字节 `0x59` 时持锁进程让位退出（先最多等 30s 让运行中的工作结束）；只连接不写入是探测，持锁进程忽略；单字节 `0x41` 是 App 请求 attach（对端 uid 须等于 App 包 uid，否则忽略），属于加法，发布后同样冻结 | 新 release 的 `boot` 入口让旧 daemon 让位（覆盖部署） |
 | `update.json` | `UpdateRecord` version 1：`{version, status:{phase, detail, versionCode, versionName, updatedAt}}`，`UpdatePhase` 的 9 个线上名 | 状态机交接（见下文） |
-| 更新 RPC | `systemd.updateBegin/updateWrite/updateCommit/updateStatus` 的名字、参数、`UpdateStatus` 结果；bridge 回复帧 `{"type":"response"\|"failure",...}`；`ISystemdService` 的事务码（按声明顺序）：同步 `call` = 1、`openTaskSnapshot` = 2，只能在 AIDL 末尾追加新方法 | 新 App 装好前，旧 App 轮询新 daemon |
+| 更新 RPC | `systemd.updateBegin/updateCommit/updateStatus` 的名字、参数、`UpdateStatus` 结果；bridge 回复帧 `{"type":"response"\|"failure",...}`；`ISystemdService` 的事务码（按声明顺序）：同步 `call` = 1、`openTaskSnapshot` = 2，只能在 AIDL 末尾追加新方法 | 新 App 装好前，旧 App 轮询新 daemon |
+
+上传文件的 `ISystemdService.updateWrite` 只在同一 release 的 App 与 daemon 之间使用（App 只向正在运行的 daemon 上传），不属于冻结契约。
 | tekrootd HELLO | `u8 type=1, u16 version, str token, u32 pid, u32 uid`；ERROR 帧 `u8 5, u32 id, u16 code, str message`；错误码 1 = UNAVAILABLE；抽象 socket `tekrootd`；`--token <hex>` 启动参数；`state/token` 的 32 位 hex | 新 daemon 连接旧 tekrootd（及回滚后的反向连接） |
 
 `ISystemdService.call` 是同步方法，它会占用 daemon 的 binder 线程直到方法结束。新 App 一律走 oneway 的 `callAsync`；daemon 仍保留 `call`，因为自更新期间旧 App 只认识它（旧 App 在新 App 装好前轮询新 daemon 的 `systemd.updateStatus` 等更新 RPC），它是冻结契约实际会走到的路径。`BridgeContractTest`（`android/app`）锁定 `call`、`openTaskSnapshot` 的事务码以及追加方法的顺序。
