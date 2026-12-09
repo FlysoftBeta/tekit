@@ -238,7 +238,7 @@ Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载
 1. 用户用 FilePicker 选择 `tar.zst` 或分卷 `tar.zst.001`；App 用 zstd + tar 流式解包（`UpdatePackage`），只接受 `tekit/current/{tekit.apk,tekrootd,teksystemd,version.json}`，单个文件上限 512 MiB。
    - 分卷：解包读的是 `VolumeInputStream`。选中的文件读完而 tar 还没到结束记录时，说明包不完整：解包线程暂停，`SelfUpdate` 发出 `VolumeRequest`，系统页在上一卷所在目录弹出“更新包不完整，请选择第 N 卷”的 FilePicker，选好后接着读；取消则以 `BAD_REQUEST` 结束这次更新。完整的单个包读不到文件末尾，不会弹框。分卷只是把整包按字节切开，顺序选错时 zstd/tar 报格式错误。
 2. 校验 version.json（严格）与 versionCode 不低于已安装版本；同版本即覆盖安装。
-3. `systemd.updateBegin` → 四个文件 256KiB 分块 `systemd.updateWrite` → `systemd.updateCommit`。
+3. `systemd.updateBegin` → 四个文件 64KiB 分块 `systemd.updateWrite` → `systemd.updateCommit`。
 4. 轮询 `systemd.updateStatus`：preparing / switching / restarting / installing_app / complete / failed / rolling_back / rolled_back。`updateCommit` 的回复丢失（错误码表示可能已执行）时照样轮询，由状态判断结果；轮询期间 daemon 交接给新 release，连接断开的错误与 `UNAVAILABLE`（新 daemon 还在等用户解锁、读入 `update.json`）都只算暂时不可用，继续轮询。
 5. daemon 先切换并交给新 release，由新 release 安装新的 APK；App 安装失败时 daemon 把 `previous/` 互换回来。安装成功后 daemon 刷新 tekit 的 MDM 行并从新版本重新拉起 tekrootd。完整状态机见 [升级与迁移契约](upgrade.md)。
 6. 上传或提交失败时 App 删除解包目录；daemon 在校验失败时清空 staging 并记 `failed`，下一次 `updateBegin` 丢弃残留会话，可直接重试。

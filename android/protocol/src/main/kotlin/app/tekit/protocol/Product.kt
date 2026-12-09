@@ -189,8 +189,11 @@ data class AppListApply(val selected: List<AppListChangeKey>)
 
 /** Bounds of the chunked App-to-teksystemd upload of a self update. */
 object UploadLimits {
-    /** Raw bytes per chunk; base64 keeps one Binder transaction well below its 1 MiB buffer. */
-    const val MAX_CHUNK_BYTES = 256 * 1024
+    /**
+     * Raw bytes per chunk. It travels as a base64 UTF-16 string in a oneway callAsync, whose
+     * transactions share half of the 1 MiB Binder buffer: 64 KiB becomes about 175 KiB.
+     */
+    const val MAX_CHUNK_BYTES = 64 * 1024
 
     /** Largest single file of an update package; the APK carries the native libraries. */
     const val MAX_UPDATE_FILE_BYTES = 512L * 1024 * 1024
