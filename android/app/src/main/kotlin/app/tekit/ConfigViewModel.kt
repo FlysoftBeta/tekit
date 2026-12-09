@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.tekit.protocol.AppConfig
 import app.tekit.protocol.LocalPolicyRoutes
+import app.tekit.protocol.LogCollectConfig
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
 import app.tekit.vpn.VpnController
@@ -54,6 +55,7 @@ internal data class ConfigUiState(
     val alwaysRunApps: List<String> = emptyList(),
     val autoActivation: Boolean = true,
     val findProcess: Boolean = false,
+    val logCollect: LogCollectConfig = LogCollectConfig(),
     /** A change is not persisted yet; blocks reloading the configuration under the user's edits. */
     val dirty: Boolean = false,
     val action: ActionState = ActionState.Idle,
@@ -61,7 +63,7 @@ internal data class ConfigUiState(
 
 /**
  * Edits the App configuration shown on the system tab: telemetry blocking, local policy, the
- * process lookup, the device-capability switches, the always-run apps and auto activation. Every change is persisted
+ * process lookup, the device-capability switches, the always-run apps, the log collector and auto activation. Every change is persisted
  * automatically; rapid changes are coalesced into one write.
  */
 internal class ConfigViewModel(application: Application) : AndroidViewModel(application) {
@@ -95,6 +97,7 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
             alwaysRunApps = config?.alwaysRunApps ?: defaults.alwaysRunApps,
             autoActivation = config?.autoActivation ?: defaults.autoActivation,
             findProcess = config?.findProcess ?: defaults.findProcess,
+            logCollect = config?.logCollect ?: defaults.logCollect,
         )
     }
 
@@ -179,6 +182,30 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
         scheduleSave()
     }
 
+    fun setLogEnabled(enabled: Boolean) = editLogCollect { it.copy(enabled = enabled) }
+
+    fun setLogBootTrigger(enabled: Boolean) = editLogCollect { it.copy(bootTrigger = enabled) }
+
+    fun addLogKeyword(keyword: String) = editLogCollect { config ->
+        val trimmed = keyword.trim()
+        if (trimmed.isEmpty() || trimmed in config.keywords) config else config.copy(keywords = config.keywords + trimmed)
+    }
+
+    fun removeLogKeyword(keyword: String) = editLogCollect { it.copy(keywords = it.keywords - keyword) }
+
+    fun setLogPostTriggerSeconds(seconds: Int) = editLogCollect { it.copy(postTriggerSeconds = seconds) }
+
+    fun setLogRetentionDays(days: Int) = editLogCollect { it.copy(retentionDays = days) }
+
+    private fun editLogCollect(transform: (LogCollectConfig) -> LogCollectConfig) {
+        mutableState.update { state ->
+            val updated = transform(state.logCollect)
+            if (updated == state.logCollect) return@update state
+            state.copy(logCollect = updated, dirty = true, action = ActionState.Idle)
+        }
+        scheduleSave()
+    }
+
     private fun scheduleSave() {
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
@@ -200,6 +227,7 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
             alwaysRunApps = snapshot.alwaysRunApps,
             autoActivation = snapshot.autoActivation,
             findProcess = snapshot.findProcess,
+            logCollect = snapshot.logCollect,
         )
         val previous = syncedConfig ?: AppConfig()
         try {
@@ -219,7 +247,8 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
                     current.allowBluetooth == snapshot.allowBluetooth &&
                     current.alwaysRunApps == snapshot.alwaysRunApps &&
                     current.autoActivation == snapshot.autoActivation &&
-                    current.findProcess == snapshot.findProcess
+                    current.findProcess == snapshot.findProcess &&
+                    current.logCollect == snapshot.logCollect
                 if (unchanged) {
                     current.copy(dirty = false, action = ActionState.Idle)
                 } else {

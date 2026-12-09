@@ -29,6 +29,10 @@ object Endpoints {
      */
     const val STATE_DIR = "$TEKIT_DIR/state"
 
+    /** Log items teksystemd collects; daemon-owned, neither configuration nor state. */
+    const val LOGS_DIR = "$TEKIT_DIR/logs"
+    const val LOG_ITEMS_DIR = "$LOGS_DIR/items"
+
     /**
      * The installer pushes a release over a running one here; that release's own tekboot boots from
      * it and exchanges it with `current/` while it holds the instance. Not part of the frozen

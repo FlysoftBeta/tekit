@@ -14,6 +14,13 @@
     "allowStatusBarExpand": false,
     "allowBluetooth": false,
     "alwaysRunApps": [],
+    "logCollect": {
+      "enabled": false,
+      "bootTrigger": false,
+      "keywords": [],
+      "postTriggerSeconds": 0,
+      "retentionDays": 7
+    },
     "autoActivation": true,
     "findProcess": false
   }

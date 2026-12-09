@@ -155,6 +155,21 @@ object Methods {
      */
     val SystemdUpdateWrite = Method("systemd.updateWrite", UpdateFileParams.serializer(), Unit.serializer())
 
+    /** The collected log items, newest first. */
+    val SystemdLogList = Method("systemd.logList", Unit.serializer(), LogItemList.serializer())
+
+    /**
+     * Bridge-only: carried by `ISystemdService.logOpen`, which returns the item's file as a file
+     * descriptor, so [Handlers] never registers it. NOT_FOUND when the item or file is missing.
+     */
+    val SystemdLogOpen = Method("systemd.logOpen", LogOpenParams.serializer(), Unit.serializer())
+
+    /** Deletes one item; NOT_FOUND when it does not exist. */
+    val SystemdLogDelete = Method("systemd.logDelete", LogIdParams.serializer(), Unit.serializer())
+
+    /** Saves an item now with the reason [LogTriggerReason.MANUAL]; UNAVAILABLE while capture is not running. */
+    val SystemdLogTriggerNow = Method("systemd.logTriggerNow", Unit.serializer(), Unit.serializer())
+
     val SystemdUpdateCommit = Method("systemd.updateCommit", Unit.serializer(), UpdateStatus.serializer())
     val SystemdUpdateStatus = Method("systemd.updateStatus", Unit.serializer(), UpdateStatus.serializer())
 }

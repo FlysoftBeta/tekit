@@ -28,5 +28,6 @@ class BridgeContractTest {
         assertEquals(4, code("appListPlan"))
         assertEquals(5, code("appListApply"))
         assertEquals(6, code("updateWrite"))
+        assertEquals(7, code("logOpen"))
     }
 }

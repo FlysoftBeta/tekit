@@ -2,6 +2,7 @@ package app.tekit.vpn
 
 import app.tekit.protocol.AppConfig
 import app.tekit.protocol.LocalPolicyRoutes
+import app.tekit.protocol.LogCollectConfig
 import app.tekit.protocol.StoredRecord
 import app.tekit.protocol.WireJson
 import org.junit.Assert.assertEquals
@@ -205,6 +206,30 @@ class AppStateTest {
     @Test
     fun `a version 10 record without a config only changes its version`() {
         val original = """{"version":10,"config":null,"managedApps":[],"appListBlocklist":[],"mdmScope":[],""" +
+            """"displayBaseDensity":null,"installClaims":[]}"""
+        val stored = AppState.FORMAT.decode(original)
+        stored as StoredRecord.Upgraded
+        assertEquals(AppState(), stored.value)
+    }
+
+    @Test
+    fun `a version 11 record upgrades with the log collector off`() {
+        val original = """{"version":11,"config":{"blockTelemetry":true,"useLocalPolicy":true,"usbDebugging":true,""" +
+            """"allowDocumentsUi":true,"allowStatusBarExpand":false,"allowBluetooth":false,"alwaysRunApps":[],""" +
+            """"autoActivation":true,"findProcess":false},"managedApps":[],"appListBlocklist":[],""" +
+            """"mdmScope":[],"displayBaseDensity":null,"installClaims":[]}"""
+        val stored = AppState.FORMAT.decode(original)
+        stored as StoredRecord.Upgraded
+        assertEquals(11, stored.from)
+        assertEquals(
+            AppState(config = AppConfig(usbDebugging = true, allowDocumentsUi = true, logCollect = LogCollectConfig())),
+            stored.value,
+        )
+    }
+
+    @Test
+    fun `a version 11 record without a config only changes its version`() {
+        val original = """{"version":11,"config":null,"managedApps":[],"appListBlocklist":[],"mdmScope":[],""" +
             """"displayBaseDensity":null,"installClaims":[]}"""
         val stored = AppState.FORMAT.decode(original)
         stored as StoredRecord.Upgraded

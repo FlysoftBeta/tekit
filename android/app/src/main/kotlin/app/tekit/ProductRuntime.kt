@@ -153,6 +153,7 @@ object ProductRuntime {
         allowStatusBarExpand = config.allowStatusBarExpand,
         allowBluetooth = config.allowBluetooth,
         alwaysRunApps = config.alwaysRunApps,
+        logCollect = config.logCollect,
     )
 
     /**

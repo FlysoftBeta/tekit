@@ -66,6 +66,7 @@ installer 的 `appConfig` 原样透传，只有设备上的 App 按 `protocol.Ap
     "localPolicy": { "teaManage": true, "userStrategy": true },
     "allowBluetooth": false,
     "alwaysRunApps": [],
+    "logCollect": { "enabled": false, "keywords": [] },
     "findProcess": false
   }
 }
@@ -73,7 +74,7 @@ installer 的 `appConfig` 原样透传，只有设备上的 App 按 `protocol.Ap
 
 `appConfig` 会原样写进部署记录种子 `state/deploy-seed.json` 的 `deploy` 段，由 tekadbd 采纳为 `state/deploy.json`（`protocol.DeployRecord` version 4，
 `deploy.appConfig` 是 JSON 对象，tekadbd 与 teksystemd 不解析它）。App 首次启动时按 `protocol.AppConfig` 严格解码：
-`blockTelemetry`、`useLocalPolicy`、`localPolicy`（`teaManage`、`userStrategy`、`devStrategy`、`wobSite`、`appSite`）、`usbDebugging`、`allowDocumentsUi`、`allowStatusBarExpand`、`allowBluetooth`、`alwaysRunApps`、`autoActivation`、`findProcess` 都可省略，由 App 的编译默认值补齐；
+`blockTelemetry`、`useLocalPolicy`、`localPolicy`（`teaManage`、`userStrategy`、`devStrategy`、`wobSite`、`appSite`）、`usbDebugging`、`allowDocumentsUi`、`allowStatusBarExpand`、`allowBluetooth`、`alwaysRunApps`、`logCollect`（`enabled`、`bootTrigger`、`keywords`、`postTriggerSeconds`、`retentionDays`，同样可只写其中几项）、`autoActivation`、`findProcess` 都可省略，由 App 的编译默认值补齐；
 解码失败时部署失败，installer 报告 App 给出的原因。下载地址（`https://api.changyan.com/tekit/apk/`）是编译进包的固定常量，不是配置项。MITM 证书编译进 App/daemon 包
 （来自 `develop/release/cert/iflytek.pem`），不是配置项。installer 不需要 server 地址，也不下载
 APK；只读 `<data>/installer/update.tar.zst`（tekit-update 格式，与 App 自更新包相同）。

@@ -56,6 +56,7 @@ App ──VpnService── mihomo ── MITM（mock/reject/隐藏响应重写�
   - 系统最近任务的读取、切换、移除与快照读取，UsageStats 前台切换的读取（dock 使用）
   - OEM 登录 provider 的现场读取（external `IContentProvider.openAssetFile`，不缓存）
   - USB 调试：写 `Settings.Global.adb_enabled`，并经 mdmservice 的 `PolicyHelperProvider` 维护 tekit 的 helper 设备策略（允许 USB 与 adb，见 [MDM](mdm.md#usb-调试adb)）
+  - 日志收集：直接读 logcat 与 dmesg，见 [日志收集](#日志收集)
   - 装包（系统 UID 的 `PackageInstaller` 会话，目标包先进 `install_whitelist`）、广播（MDM 白名单刷新；App 自己不发 OEM 广播）、启动 App（`/system/bin/am start -W`）、重启设备
 - **tekrootd 只做文件/DAC**：FILE 操作、fork/setuid 出 filed 与 MDM helper、透明转发 helper 帧、SHUTDOWN。它不调用任何 Android 系统服务，也不执行 `settings/appops/am/reboot`。
 - tekadbd 使用 shell UID 只做无障碍驱动与 `am start` 工程模式，不做权限写操作。
@@ -79,6 +80,8 @@ App ──VpnService── mihomo ── MITM（mock/reject/隐藏响应重写�
     token            tekrootd 控制 token
     rootd-launch.log teksystemd 预写的拉起日志：标记被命令截掉后是最近一次拉起命令的输出（排障用，每次拉起覆盖）
     backup/          跨版本迁移前的原始状态备份
+  logs/              teksystemd 自己维护的日志收集目录，不是配置也不是状态
+    items/<id>/      一个日志条目：logcat.txt、dmesg.txt、meta.json
 ```
 
 `state/` 只放部署状态、临时状态和通信凭据，**不保存配置**。teksystemd 与 tekadbd 直接写 `state/`（临时文件 → fsync → rename，记录文件 0644、目录 0777，不继承启动方的 umask）；installer 不写 `deploy.json` 与已有的 `current/`，只推种子与 `incoming/`（见 [引导安装](bootstrap.md#原子化部署)）。tekadbd 与 tekboot 是两个进程，对 `deploy.json` 的每次读-改-写都持有抽象 socket 锁 `tekdeploy`，只写自己 `deployId` 的记录，并且只从自己负责的阶段推进（见 [引导安装](bootstrap.md#阶段)）。`tekrootd` 启动时 `umask(022)`，tekfiled 写文件与 rename 后 fsync。配置由 installer 通过 `deploy.json` 的 `deploy` 段一次性交给 App；App 持久化到自己的 device-protected storage 之后成为唯一 source of truth，tekboot 在交接完成时把 `deploy` 段清空。
@@ -101,9 +104,21 @@ daemon 从 classpath 得出自己的 release 目录（`Release.home`），拉起
 
 ## App 与 teksystemd
 
-teksystemd 通过 App 的 `app.tekit.bridge` ContentProvider 把自己的 binder 交给 App（provider 只接受 uid 1000 的 attach，binder 只接受 App UID 的调用），App 经 `ISystemdService.callAsync(method, paramsJson, callback)` 传输 `protocol` 的 JSON RPC 帧：这是 oneway 调用，binder 线程立即返回，daemon 在自己的协程作用域里执行 `Handlers.dispatch`，完成后把同样的 response/failure 帧字符串交给 App 传来的 `ISystemdCallback.onFrame`。长 RPC（安装、teardown、重连 tekrootd）因此既不占 daemon 的 binder 线程，也不阻塞 App 的调用线程。调用方身份校验（只接受 App UID）在 oneway 入口的 binder 线程上执行，不通过时回调一个 `PERMISSION_DENIED` 帧。App 侧每个 attach 有一组等待回复的调用（`PendingReplies`）：daemon 实例的 binder 死亡时，等待中的调用以 `DISCONNECTED` 失败（可能已执行）；App 协程取消只是不再等结果，daemon 继续执行。同步的 `call` 只给尚未升级的旧 App 轮询新 daemon 用（见 [升级与迁移契约](upgrade.md)），新 App 不调用它。任务快照经同步的 `openTaskSnapshot` 以文件描述符返回（只读一个文件，很短）；应用列表经 `appListPlan` / `appListApply` 以文件描述符（管道）传入，同样是 oneway 加回调，描述符由 daemon 侧执行协程在结束时关闭，每次调用都是自包含的单次 RPC，daemon 不保留跨调用状态。自更新的文件经 `updateWrite(paramsJson, file, callback)` 逐个以文件描述符传入，同样是 oneway 加回调。这些调用的错误用同样的帧。方法清单在 `protocol/Methods.kt`。
+teksystemd 通过 App 的 `app.tekit.bridge` ContentProvider 把自己的 binder 交给 App（provider 只接受 uid 1000 的 attach，binder 只接受 App UID 的调用），App 经 `ISystemdService.callAsync(method, paramsJson, callback)` 传输 `protocol` 的 JSON RPC 帧：这是 oneway 调用，binder 线程立即返回，daemon 在自己的协程作用域里执行 `Handlers.dispatch`，完成后把同样的 response/failure 帧字符串交给 App 传来的 `ISystemdCallback.onFrame`。长 RPC（安装、teardown、重连 tekrootd）因此既不占 daemon 的 binder 线程，也不阻塞 App 的调用线程。调用方身份校验（只接受 App UID）在 oneway 入口的 binder 线程上执行，不通过时回调一个 `PERMISSION_DENIED` 帧。App 侧每个 attach 有一组等待回复的调用（`PendingReplies`）：daemon 实例的 binder 死亡时，等待中的调用以 `DISCONNECTED` 失败（可能已执行）；App 协程取消只是不再等结果，daemon 继续执行。同步的 `call` 只给尚未升级的旧 App 轮询新 daemon 用（见 [升级与迁移契约](upgrade.md)），新 App 不调用它。任务快照经同步的 `openTaskSnapshot`、日志文件经同步的 `logOpen` 以文件描述符返回（各只读一个文件，很短）；应用列表经 `appListPlan` / `appListApply` 以文件描述符（管道）传入，同样是 oneway 加回调，描述符由 daemon 侧执行协程在结束时关闭，每次调用都是自包含的单次 RPC，daemon 不保留跨调用状态。自更新的文件经 `updateWrite(paramsJson, file, callback)` 逐个以文件描述符传入，同样是 oneway 加回调。这些调用的错误用同样的帧。方法清单在 `protocol/Methods.kt`。
 
 App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单、MDM scope、mihomo profile 等都在 App 的 device-protected storage。配置、托管清单与 MDM scope 放在同一个 `files/app-state.json`，由 `ProductRuntime` 统一读写，写盘与发布内存状态在同一把锁内；VPN 服务经 `AppStateSource` 读 `ProductRuntime` 发布的状态，不自己读文件；格式按 [升级与迁移契约](upgrade.md) 版本化。托管应用的安装、卸载、启动 reconcile 与列表应用由 App 进程级的 `ManagedApps` 逐个执行，界面离开只是不再等结果，不会中断操作。teksystemd 仍不持久化运行期状态：安装前先由 App 把包名写进 scope，teksystemd 只按 App 传入的 scope/managedApps 做单包 applydelta 写入或启动 reconcile。OEM 登录态不落盘：teksystemd 每次按需现场读取 provider，App 只拉取使用。tekdaemon 不持久化状态（仅自更新临时状态与部署状态文件）。
+
+## 日志收集
+
+日志收集整个归 `teksystemd`（`core/log`），不经过 tekrootd：teksystemd（uid 1000）直接执行 `/system/bin/logcat` 与 `/system/bin/dmesg`，直接用 `java.io.File` 写 `logs/`（`tekit/` 目录 0777，与 `state/rootd-launch.log` 同理由 teksystemd 自己写）。`logs/` 不属于 `state/`，也不保存配置。
+
+- **配置**：`LogCollectConfig`（`enabled`、`bootTrigger`、`keywords`、`postTriggerSeconds`、`retentionDays`）是 `AppConfig.logCollect` 的一部分，随 `DevicePolicy` 经 `systemd.setPolicy` 推送。`LogCollector` 只在内存里保存最近一次配置：App 断开（含被强行停止）时持续记录照常运行，新的 daemon 实例由 App 重新推送。
+- **采集**：`enabled` 开启后，先把日志缓冲区设为 32M（`logcat -b all -G`），失败依次退到 16M、8M、4M，并记录生效的大小；再起一个常驻的 `logcat -b all -v threadtime *:D`，逐行读取。`enabled` 关闭即销毁该进程并关闭未结束的条目。配置里的关键词、延长时长、保留天数随时生效，不重启采集。
+- **触发**只有三种：系统启动（采集开始时，需 `bootTrigger`）、关键词（logcat 某行包含任一关键词，不区分大小写）、立刻（`systemd.logTriggerNow`，采集未运行时返回 `UNAVAILABLE`）。没有广播或包事件接收器；应用状态变化、安装卸载之类只是用户可以自己加的关键词。
+- **条目**：触发时先把 `logcat -d -b all -v threadtime *:D`（回看）写入 `logcat.txt`、把 `dmesg` 写入 `dmesg.txt`，再写 `meta.json`（`LogItem`）。`postTriggerSeconds > 0` 时窗口保持打开，之后到来的 logcat 行**追加**到同一个 `logcat.txt`（回看已有的行按时间戳与最后一行去重，不重复追加）；窗口到期时重新取一次 dmesg、写 `closedAt` 并关闭。`postTriggerSeconds == 0` 只留快照，立即关闭。窗口打开期间再触发不会新开条目，而是把截止时间顺延一个窗口并给该条目加一个原因；同一时刻至多一个打开的条目。原因写成 `BOOT`、`MANUAL` 或 `KEYWORD:<关键词>`。
+- **所有者**：一个协程（`LogCollector`）独占采集状态（logcat 进程、打开的条目、配置），RPC、logcat 读取协程与窗口计时器都只向它发命令；logcat 进程只在它的停止路径销毁。`LogStore` 独占 `logs/items/`：条目 id 为 `<epochMs>-<seq>`，按时间排序；`systemd.logList` 返回最新在前，大小取文件当前长度；没有可读 `meta.json` 的目录跳过并记日志；上一个实例遗留的打开条目在启动时按日志文件的最后修改时间关闭。采集开始与每次关闭条目时清理早于保留天数的条目（至少保留 1 天）。
+- **读取**：`systemd.logList`、`systemd.logDelete`、`systemd.logTriggerNow` 是普通 RPC（不持有租约）；文件内容经同步的 `ISystemdService.logOpen(paramsJson, out file[])` 以只读文件描述符返回，与 `openTaskSnapshot` 同形，条目 id 只接受 `<数字>-<数字>`。
+- **生命周期**：自更新交接的 prepare 钩子停止采集（关闭打开的条目），recover 钩子按保留的配置恢复；退出钩子同样停止采集。
 
 ## 权限门禁与守卫
 

@@ -3,6 +3,8 @@ package app.tekit.daemon.core
 import android.util.Log
 import app.tekit.daemon.common.DaemonEnv
 import app.tekit.daemon.core.ensure.EnsureEngine
+import app.tekit.daemon.core.log.LogCollector
+import app.tekit.daemon.core.log.LogStore
 import app.tekit.protocol.DeployStatus
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
@@ -16,7 +18,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Everything both teksystemd entrypoints share: the rootd link, the MDM helpers, the deployment
- * store, the ensure engine, the application list sync, the updater and the App bridge. tekboot
+ * store, the ensure engine, the log collector, the application list sync, the updater and the App bridge. tekboot
  * builds the same runtime and only adds the deployment state machine on top of it.
  */
 internal class SystemdRuntime(
@@ -33,12 +35,14 @@ internal class SystemdRuntime(
     val appList = AppListSync(ownedApps, system, lifecycle)
     val installer = OemInstaller(system)
     val display = DisplayDensity(scope)
+    val logStore = LogStore()
+    val logCollector = LogCollector(scope, logStore)
     val updater = Updater(scope, files, rootd, system, installer, ownedApps, display, lifecycle)
     val teardown = Teardown(system, ensure, ownedApps, display, rootd, updater, lifecycle)
     private val handlers = Handlers { method, failure ->
         Log.e(TAG, "unexpected failure in $method", failure)
     }
-    private val bridge = AppBridge(scope, handlers, appList, updater)
+    private val bridge = AppBridge(scope, handlers, appList, updater, logStore)
 
     init {
         SystemdService(this).register(handlers)
@@ -46,16 +50,19 @@ internal class SystemdRuntime(
             SystemdLifecycle.HandoverHooks(
                 prepare = {
                     ensure.stop()
+                    logCollector.pause()
                     rootd.suspendLink()
                 },
                 recover = {
                     rootd.resumeLink()
                     bridge.reattach()
                     ensure.start()
+                    logCollector.resume()
                 },
             ),
         )
         lifecycle.onExit("ensure engine") { ensure.stop() }
+        lifecycle.onExit("log collector") { logCollector.pause() }
         lifecycle.onExit("display density trial") { display.cancel() }
         lifecycle.onExit("update upload") { updater.abandonUpload() }
     }
@@ -69,6 +76,7 @@ internal class SystemdRuntime(
             rootd.start()
             updater.start()
         }
+        logStore.closeAbandoned()
         bridge.start()
         ensure.start()
     }

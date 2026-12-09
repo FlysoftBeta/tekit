@@ -12,6 +12,7 @@ import app.tekit.protocol.AppListSyncResult
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Frame
 import app.tekit.protocol.FrameCodec
+import app.tekit.protocol.LogOpenParams
 import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
@@ -125,6 +126,19 @@ object SystemdConnection {
         } ?: throw RpcException(ErrorCode.PROTOCOL, "Daemon returned no reply")
         resultOf(reply)
         snapshot[0] ?: throw RpcException(ErrorCode.PROTOCOL, "Daemon returned no snapshot")
+    }
+
+    /** One file of a log item; the caller closes it. */
+    suspend fun logOpen(params: LogOpenParams): ParcelFileDescriptor = withContext(Dispatchers.IO) {
+        val file = arrayOfNulls<ParcelFileDescriptor>(1)
+        val service = attached().connection.service
+        val reply = try {
+            service.logOpen(encodeJson(Methods.SystemdLogOpen.params, params).toString(), file)
+        } catch (error: RemoteException) {
+            throw RpcException(ErrorCode.DISCONNECTED, "Daemon Binder call failed: ${error.describe()}", error)
+        } ?: throw RpcException(ErrorCode.PROTOCOL, "Daemon returned no reply")
+        resultOf(reply)
+        file[0] ?: throw RpcException(ErrorCode.PROTOCOL, "Daemon returned no log file")
     }
 
     /** The changes the gzip application list [compressed] would make; nothing is written. */

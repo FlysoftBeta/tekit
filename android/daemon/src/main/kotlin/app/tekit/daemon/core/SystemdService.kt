@@ -5,6 +5,7 @@ import app.tekit.daemon.common.DaemonEnv
 import app.tekit.daemon.common.Framework
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.Handlers
+import app.tekit.protocol.LogItemList
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PingResult
 import app.tekit.protocol.RecentTasks
@@ -32,7 +33,15 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         on(Methods.SystemdStartActivity) {
             lease("starting an activity") { runtime.system.startActivity(it.component) }
         }
-        on(Methods.SystemdSetPolicy) { lease("applying the device policy") { runtime.ensure.setPolicy(it) } }
+        on(Methods.SystemdSetPolicy) {
+            lease("applying the device policy") {
+                runtime.logCollector.configure(it.logCollect)
+                runtime.ensure.setPolicy(it)
+            }
+        }
+        on(Methods.SystemdLogList) { runtime.logStore.list().let(::LogItemList) }
+        on(Methods.SystemdLogDelete) { runtime.logStore.delete(it.id) }
+        on(Methods.SystemdLogTriggerNow) { runtime.logCollector.triggerNow() }
         on(Methods.SystemdMdmRemove) {
             lease("removing an MDM row") { runtime.ownedApps.forget(it.packageName) }
         }

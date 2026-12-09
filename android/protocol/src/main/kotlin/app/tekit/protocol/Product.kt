@@ -302,6 +302,8 @@ data class DevicePolicy(
     val allowBluetooth: Boolean = false,
     /** Packages kept in `Settings.Global` `persistent_app_white_list` alongside the App itself. */
     val alwaysRunApps: List<String> = emptyList(),
+    /** The log collector's settings; teksystemd keeps them in memory only. */
+    val logCollect: LogCollectConfig = LogCollectConfig(),
 )
 
 /**
@@ -334,6 +336,8 @@ data class AppConfig(
      * `find-process-mode: off`.
      */
     val findProcess: Boolean = false,
+    /** Continuous logcat/dmesg capture by teksystemd and what triggers a saved log item. */
+    val logCollect: LogCollectConfig = LogCollectConfig(),
 )
 
 // ---------------------------------------------------------------------------------------------

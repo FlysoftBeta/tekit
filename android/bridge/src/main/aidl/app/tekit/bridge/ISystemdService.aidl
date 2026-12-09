@@ -42,4 +42,10 @@ interface ISystemdService {
      * closed by the callee. The frame goes to [callback].
      */
     oneway void updateWrite(String paramsJson, in ParcelFileDescriptor file, ISystemdCallback callback);
+
+    /**
+     * Opens one file of a log item into file[0] (paramsJson: item id and kind); the caller closes
+     * it. Returns a frame like call(); a missing item or file is NOT_FOUND.
+     */
+    String logOpen(String paramsJson, out ParcelFileDescriptor[] file);
 }

@@ -13,6 +13,7 @@ import android.util.Log
 import app.tekit.bridge.ISystemdCallback
 import app.tekit.bridge.ISystemdService
 import app.tekit.daemon.common.Framework
+import app.tekit.daemon.core.log.LogStore
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Frame
@@ -48,6 +49,7 @@ internal class AppBridge(
     private val handlers: Handlers,
     private val appList: AppListSync,
     private val updater: Updater,
+    private val logStore: LogStore,
 ) {
     /** One attachment: the App's provider binder and the uid it runs as. */
     private class Attachment(val binder: IBinder, val uid: Int) : IBinder.DeathRecipient {
@@ -83,6 +85,23 @@ internal class AppBridge(
             }
             val frame = try {
                 snapshot[0] = SystemTasks.openSnapshot(taskId)
+                Frame.Response(0, JsonNull)
+            } catch (failure: RpcException) {
+                Frame.Failure(0, failure.toError())
+            }
+            return FrameCodec.encode(frame)
+        }
+
+        override fun logOpen(paramsJson: String?, file: Array<ParcelFileDescriptor?>?): String {
+            callerFailure()?.let { return FrameCodec.encode(it) }
+            if (file == null || file.size != 1) {
+                return FrameCodec.encode(
+                    Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "the file array must hold one descriptor")),
+                )
+            }
+            val frame = try {
+                val params = Methods.SystemdLogOpen.decodeParams(parseParams(paramsJson))
+                file[0] = logStore.openFile(params.id, params.kind)
                 Frame.Response(0, JsonNull)
             } catch (failure: RpcException) {
                 Frame.Failure(0, failure.toError())

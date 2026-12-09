@@ -37,7 +37,12 @@ import kotlinx.coroutines.launch
 
 /** Device-level settings in system-settings style rows; rows that need the daemon hide without it. */
 @Composable
-internal fun SystemScreen(config: ConfigViewModel, onManagedApps: () -> Unit, onAlwaysRunApps: () -> Unit) {
+internal fun SystemScreen(
+    config: ConfigViewModel,
+    onManagedApps: () -> Unit,
+    onAlwaysRunApps: () -> Unit,
+    onLogCollect: () -> Unit,
+) {
     val state by config.state.collectAsStateWithLifecycle()
     val updateState by SelfUpdate.state.collectAsStateWithLifecycle()
     val connection by SystemdConnection.state.collectAsStateWithLifecycle()
@@ -123,6 +128,11 @@ internal fun SystemScreen(config: ConfigViewModel, onManagedApps: () -> Unit, on
                 summary = context.getString(R.string.system_bluetooth_summary),
                 checked = state.allowBluetooth,
                 onCheckedChange = config::setAllowBluetooth,
+            )
+            item(
+                title = context.getString(R.string.log_collect),
+                summary = context.getString(R.string.log_collect_summary),
+                onClick = onLogCollect,
             )
             val baseline = appState?.displayBaseDensity
             if (daemonConnected && baseline != null) row { shapes -> DisplayRow(baseline, shapes) }

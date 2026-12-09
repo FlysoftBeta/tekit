@@ -51,7 +51,7 @@ data class AppState(
     val installClaims: List<InstallClaim> = emptyList(),
 ) {
     companion object {
-        const val VERSION = 11
+        const val VERSION = 12
 
         /** `files/app-state.json`; versioned by the rules in `docs/upgrade.md`. */
         val FORMAT = RecordFormat(
@@ -110,6 +110,7 @@ data class AppState(
                 8 to { old -> JsonObject(old + ("version" to JsonPrimitive(9))) },
                 9 to ::semanticSwitches,
                 10 to ::deviceCapabilities,
+                11 to ::logCollect,
             ),
         )
 
@@ -128,6 +129,26 @@ data class AppState(
                 old + ("config" to JsonObject(config + added))
             }
             return JsonObject(upgraded + ("version" to JsonPrimitive(11)))
+        }
+
+        /** Version 12 adds the log collector settings, off, to the configuration. */
+        private fun logCollect(old: JsonObject): JsonObject {
+            val config = old["config"] as? JsonObject
+            val upgraded = if (config == null) {
+                old
+            } else {
+                val defaults = JsonObject(
+                    mapOf(
+                        "enabled" to JsonPrimitive(false),
+                        "bootTrigger" to JsonPrimitive(false),
+                        "keywords" to JsonArray(emptyList()),
+                        "postTriggerSeconds" to JsonPrimitive(0),
+                        "retentionDays" to JsonPrimitive(7),
+                    ),
+                )
+                old + ("config" to JsonObject(config + ("logCollect" to defaults)))
+            }
+            return JsonObject(upgraded + ("version" to JsonPrimitive(12)))
         }
 
         private val LOCAL_POLICY_ROUTES = listOf("teaManage", "userStrategy", "devStrategy", "wobSite", "appSite")
