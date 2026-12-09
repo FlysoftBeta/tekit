@@ -11,13 +11,13 @@
     },
     "usbDebugging": false,
     "allowDocumentsUi": false,
-    "allowStatusBarExpand": false,
     "allowBluetooth": false,
     "alwaysRunApps": [],
     "logCollect": {
       "enabled": false,
       "bootTrigger": false,
       "keywords": [],
+      "presets": [],
       "postTriggerSeconds": 0,
       "retentionDays": 7
     },

@@ -108,7 +108,7 @@ extras    = isOnlyWhiteList=true, syncApplist=1, serviceSyncWhiteUrl=true
 
 ## 其他由 EnsureEngine 保持的设置
 
-`DevicePolicy` 的另外几项由同一个 `EnsureEngine` 保持，不经过 OEM MDM 的 helper 策略：文件应用（`com.android.documentsui` 的启用状态）、`Settings.System` `show_navigationbar`、`no_bluetooth`/`no_config_bluetooth` 用户限制与 `Settings.Global` `persistent_app_white_list`。写入都发生在 teksystemd（uid 1000）内，细节见 [架构](architecture.md)；MDM 若重新施加它们，下一轮 ensure（≤10 秒）再对齐。
+`DevicePolicy` 的另外几项由同一个 `EnsureEngine` 保持，不经过 OEM MDM 的 helper 策略：文件应用（`com.android.documentsui` 的启用状态）、`no_bluetooth`/`no_config_bluetooth` 用户限制与 `Settings.Global` `persistent_app_white_list`。写入都发生在 teksystemd（uid 1000）内，细节见 [架构](architecture.md)；MDM 若重新施加它们，下一轮 ensure（≤10 秒）再对齐。
 
 ## 应用列表刷新（App 按钮）
 

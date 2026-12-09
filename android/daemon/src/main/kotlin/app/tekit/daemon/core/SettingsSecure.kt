@@ -29,8 +29,6 @@ internal object SettingsSecure {
     private const val CALL_METHOD_PUT_SECURE = "PUT_secure"
     private const val CALL_METHOD_GET_GLOBAL = "GET_global"
     private const val CALL_METHOD_PUT_GLOBAL = "PUT_global"
-    private const val CALL_METHOD_GET_SYSTEM = "GET_system"
-    private const val CALL_METHOD_PUT_SYSTEM = "PUT_system"
 
     fun get(key: String): String? = read(CALL_METHOD_GET_SECURE, key)
 
@@ -43,14 +41,6 @@ internal object SettingsSecure {
     fun getGlobal(key: String): String? = read(CALL_METHOD_GET_GLOBAL, key)
 
     fun putGlobal(key: String, value: String) = write(CALL_METHOD_PUT_GLOBAL, key, value)
-
-    /** `Settings.System`; the same provider handle, a different call method. */
-    fun getSystem(key: String): String? = read(CALL_METHOD_GET_SYSTEM, key)
-
-    fun putSystem(key: String, value: String) = write(CALL_METHOD_PUT_SYSTEM, key, value)
-
-    /** Stores null, which readers see as an unset setting. */
-    fun clearSystem(key: String) = write(CALL_METHOD_PUT_SYSTEM, key, null)
 
     private fun read(method: String, key: String): String? = withProvider { provider ->
         val result = ProviderCall.call(provider, CALLING_PACKAGE, AUTHORITY, method, key, userArguments())

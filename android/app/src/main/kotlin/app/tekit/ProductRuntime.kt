@@ -146,7 +146,6 @@ object ProductRuntime {
     private fun devicePolicy(config: AppConfig) = DevicePolicy(
         usbDebugging = config.usbDebugging,
         allowDocumentsUi = config.allowDocumentsUi,
-        allowStatusBarExpand = config.allowStatusBarExpand,
         allowBluetooth = config.allowBluetooth,
         alwaysRunApps = config.alwaysRunApps,
         logCollect = config.logCollect,

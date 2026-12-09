@@ -41,6 +41,7 @@ internal class SystemdService(private val runtime: SystemdRuntime) {
         }
         on(Methods.SystemdLogList) { runtime.logStore.list().let(::LogItemList) }
         on(Methods.SystemdLogDelete) { runtime.logStore.delete(it.id) }
+        on(Methods.SystemdLogClear) { runtime.logCollector.clear() }
         on(Methods.SystemdLogTriggerNow) { runtime.logCollector.triggerNow() }
         on(Methods.SystemdMdmRemove) {
             lease("removing an MDM row") { runtime.ownedApps.forget(it.packageName) }

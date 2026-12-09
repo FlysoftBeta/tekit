@@ -18,17 +18,17 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * The smallest width as a percentage of the baseline: a wider layout is a lower density, so the
- * two are inversely proportional.
+ * The scale as Windows shows it: the density as a percentage of the baseline, so a larger scale
+ * draws everything larger and leaves a smaller width.
  */
 internal object DisplayScale {
     const val MIN_PERCENT = 70
     const val MAX_PERCENT = 150
     const val STEP_PERCENT = 5
 
-    fun density(baseline: Int, percent: Int): Int = (baseline * 100f / percent).roundToInt()
+    fun density(baseline: Int, percent: Int): Int = (baseline * percent / 100f).roundToInt()
 
-    fun percent(baseline: Int, density: Int): Int = (baseline * 100f / density).roundToInt()
+    fun percent(baseline: Int, density: Int): Int = (density * 100f / baseline).roundToInt()
 
     /** The slider position for [value], which need not lie on a step. */
     fun snap(value: Float): Int = ((value / STEP_PERCENT).roundToInt() * STEP_PERCENT)

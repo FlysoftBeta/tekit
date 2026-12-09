@@ -1,11 +1,46 @@
 package app.tekit.daemon.core.log
 
-/** Case-insensitive substring match of logcat lines against the configured keywords. */
-internal class KeywordMatcher(keywords: List<String>) {
-    private val keywords = keywords.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+import app.tekit.protocol.LogKeywordPreset
+import app.tekit.protocol.LogTriggerReason
 
-    /** The first keyword [line] contains, or null. */
-    fun match(line: String): String? = keywords.firstOrNull { line.contains(it, ignoreCase = true) }
+/**
+ * Matches logcat lines against the configured keywords (case-insensitive substrings) and the
+ * enabled presets; the result is the item reason, `KEYWORD:<keyword>` or `PRESET:<preset>`.
+ */
+internal class KeywordMatcher(keywords: List<String>, presets: List<LogKeywordPreset> = emptyList()) {
+    private val keywords = keywords.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    private val presets = presets.distinct()
+
+    /** The reason of the first keyword or preset [line] matches, or null. */
+    fun match(line: String): String? {
+        keywords.firstOrNull { line.contains(it, ignoreCase = true) }?.let {
+            return "${LogTriggerReason.KEYWORD.name}:$it"
+        }
+        return presets.firstOrNull { preset -> PRESET_PATTERNS.getValue(preset).any { it.containsMatchIn(line) } }
+            ?.let { "${LogTriggerReason.PRESET.name}:${it.name}" }
+    }
+
+    companion object {
+        /**
+         * The system log lines each preset matches, as ActivityManager, PackageManager, the
+         * runtime and libc write them (`threadtime` format, so the tag precedes the message).
+         */
+        val PRESET_PATTERNS: Map<LogKeywordPreset, List<Regex>> = mapOf(
+            // `am force-stop` and the settings button; uninstall stops carry other reasons.
+            LogKeywordPreset.FORCE_STOP to listOf(Regex("""ActivityManager\s*: Force stopping \S+ .*: from pid \d+""")),
+            LogKeywordPreset.CRASH to listOf(
+                Regex("""AndroidRuntime\s*: FATAL EXCEPTION:"""),
+                Regex("""libc\s*: Fatal signal \d+"""),
+            ),
+            // A process start for an activity, service, broadcast or provider: launches and wake-ups alike.
+            LogKeywordPreset.APP_START to listOf(Regex("""ActivityManager\s*: Start proc \d+:""")),
+            LogKeywordPreset.PACKAGE_CHANGE to listOf(
+                Regex("""PackageManager\s*: installation completed for package:"""),
+                Regex("""PackageManager\s*: Update package \S+ code path from"""),
+                Regex("""ActivityManager\s*: Force stopping \S+ .*: (pkg removed|deletePackageX|replace pkg)$"""),
+            ),
+        )
+    }
 }
 
 /**

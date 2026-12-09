@@ -72,6 +72,12 @@ internal class LogStore(private val root: File = File(Endpoints.LOG_ITEMS_DIR)) 
         removeDirectory(directory)
     }
 
+    /** Deletes every item. */
+    fun clear() {
+        val directories = root.listFiles { entry -> entry.isDirectory } ?: return
+        directories.forEach(::removeDirectory)
+    }
+
     /** Opens the item's file read-only; the caller closes it. */
     fun openFile(id: String, kind: LogKind): ParcelFileDescriptor {
         val file = file(id, kind)

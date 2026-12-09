@@ -1,5 +1,6 @@
 package app.tekit.ui
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,9 +23,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -65,13 +68,18 @@ internal class SettingsSectionScope {
         supporting: (@Composable () -> Unit)? = null,
     ) = row { shapes -> SettingsItem(shapes, title, summary, titleColor, onClick, trailing, supporting) }
 
-    /** A switch row; a [subordinate] row is indented under the switch above it. */
+    /**
+     * A switch row; a [subordinate] row is indented under the switch above it. With [expanded] the
+     * row also carries a button that shows or hides its subordinate rows through [onExpandedChange].
+     */
     fun switchItem(
         title: String,
         checked: Boolean,
         onCheckedChange: (Boolean) -> Unit,
         summary: String? = null,
         subordinate: Boolean = false,
+        expanded: Boolean? = null,
+        onExpandedChange: (Boolean) -> Unit = {},
     ) = row { shapes ->
         SegmentedListItem(
             modifier = if (subordinate) Modifier.padding(start = 24.dp) else Modifier,
@@ -79,13 +87,29 @@ internal class SettingsSectionScope {
             onCheckedChange = onCheckedChange,
             shapes = shapes,
             colors = rowColors(),
-            trailingContent = { Switch(checked = checked, onCheckedChange = null) },
+            trailingContent = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (expanded != null) ExpandButton(expanded, onExpandedChange)
+                    Switch(checked = checked, onCheckedChange = null)
+                }
+            },
             supportingContent = summary?.let { { Text(it) } },
         ) {
             Text(title)
         }
     }
+}
 
+@Composable
+private fun ExpandButton(expanded: Boolean, onExpandedChange: (Boolean) -> Unit) {
+    val rotation by animateFloatAsState(if (expanded) 180f else 0f, label = "expand")
+    IconButton(onClick = { onExpandedChange(!expanded) }) {
+        Icon(
+            painter = painterResource(R.drawable.ic_expand_more),
+            contentDescription = stringResource(if (expanded) R.string.settings_collapse else R.string.settings_expand),
+            modifier = Modifier.rotate(rotation),
+        )
+    }
 }
 
 /** The body of [SettingsSectionScope.item], for rows that wrap it. */

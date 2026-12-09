@@ -26,8 +26,8 @@ import kotlinx.coroutines.selects.select
 
 /**
  * Captures logcat continuously and saves an item whenever a trigger fires: capture starting
- * (boot), a keyword in a logcat line, or the App's request. An item is the lookback (`logcat -d`
- * and `dmesg` at the trigger) plus the live logcat lines appended for the post-trigger window; a
+ * (boot), a keyword or preset in a logcat line, or the App's request. An item is the lookback
+ * (`logcat -d` and `dmesg` at the trigger) plus the live logcat lines appended for the post-trigger window; a
  * trigger inside an open window extends it instead of opening a second item.
  *
  * One coroutine owns all state (the capture, the open item, the config) and handles commands one at
@@ -38,6 +38,7 @@ internal class LogCollector(private val scope: CoroutineScope, private val store
     private sealed interface Control {
         class Configure(val config: LogCollectConfig) : Control
         class TriggerNow(val done: CompletableDeferred<Unit>) : Control
+        class Clear(val done: CompletableDeferred<Unit>) : Control
         class Pause(val done: CompletableDeferred<Unit>) : Control
         data object Resume : Control
         class WindowDue(val itemId: String) : Control
@@ -110,6 +111,7 @@ internal class LogCollector(private val scope: CoroutineScope, private val store
         val error = RpcException(ErrorCode.INTERNAL, "the log collector could not handle the command")
         when (command) {
             is Control.TriggerNow -> command.done.completeExceptionally(error)
+            is Control.Clear -> command.done.completeExceptionally(error)
             is Control.Pause -> command.done.completeExceptionally(error)
             else -> Unit
         }
@@ -124,6 +126,13 @@ internal class LogCollector(private val scope: CoroutineScope, private val store
     suspend fun triggerNow() {
         val done = CompletableDeferred<Unit>()
         control.send(Control.TriggerNow(done))
+        done.await()
+    }
+
+    /** Drops the open item, if any, and deletes every saved item; capture goes on. */
+    suspend fun clear() {
+        val done = CompletableDeferred<Unit>()
+        control.send(Control.Clear(done))
         done.await()
     }
 
@@ -143,7 +152,7 @@ internal class LogCollector(private val scope: CoroutineScope, private val store
         when (command) {
             is Control.Configure -> {
                 config = command.config
-                matcher = KeywordMatcher(config.keywords)
+                matcher = KeywordMatcher(config.keywords, config.presets)
                 when (val current = state) {
                     State.Off -> if (config.enabled) startCapture()
                     State.Suspended -> Unit
@@ -158,6 +167,25 @@ internal class LogCollector(private val scope: CoroutineScope, private val store
                 }
                 try {
                     fire(current, LogTriggerReason.MANUAL.name, currentLine = null)
+                    command.done.complete(Unit)
+                } catch (failure: RpcException) {
+                    command.done.completeExceptionally(failure)
+                }
+            }
+            is Control.Clear -> {
+                (state as? State.Running)?.let { running ->
+                    running.open?.let { open ->
+                        running.open = null
+                        open.timer?.cancel()
+                        try {
+                            open.output.close()
+                        } catch (failure: IOException) {
+                            Log.w(TAG, "could not close the log of item ${open.id}: ${failure.describe()}")
+                        }
+                    }
+                }
+                try {
+                    store.clear()
                     command.done.complete(Unit)
                 } catch (failure: RpcException) {
                     command.done.completeExceptionally(failure)
@@ -195,8 +223,8 @@ internal class LogCollector(private val scope: CoroutineScope, private val store
                 if (item.generation != current.generation) return
                 if (current.covered?.isNew(item.text) == false) return
                 current.open?.let { append(current, it, item.text) }
-                val keyword = matcher.match(item.text) ?: return
-                fire(current, "${LogTriggerReason.KEYWORD.name}:$keyword", item.text)
+                val reason = matcher.match(item.text) ?: return
+                fire(current, reason, item.text)
             }
         }
     }

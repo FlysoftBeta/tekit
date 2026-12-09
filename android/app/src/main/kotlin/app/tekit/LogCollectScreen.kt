@@ -3,6 +3,7 @@ package app.tekit
 import android.content.Context
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,11 +12,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -34,15 +39,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.tekit.protocol.LogCollectConfig
 import app.tekit.protocol.LogItem
+import app.tekit.protocol.LogKeywordPreset
 import app.tekit.protocol.LogKind
 import app.tekit.protocol.LogTriggerReason
 import app.tekit.ui.ActionFeedback
@@ -80,13 +88,7 @@ internal fun LogCollectScreen(config: ConfigViewModel, onBack: () -> Unit, modif
     val context = LocalContext.current
     var dialog by remember { mutableStateOf<LogDialog?>(null) }
     when (dialog) {
-        LogDialog.KEYWORD -> KeywordDialog(
-            onAdd = {
-                config.addLogKeyword(it)
-                dialog = null
-            },
-            onDismiss = { dialog = null },
-        )
+        LogDialog.KEYWORDS -> KeywordsDialog(log = log, config = config, onDismiss = { dialog = null })
         LogDialog.POST_TRIGGER -> ChoiceDialog(
             title = R.string.log_collect_post,
             options = POST_TRIGGER_SECONDS.map { it to postTriggerLabel(context, it) },
@@ -107,8 +109,23 @@ internal fun LogCollectScreen(config: ConfigViewModel, onBack: () -> Unit, modif
             },
             onDismiss = { dialog = null },
         )
+        LogDialog.CLEAR -> AlertDialog(
+            onDismissRequest = { dialog = null },
+            title = { Text(stringResource(R.string.log_clear_title)) },
+            text = { Text(stringResource(R.string.log_clear_text)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        logs.clear()
+                        dialog = null
+                    },
+                ) { Text(stringResource(R.string.log_clear_action)) }
+            },
+            dismissButton = { TextButton(onClick = { dialog = null }) { Text(stringResource(R.string.cancel)) } },
+        )
         null -> Unit
     }
+    val busy = state.action == ActionState.Running
     Scaffold(
         modifier = modifier,
         topBar = {
@@ -129,57 +146,52 @@ internal fun LogCollectScreen(config: ConfigViewModel, onBack: () -> Unit, modif
             SettingsPage {
                 ActionFeedback(settings.action, Modifier.padding(horizontal = 32.dp, vertical = 8.dp))
                 ActionFeedback(state.action, Modifier.padding(horizontal = 32.dp, vertical = 8.dp))
-                SettingsSection(null) {
+                SettingsSection(stringResource(R.string.log_section_options)) {
                     switchItem(
                         title = context.getString(R.string.log_collect_enabled),
                         summary = context.getString(R.string.log_collect_enabled_summary),
                         checked = log.enabled,
                         onCheckedChange = config::setLogEnabled,
                     )
-                    switchItem(
-                        title = context.getString(R.string.log_collect_boot),
-                        summary = context.getString(R.string.log_collect_boot_summary),
-                        checked = log.bootTrigger,
-                        onCheckedChange = config::setLogBootTrigger,
-                    )
-                    item(
-                        title = context.getString(R.string.log_collect_post),
-                        summary = context.getString(R.string.log_collect_post_summary),
-                        onClick = { dialog = LogDialog.POST_TRIGGER },
-                        trailing = { Text(postTriggerLabel(context, log.postTriggerSeconds)) },
-                    )
+                    if (log.enabled && connection.connected) {
+                        item(
+                            title = context.getString(R.string.log_collect_now),
+                            summary = context.getString(R.string.log_collect_now_summary),
+                            onClick = if (busy) null else logs::triggerNow,
+                        )
+                    }
+                }
+                if (log.enabled) {
+                    SettingsSection(stringResource(R.string.log_section_triggers)) {
+                        switchItem(
+                            title = context.getString(R.string.log_collect_boot),
+                            summary = context.getString(R.string.log_collect_boot_summary),
+                            checked = log.bootTrigger,
+                            onCheckedChange = config::setLogBootTrigger,
+                        )
+                        item(
+                            title = context.getString(R.string.log_collect_keywords),
+                            summary = keywordsSummary(context, log),
+                            onClick = { dialog = LogDialog.KEYWORDS },
+                        )
+                        item(
+                            title = context.getString(R.string.log_collect_post),
+                            summary = context.getString(R.string.log_collect_post_summary),
+                            onClick = { dialog = LogDialog.POST_TRIGGER },
+                            trailing = { Text(postTriggerLabel(context, log.postTriggerSeconds)) },
+                        )
+                    }
+                }
+                SettingsSection(stringResource(R.string.log_items)) {
                     item(
                         title = context.getString(R.string.log_collect_retention),
                         onClick = { dialog = LogDialog.RETENTION },
                         trailing = { Text(context.getString(R.string.log_collect_days, log.retentionDays)) },
                     )
-                }
-                SettingsSection(stringResource(R.string.log_collect_keywords)) {
-                    for (keyword in log.keywords) {
+                    if (connection.connected) {
                         item(
-                            title = keyword,
-                            trailing = {
-                                IconButton(onClick = { config.removeLogKeyword(keyword) }) {
-                                    Icon(
-                                        painterResource(R.drawable.ic_close),
-                                        contentDescription = stringResource(R.string.log_collect_keyword_remove),
-                                    )
-                                }
-                            },
-                        )
-                    }
-                    item(
-                        title = context.getString(R.string.log_collect_keyword_add),
-                        summary = context.getString(R.string.log_collect_keywords_summary),
-                        onClick = { dialog = LogDialog.KEYWORD },
-                    )
-                }
-                if (connection.connected) {
-                    SettingsSection(stringResource(R.string.log_items)) {
-                        item(
-                            title = context.getString(R.string.log_collect_now),
-                            summary = context.getString(R.string.log_collect_now_summary),
-                            onClick = if (state.action == ActionState.Running) null else logs::triggerNow,
+                            title = context.getString(R.string.log_clear),
+                            onClick = if (busy || state.items.isNullOrEmpty()) null else ({ dialog = LogDialog.CLEAR }),
                         )
                         for (logItem in state.items.orEmpty()) {
                             item(
@@ -197,21 +209,109 @@ internal fun LogCollectScreen(config: ConfigViewModel, onBack: () -> Unit, modif
                             )
                         }
                     }
-                    if (state.items?.isEmpty() == true) {
-                        Text(
-                            text = stringResource(R.string.log_items_empty),
-                            modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
+                }
+                if (connection.connected && state.items?.isEmpty() == true) {
+                    Text(
+                        text = stringResource(R.string.log_items_empty),
+                        modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                 }
             }
         }
     }
 }
 
-private enum class LogDialog { KEYWORD, POST_TRIGGER, RETENTION }
+private enum class LogDialog { KEYWORDS, POST_TRIGGER, RETENTION, CLEAR }
+
+private val LogKeywordPreset.label: Int
+    get() = when (this) {
+        LogKeywordPreset.FORCE_STOP -> R.string.log_preset_force_stop
+        LogKeywordPreset.CRASH -> R.string.log_preset_crash
+        LogKeywordPreset.APP_START -> R.string.log_preset_app_start
+        LogKeywordPreset.PACKAGE_CHANGE -> R.string.log_preset_package_change
+    }
+
+private fun keywordsSummary(context: Context, log: LogCollectConfig): String {
+    val names = log.presets.map { context.getString(it.label) } + log.keywords
+    return if (names.isEmpty()) context.getString(R.string.log_collect_keywords_none) else names.joinToString("、")
+}
+
+/**
+ * The built-in triggers, which can only be turned on or off, and the user's own keywords. Every
+ * change applies at once; the button only closes the dialog.
+ */
+@Composable
+private fun KeywordsDialog(log: LogCollectConfig, config: ConfigViewModel, onDismiss: () -> Unit) {
+    var value by remember { mutableStateOf("") }
+    fun add() {
+        config.addLogKeyword(value)
+        value = ""
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.log_collect_keywords)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    text = stringResource(R.string.log_collect_keywords_summary),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                for (preset in LogKeywordPreset.entries) {
+                    val checked = preset in log.presets
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .toggleable(
+                                value = checked,
+                                role = Role.Checkbox,
+                                onValueChange = { config.setLogPreset(preset, it) },
+                            )
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Checkbox(checked = checked, onCheckedChange = null)
+                        Text(stringResource(preset.label))
+                    }
+                }
+                for (keyword in log.keywords) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(keyword, modifier = Modifier.weight(1f).padding(start = 4.dp))
+                        IconButton(onClick = { config.removeLogKeyword(keyword) }) {
+                            Icon(
+                                painterResource(R.drawable.ic_close),
+                                contentDescription = stringResource(R.string.log_collect_keyword_remove),
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = value,
+                        onValueChange = { value = it },
+                        modifier = Modifier.weight(1f),
+                        label = { Text(stringResource(R.string.log_collect_keyword_hint)) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { if (value.isNotBlank()) add() }),
+                    )
+                    IconButton(enabled = value.isNotBlank(), onClick = ::add) {
+                        Icon(painterResource(R.drawable.ic_add), contentDescription = stringResource(R.string.log_collect_keyword_add))
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.dialog_ok)) } },
+    )
+}
 
 @Composable
 private fun LogViewer(viewer: LogViewerState, logs: LogCollectViewModel, modifier: Modifier) {
@@ -270,27 +370,6 @@ private fun LogViewer(viewer: LogViewerState, logs: LogCollectViewModel, modifie
 }
 
 @Composable
-private fun KeywordDialog(onAdd: (String) -> Unit, onDismiss: () -> Unit) {
-    var value by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.log_collect_keyword_add)) },
-        text = {
-            OutlinedTextField(
-                value = value,
-                onValueChange = { value = it },
-                label = { Text(stringResource(R.string.log_collect_keyword_hint)) },
-                singleLine = true,
-            )
-        },
-        confirmButton = {
-            TextButton(enabled = value.isNotBlank(), onClick = { onAdd(value) }) { Text(stringResource(R.string.dialog_ok)) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
-    )
-}
-
-@Composable
 private fun ChoiceDialog(
     title: Int,
     options: List<Pair<Int, String>>,
@@ -340,11 +419,18 @@ private fun itemSummary(context: Context, item: LogItem): String {
     return "$reasons\n$sizes$open"
 }
 
-/** `BOOT`, `MANUAL` or `KEYWORD:<keyword>` as teksystemd wrote it into the item. */
-private fun reasonLabel(context: Context, reason: String): String = when {
-    reason == LogTriggerReason.BOOT.name -> context.getString(R.string.log_reason_boot)
-    reason == LogTriggerReason.MANUAL.name -> context.getString(R.string.log_reason_manual)
-    reason.startsWith("${LogTriggerReason.KEYWORD.name}:") ->
-        context.getString(R.string.log_reason_keyword, reason.removePrefix("${LogTriggerReason.KEYWORD.name}:"))
-    else -> reason
+/** `BOOT`, `MANUAL`, `KEYWORD:<keyword>` or `PRESET:<preset>` as teksystemd wrote it into the item. */
+private fun reasonLabel(context: Context, reason: String): String {
+    val keyword = "${LogTriggerReason.KEYWORD.name}:"
+    val preset = "${LogTriggerReason.PRESET.name}:"
+    return when {
+        reason == LogTriggerReason.BOOT.name -> context.getString(R.string.log_reason_boot)
+        reason == LogTriggerReason.MANUAL.name -> context.getString(R.string.log_reason_manual)
+        reason.startsWith(keyword) -> context.getString(R.string.log_reason_keyword, reason.removePrefix(keyword))
+        reason.startsWith(preset) -> LogKeywordPreset.entries
+            .firstOrNull { it.name == reason.removePrefix(preset) }
+            ?.let { context.getString(it.label) }
+            ?: reason
+        else -> reason
+    }
 }

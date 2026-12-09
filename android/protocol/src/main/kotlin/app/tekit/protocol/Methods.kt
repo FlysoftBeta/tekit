@@ -167,6 +167,9 @@ object Methods {
     /** Deletes one item; NOT_FOUND when it does not exist. */
     val SystemdLogDelete = Method("systemd.logDelete", LogIdParams.serializer(), Unit.serializer())
 
+    /** Deletes every item, the one whose window is open included. */
+    val SystemdLogClear = Method("systemd.logClear", Unit.serializer(), Unit.serializer())
+
     /** Saves an item now with the reason [LogTriggerReason.MANUAL]; UNAVAILABLE while capture is not running. */
     val SystemdLogTriggerNow = Method("systemd.logTriggerNow", Unit.serializer(), Unit.serializer())
 

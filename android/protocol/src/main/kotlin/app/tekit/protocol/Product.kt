@@ -298,7 +298,6 @@ data class LocalPolicyRoutes(
 data class DevicePolicy(
     val usbDebugging: Boolean = false,
     val allowDocumentsUi: Boolean = false,
-    val allowStatusBarExpand: Boolean = false,
     val allowBluetooth: Boolean = false,
     /** Packages kept in `Settings.Global` `persistent_app_white_list` alongside the App itself. */
     val alwaysRunApps: List<String> = emptyList(),
@@ -322,8 +321,6 @@ data class AppConfig(
     val usbDebugging: Boolean = false,
     /** Keeps the system file manager (DocumentsUI) enabled; off restores its default state. */
     val allowDocumentsUi: Boolean = false,
-    /** Lets the status bar expand; off clears the OEM setting that blocks it. */
-    val allowStatusBarExpand: Boolean = false,
     /** Lifts the Bluetooth user restrictions; off applies them. */
     val allowBluetooth: Boolean = false,
     /** Managed apps kept in the system's persistent-app list; the App itself is always kept. */

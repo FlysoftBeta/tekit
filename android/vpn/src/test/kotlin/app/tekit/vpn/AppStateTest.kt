@@ -235,4 +235,31 @@ class AppStateTest {
         stored as StoredRecord.Upgraded
         assertEquals(AppState(), stored.value)
     }
+
+    @Test
+    fun `a version 12 record drops the status bar switch and adds the log presets off`() {
+        val original = """{"version":12,"config":{"blockTelemetry":true,"useLocalPolicy":true,"usbDebugging":true,""" +
+            """"allowDocumentsUi":true,"allowStatusBarExpand":true,"allowBluetooth":false,"alwaysRunApps":[],""" +
+            """"autoActivation":true,"findProcess":false,"logCollect":{"enabled":true,"bootTrigger":false,""" +
+            """"keywords":["boom"],"postTriggerSeconds":30,"retentionDays":7}},"managedApps":[],""" +
+            """"appListBlocklist":[],"mdmScope":[],"displayBaseDensity":null,"installClaims":[]}"""
+        val stored = AppState.FORMAT.decode(original)
+        stored as StoredRecord.Upgraded
+        assertEquals(12, stored.from)
+        val logCollect = LogCollectConfig(enabled = true, keywords = listOf("boom"), postTriggerSeconds = 30)
+        assertEquals(
+            AppState(config = AppConfig(usbDebugging = true, allowDocumentsUi = true, logCollect = logCollect)),
+            stored.value,
+        )
+    }
+
+    @Test
+    fun `a version 12 record without a config only changes its version`() {
+        val original = """{"version":12,"config":null,"managedApps":[],"appListBlocklist":[],"mdmScope":[],""" +
+            """"displayBaseDensity":null,"installClaims":[]}"""
+        val stored = AppState.FORMAT.decode(original)
+        stored as StoredRecord.Upgraded
+        assertEquals(AppState(), stored.value)
+    }
+
 }

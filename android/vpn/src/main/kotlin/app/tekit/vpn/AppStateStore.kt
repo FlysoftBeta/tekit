@@ -51,7 +51,7 @@ data class AppState(
     val installClaims: List<InstallClaim> = emptyList(),
 ) {
     companion object {
-        const val VERSION = 12
+        const val VERSION = 13
 
         /** `files/app-state.json`; versioned by the rules in `docs/upgrade.md`. */
         val FORMAT = RecordFormat(
@@ -111,6 +111,7 @@ data class AppState(
                 9 to ::semanticSwitches,
                 10 to ::deviceCapabilities,
                 11 to ::logCollect,
+                12 to ::logPresets,
             ),
         )
 
@@ -149,6 +150,22 @@ data class AppState(
                 old + ("config" to JsonObject(config + ("logCollect" to defaults)))
             }
             return JsonObject(upgraded + ("version" to JsonPrimitive(12)))
+        }
+
+        /**
+         * Version 13 drops `config.allowStatusBarExpand` and adds the log collector's built-in
+         * triggers, all off.
+         */
+        private fun logPresets(old: JsonObject): JsonObject {
+            val config = old["config"] as? JsonObject
+            val upgraded = if (config == null) {
+                old
+            } else {
+                val logCollect = config["logCollect"] as? JsonObject ?: JsonObject(emptyMap())
+                val updated = JsonObject(logCollect + ("presets" to JsonArray(emptyList())))
+                old + ("config" to JsonObject(config - "allowStatusBarExpand" + ("logCollect" to updated)))
+            }
+            return JsonObject(upgraded + ("version" to JsonPrimitive(13)))
         }
 
         private val LOCAL_POLICY_ROUTES = listOf("teaManage", "userStrategy", "devStrategy", "wobSite", "appSite")

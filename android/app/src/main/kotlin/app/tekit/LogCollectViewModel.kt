@@ -66,6 +66,11 @@ internal class LogCollectViewModel(application: Application) : AndroidViewModel(
 
     fun triggerNow() = act { SystemdConnection.call(Methods.SystemdLogTriggerNow, Unit) }
 
+    fun clear() = act {
+        SystemdConnection.call(Methods.SystemdLogClear, Unit)
+        mutableState.update { it.copy(viewer = null) }
+    }
+
     fun delete(item: LogItem) = act {
         SystemdConnection.call(Methods.SystemdLogDelete, LogIdParams(item.id))
         if (mutableState.value.viewer?.item?.id == item.id) mutableState.update { it.copy(viewer = null) }

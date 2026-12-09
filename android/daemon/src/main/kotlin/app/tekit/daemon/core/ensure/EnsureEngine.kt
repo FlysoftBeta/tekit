@@ -53,7 +53,6 @@ internal class EnsureEngine(
         AssistantEnsurer(system),
         usb,
         DocumentsUiEnsurer(system),
-        StatusBarExpandEnsurer(),
         BluetoothEnsurer(system),
         PersistentAppsEnsurer(system),
     )

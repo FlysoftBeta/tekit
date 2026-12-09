@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import app.tekit.protocol.AppConfig
 import app.tekit.protocol.LocalPolicyRoutes
 import app.tekit.protocol.LogCollectConfig
+import app.tekit.protocol.LogKeywordPreset
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
 import app.tekit.vpn.VpnController
@@ -50,7 +51,6 @@ internal data class ConfigUiState(
     val localPolicy: LocalPolicyRoutes = LocalPolicyRoutes(),
     val usbDebugging: Boolean = false,
     val allowDocumentsUi: Boolean = false,
-    val allowStatusBarExpand: Boolean = false,
     val allowBluetooth: Boolean = false,
     val alwaysRunApps: List<String> = emptyList(),
     val autoActivation: Boolean = true,
@@ -92,7 +92,6 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
             localPolicy = config?.localPolicy ?: defaults.localPolicy,
             usbDebugging = config?.usbDebugging ?: defaults.usbDebugging,
             allowDocumentsUi = config?.allowDocumentsUi ?: defaults.allowDocumentsUi,
-            allowStatusBarExpand = config?.allowStatusBarExpand ?: defaults.allowStatusBarExpand,
             allowBluetooth = config?.allowBluetooth ?: defaults.allowBluetooth,
             alwaysRunApps = config?.alwaysRunApps ?: defaults.alwaysRunApps,
             autoActivation = config?.autoActivation ?: defaults.autoActivation,
@@ -141,14 +140,6 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
         scheduleSave()
     }
 
-    fun setAllowStatusBarExpand(enabled: Boolean) {
-        mutableState.update { state ->
-            if (state.allowStatusBarExpand == enabled) return@update state
-            state.copy(allowStatusBarExpand = enabled, dirty = true, action = ActionState.Idle)
-        }
-        scheduleSave()
-    }
-
     fun setAllowBluetooth(enabled: Boolean) {
         mutableState.update { state ->
             if (state.allowBluetooth == enabled) return@update state
@@ -193,6 +184,12 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
 
     fun removeLogKeyword(keyword: String) = editLogCollect { it.copy(keywords = it.keywords - keyword) }
 
+    /** Keeps the presets in declaration order, so the saved list does not depend on the toggle order. */
+    fun setLogPreset(preset: LogKeywordPreset, enabled: Boolean) = editLogCollect { config ->
+        val presets = if (enabled) config.presets + preset else config.presets - preset
+        config.copy(presets = LogKeywordPreset.entries.filter { it in presets })
+    }
+
     fun setLogPostTriggerSeconds(seconds: Int) = editLogCollect { it.copy(postTriggerSeconds = seconds) }
 
     fun setLogRetentionDays(days: Int) = editLogCollect { it.copy(retentionDays = days) }
@@ -234,7 +231,6 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
                         localPolicy = snapshot.localPolicy,
                         usbDebugging = snapshot.usbDebugging,
                         allowDocumentsUi = snapshot.allowDocumentsUi,
-                        allowStatusBarExpand = snapshot.allowStatusBarExpand,
                         allowBluetooth = snapshot.allowBluetooth,
                         alwaysRunApps = alwaysRun,
                         autoActivation = snapshot.autoActivation,
@@ -254,7 +250,6 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
                     current.localPolicy == snapshot.localPolicy &&
                     current.usbDebugging == snapshot.usbDebugging &&
                     current.allowDocumentsUi == snapshot.allowDocumentsUi &&
-                    current.allowStatusBarExpand == snapshot.allowStatusBarExpand &&
                     current.allowBluetooth == snapshot.allowBluetooth &&
                     current.alwaysRunApps == snapshot.alwaysRunApps &&
                     current.autoActivation == snapshot.autoActivation &&

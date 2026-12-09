@@ -16,6 +16,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -54,6 +55,7 @@ internal fun SystemScreen(
     var showUpdatePicker by remember { mutableStateOf(false) }
     var showUninstall by remember { mutableStateOf(false) }
     var showStopDaemon by remember { mutableStateOf(false) }
+    var localPolicyExpanded by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var localAdmin by remember { mutableStateOf<ActionState>(ActionState.Idle) }
     if (showUpdatePicker) {
@@ -131,8 +133,10 @@ internal fun SystemScreen(
                 summary = context.getString(R.string.system_local_policy_summary),
                 checked = state.useLocalPolicy,
                 onCheckedChange = config::setUseLocalPolicy,
+                expanded = localPolicyExpanded.takeIf { state.useLocalPolicy },
+                onExpandedChange = { localPolicyExpanded = it },
             )
-            if (state.useLocalPolicy) {
+            if (state.useLocalPolicy && localPolicyExpanded) {
                 for (route in LocalPolicyRoute.entries) {
                     switchItem(
                         title = context.getString(route.label),
@@ -166,12 +170,6 @@ internal fun SystemScreen(
                 summary = context.getString(R.string.system_documents_ui_summary),
                 checked = state.allowDocumentsUi,
                 onCheckedChange = config::setAllowDocumentsUi,
-            )
-            switchItem(
-                title = context.getString(R.string.system_status_bar_expand),
-                summary = context.getString(R.string.system_status_bar_expand_summary),
-                checked = state.allowStatusBarExpand,
-                onCheckedChange = config::setAllowStatusBarExpand,
             )
             switchItem(
                 title = context.getString(R.string.system_bluetooth),
