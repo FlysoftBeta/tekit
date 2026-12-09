@@ -62,5 +62,10 @@
   foreach ($f in Get-ChildItem develop/release/out/volumes) { curl.exe -sSf --form-string "access_token=$token" -F "file=@$($f.FullName)" "https://gitee.com/api/v5/repos/hi-flysoft/study/releases/$id/attach_files" }
   ```
   覆盖已有版本时，先用 `gitee api /repos/hi-flysoft/study/releases/$id/attach_files` 查出同名附件的 `id`，逐个 `gitee api /repos/hi-flysoft/study/releases/$id/attach_files/<附件id> -X DELETE`，再执行上面的上传循环。
+- Gitee 只保留当前版本：新版本的附件全部上传成功后，删除 `hi-flysoft/study` 的其他所有 release（只删 Gitee，GitHub 的 release 全部保留）：
+  ```powershell
+  $releases = gitee api "/repos/hi-flysoft/study/releases?per_page=100" | ConvertFrom-Json
+  foreach ($r in $releases | Where-Object { $_.tag_name -ne "tekit-<v>" }) { gitee api "/repos/hi-flysoft/study/releases/$($r.id)" -X DELETE }
+  ```
 - 模拟器端到端验证用 AVD `tekit36`（android-36 google_apis x86_64，默认 `emulator-5556`）跑 `"C:\Program Files\Git\bin\bash.exe" tools/e2e/run.sh`（PowerShell 里的 `bash` 可能是 WSL，不能直接用）：构建安装 App 与 androidTest APK、用 test APK 的 `FakeCmdSkt` 模拟工程模式命令服务、按场景起停 daemon、逐场景输出 PASS/FAIL；不要动其他 AVD。默认 non-interactive，不使用 Computer Use 抢鼠标、键盘或切窗口。OEM MDM/工程模式/网络劫持/tekadbd 的 UiAutomation 只在真机验证。
 - Python 用 `C:\src\depot_tools\python3.bat`；不用 WindowsApps 空别名。
