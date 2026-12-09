@@ -61,12 +61,15 @@
   $token = gitee auth token
   foreach ($f in Get-ChildItem develop/release/out/volumes) { curl.exe -sSf --form-string "access_token=$token" -F "file=@$($f.FullName)" "https://gitee.com/api/v5/repos/hi-flysoft/study/releases/$id/attach_files" }
   ```
-  Gitee 仓库附件总配额 1 GB，每个版本的分卷约 190 MB；上传报“超出仓库附件配额”时，**必须直接删除旧版本的全部附件（保留 release 本身）腾出空间，从最旧的版本开始，够用为止，再继续上传；不要询问用户，不要停下来等确认**，这是已授权的常规发布步骤。上传前先确认本版本没有残留同名附件（重试会产生重复），重复的只保留一份。删除附件用 curl 逐个 `DELETE https://gitee.com/api/v5/repos/hi-flysoft/study/releases/<id>/attach_files/<附件id>?access_token=<token>`（返回 204 即成功）；PowerShell 里遍历附件列表时用 `curl.exe ... | ConvertFrom-Json` 后 `foreach`，不要把 `gitee api` 的数组结果经管道展开。
   覆盖已有版本时，先用 `gitee api /repos/hi-flysoft/study/releases/$id/attach_files` 查出同名附件的 `id`，逐个 `gitee api /repos/hi-flysoft/study/releases/$id/attach_files/<附件id> -X DELETE`，再执行上面的上传循环。
-- Gitee 只保留当前版本：新版本的附件全部上传成功后，删除 `hi-flysoft/study` 的其他所有 release（只删 Gitee，GitHub 的 release 全部保留）：
+- Gitee 只保留当前版本，仓库附件配额只有 1 GB（单个版本的分卷约 190 MB）：**每次发布都先执行下面的固定 snippet，删除 Gitee 上除当前 tag 外的全部 release（连同附件；只删 Gitee，GitHub 的 release 全部保留），再创建 release 并上传附件**。这是已授权的常规步骤，不询问用户、不停下来等确认，不要只删部分旧版本。用 curl 解析列表，不要把 `gitee api` 的数组结果经管道展开（会被拆成一个对象）：
   ```powershell
-  $releases = gitee api "/repos/hi-flysoft/study/releases?per_page=100" | ConvertFrom-Json
-  foreach ($r in $releases | Where-Object { $_.tag_name -ne "tekit-<v>" }) { gitee api "/repos/hi-flysoft/study/releases/$($r.id)" -X DELETE }
+  $token = gitee auth token
+  $base = "https://gitee.com/api/v5/repos/hi-flysoft/study/releases"
+  foreach ($r in (curl.exe -sS "${base}?per_page=100&access_token=$token" | ConvertFrom-Json)) {
+    if ($r.tag_name -ne "tekit-<v>") { curl.exe -sS -o NUL -w "$($r.tag_name): %{http_code}`n" -X DELETE "$base/$($r.id)?access_token=$token" }
+  }
   ```
+  删除返回 204 即成功。重试上传前也先删掉本版本已上传的同名附件，避免重复。
 - 模拟器端到端验证用 AVD `tekit36`（android-36 google_apis x86_64，默认 `emulator-5556`）跑 `"C:\Program Files\Git\bin\bash.exe" tools/e2e/run.sh`（PowerShell 里的 `bash` 可能是 WSL，不能直接用）：构建安装 App 与 androidTest APK、用 test APK 的 `FakeCmdSkt` 模拟工程模式命令服务、按场景起停 daemon、逐场景输出 PASS/FAIL；不要动其他 AVD。默认 non-interactive，不使用 Computer Use 抢鼠标、键盘或切窗口。OEM MDM/工程模式/网络劫持/tekadbd 的 UiAutomation 只在真机验证。
 - Python 用 `C:\src\depot_tools\python3.bat`；不用 WindowsApps 空别名。
