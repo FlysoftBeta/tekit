@@ -196,6 +196,13 @@ object Endpoints {
      */
     const val MDM_USB_DEBUG_DEVICE_POLICY = "{3:1,19:1}"
 
+    /**
+     * tekit's device-policy payload allowing Bluetooth (component 2). Same shape and provider as
+     * [MDM_USB_DEBUG_DEVICE_POLICY], in its own helper-policy row so the Bluetooth switch owns it
+     * alone; the same literal identifies tekit's row for removal.
+     */
+    const val MDM_BLUETOOTH_DEVICE_POLICY = "{2:1}"
+
     const val ENGINEER_MODE_PACKAGE = "com.sprd.engineermode"
     const val ENGINEER_MODE_ACTIVITY = "$ENGINEER_MODE_PACKAGE.EngineerModeActivity"
     const val CMD_SKT = "cmd_skt"
@@ -212,9 +219,6 @@ object Endpoints {
     const val SETTING_PERSISTENT_APP_WHITE_LIST = "persistent_app_white_list"
     const val DOCUMENTS_UI_PACKAGE = "com.android.documentsui"
 
-    /** `UserManager.DISALLOW_BLUETOOTH` and `DISALLOW_CONFIG_BLUETOOTH`. */
-    const val USER_RESTRICTION_BLUETOOTH = "no_bluetooth"
-    const val USER_RESTRICTION_CONFIG_BLUETOOTH = "no_config_bluetooth"
     const val APP_OP_ACTIVATE_VPN = "android:activate_vpn"
     const val ASSISTANT_COMPONENT = "$APP_PACKAGE/$APP_PACKAGE.AssistantActivity"
 }

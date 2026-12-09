@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.IPackageManager
 import android.content.pm.PackageManager
-import android.os.IUserManager
 import android.os.PowerManager
 import android.os.RemoteException
 import android.os.ServiceManager
@@ -137,14 +136,6 @@ internal class SystemContext private constructor(val context: Context) {
         }
     }
 
-    fun userRestriction(key: String): Boolean = userCall("read user restriction $key") {
-        it.getUserRestrictions(Endpoints.USER_ID)?.getBoolean(key) ?: false
-    }
-
-    fun setUserRestriction(key: String, value: Boolean) {
-        userCall("set user restriction $key") { it.setUserRestriction(key, value, Endpoints.USER_ID) }
-    }
-
     private fun <T> packageCall(what: String, call: (IPackageManager) -> T): T {
         val manager = IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
             ?: throw RpcException(ErrorCode.INTERNAL, "package manager is unavailable")
@@ -152,20 +143,6 @@ internal class SystemContext private constructor(val context: Context) {
             call(manager)
         } catch (failure: IllegalArgumentException) {
             throw RpcException(ErrorCode.NOT_FOUND, "could not $what: ${failure.describe()}", failure)
-        } catch (failure: SecurityException) {
-            throw RpcException(ErrorCode.PERMISSION_DENIED, "could not $what: ${failure.describe()}", failure)
-        } catch (failure: RemoteException) {
-            throw RpcException(ErrorCode.UNAVAILABLE, "could not $what: ${failure.describe()}", failure)
-        } catch (failure: RuntimeException) {
-            throw RpcException(ErrorCode.INTERNAL, "could not $what: ${failure.describe()}", failure)
-        }
-    }
-
-    private fun <T> userCall(what: String, call: (IUserManager) -> T): T {
-        val manager = IUserManager.Stub.asInterface(ServiceManager.getService("user"))
-            ?: throw RpcException(ErrorCode.INTERNAL, "user manager is unavailable")
-        return try {
-            call(manager)
         } catch (failure: SecurityException) {
             throw RpcException(ErrorCode.PERMISSION_DENIED, "could not $what: ${failure.describe()}", failure)
         } catch (failure: RemoteException) {

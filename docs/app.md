@@ -139,7 +139,7 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
   - “使用本地策略”开关：保存为 `AppConfig.useLocalPolicy`（默认 `true`）。开启时 MITM 用 `assets/mock` 的固定响应替换服务器的策略与网址名单；开关打开时行尾多一个展开按钮（默认收起，只记在界面状态里），展开后其下缩进显示 5 个子开关，保存为 `AppConfig.localPolicy` 的同名字段（默认 `true`）：教师管控数据（`teaManage`）、用户策略（`userStrategy`）、设备策略（`devStrategy`）、网址黑白名单（`wobSite`）、应用网址名单（`appSite`）。关闭的接口不匹配路由，请求直接发往服务器；切换后即时生效（MITM 每次请求重读配置）。
   - “打开本机管理”（说明：无需联网验证即可登录本机管理；登录一次或 5 分钟后恢复正常）：不依赖 Daemon。先调 `LocalAdminController.activate()` 让 `sendMessageV3`、`checkCodeV3` 本地返回成功并开始 5 分钟计时，再启动 OEM 管理端 `com.iflytek.mdmadmin.ui.LoginActivity`：Daemon 已连接时经 `systemd.startActivity`，未连接或失败时由 App 直接 `startActivity`；两者都失败时在页面顶部显示错误。`checkCodeV3` 被响应或计时结束后路由恢复透传。
   - “允许文件应用”开关：保存为 `AppConfig.allowDocumentsUi`（默认 `false`）。开启时系统文件应用（`com.android.documentsui`）被置为启用，关闭时恢复其默认状态。
-  - “允许蓝牙”开关：保存为 `AppConfig.allowBluetooth`（默认 `false`）。开启时解除 `no_bluetooth` 与 `no_config_bluetooth` 用户限制，关闭时施加。
+  - “允许蓝牙”开关：保存为 `AppConfig.allowBluetooth`（默认 `false`）。与 USB 调试同一条路径，经 mdmservice 的 helper 策略写一行 component 2 的设备策略覆盖：开启写入该行令合并策略允许蓝牙，关闭删除；tekit 不主动打开蓝牙，只允许。
   - “助手”：打开 `AssistantActivity`（最近任务与应用抽屉）。
 - **激活**
   - “允许自动激活”复选框：保存为 `AppConfig.autoActivation`（默认 `true`）。关闭后 `ActivationMonitor` 不再自动驱动工程模式，状态页的“激活”按钮仍可手动使用；见 [激活链路](assistant.md#app-侧自动激活策略)。
@@ -160,7 +160,7 @@ Daemon 已连接时，方案是 `systemd.teardown` 的六步（按顺序）：
 | `uninstall_apps` | 卸载 `managedApps` 里的应用（未安装的跳过） | — |
 | `mdm_databases` | 两个 MDM 库里删除这些包与 `app.tekit` 的行并取消隐藏 | rootd |
 | `mdm_policy` | 移除 tekit 写入的 USB 调试策略覆盖；从 `install_whitelist` 去掉这些包与 `app.tekit` | — |
-| `system` | 恢复 Android 设置：移除无障碍服务、关闭 always-on lockdown 并清除 always-on 包（仅当它是 tekit）、取消隐藏 VPN 图标、清除 assistant（仅当它是 tekit）、恢复默认最小宽度、关闭 USB 调试、文件应用恢复默认状态、重新施加蓝牙限制、从 `persistent_app_white_list` 去掉 tekit 与 `alwaysRunApps` | — |
+| `system` | 恢复 Android 设置：移除无障碍服务、关闭 always-on lockdown 并清除 always-on 包（仅当它是 tekit）、取消隐藏 VPN 图标、清除 assistant（仅当它是 tekit）、恢复默认最小宽度、关闭 USB 调试、文件应用恢复默认状态、删除蓝牙策略覆盖、从 `persistent_app_white_list` 去掉 tekit 与 `alwaysRunApps` | — |
 | `daemon_data` | 删除 `/data/local/tmp/tekit` | rootd |
 | `uninstall_self` | 卸载 `app.tekit` | — |
 

@@ -99,16 +99,20 @@ extras    = isOnlyWhiteList=true, syncApplist=1, serviceSyncWhiteUrl=true
 
 系统页的“USB 调试”开关对应 `AppConfig.usbDebugging`；App 是唯一 source of truth，在 daemon 连接后与开关变化时经 `systemd.setPolicy`（`DevicePolicy.usbDebugging`）推送给 teksystemd，由 `EnsureEngine` 的 `UsbDebuggingEnsurer` 在推送时立即、之后每 10 秒幂等地把两处对齐到开关（已对齐时不重复写 helper 策略）：
 
-- **MDM 设备策略**：在 mdmservice 的 `HELPER_POLICY` 中维护 tekit 的一行，`DEVICE = {3:1,19:1}`、`TYPE = 1`（`HelperPolicyType.HELPER_POLICY_USB_ENABLE`）。`3` 是 USB、`19` 是 ADB（`DevComponent.Code`；值 `0` 禁用、`1` 允许、`2` 未设）。这张表是本地覆盖通道，合并器按 helper > temp > admin > teaCtrl device > policyProvider > 默认串 的优先级计算（前一个来源该键的值优先，只有值为 `2` 时才被后面的来源覆盖），默认串里 `3:0,19:0`，所以没有任何来源设置时两者都禁用。开启时写入/保留该行，关闭时删除。
+- **MDM 设备策略**：在 mdmservice 的 `HELPER_POLICY` 中维护 tekit 的一行，`DEVICE = {3:1,19:1}`、`TYPE = 1`（`HelperPolicyType.HELPER_POLICY_USB_ENABLE`）。`3` 是 USB、`19` 是 ADB、`2` 是蓝牙（`DevComponent.Code`；值 `0` 禁用、`1` 允许、`2` 未设）。这张表是本地覆盖通道，合并器按 helper > temp > admin > teaCtrl device > policyProvider > 默认串 的优先级计算（前一个来源该键的值优先，只有值为 `2` 时才被后面的来源覆盖），默认串里 `3:0,19:0`，所以没有任何来源设置时两者都禁用。开启时写入/保留该行，关闭时删除。
 - **`adb_enabled`**：随后直接写 `Settings.Global.adb_enabled` 并读回确认（`SettingsSecure`，与 `Settings.Secure` 共用 settings provider 的外部句柄）。OEM 的 `turnOnAdb` 随机型不同：MIA 调 `MiaMdmPolicyManager.setAdb(true)`，iFLYTEK/华为调 `setAdbDisabled(false)`，后者只解除调试限制、不主动打开 adb，所以这一步不依赖它。MDM 的策略重放是异步的，调试仍被 `DISALLOW_DEBUGGING_FEATURES` 用户限制挡住时 SettingsProvider 会静默拒绝写入，teksystemd 在 2 秒内重复断言，MDM 解除限制后即生效；仍不生效则留到下一轮 ensure。
 
-写入经 mdmservice 自己的 `PolicyHelperProvider`（`content://com.iflytek.mdmservice.provider.PolicyHelperProvider/policy`），不走 setuid 裸写 `mdm_db`：写入发生在 mdmservice 进程、UID 正确，并且 provider 的 insert/update/delete 自带 `notifyChange`。helper 观察者把它转发到 `URI_POLICY_PROVIDER`，合并器随即重算、写 `device_policy_after_merge` 并重放设备策略（`19:1` → `turnOnAdb`，`3:1` 同时放行 USB），不需要另外发通知。tekit 只 update/delete `DEVICE` 等于自己那段字面量的行：行已存在时 update-in-place（不新增行、不产生“允许→禁用→允许”的中间态），不存在时才 insert；OEM 自己的 helper 策略不动。
+写入经 mdmservice 自己的 `PolicyHelperProvider`（`content://com.iflytek.mdmservice.provider.PolicyHelperProvider/policy`，由共用的 `HelperPolicyStore` 执行，蓝牙行同此），不走 setuid 裸写 `mdm_db`：写入发生在 mdmservice 进程、UID 正确，并且 provider 的 insert/update/delete 自带 `notifyChange`。helper 观察者把它转发到 `URI_POLICY_PROVIDER`，合并器随即重算、写 `device_policy_after_merge` 并重放设备策略（`19:1` → `turnOnAdb`，`3:1` 同时放行 USB），不需要另外发通知。tekit 只 update/delete `DEVICE` 等于自己那段字面量的行：行已存在时 update-in-place（不新增行、不产生“允许→禁用→允许”的中间态），不存在时才 insert；OEM 自己的 helper 策略不动。
 
 `UsbStatusReceiver` 在 USB 状态变化时按合并后的策略判断违规：`19:0` 而 adb 实际开着上报 type `"2"`，`3:0` 而 USB 实际可用上报 type `"1"`。tekit 的行把两个键都置 1，所以策略被应用后两种上报都不会发生；合并器还没重算时仍按旧值判断，这也是写入必须经 provider 的原因。
 
+## 允许蓝牙
+
+系统页的“允许蓝牙”开关对应 `AppConfig.allowBluetooth`，由 App 经 `systemd.setPolicy`（`DevicePolicy.allowBluetooth`）推送，`EnsureEngine` 的 `BluetoothEnsurer` 走与 USB 调试相同的 helper 策略路径（共用 `HelperPolicyStore`），在 mdmservice 的 `HELPER_POLICY` 中维护 tekit 的另一行，`DEVICE = {2:1}`、`TYPE = 1`：component 2 是蓝牙，置 1 令合并策略允许蓝牙，MDM 不再施加蓝牙限制。开关开启时 update-or-insert 该行、关闭时删除（已对齐时不重复写）。与 adb 不同，没有要写的系统设置——tekit 不主动打开蓝牙，这一行只是允许。该行与 USB 行是各自独立的 `HELPER_POLICY` 行，各由对应 ensurer 独占。
+
 ## 其他由 EnsureEngine 保持的设置
 
-`DevicePolicy` 的另外几项由同一个 `EnsureEngine` 保持，不经过 OEM MDM 的 helper 策略：文件应用（`com.android.documentsui` 的启用状态）、`no_bluetooth`/`no_config_bluetooth` 用户限制与 `Settings.Global` `persistent_app_white_list`。写入都发生在 teksystemd（uid 1000）内，细节见 [架构](architecture.md)；MDM 若重新施加它们，下一轮 ensure（≤10 秒）再对齐。
+`DevicePolicy` 的另外几项由同一个 `EnsureEngine` 保持，不经过 OEM MDM 的 helper 策略：文件应用（`com.android.documentsui` 的启用状态）与 `Settings.Global` `persistent_app_white_list`。写入都发生在 teksystemd（uid 1000）内，细节见 [架构](architecture.md)；MDM 若重新施加它们，下一轮 ensure（≤10 秒）再对齐。
 
 ## 应用列表刷新（App 按钮）
 

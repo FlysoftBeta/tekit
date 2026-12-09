@@ -321,7 +321,7 @@ data class AppConfig(
     val usbDebugging: Boolean = false,
     /** Keeps the system file manager (DocumentsUI) enabled; off restores its default state. */
     val allowDocumentsUi: Boolean = false,
-    /** Lifts the Bluetooth user restrictions; off applies them. */
+    /** Allows Bluetooth through the MDM device-policy override (component 2); off removes it. */
     val allowBluetooth: Boolean = false,
     /** Managed apps kept in the system's persistent-app list; the App itself is always kept. */
     val alwaysRunApps: List<String> = emptyList(),
