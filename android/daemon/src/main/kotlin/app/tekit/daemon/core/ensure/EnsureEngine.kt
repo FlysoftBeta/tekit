@@ -5,8 +5,8 @@ import app.tekit.daemon.core.SystemContext
 import app.tekit.daemon.core.UserUnlock
 import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.PermissionSnapshot
-import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -109,7 +109,10 @@ internal class EnsureEngine(
             if (ensurer.requiresPolicy && policy == null) continue
             try {
                 ensurer.apply(policy ?: DevicePolicy())
-            } catch (failure: RpcException) {
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Throwable) {
+                // A hidden API can throw a LinkageError, not only an RpcException; one ensurer never stops the rest.
                 Log.w(TAG, "${ensurer.id} failed: ${failure.describe()}")
             }
         }
@@ -137,11 +140,13 @@ internal class EnsureEngine(
      */
     suspend fun restore(): Unit = mutex.withLock {
         val policy = synchronized(this) { desired } ?: DevicePolicy()
-        var first: RpcException? = null
+        var first: Throwable? = null
         for (ensurer in ensurers.asReversed()) {
             try {
                 ensurer.restore(policy)
-            } catch (failure: RpcException) {
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Throwable) {
                 Log.w(TAG, "restoring ${ensurer.id} failed: ${failure.describe()}")
                 if (first == null) first = failure
             }
@@ -155,7 +160,9 @@ internal class EnsureEngine(
     private suspend fun applyQuietly() {
         try {
             applyAll()
-        } catch (failure: RpcException) {
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (failure: Throwable) {
             Log.w(TAG, "ensure pass failed: ${failure.describe()}")
         }
     }

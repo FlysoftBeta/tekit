@@ -33,6 +33,8 @@ import app.tekit.ui.ActionFeedback
 import app.tekit.ui.SettingsPage
 import app.tekit.ui.SettingsSection
 import app.tekit.vpn.LocalAdminController
+import app.tekit.vpn.VpnController
+import app.tekit.vpn.VpnState
 import kotlinx.coroutines.launch
 
 /** Device-level settings in system-settings style rows; rows that need the daemon hide without it. */
@@ -144,11 +146,18 @@ internal fun SystemScreen(
                 title = context.getString(R.string.system_local_admin),
                 summary = context.getString(R.string.system_local_admin_summary),
                 onClick = {
-                    localAdmin = ActionState.Idle
-                    scope.launch {
-                        // The routes mock before the login activity runs its first request.
-                        LocalAdminController.activate()
-                        launchLocalAdmin(context, daemonConnected)?.let { localAdmin = ActionState.Failed(it) }
+                    // Without the VPN the MITM is not intercepting, so local-admin mode would do nothing.
+                    if (VpnController.state.value !is VpnState.Running) {
+                        localAdmin = ActionState.Failed(
+                            RpcError(ErrorCode.UNAVAILABLE, context.getString(R.string.system_local_admin_vpn_off)),
+                        )
+                    } else {
+                        localAdmin = ActionState.Idle
+                        scope.launch {
+                            // The routes mock before the login activity runs its first request.
+                            LocalAdminController.activate()
+                            launchLocalAdmin(context, daemonConnected)?.let { localAdmin = ActionState.Failed(it) }
+                        }
                     }
                 },
             )

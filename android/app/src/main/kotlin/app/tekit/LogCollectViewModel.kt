@@ -106,9 +106,10 @@ internal class LogCollectViewModel(application: Application) : AndroidViewModel(
         }
     }
 
-    private suspend fun readTail(item: LogItem, kind: LogKind): Pair<List<String>, Boolean> {
-        val descriptor = SystemdConnection.logOpen(LogOpenParams(item.id, kind))
-        return withContext(Dispatchers.IO) {
+    private suspend fun readTail(item: LogItem, kind: LogKind): Pair<List<String>, Boolean> =
+        withContext(Dispatchers.IO) {
+            // Open and wrap in the same dispatch: a cancellation between the two would leak the descriptor.
+            val descriptor = SystemdConnection.logOpen(LogOpenParams(item.id, kind))
             try {
                 ParcelFileDescriptor.AutoCloseInputStream(descriptor).bufferedReader().use { reader ->
                     val tail = ArrayDeque<String>()
@@ -130,7 +131,6 @@ internal class LogCollectViewModel(application: Application) : AndroidViewModel(
                 )
             }
         }
-    }
 
     companion object {
         const val MAX_LINES = 20_000

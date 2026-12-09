@@ -216,25 +216,36 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
 
     private suspend fun persist() {
         val snapshot = mutableState.value
-        val config = AppConfig(
-            blockTelemetry = snapshot.blockTelemetry,
-            useLocalPolicy = snapshot.useLocalPolicy,
-            localPolicy = snapshot.localPolicy,
-            usbDebugging = snapshot.usbDebugging,
-            allowDocumentsUi = snapshot.allowDocumentsUi,
-            allowStatusBarExpand = snapshot.allowStatusBarExpand,
-            allowBluetooth = snapshot.allowBluetooth,
-            alwaysRunApps = snapshot.alwaysRunApps,
-            autoActivation = snapshot.autoActivation,
-            findProcess = snapshot.findProcess,
-            logCollect = snapshot.logCollect,
-        )
+        // The always-run list can change under us when ManagedApps drops an uninstalled app, so the
+        // user's edit is merged onto the current list rather than overwriting it; a removal there is
+        // kept, only the user's own additions and removals are applied.
+        val base = syncedConfig?.alwaysRunApps.orEmpty().toSet()
+        val added = snapshot.alwaysRunApps.filterNot { it in base }
+        val removed = base - snapshot.alwaysRunApps.toSet()
         val previous = syncedConfig ?: AppConfig()
         try {
-            ProductRuntime.updateConfig(config)
-            syncedConfig = config
+            val written = ProductRuntime.update { state ->
+                val current = state.config ?: AppConfig()
+                val alwaysRun = (current.alwaysRunApps.filterNot { it in removed } + added).distinct().sorted()
+                state.copy(
+                    config = AppConfig(
+                        blockTelemetry = snapshot.blockTelemetry,
+                        useLocalPolicy = snapshot.useLocalPolicy,
+                        localPolicy = snapshot.localPolicy,
+                        usbDebugging = snapshot.usbDebugging,
+                        allowDocumentsUi = snapshot.allowDocumentsUi,
+                        allowStatusBarExpand = snapshot.allowStatusBarExpand,
+                        allowBluetooth = snapshot.allowBluetooth,
+                        alwaysRunApps = alwaysRun,
+                        autoActivation = snapshot.autoActivation,
+                        findProcess = snapshot.findProcess,
+                        logCollect = snapshot.logCollect,
+                    ),
+                )
+            }.config ?: previous
+            syncedConfig = written
             // The kernel takes the process-lookup setting only when it (re)loads its config.
-            if (previous.findProcess != config.findProcess && VpnController.state.value is VpnState.Running) {
+            if (previous.findProcess != written.findProcess && VpnController.state.value is VpnState.Running) {
                 VpnController.reload(app)
             }
             mutableState.update { current ->
@@ -250,7 +261,7 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
                     current.findProcess == snapshot.findProcess &&
                     current.logCollect == snapshot.logCollect
                 if (unchanged) {
-                    current.copy(dirty = false, action = ActionState.Idle)
+                    current.copy(dirty = false, action = ActionState.Idle, alwaysRunApps = written.alwaysRunApps)
                 } else {
                     current
                 }

@@ -85,17 +85,33 @@ internal class LogCollector(private val scope: CoroutineScope, private val store
     init {
         scope.launch(Dispatchers.IO) {
             while (true) {
+                val command = select<Any> {
+                    control.onReceive { it }
+                    feed.onReceive { it }
+                }
                 try {
-                    select<Unit> {
-                        control.onReceive { handle(it) }
-                        feed.onReceive { handle(it) }
+                    when (command) {
+                        is Control -> handle(command)
+                        is Feed -> handle(command)
                     }
-                } catch (failure: CancellationException) {
-                    throw failure
-                } catch (failure: RpcException) {
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (failure: Throwable) {
+                    // The owner must survive any one command so later triggers and pauses still work.
                     Log.w(TAG, "log collector: ${failure.describe()}")
+                    (command as? Control)?.let(::failPending)
                 }
             }
+        }
+    }
+
+    /** Fails the caller awaiting a command the owner could not finish, so its await does not block forever. */
+    private fun failPending(command: Control) {
+        val error = RpcException(ErrorCode.INTERNAL, "the log collector could not handle the command")
+        when (command) {
+            is Control.TriggerNow -> command.done.completeExceptionally(error)
+            is Control.Pause -> command.done.completeExceptionally(error)
+            else -> Unit
         }
     }
 
@@ -148,7 +164,8 @@ internal class LogCollector(private val scope: CoroutineScope, private val store
                 }
             }
             is Control.Pause -> {
-                (state as? State.Running)?.let(::stopCapture)
+                // Handover and exit must be quick, so the pause skips the closing dmesg refresh.
+                (state as? State.Running)?.let { stopCapture(it, refreshDmesg = false) }
                 state = State.Suspended
                 command.done.complete(Unit)
             }
@@ -201,8 +218,8 @@ internal class LogCollector(private val scope: CoroutineScope, private val store
     }
 
     /** Releases the capture: the single place the logcat process and its reader end. */
-    private fun stopCapture(running: State.Running) {
-        running.open?.let { finalize(running, it) }
+    private fun stopCapture(running: State.Running, refreshDmesg: Boolean = true) {
+        running.open?.let { finalize(running, it, refreshDmesg) }
         running.reader.cancel()
         running.process.destroy()
         state = State.Off
@@ -313,8 +330,11 @@ internal class LogCollector(private val scope: CoroutineScope, private val store
         }
     }
 
-    /** Ends the window: closes the log file, takes the final dmesg and marks the item closed. */
-    private fun finalize(running: State.Running, open: OpenItem) {
+    /**
+     * Ends the window: closes the log file, takes the final dmesg (unless [refreshDmesg] is false, for
+     * a fast handover or exit) and marks the item closed.
+     */
+    private fun finalize(running: State.Running, open: OpenItem, refreshDmesg: Boolean = true) {
         running.open = null
         open.timer?.cancel()
         try {
@@ -322,10 +342,12 @@ internal class LogCollector(private val scope: CoroutineScope, private val store
         } catch (failure: IOException) {
             Log.w(TAG, "could not close the log of item ${open.id}: ${failure.describe()}")
         }
-        try {
-            LogCommands.dumpDmesg(store.file(open.id, LogKind.DMESG))
-        } catch (failure: RpcException) {
-            Log.w(TAG, "could not refresh the dmesg of item ${open.id}: ${failure.describe()}")
+        if (refreshDmesg) {
+            try {
+                LogCommands.dumpDmesg(store.file(open.id, LogKind.DMESG))
+            } catch (failure: RpcException) {
+                Log.w(TAG, "could not refresh the dmesg of item ${open.id}: ${failure.describe()}")
+            }
         }
         try {
             store.writeMeta(snapshot(open, closedAt = System.currentTimeMillis()))

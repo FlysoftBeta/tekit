@@ -127,10 +127,6 @@ object ProductRuntime {
         }
     }
 
-    suspend fun updateConfig(config: AppConfig) {
-        update { it.copy(config = config) }
-    }
-
     /**
      * Pushes the device policy teksystemd should hold, derived from the App's configuration. Runs
      * on every connect and whenever a policy field changes. Returns false while the daemon is not
