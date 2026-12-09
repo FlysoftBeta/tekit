@@ -110,8 +110,10 @@
     <string name="apps_update_list_review_select_none">全不选</string>
 
     <string name="config_save_failed">保存失败：%1$s</string>
-    <string name="display_title">最小宽度</string>
-    <string name="display_value">%1$d%%（%2$d dp）</string>
+    <string name="display_title">缩放倍数</string>
+    <string name="display_value_percent">%1$d%%</string>
+    <string name="display_value_width">%1$d dp</string>
+    <string name="display_switch_unit">切换缩放倍数与最小宽度显示</string>
     <string name="display_confirm_title">保留这个最小宽度？</string>
     <string name="display_confirm_text">%1$d 秒后恢复原来的设置。点击空白处立即恢复。</string>
     <string name="display_confirm">确认</string>
