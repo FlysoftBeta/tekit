@@ -5,8 +5,6 @@ import app.tekit.MainActivity
 import app.tekit.ProductRuntime
 import app.tekit.protocol.AppConfig
 import app.tekit.protocol.Endpoints
-import app.tekit.protocol.MockEndpoint
-import app.tekit.protocol.MockToggles
 import app.tekit.protocol.PassthroughRequest
 import app.tekit.protocol.WireJson
 import app.tekit.vpn.NetworkPassthrough
@@ -39,7 +37,7 @@ import org.junit.runners.MethodSorters
 class VpnTest {
     @Test
     fun vpn10SavesTheProductConfig() = runBlocking {
-        val config = AppConfig(mocks = MockToggles())
+        val config = AppConfig()
         ProductRuntime.update { it.copy(config = config) }
         assertEquals(config, ProductRuntime.state.value?.config)
         evidence("product config saved")
@@ -90,7 +88,7 @@ class VpnTest {
     }
 
     @Test
-    fun vpn14MocksFollowTheAppToggles() = runBlocking {
+    fun vpn14MocksFollowTheLocalPolicySwitch() = runBlocking {
         val live = running()
         val config = checkNotNull(ProductRuntime.state.value?.config) { "device config is missing" }
         for ((path, asset) in MOCKS) {
@@ -103,8 +101,7 @@ class VpnTest {
         }
         evidence("all five mocks answered while enabled")
 
-        val allMocksOff = MockEndpoint.entries.fold(MockToggles()) { toggles, endpoint -> endpoint.toggle(toggles, false) }
-        ProductRuntime.update { it.copy(config = config.copy(mocks = allMocksOff)) }
+        ProductRuntime.update { it.copy(config = config.copy(useLocalPolicy = false)) }
         for ((path, asset) in MOCKS) {
             val mockBody = readMockAsset(asset).trim()
             val response = withContext(Dispatchers.IO) {

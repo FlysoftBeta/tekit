@@ -65,19 +65,26 @@ internal class SettingsSectionScope {
         supporting: (@Composable () -> Unit)? = null,
     ) = row { shapes -> SettingsItem(shapes, title, summary, titleColor, onClick, trailing, supporting) }
 
-    fun switchItem(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit, summary: String? = null) =
-        row { shapes ->
-            SegmentedListItem(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                shapes = shapes,
-                colors = rowColors(),
-                trailingContent = { Switch(checked = checked, onCheckedChange = null) },
-                supportingContent = summary?.let { { Text(it) } },
-            ) {
-                Text(title)
-            }
+    /** A switch row; a [subordinate] row is indented under the switch above it. */
+    fun switchItem(
+        title: String,
+        checked: Boolean,
+        onCheckedChange: (Boolean) -> Unit,
+        summary: String? = null,
+        subordinate: Boolean = false,
+    ) = row { shapes ->
+        SegmentedListItem(
+            modifier = if (subordinate) Modifier.padding(start = 24.dp) else Modifier,
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            shapes = shapes,
+            colors = rowColors(),
+            trailingContent = { Switch(checked = checked, onCheckedChange = null) },
+            supportingContent = summary?.let { { Text(it) } },
+        ) {
+            Text(title)
         }
+    }
 
 }
 

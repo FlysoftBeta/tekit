@@ -19,9 +19,9 @@ import app.tekit.mitm.BuiltinMitm
 import app.tekit.mitm.CertEntry
 import app.tekit.mitm.CertSource
 import app.tekit.mitm.MitmServer
+import app.tekit.protocol.AppConfig
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
-import app.tekit.protocol.MockToggles
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import java.security.SecureRandom
@@ -104,7 +104,7 @@ class TekitVpnService : VpnService() {
                 throw RpcException(ErrorCode.INTERNAL, "the compiled MITM certificate is missing")
             }
             val routes = BuiltinMitm.routes(
-                mocks = { AppStateSource.current()?.config?.mocks ?: MockToggles() },
+                config = { AppStateSource.current()?.config ?: AppConfig() },
                 mockBody = MockAssets.reader(this),
                 managedPackages = { AppStateSource.current()?.managedApps.orEmpty() + PendingInstalls.snapshot() },
             )

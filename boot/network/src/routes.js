@@ -5,7 +5,7 @@
 // path, first match wins; a request that does not match is forwarded upstream.
 //
 // Every route is switched by data/config/network.json `mocks.<toggle>`, named
-// like the App's MockToggles field for the same interface. When a toggle is off
+// like the App's route for the same interface. When a toggle is off
 // the route does not match and the request goes upstream like any other.
 //
 // The five strategy/site endpoints are mocked from <repo>/mock/*.json.

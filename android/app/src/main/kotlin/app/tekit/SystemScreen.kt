@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
 
 /** Device-level settings in system-settings style rows; rows that need the daemon hide without it. */
 @Composable
-internal fun SystemScreen(config: ConfigViewModel, onMitmOptions: () -> Unit, onManagedApps: () -> Unit) {
+internal fun SystemScreen(config: ConfigViewModel, onManagedApps: () -> Unit) {
     val state by config.state.collectAsStateWithLifecycle()
     val updateState by SelfUpdate.state.collectAsStateWithLifecycle()
     val connection by SystemdConnection.state.collectAsStateWithLifecycle()
@@ -76,7 +76,6 @@ internal fun SystemScreen(config: ConfigViewModel, onMitmOptions: () -> Unit, on
                 checked = state.findProcess,
                 onCheckedChange = config::setFindProcess,
             )
-            item(title = context.getString(R.string.mitm_options), onClick = onMitmOptions)
         }
         SettingsSection(stringResource(R.string.system_apps)) {
             item(
@@ -97,6 +96,28 @@ internal fun SystemScreen(config: ConfigViewModel, onMitmOptions: () -> Unit, on
                 title = context.getString(R.string.system_dock),
                 onClick = { context.startActivity(Intent(context, AssistantActivity::class.java)) },
             )
+            switchItem(
+                title = context.getString(R.string.system_block_telemetry),
+                summary = context.getString(R.string.system_block_telemetry_summary),
+                checked = state.blockTelemetry,
+                onCheckedChange = config::setBlockTelemetry,
+            )
+            switchItem(
+                title = context.getString(R.string.system_local_policy),
+                summary = context.getString(R.string.system_local_policy_summary),
+                checked = state.useLocalPolicy,
+                onCheckedChange = config::setUseLocalPolicy,
+            )
+            if (state.useLocalPolicy) {
+                for (route in LocalPolicyRoute.entries) {
+                    switchItem(
+                        title = context.getString(route.label),
+                        checked = route.read(state.localPolicy),
+                        onCheckedChange = { config.setLocalPolicyRoute(route, it) },
+                        subordinate = true,
+                    )
+                }
+            }
         }
         SettingsSection(stringResource(R.string.system_activation)) {
             switchItem(

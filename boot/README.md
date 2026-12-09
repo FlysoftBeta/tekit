@@ -45,7 +45,7 @@ installer 的 `appConfig` 原样透传，只有设备上的 App 按 `protocol.Ap
     `teaManage`、`userStrategy`、`devStrategy`、`wobSite`、`appSite`（`getTeaManageData`、`getUserStrategyListV4`、
     `getDevStrategyListV4`、`getLatestWOBSiteListV6`、`getAppSiteV1`）返回 `mock/*.json`。
   - `dcp.changyan.com`：`dcpUpload`（`/dcp-upload/upload`）空成功。
-  - 关闭的路由不匹配，按未命中路由转发上游。字段名与 App 的 `MockToggles` 一致。
+  - 关闭的路由不匹配，按未命中路由转发上游。字段名与 App 的 `protocol.MockEndpoint` 路由一致。
 - mock JSON 在构建时从仓库根 `mock/*.json` 生成 `network/src/mock.data.js`（gitignore，格式同 `cert.data.js`），运行时不需要 `mock/`。
 - 私有 API（`listen.privatePort`，同一证书）：
   - `GET /edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status` → `{"network":"tekit","role":"boot","version":1}`，
@@ -63,7 +63,7 @@ installer 的 `appConfig` 原样透传，只有设备上的 App 按 `protocol.Ap
 // data/config/installer.json
 {
   "appConfig": {
-    "mocks": { "teaManage": true, "userStrategy": true },
+    "localPolicy": { "teaManage": true, "userStrategy": true },
     "findProcess": false
   }
 }
@@ -71,7 +71,7 @@ installer 的 `appConfig` 原样透传，只有设备上的 App 按 `protocol.Ap
 
 `appConfig` 会原样写进部署记录种子 `state/deploy-seed.json` 的 `deploy` 段，由 tekadbd 采纳为 `state/deploy.json`（`protocol.DeployRecord` version 4，
 `deploy.appConfig` 是 JSON 对象，tekadbd 与 teksystemd 不解析它）。App 首次启动时按 `protocol.AppConfig` 严格解码：
-`mocks`（每个字段同上）、`usbDebugging`、`autoActivation`、`findProcess` 都可省略，由 App 的编译默认值补齐；
+`blockTelemetry`、`useLocalPolicy`、`localPolicy`（`teaManage`、`userStrategy`、`devStrategy`、`wobSite`、`appSite`）、`usbDebugging`、`autoActivation`、`findProcess` 都可省略，由 App 的编译默认值补齐；
 解码失败时部署失败，installer 报告 App 给出的原因。下载地址（`https://api.changyan.com/tekit/apk/`）是编译进包的固定常量，不是配置项。MITM 证书编译进 App/daemon 包
 （来自 `develop/release/cert/iflytek.pem`），不是配置项。installer 不需要 server 地址，也不下载
 APK；只读 `<data>/installer/update.tar.zst`（tekit-update 格式，与 App 自更新包相同）。

@@ -135,11 +135,11 @@ App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单�
 - 私有接口固定为 `https://api.changyan.com:44752/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/`：
   - `GET /status` → `{"network":"tekit","role":"boot"|"device","version":1}`
   - `WS /passthrough`（bootnetwork）：客户端帧 `{id,method,url,headers,bodyBase64}` → 原样请求源站 → `{id,status,headers,bodyBase64}`（`protocol.PassthroughRequest/Response`）。只转发到 `api.changyan.com`，其他 host 回 502。bootnetwork 无状态，只用于“绕过它的 mock 逻辑取真实数据”。
-- 每个被拦截的接口都可单独开关，名字与 `protocol.MockEndpoint` / `MockToggles` 一致；关闭的接口不匹配路由，请求直接发往服务器。bootnetwork 的开关在 `data/config/network.json` 的 `mocks`，appnetwork 的在 App 的 `AppConfig.mocks`（系统页“MITM 选项”）。
+- bootnetwork 的每个路由在 `data/config/network.json` 的 `mocks` 里单独开关；关闭的路由不匹配，请求直接发往服务器。appnetwork 的开关是语义化的：`protocol.MockEndpoint` 按 `MockGroup` 分类，`TELEMETRY`（违规记录、dcp 上传）由 `AppConfig.blockTelemetry` 决定，`LOCAL_POLICY`（teaManage、userStrategy、devStrategy、wobSite、appSite）由 `useLocalPolicy` 与 `localPolicy` 的同名子开关决定，`HIDING`（三个 `getHidingApps` 重写）与 `REJECT`（应用列表查询）始终开启，`LOCAL_ADMIN`（`sendMessageV3`、`checkCodeV3`）只在本地管理激活时拦截，否则透传。开关在系统页的“高级系统设置”，`BuiltinMitm.routes` 每次请求重读。
 - bootnetwork 的路由：4 个 MDM 空成功、dcp 上传空成功、teamanage/user/dev/wob/appsite 五个固定 mock（`application/json;charset=utf-8`）；`queryApplicationByConditionV7` 回 403 且不记录任何内容。
 - appnetwork（App MITM）提供同样的路由、三个 `getHidingApps` 重写与同路径 `status`（role=device，不可关闭）。
 - appnetwork 的隐藏响应是 `Rewrite` 路由：`api.changyan.com` 的 `/mdm/getHidingApps`，以及 `xktptapi.changyan.com` 的 `/mdm/getHidingApps` 和 `/smdm/getHidingApps`。先经 MITM 的上游取原响应（`api.changyan.com` 可走 relay 或直连，xktptapi 直连），再把 `managedApps + PendingInstalls + app.tekit` 注入 `level` 最大的 `appHide`；`data` 为空时新建 `level: 0` 的 `AppHideModel`。主 API 的条目带 `class`，xktptapi 的条目不带。支持 identity/gzip，其他编码原样通过。
-- MITM 的 passthrough 上游：探测到 bootnetwork 时对 `api.changyan.com` 的透传请求经其 WebSocket `passthrough` 转发（失败回 502，不回退直连）；没有 bootnetwork 时直接请求源站。App 自己发出的 MDM API 请求走进程内专用 passthrough 端口，规则相同且不经过 MITM 路由/mock，因此 App 本地 mock 开关不会被 bootnetwork 再处理一次。
+- MITM 的 passthrough 上游：探测到 bootnetwork 时对 `api.changyan.com` 的透传请求经其 WebSocket `passthrough` 转发（失败回 502，不回退直连）；没有 bootnetwork 时直接请求源站。App 自己发出的 MDM API 请求走进程内专用 passthrough 端口，规则相同且不经过 MITM 路由/mock，因此 App 本地拦截不会被 bootnetwork 再处理一次。
 
 ## 自更新
 

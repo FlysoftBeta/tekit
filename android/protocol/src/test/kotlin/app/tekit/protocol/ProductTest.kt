@@ -13,7 +13,7 @@ import org.junit.Test
 
 class ProductTest {
     private fun appConfig(): JsonObject = buildJsonObject {
-        put("mocks", buildJsonObject { put("teaManage", false) })
+        put("localPolicy", buildJsonObject { put("teaManage", false) })
         put("autoActivation", false)
     }
 
@@ -50,7 +50,7 @@ class ProductTest {
 
     @Test
     fun `app config without optional fields decodes with their defaults`() {
-        val text = """{"mocks":{"teaManage":true,"userStrategy":true,""" +
+        val text = """{"localPolicy":{"teaManage":true,"userStrategy":true,""" +
             """"devStrategy":true,"wobSite":true,"appSite":true}}"""
         assertEquals(AppConfig(), WireJson.json.decodeFromString(AppConfig.serializer(), text))
     }
@@ -65,13 +65,14 @@ class ProductTest {
     }
 
     @Test
-    fun `every mock endpoint has its own toggle`() {
-        for (endpoint in MockEndpoint.entries) {
-            val off = endpoint.toggle(MockToggles(), false)
-            assertFalse(endpoint.name, endpoint.enabled(off))
-            assertEquals(endpoint.name, 1, MockEndpoint.entries.count { !it.enabled(off) })
-            assertTrue(endpoint.enabled(endpoint.toggle(off, true)))
+    fun `local policy routes cover exactly the local policy endpoints`() {
+        val policy = MockEndpoint.entries.filter { it.group == MockGroup.LOCAL_POLICY }
+        assertEquals(5, policy.size)
+        for (endpoint in policy) {
+            assertTrue(endpoint.name, LocalPolicyRoutes().enabled(endpoint))
         }
+        assertFalse(LocalPolicyRoutes(teaManage = false).enabled(MockEndpoint.TEA_MANAGE))
+        assertTrue(LocalPolicyRoutes(teaManage = false).enabled(MockEndpoint.APP_SITE))
     }
 
     @Test

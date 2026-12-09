@@ -1,7 +1,9 @@
 package app.tekit.mitm
 
+import app.tekit.protocol.AppConfig
+import app.tekit.protocol.LocalPolicyRoutes
 import app.tekit.protocol.MockEndpoint
-import app.tekit.protocol.MockToggles
+import app.tekit.protocol.MockGroup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -10,7 +12,7 @@ import org.junit.Test
 class BuiltinMitmTest {
     @Test
     fun mdmControlRoutesMatchThePrototype() {
-        val routes = BuiltinMitm.routes()
+        val routes = BuiltinMitm.routes(localAdminActive = { true })
         for (path in listOf(
             "/mdm/sendMessageV3",
             "/mdm/checkCodeV3",
@@ -39,7 +41,7 @@ class BuiltinMitmTest {
     }
 
     @Test
-    fun mockEndpointsFollowTheirToggles() {
+    fun localPolicyFollowsItsSwitches() {
         val routes = BuiltinMitm.routes(mockBody = { asset -> "BODY:$asset" })
         for ((path, asset) in MOCK_PATHS) {
             val response = checkNotNull(routes.mockHandler(path).handle(request(path)))
@@ -47,10 +49,14 @@ class BuiltinMitmTest {
             assertEquals("application/json;charset=utf-8", response.header("Content-Type"))
             assertEquals("BODY:$asset", response.bodyText())
         }
-        // A disabled toggle does not match, so the request reaches the origin.
-        val off = BuiltinMitm.routes(mocks = { MockToggles(teaManage = false) }, mockBody = { "BODY" })
-        assertEquals(RouteAction.Passthrough, off.match("api.changyan.com", "/mdm/teaManage/getTeaManageData"))
-        assertTrue(off.match("api.changyan.com", "/mdm/site/getAppSiteV1") is RouteAction.Handler)
+        // A disabled route does not match, so the request reaches the origin.
+        val route = BuiltinMitm.routes(config = { AppConfig(localPolicy = LocalPolicyRoutes(teaManage = false)) }, mockBody = { "BODY" })
+        assertEquals(RouteAction.Passthrough, route.match("api.changyan.com", "/mdm/teaManage/getTeaManageData"))
+        assertTrue(route.match("api.changyan.com", "/mdm/site/getAppSiteV1") is RouteAction.Handler)
+        val master = BuiltinMitm.routes(config = { AppConfig(useLocalPolicy = false) }, mockBody = { "BODY" })
+        for ((path, _) in MOCK_PATHS) {
+            assertEquals(path, RouteAction.Passthrough, master.match("api.changyan.com", path))
+        }
         // A mock that is on but has no body falls through to the origin instead of answering empty.
         assertNull(BuiltinMitm.routes().mockHandler("/mdm/getUserStrategyListV4").handle(request("/mdm/getUserStrategyListV4")))
     }
@@ -67,17 +73,39 @@ class BuiltinMitmTest {
     }
 
     @Test
-    fun everyEndpointFollowsItsToggle() {
+    fun everyEndpointFollowsItsGroup() {
+        val offConfig = AppConfig(blockTelemetry = false, useLocalPolicy = false)
         for (endpoint in MockEndpoint.entries) {
-            val on = BuiltinMitm.routes()
-            val off = BuiltinMitm.routes(mocks = { endpoint.toggle(MockToggles(), false) })
+            val on = BuiltinMitm.routes(localAdminActive = { true })
+            val off = BuiltinMitm.routes(config = { offConfig })
             assertTrue(endpoint.name, on.match(endpoint.host, endpoint.path) != RouteAction.Passthrough)
-            assertEquals(endpoint.name, RouteAction.Passthrough, off.match(endpoint.host, endpoint.path))
+            val alwaysOn = endpoint.group == MockGroup.HIDING || endpoint.group == MockGroup.REJECT
+            assertEquals(endpoint.name, !alwaysOn, off.match(endpoint.host, endpoint.path) == RouteAction.Passthrough)
             assertTrue(endpoint.host.lowercase() in on.hostPatterns)
         }
         // The status API is not switchable.
-        val allOff = MockEndpoint.entries.fold(MockToggles()) { toggles, endpoint -> endpoint.toggle(toggles, false) }
-        assertEquals(405, checkNotNull(BuiltinMitm.routes(mocks = { allOff }).statusHandler().handle(statusRequest("POST"))).status)
+        assertEquals(405, checkNotNull(BuiltinMitm.routes(config = { offConfig }).statusHandler().handle(statusRequest("POST"))).status)
+    }
+
+    @Test
+    fun sendAndCheckPassThroughUnlessLocalAdminIsActive() {
+        val routes = BuiltinMitm.routes()
+        for (endpoint in listOf(MockEndpoint.SEND_MESSAGE, MockEndpoint.CHECK_CODE)) {
+            assertEquals(endpoint.name, RouteAction.Passthrough, routes.match(endpoint.host, endpoint.path))
+        }
+        var active = false
+        val switched = BuiltinMitm.routes(localAdminActive = { active })
+        active = true
+        assertTrue(switched.match(MockEndpoint.SEND_MESSAGE.host, MockEndpoint.SEND_MESSAGE.path) is RouteAction.Mock)
+    }
+
+    @Test
+    fun telemetryFollowsBlockTelemetry() {
+        val off = BuiltinMitm.routes(config = { AppConfig(blockTelemetry = false) })
+        for (endpoint in MockEndpoint.entries.filter { it.group == MockGroup.TELEMETRY }) {
+            assertEquals(endpoint.name, RouteAction.Passthrough, off.match(endpoint.host, endpoint.path))
+        }
+        assertTrue(BuiltinMitm.routes().match("dcp.changyan.com", "/dcp-upload/upload") is RouteAction.Mock)
     }
 
     @Test

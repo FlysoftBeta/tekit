@@ -60,7 +60,7 @@ const DEPLOY_ID = 'd'.repeat(32);
 
 const APP_CONFIG = {
     autoActivation: false,
-    mocks: { teaManage: false, userStrategy: true, devStrategy: true, wobSite: true, appSite: true },
+    localPolicy: { teaManage: false, userStrategy: true, devStrategy: true, wobSite: true, appSite: true },
 };
 
 const PROPS = {

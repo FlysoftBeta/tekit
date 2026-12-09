@@ -1,6 +1,8 @@
 {
   "appConfig": {
-    "mocks": {
+    "blockTelemetry": true,
+    "useLocalPolicy": true,
+    "localPolicy": {
       "teaManage": true,
       "userStrategy": true,
       "devStrategy": true,

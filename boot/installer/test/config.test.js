@@ -30,7 +30,7 @@ test('loadConfig derives the data root from data/config/installer.json', (t) => 
 test('appConfig is copied through unchanged', () => {
     const appConfig = {
         autoActivation: false,
-        mocks: { teaManage: false },
+        localPolicy: { teaManage: false },
         futureField: { nested: [1, 2, 3] },
     };
     assert.deepEqual(normalizeConfig({ appConfig }), { appConfig });

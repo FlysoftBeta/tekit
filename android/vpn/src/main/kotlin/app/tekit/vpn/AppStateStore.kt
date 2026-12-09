@@ -14,6 +14,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 
 /**
  * The App's single persistent state: the product configuration, the packages tekit installed and
@@ -50,7 +51,7 @@ data class AppState(
     val installClaims: List<InstallClaim> = emptyList(),
 ) {
     companion object {
-        const val VERSION = 9
+        const val VERSION = 10
 
         /** `files/app-state.json`; versioned by the rules in `docs/upgrade.md`. */
         val FORMAT = RecordFormat(
@@ -107,8 +108,35 @@ data class AppState(
                 },
                 // Version 9 adds a toggle for every intercepted endpoint; missing toggles decode as on.
                 8 to { old -> JsonObject(old + ("version" to JsonPrimitive(9))) },
+                9 to ::semanticSwitches,
             ),
         )
+
+        private val LOCAL_POLICY_ROUTES = listOf("teaManage", "userStrategy", "devStrategy", "wobSite", "appSite")
+        private val TELEMETRY_ROUTES = listOf("insertViolationRecord", "uploadViolation", "dcpUpload")
+
+        /**
+         * Version 10 replaces the per-endpoint `config.mocks` with `blockTelemetry`, `useLocalPolicy`
+         * and `localPolicy`. A group stays on when any of its old toggles was on; the local policy
+         * routes keep their own values. The other old toggles are no longer configuration.
+         */
+        private fun semanticSwitches(old: JsonObject): JsonObject {
+            val config = old["config"] as? JsonObject
+            val upgraded = if (config == null) {
+                old
+            } else {
+                val mocks = config["mocks"] as? JsonObject ?: JsonObject(emptyMap())
+                fun toggle(name: String) = (mocks[name] as? JsonPrimitive)?.booleanOrNull ?: true
+                val localPolicy = LOCAL_POLICY_ROUTES.associateWith { JsonPrimitive(toggle(it)) }
+                val semantic = mapOf(
+                    "blockTelemetry" to JsonPrimitive(TELEMETRY_ROUTES.any(::toggle)),
+                    "useLocalPolicy" to JsonPrimitive(LOCAL_POLICY_ROUTES.any(::toggle)),
+                    "localPolicy" to JsonObject(localPolicy),
+                )
+                old + ("config" to JsonObject(config - "mocks" + semantic))
+            }
+            return JsonObject(upgraded + ("version" to JsonPrimitive(10)))
+        }
     }
 }
 

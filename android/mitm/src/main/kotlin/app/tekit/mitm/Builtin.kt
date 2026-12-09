@@ -1,8 +1,9 @@
 package app.tekit.mitm
 
+import app.tekit.protocol.AppConfig
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.MockEndpoint
-import app.tekit.protocol.MockToggles
+import app.tekit.protocol.MockGroup
 
 /**
  * Routes for the OEM MDM cloud API on the device. The external boot network answers the endpoints
@@ -22,21 +23,30 @@ object BuiltinMitm {
     private val DEVICE_STATUS = """{"network":"${Endpoints.NETWORK_STATUS_REQUIRED_NETWORK}","role":"device","version":1}"""
 
     /**
-     * The device-side routes: one per [MockEndpoint], switched by its [MockToggles] field, plus the
-     * network status. [mocks] is read per request so a settings change applies without restarting
-     * the VPN, and [mockBody] returns the text of a strategy/site mock asset.
+     * The device-side routes: one per [MockEndpoint], enabled by its [MockGroup], plus the network
+     * status. [config] and [localAdminActive] are read per request so a settings change applies
+     * without restarting the VPN; [mockBody] returns the text of a strategy/site mock asset.
      */
     fun routes(
-        mocks: () -> MockToggles = { MockToggles() },
+        config: () -> AppConfig = { AppConfig() },
+        localAdminActive: () -> Boolean = { false },
         mockBody: (String) -> String? = { null },
         managedPackages: () -> List<String> = { emptyList() },
     ): RouteTable = RouteTable(
         MockEndpoint.entries.map { endpoint ->
             Route(endpoint.host, endpoint.path, action(endpoint, mockBody, managedPackages)) {
-                endpoint.enabled(mocks())
+                enabled(endpoint, config(), localAdminActive)
             }
         } + statusRoute(),
     )
+
+    private fun enabled(endpoint: MockEndpoint, config: AppConfig, localAdminActive: () -> Boolean): Boolean =
+        when (endpoint.group) {
+            MockGroup.HIDING, MockGroup.REJECT -> true
+            MockGroup.TELEMETRY -> config.blockTelemetry
+            MockGroup.LOCAL_POLICY -> config.useLocalPolicy && config.localPolicy.enabled(endpoint)
+            MockGroup.LOCAL_ADMIN -> localAdminActive()
+        }
 
     private fun action(
         endpoint: MockEndpoint,

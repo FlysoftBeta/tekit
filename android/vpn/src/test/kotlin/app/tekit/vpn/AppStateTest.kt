@@ -1,7 +1,7 @@
 package app.tekit.vpn
 
 import app.tekit.protocol.AppConfig
-import app.tekit.protocol.MockToggles
+import app.tekit.protocol.LocalPolicyRoutes
 import app.tekit.protocol.StoredRecord
 import app.tekit.protocol.WireJson
 import org.junit.Assert.assertEquals
@@ -13,7 +13,8 @@ class AppStateTest {
     fun `config, managed apps and mdm scope round trip through one strict record`() {
         val state = AppState(
             config = AppConfig(
-                mocks = MockToggles(),
+                blockTelemetry = false,
+                localPolicy = LocalPolicyRoutes(teaManage = false),
                 usbDebugging = true,
                 autoActivation = false,
             ),
@@ -111,7 +112,7 @@ class AppStateTest {
         assertEquals(5, stored.from)
         assertEquals(
             AppState(
-                config = AppConfig(mocks = MockToggles(teaManage = false), usbDebugging = true, autoActivation = true),
+                config = AppConfig(localPolicy = LocalPolicyRoutes(teaManage = false), usbDebugging = true, autoActivation = true),
                 displayBaseDensity = 240,
             ),
             stored.value,
@@ -155,6 +156,35 @@ class AppStateTest {
         val stored = AppState.FORMAT.decode(original)
         stored as StoredRecord.Upgraded
         assertEquals(8, stored.from)
-        assertEquals(AppState(config = AppConfig(mocks = MockToggles(teaManage = false))), stored.value)
+        assertEquals(AppState(config = AppConfig(localPolicy = LocalPolicyRoutes(teaManage = false))), stored.value)
+    }
+
+    @Test
+    fun `a version 9 record maps its endpoint toggles to the semantic switches`() {
+        val original = """{"version":9,"config":{"mocks":{"sendMessage":false,"checkCode":false,""" +
+            """"insertViolationRecord":false,"uploadViolation":false,"queryApplication":true,"hidingApps":true,""" +
+            """"xktptapiHidingApps":true,"xktptapiSmdmHidingApps":true,"teaManage":false,"userStrategy":false,""" +
+            """"devStrategy":false,"wobSite":false,"appSite":false,"dcpUpload":true},"usbDebugging":true,""" +
+            """"autoActivation":true,"findProcess":false},"managedApps":[],"appListBlocklist":[],"mdmScope":[],""" +
+            """"displayBaseDensity":null,"installClaims":[]}"""
+        val stored = AppState.FORMAT.decode(original)
+        stored as StoredRecord.Upgraded
+        assertEquals(9, stored.from)
+        val config = AppConfig(
+            blockTelemetry = true,
+            useLocalPolicy = false,
+            localPolicy = LocalPolicyRoutes(false, false, false, false, false),
+            usbDebugging = true,
+        )
+        assertEquals(AppState(config = config), stored.value)
+    }
+
+    @Test
+    fun `a version 9 record without a config only changes its version`() {
+        val original = """{"version":9,"config":null,"managedApps":[],"appListBlocklist":[],"mdmScope":[],""" +
+            """"displayBaseDensity":null,"installClaims":[]}"""
+        val stored = AppState.FORMAT.decode(original)
+        stored as StoredRecord.Upgraded
+        assertEquals(AppState(), stored.value)
     }
 }

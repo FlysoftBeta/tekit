@@ -110,12 +110,6 @@
     <string name="apps_update_list_review_select_none">全不选</string>
 
     <string name="config_save_failed">保存失败：%1$s</string>
-    <string name="mitm_options">MITM 选项</string>
-    <string name="mitm_endpoints">接口开关</string>
-    <string name="mitm_kind_mock">返回固定响应</string>
-    <string name="mitm_kind_reject">拒绝请求（403）</string>
-    <string name="mitm_kind_hide_apps">在响应中隐藏 tekit 应用</string>
-    <string name="mitm_endpoint_summary">%1$s · %2$s；关闭后请求直接发往服务器</string>
     <string name="display_title">最小宽度</string>
     <string name="display_value">%1$d%%（%2$d dp）</string>
     <string name="display_confirm_title">保留这个最小宽度？</string>
@@ -237,6 +231,15 @@
     <string name="system_advanced">高级系统设置</string>
     <string name="system_usb">USB 调试</string>
     <string name="system_dock">助手</string>
+    <string name="system_block_telemetry">屏蔽遥测</string>
+    <string name="system_block_telemetry_summary">拦截违规记录与数据上报，不发往服务器</string>
+    <string name="system_local_policy">使用本地策略</string>
+    <string name="system_local_policy_summary">用本地内容替换服务器下发的策略与网址名单</string>
+    <string name="local_policy_tea_manage">教师管控数据</string>
+    <string name="local_policy_user_strategy">用户策略</string>
+    <string name="local_policy_dev_strategy">设备策略</string>
+    <string name="local_policy_wob_site">网址黑白名单</string>
+    <string name="local_policy_app_site">应用网址名单</string>
     <string name="system_activation">激活</string>
     <string name="system_auto_activation">允许自动激活</string>
     <string name="system_stop_daemon">停止 Daemon</string>

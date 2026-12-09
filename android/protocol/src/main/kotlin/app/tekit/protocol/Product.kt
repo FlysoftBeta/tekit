@@ -222,10 +222,7 @@ data class IflyLoginState(
 // ---------------------------------------------------------------------------------------------
 // Configuration (owned by the App at runtime; the deploy record only carries the installer's seed).
 
-/**
- * What the MITM does to one OEM interface while its toggle is on; with the toggle off the request
- * reaches the origin unchanged.
- */
+/** What the MITM does to one OEM interface while it is enabled; otherwise the request reaches the origin unchanged. */
 enum class MockKind {
     /** Answers with a fixed body. */
     MOCK,
@@ -237,80 +234,64 @@ enum class MockKind {
     HIDE_APPS,
 }
 
-/**
- * Every OEM interface the MITM intercepts, each switched by one [MockToggles] field. The network
- * module's own status API is not here: it is never switched off.
- */
-enum class MockEndpoint(val host: String, val path: String, val kind: MockKind) {
-    SEND_MESSAGE(Endpoints.NETWORK_HOST, "/mdm/sendMessageV3", MockKind.MOCK),
-    CHECK_CODE(Endpoints.NETWORK_HOST, "/mdm/checkCodeV3", MockKind.MOCK),
-    INSERT_VIOLATION_RECORD(Endpoints.NETWORK_HOST, "/mdm/dev/insertViolationRecord", MockKind.MOCK),
-    UPLOAD_VIOLATION(Endpoints.NETWORK_HOST, "/mdm/uploadViolationV4", MockKind.MOCK),
-    QUERY_APPLICATION(Endpoints.NETWORK_HOST, Endpoints.MDM_APP_LIST_PATH, MockKind.REJECT),
-    HIDING_APPS(Endpoints.NETWORK_HOST, "/mdm/getHidingApps", MockKind.HIDE_APPS),
-    XKTPTAPI_HIDING_APPS(Endpoints.XKTPTAPI_HOST, "/mdm/getHidingApps", MockKind.HIDE_APPS),
-    XKTPTAPI_SMDM_HIDING_APPS(Endpoints.XKTPTAPI_HOST, "/smdm/getHidingApps", MockKind.HIDE_APPS),
-    TEA_MANAGE(Endpoints.NETWORK_HOST, "/mdm/teaManage/getTeaManageData", MockKind.MOCK),
-    USER_STRATEGY(Endpoints.NETWORK_HOST, "/mdm/getUserStrategyListV4", MockKind.MOCK),
-    DEV_STRATEGY(Endpoints.NETWORK_HOST, "/mdm/getDevStrategyListV4", MockKind.MOCK),
-    WOB_SITE(Endpoints.NETWORK_HOST, "/mdm/site/getLatestWOBSiteListV6", MockKind.MOCK),
-    APP_SITE(Endpoints.NETWORK_HOST, "/mdm/site/getAppSiteV1", MockKind.MOCK),
-    DCP_UPLOAD(Endpoints.DCP_HOST, "/dcp-upload/upload", MockKind.MOCK),
-    ;
+/** Which switch decides whether a [MockEndpoint] is intercepted. */
+enum class MockGroup {
+    /** [AppConfig.blockTelemetry]. */
+    TELEMETRY,
 
-    fun enabled(toggles: MockToggles): Boolean = when (this) {
-        SEND_MESSAGE -> toggles.sendMessage
-        CHECK_CODE -> toggles.checkCode
-        INSERT_VIOLATION_RECORD -> toggles.insertViolationRecord
-        UPLOAD_VIOLATION -> toggles.uploadViolation
-        QUERY_APPLICATION -> toggles.queryApplication
-        HIDING_APPS -> toggles.hidingApps
-        XKTPTAPI_HIDING_APPS -> toggles.xktptapiHidingApps
-        XKTPTAPI_SMDM_HIDING_APPS -> toggles.xktptapiSmdmHidingApps
-        TEA_MANAGE -> toggles.teaManage
-        USER_STRATEGY -> toggles.userStrategy
-        DEV_STRATEGY -> toggles.devStrategy
-        WOB_SITE -> toggles.wobSite
-        APP_SITE -> toggles.appSite
-        DCP_UPLOAD -> toggles.dcpUpload
-    }
+    /** [AppConfig.useLocalPolicy] and the endpoint's [LocalPolicyRoutes] switch. */
+    LOCAL_POLICY,
 
-    fun toggle(toggles: MockToggles, enabled: Boolean): MockToggles = when (this) {
-        SEND_MESSAGE -> toggles.copy(sendMessage = enabled)
-        CHECK_CODE -> toggles.copy(checkCode = enabled)
-        INSERT_VIOLATION_RECORD -> toggles.copy(insertViolationRecord = enabled)
-        UPLOAD_VIOLATION -> toggles.copy(uploadViolation = enabled)
-        QUERY_APPLICATION -> toggles.copy(queryApplication = enabled)
-        HIDING_APPS -> toggles.copy(hidingApps = enabled)
-        XKTPTAPI_HIDING_APPS -> toggles.copy(xktptapiHidingApps = enabled)
-        XKTPTAPI_SMDM_HIDING_APPS -> toggles.copy(xktptapiSmdmHidingApps = enabled)
-        TEA_MANAGE -> toggles.copy(teaManage = enabled)
-        USER_STRATEGY -> toggles.copy(userStrategy = enabled)
-        DEV_STRATEGY -> toggles.copy(devStrategy = enabled)
-        WOB_SITE -> toggles.copy(wobSite = enabled)
-        APP_SITE -> toggles.copy(appSite = enabled)
-        DCP_UPLOAD -> toggles.copy(dcpUpload = enabled)
-    }
+    /** Always on: tekit's apps are added to the hidden-app answers. */
+    HIDING,
+
+    /** Always on: the OEM application list is never served. */
+    REJECT,
+
+    /** On only while local management is active. */
+    LOCAL_ADMIN,
 }
 
-/** One switch per [MockEndpoint]; everything is intercepted by default. */
+/**
+ * Every OEM interface the MITM intercepts. The network module's own status API is not here: it is
+ * never switched off.
+ */
+enum class MockEndpoint(val host: String, val path: String, val kind: MockKind, val group: MockGroup) {
+    SEND_MESSAGE(Endpoints.NETWORK_HOST, "/mdm/sendMessageV3", MockKind.MOCK, MockGroup.LOCAL_ADMIN),
+    CHECK_CODE(Endpoints.NETWORK_HOST, "/mdm/checkCodeV3", MockKind.MOCK, MockGroup.LOCAL_ADMIN),
+    INSERT_VIOLATION_RECORD(Endpoints.NETWORK_HOST, "/mdm/dev/insertViolationRecord", MockKind.MOCK, MockGroup.TELEMETRY),
+    UPLOAD_VIOLATION(Endpoints.NETWORK_HOST, "/mdm/uploadViolationV4", MockKind.MOCK, MockGroup.TELEMETRY),
+    QUERY_APPLICATION(Endpoints.NETWORK_HOST, Endpoints.MDM_APP_LIST_PATH, MockKind.REJECT, MockGroup.REJECT),
+    HIDING_APPS(Endpoints.NETWORK_HOST, "/mdm/getHidingApps", MockKind.HIDE_APPS, MockGroup.HIDING),
+    XKTPTAPI_HIDING_APPS(Endpoints.XKTPTAPI_HOST, "/mdm/getHidingApps", MockKind.HIDE_APPS, MockGroup.HIDING),
+    XKTPTAPI_SMDM_HIDING_APPS(Endpoints.XKTPTAPI_HOST, "/smdm/getHidingApps", MockKind.HIDE_APPS, MockGroup.HIDING),
+    TEA_MANAGE(Endpoints.NETWORK_HOST, "/mdm/teaManage/getTeaManageData", MockKind.MOCK, MockGroup.LOCAL_POLICY),
+    USER_STRATEGY(Endpoints.NETWORK_HOST, "/mdm/getUserStrategyListV4", MockKind.MOCK, MockGroup.LOCAL_POLICY),
+    DEV_STRATEGY(Endpoints.NETWORK_HOST, "/mdm/getDevStrategyListV4", MockKind.MOCK, MockGroup.LOCAL_POLICY),
+    WOB_SITE(Endpoints.NETWORK_HOST, "/mdm/site/getLatestWOBSiteListV6", MockKind.MOCK, MockGroup.LOCAL_POLICY),
+    APP_SITE(Endpoints.NETWORK_HOST, "/mdm/site/getAppSiteV1", MockKind.MOCK, MockGroup.LOCAL_POLICY),
+    DCP_UPLOAD(Endpoints.DCP_HOST, "/dcp-upload/upload", MockKind.MOCK, MockGroup.TELEMETRY),
+}
+
+/** Per-interface switches under [AppConfig.useLocalPolicy]; all on by default. */
 @Serializable
-data class MockToggles(
-    val sendMessage: Boolean = true,
-    val checkCode: Boolean = true,
-    val insertViolationRecord: Boolean = true,
-    val uploadViolation: Boolean = true,
-    val queryApplication: Boolean = true,
-    val hidingApps: Boolean = true,
-    val xktptapiHidingApps: Boolean = true,
-    val xktptapiSmdmHidingApps: Boolean = true,
+data class LocalPolicyRoutes(
     val teaManage: Boolean = true,
     val userStrategy: Boolean = true,
     val devStrategy: Boolean = true,
     val wobSite: Boolean = true,
     val appSite: Boolean = true,
-    val dcpUpload: Boolean = true,
-)
+) {
+    /** The switch of a [MockGroup.LOCAL_POLICY] endpoint. */
+    fun enabled(endpoint: MockEndpoint): Boolean = when (endpoint) {
+        MockEndpoint.TEA_MANAGE -> teaManage
+        MockEndpoint.USER_STRATEGY -> userStrategy
+        MockEndpoint.DEV_STRATEGY -> devStrategy
+        MockEndpoint.WOB_SITE -> wobSite
+        MockEndpoint.APP_SITE -> appSite
+        else -> throw IllegalArgumentException("$endpoint is not a local policy endpoint")
+    }
+}
 
 /** The subset of the App configuration teksystemd ensures on the device; pushed by the App on connect and on change. */
 @Serializable
@@ -322,7 +303,12 @@ data class DevicePolicy(val usbDebugging: Boolean = false)
  */
 @Serializable
 data class AppConfig(
-    val mocks: MockToggles = MockToggles(),
+    /** Intercepts the OEM telemetry uploads (violation records and dcp). */
+    val blockTelemetry: Boolean = true,
+    /** Replaces the OEM remote policy and site responses with local mocks. */
+    val useLocalPolicy: Boolean = true,
+    /** Per-interface switches, effective while [useLocalPolicy] is on. */
+    val localPolicy: LocalPolicyRoutes = LocalPolicyRoutes(),
     /** USB debugging (adb) toggle; the App is the source of truth and ensures it via teksystemd. */
     val usbDebugging: Boolean = false,
     /** Lets the App drive the engineering mode on its own while the daemon is not connected. */

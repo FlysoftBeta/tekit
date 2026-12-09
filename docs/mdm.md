@@ -137,7 +137,7 @@ OEM 客户端自己发起的 V7 仍被 appnetwork（MITM）一律 403 拒绝且�
 
 ### appnetwork（App 内 MITM 与 passthrough）
 
-- 与 bootnetwork 相同的路由（系统页“MITM 选项”逐项开关）与私有 `status` 路由（role=device）。
+- 与 bootnetwork 相同的路由（由系统页的“屏蔽遥测”“使用本地策略”及其子开关决定，见 [App](app.md#系统页)；`sendMessageV3`、`checkCodeV3` 默认透传）与私有 `status` 路由（role=device）。
 - `api.changyan.com` 的 `/mdm/getHidingApps` 与 `xktptapi.changyan.com` 的 `/mdm/getHidingApps`、`/smdm/getHidingApps` 走 `Rewrite` 路由：`api.changyan.com` 的原响应经 relay 或直连，xktptapi 直连源站；之后按[桌面隐藏](#桌面隐藏)重写。bootnetwork 不实现这些路由。
 - MITM 的 passthrough 上游：对 `api.changyan.com`，探测到 bootnetwork 时经其 WS `passthrough` 转发（失败回 502，不回退直连）；没有 bootnetwork 时直接请求源站。其他 host（`dcp.changyan.com`、xktptapi）直连源站，不经 bootnetwork。
 - App 自己发出的 MDM API 请求走进程内专用 passthrough 端口（`PassthroughRequest` 帧，`X-Tekit-Token` 会话 token），规则与 MITM 上游一致，但不经过 MITM 路由/mock，也不经过 VPN/TUN；端口随 App 进程生命周期存在。

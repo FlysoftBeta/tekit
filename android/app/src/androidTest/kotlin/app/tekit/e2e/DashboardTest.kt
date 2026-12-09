@@ -4,7 +4,6 @@ import android.content.Intent
 import app.tekit.MainActivity
 import app.tekit.ProductRuntime
 import app.tekit.protocol.AppConfig
-import app.tekit.protocol.MockToggles
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.MihomoConfigStore
 import app.tekit.vpn.ProfileStore
@@ -236,7 +235,7 @@ class DashboardTest {
 
     private fun ensureConfig() {
         if (ProductRuntime.state.value?.config != null) return
-        runBlocking { ProductRuntime.update { it.copy(config = AppConfig(mocks = MockToggles())) } }
+        runBlocking { ProductRuntime.update { it.copy(config = AppConfig()) } }
     }
 
     private fun profile(mode: String): String = """

@@ -50,9 +50,9 @@ teksystemd 已连接时以它的 `systemd.permissions` 快照为准；未连接�
 
 - 竖屏：底部 `NavigationBar`；横屏：Material3 `NavigationRail` 固定在最左边，内容区在右侧。
 - 系统栏透明（edge-to-edge）：内容按系统栏 inset 留白，`NavigationBar` / `NavigationRail` 的容器背景延伸到状态栏与系统导航栏下方。
-- 全屏详情有三个：配置编辑器（网络页）、MITM 选项与受管理的应用（系统页）。横屏时显示在内容区、导航栏保留；竖屏时占满屏幕。每个详情自带顶栏与返回处理，配置编辑器另有未保存确认；切换栏目会关闭详情。
-- 系统页与 MITM 选项的开关编辑同一份 `AppConfig`（`ConfigViewModel`，每个 Activity 一个实例），修改后自动保存到 `AppState.config`（400 ms 合并连续输入），保存失败显示在页面顶部。
-- 当前状态下读不到的信息和用不了的功能直接隐藏（例如 Daemon 未连接时的安装、卸载、最小宽度、安装更新包）；只存进 `AppConfig` 的开关不依赖 Daemon，始终可用；MITM 接口开关与配置编辑不依赖 VPN。
+- 全屏详情有两个：配置编辑器（网络页）与受管理的应用（系统页）。横屏时显示在内容区、导航栏保留；竖屏时占满屏幕。每个详情自带顶栏与返回处理，配置编辑器另有未保存确认；切换栏目会关闭详情。
+- 系统页的开关编辑同一份 `AppConfig`（`ConfigViewModel`，每个 Activity 一个实例），修改后自动保存到 `AppState.config`（400 ms 合并连续输入），保存失败显示在页面顶部。
+- 当前状态下读不到的信息和用不了的功能直接隐藏（例如 Daemon 未连接时的安装、卸载、最小宽度、安装更新包）；只存进 `AppConfig` 的开关不依赖 Daemon，始终可用；遥测与本地策略开关和配置编辑不依赖 VPN。
 
 各栏不提供 VPN、always-on 等内部状态的编辑入口；网络页只编辑 mihomo 配置并重载内核，网络相关开关在系统页的“网络”分区。
 
@@ -123,7 +123,6 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
 
 - **网络**
   - “获取请求来源”开关：保存为 `AppConfig.findProcess`（默认 `false`）。开启后 mihomo 的 PROCESS-NAME 规则能按应用匹配；关闭时内核以 `find-process-mode: off` 运行，不查询连接所属应用。切换后若 VPN 在运行，自动触发一次内核重载。实现见 [网络页](proxy.md#请求来源)。
-  - “MITM 选项”：打开详情页，“接口开关”分区为 `protocol.MockEndpoint` 的每个被拦截接口列一个开关（标题为路径，说明为 host 与处理方式：返回固定响应 / 拒绝请求（403）/ 在响应中隐藏 tekit 应用）。保存为 `AppConfig.mocks` 的同名字段，切换后即时生效（MITM 每次请求重读配置）；关闭的接口不匹配任何路由，请求直接发往服务器。
 - **应用**
   - “受管理的应用”（说明：将应用强行移入或移除 tekit 应用列表）：打开详情页，列出已安装的非系统应用与已受管理的应用（不含 tekit 自身），受管理的排在前面。勾选经 `ManagedApps.setManaged` 串行执行：移入时加入 `managedApps` 与 `mdmScope`，移除时从 `managedApps`、`mdmScope` 与 `installClaims` 删除；不写、不删 OEM MDM 行，行由启动 reconcile 按新的归属处理。用于跨大版本升级或 tekit 状态损坏后，让应用列表与设备实际重新一致。
 - **高级系统设置**
@@ -132,6 +131,8 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
     - 基准由 teksystemd 测量：每次安装 tekit 之前（tekboot 与自更新）执行等同 `wm density reset` 的重置，读出密度，再恢复原来的覆盖值。结果留在该进程内存里，App 连上后用 `systemd.displayBaseline` 取走保存；App 从未存过基准时让 teksystemd 当场测量。
     - 松手后调 `systemd.displayTry` 试用新密度，弹出 10 秒倒计时对话框：“确认”（`systemd.displayConfirm`）保留，点空白处或返回键（`systemd.displayCancel`）立即恢复，超时自动恢复。试用与超时归 teksystemd（`DisplayDensity`），App 界面不可用或进程退出时也会恢复；倒计时只是显示。保留的值由系统窗口管理器持久化，等于设备默认密度时清除覆盖。
   - “助手”：打开 `AssistantActivity`（最近任务与应用抽屉）。
+  - “屏蔽遥测”开关：保存为 `AppConfig.blockTelemetry`（默认 `true`）。开启时 MITM 对违规记录（`insertViolationRecord`、`uploadViolationV4`）与 dcp 上传（`dcp-upload/upload`）直接空成功，不发往服务器。
+  - “使用本地策略”开关：保存为 `AppConfig.useLocalPolicy`（默认 `true`）。开启时 MITM 用 `assets/mock` 的固定响应替换服务器的策略与网址名单；开关打开时其下缩进显示 5 个子开关，保存为 `AppConfig.localPolicy` 的同名字段（默认 `true`）：教师管控数据（`teaManage`）、用户策略（`userStrategy`）、设备策略（`devStrategy`）、网址黑白名单（`wobSite`）、应用网址名单（`appSite`）。关闭的接口不匹配路由，请求直接发往服务器；切换后即时生效（MITM 每次请求重读配置）。
 - **激活**
   - “允许自动激活”复选框：保存为 `AppConfig.autoActivation`（默认 `true`）。关闭后 `ActivationMonitor` 不再自动驱动工程模式，状态页的“激活”按钮仍可手动使用；见 [激活链路](assistant.md#app-侧自动激活策略)。
   - “停止 Daemon”（Daemon 已连接时显示，无说明行）：确认后调 `systemd.stop`。teksystemd 停掉权限守卫、回复后约 1 秒先让 tekrootd 退出（失败只记日志）再退出。自更新进行中时 teksystemd 拒绝（`BAD_REQUEST`），错误留在对话框里。本进程连过 daemon，`ActivationMonitor` 不会自动重拉；App 进程重启后若“允许自动激活”开启，会重新自动激活。
@@ -171,26 +172,19 @@ Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载
 
 ## 配置与状态
 
-- 唯一状态文件：device-protected `files/app-state.json`，严格 JSON，version=9：
+- 唯一状态文件：device-protected `files/app-state.json`，严格 JSON，version=10：
   ```json
   {
-    "version": 9,
+    "version": 10,
     "config": {
-      "mocks": {
-        "sendMessage": true,
-        "checkCode": true,
-        "insertViolationRecord": true,
-        "uploadViolation": true,
-        "queryApplication": true,
-        "hidingApps": true,
-        "xktptapiHidingApps": true,
-        "xktptapiSmdmHidingApps": true,
+      "blockTelemetry": true,
+      "useLocalPolicy": true,
+      "localPolicy": {
         "teaManage": true,
         "userStrategy": true,
         "devStrategy": true,
         "wobSite": true,
-        "appSite": true,
-        "dcpUpload": true
+        "appSite": true
       },
       "usbDebugging": false,
       "autoActivation": true,
@@ -208,7 +202,7 @@ Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载
 - `config.usbDebugging` 是 USB 调试开关，version 3 升级时补 `false`；开关本身由 App 持久化，设备侧由 `systemd.setPolicy` 对齐（见 [系统页](#系统页)）。
 - `config.autoActivation` 是“允许自动激活”，version 6 升级时补 `true`。
 - `config.findProcess` 是“获取请求来源”，version 7 升级时补 `false`。
-- `config.mocks` 每个字段对应一个 `MockEndpoint`，默认 `true`；version 8 升级只改版本号，缺失的字段按默认值解码为 `true`。
+- `config.blockTelemetry`、`config.useLocalPolicy` 与 `config.localPolicy` 是“屏蔽遥测”“使用本地策略”及其 5 个子开关，默认都是 `true`；version 10 升级由旧的 `config.mocks` 换算（见 [升级与迁移契约](upgrade.md)）。其余被拦截的接口（隐藏应用、拒绝应用列表查询、本地管理的验证码接口）不是配置，由 `protocol.MockGroup` 决定。
 - `appListBlocklist` 是应用列表黑名单：这些包的同步变更在确认对话框里默认不勾选、排在最后；只在“管理黑名单”里修改。version 1 升级时补空数组。
 - `mdmScope` 是 tekit 在两个 OEM MDM 库拥有（或正在安装）行的包名集合，是 `managedApps` 的超集：安装前先写入、改库后崩溃时由启动 reconcile 据它清理未交付的行，卸载后移除；稳态下等于 `managedApps`。不含 `app.tekit`（self 行单独断言、永不删除）。version 2 升级时补空数组。详见 [MDM](mdm.md#scope-与三种写入)。
 - `displayBaseDensity` 是没有覆盖时的显示密度，测量前为 `null`；version 4 升级时补 `null`（见 [系统页](#系统页)）。

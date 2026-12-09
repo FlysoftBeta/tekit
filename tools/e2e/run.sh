@@ -319,8 +319,8 @@ passed "$vpn_log" vpn12MitmAnswersTheNetworkStatusCheck
 result 7 "$?" "MITM answers the tekit network status check (vpn.log)"
 passed "$vpn_log" vpn13ApplicationQueryIsRejected
 result 8 "$?" "V7 is rejected and not recorded (vpn.log)"
-passed "$vpn_log" vpn14MocksFollowTheAppToggles
-result 9 "$?" "five mocks follow the App toggles (vpn.log)"
+passed "$vpn_log" vpn14MocksFollowTheLocalPolicySwitch
+result 9 "$?" "five mocks follow the local policy switch (vpn.log)"
 passed "$vpn_log" vpn15StopsTheVpn
 result 10 "$?" "VPN stops and tears down the tunnel (vpn.log)"
 passed "$vpn_log" vpn16LocalPassthroughFallsBackToDirectOrigin
