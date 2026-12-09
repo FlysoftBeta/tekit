@@ -111,46 +111,12 @@ internal fun SystemScreen(
                 checked = state.usbDebugging,
                 onCheckedChange = config::setUsbDebugging,
             )
-            switchItem(
-                title = context.getString(R.string.system_documents_ui),
-                summary = context.getString(R.string.system_documents_ui_summary),
-                checked = state.allowDocumentsUi,
-                onCheckedChange = config::setAllowDocumentsUi,
-            )
-            switchItem(
-                title = context.getString(R.string.system_status_bar_expand),
-                summary = context.getString(R.string.system_status_bar_expand_summary),
-                checked = state.allowStatusBarExpand,
-                onCheckedChange = config::setAllowStatusBarExpand,
-            )
-            switchItem(
-                title = context.getString(R.string.system_bluetooth),
-                summary = context.getString(R.string.system_bluetooth_summary),
-                checked = state.allowBluetooth,
-                onCheckedChange = config::setAllowBluetooth,
-            )
+            val baseline = appState?.displayBaseDensity
+            if (daemonConnected && baseline != null) row { shapes -> DisplayRow(baseline, shapes) }
             item(
                 title = context.getString(R.string.log_collect),
                 summary = context.getString(R.string.log_collect_summary),
                 onClick = onLogCollect,
-            )
-            val baseline = appState?.displayBaseDensity
-            if (daemonConnected && baseline != null) row { shapes -> DisplayRow(baseline, shapes) }
-            item(
-                title = context.getString(R.string.system_dock),
-                onClick = { context.startActivity(Intent(context, AssistantActivity::class.java)) },
-            )
-            item(
-                title = context.getString(R.string.system_local_admin),
-                summary = context.getString(R.string.system_local_admin_summary),
-                onClick = {
-                    localAdmin = ActionState.Idle
-                    scope.launch {
-                        // The routes mock before the login activity runs its first request.
-                        LocalAdminController.activate()
-                        launchLocalAdmin(context, daemonConnected)?.let { localAdmin = ActionState.Failed(it) }
-                    }
-                },
             )
             switchItem(
                 title = context.getString(R.string.system_block_telemetry),
@@ -174,6 +140,40 @@ internal fun SystemScreen(
                     )
                 }
             }
+            item(
+                title = context.getString(R.string.system_local_admin),
+                summary = context.getString(R.string.system_local_admin_summary),
+                onClick = {
+                    localAdmin = ActionState.Idle
+                    scope.launch {
+                        // The routes mock before the login activity runs its first request.
+                        LocalAdminController.activate()
+                        launchLocalAdmin(context, daemonConnected)?.let { localAdmin = ActionState.Failed(it) }
+                    }
+                },
+            )
+            switchItem(
+                title = context.getString(R.string.system_documents_ui),
+                summary = context.getString(R.string.system_documents_ui_summary),
+                checked = state.allowDocumentsUi,
+                onCheckedChange = config::setAllowDocumentsUi,
+            )
+            switchItem(
+                title = context.getString(R.string.system_status_bar_expand),
+                summary = context.getString(R.string.system_status_bar_expand_summary),
+                checked = state.allowStatusBarExpand,
+                onCheckedChange = config::setAllowStatusBarExpand,
+            )
+            switchItem(
+                title = context.getString(R.string.system_bluetooth),
+                summary = context.getString(R.string.system_bluetooth_summary),
+                checked = state.allowBluetooth,
+                onCheckedChange = config::setAllowBluetooth,
+            )
+            item(
+                title = context.getString(R.string.system_dock),
+                onClick = { context.startActivity(Intent(context, AssistantActivity::class.java)) },
+            )
         }
         SettingsSection(stringResource(R.string.system_activation)) {
             switchItem(

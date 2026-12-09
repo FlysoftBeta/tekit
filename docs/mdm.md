@@ -97,7 +97,7 @@ extras    = isOnlyWhiteList=true, syncApplist=1, serviceSyncWhiteUrl=true
 
 ## USB 调试（adb）
 
-系统页的“启用 USB 调试”开关对应 `AppConfig.usbDebugging`；App 是唯一 source of truth，在 daemon 连接后与开关变化时经 `systemd.setPolicy`（`DevicePolicy.usbDebugging`）推送给 teksystemd，由 `EnsureEngine` 的 `UsbDebuggingEnsurer` 在推送时立即、之后每 10 秒幂等地把两处对齐到开关（已对齐时不重复写 helper 策略）：
+系统页的“USB 调试”开关对应 `AppConfig.usbDebugging`；App 是唯一 source of truth，在 daemon 连接后与开关变化时经 `systemd.setPolicy`（`DevicePolicy.usbDebugging`）推送给 teksystemd，由 `EnsureEngine` 的 `UsbDebuggingEnsurer` 在推送时立即、之后每 10 秒幂等地把两处对齐到开关（已对齐时不重复写 helper 策略）：
 
 - **MDM 设备策略**：在 mdmservice 的 `HELPER_POLICY` 中维护 tekit 的一行，`DEVICE = {3:1,19:1}`、`TYPE = 1`（`HelperPolicyType.HELPER_POLICY_USB_ENABLE`）。`3` 是 USB、`19` 是 ADB（`DevComponent.Code`；值 `0` 禁用、`1` 允许、`2` 未设）。这张表是本地覆盖通道，合并器按 helper > temp > admin > teaCtrl device > policyProvider > 默认串 的优先级计算（前一个来源该键的值优先，只有值为 `2` 时才被后面的来源覆盖），默认串里 `3:0,19:0`，所以没有任何来源设置时两者都禁用。开启时写入/保留该行，关闭时删除。
 - **`adb_enabled`**：随后直接写 `Settings.Global.adb_enabled` 并读回确认（`SettingsSecure`，与 `Settings.Secure` 共用 settings provider 的外部句柄）。OEM 的 `turnOnAdb` 随机型不同：MIA 调 `MiaMdmPolicyManager.setAdb(true)`，iFLYTEK/华为调 `setAdbDisabled(false)`，后者只解除调试限制、不主动打开 adb，所以这一步不依赖它。MDM 的策略重放是异步的，调试仍被 `DISALLOW_DEBUGGING_FEATURES` 用户限制挡住时 SettingsProvider 会静默拒绝写入，teksystemd 在 2 秒内重复断言，MDM 解除限制后即生效；仍不生效则留到下一轮 ensure。

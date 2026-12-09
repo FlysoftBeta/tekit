@@ -52,7 +52,7 @@ teksystemd 已连接时以它的 `systemd.permissions` 快照为准；未连接�
 - 系统栏透明（edge-to-edge）：内容按系统栏 inset 留白，`NavigationBar` / `NavigationRail` 的容器背景延伸到状态栏与系统导航栏下方。
 - 全屏详情有两个：配置编辑器（网络页）与受管理的应用（系统页）。横屏时显示在内容区、导航栏保留；竖屏时占满屏幕。每个详情自带顶栏与返回处理，配置编辑器另有未保存确认；切换栏目会关闭详情。
 - 系统页的开关编辑同一份 `AppConfig`（`ConfigViewModel`，每个 Activity 一个实例），修改后自动保存到 `AppState.config`（400 ms 合并连续输入），保存失败显示在页面顶部。
-- 当前状态下读不到的信息和用不了的功能直接隐藏（例如 Daemon 未连接时的安装、卸载、最小宽度、安装更新包）；只存进 `AppConfig` 的开关不依赖 Daemon，始终可用；遥测与本地策略开关和配置编辑不依赖 VPN。
+- 当前状态下读不到的信息和用不了的功能直接隐藏（例如 Daemon 未连接时的安装、卸载、缩放倍数、安装更新包）；只存进 `AppConfig` 的开关不依赖 Daemon，始终可用；遥测与本地策略开关和配置编辑不依赖 VPN。
 
 各栏不提供 VPN、always-on 等内部状态的编辑入口；网络页只编辑 mihomo 配置并重载内核，网络相关开关在系统页的“网络”分区。
 
@@ -127,18 +127,18 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
   - “受管理的应用”（说明：将应用强行移入或移除 tekit 应用列表）：打开详情页，列出已安装的非系统应用与已受管理的应用（不含 tekit 自身），受管理的排在前面。勾选经 `ManagedApps.setManaged` 串行执行：移入时加入 `managedApps` 与 `mdmScope`，移除时从 `managedApps`、`mdmScope` 与 `installClaims` 删除；不写、不删 OEM MDM 行，行由启动 reconcile 按新的归属处理。用于跨大版本升级或 tekit 状态损坏后，让应用列表与设备实际重新一致。
   - “始终运行的应用”（说明：从 tekit 管理的应用中选择，保持在系统常驻列表中）：打开详情页，列出已安装的受管理应用，勾选保存为 `AppConfig.alwaysRunApps`；只有受管理的应用可选。应用被卸载或移出受管理集合时，`ManagedApps` 在同一次状态更新里把它从 `alwaysRunApps` 删除。变化经 `systemd.setPolicy` 推送，由 teksystemd 写入 `persistent_app_white_list`（tekit 自身始终在列表中）。
 - **高级系统设置**
-  - “收集日志”（说明：持续记录 logcat 与 dmesg，按条件保存）：打开详情页，实现见 [日志收集](architecture.md#日志收集)。设置保存为 `AppConfig.logCollect`，不依赖 Daemon，Daemon 连接后随 `systemd.setPolicy` 推送：“持续记录”开关（`enabled`）、“系统启动触发”开关（`bootTrigger`）、“延长采集时长”（关闭 / 30 秒 / 2 分钟 / 5 分钟，`postTriggerSeconds`）、“保留天数”（1 / 3 / 7 / 30，`retentionDays`）、触发关键词的添加与移除（`keywords`）。Daemon 已连接时另有“立刻保存”（`systemd.logTriggerNow`）与已保存日志的列表（`systemd.logList`，最新在前）：每行显示时间、原因与 logcat/dmesg 大小，窗口未结束的条目标注“采集中”；点击进入查看页（`LogCollectViewModel` 经 `logOpen` 读取，默认 logcat，可切到 dmesg，只显示最后 20000 行），行尾与查看页顶栏都能删除（`systemd.logDelete`）。
   - “USB 调试”开关：保存为 `AppConfig.usbDebugging`，不依赖 Daemon。App 在 daemon 连接后与开关变化时经 `systemd.setPolicy` 推送 `DevicePolicy`，由 teksystemd 把 MDM 的 helper 设备策略与 `adb_enabled` 对齐；设备侧行为见 [MDM](mdm.md#usb-调试adb)。
+  - “缩放倍数”（Daemon 已连接且有基准时显示）：行内显示当前缩放百分比 + 滑块，70%–150%，步进 5%，100% 是设备默认值；标题旁的切换按钮在百分比与最小宽度（dp）两种显示之间切换，只影响显示。最小宽度与密度成反比，目标密度 = 基准密度 × 100 / 百分比。当前值直接由系统密度算出，App 只保存基准 `AppState.displayBaseDensity`。
+    - 基准由 teksystemd 测量：每次安装 tekit 之前（tekboot 与自更新）执行等同 `wm density reset` 的重置，读出密度，再恢复原来的覆盖值。结果留在该进程内存里，App 连上后用 `systemd.displayBaseline` 取走保存；App 从未存过基准时让 teksystemd 当场测量。
+    - 松手后调 `systemd.displayTry` 试用新密度，弹出 10 秒倒计时对话框：“确认”（`systemd.displayConfirm`）保留，点空白处或返回键（`systemd.displayCancel`）立即恢复，超时自动恢复。试用与超时归 teksystemd（`DisplayDensity`），App 界面不可用或进程退出时也会恢复；倒计时只是显示。保留的值由系统窗口管理器持久化，等于设备默认密度时清除覆盖。
+  - “收集日志”（说明：持续记录 logcat 与 dmesg，按条件保存）：打开详情页，实现见 [日志收集](architecture.md#日志收集)。设置保存为 `AppConfig.logCollect`，不依赖 Daemon，Daemon 连接后随 `systemd.setPolicy` 推送：“持续记录”开关（`enabled`）、“系统启动触发”开关（`bootTrigger`）、“延长采集时长”（关闭 / 30 秒 / 2 分钟 / 5 分钟，`postTriggerSeconds`）、“保留天数”（1 / 3 / 7 / 30，`retentionDays`）、触发关键词的添加与移除（`keywords`）。Daemon 已连接时另有“立刻保存”（`systemd.logTriggerNow`）与已保存日志的列表（`systemd.logList`，最新在前）：每行显示时间、原因与 logcat/dmesg 大小，窗口未结束的条目标注“采集中”；点击进入查看页（`LogCollectViewModel` 经 `logOpen` 读取，默认 logcat，可切到 dmesg，只显示最后 20000 行），行尾与查看页顶栏都能删除（`systemd.logDelete`）。
+  - “屏蔽遥测”开关：保存为 `AppConfig.blockTelemetry`（默认 `true`）。开启时 MITM 对违规记录（`insertViolationRecord`、`uploadViolationV4`）与 dcp 上传（`dcp-upload/upload`）直接空成功，不发往服务器。
+  - “使用本地策略”开关：保存为 `AppConfig.useLocalPolicy`（默认 `true`）。开启时 MITM 用 `assets/mock` 的固定响应替换服务器的策略与网址名单；开关打开时其下缩进显示 5 个子开关，保存为 `AppConfig.localPolicy` 的同名字段（默认 `true`）：教师管控数据（`teaManage`）、用户策略（`userStrategy`）、设备策略（`devStrategy`）、网址黑白名单（`wobSite`）、应用网址名单（`appSite`）。关闭的接口不匹配路由，请求直接发往服务器；切换后即时生效（MITM 每次请求重读配置）。
+  - “打开本机管理”（说明：登录验证在本机完成，首次验证通过或 5 分钟后恢复转发）：不依赖 Daemon。先调 `LocalAdminController.activate()` 让 `sendMessageV3`、`checkCodeV3` 本地返回成功并开始 5 分钟计时，再启动 OEM 管理端 `com.iflytek.mdmadmin.ui.LoginActivity`：Daemon 已连接时经 `systemd.startActivity`，未连接或失败时由 App 直接 `startActivity`；两者都失败时在页面顶部显示错误。`checkCodeV3` 被响应或计时结束后路由恢复透传。
   - “允许文件应用”开关：保存为 `AppConfig.allowDocumentsUi`（默认 `false`）。开启时系统文件应用（`com.android.documentsui`）被置为启用，关闭时恢复其默认状态。
   - “允许展开状态栏”开关：保存为 `AppConfig.allowStatusBarExpand`（默认 `false`）。开启时写 `Settings.System` `show_navigationbar=1`，关闭时清除该项。
   - “允许蓝牙”开关：保存为 `AppConfig.allowBluetooth`（默认 `false`）。开启时解除 `no_bluetooth` 与 `no_config_bluetooth` 用户限制，关闭时施加。
-  - “最小宽度”（Daemon 已连接且有基准时显示）：当前百分比 + 滑块，70%–150%，步进 5%，100% 是设备默认值；最小宽度与密度成反比，目标密度 = 基准密度 × 100 / 百分比。当前值直接由系统密度算出，App 只保存基准 `AppState.displayBaseDensity`。
-    - 基准由 teksystemd 测量：每次安装 tekit 之前（tekboot 与自更新）执行等同 `wm density reset` 的重置，读出密度，再恢复原来的覆盖值。结果留在该进程内存里，App 连上后用 `systemd.displayBaseline` 取走保存；App 从未存过基准时让 teksystemd 当场测量。
-    - 松手后调 `systemd.displayTry` 试用新密度，弹出 10 秒倒计时对话框：“确认”（`systemd.displayConfirm`）保留，点空白处或返回键（`systemd.displayCancel`）立即恢复，超时自动恢复。试用与超时归 teksystemd（`DisplayDensity`），App 界面不可用或进程退出时也会恢复；倒计时只是显示。保留的值由系统窗口管理器持久化，等于设备默认密度时清除覆盖。
-  - “打开本机管理”（说明：登录验证在本机完成，首次验证通过或 5 分钟后恢复转发）：不依赖 Daemon。先调 `LocalAdminController.activate()` 让 `sendMessageV3`、`checkCodeV3` 本地返回成功并开始 5 分钟计时，再启动 OEM 管理端 `com.iflytek.mdmadmin.ui.LoginActivity`：Daemon 已连接时经 `systemd.startActivity`，未连接或失败时由 App 直接 `startActivity`；两者都失败时在页面顶部显示错误。`checkCodeV3` 被响应或计时结束后路由恢复透传。
   - “助手”：打开 `AssistantActivity`（最近任务与应用抽屉）。
-  - “屏蔽遥测”开关：保存为 `AppConfig.blockTelemetry`（默认 `true`）。开启时 MITM 对违规记录（`insertViolationRecord`、`uploadViolationV4`）与 dcp 上传（`dcp-upload/upload`）直接空成功，不发往服务器。
-  - “使用本地策略”开关：保存为 `AppConfig.useLocalPolicy`（默认 `true`）。开启时 MITM 用 `assets/mock` 的固定响应替换服务器的策略与网址名单；开关打开时其下缩进显示 5 个子开关，保存为 `AppConfig.localPolicy` 的同名字段（默认 `true`）：教师管控数据（`teaManage`）、用户策略（`userStrategy`）、设备策略（`devStrategy`）、网址黑白名单（`wobSite`）、应用网址名单（`appSite`）。关闭的接口不匹配路由，请求直接发往服务器；切换后即时生效（MITM 每次请求重读配置）。
 - **激活**
   - “允许自动激活”复选框：保存为 `AppConfig.autoActivation`（默认 `true`）。关闭后 `ActivationMonitor` 不再自动驱动工程模式，状态页的“激活”按钮仍可手动使用；见 [激活链路](assistant.md#app-侧自动激活策略)。
   - “停止 Daemon”（Daemon 已连接时显示，无说明行）：确认后调 `systemd.stop`。teksystemd 停掉权限守卫、回复后约 1 秒先让 tekrootd 退出（失败只记日志）再退出。自更新进行中时 teksystemd 拒绝（`BAD_REQUEST`），错误留在对话框里。本进程连过 daemon，`ActivationMonitor` 不会自动重拉；App 进程重启后若“允许自动激活”开启，会重新自动激活。
