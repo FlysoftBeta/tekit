@@ -155,15 +155,11 @@ data class AppListPayload(val dataList: List<AppListEntry>, val keepPackages: Li
 enum class AppListChange { INSERT, UPDATE, DELETE }
 
 @Serializable
-enum class AppListDatabase { STORE, SERVICE }
-
-@Serializable
 data class AppListVersion(val name: String, val code: Int)
 
 /**
- * One change of the pending sync, merged over both databases. [name] is the incoming name, or the
- * current one for a deletion; [current] is null for an insertion and [incoming] for a deletion.
- * [fields] lists what an update changes, merged over the databases it applies to.
+ * One change of the pending sync. [name] is the incoming name, or the current one for a deletion;
+ * [current] is null for an insertion and [incoming] for a deletion. [fields] lists what an update changes.
  */
 @Serializable
 data class AppListPlanEntry(
@@ -172,7 +168,6 @@ data class AppListPlanEntry(
     val name: String,
     val current: AppListVersion?,
     val incoming: AppListVersion?,
-    val databases: List<AppListDatabase>,
     val fields: List<AppListFieldChange>,
 )
 
@@ -199,8 +194,7 @@ data class AppListSyncResult(
     val inserted: Int,
     val updated: Int,
     val deleted: Int,
-    val storeRows: Int,
-    val serviceRows: Int,
+    val rows: Int,
 )
 
 // ---------------------------------------------------------------------------------------------

@@ -7,14 +7,12 @@ import app.tekit.protocol.Endpoints
 import java.io.InputStream
 
 /**
- * Applies the App's normalised `queryApplicationByConditionV7` list to both OEM databases.
+ * Applies the App's normalised `queryApplicationByConditionV7` list to the OEM application catalogue.
  *
  * Every call carries the whole gzip list as a stream and keeps no state between calls. [plan] only
- * reads the databases and returns the changes for review. [apply] decodes the list again, computes
- * one incremental plan per database against the rows as they are then, keeps only the selected
- * changes and writes each plan in one SQLite transaction, as device-changing work under a lease.
- * The two databases are still not atomic, so a failure of the second write is IO_ERROR and the
- * retry is idempotent.
+ * reads the catalogue and returns the changes for review. [apply] decodes the list again, computes the
+ * incremental plan against the rows as they are then, keeps only the selected changes and writes them
+ * as device-changing work under a lease.
  */
 internal class AppListSync(
     private val ownedApps: OwnedAppStore,
@@ -32,16 +30,14 @@ internal class AppListSync(
     suspend fun apply(upload: InputStream, params: AppListApply): AppListSyncResult {
         val list = decode(upload)
         return lifecycle.lease("applying the application list") {
-            val (storeReply, serviceReply) =
-                ownedApps.applyAppList(list.rows, list.keepPackages, params.selected.toSet())
+            val written = ownedApps.applyAppList(list.rows, list.keepPackages, params.selected.toSet())
             system.sendRefreshDataBroadcast()
             AppListSyncResult(
                 synced = list.rows.size,
-                inserted = storeReply.inserted + serviceReply.inserted,
-                updated = storeReply.updated + serviceReply.updated,
-                deleted = storeReply.deleted + serviceReply.deleted,
-                storeRows = storeReply.total,
-                serviceRows = serviceReply.total,
+                inserted = written.inserted,
+                updated = written.updated,
+                deleted = written.deleted,
+                rows = written.rows,
             )
         }
     }

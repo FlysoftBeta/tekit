@@ -311,11 +311,10 @@ data class MdmReconcileParams(
 @Serializable
 data class MdmReconcileResult(
     val deleted: Int,
-    val storeRows: Int,
-    val serviceRows: Int,
+    val rows: Int,
     /**
-     * Managed packages missing a row in at least one database. teksystemd has no authoritative row
-     * data for third-party apps, so it reports them instead of recreating them.
+     * Managed packages without a catalogue row. teksystemd has no authoritative row data for
+     * third-party apps, so it reports them instead of recreating them.
      */
     val missing: List<String>,
 )

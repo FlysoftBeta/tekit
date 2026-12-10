@@ -2,6 +2,7 @@ package app.tekit.daemon.core
 
 import app.tekit.daemon.common.Framework
 import app.tekit.daemon.helper.HelperWire
+import app.tekit.daemon.helper.SyncParams
 import app.tekit.daemon.helper.SyncReply
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
@@ -27,7 +28,16 @@ internal class HelperClient(private val rootd: RootdLink) {
     suspend fun sync(database: MdmDatabase, plan: SyncPlan): SyncReply = call(
         database = database,
         op = HelperWire.OP_SYNC,
-        body = HelperWire.syncBody(plan.toParams()),
+        body = HelperWire.syncBody(
+            SyncParams(
+                deletePackages = plan.deletePackages,
+                updateRows = plan.updateRows,
+                insertRows = plan.insertRows,
+                ensureRow = plan.ensureRow,
+                hidePackages = emptyList(),
+                unhidePackages = emptyList(),
+            ),
+        ),
     ) { body -> HelperWire.parseSyncReply(body) }
 
     private suspend fun <R> call(
