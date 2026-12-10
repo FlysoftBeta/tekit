@@ -69,11 +69,17 @@ internal class MdmProvider(
     /** Invokes `insert`, `update`, `delete` or `query` and returns the provider's result. */
     fun invoke(provider: IContentProvider, method: String, args: Args): Any? {
         val hasValues = args.values != null
-        val candidate = provider.javaClass.methods.firstOrNull { candidate ->
+        val candidates = provider.javaClass.methods.filter { candidate ->
             candidate.name == method &&
                 candidate.parameterTypes.any { it == ContentValues::class.java } == hasValues &&
-                currentShape(candidate.parameterTypes)
-        } ?: throw RpcException(ErrorCode.INTERNAL, "the MDM $name provider has no $method")
+                supported(candidate.parameterTypes)
+        }
+        // Prefer the shape the running release documents, but fall back to any supported overload:
+        // OEM releases backport or omit individual IContentProvider variants, and the SDK check alone
+        // can then match nothing even though the provider answers.
+        val candidate = candidates.firstOrNull { currentShape(it.parameterTypes) }
+            ?: candidates.minByOrNull { shapeRank(it.parameterTypes) }
+            ?: throw RpcException(ErrorCode.INTERNAL, "the MDM $name provider has no $method")
         val types = candidate.parameterTypes
         val selectionInBundle = types.contains(Bundle::class.java)
         val arrays = arrayArguments(method, types.count { it == STRING_ARRAY }, args)
@@ -106,6 +112,24 @@ internal class MdmProvider(
         } catch (failure: IllegalAccessException) {
             throw RpcException(ErrorCode.INTERNAL, "the MDM $name provider is not accessible", failure)
         }
+    }
+
+    /** Whether [invoke] knows how to fill every parameter of this overload. */
+    private fun supported(parameterTypes: Array<Class<*>>): Boolean = parameterTypes.all { type ->
+        type == ContentValues::class.java ||
+            type == Uri::class.java ||
+            type == STRING_ARRAY ||
+            type == Bundle::class.java ||
+            type == String::class.java ||
+            type.name == ATTRIBUTION_SOURCE_CLASS ||
+            type.name == CANCELLATION_SIGNAL_CLASS
+    }
+
+    /** Newer overloads first when the expected shape is absent. */
+    private fun shapeRank(parameterTypes: Array<Class<*>>): Int = when {
+        parameterTypes.firstOrNull()?.name == ATTRIBUTION_SOURCE_CLASS -> 0
+        parameterTypes.contains(Bundle::class.java) -> 1
+        else -> 2
     }
 
     /**
