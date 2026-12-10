@@ -32,7 +32,7 @@ internal class StateRecord<T>(
         return when (val stored = format.decode(text)) {
             is StoredRecord.Current -> stored.value
             is StoredRecord.Upgraded -> {
-                files.ensureDirectory(Endpoints.SDCARD_STATE_BACKUP_DIR)
+                files.ensureDirectory(Endpoints.STATE_BACKUP_DIR)
                 files.write(backupPath(stored.from), stored.original.toByteArray(Charsets.UTF_8))
                 write(stored.value)
                 Log.i(TAG, "upgraded $name from version ${stored.from} to ${format.current}")
@@ -61,7 +61,7 @@ internal class StateRecord<T>(
         return value
     }
 
-    private fun backupPath(version: Int): String = "${Endpoints.SDCARD_STATE_BACKUP_DIR}/$name.v$version"
+    private fun backupPath(version: Int): String = "${Endpoints.STATE_BACKUP_DIR}/$name.v$version"
 
     private fun readText(file: File): String? {
         if (!file.isFile) return null

@@ -22,7 +22,7 @@ import kotlinx.serialization.SerializationException
  * Owns `logs/items/`: one directory per item holding `logcat.txt`, `dmesg.txt` and `meta.json`.
  * teksystemd is the only writer. Item ids are `<epochMs>-<seq>` and sort by time.
  */
-internal class LogStore(private val root: File = File(Endpoints.SDCARD_LOG_ITEMS_DIR)) {
+internal class LogStore(private val root: File = File(Endpoints.LOG_ITEMS_DIR)) {
     private val sequence = AtomicInteger()
 
     fun newId(now: Long): String = "$now-${sequence.incrementAndGet()}"

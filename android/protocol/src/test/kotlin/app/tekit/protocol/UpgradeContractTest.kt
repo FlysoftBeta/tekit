@@ -13,18 +13,18 @@ class UpgradeContractTest {
     @Test
     fun `deployment paths are fixed`() {
         assertEquals("/data/local/tmp/tekit/current", Endpoints.CURRENT_DIR)
+        assertEquals("/data/local/tmp/tekit/staging", Endpoints.STAGING_DIR)
+        assertEquals("/data/local/tmp/tekit/previous", Endpoints.PREVIOUS_DIR)
         assertEquals("/data/local/tmp/tekit/current/tekit.apk", Endpoints.CURRENT_APK)
         assertEquals("/data/local/tmp/tekit/current/tekrootd", Endpoints.ROOTD_PATH)
         assertEquals("/data/local/tmp/tekit/current/teksystemd", Endpoints.SYSTEMD_SCRIPT)
         assertEquals("/data/local/tmp/tekit/current/version.json", Endpoints.VERSION_PATH)
-        assertEquals("/sdcard/tekit/state/update.json", Endpoints.SDCARD_UPDATE_STATE_PATH)
-        assertEquals("/sdcard/tekit/incoming", Endpoints.SDCARD_INCOMING_DIR)
-        assertEquals("/sdcard/tekit/rollback.apk", Endpoints.SDCARD_ROLLBACK_APK)
-        assertEquals("/sdcard/tekit/state/deploy.json", Endpoints.SDCARD_DEPLOY_STATE_PATH)
+        assertEquals("/data/local/tmp/tekit/state/update.json", Endpoints.UPDATE_STATE_PATH)
+        assertEquals("/data/local/tmp/tekit/state/deploy.json", Endpoints.DEPLOY_STATE_PATH)
         assertEquals("/data/local/tmp/tekit/state/token", Endpoints.TOKEN_PATH)
-        assertEquals("/sdcard/tekit/state/backup", Endpoints.SDCARD_STATE_BACKUP_DIR)
+        assertEquals("/data/local/tmp/tekit/state/backup", Endpoints.STATE_BACKUP_DIR)
         assertEquals("/data/local/tmp/tekit/incoming", Endpoints.INCOMING_DIR)
-        assertEquals("/sdcard/tekit/state/deploy-seed.json", Endpoints.SDCARD_DEPLOY_SEED_PATH)
+        assertEquals("/data/local/tmp/tekit/state/deploy-seed.json", Endpoints.DEPLOY_SEED_PATH)
         assertEquals("tekrootd", Endpoints.ROOTD_SOCKET_NAME)
         assertEquals("teksystemd", Endpoints.SYSTEMD_LOCK_NAME)
         assertEquals(0x59, Endpoints.SYSTEMD_YIELD_REQUEST)
@@ -36,10 +36,10 @@ class UpgradeContractTest {
     fun `update json is version 1 forever`() {
         assertEquals(1, UpdateRecord.VERSION)
         val record = UpdateRecord(
-            status = UpdateStatus(UpdatePhase.RESTARTING, null, 53, "1.4.1", 5),
+            status = UpdateStatus(UpdatePhase.INSTALLING_APP, null, 32, "0.16.16", 5),
         )
-        val text = """{"version":1,"status":{"phase":"restarting","detail":null,""" +
-            """"versionCode":53,"versionName":"1.4.1","updatedAt":5}}""" + "\n"
+        val text = """{"version":1,"status":{"phase":"installing_app","detail":null,""" +
+            """"versionCode":32,"versionName":"0.16.16","updatedAt":5}}""" + "\n"
         assertEquals(text, UpdateRecord.FORMAT.encode(record))
         assertEquals(StoredRecord.Current(record), UpdateRecord.FORMAT.decode(text))
     }
@@ -51,7 +51,7 @@ class UpgradeContractTest {
         }
         assertEquals(
             listOf(
-                "idle", "preparing", "installing_app", "restarting",
+                "idle", "preparing", "switching", "restarting", "installing_app",
                 "complete", "failed", "rolling_back", "rolled_back",
             ),
             names,

@@ -27,7 +27,7 @@ internal object Release {
 
     fun manifest(): ReleaseManifest? = manifestAt(Endpoints.CURRENT_DIR)
 
-    /** The `version.json` of a release directory (`current/`, `incoming/`) or of the uploaded update package. */
+    /** The `version.json` of a release directory (`current/`, `incoming/`, `staging/current`, `previous/`). */
     fun manifestAt(directory: String): ReleaseManifest? {
         val file = File(directory, "version.json")
         if (!file.isFile) return null

@@ -111,6 +111,29 @@ internal class RootdLink(private val scope: CoroutineScope) {
         }
     }
 
+    /**
+     * Stops the running tekrootd and launches `current/tekrootd` again with the same token. The
+     * self update uses it once the new release is active, so the new binary replaces the old one
+     * without a reboot. tekrootd stops listening as it exits, so the reconnect that follows finds
+     * nothing listening and launches.
+     */
+    suspend fun restart(): RootdClient {
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val old = current?.takeIf { it.isOpen() }
+                current = null
+                if (old != null) {
+                    try {
+                        old.shutdown()
+                    } finally {
+                        old.close()
+                    }
+                }
+            }
+        }
+        return client()
+    }
+
     /** The open link if tekrootd is already connected; never launches it. */
     fun currentOrNull(): RootdClient? = current?.takeIf { it.isOpen() }
 

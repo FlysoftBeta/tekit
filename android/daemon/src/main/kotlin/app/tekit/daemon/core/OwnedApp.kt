@@ -7,12 +7,12 @@ import app.tekit.protocol.MdmAppRow
 /**
  * A package tekit owns a row for in the OEM MDM databases. The owned set is the install scope plus
  * the one always-present member, [Self]. The two variants differ only in where the base row's
- * intrinsic metadata comes from; the disguise is applied uniformly by [OwnedAppStore].
+ * intrinsic metadata comes from; disguise and hiding are applied uniformly by [OwnedAppStore].
  */
 internal sealed interface OwnedApp {
     val packageName: String
 
-    /** The intrinsic row before [SelfRecord.ownedRow] overlays the owned-app identity. */
+    /** The intrinsic row before [SelfRecord.ownedRow] overlays the owned-app identity and hiding. */
     fun baseRow(): MdmAppRow
 
     /** tekit itself: derived from the active release manifest, never in scope, never removed. */

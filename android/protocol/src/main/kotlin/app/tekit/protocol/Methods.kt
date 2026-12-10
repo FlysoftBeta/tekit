@@ -151,7 +151,7 @@ object Methods {
 
     /**
      * Bridge-only: carried by `ISystemdService.updateWrite`, which passes the file's bytes as a file
-     * descriptor, so [Handlers] never registers it. Writes one whole file into the upload session.
+     * descriptor, so [Handlers] never registers it. Writes one whole file into the staging session.
      */
     val SystemdUpdateWrite = Method("systemd.updateWrite", UpdateFileParams.serializer(), Unit.serializer())
 
@@ -204,7 +204,7 @@ enum class TeardownStep {
      */
     @SerialName("system") SYSTEM,
 
-    /** Deletes `/sdcard/tekit`. */
+    /** Deletes `/data/local/tmp/tekit` and stops tekrootd. */
     @SerialName("daemon_data") DAEMON_DATA,
 
     /** Uninstalls `app.tekit` itself. */
@@ -311,10 +311,11 @@ data class MdmReconcileParams(
 @Serializable
 data class MdmReconcileResult(
     val deleted: Int,
-    val rows: Int,
+    val storeRows: Int,
+    val serviceRows: Int,
     /**
-     * Managed packages without a catalogue row. teksystemd has no authoritative row data for
-     * third-party apps, so it reports them instead of recreating them.
+     * Managed packages missing a row in at least one database. teksystemd has no authoritative row
+     * data for third-party apps, so it reports them instead of recreating them.
      */
     val missing: List<String>,
 )

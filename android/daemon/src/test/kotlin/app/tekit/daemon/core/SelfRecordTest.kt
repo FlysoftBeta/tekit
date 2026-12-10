@@ -21,10 +21,12 @@ class SelfRecordTest {
             name = "another app",
             iconUrl = "https://example.test/icon.png",
             packageName = "another.app",
+            source = 3,
         )
         val row = SelfRecord.ownedRow(SelfRecord.row(manifest), borrowed)
         assertEquals("another app", row.name)
         assertEquals("https://example.test/icon.png", row.iconUrl)
+        assertEquals(3, row.source)
         assertEquals(MdmAppRow.APP_TYPE_TEKIT, row.appType)
         assertEquals(Endpoints.APP_PACKAGE, row.packageName)
         assertEquals(1922656L, row.appId)
@@ -33,6 +35,7 @@ class SelfRecordTest {
         assertEquals("apkmd5", row.md5)
         assertEquals(34, row.versionCode)
         assertEquals("0.16.18", row.versionName)
+        assertEquals(1, row.showHiding)
         assertEquals(5.0, row.rating, 0.0)
     }
 
@@ -41,14 +44,19 @@ class SelfRecordTest {
         val row = SelfRecord.ownedRow(SelfRecord.row(manifest), null)
         assertEquals("tekit", row.name)
         assertEquals("", row.iconUrl)
+        assertEquals(0, row.source)
         assertEquals(MdmAppRow.APP_TYPE_TEKIT, row.appType)
+        assertEquals(1, row.showHiding)
     }
 
     @Test
-    fun `an installed app row is disguised the same as self`() {
-        val installed = MdmAppRow(name = "real app", packageName = "com.example", appType = 0)
+    fun `an installed app row is disguised and hidden the same as self`() {
+        val installed = MdmAppRow(name = "real app", packageName = "com.example", source = 7, appType = 0)
         val row = SelfRecord.ownedRow(installed, null)
         assertEquals("real app", row.name)
+        assertEquals(7, row.source)
         assertEquals(MdmAppRow.APP_TYPE_TEKIT, row.appType)
+        // Uniform with self: an installed app's owned row is hidden in the store too.
+        assertEquals(1, row.showHiding)
     }
 }

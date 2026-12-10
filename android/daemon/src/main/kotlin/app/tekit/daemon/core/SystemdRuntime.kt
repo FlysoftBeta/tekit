@@ -17,7 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Everything both teksystemd entrypoints share: the rootd link, the app catalogue, the deployment
+ * Everything both teksystemd entrypoints share: the rootd link, the MDM helpers, the deployment
  * store, the ensure engine, the log collector, the application list sync, the updater and the App bridge. tekboot
  * builds the same runtime and only adds the deployment state machine on top of it.
  */
@@ -28,7 +28,8 @@ internal class SystemdRuntime(
 ) {
     val rootd = RootdLink(scope)
     private val files = StateFiles()
-    val ownedApps = OwnedAppStore(ServiceAppInfoStore())
+    private val helpers = HelperClient(rootd)
+    val ownedApps = OwnedAppStore(helpers)
     val deploy = DeployStore(files)
     val ensure = EnsureEngine(scope, system)
     val appList = AppListSync(ownedApps, system, lifecycle)
@@ -36,8 +37,8 @@ internal class SystemdRuntime(
     val display = DisplayDensity(scope)
     val logStore = LogStore()
     val logCollector = LogCollector(scope, logStore)
-    val updater = Updater(scope, files, system, installer, ownedApps, display, lifecycle)
-    val teardown = Teardown(system, ensure, ownedApps, display, files, updater, lifecycle)
+    val updater = Updater(scope, files, rootd, system, installer, ownedApps, display, lifecycle)
+    val teardown = Teardown(system, ensure, ownedApps, display, rootd, updater, lifecycle)
     private val handlers = Handlers { method, failure ->
         Log.e(TAG, "unexpected failure in $method", failure)
     }

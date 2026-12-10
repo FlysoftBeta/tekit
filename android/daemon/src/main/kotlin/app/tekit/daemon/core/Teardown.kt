@@ -29,7 +29,7 @@ internal class Teardown(
     private val ensure: EnsureEngine,
     private val ownedApps: OwnedAppStore,
     private val display: DisplayDensity,
-    private val files: StateFiles,
+    private val rootd: RootdLink,
     private val updater: Updater,
     private val lifecycle: SystemdLifecycle,
 ) {
@@ -71,11 +71,16 @@ internal class Teardown(
         return failures
     }
 
-    /** Stops this daemon on the App's request: the reply goes out, then teksystemd exits through the exit hooks. */
+    /**
+     * Stops this daemon on the App's request: the reply goes out, tekrootd is shut down and
+     * teksystemd exits through the exit hooks. tekrootd would exit by itself once it had no
+     * controller for [RootdProtocol.NO_CONTROLLER_EXIT_MS]; stopping it here leaves no root process
+     * behind a daemon that is gone.
+     */
     suspend fun stopDaemon() {
         val exclusive = lifecycle.exclusive("stopping on the App's request", SystemdLifecycle.USER_DRAIN_MS)
         Log.i(TAG, "stopping on the App's request")
-        exclusive.exitAfterReply()
+        exclusive.exitAfterReply { stopRootd(rootd::shutdown) }
     }
 
     private suspend fun runStep(step: TeardownStep, params: TeardownParams) {
@@ -112,11 +117,12 @@ internal class Teardown(
     private suspend fun finish(steps: List<TeardownStep>) {
         if (TeardownStep.DAEMON_DATA in steps) {
             try {
-                files.removeTree(Endpoints.SDCARD_TEKIT_DIR)
-                Log.i(TAG, "removed ${Endpoints.SDCARD_TEKIT_DIR}")
+                rootd.withClient { client -> client.remove(Endpoints.TEKIT_DIR, recursive = true) }
+                Log.i(TAG, "removed ${Endpoints.TEKIT_DIR}")
             } catch (failure: RpcException) {
-                Log.e(TAG, "could not remove ${Endpoints.SDCARD_TEKIT_DIR}: ${failure.describe()}", failure)
+                Log.e(TAG, "could not remove ${Endpoints.TEKIT_DIR}: ${failure.describe()}", failure)
             }
+            stopRootd(rootd::shutdown)
         }
         if (TeardownStep.UNINSTALL_SELF in steps) {
             try {
@@ -136,6 +142,15 @@ internal class Teardown(
 
     companion object {
         private const val TAG = "teksystemd-teardown"
+
+        /** Runs [shutdown]; a tekrootd that cannot be stopped is only logged, it exits on its own later. */
+        internal suspend fun stopRootd(shutdown: suspend () -> Unit) {
+            try {
+                shutdown()
+            } catch (failure: RpcException) {
+                Log.e(TAG, "could not stop tekrootd: ${failure.describe()}", failure)
+            }
+        }
 
         private val DEFERRED = listOf(TeardownStep.DAEMON_DATA, TeardownStep.UNINSTALL_SELF)
         private val IMMEDIATE = TeardownStep.entries - DEFERRED.toSet()

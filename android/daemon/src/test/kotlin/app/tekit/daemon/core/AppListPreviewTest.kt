@@ -2,6 +2,7 @@ package app.tekit.daemon.core
 
 import app.tekit.protocol.AppListChange
 import app.tekit.protocol.AppListChangeKey
+import app.tekit.protocol.AppListDatabase
 import app.tekit.protocol.AppListField
 import app.tekit.protocol.AppListFieldChange
 import app.tekit.protocol.AppListVersion
@@ -18,10 +19,16 @@ class AppListPreviewTest {
     )
 
     @Test
-    fun `entries are ordered insert, update, delete`() {
-        val current = listOf(row("gone"), row("changed", versionCode = 1))
+    fun `entries merge both databases and are ordered insert, update, delete`() {
+        val store = listOf(row("gone"), row("changed", versionCode = 1))
+        val service = listOf(row("changed", versionCode = 1))
         val desired = listOf(row("new"), row("changed", versionCode = 2))
-        val entries = AppListPreview.entries(current, SyncPlan.compute(current, desired))
+        val entries = AppListPreview.entries(
+            listOf(
+                DatabasePlan(AppListDatabase.STORE, store, SyncPlan.compute(store, desired)),
+                DatabasePlan(AppListDatabase.SERVICE, service, SyncPlan.compute(service, desired)),
+            ),
+        )
         assertEquals(
             listOf(
                 AppListChangeKey("new", AppListChange.INSERT),
@@ -33,6 +40,8 @@ class AppListPreviewTest {
         val update = entries[1]
         assertEquals(AppListVersion("v1", 1), update.current)
         assertEquals(AppListVersion("v2", 2), update.incoming)
+        assertEquals(listOf(AppListDatabase.STORE, AppListDatabase.SERVICE), update.databases)
+        assertEquals(listOf(AppListDatabase.STORE), entries[2].databases)
         assertEquals("name-gone", entries[2].name)
     }
 
@@ -57,7 +66,9 @@ class AppListPreviewTest {
     fun `an update lists its name and versionCode changes`() {
         val current = listOf(row("same").copy(name = "old", versionCode = 1))
         val desired = listOf(row("same").copy(name = "new", versionCode = 2))
-        val entries = AppListPreview.entries(current, SyncPlan.compute(current, desired))
+        val entries = AppListPreview.entries(
+            listOf(DatabasePlan(AppListDatabase.STORE, current, SyncPlan.compute(current, desired))),
+        )
         assertEquals(
             listOf(
                 AppListFieldChange(AppListField.NAME, "old", "new"),

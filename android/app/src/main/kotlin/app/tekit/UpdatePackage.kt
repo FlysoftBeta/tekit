@@ -24,7 +24,7 @@ internal data class ExtractedUpdate(
 
 /**
  * Unpacks a `tekit-update.tar.zst` in the App process. The daemon cannot read App-private files,
- * so the App verifies the manifest and streams `tekit.apk` and `version.json` over the update RPC instead.
+ * so the App verifies the manifest and streams the four files over the update RPC instead.
  *
  * Package layout: `tekit/current/{tekit.apk, tekrootd, teksystemd, version.json}`. Anything else is
  * rejected, which also rejects path traversal and unexpected binaries.
@@ -34,9 +34,6 @@ internal object UpdatePackage {
     private const val DIRECTORY = "update/extracted"
 
     private val NAMES = listOf("tekit.apk", "tekrootd", "teksystemd", "version.json")
-
-    /** The files the daemon takes; the others stay in the package for the installer. */
-    private val UPLOADED = listOf("tekit.apk", "version.json")
     private val FILE_NAME = Regex(""".*\.tar\.zst(\.\d{3})?""", RegexOption.IGNORE_CASE)
 
     /** A whole package (`*.tar.zst`) or one of its volumes (`*.tar.zst.001`, ...). */
@@ -110,8 +107,8 @@ internal object UpdatePackage {
         }
     }
 
-    /** The files the daemon installs from, in upload order. */
-    fun files(directory: File): List<Pair<String, File>> = UPLOADED.map { it to File(directory, it) }
+    /** The four files in upload order. */
+    fun files(directory: File): List<Pair<String, File>> = NAMES.map { it to File(directory, it) }
 
     /** Null when the entry is not one of the four allowed files. */
     private fun entryName(raw: String): String? {

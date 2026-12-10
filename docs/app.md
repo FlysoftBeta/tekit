@@ -158,13 +158,13 @@ Daemon 已连接时，方案是 `systemd.teardown` 的六步（按顺序）：
 | 步骤 | 内容 | 前提 |
 | --- | --- | --- |
 | `uninstall_apps` | 卸载 `managedApps` 里的应用（未安装的跳过） | — |
-| `mdm_databases` | 两个 MDM 库里删除这些包与 `app.tekit` 的行并取消隐藏 | — |
+| `mdm_databases` | 两个 MDM 库里删除这些包与 `app.tekit` 的行并取消隐藏 | rootd |
 | `mdm_policy` | 移除 tekit 写入的 USB 调试策略覆盖；从 `install_whitelist` 去掉这些包与 `app.tekit` | — |
 | `system` | 恢复 Android 设置：移除无障碍服务、关闭 always-on lockdown 并清除 always-on 包（仅当它是 tekit）、取消隐藏 VPN 图标、清除 assistant（仅当它是 tekit）、恢复默认最小宽度、关闭 USB 调试、文件应用恢复默认状态、删除蓝牙策略覆盖、从 `persistent_app_white_list` 去掉 tekit 与 `alwaysRunApps` | — |
-| `daemon_data` | 删除 `/sdcard/tekit` | — |
+| `daemon_data` | 删除 `/data/local/tmp/tekit` | rootd |
 | `uninstall_self` | 卸载 `app.tekit` | — |
 
-teksystemd 执行期间先停掉权限守卫，避免它把设置写回去；自更新进行中时拒绝。前四步立即执行，逐步收集失败（`TeardownResult.failures`，每项带 `RpcError`），一步失败不影响后面的步骤。全部成功时 teksystemd 先回复，然后等 1 秒、删除 `/sdcard/tekit`、卸载 `app.tekit`、广播 MDM 刷新并退出进程；App 显示“正在完成”，随后被系统卸载。有失败时不做删除数据与卸载自身，恢复权限守卫，对话框列出失败项并可重试。
+teksystemd 执行期间先停掉权限守卫，避免它把设置写回去；自更新进行中时拒绝。前四步立即执行，逐步收集失败（`TeardownResult.failures`，每项带 `RpcError`），一步失败不影响后面的步骤。全部成功时 teksystemd 先回复，然后等 1 秒、经 rootd 删除部署目录、让 rootd 退出、卸载 `app.tekit`、广播 MDM 刷新并退出进程；App 显示“正在完成”，随后被系统卸载。有失败时不做删除数据与卸载自身，恢复权限守卫，对话框列出失败项并可重试。
 
 Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载”：依次对 `managedApps` 里的每个包发 `ACTION_DELETE`（系统卸载确认界面），`app.tekit` 放在最后。用户在系统界面取消任何一个，队列继续下一个；`app.tekit` 被卸载后 App 进程结束，卸载未发生时对话框提示并可重试。这条路径无法恢复 MDM 库、策略与 Android 设置。
 
@@ -252,11 +252,11 @@ Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载
 
 1. 用户用 FilePicker 选择 `tar.zst` 或分卷 `tar.zst.001`；App 用 zstd + tar 流式解包（`UpdatePackage`），只接受 `tekit/current/{tekit.apk,tekrootd,teksystemd,version.json}`，单个文件上限 512 MiB。
    - 分卷：解包读的是 `VolumeInputStream`。选中的文件读完而 tar 还没到结束记录时，说明包不完整：解包线程暂停，`SelfUpdate` 发出 `VolumeRequest`，系统页在上一卷所在目录弹出“更新包不完整，请选择第 N 卷”的 FilePicker，选好后接着读；取消则以 `BAD_REQUEST` 结束这次更新。完整的单个包读不到文件末尾，不会弹框。分卷只是把整包按字节切开，顺序选错时 zstd/tar 报格式错误。
-2. 校验 version.json（严格）与 versionCode 不低于已安装版本（`versionCode` 固定，通常相等）。
-3. `systemd.updateBegin` → `tekit.apk` 与 `version.json` 逐个经 oneway 的 `ISystemdService.updateWrite`（参数为文件名与大小，文件以 `ParcelFileDescriptor` 传递；teksystemd 按 512KiB 一段直接写入 `/sdcard/tekit/incoming/`） → `systemd.updateCommit`。
-4. 轮询 `systemd.updateStatus`：preparing / installing_app / restarting / complete / failed / rolling_back / rolled_back。`updateCommit` 的回复丢失（错误码表示可能已执行）时照样轮询，由状态判断结果；轮询期间 daemon 交接给新 build，连接断开的错误与 `UNAVAILABLE`（新 daemon 还在等用户解锁、读入 `update.json`）都只算暂时不可用，继续轮询。
-5. daemon 先 stash 当前 APK，再原地安装新 APK 并把实例交给新 build；交接窗口内失败时重装 stash 回滚。新 build 接管后刷新 tekit 的 MDM 行，此后只能向前。完整状态机见 [升级与迁移契约](upgrade.md)。
-6. 上传或提交失败时 App 删除解包目录；daemon 在校验失败时清空 `incoming/` 并记 `failed`，下一次 `updateBegin` 丢弃残留会话，可直接重试。
+2. 校验 version.json（严格）与 versionCode 不低于已安装版本；同版本即覆盖安装。
+3. `systemd.updateBegin` → 四个文件逐个经 oneway 的 `ISystemdService.updateWrite`（参数为文件名与大小，文件以 `ParcelFileDescriptor` 传递；teksystemd 按 512KiB 一段经 tekrootd 写入 `staging/current`） → `systemd.updateCommit`。
+4. 轮询 `systemd.updateStatus`：preparing / switching / restarting / installing_app / complete / failed / rolling_back / rolled_back。`updateCommit` 的回复丢失（错误码表示可能已执行）时照样轮询，由状态判断结果；轮询期间 daemon 交接给新 release，连接断开的错误与 `UNAVAILABLE`（新 daemon 还在等用户解锁、读入 `update.json`）都只算暂时不可用，继续轮询。
+5. daemon 先切换并交给新 release，由新 release 安装新的 APK；App 安装失败时 daemon 把 `previous/` 互换回来。安装成功后 daemon 刷新 tekit 的 MDM 行并从新版本重新拉起 tekrootd。完整状态机见 [升级与迁移契约](upgrade.md)。
+6. 上传或提交失败时 App 删除解包目录；daemon 在校验失败时清空 staging 并记 `failed`，下一次 `updateBegin` 丢弃残留会话，可直接重试。
 
 ## 错误显示
 

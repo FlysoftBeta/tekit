@@ -1,25 +1,38 @@
 package app.tekit.daemon.core
 
+import app.tekit.daemon.helper.SyncParams
 import app.tekit.protocol.AppListChange
 import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.MdmAppRow
 
 /**
- * The incremental change applied to the application catalogue. Rows are matched by `PACKAGE_NAME`;
- * rows that are not rewritten keep their `_id`. [ensureRow] (tekit's own record) is never deleted and
- * is always re-asserted.
+ * The incremental change applied to one MDM database. Rows are matched by `PACKAGE_NAME`; rows
+ * that are not rewritten keep their `_id`. [ensureRow] (tekit's own record) is never deleted and is
+ * always re-asserted.
  */
 internal data class SyncPlan(
     val deletePackages: List<String> = emptyList(),
     val updateRows: List<MdmAppRow> = emptyList(),
     val insertRows: List<MdmAppRow> = emptyList(),
     val ensureRow: MdmAppRow? = null,
+    /** Packages to hide / un-hide in `HIDE_APP_DB` within the same transaction (store database only). */
+    val hidePackages: List<String> = emptyList(),
+    val unhidePackages: List<String> = emptyList(),
 ) {
-    /** This plan restricted to the [selected] changes; [ensureRow] is kept. */
+    /** This plan restricted to the [selected] changes; [ensureRow] and the hide lists are kept. */
     fun only(selected: Set<AppListChangeKey>): SyncPlan = copy(
         deletePackages = deletePackages.filter { AppListChangeKey(it, AppListChange.DELETE) in selected },
         updateRows = updateRows.filter { AppListChangeKey(it.packageName, AppListChange.UPDATE) in selected },
         insertRows = insertRows.filter { AppListChangeKey(it.packageName, AppListChange.INSERT) in selected },
+    )
+
+    fun toParams(): SyncParams = SyncParams(
+        deletePackages = deletePackages,
+        updateRows = updateRows,
+        insertRows = insertRows,
+        ensureRow = ensureRow,
+        hidePackages = hidePackages,
+        unhidePackages = unhidePackages,
     )
 
     companion object {

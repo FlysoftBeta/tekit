@@ -155,11 +155,15 @@ data class AppListPayload(val dataList: List<AppListEntry>, val keepPackages: Li
 enum class AppListChange { INSERT, UPDATE, DELETE }
 
 @Serializable
+enum class AppListDatabase { STORE, SERVICE }
+
+@Serializable
 data class AppListVersion(val name: String, val code: Int)
 
 /**
- * One change of the pending sync. [name] is the incoming name, or the current one for a deletion;
- * [current] is null for an insertion and [incoming] for a deletion. [fields] lists what an update changes.
+ * One change of the pending sync, merged over both databases. [name] is the incoming name, or the
+ * current one for a deletion; [current] is null for an insertion and [incoming] for a deletion.
+ * [fields] lists what an update changes, merged over the databases it applies to.
  */
 @Serializable
 data class AppListPlanEntry(
@@ -168,6 +172,7 @@ data class AppListPlanEntry(
     val name: String,
     val current: AppListVersion?,
     val incoming: AppListVersion?,
+    val databases: List<AppListDatabase>,
     val fields: List<AppListFieldChange>,
 )
 
@@ -194,7 +199,8 @@ data class AppListSyncResult(
     val inserted: Int,
     val updated: Int,
     val deleted: Int,
-    val rows: Int,
+    val storeRows: Int,
+    val serviceRows: Int,
 )
 
 // ---------------------------------------------------------------------------------------------
@@ -503,18 +509,15 @@ data class PermissionSnapshot(
 @Serializable
 enum class UpdatePhase {
     @SerialName("idle") IDLE,
-    /** The App is uploading the new APK into `SDCARD_INCOMING_DIR`. */
     @SerialName("preparing") PREPARING,
-    /** The running APK is stashed; the new one is being installed over it. */
-    @SerialName("installing_app") INSTALLING_APP,
-    /** The new APK is installed and the instance is being handed to it; rollback is still possible. */
+    @SerialName("switching") SWITCHING,
     @SerialName("restarting") RESTARTING,
-    /** The new build holds the instance; the update is forward-only from here. */
+    @SerialName("installing_app") INSTALLING_APP,
     @SerialName("complete") COMPLETE,
     @SerialName("failed") FAILED,
-    /** The new build did not take over; the stashed APK is being reinstalled. */
+    /** The App install failed; `current` and `previous` are being exchanged back. */
     @SerialName("rolling_back") ROLLING_BACK,
-    /** The stashed APK is installed again and the previous build runs. */
+    /** The failed release sits in `previous/`; [UpdateStatus.versionCode] names it. */
     @SerialName("rolled_back") ROLLED_BACK,
 }
 
@@ -528,9 +531,9 @@ data class UpdateStatus(
 )
 
 /**
- * `state/update.json`, the hand-over between the build that starts a self update and the one it
- * installs (and back, on rollback). Part of the frozen upgrade contract (`docs/upgrade.md`): the
- * version stays 1 and [UpdateStatus]/[UpdatePhase] never change shape.
+ * `state/update.json`, the hand-over between the release that starts a self update and the one it
+ * switches to (and back, on rollback). Part of the frozen upgrade contract (`docs/upgrade.md`):
+ * the version stays 1 and [UpdateStatus]/[UpdatePhase] never change shape.
  */
 @Serializable
 data class UpdateRecord(
@@ -544,18 +547,19 @@ data class UpdateRecord(
     }
 }
 
-/** The App selected an update package; the daemon opens an upload session. */
+/** The App selected an update package; the daemon opens a staging session. */
 @Serializable
 data class UpdateBeginParams(val versionCode: Int, val versionName: String)
 
 /**
  * One whole file of the extracted update package, whose bytes travel as a file descriptor. [name]
- * is `tekit.apk` or `version.json`; [size] is its length in bytes.
+ * is a path below the package's `current/` directory (`tekit.apk`, `tekrootd`, `teksystemd`,
+ * `version.json`); [size] is its length in bytes.
  */
 @Serializable
 data class UpdateFileParams(val name: String, val size: Long)
 
-/** `version.json`: the manifest of a release, in an update package and in `current/`. */
+/** `current/version.json` inside a release directory. */
 @Serializable
 data class ReleaseManifest(
     val versionCode: Int,

@@ -28,13 +28,7 @@ import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
-internal data class InstalledPackage(
-    val versionCode: Int,
-    val versionName: String,
-    val lastUpdateTime: Long,
-    /** The base APK PackageManager runs. */
-    val apkPath: String,
-)
+internal data class InstalledPackage(val versionCode: Int, val lastUpdateTime: Long)
 
 /** Calls into system services through hidden binder interfaces, mapping their failures once. */
 internal object Framework {
@@ -60,12 +54,10 @@ internal object Framework {
         return packageInfo(packageName, userId).longVersionCode.toInt()
     }
 
-    /** The installed version, its base APK and the time of its last install, which a same-version reinstall also moves. */
+    /** The installed versionCode and the time of its last install, which a same-version reinstall also moves. */
     fun installedPackage(packageName: String, userId: Int): InstalledPackage {
         val info = packageInfo(packageName, userId)
-        val apkPath = info.applicationInfo?.sourceDir
-            ?: throw RpcException(ErrorCode.INTERNAL, "package $packageName has no base APK path")
-        return InstalledPackage(info.longVersionCode.toInt(), info.versionName.orEmpty(), info.lastUpdateTime, apkPath)
+        return InstalledPackage(info.longVersionCode.toInt(), info.lastUpdateTime)
     }
 
     /**

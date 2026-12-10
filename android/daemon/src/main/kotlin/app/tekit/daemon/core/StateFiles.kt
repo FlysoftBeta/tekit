@@ -38,56 +38,12 @@ internal class StateFiles {
         }
     }
 
-    /** Copies [source] to [path] through a temporary name, so [path] is either the old file or the whole new one. */
-    fun copyFile(source: String, path: String) {
-        val temporary = File("$path.tmp")
-        try {
-            File(source).inputStream().use { input ->
-                FileOutputStream(temporary).use { output ->
-                    input.copyTo(output)
-                    output.fd.sync()
-                }
-            }
-            Os.chmod(temporary.path, FILE_MODE)
-            Os.rename(temporary.path, path)
-            syncDirectory(File(path).parentFile ?: throw IOException("$path has no parent"))
-        } catch (failure: IOException) {
-            temporary.delete()
-            throw RpcException(ErrorCode.IO_ERROR, "could not copy $source to $path: ${failure.describe()}", failure)
-        } catch (failure: ErrnoException) {
-            temporary.delete()
-            throw errnoFailure("could not copy $source to $path", failure)
-        }
-    }
-
     /** Removes one file; a file that is already gone counts as removed. */
     fun remove(path: String) {
         try {
             Os.remove(path)
         } catch (failure: ErrnoException) {
             if (failure.errno != OsConstants.ENOENT) throw errnoFailure("could not remove $path", failure)
-        }
-    }
-
-    /** Removes [path] and everything below it without following symlinks; a path that is already gone counts as removed. */
-    fun removeTree(path: String) {
-        val stat = try {
-            Os.lstat(path)
-        } catch (failure: ErrnoException) {
-            if (failure.errno == OsConstants.ENOENT) return
-            throw errnoFailure("could not inspect $path", failure)
-        }
-        if (OsConstants.S_ISDIR(stat.st_mode)) {
-            val children = File(path).list()
-                ?: throw RpcException(ErrorCode.IO_ERROR, "could not list $path")
-            for (child in children) removeTree("$path/$child")
-            try {
-                Os.remove(path)
-            } catch (failure: ErrnoException) {
-                if (failure.errno != OsConstants.ENOENT) throw errnoFailure("could not remove $path", failure)
-            }
-        } else {
-            remove(path)
         }
     }
 

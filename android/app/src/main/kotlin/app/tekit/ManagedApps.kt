@@ -146,7 +146,7 @@ internal object ManagedApps {
                 Log.e(TAG, "Could not collapse the MDM scope after reconcile", failure)
             }
         }
-        Log.i(TAG, "Reconciled MDM: deleted ${result.deleted}, rows ${result.rows}")
+        Log.i(TAG, "Reconciled MDM: deleted ${result.deleted}, store ${result.storeRows}, service ${result.serviceRows}")
         true
     }
 
