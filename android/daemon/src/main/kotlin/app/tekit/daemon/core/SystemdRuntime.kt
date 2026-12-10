@@ -37,7 +37,7 @@ internal class SystemdRuntime(
     val logStore = LogStore()
     val logCollector = LogCollector(scope, logStore)
     val updater = Updater(scope, files, system, installer, ownedApps, display, lifecycle)
-    val teardown = Teardown(system, ensure, ownedApps, display, rootd, updater, lifecycle)
+    val teardown = Teardown(system, ensure, ownedApps, display, files, updater, lifecycle)
     private val handlers = Handlers { method, failure ->
         Log.e(TAG, "unexpected failure in $method", failure)
     }

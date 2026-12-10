@@ -138,7 +138,7 @@ App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单�
 
 系统页“卸载”打开的对话框按当前状态列出完整方案（不可编辑，不能执行的步骤置灰并写明原因），确认后执行：
 
-- Daemon 已连接：`systemd.teardown` 依次卸载托管应用、清理两个 MDM 库（需要 rootd）、移除 MDM 策略覆盖与 `install_whitelist` 条目、恢复 Android 设置（无障碍、always-on、VPN 图标、assistant、最小宽度、USB 调试、文件应用恢复默认状态、删除蓝牙策略覆盖、从 `persistent_app_white_list` 去掉 tekit 与 `alwaysRunApps`），期间停掉权限守卫。前四步全部成功后，teksystemd 回复 App，再删除 `/data/local/tmp/tekit`（需要 rootd）、让 tekrootd 退出、卸载 `app.tekit` 并退出；有失败时保留数据与 App，恢复守卫，可重试。
+- Daemon 已连接：`systemd.teardown` 依次卸载托管应用、清理两个 MDM 库、移除 MDM 策略覆盖与 `install_whitelist` 条目、恢复 Android 设置（无障碍、always-on、VPN 图标、assistant、最小宽度、USB 调试、文件应用恢复默认状态、删除蓝牙策略覆盖、从 `persistent_app_white_list` 去掉 tekit 与 `alwaysRunApps`），期间停掉权限守卫。前四步全部成功后，teksystemd 回复 App，再删除 `/sdcard/tekit`、卸载 `app.tekit` 并退出；有失败时保留数据与 App，恢复守卫，可重试。
 - Daemon 未连接：只能手动卸载——依次对托管应用发 `ACTION_DELETE`，`app.tekit` 最后。
 
 细节见 [App](app.md#卸载)。

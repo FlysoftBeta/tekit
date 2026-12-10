@@ -158,13 +158,13 @@ Daemon 已连接时，方案是 `systemd.teardown` 的六步（按顺序）：
 | 步骤 | 内容 | 前提 |
 | --- | --- | --- |
 | `uninstall_apps` | 卸载 `managedApps` 里的应用（未安装的跳过） | — |
-| `mdm_databases` | 两个 MDM 库里删除这些包与 `app.tekit` 的行并取消隐藏 | rootd |
+| `mdm_databases` | 两个 MDM 库里删除这些包与 `app.tekit` 的行并取消隐藏 | — |
 | `mdm_policy` | 移除 tekit 写入的 USB 调试策略覆盖；从 `install_whitelist` 去掉这些包与 `app.tekit` | — |
 | `system` | 恢复 Android 设置：移除无障碍服务、关闭 always-on lockdown 并清除 always-on 包（仅当它是 tekit）、取消隐藏 VPN 图标、清除 assistant（仅当它是 tekit）、恢复默认最小宽度、关闭 USB 调试、文件应用恢复默认状态、删除蓝牙策略覆盖、从 `persistent_app_white_list` 去掉 tekit 与 `alwaysRunApps` | — |
-| `daemon_data` | 删除 `/data/local/tmp/tekit` | rootd |
+| `daemon_data` | 删除 `/sdcard/tekit` | — |
 | `uninstall_self` | 卸载 `app.tekit` | — |
 
-teksystemd 执行期间先停掉权限守卫，避免它把设置写回去；自更新进行中时拒绝。前四步立即执行，逐步收集失败（`TeardownResult.failures`，每项带 `RpcError`），一步失败不影响后面的步骤。全部成功时 teksystemd 先回复，然后等 1 秒、经 rootd 删除部署目录、让 rootd 退出、卸载 `app.tekit`、广播 MDM 刷新并退出进程；App 显示“正在完成”，随后被系统卸载。有失败时不做删除数据与卸载自身，恢复权限守卫，对话框列出失败项并可重试。
+teksystemd 执行期间先停掉权限守卫，避免它把设置写回去；自更新进行中时拒绝。前四步立即执行，逐步收集失败（`TeardownResult.failures`，每项带 `RpcError`），一步失败不影响后面的步骤。全部成功时 teksystemd 先回复，然后等 1 秒、删除 `/sdcard/tekit`、卸载 `app.tekit`、广播 MDM 刷新并退出进程；App 显示“正在完成”，随后被系统卸载。有失败时不做删除数据与卸载自身，恢复权限守卫，对话框列出失败项并可重试。
 
 Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载”：依次对 `managedApps` 里的每个包发 `ACTION_DELETE`（系统卸载确认界面），`app.tekit` 放在最后。用户在系统界面取消任何一个，队列继续下一个；`app.tekit` 被卸载后 App 进程结束，卸载未发生时对话框提示并可重试。这条路径无法恢复 MDM 库、策略与 Android 设置。
 

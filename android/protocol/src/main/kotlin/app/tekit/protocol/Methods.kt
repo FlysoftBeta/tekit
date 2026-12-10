@@ -204,7 +204,7 @@ enum class TeardownStep {
      */
     @SerialName("system") SYSTEM,
 
-    /** Deletes `/data/local/tmp/tekit` and stops tekrootd. */
+    /** Deletes `/sdcard/tekit`. */
     @SerialName("daemon_data") DAEMON_DATA,
 
     /** Uninstalls `app.tekit` itself. */

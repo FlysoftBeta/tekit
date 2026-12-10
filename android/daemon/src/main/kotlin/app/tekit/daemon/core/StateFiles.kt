@@ -69,6 +69,28 @@ internal class StateFiles {
         }
     }
 
+    /** Removes [path] and everything below it without following symlinks; a path that is already gone counts as removed. */
+    fun removeTree(path: String) {
+        val stat = try {
+            Os.lstat(path)
+        } catch (failure: ErrnoException) {
+            if (failure.errno == OsConstants.ENOENT) return
+            throw errnoFailure("could not inspect $path", failure)
+        }
+        if (OsConstants.S_ISDIR(stat.st_mode)) {
+            val children = File(path).list()
+                ?: throw RpcException(ErrorCode.IO_ERROR, "could not list $path")
+            for (child in children) removeTree("$path/$child")
+            try {
+                Os.remove(path)
+            } catch (failure: ErrnoException) {
+                if (failure.errno != OsConstants.ENOENT) throw errnoFailure("could not remove $path", failure)
+            }
+        } else {
+            remove(path)
+        }
+    }
+
     /** Creates [path] world-writable like the rest of the deployment directory. */
     fun ensureDirectory(path: String) {
         val directory = File(path)
