@@ -70,8 +70,6 @@ App ──VpnService── mihomo ── MITM（mock/reject/隐藏响应重写�
     tekrootd         静态 C root daemon
     teksystemd       boot|daemon 分发脚本
     version.json     ReleaseManifest（versionCode/versionName/apkMd5/signature）
-  staging/           自更新落地区
-  previous/          上一个版本；回滚用
   incoming/          installer 推到已有 release 设备上的新 release；它自己的 tekboot 与 current/ 交换后删除
   state/
     deploy-seed.json installer 推送的部署记录种子；tekadbd 持 tekdeploy 锁采纳为 deploy.json 后删除
@@ -158,8 +156,9 @@ App 是运行期状态的 source of truth：配置、tekit 安装的 App 清单�
 
 ## 自更新
 
-- App 选择 `tar.zst`，在 App 内解包校验后把 `current/` 四个文件逐个以文件描述符交给 tekdaemon；tekdaemon 独占实例，做 staging 校验（APK md5，以及 PackageManager 解析出的包名、versionCode、签名证书 MD5，v1/v2/v3 签名均可），用 `RENAME_EXCHANGE` 一次互换 `staging/current` 与 `current`，回复 App `restarting`，再把实例交接给新 release 的 `current/teksystemd daemon`；新 release 没有拿到实例锁时换回旧 release 继续运行。
-- 新 release 负责用 `PackageInstaller` 会话装新 APK、按新 `version.json` 重写 tekit 自己的 `APP_INFO` 行，并从新的 `current/tekrootd` 重新拉起 tekrootd；App 安装失败时把 `previous` 互换回来并交接给它。
+- `versionCode` 固定（`android/app/build.gradle.kts`），build 靠 `versionName` 区分，更新是同 `versionCode` 的原地替换。
+- App 选择 `tar.zst`，在 App 内解包校验后把 `tekit.apk` 与 `version.json` 以文件描述符交给 tekdaemon，tekdaemon 写入 `/sdcard/tekit/incoming/`；tekdaemon 独占实例，校验上传（APK md5，以及 PackageManager 解析出的包名、versionCode、签名证书 MD5，v1/v2/v3 签名均可），把当前 APK 拷到 `/sdcard/tekit/rollback.apk`，回复 App `installing_app`，用 `PackageInstaller` 会话装新 APK，再把实例交接给新 build（`current/teksystemd daemon`）。
+- 新 build 拿到实例锁后按新 `version.json` 重写 tekit 自己的 `APP_INFO` 行并记 `complete`，此后只能向前；交接窗口内新 build 没有接管（或安装失败且留下未知状态）时，旧进程重装 `rollback.apk` 回滚。
 - 状态机、每个崩溃点的恢复方式、跨版本冻结契约、版本化记录的升级/备份/回滚规则，见 [升级与迁移契约](upgrade.md)。
 
 ## 构建

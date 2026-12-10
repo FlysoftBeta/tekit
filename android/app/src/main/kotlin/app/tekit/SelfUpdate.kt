@@ -157,7 +157,7 @@ internal object SelfUpdate {
                 UpdatePhase.COMPLETE -> return SelfUpdateState.Done(status)
                 UpdatePhase.FAILED, UpdatePhase.ROLLED_BACK -> return failed(status.detail.orEmpty())
                 UpdatePhase.IDLE, UpdatePhase.PREPARING -> return failed("")
-                UpdatePhase.SWITCHING, UpdatePhase.RESTARTING, UpdatePhase.INSTALLING_APP, UpdatePhase.ROLLING_BACK -> Unit
+                UpdatePhase.INSTALLING_APP, UpdatePhase.RESTARTING, UpdatePhase.ROLLING_BACK -> Unit
             }
         }
         throw RpcException(ErrorCode.TIMEOUT, application.getString(R.string.update_status_unavailable))
@@ -175,7 +175,6 @@ internal object SelfUpdate {
 internal fun UpdatePhase.labelRes(): Int = when (this) {
     UpdatePhase.IDLE -> R.string.update_phase_idle
     UpdatePhase.PREPARING -> R.string.update_phase_preparing
-    UpdatePhase.SWITCHING -> R.string.update_phase_switching
     UpdatePhase.RESTARTING -> R.string.update_phase_restarting
     UpdatePhase.INSTALLING_APP -> R.string.update_phase_installing_app
     UpdatePhase.COMPLETE -> R.string.update_phase_complete

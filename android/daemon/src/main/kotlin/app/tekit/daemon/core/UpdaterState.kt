@@ -8,7 +8,7 @@ import app.tekit.protocol.describe
 
 internal class UploadProgress(var received: Long, val total: Long)
 
-/** The upload of one package into `staging/current`; it exists only while the phase is PREPARING. */
+/** The upload of one package into the incoming directory; it exists only while the phase is PREPARING. */
 internal class UploadSession(val versionCode: Int, val versionName: String) {
     val files = mutableMapOf<String, UploadProgress>()
 }

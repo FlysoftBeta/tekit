@@ -34,6 +34,8 @@ android {
         applicationId = "app.tekit"
         minSdk = 28
         targetSdk = 37
+        // Never changes: a same-versionCode install is an in-place replace without a downgrade check.
+        // Builds are told apart by versionName (docs/upgrade.md).
         versionCode = 53
         versionName = "1.4.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

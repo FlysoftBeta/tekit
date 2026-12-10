@@ -503,15 +503,18 @@ data class PermissionSnapshot(
 @Serializable
 enum class UpdatePhase {
     @SerialName("idle") IDLE,
+    /** The App is uploading the new APK into `SDCARD_INCOMING_DIR`. */
     @SerialName("preparing") PREPARING,
-    @SerialName("switching") SWITCHING,
-    @SerialName("restarting") RESTARTING,
+    /** The running APK is stashed; the new one is being installed over it. */
     @SerialName("installing_app") INSTALLING_APP,
+    /** The new APK is installed and the instance is being handed to it; rollback is still possible. */
+    @SerialName("restarting") RESTARTING,
+    /** The new build holds the instance; the update is forward-only from here. */
     @SerialName("complete") COMPLETE,
     @SerialName("failed") FAILED,
-    /** The App install failed; `current` and `previous` are being exchanged back. */
+    /** The new build did not take over; the stashed APK is being reinstalled. */
     @SerialName("rolling_back") ROLLING_BACK,
-    /** The failed release sits in `previous/`; [UpdateStatus.versionCode] names it. */
+    /** The stashed APK is installed again and the previous build runs. */
     @SerialName("rolled_back") ROLLED_BACK,
 }
 
@@ -525,9 +528,9 @@ data class UpdateStatus(
 )
 
 /**
- * `state/update.json`, the hand-over between the release that starts a self update and the one it
- * switches to (and back, on rollback). Part of the frozen upgrade contract (`docs/upgrade.md`):
- * the version stays 1 and [UpdateStatus]/[UpdatePhase] never change shape.
+ * `state/update.json`, the hand-over between the build that starts a self update and the one it
+ * installs (and back, on rollback). Part of the frozen upgrade contract (`docs/upgrade.md`): the
+ * version stays 1 and [UpdateStatus]/[UpdatePhase] never change shape.
  */
 @Serializable
 data class UpdateRecord(
@@ -541,19 +544,18 @@ data class UpdateRecord(
     }
 }
 
-/** The App selected an update package; the daemon opens a staging session. */
+/** The App selected an update package; the daemon opens an upload session. */
 @Serializable
 data class UpdateBeginParams(val versionCode: Int, val versionName: String)
 
 /**
  * One whole file of the extracted update package, whose bytes travel as a file descriptor. [name]
- * is a path below the package's `current/` directory (`tekit.apk`, `tekrootd`, `teksystemd`,
- * `version.json`); [size] is its length in bytes.
+ * is `tekit.apk` or `version.json`; [size] is its length in bytes.
  */
 @Serializable
 data class UpdateFileParams(val name: String, val size: Long)
 
-/** `current/version.json` inside a release directory. */
+/** `version.json`: the manifest of a release, in an update package and in `current/`. */
 @Serializable
 data class ReleaseManifest(
     val versionCode: Int,

@@ -122,7 +122,6 @@
 
     <string name="update_phase_idle">空闲</string>
     <string name="update_phase_preparing">正在准备</string>
-    <string name="update_phase_switching">正在切换版本</string>
     <string name="update_phase_restarting">正在重启 Daemon</string>
     <string name="update_phase_installing_app">正在安装新版本</string>
     <string name="update_phase_complete">更新完成</string>

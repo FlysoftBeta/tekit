@@ -44,7 +44,7 @@ class UpdaterStateTest {
     @Test
     fun `an upload only exists while preparing`() {
         assertThrows(IllegalArgumentException::class.java) {
-            UpdaterState.Loaded(status(UpdatePhase.SWITCHING), UploadSession(5, "0.5"))
+            UpdaterState.Loaded(status(UpdatePhase.INSTALLING_APP), UploadSession(5, "0.5"))
         }
         assertNull(UpdaterState.Loaded(status(UpdatePhase.IDLE)).upload)
     }

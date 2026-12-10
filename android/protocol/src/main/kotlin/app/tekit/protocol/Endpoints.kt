@@ -25,6 +25,8 @@ object Endpoints {
 
     const val SDCARD_LOGS_DIR = "$SDCARD_TEKIT_DIR/logs"
     const val SDCARD_LOG_ITEMS_DIR = "$SDCARD_LOGS_DIR/items"
+
+    /** The update package (`tekit.apk`, `version.json`) the App uploads before a self-update installs it. */
     const val SDCARD_INCOMING_DIR = "$SDCARD_TEKIT_DIR/incoming"
 
     /** The APK of the running build, stashed before a self-update so the old build can be reinstalled. */
@@ -35,12 +37,6 @@ object Endpoints {
 
     /** The active release: tekit.apk, tekrootd, teksystemd, version.json. */
     const val CURRENT_DIR = "$TEKIT_DIR/current"
-
-    /** A release being unpacked or validated by the updater. */
-    const val STAGING_DIR = "$TEKIT_DIR/staging"
-
-    /** The release the updater replaced last; kept for rollback. */
-    const val PREVIOUS_DIR = "$TEKIT_DIR/previous"
 
     /** The rootd control token and the last rootd launch log; handshake and diagnostics only. */
     const val STATE_DIR = "$TEKIT_DIR/state"

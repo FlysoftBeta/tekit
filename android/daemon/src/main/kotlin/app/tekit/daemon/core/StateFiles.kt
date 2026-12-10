@@ -38,6 +38,28 @@ internal class StateFiles {
         }
     }
 
+    /** Copies [source] to [path] through a temporary name, so [path] is either the old file or the whole new one. */
+    fun copyFile(source: String, path: String) {
+        val temporary = File("$path.tmp")
+        try {
+            File(source).inputStream().use { input ->
+                FileOutputStream(temporary).use { output ->
+                    input.copyTo(output)
+                    output.fd.sync()
+                }
+            }
+            Os.chmod(temporary.path, FILE_MODE)
+            Os.rename(temporary.path, path)
+            syncDirectory(File(path).parentFile ?: throw IOException("$path has no parent"))
+        } catch (failure: IOException) {
+            temporary.delete()
+            throw RpcException(ErrorCode.IO_ERROR, "could not copy $source to $path: ${failure.describe()}", failure)
+        } catch (failure: ErrnoException) {
+            temporary.delete()
+            throw errnoFailure("could not copy $source to $path", failure)
+        }
+    }
+
     /** Removes one file; a file that is already gone counts as removed. */
     fun remove(path: String) {
         try {
