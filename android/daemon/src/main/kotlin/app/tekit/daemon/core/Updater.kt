@@ -51,7 +51,7 @@ internal class Updater(
     private val display: DisplayDensity,
     private val lifecycle: SystemdLifecycle,
 ) {
-    private val record = StateRecord(Endpoints.UPDATE_STATE_PATH, UpdateRecord.FORMAT, files)
+    private val record = StateRecord(Endpoints.SDCARD_UPDATE_STATE_PATH, UpdateRecord.FORMAT, files)
     private val mutex = Mutex()
 
     /** Transitions hold [mutex]; reads are lock-free. */

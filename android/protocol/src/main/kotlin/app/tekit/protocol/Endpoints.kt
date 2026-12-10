@@ -16,7 +16,15 @@ object Endpoints {
     const val SDCARD_STATE_DIR = "$SDCARD_TEKIT_DIR/state"
     const val SDCARD_DEPLOY_STATE_PATH = "$SDCARD_STATE_DIR/deploy.json"
     const val SDCARD_UPDATE_STATE_PATH = "$SDCARD_STATE_DIR/update.json"
+
+    /** The deployment record the installer pushes; tekadbd adopts it as [SDCARD_DEPLOY_STATE_PATH]. */
+    const val SDCARD_DEPLOY_SEED_PATH = "$SDCARD_STATE_DIR/deploy-seed.json"
+
+    /** Copies of state records taken before a format upgrade (`<name>.v<N>`); see `docs/upgrade.md`. */
+    const val SDCARD_STATE_BACKUP_DIR = "$SDCARD_STATE_DIR/backup"
+
     const val SDCARD_LOGS_DIR = "$SDCARD_TEKIT_DIR/logs"
+    const val SDCARD_LOG_ITEMS_DIR = "$SDCARD_LOGS_DIR/items"
     const val SDCARD_INCOMING_DIR = "$SDCARD_TEKIT_DIR/incoming"
 
     /** The APK of the running build, stashed before a self-update so the old build can be reinstalled. */
@@ -34,15 +42,8 @@ object Endpoints {
     /** The release the updater replaced last; kept for rollback. */
     const val PREVIOUS_DIR = "$TEKIT_DIR/previous"
 
-    /**
-     * Runtime state only: deployment status, temporary update status, the rootd token and short
-     * lived upload files. There is deliberately no configuration here.
-     */
+    /** The rootd control token and the last rootd launch log; handshake and diagnostics only. */
     const val STATE_DIR = "$TEKIT_DIR/state"
-
-    /** Log items teksystemd collects; daemon-owned, neither configuration nor state. */
-    const val LOGS_DIR = "$TEKIT_DIR/logs"
-    const val LOG_ITEMS_DIR = "$LOGS_DIR/items"
 
     /**
      * The installer pushes a release over a running one here; that release's own tekboot boots from
@@ -56,29 +57,11 @@ object Endpoints {
     const val SYSTEMD_SCRIPT = "$CURRENT_DIR/teksystemd"
     const val VERSION_PATH = "$CURRENT_DIR/version.json"
 
-    /** The single deployment record: `deploy` input + `status`, written by installer/daemons. */
-    const val DEPLOY_STATE_PATH = "$STATE_DIR/deploy.json"
-
-    /**
-     * The deployment record the installer pushes; tekadbd adopts it as [DEPLOY_STATE_PATH] under
-     * the [DEPLOY_LOCK_NAME] lock and removes it.
-     */
-    const val DEPLOY_SEED_PATH = "$STATE_DIR/deploy-seed.json"
-
-    /** Temporary self-update state; survives a daemon restart in the middle of a switch. */
-    const val UPDATE_STATE_PATH = "$STATE_DIR/update.json"
-
     /** Rootd control token shared across teksystemd restarts. */
     const val TOKEN_PATH = "$STATE_DIR/token"
 
     /** stdout/stderr of the last tekrootd launch command; diagnostics only. */
     const val ROOTD_LAUNCH_LOG_PATH = "$STATE_DIR/rootd-launch.log"
-
-    /**
-     * Copies of state records taken before a format upgrade (`<name>.v<N>`), the installer's
-     * `installer-<ts>/` copies and unreadable records; see `docs/upgrade.md`.
-     */
-    const val STATE_BACKUP_DIR = "$STATE_DIR/backup"
 
     const val SYSTEMD_LOCK_NAME = "teksystemd"
 
@@ -97,8 +80,8 @@ object Endpoints {
     const val ADBD_LOCK_NAME = "tekadbd"
 
     /**
-     * Abstract socket held for one read-modify-write of `state/deploy.json` (and for adopting
-     * [DEPLOY_SEED_PATH]); tekadbd and tekboot both write the record.
+     * Abstract socket held for one read-modify-write of [SDCARD_DEPLOY_STATE_PATH] (and for adopting
+     * [SDCARD_DEPLOY_SEED_PATH]); tekadbd and tekboot both write the record.
      */
     const val DEPLOY_LOCK_NAME = "tekdeploy"
     const val ROOTD_SOCKET_NAME = "tekrootd"

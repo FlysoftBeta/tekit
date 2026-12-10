@@ -8,9 +8,11 @@
 
 下面这些内容一经发布就不能改。要改只能加一个新名字与旧名字并存，不能修改原有的值。`android/protocol` 的 `UpgradeContractTest` 和 `android/daemon` 的 `RootdContractTest` 逐字锁定这些值，测试失败就说明这次改动会破坏从已发布版本升级（或回滚到它）。
 
+记录类路径（`deploy.json`、`update.json`、`deploy-seed.json`、`backup/`）在 `/sdcard/tekit/state` 下，teksystemd（uid 1000）直接读写；rootd 的 `token` 与启动日志在 `/data/local/tmp/tekit/state`。
+
 | 契约 | 内容 | 谁跨版本使用 |
 | --- | --- | --- |
-| 部署路径 | `current/`、`staging/`、`previous/`、`current/{tekit.apk,tekrootd,teksystemd,version.json}`、`state/{update.json,deploy.json,token,backup/}`；加法：`incoming/`、`state/deploy-seed.json`（只有部署流程读写，旧 release 不会读它们） | 旧 daemon 写，新 daemon 读 |
+| 部署路径 | `/data/local/tmp/tekit/{current,staging,previous}/`、`current/{tekit.apk,tekrootd,teksystemd,version.json}`、`/data/local/tmp/tekit/state/token`；`/sdcard/tekit/state/{update.json,deploy.json,backup/}`；加法：`/data/local/tmp/tekit/incoming/`、`/sdcard/tekit/state/deploy-seed.json`（只有部署流程读写，旧 release 不会读它们） | 旧 daemon 写，新 daemon 读 |
 | 更新包布局 | `tekit/current/` 下恰好四个文件 | 旧 App 解包，旧 daemon 校验 |
 | `version.json` | `ReleaseManifest{versionCode, versionName, apkMd5, signature}`，不带 version 字段 | 旧 daemon 校验新包 |
 | 启动入口 | `sh current/teksystemd daemon` 起运行期；`sh <release>/teksystemd boot` 起部署期（`<release>` 是 `current/` 或 `incoming/`，脚本从自己所在目录取 classpath）；工程模式输入的就是这条命令 | 每个 release 用自己的脚本启动，交接方只执行脚本 |
@@ -43,7 +45,7 @@ tekrootd 比 teksystemd 活得久，自更新后仍在运行的是旧 release �
 
 | 记录 | 格式 | 读取方 |
 | --- | --- | --- |
-| `state/deploy.json`、`state/deploy-seed.json` | `DeployRecord.FORMAT` | tekadbd、tekboot、tekdaemon（`StateRecord`）；种子由 installer 写、tekadbd 读 |
+| `/sdcard/tekit/state/deploy.json`、`/sdcard/tekit/state/deploy-seed.json` | `DeployRecord.FORMAT` | tekadbd、tekboot、tekdaemon（`StateRecord`）；种子由 installer 写、tekadbd 读 |
 | App `files/app-state.json` | `AppState.FORMAT` | App 进程（`AppStateStore`） |
 | App `files/dock/history.json`（credential-encrypted 存储） | `DockHistory.FORMAT` | App 进程（`DockHistoryStore`） |
 
@@ -52,9 +54,9 @@ tekrootd 比 teksystemd 活得久，自更新后仍在运行的是旧 release �
 每条记录都是带顶层整数 `version` 的 JSON 对象，由 `protocol.RecordFormat` 统一解码：
 
 - **version 等于当前版本**：严格解码，不认识的字段一律拒绝。
-- **version 较旧**：按 `upgrades[n]`（第 n 版 → 第 n+1 版的 JSON 变换）逐级升级，再严格解码。读取方先把原文写到备份位置，再写回升级后的记录：`state/backup/<name>.v<n>`，App 侧是 `files/backup/app-state.json.v<n>` 与 `files/dock/backup/history.json.v<n>`。每次升级都覆盖同名备份，所以备份始终是"升级前那一刻"的内容。
-- **version 较新**（只会发生在 `state/`：自更新回滚到了旧 release）：读取方用 `state/backup/<name>.v<当前版本>` 恢复。这份备份是新 release 升级前留下的，回滚后状态随之回到升级前。没有备份时报 `BAD_REQUEST`，不做猜测。App 不会遇到这种情况，因为 Android 不允许低版本覆盖安装高版本。
-- **无法解码**：`deploy.json` 在写 `failed` 前把原文备份到 `state/backup/corrupt-<ts>/`；`app-state.json` 移到 `files/backup/app-state.json.corrupt-<ts>`，App 从空状态开始（配置需重新保存）；`dock/history.json` 移到 `files/dock/backup/history.json.corrupt-<ts>`，dock 从空历史开始。
+- **version 较旧**：按 `upgrades[n]`（第 n 版 → 第 n+1 版的 JSON 变换）逐级升级，再严格解码。读取方先把原文写到备份位置，再写回升级后的记录：`/sdcard/tekit/state/backup/<name>.v<n>`，App 侧是 `files/backup/app-state.json.v<n>` 与 `files/dock/backup/history.json.v<n>`。每次升级都覆盖同名备份，所以备份始终是"升级前那一刻"的内容。
+- **version 较新**（只会发生在 `state/`：自更新回滚到了旧 release）：读取方用 `/sdcard/tekit/state/backup/<name>.v<当前版本>` 恢复。这份备份是新 release 升级前留下的，回滚后状态随之回到升级前。没有备份时报 `BAD_REQUEST`，不做猜测。App 不会遇到这种情况，因为 Android 不允许低版本覆盖安装高版本。
+- **无法解码**：`deploy.json` 在写 `failed` 前把原文备份到 `/sdcard/tekit/state/backup/corrupt-<ts>/`；`app-state.json` 移到 `files/backup/app-state.json.corrupt-<ts>`，App 从空状态开始（配置需重新保存）；`dock/history.json` 移到 `files/dock/backup/history.json.corrupt-<ts>`，dock 从空历史开始。
 
 改变一个版本化格式时，同一次提交里必须：
 

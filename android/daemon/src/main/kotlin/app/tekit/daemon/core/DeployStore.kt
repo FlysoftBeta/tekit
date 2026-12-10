@@ -32,8 +32,8 @@ import kotlinx.coroutines.withContext
  * from the record read under that lock, comparing the deploy id of the run the writer acts for.
  */
 internal class DeployStore(private val files: StateFiles) {
-    private val record = StateRecord(Endpoints.DEPLOY_STATE_PATH, DeployRecord.FORMAT, files)
-    private val seed = StateRecord(Endpoints.DEPLOY_SEED_PATH, DeployRecord.FORMAT, files)
+    private val record = StateRecord(Endpoints.SDCARD_DEPLOY_STATE_PATH, DeployRecord.FORMAT, files)
+    private val seed = StateRecord(Endpoints.SDCARD_DEPLOY_SEED_PATH, DeployRecord.FORMAT, files)
     private val mutex = Mutex()
     private val handoverSignal = CompletableDeferred<Unit>()
 
@@ -64,7 +64,7 @@ internal class DeployStore(private val files: StateFiles) {
             null
         }
         DeployTransitions.adopt(current, pushed)?.let(record::write)
-        files.remove(Endpoints.DEPLOY_SEED_PATH)
+        files.remove(Endpoints.SDCARD_DEPLOY_SEED_PATH)
         pushed
     }
 
@@ -105,12 +105,12 @@ internal class DeployStore(private val files: StateFiles) {
     /** An unreadable record is preserved below `state/backup/` before the failure record replaces it. */
     private fun backupUnreadableRecord(failure: RpcException) {
         if (failure.code != ErrorCode.BAD_REQUEST) return
-        val file = File(Endpoints.DEPLOY_STATE_PATH)
+        val file = File(Endpoints.SDCARD_DEPLOY_STATE_PATH)
         if (!file.isFile) return
-        val target = "${Endpoints.STATE_BACKUP_DIR}/corrupt-${System.currentTimeMillis()}"
+        val target = "${Endpoints.SDCARD_STATE_BACKUP_DIR}/corrupt-${System.currentTimeMillis()}"
         try {
             val bytes = file.readBytes()
-            files.ensureDirectory(Endpoints.STATE_BACKUP_DIR)
+            files.ensureDirectory(Endpoints.SDCARD_STATE_BACKUP_DIR)
             files.ensureDirectory(target)
             files.write("$target/deploy.json", bytes)
         } catch (failure: IOException) {
@@ -166,7 +166,7 @@ internal class DeployStore(private val files: StateFiles) {
         withContext(Dispatchers.IO) {
             val lock = ProcessLock.acquire(Endpoints.DEPLOY_LOCK_NAME, LOCK_TIMEOUT_MS) ?: throw RpcException(
                 ErrorCode.UNAVAILABLE,
-                "${Endpoints.DEPLOY_STATE_PATH} stayed locked by another process for ${LOCK_TIMEOUT_MS / 1000}s",
+                "${Endpoints.SDCARD_DEPLOY_STATE_PATH} stayed locked by another process for ${LOCK_TIMEOUT_MS / 1000}s",
             )
             try {
                 block()
@@ -181,7 +181,7 @@ internal class DeployStore(private val files: StateFiles) {
     }
 
     private fun noRecord(): RpcException =
-        RpcException(ErrorCode.NOT_FOUND, "there is no deployment record at ${Endpoints.DEPLOY_STATE_PATH}")
+        RpcException(ErrorCode.NOT_FOUND, "there is no deployment record at ${Endpoints.SDCARD_DEPLOY_STATE_PATH}")
 
     private companion object {
         const val TAG = "teksystemd-deploy"
