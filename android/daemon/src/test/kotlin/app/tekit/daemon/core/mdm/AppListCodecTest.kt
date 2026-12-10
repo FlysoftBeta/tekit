@@ -30,7 +30,6 @@ class AppListCodecTest {
         versionCode = 1,
         versionName = "1",
         rating = 0.0,
-        showHiding = 0,
         source = 0,
     )
 

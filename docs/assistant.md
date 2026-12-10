@@ -41,11 +41,10 @@
 
 tekit 的 MDM 条目在 tekboot 阶段写入：
 
-- 两个库（mdmstore / mdmservice）的 `APP_INFO` 都有 tekit 条目，`SHOW_HIDING = 1`。
-- `NAME`、`ICON`、`SOURCE` 借用已有条目：从已有条目里随机选一个包名非空的包，两库用同一个选择；没有可选条目时回退为 `name=tekit`、空 ICON、`source=0`。
-- mdmstore 的 `HIDE_APP_DB`：对已有行原地 `UPDATE ... SET LEVEL=1,HIDING_FLAG=1`，没有行时插入；不删除已有行。
+- mdmservice 的 `APP_INFO` 有 tekit 条目；`NAME`/`ICON`/`TYPE` 借用已有条目：从已有条目里随机选一个包名非空的包；没有可选条目时回退为 `name=tekit`、空 ICON、`type=0`。
+- provider 没有 `SOURCE`、`APP_TYPE`、`SHOW_HIDING` 的 key，tekit 不写这三列；mdmstore 的 `HIDE_APP_DB` 也不写。
 
-写入由 `tekmdmstored`/`tekmdmserviced` 以各自包的 UID 完成；之后的应用列表同步会重新断言 tekit 条目，且不会把它当作“下架应用”删除。mdmstore 的 `APP_INFO` 同时是 mdmservice 的整机白名单，self 行不能删，否则 tekit 会被 mdmservice 卸载。
+写入经 mdmservice 的 `AppInfoProvider`；之后的应用列表同步会重新断言 tekit 条目，且不会把它当作“下架应用”删除。mdmstore 的 `APP_INFO` 是 mdmservice 的整机白名单，tekit 只写 mdmservice；单表方案的白名单影响见 [MDM 已知边界](mdm.md#已知边界)。
 
 ## 激活链路（共用代码）
 
@@ -78,13 +77,13 @@ App 的自动激活由 `ActivationMonitor`（主进程单例，`TekitApplication
 ## 权限与边界
 
 - App 与 tekadbd 的无障碍/UI 操作不写任何权限设置；权限修复只在 teksystemd。
-- `HIDE_APP_DB` 只写 tekit 自有包（self 与 tekit 安装的 App），删除自有行时取消其隐藏；不提供任意包隐藏。
+- tekit 不写 `HIDE_APP_DB`，也不提供任意包隐藏；桌面隐藏由 appnetwork 的 MITM 完成。
 - 应用下载/安装由 App 通过公开 Binder 与广播完成；自更新由 App 发起、teksystemd 执行。
 - 运行期不需要 adb；adb 只在 bootstrap 阶段由 installer 使用。
 
 ## 验收
 
 - App：无 launcher 图标；长按 Home 打开抽屉；抽屉启动应用；可进入 tekit 控制台。
-- app store：两个库的 `APP_INFO` 都有 `app.tekit`，`NAME`/`ICON`/`SOURCE` 取自已存在的另一个条目；`HIDE_APP_DB` 有 `app.tekit/LEVEL=1/HIDING_FLAG=1`；刷新白名单后 tekit 仍安装着。
+- app store：mdmservice 的 `APP_INFO` 有 `app.tekit`，`NAME`/`ICON`/`TYPE` 取自已存在的另一个条目；刷新白名单后 tekit 仍安装着。
 - bootstrap：tekadbd 驱动工程模式启动 `teksystemd boot`，`state/deploy.json` 推进到 complete。
 - 运行期：App 重启/force-stop 后无障碍被移除时，teksystemd 的守卫恢复它并由系统重新拉起 App。

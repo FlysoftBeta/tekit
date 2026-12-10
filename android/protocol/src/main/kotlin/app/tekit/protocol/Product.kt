@@ -12,7 +12,7 @@ import kotlinx.serialization.json.JsonPrimitive
  * (configuration seeds).
  */
 
-/** An application record of the OEM MDM databases. */
+/** An application record of the mdmservice catalogue. */
 @Serializable
 data class MdmApp(
     val appId: Int,
@@ -31,9 +31,10 @@ data class MdmApp(
 )
 
 /**
- * One `APP_INFO` row the way tekit reads and writes it. Only the columns tekit manages are
- * carried; the remaining NOT NULL columns keep the fixed values the OEM client uses. It travels
- * only over the binary helper wire, never as JSON.
+ * One `APP_INFO` row the way tekit reads it from the mdmservice catalogue. Only the columns tekit
+ * manages are carried; the provider fills the rest. [type] is `APP_INFO.TYPE`, which the OEM list
+ * supplies as its `type` field. `SOURCE`, `APP_TYPE` and `SHOW_HIDING` are not writable through the
+ * provider, so they are not part of the row.
  */
 data class MdmAppRow(
     val appId: Long = 0,
@@ -47,19 +48,13 @@ data class MdmAppRow(
     val versionCode: Int = 0,
     val versionName: String = "",
     val rating: Double = 0.0,
-    val showHiding: Int = 0,
-    val source: Int = 0,
-    /** `APP_INFO.APP_TYPE`; [APP_TYPE_TEKIT] on every row tekit owns, 0 on an OEM list row. */
-    val appType: Int = 0,
+    val type: Int = 0,
 ) {
     companion object {
-        /** `APP_TYPE` of a tekit-owned row: tekit's own app and every app tekit installs. */
-        const val APP_TYPE_TEKIT = 2
-
         /**
-         * The base row for a third-party app tekit installs. `SHOW_HIDING` and the borrowed display
-         * identity are not set here: every tekit-owned row (self and installed apps alike) is finished
-         * by the same owned-row derivation, so this carries only the app's intrinsic metadata.
+         * The base row for a third-party app tekit installs. The borrowed display identity is not set
+         * here: every tekit-owned row (self and installed apps alike) is finished by the same
+         * owned-row derivation, so this carries only the app's intrinsic metadata.
          */
         fun fromMdmApp(app: MdmApp): MdmAppRow = MdmAppRow(
             appId = app.appId.toLong(),
@@ -123,7 +118,7 @@ data class AppListEntry(
     val versionCode: Int,
     val versionName: String,
     val rating: Double,
-    val showHiding: Int,
+    /** The OEM list's `type` field; written to `APP_INFO.TYPE`. */
     val source: Int,
 ) {
     fun toRow(): MdmAppRow = MdmAppRow(
@@ -138,8 +133,7 @@ data class AppListEntry(
         versionCode = versionCode,
         versionName = versionName,
         rating = rating,
-        showHiding = showHiding,
-        source = source,
+        type = source,
     )
 }
 
@@ -155,15 +149,12 @@ data class AppListPayload(val dataList: List<AppListEntry>, val keepPackages: Li
 enum class AppListChange { INSERT, UPDATE, DELETE }
 
 @Serializable
-enum class AppListDatabase { STORE, SERVICE }
-
-@Serializable
 data class AppListVersion(val name: String, val code: Int)
 
 /**
- * One change of the pending sync, merged over both databases. [name] is the incoming name, or the
- * current one for a deletion; [current] is null for an insertion and [incoming] for a deletion.
- * [fields] lists what an update changes, merged over the databases it applies to.
+ * One change of the pending sync. [name] is the incoming name, or the current one for a deletion;
+ * [current] is null for an insertion and [incoming] for a deletion. [fields] lists what an update
+ * changes.
  */
 @Serializable
 data class AppListPlanEntry(
@@ -172,7 +163,6 @@ data class AppListPlanEntry(
     val name: String,
     val current: AppListVersion?,
     val incoming: AppListVersion?,
-    val databases: List<AppListDatabase>,
     val fields: List<AppListFieldChange>,
 )
 
@@ -199,8 +189,7 @@ data class AppListSyncResult(
     val inserted: Int,
     val updated: Int,
     val deleted: Int,
-    val storeRows: Int,
-    val serviceRows: Int,
+    val rows: Int,
 )
 
 // ---------------------------------------------------------------------------------------------

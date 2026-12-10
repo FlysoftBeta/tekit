@@ -288,8 +288,8 @@ data class ForegroundSwitches(
 }
 
 /**
- * One tekit install: the MDM row to write to both databases and the locally readable APK to
- * publish and install. teksystemd waits for PackageManager to report [MdmApp.packageName] at
+ * One tekit install: the MDM row to write to the mdmservice catalogue and the locally readable APK
+ * to publish and install. teksystemd waits for PackageManager to report [MdmApp.packageName] at
  * [MdmApp.versionCode] or higher.
  */
 @Serializable
@@ -299,10 +299,10 @@ data class MdmInstallParams(
     val paths: List<String>,
 )
 
-/** The App's view, at startup, of what tekit owns in the two OEM databases. */
+/** The App's view, at startup, of what tekit owns in the mdmservice catalogue. */
 @Serializable
 data class MdmReconcileParams(
-    /** Every package tekit may own a row for in either database; a superset of [managed]. */
+    /** Every package tekit may own a row for; a superset of [managed]. */
     val scope: List<String>,
     /** Packages tekit still manages; their rows are kept, the rest of [scope] is deleted. */
     val managed: List<String>,
@@ -311,11 +311,10 @@ data class MdmReconcileParams(
 @Serializable
 data class MdmReconcileResult(
     val deleted: Int,
-    val storeRows: Int,
-    val serviceRows: Int,
+    val rows: Int,
     /**
-     * Managed packages missing a row in at least one database. teksystemd has no authoritative row
-     * data for third-party apps, so it reports them instead of recreating them.
+     * Managed packages without a catalogue row. teksystemd has no authoritative row data for
+     * third-party apps, so it reports them instead of recreating them.
      */
     val missing: List<String>,
 )

@@ -7,7 +7,7 @@ import app.tekit.protocol.MdmApp
 import app.tekit.protocol.MdmAppRow
 
 /**
- * A package tekit owns a row for in the OEM MDM databases. The owned set is the install scope plus
+ * A package tekit owns a row for in the mdmservice catalogue. The owned set is the install scope plus
  * the one always-present member, [Self]. The two variants differ only in where the base row's
  * intrinsic metadata comes from; disguise and hiding are applied uniformly by [OwnedAppStore].
  */

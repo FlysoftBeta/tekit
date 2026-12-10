@@ -1,6 +1,5 @@
 package app.tekit.daemon.core.mdm
 
-import app.tekit.daemon.core.rootd.RootdProtocol
 import app.tekit.protocol.AppListPayload
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmAppRow
@@ -19,13 +18,10 @@ internal data class AppListUpload(val rows: List<MdmAppRow>, val keepPackages: S
 /**
  * Decoding of the App's gzipped application list. The upload is untrusted input from another
  * process, so it is bounded and validated here and normalised into strict [MdmAppRow] values before
- * the database writer sees it.
+ * the catalogue writer sees it. [MAX_ENTRIES] bounds the number of provider writes one sync can
+ * issue; the byte bounds are independent of it.
  */
 internal object AppListCodec {
-    /**
-     * Each database plan travels to its helper in one tekrootd request, which is capped at
-     * [RootdProtocol.MAX_REQUEST]; a list that does not fit is rejected there as BAD_REQUEST.
-     */
     const val MAX_ENTRIES = 1024
     const val MAX_COMPRESSED_BYTES = 4 shl 20
     const val MAX_DECOMPRESSED_BYTES = 16 shl 20

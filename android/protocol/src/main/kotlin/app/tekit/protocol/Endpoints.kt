@@ -108,7 +108,6 @@ object Endpoints {
     fun engineerBootCommand(releaseDir: String): String = "sh $releaseDir/teksystemd boot"
     const val ENGINEER_DAEMON_COMMAND = "sh $SYSTEMD_SCRIPT daemon"
 
-    const val MDM_STORE_PACKAGE = "com.iflytek.mdmstore"
     const val MDM_SERVICE_PACKAGE = "com.iflytek.mdmservice"
 
     /**
@@ -153,8 +152,25 @@ object Endpoints {
     const val MDM_APP_LIST_PATH = "/mdm/dev/queryApplicationByConditionV7"
     const val MDM_APP_LIST_URL = "https://$NETWORK_HOST$MDM_APP_LIST_PATH"
 
-    const val MDM_STORE_DB = "/data/user/0/$MDM_STORE_PACKAGE/databases/mdm_store.db"
-    const val MDM_SERVICE_DB = "/data/user/0/$MDM_SERVICE_PACKAGE/databases/mdm_db"
+    /**
+     * The mdmservice application-list provider. Rows written through it land in mdmservice's own
+     * `APP_INFO`; the keys below are the writable camelCase names its DaoImpl recognises.
+     */
+    const val MDM_APP_INFO_AUTHORITY = "com.iflytek.mdmservice.provider.AppInfoProvider"
+    const val MDM_APP_INFO_URI = "content://$MDM_APP_INFO_AUTHORITY/policy"
+    const val MDM_APP_INFO_APP_ID = "appId"
+    const val MDM_APP_INFO_NAME = "name"
+    const val MDM_APP_INFO_ICON = "icon"
+    const val MDM_APP_INFO_PACKAGE_NAME = "packageName"
+    const val MDM_APP_INFO_DOWNLOAD_URL = "downloadUrl"
+    const val MDM_APP_INFO_TYPE = "type"
+    const val MDM_APP_INFO_SIZE = "size"
+    const val MDM_APP_INFO_VERSION_CODE = "versionCode"
+    const val MDM_APP_INFO_VERSION_NAME = "versionName"
+    const val MDM_APP_INFO_IS_LIMIT_VERSION = "isLimitVersion"
+    const val MDM_APP_INFO_APP_SIGNATURE = "appSignature"
+    const val MDM_APP_INFO_MD5 = "md5"
+    const val MDM_APP_INFO_RATING = "rating"
 
     /**
      * `Settings.Global` list of packages the OEM framework lets be installed without a user prompt,

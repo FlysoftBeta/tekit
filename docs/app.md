@@ -69,7 +69,7 @@ teksystemd 已连接时以它的 `systemd.permissions` 快照为准；未连接�
 1. 选中的文件复制到 `cache/local-apk/<临时目录>/`（`LocalApkStager`）。zip 根目录有 `AndroidManifest.xml` 的是普通 APK；否则当作 bundle：解出其中所有 `.apk`（跳过 bundletool 的 `standalones/`），用 `ApkManifest` 读每个 APK 的二进制清单的 `package` 与 `split`，必须恰好有一个基础 APK（没有 `split`），其余 split 的包名必须与它相同。xapk 里的 OBB 等其他文件不安装。基础 APK 再经 `getPackageArchiveInfo` 解析名称、图标、版本与签名，无签名直接报错；
 2. 弹出安装对话框（`LocalInstallDialog`）：读取中显示进度；读完显示图标、名称、包名、`已装版本 ▸ 新版本`（不同时新版本用主题色）、所选文件总大小，以及“新安装 / 升级 / 降级 / 相同”标签；主按钮对应“安装 / 更新 / 降级安装 / 重新安装”，下方“取消”。bundle 另列出 split 勾选列表（名称、类型、大小），默认勾选（`SplitDefaults`）：`config.<abi>` 只选 `Build.SUPPORTED_ABIS` 中最优先的一个，`config.<density>` 只选最接近设备 `densityDpi` 的一个（相等时取高的），`config.<语言>` 选用户语言列表里的语言，其他 split（功能 split、`config.night` 等）全选。“已装版本”查 PackageManager，不限于托管清单。取消或安装结束后删除临时目录；
 3. 确认后、调 `mdmInstall` 之前：包名写入 `AppState.mdmScope`，同时记一条 `installClaims`（包名、目标 versionCode、开始时间）并持久化（改库前落盘，崩溃后由启动 reconcile 处理），再放进进程内 `PendingInstalls`（桌面隐藏）；
-4. 基础 APK 复制到 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`，所选 split 复制为同目录的 `<md5>.split<N>.apk`（`<md5>` 是基础 APK 的 MD5），调 `systemd.mdmInstall`（载荷 = 该包的 `MdmApp` 行 + APK 路径列表，基础 APK 在前；行的 `SIZE` 是所选文件总大小）：teksystemd 写两库该行（`APP_TYPE=2`、`SHOW_HIDING=1`、借用展示字段）并 commit、在 store 的 `HIDE_APP_DB` 隐藏该包 → 把该包加入 `install_whitelist`（`Settings.Global`）→ 发 MDM 白名单刷新广播并固定等待 2s → 以系统 UID 开 `PackageInstaller` 会话（installer=`com.android.packageinstaller`），把每个 APK 依次写入同一会话（`base.apk`、`split<N>.apk`）并 commit，结果经本地 `IIntentSender` 读回、再确认 `PackageManager` 版本，**超时 5 分钟**；
+4. 基础 APK 复制到 `/sdcard/Android/data/app.tekit/files/tekit/<md5>.apk`，所选 split 复制为同目录的 `<md5>.split<N>.apk`（`<md5>` 是基础 APK 的 MD5），调 `systemd.mdmInstall`（载荷 = 该包的 `MdmApp` 行 + APK 路径列表，基础 APK 在前；行的 `SIZE` 是所选文件总大小）：teksystemd 经 provider 写 mdmservice 该行（借用 `NAME`/`ICON`/`TYPE`）→ 把该包加入 `install_whitelist`（`Settings.Global`）→ 发 MDM 白名单刷新广播并固定等待 2s → 以系统 UID 开 `PackageInstaller` 会话（installer=`com.android.packageinstaller`），把每个 APK 依次写入同一会话（`base.apk`、`split<N>.apk`）并 commit，结果经本地 `IIntentSender` 读回、再确认 `PackageManager` 版本，**超时 5 分钟**；
 5. 成功后 `managedApps` 加入该包并删除它的 claim，`PendingInstalls` 移除该包。错误码表示可能已执行（回复丢失）而 PackageManager 已经报告目标版本或更高时，同样按成功处理；
 6. 确定没有执行的失败删除 claim；其他失败不删行也不删 claim：超时的安装仍可能迟到完成，删行会连整机白名单条目一起删掉，该包留在 `scope` 由之后的启动 reconcile 处理。
 
@@ -78,14 +78,14 @@ teksystemd 已连接时以它的 `systemd.permissions` 快照为准；未连接�
 卸载（行尾“卸载”，确认后）：
 
 1. `systemd.uninstall` 由 teksystemd 通过 PackageManager 删除包，之后广播 `MdmRefeshServiceData`；
-2. `systemd.mdmRemove` 从两个库删除记录（单包 applydelta）；
+2. `systemd.mdmRemove` 从应用目录删除记录（单包 applydelta）；
 3. `managedApps`、`mdmScope` 与 `installClaims` 移除该包。
 
 先卸包再删行：留下没有包的行无害，留下没有行的包则不再受 OEM 商店管理。任何一步失败都停在原处，包仍在 `managedApps` 里，可以再次卸载。
 
 安装、卸载、启动 reconcile、应用列表同步与 `managedApps` 校正都由 `ManagedApps` 在 App 的协程作用域里逐个执行：它们都改托管集合、MDM scope 与 OEM 行，所以不并发；离开页面只停止等待结果，不取消操作。同一个包已有安装或卸载在排队或执行时，新的操作直接拒绝。
 
-启动 reconcile：App 每次启动、daemon 与 rootd 就绪后执行一次（见 [MDM](mdm.md#安装卸载与-reconcile)）。先处理 `installClaims`：已安装版本不低于 claim 的包直接加入 `managedApps`（安装迟到完成或回复丢失），开始超过 10 分钟的 claim 丢弃；剩下的 claim 是 teksystemd 里可能仍在执行的安装。然后调 `systemd.mdmReconcile(scope, managed)`，`scope` 不含剩下的 claim，把两库里 `scope` 内已不在 `managedApps` 的行删掉、重断言 tekit self，最后把 `mdmScope` 收敛为 `managedApps` ∪ 剩下的 claim。
+启动 reconcile：App 每次启动、daemon 与 rootd 就绪后执行一次（见 [MDM](mdm.md#安装卸载与-reconcile)）。先处理 `installClaims`：已安装版本不低于 claim 的包直接加入 `managedApps`（安装迟到完成或回复丢失），开始超过 10 分钟的 claim 丢弃；剩下的 claim 是 teksystemd 里可能仍在执行的安装。然后调 `systemd.mdmReconcile(scope, managed)`，`scope` 不含剩下的 claim，把应用目录里 `scope` 内已不在 `managedApps` 的行删掉、重断言 tekit self，最后把 `mdmScope` 收敛为 `managedApps` ∪ 剩下的 claim。
 
 `SystemdConnection` 的 RPC 都经 oneway 的 `callAsync` 发出，用 `suspendCancellableCoroutine` 等回调帧；daemon 实例的 binder 死亡时等待中的调用以 `DISCONNECTED` 失败，协程取消只是不再等结果。
 
@@ -109,13 +109,13 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
    - 没有 bootnetwork：网络模块直连源站；
    - bootnetwork 存在但转发失败：显示错误，不回退直连。
 3. 解析 `list`/`dataList`，归一化成 `AppListPayload`，空/重复包名丢弃并计数；`keepPackages` 填 `managedApps` ∪ `mdmScope`（已写行但尚未托管的安装也算），daemon 不删除这些包的 MDM 行。点“应用所选”时 App 再取一次当前的集合写进重新传入的列表，预览之后才开始的安装也保留。
-4. gzip 后经管道以文件描述符传给 daemon（`ISystemdService.appListPlan`，oneway 加回调，不持租约），返回按包名合并两库的变更条目（新增/更新/删除、版本变化、涉及哪个库），此时不写库。
+4. gzip 后经管道以文件描述符传给 daemon（`ISystemdService.appListPlan`，oneway 加回调，不持租约），返回按包名的变更条目（新增/更新/删除、版本变化），此时不写库。
 5. 确认对话框按新增/更新/删除分组列出条目（名称与版本，不显示涉及哪个库），更新条目下列出变化的 NAME / VERSION_CODE（`字段: 旧值 → 新值`），不在黑名单（`appListBlocklist`）里的包的条目默认勾选；黑名单包的条目排在最后的“黑名单”区，默认不勾选，也可以手动勾选本次应用。可全选/全不选。
 6. 按钮从左到右是“管理黑名单”“取消”“应用所选”。“管理黑名单”打开子对话框，列出本次条目涉及的包与已在黑名单的包，勾选即在黑名单；点“保存”立即写入 `AppState`，主对话框随之把新加入黑名单的包的条目移到最后并取消勾选，移出黑名单的包的条目移回原组并勾选。
-7. 点“应用所选”以 `ISystemdService.appListApply` 再次传入同一份列表与所选条目；daemon 持租约、按当前库内容重算计划，只写所选条目，tekit 自己的行总是写入。结果消息只显示新增/更新/删除条数；同步行数与两库行数只写日志，丢弃数在计划时写日志。点“取消”不写库，daemon 没有待丢弃的状态。
+7. 点“应用所选”以 `ISystemdService.appListApply` 再次传入同一份列表与所选条目；daemon 持租约、按当前目录内容重算计划，只写所选条目，tekit 自己的行总是写入。结果消息只显示新增/更新/删除条数；同步行数与目录行数只写日志，丢弃数在计划时写日志。点“取消”不写库，daemon 没有待丢弃的状态。
 8. 没有任何变更时不弹对话框，直接提交（只重新断言 tekit 自己的行并广播刷新）。
 
-该按钮只更新 OEM 的应用列表数据库，不改变 App 的 `managedApps`。OEM 客户端自己发起的 V7 仍被 device network 的 MITM 403 拒绝，因此不需要等它先发起查询。
+该按钮只更新 mdmservice 的应用目录，不改变 App 的 `managedApps`。OEM 客户端自己发起的 V7 仍被 device network 的 MITM 403 拒绝，因此不需要等它先发起查询。
 
 ## 系统页
 
@@ -158,7 +158,7 @@ Daemon 已连接时，方案是 `systemd.teardown` 的六步（按顺序）：
 | 步骤 | 内容 | 前提 |
 | --- | --- | --- |
 | `uninstall_apps` | 卸载 `managedApps` 里的应用（未安装的跳过） | — |
-| `mdm_databases` | 两个 MDM 库里删除这些包与 `app.tekit` 的行并取消隐藏 | rootd |
+| `mdm_databases` | mdmservice 应用目录里删除这些包与 `app.tekit` 的行 | — |
 | `mdm_policy` | 移除 tekit 写入的 USB 调试策略覆盖；从 `install_whitelist` 去掉这些包与 `app.tekit` | — |
 | `system` | 恢复 Android 设置：移除无障碍服务、关闭 always-on lockdown 并清除 always-on 包（仅当它是 tekit）、取消隐藏 VPN 图标、清除 assistant（仅当它是 tekit）、恢复默认最小宽度、关闭 USB 调试、文件应用恢复默认状态、删除蓝牙策略覆盖、从 `persistent_app_white_list` 去掉 tekit 与 `alwaysRunApps` | — |
 | `daemon_data` | 删除 `/data/local/tmp/tekit` | rootd |
@@ -166,7 +166,7 @@ Daemon 已连接时，方案是 `systemd.teardown` 的六步（按顺序）：
 
 teksystemd 执行期间先停掉权限守卫，避免它把设置写回去；自更新进行中时拒绝。前四步立即执行，逐步收集失败（`TeardownResult.failures`，每项带 `RpcError`），一步失败不影响后面的步骤。全部成功时 teksystemd 先回复，然后等 1 秒、经 rootd 删除部署目录、让 rootd 退出、卸载 `app.tekit`、广播 MDM 刷新并退出进程；App 显示“正在完成”，随后被系统卸载。有失败时不做删除数据与卸载自身，恢复权限守卫，对话框列出失败项并可重试。
 
-Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载”：依次对 `managedApps` 里的每个包发 `ACTION_DELETE`（系统卸载确认界面），`app.tekit` 放在最后。用户在系统界面取消任何一个，队列继续下一个；`app.tekit` 被卸载后 App 进程结束，卸载未发生时对话框提示并可重试。这条路径无法恢复 MDM 库、策略与 Android 设置。
+Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载”：依次对 `managedApps` 里的每个包发 `ACTION_DELETE`（系统卸载确认界面），`app.tekit` 放在最后。用户在系统界面取消任何一个，队列继续下一个；`app.tekit` 被卸载后 App 进程结束，卸载未发生时对话框提示并可重试。这条路径无法恢复 MDM 应用目录、策略与 Android 设置。
 
 ## 网络页
 
@@ -225,7 +225,7 @@ Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载
 - `config.findProcess` 是“获取请求来源”，version 7 升级时补 `false`。
 - `config.blockTelemetry`、`config.useLocalPolicy` 与 `config.localPolicy` 是“屏蔽遥测”“使用本地策略”及其 5 个子开关，默认都是 `true`；version 10 升级由旧的 `config.mocks` 换算（见 [升级与迁移契约](upgrade.md)）。其余被拦截的接口（隐藏应用、拒绝应用列表查询、本地管理的验证码接口）不是配置，由 `protocol.MockGroup` 决定。
 - `appListBlocklist` 是应用列表黑名单：这些包的同步变更在确认对话框里默认不勾选、排在最后；只在“管理黑名单”里修改。version 1 升级时补空数组。
-- `mdmScope` 是 tekit 在两个 OEM MDM 库拥有（或正在安装）行的包名集合，是 `managedApps` 的超集：安装前先写入、改库后崩溃时由启动 reconcile 据它清理未交付的行，卸载后移除；稳态下等于 `managedApps`。不含 `app.tekit`（self 行单独断言、永不删除）。version 2 升级时补空数组。详见 [MDM](mdm.md#scope-与三种写入)。
+- `mdmScope` 是 tekit 在 OEM MDM 应用目录拥有（或正在安装）行的包名集合，是 `managedApps` 的超集：安装前先写入、改库后崩溃时由启动 reconcile 据它清理未交付的行，卸载后移除；稳态下等于 `managedApps`。不含 `app.tekit`（self 行单独断言、永不删除）。version 2 升级时补空数组。详见 [MDM](mdm.md#scope-与三种写入)。
 - `displayBaseDensity` 是没有覆盖时的显示密度，测量前为 `null`；version 4 升级时补 `null`（见 [系统页](#系统页)）。
 - `installClaims` 是已写进 `mdmScope`、结果尚未确定的安装：包名、目标 versionCode 与开始时间（毫秒）。安装结束、卸载或启动 reconcile 时移除（见 [应用列表](#应用列表)）。version 7 升级时补空数组。
 - `config` 在 App 采纳 deploy 配置或修改设置前可以是 `null`。

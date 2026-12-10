@@ -13,8 +13,8 @@ import app.tekit.daemon.core.log.LogStore
 import app.tekit.daemon.core.mdm.AppListSync
 import app.tekit.daemon.core.mdm.OemInstaller
 import app.tekit.daemon.core.mdm.OwnedAppStore
+import app.tekit.daemon.core.mdm.ServiceAppInfoStore
 import app.tekit.daemon.core.rootd.RootdLink
-import app.tekit.daemon.helper.HelperClient
 import app.tekit.protocol.DeployStatus
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
@@ -27,9 +27,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Everything both teksystemd entrypoints share: the rootd link, the MDM helpers, the deployment
- * store, the ensure engine, the log collector, the application list sync, the updater and the App bridge. tekboot
- * builds the same runtime and only adds the deployment state machine on top of it.
+ * Everything both teksystemd entrypoints share: the rootd link, the mdmservice catalogue, the
+ * deployment store, the ensure engine, the log collector, the application list sync, the updater and
+ * the App bridge. tekboot builds the same runtime and only adds the deployment state machine on top
+ * of it.
  */
 internal class SystemdRuntime(
     private val scope: CoroutineScope,
@@ -38,8 +39,7 @@ internal class SystemdRuntime(
 ) {
     val rootd = RootdLink(scope)
     private val files = StateFiles()
-    private val helpers = HelperClient(rootd)
-    val ownedApps = OwnedAppStore(helpers)
+    val ownedApps = OwnedAppStore(ServiceAppInfoStore())
     val deploy = DeployStore(files)
     val ensure = EnsureEngine(scope, system)
     val appList = AppListSync(ownedApps, system, lifecycle)

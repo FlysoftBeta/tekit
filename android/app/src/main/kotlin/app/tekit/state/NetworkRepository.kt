@@ -79,7 +79,7 @@ internal class NetworkRepository(private val application: Application) {
 
     /**
      * Applies the [selected] changes of [review]'s list. The list is sent again and planned against
-     * the databases as they are now; [keepPackages] is the keep set at apply time, so an install
+     * the catalogue as it is now; [keepPackages] is the keep set at apply time, so an install
      * that started after the review keeps its row.
      */
     suspend fun applyAppList(
@@ -225,7 +225,6 @@ internal class NetworkRepository(private val application: Application) {
             versionCode = int("maxVersion"),
             versionName = string("versionName").orEmpty(),
             rating = number("score"),
-            showHiding = int("isHiding"),
             source = int("type"),
         )
     }

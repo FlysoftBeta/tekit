@@ -73,7 +73,7 @@ tekrootd 比 teksystemd 活得久，自更新后仍在运行的是旧 release �
 | `preparing` | App 上传到 `staging/current` | 清空 staging，记 `idle`；进程退出前的 exit hook、卸载与下一次 `updateBegin` 也会丢弃未完成的上传 |
 | `switching` | 删 `previous`，`renameat2(RENAME_EXCHANGE)` 互换 `staging/current` 与 `current`，再把换出来的旧 release 从 `staging/current` 移到 `previous` | `active == 目标`：互换已完成，缺 `previous` 时补做移动，然后继续安装；否则互换没有发生：清空 staging，记 `failed` |
 | `restarting` | `updateCommit` 先回复 App，再交接：旧进程释放实例锁、执行新 release 的 `current/teksystemd daemon`，新进程 20s 内拿到锁并持有 3s 后旧进程退出；否则旧进程拿回锁，把自己的 release 从 `previous` 换回 `current`，记 `rolled_back` | 同 `switching` |
-| `installing_app` | 已安装版本不高于目标时先测量显示密度基准（失败只记日志），把 `app.tekit` 加入 `install_whitelist`，刷新 MDM 白名单并等 2s，再用 `PackageInstaller` 会话装包（installer=`com.android.packageinstaller`），读回 commit 结果并确认 PackageManager 版本不低于目标；然后写两个库的 self MDM 行（`NAME`/`ICON`/`SOURCE` 借用已有条目）、重拉 tekrootd，记 `complete` | 再执行一次：同版本会再重装一次（`INSTALL_REPLACE_EXISTING`），已安装更高版本时跳过安装 |
+| `installing_app` | 已安装版本不高于目标时先测量显示密度基准（失败只记日志），把 `app.tekit` 加入 `install_whitelist`，刷新 MDM 白名单并等 2s，再用 `PackageInstaller` 会话装包（installer=`com.android.packageinstaller`），读回 commit 结果并确认 PackageManager 版本不低于目标；然后经 provider 写 mdmservice 的 self 行（`NAME`/`ICON`/`TYPE` 借用已有条目）、重拉 tekrootd，记 `complete` | 再执行一次：同版本会再重装一次（`INSTALL_REPLACE_EXISTING`），已安装更高版本时跳过安装 |
 | `rolling_back` | 安装失败：互换 `previous` 与 `current`，失败的 release 留在 `previous`，再按上面的方式交接给恢复的 release；它没有启动时换回本进程的 release，记 `failed` | `active == 目标`：互换尚未发生，重做；否则记 `rolled_back` |
 | `rolled_back` | 旧 release 运行中 | 当前 release 低于目标时，在记录后 10 分钟内，若 App 迟到地装上了目标版本且 `previous` 正是目标 release，就再互换一次切换回目标（`switching` → `restarting`），交接给目标 release 完成收尾；目标没有启动时换回，记 `failed` |
 | `complete` / `failed` / `idle` | 终态 | 无 |

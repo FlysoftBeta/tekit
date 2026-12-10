@@ -1,6 +1,6 @@
 # 引导安装与激活
 
-boot installer 负责把 tekit 部署到设备：推送部署文件、启动 shell 侧的 `tekadbd`、由它驱动工程模式把 `teksystemd boot` 交给 uid 1000，之后 tekboot 完成网络校验、MDM 写库、白名单广播、应用安装与 App 交接。installer 不改写正在使用的部署：已有 release 的设备上，新 release 与部署记录种子都先放在独立位置，在持有相应锁的进程里才生效（见[原子化部署](#原子化部署)）。
+boot installer 负责把 tekit 部署到设备：推送部署文件、启动 shell 侧的 `tekadbd`、由它驱动工程模式把 `teksystemd boot` 交给 uid 1000，之后 tekboot 完成网络校验、写 MDM 应用目录、白名单广播、应用安装与 App 交接。installer 不改写正在使用的部署：已有 release 的设备上，新 release 与部署记录种子都先放在独立位置，在持有相应锁的进程里才生效（见[原子化部署](#原子化部署)）。
 
 ## 发布输入
 
@@ -103,7 +103,7 @@ installer 只读 `data/config/installer.json`：
 3. `booting`：tekboot 解锁后接管记录（只从 `starting` 到 `app_installed` 之间的阶段接管）。从 `incoming/` 启动时切换 release 并交接（见[原子化部署](#原子化部署)）；从 `current/` 启动时确保 `tekrootd` 在线，再确认 `current/` 是 installer 推送的 release。每次拉起前都重新 `setprop persist.sys.cmdservice.enable enable`（`cmd_skt` 命令通道是一次性的，关闭后必须重新 arm），向 `cmd_skt` 发送 `trap '' HUP; exec /data/local/tmp/tekit/<release>/tekrootd --token … </dev/null >state/rootd-launch.log 2>&1 & /system/bin/sleep 1`：`trap`/`exec` 是 shell 内建，`tekrootd` 从 exec 起就忽略 SIGHUP；命令最后让 shell 多活 1s，因为 `cmd_skt` 在 shell 返回后会回收命令的 pty 与进程组，裸 `&` 会让命令在 fork 的同一瞬间“结束”，启动慢的守护进程可能在 `setsid()` 之前被一起回收。`tekrootd` 启动后先迁出 `cmd_services` 的进程 cgroup（见 [系统架构](architecture.md#进程)），再 `setsid()` 脱离它的会话/进程组，然后 bind 抽象 socket（已被另一个 `tekrootd` 占用时替换它，见 [升级与迁移契约](upgrade.md#tekrootd-的让位规则)），启动与 bind 日志写 logcat tag `tekrootd`。teksystemd 拉起前先把 `rootd-launch.log` 写成带标记的文件（uid 1000，保证可读），命令的 `>` 会截掉标记。socket 上没有监听者时立即拉起；有监听者但 HELLO 没有应答时，先等一个请求的时长（42s，它可能正在执行请求）再拉起替换；单次拉起后最多等 10s 连接，整体预算 90s，未上线会再次拉起；连接失败时 `status.detail` 会说明日志是缺失、标记仍在（命令服务没执行这行）、为空（执行了但 `tekrootd` 没写出输出），还是带上日志尾部。tekrootd 上线后清掉上一次自更新留在 `staging/`、`previous/` 的内容，把 `update.json` 记为 `idle`：全新部署覆盖未完成的自更新，自更新状态机在部署结束后才开始恢复。
 4. `network_checked`：做 bootnetwork 校验：
    `GET https://api.changyan.com:44752/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status`，TLS 用编译进 daemon 的证书（`develop/release/cert/iflytek.pem`）做固定校验，要求 `network=tekit`。失败即 `failed`（DNS/TLS 劫持没生效或对端是源站）。
-5. `mdm_written`：self MDM 记录由 `current/version.json` + 固定常量 + 编译进 daemon 的下载地址推导；`NAME`/`ICON`/`SOURCE` 借用已有条目（随机一个包名非空的条目，两库同一个选择），`tekmdmstored`/`tekmdmserviced` 以增量 `sync`（ensureRow=self）写两个库，store 再原地隐藏 `app.tekit`（`HIDE_APP_DB` LEVEL=1/HIDING_FLAG=1）。
+5. `mdm_written`：self MDM 记录由 `current/version.json` + 固定常量 + 编译进 daemon 的下载地址推导；`NAME`/`ICON`/`TYPE` 借用已有条目（随机一个包名非空的条目），经 mdmservice 的 `AppInfoProvider` 增量写入 self 行。
 6. `installing`：测量显示密度基准（见 [App 设置](app.md#设置)，失败只记日志），把 `app.tekit` 加入 `install_whitelist`（`Settings.Global`），再广播 `MdmRefeshServiceData`（`isOnlyWhiteList=true`、`syncApplist=1`、`serviceSyncWhiteUrl=true`）并固定等待 2s，然后以系统 UID 开 `PackageInstaller` 会话（installer=`com.android.packageinstaller`），把 `current/tekit.apk` 作为只读 fd 写入会话并 commit，结果经本地 `IIntentSender` 读回、再确认 `PackageManager` 版本不低于目标，超时 10 分钟。
 7. `app_installed`：用 system Context 启动 App；App 采纳配置后调 `systemd.deployComplete`，读不了 `deploy.appConfig` 时调 `systemd.deployFail`（记录变为 `failed`）。
 8. `complete`：把 deploy 段清空；进程继续以运行态 daemon 存在（同一进程复用 core），App 通过 bridge 连接。
@@ -112,7 +112,7 @@ tekboot 从开始到 `app_installed` 一直独占实例（期间 App 的写操�
 
 失败时写 `failed` 并保留现场；installer 重跑幂等（MDM 按包名增量写，`install_whitelist` 幂等加入，刷新广播与安装会话可重复）。
 
-tekboot 启动时只有记录已到 `app_installed` 或 `complete`、且已安装 App 的 versionCode 不低于 release 时才续跑：`complete` 直接清空 deploy 段，`app_installed` 只重做启动 App 与等待交接。记录是 `failed` 时不部署（installer 已报告失败，重跑 installer 才重新部署），进程以运行期 daemon 继续。其他阶段（包括 installer 新写的 `starting`）一律完整执行，已安装同版本或更高版本的 App 也会重新写库并重装，因此允许同版本部署。
+tekboot 启动时只有记录已到 `app_installed` 或 `complete`、且已安装 App 的 versionCode 不低于 release 时才续跑：`complete` 直接清空 deploy 段，`app_installed` 只重做启动 App 与等待交接。记录是 `failed` 时不部署（installer 已报告失败，重跑 installer 才重新部署），进程以运行期 daemon 继续。其他阶段（包括 installer 新写的 `starting`）一律完整执行，已安装同版本或更高版本的 App 也会重新写应用目录并重装，因此允许同版本部署。
 
 ## 原子化部署
 
@@ -158,7 +158,7 @@ App 的后台轨道在 App 进程启动（含 `BOOT_COMPLETED`）时经 `TekitAp
 ## 排障
 
 `state/deploy.json` 的 `status.detail` 是失败/当前步骤；teksystemd 的 JVM 日志在 logcat tag
-`teksystemd`（启动阶段崩溃看 `AndroidRuntime`），根守护进程的启动/bind 日志与 helper 启动记录在 tag
+`teksystemd`（启动阶段崩溃看 `AndroidRuntime`），根守护进程的启动/bind 日志记录在 tag
 `tekrootd`，`cmd_skt` 的返回输出在 tag `teksystemd-rootd`（控制 token 会脱敏）。
 
 `state/rootd-launch.log` 由 teksystemd 在拉起前写成一个带标记的可读文件；拉起命令运行时用 `>` 截掉标记，

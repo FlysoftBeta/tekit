@@ -34,7 +34,7 @@ import kotlinx.coroutines.sync.withLock
 
 /**
  * The one owner of the operations on the packages tekit manages: installs, uninstalls, the startup
- * reconcile of the OEM databases and the application-list apply. They all change the managed set,
+ * reconcile of the OEM app catalogue and the application-list apply. They all change the managed set,
  * the MDM scope and the OEM rows, so they run one at a time. They run in the App's scope: a screen
  * that goes away stops waiting for the result, never the operation itself.
  */
@@ -57,7 +57,7 @@ internal object ManagedApps {
     }
 
     /**
-     * Installs [apk] with [splits] through teksystemd, which writes the MDM row to both databases
+     * Installs [apk] with [splits] through teksystemd, which writes the MDM row to the mdmservice catalogue
      * and installs the package in one call; [discard] then deletes the staged files. The package is
      * claimed in the MDM scope first, so a failure leaves the row for the next reconcile: a
      * timed-out install can still complete, and removing the row would also drop the whitelist
@@ -118,7 +118,7 @@ internal object ManagedApps {
     }
 
     /**
-     * Startup reconcile of the OEM databases against this App's ownership. Claimed installs that
+     * Startup reconcile of the OEM app catalogue against this App's ownership. Claimed installs that
      * reached their version are adopted first; the rows of the MDM scope that are neither managed
      * nor claimed within [InstallClaim.WINDOW_MS] are deleted, and the scope collapses to what is
      * left. Returns true once it is settled (reconciled or a permanent failure), false while the
@@ -137,7 +137,7 @@ internal object ManagedApps {
             )
         } catch (failure: RpcException) {
             if (failure.code.transient) return@operate false
-            Log.w(TAG, "Could not reconcile the MDM databases", failure)
+            Log.w(TAG, "Could not reconcile the MDM catalogue", failure)
             return@operate true
         }
         if (result.missing.isNotEmpty()) {
@@ -150,7 +150,7 @@ internal object ManagedApps {
                 Log.e(TAG, "Could not collapse the MDM scope after reconcile", failure)
             }
         }
-        Log.i(TAG, "Reconciled MDM: deleted ${result.deleted}, store ${result.storeRows}, service ${result.serviceRows}")
+        Log.i(TAG, "Reconciled MDM: deleted ${result.deleted}, rows ${result.rows}")
         true
     }
 
