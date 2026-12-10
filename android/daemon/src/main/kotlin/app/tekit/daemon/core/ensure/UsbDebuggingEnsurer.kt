@@ -1,7 +1,7 @@
 package app.tekit.daemon.core.ensure
 
 import android.util.Log
-import app.tekit.daemon.core.SettingsSecure
+import app.tekit.daemon.core.device.SettingsSecure
 import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.Endpoints
 import kotlinx.coroutines.delay

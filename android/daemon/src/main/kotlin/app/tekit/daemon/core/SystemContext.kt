@@ -10,6 +10,7 @@ import android.os.PowerManager
 import android.os.RemoteException
 import android.os.ServiceManager
 import android.os.UserManager
+import app.tekit.daemon.core.device.SettingsSecure
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException

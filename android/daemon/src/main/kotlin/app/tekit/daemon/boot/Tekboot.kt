@@ -3,12 +3,12 @@ package app.tekit.daemon.boot
 import android.util.Log
 import app.tekit.daemon.common.Framework
 import app.tekit.daemon.common.InstalledPackage
-import app.tekit.daemon.core.NetworkCheck
-import app.tekit.daemon.core.OwnedApp
-import app.tekit.daemon.core.Release
+import app.tekit.daemon.core.device.NetworkCheck
+import app.tekit.daemon.core.mdm.OwnedApp
+import app.tekit.daemon.core.deploy.Release
 import app.tekit.daemon.core.SystemdLifecycle
 import app.tekit.daemon.core.SystemdRuntime
-import app.tekit.daemon.core.UserUnlock
+import app.tekit.daemon.core.device.UserUnlock
 import app.tekit.protocol.DeployPhase
 import app.tekit.protocol.DeployRecord
 import app.tekit.protocol.Endpoints

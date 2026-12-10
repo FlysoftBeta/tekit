@@ -2,11 +2,11 @@ package app.tekit.e2e
 
 import android.content.Intent
 import app.tekit.MainActivity
-import app.tekit.ProductRuntime
 import app.tekit.protocol.AppConfig
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.PassthroughRequest
 import app.tekit.protocol.WireJson
+import app.tekit.state.ProductRuntime
 import app.tekit.vpn.NetworkPassthrough
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState

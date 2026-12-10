@@ -7,8 +7,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.PixelFormat
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -28,6 +28,8 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.TaskParams
 import app.tekit.protocol.describe
+import app.tekit.state.SystemdConnection
+import app.tekit.state.connected
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job

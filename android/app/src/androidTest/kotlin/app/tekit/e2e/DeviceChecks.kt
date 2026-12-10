@@ -2,10 +2,12 @@ package app.tekit.e2e
 
 import android.os.Bundle
 import androidx.test.platform.app.InstrumentationRegistry
-import app.tekit.SystemdConnection
-import app.tekit.SystemdState
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import app.tekit.state.Connection
+import app.tekit.state.SystemdConnection
+import app.tekit.state.SystemdState
+import app.tekit.state.connected
 import java.io.BufferedInputStream
 import java.io.IOException
 import java.io.InputStream

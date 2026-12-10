@@ -12,11 +12,11 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ForegroundSwitchesParams
 import app.tekit.protocol.Methods
-import app.tekit.protocol.Role
 import app.tekit.protocol.RecentTask
+import app.tekit.protocol.Role
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.TaskParams
-import app.tekit.SystemdConnection
+import app.tekit.state.SystemdConnection
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.delay

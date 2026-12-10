@@ -2,14 +2,14 @@ package app.tekit.e2e
 
 import android.content.Intent
 import app.tekit.MainActivity
-import app.tekit.ProductRuntime
 import app.tekit.protocol.AppConfig
+import app.tekit.state.ProductRuntime
+import app.tekit.ui.dashboardUri
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.MihomoConfigStore
 import app.tekit.vpn.ProfileStore
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
-import app.tekit.dashboardUri
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference

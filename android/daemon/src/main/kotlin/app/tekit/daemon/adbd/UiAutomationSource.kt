@@ -13,7 +13,7 @@ import app.tekit.activation.ActivationStep
 import app.tekit.activation.EngineerModeAutomator
 import app.tekit.activation.RootSource
 import app.tekit.activation.UiNode
-import app.tekit.daemon.core.Release
+import app.tekit.daemon.core.deploy.Release
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException

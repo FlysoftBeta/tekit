@@ -6,11 +6,11 @@ import android.util.Log
 import app.tekit.activation.ActivationProgress
 import app.tekit.activation.ActivationStep
 import app.tekit.daemon.common.DaemonEnv
-import app.tekit.daemon.core.DeployStore
+import app.tekit.daemon.core.deploy.DeployStore
 import app.tekit.daemon.core.ProcessLock
-import app.tekit.daemon.core.StateFiles
+import app.tekit.daemon.core.deploy.StateFiles
 import app.tekit.daemon.core.SystemContext
-import app.tekit.daemon.core.UserUnlock
+import app.tekit.daemon.core.device.UserUnlock
 import app.tekit.protocol.DeployPhase
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode

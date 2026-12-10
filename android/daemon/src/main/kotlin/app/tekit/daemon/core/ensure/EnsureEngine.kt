@@ -2,7 +2,7 @@ package app.tekit.daemon.core.ensure
 
 import android.util.Log
 import app.tekit.daemon.core.SystemContext
-import app.tekit.daemon.core.UserUnlock
+import app.tekit.daemon.core.device.UserUnlock
 import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.describe

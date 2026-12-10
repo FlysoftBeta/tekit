@@ -1,6 +1,6 @@
 package app.tekit.daemon.helper
 
-import app.tekit.daemon.core.RootdProtocol
+import app.tekit.daemon.core.rootd.RootdProtocol
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmAppRow
 import app.tekit.protocol.RpcException

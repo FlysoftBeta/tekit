@@ -5,7 +5,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import app.tekit.ActionState
+import app.tekit.state.ActionState
 import app.tekit.R
 
 @Composable

@@ -1,6 +1,11 @@
 package app.tekit
 
 import android.app.Application
+import app.tekit.dock.DockController
+import app.tekit.install.SelfUpdate
+import app.tekit.state.ActivationMonitor
+import app.tekit.state.ProductRuntime
+import app.tekit.state.StartupCoordinator
 
 class TekitApplication : Application() {
     override fun onCreate() {

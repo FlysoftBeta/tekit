@@ -9,6 +9,7 @@ import android.os.Bundle
 import app.tekit.bridge.ISystemdService
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.Uids
+import app.tekit.state.SystemdConnection
 
 /**
  * teksystemd reverse-connects through this provider and hands over its binder. Only the system UID

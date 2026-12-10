@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import app.tekit.state.ActivationMonitor
+import app.tekit.state.StartupCoordinator
 
 /**
  * After a reboot the App is the only component that can bring the VPN (always-on) and the daemon

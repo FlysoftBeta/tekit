@@ -6,6 +6,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.tekit.dock.DockCard
+import app.tekit.dock.DockController
+import app.tekit.dock.launchPackage
+import app.tekit.ui.DockActions
+import app.tekit.ui.DockScreen
+import app.tekit.ui.LauncherApp
 import app.tekit.ui.TekitTheme
 
 /**
