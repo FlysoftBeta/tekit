@@ -2,7 +2,7 @@ package app.tekit.protocol
 
 /** Fixed rendezvous points shared by every process. */
 object Endpoints {
-    const val PROTOCOL_VERSION = 3
+    const val PROTOCOL_VERSION = 4
 
     const val APP_PACKAGE = "app.tekit"
     const val BRIDGE_AUTHORITY = "app.tekit.bridge"
@@ -10,6 +10,17 @@ object Endpoints {
     const val BRIDGE_EXTRA_BINDER = "binder"
 
     const val USER_ID = 0
+
+    /** Persistent state shared by the App and teksystemd lives on shared storage, below this directory. */
+    const val SDCARD_TEKIT_DIR = "/sdcard/tekit"
+    const val SDCARD_STATE_DIR = "$SDCARD_TEKIT_DIR/state"
+    const val SDCARD_DEPLOY_STATE_PATH = "$SDCARD_STATE_DIR/deploy.json"
+    const val SDCARD_UPDATE_STATE_PATH = "$SDCARD_STATE_DIR/update.json"
+    const val SDCARD_LOGS_DIR = "$SDCARD_TEKIT_DIR/logs"
+    const val SDCARD_INCOMING_DIR = "$SDCARD_TEKIT_DIR/incoming"
+
+    /** The APK of the running build, stashed before a self-update so the old build can be reinstalled. */
+    const val SDCARD_ROLLBACK_APK = "$SDCARD_TEKIT_DIR/rollback.apk"
 
     /** All deployed files live below this directory. */
     const val TEKIT_DIR = "/data/local/tmp/tekit"
@@ -152,6 +163,28 @@ object Endpoints {
     /** MDM cloud endpoint that carries the application list. */
     const val MDM_APP_LIST_PATH = "/mdm/dev/queryApplicationByConditionV7"
     const val MDM_APP_LIST_URL = "https://$NETWORK_HOST$MDM_APP_LIST_PATH"
+
+    /**
+     * The mdmservice application-list provider. Rows written through it land in mdmservice's own
+     * database; the keys below are the writable camelCase column names.
+     */
+    const val MDM_APP_INFO_AUTHORITY = "com.iflytek.mdmservice.provider.AppInfoProvider"
+    const val MDM_APP_INFO_URI = "content://$MDM_APP_INFO_AUTHORITY/policy"
+    const val MDM_APP_INFO_APP_ID = "appId"
+    const val MDM_APP_INFO_NAME = "name"
+    const val MDM_APP_INFO_ICON = "icon"
+    const val MDM_APP_INFO_PACKAGE_NAME = "packageName"
+    const val MDM_APP_INFO_DOWNLOAD_URL = "downloadUrl"
+    const val MDM_APP_INFO_TYPE = "type"
+    const val MDM_APP_INFO_SIZE = "size"
+    const val MDM_APP_INFO_VERSION_CODE = "versionCode"
+    const val MDM_APP_INFO_VERSION_NAME = "versionName"
+    const val MDM_APP_INFO_IS_LIMIT_VERSION = "isLimitVersion"
+    const val MDM_APP_INFO_APP_SIGNATURE = "appSignature"
+    const val MDM_APP_INFO_MD5 = "md5"
+    const val MDM_APP_INFO_INSTALL_TIME = "installTime"
+    const val MDM_APP_INFO_UNINSTALL_TIME = "uninstallTime"
+    const val MDM_APP_INFO_RATING = "rating"
 
     const val MDM_STORE_DB = "/data/user/0/$MDM_STORE_PACKAGE/databases/mdm_store.db"
     const val MDM_SERVICE_DB = "/data/user/0/$MDM_SERVICE_PACKAGE/databases/mdm_db"
