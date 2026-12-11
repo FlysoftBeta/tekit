@@ -23,7 +23,7 @@ internal class VpnActivateOpEnsurer(private val system: SystemContext) : Ensurer
     override suspend fun apply(desired: DevicePolicy) {
         val appUid = appUidOrNull() ?: return
         if (!observe(appUid)) {
-            system.allowAppOps(Endpoints.APP_PACKAGE, appUid, Endpoints.APP_OP_ACTIVATE_VPN)
+            system.setAppOpsMode(Endpoints.APP_PACKAGE, appUid, Endpoints.APP_OP_ACTIVATE_VPN, AppOpsManager.MODE_ALLOWED)
         }
     }
 

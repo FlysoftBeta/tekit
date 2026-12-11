@@ -12,3 +12,11 @@ internal fun appUidOrNull(): Int? = try {
     if (failure.code != ErrorCode.NOT_FOUND) throw failure
     null
 }
+
+/** Null only while the OEM mdmservice is not installed; any other failure reaches the caller. */
+internal fun mdmserviceUidOrNull(): Int? = try {
+    Framework.packageUid(Endpoints.MDM_SERVICE_PACKAGE, Endpoints.USER_ID)
+} catch (failure: RpcException) {
+    if (failure.code != ErrorCode.NOT_FOUND) throw failure
+    null
+}

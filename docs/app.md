@@ -160,7 +160,7 @@ Daemon 已连接时，方案是 `systemd.teardown` 的六步（按顺序）：
 | `uninstall_apps` | 卸载 `managedApps` 里的应用（未安装的跳过） | — |
 | `mdm_databases` | mdmservice 应用目录里删除这些包与 `app.tekit` 的行 | — |
 | `mdm_policy` | 移除 tekit 写入的 USB 调试策略覆盖；从 `install_whitelist` 去掉这些包与 `app.tekit` | — |
-| `system` | 恢复 Android 设置：移除无障碍服务、关闭 always-on lockdown 并清除 always-on 包（仅当它是 tekit）、取消隐藏 VPN 图标、清除 assistant（仅当它是 tekit）、恢复默认最小宽度、关闭 USB 调试、文件应用恢复默认状态、删除蓝牙策略覆盖、从 `persistent_app_white_list` 去掉 tekit 与 `alwaysRunApps` | — |
+| `system` | 恢复 Android 设置：移除无障碍服务、关闭 always-on lockdown 并清除 always-on 包（仅当它是 tekit）、取消隐藏 VPN 图标、清除 assistant（仅当它是 tekit）、恢复默认最小宽度、关闭 USB 调试、把 mdmservice 的 `ACTIVATE_VPN` app op 恢复默认、文件应用恢复默认状态、删除蓝牙策略覆盖、从 `persistent_app_white_list` 去掉 tekit 与 `alwaysRunApps` | — |
 | `daemon_data` | 删除 `/data/local/tmp/tekit` | rootd |
 | `uninstall_self` | 卸载 `app.tekit` | — |
 

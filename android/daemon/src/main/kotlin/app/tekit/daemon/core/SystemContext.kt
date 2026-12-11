@@ -34,8 +34,8 @@ internal class SystemContext private constructor(val context: Context) {
         }
     }
 
-    /** Grants one app op through the hidden `AppOpsManager.setMode` overloads. */
-    fun allowAppOps(packageName: String, uid: Int, operation: String) {
+    /** Sets one app op mode through the hidden `AppOpsManager.setMode` overloads. */
+    fun setAppOpsMode(packageName: String, uid: Int, operation: String, mode: Int) {
         val manager = appOpsManager()
         try {
             val stringVariant = AppOpsManager::class.java.methods.firstOrNull { method ->
@@ -45,7 +45,7 @@ internal class SystemContext private constructor(val context: Context) {
                     )
             }
             if (stringVariant != null) {
-                stringVariant.invoke(manager, operation, uid, packageName, AppOpsManager.MODE_ALLOWED)
+                stringVariant.invoke(manager, operation, uid, packageName, mode)
                 return
             }
             val op = AppOpsManager::class.java.getMethod("strOpToOp", String::class.java).invoke(null, operation) as Int
@@ -55,13 +55,13 @@ internal class SystemContext private constructor(val context: Context) {
                         arrayOf(Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, String::class.java, Int::class.javaPrimitiveType),
                     )
             } ?: throw RpcException(ErrorCode.INTERNAL, "AppOpsManager.setMode is unavailable")
-            intVariant.invoke(manager, op, uid, packageName, AppOpsManager.MODE_ALLOWED)
+            intVariant.invoke(manager, op, uid, packageName, mode)
         } catch (failure: InvocationTargetException) {
-            throw reflectFailure("could not allow app op $operation", failure.targetException)
+            throw reflectFailure("could not set app op $operation to $mode", failure.targetException)
         } catch (failure: SecurityException) {
-            throw RpcException(ErrorCode.PERMISSION_DENIED, "could not allow app op $operation", failure)
+            throw RpcException(ErrorCode.PERMISSION_DENIED, "could not set app op $operation to $mode", failure)
         } catch (failure: ReflectiveOperationException) {
-            throw RpcException(ErrorCode.INTERNAL, "could not allow app op $operation: ${failure.describe()}", failure)
+            throw RpcException(ErrorCode.INTERNAL, "could not set app op $operation to $mode: ${failure.describe()}", failure)
         }
     }
 
