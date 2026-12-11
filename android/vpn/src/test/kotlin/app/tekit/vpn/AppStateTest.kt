@@ -3,6 +3,7 @@ package app.tekit.vpn
 import app.tekit.protocol.AppConfig
 import app.tekit.protocol.LocalPolicyRoutes
 import app.tekit.protocol.LogCollectConfig
+import app.tekit.protocol.LogKeywordPreset
 import app.tekit.protocol.StoredRecord
 import app.tekit.protocol.WireJson
 import org.junit.Assert.assertEquals
@@ -256,6 +257,44 @@ class AppStateTest {
     @Test
     fun `a version 12 record without a config only changes its version`() {
         val original = """{"version":12,"config":null,"managedApps":[],"appListBlocklist":[],"mdmScope":[],""" +
+            """"displayBaseDensity":null,"installClaims":[]}"""
+        val stored = AppState.FORMAT.decode(original)
+        stored as StoredRecord.Upgraded
+        assertEquals(AppState(), stored.value)
+    }
+
+    @Test
+    fun `a version 13 record blocks the VPN consent dialog by default`() {
+        val original = """{"version":13,"config":{"blockTelemetry":true,"useLocalPolicy":true,"usbDebugging":true,""" +
+            """"allowDocumentsUi":true,"allowBluetooth":false,"alwaysRunApps":[],"autoActivation":true,""" +
+            """"findProcess":false,"logCollect":{"enabled":true,"bootTrigger":false,"keywords":["boom"],""" +
+            """"presets":["CRASH"],"postTriggerSeconds":30,"retentionDays":7}},"managedApps":[],""" +
+            """"appListBlocklist":[],"mdmScope":[],"displayBaseDensity":null,"installClaims":[]}"""
+        val stored = AppState.FORMAT.decode(original)
+        stored as StoredRecord.Upgraded
+        assertEquals(13, stored.from)
+        val logCollect = LogCollectConfig(
+            enabled = true,
+            keywords = listOf("boom"),
+            presets = listOf(LogKeywordPreset.CRASH),
+            postTriggerSeconds = 30,
+        )
+        assertEquals(
+            AppState(
+                config = AppConfig(
+                    usbDebugging = true,
+                    allowDocumentsUi = true,
+                    blockVpnConsent = true,
+                    logCollect = logCollect,
+                ),
+            ),
+            stored.value,
+        )
+    }
+
+    @Test
+    fun `a version 13 record without a config only changes its version`() {
+        val original = """{"version":13,"config":null,"managedApps":[],"appListBlocklist":[],"mdmScope":[],""" +
             """"displayBaseDensity":null,"installClaims":[]}"""
         val stored = AppState.FORMAT.decode(original)
         stored as StoredRecord.Upgraded

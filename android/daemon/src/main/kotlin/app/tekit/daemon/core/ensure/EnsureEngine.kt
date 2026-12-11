@@ -44,13 +44,13 @@ internal class EnsureEngine(
     private val accessibility = AccessibilityEnsurer(system)
     private val activateVpn = VpnActivateOpEnsurer(system)
     private val alwaysOn = AlwaysOnVpnEnsurer(system)
-    private val mdmserviceVpn = MdmserviceVpnOpEnsurer(system)
+    private val vpnExclusive = VpnExclusiveEnsurer(system)
     private val usb = UsbDebuggingEnsurer()
     private val ensurers: List<Ensurer> = listOf(
         accessibility,
         activateVpn,
         alwaysOn,
-        mdmserviceVpn,
+        vpnExclusive,
         VpnIconEnsurer(system),
         AssistantEnsurer(system),
         usb,

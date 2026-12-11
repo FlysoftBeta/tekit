@@ -51,7 +51,7 @@ data class AppState(
     val installClaims: List<InstallClaim> = emptyList(),
 ) {
     companion object {
-        const val VERSION = 13
+        const val VERSION = 14
 
         /** `files/app-state.json`; versioned by the rules in `docs/upgrade.md`. */
         val FORMAT = RecordFormat(
@@ -112,6 +112,7 @@ data class AppState(
                 10 to ::deviceCapabilities,
                 11 to ::logCollect,
                 12 to ::logPresets,
+                13 to ::blockVpnConsent,
             ),
         )
 
@@ -166,6 +167,17 @@ data class AppState(
                 old + ("config" to JsonObject(config - "allowStatusBarExpand" + ("logCollect" to updated)))
             }
             return JsonObject(upgraded + ("version" to JsonPrimitive(13)))
+        }
+
+        /** Version 14 adds the VPN consent dialog switch, blocking it by default. */
+        private fun blockVpnConsent(old: JsonObject): JsonObject {
+            val config = old["config"] as? JsonObject
+            val upgraded = if (config == null) {
+                old
+            } else {
+                old + ("config" to JsonObject(config + ("blockVpnConsent" to JsonPrimitive(true))))
+            }
+            return JsonObject(upgraded + ("version" to JsonPrimitive(14)))
         }
 
         private val LOCAL_POLICY_ROUTES = listOf("teaManage", "userStrategy", "devStrategy", "wobSite", "appSite")

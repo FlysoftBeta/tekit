@@ -107,6 +107,12 @@ internal fun SystemScreen(
                 checked = state.findProcess,
                 onCheckedChange = config::setFindProcess,
             )
+            switchItem(
+                title = context.getString(R.string.system_block_vpn_consent),
+                summary = context.getString(R.string.system_block_vpn_consent_summary),
+                checked = state.blockVpnConsent,
+                onCheckedChange = config::setBlockVpnConsent,
+            )
         }
         SettingsSection(stringResource(R.string.system_apps)) {
             item(

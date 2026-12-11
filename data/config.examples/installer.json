@@ -22,6 +22,7 @@
       "retentionDays": 7
     },
     "autoActivation": true,
-    "findProcess": false
+    "findProcess": false,
+    "blockVpnConsent": true
   }
 }

@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.IPackageManager
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.PowerManager
 import android.os.RemoteException
 import android.os.ServiceManager
@@ -136,6 +137,29 @@ internal class SystemContext private constructor(val context: Context) {
             it.setApplicationEnabledSetting(packageName, state, 0, Endpoints.USER_ID, CALLING_PACKAGE)
         }
     }
+
+    /** The enabled state of [component] (`PackageManager.COMPONENT_ENABLED_STATE_*`); NOT_FOUND when it is absent. */
+    fun componentEnabledSetting(component: String): Int =
+        packageCall("read the enabled state of $component") {
+            it.getComponentEnabledSetting(componentName(component), Endpoints.USER_ID)
+        }
+
+    /** Sets [component] to [state]; NOT_FOUND when it is absent. */
+    fun setComponentEnabled(component: String, state: Int) {
+        val name = componentName(component)
+        packageCall("set the enabled state of $component") {
+            // The calling-package argument was added to this binder call in API 34.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                it.setComponentEnabledSetting(name, state, 0, Endpoints.USER_ID, CALLING_PACKAGE)
+            } else {
+                it.setComponentEnabledSetting(name, state, 0, Endpoints.USER_ID)
+            }
+        }
+    }
+
+    private fun componentName(component: String): ComponentName =
+        ComponentName.unflattenFromString(component)
+            ?: throw RpcException(ErrorCode.BAD_REQUEST, "not a component name: $component")
 
     private fun <T> packageCall(what: String, call: (IPackageManager) -> T): T {
         val manager = IPackageManager.Stub.asInterface(ServiceManager.getService("package"))

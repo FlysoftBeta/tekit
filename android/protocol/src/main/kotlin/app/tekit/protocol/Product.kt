@@ -288,6 +288,8 @@ data class DevicePolicy(
     val usbDebugging: Boolean = false,
     val allowDocumentsUi: Boolean = false,
     val allowBluetooth: Boolean = false,
+    /** Disables the system VPN consent dialog (`VpnDialogs.ConfirmDialog`); on by default. */
+    val blockVpnConsent: Boolean = true,
     /** Packages kept in `Settings.Global` `persistent_app_white_list` alongside the App itself. */
     val alwaysRunApps: List<String> = emptyList(),
     /** The log collector's settings; teksystemd keeps them in memory only. */
@@ -322,6 +324,8 @@ data class AppConfig(
      * `find-process-mode: off`.
      */
     val findProcess: Boolean = false,
+    /** Disables the system VPN consent dialog (`VpnDialogs.ConfirmDialog`), so only tekit can start a VPN. */
+    val blockVpnConsent: Boolean = true,
     /** Continuous logcat/dmesg capture by teksystemd and what triggers a saved log item. */
     val logCollect: LogCollectConfig = LogCollectConfig(),
 )

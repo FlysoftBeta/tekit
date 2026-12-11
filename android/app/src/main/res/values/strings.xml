@@ -314,6 +314,8 @@
     <string name="managed_apps_loading">正在读取应用列表</string>
     <string name="system_find_process">获取请求来源</string>
     <string name="system_find_process_summary">查询每个连接所属的应用，供 PROCESS-NAME 规则使用；开启会增加开销</string>
+    <string name="system_block_vpn_consent">禁用 VPN 授权对话框</string>
+    <string name="system_block_vpn_consent_summary">阻止其他应用弹出系统 VPN 授权对话框，只有 tekit 能启动 VPN</string>
     <string name="system_update_and_uninstall">更新与卸载</string>
     <string name="system_version">当前版本</string>
     <string name="system_version_value">%1$s（%2$d）</string>

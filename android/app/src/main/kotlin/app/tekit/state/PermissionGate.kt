@@ -2,6 +2,7 @@ package app.tekit.state
 
 import android.app.AppOpsManager
 import android.app.Application
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.os.Process
@@ -256,7 +257,7 @@ internal fun SettingsSectionScope.permissionRows(context: Context, snapshot: Per
         title = context.getString(R.string.gate_activate_vpn),
         detail = context.getString(R.string.gate_activate_vpn_hint),
         ok = snapshot?.activateVpn,
-        onSettings = { open(PermissionChecks.vpnConsent(context) ?: PermissionChecks.vpnSettings()) },
+        onSettings = { openVpnSettings(context, open) },
     )
     permissionRow(
         title = context.getString(R.string.gate_always_on),
@@ -270,6 +271,23 @@ internal fun SettingsSectionScope.permissionRows(context: Context, snapshot: Per
         ok = snapshot?.lockdown,
         onSettings = { open(PermissionChecks.vpnSettings()) },
     )
+}
+
+/**
+ * Opens the system VPN consent dialog; when it is disabled (the App's default policy) the system
+ * VPN settings screen stands in for it.
+ */
+private fun openVpnSettings(context: Context, open: (Intent?) -> Unit) {
+    val consent = PermissionChecks.vpnConsent(context)
+    if (consent == null) {
+        open(PermissionChecks.vpnSettings())
+        return
+    }
+    try {
+        open(consent)
+    } catch (failure: ActivityNotFoundException) {
+        open(PermissionChecks.vpnSettings())
+    }
 }
 
 private fun SettingsSectionScope.permissionRow(title: String, detail: String, ok: Boolean?, onSettings: () -> Unit) =

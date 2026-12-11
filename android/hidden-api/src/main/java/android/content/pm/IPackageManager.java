@@ -1,5 +1,6 @@
 package android.content.pm;
 
+import android.content.ComponentName;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.IInterface;
@@ -22,6 +23,14 @@ public interface IPackageManager extends IInterface {
             String callingPackage) throws RemoteException;
 
     int getApplicationEnabledSetting(String packageName, int userId) throws RemoteException;
+
+    void setComponentEnabledSetting(ComponentName componentName, int newState, int flags, int userId)
+            throws RemoteException;
+
+    void setComponentEnabledSetting(ComponentName componentName, int newState, int flags, int userId,
+            String callingPackage) throws RemoteException;
+
+    int getComponentEnabledSetting(ComponentName componentName, int userId) throws RemoteException;
 
     IPackageInstaller getPackageInstaller() throws RemoteException;
 

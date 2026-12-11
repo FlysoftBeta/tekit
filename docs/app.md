@@ -123,6 +123,7 @@ tekit 安装的 App 和 tekit 自身不出现在 OEM 桌面：
 
 - **网络**
   - “获取请求来源”开关：保存为 `AppConfig.findProcess`（默认 `false`）。开启后 mihomo 的 PROCESS-NAME 规则能按应用匹配；关闭时内核以 `find-process-mode: off` 运行，不查询连接所属应用。切换后若 VPN 在运行，自动触发一次内核重载。实现见 [网络页](proxy.md#请求来源)。
+  - “禁用 VPN 授权对话框”开关：保存为 `AppConfig.blockVpnConsent`（默认 `true`），经 `systemd.setPolicy` 推送。开启时 teksystemd 禁用系统 VPN 授权对话框 `com.android.vpndialogs/.ConfirmDialog`，其他应用无法弹出 VPN 授权请求；关闭时把该组件恢复为默认状态。
 - **应用**
   - “受管理的应用”（说明：将应用强行移入或移除 tekit 应用列表）：打开详情页，列出已安装的非系统应用与已受管理的应用（不含 tekit 自身），受管理的排在前面。勾选经 `ManagedApps.setManaged` 串行执行：移入时加入 `managedApps` 与 `mdmScope`，移除时从 `managedApps`、`mdmScope` 与 `installClaims` 删除；不写、不删 OEM MDM 行，行由启动 reconcile 按新的归属处理。用于跨大版本升级或 tekit 状态损坏后，让应用列表与设备实际重新一致。
   - “始终运行的应用”（说明：让所选应用常驻后台，不被系统清理）：打开详情页，列出已安装的受管理应用，勾选保存为 `AppConfig.alwaysRunApps`；只有受管理的应用可选。应用被卸载或移出受管理集合时，`ManagedApps` 在同一次状态更新里把它从 `alwaysRunApps` 删除。变化经 `systemd.setPolicy` 推送，由 teksystemd 写入 `persistent_app_white_list`（tekit 自身始终在列表中）。
@@ -160,7 +161,7 @@ Daemon 已连接时，方案是 `systemd.teardown` 的六步（按顺序）：
 | `uninstall_apps` | 卸载 `managedApps` 里的应用（未安装的跳过） | — |
 | `mdm_databases` | mdmservice 应用目录里删除这些包与 `app.tekit` 的行 | — |
 | `mdm_policy` | 移除 tekit 写入的 USB 调试策略覆盖；从 `install_whitelist` 去掉这些包与 `app.tekit` | — |
-| `system` | 恢复 Android 设置：移除无障碍服务、关闭 always-on lockdown 并清除 always-on 包（仅当它是 tekit）、取消隐藏 VPN 图标、清除 assistant（仅当它是 tekit）、恢复默认最小宽度、关闭 USB 调试、把 mdmservice 的 `ACTIVATE_VPN` app op 恢复默认、文件应用恢复默认状态、删除蓝牙策略覆盖、从 `persistent_app_white_list` 去掉 tekit 与 `alwaysRunApps` | — |
+| `system` | 恢复 Android 设置：移除无障碍服务、关闭 always-on lockdown 并清除 always-on 包（仅当它是 tekit）、取消隐藏 VPN 图标、清除 assistant（仅当它是 tekit）、恢复默认最小宽度、关闭 USB 调试、把 mdmservice 的 `ACTIVATE_VPN` app op 恢复默认、重新启用 VPN 授权对话框、文件应用恢复默认状态、删除蓝牙策略覆盖、从 `persistent_app_white_list` 去掉 tekit 与 `alwaysRunApps` | — |
 | `daemon_data` | 删除 `/data/local/tmp/tekit` | rootd |
 | `uninstall_self` | 卸载 `app.tekit` | — |
 
@@ -180,10 +181,10 @@ Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载
 
 ## 配置与状态
 
-- 唯一状态文件：device-protected `files/app-state.json`，严格 JSON，version=12：
+- 唯一状态文件：device-protected `files/app-state.json`，严格 JSON，version=14：
   ```json
   {
-    "version": 12,
+    "version": 14,
     "config": {
       "blockTelemetry": true,
       "useLocalPolicy": true,
@@ -200,6 +201,7 @@ Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载
       "alwaysRunApps": ["com.example.app"],
       "autoActivation": true,
       "findProcess": false,
+      "blockVpnConsent": true,
       "logCollect": {
         "enabled": false,
         "bootTrigger": false,
@@ -223,6 +225,7 @@ Daemon 未连接时，Daemon 的六步全部置灰，方案只有“手动卸载
 - `config.logCollect` 是日志收集设置（`LogCollectConfig`，默认关闭、无关键词、无预置项、不延长、保留 7 天）；version 12 升级时补默认值，version 13 补 `presets: []`。teksystemd 不保存它，只在内存里使用 App 推送的副本。
 - `config.autoActivation` 是“允许自动激活”，version 6 升级时补 `true`。
 - `config.findProcess` 是“获取请求来源”，version 7 升级时补 `false`。
+- `config.blockVpnConsent` 是“禁用 VPN 授权对话框”，version 14 升级时补 `true`；开启时 `VpnExclusiveEnsurer` 禁用 `com.android.vpndialogs/.ConfirmDialog`，关闭时恢复默认状态。
 - `config.blockTelemetry`、`config.useLocalPolicy` 与 `config.localPolicy` 是“屏蔽遥测”“使用本地策略”及其 5 个子开关，默认都是 `true`；version 10 升级由旧的 `config.mocks` 换算（见 [升级与迁移契约](upgrade.md)）。其余被拦截的接口（隐藏应用、拒绝应用列表查询、本地管理的验证码接口）不是配置，由 `protocol.MockGroup` 决定。
 - `appListBlocklist` 是应用列表黑名单：这些包的同步变更在确认对话框里默认不勾选、排在最后；只在“管理黑名单”里修改。version 1 升级时补空数组。
 - `mdmScope` 是 tekit 在 OEM MDM 应用目录拥有（或正在安装）行的包名集合，是 `managedApps` 的超集：安装前先写入、改库后崩溃时由启动 reconcile 据它清理未交付的行，卸载后移除；稳态下等于 `managedApps`。不含 `app.tekit`（self 行单独断言、永不删除）。version 2 升级时补空数组。详见 [MDM](mdm.md#scope-与三种写入)。

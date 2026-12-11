@@ -56,6 +56,7 @@ internal data class ConfigUiState(
     val alwaysRunApps: List<String> = emptyList(),
     val autoActivation: Boolean = true,
     val findProcess: Boolean = false,
+    val blockVpnConsent: Boolean = true,
     val logCollect: LogCollectConfig = LogCollectConfig(),
     /** A change is not persisted yet; blocks reloading the configuration under the user's edits. */
     val dirty: Boolean = false,
@@ -97,6 +98,7 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
             alwaysRunApps = config?.alwaysRunApps ?: defaults.alwaysRunApps,
             autoActivation = config?.autoActivation ?: defaults.autoActivation,
             findProcess = config?.findProcess ?: defaults.findProcess,
+            blockVpnConsent = config?.blockVpnConsent ?: defaults.blockVpnConsent,
             logCollect = config?.logCollect ?: defaults.logCollect,
         )
     }
@@ -174,6 +176,14 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
         scheduleSave()
     }
 
+    fun setBlockVpnConsent(enabled: Boolean) {
+        mutableState.update { state ->
+            if (state.blockVpnConsent == enabled) return@update state
+            state.copy(blockVpnConsent = enabled, dirty = true, action = ActionState.Idle)
+        }
+        scheduleSave()
+    }
+
     fun setLogEnabled(enabled: Boolean) = editLogCollect { it.copy(enabled = enabled) }
 
     fun setLogBootTrigger(enabled: Boolean) = editLogCollect { it.copy(bootTrigger = enabled) }
@@ -236,6 +246,7 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
                         alwaysRunApps = alwaysRun,
                         autoActivation = snapshot.autoActivation,
                         findProcess = snapshot.findProcess,
+                        blockVpnConsent = snapshot.blockVpnConsent,
                         logCollect = snapshot.logCollect,
                     ),
                 )
@@ -255,6 +266,7 @@ internal class ConfigViewModel(application: Application) : AndroidViewModel(appl
                     current.alwaysRunApps == snapshot.alwaysRunApps &&
                     current.autoActivation == snapshot.autoActivation &&
                     current.findProcess == snapshot.findProcess &&
+                    current.blockVpnConsent == snapshot.blockVpnConsent &&
                     current.logCollect == snapshot.logCollect
                 if (unchanged) {
                     current.copy(dirty = false, action = ActionState.Idle, alwaysRunApps = written.alwaysRunApps)

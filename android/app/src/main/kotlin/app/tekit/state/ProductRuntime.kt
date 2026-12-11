@@ -147,6 +147,7 @@ object ProductRuntime {
         usbDebugging = config.usbDebugging,
         allowDocumentsUi = config.allowDocumentsUi,
         allowBluetooth = config.allowBluetooth,
+        blockVpnConsent = config.blockVpnConsent,
         alwaysRunApps = config.alwaysRunApps,
         logCollect = config.logCollect,
     )

@@ -236,5 +236,10 @@ object Endpoints {
     const val DOCUMENTS_UI_PACKAGE = "com.android.documentsui"
 
     const val APP_OP_ACTIVATE_VPN = "android:activate_vpn"
+
+    /** The system VPN consent activity (`VpnService.prepare` returns an Intent to it). */
+    const val VPNDIALOGS_PACKAGE = "com.android.vpndialogs"
+    const val VPNDIALOGS_CONFIRM_DIALOG = "$VPNDIALOGS_PACKAGE/.ConfirmDialog"
+
     const val ASSISTANT_COMPONENT = "$APP_PACKAGE/$APP_PACKAGE.AssistantActivity"
 }

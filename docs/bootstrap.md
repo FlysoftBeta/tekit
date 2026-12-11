@@ -29,7 +29,8 @@ installer 只读 `data/config/installer.json`：
     "localPolicy": { "teaManage": true, "userStrategy": true },
     "allowBluetooth": false,
     "alwaysRunApps": [],
-    "findProcess": false
+    "findProcess": false,
+    "blockVpnConsent": true
   }
 }
 ```
