@@ -5,6 +5,11 @@ android/build/
 android/local.properties
 android/.idea/
 android/.kotlin/
+ng/.gradle/
+ng/**/build/
+ng/build/
+ng/local.properties
+ng/.kotlin/
 *.iml
 android/**/.cxx/
 server-data/
