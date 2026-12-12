@@ -2,14 +2,19 @@ package app.tekit
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
 
 /**
  * Companion App entry point. The App is deliberately small: it enables the accessibility service,
@@ -19,6 +24,12 @@ import org.json.JSONObject
 class MainActivity : Activity() {
     private lateinit var status: TextView
     private var autoAttempted = false
+
+    @Volatile
+    private var lastUpdateResult = ""
+
+    @Volatile
+    private var lastLog = ""
 
     private val render = { renderStatus() }
 
@@ -55,6 +66,34 @@ class MainActivity : Activity() {
             text = "打开无障碍设置"
             setOnClickListener {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        })
+        root.addView(Button(this).apply {
+            text = "安装更新 APK"
+            setOnClickListener { pickUpdate() }
+        })
+        root.addView(Button(this).apply {
+            text = "抓取日志"
+            setOnClickListener {
+                DaemonRegistry.callAsync("log.snapshot", "{}") { frame ->
+                    lastLog = frame.take(8_000)
+                    renderStatus()
+                }
+            }
+        })
+        root.addView(Button(this).apply {
+            text = "清理 tekit 设置"
+            setOnClickListener {
+                android.app.AlertDialog.Builder(this@MainActivity)
+                    .setMessage("移除 tekit 写入的设置、MDM 行与白名单？")
+                    .setPositiveButton("清理") { _, _ ->
+                        DaemonRegistry.callAsync("teardown", "{}") { frame ->
+                            Toast.makeText(this@MainActivity, frame, Toast.LENGTH_LONG).show()
+                            renderStatus()
+                        }
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
             }
         })
         root.addView(TextView(this).apply {
@@ -98,6 +137,71 @@ class MainActivity : Activity() {
         ActivationController.activate(this)
     }
 
+    private fun pickUpdate() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/vnd.android.package-archive"
+        }
+        startActivityForResult(intent, REQUEST_UPDATE)
+    }
+
+    @Deprecated("The platform still has no non-AndroidX result API in this minimal App.")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_UPDATE || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        Thread({ installUpdate(uri) }, "app-update").start()
+    }
+
+    private fun installUpdate(uri: Uri) {
+        val apk = File(cacheDir, "update.apk")
+        try {
+            contentResolver.openInputStream(uri)?.use { input ->
+                apk.outputStream().use { output -> input.copyTo(output) }
+            } ?: throw IllegalStateException("cannot open the selected APK")
+            @Suppress("DEPRECATION")
+            val info = packageManager.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNATURES)
+                ?: throw IllegalArgumentException("selected file is not an APK")
+            if (info.packageName != packageName) {
+                throw IllegalArgumentException("selected APK is ${info.packageName}, not $packageName")
+            }
+            @Suppress("DEPRECATION")
+            val versionCode = info.versionCode
+            @Suppress("DEPRECATION")
+            val versionName = info.versionName ?: versionCode.toString()
+            @Suppress("DEPRECATION")
+            val signature = info.signatures?.firstOrNull()?.toByteArray()?.md5Hex().orEmpty()
+            val md5 = apk.md5Hex()
+            val metadata = JSONObject().apply {
+                put("packageName", packageName)
+                put("versionCode", versionCode)
+                put("versionName", versionName)
+                put("size", apk.length())
+                put("md5", md5)
+                put("signature", signature)
+            }.toString()
+            val descriptor = contentResolver.openFileDescriptor(uri, "r")
+                ?: throw IllegalStateException("cannot reopen the selected APK")
+            try {
+                DaemonRegistry.installApk(descriptor, metadata) { frame ->
+                    lastUpdateResult = frame
+                    Toast.makeText(this, "更新安装结果：$frame", Toast.LENGTH_LONG).show()
+                    renderStatus()
+                }
+            } finally {
+                descriptor.close()
+            }
+        } catch (failure: Exception) {
+            lastUpdateResult = failure.message ?: failure.javaClass.simpleName
+            runOnUiThread {
+                Toast.makeText(this, lastUpdateResult, Toast.LENGTH_LONG).show()
+                renderStatus()
+            }
+        } finally {
+            apk.delete()
+        }
+    }
+
     private fun renderStatus() {
         val enabled = accessibilityEnabled()
         val daemon = DaemonRegistry.service() != null
@@ -108,6 +212,12 @@ class MainActivity : Activity() {
             val statusFrame = DaemonRegistry.lastStatus
             if (statusFrame.isNotBlank()) {
                 append('\n').append(describeDaemon(statusFrame))
+            }
+            if (lastUpdateResult.isNotBlank()) {
+                append('\n').append("更新：").append(lastUpdateResult)
+            }
+            if (lastLog.isNotBlank()) {
+                append('\n').append(lastLog)
             }
         }.also { status.text = it }
     }
@@ -154,4 +264,25 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
+
+    private fun File.md5Hex(): String = MessageDigest.getInstance("MD5").run {
+        inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                update(buffer, 0, read)
+            }
+        }
+        digest().toHex()
+    }
+
+    private fun ByteArray.md5Hex(): String =
+        MessageDigest.getInstance("MD5").digest(this).toHex()
+
+    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+    private companion object {
+        const val REQUEST_UPDATE = 1001
+    }
 }

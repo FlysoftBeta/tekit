@@ -66,6 +66,41 @@ internal object SettingsStore {
         putGlobal(PERSISTENT_APPS, updated)
     }
 
+    @Synchronized
+    fun ensureSecureComponent(key: String, component: String) {
+        val current = secure(key)
+        val updated = ListCodec.addDelimited(current, component, ':', wrapped = false) ?: return
+        putSecure(key, updated)
+    }
+
+    @Synchronized
+    fun removeSecureComponent(key: String, component: String) {
+        val current = secure(key) ?: return
+        val updated = ListCodec.removeDelimited(current, listOf(component), ':', wrapped = false) ?: return
+        putSecure(key, updated)
+    }
+
+    @Synchronized
+    fun ensureSecureCommaValue(key: String, value: String, defaults: String? = null) {
+        val current = secure(key) ?: defaults
+        val updated = ListCodec.addDelimited(current, value, ',', wrapped = false) ?: return
+        putSecure(key, updated)
+    }
+
+    @Synchronized
+    fun removeSecureCommaValue(key: String, value: String) {
+        val current = secure(key) ?: return
+        val updated = ListCodec.removeDelimited(current, listOf(value), ',', wrapped = false) ?: return
+        putSecure(key, updated)
+    }
+
     const val INSTALL_WHITELIST = "install_whitelist"
     const val PERSISTENT_APPS = "persistent_app_white_list"
+    const val ACCESSIBILITY_SERVICES = "enabled_accessibility_services"
+    const val ACCESSIBILITY_ENABLED = "accessibility_enabled"
+    const val ICON_BLACKLIST = "icon_blacklist"
+    const val ALWAYS_ON_VPN_APP = "always_on_vpn_app"
+    const val ALWAYS_ON_VPN_LOCKDOWN = "always_on_vpn_lockdown"
+    const val ASSISTANT = "assistant"
+    const val ADB_ENABLED = "adb_enabled"
 }

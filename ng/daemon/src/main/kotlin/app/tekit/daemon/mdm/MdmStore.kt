@@ -13,6 +13,10 @@ import app.tekit.daemon.core.ProviderClient.Args
 internal object MdmStore {
     const val AUTHORITY = "com.iflytek.mdmservice.provider.AppInfoProvider"
     const val URI = "content://$AUTHORITY/policy"
+    const val HELPER_AUTHORITY = "com.iflytek.mdmservice.provider.PolicyHelperProvider"
+    const val HELPER_URI = "content://$HELPER_AUTHORITY/policy"
+    const val USB_DEVICE_POLICY = "{3:1,19:1}"
+    const val BLUETOOTH_DEVICE_POLICY = "{2:1}"
 
     data class Row(
         val appId: Long,
@@ -70,6 +74,58 @@ internal object MdmStore {
                 Uri.parse(URI),
                 "delete",
                 Args(selection = "PACKAGE_NAME=?", selectionArgs = arrayOf(packageName)),
+            )
+        }
+    }
+
+    @Synchronized
+    fun queryPackages(): Set<String> {
+        val result = mutableSetOf<String>()
+        ProviderClient.withProvider(AUTHORITY) { provider ->
+            val cursor = ProviderClient.invoke(
+                provider,
+                Uri.parse(URI),
+                "query",
+                Args(projection = arrayOf("PACKAGE_NAME")),
+            ) as? android.database.Cursor ?: return@withProvider
+            cursor.use {
+                val index = it.getColumnIndex("PACKAGE_NAME")
+                if (index < 0) return@use
+                while (it.moveToNext()) {
+                    it.getString(index)?.takeIf { name -> name.isNotBlank() }?.let(result::add)
+                }
+            }
+        }
+        return result
+    }
+
+    @Synchronized
+    fun ensureHelperPolicy(device: String) {
+        val values = ContentValues().apply {
+            put("device", device)
+            put("type", 1)
+        }
+        ProviderClient.withProvider(HELPER_AUTHORITY) { provider ->
+            val updated = ProviderClient.invoke(
+                provider,
+                Uri.parse(HELPER_URI),
+                "update",
+                Args(values = values, selection = "DEVICE=?", selectionArgs = arrayOf(device)),
+            ) as? Int ?: 0
+            if (updated == 0) {
+                ProviderClient.invoke(provider, Uri.parse(HELPER_URI), "insert", Args(values = values))
+            }
+        }
+    }
+
+    @Synchronized
+    fun removeHelperPolicy(device: String) {
+        ProviderClient.withProvider(HELPER_AUTHORITY) { provider ->
+            ProviderClient.invoke(
+                provider,
+                Uri.parse(HELPER_URI),
+                "delete",
+                Args(selection = "DEVICE=?", selectionArgs = arrayOf(device)),
             )
         }
     }

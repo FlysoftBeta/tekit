@@ -4,6 +4,7 @@ import android.app.ContentProviderHolder
 import android.app.IActivityManager
 import android.content.ContentValues
 import android.content.IContentProvider
+import android.content.res.AssetFileDescriptor
 import android.net.Uri
 import android.os.Binder
 import android.os.Build
@@ -100,6 +101,25 @@ internal object ProviderClient {
             provider.call(CALLING_PACKAGE, authority, method, arg, extras)
         } catch (failure: NoSuchMethodError) {
             provider.call(CALLING_PACKAGE, method, arg, extras)
+        }
+    }
+
+    fun openAsset(provider: IContentProvider, uri: Uri): AssetFileDescriptor {
+        val method = provider.javaClass.methods.firstOrNull {
+            it.name == "openAssetFile" && it.parameterTypes.size == 4 &&
+                (it.parameterTypes[0] == String::class.java ||
+                    it.parameterTypes[0].name == "android.content.AttributionSource")
+        } ?: throw IllegalStateException("openAssetFile is unavailable")
+        val caller = if (method.parameterTypes[0] == String::class.java) {
+            CALLING_PACKAGE
+        } else {
+            attributionSource(CALLING_PACKAGE)
+        }
+        return try {
+            method.invoke(provider, caller, uri, "r", null) as? AssetFileDescriptor
+                ?: throw IllegalStateException("asset is empty: $uri")
+        } catch (failure: InvocationTargetException) {
+            throw failure.targetException ?: failure
         }
     }
 

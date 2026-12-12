@@ -3,7 +3,9 @@ package app.tekit
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.util.Log
+import app.tekit.bridge.IDaemonCallback
 import app.tekit.bridge.IDaemonService
 import java.util.concurrent.CopyOnWriteArraySet
 
@@ -65,6 +67,36 @@ object DaemonRegistry {
             lastStatus = frame
             main.post { onResult?.invoke(frame) }
         }, "app-status").start()
+    }
+
+    fun callAsync(method: String, paramsJson: String, onResult: (String) -> Unit) {
+        val current = service
+        if (current == null) {
+            onResult("""{"ok":false,"message":"daemon 未连接"}""")
+            return
+        }
+        val callback = object : IDaemonCallback.Stub() {
+            override fun onFrame(frame: String?) {
+                val text = frame.orEmpty()
+                main.post { onResult(text) }
+            }
+        }
+        current.callAsync(method, paramsJson, callback)
+    }
+
+    fun installApk(fd: ParcelFileDescriptor, metadataJson: String, onResult: (String) -> Unit) {
+        val current = service
+        if (current == null) {
+            onResult("""{"ok":false,"message":"daemon 未连接"}""")
+            return
+        }
+        val callback = object : IDaemonCallback.Stub() {
+            override fun onFrame(frame: String?) {
+                val text = frame.orEmpty()
+                main.post { onResult(text) }
+            }
+        }
+        current.installApk(fd, metadataJson, callback)
     }
 
     fun notifyListeners() {

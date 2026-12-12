@@ -11,8 +11,10 @@ import android.content.pm.PackageManager
 import android.content.pm.VersionedPackage
 import android.os.Bundle
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.util.Log
 import java.io.File
+import java.io.FileInputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.TimeUnit
@@ -60,6 +62,39 @@ internal class Installer(
         receiver.awaitSuccess(packageName, timeoutMs)
         confirmInstalled(packageName, targetVersion)
         Log.i(TAG, "installed $packageName $targetVersion from ${apks.map { it.path }}")
+    }
+
+    /** Streams one APK from a file descriptor, used by the App's update picker. */
+    fun installFromFd(
+        apk: ParcelFileDescriptor,
+        packageName: String,
+        targetVersion: Int,
+        timeoutMs: Long,
+    ) {
+        val size = apk.statSize.coerceAtLeast(0L)
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+            setAppPackageName(packageName)
+            setSize(size)
+        }
+        allowReplaceAndDowngrade(params)
+        val sessionId = packageInstaller.createSession(params, INSTALLER_PACKAGE, USER_ID)
+        val raw = packageInstaller.openSession(sessionId)
+            ?: throw IllegalStateException("install session $sessionId is unavailable")
+        val session = wrapSession(raw)
+        val receiver = LocalIntentReceiver()
+        try {
+            session.openWrite("base.apk", 0, size).use { output ->
+                FileInputStream(apk.fileDescriptor).use { input -> input.copyTo(output) }
+                session.fsync(output)
+            }
+            session.commit(receiver.intentSender())
+        } catch (failure: Exception) {
+            runCatching { session.abandon() }
+            throw failure
+        }
+        receiver.awaitSuccess(packageName, timeoutMs)
+        confirmInstalled(packageName, targetVersion)
+        Log.i(TAG, "installed $packageName $targetVersion from a file descriptor")
     }
 
     fun uninstall(packageName: String, timeoutMs: Long = 60_000L) {

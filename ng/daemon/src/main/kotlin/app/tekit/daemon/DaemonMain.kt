@@ -36,7 +36,7 @@ object DaemonMain {
             exitProcess(1)
         }
         val appUid = context.appUid(SelfRegistration.APP_PACKAGE)
-        val server = DaemonServer(context.context, appUid)
+        val server = DaemonServer(context.context, appUid, lock)
         BridgeClient(server).start()
         Log.i(TAG, "daemon ready; bridge is starting")
         Looper.loop()

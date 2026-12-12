@@ -32,21 +32,28 @@ ng/bootstrap/install.sh ng/app/build/outputs/apk/debug/app-debug.apk
 
 ## 已实现
 
-- `app`：最小控制台、AccessibilityService、工程模式脚本、遮罩、BridgeProvider。
+- `app`：最小控制台、AccessibilityService、工程模式脚本、遮罩、BridgeProvider、更新 APK 选择与 fd 上传。
 - `daemon`：`DaemonMain`、system Context、外部 provider、Settings、mdmservice `APP_INFO` self 行、
-  `install_whitelist`、PackageInstaller session 安装/卸载、反向 bridge、status/self.ensure/self.install RPC。
-- `hidden-api`：`IActivityManager`、`IContentProvider`、`IPackageManager`、`IPackageInstaller` 等最小桩。
-- `bridge`：`IDaemonService` / `IDaemonCallback` AIDL。
+  `install_whitelist`、PackageInstaller session（路径或 fd）安装/卸载、反向 bridge。
+- `EnsureEngine`：无障碍、VPN app op、always-on VPN/lockdown、VPN 图标、assistant、USB/ADB、
+  蓝牙 helper policy、DocumentsUI、常驻应用，每 10 秒幂等补齐。
+- `MDM`：helper policy、应用目录查询/单行写入/批量应用列表 apply、self 行、安装白名单。
+- `DisplayDensity`：基线、10 秒试用与确认/回滚。
+- `IflyLogin`：现场读取 OEM 登录 provider。
+- `Teardown`：撤销 tekit 写入的设置、白名单、helper policy、app op 和 self 目录行。
+- 自更新：App 选择 APK，按 fd 安装，写目标 self 行后从新 APK 重启 daemon；无回滚。
+- `LogCollector`：返回 logcat/dmesg 按需快照，不落盘。
+- `hidden-api` / `bridge`：最小桩与 `IDaemonService`、`IDaemonCallback` AIDL。
 - `bootstrap`：adb 安装与无障碍设置。
 
 ## 明确未实现
 
-按 intent 列表，以下仍是后续工作，不在当前 walking skeleton 里：
+按 intent 列表，以下仍是后续工作：
 
-- VPN、MITM/rewriter、桌面隐藏、云端策略 mock；
-- assistant dock、完整控制台 UI、应用列表同步；
-- 显示密度、日志收集、OEM 登录态、MDM helper policy 的完整 UI；
-- 无回滚自更新的 App 下载/选择与 daemon 重启闭环；
-- 真机上的工程模式、MDM provider、安装白名单验证。
+- VPN 引擎、MITM/rewriter、桌面隐藏、云端策略 mock；
+- assistant dock 与完整控制台 UI；
+- 云端应用列表请求的鉴权与网络传输（当前只接收并 apply 已归一化的列表）；
+- 持续日志采集、显示密度/登录/应用列表的完整 UI；
+- 真机上的工程模式、MDM provider、安装白名单与静默安装验证。
 
 这些能力应继续按 `investigation-restored/primitives/` 的接口补齐，而不是把旧 `android/` 的代码搬进来。

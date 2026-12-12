@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.util.Log
 import app.tekit.daemon.core.SettingsStore
+import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 
@@ -32,6 +33,29 @@ internal object SelfRegistration {
         MdmStore.ensure(row)
         SettingsStore.ensureInstallWhitelisted(APP_PACKAGE)
         Log.i(TAG, "self row prepared for ${row.versionCode} from ${apk.path}")
+        return row
+    }
+
+    fun ensureMetadata(metadata: JSONObject): MdmStore.Row {
+        val md5 = metadata.optString("md5")
+        val row = MdmStore.Row(
+            appId = APP_ID,
+            name = "tekit",
+            packageName = APP_PACKAGE,
+            downloadUrl = DOWNLOAD_PREFIX + md5 + ".apk",
+            type = 0,
+            size = metadata.optLong("size", 0L),
+            versionCode = metadata.getInt("versionCode"),
+            versionName = metadata.optString("versionName").ifBlank {
+                metadata.getInt("versionCode").toString()
+            },
+            signature = metadata.optString("signature"),
+            md5 = md5,
+            rating = RATING,
+        )
+        MdmStore.ensure(row)
+        SettingsStore.ensureInstallWhitelisted(APP_PACKAGE)
+        Log.i(TAG, "self row prepared for ${row.versionCode} from update metadata")
         return row
     }
 
