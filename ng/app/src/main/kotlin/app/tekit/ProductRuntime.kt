@@ -5,13 +5,17 @@ import android.util.Log
 import app.tekit.bridge.IDaemonService
 import app.tekit.protocol.DaemonStatus
 import app.tekit.protocol.DevicePolicy
+import app.tekit.protocol.DisplayBaselineParams
+import app.tekit.protocol.DisplayDensityParams
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmRow
+import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
+import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
 import java.io.File
@@ -72,6 +76,7 @@ class ProductRuntime(
         private set
 
     val state: AppState get() = snapshot.state
+    val currentState: AppState get() = snapshot.state
     val daemonConnected: Boolean get() = snapshot.daemonConnected
     val daemonStatus: DaemonStatus? get() = snapshot.daemonStatus
     val lastError: String? get() = snapshot.lastError
@@ -117,6 +122,142 @@ class ProductRuntime(
         }
         publish(snapshot.copy(state = next))
         pushPolicy(next.config.toDevicePolicy())
+    }
+
+    /**
+     * Persists a config change, publishes it and, when a daemon is attached, pushes the derived
+     * [DevicePolicy] with `system.policy`.
+     *
+     * The config is persisted whether or not a daemon is connected; the next handshake pushes it.
+     * A daemon that does not know `system.policy` reports [NEEDS_DAEMON] instead of failing the
+     * change. The store write is blocking I/O, so callers run this off the main thread.
+     */
+    suspend fun updateConfig(block: (AppConfig) -> AppConfig): AppState {
+        val next = try {
+            store.update { state -> state.copy(config = block(state.config)) }
+        } catch (failure: RuntimeException) {
+            val message = "保存配置失败：${failure.describe()}"
+            reportError(message)
+            throw IllegalStateException(message, failure)
+        }
+        publish(snapshot.copy(state = next))
+        pushCurrentPolicy(next.config.toDevicePolicy())
+        return next
+    }
+
+    /**
+     * Runs one daemon method. A missing daemon or a daemon without that method becomes
+     * [NEEDS_DAEMON], so the UI shows one readable message instead of an error code.
+     */
+    suspend fun <P, R> daemonCall(method: Method<P, R>, params: P): R {
+        if (!DaemonRegistry.isConnected()) {
+            throw RpcException(ErrorCode.UNAVAILABLE, NEEDS_DAEMON)
+        }
+        try {
+            return daemonClient.call(method, params)
+        } catch (failure: RpcException) {
+            if (failure.code == ErrorCode.UNKNOWN_METHOD || failure.code == ErrorCode.UNAVAILABLE) {
+                throw RpcException(failure.code, NEEDS_DAEMON, failure)
+            }
+            throw failure
+        }
+    }
+
+    /** Stops teksystemd with `system.stop` and publishes the disconnected state. */
+    suspend fun stopDaemon() {
+        val daemon = DaemonRegistry.daemon()
+            ?: throw RpcException(ErrorCode.UNAVAILABLE, "daemon 未连接，无法停止")
+        try {
+            daemonCall(Methods.SystemStop, Unit)
+        } catch (failure: RpcException) {
+            reportError("停止 daemon 失败：${failure.describe()}")
+            throw failure
+        }
+        if (isCurrent(daemon)) {
+            handshakeJob?.cancel()
+            handshakeJob = null
+            publish(
+                snapshot.copy(
+                    daemonConnected = false,
+                    daemonStatus = null,
+                    permissions = null,
+                    statusText = STATUS_DISCONNECTED,
+                ),
+            )
+        }
+    }
+
+    /**
+     * Reads the panel baseline density through `display.baseline(measure = true)`.
+     *
+     * Returns null when the daemon is missing, predates the method or reports an invalid density;
+     * the reason is published as [Snapshot.lastError], with [NEEDS_DAEMON] for the unavailable
+     * cases.
+     */
+    suspend fun displayBaseline(): Int? {
+        if (!DaemonRegistry.isConnected()) {
+            reportError(NEEDS_DAEMON)
+            return null
+        }
+        val density = try {
+            daemonCall(Methods.DisplayBaseline, DisplayBaselineParams(measure = true)).density
+        } catch (failure: RpcException) {
+            reportError("读取显示基准失败：${failure.describe()}")
+            return null
+        }
+        if (density <= 0) {
+            reportError("daemon 返回的显示基准无效：$density")
+            return null
+        }
+        return density
+    }
+
+    /** Applies a temporary density and returns the density the daemon will restore. */
+    suspend fun displayTry(density: Int): Int {
+        val trial = try {
+            daemonCall(Methods.DisplayTry, DisplayDensityParams(density))
+        } catch (failure: RpcException) {
+            reportError("调整显示密度失败：${failure.describe()}")
+            throw failure
+        }
+        return trial.previousDensity
+    }
+
+    /** Keeps the density of the open trial. */
+    suspend fun displayConfirm() {
+        try {
+            daemonCall(Methods.DisplayConfirm, Unit)
+        } catch (failure: RpcException) {
+            reportError("确认显示密度失败：${failure.describe()}")
+            throw failure
+        }
+    }
+
+    /** Restores the density from before the open trial. */
+    suspend fun displayCancel() {
+        try {
+            daemonCall(Methods.DisplayCancel, Unit)
+        } catch (failure: RpcException) {
+            reportError("取消显示密度调整失败：${failure.describe()}")
+            throw failure
+        }
+    }
+
+    /**
+     * Cancels an open density trial from a lifecycle callback without blocking it.
+     *
+     * Nothing is reported when the daemon is gone: it reverts its own trial when it exits, and the
+     * Activity that owned the trial no longer exists.
+     */
+    fun cancelDisplayTrial() {
+        if (!DaemonRegistry.isConnected()) return
+        scope.launch {
+            try {
+                daemonClient.call(Methods.DisplayCancel, Unit)
+            } catch (failure: RpcException) {
+                Log.w(TAG, "could not cancel the display trial: ${failure.describe()}")
+            }
+        }
     }
 
     /** Re-runs the handshake; with no daemon it only re-publishes the disconnected state. */
@@ -308,6 +449,21 @@ class ProductRuntime(
         }
     }
 
+    /** Pushes [policy] before [updateConfig] returns; the config itself is already persisted. */
+    private suspend fun pushCurrentPolicy(policy: DevicePolicy) {
+        if (!DaemonRegistry.isConnected()) return
+        try {
+            daemonClient.call(Methods.SystemPolicy, policy)
+        } catch (failure: RpcException) {
+            reportError(
+                when (failure.code) {
+                    ErrorCode.UNKNOWN_METHOD, ErrorCode.UNAVAILABLE -> "策略未推送：$NEEDS_DAEMON"
+                    else -> "推送策略失败：${failure.describe()}"
+                },
+            )
+        }
+    }
+
     private fun isCurrent(daemon: IDaemonService): Boolean =
         DaemonRegistry.daemon()?.asBinder() === daemon.asBinder()
 
@@ -336,13 +492,16 @@ class ProductRuntime(
         }
     }
 
-    private companion object {
-        const val TAG = "ProductRuntime"
-        const val STATUS_DISCONNECTED = "daemon 未连接"
-        const val STATUS_CONNECTING = "正在连接 daemon…"
-        const val STATUS_HANDSHAKE_FAILED = "daemon 已连接（握手失败）"
-        const val MAX_HANDSHAKE_RETRIES = 3
-        const val HANDSHAKE_RETRY_DELAY_MS = 200L
+    companion object {
+        /** One readable line for "there is no daemon that can serve this method". */
+        const val NEEDS_DAEMON = "需要 daemon/暂不可用"
+
+        private const val TAG = "ProductRuntime"
+        private const val STATUS_DISCONNECTED = "daemon 未连接"
+        private const val STATUS_CONNECTING = "正在连接 daemon…"
+        private const val STATUS_HANDSHAKE_FAILED = "daemon 已连接（握手失败）"
+        private const val MAX_HANDSHAKE_RETRIES = 3
+        private const val HANDSHAKE_RETRY_DELAY_MS = 200L
     }
 }
 

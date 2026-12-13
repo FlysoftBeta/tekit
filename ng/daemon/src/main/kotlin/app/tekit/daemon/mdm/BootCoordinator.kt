@@ -42,6 +42,11 @@ internal class BootCoordinator(private val runtime: DaemonRuntime) {
     }
 
     private fun measureDisplayBaseline() {
+        // Reattaching must not re-measure: when getInitialDisplayDensity is unavailable, the
+        // fallback reads the base density, which may already be a trial's override.
+        if (runtime.displayBaseline != null) {
+            return
+        }
         try {
             val density = runtime.display.baseline()
             runtime.recordDisplayBaseline(density)

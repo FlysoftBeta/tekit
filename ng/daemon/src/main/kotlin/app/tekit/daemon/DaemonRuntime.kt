@@ -167,6 +167,7 @@ internal class DaemonRuntime {
         UninstallHandlers(this).register(handlers)
         EnsureHandlers(this).register(handlers)
         TeardownHandlers(this).register(handlers)
+        DisplayHandlers(this).register(handlers)
         bootCoordinator = BootCoordinator(this)
         bridge = AppBridge(providers, server.asBinder(), scope, ::onAppAttached, ::onAppDetached)
         CoreHandlers(this).register(handlers)

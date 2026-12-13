@@ -57,9 +57,7 @@ internal class DisplayDensity : AutoCloseable {
     fun tryDensity(density: Int): Int {
         synchronized(lock) {
             checkOpen()
-            if (density <= 0) {
-                throw RpcException(ErrorCode.BAD_REQUEST, "density $density is not positive")
-            }
+            requirePositiveDensity(density)
             val open = trial
             open?.timer?.cancel(false)
             val restore = open?.restore ?: currentDensity()
@@ -203,5 +201,15 @@ internal class DisplayDensity : AutoCloseable {
         const val TAG = "teksystemd-display"
         const val WINDOW_SERVICE = "window"
         const val TRIAL_TIMEOUT_MS = 10_000L
+    }
+}
+
+/**
+ * The one density rule shared by a trial and its handler: only a positive dpi value is a density the
+ * window manager may be asked to apply.
+ */
+internal fun requirePositiveDensity(density: Int) {
+    if (density <= 0) {
+        throw RpcException(ErrorCode.BAD_REQUEST, "density $density is not positive")
     }
 }
