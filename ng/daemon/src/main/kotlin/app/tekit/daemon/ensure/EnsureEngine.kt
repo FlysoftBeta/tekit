@@ -1,0 +1,152 @@
+package app.tekit.daemon.ensure
+
+import android.util.Log
+import app.tekit.daemon.DaemonRuntime
+import app.tekit.daemon.system.AppOps
+import app.tekit.protocol.DevicePolicy
+import app.tekit.protocol.Endpoints
+import app.tekit.protocol.PermissionSnapshot
+import app.tekit.protocol.describe
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/**
+ * Keeps the device state tekit depends on at the value of the App's [DevicePolicy].
+ *
+ * One pass is one call to every [Ensurer]; a pass holds [passLock], so a policy change, a repair,
+ * the ten-second loop and an in-flight pass never write concurrently. Nothing is persisted: the
+ * policy is the App's, and after a daemon restart the App pushes it again while the default policy
+ * covers the interval.
+ *
+ * The engine is alive for the daemon instance, not for one App attachment. A pass without an
+ * attached session still keeps the settings that do not need the package service, and the ensurers
+ * that do need it skip until the App comes back.
+ */
+internal class EnsureEngine(private val runtime: DaemonRuntime) {
+    private val ensurers: List<Ensurer> = listOf(
+        AccessibilityEnsurer(runtime.settings),
+        VpnAppOpEnsurer(runtime),
+        AlwaysOnVpnEnsurer(runtime.settings),
+        VpnIconEnsurer(runtime.settings),
+        AssistantEnsurer(runtime.settings),
+        UsbDebuggingEnsurer(runtime.helperPolicy, runtime.settings),
+        BluetoothEnsurer(runtime.helperPolicy),
+        DocumentsUiEnsurer(runtime),
+        VpnConsentEnsurer(runtime),
+        PersistentAppsEnsurer(runtime.settings),
+    )
+
+    /** Held by every pass and by every snapshot, so a read never observes a half-applied pass. */
+    private val passLock = ReentrantLock()
+
+    /** Guards [policy], [job] and [stopped]; never held while a pass runs. */
+    private val guard = Any()
+
+    private var job: Job? = null
+
+    /** Null until the App pushes its policy; a pass then uses [DEFAULT_POLICY]. */
+    private var policy: DevicePolicy? = null
+
+    @Volatile
+    private var stopped = false
+
+    /**
+     * Starts the loop and runs the default policy at once, then every ten seconds. A second call is
+     * a no-op, so an App reattach keeps the loop it already has.
+     */
+    fun start(scope: CoroutineScope) {
+        synchronized(guard) {
+            if (job != null || stopped) return
+            job = scope.launch(Dispatchers.IO) {
+                while (isActive) {
+                    try {
+                        passLock.withLock { runPassLocked() }
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (failure: Throwable) {
+                        Log.w(TAG, "ensure pass failed: ${failure.describe()}", failure)
+                    }
+                    delay(POLL_MS)
+                }
+            }
+        }
+    }
+
+    /** Records the App's policy and applies it now; returns the resulting gate snapshot. */
+    fun apply(policy: DevicePolicy): PermissionSnapshot = passLock.withLock {
+        synchronized(guard) { this.policy = policy }
+        runPassLocked()
+        readSnapshotLocked()
+    }
+
+    /** Applies the current policy now; used by `system.repair`. */
+    fun repair(): PermissionSnapshot = passLock.withLock {
+        runPassLocked()
+        readSnapshotLocked()
+    }
+
+    /** Reads the four gates without writing. */
+    fun snapshot(): PermissionSnapshot = passLock.withLock { readSnapshotLocked() }
+
+    /**
+     * Stops the loop and waits for a pass that is already running. Idempotent, so calling it both
+     * before the lifecycle hooks and from the exit hook is safe.
+     */
+    fun stop() {
+        val running = synchronized(guard) {
+            stopped = true
+            val current = job
+            job = null
+            current
+        }
+        running?.cancel()
+        // A pass that started before the cancel holds the lock; acquiring it waits for that pass.
+        passLock.withLock { }
+    }
+
+    private fun runPassLocked() {
+        if (stopped) return
+        val desired = synchronized(guard) { policy } ?: DEFAULT_POLICY
+        for (ensurer in ensurers) {
+            ensurer.apply(desired)
+        }
+    }
+
+    private fun readSnapshotLocked(): PermissionSnapshot {
+        val session = runtime.session ?: return NOTHING_SET
+        return permissionSnapshot(
+            accessibilityServices = runtime.settings.secure(EnsureTargets.ACCESSIBILITY_SERVICES),
+            accessibilityEnabled = runtime.settings.secure(EnsureTargets.ACCESSIBILITY_ENABLED),
+            vpnAppOp = runtime.appOps.checkOp(AppOps.ACTIVATE_VPN, session.appUid, Endpoints.APP_PACKAGE),
+            alwaysOnVpnApp = runtime.settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP),
+            alwaysOnVpnLockdown = runtime.settings.secure(EnsureTargets.ALWAYS_ON_VPN_LOCKDOWN),
+        )
+    }
+
+    private companion object {
+        const val TAG = "teksystemd-ensure"
+        const val POLL_MS = 10_000L
+
+        val DEFAULT_POLICY = DevicePolicy(
+            usbDebugging = false,
+            allowDocumentsUi = false,
+            allowBluetooth = false,
+            blockVpnConsent = true,
+            alwaysRunApps = emptyList(),
+        )
+
+        val NOTHING_SET = PermissionSnapshot(
+            accessibility = false,
+            vpnAppOp = false,
+            alwaysOnVpn = false,
+            lockdown = false,
+        )
+    }
+}

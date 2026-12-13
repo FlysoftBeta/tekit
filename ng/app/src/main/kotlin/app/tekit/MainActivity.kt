@@ -20,7 +20,8 @@ import android.widget.Toast
  * [ActivationController]'s message; it owns no daemon state of its own.
  *
  * The bootstrap or the user starts this activity explicitly, so it has no MAIN/LAUNCHER filter.
- * Every resume tries activation once when auto-activation is enabled and the daemon is missing; a
+ * Every resume tries activation once when auto-activation is enabled, the daemon is missing and the
+ * activation service is connected; the automatic path never opens the accessibility settings, and a
  * failure is retried on the next resume, not by a background loop.
  */
 class MainActivity : Activity() {
@@ -88,7 +89,7 @@ class MainActivity : Activity() {
                 !snapshot.daemonConnected &&
                 ActivationController.isAccessibilityConnected()
             ) {
-                ActivationController.activate(this)
+                ActivationController.autoActivate(this)
             }
         }
         render()

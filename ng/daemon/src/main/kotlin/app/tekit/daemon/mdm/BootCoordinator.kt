@@ -1,0 +1,64 @@
+package app.tekit.daemon.mdm
+
+import android.util.Log
+import app.tekit.daemon.AppSession
+import app.tekit.daemon.DaemonRuntime
+import app.tekit.protocol.describe
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.launch
+
+/**
+ * The steps a `boot` daemon runs once the App has attached: assert tekit's own MDM row, then measure
+ * the display baseline the density trials are restored to. Both steps are attempted independently
+ * and a failure is recorded in `DaemonRuntime.lastError` and logcat; it never fails the attach, so
+ * the App still gets a working RPC surface.
+ *
+ * Device policy is not applied here: the App pushes `system.policy` after attaching, and the ensure
+ * engine owns that.
+ */
+internal class BootCoordinator(private val runtime: DaemonRuntime) {
+    fun onAppAttached(session: AppSession) {
+        runtime.scope.launch {
+            registerSelf(session)
+            measureDisplayBaseline()
+        }
+    }
+
+    private fun registerSelf(session: AppSession) {
+        try {
+            val row = SelfRegistration.ensure(
+                session,
+                runtime.mdmCatalog,
+                runtime.settings,
+                runtime.system,
+            )
+            runtime.markSelfRegistered()
+            Log.i(TAG, "asserted the self MDM row: ${row.packageName} ${row.versionName} (${row.versionCode})")
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Throwable) {
+            fail("self registration", failure)
+        }
+    }
+
+    private fun measureDisplayBaseline() {
+        try {
+            val density = runtime.display.baseline()
+            runtime.recordDisplayBaseline(density)
+            Log.i(TAG, "display baseline is $density dpi")
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Throwable) {
+            fail("display baseline", failure)
+        }
+    }
+
+    private fun fail(step: String, failure: Throwable) {
+        runtime.recordError("$step: ${failure.describe()}")
+        Log.e(TAG, "boot $step failed: ${failure.describe()}", failure)
+    }
+
+    private companion object {
+        const val TAG = "teksystemd-boot"
+    }
+}

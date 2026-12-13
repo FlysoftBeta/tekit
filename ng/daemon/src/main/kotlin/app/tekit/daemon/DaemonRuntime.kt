@@ -3,6 +3,12 @@ package app.tekit.daemon
 import android.content.Context
 import android.os.Process
 import android.util.Log
+import app.tekit.daemon.ensure.EnsureEngine
+import app.tekit.daemon.ensure.EnsureHandlers
+import app.tekit.daemon.mdm.BootCoordinator
+import app.tekit.daemon.mdm.HelperPolicyStore
+import app.tekit.daemon.mdm.MdmCatalog
+import app.tekit.daemon.mdm.MdmHandlers
 import app.tekit.daemon.system.AppOps
 import app.tekit.daemon.system.DisplayDensity
 import app.tekit.daemon.system.IflyLogin
@@ -48,8 +54,23 @@ internal class DaemonRuntime {
     var installer: Installer? = null
         private set
 
+    /** Created on the first App attach; it outlives the attachment and is stopped on exit. */
+    @Volatile
+    var ensureEngine: EnsureEngine? = null
+        private set
+
     @Volatile
     var cgroupDetached: Boolean = false
+        private set
+
+    /** True once the boot path has asserted tekit's own MDM row for the attached App build. */
+    @Volatile
+    var selfRegistered: Boolean = false
+        private set
+
+    /** The display density measured at boot, or null when the measurement failed. */
+    @Volatile
+    var displayBaseline: Int? = null
         private set
 
     @Volatile
@@ -69,6 +90,12 @@ internal class DaemonRuntime {
         private set
 
     lateinit var settings: SettingsStore
+        private set
+
+    lateinit var mdmCatalog: MdmCatalog
+        private set
+
+    lateinit var helperPolicy: HelperPolicyStore
         private set
 
     lateinit var appOps: AppOps
@@ -97,6 +124,8 @@ internal class DaemonRuntime {
 
     private var lock: DaemonLock? = null
 
+    private lateinit var bootCoordinator: BootCoordinator
+
     /**
      * Acquires the instance and starts serving. Returns false when another instance holds the lock;
      * the caller exits 0 in that case. A startup failure is thrown to the caller, which exits 1.
@@ -115,6 +144,8 @@ internal class DaemonRuntime {
         system = SystemContext.create()
         providers = ProviderClient()
         settings = SettingsStore(providers)
+        mdmCatalog = MdmCatalog(providers)
+        helperPolicy = HelperPolicyStore(providers)
         appOps = AppOps(system)
         display = DisplayDensity()
         iflyLogin = IflyLogin(providers)
@@ -126,9 +157,13 @@ internal class DaemonRuntime {
         }
         fileHandlers = FileHandlers()
         server = DaemonServer(scope, handlers, fileHandlers) { session }
+        MdmHandlers(this).register(handlers)
+        EnsureHandlers(this).register(handlers)
+        bootCoordinator = BootCoordinator(this)
         bridge = AppBridge(providers, server.asBinder(), scope, ::onAppAttached, ::onAppDetached)
         CoreHandlers(this).register(handlers)
         lifecycle.onExit("App bridge") { bridge.stop() }
+        lifecycle.onExit("ensure engine") { ensureEngine?.stop() }
         lifecycle.onExit("display density") { display.close() }
         serveLock(acquired)
         bridge.start()
@@ -159,6 +194,7 @@ internal class DaemonRuntime {
         if (this::bridge.isInitialized) {
             bridge.stop()
         }
+        ensureEngine?.stop()
         if (this::lifecycle.isInitialized) {
             lifecycle.stop()
         }
@@ -218,16 +254,36 @@ internal class DaemonRuntime {
         exitProcess(0)
     }
 
+    /** Records that the boot path asserted tekit's own MDM row. */
+    fun markSelfRegistered() {
+        selfRegistered = true
+    }
+
+    /** Records the display density measured at boot as the reference for density trials. */
+    fun recordDisplayBaseline(density: Int) {
+        displayBaseline = density
+    }
+
+    /** Records a boot-step failure so `system.status` reports it like a handler failure. */
+    fun recordError(message: String) {
+        lastError = message
+    }
+
     private fun onAppAttached(session: AppSession) {
-        this.session = session
         val packageStore = Packages(session.packageManager)
+        val engine = ensureEngine ?: EnsureEngine(this).also { ensureEngine = it }
         packages = packageStore
         installer = Installer(packageStore, session.packageInstaller)
+        this.session = session
+        engine.start(scope)
         Log.i(
             TAG,
             "App ${session.packageName} ${session.versionName} (${session.versionCode}) " +
                 "attached as uid ${session.appUid}",
         )
+        if (mode == StartMode.BOOT) {
+            bootCoordinator.onAppAttached(session)
+        }
     }
 
     private fun onAppDetached() {

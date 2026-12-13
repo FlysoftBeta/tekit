@@ -35,8 +35,7 @@ internal class CoreHandlers(private val runtime: DaemonRuntime) {
                 daemonVersionCode = session?.versionCode ?: 0,
                 appUid = session?.appUid ?: -1,
                 appConnected = session != null,
-                // Self registration belongs to the MDM component; it is not wired in this foundation.
-                selfRegistered = false,
+                selfRegistered = runtime.selfRegistered,
                 cgroupDetached = runtime.cgroupDetached,
                 lastError = runtime.lastError,
             )

@@ -1,0 +1,45 @@
+package app.tekit.daemon.mdm
+
+import app.tekit.protocol.Endpoints
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class SelfRegistrationTest {
+    private val metadata = SelfRegistration.SelfMetadata(
+        versionCode = 54,
+        versionName = "1.5.0",
+        signature = "aa:bb:cc",
+        md5 = "0123456789abcdef0123456789abcdef",
+        size = 12_345_678L,
+    )
+
+    @Test
+    fun buildsTheSelfRowFromTheAppMetadata() {
+        val row = SelfRegistration.row(metadata, borrowed = null)
+
+        assertEquals(Endpoints.SELF_APP_ID, row.appId)
+        assertEquals("tekit", row.name)
+        assertNull(row.iconUrl)
+        assertEquals(Endpoints.APP_PACKAGE, row.packageName)
+        assertEquals("https://api.changyan.com/tekit/apk/${metadata.md5}.apk", row.downloadUrl)
+        assertEquals(0, row.type)
+        assertEquals(12_345_678L, row.size)
+        assertEquals(54, row.versionCode)
+        assertEquals("1.5.0", row.versionName)
+        assertEquals("aa:bb:cc", row.signature)
+        assertEquals(metadata.md5, row.md5)
+        assertEquals(5.0f, row.rating, 0.0f)
+    }
+
+    @Test
+    fun borrowsTheNameAndTypeOfAnotherCatalogueRow() {
+        val row = SelfRegistration.row(metadata, borrowed = "Some Classroom App" to 2)
+
+        assertEquals("Some Classroom App", row.name)
+        assertEquals(2, row.type)
+        assertEquals(Endpoints.SELF_APP_ID, row.appId)
+        assertEquals(metadata.versionCode, row.versionCode)
+        assertEquals(metadata.md5, row.md5)
+    }
+}
