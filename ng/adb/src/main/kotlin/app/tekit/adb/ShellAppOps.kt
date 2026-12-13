@@ -11,16 +11,18 @@ import java.lang.reflect.InvocationTargetException
  *
  * [AppOpsManager.setMode] is hidden, so both of its shapes are resolved reflectively: the
  * string-operation method on releases that have it, and the int-operation method on older ones.
- * The shell Context carries the `MANAGE_APP_OPS_MODES` grant; a refusal is reported as a failure
- * and never falls back to the `appops` CLI.
+ *
+ * The manager comes from the `com.android.shell` package Context. [AppOpsManager.setMode] is
+ * authorized by the shell uid's grants; a refusal is reported as a failure and never falls back
+ * to the `appops` CLI.
  */
 internal object ShellAppOps {
     /** Sets `android:activate_vpn` to `MODE_ALLOWED` for [packageName]. */
-    fun allowVpn(context: Context, packageName: String) {
-        val manager = context.getSystemService(AppOpsManager::class.java)
+    fun allowVpn(shellContext: Context, packageName: String) {
+        val manager = shellContext.getSystemService(AppOpsManager::class.java)
             ?: throw BootstrapFailure("the app ops manager is unavailable")
         val uid = try {
-            context.packageManager.getApplicationInfo(packageName, 0).uid
+            shellContext.packageManager.getApplicationInfo(packageName, 0).uid
         } catch (failure: PackageManager.NameNotFoundException) {
             throw BootstrapFailure(
                 "$packageName is not installed, so its app op cannot be set: ${failure.describe()}",

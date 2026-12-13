@@ -22,6 +22,10 @@ import java.lang.reflect.InvocationTargetException
  * returns a provider handle that the shell is allowed to hold. The provider's own permission
  * checks still apply, and the shell uid holds the grants they require.
  *
+ * The provider checks that the calling package belongs to the caller uid. The bootstrap runs as
+ * uid 2000 and must present `com.android.shell`; presenting the framework package `android`
+ * (uid 1000) is rejected.
+ *
  * Every operation opens and releases its own handle, so no provider state outlives one call.
  */
 internal object ShellSettings {
@@ -184,7 +188,12 @@ internal object ShellSettings {
     }
 
     private const val AUTHORITY = "settings"
-    private const val CALLING_PACKAGE = "android"
+
+    /**
+     * The package every provider call is attributed to. `android` belongs to the system uid, so
+     * the shell uid cannot present it; `com.android.shell` belongs to uid 2000.
+     */
+    private const val CALLING_PACKAGE = "com.android.shell"
     private const val ATTRIBUTION_SOURCE = "android.content.AttributionSource"
     private const val GLOBAL_GET = "GET_global"
     private const val GLOBAL_PUT = "PUT_global"

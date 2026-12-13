@@ -135,9 +135,11 @@ order:
 
 1. Parse the arguments, read the appConfig file when given (it must exist, be readable and be at
    most 64 KiB), and resolve the APK path; the APK must exist.
-2. Build the shell `systemMain` context and read the archive metadata with the shell
-   `PackageManager`: package name, `versionCode`, `versionName` (falling back to `versionCode`),
-   signer DER MD5, APK file MD5 and size
+2. Build the system context for the APK `PackageManager`, and a `com.android.shell` package
+   context for settings/AppOps attribution. The shell uid (2000) owns `com.android.shell`; the
+   framework package `android` belongs to uid 1000 and is rejected by the settings provider. Read
+   the archive metadata with the shell `PackageManager`: package name, `versionCode`, `versionName`
+   (falling back to `versionCode`), signer DER MD5, APK file MD5 and size
    ([`ApkMetadata`](../adb/src/main/kotlin/app/tekit/adb/ApkMetadata.kt)). A package other than
    `app.tekit` aborts before any row is written.
 3. `am start -W -n com.sprd.engineermode/.EngineerModeActivity` (10 s timeout).
@@ -156,13 +158,14 @@ order:
    never ran the script. A timeout or a failed status is reported with the page text and the tail of
    `row.log`. Home is pressed and `UiAutomation` is disconnected on every path.
 5. Merge `app.tekit` into `Settings.Global.install_whitelist` (`;a;b;` form; existing entries kept)
-   through the settings provider.
+   through the settings provider, using the `com.android.shell` calling package/attribution.
 6. Install the pushed APK with a shell-owned PackageInstaller session: create with installer
    `com.android.packageinstaller`, `openWrite("base.apk")`, copy, `fsync`, commit, and receive the
    result through a local `IIntentSender`. No `pm install`
    ([`ShellInstaller`](../adb/src/main/kotlin/app/tekit/adb/ShellInstaller.kt)).
 7. Set `android:activate_vpn` to `MODE_ALLOWED` with the hidden `AppOpsManager.setMode` reflection
-   API; a refusal is reported and is not retried through the `appops` CLI
+   API from the `com.android.shell` package context; a refusal is reported and is not retried
+   through the `appops` CLI
    ([`ShellAppOps`](../adb/src/main/kotlin/app/tekit/adb/ShellAppOps.kt)).
 8. Merge `app.tekit/app.tekit.EngineerModeActivationService` into
    `Settings.Secure.enabled_accessibility_services` and set `accessibility_enabled=1`, preserving

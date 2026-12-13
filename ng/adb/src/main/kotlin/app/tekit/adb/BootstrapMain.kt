@@ -46,12 +46,12 @@ internal class BootstrapFailure(message: String, cause: Throwable? = null) :
 /**
  * `app_process` entrypoint of the shell-side bootstrap (uid 2000).
  *
- * One run installs tekit from the pushed APK without root: it reads the APK metadata, opens the
- * vendor engineering mode, writes `/sdcard/tekit/row.sh` and submits
+ * One run installs tekit from the pushed APK without root: it reads the APK metadata with the
+ * system Context, opens the vendor engineering mode, writes `/sdcard/tekit/row.sh` and submits
  * `/system/bin/sh /sdcard/tekit/row.sh` on the `Adb shell` page, then waits for the status the
  * script writes. It then writes the install whitelist and accessibility settings through the
- * settings provider, installs the App with a PackageInstaller session owned by the shell uid,
- * grants its VPN AppOp and starts it.
+ * settings provider as `com.android.shell`, installs the App with a PackageInstaller session
+ * owned by the shell uid, grants its VPN AppOp through the same package Context and starts it.
  *
  * Only the engineering-mode row command (uid 1000) and `am start` are CLI calls; everything else
  * goes through the Android APIs. It never opens the OEM provider itself. On success it deletes the
@@ -191,8 +191,11 @@ object BootstrapMain {
 /** The ordered bootstrap steps; each one either finishes or throws [BootstrapFailure]. */
 private object Bootstrap {
     fun run(apkPath: String, appConfigBase64: String?) {
-        val context = ShellContext.systemContext()
-        val metadata = ApkMetadata.read(context.packageManager, apkPath)
+        val systemContext = ShellContext.systemContext()
+        // The system Context reports `android` (uid 1000); settings and AppOps must be attributed
+        // to com.android.shell (uid 2000), so they use its package Context.
+        val shellContext = ShellContext.shellContext(systemContext)
+        val metadata = ApkMetadata.read(systemContext.packageManager, apkPath)
         if (metadata.packageName != Endpoints.APP_PACKAGE) {
             throw BootstrapFailure(
                 "the pushed APK installs ${metadata.packageName}, not ${Endpoints.APP_PACKAGE}; " +
@@ -213,10 +216,10 @@ private object Bootstrap {
 
         ensureInstallWhitelist()
         installApk(apkPath)
-        allowVpnAppOp(context)
+        allowVpnAppOp(shellContext)
         enableAccessibility()
         startApp(appConfigBase64)
-        verifyInstalled(context)
+        verifyInstalled(systemContext)
         removePushedApk(apkPath)
     }
 
@@ -450,8 +453,8 @@ private object Bootstrap {
         ShellInstaller.install(File(apkPath), Endpoints.APP_PACKAGE)
     }
 
-    private fun allowVpnAppOp(context: Context) {
-        ShellAppOps.allowVpn(context, Endpoints.APP_PACKAGE)
+    private fun allowVpnAppOp(shellContext: Context) {
+        ShellAppOps.allowVpn(shellContext, Endpoints.APP_PACKAGE)
         Log.i(TAG, "allowed android:activate_vpn for ${Endpoints.APP_PACKAGE}")
     }
 
