@@ -1,4 +1,4 @@
-# R8 is off for the ng release (isMinifyEnabled = false) until the signed APK is verified on a
+# R8 is off for the release (isMinifyEnabled = false) until the signed APK is verified on a
 # device. These rules are the contract for the pass that enables it: they keep every class that is
 # started by name, exposed through AIDL or reached by reflection.
 
@@ -28,7 +28,7 @@
 -keep,includedescriptorclasses class app.tekit.**$$serializer { *; }
 
 # The daemon compiles against the :hidden-api compile-only stubs; the real classes exist only in
-# the device framework. Keep this list equal to the files in ng/hidden-api.
+# the device framework. Keep this list equal to the files in hidden-api.
 -dontwarn android.app.ContentProviderHolder
 -dontwarn android.app.IActivityManager
 -dontwarn android.app.IActivityManager$*

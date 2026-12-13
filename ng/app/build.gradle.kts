@@ -155,10 +155,15 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    // Self update unpacks the composite tar.zst package inside the App process.
+    implementation("com.github.luben:zstd-jni:1.6.0-1@aar")
+    implementation("org.apache.commons:commons-compress:1.28.0")
     // GeckoView is shipped per ABI: the debug APK runs on the x86_64 emulator, the release APK
     // on the arm64-v8a device.
     val geckoviewVersion = "161.0.20261130185826"
     debugImplementation("org.mozilla.geckoview:geckoview-x86_64:$geckoviewVersion")
     releaseImplementation("org.mozilla.geckoview:geckoview-arm64-v8a:$geckoviewVersion")
     testImplementation("junit:junit:4.13.2")
+    // The JVM tests build and unpack the fixture with the JAR variant; the App uses the AAR.
+    testImplementation("com.github.luben:zstd-jni:1.6.0-1")
 }

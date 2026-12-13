@@ -1,7 +1,7 @@
 # 8. 规则：Rewriter 路由
 
 设备侧拦截 OEM MDM 云的请求：host + path 都是 glob，**第一条启用且命中的路由生效**，都不命中就
-转发 origin。ng 有两个 rewriter：
+转发 origin。tekit 有两个 rewriter：
 
 - 设备侧 `rewriter`（`Rules` + `RuleTable`），由 App 的 VPN 服务在 CONNECT 模式下运行；
 - 主机侧 `boot/rewriter`（`routes.js`），由 boot host 在构建机/引导网络上运行。

@@ -2,7 +2,7 @@
 'use strict';
 
 // Host-side boot rewriter entry point. Configuration comes from --config or
-// ng/boot/config/rewriter.json; there are no other command-line switches.
+// boot/config/rewriter.json; there are no other command-line switches.
 
 const { loadConfig, resolveConfigPath } = require('./config');
 const { loadCertPem } = require('./cert');

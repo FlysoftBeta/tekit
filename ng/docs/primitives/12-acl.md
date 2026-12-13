@@ -96,7 +96,7 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
 | `am` | 同上；`activity_service` find ✓ | bootstrap 实际用的一条 CLI；`am start -W` 打开工程模式和 App |
 | `pm` / `cmd package` / `service call package` | 需要 `package_service` 的 `service_manager find` | shell 有，但 bootstrap 不用：安装走 PackageInstaller session |
 | `pm grant` / `appops set` / `settings put` | 对应服务 find + 权限 | bootstrap 不用；分别用 AppOps `setMode`、settings provider |
-| `pm install --installer` 全链路 | 读 APK + 找 PMS + `INSTALL_PACKAGES` + installer 白名单 | 不采用；ng 用 shell 自己的 PackageInstaller session |
+| `pm install --installer` 全链路 | 读 APK + 找 PMS + `INSTALL_PACKAGES` + installer 白名单 | 不采用；tekit 用 shell 自己的 PackageInstaller session |
 
 ## 12.6 与 adb 侧通信
 

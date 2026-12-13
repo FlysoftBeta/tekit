@@ -1,15 +1,15 @@
 # OEM / Android primitives
 
-这组文档记录 ng 依赖的 OEM 接口与 Android 系统机制：每个 primitive 能做什么、调用形态、必须踩的坑。
-它**不是** ng 的架构文档：进程划分、RPC 契约、状态文件、安装/更新与发布决策以
+这组文档记录 tekit 依赖的 OEM 接口与 Android 系统机制：每个 primitive 能做什么、调用形态、必须踩的坑。
+它**不是** tekit 的架构文档：进程划分、RPC 契约、状态文件、安装/更新与发布决策以
 [architecture.md](../architecture.md)、[contracts.md](../contracts.md) 和
 [bootstrap.md](../bootstrap.md) 为准；本目录只回答“这个 OEM/Android 能力怎么用”。
 
 ## 角色映射
 
-primitive 正文使用 ng 的角色名，对应关系如下：
+primitive 正文使用 tekit 的角色名，对应关系如下：
 
-| primitive 里的角色 | ng 实现 |
+| primitive 里的角色 | tekit 实现 |
 | --- | --- |
 | 守护进程 / system uid 进程 | `tekit-daemon`：uid 1000，`app_process --nice-name=tekit-daemon`，入口 `app.tekit.daemon.DaemonMain`（`boot` / `daemon`） |
 | 引导 / shell 侧助手 | `tekit-adb`：uid 2000，`app_process --nice-name=tekit-adb`，入口 `app.tekit.adb.BootstrapMain` |
@@ -54,8 +54,8 @@ appConfig，不能当跨 uid 的交换目录。
 
 ## 组织约定
 
-1. 只写 primitive：接口/文件格式、列与键映射、调用形态、边界处理；ng 的业务状态机与 UI 不写进这里。
+1. 只写 primitive：接口/文件格式、列与键映射、调用形态、边界处理；tekit 的业务状态机与 UI 不写进这里。
 2. 推不出来的事实要写全：provider 的 URI/键/列、请求签名、响应字段、安装会话流程。
-3. 代码片段最小、自包含，直接对应当前 ng 实现；路径和进程名使用 ng 的名字。
+3. 代码片段最小、自包含，直接对应当前 tekit 实现；路径和进程名使用 tekit 的名字。
 4. 有坑就给能直接抄的完整小实现，例如 `/proc/net` 解析、隐藏列表改写、UiAutomation 连接。
 5. 文案描述现状；相对链接必须可解析，代码围栏成对，资产文件与源文件逐字节一致。

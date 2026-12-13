@@ -18,8 +18,11 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * The facts of one candidate self-update APK, read from the chosen file.
@@ -36,6 +39,12 @@ data class SelfApk(
     val size: Long,
     val file: File,
 )
+
+/**
+ * The next volume the user must pick: [number] is 1-based (2 is `.01`); [directory] is the folder
+ * of the first selected file.
+ */
+internal data class VolumeRequest(val number: Int, val directory: File?)
 
 /** The installed `app.tekit` facts a self-update candidate must match. */
 internal data class InstalledSelf(
@@ -124,9 +133,11 @@ internal object UpdateRecovery {
  * installed one. A failure whose request may have executed keeps `INSTALLING` for that recovery;
  * only a definite failure is recorded as `FAILED`.
  *
- * The APK travels as one read descriptor. A private cache copy is installed instead of the chosen
- * file so the bytes that were validated are the bytes the daemon reads; the copy is removed in
- * `finally` (a process killed by the replacement leaves it to the system cache cleanup).
+ * The candidate comes from the composite release package: [installPackage] extracts
+ * `tekit/update/tekit.apk` from the whole `tar.zst` or its user-selected volumes, then [install]
+ * validates that APK and copies it to a private cache file. The APK travels as one read descriptor
+ * so the bytes that were validated are the bytes the daemon reads; the copies are removed in
+ * `finally` (a process killed by the replacement leaves them to the system cache cleanup).
  */
 object SelfUpdate {
     const val DEFAULT_TIMEOUT_MS = 600_000L
@@ -210,6 +221,34 @@ object SelfUpdate {
                 cached.delete()
             }
         }
+
+    /**
+     * Installs the APK from [packageFile] and returns the daemon's status.
+     *
+     * [packageFile] is the whole `*.tar.zst` or its first volume (`.00`). When the zstd stream
+     * crosses a volume boundary, [nextVolume] is called with the 1-based number of the volume to
+     * read next (2 is `.01`) and must return the file the user picked for it. [SelfUpdate.install]
+     * performs the package, version and signature checks and the daemon call; the extracted APK is
+     * deleted in `finally`.
+     */
+    suspend fun installPackage(
+        context: Context,
+        runtime: ProductRuntime,
+        packageFile: File,
+        nextVolume: suspend (number: Int) -> File,
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+    ): UpdateStatus {
+        val apk = withContext(Dispatchers.IO) {
+            UpdatePackage.extractApk(context, packageFile) { number ->
+                runBlocking { nextVolume(number) }
+            }
+        }
+        return try {
+            install(context, runtime, apk, timeoutMs)
+        } finally {
+            apk.delete()
+        }
+    }
 
     private suspend fun callInstall(
         runtime: ProductRuntime,

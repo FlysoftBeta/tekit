@@ -41,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -58,6 +59,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.ActivationController
 import app.tekit.ProductRuntime
 import app.tekit.R
+import app.tekit.UpdatePackage
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
@@ -329,16 +331,31 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     FilePickerTarget.Update -> R.string.system_update_pick
                 },
             ),
-            accept = ::isApkFile,
+            accept = when (target) {
+                FilePickerTarget.Install -> ::isApkFile
+                FilePickerTarget.Update -> UpdatePackage::isPackageFile
+            },
             onDismiss = { filePickerTarget = null },
             onPick = { file ->
                 filePickerTarget = null
                 when (target) {
                     FilePickerTarget.Install -> ui.installApk(Uri.fromFile(file))
-                    FilePickerTarget.Update -> ui.updateApk(Uri.fromFile(file))
+                    FilePickerTarget.Update -> ui.updatePackage(file)
                 }
             },
         )
+    }
+    ui.volumeRequest?.let { request ->
+        // Keyed by volume so each request opens a fresh picker in the first file's folder.
+        key(request.number) {
+            FilePickerDialog(
+                title = stringResource(R.string.update_volume_pick, request.number),
+                accept = UpdatePackage::isPackageFile,
+                onDismiss = { ui.provideVolume(null) },
+                onPick = { ui.provideVolume(it) },
+                initialDirectory = request.directory,
+            )
+        }
     }
     ui.trial?.let { trial ->
         DensityTrialDialog(
@@ -483,7 +500,7 @@ private tailrec fun Context.findActivity(): Activity? =
         else -> null
     }
 
-/** Which APK operation the file picker is collecting a file for. */
+/** Which operation the file picker is collecting a file for. */
 private enum class FilePickerTarget {
     Install,
     Update,

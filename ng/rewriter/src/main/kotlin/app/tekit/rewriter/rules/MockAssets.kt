@@ -2,7 +2,7 @@ package app.tekit.rewriter.rules
 
 /**
  * The fixed OEM assets the local-policy routes answer with. The VPN/App reads them from its
- * packaged `mock/` files; tests use the investigation `rules/` files. A null asset disables that
+ * packaged `mock/` files; tests build the same assets in memory. A null asset disables that
  * route for the request, which then reaches the origin.
  */
 fun interface MockAssets {

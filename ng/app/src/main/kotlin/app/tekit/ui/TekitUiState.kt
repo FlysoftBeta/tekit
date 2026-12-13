@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import app.tekit.DensityPercent
 import app.tekit.ProductRuntime
 import app.tekit.R
+import app.tekit.VolumeRequest
 import app.tekit.logs.LogItem
 import app.tekit.logs.LogKind
 import app.tekit.logs.LogText
@@ -24,8 +25,11 @@ import app.tekit.vpn.VpnState
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -71,6 +75,12 @@ internal class TekitUiState(
 
     var teardownFailures by mutableStateOf<TeardownResult?>(null)
         private set
+
+    /** The volume the running update waits for; null when no picker is open. */
+    var volumeRequest by mutableStateOf<VolumeRequest?>(null)
+        private set
+
+    private var pendingVolume: CompletableDeferred<File?>? = null
 
     fun onDaemonConnectionChanged(connected: Boolean) {
         if (!connected) {
@@ -371,7 +381,12 @@ internal class TekitUiState(
         }
     }
 
-    fun updateApk(uri: Uri) {
+    /**
+     * Installs the update package [file] (a whole `*.tar.zst` or its first volume). The selected
+     * file stays where it is: `SelfUpdate` extracts into the cache and asks for the following
+     * volumes through [volumeRequest] when the stream crosses a volume boundary.
+     */
+    fun updatePackage(file: File) {
         if (busy) return
         if (!runtime.daemonConnected) {
             showMessage(ProductRuntime.NEEDS_DAEMON)
@@ -379,10 +394,15 @@ internal class TekitUiState(
         }
         busy = true
         scope.launch {
-            var picked: File? = null
+            var volumeDirectory = file.parentFile
             try {
-                picked = withContext(Dispatchers.IO) { copyPickedApk(uri, "update") }
-                val status = withContext(Dispatchers.IO) { runtime.updateSelf(picked) }
+                val status = withContext(Dispatchers.IO) {
+                    runtime.updateSelf(file) { number ->
+                        val picked = awaitVolume(number, volumeDirectory)
+                        volumeDirectory = picked.parentFile
+                        picked
+                    }
+                }
                 showMessage(updateResultLabel(context, status))
             } catch (failure: CancellationException) {
                 throw failure
@@ -397,10 +417,50 @@ internal class TekitUiState(
             } catch (failure: Exception) {
                 showMessage(context.getString(R.string.msg_update_failed_reason, failure.describe()))
             } finally {
-                picked?.delete()
                 busy = false
+                clearVolumeRequest()
             }
         }
+    }
+
+    /** Answers the open [volumeRequest]; null cancels the update. */
+    fun provideVolume(file: File?) {
+        pendingVolume?.complete(file)
+    }
+
+    /**
+     * Blocks the unpacking thread until the user picks volume [number] (2 is `.01`), or throws
+     * when the picker is dismissed. The request is shown by the Compose shell.
+     */
+    private suspend fun awaitVolume(number: Int, directory: File?): File {
+        val answer = CompletableDeferred<File?>()
+        // runBlocking below blocks the unpacking thread; a destroyed UI must not leave it waiting.
+        val watcher = scope.coroutineContext[Job]?.invokeOnCompletion { answer.cancel() }
+        try {
+            withContext(Dispatchers.Main) {
+                pendingVolume = answer
+                volumeRequest = VolumeRequest(number, directory)
+            }
+            val file = try {
+                answer.await()
+            } finally {
+                withContext(NonCancellable + Dispatchers.Main) {
+                    pendingVolume = null
+                    volumeRequest = null
+                }
+            }
+            return file ?: throw IllegalArgumentException(
+                context.getString(R.string.msg_update_volume_cancelled, number),
+            )
+        } finally {
+            watcher?.dispose()
+        }
+    }
+
+    private fun clearVolumeRequest() {
+        pendingVolume?.complete(null)
+        pendingVolume = null
+        volumeRequest = null
     }
 
     fun stopDaemon() {

@@ -3,7 +3,7 @@
 // HTTP and HTTPS listeners for the rewriter. HTTPS serves the combined PEM as
 // both key and certificate; every SNI name selects that default context.
 //
-// There is no private status/WebSocket API. The ng boot flow has no consumer for
+// There is no private status/WebSocket API. The boot flow has no consumer for
 // one, so this module exposes only the mock and upstream listeners. Requests
 // that do not match a route either go upstream or, when `upstream` is false,
 // answer 404.

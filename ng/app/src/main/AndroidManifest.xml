@@ -9,7 +9,7 @@
 
     <application
         android:name=".TekitApplication"
-        android:label="tekit ng"
+        android:label="tekit"
         android:allowBackup="false"
         android:directBootAware="true"
         android:networkSecurityConfig="@xml/network_security_config"

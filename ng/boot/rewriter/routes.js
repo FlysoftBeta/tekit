@@ -8,7 +8,7 @@
 // for the same interface. A disabled toggle does not match, so the request goes
 // upstream like any other unknown request.
 //
-// The five strategy/site bodies are embedded by ng/boot/scripts/build-mocks.js
+// The five strategy/site bodies are embedded by boot/scripts/build-mocks.js
 // in ./mock.data.js. A packaged release therefore needs no mock directory.
 
 const JSON_CONTENT_TYPE = 'application/json;charset=utf-8';
@@ -45,7 +45,7 @@ function loadMockBodies() {
       mockBodies = require('./mock.data');
     } catch (err) {
       throw new Error(
-        'mock.data.js is missing; run `node ng/boot/scripts/build-mocks.js` '
+        'mock.data.js is missing; run `node boot/scripts/build-mocks.js` '
         + `before starting the rewriter (${err.message})`,
       );
     }
@@ -59,7 +59,7 @@ function mockBody(name) {
   const body = bodies[name];
   if (typeof body !== 'string') {
     throw new Error(
-      `mock.data.js has no body for mock "${name}"; run node ng/boot/scripts/build-mocks.js`,
+      `mock.data.js has no body for mock "${name}"; run node boot/scripts/build-mocks.js`,
     );
   }
   return body;

@@ -1,6 +1,6 @@
 'use strict';
 
-// Host-side first install for ng. The installer pushes the App APK (and an optional opaque
+// Host-side first install for tekit. The installer pushes the App APK (and an optional opaque
 // appConfig file), runs the shell-side helper app.tekit.adb.BootstrapMain, verifies app.tekit and
 // waits for tekit-daemon. It never uses a shell on the host and keeps no deployment state on the
 // device. A failed run prints the failed phase, the primary error, the helper output and a bounded

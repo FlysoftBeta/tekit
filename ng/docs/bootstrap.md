@@ -1,4 +1,4 @@
-# ng bootstrap and boot host
+# tekit bootstrap and boot host
 
 First install of tekit without root: the host installer pushes the signed App APK and, when
 configured, the opaque installer `appConfig`, runs the shell-side `tekit-adb` helper, and the helper

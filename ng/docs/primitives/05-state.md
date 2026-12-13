@@ -1,7 +1,7 @@
 # 5. 设备状态
 
 这些状态会被 MDM 重置或被系统改回去，所以不是设一次：定时读、缺什么补什么，每条都幂等。
-ng 里写这些状态的是 `tekit-daemon` 的 `EnsureEngine`：`system.policy` / `system.repair` 立即跑一轮，
+tekit 里写这些状态的是 `tekit-daemon` 的 `EnsureEngine`：`system.policy` / `system.repair` 立即跑一轮，
 之后每 10 秒跑一轮；App 只拥有“用户想要什么”的意图，不直接写系统设置。
 
 ## 5.1 状态与键

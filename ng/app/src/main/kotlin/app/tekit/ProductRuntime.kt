@@ -935,17 +935,22 @@ class ProductRuntime(
     }
 
     /**
-     * Replaces the App with [file] through `update.install`. The caller waits; the result is
-     * published as [Snapshot.lastUpdateMessage] and a failure is rethrown for the UI.
+     * Replaces the App with the APK in [file] through `update.install`. The caller waits; the
+     * result is published as [Snapshot.lastUpdateMessage] and a failure is rethrown for the UI.
      *
-     * The persisted `update` record is written by [SelfUpdate] before the daemon call, so a process
-     * death caused by the package replacement is recovered on the next start.
+     * [file] is the composite update package or its first volume. [nextVolume] is asked for each
+     * following volume the zstd stream needs and returns the file the user picked. The persisted
+     * `update` record is written by [SelfUpdate] before the daemon call, so a process death caused
+     * by the package replacement is recovered on the next start.
      */
-    suspend fun updateSelf(file: File): UpdateStatus {
+    suspend fun updateSelf(
+        file: File,
+        nextVolume: suspend (number: Int) -> File,
+    ): UpdateStatus {
         requireDaemon()
         setUpdateMessage("正在安装更新…")
         return try {
-            val status = SelfUpdate.install(appContext, this, file)
+            val status = SelfUpdate.installPackage(appContext, this, file, nextVolume)
             setUpdateMessage(updateStatusMessage(status))
             status
         } catch (failure: CancellationException) {

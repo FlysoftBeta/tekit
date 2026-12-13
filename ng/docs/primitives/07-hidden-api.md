@@ -1,7 +1,7 @@
 # 7. hidden API
 
 `android.jar` 里没有的类/方法（system API、@hide binder 接口）有三条路：反射字符串、自建编译桩、
-或两者混用。ng 的做法是**桩 + 反射**：
+或两者混用。tekit 的做法是**桩 + 反射**：
 
 - 编译期：`hidden-api` module 在 `android.*` 下声明空桩（Java 允许往 `android.*` 放类），只写签名、
   方法体 `throw new RuntimeException("Stub!")`；`daemon` 与 `adb` 以 `compileOnly` 依赖它。
@@ -123,7 +123,7 @@ wm.setForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, density, USER_ID)   /
 wm.clearForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, USER_ID)         // 回滚到设备值
 ```
 
-ng 的 `DisplayDensity` 先读 `getInitialDisplayDensity`（面板值）作为基线，失败才退回
+tekit 的 `DisplayDensity` 先读 `getInitialDisplayDensity`（面板值）作为基线，失败才退回
 `getBaseDisplayDensity`；设置目标等于 initial 时用 `clearForcedDisplayDensityForUser`，让设备回到
 “没有 override”的状态。一次试改有 10 秒计时器，`confirm` 取消计时器，`cancel` 和 `close` 立即恢复。
 

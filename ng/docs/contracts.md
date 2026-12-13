@@ -1,4 +1,4 @@
-# ng contracts
+# tekit contracts
 
 The wire and state contracts shared by the App, `tekit-daemon` and `tekit-adb`. They are checked
 against [`protocol`](../protocol/src/main/kotlin/app/tekit/protocol/Endpoints.kt),

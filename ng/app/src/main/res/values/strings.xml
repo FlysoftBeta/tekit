@@ -117,7 +117,7 @@
     <string name="density_trial_text">显示密度已临时调整为 %1$d dpi（%2$d%%）。\n%3$d 秒内确认，否则自动恢复。</string>
     <string name="density_confirm">确认</string>
 
-    <string name="status_brand">tekit ng</string>
+    <string name="status_brand">tekit</string>
     <string name="status_working">工作中</string>
     <string name="status_abnormal">状态异常</string>
     <string name="status_daemon">Daemon</string>
@@ -233,7 +233,9 @@
     <string name="always_run_apps_empty">没有受管理的应用</string>
     <string name="system_self_update">自更新</string>
     <string name="system_update_pick">安装更新包</string>
-    <string name="system_update_hint">选择 app.tekit 的 APK，由 daemon 完成替换；失败记录会保留并在下次启动时结算。</string>
+    <string name="system_update_hint">选择 tekit 更新包（整包 tar.zst 或分卷），由 daemon 完成替换；分卷请从第 1 卷开始。失败记录会保留并在下次启动时结算。</string>
+    <string name="update_volume_pick">更新包不完整，请选择第 %1$d 卷</string>
+    <string name="msg_update_volume_cancelled">未选择第 %1$d 卷，更新已取消</string>
     <string name="system_version">当前版本</string>
     <string name="system_version_value">%1$s（%2$d）</string>
     <string name="system_uninstall">卸载 tekit</string>

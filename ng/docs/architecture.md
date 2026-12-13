@@ -220,13 +220,23 @@ here: self removal belongs to self update and teardown.
 
 ### Self update
 
+Self update accepts only the composite release package.
+[`UpdatePackage`](../app/src/main/kotlin/app/tekit/UpdatePackage.kt) accepts the whole
+`tekit-<versionName>-<versionCode>.tar.zst` or its volumes (`*.tar.zst.00`, `.01`, ...). The first
+selection must be the whole archive or `.00`; when the zstd stream crosses a volume boundary the
+App asks the user to pick volume 2, 3, ... and reads only that file. The picked files are
+concatenated through `VolumeInputStream`, the zstd frames are decoded, and only
+`tekit/update/tekit.apk` is extracted from the tar; `boot/`, `cert/`, `README.txt`, `SHA256SUMS`
+and directories are ignored, unsafe entry paths are rejected, and the APK is capped at 512 MiB.
+
 [`SelfUpdate`](../app/src/main/kotlin/app/tekit/SelfUpdate.kt) accepts only `app.tekit`, requires a
-version not lower than the installed one and the same signing certificate, copies the APK to
-`cache/self-update/<md5>.apk`, persists `update = INSTALLING`, and sends `update.install` with one
-read descriptor (600 s daemon timeout). The daemon writes the target self row first, keeps the
-whitelist, installs, confirms the version, rewrites the row to the installed version, and schedules
-a restart from the installed `sourceDir`; the reply leaves before the restart. On a failed install
-it re-asserts the old row if the old App session is still attached.
+version not lower than the installed one and the same signing certificate, copies the extracted APK
+to `cache/self-update/<md5>.apk`, persists `update = INSTALLING`, and sends `update.install` with one
+read descriptor (600 s daemon timeout). The extracted APK is deleted after the install. The daemon
+writes the target self row first, keeps the whitelist, installs, confirms the version, rewrites the
+row to the installed version, and schedules a restart from the installed `sourceDir`; the reply
+leaves before the restart. On a failed install it re-asserts the old row if the old App session is
+still attached.
 
 The App settles `INSTALLING` only from the installed version. It stays open for a grace period of
 660 s; then a version below the target becomes `FAILED`, but a later observed success turns
@@ -401,8 +411,9 @@ Compose shell [`TekitApp`](../app/src/main/kotlin/app/tekit/ui/TekitApp.kt):
   the five endpoint switches, log-collection entry, always-run apps, density control with a 10 s
   confirm dialog, self update, stop daemon, teardown, local admin. A failed teardown opens a dialog
   with the failed steps;
-- APK install and update use the App's own `FilePickerDialog` (direct external-storage browser
-  for the target ROM) and accept `.apk` files.
+- APK install and self update use the App's own `FilePickerDialog` (direct external-storage browser
+  for the target ROM): install accepts `.apk` files, self update accepts a whole `.tar.zst` or any
+  of its volumes and opens a volume picker when the next one is needed.
 
 `MainActivity` is the only console Activity and has no `MAIN`/`LAUNCHER` filter. `AssistantActivity`
 is the visible entry: the daemon registers it as `Settings.Secure.assistant`, so a long-press Home

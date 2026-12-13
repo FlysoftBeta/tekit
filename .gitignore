@@ -1,4 +1,6 @@
 /develop/tmp/
+ng/develop/tmp/
+ng/develop/release/
 /diagnostics/
 ng/cert/
 android/.gradle/

@@ -6,7 +6,7 @@
 1. 目标包在 `Settings.Global` 的 `install_whitelist` 里（分号包起来：`;a;b;`）；
 2. session 的 installer 是它信任的 `com.android.packageinstaller`。
 
-ng 有两个安装入口：
+tekit 有两个安装入口：
 
 - `tekit-adb`（uid 2000，shell 域）在 bootstrap 里用自己创建的 session 安装 `app.tekit`；
 - `tekit-daemon`（uid 1000）用 App 通过 bridge 交来的 `IPackageInstaller` 安装纳管应用和自身更新。
@@ -21,7 +21,7 @@ ng 有两个安装入口：
 ## 3.1 APK 元数据与签名
 
 写 `APP_INFO` 行要的 `packageName` / `versionCode` / `versionName` / `appSignature` / `md5` 全部从 APK 读。
-ng 里由发起安装的一侧读：
+tekit 里由发起安装的一侧读：
 
 - App 的 `ManagedApps.inspect` 用 `PackageManager.getPackageArchiveInfo` 读用户选中的 APK；
 - `tekit-adb` 的 `ApkMetadata` 用 shell 的 `PackageManager` 读推送到 `/data/local/tmp` 的 APK；
@@ -57,7 +57,7 @@ info.applicationInfo?.apply {          // 读名字/图标前必须先设源目�
 
 ## 3.2 base 与 split
 
-`mdm.install` 允许 1–8 个描述符：第一个写 `base.apk`，其余按顺序写 `splitN.apk`。ng 的 App 目前
+`mdm.install` 允许 1–8 个描述符：第一个写 `base.apk`，其余按顺序写 `splitN.apk`。tekit 的 App 目前
 只从一个选定的 APK 读元数据、传一个描述符，不做 bundletool 拆分或按 ABI/dpi/语言挑选分片；需要
 多分片时由调用方按 base 在前、split 在后的顺序传。
 
@@ -170,7 +170,7 @@ fun wrapSession(raw: IPackageInstallerSession): PackageInstaller.Session {
 
 （“provided-fd 的 `write`”是 reverse 模式，只有 shell uid 能用，system uid 只能流式写。）
 
-ng 的 daemon 版本从 FD 读，不复制 APK 到路径：每个描述符 `dup()` 后套
+tekit 的 daemon 版本从 FD 读，不复制 APK 到路径：每个描述符 `dup()` 后套
 `AutoCloseInputStream`，再 `openWrite(name)`、`copyTo`、`fsync`；调用方仍拥有原描述符。
 
 版本回读：
@@ -260,7 +260,7 @@ fun uninstall(pkg: String, userId: Int) {
 }
 ```
 
-ng 的 daemon 先用 `getPackageInfo` 判断是否已安装：已经不存在就是成功；`onPackageDeleted` 返回
+tekit 的 daemon 先用 `getPackageInfo` 判断是否已安装：已经不存在就是成功；`onPackageDeleted` 返回
 `DELETE_FAILED_INTERNAL_ERROR` 时再检查一次，仍然不存在也算成功。`app.tekit` 不走这条路径：
 自身更新和 teardown 有自己的安装/卸载流程。
 
