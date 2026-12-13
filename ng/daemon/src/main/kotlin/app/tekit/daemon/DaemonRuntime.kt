@@ -20,6 +20,7 @@ import app.tekit.daemon.system.Packages
 import app.tekit.daemon.system.ProviderClient
 import app.tekit.daemon.system.SettingsStore
 import app.tekit.daemon.system.SystemContext
+import app.tekit.daemon.system.VpnRestoreHandlers
 import app.tekit.daemon.teardown.TeardownHandlers
 import app.tekit.daemon.update.UpdateHandlers
 import app.tekit.protocol.DaemonState
@@ -189,6 +190,7 @@ internal class DaemonRuntime {
         UpdateHandlers(this).register(server)
         UninstallHandlers(this).register(handlers)
         EnsureHandlers(this).register(handlers)
+        VpnRestoreHandlers(this).register(handlers)
         TeardownHandlers(this).register(handlers)
         DisplayHandlers(this).register(handlers)
         TaskHandlers(this).register(handlers)

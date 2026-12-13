@@ -612,50 +612,100 @@ class ProductRuntime(
      * the system consent dialog itself; the startup watch keeps the service up from here.
      */
     fun startVpn() {
-        vpnWanted = true
-        refreshVpnConfig()
-        try {
-            VpnController.start(appContext)
-        } catch (failure: RuntimeException) {
-            reportError("启动 VPN 失败：${failure.describe()}")
+        if (!DaemonRegistry.isConnected()) {
+            reportError("daemon 未连接，无法启动 VPN")
+            return
         }
         scope.launch {
             vpnPolicyLock.withLock {
-                if (!vpnWanted) return@withLock
-                persistVpnWantedNow(true)
-                pushCurrentPolicy(snapshot.state.config.toDevicePolicy(vpnEnabled = true))
+                if (!DaemonRegistry.isConnected()) {
+                    reportError("daemon 未连接，无法启动 VPN")
+                    return@withLock
+                }
+                try {
+                    daemonClient.call(
+                        Methods.SystemPolicy,
+                        snapshot.state.config.toDevicePolicy(vpnEnabled = true),
+                    )
+                    vpnWanted = true
+                    if (!persistVpnWantedNow(true)) {
+                        vpnWanted = false
+                        daemonClient.call(
+                            Methods.SystemPolicy,
+                            snapshot.state.config.toDevicePolicy(vpnEnabled = false),
+                        )
+                        return@withLock
+                    }
+                    refreshVpnConfig()
+                    VpnController.start(appContext)
+                } catch (failure: RpcException) {
+                    reportError("启动 VPN 失败：${failure.describe()}")
+                } catch (failure: RuntimeException) {
+                    reportError("启动 VPN 失败：${failure.describe()}")
+                }
             }
         }
     }
 
     /**
-     * Records that the user disabled the VPN and pushes the off policy. The service is stopped only
-     * after the daemon reports that it applied the off state and the one-shot restore succeeded; a
-     * disconnected daemon therefore leaves the VPN running until the next attach.
+     * Turns the VPN intent off: push the off policy, run the one-shot `vpn.restore` op, and stop the
+     * service only when it reports no failed item. The op needs a live daemon; this method refuses
+     * without one, and a failed op restores the enabled policy so the switch stays on.
      */
     fun disableVpn() {
-        vpnWanted = false
+        if (!DaemonRegistry.isConnected()) {
+            reportError("daemon 未连接，无法关闭 VPN")
+            return
+        }
         scope.launch {
             vpnPolicyLock.withLock {
-                if (vpnWanted) return@withLock
-                persistVpnWantedNow(false)
-                if (!DaemonRegistry.isConnected()) return@withLock
+                if (!DaemonRegistry.isConnected()) {
+                    reportError("daemon 未连接，无法关闭 VPN")
+                    return@withLock
+                }
+                // Stop the startup watch from starting the service while the restore is running.
+                vpnWanted = false
                 try {
                     daemonClient.call(
                         Methods.SystemPolicy,
                         snapshot.state.config.toDevicePolicy(vpnEnabled = false),
                     )
-                    val permissions = daemonClient.call(Methods.SystemPermissions, Unit)
-                    publish { it.copy(permissions = permissions) }
-                    stopVpnIfDisabled(permissions)
+                    val result = daemonClient.call(Methods.VpnRestore, Unit)
+                    if (result.failures.isNotEmpty()) {
+                        restoreEnabledPolicy()
+                        val detail = result.failures.joinToString("；") {
+                            "${it.step}: ${it.error.message}"
+                        }
+                        reportError("禁用 VPN 未完成：$detail")
+                        return@withLock
+                    }
+                    if (!persistVpnWantedNow(false)) {
+                        restoreEnabledPolicy()
+                        return@withLock
+                    }
+                    stopVpnService()
                 } catch (failure: RpcException) {
+                    restoreEnabledPolicy()
                     reportError("禁用 VPN 失败：${failure.describe()}")
                 }
             }
         }
     }
 
-    /** Stops the service without changing the intent; used after the daemon applied the off state. */
+    /** Best-effort re-enable after a failed disable; the ensure pass re-asserts the gates. */
+    private suspend fun restoreEnabledPolicy() {
+        vpnWanted = true
+        try {
+            daemonClient.call(
+                Methods.SystemPolicy,
+                snapshot.state.config.toDevicePolicy(vpnEnabled = true),
+            )
+        } catch (failure: RpcException) {
+            Log.w(TAG, "could not restore the enabled VPN policy: ${failure.describe()}")
+        }
+    }
+
+    /** Stops the service without changing the intent; used after the restore op succeeded. */
     internal fun stopVpnService() {
         try {
             VpnController.stop(appContext)
@@ -1455,7 +1505,6 @@ class ProductRuntime(
                 lastError = failure ?: recoveryFailure ?: mdmNote ?: status.lastError,
             )
         }
-        permissions?.let(::stopVpnIfDisabled)
     }
 
     /**
@@ -1688,32 +1737,14 @@ class ProductRuntime(
         }
     }
 
-    private suspend fun persistVpnWantedNow(wanted: Boolean) {
+    private suspend fun persistVpnWantedNow(wanted: Boolean): Boolean =
         try {
             persistState { state -> state.copy(vpnWanted = wanted) }
+            true
         } catch (failure: RuntimeException) {
             reportError("保存 VPN 状态失败：${failure.describe()}")
+            false
         }
-    }
-
-    /**
-     * Stops the VPN service only when the daemon has applied the off policy and its one-shot
-     * restore succeeded. A daemon that is not connected yet leaves the service running.
-     */
-    private fun stopVpnIfDisabled(permissions: PermissionSnapshot) {
-        if (vpnWanted || permissions.vpnEnabled) return
-        if (permissions.vpnRestoreFailures.isNotEmpty()) {
-            val detail = permissions.vpnRestoreFailures.joinToString("；") {
-                "${it.step}: ${it.error.message}"
-            }
-            reportError("禁用 VPN 未完成：$detail")
-            return
-        }
-        val state = VpnController.state.value
-        if (state is VpnState.Starting || state is VpnState.Running) {
-            stopVpnService()
-        }
-    }
 
     /**
      * Reports a VPN that the system or another app revoked. The intent stays on: the startup watch

@@ -82,6 +82,7 @@ internal fun NetworkScreen(
         VpnSection(
             vpnEnabled = vpnEnabled,
             vpnState = vpnState,
+            daemonConnected = daemonConnected,
             onEnableVpn = onEnableVpn,
             onRequestDisable = { showDisable = true },
         )
@@ -139,6 +140,7 @@ internal fun NetworkScreen(
 private fun VpnSection(
     vpnEnabled: Boolean,
     vpnState: VpnState,
+    daemonConnected: Boolean,
     onEnableVpn: () -> Unit,
     onRequestDisable: () -> Unit,
 ) {
@@ -146,10 +148,15 @@ private fun VpnSection(
         SwitchItem(
             title = stringResource(R.string.network_vpn_switch),
             summary = stringResource(
-                if (vpnEnabled) R.string.network_vpn_summary else R.string.network_vpn_disabled_summary,
+                when {
+                    !daemonConnected -> R.string.network_vpn_needs_daemon
+                    vpnEnabled -> R.string.network_vpn_summary
+                    else -> R.string.network_vpn_disabled_summary
+                },
             ),
             icon = TekitIcons.Vpn,
             checked = vpnEnabled,
+            enabled = daemonConnected,
             onCheckedChange = { checked ->
                 if (checked) onEnableVpn() else onRequestDisable()
             },
@@ -161,8 +168,9 @@ private fun VpnSection(
         if (vpnEnabled && vpnState !is VpnState.Starting && vpnState !is VpnState.Running) {
             SettingsItem(
                 title = stringResource(R.string.network_vpn_start),
+                enabled = daemonConnected,
                 trailing = {
-                    TextButton(onClick = onEnableVpn) {
+                    TextButton(onClick = onEnableVpn, enabled = daemonConnected) {
                         Text(
                             stringResource(
                                 if (vpnState is VpnState.Failed) {
@@ -225,7 +233,8 @@ private fun DisableVpnDialog(
         BootNetworkState.Uncertain -> stringResource(R.string.boot_network_uncertain)
         null -> stringResource(R.string.boot_network_probing)
     }
-    val canConfirm = seconds == 0 && bootState == BootNetworkState.Connected
+    val canConfirm =
+        seconds == 0 && bootState == BootNetworkState.Connected && daemonConnected
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.vpn_disable_title)) },

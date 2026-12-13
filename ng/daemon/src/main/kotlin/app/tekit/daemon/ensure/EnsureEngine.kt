@@ -3,11 +3,9 @@ package app.tekit.daemon.ensure
 import android.util.Log
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.system.AppOps
-import app.tekit.daemon.system.VpnRestore
 import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.PermissionSnapshot
-import app.tekit.protocol.VpnRestoreFailure
 import app.tekit.protocol.describe
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -27,11 +25,8 @@ import kotlinx.coroutines.launch
  * policy is the App's, and after a daemon restart the App pushes it again while the default policy
  * covers the interval.
  *
- * Turning the VPN off runs [VpnRestore] once, on that policy push (the App may be gone, but the
- * default policy has already written the always-on state). The loop never restores: while the
- * policy keeps the VPN off, the VPN ensurers return immediately, and only an explicit repair
- * retries a failed restore. The restore result stays in [PermissionSnapshot.vpnRestoreFailures]
- * until the VPN is enabled again or a repair succeeds.
+ * The engine only reconciles the desired state. While the policy keeps the VPN off, the three VPN
+ * ensurers return immediately; the one-shot cleanup is the separate `vpn.restore` op.
  *
  * The engine is alive for the daemon instance, not for one App attachment. A pass without an
  * attached session still keeps the settings that do not need the package service, and the ensurers
@@ -61,9 +56,6 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
 
     /** Null until the App pushes its policy; a pass then uses [DEFAULT_POLICY]. */
     private var policy: DevicePolicy? = null
-
-    /** The one-shot restore result of the current disabled transition; guarded by [passLock]. */
-    private var restoreFailures: List<VpnRestoreFailure> = emptyList()
 
     @Volatile
     private var stopped = false
@@ -106,27 +98,13 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
 
     /** Records the App's policy and applies it now; returns the resulting gate snapshot. */
     fun apply(policy: DevicePolicy): PermissionSnapshot = passLock.withLock {
-        val previous = synchronized(guard) {
-            val previousPolicy = this.policy
-            this.policy = policy
-            previousPolicy
-        }
-        if (policy.vpnEnabled) {
-            restoreFailures = emptyList()
-        } else if (shouldRestoreVpn(previous?.vpnEnabled, policy.vpnEnabled)) {
-            restoreFailures = runVpnRestore()
-        }
+        synchronized(guard) { this.policy = policy }
         runPassLocked()
         readSnapshotLocked()
     }
 
     /** Applies the current policy now; used by `system.repair`. */
     fun repair(): PermissionSnapshot = passLock.withLock {
-        val current = synchronized(guard) { policy }
-        // An explicit repair retries a failed one-shot restore; the loop never does.
-        if (current?.vpnEnabled == false && restoreFailures.isNotEmpty()) {
-            restoreFailures = runVpnRestore()
-        }
         runPassLocked()
         readSnapshotLocked()
     }
@@ -161,36 +139,14 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
         }
     }
 
-    /** Runs the one-shot restore against the state as it is now; called under [passLock]. */
-    private fun runVpnRestore(): List<VpnRestoreFailure> = VpnRestore(
-        settings = runtime.settings,
-        appOps = runtime.appOps,
-        packages = runtime.packages,
-        appUid = runtime.session?.appUid,
-    ).run()
-
     private fun readSnapshotLocked(): PermissionSnapshot {
-        val current = synchronized(guard) { policy } ?: DEFAULT_POLICY
-        val failures = restoreFailures
-        val session = runtime.session
-        if (session == null) {
-            return PermissionSnapshot(
-                accessibility = false,
-                vpnAppOp = false,
-                alwaysOnVpn = false,
-                lockdown = false,
-                vpnEnabled = current.vpnEnabled,
-                vpnRestoreFailures = failures,
-            )
-        }
+        val session = runtime.session ?: return NOTHING_SET
         return permissionSnapshot(
             accessibilityServices = runtime.settings.secure(EnsureTargets.ACCESSIBILITY_SERVICES),
             accessibilityEnabled = runtime.settings.secure(EnsureTargets.ACCESSIBILITY_ENABLED),
             vpnAppOp = runtime.appOps.checkOp(AppOps.ACTIVATE_VPN, session.appUid, Endpoints.APP_PACKAGE),
             alwaysOnVpnApp = runtime.settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP),
             alwaysOnVpnLockdown = runtime.settings.secure(EnsureTargets.ALWAYS_ON_VPN_LOCKDOWN),
-            vpnEnabled = current.vpnEnabled,
-            vpnRestoreFailures = failures,
         )
     }
 
@@ -202,8 +158,15 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
             usbDebugging = false,
             allowDocumentsUi = false,
             allowBluetooth = false,
-            vpnEnabled = true,
+            vpnEnabled = false,
             alwaysRunApps = emptyList(),
+        )
+
+        val NOTHING_SET = PermissionSnapshot(
+            accessibility = false,
+            vpnAppOp = false,
+            alwaysOnVpn = false,
+            lockdown = false,
         )
     }
 }

@@ -268,12 +268,18 @@ daemon is never restarted.
 A failure keeps tekit installed, re-asserts its self row and whitelist, restarts Ensure and returns
 the per-step failures. There is no `daemon_data` step and no root helper.
 
+Without a daemon, the App still opens the same plan: the daemon steps are shown greyed with `Daemon
+未连接`, and the available path asks the system uninstaller for each managed package, then for
+`app.tekit` itself. This partial uninstall cannot restore system settings or MDM state, and the plan
+says so.
+
 ## Ensure
 
 [`EnsureEngine`](../daemon/src/main/kotlin/app/tekit/daemon/ensure/EnsureEngine.kt) runs one pass
 over all ensurers under one lock, immediately on `system.policy`/`system.repair` and every 10 s.
 Before the App's first policy it uses the default policy (`usbDebugging=false`,
-`allowDocumentsUi=false`, `allowBluetooth=false`, `vpnEnabled=true`, `alwaysRunApps=[]`).
+`allowDocumentsUi=false`, `allowBluetooth=false`, `vpnEnabled=false`, `alwaysRunApps=[]`); the App is
+attached and pushes its desired state immediately.
 Each ensurer owns one setting and never touches another ensurer's key:
 
 | Ensurer | Write |
@@ -289,12 +295,11 @@ Each ensurer owns one setting and never touches another ensurer's key:
 | VpnConsent | while `vpnEnabled`: disable `com.android.vpndialogs/.ConfirmDialog` |
 | PersistentApps | add tekit and `alwaysRunApps`; remove only entries this instance added |
 
-On the transition to `vpnEnabled=false`, and on the first policy after a daemon start, the engine runs
-the one-shot [`VpnRestore`](../daemon/src/main/kotlin/app/tekit/daemon/system/VpnRestore.kt): clear
-tekit's always-on/lockdown, restore the App and mdmservice `activate_vpn` ops, and restore the VPN
-confirmation dialog. The ten-second loop never runs it; a repeated off policy skips it, and only an
-explicit `system.repair` retries a failed item. `system.permissions` reports the four gates plus the
-applied `vpnEnabled` and the last `vpnRestoreFailures`.
+The one-shot cleanup is the separate `vpn.restore` op, not an ensure pass. It clears tekit's
+always-on/lockdown, restores the App and mdmservice `activate_vpn` ops, and restores the VPN
+confirmation dialog through
+[`VpnRestore`](../daemon/src/main/kotlin/app/tekit/daemon/system/VpnRestore.kt). The ten-second loop
+never runs it; `system.permissions` stays the four gates.
 
 ## MDM catalogue and application list
 
@@ -368,16 +373,16 @@ rewriter port, so the interface and dashboard endpoint survive.
 
 `AppState.vpnWanted` is the only VPN intent. The Network page's master switch sets it and pushes
 `DevicePolicy.vpnEnabled`; while on, the daemon blocks the managed VPN, keeps tekit as always-on with
-lockdown and disables the VPN consent dialog. While off, those ensurers write nothing and the
-daemon's one-shot `VpnRestore` has already cleared its own state once.
+lockdown and disables the VPN consent dialog. While off, those ensurers write nothing. The switch is
+an op-backed control: with no daemon session it is disabled and changes nothing. Turning it off
+pushes the off policy, runs the one-shot `vpn.restore` op, and stops the service only when the op
+reports no failed item; a failure pushes the enabled policy back and leaves the switch on.
 
 Turning the switch off opens a warning with a coloured Boot Network line and a 10 s confirmation
 countdown. [`BootNetworkProbe`](../app/src/main/kotlin/app/tekit/BootNetworkProbe.kt) reads the boot
 host's private status over TLS with the rewriter certificate pinned, so it distinguishes a verified
 boot network, a clearly unreachable one and an uncertain answer. The confirm is enabled only for the
-verified state after the countdown. A disconnected daemon does not block the intent: the VPN keeps
-running until the daemon applies the off policy and reports a successful restore, then the App stops
-the service.
+verified state after the countdown and with a live daemon.
 
 ### Rewriter
 
@@ -436,13 +441,15 @@ Destinations:
   there are any;
 - `Apps`: managed packages with the per-app always-run choice, APK install and uninstall; no MDM
   application-list UI;
-- `Network`: the VPN master switch with the disable warning and Boot Network probe, dashboard,
-  config editor, process lookup, kernel reload, telemetry blocking, local policy, controller/secret
-  while running;
+- `Network`: the VPN master switch (disabled while no daemon session) with the disable warning and
+  Boot Network probe, dashboard, config editor, process lookup, kernel reload, telemetry blocking,
+  local policy, controller/secret while running;
 - `Device`: USB/DocumentsUI/Bluetooth policy, local admin, density control with a 10 s confirm
   dialog;
-- `Maintenance`: the permanent entries to `Status` and the log pages, self update, teardown. A failed
-  teardown opens a dialog with the failed steps.
+- `Maintenance`: the permanent entries to `Status` and the log pages, self update, teardown. The
+  uninstall plan lists every step with its availability; without a daemon the daemon steps are greyed
+  out and a manual sequence uninstalls each managed app, then tekit. A failed full teardown opens a
+  dialog with the failed steps.
 
 Routes:
 

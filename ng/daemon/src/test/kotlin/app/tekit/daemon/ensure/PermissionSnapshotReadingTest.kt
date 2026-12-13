@@ -1,11 +1,6 @@
 package app.tekit.daemon.ensure
 
 import app.tekit.protocol.Endpoints
-import app.tekit.protocol.ErrorCode
-import app.tekit.protocol.RpcError
-import app.tekit.protocol.VpnRestoreFailure
-import app.tekit.protocol.VpnRestoreStep
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -103,38 +98,4 @@ class PermissionSnapshotReadingTest {
         assertFalse(snapshot.vpnAppOp)
     }
 
-    @Test
-    fun defaultsToTheEnabledPolicyWithoutRestoreFailures() {
-        val snapshot = permissionSnapshot(
-            accessibilityServices = null,
-            accessibilityEnabled = null,
-            vpnAppOp = false,
-            alwaysOnVpnApp = null,
-            alwaysOnVpnLockdown = null,
-        )
-
-        assertTrue(snapshot.vpnEnabled)
-        assertTrue(snapshot.vpnRestoreFailures.isEmpty())
-    }
-
-    @Test
-    fun carriesThePolicyStateAndTheRestoreFailures() {
-        val failure = VpnRestoreFailure(
-            VpnRestoreStep.APP_OPS,
-            RpcError(ErrorCode.PERMISSION_DENIED, "the AppOp write was refused"),
-        )
-
-        val snapshot = permissionSnapshot(
-            accessibilityServices = null,
-            accessibilityEnabled = null,
-            vpnAppOp = false,
-            alwaysOnVpnApp = null,
-            alwaysOnVpnLockdown = null,
-            vpnEnabled = false,
-            vpnRestoreFailures = listOf(failure),
-        )
-
-        assertFalse(snapshot.vpnEnabled)
-        assertEquals(listOf(failure), snapshot.vpnRestoreFailures)
-    }
 }

@@ -14,6 +14,9 @@ object Methods {
 
     val SystemPolicy = Method("system.policy", DevicePolicy.serializer(), Unit.serializer())
 
+    /** The one-shot undo of the VPN state after the App turns the desired VPN off. */
+    val VpnRestore = Method("vpn.restore", Unit.serializer(), VpnRestoreResult.serializer())
+
     val SystemStartActivity = Method("system.startActivity", StartActivityParams.serializer(), Unit.serializer())
     val SystemReboot = Method("system.reboot", Unit.serializer(), Unit.serializer())
     val SystemStop = Method("system.stop", Unit.serializer(), Unit.serializer())

@@ -3,8 +3,8 @@
 这些状态会被 MDM 重置或被系统改回去，所以不是设一次：定时读、缺什么补什么，每条都幂等。
 tekit 里写这些状态的是 `tekit-daemon` 的 `EnsureEngine`：`system.policy` / `system.repair` 立即跑一轮，
 之后每 10 秒跑一轮；App 只拥有“用户想要什么”的意图，不直接写系统设置。VPN 的三项状态只在
-`DevicePolicy.vpnEnabled=true` 时由 Ensure 维持；关闭时 Ensure 不写，改由关闭转换时的一次性
-`VpnRestore` 清理，不进入 10 秒循环。
+`DevicePolicy.vpnEnabled=true` 时由 Ensure 维持；关闭时 Ensure 不写，改由 App 触发的
+`vpn.restore` op 一次性清理，不进入 10 秒循环。
 
 ## 5.1 状态与键
 
@@ -164,9 +164,8 @@ helper 行。
 
 - App 持久化用户意图（`vpnWanted`、`usbDebugging`、`allowDocumentsUi`、`allowBluetooth`、
   `alwaysRunApps`）并通过 `system.policy` 推给 daemon；App 自己不改这些系统开关。
-- `tekit-daemon` 的 Ensure 每轮只按当前 policy 写自己的 key；`system.permissions` 报告四项门禁
-  （无障碍、VPN AppOp、always-on VPN、lockdown），并附带 daemon 已应用的 `vpnEnabled` 与最近一次
-  `VpnRestore` 的逐项失败。
-- 关闭转换时 `VpnRestore` 只清 tekit 自己的条目：始终先清 lockdown 再清 app，AppOp 和确认框恢复
+- `tekit-daemon` 的 Ensure 每轮只按当前 policy 写自己的 key；`system.permissions` 只报告四项门禁
+  （无障碍、VPN AppOp、always-on VPN、lockdown）。
+- `vpn.restore` op 只清 tekit 自己的条目：始终先清 lockdown 再清 app，AppOp 和确认框恢复
   `DEFAULT`；`teardown` 复用同一实现。
 - `teardown` 只撤 tekit 自己写过的条目：恢复 `DEFAULT`/原值，别人的行不动。

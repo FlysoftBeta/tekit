@@ -214,17 +214,20 @@ internal fun SwitchItem(
     onCheckedChange: (Boolean) -> Unit,
     summary: String? = null,
     icon: ImageVector? = null,
+    enabled: Boolean = true,
 ) {
     SettingsItem(
         title = title,
         summary = summary,
         icon = icon,
+        enabled = enabled,
         modifier = Modifier.toggleable(
             value = checked,
+            enabled = enabled,
             role = Role.Switch,
             onValueChange = onCheckedChange,
         ),
-        trailing = { Switch(checked = checked, onCheckedChange = null) },
+        trailing = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
     )
 }
 

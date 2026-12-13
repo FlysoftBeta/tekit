@@ -9,7 +9,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import app.tekit.ProductRuntime
 import app.tekit.R
-import app.tekit.protocol.TeardownStep
 
 /** tekit itself: its services, diagnostics, updates and removal. */
 @Composable
@@ -25,7 +24,7 @@ internal fun MaintenanceScreen(
 ) {
     val context = LocalContext.current
     val connected = snapshot.daemonConnected
-    var confirmTeardown by remember { mutableStateOf(false) }
+    var showUninstall by remember { mutableStateOf(false) }
     PageContent(
         header = { DaemonNotice(connected, onOpenStatus) },
         secondary = {
@@ -50,8 +49,8 @@ internal fun MaintenanceScreen(
                     summary = stringResource(R.string.maintenance_teardown_warning),
                     icon = TekitIcons.Delete,
                     destructive = true,
-                    enabled = connected && !busy,
-                    onClick = { confirmTeardown = true },
+                    enabled = !busy,
+                    onClick = { showUninstall = true },
                 )
             }
         },
@@ -69,27 +68,12 @@ internal fun MaintenanceScreen(
             )
         }
     }
-    if (confirmTeardown) {
-        val steps = TeardownStep.entries.joinToString("\n") { "• ${teardownStepLabel(context, it)}" }
-        val apps = snapshot.state.managedApps
-        ConfirmDialog(
-            title = stringResource(R.string.maintenance_teardown),
-            text = stringResource(
-                R.string.maintenance_teardown_text,
-                steps,
-                if (apps.isEmpty()) {
-                    stringResource(R.string.maintenance_teardown_none)
-                } else {
-                    apps.joinToString("\n") { "• $it" }
-                },
-            ),
-            confirmLabel = stringResource(R.string.maintenance_teardown_confirm),
-            destructive = true,
-            onConfirm = {
-                confirmTeardown = false
-                onTeardown()
-            },
-            onDismiss = { confirmTeardown = false },
+    if (showUninstall) {
+        UninstallDialog(
+            snapshot = snapshot,
+            busy = busy,
+            onTeardown = onTeardown,
+            onDismiss = { showUninstall = false },
         )
     }
 }

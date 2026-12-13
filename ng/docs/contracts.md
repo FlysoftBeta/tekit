@@ -164,6 +164,7 @@ executed, and is dropped for a definite failure.
 | `system.permissions` | `Unit` | `PermissionSnapshot` | — | no |
 | `system.repair` | `Unit` | `PermissionSnapshot` | — | yes |
 | `system.policy` | `DevicePolicy` | `Unit` | — | yes |
+| `vpn.restore` | `Unit` | `VpnRestoreResult` | — | yes |
 | `system.startActivity` | `StartActivityParams` | `Unit` | — | yes |
 | `system.reboot` | `Unit` | `Unit` | — | yes |
 | `system.stop` | `Unit` | `Unit` | — | yes |
@@ -192,13 +193,18 @@ Read-only methods bypass the gate.
 
 Continuous logging uses the AIDL streams; there is no JSON-RPC log method.
 
-`DevicePolicy.vpnEnabled` is the App's master intent; the daemon never changes it. On the transition
-to `false` (including the first policy after a daemon restart), `EnsureEngine` runs the one-shot
-`VpnRestore` and records `VpnRestoreFailure` items. The ten-second loop does not restore. While the
-policy keeps the VPN off, the VPN ensurers return without writing. `PermissionSnapshot` carries
-`accessibility`, `vpnAppOp`, `alwaysOnVpn`, `lockdown`, the daemon's applied `vpnEnabled` and
-`vpnRestoreFailures` (`{step, error}` items), so an App that was disconnected knows when the daemon
-has caught up and may stop its VPN service.
+`system.policy` is the idempotent desired state. The mutating one-shot methods are ops: `vpn.restore`,
+`teardown`, install/update, display changes and stop/restart. The App sends an op only with a live
+daemon session and keeps no local op queue. `teardown` is the one exception: without a daemon the App
+offers a partial manual uninstall that can only drive the system uninstaller and leaves system
+settings behind.
+
+`DevicePolicy.vpnEnabled` is the App's master intent; the daemon never changes it. While it is
+`false`, the three VPN ensurers return without writing. The one-shot cleanup is the separate
+`vpn.restore` op: it returns the failed items, and the App stops its VPN only when that list is empty.
+`VpnRestoreResult` is `{failures: [{step, error}]}` with step `ALWAYS_ON`, `APP_OPS` or
+`CONFIRM_DIALOG`. `PermissionSnapshot` stays the four gates: `accessibility`, `vpnAppOp`,
+`alwaysOnVpn` and `lockdown`.
 
 ## Installer appConfig
 

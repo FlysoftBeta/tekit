@@ -59,16 +59,16 @@ enum class VpnRestoreStep {
 @Serializable
 data class VpnRestoreFailure(val step: VpnRestoreStep, val error: RpcError)
 
+/** The result of the one-shot `vpn.restore` op; the App stops the VPN only when it is empty. */
+@Serializable
+data class VpnRestoreResult(val failures: List<VpnRestoreFailure>)
+
 @Serializable
 data class PermissionSnapshot(
     val accessibility: Boolean,
     val vpnAppOp: Boolean,
     val alwaysOnVpn: Boolean,
     val lockdown: Boolean,
-    /** The daemon's current policy value, not a re-read of the system setting. */
-    val vpnEnabled: Boolean,
-    /** Failures of the one-shot restore for the current disabled transition; empty while enabled. */
-    val vpnRestoreFailures: List<VpnRestoreFailure>,
 )
 
 @Serializable

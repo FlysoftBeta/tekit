@@ -56,7 +56,7 @@ class ModelsTest {
         val result = runCatching {
             decodePermissionSnapshot(
                 """{"accessibility":false,"vpnAppOp":false,"alwaysOnVpn":false,"lockdown":false,""" +
-                    """"vpnEnabled":true,"vpnRestoreFailures":[],"extra":true}""",
+                    """"extra":true}""",
             )
         }
 
@@ -64,16 +64,13 @@ class ModelsTest {
     }
 
     @Test
-    fun permissionSnapshotCarriesThePolicyAndRestoreFailures() {
-        val snapshot = decodePermissionSnapshot(
-            """{"accessibility":true,"vpnAppOp":true,"alwaysOnVpn":true,"lockdown":false,""" +
-                """"vpnEnabled":false,"vpnRestoreFailures":[""" +
-                """{"step":"ALWAYS_ON","error":{"code":"permission_denied","message":"refused"}}]}""",
+    fun vpnRestoreResultCarriesTheFailedItems() {
+        val result = WireJson.json.decodeFromString(
+            VpnRestoreResult.serializer(),
+            """{"failures":[{"step":"ALWAYS_ON","error":{"code":"permission_denied","message":"refused"}}]}""",
         )
 
-        assertTrue(snapshot.alwaysOnVpn)
-        assertFalse(snapshot.vpnEnabled)
-        val failure = snapshot.vpnRestoreFailures.single()
+        val failure = result.failures.single()
         assertEquals(VpnRestoreStep.ALWAYS_ON, failure.step)
         assertEquals(ErrorCode.PERMISSION_DENIED, failure.error.code)
         assertEquals("refused", failure.error.message)
