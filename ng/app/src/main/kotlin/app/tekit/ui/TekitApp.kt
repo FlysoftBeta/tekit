@@ -70,6 +70,10 @@ internal fun TekitApp(runtime: ProductRuntime) {
     var destinationName by rememberSaveable { mutableStateOf(Destination.Status.name) }
     val destination = Destination.valueOf(destinationName)
 
+    // A detail screen replaces the tab content; a plain string keeps the state saveable.
+    var detail by rememberSaveable { mutableStateOf<String?>(null) }
+    val logs by runtime.logs.collectAsStateWithLifecycle()
+
     var activationMessage by remember { mutableStateOf(ActivationController.message()) }
     var activationRunning by remember { mutableStateOf(ActivationController.isRunning()) }
     var accessibilityConnected by remember {
@@ -180,7 +184,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
             modifier = Modifier.fillMaxSize(),
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
-                if (!landscape) {
+                if (!landscape && detail == null) {
                     NavigationBar {
                         Destination.entries.forEach { item ->
                             DestinationItem(
@@ -198,7 +202,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     .fillMaxSize()
                     .padding(innerPadding),
             ) {
-                if (landscape) {
+                if (landscape && detail == null) {
                     NavigationRail {
                         Destination.entries.forEach { item ->
                             DestinationRailItem(
@@ -210,44 +214,61 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     }
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                    when (destination) {
-                        Destination.Status -> StatusScreen(
-                            snapshot = snapshot,
-                            vpnState = vpnState,
-                            activationMessage = activationMessage,
-                            activationRunning = activationRunning,
-                            accessibilityConnected = accessibilityConnected,
-                            onActivate = activate,
-                            onRefresh = ui::refresh,
-                            onOpenAccessibility = openAccessibilitySettings,
-                            onRepair = ui::repairPermissions,
-                        )
-                        Destination.Apps -> AppsScreen(
-                            snapshot = snapshot,
-                            busy = ui.busy,
-                            onInstall = { pickApk(installPicker) },
-                            onUninstall = ui::uninstall,
-                        )
-                        Destination.Network -> NetworkScreen(
-                            vpnState = vpnState,
-                            kernelReload = kernelReload,
-                            onStart = startVpn,
-                            onStop = ui::stopVpn,
-                            onReload = ui::reloadVpn,
-                        )
-                        Destination.System -> SystemScreen(
-                            snapshot = snapshot,
-                            busy = ui.busy,
-                            densityPercent = ui.densityPercent,
-                            densityUnavailable = ui.densityUnavailable,
-                            densityLoading = ui.densityLoading,
-                            onDensityAdjust = ui::adjustDensity,
-                            onDensityApply = ui::applyDensity,
+                    if (detail == DETAIL_LOGS) {
+                        LogCollectScreen(
+                            config = snapshot.state.config.logCollect,
+                            logs = logs,
+                            onBack = { detail = null },
                             onUpdateConfig = ui::updateConfig,
-                            onPickUpdate = { pickApk(updatePicker) },
-                            onTeardown = ui::teardown,
-                            onStopDaemon = ui::stopDaemon,
+                            onCaptureNow = ui::captureLogNow,
+                            onRefresh = ui::refreshLogs,
+                            onClear = ui::clearLogs,
+                            onDelete = ui::deleteLog,
+                            loadLog = ui::readLog,
                         )
+                    } else {
+                        when (destination) {
+                            Destination.Status -> StatusScreen(
+                                snapshot = snapshot,
+                                vpnState = vpnState,
+                                activationMessage = activationMessage,
+                                activationRunning = activationRunning,
+                                accessibilityConnected = accessibilityConnected,
+                                onActivate = activate,
+                                onRefresh = ui::refresh,
+                                onOpenAccessibility = openAccessibilitySettings,
+                                onRepair = ui::repairPermissions,
+                            )
+                            Destination.Apps -> AppsScreen(
+                                snapshot = snapshot,
+                                busy = ui.busy,
+                                onInstall = { pickApk(installPicker) },
+                                onUninstall = ui::uninstall,
+                            )
+                            Destination.Network -> NetworkScreen(
+                                vpnState = vpnState,
+                                kernelReload = kernelReload,
+                                onStart = startVpn,
+                                onStop = ui::stopVpn,
+                                onReload = ui::reloadVpn,
+                            )
+                            Destination.System -> SystemScreen(
+                                snapshot = snapshot,
+                                busy = ui.busy,
+                                densityPercent = ui.densityPercent,
+                                densityUnavailable = ui.densityUnavailable,
+                                densityLoading = ui.densityLoading,
+                                onDensityAdjust = ui::adjustDensity,
+                                onDensityApply = ui::applyDensity,
+                                onUpdateConfig = ui::updateConfig,
+                                onPickUpdate = { pickApk(updatePicker) },
+                                onTeardown = ui::teardown,
+                                onStopDaemon = ui::stopDaemon,
+                                onLogCollect = { detail = DETAIL_LOGS },
+                                logItemCount = logs.items.size,
+                                logsCollecting = logs.collecting,
+                            )
+                        }
                     }
                 }
             }
@@ -352,3 +373,4 @@ private tailrec fun Context.findActivity(): Activity? =
 private const val APK_MIME = "application/vnd.android.package-archive"
 private const val OCTET_MIME = "application/octet-stream"
 private const val TRIAL_SECONDS = 10
+private const val DETAIL_LOGS = "logs"

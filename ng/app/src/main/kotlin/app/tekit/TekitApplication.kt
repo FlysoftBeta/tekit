@@ -13,7 +13,8 @@ import java.io.File
  * so [runtime] stays uninitialized outside `app.tekit`.
  *
  * State lives in device-protected storage because the daemon must be usable before the first
- * unlock. There is no background activation loop: [MainActivity] drives activation.
+ * unlock. Log items live in credential-encrypted storage and are created after unlock. There is no
+ * background activation loop: [MainActivity] drives activation.
  */
 class TekitApplication : Application() {
     lateinit var runtime: ProductRuntime
@@ -24,7 +25,12 @@ class TekitApplication : Application() {
         if (Application.getProcessName() != packageName) return
         val deviceProtected = createDeviceProtectedStorageContext()
         val files = deviceProtected.filesDir
-        runtime = ProductRuntime(AppStateStore(File(files, "app-state.json")), deviceProtected)
+        runtime = ProductRuntime(
+            store = AppStateStore(File(files, "app-state.json")),
+            appContext = deviceProtected,
+            // Credential-encrypted storage, resolved only after the first unlock.
+            logRoot = { File(filesDir, "logs") },
+        )
         runtime.start()
         // The dock is process state: arming it here loads the grid, icons and history before the
         // first opening, and child processes return above.

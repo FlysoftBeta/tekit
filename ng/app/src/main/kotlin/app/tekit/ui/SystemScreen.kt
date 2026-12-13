@@ -45,6 +45,9 @@ internal fun SystemScreen(
     onPickUpdate: () -> Unit,
     onTeardown: () -> Unit,
     onStopDaemon: () -> Unit,
+    onLogCollect: () -> Unit,
+    logItemCount: Int,
+    logsCollecting: Boolean,
 ) {
     val context = LocalContext.current
     val config = snapshot.state.config
@@ -104,6 +107,22 @@ internal fun SystemScreen(
                             },
                         )
                     },
+                )
+            }
+        }
+        item {
+            SettingsSection("日志") {
+                val logConfig = config.logCollect
+                val state = when {
+                    !logConfig.enabled -> "已关闭"
+                    logsCollecting -> "采集中"
+                    else -> "已启用，等待 daemon"
+                }
+                SettingRow(
+                    title = "日志收集",
+                    supporting = "$state · $logItemCount 条",
+                    onClick = onLogCollect,
+                    trailing = { Text("›") },
                 )
             }
         }

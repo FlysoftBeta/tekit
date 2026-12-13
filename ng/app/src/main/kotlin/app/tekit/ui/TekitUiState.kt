@@ -9,6 +9,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.tekit.DensityPercent
 import app.tekit.ProductRuntime
+import app.tekit.logs.LogItem
+import app.tekit.logs.LogKind
+import app.tekit.logs.LogText
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.TeardownResult
 import app.tekit.protocol.describe
@@ -94,6 +97,51 @@ internal class TekitUiState(
     fun reloadVpn() {
         runtime.reloadVpn()
     }
+
+    fun refreshLogs() {
+        runtime.refreshLogs()
+    }
+
+    fun captureLogNow() {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { runtime.captureLogNow() }
+                showMessage("已保存日志条目")
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                showMessage(failure.message ?: "保存日志失败")
+            }
+        }
+    }
+
+    fun clearLogs() {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { runtime.clearLogs() }
+                showMessage("已清空日志条目")
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                showMessage("清空日志失败：${failure.describe()}")
+            }
+        }
+    }
+
+    fun deleteLog(id: String) {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { runtime.deleteLog(id) }
+                showMessage("已删除日志条目")
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                showMessage("删除日志失败：${failure.describe()}")
+            }
+        }
+    }
+
+    suspend fun readLog(item: LogItem, kind: LogKind): LogText = runtime.readLog(item.id, kind)
 
     fun adjustDensity(delta: Int) {
         if (busy || trial != null) return

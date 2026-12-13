@@ -1,8 +1,18 @@
 package app.tekit
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.UserManager
 import android.util.Log
+import androidx.core.content.ContextCompat
 import app.tekit.bridge.IDaemonService
+import app.tekit.logs.LogCollector
+import app.tekit.logs.LogItem
+import app.tekit.logs.LogKind
+import app.tekit.logs.LogStore
+import app.tekit.logs.LogText
 import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListPlan
 import app.tekit.protocol.AppListSyncResult
@@ -27,12 +37,14 @@ import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
+import app.tekit.state.LogCollectConfig
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnConfig
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
 import app.tekit.vpn.VpnStateSource
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlinx.coroutines.CoroutineScope
@@ -43,7 +55,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The App-side owner of product state and of the daemon session.
@@ -59,6 +73,7 @@ import kotlinx.coroutines.launch
 class ProductRuntime(
     private val store: AppStateStore,
     private val appContext: Context,
+    private val logRoot: () -> File,
 ) {
     data class Snapshot(
         val state: AppState,
@@ -73,6 +88,13 @@ class ProductRuntime(
         val lastAppListMessage: String? = null,
     )
 
+    /** The App-owned log items and the live capture state shown by the log screen. */
+    data class LogsState(
+        val items: List<LogItem> = emptyList(),
+        val collecting: Boolean = false,
+        val lastError: String? = null,
+    )
+
     fun interface Listener {
         fun onRuntimeChanged(snapshot: Snapshot)
     }
@@ -82,11 +104,16 @@ class ProductRuntime(
     private val appListSync = AppListSync(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutableVpnConfig = MutableStateFlow<VpnConfig?>(null)
+    private val mutableLogs = MutableStateFlow(LogsState())
     private val listeners = CopyOnWriteArraySet<Listener>()
     private val daemonListener = DaemonRegistry.Listener { daemon -> onDaemonChanged(daemon) }
     private var handshakeJob: Job? = null
     private var started = false
     private var updateRecoveryAtAttach = false
+    private var logsUnlocked = false
+    private var unlockReceiver: BroadcastReceiver? = null
+    private var logStore: LogStore? = null
+    private var logCollector: LogCollector? = null
 
     @Volatile
     var snapshot: Snapshot = Snapshot(
@@ -103,6 +130,9 @@ class ProductRuntime(
 
     /** The published [Snapshot] as a flow; Compose collects this and the listener API stays as is. */
     val snapshotFlow: StateFlow<Snapshot> = mutableSnapshot.asStateFlow()
+
+    /** The App-owned log items and capture state; the log screen collects this. */
+    val logs: StateFlow<LogsState> = mutableLogs.asStateFlow()
 
     val state: AppState get() = snapshot.state
     val currentState: AppState get() = snapshot.state
@@ -143,6 +173,7 @@ class ProductRuntime(
         publishVpnConfig(loaded)
         recoverUpdate()
         DaemonRegistry.addListener(daemonListener)
+        waitForLogStorage()
     }
 
     fun addListener(listener: Listener) {
@@ -195,6 +226,7 @@ class ProductRuntime(
         }
         publish(snapshot.copy(state = next))
         pushCurrentPolicy(next.config.toDevicePolicy())
+        applyLogConfig(next.config.logCollect)
         return next
     }
 
@@ -358,6 +390,153 @@ class ProductRuntime(
         VpnController.reload(appContext)
     }
 
+    /** Republish the item list and the collecting flag; no-op until credential storage is open. */
+    fun refreshLogs() {
+        if (!logsUnlocked) return
+        scope.launch { refreshLogsNow() }
+    }
+
+    /** Saves one item now with the collector's lookback; throws while capture is not running. */
+    suspend fun captureLogNow() {
+        requireLogCollector().captureNow()
+        refreshLogsNow()
+        mutableLogs.update { it.copy(lastError = null) }
+    }
+
+    suspend fun deleteLog(id: String) {
+        try {
+            requireLogStore().delete(id)
+        } finally {
+            refreshLogsNow()
+        }
+    }
+
+    /** Deletes every closed item; open windows are kept so the collector can finish them. */
+    suspend fun clearLogs() {
+        try {
+            logStore?.clear(logCollector?.openIds().orEmpty())
+        } finally {
+            refreshLogsNow()
+        }
+    }
+
+    /** The last [maxLines] lines of an item file, read on the IO dispatcher. */
+    suspend fun readLog(
+        id: String,
+        kind: LogKind,
+        maxLines: Int = LOG_VIEW_MAX_LINES,
+    ): LogText =
+        withContext(Dispatchers.IO) {
+            requireLogStore().readLines(id, kind, maxLines)
+        }
+
+    private suspend fun refreshLogsNow() {
+        if (!logsUnlocked) return
+        val items =
+            try {
+                withContext(Dispatchers.IO) { requireLogStore().list() }
+            } catch (failure: Exception) {
+                mutableLogs.update { it.copy(lastError = "读取日志条目失败：${failure.describe()}") }
+                return
+            }
+        mutableLogs.update {
+            it.copy(items = items, collecting = logCollector?.isCollecting == true)
+        }
+    }
+
+    /** Starts or stops capture for [config]; nothing starts before the credential storage is open. */
+    private fun applyLogConfig(config: LogCollectConfig) {
+        if (!logsUnlocked) return
+        if (config.enabled) {
+            requireLogCollector().start(config)
+        } else {
+            logCollector?.stop()
+        }
+        refreshLogs()
+    }
+
+    private fun requireLogStore(): LogStore =
+        logStore ?: throw IllegalStateException("日志存储尚未就绪")
+
+    private fun requireLogCollector(): LogCollector =
+        logCollector ?: throw IllegalStateException("日志收集尚未就绪")
+
+    /**
+     * Logs live in credential-encrypted storage. The process is direct-boot aware, so wait for the
+     * unlock broadcast instead of touching `files/logs` before the first unlock.
+     */
+    private fun waitForLogStorage() {
+        val userManager = appContext.getSystemService(UserManager::class.java)
+        if (userManager == null || userManager.isUserUnlocked) {
+            onLogStorageUnlocked()
+            return
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action != Intent.ACTION_USER_UNLOCKED) return
+                unregisterUnlockReceiver()
+                onLogStorageUnlocked()
+            }
+        }
+        unlockReceiver = receiver
+        try {
+            ContextCompat.registerReceiver(
+                appContext,
+                receiver,
+                IntentFilter(Intent.ACTION_USER_UNLOCKED),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        } catch (failure: RuntimeException) {
+            Log.e(TAG, "could not wait for the unlock broadcast: ${failure.describe()}")
+            return
+        }
+        // The broadcast may have arrived between the check and the registration.
+        if (userManager.isUserUnlocked) {
+            unregisterUnlockReceiver()
+            onLogStorageUnlocked()
+        }
+    }
+
+    private fun unregisterUnlockReceiver() {
+        val receiver = unlockReceiver ?: return
+        unlockReceiver = null
+        try {
+            appContext.unregisterReceiver(receiver)
+        } catch (failure: IllegalArgumentException) {
+            Log.w(TAG, "the unlock receiver was not registered: ${failure.describe()}")
+        }
+    }
+
+    private fun onLogStorageUnlocked() {
+        if (logsUnlocked) return
+        logsUnlocked = true
+        val storage = LogStore(logRoot())
+        logStore = storage
+        // A previous process may have died with a window open; settle and expire before any capture.
+        try {
+            storage.closeAbandoned()
+            storage.sweep(snapshot.state.config.logCollect.retentionDays, System.currentTimeMillis())
+        } catch (failure: IOException) {
+            Log.w(TAG, "could not settle old log items: ${failure.describe()}")
+        }
+        logCollector = LogCollector(
+            store = storage,
+            daemon = daemonClient,
+            scope = scope,
+            listener = object : LogCollector.Listener {
+                override fun onCollectorChanged() {
+                    refreshLogs()
+                }
+
+                override fun onCollectorError(message: String) {
+                    mutableLogs.update { it.copy(lastError = message) }
+                }
+            },
+        )
+        refreshLogs()
+        applyLogConfig(snapshot.state.config.logCollect)
+    }
+
     /**
      * Republishes the snapshot for the current state. [PendingInstalls] changes between state
      * writes during an install, so the install path calls this after updating that set.
@@ -519,6 +698,7 @@ class ProductRuntime(
      */
     suspend fun teardown(): TeardownResult {
         requireDaemon()
+        logCollector?.stop()
         setTeardownMessage("正在卸载…")
         return try {
             val result = daemonCall(Methods.Teardown, TeardownRequest.params(snapshot.state))
@@ -568,6 +748,7 @@ class ProductRuntime(
     private fun onDaemonChanged(daemon: IDaemonService?) {
         handshakeJob?.cancel()
         handshakeJob = null
+        if (logsUnlocked) logCollector?.onDaemonChanged(daemon != null)
         if (daemon == null) {
             val wasConnected = snapshot.daemonConnected
             publish(
@@ -779,6 +960,7 @@ class ProductRuntime(
         private const val STATUS_HANDSHAKE_FAILED = "daemon 已连接（握手失败）"
         private const val MAX_HANDSHAKE_RETRIES = 3
         private const val HANDSHAKE_RETRY_DELAY_MS = 200L
+        private const val LOG_VIEW_MAX_LINES = 20_000
     }
 }
 

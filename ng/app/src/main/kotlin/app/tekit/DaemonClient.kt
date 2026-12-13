@@ -58,6 +58,50 @@ class DaemonClient(
             close(file)
         }
 
+    /**
+     * Hands [sink] to tekit-daemon, which starts `logcat` and writes every line into it until the
+     * App closes the read end of the pipe.
+     *
+     * The binder transaction duplicates the descriptor; this side closes [sink] before returning,
+     * as for [callWithFile]. The call is oneway, so it does not wait for the stream to end.
+     */
+    fun startLogcatStream(sink: ParcelFileDescriptor, callback: IDaemonCallback? = null) {
+        startStream(sink, callback) { service, target -> service.startLogStream(sink, target) }
+    }
+
+    /** Hands [sink] to tekit-daemon for one `dmesg` snapshot; the stream closes it when done. */
+    fun startDmesgStream(sink: ParcelFileDescriptor, callback: IDaemonCallback? = null) {
+        startStream(sink, callback) { service, target -> service.startDmesgStream(sink, target) }
+    }
+
+    private fun startStream(
+        sink: ParcelFileDescriptor,
+        callback: IDaemonCallback?,
+        send: (IDaemonService, IDaemonCallback) -> Unit,
+    ) {
+        try {
+            val service = daemon()
+                ?: throw RpcException(ErrorCode.UNAVAILABLE, "tekit-daemon is not connected")
+            try {
+                send(service, callback ?: NOOP_CALLBACK)
+            } catch (failure: RemoteException) {
+                throw RpcException(
+                    ErrorCode.DISCONNECTED,
+                    "tekit-daemon died before a log stream: ${failure.describe()}",
+                    failure,
+                )
+            } catch (failure: RuntimeException) {
+                throw RpcException(
+                    ErrorCode.INTERNAL,
+                    "could not start a log stream: ${failure.describe()}",
+                    failure,
+                )
+            }
+        } finally {
+            close(sink)
+        }
+    }
+
     /** The system's recent tasks of user 0, most recent first. */
     suspend fun recentTasks(): RecentTasks = call(Methods.TasksRecent, Unit)
 
@@ -192,5 +236,10 @@ class DaemonClient(
     private companion object {
         const val TAG = "DaemonClient"
         const val TIMEOUT_MS = 30_000L
+
+        /** A stream start always needs a callback; the collector learns about the end from EOF. */
+        val NOOP_CALLBACK: IDaemonCallback = object : IDaemonCallback.Stub() {
+            override fun onFrame(frame: String?) = Unit
+        }
     }
 }
