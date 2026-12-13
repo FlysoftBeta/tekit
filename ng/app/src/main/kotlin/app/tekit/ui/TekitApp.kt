@@ -54,6 +54,8 @@ import app.tekit.ActivationController
 import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.UpdatePackage
+import app.tekit.engineerModeIntent
+import app.tekit.protocol.describe
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
 import kotlinx.coroutines.delay
@@ -184,6 +186,17 @@ internal fun TekitApp(runtime: ProductRuntime) {
             }
         }
     }
+    val openEngineerMode: () -> Unit = {
+        val error = try {
+            context.startActivity(engineerModeIntent())
+            null
+        } catch (failure: ActivityNotFoundException) {
+            context.getString(R.string.engineer_mode_missing)
+        } catch (failure: SecurityException) {
+            context.getString(R.string.engineer_mode_failed, failure.describe())
+        }
+        if (error != null) scope.launch { snackbarHostState.showSnackbar(error) }
+    }
     val activate: () -> Unit = {
         activity?.let { ActivationController.activate(it) }
     }
@@ -301,6 +314,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     activation = activation,
                     onActivate = activate,
                     onOpenAccessibility = openAccessibilitySettings,
+                    onOpenEngineerMode = openEngineerMode,
                     onOpenNetwork = { navigator.select(Destination.Network) },
                     onRepair = ui::repairPermissions,
                     onUpdateConfig = ui::updateConfig,

@@ -418,8 +418,9 @@ Destinations:
 
 Routes:
 
-- `Status`: daemon activation (button, auto activation, accessibility service, manual command), the VPN
-  state leading to `Network`, the four permission gates and their repair, session facts, stop;
+- `Status`: daemon activation (button, auto activation, accessibility service, manual command with a
+  shortcut to engineering mode), the VPN state leading to `Network`, the four permission gates and
+  their repair, session facts, stop;
 - `LocalPolicy`: the local-policy switch and the five endpoint switches;
 - `Logs`, `LogSettings`, `LogEntry`: the collection switch with the saved entries, the triggers and
   retention, and one entry's files;

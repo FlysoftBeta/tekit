@@ -4,7 +4,6 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.ActivityNotFoundException
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -22,7 +21,6 @@ import app.tekit.activation.EngineerModeAutomator
 import app.tekit.activation.Step
 import app.tekit.activation.UiNode
 import app.tekit.activation.WindowSource
-import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
 import java.io.File
 import java.io.IOException
@@ -257,13 +255,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
         if (!running) {
             return
         }
-        val intent = Intent().apply {
-            component = ComponentName(
-                Endpoints.ENGINEER_MODE_PACKAGE,
-                Endpoints.ENGINEER_MODE_ACTIVITY,
-            )
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
-        }
+        val intent = engineerModeIntent().addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
         try {
             startActivity(intent)
         } catch (failure: ActivityNotFoundException) {

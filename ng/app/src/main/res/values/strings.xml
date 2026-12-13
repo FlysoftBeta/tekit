@@ -246,7 +246,10 @@
     <string name="activation_service">激活服务</string>
     <string name="activation_service_summary">在系统无障碍设置中开启，用于操作工程模式</string>
     <string name="activation_manual">手动激活</string>
-    <string name="activation_manual_script">在 shell 中执行以下命令；脚本在激活时写入 %1$s</string>
+    <string name="activation_manual_script">打开工程模式，在 Adb shell 中执行以下命令；脚本在激活时写入 %1$s</string>
+    <string name="activation_open_engineer_mode">打开工程模式</string>
+    <string name="engineer_mode_missing">设备上没有工程模式</string>
+    <string name="engineer_mode_failed">无法打开工程模式：%1$s</string>
 
     <string name="session_title">会话信息</string>
     <string name="session_app_version">App 版本</string>
