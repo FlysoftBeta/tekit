@@ -61,9 +61,8 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
    运行 `tekit-adb`（uid 2000）。`tekit-adb` 用系统 Context 的 `PackageManager` 读 APK 元数据，
    `am start -W` 打开工程模式，写 `/sdcard/tekit/row.sh`，用 `UiAutomation` 驱动页面提交
    `/system/bin/sh /sdcard/tekit/row.sh`，等 `/sdcard/tekit/row.status`。之后它用 **shell 自己的
-   PackageInstaller session**（installer `com.android.packageinstaller`）安装 `app.tekit`，用
-   `IPackageManager.grantRuntimePermission` 授予 `READ_EXTERNAL_STORAGE` /
-   `WRITE_EXTERNAL_STORAGE`，用 settings provider（calling package `com.android.shell`）合并
+   PackageInstaller session**（installer `com.android.packageinstaller`）安装 `app.tekit`；
+   用 settings provider（calling package `com.android.shell`）合并
    `install_whitelist` 和无障碍设置，用 `com.android.shell` package Context 写
    `android:activate_vpn` 的 AppOps，最后 `am start` App。没有 `pm grant`、`appops set`、
    `settings` CLI，也没有 `su`/root。
@@ -85,7 +84,7 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
 
 ## 12.5 纯 CLI（bootstrap 用）
 
-`tekit-adb` 是 uid 2000、跑在 `app_process` 里的进程：设置、AppOps、安装授权都走 Android API；
+`tekit-adb` 是 uid 2000、跑在 `app_process` 里的进程：设置、AppOps、安装都走 Android API；
 唯一还需要 CLI 的是 Activity 启动（没有 ProcessRecord 时 `Context.startActivity` 用不了）。
 `row.sh` 里的 `content` 是工程模式页面以 uid 1000 执行的，不是 bootstrap 的 CLI。
 
@@ -95,8 +94,8 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
 | `app_process` | `zygote_exec` execute_no_trans | 能跑；dex 必须在可读位置：已安装 APK ✓、自己 app_data ✓、`/data/local/tmp` ✗ |
 | `content` | `sh` → `app_process`；`activity_service` find ✓；provider binder ✓ | 可用；但只在 `/sdcard/tekit/row.sh` 里由 uid 1000 页面执行；bootstrap 不直接调 |
 | `am` | 同上；`activity_service` find ✓ | bootstrap 实际用的一条 CLI；`am start -W` 打开工程模式和 App |
-| `pm` / `cmd package` / `service call package` | 需要 `package_service` 的 `service_manager find` | shell 有，但 bootstrap 不用：安装走 PackageInstaller session，授权走 `IPackageManager` 反射 |
-| `pm grant` / `appops set` / `settings put` | 对应服务 find + 权限 | bootstrap 不用；分别用 `grantRuntimePermission`、AppOps `setMode`、settings provider |
+| `pm` / `cmd package` / `service call package` | 需要 `package_service` 的 `service_manager find` | shell 有，但 bootstrap 不用：安装走 PackageInstaller session |
+| `pm grant` / `appops set` / `settings put` | 对应服务 find + 权限 | bootstrap 不用；分别用 AppOps `setMode`、settings provider |
 | `pm install --installer` 全链路 | 读 APK + 找 PMS + `INSTALL_PACKAGES` + installer 白名单 | 不采用；ng 用 shell 自己的 PackageInstaller session |
 
 ## 12.6 与 adb 侧通信

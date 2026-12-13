@@ -160,6 +160,8 @@ order:
    `com.android.packageinstaller`, `openWrite("base.apk")`, copy, `fsync`, commit, and receive the
    result through a local `IIntentSender`. No `pm install`
    ([`ShellInstaller`](../adb/src/main/kotlin/app/tekit/adb/ShellInstaller.kt)).
+   Then grant `READ_EXTERNAL_STORAGE` and `WRITE_EXTERNAL_STORAGE` to `app.tekit` through
+   `IPackageManager.grantRuntimePermission`; a refusal aborts the bootstrap.
 7. Set `android:activate_vpn` to `MODE_ALLOWED` with the hidden `AppOpsManager.setMode` reflection
    API from the `com.android.shell` package context; a refusal is reported and is not retried
    through the `appops` CLI

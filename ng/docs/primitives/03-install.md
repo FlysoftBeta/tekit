@@ -304,31 +304,8 @@ new PackageInstallerSession(..., installerPackageName, callingUid, ...);
 例外：设备改掉 system-uid 特判或进程被降权时，会退回 `checkPackage(1000, installer)` 而失败；以
 `logcat` / `dmesg` 为准。
 
-## 3.9 bootstrap 安装后的存储授权与 App 启动
+## 3.9 bootstrap 安装后的 App 启动
 
-`app.tekit` 要写 `/sdcard/tekit/daemon.sh`，但它自己的 uid 不能直接读工程模式页面能读的位置。
-bootstrap 在安装完成后立即给它授予两个存储权限：
-
-```kotlin
-// IPackageManager.grantRuntimePermission 不在编译期桩里，按运行时方法反射调用
-val grant = IPackageManager::class.java.getMethod(
-    "grantRuntimePermission",
-    String::class.java,
-    String::class.java,
-    Int::class.javaPrimitiveType,
-)
-for (permission in listOf(
-    "android.permission.READ_EXTERNAL_STORAGE",
-    "android.permission.WRITE_EXTERNAL_STORAGE",
-)) {
-    grant.invoke(packageManager, "app.tekit", permission, 0)
-}
-```
-
-这是 shell uid 的 `GRANT_RUNTIME_PERMISSIONS` 权限，等价于 `pm grant` 会做的事，但不启动 `pm` 进程；
-重复授权是 no-op，bootstrap 重跑幂等。授予失败会让 bootstrap 失败：没有这两个权限，App 写不了
-`daemon.sh`，激活链路就断了。
-
-随后 `tekit-adb` 用 `am start -W -n app.tekit/.MainActivity`（有 appConfig 时再带
+`tekit-adb` 用 `am start -W -n app.tekit/.MainActivity`（有 appConfig 时再带
 `--es app.tekit.installer.APP_CONFIG <base64>`）启动 App。App 启动失败只记录日志，不回滚安装；
 daemon 的启动属于 App 的激活流程，不属于 bootstrap。
