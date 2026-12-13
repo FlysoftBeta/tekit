@@ -4,6 +4,15 @@ Current design of the rewritten tekit in `ng/`: one APK, one App process, one ui
 `app_process` daemon, and a shell-side bootstrap helper. Contracts are in
 [contracts.md](contracts.md); install and boot-host details are in [bootstrap.md](bootstrap.md).
 
+## Primitive reference
+
+[`primitives/`](primitives/README.md) is the OEM/Android capability reference the daemon, bootstrap
+and rewriter are built on: external providers, mdmservice, install sessions, the OEM API signature,
+device-state keys, the vendor engineering mode, hidden-API stubs, rewriter routes and certificates,
+the system Context, the bridge, and the SELinux boundary. It documents the platform primitives, not
+ng's own decisions; process roles, wire contracts and state ownership stay in this document and
+[contracts.md](contracts.md).
+
 ## Processes and roles
 
 | Role | Process / entry | UID | Started by | Owns |

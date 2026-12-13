@@ -1,0 +1,61 @@
+# OEM / Android primitives
+
+这组文档记录 ng 依赖的 OEM 接口与 Android 系统机制：每个 primitive 能做什么、调用形态、必须踩的坑。
+它**不是** ng 的架构文档：进程划分、RPC 契约、状态文件、安装/更新与发布决策以
+[architecture.md](../architecture.md)、[contracts.md](../contracts.md) 和
+[bootstrap.md](../bootstrap.md) 为准；本目录只回答“这个 OEM/Android 能力怎么用”。
+
+## 角色映射
+
+primitive 正文使用 ng 的角色名，对应关系如下：
+
+| primitive 里的角色 | ng 实现 |
+| --- | --- |
+| 守护进程 / system uid 进程 | `tekit-daemon`：uid 1000，`app_process --nice-name=tekit-daemon`，入口 `app.tekit.daemon.DaemonMain`（`boot` / `daemon`） |
+| 引导 / shell 侧助手 | `tekit-adb`：uid 2000，`app_process --nice-name=tekit-adb`，入口 `app.tekit.adb.BootstrapMain` |
+| App | `app.tekit`：App 自己的 uid，Compose UI、`app-state.json`、bridge provider、VPN/rewriter |
+| boot host | `boot/installer`、`boot/rewriter`、`tools/release/package.js`，只在构建机运行，不在设备上 |
+
+provider 的 calling package / attribution 随调用者变化：
+
+- `tekit-daemon`（uid 1000）用框架包 `android`，settings provider 与 OEM provider 都接受它；
+- `tekit-adb`（uid 2000）必须用 `com.android.shell`；`android` 属于 uid 1000，settings provider 会拒绝；
+- App 用 `app.tekit`，只能访问自己 uid 有权访问的 provider。
+
+设备上的共享通道只有 `/sdcard/tekit`：`tekit-adb` 写 `row.sh`/`row.status`/`row.log`，App 写
+`daemon.sh`，工程模式页面以 uid 1000 读它们。`/data/local/tmp` 只放 bootstrap 推送的 APK 和
+appConfig，不能当跨 uid 的交换目录。
+
+## primitives
+
+| 文件 | 能力 |
+| --- | --- |
+| [01-provider.md](01-provider.md) | 通过 `getContentProviderExternal` 打开并调用外部 ContentProvider（9 → 14 的各签名、settings、`openAssetFile`、错误映射） |
+| [02-mdmservice.md](02-mdmservice.md) | `com.iflytek.mdmservice`：`APP_INFO` 列与 CRUD、`HELPER_POLICY` 行、应用列表写入规则 |
+| [03-install.md](03-install.md) | 包安装：元数据、白名单、PackageInstaller session、回执与校验、卸载、uid/session 归属、存储授权 |
+| [04-api-server.md](04-api-server.md) | OEM MDM API：auth 头与表单签名、登录态、应用列表接口、有界解码 |
+| [05-state.md](05-state.md) | 设备状态：settings、AppOps、组件开关、列表格式与异步生效 |
+| [06-engineer-mode.md](06-engineer-mode.md) | SPRD 工程模式：页面是 argv runner、遮罩、`EngineerModeAutomator`、UiAutomation、完成信号 |
+| [07-hidden-api.md](07-hidden-api.md) | hidden API 桩与反射；显示密度 |
+| [08-rules.md](08-rules.md) | Rewriter 路由：本地策略覆盖、固定响应、隐藏应用改写 |
+| [09-system-context.md](09-system-context.md) | 无 ProcessRecord 的 system Context：创建、`am start`、能力与限制 |
+| [10-bridge.md](10-bridge.md) | Binder 桥：App 导出 provider，`tekit-daemon` 反向 attach，AIDL 形状与 fd 规则 |
+| [11-rewriter.md](11-rewriter.md) | Rewriter 与证书：CONNECT/透明、SNI 选证书、ALPN、上游、OkHttp fork、连接来源 |
+| [12-acl.md](12-acl.md) | `sprd_engineermode_app` 的 SELinux 边界、bootstrap/激活链路、CLI 与跨域通信 |
+
+## 附带资产
+
+- `acl/policy-c6`、`acl/policy-c8`：两份 vendor 层参考策略，配合 [12-acl.md](12-acl.md#128-核对) 的
+  `sesearch`/`seinfo` 命令使用。它们是二进制策略文件，原样拷贝。
+- `rules/*.json`：rewriter 的本地策略覆盖与固定响应参考体。五个策略体与仓库 `mock/` 下的同名文件
+  逐字节一致；`mdm-ok.json`、`dcp-ok.json` 是固定成功响应。
+- rewriter 证书**不在文档目录里**：`iflytek.pem` 是带私钥的运营/构建秘密，位于
+  `develop/release/cert/iflytek.pem`，构建时嵌入 APK，并以 `cert/iflytek.pem` 随发布包分发。
+
+## 组织约定
+
+1. 只写 primitive：接口/文件格式、列与键映射、调用形态、边界处理；ng 的业务状态机与 UI 不写进这里。
+2. 推不出来的事实要写全：provider 的 URI/键/列、请求签名、响应字段、安装会话流程。
+3. 代码片段最小、自包含，直接对应当前 ng 实现；路径和进程名使用 ng 的名字。
+4. 有坑就给能直接抄的完整小实现，例如 `/proc/net` 解析、隐藏列表改写、UiAutomation 连接。
+5. 文案描述现状；相对链接必须可解析，代码围栏成对，资产文件与源文件逐字节一致。

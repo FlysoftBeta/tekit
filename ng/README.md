@@ -11,6 +11,8 @@ The design: one signed APK, one uid-1000 `app_process` daemon and one shell-side
   frames, errors, `app-state.json` version 2 and daemon version constants.
 - [Bootstrap and boot host](docs/bootstrap.md) — helper flow, installer phases, rewriter, composite
   package, the CLI failure report, failure modes and Gate 0.
+- [Primitive reference](docs/primitives/README.md) — OEM/Android primitives behind the daemon,
+  bootstrap and rewriter, with the ACL/rules assets they refer to.
 - [boot/README.md](boot/README.md) — the pure-JS host suite's own reference.
 
 ## Processes
