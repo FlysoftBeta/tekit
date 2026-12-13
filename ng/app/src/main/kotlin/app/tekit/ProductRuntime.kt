@@ -110,6 +110,10 @@ class ProductRuntime(
     private val daemonListener = DaemonRegistry.Listener { daemon -> onDaemonChanged(daemon) }
     private var handshakeJob: Job? = null
     private var started = false
+
+    @Volatile
+    private var stateLoaded = false
+
     private var updateRecoveryAtAttach = false
     private var logsUnlocked = false
     private var unlockReceiver: BroadcastReceiver? = null
@@ -134,6 +138,9 @@ class ProductRuntime(
 
     /** The App-owned log items and capture state; the log screen collects this. */
     val logs: StateFlow<LogsState> = mutableLogs.asStateFlow()
+
+    /** True after [start] loaded the persisted state and published the VPN config. */
+    val configLoaded: Boolean get() = stateLoaded
 
     val state: AppState get() = snapshot.state
     val currentState: AppState get() = snapshot.state
@@ -172,6 +179,7 @@ class ProductRuntime(
         )
         mutableSnapshot.value = snapshot
         publishVpnConfig(loaded)
+        stateLoaded = true
         recoverUpdate()
         DaemonRegistry.addListener(daemonListener)
         waitForLogStorage()

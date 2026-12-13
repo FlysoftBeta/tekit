@@ -59,11 +59,13 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        val info = serviceInfo ?: return
-        if (info.flags and AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS == 0) {
+        val info = serviceInfo
+        if (info != null && info.flags and AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS == 0) {
             info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
             serviceInfo = info
         }
+        // An auto-start requested at boot may have waited for this connection.
+        ActivationController.onServiceConnected()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit

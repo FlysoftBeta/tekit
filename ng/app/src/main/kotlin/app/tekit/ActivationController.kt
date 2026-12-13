@@ -3,10 +3,13 @@ package app.tekit
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
+import app.tekit.protocol.describe
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.concurrent.thread
 
@@ -16,7 +19,9 @@ import kotlin.concurrent.thread
  * An activation first probes the daemon's instance lock: a running daemon is asked to attach, and
  * only when no daemon holds the lock does the accessibility service drive the engineering-mode
  * script. The automatic path ([autoActivate]) never opens the accessibility settings; only the
- * interactive path does, because activation is an accessibility script.
+ * interactive path does, because activation is an accessibility script. The background startup
+ * ([autoStart]) probes the same way and waits for the accessibility service to connect instead of
+ * opening its settings.
  *
  * Progress and the result are exposed here so the status screen does not need a second state
  * owner.
@@ -28,12 +33,17 @@ object ActivationController {
 
     private val listeners = CopyOnWriteArraySet<Listener>()
     private val inProgressLock = Any()
+    private val autoStartLock = Any()
+    private val main = Handler(Looper.getMainLooper())
 
     @Volatile
     private var lastMessage: String? = null
 
     @Volatile
     private var inProgress = false
+
+    /** Set when an auto-start was requested while the accessibility service was not connected. */
+    private var autoStartPending = false
 
     fun addListener(listener: Listener) {
         listeners.add(listener)
@@ -77,6 +87,52 @@ object ActivationController {
         activate(activity, interactive = false)
     }
 
+    /**
+     * Starts activation for the background startup, without an Activity.
+     *
+     * A request made while the accessibility service is not connected is remembered and completed
+     * by [onServiceConnected]. The interactive path ([activate]) never uses this request flag, so
+     * the two entry points cannot activate twice: [begin] admits one run at a time.
+     */
+    fun autoStart() {
+        synchronized(autoStartLock) {
+            if (DaemonRegistry.isConnected() || inProgress) return
+            autoStartPending = true
+        }
+        startAutoIfReady()
+    }
+
+    /** The accessibility service connected; completes an auto-start that was waiting for it. */
+    fun onServiceConnected() {
+        startAutoIfReady()
+    }
+
+    /**
+     * Admits one pending auto-start when every prerequisite holds. The service is read under the
+     * lock so a service that disconnected while the request waited is not driven.
+     */
+    private fun startAutoIfReady() {
+        val service = synchronized(autoStartLock) {
+            if (!autoStartPending) return
+            if (DaemonRegistry.isConnected() || inProgress) return
+            val connected = EngineerModeActivationService.current() ?: return
+            if (!UnlockState.isUserUnlocked(connected)) return
+            if (!begin()) return
+            autoStartPending = false
+            connected
+        }
+        thread(isDaemon = true, name = "tekit-auto-activation") {
+            try {
+                runAutoActivation()
+            } catch (failure: RuntimeException) {
+                Log.w(TAG, "the automatic activation failed: ${failure.describe()}", failure)
+            } finally {
+                inProgress = false
+                notifyListeners()
+            }
+        }
+    }
+
     internal fun started() {
         setMessage("正在激活 daemon…")
     }
@@ -95,6 +151,34 @@ object ActivationController {
             return
         }
         activity.runOnUiThread { activateWithoutDaemon(activity, interactive) }
+    }
+
+    /**
+     * The background counterpart of [runActivation]. With no daemon, the engineering-mode script
+     * starts on the main thread and only when the accessibility service is connected; nothing here
+     * opens a settings screen.
+     */
+    private fun runAutoActivation() {
+        if (DaemonProbe.probeAndRequestAttach()) {
+            if (awaitAttach()) {
+                setMessage(MSG_DAEMON_CONNECTED)
+            } else {
+                setMessage(MSG_DAEMON_RUNNING)
+            }
+            return
+        }
+        main.post {
+            if (DaemonRegistry.isConnected()) {
+                setMessage(MSG_DAEMON_CONNECTED)
+                return@post
+            }
+            val service = EngineerModeActivationService.current()
+            if (service == null) {
+                setMessage(MSG_NO_ACCESSIBILITY)
+                return@post
+            }
+            service.startActivation()
+        }
     }
 
     /**

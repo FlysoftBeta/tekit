@@ -179,6 +179,7 @@ internal class DaemonRuntime {
         bootCoordinator = BootCoordinator(this)
         bridge = AppBridge(providers, server.asBinder(), scope, ::onAppAttached, ::onAppDetached)
         CoreHandlers(this).register(handlers)
+        SystemHandlers(this).register(handlers)
         lifecycle.onExit("App bridge") { bridge.stop() }
         lifecycle.onExit("ensure engine") { ensureEngine?.stop() }
         lifecycle.onExit("display density") { display.close() }

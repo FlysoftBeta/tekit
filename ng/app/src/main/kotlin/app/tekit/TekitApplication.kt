@@ -13,8 +13,9 @@ import java.io.File
  * so [runtime] stays uninitialized outside `app.tekit`.
  *
  * State lives in device-protected storage because the daemon must be usable before the first
- * unlock. Log items live in credential-encrypted storage and are created after unlock. There is no
- * background activation loop: [MainActivity] drives activation.
+ * unlock. Log items live in credential-encrypted storage and are created after unlock. Background
+ * bring-up (the VPN and the daemon activation) is armed here through [StartupCoordinator];
+ * [MainActivity] drives the interactive activation.
  */
 class TekitApplication : Application() {
     lateinit var runtime: ProductRuntime
@@ -32,6 +33,9 @@ class TekitApplication : Application() {
             logRoot = { File(filesDir, "logs") },
         )
         runtime.start()
+        // Boot, the accessibility service and an explicit Activity start all create this process;
+        // the coordinator waits for the unlock itself and is idempotent across those entry points.
+        StartupCoordinator.start(this, runtime)
         // The dock is process state: arming it here loads the grid, icons and history before the
         // first opening, and child processes return above.
         DockController.start(this, runtime)
