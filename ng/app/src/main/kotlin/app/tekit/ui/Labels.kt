@@ -14,12 +14,18 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import app.tekit.ProductRuntime
 import app.tekit.R
+import app.tekit.logs.LogItem
+import app.tekit.logs.LogPreset
+import app.tekit.logs.LogReason
 import app.tekit.protocol.TeardownResult
 import app.tekit.protocol.TeardownStep
 import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.UpdateStatus
+import app.tekit.state.LogCollectConfig
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnState
+import java.text.DateFormat
+import java.util.Date
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -169,3 +175,40 @@ private fun installedPackageInfo(packageManager: PackageManager, packageName: St
     } catch (failure: PackageManager.NameNotFoundException) {
         null
     }
+
+/** Whether the collector runs, as the log rows show it. */
+internal fun logStateLabel(context: Context, config: LogCollectConfig, collecting: Boolean): String =
+    context.getString(
+        when {
+            !config.enabled -> R.string.log_state_disabled
+            collecting -> R.string.log_state_collecting
+            else -> R.string.log_state_waiting
+        },
+    )
+
+internal fun logReasonLabel(context: Context, item: LogItem): String =
+    when (item.reason) {
+        LogReason.BOOT -> context.getString(R.string.log_reason_boot)
+        LogReason.MANUAL -> context.getString(R.string.log_reason_manual)
+        LogReason.KEYWORD -> context.getString(R.string.log_reason_keyword, item.trigger.orEmpty())
+        LogReason.PRESET -> {
+            val preset = item.preset?.let { logPresetLabelOrNull(context, it) }
+            context.getString(R.string.log_reason_preset, preset ?: item.trigger.orEmpty())
+        }
+    }
+
+internal fun logPresetLabel(context: Context, preset: LogPreset): String =
+    context.getString(
+        when (preset) {
+            LogPreset.FORCE_STOP -> R.string.log_preset_force_stop
+            LogPreset.CRASH -> R.string.log_preset_crash
+            LogPreset.APP_START -> R.string.log_preset_app_start
+            LogPreset.PACKAGE_CHANGE -> R.string.log_preset_package_change
+        },
+    )
+
+private fun logPresetLabelOrNull(context: Context, name: String): String? =
+    LogPreset.fromName(name)?.let { logPresetLabel(context, it) }
+
+internal fun logTimeLabel(epochMs: Long): String =
+    DateFormat.getDateTimeInstance().format(Date(epochMs))

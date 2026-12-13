@@ -21,15 +21,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.outlined.NoteAdd
-import androidx.compose.material.icons.outlined.CreateNewFolder
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -245,7 +236,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
     BackHandler { requestBack() }
 
     Column(modifier = modifier.fillMaxSize()) {
-        DetailTopBar(title = R.string.config_title, onBack = { requestBack() }) {
+        PageTopBar(title = R.string.config_title, onBack = { requestBack() }) {
             TextButton(onClick = { save() }, enabled = canSave) {
                 Text(
                     stringResource(
@@ -285,7 +276,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
                         modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.NoteAdd,
+                            imageVector = TekitIcons.FileAdd,
                             contentDescription = stringResource(R.string.config_new_file),
                             modifier = Modifier.size(20.dp),
                         )
@@ -305,7 +296,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
                         modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.CreateNewFolder,
+                            imageVector = TekitIcons.FolderAdd,
                             contentDescription = stringResource(R.string.config_new_folder),
                             modifier = Modifier.size(20.dp),
                         )
@@ -412,7 +403,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
                         modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Edit,
+                            imageVector = TekitIcons.Edit,
                             contentDescription = stringResource(R.string.config_rename),
                             modifier = Modifier.size(20.dp),
                         )
@@ -423,7 +414,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
                         modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Delete,
+                            imageVector = TekitIcons.Delete,
                             contentDescription = stringResource(R.string.config_delete),
                             modifier = Modifier.size(20.dp),
                         )
@@ -568,9 +559,9 @@ private fun ConfigTreeRow(
         if (entry.directory) {
             Icon(
                 imageVector = if (expanded) {
-                    Icons.Outlined.KeyboardArrowDown
+                    TekitIcons.ChevronDown
                 } else {
-                    Icons.AutoMirrored.Outlined.KeyboardArrowRight
+                    TekitIcons.ChevronRight
                 },
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
@@ -581,14 +572,14 @@ private fun ConfigTreeRow(
         }
         Icon(
             imageVector = if (entry.directory) {
-                Icons.Outlined.Folder
+                TekitIcons.Folder
             } else {
-                Icons.Outlined.Description
+                TekitIcons.Document
             },
             contentDescription = null,
             modifier = Modifier
-                .size(16.dp)
-                .padding(end = 4.dp),
+                .padding(end = Spacing.XSmall)
+                .size(Spacing.IconSmall),
             tint = MaterialTheme.colorScheme.primary,
         )
         Text(

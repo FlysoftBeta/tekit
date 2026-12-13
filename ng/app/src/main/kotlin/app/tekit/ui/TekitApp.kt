@@ -7,24 +7,17 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Apps
-import androidx.compose.material.icons.outlined.Dashboard
-import androidx.compose.material.icons.outlined.Lan
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.RestartAlt
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -60,16 +54,15 @@ import app.tekit.ActivationController
 import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.UpdatePackage
-import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * The Compose shell: one Scaffold with four destinations, a bottom bar in portrait and a rail in
- * landscape. It reads the published product snapshot and owns only screen-local state in
- * [TekitUiState].
+ * The Compose shell: the five destinations with their pages, under a bottom bar on narrow windows
+ * and beside a rail on tablets. It reads the published product snapshot and owns only screen-local
+ * state in [TekitUiState].
  */
 @Composable
 internal fun TekitApp(runtime: ProductRuntime) {
@@ -84,19 +77,9 @@ internal fun TekitApp(runtime: ProductRuntime) {
     val vpnState by VpnController.state.collectAsStateWithLifecycle()
     val kernelReload by VpnController.kernelReload.collectAsStateWithLifecycle()
 
-    var destinationName by rememberSaveable { mutableStateOf(Destination.Status.name) }
-    val destination = Destination.valueOf(destinationName)
-
-    // A detail screen replaces the tab content; the enum name keeps the state saveable.
-    var detailName by rememberSaveable { mutableStateOf<String?>(null) }
-    val detail = detailName?.let { Detail.valueOf(it) }
-    // The panel and the editor belong to the Network tab, so back returns there.
-    val closeDetail: () -> Unit = {
-        if (detail == Detail.Proxy || detail == Detail.Config) {
-            destinationName = Destination.Network.name
-        }
-        detailName = null
-    }
+    val config = snapshot.state.config
+    val navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() }
+    val openDaemon: () -> Unit = { navigator.open(Route.Daemon) }
     val logs by runtime.logs.collectAsStateWithLifecycle()
 
     var activationMessage by remember { mutableStateOf(ActivationController.message()) }
@@ -205,117 +188,183 @@ internal fun TekitApp(runtime: ProductRuntime) {
         activity?.let { ActivationController.activate(it) }
     }
 
+    val activation = ActivationUi(activationMessage, activationRunning, accessibilityConnected)
+
+    // The panel and the editor install their own handlers, which run before this one.
+    BackHandler(enabled = navigator.canGoBack, onBack = navigator::back)
+
+    val savedPages = rememberSaveableStateHolder()
+    var openPages by remember { mutableStateOf(navigator.stack) }
+    LaunchedEffect(navigator.stack) {
+        (openPages - navigator.stack.toSet()).forEach { savedPages.removeState(it.key) }
+        openPages = navigator.stack
+    }
+
+    @Composable
+    fun DestinationPage(destination: Destination) {
+        when (destination) {
+            Destination.Overview -> PageFrame(
+                title = destination.label,
+                actions = {
+                    IconButton(onClick = ui::refresh) {
+                        Icon(
+                            imageVector = TekitIcons.Refresh,
+                            contentDescription = stringResource(R.string.action_refresh),
+                        )
+                    }
+                },
+            ) {
+                OverviewScreen(
+                    snapshot = snapshot,
+                    vpnState = vpnState,
+                    activation = activation,
+                    onActivate = activate,
+                    onStartVpn = startVpn,
+                    onRepair = ui::repairPermissions,
+                    onOpenAccessibility = openAccessibilitySettings,
+                    onOpenDaemon = openDaemon,
+                    onOpenPermissions = { navigator.open(Route.Permissions) },
+                    onOpenNetwork = { navigator.select(Destination.Network) },
+                )
+            }
+            Destination.Apps -> PageFrame(
+                title = destination.label,
+                actions = {
+                    InstallAction(
+                        enabled = snapshot.daemonConnected,
+                        busy = ui.busy,
+                        onInstall = { filePickerTarget = FilePickerTarget.Install },
+                    )
+                },
+            ) {
+                AppsScreen(
+                    snapshot = snapshot,
+                    busy = ui.busy,
+                    onUninstall = ui::uninstall,
+                    onUpdateConfig = ui::updateConfig,
+                    onOpenDaemon = openDaemon,
+                )
+            }
+            Destination.Network -> PageFrame(title = destination.label) {
+                NetworkScreen(
+                    config = config,
+                    vpnState = vpnState,
+                    kernelReload = kernelReload,
+                    onStart = startVpn,
+                    onStop = ui::stopVpn,
+                    onReload = ui::reloadVpn,
+                    onOpenPanel = { navigator.open(Route.Proxy) },
+                    onEditConfig = { navigator.open(Route.Config) },
+                    onOpenLocalPolicy = { navigator.open(Route.LocalPolicy) },
+                    onFindProcessChange = ui::setFindProcess,
+                    onUpdateConfig = ui::updateConfig,
+                )
+            }
+            Destination.Device -> PageFrame(title = destination.label) {
+                DeviceScreen(
+                    config = config,
+                    connected = snapshot.daemonConnected,
+                    busy = ui.busy,
+                    densityPercent = ui.densityPercent,
+                    densityUnavailable = ui.densityUnavailable,
+                    onDensityAdjust = ui::adjustDensity,
+                    onDensityApply = ui::applyDensity,
+                    onUpdateConfig = ui::updateConfig,
+                    onLocalAdmin = { ui.startLocalAdmin(vpnState is VpnState.Running) },
+                    onOpenDaemon = openDaemon,
+                )
+            }
+            Destination.Maintenance -> PageFrame(title = destination.label) {
+                MaintenanceScreen(
+                    snapshot = snapshot,
+                    logs = logs,
+                    busy = ui.busy,
+                    onOpenDaemon = openDaemon,
+                    onOpenPermissions = { navigator.open(Route.Permissions) },
+                    onOpenLogs = { navigator.open(Route.Logs) },
+                    onPickUpdate = { filePickerTarget = FilePickerTarget.Update },
+                    onTeardown = ui::teardown,
+                )
+            }
+        }
+    }
+
+    @Composable
+    fun RoutePage(route: Route) {
+        val back = navigator::back
+        when (route) {
+            Route.Daemon -> PageFrame(title = R.string.daemon_title, onBack = back) {
+                DaemonScreen(
+                    snapshot = snapshot,
+                    busy = ui.busy,
+                    activation = activation,
+                    onActivate = activate,
+                    onOpenAccessibility = openAccessibilitySettings,
+                    onUpdateConfig = ui::updateConfig,
+                    onStopDaemon = ui::stopDaemon,
+                )
+            }
+            Route.Permissions -> PageFrame(title = R.string.permissions_title, onBack = back) {
+                PermissionsScreen(
+                    snapshot = snapshot,
+                    onRepair = ui::repairPermissions,
+                    onOpenDaemon = openDaemon,
+                )
+            }
+            Route.LocalPolicy -> PageFrame(title = R.string.local_policy_title, onBack = back) {
+                LocalPolicyScreen(config = config, onUpdateConfig = ui::updateConfig)
+            }
+            Route.Logs -> PageFrame(title = R.string.logs_title, onBack = back) {
+                LogsScreen(
+                    config = config.logCollect,
+                    logs = logs,
+                    onUpdateConfig = ui::updateConfig,
+                    onCaptureNow = ui::captureLogNow,
+                    onRefresh = ui::refreshLogs,
+                    onClear = ui::clearLogs,
+                    onDelete = ui::deleteLog,
+                    onOpenSettings = { navigator.open(Route.LogSettings) },
+                    onOpenEntry = { navigator.open(Route.LogEntry(it.id)) },
+                )
+            }
+            Route.LogSettings -> PageFrame(title = R.string.log_settings_title, onBack = back) {
+                LogSettingsScreen(config = config.logCollect, onUpdateConfig = ui::updateConfig)
+            }
+            is Route.LogEntry -> LogEntryScreen(
+                item = logs.items.firstOrNull { it.id == route.id },
+                onBack = back,
+                onDelete = ui::deleteLog,
+                loadLog = ui::readLog,
+            )
+            Route.Proxy -> ProxyScreen(onBack = back)
+            Route.Config -> ConfigEditorScreen(onBack = back)
+        }
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val landscape = maxWidth > maxHeight
+        val rail = maxWidth >= RailMinWidth
+        val route = navigator.route
+        val showNavigation = route?.fullScreen != true
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             snackbarHost = { SnackbarHost(snackbarHostState) },
-            topBar = {
-                if (detail == null) {
-                    DestinationTopBar(title = destination.label) {
-                        DestinationActions(
-                            destination = destination,
-                            installEnabled = snapshot.daemonConnected && !ui.busy,
-                            reloadEnabled = vpnState is VpnState.Running &&
-                                kernelReload !is KernelReloadState.Running,
-                            onRefresh = ui::refresh,
-                            onInstall = { filePickerTarget = FilePickerTarget.Install },
-                            onReloadKernel = ui::reloadVpn,
-                            onOpenLogs = { detailName = Detail.Logs.name },
-                        )
-                    }
-                }
-            },
             bottomBar = {
-                if (!landscape && detail == null) {
-                    NavigationBar {
-                        Destination.entries.forEach { item ->
-                            DestinationItem(
-                                destination = item,
-                                selected = item == destination,
-                                onClick = { destinationName = item.name },
-                            )
-                        }
-                    }
-                }
+                if (!rail && showNavigation) DestinationBar(navigator)
             },
         ) { innerPadding ->
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding),
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding),
             ) {
-                if (landscape && detail == null) {
-                    NavigationRail {
-                        Destination.entries.forEach { item ->
-                            DestinationRailItem(
-                                destination = item,
-                                selected = item == destination,
-                                onClick = { destinationName = item.name },
-                            )
-                        }
-                    }
-                }
+                if (rail && showNavigation) DestinationRail(navigator)
                 Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                    when (detail) {
-                        Detail.Logs -> LogCollectScreen(
-                            config = snapshot.state.config.logCollect,
-                            logs = logs,
-                            onBack = closeDetail,
-                            onUpdateConfig = ui::updateConfig,
-                            onCaptureNow = ui::captureLogNow,
-                            onRefresh = ui::refreshLogs,
-                            onClear = ui::clearLogs,
-                            onDelete = ui::deleteLog,
-                            loadLog = ui::readLog,
-                        )
-                        Detail.Proxy -> ProxyScreen(onBack = closeDetail)
-                        Detail.Config -> ConfigEditorScreen(onBack = closeDetail)
-                        null -> when (destination) {
-                            Destination.Status -> StatusScreen(
-                                snapshot = snapshot,
-                                vpnState = vpnState,
-                                activationMessage = activationMessage,
-                                activationRunning = activationRunning,
-                                accessibilityConnected = accessibilityConnected,
-                                onActivate = activate,
-                                onRefresh = ui::refresh,
-                                onOpenAccessibility = openAccessibilitySettings,
-                                onRepair = ui::repairPermissions,
-                            )
-                            Destination.Apps -> AppsScreen(
-                                snapshot = snapshot,
-                                busy = ui.busy,
-                                onInstall = { filePickerTarget = FilePickerTarget.Install },
-                                onUninstall = ui::uninstall,
-                            )
-                            Destination.Network -> NetworkScreen(
-                                vpnState = vpnState,
-                                kernelReload = kernelReload,
-                                onStart = startVpn,
-                                onStop = ui::stopVpn,
-                                onReload = ui::reloadVpn,
-                                onOpenPanel = { detailName = Detail.Proxy.name },
-                                onEditConfig = { detailName = Detail.Config.name },
-                            )
-                            Destination.System -> SystemScreen(
-                                snapshot = snapshot,
-                                busy = ui.busy,
-                                densityPercent = ui.densityPercent,
-                                densityUnavailable = ui.densityUnavailable,
-                                densityLoading = ui.densityLoading,
-                                onDensityAdjust = ui::adjustDensity,
-                                onDensityApply = ui::applyDensity,
-                                onUpdateConfig = ui::updateConfig,
-                                onFindProcessChange = ui::setFindProcess,
-                                onPickUpdate = { filePickerTarget = FilePickerTarget.Update },
-                                onTeardown = ui::teardown,
-                                onStopDaemon = ui::stopDaemon,
-                                onLogCollect = { detailName = Detail.Logs.name },
-                                onLocalAdmin = { ui.startLocalAdmin(vpnState is VpnState.Running) },
-                                logItemCount = logs.items.size,
-                                logsCollecting = logs.collecting,
-                            )
+                    savedPages.SaveableStateProvider(route?.key ?: navigator.destination.name) {
+                        if (route == null) {
+                            DestinationPage(navigator.destination)
+                        } else {
+                            RoutePage(route)
                         }
                     }
                 }
@@ -328,7 +377,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
             title = stringResource(
                 when (target) {
                     FilePickerTarget.Install -> R.string.action_install_apk
-                    FilePickerTarget.Update -> R.string.system_update_pick
+                    FilePickerTarget.Update -> R.string.maintenance_update_pick
                 },
             ),
             accept = when (target) {
@@ -385,76 +434,52 @@ internal fun TekitApp(runtime: ProductRuntime) {
     }
 }
 
-private enum class Destination(@StringRes val label: Int, val icon: ImageVector) {
-    Status(R.string.tab_status, Icons.Outlined.Dashboard),
-    Apps(R.string.tab_apps, Icons.Outlined.Apps),
-    Network(R.string.tab_network, Icons.Outlined.Lan),
-    System(R.string.tab_system, Icons.Outlined.Settings),
-}
+private val Destination.label: Int
+    @StringRes get() = when (this) {
+        Destination.Overview -> R.string.tab_overview
+        Destination.Apps -> R.string.tab_apps
+        Destination.Network -> R.string.tab_network
+        Destination.Device -> R.string.tab_device
+        Destination.Maintenance -> R.string.tab_maintenance
+    }
 
-/** A full-screen page above the tabs; its name is the saveable route. */
-private enum class Detail {
-    Logs,
-    Proxy,
-    Config,
-}
+private val Destination.icon: ImageVector
+    get() = when (this) {
+        Destination.Overview -> TekitIcons.Overview
+        Destination.Apps -> TekitIcons.Apps
+        Destination.Network -> TekitIcons.Network
+        Destination.Device -> TekitIcons.Device
+        Destination.Maintenance -> TekitIcons.Maintenance
+    }
 
-/** The actions that apply to the destination currently shown under the top bar. */
 @Composable
-private fun RowScope.DestinationActions(
-    destination: Destination,
-    installEnabled: Boolean,
-    reloadEnabled: Boolean,
-    onRefresh: () -> Unit,
-    onInstall: () -> Unit,
-    onReloadKernel: () -> Unit,
-    onOpenLogs: () -> Unit,
-) {
-    when (destination) {
-        Destination.Status -> IconButton(onClick = onRefresh) {
-            Icon(Icons.Outlined.Refresh, contentDescription = stringResource(R.string.action_refresh))
-        }
-        Destination.Apps -> IconButton(onClick = onInstall, enabled = installEnabled) {
-            Icon(Icons.Outlined.Add, contentDescription = stringResource(R.string.action_install_apk))
-        }
-        Destination.Network -> IconButton(onClick = onReloadKernel, enabled = reloadEnabled) {
-            Icon(
-                Icons.Outlined.RestartAlt,
-                contentDescription = stringResource(R.string.action_reload_kernel),
+private fun DestinationBar(navigator: Navigator) {
+    NavigationBar {
+        Destination.entries.forEach { destination ->
+            NavigationBarItem(
+                selected = destination == navigator.destination,
+                onClick = { navigator.select(destination) },
+                icon = { Icon(destination.icon, contentDescription = null) },
+                label = { Text(stringResource(destination.label)) },
             )
-        }
-        Destination.System -> IconButton(onClick = onOpenLogs) {
-            Icon(Icons.AutoMirrored.Outlined.ReceiptLong, contentDescription = stringResource(R.string.action_open_logs))
         }
     }
 }
 
 @Composable
-private fun RowScope.DestinationItem(
-    destination: Destination,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    NavigationBarItem(
-        selected = selected,
-        onClick = onClick,
-        icon = { Icon(destination.icon, contentDescription = null) },
-        label = { Text(stringResource(destination.label)) },
-    )
-}
-
-@Composable
-private fun DestinationRailItem(
-    destination: Destination,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    NavigationRailItem(
-        selected = selected,
-        onClick = onClick,
-        icon = { Icon(destination.icon, contentDescription = null) },
-        label = { Text(stringResource(destination.label)) },
-    )
+private fun DestinationRail(navigator: Navigator) {
+    NavigationRail {
+        Spacer(Modifier.weight(1f))
+        Destination.entries.forEach { destination ->
+            NavigationRailItem(
+                selected = destination == navigator.destination,
+                onClick = { navigator.select(destination) },
+                icon = { Icon(destination.icon, contentDescription = null) },
+                label = { Text(stringResource(destination.label)) },
+            )
+        }
+        Spacer(Modifier.weight(1f))
+    }
 }
 
 @Composable

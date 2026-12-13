@@ -41,7 +41,7 @@ internal fun ProxyScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     }
     BackHandler(onBack = onBack)
     Column(modifier.fillMaxSize()) {
-        DetailTopBar(title = R.string.proxy_panel, onBack = onBack)
+        PageTopBar(title = R.string.proxy_panel, onBack = onBack)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (val state = vpnState) {
                 is VpnState.Running -> DashboardView(

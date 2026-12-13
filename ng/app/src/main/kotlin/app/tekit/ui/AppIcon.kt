@@ -5,8 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -36,7 +34,7 @@ internal fun ManagedAppIcon(icon: ImageBitmap?) {
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = Icons.Outlined.Android,
+                imageVector = TekitIcons.Package,
                 contentDescription = null,
                 modifier = Modifier.size(Spacing.IconMedium),
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,

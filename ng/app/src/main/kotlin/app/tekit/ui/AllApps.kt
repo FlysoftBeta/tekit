@@ -55,7 +55,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -130,7 +129,7 @@ internal fun AllAppsPanel(apps: AppGrid?, canPin: Boolean, actions: DockActions,
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) {
-                Icon(painterResource(R.drawable.ic_back), contentDescription = stringResource(R.string.dock_back))
+                Icon(TekitIcons.Back, contentDescription = stringResource(R.string.dock_back))
             }
             Text(
                 stringResource(R.string.dock_all_apps),
@@ -367,7 +366,7 @@ private fun PinnedDragHandle(
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            painterResource(R.drawable.ic_drag),
+            TekitIcons.Drag,
             contentDescription = stringResource(R.string.dock_reorder),
             modifier = Modifier.size(14.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,

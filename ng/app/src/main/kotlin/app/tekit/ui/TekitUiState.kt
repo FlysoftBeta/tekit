@@ -122,22 +122,22 @@ internal class TekitUiState(
      */
     fun startLocalAdmin(vpnRunning: Boolean) {
         if (!vpnRunning) {
-            showMessage(context.getString(R.string.system_local_admin_vpn_off))
+            showMessage(context.getString(R.string.device_local_admin_vpn_off))
             return
         }
         if (!runtime.daemonConnected) {
-            showMessage(context.getString(R.string.system_local_admin_needs_daemon))
+            showMessage(context.getString(R.string.device_local_admin_needs_daemon))
             return
         }
         LocalAdminController.activate()
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { runtime.startOemActivity(MDM_ADMIN_LOGIN_ACTIVITY) }
-                showMessage(context.getString(R.string.system_local_admin_started))
+                showMessage(context.getString(R.string.device_local_admin_started))
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                showMessage(context.getString(R.string.system_local_admin_failed, failure.describe()))
+                showMessage(context.getString(R.string.device_local_admin_failed, failure.describe()))
             }
         }
     }

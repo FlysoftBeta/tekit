@@ -141,8 +141,8 @@ dependencies {
     implementation(project(":proxy"))
     implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.material3:material3")
-    // Navigation, status and action icons come from the Material icon set; the App keeps no
-    // hand-drawn vectors for them (the dock's own tile resources stay).
+    // TekitIcons maps every icon of the App to the Material TwoTone set; the App keeps no
+    // hand-drawn vectors.
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
