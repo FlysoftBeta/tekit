@@ -384,33 +384,55 @@ is also the fallback.
   `hidingFlag=1`, including tekit and every managed/pending package;
 - everything else passes through.
 
-The five local-policy switches and the telemetry/process-lookup switches are in `AppConfig` and the
-System screen. `VpnConfigMapping` publishes them into the VPN snapshot; the rewriter reads a fresh
+The five local-policy switches (`LocalPolicy` page) and the telemetry/process-lookup switches (`Network`
+page) are in `AppConfig`. `VpnConfigMapping` publishes them into the VPN snapshot; the rewriter reads a fresh
 snapshot per request, so only `findProcess` needs a kernel reload.
 
 ### Local admin
 
-`LocalAdminController` owns one five-minute window. The System screen's local-admin entry requires
+`LocalAdminController` owns one five-minute window. The Device page's local-admin entry requires
 a connected daemon and a running VPN, opens the window, then asks the daemon to start
 `com.iflytek.mdmadmin/.ui.LoginActivity` with `am start -W`. The VPN service copies `active` into
 the policy per request and closes the window when it stops or when the verify code is served.
 
 ## App UI
 
-Compose shell [`TekitApp`](../app/src/main/kotlin/app/tekit/ui/TekitApp.kt):
+Compose shell [`TekitApp`](../app/src/main/kotlin/app/tekit/ui/TekitApp.kt). `Navigator`
+([`Navigation.kt`](../app/src/main/kotlin/app/tekit/ui/Navigation.kt)) is the only owner of the
+navigation state: one `Destination` plus a saveable stack of `Route` pages opened on top of it. Back
+closes the top page, then returns to `Overview`; selecting a destination closes its pages.
 
-- four destinations `Status`, `Apps`, `Network`, `System`; bottom `NavigationBar` in portrait,
-  `NavigationRail` in landscape;
-- full-screen details `Logs`, `Proxy` (metacubexd) and `Config` (mihomo profile editor) above the
-  tabs;
-- `Status`: daemon/session/version, four permission gates, activation, last error;
-- `Apps`: managed packages, APK install, uninstall; no MDM application-list UI;
-- `Network`: VPN start/stop (system consent), state, controller/secret when running, dashboard
-  entry, config editor, kernel reload;
-- `System`: USB/DocumentsUI/Bluetooth/VPN-consent policy, process lookup, telemetry/local policy and
-  the five endpoint switches, log-collection entry, always-run apps, density control with a 10 s
-  confirm dialog, self update, stop daemon, teardown, local admin. A failed teardown opens a dialog
-  with the failed steps;
+Destinations:
+
+- `Overview`: one state card with the first open issue (daemon, VPN, permissions, accessibility
+  service) and its action, the component states, and the last errors when there are any;
+- `Apps`: managed packages with the per-app always-run choice, APK install and uninstall; no MDM
+  application-list UI;
+- `Network`: VPN start/stop (system consent), dashboard, config editor, process lookup, kernel
+  reload, telemetry blocking, local policy, VPN-consent blocking, controller/secret while running;
+- `Device`: USB/DocumentsUI/Bluetooth policy, local admin, density control with a 10 s confirm
+  dialog;
+- `Maintenance`: entries to the daemon, permissions and log pages, self update, teardown. A failed
+  teardown opens a dialog with the failed steps.
+
+Routes:
+
+- `Daemon`: activation, auto activation, accessibility service, manual command, session facts, stop;
+- `Permissions`: the four permission gates and their repair;
+- `LocalPolicy`: the local-policy switch and the five endpoint switches;
+- `Logs`, `LogSettings`, `LogEntry`: the collection switch with the saved entries, the triggers and
+  retention, and one entry's files;
+- `Proxy` (metacubexd) and `Config` (mihomo profile editor) take the whole window and hide the
+  navigation.
+
+Layout and components:
+
+- from 600 dp window width the navigation is a `NavigationRail`, below it a bottom `NavigationBar`;
+  pages with a secondary column show both columns from 760 dp content width;
+- `Apps`, `Device`, `Maintenance` and `Permissions` show a notice leading to `Daemon` while no daemon
+  is connected;
+- [`TekitIcons`](../app/src/main/kotlin/app/tekit/ui/TekitIcons.kt) maps every icon by role to the
+  Material TwoTone set; screens take icons only from there;
 - APK install and self update use the App's own `FilePickerDialog` (direct external-storage browser
   for the target ROM): install accepts `.apk` files, self update accepts a whole `.tar.zst` or any
   of its volumes and opens a volume picker when the next one is needed.
