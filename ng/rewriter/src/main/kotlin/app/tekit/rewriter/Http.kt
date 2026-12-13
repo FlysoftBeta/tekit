@@ -205,7 +205,8 @@ internal class HttpReader(private val input: InputStream) {
                 -1 -> if (bytes.size() == 0) return null else badRequest("Incomplete HTTP line")
                 '\r'.code -> {
                     if (input.read() != '\n'.code) badRequest("Missing line feed")
-                    return bytes.toString(Charsets.ISO_8859_1)
+                    // ByteArrayOutputStream.toString(Charset) is a Java 10 API absent on Android 9.
+                    return String(bytes.toByteArray(), Charsets.ISO_8859_1)
                 }
                 '\n'.code -> badRequest("Missing carriage return")
                 else -> {

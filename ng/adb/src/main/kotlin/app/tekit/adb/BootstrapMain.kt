@@ -53,7 +53,8 @@ internal class BootstrapFailure(message: String, cause: Throwable? = null) :
  * `/system/bin/sh /sdcard/tekit/row.sh` on the `Adb shell` page, then waits for the status the
  * script writes. It then writes the install whitelist and accessibility settings through the
  * settings provider as `com.android.shell`, installs the App with a PackageInstaller session
- * owned by the shell uid, grants its VPN AppOp through the same package Context and starts it.
+ * owned by the shell uid, grants its storage permissions through the package service and its VPN
+ * AppOp through the same package Context, and starts it.
  *
  * Only the engineering-mode row command (uid 1000) and `am start` are CLI calls; everything else
  * goes through the Android APIs. It never opens the OEM provider itself. On success it deletes the
@@ -218,6 +219,7 @@ private object Bootstrap {
 
         ensureInstallWhitelist()
         installApk(apkPath)
+        grantStoragePermissions()
         allowVpnAppOp(shellContext)
         enableAccessibility()
         startApp(appConfigBase64)
@@ -472,6 +474,16 @@ private object Bootstrap {
     /** The pushed APK is installed by a shell-owned PackageInstaller session. */
     private fun installApk(apkPath: String) {
         ShellInstaller.install(File(apkPath), Endpoints.APP_PACKAGE)
+    }
+
+    /**
+     * The App writes `/sdcard/tekit/daemon.sh` as its own uid, and the fresh install leaves the
+     * storage permissions ungranted. A refused grant fails the bootstrap: without it the App cannot
+     * write the daemon command.
+     */
+    private fun grantStoragePermissions() {
+        ShellPermissions.grantStorage()
+        Log.i(TAG, "granted the storage permissions to ${Endpoints.APP_PACKAGE}")
     }
 
     private fun allowVpnAppOp(shellContext: Context) {
