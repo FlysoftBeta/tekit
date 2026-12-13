@@ -3,7 +3,8 @@
 // Host-side first install for ng. The installer pushes the App APK (and an optional opaque
 // appConfig file), runs the shell-side helper app.tekit.adb.BootstrapMain, verifies app.tekit and
 // waits for tekit-daemon. It never uses a shell on the host and keeps no deployment state on the
-// device. A failed run writes a diagnostics directory under diagnostics/ at the package root.
+// device. A failed run prints the failed phase, the primary error, the helper output and a bounded
+// logcat tail; it writes no files.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -11,7 +12,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { createAdb, describeResult, deviceCommand, parseDevices, resolveAdb } = require('./adb');
-const { DEFAULT_TIMEOUTS, REPO_ROOT } = require('./config');
+const { DEFAULT_TIMEOUTS } = require('./config');
 
 const APP_PACKAGE = 'app.tekit';
 const MAIN_ACTIVITY = 'app.tekit/.MainActivity';
@@ -20,11 +21,6 @@ const BOOTSTRAP_NICE_NAME = 'tekit-adb';
 const DAEMON_NAME = 'tekit-daemon';
 const REMOTE_APK = '/data/local/tmp/tekit-install.apk';
 const REMOTE_APP_CONFIG = '/data/local/tmp/tekit-installer-app-config.json';
-// The engineering-mode row channel is the one bootstrap path that must be on /sdcard.
-const REMOTE_ROW_STATUS = '/sdcard/tekit/row.status';
-const REMOTE_ROW_LOG = '/sdcard/tekit/row.log';
-const REMOTE_ROW_CHECK = '/sdcard/tekit/row-check.log';
-const ROW_SCENE_FILES = [REMOTE_ROW_STATUS, REMOTE_ROW_LOG, REMOTE_ROW_CHECK];
 const PHASE_NAMES = Object.freeze([
     'device',
     'unlock',
@@ -40,26 +36,11 @@ const QUICK_TIMEOUT_MS = 20_000;
 const DUMPSYS_TIMEOUT_MS = 30_000;
 const LOGCAT_TIMEOUT_MS = 30_000;
 const MAX_DETAIL_CHARS = 4_000;
-const MAX_DUMPSYS_LINES = 400;
-const MAX_LOGCAT_LINES = 500;
-
-const NEXT_STEPS = {
-    device: 'Connect exactly one device with USB debugging allowed (or set "serial" in the config) ' +
-        'and rerun.',
-    unlock: 'Unlock the device and rerun; the engineering-mode UI and the activation need an ' +
-        'unlocked user.',
-    push: 'Check the USB connection and free space in /data/local/tmp, then rerun.',
-    bootstrap: 'Watch the device screen while rerunning: com.sprd.engineermode must open and reach ' +
-        'the Adb shell page. Read bootstrap.log, row.status/row.log and the tekit-adb lines in ' +
-        'logcat.txt.',
-    install: 'The helper exited 0 but app.tekit is not installed. Read package.txt, check the ' +
-        'install whitelist and the PackageManager lines in logcat.txt, then rerun.',
-    daemon: 'The App is installed but tekit-daemon did not start. Open the App once so it activates ' +
-        'the daemon, check that the tekit accessibility service is enabled in logcat.txt, then ' +
-        'rerun.',
-    done: 'The run reached the end but did not complete; rerun.',
-    setup: 'Fix the error above and rerun.',
-};
+const LOGCAT_READ_LINES = 4_000;
+const LOGCAT_TAIL_LINES = 100;
+// Everything an install or activation failure can plausibly pass through: the two tekit processes,
+// the App, the runtime and the two system managers that reject or start packages.
+const LOGCAT_FILTER = /tekit-adb|tekit-daemon|app\.tekit|AndroidRuntime|ActivityManager|PackageManager/;
 
 /** An expected installer failure; its message is written for the host operator. */
 class InstallerFailure extends Error {
@@ -69,13 +50,12 @@ class InstallerFailure extends Error {
     }
 }
 
-/** The run failed; carries the partial run so callers can print the diagnostics directory. */
+/** The run failed; carries the partial run so the CLI can print the failure report. */
 class InstallerError extends Error {
     constructor(message, run) {
         super(message);
         this.name = 'InstallerError';
         this.run = run;
-        this.outDir = run.outDir;
     }
 }
 
@@ -86,10 +66,6 @@ function oneLine(text) {
 function clip(text) {
     const value = String(text);
     return value.length <= MAX_DETAIL_CHARS ? value : `${value.slice(0, MAX_DETAIL_CHARS)}...`;
-}
-
-function timestamp(milliseconds) {
-    return new Date(milliseconds).toISOString().replace(/[:.]/g, '-');
 }
 
 function iso(milliseconds) {
@@ -137,9 +113,7 @@ function createRun(options) {
     const now = options.now;
     return {
         startedAt: iso(now()),
-        finishedAt: null,
         config: options.config,
-        outDir: null,
         serial: options.config.serial ?? null,
         rootAdb: null,
         adb: null,
@@ -482,7 +456,8 @@ async function bootstrapPhase(run, options) {
     if (result.timedOut) {
         throw new InstallerFailure(
             `the bootstrap helper did not finish within ${timeoutOf(run.config, 'bootstrapSec')}s; ` +
-            'the engineering-mode session may be stuck. See bootstrap.log.',
+            'the engineering-mode session may be stuck. The helper output and the logcat tail are ' +
+            'printed below.',
         );
     }
     if (!result.ok) {
@@ -628,214 +603,66 @@ async function execute(run, options) {
     donePhase(run, options);
 }
 
-function summaryJson(run) {
-    return `${JSON.stringify({
-        startedAt: run.startedAt,
-        finishedAt: run.finishedAt,
-        serial: run.serial,
-        apk: run.apk,
-        apkSize: run.apkSize,
-        apkSha256: run.apkSha256,
-        appConfig: hasAppConfig(run.config),
-        appConfigRemote: hasAppConfig(run.config) ? REMOTE_APP_CONFIG : null,
-        device: run.device,
-        phases: run.phases.map((phase) => ({
-            name: phase.name,
-            startedAt: phase.startedAt,
-            finishedAt: phase.finishedAt,
-            status: phase.status,
-            detail: phase.detail,
-        })),
-        versionName: run.versionName,
-        versionCode: run.versionCode,
-        daemonPid: run.daemonPid,
-        error: run.error,
-        errorStack: run.errorStack ?? null,
-        diagnosticsDir: run.outDir,
-    }, null, 2)}\n`;
-}
-
-function ensureDirectory(directory) {
-    fs.mkdirSync(directory, { recursive: true });
-}
-
-function writeSceneFile(directory, name, content, log) {
-    try {
-        fs.writeFileSync(path.join(directory, name), content);
-    } catch (error) {
-        log(`[installer] cannot write ${name}: ${error.message}`);
-    }
-}
-
-function writeSummary(run, options) {
-    try {
-        ensureDirectory(run.outDir);
-        writeSceneFile(run.outDir, 'summary.json', summaryJson(run), options.log);
-    } catch (error) {
-        options.log(`[installer] warning: cannot write the summary: ${error.message}`);
-    }
-}
-
-function probeExec(run, args, timeoutMs) {
-    const adb = run.adb ?? run.rootAdb;
-    if (adb === null || adb === undefined) {
-        return { ok: false, text: 'adb was not resolved' };
-    }
-    try {
-        const result = adb.exec(args, timeoutMs);
-        return { ok: result.ok, text: result.ok ? result.stdout.trim() : describeResult(result) };
-    } catch (error) {
-        return { ok: false, text: error.message };
-    }
-}
-
-function probeShell(run, args, timeoutMs) {
-    const adb = run.adb ?? run.rootAdb;
-    if (adb === null || adb === undefined) {
-        return { ok: false, text: 'adb was not resolved' };
-    }
-    try {
-        const result = adb.shell(args, timeoutMs);
-        return { ok: result.ok, text: result.ok ? result.stdout.trim() : describeResult(result) };
-    } catch (error) {
-        return { ok: false, text: error.message };
-    }
-}
-
-function block(title, result) {
-    const body = !result.ok
-        ? `(failed: ${result.text})`
-        : (result.text === '' ? '(empty)' : result.text);
-    return `# ${title}\n${body}\n`;
-}
-
-function deviceSnapshot(run) {
-    const parts = [block('adb devices -l', probeExec(run, ['devices', '-l'], QUICK_TIMEOUT_MS))];
-    for (const property of [
-        'ro.build.version.release',
-        'ro.build.version.sdk',
-        'ro.product.model',
-        'ro.product.cpu.abi',
-    ]) {
-        parts.push(block(
-            `getprop ${property}`,
-            probeShell(run, ['getprop', property], QUICK_TIMEOUT_MS),
-        ));
-    }
-    return parts.join('\n');
-}
-
-function packageSnapshot(run) {
-    const pmPath = probeShell(run, ['pm', 'path', APP_PACKAGE], QUICK_TIMEOUT_MS);
-    const dump = probeShell(run, ['dumpsys', 'package', APP_PACKAGE], DUMPSYS_TIMEOUT_MS);
-    let dumpBody;
-    if (!dump.ok) {
-        dumpBody = `(failed: ${dump.text})`;
-    } else {
-        const lines = dump.text.split(/\r?\n/);
-        dumpBody = lines.length <= MAX_DUMPSYS_LINES
-            ? dump.text
-            : lines.slice(-MAX_DUMPSYS_LINES).join('\n');
-    }
-    return `${block(`pm path ${APP_PACKAGE}`, pmPath)}\n` +
-        `# dumpsys package ${APP_PACKAGE} (tail ${MAX_DUMPSYS_LINES} lines)\n${dumpBody}\n`;
-}
-
-function logcatSnapshot(run) {
-    const result = probeShell(
-        run,
-        [
-            'logcat', '-d', '-v', 'threadtime', '-s',
-            'tekit-adb:V', 'tekit-daemon:V', 'AndroidRuntime:E',
-            'ActivityManager:I', 'PackageManager:I',
-        ],
-        LOGCAT_TIMEOUT_MS,
-    );
-    if (!result.ok) {
-        return `# logcat\n(failed: ${result.text})\n`;
-    }
-    const lines = result.text.split(/\r?\n/);
-    const tail = lines.length <= MAX_LOGCAT_LINES ? lines : lines.slice(-MAX_LOGCAT_LINES);
-    return `# logcat (last ${MAX_LOGCAT_LINES} lines)\n${tail.join('\n')}\n`;
-}
-
 /**
- * Pulls one device-side row file into the scene under its own name. A missing file is normal when
- * the helper failed before the page ran; adb reports it and the note is written instead.
+ * Reads the device log once and keeps the lines that mention a tekit process, the App or a system
+ * component that decides installs and activation. The read is bounded by a line count and an adb
+ * timeout; the report gets at most LOGCAT_TAIL_LINES lines. A failure is returned, not thrown, so
+ * it can never replace the installer error that triggered the collection.
  */
-function pullRowFile(run, remote, options) {
-    const name = path.basename(remote);
+function collectLogcat(run) {
     const adb = run.adb ?? run.rootAdb;
     if (adb === null || adb === undefined) {
-        writeSceneFile(run.outDir, name, `(adb was not resolved; ${remote} not pulled)\n`, options.log);
-        return;
+        return { ok: false, lines: [], total: 0, note: 'adb was not resolved' };
     }
     let result;
     try {
-        result = adb.pull(remote, path.join(run.outDir, name), QUICK_TIMEOUT_MS);
+        result = adb.shell(
+            ['logcat', '-d', '-v', 'threadtime', '-t', String(LOGCAT_READ_LINES)],
+            LOGCAT_TIMEOUT_MS,
+        );
     } catch (error) {
-        writeSceneFile(run.outDir, name, `(cannot pull ${remote}: ${error.message})\n`, options.log);
-        return;
+        return { ok: false, lines: [], total: 0, note: error.message };
     }
     if (!result.ok) {
-        writeSceneFile(
-            run.outDir,
-            name,
-            `(cannot pull ${remote})\n${describeResult(result)}\n`,
-            options.log,
+        return { ok: false, lines: [], total: 0, note: describeResult(result) };
+    }
+    const matched = result.stdout
+        .split(/\r?\n/)
+        .filter((line) => LOGCAT_FILTER.test(line));
+    return {
+        ok: true,
+        lines: matched.slice(-LOGCAT_TAIL_LINES),
+        total: matched.length,
+        note: null,
+    };
+}
+
+/** The text printed on failure: phase, primary error, helper output and the logcat tail. */
+function formatFailureReport(run) {
+    const lines = [`installer: failed at ${run.failedPhase ?? 'setup'}`];
+    lines.push(String(run.error ?? '').trim());
+    if (typeof run.errorStack === 'string') {
+        lines.push(clip(run.errorStack).trimEnd());
+    }
+    if (typeof run.bootstrapLog === 'string') {
+        lines.push('installer: helper output:');
+        lines.push(clip(run.bootstrapLog).trimEnd());
+    }
+    const logcat = run.logcat ?? { ok: false, lines: [], total: 0, note: 'not collected' };
+    if (logcat.ok) {
+        lines.push(
+            `installer: logcat (last ${logcat.lines.length} of ${logcat.total} matching lines, ` +
+            `logcat -d -v threadtime -t ${LOGCAT_READ_LINES}):`,
         );
+        if (logcat.lines.length === 0) {
+            lines.push('(no matching lines)');
+        } else {
+            lines.push(...logcat.lines);
+        }
+    } else {
+        lines.push(`installer: logcat unavailable: ${oneLine(logcat.note)}`);
     }
-}
-
-function rowSnapshot(run, options) {
-    ensureDirectory(run.outDir);
-    for (const remote of ROW_SCENE_FILES) {
-        pullRowFile(run, remote, options);
-    }
-}
-
-function failureReadme(run, message) {
-    const failed = run.failedPhase ?? 'setup';
-    return [
-        'tekit ng boot installer: the run failed.',
-        '',
-        `Failed phase: ${failed}`,
-        String(message).trim(),
-        '',
-        'What to try:',
-        NEXT_STEPS[failed] ?? NEXT_STEPS.setup,
-        '',
-        'Files in this directory:',
-        '- summary.json: every phase with start/end/status/detail',
-        '- device.txt: adb devices -l and the device build properties',
-        '- package.txt: pm path / dumpsys package app.tekit',
-        '- logcat.txt: tekit-adb, tekit-daemon, AndroidRuntime, ActivityManager and PackageManager',
-        '- bootstrap.log: the helper command with its exit status, stdout and stderr',
-        '- row.status, row.log, row-check.log: the row channel from /sdcard/tekit',
-        '',
-    ].join('\n');
-}
-
-function writeFailureScene(run, options) {
-    try {
-        ensureDirectory(run.outDir);
-    } catch (error) {
-        options.log(`[installer] cannot create ${run.outDir}: ${error.message}`);
-        return;
-    }
-    writeSceneFile(run.outDir, 'summary.json', summaryJson(run), options.log);
-    writeSceneFile(run.outDir, 'device.txt', deviceSnapshot(run), options.log);
-    writeSceneFile(run.outDir, 'package.txt', packageSnapshot(run), options.log);
-    writeSceneFile(run.outDir, 'logcat.txt', logcatSnapshot(run), options.log);
-    writeSceneFile(
-        run.outDir,
-        'bootstrap.log',
-        run.bootstrapLog ?? '# the bootstrap phase did not run\n',
-        options.log,
-    );
-    // Row files are not part of cleanupPushed, so they are still on the device here.
-    rowSnapshot(run, options);
-    writeSceneFile(run.outDir, 'README.txt', failureReadme(run, run.error ?? ''), options.log);
+    return lines.join('\n');
 }
 
 /**
@@ -860,12 +687,8 @@ async function runInstaller(options) {
     };
     const run = createRun(context);
     run.now = now;
-    run.outDir = options.outDir ??
-        path.join(REPO_ROOT, 'diagnostics', `boot-${timestamp(now())}`);
     try {
         await execute(run, context);
-        run.finishedAt = iso(now());
-        writeSummary(run, context);
         return run;
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -875,12 +698,7 @@ async function runInstaller(options) {
         run.error = message;
         markFailure(run, message);
         skipUnfinished(run);
-        run.finishedAt = iso(now());
-        try {
-            writeFailureScene(run, context);
-        } catch (sceneError) {
-            log(`[installer] cannot write the diagnostics scene: ${sceneError.message}`);
-        }
+        run.logcat = collectLogcat(run);
         throw new InstallerError(message, run);
     } finally {
         cleanupPushed(run, context);
@@ -903,14 +721,13 @@ module.exports = {
     PHASE_NAMES,
     REMOTE_APP_CONFIG,
     REMOTE_APK,
-    REMOTE_ROW_CHECK,
-    REMOTE_ROW_LOG,
-    REMOTE_ROW_STATUS,
     InstallerError,
     InstallerFailure,
     appConfigText,
     bootstrapArgs,
     bootstrapCommand,
+    collectLogcat,
+    formatFailureReport,
     hasAppConfig,
     runInstaller,
 };

@@ -41,17 +41,7 @@ internal fun ProxyScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     }
     BackHandler(onBack = onBack)
     Column(modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(onClick = onBack) { Text("‹ ${stringResource(R.string.go_back)}") }
-            Text(
-                text = stringResource(R.string.proxy_panel),
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.weight(1f),
-            )
-        }
+        DetailTopBar(title = R.string.proxy_panel, onBack = onBack)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (val state = vpnState) {
                 is VpnState.Running -> DashboardView(

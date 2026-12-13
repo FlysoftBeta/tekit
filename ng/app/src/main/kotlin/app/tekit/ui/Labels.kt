@@ -10,8 +10,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import app.tekit.ProductRuntime
+import app.tekit.R
 import app.tekit.protocol.TeardownResult
 import app.tekit.protocol.TeardownStep
 import app.tekit.protocol.UpdatePhase
@@ -21,80 +23,95 @@ import app.tekit.vpn.VpnState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal fun vpnStateLabel(state: VpnState): String =
+internal fun vpnStateLabel(context: Context, state: VpnState): String =
     when (state) {
-        VpnState.Stopped -> "已停止"
-        VpnState.Starting -> "启动中"
-        is VpnState.Running -> "运行中（${state.controller}）"
-        is VpnState.Failed -> "失败：${state.message}"
+        VpnState.Stopped -> context.getString(R.string.vpn_state_stopped)
+        VpnState.Starting -> context.getString(R.string.vpn_state_starting)
+        is VpnState.Running -> context.getString(R.string.vpn_state_running)
+        is VpnState.Failed -> context.getString(R.string.vpn_state_failed, state.message)
     }
 
-internal fun kernelReloadLabel(state: KernelReloadState): String =
+internal fun kernelReloadLabel(context: Context, state: KernelReloadState): String =
     when (state) {
-        KernelReloadState.Idle -> "空闲"
-        KernelReloadState.Running -> "重载中"
-        KernelReloadState.Succeeded -> "已重载"
-        is KernelReloadState.Failed -> "失败：${state.message}"
+        KernelReloadState.Idle -> context.getString(R.string.kernel_state_idle)
+        KernelReloadState.Running -> context.getString(R.string.kernel_state_running)
+        KernelReloadState.Succeeded -> context.getString(R.string.kernel_state_succeeded)
+        is KernelReloadState.Failed -> context.getString(R.string.kernel_state_failed, state.message)
     }
 
-internal fun updatePhaseLabel(phase: UpdatePhase): String =
-    when (phase) {
-        UpdatePhase.IDLE -> "空闲"
-        UpdatePhase.INSTALLING -> "正在安装"
-        UpdatePhase.INSTALLED -> "已安装更新，等待 daemon 重启"
-        UpdatePhase.COMPLETE -> "更新已完成"
-        UpdatePhase.FAILED -> "更新失败"
-    }
+internal fun updatePhaseLabel(context: Context, phase: UpdatePhase): String =
+    context.getString(
+        when (phase) {
+            UpdatePhase.IDLE -> R.string.update_phase_idle
+            UpdatePhase.INSTALLING -> R.string.update_phase_installing
+            UpdatePhase.INSTALLED -> R.string.update_phase_installed
+            UpdatePhase.COMPLETE -> R.string.update_phase_complete
+            UpdatePhase.FAILED -> R.string.update_phase_failed
+        },
+    )
 
 /** The persisted update phase plus the message of the current or last run. */
-internal fun updateSummary(snapshot: ProductRuntime.Snapshot): String {
+internal fun updateSummary(context: Context, snapshot: ProductRuntime.Snapshot): String {
     val update = snapshot.state.update
-    val phase =
+    val phase = context.getString(
         when (update.phase) {
-            UpdatePhase.IDLE -> "空闲"
-            UpdatePhase.INSTALLING -> "正在安装（目标版本 ${update.targetVersionCode}）"
-            UpdatePhase.INSTALLED -> "已安装（目标版本 ${update.targetVersionCode}），等待 daemon 重启"
-            UpdatePhase.COMPLETE -> "已完成（版本 ${update.targetVersionCode}）"
-            UpdatePhase.FAILED -> "失败（目标版本 ${update.targetVersionCode}）"
-        }
-    val note =
-        snapshot.lastUpdateMessage?.takeIf { it.isNotBlank() }
-            ?: update.detail?.takeIf { it.isNotBlank() }
-    return buildString {
-        append("更新：").append(phase)
-        note?.let { append('\n').append(it) }
+            UpdatePhase.IDLE -> R.string.update_idle
+            UpdatePhase.INSTALLING -> R.string.update_installing
+            UpdatePhase.INSTALLED -> R.string.update_installed
+            UpdatePhase.COMPLETE -> R.string.update_complete
+            UpdatePhase.FAILED -> R.string.update_failed
+        },
+        update.targetVersionCode,
+    )
+    val note = snapshot.lastUpdateMessage?.takeIf { it.isNotBlank() }
+        ?: update.detail?.takeIf { it.isNotBlank() }
+    return if (note == null) {
+        context.getString(R.string.update_summary, phase)
+    } else {
+        context.getString(R.string.update_summary_note, phase, note)
     }
 }
 
-internal fun updateResultLabel(status: UpdateStatus): String {
-    val phase = updatePhaseLabel(status.phase)
+internal fun updateResultLabel(context: Context, status: UpdateStatus): String {
+    val phase = updatePhaseLabel(context, status.phase)
     val detail = status.detail?.takeIf { it.isNotBlank() }
     return if (detail == null) {
-        "更新：$phase（目标版本 ${status.targetVersionCode}）"
+        context.getString(R.string.update_result, phase, status.targetVersionCode)
     } else {
-        "更新：$phase（目标版本 ${status.targetVersionCode}）：$detail"
+        context.getString(R.string.update_result_detail, phase, status.targetVersionCode, detail)
     }
 }
 
-internal fun teardownStepLabel(step: TeardownStep): String =
-    when (step) {
-        TeardownStep.UNINSTALL_APPS -> "卸载托管应用"
-        TeardownStep.MDM_ROWS -> "删除 MDM 应用行"
-        TeardownStep.MDM_POLICY -> "移除 MDM 策略与安装白名单"
-        TeardownStep.SYSTEM -> "恢复系统设置与权限"
-        TeardownStep.UNINSTALL_SELF -> "卸载 tekit 自身"
-    }
+internal fun teardownStepLabel(context: Context, step: TeardownStep): String =
+    context.getString(
+        when (step) {
+            TeardownStep.UNINSTALL_APPS -> R.string.teardown_step_uninstall_apps
+            TeardownStep.MDM_ROWS -> R.string.teardown_step_mdm_rows
+            TeardownStep.MDM_POLICY -> R.string.teardown_step_mdm_policy
+            TeardownStep.SYSTEM -> R.string.teardown_step_system
+            TeardownStep.UNINSTALL_SELF -> R.string.teardown_step_uninstall_self
+        },
+    )
 
-internal fun teardownFailuresText(result: TeardownResult): String =
+internal fun teardownFailuresText(context: Context, result: TeardownResult): String =
     result.failures.joinToString("\n") { failure ->
-        "${teardownStepLabel(failure.step)}：${failure.error.code.name} ${failure.error.message}"
+        context.getString(
+            R.string.teardown_failure,
+            teardownStepLabel(context, failure.step),
+            failure.error.code.name,
+            failure.error.message,
+        )
     }
 
 /** The installed App version shown on the status screen. */
 internal fun appVersion(context: Context): String {
     val info = installedPackageInfo(context.packageManager, context.packageName)
         ?: return "?"
-    return "${info.versionName ?: "?"} (${info.longVersionCode})"
+    return context.getString(
+        R.string.app_version,
+        info.versionName ?: "?",
+        info.longVersionCode,
+    )
 }
 
 /** What the App can show about one managed package; [installed] is false when it is gone. */
@@ -103,17 +120,23 @@ internal data class InstalledAppFacts(
     val packageName: String,
     val version: String?,
     val installed: Boolean,
+    val icon: ImageBitmap?,
 )
 
 internal fun installedAppFacts(context: Context, packageName: String): InstalledAppFacts {
     val packageManager = context.packageManager
     val info = installedPackageInfo(packageManager, packageName)
-        ?: return InstalledAppFacts(packageName, packageName, null, false)
+        ?: return InstalledAppFacts(packageName, packageName, null, false, null)
     val label = info.applicationInfo
         ?.let { packageManager.getApplicationLabel(it).toString() }
         ?: packageName
     val version = info.versionName?.takeIf { it.isNotBlank() } ?: info.longVersionCode.toString()
-    return InstalledAppFacts(label, packageName, version, true)
+    val icon = try {
+        info.applicationInfo?.let { packageManager.getApplicationIcon(it).toImageBitmap() }
+    } catch (failure: RuntimeException) {
+        null
+    }
+    return InstalledAppFacts(label, packageName, version, true, icon)
 }
 
 /**

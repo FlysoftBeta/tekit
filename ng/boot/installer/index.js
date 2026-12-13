@@ -4,13 +4,12 @@
 // Host-side entry point of the ng boot installer. All work happens in pipeline.js; this file only
 // parses --config and prints the result.
 
-const path = require('node:path');
-
 const { DEFAULT_CONFIG_PATH, ConfigError, loadConfig } = require('./config');
 const {
     APP_PACKAGE,
     DAEMON_NAME,
     InstallerError,
+    formatFailureReport,
     runInstaller,
 } = require('./pipeline');
 
@@ -31,8 +30,8 @@ Config fields:
   "appConfig"       Optional opaque JSON value passed to the App unchanged.
   "timeouts"        Optional { deviceSec, unlockSec, pushSec, bootstrapSec, daemonSec }.
 
-Exit status: 0 only when every phase passes, 1 otherwise. On failure the last line printed is the
-diagnostics directory.`;
+Exit status: 0 only when every phase passes, 1 otherwise. On failure it prints the failed phase, the
+error, the helper output and a filtered logcat tail.`;
 
 class UsageError extends Error {}
 
@@ -79,14 +78,11 @@ function printSuccess(run) {
     console.log(`installer: success on ${run.serial}`);
     console.log(`  ${APP_PACKAGE} ${version}`);
     console.log(`  ${DAEMON_NAME} pid ${run.daemonPid}`);
-    console.log(`  summary: ${path.join(run.outDir, 'summary.json')}`);
 }
 
 function printFailure(error) {
     console.error('');
-    console.error(`installer: failed at ${error.run.failedPhase ?? 'setup'}`);
-    console.error(error.message);
-    console.error(`installer: diagnostics: ${error.outDir}`);
+    console.error(formatFailureReport(error.run));
 }
 
 async function main(argv) {
@@ -127,6 +123,15 @@ async function main(argv) {
     }
 }
 
-main(process.argv.slice(2)).then((code) => {
-    process.exitCode = code;
-});
+if (require.main === module) {
+    main(process.argv.slice(2)).then((code) => {
+        process.exitCode = code;
+    });
+}
+
+module.exports = {
+    main,
+    parseArgs,
+    printFailure,
+    printSuccess,
+};

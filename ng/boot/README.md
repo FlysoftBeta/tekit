@@ -61,7 +61,7 @@ node boot/installer/index.js --config C:\path\to\installer.json
 ```
 
 `--help` prints the usage. The run exits 0 only when every phase passed; otherwise it exits 1 and
-the last line names the diagnostics directory.
+prints the failed phase, the error and a filtered logcat tail to stderr.
 
 ### Installer config
 
@@ -88,9 +88,8 @@ directory, and the first existing file wins.
 | `daemon` | `pidof tekit-daemon`, then `dumpsys activity processes` | A daemon pid appears within `daemonSec` |
 | `done` | Records completion | All previous phases passed |
 
-On failure the remaining phases are recorded as `skipped`. The pushed APK and appConfig are removed
-from the device even when the bootstrap fails; the row files under `/sdcard/tekit` are kept and
-pulled into the diagnostics scene.
+On failure the remaining phases are marked `skipped`. The pushed APK and appConfig are removed from
+the device even when the bootstrap fails; the row files under `/sdcard/tekit` are kept.
 
 ### Device row channel
 
@@ -131,26 +130,32 @@ the process started, and at most once per process. A payload that does not decod
 ignored; an existing state record is never overwritten. Absent `AppConfig` fields keep their
 defaults, so the payload replaces the whole `config` object.
 
-The successful run prints the serial, the installed version, the daemon pid and the path to
-`summary.json`.
+The successful run prints the serial, the installed version and the daemon pid.
 
 ### Installer diagnostics
 
-The default directory is `<repo>/diagnostics/boot-<timestamp>`, where `repo` is two levels above
-`boot/` (the repository root when run from `ng/`, the directory containing the extracted `tekit/`
-for a release). The directory holds no code; it is created on the first run and is safe to delete.
+A failed run needs no manual adb command and writes no files: the CLI prints the failed phase, the
+primary error, the helper output when the bootstrap ran, and a filtered logcat tail to stderr.
 
-| File | Content |
-| --- | --- |
-| `summary.json` | Every phase with `name`, `startedAt`, `finishedAt`, `status`, `detail`; serial, APK path/size/SHA-256, `appConfig` flag and remote path, device build properties, installed version, daemon pid, error and stack, diagnostics directory |
-| `device.txt` | `adb devices -l` and `ro.build.version.release`, `ro.build.version.sdk`, `ro.product.model`, `ro.product.cpu.abi` |
-| `package.txt` | `pm path app.tekit` and the last 400 lines of `dumpsys package app.tekit` |
-| `logcat.txt` | Last 500 lines of `logcat -d -v threadtime` for `tekit-adb`, `tekit-daemon`, `AndroidRuntime`, `ActivityManager`, `PackageManager` |
-| `bootstrap.log` | The helper command, exit status, stdout and stderr; a note when the phase never ran |
-| `row.status`, `row.log`, `row-check.log` | The device row channel pulled from `/sdcard/tekit`; a note when a file could not be pulled |
-| `README.txt` | Failed phase, its message and the next step for that phase |
+```text
+installer: failed at daemon
+tekit-daemon is not running after 120s. The install likely succeeded but the daemon did not
+start; check activation and logcat. Open the App once so it activates the daemon, make sure the
+tekit accessibility service is enabled, then rerun.
+installer: logcat (last 100 of 100 matching lines, logcat -d -v threadtime -t 4000):
+01-01 00:00:01.000  100  200 I ActivityManager: Start proc 4242:tekit-daemon/u0a200 for app.tekit
+01-01 00:00:01.010  100  200 E AndroidRuntime: FATAL EXCEPTION: main
+```
 
-Only a failed run writes the extra files; a successful run writes `summary.json`.
+The device command is `logcat -d -v threadtime -t 4000`: `-t` bounds the read to the most recent
+device lines and is supported by the project's Android 9+ target. The installer keeps the lines
+matching `tekit-adb`, `tekit-daemon`, `app.tekit`, `AndroidRuntime`, `ActivityManager` or
+`PackageManager`, then prints the last 100 of them. When the bootstrap phase failed, its command,
+exit status, stdout and stderr are printed before the logcat tail.
+
+A failed logcat read never hides the installer error: the report keeps the primary message and adds
+`installer: logcat unavailable: <reason>`. The same applies when adb was not resolved yet, for
+example when the APK is missing.
 
 ## Rewriter
 

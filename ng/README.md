@@ -10,7 +10,7 @@ The design: one signed APK, one uid-1000 `app_process` daemon and one shell-side
 - [Contracts](docs/contracts.md) — `Endpoints`, bridge attach keys, AIDL order, method table,
   frames, errors, `app-state.json` version 2 and daemon version constants.
 - [Bootstrap and boot host](docs/bootstrap.md) — helper flow, installer phases, rewriter, composite
-  package, diagnostics, failure modes and Gate 0.
+  package, the CLI failure report, failure modes and Gate 0.
 - [boot/README.md](boot/README.md) — the pure-JS host suite's own reference.
 
 ## Processes
@@ -61,10 +61,10 @@ against the keystore certificate, and writes under `../develop/release/out/ng/`:
 - `SHA256SUMS` — SHA-256 of the archive.
 
 `SHA256SUMS` inside the package lists `update/tekit.apk`, `cert/iflytek.pem` and every file under
-`boot/`. Installer diagnostics are written under `diagnostics/boot-<timestamp>` at the package or
-repository root. `--skip-build` packages an existing release APK; the run writes only the archive
-and its checksum file, and never uploads. Current version: versionCode 55, versionName `2.0.0-ng`
-(also compiled into the daemon). R8 stays off.
+`boot/`. A failed install prints the failed phase, the primary error, the bootstrap helper output
+and a filtered logcat tail to stderr, and writes no files. `--skip-build` packages an existing
+release APK; the run writes only the archive and its checksum file, and never uploads. Current
+version: versionCode 55, versionName `2.0.0-ng` (also compiled into the daemon). R8 stays off.
 
 ## Boot install
 
@@ -86,12 +86,11 @@ and waits for the App to activate `tekit-daemon`. The vendor `Adb shell` page is
 helper writes its row command to `/sdcard/tekit/row.sh`, submits only
 `/system/bin/sh /sdcard/tekit/row.sh` and requires `rc=0 present=yes` from
 `/sdcard/tekit/row.status`; the engineering-mode page is only a launcher, so the automator ends a
-command still showing `END`, enters the short command and clicks the button once before Home. Every
-phase is recorded in `summary.json` under `diagnostics/boot-<timestamp>` at the repository or
-package root; a failed run also writes `device.txt`, `package.txt`, `logcat.txt`, `bootstrap.log`,
-the pulled `row.status`/`row.log`/`row-check.log` and `README.txt` to the scene directory. Exit 0
-requires every phase to pass. See [docs/bootstrap.md](docs/bootstrap.md) and
-[boot/README.md](boot/README.md).
+command still showing `END`, enters the short command and clicks the button once before Home. A
+failed run prints the failed phase, the primary error, the helper output and a bounded logcat tail
+to stderr; it writes no diagnostics directory or files. A successful run prints the serial, the
+installed version and the daemon pid. Exit 0 requires every phase to pass. See
+[docs/bootstrap.md](docs/bootstrap.md) and [boot/README.md](boot/README.md).
 
 ## Current limits
 

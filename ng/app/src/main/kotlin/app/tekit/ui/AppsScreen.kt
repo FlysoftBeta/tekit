@@ -2,18 +2,22 @@ package app.tekit.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Android
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -21,11 +25,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.tekit.ProductRuntime
+import app.tekit.R
 
-/** The managed apps, their install state and the per-row uninstall action. */
+/** The managed apps with their install state and the per-row uninstall action. */
 @Composable
 internal fun AppsScreen(
     snapshot: ProductRuntime.Snapshot,
@@ -33,104 +39,115 @@ internal fun AppsScreen(
     onInstall: () -> Unit,
     onUninstall: (String) -> Unit,
 ) {
+    val context = LocalContext.current
     val packages = snapshot.state.managedApps
     var confirmUninstall by remember { mutableStateOf<String?>(null) }
     val factsByPackage = rememberInstalledAppFacts(packages, snapshot.lastInstallMessage)
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+    val connected = snapshot.daemonConnected
+    val installedTitle = stringResource(R.string.apps_installed_title)
+    val reading = stringResource(R.string.apps_reading)
+    val notInstalled = stringResource(R.string.apps_not_installed)
+    SettingsPage {
+        SectionCard(title = stringResource(R.string.apps_managed_title)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.XSmall),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("托管应用", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            text = "选择 APK 后通过 daemon 安装",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Button(
-                        onClick = onInstall,
-                        enabled = snapshot.daemonConnected && !busy,
-                    ) {
-                        Text("安装 APK")
-                    }
+                    Text(
+                        text = stringResource(R.string.apps_managed_count, packages.size),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        text = stringResource(R.string.apps_managed_summary),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                FilledTonalButton(onClick = onInstall, enabled = connected && !busy) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(Spacing.IconSmall),
+                    )
+                    Spacer(Modifier.width(Spacing.Small))
+                    Text(stringResource(R.string.apps_install))
                 }
             }
         }
         if (packages.isEmpty()) {
-            item {
-                Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
+            SectionCard(title = stringResource(R.string.apps_empty)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Android,
+                        contentDescription = null,
+                        modifier = Modifier.size(Spacing.IconLarge),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Text(
-                        text = "暂无托管应用",
+                        text = stringResource(R.string.apps_empty_hint),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp),
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
             }
         } else {
-            items(packages, key = { it }) { packageName ->
-                val facts = factsByPackage[packageName]
-                Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (facts != null && facts.installed) facts.label else packageName,
-                                style = MaterialTheme.typography.bodyLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+            SettingsSection(installedTitle) {
+                packages.forEach { packageName ->
+                    val facts = factsByPackage[packageName]
+                    item(
+                        title = facts?.label ?: packageName,
+                        summary = when {
+                            facts == null -> reading
+                            facts.installed -> context.getString(
+                                R.string.apps_package_version,
+                                facts.packageName,
+                                facts.version.orEmpty(),
                             )
-                            Text(
-                                text = when {
-                                    facts == null -> "正在读取…"
-                                    facts.installed -> "${facts.packageName} ${facts.version}"
-                                    else -> "未安装"
-                                },
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                        TextButton(
-                            onClick = { confirmUninstall = packageName },
-                            enabled = snapshot.daemonConnected && !busy,
-                        ) {
-                            Text("卸载", color = MaterialTheme.colorScheme.error)
-                        }
-                    }
+                            else -> notInstalled
+                        },
+                        leading = { ManagedAppIcon(facts?.icon) },
+                        trailing = {
+                            if (busy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(Spacing.IconMedium),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                IconButton(
+                                    onClick = { confirmUninstall = packageName },
+                                    enabled = connected,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteOutline,
+                                        contentDescription = stringResource(R.string.apps_uninstall),
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                        },
+                    )
                 }
             }
         }
         snapshot.lastInstallMessage?.let { message ->
-            item {
-                Text(
-                    text = "最近安装：$message",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
-            }
+            PageHint(stringResource(R.string.apps_last_install, message))
         }
     }
     confirmUninstall?.let { packageName ->
-        val label = factsByPackage[packageName]?.label ?: packageName
+        val facts = factsByPackage[packageName]
+        val label = facts?.label ?: packageName
         ConfirmDialog(
-            title = "卸载 $label",
-            text = "将从设备移除 $label（$packageName），并删除对应的 MDM 记录。",
-            confirmLabel = "卸载",
+            title = stringResource(R.string.apps_uninstall_title, label),
+            text = stringResource(R.string.apps_uninstall_text, label, packageName),
+            confirmLabel = stringResource(R.string.apps_uninstall_confirm),
             destructive = true,
             onConfirm = {
                 confirmUninstall = null

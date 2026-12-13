@@ -31,7 +31,7 @@ The host side is pure JavaScript ([`boot/README.md`](../boot/README.md)); the de
 | Path | Role |
 | --- | --- |
 | [`boot/installer/index.js`](../boot/installer/index.js) | Installer entry (`--config`, `--help`) |
-| [`boot/installer/pipeline.js`](../boot/installer/pipeline.js) | Phases, helper invocation, diagnostics |
+| [`boot/installer/pipeline.js`](../boot/installer/pipeline.js) | Phases, helper invocation, CLI failure report |
 | [`boot/installer/config.js`](../boot/installer/config.js) | Config envelope, APK default, timeouts |
 | [`boot/config.example/installer.json`](../boot/config.example/installer.json) | Installer config example |
 | [`boot/rewriter/index.js`](../boot/rewriter/index.js) | Rewriter entry (`--config`, `--help`) |
@@ -78,7 +78,7 @@ a fixed order:
 
 A failed run marks the running phase `failed` and the remaining phases `skipped`. The pushed APK
 and appConfig are removed from the device even when the bootstrap fails. Exit 0 requires every phase
-to pass; the failure path exits 1 after writing the diagnostics scene.
+to pass; the failure path exits 1 after printing the failure report to stderr.
 
 ### appConfig and first install
 
@@ -108,24 +108,19 @@ is the only validator:
 - a payload that does not decode is logged and ignored, so the install still succeeds;
 - absent `AppConfig` fields keep their defaults, so the payload replaces the whole `config` object.
 
-### Diagnostics
+### Failure report
 
-The default directory is `<repo>/diagnostics/boot-<timestamp>`, where `repo` is two levels above
-`boot/` (the repository root for `ng/`, the directory containing the extracted `tekit/` for a
-package). A successful run writes `summary.json` and prints its path; a failed run writes the full
-scene:
+The installer keeps no run record: on failure it prints one report to stderr with the failed phase,
+the primary error, the bootstrap helper output and a bounded logcat tail. The helper block carries
+the command, exit status, stdout and stderr. The logcat read is `logcat -d -v threadtime -t 4000`,
+filtered to
+`tekit-adb|tekit-daemon|app.tekit|AndroidRuntime|ActivityManager|PackageManager` and capped at the
+last 100 matching lines. A failed read prints `installer: logcat unavailable: <reason>` and never
+replaces the primary error.
 
-| File | Content |
-| --- | --- |
-| `summary.json` | Every phase with `name`, `startedAt`, `finishedAt`, `status` and `detail`; serial, APK path/size/SHA-256, `appConfig` flag and remote path, device properties, installed version, daemon pid, error and stack, diagnostics directory |
-| `device.txt` | `adb devices -l` and the build properties |
-| `package.txt` | `pm path app.tekit` and the last 400 lines of `dumpsys package app.tekit` |
-| `logcat.txt` | Last 500 lines for `tekit-adb`, `tekit-daemon`, `AndroidRuntime`, `ActivityManager` and `PackageManager` |
-| `bootstrap.log` | The helper command, exit status, stdout and stderr; a note when the phase never ran |
-| `row.status`, `row.log`, `row-check.log` | The device-side row channel, pulled from `/sdcard/tekit` on failure; not part of the pushed APK/appConfig cleanup |
-| `README.txt` | Failed phase, its message and the next step for that phase |
-
-The failure message on stderr names the phase and the diagnostics directory.
+No diagnostics directory or file is written, and nothing is pulled from the device; the row files
+stay under `/sdcard/tekit` and the next bootstrap run deletes them. A successful run prints the
+serial, the installed version and the daemon pid; it has no report path.
 
 ## Device helper
 
@@ -194,8 +189,8 @@ echo "rc=$rc present=$present" > /sdcard/tekit/row.status
 ```
 
 `row.started` appears as soon as the script runs, `row-check.log` holds the query result, and
-`row.status` is written last even when the row command failed. The script and its logs stay on the
-device for diagnostics; the next bootstrap run deletes the stale files.
+`row.status` is written last even when the row command failed. The script and its logs stay under
+`/sdcard/tekit` on the device; the next bootstrap run deletes the stale files.
 
 The helper never opens the OEM provider, never runs `content` through `ProcessBuilder`, never uses
 `su`/root, never starts the daemon and keeps no deployment state. Only the engineering-mode `Adb
@@ -203,19 +198,21 @@ shell` runs `row.sh` as uid 1000; the remaining CLI call is `am start`.
 
 ## Failure modes
 
-- **Row step fails or the engineering mode never reaches `Adb shell`:** nothing is installed.
-  `bootstrap.log` carries the automation failure; `row.status`, `row.log` and `row-check.log` are
-  pulled into the diagnostics scene. Fix the state the message names and rerun.
-- **`row.started` never appears:** the page did not run `/system/bin/sh /sdcard/tekit/row.sh`;
-  `bootstrap.log` contains the automation failure. Check that `/sdcard/tekit/row.sh` exists and that
-  the `Adb shell` page accepted the command.
-- **`row.status` reports `rc=1` or `present=no`:** the row command or its check failed; the tail of
-  `row.log` and `row-check.log` in the diagnostics scene carries the content CLI error.
+- **Row step fails or the engineering mode never reaches `Adb shell`:** nothing is installed. The
+  helper output in the CLI report carries the automation failure; `row.status`, `row.log` and
+  `row-check.log` stay under `/sdcard/tekit` on the device. Fix the state the message names and
+  rerun.
+- **`row.started` never appears:** the page did not run `/system/bin/sh /sdcard/tekit/row.sh`; the
+  helper output in the CLI report contains the automation failure. Check that `/sdcard/tekit/row.sh`
+  exists and that the `Adb shell` page accepted the command.
+- **`row.status` reports `rc=1` or `present=no`:** the row command or its check failed; the helper
+  reports the status with the tail of `row.log`, and the full `row.log` and `row-check.log` stay
+  under `/sdcard/tekit`.
 - **Row succeeds but the install session fails or returns `STATUS_PENDING_USER_ACTION`:** "row
   present, package missing" is the safe intermediate. Check `install_whitelist` and the session
   installer, then rerun; the row command updates the existing row.
-- **Helper exits 0 but `app.tekit` is absent:** the `install` phase fails. Read `package.txt` and
-  the PackageManager/ActivityManager lines in `logcat.txt`.
+- **Helper exits 0 but `app.tekit` is absent:** the `install` phase fails. The error carries the
+  `pm path` output; read the PackageManager/ActivityManager lines in the logcat tail.
 - **App installed but `tekit-daemon` missing:** open the App once so the accessibility activation
   starts the daemon; check the `tekit-daemon` logcat lines.
 - **Invalid appConfig payload:** the App logs the decode error and keeps its default config; the
@@ -226,9 +223,8 @@ shell` runs `row.sh` as uid 1000; the remaining CLI call is `am start`.
   release blocker, not something to hide with retries.
 - **Several devices online:** the installer refuses without `serial`; it does not guess.
 - **Locked user:** the helper and the activation need an unlocked user; the run fails at `unlock`.
-- **Helper timeout:** the 180 s default usually means the engineering-mode UI is stuck;
-  `bootstrap.log`, the row files in the diagnostics scene and `logcat.txt` carry the `tekit-adb`
-  lines.
+- **Helper timeout:** the 180 s default usually means the engineering-mode UI is stuck; the CLI
+  report carries the helper output and the `tekit-adb` lines from the logcat tail.
 
 ## Rewriter
 
@@ -282,8 +278,8 @@ tekit/
 
 There is exactly one `config.example`, at `boot/config.example/`. `SHA256SUMS` next to the archive
 hashes the archive; the inner `SHA256SUMS` lists `update/tekit.apk`, `cert/iflytek.pem` and every
-file under `boot/`. Installer diagnostics are written under `diagnostics/boot-<timestamp>` at the
-package root. `--skip-build` packages an existing release APK without running Gradle. On a host with
+file under `boot/`. A failed install prints the failure report to stderr and writes no files.
+`--skip-build` packages an existing release APK without running Gradle. On a host with
 Node.js 20+, adb and a device:
 
 ```powershell
@@ -299,7 +295,8 @@ Copy-Item boot/config.example/rewriter.json boot/config/rewriter.json
 node boot/rewriter/index.js
 ```
 
-The package's own `README.txt` records the APK and signing-certificate SHA-256 values.
+The package's own `README.txt` records the APK and signing-certificate SHA-256 values and describes
+the installer's CLI failure report.
 
 ## Gate 0 unverified
 

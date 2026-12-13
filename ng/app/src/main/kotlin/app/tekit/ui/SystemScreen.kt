@@ -1,20 +1,29 @@
 package app.tekit.ui
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
+import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -23,9 +32,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
+import app.tekit.BuildConfig
 import app.tekit.DensityPercent
 import app.tekit.ProductRuntime
 import app.tekit.R
@@ -33,7 +44,7 @@ import app.tekit.protocol.TeardownStep
 import app.tekit.state.AppConfig
 import app.tekit.state.LocalPolicyConfig
 
-/** Policy switches, always-run apps, display density, self update, daemon stop and teardown. */
+/** Policy switches, activation, display, logs, always-run apps, self update and teardown. */
 @Composable
 internal fun SystemScreen(
     snapshot: ProductRuntime.Snapshot,
@@ -53,309 +64,252 @@ internal fun SystemScreen(
     logItemCount: Int,
     logsCollecting: Boolean,
 ) {
+    val context = LocalContext.current
     val config = snapshot.state.config
     val factsByPackage = rememberInstalledAppFacts(snapshot.state.managedApps)
     var confirmStop by remember { mutableStateOf(false) }
     var confirmTeardown by remember { mutableStateOf(false) }
     val connected = snapshot.daemonConnected
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        item {
-            SettingsSection("策略") {
-                SettingRow(
-                    title = "USB 调试",
-                    supporting = "允许通过 USB 调试连接",
-                    trailing = {
-                        Switch(
-                            checked = config.usbDebugging,
-                            onCheckedChange = { checked ->
-                                onUpdateConfig { it.copy(usbDebugging = checked) }
-                            },
-                        )
-                    },
-                )
-                SettingRow(
-                    title = "允许 DocumentsUI",
-                    supporting = "允许系统文件选择器访问",
-                    trailing = {
-                        Switch(
-                            checked = config.allowDocumentsUi,
-                            onCheckedChange = { checked ->
-                                onUpdateConfig { it.copy(allowDocumentsUi = checked) }
-                            },
-                        )
-                    },
-                )
-                SettingRow(
-                    title = "允许蓝牙",
-                    trailing = {
-                        Switch(
-                            checked = config.allowBluetooth,
-                            onCheckedChange = { checked ->
-                                onUpdateConfig { it.copy(allowBluetooth = checked) }
-                            },
-                        )
-                    },
-                )
-                SettingRow(
-                    title = "阻止 VPN 确认框",
-                    supporting = "由 daemon 处理 VPN 授权",
-                    trailing = {
-                        Switch(
-                            checked = config.blockVpnConsent,
-                            onCheckedChange = { checked ->
-                                onUpdateConfig { it.copy(blockVpnConsent = checked) }
-                            },
-                        )
-                    },
-                )
-                SettingRow(
-                    title = stringResource(R.string.system_local_admin),
-                    supporting = stringResource(R.string.system_local_admin_summary),
-                    onClick = onLocalAdmin,
-                    trailing = { Text("›") },
-                )
-            }
+    val versionValue = stringResource(
+        R.string.system_version_value,
+        BuildConfig.VERSION_NAME,
+        BuildConfig.VERSION_CODE,
+    )
+    val logState = when {
+        !config.logCollect.enabled -> stringResource(R.string.log_state_disabled)
+        logsCollecting -> stringResource(R.string.log_state_collecting)
+        else -> stringResource(R.string.log_state_waiting)
+    }
+    val errorColor = MaterialTheme.colorScheme.error
+    val policyTitle = stringResource(R.string.system_policy)
+    val usbTitle = stringResource(R.string.system_usb)
+    val usbSummary = stringResource(R.string.system_usb_summary)
+    val documentsTitle = stringResource(R.string.system_documents_ui)
+    val documentsSummary = stringResource(R.string.system_documents_ui_summary)
+    val bluetoothTitle = stringResource(R.string.system_bluetooth)
+    val bluetoothSummary = stringResource(R.string.system_bluetooth_summary)
+    val blockVpnTitle = stringResource(R.string.system_block_vpn_consent)
+    val blockVpnSummary = stringResource(R.string.system_block_vpn_consent_summary)
+    val networkTitle = stringResource(R.string.system_network)
+    val findProcessTitle = stringResource(R.string.system_find_process)
+    val findProcessSummary = stringResource(R.string.system_find_process_summary)
+    val telemetryTitle = stringResource(R.string.system_block_telemetry)
+    val telemetrySummary = stringResource(R.string.system_block_telemetry_summary)
+    val localPolicyTitle = stringResource(R.string.system_local_policy)
+    val localPolicySummary = stringResource(R.string.system_local_policy_summary)
+    val activationTitle = stringResource(R.string.system_activation)
+    val autoActivationTitle = stringResource(R.string.system_auto_activation)
+    val autoActivationSummary = stringResource(R.string.system_auto_activation_summary)
+    val localAdminTitle = stringResource(R.string.system_local_admin)
+    val localAdminSummary = stringResource(R.string.system_local_admin_summary)
+    val stopDaemonTitle = stringResource(R.string.system_stop_daemon)
+    val stopDaemonSummary = stringResource(R.string.system_stop_daemon_hint)
+    val displayTitle = stringResource(R.string.system_display)
+    val logsTitle = stringResource(R.string.system_logs)
+    val logCollectTitle = stringResource(R.string.log_collect)
+    val logCollectSummary = stringResource(R.string.log_collect_summary)
+    val logCollectStateText = context.getString(R.string.log_collect_state, logState, logItemCount)
+    val appsTitle = stringResource(R.string.system_apps)
+    val alwaysRunEmpty = stringResource(R.string.always_run_apps_empty)
+    val alwaysRunSummary = stringResource(R.string.always_run_apps_summary)
+    val selfUpdateTitle = stringResource(R.string.system_self_update)
+    val versionTitle = stringResource(R.string.system_version)
+    val updatePickTitle = stringResource(R.string.system_update_pick)
+    val updateHint = stringResource(R.string.system_update_hint)
+    val uninstallTitle = stringResource(R.string.system_uninstall)
+    val teardownWarning = stringResource(R.string.system_teardown_warning)
+    SettingsPage {
+        SettingsSection(policyTitle) {
+            switchItem(
+                title = usbTitle,
+                summary = usbSummary,
+                checked = config.usbDebugging,
+                onCheckedChange = { checked -> onUpdateConfig { it.copy(usbDebugging = checked) } },
+            )
+            switchItem(
+                title = documentsTitle,
+                summary = documentsSummary,
+                checked = config.allowDocumentsUi,
+                onCheckedChange = { checked -> onUpdateConfig { it.copy(allowDocumentsUi = checked) } },
+            )
+            switchItem(
+                title = bluetoothTitle,
+                summary = bluetoothSummary,
+                checked = config.allowBluetooth,
+                onCheckedChange = { checked -> onUpdateConfig { it.copy(allowBluetooth = checked) } },
+            )
+            switchItem(
+                title = blockVpnTitle,
+                summary = blockVpnSummary,
+                checked = config.blockVpnConsent,
+                onCheckedChange = { checked -> onUpdateConfig { it.copy(blockVpnConsent = checked) } },
+            )
         }
-        item {
-            SettingsSection("网络策略") {
-                SettingRow(
-                    title = stringResource(R.string.system_find_process),
-                    supporting = stringResource(R.string.system_find_process_summary),
-                    trailing = {
-                        Switch(
-                            checked = config.findProcess,
-                            onCheckedChange = onFindProcessChange,
-                        )
-                    },
-                )
-                SettingRow(
-                    title = stringResource(R.string.system_block_telemetry),
-                    supporting = stringResource(R.string.system_block_telemetry_summary),
-                    trailing = {
-                        Switch(
-                            checked = config.blockTelemetry,
-                            onCheckedChange = { checked ->
-                                onUpdateConfig { it.copy(blockTelemetry = checked) }
-                            },
-                        )
-                    },
-                )
-                SettingRow(
-                    title = stringResource(R.string.system_local_policy),
-                    supporting = stringResource(R.string.system_local_policy_summary),
-                    trailing = {
-                        Switch(
-                            checked = config.useLocalPolicy,
-                            onCheckedChange = { checked ->
-                                onUpdateConfig { it.copy(useLocalPolicy = checked) }
-                            },
-                        )
-                    },
-                )
-                if (config.useLocalPolicy) {
-                    LocalPolicyToggle.entries.forEach { toggle ->
-                        SettingRow(
-                            title = stringResource(toggle.label),
-                            trailing = {
-                                Switch(
-                                    checked = toggle.read(config.localPolicy),
-                                    onCheckedChange = { checked ->
-                                        onUpdateConfig { current ->
-                                            current.copy(
-                                                localPolicy = toggle.write(
-                                                    current.localPolicy,
-                                                    checked,
-                                                ),
-                                            )
-                                        }
-                                    },
+        SettingsSection(networkTitle) {
+            switchItem(
+                title = findProcessTitle,
+                summary = findProcessSummary,
+                checked = config.findProcess,
+                onCheckedChange = onFindProcessChange,
+            )
+            switchItem(
+                title = telemetryTitle,
+                summary = telemetrySummary,
+                checked = config.blockTelemetry,
+                onCheckedChange = { checked -> onUpdateConfig { it.copy(blockTelemetry = checked) } },
+            )
+            switchItem(
+                title = localPolicyTitle,
+                summary = localPolicySummary,
+                checked = config.useLocalPolicy,
+                onCheckedChange = { checked -> onUpdateConfig { it.copy(useLocalPolicy = checked) } },
+            )
+            if (config.useLocalPolicy) {
+                LocalPolicyToggle.entries.forEach { toggle ->
+                    switchItem(
+                        title = context.getString(toggle.label),
+                        checked = toggle.read(config.localPolicy),
+                        onCheckedChange = { checked ->
+                            onUpdateConfig { current ->
+                                current.copy(
+                                    localPolicy = toggle.write(current.localPolicy, checked),
                                 )
-                            },
-                        )
-                    }
+                            }
+                        },
+                        subordinate = true,
+                    )
                 }
             }
         }
-        item {
-            SettingsSection("日志") {
-                val logConfig = config.logCollect
-                val state = when {
-                    !logConfig.enabled -> "已关闭"
-                    logsCollecting -> "采集中"
-                    else -> "已启用，等待 daemon"
-                }
-                SettingRow(
-                    title = "日志收集",
-                    supporting = "$state · $logItemCount 条",
-                    onClick = onLogCollect,
-                    trailing = { Text("›") },
+        SettingsSection(activationTitle) {
+            switchItem(
+                title = autoActivationTitle,
+                summary = autoActivationSummary,
+                checked = config.autoActivation,
+                onCheckedChange = { checked -> onUpdateConfig { it.copy(autoActivation = checked) } },
+            )
+            item(
+                title = localAdminTitle,
+                summary = localAdminSummary,
+                leading = { RowIcon(Icons.Outlined.AdminPanelSettings) },
+                onClick = onLocalAdmin,
+                trailing = { RowChevron() },
+            )
+            if (connected) {
+                item(
+                    title = stopDaemonTitle,
+                    summary = stopDaemonSummary,
+                    leading = { RowIcon(Icons.Outlined.PowerSettingsNew) },
+                    onClick = if (!busy) ({ confirmStop = true }) else null,
+                    trailing = { RowChevron() },
                 )
             }
         }
-        item {
-            SettingsSection("始终运行的应用") {
-                val packages = snapshot.state.managedApps
-                if (packages.isEmpty()) {
+        SettingsSection(displayTitle) {
+            row {
+                DensityControls(
+                    busy = busy,
+                    connected = connected,
+                    percent = densityPercent,
+                    unavailable = densityUnavailable,
+                    loading = densityLoading,
+                    onAdjust = onDensityAdjust,
+                    onApply = onDensityApply,
+                )
+            }
+        }
+        SettingsSection(logsTitle) {
+            item(
+                title = logCollectTitle,
+                summary = logCollectSummary + "\n" + logCollectStateText,
+                leading = { RowIcon(Icons.AutoMirrored.Outlined.ReceiptLong) },
+                onClick = onLogCollect,
+                trailing = { RowChevron() },
+            )
+        }
+        SettingsSection(appsTitle) {
+            val packages = snapshot.state.managedApps
+            if (packages.isEmpty()) {
+                row {
                     Text(
-                        text = "暂无托管应用",
+                        text = alwaysRunEmpty,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                        modifier = Modifier.padding(horizontal = Spacing.Medium, vertical = Spacing.Medium),
                     )
-                } else {
-                    val alwaysRun = config.alwaysRunApps.toSet()
-                    packages.forEach { packageName ->
-                        SettingRow(
-                            title = factsByPackage[packageName]?.label ?: packageName,
-                            supporting = packageName,
-                            trailing = {
-                                Checkbox(
-                                    checked = packageName in alwaysRun,
-                                    onCheckedChange = { checked ->
-                                        onUpdateConfig { current ->
-                                            val next = if (checked) {
-                                                current.alwaysRunApps.withPackage(packageName)
-                                            } else {
-                                                current.alwaysRunApps.filterNot { it == packageName }
-                                            }
-                                            current.copy(alwaysRunApps = next)
+                }
+            } else {
+                row {
+                    Hint(
+                        text = alwaysRunSummary,
+                        modifier = Modifier.padding(
+                            horizontal = Spacing.Medium,
+                            vertical = Spacing.Small,
+                        ),
+                    )
+                }
+                val alwaysRun = config.alwaysRunApps.toSet()
+                packages.forEach { packageName ->
+                    item(
+                        title = factsByPackage[packageName]?.label ?: packageName,
+                        summary = packageName,
+                        leading = { ManagedAppIcon(factsByPackage[packageName]?.icon) },
+                        trailing = {
+                            Checkbox(
+                                checked = packageName in alwaysRun,
+                                onCheckedChange = { checked ->
+                                    onUpdateConfig { current ->
+                                        val next = if (checked) {
+                                            current.alwaysRunApps.withPackage(packageName)
+                                        } else {
+                                            current.alwaysRunApps.filterNot { it == packageName }
                                         }
-                                    },
-                                )
-                            },
-                        )
-                    }
-                }
-            }
-        }
-        item {
-            SettingsSection("显示密度") {
-                val percent = densityPercent
-                val label = when {
-                    !connected -> "—"
-                    percent != null -> "$percent%"
-                    densityLoading -> "…"
-                    densityUnavailable -> "暂不可用"
-                    else -> "…"
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = { onDensityAdjust(-DENSITY_STEP) },
-                        enabled = !busy && percent != null && percent > DensityPercent.MIN,
-                    ) {
-                        Text("-$DENSITY_STEP%")
-                    }
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.headlineSmall,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.weight(1f),
+                                        current.copy(alwaysRunApps = next)
+                                    }
+                                },
+                            )
+                        },
                     )
-                    OutlinedButton(
-                        onClick = { onDensityAdjust(DENSITY_STEP) },
-                        enabled = !busy && percent != null && percent < DensityPercent.MAX,
-                    ) {
-                        Text("+$DENSITY_STEP%")
-                    }
-                }
-                Button(
-                    onClick = onDensityApply,
-                    enabled = connected && !busy && (percent != null || densityUnavailable),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                ) {
-                    Text("应用")
-                }
-                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    Hint("按基准 dpi 的百分比调整；应用后 10 秒内确认，否则自动恢复。")
                 }
             }
         }
-        item {
-            SettingsSection("自更新") {
-                Text(
-                    text = updateSummary(snapshot),
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-                Button(
-                    onClick = onPickUpdate,
-                    enabled = connected && !busy,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                ) {
-                    Text("安装更新包")
-                }
-                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    Hint("选择 app.tekit 的 APK，由 daemon 完成替换；失败记录会保留并在下次启动时结算。")
-                }
-            }
-        }
-        item {
-            SettingsSection("Daemon") {
-                Button(
-                    onClick = { confirmStop = true },
-                    enabled = connected && !busy,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                ) {
-                    Text("停止 Daemon")
-                }
-                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    Hint("停止后需要重新激活才能继续使用 daemon。")
-                }
-            }
-        }
-        item {
-            SettingsSection("teardown") {
-                Text(
-                    text = "移除托管应用、MDM 记录与 tekit 自身，此操作不可撤销。",
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-                Button(
-                    onClick = { confirmTeardown = true },
-                    enabled = connected && !busy,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
+        SettingsSection(selfUpdateTitle) {
+            item(
+                title = versionTitle,
+                summary = versionValue,
+                leading = { RowIcon(Icons.Outlined.Info) },
+            )
+            item(
+                title = updatePickTitle,
+                summary = updateSummary(context, snapshot),
+                leading = { RowIcon(Icons.Outlined.SystemUpdate) },
+                onClick = if (connected && !busy) onPickUpdate else null,
+                trailing = { RowChevron() },
+            )
+            row {
+                Hint(
+                    text = updateHint,
+                    modifier = Modifier.padding(
+                        horizontal = Spacing.Medium,
+                        vertical = Spacing.Small,
                     ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                ) {
-                    Text("卸载 tekit")
-                }
-                snapshot.lastTeardownMessage?.let { message ->
-                    Text(
-                        text = message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
-                }
+                )
             }
+            item(
+                title = uninstallTitle,
+                summary = teardownWarning,
+                titleColor = errorColor,
+                leading = { RowIcon(Icons.Outlined.DeleteOutline, errorColor) },
+                onClick = if (connected && !busy) ({ confirmTeardown = true }) else null,
+                trailing = { RowChevron() },
+            )
         }
     }
     if (confirmStop) {
         ConfirmDialog(
-            title = "停止 Daemon",
-            text = "停止后需要重新激活才能继续使用 daemon。确定停止？",
-            confirmLabel = "停止",
+            title = stringResource(R.string.system_stop_daemon),
+            text = stringResource(R.string.system_stop_daemon_confirm),
+            confirmLabel = stringResource(R.string.system_stop_daemon_action),
             onConfirm = {
                 confirmStop = false
                 onStopDaemon()
@@ -364,14 +318,19 @@ internal fun SystemScreen(
         )
     }
     if (confirmTeardown) {
-        val steps = TeardownStep.entries.joinToString("\n") { "• ${teardownStepLabel(it)}" }
+        val steps = TeardownStep.entries.joinToString("\n") {
+            "• ${teardownStepLabel(context, it)}"
+        }
         val apps = snapshot.state.managedApps
-        val managedApps = if (apps.isEmpty()) "（无）" else apps.joinToString("\n") { "• $it" }
+        val managedApps = if (apps.isEmpty()) {
+            stringResource(R.string.system_teardown_none)
+        } else {
+            apps.joinToString("\n") { "• $it" }
+        }
         ConfirmDialog(
-            title = "卸载 tekit",
-            text = "将执行以下步骤：\n$steps\n\n托管应用：\n$managedApps\n\n" +
-                "tekit 会移除自己的设置与 MDM 行，然后卸载自身。此操作不可撤销，确定继续？",
-            confirmLabel = "卸载",
+            title = stringResource(R.string.system_teardown_title),
+            text = stringResource(R.string.system_teardown_text, steps, managedApps),
+            confirmLabel = stringResource(R.string.system_teardown_confirm),
             destructive = true,
             onConfirm = {
                 confirmTeardown = false
@@ -380,6 +339,93 @@ internal fun SystemScreen(
             onDismiss = { confirmTeardown = false },
         )
     }
+}
+
+@Composable
+private fun DensityControls(
+    busy: Boolean,
+    connected: Boolean,
+    percent: Int?,
+    unavailable: Boolean,
+    loading: Boolean,
+    onAdjust: (Int) -> Unit,
+    onApply: () -> Unit,
+) {
+    val label = when {
+        !connected -> stringResource(R.string.system_density_dash)
+        percent != null -> stringResource(R.string.system_density_value, percent)
+        loading -> stringResource(R.string.system_density_loading)
+        unavailable -> stringResource(R.string.system_density_unavailable)
+        else -> stringResource(R.string.system_density_loading)
+    }
+    Column(
+        modifier = Modifier.padding(horizontal = Spacing.Medium, vertical = Spacing.Small),
+        verticalArrangement = Arrangement.spacedBy(Spacing.Small),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
+        ) {
+            OutlinedIconButton(
+                onClick = { onAdjust(-DENSITY_STEP) },
+                enabled = !busy && percent != null && percent > DensityPercent.MIN,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Remove,
+                    contentDescription = stringResource(R.string.system_density_decrease),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.headlineSmall,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedIconButton(
+                onClick = { onAdjust(DENSITY_STEP) },
+                enabled = !busy && percent != null && percent < DensityPercent.MAX,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Add,
+                    contentDescription = stringResource(R.string.system_density_increase),
+                )
+            }
+        }
+        FilledTonalButton(
+            onClick = onApply,
+            enabled = connected && !busy && (percent != null || unavailable),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Check,
+                contentDescription = null,
+                modifier = Modifier.size(Spacing.IconSmall),
+            )
+            Spacer(Modifier.width(Spacing.Small))
+            Text(stringResource(R.string.system_density_apply))
+        }
+        Hint(stringResource(R.string.system_density_summary))
+    }
+}
+
+@Composable
+private fun RowIcon(icon: ImageVector, tint: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurfaceVariant) {
+    Icon(
+        imageVector = icon,
+        contentDescription = null,
+        modifier = Modifier.size(Spacing.IconMedium),
+        tint = tint,
+    )
+}
+
+@Composable
+private fun RowChevron() {
+    Icon(
+        imageVector = Icons.Outlined.ChevronRight,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 private fun List<String>.withPackage(packageName: String): List<String> =

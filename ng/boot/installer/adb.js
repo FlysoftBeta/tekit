@@ -190,9 +190,6 @@ function createAdb(options = {}) {
         push(local, remote, timeoutMs = pushTimeoutMs) {
             return run(['push', local, remote], timeoutMs);
         },
-        pull(remote, local, timeoutMs = pushTimeoutMs) {
-            return run(['pull', remote, local], timeoutMs);
-        },
         exec(args, timeoutMs = quickTimeoutMs) {
             return run(args, timeoutMs);
         },

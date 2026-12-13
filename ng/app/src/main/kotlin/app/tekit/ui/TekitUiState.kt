@@ -92,7 +92,7 @@ internal class TekitUiState(
 
     fun repairPermissions() {
         if (!runtime.repairPermissions()) {
-            showMessage("daemon 未连接")
+            showMessage(context.getString(R.string.msg_daemon_not_connected))
         }
     }
 
@@ -140,11 +140,11 @@ internal class TekitUiState(
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { runtime.captureLogNow() }
-                showMessage("已保存日志条目")
+                showMessage(context.getString(R.string.msg_log_saved))
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                showMessage(failure.message ?: "保存日志失败")
+                showMessage(failure.message ?: context.getString(R.string.msg_log_save_failed))
             }
         }
     }
@@ -153,11 +153,11 @@ internal class TekitUiState(
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { runtime.clearLogs() }
-                showMessage("已清空日志条目")
+                showMessage(context.getString(R.string.msg_log_cleared))
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                showMessage("清空日志失败：${failure.describe()}")
+                showMessage(context.getString(R.string.msg_log_clear_failed, failure.describe()))
             }
         }
     }
@@ -166,11 +166,11 @@ internal class TekitUiState(
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { runtime.deleteLog(id) }
-                showMessage("已删除日志条目")
+                showMessage(context.getString(R.string.msg_log_deleted))
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                showMessage("删除日志失败：${failure.describe()}")
+                showMessage(context.getString(R.string.msg_log_delete_failed, failure.describe()))
             }
         }
     }
@@ -217,9 +217,11 @@ internal class TekitUiState(
                 if (begun) runtime.releaseDisplayTrial()
                 throw failure
             } catch (failure: Exception) {
-                var message = failure.message ?: "调整显示密度失败"
+                var message = failure.message ?: context.getString(R.string.msg_density_failed)
                 if (begun) {
-                    clearTrialRecord()?.let { message = "$message；清除显示密度记录失败：$it" }
+                    clearTrialRecord()?.let {
+                        message = context.getString(R.string.msg_density_clear_failed, message, it)
+                    }
                 }
                 error = message
             } finally {
@@ -247,14 +249,14 @@ internal class TekitUiState(
                 withContext(Dispatchers.IO) { runtime.displayConfirm() }
                 withContext(Dispatchers.IO) { runtime.confirmDisplayTrial(trial.targetDensity) }
                 densityPercent = trial.percent
-                showMessage("显示密度已确认")
+                showMessage(context.getString(R.string.msg_density_confirmed))
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
                 // The daemon may still hold its own trial; keep the record for a later recovery.
                 runtime.releaseDisplayTrial()
                 restoreDensity(trial.previousDensity)
-                showMessage(failure.message ?: "确认显示密度失败")
+                showMessage(failure.message ?: context.getString(R.string.msg_density_confirm_failed))
             }
         }
     }
@@ -271,7 +273,7 @@ internal class TekitUiState(
             } catch (failure: Exception) {
                 // A missing daemon keeps the record; the runtime recovers it on the next attach.
                 runtime.releaseDisplayTrial()
-                showMessage(failure.message ?: "取消显示密度调整失败")
+                showMessage(failure.message ?: context.getString(R.string.msg_density_cancel_failed))
             } finally {
                 restoreDensity(trial.previousDensity)
             }
@@ -306,7 +308,7 @@ internal class TekitUiState(
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                showMessage(failure.message ?: "保存配置失败")
+                showMessage(failure.message ?: context.getString(R.string.msg_config_save_failed))
             }
         }
     }
@@ -323,7 +325,7 @@ internal class TekitUiState(
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                showMessage(failure.message ?: "保存配置失败")
+                showMessage(failure.message ?: context.getString(R.string.msg_config_save_failed))
             }
         }
     }
@@ -340,11 +342,11 @@ internal class TekitUiState(
             try {
                 picked = withContext(Dispatchers.IO) { copyPickedApk(uri, "picked") }
                 val row = withContext(Dispatchers.IO) { runtime.installApk(picked) }
-                showMessage("已安装 ${row.name}（${row.packageName}）")
+                showMessage(context.getString(R.string.msg_install_succeeded, row.name, row.packageName))
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                showMessage("安装失败：${failure.describe()}")
+                showMessage(context.getString(R.string.msg_install_failed, failure.describe()))
             } finally {
                 picked?.delete()
                 busy = false
@@ -358,11 +360,11 @@ internal class TekitUiState(
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { runtime.uninstall(packageName) }
-                showMessage("已卸载 $packageName")
+                showMessage(context.getString(R.string.msg_uninstall_succeeded, packageName))
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                showMessage("卸载失败：${failure.describe()}")
+                showMessage(context.getString(R.string.msg_uninstall_failed, failure.describe()))
             } finally {
                 busy = false
             }
@@ -381,15 +383,19 @@ internal class TekitUiState(
             try {
                 picked = withContext(Dispatchers.IO) { copyPickedApk(uri, "update") }
                 val status = withContext(Dispatchers.IO) { runtime.updateSelf(picked) }
-                showMessage(updateResultLabel(status))
+                showMessage(updateResultLabel(context, status))
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: RpcException) {
                 // An executed request keeps INSTALLING; the message must not claim it definitely failed.
-                val prefix = if (failure.code.mayHaveExecuted) "更新结果未知" else "更新失败"
-                showMessage("$prefix：${failure.describe()}")
+                val message = if (failure.code.mayHaveExecuted) {
+                    R.string.msg_update_unknown_reason
+                } else {
+                    R.string.msg_update_failed_reason
+                }
+                showMessage(context.getString(message, failure.describe()))
             } catch (failure: Exception) {
-                showMessage("更新失败：${failure.describe()}")
+                showMessage(context.getString(R.string.msg_update_failed_reason, failure.describe()))
             } finally {
                 picked?.delete()
                 busy = false
@@ -403,11 +409,11 @@ internal class TekitUiState(
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { runtime.stopDaemon() }
-                showMessage("daemon 已停止")
+                showMessage(context.getString(R.string.msg_daemon_stopped))
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                showMessage(failure.message ?: "停止 daemon 失败")
+                showMessage(failure.message ?: context.getString(R.string.msg_daemon_stop_failed))
             } finally {
                 busy = false
             }
@@ -417,7 +423,7 @@ internal class TekitUiState(
     fun teardown() {
         if (busy) return
         if (!runtime.daemonConnected) {
-            showMessage("daemon 未连接，无法卸载")
+            showMessage(context.getString(R.string.msg_teardown_needs_daemon))
             return
         }
         busy = true
@@ -427,7 +433,7 @@ internal class TekitUiState(
                 result = withContext(Dispatchers.IO) { runtime.teardown() }
                 if (result.failures.isEmpty()) {
                     // A successful teardown removes tekit itself; keep the UI locked until it does.
-                    showMessage("正在卸载 tekit…")
+                    showMessage(context.getString(R.string.msg_teardown_running))
                 } else {
                     teardownFailures = result
                     busy = false
@@ -435,7 +441,7 @@ internal class TekitUiState(
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                showMessage("卸载失败：${failure.describe()}")
+                showMessage(context.getString(R.string.msg_uninstall_failed, failure.describe()))
                 busy = false
             }
         }
@@ -495,7 +501,7 @@ internal class TekitUiState(
         val target = File(context.cacheDir, "$prefix-${System.currentTimeMillis()}.apk")
         try {
             val input = context.contentResolver.openInputStream(uri)
-                ?: throw IOException("无法打开 $uri")
+                ?: throw IOException(context.getString(R.string.apk_open_failed, uri))
             input.use { source ->
                 target.outputStream().use { output -> source.copyTo(output) }
             }

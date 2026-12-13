@@ -5,17 +5,29 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Lan
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
@@ -36,13 +48,16 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.ActivationController
 import app.tekit.ProductRuntime
+import app.tekit.R
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
@@ -141,29 +156,22 @@ internal fun TekitApp(runtime: ProductRuntime) {
         snapshot.displayRecovery?.let { ui.onDisplayRecovered(it.density) }
     }
 
-    val installPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let(ui::installApk)
-    }
-    val updatePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let(ui::updateApk)
-    }
+    // The APK dialogs run the App's own browser; the system document picker does not work on the
+    // target ROM. The target is cleared when the dialog closes or a file is picked.
+    var filePickerTarget by remember { mutableStateOf<FilePickerTarget?>(null) }
+
     val vpnConsent = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             runtime.startVpn()
         } else {
-            scope.launch { snackbarHostState.showSnackbar("未授予 VPN 权限") }
+            scope.launch {
+                snackbarHostState.showSnackbar(context.getString(R.string.vpn_permission_denied))
+            }
         }
     }
 
-    val pickApk: (ActivityResultLauncher<Array<String>>) -> Unit = { launcher ->
-        try {
-            launcher.launch(arrayOf(APK_MIME, OCTET_MIME))
-        } catch (failure: ActivityNotFoundException) {
-            scope.launch { snackbarHostState.showSnackbar("没有可用的文件选择器") }
-        }
-    }
     val startVpn: () -> Unit = {
         if (vpnState !is VpnState.Starting && vpnState !is VpnState.Running) {
             val consent = VpnController.consentIntent(context)
@@ -173,7 +181,9 @@ internal fun TekitApp(runtime: ProductRuntime) {
                 try {
                     vpnConsent.launch(consent)
                 } catch (failure: ActivityNotFoundException) {
-                    scope.launch { snackbarHostState.showSnackbar("没有可用的 VPN 授权界面") }
+                    scope.launch {
+                        snackbarHostState.showSnackbar(context.getString(R.string.vpn_consent_unavailable))
+                    }
                 }
             }
         }
@@ -182,7 +192,11 @@ internal fun TekitApp(runtime: ProductRuntime) {
         try {
             context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         } catch (failure: ActivityNotFoundException) {
-            scope.launch { snackbarHostState.showSnackbar("无法打开无障碍设置") }
+            scope.launch {
+                snackbarHostState.showSnackbar(
+                    context.getString(R.string.accessibility_settings_unavailable),
+                )
+            }
         }
     }
     val activate: () -> Unit = {
@@ -194,6 +208,22 @@ internal fun TekitApp(runtime: ProductRuntime) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                if (detail == null) {
+                    DestinationTopBar(title = destination.label) {
+                        DestinationActions(
+                            destination = destination,
+                            installEnabled = snapshot.daemonConnected && !ui.busy,
+                            reloadEnabled = vpnState is VpnState.Running &&
+                                kernelReload !is KernelReloadState.Running,
+                            onRefresh = ui::refresh,
+                            onInstall = { filePickerTarget = FilePickerTarget.Install },
+                            onReloadKernel = ui::reloadVpn,
+                            onOpenLogs = { detailName = Detail.Logs.name },
+                        )
+                    }
+                }
+            },
             bottomBar = {
                 if (!landscape && detail == null) {
                     NavigationBar {
@@ -254,7 +284,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                             Destination.Apps -> AppsScreen(
                                 snapshot = snapshot,
                                 busy = ui.busy,
-                                onInstall = { pickApk(installPicker) },
+                                onInstall = { filePickerTarget = FilePickerTarget.Install },
                                 onUninstall = ui::uninstall,
                             )
                             Destination.Network -> NetworkScreen(
@@ -276,7 +306,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                                 onDensityApply = ui::applyDensity,
                                 onUpdateConfig = ui::updateConfig,
                                 onFindProcessChange = ui::setFindProcess,
-                                onPickUpdate = { pickApk(updatePicker) },
+                                onPickUpdate = { filePickerTarget = FilePickerTarget.Update },
                                 onTeardown = ui::teardown,
                                 onStopDaemon = ui::stopDaemon,
                                 onLogCollect = { detailName = Detail.Logs.name },
@@ -291,6 +321,25 @@ internal fun TekitApp(runtime: ProductRuntime) {
         }
     }
 
+    filePickerTarget?.let { target ->
+        FilePickerDialog(
+            title = stringResource(
+                when (target) {
+                    FilePickerTarget.Install -> R.string.action_install_apk
+                    FilePickerTarget.Update -> R.string.system_update_pick
+                },
+            ),
+            accept = ::isApkFile,
+            onDismiss = { filePickerTarget = null },
+            onPick = { file ->
+                filePickerTarget = null
+                when (target) {
+                    FilePickerTarget.Install -> ui.installApk(Uri.fromFile(file))
+                    FilePickerTarget.Update -> ui.updateApk(Uri.fromFile(file))
+                }
+            },
+        )
+    }
     ui.trial?.let { trial ->
         DensityTrialDialog(
             trial = trial,
@@ -301,22 +350,29 @@ internal fun TekitApp(runtime: ProductRuntime) {
     ui.teardownFailures?.let { result ->
         AlertDialog(
             onDismissRequest = ui::dismissTeardownFailures,
-            title = { Text("teardown 未完成") },
+            title = { Text(stringResource(R.string.teardown_failed_title)) },
             text = {
-                Text("以下项目失败，tekit 未被卸载，可以重试：\n${teardownFailuresText(result)}")
+                Text(
+                    stringResource(
+                        R.string.teardown_failed_text,
+                        teardownFailuresText(context, result),
+                    ),
+                )
             },
             confirmButton = {
-                TextButton(onClick = ui::dismissTeardownFailures) { Text("知道了") }
+                TextButton(onClick = ui::dismissTeardownFailures) {
+                    Text(stringResource(R.string.got_it))
+                }
             },
         )
     }
 }
 
-private enum class Destination(val label: String, val glyph: String) {
-    Status("状态", "◉"),
-    Apps("应用", "▣"),
-    Network("网络", "⇄"),
-    System("系统", "⚙"),
+private enum class Destination(@StringRes val label: Int, val icon: ImageVector) {
+    Status(R.string.tab_status, Icons.Outlined.Dashboard),
+    Apps(R.string.tab_apps, Icons.Outlined.Apps),
+    Network(R.string.tab_network, Icons.Outlined.Lan),
+    System(R.string.tab_system, Icons.Outlined.Settings),
 }
 
 /** A full-screen page above the tabs; its name is the saveable route. */
@@ -324,6 +380,36 @@ private enum class Detail {
     Logs,
     Proxy,
     Config,
+}
+
+/** The actions that apply to the destination currently shown under the top bar. */
+@Composable
+private fun RowScope.DestinationActions(
+    destination: Destination,
+    installEnabled: Boolean,
+    reloadEnabled: Boolean,
+    onRefresh: () -> Unit,
+    onInstall: () -> Unit,
+    onReloadKernel: () -> Unit,
+    onOpenLogs: () -> Unit,
+) {
+    when (destination) {
+        Destination.Status -> IconButton(onClick = onRefresh) {
+            Icon(Icons.Outlined.Refresh, contentDescription = stringResource(R.string.action_refresh))
+        }
+        Destination.Apps -> IconButton(onClick = onInstall, enabled = installEnabled) {
+            Icon(Icons.Outlined.Add, contentDescription = stringResource(R.string.action_install_apk))
+        }
+        Destination.Network -> IconButton(onClick = onReloadKernel, enabled = reloadEnabled) {
+            Icon(
+                Icons.Outlined.RestartAlt,
+                contentDescription = stringResource(R.string.action_reload_kernel),
+            )
+        }
+        Destination.System -> IconButton(onClick = onOpenLogs) {
+            Icon(Icons.AutoMirrored.Outlined.ReceiptLong, contentDescription = stringResource(R.string.action_open_logs))
+        }
+    }
 }
 
 @Composable
@@ -335,8 +421,8 @@ private fun RowScope.DestinationItem(
     NavigationBarItem(
         selected = selected,
         onClick = onClick,
-        icon = { Text(destination.glyph) },
-        label = { Text(destination.label) },
+        icon = { Icon(destination.icon, contentDescription = null) },
+        label = { Text(stringResource(destination.label)) },
     )
 }
 
@@ -349,8 +435,8 @@ private fun DestinationRailItem(
     NavigationRailItem(
         selected = selected,
         onClick = onClick,
-        icon = { Text(destination.glyph) },
-        label = { Text(destination.label) },
+        icon = { Icon(destination.icon, contentDescription = null) },
+        label = { Text(stringResource(destination.label)) },
     )
 }
 
@@ -370,18 +456,22 @@ private fun DensityTrialDialog(
     }
     AlertDialog(
         onDismissRequest = onCancel,
-        title = { Text("$TRIAL_SECONDS 秒内确认") },
+        title = { Text(stringResource(R.string.density_trial_title, TRIAL_SECONDS)) },
         text = {
             Text(
-                "显示密度已临时调整为 ${trial.targetDensity} dpi（${trial.percent}%）。\n" +
-                    "$seconds 秒内确认，否则自动恢复。",
+                stringResource(
+                    R.string.density_trial_text,
+                    trial.targetDensity,
+                    trial.percent,
+                    seconds,
+                ),
             )
         },
         confirmButton = {
-            TextButton(onClick = onConfirm) { Text("确认") }
+            TextButton(onClick = onConfirm) { Text(stringResource(R.string.density_confirm)) }
         },
         dismissButton = {
-            TextButton(onClick = onCancel) { Text("取消") }
+            TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
         },
     )
 }
@@ -393,6 +483,12 @@ private tailrec fun Context.findActivity(): Activity? =
         else -> null
     }
 
-private const val APK_MIME = "application/vnd.android.package-archive"
-private const val OCTET_MIME = "application/octet-stream"
+/** Which APK operation the file picker is collecting a file for. */
+private enum class FilePickerTarget {
+    Install,
+    Update,
+}
+
+private fun isApkFile(name: String): Boolean = name.endsWith(".apk", ignoreCase = true)
+
 private const val TRIAL_SECONDS = 10

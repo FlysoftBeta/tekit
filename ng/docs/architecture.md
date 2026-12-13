@@ -391,8 +391,8 @@ Compose shell [`TekitApp`](../app/src/main/kotlin/app/tekit/ui/TekitApp.kt):
   the five endpoint switches, log-collection entry, always-run apps, density control with a 10 s
   confirm dialog, self update, stop daemon, teardown, local admin. A failed teardown opens a dialog
   with the failed steps;
-- APK install and update use `OpenDocument` with `application/vnd.android.package-archive` or
-  `application/octet-stream`.
+- APK install and update use the App's own `FilePickerDialog` (direct external-storage browser
+  for the target ROM) and accept `.apk` files.
 
 `MainActivity` is the only console Activity and has no `MAIN`/`LAUNCHER` filter. `AssistantActivity`
 is the visible entry: the daemon registers it as `Settings.Secure.assistant`, so a long-press Home

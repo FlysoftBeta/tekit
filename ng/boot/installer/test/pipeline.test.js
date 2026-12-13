@@ -12,11 +12,9 @@ const {
     PHASE_NAMES,
     REMOTE_APP_CONFIG,
     REMOTE_APK,
-    REMOTE_ROW_CHECK,
-    REMOTE_ROW_LOG,
-    REMOTE_ROW_STATUS,
     InstallerError,
     bootstrapArgs,
+    formatFailureReport,
     runInstaller,
 } = require('../pipeline');
 
@@ -34,6 +32,15 @@ const PROPS = {
     'ro.build.version.sdk': '34',
     'ro.product.cpu.abi': 'arm64-v8a',
 };
+
+const LOGCAT = [
+    '01-01 00:00:01.000  100  200 I ActivityManager: Start proc 4242:tekit-daemon/u0a200 for app.tekit',
+    '01-01 00:00:01.010  100  200 E AndroidRuntime: FATAL EXCEPTION: main',
+    '01-01 00:00:01.020  100  200 I tekit-adb: bootstrap helper starting',
+    '01-01 00:00:01.030  100  200 I app.tekit: activation failed',
+    '01-01 00:00:01.040  100  200 I PackageManager: Package app.tekit installed',
+    '01-01 00:00:01.050  100  200 I chatty: uid=1000 unrelated noise',
+];
 
 function ok(overrides = {}) {
     return {
@@ -63,9 +70,9 @@ function createFakeAdb(options = {}) {
         install: options.install ?? 'ok',
         deviceOutput: options.deviceOutput ??
             'List of devices attached\nSER1\tdevice product:foo model:Pixel\n',
-        row: options.row ?? null,
+        logcat: options.logcat ?? LOGCAT,
     };
-    const calls = { devices: [], shell: [], push: [], pull: [], exec: [], serials: [] };
+    const calls = { devices: [], shell: [], push: [], exec: [], serials: [] };
 
     const adb = {
         calls,
@@ -115,14 +122,17 @@ function createFakeAdb(options = {}) {
                 return ok({ stdout: 'versionCode=55 versionName=2.0.0-ng\n' });
             }
             if (command.startsWith('logcat ')) {
-                return ok();
+                if (state.logcat === 'fail') {
+                    return failure({ stderr: 'logcat exploded' });
+                }
+                return ok({ stdout: `${state.logcat.join('\n')}\n` });
             }
             if (command.startsWith('rm -f ')) {
                 return ok();
             }
             if (list.includes(BOOTSTRAP_CLASS)) {
                 if (state.bootstrap === 'fail') {
-                    return failure({ stderr: 'bootstrap exploded' });
+                    return failure({ stdout: 'partial stdout', stderr: 'bootstrap exploded' });
                 }
                 if (state.bootstrap === 'timeout') {
                     return { ...failure(), timedOut: true, code: null, error: null };
@@ -134,16 +144,6 @@ function createFakeAdb(options = {}) {
         push(src, dst, timeoutMs) {
             const content = fs.existsSync(src) ? fs.readFileSync(src, 'utf8') : null;
             calls.push.push({ src, dst, timeoutMs, content });
-            return ok();
-        },
-        pull(remote, local, timeoutMs) {
-            calls.pull.push({ remote, local, timeoutMs });
-            const content = state.row === null ? undefined : state.row[path.basename(remote)];
-            if (content === undefined) {
-                return failure({ stderr: `adb: error: failed to stat remote object '${remote}'` });
-            }
-            fs.mkdirSync(path.dirname(local), { recursive: true });
-            fs.writeFileSync(local, content);
             return ok();
         },
         exec(args, timeoutMs) {
@@ -159,19 +159,23 @@ function fixture(t) {
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
     const apk = path.join(directory, 'app.apk');
     fs.writeFileSync(apk, 'APK-BYTES');
-    return {
-        directory,
-        apk,
-        outDir: path.join(directory, 'out'),
-    };
+    return { directory, apk };
 }
 
-function summaryOf(outDir) {
-    return JSON.parse(fs.readFileSync(path.join(outDir, 'summary.json'), 'utf8'));
+async function failWith(options) {
+    let failure = null;
+    await assert.rejects(
+        runInstaller(options),
+        (error) => {
+            failure = error;
+            return true;
+        },
+    );
+    return failure;
 }
 
 test('runs all phases and passes the appConfig file with --app-config', async (t) => {
-    const { apk, outDir } = fixture(t);
+    const { apk, directory } = fixture(t);
     const adb = createFakeAdb();
     const config = {
         apk,
@@ -179,7 +183,7 @@ test('runs all phases and passes the appConfig file with --app-config', async (t
         appConfig: { allowBluetooth: false, nested: { list: [1, 2] } },
         timeouts: TIMEOUTS,
     };
-    const run = await runInstaller({ config, adb, outDir, log: () => {} });
+    const run = await runInstaller({ config, adb, log: () => {} });
 
     assert.deepEqual(run.phases.map((phase) => phase.name), PHASE_NAMES);
     assert.deepEqual(run.phases.map((phase) => phase.status), PHASE_NAMES.map(() => 'passed'));
@@ -205,19 +209,16 @@ test('runs all phases and passes the appConfig file with --app-config', async (t
     assert.ok(removals.includes(REMOTE_APK));
     assert.ok(removals.includes(REMOTE_APP_CONFIG));
 
-    const summary = summaryOf(outDir);
-    assert.equal(summary.appConfig, true);
-    assert.equal(summary.appConfigRemote, REMOTE_APP_CONFIG);
-    assert.equal(summary.daemonPid, 4242);
-    assert.equal(summary.apk, apk);
-    assert.equal(adb.calls.pull.length, 0, 'a successful run pulls no row files');
+    assert.equal(adb.calls.shell.some((call) => call.args[0] === 'logcat'), false,
+        'a successful run reads no logcat');
+    assert.deepEqual(fs.readdirSync(directory), ['app.apk'], 'the run writes no files');
 });
 
 test('does not create or pass an appConfig file when the config omits it', async (t) => {
-    const { apk, outDir } = fixture(t);
+    const { apk } = fixture(t);
     const adb = createFakeAdb();
     const config = { apk, serial: 'SER1', timeouts: TIMEOUTS };
-    const run = await runInstaller({ config, adb, outDir, log: () => {} });
+    const run = await runInstaller({ config, adb, log: () => {} });
 
     assert.equal(run.phases.every((phase) => phase.status === 'passed'), true);
     assert.equal(adb.calls.push.length, 1);
@@ -231,25 +232,25 @@ test('does not create or pass an appConfig file when the config omits it', async
 });
 
 test('passes a null appConfig as the JSON literal null', async (t) => {
-    const { apk, outDir } = fixture(t);
+    const { apk } = fixture(t);
     const adb = createFakeAdb();
     const config = { apk, serial: 'SER1', appConfig: null, timeouts: TIMEOUTS };
-    await runInstaller({ config, adb, outDir, log: () => {} });
+    await runInstaller({ config, adb, log: () => {} });
     assert.equal(adb.calls.push[1].content, 'null');
 });
 
 test('passes non-object appConfig values unchanged', async (t) => {
     for (const value of ['text', [1, 2], false, 0]) {
-        const { apk, outDir } = fixture(t);
+        const { apk } = fixture(t);
         const adb = createFakeAdb();
         const config = { apk, serial: 'SER1', appConfig: value, timeouts: TIMEOUTS };
-        await runInstaller({ config, adb, outDir, log: () => {} });
+        await runInstaller({ config, adb, log: () => {} });
         assert.equal(adb.calls.push[1].content, JSON.stringify(value));
     }
 });
 
 test('writes the appConfig source text without normalizing it', async (t) => {
-    const { directory, apk, outDir } = fixture(t);
+    const { directory, apk } = fixture(t);
     const text = `{"apk":${JSON.stringify(apk)},"appConfig": { "z": 1, "list": [1, 2] }}`;
     const config = normalizeConfig(JSON.parse(text), {
         source: 'test',
@@ -261,12 +262,12 @@ test('writes the appConfig source text without normalizing it', async (t) => {
     assert.equal(config.appConfigRaw, '{ "z": 1, "list": [1, 2] }');
 
     const adb = createFakeAdb();
-    await runInstaller({ config: { ...config, serial: 'SER1', timeouts: TIMEOUTS }, adb, outDir, log: () => {} });
+    await runInstaller({ config: { ...config, serial: 'SER1', timeouts: TIMEOUTS }, adb, log: () => {} });
     assert.equal(adb.calls.push[1].content, '{ "z": 1, "list": [1, 2] }');
 });
 
-test('fails at daemon and writes the diagnostics scene', async (t) => {
-    const { apk, outDir } = fixture(t);
+test('fails at daemon, prints the phase, error and filtered logcat tail', async (t) => {
+    const { apk, directory } = fixture(t);
     const adb = createFakeAdb({ daemon: 'missing' });
     let clock = 0;
     const now = () => {
@@ -275,30 +276,29 @@ test('fails at daemon and writes the diagnostics scene', async (t) => {
     };
     const config = { apk, serial: 'SER1', appConfig: { x: 1 }, timeouts: TIMEOUTS };
 
-    await assert.rejects(
-        runInstaller({ config, adb, outDir, log: () => {}, now, sleep: async () => {} }),
-        (error) => {
-            assert.equal(error instanceof InstallerError, true);
-            assert.equal(error.run.failedPhase, 'daemon');
-            assert.equal(error.outDir, outDir);
-            return true;
-        },
-    );
+    const error = await failWith({ config, adb, log: () => {}, now, sleep: async () => {} });
 
-    for (const name of [
-        'summary.json',
-        'device.txt',
-        'package.txt',
-        'logcat.txt',
-        'bootstrap.log',
-        'README.txt',
-    ]) {
-        assert.equal(fs.existsSync(path.join(outDir, name)), true, name);
-    }
-    const summary = summaryOf(outDir);
-    assert.equal(summary.phases.find((phase) => phase.name === 'daemon').status, 'failed');
-    assert.equal(summary.phases.find((phase) => phase.name === 'done').status, 'skipped');
-    assert.match(summary.error, /tekit-daemon is not running/);
+    assert.equal(error instanceof InstallerError, true);
+    assert.equal(error.run.failedPhase, 'daemon');
+    assert.equal(error.run.outDir, undefined);
+    assert.equal(error.outDir, undefined);
+    assert.match(error.message, /tekit-daemon is not running/);
+    assert.deepEqual(fs.readdirSync(directory), ['app.apk'], 'the failure writes no files');
+
+    const logcatCall = adb.calls.shell.find((call) => call.args[0] === 'logcat');
+    assert.deepEqual(logcatCall.args, ['logcat', '-d', '-v', 'threadtime', '-t', '4000']);
+    assert.equal(logcatCall.timeoutMs, 30_000);
+
+    const report = formatFailureReport(error.run);
+    assert.match(report, /^installer: failed at daemon\n/);
+    assert.match(report, /tekit-daemon is not running/);
+    assert.match(report, /ActivityManager: Start proc 4242:tekit-daemon/);
+    assert.match(report, /AndroidRuntime: FATAL EXCEPTION/);
+    assert.match(report, /app\.tekit: activation failed/);
+    assert.match(report, /PackageManager: Package app\.tekit installed/);
+    assert.doesNotMatch(report, /unrelated noise/, 'unrelated logcat lines are filtered out');
+    assert.match(report, /installer: logcat \(last 5 of 5 matching lines, logcat -d -v threadtime -t 4000\):/);
+    assert.doesNotMatch(report, /diagnostics|summary\.json|\.png|\.xml/);
 
     const removals = adb.calls.shell
         .filter((call) => call.args[0] === 'rm')
@@ -307,54 +307,103 @@ test('fails at daemon and writes the diagnostics scene', async (t) => {
     assert.ok(removals.includes(REMOTE_APP_CONFIG));
 });
 
-test('fails at bootstrap, still cleans up and records the helper output', async (t) => {
-    const { apk, outDir } = fixture(t);
-    const row = {
-        'row.status': 'rc=1 present=no\n',
-        'row.log': 'Error: the row command failed\n',
-        'row-check.log': 'No result found.\n',
+test('keeps only the last 100 matching logcat lines', async (t) => {
+    const { apk } = fixture(t);
+    const lines = [];
+    for (let index = 0; index < 150; index += 1) {
+        lines.push(`01-01 00:00:01.000  100  200 I app.tekit: entry ${String(index).padStart(3, '0')}`);
+    }
+    const adb = createFakeAdb({ daemon: 'missing', logcat: lines });
+    let clock = 0;
+    const now = () => {
+        clock += 5_000;
+        return clock;
     };
-    const adb = createFakeAdb({ bootstrap: 'fail', row });
+    const config = { apk, serial: 'SER1', timeouts: TIMEOUTS };
+
+    const error = await failWith({ config, adb, log: () => {}, now, sleep: async () => {} });
+    const report = formatFailureReport(error.run);
+
+    assert.match(report, /installer: logcat \(last 100 of 150 matching lines/);
+    assert.match(report, /entry 050/);
+    assert.match(report, /entry 149/);
+    assert.doesNotMatch(report, /entry 049/);
+    const logcatLines = report.split('\n').filter((line) => line.includes('app.tekit: entry'));
+    assert.equal(logcatLines.length, 100);
+});
+
+test('fails at bootstrap, prints helper stdout/stderr and still cleans up', async (t) => {
+    const { apk, directory } = fixture(t);
+    const adb = createFakeAdb({ bootstrap: 'fail' });
     const config = { apk, serial: 'SER1', appConfig: { x: 1 }, timeouts: TIMEOUTS };
 
-    await assert.rejects(
-        runInstaller({ config, adb, outDir, log: () => {} }),
-        (error) => {
-            assert.equal(error.run.failedPhase, 'bootstrap');
-            return true;
-        },
-    );
+    const error = await failWith({ config, adb, log: () => {} });
 
-    const bootstrapLog = fs.readFileSync(path.join(outDir, 'bootstrap.log'), 'utf8');
-    assert.match(bootstrapLog, /bootstrap exploded/);
-    assert.match(bootstrapLog, /--app-config/);
-    assert.deepEqual(
-        adb.calls.pull.map((call) => call.remote),
-        [REMOTE_ROW_STATUS, REMOTE_ROW_LOG, REMOTE_ROW_CHECK],
-    );
-    for (const [name, content] of Object.entries(row)) {
-        assert.equal(fs.readFileSync(path.join(outDir, name), 'utf8'), content, name);
-    }
-    const summary = summaryOf(outDir);
-    assert.equal(summary.phases.find((phase) => phase.name === 'install').status, 'skipped');
+    assert.equal(error.run.failedPhase, 'bootstrap');
+    assert.deepEqual(fs.readdirSync(directory), ['app.apk'], 'the failure writes no files');
+
+    const report = formatFailureReport(error.run);
+    assert.match(report, /^installer: failed at bootstrap\n/);
+    assert.match(report, /bootstrap exploded/);
+    assert.match(report, /partial stdout/);
+    assert.match(report, /installer: helper output:/);
+    assert.match(report, /--app-config/);
+
     const removals = adb.calls.shell
         .filter((call) => call.args[0] === 'rm')
         .map((call) => call.args[2]);
     assert.ok(removals.includes(REMOTE_APK));
     assert.ok(removals.includes(REMOTE_APP_CONFIG));
-    assert.equal(removals.includes(REMOTE_ROW_STATUS), false, 'row files are not deleted');
-    assert.equal(removals.includes(REMOTE_ROW_LOG), false, 'row files are not deleted');
-    assert.equal(removals.includes(REMOTE_ROW_CHECK), false, 'row files are not deleted');
+});
+
+test('records a logcat failure without replacing the primary error', async (t) => {
+    const { apk } = fixture(t);
+    const adb = createFakeAdb({ daemon: 'missing', logcat: 'fail' });
+    let clock = 0;
+    const now = () => {
+        clock += 5_000;
+        return clock;
+    };
+    const config = { apk, serial: 'SER1', timeouts: TIMEOUTS };
+
+    const error = await failWith({ config, adb, log: () => {}, now, sleep: async () => {} });
+    const report = formatFailureReport(error.run);
+
+    assert.equal(error.run.failedPhase, 'daemon');
+    assert.match(error.message, /tekit-daemon is not running/);
+    assert.match(report, /^installer: failed at daemon\n/);
+    assert.match(report, /tekit-daemon is not running/);
+    assert.match(report, /installer: logcat unavailable: .*logcat exploded/);
+    assert.doesNotMatch(report, /installer: logcat \(/);
+});
+
+test('reports an early failure without adb as an unavailable logcat', async (t) => {
+    const { directory } = fixture(t);
+    const adb = createFakeAdb();
+    const config = {
+        apk: path.join(directory, 'missing.apk'),
+        serial: 'SER1',
+        timeouts: TIMEOUTS,
+    };
+
+    const error = await failWith({ config, adb, log: () => {} });
+    const report = formatFailureReport(error.run);
+
+    assert.equal(error.run.failedPhase, 'device');
+    assert.match(report, /^installer: failed at device\n/);
+    assert.match(report, /APK not found/);
+    assert.match(report, /installer: logcat unavailable: adb was not resolved/);
+    assert.equal(adb.calls.shell.length, 0);
 });
 
 test('refuses more than one online device without a serial', async (t) => {
-    const { apk, outDir } = fixture(t);
+    const { apk } = fixture(t);
     const adb = createFakeAdb({
         deviceOutput: 'List of devices attached\nA\tdevice\nB\tdevice\n',
     });
     const config = { apk, timeouts: TIMEOUTS };
     await assert.rejects(
-        runInstaller({ config, adb, outDir, log: () => {} }),
+        runInstaller({ config, adb, log: () => {} }),
         /more than one online adb device/,
     );
 });

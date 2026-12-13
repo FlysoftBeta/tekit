@@ -21,6 +21,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.NoteAdd
+import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -43,7 +52,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -237,20 +245,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
     BackHandler { requestBack() }
 
     Column(modifier = modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(onClick = { requestBack() }) {
-                Text("‹ ${stringResource(R.string.go_back)}")
-            }
-            Text(
-                text = stringResource(R.string.config_title),
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.weight(1f),
-            )
+        DetailTopBar(title = R.string.config_title, onBack = { requestBack() }) {
             TextButton(onClick = { save() }, enabled = canSave) {
                 Text(
                     stringResource(
@@ -290,7 +285,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
                         modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.ic_add),
+                            imageVector = Icons.AutoMirrored.Outlined.NoteAdd,
                             contentDescription = stringResource(R.string.config_new_file),
                             modifier = Modifier.size(20.dp),
                         )
@@ -310,7 +305,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
                         modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.ic_folder),
+                            imageVector = Icons.Outlined.CreateNewFolder,
                             contentDescription = stringResource(R.string.config_new_folder),
                             modifier = Modifier.size(20.dp),
                         )
@@ -417,7 +412,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
                         modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.ic_edit),
+                            imageVector = Icons.Outlined.Edit,
                             contentDescription = stringResource(R.string.config_rename),
                             modifier = Modifier.size(20.dp),
                         )
@@ -428,7 +423,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
                         modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.ic_delete),
+                            imageVector = Icons.Outlined.Delete,
                             contentDescription = stringResource(R.string.config_delete),
                             modifier = Modifier.size(20.dp),
                         )
@@ -571,16 +566,25 @@ private fun ConfigTreeRow(
     ) {
         Spacer(Modifier.width((depth * 12).dp))
         if (entry.directory) {
-            Text(
-                text = if (expanded) "▾" else "▸",
-                modifier = Modifier.width(16.dp),
-                style = MaterialTheme.typography.bodySmall,
+            Icon(
+                imageVector = if (expanded) {
+                    Icons.Outlined.KeyboardArrowDown
+                } else {
+                    Icons.AutoMirrored.Outlined.KeyboardArrowRight
+                },
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
             Spacer(Modifier.width(16.dp))
         }
         Icon(
-            painter = painterResource(if (entry.directory) R.drawable.ic_folder else R.drawable.ic_file),
+            imageVector = if (entry.directory) {
+                Icons.Outlined.Folder
+            } else {
+                Icons.Outlined.Description
+            },
             contentDescription = null,
             modifier = Modifier
                 .size(16.dp)

@@ -8,9 +8,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -18,15 +21,22 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -37,12 +47,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.tekit.ProductRuntime
+import app.tekit.R
 import app.tekit.logs.LogItem
 import app.tekit.logs.LogKind
 import app.tekit.logs.LogPreset
@@ -77,6 +90,7 @@ internal fun LogCollectScreen(
     onDelete: (String) -> Unit,
     loadLog: suspend (LogItem, LogKind) -> LogText,
 ) {
+    val context = LocalContext.current
     var viewer by remember { mutableStateOf<LogItem?>(null) }
     var viewerKind by remember { mutableStateOf(LogKind.LOGCAT) }
     var dialog by remember { mutableStateOf<LogDialog?>(null) }
@@ -98,8 +112,8 @@ internal fun LogCollectScreen(
     when (dialog) {
         LogDialog.KEYWORDS -> KeywordsDialog(config, onUpdateConfig, onDismiss = { dialog = null })
         LogDialog.POST_TRIGGER -> ChoiceDialog(
-            title = "触发后记录时长",
-            options = POST_TRIGGER_SECONDS.map { it to postTriggerLabel(it) },
+            title = stringResource(R.string.log_post_trigger),
+            options = POST_TRIGGER_SECONDS.map { it to postTriggerLabel(context, it) },
             selected = config.postTriggerSeconds,
             onSelect = { seconds ->
                 onUpdateConfig { it.copy(logCollect = it.logCollect.copy(postTriggerSeconds = seconds)) }
@@ -108,8 +122,8 @@ internal fun LogCollectScreen(
             onDismiss = { dialog = null },
         )
         LogDialog.RETENTION -> ChoiceDialog(
-            title = "保留天数",
-            options = RETENTION_DAYS.map { it to "$it 天" },
+            title = stringResource(R.string.log_retention),
+            options = RETENTION_DAYS.map { it to context.getString(R.string.log_days, it) },
             selected = config.retentionDays,
             onSelect = { days ->
                 onUpdateConfig { it.copy(logCollect = it.logCollect.copy(retentionDays = days)) }
@@ -118,9 +132,9 @@ internal fun LogCollectScreen(
             onDismiss = { dialog = null },
         )
         LogDialog.CLEAR -> ConfirmDialog(
-            title = "清空日志条目",
-            text = "删除所有已完成的条目；正在采集的条目保留。",
-            confirmLabel = "清空",
+            title = stringResource(R.string.log_clear_title),
+            text = stringResource(R.string.log_clear_text),
+            confirmLabel = stringResource(R.string.log_clear_action),
             destructive = true,
             onConfirm = {
                 dialog = null
@@ -131,175 +145,170 @@ internal fun LogCollectScreen(
         null -> Unit
     }
     val presets = config.presets.toSet()
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onBack) { Text("‹ 返回") }
-                Text(
-                    text = "日志收集",
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = onRefresh) { Text("刷新") }
+    Column(Modifier.fillMaxSize()) {
+        DetailTopBar(title = R.string.log_collect_title, onBack = onBack) {
+            IconButton(onClick = onRefresh) {
+                Icon(Icons.Outlined.Refresh, contentDescription = stringResource(R.string.log_refresh))
             }
         }
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "采集状态：${collectStateLabel(config, logs.collecting)} · ${logs.items.size} 条",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                logs.lastError?.let { message ->
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(Spacing.Medium),
+            verticalArrangement = Arrangement.spacedBy(Spacing.Medium),
+        ) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.XSmall)) {
                     Text(
-                        text = message,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
+                        text = stringResource(
+                            R.string.log_collect_state_line,
+                            collectStateLabel(context, config, logs.collecting),
+                            logs.items.size,
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
                     )
+                    logs.lastError?.let { message ->
+                        Text(
+                            text = message,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
             }
-        }
-        item {
-            SettingsSection("收集") {
-                SettingRow(
-                    title = "启用日志收集",
-                    supporting = "App 持有日志流与文件，daemon 只写入管道",
-                    trailing = {
-                        Switch(
-                            checked = config.enabled,
-                            onCheckedChange = { enabled ->
-                                onUpdateConfig { it.copy(logCollect = it.logCollect.copy(enabled = enabled)) }
-                            },
-                        )
-                    },
-                )
-                SettingRow(
-                    title = "开机时保存",
-                    supporting = "采集启动时按当前回看缓冲保存一条",
-                    trailing = {
-                        Switch(
-                            checked = config.bootTrigger,
-                            onCheckedChange = { enabled ->
-                                onUpdateConfig { it.copy(logCollect = it.logCollect.copy(bootTrigger = enabled)) }
-                            },
-                        )
-                    },
-                )
-            }
-        }
-        item {
-            SettingsSection("触发条件") {
-                SettingRow(
-                    title = "关键词",
-                    supporting = keywordsSummary(config),
-                    onClick = { dialog = LogDialog.KEYWORDS },
-                )
-                LogPreset.entries.forEach { preset ->
-                    val checked = preset.name in presets
-                    SettingRow(
-                        title = presetLabel(preset),
-                        onClick = {
-                            onUpdateConfig { current ->
-                                val selected = current.logCollect.presets
-                                val next = if (preset.name in selected) {
-                                    selected.filterNot { it == preset.name }
-                                } else {
-                                    selected + preset.name
-                                }
-                                current.copy(logCollect = current.logCollect.copy(presets = next))
+            item {
+                SettingsSection(stringResource(R.string.log_section_collect)) {
+                    switchItem(
+                        title = context.getString(R.string.log_enable),
+                        summary = context.getString(R.string.log_enable_summary),
+                        checked = config.enabled,
+                        onCheckedChange = { enabled ->
+                            onUpdateConfig {
+                                it.copy(logCollect = it.logCollect.copy(enabled = enabled))
                             }
                         },
-                        trailing = {
-                            Checkbox(checked = checked, onCheckedChange = null)
+                    )
+                    switchItem(
+                        title = context.getString(R.string.log_boot_trigger),
+                        summary = context.getString(R.string.log_boot_trigger_summary),
+                        checked = config.bootTrigger,
+                        onCheckedChange = { enabled ->
+                            onUpdateConfig {
+                                it.copy(logCollect = it.logCollect.copy(bootTrigger = enabled))
+                            }
                         },
                     )
                 }
             }
-        }
-        item {
-            SettingsSection("保存与保留") {
-                SettingRow(
-                    title = "触发后记录时长",
-                    supporting = postTriggerLabel(config.postTriggerSeconds),
-                    onClick = { dialog = LogDialog.POST_TRIGGER },
-                )
-                SettingRow(
-                    title = "保留天数",
-                    supporting = "启动与关闭条目时清理更早的记录（至少 1 天）",
-                    trailing = { Text("${config.retentionDays} 天") },
-                    onClick = { dialog = LogDialog.RETENTION },
-                )
-                Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        onClick = onCaptureNow,
-                        enabled = config.enabled && logs.collecting,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("立刻保存一条")
-                    }
-                    TextButton(
-                        onClick = { dialog = LogDialog.CLEAR },
-                        enabled = logs.items.isNotEmpty(),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("清空条目", color = MaterialTheme.colorScheme.error)
+            item {
+                SettingsSection(stringResource(R.string.log_triggers)) {
+                    item(
+                        title = context.getString(R.string.log_keywords),
+                        summary = keywordsSummary(context, config),
+                        onClick = { dialog = LogDialog.KEYWORDS },
+                        trailing = { Chevron() },
+                    )
+                    LogPreset.entries.forEach { preset ->
+                        val checked = preset.name in presets
+                        item(
+                            title = presetLabel(context, preset),
+                            onClick = {
+                                onUpdateConfig { current ->
+                                    val selected = current.logCollect.presets
+                                    val next = if (preset.name in selected) {
+                                        selected.filterNot { it == preset.name }
+                                    } else {
+                                        selected + preset.name
+                                    }
+                                    current.copy(logCollect = current.logCollect.copy(presets = next))
+                                }
+                            },
+                            trailing = { Checkbox(checked = checked, onCheckedChange = null) },
+                        )
                     }
                 }
             }
-        }
-        item {
-            Text("日志条目", style = MaterialTheme.typography.titleMedium)
-        }
-        if (logs.items.isEmpty()) {
             item {
-                Text(
-                    text = "暂无日志条目",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-        } else {
-            items(logs.items, key = { it.id }) { item ->
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { viewer = item },
-                    shape = MaterialTheme.shapes.large,
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(itemReasonLabel(item), style = MaterialTheme.typography.bodyLarge)
+                SettingsSection(stringResource(R.string.log_save_retention)) {
+                    item(
+                        title = context.getString(R.string.log_post_trigger),
+                        summary = postTriggerLabel(context, config.postTriggerSeconds),
+                        onClick = { dialog = LogDialog.POST_TRIGGER },
+                        trailing = { Chevron() },
+                    )
+                    item(
+                        title = context.getString(R.string.log_retention),
+                        summary = context.getString(R.string.log_retention_summary),
+                        trailing = {
                             Text(
-                                text = timeLabel(item.startedAt),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall,
+                                text = context.getString(R.string.log_days, config.retentionDays),
+                                style = MaterialTheme.typography.labelLarge,
                             )
-                            if (item.closedAt == null) {
+                        },
+                        onClick = { dialog = LogDialog.RETENTION },
+                    )
+                    row {
+                        Column(
+                            modifier = Modifier.padding(
+                                horizontal = Spacing.Medium,
+                                vertical = Spacing.Small,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(Spacing.Small),
+                        ) {
+                            FilledTonalButton(
+                                onClick = onCaptureNow,
+                                enabled = config.enabled && logs.collecting,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Save,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(Spacing.IconSmall),
+                                )
+                                Spacer(Modifier.width(Spacing.Small))
+                                Text(stringResource(R.string.log_capture_now))
+                            }
+                            OutlinedButton(
+                                onClick = { dialog = LogDialog.CLEAR },
+                                enabled = logs.items.isNotEmpty(),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(Spacing.IconSmall),
+                                    tint = MaterialTheme.colorScheme.error,
+                                )
+                                Spacer(Modifier.width(Spacing.Small))
                                 Text(
-                                    text = "采集中…",
-                                    color = MaterialTheme.colorScheme.primary,
-                                    style = MaterialTheme.typography.bodySmall,
+                                    stringResource(R.string.log_clear_items),
+                                    color = MaterialTheme.colorScheme.error,
                                 )
                             }
                         }
-                        TextButton(
-                            onClick = { deleteTarget = item },
-                            enabled = item.closedAt != null,
-                        ) {
-                            Text("删除", color = MaterialTheme.colorScheme.error)
-                        }
                     }
+                }
+            }
+            item {
+                Text(
+                    text = stringResource(R.string.log_items_title),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+            if (logs.items.isEmpty()) {
+                item {
+                    Text(
+                        text = stringResource(R.string.log_items_empty),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            } else {
+                items(logs.items, key = { it.id }) { item ->
+                    LogItemCard(
+                        item = item,
+                        onOpen = { viewer = item },
+                        onDelete = { deleteTarget = item },
+                    )
                 }
             }
         }
@@ -310,16 +319,73 @@ internal fun LogCollectScreen(
 private enum class LogDialog { KEYWORDS, POST_TRIGGER, RETENTION, CLEAR }
 
 @Composable
+private fun Chevron() {
+    Icon(
+        imageVector = Icons.Outlined.ChevronRight,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun LogItemCard(item: LogItem, onOpen: () -> Unit, onDelete: () -> Unit) {
+    val context = LocalContext.current
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = Spacing.Medium, top = Spacing.Small, bottom = Spacing.Small),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(Spacing.XSmall),
+            ) {
+                Text(
+                    text = itemReasonLabel(context, item),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Text(
+                    text = timeLabel(item.startedAt),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (item.closedAt == null) {
+                    Text(
+                        text = stringResource(R.string.log_collecting_now),
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            IconButton(
+                onClick = onDelete,
+                enabled = item.closedAt != null,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.DeleteOutline,
+                    contentDescription = stringResource(R.string.log_delete),
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun DeleteDialog(
     target: LogItem?,
     onClear: () -> Unit,
     onDelete: (String) -> Unit,
 ) {
     if (target == null) return
+    val context = LocalContext.current
     ConfirmDialog(
-        title = "删除日志条目",
-        text = "${itemReasonLabel(target)}\n${timeLabel(target.startedAt)}",
-        confirmLabel = "删除",
+        title = stringResource(R.string.log_delete_title),
+        text = "${itemReasonLabel(context, target)}\n${timeLabel(target.startedAt)}",
+        confirmLabel = stringResource(R.string.log_delete),
         destructive = true,
         onConfirm = {
             onClear()
@@ -351,11 +417,11 @@ private fun KeywordsDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("关键词") },
+        title = { Text(stringResource(R.string.log_keywords)) },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(
-                    text = "日志行包含任一关键词时保存一条；不区分大小写。",
+                    text = stringResource(R.string.log_keywords_dialog_hint),
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 config.keywords.forEach { keyword ->
@@ -363,27 +429,32 @@ private fun KeywordsDialog(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(keyword, modifier = Modifier.weight(1f).padding(start = 4.dp))
+                        Text(keyword, modifier = Modifier.weight(1f).padding(start = Spacing.XSmall))
                         TextButton(
                             onClick = {
                                 onUpdateConfig { current ->
                                     current.copy(
                                         logCollect = current.logCollect.copy(
-                                            keywords = current.logCollect.keywords.filterNot { it == keyword },
+                                            keywords = current.logCollect.keywords.filterNot {
+                                                it == keyword
+                                            },
                                         ),
                                     )
                                 }
                             },
                         ) {
-                            Text("移除", color = MaterialTheme.colorScheme.error)
+                            Text(
+                                stringResource(R.string.log_keyword_remove),
+                                color = MaterialTheme.colorScheme.error,
+                            )
                         }
                     }
                 }
                 OutlinedTextField(
                     value = value,
                     onValueChange = { value = it },
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    label = { Text("添加关键词") },
+                    modifier = Modifier.fillMaxWidth().padding(top = Spacing.Small),
+                    label = { Text(stringResource(R.string.log_keyword_add_hint)) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { add() }),
@@ -391,10 +462,12 @@ private fun KeywordsDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = ::add, enabled = value.isNotBlank()) { Text("添加") }
+            TextButton(onClick = ::add, enabled = value.isNotBlank()) {
+                Text(stringResource(R.string.log_add))
+            }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("完成") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.log_done)) }
         },
     )
 }
@@ -408,6 +481,7 @@ private fun LogItemDetail(
     onDelete: () -> Unit,
     loadLog: suspend (LogItem, LogKind) -> LogText,
 ) {
+    val context = LocalContext.current
     var text by remember(item.id, kind) { mutableStateOf<LogText?>(null) }
     var error by remember(item.id, kind) { mutableStateOf<String?>(null) }
     LaunchedEffect(item.id, kind) {
@@ -418,41 +492,53 @@ private fun LogItemDetail(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            error = failure.message ?: "读取日志失败"
+            error = failure.message ?: context.getString(R.string.log_read_failed)
         }
     }
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(onClick = onBack) { Text("‹ 返回") }
-            Text(
-                text = "日志详情",
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(onClick = onDelete, enabled = item.closedAt != null) {
-                Text("删除", color = MaterialTheme.colorScheme.error)
+        DetailTopBar(title = R.string.log_detail_title, onBack = onBack) {
+            IconButton(onClick = onDelete, enabled = item.closedAt != null) {
+                Icon(
+                    imageVector = Icons.Outlined.DeleteOutline,
+                    contentDescription = stringResource(R.string.log_delete),
+                    tint = MaterialTheme.colorScheme.error,
+                )
             }
         }
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-            Text(itemReasonLabel(item), style = MaterialTheme.typography.bodyMedium)
+        Column(modifier = Modifier.padding(horizontal = Spacing.Medium, vertical = Spacing.XSmall)) {
             Text(
-                text = "${timeLabel(item.startedAt)} · ${if (item.closedAt == null) "采集中" else "已关闭"}",
+                text = itemReasonLabel(context, item),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(
+                text = "${timeLabel(item.startedAt)} · " + stringResource(
+                    if (item.closedAt == null) R.string.log_status_open else R.string.log_status_closed,
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )
         }
         Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = Spacing.Medium, vertical = Spacing.Small),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
         ) {
             LogKind.entries.forEach { entry ->
                 FilterChip(
                     selected = kind == entry,
                     onClick = { if (kind != entry) onKind(entry) },
-                    label = { Text(if (entry == LogKind.LOGCAT) "logcat" else "dmesg") },
+                    label = {
+                        Text(
+                            stringResource(
+                                if (entry == LogKind.LOGCAT) {
+                                    R.string.log_kind_logcat
+                                } else {
+                                    R.string.log_kind_dmesg
+                                },
+                            ),
+                        )
+                    },
                 )
             }
         }
@@ -463,30 +549,30 @@ private fun LogItemDetail(
                     text = error!!,
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(Spacing.Medium),
                 )
                 loaded == null -> Text(
-                    text = "正在读取…",
+                    text = stringResource(R.string.log_reading),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(Spacing.Medium),
                 )
                 loaded.lines.isEmpty() -> Text(
-                    text = "（空）",
+                    text = stringResource(R.string.log_empty_file),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(Spacing.Medium),
                 )
                 else -> LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp),
+                        .padding(horizontal = Spacing.Small),
                 ) {
                     if (loaded.truncated) {
                         item {
                             Text(
-                                text = "仅显示最后 ${loaded.lines.size} 行",
+                                text = stringResource(R.string.log_truncated, loaded.lines.size),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.labelMedium,
                             )
@@ -539,51 +625,61 @@ private fun ChoiceDialog(
             }
         },
         confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
     )
 }
 
 private fun collectStateLabel(
+    context: android.content.Context,
     config: LogCollectConfig,
     collecting: Boolean,
 ): String =
     when {
-        !config.enabled -> "未启用"
-        collecting -> "采集中"
-        else -> "已启用，等待 daemon"
+        !config.enabled -> context.getString(R.string.log_state_disabled)
+        collecting -> context.getString(R.string.log_state_collecting)
+        else -> context.getString(R.string.log_state_waiting)
     }
 
-private fun keywordsSummary(config: LogCollectConfig): String {
-    val names = config.presets.mapNotNull { presetLabelOrNull(it) } + config.keywords
-    return if (names.isEmpty()) "未设置" else names.joinToString("、")
+private fun keywordsSummary(context: android.content.Context, config: LogCollectConfig): String {
+    val names = config.presets.mapNotNull { presetLabelOrNull(context, it) } + config.keywords
+    return if (names.isEmpty()) {
+        context.getString(R.string.log_keywords_none)
+    } else {
+        names.joinToString(context.getString(R.string.log_keywords_separator))
+    }
 }
 
-private fun itemReasonLabel(item: LogItem): String =
+private fun itemReasonLabel(context: android.content.Context, item: LogItem): String =
     when (item.reason) {
-        LogReason.BOOT -> "开机"
-        LogReason.MANUAL -> "手动"
-        LogReason.KEYWORD -> "关键词：${item.trigger.orEmpty()}"
+        LogReason.BOOT -> context.getString(R.string.log_reason_boot)
+        LogReason.MANUAL -> context.getString(R.string.log_reason_manual)
+        LogReason.KEYWORD -> context.getString(R.string.log_reason_keyword, item.trigger.orEmpty())
         LogReason.PRESET -> {
-            val preset = item.preset?.let(::presetLabelOrNull)
-            "预置：${preset ?: item.trigger.orEmpty()}"
+            val preset = item.preset?.let { presetLabelOrNull(context, it) }
+            context.getString(R.string.log_reason_preset, preset ?: item.trigger.orEmpty())
         }
     }
 
-private fun presetLabel(preset: LogPreset): String =
-    when (preset) {
-        LogPreset.FORCE_STOP -> "强制停止"
-        LogPreset.CRASH -> "崩溃"
-        LogPreset.APP_START -> "应用启动"
-        LogPreset.PACKAGE_CHANGE -> "安装 / 卸载"
-    }
+private fun presetLabel(context: android.content.Context, preset: LogPreset): String =
+    context.getString(
+        when (preset) {
+            LogPreset.FORCE_STOP -> R.string.log_preset_force_stop
+            LogPreset.CRASH -> R.string.log_preset_crash
+            LogPreset.APP_START -> R.string.log_preset_app_start
+            LogPreset.PACKAGE_CHANGE -> R.string.log_preset_package_change
+        },
+    )
 
-private fun presetLabelOrNull(name: String): String? = LogPreset.fromName(name)?.let(::presetLabel)
+private fun presetLabelOrNull(context: android.content.Context, name: String): String? =
+    LogPreset.fromName(name)?.let { presetLabel(context, it) }
 
-private fun postTriggerLabel(seconds: Int): String =
+private fun postTriggerLabel(context: android.content.Context, seconds: Int): String =
     when {
-        seconds == 0 -> "仅快照（不记录后续日志）"
-        seconds % 60 == 0 -> "${seconds / 60} 分钟"
-        else -> "$seconds 秒"
+        seconds == 0 -> context.getString(R.string.log_post_snapshot)
+        seconds % 60 == 0 -> context.getString(R.string.log_minutes, seconds / 60)
+        else -> context.getString(R.string.log_seconds, seconds)
     }
 
 private fun timeLabel(epochMs: Long): String =
