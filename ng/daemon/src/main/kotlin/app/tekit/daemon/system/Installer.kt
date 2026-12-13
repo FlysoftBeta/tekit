@@ -1,0 +1,275 @@
+package app.tekit.daemon.system
+
+import android.content.IIntentReceiver
+import android.content.IIntentSender
+import android.content.Intent
+import android.content.IntentSender
+import android.content.pm.IPackageInstaller
+import android.content.pm.IPackageInstallerSession
+import android.content.pm.PackageInstaller
+import android.os.Bundle
+import android.os.IBinder
+import android.os.ParcelFileDescriptor
+import android.os.RemoteException
+import app.tekit.protocol.Endpoints
+import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
+import java.io.FileInputStream
+import java.io.IOException
+import java.lang.reflect.InvocationTargetException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.TimeUnit
+
+/** The minimum install metadata needed by the session; the protocol rows carry the rest. */
+internal data class InstallMetadata(
+    val packageName: String,
+    val versionCode: Int,
+    val size: Long,
+)
+
+/**
+ * Installs an APK set from file descriptors through one [PackageInstaller] session.
+ *
+ * The daemon creates and commits the session itself (a session belongs to the UID that created
+ * it), streams each descriptor into `base.apk` / `splitN.apk`, waits for the commit result through
+ * a local [IIntentSender], and then confirms that PackageManager reports at least the target
+ * version. No APK is copied to a path: the descriptors are the only source.
+ */
+internal class Installer(
+    private val packages: Packages,
+    private val installer: IPackageInstaller,
+) {
+    fun installFromFds(
+        fds: List<ParcelFileDescriptor>,
+        metadata: InstallMetadata,
+        timeoutMs: Long,
+    ) {
+        try {
+            if (metadata.packageName.isBlank()) {
+                throw RpcException(ErrorCode.BAD_REQUEST, "package name is blank")
+            }
+            if (metadata.versionCode < 0) {
+                throw RpcException(ErrorCode.BAD_REQUEST, "version code ${metadata.versionCode} is negative")
+            }
+            if (metadata.size < 0) {
+                throw RpcException(ErrorCode.BAD_REQUEST, "install size ${metadata.size} is negative")
+            }
+            if (timeoutMs <= 0) {
+                throw RpcException(ErrorCode.BAD_REQUEST, "install timeout $timeoutMs is not positive")
+            }
+            if (fds.isEmpty()) {
+                throw RpcException(ErrorCode.BAD_REQUEST, "no APK descriptors to install")
+            }
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+            params.setAppPackageName(metadata.packageName)
+            params.setSize(metadata.size)
+            allowReplaceAndDowngrade(params)
+            val sessionId = step("create an install session for ${metadata.packageName}") {
+                installer.createSession(params, Endpoints.PACKAGE_INSTALLER_PACKAGE, Endpoints.USER_ID)
+            }
+            val raw = step("open install session $sessionId") {
+                installer.openSession(sessionId)
+            } ?: throw RpcException(ErrorCode.INTERNAL, "install session $sessionId is unavailable")
+            val session = step("wrap install session $sessionId") { wrapSession(raw) }
+            val receiver = LocalIntentReceiver()
+            try {
+                fds.forEachIndexed { index, fd ->
+                    val name = if (index == 0) BASE_APK else "split$index.apk"
+                    step("write $name into the install session") {
+                        writeSession(session, name, fd)
+                    }
+                }
+                step("commit the install of ${metadata.packageName}") {
+                    session.commit(receiver.intentSender())
+                }
+            } catch (failure: RpcException) {
+                abandon(session)
+                throw failure
+            } catch (failure: RuntimeException) {
+                abandon(session)
+                throw failure
+            }
+            receiver.awaitSuccess(metadata.packageName, timeoutMs)
+            confirmInstalled(metadata.packageName, metadata.versionCode)
+        } finally {
+            fds.forEach(::closeFd)
+        }
+    }
+
+    fun uninstall(packageName: String) = packages.uninstall(packageName)
+
+    private fun writeSession(session: PackageInstaller.Session, name: String, fd: ParcelFileDescriptor) {
+        val length = fd.statSize.takeIf { it >= 0 } ?: UNKNOWN_LENGTH
+        FileInputStream(fd.fileDescriptor).use { input ->
+            session.openWrite(name, 0, length).use { output ->
+                input.copyTo(output)
+                session.fsync(output)
+            }
+        }
+    }
+
+    private fun wrapSession(raw: IPackageInstallerSession): PackageInstaller.Session =
+        PackageInstaller.Session::class.java
+            .getDeclaredConstructor(IPackageInstallerSession::class.java)
+            .apply { isAccessible = true }
+            .newInstance(raw) as PackageInstaller.Session
+
+    /** Lets a same-version overwrite and a rollback reinstall an earlier version. */
+    private fun allowReplaceAndDowngrade(params: PackageInstaller.SessionParams) {
+        try {
+            val field = PackageInstaller.SessionParams::class.java.getField("installFlags")
+            val current = field.getInt(params)
+            field.setInt(params, current or INSTALL_REPLACE_EXISTING or INSTALL_ALLOW_DOWNGRADE)
+        } catch (failure: ReflectiveOperationException) {
+            // The install proceeds; a refused same-version or downgrade surfaces at commit.
+        }
+    }
+
+    /** commit's success only means queued; PackageManager must also report the target version. */
+    private fun confirmInstalled(packageName: String, targetVersion: Int) {
+        val deadline = System.currentTimeMillis() + CONFIRM_TIMEOUT_MS
+        while (true) {
+            val installed = try {
+                packages.getPackageInfo(packageName).longVersionCode.toInt()
+            } catch (failure: RpcException) {
+                if (failure.code != ErrorCode.NOT_FOUND && failure.code != ErrorCode.UNAVAILABLE) {
+                    throw failure
+                }
+                -1
+            }
+            if (installed >= targetVersion) {
+                return
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                throw RpcException(
+                    ErrorCode.INTERNAL,
+                    "installed $packageName but PackageManager reports $installed (< $targetVersion)",
+                )
+            }
+            try {
+                Thread.sleep(CONFIRM_POLL_MS)
+            } catch (failure: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw RpcException(ErrorCode.TIMEOUT, "interrupted while confirming $packageName")
+            }
+        }
+    }
+
+    private fun abandon(session: PackageInstaller.Session) {
+        try {
+            session.abandon()
+        } catch (failure: RuntimeException) {
+            // The session service may already be gone; there is no local resource to release.
+        }
+    }
+
+    private fun closeFd(fd: ParcelFileDescriptor) {
+        try {
+            fd.close()
+        } catch (failure: IOException) {
+            // The stream already closed this descriptor; there is nothing left to release.
+        }
+    }
+
+    private inline fun <T> step(what: String, block: () -> T): T = try {
+        block()
+    } catch (failure: InvocationTargetException) {
+        throw stepFailure(what, failure.targetException ?: failure)
+    } catch (failure: SecurityException) {
+        throw stepFailure(what, failure)
+    } catch (failure: RemoteException) {
+        throw stepFailure(what, failure)
+    } catch (failure: IOException) {
+        throw stepFailure(what, failure)
+    } catch (failure: IllegalArgumentException) {
+        throw stepFailure(what, failure)
+    } catch (failure: ReflectiveOperationException) {
+        throw stepFailure(what, failure)
+    } catch (failure: LinkageError) {
+        throw stepFailure(what, failure)
+    } catch (failure: RuntimeException) {
+        throw stepFailure(what, failure)
+    }
+
+    private fun stepFailure(what: String, failure: Throwable): RpcException {
+        if (failure is RpcException) {
+            return failure
+        }
+        val code = when (failure) {
+            is SecurityException -> ErrorCode.PERMISSION_DENIED
+            is RemoteException -> ErrorCode.UNAVAILABLE
+            is IOException -> ErrorCode.IO_ERROR
+            is IllegalArgumentException -> ErrorCode.BAD_REQUEST
+            else -> ErrorCode.INTERNAL
+        }
+        return RpcException(code, "could not $what: ${failure.describe()}", failure)
+    }
+
+    /**
+     * Receives the commit result on a raw binder. A process without an ActivityManager
+     * ProcessRecord cannot register a broadcast receiver, so `commit` targets this local sender.
+     */
+    private class LocalIntentReceiver {
+        private val results = SynchronousQueue<Intent>()
+
+        private val sender = object : IIntentSender.Stub() {
+            override fun send(
+                code: Int,
+                intent: Intent?,
+                resolvedType: String?,
+                whitelistToken: IBinder?,
+                finishedReceiver: IIntentReceiver?,
+                requiredPermission: String?,
+                options: Bundle?,
+            ) {
+                try {
+                    results.offer(intent ?: Intent(), OFFER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                } catch (failure: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
+        }
+
+        fun intentSender(): IntentSender =
+            IntentSender::class.java
+                .getDeclaredConstructor(IIntentSender::class.java)
+                .apply { isAccessible = true }
+                .newInstance(sender) as IntentSender
+
+        fun awaitSuccess(packageName: String, timeoutMs: Long) {
+            val intent = try {
+                results.poll(timeoutMs, TimeUnit.MILLISECONDS)
+            } catch (failure: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw RpcException(ErrorCode.TIMEOUT, "interrupted while installing $packageName")
+            } ?: throw RpcException(
+                ErrorCode.TIMEOUT,
+                "installing $packageName did not report a result in ${timeoutMs}ms",
+            )
+            when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
+                PackageInstaller.STATUS_SUCCESS -> Unit
+                PackageInstaller.STATUS_PENDING_USER_ACTION -> throw RpcException(
+                    ErrorCode.PERMISSION_DENIED,
+                    "the silent install of $packageName needs user action; " +
+                        "check ${Endpoints.INSTALL_WHITELIST_KEY} and the installer",
+                )
+                else -> throw RpcException(
+                    ErrorCode.INTERNAL,
+                    "PackageManager refused to install $packageName (status $status): " +
+                        (intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "no message"),
+                )
+            }
+        }
+    }
+
+    private companion object {
+        const val BASE_APK = "base.apk"
+        const val UNKNOWN_LENGTH = -1L
+        const val OFFER_TIMEOUT_SECONDS = 5L
+        const val CONFIRM_TIMEOUT_MS = 15_000L
+        const val CONFIRM_POLL_MS = 500L
+        const val INSTALL_REPLACE_EXISTING = 0x00000002
+        const val INSTALL_ALLOW_DOWNGRADE = 0x00000080
+    }
+}

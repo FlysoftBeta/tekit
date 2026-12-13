@@ -1,105 +1,108 @@
 package app.tekit
 
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
-import android.os.ParcelFileDescriptor
+import android.os.RemoteException
 import android.util.Log
-import app.tekit.bridge.IDaemonCallback
 import app.tekit.bridge.IDaemonService
+import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 import java.util.concurrent.CopyOnWriteArraySet
 
 /**
- * The App-side endpoint of the reverse bridge. The daemon attaches to BridgeProvider; the provider
- * stores the daemon binder here.
+ * The one place that holds the daemon binder pushed by [BridgeProvider] and watches its death.
+ *
+ * The App never binds the daemon; the daemon connects to the App through the exported provider.
+ * Every consumer (the runtime, the activation service) only observes this registry, so an attach
+ * and its death are delivered exactly once and in order.
  */
 object DaemonRegistry {
-    private const val TAG = "tekit-app"
-    private val main = Handler(Looper.getMainLooper())
-    private val listeners = CopyOnWriteArraySet<() -> Unit>()
-
-    @Volatile
-    private var service: IDaemonService? = null
-
-    @Volatile
-    var lastStatus: String = ""
-        private set
-
-    fun service(): IDaemonService? = service
-
-    fun addListener(listener: () -> Unit) {
-        listeners.add(listener)
+    fun interface Listener {
+        fun onDaemonChanged(daemon: IDaemonService?)
     }
 
-    fun removeListener(listener: () -> Unit) {
+    private class Attachment(
+        val daemon: IDaemonService,
+        val binder: IBinder,
+    ) : IBinder.DeathRecipient {
+        override fun binderDied() {
+            val cleared = synchronized(lock) {
+                if (current === this) {
+                    current = null
+                    true
+                } else {
+                    false
+                }
+            }
+            if (cleared) {
+                notifyListeners(null)
+            }
+        }
+    }
+
+    private val lock = Any()
+
+    @Volatile
+    private var current: Attachment? = null
+
+    private val listeners = CopyOnWriteArraySet<Listener>()
+
+    /** The attached daemon, or null while no daemon holds the App's bridge. */
+    fun daemon(): IDaemonService? = current?.daemon
+
+    fun isConnected(): Boolean = current != null
+
+    /**
+     * Stores [daemon], links its death and notifies every listener. A repeated attach of the same
+     * binder replaces the death recipient and notifies again, so the runtime can redo its
+     * handshake; a different binder also replaces the previous attachment. A dead binder is
+     * rejected with DISCONNECTED.
+     */
+    fun attach(daemon: IDaemonService) {
+        val binder = daemon.asBinder()
+        val next = Attachment(daemon, binder)
+        try {
+            binder.linkToDeath(next, 0)
+        } catch (failure: RemoteException) {
+            throw RpcException(ErrorCode.DISCONNECTED, "the daemon died while attaching", failure)
+        }
+        val previous = synchronized(lock) {
+            val attached = current
+            current = next
+            attached
+        }
+        if (previous != null) {
+            unlink(previous)
+        }
+        notifyListeners(daemon)
+    }
+
+    fun addListener(listener: Listener) {
+        listeners.add(listener)
+        listener.onDaemonChanged(daemon())
+    }
+
+    fun removeListener(listener: Listener) {
         listeners.remove(listener)
     }
 
-    fun attach(binder: IDaemonService) {
-        service = binder
-        runCatching {
-            binder.asBinder().linkToDeath({
-                Log.w(TAG, "daemon binder died")
-                clear()
-            }, 0)
+    private fun unlink(attachment: Attachment) {
+        try {
+            attachment.binder.unlinkToDeath(attachment, 0)
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "could not unlink the daemon death recipient: ${failure.describe()}")
         }
-        notifyListeners()
-        requestStatus()
-        ActivationController.onDaemonAttached()
     }
 
-    fun clear() {
-        service = null
-        notifyListeners()
-    }
-
-    fun requestStatus(onResult: ((String) -> Unit)? = null) {
-        val current = service
-        if (current == null) {
-            val frame = """{"ok":false,"message":"daemon 未连接"}"""
-            lastStatus = frame
-            main.post { onResult?.invoke(frame) }
-            return
-        }
-        Thread({
-            val frame = runCatching { current.call("status", "{}") }
-                .getOrElse { failure -> """{"ok":false,"message":"${failure.message}"}""" }
-            lastStatus = frame
-            main.post { onResult?.invoke(frame) }
-        }, "app-status").start()
-    }
-
-    fun callAsync(method: String, paramsJson: String, onResult: (String) -> Unit) {
-        val current = service
-        if (current == null) {
-            onResult("""{"ok":false,"message":"daemon 未连接"}""")
-            return
-        }
-        val callback = object : IDaemonCallback.Stub() {
-            override fun onFrame(frame: String?) {
-                val text = frame.orEmpty()
-                main.post { onResult(text) }
+    private fun notifyListeners(daemon: IDaemonService?) {
+        listeners.forEach { listener ->
+            try {
+                listener.onDaemonChanged(daemon)
+            } catch (failure: RuntimeException) {
+                Log.w(TAG, "a daemon registry listener failed: ${failure.describe()}")
             }
         }
-        current.callAsync(method, paramsJson, callback)
     }
 
-    fun installApk(fd: ParcelFileDescriptor, metadataJson: String, onResult: (String) -> Unit) {
-        val current = service
-        if (current == null) {
-            onResult("""{"ok":false,"message":"daemon 未连接"}""")
-            return
-        }
-        val callback = object : IDaemonCallback.Stub() {
-            override fun onFrame(frame: String?) {
-                val text = frame.orEmpty()
-                main.post { onResult(text) }
-            }
-        }
-        current.installApk(fd, metadataJson, callback)
-    }
-
-    fun notifyListeners() {
-        main.post { listeners.forEach { it() } }
-    }
+    private const val TAG = "DaemonRegistry"
 }

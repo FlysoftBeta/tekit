@@ -6,26 +6,27 @@ import android.os.IBinder;
 import android.os.IInterface;
 import android.os.RemoteException;
 
-/** Compile-time stub with the API 28 send() shape. */
+/**
+ * Compile-time subset of the device's IIntentSender. The {@code send} signature is the API 28 shape
+ * (the fourth parameter is the whitelist token IBinder).
+ */
 public interface IIntentSender extends IInterface {
-    void send(
-            int code,
-            Intent intent,
-            String resolvedType,
-            IBinder whitelistToken,
-            IIntentReceiver finishedReceiver,
-            String requiredPermission,
-            Bundle options
-    ) throws RemoteException;
+    void send(int code, Intent intent, String resolvedType, IBinder whitelistToken,
+            IIntentReceiver finishedReceiver, String requiredPermission, Bundle options)
+            throws RemoteException;
 
     abstract class Stub extends Binder implements IIntentSender {
-        public static IIntentSender asInterface(IBinder obj) {
+        public Stub() {
+            throw new RuntimeException("Stub!");
+        }
+
+        public static IIntentSender asInterface(IBinder binder) {
             throw new RuntimeException("Stub!");
         }
 
         @Override
         public IBinder asBinder() {
-            return this;
+            throw new RuntimeException("Stub!");
         }
     }
 }

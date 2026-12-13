@@ -1,0 +1,134 @@
+package app.tekit.state
+
+import app.tekit.protocol.UpdatePhase
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AppStateCodecTest {
+    @Test
+    fun defaultsRoundTrip() {
+        val state = AppState()
+
+        assertEquals(state, AppStateCodec.decode(AppStateCodec.encode(state)))
+    }
+
+    @Test
+    fun populatedStateRoundTrips() {
+        val state =
+            AppState(
+                config =
+                    AppConfig(
+                        logCollect =
+                            LogCollectConfig(
+                                enabled = true,
+                                keywords = listOf("keyword"),
+                                postTriggerSeconds = 30,
+                            ),
+                    ),
+                managedApps = listOf("com.example.managed"),
+                mdmScope = listOf("com.example.managed", "com.example.scope"),
+                installClaims = listOf(InstallClaim("com.example.claim", 12, 1234L)),
+                appListBlocklist = listOf("com.example.blocked"),
+                display =
+                    DisplayState(
+                        baseDensity = 420,
+                        targetDensity = 440,
+                        trial = DisplayTrialState(440, 99L),
+                    ),
+                update = UpdateState(UpdatePhase.INSTALLING, 56, "abc", 77L),
+            )
+
+        assertEquals(state, AppStateCodec.decode(AppStateCodec.encode(state)))
+    }
+
+    @Test
+    fun encodeWritesDefaultsAndExplicitNulls() {
+        val text = AppStateCodec.encode(AppState())
+
+        assertTrue(text.contains("\"version\":1"))
+        assertTrue(text.contains("\"blockTelemetry\":true"))
+        assertTrue(text.contains("\"trial\":null"))
+        assertTrue(text.contains("\"phase\":\"IDLE\""))
+    }
+
+    @Test
+    fun unknownFieldIsRejected() {
+        val text = record().with("unexpected", JsonPrimitive(true)).toString()
+
+        val error = assertThrows(IllegalArgumentException::class.java) { AppStateCodec.decode(text) }
+
+        assertTrue(error.message!!.contains("unexpected"))
+    }
+
+    @Test
+    fun unknownNestedFieldIsRejected() {
+        val config =
+            record().getValue("config").jsonObject.with("unexpected", JsonPrimitive(true))
+        val text = record().with("config", config).toString()
+
+        val error = assertThrows(IllegalArgumentException::class.java) { AppStateCodec.decode(text) }
+
+        assertTrue(error.message!!.contains("unexpected"))
+    }
+
+    @Test
+    fun missingVersionIsRejected() {
+        val text = record().without("version").toString()
+
+        val error = assertThrows(IllegalArgumentException::class.java) { AppStateCodec.decode(text) }
+
+        assertTrue(error.message!!.contains("no version"))
+    }
+
+    @Test
+    fun versionZeroWithoutUpgradeIsRejected() {
+        val text = record().with("version", JsonPrimitive(0)).toString()
+
+        val error = assertThrows(IllegalArgumentException::class.java) { AppStateCodec.decode(text) }
+
+        assertTrue(error.message!!.contains("no upgrade from version 0"))
+    }
+
+    @Test
+    fun newerVersionIsRejected() {
+        val text = record().with("version", JsonPrimitive(2)).toString()
+
+        val error = assertThrows(IllegalArgumentException::class.java) { AppStateCodec.decode(text) }
+
+        assertTrue(error.message!!.contains("newer than the supported 1"))
+    }
+
+    @Test
+    fun malformedJsonIsRejected() {
+        val error =
+            assertThrows(IllegalArgumentException::class.java) {
+                AppStateCodec.decode("""{"version":1,"config":""")
+            }
+
+        assertTrue(error.message!!.contains("malformed app state JSON"))
+    }
+
+    @Test
+    fun nonIntegerVersionIsRejected() {
+        val error =
+            assertThrows(IllegalArgumentException::class.java) {
+                AppStateCodec.decode(record().with("version", JsonPrimitive("1")).toString())
+            }
+
+        assertTrue(error.message!!.contains("must be a number"))
+    }
+
+    private fun record(): JsonObject = Json.parseToJsonElement(AppStateCodec.encode(AppState())).jsonObject
+
+    private fun JsonObject.with(key: String, value: JsonElement): JsonObject =
+        JsonObject(this + (key to value))
+
+    private fun JsonObject.without(key: String): JsonObject = JsonObject(this - key)
+}

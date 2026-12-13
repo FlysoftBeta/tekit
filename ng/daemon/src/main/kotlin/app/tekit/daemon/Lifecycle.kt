@@ -1,0 +1,219 @@
+package app.tekit.daemon
+
+import android.util.Log
+import app.tekit.protocol.DaemonState
+import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.RpcException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.thread
+import kotlin.concurrent.withLock
+import kotlin.system.exitProcess
+
+/** Where lifecycle diagnostics go; a test substitutes a recorder instead of Android's log. */
+internal interface LifecycleLogger {
+    fun info(message: String)
+
+    fun warn(message: String, failure: Throwable? = null)
+
+    fun error(message: String, failure: Throwable? = null)
+}
+
+private object AndroidLifecycleLogger : LifecycleLogger {
+    override fun info(message: String) {
+        Log.i(TAG, message)
+    }
+
+    override fun warn(message: String, failure: Throwable?) {
+        if (failure == null) Log.w(TAG, message) else Log.w(TAG, message, failure)
+    }
+
+    override fun error(message: String, failure: Throwable?) {
+        if (failure == null) Log.e(TAG, message) else Log.e(TAG, message, failure)
+    }
+}
+
+/**
+ * The life of this instance and the only place it ends.
+ *
+ * [DaemonState] has exactly one owner here: [startServing] moves `STARTING` to `SERVING`, [exclusive]
+ * moves it to `EXCLUSIVE` until [Exclusive.close], and [stop] moves it to `STOPPING` once. A
+ * [stop] that races an exclusive operation wins; the operation must not write after its owner
+ * observes `STOPPING`. There is no lease machinery: only an exclusive holder blocks another
+ * exclusive operation, and only for the caller's timeout.
+ */
+internal class Lifecycle(
+    private val exit: (Int) -> Nothing = { code -> exitProcess(code) },
+    private val logger: LifecycleLogger = AndroidLifecycleLogger,
+    private val hookTimeoutMs: Long = EXIT_HOOK_TIMEOUT_MS,
+) {
+    private sealed interface Phase {
+        data object Starting : Phase
+
+        data object Serving : Phase
+
+        data class Exclusive(val operation: String) : Phase
+
+        data object Stopping : Phase
+    }
+
+    private val lock = ReentrantLock()
+    private val changed = lock.newCondition()
+    private var phase: Phase = Phase.Starting
+    private val exitHooks = mutableListOf<Pair<String, () -> Unit>>()
+
+    val state: DaemonState
+        get() = lock.withLock { phase.toState() }
+
+    /** Registers a cleanup hook that runs in [stop] before the process exits. */
+    fun onExit(name: String, hook: () -> Unit) {
+        lock.withLock {
+            if (phase == Phase.Stopping) {
+                logger.warn("exit hook $name was registered after shutdown started and will not run")
+                return
+            }
+            exitHooks += name to hook
+        }
+    }
+
+    /** Moves a fresh instance into service. Calling it again while serving is a no-op. */
+    fun startServing() {
+        lock.withLock {
+            when (phase) {
+                Phase.Starting -> {
+                    phase = Phase.Serving
+                    changed.signalAll()
+                    logger.info("teksystemd is serving")
+                }
+                Phase.Serving -> Unit
+                is Phase.Exclusive, Phase.Stopping -> throw RpcException(
+                    ErrorCode.UNAVAILABLE,
+                    "teksystemd cannot start serving from ${phase.toState()}",
+                )
+            }
+        }
+    }
+
+    /**
+     * Takes the instance exclusively for [operation], waiting up to [timeoutMs] for a running
+     * exclusive operation to close. A timeout or a non-serving state is UNAVAILABLE and changed
+     * nothing.
+     */
+    fun exclusive(operation: String, timeoutMs: Long): Exclusive {
+        if (operation.isBlank()) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "the exclusive operation is blank")
+        }
+        if (timeoutMs < 0) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "the exclusive timeout $timeoutMs is negative")
+        }
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        lock.withLock {
+            while (true) {
+                when (val current = phase) {
+                    Phase.Starting -> throw RpcException(
+                        ErrorCode.UNAVAILABLE,
+                        "teksystemd is still starting",
+                    )
+                    Phase.Serving -> {
+                        phase = Phase.Exclusive(operation)
+                        logger.info("$operation holds the instance")
+                        return Exclusive(operation)
+                    }
+                    is Phase.Exclusive -> {
+                        val remaining = deadline - System.nanoTime()
+                        if (remaining <= 0L) {
+                            throw RpcException(
+                                ErrorCode.UNAVAILABLE,
+                                "teksystemd is busy: ${current.operation}",
+                            )
+                        }
+                        try {
+                            changed.awaitNanos(remaining)
+                        } catch (failure: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            throw RpcException(
+                                ErrorCode.UNAVAILABLE,
+                                "interrupted while waiting for ${current.operation}",
+                            )
+                        }
+                    }
+                    Phase.Stopping -> throw RpcException(
+                        ErrorCode.UNAVAILABLE,
+                        "teksystemd is stopping",
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * The only normal exit. The first caller stops the instance, runs every hook (each bounded by
+     * [hookTimeoutMs] and isolated from the others), then exits with code 0. Later callers return
+     * without running anything again.
+     */
+    fun stop() {
+        val hooks = lock.withLock {
+            if (phase == Phase.Stopping) {
+                return
+            }
+            phase = Phase.Stopping
+            changed.signalAll()
+            exitHooks.toList()
+        }
+        logger.info("stopping teksystemd")
+        hooks.forEach { (name, hook) -> runHook(name, hook) }
+        logger.info("teksystemd exited")
+        exit(0)
+    }
+
+    private fun runHook(name: String, hook: () -> Unit) {
+        val worker = thread(start = true, isDaemon = true, name = "teksystemd-exit") {
+            try {
+                hook()
+            } catch (failure: Throwable) {
+                logger.error("exit hook $name failed", failure)
+            }
+        }
+        try {
+            worker.join(maxOf(hookTimeoutMs, 1L))
+        } catch (failure: InterruptedException) {
+            Thread.currentThread().interrupt()
+            logger.warn("interrupted while waiting for exit hook $name")
+        }
+        if (worker.isAlive) {
+            logger.warn("exit hook $name did not finish within ${hookTimeoutMs}ms")
+            worker.interrupt()
+        }
+    }
+
+    /** The instance taken by [exclusive]; [close] returns it to [DaemonState.SERVING]. */
+    inner class Exclusive internal constructor(val operation: String) : AutoCloseable {
+        private val released = AtomicBoolean(false)
+
+        override fun close() {
+            if (!released.compareAndSet(false, true)) {
+                return
+            }
+            lock.withLock {
+                val current = phase
+                if (current is Phase.Exclusive && current.operation == operation) {
+                    phase = Phase.Serving
+                    changed.signalAll()
+                    logger.info("$operation released the instance")
+                }
+            }
+        }
+    }
+
+    private fun Phase.toState(): DaemonState = when (this) {
+        Phase.Starting -> DaemonState.STARTING
+        Phase.Serving -> DaemonState.SERVING
+        is Phase.Exclusive -> DaemonState.EXCLUSIVE
+        Phase.Stopping -> DaemonState.STOPPING
+    }
+
+}
+
+private const val TAG = "teksystemd-lifecycle"
+private const val EXIT_HOOK_TIMEOUT_MS = 10_000L

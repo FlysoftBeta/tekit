@@ -1,0 +1,306 @@
+package app.tekit.daemon.system
+
+import android.app.IActivityManager
+import android.content.ContentValues
+import android.content.IContentProvider
+import android.content.res.AssetFileDescriptor
+import android.net.Uri
+import android.os.Binder
+import android.os.Build
+import android.os.Bundle
+import android.os.IBinder
+import android.os.Process
+import android.os.RemoteException
+import android.os.ServiceManager
+import android.os.SystemClock
+import app.tekit.protocol.Endpoints
+import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
+import java.io.FileNotFoundException
+import java.lang.reflect.InvocationTargetException
+
+/**
+ * Opens external content providers through `IActivityManager.getContentProviderExternal` and calls
+ * them through the hidden [IContentProvider] interface. The system Context has no ActivityManager
+ * ProcessRecord, so `Context.contentResolver` is rejected and this is the only provider path.
+ *
+ * All provider failures leave through this class already translated to [RpcException]; callers do
+ * not inspect binder exceptions. The calling package is the attribution-only `android` tag and the
+ * user is always [Endpoints.USER_ID].
+ */
+internal class ProviderClient {
+    /**
+     * A successfully opened provider and the token that must be released with it. Closing is
+     * idempotent; a provider that already died has no local resource left to release.
+     */
+    class ProviderHandle internal constructor(
+        private val activityManager: IActivityManager,
+        private val authority: String,
+        private val token: IBinder,
+        val provider: IContentProvider,
+    ) : AutoCloseable {
+        private var closed = false
+
+        override fun close() {
+            if (closed) {
+                return
+            }
+            closed = true
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    activityManager.removeContentProviderExternalAsUser(authority, token, Endpoints.USER_ID)
+                } else {
+                    activityManager.removeContentProviderExternal(authority, token)
+                }
+            } catch (failure: RemoteException) {
+                // The activity manager or the provider process is gone; nothing local remains.
+            }
+        }
+    }
+
+    data class Args(
+        val values: ContentValues? = null,
+        val projection: Array<String>? = null,
+        val selection: String? = null,
+        val selectionArgs: Array<String>? = null,
+    )
+
+    /**
+     * Opens [authority], retrying a provider that is still starting for two seconds. A missing
+     * activity manager is UNAVAILABLE, a denied open is PERMISSION_DENIED.
+     */
+    fun open(authority: String): ProviderHandle {
+        val activityManager = activityManager()
+        val deadline = SystemClock.uptimeMillis() + OPEN_TIMEOUT_MS
+        while (true) {
+            val token = Binder()
+            val holder = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    activityManager.getContentProviderExternal(authority, Endpoints.USER_ID, token, CALLING_PACKAGE)
+                } else {
+                    activityManager.getContentProviderExternal(authority, Endpoints.USER_ID, token)
+                }
+            } catch (failure: SecurityException) {
+                throw RpcException(
+                    ErrorCode.PERMISSION_DENIED,
+                    "access to provider $authority was denied: ${failure.describe()}",
+                    failure,
+                )
+            } catch (failure: RemoteException) {
+                throw RpcException(
+                    ErrorCode.UNAVAILABLE,
+                    "could not open provider $authority: ${failure.describe()}",
+                    failure,
+                )
+            } catch (failure: RuntimeException) {
+                throw RpcException(
+                    ErrorCode.INTERNAL,
+                    "could not open provider $authority: ${failure.describe()}",
+                    failure,
+                )
+            }
+            val provider = holder?.provider
+            if (provider != null) {
+                return ProviderHandle(activityManager, authority, token, provider)
+            }
+            if (SystemClock.uptimeMillis() >= deadline) {
+                throw RpcException(ErrorCode.UNAVAILABLE, "provider $authority is unavailable")
+            }
+            SystemClock.sleep(OPEN_RETRY_DELAY_MS)
+        }
+    }
+
+    fun <T> withProvider(authority: String, block: (IContentProvider) -> T): T {
+        val handle = open(authority)
+        return try {
+            block(handle.provider)
+        } finally {
+            handle.close()
+        }
+    }
+
+    /**
+     * Calls a provider's `call` method. API 31+ takes an [android.content.AttributionSource];
+     * earlier releases take the calling package plus an authority, or the four-argument form on
+     * implementations that predate the authority argument.
+     */
+    fun call(
+        provider: IContentProvider,
+        authority: String,
+        method: String,
+        arg: String?,
+        extras: Bundle?,
+    ): Bundle? = mapped("call $method on $authority") {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            callWithAttributionSource(provider, authority, method, arg, extras)
+        } else {
+            try {
+                provider.call(CALLING_PACKAGE, authority, method, arg, extras)
+            } catch (failure: NoSuchMethodError) {
+                provider.call(CALLING_PACKAGE, method, arg, extras)
+            }
+        }
+    }
+
+    /**
+     * Opens a provider file with the four-argument `openAssetFile`; the first argument is a package
+     * name before API 31 and an AttributionSource afterwards.
+     */
+    fun openAssetFile(provider: IContentProvider, uri: Uri): AssetFileDescriptor =
+        mapped("open $uri") {
+            val overload = provider.javaClass.methods.firstOrNull { candidate ->
+                candidate.name == "openAssetFile" &&
+                    candidate.parameterTypes.size == 4 &&
+                    (candidate.parameterTypes[0] == String::class.java ||
+                        candidate.parameterTypes[0].name == ATTRIBUTION_SOURCE)
+            } ?: throw RpcException(ErrorCode.INTERNAL, "provider has no openAssetFile overload")
+            val caller: Any = if (overload.parameterTypes[0] == String::class.java) {
+                CALLING_PACKAGE
+            } else {
+                attributionSource(CALLING_PACKAGE)
+            }
+            overload.invoke(provider, caller, uri, "r", null) as? AssetFileDescriptor
+                ?: throw RpcException(ErrorCode.UNAVAILABLE, "provider returned no file for $uri")
+        }
+
+    /**
+     * Runs one of `query` / `insert` / `update` / `delete`, selecting the overload from its
+     * parameter types rather than the SDK level: Android 9, 11 and 12 differ in argument count,
+     * and OEM providers sometimes drop an overload. Returns a Cursor, Uri, or Int as the provider
+     * does.
+     */
+    fun invoke(provider: IContentProvider, uri: Uri, method: String, args: Args): Any? =
+        mapped("$method on $uri") {
+            val hasValues = args.values != null
+            val overload = provider.javaClass.methods
+                .filter { candidate ->
+                    candidate.name == method &&
+                        candidate.parameterTypes.any { type -> type == ContentValues::class.java } == hasValues
+                }
+                .firstOrNull { candidate -> supported(candidate.parameterTypes) }
+                ?: throw RpcException(ErrorCode.INTERNAL, "provider has no usable $method overload")
+            val types = overload.parameterTypes
+            val inBundle = types.contains(Bundle::class.java)
+            val arrays = when {
+                types.count { type -> type == STRINGS } == 2 -> listOf(args.projection, args.selectionArgs)
+                method == "query" -> listOf(args.projection)
+                else -> listOf(args.selectionArgs)
+            }
+            var nextArray = 0
+            var selectionPassed = false
+            val values = types.mapIndexed { index, type ->
+                when (type) {
+                    ContentValues::class.java -> args.values
+                    Uri::class.java -> uri
+                    STRINGS -> arrays.getOrNull(nextArray++)
+                    Bundle::class.java -> if (args.selection == null) {
+                        null
+                    } else {
+                        Bundle().apply {
+                            putString(SELECTION, args.selection)
+                            putStringArray(SELECTION_ARGS, args.selectionArgs)
+                        }
+                    }
+                    String::class.java -> when {
+                        index == 0 -> CALLING_PACKAGE
+                        inBundle || selectionPassed -> null
+                        else -> args.selection.also { selectionPassed = true }
+                    }
+                    else -> when (type.name) {
+                        ATTRIBUTION_SOURCE -> attributionSource(CALLING_PACKAGE)
+                        CANCELLATION_SIGNAL -> null
+                        else -> throw RpcException(
+                            ErrorCode.INTERNAL,
+                            "provider parameter ${type.name} is not supported",
+                        )
+                    }
+                }
+            }.toTypedArray()
+            overload.invoke(provider, *values)
+        }
+
+    private fun callWithAttributionSource(
+        provider: IContentProvider,
+        authority: String,
+        method: String,
+        arg: String?,
+        extras: Bundle?,
+    ): Bundle? {
+        val source = attributionSource(CALLING_PACKAGE)
+        val overload = provider.javaClass.methods.firstOrNull { candidate ->
+            candidate.name == "call" &&
+                candidate.parameterTypes.size == 5 &&
+                candidate.parameterTypes[0].name == ATTRIBUTION_SOURCE
+        } ?: throw RpcException(
+            ErrorCode.INTERNAL,
+            "provider $authority has no call(AttributionSource, ...) overload",
+        )
+        return overload.invoke(provider, source, authority, method, arg, extras) as Bundle?
+    }
+
+    private fun attributionSource(packageName: String): Any {
+        val builderClass = Class.forName("android.content.AttributionSource\$Builder")
+        val builder = builderClass.getConstructor(Int::class.javaPrimitiveType).newInstance(Process.myUid())
+        builderClass.getMethod("setPackageName", String::class.java).invoke(builder, packageName)
+        return builderClass.getMethod("build").invoke(builder)!!
+    }
+
+    private fun supported(types: Array<Class<*>>): Boolean = types.all { type ->
+        type == ContentValues::class.java ||
+            type == Uri::class.java ||
+            type == STRINGS ||
+            type == Bundle::class.java ||
+            type == String::class.java ||
+            type.name == ATTRIBUTION_SOURCE ||
+            type.name == CANCELLATION_SIGNAL
+    }
+
+    private fun activityManager(): IActivityManager =
+        IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
+            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the activity manager is unavailable")
+
+    /** Unwraps reflection targets and maps every provider failure exactly once. */
+    private inline fun <T> mapped(what: String, block: () -> T): T = try {
+        block()
+    } catch (failure: InvocationTargetException) {
+        throw mapFailure(failure.targetException ?: failure, what)
+    } catch (failure: SecurityException) {
+        throw mapFailure(failure, what)
+    } catch (failure: RemoteException) {
+        throw mapFailure(failure, what)
+    } catch (failure: FileNotFoundException) {
+        throw mapFailure(failure, what)
+    } catch (failure: ReflectiveOperationException) {
+        throw mapFailure(failure, what)
+    } catch (failure: LinkageError) {
+        throw mapFailure(failure, what)
+    } catch (failure: RuntimeException) {
+        throw mapFailure(failure, what)
+    }
+
+    private fun mapFailure(failure: Throwable, what: String): RpcException {
+        if (failure is RpcException) {
+            return failure
+        }
+        val code = when (failure) {
+            is SecurityException -> ErrorCode.PERMISSION_DENIED
+            is RemoteException -> ErrorCode.UNAVAILABLE
+            is FileNotFoundException -> ErrorCode.UNAVAILABLE
+            is IllegalArgumentException -> ErrorCode.BAD_REQUEST
+            else -> ErrorCode.INTERNAL
+        }
+        return RpcException(code, "could not $what: ${failure.describe()}", failure)
+    }
+
+    private companion object {
+        const val CALLING_PACKAGE = "android"
+        const val ATTRIBUTION_SOURCE = "android.content.AttributionSource"
+        const val CANCELLATION_SIGNAL = "android.os.ICancellationSignal"
+        const val SELECTION = "android:query-arg-sql-selection"
+        const val SELECTION_ARGS = "android:query-arg-sql-selection-args"
+        const val OPEN_TIMEOUT_MS = 2_000L
+        const val OPEN_RETRY_DELAY_MS = 200L
+        val STRINGS: Class<*> = Array<String>::class.java
+    }
+}

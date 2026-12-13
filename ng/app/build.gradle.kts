@@ -1,28 +1,22 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     id("com.android.application")
+    id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 android {
     namespace = "app.tekit"
-    compileSdk = 36
+    compileSdk = 37
+    compileSdkMinor = 2
+    buildToolsVersion = "37.0.0"
 
     defaultConfig {
         applicationId = "app.tekit"
         minSdk = 28
-        targetSdk = 28
-        versionCode = 1
-        versionName = "0.1.0"
-    }
-
-    buildTypes {
-        release {
-            isMinifyEnabled = false
-        }
-    }
-
-    lint {
-        // The companion is sideloaded on an Android 9 baseline, not distributed through Play.
-        disable += "ExpiredTargetSdkVersion"
+        targetSdk = 37
+        versionCode = 55
+        versionName = "2.0.0-ng"
     }
 
     compileOptions {
@@ -31,9 +25,13 @@ android {
     }
 }
 
-kotlin.compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+kotlin.compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
 
 dependencies {
-    implementation(project(":daemon"))
+    implementation(project(":protocol"))
     implementation(project(":bridge"))
+    implementation(project(":daemon"))
+    implementation(project(":activation"))
+    implementation(project(":adb"))
+    testImplementation("junit:junit:4.13.2")
 }

@@ -1,288 +1,174 @@
 package app.tekit
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
-import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.ViewGroup
+import android.view.accessibility.AccessibilityManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import org.json.JSONObject
-import java.io.File
-import java.security.MessageDigest
 
 /**
- * Companion App entry point. The App is deliberately small: it enables the accessibility service,
- * asks it to start the uid-1000 daemon, and shows the daemon's state. Feature UI can be layered on
- * top of the same binder.
+ * The plain-View status screen. It only renders [ProductRuntime]'s snapshot and
+ * [ActivationController]'s message; it owns no daemon state of its own.
+ *
+ * The bootstrap or the user starts this activity explicitly, so it has no MAIN/LAUNCHER filter.
+ * Every resume tries activation once when auto-activation is enabled and the daemon is missing; a
+ * failure is retried on the next resume, not by a background loop.
  */
 class MainActivity : Activity() {
-    private lateinit var status: TextView
-    private var autoAttempted = false
+    private lateinit var runtime: ProductRuntime
+    private lateinit var statusView: TextView
+    private lateinit var activateButton: Button
+    private lateinit var repairButton: Button
+    private lateinit var versionText: String
+    private var autoActivationAttempted = false
 
-    @Volatile
-    private var lastUpdateResult = ""
-
-    @Volatile
-    private var lastLog = ""
-
-    private val render = { renderStatus() }
+    private val runtimeListener = ProductRuntime.Listener { snapshot ->
+        runOnUiThread { render(snapshot) }
+    }
+    private val activationListener = ActivationController.Listener {
+        runOnUiThread { render() }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        runtime = (application as TekitApplication).runtime
+        versionText = appVersion()
+        statusView = TextView(this).apply {
+            textSize = 14f
+            setTextIsSelectable(true)
+        }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(32), dp(24), dp(24))
-            setBackgroundColor(Color.WHITE)
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+            addView(
+                statusView,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(16) },
+            )
         }
-        root.addView(TextView(this).apply {
-            text = "tekit ng"
-            textSize = 24f
-            setTextColor(Color.BLACK)
-        })
-        status = TextView(this).apply {
-            textSize = 14f
-            setTextColor(Color.DKGRAY)
-            setPadding(0, dp(20), 0, dp(20))
+        activateButton = addButton(root, "激活 daemon") {
+            ActivationController.activate(this)
         }
-        root.addView(status)
-
-        root.addView(Button(this).apply {
-            text = "激活 daemon"
-            setOnClickListener { activate() }
-        })
-        root.addView(Button(this).apply {
-            text = "刷新状态"
-            setOnClickListener {
-                DaemonRegistry.requestStatus { renderStatus() }
+        addButton(root, "刷新状态") { runtime.refresh() }
+        addButton(root, "打开无障碍设置") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        repairButton = addButton(root, "修复权限") {
+            if (!runtime.repairPermissions()) {
+                Toast.makeText(this, "daemon 未连接", Toast.LENGTH_SHORT).show()
             }
-        })
-        root.addView(Button(this).apply {
-            text = "打开无障碍设置"
-            setOnClickListener {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }
-        })
-        root.addView(Button(this).apply {
-            text = "安装更新 APK"
-            setOnClickListener { pickUpdate() }
-        })
-        root.addView(Button(this).apply {
-            text = "抓取日志"
-            setOnClickListener {
-                DaemonRegistry.callAsync("log.snapshot", "{}") { frame ->
-                    lastLog = frame.take(8_000)
-                    renderStatus()
-                }
-            }
-        })
-        root.addView(Button(this).apply {
-            text = "清理 tekit 设置"
-            setOnClickListener {
-                android.app.AlertDialog.Builder(this@MainActivity)
-                    .setMessage("移除 tekit 写入的设置、MDM 行与白名单？")
-                    .setPositiveButton("清理") { _, _ ->
-                        DaemonRegistry.callAsync("teardown", "{}") { frame ->
-                            Toast.makeText(this@MainActivity, frame, Toast.LENGTH_LONG).show()
-                            renderStatus()
-                        }
-                    }
-                    .setNegativeButton("取消", null)
-                    .show()
-            }
-        })
-        root.addView(TextView(this).apply {
-            text = "bootstrap：adb install 后，用 adb shell 打开无障碍并启动本页。\n" +
-                "激活过程会把 CLASSPATH 指向本 APK，在工程模式 Adb shell 里启动 daemon。"
-            textSize = 12f
-            setTextColor(Color.GRAY)
-            setPadding(0, dp(24), 0, 0)
-        })
-
-        val scroll = ScrollView(this).apply { addView(root) }
-        setContentView(scroll)
-
-        DaemonRegistry.addListener(render)
-        ActivationController.addListener(render)
-        DaemonRegistry.requestStatus()
+        }
+        setContentView(
+            ScrollView(this).apply {
+                isFillViewport = true
+                addView(root)
+            },
+        )
     }
 
     override fun onResume() {
         super.onResume()
-        renderStatus()
-        if (!autoAttempted && accessibilityEnabled() && DaemonRegistry.service() == null) {
-            autoAttempted = true
-            ActivationController.activate(this)
+        runtime.addListener(runtimeListener)
+        ActivationController.addListener(activationListener)
+        if (!autoActivationAttempted) {
+            autoActivationAttempted = true
+            val snapshot = runtime.snapshot
+            if (snapshot.state.config.autoActivation &&
+                !snapshot.daemonConnected &&
+                ActivationController.isAccessibilityConnected()
+            ) {
+                ActivationController.activate(this)
+            }
         }
+        render()
+    }
+
+    override fun onPause() {
+        runtime.removeListener(runtimeListener)
+        ActivationController.removeListener(activationListener)
+        autoActivationAttempted = false
+        super.onPause()
     }
 
     override fun onDestroy() {
-        DaemonRegistry.removeListener(render)
-        ActivationController.removeListener(render)
+        runtime.removeListener(runtimeListener)
+        ActivationController.removeListener(activationListener)
         super.onDestroy()
     }
 
-    private fun activate() {
-        if (!accessibilityEnabled()) {
-            status.text = "无障碍服务未开启。先在系统设置中开启 tekit 的工程模式激活服务。"
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            return
+    private fun render(snapshot: ProductRuntime.Snapshot = runtime.snapshot) {
+        val accessibilityManager =
+            getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+        val systemAccessibility = accessibilityManager?.isEnabled == true
+        statusView.text = buildString {
+            append("无障碍：系统")
+                .append(if (systemAccessibility) "已开启" else "未开启")
+                .append("；激活服务")
+                .append(if (ActivationController.isAccessibilityConnected()) "已连接" else "未连接")
+                .append('\n')
+            append("daemon：")
+                .append(if (snapshot.daemonConnected) "已连接" else "未连接")
+                .append('\n')
+            append("状态：").append(snapshot.statusText).append('\n')
+            snapshot.daemonStatus?.let { status ->
+                append("daemon 详情：pid ").append(status.pid)
+                    .append("，uid ").append(status.uid)
+                    .append("，state ").append(status.state)
+                    .append("，版本 ").append(status.daemonVersionCode)
+                    .append('\n')
+            }
+            snapshot.permissions?.let { permissions ->
+                append("daemon 权限：无障碍=").append(yesNo(permissions.accessibility))
+                    .append("，VPN=").append(yesNo(permissions.vpnAppOp))
+                    .append("，always-on=").append(yesNo(permissions.alwaysOnVpn))
+                    .append("，lockdown=").append(yesNo(permissions.lockdown))
+                    .append('\n')
+            }
+            append("最后错误：").append(snapshot.lastError ?: "无").append('\n')
+            append("激活：").append(ActivationController.message() ?: "空闲").append('\n')
+            append("App 版本：").append(versionText)
         }
-        autoAttempted = true
-        ActivationController.activate(this)
+        activateButton.isEnabled = !snapshot.daemonConnected
+        repairButton.isEnabled = snapshot.daemonConnected
     }
 
-    private fun pickUpdate() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/vnd.android.package-archive"
+    private fun addButton(parent: LinearLayout, label: String, onClick: () -> Unit): Button {
+        val button = Button(this).apply {
+            text = label
+            setOnClickListener { onClick() }
         }
-        startActivityForResult(intent, REQUEST_UPDATE)
+        parent.addView(
+            button,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(8) },
+        )
+        return button
     }
 
-    @Deprecated("The platform still has no non-AndroidX result API in this minimal App.")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_UPDATE || resultCode != RESULT_OK) return
-        val uri = data?.data ?: return
-        Thread({ installUpdate(uri) }, "app-update").start()
-    }
-
-    private fun installUpdate(uri: Uri) {
-        val apk = File(cacheDir, "update.apk")
-        try {
-            contentResolver.openInputStream(uri)?.use { input ->
-                apk.outputStream().use { output -> input.copyTo(output) }
-            } ?: throw IllegalStateException("cannot open the selected APK")
-            @Suppress("DEPRECATION")
-            val info = packageManager.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNATURES)
-                ?: throw IllegalArgumentException("selected file is not an APK")
-            if (info.packageName != packageName) {
-                throw IllegalArgumentException("selected APK is ${info.packageName}, not $packageName")
-            }
-            @Suppress("DEPRECATION")
-            val versionCode = info.versionCode
-            @Suppress("DEPRECATION")
-            val versionName = info.versionName ?: versionCode.toString()
-            @Suppress("DEPRECATION")
-            val signature = info.signatures?.firstOrNull()?.toByteArray()?.md5Hex().orEmpty()
-            val md5 = apk.md5Hex()
-            val metadata = JSONObject().apply {
-                put("packageName", packageName)
-                put("versionCode", versionCode)
-                put("versionName", versionName)
-                put("size", apk.length())
-                put("md5", md5)
-                put("signature", signature)
-            }.toString()
-            val descriptor = contentResolver.openFileDescriptor(uri, "r")
-                ?: throw IllegalStateException("cannot reopen the selected APK")
-            try {
-                DaemonRegistry.installApk(descriptor, metadata) { frame ->
-                    lastUpdateResult = frame
-                    Toast.makeText(this, "更新安装结果：$frame", Toast.LENGTH_LONG).show()
-                    renderStatus()
-                }
-            } finally {
-                descriptor.close()
-            }
-        } catch (failure: Exception) {
-            lastUpdateResult = failure.message ?: failure.javaClass.simpleName
-            runOnUiThread {
-                Toast.makeText(this, lastUpdateResult, Toast.LENGTH_LONG).show()
-                renderStatus()
-            }
-        } finally {
-            apk.delete()
-        }
-    }
-
-    private fun renderStatus() {
-        val enabled = accessibilityEnabled()
-        val daemon = DaemonRegistry.service() != null
-        buildString {
-            append("无障碍服务：").append(if (enabled) "已开启" else "未开启").append('\n')
-            append("daemon：").append(if (daemon) "已连接" else "未连接").append('\n')
-            append("激活状态：").append(ActivationController.state).append('\n')
-            val statusFrame = DaemonRegistry.lastStatus
-            if (statusFrame.isNotBlank()) {
-                append('\n').append(describeDaemon(statusFrame))
-            }
-            if (lastUpdateResult.isNotBlank()) {
-                append('\n').append("更新：").append(lastUpdateResult)
-            }
-            if (lastLog.isNotBlank()) {
-                append('\n').append(lastLog)
-            }
-        }.also { status.text = it }
-    }
-
-    private fun describeDaemon(frame: String): String = try {
-        val json = JSONObject(frame)
-        if (!json.optBoolean("ok")) {
-            "daemon 返回错误：" + json.optString("message")
+    @Suppress("DEPRECATION")
+    private fun appVersion(): String {
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
         } else {
-            val result = json.optJSONObject("result")
-            if (result == null) {
-                "daemon 已应答"
-            } else {
-                buildString {
-                    append("uid=").append(result.optInt("uid")).append('\n')
-                    append("PackageManager=").append(result.optBoolean("packageManager")).append('\n')
-                    append("PackageInstaller=").append(result.optBoolean("packageInstaller"))
-                    val self = result.optJSONObject("self")
-                    if (self != null) {
-                        append('\n').append("self=").append(self.optString("packageName"))
-                            .append(' ').append(self.optInt("versionCode"))
-                    }
-                    val error = result.optString("lastError")
-                    if (error.isNotBlank()) append('\n').append("lastError=").append(error)
-                }
-            }
+            packageManager.getPackageInfo(packageName, 0)
         }
-    } catch (failure: Exception) {
-        frame
+        return "${info.versionName ?: "?"} (${info.longVersionCode})"
     }
 
-    private fun accessibilityEnabled(): Boolean = try {
-        val enabled = Settings.Secure.getInt(contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0)
-        val services = Settings.Secure.getString(
-            contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-        ).orEmpty()
-        enabled == 1 && services.split(':').any {
-            it.equals("$packageName/$packageName.EngineerModeActivationService", ignoreCase = true)
-        }
-    } catch (failure: Exception) {
-        false
-    }
+    private fun yesNo(value: Boolean): String = if (value) "是" else "否"
 
-    private fun dp(value: Int): Int =
-        (value * resources.displayMetrics.density).toInt()
-
-    private fun File.md5Hex(): String = MessageDigest.getInstance("MD5").run {
-        inputStream().use { input ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                update(buffer, 0, read)
-            }
-        }
-        digest().toHex()
-    }
-
-    private fun ByteArray.md5Hex(): String =
-        MessageDigest.getInstance("MD5").digest(this).toHex()
-
-    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it.toInt() and 0xff) }
-
-    private companion object {
-        const val REQUEST_UPDATE = 1001
-    }
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }

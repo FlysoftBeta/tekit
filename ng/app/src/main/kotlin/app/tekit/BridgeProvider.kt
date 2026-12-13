@@ -2,78 +2,193 @@ package app.tekit
 
 import android.content.ContentProvider
 import android.content.ContentValues
+import android.content.Context
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
+import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
-import android.os.Process
-import android.util.Log
 import app.tekit.bridge.IDaemonService
+import app.tekit.protocol.Endpoints
+import java.io.File
+import java.security.MessageDigest
+import java.security.SecureRandom
 
 /**
- * Exported so the daemon (uid 1000) can attach. Only the system uid is accepted; the daemon gets its
- * binder to the App here, and the App returns the PackageManager/PackageInstaller binders the daemon
- * cannot reach itself.
+ * The App's exported bridge: teksystemd attaches here and receives everything it needs to operate.
+ *
+ * Only UID 1000 may call `attach`. The reply carries the package service binders and the current
+ * App APK metadata; the daemon validates every key, so the key set is exactly the frozen bridge
+ * contract and nothing else. Package facts are read through the public [PackageManager]; the two
+ * hidden package binders are reached by reflection only.
  */
 class BridgeProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
-        if (method != "attach") throw IllegalArgumentException("unsupported bridge method: $method")
-        if (Binder.getCallingUid() != Process.SYSTEM_UID) {
-            throw SecurityException("attach requires uid ${Process.SYSTEM_UID}")
+        if (method != Endpoints.BRIDGE_METHOD_ATTACH) {
+            throw UnsupportedOperationException("unsupported bridge method: $method")
         }
-        val binder = extras?.getBinder("daemon")
-            ?: throw IllegalArgumentException("missing daemon binder")
-        DaemonRegistry.attach(IDaemonService.Stub.asInterface(binder))
-
-        val reply = Bundle()
-        val packageManager = systemPackageManager()
-        pipeBinder(packageManager, reply, "packageManager")
-        runCatching {
-            val installer = packageManager?.javaClass?.getMethod("getPackageInstaller")?.invoke(packageManager)
-            pipeBinder(installer, reply, "packageInstaller")
-        }.onFailure { Log.w(TAG, "could not read PackageInstaller binder", it) }
-        Log.i(TAG, "daemon attached; binders=${reply.keySet()}")
+        val callerUid = Binder.getCallingUid()
+        if (callerUid != Endpoints.SYSTEM_UID) {
+            throw SecurityException("the bridge attach requires UID ${Endpoints.SYSTEM_UID}")
+        }
+        val data = extras ?: throw SecurityException("the bridge attach has no extras")
+        val binder = data.getBinder(Endpoints.BRIDGE_EXTRA_DAEMON)
+            ?: throw SecurityException("the bridge attach has no daemon binder")
+        val protocol = requiredInt(data, Endpoints.BRIDGE_EXTRA_PROTOCOL)
+        if (protocol != Endpoints.PROTOCOL_VERSION) {
+            throw IllegalStateException(
+                "the daemon protocol $protocol does not match ${Endpoints.PROTOCOL_VERSION}",
+            )
+        }
+        val pid = requiredInt(data, Endpoints.BRIDGE_EXTRA_PID)
+        if (pid <= 0) {
+            throw IllegalStateException("the daemon pid $pid is invalid")
+        }
+        val uid = requiredInt(data, Endpoints.BRIDGE_EXTRA_UID)
+        if (uid != callerUid) {
+            throw SecurityException("the daemon uid $uid does not match the caller $callerUid")
+        }
+        val daemon = IDaemonService.Stub.asInterface(binder)
+            ?: throw SecurityException("the bridge attach has no daemon service")
+        val reply = buildReply()
+        DaemonRegistry.attach(daemon)
         return reply
-    }
-
-    private fun systemPackageManager(): Any? = runCatching {
-        Class.forName("android.app.ActivityThread").getMethod("getPackageManager").invoke(null)
-    }.onFailure { Log.w(TAG, "could not get the package manager", it) }.getOrNull()
-
-    private fun pipeBinder(value: Any?, bundle: Bundle, key: String) {
-        if (value == null) return
-        val binder = runCatching {
-            value.javaClass.getMethod("asBinder").invoke(value) as? IBinder
-        }.getOrNull() ?: return
-        bundle.putBinder(key, binder)
     }
 
     override fun query(
         uri: Uri,
-        projection: Array<String>?,
+        projection: Array<out String>?,
         selection: String?,
-        selectionArgs: Array<String>?,
+        selectionArgs: Array<out String>?,
         sortOrder: String?,
-    ): Cursor? = throw UnsupportedOperationException()
+    ): Cursor = throw UnsupportedOperationException()
 
-    override fun getType(uri: Uri): String? = throw UnsupportedOperationException()
+    override fun getType(uri: Uri): String = throw UnsupportedOperationException()
 
-    override fun insert(uri: Uri, values: ContentValues?): Uri? = throw UnsupportedOperationException()
+    override fun insert(uri: Uri, values: ContentValues?): Uri = throw UnsupportedOperationException()
 
-    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<String>?): Int =
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int =
         throw UnsupportedOperationException()
 
     override fun update(
         uri: Uri,
         values: ContentValues?,
         selection: String?,
-        selectionArgs: Array<String>?,
+        selectionArgs: Array<out String>?,
     ): Int = throw UnsupportedOperationException()
 
+    private fun buildReply(): Bundle {
+        val appContext = context ?: throw IllegalStateException("the bridge provider has no context")
+        val appInfo = appContext.applicationInfo
+        val sourceDir = appInfo.sourceDir
+            ?: throw IllegalStateException("the App has no source directory")
+        val source = File(sourceDir)
+        if (!source.isFile) {
+            throw IllegalStateException("the App APK is missing at $sourceDir")
+        }
+        val info = selfPackageInfo(appContext)
+        val (packageManager, packageInstaller) = packageBinders()
+        return Bundle().apply {
+            putBinder(Endpoints.BRIDGE_REPLY_PACKAGE_MANAGER, packageManager)
+            putBinder(Endpoints.BRIDGE_REPLY_PACKAGE_INSTALLER, packageInstaller)
+            putInt(Endpoints.BRIDGE_REPLY_APP_UID, appInfo.uid)
+            putString(Endpoints.BRIDGE_REPLY_PACKAGE, appContext.packageName)
+            putString(Endpoints.BRIDGE_REPLY_SOURCE_DIR, sourceDir)
+            putInt(
+                Endpoints.BRIDGE_REPLY_VERSION_CODE,
+                info.longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            )
+            putString(Endpoints.BRIDGE_REPLY_VERSION_NAME, info.versionName ?: "")
+            putString(Endpoints.BRIDGE_REPLY_SIGNATURE, signingCertificateMd5(info))
+            putString(Endpoints.BRIDGE_REPLY_MD5, md5Hex(source))
+            putLong(Endpoints.BRIDGE_REPLY_SIZE, source.length())
+            putInt(Endpoints.BRIDGE_EXTRA_PROTOCOL, Endpoints.PROTOCOL_VERSION)
+            putLong(Endpoints.BRIDGE_REPLY_SESSION, SESSION_ID)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun selfPackageInfo(context: Context): PackageInfo {
+        val flags = PackageManager.GET_SIGNATURES or PackageManager.GET_SIGNING_CERTIFICATES
+        val packageManager = context.packageManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.getPackageInfo(
+                context.packageName,
+                PackageManager.PackageInfoFlags.of(flags.toLong()),
+            )
+        } else {
+            packageManager.getPackageInfo(context.packageName, flags)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun signingCertificateMd5(info: PackageInfo): String {
+        val signer = info.signingInfo?.apkContentsSigners?.firstOrNull()
+            ?: info.signingInfo?.signingCertificateHistory?.firstOrNull()
+            ?: info.signatures?.firstOrNull()
+            ?: throw IllegalStateException("${info.packageName} has no signing certificate")
+        return md5Hex(signer.toByteArray())
+    }
+
+    /** Both hidden package services, obtained from the App's [android.app.ActivityThread]. */
+    private fun packageBinders(): Pair<IBinder, IBinder> {
+        val thread = reflective("load android.app.ActivityThread") {
+            Class.forName("android.app.ActivityThread")
+        } as Class<*>
+        val packageManager = reflective("call ActivityThread.getPackageManager") {
+            thread.getMethod("getPackageManager").invoke(null)
+        }
+        val packageInstaller = reflective("call IPackageManager.getPackageInstaller") {
+            packageManager.javaClass.getMethod("getPackageInstaller").invoke(packageManager)
+        }
+        return binderOf(packageManager, "IPackageManager") to
+            binderOf(packageInstaller, "IPackageInstaller")
+    }
+
+    private fun binderOf(service: Any, name: String): IBinder =
+        reflective("call $name.asBinder") {
+            service.javaClass.getMethod("asBinder").invoke(service)
+        } as? IBinder
+            ?: throw IllegalStateException("$name.asBinder() did not return a binder")
+
+    private fun reflective(what: String, block: () -> Any?): Any =
+        try {
+            block() ?: throw IllegalStateException("$what returned null")
+        } catch (failure: ReflectiveOperationException) {
+            throw IllegalStateException("cannot $what", failure)
+        }
+    private fun requiredInt(bundle: Bundle, key: String): Int {
+        if (!bundle.containsKey(key)) {
+            throw SecurityException("the bridge attach has no $key")
+        }
+        return bundle.getInt(key)
+    }
+
     private companion object {
-        const val TAG = "tekit-app-bridge"
+        val SESSION_ID: Long = SecureRandom().nextLong() and Long.MAX_VALUE
+
+        fun md5Hex(file: File): String {
+            val digest = MessageDigest.getInstance("MD5")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    digest.update(buffer, 0, read)
+                }
+            }
+            return digest.digest().toHex()
+        }
+
+        fun md5Hex(bytes: ByteArray): String =
+            MessageDigest.getInstance("MD5").digest(bytes).toHex()
     }
 }
+
+private fun ByteArray.toHex(): String =
+    joinToString("") { "%02x".format(it.toInt() and 0xff) }

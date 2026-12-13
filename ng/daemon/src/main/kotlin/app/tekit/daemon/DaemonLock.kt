@@ -2,55 +2,200 @@ package app.tekit.daemon
 
 import android.net.LocalServerSocket
 import android.net.LocalSocket
+import android.net.LocalSocketAddress
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
+import app.tekit.protocol.Endpoints
+import app.tekit.protocol.describe
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 
 /**
- * One daemon per device. The abstract socket is held for the process lifetime; a new deployment can
- * ask the current holder to yield by connecting and writing 0x59.
+ * The single-instance lock: the abstract socket [Endpoints.INSTANCE_LOCK_NAME].
+ *
+ * [acquire] binds the socket; another process that already bound it makes the call fail, which is
+ * how a second daemon notices that it must leave the running instance alone. The holder calls
+ * [serve] to answer lock connections:
+ *
+ * - a peer that only connects is probing whether the daemon runs and gets no reply;
+ * - a single [ATTACH_REQUEST] byte asks the daemon to attach to the App again;
+ * - a single [YIELD_REQUEST] byte asks it to yield; only uid 1000 may send it.
+ *
+ * Every request is authenticated from [LocalSocket.getPeerCredentials]; an unknown peer or byte is
+ * logged and ignored, never acted on. The request bytes are intentionally not a process-kill
+ * interface: the holder only decides to stop through its own lifecycle.
  */
-internal class DaemonLock private constructor(private val server: LocalServerSocket) {
-    fun close() {
-        runCatching { server.close() }
+class DaemonLock private constructor(
+    private val server: LocalServerSocket,
+    private val appUid: () -> Int?,
+) : AutoCloseable {
+    @Volatile
+    internal var onAttachRequested: (() -> Unit)? = null
+
+    @Volatile
+    internal var onYieldRequested: (() -> Unit)? = null
+
+    private val closed = AtomicBoolean(false)
+    private val served = AtomicBoolean(false)
+
+    /** Starts accepting lock connections; the callbacks run on this thread. */
+    internal fun serve() {
+        if (!served.compareAndSet(false, true)) {
+            return
+        }
+        thread(isDaemon = true, name = "teksystemd-lock") {
+            while (!closed.get()) {
+                val peer = try {
+                    server.accept()
+                } catch (failure: IOException) {
+                    if (!closed.get()) {
+                        Log.e(TAG, "the lock socket stopped accepting: ${failure.describe()}", failure)
+                    }
+                    return@thread
+                }
+                try {
+                    peer.use(::handle)
+                } catch (failure: IOException) {
+                    Log.w(TAG, "could not close a lock connection: ${failure.describe()}", failure)
+                } catch (failure: RuntimeException) {
+                    Log.e(TAG, "a lock connection failed: ${failure.describe()}", failure)
+                }
+            }
+        }
     }
 
-    private fun acceptLoop() {
-        while (true) {
-            val socket: LocalSocket = try {
-                server.accept()
-            } catch (failure: IOException) {
-                return
+    /** Closes the lock. A blocked [serve] thread is woken and exits; calling it twice is safe. */
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) {
+            return
+        }
+        try {
+            Os.shutdown(server.fileDescriptor, OsConstants.SHUT_RDWR)
+        } catch (failure: ErrnoException) {
+            Log.w(TAG, "could not shut the lock socket down: ${failure.describe()}")
+        }
+        try {
+            server.close()
+        } catch (failure: IOException) {
+            Log.w(TAG, "could not close the lock socket: ${failure.describe()}")
+        }
+    }
+
+    private fun handle(peer: LocalSocket) {
+        val uid = try {
+            peer.peerCredentials.uid
+        } catch (failure: IOException) {
+            Log.w(TAG, "could not read the uid of a lock connection: ${failure.describe()}", failure)
+            return
+        }
+        val app = appUid()
+        val mayAttach = uid == Endpoints.SYSTEM_UID || (app != null && uid == app)
+        val mayYield = uid == Endpoints.SYSTEM_UID
+        if (!mayAttach && !mayYield) {
+            Log.w(TAG, "ignoring a lock connection from uid $uid")
+            return
+        }
+        try {
+            peer.soTimeout = READ_TIMEOUT_MS
+        } catch (failure: IOException) {
+            Log.w(TAG, "could not set the lock read timeout: ${failure.describe()}", failure)
+            return
+        }
+        val request = try {
+            peer.inputStream.read()
+        } catch (failure: IOException) {
+            Log.w(TAG, "could not read a lock request from uid $uid: ${failure.describe()}", failure)
+            return
+        }
+        when (request) {
+            -1 -> Unit
+            ATTACH_REQUEST.toInt() -> if (mayAttach) {
+                Log.i(TAG, "the daemon was asked to attach to the App again")
+                invoke(onAttachRequested, "attach")
+            } else {
+                Log.w(TAG, "uid $uid may not ask the daemon to attach")
             }
-            try {
-                val command = socket.inputStream.read()
-                if (command == YIELD) {
-                    Log.i(TAG, "yielding the daemon slot")
-                    close()
-                    android.os.Process.killProcess(android.os.Process.myPid())
-                }
-            } catch (failure: IOException) {
-                Log.w(TAG, "could not read the daemon control socket", failure)
-            } finally {
-                runCatching { socket.close() }
+            YIELD_REQUEST.toInt() -> if (mayYield) {
+                Log.i(TAG, "the daemon was asked to yield")
+                invoke(onYieldRequested, "yield")
+            } else {
+                Log.w(TAG, "uid $uid may not ask the daemon to yield")
             }
+            else -> Log.w(TAG, "ignoring lock request $request from uid $uid")
+        }
+    }
+
+    private fun invoke(callback: (() -> Unit)?, what: String) {
+        if (callback == null) {
+            Log.w(TAG, "no $what callback is registered")
+            return
+        }
+        try {
+            callback()
+        } catch (failure: Throwable) {
+            Log.e(TAG, "the $what callback failed: ${failure.describe()}", failure)
         }
     }
 
     companion object {
-        private const val TAG = "tekit-daemon"
-        private const val NAME = "app.tekit.daemon"
-        private const val YIELD = 0x59
+        internal const val ATTACH_REQUEST: Byte = 0x41
+        internal const val YIELD_REQUEST: Byte = 0x59
 
-        fun acquire(): DaemonLock? {
-            val server = try {
-                LocalServerSocket(NAME)
-            } catch (failure: IOException) {
-                Log.w(TAG, "another daemon already holds $NAME")
-                return null
-            }
-            val lock = DaemonLock(server)
-            Thread({ lock.acceptLoop() }, "daemon-lock").start()
-            return lock
+        /**
+         * Binds the instance lock; `null` means another instance holds it (or the socket could not
+         * be created). [appUid] supplies the attached App's uid so its attach requests are accepted;
+         * until the first attach only uid 1000 may ask for one.
+         */
+        internal fun acquire(appUid: () -> Int? = { null }): DaemonLock? = try {
+            DaemonLock(LocalServerSocket(Endpoints.INSTANCE_LOCK_NAME), appUid)
+        } catch (failure: IOException) {
+            Log.i(TAG, "could not take ${Endpoints.INSTANCE_LOCK_NAME}: ${failure.describe()}")
+            null
+        } catch (failure: RuntimeException) {
+            Log.e(TAG, "could not take ${Endpoints.INSTANCE_LOCK_NAME}: ${failure.describe()}", failure)
+            null
         }
+
+        /** Whether another daemon answers on the lock. A probe writes nothing. */
+        fun probe(): Boolean = try {
+            LocalSocket().use { it.connect(address()) }
+            true
+        } catch (failure: IOException) {
+            false
+        } catch (failure: RuntimeException) {
+            false
+        }
+
+        /** Asks the running daemon to attach to the App again; false when it is not reachable. */
+        fun requestAttach(): Boolean = request(ATTACH_REQUEST)
+
+        /** Asks the running daemon to yield; only uid 1000's request is acted on. */
+        fun requestYield(): Boolean = request(YIELD_REQUEST)
+
+        private fun request(value: Byte): Boolean = try {
+            LocalSocket().use { socket ->
+                socket.connect(address())
+                socket.outputStream.write(value.toInt())
+                socket.outputStream.flush()
+            }
+            true
+        } catch (failure: IOException) {
+            Log.w(TAG, "could not send a lock request: ${failure.describe()}", failure)
+            false
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "could not send a lock request: ${failure.describe()}", failure)
+            false
+        }
+
+        private fun address() = LocalSocketAddress(
+            Endpoints.INSTANCE_LOCK_NAME,
+            LocalSocketAddress.Namespace.ABSTRACT,
+        )
     }
 }
+
+private const val TAG = "teksystemd-lock"
+private const val READ_TIMEOUT_MS = 2_000

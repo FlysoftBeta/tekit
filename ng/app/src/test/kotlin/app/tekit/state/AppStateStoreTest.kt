@@ -1,0 +1,74 @@
+package app.tekit.state
+
+import java.io.File
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class AppStateStoreTest {
+    @get:Rule val temp = TemporaryFolder()
+
+    @Test
+    fun missingFileLoadsDefaultsWithoutWriting() {
+        val file = stateFile()
+
+        assertEquals(AppState(), AppStateStore(file).load())
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun updatePersistsAndReturnsTheNewState() {
+        val file = stateFile()
+        val store = AppStateStore(file)
+
+        val updated = store.update { it.copy(config = it.config.copy(usbDebugging = true)) }
+
+        assertTrue(updated.config.usbDebugging)
+        assertEquals(updated, store.load())
+        assertEquals(updated, AppStateStore(file).load())
+        assertFalse(File(temp.root, "app-state.json.tmp").exists())
+        assertEquals(listOf("app-state.json"), temp.root.list()!!.toList())
+    }
+
+    @Test
+    fun corruptFileMovesToBackupAndLoadsDefaults() {
+        val file = stateFile()
+        file.writeText("{ this is not json")
+
+        val state = AppStateStore(file).load()
+
+        assertEquals(AppState(), state)
+        assertFalse(file.exists())
+        val backup = backupFiles().single()
+        assertTrue(backup.name.startsWith("app-state.json.corrupt-"))
+        assertEquals("{ this is not json", backup.readText())
+    }
+
+    @Test
+    fun newerVersionIsPreservedAndLoadsDefaults() {
+        val file = stateFile()
+        val record = Json.parseToJsonElement(AppStateCodec.encode(AppState())).jsonObject
+        val newer = JsonObject(record + ("version" to JsonPrimitive(2)))
+        file.writeText(newer.toString())
+
+        val state = AppStateStore(file).load()
+
+        assertEquals(AppState(), state)
+        assertFalse(file.exists())
+        val backup = backupFiles().single()
+        assertTrue(backup.name.startsWith("app-state.json.corrupt-"))
+        assertEquals(2, AppStateCodec.versionOf(backup.readText()))
+    }
+
+    private fun stateFile(): File = File(temp.root, "app-state.json")
+
+    private fun backupFiles(): List<File> =
+        File(temp.root, "backup").listFiles()?.toList().orEmpty()
+}

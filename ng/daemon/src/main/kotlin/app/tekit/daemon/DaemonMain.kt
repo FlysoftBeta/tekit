@@ -1,44 +1,68 @@
 package app.tekit.daemon
 
 import android.os.Looper
+import android.system.ErrnoException
 import android.system.Os
 import android.util.Log
-import app.tekit.daemon.core.CgroupDetach
-import app.tekit.daemon.core.DaemonContext
-import app.tekit.daemon.mdm.SelfRegistration
+import app.tekit.protocol.Endpoints
+import app.tekit.protocol.describe
 import kotlin.system.exitProcess
 
 /**
- * Entry point of the uid-1000 daemon. The App starts this class from its own installed APK:
- *
- *   CLASSPATH=/data/app/.../base.apk app_process /system/bin --nice-name=daemon \
- *       app.tekit.daemon.DaemonMain
+ * The `app_process` entrypoint. `boot` is the first activation after installation, `daemon` a later
+ * one; both build the same runtime. The class name is wire-visible because the App's activation
+ * command starts `app.tekit.daemon.DaemonMain`.
  */
 object DaemonMain {
-    private const val TAG = "tekit-daemon"
-
     @JvmStatic
+    @Suppress("DEPRECATION")
     fun main(args: Array<String>) {
-        runCatching { Os.setsid() }
-        if (Looper.getMainLooper() == null) {
-            @Suppress("DEPRECATION")
-            Looper.prepareMainLooper()
-        }
-        Log.i(TAG, "starting as uid ${android.os.Process.myUid()}")
-        CgroupDetach.detach("daemon")
-
-        val lock = DaemonLock.acquire() ?: exitProcess(1)
-        val context = try {
-            DaemonContext.create()
-        } catch (failure: Throwable) {
-            Log.e(TAG, "could not create the daemon context", failure)
-            lock.close()
+        val mode = parseMode(args)
+        if (mode == null) {
             exitProcess(1)
         }
-        val appUid = context.appUid(SelfRegistration.APP_PACKAGE)
-        val server = DaemonServer(context.context, appUid, lock)
-        BridgeClient(server).start()
-        Log.i(TAG, "daemon ready; bridge is starting")
+        try {
+            Os.setsid()
+        } catch (failure: ErrnoException) {
+            Log.w(TAG, "could not start a new session: ${failure.describe()}")
+        }
+        if (Looper.getMainLooper() == null) {
+            Looper.prepareMainLooper()
+        }
+        setProcessName(Endpoints.DAEMON_NICE_NAME)
+        val runtime = DaemonRuntime()
+        try {
+            if (!runtime.start(mode)) {
+                exitProcess(0)
+            }
+        } catch (failure: Throwable) {
+            Log.e(TAG, "teksystemd failed to start: ${failure.describe()}", failure)
+            exitProcess(1)
+        }
         Looper.loop()
     }
+
+    private fun parseMode(args: Array<String>): StartMode? =
+        when (val entrypoint = args.firstOrNull()) {
+            null, "daemon" -> StartMode.DAEMON
+            "boot" -> StartMode.BOOT
+            else -> {
+                Log.e(TAG, "unknown teksystemd entrypoint: $entrypoint")
+                null
+            }
+        }
+
+    private fun setProcessName(name: String) {
+        try {
+            Class.forName("android.os.Process")
+                .getMethod("setArgV0", String::class.java)
+                .invoke(null, name)
+        } catch (failure: ReflectiveOperationException) {
+            Log.w(TAG, "could not set the process name to $name: ${failure.describe()}")
+        } catch (failure: LinkageError) {
+            Log.w(TAG, "could not set the process name to $name: ${failure.describe()}")
+        }
+    }
+
+    private const val TAG = "teksystemd"
 }

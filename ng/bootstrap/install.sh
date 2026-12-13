@@ -1,28 +1,37 @@
 #!/usr/bin/env bash
+#
+# Pushes the tekit APK and runs the shell-side bootstrap helper (uid 2000) on the device.
+#
+# The helper writes the self APP_INFO row through the vendor engineering mode as uid 1000,
+# installs the App, grants its AppOp and accessibility settings, starts it and removes the pushed
+# APK. Starting teksystemd is the App's job; this script never runs the engineering-mode command
+# that launches the daemon.
+
 set -euo pipefail
 
-# First deployment. The companion App is installed by the shell domain; the uid-1000 daemon is
-# started later by the App's accessibility service.
-APK="${1:-$(dirname "$0")/../app/build/outputs/apk/debug/app-debug.apk}"
-PACKAGE="app.tekit"
-SERVICE="$PACKAGE/$PACKAGE.EngineerModeActivationService"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REMOTE_APK="/data/local/tmp/tekit-bootstrap.apk"
+APK="${1:-$SCRIPT_DIR/../app/build/outputs/apk/debug/app-debug.apk}"
 
-if [[ ! -f "$APK" ]]; then
-    echo "APK not found: $APK" >&2
+if ! command -v adb >/dev/null 2>&1; then
+    echo "adb is not in PATH" >&2
     exit 1
 fi
 
-adb install -r -d "$APK"
-
-# Preserve any accessibility services the user already enabled.
-current="$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')"
-if [[ -z "$current" || "$current" == "null" ]]; then
-    updated="$SERVICE"
-else
-    updated="$current:$SERVICE"
+if [[ ! -f "$APK" ]]; then
+    echo "APK not found: $APK" >&2
+    echo "usage: $0 [path/to/app-debug.apk]" >&2
+    exit 1
 fi
-adb shell settings put secure enabled_accessibility_services "$updated"
-adb shell settings put secure accessibility_enabled 1
 
-adb shell am start -n "$PACKAGE/.MainActivity"
-echo "bootstrap complete; open the App and press 激活 daemon"
+cleanup() {
+    adb shell rm -f "$REMOTE_APK" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+echo "pushing $APK to $REMOTE_APK"
+adb push "$APK" "$REMOTE_APK"
+
+echo "running app.tekit.adb.BootstrapMain"
+adb shell CLASSPATH="$REMOTE_APK" app_process /system/bin \
+    --nice-name=tekbootstrap app.tekit.adb.BootstrapMain "$REMOTE_APK"

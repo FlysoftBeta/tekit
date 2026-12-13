@@ -1,114 +1,177 @@
 package app.tekit
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.accessibilityservice.GestureDescription
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
-import java.lang.ref.WeakReference
 import app.tekit.activation.AccessibilityNode
-import app.tekit.activation.EngineerModeScript
+import app.tekit.activation.EngineerModeAutomator
+import app.tekit.activation.Step
 import app.tekit.activation.UiNode
 import app.tekit.activation.WindowSource
+import app.tekit.protocol.Endpoints
+import app.tekit.protocol.describe
 
 /**
- * Drives the vendor engineering-mode UI with the App's own accessibility service, then starts the
- * daemon from the App's installed APK. The command is typed into the OEM Adb shell field; the
- * daemon itself is uid 1000 and never needs adb or a separate executable.
+ * The App's half of the engineering-mode activation.
+ *
+ * It covers the screen with a white accessibility overlay, starts the vendor activity, and drives
+ * [EngineerModeAutomator] against the active window every [POLL_MS]. The daemon connects by calling
+ * the App's bridge provider, not the other way around, so a daemon attach while the script runs is
+ * the success signal. Ten taps on the overlay and [onInterrupt] are the manual escape paths.
  */
-class EngineerModeActivationService : AccessibilityService() {
-    private val handler = Handler(Looper.getMainLooper())
+class EngineerModeActivationService : AccessibilityService(), WindowSource {
+    private val main = Handler(Looper.getMainLooper())
+
     private var overlay: View? = null
-    private var script: EngineerModeScript? = null
+    private var overlayParams: WindowManager.LayoutParams? = null
+    private var automator: EngineerModeAutomator? = null
     private var running = false
+    private var deadline = 0L
+    private var tapCount = 0
+    private var tapGeneration = 0
+
+    private val poll = Runnable { tick() }
+    private val finishOnDone = Runnable { finishActivation(MSG_DONE) }
+    private val daemonChanged = DaemonRegistry.Listener { daemon ->
+        if (daemon != null) {
+            main.post {
+                if (running) {
+                    finishActivation(MSG_CONNECTED)
+                }
+            }
+        }
+    }
 
     override fun onServiceConnected() {
-        currentRef = WeakReference(this)
-        Log.i(TAG, "accessibility service connected")
-        ActivationController.onServiceConnected()
+        super.onServiceConnected()
+        instance = this
+        val info = serviceInfo ?: return
+        if (info.flags and AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS == 0) {
+            info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+            serviceInfo = info
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 
     override fun onInterrupt() {
-        finish("激活被中断")
+        if (running) {
+            finishActivation("激活被系统中断")
+        }
     }
 
     override fun onDestroy() {
-        if (currentRef?.get() === this) currentRef = null
-        finish("无障碍服务已关闭")
+        if (running) {
+            finishActivation("无障碍服务已断开")
+        }
+        removeOverlay()
+        instance = null
         super.onDestroy()
     }
 
-    fun startActivation(apkPath: String) {
-        if (running) return
+    /** Starts one activation; called from [ActivationController] on the main thread. */
+    internal fun startActivation() {
+        if (running || DaemonRegistry.isConnected()) {
+            return
+        }
+        val sourceDir = applicationInfo.sourceDir
+        if (sourceDir.isNullOrBlank()) {
+            ActivationController.finished("找不到 App APK 路径")
+            return
+        }
+        val script = try {
+            EngineerModeAutomator(this, DaemonCommand.command(sourceDir))
+        } catch (failure: RuntimeException) {
+            ActivationController.finished("无法构造激活命令：${failure.describe()}")
+            return
+        }
         running = true
-        script = EngineerModeScript(windowSource(), daemonCommand(apkPath))
-        addOverlay()
-        ActivationController.onActivationProgress("正在打开工程模式")
-        handler.postDelayed(Runnable { tick() }, TICK_MS)
-        handler.postDelayed({ finish("激活超时") }, TIMEOUT_MS)
-        val view = overlay
-        if (view != null) view.post { startEngineerMode() } else startEngineerMode()
-    }
-
-    fun onDaemonAttached() {
-        if (running) {
-            finish("daemon 已连接")
+        tapCount = 0
+        deadline = SystemClock.uptimeMillis() + ACTIVATION_TIMEOUT_MS
+        automator = script
+        DaemonRegistry.addListener(daemonChanged)
+        ActivationController.started()
+        if (!showOverlay()) {
+            finishActivation("无法显示激活遮罩")
         }
     }
 
-    private fun tick() {
-        if (!running) return
-        val currentScript = script ?: return
-        currentScript.tick()
-        when (currentScript.step) {
-            EngineerModeScript.Step.DONE -> {
-                ActivationController.onActivationProgress("命令已提交，等待 daemon")
-                handler.postDelayed({ finish("daemon 启动中") }, 1_500)
+    override fun window(): UiNode? = rootInActiveWindow?.let(::AccessibilityNode)
+
+    override fun pressHome(): Boolean =
+        try {
+            performGlobalAction(GLOBAL_ACTION_HOME)
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "could not press Home: ${failure.describe()}", failure)
+            false
+        }
+
+    /**
+     * Injects a tap at [x], [y]. The white overlay is touchable so it can catch the ten-tap escape;
+     * injected touch must therefore pass through it for the moment of the gesture.
+     */
+    override fun tap(x: Int, y: Int): Boolean {
+        if (!running || overlay == null) {
+            return false
+        }
+        setOverlayTouchable(false)
+        val generation = ++tapGeneration
+        main.postDelayed({
+            if (!running || generation != tapGeneration) {
+                restoreOverlayTouch(generation)
+                return@postDelayed
             }
-            EngineerModeScript.Step.FAILED -> finish("工程模式自动化失败")
-            else -> handler.postDelayed(Runnable { tick() }, TICK_MS)
-        }
-    }
+            val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+            val gesture = GestureDescription.Builder()
+                .addStroke(
+                    GestureDescription.StrokeDescription(path, 0, TAP_DURATION_MS),
+                )
+                .build()
+            val callback = object : AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    restoreOverlayTouch(generation)
+                }
 
-    private fun startEngineerMode() {
-        val components = listOf(
-            ComponentName(ENGINEER_PACKAGE, "$ENGINEER_PACKAGE.ActivityB"),
-            ComponentName(ENGINEER_PACKAGE, "$ENGINEER_PACKAGE.EngineerModeActivity"),
-        )
-        for (component in components) {
-            val intent = Intent().setComponent(component)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
-            try {
-                startActivity(intent)
-                return
-            } catch (failure: ActivityNotFoundException) {
-                Log.w(TAG, "missing $component", failure)
-            } catch (failure: SecurityException) {
-                Log.w(TAG, "cannot start $component", failure)
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    restoreOverlayTouch(generation)
+                }
             }
-        }
-        finish("找不到工程模式 Activity")
+            val dispatched = try {
+                dispatchGesture(gesture, callback, main)
+            } catch (failure: RuntimeException) {
+                Log.w(TAG, "could not inject a tap: ${failure.describe()}", failure)
+                false
+            }
+            if (!dispatched) {
+                restoreOverlayTouch(generation)
+            } else {
+                main.postDelayed({ restoreOverlayTouch(generation) }, TAP_TIMEOUT_MS)
+            }
+        }, TAP_DELAY_MS)
+        return true
     }
 
-    private fun addOverlay() {
-        if (overlay != null) return
-        val manager = getSystemService(WindowManager::class.java) ?: return
+    private fun showOverlay(): Boolean {
+        val windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            ?: return false
         val view = View(this).apply {
             setBackgroundColor(Color.WHITE)
             isClickable = true
-            var clicks = 0
-            setOnClickListener {
-                if (++clicks >= 10) finish("已手动关闭遮罩")
-            }
+            setOnClickListener { onOverlayClick() }
         }
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -119,55 +182,149 @@ class EngineerModeActivationService : AccessibilityService() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         )
-        runCatching { manager.addView(view, params) }
-            .onFailure { Log.e(TAG, "could not add the activation overlay", it) }
-        overlay = view
+        return try {
+            windowManager.addView(view, params)
+            overlay = view
+            overlayParams = params
+            view.post { startEngineeringMode() }
+            true
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "could not add the activation overlay: ${failure.describe()}", failure)
+            false
+        }
+    }
+
+    private fun startEngineeringMode() {
+        if (!running) {
+            return
+        }
+        val intent = Intent().apply {
+            component = ComponentName(
+                Endpoints.ENGINEER_MODE_PACKAGE,
+                Endpoints.ENGINEER_MODE_ACTIVITY,
+            )
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        }
+        try {
+            startActivity(intent)
+        } catch (failure: ActivityNotFoundException) {
+            finishActivation("设备上没有工程模式")
+            return
+        } catch (failure: RuntimeException) {
+            finishActivation("无法打开工程模式：${failure.describe()}")
+            return
+        }
+        main.postDelayed(poll, POLL_MS)
+    }
+
+    private fun tick() {
+        if (!running) {
+            return
+        }
+        if (SystemClock.uptimeMillis() >= deadline) {
+            finishActivation("激活超时（${ACTIVATION_TIMEOUT_MS / 1000} 秒）")
+            return
+        }
+        val script = automator
+        if (script == null) {
+            finishActivation("激活状态丢失")
+            return
+        }
+        val step = try {
+            script.tick()
+        } catch (failure: RuntimeException) {
+            finishActivation("激活脚本失败：${failure.describe()}")
+            return
+        }
+        when (step) {
+            Step.DONE -> {
+                main.removeCallbacks(poll)
+                main.postDelayed(finishOnDone, DONE_DELAY_MS)
+            }
+            Step.FAILED -> finishActivation("工程模式自动化失败：${script.failure ?: "未知原因"}")
+            else -> main.postDelayed(poll, POLL_MS)
+        }
+    }
+
+    private fun onOverlayClick() {
+        tapCount += 1
+        if (tapCount >= ESCAPE_TAPS) {
+            finishActivation("已手动退出激活")
+        }
+    }
+
+    private fun finishActivation(message: String) {
+        if (!running && overlay == null) {
+            return
+        }
+        running = false
+        main.removeCallbacks(poll)
+        main.removeCallbacks(finishOnDone)
+        DaemonRegistry.removeListener(daemonChanged)
+        val script = automator
+        automator = null
+        if (script != null && script.step != Step.DONE) {
+            pressHome()
+        }
+        removeOverlay()
+        ActivationController.finished(message)
+    }
+
+    private fun restoreOverlayTouch(generation: Int) {
+        if (generation == tapGeneration) {
+            setOverlayTouchable(true)
+        }
+    }
+
+    private fun setOverlayTouchable(touchable: Boolean) {
+        val view = overlay ?: return
+        val params = overlayParams ?: return
+        val windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+        val flags = if (touchable) {
+            params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        } else {
+            params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+        if (flags == params.flags) {
+            return
+        }
+        params.flags = flags
+        try {
+            windowManager.updateViewLayout(view, params)
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "could not update the activation overlay: ${failure.describe()}", failure)
+        }
     }
 
     private fun removeOverlay() {
         val view = overlay ?: return
         overlay = null
-        runCatching {
-            getSystemService(WindowManager::class.java)?.removeView(view)
-        }.onFailure { Log.w(TAG, "could not remove the activation overlay", it) }
-    }
-
-    private fun finish(message: String) {
-        if (!running) {
-            removeOverlay()
-            return
+        overlayParams = null
+        val windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+        try {
+            windowManager.removeView(view)
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "could not remove the activation overlay: ${failure.describe()}", failure)
         }
-        running = false
-        handler.removeCallbacksAndMessages(null)
-        removeOverlay()
-        script = null
-        ActivationController.onActivationFinished(message)
-        Log.i(TAG, "activation finished: $message")
-    }
-
-    private fun windowSource(): WindowSource = object : WindowSource {
-        override fun window(): UiNode? = rootInActiveWindow?.let(::AccessibilityNode)
-
-        override fun pressHome(): Boolean =
-            performGlobalAction(GLOBAL_ACTION_HOME)
-    }
-
-    private fun daemonCommand(apkPath: String): String {
-        val quoted = "'" + apkPath.replace("'", "'\\''") + "'"
-        return "CLASSPATH=$quoted /system/bin/app_process /system/bin --nice-name=daemon " +
-            "app.tekit.daemon.DaemonMain"
     }
 
     companion object {
-        private const val TAG = "tekit-app-activation"
-        private const val ENGINEER_PACKAGE = "com.sprd.engineermode"
-        private const val TICK_MS = 400L
-        private const val TIMEOUT_MS = 60_000L
-
         @Volatile
-        private var currentRef: WeakReference<EngineerModeActivationService>? = null
+        private var instance: EngineerModeActivationService? = null
 
-        val current: EngineerModeActivationService?
-            get() = currentRef?.get()
+        fun isConnected(): Boolean = instance != null
+
+        fun current(): EngineerModeActivationService? = instance
+
+        private const val TAG = "EngineerActivation"
+        private const val POLL_MS = 400L
+        private const val ACTIVATION_TIMEOUT_MS = 60_000L
+        private const val DONE_DELAY_MS = 1_500L
+        private const val ESCAPE_TAPS = 10
+        private const val TAP_DURATION_MS = 50L
+        private const val TAP_DELAY_MS = 50L
+        private const val TAP_TIMEOUT_MS = 500L
+        private const val MSG_DONE = "工程模式命令已执行，等待 daemon 连接"
+        private const val MSG_CONNECTED = "daemon 已连接"
     }
 }

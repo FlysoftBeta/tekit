@@ -1,0 +1,39 @@
+package app.tekit.protocol
+
+import kotlinx.serialization.builtins.serializer
+
+/**
+ * The Phase 0 method table. The names are the wire contract; the serializers are the strict shapes
+ * the params and results must have.
+ */
+object Methods {
+    val SystemHello = Method("system.hello", Unit.serializer(), HelloResult.serializer())
+    val SystemStatus = Method("system.status", Unit.serializer(), DaemonStatus.serializer())
+    val SystemPermissions = Method("system.permissions", Unit.serializer(), PermissionSnapshot.serializer())
+    val SystemRepair = Method("system.repair", Unit.serializer(), PermissionSnapshot.serializer())
+
+    val SystemPolicy = Method("system.policy", DevicePolicy.serializer(), Unit.serializer())
+
+    val SystemStartActivity = Method("system.startActivity", StartActivityParams.serializer(), Unit.serializer())
+    val SystemReboot = Method("system.reboot", Unit.serializer(), Unit.serializer())
+    val SystemStop = Method("system.stop", Unit.serializer(), Unit.serializer())
+    val SystemRestart = Method("system.restart", Unit.serializer(), Unit.serializer())
+
+    val DisplayBaseline =
+        Method("display.baseline", DisplayBaselineParams.serializer(), app.tekit.protocol.DisplayBaseline.serializer())
+    val DisplayTry = Method("display.try", DisplayDensityParams.serializer(), DisplayTrial.serializer())
+    val DisplayConfirm = Method("display.confirm", Unit.serializer(), Unit.serializer())
+    val DisplayCancel = Method("display.cancel", Unit.serializer(), Unit.serializer())
+
+    val IflyLogin = Method("ifly.login", Unit.serializer(), IflyLoginState.serializer())
+
+    /** The APK files travel as `IDaemonService.callWithFiles` descriptors, base first. */
+    val MdmInstall = Method("mdm.install", MdmInstallParams.serializer(), Unit.serializer())
+    val MdmUninstall = Method("mdm.uninstall", PackageParams.serializer(), Unit.serializer())
+    val MdmReconcile = Method("mdm.reconcile", MdmReconcileParams.serializer(), MdmReconcileResult.serializer())
+
+    /** The APK travels as the `IDaemonService.callWithFile` descriptor. */
+    val UpdateInstall = Method("update.install", UpdateInstallParams.serializer(), UpdateStatus.serializer())
+
+    val Teardown = Method("teardown", TeardownParams.serializer(), TeardownResult.serializer())
+}

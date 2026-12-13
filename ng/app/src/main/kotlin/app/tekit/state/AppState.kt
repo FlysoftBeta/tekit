@@ -1,0 +1,99 @@
+package app.tekit.state
+
+import app.tekit.protocol.DevicePolicy
+import app.tekit.protocol.UpdatePhase
+import kotlinx.serialization.Serializable
+
+/**
+ * The runtime state owned by the App. It is the only persisted product state; the daemon keeps a
+ * derived copy and never reads this file.
+ */
+@Serializable
+data class AppState(
+    val version: Int = 1,
+    val config: AppConfig = AppConfig(),
+    val managedApps: List<String> = emptyList(),
+    val mdmScope: List<String> = emptyList(),
+    val installClaims: List<InstallClaim> = emptyList(),
+    val appListBlocklist: List<String> = emptyList(),
+    val display: DisplayState = DisplayState(),
+    val update: UpdateState = UpdateState(),
+)
+
+/** User intent. The daemon only receives [toDevicePolicy]; the remaining fields stay in the App. */
+@Serializable
+data class AppConfig(
+    val blockTelemetry: Boolean = true,
+    val useLocalPolicy: Boolean = true,
+    val localPolicy: LocalPolicyConfig = LocalPolicyConfig(),
+    val usbDebugging: Boolean = false,
+    val allowDocumentsUi: Boolean = false,
+    val allowBluetooth: Boolean = false,
+    val alwaysRunApps: List<String> = emptyList(),
+    val autoActivation: Boolean = true,
+    val findProcess: Boolean = false,
+    val blockVpnConsent: Boolean = true,
+    val logCollect: LogCollectConfig = LogCollectConfig(),
+) {
+    /**
+     * The policy the daemon enforces. Telemetry, local policy and log collection are App-side
+     * concerns and are deliberately absent from [DevicePolicy].
+     */
+    fun toDevicePolicy(): DevicePolicy =
+        DevicePolicy(
+            usbDebugging = usbDebugging,
+            allowDocumentsUi = allowDocumentsUi,
+            allowBluetooth = allowBluetooth,
+            blockVpnConsent = blockVpnConsent,
+            alwaysRunApps = alwaysRunApps,
+        )
+}
+
+@Serializable
+data class LocalPolicyConfig(
+    val teaManage: Boolean = true,
+    val userStrategy: Boolean = true,
+    val devStrategy: Boolean = true,
+    val wobSite: Boolean = true,
+    val appSite: Boolean = true,
+)
+
+@Serializable
+data class LogCollectConfig(
+    val enabled: Boolean = false,
+    val bootTrigger: Boolean = false,
+    val keywords: List<String> = emptyList(),
+    val presets: List<String> = emptyList(),
+    val postTriggerSeconds: Int = 0,
+    val retentionDays: Int = 7,
+)
+
+/** An install that was started but whose result is not known yet; reconciled on the next run. */
+@Serializable
+data class InstallClaim(
+    val packageName: String,
+    val versionCode: Int,
+    val claimedAt: Long,
+)
+
+@Serializable
+data class DisplayState(
+    val baseDensity: Int? = null,
+    val targetDensity: Int? = null,
+    val trial: DisplayTrialState? = null,
+)
+
+/** A density change the user has not confirmed yet; used to roll back after a daemon restart. */
+@Serializable
+data class DisplayTrialState(
+    val density: Int,
+    val startedAt: Long,
+)
+
+@Serializable
+data class UpdateState(
+    val phase: UpdatePhase = UpdatePhase.IDLE,
+    val targetVersionCode: Int = 0,
+    val targetMd5: String = "",
+    val startedAt: Long = 0,
+)

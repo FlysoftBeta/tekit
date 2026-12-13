@@ -1,91 +1,81 @@
 package app.tekit
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.provider.Settings
+import android.util.Log
 import android.widget.Toast
 import java.util.concurrent.CopyOnWriteArraySet
 
-/** Coordinates the accessibility service and the one activity that starts it. */
+/**
+ * Entry point for starting teksystemd from the UI.
+ *
+ * With a daemon already attached this is a no-op. Without the accessibility service the only useful
+ * action is sending the user to the system settings, because activation is an accessibility script.
+ * Otherwise the service runs the engineering-mode script; its progress and result are exposed here
+ * so the status screen does not need a second state owner.
+ */
 object ActivationController {
-    private val listeners = CopyOnWriteArraySet<() -> Unit>()
-
-    @Volatile
-    var state: String = "未激活"
-        private set
-
-    @Volatile
-    private var running = false
-
-    @Volatile
-    private var pending = false
-
-    fun addListener(listener: () -> Unit) {
-        listeners.add(listener)
+    fun interface Listener {
+        fun onActivationChanged()
     }
 
-    fun removeListener(listener: () -> Unit) {
+    private val listeners = CopyOnWriteArraySet<Listener>()
+
+    @Volatile
+    private var lastMessage: String? = null
+
+    fun addListener(listener: Listener) {
+        listeners.add(listener)
+        listener.onActivationChanged()
+    }
+
+    fun removeListener(listener: Listener) {
         listeners.remove(listener)
     }
 
+    fun message(): String? = lastMessage
+
+    fun isAccessibilityConnected(): Boolean = EngineerModeActivationService.isConnected()
+
     fun activate(activity: Activity) {
-        pending = true
-        val service = EngineerModeActivationService.current
+        if (DaemonRegistry.isConnected()) {
+            return
+        }
+        val service = EngineerModeActivationService.current()
         if (service == null) {
-            state = "无障碍服务未连接，请在系统设置中开启"
-            notifyListeners()
-            Toast.makeText(activity, state, Toast.LENGTH_LONG).show()
-            activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            setMessage("请先启用 tekit 无障碍服务")
+            Toast.makeText(activity, "请先启用 tekit 无障碍服务", Toast.LENGTH_LONG).show()
+            try {
+                activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            } catch (failure: ActivityNotFoundException) {
+                Log.w(TAG, "the accessibility settings screen is unavailable", failure)
+                Toast.makeText(activity, "无法打开无障碍设置", Toast.LENGTH_LONG).show()
+            }
             return
         }
-        start(service)
+        service.startActivation()
     }
 
-    fun onServiceConnected() {
-        if (!pending) return
-        val service = EngineerModeActivationService.current ?: return
-        if (DaemonRegistry.service() != null) {
-            pending = false
-            return
+    internal fun started() {
+        setMessage("正在激活 daemon…")
+    }
+
+    internal fun finished(message: String) {
+        setMessage(message)
+    }
+
+    private fun setMessage(value: String) {
+        lastMessage = value
+        listeners.forEach { listener ->
+            try {
+                listener.onActivationChanged()
+            } catch (failure: RuntimeException) {
+                Log.w(TAG, "an activation listener failed", failure)
+            }
         }
-        start(service)
     }
 
-    private fun start(service: EngineerModeActivationService) {
-        if (DaemonRegistry.service() != null) {
-            pending = false
-            state = "daemon 已连接"
-            notifyListeners()
-            return
-        }
-        pending = false
-        running = true
-        state = "正在打开工程模式"
-        notifyListeners()
-        service.startActivation(service.applicationInfo.sourceDir)
-    }
-
-    fun onActivationProgress(message: String) {
-        state = message
-        notifyListeners()
-    }
-
-    fun onActivationFinished(message: String) {
-        running = false
-        state = message
-        notifyListeners()
-    }
-
-    fun onDaemonAttached() {
-        if (running) {
-            EngineerModeActivationService.current?.onDaemonAttached()
-            running = false
-        }
-        state = "daemon 已连接"
-        notifyListeners()
-    }
-
-    private fun notifyListeners() {
-        listeners.forEach { it() }
-    }
+    private const val TAG = "ActivationController"
 }

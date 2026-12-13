@@ -11,9 +11,10 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        gradlePluginPortal()
     }
 }
 
 rootProject.name = "tekit-ng"
 
-include(":hidden-api", ":bridge", ":daemon", ":app")
+include(":protocol", ":hidden-api", ":bridge", ":activation", ":daemon", ":adb", ":app")

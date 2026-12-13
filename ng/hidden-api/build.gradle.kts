@@ -1,16 +1,23 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
-    `java-library`
+    id("com.android.library")
 }
 
-java {
-    sourceCompatibility = JavaVersion.VERSION_17
-    targetCompatibility = JavaVersion.VERSION_17
+android {
+    namespace = "app.tekit.hiddenapi"
+    compileSdk = 37
+    compileSdkMinor = 2
+    buildToolsVersion = "37.0.0"
+
+    defaultConfig {
+        minSdk = 28
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
 }
 
-val androidSdk = System.getenv("ANDROID_HOME")
-    ?: System.getenv("ANDROID_SDK_ROOT")
-    ?: "${System.getenv("LOCALAPPDATA")}/Android/Sdk"
-
-dependencies {
-    compileOnly(files("$androidSdk/platforms/android-36/android.jar"))
-}
+kotlin.compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
