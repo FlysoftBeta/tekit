@@ -195,9 +195,10 @@ Continuous logging uses the AIDL streams; there is no JSON-RPC log method.
 `DevicePolicy.vpnEnabled` is the App's master intent; the daemon never changes it. On the transition
 to `false` (including the first policy after a daemon restart), `EnsureEngine` runs the one-shot
 `VpnRestore` and records `VpnRestoreFailure` items. The ten-second loop does not restore. While the
-policy keeps the VPN off, the VPN ensurers return without writing. `system.permissions` reports the
-daemon's applied `vpnEnabled` and the last restore failures, so an App that was disconnected knows
-when the daemon has caught up and may stop its VPN service.
+policy keeps the VPN off, the VPN ensurers return without writing. `PermissionSnapshot` carries
+`accessibility`, `vpnAppOp`, `alwaysOnVpn`, `lockdown`, the daemon's applied `vpnEnabled` and
+`vpnRestoreFailures` (`{step, error}` items), so an App that was disconnected knows when the daemon
+has caught up and may stop its VPN service.
 
 ## Installer appConfig
 
