@@ -89,7 +89,7 @@ before creating a release.
 
 ## GitHub
 
-Repository `FlysoftBeta/tekit`, target `main`. GitHub carries the whole archive and the outer
+Repository `FlysoftBeta/tekit`, target `v2`. GitHub carries the whole archive and the outer
 `SHA256SUMS`.
 
 ```powershell
