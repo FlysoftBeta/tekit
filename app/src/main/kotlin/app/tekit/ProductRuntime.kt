@@ -1492,7 +1492,14 @@ class ProductRuntime(
                 }
             }
         }
-        cleanupEngineerModeTasks()
+        if (status.cgroupDetached) {
+            cleanupEngineerModeTasks()
+        } else {
+            Log.w(
+                TAG,
+                "daemon is still in the launcher cgroup; keeping the engineering-mode task",
+            )
+        }
         if (!isCurrent(daemon)) return
         val recoveryFailure = recoverDisplayTrial(daemon)
         if (!isCurrent(daemon)) return
@@ -1600,6 +1607,10 @@ class ProductRuntime(
 
     /**
      * Removes the vendor engineering-mode task that activation opened.
+     *
+     * Only called when the daemon reports `cgroupDetached`: `tasks.remove` kills the task's process
+     * group, and a daemon still in the launcher's cgroup would be killed with it. When detach
+     * failed, the task is kept so the daemon stays alive; the user or a later cleanup can remove it.
      *
      * The daemon's recents list is authoritative and `tasks.remove` finishes the task's activities,
      * so a later user or app cannot resume it. Best effort: an unreachable daemon leaves the task

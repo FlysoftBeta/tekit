@@ -14,7 +14,9 @@ import java.io.IOException
  * `setsid()` does not change the cgroup. The daemon moves into a sibling group named after itself
  * under the same `uid_<uid>` directory, which the platform does not manage. This is best effort:
  * failure only means the daemon keeps the launcher's lifetime, so [detach] never throws and reports
- * whether at least one hierarchy was left.
+ * whether every pid group hierarchy it found was left. A partial move, or no move at all, counts as
+ * failure, so the caller does not remove the engineering-mode task while the daemon is still in one
+ * of the launcher's groups.
  */
 internal object CgroupDetach {
     data class Move(val source: String, val target: String)
@@ -34,7 +36,7 @@ internal object CgroupDetach {
             return false
         }
         val pid = Process.myPid().toString()
-        var moved = false
+        var moved = 0
         for (move in moves) {
             try {
                 val target = File(move.target)
@@ -42,7 +44,7 @@ internal object CgroupDetach {
                     throw IOException("cannot create ${move.target}")
                 }
                 File(target, PROCS).writeText(pid)
-                moved = true
+                moved++
                 Log.i(TAG, "left cgroup ${move.source} for ${move.target}")
             } catch (failure: IOException) {
                 Log.w(
@@ -58,7 +60,7 @@ internal object CgroupDetach {
                 )
             }
         }
-        return moved
+        return moved == moves.size
     }
 
     /**
