@@ -254,8 +254,12 @@ profile and log items are separate.
   result is unknown; the claim TTL is 10 minutes.
 - `update.phase` is the `UpdatePhase` enum name (`IDLE`, `INSTALLING`, `INSTALLED`, `COMPLETE`,
   `FAILED`). It is the crash-recovery record for self update.
-- `display` is part of the schema; current code does not persist density trials. A trial lives in
-  the daemon's ten-second timer and in the UI's screen state, and the daemon restores it on exit.
+- `display` is the App-persisted density record: `baseDensity` (panel baseline), `targetDensity`
+  and an optional `trial {density, startedAt}`. The App writes the trial before calling
+  `display.try`, clears it on confirm/cancel, and on start/attach restores a surviving trial through
+  the daemon (cancel, then set the recorded base and confirm). The daemon still owns the ten-second
+  timer and the exit-hook rollback; the persisted record is the recovery evidence if the daemon was
+  killed.
 - `appListBlocklist` is persisted but no production code reads or writes it yet.
 
 Strict decoding: unknown fields, a missing/invalid version, a version newer than 2, or a version

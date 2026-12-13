@@ -137,6 +137,9 @@ internal fun TekitApp(runtime: ProductRuntime) {
     LaunchedEffect(snapshot.daemonConnected) {
         ui.onDaemonConnectionChanged(snapshot.daemonConnected)
     }
+    LaunchedEffect(snapshot.displayRecovery) {
+        snapshot.displayRecovery?.let { ui.onDisplayRecovered(it.density) }
+    }
 
     val installPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(ui::installApk)

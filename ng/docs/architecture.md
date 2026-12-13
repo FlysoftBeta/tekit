@@ -130,7 +130,9 @@ rename` under a store lock; the runtime publishes an immutable `Snapshot` after 
 
 The schema and its version-1 upgrade are in [contracts.md](contracts.md#state-file-app-statejson-version-2).
 The App also owns the log items in credential-encrypted `files/logs/`, the mihomo home in
-device-protected `files/mihomo/`, and the dock history in credential-encrypted storage.
+device-protected `files/mihomo/`, and the dock history in credential-encrypted storage. The density
+trial is persisted in `display` and restored on attach when the daemon died mid-trial; the daemon
+only keeps the live ten-second timer.
 
 The daemon persists no file of its own. It keeps only in-memory state: the attached `AppSession`
 with the `IPackageManager`/`IPackageInstaller` binders, the last `DevicePolicy`, the

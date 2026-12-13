@@ -78,7 +78,8 @@ internal class TekitUiState(
             densityPercent = null
             densityUnavailable = false
             densityLoading = false
-            // The daemon restores its own trial when it exits; there is nobody to confirm it to.
+            // The persisted trial stays: a daemon killed mid-trial may have left the forced density
+            // behind, and ProductRuntime settles the record on the next attach.
             trial = null
         } else if (densityBaseline == null && !densityLoading) {
             loadDensityBaseline()
@@ -189,8 +190,11 @@ internal class TekitUiState(
             var error: String? = null
             var next: DensityTrial? = null
             var measured: Int? = null
+            var begun = false
             try {
-                val baseline = withContext(Dispatchers.IO) { runtime.displayBaseline() }
+                val baseline = persistedBaseline() ?: withContext(Dispatchers.IO) {
+                    runtime.displayBaseline()
+                }
                 measured = baseline
                 if (baseline == null) {
                     error = runtime.lastError ?: ProductRuntime.NEEDS_DAEMON
@@ -200,13 +204,24 @@ internal class TekitUiState(
                         context.resources.displayMetrics.densityDpi,
                     )
                     val target = DensityPercent.targetDensity(baseline, percent)
+                    // The record is written before the daemon call so it survives a lost reply or
+                    // a process death; recovery needs it to undo a forced density it cannot see.
+                    withContext(Dispatchers.IO) {
+                        runtime.beginDisplayTrial(baseline, target, System.currentTimeMillis())
+                    }
+                    begun = true
                     val previous = withContext(Dispatchers.IO) { runtime.displayTry(target) }
                     next = DensityTrial(target, percent, previous)
                 }
             } catch (failure: CancellationException) {
+                if (begun) runtime.releaseDisplayTrial()
                 throw failure
             } catch (failure: Exception) {
-                error = failure.message ?: "调整显示密度失败"
+                var message = failure.message ?: "调整显示密度失败"
+                if (begun) {
+                    clearTrialRecord()?.let { message = "$message；清除显示密度记录失败：$it" }
+                }
+                error = message
             } finally {
                 busy = false
             }
@@ -230,11 +245,14 @@ internal class TekitUiState(
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { runtime.displayConfirm() }
+                withContext(Dispatchers.IO) { runtime.confirmDisplayTrial(trial.targetDensity) }
                 densityPercent = trial.percent
                 showMessage("显示密度已确认")
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
+                // The daemon may still hold its own trial; keep the record for a later recovery.
+                runtime.releaseDisplayTrial()
                 restoreDensity(trial.previousDensity)
                 showMessage(failure.message ?: "确认显示密度失败")
             }
@@ -247,9 +265,12 @@ internal class TekitUiState(
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { runtime.displayCancel() }
+                withContext(Dispatchers.IO) { runtime.clearDisplayTrial() }
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
+                // A missing daemon keeps the record; the runtime recovers it on the next attach.
+                runtime.releaseDisplayTrial()
                 showMessage(failure.message ?: "取消显示密度调整失败")
             } finally {
                 restoreDensity(trial.previousDensity)
@@ -262,6 +283,20 @@ internal class TekitUiState(
         if (trial == null) return
         trial = null
         runtime.cancelDisplayTrial()
+    }
+
+    /**
+     * Follows the density a recovery pass settled on.
+     *
+     * Recovery runs while the screen may still show the density read on attach, so the label has to
+     * move with the recovered value instead of keeping the stale trial percentage.
+     */
+    fun onDisplayRecovered(density: Int) {
+        if (trial != null) return
+        val baseline = densityBaseline ?: persistedBaseline() ?: return
+        densityBaseline = baseline
+        densityUnavailable = false
+        densityPercent = DensityPercent.percentOf(baseline, density)
     }
 
     fun updateConfig(block: (AppConfig) -> AppConfig) {
@@ -416,10 +451,24 @@ internal class TekitUiState(
         }
     }
 
+    /** The baseline recorded with an earlier trial; the daemon only measures it once. */
+    private fun persistedBaseline(): Int? = runtime.state.display.baseDensity
+
+    /** Clears the record after a refused trial; returns the failure description, if any. */
+    private suspend fun clearTrialRecord(): String? =
+        try {
+            withContext(Dispatchers.IO) { runtime.clearDisplayTrial() }
+            null
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            failure.describe()
+        }
+
     private fun loadDensityBaseline() {
         densityLoading = true
         scope.launch {
-            val baseline = try {
+            val baseline = persistedBaseline() ?: try {
                 withContext(Dispatchers.IO) { runtime.displayBaseline() }
             } catch (failure: CancellationException) {
                 throw failure
