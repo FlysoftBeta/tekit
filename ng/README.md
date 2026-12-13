@@ -85,11 +85,12 @@ It pushes the APK and the optional appConfig, runs `tekit-adb`, verifies the ins
 and waits for the App to activate `tekit-daemon`. The vendor `Adb shell` page is not a shell, so the
 helper writes its row command to `/sdcard/tekit/row.sh`, submits only
 `/system/bin/sh /sdcard/tekit/row.sh` and requires `rc=0 present=yes` from
-`/sdcard/tekit/row.status`; it presses `CLEAR DATA` because the page's `start_btn1` stays `END`
-after a run. Every phase is recorded in `summary.json` under `diagnostics/boot-<timestamp>` at the
-repository or package root; a failed run also writes `device.txt`, `package.txt`, `logcat.txt`,
-`bootstrap.log`, the pulled `row.status`/`row.log`/`row-check.log` and `README.txt` to the scene
-directory. Exit 0 requires every phase to pass. See [docs/bootstrap.md](docs/bootstrap.md) and
+`/sdcard/tekit/row.status`; the engineering-mode page is only a launcher, so the automator ends a
+command still showing `END`, enters the short command and clicks the button once before Home. Every
+phase is recorded in `summary.json` under `diagnostics/boot-<timestamp>` at the repository or
+package root; a failed run also writes `device.txt`, `package.txt`, `logcat.txt`, `bootstrap.log`,
+the pulled `row.status`/`row.log`/`row-check.log` and `README.txt` to the scene directory. Exit 0
+requires every phase to pass. See [docs/bootstrap.md](docs/bootstrap.md) and
 [boot/README.md](boot/README.md).
 
 ## Current limits

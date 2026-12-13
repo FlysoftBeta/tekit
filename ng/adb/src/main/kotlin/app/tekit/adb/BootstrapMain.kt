@@ -6,9 +6,10 @@ import android.content.pm.PackageManager
 import android.os.Looper
 import android.util.Base64
 import android.util.Log
-import app.tekit.activation.EngineerModeSession
-import app.tekit.activation.SubmitResult
+import app.tekit.activation.EngineerModeAutomator
+import app.tekit.activation.Step
 import app.tekit.activation.UiAutomationSource
+import app.tekit.activation.WindowSource
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
 import java.io.File
@@ -18,6 +19,7 @@ import kotlin.system.exitProcess
 private const val TAG = "tekit-adb"
 private const val ENGINEER_MODE_START_TIMEOUT_MS = 10_000L
 private const val ENGINEER_MODE_COMMAND_TIMEOUT_MS = 60_000L
+private const val ENGINEER_MODE_POLL_INTERVAL_MS = 200L
 private const val BOOTSTRAP_APK_DIR = "/data/local/tmp"
 private const val APP_CONFIG_FLAG = "--app-config"
 private const val MAX_APP_CONFIG_BYTES = 64 * 1024
@@ -251,11 +253,12 @@ private object Bootstrap {
      * the engineering-mode page.
      *
      * The page cannot run a compound command (it splits on whitespace and treats `;` literally), so
-     * the `if`/`then`/`else` row command lives in the script. Completion is observed through
-     * [ROW_STARTED_PATH] and [ROW_STATUS_PATH], never through `start_btn1`: the button stays `END`.
+     * the `if`/`then`/`else` row command lives in the script. The engineering mode is only a
+     * launcher: its page text is never read as a result, and the script's files under [ROW_DIR] are
+     * the completion signal.
      *
      * `UiAutomation` binds its connection to the calling thread, so the automation runs on the
-     * bootstrap's main thread. Home is pressed and the connection dropped on every path.
+     * bootstrap's main thread. The connection is dropped on every path.
      */
     private fun writeSelfRow(row: SelfRow) {
         prepareRowDirectory()
@@ -266,29 +269,51 @@ private object Bootstrap {
             throw BootstrapFailure("could not start UiAutomation: ${failure.describe()}", failure)
         }
         try {
-            val session = EngineerModeSession(source, ENGINEER_MODE_COMMAND_TIMEOUT_MS)
-            try {
-                if (!session.open()) {
-                    throw BootstrapFailure(
-                        "the engineering mode did not reach the Adb shell command page",
-                    )
-                }
-                val submitted = session.submit(ROW_SCRIPT_COMMAND)
-                if (!submitted.submitted) {
-                    throw BootstrapFailure(
-                        "could not submit \"$ROW_SCRIPT_COMMAND\": " +
-                            "${submitted.failure ?: "unknown"}" +
-                            pageDetail(submitted),
-                    )
-                }
-                Log.i(TAG, "submitted \"$ROW_SCRIPT_COMMAND\"")
-                awaitRowResult(submitted)
-            } finally {
-                session.pressHome()
-                session.close()
-            }
+            driveEngineeringMode(source)
+            awaitRowResult()
         } finally {
             source.close()
+        }
+    }
+
+    /**
+     * Drives the automator until it has entered the command, pressed `start_btn1`, left the
+     * engineering-mode screen and reports [Step.DONE]. The automator handles an `END` button by
+     * ending the previous command first; completion is never read from the page.
+     */
+    private fun driveEngineeringMode(source: WindowSource) {
+        val automator = EngineerModeAutomator(source, ROW_SCRIPT_COMMAND)
+        val deadline = System.currentTimeMillis() + ENGINEER_MODE_COMMAND_TIMEOUT_MS
+        while (true) {
+            when (automator.tick()) {
+                Step.DONE -> {
+                    Log.i(TAG, "submitted \"$ROW_SCRIPT_COMMAND\"")
+                    return
+                }
+                Step.FAILED -> throw BootstrapFailure(
+                    "the engineering mode did not submit \"$ROW_SCRIPT_COMMAND\": " +
+                        (automator.failure ?: "unknown reason") +
+                        rowFailureDetail(),
+                )
+                else -> Unit
+            }
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0) {
+                throw BootstrapFailure(
+                    "the engineering mode did not submit \"$ROW_SCRIPT_COMMAND\" within " +
+                        "$ENGINEER_MODE_COMMAND_TIMEOUT_MS ms (step ${automator.step})" +
+                        rowFailureDetail(),
+                )
+            }
+            try {
+                Thread.sleep(minOf(remaining, ENGINEER_MODE_POLL_INTERVAL_MS))
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw BootstrapFailure(
+                    "interrupted while driving the engineering mode",
+                    interrupted,
+                )
+            }
         }
     }
 
@@ -345,10 +370,10 @@ private object Bootstrap {
 
     /**
      * Waits for the script's status. A missing [ROW_STARTED_PATH] means the page did not run the
-     * script at all; a missing [ROW_STATUS_PATH] means it started but did not finish. The failure
-     * always carries the page text and, once the script ran, the tail of [ROW_LOG_PATH].
+     * script at all; a missing [ROW_STATUS_PATH] means it started but did not finish. Every failure
+     * carries the tail of [ROW_LOG_PATH].
      */
-    private fun awaitRowResult(submitted: SubmitResult) {
+    private fun awaitRowResult() {
         val started = File(ROW_STARTED_PATH)
         val status = File(ROW_STATUS_PATH)
         val deadline = System.currentTimeMillis() + ENGINEER_MODE_COMMAND_TIMEOUT_MS
@@ -359,14 +384,14 @@ private object Bootstrap {
                 if (parsed == null) {
                     throw BootstrapFailure(
                         "$ROW_STATUS_PATH does not contain rc= and present=: ${text.trim()}" +
-                            rowFailureDetail(submitted),
+                            rowFailureDetail(),
                     )
                 }
                 if (parsed.rc != 0 || !parsed.present) {
                     throw BootstrapFailure(
                         "the row command finished with rc=${parsed.rc} " +
                             "present=${if (parsed.present) "yes" else "no"}: ${text.trim()}" +
-                            rowFailureDetail(submitted),
+                            rowFailureDetail(),
                     )
                 }
                 Log.i(TAG, "row command finished: ${text.trim()}")
@@ -378,13 +403,13 @@ private object Bootstrap {
                     throw BootstrapFailure(
                         "the Adb shell page did not run \"$ROW_SCRIPT_COMMAND\": " +
                             "$ROW_STARTED_PATH never appeared" +
-                            pageDetail(submitted),
+                            rowFailureDetail(),
                     )
                 }
                 throw BootstrapFailure(
                     "\"$ROW_SCRIPT_COMMAND\" started but did not write $ROW_STATUS_PATH within " +
                         "$ENGINEER_MODE_COMMAND_TIMEOUT_MS ms" +
-                        rowFailureDetail(submitted),
+                        rowFailureDetail(),
                 )
             }
             try {
@@ -416,11 +441,7 @@ private object Bootstrap {
         throw BootstrapFailure("could not read ${file.path}: ${failure.describe()}", failure)
     }
 
-    private fun pageDetail(submitted: SubmitResult): String =
-        "\npage result:\n${submitted.pageText.ifBlank { "(empty)" }}"
-
-    private fun rowFailureDetail(submitted: SubmitResult): String =
-        "${pageDetail(submitted)}\n$ROW_LOG_PATH tail:\n${logTail()}"
+    private fun rowFailureDetail(): String = "\n$ROW_LOG_PATH tail:\n${logTail()}"
 
     private fun logTail(): String {
         val log = File(ROW_LOG_PATH)

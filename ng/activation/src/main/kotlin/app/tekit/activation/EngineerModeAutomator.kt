@@ -15,7 +15,7 @@ enum class Step {
  * `OPENING -> DEBUG_LOG -> ADB_SHELL -> COMMAND -> DONE/FAILED`.
  *
  * The caller opens the engineering-mode activity, polls [tick] at its own interval and applies its
- * own deadline. Lookups and actions live in [EngineerModeNodes], shared with [EngineerModeSession].
+ * own deadline. Lookups and actions live in [EngineerModeNodes].
  * A click or tap returning true is not evidence that the page changed: every step re-reads the tree
  * and corrects a transition that did not happen.
  */

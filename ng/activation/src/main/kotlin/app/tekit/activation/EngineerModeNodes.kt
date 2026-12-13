@@ -1,9 +1,9 @@
 package app.tekit.activation
 
 /**
- * Node lookups and actions shared by [EngineerModeAutomator] and [EngineerModeSession].
+ * Node lookups and actions for [EngineerModeAutomator].
  *
- * The vendor tree is found by resource id, so both adapters must report view ids. Two lookups need
+ * The vendor tree is found by resource id, so the automator must report view ids. Two lookups need
  * fixed text: the tab container has no id (class ends with `ActionBar$Tab`, the label is a child),
  * and `id/linearLayout` is shared by every row (`Adb shell` is its `id/text_layout` child). A click
  * or tap returning true is not evidence that the page changed; callers re-read the tree.
@@ -17,9 +17,6 @@ internal object EngineerModeNodes {
 
     /** Label of `id/start_btn1` while no command runs. */
     const val IDLE_LABEL = "START"
-
-    /** Button that resets a page whose `id/start_btn1` is stuck on `END`. */
-    const val CLEAR_DATA_LABEL = "CLEAR DATA"
 
     /** Bounded breadth-first walk; shared parent links and deep lists must not hang the caller. */
     fun all(window: UiNode): List<UiNode> = sequence {
@@ -60,21 +57,6 @@ internal object EngineerModeNodes {
     fun findField(all: List<UiNode>): UiNode? = byId(all, ":id/adb_shell_cmd1")
 
     fun findButton(all: List<UiNode>): UiNode? = byId(all, ":id/start_btn1")
-
-    /**
-     * `CLEAR DATA` has no resource id on the observed build. The clickable node is preferred because
-     * the label may sit on a child of the button.
-     */
-    fun findClearData(all: List<UiNode>): UiNode? {
-        val candidates = all.filter { node ->
-            node.text.matchesLabel(CLEAR_DATA_LABEL) ||
-                node.contentDescription.matchesLabel(CLEAR_DATA_LABEL)
-        }
-        return candidates.firstOrNull { it.clickable } ?: candidates.firstOrNull()
-    }
-
-    private fun String?.matchesLabel(label: String): Boolean =
-        this?.trim()?.equals(label, ignoreCase = true) == true
 
     fun running(button: UiNode?): Boolean = button?.text == RUNNING_LABEL
 

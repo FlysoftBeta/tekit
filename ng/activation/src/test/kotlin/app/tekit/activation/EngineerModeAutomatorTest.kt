@@ -192,19 +192,31 @@ class EngineerModeAutomatorTest {
     }
 
     @Test
-    fun endsARunningCommandBeforeEnteringTheCommand() {
+    fun endsTheRunningEndCommandThroughTheStateMachineBeforeSubmitting() {
         val source = FakeWindowSource()
         val automator = EngineerModeAutomator(source, "sh boot")
         val (root, button) = togglingCommandPage("END")
         source.root = root
 
+        // The page is already open; nothing has been clicked or typed yet.
         assertEquals(Step.ADB_SHELL, automator.tick())
+        assertEquals("END", button.text)
+        assertNull(root.child(0)?.text)
+
+        // END is clicked once to finish the previous command; the text is not entered yet.
         assertEquals(Step.ADB_SHELL, automator.tick())
         assertEquals("START", button.text)
         assertNull(root.child(0)?.text)
 
+        // START is now idle, so the text is entered and the command step is next.
         assertEquals(Step.COMMAND, automator.tick())
         assertEquals("sh boot", root.child(0)?.text)
+
+        // The one submit click starts the command and Home leaves the page.
+        assertEquals(Step.DONE, automator.tick())
+        assertEquals("END", button.text)
+        assertTrue(source.homePressed)
+        assertEquals(Step.DONE, automator.tick())
     }
 
     @Test

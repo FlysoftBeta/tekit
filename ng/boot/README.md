@@ -107,10 +107,10 @@ helper therefore writes `/sdcard/tekit/row.sh` on the device and submits only
 | `row.status` | `rc=<exit code>` and `present=<yes or no>`, written last even when the row command failed |
 
 The helper requires `rc=0` and `present=yes`. A missing `row.started` means the page did not run the
-script; a missing `row.status` means it started but did not finish. Both failures carry the page
-text, and a run that started also carries the tail of `row.log`. The page leaves `start_btn1` on
-`END` after a command, so the helper presses `CLEAR DATA` before submitting and fails when the button
-still does not read `START`; it never waits for the button.
+script; a missing `row.status` means it started but did not finish. A failure carries the tail of
+`row.log`. The engineering-mode page is only a launcher: an `END` button is clicked once to finish
+the running command, then the helper enters the short command, clicks the button once, presses Home
+and waits for `/sdcard/tekit/row.status`, never for the page.
 
 ### appConfig pass-through
 

@@ -67,7 +67,7 @@ rewriter -> okhttp (api), protocol
 | [`protocol`](../protocol/build.gradle.kts) | `app.tekit.protocol` | Pure JVM: `Endpoints`, `Methods`, strict DTOs, frames, error vocabulary, handler dispatch |
 | [`hidden-api`](../hidden-api/build.gradle.kts) | `android.*` | Compile-only stubs of `ServiceManager`, `IActivityManager`, `IActivityTaskManager`, `IContentProvider`, package installer/manager interfaces, `IWindowManager`, `UiAutomation`, `SystemProperties` |
 | [`bridge`](../bridge/build.gradle.kts) | `app.tekit.bridge` | The two AIDL interfaces |
-| [`activation`](../activation/build.gradle.kts) | `app.tekit.activation` | Pure-Kotlin UI tree model, `EngineerModeAutomator`, `EngineerModeSession` and the accessibility/`UiAutomation` adapters |
+| [`activation`](../activation/build.gradle.kts) | `app.tekit.activation` | Pure-Kotlin UI tree model, `EngineerModeAutomator` and the accessibility/`UiAutomation` adapters |
 | [`daemon`](../daemon/build.gradle.kts) | `app.tekit.daemon` | Runtime, lifecycle, bridge, system primitives, MDM catalogue, Ensure, install, update, teardown, log pipes |
 | [`adb`](../adb/build.gradle.kts) | `app.tekit.adb` | `BootstrapMain`, APK metadata, self-row command, shell-owned installer/settings/AppOps, `am` runner |
 | [`app`](../app/build.gradle.kts) | `app.tekit` | Compose UI, product runtime, state, daemon client, activation controller, bridge provider, dock, logs |
@@ -163,7 +163,9 @@ Daemon activation ([`ActivationController`](../app/src/main/kotlin/app/tekit/Act
 2. With no daemon, the accessibility service covers the screen with a white overlay, opens
    `com.sprd.engineermode/.EngineerModeActivity`, and drives `DEBUG&LOG -> Adb shell`.
 3. It writes `/sdcard/tekit/daemon.sh` with the `CLASSPATH`/`app_process` launch line and enters
-   `/system/bin/sh /sdcard/tekit/daemon.sh`, presses START, then Home.
+   `/system/bin/sh /sdcard/tekit/daemon.sh`; the automator clicks an `END` button once to end a
+   running command, enters the text, clicks `start_btn1` once and presses Home. The engineering-mode
+   page is only a launcher, not a result channel.
 4. A daemon attach while the bridge runs is the success signal. Ten taps on the overlay and the
    system's interrupt path are the manual escape. The run times out after 60 s.
 5. After the handshake, the App removes the vendor engineering-mode task from recents.
