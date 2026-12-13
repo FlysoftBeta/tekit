@@ -3,7 +3,7 @@
 // Private Boot Network status API. The device App pins the rewriter
 // certificate and reads the status document to prove that it reaches the boot
 // host. The path prefix and the body are a frozen contract mirrored in the
-// protocol module; the device compares the body byte for byte.
+// protocol module; the device decodes the fixed JSON and checks every field.
 //
 // The handler is separate from the mock/upstream handler: a request here never
 // matches a mock route and is never forwarded.

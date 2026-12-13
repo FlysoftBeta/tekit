@@ -40,8 +40,9 @@ internal enum class BootNetworkState {
  * Reads the boot host's private status over TLS, pinning the combined rewriter certificate.
  *
  * The VPN excludes the App's own sockets, so this probe reaches the physical network even while
- * tekit's VPN runs. A pin failure means the peer is not the boot host; a missing certificate or an
- * unreadable answer stays [BootNetworkState.Uncertain] instead of claiming either outcome.
+ * tekit's VPN runs. An unreachable host is [BootNetworkState.Disconnected]; a missing certificate,
+ * a pin failure or an unreadable answer stays [BootNetworkState.Uncertain] instead of claiming
+ * either outcome.
  */
 internal class BootNetworkProbe(
     private val pem: String = VpnBuildConfig.DEFAULT_REWRITER_PEM,
@@ -58,6 +59,7 @@ internal class BootNetworkProbe(
                 readTimeout = TIMEOUT_MS
                 requestMethod = "GET"
                 useCaches = false
+                instanceFollowRedirects = false
                 setRequestProperty("Connection", "close")
             }
         } catch (failure: IOException) {
@@ -81,8 +83,8 @@ internal class BootNetworkProbe(
         } catch (failure: SocketTimeoutException) {
             BootNetworkState.Disconnected
         } catch (failure: SSLException) {
-            // The pinned certificate was not presented: this is not the boot host.
-            BootNetworkState.Disconnected
+            // The peer answered but did not prove the pinned boot-host identity.
+            BootNetworkState.Uncertain
         } catch (failure: SerializationException) {
             BootNetworkState.Uncertain
         } catch (failure: IOException) {
