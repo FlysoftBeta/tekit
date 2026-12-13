@@ -25,6 +25,13 @@
     <string name="dock_time_yesterday">昨天</string>
     <string name="dock_time_days">%d 天前</string>
 
+    <string name="system_local_admin">本地管理员</string>
+    <string name="system_local_admin_summary">无需联网验证即可登录本地管理员；登录一次或 5 分钟后恢复正常</string>
+    <string name="system_local_admin_vpn_off">需要 VPN：请先开启 VPN，否则本地管理员登录无法被本地拦截</string>
+    <string name="system_local_admin_needs_daemon">需要 daemon：本地管理员登录必须由 uid 1000 通过 am start -W 打开</string>
+    <string name="system_local_admin_started">已打开本地管理员登录，5 分钟内有效</string>
+    <string name="system_local_admin_failed">无法打开本地管理员登录：%1$s</string>
+
     <string name="go_back">返回</string>
     <string name="cancel">取消</string>
     <string name="dialog_ok">确定</string>

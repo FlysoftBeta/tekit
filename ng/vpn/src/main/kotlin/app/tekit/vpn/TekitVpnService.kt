@@ -117,7 +117,8 @@ class TekitVpnService : VpnService() {
                 throw IllegalStateException("could not install the mihomo dashboard assets", error)
             }
             val policy: () -> RewriterPolicy = {
-                VpnStateSource.current()?.toPolicy() ?: RewriterPolicy()
+                (VpnStateSource.current()?.toPolicy() ?: RewriterPolicy())
+                    .copy(localAdmin = LocalAdminController.active.value)
             }
             val rules = Rules.create(policy, AndroidMockAssets(this))
             val server = RewriterServer(
@@ -274,6 +275,7 @@ class TekitVpnService : VpnService() {
     }
 
     private fun tearDown(failure: VpnState.Failed? = null) {
+        LocalAdminController.onCheckServed()
         if (coreOverrides != null) {
             coreOverrides = null
             try {

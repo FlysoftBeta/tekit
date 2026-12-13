@@ -8,8 +8,8 @@ import app.tekit.vpn.VpnConfig
  * The immutable VPN snapshot for [state] and the packages whose install the daemon may still be
  * running. The App publishes it; the VPN never reads App files.
  *
- * The App does not own the local-admin window, so [VpnConfig.localAdmin] stays off and the rewriter
- * server's own window applies.
+ * The local-admin window belongs to the VPN service ([app.tekit.vpn.LocalAdminController]), so
+ * [VpnConfig.localAdmin] stays off here.
  */
 internal fun vpnConfigOf(state: AppState, pendingInstalls: Set<String>): VpnConfig {
     val config = state.config

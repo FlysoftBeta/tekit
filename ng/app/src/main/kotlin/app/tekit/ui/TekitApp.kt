@@ -276,6 +276,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                                 onTeardown = ui::teardown,
                                 onStopDaemon = ui::stopDaemon,
                                 onLogCollect = { detailName = Detail.Logs.name },
+                                onLocalAdmin = { ui.startLocalAdmin(vpnState is VpnState.Running) },
                                 logItemCount = logs.items.size,
                                 logsCollecting = logs.collecting,
                             )

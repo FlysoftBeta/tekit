@@ -24,10 +24,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.tekit.DensityPercent
 import app.tekit.ProductRuntime
+import app.tekit.R
 import app.tekit.protocol.TeardownStep
 import app.tekit.state.AppConfig
 
@@ -46,6 +48,7 @@ internal fun SystemScreen(
     onTeardown: () -> Unit,
     onStopDaemon: () -> Unit,
     onLogCollect: () -> Unit,
+    onLocalAdmin: () -> Unit,
     logItemCount: Int,
     logsCollecting: Boolean,
 ) {
@@ -107,6 +110,12 @@ internal fun SystemScreen(
                             },
                         )
                     },
+                )
+                SettingRow(
+                    title = stringResource(R.string.system_local_admin),
+                    supporting = stringResource(R.string.system_local_admin_summary),
+                    onClick = onLocalAdmin,
+                    trailing = { Text("›") },
                 )
             }
         }

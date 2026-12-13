@@ -28,6 +28,7 @@ import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.StartActivityParams
 import app.tekit.protocol.TeardownParams
 import app.tekit.protocol.TeardownResult
 import app.tekit.protocol.TeardownStep
@@ -571,6 +572,16 @@ class ProductRuntime(
      * call and never caches it.
      */
     suspend fun iflyLogin(): IflyLoginState = daemonCall(Methods.IflyLogin, Unit)
+
+    /**
+     * Opens [component] through the daemon, which starts it as uid 1000 with `am start -W`. A
+     * process without an ActivityManager ProcessRecord cannot start an activity itself.
+     *
+     * A missing daemon or a daemon without `system.startActivity` becomes [NEEDS_DAEMON].
+     */
+    suspend fun startOemActivity(component: String) {
+        daemonCall(Methods.SystemStartActivity, StartActivityParams(component))
+    }
 
     /**
      * Fetches the OEM application list, uploads its gzip payload for `mdm.appListPlan` and returns
