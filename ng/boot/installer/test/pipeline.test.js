@@ -12,6 +12,9 @@ const {
     PHASE_NAMES,
     REMOTE_APP_CONFIG,
     REMOTE_APK,
+    REMOTE_ROW_CHECK,
+    REMOTE_ROW_LOG,
+    REMOTE_ROW_STATUS,
     InstallerError,
     bootstrapArgs,
     runInstaller,
@@ -60,8 +63,9 @@ function createFakeAdb(options = {}) {
         install: options.install ?? 'ok',
         deviceOutput: options.deviceOutput ??
             'List of devices attached\nSER1\tdevice product:foo model:Pixel\n',
+        row: options.row ?? null,
     };
-    const calls = { devices: [], shell: [], push: [], exec: [], serials: [] };
+    const calls = { devices: [], shell: [], push: [], pull: [], exec: [], serials: [] };
 
     const adb = {
         calls,
@@ -132,6 +136,16 @@ function createFakeAdb(options = {}) {
             calls.push.push({ src, dst, timeoutMs, content });
             return ok();
         },
+        pull(remote, local, timeoutMs) {
+            calls.pull.push({ remote, local, timeoutMs });
+            const content = state.row === null ? undefined : state.row[path.basename(remote)];
+            if (content === undefined) {
+                return failure({ stderr: `adb: error: failed to stat remote object '${remote}'` });
+            }
+            fs.mkdirSync(path.dirname(local), { recursive: true });
+            fs.writeFileSync(local, content);
+            return ok();
+        },
         exec(args, timeoutMs) {
             calls.exec.push({ args, timeoutMs, serial: state.serial });
             return ok({ stdout: state.deviceOutput });
@@ -196,6 +210,7 @@ test('runs all phases and passes the appConfig file with --app-config', async (t
     assert.equal(summary.appConfigRemote, REMOTE_APP_CONFIG);
     assert.equal(summary.daemonPid, 4242);
     assert.equal(summary.apk, apk);
+    assert.equal(adb.calls.pull.length, 0, 'a successful run pulls no row files');
 });
 
 test('does not create or pass an appConfig file when the config omits it', async (t) => {
@@ -294,7 +309,12 @@ test('fails at daemon and writes the diagnostics scene', async (t) => {
 
 test('fails at bootstrap, still cleans up and records the helper output', async (t) => {
     const { apk, outDir } = fixture(t);
-    const adb = createFakeAdb({ bootstrap: 'fail' });
+    const row = {
+        'row.status': 'rc=1 present=no\n',
+        'row.log': 'Error: the row command failed\n',
+        'row-check.log': 'No result found.\n',
+    };
+    const adb = createFakeAdb({ bootstrap: 'fail', row });
     const config = { apk, serial: 'SER1', appConfig: { x: 1 }, timeouts: TIMEOUTS };
 
     await assert.rejects(
@@ -308,6 +328,13 @@ test('fails at bootstrap, still cleans up and records the helper output', async 
     const bootstrapLog = fs.readFileSync(path.join(outDir, 'bootstrap.log'), 'utf8');
     assert.match(bootstrapLog, /bootstrap exploded/);
     assert.match(bootstrapLog, /--app-config/);
+    assert.deepEqual(
+        adb.calls.pull.map((call) => call.remote),
+        [REMOTE_ROW_STATUS, REMOTE_ROW_LOG, REMOTE_ROW_CHECK],
+    );
+    for (const [name, content] of Object.entries(row)) {
+        assert.equal(fs.readFileSync(path.join(outDir, name), 'utf8'), content, name);
+    }
     const summary = summaryOf(outDir);
     assert.equal(summary.phases.find((phase) => phase.name === 'install').status, 'skipped');
     const removals = adb.calls.shell
@@ -315,6 +342,9 @@ test('fails at bootstrap, still cleans up and records the helper output', async 
         .map((call) => call.args[2]);
     assert.ok(removals.includes(REMOTE_APK));
     assert.ok(removals.includes(REMOTE_APP_CONFIG));
+    assert.equal(removals.includes(REMOTE_ROW_STATUS), false, 'row files are not deleted');
+    assert.equal(removals.includes(REMOTE_ROW_LOG), false, 'row files are not deleted');
+    assert.equal(removals.includes(REMOTE_ROW_CHECK), false, 'row files are not deleted');
 });
 
 test('refuses more than one online device without a serial', async (t) => {

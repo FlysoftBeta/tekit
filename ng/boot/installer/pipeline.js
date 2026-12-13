@@ -20,6 +20,11 @@ const BOOTSTRAP_NICE_NAME = 'tekit-adb';
 const DAEMON_NAME = 'tekit-daemon';
 const REMOTE_APK = '/data/local/tmp/tekit-install.apk';
 const REMOTE_APP_CONFIG = '/data/local/tmp/tekit-installer-app-config.json';
+// The engineering-mode row channel is the one bootstrap path that must be on /sdcard.
+const REMOTE_ROW_STATUS = '/sdcard/tekit/row.status';
+const REMOTE_ROW_LOG = '/sdcard/tekit/row.log';
+const REMOTE_ROW_CHECK = '/sdcard/tekit/row-check.log';
+const ROW_SCENE_FILES = [REMOTE_ROW_STATUS, REMOTE_ROW_LOG, REMOTE_ROW_CHECK];
 const PHASE_NAMES = Object.freeze([
     'device',
     'unlock',
@@ -45,7 +50,8 @@ const NEXT_STEPS = {
         'unlocked user.',
     push: 'Check the USB connection and free space in /data/local/tmp, then rerun.',
     bootstrap: 'Watch the device screen while rerunning: com.sprd.engineermode must open and reach ' +
-        'the Adb shell page. Read bootstrap.log and the tekit-adb lines in logcat.txt.',
+        'the Adb shell page. Read bootstrap.log, row.status/row.log and the tekit-adb lines in ' +
+        'logcat.txt.',
     install: 'The helper exited 0 but app.tekit is not installed. Read package.txt, check the ' +
         'install whitelist and the PackageManager lines in logcat.txt, then rerun.',
     daemon: 'The App is installed but tekit-daemon did not start. Open the App once so it activates ' +
@@ -753,6 +759,41 @@ function logcatSnapshot(run) {
     return `# logcat (last ${MAX_LOGCAT_LINES} lines)\n${tail.join('\n')}\n`;
 }
 
+/**
+ * Pulls one device-side row file into the scene under its own name. A missing file is normal when
+ * the helper failed before the page ran; adb reports it and the note is written instead.
+ */
+function pullRowFile(run, remote, options) {
+    const name = path.basename(remote);
+    const adb = run.adb ?? run.rootAdb;
+    if (adb === null || adb === undefined) {
+        writeSceneFile(run.outDir, name, `(adb was not resolved; ${remote} not pulled)\n`, options.log);
+        return;
+    }
+    let result;
+    try {
+        result = adb.pull(remote, path.join(run.outDir, name), QUICK_TIMEOUT_MS);
+    } catch (error) {
+        writeSceneFile(run.outDir, name, `(cannot pull ${remote}: ${error.message})\n`, options.log);
+        return;
+    }
+    if (!result.ok) {
+        writeSceneFile(
+            run.outDir,
+            name,
+            `(cannot pull ${remote})\n${describeResult(result)}\n`,
+            options.log,
+        );
+    }
+}
+
+function rowSnapshot(run, options) {
+    ensureDirectory(run.outDir);
+    for (const remote of ROW_SCENE_FILES) {
+        pullRowFile(run, remote, options);
+    }
+}
+
 function failureReadme(run, message) {
     const failed = run.failedPhase ?? 'setup';
     return [
@@ -770,6 +811,7 @@ function failureReadme(run, message) {
         '- package.txt: pm path / dumpsys package app.tekit',
         '- logcat.txt: tekit-adb, tekit-daemon, AndroidRuntime, ActivityManager and PackageManager',
         '- bootstrap.log: the helper command with its exit status, stdout and stderr',
+        '- row.status, row.log, row-check.log: the row channel from /sdcard/tekit',
         '',
     ].join('\n');
 }
@@ -791,6 +833,8 @@ function writeFailureScene(run, options) {
         run.bootstrapLog ?? '# the bootstrap phase did not run\n',
         options.log,
     );
+    // Row files are not part of cleanupPushed, so they are still on the device here.
+    rowSnapshot(run, options);
     writeSceneFile(run.outDir, 'README.txt', failureReadme(run, run.error ?? ''), options.log);
 }
 
@@ -859,6 +903,9 @@ module.exports = {
     PHASE_NAMES,
     REMOTE_APP_CONFIG,
     REMOTE_APK,
+    REMOTE_ROW_CHECK,
+    REMOTE_ROW_LOG,
+    REMOTE_ROW_STATUS,
     InstallerError,
     InstallerFailure,
     appConfigText,

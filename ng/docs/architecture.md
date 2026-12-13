@@ -42,11 +42,13 @@ The daemon has no boot service and no root. There is no `tekrootd`, `tekfiled`,
 `/data/local/tmp/tekit` deployment directory with `deploy.json`, `token`, `update.json` or
 `staging/current/previous/incoming`.
 
-`tekit-adb` reads the pushed APK metadata with the shell `PackageManager`, drives the vendor
-engineering mode to write tekit's self `APP_INFO` row as uid 1000, then installs the App with a
-shell-owned PackageInstaller session, writes the install whitelist, allows `android:activate_vpn`,
-enables the accessibility service and starts the App with the opaque installer appConfig extra. It
-never opens the OEM provider itself and never starts the daemon. See [bootstrap.md](bootstrap.md).
+`tekit-adb` reads the pushed APK metadata with the shell `PackageManager`, writes the row script to
+`/sdcard/tekit/row.sh`, drives the vendor engineering mode to submit
+`/system/bin/sh /sdcard/tekit/row.sh` as uid 1000 and waits for `/sdcard/tekit/row.status`, then
+installs the App with a shell-owned PackageInstaller session, writes the install whitelist, allows
+`android:activate_vpn`, enables the accessibility service and starts the App with the opaque
+installer appConfig extra. It never opens the OEM provider itself and never starts the daemon. See
+[bootstrap.md](bootstrap.md).
 
 ## Module graph
 
@@ -160,8 +162,8 @@ Daemon activation ([`ActivationController`](../app/src/main/kotlin/app/tekit/Act
    `DaemonRegistry`; no accessibility window is opened.
 2. With no daemon, the accessibility service covers the screen with a white overlay, opens
    `com.sprd.engineermode/.EngineerModeActivity`, and drives `DEBUG&LOG -> Adb shell`.
-3. It enters `CLASSPATH='<sourceDir>' /system/bin/app_process /system/bin
-   --nice-name=tekit-daemon app.tekit.daemon.DaemonMain boot`, presses START, then Home.
+3. It writes `/sdcard/tekit/daemon.sh` with the `CLASSPATH`/`app_process` launch line and enters
+   `/system/bin/sh /sdcard/tekit/daemon.sh`, presses START, then Home.
 4. A daemon attach while the bridge runs is the success signal. Ten taps on the overlay and the
    system's interrupt path are the manual escape. The run times out after 60 s.
 5. After the handshake, the App removes the vendor engineering-mode task from recents.

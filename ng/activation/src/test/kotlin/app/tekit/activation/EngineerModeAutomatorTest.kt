@@ -156,13 +156,13 @@ class EngineerModeAutomatorTest {
     @Test
     fun usesTheCommandPageWhenItIsAlreadyVisible() {
         val source = FakeWindowSource()
-        val automator = EngineerModeAutomator(source, "sh /data/local/tmp/tekit/start")
+        val automator = EngineerModeAutomator(source, "/system/bin/sh /sdcard/tekit/row.sh")
         val root = commandPage()
         source.root = root
 
         assertEquals(Step.ADB_SHELL, automator.tick())
         assertEquals(Step.COMMAND, automator.tick())
-        assertEquals("sh /data/local/tmp/tekit/start", root.child(0)?.text)
+        assertEquals("/system/bin/sh /sdcard/tekit/row.sh", root.child(0)?.text)
     }
 
     @Test

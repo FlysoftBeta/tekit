@@ -65,21 +65,21 @@ class EngineerModeSessionTest {
 
     /**
      * Rebuilds the window from [page] on every read, so a click changes what the next read sees.
-     * A started command stays `END` for [finishAfterReads] reads, then reports output.
+     * [running] keeps `start_btn1` on `END` the way the observed page does; only `CLEAR DATA`
+     * resets it when [clearResets] is true.
      */
     private class FakeSource : WindowSource {
         var page = Page.TABS
         var reportIds = true
         var running = false
-        var finishAfterReads: Int? = 1
+        var clearPresent = true
+        var clearUsesDescription = false
+        var clearResets = true
+        var acceptText = true
         var homeResult = true
         var homePressed = false
         var fieldText: String? = null
-        var sawRunningPage = false
         val events = mutableListOf<String>()
-        private var output: String? = null
-        private var armed = false
-        private var runningReads = 0
 
         override fun window(): UiNode = when (page) {
             Page.HOME -> FakeNode(text = "Home")
@@ -129,8 +129,6 @@ class EngineerModeSessionTest {
         }
 
         private fun commandPage(): FakeNode {
-            if (running) sawRunningPage = true
-            finishRun()
             val root = FakeNode()
             root.add(
                 FakeNode(
@@ -139,9 +137,13 @@ class EngineerModeSessionTest {
                     viewId = id("adb_shell_cmd1"),
                     onSetText = { node, value ->
                         events += "text"
-                        fieldText = value
-                        node.text = value
-                        true
+                        if (!acceptText) {
+                            false
+                        } else {
+                            fieldText = value
+                            node.text = value
+                            true
+                        }
                     },
                 ),
             )
@@ -150,35 +152,27 @@ class EngineerModeSessionTest {
                     text = if (running) "END" else "START",
                     viewId = id("start_btn1"),
                     clickable = true,
-                    onClick = ::toggle,
+                    onClick = {
+                        events += if (running) "end" else "start"
+                        running = true
+                    },
                 ),
             )
-            output?.let { root.add(FakeNode(text = it)) }
-            return root
-        }
-
-        private fun finishRun() {
-            if (!running || !armed) return
-            val finish = finishAfterReads ?: return
-            runningReads++
-            if (runningReads < finish) return
-            running = false
-            armed = false
-            output = "result of the command"
-        }
-
-        private fun toggle() {
-            if (running) {
-                events += "end"
-                running = false
-                armed = false
-                runningReads = 0
-                return
+            if (clearPresent) {
+                root.add(
+                    FakeNode(
+                        text = if (clearUsesDescription) null else "CLEAR DATA",
+                        contentDescription = if (clearUsesDescription) "CLEAR DATA" else null,
+                        clickable = true,
+                        onClick = {
+                            events += "clear"
+                            if (clearResets) running = false
+                        },
+                    ),
+                )
             }
-            events += "start"
-            running = true
-            armed = true
-            runningReads = 0
+            root.add(FakeNode(text = "Command result:"))
+            return root
         }
 
         private companion object {
@@ -206,53 +200,97 @@ class EngineerModeSessionTest {
     }
 
     @Test
-    fun runsOneCommandAndCapturesTheOutput() {
-        val source = FakeSource().apply {
-            page = Page.COMMAND
-            finishAfterReads = 2
-        }
+    fun submitsTheShortScriptCommandAndReturnsThePageText() {
+        val source = FakeSource().apply { page = Page.COMMAND }
         val session = EngineerModeSession(source)
 
-        val result = session.run("sh /data/local/tmp/tekit/start")
+        val result = session.submit("/system/bin/sh /sdcard/tekit/row.sh")
 
-        assertTrue(result.completed)
+        assertTrue(result.submitted)
         assertNull(result.failure)
-        assertEquals("sh /data/local/tmp/tekit/start", result.command)
-        assertEquals("sh /data/local/tmp/tekit/start", source.fieldText)
+        assertEquals("/system/bin/sh /sdcard/tekit/row.sh", result.command)
+        assertEquals("/system/bin/sh /sdcard/tekit/row.sh", source.fieldText)
         assertEquals(listOf("text", "start"), source.events)
-        assertTrue(source.sawRunningPage)
-        assertTrue(result.output.contains("result of the command"))
+        assertTrue(result.pageText.contains("Command result:"))
         assertFalse(source.homePressed)
     }
 
     @Test
-    fun endsARunningCommandBeforeEnteringTheNextOne() {
+    fun resetsAnEndPageWithClearDataBeforeSubmitting() {
         val source = FakeSource().apply {
             page = Page.COMMAND
             running = true
         }
         val session = EngineerModeSession(source)
 
-        val result = session.run("sh boot")
+        val result = session.submit("/system/bin/sh /sdcard/tekit/row.sh")
 
-        assertTrue(result.completed)
-        assertEquals("sh boot", source.fieldText)
-        assertEquals(listOf("end", "text", "start"), source.events)
+        assertTrue(result.submitted)
+        assertEquals("/system/bin/sh /sdcard/tekit/row.sh", source.fieldText)
+        assertEquals(listOf("clear", "text", "start"), source.events)
     }
 
     @Test
-    fun reportsATimeoutWhenTheCommandStaysEnd() {
+    fun findsClearDataByContentDescription() {
         val source = FakeSource().apply {
             page = Page.COMMAND
-            finishAfterReads = null
+            running = true
+            clearUsesDescription = true
         }
-        val session = EngineerModeSession(source, timeoutMs = 150L)
+        val session = EngineerModeSession(source)
 
-        val result = session.run("sh boot")
+        assertTrue(session.submit("/system/bin/sh /sdcard/tekit/row.sh").submitted)
+        assertEquals(listOf("clear", "text", "start"), source.events)
+    }
 
-        assertFalse(result.completed)
+    @Test
+    fun failsWhenClearDataDoesNotReturnTheButtonToStart() {
+        val source = FakeSource().apply {
+            page = Page.COMMAND
+            running = true
+            clearResets = false
+        }
+        val session = EngineerModeSession(source)
+
+        val result = session.submit("/system/bin/sh /sdcard/tekit/row.sh")
+
+        assertFalse(result.submitted)
         assertNotNull(result.failure)
-        assertTrue(source.sawRunningPage)
+        assertTrue(result.failure.orEmpty().contains("CLEAR DATA"))
+        assertEquals(listOf("clear"), source.events)
+        assertNull(source.fieldText)
+    }
+
+    @Test
+    fun failsWhenTheEndPageHasNoClearDataButton() {
+        val source = FakeSource().apply {
+            page = Page.COMMAND
+            running = true
+            clearPresent = false
+        }
+        val session = EngineerModeSession(source)
+
+        val result = session.submit("/system/bin/sh /sdcard/tekit/row.sh")
+
+        assertFalse(result.submitted)
+        assertNotNull(result.failure)
+        assertTrue(result.failure.orEmpty().contains("CLEAR DATA"))
+        assertTrue(source.events.isEmpty())
+    }
+
+    @Test
+    fun failsWhenTheCommandTextCannotBeEntered() {
+        val source = FakeSource().apply {
+            page = Page.COMMAND
+            acceptText = false
+        }
+        val session = EngineerModeSession(source)
+
+        val result = session.submit("/system/bin/sh /sdcard/tekit/row.sh")
+
+        assertFalse(result.submitted)
+        assertTrue(result.failure.orEmpty().contains("text could not be entered"))
+        assertFalse(source.events.contains("start"))
     }
 
     @Test
@@ -267,15 +305,15 @@ class EngineerModeSessionTest {
     }
 
     @Test
-    fun failsTheCommandOnTheWrongPage() {
+    fun failsTheSubmissionOnTheWrongPage() {
         val source = FakeSource().apply { page = Page.HOME }
         val session = EngineerModeSession(source)
 
-        val result = session.run("sh boot")
+        val result = session.submit("/system/bin/sh /sdcard/tekit/row.sh")
 
-        assertFalse(result.completed)
+        assertFalse(result.submitted)
         assertNotNull(result.failure)
-        assertEquals("", result.output)
+        assertEquals("Home", result.pageText)
         assertTrue(source.events.isEmpty())
         assertFalse(source.homePressed)
     }
@@ -294,8 +332,8 @@ class EngineerModeSessionTest {
         assertFalse(source.homePressed)
         assertFalse(session.open())
         assertFalse(session.pressHome())
-        val result = session.run("sh boot")
-        assertFalse(result.completed)
+        val result = session.submit("/system/bin/sh /sdcard/tekit/row.sh")
+        assertFalse(result.submitted)
         assertNotNull(result.failure)
     }
 }

@@ -80,13 +80,34 @@ directory, and the first existing file wins.
 | `device` | Reads the APK size and SHA-256, resolves adb (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, `%LOCALAPPDATA%\Android\Sdk`, `PATH`), waits for exactly one online device or the configured serial, reads model/build/SDK/ABI | APK is a file; one device selected |
 | `unlock` | Polls `adb shell dumpsys user` | `RUNNING_UNLOCKED` within `unlockSec` |
 | `push` | Pushes the APK to `/data/local/tmp/tekit-install.apk`; with `appConfig`, also pushes its exact JSON text to `/data/local/tmp/tekit-installer-app-config.json` | Both pushes exit 0 |
-| `bootstrap` | Runs `app_process ... app.tekit.adb.BootstrapMain /data/local/tmp/tekit-install.apk [--app-config <path>]` | Helper exits 0 within `bootstrapSec` |
+| `bootstrap` | Runs `app_process ... app.tekit.adb.BootstrapMain /data/local/tmp/tekit-install.apk [--app-config <path>]`; the helper submits `/system/bin/sh /sdcard/tekit/row.sh` and waits for `/sdcard/tekit/row.status` | Helper exits 0 within `bootstrapSec` |
 | `install` | `pm path app.tekit`, then `dumpsys package app.tekit` | Package path and version are readable |
 | `daemon` | `pidof tekit-daemon`, then `dumpsys activity processes` | A daemon pid appears within `daemonSec` |
 | `done` | Records completion | All previous phases passed |
 
 On failure the remaining phases are recorded as `skipped`. The pushed APK and appConfig are removed
-from the device even when the bootstrap fails.
+from the device even when the bootstrap fails; the row files under `/sdcard/tekit` are kept and
+pulled into the diagnostics scene.
+
+### Device row channel
+
+The vendor `Adb shell` page is a command launcher, not a shell: it splits arguments on whitespace,
+does not expand variables, treats `;` literally and reports output in a `Command result:` area. The
+helper therefore writes `/sdcard/tekit/row.sh` on the device and submits only
+`/system/bin/sh /sdcard/tekit/row.sh`. The script writes:
+
+| File | Content |
+| --- | --- |
+| `row.started` | Written as soon as the script runs |
+| `row.log` | stdout and stderr of the row command |
+| `row-check.log` | The `content query` result used to decide between update and insert |
+| `row.status` | `rc=<exit code>` and `present=<yes or no>`, written last even when the row command failed |
+
+The helper requires `rc=0` and `present=yes`. A missing `row.started` means the page did not run the
+script; a missing `row.status` means it started but did not finish. Both failures carry the page
+text, and a run that started also carries the tail of `row.log`. The page leaves `start_btn1` on
+`END` after a command, so the helper presses `CLEAR DATA` before submitting and fails when the button
+still does not read `START`; it never waits for the button.
 
 ### appConfig pass-through
 
@@ -123,6 +144,7 @@ for a release). Use `--config` to point at another file; the diagnostics path it
 | `package.txt` | `pm path app.tekit` and the last 400 lines of `dumpsys package app.tekit` |
 | `logcat.txt` | Last 500 lines of `logcat -d -v threadtime` for `tekit-adb`, `tekit-daemon`, `AndroidRuntime`, `ActivityManager`, `PackageManager` |
 | `bootstrap.log` | The helper command, exit status, stdout and stderr; a note when the phase never ran |
+| `row.status`, `row.log`, `row-check.log` | The device row channel pulled from `/sdcard/tekit`; a note when a file could not be pulled |
 | `README.txt` | Failed phase, its message and the next step for that phase |
 
 Only a failed run writes the extra files; a successful run writes `summary.json`.

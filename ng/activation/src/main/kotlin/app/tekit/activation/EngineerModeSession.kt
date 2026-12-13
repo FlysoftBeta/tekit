@@ -2,25 +2,29 @@ package app.tekit.activation
 
 import java.util.concurrent.TimeUnit
 
-/** Outcome of one engineering-mode Adb shell command. */
-data class CommandResult(
+/** Outcome of one submission to the engineering-mode Adb shell page. */
+data class SubmitResult(
     val command: String,
-    /** Text and content descriptions of the page as it was read after the command. */
-    val output: String,
-    /** True only when the command was started and `id/start_btn1` returned to `START`. */
-    val completed: Boolean,
-    /** Why the command did not complete; null on success. */
+    /** Text and content descriptions of the page as it was read after the submission. */
+    val pageText: String,
+    /** True when the command was entered and the start button was pressed. */
+    val submitted: Boolean,
+    /** Why the command was not submitted; null on success. */
     val failure: String? = null,
 )
 
 /**
- * One Adb shell command on the vendor engineering-mode page.
+ * One submission to the vendor engineering-mode Adb shell page.
  *
  * [open] drives from any page to the command input (`DEBUG&LOG` tab, then the `Adb shell` row);
- * [run] ends a running command, enters the command text, starts it and waits for the button to
- * return to `START`; [CommandResult.output] is the page text read back afterwards. A page that
- * never appears or a command that never finishes is reported as `false`/`completed = false`, not
- * as an exception.
+ * [submit] resets a page whose button is stuck on `END` with `CLEAR DATA`, enters the command and
+ * presses the start button. It does not wait for the command: the page's `start_btn1` does not
+ * return to `START`, so completion is observed outside the UI (the bootstrap polls the files its
+ * script writes).
+ *
+ * The page is not a shell: it splits arguments on whitespace, does not expand `$VAR` and treats
+ * `;` literally. [submit] therefore only ever receives one short executable plus arguments, never a
+ * compound command. The page reports output in a `Command result:` area instead of returning it.
  *
  * The session never presses Home: leaving the page is the caller's decision, [pressHome] is
  * exposed for it, and [close] only drops the window source. All calls block and must run on the
@@ -53,44 +57,79 @@ class EngineerModeSession(
         }
     }
 
-    /** Runs [command] on the page [open] reached; does not press Home. */
-    fun run(command: String): CommandResult {
+    /**
+     * Submits [command] on the page [open] reached and returns without waiting for its result.
+     *
+     * An `END` button means the previous command never returned to `START`; `CLEAR DATA` resets the
+     * page. When that does not bring the button back to `START`, the submission fails instead of
+     * polling.
+     */
+    fun submit(command: String): SubmitResult {
         val source = windowSource
-            ?: return CommandResult(command, "", false, "the session is closed")
-        val deadline = deadline()
+            ?: return SubmitResult(command, "", false, "the session is closed")
         var page = commandPage(source)
-            ?: return CommandResult(
-                command,
-                "",
-                false,
-                "the Adb shell command page is not visible; call open() first",
-            )
-        if (EngineerModeNodes.running(page.button)) {
-            if (!EngineerModeNodes.activate(source, page.button)) {
-                return CommandResult(command, capture(source), false, "could not stop the running command")
-            }
-            page = awaitIdle(source, deadline)
-                ?: return CommandResult(command, capture(source), false, "the running command did not finish")
-        }
-        if (!EngineerModeNodes.setTextVerified(page.field, command)) {
-            return CommandResult(command, capture(source), false, "the command text could not be entered")
-        }
-        page = commandPage(source)
-            ?: return CommandResult(command, capture(source), false, "the Adb shell command page disappeared")
-        if (!EngineerModeNodes.activate(source, page.button)) {
-            return CommandResult(command, capture(source), false, "could not start the command")
-        }
-        // The page needs a frame to flip to END; reading START before that is not a finished command.
-        pause(deadline)
-        if (awaitIdle(source, deadline) == null) {
-            return CommandResult(
+            ?: return SubmitResult(
                 command,
                 capture(source),
                 false,
-                "the command did not finish within $timeoutMs ms",
+                "the Adb shell command page is not visible; call open() first",
+            )
+        var pressedClearData = false
+        if (EngineerModeNodes.running(page.button)) {
+            val window = source.window()
+                ?: return SubmitResult(command, "", false, "the Adb shell command page disappeared")
+            val clear = EngineerModeNodes.findClearData(EngineerModeNodes.all(window))
+            if (clear == null) {
+                return SubmitResult(
+                    command,
+                    capture(source),
+                    false,
+                    "start_btn1 is END and the page has no $CLEAR_DATA button; the previous " +
+                        "command never returned to START",
+                )
+            }
+            EngineerModeNodes.activate(source, clear)
+            pressedClearData = true
+            pauseOneFrame()
+            page = commandPage(source)
+                ?: return SubmitResult(
+                    command,
+                    capture(source),
+                    false,
+                    "the Adb shell command page disappeared after pressing $CLEAR_DATA",
+                )
+        }
+        if (!EngineerModeNodes.idle(page.button)) {
+            val reset = if (pressedClearData) " after $CLEAR_DATA" else ""
+            return SubmitResult(
+                command,
+                capture(source),
+                false,
+                "start_btn1 reads \"${page.button.text ?: "(no label)"}\" instead of " +
+                    "START$reset; the page cannot submit a command",
             )
         }
-        return CommandResult(command, capture(source), true)
+        if (!EngineerModeNodes.setTextVerified(page.field, command)) {
+            return SubmitResult(
+                command,
+                capture(source),
+                false,
+                "the command text could not be entered",
+            )
+        }
+        page = commandPage(source)
+            ?: return SubmitResult(
+                command,
+                capture(source),
+                false,
+                "the Adb shell command page disappeared",
+            )
+        if (!EngineerModeNodes.activate(source, page.button)) {
+            return SubmitResult(command, capture(source), false, "could not start the command")
+        }
+        // The page needs a frame to show the submitted command; the caller must not read it earlier.
+        pauseOneFrame()
+        return SubmitResult(command, capture(source), true)
     }
 
     /** Leaves the engineering-mode page; the session stays usable for another [open]. */
@@ -111,17 +150,7 @@ class EngineerModeSession(
         return CommandPage(field, button)
     }
 
-    /** Reads the page until the button reads `START` again. */
-    private fun awaitIdle(source: WindowSource, deadline: Long): CommandPage? {
-        while (true) {
-            val page = commandPage(source)
-            if (page != null && EngineerModeNodes.idle(page.button)) return page
-            if (expired(deadline)) return null
-            pause(deadline)
-        }
-    }
-
-    /** The command page has no output view id, so the whole page text is the output. */
+    /** The command page has no output view id, so the whole page text is its result area. */
     private fun capture(source: WindowSource): String {
         val window = source.window() ?: return ""
         return EngineerModeNodes.all(window)
@@ -148,8 +177,20 @@ class EngineerModeSession(
         }
     }
 
+    /** Lets the page apply one click before the tree is read again. */
+    private fun pauseOneFrame() {
+        try {
+            Thread.sleep(FRAME_MS)
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw IllegalStateException("interrupted while submitting an engineering-mode command", interrupted)
+        }
+    }
+
     private companion object {
         const val DEFAULT_TIMEOUT_MS = 60_000L
         const val POLL_MS = 200L
+        const val FRAME_MS = 50L
+        const val CLEAR_DATA = EngineerModeNodes.CLEAR_DATA_LABEL
     }
 }

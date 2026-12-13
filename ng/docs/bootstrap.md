@@ -6,6 +6,12 @@ writes tekit's self MDM row through the vendor engineering mode before installin
 helper starts the App with the `appConfig` intent extra; the App applies it only on a fresh install.
 Starting `tekit-daemon` is the App's job, not the bootstrap's.
 
+The vendor `Adb shell` page is a command launcher, not a shell: it splits arguments on whitespace,
+does not expand variables, treats `;` literally and shows the output in a `Command result:` area.
+The helper therefore writes a real shell script to `/sdcard/tekit/row.sh` and submits only
+`/system/bin/sh /sdcard/tekit/row.sh`; the script records its own result in
+`/sdcard/tekit/row.status`. The APK and the appConfig stay in `/data/local/tmp`.
+
 The host side is pure JavaScript ([`boot/README.md`](../boot/README.md)); the device side is the
 `adb` Gradle module ([`BootstrapMain`](../adb/src/main/kotlin/app/tekit/adb/BootstrapMain.kt)).
 
@@ -64,7 +70,7 @@ a fixed order:
 | `device` | Reads the APK size and SHA-256, resolves adb from `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `%LOCALAPPDATA%\Android\Sdk` or `PATH`, waits for exactly one online device or the configured serial, reads model/build/SDK/ABI | APK is a readable file; one device selected |
 | `unlock` | Polls `adb shell dumpsys user` | `RUNNING_UNLOCKED` within `unlockSec` |
 | `push` | Pushes the APK to `/data/local/tmp/tekit-install.apk`; with `appConfig`, also the config text to `/data/local/tmp/tekit-installer-app-config.json` | Pushes exit 0 |
-| `bootstrap` | Runs the helper with a timeout | Helper exits 0 within `bootstrapSec` |
+| `bootstrap` | Runs the helper with a timeout; it drives the page and waits for `/sdcard/tekit/row.status` | Helper exits 0 within `bootstrapSec` |
 | `install` | `pm path app.tekit`, then `dumpsys package app.tekit` | Package path and version are readable |
 | `daemon` | `pidof tekit-daemon`, then `dumpsys activity processes` | A pid appears within `daemonSec` |
 | `done` | Records completion | All previous phases passed |
@@ -115,6 +121,7 @@ scene:
 | `package.txt` | `pm path app.tekit` and the last 400 lines of `dumpsys package app.tekit` |
 | `logcat.txt` | Last 500 lines for `tekit-adb`, `tekit-daemon`, `AndroidRuntime`, `ActivityManager` and `PackageManager` |
 | `bootstrap.log` | The helper command, exit status, stdout and stderr; a note when the phase never ran |
+| `row.status`, `row.log`, `row-check.log` | The device-side row channel, pulled from `/sdcard/tekit` on failure; not part of the pushed APK/appConfig cleanup |
 | `README.txt` | Failed phase, its message and the next step for that phase |
 
 The failure message on stderr names the phase and the diagnostics directory.
@@ -133,16 +140,20 @@ order:
    ([`ApkMetadata`](../adb/src/main/kotlin/app/tekit/adb/ApkMetadata.kt)). A package other than
    `app.tekit` aborts before any row is written.
 3. `am start -W -n com.sprd.engineermode/.EngineerModeActivity` (10 s timeout).
-4. Connect `UiAutomation`, drive `DEBUG&LOG -> Adb shell`, and enter one command as uid 1000. The
-   command is built by
+4. Create `/sdcard/tekit`, delete `row.status`, `row.started`, `row.log` and `row-check.log` from
+   an earlier run, and write `/sdcard/tekit/row.sh`. The script runs the command built by
    [`SelfRowCommand`](../adb/src/main/kotlin/app/tekit/adb/SelfRowCommand.kt): a `content query`
    on `content://com.iflytek.mdmservice.provider.AppInfoProvider/policy`, then
    `content update ... --where "PACKAGE_NAME='app.tekit'"` or `content insert ... --bind ...`.
    Values are `appId=1922656`, `name=tekit`, `packageName=app.tekit`,
    `downloadUrl=https://api.changyan.com/tekit/apk/<md5>.apk`, `type=0`, `size`, `versionCode`,
-   `versionName`, `appSignature`, `md5`, `rating=5.0`. Home is pressed and `UiAutomation` is
-   disconnected on every path. `Error`, `Exception`, `SecurityException` or `Permission Denial` in
-   the page output aborts before anything is installed.
+   `versionName`, `appSignature`, `md5`, `rating=5.0`. Then connect `UiAutomation`, drive
+   `DEBUG&LOG -> Adb shell`, and submit exactly `/system/bin/sh /sdcard/tekit/row.sh`. When
+   `start_btn1` reads `END`, press `CLEAR DATA` and re-read the page; if the button still does not
+   read `START`, fail instead of waiting. Poll `/sdcard/tekit/row.started` and
+   `/sdcard/tekit/row.status` for up to 60 s. A present status must read `rc=0` and `present=yes`; a missing `row.started` means the page
+   never ran the script. A timeout or a failed status is reported with the page text and the tail of
+   `row.log`. Home is pressed and `UiAutomation` is disconnected on every path.
 5. Merge `app.tekit` into `Settings.Global.install_whitelist` (`;a;b;` form; existing entries kept)
    through the settings provider.
 6. Install the pushed APK with a shell-owned PackageInstaller session: create with installer
@@ -160,14 +171,43 @@ order:
 10. Verify `app.tekit` with `PackageManager.getPackageInfo`, delete the pushed APK when it is under
     `/data/local/tmp`, and exit 0.
 
+### Row script
+
+The page is not a shell, so the `if`/`then`/`else` row command lives in a file. `SelfRowCommand.full`
+is that command and `SelfRowCommand.query` is the check query; the surrounding protocol is fixed:
+
+```sh
+#!/system/bin/sh
+exec >/sdcard/tekit/row.log 2>&1
+echo started > /sdcard/tekit/row.started
+<SelfRowCommand.full(row)>
+rc=$?
+<SelfRowCommand.query()> > /sdcard/tekit/row-check.log 2>&1
+if grep -q app.tekit /sdcard/tekit/row-check.log; then present=yes; else present=no; fi
+echo "rc=$rc present=$present" > /sdcard/tekit/row.status
+```
+
+`row.started` appears as soon as the script runs, `row-check.log` holds the query result, and
+`row.status` is written last even when the row command failed. The script and its logs stay on the
+device for diagnostics; the next bootstrap run deletes the stale files.
+
 The helper never opens the OEM provider, never runs `content` through `ProcessBuilder`, never uses
-`su`/root, never starts the daemon and keeps no state. Only the engineering-mode `Adb shell` runs
-the row command as uid 1000; the remaining CLI call is `am start`.
+`su`/root, never starts the daemon and keeps no deployment state. Only the engineering-mode `Adb
+shell` runs `row.sh` as uid 1000; the remaining CLI call is `am start`.
 
 ## Failure modes
 
-- **Row step fails or the engineering mode never reaches `Adb shell`:** nothing is installed. The
-  device state is unchanged; fix the UI/permissions and rerun.
+- **Row step fails or the engineering mode never reaches `Adb shell`:** nothing is installed.
+  `bootstrap.log` carries the page text and the command error; `row.status`, `row.log` and
+  `row-check.log` are pulled into the diagnostics scene. Fix the state the message names and rerun.
+- **`start_btn1` stays `END`:** the page did not reset after the previous command. The helper
+  presses `CLEAR DATA` before submitting; if the button still is not `START`, the bootstrap fails
+  instead of waiting, and the diagnostics show that page state.
+- **`row.started` never appears:** the page did not run `/system/bin/sh /sdcard/tekit/row.sh`;
+  `bootstrap.log` contains the page text of the submission. Check that `/sdcard/tekit/row.sh` exists
+  and that the `Adb shell` page accepted the command.
+- **`row.status` reports `rc=1` or `present=no`:** the row command or its check failed; the tail of
+  `row.log` and `row-check.log` in the diagnostics scene carries the content CLI error.
 - **Row succeeds but the install session fails or returns `STATUS_PENDING_USER_ACTION`:** "row
   present, package missing" is the safe intermediate. Check `install_whitelist` and the session
   installer, then rerun; the row command updates the existing row.
@@ -184,7 +224,8 @@ the row command as uid 1000; the remaining CLI call is `am start`.
 - **Several devices online:** the installer refuses without `serial`; it does not guess.
 - **Locked user:** the helper and the activation need an unlocked user; the run fails at `unlock`.
 - **Helper timeout:** the 180 s default usually means the engineering-mode UI is stuck;
-  `bootstrap.log` and `logcat.txt` carry the `tekit-adb` lines.
+  `bootstrap.log`, the row files in the diagnostics scene and `logcat.txt` carry the `tekit-adb`
+  lines.
 
 ## Rewriter
 
@@ -255,8 +296,10 @@ The package's own `README.txt` records the APK and signing-certificate SHA-256 v
 
 ## Gate 0 unverified
 
-The code is written to these assumptions but none of them has been checked on a real device. Results
-belong in the uncommitted `develop/tmp/` notes.
+The page behavior is observed: it splits arguments on whitespace, does not expand variables, treats
+`;` literally, shows output in a `Command result:` area, and leaves `start_btn1` on `END` until
+`CLEAR DATA`. The rest of these assumptions have not been checked end to end on a real device.
+Results belong in the uncommitted `develop/tmp/` notes.
 
 | Assumption | Where it matters |
 | --- | --- |
@@ -268,7 +311,9 @@ belong in the uncommitted `develop/tmp/` notes.
 | uid 1000 can call the `IPackageManager` and `IPackageInstaller` binders passed over the bridge | Every package query, install and uninstall |
 | Shell-written accessibility settings bind the service, and the accessibility automation can reach the vendor pages | App activation and its `boot` command |
 | `cgroupDetach` removes the daemon from the launcher's `pid_<pid>` group | Daemon surviving the engineering-mode task |
-| `content` exists in the engineering-mode shell and the page's output carries errors | Bootstrap row step |
+| `content` exists in the engineering-mode shell, and the page runs `/system/bin/sh /sdcard/tekit/row.sh` as uid 1000 | Row script channel |
+| `/sdcard/tekit` is writable by the helper and readable by the engineering-mode shell | Row script channel |
+| `CLEAR DATA` resets `start_btn1` from `END` to `START` | Submission after a command that stayed `END` |
 | The shell-owned PackageInstaller session with installer `com.android.packageinstaller` installs silently when the whitelist lists tekit | Bootstrap install |
 | `am start -W ... --es app.tekit.installer.APP_CONFIG <base64>` delivers a 64 KiB Base64 extra to `MainActivity` | First-install appConfig |
 | `app-state.json` absence at process start reliably identifies a fresh install | When the appConfig applies |

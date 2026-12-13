@@ -131,6 +131,15 @@ test('push passes both paths as single argv entries', () => {
     ]);
 });
 
+test('pull passes the remote path first and the local path second', () => {
+    const spawn = fakeSpawn(() => spawnResult());
+    const adb = createAdb({ adbPath: 'adb', serial: 'SER1', spawn });
+    adb.pull('/sdcard/tekit/row.status', 'scene\\row.status');
+    assert.deepEqual(spawn.calls[0].args, [
+        '-s', 'SER1', 'pull', '/sdcard/tekit/row.status', 'scene\\row.status',
+    ]);
+});
+
 test('getprop uses the shell command', () => {
     const spawn = fakeSpawn(() => spawnResult({ stdout: 'Pixel\n' }));
     const adb = createAdb({ adbPath: 'adb', serial: 'SER1', spawn });

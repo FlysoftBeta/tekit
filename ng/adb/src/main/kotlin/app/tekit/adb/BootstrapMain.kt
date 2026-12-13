@@ -7,6 +7,7 @@ import android.os.Looper
 import android.util.Base64
 import android.util.Log
 import app.tekit.activation.EngineerModeSession
+import app.tekit.activation.SubmitResult
 import app.tekit.activation.UiAutomationSource
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
@@ -21,13 +22,22 @@ private const val BOOTSTRAP_APK_DIR = "/data/local/tmp"
 private const val APP_CONFIG_FLAG = "--app-config"
 private const val MAX_APP_CONFIG_BYTES = 64 * 1024
 
-/** The engineering-mode page echoes these when the command was refused or failed. */
-private val COMMAND_ERROR_MARKERS = listOf(
-    "Error",
-    "Exception",
-    "SecurityException",
-    "Permission Denial",
-)
+/**
+ * The row script and its markers live on `/sdcard`, the only storage the engineering-mode `Adb
+ * shell` (uid 1000) and the bootstrap (uid 2000) both reach. The APK and appConfig stay in
+ * [BOOTSTRAP_APK_DIR].
+ */
+private const val ROW_DIR = "/sdcard/tekit"
+private const val ROW_SCRIPT_PATH = "$ROW_DIR/row.sh"
+private const val ROW_STATUS_PATH = "$ROW_DIR/row.status"
+private const val ROW_LOG_PATH = "$ROW_DIR/row.log"
+private const val ROW_STARTED_PATH = "$ROW_DIR/row.started"
+private const val ROW_CHECK_PATH = "$ROW_DIR/row-check.log"
+
+/** The only thing submitted on the page: one absolute executable plus its argument. */
+private const val ROW_SCRIPT_COMMAND = "/system/bin/sh $ROW_SCRIPT_PATH"
+private const val ROW_POLL_INTERVAL_MS = 200L
+private const val ROW_LOG_TAIL_LINES = 40
 
 /** An expected bootstrap failure; the message is written for the host operator. */
 internal class BootstrapFailure(message: String, cause: Throwable? = null) :
@@ -37,13 +47,15 @@ internal class BootstrapFailure(message: String, cause: Throwable? = null) :
  * `app_process` entrypoint of the shell-side bootstrap (uid 2000).
  *
  * One run installs tekit from the pushed APK without root: it reads the APK metadata, opens the
- * vendor engineering mode, writes the self `APP_INFO` row with `content` as uid 1000, then writes
- * the install whitelist and accessibility settings through the settings provider, installs the
- * App with a PackageInstaller session owned by the shell uid, grants its VPN AppOp and starts it.
+ * vendor engineering mode, writes `/sdcard/tekit/row.sh` and submits
+ * `/system/bin/sh /sdcard/tekit/row.sh` on the `Adb shell` page, then waits for the status the
+ * script writes. It then writes the install whitelist and accessibility settings through the
+ * settings provider, installs the App with a PackageInstaller session owned by the shell uid,
+ * grants its VPN AppOp and starts it.
  *
  * Only the engineering-mode row command (uid 1000) and `am start` are CLI calls; everything else
- * goes through the Android APIs. It never opens the OEM provider itself, writes no file and leaves
- * no state: the pushed APK is the only file it deletes on success.
+ * goes through the Android APIs. It never opens the OEM provider itself. On success it deletes the
+ * pushed APK; the row script and its logs stay under `/sdcard/tekit` for diagnostics.
  */
 object BootstrapMain {
     @JvmStatic
@@ -195,9 +207,8 @@ private object Bootstrap {
         )
 
         val row = SelfRowCommand.fromApk(metadata)
-        val rowCommand = SelfRowCommand.full(row)
         openEngineeringMode()
-        writeSelfRow(rowCommand)
+        writeSelfRow(row)
         Log.i(TAG, "the self APP_INFO row is in place; installing the App")
 
         ensureInstallWhitelist()
@@ -233,12 +244,19 @@ private object Bootstrap {
     }
 
     /**
-     * Drives the engineering-mode UI to its `Adb shell` page and runs the one row command there.
+     * Writes the row script to `/sdcard/tekit/row.sh` and submits the one absolute `sh` command on
+     * the engineering-mode page.
      *
-     * `UiAutomation` binds its connection to the calling thread, so the whole automation runs on
-     * the bootstrap's main thread. Home is pressed and the connection dropped on every path.
+     * The page cannot run a compound command (it splits on whitespace and treats `;` literally), so
+     * the `if`/`then`/`else` row command lives in the script. Completion is observed through
+     * [ROW_STARTED_PATH] and [ROW_STATUS_PATH], never through `start_btn1`: the button stays `END`.
+     *
+     * `UiAutomation` binds its connection to the calling thread, so the automation runs on the
+     * bootstrap's main thread. Home is pressed and the connection dropped on every path.
      */
-    private fun writeSelfRow(command: String) {
+    private fun writeSelfRow(row: SelfRow) {
+        prepareRowDirectory()
+        writeRowScript(row)
         val source = try {
             UiAutomationSource.connect()
         } catch (failure: IllegalStateException) {
@@ -252,19 +270,16 @@ private object Bootstrap {
                         "the engineering mode did not reach the Adb shell command page",
                     )
                 }
-                val result = session.run(command)
-                if (!result.completed) {
+                val submitted = session.submit(ROW_SCRIPT_COMMAND)
+                if (!submitted.submitted) {
                     throw BootstrapFailure(
-                        "the Adb shell row command did not finish: ${result.failure ?: "unknown"}",
+                        "could not submit \"$ROW_SCRIPT_COMMAND\": " +
+                            "${submitted.failure ?: "unknown"}" +
+                            pageDetail(submitted),
                     )
                 }
-                val marker = COMMAND_ERROR_MARKERS.firstOrNull { result.output.contains(it) }
-                if (marker != null) {
-                    throw BootstrapFailure(
-                        "the Adb shell row command reported \"$marker\":\n${result.output}",
-                    )
-                }
-                Log.i(TAG, "row command output: ${result.output}")
+                Log.i(TAG, "submitted \"$ROW_SCRIPT_COMMAND\"")
+                awaitRowResult(submitted)
             } finally {
                 session.pressHome()
                 session.close()
@@ -272,6 +287,148 @@ private object Bootstrap {
         } finally {
             source.close()
         }
+    }
+
+    /** Recreates the row channel directory and removes the markers of an earlier run. */
+    private fun prepareRowDirectory() {
+        val directory = File(ROW_DIR)
+        if (!directory.isDirectory && !directory.mkdirs()) {
+            throw BootstrapFailure("could not create $ROW_DIR")
+        }
+        for (path in listOf(ROW_STATUS_PATH, ROW_STARTED_PATH, ROW_LOG_PATH, ROW_CHECK_PATH)) {
+            val stale = File(path)
+            if (stale.exists() && !stale.delete()) {
+                throw BootstrapFailure("could not delete the stale $path")
+            }
+        }
+    }
+
+    /**
+     * The script reports its own result. `exec` redirects every line of the row command and the
+     * check query to the log; the status line is written last, also when the row command failed.
+     * Keep [SelfRowCommand.full] and [SelfRowCommand.query] as they are.
+     */
+    private fun rowScript(row: SelfRow): String = buildString {
+        appendLine("#!/system/bin/sh")
+        appendLine("exec >$ROW_LOG_PATH 2>&1")
+        appendLine("echo started > $ROW_STARTED_PATH")
+        appendLine(SelfRowCommand.full(row))
+        appendLine("rc=$?")
+        appendLine("${SelfRowCommand.query()} > $ROW_CHECK_PATH 2>&1")
+        appendLine(
+            "if grep -q ${Endpoints.APP_PACKAGE} $ROW_CHECK_PATH; " +
+                "then present=yes; else present=no; fi",
+        )
+        appendLine("echo \"rc=\$rc present=\$present\" > $ROW_STATUS_PATH")
+    }
+
+    private fun writeRowScript(row: SelfRow) {
+        val script = File(ROW_SCRIPT_PATH)
+        try {
+            script.writeText(rowScript(row))
+        } catch (failure: IOException) {
+            throw BootstrapFailure(
+                "could not write $ROW_SCRIPT_PATH: ${failure.describe()}",
+                failure,
+            )
+        } catch (failure: SecurityException) {
+            throw BootstrapFailure(
+                "not allowed to write $ROW_SCRIPT_PATH: ${failure.describe()}",
+                failure,
+            )
+        }
+        Log.i(TAG, "wrote $ROW_SCRIPT_PATH")
+    }
+
+    /**
+     * Waits for the script's status. A missing [ROW_STARTED_PATH] means the page did not run the
+     * script at all; a missing [ROW_STATUS_PATH] means it started but did not finish. The failure
+     * always carries the page text and, once the script ran, the tail of [ROW_LOG_PATH].
+     */
+    private fun awaitRowResult(submitted: SubmitResult) {
+        val started = File(ROW_STARTED_PATH)
+        val status = File(ROW_STATUS_PATH)
+        val deadline = System.currentTimeMillis() + ENGINEER_MODE_COMMAND_TIMEOUT_MS
+        while (true) {
+            if (status.isFile) {
+                val text = readRowFile(status)
+                val parsed = parseRowStatus(text)
+                if (parsed == null) {
+                    throw BootstrapFailure(
+                        "$ROW_STATUS_PATH does not contain rc= and present=: ${text.trim()}" +
+                            rowFailureDetail(submitted),
+                    )
+                }
+                if (parsed.rc != 0 || !parsed.present) {
+                    throw BootstrapFailure(
+                        "the row command finished with rc=${parsed.rc} " +
+                            "present=${if (parsed.present) "yes" else "no"}: ${text.trim()}" +
+                            rowFailureDetail(submitted),
+                    )
+                }
+                Log.i(TAG, "row command finished: ${text.trim()}")
+                return
+            }
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0) {
+                if (!started.isFile) {
+                    throw BootstrapFailure(
+                        "the Adb shell page did not run \"$ROW_SCRIPT_COMMAND\": " +
+                            "$ROW_STARTED_PATH never appeared" +
+                            pageDetail(submitted),
+                    )
+                }
+                throw BootstrapFailure(
+                    "\"$ROW_SCRIPT_COMMAND\" started but did not write $ROW_STATUS_PATH within " +
+                        "$ENGINEER_MODE_COMMAND_TIMEOUT_MS ms" +
+                        rowFailureDetail(submitted),
+                )
+            }
+            try {
+                Thread.sleep(minOf(remaining, ROW_POLL_INTERVAL_MS))
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw BootstrapFailure(
+                    "interrupted while waiting for $ROW_STATUS_PATH",
+                    interrupted,
+                )
+            }
+        }
+    }
+
+    private data class RowStatus(val rc: Int, val present: Boolean)
+
+    private val ROW_RC = Regex("""\brc=(-?\d+)""")
+    private val ROW_PRESENT = Regex("""\bpresent=(yes|no)""")
+
+    private fun parseRowStatus(text: String): RowStatus? {
+        val rc = ROW_RC.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: return null
+        val present = ROW_PRESENT.find(text)?.groupValues?.getOrNull(1) ?: return null
+        return RowStatus(rc, present == "yes")
+    }
+
+    private fun readRowFile(file: File): String = try {
+        file.readText()
+    } catch (failure: IOException) {
+        throw BootstrapFailure("could not read ${file.path}: ${failure.describe()}", failure)
+    }
+
+    private fun pageDetail(submitted: SubmitResult): String =
+        "\npage result:\n${submitted.pageText.ifBlank { "(empty)" }}"
+
+    private fun rowFailureDetail(submitted: SubmitResult): String =
+        "${pageDetail(submitted)}\n$ROW_LOG_PATH tail:\n${logTail()}"
+
+    private fun logTail(): String {
+        val log = File(ROW_LOG_PATH)
+        if (!log.isFile) return "(no $ROW_LOG_PATH)"
+        val lines = try {
+            log.readLines()
+        } catch (failure: IOException) {
+            return "(cannot read $ROW_LOG_PATH: ${failure.describe()})"
+        }
+        if (lines.isEmpty()) return "(empty)"
+        return lines.takeLast(ROW_LOG_TAIL_LINES).joinToString("\n")
     }
 
     /** `install_whitelist` is `;a;b;`; only the missing self entry is appended. */

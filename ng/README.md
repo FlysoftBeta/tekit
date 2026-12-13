@@ -80,10 +80,15 @@ the same file is opaque: the installer passes it through unchanged, and the App 
 and applies it only on a fresh install (no `app-state.json` when it starts).
 
 It pushes the APK and the optional appConfig, runs `tekit-adb`, verifies the installed `app.tekit`
-and waits for the App to activate `tekit-daemon`. Every phase is recorded in `summary.json` under
+and waits for the App to activate `tekit-daemon`. The vendor `Adb shell` page is not a shell, so the
+helper writes its row command to `/sdcard/tekit/row.sh`, submits only
+`/system/bin/sh /sdcard/tekit/row.sh` and requires `rc=0 present=yes` from
+`/sdcard/tekit/row.status`; it presses `CLEAR DATA` because the page's `start_btn1` stays `END`
+after a run. Every phase is recorded in `summary.json` under
 `../develop/tmp/ng/boot-<timestamp>`; a failed run also writes `device.txt`, `package.txt`,
-`logcat.txt`, `bootstrap.log` and `README.txt` to the scene directory. Exit 0 requires every phase
-to pass. See [docs/bootstrap.md](docs/bootstrap.md) and [boot/README.md](boot/README.md).
+`logcat.txt`, `bootstrap.log`, the pulled `row.status`/`row.log`/`row-check.log` and `README.txt` to
+the scene directory. Exit 0 requires every phase to pass. See [docs/bootstrap.md](docs/bootstrap.md)
+and [boot/README.md](boot/README.md).
 
 ## Current limits
 

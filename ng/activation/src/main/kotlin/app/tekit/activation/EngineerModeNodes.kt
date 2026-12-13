@@ -18,6 +18,9 @@ internal object EngineerModeNodes {
     /** Label of `id/start_btn1` while no command runs. */
     const val IDLE_LABEL = "START"
 
+    /** Button that resets a page whose `id/start_btn1` is stuck on `END`. */
+    const val CLEAR_DATA_LABEL = "CLEAR DATA"
+
     /** Bounded breadth-first walk; shared parent links and deep lists must not hang the caller. */
     fun all(window: UiNode): List<UiNode> = sequence {
         val queue = ArrayDeque<Pair<UiNode, Int>>()
@@ -57,6 +60,21 @@ internal object EngineerModeNodes {
     fun findField(all: List<UiNode>): UiNode? = byId(all, ":id/adb_shell_cmd1")
 
     fun findButton(all: List<UiNode>): UiNode? = byId(all, ":id/start_btn1")
+
+    /**
+     * `CLEAR DATA` has no resource id on the observed build. The clickable node is preferred because
+     * the label may sit on a child of the button.
+     */
+    fun findClearData(all: List<UiNode>): UiNode? {
+        val candidates = all.filter { node ->
+            node.text.matchesLabel(CLEAR_DATA_LABEL) ||
+                node.contentDescription.matchesLabel(CLEAR_DATA_LABEL)
+        }
+        return candidates.firstOrNull { it.clickable } ?: candidates.firstOrNull()
+    }
+
+    private fun String?.matchesLabel(label: String): Boolean =
+        this?.trim()?.equals(label, ignoreCase = true) == true
 
     fun running(button: UiNode?): Boolean = button?.text == RUNNING_LABEL
 

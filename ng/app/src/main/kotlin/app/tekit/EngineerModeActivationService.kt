@@ -24,6 +24,15 @@ import app.tekit.activation.UiNode
 import app.tekit.activation.WindowSource
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The App's half of the engineering-mode activation.
@@ -35,10 +44,12 @@ import app.tekit.protocol.describe
  */
 class EngineerModeActivationService : AccessibilityService(), WindowSource {
     private val main = Handler(Looper.getMainLooper())
+    private val preparationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var overlay: View? = null
     private var overlayParams: WindowManager.LayoutParams? = null
     private var automator: EngineerModeAutomator? = null
+    private var preparation: Job? = null
     private var running = false
     private var deadline = 0L
     private var tapCount = 0
@@ -80,6 +91,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
         if (running) {
             finishActivation("无障碍服务已断开")
         }
+        preparationScope.cancel()
         removeOverlay()
         instance = null
         super.onDestroy()
@@ -96,7 +108,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
             return
         }
         val script = try {
-            EngineerModeAutomator(this, DaemonCommand.command(sourceDir))
+            DaemonCommand.script(sourceDir)
         } catch (failure: RuntimeException) {
             ActivationController.finished("无法构造激活命令：${failure.describe()}")
             return
@@ -104,11 +116,56 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
         running = true
         tapCount = 0
         deadline = SystemClock.uptimeMillis() + ACTIVATION_TIMEOUT_MS
-        automator = script
-        DaemonRegistry.addListener(daemonChanged)
         ActivationController.started()
-        if (!showOverlay()) {
-            finishActivation("无法显示激活遮罩")
+        preparation = preparationScope.launch {
+            val writeFailure = withContext(Dispatchers.IO) {
+                try {
+                    writeScript(script)
+                    null
+                } catch (failure: IOException) {
+                    failure
+                } catch (failure: SecurityException) {
+                    failure
+                }
+            }
+            if (writeFailure != null) {
+                Log.w(
+                    TAG,
+                    "could not write ${DaemonCommand.SCRIPT_PATH}: ${writeFailure.describe()}",
+                    writeFailure,
+                )
+                finishActivation(
+                    "无法写入激活脚本 ${DaemonCommand.SCRIPT_PATH}：${writeFailure.describe()}",
+                )
+                return@launch
+            }
+            if (!running) {
+                return@launch
+            }
+            automator = EngineerModeAutomator(this@EngineerModeActivationService, DaemonCommand.command())
+            DaemonRegistry.addListener(daemonChanged)
+            if (!showOverlay()) {
+                finishActivation("无法显示激活遮罩")
+            }
+        }
+    }
+
+    /**
+     * Writes [script] for the engineering-mode page. The page runs `/system/bin/sh [scriptPath]`
+     * as another uid, so the CLASSPATH assignment and exec line travel in these bytes.
+     */
+    private fun writeScript(script: String) {
+        val directory = File(DaemonCommand.SCRIPT_DIR)
+        if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) {
+            throw IOException("无法创建 ${DaemonCommand.SCRIPT_DIR}")
+        }
+        if (!directory.setReadable(true, false) || !directory.setExecutable(true, false)) {
+            Log.w(TAG, "could not make ${DaemonCommand.SCRIPT_DIR} readable by the page")
+        }
+        val file = File(DaemonCommand.SCRIPT_PATH)
+        file.writeText(script)
+        if (!file.setReadable(true, false)) {
+            Log.w(TAG, "could not make ${DaemonCommand.SCRIPT_PATH} readable by the page")
         }
     }
 
@@ -262,6 +319,8 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
         running = false
         main.removeCallbacks(poll)
         main.removeCallbacks(finishOnDone)
+        preparation?.cancel()
+        preparation = null
         DaemonRegistry.removeListener(daemonChanged)
         val script = automator
         automator = null
