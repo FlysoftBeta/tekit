@@ -43,6 +43,9 @@ internal object SelfRegistration {
         rating = SELF_RATING,
     )
 
+    /** The row of the attached App; the plan paths use it without writing anything. */
+    fun row(session: AppSession, borrowed: Pair<String, Int>?): MdmRow = row(metadata(session), borrowed)
+
     /**
      * Builds the self row from the attached App and upserts it. The identity is borrowed after the
      * catalogue has been read, so a row is never borrowed from tekit's own previous entry.

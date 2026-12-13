@@ -120,6 +120,89 @@ data class MdmReconcileResult(
     val missing: List<String>,
 )
 
+/** One `dataList` element of the OEM application list. [source] is written to `APP_INFO.TYPE`. */
+@Serializable
+data class AppListEntry(
+    val appId: Long,
+    val name: String,
+    val iconUrl: String,
+    val packageName: String,
+    val downloadUrl: String,
+    val signature: String,
+    val md5: String,
+    val size: Long,
+    val versionCode: Int,
+    val versionName: String,
+    val rating: Double,
+    val source: Int,
+)
+
+/**
+ * The App's normalised application list, sent gzip-compressed through the `callWithFile` descriptor.
+ * Only rows whose package is in [scope] may be deleted; [keepPackages] are never deleted even when
+ * they are absent from [dataList].
+ */
+@Serializable
+data class AppListPayload(
+    val dataList: List<AppListEntry>,
+    val keepPackages: List<String>,
+    val scope: List<String>,
+)
+
+@Serializable
+enum class AppListChange {
+    INSERT,
+    UPDATE,
+    DELETE,
+}
+
+/** The `APP_INFO` columns whose change makes an application-list update. */
+@Serializable
+enum class AppListField {
+    NAME,
+    VERSION_CODE,
+}
+
+@Serializable
+data class AppListFieldChange(val field: AppListField, val current: String, val incoming: String)
+
+@Serializable
+data class AppListVersion(val name: String, val code: Int)
+
+/**
+ * One change of the pending sync. [name] is the incoming name, or the current one for a deletion;
+ * [current] is null for an insertion and [incoming] is null for a deletion.
+ */
+@Serializable
+data class AppListPlanEntry(
+    val packageName: String,
+    val change: AppListChange,
+    val name: String,
+    val current: AppListVersion?,
+    val incoming: AppListVersion?,
+    val fields: List<AppListFieldChange>,
+)
+
+/** The changes the uploaded list would make; [synced] is the number of uploaded rows. */
+@Serializable
+data class AppListPlan(val synced: Int, val entries: List<AppListPlanEntry>)
+
+@Serializable
+data class AppListChangeKey(val packageName: String, val change: AppListChange)
+
+/** The plan entries to apply; tekit's own row is always re-asserted. */
+@Serializable
+data class AppListApply(val selected: List<AppListChangeKey>)
+
+@Serializable
+data class AppListSyncResult(
+    val synced: Int,
+    val inserted: Int,
+    val updated: Int,
+    val deleted: Int,
+    val rows: Int,
+)
+
 /** The self update to install; the APK travels as the AIDL file descriptor. */
 @Serializable
 data class UpdateInstallParams(

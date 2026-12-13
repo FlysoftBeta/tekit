@@ -7,6 +7,7 @@ import app.tekit.daemon.ensure.EnsureEngine
 import app.tekit.daemon.ensure.EnsureHandlers
 import app.tekit.daemon.install.InstallHandlers
 import app.tekit.daemon.install.UninstallHandlers
+import app.tekit.daemon.mdm.AppListHandlers
 import app.tekit.daemon.mdm.BootCoordinator
 import app.tekit.daemon.mdm.HelperPolicyStore
 import app.tekit.daemon.mdm.MdmCatalog
@@ -162,6 +163,7 @@ internal class DaemonRuntime {
         fileHandlers = FileHandlers()
         server = DaemonServer(scope, handlers, fileHandlers) { session }
         MdmHandlers(this).register(handlers)
+        AppListHandlers(this).register(server)
         InstallHandlers(this).register(server)
         UpdateHandlers(this).register(server)
         UninstallHandlers(this).register(handlers)
