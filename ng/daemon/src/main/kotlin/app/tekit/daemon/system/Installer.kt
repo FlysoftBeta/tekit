@@ -15,7 +15,6 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
-import java.io.FileInputStream
 import java.io.IOException
 import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.SynchronousQueue
@@ -35,6 +34,9 @@ internal data class InstallMetadata(
  * it), streams each descriptor into `base.apk` / `splitN.apk`, waits for the commit result through
  * a local [IIntentSender], and then confirms that PackageManager reports at least the target
  * version. No APK is copied to a path: the descriptors are the only source.
+ *
+ * The caller owns the descriptors passed to [installFromFds] and closes them after the reply;
+ * this class only reads them.
  */
 internal class Installer(
     private val packages: Packages,
@@ -45,63 +47,61 @@ internal class Installer(
         metadata: InstallMetadata,
         timeoutMs: Long,
     ) {
-        try {
-            if (metadata.packageName.isBlank()) {
-                throw RpcException(ErrorCode.BAD_REQUEST, "package name is blank")
-            }
-            if (metadata.versionCode < 0) {
-                throw RpcException(ErrorCode.BAD_REQUEST, "version code ${metadata.versionCode} is negative")
-            }
-            if (metadata.size < 0) {
-                throw RpcException(ErrorCode.BAD_REQUEST, "install size ${metadata.size} is negative")
-            }
-            if (timeoutMs <= 0) {
-                throw RpcException(ErrorCode.BAD_REQUEST, "install timeout $timeoutMs is not positive")
-            }
-            if (fds.isEmpty()) {
-                throw RpcException(ErrorCode.BAD_REQUEST, "no APK descriptors to install")
-            }
-            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-            params.setAppPackageName(metadata.packageName)
-            params.setSize(metadata.size)
-            allowReplaceAndDowngrade(params)
-            val sessionId = step("create an install session for ${metadata.packageName}") {
-                installer.createSession(params, Endpoints.PACKAGE_INSTALLER_PACKAGE, Endpoints.USER_ID)
-            }
-            val raw = step("open install session $sessionId") {
-                installer.openSession(sessionId)
-            } ?: throw RpcException(ErrorCode.INTERNAL, "install session $sessionId is unavailable")
-            val session = step("wrap install session $sessionId") { wrapSession(raw) }
-            val receiver = LocalIntentReceiver()
-            try {
-                fds.forEachIndexed { index, fd ->
-                    val name = if (index == 0) BASE_APK else "split$index.apk"
-                    step("write $name into the install session") {
-                        writeSession(session, name, fd)
-                    }
-                }
-                step("commit the install of ${metadata.packageName}") {
-                    session.commit(receiver.intentSender())
-                }
-            } catch (failure: RpcException) {
-                abandon(session)
-                throw failure
-            } catch (failure: RuntimeException) {
-                abandon(session)
-                throw failure
-            }
-            receiver.awaitSuccess(metadata.packageName, timeoutMs)
-            confirmInstalled(metadata.packageName, metadata.versionCode)
-        } finally {
-            fds.forEach(::closeFd)
+        if (metadata.packageName.isBlank()) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "package name is blank")
         }
+        if (metadata.versionCode < 0) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "version code ${metadata.versionCode} is negative")
+        }
+        if (metadata.size < 0) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "install size ${metadata.size} is negative")
+        }
+        if (timeoutMs <= 0) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "install timeout $timeoutMs is not positive")
+        }
+        if (fds.isEmpty()) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "no APK descriptors to install")
+        }
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+        params.setAppPackageName(metadata.packageName)
+        params.setSize(metadata.size)
+        allowReplaceAndDowngrade(params)
+        val sessionId = step("create an install session for ${metadata.packageName}") {
+            installer.createSession(params, Endpoints.PACKAGE_INSTALLER_PACKAGE, Endpoints.USER_ID)
+        }
+        val raw = step("open install session $sessionId") {
+            installer.openSession(sessionId)
+        } ?: throw RpcException(ErrorCode.INTERNAL, "install session $sessionId is unavailable")
+        val session = step("wrap install session $sessionId") { wrapSession(raw) }
+        val receiver = LocalIntentReceiver()
+        try {
+            fds.forEachIndexed { index, fd ->
+                val name = if (index == 0) BASE_APK else "split$index.apk"
+                step("write $name into the install session") {
+                    writeSession(session, name, fd)
+                }
+            }
+            step("commit the install of ${metadata.packageName}") {
+                session.commit(receiver.intentSender())
+            }
+        } catch (failure: RpcException) {
+            abandon(session)
+            throw failure
+        } catch (failure: RuntimeException) {
+            abandon(session)
+            throw failure
+        }
+        receiver.awaitSuccess(metadata.packageName, timeoutMs)
+        confirmInstalled(metadata.packageName, metadata.versionCode)
     }
 
     fun uninstall(packageName: String) = packages.uninstall(packageName)
 
     private fun writeSession(session: PackageInstaller.Session, name: String, fd: ParcelFileDescriptor) {
         val length = fd.statSize.takeIf { it >= 0 } ?: UNKNOWN_LENGTH
-        FileInputStream(fd.fileDescriptor).use { input ->
+        // Read through a duplicate so the caller's descriptor stays open and is closed only by
+        // the caller after the reply.
+        ParcelFileDescriptor.AutoCloseInputStream(fd.dup()).use { input ->
             session.openWrite(name, 0, length).use { output ->
                 input.copyTo(output)
                 session.fsync(output)
@@ -161,14 +161,6 @@ internal class Installer(
             session.abandon()
         } catch (failure: RuntimeException) {
             // The session service may already be gone; there is no local resource to release.
-        }
-    }
-
-    private fun closeFd(fd: ParcelFileDescriptor) {
-        try {
-            fd.close()
-        } catch (failure: IOException) {
-            // The stream already closed this descriptor; there is nothing left to release.
         }
     }
 
