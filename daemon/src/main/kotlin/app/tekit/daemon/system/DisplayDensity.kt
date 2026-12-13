@@ -1,7 +1,6 @@
 package app.tekit.daemon.system
 
 import android.os.RemoteException
-import android.os.ServiceManager
 import android.util.Log
 import android.view.Display
 import android.view.IWindowManager
@@ -16,11 +15,16 @@ import java.util.concurrent.TimeUnit
 /**
  * The default display's density override, driven the way `wm density` does it.
  *
+ * The window manager binder is supplied by the attached App: the daemon's vendor domain cannot look
+ * up `window_service`, so it uses the same bridge-binder pattern as the package services.
+ *
  * A change made by [tryDensity] is a trial: the class owns a ten-second timer that restores the
  * previous density unless [confirm] is called. [cancel] and [close] restore immediately. The class
  * is the owner of its timer, so no external scope can drop the rollback.
  */
-internal class DisplayDensity : AutoCloseable {
+internal class DisplayDensity(
+    private val windowManager: () -> IWindowManager?,
+) : AutoCloseable {
     private val lock = Any()
     private val scheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "tekit-daemon-display").apply { isDaemon = true }
@@ -168,8 +172,11 @@ internal class DisplayDensity : AutoCloseable {
     }
 
     private inline fun <T> call(block: IWindowManager.() -> T): T {
-        val manager = IWindowManager.Stub.asInterface(ServiceManager.getService(WINDOW_SERVICE))
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the window manager is unavailable")
+        val manager = windowManager()
+            ?: throw RpcException(
+                ErrorCode.UNAVAILABLE,
+                "the App is not attached; the window manager is unavailable",
+            )
         return try {
             manager.block()
         } catch (failure: RemoteException) {
@@ -199,7 +206,6 @@ internal class DisplayDensity : AutoCloseable {
 
     private companion object {
         const val TAG = "tekit-daemon-display"
-        const val WINDOW_SERVICE = "window"
         const val TRIAL_TIMEOUT_MS = 10_000L
     }
 }

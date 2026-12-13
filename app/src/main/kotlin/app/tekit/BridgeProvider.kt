@@ -107,6 +107,11 @@ class BridgeProvider : ContentProvider() {
         return Bundle().apply {
             putBinder(Endpoints.BRIDGE_REPLY_PACKAGE_MANAGER, packageManager)
             putBinder(Endpoints.BRIDGE_REPLY_PACKAGE_INSTALLER, packageInstaller)
+            putBinder(Endpoints.BRIDGE_REPLY_WINDOW_MANAGER, windowManagerBinder())
+            activityTaskManagerBinder()?.let {
+                putBinder(Endpoints.BRIDGE_REPLY_ACTIVITY_TASK_MANAGER, it)
+            }
+            putBinder(Endpoints.BRIDGE_REPLY_USAGE_STATS_MANAGER, usageStatsManagerBinder())
             putInt(Endpoints.BRIDGE_REPLY_APP_UID, appInfo.uid)
             putString(Endpoints.BRIDGE_REPLY_PACKAGE, appContext.packageName)
             putString(Endpoints.BRIDGE_REPLY_SOURCE_DIR, sourceDir)
@@ -178,6 +183,43 @@ class BridgeProvider : ContentProvider() {
             binderOf(packageInstaller, "IPackageInstaller")
     }
 
+    /**
+     * The `window` service binder. The daemon's vendor domain cannot look it up, so the App passes
+     * it like the package binders; the App can find `window_service` through the base app policy.
+     */
+    private fun windowManagerBinder(): IBinder {
+        val binder = reflective("get the window service") {
+            Class.forName("android.os.ServiceManager")
+                .getMethod("getService", String::class.java)
+                .invoke(null, WINDOW_SERVICE)
+        }
+        return binder as? IBinder
+            ?: throw IllegalStateException("the window service is unavailable")
+    }
+
+    /**
+     * The `activity_task` binder on Android 10+. Android 9 has no such service and the daemon uses
+     * `activity` there, so a missing binder is valid.
+     */
+    private fun activityTaskManagerBinder(): IBinder? = try {
+        Class.forName("android.os.ServiceManager")
+            .getMethod("getService", String::class.java)
+            .invoke(null, ACTIVITY_TASK_SERVICE) as? IBinder
+    } catch (_: ReflectiveOperationException) {
+        null
+    }
+
+    /** The `usagestats` binder; the daemon's uid 1000 is authorized by UsageStatsService. */
+    private fun usageStatsManagerBinder(): IBinder {
+        val binder = reflective("get the usage stats service") {
+            Class.forName("android.os.ServiceManager")
+                .getMethod("getService", String::class.java)
+                .invoke(null, USAGE_STATS_SERVICE)
+        }
+        return binder as? IBinder
+            ?: throw IllegalStateException("the usage stats service is unavailable")
+    }
+
     private fun binderOf(service: Any, name: String): IBinder =
         reflective("call $name.asBinder") {
             service.javaClass.getMethod("asBinder").invoke(service)
@@ -198,6 +240,9 @@ class BridgeProvider : ContentProvider() {
     }
 
     private companion object {
+        const val WINDOW_SERVICE = "window"
+        const val ACTIVITY_TASK_SERVICE = "activity_task"
+        const val USAGE_STATS_SERVICE = "usagestats"
         val SESSION_ID: Long = SecureRandom().nextLong() and Long.MAX_VALUE
 
         fun md5Hex(file: File): String {

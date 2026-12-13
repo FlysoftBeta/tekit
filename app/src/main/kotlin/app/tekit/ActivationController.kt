@@ -142,12 +142,8 @@ object ActivationController {
     }
 
     private fun runActivation(activity: Activity, interactive: Boolean) {
-        if (DaemonProbe.probeAndRequestAttach()) {
-            if (awaitAttach()) {
-                setMessage(MSG_DAEMON_CONNECTED)
-            } else {
-                setMessage(MSG_DAEMON_RUNNING)
-            }
+        if (awaitAttach(DAEMON_BOOT_ATTACH_TIMEOUT_MS)) {
+            setMessage(MSG_DAEMON_CONNECTED)
             return
         }
         activity.runOnUiThread { activateWithoutDaemon(activity, interactive) }
@@ -159,12 +155,8 @@ object ActivationController {
      * opens a settings screen.
      */
     private fun runAutoActivation() {
-        if (DaemonProbe.probeAndRequestAttach()) {
-            if (awaitAttach()) {
-                setMessage(MSG_DAEMON_CONNECTED)
-            } else {
-                setMessage(MSG_DAEMON_RUNNING)
-            }
+        if (awaitAttach(DAEMON_BOOT_ATTACH_TIMEOUT_MS)) {
+            setMessage(MSG_DAEMON_CONNECTED)
             return
         }
         main.post {
@@ -211,9 +203,12 @@ object ActivationController {
         }
     }
 
-    /** The daemon answers an attach request through [DaemonRegistry], not on the lock socket. */
-    private fun awaitAttach(): Boolean {
-        val deadline = SystemClock.elapsedRealtime() + ATTACH_TIMEOUT_MS
+    /**
+     * Waits for the daemon's own bridge attach loop. The daemon retries once per second, so a short
+     * wait covers an App restart while the daemon is still running; no cross-domain socket is used.
+     */
+    private fun awaitAttach(timeoutMs: Long): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
         while (true) {
             if (DaemonRegistry.isConnected()) {
                 return true
@@ -257,9 +252,8 @@ object ActivationController {
     }
 
     private const val TAG = "ActivationController"
-    private const val ATTACH_TIMEOUT_MS = 5_000L
+    private const val DAEMON_BOOT_ATTACH_TIMEOUT_MS = 2_000L
     private const val ATTACH_POLL_MS = 100L
     private const val MSG_DAEMON_CONNECTED = "daemon 已连接"
-    private const val MSG_DAEMON_RUNNING = "daemon 在运行但未连接"
     private const val MSG_NO_ACCESSIBILITY = "请先启用 tekit 无障碍服务"
 }

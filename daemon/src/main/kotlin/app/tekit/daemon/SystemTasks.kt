@@ -4,19 +4,21 @@ import android.app.ActivityManager
 import android.app.IActivityManager
 import android.app.IActivityTaskManager
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.os.ServiceManager
 import android.os.SystemClock
+import android.util.Log
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RecentTask
 import app.tekit.protocol.RecentTasks
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
-import java.io.File
-import java.io.FileNotFoundException
+import java.io.IOException
+import java.lang.reflect.InvocationTargetException
 
 /**
  * The system recents list and its snapshots, driven the way SystemUI does it.
@@ -79,45 +81,83 @@ internal class SystemTasks(private val runtime: DaemonRuntime) {
     }
 
     /**
-     * Opens the reduced snapshot the system's TaskSnapshotPersister wrote when the task last left
-     * the screen (`/data/system_ce/<user>/snapshots/<id>_reduced.jpg`, owned by system). Reading
-     * the file avoids the GraphicBuffer that `getTaskSnapshot` returns, which this process cannot
-     * read back without a GPU context.
+     * Reads the task snapshot through `getTaskSnapshot` and writes it as JPEG into a pipe. The API
+     * is called by uid 1000, which holds READ_FRAME_BUFFER; the daemon's vendor domain cannot read
+     * `/data/system_ce`, so the file path is not used.
      */
     fun openSnapshot(taskId: Int): ParcelFileDescriptor {
-        val file = File(SNAPSHOT_DIRECTORY, "${taskId}_reduced.jpg")
-        return try {
-            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-        } catch (failure: FileNotFoundException) {
-            throw snapshotFailure(taskId, file, failure)
+        val bitmap = snapshotBitmap(taskId)
+        val pipe = ParcelFileDescriptor.createPipe()
+        val read = pipe[0]
+        val write = pipe[1]
+        Thread({
+            try {
+                ParcelFileDescriptor.AutoCloseOutputStream(write).use { output ->
+                    if (!bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)) {
+                        Log.w(TAG, "could not encode the snapshot of task $taskId")
+                    }
+                }
+            } catch (failure: IOException) {
+                Log.w(TAG, "could not write the snapshot of task $taskId: ${failure.describe()}")
+            } catch (failure: RuntimeException) {
+                Log.w(TAG, "could not write the snapshot of task $taskId: ${failure.describe()}", failure)
+            } finally {
+                bitmap.recycle()
+            }
+        }, "tekit-snapshot").start()
+        return read
+    }
+
+    private fun snapshotBitmap(taskId: Int): Bitmap {
+        val snapshot = call("read the snapshot of task $taskId") {
+            val manager: Any = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                taskManager()
+            } else {
+                activityManager()
+            }
+            val method = manager.javaClass.getMethod(
+                "getTaskSnapshot",
+                Int::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+            )
+            method.invoke(manager, taskId, true)
+        } ?: throw RpcException(ErrorCode.NOT_FOUND, "task $taskId has no snapshot")
+        val graphicBuffer = try {
+            snapshot.javaClass.getMethod("getSnapshot").invoke(snapshot)
+        } catch (failure: ReflectiveOperationException) {
+            throw RpcException(
+                ErrorCode.INTERNAL,
+                "the task snapshot of $taskId has no readable buffer: ${failure.describe()}",
+                failure,
+            )
+        } ?: throw RpcException(ErrorCode.NOT_FOUND, "task $taskId has no snapshot buffer")
+        val width = intMethod(graphicBuffer, "getWidth", taskId)
+        val height = intMethod(graphicBuffer, "getHeight", taskId)
+        if (width <= 0 || height <= 0) {
+            throw RpcException(ErrorCode.NOT_FOUND, "task $taskId has an empty snapshot")
+        }
+        val pixels = TaskSnapshots.decode(graphicBuffer)
+            ?: throw RpcException(
+                ErrorCode.UNAVAILABLE,
+                "could not read the snapshot buffer of task $taskId",
+            )
+        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+            setPixels(pixels, 0, width, 0, 0, width, height)
         }
     }
 
-    /**
-     * The snapshot path is not part of the public API and SELinux may deny it. A file that stat
-     * cannot see is NOT_FOUND; one that exists but cannot be read is PERMISSION_DENIED; any other
-     * open failure is IO_ERROR.
-     */
-    private fun snapshotFailure(
-        taskId: Int,
-        file: File,
-        failure: FileNotFoundException,
-    ): RpcException {
-        if (!file.exists()) {
-            return RpcException(ErrorCode.NOT_FOUND, "task $taskId has no snapshot", failure)
-        }
-        if (!file.canRead()) {
-            return RpcException(
-                ErrorCode.PERMISSION_DENIED,
-                "reading the snapshot of task $taskId is not permitted",
+    private fun intMethod(target: Any, name: String, taskId: Int): Int {
+        val value = try {
+            target.javaClass.getMethod(name).invoke(target)
+        } catch (failure: ReflectiveOperationException) {
+            throw RpcException(
+                ErrorCode.INTERNAL,
+                "could not read $name of the task $taskId snapshot: ${failure.describe()}",
                 failure,
             )
         }
-        return RpcException(
-            ErrorCode.IO_ERROR,
-            "could not read the snapshot of task $taskId: ${failure.describe()}",
-            failure,
-        )
+        return value as? Int
+            ?: throw RpcException(ErrorCode.INTERNAL, "task $taskId snapshot returned no $name")
     }
 
     @Suppress("DEPRECATION")
@@ -178,6 +218,15 @@ internal class SystemTasks(private val runtime: DaemonRuntime) {
     /** A dead system service is UNAVAILABLE; a refused call PERMISSION_DENIED; an unknown task NOT_FOUND. */
     private inline fun <T> call(what: String, block: () -> T): T = try {
         block()
+    } catch (failure: InvocationTargetException) {
+        val cause = failure.targetException ?: failure
+        val code = when (cause) {
+            is SecurityException -> ErrorCode.PERMISSION_DENIED
+            is RemoteException -> ErrorCode.UNAVAILABLE
+            is IllegalArgumentException -> ErrorCode.NOT_FOUND
+            else -> ErrorCode.INTERNAL
+        }
+        throw RpcException(code, "could not $what: ${cause.describe()}", cause)
     } catch (failure: RemoteException) {
         throw RpcException(ErrorCode.UNAVAILABLE, "could not $what: ${failure.describe()}", failure)
     } catch (failure: SecurityException) {
@@ -197,21 +246,23 @@ internal class SystemTasks(private val runtime: DaemonRuntime) {
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the activity manager is unavailable")
 
     private fun taskManager(): IActivityTaskManager =
-        IActivityTaskManager.Stub.asInterface(ServiceManager.getService(ACTIVITY_TASK_SERVICE))
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the activity task manager is unavailable")
+        runtime.session?.activityTaskManager
+            ?: throw RpcException(
+                ErrorCode.UNAVAILABLE,
+                "the App did not pass the activity task manager",
+            )
 
     private companion object {
+        const val TAG = "tekit-daemon-snapshot"
         const val MAX_TASKS = 32
         const val ACTIVITY_SERVICE = "activity"
-        const val ACTIVITY_TASK_SERVICE = "activity_task"
         const val USER_ID_FIELD = "userId"
         const val LAST_ACTIVE_TIME_FIELD = "lastActiveTime"
         const val UNKNOWN_TASK_ID = -1
+        const val JPEG_QUALITY = 85
 
         /** ActivityManager.RECENT_IGNORE_UNAVAILABLE: skip tasks whose app is gone. */
         const val RECENT_IGNORE_UNAVAILABLE = 0x0002
-
-        val SNAPSHOT_DIRECTORY = File("/data/system_ce/${Endpoints.USER_ID}/snapshots")
     }
 }
 

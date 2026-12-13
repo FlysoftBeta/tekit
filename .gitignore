@@ -14,6 +14,7 @@ local.properties
 # Build output.
 build/
 **/build/
+**/.cxx/
 
 # IDE files.
 *.iml

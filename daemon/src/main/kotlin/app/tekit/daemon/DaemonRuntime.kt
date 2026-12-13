@@ -170,7 +170,7 @@ internal class DaemonRuntime {
         mdmCatalog = MdmCatalog(providers)
         helperPolicy = HelperPolicyStore(providers)
         appOps = AppOps(system)
-        display = DisplayDensity()
+        display = DisplayDensity { session?.windowManager }
         tasks = SystemTasks(this)
         iflyLogin = IflyLogin(providers)
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

@@ -30,6 +30,7 @@
 | `android.content.pm.IPackageDeleteObserver2` | `onUserActionRequired`、`onPackageDeleted` + `Stub` |
 | `android.content.pm.ParceledListSlice<T>` | `getList()` |
 | `android.view.IWindowManager` | `getBaseDisplayDensity`、`getInitialDisplayDensity`、`setForcedDisplayDensityForUser`、`clearForcedDisplayDensityForUser` |
+| `android.app.usage.IUsageStatsManager` | `queryEventsForUser` |
 | `android.app.UiAutomation` | `getRootInActiveWindow`、`performGlobalAction`；`getServiceInfo`/`setServiceInfo` 用反射调（打开 `FLAG_REPORT_VIEW_IDS`） |
 
 `Stub` 类写成 `abstract class Stub extends Binder implements X`，`asInterface` 抛异常、`asBinder` 返回
@@ -42,6 +43,7 @@ fun packageManager(): IPackageManager =
     IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
         ?: throw RpcException(ErrorCode.UNAVAILABLE, "package manager unavailable")
 
+// App 侧取 window；daemon 用 bridge 交来的 binder，不自己 find
 fun windowManager(): IWindowManager =
     IWindowManager.Stub.asInterface(ServiceManager.getService("window"))
         ?: throw RpcException(ErrorCode.UNAVAILABLE, "window manager unavailable")
@@ -51,8 +53,9 @@ fun activityManager(): IActivityManager =
         ?: throw RpcException(ErrorCode.UNAVAILABLE, "activity manager unavailable")
 ```
 
-`tekit-daemon` 自己**不**查 `package` 服务：它的 SELinux 域没有 `package_service` 的 `find`。
-`packages` / `installer` 只能用 App 通过 bridge 交来的 binder；`activity`、`activity_task`、`window`、
+`tekit-daemon` 自己**不**查 `package`、`window`、`activity_task`、`usagestats` 服务：它的 vendor
+域没有这些 `service_manager find`。`packages`、`installer`、`windowManager`、Android 10+ 的
+`activityTaskManager`、`usageStatsManager` 只能用 App 通过 bridge 交来的 binder；`activity`、
 `settings` provider 则可以自己拿。
 
 ## 7.3 按 SDK 选签名
@@ -87,7 +90,8 @@ packageManager.setApplicationEnabledSetting(pkg, state, 0, USER_ID, "android")
 ```
 
 任务列表在 Android 9 用 `IActivityManager`，10+ 用 `IActivityTaskManager`（服务名 `activity_task`）；
-两套方法同名同参数，按 SDK 选服务。
+两套方法同名同参数，按 SDK 选服务。Android 10+ 的 `activity_task` binder 也由 App 取好后经 bridge
+交给 daemon，daemon 不自己 find。
 
 ## 7.4 隐藏构造 / 隐藏字段（反射）
 

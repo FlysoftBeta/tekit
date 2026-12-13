@@ -1,9 +1,10 @@
 package app.tekit.daemon
 
+import android.app.usage.IUsageStatsManager
 import android.app.usage.UsageEvents
-import android.app.usage.UsageStatsManager
-import android.content.Context
 import android.os.Build
+import android.os.RemoteException
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ForegroundSwitch
 import app.tekit.protocol.ForegroundSwitches
@@ -14,8 +15,9 @@ import app.tekit.protocol.describe
 /**
  * Which package came to the foreground when, read from UsageStats.
  *
- * The system Context's calls carry uid 1000, which UsageStatsService lets read every package's
- * events without the PACKAGE_USAGE_STATS app op.
+ * The App supplies the `usagestats` binder. The call is made by this process (uid 1000), which
+ * UsageStatsService authorizes without the PACKAGE_USAGE_STATS app op; the daemon's vendor domain
+ * cannot look the service up itself.
  */
 internal object ForegroundUsage {
     /** MOVE_TO_FOREGROUND, renamed ACTIVITY_RESUMED in Android 10 with the same value. */
@@ -26,18 +28,27 @@ internal object ForegroundUsage {
         UsageEvents.Event.MOVE_TO_FOREGROUND
     }
 
-    fun switches(system: Context, params: ForegroundSwitchesParams): ForegroundSwitches {
-        val manager = system.getSystemService(UsageStatsManager::class.java)
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the usage stats service is unavailable")
+    fun switches(manager: IUsageStatsManager, params: ForegroundSwitchesParams): ForegroundSwitches {
         val until = System.currentTimeMillis()
         if (params.since >= until) {
             return ForegroundSwitches(until, emptyList())
         }
         val events = try {
-            manager.queryEvents(params.since, until)
+            manager.queryEventsForUser(
+                params.since,
+                until,
+                Endpoints.USER_ID,
+                CALLING_PACKAGE,
+            )
         } catch (failure: SecurityException) {
             throw RpcException(
                 ErrorCode.PERMISSION_DENIED,
+                "could not read usage events: ${failure.describe()}",
+                failure,
+            )
+        } catch (failure: RemoteException) {
+            throw RpcException(
+                ErrorCode.UNAVAILABLE,
                 "could not read usage events: ${failure.describe()}",
                 failure,
             )
@@ -61,6 +72,8 @@ internal object ForegroundUsage {
             switches = mergeForegroundSwitches(resumes, params.ignoredActivities.toSet()),
         )
     }
+
+    private const val CALLING_PACKAGE = "android"
 }
 
 /** One activity resume of user 0, before the merge; [className] is the resumed activity's class. */

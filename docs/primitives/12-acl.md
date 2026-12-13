@@ -71,10 +71,11 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
    app.tekit.daemon.DaemonMain boot`），在 Adb Shell 里提交
    `/system/bin/sh /sdcard/tekit/daemon.sh`；工程模式进程对 `apk_data_file` 有 read/execute，直接跑
    App 的 dex 和 APK 里解压出的 `.so`。页面只负责启动，完成信号是 daemon 通过 bridge attach。
-3. **拿系统服务**：App 用 `ActivityThread` 反射取 `IPackageManager`，通过
-   `app.tekit.bridge` 把 binder 交给 uid 1000 的 `tekit-daemon`（appdomain 之间 `call`/`transfer`
-   放行；之后对 `system_server` 的 `call` 也放行），由它按 uid 1000 调服务。session 的归属与
-   uid 判定见 [03.8](03-install.md#38-谁在装身份与-session-归属)。
+3. **拿系统服务**：App 用 `ActivityThread` 反射取 `IPackageManager`，用 `ServiceManager` 取
+   `window`、`usagestats` 和 Android 10+ 的 `activity_task`，通过 `app.tekit.bridge` 把这些 binder
+   交给 uid 1000 的 `tekit-daemon`（appdomain 之间 `call`/`transfer` 放行；之后对 `system_server` 的
+   `call` 也放行），由它按 uid 1000 调服务。session 的归属与 uid 判定见
+   [03.8](03-install.md#38-谁在装身份与-session-归属)。
 4. **自更新**：更新就是**安装新版本的 `app.tekit` APK**（dex + native 都在里面），由 uid 1000 的
    `tekit-daemon` 用 App 交来的 `IPackageInstaller` 完成（`INSTALL_PACKAGES`、`install_whitelist`、
    installer 见 [03](03-install.md)）；装完 `system.restart` 用新的 `sourceDir` 重启 `app_process`。

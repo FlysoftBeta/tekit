@@ -51,6 +51,9 @@ class BridgeProvider : ContentProvider() {
 | --- | --- | --- |
 | `packageManager` | `IBinder` | App 的 `IPackageManager` |
 | `packageInstaller` | `IBinder` | App 的 `IPackageInstaller` |
+| `windowManager` | `IBinder` | App 的 `IWindowManager`（`window` 服务） |
+| `activityTaskManager` | `IBinder`，可缺 | Android 10+ 的 `IActivityTaskManager`（`activity_task` 服务）；9 上无此键 |
+| `usageStatsManager` | `IBinder` | `IUsageStatsManager`（`usagestats` 服务） |
 | `appUid` | `int` | App uid；daemon 的唯一调用者校验 |
 | `packageName` | `String` | `app.tekit` |
 | `sourceDir` | `String` | 已安装 APK 路径 |
@@ -59,8 +62,9 @@ class BridgeProvider : ContentProvider() {
 | `protocolVersion` | `int` | 同一个协议版本 |
 | `session` | `long` | 每次 App 进程随机的 id |
 
-App 只在这里用 `ActivityThread` 反射拿两个包服务 binder；`BridgeProvider` 的 query/insert 等一律
-不支持，别把数据放进去。
+App 只在这里用 `ActivityThread` 反射拿两个包服务 binder，并用 `ServiceManager` 拿 `window`、
+`usagestats` 与 Android 10+ 的 `activity_task` binder；`BridgeProvider` 的 query/insert 等一律不支持，
+别把数据放进去。
 
 ## 10.2 daemon 侧
 

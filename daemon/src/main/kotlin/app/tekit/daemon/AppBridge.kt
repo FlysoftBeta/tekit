@@ -1,5 +1,7 @@
 package app.tekit.daemon
 
+import android.app.IActivityTaskManager
+import android.app.usage.IUsageStatsManager
 import android.content.pm.IPackageInstaller
 import android.content.pm.IPackageManager
 import android.os.Bundle
@@ -7,6 +9,7 @@ import android.os.IBinder
 import android.os.Process
 import android.os.RemoteException
 import android.util.Log
+import android.view.IWindowManager
 import app.tekit.daemon.system.ProviderClient
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
@@ -211,6 +214,20 @@ internal class AppBridge(
                 ErrorCode.PROTOCOL,
                 "the App bridge reply has no packageInstaller binder",
             )
+        val windowManager = reply.getBinder(Endpoints.BRIDGE_REPLY_WINDOW_MANAGER)
+            ?.let { binder -> IWindowManager.Stub.asInterface(binder) }
+            ?: throw RpcException(
+                ErrorCode.PROTOCOL,
+                "the App bridge reply has no windowManager binder",
+            )
+        val activityTaskManager = reply.getBinder(Endpoints.BRIDGE_REPLY_ACTIVITY_TASK_MANAGER)
+            ?.let { binder -> IActivityTaskManager.Stub.asInterface(binder) }
+        val usageStatsManager = reply.getBinder(Endpoints.BRIDGE_REPLY_USAGE_STATS_MANAGER)
+            ?.let { binder -> IUsageStatsManager.Stub.asInterface(binder) }
+            ?: throw RpcException(
+                ErrorCode.PROTOCOL,
+                "the App bridge reply has no usageStatsManager binder",
+            )
         val appUid = requiredInt(reply, Endpoints.BRIDGE_REPLY_APP_UID)
         if (appUid < 0) {
             throw RpcException(ErrorCode.PROTOCOL, "the App bridge reply has appUid $appUid")
@@ -226,6 +243,9 @@ internal class AppBridge(
             size = requiredLong(reply, Endpoints.BRIDGE_REPLY_SIZE),
             packageManager = packageManager,
             packageInstaller = packageInstaller,
+            windowManager = windowManager,
+            activityTaskManager = activityTaskManager,
+            usageStatsManager = usageStatsManager,
         )
     } catch (failure: RuntimeException) {
         throw RpcException(

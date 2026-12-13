@@ -93,9 +93,10 @@ The daemon reaches the App; the App never binds it. The App exports a ContentPro
 authority `app.tekit.bridge` ([`BridgeProvider`](../app/src/main/kotlin/app/tekit/BridgeProvider.kt)).
 Only uid 1000 may call its `attach` method. The daemon opens the provider through
 `IActivityManager.getContentProviderExternal`, sends its `IDaemonService` binder, pid, uid and
-protocol version, and receives the two package binders plus the App APK metadata. The App keeps the
-daemon binder in [`DaemonRegistry`](../app/src/main/kotlin/app/tekit/DaemonRegistry.kt), links
-death on both sides, and discards a daemon that is gone.
+protocol version, and receives the package binders, the `window`, `activity_task` (Android 10+) and
+`usagestats` binders, plus the App APK metadata. The App keeps the daemon binder in
+[`DaemonRegistry`](../app/src/main/kotlin/app/tekit/DaemonRegistry.kt), links death on both sides, and
+discards a daemon that is gone.
 
 Only the attached App uid may call the daemon. Every reply is a JSON frame on the one-shot
 callback; the method table, attach keys and frame shapes are frozen in [contracts.md](contracts.md).
@@ -112,7 +113,8 @@ stream once accepted.
 The single-instance lock is the abstract socket `app.tekit.daemon`
 ([`DaemonLock`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonLock.kt)). A connection with no
 byte is a probe; `0x41` asks the daemon to attach to the App; `0x59` asks it to yield. Only uid 1000
-may yield, and only uid 1000 or the attached App uid may request an attach. `DaemonLock.acquire`
+may yield, and only uid 1000 or the attached App uid may request an attach. The App does not connect
+to this socket: activation relies on the daemon's bridge attach loop. `DaemonLock.acquire`
 distinguishes "another instance holds it" (probe answers) from a real bind failure, which the
 runtime treats as fatal.
 
@@ -171,8 +173,8 @@ VPN gates.
 Daemon activation ([`ActivationController`](../app/src/main/kotlin/app/tekit/ActivationController.kt),
 [`EngineerModeActivationService`](../app/src/main/kotlin/app/tekit/EngineerModeActivationService.kt)):
 
-1. Probe the instance lock. A running daemon is asked to attach and the App waits up to 5 s for
-   `DaemonRegistry`; no accessibility window is opened.
+1. Wait up to 2 s for the daemon's own bridge attach loop. A running daemon attaches without any
+   accessibility window; the App never connects to the daemon's abstract socket.
 2. With no daemon, the accessibility service covers the screen with a white overlay, opens
    `com.sprd.engineermode/.EngineerModeActivity`, and drives `DEBUG&LOG -> Adb shell`.
 3. It writes `/sdcard/tekit/daemon.sh` with the `CLASSPATH`/`app_process` launch line and enters
@@ -181,7 +183,9 @@ Daemon activation ([`ActivationController`](../app/src/main/kotlin/app/tekit/Act
    page is only a launcher, not a result channel.
 4. A daemon attach while the bridge runs is the success signal. Ten taps on the overlay and the
    system's interrupt path are the manual escape. The run times out after 60 s.
-5. After the handshake, the App removes the vendor engineering-mode task from recents.
+5. After the handshake, the App removes the vendor engineering-mode task from recents only when the
+   daemon reports that every pid-group cgroup hierarchy was left. Otherwise the task stays, because
+   `tasks.remove` would kill a daemon still in the launcher's cgroup.
 
 The manual path is the engineering-mode button on the `Status` page. It writes the same `daemon.sh`,
 copies the command to the clipboard and opens the engineering-mode page, where the user runs the
@@ -552,7 +556,8 @@ Toolchain: AGP 9.5.3, Kotlin 2.5.0, Gradle 9.9.3, `compileSdk 37` (`compileSdkMi
   exist, but no Compose screen calls them.
 - R8 stays off until a signed release APK is verified on a device; `app/proguard-rules.pro` holds
   the keep rules for that pass.
-- The task snapshot path `/data/system_ce/0/snapshots/<id>_reduced.jpg` is read directly and is
-  unverified on a device; a missing or unreadable file degrades to icon placeholders.
+- Task thumbnails use `getTaskSnapshot` (Android 9 `activity`, 10+ the App-supplied
+  `activity_task`), then a JNI read of the returned `GraphicBuffer`; the native path is unverified on
+  a device, and a failure degrades to icon placeholders. `/data/system_ce` is not read.
 - There is intentionally no `MAIN`/`LAUNCHER` activity and no app icon. `MainActivity` is started
   by the bootstrap or explicitly with `am start`; the assistant entry opens the dock.

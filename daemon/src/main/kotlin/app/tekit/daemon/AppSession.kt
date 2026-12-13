@@ -1,14 +1,18 @@
 package app.tekit.daemon
 
+import android.app.IActivityTaskManager
+import android.app.usage.IUsageStatsManager
 import android.content.pm.IPackageInstaller
 import android.content.pm.IPackageManager
+import android.view.IWindowManager
 
 /**
  * The App process this daemon is currently attached to.
  *
- * [packageManager] and [packageInstaller] are the only package services the daemon may use: its
- * domain cannot look up the `package` service, so the App passes both binders through the bridge
- * reply. [appUid] is likewise the reply value, not a package-name lookup.
+ * [packageManager], [packageInstaller], [windowManager], [activityTaskManager] and
+ * [usageStatsManager] are the system services the daemon may use: its vendor domain cannot look
+ * them up, so the App passes the binders through the bridge reply. [appUid] is likewise the reply
+ * value, not a package-name lookup.
  */
 internal data class AppSession(
     val appUid: Int,
@@ -21,4 +25,7 @@ internal data class AppSession(
     val size: Long,
     val packageManager: IPackageManager,
     val packageInstaller: IPackageInstaller,
+    val windowManager: IWindowManager,
+    val activityTaskManager: IActivityTaskManager?,
+    val usageStatsManager: IUsageStatsManager,
 )

@@ -68,6 +68,9 @@ mismatch. It stores the daemon in `DaemonRegistry` and replies with:
 | --- | --- | --- |
 | `packageManager` | `IBinder` | `IPackageManager` from the App's `ActivityThread` |
 | `packageInstaller` | `IBinder` | `IPackageInstaller` from that `IPackageManager` |
+| `windowManager` | `IBinder` | `IWindowManager` from the App's `window` lookup |
+| `activityTaskManager` | `IBinder`? | `IActivityTaskManager` from `activity_task` on Android 10+; absent on 9 |
+| `usageStatsManager` | `IBinder` | `IUsageStatsManager` from the App's `usagestats` lookup |
 | `appUid` | `int` | App's uid; the daemon's only caller check |
 | `packageName` | `String` | `app.tekit` |
 | `sourceDir` | `String` | Installed APK path |
@@ -81,8 +84,8 @@ mismatch. It stores the daemon in `DaemonRegistry` and replies with:
 
 The daemon validates every reply key; a missing key or an `appUid < 0` is `PROTOCOL`. A daemon
 method call is accepted only when `Binder.getCallingUid()` equals the attached session's `appUid`.
-The App links both binders to death; a dead daemon becomes `DISCONNECTED`, and a re-attach replaces
-the session.
+The App links the daemon binder to death; a dead daemon becomes `DISCONNECTED`, and a re-attach
+replaces the session.
 
 ## AIDL
 

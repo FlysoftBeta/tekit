@@ -5,6 +5,7 @@ import android.util.Log
 import app.tekit.protocol.describe
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 
 /**
  * Leaves the per-process cgroup inherited from the launcher.
@@ -35,15 +36,16 @@ internal object CgroupDetach {
             Log.i(TAG, "the process is not in a pid cgroup")
             return false
         }
-        val pid = Process.myPid().toString()
+        val pid = Process.myPid().toString().toByteArray()
         var moved = 0
         for (move in moves) {
             try {
                 val target = File(move.target)
-                if (!target.isDirectory && !target.mkdirs()) {
-                    throw IOException("cannot create ${move.target}")
-                }
-                File(target, PROCS).writeText(pid)
+                // cgroup directories may be created, but cgroup files may not: create the
+                // directory best-effort and only open the existing cgroup.procs. `isDirectory`
+                // and `writeText` would require cgroup:dir getattr and cgroup:file create.
+                target.mkdirs()
+                RandomAccessFile(File(target, PROCS), "rw").use { it.write(pid) }
                 moved++
                 Log.i(TAG, "left cgroup ${move.source} for ${move.target}")
             } catch (failure: IOException) {
