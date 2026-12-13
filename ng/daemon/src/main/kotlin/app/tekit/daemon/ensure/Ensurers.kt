@@ -62,14 +62,16 @@ internal class AccessibilityEnsurer(private val settings: SettingsStore) : Guard
 }
 
 /**
- * Keeps `android:activate_vpn` allowed for the App and ignored for the OEM mdmservice, so the App
- * can own the VPN and mdmservice cannot start one. The op is keyed by UID, so the App's UID comes
- * from the attached session and mdmservice's from the package service.
+ * Keeps `android:activate_vpn` allowed for the App and ignored for the OEM mdmservice while
+ * [DevicePolicy.vpnEnabled] is on, so the App can own the VPN and mdmservice cannot start one.
+ * The op is keyed by UID, so the App's UID comes from the attached session and mdmservice's from
+ * the package service.
  */
 internal class VpnAppOpEnsurer(private val runtime: DaemonRuntime) : GuardedEnsurer() {
     override val id = "vpn-app-op"
 
     override fun ensure(policy: DevicePolicy) {
+        if (!policy.vpnEnabled) return
         val appUid = runtime.session?.appUid
         if (appUid != null && !runtime.appOps.checkOp(AppOps.ACTIVATE_VPN, appUid, Endpoints.APP_PACKAGE)) {
             runtime.appOps.setMode(
@@ -100,11 +102,12 @@ internal class VpnAppOpEnsurer(private val runtime: DaemonRuntime) : GuardedEnsu
     }
 }
 
-/** Keeps the App as the always-on VPN package with lockdown. */
+/** Keeps the App as the always-on VPN package with lockdown while the policy enables the VPN. */
 internal class AlwaysOnVpnEnsurer(private val settings: SettingsStore) : GuardedEnsurer() {
     override val id = "always-on-vpn"
 
     override fun ensure(policy: DevicePolicy) {
+        if (!policy.vpnEnabled) return
         if (settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP) != Endpoints.APP_PACKAGE) {
             settings.putSecure(EnsureTargets.ALWAYS_ON_VPN_APP, Endpoints.APP_PACKAGE)
         }
@@ -196,20 +199,22 @@ internal class DocumentsUiEnsurer(private val runtime: DaemonRuntime) : GuardedE
     }
 }
 
-/** Disables the system VPN consent dialog while [DevicePolicy.blockVpnConsent] is on. */
+/** Disables the system VPN consent dialog while [DevicePolicy.vpnEnabled] is on. */
 internal class VpnConsentEnsurer(private val runtime: DaemonRuntime) : GuardedEnsurer() {
     override val id = "vpn-consent"
 
     override fun ensure(policy: DevicePolicy) {
+        if (!policy.vpnEnabled) return
         val packages = runtime.packages ?: return
-        val wanted = if (policy.blockVpnConsent) {
-            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-        } else {
-            PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
-        }
         try {
-            if (packages.getComponentEnabledSetting(EnsureTargets.VPN_CONFIRM_DIALOG) != wanted) {
-                packages.setComponentEnabledSetting(EnsureTargets.VPN_CONFIRM_DIALOG, wanted, 0)
+            if (packages.getComponentEnabledSetting(EnsureTargets.VPN_CONFIRM_DIALOG) !=
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            ) {
+                packages.setComponentEnabledSetting(
+                    EnsureTargets.VPN_CONFIRM_DIALOG,
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    0,
+                )
             }
         } catch (failure: RpcException) {
             if (failure.code != ErrorCode.NOT_FOUND) throw failure

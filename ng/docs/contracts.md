@@ -192,6 +192,13 @@ Read-only methods bypass the gate.
 
 Continuous logging uses the AIDL streams; there is no JSON-RPC log method.
 
+`DevicePolicy.vpnEnabled` is the App's master intent; the daemon never changes it. On the transition
+to `false` (including the first policy after a daemon restart), `EnsureEngine` runs the one-shot
+`VpnRestore` and records `VpnRestoreFailure` items. The ten-second loop does not restore. While the
+policy keeps the VPN off, the VPN ensurers return without writing. `system.permissions` reports the
+daemon's applied `vpnEnabled` and the last restore failures, so an App that was disconnected knows
+when the daemon has caught up and may stop its VPN service.
+
 ## Installer appConfig
 
 The host installer config's `appConfig` member is opaque JSON. The installer copies its exact
@@ -209,7 +216,22 @@ when the App process started, and at most once per process; an existing record i
 A payload that fails to decode is logged and ignored. The installer and the helper never decode the
 payload, so the App is its only validator.
 
-## State file: `app-state.json` version 2
+## Boot network status
+
+The device proves it reaches the boot host over TLS with the rewriter certificate pinned:
+
+```text
+GET https://api.changyan.com:44752/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status
+200 application/json;charset=utf-8
+{"network":"tekit","role":"boot","version":1}
+```
+
+`boot/rewriter` serves it on `listen.privatePort` (default `44752`); the device-side
+[`BootNetworkProbe`](../app/src/main/kotlin/app/tekit/BootNetworkProbe.kt) trusts only the combined
+`iflytek.pem` certificate. A different certificate, a non-200 answer or an unreadable body is not a
+connected boot network.
+
+## State file: `app-state.json` version 1
 
 [`AppState`](../app/src/main/kotlin/app/tekit/state/AppState.kt) is the App-owned product state
 record. It lives at device-protected `files/app-state.json` (storage is resolved through
@@ -219,7 +241,7 @@ profile and log items are separate.
 
 ```json
 {
-  "version": 2,
+  "version": 1,
   "config": {
     "blockTelemetry": true,
     "useLocalPolicy": true,
@@ -236,7 +258,6 @@ profile and log items are separate.
     "alwaysRunApps": [],
     "autoActivation": true,
     "findProcess": false,
-    "blockVpnConsent": true,
     "logCollect": {
       "enabled": false,
       "bootTrigger": false,
@@ -262,13 +283,13 @@ profile and log items are separate.
 }
 ```
 
-- `version` is `2` (`AppStateCodec.CURRENT_VERSION`). Version 1 records are upgraded by adding
-  `vpnWanted = true`; the original is kept as `files/backup/app-state.json.v1`.
-- `config` is user intent. `AppConfig.toDevicePolicy()` is the only value the daemon receives; it
-  carries `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`, `blockVpnConsent` and
-  `alwaysRunApps`. Telemetry, local policy, auto-activation, process lookup and log collection stay
-  in the App. A fresh install's `config` comes from the installer appConfig; absent `AppConfig`
-  fields keep their defaults and an existing record is not touched.
+- `version` is `1` (`AppStateCodec.CURRENT_VERSION`). The upgrade map and the backup-before-upgrade
+  path remain in place; no upgrade steps exist while version 1 is the current shape.
+- `vpnWanted` is the App's VPN master intent. `AppConfig.toDevicePolicy(vpnEnabled)` is the only
+  value the daemon receives; it carries `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`,
+  `vpnEnabled` and `alwaysRunApps`. Telemetry, local policy, auto-activation, process lookup and log
+  collection stay in the App. A fresh install's `config` comes from the installer appConfig; absent
+  `AppConfig` fields keep their defaults and an existing record is not touched.
 - `installClaims` entries are `{packageName, versionCode, claimedAt}`. They record an install whose
   result is unknown; the claim TTL is 10 minutes.
 - `update.phase` is the `UpdatePhase` enum name (`IDLE`, `INSTALLING`, `INSTALLED`, `COMPLETE`,

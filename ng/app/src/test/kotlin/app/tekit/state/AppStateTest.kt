@@ -12,11 +12,11 @@ class AppStateTest {
                 usbDebugging = false,
                 allowDocumentsUi = false,
                 allowBluetooth = false,
-                blockVpnConsent = true,
+                vpnEnabled = true,
                 alwaysRunApps = emptyList(),
             )
 
-        assertEquals(expected, AppConfig().toDevicePolicy())
+        assertEquals(expected, AppConfig().toDevicePolicy(vpnEnabled = true))
     }
 
     @Test
@@ -39,7 +39,6 @@ class AppStateTest {
                 alwaysRunApps = listOf("com.example.one", "com.example.two"),
                 autoActivation = false,
                 findProcess = true,
-                blockVpnConsent = false,
                 logCollect =
                     LogCollectConfig(
                         enabled = true,
@@ -56,10 +55,10 @@ class AppStateTest {
                 usbDebugging = true,
                 allowDocumentsUi = true,
                 allowBluetooth = true,
-                blockVpnConsent = false,
+                vpnEnabled = false,
                 alwaysRunApps = listOf("com.example.one", "com.example.two"),
             )
 
-        assertEquals(expected, config.toDevicePolicy())
+        assertEquals(expected, config.toDevicePolicy(vpnEnabled = false))
     }
 }

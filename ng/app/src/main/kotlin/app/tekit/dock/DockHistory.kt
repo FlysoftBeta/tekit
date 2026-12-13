@@ -11,7 +11,6 @@ import java.io.IOException
 import kotlin.math.pow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
@@ -53,7 +52,7 @@ internal data class DockHistory(
     }
 
     companion object {
-        const val VERSION = 2
+        const val VERSION = 1
 
         /** The console starts pinned: the grid is its only entry. */
         val DEFAULT_PINNED = listOf(Endpoints.APP_PACKAGE)
@@ -65,12 +64,6 @@ internal sealed interface StoredDockHistory {
     /** Written in the current format. */
     data class Current(val value: DockHistory) : StoredDockHistory
 
-    /**
-     * Written by an older release and upgraded in memory. The store backs up [original] and writes
-     * [value] back before using it.
-     */
-    data class Upgraded(val value: DockHistory, val from: Int, val original: String) : StoredDockHistory
-
     /** Written by a newer release (a self-update rollback); it cannot be decoded here. */
     data class Newer(val version: Int) : StoredDockHistory
 }
@@ -80,8 +73,8 @@ internal class CorruptDockHistory(message: String, cause: Throwable? = null) : E
 
 /**
  * The strict codec of `files/dock/history.json`: one JSON object with an integer `version` and the
- * serialized [DockHistory] fields. Unknown fields and missing required fields are errors. Version 1
- * had no `pinned` list; it upgrades by pinning the console, the only entry to the app grid.
+ * serialized [DockHistory] fields. Unknown fields are errors; a missing `pinned` list keeps the
+ * default console pin.
  */
 internal object DockHistoryCodec {
     private val json = Json {
@@ -102,23 +95,11 @@ internal object DockHistoryCodec {
         return when {
             version == DockHistory.VERSION -> StoredDockHistory.Current(strict(root))
             version > DockHistory.VERSION -> StoredDockHistory.Newer(version)
-            version < 1 -> throw corrupt("has the invalid version $version")
-            else -> StoredDockHistory.Upgraded(strict(upgrade(root, version)), version, text)
+            else -> throw corrupt("has the invalid version $version")
         }
     }
 
     fun encode(history: DockHistory): String = json.encodeToString(DockHistory.serializer(), history) + "\n"
-
-    /** The only older shape is version 1. */
-    private fun upgrade(root: JsonObject, from: Int): JsonObject {
-        if (from != 1) throw corrupt("has no upgrade from version $from")
-        return JsonObject(
-            root + mapOf(
-                "version" to JsonPrimitive(DockHistory.VERSION),
-                "pinned" to JsonArray(DockHistory.DEFAULT_PINNED.map { JsonPrimitive(it) }),
-            ),
-        )
-    }
 
     private fun strict(root: JsonObject): DockHistory = try {
         json.decodeFromJsonElement(DockHistory.serializer(), root)
@@ -250,11 +231,6 @@ internal class DockHistoryStore(context: Context) {
         }
         return when (stored) {
             is StoredDockHistory.Current -> stored.value
-            is StoredDockHistory.Upgraded -> {
-                writeAtomically(backupDirectory().resolve("$FILE.v${stored.from}"), stored.original.toByteArray())
-                write(stored.value)
-                stored.value
-            }
             is StoredDockHistory.Newer -> throw IllegalStateException(
                 "$FILE has version ${stored.version}, newer than ${DockHistory.VERSION}",
             )

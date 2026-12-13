@@ -1,25 +1,40 @@
 package app.tekit.ui
 
-import androidx.compose.material3.Button
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import app.tekit.BootNetworkProbe
+import app.tekit.BootNetworkState
 import app.tekit.R
 import app.tekit.state.AppConfig
 import app.tekit.state.LocalPolicyConfig
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnState
+import kotlinx.coroutines.delay
 
-/** The VPN, its kernel and what the VPN filters. */
+/** The VPN master switch, its kernel and what the VPN filters. */
 @Composable
 internal fun NetworkScreen(
     config: AppConfig,
+    vpnEnabled: Boolean,
     vpnState: VpnState,
+    daemonConnected: Boolean,
     kernelReload: KernelReloadState,
-    onStart: () -> Unit,
-    onStop: () -> Unit,
+    onEnableVpn: () -> Unit,
+    onDisableVpn: () -> Unit,
     onReload: () -> Unit,
     onOpenPanel: () -> Unit,
     onEditConfig: () -> Unit,
@@ -27,7 +42,7 @@ internal fun NetworkScreen(
     onFindProcessChange: (Boolean) -> Unit,
     onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
 ) {
-    val context = LocalContext.current
+    var showDisable by remember { mutableStateOf(false) }
     PageContent(
         secondary = {
             SettingsSection(stringResource(R.string.network_filter_title)) {
@@ -47,15 +62,6 @@ internal fun NetworkScreen(
                     onClick = onOpenLocalPolicy,
                     value = { LocalPolicyValue(config) },
                 )
-                SwitchItem(
-                    title = stringResource(R.string.network_block_vpn_consent),
-                    summary = stringResource(R.string.network_block_vpn_consent_summary),
-                    icon = TekitIcons.BlockDialog,
-                    checked = config.blockVpnConsent,
-                    onCheckedChange = { checked ->
-                        onUpdateConfig { it.copy(blockVpnConsent = checked) }
-                    },
-                )
             }
             if (vpnState is VpnState.Running) {
                 SettingsSection(stringResource(R.string.network_connection_title)) {
@@ -73,7 +79,12 @@ internal fun NetworkScreen(
             }
         },
     ) {
-        VpnHero(vpnState = vpnState, onStart = onStart, onStop = onStop)
+        VpnSection(
+            vpnEnabled = vpnEnabled,
+            vpnState = vpnState,
+            onEnableVpn = onEnableVpn,
+            onRequestDisable = { showDisable = true },
+        )
         SettingsSection(stringResource(R.string.network_kernel_title)) {
             LinkItem(
                 title = stringResource(R.string.proxy_panel),
@@ -97,7 +108,7 @@ internal fun NetworkScreen(
             )
             SettingsItem(
                 title = stringResource(R.string.network_reload_kernel),
-                summary = kernelReloadLabel(context, kernelReload),
+                summary = kernelReloadLabel(LocalContext.current, kernelReload),
                 icon = TekitIcons.Kernel,
                 trailing = {
                     TextButton(
@@ -111,34 +122,140 @@ internal fun NetworkScreen(
             )
         }
     }
+    if (showDisable) {
+        DisableVpnDialog(
+            daemonConnected = daemonConnected,
+            onConfirm = {
+                showDisable = false
+                onDisableVpn()
+            },
+            onDismiss = { showDisable = false },
+        )
+    }
+}
+
+/** The master switch, the live state and the retry entry when the wanted VPN is not running. */
+@Composable
+private fun VpnSection(
+    vpnEnabled: Boolean,
+    vpnState: VpnState,
+    onEnableVpn: () -> Unit,
+    onRequestDisable: () -> Unit,
+) {
+    SettingsSection(stringResource(R.string.vpn_title)) {
+        SwitchItem(
+            title = stringResource(R.string.network_vpn_switch),
+            summary = stringResource(
+                if (vpnEnabled) R.string.network_vpn_summary else R.string.network_vpn_disabled_summary,
+            ),
+            icon = TekitIcons.Vpn,
+            checked = vpnEnabled,
+            onCheckedChange = { checked ->
+                if (checked) onEnableVpn() else onRequestDisable()
+            },
+        )
+        SettingsItem(
+            title = stringResource(R.string.network_vpn_state),
+            trailing = { ValueText(vpnStatusText(vpnEnabled, vpnState)) },
+        )
+        if (vpnEnabled && vpnState !is VpnState.Starting && vpnState !is VpnState.Running) {
+            SettingsItem(
+                title = stringResource(R.string.network_vpn_start),
+                trailing = {
+                    TextButton(onClick = onEnableVpn) {
+                        Text(
+                            stringResource(
+                                if (vpnState is VpnState.Failed) {
+                                    R.string.network_vpn_retry
+                                } else {
+                                    R.string.network_vpn_start
+                                },
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+    }
 }
 
 @Composable
-private fun VpnHero(vpnState: VpnState, onStart: () -> Unit, onStop: () -> Unit) {
+private fun vpnStatusText(vpnEnabled: Boolean, vpnState: VpnState): String {
     val context = LocalContext.current
-    val active = vpnState is VpnState.Starting || vpnState is VpnState.Running
-    HeroCard(
-        icon = TekitIcons.Vpn,
-        title = stringResource(R.string.vpn_title),
-        summary = vpnStateLabel(context, vpnState),
-        tone = when {
-            active -> HeroTone.Good
-            vpnState is VpnState.Failed -> HeroTone.Problem
-            else -> HeroTone.Neutral
-        },
-    ) {
-        if (active) {
-            Button(onClick = onStop) {
-                ButtonIcon(TekitIcons.Stop)
-                Text(stringResource(R.string.network_stop_vpn))
-            }
-        } else {
-            Button(onClick = onStart) {
-                ButtonIcon(TekitIcons.Play)
-                Text(stringResource(R.string.network_start_vpn))
-            }
+    return when {
+        !vpnEnabled && (vpnState is VpnState.Starting || vpnState is VpnState.Running) ->
+            stringResource(R.string.vpn_state_disabling)
+        !vpnEnabled -> stringResource(R.string.vpn_state_disabled)
+        else -> vpnStateLabel(context, vpnState)
+    }
+}
+
+/**
+ * The warning shown before the intent goes off. The confirm waits for the boot network to identify
+ * itself and for a fixed countdown; a disconnected daemon delays the actual stop, not the intent.
+ */
+@Composable
+private fun DisableVpnDialog(
+    daemonConnected: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val probe = remember { BootNetworkProbe() }
+    val bootState by produceState<BootNetworkState?>(initialValue = null, probe) {
+        while (true) {
+            value = probe.probe()
+            delay(PROBE_INTERVAL_MS)
         }
     }
+    var seconds by remember { mutableStateOf(COUNTDOWN_SECONDS) }
+    LaunchedEffect(Unit) {
+        while (seconds > 0) {
+            delay(1_000L)
+            seconds -= 1
+        }
+    }
+    val bootColor = when (bootState) {
+        BootNetworkState.Connected -> BootConnected
+        BootNetworkState.Disconnected -> MaterialTheme.colorScheme.error
+        else -> BootUncertain
+    }
+    val bootLabel = when (bootState) {
+        BootNetworkState.Connected -> stringResource(R.string.boot_network_connected)
+        BootNetworkState.Disconnected -> stringResource(R.string.boot_network_disconnected)
+        BootNetworkState.Uncertain -> stringResource(R.string.boot_network_uncertain)
+        null -> stringResource(R.string.boot_network_probing)
+    }
+    val canConfirm = seconds == 0 && bootState == BootNetworkState.Connected
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.vpn_disable_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
+                Text(stringResource(R.string.vpn_disable_text))
+                Text(stringResource(R.string.boot_network_line, bootLabel), color = bootColor)
+                if (bootState != BootNetworkState.Connected) {
+                    Hint(stringResource(R.string.vpn_disable_boot_required))
+                }
+                if (!daemonConnected) {
+                    Hint(stringResource(R.string.vpn_disable_daemon_pending))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, enabled = canConfirm) {
+                Text(
+                    if (seconds > 0) {
+                        stringResource(R.string.vpn_disable_confirm_countdown, seconds)
+                    } else {
+                        stringResource(R.string.vpn_disable_confirm)
+                    },
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+    )
 }
 
 @Composable
@@ -219,3 +336,8 @@ private enum class LocalPolicyToggle(
         { config, enabled -> config.copy(appSite = enabled) },
     ),
 }
+
+private const val COUNTDOWN_SECONDS = 10
+private const val PROBE_INTERVAL_MS = 3_000L
+private val BootConnected = Color(0xFF2E7D32)
+private val BootUncertain = Color(0xFFF9A825)

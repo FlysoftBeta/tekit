@@ -80,7 +80,7 @@ async function main(argv = process.argv.slice(2)) {
   }
 
   let certPem = null;
-  if (config.httpsPort !== null) {
+  if (config.httpsPort !== null || config.privatePort !== null) {
     try {
       certPem = loadCertPem(config.cert);
     } catch (err) {
@@ -109,6 +109,9 @@ async function main(argv = process.argv.slice(2)) {
   }
   if (runtime.httpsServer !== null) {
     console.log(`[rewriter] https listening on https://${formatAddress(runtime.httpsServer)}`);
+  }
+  if (runtime.privateServer !== null) {
+    console.log(`[rewriter] private listening on https://${formatAddress(runtime.privateServer)}`);
   }
 
   let shuttingDown = false;

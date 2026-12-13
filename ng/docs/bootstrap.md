@@ -23,8 +23,8 @@ The host side is pure JavaScript ([`boot/README.md`](../boot/README.md)); the de
   `JAVA_HOME` is only for building the APK and for `node tools/release/package.js`.
 - An App APK. In the composite package it is `update/tekit.apk`; from the source tree set `"apk"` in
   the installer config, for example `app/build/outputs/apk/debug/app-debug.apk`.
-- For the rewriter's HTTPS listener, the combined PEM shipped at `cert/iflytek.pem` in the package
-  (also embedded in the release APK for the device rewriter).
+- For the rewriter's HTTPS and private TLS listeners, the combined PEM shipped at
+  `cert/iflytek.pem` in the package (also embedded in the release APK for the device rewriter).
 
 ## Host paths
 
@@ -240,20 +240,24 @@ Copy-Item boot/config.example/rewriter.json boot/config/rewriter.json
 node boot/rewriter/index.js
 ```
 
-The config has `listen.httpPort` (default 80), `listen.httpsPort` (default 443; `null` disables),
-`cert` (combined PEM, required for HTTPS), `mocks` (per-route booleans, default true) and `upstream`
-(default true). In the source tree the example uses `../../develop/release/cert/iflytek.pem`; the
-packaging step rewrites it to `../../cert/iflytek.pem` in the package, which points at the package's
-`cert/iflytek.pem` from `boot/config/`. The APK embeds the same PEM for the device rewriter. Port `0`
-binds an ephemeral port. Unknown fields and wrong types are rejected.
+The config has `listen.httpPort` (default 80), `listen.httpsPort` (default 443),
+`listen.privatePort` (default 44752; `null` disables each listener), `cert` (combined PEM, required
+when HTTPS or the private listener is enabled), `mocks` (per-route booleans, default true) and
+`upstream` (default true). In the source tree the example uses
+`../../develop/release/cert/iflytek.pem`; the packaging step rewrites it to `../../cert/iflytek.pem`
+in the package, which points at the package's `cert/iflytek.pem` from `boot/config/`. The APK embeds
+the same PEM for the device rewriter. Port `0` binds an ephemeral port. Unknown fields and wrong
+types are rejected.
 
 The routes are the boot-time MDM answers: empty success JSON for `sendMessageV3`, `checkCodeV3`,
 `insertViolationRecord` and `uploadViolationV4`; 403 for `queryApplicationByConditionV7`; the five
 embedded strategy/site bodies for `teaManage`, `userStrategy`, `devStrategy`, `wobSite` and
 `appSite`; and the `dcp-upload/upload` success body. Matching is case-insensitive host plus exact
 path, the first match wins, and a disabled toggle falls through. Unmatched requests go upstream with
-hop-by-hop headers stripped; origin errors and a 30 s timeout answer 502. There is no status endpoint
-and no WebSocket passthrough.
+hop-by-hop headers stripped; origin errors and a 30 s timeout answer 502. The private listener answers
+`GET /edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status` with
+`{"network":"tekit","role":"boot","version":1}`; the App pins the rewriter certificate and reads it
+to prove that it reaches the boot network. There is no WebSocket passthrough.
 
 The five mock bodies are compiled into `rewriter/mock.data.js` from `mock/*.json`; run
 `node boot/scripts/build-mocks.js` after changing `mock/`. The release tool runs it automatically

@@ -247,12 +247,11 @@ class DockPresenterTest {
     }
 
     @Test
-    fun `a version 1 history upgrades with the console pinned`() {
+    fun `a version 1 history without pinned keeps the console pin`() {
         val original = """{"version":1,"usageUntil":5,"foreground":"com.a","packages":[{"packageName":"com.a",""" +
             """"score":1.0,"scoredAt":4,"lastUsedAt":4,"fromDrawer":true}]}"""
         val stored = DockHistoryCodec.decode(original)
-        stored as StoredDockHistory.Upgraded
-        assertEquals(1, stored.from)
+        stored as StoredDockHistory.Current
         assertEquals(
             DockHistory(
                 usageUntil = 5,

@@ -299,10 +299,12 @@ internal fun TekitApp(runtime: ProductRuntime) {
             Destination.Network -> PageFrame(title = destination.label) {
                 NetworkScreen(
                     config = config,
+                    vpnEnabled = snapshot.state.vpnWanted,
                     vpnState = vpnState,
+                    daemonConnected = snapshot.daemonConnected,
                     kernelReload = kernelReload,
-                    onStart = startVpn,
-                    onStop = ui::stopVpn,
+                    onEnableVpn = startVpn,
+                    onDisableVpn = ui::disableVpn,
                     onReload = ui::reloadVpn,
                     onOpenPanel = { navigator.open(Route.Proxy) },
                     onEditConfig = { navigator.open(Route.Config) },

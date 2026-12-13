@@ -168,7 +168,16 @@ class ProductRuntime(
     @Volatile
     private var stateLoaded = false
 
-    private val vpnLatch = VpnLatch()
+    /**
+     * The user's VPN intent, changed only by the Network page's master switch. The startup watch
+     * reads it from its own thread; the persisted copy is [AppState.vpnWanted].
+     */
+    @Volatile
+    internal var vpnWanted: Boolean = true
+        private set
+
+    /** Serializes the policy writes that follow the switch, so the last user intent wins. */
+    private val vpnPolicyLock = Mutex()
 
     /** Guards every read-modify-write of [snapshot] and the publication that follows it. */
     private val publishLock = Any()
@@ -271,7 +280,7 @@ class ProductRuntime(
                 loadError = "读取 app-state.json 失败：${failure.describe()}"
                 AppState()
             }
-            vpnLatch.adopt(loaded.vpnWanted)
+            vpnWanted = loaded.vpnWanted
             try {
                 synchronized(publishLock) {
                     snapshot = Snapshot(
@@ -355,7 +364,7 @@ class ProductRuntime(
             reportError("保存状态失败：${failure.describe()}")
             return
         }
-        pushPolicy(next.config.toDevicePolicy())
+        pushCurrentPolicySoon(next.config)
     }
 
     /**
@@ -391,7 +400,9 @@ class ProductRuntime(
             reportError(message)
             throw IllegalStateException(message, failure)
         }
-        pushCurrentPolicy(next.config.toDevicePolicy())
+        vpnPolicyLock.withLock {
+            pushCurrentPolicy(next.config.toDevicePolicy(vpnEnabled = vpnWanted))
+        }
         applyLogConfig(next.config.logCollect)
         return next
     }
@@ -596,29 +607,56 @@ class ProductRuntime(
         handshakeJob = scope.launch { handshake(daemon) }
     }
 
-    /** The user's VPN intent; the startup watch starts the VPN only while this is true. */
-    internal val vpnWanted: Boolean get() = vpnLatch.wantsVpn
-
     /**
-     * Starts the VPN and records the user's intent, so the startup watch keeps it up. The published
-     * snapshot is refreshed first, so the service never reads the config of an earlier state. The
-     * caller obtains the system consent dialog itself.
+     * Turns the VPN intent on, pushes the enabled policy and starts the service. The caller obtains
+     * the system consent dialog itself; the startup watch keeps the service up from here.
      */
     fun startVpn() {
-        vpnLatch.requestStart()
-        persistVpnWanted(true)
+        vpnWanted = true
         refreshVpnConfig()
         try {
             VpnController.start(appContext)
         } catch (failure: RuntimeException) {
             reportError("启动 VPN 失败：${failure.describe()}")
         }
+        scope.launch {
+            vpnPolicyLock.withLock {
+                if (!vpnWanted) return@withLock
+                persistVpnWantedNow(true)
+                pushCurrentPolicy(snapshot.state.config.toDevicePolicy(vpnEnabled = true))
+            }
+        }
     }
 
-    /** Stops the VPN and records that the user does not want it restarted. */
-    fun stopVpn() {
-        vpnLatch.requestStop()
-        persistVpnWanted(false)
+    /**
+     * Records that the user disabled the VPN and pushes the off policy. The service is stopped only
+     * after the daemon reports that it applied the off state and the one-shot restore succeeded; a
+     * disconnected daemon therefore leaves the VPN running until the next attach.
+     */
+    fun disableVpn() {
+        vpnWanted = false
+        scope.launch {
+            vpnPolicyLock.withLock {
+                if (vpnWanted) return@withLock
+                persistVpnWantedNow(false)
+                if (!DaemonRegistry.isConnected()) return@withLock
+                try {
+                    daemonClient.call(
+                        Methods.SystemPolicy,
+                        snapshot.state.config.toDevicePolicy(vpnEnabled = false),
+                    )
+                    val permissions = daemonClient.call(Methods.SystemPermissions, Unit)
+                    publish { it.copy(permissions = permissions) }
+                    stopVpnIfDisabled(permissions)
+                } catch (failure: RpcException) {
+                    reportError("禁用 VPN 失败：${failure.describe()}")
+                }
+            }
+        }
+    }
+
+    /** Stops the service without changing the intent; used after the daemon applied the off state. */
+    internal fun stopVpnService() {
         try {
             VpnController.stop(appContext)
         } catch (failure: RuntimeException) {
@@ -1372,18 +1410,23 @@ class ProductRuntime(
     private suspend fun runHandshakeSteps(daemon: IDaemonService, status: DaemonStatus) {
         var permissions: PermissionSnapshot? = null
         var failure: String? = null
-        try {
-            daemonClient.call(Methods.SystemPolicy, snapshot.state.config.toDevicePolicy())
-        } catch (error: RpcException) {
-            if (error.code != ErrorCode.UNKNOWN_METHOD) {
-                failure = "推送策略失败：${error.describe()}"
+        vpnPolicyLock.withLock {
+            try {
+                daemonClient.call(
+                    Methods.SystemPolicy,
+                    snapshot.state.config.toDevicePolicy(vpnEnabled = vpnWanted),
+                )
+            } catch (error: RpcException) {
+                if (error.code != ErrorCode.UNKNOWN_METHOD) {
+                    failure = "推送策略失败：${error.describe()}"
+                }
             }
-        }
-        try {
-            permissions = daemonClient.call(Methods.SystemPermissions, Unit)
-        } catch (error: RpcException) {
-            if (error.code != ErrorCode.UNKNOWN_METHOD) {
-                failure = "读取权限状态失败：${error.describe()}"
+            try {
+                permissions = daemonClient.call(Methods.SystemPermissions, Unit)
+            } catch (error: RpcException) {
+                if (error.code != ErrorCode.UNKNOWN_METHOD) {
+                    failure = "读取权限状态失败：${error.describe()}"
+                }
             }
         }
         if (!isCurrent(daemon)) return
@@ -1412,6 +1455,7 @@ class ProductRuntime(
                 lastError = failure ?: recoveryFailure ?: mdmNote ?: status.lastError,
             )
         }
+        permissions?.let(::stopVpnIfDisabled)
     }
 
     /**
@@ -1533,15 +1577,11 @@ class ProductRuntime(
         }
     }
 
-    private fun pushPolicy(policy: DevicePolicy) {
-        val daemon = DaemonRegistry.daemon() ?: return
+    /** Pushes the current VPN intent with [config] off the main thread, serialized with the switch. */
+    private fun pushCurrentPolicySoon(config: AppConfig) {
         scope.launch {
-            try {
-                daemonClient.call(Methods.SystemPolicy, policy)
-            } catch (failure: RpcException) {
-                if (failure.code != ErrorCode.UNKNOWN_METHOD && isCurrent(daemon)) {
-                    reportError("推送策略失败：${failure.describe()}")
-                }
+            vpnPolicyLock.withLock {
+                pushCurrentPolicy(config.toDevicePolicy(vpnEnabled = vpnWanted))
             }
         }
     }
@@ -1648,34 +1688,51 @@ class ProductRuntime(
         }
     }
 
-    /** Records the VPN intent in memory at once and persists it off the main thread. */
-    private fun persistVpnWanted(wanted: Boolean) {
-        scope.launch {
-            try {
-                persistState { state -> state.copy(vpnWanted = wanted) }
-            } catch (failure: RuntimeException) {
-                reportError("保存 VPN 状态失败：${failure.describe()}")
-            }
+    private suspend fun persistVpnWantedNow(wanted: Boolean) {
+        try {
+            persistState { state -> state.copy(vpnWanted = wanted) }
+        } catch (failure: RuntimeException) {
+            reportError("保存 VPN 状态失败：${failure.describe()}")
         }
     }
 
     /**
-     * Turns the VPN intent off when the service stops without a user stop: the system or another
-     * VPN app revoked it, and the startup watch must not undo that.
+     * Stops the VPN service only when the daemon has applied the off policy and its one-shot
+     * restore succeeded. A daemon that is not connected yet leaves the service running.
+     */
+    private fun stopVpnIfDisabled(permissions: PermissionSnapshot) {
+        if (vpnWanted || permissions.vpnEnabled) return
+        if (permissions.vpnRestoreFailures.isNotEmpty()) {
+            val detail = permissions.vpnRestoreFailures.joinToString("；") {
+                "${it.step}: ${it.error.message}"
+            }
+            reportError("禁用 VPN 未完成：$detail")
+            return
+        }
+        val state = VpnController.state.value
+        if (state is VpnState.Starting || state is VpnState.Running) {
+            stopVpnService()
+        }
+    }
+
+    /**
+     * Reports a VPN that the system or another app revoked. The intent stays on: the startup watch
+     * keeps retrying while the ensurer maintains the VPN gates.
      */
     private fun observeVpnStops() {
         scope.launch {
             var previous = VpnController.state.value
             VpnController.state.collect { state ->
-                val revoked = vpnLatch.observe(previous, state)
-                previous = state
-                if (revoked) {
-                    persistVpnWanted(false)
-                    reportError("VPN 已被系统或其它应用断开；如需继续，请重新启动")
+                if (vpnWanted && previous.wasLive() && state is VpnState.Stopped) {
+                    reportError("VPN 已被系统或其它应用断开；正在重试")
                 }
+                previous = state
             }
         }
     }
+
+    private fun VpnState.wasLive(): Boolean =
+        this is VpnState.Starting || this is VpnState.Running || this is VpnState.Failed
 
     companion object {
         /** One readable line for "there is no daemon that can serve this method". */

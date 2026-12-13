@@ -2,17 +2,18 @@ package app.tekit.protocol
 
 import kotlinx.serialization.SerializationException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ModelsTest {
     @Test
-    fun dtoRejectsUnknownField() {
+    fun devicePolicyRejectsUnknownField() {
         val result = runCatching {
             decodeDevicePolicy(
                 """{"usbDebugging":false,"allowDocumentsUi":false,"allowBluetooth":false,""" +
-                    """"blockVpnConsent":true,"alwaysRunApps":[],"extra":true}""",
+                    """"vpnEnabled":true,"alwaysRunApps":[],"extra":true}""",
             )
         }
 
@@ -20,10 +21,62 @@ class ModelsTest {
     }
 
     @Test
-    fun dtoRequiresEveryField() {
+    fun devicePolicyCarriesVpnEnabled() {
+        val policy = decodeDevicePolicy(
+            """{"usbDebugging":true,"allowDocumentsUi":false,"allowBluetooth":true,""" +
+                """"vpnEnabled":false,"alwaysRunApps":["com.example.app"]}""",
+        )
+
+        assertTrue(policy.usbDebugging)
+        assertFalse(policy.vpnEnabled)
+        assertEquals(listOf("com.example.app"), policy.alwaysRunApps)
+    }
+
+    @Test
+    fun devicePolicyRequiresVpnEnabled() {
+        val result = runCatching {
+            decodeDevicePolicy(
+                """{"usbDebugging":false,"allowDocumentsUi":false,"allowBluetooth":false,""" +
+                    """"alwaysRunApps":[]}""",
+            )
+        }
+
+        assertTrue("a missing vpnEnabled was accepted", result.exceptionOrNull() is SerializationException)
+    }
+
+    @Test
+    fun permissionSnapshotRequiresEveryField() {
         val result = runCatching { decodePermissionSnapshot("""{"accessibility":true}""") }
 
         assertTrue("missing fields were accepted", result.exceptionOrNull() is SerializationException)
+    }
+
+    @Test
+    fun permissionSnapshotRejectsUnknownField() {
+        val result = runCatching {
+            decodePermissionSnapshot(
+                """{"accessibility":false,"vpnAppOp":false,"alwaysOnVpn":false,"lockdown":false,""" +
+                    """"vpnEnabled":true,"vpnRestoreFailures":[],"extra":true}""",
+            )
+        }
+
+        assertTrue("unknown field was accepted", result.exceptionOrNull() is SerializationException)
+    }
+
+    @Test
+    fun permissionSnapshotCarriesThePolicyAndRestoreFailures() {
+        val snapshot = decodePermissionSnapshot(
+            """{"accessibility":true,"vpnAppOp":true,"alwaysOnVpn":true,"lockdown":false,""" +
+                """"vpnEnabled":false,"vpnRestoreFailures":[""" +
+                """{"step":"ALWAYS_ON","error":{"code":"permission_denied","message":"refused"}}]}""",
+        )
+
+        assertTrue(snapshot.alwaysOnVpn)
+        assertFalse(snapshot.vpnEnabled)
+        val failure = snapshot.vpnRestoreFailures.single()
+        assertEquals(VpnRestoreStep.ALWAYS_ON, failure.step)
+        assertEquals(ErrorCode.PERMISSION_DENIED, failure.error.code)
+        assertEquals("refused", failure.error.message)
     }
 
     @Test

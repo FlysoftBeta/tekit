@@ -19,9 +19,10 @@ const DEFAULT_CONFIG_REL = path.join('boot', 'config', 'rewriter.json');
 const DEFAULT_CERT = path.join('..', '..', 'develop', 'release', 'cert', 'iflytek.pem');
 const DEFAULT_HTTP_PORT = 80;
 const DEFAULT_HTTPS_PORT = 443;
+const DEFAULT_PRIVATE_PORT = 44752;
 
 const CONFIG_FIELDS = new Set(['listen', 'cert', 'mocks', 'upstream']);
-const LISTEN_FIELDS = new Set(['httpPort', 'httpsPort']);
+const LISTEN_FIELDS = new Set(['httpPort', 'httpsPort', 'privatePort']);
 const MOCK_FIELD_NAMES = new Set(MOCK_TOGGLES);
 
 function configError(message) {
@@ -154,8 +155,15 @@ function normalizeConfig(raw, configPath) {
 
   const httpPort = normalizePort(listen.httpPort, 'listen.httpPort', DEFAULT_HTTP_PORT);
   const httpsPort = normalizePort(listen.httpsPort, 'listen.httpsPort', DEFAULT_HTTPS_PORT);
-  if (httpPort === null && httpsPort === null) {
-    throw configError('at least one of listen.httpPort and listen.httpsPort must be a number');
+  const privatePort = normalizePort(
+    listen.privatePort,
+    'listen.privatePort',
+    DEFAULT_PRIVATE_PORT,
+  );
+  if (httpPort === null && httpsPort === null && privatePort === null) {
+    throw configError(
+      'at least one of listen.httpPort, listen.httpsPort and listen.privatePort must be a number',
+    );
   }
 
   const cert = normalizeString(raw.cert, 'cert', DEFAULT_CERT);
@@ -165,6 +173,7 @@ function normalizeConfig(raw, configPath) {
     configPath,
     httpPort,
     httpsPort,
+    privatePort,
     cert: resolvePath(cert, configPath, roots),
     mocks: normalizeMocks(raw.mocks),
     upstream: normalizeBoolean(raw.upstream, 'upstream', true),
@@ -229,6 +238,7 @@ module.exports = {
   DEFAULT_CONFIG_REL,
   DEFAULT_HTTP_PORT,
   DEFAULT_HTTPS_PORT,
+  DEFAULT_PRIVATE_PORT,
   configCandidates,
   loadConfig,
   resolveConfigPath,

@@ -1,5 +1,5 @@
 {
-  "listen": { "httpPort": 80, "httpsPort": 443 },
+  "listen": { "httpPort": 80, "httpsPort": 443, "privatePort": 44752 },
   "cert": "../../develop/release/cert/iflytek.pem",
   "mocks": {
     "sendMessage": true,

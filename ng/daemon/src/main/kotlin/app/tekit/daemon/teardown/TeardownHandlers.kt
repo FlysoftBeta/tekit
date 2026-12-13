@@ -1,6 +1,5 @@
 package app.tekit.daemon.teardown
 
-import android.app.AppOpsManager
 import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.util.Log
@@ -9,9 +8,9 @@ import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.ensure.EnsureTargets
 import app.tekit.daemon.mdm.HelperPolicyStore
 import app.tekit.daemon.mdm.SelfRegistration
-import app.tekit.daemon.system.AppOps
 import app.tekit.daemon.system.Installer
 import app.tekit.daemon.system.ListCodec
+import app.tekit.daemon.system.VpnRestore
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
@@ -58,7 +57,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
                 TeardownStep.UNINSTALL_APPS -> uninstallApps(params, report)
                 TeardownStep.MDM_ROWS -> deleteMdmRows(params, report)
                 TeardownStep.MDM_POLICY -> restoreMdmPolicy(params, report)
-                TeardownStep.SYSTEM -> restoreSystem(params, report, session)
+                TeardownStep.SYSTEM -> restoreSystem(params, report)
                 // Self removal is deferred until after the reply; finish() decides whether.
                 TeardownStep.UNINSTALL_SELF -> Unit
             }
@@ -278,19 +277,31 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
 
     /**
      * Restores the system state tekit changed. Each setting is cleared only when its current value
-     * is tekit's; an entry the user or the OEM wrote is left alone.
+     * is tekit's; an entry the user or the OEM wrote is left alone. The VPN state is undone by the
+     * shared [VpnRestore], which reports every failed item on its own.
      */
-    private fun restoreSystem(params: TeardownParams, report: TeardownReport, session: AppSession) {
+    private fun restoreSystem(params: TeardownParams, report: TeardownReport) {
         removeAccessibility(report)
-        clearAlwaysOnVpn(report)
+        restoreVpn(report)
         removeVpnIcon(report)
         clearAssistant(report)
         restoreDocumentsUi(report)
-        restoreVpnConfirmDialog(report)
         removePersistentApps(params, report)
-        restoreVpnAppOp(session.appUid, report)
         attempt(TeardownStep.SYSTEM, "revert the display density trial", report) {
             runtime.display.cancel()
+        }
+    }
+
+    /** Restores the VPN settings the ensure pass wrote, recording each item that failed. */
+    private fun restoreVpn(report: TeardownReport) {
+        val failures = VpnRestore(
+            settings = runtime.settings,
+            appOps = runtime.appOps,
+            packages = runtime.packages,
+            appUid = runtime.session?.appUid,
+        ).run()
+        for (failure in failures) {
+            report.record(TeardownStep.SYSTEM, failure.error)
         }
     }
 
@@ -305,19 +316,6 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
             ) {
                 runtime.settings.putSecure(EnsureTargets.ACCESSIBILITY_ENABLED, "0")
             }
-        }
-    }
-
-    private fun clearAlwaysOnVpn(report: TeardownReport) {
-        attempt(TeardownStep.SYSTEM, "clear tekit's always-on VPN", report) {
-            if (runtime.settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP) != Endpoints.APP_PACKAGE) {
-                return@attempt
-            }
-            // Lockdown first: if the package write fails, a retry still sees tekit as the VPN app.
-            if (runtime.settings.secure(EnsureTargets.ALWAYS_ON_VPN_LOCKDOWN) == "1") {
-                runtime.settings.putSecure(EnsureTargets.ALWAYS_ON_VPN_LOCKDOWN, null)
-            }
-            runtime.settings.putSecure(EnsureTargets.ALWAYS_ON_VPN_APP, null)
         }
     }
 
@@ -364,30 +362,6 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         }
     }
 
-    private fun restoreVpnConfirmDialog(report: TeardownReport) {
-        attempt(TeardownStep.SYSTEM, "restore the VPN confirmation dialog", report) {
-            val packages = runtime.packages
-                ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available")
-            try {
-                if (packages.getComponentEnabledSetting(EnsureTargets.VPN_CONFIRM_DIALOG) !=
-                    PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
-                ) {
-                    packages.setComponentEnabledSetting(
-                        EnsureTargets.VPN_CONFIRM_DIALOG,
-                        PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
-                        0,
-                    )
-                }
-            } catch (failure: RpcException) {
-                if (failure.code != ErrorCode.NOT_FOUND) {
-                    throw failure
-                }
-            } catch (failure: IllegalArgumentException) {
-                // The package is not installed; there is no component state to restore.
-            }
-        }
-    }
-
     private fun removePersistentApps(params: TeardownParams, report: TeardownReport) {
         val alwaysRun = runtime.ensureEngine?.currentPolicy()?.alwaysRunApps.orEmpty()
         val apps = TeardownPackages.clean(
@@ -395,30 +369,6 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
         )
         attempt(TeardownStep.SYSTEM, "remove tekit's persistent-app entries", report) {
             runtime.settings.removePersistentApps(apps)
-        }
-    }
-
-    private fun restoreVpnAppOp(appUid: Int, report: TeardownReport) {
-        attempt(TeardownStep.SYSTEM, "restore the App's activate_vpn app op", report) {
-            runtime.appOps.setMode(
-                AppOps.ACTIVATE_VPN,
-                appUid,
-                Endpoints.APP_PACKAGE,
-                AppOpsManager.MODE_DEFAULT,
-            )
-        }
-        if (!mdmServiceInstalled(TeardownStep.SYSTEM, report)) {
-            return
-        }
-        attempt(TeardownStep.SYSTEM, "restore the MDM activate_vpn app op", report) {
-            val packages = runtime.packages
-                ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available")
-            runtime.appOps.setMode(
-                AppOps.ACTIVATE_VPN,
-                packages.getPackageUid(Endpoints.MDM_SERVICE_PACKAGE),
-                Endpoints.MDM_SERVICE_PACKAGE,
-                AppOpsManager.MODE_DEFAULT,
-            )
         }
     }
 

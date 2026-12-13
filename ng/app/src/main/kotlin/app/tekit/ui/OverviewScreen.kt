@@ -29,6 +29,7 @@ internal fun OverviewScreen(
     PageContent {
         OverviewHero(
             issue = issue,
+            vpnEnabled = snapshot.state.vpnWanted,
             vpnState = vpnState,
             activation = activation,
             onActivate = onActivate,
@@ -70,18 +71,22 @@ internal fun statusIssue(
     snapshot: ProductRuntime.Snapshot,
     vpnState: VpnState,
     accessibilityConnected: Boolean,
-): StatusIssue? =
-    when {
+): StatusIssue? {
+    val vpnEnabled = snapshot.state.vpnWanted
+    return when {
         !snapshot.daemonConnected -> StatusIssue.Daemon
-        vpnState !is VpnState.Running && vpnState !is VpnState.Starting -> StatusIssue.Vpn
-        snapshot.permissions?.allGranted == false -> StatusIssue.Permissions
+        vpnEnabled && vpnState !is VpnState.Running && vpnState !is VpnState.Starting ->
+            StatusIssue.Vpn
+        snapshot.permissions?.allGranted(vpnEnabled) == false -> StatusIssue.Permissions
         !accessibilityConnected -> StatusIssue.Accessibility
         else -> null
     }
+}
 
 @Composable
 private fun OverviewHero(
     issue: StatusIssue?,
+    vpnEnabled: Boolean,
     vpnState: VpnState,
     activation: ActivationUi,
     onActivate: () -> Unit,
@@ -94,7 +99,13 @@ private fun OverviewHero(
         null -> HeroCard(
             icon = TekitIcons.ShieldCheck,
             title = stringResource(R.string.overview_ok),
-            summary = stringResource(R.string.overview_ok_summary),
+            summary = stringResource(
+                if (vpnEnabled) {
+                    R.string.overview_ok_summary
+                } else {
+                    R.string.overview_ok_summary_vpn_off
+                },
+            ),
             tone = HeroTone.Good,
         )
         StatusIssue.Daemon -> HeroCard(
@@ -174,5 +185,5 @@ internal fun StatusLink(issue: StatusIssue?, onClick: () -> Unit) {
     )
 }
 
-private val PermissionSnapshot.allGranted: Boolean
-    get() = accessibility && vpnAppOp && alwaysOnVpn && lockdown
+private fun PermissionSnapshot.allGranted(vpnEnabled: Boolean): Boolean =
+    accessibility && (!vpnEnabled || (vpnAppOp && alwaysOnVpn && lockdown))

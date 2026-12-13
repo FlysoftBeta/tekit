@@ -1,17 +1,18 @@
 'use strict';
 
-// HTTP and HTTPS listeners for the rewriter. HTTPS serves the combined PEM as
-// both key and certificate; every SNI name selects that default context.
+// HTTP, HTTPS and private TLS listeners for the rewriter. HTTPS and the private
+// listener serve the combined PEM as both key and certificate; every SNI name
+// selects that default context.
 //
-// There is no private status/WebSocket API. The boot flow has no consumer for
-// one, so this module exposes only the mock and upstream listeners. Requests
-// that do not match a route either go upstream or, when `upstream` is false,
-// answer 404.
+// The public listeners answer the mock routes or forward to upstream. The
+// private listener serves only the Boot Network status document; it never
+// matches a mock route and never forwards.
 
 const http = require('node:http');
 const https = require('node:https');
 const tls = require('node:tls');
 
+const { createPrivateHandler } = require('./private');
 const { matchRoute, mockBody } = require('./routes');
 const { createUpstream: createDefaultUpstream } = require('./upstream');
 
@@ -147,8 +148,10 @@ async function startServers(config, {
   createUpstream = createDefaultUpstream,
   log = console.log,
 } = {}) {
-  if (config.httpsPort !== null && certPem === null) {
-    throw new Error('cert: a certificate PEM is required when listen.httpsPort is set');
+  if ((config.httpsPort !== null || config.privatePort !== null) && certPem === null) {
+    throw new Error(
+      'cert: a certificate PEM is required when listen.httpsPort or listen.privatePort is set',
+    );
   }
 
   const upstream = createUpstream();
@@ -160,6 +163,7 @@ async function startServers(config, {
   const servers = [];
   let httpServer = null;
   let httpsServer = null;
+  let privateServer = null;
 
   try {
     if (config.httpPort !== null) {
@@ -171,6 +175,11 @@ async function startServers(config, {
       httpsServer = createSecureServer(certPem, handler);
       servers.push(httpsServer);
       await listen(httpsServer, config.httpsPort, 'https', log);
+    }
+    if (config.privatePort !== null) {
+      privateServer = createSecureServer(certPem, createPrivateHandler({ log }));
+      servers.push(privateServer);
+      await listen(privateServer, config.privatePort, 'private', log);
     }
   } catch (err) {
     upstream.close?.();
@@ -190,7 +199,7 @@ async function startServers(config, {
     return closing;
   }
 
-  return { httpServer, httpsServer, close };
+  return { httpServer, httpsServer, privateServer, close };
 }
 
 module.exports = { createRequestHandler, createSecureServer, startServers };

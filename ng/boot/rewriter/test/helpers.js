@@ -33,7 +33,7 @@ function writeConfigFile(dir, raw) {
 
 function baseConfig({ listen = {}, ...rest } = {}) {
   return {
-    listen: { httpPort: 0, httpsPort: null, ...listen },
+    listen: { httpPort: 0, httpsPort: null, privatePort: null, ...listen },
     cert: CERT_PATH,
     ...rest,
   };
@@ -49,6 +49,7 @@ async function startTestServers(dir, raw, options = {}) {
     configPath,
     httpPort: runtime.httpServer === null ? null : runtime.httpServer.address().port,
     httpsPort: runtime.httpsServer === null ? null : runtime.httpsServer.address().port,
+    privatePort: runtime.privateServer === null ? null : runtime.privateServer.address().port,
   };
 }
 

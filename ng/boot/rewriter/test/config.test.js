@@ -7,6 +7,7 @@ const { test } = require('node:test');
 
 const {
   DEFAULT_CONFIG_REL,
+  DEFAULT_PRIVATE_PORT,
   configCandidates,
   loadConfig,
   resolveConfigPath,
@@ -52,6 +53,7 @@ test('loadConfig applies listener, cert, mock and upstream defaults', t => {
   assert.equal(config.configPath, path.resolve(file));
   assert.equal(config.httpPort, 80);
   assert.equal(config.httpsPort, 443);
+  assert.equal(config.privatePort, DEFAULT_PRIVATE_PORT);
   assert.equal(config.cert, path.resolve(certPath));
   assert.deepEqual(config.mocks, DEFAULT_MOCKS);
   assert.equal(config.upstream, true);
@@ -61,10 +63,12 @@ test('loadConfig accepts listen with only defaults and the example config', t =>
   const config = loadConfig(configCase(t, { cert: CERT_PATH }).file);
   assert.equal(config.httpPort, 80);
   assert.equal(config.httpsPort, 443);
+  assert.equal(config.privatePort, DEFAULT_PRIVATE_PORT);
 
   const example = loadConfig(EXAMPLE_CONFIG);
   assert.equal(example.httpPort, 80);
   assert.equal(example.httpsPort, 443);
+  assert.equal(example.privatePort, 44752);
   assert.deepEqual(example.mocks, DEFAULT_MOCKS);
   assert.equal(example.upstream, true);
   assert.equal(example.cert, path.resolve(REPO_ROOT, 'develop', 'release', 'cert', 'iflytek.pem'));
@@ -75,20 +79,33 @@ test('loadConfig only accepts listen, cert, mocks and upstream', t => {
   for (const legacy of ['mockDir', 'httpPort', 'httpsPort', 'privatePort', 'routes']) {
     assertConfigError(t, { ...baseConfig(), [legacy]: null }, new RegExp(`unknown field "${legacy}"`));
   }
-  assertConfigError(t, { ...baseConfig(), listen: { privatePort: 44752 } }, /listen: unknown field "privatePort"/);
+  assertConfigError(t, { ...baseConfig(), listen: { otherPort: 1 } }, /listen: unknown field "otherPort"/);
 });
 
 test('loadConfig requires an object listen and at least one listener', t => {
   assertConfigError(t, { ...baseConfig(), listen: 'nope' }, /listen must be an object/);
   assertConfigError(t, { ...baseConfig(), listen: null }, /listen must be an object/);
   assertConfigError(t, { ...baseConfig(), listen: [] }, /listen must be an object/);
-  assertConfigError(t, { listen: { httpPort: null, httpsPort: null }, cert: CERT_PATH }, /at least one of/);
+  assertConfigError(
+    t,
+    { listen: { httpPort: null, httpsPort: null, privatePort: null }, cert: CERT_PATH },
+    /at least one of listen\.httpPort, listen\.httpsPort and listen\.privatePort/,
+  );
+
+  const privateDefault = loadConfig(configCase(t, {
+    listen: { httpPort: null, httpsPort: null },
+    cert: CERT_PATH,
+  }).file);
+  assert.equal(privateDefault.httpPort, null);
+  assert.equal(privateDefault.httpsPort, null);
+  assert.equal(privateDefault.privatePort, DEFAULT_PRIVATE_PORT);
 });
 
 test('loadConfig validates every port and allows null or 0 to disable/bind ephemeral', t => {
   for (const value of ['80', -1, 65536, 80.5, 1.5, true]) {
     assertConfigError(t, baseConfig({ listen: { httpPort: value } }), /listen\.httpPort must be an integer/);
     assertConfigError(t, baseConfig({ listen: { httpsPort: value, httpPort: null } }), /listen\.httpsPort must be an integer/);
+    assertConfigError(t, baseConfig({ listen: { privatePort: value, httpPort: null } }), /listen\.privatePort must be an integer/);
   }
 
   const config = loadConfig(configCase(t, baseConfig({ listen: { httpPort: null, httpsPort: 0 } })).file);
@@ -98,6 +115,19 @@ test('loadConfig validates every port and allows null or 0 to disable/bind ephem
   const httpOnly = loadConfig(configCase(t, baseConfig({ listen: { httpPort: 0, httpsPort: null } })).file);
   assert.equal(httpOnly.httpPort, 0);
   assert.equal(httpOnly.httpsPort, null);
+  assert.equal(httpOnly.privatePort, null);
+
+  const privateOnly = loadConfig(configCase(t, baseConfig({
+    listen: { httpPort: null, httpsPort: null, privatePort: 0 },
+  })).file);
+  assert.equal(privateOnly.httpPort, null);
+  assert.equal(privateOnly.httpsPort, null);
+  assert.equal(privateOnly.privatePort, 0);
+
+  const disabled = loadConfig(configCase(t, baseConfig({
+    listen: { privatePort: null },
+  })).file);
+  assert.equal(disabled.privatePort, null);
 });
 
 test('loadConfig validates individual mock toggles and fills the rest', t => {

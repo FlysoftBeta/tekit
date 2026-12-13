@@ -2,19 +2,21 @@
 
 这些状态会被 MDM 重置或被系统改回去，所以不是设一次：定时读、缺什么补什么，每条都幂等。
 tekit 里写这些状态的是 `tekit-daemon` 的 `EnsureEngine`：`system.policy` / `system.repair` 立即跑一轮，
-之后每 10 秒跑一轮；App 只拥有“用户想要什么”的意图，不直接写系统设置。
+之后每 10 秒跑一轮；App 只拥有“用户想要什么”的意图，不直接写系统设置。VPN 的三项状态只在
+`DevicePolicy.vpnEnabled=true` 时由 Ensure 维持；关闭时 Ensure 不写，改由关闭转换时的一次性
+`VpnRestore` 清理，不进入 10 秒循环。
 
 ## 5.1 状态与键
 
 | 状态 | 机制 | 值 |
 | --- | --- | --- |
 | 无障碍服务 | `Settings.Secure.enabled_accessibility_services` + `accessibility_enabled` | 组件用 `:` 连接；后者 `1` |
-| ACTIVATE_VPN | AppOps `android:activate_vpn` | 自己 `MODE_ALLOWED`；MDM `MODE_IGNORED` |
-| Always-on VPN | `Settings.Secure.always_on_vpn_app` / `always_on_vpn_lockdown` | 包名 / `1` |
+| ACTIVATE_VPN | AppOps `android:activate_vpn` | 开启时自己 `MODE_ALLOWED`、MDM `MODE_IGNORED`；关闭 restore 为 `MODE_DEFAULT` |
+| Always-on VPN | `Settings.Secure.always_on_vpn_app` / `always_on_vpn_lockdown` | 开启时包名 / `1`；关闭 restore 为 `null` / `null` |
 | 状态栏 VPN 图标 | `Settings.Secure.icon_blacklist` | 逗号列表，加/去 `vpn`；默认 `rotate,headset` |
 | 助手 | `Settings.Secure.assistant` | 组件名 |
 | 系统文件管理器 | `IPackageManager.setApplicationEnabledSetting` | `ENABLED` / `DEFAULT` |
-| VPN 确认框 | `IPackageManager.setComponentEnabledSetting(com.android.vpndialogs/.ConfirmDialog)` | `DISABLED` / `DEFAULT` |
+| VPN 确认框 | `IPackageManager.setComponentEnabledSetting(com.android.vpndialogs/.ConfirmDialog)` | 开启时 `DISABLED`；关闭 restore 为 `DEFAULT` |
 | ADB | `Settings.Global.adb_enabled` + helper 策略（[02](02-mdmservice.md)） | `1` / `0`；策略 `{3:1,19:1}` |
 | 蓝牙 | helper 策略（[02](02-mdmservice.md)） | `{2:1}` |
 | 常驻应用 | `Settings.Global.persistent_app_white_list` | 逗号列表 |
@@ -160,8 +162,11 @@ helper 行。
 
 ## 5.7 谁负责什么
 
-- App 持久化用户意图（`usbDebugging`、`allowDocumentsUi`、`allowBluetooth`、`blockVpnConsent`、
+- App 持久化用户意图（`vpnWanted`、`usbDebugging`、`allowDocumentsUi`、`allowBluetooth`、
   `alwaysRunApps`）并通过 `system.policy` 推给 daemon；App 自己不改这些系统开关。
-- `tekit-daemon` 的 Ensure 每轮只按当前 policy 写自己的 key；`system.permissions` 只读四项门禁
-  （无障碍、VPN AppOp、always-on VPN、lockdown）。
+- `tekit-daemon` 的 Ensure 每轮只按当前 policy 写自己的 key；`system.permissions` 报告四项门禁
+  （无障碍、VPN AppOp、always-on VPN、lockdown），并附带 daemon 已应用的 `vpnEnabled` 与最近一次
+  `VpnRestore` 的逐项失败。
+- 关闭转换时 `VpnRestore` 只清 tekit 自己的条目：始终先清 lockdown 再清 app，AppOp 和确认框恢复
+  `DEFAULT`；`teardown` 复用同一实现。
 - `teardown` 只撤 tekit 自己写过的条目：恢复 `DEFAULT`/原值，别人的行不动。

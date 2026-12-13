@@ -79,23 +79,6 @@ class AppStateStoreTest {
         assertEquals(3, AppStateCodec.versionOf(backup.readText()))
     }
 
-    @Test
-    fun anOlderVersionIsBackedUpAndUpgraded() {
-        val file = stateFile()
-        val record = Json.parseToJsonElement(AppStateCodec.encode(AppState())).jsonObject
-        val older = JsonObject(record - "vpnWanted" + ("version" to JsonPrimitive(1)))
-        file.writeText(older.toString())
-
-        val state = AppStateStore(file).load()
-
-        assertEquals(2, state.version)
-        assertTrue(state.vpnWanted)
-        assertEquals(state, AppStateStore(file).load())
-        val backup = backupFiles().single()
-        assertEquals("app-state.json.v1", backup.name)
-        assertEquals(1, AppStateCodec.versionOf(backup.readText()))
-    }
-
     private fun stateFile(): File = File(temp.root, "app-state.json")
 
     private fun backupFiles(): List<File> =

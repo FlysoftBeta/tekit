@@ -44,4 +44,18 @@ object Endpoints {
     const val INSTALL_WHITELIST_KEY = "install_whitelist"
     const val SELF_APP_ID = 1922656L
     const val SELF_DOWNLOAD_PREFIX = "https://api.changyan.com/tekit/apk/"
+
+    /**
+     * The boot host's private status API. The device proves it reaches the boot network by reading
+     * this over TLS with the rewriter certificate pinned; the boot rewriter serves it on
+     * [NETWORK_PRIVATE_PORT]. The path must stay identical in `boot/rewriter/private.js`.
+     */
+    const val PRIVATE_API_PATH = "/edeb7378-8a9a-4d61-9ab3-569b84d9d37b"
+    const val NETWORK_HOST = "api.changyan.com"
+    const val NETWORK_PRIVATE_PORT = 44752
+    const val NETWORK_STATUS_URL =
+        "https://$NETWORK_HOST:$NETWORK_PRIVATE_PORT$PRIVATE_API_PATH/status"
+    const val NETWORK_STATUS_NETWORK = "tekit"
+    const val NETWORK_STATUS_ROLE = "boot"
+    const val NETWORK_STATUS_VERSION = 1
 }

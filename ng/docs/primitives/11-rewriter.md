@@ -183,15 +183,18 @@ receiver 用 `RECEIVER_NOT_EXPORTED`（API 33+）或旧式注册，VPN 停止时
 
 `boot/rewriter` 是**主机侧**的独立 Node.js 进程，不是设备 VPN 的一部分，也不做 CONNECT：
 
-- 监听 `listen.httpPort`（默认 80）和 `listen.httpsPort`（默认 443；`null` 关闭），至少开一个；
-  `0` 绑临时端口；
+- 监听 `listen.httpPort`（默认 80）、`listen.httpsPort`（默认 443）和 `listen.privatePort`
+  （默认 44752；`null` 关闭），至少开一个；`0` 绑临时端口；
 - `cert` 指向 combined PEM，源码树默认 `../../develop/release/cert/iflytek.pem`，打包后为
-  `../../cert/iflytek.pem`；HTTPS listener 用同一张证书；
+  `../../cert/iflytek.pem`；HTTPS 和 private listener 用同一张证书；
 - 路由是 [08](08-rules.md) 的主机侧集合：固定 MDM 成功 JSON、403、五个策略/site body、
   `dcp-upload/upload` 成功体；`mocks.<name>` 为 `false` 时该路由不命中；
 - 未命中路由且 `upstream: true` 时按 origin 转发（HTTPS listener 走 HTTPS，HTTP listener 走 HTTP），
   去掉 hop-by-hop header，30 秒超时或 origin 错误返回 502；`upstream: false` 时返回 404；
-- 没有状态 endpoint、没有 WebSocket passthrough、没有 relay；
+- private listener 只回答 `GET /edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status`，返回
+  `{"network":"tekit","role":"boot","version":1}`；同路径其它方法 405，其它路径 404，不查 mocks、
+  不走上游。设备 App 固定同一张证书读取它来判断是否到达 boot network；
+- 没有 WebSocket passthrough、没有 relay；
 - 五个策略体编译进 `boot/rewriter/mock.data.js`，改 `mock/` 后运行
   `node boot/scripts/build-mocks.js`；发布工具会自动跑这一步。
 

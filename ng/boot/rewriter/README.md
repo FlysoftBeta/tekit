@@ -1,8 +1,9 @@
 # tekit boot rewriter
 
 Host-side HTTP/HTTPS rewriter for the OEM MDM cloud API. It answers the boot
-mocks, rejects the application-list query, and forwards every other request to
-its origin. Pure Node.js (>= 20), CommonJS, no third-party dependencies.
+mocks, rejects the application-list query, forwards every other request to its
+origin, and serves the private Boot Network status document over TLS. Pure
+Node.js (>= 20), CommonJS, no third-party dependencies.
 
 ## Build the embedded mocks
 
@@ -31,7 +32,7 @@ the working directory, the boot directory and the project root. The certificate
 path and any other relative path are resolved against the config directory first,
 then the working directory, then the project root.
 
-On startup it logs the config path and both listen addresses. `SIGINT` and
+On startup it logs the config path and each enabled listen address. `SIGINT` and
 `SIGTERM` close the listeners; idle connections close immediately and active
 connections are cut after a 3 s grace period.
 
@@ -39,7 +40,7 @@ connections are cut after a 3 s grace period.
 
 ```json
 {
-  "listen": { "httpPort": 80, "httpsPort": 443 },
+  "listen": { "httpPort": 80, "httpsPort": 443, "privatePort": 44752 },
   "cert": "../../develop/release/cert/iflytek.pem",
   "mocks": { "sendMessage": true },
   "upstream": true
@@ -53,8 +54,9 @@ that relative path. The packaging step rewrites it to `../../cert/iflytek.pem`, 
 | Field | Meaning |
 | --- | --- |
 | `listen.httpPort` | HTTP port, default `80`; `null` disables the HTTP listener. |
-| `listen.httpsPort` | HTTPS port, default `443`; `null` disables the HTTPS listener. At least one listener must be enabled. |
-| `cert` | Combined PEM with the private key and certificate chain, used as both `key` and `cert` for HTTPS. Defaults to `../../develop/release/cert/iflytek.pem` in the source tree and `../../cert/iflytek.pem` in the package. |
+| `listen.httpsPort` | HTTPS port, default `443`; `null` disables the HTTPS listener. |
+| `listen.privatePort` | Private TLS port for the Boot Network status API, default `44752`; `null` disables the private listener. At least one of the three listeners must be enabled. |
+| `cert` | Combined PEM with the private key and certificate chain, used as both `key` and `cert` for HTTPS and the private listener. Defaults to `../../develop/release/cert/iflytek.pem` in the source tree and `../../cert/iflytek.pem` in the package. Required when `httpsPort` or `privatePort` is enabled. |
 | `mocks` | Per-route booleans. Omitted routes default to `true`; `false` sends that request upstream. |
 | `upstream` | Default `true`. When `false`, an unmatched request answers `404 Not Found` instead of going to its origin. |
 
@@ -106,11 +108,20 @@ error detail is logged, not returned.
 The HTTPS listener serves HTTP/1.1 using the combined PEM. Every SNI name selects
 the same default certificate context. TLS verification of origins is on.
 
-## Not implemented
+## Private status API
 
-The rewriter exposes only the mock/reject and upstream listeners. It has no
-private status endpoint and no WebSocket passthrough; the boot flow has no
-consumer for them. HTTP upgrade requests are not proxied.
+The private listener serves HTTP/1.1 over TLS with the same combined PEM and
+default SNI context as HTTPS. It answers every request itself: the status path
+does not match a mock route and is never forwarded upstream.
+
+| Method | Path | Response |
+| --- | --- | --- |
+| `GET` | `/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status` | `200`, `application/json;charset=utf-8`, body `{"network":"tekit","role":"boot","version":1}` |
+| other | the same path | `405 Method Not Allowed` |
+| any | every other path | `404 Not Found` |
+
+The device App pins the rewriter certificate and reads this document to prove
+that it reaches the boot network.
 
 ## Tests
 
@@ -124,5 +135,6 @@ node --test
 `npm test` from this directory runs the same build step before `node --test`.
 The tests bind port 0 only. They cover config strictness and defaults, BOM
 tolerance, route matching and toggles, embedded mock bodies, the HTTP/HTTPS
-listeners, certificate loading, and upstream forwarding (including a local
-origin, HTTPS origin, timeout, and connection failure).
+listeners, the private status listener, certificate loading, and upstream
+forwarding (including a local origin, HTTPS origin, timeout, and connection
+failure).

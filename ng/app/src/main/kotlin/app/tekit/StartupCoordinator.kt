@@ -24,10 +24,9 @@ import kotlinx.coroutines.launch
  * for the unlock, then re-checks the prerequisites every [RETRY_MS] because the VPN consent and the
  * profile file change without a callback here.
  *
- * The user intent ([ProductRuntime.vpnWanted]) is authoritative: a user stop keeps the VPN down for
- * the rest of the process and across restarts. A transient start failure is retried with
- * exponential backoff; the intent is only cleared by an explicit stop or by a revocation, which
- * [VpnLatch] turns into a stop. A missing prerequisite is logged once per reason.
+ * The user intent ([ProductRuntime.vpnWanted]) is authoritative: only the Network page's switch
+ * clears it, and a system revocation does not. A transient start failure is retried with
+ * exponential backoff while the intent stays on. A missing prerequisite is logged once per reason.
  *
  * The daemon activation is a separate startup track: [ActivationController.autoStart] is requested
  * on the same unlock edge and from its accessibility service connection.

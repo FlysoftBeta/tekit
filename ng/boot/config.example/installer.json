@@ -8,7 +8,6 @@
     "allowBluetooth": false,
     "alwaysRunApps": [],
     "autoActivation": true,
-    "findProcess": false,
-    "blockVpnConsent": true
+    "findProcess": false
   }
 }

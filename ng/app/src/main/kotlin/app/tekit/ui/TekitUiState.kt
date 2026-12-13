@@ -106,8 +106,8 @@ internal class TekitUiState(
         }
     }
 
-    fun stopVpn() {
-        runtime.stopVpn()
+    fun disableVpn() {
+        runtime.disableVpn()
     }
 
     fun reloadVpn() {
