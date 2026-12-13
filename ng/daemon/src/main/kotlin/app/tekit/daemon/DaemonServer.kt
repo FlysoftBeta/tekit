@@ -33,12 +33,16 @@ import kotlinx.serialization.json.JsonNull
  * dispatched through [handlers]; file methods use the separate [fileHandlers] table, so install and
  * update implementations are added later without changing this class. The received descriptors are
  * always closed on this side, after the handler and before the reply.
+ *
+ * A log stream descriptor is the exception: once validated it belongs to [LogStreams] until that
+ * stream ends, so this class closes it only when the request is rejected.
  */
 internal class DaemonServer(
     private val scope: CoroutineScope,
     val handlers: Handlers,
     val fileHandlers: FileHandlers,
     private val tasks: SystemTasks,
+    private val logs: LogStreams,
     private val session: () -> AppSession?,
 ) : IDaemonService.Stub() {
     override fun call(method: String?, paramsJson: String?, callback: IDaemonCallback?) {
@@ -124,6 +128,54 @@ internal class DaemonServer(
             )
         }
         return FrameCodec.encode(frame)
+    }
+
+    /**
+     * Streams logcat into [sink] until the App closes its read end. The method returns at once; the
+     * stream reports its end through [callback] and owns [sink] from then on.
+     */
+    override fun startLogStream(sink: ParcelFileDescriptor?, callback: IDaemonCallback?) {
+        startStream(sink, callback, logs::startLogcat)
+    }
+
+    /** Copies one dmesg snapshot into [sink] and closes it; the stream owns [sink]. */
+    override fun startDmesgStream(sink: ParcelFileDescriptor?, callback: IDaemonCallback?) {
+        startStream(sink, callback, logs::startDmesg)
+    }
+
+    /**
+     * Validates a stream request once for both commands. The server closes the descriptor only on a
+     * rejection; after [start] returns, the stream is its single owner.
+     */
+    private fun startStream(
+        sink: ParcelFileDescriptor?,
+        callback: IDaemonCallback?,
+        start: (ParcelFileDescriptor, IDaemonCallback) -> Unit,
+    ) {
+        if (callback == null) {
+            sink?.let(::closeFd)
+            Log.w(TAG, "dropping a log stream without a callback")
+            return
+        }
+        if (session()?.appUid != Binder.getCallingUid()) {
+            sink?.let(::closeFd)
+            reply(
+                callback,
+                Frame.Failure(
+                    0,
+                    RpcError(ErrorCode.PERMISSION_DENIED, "only the attached App may call tekit-daemon"),
+                ),
+            )
+            return
+        }
+        if (sink == null) {
+            reply(
+                callback,
+                Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "a log sink descriptor is required")),
+            )
+            return
+        }
+        start(sink, callback)
     }
 
     private fun encodeFailure(code: ErrorCode, message: String): String =

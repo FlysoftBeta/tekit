@@ -165,7 +165,8 @@ internal class DaemonRuntime {
             Log.e(TAG, "unexpected failure in $method", failure)
         }
         fileHandlers = FileHandlers()
-        server = DaemonServer(scope, handlers, fileHandlers, tasks) { session }
+        val logStreams = LogStreams()
+        server = DaemonServer(scope, handlers, fileHandlers, tasks, logStreams) { session }
         MdmHandlers(this).register(handlers)
         AppListHandlers(this).register(server)
         InstallHandlers(this).register(server)

@@ -22,4 +22,10 @@ interface IDaemonService {
      * The caller must pass a one-element array.
      */
     String openTaskSnapshot(int taskId, out ParcelFileDescriptor[] snapshot);
+
+    /** Streams logcat until the sink's reader closes; the stream owns and closes [sink]. */
+    oneway void startLogStream(in ParcelFileDescriptor sink, IDaemonCallback callback);
+
+    /** Copies one dmesg snapshot into [sink], closes it, and reports the end through [callback]. */
+    oneway void startDmesgStream(in ParcelFileDescriptor sink, IDaemonCallback callback);
 }
