@@ -22,9 +22,11 @@ import kotlinx.coroutines.withContext
  * The App-side owner of continuous log capture.
  *
  * While enabled it holds one logcat pipe from tekit-daemon, keeps a bounded lookback of the lines
- * and saves an item on boot, on demand and when a keyword or preset matches. Each trigger opens
- * its own item with the lookback; live lines are appended to every open item, and when an item's
- * post-trigger window ends the collector takes one dmesg snapshot and closes the item.
+ * and saves an item on boot, on demand and when a keyword or preset matches. A windowed trigger
+ * opens one item per reason/trigger burst: live lines are appended to it, and when its
+ * post-trigger window ends the collector takes one dmesg snapshot and closes it. With a zero
+ * window the item is immediate, so a matching line is rate-limited to one item per trigger every
+ * few seconds to keep a crash loop from writing one item and one dmesg per line.
  *
  * The App owns every file and the whole state; the daemon only writes into pipes. If this process
  * dies the descriptors close, the daemon's stream ends and the next App start reopens the stream
@@ -57,8 +59,13 @@ internal class LogCollector(
     private val lock = Any()
     private val ring = LogRing()
     private val openItems = LinkedHashMap<String, OpenItem>()
+    private val triggerWindows = LogTriggerWindows()
+    private val triggerRate = LogTriggerRate()
     private var generation = 0L
     private var captureJob: Job? = null
+    private var sweepJob: Job? = null
+    private var restartJob: Job? = null
+    private var restartAttempts = 0
     private var readEnd: ParcelFileDescriptor? = null
 
     @Volatile
@@ -90,7 +97,7 @@ internal class LogCollector(
             stop()
             return
         }
-        ensureCapture()
+        ensureCapture(resetBackoff = true)
     }
 
     /** Ends capture and closes open items without taking a final dmesg, so teardown stays quick. */
@@ -106,7 +113,7 @@ internal class LogCollector(
      */
     fun onDaemonChanged(connected: Boolean) {
         if (connected) {
-            ensureCapture()
+            ensureCapture(resetBackoff = true)
         } else {
             cancelCapture()
             listener.onCollectorChanged()
@@ -127,10 +134,11 @@ internal class LogCollector(
             immediate?.let(::finishItem)
         }
 
-    private fun ensureCapture() {
+    private fun ensureCapture(resetBackoff: Boolean = false) {
         if (!DaemonRegistry.isConnected()) return
         synchronized(lock) {
             if (!wanted || captureJob?.isActive == true) return
+            if (resetBackoff) restartAttempts = 0
             captureJob = scope.launch(Dispatchers.IO) { runCapture() }
         }
     }
@@ -145,10 +153,55 @@ internal class LogCollector(
             read = readEnd
             readEnd = null
             ring.clear()
+            restartJob?.cancel()
+            restartJob = null
+            sweepJob?.cancel()
+            sweepJob = null
+            triggerWindows.clear()
+            triggerRate.clear()
         }
         read?.let(::closeQuietly)
         job?.cancel()
         closeItems(openIds(), refreshDmesg = false)
+    }
+
+    /**
+     * Runs the retention sweep on its own timer while a stream is open. One directory scan per
+     * interval replaces one per finished item, which is what a noisy trigger would otherwise cause.
+     */
+    private fun startSweepTimer(captureGeneration: Long) {
+        synchronized(lock) {
+            if (generation != captureGeneration) return
+            if (sweepJob?.isActive == true) return
+            sweepJob = scope.launch(Dispatchers.IO) {
+                while (currentCoroutineContext().isActive) {
+                    delay(SWEEP_INTERVAL_MS)
+                    if (!isCurrentGeneration(captureGeneration)) return@launch
+                    sweep()
+                }
+            }
+        }
+    }
+
+    private fun isCurrentGeneration(value: Long): Boolean =
+        synchronized(lock) { generation == value }
+
+    /**
+     * Schedules one stream restart with exponential backoff while the daemon is still attached. A
+     * daemon that detaches ends the stream; its attach edge restarts capture instead.
+     */
+    private fun scheduleRestart() {
+        if (!DaemonRegistry.isConnected()) return
+        val delayMs = synchronized(lock) {
+            if (!wanted || restartJob?.isActive == true) return
+            val shift = restartAttempts.coerceAtMost(MAX_BACKOFF_SHIFT)
+            restartAttempts += 1
+            RESTART_MIN_MS shl shift
+        }
+        restartJob = scope.launch(Dispatchers.IO) {
+            delay(delayMs)
+            ensureCapture()
+        }
     }
 
     private suspend fun runCapture() {
@@ -162,12 +215,7 @@ internal class LogCollector(
         }
         var failure: String? = null
         try {
-            try {
-                store.closeAbandoned()
-            } catch (error: IOException) {
-                Log.w(TAG, "could not close an abandoned log item: ${error.describe()}")
-            }
-            sweep()
+            startSweepTimer(currentGeneration)
             listener.onCollectorChanged()
             val pipe = ParcelFileDescriptor.createPipe()
             val read = pipe[0]
@@ -193,9 +241,15 @@ internal class LogCollector(
             }
             listener.onCollectorChanged()
             if (bootTrigger) fireBoot(currentGeneration)
+            var firstLine = true
             ParcelFileDescriptor.AutoCloseInputStream(read).bufferedReader().use { reader ->
                 while (currentCoroutineContext().isActive) {
                     val line = reader.readLine() ?: break
+                    if (firstLine) {
+                        // A stream that delivers traffic is healthy; a later end starts at the minimum delay.
+                        firstLine = false
+                        synchronized(lock) { restartAttempts = 0 }
+                    }
                     ingest(line, currentGeneration)
                 }
             }
@@ -211,6 +265,8 @@ internal class LogCollector(
                         captureJob = null
                         readEnd = null
                         ring.clear()
+                        sweepJob?.cancel()
+                        sweepJob = null
                         true
                     } else {
                         false
@@ -219,7 +275,14 @@ internal class LogCollector(
             closeItemsOf(currentGeneration, refreshDmesg = false)
             if (current) {
                 listener.onCollectorChanged()
-                if (failure != null && wanted) listener.onCollectorError(failure)
+                if (failure != null && wanted) {
+                    if (DaemonRegistry.isConnected()) {
+                        Log.w(TAG, "$failure; restarting the log stream")
+                        scheduleRestart()
+                    } else {
+                        listener.onCollectorError(failure)
+                    }
+                }
             }
         }
     }
@@ -282,13 +345,27 @@ internal class LogCollector(
     /**
      * Creates the item of one trigger and seeds it with the ring buffer. Returns the item when its
      * window is zero (the caller closes it at once); a windowed item is registered and returns null.
+     *
+     * A windowed trigger is coalesced into its open item; a zero-window trigger has no open item to
+     * join, so line triggers are rate-limited per key instead and the skipped lines never reach the
+     * store.
      */
     private fun triggerLocked(
         reason: LogReason,
         trigger: String?,
         generation: Long,
     ): OpenItem? {
-        val startedAt = System.currentTimeMillis()
+        val windowSeconds = config.postTriggerSeconds.coerceAtLeast(0)
+        val key = LogTriggerKey(reason, trigger)
+        val now = System.currentTimeMillis()
+        if (windowSeconds == 0) {
+            val lineTrigger = reason == LogReason.KEYWORD || reason == LogReason.PRESET
+            if (lineTrigger && !triggerRate.allow(key, now)) return null
+        } else if (triggerWindows.isOpen(key)) {
+            // One item per reason/trigger burst: the live lines already extend the open item.
+            return null
+        }
+        val startedAt = now
         val id = store.newId(startedAt)
         val output =
             try {
@@ -318,9 +395,10 @@ internal class LogCollector(
             discard(id)
             throw failure
         }
-        val open = OpenItem(item, output, generation, config.postTriggerSeconds.coerceAtLeast(0))
+        val open = OpenItem(item, output, generation, windowSeconds)
         if (open.windowSeconds == 0) return open
         openItems[id] = open
+        triggerWindows.register(key, id)
         open.timer = scope.launch {
             delay(open.windowSeconds * 1000L)
             closeItem(id, refreshDmesg = true)
@@ -328,14 +406,16 @@ internal class LogCollector(
         return null
     }
 
-    /** Ends one open item: close the logcat append, take dmesg, write `closedAt`, sweep. */
+    /** Ends one open item: close the logcat append, take dmesg, write `closedAt`. */
     private fun closeItem(
         id: String,
         refreshDmesg: Boolean,
     ) {
-        val open = synchronized(lock) { openItems.remove(id) } ?: return
+        val open = synchronized(lock) {
+            triggerWindows.close(id)
+            openItems.remove(id)
+        } ?: return
         closeOpen(open, refreshDmesg)
-        sweep()
         listener.onCollectorChanged()
     }
 
@@ -345,7 +425,10 @@ internal class LogCollector(
     ) {
         if (ids.isEmpty()) return
         val selected = synchronized(lock) {
-            ids.mapNotNull { openItems.remove(it) }
+            ids.mapNotNull { id ->
+                triggerWindows.close(id)
+                openItems.remove(id)
+            }
         }
         closeItems(selected, refreshDmesg)
     }
@@ -356,7 +439,6 @@ internal class LogCollector(
     ) {
         if (selected.isEmpty()) return
         selected.forEach { open -> closeOpen(open, refreshDmesg) }
-        sweep()
         listener.onCollectorChanged()
     }
 
@@ -366,7 +448,10 @@ internal class LogCollector(
     ) {
         val selected = synchronized(lock) {
             val ids = openItems.values.filter { it.generation == generation }.map { it.item.id }.toSet()
-            ids.mapNotNull { openItems.remove(it) }
+            ids.mapNotNull { id ->
+                triggerWindows.close(id)
+                openItems.remove(id)
+            }
         }
         closeItems(selected, refreshDmesg)
     }
@@ -386,6 +471,7 @@ internal class LogCollector(
     /** Keeps an item usable when its append failed; its window cannot continue. */
     private fun closeBroken(open: OpenItem) {
         open.timer?.cancel()
+        synchronized(lock) { triggerWindows.close(open.item.id) }
         closeQuietly(open.output)
         writeMeta(open.item.copy(closedAt = System.currentTimeMillis()))
         listener.onCollectorChanged()
@@ -395,7 +481,6 @@ internal class LogCollector(
         closeQuietly(open.output)
         captureDmesg()?.let { bytes -> writeDmesg(open.item.id, bytes) }
         writeMeta(open.item.copy(closedAt = System.currentTimeMillis()))
-        sweep()
         listener.onCollectorChanged()
     }
 
@@ -477,5 +562,12 @@ internal class LogCollector(
 
     private companion object {
         const val TAG = "LogCollector"
+
+        /** How often retention runs while a stream is open; independent of the trigger rate. */
+        const val SWEEP_INTERVAL_MS = 60_000L
+
+        /** The first restart delay after the logcat stream ends; doubles up to the shift cap. */
+        const val RESTART_MIN_MS = 1_000L
+        const val MAX_BACKOFF_SHIFT = 5
     }
 }

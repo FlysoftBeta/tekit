@@ -43,8 +43,13 @@ internal object ShellInstaller {
         params.setSize(apk.length())
         allowReplaceAndDowngrade(params)
 
-        val sessionId = mapped("create the install session") {
-            installer.createSession(params, null, Endpoints.USER_ID)
+        // The OEM only skips the user-action prompt when install_whitelist lists the package and
+        // the session names this installer; a null installer is derived from uid 2000, so the
+        // session would come back STATUS_PENDING_USER_ACTION.
+        val sessionId = mapped(
+            "create the install session as installer ${Endpoints.PACKAGE_INSTALLER_PACKAGE}",
+        ) {
+            installer.createSession(params, Endpoints.PACKAGE_INSTALLER_PACKAGE, Endpoints.USER_ID)
         }
         val raw = mapped("open the install session") { installer.openSession(sessionId) }
             ?: throw BootstrapFailure("install session $sessionId is unavailable")
@@ -210,8 +215,8 @@ internal object ShellInstaller {
                 PackageInstaller.STATUS_SUCCESS -> Unit
                 PackageInstaller.STATUS_PENDING_USER_ACTION -> throw BootstrapFailure(
                     "installing $packageName needs user confirmation (status $status): " +
-                        "check ${Endpoints.INSTALL_WHITELIST_KEY} and that the session is owned " +
-                        "by the shell uid; $message",
+                        "check ${Endpoints.INSTALL_WHITELIST_KEY} and installer " +
+                        "${Endpoints.PACKAGE_INSTALLER_PACKAGE}; $message",
                 )
                 else -> throw BootstrapFailure(
                     "the install session refused $packageName (status $status): $message",

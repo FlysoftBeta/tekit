@@ -32,6 +32,7 @@ class AppStateCodecTest {
                                 postTriggerSeconds = 30,
                             ),
                     ),
+                vpnWanted = false,
                 managedApps = listOf("com.example.managed"),
                 mdmScope = listOf("com.example.managed", "com.example.scope"),
                 installClaims = listOf(InstallClaim("com.example.claim", 12, 1234L)),
@@ -52,7 +53,8 @@ class AppStateCodecTest {
     fun encodeWritesDefaultsAndExplicitNulls() {
         val text = AppStateCodec.encode(AppState())
 
-        assertTrue(text.contains("\"version\":1"))
+        assertTrue(text.contains("\"version\":2"))
+        assertTrue(text.contains("\"vpnWanted\":true"))
         assertTrue(text.contains("\"blockTelemetry\":true"))
         assertTrue(text.contains("\"trial\":null"))
         assertTrue(text.contains("\"phase\":\"IDLE\""))
@@ -98,11 +100,22 @@ class AppStateCodecTest {
 
     @Test
     fun newerVersionIsRejected() {
-        val text = record().with("version", JsonPrimitive(2)).toString()
+        val text = record().with("version", JsonPrimitive(3)).toString()
 
         val error = assertThrows(IllegalArgumentException::class.java) { AppStateCodec.decode(text) }
 
-        assertTrue(error.message!!.contains("newer than the supported 1"))
+        assertTrue(error.message!!.contains("newer than the supported 2"))
+    }
+
+    @Test
+    fun aVersionOneRecordUpgradesWithVpnWanted() {
+        val text =
+            JsonObject(record() - "vpnWanted" + ("version" to JsonPrimitive(1))).toString()
+
+        val state = AppStateCodec.decode(text)
+
+        assertEquals(2, state.version)
+        assertTrue(state.vpnWanted)
     }
 
     @Test

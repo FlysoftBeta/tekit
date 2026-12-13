@@ -26,6 +26,16 @@ import java.security.SecureRandom
  * hidden package binders are reached by reflection only.
  */
 class BridgeProvider : ContentProvider() {
+    /** One APK digest per process: the APK is over 100 MB with GeckoView, so hashing per attach stalls. */
+    private val digestLock = Any()
+    private var cachedDigest: ApkDigest? = null
+
+    private data class ApkDigest(
+        val sourceDir: String,
+        val size: Long,
+        val md5: String,
+    )
+
     override fun onCreate(): Boolean = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
@@ -93,6 +103,7 @@ class BridgeProvider : ContentProvider() {
         }
         val info = selfPackageInfo(appContext)
         val (packageManager, packageInstaller) = packageBinders()
+        val digest = apkDigest(source, sourceDir)
         return Bundle().apply {
             putBinder(Endpoints.BRIDGE_REPLY_PACKAGE_MANAGER, packageManager)
             putBinder(Endpoints.BRIDGE_REPLY_PACKAGE_INSTALLER, packageInstaller)
@@ -105,12 +116,29 @@ class BridgeProvider : ContentProvider() {
             )
             putString(Endpoints.BRIDGE_REPLY_VERSION_NAME, info.versionName ?: "")
             putString(Endpoints.BRIDGE_REPLY_SIGNATURE, signingCertificateMd5(info))
-            putString(Endpoints.BRIDGE_REPLY_MD5, md5Hex(source))
-            putLong(Endpoints.BRIDGE_REPLY_SIZE, source.length())
+            putString(Endpoints.BRIDGE_REPLY_MD5, digest.md5)
+            putLong(Endpoints.BRIDGE_REPLY_SIZE, digest.size)
             putInt(Endpoints.BRIDGE_EXTRA_PROTOCOL, Endpoints.PROTOCOL_VERSION)
             putLong(Endpoints.BRIDGE_REPLY_SESSION, SESSION_ID)
         }
     }
+
+    /**
+     * The APK's size and MD5, computed once per process and source path. A self update replaces the
+     * package and kills this process, so a same-size replacement cannot go unnoticed.
+     */
+    private fun apkDigest(
+        source: File,
+        sourceDir: String,
+    ): ApkDigest =
+        synchronized(digestLock) {
+            val size = source.length()
+            val cached = cachedDigest
+            if (cached != null && cached.sourceDir == sourceDir && cached.size == size) {
+                return cached
+            }
+            ApkDigest(sourceDir, size, md5Hex(source)).also { cachedDigest = it }
+        }
 
     @Suppress("DEPRECATION")
     private fun selfPackageInfo(context: Context): PackageInfo {

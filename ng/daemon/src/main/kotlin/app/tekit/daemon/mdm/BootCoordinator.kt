@@ -8,10 +8,14 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 
 /**
- * The steps a `boot` daemon runs once the App has attached: assert tekit's own MDM row, then measure
- * the display baseline the density trials are restored to. Both steps are attempted independently
- * and a failure is recorded in `DaemonRuntime.lastError` and logcat; it never fails the attach, so
- * the App still gets a working RPC surface.
+ * The startup steps every daemon entrypoint runs once the App has attached: assert tekit's own MDM
+ * row and install whitelist, then measure the display baseline the density trials are restored to.
+ *
+ * The `boot` and `daemon` entrypoints (including the one the restart path spawns) run exactly these
+ * steps, so re-activation and self-update keep the self registration that mdmservice requires. Both
+ * steps are idempotent: a baseline already recorded by this process is not measured again, and a
+ * failed step is recorded in `DaemonRuntime.lastError` and logcat without failing the attach, so the
+ * App still gets a working RPC surface.
  *
  * Device policy is not applied here: the App pushes `system.policy` after attaching, and the ensure
  * engine owns that.

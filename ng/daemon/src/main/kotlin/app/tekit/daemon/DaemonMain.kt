@@ -10,8 +10,9 @@ import kotlin.system.exitProcess
 
 /**
  * The `app_process` entrypoint. `boot` is the first activation after installation, `daemon` a later
- * one; both build the same runtime. The class name is wire-visible because the App's activation
- * command starts `app.tekit.daemon.DaemonMain`.
+ * one (including the process the restart path spawns); both build the same runtime and run the same
+ * idempotent startup. The class name is wire-visible because the App's activation command starts
+ * `app.tekit.daemon.DaemonMain`.
  */
 object DaemonMain {
     @JvmStatic

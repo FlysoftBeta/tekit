@@ -29,10 +29,13 @@ import kotlinx.serialization.json.JsonNull
  * The daemon binder the App receives through the bridge.
  *
  * Every call is authenticated against the attached session: the caller must run as
- * [AppSession.appUid] or the reply is PERMISSION_DENIED. The params JSON is parsed strictly and
- * dispatched through [handlers]; file methods use the separate [fileHandlers] table, so install and
- * update implementations are added later without changing this class. The received descriptors are
- * always closed on this side, after the handler and before the reply.
+ * [AppSession.appUid] or the reply is PERMISSION_DENIED. Mutating methods take the lifecycle
+ * exclusively before their handler runs and are refused with UNAVAILABLE while another exclusive
+ * operation holds it or the instance is stopping; read-only methods are dispatched directly. The
+ * params JSON is parsed strictly and dispatched through [handlers]; file methods use the separate
+ * [fileHandlers] table, so install and update implementations are added later without changing this
+ * class. The received descriptors are always closed on this side, after the handler and before the
+ * reply.
  *
  * A log stream descriptor is the exception: once validated it belongs to [LogStreams] until that
  * stream ends, so this class closes it only when the request is rejected.
@@ -44,6 +47,7 @@ internal class DaemonServer(
     private val tasks: SystemTasks,
     private val logs: LogStreams,
     private val session: () -> AppSession?,
+    private val exclusive: (String) -> AutoCloseable,
 ) : IDaemonService.Stub() {
     override fun call(method: String?, paramsJson: String?, callback: IDaemonCallback?) {
         submit(
@@ -236,6 +240,31 @@ internal class DaemonServer(
         if (requiresFile && files.isEmpty()) {
             return Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "a file descriptor is required"))
         }
+        // A write is refused before its handler runs while another exclusive operation holds the
+        // instance, the instance is starting or stopping, or the wait times out. Read-only methods
+        // bypass the gate so status and hello stay answerable during a long operation.
+        val gate = if (MutatingMethods.requiresExclusive(name)) {
+            try {
+                exclusive(name)
+            } catch (failure: RpcException) {
+                return Frame.Failure(0, failure.toError())
+            }
+        } else {
+            null
+        }
+        return try {
+            dispatchHandler(name, paramsJson, files, requiresFile)
+        } finally {
+            gate?.close()
+        }
+    }
+
+    private suspend fun dispatchHandler(
+        name: String,
+        paramsJson: String?,
+        files: List<ParcelFileDescriptor>,
+        requiresFile: Boolean,
+    ): Frame {
         if (requiresFile) {
             val handler = fileHandlers.handler(name)
                 ?: return Frame.Failure(0, RpcError(ErrorCode.UNKNOWN_METHOD, "no file method $name"))

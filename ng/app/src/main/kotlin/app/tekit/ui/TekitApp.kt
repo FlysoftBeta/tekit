@@ -272,6 +272,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                                 onDensityAdjust = ui::adjustDensity,
                                 onDensityApply = ui::applyDensity,
                                 onUpdateConfig = ui::updateConfig,
+                                onFindProcessChange = ui::setFindProcess,
                                 onPickUpdate = { pickApk(updatePicker) },
                                 onTeardown = ui::teardown,
                                 onStopDaemon = ui::stopDaemon,

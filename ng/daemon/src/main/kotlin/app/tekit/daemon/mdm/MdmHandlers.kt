@@ -29,7 +29,7 @@ internal class MdmHandlers(private val runtime: DaemonRuntime) {
 
     private fun reconcile(params: MdmReconcileParams): MdmReconcileResult {
         val session = runtime.session
-            ?: throw RpcException(ErrorCode.DISCONNECTED, "the App is not attached")
+            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
         val catalog = runtime.mdmCatalog
         val plan = ReconcilePlan.compute(catalog.queryAll(), params.scope, params.managed)
         var deleted = 0

@@ -20,6 +20,12 @@ import app.tekit.protocol.decodeResult
 import app.tekit.protocol.describe
 import app.tekit.protocol.encodeJson
 import java.io.IOException
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -39,6 +45,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 class DaemonClient(
     private val daemon: () -> IDaemonService? = DaemonRegistry::daemon,
 ) {
+    /** One thread for the synchronous snapshot call, so a wedged daemon cannot park an IO pool. */
+    private val snapshotExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "tekit-snapshot").apply { isDaemon = true }
+    }
+
+    @Volatile
+    private var snapshotStuck = false
+
     suspend fun <P, R> call(method: Method<P, R>, params: P): R =
         exchange(method, params, TIMEOUT_MS) { service, paramsJson, callback ->
             service.call(method.name, paramsJson, callback)
@@ -119,11 +133,45 @@ class DaemonClient(
      * Opens the system's persisted snapshot of task [taskId], or null when there is none.
      *
      * This is the one synchronous call: the descriptor travels in the binder transaction, so
-     * `IDaemonService.openTaskSnapshot` answers with an encoded frame instead of a callback.
-     * A failure is logged here; the dock falls back to the card's icon.
+     * `IDaemonService.openTaskSnapshot` answers with an encoded frame instead of a callback. The AIDL
+     * method has no deadline of its own, so the call runs on one dedicated daemon thread and this
+     * side waits at most [SNAPSHOT_TIMEOUT_MS]. A binder call cannot be interrupted, so a call that
+     * overruns marks the daemon as wedged and disables snapshot reads for the rest of the process
+     * instead of stacking blocked IO threads behind it; the dock then keeps its icon placeholders.
      */
     fun openTaskSnapshot(taskId: Int): ParcelFileDescriptor? {
+        if (snapshotStuck) return null
         val service = daemon() ?: return null
+        val call = try {
+            snapshotExecutor.submit(Callable { openSnapshot(service, taskId) })
+        } catch (failure: RejectedExecutionException) {
+            Log.w(TAG, "could not queue the snapshot call of task $taskId: ${failure.describe()}")
+            return null
+        }
+        return try {
+            call.get(SNAPSHOT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (failure: TimeoutException) {
+            snapshotStuck = true
+            Log.w(
+                TAG,
+                "the snapshot call of task $taskId did not return within $SNAPSHOT_TIMEOUT_MS ms; " +
+                    "snapshot reads are disabled for this process",
+            )
+            null
+        } catch (failure: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
+        } catch (failure: ExecutionException) {
+            Log.w(TAG, "the snapshot call of task $taskId failed: ${failure.cause?.describe()}")
+            null
+        }
+    }
+
+    /** The synchronous body; runs on the dedicated snapshot thread, never on a caller thread. */
+    private fun openSnapshot(
+        service: IDaemonService,
+        taskId: Int,
+    ): ParcelFileDescriptor? {
         val snapshot = arrayOfNulls<ParcelFileDescriptor>(1)
         val reply = try {
             service.openTaskSnapshot(taskId, snapshot)
@@ -236,6 +284,9 @@ class DaemonClient(
     private companion object {
         const val TAG = "DaemonClient"
         const val TIMEOUT_MS = 30_000L
+
+        /** The snapshot call returns a descriptor, not its bytes; a healthy daemon answers in ms. */
+        const val SNAPSHOT_TIMEOUT_MS = 3_000L
 
         /** A stream start always needs a callback; the collector learns about the end from EOF. */
         val NOOP_CALLBACK: IDaemonCallback = object : IDaemonCallback.Stub() {

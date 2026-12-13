@@ -15,13 +15,11 @@ class VpnConfigTest {
             blockTelemetry = true,
             useLocalPolicy = true,
             localPolicy = localPolicy,
-            localAdmin = true,
         ).toPolicy()
 
         assertTrue(policy.blockTelemetry)
         assertTrue(policy.useLocalPolicy)
         assertEquals(localPolicy, policy.localPolicy)
-        assertTrue(policy.localAdmin)
         assertEquals(emptyList<String>(), policy.hiddenPackages)
     }
 

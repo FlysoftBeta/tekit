@@ -57,14 +57,23 @@ internal class Packages(private val manager: IPackageManager) {
 
     fun versionCode(packageName: String): Int = getPackageInfo(packageName).longVersionCode.toInt()
 
-    /** Deletes the highest installed version; user confirmation is reported as PERMISSION_DENIED. */
+    /**
+     * Deletes the highest installed version; user confirmation is reported as PERMISSION_DENIED.
+     *
+     * An already-absent package is success: PackageManager reports a generic failure for it, so the
+     * package is checked before the delete and its return code is re-checked against the installed
+     * state afterwards.
+     */
     fun uninstall(packageName: String) {
         requirePackageName(packageName)
-        val result = AtomicInteger(PENDING)
+        if (!isInstalled(packageName)) {
+            return
+        }
+        val result = AtomicInteger(UninstallResult.PENDING)
         val latch = CountDownLatch(1)
         val observer = object : IPackageDeleteObserver2.Stub() {
             override fun onUserActionRequired(intent: Intent) {
-                result.compareAndSet(PENDING, AWAITING_USER)
+                result.compareAndSet(UninstallResult.PENDING, UninstallResult.AWAITING_USER)
                 latch.countDown()
             }
 
@@ -90,15 +99,16 @@ internal class Packages(private val manager: IPackageManager) {
         if (!finished) {
             throw RpcException(ErrorCode.TIMEOUT, "uninstalling $packageName timed out")
         }
-        when (result.get()) {
-            DELETE_SUCCEEDED -> Unit
-            AWAITING_USER -> throw RpcException(
+        val returnCode = result.get()
+        when (UninstallResult.outcome(returnCode) { isInstalled(packageName) }) {
+            UninstallOutcome.DONE -> Unit
+            UninstallOutcome.NEEDS_USER -> throw RpcException(
                 ErrorCode.PERMISSION_DENIED,
                 "the system requires user confirmation to uninstall $packageName",
             )
-            else -> throw RpcException(
+            UninstallOutcome.FAILED -> throw RpcException(
                 ErrorCode.INTERNAL,
-                "PackageManager refused to uninstall $packageName (${result.get()})",
+                "PackageManager refused to uninstall $packageName ($returnCode)",
             )
         }
     }
@@ -148,6 +158,17 @@ internal class Packages(private val manager: IPackageManager) {
             manager.getComponentEnabledSetting(component, Endpoints.USER_ID)
         }
 
+    private fun isInstalled(packageName: String): Boolean = try {
+        getPackageInfo(packageName)
+        true
+    } catch (failure: RpcException) {
+        if (failure.code == ErrorCode.NOT_FOUND) {
+            false
+        } else {
+            throw failure
+        }
+    }
+
     private fun requirePackageName(packageName: String) {
         if (packageName.isBlank()) {
             throw RpcException(ErrorCode.BAD_REQUEST, "package name is blank")
@@ -184,8 +205,40 @@ internal class Packages(private val manager: IPackageManager) {
     private companion object {
         const val CALLING_PACKAGE = "android"
         const val UNINSTALL_TIMEOUT_SECONDS = 60L
-        const val DELETE_SUCCEEDED = 1
-        const val PENDING = Int.MIN_VALUE
-        const val AWAITING_USER = Int.MIN_VALUE + 1
+    }
+}
+
+/** What one delete result means once the package's presence has been checked again. */
+internal enum class UninstallOutcome {
+    DONE,
+    NEEDS_USER,
+    FAILED,
+}
+
+/**
+ * The PackageManager delete return codes and the decision they lead to. The observer's codes are
+ * stable integer constants of `PackageManager`; the local [PENDING] and [AWAITING_USER] values only
+ * distinguish "no reply yet" from "the system is asking the user" before the observer answers.
+ */
+internal object UninstallResult {
+    const val DELETE_SUCCEEDED = 1
+    const val DELETE_FAILED_INTERNAL_ERROR = -1
+    const val PENDING = Int.MIN_VALUE
+    const val AWAITING_USER = Int.MIN_VALUE + 1
+
+    /**
+     * Maps a delete return code to its outcome. A generic internal failure is success when the
+     * package is absent by then: the package was removed before or while the delete ran, and the
+     * caller asked for exactly that. [isInstalled] is only consulted for that code.
+     */
+    fun outcome(returnCode: Int, isInstalled: () -> Boolean): UninstallOutcome = when (returnCode) {
+        DELETE_SUCCEEDED -> UninstallOutcome.DONE
+        AWAITING_USER -> UninstallOutcome.NEEDS_USER
+        DELETE_FAILED_INTERNAL_ERROR -> if (isInstalled()) {
+            UninstallOutcome.FAILED
+        } else {
+            UninstallOutcome.DONE
+        }
+        else -> UninstallOutcome.FAILED
     }
 }

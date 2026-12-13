@@ -1,7 +1,6 @@
 package app.tekit.rewriter.rules
 
 import app.tekit.protocol.Endpoints
-import app.tekit.rewriter.LocalAdmin
 import app.tekit.rewriter.LocalPolicy
 import app.tekit.rewriter.RewriterPolicy
 import app.tekit.rewriter.RewriterResponse
@@ -10,7 +9,7 @@ import app.tekit.rewriter.RewriterResponse
  * The built-in routes for the OEM MDM cloud API. They are read against the current
  * [RewriterPolicy] on every request: telemetry follows `blockTelemetry`, the asset routes follow
  * `useLocalPolicy` and their own switch, hiding and rejection are always on, and the two local-admin
- * routes exist only while [LocalAdmin.active] (or the publisher forces them).
+ * routes exist only while [RewriterPolicy.localAdmin] is true.
  */
 object Rules {
     const val HOST_API = "api.changyan.com"
@@ -38,16 +37,21 @@ object Rules {
     /** The file names the VPN/App must supply through [MockAssets]. */
     val assetNames: List<String> = policyEndpoints.map { it.asset }
 
-    /** Builds the whole device-side table and the local-admin window its routes share. */
-    fun create(policy: () -> RewriterPolicy, assets: MockAssets): RuleTable {
-        val localAdmin = LocalAdmin()
-        return RuleTable(buildRoutes(policy, assets, localAdmin), localAdmin)
-    }
+    /**
+     * Builds the whole device-side table. [onCheckServed] is called when the verify-code route is
+     * served; the publisher uses it to close its local-admin window, since the answer is the
+     * window's last use.
+     */
+    fun create(
+        policy: () -> RewriterPolicy,
+        assets: MockAssets,
+        onCheckServed: () -> Unit = {},
+    ): RuleTable = RuleTable(buildRoutes(policy, assets, onCheckServed))
 
     private fun buildRoutes(
         policy: () -> RewriterPolicy,
         assets: MockAssets,
-        localAdmin: LocalAdmin,
+        onCheckServed: () -> Unit,
     ): List<Route> = buildList {
         for (endpoint in policyEndpoints) {
             add(
@@ -58,16 +62,8 @@ object Rules {
             )
         }
 
-        add(
-            Route(HOST_API, "/mdm/checkCodeV3", checkCodeResponse(localAdmin)) {
-                localAdmin.active || policy().localAdmin
-            },
-        )
-        add(
-            Route(HOST_API, "/mdm/sendMessageV3", mdmOkResponse) {
-                localAdmin.active || policy().localAdmin
-            },
-        )
+        add(Route(HOST_API, "/mdm/checkCodeV3", checkCodeResponse(onCheckServed)) { policy().localAdmin })
+        add(Route(HOST_API, "/mdm/sendMessageV3", mdmOkResponse) { policy().localAdmin })
 
         for (path in listOf("/mdm/dev/insertViolationRecord", "/mdm/uploadViolationV4")) {
             add(
@@ -100,10 +96,10 @@ object Rules {
             }
         }
 
-    private fun checkCodeResponse(localAdmin: LocalAdmin) =
+    private fun checkCodeResponse(onCheckServed: () -> Unit) =
         RouteAction.Handler("checkCode") { _ ->
             // The window covers the login's send-message; the verify-code answer is its last use.
-            localAdmin.close()
+            onCheckServed()
             mdmOkResponseBody()
         }
 

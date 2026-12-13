@@ -120,9 +120,8 @@ class TekitVpnService : VpnService() {
                 (VpnStateSource.current()?.toPolicy() ?: RewriterPolicy())
                     .copy(localAdmin = LocalAdminController.active.value)
             }
-            val rules = Rules.create(policy, AndroidMockAssets(this))
+            val rules = Rules.create(policy, AndroidMockAssets(this), LocalAdminController::onCheckServed)
             val server = RewriterServer(
-                policy = policy,
                 rules = rules,
                 certificates = Certificates(
                     listOf(

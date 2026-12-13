@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.os.UserManager
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -23,6 +24,7 @@ import app.tekit.protocol.DisplayDensityParams
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.IflyLoginState
+import app.tekit.protocol.MdmReconcileParams
 import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
@@ -52,6 +54,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -109,16 +112,41 @@ class ProductRuntime(
     private val listeners = CopyOnWriteArraySet<Listener>()
     private val daemonListener = DaemonRegistry.Listener { daemon -> onDaemonChanged(daemon) }
     private var handshakeJob: Job? = null
+    private var updateSettleJob: Job? = null
     private var started = false
 
     @Volatile
     private var stateLoaded = false
 
-    private var updateRecoveryAtAttach = false
+    private val vpnLatch = VpnLatch()
+
+    /** Guards every read-modify-write of [snapshot] and the publication that follows it. */
+    private val publishLock = Any()
+
+    /** Serializes the store write and its publication, so a snapshot never lags the state file. */
+    private val stateLock = Any()
+
+    private val logsLock = Any()
+    private var logsPreparing = false
+
+    @Volatile
     private var logsUnlocked = false
+
     private var unlockReceiver: BroadcastReceiver? = null
     private var logStore: LogStore? = null
     private var logCollector: LogCollector? = null
+
+    /** Conflated wake-ups for the item list: a noisy capture must not scan the store per line. */
+    private val logsRefresh = Channel<Unit>(Channel.CONFLATED)
+
+    init {
+        scope.launch {
+            for (ignored in logsRefresh) {
+                refreshLogsNow()
+                delay(LOGS_REFRESH_INTERVAL_MS)
+            }
+        }
+    }
 
     @Volatile
     var snapshot: Snapshot = Snapshot(
@@ -159,35 +187,50 @@ class ProductRuntime(
     val vpnState: StateFlow<VpnState> get() = VpnController.state
     val kernelReload: StateFlow<KernelReloadState> get() = VpnController.kernelReload
 
+    /**
+     * Loads the persisted state off the main thread and arms the daemon and log tracks.
+     *
+     * The Application calls this from `onCreate`; the state file and the credential-encrypted log
+     * storage are read on [Dispatchers.IO], and [configLoaded] turns true only after the loaded
+     * snapshot is published. The daemon listener is registered afterwards, so a handshake always
+     * sees the real state instead of the defaults.
+     */
     fun start() {
         if (started) return
         started = true
-        var loadError: String? = null
-        val loaded = try {
-            store.load()
-        } catch (failure: RuntimeException) {
-            loadError = "读取 app-state.json 失败：${failure.describe()}"
-            AppState()
+        scope.launch {
+            var loadError: String? = null
+            val loaded = try {
+                store.load()
+            } catch (failure: RuntimeException) {
+                loadError = "读取 app-state.json 失败：${failure.describe()}"
+                AppState()
+            }
+            vpnLatch.adopt(loaded.vpnWanted)
+            synchronized(publishLock) {
+                snapshot = Snapshot(
+                    state = loaded,
+                    daemonConnected = false,
+                    daemonStatus = null,
+                    permissions = null,
+                    statusText = STATUS_DISCONNECTED,
+                    lastError = loadError,
+                )
+                mutableSnapshot.value = snapshot
+                publishVpnConfig(loaded)
+            }
+            stateLoaded = true
+            observeVpnStops()
+            DaemonRegistry.addListener(daemonListener)
+            recoverUpdate()
+            waitForLogStorage()
         }
-        snapshot = Snapshot(
-            state = loaded,
-            daemonConnected = false,
-            daemonStatus = null,
-            permissions = null,
-            statusText = STATUS_DISCONNECTED,
-            lastError = loadError,
-        )
-        mutableSnapshot.value = snapshot
-        publishVpnConfig(loaded)
-        stateLoaded = true
-        recoverUpdate()
-        DaemonRegistry.addListener(daemonListener)
-        waitForLogStorage()
     }
 
     fun addListener(listener: Listener) {
         listeners.add(listener)
-        listener.onRuntimeChanged(snapshot)
+        val current = synchronized(publishLock) { snapshot }
+        listener.onRuntimeChanged(current)
     }
 
     fun removeListener(listener: Listener) {
@@ -211,11 +254,12 @@ class ProductRuntime(
      * A caller that must not continue without the record (a self update) uses this instead of
      * [updateState], which only reports the failure. Blocking I/O.
      */
-    internal fun persistState(block: (AppState) -> AppState): AppState {
-        val next = store.update(block)
-        publish(snapshot.copy(state = next))
-        return next
-    }
+    internal fun persistState(block: (AppState) -> AppState): AppState =
+        synchronized(stateLock) {
+            val next = store.update(block)
+            publish { it.copy(state = next) }
+            next
+        }
 
     /**
      * Persists a config change, publishes it and, when a daemon is attached, pushes the derived
@@ -227,13 +271,16 @@ class ProductRuntime(
      */
     suspend fun updateConfig(block: (AppConfig) -> AppConfig): AppState {
         val next = try {
-            store.update { state -> state.copy(config = block(state.config)) }
+            synchronized(stateLock) {
+                val updated = store.update { state -> state.copy(config = block(state.config)) }
+                publish { it.copy(state = updated) }
+                updated
+            }
         } catch (failure: RuntimeException) {
             val message = "保存配置失败：${failure.describe()}"
             reportError(message)
             throw IllegalStateException(message, failure)
         }
-        publish(snapshot.copy(state = next))
         pushCurrentPolicy(next.config.toDevicePolicy())
         applyLogConfig(next.config.logCollect)
         return next
@@ -267,16 +314,14 @@ class ProductRuntime(
             reportError("停止 daemon 失败：${failure.describe()}")
             throw failure
         }
-        if (isCurrent(daemon)) {
-            handshakeJob?.cancel()
-            handshakeJob = null
-            publish(
-                snapshot.copy(
-                    daemonConnected = false,
-                    daemonStatus = null,
-                    permissions = null,
-                    statusText = STATUS_DISCONNECTED,
-                ),
+        handshakeJob?.cancel()
+        handshakeJob = null
+        publish(currentDaemon = daemon) {
+            it.copy(
+                daemonConnected = false,
+                daemonStatus = null,
+                permissions = null,
+                statusText = STATUS_DISCONNECTED,
             )
         }
     }
@@ -360,25 +405,31 @@ class ProductRuntime(
         if (daemon == null) {
             handshakeJob?.cancel()
             handshakeJob = null
-            publish(
-                snapshot.copy(
+            publish {
+                it.copy(
                     daemonConnected = false,
                     daemonStatus = null,
                     permissions = null,
                     statusText = STATUS_DISCONNECTED,
-                ),
-            )
+                )
+            }
             return
         }
         handshakeJob?.cancel()
         handshakeJob = scope.launch { handshake(daemon) }
     }
 
+    /** The user's VPN intent; the startup watch starts the VPN only while this is true. */
+    internal val vpnWanted: Boolean get() = vpnLatch.wantsVpn
+
     /**
-     * Starts the VPN. The published snapshot is refreshed first, so the service never reads the
-     * config of an earlier state. The caller obtains the system consent dialog itself.
+     * Starts the VPN and records the user's intent, so the startup watch keeps it up. The published
+     * snapshot is refreshed first, so the service never reads the config of an earlier state. The
+     * caller obtains the system consent dialog itself.
      */
     fun startVpn() {
+        vpnLatch.requestStart()
+        persistVpnWanted(true)
         refreshVpnConfig()
         try {
             VpnController.start(appContext)
@@ -387,7 +438,10 @@ class ProductRuntime(
         }
     }
 
+    /** Stops the VPN and records that the user does not want it restarted. */
     fun stopVpn() {
+        vpnLatch.requestStop()
+        persistVpnWanted(false)
         try {
             VpnController.stop(appContext)
         } catch (failure: RuntimeException) {
@@ -399,10 +453,15 @@ class ProductRuntime(
         VpnController.reload(appContext)
     }
 
-    /** Republish the item list and the collecting flag; no-op until credential storage is open. */
+    /**
+     * Republish the item list and the collecting flag; no-op until credential storage is open.
+     *
+     * The wake-up is conflated and processed at most once per [LOGS_REFRESH_INTERVAL_MS], so a
+     * burst of triggers cannot launch one store listing per line.
+     */
     fun refreshLogs() {
         if (!logsUnlocked) return
-        scope.launch { refreshLogsNow() }
+        logsRefresh.trySend(Unit)
     }
 
     /** Saves one item now with the collector's lookback; throws while capture is not running. */
@@ -516,11 +575,21 @@ class ProductRuntime(
         }
     }
 
+    /** Starts the credential-encrypted preparation once; its I/O runs on [Dispatchers.IO]. */
     private fun onLogStorageUnlocked() {
-        if (logsUnlocked) return
-        logsUnlocked = true
+        synchronized(logsLock) {
+            if (logsUnlocked || logsPreparing) return
+            logsPreparing = true
+        }
+        scope.launch(Dispatchers.IO) { prepareLogStorage() }
+    }
+
+    /**
+     * Opens the log store off the main thread: settles items a previous process left open and
+     * expires old ones before capture starts, then publishes the ready state.
+     */
+    private fun prepareLogStorage() {
         val storage = LogStore(logRoot())
-        logStore = storage
         // A previous process may have died with a window open; settle and expire before any capture.
         try {
             storage.closeAbandoned()
@@ -528,7 +597,7 @@ class ProductRuntime(
         } catch (failure: IOException) {
             Log.w(TAG, "could not settle old log items: ${failure.describe()}")
         }
-        logCollector = LogCollector(
+        val collector = LogCollector(
             store = storage,
             daemon = daemonClient,
             scope = scope,
@@ -542,6 +611,12 @@ class ProductRuntime(
                 }
             },
         )
+        synchronized(logsLock) {
+            logStore = storage
+            logCollector = collector
+            logsPreparing = false
+            logsUnlocked = true
+        }
         refreshLogs()
         applyLogConfig(snapshot.state.config.logCollect)
     }
@@ -551,7 +626,7 @@ class ProductRuntime(
      * writes during an install, so the install path calls this after updating that set.
      */
     internal fun refreshVpnConfig() {
-        publishVpnConfig(snapshot.state)
+        synchronized(publishLock) { publishVpnConfig(snapshot.state) }
     }
 
     /** Runs `system.repair`; returns false without starting when no daemon session exists. */
@@ -563,8 +638,8 @@ class ProductRuntime(
         scope.launch {
             try {
                 val repaired = daemonClient.call(Methods.SystemRepair, Unit)
-                if (isCurrent(daemon)) {
-                    publish(snapshot.copy(permissions = repaired, lastError = null))
+                publish(currentDaemon = daemon) {
+                    it.copy(permissions = repaired, lastError = null)
                 }
             } catch (failure: RpcException) {
                 if (isCurrent(daemon)) {
@@ -599,12 +674,12 @@ class ProductRuntime(
     suspend fun appListPlan(): AppListPlan =
         try {
             val plan = appListSync.plan(this)
-            publish(
-                snapshot.copy(
+            publish {
+                it.copy(
                     lastError = null,
                     lastAppListMessage = "应用列表：${plan.synced} 条，待变更 ${plan.entries.size} 项",
-                ),
-            )
+                )
+            }
             plan
         } catch (failure: CancellationException) {
             throw failure
@@ -628,14 +703,14 @@ class ProductRuntime(
     ): AppListSyncResult =
         try {
             val result = appListSync.apply(this, plan, selected)
-            publish(
-                snapshot.copy(
+            publish {
+                it.copy(
                     lastError = null,
                     lastAppListMessage =
                         "应用列表已更新：新增 ${result.inserted}、更新 ${result.updated}、" +
                             "删除 ${result.deleted}，目录共 ${result.rows} 行",
-                ),
-            )
+                )
+            }
             result
         } catch (failure: CancellationException) {
             throw failure
@@ -732,9 +807,13 @@ class ProductRuntime(
     }
 
     /**
-     * Settles an update record left open by a previous process: only the installed version may
-     * prove success, and a definite failure is recorded with a reason. Runs on start and on the
-     * first daemon attach.
+     * Settles an update record left open by a previous process.
+     *
+     * Only the installed version proves a completed install; an `INSTALLING` record stays open for
+     * [UpdateRecovery.SETTLE_GRACE_MS], which covers the daemon's own install timeout, so a daemon
+     * that is still installing is never reported as failed. The check runs after the state load,
+     * on every daemon attach and once the grace deadline passes; a success that lands later still
+     * turns a premature `FAILED` back into `COMPLETE`.
      */
     private fun recoverUpdate() {
         val settled =
@@ -742,12 +821,16 @@ class ProductRuntime(
                 UpdateRecovery.settle(
                     current = snapshot.state.update,
                     installedVersionCode = SelfUpdate.installedVersionCode(appContext),
-                    daemonConnected = DaemonRegistry.isConnected(),
+                    now = System.currentTimeMillis(),
                 )
             } catch (failure: RuntimeException) {
                 reportError("读取更新状态失败：${failure.describe()}")
                 return
-            } ?: return
+            }
+        if (settled == null) {
+            scheduleUpdateSettle()
+            return
+        }
         val persisted =
             try {
                 persistState { state -> state.copy(update = settled) }
@@ -760,7 +843,20 @@ class ProductRuntime(
                 setUpdateMessage("更新已完成（版本 ${persisted.update.targetVersionCode}）")
             UpdatePhase.FAILED ->
                 setUpdateMessage("更新失败：${persisted.update.detail ?: "更新未生效"}")
-            else -> Unit
+            else -> scheduleUpdateSettle()
+        }
+    }
+
+    /** Wakes [recoverUpdate] when an open install's grace deadline passes. */
+    private fun scheduleUpdateSettle() {
+        val update = snapshot.state.update
+        if (update.phase != UpdatePhase.INSTALLING || update.startedAt <= 0) return
+        val remaining = update.startedAt + UpdateRecovery.SETTLE_GRACE_MS - System.currentTimeMillis()
+        if (remaining <= 0) return
+        updateSettleJob?.cancel()
+        updateSettleJob = scope.launch {
+            delay(remaining)
+            recoverUpdate()
         }
     }
 
@@ -769,30 +865,26 @@ class ProductRuntime(
         handshakeJob = null
         if (logsUnlocked) logCollector?.onDaemonChanged(daemon != null)
         if (daemon == null) {
-            val wasConnected = snapshot.daemonConnected
-            publish(
-                snapshot.copy(
+            publish {
+                it.copy(
                     daemonConnected = false,
                     daemonStatus = null,
                     permissions = null,
                     statusText = STATUS_DISCONNECTED,
-                    lastError = if (wasConnected) null else snapshot.lastError,
-                ),
-            )
+                    lastError = if (it.daemonConnected) null else it.lastError,
+                )
+            }
             return
         }
-        if (!updateRecoveryAtAttach) {
-            updateRecoveryAtAttach = true
-            scope.launch { recoverUpdate() }
-        }
-        publish(
-            snapshot.copy(
+        publish(currentDaemon = daemon) {
+            it.copy(
                 daemonConnected = true,
                 daemonStatus = null,
                 permissions = null,
                 statusText = STATUS_CONNECTING,
-            ),
-        )
+            )
+        }
+        scope.launch { recoverUpdate() }
         handshakeJob = scope.launch { handshake(daemon) }
     }
 
@@ -829,15 +921,13 @@ class ProductRuntime(
         val status = try {
             handshakeStatus()
         } catch (failure: RpcException) {
-            if (isCurrent(daemon)) {
-                publish(
-                    snapshot.copy(
-                        daemonConnected = true,
-                        daemonStatus = null,
-                        permissions = null,
-                        statusText = STATUS_HANDSHAKE_FAILED,
-                        lastError = "连接 daemon 失败：${failure.describe()}",
-                    ),
+            publish(currentDaemon = daemon) {
+                it.copy(
+                    daemonConnected = true,
+                    daemonStatus = null,
+                    permissions = null,
+                    statusText = STATUS_HANDSHAKE_FAILED,
+                    lastError = "连接 daemon 失败：${failure.describe()}",
                 )
             }
             return
@@ -859,15 +949,148 @@ class ProductRuntime(
             }
         }
         if (!isCurrent(daemon)) return
-        publish(
-            snapshot.copy(
+        var mdmNote: String? = null
+        try {
+            mdmNote = reconcileMdm(daemon)
+        } catch (error: RpcException) {
+            if (error.code != ErrorCode.UNKNOWN_METHOD) {
+                if (mdmStateUsed()) {
+                    failure = "结算 MDM 目录失败：${error.describe()}"
+                } else {
+                    Log.w(TAG, "mdm.reconcile is unavailable: ${error.describe()}")
+                }
+            }
+        }
+        cleanupEngineerModeTasks()
+        if (!isCurrent(daemon)) return
+        publish(currentDaemon = daemon) {
+            it.copy(
                 daemonConnected = true,
                 daemonStatus = status,
                 permissions = permissions,
                 statusText = "daemon 已连接（${status.state}，pid ${status.pid}）",
-                lastError = failure ?: status.lastError,
+                lastError = failure ?: mdmNote ?: status.lastError,
+            )
+        }
+    }
+
+    /**
+     * Settles the persisted install claims, then reconciles the OEM catalogue for the packages
+     * tekit manages. Runs after the policy and permission steps of the handshake.
+     *
+     * The daemon deletes the rows of packages in `scope` that are not managed, never tekit's own
+     * row, and reports managed packages without a row as `missing`. On success the local scope
+     * collapses to the managed packages plus the claims that are still open; managed packages are
+     * never dropped here. Returns the message to report for missing rows.
+     */
+    private suspend fun reconcileMdm(daemon: IDaemonService): String? {
+        settleInstallClaims()
+        val state = snapshot.state
+        val result = daemonClient.call(
+            Methods.MdmReconcile,
+            MdmReconcileParams(
+                scope = state.mdmScope.distinct(),
+                managed = state.managedApps.distinct(),
             ),
         )
+        if (!isCurrent(daemon)) return null
+        val beforeCollapse = snapshot.state
+        if (beforeCollapse.collapsedMdmScope() != beforeCollapse.mdmScope) {
+            persistState { current -> current.copy(mdmScope = current.collapsedMdmScope()) }
+        }
+        Log.i(
+            TAG,
+            "mdm.reconcile: deleted ${result.deleted}, rows ${result.rows}, " +
+                "missing ${result.missing.size}",
+        )
+        return if (result.missing.isEmpty()) {
+            null
+        } else {
+            "MDM 目录缺少已管理应用：${result.missing.joinToString("、")}"
+        }
+    }
+
+    /** Whether tekit ever wrote MDM state; only then is a reconcile failure worth reporting. */
+    private fun mdmStateUsed(): Boolean {
+        val state = snapshot.state
+        return state.mdmScope.isNotEmpty() ||
+            state.managedApps.isNotEmpty() ||
+            state.installClaims.isNotEmpty()
+    }
+
+    /** Applies the local claim settlement; the reconcile call then works from the settled state. */
+    private fun settleInstallClaims() {
+        val settlement = InstallClaimSettlement.settle(
+            claims = snapshot.state.installClaims,
+            now = System.currentTimeMillis(),
+            installed = ::installedVersionOf,
+        )
+        if (settlement.settled.isEmpty()) return
+        try {
+            persistState { state ->
+                state.copy(
+                    managedApps = state.managedApps.withPackages(settlement.managed),
+                    installClaims = state.installClaims.filterNot { it in settlement.settled },
+                )
+            }
+        } catch (failure: RuntimeException) {
+            reportError("保存安装结算结果失败：${failure.describe()}")
+            return
+        }
+        settlement.settled.forEach { PendingInstalls.remove(it.packageName) }
+        settlement.managed.forEach(PendingInstalls::remove)
+    }
+
+    private fun installedVersionOf(packageName: String): ClaimedPackage =
+        try {
+            @Suppress("DEPRECATION")
+            val info = appContext.packageManager.getPackageInfo(packageName, 0)
+            ClaimedPackage.Installed(info.longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+        } catch (failure: PackageManager.NameNotFoundException) {
+            ClaimedPackage.Missing
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "could not read the installed version of $packageName: ${failure.describe()}")
+            ClaimedPackage.Unknown
+        }
+
+    private fun List<String>.withPackages(packages: List<String>): List<String> {
+        val additions = packages.filter { it.isNotBlank() && it !in this }
+        return if (additions.isEmpty()) this else this + additions
+    }
+
+    /** The MDM scope after a successful reconcile: every managed package plus every open claim. */
+    private fun AppState.collapsedMdmScope(): List<String> =
+        (managedApps + installClaims.map { it.packageName })
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+            .distinct()
+
+    /**
+     * Removes the vendor engineering-mode task that activation opened.
+     *
+     * The daemon's recents list is authoritative and `tasks.remove` finishes the task's activities,
+     * so a later user or app cannot resume it. Best effort: an unreachable daemon leaves the task
+     * alone instead of failing the handshake.
+     */
+    private suspend fun cleanupEngineerModeTasks() {
+        val tasks = try {
+            daemonClient.recentTasks().tasks
+        } catch (failure: RpcException) {
+            Log.w(TAG, "could not read recents for the activation cleanup: ${failure.describe()}")
+            return
+        }
+        for (task in tasks) {
+            if (task.packageName != Endpoints.ENGINEER_MODE_PACKAGE) continue
+            try {
+                daemonClient.taskRemove(task.taskId)
+                Log.i(TAG, "removed the vendor engineering-mode task ${task.taskId}")
+            } catch (failure: RpcException) {
+                Log.w(
+                    TAG,
+                    "could not remove the engineering-mode task ${task.taskId}: ${failure.describe()}",
+                )
+            }
+        }
     }
 
     private fun pushPolicy(policy: DevicePolicy) {
@@ -908,21 +1131,21 @@ class ProductRuntime(
     }
 
     private fun setInstallMessage(message: String) {
-        publish(snapshot.copy(lastInstallMessage = message))
+        publish { it.copy(lastInstallMessage = message) }
     }
 
     private fun setUpdateMessage(message: String) {
-        publish(snapshot.copy(lastUpdateMessage = message))
+        publish { it.copy(lastUpdateMessage = message) }
     }
 
     private fun setTeardownMessage(message: String) {
-        publish(snapshot.copy(lastTeardownMessage = message))
+        publish { it.copy(lastTeardownMessage = message) }
     }
 
     /** Publishes one application-list failure as both the status message and the last error. */
     private fun failAppList(prefix: String, failure: Throwable) {
         val message = "$prefix：${failure.describe()}"
-        publish(snapshot.copy(lastError = message, lastAppListMessage = message))
+        publish { it.copy(lastError = message, lastAppListMessage = message) }
     }
 
     private fun updateStatusMessage(status: UpdateStatus): String {
@@ -947,7 +1170,7 @@ class ProductRuntime(
         }
 
     private fun reportError(message: String) {
-        publish(snapshot.copy(lastError = message))
+        publish { it.copy(lastError = message) }
     }
 
     private fun publishVpnConfig(state: AppState) {
@@ -956,15 +1179,60 @@ class ProductRuntime(
         VpnStateSource.publish(config)
     }
 
-    private fun publish(next: Snapshot) {
-        snapshot = next
-        mutableSnapshot.value = next
-        publishVpnConfig(next.state)
-        listeners.forEach { listener ->
+    /**
+     * Publishes one snapshot change.
+     *
+     * The read-modify-write runs under [publishLock], so concurrent publishers from binder, IO and
+     * UI threads cannot overwrite a newer field with a value computed from an older snapshot; a
+     * handshake result that would revive `daemonConnected` after the daemon died is dropped because
+     * [currentDaemon] is re-checked inside the same lock. The VPN config and the listeners are
+     * notified under that lock, so they observe the same order as [snapshotFlow].
+     */
+    private fun publish(
+        currentDaemon: IDaemonService? = null,
+        transform: (Snapshot) -> Snapshot,
+    ) {
+        synchronized(publishLock) {
+            if (currentDaemon != null && !isCurrent(currentDaemon)) return
+            val next = transform(snapshot)
+            snapshot = next
+            mutableSnapshot.value = next
+            publishVpnConfig(next.state)
+            listeners.forEach { listener ->
+                try {
+                    listener.onRuntimeChanged(next)
+                } catch (failure: RuntimeException) {
+                    Log.w(TAG, "a runtime listener failed: ${failure.describe()}")
+                }
+            }
+        }
+    }
+
+    /** Records the VPN intent in memory at once and persists it off the main thread. */
+    private fun persistVpnWanted(wanted: Boolean) {
+        scope.launch {
             try {
-                listener.onRuntimeChanged(next)
+                persistState { state -> state.copy(vpnWanted = wanted) }
             } catch (failure: RuntimeException) {
-                Log.w(TAG, "a runtime listener failed: ${failure.describe()}")
+                reportError("保存 VPN 状态失败：${failure.describe()}")
+            }
+        }
+    }
+
+    /**
+     * Turns the VPN intent off when the service stops without a user stop: the system or another
+     * VPN app revoked it, and the startup watch must not undo that.
+     */
+    private fun observeVpnStops() {
+        scope.launch {
+            var previous = VpnController.state.value
+            VpnController.state.collect { state ->
+                val revoked = vpnLatch.observe(previous, state)
+                previous = state
+                if (revoked) {
+                    persistVpnWanted(false)
+                    reportError("VPN 已被系统或其它应用断开；如需继续，请重新启动")
+                }
             }
         }
     }
@@ -980,6 +1248,7 @@ class ProductRuntime(
         private const val MAX_HANDSHAKE_RETRIES = 3
         private const val HANDSHAKE_RETRY_DELAY_MS = 200L
         private const val LOG_VIEW_MAX_LINES = 20_000
+        private const val LOGS_REFRESH_INTERVAL_MS = 250L
     }
 }
 

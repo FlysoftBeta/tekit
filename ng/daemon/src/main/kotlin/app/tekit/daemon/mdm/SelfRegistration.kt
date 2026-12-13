@@ -58,8 +58,8 @@ internal object SelfRegistration {
 
     /**
      * Asserts the self row, keeps `app.tekit` in the install whitelist and asks mdmservice to
-     * refresh its catalogue. Used by the boot path; a failure leaves the row and whitelist as they
-     * were, and the next attach repeats the whole sequence.
+     * refresh its catalogue. Used by both daemon entrypoints on attach; a failure leaves the row
+     * and whitelist as they were, and the next attach repeats the whole sequence.
      */
     fun ensure(
         session: AppSession,

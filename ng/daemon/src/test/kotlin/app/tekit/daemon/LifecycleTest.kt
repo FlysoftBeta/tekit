@@ -158,6 +158,38 @@ class LifecycleTest {
         assertEquals(DaemonState.STOPPING, lifecycle.state)
     }
 
+    @Test
+    fun beginStoppingRefusesNewWritesWithoutExiting() {
+        val lifecycle = lifecycle()
+        lifecycle.startServing()
+
+        lifecycle.beginStopping()
+
+        assertEquals(DaemonState.STOPPING, lifecycle.state)
+        val failure = expectRpc { lifecycle.exclusive("install", 0) }
+        assertEquals(ErrorCode.UNAVAILABLE, failure.code)
+    }
+
+    @Test
+    fun finishStopRunsTheHooksOnceAfterBeginStopping() {
+        val lifecycle = lifecycle()
+        lifecycle.startServing()
+        val runs = AtomicInteger()
+        lifecycle.onExit("once") { runs.incrementAndGet() }
+        lifecycle.beginStopping()
+
+        for (attempt in 1..2) {
+            try {
+                lifecycle.stop()
+            } catch (failure: ExitCalled) {
+                assertEquals(1, attempt)
+            }
+        }
+
+        assertEquals(1, runs.get())
+        assertEquals(DaemonState.STOPPING, lifecycle.state)
+    }
+
     private fun lifecycle(
         logger: LifecycleLogger = RecordingLogger(),
         hookTimeoutMs: Long = 1_000L,

@@ -123,9 +123,14 @@ internal fun DashboardView(controller: String, secret: String, modifier: Modifie
             open(activeRuntime)
         }
     }
+    val viewHolder = remember { GeckoViewHolder() }
     DisposableEffect(session) {
         onDispose {
             prompt.value?.dismiss()
+            // A session must be detached before it is closed, and GeckoView.setSession does not
+            // accept null; releaseSession detaches without closing. A release that already ran has
+            // cleared the holder, so this is a no-op then.
+            viewHolder.view?.releaseSession()
             session.close()
         }
     }
@@ -151,11 +156,16 @@ internal fun DashboardView(controller: String, secret: String, modifier: Modifie
                     setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW)
                     coverUntilFirstPaint(background)
                     setSession(session)
+                    viewHolder.view = this
                 }
             },
             modifier = Modifier.fillMaxSize(),
             update = { view ->
                 if (view.session !== session) view.setSession(session)
+            },
+            onRelease = { view ->
+                view.releaseSession()
+                if (viewHolder.view === view) viewHolder.view = null
             },
         )
         if (loading) {
@@ -189,6 +199,11 @@ internal fun DashboardView(controller: String, secret: String, modifier: Modifie
             }
         }
     }
+}
+
+/** Holds the view AndroidView created so [DashboardView] can detach it before closing the session. */
+private class GeckoViewHolder {
+    var view: GeckoView? = null
 }
 
 /** Reuses one GeckoRuntime for the App process; creating it twice kills the first one. */

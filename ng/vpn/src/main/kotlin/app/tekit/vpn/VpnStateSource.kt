@@ -11,8 +11,8 @@ import kotlinx.coroutines.flow.asStateFlow
  * never reads App files or its own copy of that state.
  *
  * [hiddenPackages] are extra packages to hide besides the managed ones, [managedApps] and
- * [pendingInstalls]. [localAdmin] keeps the local-admin routes on while the App owns the
- * five-minute window; the App clears it when the window ends.
+ * [pendingInstalls]. The local-admin window belongs to [LocalAdminController], which the VPN
+ * service adds to the policy it builds, so it is not part of this snapshot.
  */
 data class VpnConfig(
     val findProcess: Boolean = false,
@@ -22,7 +22,6 @@ data class VpnConfig(
     val hiddenPackages: List<String> = emptyList(),
     val managedApps: List<String> = emptyList(),
     val pendingInstalls: Set<String> = emptySet(),
-    val localAdmin: Boolean = false,
 ) {
     /** The built-in rules always hide tekit itself; this adds every package the App manages. */
     internal fun toPolicy(): RewriterPolicy = RewriterPolicy(
@@ -33,7 +32,6 @@ data class VpnConfig(
             .map(String::trim)
             .filter(String::isNotEmpty)
             .distinct(),
-        localAdmin = localAdmin,
     )
 }
 

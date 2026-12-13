@@ -21,7 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.tekit.ProductRuntime
@@ -34,9 +33,9 @@ internal fun AppsScreen(
     onInstall: () -> Unit,
     onUninstall: (String) -> Unit,
 ) {
-    val context = LocalContext.current
     val packages = snapshot.state.managedApps
     var confirmUninstall by remember { mutableStateOf<String?>(null) }
+    val factsByPackage = rememberInstalledAppFacts(packages, snapshot.lastInstallMessage)
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -80,13 +79,7 @@ internal fun AppsScreen(
             }
         } else {
             items(packages, key = { it }) { packageName ->
-                val facts = remember(
-                    packageName,
-                    snapshot.state.managedApps,
-                    snapshot.lastInstallMessage,
-                ) {
-                    installedAppFacts(context, packageName)
-                }
+                val facts = factsByPackage[packageName]
                 Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
                     Row(
                         modifier = Modifier
@@ -96,16 +89,16 @@ internal fun AppsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (facts.installed) facts.label else facts.packageName,
+                                text = if (facts != null && facts.installed) facts.label else packageName,
                                 style = MaterialTheme.typography.bodyLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = if (facts.installed) {
-                                    "${facts.packageName} ${facts.version}"
-                                } else {
-                                    "未安装"
+                                text = when {
+                                    facts == null -> "正在读取…"
+                                    facts.installed -> "${facts.packageName} ${facts.version}"
+                                    else -> "未安装"
                                 },
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodySmall,
@@ -133,10 +126,10 @@ internal fun AppsScreen(
         }
     }
     confirmUninstall?.let { packageName ->
-        val facts = remember(packageName) { installedAppFacts(context, packageName) }
+        val label = factsByPackage[packageName]?.label ?: packageName
         ConfirmDialog(
-            title = "卸载 ${facts.label}",
-            text = "将从设备移除 ${facts.label}（${facts.packageName}），并删除对应的 MDM 记录。",
+            title = "卸载 $label",
+            text = "将从设备移除 $label（$packageName），并删除对应的 MDM 记录。",
             confirmLabel = "卸载",
             destructive = true,
             onConfirm = {

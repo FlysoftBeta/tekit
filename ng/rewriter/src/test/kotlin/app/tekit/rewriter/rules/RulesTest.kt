@@ -90,19 +90,25 @@ class RulesTest {
     }
 
     @Test
-    fun localAdminRoutesExistOnlyWhileTheWindowIsOpen() {
-        val table = Rules.create({ RewriterPolicy() }, MapMockAssets(emptyMap()))
+    fun localAdminRoutesFollowThePolicyAndCheckCodeClosesTheWindow() {
+        var active = false
+        var served = 0
+        val table = Rules.create({ RewriterPolicy(localAdmin = active) }, MapMockAssets(emptyMap())) {
+            served++
+            active = false
+        }
         assertEquals(RouteAction.Passthrough, table.match(Rules.HOST_API, "/mdm/sendMessageV3"))
         assertEquals(RouteAction.Passthrough, table.match(Rules.HOST_API, "/mdm/checkCodeV3"))
 
-        table.localAdmin.activate()
+        active = true
         val send = table.match(Rules.HOST_API, "/mdm/sendMessageV3") as RouteAction.Mock
         assertEquals(200, send.status)
         assertTrue(send.body.toString(Charsets.UTF_8).contains("\"status\":\"200\""))
 
         val check = table.match(Rules.HOST_API, "/mdm/checkCodeV3") as RouteAction.Handler
         assertEquals(200, checkNotNull(check.handle(request("/mdm/checkCodeV3"))).status)
-        assertFalse(table.localAdmin.active)
+        assertEquals(1, served)
+        assertFalse(active)
         assertEquals(RouteAction.Passthrough, table.match(Rules.HOST_API, "/mdm/checkCodeV3"))
         assertEquals(RouteAction.Passthrough, table.match(Rules.HOST_API, "/mdm/sendMessageV3"))
     }

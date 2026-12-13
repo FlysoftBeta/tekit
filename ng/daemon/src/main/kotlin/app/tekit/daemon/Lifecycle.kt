@@ -38,10 +38,10 @@ private object AndroidLifecycleLogger : LifecycleLogger {
  * The life of this instance and the only place it ends.
  *
  * [DaemonState] has exactly one owner here: [startServing] moves `STARTING` to `SERVING`, [exclusive]
- * moves it to `EXCLUSIVE` until [Exclusive.close], and [stop] moves it to `STOPPING` once. A
- * [stop] that races an exclusive operation wins; the operation must not write after its owner
- * observes `STOPPING`. There is no lease machinery: only an exclusive holder blocks another
- * exclusive operation, and only for the caller's timeout.
+ * moves it to `EXCLUSIVE` until [Exclusive.close], and [beginStopping] moves it to `STOPPING` once;
+ * [finishStop] then runs the exit hooks and exits. A stop that races an exclusive operation wins;
+ * the operation must not write after its owner observes `STOPPING`. There is no lease machinery:
+ * only an exclusive holder blocks another exclusive operation, and only for the caller's timeout.
  */
 internal class Lifecycle(
     private val exit: (Int) -> Nothing = { code -> exitProcess(code) },
@@ -62,6 +62,7 @@ internal class Lifecycle(
     private val changed = lock.newCondition()
     private var phase: Phase = Phase.Starting
     private val exitHooks = mutableListOf<Pair<String, () -> Unit>>()
+    private val finishing = AtomicBoolean(false)
 
     val state: DaemonState
         get() = lock.withLock { phase.toState() }
@@ -153,15 +154,32 @@ internal class Lifecycle(
      * without running anything again.
      */
     fun stop() {
-        val hooks = lock.withLock {
+        beginStopping()
+        finishStop()
+    }
+
+    /**
+     * Moves the instance to [DaemonState.STOPPING] without exiting, so the reply that is being
+     * built can still leave the process. New exclusive operations are refused from now on; a
+     * holder's [Exclusive.close] cannot move the instance back to serving.
+     */
+    fun beginStopping() {
+        lock.withLock {
             if (phase == Phase.Stopping) {
                 return
             }
             phase = Phase.Stopping
             changed.signalAll()
-            exitHooks.toList()
         }
         logger.info("stopping tekit-daemon")
+    }
+
+    /** Runs the exit hooks once after [beginStopping] and exits with code 0. */
+    private fun finishStop() {
+        if (!finishing.compareAndSet(false, true)) {
+            return
+        }
+        val hooks = lock.withLock { exitHooks.toList() }
         hooks.forEach { (name, hook) -> runHook(name, hook) }
         logger.info("tekit-daemon exited")
         exit(0)

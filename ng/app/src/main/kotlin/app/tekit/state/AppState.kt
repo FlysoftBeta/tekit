@@ -10,8 +10,10 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class AppState(
-    val version: Int = 1,
+    val version: Int = 2,
     val config: AppConfig = AppConfig(),
+    /** The user wants the VPN up; a stop or a system revocation turns this off until a start. */
+    val vpnWanted: Boolean = true,
     val managedApps: List<String> = emptyList(),
     val mdmScope: List<String> = emptyList(),
     val installClaims: List<InstallClaim> = emptyList(),

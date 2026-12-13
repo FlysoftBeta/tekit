@@ -37,11 +37,10 @@ enum class RewriterMode {
  * answers the routes in [rules], forwarding everything else to the origin.
  *
  * In [RewriterMode.CONNECT] the CONNECT authority is the destination. In [RewriterMode.TRANSPARENT]
- * the destination is the ClientHello SNI (TLS) or the Host header (plain HTTP). The policy snapshot
- * is read per request, so a settings change needs no restart.
+ * the destination is the ClientHello SNI (TLS) or the Host header (plain HTTP). The rules read the
+ * policy snapshot per request, so a settings change needs no restart.
  */
 class RewriterServer(
-    private val policy: () -> RewriterPolicy,
     private val rules: RuleTable,
     certificates: Certificates,
     private val mode: RewriterMode = RewriterMode.CONNECT,
@@ -58,17 +57,6 @@ class RewriterServer(
     private val clients = mutableSetOf<Client>()
     private val workers = Executors.newCachedThreadPool { task ->
         Thread(task, "tekit-rewriter-client").apply { isDaemon = true }
-    }
-
-    /** The local-admin window the built-in routes share with this server. */
-    val localAdmin: LocalAdmin get() = rules.localAdmin
-
-    /** True while the local-admin routes are served, either from the window or the policy flag. */
-    val localAdminActive: Boolean get() = rules.localAdmin.active || policy().localAdmin
-
-    /** Starts the five-minute local-admin window. */
-    fun activateLocalAdmin() {
-        rules.localAdmin.activate()
     }
 
     /**

@@ -18,6 +18,8 @@
             <option value="$PROJECT_DIR$/okhttp/idna" />
             <option value="$PROJECT_DIR$/protocol" />
             <option value="$PROJECT_DIR$/proxy" />
+            <option value="$PROJECT_DIR$/rewriter" />
+            <option value="$PROJECT_DIR$/vpn" />
           </set>
         </option>
       </GradleProjectSettings>

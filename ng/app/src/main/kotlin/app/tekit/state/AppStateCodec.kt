@@ -15,7 +15,7 @@ import kotlinx.serialization.json.intOrNull
  * is rejected instead of guessed.
  */
 object AppStateCodec {
-    const val CURRENT_VERSION: Int = 1
+    const val CURRENT_VERSION: Int = 2
 
     val json: Json = Json {
         encodeDefaults = true
@@ -26,9 +26,18 @@ object AppStateCodec {
 
     /**
      * The upgrade chain, keyed by source version: `n` maps to a function producing a `n + 1`
-     * record. Empty until a second state version exists.
+     * record. Version 2 adds [AppState.vpnWanted]; a version-1 record wanted the VPN at boot,
+     * which is the field's default.
      */
-    val upgrades: Map<Int, (JsonObject) -> JsonObject> = emptyMap()
+    val upgrades: Map<Int, (JsonObject) -> JsonObject> = mapOf(
+        1 to { record ->
+            JsonObject(
+                record +
+                    ("version" to JsonPrimitive(2)) +
+                    ("vpnWanted" to JsonPrimitive(true)),
+            )
+        },
+    )
 
     /**
      * Decodes one record, upgrading older versions to [CURRENT_VERSION].

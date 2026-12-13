@@ -8,13 +8,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UpdateRecoveryTest {
+    private val startedAt = 1_000L
+
     @Test
     fun theInstalledTargetCompletesAnOpenInstall() {
         val settled =
             UpdateRecovery.settle(
-                current = UpdateState(UpdatePhase.INSTALLING, 56, "abc", 1L),
+                current = UpdateState(UpdatePhase.INSTALLING, 56, "abc", startedAt),
                 installedVersionCode = 56,
-                daemonConnected = false,
+                now = startedAt + 1,
             )
 
         assertEquals(UpdatePhase.COMPLETE, settled?.phase)
@@ -22,12 +24,23 @@ class UpdateRecoveryTest {
     }
 
     @Test
-    fun theOldVersionWithoutADaemonFailsWithAReason() {
+    fun aYoungOpenInstallStaysOpen() {
+        assertNull(
+            UpdateRecovery.settle(
+                current = UpdateState(UpdatePhase.INSTALLING, 56, "abc", startedAt),
+                installedVersionCode = 55,
+                now = startedAt + 1,
+            ),
+        )
+    }
+
+    @Test
+    fun anOpenInstallPastTheGraceDeadlineFailsWithAReason() {
         val settled =
             UpdateRecovery.settle(
-                current = UpdateState(UpdatePhase.INSTALLING, 56, "abc", 1L),
+                current = UpdateState(UpdatePhase.INSTALLING, 56, "abc", startedAt),
                 installedVersionCode = 55,
-                daemonConnected = false,
+                now = startedAt + UpdateRecovery.SETTLE_GRACE_MS,
             )
 
         assertEquals(UpdatePhase.FAILED, settled?.phase)
@@ -37,36 +50,53 @@ class UpdateRecoveryTest {
     }
 
     @Test
-    fun aLiveDaemonKeepsAnOpenInstallOpen() {
-        assertNull(
-            UpdateRecovery.settle(
-                current = UpdateState(UpdatePhase.INSTALLING, 56, "abc", 1L),
-                installedVersionCode = 55,
-                daemonConnected = true,
-            ),
-        )
+    fun theGraceCoversTheDaemonInstallTimeout() {
+        assertTrue(UpdateRecovery.SETTLE_GRACE_MS >= SelfUpdate.DEFAULT_TIMEOUT_MS)
     }
 
     @Test
     fun anInstalledRecordCompletes() {
         val settled =
             UpdateRecovery.settle(
-                current = UpdateState(UpdatePhase.INSTALLED, 56, "abc", 1L),
+                current = UpdateState(UpdatePhase.INSTALLED, 56, "abc", startedAt),
                 installedVersionCode = 56,
-                daemonConnected = false,
+                now = startedAt,
             )
 
         assertEquals(UpdatePhase.COMPLETE, settled?.phase)
     }
 
     @Test
+    fun aLateSuccessCorrectsAPrematureFailure() {
+        val settled =
+            UpdateRecovery.settle(
+                current = UpdateState(UpdatePhase.FAILED, 56, "abc", startedAt, "timeout"),
+                installedVersionCode = 56,
+                now = startedAt + 1,
+            )
+
+        assertEquals(UpdatePhase.COMPLETE, settled?.phase)
+        assertNull(settled?.detail)
+    }
+
+    @Test
     fun settledRecordsStayAsTheyAre() {
-        assertNull(UpdateRecovery.settle(UpdateState(), 55, false))
         assertNull(
-            UpdateRecovery.settle(UpdateState(UpdatePhase.COMPLETE, 56, "abc", 1L), 55, false),
+            UpdateRecovery.settle(UpdateState(), installedVersionCode = 55, now = startedAt),
         )
         assertNull(
-            UpdateRecovery.settle(UpdateState(UpdatePhase.FAILED, 56, "abc", 1L), 55, false),
+            UpdateRecovery.settle(
+                UpdateState(UpdatePhase.COMPLETE, 56, "abc", startedAt),
+                installedVersionCode = 55,
+                now = startedAt,
+            ),
+        )
+        assertNull(
+            UpdateRecovery.settle(
+                UpdateState(UpdatePhase.FAILED, 56, "abc", startedAt, "timeout"),
+                installedVersionCode = 55,
+                now = startedAt,
+            ),
         )
     }
 }

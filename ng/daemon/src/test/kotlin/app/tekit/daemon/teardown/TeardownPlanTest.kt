@@ -6,6 +6,7 @@ import app.tekit.protocol.RpcException
 import app.tekit.protocol.TeardownStep
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -90,11 +91,35 @@ class TeardownPlanTest {
     }
 
     @Test
-    fun withSelfAddsTekitOnceToTheCleanedPackages() {
-        val packages = TeardownPackages.withSelf(
-            listOf("", " com.example ", Endpoints.APP_PACKAGE, "com.example"),
+    fun aFailedRunNeverRemovesTekitItself() {
+        val plan = TeardownPlan.of(TeardownStep.entries)
+
+        assertNull(TeardownSelfRemoval.of(plan, succeeded = false))
+    }
+
+    @Test
+    fun aRunWithoutSelfUninstallKeepsTheRowAndWhitelist() {
+        val plan = TeardownPlan.of(
+            listOf(TeardownStep.MDM_ROWS, TeardownStep.MDM_POLICY, TeardownStep.SYSTEM),
         )
 
-        assertEquals(listOf("com.example", Endpoints.APP_PACKAGE), packages)
+        assertNull(TeardownSelfRemoval.of(plan, succeeded = true))
+    }
+
+    @Test
+    fun aSuccessfulFullRunRemovesTheRowWhitelistAndTheApp() {
+        val removal = TeardownSelfRemoval.of(TeardownPlan.of(TeardownStep.entries), succeeded = true)
+
+        assertEquals(TeardownSelfRemoval(row = true, whitelist = true, uninstallApp = true), removal)
+    }
+
+    @Test
+    fun selfUninstallWithoutTheMdmStepsLeavesTheRowAndWhitelistAlone() {
+        val removal = TeardownSelfRemoval.of(
+            TeardownPlan.of(listOf(TeardownStep.SYSTEM, TeardownStep.UNINSTALL_SELF)),
+            succeeded = true,
+        )
+
+        assertEquals(TeardownSelfRemoval(row = false, whitelist = false, uninstallApp = true), removal)
     }
 }

@@ -1,7 +1,6 @@
 package app.tekit.daemon.install
 
 import app.tekit.daemon.DaemonRuntime
-import app.tekit.daemon.system.Installer
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
@@ -36,20 +35,9 @@ internal class UninstallHandlers(private val runtime: DaemonRuntime) {
         }
         val installer = runtime.installer
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the installer is not available")
-        removePackage(installer, packageName)
+        // An already-absent package is success, so a retried or duplicated call converges.
+        installer.uninstall(packageName)
         runtime.mdmCatalog.delete(packageName)
         runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
-    }
-
-    private fun removePackage(installer: Installer, packageName: String) {
-        try {
-            installer.uninstall(packageName)
-        } catch (failure: RpcException) {
-            if (failure.code != ErrorCode.NOT_FOUND) {
-                throw failure
-            }
-        } catch (failure: IllegalArgumentException) {
-            // The package was already absent; there is nothing left to remove.
-        }
     }
 }

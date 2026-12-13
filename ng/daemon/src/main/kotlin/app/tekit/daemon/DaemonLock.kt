@@ -145,18 +145,31 @@ class DaemonLock private constructor(
         internal const val YIELD_REQUEST: Byte = 0x59
 
         /**
-         * Binds the instance lock; `null` means another instance holds it (or the socket could not
-         * be created). [appUid] supplies the attached App's uid so its attach requests are accepted;
-         * until the first attach only uid 1000 may ask for one.
+         * Binds the instance lock. [appUid] supplies the attached App's uid so its attach requests
+         * are accepted; until the first attach only uid 1000 may ask for one.
+         *
+         * A failed bind is classified by probing: when the name still answers, another instance owns
+         * it ([LockAcquisition.InUse]); when it does not, the bind failed for a real reason
+         * ([LockAcquisition.Failed]).
          */
-        internal fun acquire(appUid: () -> Int? = { null }): DaemonLock? = try {
-            DaemonLock(LocalServerSocket(Endpoints.INSTANCE_LOCK_NAME), appUid)
-        } catch (failure: IOException) {
-            Log.i(TAG, "could not take ${Endpoints.INSTANCE_LOCK_NAME}: ${failure.describe()}")
-            null
-        } catch (failure: RuntimeException) {
-            Log.e(TAG, "could not take ${Endpoints.INSTANCE_LOCK_NAME}: ${failure.describe()}", failure)
-            null
+        internal fun acquire(appUid: () -> Int? = { null }): LockAcquisition {
+            val lock = try {
+                DaemonLock(LocalServerSocket(Endpoints.INSTANCE_LOCK_NAME), appUid)
+            } catch (failure: IOException) {
+                return classify(failure)
+            } catch (failure: RuntimeException) {
+                return classify(failure)
+            }
+            return LockAcquisition.Acquired(lock)
+        }
+
+        private fun classify(failure: Throwable): LockAcquisition {
+            if (probe()) {
+                Log.i(TAG, "another instance holds ${Endpoints.INSTANCE_LOCK_NAME}")
+                return LockAcquisition.InUse
+            }
+            Log.e(TAG, "could not bind ${Endpoints.INSTANCE_LOCK_NAME}: ${failure.describe()}", failure)
+            return LockAcquisition.Failed(failure)
         }
 
         /** Whether another daemon answers on the lock. A probe writes nothing. */
@@ -199,3 +212,12 @@ class DaemonLock private constructor(
 
 private const val TAG = "tekit-daemon-lock"
 private const val READ_TIMEOUT_MS = 2_000
+
+/** The result of [DaemonLock.acquire]: the lock, another instance, or a real bind failure. */
+internal sealed interface LockAcquisition {
+    class Acquired(val lock: DaemonLock) : LockAcquisition
+
+    data object InUse : LockAcquisition
+
+    class Failed(val cause: Throwable) : LockAcquisition
+}

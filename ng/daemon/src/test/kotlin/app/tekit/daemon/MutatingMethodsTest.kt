@@ -1,0 +1,49 @@
+package app.tekit.daemon
+
+import app.tekit.protocol.Methods
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Test
+
+class MutatingMethodsTest {
+    @Test
+    fun classifiesEveryMethodOfTheTable() {
+        val expected = mapOf(
+            Methods.SystemHello.name to false,
+            Methods.SystemStatus.name to false,
+            Methods.SystemPermissions.name to false,
+            Methods.SystemRepair.name to true,
+            Methods.SystemPolicy.name to true,
+            Methods.SystemStartActivity.name to true,
+            Methods.SystemReboot.name to true,
+            Methods.SystemStop.name to true,
+            Methods.SystemRestart.name to true,
+            Methods.DisplayBaseline.name to false,
+            Methods.DisplayTry.name to true,
+            Methods.DisplayConfirm.name to true,
+            Methods.DisplayCancel.name to true,
+            Methods.IflyLogin.name to false,
+            Methods.MdmInstall.name to true,
+            Methods.MdmUninstall.name to true,
+            Methods.MdmReconcile.name to true,
+            Methods.SystemdAppListPlan.name to false,
+            Methods.SystemdAppListApply.name to true,
+            Methods.UpdateInstall.name to true,
+            Methods.Teardown.name to true,
+            Methods.TasksRecent.name to false,
+            Methods.TasksStart.name to false,
+            Methods.TasksRemove.name to false,
+            Methods.UsageForeground.name to false,
+        )
+
+        for ((method, mutating) in expected) {
+            assertEquals(method, mutating, MutatingMethods.requiresExclusive(method))
+        }
+    }
+
+    @Test
+    fun anUnknownMethodIsNotGated() {
+        assertFalse(MutatingMethods.requiresExclusive("unknown.method"))
+        assertFalse(MutatingMethods.requiresExclusive(""))
+    }
+}

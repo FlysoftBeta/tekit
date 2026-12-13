@@ -55,7 +55,7 @@ class AppStateStoreTest {
     fun newerVersionIsPreservedAndLoadsDefaults() {
         val file = stateFile()
         val record = Json.parseToJsonElement(AppStateCodec.encode(AppState())).jsonObject
-        val newer = JsonObject(record + ("version" to JsonPrimitive(2)))
+        val newer = JsonObject(record + ("version" to JsonPrimitive(3)))
         file.writeText(newer.toString())
 
         val state = AppStateStore(file).load()
@@ -64,7 +64,24 @@ class AppStateStoreTest {
         assertFalse(file.exists())
         val backup = backupFiles().single()
         assertTrue(backup.name.startsWith("app-state.json.corrupt-"))
-        assertEquals(2, AppStateCodec.versionOf(backup.readText()))
+        assertEquals(3, AppStateCodec.versionOf(backup.readText()))
+    }
+
+    @Test
+    fun anOlderVersionIsBackedUpAndUpgraded() {
+        val file = stateFile()
+        val record = Json.parseToJsonElement(AppStateCodec.encode(AppState())).jsonObject
+        val older = JsonObject(record - "vpnWanted" + ("version" to JsonPrimitive(1)))
+        file.writeText(older.toString())
+
+        val state = AppStateStore(file).load()
+
+        assertEquals(2, state.version)
+        assertTrue(state.vpnWanted)
+        assertEquals(state, AppStateStore(file).load())
+        val backup = backupFiles().single()
+        assertEquals("app-state.json.v1", backup.name)
+        assertEquals(1, AppStateCodec.versionOf(backup.readText()))
     }
 
     private fun stateFile(): File = File(temp.root, "app-state.json")

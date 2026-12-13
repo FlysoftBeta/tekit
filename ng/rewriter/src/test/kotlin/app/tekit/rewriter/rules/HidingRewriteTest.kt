@@ -4,6 +4,7 @@ import app.tekit.protocol.Endpoints
 import app.tekit.rewriter.OriginResponse
 import app.tekit.rewriter.RewriterRequest
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 import java.util.zip.GZIPOutputStream
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
@@ -212,11 +213,78 @@ class HidingRewriteTest {
     }
 
     @Test
-    fun malformedOriginAnswersAreReportedNotSkipped() {
-        for (body in listOf("not json", """["x"]""", """{"data":{}}""", """{"data":[{"level":"x"}],"status":"200"}""")) {
+    fun malformedGroupsAreSkippedAndTheHighestValidLevelIsUsed() {
+        val body = """
+            {"data":[
+              {"appHide":[],"level":1},
+              {"level":"high"},
+              "not an object",
+              {"appHide":[{"appName":"","hidingFlag":0,"packageName":"com.example.x"}],"level":4}
+            ],"status":"200"}
+        """.trimIndent()
+        val response = checkNotNull(
+            HidingRewrite.rewrite(
+                request(),
+                origin(body),
+                listOf("com.example.a"),
+                HidingStyle.API,
+            ),
+        )
+        val data = Json.parseToJsonElement(response.text()).jsonObject["data"]!!.jsonArray
+        assertEquals(4, data.size)
+        assertTrue(data[0].jsonObject["appHide"]!!.jsonArray.isEmpty())
+        assertEquals("high", data[1].jsonObject["level"]!!.jsonPrimitive.content)
+        assertEquals("not an object", data[2].jsonPrimitive.content)
+        val hidden = data[3].jsonObject["appHide"]!!.jsonArray
+        assertEquals(
+            listOf("com.example.x", "com.example.a"),
+            hidden.map { it.jsonObject["packageName"]!!.jsonPrimitive.content },
+        )
+        assertEquals(0, hidden[0].jsonObject["hidingFlag"]!!.jsonPrimitive.int)
+        assertEquals(1, hidden[1].jsonObject["hidingFlag"]!!.jsonPrimitive.int)
+    }
+
+    @Test
+    fun aResponseWithoutAnyNumericLevelIsLeftUnchanged() {
+        assertNull(
+            HidingRewrite.rewrite(
+                request(),
+                origin("""{"data":[{"level":"x"},{"level":null},3],"status":"200"}"""),
+                listOf("com.example.a"),
+                HidingStyle.API,
+            ),
+        )
+    }
+
+    @Test
+    fun nonObjectBodiesAndNonArrayDataAreReported() {
+        for (body in listOf("not json", """["x"]""", """{"data":{}}""")) {
             assertThrows(UnexpectedOriginResponse::class.java) {
                 HidingRewrite.rewrite(request(), origin(body), listOf("com.example.a"), HidingStyle.API)
             }
+        }
+    }
+
+    @Test
+    fun theContentEncodingCheckIsNotLocaleSensitive() {
+        val previous = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+            val body = """{"data":[{"appHide":[],"level":1}],"status":"200"}"""
+            val response = checkNotNull(
+                HidingRewrite.rewrite(
+                    request(),
+                    OriginResponse(200, listOf("Content-Encoding" to "GZIP"), gzip(body)),
+                    listOf("com.example.a"),
+                    HidingStyle.API,
+                ),
+            )
+            assertFalse(response.headers.any { it.first.equals("Content-Encoding", ignoreCase = true) })
+            val hidden = Json.parseToJsonElement(response.text()).jsonObject["data"]!!
+                .jsonArray[0].jsonObject["appHide"]!!.jsonArray
+            assertEquals(1, hidden.size)
+        } finally {
+            Locale.setDefault(previous)
         }
     }
 

@@ -73,34 +73,46 @@ internal object SelfUpdatePolicy {
 }
 
 /**
- * The state a persisted update settles into when the process starts or the first daemon attaches.
+ * The state a persisted update settles into.
  *
  * Only the installed version proves a completed install; a lost reply does not. An `INSTALLING`
- * record with the old version still installed settles to `FAILED` once no daemon is connected to
- * finish it, while a live daemon keeps the record open because the install may still be running.
+ * record stays open for [SETTLE_GRACE_MS] because a live daemon may still be installing it (the
+ * daemon's own install timeout is [SelfUpdate.DEFAULT_TIMEOUT_MS]); only after that deadline is it
+ * recorded as failed. A success that lands later still turns a premature `FAILED` back into
+ * `COMPLETE`, so the record never claims a permanently failed update that actually installed.
  */
 internal object UpdateRecovery {
+    /** The daemon's install timeout plus a reply grace period. */
+    const val SETTLE_GRACE_MS: Long = SelfUpdate.DEFAULT_TIMEOUT_MS + 60_000L
+
     fun settle(
         current: UpdateState,
         installedVersionCode: Int,
-        daemonConnected: Boolean,
+        now: Long,
     ): UpdateState? =
         when (current.phase) {
             UpdatePhase.INSTALLING -> when {
                 current.targetVersionCode > 0 &&
                     installedVersionCode >= current.targetVersionCode ->
                     current.copy(phase = UpdatePhase.COMPLETE, detail = null)
-                daemonConnected -> null
-                else ->
+                current.startedAt > 0 && now - current.startedAt >= SETTLE_GRACE_MS ->
                     current.copy(
                         phase = UpdatePhase.FAILED,
                         detail =
-                            "App 启动时已安装版本为 $installedVersionCode，" +
+                            "更新超时：已安装版本 $installedVersionCode，" +
                                 "低于更新目标 ${current.targetVersionCode}",
                     )
+                else -> null
             }
             UpdatePhase.INSTALLED -> current.copy(phase = UpdatePhase.COMPLETE)
-            UpdatePhase.IDLE, UpdatePhase.COMPLETE, UpdatePhase.FAILED -> null
+            // The daemon may have finished the install after the deadline; never keep a stale failure.
+            UpdatePhase.FAILED -> when {
+                current.targetVersionCode > 0 &&
+                    installedVersionCode >= current.targetVersionCode ->
+                    current.copy(phase = UpdatePhase.COMPLETE, detail = null)
+                else -> null
+            }
+            UpdatePhase.IDLE, UpdatePhase.COMPLETE -> null
         }
 }
 

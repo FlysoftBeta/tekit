@@ -7,6 +7,7 @@ import app.tekit.rewriter.RewriterResponse
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.Locale
 import java.util.zip.GZIPInputStream
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -44,8 +45,9 @@ object HidingRewrite {
     /**
      * Returns the rewritten answer, or null when nothing applies: not a POST, not HTTP 200, an
      * empty body, a payload `status` other than 200, an encoding other than identity/gzip, a body
-     * over [MAX_BODY_BYTES] raw or decoded, or nothing to add. A 200 answer that cannot be read as
-     * the expected JSON throws [UnexpectedOriginResponse].
+     * over [MAX_BODY_BYTES] raw or decoded, no group with a numeric level, or nothing to add. A 200
+     * answer that cannot be read as the expected JSON throws [UnexpectedOriginResponse]; a malformed
+     * group entry is only skipped.
      *
      * [packages] is the complete hiding set; [Rules] adds tekit itself.
      */
@@ -79,15 +81,17 @@ object HidingRewrite {
         return RewriterResponse(response.status, responseHeaders(response.headers), body.toByteArray())
     }
 
-    /** Adds the packages to the first group with the highest numeric level. */
+    /**
+     * Adds the packages to the group with the highest numeric level. Entries that are not objects or
+     * have no numeric level are skipped and stay in the answer unchanged.
+     */
     private fun rewriteHighestLevel(data: JsonArray, packages: List<String>, style: HidingStyle): JsonArray? {
         var highestLevel = Int.MIN_VALUE
         var highestIndex = -1
         data.forEachIndexed { index, element ->
-            val item = element as? JsonObject
-                ?: throw UnexpectedOriginResponse("getHidingApps: data[$index] is not an object")
+            val item = element as? JsonObject ?: return@forEachIndexed
             val level = (item["level"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
-                ?: throw UnexpectedOriginResponse("getHidingApps: data[$index].level ${item["level"]} is not a number")
+                ?: return@forEachIndexed
             if (level > highestLevel) {
                 highestLevel = level
                 highestIndex = index
@@ -161,7 +165,7 @@ object HidingRewrite {
         val encodings = headers
             .filter { it.first.equals("Content-Encoding", ignoreCase = true) }
             .flatMap { it.second.split(',') }
-            .map { it.trim().lowercase() }
+            .map { it.trim().lowercase(Locale.ROOT) }
             .filter { it.isNotEmpty() }
         return when {
             encodings.isEmpty() || encodings == listOf("identity") -> body

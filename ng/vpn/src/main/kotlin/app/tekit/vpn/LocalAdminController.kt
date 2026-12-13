@@ -12,12 +12,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
- * The VPN-side local-admin window. It is separate from the rewriter's own
- * [app.tekit.rewriter.LocalAdmin]: the rewriter closes its window when it serves the verify-code
- * request, while this controller keeps the local-admin policy on for at most [WINDOW_MS].
- *
- * The VPN service reads [active] per request and clears the window when it stops. The App only
- * calls [activate] before opening the OEM admin login.
+ * The single owner of the local-admin window. The App calls [activate] before opening the OEM admin
+ * login; the window stays open for at most [WINDOW_MS]. The rewriter reports the verify-code answer
+ * through the callback passed to [app.tekit.rewriter.rules.Rules.create], which calls
+ * [onCheckServed], and the VPN service closes the window when it stops. The service reads [active]
+ * per request into [app.tekit.rewriter.RewriterPolicy.localAdmin].
  */
 object LocalAdminController {
     const val WINDOW_MS = 5 * 60_000L

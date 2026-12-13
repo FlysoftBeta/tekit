@@ -9,8 +9,9 @@ import app.tekit.protocol.RpcException
 /**
  * The ensure methods the App drives: push the policy, read the four gates, repair now.
  *
- * None of them takes the lifecycle's exclusive mode: the engine's pass lock already serializes every
- * write, so an install or update may keep serving while a repair runs.
+ * The handlers do not take the lifecycle's exclusive mode themselves: the dispatcher's gate covers
+ * `system.policy` and `system.repair` like every other mutating method, and the engine's pass lock
+ * serializes the passes either way. `system.permissions` only reads the gates.
  */
 internal class EnsureHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {

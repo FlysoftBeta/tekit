@@ -33,7 +33,7 @@ internal class DisplayHandlers(private val runtime: DaemonRuntime) {
     }
 
     /**
-     * Returns the density measured at boot. When the boot path could not measure it,
+     * Returns the density measured at startup. When the startup path could not measure it,
      * [DisplayBaselineParams.measure] lets the App request a measurement now; it is recorded, so no
      * later call measures the device again.
      */

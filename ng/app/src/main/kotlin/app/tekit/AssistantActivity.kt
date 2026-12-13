@@ -1,5 +1,6 @@
 package app.tekit
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -49,6 +50,17 @@ class AssistantActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        DockController.refresh()
+    }
+
+    /**
+     * A second ASSIST reaches the singleTop activity instead of creating a window; the board of the
+     * previous opening must not be shown while the new one loads.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        DockController.beginOpening()
         DockController.refresh()
     }
 

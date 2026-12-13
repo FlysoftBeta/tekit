@@ -6,6 +6,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.file.Files
+import java.util.Locale
 
 /** One entry in the mihomo configuration directory tree. [path] is relative to the store root. */
 data class ConfigEntry(
@@ -41,7 +42,7 @@ class MihomoConfigStore(homeDir: File) {
             .filter { !Files.isSymbolicLink(it.toPath()) }
             .filter(::visible)
             .filter { it.isDirectory || it.isFile }
-            .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
+            .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase(Locale.ROOT) })
             .map { ConfigEntry(relative(it), it.name, it.isDirectory) }
             .toList()
     }

@@ -191,7 +191,7 @@ class RewriterServerTest {
         val upstream = OkHttpClient.Builder()
             .addInterceptor { throw IOException("origin unavailable") }
             .build()
-        RewriterServer({ RewriterPolicy() }, routes, certificates(), upstream = upstream).use { server ->
+        RewriterServer(routes, certificates(), upstream = upstream).use { server ->
             tunnel(server.start(), "example.com:80") { client ->
                 client.send("GET /failed HTTP/1.1\r\nHost: example.com\r\n\r\n")
                 val response = BufferedInputStream(client.inputStream).readResponse()
@@ -210,7 +210,7 @@ class RewriterServerTest {
             val upstream = RewriterServer.upstreamClient().newBuilder()
                 .dns { listOf(InetAddress.getByName("127.0.0.1")) }
                 .build()
-            RewriterServer({ RewriterPolicy() }, routes, certificates(), upstream = upstream).use { server ->
+            RewriterServer(routes, certificates(), upstream = upstream).use { server ->
                 tunnel(server.start(), "example.com:${origin.port}") { client ->
                     val input = BufferedInputStream(client.inputStream)
                     client.send("GET /unavailable HTTP/1.1\r\nHost: example.com\r\n\r\n")
@@ -224,25 +224,30 @@ class RewriterServerTest {
     }
 
     @Test
-    fun localAdminRoutesFollowTheServerWindow() {
-        val rules = Rules.create({ RewriterPolicy() }, MapMockAssets(emptyMap()))
+    fun servingCheckCodeClosesThePublisherWindowThroughTheCallback() {
+        var active = false
+        var served = 0
+        val rules = Rules.create({ RewriterPolicy(localAdmin = active) }, MapMockAssets(emptyMap())) {
+            served++
+            active = false
+        }
         val upstream = OkHttpClient.Builder()
             .addInterceptor { throw IOException("no origin") }
             .build()
-        RewriterServer({ RewriterPolicy() }, rules, certificates(), upstream = upstream).use { server ->
+        RewriterServer(rules, certificates(), upstream = upstream).use { server ->
             tunnel(server.start(), "api.changyan.com:80") { client ->
                 val input = BufferedInputStream(client.inputStream)
                 client.send("POST /mdm/sendMessageV3 HTTP/1.1\r\nHost: api.changyan.com\r\nContent-Length: 0\r\n\r\n")
                 assertEquals(502, input.readResponse().status)
 
-                server.activateLocalAdmin()
-                assertTrue(server.localAdminActive)
+                active = true
                 client.send("POST /mdm/sendMessageV3 HTTP/1.1\r\nHost: api.changyan.com\r\nContent-Length: 0\r\n\r\n")
                 assertEquals(200, input.readResponse().status)
 
                 client.send("POST /mdm/checkCodeV3 HTTP/1.1\r\nHost: api.changyan.com\r\nContent-Length: 0\r\n\r\n")
                 assertEquals(200, input.readResponse().status)
-                assertFalse(server.localAdminActive)
+                assertEquals(1, served)
+                assertFalse(active)
 
                 client.send("POST /mdm/sendMessageV3 HTTP/1.1\r\nHost: api.changyan.com\r\nContent-Length: 0\r\n\r\n")
                 assertEquals(502, input.readResponse().status)
@@ -265,7 +270,7 @@ class RewriterServerTest {
             val upstream = RewriterServer.upstreamClient().newBuilder()
                 .dns { listOf(InetAddress.getByName("127.0.0.1")) }
                 .build()
-            RewriterServer({ policy }, rules, certificates(), upstream = upstream).use { server ->
+            RewriterServer(rules, certificates(), upstream = upstream).use { server ->
                 tunnel(server.start(), "api.changyan.com:${origin.port}") { client ->
                     client.send(
                         "POST /mdm/getHidingApps HTTP/1.1\r\n" +
@@ -285,7 +290,6 @@ class RewriterServerTest {
     @Test
     fun ipv6LoopbackServesWhenAvailable() {
         RewriterServer(
-            { RewriterPolicy() },
             routes,
             certificates(),
             mode = RewriterMode.TRANSPARENT,
@@ -305,7 +309,7 @@ class RewriterServerTest {
 
     @Test
     fun closesLiveClientsAndOnlyStartsOnce() {
-        RewriterServer({ RewriterPolicy() }, routes, certificates()).use { server ->
+        RewriterServer(routes, certificates()).use { server ->
             val port = server.start()
             assertThrows(IllegalStateException::class.java) { server.start() }
             tunnel(port, "example.com:80") { client ->
@@ -317,12 +321,11 @@ class RewriterServerTest {
     }
 
     private fun withServer(block: (Int) -> Unit) {
-        RewriterServer({ RewriterPolicy() }, routes, certificates()).use { block(it.start()) }
+        RewriterServer(routes, certificates()).use { block(it.start()) }
     }
 
     private fun withTransparentServer(block: (Int) -> Unit) {
         RewriterServer(
-            { RewriterPolicy() },
             routes,
             certificates(),
             mode = RewriterMode.TRANSPARENT,

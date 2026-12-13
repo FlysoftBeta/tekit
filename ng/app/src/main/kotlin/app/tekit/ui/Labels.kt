@@ -4,6 +4,13 @@ import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import app.tekit.ProductRuntime
 import app.tekit.protocol.TeardownResult
 import app.tekit.protocol.TeardownStep
@@ -11,6 +18,8 @@ import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.UpdateStatus
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal fun vpnStateLabel(state: VpnState): String =
     when (state) {
@@ -105,6 +114,25 @@ internal fun installedAppFacts(context: Context, packageName: String): Installed
         ?: packageName
     val version = info.versionName?.takeIf { it.isNotBlank() } ?: info.longVersionCode.toString()
     return InstalledAppFacts(label, packageName, version, true)
+}
+
+/**
+ * Loads the facts of [packageNames] off the main thread and refreshes the cached map when the list
+ * or [refreshKey] changes, so list recomposition never performs PackageManager lookups.
+ */
+@Composable
+internal fun rememberInstalledAppFacts(
+    packageNames: List<String>,
+    refreshKey: Any? = null,
+): Map<String, InstalledAppFacts> {
+    val context = LocalContext.current
+    var facts by remember { mutableStateOf<Map<String, InstalledAppFacts>>(emptyMap()) }
+    LaunchedEffect(packageNames, refreshKey) {
+        facts = withContext(Dispatchers.IO) {
+            packageNames.associateWith { installedAppFacts(context, it) }
+        }
+    }
+    return facts
 }
 
 @Suppress("DEPRECATION")

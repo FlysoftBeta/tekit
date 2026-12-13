@@ -19,6 +19,8 @@ import app.tekit.protocol.TeardownResult
 import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
 import app.tekit.vpn.LocalAdminController
+import app.tekit.vpn.VpnController
+import app.tekit.vpn.VpnState
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -266,6 +268,23 @@ internal class TekitUiState(
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { runtime.updateConfig(block) }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                showMessage(failure.message ?: "保存配置失败")
+            }
+        }
+    }
+
+    /**
+     * Saves the process-lookup switch and, while the VPN runs, reloads the kernel so the owner
+     * resolver takes effect. The rewriter reads the other network switches per request.
+     */
+    fun setFindProcess(enabled: Boolean) {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { runtime.updateConfig { it.copy(findProcess = enabled) } }
+                if (VpnController.state.value is VpnState.Running) VpnController.reload(context)
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {

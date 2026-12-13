@@ -23,7 +23,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -32,6 +31,7 @@ import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.protocol.TeardownStep
 import app.tekit.state.AppConfig
+import app.tekit.state.LocalPolicyConfig
 
 /** Policy switches, always-run apps, display density, self update, daemon stop and teardown. */
 @Composable
@@ -44,6 +44,7 @@ internal fun SystemScreen(
     onDensityAdjust: (Int) -> Unit,
     onDensityApply: () -> Unit,
     onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
+    onFindProcessChange: (Boolean) -> Unit,
     onPickUpdate: () -> Unit,
     onTeardown: () -> Unit,
     onStopDaemon: () -> Unit,
@@ -52,8 +53,8 @@ internal fun SystemScreen(
     logItemCount: Int,
     logsCollecting: Boolean,
 ) {
-    val context = LocalContext.current
     val config = snapshot.state.config
+    val factsByPackage = rememberInstalledAppFacts(snapshot.state.managedApps)
     var confirmStop by remember { mutableStateOf(false) }
     var confirmTeardown by remember { mutableStateOf(false) }
     val connected = snapshot.daemonConnected
@@ -120,6 +121,66 @@ internal fun SystemScreen(
             }
         }
         item {
+            SettingsSection("网络策略") {
+                SettingRow(
+                    title = stringResource(R.string.system_find_process),
+                    supporting = stringResource(R.string.system_find_process_summary),
+                    trailing = {
+                        Switch(
+                            checked = config.findProcess,
+                            onCheckedChange = onFindProcessChange,
+                        )
+                    },
+                )
+                SettingRow(
+                    title = stringResource(R.string.system_block_telemetry),
+                    supporting = stringResource(R.string.system_block_telemetry_summary),
+                    trailing = {
+                        Switch(
+                            checked = config.blockTelemetry,
+                            onCheckedChange = { checked ->
+                                onUpdateConfig { it.copy(blockTelemetry = checked) }
+                            },
+                        )
+                    },
+                )
+                SettingRow(
+                    title = stringResource(R.string.system_local_policy),
+                    supporting = stringResource(R.string.system_local_policy_summary),
+                    trailing = {
+                        Switch(
+                            checked = config.useLocalPolicy,
+                            onCheckedChange = { checked ->
+                                onUpdateConfig { it.copy(useLocalPolicy = checked) }
+                            },
+                        )
+                    },
+                )
+                if (config.useLocalPolicy) {
+                    LocalPolicyToggle.entries.forEach { toggle ->
+                        SettingRow(
+                            title = stringResource(toggle.label),
+                            trailing = {
+                                Switch(
+                                    checked = toggle.read(config.localPolicy),
+                                    onCheckedChange = { checked ->
+                                        onUpdateConfig { current ->
+                                            current.copy(
+                                                localPolicy = toggle.write(
+                                                    current.localPolicy,
+                                                    checked,
+                                                ),
+                                            )
+                                        }
+                                    },
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        item {
             SettingsSection("日志") {
                 val logConfig = config.logCollect
                 val state = when {
@@ -148,11 +209,8 @@ internal fun SystemScreen(
                 } else {
                     val alwaysRun = config.alwaysRunApps.toSet()
                     packages.forEach { packageName ->
-                        val facts = remember(packageName, snapshot.state.managedApps) {
-                            installedAppFacts(context, packageName)
-                        }
                         SettingRow(
-                            title = facts.label,
+                            title = factsByPackage[packageName]?.label ?: packageName,
                             supporting = packageName,
                             trailing = {
                                 Checkbox(
@@ -326,5 +384,38 @@ internal fun SystemScreen(
 
 private fun List<String>.withPackage(packageName: String): List<String> =
     if (packageName in this) this else this + packageName
+
+/** The five routes the local policy answers; the rewriter reads them per request. */
+private enum class LocalPolicyToggle(
+    val label: Int,
+    val read: (LocalPolicyConfig) -> Boolean,
+    val write: (LocalPolicyConfig, Boolean) -> LocalPolicyConfig,
+) {
+    TEA_MANAGE(
+        R.string.local_policy_tea_manage,
+        { it.teaManage },
+        { config, enabled -> config.copy(teaManage = enabled) },
+    ),
+    USER_STRATEGY(
+        R.string.local_policy_user_strategy,
+        { it.userStrategy },
+        { config, enabled -> config.copy(userStrategy = enabled) },
+    ),
+    DEV_STRATEGY(
+        R.string.local_policy_dev_strategy,
+        { it.devStrategy },
+        { config, enabled -> config.copy(devStrategy = enabled) },
+    ),
+    WOB_SITE(
+        R.string.local_policy_wob_site,
+        { it.wobSite },
+        { config, enabled -> config.copy(wobSite = enabled) },
+    ),
+    APP_SITE(
+        R.string.local_policy_app_site,
+        { it.appSite },
+        { config, enabled -> config.copy(appSite = enabled) },
+    ),
+}
 
 private const val DENSITY_STEP = 5

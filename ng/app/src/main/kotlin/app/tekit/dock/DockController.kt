@@ -35,7 +35,6 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -88,7 +87,12 @@ internal data class DockUiState(
  */
 internal object DockController {
     private const val PACKAGE_SETTLE_MS = 500L
-    private const val SNAPSHOT_READERS = 4
+
+    /**
+     * Snapshot reads use the daemon's one synchronous call, so each one holds a thread until the
+     * daemon answers (bounded by the client watchdog); keep the fan-out small.
+     */
+    private const val SNAPSHOT_READERS = 2
 
     /** A snapshot is halved until its longer side is at most this. */
     private const val THUMBNAIL_MAX_SIDE = 1200
@@ -389,11 +393,9 @@ internal object DockController {
     private suspend fun loadSnapshot(card: DockCard, taskId: Int, keep: Boolean) {
         val loaded = thumbnailTimes[card.key]
         val read = try {
-            withContext(NonCancellable) {
-                withContext(Dispatchers.IO) {
-                    val descriptor = runtime.daemonClient.openTaskSnapshot(taskId) ?: return@withContext null
-                    readSnapshot(descriptor, loaded)
-                }
+            withContext(Dispatchers.IO) {
+                val descriptor = runtime.daemonClient.openTaskSnapshot(taskId) ?: return@withContext null
+                readSnapshot(descriptor, loaded)
             }
         } catch (failure: IOException) {
             Log.w(TAG, "could not read the snapshot of task $taskId", failure)

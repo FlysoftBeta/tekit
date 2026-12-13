@@ -1,6 +1,5 @@
 package app.tekit.rewriter.rules
 
-import app.tekit.rewriter.LocalAdmin
 import app.tekit.rewriter.OriginResponse
 import app.tekit.rewriter.RewriterRequest
 import app.tekit.rewriter.RewriterResponse
@@ -53,14 +52,8 @@ data class Route(
 /**
  * First enabled matching route wins; no match means [RouteAction.Passthrough]. Host globs are
  * case-insensitive, path globs are not, and the query string is ignored for matching.
- *
- * [localAdmin] is the window the local-admin routes read; the server exposes the same object so one
- * activation switches both the check-code and send-message endpoints.
  */
-class RuleTable(
-    routes: List<Route>,
-    val localAdmin: LocalAdmin = LocalAdmin(),
-) {
+class RuleTable(routes: List<Route>) {
     val routes: List<Route> = routes.toList()
 
     private class CompiledRoute(val route: Route) {

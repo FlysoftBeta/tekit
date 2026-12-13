@@ -6,7 +6,6 @@ import app.tekit.state.AppState
 import app.tekit.state.LocalPolicyConfig
 import app.tekit.vpn.VpnConfig
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -49,7 +48,6 @@ class VpnConfigMappingTest {
                 hiddenPackages = emptyList(),
                 managedApps = emptyList(),
                 pendingInstalls = emptySet(),
-                localAdmin = false,
             ),
             config,
         )
@@ -89,6 +87,5 @@ class VpnConfigMappingTest {
         )
         assertTrue(config.hiddenPackages.isEmpty())
         assertTrue(config.pendingInstalls.isEmpty())
-        assertFalse(config.localAdmin)
     }
 }
