@@ -128,6 +128,9 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
+    // The dock derives each task tile's colors from its icon or snapshot through Material 3's
+    // color extraction; the version matches the app this was ported from.
+    implementation("com.materialkolor:material-color-utilities:6.1.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")

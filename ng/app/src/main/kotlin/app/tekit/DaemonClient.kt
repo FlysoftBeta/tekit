@@ -7,10 +7,15 @@ import android.util.Log
 import app.tekit.bridge.IDaemonCallback
 import app.tekit.bridge.IDaemonService
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.ForegroundSwitches
+import app.tekit.protocol.ForegroundSwitchesParams
 import app.tekit.protocol.Frame
 import app.tekit.protocol.FrameCodec
 import app.tekit.protocol.Method
+import app.tekit.protocol.Methods
+import app.tekit.protocol.RecentTasks
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.TaskParams
 import app.tekit.protocol.decodeResult
 import app.tekit.protocol.describe
 import app.tekit.protocol.encodeJson
@@ -52,6 +57,59 @@ class DaemonClient(
         } finally {
             close(file)
         }
+
+    /** The system's recent tasks of user 0, most recent first. */
+    suspend fun recentTasks(): RecentTasks = call(Methods.TasksRecent, Unit)
+
+    /** Brings a recent task to the front the way the system recents screen does. */
+    suspend fun taskStart(taskId: Int) = call(Methods.TasksStart, TaskParams(taskId))
+
+    /** Removes a recent task (and finishes its activities) like swiping its card away; idempotent. */
+    suspend fun taskRemove(taskId: Int) = call(Methods.TasksRemove, TaskParams(taskId))
+
+    /** The foreground switches of user 0 from [since] on, skipping [ignoredActivities]. */
+    suspend fun foregroundSwitches(since: Long, ignoredActivities: List<String>): ForegroundSwitches =
+        call(Methods.UsageForeground, ForegroundSwitchesParams(since, ignoredActivities))
+
+    /**
+     * Opens the system's persisted snapshot of task [taskId], or null when there is none.
+     *
+     * This is the one synchronous call: the descriptor travels in the binder transaction, so
+     * `IDaemonService.openTaskSnapshot` answers with an encoded frame instead of a callback.
+     * A failure is logged here; the dock falls back to the card's icon.
+     */
+    fun openTaskSnapshot(taskId: Int): ParcelFileDescriptor? {
+        val service = daemon() ?: return null
+        val snapshot = arrayOfNulls<ParcelFileDescriptor>(1)
+        val reply = try {
+            service.openTaskSnapshot(taskId, snapshot)
+        } catch (failure: RemoteException) {
+            Log.w(TAG, "could not open the snapshot of task $taskId: ${failure.describe()}")
+            return null
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "could not open the snapshot of task $taskId: ${failure.describe()}", failure)
+            return null
+        }
+        if (reply == null) {
+            Log.w(TAG, "tekit-daemon sent a null snapshot frame for task $taskId")
+            return null
+        }
+        val frame = try {
+            FrameCodec.decode(reply)
+        } catch (failure: RpcException) {
+            Log.w(TAG, "could not decode the snapshot frame of task $taskId: ${failure.describe()}")
+            return null
+        }
+        return when (frame) {
+            is Frame.Response -> snapshot[0]
+            is Frame.Failure -> {
+                if (frame.error.code != ErrorCode.NOT_FOUND) {
+                    Log.w(TAG, "task $taskId has no snapshot: ${frame.error.code} ${frame.error.message}")
+                }
+                null
+            }
+        }
+    }
 
     private suspend fun <P, R> exchange(
         method: Method<P, R>,

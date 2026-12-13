@@ -77,6 +77,7 @@ class ProductRuntime(
         fun onRuntimeChanged(snapshot: Snapshot)
     }
 
+    /** The daemon RPC client; the dock reads recents, task control and snapshots through it too. */
     internal val daemonClient = DaemonClient()
     private val appListSync = AppListSync(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

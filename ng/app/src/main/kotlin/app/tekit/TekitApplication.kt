@@ -1,6 +1,7 @@
 package app.tekit
 
 import android.app.Application
+import app.tekit.dock.DockController
 import app.tekit.state.AppStateStore
 import java.io.File
 
@@ -25,5 +26,8 @@ class TekitApplication : Application() {
         val files = deviceProtected.filesDir
         runtime = ProductRuntime(AppStateStore(File(files, "app-state.json")), deviceProtected)
         runtime.start()
+        // The dock is process state: arming it here loads the grid, icons and history before the
+        // first opening, and child processes return above.
+        DockController.start(this, runtime)
     }
 }
