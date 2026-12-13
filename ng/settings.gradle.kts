@@ -12,6 +12,7 @@ dependencyResolutionManagement {
         google()
         mavenCentral()
         gradlePluginPortal()
+        maven("https://maven.mozilla.org/maven2/")
     }
     versionCatalogs {
         create("okhttpLibs") {

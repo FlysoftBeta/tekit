@@ -110,6 +110,12 @@ class TekitVpnService : VpnService() {
             }
             val store = ProfileStore(this)
             store.prepare()
+            // mihomo serves the dashboard itself; an empty directory would answer /ui with nothing.
+            val uiDir = try {
+                UiAssets.install(this)
+            } catch (error: Exception) {
+                throw IllegalStateException("could not install the mihomo dashboard assets", error)
+            }
             val policy: () -> RewriterPolicy = {
                 VpnStateSource.current()?.toPolicy() ?: RewriterPolicy()
             }
@@ -139,7 +145,7 @@ class TekitVpnService : VpnService() {
                     rewriterRules = MihomoRules.render(rules.hostPatterns),
                     controller = CONTROLLER,
                     secret = secret,
-                    uiDir = store.uiDir.absolutePath,
+                    uiDir = uiDir.absolutePath,
                     findProcess = config.findProcess,
                 )
                 startCore(overrides, store.homeDir.absolutePath, profile)

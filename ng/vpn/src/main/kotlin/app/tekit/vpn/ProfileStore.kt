@@ -19,7 +19,7 @@ class ProfileStore(val homeDir: File) {
 
     val profileFile: File get() = File(homeDir, PROFILE)
 
-    /** The external UI directory; empty until the metacubexd assets are packaged. */
+    /** The external UI directory that [UiAssets.install] fills with metacubexd. */
     val uiDir: File get() = File(homeDir, UI_DIR)
 
     /** Creates the home and UI directories. */

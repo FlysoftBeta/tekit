@@ -32,6 +32,10 @@ android {
     // The local-policy routes answer with the repository's mock bodies.
     sourceSets["main"].assets.srcDir("../../mock")
 
+    // aapt drops directories starting with an underscore by default; metacubexd ships _nuxt.
+    androidResources.ignoreAssetsPattern =
+        "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~"
+
     buildFeatures {
         buildConfig = true
     }

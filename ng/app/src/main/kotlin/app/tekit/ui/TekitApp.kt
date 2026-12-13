@@ -70,8 +70,16 @@ internal fun TekitApp(runtime: ProductRuntime) {
     var destinationName by rememberSaveable { mutableStateOf(Destination.Status.name) }
     val destination = Destination.valueOf(destinationName)
 
-    // A detail screen replaces the tab content; a plain string keeps the state saveable.
-    var detail by rememberSaveable { mutableStateOf<String?>(null) }
+    // A detail screen replaces the tab content; the enum name keeps the state saveable.
+    var detailName by rememberSaveable { mutableStateOf<String?>(null) }
+    val detail = detailName?.let { Detail.valueOf(it) }
+    // The panel and the editor belong to the Network tab, so back returns there.
+    val closeDetail: () -> Unit = {
+        if (detail == Detail.Proxy || detail == Detail.Config) {
+            destinationName = Destination.Network.name
+        }
+        detailName = null
+    }
     val logs by runtime.logs.collectAsStateWithLifecycle()
 
     var activationMessage by remember { mutableStateOf(ActivationController.message()) }
@@ -214,11 +222,11 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     }
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                    if (detail == DETAIL_LOGS) {
-                        LogCollectScreen(
+                    when (detail) {
+                        Detail.Logs -> LogCollectScreen(
                             config = snapshot.state.config.logCollect,
                             logs = logs,
-                            onBack = { detail = null },
+                            onBack = closeDetail,
                             onUpdateConfig = ui::updateConfig,
                             onCaptureNow = ui::captureLogNow,
                             onRefresh = ui::refreshLogs,
@@ -226,8 +234,9 @@ internal fun TekitApp(runtime: ProductRuntime) {
                             onDelete = ui::deleteLog,
                             loadLog = ui::readLog,
                         )
-                    } else {
-                        when (destination) {
+                        Detail.Proxy -> ProxyScreen(onBack = closeDetail)
+                        Detail.Config -> ConfigEditorScreen(onBack = closeDetail)
+                        null -> when (destination) {
                             Destination.Status -> StatusScreen(
                                 snapshot = snapshot,
                                 vpnState = vpnState,
@@ -251,6 +260,8 @@ internal fun TekitApp(runtime: ProductRuntime) {
                                 onStart = startVpn,
                                 onStop = ui::stopVpn,
                                 onReload = ui::reloadVpn,
+                                onOpenPanel = { detailName = Detail.Proxy.name },
+                                onEditConfig = { detailName = Detail.Config.name },
                             )
                             Destination.System -> SystemScreen(
                                 snapshot = snapshot,
@@ -264,7 +275,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                                 onPickUpdate = { pickApk(updatePicker) },
                                 onTeardown = ui::teardown,
                                 onStopDaemon = ui::stopDaemon,
-                                onLogCollect = { detail = DETAIL_LOGS },
+                                onLogCollect = { detailName = Detail.Logs.name },
                                 logItemCount = logs.items.size,
                                 logsCollecting = logs.collecting,
                             )
@@ -301,6 +312,13 @@ private enum class Destination(val label: String, val glyph: String) {
     Apps("应用", "▣"),
     Network("网络", "⇄"),
     System("系统", "⚙"),
+}
+
+/** A full-screen page above the tabs; its name is the saveable route. */
+private enum class Detail {
+    Logs,
+    Proxy,
+    Config,
 }
 
 @Composable
@@ -373,4 +391,3 @@ private tailrec fun Context.findActivity(): Activity? =
 private const val APK_MIME = "application/vnd.android.package-archive"
 private const val OCTET_MIME = "application/octet-stream"
 private const val TRIAL_SECONDS = 10
-private const val DETAIL_LOGS = "logs"

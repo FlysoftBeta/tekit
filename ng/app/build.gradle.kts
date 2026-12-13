@@ -59,6 +59,11 @@ android {
         )
     }
 
+    // aapt drops directories starting with an underscore by default; the metacubexd assets merged
+    // from :vpn ship `_nuxt`.
+    androidResources.ignoreAssetsPattern =
+        "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~"
+
     buildFeatures {
         compose = true
         buildConfig = true
@@ -76,6 +81,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            ndk {
+                abiFilters += "x86_64"
+            }
+        }
         release {
             // R8 stays off until the signed APK is verified on a device; the keep rules in
             // proguard-rules.pro are the contract for the pass that enables it.
@@ -85,6 +95,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            ndk {
+                abiFilters += "arm64-v8a"
+            }
             if (keystorePropertiesFile.isFile) {
                 signingConfig = signingConfigs.getByName("release")
             }
@@ -124,6 +137,8 @@ dependencies {
     implementation(project(":activation"))
     implementation(project(":adb"))
     implementation(project(":vpn"))
+    // The config editor validates profiles through MihomoCore; :vpn keeps :proxy internal.
+    implementation(project(":proxy"))
     implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")
@@ -137,5 +152,10 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    // GeckoView is shipped per ABI: the debug APK runs on the x86_64 emulator, the release APK
+    // on the arm64-v8a device.
+    val geckoviewVersion = "161.0.20261130185826"
+    debugImplementation("org.mozilla.geckoview:geckoview-x86_64:$geckoviewVersion")
+    releaseImplementation("org.mozilla.geckoview:geckoview-arm64-v8a:$geckoviewVersion")
     testImplementation("junit:junit:4.13.2")
 }

@@ -13,11 +13,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import app.tekit.R
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnState
 
-/** VPN start/stop with the system consent dialog, and the kernel reload state. */
+/** VPN start/stop with the system consent dialog, the kernel reload state and the panel entries. */
 @Composable
 internal fun NetworkScreen(
     vpnState: VpnState,
@@ -25,6 +27,8 @@ internal fun NetworkScreen(
     onStart: () -> Unit,
     onStop: () -> Unit,
     onReload: () -> Unit,
+    onOpenPanel: () -> Unit,
+    onEditConfig: () -> Unit,
 ) {
     val active = vpnState is VpnState.Starting || vpnState is VpnState.Running
     LazyColumn(
@@ -63,6 +67,31 @@ internal fun NetworkScreen(
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
+            }
+        }
+        if (vpnState is VpnState.Running) {
+            item {
+                SettingsSection("网络面板") {
+                    SettingRow(title = "控制器", supporting = vpnState.controller)
+                    SettingRow(title = "密钥", supporting = vpnState.secret)
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = onOpenPanel,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.proxy_panel))
+                        }
+                        OutlinedButton(
+                            onClick = onEditConfig,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.proxy_edit_config))
+                        }
+                    }
+                }
             }
         }
         item {
