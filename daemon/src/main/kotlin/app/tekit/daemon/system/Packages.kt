@@ -113,20 +113,21 @@ internal class Packages(private val manager: IPackageManager) {
         }
     }
 
+    /**
+     * The binder method takes `callingPackage` on every supported version: at package level the
+     * device only has the five parameter form. The four parameter form is the component signature
+     * up to Android 13, so it must not be used here.
+     */
     fun setApplicationEnabledSetting(packageName: String, newState: Int, flags: Int = 0) {
         requirePackageName(packageName)
         binderCall("set $packageName enabled state to $newState") {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                manager.setApplicationEnabledSetting(
-                    packageName,
-                    newState,
-                    flags,
-                    Endpoints.USER_ID,
-                    CALLING_PACKAGE,
-                )
-            } else {
-                manager.setApplicationEnabledSetting(packageName, newState, flags, Endpoints.USER_ID)
-            }
+            manager.setApplicationEnabledSetting(
+                packageName,
+                newState,
+                flags,
+                Endpoints.USER_ID,
+                CALLING_PACKAGE,
+            )
         }
     }
 

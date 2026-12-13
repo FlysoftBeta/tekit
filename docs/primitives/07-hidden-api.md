@@ -24,7 +24,7 @@
 | `android.content.IContentProvider` | `call` 三个重载（4 参 / 5 参 / AttributionSource 5 参） |
 | `android.content.IIntentSender` | `send(code, intent, resolvedType, whitelistToken, finishedReceiver, requiredPermission, options)`（API 28 形状）+ `Stub` |
 | `android.content.IIntentReceiver` | 仅作参数类型，空接口 |
-| `android.content.pm.IPackageManager` | `getPackageUid`/`getPackageInfo`（int 与 long flags 两版）、`deletePackageVersioned`、`setApplicationEnabledSetting`（4/5 参）、`getApplicationEnabledSetting`、`setComponentEnabledSetting`（4/5 参）、`getComponentEnabledSetting`、`getPackageInstaller` |
+| `android.content.pm.IPackageManager` | `getPackageUid`/`getPackageInfo`（int 与 long flags 两版）、`deletePackageVersioned`、`setApplicationEnabledSetting`（5 参，末位 `callingPackage`）、`getApplicationEnabledSetting`、`setComponentEnabledSetting`（4/5 参）、`getComponentEnabledSetting`、`getPackageInstaller` |
 | `android.content.pm.IPackageInstaller` | `createSession(params, installerPackageName, userId)`、`openSession(sessionId)` |
 | `android.content.pm.IPackageInstallerSession` | 只要类型（实际被包进公开 `PackageInstaller.Session`） |
 | `android.content.pm.IPackageDeleteObserver2` | `onUserActionRequired`、`onPackageDeleted` + `Stub` |
@@ -77,6 +77,13 @@ if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
 } else {
     am.getContentProviderExternal(authority, USER_ID, token)
 }
+```
+
+应用级的 enabled 设置没有版本分支：设备上只有 5 参形式（末位 `callingPackage`），4 参形式只属于
+组件的旧签名；组件在 Android 14 起才多出 `callingPackage`：
+
+```kotlin
+packageManager.setApplicationEnabledSetting(pkg, state, 0, USER_ID, "android")
 ```
 
 任务列表在 Android 9 用 `IActivityManager`，10+ 用 `IActivityTaskManager`（服务名 `activity_task`）；
