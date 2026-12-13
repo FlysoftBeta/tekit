@@ -1,24 +1,23 @@
-/develop/tmp/
-ng/develop/tmp/
-ng/develop/release/
-/diagnostics/
-ng/cert/
-android/.gradle/
-android/**/build/
-android/build/
-android/local.properties
-android/.idea/
-android/.kotlin/
-ng/.gradle/
-ng/**/build/
-ng/build/
-ng/local.properties
-ng/.kotlin/
-*.iml
-android/**/.cxx/
-server-data/
-data/*
-!data/config.examples/
-!data/config.examples/**
-boot/release/
+# Private build inputs and outputs: TLS certificate, signing keystore, OEM credentials, releases.
 develop/release/
+
+# Process notes and experiment evidence.
+develop/tmp/
+
+# Local machine configuration.
+local.properties
+
+# Gradle and Kotlin caches.
+.gradle/
+.kotlin/
+
+# Build output.
+build/
+**/build/
+
+# IDE files.
+*.iml
+.idea/
+
+# Runtime diagnostics.
+diagnostics/

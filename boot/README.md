@@ -1,175 +1,292 @@
-# boot
+# tekit boot host suite
 
-tekit 的 host 侧：两个独立 Node.js 项目，pnpm workspace 管理。发布包只需要目标机有 Node.js，不需要安装依赖。
+Pure JavaScript host tools for tekit, run with Node.js 20 or newer. There are no third-party
+dependencies and no shell scripts: the installer and the rewriter are CommonJS programs that run on
+the build machine, never on the device.
+
+| Tool | Entry | Role |
+| --- | --- | --- |
+| Installer | `node boot/installer/index.js` | Pushes the App APK and the opaque `appConfig`, runs the device-side `tekit-adb` helper, verifies `app.tekit` and waits for `tekit-daemon` |
+| Rewriter | `node boot/rewriter/index.js` | Answers the OEM MDM cloud routes, rejects the application-list query, forwards every other request upstream, and serves the private network status document |
+
+The file list, phases and route table below match the code in this directory; the composite release
+package carries the same layout under `tekit/boot/`.
+
+## Layout
+
+| Path | Role |
+| --- | --- |
+| [`installer/index.js`](installer/index.js) | Installer entry: `--config`, `--help` |
+| [`installer/pipeline.js`](installer/pipeline.js) | Phases, helper invocation, diagnostics |
+| [`installer/config.js`](installer/config.js) | Config envelope, APK default, timeouts |
+| [`installer/adb.js`](installer/adb.js) | adb discovery and argv wrapper |
+| [`rewriter/index.js`](rewriter/index.js) | Rewriter entry: `--config`, `--help` |
+| [`rewriter/routes.js`](rewriter/routes.js) | Route table and per-route toggles |
+| [`rewriter/server.js`](rewriter/server.js) | HTTP, HTTPS and private TLS listeners |
+| [`rewriter/private.js`](rewriter/private.js) | Private status path, body and handler |
+| [`rewriter/upstream.js`](rewriter/upstream.js) | Unmatched requests to their origin |
+| [`rewriter/cert.js`](rewriter/cert.js) | Combined PEM loader for HTTPS and the private listener |
+| [`rewriter/mock.data.js`](rewriter/mock.data.js) | Generated mock bodies |
+| [`scripts/build-mocks.js`](scripts/build-mocks.js) | `mock/*.json` to `rewriter/mock.data.js` |
+| [`config.example/`](config.example) | Example installer and rewriter configs |
+| [`rewriter/README.md`](rewriter/README.md) | Rewriter reference |
+
+## Configuration
+
+Both tools read JSON; the only switches are `--config <path>` and `--help`. The installer takes the
+APK path, serial, timeouts and appConfig from its config; the rewriter takes the listen ports,
+certificate, mock toggles and upstream switch from its config.
+
+- Installer default: `boot/config/installer.json`, resolved from this directory. The file is not
+  committed; create it from [`config.example/installer.json`](config.example/installer.json).
+- Rewriter default: `boot/config/rewriter.json`, searched relative to the working directory, this
+  directory and the project root. Create it from
+  [`config.example/rewriter.json`](config.example/rewriter.json).
+- Rewriter certificate: in the source tree the example reads the combined PEM through
+  `../../develop/release/cert/iflytek.pem` (gitignored). The packaging step rewrites it to
+  `../../cert/iflytek.pem`, which is the package-local `cert/iflytek.pem`.
+
+```powershell
+New-Item -ItemType Directory boot/config -Force | Out-Null
+Copy-Item boot/config.example/installer.json boot/config/installer.json
+Copy-Item boot/config.example/rewriter.json boot/config/rewriter.json
+```
+
+## Installer
+
+```powershell
+# from the project root
+node boot/installer/index.js
+node boot/installer/index.js --config C:\path\to\installer.json
+```
+
+`--help` prints the usage. The run exits 0 only when every phase passed; otherwise it exits 1 and
+prints the failed phase, the error and a filtered logcat tail to stderr.
+
+### Installer config
+
+| Field | Meaning |
+| --- | --- |
+| `apk` | Optional APK path, absolute or relative to the config file, the project root or the working directory. Default: the nearest ancestor of the installer that contains `update/tekit.apk` (the package root); when no ancestor does, `<project>/update/tekit.apk`. The source tree has no such file by default, so set `apk` there. |
+| `serial` | Optional adb serial. Required when more than one device is online; an empty or non-string value is rejected. |
+| `appConfig` | Optional opaque JSON value passed to the App unchanged. The installer never decodes it. |
+| `timeouts` | Optional object overriding `deviceSec` (30), `unlockSec` (120), `pushSec` (120), `bootstrapSec` (180) and `daemonSec` (120). Unknown keys and non-positive values are rejected. |
+
+The loader reads `apk`, `serial`, `timeouts` and `appConfig`; other top-level members are ignored.
+Relative `apk` paths are tried against the config directory, the project root and the working
+directory, and the first existing file wins.
+
+### Installer phases
+
+| Phase | What it does | Pass condition |
+| --- | --- | --- |
+| `device` | Reads the APK size and SHA-256, resolves adb (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, `%LOCALAPPDATA%\Android\Sdk`, `PATH`), waits for exactly one online device or the configured serial, reads model/build/SDK/ABI | APK is a file; one device selected |
+| `unlock` | Polls `adb shell dumpsys user` | `RUNNING_UNLOCKED` within `unlockSec` |
+| `push` | Pushes the APK to `/data/local/tmp/tekit-install.apk`; with `appConfig`, also pushes its exact JSON text to `/data/local/tmp/tekit-installer-app-config.json` | Both pushes exit 0 |
+| `bootstrap` | Runs `app_process ... app.tekit.adb.BootstrapMain /data/local/tmp/tekit-install.apk [--app-config <path>]`; the helper submits `/system/bin/sh /sdcard/tekit/row.sh` and waits for `/sdcard/tekit/row.status` | Helper exits 0 within `bootstrapSec` |
+| `install` | `pm path app.tekit`, then `dumpsys package app.tekit` | Package path and version are readable |
+| `daemon` | `pidof tekit-daemon`, then `dumpsys activity processes` | A daemon pid appears within `daemonSec` |
+| `done` | Records completion | All previous phases passed |
+
+On failure the remaining phases are marked `skipped`. The pushed APK and appConfig are removed from
+the device even when the bootstrap fails; the row files under `/sdcard/tekit` are kept.
+
+### Device row channel
+
+The vendor `Adb shell` page is a command launcher, not a shell: it splits arguments on whitespace,
+does not expand variables, treats `;` literally and reports output in a `Command result:` area. The
+helper therefore writes `/sdcard/tekit/row.sh` on the device and submits only
+`/system/bin/sh /sdcard/tekit/row.sh`. The script writes:
+
+| File | Content |
+| --- | --- |
+| `row.started` | Written as soon as the script runs |
+| `row.log` | stdout and stderr of the row command |
+| `row-check.log` | The `content query` result used to decide between update and insert |
+| `row.status` | `rc=<exit code>` and `present=<yes or no>`, written last even when the row command failed |
+
+The helper requires `rc=0` and `present=yes`. A missing `row.started` means the page did not run the
+script; a missing `row.status` means it started but did not finish. A failure carries the tail of
+`row.log`. The engineering-mode page is only a launcher: an `END` button is clicked once to finish
+the running command, then the helper enters the short command, clicks the button once, presses Home
+and waits for `/sdcard/tekit/row.status`, never for the page.
+
+### appConfig pass-through
+
+`appConfig` is opaque to the installer. The loader keeps the exact source text of the top-level
+`appConfig` member when it can slice it, otherwise the JSON re-serialization, and copies that text to
+a temporary file. The installer pushes the file and appends `--app-config <remote path>` to the
+helper command; it never parses the payload into an installer shape.
+
+The helper reads the file as raw bytes, Base64-encodes them without line wrapping and starts the App
+with `am start -W -n app.tekit/.MainActivity --es app.tekit.installer.APP_CONFIG <base64>`. A
+missing, unreadable or larger-than-64 KiB `appConfig` file fails the bootstrap before the engineering
+mode is opened.
+
+The App is the only validator. `MainActivity` hands the extra to
+`ProductRuntime.applyInstallerConfig`, which decodes it strictly as `AppConfig` (standard Base64,
+strict JSON, unknown fields rejected) and applies it only when `app-state.json` did not exist when
+the process started, and at most once per process. A payload that does not decode is logged and
+ignored; an existing state record is never overwritten. Absent `AppConfig` fields keep their
+defaults, so the payload replaces the whole `config` object.
+
+The successful run prints the serial, the installed version and the daemon pid.
+
+### Installer diagnostics
+
+A failed run needs no manual adb command and writes no files: the CLI prints the failed phase, the
+primary error, the helper output when the bootstrap ran, and a filtered logcat tail to stderr.
 
 ```text
-boot/
-  network/     bootstrap 期间的 MDM 云端接口 mock / V7 拒绝 + TLS 私有状态/转发 API
-  installer/   adb 首次部署：解压 update 包、推送 tekrootd/teksystemd/APK、启动 tekadbd、写部署记录
-  scripts/     Vite、证书/ mock 数据注入、测试入口
-  vite.config.mjs
+installer: failed at daemon
+tekit-daemon is not running after 120s. The install likely succeeded but the daemon did not
+start; check activation and logcat. Open the App once so it activates the daemon, make sure the
+tekit accessibility service is enabled, then rerun.
+installer: logcat (last 100 of 100 matching lines, logcat -d -v threadtime -t 4000):
+01-01 00:00:01.000  100  200 I ActivityManager: Start proc 4242:tekit-daemon/u0a200 for app.tekit
+01-01 00:00:01.010  100  200 E AndroidRuntime: FATAL EXCEPTION: main
 ```
 
-## 配置
+The device command is `logcat -d -v threadtime -t 4000`: `-t` bounds the read to the most recent
+device lines and is supported by the project's Android 9+ target. The installer keeps the lines
+matching `tekit-adb`, `tekit-daemon`, `app.tekit`, `AndroidRuntime`, `ActivityManager` or
+`PackageManager`, then prints the last 100 of them. When the bootstrap phase failed, its command,
+exit status, stdout and stderr are printed before the logcat tail.
 
-两个模块只读 `data/config/<module>.json`，不接受命令行参数；network 的配置会做字段校验，
-installer 的 `appConfig` 原样透传，只有设备上的 App 按 `protocol.AppConfig` 校验。
+A failed logcat read never hides the installer error: the report keeps the primary message and adds
+`installer: logcat unavailable: <reason>`. The same applies when adb was not resolved yet, for
+example when the APK is missing.
 
-### network
+## Rewriter
 
-```json
-// data/config/network.json
-{
-  "listen": { "httpPort": null, "httpsPort": 443, "privatePort": 44752 },
-  "mocks": {
-    "sendMessage": true,
-    "checkCode": true,
-    "insertViolationRecord": true,
-    "uploadViolation": true,
-    "queryApplication": true,
-    "teaManage": true,
-    "userStrategy": true,
-    "devStrategy": true,
-    "wobSite": true,
-    "appSite": true,
-    "dcpUpload": true
-  }
-}
+```powershell
+# from the project root
+node boot/rewriter/index.js
+node boot/rewriter/index.js --config C:\path\to\rewriter.json
 ```
 
-- `listen.httpPort` 默认 `null`（关闭明文监听）；`listen.httpsPort` 默认 `443`（MITM 监听）；`listen.privatePort` 默认 `44752`（TLS 私有 API）。三者为 `null` 表示关闭，至少保留一个。
-- 内置路由（与设备侧 App 网络模块一致，`mocks` 里每个路由一个布尔，默认 `true`）：
-  - `api.changyan.com`：`sendMessage`（`/mdm/sendMessageV3`）、`checkCode`（`/mdm/checkCodeV3`）、
-    `insertViolationRecord`（`/mdm/dev/insertViolationRecord`）、`uploadViolation`（`/mdm/uploadViolationV4`）空成功；
-    `queryApplication`（`/mdm/dev/queryApplicationByConditionV7`）回 403，不读取、不记录、不转发（boot network 无状态）；
-    `teaManage`、`userStrategy`、`devStrategy`、`wobSite`、`appSite`（`getTeaManageData`、`getUserStrategyListV4`、
-    `getDevStrategyListV4`、`getLatestWOBSiteListV6`、`getAppSiteV1`）返回 `mock/*.json`。
-  - `dcp.changyan.com`：`dcpUpload`（`/dcp-upload/upload`）空成功。
-  - 关闭的路由不匹配，按未命中路由转发上游。字段名与 App 的 `protocol.MockEndpoint` 路由一致。
-- mock JSON 在构建时从仓库根 `mock/*.json` 生成 `network/src/mock.data.js`（gitignore，格式同 `cert.data.js`），运行时不需要 `mock/`。
-- 私有 API（`listen.privatePort`，同一证书）：
-  - `GET /edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status` → `{"network":"tekit","role":"boot","version":1}`，
-    `Content-Type: application/json;charset=utf-8`。
-  - `WS /edeb7378-8a9a-4d61-9ab3-569b84d9d37b/passthrough`：客户端文本帧
-    `{"id":N,"method","url","headers":[[k,v]],"bodyBase64"}`，host 原样请求源站后回
-    `{"id":N,"status","headers":[[k,v]],"bodyBase64"}`。帧并发处理，支持 ping/pong/close。
-    请求/响应均丢弃 hop-by-hop 头；错误以 `status: 502` 和同样的 id 返回。只转发到 `api.changyan.com`
-    （`network/src/upstream.js` 的 `RELAY_HOSTS`），其他 host 一律 502。
-- 未命中路由仍然直连上游（上游 DNS 用内置公共解析器，不读配置）。
+The rewriter is a separate host process. It logs the config path, the enabled mock count, the
+upstream state and the enabled listen addresses. `SIGINT` and `SIGTERM` close the listeners; idle
+connections close immediately and active connections are cut after a 3 s grace period.
 
-### installer
+### Rewriter config
 
-```json
-// data/config/installer.json
-{
-  "appConfig": {
-    "localPolicy": { "teaManage": true, "userStrategy": true },
-    "allowBluetooth": false,
-    "alwaysRunApps": [],
-    "logCollect": { "enabled": false, "keywords": [] },
-    "findProcess": false
-  }
-}
+| Field | Meaning |
+| --- | --- |
+| `listen.httpPort` | HTTP port, default `80`; `null` disables the HTTP listener. |
+| `listen.httpsPort` | HTTPS port, default `443`; `null` disables the HTTPS listener. |
+| `listen.privatePort` | Private TLS port for the Boot Network status API, default `44752`; `null` disables the private listener. At least one of the three listeners must be enabled. |
+| `cert` | Combined PEM with the private key and certificate chain, used as both `key` and `cert` for HTTPS and the private listener. Default `../../develop/release/cert/iflytek.pem` in the source tree and `../../cert/iflytek.pem` in the package, resolved against the config directory first. The release package ships this file at `tekit/cert/iflytek.pem`. Required when `httpsPort` or `privatePort` is enabled. |
+| `mocks` | Per-route booleans, default `true`. `false` makes that route unmatched, so the request goes upstream or answers 404. |
+| `upstream` | Default `true`; `false` answers an unmatched request with 404 instead of forwarding it. |
+
+Unknown top-level fields, unknown `listen` fields, unknown mock names and wrong types are rejected
+with a `config:` error. Port `0` binds an ephemeral port. A missing, empty or unparseable PEM is a
+`cert:` error.
+
+### Rewriter routes
+
+Matching is case-insensitive host plus exact path; the query string is ignored, the first matching
+route wins, and a route whose toggle is `false` does not match.
+
+| Host | Path | Action | Toggle |
+| --- | --- | --- | --- |
+| `api.changyan.com` | `/mdm/sendMessageV3` | Empty MDM success JSON | `sendMessage` |
+| `api.changyan.com` | `/mdm/checkCodeV3` | Empty MDM success JSON | `checkCode` |
+| `api.changyan.com` | `/mdm/dev/insertViolationRecord` | Empty MDM success JSON | `insertViolationRecord` |
+| `api.changyan.com` | `/mdm/uploadViolationV4` | Empty MDM success JSON | `uploadViolation` |
+| `api.changyan.com` | `/mdm/dev/queryApplicationByConditionV7` | `403 Forbidden` | `queryApplication` |
+| `api.changyan.com` | `/mdm/teaManage/getTeaManageData` | Embedded `mock/teamanage.json` | `teaManage` |
+| `api.changyan.com` | `/mdm/getUserStrategyListV4` | Embedded `mock/user.json` | `userStrategy` |
+| `api.changyan.com` | `/mdm/getDevStrategyListV4` | Embedded `mock/dev.json` | `devStrategy` |
+| `api.changyan.com` | `/mdm/site/getLatestWOBSiteListV6` | Embedded `mock/wob.json` | `wobSite` |
+| `api.changyan.com` | `/mdm/site/getAppSiteV1` | Embedded `mock/appsite.json` | `appSite` |
+| `dcp.changyan.com` | `/dcp-upload/upload` | `{"code":200,"message":"","data":""}` | `dcpUpload` |
+| `csmp.changyan.cn` | `/admin/v3/log/upload` | `{"code":0,"message":"success","traceId":"TRACE_ID","data":""}` | `csmpUpload` |
+
+Unmatched requests are forwarded to their origin by the same scheme as the listener (HTTPS to
+HTTPS, HTTP to HTTP), with hop-by-hop headers stripped and the response streamed back. There is no
+host allowlist. Origin errors and a 30 s timeout answer `502 Bad Gateway`. HTTP upgrade requests are
+not proxied.
+
+### Rewriter private status API
+
+The private listener is a TLS listener on `listen.privatePort` using the same combined PEM and
+default SNI context as HTTPS. It answers the request itself: the status path does not match a mock
+route and is never forwarded upstream. The device App pins the rewriter certificate and reads this
+document to prove that it reaches the boot network.
+
+| Method | Path | Response |
+| --- | --- | --- |
+| `GET` | `/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status` | `200`, `application/json;charset=utf-8`, body `{"network":"tekit","role":"boot","version":1}` |
+| other | the same path | `405 Method Not Allowed` |
+| any | every other path | `404 Not Found` |
+
+## Build mocks and tests
+
+The rewriter embeds five mock bodies so a release package needs no `mock/` directory. The bodies
+come from the project's `mock/*.json`:
+
+```powershell
+Set-Location boot
+node scripts/build-mocks.js
+node --test
 ```
 
-`appConfig` 会原样写进部署记录种子 `state/deploy-seed.json` 的 `deploy` 段，由 tekadbd 采纳为 `state/deploy.json`（`protocol.DeployRecord` version 4，
-`deploy.appConfig` 是 JSON 对象，tekadbd 与 teksystemd 不解析它）。App 首次启动时按 `protocol.AppConfig` 严格解码：
-`blockTelemetry`、`useLocalPolicy`、`localPolicy`（`teaManage`、`userStrategy`、`devStrategy`、`wobSite`、`appSite`）、`usbDebugging`、`allowDocumentsUi`、`allowBluetooth`、`alwaysRunApps`、`logCollect`（`enabled`、`bootTrigger`、`keywords`、`presets`（`FORCE_STOP`、`CRASH`、`APP_START`、`PACKAGE_CHANGE`）、`postTriggerSeconds`、`retentionDays`，同样可只写其中几项）、`autoActivation`、`findProcess`、`blockVpnConsent` 都可省略，由 App 的编译默认值补齐；
-解码失败时部署失败，installer 报告 App 给出的原因。下载地址（`https://api.changyan.com/tekit/apk/`）是编译进包的固定常量，不是配置项。MITM 证书编译进 App/daemon 包
-（来自 `develop/release/cert/iflytek.pem`），不是配置项。installer 不需要 server 地址，也不下载
-APK；只读 `<data>/installer/update.tar.zst`（tekit-update 格式，与 App 自更新包相同）。
+`node scripts/build-mocks.js` writes `rewriter/mock.data.js`; run it after changing `mock/`. It also
+runs automatically inside `node tools/release/package.js`. `node --test` runs the installer and
+rewriter unit tests; the rewriter tests bind port 0 only. `npm test` in `boot/` runs the same build
+step before `node --test`.
 
-## 数据
+## Composite release package
+
+`node tools/release/package.js` (from the project root) builds the signed APK and one composite
+archive under `develop/release/out/`:
 
 ```text
-data/config/                        运行时配置
-data/installer/update.tar.zst       installer 的设备更新包
+tekit-<versionName>-<versionCode>.tar.zst
+SHA256SUMS
+volumes/
 ```
 
-tekit APK 只存在于 `data/installer/update.tar.zst` 内。installer 使用临时目录；设备端文件统一部署到 `/data/local/tmp/tekit`。
-network 的 mock 数据编译进 bundle，运行时不读 `data/`。
-
-## 设备端部署布局
-
-```text
-/data/local/tmp/tekit/                 0777
-  current/     tekit.apk  tekrootd  teksystemd(脚本)  version.json   0755/0644
-  staging/     incoming.tar.zst / next/...                            0777
-  previous/    更新回滚用                                              0777
-  incoming/    设备上已有完整 release 时，installer 推送的新 release                   0755
-  state/       deploy-seed.json  deploy.json  update.json  token  backup/  0777
-```
-
-- `teksystemd` 由 `tools/release/update-package.js` 生成并放进更新包，installer 原样推送，从自己所在的 release 目录
-  （`current/` 或 `incoming/`）启动，第一个参数 `boot|daemon` 选择 entrypoint：
-
-  ```sh
-  #!/system/bin/sh
-  release=${0%/*}
-  main=app.tekit.daemon.daemon.TekdaemonMain
-  [ "$1" = boot ] && { main=app.tekit.daemon.boot.TekbootMain; shift; }
-  exec /system/bin/app_process -Djava.class.path="$release/tekit.apk" /system/bin --nice-name=teksystemd "$main" "$@"
-  ```
-
-- `current/version.json` 为 `protocol.ReleaseManifest`；`state/deploy.json` 为 `protocol.DeployRecord`
-  （`deployId` 标识一次 installer 运行，`deploy.appConfig` 为 installer 配置，`deploy.release` 为期望的 release，
-  `status.phase` 从 `starting` 推进到 `complete`/`failed`），由 tekadbd 持 `tekdeploy` 锁从种子采纳，installer 不写；
-  `state/token` 为 32 位 hex，installer 只在设备没有合法 token 时写入。
-- installer 流程：wait-for-device → 设备信息 → 解压并校验 `<data>/installer/update.tar.zst`（严格四文件、
-  version.json、APK md5、teksystemd 脚本、rootd ELF 架构与设备 ABI 匹配）→ 建目录（已有
-  `deploy.json` 先备份到 `state/backup/installer-<ts>/`）→ 每个文件先 `rm -f` 再 push 四文件（设备没有 release 或 release 不完整时到
-  `current/`，否则到新建的 `incoming/`，由新 release 自己的 tekboot 持实例后与 `current/` 交换）、缺失时的 `state/token`、
-  `state/deploy-seed.json`（phase=starting，带 `deployId`）→ `adb shell` 用推送上来的 APK 以 `app_process` 启动 tekadbd →
-  每 1s 轮询 `state/deploy.json`（只认本次 `deployId`）：`launching/booting/network_checked/mdm_written/installing/app_installed` 继续，
-  `complete` 退出，`failed` 带 detail 报错，1800s 超时。
-
-## 构建发布
-
-构建证书在 `develop/release/cert/iflytek.pem`，签名 keystore 与密码在 `develop/release/keystore*`；都不提交。
-`boot/scripts/build.js` 依次生成 mock 数据、证书模块，再执行 Vite 打包。
-
-```bash
-node build.js android    # APK（native 二进制在更新包中）
-node build.js boot       # network/installer bundle
-node build.js update     # develop/release/out/tekit-update.tar.zst
-node build.js package    # tekit-update.tar.zst + develop/release/out/tekit.tar.zst
-node build.js all
-```
-
-发布包：
+The archive root is `tekit/`:
 
 ```text
 tekit/
-  boot/network/index.cjs
-  boot/installer/index.cjs
-  data/installer/update.tar.zst
-  data/config.examples/*.json
+  boot/                 installer/, rewriter/, scripts/, package.json, config.example/
+  cert/iflytek.pem      combined PEM (private key and chain) for both rewriters
+  update/tekit.apk      signed release APK (embeds the same PEM for the device rewriter)
+  README.txt
+  SHA256SUMS
 ```
 
-不包含源码、证书私钥、keystore、`mock/`、散装 APK 或 native 二进制。host 包内嵌的
-`data/installer/update.tar.zst` 与独立发布的 `tekit-update.tar.zst` 是同一个文件。
+The staged `boot/` excludes tests, `node_modules`, a local `boot/config/` and build output. There is
+exactly one `config.example`, at `boot/config.example/`; the package has no outer copy. The outer
+`SHA256SUMS` is the hash of the archive; the inner one lists `update/tekit.apk`, `cert/iflytek.pem`
+and every file under `boot/`. `volumes/` splits the archive into at most 90 MiB parts with its own
+`SHA256SUMS` for Gitee; the packaging step rewrites the example certificate path from the source
+`../../develop/release/cert/iflytek.pem` to the package `../../cert/iflytek.pem`.
 
-## 运行
+Run it on a host with Node.js 20+, adb and a device:
 
-从 Gitee 下载的是分卷，先按序合并：`cat tekit.tar.zst.0* > tekit.tar.zst`。
+```powershell
+tar -xf develop\release\out\tekit-2.0.0-100.tar.zst
+Set-Location tekit
+New-Item -ItemType Directory boot/config -Force | Out-Null
+Copy-Item boot/config.example/installer.json boot/config/installer.json
+# edit boot/config/installer.json; "apk" can be omitted because update/tekit.apk is present
+node boot/installer/index.js
 
-```bash
-mkdir -p /opt/tekit
-tar --zstd -xf develop/release/out/tekit.tar.zst -C /opt/tekit --strip-components=1
-mkdir -p /opt/tekit/data/config
-cp /opt/tekit/data/config.examples/network.json /opt/tekit/data/config/network.json
-cp /opt/tekit/data/config.examples/installer.json /opt/tekit/data/config/installer.json
-
-cd /opt/tekit
-node boot/network/index.cjs
-node boot/installer/index.cjs
+Copy-Item boot/config.example/rewriter.json boot/config/rewriter.json
+# the example already points at ../../cert/iflytek.pem; edit only to replace it
+node boot/rewriter/index.js
 ```
 
-测试：`cd boot && node --test`（会先生成 mock 数据与证书模块，因此需要 `develop/release/cert/iflytek.pem`；
-TLS 测试还需要 openssl 生成临时自签证书，没有时跳过）。
+The package's `README.txt` repeats these steps and records the APK and signing-certificate
+SHA-256 values. `--skip-build` repackages an existing release APK without running Gradle.
 
-## 边界
+## Limits
 
-- installer 从 `<data>/installer/update.tar.zst` 部署 tekit 的四个文件。
-- network 只 mock/reject MDM 云端接口并提供无状态的 bootstrap 私有 API；不提供 APK。
-- 正式运行由 App 的整机 VPN + MITM 承担 MDM 代理。
+The installer has no on-device validation yet: its phases and the device helper's assumptions are
+listed as Gate 0 items in `docs/bootstrap.md` in the source tree. The rewriter is a host-side
+mock/reject and private status server; it does not run on the device.

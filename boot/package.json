@@ -1,16 +1,15 @@
 {
   "name": "tekit-boot",
+  "version": "0.0.0",
   "private": true,
-  "version": "0.1.0",
-  "packageManager": "pnpm@12.26.0+sha512.5b4e5e08e703dcbc8bfe091e747d1cf70b3449d96da39137b050cb4904f3eaa4ce3cf9e45fb09a3290a64f03d8e8b370f95b90ef9a937fd00fb39f83348345a9",
-  "description": "tekit boot-side Node.js services: external boot network, installer",
-  "scripts": {
-    "network": "node network/src/index.js",
-    "installer": "node installer/src/index.js",
-    "build": "node scripts/build.js",
-    "test": "node scripts/test.js"
+  "description": "tekit boot host suite: installer and rewriter",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20"
   },
-  "devDependencies": {
-    "vite": "8.4.1"
+  "scripts": {
+    "installer": "node installer/index.js",
+    "rewriter": "node rewriter/index.js",
+    "test": "node scripts/build-mocks.js && node --test"
   }
 }
