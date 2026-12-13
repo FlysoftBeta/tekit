@@ -8,6 +8,26 @@ import kotlinx.serialization.Serializable
  * contract marks it optional; there are no compatibility defaults.
  */
 
+/**
+ * One request relayed to the boot host's private passthrough. The boot host forwards it to the
+ * origin and returns [BootPassthroughResponse]; the frame is only used when the boot network is
+ * present and the origin route would otherwise be answered by the rewriter.
+ */
+@Serializable
+data class BootPassthroughRequest(
+    val method: String,
+    val url: String,
+    val headers: List<List<String>>,
+    val bodyBase64: String? = null,
+)
+
+@Serializable
+data class BootPassthroughResponse(
+    val status: Int,
+    val headers: List<List<String>>,
+    val bodyBase64: String,
+)
+
 @Serializable
 data class HelloResult(
     val protocolVersion: Int,
@@ -112,11 +132,40 @@ data class MdmRow(
     val rating: Float,
 )
 
-/** The row to write and how long the install may take; the APK files travel as AIDL descriptors. */
+/** One row of the mdmservice application catalogue together with the installed package, if any. */
+@Serializable
+data class MdmApp(
+    val row: MdmRow,
+    /** null means the catalogue has the row but the package is not installed. */
+    val installedVersionCode: Int? = null,
+    val installedVersionName: String? = null,
+)
+
+/** The catalogue as the system-app store sees it; [truncated] is set when the list hit the cap. */
+@Serializable
+data class MdmApps(
+    val apps: List<MdmApp>,
+    val truncated: Boolean = false,
+)
+
+/**
+ * The target package of one install. The `APP_INFO` row is written separately with
+ * [Methods.MdmRowWrite], so an install never writes or deletes catalogue rows.
+ */
 @Serializable
 data class MdmInstallParams(
-    val row: MdmRow,
+    val packageName: String,
+    val versionCode: Int,
+    val size: Long,
     val timeoutMs: Long,
+)
+
+/** The version PackageManager reports after an install; the App may rewrite the row to match. */
+@Serializable
+data class MdmInstalled(
+    val packageName: String,
+    val versionCode: Int,
+    val versionName: String,
 )
 
 @Serializable
@@ -154,14 +203,13 @@ data class AppListEntry(
 
 /**
  * The App's normalised application list, sent gzip-compressed through the `callWithFile` descriptor.
- * Only rows whose package is in [scope] may be deleted; [keepPackages] are never deleted even when
- * they are absent from [dataList].
+ * Every catalogue row absent from [dataList] is a deletion candidate, except the packages in
+ * [keepPackages] and tekit itself; the plan is reviewed by the user before anything is written.
  */
 @Serializable
 data class AppListPayload(
     val dataList: List<AppListEntry>,
     val keepPackages: List<String>,
-    val scope: List<String>,
 )
 
 @Serializable

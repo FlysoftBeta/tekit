@@ -12,7 +12,10 @@ tekit 有两个安装入口：
 - `tekit-daemon`（uid 1000）用 App 通过 bridge 交来的 `IPackageInstaller` 安装纳管应用和自身更新。
   App 只把 APK 读成 FD 传过来，daemon 不落 APK 文件。
 
-共同流程：读 APK 元数据 → 写 `APP_INFO` 行 → 加白名单 → 一个 session 装完 → 回读版本号确认。
+共同流程：读 APK 元数据 → 调用方写 `APP_INFO` 行 → 安装接口加白名单 → 一个 session 装完 → 回读版
+本号确认。写行和装包是两个接口：`mdm.rowWrite` 只写目录，`mdm.install` 只装包；安装接口要求行已经
+存在且版本一致。卸载同理：`mdm.uninstall` 只卸包，目录行由 `mdm.rowDelete` 单独删；系统应用卸载不
+删行。
 
 **先写 MDM 行，再装包。** MDM 在 `PACKAGE_ADDED` 时会按目录校验：没有对应行、或行里的
 `versionCode` 与已装版本不符，包会被静默卸载。顺序反过来的中间态是“包在、行不在”（会被卸载），
@@ -25,7 +28,8 @@ tekit 里由发起安装的一侧读：
 
 - App 的 `ManagedApps.inspect` 用 `PackageManager.getPackageArchiveInfo` 读用户选中的 APK；
 - `tekit-adb` 的 `ApkMetadata` 用 shell 的 `PackageManager` 读推送到 `/data/local/tmp` 的 APK；
-- `tekit-daemon` 不读 APK，它信任 App 给的 `MdmRow`，并在装完后用 `IPackageManager` 回读实际版本。
+- `tekit-daemon` 不读 APK，它信任 App 写的 `MdmRow`，在装完后用 `IPackageManager` 回读实际版本；
+  实际版本与目标不同时由 App 再 `mdm.rowWrite` 修正。
 
 ```kotlin
 // Android 9 只靠 GET_SIGNATURES 收集归档签名

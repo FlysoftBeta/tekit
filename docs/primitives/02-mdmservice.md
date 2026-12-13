@@ -123,13 +123,17 @@ withProvider(authority) { provider ->
 
 ## 2.4 应用列表写入规则
 
-来自 [04](04-api-server.md) 的 `dataList` / `keepPackages` / `scope`：
+来自 [04](04-api-server.md) 的 `dataList` / `keepPackages`：
 
 - 行按 `PACKAGE_NAME` 匹配；没被重写的行保留 `_id`。
 - `dataList` 有、库里没有 → insert；两边都有且字段变了 → update；库里有的包既不在 `dataList` 也不在
-  `keepPackages` → delete。
-- 删除只发生在 `scope` 内：`scope` 是 App 自己的纳管集合，OEM 的行不动。
-- 自己那一行永远不删、每次 App 握手后重写；只处理自己纳管过的包。
+  `keepPackages`、且不是 `app.tekit` → delete。这个删除规则覆盖 OEM 行：应用列表更新就是目录同步，
+  删除的是商店条目，不是已安装包；最终哪些删除执行由 App 的 review 选择。
+- `keepPackages` 是 App 已纳管、`mdmScope` 内和在途安装的包，这些行不删。
+- 自己那一行永远不删、每次 App 握手后重写。
+- 启动 reconcile 仍只删 `mdmScope` 内、已不在 `managedApps` 的行；它和应用列表更新是两条规则。
 - 批量不是事务：update 命中 0 行就改走 insert，失败重试仍幂等。
 - 行里的 `versionCode` / `versionName` / `md5` / `appSignature` 必须是实际要装的那个 APK 的，否则
   MDM 在 `PACKAGE_ADDED` 时会判定版本不符并静默卸载。
+- 安装/卸载包与写/删行是分开的：`mdm.rowWrite` / `mdm.rowDelete` 只改目录，`mdm.install` /
+  `mdm.uninstall` 只动包；系统应用卸载保留目录行。

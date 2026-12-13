@@ -2,7 +2,6 @@ package app.tekit.daemon.mdm
 
 import app.tekit.protocol.AppListEntry
 import app.tekit.protocol.AppListPayload
-import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import org.junit.Assert.assertEquals
@@ -15,24 +14,21 @@ class AppListValidationTest {
         val payload = AppListPayload(
             dataList = listOf(entry("com.example.one")),
             keepPackages = listOf("com.example.kept"),
-            scope = listOf("com.example.old"),
         )
 
         assertEquals(payload, AppListValidation.validate(payload))
     }
 
     @Test
-    fun normalizesKeepPackagesAndScope() {
+    fun normalizesBlankAndDuplicateKeepPackages() {
         val payload = AppListPayload(
             dataList = emptyList(),
             keepPackages = listOf(" ", "com.example.one", "com.example.one", ""),
-            scope = listOf("com.example.old", "", "com.example.old", Endpoints.APP_PACKAGE),
         )
 
         val validated = AppListValidation.validate(payload)
 
         assertEquals(listOf("com.example.one"), validated.keepPackages)
-        assertEquals(listOf("com.example.old"), validated.scope)
     }
 
     @Test
@@ -96,12 +92,10 @@ class AppListValidationTest {
     }
 
     @Test
-    fun rejectsABadPackageInKeepPackagesOrScope() {
-        val keep = AppListPayload(emptyList(), listOf("com/example"), emptyList())
-        val scope = AppListPayload(emptyList(), emptyList(), listOf("com/example"))
+    fun rejectsABadPackageInKeepPackages() {
+        val keep = AppListPayload(emptyList(), listOf("com/example"))
 
         assertEquals(ErrorCode.BAD_REQUEST, failureOf(keep).code)
-        assertEquals(ErrorCode.BAD_REQUEST, failureOf(scope).code)
     }
 
     @Test
@@ -127,7 +121,6 @@ class AppListValidationTest {
     private fun payload(vararg entries: AppListEntry): AppListPayload = AppListPayload(
         dataList = entries.toList(),
         keepPackages = emptyList(),
-        scope = emptyList(),
     )
 
     private fun entry(

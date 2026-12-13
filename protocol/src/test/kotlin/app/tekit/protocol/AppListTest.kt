@@ -9,18 +9,18 @@ import org.junit.Test
 
 class AppListTest {
     @Test
-    fun appListPayloadRoundTripsWithScope() {
+    fun appListPayloadRoundTripsWithKeepPackages() {
         val payload = AppListPayload(
             dataList = listOf(entry("com.example.one"), entry("com.example.two", versionCode = 9)),
             keepPackages = listOf("com.example.kept"),
-            scope = listOf("com.example.one", "com.example.old"),
         )
 
         val text = WireJson.json.encodeToString(AppListPayload.serializer(), payload)
         val decoded = WireJson.json.decodeFromString(AppListPayload.serializer(), text)
 
         assertEquals(payload, decoded)
-        assertTrue(text, text.contains(""""scope":["com.example.one","com.example.old"]"""))
+        assertTrue(text, text.contains(""""keepPackages":["com.example.kept"]"""))
+        assertTrue("the payload still carries a scope", !text.contains(""""scope""""))
         assertEquals(9, decoded.dataList[1].versionCode)
     }
 
@@ -29,7 +29,7 @@ class AppListTest {
         val result = runCatching {
             WireJson.json.decodeFromString(
                 AppListPayload.serializer(),
-                """{"dataList":[],"keepPackages":[],"scope":[],"extra":true}""",
+                """{"dataList":[],"keepPackages":[],"extra":true}""",
             )
         }
 
@@ -41,7 +41,7 @@ class AppListTest {
         val result = runCatching {
             WireJson.json.decodeFromString(
                 AppListPayload.serializer(),
-                """{"dataList":[${entryJson()}],"keepPackages":[],"scope":[]}""",
+                """{"dataList":[${entryJson()}],"keepPackages":[]}""",
             )
         }
 
@@ -53,11 +53,11 @@ class AppListTest {
         val result = runCatching {
             WireJson.json.decodeFromString(
                 AppListPayload.serializer(),
-                """{"dataList":[],"keepPackages":[]}""",
+                """{"dataList":[]}""",
             )
         }
 
-        assertTrue("a missing scope was accepted", result.exceptionOrNull() is SerializationException)
+        assertTrue("a missing keepPackages was accepted", result.exceptionOrNull() is SerializationException)
     }
 
     @Test
@@ -145,6 +145,9 @@ class AppListTest {
             Methods.DisplayConfirm,
             Methods.DisplayCancel,
             Methods.IflyLogin,
+            Methods.MdmApps,
+            Methods.MdmRowWrite,
+            Methods.MdmRowDelete,
             Methods.MdmInstall,
             Methods.MdmUninstall,
             Methods.MdmReconcile,
@@ -170,6 +173,9 @@ class AppListTest {
                 "display.confirm",
                 "display.cancel",
                 "ifly.login",
+                "mdm.apps",
+                "mdm.rowWrite",
+                "mdm.rowDelete",
                 "mdm.install",
                 "mdm.uninstall",
                 "mdm.reconcile",

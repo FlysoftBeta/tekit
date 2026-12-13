@@ -110,20 +110,38 @@ error detail is logged, not returned.
 The HTTPS listener serves HTTP/1.1 using the combined PEM. Every SNI name selects
 the same default certificate context. TLS verification of origins is on.
 
-## Private status API
+## Private API
 
 The private listener serves HTTP/1.1 over TLS with the same combined PEM and
-default SNI context as HTTPS. It answers every request itself: the status path
-does not match a mock route and is never forwarded upstream.
+default SNI context as HTTPS. It answers every request itself: the private paths
+do not match a mock route and are never forwarded upstream except through the
+explicit passthrough frame.
 
 | Method | Path | Response |
 | --- | --- | --- |
 | `GET` | `/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status` | `200`, `application/json;charset=utf-8`, body `{"network":"tekit","role":"boot","version":1}` |
-| other | the same path | `405 Method Not Allowed` |
+| `POST` | `/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/passthrough` | `200`, `application/json;charset=utf-8`, a `{status, headers, bodyBase64}` document |
+| other | a private path | `405 Method Not Allowed` |
 | any | every other path | `404 Not Found` |
 
-The device App pins the rewriter certificate and reads this document to prove
-that it reaches the boot network.
+The device App pins the rewriter certificate and reads the status document to
+prove that it reaches the boot network. When it does, the signed V7 request is
+sent to the passthrough path instead of the public listener; the frame names
+`https://api.changyan.com` and one `POST` request, and the boot host forwards it
+over verified HTTPS. The public `queryApplication` route stays 403 for every
+other client, including the OEM client. The passthrough request body is capped
+at 8 MiB and the returned origin body at 16 MiB.
+
+The passthrough frame is:
+
+```json
+{
+  "method": "POST",
+  "url": "https://api.changyan.com/mdm/dev/queryApplicationByConditionV7",
+  "headers": [["S-Auth-Nonce", "..."], ["Content-Type", "application/x-www-form-urlencoded"]],
+  "bodyBase64": "..."
+}
+```
 
 ## Tests
 
@@ -137,6 +155,6 @@ node --test
 `npm test` from this directory runs the same build step before `node --test`.
 The tests bind port 0 only. They cover config strictness and defaults, BOM
 tolerance, route matching and toggles, embedded mock bodies, the HTTP/HTTPS
-listeners, the private status listener, certificate loading, and upstream
-forwarding (including a local origin, HTTPS origin, timeout, and connection
-failure).
+listeners, the private API (status and passthrough), certificate loading, and
+upstream forwarding (including a local origin, HTTPS origin, timeout, and
+connection failure).

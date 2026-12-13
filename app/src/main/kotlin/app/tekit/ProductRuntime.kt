@@ -959,7 +959,7 @@ class ProductRuntime(
 
     /**
      * Applies the selected changes of [plan] with `mdm.appListApply`; the list is uploaded again
-     * with the keep/scope sets of the current state. The result is published as
+     * with the keep set of the current state. The result is published as
      * [Snapshot.lastAppListMessage] and a failure is rethrown for the UI.
      */
     suspend fun appListApply(
@@ -987,6 +987,21 @@ class ProductRuntime(
             failAppList("更新系统应用失败", error)
             throw error
         }
+
+    /**
+     * Replaces the persisted application-list blocklist.
+     *
+     * The packages are trimmed, blank entries are dropped, duplicates removed and the result sorted,
+     * so the stored list is stable. Blocking I/O: the caller runs this off the main thread.
+     */
+    suspend fun updateAppListBlocklist(packages: Set<String>) {
+        val normalized = packages
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+            .distinct()
+            .sorted()
+        persistState { state -> state.copy(appListBlocklist = normalized) }
+    }
 
     /**
      * Installs one APK through the daemon. The caller waits; progress and the result are published

@@ -1,7 +1,9 @@
 # 4. API server（鉴权与调用）
 
-需要鉴权的请求都发往 `https://api.changyan.com`，由 **App 直接** 用平台 TLS 发到 origin：
-不走设备 rewriter、不走 loopback、没有 passthrough，也没有本地 MITM。设备侧 rewriter 只处理
+需要鉴权的请求都发往 `https://api.changyan.com`。没有 boot network 时由 **App 直接** 用平台 TLS
+发到 origin：不走设备 rewriter、不走 loopback，也没有本地 MITM。检测到 boot network 时，请求走
+boot 主机的私有 `POST /…/passthrough`（同一张 rewriter 证书、App 端 pin），由 boot 主机转发到 origin，
+避开公共 listener 对 V7 的固定 403；这不是 v1 的 WebSocket passthrough。设备侧 rewriter 只处理
 OEM SDK 自己发出的那些路由（见 [08](08-rules.md)）。
 
 鉴权由三部分组成：header 里的 HMAC、表单里的 `sign`、以及登录态参数。
@@ -152,12 +154,12 @@ POST /mdm/dev/queryApplicationByConditionV7
 | `serviceDueFlag` | `0` |
 | `userId` | 登录态用户 id，**只有转成数字 > 0 才发** |
 
-App 用 `MdmClient` 直接发 HTTPS POST，`instanceFollowRedirects = false`，非 2xx 映射成
+App 用 `ApiClient` 直接发 HTTPS POST，`instanceFollowRedirects = false`，非 2xx 映射成
 `UNAVAILABLE`（5xx/408/429）或 `INTERNAL`。响应上传给 `tekit-daemon`，由它按 [02](02-mdmservice.md)
 的规则写 `APP_INFO`；上传体是 gzip 过的 JSON：
 
 ```json
-{ "dataList": [ AppListEntry… ], "keepPackages": ["com.example.one", "com.example.two"], "scope": ["com.example.one"] }
+{ "dataList": [ AppListEntry… ], "keepPackages": ["com.example.one", "com.example.two"] }
 ```
 
 | `AppListEntry` 字段 | 写入 `APP_INFO` 的 key |
@@ -175,15 +177,16 @@ App 用 `MdmClient` 直接发 HTTPS POST，`instanceFollowRedirects = false`，�
 | `rating` | `rating`（Float） |
 | `source` | `type` |
 
-`keepPackages` 是“即使不在 `dataList` 里也不要删”的包（已装应用 + 在途安装）。`scope` 是 App 自己
-纳管、可以删除的包集合；daemon 只在这个集合内删行，OEM 的行不动。
+`keepPackages` 是“即使不在 `dataList` 里也不要删”的包：App 已纳管、在 `mdmScope` 内和仍在安装的
+包。其余目录行（包括 OEM 行）都是删除候选；最终哪些删除执行由 App 的 review 选择，daemon 只执行
+选中的 `(package, change)`。
 
 ## 4.5 响应解码与校验
 
 上传/响应都可能来自另一个进程或外部服务，不可信；gzip 必须有界解压，不能直接 `readBytes()` 再
 `gunzip`。
 
-App 侧读 OEM 响应（`MdmClient`）：
+App 侧读 OEM 响应（`ApiClient`）：
 
 ```kotlin
 const val MAX_COMPRESSED = 4 shl 20      // 4 MiB
@@ -213,14 +216,15 @@ OEM 响应的 JSON 形状是外部输入，用宽松解码（`list`/`dataList`�
 有限 Float、md5/signature 是 32 位小写 hex。坏条目计数后丢弃；可用条目超过 1024 截断。
 
 上传到 `tekit-daemon` 的 `AppListPayload` 由 daemon 再验一遍：压缩 4 MiB / 解压 16 MiB 上界、
-`WireJson` 严格解码（未知字段拒绝）、条数 ≤ 1024、包名不重复、`keepPackages` / `scope` 去空去重、
-`scope` 去掉 `app.tekit`（自己的行永远不由应用列表删除）。任何违规整包拒绝，`BAD_REQUEST`，不读
-不写目录。
+`WireJson` 严格解码（未知字段拒绝）、条数 ≤ 1024、包名不重复、`keepPackages` 去空去重。任何违规
+整包拒绝，`BAD_REQUEST`，不读不写目录。
 
 ## 4.6 调用约定
 
-- App 直接向 origin 发 HTTPS；没有进程内 loopback、没有 rewriter 透传。未命中 rewriter 本地路由的
-  请求由 rewriter 转发 origin，与本接口无关。
+- 没有 boot network 时 App 直接向 origin 发 HTTPS，使用 `Proxy.NO_PROXY`；有 boot network 时走
+  私有 passthrough 到 origin。两种情况都不经过设备 rewriter 的 V7 403 路由。
+- 探测失败但直连收到 boot rewriter 的 `403 Forbidden` 时，`ApiClient` 会以较短超时重试一次私有
+  passthrough；重试仍失败则把原始 403 和 passthrough 错误一起报出，不回退到公共路由。
 - 请求固定 `application/x-www-form-urlencoded`；`param` 用紧凑 JSON，`sign`/`timeStamp` 与表单同源。
 - 响应可能是 gzip；解压和条数都有上界（4.5）。
 - 列表结果不直接落库：App 把归一化后的行 gzip 上传给 `tekit-daemon`，由它按 [02](02-mdmservice.md)

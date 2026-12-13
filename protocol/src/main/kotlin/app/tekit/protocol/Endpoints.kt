@@ -60,6 +60,15 @@ object Endpoints {
     const val NETWORK_PRIVATE_PORT = 44752
     const val NETWORK_STATUS_URL =
         "https://$NETWORK_HOST:$NETWORK_PRIVATE_PORT$PRIVATE_API_PATH/status"
+
+    /**
+     * The boot host's private request passthrough. The App uses it when the boot network is present,
+     * because the public listener deliberately answers the V7 application-list route with 403. The
+     * path must stay identical in `boot/rewriter/private.js`.
+     */
+    const val NETWORK_PASSTHROUGH_PATH = "$PRIVATE_API_PATH/passthrough"
+    const val NETWORK_PASSTHROUGH_URL =
+        "https://$NETWORK_HOST:$NETWORK_PRIVATE_PORT$NETWORK_PASSTHROUGH_PATH"
     const val NETWORK_STATUS_NETWORK = "tekit"
     const val NETWORK_STATUS_ROLE = "boot"
     const val NETWORK_STATUS_VERSION = 1

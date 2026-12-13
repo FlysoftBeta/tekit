@@ -39,6 +39,8 @@ table:
 | `INSTALL_WHITELIST_KEY` | `install_whitelist` | `Settings.Global` OEM install allow-list |
 | `SELF_APP_ID` | `1922656` | tekit's own `APP_INFO.APP_ID` |
 | `SELF_DOWNLOAD_PREFIX` | `https://api.changyan.com/tekit/apk/` | Self row download URL prefix |
+| `NETWORK_STATUS_URL` | `https://api.changyan.com:44752/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status` | Boot network probe |
+| `NETWORK_PASSTHROUGH_URL` | `https://api.changyan.com:44752/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/passthrough` | Boot-network V7 relay |
 
 The App also depends on these OEM component names that are not in `Endpoints`:
 `com.iflytek.mdmservice.receiver.MdmRefeshServiceData` /
@@ -46,6 +48,14 @@ The App also depends on these OEM component names that are not in `Endpoints`:
 `com.iflytek.mdmadmin/.ui.LoginActivity` for the local-admin entry
 ([`MdmCatalog`](../daemon/src/main/kotlin/app/tekit/daemon/mdm/MdmCatalog.kt),
 [`TekitUiState`](../app/src/main/kotlin/app/tekit/ui/TekitUiState.kt)).
+
+The boot-network API client uses the private passthrough
+([`BootNetworkRelay`](../app/src/main/kotlin/app/tekit/BootNetworkRelay.kt)). The frame is a
+[`BootPassthroughRequest`](../protocol/src/main/kotlin/app/tekit/protocol/Models.kt)
+`{method, url, headers, bodyBase64}` and the reply is
+`{status, headers, bodyBase64}`; the boot host only relays `https://api.changyan.com`, caps the
+request at 8 MiB and the origin body at 16 MiB, and uses the same pinned certificate as the status
+probe. The public `queryApplicationByConditionV7` route remains 403 for every other client.
 
 ## Bridge attach
 
@@ -179,7 +189,10 @@ executed, and is dropped for a definite failure.
 | `display.confirm` | `Unit` | `Unit` | — | yes |
 | `display.cancel` | `Unit` | `Unit` | — | yes |
 | `ifly.login` | `Unit` | `IflyLoginState` | — | no |
-| `mdm.install` | `MdmInstallParams` | `Unit` | `callWithFiles`, App→daemon | yes |
+| `mdm.apps` | `Unit` | `MdmApps` | — | no |
+| `mdm.rowWrite` | `MdmRow` | `Unit` | — | yes |
+| `mdm.rowDelete` | `PackageParams` | `Unit` | — | yes |
+| `mdm.install` | `MdmInstallParams` | `MdmInstalled` | `callWithFiles`, App→daemon | yes |
 | `mdm.uninstall` | `PackageParams` | `Unit` | — | yes |
 | `mdm.reconcile` | `MdmReconcileParams` | `MdmReconcileResult` | — | yes |
 | `mdm.appListPlan` | `Unit` | `AppListPlan` | `callWithFile`, App→daemon | no |
@@ -195,6 +208,18 @@ executed, and is dropped for a definite failure.
 A mutating method waits up to 5 s for a running exclusive operation and is refused with
 `UNAVAILABLE` while another exclusive holds the instance or the instance is starting/stopping.
 Read-only methods bypass the gate.
+
+The catalogue and the package are separate interfaces: `mdm.rowWrite` and `mdm.rowDelete` change only
+`APP_INFO`, `mdm.apps` reads it with the installed versions, `mdm.install` installs only a package
+whose row already exists with the same version, and `mdm.uninstall` uninstalls only the package. A
+system-app uninstall leaves the row in place; a managed uninstall calls `mdm.uninstall` and then
+`mdm.rowDelete`. `mdm.appListPlan`/`mdm.appListApply` write and delete rows in a reviewed batch and
+never install or uninstall a package.
+
+`AppListPayload` carries `dataList` and `keepPackages`; the App sends
+`managedApps + mdmScope + installClaims` as the keep set. Every catalogue row absent from `dataList`,
+not in `keepPackages` and not `app.tekit` is a deletion candidate; `mdm.appListApply` deletes only
+the selected ones. `mdm.reconcile` keeps its narrower scope rule for the startup cleanup.
 
 Continuous logging uses the AIDL streams; there is no JSON-RPC log method.
 
@@ -312,7 +337,9 @@ profile and log items are separate.
   the daemon (cancel, then set the recorded base and confirm). The daemon still owns the ten-second
   timer and the exit-hook rollback; the persisted record is the recovery evidence if the daemon was
   killed.
-- `appListBlocklist` is persisted but no production code reads or writes it yet.
+- `appListBlocklist` is the App-owned blocklist of the application-list review. `ProductRuntime.updateAppListBlocklist`
+  writes it; the review starts every change of a blocklisted package unselected and moves it to the
+  end. It does not enter `keepPackages` and does not change the catalogue directly.
 
 Strict decoding: unknown fields, a missing/invalid version, a version newer than 2, or a version
 with no upgrade step are errors. On such a record the store renames it to

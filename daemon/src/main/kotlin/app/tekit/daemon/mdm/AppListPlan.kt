@@ -16,9 +16,10 @@ import app.tekit.protocol.MdmRow
  *
  * Missing packages are inserted and packages whose [name][MdmRow.name] or
  * [versionCode][MdmRow.versionCode] differ are updated; no other column makes an update, although an
- * update writes the whole incoming row. A current package is deleted only when it is inside the
- * upload's `scope`, absent from `dataList`, not named in `keepPackages` and not tekit itself. Rows
- * outside `scope` are the OEM's and are never touched.
+ * update writes the whole incoming row. Every current package absent from the upload, not named in
+ * `keepPackages` and not tekit itself is a deletion candidate; the App's review decides whether the
+ * deletion is applied. The catalogue is the mdmservice application store, so a deletion removes the
+ * store entry, not an installed package.
  *
  * tekit's own row never appears in the plan: the apply path re-asserts it separately, so a catalogue
  * list can neither overwrite nor delete it. Entries are sorted by package name; the caller's choice
@@ -32,7 +33,6 @@ internal object AppListPlanner {
             .filterNot { it.packageName == selfPackage || it.packageName == Endpoints.APP_PACKAGE }
             .associateBy { it.packageName }
         val keep = payload.keepPackages.toHashSet()
-        val scope = payload.scope.toHashSet()
         val planned = HashSet<String>(desired.size + current.size)
         val entries = ArrayList<AppListPlanEntry>(desired.size + current.size)
 
@@ -68,7 +68,6 @@ internal object AppListPlanner {
         for (row in current) {
             val packageName = row.packageName
             if (packageName.isBlank() ||
-                packageName !in scope ||
                 packageName in desired ||
                 packageName in keep ||
                 packageName == selfPackage ||

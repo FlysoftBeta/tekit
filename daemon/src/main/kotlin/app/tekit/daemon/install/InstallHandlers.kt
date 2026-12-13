@@ -8,45 +8,46 @@ import app.tekit.daemon.system.InstallMetadata
 import app.tekit.daemon.system.Installer
 import app.tekit.daemon.system.Packages
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.MdmInstallParams
+import app.tekit.protocol.MdmInstalled
 import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 
 /**
- * `mdm.install`: the catalogue row and the install whitelist are written before the package, and the
- * row is corrected to the version PackageManager actually reports once the installer confirms.
+ * `mdm.install`: installs the APK set the App streams and reports the version PackageManager ends up
+ * with.
  *
- * The order is the OEM contract: mdmservice removes a package it cannot match to a row, so the row
- * must exist first. A row without the package is the safe intermediate and the next reconcile drops
- * it, so a failure after the row write leaves both the row and the whitelist in place. The handler
- * never closes the descriptors (the server owns them) and keeps no state of its own: the daemon
- * creates, writes and commits its own install session.
+ * The catalogue row is not touched: `mdm.rowWrite` owns it, and the install only requires that a row
+ * for the requested package and version already exists. The whitelist entry and the mdmservice
+ * refresh run before the session so the OEM install path accepts the package.
+ *
+ * The handler never closes the descriptors (the server owns them) and keeps no state of its own: the
+ * daemon creates, writes and commits its own install session.
  */
 internal class InstallHandlers(private val runtime: DaemonRuntime) {
     fun register(server: DaemonServer) {
         server.registerFile(Methods.MdmInstall) { params, files -> install(params, files) }
     }
 
-    private fun install(params: MdmInstallParams, files: List<ParcelFileDescriptor>) {
+    private fun install(params: MdmInstallParams, files: List<ParcelFileDescriptor>): MdmInstalled {
         val services = attachedServices()
         val request = InstallRequest.validate(params, files.size)
-        val row = request.row
-        runtime.mdmCatalog.upsert(row)
-        runtime.settings.addInstallWhitelist(row.packageName)
+        InstallRow.require(runtime.mdmCatalog.queryByPackage(request.packageName), request)
+        runtime.settings.addInstallWhitelist(request.packageName)
         runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
         services.installer.installFromFds(
             files,
-            InstallMetadata(row.packageName, row.versionCode, row.size),
+            InstallMetadata(request.packageName, request.versionCode, request.size),
             request.timeoutMs,
         )
-        val installed = services.packages.getPackageInfo(row.packageName, 0)
-        val installedVersionCode = installed.longVersionCode.toInt()
-        if (installedVersionCode != row.versionCode) {
-            runtime.mdmCatalog.upsert(
-                InstalledRow.rewrite(row, installedVersionCode, installed.installedVersionName()),
-            )
-        }
+        val installed = services.packages.getPackageInfo(request.packageName, 0)
+        return MdmInstalled(
+            packageName = request.packageName,
+            versionCode = installed.longVersionCode.toInt(),
+            versionName = installed.installedVersionName(),
+        )
     }
 
     /** Both services exist only after an App session; without one the bridge cannot be up. */
@@ -68,13 +69,15 @@ internal class InstallHandlers(private val runtime: DaemonRuntime) {
 }
 
 /**
- * The validated part of an `mdm.install` call. Everything is checked before the catalogue is
- * touched, so a malformed request never leaves a row behind. The descriptors are not part of this
- * value: [InstallHandlers] hands them to the installer in the order the App sent them (base first,
- * then splits) and never closes them.
+ * The validated part of an `mdm.install` call. Everything is checked before the catalogue is read, so
+ * a malformed request never reaches the provider. The descriptors are not part of this value:
+ * [InstallHandlers] hands them to the installer in the order the App sent them (base first, then
+ * splits) and never closes them.
  */
 internal data class InstallRequest(
-    val row: MdmRow,
+    val packageName: String,
+    val versionCode: Int,
+    val size: Long,
     val timeoutMs: Long,
     val fileCount: Int,
 ) {
@@ -82,26 +85,25 @@ internal data class InstallRequest(
         const val MAX_FILES = 8
 
         fun validate(params: MdmInstallParams, fileCount: Int): InstallRequest {
-            val row = params.row
-            if (row.packageName.isBlank()) {
-                throw RpcException(ErrorCode.BAD_REQUEST, "the package name is blank")
-            }
-            if (row.versionCode <= 0) {
+            if (params.packageName == Endpoints.APP_PACKAGE) {
                 throw RpcException(
                     ErrorCode.BAD_REQUEST,
-                    "version code ${row.versionCode} is not positive",
+                    "app.tekit is installed by update.install, not by mdm.install",
                 )
             }
-            if (!row.rating.isFinite()) {
-                throw RpcException(ErrorCode.BAD_REQUEST, "rating ${row.rating} is not finite")
+            if (params.packageName.isBlank()) {
+                throw RpcException(ErrorCode.BAD_REQUEST, "the package name is blank")
             }
-            if (!row.md5.isHex()) {
-                throw RpcException(ErrorCode.BAD_REQUEST, "md5 ${row.md5} is not a hex string")
-            }
-            if (!row.signature.isHex()) {
+            if (params.versionCode <= 0) {
                 throw RpcException(
                     ErrorCode.BAD_REQUEST,
-                    "signature ${row.signature} is not a hex string",
+                    "version code ${params.versionCode} is not positive",
+                )
+            }
+            if (params.size < 0) {
+                throw RpcException(
+                    ErrorCode.BAD_REQUEST,
+                    "install size ${params.size} is negative",
                 )
             }
             if (fileCount !in 1..MAX_FILES) {
@@ -116,31 +118,37 @@ internal data class InstallRequest(
                     "install timeout ${params.timeoutMs} is not positive",
                 )
             }
-            if (row.size < 0) {
-                throw RpcException(
-                    ErrorCode.BAD_REQUEST,
-                    "install size ${row.size} is negative",
-                )
-            }
-            return InstallRequest(row = row, timeoutMs = params.timeoutMs, fileCount = fileCount)
+            return InstallRequest(
+                packageName = params.packageName,
+                versionCode = params.versionCode,
+                size = params.size,
+                timeoutMs = params.timeoutMs,
+                fileCount = fileCount,
+            )
         }
-
-        private fun String.isHex(): Boolean =
-            isNotEmpty() && all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
     }
 }
 
 /**
- * The row that outlives a successful install. PackageManager's version is authoritative: when the
- * install left an already-newer package in place, keeping the requested version would make
- * mdmservice see a row/package mismatch and remove the package. Signature, md5 and size stay those
- * of the APK that was requested; only the version follows what is actually installed.
+ * The catalogue precondition of `mdm.install`: a row for the package and version must exist, because
+ * mdmservice removes a package it cannot match to a row.
  */
-internal object InstalledRow {
-    fun rewrite(row: MdmRow, installedVersionCode: Int, installedVersionName: String): MdmRow =
-        if (row.versionCode == installedVersionCode) {
-            row
-        } else {
-            row.copy(versionCode = installedVersionCode, versionName = installedVersionName)
+internal object InstallRow {
+    fun require(row: MdmRow?, request: InstallRequest) {
+        if (row == null) {
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "the catalogue has no row for ${request.packageName}; " +
+                    "write it with mdm.rowWrite first",
+            )
         }
+        if (row.versionCode != request.versionCode) {
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "the catalogue row for ${request.packageName} has version code " +
+                    "${row.versionCode}, installing ${request.versionCode}; " +
+                    "write the matching row with mdm.rowWrite first",
+            )
+        }
+    }
 }

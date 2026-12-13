@@ -3,19 +3,12 @@ package app.tekit
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.WireJson
 import app.tekit.vpn.BuildConfig as VpnBuildConfig
-import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
-import java.security.KeyStore
-import java.security.SecureRandom
-import java.security.cert.CertificateFactory
-import java.security.cert.X509Certificate
 import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
-import javax.net.ssl.TrustManagerFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
@@ -48,7 +41,7 @@ internal class BootNetworkProbe(
     private val pem: String = VpnBuildConfig.DEFAULT_REWRITER_PEM,
     private val url: String = Endpoints.NETWORK_STATUS_URL,
 ) {
-    private val socketFactory = pinnedSocketFactory(pem)
+    private val socketFactory = PinnedTls.socketFactory(pem)
 
     suspend fun probe(): BootNetworkState = withContext(Dispatchers.IO) {
         val factory = socketFactory ?: return@withContext BootNetworkState.Uncertain
@@ -101,34 +94,5 @@ internal class BootNetworkProbe(
 
     private companion object {
         const val TIMEOUT_MS = 3_000
-
-        /**
-         * A trust store holding exactly the certificates from [pem]. Empty or malformed input
-         * returns null so the probe reports an uncertain result instead of trusting the system.
-         */
-        fun pinnedSocketFactory(pem: String): javax.net.ssl.SSLSocketFactory? {
-            if (pem.isBlank()) return null
-            val certificates = try {
-                CertificateFactory.getInstance("X.509")
-                    .generateCertificates(ByteArrayInputStream(pem.toByteArray(Charsets.UTF_8)))
-                    .filterIsInstance<X509Certificate>()
-            } catch (failure: Exception) {
-                return null
-            }
-            if (certificates.isEmpty()) return null
-            return try {
-                val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null, null) }
-                certificates.forEachIndexed { index, certificate ->
-                    store.setCertificateEntry("boot-$index", certificate)
-                }
-                val managers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
-                    .apply { init(store) }
-                SSLContext.getInstance("TLS").apply {
-                    init(null, managers.trustManagers, SecureRandom())
-                }.socketFactory
-            } catch (failure: Exception) {
-                null
-            }
-        }
     }
 }

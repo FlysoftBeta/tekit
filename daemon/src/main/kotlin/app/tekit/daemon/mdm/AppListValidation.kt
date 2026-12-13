@@ -2,7 +2,6 @@ package app.tekit.daemon.mdm
 
 import app.tekit.protocol.AppListEntry
 import app.tekit.protocol.AppListPayload
-import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 
@@ -11,9 +10,8 @@ import app.tekit.protocol.RpcException
  * every listed package, version and digest is checked here before the plan or the catalogue sees it,
  * and any violation rejects the whole request with [ErrorCode.BAD_REQUEST].
  *
- * [keepPackages] and [scope] are normalised: blank entries are dropped and duplicates removed. The
- * self package is removed from [scope] because tekit's own row is never subject to application-list
- * deletion; every other scope package must be a valid Android package name.
+ * [keepPackages] is normalised: blank entries are dropped and duplicates removed. The self package
+ * is not special here because the planner never plans a deletion of tekit itself.
  */
 internal object AppListValidation {
     const val MAX_ENTRIES = 1024
@@ -39,11 +37,7 @@ internal object AppListValidation {
                 )
             }
         }
-        return payload.copy(
-            keepPackages = normalizePackages(payload.keepPackages, "keepPackages"),
-            scope = normalizePackages(payload.scope, "scope")
-                .filterNot { it == Endpoints.APP_PACKAGE },
-        )
+        return payload.copy(keepPackages = normalizePackages(payload.keepPackages, "keepPackages"))
     }
 
     private fun validateEntry(index: Int, entry: AppListEntry) {

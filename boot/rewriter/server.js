@@ -14,7 +14,7 @@ const tls = require('node:tls');
 
 const { createPrivateHandler } = require('./private');
 const { matchRoute, mockBody } = require('./routes');
-const { createUpstream: createDefaultUpstream } = require('./upstream');
+const { createBufferedUpstream: createDefaultPassthrough, createUpstream: createDefaultUpstream } = require('./upstream');
 
 const TEXT_CONTENT_TYPE = 'text/plain; charset=utf-8';
 const SHUTDOWN_GRACE_MS = 3_000;
@@ -146,6 +146,7 @@ function closeServer(server) {
 async function startServers(config, {
   certPem = null,
   createUpstream = createDefaultUpstream,
+  createPassthrough = createDefaultPassthrough,
   log = console.log,
 } = {}) {
   if ((config.httpsPort !== null || config.privatePort !== null) && certPem === null) {
@@ -157,6 +158,10 @@ async function startServers(config, {
   const upstream = createUpstream();
   if (upstream === null || typeof upstream.forward !== 'function') {
     throw new Error('upstream: createUpstream() must return an object with forward()');
+  }
+  const passthrough = createPassthrough({ log });
+  if (passthrough === null || typeof passthrough.forward !== 'function') {
+    throw new Error('passthrough: createPassthrough() must return an object with forward()');
   }
 
   const handler = createRequestHandler({ config, upstream, log });
@@ -177,12 +182,13 @@ async function startServers(config, {
       await listen(httpsServer, config.httpsPort, 'https', log);
     }
     if (config.privatePort !== null) {
-      privateServer = createSecureServer(certPem, createPrivateHandler({ log }));
+      privateServer = createSecureServer(certPem, createPrivateHandler({ log, passthrough }));
       servers.push(privateServer);
       await listen(privateServer, config.privatePort, 'private', log);
     }
   } catch (err) {
     upstream.close?.();
+    passthrough.close?.();
     await Promise.all(servers.map(closeServer));
     throw err;
   }
@@ -194,6 +200,7 @@ async function startServers(config, {
     }
     closing = (async () => {
       upstream.close?.();
+      passthrough.close?.();
       await Promise.all(servers.map(closeServer));
     })();
     return closing;

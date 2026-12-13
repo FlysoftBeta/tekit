@@ -212,22 +212,41 @@ rating 0), and copies the bytes to `cache/install/<md5>.apk`. Before the call it
 package into `mdmScope`, writes an `InstallClaim` and adds the package to `PendingInstalls`; the
 VPN snapshot is refreshed so the rewriter hides it.
 
-`mdm.install` carries the row and 1–8 read descriptors. The daemon validates the request, writes
-the `APP_INFO` row first, adds the package to the install whitelist, requests the OEM refresh and
-waits 2 s, then runs one PackageInstaller session owned by uid 1000 with installer
-`com.android.packageinstaller`: `base.apk`, `splitN.apk`, `fsync`, commit, wait for the local
-`IIntentSender` result, and confirm that PackageManager reports at least the target version. If the
-installed version differs, the row is rewritten to the installed version; the signature, md5 and
-size stay those of the requested APK. The App's RPC deadline is the daemon timeout (300 s default)
-plus 30 s.
+`mdm.rowWrite` carries the `MdmRow`; `mdm.install` carries 1–8 read descriptors and only the target
+package name, version, size and timeout, never the row itself. The App writes the row first. The
+daemon then checks that the row exists with the requested version, adds the package to the install
+whitelist, requests the OEM refresh and waits 2 s, then runs one PackageInstaller session owned by
+uid 1000 with installer `com.android.packageinstaller`: `base.apk`, `splitN.apk`, `fsync`, commit,
+wait for the local `IIntentSender` result, and confirm that PackageManager reports at least the
+target version. It returns the version PackageManager actually reports; when that differs from the
+requested row, the App writes the corrected row with `mdm.rowWrite`. The App's RPC deadline is the
+daemon timeout (300 s default) plus 30 s.
 
 On success the App adds the package to `managedApps` and drops the claim and pending entry. A
 definite failure drops the claim but keeps `mdmScope`; a failure whose request may have executed
-keeps the claim for reconcile.
+keeps the claim for reconcile. A failed row write happens before the install, so its claim is
+dropped.
 
-`mdm.uninstall` removes the package first and its row second; an already absent package is success.
-The App then removes it from `managedApps`, `mdmScope` and `installClaims`. `app.tekit` is rejected
-here: self removal belongs to self update and teardown.
+`mdm.uninstall` removes only the package; `mdm.rowDelete` deletes the catalogue row and refreshes
+mdmservice. [`ManagedApps.uninstall`](../app/src/main/kotlin/app/tekit/ManagedApps.kt) calls them in
+that order and clears `managedApps`, `mdmScope` and `installClaims` only after both succeed. An
+already absent package is success. `app.tekit` is rejected by both: self removal belongs to self
+update and teardown.
+
+### System-app store
+
+The `系统应用` tab reads the catalogue with `mdm.apps`: the daemon folds `APP_INFO` to one row per
+package, pairs each row with the installed version PackageManager reports and skips `app.tekit`.
+[`SystemApps`](../app/src/main/kotlin/app/tekit/SystemApps.kt) drops packages in `managedApps` or
+`mdmScope`, so the tab and `我的应用` are disjoint.
+
+A system-app install downloads `DOWNLOAD_URL` through
+[`ApiClient`](../app/src/main/kotlin/app/tekit/ApiClient.kt), verifies size/md5 and the APK's package,
+version and signer, then writes the row with `mdm.rowWrite` and installs with `mdm.install`. It does
+not write `managedApps`, `mdmScope`, `installClaims`, `alwaysRunApps` or `PendingInstalls`, so the
+package stays out of tekit's management and hidden-app sets. A system-app uninstall calls only
+`mdm.uninstall`; the catalogue row stays, the list then shows the app as not installed and it can be
+installed again. Catalogue rows are the store, not installation records.
 
 ### Self update
 
@@ -320,25 +339,40 @@ tekit's own row is asserted by
 `https://api.changyan.com/tekit/apk/<md5>.apk`, and `rating=5.0`. It borrows `NAME`/`TYPE` from a
 random other catalogue row (fallback `tekit`/`0`), and `icon` stays NULL.
 
+The daemon exposes three catalogue methods: `mdm.rowWrite` upserts one row, `mdm.rowDelete`
+deletes every row of one package and refreshes mdmservice, and `mdm.apps` returns the store view
+(one row per package plus the installed version). None of them installs or uninstalls a package.
+
 On every App handshake, `mdm.reconcile` receives the App's `scope` and `managed` sets. The daemon
 deletes rows that are inside `scope`, not managed and not tekit, then re-asserts the self row; a
 managed package with no row is returned in `missing`. The App settles claims first (installed
 version at or above target joins `managedApps`; missing/old claims remain until the 10 min TTL; an
 unreadable package state keeps the claim), then collapses `mdmScope` to `managedApps + open
-claims`. Rows outside `scope` belong to the OEM and are not deleted; tekit's own row is re-asserted
-separately.
+claims`. Reconcile is scope-limited; the explicit application-list update is not.
 
 The App-side application list
 ([`AppListSync`](../app/src/main/kotlin/app/tekit/AppListSync.kt),
 [`MdmApi`](../app/src/main/kotlin/app/tekit/MdmApi.kt),
-[`MdmClient`](../app/src/main/kotlin/app/tekit/MdmClient.kt),
+[`ApiClient`](../app/src/main/kotlin/app/tekit/ApiClient.kt),
 [`AppListDecoder`](../app/src/main/kotlin/app/tekit/AppListDecoder.kt)) reads the OEM login via
-`ifly.login`, builds the signed V7 form request, posts it directly over HTTPS (no passthrough or
-MITM; 4 MiB compressed / 16 MiB decompressed), normalises up to 1024 entries and uploads one gzip
-payload as `mdm.appListPlan`, then re-uploads the same list for `mdm.appListApply`. Plan is
-read-only and computed against the current catalogue; apply recomputes it and executes only the
-selected `(package, change)` keys, always re-asserting the self row. Plan/apply are implemented and
-reachable from `ProductRuntime`, but no Compose screen calls them yet.
+`ifly.login`, builds the signed V7 form request, and sends it through
+[`BootNetworkRelay`](../app/src/main/kotlin/app/tekit/BootNetworkRelay.kt) when the boot network is
+present. The relay sends the request over the pinned private TLS listener to the boot host's
+passthrough, which forwards it to `api.changyan.com` over verified HTTPS and returns the origin
+response; this avoids the public rewriter's deliberate V7 403. Without a boot network `ApiClient`
+posts directly to the origin with `Proxy.NO_PROXY`. If the status probe misses but the direct answer
+is the boot rewriter's plain `403 Forbidden`, `ApiClient` retries once through the private
+passthrough with a short timeout; a failed retry reports the original 403 and the passthrough error.
+Both paths bound the compressed/decompressed response (4 MiB / 16 MiB), normalise up to 1024 entries
+and upload one gzip payload as `mdm.appListPlan`, then re-upload the same list for
+`mdm.appListApply`. Plan is read-only and computed against the current catalogue; apply recomputes it
+and executes only the selected `(package, change)` keys, always re-asserting the self row.
+
+The payload carries `dataList` and `keepPackages`; `keepPackages` is
+`managedApps + mdmScope + installClaims`. Every current row absent from `dataList`, not in
+`keepPackages` and not `app.tekit` is a `DELETE` candidate, including OEM rows: the update list is
+the catalogue sync, and the review decides which deletions are applied. The `Apps` page's system tab
+is the UI for this flow and for the catalogue rows themselves.
 
 ## VPN, rewriter and proxy
 
@@ -443,8 +477,12 @@ Destinations:
 - `Overview`: one state card with the first open issue (daemon, VPN, permissions, accessibility
   service) and its action, the entry to `Status` while an issue is open, and the last errors when
   there are any;
-- `Apps`: managed packages with the per-app always-run choice, APK install and uninstall; no MDM
-  application-list UI;
+- `Apps`: two mutually exclusive chip tabs. `我的应用` is the managed package list with the per-app
+  always-run choice, APK install and uninstall. `系统应用` lists the `APP_INFO` catalogue rows that
+  are not managed by tekit, with installed/not-installed/update status and install, update and
+  uninstall actions; its top-right action is `更新应用列表`, which fetches the OEM list, shows the
+  insert/update/delete review and the blocklist, then applies the selected rows. Uninstalling a
+  system app removes the package but keeps its catalogue row;
 - `Network`: the VPN master switch (disabled while no daemon session) with the disable warning and
   Boot Network probe, dashboard, config editor, process lookup, kernel reload, telemetry blocking,
   local policy, controller/secret while running;
@@ -552,8 +590,9 @@ Toolchain: AGP 9.5.3, Kotlin 2.5.0, Gradle 9.9.3, `compileSdk 37` (`compileSdkMi
 
 - No on-device validation yet: the project has JVM unit tests only (no `androidTest`), and every Gate 0
   probe in [bootstrap.md](bootstrap.md#gate-0-unverified) is still open.
-- The MDM application-list flow has no UI: `mdm.appListPlan`/`mdm.appListApply` and `AppListSync`
-  exist, but no Compose screen calls them.
+- The V7 application list is not filtered by the device support list yet: the response schema for
+  that list is not decoded, so every normalised row is uploaded. `Build.MODEL` is sent as `devId`
+  in the request.
 - R8 stays off until a signed release APK is verified on a device; `app/proguard-rules.pro` holds
   the keep rules for that pass.
 - Task thumbnails use `getTaskSnapshot` (Android 9 `activity`, 10+ the App-supplied

@@ -7,7 +7,7 @@ the build machine, never on the device.
 | Tool | Entry | Role |
 | --- | --- | --- |
 | Installer | `node boot/installer/index.js` | Pushes the App APK and the opaque `appConfig`, runs the device-side `tekit-adb` helper, verifies `app.tekit` and waits for `tekit-daemon` |
-| Rewriter | `node boot/rewriter/index.js` | Answers the OEM MDM cloud routes, rejects the application-list query, forwards every other request upstream, and serves the private network status document |
+| Rewriter | `node boot/rewriter/index.js` | Answers the OEM MDM cloud routes, rejects the application-list query, forwards every other request upstream, and serves the private status and passthrough API |
 
 The file list, phases and route table below match the code in this directory; the composite release
 package carries the same layout under `tekit/boot/`.
@@ -23,7 +23,7 @@ package carries the same layout under `tekit/boot/`.
 | [`rewriter/index.js`](rewriter/index.js) | Rewriter entry: `--config`, `--help` |
 | [`rewriter/routes.js`](rewriter/routes.js) | Route table and per-route toggles |
 | [`rewriter/server.js`](rewriter/server.js) | HTTP, HTTPS and private TLS listeners |
-| [`rewriter/private.js`](rewriter/private.js) | Private status path, body and handler |
+| [`rewriter/private.js`](rewriter/private.js) | Private status path and the bounded passthrough handler |
 | [`rewriter/upstream.js`](rewriter/upstream.js) | Unmatched requests to their origin |
 | [`rewriter/cert.js`](rewriter/cert.js) | Combined PEM loader for HTTPS and the private listener |
 | [`rewriter/mock.data.js`](rewriter/mock.data.js) | Generated mock bodies |
@@ -175,7 +175,7 @@ connections close immediately and active connections are cut after a 3 s grace p
 | --- | --- |
 | `listen.httpPort` | HTTP port, default `80`; `null` disables the HTTP listener. |
 | `listen.httpsPort` | HTTPS port, default `443`; `null` disables the HTTPS listener. |
-| `listen.privatePort` | Private TLS port for the Boot Network status API, default `44752`; `null` disables the private listener. At least one of the three listeners must be enabled. |
+| `listen.privatePort` | Private TLS port for the Boot Network status and passthrough API, default `44752`; `null` disables the private listener. At least one of the three listeners must be enabled. |
 | `cert` | Combined PEM with the private key and certificate chain, used as both `key` and `cert` for HTTPS and the private listener. Default `../../develop/release/cert/iflytek.pem` in the source tree and `../../cert/iflytek.pem` in the package, resolved against the config directory first. The release package ships this file at `tekit/cert/iflytek.pem`. Required when `httpsPort` or `privatePort` is enabled. |
 | `mocks` | Per-route booleans, default `true`. `false` makes that route unmatched, so the request goes upstream or answers 404. |
 | `upstream` | Default `true`; `false` answers an unmatched request with 404 instead of forwarding it. |
@@ -209,17 +209,20 @@ HTTPS, HTTP to HTTP), with hop-by-hop headers stripped and the response streamed
 host allowlist. Origin errors and a 30 s timeout answer `502 Bad Gateway`. HTTP upgrade requests are
 not proxied.
 
-### Rewriter private status API
+### Rewriter private API
 
 The private listener is a TLS listener on `listen.privatePort` using the same combined PEM and
-default SNI context as HTTPS. It answers the request itself: the status path does not match a mock
-route and is never forwarded upstream. The device App pins the rewriter certificate and reads this
-document to prove that it reaches the boot network.
+default SNI context as HTTPS. It answers the request itself: the private paths do not match a mock
+route and are never forwarded upstream except through the explicit passthrough frame. The device App
+pins the rewriter certificate and reads the status document to prove that it reaches the boot
+network; it then sends the signed V7 request to the passthrough path so the public
+`queryApplication` 403 route is not used.
 
 | Method | Path | Response |
 | --- | --- | --- |
 | `GET` | `/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status` | `200`, `application/json;charset=utf-8`, body `{"network":"tekit","role":"boot","version":1}` |
-| other | the same path | `405 Method Not Allowed` |
+| `POST` | `/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/passthrough` | `200`, `application/json;charset=utf-8`, `{status, headers, bodyBase64}` |
+| other | the same paths | `405 Method Not Allowed` |
 | any | every other path | `404 Not Found` |
 
 ## Build mocks and tests
@@ -289,4 +292,4 @@ SHA-256 values. `--skip-build` repackages an existing release APK without runnin
 
 The installer has no on-device validation yet: its phases and the device helper's assumptions are
 listed as Gate 0 items in `docs/bootstrap.md` in the source tree. The rewriter is a host-side
-mock/reject and private status server; it does not run on the device.
+mock/reject and private status/passthrough server; it does not run on the device.

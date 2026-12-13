@@ -23,6 +23,8 @@ internal object MutatingMethods {
         Methods.SystemReboot.name,
         Methods.SystemStop.name,
         Methods.SystemRestart.name,
+        Methods.MdmRowWrite.name,
+        Methods.MdmRowDelete.name,
         Methods.MdmInstall.name,
         Methods.MdmUninstall.name,
         Methods.MdmReconcile.name,

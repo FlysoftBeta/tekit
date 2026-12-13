@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import app.tekit.ProductRuntime
 import app.tekit.R
+import app.tekit.SystemApp
 import app.tekit.logs.LogItem
 import app.tekit.logs.LogPreset
 import app.tekit.logs.LogReason
@@ -28,6 +29,9 @@ import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+/** The catalogue name of [app], or its package name when the row has none. */
+internal fun SystemApp.displayName(): String = row.name.ifBlank { row.packageName }
 
 internal fun vpnStateLabel(context: Context, state: VpnState): String =
     when (state) {

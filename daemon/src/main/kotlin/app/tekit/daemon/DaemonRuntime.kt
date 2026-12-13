@@ -10,6 +10,7 @@ import app.tekit.daemon.install.UninstallHandlers
 import app.tekit.daemon.mdm.AppListHandlers
 import app.tekit.daemon.mdm.BootCoordinator
 import app.tekit.daemon.mdm.HelperPolicyStore
+import app.tekit.daemon.mdm.MdmAppHandlers
 import app.tekit.daemon.mdm.MdmCatalog
 import app.tekit.daemon.mdm.MdmHandlers
 import app.tekit.daemon.system.AppOps
@@ -185,6 +186,7 @@ internal class DaemonRuntime {
             lifecycle.exclusive(method, MutatingMethods.EXCLUSIVE_TIMEOUT_MS)
         }
         MdmHandlers(this).register(handlers)
+        MdmAppHandlers(this).register(handlers)
         AppListHandlers(this).register(server)
         InstallHandlers(this).register(server)
         UpdateHandlers(this).register(server)

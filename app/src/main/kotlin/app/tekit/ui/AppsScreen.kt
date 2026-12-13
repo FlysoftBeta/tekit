@@ -1,12 +1,16 @@
 package app.tekit.ui
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -26,11 +30,89 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.tekit.ProductRuntime
 import app.tekit.R
+import app.tekit.SystemApp
 import app.tekit.state.AppConfig
+
+/**
+ * The Apps page. A fixed chip row picks between the managed apps and the OEM application
+ * catalogue; the managed list keeps the page scroll container, the catalogue uses its own list.
+ */
+@Composable
+internal fun AppsScreen(
+    snapshot: ProductRuntime.Snapshot,
+    tab: AppsTab,
+    systemApps: List<SystemApp>,
+    systemLoading: Boolean,
+    systemError: String?,
+    systemBusy: Set<String>,
+    appListUpdate: AppListUpdateState,
+    busy: Boolean,
+    onSelectTab: (AppsTab) -> Unit,
+    onReloadSystemApps: () -> Unit,
+    onUninstall: (String) -> Unit,
+    onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
+    onInstallSystemApp: (SystemApp) -> Unit,
+    onUpdateSystemApp: (SystemApp) -> Unit,
+    onUninstallSystemApp: (SystemApp) -> Unit,
+    onOpenStatus: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        AppsTabRow(tab = tab, onSelect = onSelectTab)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when (tab) {
+                AppsTab.MINE -> MineApps(
+                    snapshot = snapshot,
+                    busy = busy,
+                    onUninstall = onUninstall,
+                    onUpdateConfig = onUpdateConfig,
+                    onOpenStatus = onOpenStatus,
+                )
+                AppsTab.SYSTEM -> SystemAppsScreen(
+                    connected = snapshot.daemonConnected,
+                    apps = systemApps,
+                    loading = systemLoading,
+                    error = systemError,
+                    busyPackages = systemBusy,
+                    pageBusy = busy,
+                    update = appListUpdate,
+                    onReload = onReloadSystemApps,
+                    onOpenStatus = onOpenStatus,
+                    onInstall = onInstallSystemApp,
+                    onUpdate = onUpdateSystemApp,
+                    onUninstall = onUninstallSystemApp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppsTabRow(tab: AppsTab, onSelect: (AppsTab) -> Unit) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        Row(
+            modifier = Modifier
+                .widthIn(max = PageMaxWidth)
+                .fillMaxWidth()
+                .padding(horizontal = Spacing.Medium, vertical = Spacing.Small),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
+        ) {
+            FilterChip(
+                selected = tab == AppsTab.MINE,
+                onClick = { onSelect(AppsTab.MINE) },
+                label = { Text(stringResource(R.string.apps_tab_mine)) },
+            )
+            FilterChip(
+                selected = tab == AppsTab.SYSTEM,
+                onClick = { onSelect(AppsTab.SYSTEM) },
+                label = { Text(stringResource(R.string.apps_tab_system)) },
+            )
+        }
+    }
+}
 
 /** The managed apps; each row holds the keep-running choice and the uninstall action. */
 @Composable
-internal fun AppsScreen(
+private fun MineApps(
     snapshot: ProductRuntime.Snapshot,
     busy: Boolean,
     onUninstall: (String) -> Unit,
@@ -103,6 +185,24 @@ internal fun InstallAction(enabled: Boolean, busy: Boolean, onInstall: () -> Uni
         Button(onClick = onInstall, enabled = enabled) {
             ButtonIcon(TekitIcons.Add)
             Text(stringResource(R.string.action_install_apk))
+        }
+    }
+    Spacer(Modifier.width(Spacing.Medium))
+}
+
+/** The "更新应用列表" action of the system tab; planning and applying show a progress instead. */
+@Composable
+internal fun UpdateAppListAction(
+    enabled: Boolean,
+    update: AppListUpdateState,
+    onStart: () -> Unit,
+) {
+    if (update == AppListUpdateState.Planning || update == AppListUpdateState.Applying) {
+        CircularProgressIndicator(Modifier.size(Spacing.Large), strokeWidth = 2.dp)
+    } else {
+        Button(onClick = onStart, enabled = enabled) {
+            ButtonIcon(TekitIcons.Refresh)
+            Text(stringResource(R.string.apps_update_list_action))
         }
     }
     Spacer(Modifier.width(Spacing.Medium))

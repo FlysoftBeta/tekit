@@ -33,36 +33,27 @@ class InstallRequestTest {
 
     @Test
     fun rejectsABlankPackageName() {
-        assertEquals(ErrorCode.BAD_REQUEST, failureOf(row = row(packageName = " ")).code)
+        assertEquals(ErrorCode.BAD_REQUEST, failureOf(packageName = " ").code)
+    }
+
+    @Test
+    fun rejectsTekitItself() {
+        assertEquals(ErrorCode.BAD_REQUEST, failureOf(packageName = "app.tekit").code)
     }
 
     @Test
     fun rejectsAZeroVersionCode() {
-        assertEquals(ErrorCode.BAD_REQUEST, failureOf(row = row(versionCode = 0)).code)
+        assertEquals(ErrorCode.BAD_REQUEST, failureOf(versionCode = 0).code)
     }
 
     @Test
     fun rejectsANegativeVersionCode() {
-        assertEquals(ErrorCode.BAD_REQUEST, failureOf(row = row(versionCode = -1)).code)
+        assertEquals(ErrorCode.BAD_REQUEST, failureOf(versionCode = -1).code)
     }
 
     @Test
-    fun rejectsANonFiniteRating() {
-        assertEquals(ErrorCode.BAD_REQUEST, failureOf(row = row(rating = Float.NaN)).code)
-        assertEquals(
-            ErrorCode.BAD_REQUEST,
-            failureOf(row = row(rating = Float.POSITIVE_INFINITY)).code,
-        )
-    }
-
-    @Test
-    fun rejectsANonHexMd5() {
-        assertEquals(ErrorCode.BAD_REQUEST, failureOf(row = row(md5 = "not-hex")).code)
-    }
-
-    @Test
-    fun rejectsANonHexSignature() {
-        assertEquals(ErrorCode.BAD_REQUEST, failureOf(row = row(signature = "signature")).code)
+    fun rejectsANegativeSize() {
+        assertEquals(ErrorCode.BAD_REQUEST, failureOf(size = -1L).code)
     }
 
     @Test
@@ -70,40 +61,78 @@ class InstallRequestTest {
         assertEquals(ErrorCode.BAD_REQUEST, failureOf(timeoutMs = 0).code)
     }
 
+    @Test
+    fun rejectsAMissingCatalogueRow() {
+        val failure = assertThrows(RpcException::class.java) {
+            InstallRow.require(null, request())
+        }
+
+        assertEquals(ErrorCode.BAD_REQUEST, failure.code)
+    }
+
+    @Test
+    fun rejectsACatalogueRowOfAnotherVersion() {
+        val failure = assertThrows(RpcException::class.java) {
+            InstallRow.require(row(versionCode = 6), request(versionCode = 7))
+        }
+
+        assertEquals(ErrorCode.BAD_REQUEST, failure.code)
+    }
+
+    @Test
+    fun acceptsACatalogueRowOfTheRequestedVersion() {
+        InstallRow.require(row(versionCode = 7), request(versionCode = 7))
+    }
+
     private fun failureOf(
-        row: MdmRow = row(),
+        packageName: String = PACKAGE,
+        versionCode: Int = VERSION_CODE,
+        size: Long = SIZE,
         fileCount: Int = 1,
         timeoutMs: Long = TIMEOUT_MS,
     ): RpcException = assertThrows(RpcException::class.java) {
-        InstallRequest.validate(MdmInstallParams(row, timeoutMs), fileCount)
+        request(packageName, versionCode, size, fileCount, timeoutMs)
     }
 
     private fun params(
-        row: MdmRow = row(),
+        packageName: String = PACKAGE,
+        versionCode: Int = VERSION_CODE,
+        size: Long = SIZE,
         timeoutMs: Long = TIMEOUT_MS,
-    ): MdmInstallParams = MdmInstallParams(row, timeoutMs)
+    ): MdmInstallParams = MdmInstallParams(packageName, versionCode, size, timeoutMs)
+
+    private fun request(
+        packageName: String = PACKAGE,
+        versionCode: Int = VERSION_CODE,
+        size: Long = SIZE,
+        fileCount: Int = 1,
+        timeoutMs: Long = TIMEOUT_MS,
+    ): InstallRequest = InstallRequest.validate(
+        params(packageName, versionCode, size, timeoutMs),
+        fileCount,
+    )
 
     private fun row(
-        packageName: String = "com.example.app",
-        versionCode: Int = 7,
-        rating: Float = 4.5f,
-        md5: String = MD5,
-        signature: String = SIGNATURE,
+        packageName: String = PACKAGE,
+        versionCode: Int = VERSION_CODE,
     ): MdmRow = MdmRow(
         appId = 42L,
         name = "Example",
         packageName = packageName,
         downloadUrl = "https://example.com/app.apk",
         type = 1,
-        size = 1_024L,
+        size = SIZE,
         versionCode = versionCode,
         versionName = "7.0",
-        signature = signature,
-        md5 = md5,
-        rating = rating,
+        signature = SIGNATURE,
+        md5 = MD5,
+        rating = 4.5f,
     )
 
     private companion object {
+        const val PACKAGE = "com.example.app"
+        const val VERSION_CODE = 7
+        const val SIZE = 1_024L
         const val TIMEOUT_MS = 60_000L
         const val MD5 = "0123456789abcdef0123456789abcdef"
         const val SIGNATURE = "fedcba9876543210fedcba9876543210"

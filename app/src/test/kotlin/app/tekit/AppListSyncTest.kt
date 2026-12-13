@@ -1,14 +1,17 @@
 package app.tekit
 
 import app.tekit.protocol.AppListEntry
+import app.tekit.protocol.AppListPayload
+import app.tekit.protocol.WireJson
 import app.tekit.state.AppState
 import app.tekit.state.InstallClaim
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class AppListSyncTest {
     @Test
-    fun thePayloadKeepsManagedAndPendingPackagesAndScopesOnlyTheMdmRows() {
+    fun thePayloadKeepsManagedScopedAndPendingPackages() {
         val state = AppState(
             managedApps = listOf("com.example.one", "com.example.shared"),
             mdmScope = listOf(
@@ -26,16 +29,22 @@ class AppListSyncTest {
 
         val payload = appListPayload(state, entries)
 
-        assertEquals(entries, payload.dataList)
         assertEquals(
-            listOf("com.example.one", "com.example.shared", "com.example.pending"),
-            payload.keepPackages,
+            AppListPayload(
+                dataList = entries,
+                keepPackages = listOf(
+                    "com.example.one",
+                    "com.example.shared",
+                    "com.example.old",
+                    "com.example.pending",
+                ),
+            ),
+            payload,
         )
-        assertEquals(listOf("com.example.one", "com.example.old"), payload.scope)
     }
 
     @Test
-    fun thePayloadDoesNotChangeTheState() {
+    fun thePayloadDoesNotChangeTheStateAndIgnoresTheBlocklist() {
         val state = AppState(
             managedApps = listOf("com.example.one"),
             mdmScope = listOf("com.example.one"),
@@ -47,8 +56,20 @@ class AppListSyncTest {
 
         assertEquals(emptyList<AppListEntry>(), payload.dataList)
         assertEquals(listOf("com.example.one"), payload.keepPackages)
-        assertEquals(listOf("com.example.one"), payload.scope)
         assertEquals(listOf("com.example.blocked"), state.appListBlocklist)
+    }
+
+    @Test
+    fun thePayloadDoesNotCarryAScope() {
+        val payload = appListPayload(
+            AppState(managedApps = listOf("com.example.one"), mdmScope = listOf("com.example.two")),
+            emptyList(),
+        )
+
+        val text = WireJson.json.encodeToString(AppListPayload.serializer(), payload)
+
+        assertFalse(text.contains("scope"))
+        assertEquals(listOf("com.example.one", "com.example.two"), payload.keepPackages)
     }
 
     private fun entry(packageName: String): AppListEntry = AppListEntry(

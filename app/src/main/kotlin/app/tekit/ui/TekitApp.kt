@@ -281,18 +281,39 @@ internal fun TekitApp(runtime: ProductRuntime) {
             Destination.Apps -> PageFrame(
                 title = destination.label,
                 actions = {
-                    InstallAction(
-                        enabled = snapshot.daemonConnected,
-                        busy = ui.busy,
-                        onInstall = { filePickerTarget = FilePickerTarget.Install },
-                    )
+                    when (ui.appsTab) {
+                        AppsTab.MINE -> InstallAction(
+                            enabled = snapshot.daemonConnected,
+                            busy = ui.busy,
+                            onInstall = { filePickerTarget = FilePickerTarget.Install },
+                        )
+                        AppsTab.SYSTEM -> UpdateAppListAction(
+                            enabled = snapshot.daemonConnected &&
+                                !ui.busy &&
+                                ui.systemBusy.isEmpty() &&
+                                ui.appListUpdate !is AppListUpdateState.Review,
+                            update = ui.appListUpdate,
+                            onStart = ui::startAppListUpdate,
+                        )
+                    }
                 },
             ) {
                 AppsScreen(
                     snapshot = snapshot,
+                    tab = ui.appsTab,
+                    systemApps = ui.systemApps,
+                    systemLoading = ui.systemLoading,
+                    systemError = ui.systemError,
+                    systemBusy = ui.systemBusy,
+                    appListUpdate = ui.appListUpdate,
                     busy = ui.busy,
+                    onSelectTab = ui::selectAppsTab,
+                    onReloadSystemApps = ui::loadSystemApps,
                     onUninstall = ui::uninstall,
                     onUpdateConfig = ui::updateConfig,
+                    onInstallSystemApp = ui::installSystemApp,
+                    onUpdateSystemApp = ui::updateSystemApp,
+                    onUninstallSystemApp = ui::uninstallSystemApp,
                     onOpenStatus = openStatus,
                 )
             }
@@ -461,6 +482,16 @@ internal fun TekitApp(runtime: ProductRuntime) {
             trial = trial,
             onConfirm = { ui.confirmTrial(trial) },
             onCancel = { ui.cancelTrial(trial) },
+        )
+    }
+    (ui.appListUpdate as? AppListUpdateState.Review)?.let { review ->
+        AppListReviewDialog(
+            plan = review.plan,
+            blocklist = snapshot.state.appListBlocklist,
+            blocklistError = review.blocklistError,
+            onSaveBlocklist = ui::saveAppListBlocklist,
+            onApply = ui::applyAppList,
+            onDismiss = ui::dismissAppListUpdate,
         )
     }
     ui.teardownFailures?.let { result ->

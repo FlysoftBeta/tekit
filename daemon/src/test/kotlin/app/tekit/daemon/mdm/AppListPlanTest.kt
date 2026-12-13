@@ -77,7 +77,7 @@ class AppListPlanTest {
     }
 
     @Test
-    fun deletesOnlyScopedRowsThatAreNeitherDesiredNorKept() {
+    fun deletesEveryRowThatIsNeitherDesiredNorKept() {
         val current = listOf(
             row("com.example.old", name = "Old"),
             row("com.example.kept"),
@@ -87,22 +87,20 @@ class AppListPlanTest {
         val payload = AppListPayload(
             dataList = emptyList(),
             keepPackages = listOf("com.example.kept"),
-            scope = listOf("com.example.old", "com.example.kept", Endpoints.APP_PACKAGE),
         )
 
         val plan = AppListPlanner.compute(current, payload, selfRow())
 
-        assertEquals(listOf("com.example.old"), plan.entries.deletePackages())
-        assertEquals("Old", plan.entries.single().name)
-        assertNull(plan.entries.single().incoming)
+        assertEquals(listOf("com.example.old", "com.oem.app"), plan.entries.deletePackages())
+        assertEquals("Old", plan.entries.first().name)
+        assertNull(plan.entries.first().incoming)
     }
 
     @Test
-    fun neverDeletesSelfEvenWhenScopedAndDesiredIsEmpty() {
+    fun neverDeletesSelfWhenDesiredIsEmpty() {
         val payload = AppListPayload(
             dataList = emptyList(),
             keepPackages = emptyList(),
-            scope = listOf(Endpoints.APP_PACKAGE),
         )
 
         val plan = AppListPlanner.compute(
@@ -135,7 +133,6 @@ class AppListPlanTest {
         val payload = AppListPayload(
             dataList = listOf(entry("com.example.b"), entry("com.example.a")),
             keepPackages = emptyList(),
-            scope = listOf("com.example.z"),
         )
 
         val plan = AppListPlanner.compute(current, payload, selfRow())
@@ -171,7 +168,6 @@ class AppListPlanTest {
     private fun payload(vararg entries: AppListEntry): AppListPayload = AppListPayload(
         dataList = entries.toList(),
         keepPackages = emptyList(),
-        scope = emptyList(),
     )
 
     private fun entry(

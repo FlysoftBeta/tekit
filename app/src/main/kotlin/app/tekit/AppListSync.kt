@@ -25,18 +25,19 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * The keep and scope sets of one application-list upload.
+ * The keep set of one application-list upload.
  *
- * The keep set is the packages the App installed or is still installing; the daemon never deletes
- * those even when the OEM list no longer contains them. The scope is the package catalogue the App
- * owns, so a removal is only ever planned for it. Neither set is changed by a sync.
+ * The keep set is the packages the App installed, the packages in its MDM scope and the packages it
+ * is still installing; the daemon never plans a deletion for them even when the OEM list no longer
+ * contains them. A sync does not change the set.
  */
 internal fun appListPayload(state: AppState, dataList: List<AppListEntry>): AppListPayload {
-    val keepPackages = (state.managedApps + state.installClaims.map { it.packageName })
-        .filter { it.isNotBlank() }
-        .distinct()
-    val scope = state.mdmScope.filter { it.isNotBlank() }.distinct()
-    return AppListPayload(dataList = dataList, keepPackages = keepPackages, scope = scope)
+    val keepPackages =
+        (state.managedApps + state.mdmScope + state.installClaims.map { it.packageName })
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+            .distinct()
+    return AppListPayload(dataList = dataList, keepPackages = keepPackages)
 }
 
 /**
@@ -44,9 +45,9 @@ internal fun appListPayload(state: AppState, dataList: List<AppListEntry>): AppL
  *
  * [plan] reads the OEM login through the daemon, fetches the list directly over HTTPS, normalises
  * it, writes one gzip payload to a cache file and offers its descriptor to `mdm.appListPlan`. The
- * same decoded rows are retained for [apply], which recomputes the keep/scope sets from the current
- * state and uploads the same list with the selected changes. The daemon never trusts the App's
- * earlier plan; it recomputes against the catalogue at call time.
+ * same decoded rows are retained for [apply], which recomputes the keep set from the current state
+ * and uploads the same list with the selected changes. The daemon never trusts the App's earlier
+ * plan; it recomputes against the catalogue at call time.
  *
  * One mutex serialises plan and apply so the retained rows cannot be replaced mid-flight. The
  * temporary gzip file is deleted whether the call succeeds or fails; the descriptor itself is
@@ -55,7 +56,7 @@ internal fun appListPayload(state: AppState, dataList: List<AppListEntry>): AppL
 internal class AppListSync(
     private val context: Context,
     private val api: MdmApi = MdmApi(),
-    private val client: MdmClient = MdmClient(),
+    private val client: ApiClient = ApiClient(),
 ) {
     private val mutex = Mutex()
     private var plannedEntries: List<AppListEntry>? = null
@@ -71,6 +72,8 @@ internal class AppListSync(
             val request = api.applicationList(login)
             val text = client.fetch(request)
             val decoded = AppListDecoder.decode(text)
+            // TODO: drop entries the current device does not support once the OEM list schema
+            // exposes its device field.
             Log.i(
                 TAG,
                 "OEM list: ${decoded.entries.size} entries, ${decoded.dropped} dropped",
@@ -95,8 +98,8 @@ internal class AppListSync(
     }
 
     /**
-     * Applies [selected] changes of [plan]. The retained rows are uploaded again with the
-     * keep/scope sets of the current state, because an install may have started since [plan].
+     * Applies [selected] changes of [plan]. The retained rows are uploaded again with the keep set
+     * of the current state, because an install may have started since [plan].
      */
     suspend fun apply(
         runtime: ProductRuntime,

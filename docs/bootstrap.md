@@ -258,7 +258,10 @@ Unmatched requests go upstream with hop-by-hop headers stripped; origin errors a
 answer 502. The private listener answers
 `GET /edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status` with
 `{"network":"tekit","role":"boot","version":1}`; the App pins the rewriter certificate and reads it
-to prove that it reaches the boot network. There is no WebSocket passthrough.
+to prove that it reaches the boot network. It also answers
+`POST /edeb7378-8a9a-4d61-9ab3-569b84d9d37b/passthrough`: the App sends the signed V7 request in a
+frame, the boot host forwards it to `api.changyan.com` over verified HTTPS and returns the origin
+response, so the public `queryApplication` 403 route is not used. There is no WebSocket passthrough.
 
 The five mock bodies are compiled into `rewriter/mock.data.js` from `mock/*.json`; run
 `node boot/scripts/build-mocks.js` after changing `mock/`. The release tool runs it automatically

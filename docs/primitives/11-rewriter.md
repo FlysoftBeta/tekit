@@ -194,7 +194,7 @@ receiver 用 `RECEIVER_NOT_EXPORTED`（API 33+）或旧式注册，VPN 停止时
 - private listener 只回答 `GET /edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status`，返回
   `{"network":"tekit","role":"boot","version":1}`；同路径其它方法 405，其它路径 404，不查 mocks、
   不走上游。设备 App 固定同一张证书读取它来判断是否到达 boot network；
-- 没有 WebSocket passthrough、没有 relay；
+- 没有 WebSocket passthrough、没有 relay；私有 listener 有一个显式的 HTTP passthrough，只用于 App 的 V7 请求，公共 listener 的 `queryApplication` 路由仍然 403；
 - 五个策略体编译进 `boot/rewriter/mock.data.js`，改 `mock/` 后运行
   `node boot/scripts/build-mocks.js`；发布工具会自动跑这一步。
 

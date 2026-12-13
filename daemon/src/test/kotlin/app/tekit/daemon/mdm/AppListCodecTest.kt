@@ -17,7 +17,6 @@ class AppListCodecTest {
         assertEquals(1, payload.dataList.size)
         assertEquals("com.example.one", payload.dataList.single().packageName)
         assertEquals(listOf("com.example.kept"), payload.keepPackages)
-        assertEquals(listOf("com.example.old"), payload.scope)
     }
 
     @Test
@@ -80,5 +79,5 @@ class AppListCodecTest {
             """"signature":"fedcba9876543210fedcba9876543210",""" +
             """"md5":"0123456789abcdef0123456789abcdef","size":1024,"versionCode":1,""" +
             """"versionName":"1.0","rating":4.5,"source":2}],""" +
-            """"keepPackages":["com.example.kept"],"scope":["com.example.old"]}"""
+            """"keepPackages":["com.example.kept"]}"""
 }

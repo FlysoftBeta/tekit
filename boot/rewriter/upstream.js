@@ -155,4 +155,72 @@ function createUpstream({
   };
 }
 
-module.exports = { DEFAULT_TIMEOUT_MS, createUpstream };
+/**
+ * Buffered origin forward for the private passthrough. The frame is small (the V7 request) and the
+ * response is bounded, so the private listener can answer with one JSON document instead of
+ * streaming. Only HTTPS origins are accepted here; the private handler validates the URL before
+ * calling this.
+ */
+function createBufferedUpstream({
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  ca = undefined,
+  log = console.error,
+  maxResponseBytes = 16 * 1024 * 1024,
+} = {}) {
+  function forward({ method, url, headers, body }) {
+    return new Promise((resolve, reject) => {
+      const target = new URL(url);
+      if (target.protocol !== 'https:') {
+        reject(new Error('the buffered upstream only forwards HTTPS URLs'));
+        return;
+      }
+      const request = https.request({
+        host: target.hostname,
+        port: target.port === '' ? 443 : Number(target.port),
+        method,
+        path: `${target.pathname}${target.search}`,
+        headers: strippedHeaders(headers),
+        servername: net.isIP(target.hostname) === 0 ? target.hostname : undefined,
+        agent: false,
+        ...(ca === undefined ? {} : { ca }),
+      }, response => {
+        const chunks = [];
+        let total = 0;
+        response.on('data', chunk => {
+          total += chunk.length;
+          if (total > maxResponseBytes) {
+            request.destroy(new Error(`origin response exceeds ${maxResponseBytes} bytes`));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        response.on('end', () => {
+          resolve({
+            status: response.statusCode ?? 502,
+            headers: strippedHeaders(response.headers),
+            body: Buffer.concat(chunks),
+          });
+        });
+        response.on('error', reject);
+      });
+      request.setTimeout(timeoutMs, () => {
+        request.destroy(Object.assign(
+          new Error(`origin timeout after ${timeoutMs} ms`),
+          { code: 'ETIMEDOUT' },
+        ));
+      });
+      request.on('error', error => {
+        log(`[passthrough] ${target.host}${target.path}: ${error.code ?? error.message}`);
+        reject(error);
+      });
+      if (body !== null && body !== undefined) {
+        request.write(body);
+      }
+      request.end();
+    });
+  }
+
+  return { forward, close() {} };
+}
+
+module.exports = { DEFAULT_TIMEOUT_MS, createBufferedUpstream, createUpstream };

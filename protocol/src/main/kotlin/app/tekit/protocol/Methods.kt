@@ -30,8 +30,18 @@ object Methods {
 
     val IflyLogin = Method("ifly.login", Unit.serializer(), IflyLoginState.serializer())
 
+    /** The catalogue read by the system-app store; it carries the installed package facts too. */
+    val MdmApps =
+        Method("mdm.apps", Unit.serializer(), app.tekit.protocol.MdmApps.serializer())
+
+    /** Catalogue row write; never installs or uninstalls a package. */
+    val MdmRowWrite = Method("mdm.rowWrite", MdmRow.serializer(), Unit.serializer())
+
+    /** Catalogue row delete plus the mdmservice refresh; never uninstalls a package. */
+    val MdmRowDelete = Method("mdm.rowDelete", PackageParams.serializer(), Unit.serializer())
+
     /** The APK files travel as `IDaemonService.callWithFiles` descriptors, base first. */
-    val MdmInstall = Method("mdm.install", MdmInstallParams.serializer(), Unit.serializer())
+    val MdmInstall = Method("mdm.install", MdmInstallParams.serializer(), MdmInstalled.serializer())
     val MdmUninstall = Method("mdm.uninstall", PackageParams.serializer(), Unit.serializer())
     val MdmReconcile = Method("mdm.reconcile", MdmReconcileParams.serializer(), MdmReconcileResult.serializer())
 

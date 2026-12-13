@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.MdmInstalled
 import app.tekit.protocol.MdmInstallParams
 import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Methods
@@ -15,12 +16,11 @@ import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import app.tekit.state.InstallClaim
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /**
  * The installed APK's facts, read locally before an install request.
@@ -42,19 +42,19 @@ data class LocalApk(
  * The App side of managed APK install and uninstall.
  *
  * The App records its intent before the daemon call: the package joins `mdmScope`, an
- * [InstallClaim] is persisted and the package enters [PendingInstalls]. A confirmed success moves it
- * to `managedApps`; a definite failure drops the claim; a failure that may have executed keeps the
- * claim and the scope so a later reconcile can settle them. `mdmScope` is never removed on install
- * failure, because the daemon writes the catalogue row before it installs.
+ * [InstallClaim] is persisted and the package enters [PendingInstalls]. The catalogue row is written
+ * with `mdm.rowWrite`, the APK is installed with `mdm.install`, and a row whose installed version
+ * differs is written again. A confirmed success moves the package to `managedApps`; a definite
+ * failure drops the claim; a failure that may have executed keeps the claim and the scope so a later
+ * reconcile can settle them. `mdmScope` is never removed on install failure, because the catalogue
+ * row is written before the install.
  *
- * One [Mutex] serializes install and uninstall, so a second operation cannot interleave with the
- * claim and scope writes of the first. There is no background worker: the caller waits for the
- * daemon call.
+ * [PackageOperations] serialises install and uninstall together with the system-app operations, so a
+ * second operation cannot interleave with the claim and scope writes of the first. There is no
+ * background worker: the caller waits for the daemon call.
  */
 object ManagedApps {
     const val DEFAULT_INSTALL_TIMEOUT_MS = 300_000L
-
-    private val operationLock = Mutex()
 
     fun inspect(context: Context, file: File): LocalApk {
         if (!file.isFile) {
@@ -103,10 +103,10 @@ object ManagedApps {
         )
 
     /**
-     * Installs one APK through `mdm.install`. The claim and scope are persisted before the binder
-     * call; the returned row is what was requested (the daemon may rewrite the version it finds
-     * installed). The App's RPC deadline outlives [timeoutMs], so the daemon's own result is
-     * awaited instead of reporting a premature TIMEOUT.
+     * Installs one APK through `mdm.rowWrite` and `mdm.install`. The claim and scope are persisted
+     * before the row write; the returned row carries the version PackageManager actually reports,
+     * which may differ from the requested one. The App's RPC deadline outlives [timeoutMs], so the
+     * daemon's own result is awaited instead of reporting a premature TIMEOUT.
      */
     suspend fun install(
         context: Context,
@@ -114,7 +114,7 @@ object ManagedApps {
         file: File,
         timeoutMs: Long = DEFAULT_INSTALL_TIMEOUT_MS,
     ): MdmRow =
-        operationLock.withLock {
+        PackageOperations.withLock {
             val local = inspectForInstall(context, file)
             validate(local)
             val row = toMdmRow(local)
@@ -123,21 +123,32 @@ object ManagedApps {
                 recordClaim(runtime, row)
                 PendingInstalls.add(row.packageName)
                 runtime.refreshVpnConfig()
+                var step = InstallStep.WRITE_ROW
                 try {
-                    val descriptor =
-                        ParcelFileDescriptor.open(cached, ParcelFileDescriptor.MODE_READ_ONLY)
-                    runtime.daemonClient.callWithFile(
-                        Methods.MdmInstall,
-                        MdmInstallParams(row, timeoutMs),
-                        descriptor,
-                        installRpcTimeout(timeoutMs),
+                    val installedRow = installCatalogueRow(
+                        row = row,
+                        writeRow = { written -> runtime.daemonClient.call(Methods.MdmRowWrite, written) },
+                        install = {
+                            runtime.daemonClient.callWithFile(
+                                Methods.MdmInstall,
+                                MdmInstallParams(
+                                    packageName = row.packageName,
+                                    versionCode = local.versionCode,
+                                    size = local.size,
+                                    timeoutMs = timeoutMs,
+                                ),
+                                openForInstall(cached),
+                                installRpcTimeout(timeoutMs),
+                            )
+                        },
+                        onStep = { step = it },
                     )
                     completeInstall(runtime, row.packageName)
                     PendingInstalls.remove(row.packageName)
                     runtime.refreshVpnConfig()
-                    row
+                    installedRow
                 } catch (failure: RpcException) {
-                    if (!InstallClaimPolicy.survives(failure.code)) {
+                    if (!installClaimSurvives(step, failure.code)) {
                         dropClaim(runtime, row.packageName)
                         PendingInstalls.remove(row.packageName)
                         runtime.refreshVpnConfig()
@@ -162,19 +173,23 @@ object ManagedApps {
         }
 
     /**
-     * Uninstalls [packageName] through `mdm.uninstall`. A package the daemon reports as NOT_FOUND is
-     * already gone, so it is removed from the App state as well.
+     * Uninstalls [packageName] through `mdm.uninstall`, then deletes its catalogue row with
+     * `mdm.rowDelete`. The local state is cleared only after the row delete succeeds: a failed row
+     * delete keeps the package in `mdmScope` so a retry can remove the row instead of leaving an
+     * orphan scope entry. A package the daemon reports as NOT_FOUND is already gone, so it is
+     * removed from the App state as well.
      */
     suspend fun uninstall(runtime: ProductRuntime, packageName: String) {
         if (packageName.isBlank()) {
             throw RpcException(ErrorCode.BAD_REQUEST, "the package name is blank")
         }
-        operationLock.withLock {
+        PackageOperations.withLock {
             try {
                 runtime.daemonClient.call(Methods.MdmUninstall, PackageParams(packageName))
             } catch (failure: RpcException) {
                 if (failure.code != ErrorCode.NOT_FOUND) throw failure
             }
+            runtime.daemonClient.call(Methods.MdmRowDelete, PackageParams(packageName))
             runtime.updateState { state ->
                 state.copy(
                     managedApps = state.managedApps - packageName,
@@ -301,6 +316,77 @@ object ManagedApps {
     private fun List<String>.withPackage(packageName: String): List<String> =
         if (packageName in this) this else this + packageName
 }
+
+/** The step of [installCatalogueRow] that is running or failed. */
+internal enum class InstallStep {
+    WRITE_ROW,
+    INSTALL,
+    CORRECT_ROW,
+}
+
+/**
+ * The catalogue sequence of one install: write the row, install, and write the row again when the
+ * installed version differs from the requested one. [onStep] reports the step before its work starts,
+ * so a caller can decide whether a failure definitely prevented the install.
+ */
+internal suspend fun installCatalogueRow(
+    row: MdmRow,
+    writeRow: suspend (MdmRow) -> Unit,
+    install: suspend () -> MdmInstalled,
+    onStep: (InstallStep) -> Unit = {},
+): MdmRow {
+    onStep(InstallStep.WRITE_ROW)
+    writeRow(row)
+    onStep(InstallStep.INSTALL)
+    val installed = install()
+    if (installed.packageName != row.packageName) {
+        throw RpcException(
+            ErrorCode.PROTOCOL,
+            "mdm.install installed ${installed.packageName} instead of ${row.packageName}",
+        )
+    }
+    val corrected = correctedRow(row, installed) ?: return row
+    onStep(InstallStep.CORRECT_ROW)
+    writeRow(corrected)
+    return corrected
+}
+
+/** The row to write after the install, or null when the requested version is what was installed. */
+internal fun correctedRow(row: MdmRow, installed: MdmInstalled): MdmRow? =
+    if (installed.versionCode == row.versionCode) {
+        null
+    } else {
+        row.copy(
+            versionCode = installed.versionCode,
+            versionName = installed.versionName.ifBlank { row.versionName },
+        )
+    }
+
+/**
+ * Whether the persisted claim must survive a failure at [step].
+ *
+ * A failed row write means the install never started, so the claim is dropped. A failed install
+ * keeps the claim when the request may have run. A failed correction runs after a successful
+ * install, so the claim always stays and the next reconcile settles the package.
+ */
+internal fun installClaimSurvives(step: InstallStep, code: ErrorCode): Boolean =
+    when (step) {
+        InstallStep.WRITE_ROW -> false
+        InstallStep.INSTALL -> InstallClaimPolicy.survives(code)
+        InstallStep.CORRECT_ROW -> true
+    }
+
+/** Opens [file] read-only for a `callWithFile`, reporting an unreadable file as a request error. */
+internal fun openForInstall(file: File): ParcelFileDescriptor =
+    try {
+        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    } catch (failure: FileNotFoundException) {
+        throw RpcException(
+            ErrorCode.BAD_REQUEST,
+            "cannot open ${file.name} for install: ${failure.describe()}",
+            failure,
+        )
+    }
 
 /**
  * Process-local packages whose install the daemon may still be running. The hidden-app rewrite

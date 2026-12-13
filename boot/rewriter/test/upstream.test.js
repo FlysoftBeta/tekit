@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
-const { createUpstream } = require('../upstream');
+const { createBufferedUpstream, createUpstream } = require('../upstream');
 const {
   CERT_PEM,
   baseConfig,
@@ -158,5 +158,38 @@ test('the https listener forwards unknown requests over verified https', async (
     await started.runtime.close();
     await origin.close();
     removeDir(dir);
+  }
+});
+
+test('the buffered passthrough forwards one frame over verified https', async () => {
+  const seen = [];
+  const origin = await startHttpsOrigin((req, res) => {
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      seen.push({ method: req.method, url: req.url, body: Buffer.concat(chunks).toString('utf8') });
+      res.writeHead(201, { 'content-type': 'application/json;charset=utf-8' });
+      res.end('{"origin":true}');
+    });
+  });
+  const passthrough = createBufferedUpstream({ ca: CERT_PEM, log: () => {} });
+
+  try {
+    const response = await passthrough.forward({
+      method: 'POST',
+      url: `https://localhost:${origin.port}/mdm/dev/queryApplicationByConditionV7?x=1`,
+      headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-test': 'yes' },
+      body: Buffer.from('param=%7B%7D'),
+    });
+
+    assert.equal(response.status, 201);
+    assert.equal(response.headers['content-type'], 'application/json;charset=utf-8');
+    assert.equal(response.body.toString('utf8'), '{"origin":true}');
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].method, 'POST');
+    assert.equal(seen[0].url, '/mdm/dev/queryApplicationByConditionV7?x=1');
+    assert.equal(seen[0].body, 'param=%7B%7D');
+  } finally {
+    await origin.close();
   }
 });
