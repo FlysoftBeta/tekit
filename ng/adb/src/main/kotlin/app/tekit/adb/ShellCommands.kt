@@ -61,6 +61,20 @@ internal object ShellCommands {
     fun am(args: List<String>, timeoutMs: Long = TIMEOUT_MS): ShellResult =
         run(listOf(AM) + args, timeoutMs)
 
+    /** Starts [component]; [extra] is passed as one `--es <key> <value>` pair when present. */
+    fun startApp(component: String, extra: Pair<String, String>? = null): ShellResult =
+        am(startAppArgs(component, extra))
+
+    internal fun startAppArgs(component: String, extra: Pair<String, String>? = null): List<String> {
+        val args = mutableListOf("start", "-W", "-n", component)
+        if (extra != null) {
+            args += "--es"
+            args += extra.first
+            args += extra.second
+        }
+        return args
+    }
+
     private fun run(argv: List<String>, timeoutMs: Long = TIMEOUT_MS): ShellResult {
         if (argv.isEmpty()) {
             throw BootstrapFailure("cannot run an empty command")

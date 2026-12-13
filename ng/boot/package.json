@@ -1,0 +1,15 @@
+{
+  "name": "tekit-boot",
+  "version": "0.0.0",
+  "private": true,
+  "description": "tekit ng boot host suite: installer and rewriter",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "installer": "node installer/index.js",
+    "rewriter": "node rewriter/index.js",
+    "test": "node scripts/build-mocks.js && node --test"
+  }
+}

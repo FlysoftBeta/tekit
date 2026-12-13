@@ -1,0 +1,158 @@
+'use strict';
+
+// Streams requests that do not match a mock route to the origin. The origin
+// transport mirrors the intercepted request: an HTTPS listener forwards over
+// HTTPS (default port 443), an HTTP listener over HTTP (default port 80). All
+// hosts are forwarded; there is no host allowlist. Failures and timeouts answer
+// 502 Bad Gateway. Nothing is buffered.
+
+const http = require('node:http');
+const https = require('node:https');
+const net = require('node:net');
+
+const DEFAULT_TIMEOUT_MS = 30_000;
+const TEXT_CONTENT_TYPE = 'text/plain; charset=utf-8';
+
+const HOP_BY_HOP = new Set([
+  'connection', 'keep-alive', 'proxy-connection', 'transfer-encoding',
+  'upgrade', 'te', 'trailer', 'proxy-authorization', 'proxy-authenticate',
+]);
+
+function strippedHeaders(headers) {
+  const blocked = new Set(HOP_BY_HOP);
+  const connection = headers.connection;
+  if (typeof connection === 'string') {
+    for (const token of connection.split(',')) {
+      const name = token.trim().toLowerCase();
+      if (name !== '') {
+        blocked.add(name);
+      }
+    }
+  }
+
+  const result = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.startsWith(':') || blocked.has(name.toLowerCase())) {
+      continue;
+    }
+    result[name] = value;
+  }
+  return result;
+}
+
+function originTarget(url) {
+  const secure = url.protocol === 'https:';
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const defaultPort = secure ? 443 : 80;
+  return {
+    secure,
+    host,
+    port: url.port === '' ? defaultPort : Number(url.port),
+    path: `${url.pathname}${url.search}`,
+    servername: secure && net.isIP(host) === 0 ? host : undefined,
+  };
+}
+
+function createUpstream({
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  ca = undefined,
+  log = console.error,
+} = {}) {
+  const httpAgent = new http.Agent({ keepAlive: true });
+  const httpsAgent = new https.Agent({
+    keepAlive: true,
+    ...(ca === undefined ? {} : { ca }),
+  });
+  let closed = false;
+
+  function forward(req, res, url) {
+    const target = originTarget(url);
+    let responded = false;
+    let failed = false;
+
+    const fail = err => {
+      if (responded) {
+        res.destroy();
+        return;
+      }
+      if (failed) {
+        return;
+      }
+      failed = true;
+      log(`[upstream] ${target.host}${target.path}: ${err.code ?? err.message}`);
+      req.resume();
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+      res.writeHead(502, { 'content-type': TEXT_CONTENT_TYPE });
+      res.end('Bad Gateway');
+    };
+
+    let proxyRequest;
+    try {
+      proxyRequest = (target.secure ? https : http).request({
+        host: target.host,
+        port: target.port,
+        method: req.method,
+        path: target.path,
+        headers: strippedHeaders(req.headers),
+        servername: target.servername,
+        agent: target.secure ? httpsAgent : httpAgent,
+      });
+    } catch (err) {
+      fail(err);
+      return;
+    }
+
+    proxyRequest.setTimeout(timeoutMs, () => {
+      proxyRequest.destroy(Object.assign(
+        new Error(`origin timeout after ${timeoutMs} ms`),
+        { code: 'ETIMEDOUT' },
+      ));
+    });
+
+    proxyRequest.on('response', upstreamResponse => {
+      if (res.headersSent || res.destroyed) {
+        upstreamResponse.destroy();
+        return;
+      }
+      responded = true;
+      res.writeHead(upstreamResponse.statusCode ?? 502, strippedHeaders(upstreamResponse.headers));
+      upstreamResponse.on('error', () => res.destroy());
+      upstreamResponse.pipe(res);
+    });
+
+    proxyRequest.on('error', fail);
+    req.on('error', () => proxyRequest.destroy());
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        proxyRequest.destroy();
+      }
+    });
+    req.pipe(proxyRequest);
+  }
+
+  function close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    httpAgent.destroy();
+    httpsAgent.destroy();
+  }
+
+  return {
+    forward(req, res, url) {
+      if (closed) {
+        res.writeHead(502, { 'content-type': TEXT_CONTENT_TYPE });
+        res.end('Bad Gateway');
+        return;
+      }
+      forward(req, res, url);
+    },
+    close,
+  };
+}
+
+module.exports = { DEFAULT_TIMEOUT_MS, createUpstream };

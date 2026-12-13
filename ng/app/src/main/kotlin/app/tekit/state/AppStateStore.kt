@@ -21,6 +21,14 @@ class AppStateStore(
     private val lock = Any()
 
     /**
+     * Whether the record exists now.
+     *
+     * The owner calls this once before its first [load] to tell a fresh install from an existing
+     * one; a missing file is a fresh install, not an empty state.
+     */
+    fun exists(): Boolean = synchronized(lock) { file.exists() }
+
+    /**
      * Loads the stored state.
      *
      * Only two failures fall back to [AppState]: a missing file and a record this build cannot read.

@@ -1,61 +1,132 @@
 # ng bootstrap and boot host
 
-First install of tekit without root: one adb session pushes the App APK, runs the shell-side
-`tekit-adb` helper, and the helper writes tekit's self MDM row through the vendor engineering mode
-before installing the App. Starting `tekit-daemon` is the App's job, not the bootstrap's.
+First install of tekit without root: the host installer pushes the signed App APK and, when
+configured, the opaque installer `appConfig`, runs the shell-side `tekit-adb` helper, and the helper
+writes tekit's self MDM row through the vendor engineering mode before installing the App. The
+helper starts the App with the `appConfig` intent extra; the App applies it only on a fresh install.
+Starting `tekit-daemon` is the App's job, not the bootstrap's.
+
+The host side is pure JavaScript ([`boot/README.md`](../boot/README.md)); the device side is the
+`adb` Gradle module ([`BootstrapMain`](../adb/src/main/kotlin/app/tekit/adb/BootstrapMain.kt)).
 
 ## Prerequisites
 
 - A device visible to `adb devices`, USB debugging allowed, user unlocked.
 - `com.sprd.engineermode` and `com.iflytek.mdmservice` present.
-- A built App APK. The pushed file is the App APK itself; it contains `app.tekit.adb.BootstrapMain`.
-- `adb` in `PATH`, and `bash` for `install.sh` (on Windows use Git Bash, not the WSL `bash`).
-- `JAVA_HOME` pointing at the Android Studio JDK only when building the APK.
+- Node.js 20 or newer and `adb` in `PATH` on the host. The installer needs no Java toolchain;
+  `JAVA_HOME` is only for building the APK and for `node tools/release/package.js`.
+- An App APK. In the composite package it is `update/tekit.apk`; from the repository set `"apk"` in
+  the installer config, for example `app/build/outputs/apk/debug/app-debug.apk`.
+- For the rewriter's HTTPS listener, a combined PEM with the private key and certificate chain.
 
 ## Host paths
 
 | Path | Role |
 | --- | --- |
-| [`bootstrap/install.sh`](../bootstrap/install.sh) | Minimal host script: push APK, run the helper, propagate its exit status |
-| [`tools/boot/install.js`](../tools/boot/install.js) | Phased boot installer with success gating and diagnostics |
-| [`bootstrap/README.md`](../bootstrap/README.md) | The helper's step-by-step description and its failure states |
+| [`boot/installer/index.js`](../boot/installer/index.js) | Installer entry (`--config`, `--help`) |
+| [`boot/installer/pipeline.js`](../boot/installer/pipeline.js) | Phases, helper invocation, diagnostics |
+| [`boot/installer/config.js`](../boot/installer/config.js) | Config envelope, APK default, timeouts |
+| [`boot/config.example/installer.json`](../boot/config.example/installer.json) | Installer config example |
+| [`boot/rewriter/index.js`](../boot/rewriter/index.js) | Rewriter entry (`--config`, `--help`) |
+| [`boot/config.example/rewriter.json`](../boot/config.example/rewriter.json) | Rewriter config example |
+| [`tools/release/package.js`](../tools/release/package.js) | Builds the composite `tar.zst` package |
 
-`install.sh` takes an optional APK path and defaults to
-`ng/app/build/outputs/apk/debug/app-debug.apk`. It pushes to
-`/data/local/tmp/tekit-bootstrap.apk` and runs:
+Both tools read their config from JSON; `--config <path>` selects another file and `--help` prints
+usage. The installer's APK path, serial, timeouts and appConfig live in its config; the rewriter's
+ports, certificate, mock toggles and upstream switch live in its config. The installer default is
+`boot/config/installer.json`; the rewriter default is `boot/config/rewriter.json`.
 
-```bash
-adb shell CLASSPATH=/data/local/tmp/tekit-bootstrap.apk app_process /system/bin \
-    --nice-name=tekit-adb app.tekit.adb.BootstrapMain /data/local/tmp/tekit-bootstrap.apk
-```
+## Host installer
 
-Its `EXIT` trap always removes the pushed APK. Exit `0` means the helper finished; it does not wait
-for the App to activate `tekit-daemon`.
-
-`tools/boot/install.js` adds phases, a daemon wait and a diagnostics scene:
+From `ng/`:
 
 ```powershell
-# from ng/
-$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-node tools/boot/install.js
-node tools/boot/install.js --apk ..\develop\release\out\ng\tekit.apk --serial <serial>
-node tools/boot/install.js --out ..\develop\tmp\ng\boot-run --timeout 180
+New-Item -ItemType Directory boot/config -Force | Out-Null
+Copy-Item boot/config.example/installer.json boot/config/installer.json
+node boot/installer/index.js
+node boot/installer/index.js --config ..\develop\tmp\installer.json
 ```
 
-| Option | Meaning |
+The installer config has four fields:
+
+| Field | Meaning |
 | --- | --- |
-| `--apk <path>` | APK to install; default `../develop/release/out/ng/tekit.apk` when present, otherwise `app/build/outputs/apk/debug/app-debug.apk` |
-| `--serial <serial>` | Target one device; required when several are online |
-| `--out <dir>` | Diagnostics directory; default `../develop/tmp/ng/boot-<timestamp>` |
-| `--timeout <sec>` | Wait for an unlocked user and for `tekit-daemon`; default `120` |
-| `--help`, `-h` | Print usage and exit |
+| `apk` | Optional APK path, absolute or relative to the config file, the repository root or the working directory. Default: the nearest ancestor of the installer that contains `update/tekit.apk` (the package root); when no ancestor does, `<repo>/update/tekit.apk`. The repository has no such file by default, so set `apk` there. |
+| `serial` | Optional adb serial, required when several devices are online. |
+| `appConfig` | Optional opaque JSON value passed to the App unchanged. The installer never decodes it. |
+| `timeouts` | Optional object overriding `deviceSec` (30), `unlockSec` (120), `pushSec` (120), `bootstrapSec` (180) and `daemonSec` (120). Unknown keys and non-positive values are rejected. |
 
-## Helper flow
+The loader reads those four fields; other top-level members are ignored. The run has these phases in
+a fixed order:
 
-[`BootstrapMain`](../adb/src/main/kotlin/app/tekit/adb/BootstrapMain.kt) runs as uid 2000 and
-performs these steps in order:
+| Phase | What it checks | Pass condition |
+| --- | --- | --- |
+| `device` | Reads the APK size and SHA-256, resolves adb from `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `%LOCALAPPDATA%\Android\Sdk` or `PATH`, waits for exactly one online device or the configured serial, reads model/build/SDK/ABI | APK is a readable file; one device selected |
+| `unlock` | Polls `adb shell dumpsys user` | `RUNNING_UNLOCKED` within `unlockSec` |
+| `push` | Pushes the APK to `/data/local/tmp/tekit-install.apk`; with `appConfig`, also the config text to `/data/local/tmp/tekit-installer-app-config.json` | Pushes exit 0 |
+| `bootstrap` | Runs the helper with a timeout | Helper exits 0 within `bootstrapSec` |
+| `install` | `pm path app.tekit`, then `dumpsys package app.tekit` | Package path and version are readable |
+| `daemon` | `pidof tekit-daemon`, then `dumpsys activity processes` | A pid appears within `daemonSec` |
+| `done` | Records completion | All previous phases passed |
 
-1. Resolve the APK path from the first argument, else `java.class.path`; it must exist.
+A failed run marks the running phase `failed` and the remaining phases `skipped`. The pushed APK
+and appConfig are removed from the device even when the bootstrap fails. Exit 0 requires every phase
+to pass; the failure path exits 1 after writing the diagnostics scene.
+
+### appConfig and first install
+
+The installer treats `appConfig` as opaque. It keeps the exact source text of the top-level member
+when the scan succeeds, otherwise the JSON re-serialization, writes it to a temporary file and
+pushes that file. The helper receives its path through `--app-config`; it reads the raw bytes,
+Base64-encodes them without line wrapping and starts the App with:
+
+```text
+am start -W -n app.tekit/.MainActivity --es app.tekit.installer.APP_CONFIG <base64>
+```
+
+A missing, unreadable or larger-than-64 KiB appConfig file fails the bootstrap before the
+engineering mode is opened. The installer itself never parses the payload, so a new App field does
+not require an installer change.
+
+[`MainActivity`](../app/src/main/kotlin/app/tekit/MainActivity.kt) reads
+`Endpoints.EXTRA_INSTALLER_APP_CONFIG` and calls
+[`ProductRuntime.applyInstallerConfig`](../app/src/main/kotlin/app/tekit/ProductRuntime.kt). The App
+is the only validator:
+
+- the Base64 text and the JSON are decoded strictly as
+  [`AppConfig`](../app/src/main/kotlin/app/tekit/state/AppState.kt); unknown fields are rejected;
+- the decoded config applies only when `app-state.json` did not exist when the process started, and
+  at most once per process;
+- an existing `app-state.json` is user state and is never overwritten;
+- a payload that does not decode is logged and ignored, so the install still succeeds;
+- absent `AppConfig` fields keep their defaults, so the payload replaces the whole `config` object.
+
+### Diagnostics
+
+The default directory is `<repo>/develop/tmp/ng/boot-<timestamp>`, where `repo` is two levels above
+`boot/` (the repository root for `ng/`, the directory containing the extracted `tekit/` for a
+package). A successful run writes `summary.json` and prints its path; a failed run writes the full
+scene:
+
+| File | Content |
+| --- | --- |
+| `summary.json` | Every phase with `name`, `startedAt`, `finishedAt`, `status` and `detail`; serial, APK path/size/SHA-256, `appConfig` flag and remote path, device properties, installed version, daemon pid, error and stack, diagnostics directory |
+| `device.txt` | `adb devices -l` and the build properties |
+| `package.txt` | `pm path app.tekit` and the last 400 lines of `dumpsys package app.tekit` |
+| `logcat.txt` | Last 500 lines for `tekit-adb`, `tekit-daemon`, `AndroidRuntime`, `ActivityManager` and `PackageManager` |
+| `bootstrap.log` | The helper command, exit status, stdout and stderr; a note when the phase never ran |
+| `README.txt` | Failed phase, its message and the next step for that phase |
+
+The failure message on stderr names the phase and the diagnostics directory.
+
+## Device helper
+
+[`BootstrapMain`](../adb/src/main/kotlin/app/tekit/adb/BootstrapMain.kt) runs as uid 2000 and takes
+`<apk> [--app-config <path>]`; the APK falls back to `java.class.path`. It performs these steps in
+order:
+
+1. Parse the arguments, read the appConfig file when given (it must exist, be readable and be at
+   most 64 KiB), and resolve the APK path; the APK must exist.
 2. Build the shell `systemMain` context and read the archive metadata with the shell
    `PackageManager`: package name, `versionCode`, `versionName` (falling back to `versionCode`),
    signer DER MD5, APK file MD5 and size
@@ -65,9 +136,9 @@ performs these steps in order:
 4. Connect `UiAutomation`, drive `DEBUG&LOG -> Adb shell`, and enter one command as uid 1000. The
    command is built by
    [`SelfRowCommand`](../adb/src/main/kotlin/app/tekit/adb/SelfRowCommand.kt): a `content query`
-   on `content://com.iflytek.mdmservice.provider.AppInfoProvider/policy`, then `content update
-   ... --where "PACKAGE_NAME='app.tekit'"` or `content insert ... --bind ...`. Values are
-   `appId=1922656`, `name=tekit`, `packageName=app.tekit`,
+   on `content://com.iflytek.mdmservice.provider.AppInfoProvider/policy`, then
+   `content update ... --where "PACKAGE_NAME='app.tekit'"` or `content insert ... --bind ...`.
+   Values are `appId=1922656`, `name=tekit`, `packageName=app.tekit`,
    `downloadUrl=https://api.changyan.com/tekit/apk/<md5>.apk`, `type=0`, `size`, `versionCode`,
    `versionName`, `appSignature`, `md5`, `rating=5.0`. Home is pressed and `UiAutomation` is
    disconnected on every path. `Error`, `Exception`, `SecurityException` or `Permission Denial` in
@@ -84,7 +155,8 @@ performs these steps in order:
 8. Merge `app.tekit/app.tekit.EngineerModeActivationService` into
    `Settings.Secure.enabled_accessibility_services` and set `accessibility_enabled=1`, preserving
    other services ([`ShellSettings`](../adb/src/main/kotlin/app/tekit/adb/ShellSettings.kt)).
-9. `am start -W -n app.tekit/.MainActivity`; a failure is logged and does not undo the install.
+9. Start `app.tekit/.MainActivity` with the Base64 appConfig extra when one was passed; a failure is
+   logged and does not undo the install.
 10. Verify `app.tekit` with `PackageManager.getPackageInfo`, delete the pushed APK when it is under
     `/data/local/tmp`, and exit 0.
 
@@ -92,61 +164,94 @@ The helper never opens the OEM provider, never runs `content` through `ProcessBu
 `su`/root, never starts the daemon and keeps no state. Only the engineering-mode `Adb shell` runs
 the row command as uid 1000; the remaining CLI call is `am start`.
 
-## Boot host phases
-
-`tools/boot/install.js` runs the phases in this fixed order:
-
-| Phase | What it checks | Pass condition |
-| --- | --- | --- |
-| `device` | Resolves `adb` (env, `ng/local.properties`, `%LOCALAPPDATA%\Android\Sdk`), hashes the APK, selects exactly one online device or `--serial`, reads model/build/SDK | Device online, APK readable |
-| `unlock` | Polls `adb shell dumpsys user` until it contains `RUNNING_UNLOCKED` | Unlocked within `--timeout` |
-| `push` | `adb push <apk> /data/local/tmp/tekit-bootstrap.apk` | Push exit 0 |
-| `bootstrap` | Runs `tekit-adb` with a 180 s timeout | Helper exit 0 |
-| `install` | `pm path app.tekit`, then `dumpsys package app.tekit` | Package path exists, `versionCode`/`versionName` readable |
-| `daemon` | `pidof tekit-daemon`, then a `ps -A` line match | A pid found within `--timeout` |
-| `done` | Records completion | All previous phases passed |
-
-The run succeeds only when every phase reaches `passed`. On success it writes `summary.json` under
-the scene directory and prints the version and daemon pid. On failure the remaining phases are
-recorded as `skipped`, and the tool exits 1 after writing the diagnostics scene.
-
-## Diagnostics
-
-The scene directory always contains `summary.json`: every phase with `name`, `startedAt`,
-`finishedAt`, `status` and `detail`, plus the serial, APK, APK SHA-256, installed version and daemon
-pid. A failed run adds:
-
-| File | Content |
-| --- | --- |
-| `device.txt` | `adb devices -l` and `ro.build.version.release`, `ro.build.version.sdk`, `ro.product.model`, `ro.product.cpu.abi` |
-| `package.txt` | `pm path app.tekit` and the last 400 lines of `dumpsys package app.tekit` |
-| `settings.txt` | `enabled_accessibility_services`, `install_whitelist`, `appops get app.tekit ACTIVATE_VPN` |
-| `processes.txt` | `ps -A` lines matching `tekit`, `app.tekit` or `sprd.engineermode` |
-| `logcat.txt` | Last 500 lines of `logcat -d -v threadtime` filtered to `tekit-adb`, `tekit-daemon`, `AndroidRuntime`, `ActivityManager`, `PackageManager` |
-| `bootstrap.log` | The helper command, exit status, stdout and stderr; a note when the phase never ran |
-| `README.txt` | Failed phase, its message, the next step for that phase and the file list |
-
-The failure message on stderr names the phase and the scene directory.
-
 ## Failure modes
 
 - **Row step fails or the engineering mode never reaches `Adb shell`:** nothing is installed. The
-  device state is unchanged; fix the UI/permissions and rerun. The row is what keeps mdmservice from
-  removing the App.
+  device state is unchanged; fix the UI/permissions and rerun.
 - **Row succeeds but the install session fails or returns `STATUS_PENDING_USER_ACTION`:** "row
   present, package missing" is the safe intermediate. Check `install_whitelist` and the session
   installer, then rerun; the row command updates the existing row.
-- **Helper exits 0 but `app.tekit` is absent:** `install` phase fails. Read `package.txt`, the
-  whitelist in `settings.txt` and the PackageManager/ActivityManager lines.
+- **Helper exits 0 but `app.tekit` is absent:** the `install` phase fails. Read `package.txt` and
+  the PackageManager/ActivityManager lines in `logcat.txt`.
 - **App installed but `tekit-daemon` missing:** open the App once so the accessibility activation
-  starts the daemon; check `enabled_accessibility_services` and the `tekit-daemon` logcat lines.
+  starts the daemon; check the `tekit-daemon` logcat lines.
+- **Invalid appConfig payload:** the App logs the decode error and keeps its default config; the
+  install is not undone. A missing, unreadable or oversized file fails the bootstrap instead, before
+  the row is written.
 - **OEM removes the App after a successful bootstrap:** verify the row's `versionCode`,
   `appSignature` and `md5` match the pushed APK and check whether `mdmstore` took the row. This is a
   release blocker, not something to hide with retries.
-- **Several devices online:** the tool refuses without `--serial`; it does not guess.
+- **Several devices online:** the installer refuses without `serial`; it does not guess.
 - **Locked user:** the helper and the activation need an unlocked user; the run fails at `unlock`.
-- **Helper timeout:** the 180 s bound usually means the engineering-mode UI is stuck; `bootstrap.log`
-  and `logcat.txt` carry the `tekit-adb` lines.
+- **Helper timeout:** the 180 s default usually means the engineering-mode UI is stuck;
+  `bootstrap.log` and `logcat.txt` carry the `tekit-adb` lines.
+
+## Rewriter
+
+The rewriter is a separate host process that answers the OEM MDM cloud routes. It is described in
+detail in [`boot/README.md`](../boot/README.md#rewriter) and
+[`boot/rewriter/README.md`](../boot/rewriter/README.md). From `ng/`:
+
+```powershell
+New-Item -ItemType Directory boot/config -Force | Out-Null
+Copy-Item boot/config.example/rewriter.json boot/config/rewriter.json
+node boot/rewriter/index.js
+```
+
+The config has `listen.httpPort` (default 80), `listen.httpsPort` (default 443; `null` disables),
+`cert` (combined PEM, required for HTTPS), `mocks` (per-route booleans, default true) and `upstream`
+(default true). Port `0` binds an ephemeral port. Unknown fields and wrong types are rejected.
+
+The routes are the boot-time MDM answers: empty success JSON for `sendMessageV3`, `checkCodeV3`,
+`insertViolationRecord` and `uploadViolationV4`; 403 for `queryApplicationByConditionV7`; the five
+embedded strategy/site bodies for `teaManage`, `userStrategy`, `devStrategy`, `wobSite` and
+`appSite`; and the `dcp-upload/upload` success body. Matching is case-insensitive host plus exact
+path, the first match wins, and a disabled toggle falls through. Unmatched requests go upstream with
+hop-by-hop headers stripped; origin errors and a 30 s timeout answer 502. There is no status endpoint
+and no WebSocket passthrough.
+
+The five mock bodies are compiled into `rewriter/mock.data.js` from `mock/*.json`; run
+`node boot/scripts/build-mocks.js` after changing `mock/`. The release tool runs it automatically
+before packaging.
+
+## Composite package
+
+`node tools/release/package.js` builds one composite archive under `develop/release/out/ng/`:
+
+```text
+tekit-2.0.0-ng-55.tar.zst
+SHA256SUMS
+```
+
+The name follows `tekit-<versionName>-<versionCode>.tar.zst`. The archive root is `tekit/` with:
+
+```text
+tekit/
+  boot/                 installer/, rewriter/, scripts/, package.json, config.example/
+  update/tekit.apk      signed release APK
+  config.example/       installer.json, rewriter.json
+  README.txt
+  SHA256SUMS
+```
+
+`SHA256SUMS` next to the archive hashes the archive; the inner `SHA256SUMS` lists
+`update/tekit.apk` and every file under `boot/`. `--skip-build` packages an existing release APK
+without running Gradle. On a host with Node.js 20+, adb and a device:
+
+```powershell
+tar -xf ..\develop\release\out\ng\tekit-2.0.0-ng-55.tar.zst
+Set-Location tekit
+New-Item -ItemType Directory boot/config -Force | Out-Null
+Copy-Item config.example/installer.json boot/config/installer.json
+# edit boot/config/installer.json
+node boot/installer/index.js
+
+Copy-Item config.example/rewriter.json boot/config/rewriter.json
+# edit "cert" or set "listen": {"httpsPort": null}
+node boot/rewriter/index.js
+```
+
+The package's own `README.txt` records the APK and signing-certificate SHA-256 values.
 
 ## Gate 0 unverified
 
@@ -165,5 +270,7 @@ belong in the uncommitted `develop/tmp/` notes.
 | `cgroupDetach` removes the daemon from the launcher's `pid_<pid>` group | Daemon surviving the engineering-mode task |
 | `content` exists in the engineering-mode shell and the page's output carries errors | Bootstrap row step |
 | The shell-owned PackageInstaller session with installer `com.android.packageinstaller` installs silently when the whitelist lists tekit | Bootstrap install |
+| `am start -W ... --es app.tekit.installer.APP_CONFIG <base64>` delivers a 64 KiB Base64 extra to `MainActivity` | First-install appConfig |
+| `app-state.json` absence at process start reliably identifies a fresh install | When the appConfig applies |
 | `logcat -b all -v threadtime`, `dmesg`, `UsageStats` foreground events, recents and `getInitialDisplayDensity` behave as used | Logs, dock, display density |
 | `/data/system_ce/0/snapshots/<id>_reduced.jpg` is readable by uid 1000 | Dock thumbnails; icons are the fallback |

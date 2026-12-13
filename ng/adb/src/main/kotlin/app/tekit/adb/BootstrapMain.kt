@@ -4,18 +4,22 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Looper
+import android.util.Base64
 import android.util.Log
 import app.tekit.activation.EngineerModeSession
 import app.tekit.activation.UiAutomationSource
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
 import java.io.File
+import java.io.IOException
 import kotlin.system.exitProcess
 
 private const val TAG = "tekit-adb"
 private const val ENGINEER_MODE_START_TIMEOUT_MS = 10_000L
 private const val ENGINEER_MODE_COMMAND_TIMEOUT_MS = 60_000L
 private const val BOOTSTRAP_APK_DIR = "/data/local/tmp"
+private const val APP_CONFIG_FLAG = "--app-config"
+private const val MAX_APP_CONFIG_BYTES = 64 * 1024
 
 /** The engineering-mode page echoes these when the command was refused or failed. */
 private val COMMAND_ERROR_MARKERS = listOf(
@@ -50,7 +54,8 @@ object BootstrapMain {
         }
         setProcessName(Endpoints.BOOTSTRAP_NICE_NAME)
         try {
-            Bootstrap.run(resolveApkPath(args))
+            val options = parseOptions(args)
+            Bootstrap.run(options.apkPath, readAppConfig(options.appConfigPath))
         } catch (failure: BootstrapFailure) {
             fail(failure.message ?: "bootstrap failed", failure)
         } catch (failure: Throwable) {
@@ -66,18 +71,96 @@ object BootstrapMain {
         exitProcess(1)
     }
 
+    private data class BootstrapOptions(val apkPath: String, val appConfigPath: String?)
+
+    /**
+     * `BootstrapMain <apk> [--app-config <path>]`. The APK falls back to the `CLASSPATH` entry;
+     * an unknown option or a second APK argument is a clear failure.
+     */
+    private fun parseOptions(args: Array<String>): BootstrapOptions {
+        var apkArgument: String? = null
+        var appConfigPath: String? = null
+        var index = 0
+        while (index < args.size) {
+            val argument = args[index]
+            if (argument == APP_CONFIG_FLAG) {
+                if (appConfigPath != null) {
+                    throw BootstrapFailure("$APP_CONFIG_FLAG is given more than once")
+                }
+                val value = args.getOrNull(index + 1)
+                if (value.isNullOrBlank()) {
+                    throw BootstrapFailure("$APP_CONFIG_FLAG needs a file path")
+                }
+                appConfigPath = value
+                index += 2
+                continue
+            }
+            if (argument.startsWith("--")) {
+                throw BootstrapFailure("unknown bootstrap option: $argument")
+            }
+            if (apkArgument != null) {
+                throw BootstrapFailure("unexpected bootstrap argument: $argument")
+            }
+            apkArgument = argument
+            index += 1
+        }
+        return BootstrapOptions(resolveApkPath(apkArgument), appConfigPath)
+    }
+
     /** The APK is the first argument or, when absent, the APK that `CLASSPATH` loaded. */
-    private fun resolveApkPath(args: Array<String>): String {
-        val configured = args.firstOrNull()?.takeIf { it.isNotBlank() }
+    private fun resolveApkPath(configured: String?): String {
+        val value = configured?.takeIf { it.isNotBlank() }
             ?: System.getProperty("java.class.path")?.takeIf { it.isNotBlank() }
             ?: throw BootstrapFailure(
                 "no APK path: pass it as the first argument or set CLASSPATH to the pushed APK",
             )
-        val apk = File(configured)
+        val apk = File(value)
         if (!apk.isFile) {
             throw BootstrapFailure("the bootstrap APK does not exist: ${apk.absolutePath}")
         }
         return apk.absolutePath
+    }
+
+    /**
+     * Reads the installer appConfig file as raw bytes and Base64-encodes it for the `am` extra.
+     * The bootstrap does not decode the JSON; the App is the only validator. A missing, oversized
+     * or unreadable file fails the bootstrap instead of silently dropping the config.
+     */
+    private fun readAppConfig(path: String?): String? {
+        if (path == null) {
+            return null
+        }
+        val file = File(path)
+        if (!file.isFile) {
+            throw BootstrapFailure("the --app-config file does not exist: ${file.absolutePath}")
+        }
+        if (file.length() > MAX_APP_CONFIG_BYTES) {
+            throw BootstrapFailure(
+                "the --app-config file ${file.absolutePath} is ${file.length()} bytes; " +
+                    "the maximum is $MAX_APP_CONFIG_BYTES",
+            )
+        }
+        val bytes = try {
+            file.readBytes()
+        } catch (failure: IOException) {
+            throw BootstrapFailure(
+                "cannot read the --app-config file ${file.absolutePath}: ${failure.describe()}",
+                failure,
+            )
+        } catch (failure: SecurityException) {
+            throw BootstrapFailure(
+                "not allowed to read the --app-config file ${file.absolutePath}: " +
+                    failure.describe(),
+                failure,
+            )
+        }
+        if (bytes.size > MAX_APP_CONFIG_BYTES) {
+            throw BootstrapFailure(
+                "the --app-config file ${file.absolutePath} is ${bytes.size} bytes; " +
+                    "the maximum is $MAX_APP_CONFIG_BYTES",
+            )
+        }
+        return Base64.encodeToString(bytes, Base64.NO_WRAP)
     }
 
     private fun setProcessName(name: String) {
@@ -95,7 +178,7 @@ object BootstrapMain {
 
 /** The ordered bootstrap steps; each one either finishes or throws [BootstrapFailure]. */
 private object Bootstrap {
-    fun run(apkPath: String) {
+    fun run(apkPath: String, appConfigBase64: String?) {
         val context = ShellContext.systemContext()
         val metadata = ApkMetadata.read(context.packageManager, apkPath)
         if (metadata.packageName != Endpoints.APP_PACKAGE) {
@@ -121,7 +204,7 @@ private object Bootstrap {
         installApk(apkPath)
         allowVpnAppOp(context)
         enableAccessibility()
-        startApp()
+        startApp(appConfigBase64)
         verifyInstalled(context)
         removePushedApk(apkPath)
     }
@@ -228,12 +311,16 @@ private object Bootstrap {
     }
 
     /** The App's main activity may not exist before the App phase; that must not undo the install. */
-    private fun startApp() {
+    private fun startApp(appConfigBase64: String?) {
         val component = ComponentName(
             Endpoints.APP_PACKAGE,
             "${Endpoints.APP_PACKAGE}.MainActivity",
         ).flattenToShortString()
-        val result = ShellCommands.am(listOf("start", "-W", "-n", component))
+        val extra = appConfigBase64?.let { value ->
+            Log.i(TAG, "passing the installer appConfig extra (${value.length} base64 chars)")
+            Endpoints.EXTRA_INSTALLER_APP_CONFIG to value
+        }
+        val result = ShellCommands.startApp(component, extra)
         if (result.succeeded && !result.output.contains("Error:")) {
             Log.i(TAG, "started $component")
             return

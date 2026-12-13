@@ -30,6 +30,7 @@ object Endpoints {
     const val INSTANCE_LOCK_NAME = "app.tekit.daemon"
     const val DAEMON_NICE_NAME = "tekit-daemon"
     const val BOOTSTRAP_NICE_NAME = "tekit-adb"
+    const val EXTRA_INSTALLER_APP_CONFIG = "app.tekit.installer.APP_CONFIG"
     const val ENGINEER_MODE_PACKAGE = "com.sprd.engineermode"
     const val ENGINEER_MODE_ACTIVITY = "com.sprd.engineermode.EngineerModeActivity"
     const val ACCESSIBILITY_COMPONENT = "app.tekit/app.tekit.EngineerModeActivationService"

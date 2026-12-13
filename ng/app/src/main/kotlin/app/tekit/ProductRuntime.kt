@@ -41,6 +41,7 @@ import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
+import app.tekit.state.InstallerAppConfig
 import app.tekit.state.LogCollectConfig
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnConfig
@@ -63,6 +64,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -140,6 +142,22 @@ class ProductRuntime(
     private var handshakeJob: Job? = null
     private var updateSettleJob: Job? = null
     private var started = false
+
+    /**
+     * Whether `app-state.json` existed when [start] captured it. The installer's appConfig applies
+     * only to a fresh install; an existing record is the user's state.
+     */
+    @Volatile
+    private var stateExistedAtStart = false
+
+    /** Completed once [start] published the loaded state; [applyInstallerConfig] waits for it. */
+    private val initialStateLoaded = CompletableDeferred<Unit>()
+
+    /** Arbitrates the once-per-process application of the installer appConfig. */
+    private val installerConfigLock = Any()
+
+    @Volatile
+    private var installerConfigApplied = false
 
     /** Guards [restartWait] between the handshake coroutine and the binder-thread listener. */
     private val restartLock = Any()
@@ -242,6 +260,9 @@ class ProductRuntime(
     fun start() {
         if (started) return
         started = true
+        // Captured before the first load or write: a missing record is a fresh install, whatever
+        // the loaded defaults look like.
+        stateExistedAtStart = store.exists()
         scope.launch {
             var loadError: String? = null
             val loaded = try {
@@ -251,19 +272,25 @@ class ProductRuntime(
                 AppState()
             }
             vpnLatch.adopt(loaded.vpnWanted)
-            synchronized(publishLock) {
-                snapshot = Snapshot(
-                    state = loaded,
-                    daemonConnected = false,
-                    daemonStatus = null,
-                    permissions = null,
-                    statusText = STATUS_DISCONNECTED,
-                    lastError = loadError,
-                )
-                mutableSnapshot.value = snapshot
-                publishVpnConfig(loaded)
+            try {
+                synchronized(publishLock) {
+                    snapshot = Snapshot(
+                        state = loaded,
+                        daemonConnected = false,
+                        daemonStatus = null,
+                        permissions = null,
+                        statusText = STATUS_DISCONNECTED,
+                        lastError = loadError,
+                    )
+                    mutableSnapshot.value = snapshot
+                    publishVpnConfig(loaded)
+                }
+                stateLoaded = true
+            } finally {
+                // Also reached on a failed publication, so a waiting [applyInstallerConfig] never
+                // blocks the Activity forever.
+                initialStateLoaded.complete(Unit)
             }
-            stateLoaded = true
             observeVpnStops()
             DaemonRegistry.addListener(daemonListener)
             recoverUpdate()
@@ -271,6 +298,43 @@ class ProductRuntime(
             recoverDisplayTrial()
             waitForLogStorage()
         }
+    }
+
+    /**
+     * Applies the installer's opaque appConfig to a fresh install.
+     *
+     * [MainActivity] calls this before the first frame. The payload is decoded strictly and written
+     * only when this process found no `app-state.json` at start, so it never overwrites existing
+     * user state; within the process it is applied at most once. A malformed payload is logged and
+     * ignored, so the installer itself never fails. Blocking I/O: it waits for the initial state
+     * load and writes the state file.
+     */
+    fun applyInstallerConfig(encoded: String) {
+        if (encoded.isEmpty()) return
+        start()
+        if (stateExistedAtStart) {
+            Log.i(TAG, "ignoring installer appConfig: existing state")
+            return
+        }
+        val config =
+            try {
+                InstallerAppConfig.decode(encoded)
+            } catch (failure: IllegalArgumentException) {
+                Log.e(TAG, "invalid installer appConfig: ${failure.describe()}", failure)
+                return
+            }
+        // The initial load publishes asynchronously; waiting for it keeps that older snapshot from
+        // overwriting the applied config.
+        runBlocking { initialStateLoaded.await() }
+        synchronized(installerConfigLock) {
+            if (!InstallerAppConfig.shouldApply(stateExistedAtStart, installerConfigApplied)) {
+                Log.i(TAG, "installer appConfig already applied")
+                return
+            }
+            installerConfigApplied = true
+        }
+        Log.i(TAG, "applying the installer appConfig")
+        updateState { state -> state.copy(config = config) }
     }
 
     fun addListener(listener: Listener) {

@@ -25,6 +25,7 @@ table:
 | `INSTANCE_LOCK_NAME` | `app.tekit.daemon` | Abstract socket of the single-instance lock |
 | `DAEMON_NICE_NAME` | `tekit-daemon` | `app_process --nice-name`, cgroup name, logcat tag |
 | `BOOTSTRAP_NICE_NAME` | `tekit-adb` | `app_process --nice-name`, logcat tag |
+| `EXTRA_INSTALLER_APP_CONFIG` | `app.tekit.installer.APP_CONFIG` | Intent extra carrying the installer appConfig to `MainActivity` |
 | `ENGINEER_MODE_PACKAGE` | `com.sprd.engineermode` | Vendor engineering mode |
 | `ENGINEER_MODE_ACTIVITY` | `com.sprd.engineermode.EngineerModeActivity` | Activity to open |
 | `ACCESSIBILITY_COMPONENT` | `app.tekit/app.tekit.EngineerModeActivationService` | Accessibility settings entry |
@@ -191,6 +192,23 @@ Read-only methods bypass the gate.
 
 Continuous logging uses the AIDL streams; there is no JSON-RPC log method.
 
+## Installer appConfig
+
+The host installer config's `appConfig` member is opaque JSON. The installer copies its exact
+source text to a temporary file and pushes it to
+`/data/local/tmp/tekit-installer-app-config.json`; the bootstrap helper reads those bytes,
+Base64-encodes them without line wrapping and starts the App with
+`am start -W -n app.tekit/.MainActivity --es app.tekit.installer.APP_CONFIG <base64>`. A missing,
+unreadable or larger-than-64 KiB file fails the bootstrap.
+
+[`MainActivity`](../app/src/main/kotlin/app/tekit/MainActivity.kt) passes the extra to
+`ProductRuntime.applyInstallerConfig`, which decodes standard Base64 and then a strict
+[`AppConfig`](../app/src/main/kotlin/app/tekit/state/AppState.kt) JSON document. Unknown fields and
+malformed JSON are errors. The decoded config is applied only when `app-state.json` did not exist
+when the App process started, and at most once per process; an existing record is never overwritten.
+A payload that fails to decode is logged and ignored. The installer and the helper never decode the
+payload, so the App is its only validator.
+
 ## State file: `app-state.json` version 2
 
 [`AppState`](../app/src/main/kotlin/app/tekit/state/AppState.kt) is the App-owned product state
@@ -249,7 +267,8 @@ profile and log items are separate.
 - `config` is user intent. `AppConfig.toDevicePolicy()` is the only value the daemon receives; it
   carries `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`, `blockVpnConsent` and
   `alwaysRunApps`. Telemetry, local policy, auto-activation, process lookup and log collection stay
-  in the App.
+  in the App. A fresh install's `config` comes from the installer appConfig; absent `AppConfig`
+  fields keep their defaults and an existing record is not touched.
 - `installClaims` entries are `{packageName, versionCode, claimedAt}`. They record an install whose
   result is unknown; the claim TTL is 10 minutes.
 - `update.phase` is the `UpdatePhase` enum name (`IDLE`, `INSTALLING`, `INSTALLED`, `COMPLETE`,

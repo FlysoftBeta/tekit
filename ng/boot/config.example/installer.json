@@ -1,0 +1,14 @@
+{
+  "serial": null,
+  "appConfig": {
+    "blockTelemetry": true,
+    "useLocalPolicy": true,
+    "usbDebugging": false,
+    "allowDocumentsUi": false,
+    "allowBluetooth": false,
+    "alwaysRunApps": [],
+    "autoActivation": true,
+    "findProcess": false,
+    "blockVpnConsent": true
+  }
+}

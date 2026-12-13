@@ -24,6 +24,18 @@ class AppStateStoreTest {
     }
 
     @Test
+    fun existsReportsWhetherTheRecordWasWritten() {
+        val file = stateFile()
+        val store = AppStateStore(file)
+
+        assertFalse(store.exists())
+
+        store.save(AppState())
+
+        assertTrue(store.exists())
+    }
+
+    @Test
     fun updatePersistsAndReturnsTheNewState() {
         val file = stateFile()
         val store = AppStateStore(file)

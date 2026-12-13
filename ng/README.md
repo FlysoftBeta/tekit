@@ -9,9 +9,9 @@ The design: one signed APK, one uid-1000 `app_process` daemon and one shell-side
   MDM, VPN/rewriter/proxy, UI, build and limits.
 - [Contracts](docs/contracts.md) — `Endpoints`, bridge attach keys, AIDL order, method table,
   frames, errors, `app-state.json` version 2 and daemon version constants.
-- [Bootstrap and boot host](docs/bootstrap.md) — helper flow, phased host installer, diagnostics,
-  failure modes and Gate 0.
-- [bootstrap/README.md](bootstrap/README.md) — the helper's own reference.
+- [Bootstrap and boot host](docs/bootstrap.md) — helper flow, installer phases, rewriter, composite
+  package, diagnostics, failure modes and Gate 0.
+- [boot/README.md](boot/README.md) — the pure-JS host suite's own reference.
 
 ## Processes
 
@@ -20,8 +20,8 @@ The design: one signed APK, one uid-1000 `app_process` daemon and one shell-side
 - `tekit-daemon` — uid 1000, `app_process`, `app.tekit.daemon.DaemonMain`, single instance on the
   abstract socket `app.tekit.daemon`.
 - `tekit-adb` — uid 2000, `app_process`, `app.tekit.adb.BootstrapMain`, one bootstrap run.
-- Host bootstrap and release — `bootstrap/install.sh`, `tools/boot/install.js`,
-  `tools/release/package.js`; they run on the build machine, not on the device.
+- Host boot suite and release — `boot/installer`, `boot/rewriter`, `tools/release/package.js`; they
+  run on the build machine, not on the device.
 
 ## Build and test
 
@@ -54,31 +54,36 @@ node tools/release/package.js
 The script builds `:app:assembleRelease`, verifies the APK with build-tools 37.0.0 `apksigner`
 against the keystore certificate, and writes under `../develop/release/out/ng/`:
 
-- `tekit.apk` and `tekit-<versionName>-<versionCode>.apk`;
-- `SHA256SUMS`;
-- `tekit-<versionName>-<versionCode>.zip` with the APK, checksums, `install.sh` and `README.txt`.
+- `tekit-<versionName>-<versionCode>.tar.zst` — one composite package: `tekit/boot/` (pure-JS
+  installer, rewriter, scripts and config examples), `tekit/update/tekit.apk`,
+  `tekit/config.example/`, `tekit/README.txt` and `tekit/SHA256SUMS`; current
+  `tekit-2.0.0-ng-55.tar.zst`;
+- `SHA256SUMS` — SHA-256 of the archive.
 
-`--skip-build` packages an existing release APK. It never uploads. Current version: versionCode 55,
-versionName `2.0.0-ng` (also compiled into the daemon). R8 stays off.
+`--skip-build` packages an existing release APK; the run writes only the archive and its checksum
+file, and never uploads. Current version: versionCode 55, versionName `2.0.0-ng` (also compiled into
+the daemon). R8 stays off.
 
 ## Boot install
 
-From `ng/`:
+The host installer is pure JavaScript (Node.js 20+). From `ng/`:
 
 ```powershell
-$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-node tools/boot/install.js
+New-Item -ItemType Directory boot/config -Force | Out-Null
+Copy-Item boot/config.example/installer.json boot/config/installer.json
+node boot/installer/index.js
 ```
 
-Options: `--apk <path>`, `--serial <serial>`, `--out <dir>`, `--timeout <seconds>`.
+Set `"apk"` in that config when the APK is not at `<repo>/update/tekit.apk`; the repository has no
+such file by default, while the composite package has `update/tekit.apk` at its root. `appConfig` in
+the same file is opaque: the installer passes it through unchanged, and the App strictly decodes it
+and applies it only on a fresh install (no `app-state.json` when it starts).
 
-It pushes the APK, runs `tekit-adb`, verifies the installed `app.tekit` and waits for the App to
-activate `tekit-daemon`. Every phase is recorded in `summary.json`; a failed run also writes
-`device.txt`, `package.txt`, `settings.txt`, `processes.txt`, `logcat.txt`, `bootstrap.log` and
-`README.txt` to the scene directory. Exit 0 requires every phase to pass.
-
-`bootstrap/install.sh [apk]` is the minimal equivalent (push, run the helper, return its exit
-status); it does not wait for the daemon. See [docs/bootstrap.md](docs/bootstrap.md).
+It pushes the APK and the optional appConfig, runs `tekit-adb`, verifies the installed `app.tekit`
+and waits for the App to activate `tekit-daemon`. Every phase is recorded in `summary.json` under
+`../develop/tmp/ng/boot-<timestamp>`; a failed run also writes `device.txt`, `package.txt`,
+`logcat.txt`, `bootstrap.log` and `README.txt` to the scene directory. Exit 0 requires every phase
+to pass. See [docs/bootstrap.md](docs/bootstrap.md) and [boot/README.md](boot/README.md).
 
 ## Current limits
 
@@ -99,4 +104,5 @@ Java 17.
 
 No `tekrootd`, `tekfiled`, `mdmstored`/`mdmserviced`, `cmd_skt`, setuid entry or static C binary;
 no `/data/local/tmp/tekit` deployment directory (`deploy.json`, `token`, `update.json`,
-`staging/current/previous/incoming`); no root `boot/` installer or network module in the product.
+`staging/current/previous/incoming`); no root-level `boot/` pnpm workspace or `network` module in
+the product.

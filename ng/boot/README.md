@@ -1,0 +1,243 @@
+# ng boot host suite
+
+Pure JavaScript host tools for tekit ng, run with Node.js 20 or newer. There are no third-party
+dependencies and no shell scripts: the installer and the rewriter are CommonJS programs that run on
+the build machine, never on the device.
+
+| Tool | Entry | Role |
+| --- | --- | --- |
+| Installer | `node boot/installer/index.js` | Pushes the App APK and the opaque `appConfig`, runs the device-side `tekit-adb` helper, verifies `app.tekit` and waits for `tekit-daemon` |
+| Rewriter | `node boot/rewriter/index.js` | Answers the OEM MDM cloud routes, rejects the application-list query, forwards every other request upstream |
+
+The file list, phases and route table below match the code in this directory; the composite release
+package carries the same layout under `tekit/boot/`.
+
+## Layout
+
+| Path | Role |
+| --- | --- |
+| [`installer/index.js`](installer/index.js) | Installer entry: `--config`, `--help` |
+| [`installer/pipeline.js`](installer/pipeline.js) | Phases, helper invocation, diagnostics |
+| [`installer/config.js`](installer/config.js) | Config envelope, APK default, timeouts |
+| [`installer/adb.js`](installer/adb.js) | adb discovery and argv wrapper |
+| [`rewriter/index.js`](rewriter/index.js) | Rewriter entry: `--config`, `--help` |
+| [`rewriter/routes.js`](rewriter/routes.js) | Route table and per-route toggles |
+| [`rewriter/server.js`](rewriter/server.js) | HTTP and HTTPS listeners |
+| [`rewriter/upstream.js`](rewriter/upstream.js) | Unmatched requests to their origin |
+| [`rewriter/cert.js`](rewriter/cert.js) | Combined PEM loader for HTTPS |
+| [`rewriter/mock.data.js`](rewriter/mock.data.js) | Generated mock bodies |
+| [`scripts/build-mocks.js`](scripts/build-mocks.js) | `mock/*.json` to `rewriter/mock.data.js` |
+| [`config.example/`](config.example) | Example installer and rewriter configs |
+| [`rewriter/README.md`](rewriter/README.md) | Rewriter reference |
+
+## Configuration
+
+Both tools read JSON; the only switches are `--config <path>` and `--help`. The installer takes the
+APK path, serial, timeouts and appConfig from its config; the rewriter takes the listen ports,
+certificate, mock toggles and upstream switch from its config.
+
+- Installer default: `boot/config/installer.json`, resolved from this directory. The file is not
+  committed; create it from [`config.example/installer.json`](config.example/installer.json).
+- Rewriter default: `boot/config/rewriter.json`, searched relative to the working directory, this
+  directory and the repository root. Create it from
+  [`config.example/rewriter.json`](config.example/rewriter.json).
+
+```powershell
+Set-Location ng
+New-Item -ItemType Directory boot/config -Force | Out-Null
+Copy-Item boot/config.example/installer.json boot/config/installer.json
+Copy-Item boot/config.example/rewriter.json boot/config/rewriter.json
+```
+
+## Installer
+
+```powershell
+# from ng/
+node boot/installer/index.js
+node boot/installer/index.js --config ..\develop\tmp\installer.json
+```
+
+`--help` prints the usage. The run exits 0 only when every phase passed; otherwise it exits 1 and
+the last line names the diagnostics directory.
+
+### Installer config
+
+| Field | Meaning |
+| --- | --- |
+| `apk` | Optional APK path, absolute or relative to the config file, the repository root or the working directory. Default: the nearest ancestor of the installer that contains `update/tekit.apk` (the package root); when no ancestor does, `<repo>/update/tekit.apk`. The repository has no such file by default, so set `apk` there. |
+| `serial` | Optional adb serial. Required when more than one device is online; an empty or non-string value is rejected. |
+| `appConfig` | Optional opaque JSON value passed to the App unchanged. The installer never decodes it. |
+| `timeouts` | Optional object overriding `deviceSec` (30), `unlockSec` (120), `pushSec` (120), `bootstrapSec` (180) and `daemonSec` (120). Unknown keys and non-positive values are rejected. |
+
+The loader reads `apk`, `serial`, `timeouts` and `appConfig`; other top-level members are ignored.
+Relative `apk` paths are tried against the config directory, the repository root and the working
+directory, and the first existing file wins.
+
+### Installer phases
+
+| Phase | What it does | Pass condition |
+| --- | --- | --- |
+| `device` | Reads the APK size and SHA-256, resolves adb (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, `%LOCALAPPDATA%\Android\Sdk`, `PATH`), waits for exactly one online device or the configured serial, reads model/build/SDK/ABI | APK is a file; one device selected |
+| `unlock` | Polls `adb shell dumpsys user` | `RUNNING_UNLOCKED` within `unlockSec` |
+| `push` | Pushes the APK to `/data/local/tmp/tekit-install.apk`; with `appConfig`, also pushes its exact JSON text to `/data/local/tmp/tekit-installer-app-config.json` | Both pushes exit 0 |
+| `bootstrap` | Runs `app_process ... app.tekit.adb.BootstrapMain /data/local/tmp/tekit-install.apk [--app-config <path>]` | Helper exits 0 within `bootstrapSec` |
+| `install` | `pm path app.tekit`, then `dumpsys package app.tekit` | Package path and version are readable |
+| `daemon` | `pidof tekit-daemon`, then `dumpsys activity processes` | A daemon pid appears within `daemonSec` |
+| `done` | Records completion | All previous phases passed |
+
+On failure the remaining phases are recorded as `skipped`. The pushed APK and appConfig are removed
+from the device even when the bootstrap fails.
+
+### appConfig pass-through
+
+`appConfig` is opaque to the installer. The loader keeps the exact source text of the top-level
+`appConfig` member when it can slice it, otherwise the JSON re-serialization, and copies that text to
+a temporary file. The installer pushes the file and appends `--app-config <remote path>` to the
+helper command; it never parses the payload into an installer shape.
+
+The helper reads the file as raw bytes, Base64-encodes them without line wrapping and starts the App
+with `am start -W -n app.tekit/.MainActivity --es app.tekit.installer.APP_CONFIG <base64>`. A
+missing, unreadable or larger-than-64 KiB `appConfig` file fails the bootstrap before the engineering
+mode is opened.
+
+The App is the only validator. `MainActivity` hands the extra to
+`ProductRuntime.applyInstallerConfig`, which decodes it strictly as `AppConfig` (standard Base64,
+strict JSON, unknown fields rejected) and applies it only when `app-state.json` did not exist when
+the process started, and at most once per process. A payload that does not decode is logged and
+ignored; an existing state record is never overwritten. Absent `AppConfig` fields keep their
+defaults, so the payload replaces the whole `config` object.
+
+The successful run prints the serial, the installed version, the daemon pid and the path to
+`summary.json`.
+
+### Installer diagnostics
+
+The default directory is `<repo>/develop/tmp/ng/boot-<timestamp>`, where `repo` is two levels above
+`boot/` (the repository root when run from `ng/`, the directory containing the extracted `tekit/`
+for a release). Use `--config` to point at another file; the diagnostics path itself is fixed.
+
+| File | Content |
+| --- | --- |
+| `summary.json` | Every phase with `name`, `startedAt`, `finishedAt`, `status`, `detail`; serial, APK path/size/SHA-256, `appConfig` flag and remote path, device build properties, installed version, daemon pid, error and stack, diagnostics directory |
+| `device.txt` | `adb devices -l` and `ro.build.version.release`, `ro.build.version.sdk`, `ro.product.model`, `ro.product.cpu.abi` |
+| `package.txt` | `pm path app.tekit` and the last 400 lines of `dumpsys package app.tekit` |
+| `logcat.txt` | Last 500 lines of `logcat -d -v threadtime` for `tekit-adb`, `tekit-daemon`, `AndroidRuntime`, `ActivityManager`, `PackageManager` |
+| `bootstrap.log` | The helper command, exit status, stdout and stderr; a note when the phase never ran |
+| `README.txt` | Failed phase, its message and the next step for that phase |
+
+Only a failed run writes the extra files; a successful run writes `summary.json`.
+
+## Rewriter
+
+```powershell
+# from ng/
+node boot/rewriter/index.js
+node boot/rewriter/index.js --config ..\develop\tmp\rewriter.json
+```
+
+The rewriter is a separate host process. It logs the config path, the enabled mock count, the
+upstream state and the enabled listen addresses. `SIGINT` and `SIGTERM` close the listeners; idle
+connections close immediately and active connections are cut after a 3 s grace period.
+
+### Rewriter config
+
+| Field | Meaning |
+| --- | --- |
+| `listen.httpPort` | HTTP port, default `80`; `null` disables the HTTP listener. |
+| `listen.httpsPort` | HTTPS port, default `443`; `null` disables the HTTPS listener. At least one listener must be enabled. |
+| `cert` | Combined PEM with the private key and certificate chain, used as both `key` and `cert`. Default `../../../develop/release/cert/iflytek.pem`, resolved against the config directory first. Required when HTTPS is enabled. |
+| `mocks` | Per-route booleans, default `true`. `false` makes that route unmatched, so the request goes upstream or answers 404. |
+| `upstream` | Default `true`; `false` answers an unmatched request with 404 instead of forwarding it. |
+
+Unknown top-level fields, unknown `listen` fields, unknown mock names and wrong types are rejected
+with a `config:` error. Port `0` binds an ephemeral port. A missing, empty or unparseable PEM is a
+`cert:` error.
+
+### Rewriter routes
+
+Matching is case-insensitive host plus exact path; the query string is ignored, the first matching
+route wins, and a route whose toggle is `false` does not match.
+
+| Host | Path | Action | Toggle |
+| --- | --- | --- | --- |
+| `api.changyan.com` | `/mdm/sendMessageV3` | Empty MDM success JSON | `sendMessage` |
+| `api.changyan.com` | `/mdm/checkCodeV3` | Empty MDM success JSON | `checkCode` |
+| `api.changyan.com` | `/mdm/dev/insertViolationRecord` | Empty MDM success JSON | `insertViolationRecord` |
+| `api.changyan.com` | `/mdm/uploadViolationV4` | Empty MDM success JSON | `uploadViolation` |
+| `api.changyan.com` | `/mdm/dev/queryApplicationByConditionV7` | `403 Forbidden` | `queryApplication` |
+| `api.changyan.com` | `/mdm/teaManage/getTeaManageData` | Embedded `mock/teamanage.json` | `teaManage` |
+| `api.changyan.com` | `/mdm/getUserStrategyListV4` | Embedded `mock/user.json` | `userStrategy` |
+| `api.changyan.com` | `/mdm/getDevStrategyListV4` | Embedded `mock/dev.json` | `devStrategy` |
+| `api.changyan.com` | `/mdm/site/getLatestWOBSiteListV6` | Embedded `mock/wob.json` | `wobSite` |
+| `api.changyan.com` | `/mdm/site/getAppSiteV1` | Embedded `mock/appsite.json` | `appSite` |
+| `dcp.changyan.com` | `/dcp-upload/upload` | `{"code":200,"message":"","data":""}` | `dcpUpload` |
+
+Unmatched requests are forwarded to their origin by the same scheme as the listener (HTTPS to
+HTTPS, HTTP to HTTP), with hop-by-hop headers stripped and the response streamed back. There is no
+host allowlist. Origin errors and a 30 s timeout answer `502 Bad Gateway`. HTTP upgrade requests are
+not proxied. There is no private status endpoint and no WebSocket passthrough.
+
+## Build mocks and tests
+
+The rewriter embeds five mock bodies so a release package needs no `mock/` directory. The bodies
+come from the repository's `mock/*.json`:
+
+```powershell
+Set-Location ng/boot
+node scripts/build-mocks.js
+node --test
+```
+
+`node scripts/build-mocks.js` writes `rewriter/mock.data.js`; run it after changing `mock/`. It also
+runs automatically inside `node tools/release/package.js`. `node --test` runs the installer and
+rewriter unit tests; the rewriter tests bind port 0 only. `npm test` in `boot/` runs the same build
+step before `node --test`.
+
+## Composite release package
+
+`node tools/release/package.js` (from `ng/`) builds the signed APK and one composite archive under
+`develop/release/out/ng/`:
+
+```text
+tekit-<versionName>-<versionCode>.tar.zst
+SHA256SUMS
+```
+
+The archive root is `tekit/`:
+
+```text
+tekit/
+  boot/                 installer/, rewriter/, scripts/, package.json, config.example/
+  update/tekit.apk      signed release APK
+  config.example/       installer.json, rewriter.json
+  README.txt
+  SHA256SUMS
+```
+
+The staged `boot/` excludes tests, `node_modules`, a local `boot/config/` and build output. The
+outer `SHA256SUMS` is the hash of the archive; the inner one lists `update/tekit.apk` and every file
+under `boot/`.
+
+Run it on a host with Node.js 20+, adb and a device:
+
+```powershell
+tar -xf ..\develop\release\out\ng\tekit-2.0.0-ng-55.tar.zst
+Set-Location tekit
+New-Item -ItemType Directory boot/config -Force | Out-Null
+Copy-Item config.example/installer.json boot/config/installer.json
+# edit boot/config/installer.json; "apk" can be omitted because update/tekit.apk is present
+node boot/installer/index.js
+
+Copy-Item config.example/rewriter.json boot/config/rewriter.json
+# edit "cert" or set "listen": {"httpsPort": null} for HTTP only
+node boot/rewriter/index.js
+```
+
+The package's `README.txt` repeats these steps and records the APK and signing-certificate
+SHA-256 values. `--skip-build` repackages an existing release APK without running Gradle.
+
+## Limits
+
+The installer has no on-device validation yet: its phases and the device helper's assumptions are
+listed as Gate 0 items in `docs/bootstrap.md` in the source repository. The rewriter is a host-side
+mock/reject server; it does not run on the device.

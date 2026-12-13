@@ -10,10 +10,10 @@ Current design of the rewritten tekit in `ng/`: one APK, one App process, one ui
 | --- | --- | --- | --- | --- |
 | App | `app.tekit`, `TekitApplication` / `MainActivity` / `AssistantActivity` / `EngineerModeActivationService` | app UID | launcher-equivalent `am start`, assistant, boot receiver, accessibility bind | `app-state.json`, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
 | `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon]` | 1000 | App's accessibility activation, or its own update/restart path | system services, OEM providers, installs, policy, display, recents/usage, log pipes, teardown |
-| `tekit-adb` | `app_process` with `--nice-name=tekit-adb`, `app.tekit.adb.BootstrapMain` | 2000 | `bootstrap/install.sh` or `tools/boot/install.js` over adb | self `APP_INFO` row via the engineering-mode shell, App install, shell-side settings |
+| `tekit-adb` | `app_process` with `--nice-name=tekit-adb`, `app.tekit.adb.BootstrapMain` | 2000 | `boot/installer` over adb | self `APP_INFO` row via the engineering-mode shell, App install, shell-side settings, installer appConfig extra |
 
-Host-side bootstrap and release tooling (`bootstrap/install.sh`, `tools/boot/install.js`,
-`tools/release/package.js`) runs on the build machine, not on the device.
+Host-side boot and release tooling (`boot/installer`, `boot/rewriter`,
+`tools/release/package.js`) run on the build machine, not on the device.
 
 The App and the daemon run from the same APK: `CLASSPATH` points at the installed APK and the main
 class selects the entrypoint. `DaemonMain` accepts `boot` or `daemon`; both build the same runtime
@@ -45,8 +45,8 @@ The daemon has no boot service and no root. There is no `tekrootd`, `tekfiled`,
 `tekit-adb` reads the pushed APK metadata with the shell `PackageManager`, drives the vendor
 engineering mode to write tekit's self `APP_INFO` row as uid 1000, then installs the App with a
 shell-owned PackageInstaller session, writes the install whitelist, allows `android:activate_vpn`,
-enables the accessibility service and starts the App. It never opens the OEM provider itself and
-never starts the daemon. See [bootstrap.md](bootstrap.md).
+enables the accessibility service and starts the App with the opaque installer appConfig extra. It
+never opens the OEM provider itself and never starts the daemon. See [bootstrap.md](bootstrap.md).
 
 ## Module graph
 
@@ -73,7 +73,7 @@ rewriter -> okhttp (api), protocol
 | [`rewriter`](../rewriter/build.gradle.kts) | `app.tekit.rewriter` | CONNECT/transparent HTTP rewriter, TLS certificate selection, rules and hiding rewrite |
 | [`proxy`](../proxy/build.gradle.kts) | `app.tekit.mihomo` + Go | Vendored mihomo kernel built into `libmihomo.so`; JNI Kotlin facade |
 | [`okhttp`](../okhttp/build.gradle.kts) | OkHttp 5.5.1 fork | Vendored OkHttp without the certificate blocklist; used by the rewriter. Library, not a product layer |
-| [`bootstrap`](../bootstrap/README.md), [`tools`](../tools) | host | `install.sh`, `tools/boot/install.js`, `tools/release/package.js` |
+| [`boot`](../boot/README.md), [`tools`](../tools) | host | Pure-JS installer and rewriter, `tools/release/package.js` |
 
 ## App ↔ daemon bridge
 
@@ -169,6 +169,12 @@ Daemon activation ([`ActivationController`](../app/src/main/kotlin/app/tekit/Act
 The App starts activation on `MainActivity.onResume` when `autoActivation` is on, the daemon is not
 connected and the accessibility service is connected; the same request is made at boot and when the
 service connects.
+
+On a first install, `MainActivity.onCreate` reads `Endpoints.EXTRA_INSTALLER_APP_CONFIG` — the
+Base64 payload the bootstrap passed with `am start` — and calls
+`ProductRuntime.applyInstallerConfig`. The config is decoded strictly as `AppConfig` and applied
+only when `app-state.json` did not exist when the process started, at most once per process; an
+existing record is never overwritten and a bad payload is logged and ignored.
 
 ## Install, uninstall, self update, teardown
 
@@ -429,27 +435,26 @@ The script runs `:app:assembleRelease`, verifies the APK with build-tools 37.0.0
 the signing key described by `develop/release/keystore.properties` (via `keytool`), and writes to
 `develop/release/out/ng/`:
 
-- `tekit.apk` and `tekit-<versionName>-<versionCode>.apk` — the same signed APK;
-- `SHA256SUMS` — `sha256sum -c` format for both;
-- `tekit-<versionName>-<versionCode>.zip` — APK, `SHA256SUMS`, `bootstrap/install.sh` and
-  `README.txt`.
+- `tekit-<versionName>-<versionCode>.tar.zst` — the composite package: `tekit/boot/` (pure-JS
+  installer, rewriter, scripts and config examples), `tekit/update/tekit.apk`,
+  `tekit/config.example/`, `tekit/README.txt` and `tekit/SHA256SUMS`;
+- `SHA256SUMS` — the archive hash.
 
 `--skip-build` packages an existing release APK. The signing key path comes from the `storeFile`
 property in `develop/release/keystore.properties` and resolves from `ng/` to
 `../develop/release/keystore/tekit-release.jks`; the keystore, properties and outputs are
 gitignored.
 Current version: `versionCode 55`, `versionName 2.0.0-ng` in both `app/build.gradle.kts` and
-`daemon/build.gradle.kts`. R8 is off (`isMinifyEnabled = false`); debug builds only ship
-`x86_64`, release builds only `arm64-v8a`.
+`daemon/build.gradle.kts`; the archive is `tekit-2.0.0-ng-55.tar.zst`. R8 is off
+(`isMinifyEnabled = false`); debug builds only ship `x86_64`, release builds only `arm64-v8a`.
 
 Boot install (see [bootstrap.md](bootstrap.md)):
 
 ```powershell
-$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-node tools/boot/install.js
+node boot/installer/index.js
 ```
 
-Options (`--apk`, `--serial`, `--out`, `--timeout`) are in [bootstrap.md](bootstrap.md).
+The installer config, phases and diagnostics are in [bootstrap.md](bootstrap.md).
 
 Toolchain: AGP 9.5.3, Kotlin 2.5.0, Gradle 9.9.3, `compileSdk 37` (`compileSdkMinor 2`),
 `minSdk 28`, `targetSdk 37`, Java 17.

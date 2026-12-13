@@ -1,0 +1,18 @@
+{
+  "listen": { "httpPort": 80, "httpsPort": 443 },
+  "cert": "../../../develop/release/cert/iflytek.pem",
+  "mocks": {
+    "sendMessage": true,
+    "checkCode": true,
+    "insertViolationRecord": true,
+    "uploadViolation": true,
+    "queryApplication": true,
+    "teaManage": true,
+    "userStrategy": true,
+    "devStrategy": true,
+    "wobSite": true,
+    "appSite": true,
+    "dcpUpload": true
+  },
+  "upstream": true
+}
