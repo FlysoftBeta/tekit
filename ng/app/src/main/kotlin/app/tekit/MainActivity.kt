@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -21,6 +22,10 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import app.tekit.protocol.RpcException
+import app.tekit.protocol.TeardownResult
+import app.tekit.protocol.TeardownStep
+import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
 import java.io.File
@@ -41,10 +46,12 @@ import kotlinx.coroutines.launch
  * activation service is connected; the automatic path never opens the accessibility settings, and a
  * failure is retried on the next resume, not by a background loop.
  *
- * APK install and uninstall are user-triggered and run on one IO coroutine; the buttons stay
- * disabled until the operation returns. Policy toggles persist through [ProductRuntime.updateConfig]
- * and are pushed to a live daemon; density changes are a ten-second trial that the dialog confirms
- * or cancels, and [onDestroy] cancels a trial that is still open.
+ * APK install, self update and teardown are user-triggered and run on one IO coroutine; the buttons
+ * stay disabled until the operation returns. A self update and a successful teardown are allowed to
+ * kill this process (the package is replaced or uninstalled), so their callbacks are not assumed to
+ * arrive. Policy toggles persist through [ProductRuntime.updateConfig] and are pushed to a live
+ * daemon; density changes are a ten-second trial that the dialog confirms or cancels, and
+ * [onDestroy] cancels a trial that is still open.
  */
 class MainActivity : Activity() {
     private lateinit var runtime: ProductRuntime
@@ -52,12 +59,16 @@ class MainActivity : Activity() {
     private lateinit var activateButton: Button
     private lateinit var repairButton: Button
     private lateinit var installButton: Button
+    private lateinit var updateButton: Button
+    private lateinit var teardownButton: Button
     private lateinit var managedAppsView: LinearLayout
     private lateinit var alwaysRunAppsView: LinearLayout
     private lateinit var usbDebuggingCheck: CheckBox
     private lateinit var documentsUiCheck: CheckBox
     private lateinit var bluetoothCheck: CheckBox
     private lateinit var vpnConsentCheck: CheckBox
+    private lateinit var updateView: TextView
+    private lateinit var teardownView: TextView
     private lateinit var densityPercentView: TextView
     private lateinit var densityMinusButton: Button
     private lateinit var densityPlusButton: Button
@@ -66,6 +77,7 @@ class MainActivity : Activity() {
     private lateinit var versionText: String
     private var autoActivationAttempted = false
     private var operationRunning = false
+    private var teardownRunning = false
     private var densityBaseline: Int? = null
     private var densityPercent: Int? = null
     private var densityBaselineRequested = false
@@ -121,7 +133,7 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "daemon 未连接", Toast.LENGTH_SHORT).show()
             }
         }
-        installButton = addButton(root, "安装 APK") { pickApk() }
+        installButton = addButton(root, "安装 APK") { pickApk(REQUEST_INSTALL_APK) }
         addSectionTitle(root, "托管应用")
         root.addView(
             managedAppsView,
@@ -186,11 +198,14 @@ class MainActivity : Activity() {
     @Deprecated("The Activity Result API needs AndroidX; this screen is plain View")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_INSTALL_APK || resultCode != RESULT_OK) {
+        if (resultCode != RESULT_OK) {
             return
         }
         val uri = data?.data ?: return
-        installPickedApk(uri)
+        when (requestCode) {
+            REQUEST_INSTALL_APK -> installPickedApk(uri)
+            REQUEST_UPDATE_APK -> updatePickedApk(uri)
+        }
     }
 
     private fun addSystemSection(root: LinearLayout) {
@@ -241,6 +256,31 @@ class MainActivity : Activity() {
         )
         densityApplyButton = addButton(root, "应用") { applyDensity() }
         stopDaemonButton = addButton(root, "停止 Daemon") { confirmStopDaemon() }
+
+        addSectionTitle(root, "自更新")
+        updateView = plainText("").also { view ->
+            root.addView(
+                view,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(4) },
+            )
+        }
+        updateButton = addButton(root, "安装更新包") { pickApk(REQUEST_UPDATE_APK) }
+
+        addSectionTitle(root, "teardown")
+        teardownView = plainText("").also { view ->
+            root.addView(
+                view,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(4) },
+            )
+        }
+        teardownButton = addButton(root, "卸载 tekit") { confirmTeardown() }
+        teardownButton.setTextColor(Color.RED)
     }
 
     private fun render(snapshot: ProductRuntime.Snapshot = runtime.snapshot) {
@@ -279,10 +319,39 @@ class MainActivity : Activity() {
         activateButton.isEnabled = !snapshot.daemonConnected
         repairButton.isEnabled = snapshot.daemonConnected
         installButton.isEnabled = snapshot.daemonConnected && !operationRunning
+        updateButton.isEnabled = snapshot.daemonConnected && !operationRunning
+        teardownButton.isEnabled = snapshot.daemonConnected && !operationRunning
+        updateView.text = updateText(snapshot)
+        teardownView.text =
+            if (teardownRunning) "正在卸载" else snapshot.lastTeardownMessage ?: "空闲"
         renderManagedApps(snapshot)
         renderPolicy(snapshot)
         renderAlwaysRunApps(snapshot)
         renderDensity(snapshot)
+    }
+
+    /**
+     * The update phase and target are persisted; the message adds the current run or the reason a
+     * recovered update failed.
+     */
+    private fun updateText(snapshot: ProductRuntime.Snapshot): String {
+        val update = snapshot.state.update
+        val phase =
+            when (update.phase) {
+                UpdatePhase.IDLE -> "空闲"
+                UpdatePhase.INSTALLING -> "正在安装（目标版本 ${update.targetVersionCode}）"
+                UpdatePhase.INSTALLED ->
+                    "已安装（目标版本 ${update.targetVersionCode}），等待 daemon 重启"
+                UpdatePhase.COMPLETE -> "已完成（版本 ${update.targetVersionCode}）"
+                UpdatePhase.FAILED -> "失败（目标版本 ${update.targetVersionCode}）"
+            }
+        val note =
+            snapshot.lastUpdateMessage?.takeIf { it.isNotBlank() }
+                ?: update.detail?.takeIf { it.isNotBlank() }
+        return buildString {
+            append("更新：").append(phase)
+            note?.let { append('\n').append(it) }
+        }
     }
 
     private fun renderManagedApps(snapshot: ProductRuntime.Snapshot) {
@@ -633,21 +702,18 @@ class MainActivity : Activity() {
         checkBox.setOnCheckedChangeListener { _, value -> onChange(value) }
     }
 
-    private fun pickApk() {
+    private fun pickApk(requestCode: Int) {
         if (operationRunning) return
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/vnd.android.package-archive"
+            type = APK_MIME
             putExtra(
                 Intent.EXTRA_MIME_TYPES,
-                arrayOf(
-                    "application/vnd.android.package-archive",
-                    "application/octet-stream",
-                ),
+                arrayOf(APK_MIME, "application/octet-stream"),
             )
         }
         try {
-            startActivityForResult(intent, REQUEST_INSTALL_APK)
+            startActivityForResult(intent, requestCode)
         } catch (failure: ActivityNotFoundException) {
             Toast.makeText(this, "没有可用的文件选择器", Toast.LENGTH_LONG).show()
         }
@@ -679,6 +745,45 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Copies the chosen update APK into the cache and runs the self update.
+     *
+     * The package replacement may kill this process before the daemon replies, so this callback is
+     * not guaranteed to run to completion; the persisted update record is the recovery point.
+     */
+    private fun updatePickedApk(uri: Uri) {
+        if (operationRunning) return
+        operationRunning = true
+        render()
+        toast("正在安装更新…")
+        scope.launch {
+            var picked: File? = null
+            try {
+                val target = File(cacheDir, "update-${System.currentTimeMillis()}.apk")
+                picked = target
+                copyToFile(uri, target)
+                val status = runtime.updateSelf(target)
+                toast(
+                    "更新：${status.detail ?: updatePhaseLabel(status.phase)}" +
+                        "（目标版本 ${status.targetVersionCode}）",
+                )
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: RpcException) {
+                val prefix = if (failure.code.mayHaveExecuted) "更新结果未知" else "更新失败"
+                toast("$prefix：${failure.describe()}")
+            } catch (failure: Exception) {
+                toast("更新失败：${failure.describe()}")
+            } finally {
+                picked?.delete()
+                runOnUiThread {
+                    operationRunning = false
+                    render()
+                }
+            }
+        }
+    }
+
     private fun uninstallPackage(packageName: String) {
         if (operationRunning) return
         operationRunning = true
@@ -699,6 +804,92 @@ class MainActivity : Activity() {
             }
         }
     }
+
+    /**
+     * Confirms the destructive teardown: the steps the daemon will run and the packages it removes
+     * are listed before anything is sent.
+     */
+    private fun confirmTeardown() {
+        if (operationRunning) return
+        if (!runtime.daemonConnected) {
+            toast("daemon 未连接，无法卸载")
+            return
+        }
+        val steps = TeardownStep.entries.joinToString("\n") { "• ${teardownStepLabel(it)}" }
+        val managed = runtime.state.managedApps
+        val apps = if (managed.isEmpty()) "（无）" else managed.joinToString("\n") { "• $it" }
+        AlertDialog.Builder(this)
+            .setTitle("卸载 tekit")
+            .setMessage(
+                "将执行以下步骤：\n$steps\n\n托管应用：\n$apps\n\n" +
+                    "tekit 会移除自己的设置与 MDM 行，然后卸载自身。此操作不可撤销，确定继续？",
+            )
+            .setPositiveButton("卸载") { _, _ -> runTeardown() }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun runTeardown() {
+        if (operationRunning) return
+        operationRunning = true
+        teardownRunning = true
+        render()
+        toast("正在卸载")
+        scope.launch {
+            var result: TeardownResult? = null
+            try {
+                result = runtime.teardown()
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                toast("卸载失败：${failure.describe()}")
+            }
+            val finished = result
+            runOnUiThread {
+                // A run without failures removes tekit itself; keep the UI locked until it does.
+                val pendingSelfRemoval = finished != null && finished.failures.isEmpty()
+                if (!pendingSelfRemoval) {
+                    teardownRunning = false
+                    operationRunning = false
+                }
+                if (!isFinishing && !isDestroyed) {
+                    render()
+                    if (finished != null && finished.failures.isNotEmpty()) {
+                        showTeardownFailures(finished)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showTeardownFailures(result: TeardownResult) {
+        val lines = result.failures.joinToString("\n") { failure ->
+            "${teardownStepLabel(failure.step)}：${failure.error.code.name} ${failure.error.message}"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("teardown 未完成")
+            .setMessage("以下项目失败，tekit 未被卸载，可以重试：\n$lines")
+            .setPositiveButton("知道了", null)
+            .show()
+    }
+
+    private fun teardownStepLabel(step: TeardownStep): String =
+        when (step) {
+            TeardownStep.UNINSTALL_APPS -> "卸载托管应用"
+            TeardownStep.MDM_ROWS -> "删除 MDM 应用行"
+            TeardownStep.MDM_POLICY -> "移除 MDM 策略与安装白名单"
+            TeardownStep.SYSTEM -> "恢复系统设置与权限"
+            TeardownStep.UNINSTALL_SELF -> "卸载 tekit 自身"
+        }
+
+    private fun updatePhaseLabel(phase: UpdatePhase): String =
+        when (phase) {
+            UpdatePhase.IDLE -> "空闲"
+            UpdatePhase.INSTALLING -> "正在安装"
+            UpdatePhase.INSTALLED -> "已安装更新，等待 daemon 重启"
+            UpdatePhase.COMPLETE -> "更新已完成"
+            UpdatePhase.FAILED -> "更新失败"
+        }
 
     private fun copyToFile(uri: Uri, target: File) {
         val input = contentResolver.openInputStream(uri)
@@ -798,6 +989,8 @@ class MainActivity : Activity() {
 
     private companion object {
         const val REQUEST_INSTALL_APK = 1001
+        const val REQUEST_UPDATE_APK = 1002
+        const val APK_MIME = "application/vnd.android.package-archive"
         const val DENSITY_STEP = 5
         const val TRIAL_SECONDS = 10
         const val TRIAL_MILLIS = TRIAL_SECONDS * 1_000L

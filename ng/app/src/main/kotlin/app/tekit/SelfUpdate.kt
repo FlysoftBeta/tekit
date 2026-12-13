@@ -1,0 +1,363 @@
+package app.tekit
+
+import android.content.Context
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.util.Log
+import app.tekit.protocol.Endpoints
+import app.tekit.protocol.Methods
+import app.tekit.protocol.RpcException
+import app.tekit.protocol.UpdateInstallParams
+import app.tekit.protocol.UpdatePhase
+import app.tekit.protocol.UpdateStatus
+import app.tekit.protocol.describe
+import app.tekit.state.UpdateState
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.concurrent.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * The facts of one candidate self-update APK, read from the chosen file.
+ *
+ * [md5] and [size] describe exactly [file]; the daemon writes them into tekit's own catalogue row
+ * and the installer checks the streamed APK against the metadata.
+ */
+data class SelfApk(
+    val packageName: String,
+    val versionCode: Int,
+    val versionName: String,
+    val signature: String,
+    val md5: String,
+    val size: Long,
+    val file: File,
+)
+
+/** The installed `app.tekit` facts a self-update candidate must match. */
+internal data class InstalledSelf(
+    val versionCode: Int,
+    val signature: String,
+)
+
+/**
+ * The package, version and signing checks of one self-update candidate.
+ *
+ * A candidate may replace the installed App only when it is the same package, does not downgrade it
+ * and is signed with the same certificate: the daemon installs it as `app.tekit`, so a wrong APK
+ * would replace the App with another build instead of failing loudly.
+ */
+internal object SelfUpdatePolicy {
+    fun validate(candidate: SelfApk, installed: InstalledSelf) {
+        if (candidate.packageName != Endpoints.APP_PACKAGE) {
+            throw IllegalArgumentException(
+                "self update must be ${Endpoints.APP_PACKAGE}, got ${candidate.packageName}",
+            )
+        }
+        if (candidate.versionCode < installed.versionCode) {
+            throw IllegalArgumentException(
+                "self update version ${candidate.versionCode} is lower than the installed " +
+                    "${installed.versionCode}",
+            )
+        }
+        if (!candidate.signature.equals(installed.signature, ignoreCase = true)) {
+            throw IllegalArgumentException(
+                "self update signature ${candidate.signature} does not match the installed " +
+                    "${installed.signature}",
+            )
+        }
+    }
+}
+
+/**
+ * The state a persisted update settles into when the process starts or the first daemon attaches.
+ *
+ * Only the installed version proves a completed install; a lost reply does not. An `INSTALLING`
+ * record with the old version still installed settles to `FAILED` once no daemon is connected to
+ * finish it, while a live daemon keeps the record open because the install may still be running.
+ */
+internal object UpdateRecovery {
+    fun settle(
+        current: UpdateState,
+        installedVersionCode: Int,
+        daemonConnected: Boolean,
+    ): UpdateState? =
+        when (current.phase) {
+            UpdatePhase.INSTALLING -> when {
+                current.targetVersionCode > 0 &&
+                    installedVersionCode >= current.targetVersionCode ->
+                    current.copy(phase = UpdatePhase.COMPLETE, detail = null)
+                daemonConnected -> null
+                else ->
+                    current.copy(
+                        phase = UpdatePhase.FAILED,
+                        detail =
+                            "App 启动时已安装版本为 $installedVersionCode，" +
+                                "低于更新目标 ${current.targetVersionCode}",
+                    )
+            }
+            UpdatePhase.INSTALLED -> current.copy(phase = UpdatePhase.COMPLETE)
+            UpdatePhase.IDLE, UpdatePhase.COMPLETE, UpdatePhase.FAILED -> null
+        }
+}
+
+/**
+ * Self update is the App replacing its own APK through `update.install`.
+ *
+ * The App records `INSTALLING` before the binder call, so a process death caused by the package
+ * replacement still leaves a recovery point: the next start compares the target version with the
+ * installed one. A failure whose request may have executed keeps `INSTALLING` for that recovery;
+ * only a definite failure is recorded as `FAILED`.
+ *
+ * The APK travels as one read descriptor. A private cache copy is installed instead of the chosen
+ * file so the bytes that were validated are the bytes the daemon reads; the copy is removed in
+ * `finally` (a process killed by the replacement leaves it to the system cache cleanup).
+ */
+object SelfUpdate {
+    const val DEFAULT_TIMEOUT_MS = 600_000L
+
+    private const val TAG = "SelfUpdate"
+
+    /** Serializes self updates: the persisted phase and the shared cache file belong to one run. */
+    private val operationLock = Mutex()
+
+    /**
+     * Reads [file] as a candidate and validates it against the installed App.
+     *
+     * @throws IllegalArgumentException when the file is not an APK, is not `app.tekit`, has a lower
+     *   version than the installed one, or has no/different signing certificate.
+     */
+    fun inspect(context: Context, file: File): SelfApk {
+        if (!file.isFile) {
+            throw IllegalArgumentException("${file.path} is not a readable file")
+        }
+        val packageManager = context.packageManager
+        val info = archiveInfo(packageManager, file)
+            ?: throw IllegalArgumentException("cannot read an APK from ${file.path}")
+        val packageName = info.packageName
+        if (packageName.isNullOrBlank()) {
+            throw IllegalArgumentException("${file.path} has no package name")
+        }
+        val versionCode = versionCodeOf(info)
+        val signature = signatureMd5(info)
+            ?: throw IllegalArgumentException("${file.path} has no signing certificate")
+        val apk =
+            SelfApk(
+                packageName = packageName,
+                versionCode = versionCode,
+                versionName = info.versionName?.takeIf { it.isNotBlank() } ?: versionCode.toString(),
+                signature = signature,
+                md5 = md5Hex(file),
+                size = file.length(),
+                file = file,
+            )
+        SelfUpdatePolicy.validate(apk, installedSelf(context))
+        return apk
+    }
+
+    /** The installed `app.tekit` version code, or 0 when PackageManager cannot read it. */
+    fun installedVersionCode(context: Context): Int =
+        installedPackageInfo(context, Endpoints.APP_PACKAGE)?.let(::versionCodeOf) ?: 0
+
+    /**
+     * Installs [file] as the new `app.tekit`.
+     *
+     * `INSTALLING` is persisted before the daemon is called; the daemon reply moves it to
+     * `INSTALLED`. A request that may have executed keeps `INSTALLING`, and a definite failure
+     * records `FAILED` and is rethrown. The persisted record is the recovery point when the package
+     * replacement kills this process.
+     */
+    suspend fun install(
+        context: Context,
+        runtime: ProductRuntime,
+        file: File,
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+    ): UpdateStatus =
+        operationLock.withLock {
+            val apk = inspect(context, file)
+            val cached = copyToCache(context, apk)
+            try {
+                runtime.persistState { state ->
+                    state.copy(
+                        update =
+                            UpdateState(
+                                phase = UpdatePhase.INSTALLING,
+                                targetVersionCode = apk.versionCode,
+                                targetMd5 = apk.md5,
+                                startedAt = System.currentTimeMillis(),
+                            ),
+                    )
+                }
+                val status = callInstall(runtime, cached, apk, timeoutMs)
+                persistInstalled(runtime)
+                status
+            } finally {
+                cached.delete()
+            }
+        }
+
+    private suspend fun callInstall(
+        runtime: ProductRuntime,
+        file: File,
+        apk: SelfApk,
+        timeoutMs: Long,
+    ): UpdateStatus {
+        val descriptor =
+            try {
+                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            } catch (failure: Exception) {
+                markFailed(runtime, "无法打开更新文件：${failure.describe()}")
+                throw failure
+            }
+        return try {
+            runtime.daemonClient.callWithFile(
+                Methods.UpdateInstall,
+                UpdateInstallParams(
+                    packageName = apk.packageName,
+                    versionCode = apk.versionCode,
+                    versionName = apk.versionName,
+                    signature = apk.signature,
+                    md5 = apk.md5,
+                    size = apk.size,
+                    timeoutMs = timeoutMs,
+                ),
+                descriptor,
+                installRpcTimeout(timeoutMs),
+            )
+        } catch (failure: RpcException) {
+            if (!failure.code.mayHaveExecuted) {
+                markFailed(runtime, failure.describe())
+            }
+            throw failure
+        } catch (failure: CancellationException) {
+            // The daemon may still be installing; INSTALLING is settled from the installed version.
+            throw failure
+        } catch (failure: Exception) {
+            markFailed(runtime, failure.describe())
+            throw failure
+        }
+    }
+
+    private fun persistInstalled(runtime: ProductRuntime) {
+        try {
+            runtime.persistState { state ->
+                state.copy(
+                    update = state.update.copy(phase = UpdatePhase.INSTALLED, detail = null),
+                )
+            }
+        } catch (failure: RuntimeException) {
+            // The daemon already reported success; the open INSTALLING record settles by version.
+            Log.w(TAG, "could not persist the installed update state: ${failure.describe()}")
+        }
+    }
+
+    private fun markFailed(runtime: ProductRuntime, detail: String) {
+        try {
+            runtime.persistState { state ->
+                state.copy(
+                    update = state.update.copy(phase = UpdatePhase.FAILED, detail = detail),
+                )
+            }
+        } catch (failure: RuntimeException) {
+            Log.e(TAG, "could not persist the failed update state: ${failure.describe()}", failure)
+        }
+    }
+
+    private fun installedSelf(context: Context): InstalledSelf {
+        val info = installedPackageInfo(context, Endpoints.APP_PACKAGE)
+            ?: throw IllegalStateException("cannot read the installed ${Endpoints.APP_PACKAGE}")
+        return InstalledSelf(
+            versionCode = versionCodeOf(info),
+            signature =
+                signatureMd5(info)
+                    ?: throw IllegalStateException(
+                        "the installed ${Endpoints.APP_PACKAGE} has no signing certificate",
+                    ),
+        )
+    }
+
+    private fun copyToCache(context: Context, apk: SelfApk): File {
+        val directory = File(context.cacheDir, "self-update")
+        if (!directory.isDirectory && !directory.mkdirs()) {
+            throw IOException("cannot create the self-update cache $directory")
+        }
+        val target = File(directory, "${apk.md5}.apk")
+        try {
+            apk.file.inputStream().use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            }
+        } catch (failure: IOException) {
+            target.delete()
+            throw failure
+        }
+        if (target.length() != apk.size || md5Hex(target) != apk.md5) {
+            target.delete()
+            throw IllegalArgumentException("${apk.file.path} changed while it was copied")
+        }
+        return target
+    }
+
+    private fun versionCodeOf(info: PackageInfo): Int =
+        info.longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+
+    @Suppress("DEPRECATION")
+    private fun archiveInfo(packageManager: PackageManager, file: File): PackageInfo? {
+        // API 28 collects archive signatures only through GET_SIGNATURES; 33+ takes a long flags
+        // argument. Both flags are needed so the signer is available on every supported OS.
+        val flags = PackageManager.GET_SIGNATURES or PackageManager.GET_SIGNING_CERTIFICATES
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.getPackageArchiveInfo(
+                file.path,
+                PackageManager.PackageInfoFlags.of(flags.toLong()),
+            )
+        } else {
+            packageManager.getPackageArchiveInfo(file.path, flags)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun installedPackageInfo(context: Context, packageName: String): PackageInfo? {
+        val flags = PackageManager.GET_SIGNATURES or PackageManager.GET_SIGNING_CERTIFICATES
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.PackageInfoFlags.of(flags.toLong()),
+                )
+            } else {
+                context.packageManager.getPackageInfo(packageName, flags)
+            }
+        } catch (failure: PackageManager.NameNotFoundException) {
+            null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun signatureMd5(info: PackageInfo): String? {
+        val signer = info.signingInfo?.apkContentsSigners?.firstOrNull()
+            ?: info.signingInfo?.signingCertificateHistory?.firstOrNull()
+            ?: info.signatures?.firstOrNull()
+        return signer?.let { md5Hex(it.toByteArray()) }
+    }
+
+    private fun md5Hex(file: File): String {
+        val digest = MessageDigest.getInstance("MD5")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().toHex()
+    }
+
+    private fun md5Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("MD5").digest(bytes).toHex()
+
+    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it.toInt() and 0xff) }
+}

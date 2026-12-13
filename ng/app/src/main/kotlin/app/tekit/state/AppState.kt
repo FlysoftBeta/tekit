@@ -96,4 +96,6 @@ data class UpdateState(
     val targetVersionCode: Int = 0,
     val targetMd5: String = "",
     val startedAt: Long = 0,
+    /** Why a settled update did not complete; null while a run is open or after success. */
+    val detail: String? = null,
 )

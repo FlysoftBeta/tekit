@@ -14,6 +14,11 @@ import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.TeardownParams
+import app.tekit.protocol.TeardownResult
+import app.tekit.protocol.TeardownStep
+import app.tekit.protocol.UpdatePhase
+import app.tekit.protocol.UpdateStatus
 import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
@@ -51,6 +56,8 @@ class ProductRuntime(
         val statusText: String,
         val lastError: String?,
         val lastInstallMessage: String? = null,
+        val lastUpdateMessage: String? = null,
+        val lastTeardownMessage: String? = null,
     )
 
     fun interface Listener {
@@ -63,6 +70,7 @@ class ProductRuntime(
     private val daemonListener = DaemonRegistry.Listener { daemon -> onDaemonChanged(daemon) }
     private var handshakeJob: Job? = null
     private var started = false
+    private var updateRecoveryAtAttach = false
 
     @Volatile
     var snapshot: Snapshot = Snapshot(
@@ -81,6 +89,8 @@ class ProductRuntime(
     val daemonStatus: DaemonStatus? get() = snapshot.daemonStatus
     val lastError: String? get() = snapshot.lastError
     val lastInstallMessage: String? get() = snapshot.lastInstallMessage
+    val lastUpdateMessage: String? get() = snapshot.lastUpdateMessage
+    val lastTeardownMessage: String? get() = snapshot.lastTeardownMessage
 
     fun start() {
         if (started) return
@@ -100,6 +110,7 @@ class ProductRuntime(
             statusText = STATUS_DISCONNECTED,
             lastError = loadError,
         )
+        recoverUpdate()
         DaemonRegistry.addListener(daemonListener)
     }
 
@@ -115,13 +126,24 @@ class ProductRuntime(
     /** Persists a change, publishes it and pushes the derived policy to a live daemon. Blocking I/O. */
     fun updateState(block: (AppState) -> AppState) {
         val next = try {
-            store.update(block)
+            persistState(block)
         } catch (failure: RuntimeException) {
             reportError("保存状态失败：${failure.describe()}")
             return
         }
-        publish(snapshot.copy(state = next))
         pushPolicy(next.config.toDevicePolicy())
+    }
+
+    /**
+     * Persists a state change and publishes it, throwing when the store write fails.
+     *
+     * A caller that must not continue without the record (a self update) uses this instead of
+     * [updateState], which only reports the failure. Blocking I/O.
+     */
+    internal fun persistState(block: (AppState) -> AppState): AppState {
+        val next = store.update(block)
+        publish(snapshot.copy(state = next))
+        return next
     }
 
     /**
@@ -335,6 +357,87 @@ class ProductRuntime(
         }
     }
 
+    /**
+     * Replaces the App with [file] through `update.install`. The caller waits; the result is
+     * published as [Snapshot.lastUpdateMessage] and a failure is rethrown for the UI.
+     *
+     * The persisted `update` record is written by [SelfUpdate] before the daemon call, so a process
+     * death caused by the package replacement is recovered on the next start.
+     */
+    suspend fun updateSelf(file: File): UpdateStatus {
+        requireDaemon()
+        setUpdateMessage("正在安装更新…")
+        return try {
+            val status = SelfUpdate.install(appContext, this, file)
+            setUpdateMessage(updateStatusMessage(status))
+            status
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: RpcException) {
+            // An executed request keeps INSTALLING; the message must not claim it definitely failed.
+            val prefix = if (failure.code.mayHaveExecuted) "更新结果未知" else "更新失败"
+            setUpdateMessage("$prefix：${failure.describe()}")
+            throw failure
+        } catch (failure: Exception) {
+            setUpdateMessage("更新失败：${failure.describe()}")
+            throw failure
+        }
+    }
+
+    /**
+     * Runs every teardown step and returns the daemon's failure list.
+     *
+     * The daemon removes tekit itself after a successful reply, so the caller must tell the user
+     * that tekit is being removed *before* calling this; the process may die afterwards.
+     */
+    suspend fun teardown(): TeardownResult {
+        requireDaemon()
+        setTeardownMessage("正在卸载…")
+        return try {
+            val result = daemonCall(Methods.Teardown, TeardownRequest.params(snapshot.state))
+            setTeardownMessage(teardownMessage(result))
+            result
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            setTeardownMessage("卸载失败：${failure.describe()}")
+            throw failure
+        }
+    }
+
+    /**
+     * Settles an update record left open by a previous process: only the installed version may
+     * prove success, and a definite failure is recorded with a reason. Runs on start and on the
+     * first daemon attach.
+     */
+    private fun recoverUpdate() {
+        val settled =
+            try {
+                UpdateRecovery.settle(
+                    current = snapshot.state.update,
+                    installedVersionCode = SelfUpdate.installedVersionCode(appContext),
+                    daemonConnected = DaemonRegistry.isConnected(),
+                )
+            } catch (failure: RuntimeException) {
+                reportError("读取更新状态失败：${failure.describe()}")
+                return
+            } ?: return
+        val persisted =
+            try {
+                persistState { state -> state.copy(update = settled) }
+            } catch (failure: RuntimeException) {
+                reportError("保存更新状态失败：${failure.describe()}")
+                return
+            }
+        when (persisted.update.phase) {
+            UpdatePhase.COMPLETE ->
+                setUpdateMessage("更新已完成（版本 ${persisted.update.targetVersionCode}）")
+            UpdatePhase.FAILED ->
+                setUpdateMessage("更新失败：${persisted.update.detail ?: "更新未生效"}")
+            else -> Unit
+        }
+    }
+
     private fun onDaemonChanged(daemon: IDaemonService?) {
         handshakeJob?.cancel()
         handshakeJob = null
@@ -350,6 +453,10 @@ class ProductRuntime(
                 ),
             )
             return
+        }
+        if (!updateRecoveryAtAttach) {
+            updateRecoveryAtAttach = true
+            scope.launch { recoverUpdate() }
         }
         publish(
             snapshot.copy(
@@ -477,6 +584,35 @@ class ProductRuntime(
         publish(snapshot.copy(lastInstallMessage = message))
     }
 
+    private fun setUpdateMessage(message: String) {
+        publish(snapshot.copy(lastUpdateMessage = message))
+    }
+
+    private fun setTeardownMessage(message: String) {
+        publish(snapshot.copy(lastTeardownMessage = message))
+    }
+
+    private fun updateStatusMessage(status: UpdateStatus): String {
+        val phase =
+            when (status.phase) {
+                UpdatePhase.IDLE -> "更新空闲"
+                UpdatePhase.INSTALLING -> "正在安装更新（目标版本 ${status.targetVersionCode}）"
+                UpdatePhase.INSTALLED ->
+                    "已安装更新（目标版本 ${status.targetVersionCode}），等待 daemon 重启"
+                UpdatePhase.COMPLETE -> "更新已完成（版本 ${status.targetVersionCode}）"
+                UpdatePhase.FAILED -> "更新失败（目标版本 ${status.targetVersionCode}）"
+            }
+        val detail = status.detail?.takeIf { it.isNotBlank() }
+        return if (detail == null) phase else "$phase：$detail"
+    }
+
+    private fun teardownMessage(result: TeardownResult): String =
+        if (result.failures.isEmpty()) {
+            "卸载请求已完成，tekit 即将被卸载"
+        } else {
+            "卸载未完成，${result.failures.size} 项失败；tekit 未被卸载"
+        }
+
     private fun reportError(message: String) {
         publish(snapshot.copy(lastError = message))
     }
@@ -507,3 +643,18 @@ class ProductRuntime(
 
 private fun ErrorCode.isAttachRace(): Boolean =
     this == ErrorCode.PERMISSION_DENIED || this == ErrorCode.UNAVAILABLE
+
+/**
+ * The teardown request the App sends: every step, the managed packages and the full MDM scope.
+ *
+ * `mdmPackages` is the union of the MDM scope and the managed packages so a row left by an earlier
+ * install is removed too; duplicates collapse because the daemon deletes one row per package.
+ */
+internal object TeardownRequest {
+    fun params(state: AppState): TeardownParams =
+        TeardownParams(
+            steps = TeardownStep.entries,
+            managedApps = state.managedApps,
+            mdmPackages = (state.mdmScope + state.managedApps).distinct(),
+        )
+}
