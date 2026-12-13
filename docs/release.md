@@ -84,7 +84,7 @@ A version change is its own commit, separate from code changes:
   `docs/bootstrap.md` and `boot/README.md`.
 
 Current values: `versionCode 100`, `versionName 2.0.0`; archive
-`tekit-2.0.0-100.tar.zst`. Build again after the bump, then commit, then push to `origin main`
+`tekit-2.0.0-100.tar.zst`. Build again after the bump, then commit, then push to `origin v2`
 before creating a release.
 
 ## GitHub
@@ -93,8 +93,8 @@ Repository `FlysoftBeta/tekit`, target `main`. GitHub carries the whole archive 
 `SHA256SUMS`.
 
 ```powershell
-git push origin main
-gh release create tekit-2.0.0 -R FlysoftBeta/tekit --target main `
+git push origin v2
+gh release create tekit-2.0.0 -R FlysoftBeta/tekit --target v2 `
   --title "tekit 2.0.0" --notes "tekit 2.0.0 (versionCode 100)" `
   develop/release/out/tekit-2.0.0-100.tar.zst develop/release/out/SHA256SUMS
 ```
