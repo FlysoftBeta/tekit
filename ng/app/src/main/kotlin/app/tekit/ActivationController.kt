@@ -48,6 +48,9 @@ object ActivationController {
 
     fun isAccessibilityConnected(): Boolean = EngineerModeActivationService.isConnected()
 
+    /** Whether one activation run is in progress; the status screen disables its button while so. */
+    fun isRunning(): Boolean = inProgress
+
     /**
      * Starts activation for a user action. With [interactive] false a missing accessibility service
      * only produces a message instead of opening the system settings.
@@ -64,6 +67,7 @@ object ActivationController {
                 runActivation(activity, interactive)
             } finally {
                 inProgress = false
+                notifyListeners()
             }
         }
     }
@@ -155,6 +159,10 @@ object ActivationController {
 
     private fun setMessage(value: String) {
         lastMessage = value
+        notifyListeners()
+    }
+
+    private fun notifyListeners() {
         listeners.forEach { listener ->
             try {
                 listener.onActivationChanged()

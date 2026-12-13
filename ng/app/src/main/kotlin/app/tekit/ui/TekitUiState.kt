@@ -1,0 +1,365 @@
+package app.tekit.ui
+
+import android.content.Context
+import android.net.Uri
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import app.tekit.DensityPercent
+import app.tekit.ProductRuntime
+import app.tekit.protocol.RpcException
+import app.tekit.protocol.TeardownResult
+import app.tekit.protocol.describe
+import app.tekit.state.AppConfig
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** One open density trial: the applied dpi and what the daemon restores on cancel. */
+internal data class DensityTrial(
+    val targetDensity: Int,
+    val percent: Int,
+    val previousDensity: Int,
+)
+
+/**
+ * The Compose-side owner of transient screen state and of every user action.
+ *
+ * The product state itself stays in [ProductRuntime]; this class only tracks what is local to a
+ * running UI: the operation lock, the density baseline/trial and the last teardown failure list.
+ * All blocking runtime calls run on [Dispatchers.IO], while published state writes stay on the
+ * Main-dispatcher [scope].
+ */
+@Stable
+internal class TekitUiState(
+    private val runtime: ProductRuntime,
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val snackbar: SnackbarHostState,
+) {
+    var busy by mutableStateOf(false)
+        private set
+
+    var densityPercent by mutableStateOf<Int?>(null)
+        private set
+
+    var densityBaseline by mutableStateOf<Int?>(null)
+        private set
+
+    var densityUnavailable by mutableStateOf(false)
+        private set
+
+    var densityLoading by mutableStateOf(false)
+        private set
+
+    var trial by mutableStateOf<DensityTrial?>(null)
+        private set
+
+    var teardownFailures by mutableStateOf<TeardownResult?>(null)
+        private set
+
+    fun onDaemonConnectionChanged(connected: Boolean) {
+        if (!connected) {
+            densityBaseline = null
+            densityPercent = null
+            densityUnavailable = false
+            densityLoading = false
+            // The daemon restores its own trial when it exits; there is nobody to confirm it to.
+            trial = null
+        } else if (densityBaseline == null && !densityLoading) {
+            loadDensityBaseline()
+        }
+    }
+
+    fun refresh() {
+        runtime.refresh()
+    }
+
+    fun repairPermissions() {
+        if (!runtime.repairPermissions()) {
+            showMessage("daemon 未连接")
+        }
+    }
+
+    fun stopVpn() {
+        runtime.stopVpn()
+    }
+
+    fun reloadVpn() {
+        runtime.reloadVpn()
+    }
+
+    fun adjustDensity(delta: Int) {
+        if (busy || trial != null) return
+        val current = densityPercent ?: return
+        densityPercent = DensityPercent.clamp(current + delta)
+    }
+
+    fun applyDensity() {
+        if (busy || trial != null || !runtime.daemonConnected) return
+        busy = true
+        scope.launch {
+            var error: String? = null
+            var next: DensityTrial? = null
+            var measured: Int? = null
+            try {
+                val baseline = withContext(Dispatchers.IO) { runtime.displayBaseline() }
+                measured = baseline
+                if (baseline == null) {
+                    error = runtime.lastError ?: ProductRuntime.NEEDS_DAEMON
+                } else {
+                    val percent = densityPercent ?: DensityPercent.percentOf(
+                        baseline,
+                        context.resources.displayMetrics.densityDpi,
+                    )
+                    val target = DensityPercent.targetDensity(baseline, percent)
+                    val previous = withContext(Dispatchers.IO) { runtime.displayTry(target) }
+                    next = DensityTrial(target, percent, previous)
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                error = failure.message ?: "调整显示密度失败"
+            } finally {
+                busy = false
+            }
+            if (measured != null) {
+                densityBaseline = measured
+                densityUnavailable = false
+            } else {
+                densityUnavailable = true
+            }
+            if (next != null) {
+                densityPercent = next.percent
+                trial = next
+            }
+            error?.let(::showMessage)
+        }
+    }
+
+    fun confirmTrial(trial: DensityTrial) {
+        if (this.trial !== trial) return
+        this.trial = null
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { runtime.displayConfirm() }
+                densityPercent = trial.percent
+                showMessage("显示密度已确认")
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                restoreDensity(trial.previousDensity)
+                showMessage(failure.message ?: "确认显示密度失败")
+            }
+        }
+    }
+
+    fun cancelTrial(trial: DensityTrial) {
+        if (this.trial !== trial) return
+        this.trial = null
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { runtime.displayCancel() }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                showMessage(failure.message ?: "取消显示密度调整失败")
+            } finally {
+                restoreDensity(trial.previousDensity)
+            }
+        }
+    }
+
+    /** Called when the activity is destroyed with a trial still open. */
+    fun cancelTrialOnExit() {
+        if (trial == null) return
+        trial = null
+        runtime.cancelDisplayTrial()
+    }
+
+    fun updateConfig(block: (AppConfig) -> AppConfig) {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { runtime.updateConfig(block) }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                showMessage(failure.message ?: "保存配置失败")
+            }
+        }
+    }
+
+    fun installApk(uri: Uri) {
+        if (busy) return
+        if (!runtime.daemonConnected) {
+            showMessage(ProductRuntime.NEEDS_DAEMON)
+            return
+        }
+        busy = true
+        scope.launch {
+            var picked: File? = null
+            try {
+                picked = withContext(Dispatchers.IO) { copyPickedApk(uri, "picked") }
+                val row = withContext(Dispatchers.IO) { runtime.installApk(picked) }
+                showMessage("已安装 ${row.name}（${row.packageName}）")
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                showMessage("安装失败：${failure.describe()}")
+            } finally {
+                picked?.delete()
+                busy = false
+            }
+        }
+    }
+
+    fun uninstall(packageName: String) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { runtime.uninstall(packageName) }
+                showMessage("已卸载 $packageName")
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                showMessage("卸载失败：${failure.describe()}")
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun updateApk(uri: Uri) {
+        if (busy) return
+        if (!runtime.daemonConnected) {
+            showMessage(ProductRuntime.NEEDS_DAEMON)
+            return
+        }
+        busy = true
+        scope.launch {
+            var picked: File? = null
+            try {
+                picked = withContext(Dispatchers.IO) { copyPickedApk(uri, "update") }
+                val status = withContext(Dispatchers.IO) { runtime.updateSelf(picked) }
+                showMessage(updateResultLabel(status))
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: RpcException) {
+                // An executed request keeps INSTALLING; the message must not claim it definitely failed.
+                val prefix = if (failure.code.mayHaveExecuted) "更新结果未知" else "更新失败"
+                showMessage("$prefix：${failure.describe()}")
+            } catch (failure: Exception) {
+                showMessage("更新失败：${failure.describe()}")
+            } finally {
+                picked?.delete()
+                busy = false
+            }
+        }
+    }
+
+    fun stopDaemon() {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { runtime.stopDaemon() }
+                showMessage("daemon 已停止")
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                showMessage(failure.message ?: "停止 daemon 失败")
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun teardown() {
+        if (busy) return
+        if (!runtime.daemonConnected) {
+            showMessage("daemon 未连接，无法卸载")
+            return
+        }
+        busy = true
+        scope.launch {
+            var result: TeardownResult? = null
+            try {
+                result = withContext(Dispatchers.IO) { runtime.teardown() }
+                if (result.failures.isEmpty()) {
+                    // A successful teardown removes tekit itself; keep the UI locked until it does.
+                    showMessage("正在卸载 tekit…")
+                } else {
+                    teardownFailures = result
+                    busy = false
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                showMessage("卸载失败：${failure.describe()}")
+                busy = false
+            }
+        }
+    }
+
+    fun dismissTeardownFailures() {
+        teardownFailures = null
+    }
+
+    private fun restoreDensity(previous: Int) {
+        densityBaseline?.let { baseline ->
+            densityPercent = DensityPercent.percentOf(baseline, previous)
+        }
+    }
+
+    private fun loadDensityBaseline() {
+        densityLoading = true
+        scope.launch {
+            val baseline = try {
+                withContext(Dispatchers.IO) { runtime.displayBaseline() }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                null
+            }
+            densityLoading = false
+            if (baseline == null) {
+                densityUnavailable = true
+            } else {
+                densityBaseline = baseline
+                densityUnavailable = false
+                if (densityPercent == null) {
+                    densityPercent = DensityPercent.percentOf(
+                        baseline,
+                        context.resources.displayMetrics.densityDpi,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun copyPickedApk(uri: Uri, prefix: String): File {
+        val target = File(context.cacheDir, "$prefix-${System.currentTimeMillis()}.apk")
+        try {
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw IOException("无法打开 $uri")
+            input.use { source ->
+                target.outputStream().use { output -> source.copyTo(output) }
+            }
+        } catch (failure: Exception) {
+            target.delete()
+            throw failure
+        }
+        return target
+    }
+
+    private fun showMessage(message: String) {
+        scope.launch { snackbar.showSnackbar(message) }
+    }
+}

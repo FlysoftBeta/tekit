@@ -98,6 +98,11 @@ class ProductRuntime(
     )
         private set
 
+    private val mutableSnapshot = MutableStateFlow(snapshot)
+
+    /** The published [Snapshot] as a flow; Compose collects this and the listener API stays as is. */
+    val snapshotFlow: StateFlow<Snapshot> = mutableSnapshot.asStateFlow()
+
     val state: AppState get() = snapshot.state
     val currentState: AppState get() = snapshot.state
     val daemonConnected: Boolean get() = snapshot.daemonConnected
@@ -133,6 +138,7 @@ class ProductRuntime(
             statusText = STATUS_DISCONNECTED,
             lastError = loadError,
         )
+        mutableSnapshot.value = snapshot
         publishVpnConfig(loaded)
         recoverUpdate()
         DaemonRegistry.addListener(daemonListener)
@@ -751,6 +757,7 @@ class ProductRuntime(
 
     private fun publish(next: Snapshot) {
         snapshot = next
+        mutableSnapshot.value = next
         publishVpnConfig(next.state)
         listeners.forEach { listener ->
             try {
