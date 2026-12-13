@@ -204,7 +204,11 @@ internal class DaemonRuntime {
         // refused as "still starting".
         lifecycle.startServing()
         bridge.start()
-        Log.i(TAG, "tekit-daemon (${mode.name.lowercase()}) is serving as uid ${Process.myUid()}")
+        Log.i(
+            TAG,
+            "tekit-daemon ${DaemonVersion.name} (${DaemonVersion.code}, ${mode.name.lowercase()}) " +
+                "is serving as uid ${Process.myUid()}",
+        )
         return true
     }
 

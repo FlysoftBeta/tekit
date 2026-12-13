@@ -1,0 +1,466 @@
+# ng architecture
+
+Current design of the rewritten tekit in `ng/`: one APK, one App process, one uid-1000
+`app_process` daemon, and a shell-side bootstrap helper. Contracts are in
+[contracts.md](contracts.md); install and boot-host details are in [bootstrap.md](bootstrap.md).
+
+## Processes and roles
+
+| Role | Process / entry | UID | Started by | Owns |
+| --- | --- | --- | --- | --- |
+| App | `app.tekit`, `TekitApplication` / `MainActivity` / `AssistantActivity` / `EngineerModeActivationService` | app UID | launcher-equivalent `am start`, assistant, boot receiver, accessibility bind | `app-state.json`, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
+| `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon]` | 1000 | App's accessibility activation, or its own update/restart path | system services, OEM providers, installs, policy, display, recents/usage, log pipes, teardown |
+| `tekit-adb` | `app_process` with `--nice-name=tekit-adb`, `app.tekit.adb.BootstrapMain` | 2000 | `bootstrap/install.sh` or `tools/boot/install.js` over adb | self `APP_INFO` row via the engineering-mode shell, App install, shell-side settings |
+
+Host-side bootstrap and release tooling (`bootstrap/install.sh`, `tools/boot/install.js`,
+`tools/release/package.js`) runs on the build machine, not on the device.
+
+The App and the daemon run from the same APK: `CLASSPATH` points at the installed APK and the main
+class selects the entrypoint. `DaemonMain` accepts `boot` or `daemon`; both build the same runtime
+and run the same idempotent startup, and a missing argument means `daemon`. The App's activation
+command always sends `boot`
+([`DaemonCommand`](../app/src/main/kotlin/app/tekit/DaemonCommand.kt)); the update/restart path
+spawns `daemon`.
+
+`tekit-daemon` startup order
+([`DaemonRuntime.start`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt)):
+
+1. `setsid`, `Looper.prepareMainLooper`, set the process name (in `DaemonMain`).
+2. Bind the abstract-socket instance lock. If another instance holds it, exit 0.
+3. Best-effort `CgroupDetach` into a sibling group named `tekit-daemon`; failure only means the
+   daemon keeps the launcher's lifetime.
+4. `ActivityThread.systemMain().getSystemContext()`; failure is fatal.
+5. Build the provider, settings, catalogue, helper-policy, AppOps, display, task and login
+   primitives, register handlers, start the bridge attach loop and enter `SERVING`.
+6. On every App attach, `BootCoordinator` asserts the self MDM row and the install whitelist,
+   requests the OEM catalogue refresh, and measures the display baseline once per process.
+7. The `EnsureEngine` (owned for the daemon instance) starts on the first attach and applies the
+   default policy until the App pushes `system.policy`.
+
+The daemon has no boot service and no root. There is no `tekrootd`, `tekfiled`,
+`mdmstored`/`mdmserviced`, `cmd_skt`, static C binary or setuid entry, and no
+`/data/local/tmp/tekit` deployment directory with `deploy.json`, `token`, `update.json` or
+`staging/current/previous/incoming`.
+
+`tekit-adb` reads the pushed APK metadata with the shell `PackageManager`, drives the vendor
+engineering mode to write tekit's self `APP_INFO` row as uid 1000, then installs the App with a
+shell-owned PackageInstaller session, writes the install whitelist, allows `android:activate_vpn`,
+enables the accessibility service and starts the App. It never opens the OEM provider itself and
+never starts the daemon. See [bootstrap.md](bootstrap.md).
+
+## Module graph
+
+`settings.gradle.kts` includes:
+
+```text
+app -> protocol, bridge, activation, adb, daemon, vpn, proxy
+daemon -> protocol, bridge, hidden-api (compileOnly)
+adb -> activation, protocol, hidden-api (compileOnly)
+vpn -> rewriter (api), proxy, protocol
+rewriter -> okhttp (api), protocol
+```
+
+| Module | Package | Responsibility |
+| --- | --- | --- |
+| [`protocol`](../protocol/build.gradle.kts) | `app.tekit.protocol` | Pure JVM: `Endpoints`, `Methods`, strict DTOs, frames, error vocabulary, handler dispatch |
+| [`hidden-api`](../hidden-api/build.gradle.kts) | `android.*` | Compile-only stubs of `ServiceManager`, `IActivityManager`, `IActivityTaskManager`, `IContentProvider`, package installer/manager interfaces, `IWindowManager`, `UiAutomation`, `SystemProperties` |
+| [`bridge`](../bridge/build.gradle.kts) | `app.tekit.bridge` | The two AIDL interfaces |
+| [`activation`](../activation/build.gradle.kts) | `app.tekit.activation` | Pure-Kotlin UI tree model, `EngineerModeAutomator`, `EngineerModeSession` and the accessibility/`UiAutomation` adapters |
+| [`daemon`](../daemon/build.gradle.kts) | `app.tekit.daemon` | Runtime, lifecycle, bridge, system primitives, MDM catalogue, Ensure, install, update, teardown, log pipes |
+| [`adb`](../adb/build.gradle.kts) | `app.tekit.adb` | `BootstrapMain`, APK metadata, self-row command, shell-owned installer/settings/AppOps, `am` runner |
+| [`app`](../app/build.gradle.kts) | `app.tekit` | Compose UI, product runtime, state, daemon client, activation controller, bridge provider, dock, logs |
+| [`vpn`](../vpn/build.gradle.kts) | `app.tekit.vpn` | `VpnService`, TUN, controller state, mihomo profile/config store, connection owners, local-admin window |
+| [`rewriter`](../rewriter/build.gradle.kts) | `app.tekit.rewriter` | CONNECT/transparent HTTP rewriter, TLS certificate selection, rules and hiding rewrite |
+| [`proxy`](../proxy/build.gradle.kts) | `app.tekit.mihomo` + Go | Vendored mihomo kernel built into `libmihomo.so`; JNI Kotlin facade |
+| [`okhttp`](../okhttp/build.gradle.kts) | OkHttp 5.5.1 fork | Vendored OkHttp without the certificate blocklist; used by the rewriter. Library, not a product layer |
+| [`bootstrap`](../bootstrap/README.md), [`tools`](../tools) | host | `install.sh`, `tools/boot/install.js`, `tools/release/package.js` |
+
+## App ↔ daemon bridge
+
+The daemon reaches the App; the App never binds it. The App exports a ContentProvider with
+authority `app.tekit.bridge` ([`BridgeProvider`](../app/src/main/kotlin/app/tekit/BridgeProvider.kt)).
+Only uid 1000 may call its `attach` method. The daemon opens the provider through
+`IActivityManager.getContentProviderExternal`, sends its `IDaemonService` binder, pid, uid and
+protocol version, and receives the two package binders plus the App APK metadata. The App keeps the
+daemon binder in [`DaemonRegistry`](../app/src/main/kotlin/app/tekit/DaemonRegistry.kt), links
+death on both sides, and discards a daemon that is gone.
+
+Only the attached App uid may call the daemon. Every reply is a JSON frame on the one-shot
+callback; the method table, attach keys and frame shapes are frozen in [contracts.md](contracts.md).
+Every call is `oneway`; work runs in the daemon's IO coroutine scope, not on the binder thread. The
+only synchronous AIDL transaction is `openTaskSnapshot`.
+
+FD rules: the App owns a descriptor until the call, then closes it; the daemon closes its received
+descriptor after the handler and before the reply; handlers that read an upload use a duplicate, so
+each descriptor has exactly one close on each side. A log stream sink transfers ownership to the
+stream once accepted.
+
+## Instance lock and lifecycle
+
+The single-instance lock is the abstract socket `app.tekit.daemon`
+([`DaemonLock`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonLock.kt)). A connection with no
+byte is a probe; `0x41` asks the daemon to attach to the App; `0x59` asks it to yield. Only uid 1000
+may yield, and only uid 1000 or the attached App uid may request an attach. `DaemonLock.acquire`
+distinguishes "another instance holds it" (probe answers) from a real bind failure, which the
+runtime treats as fatal.
+
+[`Lifecycle`](../daemon/src/main/kotlin/app/tekit/daemon/Lifecycle.kt) owns the only
+`DaemonState` transition: `STARTING -> SERVING <-> EXCLUSIVE(op) -> STOPPING`. A mutating method
+takes the instance for up to 5 s and is refused with `UNAVAILABLE` while another exclusive runs or
+the instance is starting/stopping. `system.stop` moves to `STOPPING` immediately and exits after a
+500 ms reply grace; a successful teardown schedules its self-uninstall and shutdown 1 s after the
+reply; a failed `system.restart` keeps the old instance serving. Exit hooks are bounded at 10 s
+each and are the only cleanup point (bridge, Ensure, display trial).
+
+`system.restart` starts a new `app_process` from the installed APK after closing the lock and waits
+up to 3 s (50 ms poll) for the child to own the instance lock before this instance exits. If the
+child dies or does not take the lock, the old instance re-acquires it and reports the failure. The
+App detects a stale daemon from `system.hello`'s `daemonVersionCode` and restarts it at most once.
+
+## App state and daemon statelessness
+
+`app-state.json` version 2 is the App-owned product state record
+([`AppState`](../app/src/main/kotlin/app/tekit/state/AppState.kt),
+[`AppStateCodec`](../app/src/main/kotlin/app/tekit/state/AppStateCodec.kt),
+[`AppStateStore`](../app/src/main/kotlin/app/tekit/state/AppStateStore.kt)). It lives in
+device-protected `files/app-state.json`, because the daemon and the VPN must work before the first
+unlock. Only the main App process writes it: `TekitApplication` returns early for any other process
+name, otherwise constructs one `ProductRuntime` with one store. Writes are `tmp -> fsync -> atomic
+rename` under a store lock; the runtime publishes an immutable `Snapshot` after each write.
+
+The schema and its version-1 upgrade are in [contracts.md](contracts.md#state-file-app-statejson-version-2).
+The App also owns the log items in credential-encrypted `files/logs/`, the mihomo home in
+device-protected `files/mihomo/`, and the dock history in credential-encrypted storage.
+
+The daemon persists no file of its own. It keeps only in-memory state: the attached `AppSession`
+with the `IPackageManager`/`IPackageInstaller` binders, the last `DevicePolicy`, the
+`selfRegistered`/`cgroupDetached`/`displayBaseline` flags, the display trial timer, open log
+streams and the restart schedule. A daemon restart loses all of it; the App re-attaches, pushes
+policy and reconciles.
+
+## Startup and activation
+
+`TekitApplication.onCreate` loads the state off the main thread, adopts `vpnWanted`, registers the
+daemon listener, settles an interrupted update and opens log storage after the first unlock. The
+[`BootReceiver`](../app/src/main/kotlin/app/tekit/BootReceiver.kt) starts the process after
+`BOOT_COMPLETED` and re-arms the idempotent startup tracks. `UnlockState` gates both background
+tracks on the first `ACTION_USER_UNLOCKED`.
+
+[`StartupCoordinator`](../app/src/main/kotlin/app/tekit/StartupCoordinator.kt) watches the VPN every
+5 s after unlock and starts it when the user wants it, consent is held and the profile is valid; a
+failed start backs off up to 60 s. A user stop or a system revocation clears `vpnWanted`, so the
+watch does not undo it.
+
+Daemon activation ([`ActivationController`](../app/src/main/kotlin/app/tekit/ActivationController.kt),
+[`EngineerModeActivationService`](../app/src/main/kotlin/app/tekit/EngineerModeActivationService.kt)):
+
+1. Probe the instance lock. A running daemon is asked to attach and the App waits up to 5 s for
+   `DaemonRegistry`; no accessibility window is opened.
+2. With no daemon, the accessibility service covers the screen with a white overlay, opens
+   `com.sprd.engineermode/.EngineerModeActivity`, and drives `DEBUG&LOG -> Adb shell`.
+3. It enters `CLASSPATH='<sourceDir>' /system/bin/app_process /system/bin
+   --nice-name=tekit-daemon app.tekit.daemon.DaemonMain boot`, presses START, then Home.
+4. A daemon attach while the bridge runs is the success signal. Ten taps on the overlay and the
+   system's interrupt path are the manual escape. The run times out after 60 s.
+5. After the handshake, the App removes the vendor engineering-mode task from recents.
+
+The App starts activation on `MainActivity.onResume` when `autoActivation` is on, the daemon is not
+connected and the accessibility service is connected; the same request is made at boot and when the
+service connects.
+
+## Install, uninstall, self update, teardown
+
+### Managed APK install
+
+[`ManagedApps.install`](../app/src/main/kotlin/app/tekit/ManagedApps.kt) reads the chosen APK with
+the App's `PackageManager`, validates that it is not `app.tekit`, has a positive version and a
+signing certificate, builds an `MdmRow` (`appId=0`, label as name, empty download URL, type 0,
+rating 0), and copies the bytes to `cache/install/<md5>.apk`. Before the call it persists the
+package into `mdmScope`, writes an `InstallClaim` and adds the package to `PendingInstalls`; the
+VPN snapshot is refreshed so the rewriter hides it.
+
+`mdm.install` carries the row and 1–8 read descriptors. The daemon validates the request, writes
+the `APP_INFO` row first, adds the package to the install whitelist, requests the OEM refresh and
+waits 2 s, then runs one PackageInstaller session owned by uid 1000 with installer
+`com.android.packageinstaller`: `base.apk`, `splitN.apk`, `fsync`, commit, wait for the local
+`IIntentSender` result, and confirm that PackageManager reports at least the target version. If the
+installed version differs, the row is rewritten to the installed version; the signature, md5 and
+size stay those of the requested APK. The App's RPC deadline is the daemon timeout (300 s default)
+plus 30 s.
+
+On success the App adds the package to `managedApps` and drops the claim and pending entry. A
+definite failure drops the claim but keeps `mdmScope`; a failure whose request may have executed
+keeps the claim for reconcile.
+
+`mdm.uninstall` removes the package first and its row second; an already absent package is success.
+The App then removes it from `managedApps`, `mdmScope` and `installClaims`. `app.tekit` is rejected
+here: self removal belongs to self update and teardown.
+
+### Self update
+
+[`SelfUpdate`](../app/src/main/kotlin/app/tekit/SelfUpdate.kt) accepts only `app.tekit`, requires a
+version not lower than the installed one and the same signing certificate, copies the APK to
+`cache/self-update/<md5>.apk`, persists `update = INSTALLING`, and sends `update.install` with one
+read descriptor (600 s daemon timeout). The daemon writes the target self row first, keeps the
+whitelist, installs, confirms the version, rewrites the row to the installed version, and schedules
+a restart from the installed `sourceDir`; the reply leaves before the restart. On a failed install
+it re-asserts the old row if the old App session is still attached.
+
+The App settles `INSTALLING` only from the installed version. It stays open for a grace period of
+660 s; then a version below the target becomes `FAILED`, but a later observed success turns
+`FAILED` back to `COMPLETE`. An older daemon detected in the handshake is restarted once; a newer
+daemon is never restarted.
+
+### Teardown
+
+`teardown` runs under the exclusive gate and executes, in order:
+
+1. `uninstall_apps`: uninstall `managedApps`; an absent package counts as success.
+2. `mdm_rows`: delete catalogue rows of `managedApps + mdmPackages`.
+3. `mdm_policy`: remove tekit's USB/Bluetooth helper rows and the managed whitelist entries, then
+   refresh the catalogue.
+4. `system`: remove tekit's accessibility component, clear always-on VPN/lockdown only when still
+   tekit's, remove the VPN icon, clear tekit's assistant, restore DocumentsUI and the VPN confirm
+   dialog, remove tekit/always-run entries from the persistent-app list, restore the VPN AppOps, and
+   cancel an open density trial.
+5. `uninstall_self`: when this step is selected and every executed step succeeded, remove tekit's
+   row and whitelist, then schedule the self-uninstall 1 s after the reply.
+
+A failure keeps tekit installed, re-asserts its self row and whitelist, restarts Ensure and returns
+the per-step failures. There is no `daemon_data` step and no root helper.
+
+## Ensure
+
+[`EnsureEngine`](../daemon/src/main/kotlin/app/tekit/daemon/ensure/EnsureEngine.kt) runs one pass
+over all ensurers under one lock, immediately on `system.policy`/`system.repair` and every 10 s.
+Before the App's first policy it uses the default policy (`usbDebugging=false`,
+`allowDocumentsUi=false`, `allowBluetooth=false`, `blockVpnConsent=true`, `alwaysRunApps=[]`).
+Each ensurer owns one setting and never touches another ensurer's key:
+
+| Ensurer | Write |
+| --- | --- |
+| Accessibility | add tekit's component, `accessibility_enabled=1` |
+| VpnAppOp | App `activate_vpn=ALLOWED`, mdmservice `=IGNORED` |
+| AlwaysOnVpn | `always_on_vpn_app=app.tekit`, `always_on_vpn_lockdown=1` |
+| VpnIcon | add `vpn` to `icon_blacklist` (default `rotate,headset`) |
+| Assistant | `assistant=app.tekit/app.tekit.AssistantActivity` |
+| UsbDebugging | helper row `{3:1,19:1}` and `adb_enabled` read-back |
+| Bluetooth | helper row `{2:1}` |
+| DocumentsUI | enable/restore `com.android.documentsui` |
+| VpnConsent | disable/restore `com.android.vpndialogs/.ConfirmDialog` |
+| PersistentApps | add tekit and `alwaysRunApps`; remove only entries this instance added |
+
+`system.permissions` reports the four gates: accessibility, VPN AppOp, always-on VPN and lockdown.
+
+## MDM catalogue and application list
+
+The catalogue is the OEM `APP_INFO` table behind `AppInfoProvider`
+([`MdmCatalog`](../daemon/src/main/kotlin/app/tekit/daemon/mdm/MdmCatalog.kt)). Writes use the
+provider's camelCase keys, reads/selects use uppercase columns; a row is updated in place and
+inserted only when absent. `insert`'s URI is ignored. Every write is one provider call; a batch is
+not a transaction. After a write the daemon sends the OEM refresh broadcast and waits 2 s; the
+provider remains authoritative.
+
+tekit's own row is asserted by
+[`SelfRegistration`](../daemon/src/main/kotlin/app/tekit/daemon/mdm/SelfRegistration.kt) with
+`appId=1922656`, package `app.tekit`, download URL
+`https://api.changyan.com/tekit/apk/<md5>.apk`, and `rating=5.0`. It borrows `NAME`/`TYPE` from a
+random other catalogue row (fallback `tekit`/`0`), and `icon` stays NULL.
+
+On every App handshake, `mdm.reconcile` receives the App's `scope` and `managed` sets. The daemon
+deletes rows that are inside `scope`, not managed and not tekit, then re-asserts the self row; a
+managed package with no row is returned in `missing`. The App settles claims first (installed
+version at or above target joins `managedApps`; missing/old claims remain until the 10 min TTL; an
+unreadable package state keeps the claim), then collapses `mdmScope` to `managedApps + open
+claims`. Rows outside `scope` belong to the OEM and are not deleted; tekit's own row is re-asserted
+separately.
+
+The App-side application list
+([`AppListSync`](../app/src/main/kotlin/app/tekit/AppListSync.kt),
+[`MdmApi`](../app/src/main/kotlin/app/tekit/MdmApi.kt),
+[`MdmClient`](../app/src/main/kotlin/app/tekit/MdmClient.kt),
+[`AppListDecoder`](../app/src/main/kotlin/app/tekit/AppListDecoder.kt)) reads the OEM login via
+`ifly.login`, builds the signed V7 form request, posts it directly over HTTPS (no passthrough or
+MITM; 4 MiB compressed / 16 MiB decompressed), normalises up to 1024 entries and uploads one gzip
+payload as `mdm.appListPlan`, then re-uploads the same list for `mdm.appListApply`. Plan is
+read-only and computed against the current catalogue; apply recomputes it and executes only the
+selected `(package, change)` keys, always re-asserting the self row. Plan/apply are implemented and
+reachable from `ProductRuntime`, but no Compose screen calls them yet.
+
+## VPN, rewriter and proxy
+
+### VPN
+
+[`TekitVpnService`](../vpn/src/main/kotlin/app/tekit/vpn/TekitVpnService.kt) is the `VpnService`
+and all TLS/rewrite work runs in the App process. `VpnController` is the single control and state
+entry: `Stopped`, `Starting`, `Running(controller, secret, rewriterPort)`, `Failed(message)`, plus
+`KernelReloadState`. `start`, `stop` and `reload` are serialized on one worker thread.
+
+On start the service declines before user unlock, enters the foreground, requires the App's
+published `VpnConfig`, requires the compiled rewriter certificate, prepares `files/mihomo/` and
+reads `profile.yaml` (the built-in default when absent), installs the metacubexd assets, starts
+`RewriterServer` in CONNECT mode, establishes the TUN and starts mihomo. The TUN is:
+
+- IPv4 `172.19.0.1/30`, IPv6 `fdfe:dcba:9876::1/126`, MTU 9000, DNS `172.19.0.2`;
+- routes `0.0.0.0/0` and `::/0`, non-blocking, unmetered on Android 10+;
+- every app captured except `app.tekit`, so the App's own sockets do not loop back.
+
+The controller is `127.0.0.1:9097` with a random 16-byte hex secret. mihomo serves the dashboard at
+`/ui`; the App opens `http://127.0.0.1:9097/ui/#/setup?hostname=127.0.0.1&port=9097&secret=…` in a
+GeckoView session.
+
+The mihomo kernel (`:proxy`, mihomo v1.19.34) merges the user's profile
+([`profile.go`](../proxy/src/main/go/profile.go)): it removes `tun`, all inbound ports, `listeners`,
+`secret`, `interface-name`, `routing-mark`, `external-controller*` and `external-ui*`; sets a gvisor
+TUN on the detached fd, MTU 9000, `dns-hijack: any:53`, TLS/HTTP sniffing, fake-ip DNS when absent;
+forces `external-controller`, `secret` and `external-ui`; appends an HTTP proxy `tekit-rewriter` at
+the rewriter port; and prepends one rule per rewriter host pattern, targeting `tekit-rewriter`.
+`find-process-mode: off` is set when process lookup is disabled.
+
+A reload re-reads the profile and restarts the kernel with the same TUN fd, controller, secret and
+rewriter port, so the interface and dashboard endpoint survive.
+
+### Rewriter
+
+[`RewriterServer`](../rewriter/src/main/kotlin/app/tekit/rewriter/RewriterServer.kt) binds an
+ephemeral IPv4 loopback port, then tries the same port on IPv6. In ng it runs in CONNECT mode; the
+server also implements transparent mode (destination from ClientHello SNI or Host). It implements
+HTTP/1.1 framing (Content-Length, chunked, keep-alive, `Expect: 100-continue`, HEAD/204/304) and
+forwards to an OkHttp client that does not follow redirects, does not retry and does not use a
+system proxy. A 421/503 origin answer is delivered to the client as 500.
+
+[`Certificates`](../rewriter/src/main/kotlin/app/tekit/rewriter/Tls.kt) parses one PEM containing
+exactly one PKCS#8 private key and a certificate chain. The service supplies one entry for
+`*.api.changyan.com` read from `BuildConfig.DEFAULT_REWRITER_PEM`, which is compiled from
+`develop/release/cert/iflytek.pem`; if that file is absent the VPN start fails with a readable
+error. The certificate glob is case-insensitive and the first matching entry wins; the first entry
+is also the fallback.
+
+[`Rules`](../rewriter/src/main/kotlin/app/tekit/rewriter/rules/Rules.kt) is read against the current
+`RewriterPolicy` on every request:
+
+- five local-policy endpoints `teaManage`, `getUserStrategyListV4`, `getDevStrategyListV4`,
+  `getLatestWOBSiteListV6`, `getAppSiteV1` served from the repository `mock/` assets while
+  `useLocalPolicy` and that endpoint's switch are on;
+- `/mdm/checkCodeV3` and `/mdm/sendMessageV3` served locally only while the five-minute local-admin
+  window is open; serving the verify code closes the window;
+- telemetry uploads (two `api.changyan.com` paths and `dcp.changyan.com/dcp-upload/upload`) answered
+  with an OK body while `blockTelemetry` is on;
+- `/mdm/dev/queryApplicationByConditionV7` always 403;
+- `getHidingApps` on `api.changyan.com` (`/mdm/getHidingApps`) and `xktptapi.changyan.com`
+  (`/mdm/getHidingApps` and `/smdm/getHidingApps`) rewritten to the highest `level` group with
+  `hidingFlag=1`, including tekit and every managed/pending package;
+- everything else passes through.
+
+The five local-policy switches and the telemetry/process-lookup switches are in `AppConfig` and the
+System screen. `VpnConfigMapping` publishes them into the VPN snapshot; the rewriter reads a fresh
+snapshot per request, so only `findProcess` needs a kernel reload.
+
+### Local admin
+
+`LocalAdminController` owns one five-minute window. The System screen's local-admin entry requires
+a connected daemon and a running VPN, opens the window, then asks the daemon to start
+`com.iflytek.mdmadmin/.ui.LoginActivity` with `am start -W`. The VPN service copies `active` into
+the policy per request and closes the window when it stops or when the verify code is served.
+
+## App UI
+
+Compose shell [`TekitApp`](../app/src/main/kotlin/app/tekit/ui/TekitApp.kt):
+
+- four destinations `Status`, `Apps`, `Network`, `System`; bottom `NavigationBar` in portrait,
+  `NavigationRail` in landscape;
+- full-screen details `Logs`, `Proxy` (metacubexd) and `Config` (mihomo profile editor) above the
+  tabs;
+- `Status`: daemon/session/version, four permission gates, activation, last error;
+- `Apps`: managed packages, APK install, uninstall; no MDM application-list UI;
+- `Network`: VPN start/stop (system consent), state, controller/secret when running, dashboard
+  entry, config editor, kernel reload;
+- `System`: USB/DocumentsUI/Bluetooth/VPN-consent policy, process lookup, telemetry/local policy and
+  the five endpoint switches, log-collection entry, always-run apps, density control with a 10 s
+  confirm dialog, self update, stop daemon, teardown, local admin. A failed teardown opens a dialog
+  with the failed steps;
+- APK install and update use `OpenDocument` with `application/vnd.android.package-archive` or
+  `application/octet-stream`.
+
+`MainActivity` is the only console Activity and has no `MAIN`/`LAUNCHER` filter. `AssistantActivity`
+is the visible entry: the daemon registers it as `Settings.Secure.assistant`, so a long-press Home
+opens the dock over the current app. The dock reads recents through `tasks.recent` (at most 32),
+folds foreground switches from `usage.foreground` into its history, shows task thumbnails from
+`openTaskSnapshot` when available and falls back to app icons, and holds pins/frecency in
+credential-encrypted history storage.
+
+Log collection is App-owned. While enabled, the App holds one `logcat -b all -v threadtime` pipe
+from the daemon, keeps a 200-line/256 KiB lookback ring, and opens one item per trigger
+(`BOOT`/`MANUAL`/`KEYWORD`/`PRESET`); a windowed item appends live lines and takes one dmesg
+snapshot when the window closes. Items live at `files/logs/items/<epochMs>-<seq>/` with
+`logcat.txt`, `dmesg.txt`, `meta.json` (version 1). Retention is at least one day, swept on a timer.
+The daemon writes bytes into the pipe and keeps no log file or configuration.
+
+## Build, test and release
+
+Prerequisites: `JAVA_HOME` at the Android Studio JBR, Android SDK platform 37.2 / build-tools
+37.0.0, NDK 30.0.16248370 (mihomo), Go (`C:/Program Files/Go/bin/go.exe` or `GO`), Node.js for the
+host tools, and `ng/local.properties` with `sdk.dir`. From `ng/`:
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+.\gradlew.bat :app:assembleDebug
+```
+
+JVM unit tests:
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+.\gradlew.bat :protocol:test :activation:testDebugUnitTest :adb:testDebugUnitTest `
+  :daemon:testDebugUnitTest :app:testDebugUnitTest :vpn:testDebugUnitTest `
+  :rewriter:test :okhttp:jvmTest
+```
+
+Release (signed):
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+node tools/release/package.js
+```
+
+The script runs `:app:assembleRelease`, verifies the APK with build-tools 37.0.0 `apksigner` and
+the signing key described by `develop/release/keystore.properties` (via `keytool`), and writes to
+`develop/release/out/ng/`:
+
+- `tekit.apk` and `tekit-<versionName>-<versionCode>.apk` — the same signed APK;
+- `SHA256SUMS` — `sha256sum -c` format for both;
+- `tekit-<versionName>-<versionCode>.zip` — APK, `SHA256SUMS`, `bootstrap/install.sh` and
+  `README.txt`.
+
+`--skip-build` packages an existing release APK. The signing key path comes from the `storeFile`
+property in `develop/release/keystore.properties` and resolves from `ng/` to
+`../develop/release/keystore/tekit-release.jks`; the keystore, properties and outputs are
+gitignored.
+Current version: `versionCode 55`, `versionName 2.0.0-ng` in both `app/build.gradle.kts` and
+`daemon/build.gradle.kts`. R8 is off (`isMinifyEnabled = false`); debug builds only ship
+`x86_64`, release builds only `arm64-v8a`.
+
+Boot install (see [bootstrap.md](bootstrap.md)):
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+node tools/boot/install.js
+```
+
+Options (`--apk`, `--serial`, `--out`, `--timeout`) are in [bootstrap.md](bootstrap.md).
+
+Toolchain: AGP 9.5.3, Kotlin 2.5.0, Gradle 9.9.3, `compileSdk 37` (`compileSdkMinor 2`),
+`minSdk 28`, `targetSdk 37`, Java 17.
+
+## Known limits
+
+- No on-device validation yet: `ng` has JVM unit tests only (no `androidTest`), and every Gate 0
+  probe in [bootstrap.md](bootstrap.md#gate-0-unverified) is still open.
+- The MDM application-list flow has no UI: `mdm.appListPlan`/`mdm.appListApply` and `AppListSync`
+  exist, but no Compose screen calls them.
+- R8 stays off until a signed release APK is verified on a device; `app/proguard-rules.pro` holds
+  the keep rules for that pass.
+- The task snapshot path `/data/system_ce/0/snapshots/<id>_reduced.jpg` is read directly and is
+  unverified on a device; a missing or unreadable file degrades to icon placeholders.
+- There is intentionally no `MAIN`/`LAUNCHER` activity and no app icon. `MainActivity` is started
+  by the bootstrap or explicitly with `am start`; the assistant entry opens the dock.

@@ -1,0 +1,287 @@
+# ng contracts
+
+The wire and state contracts shared by the App, `tekit-daemon` and `tekit-adb`. They are checked
+against [`protocol`](../protocol/src/main/kotlin/app/tekit/protocol/Endpoints.kt),
+[`bridge`](../bridge/src/main/aidl/app/tekit/bridge/IDaemonService.aidl),
+[`app-state`](../app/src/main/kotlin/app/tekit/state/AppState.kt) and
+[`DaemonVersion`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonVersion.kt). A change here must
+change every peer in the same release; the AIDL transaction order and the bridge attach keys are
+append-only.
+
+## Endpoints
+
+[`Endpoints`](../protocol/src/main/kotlin/app/tekit/protocol/Endpoints.kt) is the only constant
+table:
+
+| Constant | Value | Used for |
+| --- | --- | --- |
+| `PROTOCOL_VERSION` | `1` | Bridge attach and every handshake |
+| `APP_PACKAGE` | `app.tekit` | App, self MDM row, self update |
+| `USER_ID` | `0` | Every provider, package and task call |
+| `SYSTEM_UID` | `1000` | Daemon UID and bridge caller check |
+| `SHELL_UID` | `2000` | Bootstrap uid |
+| `BRIDGE_AUTHORITY` | `app.tekit.bridge` | App's exported ContentProvider |
+| `BRIDGE_METHOD_ATTACH` | `attach` | The provider's only method |
+| `INSTANCE_LOCK_NAME` | `app.tekit.daemon` | Abstract socket of the single-instance lock |
+| `DAEMON_NICE_NAME` | `tekit-daemon` | `app_process --nice-name`, cgroup name, logcat tag |
+| `BOOTSTRAP_NICE_NAME` | `tekit-adb` | `app_process --nice-name`, logcat tag |
+| `ENGINEER_MODE_PACKAGE` | `com.sprd.engineermode` | Vendor engineering mode |
+| `ENGINEER_MODE_ACTIVITY` | `com.sprd.engineermode.EngineerModeActivity` | Activity to open |
+| `ACCESSIBILITY_COMPONENT` | `app.tekit/app.tekit.EngineerModeActivationService` | Accessibility settings entry |
+| `MDM_SERVICE_PACKAGE` | `com.iflytek.mdmservice` | Catalogue and helper-policy provider owner |
+| `MDM_SERVICE_APP_INFO_AUTHORITY` | `com.iflytek.mdmservice.provider.AppInfoProvider` | `APP_INFO` catalogue |
+| `MDM_SERVICE_HELPER_AUTHORITY` | `com.iflytek.mdmservice.provider.PolicyHelperProvider` | USB/Bluetooth policy rows |
+| `MDM_STORE_PACKAGE` | `com.iflytek.mdmstore` | OEM allow-list database |
+| `MDM_ADMIN_PACKAGE` | `com.iflytek.mdmadmin` | Local-admin login |
+| `IFly_LOGIN_AUTHORITY` | `com.iflytek.iflylogin.userdata` | `cylogin.json` login state |
+| `PACKAGE_INSTALLER_PACKAGE` | `com.android.packageinstaller` | Install session installer name |
+| `INSTALL_WHITELIST_KEY` | `install_whitelist` | `Settings.Global` OEM install allow-list |
+| `SELF_APP_ID` | `1922656` | tekit's own `APP_INFO.APP_ID` |
+| `SELF_DOWNLOAD_PREFIX` | `https://api.changyan.com/tekit/apk/` | Self row download URL prefix |
+
+The App also depends on these OEM component names that are not in `Endpoints`:
+`com.iflytek.mdmservice.receiver.MdmRefeshServiceData` /
+`com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA` for the catalogue refresh broadcast, and
+`com.iflytek.mdmadmin/.ui.LoginActivity` for the local-admin entry
+([`MdmCatalog`](../daemon/src/main/kotlin/app/tekit/daemon/mdm/MdmCatalog.kt),
+[`TekitUiState`](../app/src/main/kotlin/app/tekit/ui/TekitUiState.kt)).
+
+## Bridge attach
+
+The daemon attaches to the App; the App never binds the daemon.
+
+Request: `ContentProvider.call(Endpoints.BRIDGE_METHOD_ATTACH, null, extras)` on authority
+`app.tekit.bridge`.
+
+| Extra key | Type | Meaning |
+| --- | --- | --- |
+| `daemon` | `IBinder` | The daemon's `IDaemonService` |
+| `protocolVersion` | `int` | `Endpoints.PROTOCOL_VERSION` |
+| `pid` | `int` | Daemon pid, must be positive |
+| `uid` | `int` | Daemon uid, must equal `Binder.getCallingUid()` |
+
+`BridgeProvider` accepts only caller uid `1000`, requires all four extras, and rejects a protocol
+mismatch. It stores the daemon in `DaemonRegistry` and replies with:
+
+| Reply key | Type | Meaning |
+| --- | --- | --- |
+| `packageManager` | `IBinder` | `IPackageManager` from the App's `ActivityThread` |
+| `packageInstaller` | `IBinder` | `IPackageInstaller` from that `IPackageManager` |
+| `appUid` | `int` | App's uid; the daemon's only caller check |
+| `packageName` | `String` | `app.tekit` |
+| `sourceDir` | `String` | Installed APK path |
+| `versionCode` | `int` | App version code |
+| `versionName` | `String` | App version name |
+| `signature` | `String` | Lower-case hex MD5 of the signer DER certificate |
+| `md5` | `String` | Lower-case hex MD5 of the APK file |
+| `size` | `long` | APK file size in bytes |
+| `protocolVersion` | `int` | Same protocol version |
+| `session` | `long` | Per-App-process random id |
+
+The daemon validates every reply key; a missing key or an `appUid < 0` is `PROTOCOL`. A daemon
+method call is accepted only when `Binder.getCallingUid()` equals the attached session's `appUid`.
+The App links both binders to death; a dead daemon becomes `DISCONNECTED`, and a re-attach replaces
+the session.
+
+## AIDL
+
+[`IDaemonService`](../bridge/src/main/aidl/app/tekit/bridge/IDaemonService.aidl) is declared in this
+order, which is the transaction order. New methods go at the end only.
+
+| Transaction | Method |
+| --- | --- |
+| 1 | `oneway call(String method, String paramsJson, IDaemonCallback callback)` |
+| 2 | `oneway callWithFile(String method, String paramsJson, in ParcelFileDescriptor file, IDaemonCallback callback)` |
+| 3 | `oneway callWithFiles(String method, String paramsJson, in ParcelFileDescriptor[] files, IDaemonCallback callback)` |
+| 4 | `String openTaskSnapshot(int taskId, out ParcelFileDescriptor[] snapshot)` |
+| 5 | `oneway startLogStream(in ParcelFileDescriptor sink, IDaemonCallback callback)` |
+| 6 | `oneway startDmesgStream(in ParcelFileDescriptor sink, IDaemonCallback callback)` |
+
+[`IDaemonCallback`](../bridge/src/main/aidl/app/tekit/bridge/IDaemonCallback.aidl) has one method:
+`oneway onFrame(String frame)`, delivered at most once.
+
+`openTaskSnapshot` is the only synchronous transaction: the descriptor travels in it, so the reply
+is an encoded [`Frame`](../protocol/src/main/kotlin/app/tekit/protocol/Frames.kt). The caller passes
+a one-element array and owns the descriptor it receives. A task without a snapshot is `NOT_FOUND`.
+
+### File descriptor rules
+
+- `callWithFile` requires exactly one descriptor; `callWithFiles` requires at least one (up to 8
+  for `mdm.install`).
+- The App opens a read descriptor for `mdm.install`, `mdm.appListPlan`, `mdm.appListApply` and
+  `update.install`. The daemon reads it and never writes into it.
+- `DaemonClient` closes the App's descriptor after the binder call in every outcome. The daemon
+  closes its received descriptor in `DaemonServer.submit` after the handler and before the reply.
+  Handlers that read a descriptor use a duplicate, so the server's close is the only close of the
+  original.
+- A log stream sink is the exception: once `startLogStream`/`startDmesgStream` accepts it, the
+  stream owns it and closes it exactly once. `DaemonServer` closes it only when the request is
+  rejected (no callback, wrong uid, null sink). The App closes its read end, which ends the stream.
+
+## Frames
+
+```json
+{"type":"response","id":0,"result":null}
+{"type":"failure","id":0,"error":{"code":"unavailable","message":"..."}}
+```
+
+`type` is the only discriminator. `WireJson` uses `encodeDefaults = true`, `explicitNulls = true`,
+`ignoreUnknownKeys = false`, `isLenient = false`. Unknown fields, missing required fields and
+unknown enum values are rejected. `id` is currently always `0` from the daemon; it is reserved for
+correlating a call. The daemon converts a handler failure to a frame exactly once in `Handlers`:
+an `RpcException` keeps its code, anything else becomes `INTERNAL` after `onUnexpected` records the
+stack.
+
+## Error codes
+
+| Code | Wire name | `mayHaveExecuted` | `transient` |
+| --- | --- | --- | --- |
+| `UNAVAILABLE` | `unavailable` | false | true |
+| `BAD_REQUEST` | `bad_request` | false | false |
+| `UNKNOWN_METHOD` | `unknown_method` | false | false |
+| `NOT_FOUND` | `not_found` | false | false |
+| `PERMISSION_DENIED` | `permission_denied` | false | false |
+| `PROTOCOL` | `protocol` | false | false |
+| `TIMEOUT` | `timeout` | true | true |
+| `DISCONNECTED` | `disconnected` | true | true |
+| `IO_ERROR` | `io_error` | true | false |
+| `INTERNAL` | `internal` | true | false |
+
+`transient` is exactly `UNAVAILABLE`, `DISCONNECTED` and `TIMEOUT`. Consumers use the code and
+`mayHaveExecuted`, not the message text: an install claim survives a failure whose request may have
+executed, and is dropped for a definite failure.
+
+## Method table
+
+[`Methods`](../protocol/src/main/kotlin/app/tekit/protocol/Methods.kt) is the JSON-RPC table. The
+`fd` column names the AIDL entry and the direction.
+
+| Method | Params | Result | fd | Exclusive |
+| --- | --- | --- | --- | --- |
+| `system.hello` | `Unit` | `HelloResult` | — | no |
+| `system.status` | `Unit` | `DaemonStatus` | — | no |
+| `system.permissions` | `Unit` | `PermissionSnapshot` | — | no |
+| `system.repair` | `Unit` | `PermissionSnapshot` | — | yes |
+| `system.policy` | `DevicePolicy` | `Unit` | — | yes |
+| `system.startActivity` | `StartActivityParams` | `Unit` | — | yes |
+| `system.reboot` | `Unit` | `Unit` | — | yes |
+| `system.stop` | `Unit` | `Unit` | — | yes |
+| `system.restart` | `Unit` | `Unit` | — | yes |
+| `display.baseline` | `DisplayBaselineParams` | `DisplayBaseline` | — | no |
+| `display.try` | `DisplayDensityParams` | `DisplayTrial` | — | yes |
+| `display.confirm` | `Unit` | `Unit` | — | yes |
+| `display.cancel` | `Unit` | `Unit` | — | yes |
+| `ifly.login` | `Unit` | `IflyLoginState` | — | no |
+| `mdm.install` | `MdmInstallParams` | `Unit` | `callWithFiles`, App→daemon | yes |
+| `mdm.uninstall` | `PackageParams` | `Unit` | — | yes |
+| `mdm.reconcile` | `MdmReconcileParams` | `MdmReconcileResult` | — | yes |
+| `mdm.appListPlan` | `Unit` | `AppListPlan` | `callWithFile`, App→daemon | no |
+| `mdm.appListApply` | `AppListApply` | `AppListSyncResult` | `callWithFile`, App→daemon | yes |
+| `update.install` | `UpdateInstallParams` | `UpdateStatus` | `callWithFile`, App→daemon | yes |
+| `teardown` | `TeardownParams` | `TeardownResult` | — | yes |
+| `tasks.recent` | `Unit` | `RecentTasks` | — | no |
+| `tasks.start` | `TaskParams` | `Unit` | — | no |
+| `tasks.remove` | `TaskParams` | `Unit` | — | no |
+| `usage.foreground` | `ForegroundSwitchesParams` | `ForegroundSwitches` | — | no |
+
+"Exclusive" is [`MutatingMethods.requiresExclusive`](../daemon/src/main/kotlin/app/tekit/daemon/MutatingMethods.kt).
+A mutating method waits up to 5 s for a running exclusive operation and is refused with
+`UNAVAILABLE` while another exclusive holds the instance or the instance is starting/stopping.
+Read-only methods bypass the gate.
+
+Continuous logging uses the AIDL streams; there is no JSON-RPC log method.
+
+## State file: `app-state.json` version 2
+
+[`AppState`](../app/src/main/kotlin/app/tekit/state/AppState.kt) is the App-owned product state
+record. It lives at device-protected `files/app-state.json` (storage is resolved through
+`createDeviceProtectedStorageContext()`) and only the App's main process
+(`Application.getProcessName() == packageName`) reads or writes it. User files such as the mihomo
+profile and log items are separate.
+
+```json
+{
+  "version": 2,
+  "config": {
+    "blockTelemetry": true,
+    "useLocalPolicy": true,
+    "localPolicy": {
+      "teaManage": true,
+      "userStrategy": true,
+      "devStrategy": true,
+      "wobSite": true,
+      "appSite": true
+    },
+    "usbDebugging": false,
+    "allowDocumentsUi": false,
+    "allowBluetooth": false,
+    "alwaysRunApps": [],
+    "autoActivation": true,
+    "findProcess": false,
+    "blockVpnConsent": true,
+    "logCollect": {
+      "enabled": false,
+      "bootTrigger": false,
+      "keywords": [],
+      "presets": [],
+      "postTriggerSeconds": 0,
+      "retentionDays": 7
+    }
+  },
+  "vpnWanted": true,
+  "managedApps": [],
+  "mdmScope": [],
+  "installClaims": [],
+  "appListBlocklist": [],
+  "display": {"baseDensity": null, "targetDensity": null, "trial": null},
+  "update": {
+    "phase": "IDLE",
+    "targetVersionCode": 0,
+    "targetMd5": "",
+    "startedAt": 0,
+    "detail": null
+  }
+}
+```
+
+- `version` is `2` (`AppStateCodec.CURRENT_VERSION`). Version 1 records are upgraded by adding
+  `vpnWanted = true`; the original is kept as `files/backup/app-state.json.v1`.
+- `config` is user intent. `AppConfig.toDevicePolicy()` is the only value the daemon receives; it
+  carries `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`, `blockVpnConsent` and
+  `alwaysRunApps`. Telemetry, local policy, auto-activation, process lookup and log collection stay
+  in the App.
+- `installClaims` entries are `{packageName, versionCode, claimedAt}`. They record an install whose
+  result is unknown; the claim TTL is 10 minutes.
+- `update.phase` is the `UpdatePhase` enum name (`IDLE`, `INSTALLING`, `INSTALLED`, `COMPLETE`,
+  `FAILED`). It is the crash-recovery record for self update.
+- `display` is part of the schema; current code does not persist density trials. A trial lives in
+  the daemon's ten-second timer and in the UI's screen state, and the daemon restores it on exit.
+- `appListBlocklist` is persisted but no production code reads or writes it yet.
+
+Strict decoding: unknown fields, a missing/invalid version, a version newer than 2, or a version
+with no upgrade step are errors. On such a record the store renames it to
+`files/backup/app-state.json.corrupt-<epochMs>` and starts from defaults. Writes use a sibling
+`app-state.json.tmp`, `fsync`, then an atomic rename. The store serializes reads, writes and
+`update {}` with one lock, and `ProductRuntime` publishes an immutable snapshot after each write.
+
+Daemon statelessness: the daemon never reads `app-state.json`. Its runtime state is only the
+attached `AppSession` (including the two package binders), the last `DevicePolicy` in `EnsureEngine`,
+the `selfRegistered`/`cgroupDetached`/`displayBaseline` flags, the display trial timer, open log
+streams and the update restart schedule. A daemon restart loses all of it; the App re-attaches,
+pushes policy and reconciles.
+
+## Version identity
+
+[`DaemonVersion`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonVersion.kt) reports the version
+compiled into the APK the daemon was started from, not the attached App's version.
+
+| Constant | Source | Current |
+| --- | --- | --- |
+| `PROTOCOL_VERSION` | `Endpoints` | `1` |
+| App `versionCode` / `versionName` | `app/build.gradle.kts` | `55` / `2.0.0-ng` |
+| Daemon `VERSION_CODE` / `VERSION_NAME` | `daemon/build.gradle.kts` | `55` / `2.0.0-ng` |
+
+A release bumps the two App fields and the two daemon fields together.
+[`DaemonVersionCheck`](../app/src/main/kotlin/app/tekit/DaemonVersionCheck.kt) compares
+`HelloResult.daemonVersionCode` with the App's code: older permits one `system.restart`, newer is
+reported and never restarted, equal runs the handshake steps.
