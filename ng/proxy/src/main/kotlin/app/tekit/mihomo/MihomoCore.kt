@@ -14,9 +14,9 @@ import kotlinx.serialization.json.Json
 data class CoreOverrides(
     /** Detached VpnService TUN fd; ownership passes to mihomo. */
     val tunFd: Int,
-    val mitmProxyPort: Int,
+    val rewriterPort: Int,
     /** Rule payloads without the target, e.g. `DOMAIN-SUFFIX,example.com`. */
-    val mitmRules: List<String>,
+    val rewriterRules: List<String>,
     /** `127.0.0.1:<port>` for the external controller (metacubexd talks to it). */
     val controller: String,
     val secret: String,

@@ -27,6 +27,11 @@ import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
+import app.tekit.vpn.KernelReloadState
+import app.tekit.vpn.VpnConfig
+import app.tekit.vpn.VpnController
+import app.tekit.vpn.VpnState
+import app.tekit.vpn.VpnStateSource
 import java.io.File
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CopyOnWriteArraySet
@@ -35,6 +40,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -72,6 +80,7 @@ class ProductRuntime(
     internal val daemonClient = DaemonClient()
     private val appListSync = AppListSync(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mutableVpnConfig = MutableStateFlow<VpnConfig?>(null)
     private val listeners = CopyOnWriteArraySet<Listener>()
     private val daemonListener = DaemonRegistry.Listener { daemon -> onDaemonChanged(daemon) }
     private var handshakeJob: Job? = null
@@ -99,6 +108,13 @@ class ProductRuntime(
     val lastTeardownMessage: String? get() = snapshot.lastTeardownMessage
     val lastAppListMessage: String? get() = snapshot.lastAppListMessage
 
+    /** The VPN snapshot most recently published to [VpnStateSource]. */
+    val vpnConfig: StateFlow<VpnConfig?> = mutableVpnConfig.asStateFlow()
+
+    /** The VPN service's state; the service owns it and the App only observes it. */
+    val vpnState: StateFlow<VpnState> get() = VpnController.state
+    val kernelReload: StateFlow<KernelReloadState> get() = VpnController.kernelReload
+
     fun start() {
         if (started) return
         started = true
@@ -117,6 +133,7 @@ class ProductRuntime(
             statusText = STATUS_DISCONNECTED,
             lastError = loadError,
         )
+        publishVpnConfig(loaded)
         recoverUpdate()
         DaemonRegistry.addListener(daemonListener)
     }
@@ -307,6 +324,39 @@ class ProductRuntime(
         }
         handshakeJob?.cancel()
         handshakeJob = scope.launch { handshake(daemon) }
+    }
+
+    /**
+     * Starts the VPN. The published snapshot is refreshed first, so the service never reads the
+     * config of an earlier state. The caller obtains the system consent dialog itself.
+     */
+    fun startVpn() {
+        refreshVpnConfig()
+        try {
+            VpnController.start(appContext)
+        } catch (failure: RuntimeException) {
+            reportError("启动 VPN 失败：${failure.describe()}")
+        }
+    }
+
+    fun stopVpn() {
+        try {
+            VpnController.stop(appContext)
+        } catch (failure: RuntimeException) {
+            reportError("停止 VPN 失败：${failure.describe()}")
+        }
+    }
+
+    fun reloadVpn() {
+        VpnController.reload(appContext)
+    }
+
+    /**
+     * Republishes the snapshot for the current state. [PendingInstalls] changes between state
+     * writes during an install, so the install path calls this after updating that set.
+     */
+    internal fun refreshVpnConfig() {
+        publishVpnConfig(snapshot.state)
     }
 
     /** Runs `system.repair`; returns false without starting when no daemon session exists. */
@@ -693,8 +743,15 @@ class ProductRuntime(
         publish(snapshot.copy(lastError = message))
     }
 
+    private fun publishVpnConfig(state: AppState) {
+        val config = vpnConfigOf(state, PendingInstalls.snapshot())
+        mutableVpnConfig.value = config
+        VpnStateSource.publish(config)
+    }
+
     private fun publish(next: Snapshot) {
         snapshot = next
+        publishVpnConfig(next.state)
         listeners.forEach { listener ->
             try {
                 listener.onRuntimeChanged(next)

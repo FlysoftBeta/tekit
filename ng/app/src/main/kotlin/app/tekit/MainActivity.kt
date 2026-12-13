@@ -9,6 +9,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
+import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.os.CountDownTimer
@@ -28,6 +29,8 @@ import app.tekit.protocol.TeardownStep
 import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
+import app.tekit.vpn.KernelReloadState
+import app.tekit.vpn.VpnState
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.CancellationException
@@ -35,11 +38,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
 /**
- * The plain-View status, apps and system screen. It only renders [ProductRuntime]'s snapshot and
- * [ActivationController]'s message; it owns no daemon state of its own.
+ * The plain-View status, network, apps and system screen. It only renders [ProductRuntime]'s snapshot
+ * and [ActivationController]'s message; it owns no daemon state of its own.
+ *
+ * The network section mirrors [ProductRuntime.vpnState] and [ProductRuntime.kernelReload] on a
+ * Main-dispatcher scope that lives with this activity, asks [ProductRuntime] to start, stop and
+ * reload the VPN, and owns the system consent request.
  *
  * The bootstrap or the user starts this activity explicitly, so it has no MAIN/LAUNCHER filter.
  * Every resume tries activation once when auto-activation is enabled, the daemon is missing and the
@@ -74,6 +82,12 @@ class MainActivity : Activity() {
     private lateinit var densityPlusButton: Button
     private lateinit var densityApplyButton: Button
     private lateinit var stopDaemonButton: Button
+    private lateinit var vpnStatusView: TextView
+    private lateinit var vpnStartButton: Button
+    private lateinit var vpnStopButton: Button
+    private lateinit var vpnReloadButton: Button
+    private var vpnState: VpnState = VpnState.Stopped
+    private var kernelReload: KernelReloadState = KernelReloadState.Idle
     private lateinit var versionText: String
     private var autoActivationAttempted = false
     private var operationRunning = false
@@ -88,6 +102,7 @@ class MainActivity : Activity() {
     private var displayCountdown: CountDownTimer? = null
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val vpnScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val runtimeListener = ProductRuntime.Listener { snapshot ->
         runOnUiThread { render(snapshot) }
@@ -142,6 +157,7 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { bottomMargin = dp(8) },
         )
+        addNetworkSection(root)
         addSystemSection(root)
         setContentView(
             ScrollView(this).apply {
@@ -149,6 +165,7 @@ class MainActivity : Activity() {
                 addView(root)
             },
         )
+        collectVpnState()
     }
 
     override fun onResume() {
@@ -190,6 +207,7 @@ class MainActivity : Activity() {
             runtime.cancelDisplayTrial()
         }
         scope.cancel()
+        vpnScope.cancel()
         runtime.removeListener(runtimeListener)
         ActivationController.removeListener(activationListener)
         super.onDestroy()
@@ -198,6 +216,14 @@ class MainActivity : Activity() {
     @Deprecated("The Activity Result API needs AndroidX; this screen is plain View")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_VPN_CONSENT) {
+            if (resultCode == RESULT_OK) {
+                runtime.startVpn()
+            } else {
+                toast("未授予 VPN 权限")
+            }
+            return
+        }
         if (resultCode != RESULT_OK) {
             return
         }
@@ -206,6 +232,67 @@ class MainActivity : Activity() {
             REQUEST_INSTALL_APK -> installPickedApk(uri)
             REQUEST_UPDATE_APK -> updatePickedApk(uri)
         }
+    }
+
+    private fun collectVpnState() {
+        vpnScope.launch {
+            runtime.vpnState.collect { state ->
+                vpnState = state
+                renderVpn()
+            }
+        }
+        vpnScope.launch {
+            runtime.kernelReload.collect { state ->
+                kernelReload = state
+                renderVpn()
+            }
+        }
+        renderVpn()
+    }
+
+    private fun addNetworkSection(root: LinearLayout) {
+        addSectionTitle(root, "网络")
+        vpnStatusView = plainText("")
+        root.addView(
+            vpnStatusView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(4) },
+        )
+        vpnStartButton = addButton(root, "启动 VPN") { requestStartVpn() }
+        vpnStopButton = addButton(root, "停止 VPN") { runtime.stopVpn() }
+        vpnReloadButton = addButton(root, "重新加载内核") { runtime.reloadVpn() }
+    }
+
+    /**
+     * Asks the system for VPN consent first; only its absence means the App may start the service
+     * directly. A cancelled or denied dialog leaves the VPN stopped.
+     */
+    private fun requestStartVpn() {
+        if (vpnState is VpnState.Starting || vpnState is VpnState.Running) return
+        val consent = VpnService.prepare(this)
+        if (consent == null) {
+            runtime.startVpn()
+            return
+        }
+        try {
+            startActivityForResult(consent, REQUEST_VPN_CONSENT)
+        } catch (failure: ActivityNotFoundException) {
+            toast("没有可用的 VPN 授权界面")
+        }
+    }
+
+    private fun renderVpn() {
+        vpnStatusView.text = buildString {
+            append("VPN：").append(vpnStateLabel(vpnState)).append('\n')
+            append("内核：").append(kernelReloadLabel(kernelReload))
+        }
+        val active = vpnState is VpnState.Starting || vpnState is VpnState.Running
+        vpnStartButton.isEnabled = !active
+        vpnStopButton.isEnabled = active
+        vpnReloadButton.isEnabled =
+            vpnState is VpnState.Running && kernelReload !is KernelReloadState.Running
     }
 
     private fun addSystemSection(root: LinearLayout) {
@@ -891,6 +978,22 @@ class MainActivity : Activity() {
             UpdatePhase.FAILED -> "更新失败"
         }
 
+    private fun vpnStateLabel(state: VpnState): String =
+        when (state) {
+            VpnState.Stopped -> "已停止"
+            VpnState.Starting -> "启动中"
+            is VpnState.Running -> "运行中（${state.controller}）"
+            is VpnState.Failed -> "失败：${state.message}"
+        }
+
+    private fun kernelReloadLabel(state: KernelReloadState): String =
+        when (state) {
+            KernelReloadState.Idle -> "空闲"
+            KernelReloadState.Running -> "重载中"
+            KernelReloadState.Succeeded -> "已重载"
+            is KernelReloadState.Failed -> "失败：${state.message}"
+        }
+
     private fun copyToFile(uri: Uri, target: File) {
         val input = contentResolver.openInputStream(uri)
             ?: throw IOException("无法打开 $uri")
@@ -990,6 +1093,7 @@ class MainActivity : Activity() {
     private companion object {
         const val REQUEST_INSTALL_APK = 1001
         const val REQUEST_UPDATE_APK = 1002
+        const val REQUEST_VPN_CONSENT = 1003
         const val APK_MIME = "application/vnd.android.package-archive"
         const val DENSITY_STEP = 5
         const val TRIAL_SECONDS = 10

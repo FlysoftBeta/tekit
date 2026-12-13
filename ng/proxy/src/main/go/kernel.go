@@ -28,8 +28,8 @@ func validate(homeDir, profile string) error {
 	defer constant.SetHomeDir(previousHome)
 	_, err := parseProfile(profile, coreOverrides{
 		tunFD:         1,
-		mitmProxyPort: 1,
-		mitmRules:     []string{"DOMAIN,example.invalid"},
+		rewriterPort:  1,
+		rewriterRules: []string{"DOMAIN,example.invalid"},
 		controller:    "127.0.0.1:1",
 		secret:        "validation",
 		uiDir:         "ui",

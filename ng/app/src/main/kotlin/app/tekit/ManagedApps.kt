@@ -122,6 +122,7 @@ object ManagedApps {
             try {
                 recordClaim(runtime, row)
                 PendingInstalls.add(row.packageName)
+                runtime.refreshVpnConfig()
                 try {
                     val descriptor =
                         ParcelFileDescriptor.open(cached, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -133,11 +134,13 @@ object ManagedApps {
                     )
                     completeInstall(runtime, row.packageName)
                     PendingInstalls.remove(row.packageName)
+                    runtime.refreshVpnConfig()
                     row
                 } catch (failure: RpcException) {
                     if (!InstallClaimPolicy.survives(failure.code)) {
                         dropClaim(runtime, row.packageName)
                         PendingInstalls.remove(row.packageName)
+                        runtime.refreshVpnConfig()
                     }
                     throw failure
                 } catch (failure: CancellationException) {
@@ -146,6 +149,7 @@ object ManagedApps {
                 } catch (failure: Exception) {
                     dropClaim(runtime, row.packageName)
                     PendingInstalls.remove(row.packageName)
+                    runtime.refreshVpnConfig()
                     throw RpcException(
                         ErrorCode.BAD_REQUEST,
                         "cannot install ${row.packageName}: ${failure.describe()}",
@@ -179,6 +183,7 @@ object ManagedApps {
                 )
             }
             PendingInstalls.remove(packageName)
+            runtime.refreshVpnConfig()
         }
     }
 

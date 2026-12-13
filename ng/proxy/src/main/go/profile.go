@@ -12,12 +12,12 @@ import (
 	"github.com/metacubex/mihomo/hub/executor"
 )
 
-const mitmProxy = "tekit-mitm"
+const rewriterProxy = "tekit-rewriter"
 
 type coreOverrides struct {
 	tunFD         int
-	mitmProxyPort int
-	mitmRules     []string
+	rewriterPort  int
+	rewriterRules []string
 	controller    string
 	secret        string
 	uiDir         string
@@ -27,8 +27,8 @@ type coreOverrides struct {
 func decodeOverrides(data string) (coreOverrides, error) {
 	var fields struct {
 		TunFD         *int     `json:"tunFd"`
-		MitmProxyPort *int     `json:"mitmProxyPort"`
-		MitmRules     []string `json:"mitmRules"`
+		RewriterPort  *int     `json:"rewriterPort"`
+		RewriterRules []string `json:"rewriterRules"`
 		Controller    *string  `json:"controller"`
 		Secret        *string  `json:"secret"`
 		UIDir         *string  `json:"uiDir"`
@@ -42,12 +42,12 @@ func decodeOverrides(data string) (coreOverrides, error) {
 	if err != nil {
 		return overrides, fmt.Errorf("invalid core overrides: %w", err)
 	}
-	if fields.TunFD == nil || fields.MitmProxyPort == nil || fields.MitmRules == nil ||
+	if fields.TunFD == nil || fields.RewriterPort == nil || fields.RewriterRules == nil ||
 		fields.Controller == nil || fields.Secret == nil || fields.UIDir == nil || fields.FindProcess == nil {
 		return overrides, errors.New("core overrides must contain all fields with non-null values")
 	}
-	overrides.mitmProxyPort = *fields.MitmProxyPort
-	overrides.mitmRules = fields.MitmRules
+	overrides.rewriterPort = *fields.RewriterPort
+	overrides.rewriterRules = fields.RewriterRules
 	overrides.controller = *fields.Controller
 	overrides.secret = *fields.Secret
 	overrides.uiDir = *fields.UIDir
@@ -123,19 +123,19 @@ func mergeProfile(profile string, overrides coreOverrides) ([]byte, error) {
 		return nil, err
 	}
 	settings["proxies"] = append(proxies, map[string]any{
-		"name":   mitmProxy,
+		"name":   rewriterProxy,
 		"type":   "http",
 		"server": "127.0.0.1",
-		"port":   overrides.mitmProxyPort,
+		"port":   overrides.rewriterPort,
 	})
 
 	profileRules, err := profileSequence(settings, "rules")
 	if err != nil {
 		return nil, err
 	}
-	rules := make([]any, 0, len(overrides.mitmRules)+len(profileRules)+1)
-	for _, rule := range overrides.mitmRules {
-		rules = append(rules, rule+","+mitmProxy)
+	rules := make([]any, 0, len(overrides.rewriterRules)+len(profileRules)+1)
+	for _, rule := range overrides.rewriterRules {
+		rules = append(rules, rule+","+rewriterProxy)
 	}
 	if len(profileRules) == 0 {
 		profileRules = []any{"MATCH,DIRECT"}
