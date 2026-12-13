@@ -8,18 +8,18 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
-// The OEM credentials live outside the repository. `ng` is the root project, so this resolves to
-// tekit/develop/release/mdm-sdk.properties; a missing file leaves every field empty.
+// The OEM credentials are private build inputs. The path resolves from the project root; a missing
+// file leaves every field empty.
 val mdmSdkProperties = Properties().apply {
-    val file = rootProject.file("../develop/release/mdm-sdk.properties")
+    val file = rootProject.file("develop/release/mdm-sdk.properties")
     if (file.isFile) {
         file.inputStream().use { load(it) }
     }
 }
 
-// Release signing credentials also live outside the repository. `ng` is the root project, so the
-// property's relative storeFile resolves against ng/ (tekit/develop/release/keystore/...).
-val keystorePropertiesFile = rootProject.file("../develop/release/keystore.properties")
+// Release signing credentials are private build inputs. The property's relative storeFile resolves
+// against the project root.
+val keystorePropertiesFile = rootProject.file("develop/release/keystore.properties")
 val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.isFile) {
         keystorePropertiesFile.inputStream().use { load(it) }
@@ -40,7 +40,7 @@ android {
         minSdk = 28
         targetSdk = 37
         versionCode = 55
-        versionName = "2.0.0-ng"
+        versionName = "2.0.0"
 
         buildConfigField(
             "String",

@@ -1,21 +1,22 @@
 'use strict';
 
 // Loads the rewriter configuration from --config or the default
-// ng/boot/config/rewriter.json. The schema is strict: unknown fields are errors
+// boot/config/rewriter.json. The schema is strict: unknown fields are errors
 // so a typo cannot silently change routing or listener behavior.
 //
 // The mock bodies are not part of this schema. They are generated into
-// ./mock.data.js by ng/boot/scripts/build-mocks.js at build time.
+// ./mock.data.js by boot/scripts/build-mocks.js at build time.
 
 const fs = require('node:fs');
 const path = require('node:path');
 
 const { DEFAULT_MOCKS, MOCK_TOGGLES } = require('./routes');
 
-const DEFAULT_CONFIG_REL = path.join('ng', 'boot', 'config', 'rewriter.json');
-// The release package ships the combined PEM at <package>/cert/iflytek.pem; the example config
-// lives in <package>/boot/config, so the default is package-local.
-const DEFAULT_CERT = path.join('..', '..', 'cert', 'iflytek.pem');
+const DEFAULT_CONFIG_REL = path.join('boot', 'config', 'rewriter.json');
+// The combined PEM is a private build input. In the source tree it lives at
+// develop/release/cert/iflytek.pem; the release package ships it at cert/iflytek.pem and the
+// packaging step rewrites this default. The path is relative to the config directory.
+const DEFAULT_CERT = path.join('..', '..', 'develop', 'release', 'cert', 'iflytek.pem');
 const DEFAULT_HTTP_PORT = 80;
 const DEFAULT_HTTPS_PORT = 443;
 
@@ -36,7 +37,7 @@ function unique(values) {
 }
 
 function isRepoRoot(dir) {
-  return fs.existsSync(path.join(dir, 'ng')) && fs.existsSync(path.join(dir, 'mock'));
+  return fs.existsSync(path.join(dir, 'boot')) && fs.existsSync(path.join(dir, 'mock'));
 }
 
 // Candidate repository roots, closest first, derived from the config location,

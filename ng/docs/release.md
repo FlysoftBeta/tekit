@@ -1,0 +1,178 @@
+# Release
+
+The release is one self-contained package built from this project root. Building is allowed at any
+time; uploading and changing the version require an explicit user request.
+
+## Private inputs
+
+Everything below is gitignored and must never be committed. Paths resolve from the project root
+(`rootProject.file(...)` in Gradle).
+
+```text
+develop/release/
+  cert/iflytek.pem            combined PEM: rewriter private key and certificate chain
+  keystore/tekit-release.jks  Android signing keystore
+  keystore.properties         storeFile, storePassword, keyAlias, keyPassword
+  mdm-sdk.properties          appId, appSecret, groupId for the OEM MDM SDK
+  out/                        build output; not tracked
+```
+
+- `cert/iflytek.pem` is compiled into `BuildConfig.DEFAULT_REWRITER_PEM` for the device rewriter and
+  staged into the package as `tekit/cert/iflytek.pem` for the host rewriter. It is a secret because
+  it contains the private key, but it is part of the release package by design.
+- `keystore.properties` and the keystore sign the APK. `package.js` rejects an APK signed by any
+  other key.
+- `mdm-sdk.properties` is loaded into `BuildConfig.MDM_SDK_*`; a missing file leaves the fields
+  empty.
+
+`develop/tmp/` holds agent notes and test evidence and is also gitignored; it never enters a
+release package.
+
+## Build and package
+
+Prerequisites: `JAVA_HOME` at `C:\Program Files\Android\Android Studio\jbr`, Android SDK platform
+37.2 and build-tools 37.0.0, NDK 30.0.16248370, Go (`C:\Program Files\Go`), Node.js 20 or newer, and
+`local.properties` with `sdk.dir`.
+
+From the project root:
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+node tools/release/package.js
+```
+
+The script:
+
+1. runs `gradlew.bat :app:assembleRelease` (skip with `--skip-build` to package an existing APK);
+2. verifies the APK with build-tools 37.0.0 `apksigner` and confirms its signer certificate matches
+   `develop/release/keystore.properties` via `keytool`;
+3. regenerates `boot/rewriter/mock.data.js` from `mock/*.json` and checks that the APK embeds the
+   rewriter private key;
+4. stages `tekit/boot/`, `tekit/cert/iflytek.pem`, `tekit/update/tekit.apk`, `tekit/README.txt` and
+   `tekit/SHA256SUMS`, rewriting the example certificate path to the package-local
+   `../../cert/iflytek.pem`;
+5. writes the archive and splits it into Gitee volumes.
+
+Output under `develop/release/out/`:
+
+```text
+tekit-2.0.0-55.tar.zst
+SHA256SUMS
+volumes/
+  tekit-2.0.0-55.tar.zst.00
+  tekit-2.0.0-55.tar.zst.01
+  SHA256SUMS
+  README.txt
+```
+
+The archive name is `tekit-<versionName>-<versionCode>.tar.zst`. The inner `SHA256SUMS` lists
+`update/tekit.apk`, `cert/iflytek.pem` and every file under `boot/`; the outer `SHA256SUMS` hashes the
+archive. The volumes are at most 90 MiB each and have their own `SHA256SUMS`; `volumes/README.txt`
+records the concatenation command and the archive SHA-256.
+
+The script never uploads and never reads credentials from the environment.
+
+## Version bump
+
+A version change is its own commit, separate from code changes:
+
+- `app/build.gradle.kts`: `versionCode` and `versionName`;
+- `daemon/build.gradle.kts`: `buildConfigField("int", "VERSION_CODE", ...)` and
+  `buildConfigField("String", "VERSION_NAME", ...)`;
+- the version table in `docs/contracts.md`;
+- the current-version lines in `README.md` and `docs/architecture.md`, and the archive names in
+  `docs/bootstrap.md` and `boot/README.md`.
+
+Current values: `versionCode 55`, `versionName 2.0.0`; archive
+`tekit-2.0.0-55.tar.zst`. Build again after the bump, then commit, then push to `origin main`
+before creating a release.
+
+## GitHub
+
+Repository `FlysoftBeta/tekit`, target `main`. GitHub carries the whole archive and the outer
+`SHA256SUMS`.
+
+```powershell
+git push origin main
+gh release create tekit-2.0.0 -R FlysoftBeta/tekit --target main `
+  --title "tekit 2.0.0" --notes "tekit 2.0.0 (versionCode 55)" `
+  develop/release/out/tekit-2.0.0-55.tar.zst develop/release/out/SHA256SUMS
+```
+
+Tag format: `tekit-<versionName>`; title: `tekit <versionName>`; notes:
+`tekit <versionName> (versionCode <n>)`. Overwrite an existing release only when the user asks:
+`gh release upload tekit-2.0.0 -R FlysoftBeta/tekit --clobber <assets...>`.
+
+## Gitee
+
+Repository `hi-flysoft/study`, branch `master`. Gitee rejects attachments above 100 MB, so it gets
+the contents of `volumes/` (the parts, `SHA256SUMS` and `README.txt`), never the whole archive.
+GitHub releases are kept; Gitee keeps only the current version.
+
+One-time setup:
+
+```powershell
+npm install -g @gitee/gitee-cli
+gitee auth login
+gitee config set default_repo hi-flysoft/study
+```
+
+Before creating a release, delete every Gitee release whose tag is not the current one. This is the
+normal release step; do not skip it and do not ask per release:
+
+```powershell
+$token = gitee auth token
+$base = "https://gitee.com/api/v5/repos/hi-flysoft/study/releases"
+foreach ($r in (curl.exe -sS "${base}?per_page=100&access_token=$token" | ConvertFrom-Json)) {
+  if ($r.tag_name -ne "tekit-2.0.0") {
+    curl.exe -sS -o NUL -w "$($r.tag_name): %{http_code}`n" -X DELETE "$base/$($r.id)?access_token=$token"
+  }
+}
+```
+
+Then create the release and upload every file in `volumes/`:
+
+```powershell
+gitee release create -R hi-flysoft/study --tag tekit-2.0.0 --target master `
+  -n "tekit 2.0.0" -b "tekit 2.0.0 (versionCode 55)"
+$id = (gitee release view tekit-2.0.0 -R hi-flysoft/study --json=id | ConvertFrom-Json).id
+$token = gitee auth token
+foreach ($f in Get-ChildItem develop/release/out/volumes) {
+  curl.exe -sSf --form-string "access_token=$token" -F "file=@$($f.FullName)" `
+    "https://gitee.com/api/v5/repos/hi-flysoft/study/releases/$id/attach_files"
+}
+```
+
+A deletion returns 204. When retrying, first delete same-name attachments of the current release:
+
+```powershell
+gitee api /repos/hi-flysoft/study/releases/$id/attach_files
+gitee api /repos/hi-flysoft/study/releases/$id/attach_files/<attachment-id> -X DELETE
+```
+
+## Reassembling Gitee volumes
+
+The volume README contains these commands. From the directory that holds the volumes, in a POSIX
+shell:
+
+```sh
+cat tekit-2.0.0-55.tar.zst.?? > tekit-2.0.0-55.tar.zst
+sha256sum -c SHA256SUMS
+```
+
+In PowerShell use the byte copy, because `cat` is a text alias:
+
+```powershell
+cmd /c copy /b tekit-2.0.0-55.tar.zst.00+tekit-2.0.0-55.tar.zst.01 tekit-2.0.0-55.tar.zst
+```
+
+Verify the reassembled archive against the hash in `volumes/README.txt`.
+
+## Rules
+
+- Upload only on an explicit user request; a successful build is not permission to upload.
+- Upload only the enumerated assets: whole archive and `SHA256SUMS` on GitHub; the files under
+  `volumes/` on Gitee.
+- Never upload the keystore, `keystore.properties`, `mdm-sdk.properties` or `develop/tmp/`.
+- Delete old Gitee releases as part of every release; never delete GitHub releases.
+- Do not force-push, and do not mix a version bump into a feature commit.

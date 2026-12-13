@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const BOOT_ROOT = path.resolve(__dirname, '..');
-const REPO_ROOT = path.resolve(BOOT_ROOT, '..', '..');
+const REPO_ROOT = path.resolve(BOOT_ROOT, '..');
 const DEFAULT_CONFIG_PATH = path.join(BOOT_ROOT, 'config', 'installer.json');
 const DEFAULT_APK_RELATIVE = path.join('update', 'tekit.apk');
 
@@ -192,7 +192,7 @@ function normalizeTimeouts(raw) {
 /**
  * The package root: the nearest ancestor of the installer that contains `update/tekit.apk`.
  * A composite package is laid out as `tekit/boot/installer/...` + `tekit/update/tekit.apk`, so the
- * default APK needs no build path. In the repository the walk stops at the repository root.
+ * default APK needs no build path. In the source tree the walk stops at the project root.
  */
 function findPackageRoot(startDir = __dirname) {
     let current = path.resolve(startDir);
@@ -217,7 +217,7 @@ function defaultApkPath(startDir = __dirname) {
 }
 
 /**
- * Resolves `apk` against the config directory, the repository root and the working directory.
+ * Resolves `apk` against the config directory, the project root and the working directory.
  * The first existing candidate wins; when none exists the config-relative path is returned so the
  * error names a concrete location.
  */
@@ -310,8 +310,7 @@ function loadConfig(file, options = {}) {
         if (error.code === 'ENOENT') {
             throw new ConfigError(
                 `installer config not found: ${configPath}\n` +
-                'create it from boot/config.example/installer.json (ng/boot/config.example in ' +
-                'the repository) or pass --config <path>',
+                'create it from boot/config.example/installer.json or pass --config <path>',
             );
         }
         throw new ConfigError(`cannot read the installer config ${configPath}: ${error.message}`);

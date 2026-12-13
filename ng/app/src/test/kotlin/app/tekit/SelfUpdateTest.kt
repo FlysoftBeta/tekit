@@ -62,7 +62,7 @@ class SelfUpdateTest {
         SelfApk(
             packageName = packageName,
             versionCode = versionCode,
-            versionName = "2.0.0-ng",
+            versionName = "2.0.0",
             signature = signature,
             md5 = "0123456789abcdef0123456789abcdef",
             size = 12_345_678L,

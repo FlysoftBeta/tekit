@@ -2,7 +2,7 @@
   "name": "tekit-boot",
   "version": "0.0.0",
   "private": true,
-  "description": "tekit ng boot host suite: installer and rewriter",
+  "description": "tekit boot host suite: installer and rewriter",
   "type": "commonjs",
   "engines": {
     "node": ">=20"

@@ -1,4 +1,4 @@
-# ng boot rewriter
+# tekit boot rewriter
 
 Host-side HTTP/HTTPS rewriter for the OEM MDM cloud API. It answers the boot
 mocks, rejects the application-list query, and forwards every other request to
@@ -11,7 +11,7 @@ no runtime mock directory and no configuration field for one. Regenerate the
 module after changing `mock/`:
 
 ```powershell
-cd ng/boot
+cd boot
 node scripts/build-mocks.js
 ```
 
@@ -20,17 +20,16 @@ package as-is. The build step must run before packaging when `mock/` changed.
 
 ## Run
 
-From `ng/boot` in the repository, or `boot/` in a release package:
+From `boot/` in the source tree, or `boot/` in a release package:
 
 ```powershell
 node rewriter/index.js --config config.example/rewriter.json
 ```
 
 Without `--config`, the rewriter looks for `boot/config/rewriter.json` relative to
-the working directory, the boot directory and the repository root
-(`ng/boot/config/rewriter.json` in the repository). The certificate path and any
-other relative path are resolved against the config directory first, then the
-working directory, then the repository root.
+the working directory, the boot directory and the project root. The certificate
+path and any other relative path are resolved against the config directory first,
+then the working directory, then the project root.
 
 On startup it logs the config path and both listen addresses. `SIGINT` and
 `SIGTERM` close the listeners; idle connections close immediately and active
@@ -41,21 +40,21 @@ connections are cut after a 3 s grace period.
 ```json
 {
   "listen": { "httpPort": 80, "httpsPort": 443 },
-  "cert": "../../cert/iflytek.pem",
+  "cert": "../../develop/release/cert/iflytek.pem",
   "mocks": { "sendMessage": true },
   "upstream": true
 }
 ```
 
-The release package ships the combined PEM as `cert/iflytek.pem`; the example's
-`../../cert/iflytek.pem` is relative to `boot/config/`. In the source repository place the PEM at
-`ng/cert/iflytek.pem` (gitignored). The APK embeds the same PEM for the device rewriter.
+The source example reads the gitignored combined PEM at `develop/release/cert/iflytek.pem` through
+that relative path. The packaging step rewrites it to `../../cert/iflytek.pem`, the package-local
+`cert/iflytek.pem` relative to `boot/config/`. The APK embeds the same PEM for the device rewriter.
 
 | Field | Meaning |
 | --- | --- |
 | `listen.httpPort` | HTTP port, default `80`; `null` disables the HTTP listener. |
 | `listen.httpsPort` | HTTPS port, default `443`; `null` disables the HTTPS listener. At least one listener must be enabled. |
-| `cert` | Combined PEM with the private key and certificate chain, used as both `key` and `cert` for HTTPS. Defaults to `../../cert/iflytek.pem`, the package-local `cert/iflytek.pem`. |
+| `cert` | Combined PEM with the private key and certificate chain, used as both `key` and `cert` for HTTPS. Defaults to `../../develop/release/cert/iflytek.pem` in the source tree and `../../cert/iflytek.pem` in the package. |
 | `mocks` | Per-route booleans. Omitted routes default to `true`; `false` sends that request upstream. |
 | `upstream` | Default `true`. When `false`, an unmatched request answers `404 Not Found` instead of going to its origin. |
 
@@ -110,12 +109,12 @@ the same default certificate context. TLS verification of origins is on.
 ## Not implemented
 
 The rewriter exposes only the mock/reject and upstream listeners. It has no
-private status endpoint and no WebSocket passthrough; the ng boot flow has no
+private status endpoint and no WebSocket passthrough; the boot flow has no
 consumer for them. HTTP upgrade requests are not proxied.
 
 ## Tests
 
-From the repository's `ng/boot`:
+From the source tree's `boot/`:
 
 ```powershell
 node scripts/build-mocks.js

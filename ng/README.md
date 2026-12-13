@@ -1,7 +1,8 @@
-# tekit ng
+# tekit
 
 The design: one signed APK, one uid-1000 `app_process` daemon and one shell-side bootstrap helper.
-`ng/` is a standalone Gradle project.
+This directory is a self-contained Gradle project; the build, signing and release inputs live below
+it.
 
 ## Documentation
 
@@ -11,6 +12,7 @@ The design: one signed APK, one uid-1000 `app_process` daemon and one shell-side
   frames, errors, `app-state.json` version 2 and daemon version constants.
 - [Bootstrap and boot host](docs/bootstrap.md) — helper flow, installer phases, rewriter, composite
   package, the CLI failure report, failure modes and Gate 0.
+- [Release](docs/release.md) — signing inputs, packaging, GitHub and Gitee uploads, versioning.
 - [Primitive reference](docs/primitives/README.md) — OEM/Android primitives behind the daemon,
   bootstrap and rewriter, with the ACL/rules assets they refer to.
 - [boot/README.md](boot/README.md) — the pure-JS host suite's own reference.
@@ -28,7 +30,7 @@ The design: one signed APK, one uid-1000 `app_process` daemon and one shell-side
 ## Build and test
 
 `JAVA_HOME` must point at the Android Studio JDK. Gradle reads the SDK from the gitignored
-`ng/local.properties` (`sdk.dir=%LOCALAPPDATA%/Android/Sdk`). From `ng/`:
+`local.properties` (`sdk.dir=%LOCALAPPDATA%/Android/Sdk`). From the project root:
 
 ```powershell
 $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
@@ -45,8 +47,9 @@ Debug APKs ship `x86_64`; release APKs ship `arm64-v8a`. The mihomo native libra
 ## Release
 
 The release is signed with the private key described by the gitignored
-`../develop/release/keystore.properties`: `storeFile` resolves from `ng/` to
-`../develop/release/keystore/tekit-release.jks`. From `ng/`:
+`develop/release/keystore.properties`: `storeFile` resolves from the project root to
+`develop/release/keystore/tekit-release.jks`. The combined rewriter PEM is the gitignored
+`develop/release/cert/iflytek.pem`. From the project root:
 
 ```powershell
 $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
@@ -54,23 +57,26 @@ node tools/release/package.js
 ```
 
 The script builds `:app:assembleRelease`, verifies the APK with build-tools 37.0.0 `apksigner`
-against the keystore certificate, and writes under `../develop/release/out/ng/`:
+against the keystore certificate, and writes under `develop/release/out/`:
 
 - `tekit-<versionName>-<versionCode>.tar.zst` — one composite package: `tekit/boot/` (pure-JS
   installer, rewriter, scripts and the single `config.example/`), `tekit/cert/iflytek.pem` (the
   combined PEM, also embedded in the APK for the device rewriter), `tekit/update/tekit.apk`,
-  `tekit/README.txt` and `tekit/SHA256SUMS`; current `tekit-2.0.0-ng-55.tar.zst`;
-- `SHA256SUMS` — SHA-256 of the archive.
+  `tekit/README.txt` and `tekit/SHA256SUMS`; current `tekit-2.0.0-55.tar.zst`;
+- `SHA256SUMS` — SHA-256 of the archive;
+- `volumes/` — the archive split into at most 90 MiB parts for Gitee, with its own `SHA256SUMS`
+  and `README.txt`.
 
 `SHA256SUMS` inside the package lists `update/tekit.apk`, `cert/iflytek.pem` and every file under
 `boot/`. A failed install prints the failed phase, the primary error, the bootstrap helper output
 and a filtered logcat tail to stderr, and writes no files. `--skip-build` packages an existing
-release APK; the run writes only the archive and its checksum file, and never uploads. Current
-version: versionCode 55, versionName `2.0.0-ng` (also compiled into the daemon). R8 stays off.
+release APK; the run writes the archive, its checksum file and the volumes, and never uploads.
+Current version: versionCode 55, versionName `2.0.0` (also compiled into the daemon). R8 stays off.
+Upload steps are in [docs/release.md](docs/release.md).
 
 ## Boot install
 
-The host installer is pure JavaScript (Node.js 20+). From `ng/`:
+The host installer is pure JavaScript (Node.js 20+). From the project root:
 
 ```powershell
 New-Item -ItemType Directory boot/config -Force | Out-Null
@@ -78,8 +84,8 @@ Copy-Item boot/config.example/installer.json boot/config/installer.json
 node boot/installer/index.js
 ```
 
-Set `"apk"` in that config when the APK is not at `<repo>/update/tekit.apk`; the repository has no
-such file by default, while the composite package has `update/tekit.apk` at its root. `appConfig` in
+Set `"apk"` in that config when the APK is not at `<project>/update/tekit.apk`; the source tree has
+no such file by default, while the composite package has `update/tekit.apk` at its root. `appConfig` in
 the same file is opaque: the installer passes it through unchanged, and the App strictly decodes it
 and applies it only on a fresh install (no `app-state.json` when it starts).
 
@@ -109,7 +115,7 @@ installed version and the daemon pid. Exit 0 requires every phase to pass. See
 AGP 9.5.3, Kotlin 2.5.0, Gradle 9.9.3; `compileSdk 37` (minor 2), build-tools 37.0.0, `minSdk 28`,
 Java 17.
 
-## Not in ng
+## Not in this project
 
 No `tekrootd`, `tekfiled`, `mdmstored`/`mdmserviced`, `cmd_skt`, setuid entry or static C binary;
 no `/data/local/tmp/tekit` deployment directory (`deploy.json`, `token`, `update.json`,

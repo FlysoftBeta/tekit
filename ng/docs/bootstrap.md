@@ -21,7 +21,7 @@ The host side is pure JavaScript ([`boot/README.md`](../boot/README.md)); the de
 - `com.sprd.engineermode` and `com.iflytek.mdmservice` present.
 - Node.js 20 or newer and `adb` in `PATH` on the host. The installer needs no Java toolchain;
   `JAVA_HOME` is only for building the APK and for `node tools/release/package.js`.
-- An App APK. In the composite package it is `update/tekit.apk`; from the repository set `"apk"` in
+- An App APK. In the composite package it is `update/tekit.apk`; from the source tree set `"apk"` in
   the installer config, for example `app/build/outputs/apk/debug/app-debug.apk`.
 - For the rewriter's HTTPS listener, the combined PEM shipped at `cert/iflytek.pem` in the package
   (also embedded in the release APK for the device rewriter).
@@ -45,7 +45,7 @@ ports, certificate, mock toggles and upstream switch live in its config. The ins
 
 ## Host installer
 
-From `ng/`:
+From the project root:
 
 ```powershell
 New-Item -ItemType Directory boot/config -Force | Out-Null
@@ -58,7 +58,7 @@ The installer config has four fields:
 
 | Field | Meaning |
 | --- | --- |
-| `apk` | Optional APK path, absolute or relative to the config file, the repository root or the working directory. Default: the nearest ancestor of the installer that contains `update/tekit.apk` (the package root); when no ancestor does, `<repo>/update/tekit.apk`. The repository has no such file by default, so set `apk` there. |
+| `apk` | Optional APK path, absolute or relative to the config file, the project root or the working directory. Default: the nearest ancestor of the installer that contains `update/tekit.apk` (the package root); when no ancestor does, `<project>/update/tekit.apk`. The source tree has no such file by default, so set `apk` there. |
 | `serial` | Optional adb serial, required when several devices are online. |
 | `appConfig` | Optional opaque JSON value passed to the App unchanged. The installer never decodes it. |
 | `timeouts` | Optional object overriding `deviceSec` (30), `unlockSec` (120), `pushSec` (120), `bootstrapSec` (180) and `daemonSec` (120). Unknown keys and non-positive values are rejected. |
@@ -232,7 +232,7 @@ shell` runs `row.sh` as uid 1000; the remaining CLI call is `am start`.
 
 The rewriter is a separate host process that answers the OEM MDM cloud routes. It is described in
 detail in [`boot/README.md`](../boot/README.md#rewriter) and
-[`boot/rewriter/README.md`](../boot/rewriter/README.md). From `ng/`:
+[`boot/rewriter/README.md`](../boot/rewriter/README.md). From the project root:
 
 ```powershell
 New-Item -ItemType Directory boot/config -Force | Out-Null
@@ -242,8 +242,9 @@ node boot/rewriter/index.js
 
 The config has `listen.httpPort` (default 80), `listen.httpsPort` (default 443; `null` disables),
 `cert` (combined PEM, required for HTTPS), `mocks` (per-route booleans, default true) and `upstream`
-(default true). The example uses `../../cert/iflytek.pem`, which points at the package's
-`cert/iflytek.pem` from `boot/config/`; the APK embeds the same PEM for the device rewriter. Port `0`
+(default true). In the source tree the example uses `../../develop/release/cert/iflytek.pem`; the
+packaging step rewrites it to `../../cert/iflytek.pem` in the package, which points at the package's
+`cert/iflytek.pem` from `boot/config/`. The APK embeds the same PEM for the device rewriter. Port `0`
 binds an ephemeral port. Unknown fields and wrong types are rejected.
 
 The routes are the boot-time MDM answers: empty success JSON for `sendMessageV3`, `checkCodeV3`,
@@ -260,11 +261,12 @@ before packaging.
 
 ## Composite package
 
-`node tools/release/package.js` builds one composite archive under `develop/release/out/ng/`:
+`node tools/release/package.js` builds one composite archive under `develop/release/out/`:
 
 ```text
-tekit-2.0.0-ng-55.tar.zst
+tekit-2.0.0-55.tar.zst
 SHA256SUMS
+volumes/
 ```
 
 The name follows `tekit-<versionName>-<versionCode>.tar.zst`. The archive root is `tekit/` with:
@@ -280,12 +282,13 @@ tekit/
 
 There is exactly one `config.example`, at `boot/config.example/`. `SHA256SUMS` next to the archive
 hashes the archive; the inner `SHA256SUMS` lists `update/tekit.apk`, `cert/iflytek.pem` and every
-file under `boot/`. A failed install prints the failure report to stderr and writes no files.
+file under `boot/`. `volumes/` carries the archive split into at most 90 MiB parts with its own
+`SHA256SUMS`, for Gitee. A failed install prints the failure report to stderr and writes no files.
 `--skip-build` packages an existing release APK without running Gradle. On a host with
 Node.js 20+, adb and a device:
 
 ```powershell
-tar -xf ..\develop\release\out\ng\tekit-2.0.0-ng-55.tar.zst
+tar -xf develop\release\out\tekit-2.0.0-55.tar.zst
 Set-Location tekit
 New-Item -ItemType Directory boot/config -Force | Out-Null
 Copy-Item boot/config.example/installer.json boot/config/installer.json
@@ -293,7 +296,7 @@ Copy-Item boot/config.example/installer.json boot/config/installer.json
 node boot/installer/index.js
 
 Copy-Item boot/config.example/rewriter.json boot/config/rewriter.json
-# the example already points at ../../cert/iflytek.pem
+# the packaged example already points at ../../cert/iflytek.pem
 node boot/rewriter/index.js
 ```
 

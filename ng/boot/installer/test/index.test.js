@@ -63,7 +63,7 @@ test('prints the helper output and an unavailable logcat notice on failure', () 
 test('prints the success summary without a diagnostics path', () => {
     const run = {
         serial: 'SER1',
-        versionName: '2.0.0-ng',
+        versionName: '2.0.0',
         versionCode: 55,
         daemonPid: 4242,
     };
@@ -71,7 +71,7 @@ test('prints the success summary without a diagnostics path', () => {
     const text = capture('log', () => printSuccess(run));
 
     assert.match(text, /installer: success on SER1/);
-    assert.match(text, /app\.tekit 2\.0\.0-ng \(versionCode 55\)/);
+    assert.match(text, /app\.tekit 2\.0\.0 \(versionCode 55\)/);
     assert.match(text, /tekit-daemon pid 4242/);
     assert.doesNotMatch(text, /summary|diagnostics/);
 });

@@ -3,8 +3,8 @@
 设备侧拦截 OEM MDM 云的请求：host + path 都是 glob，**第一条启用且命中的路由生效**，都不命中就
 转发 origin。ng 有两个 rewriter：
 
-- 设备侧 `ng/rewriter`（`Rules` + `RuleTable`），由 App 的 VPN 服务在 CONNECT 模式下运行；
-- 主机侧 `ng/boot/rewriter`（`routes.js`），由 boot host 在构建机/引导网络上运行。
+- 设备侧 `rewriter`（`Rules` + `RuleTable`），由 App 的 VPN 服务在 CONNECT 模式下运行；
+- 主机侧 `boot/rewriter`（`routes.js`），由 boot host 在构建机/引导网络上运行。
 
 两者的路由集不同：主机侧没有隐藏应用改写，也没有 local-admin 窗口；设备侧没有 `mocks` 配置，
 开关来自 `AppConfig` 和本地管理窗口。
@@ -43,7 +43,7 @@ toggle 为 `false` 时该路由不命中、请求透传。
 | 应用站点 | `/mdm/site/getAppSiteV1` | [appsite.json](./rules/appsite.json) |
 
 设备侧：五个 body 作为 APK assets 从仓库 `mock/` 打进 App，由 `AndroidMockAssets` 读取；缺文件是
-打包错误，不是“回源”。主机侧：`ng/boot/scripts/build-mocks.js` 把同一批文件编译进
+打包错误，不是“回源”。主机侧：`boot/scripts/build-mocks.js` 把同一批文件编译进
 `boot/rewriter/mock.data.js`，改 `mock/` 后必须重新生成。
 
 本目录的 `rules/*.json` 是同一批文件的参考拷贝，逐字节一致。

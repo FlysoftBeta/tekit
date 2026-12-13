@@ -13,7 +13,7 @@ const { startServers } = require('../server');
 const TEST_DIR = __dirname;
 const REWRITER_DIR = path.resolve(TEST_DIR, '..');
 const BOOT_DIR = path.resolve(REWRITER_DIR, '..');
-const REPO_ROOT = path.resolve(BOOT_DIR, '..', '..');
+const REPO_ROOT = path.resolve(BOOT_DIR, '..');
 
 const CERT_PATH = path.join(TEST_DIR, 'fixtures', 'localhost.pem');
 const CERT_PEM = fs.readFileSync(CERT_PATH, 'utf8');

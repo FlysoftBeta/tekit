@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-// Builds the signed ng release and one composite tekit.tar.zst under develop/release/out/ng.
+// Builds the signed tekit release and one composite tekit.tar.zst under develop/release/out.
 // The archive carries the pure-JS boot suite (installer + rewriter), the signed update APK, the
 // combined rewriter PEM, the example configs, a package README and checksums. It never uploads and
 // holds no credentials: the signing key and its passwords stay in the gitignored
@@ -12,20 +12,21 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const ngRoot = path.join(__dirname, '..', '..');
-const repoRoot = path.join(ngRoot, '..');
-const bootRoot = path.join(ngRoot, 'boot');
-const releaseDir = path.join(ngRoot, 'app', 'build', 'outputs', 'apk', 'release');
+const projectRoot = path.join(__dirname, '..', '..');
+const bootRoot = path.join(projectRoot, 'boot');
+const releaseDir = path.join(projectRoot, 'app', 'build', 'outputs', 'apk', 'release');
 const metadataFile = path.join(releaseDir, 'output-metadata.json');
-const keystorePropertiesFile = path.join(repoRoot, 'develop', 'release', 'keystore.properties');
-const rewriterCertFile = path.join(repoRoot, 'develop', 'release', 'cert', 'iflytek.pem');
-const outDir = path.join(repoRoot, 'develop', 'release', 'out', 'ng');
-const logDir = path.join(ngRoot, 'build', 'release-logs');
-const stagingDir = path.join(ngRoot, 'build', 'release-package');
-const verifyDir = path.join(ngRoot, 'build', 'release-verify');
+const keystorePropertiesFile = path.join(projectRoot, 'develop', 'release', 'keystore.properties');
+const rewriterCertFile = path.join(projectRoot, 'develop', 'release', 'cert', 'iflytek.pem');
+const outDir = path.join(projectRoot, 'develop', 'release', 'out');
+const volumesDir = path.join(outDir, 'volumes');
+const logDir = path.join(projectRoot, 'build', 'release-logs');
+const stagingDir = path.join(projectRoot, 'build', 'release-package');
+const verifyDir = path.join(projectRoot, 'build', 'release-verify');
 const packageName = 'tekit';
 const packageRoot = path.join(stagingDir, packageName);
 const buildToolsVersion = '37.0.0';
+const volumeSize = 90 * 1024 * 1024;
 const skipBuild = process.argv.includes('--skip-build');
 
 // The staged boot suite: no tests, no node_modules, no local boot/config, no build output.
@@ -60,7 +61,7 @@ const env = {
 };
 
 /** Runs a command through the shell with inherited stdio; returns its exit status. */
-function run(commandLine, cwd = ngRoot) {
+function run(commandLine, cwd = projectRoot) {
     const result = spawnSync(commandLine, { cwd, stdio: 'inherit', shell: true, env });
     if (result.error) {
         fail(`cannot run ${commandLine}: ${result.error.message}`);
@@ -69,7 +70,7 @@ function run(commandLine, cwd = ngRoot) {
 }
 
 /** Runs a command with stdout/stderr redirected to a log file, prints it and returns both. */
-function capture(commandLine, label, cwd = ngRoot) {
+function capture(commandLine, label, cwd = projectRoot) {
     const logFile = path.join(logDir, `${label}.log`);
     const status = run(`${commandLine} > ${quote(logFile)} 2>&1`, cwd);
     const output = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
@@ -78,7 +79,7 @@ function capture(commandLine, label, cwd = ngRoot) {
 }
 
 function readLocalSdkDir() {
-    const file = path.join(ngRoot, 'local.properties');
+    const file = path.join(projectRoot, 'local.properties');
     if (!fs.existsSync(file)) {
         return null;
     }
@@ -122,7 +123,7 @@ function findApksigner() {
     }
     fail(
         `cannot find build-tools ${buildToolsVersion} apksigner.bat; set ` +
-            'ANDROID_HOME/ANDROID_SDK_ROOT, fix ng/local.properties or install the SDK. Tried: ' +
+            'ANDROID_HOME/ANDROID_SDK_ROOT, fix local.properties or install the SDK. Tried: ' +
             (sdkCandidates().join(', ') || '(none)'),
     );
 }
@@ -192,7 +193,7 @@ function buildMocks() {
         fail(`missing mock builder: ${script}`);
     }
     console.log('building boot/rewriter/mock.data.js');
-    const result = spawnSync(process.execPath, [script], { cwd: ngRoot, stdio: 'inherit', env });
+    const result = spawnSync(process.execPath, [script], { cwd: projectRoot, stdio: 'inherit', env });
     if (result.error) {
         fail(`cannot run ${script}: ${result.error.message}`);
     }
@@ -208,7 +209,7 @@ function bootReadme(versionName) {
     return [
         '# tekit boot suite',
         '',
-        `Pure Node.js host suite bundled with tekit ng ${versionName}. CommonJS, Node.js >= 20, no`,
+        `Pure Node.js host suite bundled with tekit ${versionName}. CommonJS, Node.js >= 20, no`,
         'third-party dependencies. Both tools run on the host, not on the device.',
         '',
         '## installer/',
@@ -277,6 +278,104 @@ function stageBootSuite(versionName) {
     }
 }
 
+// The source tree keeps the combined PEM in the gitignored develop/release directory. The package
+// ships it at cert/iflytek.pem, so the staged example and rewriter default must use that path.
+function rewriteStagedCertPaths() {
+    const exampleFile = path.join(packageRoot, 'boot', 'config.example', 'rewriter.json');
+    const example = fs.readFileSync(exampleFile, 'utf8');
+    const sourceExampleCert = '../../develop/release/cert/iflytek.pem';
+    if (!example.includes(sourceExampleCert)) {
+        fail(`the staged rewriter example has no ${sourceExampleCert} path`);
+    }
+    fs.writeFileSync(exampleFile, example.replace(sourceExampleCert, '../../cert/iflytek.pem'));
+
+    const configFile = path.join(packageRoot, 'boot', 'rewriter', 'config.js');
+    const config = fs.readFileSync(configFile, 'utf8');
+    const sourceDefault =
+        "path.join('..', '..', 'develop', 'release', 'cert', 'iflytek.pem')";
+    if (!config.includes(sourceDefault)) {
+        fail('the staged rewriter config has no source certificate default');
+    }
+    const sourceComment =
+        '// The combined PEM is a private build input. In the source tree it lives at\n' +
+        '// develop/release/cert/iflytek.pem; the release package ships it at cert/iflytek.pem and the\n' +
+        '// packaging step rewrites this default. The path is relative to the config directory.';
+    const packageComment =
+        '// The combined PEM is staged at cert/iflytek.pem in this release package. The path is\n' +
+        '// relative to the config directory.';
+    if (!config.includes(sourceComment)) {
+        fail('the staged rewriter config has no source certificate comment');
+    }
+    fs.writeFileSync(
+        configFile,
+        config
+            .replace(sourceComment, packageComment)
+            .replace(sourceDefault, "path.join('..', '..', 'cert', 'iflytek.pem')"),
+    );
+}
+
+/** Proves the staged example and the staged default both resolve to the package certificate. */
+function verifyStagedRewriterConfig() {
+    const exampleFile = path.join(packageRoot, 'boot', 'config.example', 'rewriter.json');
+    const configFile = path.join(packageRoot, 'boot', 'rewriter', 'config.js');
+    const expected = path.resolve(packageRoot, 'cert', 'iflytek.pem');
+
+    for (const file of [exampleFile, configFile]) {
+        const text = fs.readFileSync(file, 'utf8');
+        if (text.includes('develop/release') || text.includes('develop\\release')) {
+            fail(`the staged package config still points at develop/release: ${file}`);
+        }
+    }
+
+    const probe = spawnSync(
+        process.execPath,
+        [
+            '-e',
+            'const c = require(process.env.TEKIT_REWRITER_CONFIG);' +
+                'process.stdout.write(c.loadConfig(process.env.TEKIT_REWRITER_EXAMPLE).cert)',
+        ],
+        {
+            env: {
+                ...env,
+                TEKIT_REWRITER_CONFIG: configFile,
+                TEKIT_REWRITER_EXAMPLE: exampleFile,
+            },
+            encoding: 'utf8',
+        },
+    );
+    if (probe.error) {
+        fail(`cannot probe the staged rewriter example: ${probe.error.message}`);
+    }
+    if (probe.status !== 0) {
+        process.stderr.write(probe.stderr ?? '');
+        fail(`the staged rewriter example probe exited with ${probe.status}`);
+    }
+    if (path.resolve(probe.stdout.trim()) !== expected) {
+        fail(`the staged rewriter example resolves ${probe.stdout.trim()}, not ${expected}`);
+    }
+
+    const defaultProbe = spawnSync(
+        process.execPath,
+        [
+            '-e',
+            'const c = require(process.env.TEKIT_REWRITER_CONFIG);' +
+                'process.stdout.write(c.DEFAULT_CERT)',
+        ],
+        { env: { ...env, TEKIT_REWRITER_CONFIG: configFile }, encoding: 'utf8' },
+    );
+    if (defaultProbe.error) {
+        fail(`cannot probe the staged rewriter default: ${defaultProbe.error.message}`);
+    }
+    if (defaultProbe.status !== 0) {
+        process.stderr.write(defaultProbe.stderr ?? '');
+        fail(`the staged rewriter default probe exited with ${defaultProbe.status}`);
+    }
+    const resolvedDefault = path.resolve(path.dirname(exampleFile), defaultProbe.stdout.trim());
+    if (resolvedDefault !== expected) {
+        fail(`the staged rewriter default resolves ${resolvedDefault}, not ${expected}`);
+    }
+}
+
 /** The device and host rewriters share one operator PEM: it ships once at the package root. */
 function stageRewriterCertificate() {
     if (!fs.existsSync(rewriterCertFile) || !fs.statSync(rewriterCertFile).isFile()) {
@@ -317,7 +416,7 @@ function verifyApkEmbedsRewriterCertificate(apk) {
     if (dexEntries.length === 0) {
         fail(`the release APK has no classes*.dex entries: ${apk}`);
     }
-    const dexDir = path.join(ngRoot, 'build', 'release-apk-dex');
+    const dexDir = path.join(projectRoot, 'build', 'release-apk-dex');
     fs.rmSync(dexDir, { recursive: true, force: true });
     fs.mkdirSync(dexDir, { recursive: true });
     const extracted = spawnSync(jar, ['xf', apk, ...dexEntries], { cwd: dexDir });
@@ -434,32 +533,88 @@ function packArchive(tar, archive) {
     }
 }
 
-/** Removes the old release formats from outDir; unrelated files stay. */
+/** Removes earlier release files from outDir; unrelated files stay. */
 function cleanStaleOutputs() {
-    if (!fs.existsSync(outDir)) {
-        fs.mkdirSync(outDir, { recursive: true });
-        return;
-    }
+    fs.mkdirSync(outDir, { recursive: true });
     for (const name of fs.readdirSync(outDir)) {
-        const stale = /^tekit-.*\.zip$/.test(name) ||
-            /^tekit.*\.apk$/.test(name) ||
-            /^tekit-.*\.tar\.zst$/.test(name);
-        if (!stale) {
+        const target = path.join(outDir, name);
+        if (name === path.basename(volumesDir)) {
+            fs.rmSync(target, { recursive: true, force: true });
             continue;
         }
-        const target = path.join(outDir, name);
-        if (fs.statSync(target).isFile()) {
+        const stale = /^tekit.*\.(?:zip|apk|tar\.zst|tar\.zst\.\d+)$/.test(name);
+        if (stale && fs.statSync(target).isFile()) {
             fs.rmSync(target, { force: true });
         }
     }
 }
 
+/**
+ * Gitee rejects attachments above 100 MB, so the same archive is also split into numbered volumes.
+ * GitHub keeps the whole archive; Gitee gets the volumes and their own checksum file.
+ */
+function writeVolumes(archivePath, archiveName, archiveSha256) {
+    fs.rmSync(volumesDir, { recursive: true, force: true });
+    fs.mkdirSync(volumesDir, { recursive: true });
+    const names = [];
+    const buffer = Buffer.alloc(volumeSize);
+    const file = fs.openSync(archivePath, 'r');
+    try {
+        for (let index = 0; ; index += 1) {
+            const read = fs.readSync(file, buffer, 0, volumeSize, null);
+            if (read === 0) {
+                break;
+            }
+            const name = `${archiveName}.${String(index).padStart(2, '0')}`;
+            fs.writeFileSync(path.join(volumesDir, name), buffer.subarray(0, read));
+            names.push(name);
+        }
+    } finally {
+        fs.closeSync(file);
+    }
+    if (names.length === 0) {
+        fail('the release archive is empty');
+    }
+
+    const sumsFile = path.join(volumesDir, 'SHA256SUMS');
+    const lines = names.map(
+        (name) => `${sha256File(path.join(volumesDir, name))}  ${name}`,
+    );
+    fs.writeFileSync(sumsFile, `${lines.join('\n')}\n`);
+    verifyChecksums(sumsFile);
+
+    const copySources = names.join('+');
+    const readme = [
+        `tekit release archive ${archiveName}, split for Gitee`,
+        '',
+        `GitHub carries the whole ${archiveName}; these volumes are the same bytes.`,
+        '',
+        'Reassemble from the volumes in name order, in a POSIX shell:',
+        '',
+        `  cat ${archiveName}.?? > ${archiveName}`,
+        '',
+        'PowerShell (byte copy):',
+        '',
+        `  cmd /c copy /b ${copySources} ${archiveName}`,
+        '',
+        'Verify each volume with "sha256sum -c SHA256SUMS" (or Get-FileHash), then check the',
+        'reassembled archive against this hash:',
+        '',
+        `  ${archiveSha256}`,
+        '',
+    ].join('\n');
+    fs.writeFileSync(path.join(volumesDir, 'README.txt'), readme);
+    return { names, sumsFile };
+}
+
 function readmeText({ versionName, versionCode, applicationId, apkSha256, certificateSha256 }) {
     return [
-        `tekit ng ${versionName} (versionCode ${versionCode})`,
+        `tekit ${versionName} (versionCode ${versionCode})`,
         `applicationId: ${applicationId}`,
         `APK SHA-256: ${apkSha256}`,
         `signing certificate SHA-256: ${certificateSha256}`,
+        '',
+        'This package is self-contained: Node.js 20 or newer and adb are the only host tools.',
         '',
         'Layout:',
         '  boot/                 pure-JS boot suite (installer, rewriter, config examples)',
@@ -509,7 +664,7 @@ function readmeText({ versionName, versionCode, applicationId, apkSha256, certif
 fs.mkdirSync(logDir, { recursive: true });
 
 if (!skipBuild) {
-    console.log(`building signed release in ${ngRoot}`);
+    console.log(`building signed release in ${projectRoot}`);
     const status = run('gradlew.bat :app:assembleRelease');
     if (status !== 0) {
         fail(`gradlew.bat :app:assembleRelease exited with ${status}`);
@@ -551,7 +706,7 @@ for (const key of ['storeFile', 'storePassword', 'keyAlias', 'keyPassword']) {
         fail(`missing ${key} in ${keystorePropertiesFile}`);
     }
 }
-const storeFile = path.resolve(ngRoot, keystoreProperties.get('storeFile'));
+const storeFile = path.resolve(projectRoot, keystoreProperties.get('storeFile'));
 if (!fs.existsSync(storeFile)) {
     fail(`signing keystore is missing: ${storeFile}`);
 }
@@ -614,6 +769,8 @@ if (apkSha256 !== sha256File(apkFile)) {
 
 stageBootSuite(versionName);
 stageRewriterCertificate();
+rewriteStagedCertPaths();
+verifyStagedRewriterConfig();
 verifyNoDevelopTmp(packageRoot);
 verifyInstallerDefaultApk(stagedApk);
 
@@ -680,6 +837,7 @@ const outerChecksumFile = path.join(outDir, 'SHA256SUMS');
 fs.writeFileSync(outerChecksumFile, `${archiveSha256}  ${archiveName}\n`);
 verifyChecksums(outerChecksumFile);
 const archiveSize = fs.statSync(archivePath).size;
+const volumes = writeVolumes(archivePath, archiveName, archiveSha256);
 
 console.log('');
 console.log(`release version: ${versionName} (versionCode ${versionCode})`);
@@ -692,4 +850,6 @@ console.log(`archive: ${archivePath}`);
 console.log(`archive SHA-256: ${archiveSha256}`);
 console.log(`archive size: ${archiveSize} bytes`);
 console.log(`checksums: ${outerChecksumFile}`);
+console.log(`volumes: ${volumes.names.join(', ')}`);
+console.log(`volume checksums: ${volumes.sumsFile}`);
 console.log('not uploaded: uploading is a separate, explicit step');

@@ -1,6 +1,6 @@
 # 11. Rewriter 服务器与证书
 
-本地 rewriter 是“代理 + 终止 TLS + 按路由返回/改写”的一体件。设备侧入口是 `ng/rewriter` 的
+本地 rewriter 是“代理 + 终止 TLS + 按路由返回/改写”的一体件。设备侧入口是 `rewriter` 的
 `RewriterServer`，由 App 的 `TekitVpnService` 在 CONNECT 模式下启动：
 
 | 模式 | 客户端怎么来 | 目标怎么定 |
@@ -25,7 +25,7 @@ PEM 里只允许 `CERTIFICATE` 与 `PRIVATE KEY` 块：一条或多条证书组�
 
 **设备实际用的证书**：`develop/release/cert/iflytek.pem`。构建时它被编译进
 `BuildConfig.DEFAULT_REWRITER_PEM`，随 APK 发布；同一个文件也以 `cert/iflytek.pem` 放在发布包根
-（`ng/tools/release/package.js` 负责暂存并校验）。它含私钥，是运营/构建秘密，不提交仓库、不复制进
+（`tools/release/package.js` 负责暂存并校验）。它含私钥，是运营/构建秘密，不提交仓库、不复制进
 文档目录；缺失或为空时 VPN 启动直接失败，报错会指向这个路径。
 
 - 通配符只匹配一级子域：`*.changyan.com` 覆盖 `api.changyan.com`、`xktptapi.changyan.com`、
@@ -33,7 +33,8 @@ PEM 里只允许 `CERTIFICATE` 与 `PRIVATE KEY` 块：一条或多条证书组�
 - 设备注册的是 `CertEntry("*." + "api.changyan.com", cert)`，这个 pattern 只匹配
   `x.api.changyan.com`；真实 host 全部落到**默认证书**，也就是同一张。效果是“所有被拦截的 SNI
   都用这一张”，原因是 default fallback，不是 pattern 命中。
-- 主机侧 rewriter 用同一个 PEM：config 的 `cert` 默认 `../../cert/iflytek.pem`，HTTPS listener 的
+- 主机侧 rewriter 用同一个 PEM：config 的 `cert` 在源码树默认
+  `../../develop/release/cert/iflytek.pem`，打包后为 `../../cert/iflytek.pem`；HTTPS listener 的
   每个 SNI 都用这张默认证书；客户端仍会校验主机名，SAN 不覆盖的域名不能握手。
 
 ## 11.2 协议与上游
@@ -53,13 +54,13 @@ PEM 里只允许 `CERTIFICATE` 与 `PRIVATE KEY` 块：一条或多条证书组�
 ## 11.3 OkHttp 去掉了证书 blocklist
 
 上游 OkHttp 5.5.1 在 `ConnectPlan.connectTls` 里用 `CertificateBlocklist` 拒绝 8 张受
-CVE-2026-111943 影响的证书。这个 fork（`ng/okhttp`）删掉了
+CVE-2026-111943 影响的证书。这个 fork（`okhttp`）删掉了
 `okhttp3/internal/tls/CertificateBlocklist.kt` 和那处检查，`connectTls` 只保留主机名校验 +
 `CertificatePinner` 校验——否则 OEM 侧那几张证书会直接连不上。
 
 ## 11.4 连接来源（uid → 应用）
 
-给 mihomo 的 `PROCESS-NAME` 规则用：一条连接反查是哪个应用发的。`ng/vpn` 的 `ConnectionOwners`
+给 mihomo 的 `PROCESS-NAME` 规则用：一条连接反查是哪个应用发的。`vpn` 的 `ConnectionOwners`
 实现 `ConnectionOwnerResolver`，rewriter 只拿到 `uid -> name`。
 
 - 10+：`ConnectivityManager.getConnectionOwnerUid(protocol, source, target)`；只回答当前 VPN 应用
@@ -180,11 +181,12 @@ receiver 用 `RECEIVER_NOT_EXPORTED`（API 33+）或旧式注册，VPN 停止时
 
 ## 11.5 boot host rewriter
 
-`ng/boot/rewriter` 是**主机侧**的独立 Node.js 进程，不是设备 VPN 的一部分，也不做 CONNECT：
+`boot/rewriter` 是**主机侧**的独立 Node.js 进程，不是设备 VPN 的一部分，也不做 CONNECT：
 
 - 监听 `listen.httpPort`（默认 80）和 `listen.httpsPort`（默认 443；`null` 关闭），至少开一个；
   `0` 绑临时端口；
-- `cert` 指向 combined PEM，默认 `../../cert/iflytek.pem`；HTTPS listener 用同一张证书；
+- `cert` 指向 combined PEM，源码树默认 `../../develop/release/cert/iflytek.pem`，打包后为
+  `../../cert/iflytek.pem`；HTTPS listener 用同一张证书；
 - 路由是 [08](08-rules.md) 的主机侧集合：固定 MDM 成功 JSON、403、五个策略/site body、
   `dcp-upload/upload` 成功体；`mocks.<name>` 为 `false` 时该路由不命中；
 - 未命中路由且 `upstream: true` 时按 origin 转发（HTTPS listener 走 HTTPS，HTTP listener 走 HTTP），

@@ -2,7 +2,7 @@
   "name": "@tekit/boot-rewriter",
   "private": true,
   "version": "0.1.0",
-  "description": "host-side MDM mock/reject and upstream rewriter for ng boot",
+  "description": "host-side MDM mock/reject and upstream rewriter for tekit boot",
   "type": "commonjs",
   "main": "index.js",
   "scripts": {

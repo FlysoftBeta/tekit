@@ -38,14 +38,14 @@ test('loadConfig applies listener, cert, mock and upstream defaults', t => {
   const dir = makeTempDir('tekit-rewriter-defaults-');
   t.after(() => removeDir(dir));
 
-  // A minimal repository layout: the default cert is the package-local
-  // <package>/cert/iflytek.pem, resolved against the config directory.
-  fs.mkdirSync(path.join(dir, 'ng', 'boot', 'config'), { recursive: true });
+  // A minimal source layout: the default cert is develop/release/cert/iflytek.pem,
+  // resolved against the config directory.
+  fs.mkdirSync(path.join(dir, 'boot', 'config'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'mock'));
-  const certPath = path.join(dir, 'ng', 'cert', 'iflytek.pem');
+  const certPath = path.join(dir, 'develop', 'release', 'cert', 'iflytek.pem');
   fs.mkdirSync(path.dirname(certPath), { recursive: true });
   fs.writeFileSync(certPath, 'placeholder');
-  const file = path.join(dir, 'ng', 'boot', 'config', 'rewriter.json');
+  const file = path.join(dir, 'boot', 'config', 'rewriter.json');
   fs.writeFileSync(file, '{}');
 
   const config = loadConfig(file);
@@ -67,7 +67,7 @@ test('loadConfig accepts listen with only defaults and the example config', t =>
   assert.equal(example.httpsPort, 443);
   assert.deepEqual(example.mocks, DEFAULT_MOCKS);
   assert.equal(example.upstream, true);
-  assert.equal(example.cert, path.resolve(REPO_ROOT, 'ng', 'cert', 'iflytek.pem'));
+  assert.equal(example.cert, path.resolve(REPO_ROOT, 'develop', 'release', 'cert', 'iflytek.pem'));
 });
 
 test('loadConfig only accepts listen, cert, mocks and upstream', t => {
@@ -143,7 +143,7 @@ test('loadConfig tolerates a UTF-8 BOM', t => {
   assert.equal(loadConfig(file).httpPort, 18080);
 });
 
-test('configCandidates and resolveConfigPath find ng/boot/config/rewriter.json', t => {
+test('configCandidates and resolveConfigPath find boot/config/rewriter.json', t => {
   const cwd = path.resolve('tekit-rewriter-test-cwd');
   const candidates = configCandidates(cwd);
   assert.equal(candidates[0], path.resolve(cwd, DEFAULT_CONFIG_REL));
@@ -152,7 +152,7 @@ test('configCandidates and resolveConfigPath find ng/boot/config/rewriter.json',
 
   const dir = makeTempDir('tekit-rewriter-search-');
   t.after(() => removeDir(dir));
-  const file = path.join(dir, 'ng', 'boot', 'config', 'rewriter.json');
+  const file = path.join(dir, 'boot', 'config', 'rewriter.json');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(baseConfig()));
   assert.equal(resolveConfigPath(dir), path.resolve(file));

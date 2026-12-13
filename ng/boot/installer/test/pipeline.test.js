@@ -119,7 +119,7 @@ function createFakeAdb(options = {}) {
                 });
             }
             if (command === 'dumpsys package app.tekit') {
-                return ok({ stdout: 'versionCode=55 versionName=2.0.0-ng\n' });
+                return ok({ stdout: 'versionCode=55 versionName=2.0.0\n' });
             }
             if (command.startsWith('logcat ')) {
                 if (state.logcat === 'fail') {
@@ -190,7 +190,7 @@ test('runs all phases and passes the appConfig file with --app-config', async (t
     assert.equal(run.serial, 'SER1');
     assert.equal(run.daemonPid, 4242);
     assert.equal(run.versionCode, 55);
-    assert.equal(run.versionName, '2.0.0-ng');
+    assert.equal(run.versionName, '2.0.0');
 
     assert.equal(adb.calls.push.length, 2);
     assert.equal(adb.calls.push[0].dst, REMOTE_APK);

@@ -4,9 +4,9 @@ plugins {
     id("com.android.library")
 }
 
-// The certificate contains a private key and lives outside the repository, like the keystore.
-// `ng` is the root project, so this resolves to tekit/develop/release/cert/iflytek.pem.
-val defaultRewriterPem = rootProject.file("../develop/release/cert/iflytek.pem")
+// The certificate contains a private key and is a private build input, like the keystore. The path
+// resolves from the project root.
+val defaultRewriterPem = rootProject.file("develop/release/cert/iflytek.pem")
     .takeIf { it.isFile }
     ?.readText()
     .orEmpty()
@@ -29,8 +29,8 @@ android {
         buildConfigField("String", "DEFAULT_REWRITER_PEM", buildConfigString(defaultRewriterPem))
     }
 
-    // The local-policy routes answer with the repository's mock bodies.
-    sourceSets["main"].assets.srcDir("../../mock")
+    // The local-policy routes answer with the project's mock bodies.
+    sourceSets["main"].assets.srcDir("../mock")
 
     // aapt drops directories starting with an underscore by default; metacubexd ships _nuxt.
     androidResources.ignoreAssetsPattern =

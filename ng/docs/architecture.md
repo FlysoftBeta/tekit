@@ -1,8 +1,9 @@
-# ng architecture
+# tekit architecture
 
-Current design of the rewritten tekit in `ng/`: one APK, one App process, one uid-1000
+Current design of this tekit project: one APK, one App process, one uid-1000
 `app_process` daemon, and a shell-side bootstrap helper. Contracts are in
-[contracts.md](contracts.md); install and boot-host details are in [bootstrap.md](bootstrap.md).
+[contracts.md](contracts.md); install and boot-host details are in [bootstrap.md](bootstrap.md);
+release and upload steps are in [release.md](release.md).
 
 ## Primitive reference
 
@@ -10,8 +11,8 @@ Current design of the rewritten tekit in `ng/`: one APK, one App process, one ui
 and rewriter are built on: external providers, mdmservice, install sessions, the OEM API signature,
 device-state keys, the vendor engineering mode, hidden-API stubs, rewriter routes and certificates,
 the system Context, the bridge, and the SELinux boundary. It documents the platform primitives, not
-ng's own decisions; process roles, wire contracts and state ownership stay in this document and
-[contracts.md](contracts.md).
+this project's own decisions; process roles, wire contracts and state ownership stay in this
+document and [contracts.md](contracts.md).
 
 ## Processes and roles
 
@@ -344,7 +345,7 @@ rewriter port, so the interface and dashboard endpoint survive.
 ### Rewriter
 
 [`RewriterServer`](../rewriter/src/main/kotlin/app/tekit/rewriter/RewriterServer.kt) binds an
-ephemeral IPv4 loopback port, then tries the same port on IPv6. In ng it runs in CONNECT mode; the
+ephemeral IPv4 loopback port, then tries the same port on IPv6. Here it runs in CONNECT mode; the
 server also implements transparent mode (destination from ClientHello SNI or Host). It implements
 HTTP/1.1 framing (Content-Length, chunked, keep-alive, `Expect: 100-continue`, HEAD/204/304) and
 forwards to an OkHttp client that does not follow redirects, does not retry and does not use a
@@ -361,7 +362,7 @@ is also the fallback.
 `RewriterPolicy` on every request:
 
 - five local-policy endpoints `teaManage`, `getUserStrategyListV4`, `getDevStrategyListV4`,
-  `getLatestWOBSiteListV6`, `getAppSiteV1` served from the repository `mock/` assets while
+  `getLatestWOBSiteListV6`, `getAppSiteV1` served from the project's `mock/` assets while
   `useLocalPolicy` and that endpoint's switch are on;
 - `/mdm/checkCodeV3` and `/mdm/sendMessageV3` served locally only while the five-minute local-admin
   window is open; serving the verify code closes the window;
@@ -421,7 +422,7 @@ The daemon writes bytes into the pipe and keeps no log file or configuration.
 
 Prerequisites: `JAVA_HOME` at the Android Studio JBR, Android SDK platform 37.2 / build-tools
 37.0.0, NDK 30.0.16248370 (mihomo), Go (`C:/Program Files/Go/bin/go.exe` or `GO`), Node.js for the
-host tools, and `ng/local.properties` with `sdk.dir`. From `ng/`:
+host tools, and `local.properties` with `sdk.dir`. From the project root:
 
 ```powershell
 $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
@@ -446,19 +447,21 @@ node tools/release/package.js
 
 The script runs `:app:assembleRelease`, verifies the APK with build-tools 37.0.0 `apksigner` and
 the signing key described by `develop/release/keystore.properties` (via `keytool`), and writes to
-`develop/release/out/ng/`:
+`develop/release/out/`:
 
 - `tekit-<versionName>-<versionCode>.tar.zst` — the composite package: `tekit/boot/` (pure-JS
   installer, rewriter, scripts and `config.example/`), `tekit/cert/iflytek.pem`,
   `tekit/update/tekit.apk`, `tekit/README.txt` and `tekit/SHA256SUMS`;
-- `SHA256SUMS` — the archive hash.
+- `SHA256SUMS` — the archive hash;
+- `volumes/` — the archive split into at most 90 MiB parts for Gitee, with its own `SHA256SUMS`
+  and `README.txt`.
 
 `--skip-build` packages an existing release APK. The signing key path comes from the `storeFile`
-property in `develop/release/keystore.properties` and resolves from `ng/` to
-`../develop/release/keystore/tekit-release.jks`; the keystore, properties and outputs are
-gitignored.
-Current version: `versionCode 55`, `versionName 2.0.0-ng` in both `app/build.gradle.kts` and
-`daemon/build.gradle.kts`; the archive is `tekit-2.0.0-ng-55.tar.zst`. R8 is off
+property in `develop/release/keystore.properties` and resolves from the project root to
+`develop/release/keystore/tekit-release.jks`; the keystore, properties, certificate and outputs
+are gitignored. Uploads are described in [release.md](release.md).
+Current version: `versionCode 55`, `versionName 2.0.0` in both `app/build.gradle.kts` and
+`daemon/build.gradle.kts`; the archive is `tekit-2.0.0-55.tar.zst`. R8 is off
 (`isMinifyEnabled = false`); debug builds only ship `x86_64`, release builds only `arm64-v8a`.
 
 Boot install (see [bootstrap.md](bootstrap.md)):
@@ -474,7 +477,7 @@ Toolchain: AGP 9.5.3, Kotlin 2.5.0, Gradle 9.9.3, `compileSdk 37` (`compileSdkMi
 
 ## Known limits
 
-- No on-device validation yet: `ng` has JVM unit tests only (no `androidTest`), and every Gate 0
+- No on-device validation yet: the project has JVM unit tests only (no `androidTest`), and every Gate 0
   probe in [bootstrap.md](bootstrap.md#gate-0-unverified) is still open.
 - The MDM application-list flow has no UI: `mdm.appListPlan`/`mdm.appListApply` and `AppListSync`
   exist, but no Compose screen calls them.

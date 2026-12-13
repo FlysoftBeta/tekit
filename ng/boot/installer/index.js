@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-// Host-side entry point of the ng boot installer. All work happens in pipeline.js; this file only
+// Host-side entry point of the boot installer. All work happens in pipeline.js; this file only
 // parses --config and prints the result.
 
 const { DEFAULT_CONFIG_PATH, ConfigError, loadConfig } = require('./config');
@@ -15,13 +15,12 @@ const {
 
 const USAGE = `Usage: node boot/installer/index.js [options]
 
-Pushes the ng App APK (and an optional opaque appConfig) over adb, runs the shell-side bootstrap
+Pushes the App APK (and an optional opaque appConfig) over adb, runs the shell-side bootstrap
 helper app.tekit.adb.BootstrapMain, verifies app.tekit and waits for tekit-daemon. It never uses a
 host shell and keeps no deployment state on the device.
 
 Options:
-  --config <path>   Installer config. Default: boot/config/installer.json
-                    (ng/boot/config/installer.json in the repository).
+  --config <path>   Installer config. Default: boot/config/installer.json.
   --help, -h        Show this help and exit.
 
 Config fields:

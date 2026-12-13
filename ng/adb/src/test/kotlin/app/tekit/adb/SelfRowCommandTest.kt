@@ -10,7 +10,7 @@ class SelfRowCommandTest {
     private val metadata = ApkMetadata(
         packageName = Endpoints.APP_PACKAGE,
         versionCode = 55,
-        versionName = "2.0.0-ng",
+        versionName = "2.0.0",
         signature = "0123456789abcdef0123456789abcdef",
         md5 = "fedcba9876543210fedcba9876543210",
         size = 12_345_678L,
@@ -54,7 +54,7 @@ class SelfRowCommandTest {
                 "--bind appId:l:1922656 --bind name:s:tekit --bind packageName:s:app.tekit " +
                 "--bind downloadUrl:s:https://api.changyan.com/tekit/apk/" +
                 "fedcba9876543210fedcba9876543210.apk --bind type:i:0 --bind size:l:12345678 " +
-                "--bind versionCode:i:55 --bind versionName:s:2.0.0-ng " +
+                "--bind versionCode:i:55 --bind versionName:s:2.0.0 " +
                 "--bind appSignature:s:0123456789abcdef0123456789abcdef " +
                 "--bind md5:s:fedcba9876543210fedcba9876543210 --bind rating:f:5.0 " +
                 "--where \"PACKAGE_NAME='app.tekit'\"",
