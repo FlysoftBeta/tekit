@@ -38,11 +38,11 @@ test('loadConfig applies listener, cert, mock and upstream defaults', t => {
   const dir = makeTempDir('tekit-rewriter-defaults-');
   t.after(() => removeDir(dir));
 
-  // A minimal repository layout: the default cert is resolved against the
-  // config directory, which lives three levels below the repository root.
+  // A minimal repository layout: the default cert is the package-local
+  // <package>/cert/iflytek.pem, resolved against the config directory.
   fs.mkdirSync(path.join(dir, 'ng', 'boot', 'config'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'mock'));
-  const certPath = path.join(dir, 'develop', 'release', 'cert', 'iflytek.pem');
+  const certPath = path.join(dir, 'ng', 'cert', 'iflytek.pem');
   fs.mkdirSync(path.dirname(certPath), { recursive: true });
   fs.writeFileSync(certPath, 'placeholder');
   const file = path.join(dir, 'ng', 'boot', 'config', 'rewriter.json');
@@ -67,7 +67,7 @@ test('loadConfig accepts listen with only defaults and the example config', t =>
   assert.equal(example.httpsPort, 443);
   assert.deepEqual(example.mocks, DEFAULT_MOCKS);
   assert.equal(example.upstream, true);
-  assert.equal(example.cert, path.resolve(REPO_ROOT, 'develop', 'release', 'cert', 'iflytek.pem'));
+  assert.equal(example.cert, path.resolve(REPO_ROOT, 'ng', 'cert', 'iflytek.pem'));
 });
 
 test('loadConfig only accepts listen, cert, mocks and upstream', t => {

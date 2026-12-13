@@ -23,7 +23,8 @@ The host side is pure JavaScript ([`boot/README.md`](../boot/README.md)); the de
   `JAVA_HOME` is only for building the APK and for `node tools/release/package.js`.
 - An App APK. In the composite package it is `update/tekit.apk`; from the repository set `"apk"` in
   the installer config, for example `app/build/outputs/apk/debug/app-debug.apk`.
-- For the rewriter's HTTPS listener, a combined PEM with the private key and certificate chain.
+- For the rewriter's HTTPS listener, the combined PEM shipped at `cert/iflytek.pem` in the package
+  (also embedded in the release APK for the device rewriter).
 
 ## Host paths
 
@@ -50,7 +51,7 @@ From `ng/`:
 New-Item -ItemType Directory boot/config -Force | Out-Null
 Copy-Item boot/config.example/installer.json boot/config/installer.json
 node boot/installer/index.js
-node boot/installer/index.js --config ..\develop\tmp\installer.json
+node boot/installer/index.js --config C:\path\to\installer.json
 ```
 
 The installer config has four fields:
@@ -109,7 +110,7 @@ is the only validator:
 
 ### Diagnostics
 
-The default directory is `<repo>/develop/tmp/ng/boot-<timestamp>`, where `repo` is two levels above
+The default directory is `<repo>/diagnostics/boot-<timestamp>`, where `repo` is two levels above
 `boot/` (the repository root for `ng/`, the directory containing the extracted `tekit/` for a
 package). A successful run writes `summary.json` and prints its path; a failed run writes the full
 scene:
@@ -241,7 +242,9 @@ node boot/rewriter/index.js
 
 The config has `listen.httpPort` (default 80), `listen.httpsPort` (default 443; `null` disables),
 `cert` (combined PEM, required for HTTPS), `mocks` (per-route booleans, default true) and `upstream`
-(default true). Port `0` binds an ephemeral port. Unknown fields and wrong types are rejected.
+(default true). The example uses `../../cert/iflytek.pem`, which points at the package's
+`cert/iflytek.pem` from `boot/config/`; the APK embeds the same PEM for the device rewriter. Port `0`
+binds an ephemeral port. Unknown fields and wrong types are rejected.
 
 The routes are the boot-time MDM answers: empty success JSON for `sendMessageV3`, `checkCodeV3`,
 `insertViolationRecord` and `uploadViolationV4`; 403 for `queryApplicationByConditionV7`; the five
@@ -269,26 +272,28 @@ The name follows `tekit-<versionName>-<versionCode>.tar.zst`. The archive root i
 ```text
 tekit/
   boot/                 installer/, rewriter/, scripts/, package.json, config.example/
-  update/tekit.apk      signed release APK
-  config.example/       installer.json, rewriter.json
+  cert/iflytek.pem      combined PEM (private key and chain) for both rewriters
+  update/tekit.apk      signed release APK (embeds the same PEM for the device rewriter)
   README.txt
   SHA256SUMS
 ```
 
-`SHA256SUMS` next to the archive hashes the archive; the inner `SHA256SUMS` lists
-`update/tekit.apk` and every file under `boot/`. `--skip-build` packages an existing release APK
-without running Gradle. On a host with Node.js 20+, adb and a device:
+There is exactly one `config.example`, at `boot/config.example/`. `SHA256SUMS` next to the archive
+hashes the archive; the inner `SHA256SUMS` lists `update/tekit.apk`, `cert/iflytek.pem` and every
+file under `boot/`. Installer diagnostics are written under `diagnostics/boot-<timestamp>` at the
+package root. `--skip-build` packages an existing release APK without running Gradle. On a host with
+Node.js 20+, adb and a device:
 
 ```powershell
 tar -xf ..\develop\release\out\ng\tekit-2.0.0-ng-55.tar.zst
 Set-Location tekit
 New-Item -ItemType Directory boot/config -Force | Out-Null
-Copy-Item config.example/installer.json boot/config/installer.json
+Copy-Item boot/config.example/installer.json boot/config/installer.json
 # edit boot/config/installer.json
 node boot/installer/index.js
 
-Copy-Item config.example/rewriter.json boot/config/rewriter.json
-# edit "cert" or set "listen": {"httpsPort": null}
+Copy-Item boot/config.example/rewriter.json boot/config/rewriter.json
+# the example already points at ../../cert/iflytek.pem
 node boot/rewriter/index.js
 ```
 
@@ -299,7 +304,7 @@ The package's own `README.txt` records the APK and signing-certificate SHA-256 v
 The page behavior is observed: it splits arguments on whitespace, does not expand variables, treats
 `;` literally, shows output in a `Command result:` area, and leaves `start_btn1` on `END` until
 `CLEAR DATA`. The rest of these assumptions have not been checked end to end on a real device.
-Results belong in the uncommitted `develop/tmp/` notes.
+Results belong in uncommitted notes outside the release package.
 
 | Assumption | Where it matters |
 | --- | --- |

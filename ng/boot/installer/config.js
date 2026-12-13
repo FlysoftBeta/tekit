@@ -310,8 +310,8 @@ function loadConfig(file, options = {}) {
         if (error.code === 'ENOENT') {
             throw new ConfigError(
                 `installer config not found: ${configPath}\n` +
-                'create it from config.example/installer.json (ng/boot/config.example in the ' +
-                'repository) or pass --config <path>',
+                'create it from boot/config.example/installer.json (ng/boot/config.example in ' +
+                'the repository) or pass --config <path>',
             );
         }
         throw new ConfigError(`cannot read the installer config ${configPath}: ${error.message}`);

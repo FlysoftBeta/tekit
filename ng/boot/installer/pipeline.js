@@ -3,7 +3,7 @@
 // Host-side first install for ng. The installer pushes the App APK (and an optional opaque
 // appConfig file), runs the shell-side helper app.tekit.adb.BootstrapMain, verifies app.tekit and
 // waits for tekit-daemon. It never uses a shell on the host and keeps no deployment state on the
-// device. A failed run writes a diagnostics directory under develop/tmp/ng/.
+// device. A failed run writes a diagnostics directory under diagnostics/ at the package root.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -861,7 +861,7 @@ async function runInstaller(options) {
     const run = createRun(context);
     run.now = now;
     run.outDir = options.outDir ??
-        path.join(REPO_ROOT, 'develop', 'tmp', 'ng', `boot-${timestamp(now())}`);
+        path.join(REPO_ROOT, 'diagnostics', `boot-${timestamp(now())}`);
     try {
         await execute(run, context);
         run.finishedAt = iso(now());

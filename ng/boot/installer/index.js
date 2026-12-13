@@ -21,7 +21,8 @@ helper app.tekit.adb.BootstrapMain, verifies app.tekit and waits for tekit-daemo
 host shell and keeps no deployment state on the device.
 
 Options:
-  --config <path>   Installer config. Default: ng/boot/config/installer.json.
+  --config <path>   Installer config. Default: boot/config/installer.json
+                    (ng/boot/config/installer.json in the repository).
   --help, -h        Show this help and exit.
 
 Config fields:

@@ -41,6 +41,9 @@ certificate, mock toggles and upstream switch from its config.
 - Rewriter default: `boot/config/rewriter.json`, searched relative to the working directory, this
   directory and the repository root. Create it from
   [`config.example/rewriter.json`](config.example/rewriter.json).
+- Rewriter certificate: the release package ships `cert/iflytek.pem`; the example reads it through
+  `../../cert/iflytek.pem`. In the source repository place the combined PEM at `ng/cert/iflytek.pem`
+  (gitignored).
 
 ```powershell
 Set-Location ng
@@ -54,7 +57,7 @@ Copy-Item boot/config.example/rewriter.json boot/config/rewriter.json
 ```powershell
 # from ng/
 node boot/installer/index.js
-node boot/installer/index.js --config ..\develop\tmp\installer.json
+node boot/installer/index.js --config C:\path\to\installer.json
 ```
 
 `--help` prints the usage. The run exits 0 only when every phase passed; otherwise it exits 1 and
@@ -133,9 +136,9 @@ The successful run prints the serial, the installed version, the daemon pid and 
 
 ### Installer diagnostics
 
-The default directory is `<repo>/develop/tmp/ng/boot-<timestamp>`, where `repo` is two levels above
+The default directory is `<repo>/diagnostics/boot-<timestamp>`, where `repo` is two levels above
 `boot/` (the repository root when run from `ng/`, the directory containing the extracted `tekit/`
-for a release). Use `--config` to point at another file; the diagnostics path itself is fixed.
+for a release). The directory holds no code; it is created on the first run and is safe to delete.
 
 | File | Content |
 | --- | --- |
@@ -154,7 +157,7 @@ Only a failed run writes the extra files; a successful run writes `summary.json`
 ```powershell
 # from ng/
 node boot/rewriter/index.js
-node boot/rewriter/index.js --config ..\develop\tmp\rewriter.json
+node boot/rewriter/index.js --config C:\path\to\rewriter.json
 ```
 
 The rewriter is a separate host process. It logs the config path, the enabled mock count, the
@@ -167,7 +170,7 @@ connections close immediately and active connections are cut after a 3 s grace p
 | --- | --- |
 | `listen.httpPort` | HTTP port, default `80`; `null` disables the HTTP listener. |
 | `listen.httpsPort` | HTTPS port, default `443`; `null` disables the HTTPS listener. At least one listener must be enabled. |
-| `cert` | Combined PEM with the private key and certificate chain, used as both `key` and `cert`. Default `../../../develop/release/cert/iflytek.pem`, resolved against the config directory first. Required when HTTPS is enabled. |
+| `cert` | Combined PEM with the private key and certificate chain, used as both `key` and `cert`. Default `../../cert/iflytek.pem`, resolved against the config directory first. The release package ships this file at `tekit/cert/iflytek.pem`. Required when HTTPS is enabled. |
 | `mocks` | Per-route booleans, default `true`. `false` makes that route unmatched, so the request goes upstream or answers 404. |
 | `upstream` | Default `true`; `false` answers an unmatched request with 404 instead of forwarding it. |
 
@@ -230,15 +233,16 @@ The archive root is `tekit/`:
 ```text
 tekit/
   boot/                 installer/, rewriter/, scripts/, package.json, config.example/
-  update/tekit.apk      signed release APK
-  config.example/       installer.json, rewriter.json
+  cert/iflytek.pem      combined PEM (private key and chain) for both rewriters
+  update/tekit.apk      signed release APK (embeds the same PEM for the device rewriter)
   README.txt
   SHA256SUMS
 ```
 
-The staged `boot/` excludes tests, `node_modules`, a local `boot/config/` and build output. The
-outer `SHA256SUMS` is the hash of the archive; the inner one lists `update/tekit.apk` and every file
-under `boot/`.
+The staged `boot/` excludes tests, `node_modules`, a local `boot/config/` and build output. There is
+exactly one `config.example`, at `boot/config.example/`; the package has no outer copy. The outer
+`SHA256SUMS` is the hash of the archive; the inner one lists `update/tekit.apk`, `cert/iflytek.pem`
+and every file under `boot/`.
 
 Run it on a host with Node.js 20+, adb and a device:
 
@@ -246,12 +250,12 @@ Run it on a host with Node.js 20+, adb and a device:
 tar -xf ..\develop\release\out\ng\tekit-2.0.0-ng-55.tar.zst
 Set-Location tekit
 New-Item -ItemType Directory boot/config -Force | Out-Null
-Copy-Item config.example/installer.json boot/config/installer.json
+Copy-Item boot/config.example/installer.json boot/config/installer.json
 # edit boot/config/installer.json; "apk" can be omitted because update/tekit.apk is present
 node boot/installer/index.js
 
-Copy-Item config.example/rewriter.json boot/config/rewriter.json
-# edit "cert" or set "listen": {"httpsPort": null} for HTTP only
+Copy-Item boot/config.example/rewriter.json boot/config/rewriter.json
+# the example already points at ../../cert/iflytek.pem; edit only to replace it
 node boot/rewriter/index.js
 ```
 

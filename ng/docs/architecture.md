@@ -438,8 +438,8 @@ the signing key described by `develop/release/keystore.properties` (via `keytool
 `develop/release/out/ng/`:
 
 - `tekit-<versionName>-<versionCode>.tar.zst` — the composite package: `tekit/boot/` (pure-JS
-  installer, rewriter, scripts and config examples), `tekit/update/tekit.apk`,
-  `tekit/config.example/`, `tekit/README.txt` and `tekit/SHA256SUMS`;
+  installer, rewriter, scripts and `config.example/`), `tekit/cert/iflytek.pem`,
+  `tekit/update/tekit.apk`, `tekit/README.txt` and `tekit/SHA256SUMS`;
 - `SHA256SUMS` — the archive hash.
 
 `--skip-build` packages an existing release APK. The signing key path comes from the `storeFile`

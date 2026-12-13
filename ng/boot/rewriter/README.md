@@ -41,17 +41,21 @@ connections are cut after a 3 s grace period.
 ```json
 {
   "listen": { "httpPort": 80, "httpsPort": 443 },
-  "cert": "../../../develop/release/cert/iflytek.pem",
+  "cert": "../../cert/iflytek.pem",
   "mocks": { "sendMessage": true },
   "upstream": true
 }
 ```
 
+The release package ships the combined PEM as `cert/iflytek.pem`; the example's
+`../../cert/iflytek.pem` is relative to `boot/config/`. In the source repository place the PEM at
+`ng/cert/iflytek.pem` (gitignored). The APK embeds the same PEM for the device rewriter.
+
 | Field | Meaning |
 | --- | --- |
 | `listen.httpPort` | HTTP port, default `80`; `null` disables the HTTP listener. |
 | `listen.httpsPort` | HTTPS port, default `443`; `null` disables the HTTPS listener. At least one listener must be enabled. |
-| `cert` | Combined PEM with the private key and certificate chain, used as both `key` and `cert` for HTTPS. Defaults to `../../../develop/release/cert/iflytek.pem`. |
+| `cert` | Combined PEM with the private key and certificate chain, used as both `key` and `cert` for HTTPS. Defaults to `../../cert/iflytek.pem`, the package-local `cert/iflytek.pem`. |
 | `mocks` | Per-route booleans. Omitted routes default to `true`; `false` sends that request upstream. |
 | `upstream` | Default `true`. When `false`, an unmatched request answers `404 Not Found` instead of going to its origin. |
 

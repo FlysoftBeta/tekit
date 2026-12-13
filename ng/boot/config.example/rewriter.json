@@ -1,6 +1,6 @@
 {
   "listen": { "httpPort": 80, "httpsPort": 443 },
-  "cert": "../../../develop/release/cert/iflytek.pem",
+  "cert": "../../cert/iflytek.pem",
   "mocks": {
     "sendMessage": true,
     "checkCode": true,

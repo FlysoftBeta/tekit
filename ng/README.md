@@ -55,14 +55,16 @@ The script builds `:app:assembleRelease`, verifies the APK with build-tools 37.0
 against the keystore certificate, and writes under `../develop/release/out/ng/`:
 
 - `tekit-<versionName>-<versionCode>.tar.zst` — one composite package: `tekit/boot/` (pure-JS
-  installer, rewriter, scripts and config examples), `tekit/update/tekit.apk`,
-  `tekit/config.example/`, `tekit/README.txt` and `tekit/SHA256SUMS`; current
-  `tekit-2.0.0-ng-55.tar.zst`;
+  installer, rewriter, scripts and the single `config.example/`), `tekit/cert/iflytek.pem` (the
+  combined PEM, also embedded in the APK for the device rewriter), `tekit/update/tekit.apk`,
+  `tekit/README.txt` and `tekit/SHA256SUMS`; current `tekit-2.0.0-ng-55.tar.zst`;
 - `SHA256SUMS` — SHA-256 of the archive.
 
-`--skip-build` packages an existing release APK; the run writes only the archive and its checksum
-file, and never uploads. Current version: versionCode 55, versionName `2.0.0-ng` (also compiled into
-the daemon). R8 stays off.
+`SHA256SUMS` inside the package lists `update/tekit.apk`, `cert/iflytek.pem` and every file under
+`boot/`. Installer diagnostics are written under `diagnostics/boot-<timestamp>` at the package or
+repository root. `--skip-build` packages an existing release APK; the run writes only the archive
+and its checksum file, and never uploads. Current version: versionCode 55, versionName `2.0.0-ng`
+(also compiled into the daemon). R8 stays off.
 
 ## Boot install
 
@@ -84,11 +86,11 @@ and waits for the App to activate `tekit-daemon`. The vendor `Adb shell` page is
 helper writes its row command to `/sdcard/tekit/row.sh`, submits only
 `/system/bin/sh /sdcard/tekit/row.sh` and requires `rc=0 present=yes` from
 `/sdcard/tekit/row.status`; it presses `CLEAR DATA` because the page's `start_btn1` stays `END`
-after a run. Every phase is recorded in `summary.json` under
-`../develop/tmp/ng/boot-<timestamp>`; a failed run also writes `device.txt`, `package.txt`,
-`logcat.txt`, `bootstrap.log`, the pulled `row.status`/`row.log`/`row-check.log` and `README.txt` to
-the scene directory. Exit 0 requires every phase to pass. See [docs/bootstrap.md](docs/bootstrap.md)
-and [boot/README.md](boot/README.md).
+after a run. Every phase is recorded in `summary.json` under `diagnostics/boot-<timestamp>` at the
+repository or package root; a failed run also writes `device.txt`, `package.txt`, `logcat.txt`,
+`bootstrap.log`, the pulled `row.status`/`row.log`/`row-check.log` and `README.txt` to the scene
+directory. Exit 0 requires every phase to pass. See [docs/bootstrap.md](docs/bootstrap.md) and
+[boot/README.md](boot/README.md).
 
 ## Current limits
 

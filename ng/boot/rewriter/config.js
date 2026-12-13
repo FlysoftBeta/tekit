@@ -13,7 +13,9 @@ const path = require('node:path');
 const { DEFAULT_MOCKS, MOCK_TOGGLES } = require('./routes');
 
 const DEFAULT_CONFIG_REL = path.join('ng', 'boot', 'config', 'rewriter.json');
-const DEFAULT_CERT = path.join('..', '..', '..', 'develop', 'release', 'cert', 'iflytek.pem');
+// The release package ships the combined PEM at <package>/cert/iflytek.pem; the example config
+// lives in <package>/boot/config, so the default is package-local.
+const DEFAULT_CERT = path.join('..', '..', 'cert', 'iflytek.pem');
 const DEFAULT_HTTP_PORT = 80;
 const DEFAULT_HTTPS_PORT = 443;
 
