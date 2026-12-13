@@ -64,18 +64,32 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
     fun start(scope: CoroutineScope) {
         synchronized(guard) {
             if (job != null || stopped) return
-            job = scope.launch(Dispatchers.IO) {
-                while (isActive) {
-                    try {
-                        passLock.withLock { runPassLocked() }
-                    } catch (cancel: CancellationException) {
-                        throw cancel
-                    } catch (failure: Throwable) {
-                        Log.w(TAG, "ensure pass failed: ${failure.describe()}", failure)
-                    }
-                    delay(POLL_MS)
-                }
+            job = launchLoop(scope)
+        }
+    }
+
+    /**
+     * Revives the loop after [stop]. A teardown that failed after stopping the engine uses this so
+     * the daemon keeps serving with the App's policy applied.
+     */
+    fun restart(scope: CoroutineScope) {
+        synchronized(guard) {
+            if (job != null) return
+            stopped = false
+            job = launchLoop(scope)
+        }
+    }
+
+    private fun launchLoop(scope: CoroutineScope): Job = scope.launch(Dispatchers.IO) {
+        while (isActive) {
+            try {
+                passLock.withLock { runPassLocked() }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Throwable) {
+                Log.w(TAG, "ensure pass failed: ${failure.describe()}", failure)
             }
+            delay(POLL_MS)
         }
     }
 
@@ -94,6 +108,9 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
 
     /** Reads the four gates without writing. */
     fun snapshot(): PermissionSnapshot = passLock.withLock { readSnapshotLocked() }
+
+    /** The policy the App last pushed, or null before the first `system.policy`. */
+    fun currentPolicy(): DevicePolicy? = synchronized(guard) { policy }
 
     /**
      * Stops the loop and waits for a pass that is already running. Idempotent, so calling it both

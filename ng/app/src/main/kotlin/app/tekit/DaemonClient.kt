@@ -1,7 +1,9 @@
 package app.tekit
 
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.RemoteException
+import android.util.Log
 import app.tekit.bridge.IDaemonCallback
 import app.tekit.bridge.IDaemonService
 import app.tekit.protocol.ErrorCode
@@ -12,21 +14,51 @@ import app.tekit.protocol.RpcException
 import app.tekit.protocol.decodeResult
 import app.tekit.protocol.describe
 import app.tekit.protocol.encodeJson
+import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The App's only RPC path to teksystemd: one oneway AIDL call plus a one-shot callback.
  *
- * There is deliberately no synchronous call and no file method; callers use [call] for the plain
- * method table. Every failure is converted once, here, into an [RpcException]: a dead binder is
- * DISCONNECTED (possibly executed), no reply within [TIMEOUT_MS] is TIMEOUT (possibly executed),
- * and a `failure` frame keeps the daemon's error code.
+ * There is deliberately no synchronous call: [call] serves the plain method table and
+ * [callWithFile] serves the descriptor methods. Every failure is converted once, here, into an
+ * [RpcException]: a dead binder is DISCONNECTED (possibly executed), no reply within the caller's
+ * deadline is TIMEOUT (possibly executed), and a `failure` frame keeps the daemon's error code.
+ * [call] uses [TIMEOUT_MS]; [callWithFile] lets the caller cover a longer method timeout.
+ *
+ * A descriptor handed to [callWithFile] belongs to this client from the moment of the call: the
+ * binder transaction duplicates it for the daemon, so this side closes it after the call whatever
+ * the outcome.
  */
 class DaemonClient(
     private val daemon: () -> IDaemonService? = DaemonRegistry::daemon,
 ) {
-    suspend fun <P, R> call(method: Method<P, R>, params: P): R {
+    suspend fun <P, R> call(method: Method<P, R>, params: P): R =
+        exchange(method, params, TIMEOUT_MS) { service, paramsJson, callback ->
+            service.call(method.name, paramsJson, callback)
+        }
+
+    suspend fun <P, R> callWithFile(
+        method: Method<P, R>,
+        params: P,
+        file: ParcelFileDescriptor,
+        timeoutMs: Long = TIMEOUT_MS,
+    ): R =
+        try {
+            exchange(method, params, timeoutMs) { service, paramsJson, callback ->
+                service.callWithFile(method.name, paramsJson, file, callback)
+            }
+        } finally {
+            close(file)
+        }
+
+    private suspend fun <P, R> exchange(
+        method: Method<P, R>,
+        params: P,
+        timeoutMs: Long,
+        send: (IDaemonService, String, IDaemonCallback) -> Unit,
+    ): R {
         val service = daemon()
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "teksystemd is not connected")
         val reply = CompletableDeferred<Frame>()
@@ -63,7 +95,7 @@ class DaemonClient(
         return try {
             val paramsJson = encodeJson(method.params, params).toString()
             try {
-                service.call(method.name, paramsJson, callback)
+                send(service, paramsJson, callback)
             } catch (failure: RemoteException) {
                 throw RpcException(
                     ErrorCode.DISCONNECTED,
@@ -77,10 +109,10 @@ class DaemonClient(
                     failure,
                 )
             }
-            val frame = withTimeoutOrNull(TIMEOUT_MS) { reply.await() }
+            val frame = withTimeoutOrNull(timeoutMs) { reply.await() }
                 ?: throw RpcException(
                     ErrorCode.TIMEOUT,
-                    "teksystemd did not answer ${method.name} within $TIMEOUT_MS ms",
+                    "teksystemd did not answer ${method.name} within $timeoutMs ms",
                 )
             when (frame) {
                 is Frame.Response -> method.decodeResult(frame.result)
@@ -91,7 +123,16 @@ class DaemonClient(
         }
     }
 
+    private fun close(file: ParcelFileDescriptor) {
+        try {
+            file.close()
+        } catch (failure: IOException) {
+            Log.w(TAG, "could not close a call descriptor: ${failure.describe()}")
+        }
+    }
+
     private companion object {
+        const val TAG = "DaemonClient"
         const val TIMEOUT_MS = 30_000L
     }
 }

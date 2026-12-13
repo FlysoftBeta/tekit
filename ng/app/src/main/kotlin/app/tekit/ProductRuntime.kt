@@ -1,22 +1,27 @@
 package app.tekit
 
+import android.content.Context
 import android.util.Log
 import app.tekit.bridge.IDaemonService
 import app.tekit.protocol.DaemonStatus
 import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
+import java.io.File
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -26,9 +31,13 @@ import kotlinx.coroutines.launch
  * [Snapshot] after every change, and drives the session handshake whenever [DaemonRegistry] gains a
  * daemon: `system.hello`, `system.status`, the current policy, then `system.permissions`. The App
  * never calls `system.policy` without a live daemon session.
+ *
+ * Managed APK install and uninstall run through [installApk] and [uninstall]; their progress and
+ * result are published as [Snapshot.lastInstallMessage].
  */
 class ProductRuntime(
     private val store: AppStateStore,
+    private val appContext: Context,
 ) {
     data class Snapshot(
         val state: AppState,
@@ -37,14 +46,15 @@ class ProductRuntime(
         val permissions: PermissionSnapshot?,
         val statusText: String,
         val lastError: String?,
+        val lastInstallMessage: String? = null,
     )
 
     fun interface Listener {
         fun onRuntimeChanged(snapshot: Snapshot)
     }
 
+    internal val daemonClient = DaemonClient()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val daemonClient = DaemonClient()
     private val listeners = CopyOnWriteArraySet<Listener>()
     private val daemonListener = DaemonRegistry.Listener { daemon -> onDaemonChanged(daemon) }
     private var handshakeJob: Job? = null
@@ -65,6 +75,7 @@ class ProductRuntime(
     val daemonConnected: Boolean get() = snapshot.daemonConnected
     val daemonStatus: DaemonStatus? get() = snapshot.daemonStatus
     val lastError: String? get() = snapshot.lastError
+    val lastInstallMessage: String? get() = snapshot.lastInstallMessage
 
     fun start() {
         if (started) return
@@ -149,6 +160,40 @@ class ProductRuntime(
         return true
     }
 
+    /**
+     * Installs one APK through the daemon. The caller waits; progress and the result are published
+     * as [Snapshot.lastInstallMessage] and a failure is rethrown for the UI.
+     */
+    suspend fun installApk(file: File): MdmRow {
+        requireDaemon()
+        setInstallMessage("正在安装 APK…")
+        return try {
+            val row = ManagedApps.install(appContext, this, file)
+            setInstallMessage("已安装 ${row.name}（${row.packageName}）")
+            row
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            setInstallMessage("安装失败：${failure.describe()}")
+            throw failure
+        }
+    }
+
+    /** Uninstalls one managed package; the caller waits and a failure is rethrown for the UI. */
+    suspend fun uninstall(packageName: String) {
+        requireDaemon()
+        setInstallMessage("正在卸载 $packageName…")
+        try {
+            ManagedApps.uninstall(this, packageName)
+            setInstallMessage("已卸载 $packageName")
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            setInstallMessage("卸载失败：${failure.describe()}")
+            throw failure
+        }
+    }
+
     private fun onDaemonChanged(daemon: IDaemonService?) {
         handshakeJob?.cancel()
         handshakeJob = null
@@ -176,16 +221,38 @@ class ProductRuntime(
         handshakeJob = scope.launch { handshake(daemon) }
     }
 
+    /**
+     * Runs the hello/status pair of the initial handshake. The daemon publishes its App session only
+     * after `BridgeProvider.attach()` returns, so a handshake started from inside that provider call
+     * can see PERMISSION_DENIED or UNAVAILABLE for a few milliseconds. Both methods are idempotent;
+     * retry only those two codes, up to [MAX_HANDSHAKE_RETRIES] times, 200 ms apart.
+     */
+    private suspend fun handshakeStatus(): DaemonStatus {
+        var lastFailure: RpcException? = null
+        for (attempt in 0..MAX_HANDSHAKE_RETRIES) {
+            try {
+                val hello = daemonClient.call(Methods.SystemHello, Unit)
+                if (hello.protocolVersion != Endpoints.PROTOCOL_VERSION) {
+                    throw RpcException(
+                        ErrorCode.PROTOCOL,
+                        "daemon protocol ${hello.protocolVersion} does not match ${Endpoints.PROTOCOL_VERSION}",
+                    )
+                }
+                return daemonClient.call(Methods.SystemStatus, Unit)
+            } catch (failure: RpcException) {
+                if (!failure.code.isAttachRace()) throw failure
+                lastFailure = failure
+                if (attempt < MAX_HANDSHAKE_RETRIES) {
+                    delay(HANDSHAKE_RETRY_DELAY_MS)
+                }
+            }
+        }
+        throw lastFailure ?: RpcException(ErrorCode.INTERNAL, "the daemon handshake made no attempt")
+    }
+
     private suspend fun handshake(daemon: IDaemonService) {
         val status = try {
-            val hello = daemonClient.call(Methods.SystemHello, Unit)
-            if (hello.protocolVersion != Endpoints.PROTOCOL_VERSION) {
-                throw RpcException(
-                    ErrorCode.PROTOCOL,
-                    "daemon protocol ${hello.protocolVersion} does not match ${Endpoints.PROTOCOL_VERSION}",
-                )
-            }
-            daemonClient.call(Methods.SystemStatus, Unit)
+            handshakeStatus()
         } catch (failure: RpcException) {
             if (isCurrent(daemon)) {
                 publish(
@@ -244,6 +311,16 @@ class ProductRuntime(
     private fun isCurrent(daemon: IDaemonService): Boolean =
         DaemonRegistry.daemon()?.asBinder() === daemon.asBinder()
 
+    private fun requireDaemon() {
+        if (DaemonRegistry.daemon() == null) {
+            throw RpcException(ErrorCode.UNAVAILABLE, "teksystemd is not connected")
+        }
+    }
+
+    private fun setInstallMessage(message: String) {
+        publish(snapshot.copy(lastInstallMessage = message))
+    }
+
     private fun reportError(message: String) {
         publish(snapshot.copy(lastError = message))
     }
@@ -264,5 +341,10 @@ class ProductRuntime(
         const val STATUS_DISCONNECTED = "daemon 未连接"
         const val STATUS_CONNECTING = "正在连接 daemon…"
         const val STATUS_HANDSHAKE_FAILED = "daemon 已连接（握手失败）"
+        const val MAX_HANDSHAKE_RETRIES = 3
+        const val HANDSHAKE_RETRY_DELAY_MS = 200L
     }
 }
+
+private fun ErrorCode.isAttachRace(): Boolean =
+    this == ErrorCode.PERMISSION_DENIED || this == ErrorCode.UNAVAILABLE

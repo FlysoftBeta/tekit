@@ -21,8 +21,9 @@ class TekitApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         if (Application.getProcessName() != packageName) return
-        val files = createDeviceProtectedStorageContext().filesDir
-        runtime = ProductRuntime(AppStateStore(File(files, "app-state.json")))
+        val deviceProtected = createDeviceProtectedStorageContext()
+        val files = deviceProtected.filesDir
+        runtime = ProductRuntime(AppStateStore(File(files, "app-state.json")), deviceProtected)
         runtime.start()
     }
 }

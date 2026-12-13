@@ -1,0 +1,355 @@
+package app.tekit
+
+import android.content.Context
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import app.tekit.protocol.Endpoints
+import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.MdmInstallParams
+import app.tekit.protocol.MdmRow
+import app.tekit.protocol.Methods
+import app.tekit.protocol.PackageParams
+import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
+import app.tekit.state.InstallClaim
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.concurrent.CancellationException
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * The installed APK's facts, read locally before an install request.
+ *
+ * [file] is the file that was inspected; [md5] and [size] describe exactly that file.
+ */
+data class LocalApk(
+    val packageName: String,
+    val versionCode: Int,
+    val versionName: String,
+    val signature: String,
+    val md5: String,
+    val size: Long,
+    val label: String,
+    val file: File,
+)
+
+/**
+ * The App side of managed APK install and uninstall.
+ *
+ * The App records its intent before the daemon call: the package joins `mdmScope`, an
+ * [InstallClaim] is persisted and the package enters [PendingInstalls]. A confirmed success moves it
+ * to `managedApps`; a definite failure drops the claim; a failure that may have executed keeps the
+ * claim and the scope so a later reconcile can settle them. `mdmScope` is never removed on install
+ * failure, because the daemon writes the catalogue row before it installs.
+ *
+ * One [Mutex] serializes install and uninstall, so a second operation cannot interleave with the
+ * claim and scope writes of the first. There is no background worker: the caller waits for the
+ * daemon call.
+ */
+object ManagedApps {
+    const val DEFAULT_INSTALL_TIMEOUT_MS = 300_000L
+
+    private val operationLock = Mutex()
+
+    fun inspect(context: Context, file: File): LocalApk {
+        if (!file.isFile) {
+            throw IllegalArgumentException("${file.path} is not a readable file")
+        }
+        val packageManager = context.packageManager
+        val info = archiveInfo(packageManager, file)
+            ?: throw IllegalArgumentException("cannot read an APK from ${file.path}")
+        val applicationInfo = info.applicationInfo
+            ?: throw IllegalArgumentException("${file.path} has no application info")
+        applicationInfo.sourceDir = file.path
+        applicationInfo.publicSourceDir = file.path
+        val packageName = info.packageName
+        if (packageName.isNullOrBlank()) {
+            throw IllegalArgumentException("${file.path} has no package name")
+        }
+        val versionCode = info.longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        return LocalApk(
+            packageName = packageName,
+            versionCode = versionCode,
+            versionName = info.versionName?.takeIf { it.isNotBlank() } ?: versionCode.toString(),
+            signature = signatureMd5(info)
+                ?: throw IllegalArgumentException("${file.path} has no signing certificate"),
+            md5 = md5Hex(file),
+            size = file.length(),
+            label = packageManager.getApplicationLabel(applicationInfo).toString(),
+            file = file,
+        )
+    }
+
+    /** A catalogue row for [local]; the App has no server app id or download URL yet. */
+    fun toMdmRow(local: LocalApk): MdmRow =
+        MdmRow(
+            appId = 0L,
+            name = local.label,
+            iconUrl = null,
+            packageName = local.packageName,
+            downloadUrl = "",
+            type = 0,
+            size = local.size,
+            versionCode = local.versionCode,
+            versionName = local.versionName,
+            signature = local.signature,
+            md5 = local.md5,
+            rating = 0f,
+        )
+
+    /**
+     * Installs one APK through `mdm.install`. The claim and scope are persisted before the binder
+     * call; the returned row is what was requested (the daemon may rewrite the version it finds
+     * installed). The App's RPC deadline outlives [timeoutMs], so the daemon's own result is
+     * awaited instead of reporting a premature TIMEOUT.
+     */
+    suspend fun install(
+        context: Context,
+        runtime: ProductRuntime,
+        file: File,
+        timeoutMs: Long = DEFAULT_INSTALL_TIMEOUT_MS,
+    ): MdmRow =
+        operationLock.withLock {
+            val local = inspectForInstall(context, file)
+            validate(local)
+            val row = toMdmRow(local)
+            val cached = copyToInstallCache(context, file, local.md5)
+            try {
+                recordClaim(runtime, row)
+                PendingInstalls.add(row.packageName)
+                try {
+                    val descriptor =
+                        ParcelFileDescriptor.open(cached, ParcelFileDescriptor.MODE_READ_ONLY)
+                    runtime.daemonClient.callWithFile(
+                        Methods.MdmInstall,
+                        MdmInstallParams(row, timeoutMs),
+                        descriptor,
+                        installRpcTimeout(timeoutMs),
+                    )
+                    completeInstall(runtime, row.packageName)
+                    PendingInstalls.remove(row.packageName)
+                    row
+                } catch (failure: RpcException) {
+                    if (!InstallClaimPolicy.survives(failure.code)) {
+                        dropClaim(runtime, row.packageName)
+                        PendingInstalls.remove(row.packageName)
+                    }
+                    throw failure
+                } catch (failure: CancellationException) {
+                    // The daemon may still be installing; the claim reconciles it on the next run.
+                    throw failure
+                } catch (failure: Exception) {
+                    dropClaim(runtime, row.packageName)
+                    PendingInstalls.remove(row.packageName)
+                    throw RpcException(
+                        ErrorCode.BAD_REQUEST,
+                        "cannot install ${row.packageName}: ${failure.describe()}",
+                        failure,
+                    )
+                }
+            } finally {
+                cached.delete()
+            }
+        }
+
+    /**
+     * Uninstalls [packageName] through `mdm.uninstall`. A package the daemon reports as NOT_FOUND is
+     * already gone, so it is removed from the App state as well.
+     */
+    suspend fun uninstall(runtime: ProductRuntime, packageName: String) {
+        if (packageName.isBlank()) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "the package name is blank")
+        }
+        operationLock.withLock {
+            try {
+                runtime.daemonClient.call(Methods.MdmUninstall, PackageParams(packageName))
+            } catch (failure: RpcException) {
+                if (failure.code != ErrorCode.NOT_FOUND) throw failure
+            }
+            runtime.updateState { state ->
+                state.copy(
+                    managedApps = state.managedApps - packageName,
+                    mdmScope = state.mdmScope - packageName,
+                    installClaims = state.installClaims.filterNot { it.packageName == packageName },
+                )
+            }
+            PendingInstalls.remove(packageName)
+        }
+    }
+
+    private fun inspectForInstall(context: Context, file: File): LocalApk =
+        try {
+            inspect(context, file)
+        } catch (failure: IllegalArgumentException) {
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "invalid APK ${file.name}: ${failure.describe()}",
+                failure,
+            )
+        } catch (failure: IOException) {
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "cannot read APK ${file.name}: ${failure.describe()}",
+                failure,
+            )
+        }
+
+    @Suppress("DEPRECATION")
+    private fun archiveInfo(packageManager: PackageManager, file: File): PackageInfo? {
+        // API 28 collects archive signatures only through GET_SIGNATURES; 33+ takes a long flags
+        // argument. Both flags are needed for signingInfo to be populated on 28.
+        val flags = PackageManager.GET_SIGNATURES or PackageManager.GET_SIGNING_CERTIFICATES
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.getPackageArchiveInfo(
+                file.path,
+                PackageManager.PackageInfoFlags.of(flags.toLong()),
+            )
+        } else {
+            packageManager.getPackageArchiveInfo(file.path, flags)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun signatureMd5(info: PackageInfo): String? {
+        val signer = info.signingInfo?.apkContentsSigners?.firstOrNull()
+            ?: info.signingInfo?.signingCertificateHistory?.firstOrNull()
+            ?: info.signatures?.firstOrNull()
+        return signer?.let { md5Hex(it.toByteArray()) }
+    }
+
+    private fun validate(local: LocalApk) {
+        if (local.packageName == Endpoints.APP_PACKAGE) {
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "app.tekit is installed by self-update, not by the managed installer",
+            )
+        }
+        if (local.versionCode <= 0) {
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "version code ${local.versionCode} is not positive",
+            )
+        }
+        if (local.signature.isBlank()) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "the APK has no signing certificate")
+        }
+    }
+
+    private fun recordClaim(runtime: ProductRuntime, row: MdmRow) {
+        val claimedAt = System.currentTimeMillis()
+        runtime.updateState { state ->
+            state.copy(
+                mdmScope = state.mdmScope.withPackage(row.packageName),
+                installClaims =
+                    state.installClaims.filterNot { it.packageName == row.packageName } +
+                        InstallClaim(row.packageName, row.versionCode, claimedAt),
+            )
+        }
+    }
+
+    private fun completeInstall(runtime: ProductRuntime, packageName: String) {
+        runtime.updateState { state ->
+            state.copy(
+                managedApps = state.managedApps.withPackage(packageName),
+                installClaims = state.installClaims.filterNot { it.packageName == packageName },
+            )
+        }
+    }
+
+    private fun dropClaim(runtime: ProductRuntime, packageName: String) {
+        runtime.updateState { state ->
+            state.copy(
+                installClaims = state.installClaims.filterNot { it.packageName == packageName },
+            )
+        }
+    }
+
+    private fun copyToInstallCache(context: Context, source: File, md5: String): File {
+        val directory = File(context.cacheDir, "install")
+        if (!directory.isDirectory && !directory.mkdirs()) {
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "cannot create the install cache $directory",
+            )
+        }
+        val target = File(directory, "$md5.apk")
+        try {
+            source.inputStream().use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            }
+        } catch (failure: IOException) {
+            target.delete()
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "cannot copy ${source.name} into the install cache: ${failure.describe()}",
+                failure,
+            )
+        }
+        return target
+    }
+
+    private fun List<String>.withPackage(packageName: String): List<String> =
+        if (packageName in this) this else this + packageName
+}
+
+/**
+ * Process-local packages whose install the daemon may still be running. The hidden-app rewrite
+ * reads it; it is neither persisted nor shown in the UI. Across a process death the persisted
+ * `installClaims` carry the same information.
+ */
+object PendingInstalls {
+    private val packages: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    fun add(packageName: String) {
+        packages.add(packageName)
+    }
+
+    fun remove(packageName: String) {
+        packages.remove(packageName)
+    }
+
+    fun contains(packageName: String): Boolean = packageName in packages
+
+    fun snapshot(): Set<String> = packages.toSet()
+}
+
+/**
+ * The App-side RPC deadline for an install: the daemon's own install timeout plus one reply grace
+ * period, so the App waits for the daemon's result instead of timing out first.
+ */
+internal fun installRpcTimeout(daemonTimeoutMs: Long): Long =
+    daemonTimeoutMs.coerceAtMost(Long.MAX_VALUE - RPC_DEADLINE_GRACE_MS) + RPC_DEADLINE_GRACE_MS
+
+private const val RPC_DEADLINE_GRACE_MS = 30_000L
+
+/**
+ * Whether an install claim must survive a failure. Only a code whose request definitely did not run
+ * may drop the claim; a possibly executed request keeps it for the next reconcile.
+ */
+internal object InstallClaimPolicy {
+    fun survives(code: ErrorCode): Boolean = code.mayHaveExecuted
+}
+
+private fun md5Hex(file: File): String {
+    val digest = MessageDigest.getInstance("MD5")
+    file.inputStream().use { input ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            digest.update(buffer, 0, read)
+        }
+    }
+    return digest.digest().toHex()
+}
+
+private fun md5Hex(bytes: ByteArray): String =
+    MessageDigest.getInstance("MD5").digest(bytes).toHex()
+
+private fun ByteArray.toHex(): String =
+    joinToString("") { "%02x".format(it.toInt() and 0xff) }

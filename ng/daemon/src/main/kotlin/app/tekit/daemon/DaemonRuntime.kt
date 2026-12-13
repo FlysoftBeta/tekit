@@ -19,6 +19,8 @@ import app.tekit.daemon.system.Packages
 import app.tekit.daemon.system.ProviderClient
 import app.tekit.daemon.system.SettingsStore
 import app.tekit.daemon.system.SystemContext
+import app.tekit.daemon.teardown.TeardownHandlers
+import app.tekit.daemon.update.UpdateHandlers
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.describe
@@ -161,8 +163,10 @@ internal class DaemonRuntime {
         server = DaemonServer(scope, handlers, fileHandlers) { session }
         MdmHandlers(this).register(handlers)
         InstallHandlers(this).register(server)
+        UpdateHandlers(this).register(server)
         UninstallHandlers(this).register(handlers)
         EnsureHandlers(this).register(handlers)
+        TeardownHandlers(this).register(handlers)
         bootCoordinator = BootCoordinator(this)
         bridge = AppBridge(providers, server.asBinder(), scope, ::onAppAttached, ::onAppDetached)
         CoreHandlers(this).register(handlers)
@@ -176,11 +180,21 @@ internal class DaemonRuntime {
         return true
     }
 
-    /** Schedules the normal shutdown after the current RPC reply has had time to reach the App. */
+    /**
+     * Schedules the normal shutdown after the current RPC reply has had time to reach the App.
+     *
+     * `system.stop` is exclusive like teardown: the instance stays held through the grace period, so
+     * a teardown that starts meanwhile waits and then gets UNAVAILABLE, and this shutdown wins.
+     */
     fun scheduleShutdown() {
+        val exclusive = lifecycle.exclusive(SHUTDOWN_OPERATION, EXCLUSIVE_TIMEOUT_MS)
         scope.launch {
-            delay(REPLY_GRACE_MS)
-            shutdown()
+            try {
+                delay(REPLY_GRACE_MS)
+                shutdown()
+            } finally {
+                exclusive.close()
+            }
         }
     }
 
@@ -192,7 +206,23 @@ internal class DaemonRuntime {
         }
     }
 
-    /** Stops the bridge, then the lifecycle; the lifecycle runs the exit hooks and exits the process. */
+    /**
+     * Schedules a restart from [sourceDir] after the reply has had time to be sent. Used by
+     * `update.install`, whose reply must leave the daemon before the process is replaced.
+     */
+    fun scheduleRestartFrom(sourceDir: String) {
+        scope.launch {
+            delay(REPLY_GRACE_MS)
+            restartFrom(sourceDir)
+        }
+    }
+
+    /**
+     * Stops the bridge, then the lifecycle; the lifecycle runs the exit hooks and exits the process.
+     * The teardown handler calls this from the daemon scope after its reply; [Lifecycle.stop] moves
+     * the instance to `STOPPING` without waiting for a held exclusive, so neither side blocks the
+     * other.
+     */
     fun shutdown() {
         Log.i(TAG, "shutting down")
         if (this::bridge.isInitialized) {
@@ -205,18 +235,29 @@ internal class DaemonRuntime {
         exitProcess(0)
     }
 
+    /** Restarts from the attached App's APK; the update path passes the new APK directly. */
+    fun restartFromCurrentApk() {
+        val sourceDir = session?.sourceDir
+        if (sourceDir.isNullOrBlank()) {
+            val message = "there is no attached App APK to restart from"
+            lastError = message
+            Log.e(TAG, message)
+            return
+        }
+        restartFrom(sourceDir)
+    }
+
     /**
-     * Starts a new daemon process from the attached APK and exits this one.
+     * Starts a new daemon process from [sourceDir] and exits this one.
      *
      * The lock is released before the new process starts so it can take the instance; if starting
      * fails or the new process dies during the settle delay, this instance takes the lock back and
      * keeps serving. The process then exits directly, not through [Lifecycle.stop]: the exit hooks
      * would tear down state that the new instance now owns.
      */
-    fun restartFromCurrentApk() {
-        val current = session
-        if (current == null || current.sourceDir.isBlank()) {
-            val message = "there is no attached App APK to restart from"
+    fun restartFrom(sourceDir: String) {
+        if (sourceDir.isBlank()) {
+            val message = "there is no App APK to restart from"
             lastError = message
             Log.e(TAG, message)
             return
@@ -228,7 +269,7 @@ internal class DaemonRuntime {
             MAIN_CLASS,
             ARG_DAEMON,
         )
-        builder.environment()["CLASSPATH"] = current.sourceDir
+        builder.environment()["CLASSPATH"] = sourceDir
         builder.redirectErrorStream(true)
         builder.redirectOutput(ProcessBuilder.Redirect.INHERIT)
         lock?.close()
@@ -236,13 +277,13 @@ internal class DaemonRuntime {
         val process = try {
             builder.start()
         } catch (failure: IOException) {
-            val message = "could not start the new daemon from ${current.sourceDir}: ${failure.describe()}"
+            val message = "could not start the new daemon from $sourceDir: ${failure.describe()}"
             lastError = message
             Log.e(TAG, message, failure)
             reacquireLock()
             return
         }
-        Log.i(TAG, "started the new daemon from ${current.sourceDir}")
+        Log.i(TAG, "started the new daemon from $sourceDir")
         try {
             Thread.sleep(RESTART_SETTLE_MS)
         } catch (failure: InterruptedException) {
@@ -320,6 +361,8 @@ internal class DaemonRuntime {
         const val TAG = "teksystemd"
         const val MAIN_CLASS = "app.tekit.daemon.DaemonMain"
         const val ARG_DAEMON = "daemon"
+        const val SHUTDOWN_OPERATION = "system.stop"
+        const val EXCLUSIVE_TIMEOUT_MS = 5_000L
         const val REPLY_GRACE_MS = 500L
         const val RESTART_SETTLE_MS = 1_000L
     }
