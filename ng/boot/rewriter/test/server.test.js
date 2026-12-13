@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { after, before, test } = require('node:test');
 
-const { BIGDATA_OK, MDM_OK, mockBody } = require('../routes');
+const { BIGDATA_OK, CSMP_OK, MDM_OK, mockBody } = require('../routes');
 const {
   CERT_PEM,
   REPO_ROOT,
@@ -125,6 +125,18 @@ test('the dcp upload answers the bigdata success body', async () => {
   assert.equal(response.status, 200);
   assert.equal(response.headers['content-type'], 'application/json; charset=utf-8');
   assert.deepEqual(JSON.parse(response.body), JSON.parse(BIGDATA_OK));
+});
+
+test('the csmp log upload answers the csmp success body', async () => {
+  const response = await httpRequest(httpPort, {
+    method: 'POST',
+    requestPath: '/admin/v3/log/upload',
+    host: 'csmp.changyan.cn',
+    body: '{}',
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers['content-type'], 'application/json;charset=utf-8');
+  assert.deepEqual(JSON.parse(response.body), JSON.parse(CSMP_OK));
 });
 
 test('matching ignores host case and the query string', async () => {

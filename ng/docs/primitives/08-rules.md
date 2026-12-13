@@ -22,12 +22,13 @@
 | 本地管理 | `/mdm/sendMessageV3` | 只在 `localAdmin` 窗口内 | `mocks.sendMessage` |
 | 遥测 | `/mdm/dev/insertViolationRecord`、`/mdm/uploadViolationV4` | `blockTelemetry` | `mocks.insertViolationRecord`、`mocks.uploadViolation` |
 | 遥测 | `dcp.changyan.com/dcp-upload/upload` | `blockTelemetry` | `mocks.dcpUpload` |
+| 遥测 | `csmp.changyan.cn/admin/v3/log/upload` | `blockTelemetry` | `mocks.csmpUpload` |
 | 拒绝 | `/mdm/dev/queryApplicationByConditionV7` | 始终 403 | `mocks.queryApplication` 时 403 |
 | 隐藏改写 | `api.changyan.com/mdm/getHidingApps` | 始终改写 | 无路由，透传 origin |
 | 隐藏改写 | `xktptapi.changyan.com/mdm/getHidingApps`、`.../smdm/getHidingApps` | 始终改写 | 无路由，透传 origin |
 
-host：`api.changyan.com`、`xktptapi.changyan.com`、`dcp.changyan.com`。设备侧 host 匹配使用
-大小写不敏感的 glob；主机侧是大小写不敏感的 host + **精确 path**（忽略 query），第一条命中生效，
+host：`api.changyan.com`、`xktptapi.changyan.com`、`dcp.changyan.com`、`csmp.changyan.cn`。设备侧 host
+匹配使用大小写不敏感的 glob；主机侧是大小写不敏感的 host + **精确 path**（忽略 query），第一条命中生效，
 toggle 为 `false` 时该路由不命中、请求透传。
 
 ## 8.2 本地策略覆盖
@@ -56,11 +57,15 @@ toggle 为 `false` 时该路由不命中、请求透传。
 | --- | --- |
 | `/mdm/checkCodeV3`、`/mdm/sendMessageV3`、`/mdm/dev/insertViolationRecord`、`/mdm/uploadViolationV4` | [mdm-ok.json](./rules/mdm-ok.json) |
 | `dcp.changyan.com/dcp-upload/upload` | [dcp-ok.json](./rules/dcp-ok.json) |
+| `csmp.changyan.cn/admin/v3/log/upload` | [csmp-ok.json](./rules/csmp-ok.json) |
 
-两个 body 分别是
-`{"message":"","class":"com.iflytek.edu.mdm.model.ResultModel","status":"200"}` 和
-`{"code":200,"message":"","data":""}`。设备侧 Content-Type 为
-`application/json;charset=utf-8`；主机侧保留其路由表里的 legacy 写法。
+三个 body 分别是
+`{"message":"","class":"com.iflytek.edu.mdm.model.ResultModel","status":"200"}`、
+`{"code":200,"message":"","data":""}` 和
+`{"code":0,"message":"success","traceId":"TRACE_ID","data":""}`。设备侧三条的 Content-Type 都是
+`application/json;charset=utf-8`；主机侧的 MDM 与 dcp 路由用路由表里的 legacy 写法
+`application/json; charset=utf-8`，CSMP 路由用 `application/json;charset=utf-8`。CSMP 的
+`traceId` 固定为占位值 `TRACE_ID`。
 
 ## 8.4 隐藏应用改写
 

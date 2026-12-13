@@ -188,7 +188,7 @@ receiver 用 `RECEIVER_NOT_EXPORTED`（API 33+）或旧式注册，VPN 停止时
 - `cert` 指向 combined PEM，源码树默认 `../../develop/release/cert/iflytek.pem`，打包后为
   `../../cert/iflytek.pem`；HTTPS 和 private listener 用同一张证书；
 - 路由是 [08](08-rules.md) 的主机侧集合：固定 MDM 成功 JSON、403、五个策略/site body、
-  `dcp-upload/upload` 成功体；`mocks.<name>` 为 `false` 时该路由不命中；
+  `dcp-upload/upload` 与 `admin/v3/log/upload` 成功体；`mocks.<name>` 为 `false` 时该路由不命中；
 - 未命中路由且 `upstream: true` 时按 origin 转发（HTTPS listener 走 HTTPS，HTTP listener 走 HTTP），
   去掉 hop-by-hop header，30 秒超时或 origin 错误返回 502；`upstream: false` 时返回 404；
 - private listener 只回答 `GET /edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status`，返回

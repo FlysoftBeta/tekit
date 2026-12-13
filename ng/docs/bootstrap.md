@@ -252,9 +252,10 @@ types are rejected.
 The routes are the boot-time MDM answers: empty success JSON for `sendMessageV3`, `checkCodeV3`,
 `insertViolationRecord` and `uploadViolationV4`; 403 for `queryApplicationByConditionV7`; the five
 embedded strategy/site bodies for `teaManage`, `userStrategy`, `devStrategy`, `wobSite` and
-`appSite`; and the `dcp-upload/upload` success body. Matching is case-insensitive host plus exact
-path, the first match wins, and a disabled toggle falls through. Unmatched requests go upstream with
-hop-by-hop headers stripped; origin errors and a 30 s timeout answer 502. The private listener answers
+`appSite`; and the `dcp-upload/upload` and `admin/v3/log/upload` success bodies. Matching is
+case-insensitive host plus exact path, the first match wins, and a disabled toggle falls through.
+Unmatched requests go upstream with hop-by-hop headers stripped; origin errors and a 30 s timeout
+answer 502. The private listener answers
 `GET /edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status` with
 `{"network":"tekit","role":"boot","version":1}`; the App pins the rewriter certificate and reads it
 to prove that it reaches the boot network. There is no WebSocket passthrough.

@@ -408,8 +408,8 @@ is also the fallback.
   `useLocalPolicy` and that endpoint's switch are on;
 - `/mdm/checkCodeV3` and `/mdm/sendMessageV3` served locally only while the five-minute local-admin
   window is open; serving the verify code closes the window;
-- telemetry uploads (two `api.changyan.com` paths and `dcp.changyan.com/dcp-upload/upload`) answered
-  with an OK body while `blockTelemetry` is on;
+- telemetry uploads (two `api.changyan.com` paths, `dcp.changyan.com/dcp-upload/upload` and
+  `csmp.changyan.cn/admin/v3/log/upload`) answered with an OK body while `blockTelemetry` is on;
 - `/mdm/dev/queryApplicationByConditionV7` always 403;
 - `getHidingApps` on `api.changyan.com` (`/mdm/getHidingApps`) and `xktptapi.changyan.com`
   (`/mdm/getHidingApps` and `/smdm/getHidingApps`) rewritten to the highest `level` group with

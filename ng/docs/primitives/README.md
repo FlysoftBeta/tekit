@@ -48,7 +48,7 @@ appConfig，不能当跨 uid 的交换目录。
 - `acl/policy-c6`、`acl/policy-c8`：两份 vendor 层参考策略，配合 [12-acl.md](12-acl.md#128-核对) 的
   `sesearch`/`seinfo` 命令使用。它们是二进制策略文件，原样拷贝。
 - `rules/*.json`：rewriter 的本地策略覆盖与固定响应参考体。五个策略体与仓库 `mock/` 下的同名文件
-  逐字节一致；`mdm-ok.json`、`dcp-ok.json` 是固定成功响应。
+  逐字节一致；`mdm-ok.json`、`dcp-ok.json`、`csmp-ok.json` 是固定成功响应。
 - rewriter 证书**不在文档目录里**：`iflytek.pem` 是带私钥的运营/构建秘密，位于
   `develop/release/cert/iflytek.pem`，构建时嵌入 APK，并以 `cert/iflytek.pem` 随发布包分发。
 

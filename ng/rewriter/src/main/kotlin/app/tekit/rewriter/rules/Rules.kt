@@ -15,10 +15,12 @@ object Rules {
     const val HOST_API = "api.changyan.com"
     const val HOST_XKTPTAPI = "xktptapi.changyan.com"
     const val HOST_DCP = "dcp.changyan.com"
+    const val HOST_CSMP = "csmp.changyan.cn"
 
     private const val JSON_CONTENT_TYPE = "application/json;charset=utf-8"
     private const val MDM_OK = """{"message":"","class":"com.iflytek.edu.mdm.model.ResultModel","status":"200"}"""
     private const val DCP_OK = """{"code":200,"message":"","data":""}"""
+    private const val CSMP_OK = """{"code":0,"message":"success","traceId":"TRACE_ID","data":""}"""
 
     private class PolicyEndpoint(
         val path: String,
@@ -77,6 +79,11 @@ object Rules {
                 policy().blockTelemetry
             },
         )
+        add(
+            Route(HOST_CSMP, "/admin/v3/log/upload", csmpOkResponse) {
+                policy().blockTelemetry
+            },
+        )
 
         add(Route(HOST_API, "/mdm/dev/queryApplicationByConditionV7", RouteAction.Reject))
 
@@ -87,6 +94,7 @@ object Rules {
 
     private val mdmOkResponse = RouteAction.Mock(200, JSON_CONTENT_TYPE, MDM_OK.toByteArray())
     private val dcpOkResponse = RouteAction.Mock(200, JSON_CONTENT_TYPE, DCP_OK.toByteArray())
+    private val csmpOkResponse = RouteAction.Mock(200, JSON_CONTENT_TYPE, CSMP_OK.toByteArray())
 
     /** Served from the supplied assets; a missing asset lets the request reach the origin. */
     private fun assetResponse(asset: String, assets: MockAssets) =

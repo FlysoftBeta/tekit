@@ -6,6 +6,7 @@ const { test } = require('node:test');
 
 const {
   BIGDATA_OK,
+  CSMP_OK,
   DEFAULT_MOCKS,
   JSON_CONTENT_TYPE,
   LEGACY_JSON_CONTENT_TYPE,
@@ -37,6 +38,7 @@ const EXPECTED_ROUTES = [
   ['wobSite', 'api.changyan.com', '/mdm/site/getLatestWOBSiteListV6'],
   ['appSite', 'api.changyan.com', '/mdm/site/getAppSiteV1'],
   ['dcpUpload', 'dcp.changyan.com', '/dcp-upload/upload'],
+  ['csmpUpload', 'csmp.changyan.cn', '/admin/v3/log/upload'],
 ];
 
 test('the route table matches the boot MDM endpoints in order', () => {
@@ -58,6 +60,7 @@ test('matchRoute is case-insensitive on host and exact on path', () => {
   assert.equal(matchRoute('API.CHANGYAN.COM', '/mdm/sendMessageV3').toggle, 'sendMessage');
   assert.equal(matchRoute('Api.ChangYan.Com', '/mdm/site/getAppSiteV1').toggle, 'appSite');
   assert.equal(matchRoute('dcp.changyan.com', '/dcp-upload/upload').toggle, 'dcpUpload');
+  assert.equal(matchRoute('CSMP.CHANGYAN.CN', '/admin/v3/log/upload').toggle, 'csmpUpload');
 
   assert.equal(matchRoute('api.changyan.com', '/MDM/sendMessageV3'), null);
   assert.equal(matchRoute('api.changyan.com', '/mdm/sendMessageV3/'), null);
@@ -83,11 +86,15 @@ test('a disabled toggle removes the route and leaves the others alone', () => {
 });
 
 test('the inline bodies and content types are the boot protocol answers', () => {
-  const legacy = ROUTES.filter(route => route.body !== undefined);
-  assert.deepEqual(legacy.map(route => route.body), [MDM_OK, MDM_OK, MDM_OK, MDM_OK, BIGDATA_OK]);
-  for (const route of legacy) {
-    assert.equal(route.contentType, LEGACY_JSON_CONTENT_TYPE);
-  }
+  const legacy = ROUTES.filter(route => route.contentType === LEGACY_JSON_CONTENT_TYPE);
+  assert.deepEqual(
+    legacy.map(route => route.body),
+    [MDM_OK, MDM_OK, MDM_OK, MDM_OK, BIGDATA_OK],
+  );
+
+  const csmp = matchRoute('csmp.changyan.cn', '/admin/v3/log/upload');
+  assert.equal(csmp.body, CSMP_OK);
+  assert.equal(csmp.contentType, JSON_CONTENT_TYPE);
 
   const mocked = ROUTES.filter(route => route.mock !== undefined);
   assert.equal(mocked.length, 5);

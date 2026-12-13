@@ -202,6 +202,7 @@ route wins, and a route whose toggle is `false` does not match.
 | `api.changyan.com` | `/mdm/site/getLatestWOBSiteListV6` | Embedded `mock/wob.json` | `wobSite` |
 | `api.changyan.com` | `/mdm/site/getAppSiteV1` | Embedded `mock/appsite.json` | `appSite` |
 | `dcp.changyan.com` | `/dcp-upload/upload` | `{"code":200,"message":"","data":""}` | `dcpUpload` |
+| `csmp.changyan.cn` | `/admin/v3/log/upload` | `{"code":0,"message":"success","traceId":"TRACE_ID","data":""}` | `csmpUpload` |
 
 Unmatched requests are forwarded to their origin by the same scheme as the listener (HTTPS to
 HTTPS, HTTP to HTTP), with hop-by-hop headers stripped and the response streamed back. There is no

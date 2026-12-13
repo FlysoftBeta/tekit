@@ -86,11 +86,13 @@ first matching route wins. A route whose toggle is `false` does not match.
 | `api.changyan.com` | `/mdm/site/getLatestWOBSiteListV6` | `mock/wob.json` | `wobSite` |
 | `api.changyan.com` | `/mdm/site/getAppSiteV1` | `mock/appsite.json` | `appSite` |
 | `dcp.changyan.com` | `/dcp-upload/upload` | `{"code":200,"message":"","data":""}` | `dcpUpload` |
+| `csmp.changyan.cn` | `/admin/v3/log/upload` | `{"code":0,"message":"success","traceId":"TRACE_ID","data":""}` | `csmpUpload` |
 
 The empty MDM body is
 `{"message":"","class":"com.iflytek.edu.mdm.model.ResultModel","status":"200"}`.
-The MDM inline answers keep the legacy `application/json; charset=utf-8`
-content type; the five embedded mocks answer `application/json;charset=utf-8`.
+The MDM and dcp inline answers keep the legacy `application/json; charset=utf-8`
+content type; the csmp upload and the five embedded mocks answer
+`application/json;charset=utf-8`.
 
 ## Upstream forwarding
 

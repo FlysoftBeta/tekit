@@ -67,6 +67,7 @@ class RulesTest {
             assertEquals(RouteAction.Passthrough, off.match(Rules.HOST_API, path))
         }
         assertEquals(RouteAction.Passthrough, off.match(Rules.HOST_DCP, "/dcp-upload/upload"))
+        assertEquals(RouteAction.Passthrough, off.match(Rules.HOST_CSMP, "/admin/v3/log/upload"))
 
         val on = Rules.create({ RewriterPolicy(blockTelemetry = true) }, MapMockAssets(emptyMap()))
         for (path in listOf("/mdm/dev/insertViolationRecord", "/mdm/uploadViolationV4")) {
@@ -77,6 +78,13 @@ class RulesTest {
         }
         val dcp = on.match(Rules.HOST_DCP, "/dcp-upload/upload") as RouteAction.Mock
         assertTrue(dcp.body.toString(Charsets.UTF_8).contains("\"code\":200"))
+        val csmp = on.match(Rules.HOST_CSMP, "/admin/v3/log/upload") as RouteAction.Mock
+        assertEquals(200, csmp.status)
+        assertEquals("application/json;charset=utf-8", csmp.contentType)
+        assertEquals(
+            """{"code":0,"message":"success","traceId":"TRACE_ID","data":""}""",
+            csmp.body.toString(Charsets.UTF_8),
+        )
     }
 
     @Test
@@ -147,10 +155,10 @@ class RulesTest {
     }
 
     @Test
-    fun hostPatternsCoverTheThreeMdmHosts() {
+    fun hostPatternsCoverEveryRouteHost() {
         val table = Rules.create({ RewriterPolicy() }, MapMockAssets(emptyMap()))
         assertEquals(
-            setOf(Rules.HOST_API, Rules.HOST_XKTPTAPI, Rules.HOST_DCP),
+            setOf(Rules.HOST_API, Rules.HOST_XKTPTAPI, Rules.HOST_DCP, Rules.HOST_CSMP),
             table.hostPatterns.toSet(),
         )
     }

@@ -12,7 +12,8 @@
     "devStrategy": true,
     "wobSite": true,
     "appSite": true,
-    "dcpUpload": true
+    "dcpUpload": true,
+    "csmpUpload": true
   },
   "upstream": true
 }

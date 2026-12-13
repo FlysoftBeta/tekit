@@ -15,6 +15,7 @@ const JSON_CONTENT_TYPE = 'application/json;charset=utf-8';
 const LEGACY_JSON_CONTENT_TYPE = 'application/json; charset=utf-8';
 const MDM_OK = '{"message":"","class":"com.iflytek.edu.mdm.model.ResultModel","status":"200"}';
 const BIGDATA_OK = '{"code":200,"message":"","data":""}';
+const CSMP_OK = '{"code":0,"message":"success","traceId":"TRACE_ID","data":""}';
 
 const ROUTES = [
   // Legacy empty-success answers of the MDM client.
@@ -32,6 +33,8 @@ const ROUTES = [
   { toggle: 'appSite', host: 'api.changyan.com', path: '/mdm/site/getAppSiteV1', action: 'mock', contentType: JSON_CONTENT_TYPE, mock: 'appsite' },
 
   { toggle: 'dcpUpload', host: 'dcp.changyan.com', path: '/dcp-upload/upload', action: 'mock', contentType: LEGACY_JSON_CONTENT_TYPE, body: BIGDATA_OK },
+
+  { toggle: 'csmpUpload', host: 'csmp.changyan.cn', path: '/admin/v3/log/upload', action: 'mock', contentType: JSON_CONTENT_TYPE, body: CSMP_OK },
 ];
 
 const MOCK_TOGGLES = ROUTES.map(route => route.toggle);
@@ -81,6 +84,7 @@ function matchRoute(hostname, pathname, mocks = DEFAULT_MOCKS) {
 
 module.exports = {
   BIGDATA_OK,
+  CSMP_OK,
   DEFAULT_MOCKS,
   JSON_CONTENT_TYPE,
   LEGACY_JSON_CONTENT_TYPE,
