@@ -15,10 +15,10 @@ import app.tekit.protocol.TeardownStep
 @Composable
 internal fun MaintenanceScreen(
     snapshot: ProductRuntime.Snapshot,
+    issue: StatusIssue?,
     logs: ProductRuntime.LogsState,
     busy: Boolean,
-    onOpenDaemon: () -> Unit,
-    onOpenPermissions: () -> Unit,
+    onOpenStatus: () -> Unit,
     onOpenLogs: () -> Unit,
     onPickUpdate: () -> Unit,
     onTeardown: () -> Unit,
@@ -27,7 +27,7 @@ internal fun MaintenanceScreen(
     val connected = snapshot.daemonConnected
     var confirmTeardown by remember { mutableStateOf(false) }
     PageContent(
-        header = { DaemonNotice(connected, onOpenDaemon) },
+        header = { DaemonNotice(connected, onOpenStatus) },
         secondary = {
             SettingsSection(stringResource(R.string.maintenance_update)) {
                 SettingsItem(
@@ -56,29 +56,8 @@ internal fun MaintenanceScreen(
             }
         },
     ) {
-        SettingsSection(stringResource(R.string.maintenance_services)) {
-            LinkItem(
-                title = stringResource(R.string.daemon_title),
-                summary = stringResource(R.string.daemon_page_summary),
-                icon = TekitIcons.Daemon,
-                onClick = onOpenDaemon,
-                value = {
-                    StatusValue(
-                        ok = connected,
-                        okText = stringResource(R.string.state_connected),
-                        problemText = stringResource(R.string.state_disconnected),
-                    )
-                },
-            )
-            LinkItem(
-                title = stringResource(R.string.permissions_title),
-                summary = stringResource(R.string.permissions_summary),
-                icon = TekitIcons.Lock,
-                onClick = onOpenPermissions,
-                value = { PermissionsValue(snapshot.permissions) },
-            )
-        }
         SettingsSection(stringResource(R.string.maintenance_diagnostics)) {
+            StatusLink(issue, onOpenStatus)
             LinkItem(
                 title = stringResource(R.string.logs_title),
                 summary = stringResource(R.string.logs_summary),

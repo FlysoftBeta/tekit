@@ -38,17 +38,16 @@ class NavigatorTest {
     @Test
     fun openingTheTopPageAgainDoesNotStackIt() {
         val navigator = Navigator()
-        navigator.open(Route.Daemon)
-        navigator.open(Route.Daemon)
+        navigator.open(Route.Status)
+        navigator.open(Route.Status)
 
-        assertEquals(listOf<Route>(Route.Daemon), navigator.stack)
+        assertEquals(listOf<Route>(Route.Status), navigator.stack)
     }
 
     @Test
     fun everyRouteSurvivesSaveAndRestore() {
         val routes = listOf(
-            Route.Daemon,
-            Route.Permissions,
+            Route.Status,
             Route.LocalPolicy,
             Route.Logs,
             Route.LogSettings,

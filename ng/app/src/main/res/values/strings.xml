@@ -231,12 +231,8 @@
     <string name="overview_permissions_summary">部分权限被系统收回，可由 daemon 重新授予</string>
     <string name="overview_accessibility">激活服务未连接</string>
     <string name="overview_accessibility_summary">Daemon 停止后需要它才能自动恢复</string>
-    <string name="overview_components">运行状态</string>
     <string name="overview_last_error">最近的错误</string>
 
-    <string name="daemon_title">Daemon</string>
-    <string name="daemon_summary">执行安装与系统操作的后台进程</string>
-    <string name="daemon_page_summary">激活、会话信息与停止</string>
     <string name="daemon_stop_section">停止</string>
     <string name="daemon_stop">停止 Daemon</string>
     <string name="daemon_stop_summary">停止后需要重新激活才能继续使用</string>
@@ -262,9 +258,6 @@
     <string name="session_uid">UID</string>
 
     <string name="permissions_title">系统权限</string>
-    <string name="permissions_summary">由 daemon 授予并维护的系统授权</string>
-    <string name="permissions_activation">激活</string>
-    <string name="permissions_count">%1$d/%2$d</string>
     <string name="permissions_granted">已授予</string>
     <string name="permissions_missing">未授予</string>
     <string name="permissions_unknown">未知</string>
@@ -330,7 +323,6 @@
     <string name="apps_empty">暂无托管应用</string>
     <string name="apps_empty_hint">点击右上角“安装 APK”，安装后的应用会在这里管理</string>
 
-    <string name="maintenance_services">服务</string>
     <string name="maintenance_diagnostics">诊断</string>
     <string name="maintenance_update">更新</string>
     <string name="maintenance_version">当前版本</string>
@@ -359,4 +351,13 @@
     <string name="log_presets">预置事件</string>
     <string name="log_post_trigger_summary">触发后继续记录多久</string>
     <string name="maintenance_teardown_text">将执行以下步骤：\n%1$s\n\n托管应用：\n%2$s\n\ntekit 会移除自己的设置与 MDM 行，然后卸载自身。此操作不可撤销，确定继续？</string>
+
+    <string name="status_title">运行状态</string>
+    <string name="status_summary">Daemon、激活、VPN 与系统权限</string>
+    <string name="status_ok">正常</string>
+    <string name="status_problem">需要处理</string>
+    <string name="status_daemon_ok">Daemon 已连接</string>
+    <string name="status_daemon_off">Daemon 未连接</string>
+    <string name="vpn_connection">VPN 连接</string>
+    <string name="permissions_repair_summary">由 daemon 重新授予以上权限</string>
 </resources>

@@ -35,14 +35,14 @@ internal fun AppsScreen(
     busy: Boolean,
     onUninstall: (String) -> Unit,
     onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
-    onOpenDaemon: () -> Unit,
+    onOpenStatus: () -> Unit,
 ) {
     val packages = snapshot.state.managedApps
     val alwaysRun = snapshot.state.config.alwaysRunApps
     val factsByPackage = rememberInstalledAppFacts(packages, snapshot.lastInstallMessage)
     var confirmUninstall by remember { mutableStateOf<String?>(null) }
     PageContent {
-        DaemonNotice(snapshot.daemonConnected, onOpenDaemon)
+        DaemonNotice(snapshot.daemonConnected, onOpenStatus)
         if (packages.isEmpty()) {
             EmptyApps()
         } else {

@@ -405,20 +405,21 @@ closes the top page, then returns to `Overview`; selecting a destination closes 
 Destinations:
 
 - `Overview`: one state card with the first open issue (daemon, VPN, permissions, accessibility
-  service) and its action, the component states, and the last errors when there are any;
+  service) and its action, the entry to `Status` while an issue is open, and the last errors when
+  there are any;
 - `Apps`: managed packages with the per-app always-run choice, APK install and uninstall; no MDM
   application-list UI;
 - `Network`: VPN start/stop (system consent), dashboard, config editor, process lookup, kernel
   reload, telemetry blocking, local policy, VPN-consent blocking, controller/secret while running;
 - `Device`: USB/DocumentsUI/Bluetooth policy, local admin, density control with a 10 s confirm
   dialog;
-- `Maintenance`: entries to the daemon, permissions and log pages, self update, teardown. A failed
+- `Maintenance`: the permanent entries to `Status` and the log pages, self update, teardown. A failed
   teardown opens a dialog with the failed steps.
 
 Routes:
 
-- `Daemon`: activation, auto activation, accessibility service, manual command, session facts, stop;
-- `Permissions`: the four permission gates and their repair;
+- `Status`: daemon activation (button, auto activation, accessibility service, manual command), the VPN
+  state leading to `Network`, the four permission gates and their repair, session facts, stop;
 - `LocalPolicy`: the local-policy switch and the five endpoint switches;
 - `Logs`, `LogSettings`, `LogEntry`: the collection switch with the saved entries, the triggers and
   retention, and one entry's files;
@@ -429,8 +430,7 @@ Layout and components:
 
 - from 600 dp window width the navigation is a `NavigationRail`, below it a bottom `NavigationBar`;
   pages with a secondary column show both columns from 760 dp content width;
-- `Apps`, `Device`, `Maintenance` and `Permissions` show a notice leading to `Daemon` while no daemon
-  is connected;
+- `Apps`, `Device` and `Maintenance` show a notice leading to `Status` while no daemon is connected;
 - [`TekitIcons`](../app/src/main/kotlin/app/tekit/ui/TekitIcons.kt) maps every icon by role to the
   Material TwoTone set; screens take icons only from there;
 - APK install and self update use the App's own `FilePickerDialog` (direct external-storage browser

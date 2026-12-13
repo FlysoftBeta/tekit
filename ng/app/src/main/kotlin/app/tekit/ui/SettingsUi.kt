@@ -384,10 +384,10 @@ internal fun HeroCard(
 
 /** Explains why daemon-backed controls are disabled and leads to the activation page. */
 @Composable
-internal fun DaemonNotice(connected: Boolean, onOpenDaemon: () -> Unit) {
+internal fun DaemonNotice(connected: Boolean, onOpenStatus: () -> Unit) {
     if (connected) return
     Surface(
-        onClick = onOpenDaemon,
+        onClick = onOpenStatus,
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.errorContainer,

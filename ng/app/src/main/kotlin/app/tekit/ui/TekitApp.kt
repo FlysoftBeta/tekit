@@ -79,7 +79,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
 
     val config = snapshot.state.config
     val navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() }
-    val openDaemon: () -> Unit = { navigator.open(Route.Daemon) }
+    val openStatus: () -> Unit = { navigator.open(Route.Status) }
     val logs by runtime.logs.collectAsStateWithLifecycle()
 
     var activationMessage by remember { mutableStateOf(ActivationController.message()) }
@@ -189,6 +189,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
     }
 
     val activation = ActivationUi(activationMessage, activationRunning, accessibilityConnected)
+    val issue = statusIssue(snapshot, vpnState, accessibilityConnected)
 
     // The panel and the editor install their own handlers, which run before this one.
     BackHandler(enabled = navigator.canGoBack, onBack = navigator::back)
@@ -216,15 +217,14 @@ internal fun TekitApp(runtime: ProductRuntime) {
             ) {
                 OverviewScreen(
                     snapshot = snapshot,
+                    issue = issue,
                     vpnState = vpnState,
                     activation = activation,
                     onActivate = activate,
                     onStartVpn = startVpn,
                     onRepair = ui::repairPermissions,
                     onOpenAccessibility = openAccessibilitySettings,
-                    onOpenDaemon = openDaemon,
-                    onOpenPermissions = { navigator.open(Route.Permissions) },
-                    onOpenNetwork = { navigator.select(Destination.Network) },
+                    onOpenStatus = openStatus,
                 )
             }
             Destination.Apps -> PageFrame(
@@ -242,7 +242,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     busy = ui.busy,
                     onUninstall = ui::uninstall,
                     onUpdateConfig = ui::updateConfig,
-                    onOpenDaemon = openDaemon,
+                    onOpenStatus = openStatus,
                 )
             }
             Destination.Network -> PageFrame(title = destination.label) {
@@ -271,16 +271,16 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     onDensityApply = ui::applyDensity,
                     onUpdateConfig = ui::updateConfig,
                     onLocalAdmin = { ui.startLocalAdmin(vpnState is VpnState.Running) },
-                    onOpenDaemon = openDaemon,
+                    onOpenStatus = openStatus,
                 )
             }
             Destination.Maintenance -> PageFrame(title = destination.label) {
                 MaintenanceScreen(
                     snapshot = snapshot,
+                    issue = issue,
                     logs = logs,
                     busy = ui.busy,
-                    onOpenDaemon = openDaemon,
-                    onOpenPermissions = { navigator.open(Route.Permissions) },
+                    onOpenStatus = openStatus,
                     onOpenLogs = { navigator.open(Route.Logs) },
                     onPickUpdate = { filePickerTarget = FilePickerTarget.Update },
                     onTeardown = ui::teardown,
@@ -293,22 +293,18 @@ internal fun TekitApp(runtime: ProductRuntime) {
     fun RoutePage(route: Route) {
         val back = navigator::back
         when (route) {
-            Route.Daemon -> PageFrame(title = R.string.daemon_title, onBack = back) {
-                DaemonScreen(
+            Route.Status -> PageFrame(title = R.string.status_title, onBack = back) {
+                StatusScreen(
                     snapshot = snapshot,
                     busy = ui.busy,
+                    vpnState = vpnState,
                     activation = activation,
                     onActivate = activate,
                     onOpenAccessibility = openAccessibilitySettings,
+                    onOpenNetwork = { navigator.select(Destination.Network) },
+                    onRepair = ui::repairPermissions,
                     onUpdateConfig = ui::updateConfig,
                     onStopDaemon = ui::stopDaemon,
-                )
-            }
-            Route.Permissions -> PageFrame(title = R.string.permissions_title, onBack = back) {
-                PermissionsScreen(
-                    snapshot = snapshot,
-                    onRepair = ui::repairPermissions,
-                    onOpenDaemon = openDaemon,
                 )
             }
             Route.LocalPolicy -> PageFrame(title = R.string.local_policy_title, onBack = back) {

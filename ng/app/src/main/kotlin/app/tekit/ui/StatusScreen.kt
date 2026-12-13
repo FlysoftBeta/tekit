@@ -19,15 +19,19 @@ import app.tekit.DaemonCommand
 import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.state.AppConfig
+import app.tekit.vpn.VpnState
 
-/** Everything about the daemon process: activation, the running session and stopping it. */
+/** Everything tekit needs to run: daemon activation, the VPN state, the permissions and the session. */
 @Composable
-internal fun DaemonScreen(
+internal fun StatusScreen(
     snapshot: ProductRuntime.Snapshot,
     busy: Boolean,
+    vpnState: VpnState,
     activation: ActivationUi,
     onActivate: () -> Unit,
     onOpenAccessibility: () -> Unit,
+    onOpenNetwork: () -> Unit,
+    onRepair: () -> Unit,
     onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
     onStopDaemon: () -> Unit,
 ) {
@@ -35,6 +39,16 @@ internal fun DaemonScreen(
     var confirmStop by remember { mutableStateOf(false) }
     PageContent(
         secondary = {
+            SettingsSection(stringResource(R.string.vpn_title)) {
+                LinkItem(
+                    title = stringResource(R.string.vpn_connection),
+                    summary = stringResource(R.string.vpn_summary),
+                    icon = TekitIcons.Vpn,
+                    onClick = onOpenNetwork,
+                    value = { VpnStateValue(vpnState) },
+                )
+            }
+            PermissionsSection(snapshot, onRepair)
             SessionSection(snapshot)
             if (connected) {
                 SettingsSection(stringResource(R.string.daemon_stop_section)) {
@@ -53,7 +67,7 @@ internal fun DaemonScreen(
         HeroCard(
             icon = TekitIcons.Daemon,
             title = stringResource(
-                if (connected) R.string.state_connected else R.string.state_disconnected,
+                if (connected) R.string.status_daemon_ok else R.string.status_daemon_off,
             ),
             summary = if (connected) {
                 snapshot.statusText
@@ -154,4 +168,60 @@ private fun SessionSection(snapshot: ProductRuntime.Snapshot) {
             DetailRow(label = stringResource(R.string.session_uid), value = status.uid.toString())
         }
     }
+}
+
+/** The four system gates the daemon grants, and the repair action for them. */
+@Composable
+private fun PermissionsSection(snapshot: ProductRuntime.Snapshot, onRepair: () -> Unit) {
+    val permissions = snapshot.permissions
+    SettingsSection(stringResource(R.string.permissions_title)) {
+        SettingsItem(
+            title = stringResource(R.string.permission_accessibility),
+            summary = stringResource(R.string.permission_accessibility_summary),
+            icon = TekitIcons.Accessibility,
+            trailing = { StatusValue(permissions?.accessibility) },
+        )
+        SettingsItem(
+            title = stringResource(R.string.permission_vpn_appop),
+            summary = stringResource(R.string.permission_vpn_appop_summary),
+            icon = TekitIcons.Vpn,
+            trailing = { StatusValue(permissions?.vpnAppOp) },
+        )
+        SettingsItem(
+            title = stringResource(R.string.permission_always_on),
+            summary = stringResource(R.string.permission_always_on_summary),
+            icon = TekitIcons.Network,
+            trailing = { StatusValue(permissions?.alwaysOnVpn) },
+        )
+        SettingsItem(
+            title = stringResource(R.string.permission_lockdown),
+            summary = stringResource(R.string.permission_lockdown_summary),
+            icon = TekitIcons.Lock,
+            trailing = { StatusValue(permissions?.lockdown) },
+        )
+        SettingsItem(
+            title = stringResource(R.string.permissions_repair),
+            summary = stringResource(R.string.permissions_repair_summary),
+            icon = TekitIcons.Repair,
+            enabled = snapshot.daemonConnected,
+            onClick = onRepair,
+        )
+    }
+}
+
+@Composable
+private fun VpnStateValue(state: VpnState) {
+    val context = LocalContext.current
+    StatusValue(
+        ok = when (state) {
+            is VpnState.Running -> true
+            VpnState.Starting -> null
+            VpnState.Stopped, is VpnState.Failed -> false
+        },
+        okText = vpnStateLabel(context, state),
+        problemText = stringResource(
+            if (state is VpnState.Failed) R.string.vpn_state_failed_short else R.string.vpn_state_stopped,
+        ),
+        unknownText = vpnStateLabel(context, state),
+    )
 }

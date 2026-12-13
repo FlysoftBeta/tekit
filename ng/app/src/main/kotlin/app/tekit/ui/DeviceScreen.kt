@@ -29,10 +29,10 @@ internal fun DeviceScreen(
     onDensityApply: () -> Unit,
     onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
     onLocalAdmin: () -> Unit,
-    onOpenDaemon: () -> Unit,
+    onOpenStatus: () -> Unit,
 ) {
     PageContent(
-        header = { DaemonNotice(connected, onOpenDaemon) },
+        header = { DaemonNotice(connected, onOpenStatus) },
         secondary = {
             SettingsSection(stringResource(R.string.device_admin_section)) {
                 LinkItem(
