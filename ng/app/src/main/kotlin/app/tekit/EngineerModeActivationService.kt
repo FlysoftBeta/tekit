@@ -22,7 +22,6 @@ import app.tekit.activation.Step
 import app.tekit.activation.UiNode
 import app.tekit.activation.WindowSource
 import app.tekit.protocol.describe
-import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -118,7 +117,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
         preparation = preparationScope.launch {
             val writeFailure = withContext(Dispatchers.IO) {
                 try {
-                    writeScript(script)
+                    writeActivationScript(script)
                     null
                 } catch (failure: IOException) {
                     failure
@@ -145,25 +144,6 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
             if (!showOverlay()) {
                 finishActivation("无法显示激活遮罩")
             }
-        }
-    }
-
-    /**
-     * Writes [script] for the engineering-mode page. The page runs `/system/bin/sh [scriptPath]`
-     * as another uid, so the CLASSPATH assignment and exec line travel in these bytes.
-     */
-    private fun writeScript(script: String) {
-        val directory = File(DaemonCommand.SCRIPT_DIR)
-        if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) {
-            throw IOException("无法创建 ${DaemonCommand.SCRIPT_DIR}")
-        }
-        if (!directory.setReadable(true, false) || !directory.setExecutable(true, false)) {
-            Log.w(TAG, "could not make ${DaemonCommand.SCRIPT_DIR} readable by the page")
-        }
-        val file = File(DaemonCommand.SCRIPT_PATH)
-        file.writeText(script)
-        if (!file.setReadable(true, false)) {
-            Log.w(TAG, "could not make ${DaemonCommand.SCRIPT_PATH} readable by the page")
         }
     }
 

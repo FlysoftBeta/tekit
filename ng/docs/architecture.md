@@ -180,6 +180,10 @@ Daemon activation ([`ActivationController`](../app/src/main/kotlin/app/tekit/Act
    system's interrupt path are the manual escape. The run times out after 60 s.
 5. After the handshake, the App removes the vendor engineering-mode task from recents.
 
+The manual path is the engineering-mode button on the `Status` page. It writes the same `daemon.sh`,
+copies the command to the clipboard and opens the engineering-mode page, where the user runs the
+command; it needs no accessibility service. A failed write is reported and the page stays closed.
+
 The App starts activation on `MainActivity.onResume` when `autoActivation` is on, the daemon is not
 connected and the accessibility service is connected; the same request is made at boot and when the
 service connects.
