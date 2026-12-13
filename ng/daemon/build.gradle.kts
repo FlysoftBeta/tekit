@@ -16,7 +16,7 @@ android {
         // App's version. A release must bump both fields together with the App's versionCode and
         // versionName in app/build.gradle.kts.
         buildConfigField("int", "VERSION_CODE", "55")
-        buildConfigField("String", "VERSION_NAME", "\"2.0.0\"")
+        buildConfigField("String", "VERSION_NAME", "\"0.1.0\"")
     }
 
     buildFeatures {

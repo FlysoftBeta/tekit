@@ -522,8 +522,8 @@ the signing key described by `develop/release/keystore.properties` (via `keytool
 property in `develop/release/keystore.properties` and resolves from the project root to
 `develop/release/keystore/tekit-release.jks`; the keystore, properties, certificate and outputs
 are gitignored. Uploads are described in [release.md](release.md).
-Current version: `versionCode 55`, `versionName 2.0.0` in both `app/build.gradle.kts` and
-`daemon/build.gradle.kts`; the archive is `tekit-2.0.0-55.tar.zst`. R8 is off
+Current version: `versionCode 55`, `versionName 0.1.0` in both `app/build.gradle.kts` and
+`daemon/build.gradle.kts`; the archive is `tekit-0.1.0-55.tar.zst`. R8 is off
 (`isMinifyEnabled = false`); debug builds only ship `x86_64`, release builds only `arm64-v8a`.
 
 Boot install (see [bootstrap.md](bootstrap.md)):
