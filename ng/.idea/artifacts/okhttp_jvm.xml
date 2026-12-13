@@ -1,0 +1,6 @@
+<component name="ArtifactManager">
+  <artifact type="jar" name="okhttp-jvm">
+    <output-path>$PROJECT_DIR$/okhttp/build/libs</output-path>
+    <root id="archive" name="okhttp-jvm.jar" />
+  </artifact>
+</component>
