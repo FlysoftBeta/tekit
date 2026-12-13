@@ -4,7 +4,7 @@
 #
 # The helper writes the self APP_INFO row through the vendor engineering mode as uid 1000,
 # installs the App, grants its AppOp and accessibility settings, starts it and removes the pushed
-# APK. Starting teksystemd is the App's job; this script never runs the engineering-mode command
+# APK. Starting tekit-daemon is the App's job; this script never runs the engineering-mode command
 # that launches the daemon.
 
 set -euo pipefail
@@ -34,4 +34,4 @@ adb push "$APK" "$REMOTE_APK"
 
 echo "running app.tekit.adb.BootstrapMain"
 adb shell CLASSPATH="$REMOTE_APK" app_process /system/bin \
-    --nice-name=tekbootstrap app.tekit.adb.BootstrapMain "$REMOTE_APK"
+    --nice-name=tekit-adb app.tekit.adb.BootstrapMain "$REMOTE_APK"

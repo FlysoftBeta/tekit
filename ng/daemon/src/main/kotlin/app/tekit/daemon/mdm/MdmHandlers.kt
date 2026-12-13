@@ -15,11 +15,11 @@ import app.tekit.protocol.RpcException
  * and teardown are separate components and register their own methods.
  *
  * Reconcile is driven by the App's `scope` (packages tekit has ever written a row for) and `managed`
- * (packages tekit installed). Because teksystemd keeps no catalogue state, it reads the provider,
+ * (packages tekit installed). Because tekit-daemon keeps no catalogue state, it reads the provider,
  * plans the deletes, applies them one row at a time and re-asserts tekit's own row. Rows outside
  * `scope` belong to the OEM and are never touched, and a managed row is not rewritten because
- * teksystemd has no authoritative data for a third-party package: a managed package without a row is
- * reported in [MdmReconcileResult.missing] instead.
+ * tekit-daemon has no authoritative data for a third-party package: a managed package without a
+ * row is reported in [MdmReconcileResult.missing] instead.
  */
 internal class MdmHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {

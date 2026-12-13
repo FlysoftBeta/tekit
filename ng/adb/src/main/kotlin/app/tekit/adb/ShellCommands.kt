@@ -6,7 +6,7 @@ import java.io.InputStream
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-/** One finished system CLI invocation, with both streams and the exit code. */
+/** One finished `am` invocation, with both streams and the exit code. */
 internal data class ShellResult(
     val argv: List<String>,
     val stdout: String,
@@ -22,12 +22,6 @@ internal data class ShellResult(
             .map(String::trim)
             .filter(String::isNotEmpty)
             .joinToString("\n")
-
-    fun requireSuccess(what: String) {
-        if (!succeeded) {
-            throw BootstrapFailure("$what failed: ${describe()}")
-        }
-    }
 
     fun describe(): String {
         val command = argv.joinToString(" ")
@@ -51,42 +45,23 @@ internal data class ShellResult(
 }
 
 /**
- * Runs the `/system/bin` CLIs the bootstrap needs. Each command is an argument vector, never a
- * shell string: the only command that must be a string is the `content` row command, which is
- * typed into the engineering-mode Adb shell and is owned by [SelfRowCommand].
+ * Runs the one `/system/bin` CLI the bootstrap still needs: `am start -W`.
  *
- * The child inherits the bootstrap's uid (shell, 2000). That is enough for `settings`, `pm`,
- * `appops` and `am`; it is deliberately not enough for the OEM provider, which is why `content`
- * is absent here.
+ * Activity launch is the only step without a shell-usable Android API: an `app_process` started by
+ * adb has no ActivityManager ProcessRecord, so neither `Context.startActivity` nor
+ * `IActivityManager.startActivity` can be used. Settings, AppOps and package installation go
+ * through their system services instead.
+ *
+ * The child inherits the bootstrap's uid (shell, 2000).
  */
 internal object ShellCommands {
-    const val SETTINGS = "/system/bin/settings"
-    const val PM = "/system/bin/pm"
-    const val APPOPS = "/system/bin/appops"
     const val AM = "/system/bin/am"
     const val TIMEOUT_MS = 30_000L
-
-    /** Reads a settings value; null when it is unset (`settings get` prints `null`). */
-    fun settingsGet(namespace: String, key: String): String? {
-        val result = run(listOf(SETTINGS, "get", namespace, key))
-        result.requireSuccess("settings get $namespace $key")
-        val value = result.stdout.trim()
-        return value.takeUnless { it.isEmpty() || it == "null" }
-    }
-
-    fun settingsPut(namespace: String, key: String, value: String) {
-        run(listOf(SETTINGS, "put", namespace, key, value))
-            .requireSuccess("settings put $namespace $key")
-    }
-
-    fun pm(args: List<String>): ShellResult = run(listOf(PM) + args)
-
-    fun appops(args: List<String>): ShellResult = run(listOf(APPOPS) + args)
 
     fun am(args: List<String>, timeoutMs: Long = TIMEOUT_MS): ShellResult =
         run(listOf(AM) + args, timeoutMs)
 
-    fun run(argv: List<String>, timeoutMs: Long = TIMEOUT_MS): ShellResult {
+    private fun run(argv: List<String>, timeoutMs: Long = TIMEOUT_MS): ShellResult {
         if (argv.isEmpty()) {
             throw BootstrapFailure("cannot run an empty command")
         }

@@ -9,9 +9,10 @@ import java.lang.reflect.InvocationTargetException
  *
  * A process started with `app_process` has no ActivityThread and therefore no Context.
  * `ActivityThread.systemMain().getSystemContext()` builds one whose services run as the calling
- * uid (shell, 2000). The shell domain may look up the `package` service, which is all the
- * bootstrap needs to read the pushed APK's archive metadata; it is not a second write path to the
- * OEM provider.
+ * uid (shell, 2000): the bootstrap uses its [android.content.pm.PackageManager] for the APK
+ * metadata and the install verification, and its [android.app.AppOpsManager] for the VPN AppOp.
+ * Settings and the install session use their system services directly; this Context is not a
+ * write path to the OEM provider.
  *
  * Every reflective failure is unwrapped once here and returned as a [BootstrapFailure] naming the
  * failed step.

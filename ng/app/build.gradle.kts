@@ -1,9 +1,32 @@
+import java.util.Properties
+import org.gradle.api.GradleException
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.serialization")
 }
+
+// The OEM credentials live outside the repository. `ng` is the root project, so this resolves to
+// tekit/develop/release/mdm-sdk.properties; a missing file leaves every field empty.
+val mdmSdkProperties = Properties().apply {
+    val file = rootProject.file("../develop/release/mdm-sdk.properties")
+    if (file.isFile) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+// Release signing credentials also live outside the repository. `ng` is the root project, so the
+// property's relative storeFile resolves against ng/ (tekit/develop/release/keystore/...).
+val keystorePropertiesFile = rootProject.file("../develop/release/keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.isFile) {
+        keystorePropertiesFile.inputStream().use { load(it) }
+    }
+}
+
+fun buildConfigString(value: String): String =
+    "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 android {
     namespace = "app.tekit"
@@ -17,11 +40,76 @@ android {
         targetSdk = 37
         versionCode = 55
         versionName = "2.0.0-ng"
+
+        buildConfigField(
+            "String",
+            "MDM_SDK_APP_ID",
+            buildConfigString(mdmSdkProperties.getProperty("appId").orEmpty()),
+        )
+        buildConfigField(
+            "String",
+            "MDM_SDK_APP_SECRET",
+            buildConfigString(mdmSdkProperties.getProperty("appSecret").orEmpty()),
+        )
+        buildConfigField(
+            "String",
+            "MDM_SDK_GROUP_ID",
+            buildConfigString(mdmSdkProperties.getProperty("groupId").orEmpty()),
+        )
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    signingConfigs {
+        if (keystorePropertiesFile.isFile) {
+            create("release") {
+                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            // R8 stays off until the signed APK is verified on a device; the keep rules in
+            // proguard-rules.pro are the contract for the pass that enables it.
+            isMinifyEnabled = false
+            isShrinkResources = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            if (keystorePropertiesFile.isFile) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+// An unsigned release is not a valid artifact. Any release task fails before it runs when the
+// private keystore properties are absent; debug builds are unaffected.
+gradle.taskGraph.whenReady {
+    if (keystorePropertiesFile.isFile) {
+        return@whenReady
+    }
+    val releaseRequested = allTasks.any { task ->
+        task.project == project && task.name.contains("Release")
+    }
+    if (releaseRequested) {
+        throw GradleException(
+            "Release signing is not configured: ${keystorePropertiesFile.absolutePath} is " +
+                "missing. Create it with storeFile, storePassword, keyAlias and keyPassword " +
+                "before building a release.",
+        )
     }
 }
 

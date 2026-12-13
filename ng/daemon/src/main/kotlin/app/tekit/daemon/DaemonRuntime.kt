@@ -137,7 +137,7 @@ internal class DaemonRuntime {
      */
     fun start(mode: StartMode): Boolean {
         val acquired = DaemonLock.acquire { session?.appUid } ?: run {
-            Log.i(TAG, "another teksystemd instance holds ${Endpoints.INSTANCE_LOCK_NAME}")
+            Log.i(TAG, "another tekit-daemon instance holds ${Endpoints.INSTANCE_LOCK_NAME}")
             return false
         }
         lock = acquired
@@ -179,7 +179,7 @@ internal class DaemonRuntime {
         serveLock(acquired)
         bridge.start()
         lifecycle.startServing()
-        Log.i(TAG, "teksystemd (${mode.name.lowercase()}) is serving as uid ${Process.myUid()}")
+        Log.i(TAG, "tekit-daemon (${mode.name.lowercase()}) is serving as uid ${Process.myUid()}")
         return true
     }
 
@@ -361,7 +361,7 @@ internal class DaemonRuntime {
     }
 
     private companion object {
-        const val TAG = "teksystemd"
+        const val TAG = "tekit-daemon"
         const val MAIN_CLASS = "app.tekit.daemon.DaemonMain"
         const val ARG_DAEMON = "daemon"
         const val SHUTDOWN_OPERATION = "system.stop"

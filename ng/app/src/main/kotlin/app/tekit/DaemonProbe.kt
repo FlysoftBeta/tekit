@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /**
- * Probes teksystemd's single-instance lock from the App process.
+ * Probes tekit-daemon's single-instance lock from the App process.
  *
  * The lock is the abstract socket [Endpoints.INSTANCE_LOCK_NAME]: a connection succeeds exactly
  * while a daemon holds it, so the probe distinguishes a running daemon from none. A successful

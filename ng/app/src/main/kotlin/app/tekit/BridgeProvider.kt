@@ -18,7 +18,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 
 /**
- * The App's exported bridge: teksystemd attaches here and receives everything it needs to operate.
+ * The App's exported bridge: tekit-daemon attaches here and receives everything it needs to operate.
  *
  * Only UID 1000 may call `attach`. The reply carries the package service binders and the current
  * App APK metadata; the daemon validates every key, so the key set is exactly the frozen bridge

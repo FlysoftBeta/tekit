@@ -378,7 +378,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
     }
 
     private companion object {
-        const val TAG = "teksystemd-teardown"
+        const val TAG = "tekit-daemon-teardown"
         const val OPERATION = "teardown"
         const val EXCLUSIVE_TIMEOUT_MS = 5_000L
         const val SELF_UNINSTALL_DELAY_MS = 1_000L

@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
 internal class DisplayDensity : AutoCloseable {
     private val lock = Any()
     private val scheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
-        Thread(runnable, "teksystemd-display").apply { isDaemon = true }
+        Thread(runnable, "tekit-daemon-display").apply { isDaemon = true }
     }
 
     private class Trial(val restore: Int) {
@@ -198,7 +198,7 @@ internal class DisplayDensity : AutoCloseable {
     }
 
     private companion object {
-        const val TAG = "teksystemd-display"
+        const val TAG = "tekit-daemon-display"
         const val WINDOW_SERVICE = "window"
         const val TRIAL_TIMEOUT_MS = 10_000L
     }

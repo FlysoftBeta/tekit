@@ -3,12 +3,16 @@ package app.tekit
 import android.content.Context
 import android.util.Log
 import app.tekit.bridge.IDaemonService
+import app.tekit.protocol.AppListChangeKey
+import app.tekit.protocol.AppListPlan
+import app.tekit.protocol.AppListSyncResult
 import app.tekit.protocol.DaemonStatus
 import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.DisplayBaselineParams
 import app.tekit.protocol.DisplayDensityParams
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.IflyLoginState
 import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
@@ -58,6 +62,7 @@ class ProductRuntime(
         val lastInstallMessage: String? = null,
         val lastUpdateMessage: String? = null,
         val lastTeardownMessage: String? = null,
+        val lastAppListMessage: String? = null,
     )
 
     fun interface Listener {
@@ -65,6 +70,7 @@ class ProductRuntime(
     }
 
     internal val daemonClient = DaemonClient()
+    private val appListSync = AppListSync(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val listeners = CopyOnWriteArraySet<Listener>()
     private val daemonListener = DaemonRegistry.Listener { daemon -> onDaemonChanged(daemon) }
@@ -91,6 +97,7 @@ class ProductRuntime(
     val lastInstallMessage: String? get() = snapshot.lastInstallMessage
     val lastUpdateMessage: String? get() = snapshot.lastUpdateMessage
     val lastTeardownMessage: String? get() = snapshot.lastTeardownMessage
+    val lastAppListMessage: String? get() = snapshot.lastAppListMessage
 
     fun start() {
         if (started) return
@@ -185,7 +192,7 @@ class ProductRuntime(
         }
     }
 
-    /** Stops teksystemd with `system.stop` and publishes the disconnected state. */
+    /** Stops tekit-daemon with `system.stop` and publishes the disconnected state. */
     suspend fun stopDaemon() {
         val daemon = DaemonRegistry.daemon()
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "daemon 未连接，无法停止")
@@ -322,6 +329,69 @@ class ProductRuntime(
         }
         return true
     }
+
+    /**
+     * Reads the OEM login state through `ifly.login`; the daemon re-reads `cylogin.json` on every
+     * call and never caches it.
+     */
+    suspend fun iflyLogin(): IflyLoginState = daemonCall(Methods.IflyLogin, Unit)
+
+    /**
+     * Fetches the OEM application list, uploads its gzip payload for `mdm.appListPlan` and returns
+     * the changes it would make. Nothing is written; the outcome is published as
+     * [Snapshot.lastAppListMessage] and a failure is rethrown for the UI.
+     */
+    suspend fun appListPlan(): AppListPlan =
+        try {
+            val plan = appListSync.plan(this)
+            publish(
+                snapshot.copy(
+                    lastError = null,
+                    lastAppListMessage = "应用列表：${plan.synced} 条，待变更 ${plan.entries.size} 项",
+                ),
+            )
+            plan
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: RpcException) {
+            failAppList("读取应用列表失败", failure)
+            throw failure
+        } catch (failure: Exception) {
+            val error = RpcException(ErrorCode.INTERNAL, failure.describe(), failure)
+            failAppList("读取应用列表失败", error)
+            throw error
+        }
+
+    /**
+     * Applies the selected changes of [plan] with `mdm.appListApply`; the list is uploaded again
+     * with the keep/scope sets of the current state. The result is published as
+     * [Snapshot.lastAppListMessage] and a failure is rethrown for the UI.
+     */
+    suspend fun appListApply(
+        plan: AppListPlan,
+        selected: List<AppListChangeKey>,
+    ): AppListSyncResult =
+        try {
+            val result = appListSync.apply(this, plan, selected)
+            publish(
+                snapshot.copy(
+                    lastError = null,
+                    lastAppListMessage =
+                        "应用列表已更新：新增 ${result.inserted}、更新 ${result.updated}、" +
+                            "删除 ${result.deleted}，目录共 ${result.rows} 行",
+                ),
+            )
+            result
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: RpcException) {
+            failAppList("更新系统应用失败", failure)
+            throw failure
+        } catch (failure: Exception) {
+            val error = RpcException(ErrorCode.INTERNAL, failure.describe(), failure)
+            failAppList("更新系统应用失败", error)
+            throw error
+        }
 
     /**
      * Installs one APK through the daemon. The caller waits; progress and the result are published
@@ -576,7 +646,7 @@ class ProductRuntime(
 
     private fun requireDaemon() {
         if (DaemonRegistry.daemon() == null) {
-            throw RpcException(ErrorCode.UNAVAILABLE, "teksystemd is not connected")
+            throw RpcException(ErrorCode.UNAVAILABLE, "tekit-daemon is not connected")
         }
     }
 
@@ -590,6 +660,12 @@ class ProductRuntime(
 
     private fun setTeardownMessage(message: String) {
         publish(snapshot.copy(lastTeardownMessage = message))
+    }
+
+    /** Publishes one application-list failure as both the status message and the last error. */
+    private fun failAppList(prefix: String, failure: Throwable) {
+        val message = "$prefix：${failure.describe()}"
+        publish(snapshot.copy(lastError = message, lastAppListMessage = message))
     }
 
     private fun updateStatusMessage(status: UpdateStatus): String {

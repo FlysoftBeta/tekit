@@ -1,0 +1,185 @@
+package app.tekit
+
+import app.tekit.protocol.AppListEntry
+import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.RpcException
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AppListDecoderTest {
+    @Test
+    fun aListWithTheContractFieldNamesIsNormalised() {
+        val text = """
+            {"code":0,"list":[
+              {
+                "appId":123,
+                "name":"One",
+                "icon":"https://cdn.example/1.png",
+                "packageName":"com.example.one",
+                "downloadUrl":"https://cdn.example/1.apk",
+                "appSignature":"${SIGNATURE_UPPER}",
+                "md5":"${MD5_UPPER}",
+                "size":1234,
+                "versionCode":7,
+                "versionName":"1.0",
+                "rating":4.5,
+                "type":2
+              }
+            ]}
+        """.trimIndent()
+
+        val decoded = AppListDecoder.decode(text)
+
+        assertEquals(0, decoded.dropped)
+        assertEquals(
+            AppListEntry(
+                appId = 123L,
+                name = "One",
+                iconUrl = "https://cdn.example/1.png",
+                packageName = "com.example.one",
+                downloadUrl = "https://cdn.example/1.apk",
+                signature = SIGNATURE,
+                md5 = MD5,
+                size = 1234L,
+                versionCode = 7,
+                versionName = "1.0",
+                rating = 4.5,
+                source = 2,
+            ),
+            decoded.entries.single(),
+        )
+    }
+
+    @Test
+    fun dataListAndTheOlderSdkAliasesAreAccepted() {
+        val text = """
+            {"dataList":[
+              {
+                "appVersionId":9007199254740993,
+                "appName":"Legacy",
+                "package_name":"com.example.legacy",
+                "appUrl":"https://cdn.example/legacy.apk",
+                "apkSign":"$SIGNATURE",
+                "md5":"$MD5",
+                "size":"2048",
+                "maxVersion":"9",
+                "versionName":"2.0",
+                "score":"4",
+                "type":"3"
+              }
+            ]}
+        """.trimIndent()
+
+        val entry = AppListDecoder.decode(text).entries.single()
+
+        assertEquals(9007199254740993L, entry.appId)
+        assertEquals("Legacy", entry.name)
+        assertEquals("com.example.legacy", entry.packageName)
+        assertEquals("https://cdn.example/legacy.apk", entry.downloadUrl)
+        assertEquals(SIGNATURE, entry.signature)
+        assertEquals(2048L, entry.size)
+        assertEquals(9, entry.versionCode)
+        assertEquals(4.0, entry.rating, 0.0)
+        assertEquals(3, entry.source)
+    }
+
+    @Test
+    fun emptyAndDuplicatePackagesAndInvalidEntriesAreCountedAndDropped() {
+        val text = """
+            {"list":[
+              $VALID_ONE,
+              {"packageName":""},
+              {"name":"no package"},
+              $VALID_ONE,
+              {"packageName":"com.example.badVersion","versionCode":0,"md5":"$MD5","signature":"$SIGNATURE"},
+              {"packageName":"com.example.badMd5","versionCode":1,"md5":"zz","signature":"$SIGNATURE"},
+              42
+            ]}
+        """.trimIndent()
+
+        val decoded = AppListDecoder.decode(text)
+
+        assertEquals(listOf("com.example.one"), decoded.entries.map { it.packageName })
+        assertEquals(2, decoded.emptyPackages)
+        assertEquals(1, decoded.duplicates)
+        assertEquals(3, decoded.invalid)
+        assertEquals(6, decoded.dropped)
+    }
+
+    @Test
+    fun missingOptionalFieldsUseTheirDefaults() {
+        val text = """
+            {"list":[
+              {"packageName":"com.example.min","versionCode":1,"md5":"$MD5","signature":"$SIGNATURE"}
+            ]}
+        """.trimIndent()
+
+        val entry = AppListDecoder.decode(text).entries.single()
+
+        assertEquals(0L, entry.appId)
+        assertEquals("com.example.min", entry.name)
+        assertEquals("", entry.iconUrl)
+        assertEquals("", entry.downloadUrl)
+        assertEquals("", entry.versionName)
+        assertEquals(0L, entry.size)
+        assertEquals(0.0, entry.rating, 0.0)
+        assertEquals(0, entry.source)
+    }
+
+    @Test
+    fun aDataObjectAndABareArrayAreAccepted() {
+        val nested = AppListDecoder.decode("""{"data":{"dataList":[$VALID_ONE]}}""")
+        val bare = AppListDecoder.decode("""[$VALID_ONE]""")
+
+        assertEquals("com.example.one", nested.entries.single().packageName)
+        assertEquals("com.example.one", bare.entries.single().packageName)
+    }
+
+    @Test
+    fun theListIsCappedAtTheDaemonLimit() {
+        val text = buildString {
+            append("""{"list":[""")
+            for (index in 0 until 1030) {
+                if (index > 0) append(',')
+                append(
+                    """{"packageName":"com.example.app$index","versionCode":1,""" +
+                        """"md5":"$MD5","signature":"$SIGNATURE"}""",
+                )
+            }
+            append("]}")
+        }
+
+        val decoded = AppListDecoder.decode(text)
+
+        assertEquals(AppListDecoder.MAX_ENTRIES, decoded.entries.size)
+        assertEquals(6, decoded.truncated)
+        assertEquals("com.example.app0", decoded.entries.first().packageName)
+        assertEquals("com.example.app1023", decoded.entries.last().packageName)
+    }
+
+    @Test
+    fun aResponseWithoutAListIsAProtocolError() {
+        val noList = assertThrows(RpcException::class.java) {
+            AppListDecoder.decode("""{"code":0,"message":"ok"}""")
+        }
+        val allInvalid = assertThrows(RpcException::class.java) {
+            AppListDecoder.decode("""{"list":[{"packageName":"com.example.bad"}]}""")
+        }
+
+        assertEquals(ErrorCode.PROTOCOL, noList.code)
+        assertEquals(ErrorCode.PROTOCOL, allInvalid.code)
+        assertTrue(allInvalid.message.orEmpty().contains("没有可用条目"))
+    }
+
+    private companion object {
+        const val MD5 = "0123456789abcdef0123456789abcdef"
+        const val MD5_UPPER = "0123456789ABCDEF0123456789ABCDEF"
+        const val SIGNATURE = "abcdef0123456789abcdef0123456789"
+        const val SIGNATURE_UPPER = "ABCDEF0123456789ABCDEF0123456789"
+        const val VALID_ONE =
+            """{"packageName":"com.example.one","versionCode":1,"md5":"$MD5",""" +
+                """"signature":"$SIGNATURE"}"""
+    }
+}

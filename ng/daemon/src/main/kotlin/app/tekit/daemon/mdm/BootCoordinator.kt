@@ -64,6 +64,6 @@ internal class BootCoordinator(private val runtime: DaemonRuntime) {
     }
 
     private companion object {
-        const val TAG = "teksystemd-boot"
+        const val TAG = "tekit-daemon-boot"
     }
 }

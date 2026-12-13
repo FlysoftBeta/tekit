@@ -142,7 +142,7 @@ internal class DaemonServer(
         if (app == null || app.appUid != callerUid) {
             return Frame.Failure(
                 0,
-                RpcError(ErrorCode.PERMISSION_DENIED, "only the attached App may call teksystemd"),
+                RpcError(ErrorCode.PERMISSION_DENIED, "only the attached App may call tekit-daemon"),
             )
         }
         val name = method?.takeIf { it.isNotBlank() }
@@ -208,7 +208,7 @@ internal class DaemonServer(
     }
 
     private companion object {
-        const val TAG = "teksystemd-service"
+        const val TAG = "tekit-daemon-service"
     }
 }
 

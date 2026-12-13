@@ -1,6 +1,8 @@
 package app.tekit.adb
 
 import android.content.ComponentName
+import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Looper
 import android.util.Log
 import app.tekit.activation.EngineerModeSession
@@ -10,7 +12,7 @@ import app.tekit.protocol.describe
 import java.io.File
 import kotlin.system.exitProcess
 
-private const val TAG = "tekbootstrap"
+private const val TAG = "tekit-adb"
 private const val ENGINEER_MODE_START_TIMEOUT_MS = 10_000L
 private const val ENGINEER_MODE_COMMAND_TIMEOUT_MS = 60_000L
 private const val BOOTSTRAP_APK_DIR = "/data/local/tmp"
@@ -31,10 +33,13 @@ internal class BootstrapFailure(message: String, cause: Throwable? = null) :
  * `app_process` entrypoint of the shell-side bootstrap (uid 2000).
  *
  * One run installs tekit from the pushed APK without root: it reads the APK metadata, opens the
- * vendor engineering mode, writes the self `APP_INFO` row with `content` as uid 1000, then adds the
- * install whitelist, installs the App, grants its AppOp and accessibility settings and starts it.
- * It never opens the OEM provider itself, never runs `content` through `ProcessBuilder`, writes no
- * file and leaves no state: the pushed APK is the only file it deletes on success.
+ * vendor engineering mode, writes the self `APP_INFO` row with `content` as uid 1000, then writes
+ * the install whitelist and accessibility settings through the settings provider, installs the
+ * App with a PackageInstaller session owned by the shell uid, grants its VPN AppOp and starts it.
+ *
+ * Only the engineering-mode row command (uid 1000) and `am start` are CLI calls; everything else
+ * goes through the Android APIs. It never opens the OEM provider itself, writes no file and leaves
+ * no state: the pushed APK is the only file it deletes on success.
  */
 object BootstrapMain {
     @JvmStatic
@@ -91,7 +96,8 @@ object BootstrapMain {
 /** The ordered bootstrap steps; each one either finishes or throws [BootstrapFailure]. */
 private object Bootstrap {
     fun run(apkPath: String) {
-        val metadata = ApkMetadata.read(ShellContext.systemContext().packageManager, apkPath)
+        val context = ShellContext.systemContext()
+        val metadata = ApkMetadata.read(context.packageManager, apkPath)
         if (metadata.packageName != Endpoints.APP_PACKAGE) {
             throw BootstrapFailure(
                 "the pushed APK installs ${metadata.packageName}, not ${Endpoints.APP_PACKAGE}; " +
@@ -113,13 +119,18 @@ private object Bootstrap {
 
         ensureInstallWhitelist()
         installApk(apkPath)
-        allowVpnAppOp()
+        allowVpnAppOp(context)
         enableAccessibility()
         startApp()
-        verifyInstalled()
+        verifyInstalled(context)
         removePushedApk(apkPath)
     }
 
+    /**
+     * Activity launch is the only CLI left in the bootstrap: a shell `app_process` has no
+     * ActivityManager ProcessRecord, so `Context.startActivity` and
+     * `IActivityManager.startActivity` are unusable.
+     */
     private fun openEngineeringMode() {
         val component = ComponentName(
             Endpoints.ENGINEER_MODE_PACKAGE,
@@ -182,7 +193,7 @@ private object Bootstrap {
 
     /** `install_whitelist` is `;a;b;`; only the missing self entry is appended. */
     private fun ensureInstallWhitelist() {
-        val current = ShellCommands.settingsGet("global", Endpoints.INSTALL_WHITELIST_KEY)
+        val current = ShellSettings.getGlobal(Endpoints.INSTALL_WHITELIST_KEY)
         val entries = current.orEmpty().split(';').map(String::trim).filter(String::isNotEmpty)
         if (Endpoints.APP_PACKAGE in entries) {
             Log.i(TAG, "${Endpoints.INSTALL_WHITELIST_KEY} already lists ${Endpoints.APP_PACKAGE}")
@@ -190,57 +201,30 @@ private object Bootstrap {
         }
         val merged = (entries + Endpoints.APP_PACKAGE)
             .joinToString(";", prefix = ";", postfix = ";")
-        ShellCommands.settingsPut("global", Endpoints.INSTALL_WHITELIST_KEY, merged)
+        ShellSettings.putGlobal(Endpoints.INSTALL_WHITELIST_KEY, merged)
         Log.i(TAG, "wrote ${Endpoints.INSTALL_WHITELIST_KEY}=$merged")
     }
 
-    /**
-     * Installs the pushed APK as the trusted package installer once; a failure retries once
-     * without `-i`. `pm install` can exit 0 without having installed, so the output must also
-     * report `Success`.
-     */
+    /** The pushed APK is installed by a shell-owned PackageInstaller session. */
     private fun installApk(apkPath: String) {
-        val withInstaller = listOf(
-            "install",
-            "-r",
-            "-d",
-            "-i",
-            Endpoints.PACKAGE_INSTALLER_PACKAGE,
-            apkPath,
-        )
-        val first = ShellCommands.pm(withInstaller)
-        if (first.succeeded && first.output.contains(SUCCESS)) {
-            Log.i(TAG, "pm install succeeded")
-            return
-        }
-        Log.w(
-            TAG,
-            "pm install as ${Endpoints.PACKAGE_INSTALLER_PACKAGE} failed: ${first.describe()}; " +
-                "retrying once without -i",
-        )
-        val fallback = ShellCommands.pm(listOf("install", "-r", "-d", apkPath))
-        if (fallback.succeeded && fallback.output.contains(SUCCESS)) {
-            Log.i(TAG, "pm install succeeded without -i")
-            return
-        }
-        throw BootstrapFailure("pm install failed: ${fallback.describe()}")
+        ShellInstaller.install(File(apkPath), Endpoints.APP_PACKAGE)
     }
 
-    private fun allowVpnAppOp() {
-        ShellCommands.appops(listOf("set", Endpoints.APP_PACKAGE, "android:activate_vpn", "allow"))
-            .requireSuccess("appops set android:activate_vpn allow")
+    private fun allowVpnAppOp(context: Context) {
+        ShellAppOps.allowVpn(context, Endpoints.APP_PACKAGE)
+        Log.i(TAG, "allowed android:activate_vpn for ${Endpoints.APP_PACKAGE}")
     }
 
     /** Accessibility services are a colon-separated list; other entries are preserved. */
     private fun enableAccessibility() {
-        val current = ShellCommands.settingsGet("secure", ENABLED_ACCESSIBILITY_SERVICES)
+        val current = ShellSettings.getSecure(ENABLED_ACCESSIBILITY_SERVICES)
         val services = current.orEmpty().split(':').map(String::trim).filter(String::isNotEmpty)
         if (Endpoints.ACCESSIBILITY_COMPONENT !in services) {
             val merged = (services + Endpoints.ACCESSIBILITY_COMPONENT).joinToString(":")
-            ShellCommands.settingsPut("secure", ENABLED_ACCESSIBILITY_SERVICES, merged)
+            ShellSettings.putSecure(ENABLED_ACCESSIBILITY_SERVICES, merged)
             Log.i(TAG, "enabled accessibility services: $merged")
         }
-        ShellCommands.settingsPut("secure", ACCESSIBILITY_ENABLED, "1")
+        ShellSettings.putSecure(ACCESSIBILITY_ENABLED, "1")
     }
 
     /** The App's main activity may not exist before the App phase; that must not undo the install. */
@@ -261,14 +245,21 @@ private object Bootstrap {
         )
     }
 
-    private fun verifyInstalled() {
-        val result = ShellCommands.pm(listOf("path", Endpoints.APP_PACKAGE))
-        if (!result.succeeded || !result.stdout.contains("package:")) {
+    private fun verifyInstalled(context: Context) {
+        val info = try {
+            context.packageManager.getPackageInfo(Endpoints.APP_PACKAGE, 0)
+        } catch (failure: PackageManager.NameNotFoundException) {
             throw BootstrapFailure(
-                "${Endpoints.APP_PACKAGE} is not installed after pm install: ${result.describe()}",
+                "${Endpoints.APP_PACKAGE} is not installed after the install session: " +
+                    failure.describe(),
+                failure,
             )
         }
-        Log.i(TAG, "installed: ${result.stdout.trim()}")
+        Log.i(
+            TAG,
+            "installed ${Endpoints.APP_PACKAGE} versionCode=${info.longVersionCode} at " +
+                "${info.applicationInfo?.sourceDir}",
+        )
     }
 
     private fun removePushedApk(apkPath: String) {
@@ -282,7 +273,6 @@ private object Bootstrap {
         }
     }
 
-    private const val SUCCESS = "Success"
     private const val ENABLED_ACCESSIBILITY_SERVICES = "enabled_accessibility_services"
     private const val ACCESSIBILITY_ENABLED = "accessibility_enabled"
 }

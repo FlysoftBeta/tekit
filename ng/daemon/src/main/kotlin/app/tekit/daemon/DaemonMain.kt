@@ -36,7 +36,7 @@ object DaemonMain {
                 exitProcess(0)
             }
         } catch (failure: Throwable) {
-            Log.e(TAG, "teksystemd failed to start: ${failure.describe()}", failure)
+            Log.e(TAG, "tekit-daemon failed to start: ${failure.describe()}", failure)
             exitProcess(1)
         }
         Looper.loop()
@@ -47,7 +47,7 @@ object DaemonMain {
             null, "daemon" -> StartMode.DAEMON
             "boot" -> StartMode.BOOT
             else -> {
-                Log.e(TAG, "unknown teksystemd entrypoint: $entrypoint")
+                Log.e(TAG, "unknown tekit-daemon entrypoint: $entrypoint")
                 null
             }
         }
@@ -64,5 +64,5 @@ object DaemonMain {
         }
     }
 
-    private const val TAG = "teksystemd"
+    private const val TAG = "tekit-daemon"
 }

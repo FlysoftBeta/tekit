@@ -19,7 +19,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * The App's only RPC path to teksystemd: one oneway AIDL call plus a one-shot callback.
+ * The App's only RPC path to tekit-daemon: one oneway AIDL call plus a one-shot callback.
  *
  * There is deliberately no synchronous call: [call] serves the plain method table and
  * [callWithFile] serves the descriptor methods. Every failure is converted once, here, into an
@@ -60,13 +60,13 @@ class DaemonClient(
         send: (IDaemonService, String, IDaemonCallback) -> Unit,
     ): R {
         val service = daemon()
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "teksystemd is not connected")
+            ?: throw RpcException(ErrorCode.UNAVAILABLE, "tekit-daemon is not connected")
         val reply = CompletableDeferred<Frame>()
         val callback = object : IDaemonCallback.Stub() {
             override fun onFrame(frame: String?) {
                 if (frame == null) {
                     reply.completeExceptionally(
-                        RpcException(ErrorCode.PROTOCOL, "teksystemd sent a null frame"),
+                        RpcException(ErrorCode.PROTOCOL, "tekit-daemon sent a null frame"),
                     )
                     return
                 }
@@ -80,7 +80,7 @@ class DaemonClient(
         val binder = service.asBinder()
         val death = IBinder.DeathRecipient {
             reply.completeExceptionally(
-                RpcException(ErrorCode.DISCONNECTED, "teksystemd died during ${method.name}"),
+                RpcException(ErrorCode.DISCONNECTED, "tekit-daemon died during ${method.name}"),
             )
         }
         try {
@@ -88,7 +88,7 @@ class DaemonClient(
         } catch (failure: RemoteException) {
             throw RpcException(
                 ErrorCode.DISCONNECTED,
-                "teksystemd is already gone before ${method.name}",
+                "tekit-daemon is already gone before ${method.name}",
                 failure,
             )
         }
@@ -99,7 +99,7 @@ class DaemonClient(
             } catch (failure: RemoteException) {
                 throw RpcException(
                     ErrorCode.DISCONNECTED,
-                    "teksystemd died before ${method.name}: ${failure.describe()}",
+                    "tekit-daemon died before ${method.name}: ${failure.describe()}",
                     failure,
                 )
             } catch (failure: RuntimeException) {
@@ -112,7 +112,7 @@ class DaemonClient(
             val frame = withTimeoutOrNull(timeoutMs) { reply.await() }
                 ?: throw RpcException(
                     ErrorCode.TIMEOUT,
-                    "teksystemd did not answer ${method.name} within $timeoutMs ms",
+                    "tekit-daemon did not answer ${method.name} within $timeoutMs ms",
                 )
             when (frame) {
                 is Frame.Response -> method.decodeResult(frame.result)

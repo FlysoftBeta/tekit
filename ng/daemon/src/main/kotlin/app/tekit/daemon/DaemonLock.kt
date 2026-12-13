@@ -46,7 +46,7 @@ class DaemonLock private constructor(
         if (!served.compareAndSet(false, true)) {
             return
         }
-        thread(isDaemon = true, name = "teksystemd-lock") {
+        thread(isDaemon = true, name = "tekit-daemon-lock") {
             while (!closed.get()) {
                 val peer = try {
                     server.accept()
@@ -197,5 +197,5 @@ class DaemonLock private constructor(
     }
 }
 
-private const val TAG = "teksystemd-lock"
+private const val TAG = "tekit-daemon-lock"
 private const val READ_TIMEOUT_MS = 2_000

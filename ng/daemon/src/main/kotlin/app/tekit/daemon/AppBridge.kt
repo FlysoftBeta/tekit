@@ -266,7 +266,7 @@ internal class AppBridge(
     }
 
     private companion object {
-        const val TAG = "teksystemd-bridge"
+        const val TAG = "tekit-daemon-bridge"
         const val RETRY_MS = 1_000L
     }
 }

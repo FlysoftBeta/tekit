@@ -3,7 +3,7 @@ package app.tekit
 import app.tekit.protocol.Endpoints
 
 /**
- * Builds the engineering-mode Adb shell command that starts teksystemd from the installed App APK.
+ * Builds the engineering-mode Adb shell command that starts tekit-daemon from the installed App APK.
  *
  * The command is entered as one shell line inside the vendor page, so [sourceDir] is single-quoted
  * and every embedded quote is closed, escaped and reopened (`'\''`). The class name is wire-visible:

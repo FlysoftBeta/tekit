@@ -148,7 +148,7 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
     }
 
     private companion object {
-        const val TAG = "teksystemd-ensure"
+        const val TAG = "tekit-daemon-ensure"
         const val POLL_MS = 10_000L
 
         val DEFAULT_POLICY = DevicePolicy(

@@ -42,6 +42,6 @@ internal abstract class GuardedEnsurer : Ensurer {
     protected abstract fun ensure(policy: DevicePolicy)
 
     private companion object {
-        const val TAG = "teksystemd-ensure"
+        const val TAG = "tekit-daemon-ensure"
     }
 }

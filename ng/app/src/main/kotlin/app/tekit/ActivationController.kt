@@ -11,7 +11,7 @@ import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.concurrent.thread
 
 /**
- * Entry point for starting teksystemd from the UI.
+ * Entry point for starting tekit-daemon from the UI.
  *
  * An activation first probes the daemon's instance lock: a running daemon is asked to attach, and
  * only when no daemon holds the lock does the accessibility service drive the engineering-mode

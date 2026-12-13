@@ -111,7 +111,7 @@ internal object CgroupDetach {
         )
     }
 
-    private const val TAG = "teksystemd"
+    private const val TAG = "tekit-daemon"
     private const val SELF_CGROUP = "/proc/self/cgroup"
     private const val SELF_MOUNTINFO = "/proc/self/mountinfo"
     private const val PROCS = "cgroup.procs"

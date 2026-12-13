@@ -84,12 +84,12 @@ internal class Lifecycle(
                 Phase.Starting -> {
                     phase = Phase.Serving
                     changed.signalAll()
-                    logger.info("teksystemd is serving")
+                    logger.info("tekit-daemon is serving")
                 }
                 Phase.Serving -> Unit
                 is Phase.Exclusive, Phase.Stopping -> throw RpcException(
                     ErrorCode.UNAVAILABLE,
-                    "teksystemd cannot start serving from ${phase.toState()}",
+                    "tekit-daemon cannot start serving from ${phase.toState()}",
                 )
             }
         }
@@ -113,7 +113,7 @@ internal class Lifecycle(
                 when (val current = phase) {
                     Phase.Starting -> throw RpcException(
                         ErrorCode.UNAVAILABLE,
-                        "teksystemd is still starting",
+                        "tekit-daemon is still starting",
                     )
                     Phase.Serving -> {
                         phase = Phase.Exclusive(operation)
@@ -125,7 +125,7 @@ internal class Lifecycle(
                         if (remaining <= 0L) {
                             throw RpcException(
                                 ErrorCode.UNAVAILABLE,
-                                "teksystemd is busy: ${current.operation}",
+                                "tekit-daemon is busy: ${current.operation}",
                             )
                         }
                         try {
@@ -140,7 +140,7 @@ internal class Lifecycle(
                     }
                     Phase.Stopping -> throw RpcException(
                         ErrorCode.UNAVAILABLE,
-                        "teksystemd is stopping",
+                        "tekit-daemon is stopping",
                     )
                 }
             }
@@ -161,14 +161,14 @@ internal class Lifecycle(
             changed.signalAll()
             exitHooks.toList()
         }
-        logger.info("stopping teksystemd")
+        logger.info("stopping tekit-daemon")
         hooks.forEach { (name, hook) -> runHook(name, hook) }
-        logger.info("teksystemd exited")
+        logger.info("tekit-daemon exited")
         exit(0)
     }
 
     private fun runHook(name: String, hook: () -> Unit) {
-        val worker = thread(start = true, isDaemon = true, name = "teksystemd-exit") {
+        val worker = thread(start = true, isDaemon = true, name = "tekit-daemon-exit") {
             try {
                 hook()
             } catch (failure: Throwable) {
@@ -215,5 +215,5 @@ internal class Lifecycle(
 
 }
 
-private const val TAG = "teksystemd-lifecycle"
+private const val TAG = "tekit-daemon-lifecycle"
 private const val EXIT_HOOK_TIMEOUT_MS = 10_000L

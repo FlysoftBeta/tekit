@@ -25,7 +25,7 @@ import app.tekit.protocol.describe
 
 /**
  * `update.install`: replaces `app.tekit` with the APK the App streams through one descriptor and then
- * restarts teksystemd from the installed path.
+ * restarts tekit-daemon from the installed path.
  *
  * The OEM row rules are the same as for any managed package: mdmservice removes a package whose
  * `APP_INFO` row no longer matches the installed version, so the row of the *target* APK is written
@@ -145,7 +145,7 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
     )
 
     private companion object {
-        const val TAG = "teksystemd-update"
+        const val TAG = "tekit-daemon-update"
     }
 }
 

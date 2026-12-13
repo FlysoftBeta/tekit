@@ -193,7 +193,7 @@ internal class DocumentsUiEnsurer(private val runtime: DaemonRuntime) : GuardedE
     }
 
     private companion object {
-        const val TAG = "teksystemd-ensure"
+        const val TAG = "tekit-daemon-ensure"
     }
 }
 
@@ -221,7 +221,7 @@ internal class VpnConsentEnsurer(private val runtime: DaemonRuntime) : GuardedEn
     }
 
     private companion object {
-        const val TAG = "teksystemd-ensure"
+        const val TAG = "tekit-daemon-ensure"
     }
 }
 
