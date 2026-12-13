@@ -21,6 +21,8 @@ object Endpoints {
     const val BRIDGE_REPLY_WINDOW_MANAGER = "windowManager"
     const val BRIDGE_REPLY_ACTIVITY_TASK_MANAGER = "activityTaskManager"
     const val BRIDGE_REPLY_USAGE_STATS_MANAGER = "usageStatsManager"
+    const val BRIDGE_REPLY_NATIVE_LIBRARY_DIR = "nativeLibraryDir"
+    const val BRIDGE_REPLY_PRIMARY_ABI = "primaryAbi"
     const val BRIDGE_REPLY_APP_UID = "appUid"
     const val BRIDGE_REPLY_PACKAGE = "packageName"
     const val BRIDGE_REPLY_SOURCE_DIR = "sourceDir"

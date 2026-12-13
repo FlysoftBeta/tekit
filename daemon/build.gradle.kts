@@ -18,11 +18,6 @@ android {
         // versionName in app/build.gradle.kts.
         buildConfigField("int", "VERSION_CODE", "100")
         buildConfigField("String", "VERSION_NAME", "\"2.0.0\"")
-        externalNativeBuild {
-            cmake {
-                arguments += "-DANDROID_STL=c++_shared"
-            }
-        }
     }
 
     externalNativeBuild {

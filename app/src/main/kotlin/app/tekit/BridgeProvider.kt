@@ -112,6 +112,8 @@ class BridgeProvider : ContentProvider() {
                 putBinder(Endpoints.BRIDGE_REPLY_ACTIVITY_TASK_MANAGER, it)
             }
             putBinder(Endpoints.BRIDGE_REPLY_USAGE_STATS_MANAGER, usageStatsManagerBinder())
+            putString(Endpoints.BRIDGE_REPLY_NATIVE_LIBRARY_DIR, appInfo.nativeLibraryDir.orEmpty())
+            putString(Endpoints.BRIDGE_REPLY_PRIMARY_ABI, Build.SUPPORTED_ABIS.firstOrNull().orEmpty())
             putInt(Endpoints.BRIDGE_REPLY_APP_UID, appInfo.uid)
             putString(Endpoints.BRIDGE_REPLY_PACKAGE, appContext.packageName)
             putString(Endpoints.BRIDGE_REPLY_SOURCE_DIR, sourceDir)

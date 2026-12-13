@@ -136,6 +136,15 @@ internal class SystemTasks(private val runtime: DaemonRuntime) {
         if (width <= 0 || height <= 0) {
             throw RpcException(ErrorCode.NOT_FOUND, "task $taskId has an empty snapshot")
         }
+        val session = runtime.session
+        if (session == null ||
+            !TaskSnapshots.ensureLoaded(session.sourceDir, session.nativeLibraryDir, session.primaryAbi)
+        ) {
+            throw RpcException(
+                ErrorCode.UNAVAILABLE,
+                "the snapshot native library is unavailable",
+            )
+        }
         val pixels = TaskSnapshots.decode(graphicBuffer)
             ?: throw RpcException(
                 ErrorCode.UNAVAILABLE,

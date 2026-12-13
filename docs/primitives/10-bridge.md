@@ -54,6 +54,8 @@ class BridgeProvider : ContentProvider() {
 | `windowManager` | `IBinder` | App 的 `IWindowManager`（`window` 服务） |
 | `activityTaskManager` | `IBinder`，可缺 | Android 10+ 的 `IActivityTaskManager`（`activity_task` 服务）；9 上无此键 |
 | `usageStatsManager` | `IBinder` | `IUsageStatsManager`（`usagestats` 服务） |
+| `nativeLibraryDir` | `String` | APK 解压出的 native lib 目录；可能为空 |
+| `primaryAbi` | `String` | 主 ABI，如 `arm64-v8a`；用于从 APK 内加载未解压的 so |
 | `appUid` | `int` | App uid；daemon 的唯一调用者校验 |
 | `packageName` | `String` | `app.tekit` |
 | `sourceDir` | `String` | 已安装 APK 路径 |
