@@ -109,6 +109,9 @@ internal class DaemonRuntime {
     lateinit var display: DisplayDensity
         private set
 
+    lateinit var tasks: SystemTasks
+        private set
+
     lateinit var iflyLogin: IflyLogin
         private set
 
@@ -153,6 +156,7 @@ internal class DaemonRuntime {
         helperPolicy = HelperPolicyStore(providers)
         appOps = AppOps(system)
         display = DisplayDensity()
+        tasks = SystemTasks(this)
         iflyLogin = IflyLogin(providers)
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         lifecycle = Lifecycle()
@@ -161,7 +165,7 @@ internal class DaemonRuntime {
             Log.e(TAG, "unexpected failure in $method", failure)
         }
         fileHandlers = FileHandlers()
-        server = DaemonServer(scope, handlers, fileHandlers) { session }
+        server = DaemonServer(scope, handlers, fileHandlers, tasks) { session }
         MdmHandlers(this).register(handlers)
         AppListHandlers(this).register(server)
         InstallHandlers(this).register(server)
@@ -170,6 +174,7 @@ internal class DaemonRuntime {
         EnsureHandlers(this).register(handlers)
         TeardownHandlers(this).register(handlers)
         DisplayHandlers(this).register(handlers)
+        TaskHandlers(this).register(handlers)
         bootCoordinator = BootCoordinator(this)
         bridge = AppBridge(providers, server.asBinder(), scope, ::onAppAttached, ::onAppDetached)
         CoreHandlers(this).register(handlers)

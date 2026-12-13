@@ -252,3 +252,48 @@ data class TeardownFailure(val step: TeardownStep, val error: RpcError)
 
 @Serializable
 data class TeardownResult(val failures: List<TeardownFailure>)
+
+@Serializable data class TaskParams(val taskId: Int)
+
+/** One entry of the system recents list. */
+@Serializable
+data class RecentTask(
+    val taskId: Int,
+    /** Package of the task's root activity. */
+    val packageName: String,
+    /** Flattened component of the root and of the top activity; null when the system omits it. */
+    val baseActivity: String?,
+    val topActivity: String?,
+    /** `TaskDescription` label the app set for the task, if any. */
+    val label: String?,
+    /** Wall-clock time (ms) the task was last active. */
+    val lastActiveAt: Long,
+    /** The task still has a live process; false for tasks restored from disk. */
+    val running: Boolean,
+)
+
+@Serializable data class RecentTasks(val tasks: List<RecentTask>)
+
+@Serializable
+data class ForegroundSwitchesParams(
+    /** Wall-clock start (ms, inclusive) of the window; the window ends now. */
+    val since: Long,
+    /** Flattened components whose resumes are skipped as if they never happened. */
+    val ignoredActivities: List<String>,
+)
+
+/** An activity resume of a package other than the one resumed before it. */
+@Serializable data class ForegroundSwitch(val packageName: String, val at: Long)
+
+@Serializable
+data class ForegroundSwitches(
+    /** Wall-clock end (ms, exclusive) of the window; the next query starts here. */
+    val until: Long,
+    /** Oldest first; at most [MAX_SWITCHES], the newest of the window. */
+    val switches: List<ForegroundSwitch>,
+) {
+    companion object {
+        /** Keeps the reply far below the binder transaction limit. */
+        const val MAX_SWITCHES = 2000
+    }
+}

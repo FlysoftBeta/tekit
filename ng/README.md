@@ -46,6 +46,30 @@ existing release APK. Current version: versionCode 55, versionName `2.0.0-ng`. R
 (`isMinifyEnabled = false`) until the signed APK is verified on a device; `app/proguard-rules.pro`
 already holds the keep rules for that pass.
 
+## Boot installer
+
+`tools/boot/install.js` installs the App through the same shell-side helper as
+[`bootstrap/install.sh`](bootstrap/README.md): it pushes the APK, runs
+`app.tekit.adb.BootstrapMain`, verifies the installed `app.tekit` and waits for the App to activate
+`tekit-daemon`. It never uploads, never uses root and keeps no state on the device. From `ng/`:
+
+```powershell
+node tools/boot/install.js [--apk <path>] [--serial <serial>] [--out <dir>] [--timeout <seconds>]
+```
+
+- `--apk` — default `../develop/release/out/ng/tekit.apk` when present, otherwise
+  `app/build/outputs/apk/debug/app-debug.apk`.
+- `--serial` — target one device when several are online.
+- `--out` — scene directory, default `../develop/tmp/ng/boot-<timestamp>`.
+- `--timeout` — seconds to wait for an unlocked user and for `tekit-daemon` (default 120).
+- `--help` — print the options and exit.
+
+The run succeeds only when every phase passes: the device is online and unlocked, the APK is
+pushed, the helper exits 0, `app.tekit` reports a version, and `tekit-daemon` is running. Every
+phase is recorded in `summary.json` under the scene directory. A failed run also writes
+`device.txt`, `package.txt`, `settings.txt`, `processes.txt`, `logcat.txt`, `bootstrap.log` and
+`README.txt` there and prints that directory for troubleshooting.
+
 ## Versions
 
 - AGP 9.5.3, Kotlin 2.5.0, Gradle 9.9.3.

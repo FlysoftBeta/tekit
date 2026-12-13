@@ -40,4 +40,17 @@ object Methods {
     val UpdateInstall = Method("update.install", UpdateInstallParams.serializer(), UpdateStatus.serializer())
 
     val Teardown = Method("teardown", TeardownParams.serializer(), TeardownResult.serializer())
+
+    /** The system's recent tasks of user 0, most recent first; raw, the App decides what to show. */
+    val TasksRecent = Method("tasks.recent", Unit.serializer(), RecentTasks.serializer())
+
+    /** Brings a recent task to the front the way the system recents screen does. */
+    val TasksStart = Method("tasks.start", TaskParams.serializer(), Unit.serializer())
+
+    /** Removes a recent task (and finishes its activities), like swiping its card away; idempotent. */
+    val TasksRemove = Method("tasks.remove", TaskParams.serializer(), Unit.serializer())
+
+    /** Foreground switches of user 0 from UsageStats; raw, the App decides what counts as a use. */
+    val UsageForeground =
+        Method("usage.foreground", ForegroundSwitchesParams.serializer(), ForegroundSwitches.serializer())
 }

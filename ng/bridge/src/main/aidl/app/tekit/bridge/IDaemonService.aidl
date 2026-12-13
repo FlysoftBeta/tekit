@@ -15,4 +15,11 @@ interface IDaemonService {
     /** Like [call]; [files] carry a base APK followed by its splits. */
     oneway void callWithFiles(String method, String paramsJson, in ParcelFileDescriptor[] files,
             IDaemonCallback callback);
+
+    /**
+     * Opens the system's persisted snapshot of a task into snapshot[0]; the caller closes it.
+     * Returns an encoded protocol frame like call(); a task without a snapshot is NOT_FOUND.
+     * The caller must pass a one-element array.
+     */
+    String openTaskSnapshot(int taskId, out ParcelFileDescriptor[] snapshot);
 }

@@ -23,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 
 /**
  * The daemon binder the App receives through the bridge.
@@ -37,6 +38,7 @@ internal class DaemonServer(
     private val scope: CoroutineScope,
     val handlers: Handlers,
     val fileHandlers: FileHandlers,
+    private val tasks: SystemTasks,
     private val session: () -> AppSession?,
 ) : IDaemonService.Stub() {
     override fun call(method: String?, paramsJson: String?, callback: IDaemonCallback?) {
@@ -94,6 +96,38 @@ internal class DaemonServer(
             callback = callback,
         )
     }
+
+    /**
+     * Opens the system's snapshot of a task into `snapshot[0]`; the App closes it. The call is
+     * synchronous because the descriptor travels in this transaction, not in a reply frame.
+     */
+    override fun openTaskSnapshot(taskId: Int, snapshot: Array<ParcelFileDescriptor?>?): String {
+        if (session()?.appUid != Binder.getCallingUid()) {
+            return encodeFailure(ErrorCode.PERMISSION_DENIED, "only the attached App may call tekit-daemon")
+        }
+        if (snapshot == null || snapshot.size != 1) {
+            return encodeFailure(ErrorCode.BAD_REQUEST, "the snapshot array must hold one descriptor")
+        }
+        val frame = try {
+            snapshot[0] = tasks.openSnapshot(taskId)
+            Frame.Response(0, JsonNull)
+        } catch (failure: RpcException) {
+            Frame.Failure(0, failure.toError())
+        } catch (failure: Throwable) {
+            Log.e(TAG, "could not open the snapshot of task $taskId: ${failure.describe()}", failure)
+            Frame.Failure(
+                0,
+                RpcError(
+                    ErrorCode.INTERNAL,
+                    "could not open the snapshot of task $taskId: ${failure.describe()}",
+                ),
+            )
+        }
+        return FrameCodec.encode(frame)
+    }
+
+    private fun encodeFailure(code: ErrorCode, message: String): String =
+        FrameCodec.encode(Frame.Failure(0, RpcError(code, message)))
 
     /** Registers more plain methods after construction; later daemon components use this. */
     fun register(block: Handlers.() -> Unit) {
