@@ -21,6 +21,7 @@ import app.tekit.activation.EngineerModeAutomator
 import app.tekit.activation.Step
 import app.tekit.activation.UiNode
 import app.tekit.activation.WindowSource
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
@@ -48,12 +49,15 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
     private var automator: EngineerModeAutomator? = null
     private var preparation: Job? = null
     private var running = false
+    private var finishing = false
     private var deadline = 0L
+    private var exitDeadline = 0L
     private var tapCount = 0
     private var tapGeneration = 0
 
     private val poll = Runnable { tick() }
     private val finishOnDone = Runnable { finishActivation(MSG_DONE) }
+    private val waitForExit = Runnable { awaitEngineeringModeExit() }
     private val daemonChanged = DaemonRegistry.Listener { daemon ->
         if (daemon != null) {
             main.post {
@@ -88,6 +92,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
         if (running) {
             finishActivation("无障碍服务已断开")
         }
+        main.removeCallbacks(waitForExit)
         preparationScope.cancel()
         removeOverlay()
         instance = null
@@ -96,7 +101,11 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
 
     /** Starts one activation; called from [ActivationController] on the main thread. */
     internal fun startActivation() {
-        if (running || DaemonRegistry.isConnected()) {
+        if (running || finishing || DaemonRegistry.isConnected()) {
+            return
+        }
+        if (!UnlockState.isUserUnlocked(this)) {
+            ActivationController.finished(MSG_LOCKED)
             return
         }
         val sourceDir = applicationInfo.sourceDir
@@ -111,6 +120,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
             return
         }
         running = true
+        finishing = false
         tapCount = 0
         deadline = SystemClock.uptimeMillis() + ACTIVATION_TIMEOUT_MS
         ActivationController.started()
@@ -280,27 +290,75 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
     private fun onOverlayClick() {
         tapCount += 1
         if (tapCount >= ESCAPE_TAPS) {
-            finishActivation("已手动退出激活")
+            finishActivation("已手动退出激活", waitForExit = false)
         }
     }
 
-    private fun finishActivation(message: String) {
+    /**
+     * Stops the script and reports [message]. The overlay is removed only after the vendor page has
+     * left the foreground, so Home has time to take effect; [waitForExit] false is the manual
+     * escape, where the user asked to get out at once.
+     */
+    private fun finishActivation(message: String, waitForExit: Boolean = true) {
         if (!running && overlay == null) {
             return
         }
+        if (finishing && waitForExit) return
+        finishing = true
         running = false
         main.removeCallbacks(poll)
         main.removeCallbacks(finishOnDone)
+        main.removeCallbacks(this.waitForExit)
         preparation?.cancel()
         preparation = null
         DaemonRegistry.removeListener(daemonChanged)
         val script = automator
         automator = null
-        if (script != null && script.step != Step.DONE) {
+        // Leave the vendor page only when it is still in front; a failed script may already have
+        // returned the user to the app, and pressing Home then would be an unrelated jump.
+        if (engineeringPageInForeground() && (script == null || script.step != Step.DONE)) {
             pressHome()
         }
-        removeOverlay()
         ActivationController.finished(message)
+        if (!waitForExit || overlay == null) {
+            removeOverlay()
+            finishing = false
+            return
+        }
+        exitDeadline = SystemClock.uptimeMillis() + OVERLAY_EXIT_TIMEOUT_MS
+        main.postDelayed(this.waitForExit, EXIT_POLL_MS)
+    }
+
+    /**
+     * Removes the overlay once [Endpoints.ENGINEER_MODE_PACKAGE] is no longer the active window.
+     * A page that does not leave within [OVERLAY_EXIT_TIMEOUT_MS] gets one more Home press and the
+     * overlay is removed anyway; the ten-tap escape remains available throughout.
+     */
+    private fun awaitEngineeringModeExit() {
+        if (overlay == null) {
+            finishing = false
+            return
+        }
+        if (engineeringPageInForeground()) {
+            if (SystemClock.uptimeMillis() >= exitDeadline) {
+                Log.w(TAG, "the engineering-mode page is still in front; hiding the overlay")
+                pressHome()
+                removeOverlay()
+                finishing = false
+                return
+            }
+            main.postDelayed(waitForExit, EXIT_POLL_MS)
+            return
+        }
+        removeOverlay()
+        finishing = false
+    }
+
+    private fun engineeringPageInForeground(): Boolean = try {
+        engineeringModeInForeground(rootInActiveWindow?.packageName?.toString())
+    } catch (failure: RuntimeException) {
+        Log.w(TAG, "could not read the active window: ${failure.describe()}", failure)
+        false
     }
 
     private fun restoreOverlayTouch(generation: Int) {
@@ -353,11 +411,14 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
         private const val POLL_MS = 400L
         private const val ACTIVATION_TIMEOUT_MS = 60_000L
         private const val DONE_DELAY_MS = 1_500L
+        private const val EXIT_POLL_MS = 250L
+        private const val OVERLAY_EXIT_TIMEOUT_MS = 5_000L
         private const val ESCAPE_TAPS = 10
         private const val TAP_DURATION_MS = 50L
         private const val TAP_DELAY_MS = 50L
         private const val TAP_TIMEOUT_MS = 500L
         private const val MSG_DONE = "工程模式命令已执行，等待 daemon 连接"
         private const val MSG_CONNECTED = "daemon 已连接"
+        private const val MSG_LOCKED = "解锁后才能激活"
     }
 }

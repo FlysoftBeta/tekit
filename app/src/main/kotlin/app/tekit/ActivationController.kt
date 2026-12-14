@@ -64,8 +64,15 @@ object ActivationController {
     /**
      * Starts activation for a user action. With [interactive] false a missing accessibility service
      * only produces a message instead of opening the system settings.
+     *
+     * Activation writes `/sdcard/tekit/daemon.sh`, which the direct-boot App cannot do before the
+     * first unlock; the request is refused with a message instead.
      */
     fun activate(activity: Activity, interactive: Boolean = true) {
+        if (!UnlockState.isUserUnlocked(activity)) {
+            setMessage(MSG_LOCKED)
+            return
+        }
         if (DaemonRegistry.isConnected()) {
             return
         }
@@ -265,4 +272,5 @@ object ActivationController {
     private const val ATTACH_POLL_MS = 100L
     private const val MSG_DAEMON_CONNECTED = "daemon 已连接"
     private const val MSG_NO_ACCESSIBILITY = "请先启用 tekit 无障碍服务"
+    private const val MSG_LOCKED = "解锁后才能激活"
 }
