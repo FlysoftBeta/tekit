@@ -16,8 +16,10 @@ enum class LogLevel(val letter: Char) {
         /** The priority of a `threadtime` line; null for buffer headers and dmesg lines. */
         fun of(line: String): LogLevel? {
             val letter = THREADTIME.find(line)?.groupValues?.get(1)?.single() ?: return null
-            return entries.first { it.letter == letter }
+            return ofLetter(letter)
         }
+
+        fun ofLetter(letter: Char): LogLevel = entries.first { it.letter == letter }
     }
 }
 

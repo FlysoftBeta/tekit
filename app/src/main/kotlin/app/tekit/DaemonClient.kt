@@ -98,9 +98,14 @@ class DaemonClient(
         startStream(sink, callback) { service, target -> service.startLogStream(sink, target) }
     }
 
-    /** Hands [sink] to tekit-daemon for one `dmesg` snapshot; the stream closes it when done. */
+    /** Hands [sink] to tekit-daemon for one `dmesg -r` snapshot; the stream closes it when done. */
     fun startDmesgStream(sink: ParcelFileDescriptor, callback: IDaemonCallback? = null) {
         startStream(sink, callback) { service, target -> service.startDmesgStream(sink, target) }
+    }
+
+    /** Hands [sink] to tekit-daemon for the whole logcat buffer; the stream closes it when done. */
+    fun startLogcatDump(sink: ParcelFileDescriptor, callback: IDaemonCallback? = null) {
+        startStream(sink, callback) { service, target -> service.startLogcatDump(sink, target) }
     }
 
     private fun startStream(

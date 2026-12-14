@@ -26,6 +26,11 @@ interface IDaemonService {
     /** Streams logcat until the sink's reader closes; the stream owns and closes [sink]. */
     oneway void startLogStream(in ParcelFileDescriptor sink, IDaemonCallback callback);
 
-    /** Copies one dmesg snapshot into [sink], closes it, and reports the end through [callback]. */
+    /**
+     * Copies one `dmesg -r` snapshot into [sink], closes it, and reports the end through [callback].
+     */
     oneway void startDmesgStream(in ParcelFileDescriptor sink, IDaemonCallback callback);
+
+    /** Copies the whole logcat buffer into [sink], closes it, and reports the end through [callback]. */
+    oneway void startLogcatDump(in ParcelFileDescriptor sink, IDaemonCallback callback);
 }

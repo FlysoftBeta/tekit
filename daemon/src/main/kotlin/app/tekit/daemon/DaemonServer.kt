@@ -153,6 +153,11 @@ internal class DaemonServer(
         startStream(sink, callback, logs::startDmesg)
     }
 
+    /** Copies the whole logcat buffer into [sink] and closes it; the stream owns [sink]. */
+    override fun startLogcatDump(sink: ParcelFileDescriptor?, callback: IDaemonCallback?) {
+        startStream(sink, callback, logs::startLogcatDump)
+    }
+
     /**
      * Validates a stream request once for both commands. The server closes the descriptor only on a
      * rejection; after [start] returns, the stream is its single owner.

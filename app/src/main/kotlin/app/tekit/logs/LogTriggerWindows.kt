@@ -1,11 +1,5 @@
 package app.tekit.logs
 
-/** The identity of one trigger window: a reason and, for keyword/preset triggers, its value. */
-internal data class LogTriggerKey(
-    val reason: LogReason,
-    val trigger: String?,
-)
-
 /**
  * The trigger windows that currently have an open item.
  *

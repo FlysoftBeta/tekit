@@ -113,6 +113,7 @@ order, which is the transaction order. New methods go at the end only.
 | 4 | `String openTaskSnapshot(int taskId, out ParcelFileDescriptor[] snapshot)` |
 | 5 | `oneway startLogStream(in ParcelFileDescriptor sink, IDaemonCallback callback)` |
 | 6 | `oneway startDmesgStream(in ParcelFileDescriptor sink, IDaemonCallback callback)` |
+| 7 | `oneway startLogcatDump(in ParcelFileDescriptor sink, IDaemonCallback callback)` |
 
 [`IDaemonCallback`](../bridge/src/main/aidl/app/tekit/bridge/IDaemonCallback.aidl) has one method:
 `oneway onFrame(String frame)`, delivered at most once.
@@ -131,7 +132,8 @@ a one-element array and owns the descriptor it receives. A task without a snapsh
   closes its received descriptor in `DaemonServer.submit` after the handler and before the reply.
   Handlers that read a descriptor use a duplicate, so the server's close is the only close of the
   original.
-- A log stream sink is the exception: once `startLogStream`/`startDmesgStream` accepts it, the
+- A log stream sink is the exception: once `startLogStream`/`startDmesgStream`/
+  `startLogcatDump` accepts it, the
   stream owns it and closes it exactly once. `DaemonServer` closes it only when the request is
   rejected (no callback, wrong uid, null sink). The App closes its read end, which ends the stream.
 

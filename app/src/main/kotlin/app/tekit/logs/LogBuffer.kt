@@ -111,13 +111,17 @@ class LogBuffer private constructor(
 
     /**
      * Stores what is missing of [records], consecutive system buffer lines that end with the newest
-     * one, and lets the next [record] continue after them without a gap.
+     * one when [continues] is set, which lets the next [record] follow them without a gap.
      */
     @Synchronized
-    fun fill(records: List<LogRecord>) {
+    fun fill(
+        records: List<LogRecord>,
+        continues: Boolean = true,
+    ) {
         if (records.isEmpty()) return
+        val before = continuing
         uncovered(records).forEach { insert(LogSource.LOGCAT, it) }
-        continuing = true
+        continuing = continues || before
     }
 
     /** Ends the logcat segment; the next [record] leaves a gap unless [fill] closes it first. */
@@ -262,6 +266,17 @@ class LogBuffer private constructor(
         val block = logcat.firstOrNull { it.header.lastTime >= time } ?: return lastPosition()
         val line = read(block).orEmpty().indexOfFirst { it.time >= time }
         return LogPosition(block.header.order, line.coerceAtLeast(0))
+    }
+
+    /** The position of a stored logcat record, or the nearest one when it is not stored. */
+    @Synchronized
+    fun positionOf(record: LogRecord): LogPosition? {
+        for (block in logcat) {
+            if (record.time !in block.header.firstTime..block.header.lastTime) continue
+            val line = read(block).orEmpty().indexOf(record)
+            if (line >= 0) return LogPosition(block.header.order, line)
+        }
+        return positionAt(record.time)
     }
 
     /** The events that still have lines, oldest first; a start that was dropped moves to the oldest line. */

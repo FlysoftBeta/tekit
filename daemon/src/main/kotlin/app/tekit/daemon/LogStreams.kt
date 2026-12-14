@@ -19,10 +19,10 @@ import kotlinx.serialization.json.JsonNull
 
 /**
  * The daemon side of continuous logging: pipes `logcat -b all -v threadtime` into the App's
- * descriptor and copies a single `dmesg` snapshot into another.
+ * descriptor and copies a single snapshot of the logcat or kernel buffer into another.
  *
  * The daemon is only a pipe: no files, no configuration, no history. The sink belongs to the
- * stream from the moment [startLogcat] or [startDmesg] accepts it and is closed exactly once when
+ * stream from the moment one of the start methods accepts it and is closed exactly once when
  * the stream ends. A stream ends when the App closes its read end (the next write then fails), when
  * the child process stops producing output, or when reading or writing fails. Work runs on worker
  * threads so the binder thread returns at once.
@@ -38,6 +38,10 @@ internal class LogStreams {
 
     fun startDmesg(sink: ParcelFileDescriptor, callback: IDaemonCallback) {
         workers.execute { stream(DMESG, sink, callback) }
+    }
+
+    fun startLogcatDump(sink: ParcelFileDescriptor, callback: IDaemonCallback) {
+        workers.execute { stream(LOGCAT + "-d", sink, callback) }
     }
 
     private fun stream(command: List<String>, sink: ParcelFileDescriptor, callback: IDaemonCallback) {
@@ -123,6 +127,6 @@ internal class LogStreams {
         const val EXIT_TIMEOUT_SECONDS = 5L
 
         val LOGCAT = listOf("/system/bin/logcat", "-b", "all", "-v", "threadtime")
-        val DMESG = listOf("/system/bin/dmesg")
+        val DMESG = listOf("/system/bin/dmesg", "-r")
     }
 }

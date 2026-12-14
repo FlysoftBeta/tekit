@@ -116,11 +116,11 @@ App 只持有一个 daemon 的接口；双向都是同步/oneway 方法 + 一条
 
 | 方向 | 接口 | 内容 |
 | --- | --- | --- |
-| App → daemon | `IDaemonService` | `call(method, paramsJson, callback)`；`callWithFile(...)`；`callWithFiles(...)`；`openTaskSnapshot(taskId, out fd[])`；`startLogStream(sink, callback)`；`startDmesgStream(sink, callback)` |
+| App → daemon | `IDaemonService` | `call(method, paramsJson, callback)`；`callWithFile(...)`；`callWithFiles(...)`；`openTaskSnapshot(taskId, out fd[])`；`startLogStream(sink, callback)`；`startDmesgStream(sink, callback)`；`startLogcatDump(sink, callback)` |
 | daemon → App | `IDaemonCallback` | `onFrame(String)`，一次调用一个结果，最多一次 |
 
 事务顺序是 AIDL 声明顺序（`call`、`callWithFile`、`callWithFiles`、`openTaskSnapshot`、
-`startLogStream`、`startDmesgStream`），新方法只能追加。除 `openTaskSnapshot` 外全部 `oneway`；
+`startLogStream`、`startDmesgStream`、`startLogcatDump`），新方法只能追加。除 `openTaskSnapshot` 外全部 `oneway`；
 `openTaskSnapshot` 是唯一同步事务，fd 随 reply 返回。
 
 要点：
@@ -137,6 +137,6 @@ App 只持有一个 daemon 的接口；双向都是同步/oneway 方法 + 一条
   daemon 只读，不写。
 - `DaemonClient` 在 binder 调用返回后关闭 App 的描述符（无论成败）；daemon 在 handler 之后、
   reply 之前关闭收到的描述符。handler 需要读时先 `dup()`，所以原描述符只有 server 关一次。
-- 日志流 sink 例外：`startLogStream`/`startDmesgStream` 接受后由流拥有并只关一次；App 关自己的
+- 日志流 sink 例外：`startLogStream`/`startDmesgStream`/`startLogcatDump` 接受后由流拥有并只关一次；App 关自己的
   读端即结束流。
 - 描述符不跨调用共享，也不靠文件路径传递；App 与 daemon 不通过 `/sdcard` 交换安装包。

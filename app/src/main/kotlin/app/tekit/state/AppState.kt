@@ -68,7 +68,22 @@ data class LogCollectConfig(
     val presets: List<String> = emptyList(),
     val postTriggerSeconds: Int = 0,
     val retentionDays: Int = 7,
+    /** The lines each trigger stores, keyed by trigger; a trigger without an entry uses the default. */
+    val windows: Map<String, LogWindow> = emptyMap(),
+    /** The size of the log buffer file. */
+    val bufferMegabytes: Int = 64,
 )
+
+/** How many logcat lines a trigger stores: [before] it, null for the whole system buffer, and [after] it. */
+@Serializable
+data class LogWindow(
+    val before: Int? = 1_000,
+    val after: Int = 500,
+) {
+    companion object {
+        const val MAX_BEFORE = 10_000
+    }
+}
 
 /** An install that was started but whose result is not known yet; reconciled on the next run. */
 @Serializable
