@@ -230,12 +230,16 @@ internal class VpnConsentEnsurer(private val runtime: DaemonRuntime) : GuardedEn
 }
 
 /**
- * Keeps tekit and [DevicePolicy.alwaysRunApps] in the OEM persistent-app list.
+ * Keeps [DevicePolicy.alwaysRunApps] in the OEM persistent-app list and tekit out of it.
  *
- * Only entries this instance added are removed when they leave the policy; an entry the user or the
- * OEM already had is never removed. The set of added entries is memory-only, so a daemon restart
- * simply starts from an empty set and the merge is idempotent. It is guarded by the engine's pass
- * lock.
+ * The system restarts a persistent process from the APK path it was first started with, so a listed
+ * App crashes in a loop once a self update has replaced that APK. The daemon's bridge, the
+ * accessibility service and the boot receiver start the App instead.
+ *
+ * Apart from tekit, only entries this instance added are removed when they leave the policy; an
+ * entry the user or the OEM already had is never removed. The set of added entries is memory-only,
+ * so a daemon restart simply starts from an empty set and the merge is idempotent. It is guarded by
+ * the engine's pass lock.
  */
 internal class PersistentAppsEnsurer(private val settings: SettingsStore) : GuardedEnsurer() {
     override val id = "persistent-apps"
@@ -243,7 +247,7 @@ internal class PersistentAppsEnsurer(private val settings: SettingsStore) : Guar
     private var added: Set<String> = emptySet()
 
     override fun ensure(policy: DevicePolicy) {
-        val desired = listOf(Endpoints.APP_PACKAGE) + policy.alwaysRunApps
+        val desired = policy.alwaysRunApps - Endpoints.APP_PACKAGE
         val plan = PersistentAppsPlan.compute(
             current = settings.global(EnsureTargets.PERSISTENT_APPS),
             desired = desired,
@@ -264,7 +268,7 @@ internal class PersistentAppsEnsurer(private val settings: SettingsStore) : Guar
 /**
  * The pure diff between the persistent-app list, the desired packages and the entries this engine
  * added. [missing] are the desired packages the list does not have yet; [stale] are the entries this
- * engine added that the policy no longer wants.
+ * engine added that the policy no longer wants, and tekit's own entry whoever added it.
  */
 internal data class PersistentAppsPlan(
     val missing: List<String>,
@@ -280,7 +284,7 @@ internal data class PersistentAppsPlan(
             val present = ListCodec.values(current, ',')
             return PersistentAppsPlan(
                 missing = wanted.filter { it !in present },
-                stale = added.map(String::trim)
+                stale = (added.map(String::trim) + present.filter { it == Endpoints.APP_PACKAGE })
                     .filter(String::isNotEmpty)
                     .filter { it !in wanted }
                     .distinct(),

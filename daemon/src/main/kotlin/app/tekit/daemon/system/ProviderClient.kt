@@ -1,5 +1,6 @@
 package app.tekit.daemon.system
 
+import android.app.ActivityManager
 import android.app.IActivityManager
 import android.content.ContentValues
 import android.content.IContentProvider
@@ -263,12 +264,45 @@ internal class ProviderClient {
      */
     fun endProcess(packageName: String): Boolean = mapped("end $packageName") {
         val activityManager = activityManager()
-        val process = activityManager.runningAppProcesses.orEmpty()
-            .firstOrNull { it.processName == packageName }
-            ?: return@mapped false
+        val process = mainProcess(activityManager, packageName) ?: return@mapped false
         activityManager.killApplicationProcess(packageName, process.uid)
         true
     }
+
+    /**
+     * Whether the running main process of [packageName] is persistent. The system decides that when
+     * it creates the process record from the OEM list; a later list change does not reach it. False
+     * when no such process runs.
+     */
+    fun isPersistent(packageName: String): Boolean = mapped("read the process of $packageName") {
+        val process = mainProcess(activityManager(), packageName) ?: return@mapped false
+        // The field is public but hidden, so the SDK stubs do not have it.
+        val flags = ActivityManager.RunningAppProcessInfo::class.java.getField("flags").getInt(process)
+        flags and FLAG_PERSISTENT != 0
+    }
+
+    /**
+     * Drops the process records of [packageName]'s UID, persistent ones included, which neither
+     * [endProcess] nor a force stop does. The system restarts a persistent process from a new record
+     * that keeps the old APK path but reads the OEM list again. Returns false when no main process
+     * of the package runs.
+     */
+    fun dropProcessRecords(packageName: String): Boolean = mapped("drop the processes of $packageName") {
+        val activityManager = activityManager()
+        val process = mainProcess(activityManager, packageName) ?: return@mapped false
+        activityManager.killUid(
+            process.uid % PER_USER_RANGE,
+            process.uid / PER_USER_RANGE,
+            "tekit: replaced APK",
+        )
+        true
+    }
+
+    private fun mainProcess(
+        activityManager: IActivityManager,
+        packageName: String,
+    ): ActivityManager.RunningAppProcessInfo? =
+        activityManager.runningAppProcesses.orEmpty().firstOrNull { it.processName == packageName }
 
     private fun activityManager(): IActivityManager =
         IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
@@ -314,6 +348,12 @@ internal class ProviderClient {
         const val SELECTION = "android:query-arg-sql-selection"
         const val SELECTION_ARGS = "android:query-arg-sql-selection-args"
         const val OPEN_TIMEOUT_MS = 2_000L
+
+        /** ActivityManager.RunningAppProcessInfo.FLAG_PERSISTENT, hidden. */
+        const val FLAG_PERSISTENT = 1 shl 1
+
+        /** UserHandle.PER_USER_RANGE, hidden. */
+        const val PER_USER_RANGE = 100_000
         const val OPEN_RETRY_DELAY_MS = 200L
         val STRINGS: Class<*> = Array<String>::class.java
     }

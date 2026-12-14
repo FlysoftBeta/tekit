@@ -144,11 +144,16 @@ many seconds. Steps ([`Handoff`](../daemon/src/main/kotlin/app/tekit/daemon/Hand
    it (`processSourceDir` is absent or differs from `sourceDir`, or the App refuses the attach), and
    the new process ends it once with `killApplicationProcess`; the next attach starts the App from
    the installed APK. The system then restarts the App's services and reconnects its accessibility
-   service.
+   service. A persistent App process is left running until step 6, because the system would restart
+   it from the replaced APK and the running instance may keep tekit in the persistent-app list.
 4. The new process sends the yield request once and retries the bind for up to 35 s.
 5. The yield request ends the wait: the running instance sends its reply, runs its exit hooks and
    exits, which frees the lock.
-6. The new process binds the lock, starts serving and attaches to the App to publish its session.
+6. The new process binds the lock and starts serving. For a persistent App process that runs the
+   replaced APK it removes tekit from the persistent-app list and drops the process record with
+   `killUid`; the App may crash on start before the system gives that record up and starts it from
+   the installed APK. If the list cannot be changed the process is left alone and the failure asks
+   for a device restart. The new process then attaches to the App to publish its session.
 
 If the new process dies or never asks, the running instance stays in charge and reports the failure.
 
@@ -327,6 +332,7 @@ and directories are ignored, unsafe entry paths are rejected, and the APK is cap
 version not lower than the installed one and the same signing certificate, copies the extracted APK
 to `cache/self-update/<md5>.apk`, persists `update = INSTALLING`, and sends `update.install` with one
 read descriptor (600 s daemon timeout). The extracted APK is deleted after the install. The daemon
+refuses the update while the App process is persistent and asks for a device restart; otherwise it
 writes the target self row first, keeps the whitelist, installs, confirms the version, rewrites the
 row to the installed version, and schedules a restart from the installed `sourceDir`; the reply
 leaves before the restart. On a failed install it re-asserts the old row if the old App session is
@@ -380,7 +386,7 @@ Each ensurer owns one setting and never touches another ensurer's key:
 | Bluetooth | helper row `{2:1}` |
 | DocumentsUI | enable/restore `com.android.documentsui` |
 | VpnConsent | while `vpnEnabled`: disable `com.android.vpndialogs/.ConfirmDialog` |
-| PersistentApps | add tekit and `alwaysRunApps`; remove only entries this instance added |
+| PersistentApps | add `alwaysRunApps`; remove tekit and the entries this instance added |
 
 The one-shot cleanup is the separate `vpn.restore` op, not an ensure pass. It clears tekit's
 always-on/lockdown, restores the App and mdmservice `activate_vpn` ops, and restores the VPN

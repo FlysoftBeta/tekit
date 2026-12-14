@@ -136,6 +136,15 @@ fun without(current: String, removed: Collection<String>): String? {
 }
 ```
 
+名单里的应用由 AMS 当作 persistent 进程：进程退出后立即重启，`force-stop` 和安装替换都不会结束它。
+
+- 标记在创建进程记录时确定。改名单不影响运行中的进程；进程崩溃后重启，标记仍在。
+- 替换 APK 后，AMS 用原来的 `ApplicationInfo` 重启进程，旧 APK 路径已删除，进程在
+  `updateLocaleListFromAppContext` 空指针崩溃并反复重启，直到设备重启。会自更新的应用不要放进名单。
+- 不重启设备去掉标记：先移出名单，再用 `IActivityManager.killUid(appId, userId, reason)` 丢弃记录。
+  新记录按当前名单判断，但 APK 路径仍是原来的，所以应在替换 APK 之前做。
+- 查询：`getRunningAppProcesses` 返回的隐藏字段 `flags` 含 `FLAG_PERSISTENT`（`1 shl 1`）。
+
 读-改-写要串行（并发安装会互相覆盖）；`merge` 返回 null 表示无需写，不要写空串。`EnsureEngine` 的
 所有设置写入共用一把锁，各 ensurer 只碰自己的 key。
 

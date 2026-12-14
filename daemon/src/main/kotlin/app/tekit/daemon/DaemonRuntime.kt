@@ -2,6 +2,7 @@ package app.tekit.daemon
 
 import android.content.Context
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import app.tekit.daemon.ensure.EnsureEngine
 import app.tekit.daemon.ensure.EnsureHandlers
@@ -26,8 +27,10 @@ import app.tekit.daemon.teardown.TeardownHandlers
 import app.tekit.daemon.update.UpdateHandlers
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.Methods
+import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
@@ -140,6 +143,9 @@ internal class DaemonRuntime {
 
     private val handoff = Handoff()
 
+    /** Set by [takeOver] when the App process has to be rebuilt after the holder has left. */
+    private var rebuildAppProcess = false
+
     /** Completed when the first [session] is published. */
     private val firstSession = Job()
 
@@ -207,6 +213,9 @@ internal class DaemonRuntime {
         // Serving starts before the first attach can arrive, so the App's policy push is not
         // refused as "still starting".
         lifecycle.startServing()
+        if (rebuildAppProcess) {
+            rebuildAppProcess()
+        }
         bridge.start()
         Log.i(
             TAG,
@@ -416,13 +425,40 @@ internal class DaemonRuntime {
      * has a daemon during the whole handoff. An App that cannot be reached does not block it.
      */
     private fun takeOver(): DaemonLock {
-        if (!bridge.announce(ANNOUNCE_TIMEOUT_MS)) {
-            Log.w(TAG, "the App did not answer within ${ANNOUNCE_TIMEOUT_MS}ms; taking over anyway")
+        when (bridge.announce(ANNOUNCE_TIMEOUT_MS)) {
+            Announcement.ANSWERED -> Unit
+            Announcement.PERSISTENT -> rebuildAppProcess = true
+            Announcement.NO_ANSWER ->
+                Log.w(TAG, "the App did not answer within ${ANNOUNCE_TIMEOUT_MS}ms; taking over anyway")
         }
         return DaemonLock.takeOver(TAKE_OVER_TIMEOUT_MS) { session?.appUid }
             ?: throw IllegalStateException(
                 "the running tekit-daemon did not yield within ${TAKE_OVER_TIMEOUT_MS}ms",
             )
+    }
+
+    /**
+     * Ends a persistent App process that runs a replaced APK. tekit leaves the OEM list first, so the
+     * record the system creates next is an ordinary one. That record still has the replaced APK path:
+     * its process crashes on start, and as an ordinary process it is then given up and started from
+     * the installed APK. While tekit cannot be removed from the list the process is left alone,
+     * because it would crash in a loop until the device restarts.
+     */
+    private fun rebuildAppProcess() {
+        try {
+            settings.removePersistentApps(listOf(Endpoints.APP_PACKAGE))
+            SystemClock.sleep(PERSISTENT_LIST_GRACE_MS)
+            if (settings.removePersistentApps(listOf(Endpoints.APP_PACKAGE)) != null) {
+                throw RpcException(ErrorCode.INTERNAL, "tekit was still in the persistent-app list")
+            }
+            val dropped = providers.dropProcessRecords(Endpoints.APP_PACKAGE)
+            Log.i(TAG, "rebuilding the persistent App process that runs a replaced APK: $dropped")
+        } catch (failure: RpcException) {
+            recordError(
+                "the App still runs a replaced APK; restart the device: ${failure.describe()}",
+            )
+            Log.e(TAG, "could not rebuild the App process: ${failure.describe()}", failure)
+        }
     }
 
     private sealed interface InstanceClaim {
@@ -446,6 +482,9 @@ internal class DaemonRuntime {
 
         /** Covers the slow first `app_process` start from a new APK and the announce to the App. */
         const val HANDOFF_TIMEOUT_MS = Methods.RESTART_TIMEOUT_MS
+
+        /** Lets the system see the changed persistent-app list before it creates a process record. */
+        const val PERSISTENT_LIST_GRACE_MS = 1_000L
 
         /** Covers the holder's reply grace and its three exit hooks of at most 10 s each. */
         const val TAKE_OVER_TIMEOUT_MS = 35_000L

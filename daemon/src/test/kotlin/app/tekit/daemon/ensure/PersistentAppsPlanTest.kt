@@ -8,19 +8,19 @@ class PersistentAppsPlanTest {
     fun addsEveryDesiredPackageWhenTheListIsUnset() {
         val plan = PersistentAppsPlan.compute(
             current = null,
-            desired = listOf("app.tekit", "com.example.one"),
+            desired = listOf("com.example.kept", "com.example.one"),
             added = emptySet(),
         )
 
-        assertEquals(listOf("app.tekit", "com.example.one"), plan.missing)
+        assertEquals(listOf("com.example.kept", "com.example.one"), plan.missing)
         assertEquals(emptyList<String>(), plan.stale)
     }
 
     @Test
     fun anEntryTheUserAlreadyHasIsNotClaimedByTheEngine() {
         val plan = PersistentAppsPlan.compute(
-            current = "app.tekit,com.example.user",
-            desired = listOf("app.tekit", "com.example.user"),
+            current = "com.example.kept,com.example.user",
+            desired = listOf("com.example.kept", "com.example.user"),
             added = emptySet(),
         )
 
@@ -31,8 +31,8 @@ class PersistentAppsPlanTest {
     @Test
     fun removesOnlyTheEntriesTheEngineAddedAndNoLongerWants() {
         val plan = PersistentAppsPlan.compute(
-            current = "app.tekit,com.example.old,com.example.user",
-            desired = listOf("app.tekit"),
+            current = "com.example.kept,com.example.old,com.example.user",
+            desired = listOf("com.example.kept"),
             added = setOf("com.example.old"),
         )
 
@@ -43,8 +43,8 @@ class PersistentAppsPlanTest {
     @Test
     fun keepsAnAddedEntryWhileItIsStillDesired() {
         val plan = PersistentAppsPlan.compute(
-            current = "app.tekit,com.example.keep",
-            desired = listOf("app.tekit", "com.example.keep"),
+            current = "com.example.kept,com.example.keep",
+            desired = listOf("com.example.kept", "com.example.keep"),
             added = setOf("com.example.keep"),
         )
 
@@ -55,8 +55,8 @@ class PersistentAppsPlanTest {
     @Test
     fun normalizesDesiredDuplicatesAndBlankNames() {
         val plan = PersistentAppsPlan.compute(
-            current = " app.tekit ",
-            desired = listOf("app.tekit", " com.example.one ", "", "com.example.one"),
+            current = " com.example.kept ",
+            desired = listOf("com.example.kept", " com.example.one ", "", "com.example.one"),
             added = setOf("  ", "com.example.one"),
         )
 
@@ -65,14 +65,26 @@ class PersistentAppsPlanTest {
     }
 
     @Test
-    fun anEmptyPolicyStillWantsTekit() {
+    fun removesTekitWhoeverAddedIt() {
         val plan = PersistentAppsPlan.compute(
-            current = null,
-            desired = listOf("app.tekit"),
-            added = setOf("com.example.old"),
+            current = "com.example.user,app.tekit",
+            desired = emptyList(),
+            added = emptySet(),
         )
 
-        assertEquals(listOf("app.tekit"), plan.missing)
-        assertEquals(listOf("com.example.old"), plan.stale)
+        assertEquals(emptyList<String>(), plan.missing)
+        assertEquals(listOf("app.tekit"), plan.stale)
+    }
+
+    @Test
+    fun leavesAListWithoutTekitAlone() {
+        val plan = PersistentAppsPlan.compute(
+            current = "com.example.user",
+            desired = emptyList(),
+            added = emptySet(),
+        )
+
+        assertEquals(emptyList<String>(), plan.missing)
+        assertEquals(emptyList<String>(), plan.stale)
     }
 }

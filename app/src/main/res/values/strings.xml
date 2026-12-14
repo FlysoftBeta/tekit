@@ -114,6 +114,7 @@
     <string name="install_action_downgrade">降级安装</string>
     <string name="install_running">正在安装…</string>
     <string name="install_done">安装成功</string>
+    <string name="install_done_restart">安装成功。此应用已开启“常驻”，请重启设备完成更新，否则它可能反复崩溃。</string>
     <string name="install_failed_title">安装失败</string>
     <string name="install_open_app">打开</string>
     <string name="install_finish">完成</string>

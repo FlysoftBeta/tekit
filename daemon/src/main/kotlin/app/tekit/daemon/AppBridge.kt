@@ -75,9 +75,12 @@ internal class AppBridge(
      * the App ever being disconnected. The session is not published; [start] does that later.
      *
      * An App process that outlived the replacement of its package runs the replaced APK. It is
-     * ended once, and the next attempt starts it from the installed APK.
+     * ended once, and the next attempt starts it from the installed APK. A persistent one would be
+     * restarted from the replaced APK, so it is left running and reported as
+     * [Announcement.PERSISTENT]: it can only be ended once the running daemon, which may keep the
+     * App in the persistent list, has left.
      */
-    fun announce(timeoutMs: Long): Boolean {
+    fun announce(timeoutMs: Long): Announcement {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         var mayEndProcess = true
         while (true) {
@@ -91,21 +94,33 @@ internal class AppBridge(
                 appProcessFailure(failure)
             }
             if (answer == AppProcessAnswer.CURRENT) {
-                return true
+                return Announcement.ANSWERED
             }
             if (answer == AppProcessAnswer.REPLACED) {
+                if (isPersistent()) {
+                    Log.i(TAG, "the App process runs a replaced APK and is persistent")
+                    return Announcement.PERSISTENT
+                }
                 if (!mayEndProcess) {
                     Log.w(TAG, "the App process still runs a replaced APK")
-                    return true
+                    return Announcement.ANSWERED
                 }
                 mayEndProcess = false
                 endReplacedProcess()
             }
             if (SystemClock.elapsedRealtime() >= deadline) {
-                return false
+                return Announcement.NO_ANSWER
             }
             SystemClock.sleep(ANNOUNCE_RETRY_MS)
         }
+    }
+
+    /** An unreadable process counts as persistent: the steps for that also end an ordinary one. */
+    private fun isPersistent(): Boolean = try {
+        providers.isPersistent(Endpoints.APP_PACKAGE)
+    } catch (failure: RpcException) {
+        Log.w(TAG, "could not read the App process: ${failure.describe()}", failure)
+        true
     }
 
     private fun endReplacedProcess() {
@@ -340,6 +355,18 @@ internal class AppBridge(
         const val RETRY_MS = 1_000L
         const val ANNOUNCE_RETRY_MS = 200L
     }
+}
+
+/** How [AppBridge.announce] ended. */
+internal enum class Announcement {
+    /** The App holds this daemon's binder. */
+    ANSWERED,
+
+    /** The App process runs a replaced APK and is persistent. */
+    PERSISTENT,
+
+    /** The App could not be reached in time. */
+    NO_ANSWER,
 }
 
 /** What one announce attempt tells about the App process. */

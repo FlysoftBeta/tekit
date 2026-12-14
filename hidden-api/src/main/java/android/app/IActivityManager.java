@@ -26,6 +26,8 @@ public interface IActivityManager extends IInterface {
 
     void killApplicationProcess(String processName, int uid) throws RemoteException;
 
+    void killUid(int appId, int userId, String reason) throws RemoteException;
+
     ParceledListSlice getRecentTasks(int maxNum, int flags, int userId) throws RemoteException;
 
     int startActivityFromRecents(int taskId, Bundle options) throws RemoteException;

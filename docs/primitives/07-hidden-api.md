@@ -18,7 +18,7 @@
 | --- | --- |
 | `android.os.ServiceManager` | `getService(String)` |
 | `android.os.SystemProperties` | `get/get(String,String)`、`set` |
-| `android.app.IActivityManager` | `getContentProviderExternal(name,userId,token[,tag])`、`removeContentProviderExternal[AsUser]`、`getRecentTasks`、`startActivityFromRecents`、`removeTask` |
+| `android.app.IActivityManager` | `getContentProviderExternal(name,userId,token[,tag])`、`removeContentProviderExternal[AsUser]`、`getRunningAppProcesses`、`killApplicationProcess`、`killUid`、`getRecentTasks`、`startActivityFromRecents`、`removeTask` |
 | `android.app.IActivityTaskManager` | `getRecentTasks`、`startActivityFromRecents`、`removeTask`（10+，服务名 `activity_task`） |
 | `android.app.ContentProviderHolder` | `public IContentProvider provider`（`info` 可省） |
 | `android.content.IContentProvider` | `call` 三个重载（4 参 / 5 参 / AttributionSource 5 参） |
