@@ -2,6 +2,7 @@ package app.tekit.daemon.mdm
 
 import android.content.Context
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import app.tekit.daemon.AppSession
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonServer
@@ -89,6 +90,11 @@ internal class AppListHandlers(private val runtime: DaemonRuntime) {
         }
         companion?.let { SelfRegistration.assert(it, services.catalog) }
         services.catalog.sendRefreshBroadcast(services.context)
+        Log.i(
+            TAG,
+            "applied the application list: +$inserted ~$updated -$deleted of ${plan.synced} uploaded, " +
+                "${plan.entries.size} planned",
+        )
         AppListSyncResult(
             synced = plan.synced,
             inserted = inserted,
@@ -125,3 +131,5 @@ internal class AppListHandlers(private val runtime: DaemonRuntime) {
         val context: Context,
     )
 }
+
+private const val TAG = "tekit-daemon-mdm"
