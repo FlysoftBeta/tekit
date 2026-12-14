@@ -16,6 +16,7 @@ import app.tekit.SystemApp
 import app.tekit.SystemApps
 import app.tekit.VolumeRequest
 import app.tekit.logs.LogContentProvider
+import app.tekit.logs.LogExportTarget
 import app.tekit.logs.LogEvent
 import app.tekit.logs.LogFilter
 import app.tekit.logs.LogLines
@@ -125,6 +126,10 @@ internal class TekitUiState(
         private set
 
     /** The volume the running update waits for; null when no picker is open. */
+    /** An export is copying files; a second tap is ignored rather than writing a second directory. */
+    var exportingLogs by mutableStateOf(false)
+        private set
+
     var volumeRequest by mutableStateOf<VolumeRequest?>(null)
         private set
 
@@ -201,6 +206,36 @@ internal class TekitUiState(
         }
     }
 
+    /**
+     * Copies the stored log stream into a fresh directory under Download/tekit and reports where
+     * it went. Writing below the public Downloads directory needs WRITE_EXTERNAL_STORAGE; without
+     * it the export reports the failure instead of writing somewhere the user cannot find.
+     */
+    fun exportLogs() {
+        if (exportingLogs) return
+        exportingLogs = true
+        scope.launch {
+            try {
+                val summary = withContext(Dispatchers.IO) {
+                    val target = LogExportTarget(context)
+                    runtime.exportLogs(target.next())
+                }
+                showMessage(
+                    context.getString(
+                        R.string.msg_logs_exported,
+                        summary.events,
+                        summary.directory.absolutePath,
+                    ),
+                )
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                showMessage(context.getString(R.string.msg_logs_export_failed, failure.describe()))
+            } finally {
+                exportingLogs = false
+            }
+        }
+    }
     fun captureLogNow() {
         scope.launch {
             try {

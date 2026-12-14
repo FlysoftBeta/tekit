@@ -99,9 +99,11 @@ internal fun LogsScreen(
     config: LogCollectConfig,
     logs: ProductRuntime.LogsState,
     savedFilter: LogFilter,
+    exporting: Boolean,
     onBack: () -> Unit,
     onFilterChange: (LogFilter) -> Unit,
     onCaptureNow: () -> Unit,
+    onExport: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenExternal: (LogEvent) -> Unit,
     loadView: suspend (LogFilter) -> LogView,
@@ -184,6 +186,12 @@ internal fun LogsScreen(
             )
             IconButton(onClick = { current?.let { onOpenExternal(it.event) } }, enabled = current != null) {
                 Icon(TekitIcons.OpenExternal, stringResource(R.string.log_open_external))
+            }
+            IconButton(onClick = onExport, enabled = !exporting) {
+                Icon(
+                    TekitIcons.Save,
+                    stringResource(if (exporting) R.string.logs_export_running else R.string.logs_export),
+                )
             }
             IconButton(onClick = onOpenSettings) {
                 Icon(TekitIcons.Sliders, stringResource(R.string.log_settings_title))

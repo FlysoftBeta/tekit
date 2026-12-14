@@ -445,7 +445,11 @@
     <string name="logs_clear_title">清空日志</string>
     <string name="logs_clear_text">删除缓冲中的全部日志和事件，正在记录的事件也会停止。</string>
     <string name="logs_clear_action">清空</string>
-
+    <string name="logs_export">导出日志</string>
+    <string name="logs_export_summary">复制全部条目到 Download/tekit</string>
+    <string name="msg_logs_exported">已导出 %1$d 条到 %2$s</string>
+    <string name="msg_logs_export_failed">导出日志失败：%1$s</string>
+    <string name="logs_export_running">正在导出…</string>
     <string name="log_settings_title">收集设置</string>
 
     <string name="status_title">运行状态</string>

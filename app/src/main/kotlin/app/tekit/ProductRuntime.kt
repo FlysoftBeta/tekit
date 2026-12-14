@@ -13,7 +13,10 @@ import app.tekit.logs.LogBuffer
 import app.tekit.logs.LogCollector
 import app.tekit.logs.LogDocument
 import app.tekit.logs.LogEvent
+import app.tekit.logs.LogExportSummary
+import app.tekit.logs.LogExporter
 import app.tekit.logs.LogFilter
+import app.tekit.logs.LogFormat
 import app.tekit.logs.LogLines
 import app.tekit.logs.LogSession
 import app.tekit.logs.LogView
@@ -785,6 +788,19 @@ class ProductRuntime(
             }
         }
 
+    /**
+     * Copies the stored log stream under [destination]. The caller supplies the directory because
+     * only the App knows where the user can reach the files; this class does not depend on the
+     * storage layout.
+     */
+    suspend fun exportLogs(destination: File): LogExportSummary =
+        withContext(Dispatchers.IO) {
+            val logs = requireLogs()
+            logs.viewLock.withLock {
+                val view = logs.viewBuilder.build(state.logFilter, logs.session.events()) { ensureActive() }
+                LogExporter.export(view, logs.lines, LogFormat(), destination)
+            }
+        }
 
     /** Reads the text of the rows of a [LogView]. */
     val logLines: LogLines get() = requireLogs().lines
