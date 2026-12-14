@@ -161,7 +161,7 @@ latest one and falls back to the survivor when that one exits.
 
 ## App state and daemon statelessness
 
-`app-state.json` version 1 is the App-owned product state record
+`app-state.json` version 2 is the App-owned product state record
 ([`AppState`](../app/src/main/kotlin/app/tekit/state/AppState.kt),
 [`AppStateCodec`](../app/src/main/kotlin/app/tekit/state/AppStateCodec.kt),
 [`AppStateStore`](../app/src/main/kotlin/app/tekit/state/AppStateStore.kt)). It lives in
@@ -170,9 +170,9 @@ unlock. Only the main App process writes it: `TekitApplication` returns early fo
 name, otherwise constructs one `ProductRuntime` with one store. Writes are `tmp -> fsync -> atomic
 rename` under a store lock; the runtime publishes an immutable `Snapshot` after each write.
 
-The schema is in [contracts.md](contracts.md#state-file-app-statejson-version-1); the upgrade map
-stays in the codec for a future version change.
-The App also owns the log items in shared `/sdcard/tekit/logs/`, the mihomo home in
+The schema is in [contracts.md](contracts.md#state-file-app-statejson-version-2); the upgrade map
+is in the codec.
+The App also owns the log buffer at shared `/sdcard/tekit/logbuffer`, the mihomo home in
 device-protected `files/mihomo/`, and the dock history in credential-encrypted storage. The density
 trial is persisted in `display` and restored on attach when the daemon died mid-trial; the daemon
 only keeps the live ten-second timer.
@@ -565,8 +565,8 @@ Routes:
   shortcut to engineering mode), the VPN state leading to `Network`, the four permission gates and
   their repair, session facts, stop;
 - `LocalPolicy`: the local-policy switch and the five endpoint switches;
-- `Logs`, `LogSettings`, `LogEntry`: the collection switch with the saved entries, the triggers and
-  retention, and one entry's files;
+- `Logs`, `LogSettings`: the log stream beside its events, and the collection switch, the triggers
+  with their line windows, the buffer size and clearing;
 - `Proxy` (metacubexd) and `Config` (mihomo profile editor) take the whole window and hide the
   navigation.
 
@@ -602,18 +602,37 @@ icons and their seeds are cached in `files/dock/cache/` and refreshed from the l
 While `allowBluetooth` is on, the all-apps grid also has a Bluetooth entry that opens the system
 Bluetooth settings; it can be searched and pinned like an app and leaves no use record.
 
-Log collection is App-owned. While enabled, the App holds one `logcat -b all -v threadtime` pipe
-from the daemon, keeps a 200-line/256 KiB lookback ring, and opens one item per trigger
-(`BOOT`/`MANUAL`/`KEYWORD`/`PRESET`); a windowed item appends live lines and takes one dmesg
-snapshot when the window closes. Items live at `/sdcard/tekit/logs/<epochMs>-<seq>/` with
-`logcat.txt`, `dmesg.txt`, `meta.json` (version 1, with the trigger's line number in `logcat.txt`);
-any app with the storage permission can read them. The App opens the store after the first unlock,
-once shared storage is mounted, and moves items found in the private `files/logs/items/` into it.
-The `Logs` page searches entries by title, time and log text. An entry's page filters the whole file
-by level and keywords, offers its lines for selection and copy, jumps to the trigger line and hands
-the file to another app through the
-`app.tekit.logs` `FileProvider`. Retention is at least one day, swept on a timer.
-The daemon writes bytes into the pipe and keeps no log file or configuration.
+### Log collection
+
+Log collection is App-owned; the daemon writes bytes into pipes and keeps no log file or
+configuration. While enabled, the App holds one `logcat -b all -v threadtime` pipe from the daemon.
+
+- **Stream**: [`LogBuffer`](../app/src/main/kotlin/app/tekit/logs/LogBuffer.kt) stores one stream
+  with gaps in the binary file `/sdcard/tekit/logbuffer`, a ring of 16 KiB blocks that hold whole
+  lines only. Its size is 16, 64, 128 or 256 MB (default 64). When it is full the oldest block is
+  dropped, and an event goes with its last line. The App opens it after the first unlock, once shared
+  storage is mounted.
+- **Events**: a trigger is `BOOT`, `MANUAL`, a keyword or a preset. Each has its own window of logcat
+  lines: 100 to 10,000 lines before it or the whole system buffer, and 100 to 1,000 lines after it
+  (default 1,000 and 500). [`LogSession`](../app/src/main/kotlin/app/tekit/logs/LogSession.kt) keeps
+  the longest lookback in memory and stores lines until every open event has left its window. Events
+  may overlap and share their lines. The same trigger firing inside its own open window adds a node
+  to that event and restarts the count of lines after it.
+- **Whole buffer**: such an event also reads `logcat -d` through a second pipe and stores the lines
+  the stream does not have yet.
+- **Kernel lines**: dmesg is read while an event is open and covers the time range of the stored
+  logcat lines. [`KernelClock`](../app/src/main/kotlin/app/tekit/logs/LogParsing.kt) turns the seconds
+  since boot into wall-clock time through the uptime; `~` marks a time that is approximate.
+
+The `Logs` page shows the stream with both sources interleaved by time and a note at every gap. The
+waterfall on its left draws each event as a thin line in its own color on the same axis, with a dot
+where it fired: a dot jumps to the triggering line, any other place to the line at that height, and a
+shaded band marks the part on screen. From 600 dp the events carry labels. The filter by source, level
+and keywords is kept in `logFilter`; triggering lines pass every filter. The selected event opens in
+another app as plain text through
+[`LogContentProvider`](../app/src/main/kotlin/app/tekit/logs/LogContentProvider.kt)
+(`content://app.tekit.logs/…`), which renders its lines under the current filter while they are read
+and writes no file.
 
 ## Build, test and release
 

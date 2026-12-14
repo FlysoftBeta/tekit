@@ -271,17 +271,17 @@ GET https://api.changyan.com:44752/edeb7378-8a9a-4d61-9ab3-569b84d9d37b/status
 `iflytek.pem` certificate. A different certificate, a non-200 answer or an unreadable body is not a
 connected boot network.
 
-## State file: `app-state.json` version 1
+## State file: `app-state.json` version 2
 
 [`AppState`](../app/src/main/kotlin/app/tekit/state/AppState.kt) is the App-owned product state
 record. It lives at device-protected `files/app-state.json` (storage is resolved through
 `createDeviceProtectedStorageContext()`) and only the App's main process
 (`Application.getProcessName() == packageName`) reads or writes it. User files such as the mihomo
-profile and log items are separate.
+profile and the log buffer are separate.
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "config": {
     "blockTelemetry": true,
     "useLocalPolicy": true,
@@ -303,8 +303,8 @@ profile and log items are separate.
       "bootTrigger": false,
       "keywords": [],
       "presets": [],
-      "postTriggerSeconds": 0,
-      "retentionDays": 7
+      "windows": {"BOOT": {"before": 1000, "after": 500}, "KEYWORD:text": {"before": null, "after": 500}},
+      "bufferMegabytes": 64
     }
   },
   "vpnWanted": true,
@@ -319,12 +319,18 @@ profile and log items are separate.
     "targetMd5": "",
     "startedAt": 0,
     "detail": null
-  }
+  },
+  "logFilter": {"sources": ["LOGCAT", "DMESG"], "levels": [], "keywords": []}
 }
 ```
 
-- `version` is `1` (`AppStateCodec.CURRENT_VERSION`). The upgrade map and the backup-before-upgrade
-  path remain in place; no upgrade steps exist while version 1 is the current shape.
+- `version` is `2` (`AppStateCodec.CURRENT_VERSION`). A version 1 record is backed up and upgraded:
+  `logCollect.postTriggerSeconds` and `logCollect.retentionDays` are dropped. The installer appConfig
+  accepts and ignores these two fields.
+- `logCollect.windows` maps a trigger (`BOOT`, `MANUAL`, `KEYWORD:<keyword>`, `PRESET:<preset>`) to the
+  logcat lines kept before and after it; `before: null` is the whole system buffer and an absent
+  trigger uses 1000 and 500. `logCollect.bufferMegabytes` is the size of the log buffer.
+- `logFilter` is the filter of the log page; empty `levels` or `keywords` do not filter.
 - `vpnWanted` is the App's VPN master intent. `AppConfig.toDevicePolicy(vpnEnabled)` is the only
   value the daemon receives; it carries `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`,
   `vpnEnabled` and `alwaysRunApps`. Telemetry, local policy, auto-activation, process lookup and log
