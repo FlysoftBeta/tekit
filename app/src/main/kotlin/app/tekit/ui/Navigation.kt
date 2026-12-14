@@ -22,14 +22,14 @@ internal sealed class Route(val key: String, val fullScreen: Boolean = false) {
     data object LocalPolicy : Route("local-policy")
     data object Logs : Route("logs")
     data object LogSettings : Route("log-settings")
-    data class LogEntry(val id: String) : Route(LOG_ENTRY_PREFIX + id)
 
     // The panel and the editor need the whole window, so the navigation is hidden under them.
     data object Proxy : Route("proxy", fullScreen = true)
     data object Config : Route("config", fullScreen = true)
 
     companion object {
-        fun fromKey(key: String): Route =
+        /** The page of [key], or null for one this build does not have. */
+        fun fromKey(key: String): Route? =
             when (key) {
                 "status" -> Status
                 "local-policy" -> LocalPolicy
@@ -37,15 +37,10 @@ internal sealed class Route(val key: String, val fullScreen: Boolean = false) {
                 "log-settings" -> LogSettings
                 "proxy" -> Proxy
                 "config" -> Config
-                else -> {
-                    require(key.startsWith(LOG_ENTRY_PREFIX)) { "unknown route: $key" }
-                    LogEntry(key.removePrefix(LOG_ENTRY_PREFIX))
-                }
+                else -> null
             }
     }
 }
-
-private const val LOG_ENTRY_PREFIX = "log-entry:"
 
 /** The only owner of the navigation state: one destination and the pages opened on top of it. */
 @Stable
@@ -88,6 +83,6 @@ internal class Navigator(
         val Saver: Saver<Navigator, Any> = listSaver(save = { it.save() }, restore = ::restore)
 
         fun restore(saved: List<String>): Navigator =
-            Navigator(Destination.valueOf(saved.first()), saved.drop(1).map(Route::fromKey))
+            Navigator(Destination.valueOf(saved.first()), saved.drop(1).mapNotNull(Route::fromKey))
     }
 }

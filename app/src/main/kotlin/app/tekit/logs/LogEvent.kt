@@ -2,6 +2,14 @@ package app.tekit.logs
 
 import kotlinx.serialization.Serializable
 
+/** Why an event was recorded. */
+enum class LogReason {
+    BOOT,
+    MANUAL,
+    KEYWORD,
+    PRESET,
+}
+
 /** Where a record sits in its source's timeline: the block's order, then the line in that block. */
 @Serializable
 data class LogPosition(

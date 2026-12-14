@@ -78,43 +78,4 @@ class LogTriggersTest {
         assertNull(KeywordMatcher(emptyList()).match(line))
         assertNull(KeywordMatcher(emptyList(), listOf("NOT_A_PRESET")).match(line))
     }
-
-    @Test
-    fun `the lookback is bounded by line count`() {
-        val ring = LogRing(maxLines = 3, maxBytes = 1_024)
-
-        listOf("one", "two", "three", "four").forEach(ring::add)
-
-        assertEquals(3, ring.size)
-        assertEquals(listOf("two", "three", "four"), ring.snapshot())
-    }
-
-    @Test
-    fun `the lookback is bounded by bytes`() {
-        val ring = LogRing(maxLines = 10, maxBytes = 10)
-
-        listOf("1234", "1234", "1234").forEach(ring::add)
-
-        assertEquals(listOf("1234", "1234"), ring.snapshot())
-    }
-
-    @Test
-    fun `one oversized line is still kept`() {
-        val ring = LogRing(maxLines = 10, maxBytes = 3)
-
-        ring.add("abcdef")
-
-        assertEquals(listOf("abcdef"), ring.snapshot())
-    }
-
-    @Test
-    fun `clear empties the lookback`() {
-        val ring = LogRing()
-        ring.add("line")
-
-        ring.clear()
-
-        assertEquals(0, ring.size)
-        assertEquals(emptyList<String>(), ring.snapshot())
-    }
 }

@@ -1,5 +1,8 @@
 package app.tekit.state
 
+import app.tekit.logs.LogFilter
+import app.tekit.logs.LogLevel
+import app.tekit.logs.LogSource
 import app.tekit.protocol.UpdatePhase
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -29,7 +32,8 @@ class AppStateCodecTest {
                             LogCollectConfig(
                                 enabled = true,
                                 keywords = listOf("keyword"),
-                                postTriggerSeconds = 30,
+                                windows = mapOf("BOOT" to LogWindow(null, 100)),
+                                bufferMegabytes = 16,
                             ),
                     ),
                 vpnWanted = false,
@@ -44,6 +48,7 @@ class AppStateCodecTest {
                         trial = DisplayTrialState(440, 99L),
                     ),
                 update = UpdateState(UpdatePhase.INSTALLING, 56, "abc", 77L),
+                logFilter = LogFilter(setOf(LogSource.DMESG), setOf(LogLevel.ERROR), listOf("key")),
             )
 
         assertEquals(state, AppStateCodec.decode(AppStateCodec.encode(state)))
@@ -53,7 +58,7 @@ class AppStateCodecTest {
     fun encodeWritesDefaultsAndExplicitNulls() {
         val text = AppStateCodec.encode(AppState())
 
-        assertTrue(text.contains("\"version\":1"))
+        assertTrue(text.contains("\"version\":2"))
         assertTrue(text.contains("\"vpnWanted\":true"))
         assertTrue(text.contains("\"blockTelemetry\":true"))
         assertTrue(text.contains("\"trial\":null"))
@@ -100,19 +105,34 @@ class AppStateCodecTest {
 
     @Test
     fun newerVersionIsRejected() {
-        val text = record().with("version", JsonPrimitive(2)).toString()
+        val text = record().with("version", JsonPrimitive(3)).toString()
 
         val error = assertThrows(IllegalArgumentException::class.java) { AppStateCodec.decode(text) }
 
-        assertTrue(error.message!!.contains("newer than the supported 1"))
+        assertTrue(error.message!!.contains("newer than the supported 2"))
     }
 
     @Test
-    fun versionOneIsCurrent() {
-        val state = AppStateCodec.decode(record().toString())
+    fun versionOneIsUpgraded() {
+        val state = AppStateCodec.decode(
+            """{"version":1,"vpnWanted":false,"config":{"usbDebugging":true,"logCollect":{"enabled":true,
+            "keywords":["key"],"presets":["CRASH"],"postTriggerSeconds":30,"retentionDays":7}}}""",
+        )
 
-        assertEquals(1, state.version)
-        assertTrue(state.vpnWanted)
+        assertEquals(
+            AppState(
+                vpnWanted = false,
+                config = AppConfig(
+                    usbDebugging = true,
+                    logCollect = LogCollectConfig(
+                        enabled = true,
+                        keywords = listOf("key"),
+                        presets = listOf("CRASH"),
+                    ),
+                ),
+            ),
+            state,
+        )
     }
 
     @Test

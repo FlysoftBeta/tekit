@@ -12,7 +12,7 @@ class NavigatorTest {
         val navigator = Navigator()
         navigator.select(Destination.Maintenance)
         navigator.open(Route.Logs)
-        navigator.open(Route.LogEntry("1700000000000-1"))
+        navigator.open(Route.LogSettings)
 
         navigator.back()
         assertEquals(Route.Logs, navigator.route)
@@ -51,7 +51,6 @@ class NavigatorTest {
             Route.LocalPolicy,
             Route.Logs,
             Route.LogSettings,
-            Route.LogEntry("1700000000000-1"),
             Route.Proxy,
             Route.Config,
         )
@@ -59,5 +58,12 @@ class NavigatorTest {
 
         assertEquals(Destination.Device, restored.destination)
         assertEquals(routes, restored.stack)
+    }
+
+    @Test
+    fun aSavedPageThisBuildDoesNotHaveIsDropped() {
+        val restored = Navigator.restore(listOf("Maintenance", "logs", "unknown:1"))
+
+        assertEquals(listOf<Route>(Route.Logs), restored.stack)
     }
 }

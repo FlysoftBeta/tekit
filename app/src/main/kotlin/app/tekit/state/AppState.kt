@@ -1,5 +1,6 @@
 package app.tekit.state
 
+import app.tekit.logs.LogFilter
 import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.UpdatePhase
 import kotlinx.serialization.Serializable
@@ -10,7 +11,7 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class AppState(
-    val version: Int = 1,
+    val version: Int = 2,
     val config: AppConfig = AppConfig(),
     /** The user wants the VPN enabled; only the Network page's master switch changes it. */
     val vpnWanted: Boolean = true,
@@ -20,6 +21,8 @@ data class AppState(
     val appListBlocklist: List<String> = emptyList(),
     val display: DisplayState = DisplayState(),
     val update: UpdateState = UpdateState(),
+    /** The filter the log page was left with. */
+    val logFilter: LogFilter = LogFilter(),
 )
 
 /** User intent. The daemon only receives [toDevicePolicy]; the remaining fields stay in the App. */
@@ -66,8 +69,6 @@ data class LogCollectConfig(
     val bootTrigger: Boolean = false,
     val keywords: List<String> = emptyList(),
     val presets: List<String> = emptyList(),
-    val postTriggerSeconds: Int = 0,
-    val retentionDays: Int = 7,
     /** The lines each trigger stores, keyed by trigger; a trigger without an entry uses the default. */
     val windows: Map<String, LogWindow> = emptyMap(),
     /** The size of the log buffer file. */

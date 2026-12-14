@@ -393,30 +393,26 @@ internal fun TekitApp(runtime: ProductRuntime) {
             Route.LocalPolicy -> PageFrame(title = R.string.local_policy_title, onBack = back) {
                 LocalPolicyScreen(config = config, onUpdateConfig = ui::updateConfig)
             }
-            Route.Logs -> PageFrame(title = R.string.logs_title, onBack = back) {
-                LogsScreen(
+            Route.Logs -> LogsScreen(
+                config = config.logCollect,
+                logs = logs,
+                savedFilter = snapshot.state.logFilter,
+                onBack = back,
+                onFilterChange = ui::setLogFilter,
+                onCaptureNow = ui::captureLogNow,
+                onOpenSettings = { navigator.open(Route.LogSettings) },
+                onOpenExternal = ui::openLogExternally,
+                loadView = ui::logView,
+                lines = ui::logLines,
+            )
+            Route.LogSettings -> PageFrame(title = R.string.log_settings_title, onBack = back) {
+                LogSettingsScreen(
                     config = config.logCollect,
-                    logs = logs,
+                    collecting = logs.collecting,
                     onUpdateConfig = ui::updateConfig,
-                    onCaptureNow = ui::captureLogNow,
-                    onRefresh = ui::refreshLogs,
                     onClear = ui::clearLogs,
-                    onDelete = ui::deleteLog,
-                    onOpenSettings = { navigator.open(Route.LogSettings) },
-                    onOpenEntry = { navigator.open(Route.LogEntry(it.id)) },
-                    matches = ui::logMatches,
                 )
             }
-            Route.LogSettings -> PageFrame(title = R.string.log_settings_title, onBack = back) {
-                LogSettingsScreen(config = config.logCollect, onUpdateConfig = ui::updateConfig)
-            }
-            is Route.LogEntry -> LogEntryScreen(
-                item = logs.items.firstOrNull { it.id == route.id },
-                onBack = back,
-                onDelete = ui::deleteLog,
-                onOpenExternal = ui::openLogExternally,
-                loadLog = ui::readLog,
-            )
             Route.Proxy -> ProxyScreen(onBack = back)
             Route.Config -> ConfigEditorScreen(onBack = back)
         }

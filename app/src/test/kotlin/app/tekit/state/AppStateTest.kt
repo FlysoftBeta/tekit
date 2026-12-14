@@ -45,8 +45,7 @@ class AppStateTest {
                         bootTrigger = true,
                         keywords = listOf("keyword"),
                         presets = listOf("preset"),
-                        postTriggerSeconds = 5,
-                        retentionDays = 3,
+                        bufferMegabytes = 16,
                     ),
             )
 

@@ -157,14 +157,10 @@
             android:exported="true" />
 
         <provider
-            android:name="androidx.core.content.FileProvider"
+            android:name=".logs.LogContentProvider"
             android:authorities="app.tekit.logs"
             android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/log_file_paths" />
-        </provider>
+            android:grantUriPermissions="true" />
 
     </application>
 

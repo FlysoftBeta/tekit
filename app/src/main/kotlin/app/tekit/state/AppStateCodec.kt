@@ -15,7 +15,7 @@ import kotlinx.serialization.json.intOrNull
  * is rejected instead of guessed.
  */
 object AppStateCodec {
-    const val CURRENT_VERSION: Int = 1
+    const val CURRENT_VERSION: Int = 2
 
     val json: Json = Json {
         encodeDefaults = true
@@ -26,10 +26,23 @@ object AppStateCodec {
 
     /**
      * The upgrade chain, keyed by source version: `n` maps to a function producing a `n + 1`
-     * record. It stays empty while version 1 is the current shape; the upgrade loop remains the
-     * only path for a future version change.
+     * record. Version 2 measures log windows in lines and bounds the log by size.
      */
-    val upgrades: Map<Int, (JsonObject) -> JsonObject> = emptyMap()
+    val upgrades: Map<Int, (JsonObject) -> JsonObject> = mapOf(
+        1 to { record ->
+            val config = record["config"]
+            val upgraded = if (config is JsonObject) record + ("config" to withoutLogDurations(config)) else record
+            JsonObject(upgraded + ("version" to JsonPrimitive(2)))
+        },
+    )
+
+    /** Drops the `logCollect` fields of a version 1 config that have no counterpart. */
+    internal fun withoutLogDurations(config: JsonObject): JsonObject {
+        val logCollect = config["logCollect"] as? JsonObject ?: return config
+        return JsonObject(config + ("logCollect" to JsonObject(logCollect - LOG_DURATION_FIELDS)))
+    }
+
+    private val LOG_DURATION_FIELDS = setOf("postTriggerSeconds", "retentionDays")
 
     /**
      * Decodes one record, upgrading older versions to [CURRENT_VERSION].

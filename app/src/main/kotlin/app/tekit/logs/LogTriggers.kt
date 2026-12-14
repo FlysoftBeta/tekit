@@ -46,13 +46,13 @@ enum class LogPreset {
 /**
  * Matches logcat lines against the configured keywords (case-insensitive substrings) and the
  * enabled presets. The first keyword wins over every preset, and a line yields at most one match,
- * so one line can never open more than one item.
+ * so one line never triggers twice.
  */
 internal class KeywordMatcher(
     keywords: List<String>,
     presets: List<String> = emptyList(),
 ) {
-    /** The reason an item gets and, for KEYWORD/PRESET, the matched value. */
+    /** The reason of the event and, for KEYWORD/PRESET, the matched value. */
     data class Match(
         val reason: LogReason,
         val trigger: String?,
@@ -68,47 +68,5 @@ internal class KeywordMatcher(
         return presets.firstOrNull { it.matches(line) }?.let { preset ->
             Match(LogReason.PRESET, preset.name)
         }
-    }
-}
-
-/**
- * The bounded lookback of the continuous stream: the last [maxLines] lines, and never more than
- * [maxBytes] of UTF-8 text. A trigger copies [snapshot] into its item, so every item starts with
- * the lines that led to it.
- */
-internal class LogRing(
-    private val maxLines: Int = MAX_LINES,
-    private val maxBytes: Int = MAX_BYTES,
-) {
-    private val lines = ArrayDeque<String>()
-    private var bytes = 0
-
-    init {
-        require(maxLines > 0) { "maxLines must be positive" }
-        require(maxBytes > 0) { "maxBytes must be positive" }
-    }
-
-    val size: Int get() = lines.size
-
-    fun add(line: String) {
-        lines.addLast(line)
-        bytes += byteSize(line)
-        while (lines.size > maxLines || (bytes > maxBytes && lines.size > 1)) {
-            bytes -= byteSize(lines.removeFirst())
-        }
-    }
-
-    fun snapshot(): List<String> = lines.toList()
-
-    fun clear() {
-        lines.clear()
-        bytes = 0
-    }
-
-    private fun byteSize(line: String): Int = line.toByteArray(Charsets.UTF_8).size + 1
-
-    companion object {
-        const val MAX_LINES = 200
-        const val MAX_BYTES = 256 * 1024
     }
 }

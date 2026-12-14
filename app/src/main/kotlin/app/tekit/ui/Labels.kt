@@ -15,7 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.SystemApp
-import app.tekit.logs.LogItem
+import app.tekit.logs.LogEvent
 import app.tekit.logs.LogPreset
 import app.tekit.logs.LogReason
 import app.tekit.protocol.TeardownResult
@@ -190,14 +190,14 @@ internal fun logStateLabel(context: Context, config: LogCollectConfig, collectin
         },
     )
 
-internal fun logReasonLabel(context: Context, item: LogItem): String =
-    when (item.reason) {
+internal fun logReasonLabel(context: Context, event: LogEvent): String =
+    when (event.reason) {
         LogReason.BOOT -> context.getString(R.string.log_reason_boot)
         LogReason.MANUAL -> context.getString(R.string.log_reason_manual)
-        LogReason.KEYWORD -> context.getString(R.string.log_reason_keyword, item.trigger.orEmpty())
+        LogReason.KEYWORD -> context.getString(R.string.log_reason_keyword, event.trigger.orEmpty())
         LogReason.PRESET -> {
-            val preset = item.preset?.let { logPresetLabelOrNull(context, it) }
-            context.getString(R.string.log_reason_preset, preset ?: item.trigger.orEmpty())
+            val name = event.trigger.orEmpty()
+            logPresetLabelOrNull(context, name) ?: name
         }
     }
 

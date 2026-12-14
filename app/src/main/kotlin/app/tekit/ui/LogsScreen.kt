@@ -5,24 +5,28 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -32,16 +36,24 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -53,342 +65,315 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.tekit.ProductRuntime
 import app.tekit.R
+import app.tekit.logs.LogEvent
 import app.tekit.logs.LogFilter
-import app.tekit.logs.LogItem
-import app.tekit.logs.LogKind
+import app.tekit.logs.LogFormat
 import app.tekit.logs.LogLevel
-import app.tekit.logs.LogLine
-import app.tekit.logs.LogText
-import app.tekit.state.AppConfig
+import app.tekit.logs.LogLines
+import app.tekit.logs.LogRecord
+import app.tekit.logs.LogRowRef
+import app.tekit.logs.LogSource
+import app.tekit.logs.LogView
+import app.tekit.logs.LogViewEvent
+import app.tekit.logs.LogWaterfall
 import app.tekit.state.LogCollectConfig
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-/** The collection switch and state beside the saved entries. */
+/** A [LogView] with the layout of its events. */
+private class LogPage(val view: LogView) {
+    val waterfall = LogWaterfall(view)
+
+    /** The color index of every triggering line by its place in the timeline. */
+    val nodes: Map<Int, Int> =
+        view.events.flatMap { event -> event.nodes.map { it to event.event.color } }.toMap()
+}
+
+/** The log stream beside its events. */
 @Composable
 internal fun LogsScreen(
     config: LogCollectConfig,
     logs: ProductRuntime.LogsState,
-    onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
-    onCaptureNow: () -> Unit,
-    onRefresh: () -> Unit,
-    onClear: () -> Unit,
-    onDelete: (String) -> Unit,
-    onOpenSettings: () -> Unit,
-    onOpenEntry: (LogItem) -> Unit,
-    matches: suspend (LogItem, List<String>) -> Boolean,
-) {
-    val context = LocalContext.current
-    var query by rememberSaveable { mutableStateOf("") }
-    val terms = remember(query) { query.split(Regex("\\s+")).filter { it.isNotEmpty() } }
-    // The key is the whole record, so an entry is searched again once its window has closed.
-    val verdicts = remember(terms) { mutableStateMapOf<LogItem, Boolean>() }
-    LaunchedEffect(terms, logs.items) {
-        if (terms.isEmpty()) return@LaunchedEffect
-        delay(SEARCH_DEBOUNCE_MS)
-        for (item in logs.items) {
-            if (item in verdicts) continue
-            verdicts[item] = try {
-                matches(item, terms)
-            } catch (failure: IOException) {
-                // The entry was deleted while it was read.
-                false
-            }
-        }
-    }
-    val shown = if (terms.isEmpty()) logs.items else logs.items.filter { verdicts[it] == true }
-    var confirmClear by remember { mutableStateOf(false) }
-    var deleteTarget by remember { mutableStateOf<LogItem?>(null) }
-    LaunchedEffect(Unit) { onRefresh() }
-    PageContent(
-        secondary = {
-            SettingsSection(stringResource(R.string.logs_entries, logs.items.size)) {
-                if (logs.items.isEmpty()) {
-                    SectionRow { Hint(stringResource(R.string.logs_empty)) }
-                } else {
-                    SectionRow { LogSearchField(query, onQueryChange = { query = it }) }
-                }
-                if (terms.isNotEmpty()) {
-                    if (logs.items.any { it !in verdicts }) {
-                        SectionRow { Hint(stringResource(R.string.logs_searching)) }
-                    } else if (shown.isEmpty() && logs.items.isNotEmpty()) {
-                        SectionRow { Hint(stringResource(R.string.logs_search_empty)) }
-                    }
-                }
-                shown.forEach { item ->
-                    LogEntryRow(
-                        item = item,
-                        onOpen = { onOpenEntry(item) },
-                        onDelete = { deleteTarget = item },
-                    )
-                }
-            }
-            if (logs.items.isNotEmpty()) {
-                TextButton(onClick = { confirmClear = true }) {
-                    ButtonIcon(TekitIcons.Delete)
-                    Text(stringResource(R.string.logs_clear))
-                }
-            }
-        },
-    ) {
-        SettingsSection(stringResource(R.string.logs_collect)) {
-            SwitchItem(
-                title = stringResource(R.string.logs_enable),
-                summary = logStateLabel(context, config, logs.collecting),
-                icon = TekitIcons.Logs,
-                checked = config.enabled,
-                onCheckedChange = { enabled ->
-                    onUpdateConfig { it.copy(logCollect = it.logCollect.copy(enabled = enabled)) }
-                },
-            )
-            LinkItem(
-                title = stringResource(R.string.log_settings_title),
-                summary = stringResource(R.string.log_settings_summary),
-                icon = TekitIcons.Sliders,
-                onClick = onOpenSettings,
-            )
-            logs.lastError?.let { message ->
-                SectionRow {
-                    SelectionContainer {
-                        Text(
-                            text = message,
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                }
-            }
-        }
-        FilledTonalButton(
-            onClick = onCaptureNow,
-            enabled = config.enabled && logs.collecting,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            ButtonIcon(TekitIcons.Save)
-            Text(stringResource(R.string.logs_capture_now))
-        }
-    }
-    if (confirmClear) {
-        ConfirmDialog(
-            title = stringResource(R.string.logs_clear_title),
-            text = stringResource(R.string.logs_clear_text),
-            confirmLabel = stringResource(R.string.logs_clear_action),
-            destructive = true,
-            onConfirm = {
-                confirmClear = false
-                onClear()
-            },
-            onDismiss = { confirmClear = false },
-        )
-    }
-    deleteTarget?.let { item ->
-        DeleteLogDialog(
-            item = item,
-            onConfirm = {
-                deleteTarget = null
-                onDelete(item.id)
-            },
-            onDismiss = { deleteTarget = null },
-        )
-    }
-}
-
-@Composable
-private fun LogSearchField(query: String, onQueryChange: (String) -> Unit) {
-    OutlinedTextField(
-        value = query,
-        onValueChange = onQueryChange,
-        modifier = Modifier.fillMaxWidth(),
-        placeholder = { Text(stringResource(R.string.logs_search)) },
-        leadingIcon = { Icon(TekitIcons.Search, contentDescription = null) },
-        trailingIcon = if (query.isEmpty()) {
-            null
-        } else {
-            {
-                IconButton(onClick = { onQueryChange("") }) {
-                    Icon(TekitIcons.Close, stringResource(R.string.logs_search_clear))
-                }
-            }
-        },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-    )
-}
-
-@Composable
-private fun LogEntryRow(item: LogItem, onOpen: () -> Unit, onDelete: () -> Unit) {
-    val context = LocalContext.current
-    SettingsItem(
-        title = logReasonLabel(context, item),
-        summary = if (item.closedAt == null) {
-            stringResource(R.string.logs_entry_open, logTimeLabel(item.startedAt))
-        } else {
-            logTimeLabel(item.startedAt)
-        },
-        onClick = onOpen,
-        trailing = { DeleteLogButton(item, onDelete) },
-    )
-}
-
-/** An entry that is still collecting cannot be deleted. */
-@Composable
-private fun DeleteLogButton(item: LogItem, onClick: () -> Unit) {
-    IconButton(onClick = onClick, enabled = item.closedAt != null) {
-        Icon(
-            imageVector = TekitIcons.Delete,
-            contentDescription = stringResource(R.string.log_delete),
-        )
-    }
-}
-
-@Composable
-private fun DeleteLogDialog(item: LogItem, onConfirm: () -> Unit, onDismiss: () -> Unit) {
-    ConfirmDialog(
-        title = stringResource(R.string.log_delete_title),
-        text = "${logReasonLabel(LocalContext.current, item)}\n${logTimeLabel(item.startedAt)}",
-        confirmLabel = stringResource(R.string.log_delete),
-        destructive = true,
-        onConfirm = onConfirm,
-        onDismiss = onDismiss,
-    )
-}
-
-/** One entry's log files. A null [item] was deleted, so its page closes. */
-@Composable
-internal fun LogEntryScreen(
-    item: LogItem?,
+    savedFilter: LogFilter,
     onBack: () -> Unit,
-    onDelete: (String) -> Unit,
-    onOpenExternal: (LogItem, LogKind) -> Unit,
-    loadLog: suspend (LogItem, LogKind, LogFilter) -> LogText,
+    onFilterChange: (LogFilter) -> Unit,
+    onCaptureNow: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenExternal: (LogEvent) -> Unit,
+    loadView: suspend (LogFilter) -> LogView,
+    lines: () -> LogLines,
 ) {
-    if (item == null) {
-        LaunchedEffect(Unit) { onBack() }
-        return
-    }
     val context = LocalContext.current
-    var kind by rememberSaveable { mutableStateOf(LogKind.LOGCAT) }
-    var confirmDelete by remember { mutableStateOf(false) }
-    var filter by remember(item.id) { mutableStateOf(LogFilter()) }
-    // dmesg lines carry no level, so only the keywords apply to them.
-    val applied = if (kind == LogKind.DMESG) filter.copy(levels = emptySet()) else filter
-    var text by remember(item.id, kind, applied) { mutableStateOf<LogText?>(null) }
-    var error by remember(item.id, kind, applied) { mutableStateOf<String?>(null) }
-    val listState = remember(item.id, kind, applied) { LazyListState() }
-    var locating by remember(item.id) { mutableStateOf(false) }
-    LaunchedEffect(item.id, kind, applied) {
-        try {
-            text = loadLog(item, kind, applied)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            error = failure.message ?: context.getString(R.string.log_read_failed)
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    var filter by remember { mutableStateOf(savedFilter) }
+    var page by remember { mutableStateOf<LogPage?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var selected by rememberSaveable { mutableStateOf<Long?>(null) }
+    var positioned by rememberSaveable { mutableStateOf(false) }
+    fun topAnchor(): Int? = page?.view?.let { view ->
+        listState.firstVisibleItemIndex.takeIf { it in 0 until view.rowCount }?.let(view::anchorOf)
+    }
+    // The place in the log to scroll to with the next page. Saved as the line on top, since a row index
+    // shifts with every kernel line that is added above it.
+    val restore = rememberSaveable(
+        saver = Saver<MutableState<Int?>, Int>(
+            save = { topAnchor() ?: it.value },
+            restore = { mutableStateOf(it) },
+        ),
+    ) { mutableStateOf(null) }
+    val revision by rememberUpdatedState(logs.revision)
+    LaunchedEffect(filter) {
+        // The rows change with the filter, so the line on top is found again by its place in the log.
+        var keep = topAnchor()
+        // A build in progress is finished first, so a fast stream cannot keep the page from loading.
+        snapshotFlow { revision }.conflate().collect { current ->
+            if (current == 0L) return@collect
+            try {
+                val view = loadView(filter)
+                val built = withContext(Dispatchers.Default) { LogPage(view) }
+                if (keep != null) restore.value = keep
+                keep = null
+                page = built
+                error = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                error = failure.message ?: context.getString(R.string.log_read_failed)
+            }
         }
     }
-    LaunchedEffect(text, locating) {
-        val loaded = text ?: return@LaunchedEffect
-        if (!locating) return@LaunchedEffect
-        val index = loaded.lines.indexOfFirst { it.number == item.triggerLine }
-        if (index >= 0) {
-            val gap = if (loaded.omitted > 0 && index >= loaded.omittedAt) 1 else 0
-            listState.scrollToItem((index + gap - LOCATE_CONTEXT_LINES).coerceAtLeast(0))
-        }
-        locating = false
+    // Runs once the list has the rows of the new page; before that their count would cut the target off.
+    LaunchedEffect(page) {
+        val anchor = restore.value ?: return@LaunchedEffect
+        val view = page?.view ?: return@LaunchedEffect
+        restore.value = null
+        if (view.rowCount > 0) listState.scrollToItem(view.rowAt(anchor))
     }
+    fun jump(index: Int) {
+        val view = page?.view ?: return
+        scope.launch { listState.scrollToItem((view.rowAt(index) - CONTEXT_ROWS).coerceAtLeast(0)) }
+    }
+    LaunchedEffect(page == null) {
+        val view = page?.view ?: return@LaunchedEffect
+        if (positioned) return@LaunchedEffect
+        positioned = true
+        val newest = view.events.lastOrNull { it.nodes.isNotEmpty() } ?: return@LaunchedEffect
+        selected = newest.event.id
+        jump(newest.nodes.last())
+    }
+    val current = page?.view?.events?.firstOrNull { it.event.id == selected }
+
     PageFrame(
-        title = R.string.log_detail_title,
+        title = R.string.logs_title,
         onBack = onBack,
         actions = {
-            IconButton(
-                onClick = {
-                    kind = LogKind.LOGCAT
-                    locating = true
-                },
-                enabled = item.triggerLine != null,
-            ) {
-                Icon(TekitIcons.Locate, stringResource(R.string.log_locate_trigger))
+            IconButton(onClick = onCaptureNow, enabled = config.enabled && logs.collecting) {
+                Icon(TekitIcons.Save, stringResource(R.string.logs_capture_now))
             }
             LogFilterButton(
                 filter = filter,
-                active = applied.isActive,
-                showLevels = kind == LogKind.LOGCAT,
-                onFilterChange = { filter = it },
+                onFilterChange = {
+                    filter = it
+                    onFilterChange(it)
+                },
             )
-            IconButton(onClick = { onOpenExternal(item, kind) }) {
+            IconButton(onClick = { current?.let { onOpenExternal(it.event) } }, enabled = current != null) {
                 Icon(TekitIcons.OpenExternal, stringResource(R.string.log_open_external))
             }
-            DeleteLogButton(item) { confirmDelete = true }
+            IconButton(onClick = onOpenSettings) {
+                Icon(TekitIcons.Sliders, stringResource(R.string.log_settings_title))
+            }
         },
     ) {
+        val shown = page
+        val message = error ?: logs.lastError
         Column(Modifier.fillMaxSize()) {
-            Column(Modifier.padding(horizontal = Spacing.Medium)) {
-                Text(logReasonLabel(context, item), style = MaterialTheme.typography.titleMedium)
-                Hint(
-                    if (item.closedAt == null) {
-                        stringResource(R.string.logs_entry_open, logTimeLabel(item.startedAt))
-                    } else {
-                        logTimeLabel(item.startedAt)
+            if (message != null) LogMessage(message, MaterialTheme.colorScheme.error)
+            when {
+                shown == null -> if (message == null) LogMessage(stringResource(R.string.log_reading))
+                shown.view.length == 0 -> LogsEmpty(config, logs.collecting, onOpenSettings)
+                else -> LogStream(
+                    page = shown,
+                    selected = current,
+                    listState = listState,
+                    lines = lines(),
+                    onJump = { index, event ->
+                        if (event != null) selected = event.id
+                        jump(index)
                     },
                 )
             }
-            Row(
-                modifier = Modifier.padding(horizontal = Spacing.Medium, vertical = Spacing.Small),
-                horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
-            ) {
-                LogKind.entries.forEach { entry ->
-                    FilterChip(
-                        selected = kind == entry,
-                        onClick = { kind = entry },
-                        label = {
-                            Text(
-                                stringResource(
-                                    when (entry) {
-                                        LogKind.LOGCAT -> R.string.log_kind_logcat
-                                        LogKind.DMESG -> R.string.log_kind_dmesg
-                                    },
-                                ),
-                            )
-                        },
-                    )
-                }
-            }
-            LogBody(
-                text = text,
-                error = error,
-                filtered = applied.isActive,
-                triggerLine = item.triggerLine.takeIf { kind == LogKind.LOGCAT },
-                listState = listState,
-            )
         }
     }
-    if (confirmDelete) {
-        DeleteLogDialog(
-            item = item,
-            onConfirm = {
-                confirmDelete = false
-                onDelete(item.id)
-            },
-            onDismiss = { confirmDelete = false },
+}
+
+@Composable
+private fun LogsEmpty(config: LogCollectConfig, collecting: Boolean, onOpenSettings: () -> Unit) {
+    Column(Modifier.padding(Spacing.Medium), verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
+        Text(logStateLabel(LocalContext.current, config, collecting), style = MaterialTheme.typography.titleMedium)
+        Hint(stringResource(R.string.logs_empty))
+        TextButton(onClick = onOpenSettings) { Text(stringResource(R.string.log_settings_title)) }
+    }
+}
+
+@Composable
+private fun LogStream(
+    page: LogPage,
+    selected: LogViewEvent?,
+    listState: LazyListState,
+    lines: LogLines,
+    onJump: (index: Int, event: LogEvent?) -> Unit,
+) {
+    val view = page.view
+    val visible by remember(view, listState) {
+        derivedStateOf {
+            val rows = listState.layoutInfo.visibleItemsInfo
+            val first = rows.firstOrNull()?.index ?: return@derivedStateOf IntRange.EMPTY
+            if (first >= view.rowCount) return@derivedStateOf IntRange.EMPTY
+            view.anchorOf(first)..view.anchorOf(rows.last().index.coerceAtMost(view.rowCount - 1))
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val labels = maxWidth >= WaterfallLabelMinWidth
+        Row(Modifier.fillMaxSize()) {
+            LogWaterfallPane(
+                waterfall = page.waterfall,
+                selected = selected?.event?.id,
+                visible = visible,
+                labels = labels,
+                onJump = onJump,
+                modifier = Modifier
+                    .width(logWaterfallWidth(page.waterfall.laneCount, labels))
+                    .fillMaxHeight(),
+            )
+            VerticalDivider()
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                if (selected != null) LogEventHeader(selected)
+                if (view.rowCount == 0) {
+                    LogMessage(stringResource(R.string.log_filter_empty))
+                } else {
+                    LogRows(page, listState, lines)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LogEventHeader(selected: LogViewEvent) {
+    val context = LocalContext.current
+    val event = selected.event
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.Medium, vertical = Spacing.Small),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(12.dp).clip(CircleShape).background(logEventColors()[event.color]))
+        Text(
+            text = logReasonLabel(context, event),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.titleSmall,
+        )
+        val summary = stringResource(
+            if (event.open) R.string.logs_event_open else R.string.logs_event_lines,
+            selected.end - selected.start,
+        )
+        val time = event.nodes.firstOrNull()?.let { logTimeLabel(it.time) }
+        Text(
+            text = listOfNotNull(summary, time).joinToString(" · "),
+            modifier = Modifier.weight(1f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+@Composable
+private fun LogRows(page: LogPage, listState: LazyListState, lines: LogLines) {
+    val view = page.view
+    val colors = logEventColors()
+    val format = remember(view) { LogFormat() }
+    SelectionContainer {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().horizontalScroll(rememberScrollState()),
+            state = listState,
+        ) {
+            items(
+                count = view.rowCount,
+                key = { index ->
+                    val row = view.row(index)
+                    "${row.source.ordinal}:${row.order}:${row.line}:${row.gap}"
+                },
+            ) { index ->
+                val row = view.row(index)
+                if (row.gap) {
+                    // The note is not log text and stays out of a copy.
+                    DisableSelection { GapRow() }
+                } else {
+                    val node = if (row.source == LogSource.LOGCAT) page.nodes[view.anchorOf(index)] else null
+                    LogRow(row, lines, format, node?.let { colors[it] })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GapRow() {
+    Hint(
+        text = stringResource(R.string.logs_gap),
+        modifier = Modifier.padding(horizontal = Spacing.Medium, vertical = Spacing.Small),
+    )
+}
+
+/** One log line in its level's color; a line that triggered an event carries the event's [mark]. */
+@Composable
+private fun LogRow(row: LogRowRef, lines: LogLines, format: LogFormat, mark: Color?) {
+    val record by produceState<LogRecord?>(lines.peek(row), row) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) {
+                try {
+                    lines.load(row)
+                } catch (failure: IOException) {
+                    null
+                }
+            }
+        }
+    }
+    Row(Modifier.height(IntrinsicSize.Min)) {
+        Box(Modifier.width(4.dp).fillMaxHeight().background(mark ?: Color.Transparent))
+        Text(
+            text = record?.let { format.line(row.source, it) }.orEmpty(),
+            modifier = Modifier
+                .background(if (mark != null) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent)
+                .padding(start = Spacing.Small, end = Spacing.Medium),
+            color = record?.level?.let { logLevelColor(it) } ?: MaterialTheme.colorScheme.onSurface,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.sp,
+            fontWeight = if (mark != null) FontWeight.Bold else null,
+            softWrap = false,
         )
     }
 }
 
 /** The filter action of the top bar with its popover; the icon is tinted while a filter applies. */
 @Composable
-private fun LogFilterButton(
-    filter: LogFilter,
-    active: Boolean,
-    showLevels: Boolean,
-    onFilterChange: (LogFilter) -> Unit,
-) {
+private fun LogFilterButton(filter: LogFilter, onFilterChange: (LogFilter) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { expanded = true }) {
             Icon(
                 imageVector = TekitIcons.Filter,
                 contentDescription = stringResource(R.string.log_filter),
-                tint = if (active) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                tint = if (filter.isActive) MaterialTheme.colorScheme.primary else LocalContentColor.current,
             )
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
@@ -398,7 +383,8 @@ private fun LogFilterButton(
                     .padding(horizontal = Spacing.Medium, vertical = Spacing.Small),
                 verticalArrangement = Arrangement.spacedBy(Spacing.Small),
             ) {
-                if (showLevels) LevelFilter(filter, onFilterChange)
+                SourceFilter(filter, onFilterChange)
+                LevelFilter(filter, onFilterChange)
                 KeywordFilter(filter, onFilterChange)
                 TextButton(
                     onClick = { onFilterChange(LogFilter()) },
@@ -408,6 +394,35 @@ private fun LogFilterButton(
                     Text(stringResource(R.string.log_filter_reset))
                 }
             }
+        }
+    }
+}
+
+/** At least one source stays selected; with both the lines are interleaved by time. */
+@Composable
+private fun SourceFilter(filter: LogFilter, onFilterChange: (LogFilter) -> Unit) {
+    Text(stringResource(R.string.log_filter_source), style = MaterialTheme.typography.titleSmall)
+    Hint(stringResource(R.string.log_filter_source_hint))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.Small)) {
+        LogSource.entries.forEach { source ->
+            val selected = source in filter.sources
+            FilterChip(
+                selected = selected,
+                onClick = {
+                    val sources = if (selected) filter.sources - source else filter.sources + source
+                    if (sources.isNotEmpty()) onFilterChange(filter.copy(sources = sources))
+                },
+                label = {
+                    Text(
+                        stringResource(
+                            when (source) {
+                                LogSource.LOGCAT -> R.string.log_kind_logcat
+                                LogSource.DMESG -> R.string.log_kind_dmesg
+                            },
+                        ),
+                    )
+                },
+            )
         }
     }
 }
@@ -483,59 +498,6 @@ private fun KeywordFilter(filter: LogFilter, onFilterChange: (LogFilter) -> Unit
 }
 
 @Composable
-private fun LogBody(
-    text: LogText?,
-    error: String?,
-    filtered: Boolean,
-    triggerLine: Int?,
-    listState: LazyListState,
-) {
-    when {
-        error != null -> LogMessage(error, MaterialTheme.colorScheme.error)
-        text == null -> LogMessage(stringResource(R.string.log_reading))
-        text.lines.isEmpty() -> LogMessage(
-            stringResource(if (filtered) R.string.log_filter_empty else R.string.log_empty_file),
-        )
-        // The omission note is not log text and stays out of a copy.
-        else -> SelectionContainer {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = Spacing.Medium),
-                state = listState,
-            ) {
-                items(text.lines.subList(0, text.omittedAt)) { LogLineText(it, it.number == triggerLine) }
-                if (text.omitted > 0) {
-                    item { DisableSelection { Hint(stringResource(R.string.log_omitted, text.omitted)) } }
-                }
-                items(text.lines.subList(text.omittedAt, text.lines.size)) {
-                    LogLineText(it, it.number == triggerLine)
-                }
-            }
-        }
-    }
-}
-
-/** One log line in its level's color; the line that triggered the capture is marked. */
-@Composable
-private fun LogLineText(line: LogLine, trigger: Boolean) {
-    Text(
-        text = line.text,
-        modifier = if (trigger) {
-            Modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest)
-        } else {
-            Modifier
-        },
-        color = line.level?.let { logLevelColor(it) } ?: MaterialTheme.colorScheme.onSurface,
-        fontFamily = FontFamily.Monospace,
-        fontSize = 11.sp,
-        fontWeight = if (trigger) FontWeight.Bold else null,
-        softWrap = false,
-    )
-}
-
-@Composable
 private fun logLevelColor(level: LogLevel): Color {
     val dark = isSystemInDarkTheme()
     return when (level) {
@@ -562,8 +524,8 @@ private fun LogMessage(text: String, color: Color = MaterialTheme.colorScheme.on
 
 private val FilterPopoverWidth = 340.dp
 
-/** How long the search waits for more typing before it reads the files. */
-private const val SEARCH_DEBOUNCE_MS = 300L
+/** From this width on the bars carry labels. */
+private val WaterfallLabelMinWidth = 600.dp
 
-/** The lines left visible above the trigger line when the list jumps to it. */
-private const val LOCATE_CONTEXT_LINES = 3
+/** How many rows stay above the line a jump leads to. */
+private const val CONTEXT_ROWS = 3

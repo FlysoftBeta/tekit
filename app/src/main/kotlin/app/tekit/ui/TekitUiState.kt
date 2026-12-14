@@ -9,17 +9,17 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.core.content.FileProvider
 import app.tekit.DensityPercent
 import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.SystemApp
 import app.tekit.SystemApps
 import app.tekit.VolumeRequest
+import app.tekit.logs.LogContentProvider
+import app.tekit.logs.LogEvent
 import app.tekit.logs.LogFilter
-import app.tekit.logs.LogItem
-import app.tekit.logs.LogKind
-import app.tekit.logs.LogText
+import app.tekit.logs.LogLines
+import app.tekit.logs.LogView
 import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListPlan
 import app.tekit.protocol.Endpoints
@@ -202,10 +202,6 @@ internal class TekitUiState(
         }
     }
 
-    fun refreshLogs() {
-        runtime.refreshLogs()
-    }
-
     fun captureLogNow() {
         scope.launch {
             try {
@@ -232,55 +228,37 @@ internal class TekitUiState(
         }
     }
 
-    fun deleteLog(id: String) {
+    suspend fun logView(filter: LogFilter): LogView = runtime.logView(filter)
+
+    fun logLines(): LogLines = runtime.logLines
+
+    fun setLogFilter(filter: LogFilter) {
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { runtime.deleteLog(id) }
-                showMessage(context.getString(R.string.msg_log_deleted))
+                withContext(Dispatchers.IO) { runtime.setLogFilter(filter) }
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                showMessage(context.getString(R.string.msg_log_delete_failed, failure.describe()))
+                showMessage(failure.message ?: context.getString(R.string.msg_config_save_failed))
             }
         }
     }
 
-    suspend fun readLog(item: LogItem, kind: LogKind, filter: LogFilter): LogText =
-        runtime.readLog(item, kind, filter)
-
-    /** Whether the entry's title, time or log text contains every one of [terms]. */
-    suspend fun logMatches(item: LogItem, terms: List<String>): Boolean =
-        runtime.logContains(
-            id = item.id,
-            label = "${logReasonLabel(context, item)}\n${logTimeLabel(item.startedAt)}",
-            terms = terms,
-        )
-
-    /** Opens one log file as plain text in the app the user picks. */
-    fun openLogExternally(item: LogItem, kind: LogKind) {
-        scope.launch {
-            val error = try {
-                val file = runtime.logFile(item.id, kind)
-                if (withContext(Dispatchers.IO) { file.isFile }) {
-                    val uri = FileProvider.getUriForFile(context, LOG_FILE_AUTHORITY, file)
-                    context.startActivity(
-                        Intent(Intent.ACTION_VIEW)
-                            .setDataAndType(uri, "text/plain")
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
-                    )
-                    null
-                } else {
-                    context.getString(R.string.msg_log_file_missing)
-                }
-            } catch (failure: ActivityNotFoundException) {
-                context.getString(R.string.msg_log_no_viewer)
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (failure: Exception) {
-                context.getString(R.string.msg_log_open_failed, failure.describe())
-            }
-            if (error != null) showMessage(error)
+    /** Opens the lines of one event as plain text in the app the user picks. */
+    fun openLogExternally(event: LogEvent) {
+        val error = try {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(LogContentProvider.uriOf(event), LogContentProvider.MIME_TYPE)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+            )
+            return
+        } catch (failure: ActivityNotFoundException) {
+            context.getString(R.string.msg_log_no_viewer)
+        } catch (failure: RuntimeException) {
+            context.getString(R.string.msg_log_open_failed, failure.describe())
         }
+        scope.launch { showMessage(error) }
     }
 
     fun adjustDensity(delta: Int) {
@@ -841,5 +819,4 @@ internal class TekitUiState(
 }
 
 /** The manifest authority of the provider that shares `/sdcard/tekit/logs`. */
-private const val LOG_FILE_AUTHORITY = "app.tekit.logs"
 private const val MDM_ADMIN_LOGIN_ACTIVITY = Endpoints.MDM_ADMIN_PACKAGE + "/.ui.LoginActivity"

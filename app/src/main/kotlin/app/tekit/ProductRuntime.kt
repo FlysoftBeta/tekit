@@ -10,12 +10,15 @@ import android.os.UserManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import app.tekit.bridge.IDaemonService
+import app.tekit.logs.LogBuffer
 import app.tekit.logs.LogCollector
+import app.tekit.logs.LogDocument
+import app.tekit.logs.LogEvent
 import app.tekit.logs.LogFilter
-import app.tekit.logs.LogItem
-import app.tekit.logs.LogKind
-import app.tekit.logs.LogStore
-import app.tekit.logs.LogText
+import app.tekit.logs.LogLines
+import app.tekit.logs.LogSession
+import app.tekit.logs.LogView
+import app.tekit.logs.LogViewBuilder
 import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListPlan
 import app.tekit.protocol.AppListSyncResult
@@ -87,8 +90,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 class ProductRuntime(
     private val store: AppStateStore,
     private val appContext: Context,
-    private val logRoot: File,
-    private val privateLogRoot: () -> File,
+    private val logBufferFile: File,
 ) {
     data class Snapshot(
         val state: AppState,
@@ -108,12 +110,24 @@ class ProductRuntime(
     /** One recovered density; [settledAt] tells repeated recoveries of the same dpi apart. */
     data class DisplayRecovery(val density: Int, val settledAt: Long)
 
-    /** The App-owned log items and the live capture state shown by the log screen. */
+    /** The live capture state shown by the log screen. */
     data class LogsState(
-        val items: List<LogItem> = emptyList(),
+        /** Changes with the stored lines and events; zero until the log buffer is open. */
+        val revision: Long = 0,
         val collecting: Boolean = false,
         val lastError: String? = null,
     )
+
+    /** The open log buffer with everything that reads or writes it. */
+    private class Logs(
+        val buffer: LogBuffer,
+        val session: LogSession,
+        val collector: LogCollector,
+    ) {
+        val lines = LogLines(buffer)
+        val viewBuilder = LogViewBuilder(buffer)
+        val viewLock = Mutex()
+    }
 
     fun interface Listener {
         fun onRuntimeChanged(snapshot: Snapshot)
@@ -204,20 +218,18 @@ class ProductRuntime(
     private val logsLock = Any()
     private var logsPreparing = false
 
-    @Volatile
-    private var logsUnlocked = false
-
     private var unlockReceiver: BroadcastReceiver? = null
-    private var logStore: LogStore? = null
-    private var logCollector: LogCollector? = null
 
-    /** Conflated wake-ups for the item list: a noisy capture must not scan the store per line. */
+    @Volatile
+    private var openLogs: Logs? = null
+
+    /** Conflated wake-ups for the log page: a noisy capture must not rebuild it per line. */
     private val logsRefresh = Channel<Unit>(Channel.CONFLATED)
 
     init {
         scope.launch {
             for (ignored in logsRefresh) {
-                refreshLogsNow()
+                publishLogs()
                 delay(LOGS_REFRESH_INTERVAL_MS)
             }
         }
@@ -239,7 +251,7 @@ class ProductRuntime(
     /** The published [Snapshot] as a flow; Compose collects this and the listener API stays as is. */
     val snapshotFlow: StateFlow<Snapshot> = mutableSnapshot.asStateFlow()
 
-    /** The App-owned log items and capture state; the log screen collects this. */
+    /** The capture state; the log screen collects this. */
     val logs: StateFlow<LogsState> = mutableLogs.asStateFlow()
 
     /** True after [start] loaded the persisted state and published the VPN config. */
@@ -730,107 +742,61 @@ class ProductRuntime(
         VpnController.reload(appContext)
     }
 
-    /**
-     * Republish the item list and the collecting flag; no-op until the log storage is open.
-     *
-     * The wake-up is conflated and processed at most once per [LOGS_REFRESH_INTERVAL_MS], so a
-     * burst of triggers cannot launch one store listing per line.
-     */
-    fun refreshLogs() {
-        if (!logsUnlocked) return
-        logsRefresh.trySend(Unit)
+    private fun publishLogs() {
+        val logs = openLogs ?: return
+        mutableLogs.update {
+            it.copy(revision = it.revision + 1, collecting = logs.collector.isCollecting)
+        }
     }
 
-    /** Saves one item now with the collector's lookback; throws while capture is not running. */
-    suspend fun captureLogNow() {
-        requireLogCollector().captureNow()
-        refreshLogsNow()
+    /** Records an event now; throws while capture is not running. */
+    fun captureLogNow() {
+        requireLogs().collector.captureNow()
         mutableLogs.update { it.copy(lastError = null) }
     }
 
-    suspend fun deleteLog(id: String) {
-        try {
-            requireLogStore().delete(id)
-        } finally {
-            refreshLogsNow()
-        }
+    /** Drops every stored line and event. */
+    fun clearLogs() {
+        requireLogs().session.clear()
+        publishLogs()
     }
 
-    /** Deletes every closed item; open windows are kept so the collector can finish them. */
-    suspend fun clearLogs() {
-        try {
-            logStore?.clear(logCollector?.openIds().orEmpty())
-        } finally {
-            refreshLogsNow()
-        }
-    }
-
-    /** The lines of an item file that match [filter], read on the IO dispatcher. */
-    suspend fun readLog(
-        item: LogItem,
-        kind: LogKind,
-        filter: LogFilter,
-    ): LogText =
+    /** The stored lines under [filter] with the events on them, built on the IO dispatcher. */
+    suspend fun logView(filter: LogFilter): LogView =
         withContext(Dispatchers.IO) {
-            requireLogStore().readLines(
-                id = item.id,
-                kind = kind,
-                maxLines = LOG_VIEW_MAX_LINES,
-                filter = filter,
-                triggerLine = item.triggerLine.takeIf { kind == LogKind.LOGCAT },
-            )
-        }
-
-    /** The item file itself, for another app to open. */
-    fun logFile(
-        id: String,
-        kind: LogKind,
-    ): File = requireLogStore().file(id, kind)
-
-    /** Whether the item's [label] or log text contains every one of [terms]. */
-    suspend fun logContains(
-        id: String,
-        label: String,
-        terms: List<String>,
-    ): Boolean =
-        withContext(Dispatchers.IO) {
-            requireLogStore().contains(id, label, terms) { ensureActive() }
-        }
-
-    private suspend fun refreshLogsNow() {
-        if (!logsUnlocked) return
-        val items =
-            try {
-                withContext(Dispatchers.IO) { requireLogStore().list() }
-            } catch (failure: Exception) {
-                mutableLogs.update { it.copy(lastError = "读取日志条目失败：${failure.describe()}") }
-                return
+            val logs = requireLogs()
+            logs.viewLock.withLock {
+                logs.viewBuilder.build(filter, logs.session.events()) { ensureActive() }
             }
-        mutableLogs.update {
-            it.copy(items = items, collecting = logCollector?.isCollecting == true)
         }
+
+    /** Reads the text of the rows of a [LogView]. */
+    val logLines: LogLines get() = requireLogs().lines
+
+    /** The text of one event under the saved filter; null when none of its lines are left. */
+    internal fun logDocument(eventId: Long): LogDocument? {
+        val logs = openLogs ?: return null
+        val event: LogEvent = logs.session.events().firstOrNull { it.id == eventId } ?: return null
+        val view = LogViewBuilder(logs.buffer).build(state.logFilter, listOf(event), only = event)
+        val range = view.events.firstOrNull() ?: return null
+        return LogDocument(view, view.rowsBetween(range.start, range.end), LogLines(logs.buffer))
     }
 
-    /** Starts or stops capture for [config]; nothing starts before the log storage is open. */
+    /** Remembers the filter of the log page. */
+    fun setLogFilter(filter: LogFilter) {
+        persistState { it.copy(logFilter = filter) }
+    }
+
+    /** Starts or stops capture for [config]; nothing starts before the log buffer is open. */
     private fun applyLogConfig(config: LogCollectConfig) {
-        if (!logsUnlocked) return
-        if (config.enabled) {
-            requireLogCollector().start(config)
-        } else {
-            logCollector?.stop()
-        }
-        refreshLogs()
+        openLogs?.collector?.start(config)
     }
 
-    private fun requireLogStore(): LogStore =
-        logStore ?: throw IllegalStateException("日志存储尚未就绪")
-
-    private fun requireLogCollector(): LogCollector =
-        logCollector ?: throw IllegalStateException("日志收集尚未就绪")
+    private fun requireLogs(): Logs = openLogs ?: throw IllegalStateException("日志缓冲尚未就绪")
 
     /**
      * Shared storage is mounted only after the first unlock. The process is direct-boot aware, so
-     * wait for the unlock broadcast before touching [logRoot].
+     * wait for the unlock broadcast before touching [logBufferFile].
      */
     private fun waitForLogStorage() {
         val userManager = appContext.getSystemService(UserManager::class.java)
@@ -877,44 +843,37 @@ class ProductRuntime(
     /** Starts the log storage preparation once; its I/O runs on [Dispatchers.IO]. */
     private fun onLogStorageUnlocked() {
         synchronized(logsLock) {
-            if (logsUnlocked || logsPreparing) return
+            if (openLogs != null || logsPreparing) return
             logsPreparing = true
         }
         scope.launch(Dispatchers.IO) { prepareLogStorage() }
     }
 
-    /**
-     * Opens the log store off the main thread once shared storage is mounted: moves in the items of
-     * [privateLogRoot], settles items a previous process left open and
-     * expires old ones before capture starts, then publishes the ready state.
-     */
+    /** Opens the log buffer off the main thread once shared storage is mounted, then starts capture. */
     private suspend fun prepareLogStorage() {
         val mounted = withTimeoutOrNull(STORAGE_MOUNT_TIMEOUT_MS) {
             while (Environment.getExternalStorageState() != Environment.MEDIA_MOUNTED) {
                 delay(STORAGE_MOUNT_POLL_MS)
             }
         }
-        if (mounted == null) Log.w(TAG, "shared storage is not mounted; log items cannot be saved")
-        val storage = LogStore(logRoot)
-        try {
-            storage.importFrom(privateLogRoot())
+        if (mounted == null) Log.w(TAG, "shared storage is not mounted; logs cannot be saved")
+        val config = snapshot.state.config.logCollect
+        val buffer = try {
+            LogBuffer.open(logBufferFile, config.bufferMegabytes * BYTES_PER_MEGABYTE)
         } catch (failure: IOException) {
-            Log.w(TAG, "could not move the private log items: ${failure.describe()}")
+            Log.w(TAG, "could not open the log buffer: ${failure.describe()}")
+            mutableLogs.update { it.copy(lastError = "打开日志缓冲失败：${failure.describe()}") }
+            synchronized(logsLock) { logsPreparing = false }
+            return
         }
-        // A previous process may have died with a window open; settle and expire before any capture.
-        try {
-            storage.closeAbandoned()
-            storage.sweep(snapshot.state.config.logCollect.retentionDays, System.currentTimeMillis())
-        } catch (failure: IOException) {
-            Log.w(TAG, "could not settle old log items: ${failure.describe()}")
-        }
+        val session = LogSession(buffer)
         val collector = LogCollector(
-            store = storage,
+            session = session,
             daemon = daemonClient,
             scope = scope,
             listener = object : LogCollector.Listener {
                 override fun onCollectorChanged() {
-                    refreshLogs()
+                    logsRefresh.trySend(Unit)
                 }
 
                 override fun onCollectorError(message: String) {
@@ -923,12 +882,9 @@ class ProductRuntime(
             },
         )
         synchronized(logsLock) {
-            logStore = storage
-            logCollector = collector
+            openLogs = Logs(buffer, session, collector)
             logsPreparing = false
-            logsUnlocked = true
         }
-        refreshLogs()
         applyLogConfig(snapshot.state.config.logCollect)
     }
 
@@ -1124,7 +1080,7 @@ class ProductRuntime(
      */
     suspend fun teardown(): TeardownResult {
         requireDaemon()
-        logCollector?.stop()
+        openLogs?.collector?.stop()
         setTeardownMessage("正在卸载…")
         return try {
             val result = daemonCall(Methods.Teardown, TeardownRequest.params(snapshot.state))
@@ -1273,7 +1229,7 @@ class ProductRuntime(
     }
 
     private fun onDaemonChanged(daemon: IDaemonService?) {
-        if (logsUnlocked) logCollector?.onDaemonChanged(daemon != null)
+        openLogs?.collector?.onDaemonChanged(daemon != null)
         // A dead daemon can no longer own a trial; recovery settles its record on the next attach.
         if (daemon == null) displayTrialLive = false
         if (daemon != null && deliverToRestartWait(daemon)) {
@@ -1852,7 +1808,7 @@ class ProductRuntime(
         private const val HANDSHAKE_RETRY_DELAY_MS = 200L
         private const val RESTART_RPC_TIMEOUT_MS = Methods.RESTART_TIMEOUT_MS + 10_000L
         private const val RESTART_ATTACH_TIMEOUT_MS = 20_000L
-        private const val LOG_VIEW_MAX_LINES = 20_000
+        private const val BYTES_PER_MEGABYTE = 1024L * 1024
         private const val LOGS_REFRESH_INTERVAL_MS = 250L
 
         /** The unlock broadcast may precede the mount of shared storage by a few seconds. */

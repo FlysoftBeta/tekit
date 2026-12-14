@@ -30,6 +30,13 @@ class InstallerAppConfigTest {
     }
 
     @Test
+    fun versionOneLogFieldsAreIgnored() {
+        val raw = """{"logCollect":{"enabled":true,"postTriggerSeconds":30,"retentionDays":7}}"""
+
+        assertEquals(AppConfig(logCollect = LogCollectConfig(enabled = true)), decode(encodeRaw(raw)))
+    }
+
+    @Test
     fun unknownFieldIsRejected() {
         val error = assertThrows(IllegalArgumentException::class.java) {
             decode(encodeRaw("""{"usbDebugging":true,"unexpected":1}"""))
