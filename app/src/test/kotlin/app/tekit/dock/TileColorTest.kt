@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import com.materialkolor.hct.Hct
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -49,6 +50,12 @@ class TileColorTest {
                 assertTrue("$seed dark=$dark", contrast(colors.container, colors.content) >= 7f)
             }
         }
+    }
+
+    @Test
+    fun `a seed and theme reuse one palette`() {
+        assertSame(TileColor.colors(red, dark = true), TileColor.colors(red, dark = true))
+        assertSame(TileColor.colors(blue, dark = false), TileColor.colors(blue, dark = false))
     }
 
     private fun contrast(a: Color, b: Color): Float {

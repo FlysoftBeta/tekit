@@ -224,6 +224,22 @@ class DockPresenterTest {
         assertEquals(Elapsed.Days(3), Elapsed.between(now, now - 3 * 24 * 60 * minute))
     }
 
+    @Test
+    fun `a millisecond of decay does not rebuild the board`() {
+        fun boardAt(at: Long) = DockPresenter.present(
+            DockInput(
+                tasks = listOf(task(1, "com.a", at = now - 1000)),
+                history = DockHistory(packages = listOf(use("com.a", 3.0))),
+                now = at,
+                hiddenActivities = setOf("app.tekit/app.tekit.AssistantActivity"),
+                appLabel = { labels[it] ?: it },
+                installed = { true },
+            ),
+        )
+
+        assertEquals(boardAt(now), boardAt(now + 1))
+    }
+
     private fun app(packageName: String, label: String) = LauncherApp(packageName, label, icon = null, own = false)
 
     @Test

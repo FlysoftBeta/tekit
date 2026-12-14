@@ -187,9 +187,9 @@ internal object Frecency {
 }
 
 /**
- * Owns `files/dock/history.json` and the per-package card thumbnails beside it, all in
- * credential-encrypted storage: they record what the user did and show their screens, and the dock
- * reads them only after unlock. [DockController] owns the history in memory and saves each change.
+ * Owns `files/dock/history.json` in credential-encrypted storage: it records what the user did,
+ * and the dock reads it only after unlock. [DockController] owns the history in memory and saves
+ * each change. The card screens and icons live in [cacheRoot], owned by [DockCache].
  *
  * A file that cannot be decoded is moved to `files/dock/backup/history.json.corrupt-<time>` and
  * the dock starts from an empty history.
@@ -197,21 +197,19 @@ internal object Frecency {
 internal class DockHistoryStore(context: Context) {
     private val directory = context.filesDir.resolve(DIRECTORY)
     private val file = directory.resolve(FILE)
-    private val thumbnails = directory.resolve(THUMBNAIL_DIRECTORY)
 
     fun read(): DockHistory = synchronized(LOCK) { readLocked() }
 
-    fun save(history: DockHistory) = synchronized(LOCK) {
-        write(history)
-        val kept = history.packages.filter(history::offers).map { thumbnailName(it.packageName) }.toSet()
-        thumbnails.listFiles()?.filter { it.name !in kept }?.forEach { it.delete() }
-    }
+    fun save(history: DockHistory) = synchronized(LOCK) { write(history) }
 
-    /** Where the last screen of [packageName]'s most recent task is kept for its recent card. */
-    fun thumbnail(packageName: String): File = thumbnails.resolve(thumbnailName(packageName))
+    /** The cache root beside the history; [DockCache] owns its contents. */
+    val cacheRoot: File get() = directory.resolve(CACHE_DIRECTORY)
 
-    fun keepThumbnail(packageName: String, jpeg: ByteArray) = synchronized(LOCK) {
-        writeAtomically(thumbnail(packageName), jpeg)
+    /** Removes the per-package screens kept before the card cache existed. */
+    fun deleteLegacyThumbnails() {
+        val legacy = directory.resolve(LEGACY_THUMBNAIL_DIRECTORY)
+        legacy.listFiles()?.forEach { it.delete() }
+        legacy.delete()
     }
 
     private fun readLocked(): DockHistory {
@@ -261,14 +259,13 @@ internal class DockHistoryStore(context: Context) {
         }
     }
 
-    private fun thumbnailName(packageName: String) = "$packageName.jpg"
-
     private companion object {
         const val TAG = "DockHistory"
         const val DIRECTORY = "dock"
         const val FILE = "history.json"
         const val BACKUP_DIRECTORY = "backup"
-        const val THUMBNAIL_DIRECTORY = "thumbs"
+        const val CACHE_DIRECTORY = "cache"
+        const val LEGACY_THUMBNAIL_DIRECTORY = "thumbs"
         val LOCK = Any()
     }
 }

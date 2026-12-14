@@ -2,6 +2,7 @@ package app.tekit.dock
 
 import app.tekit.protocol.RecentTask
 import app.tekit.ui.LauncherApp
+import kotlin.math.round
 
 /** One card of the dock: [title] over a thumbnail, keyed for the list by [key]. */
 internal data class DockCard(
@@ -62,7 +63,9 @@ internal object DockPresenter {
     const val MAX_RECENT_CARDS = 12
 
     fun present(input: DockInput): DockBoard {
-        val scores = input.history.packages.associate { it.packageName to Frecency.score(it, input.now) }
+        val scores = input.history.packages.associate {
+            it.packageName to quantize(Frecency.score(it, input.now))
+        }
         val visible = input.tasks.filter { it.baseActivity !in input.hiddenActivities }
         val byRecency = visible
             .groupBy { it.packageName }
@@ -97,6 +100,9 @@ internal object DockPresenter {
         val others = (shown.drop(1) + recent).sortedByDescending { it.lastActiveAt }
         return DockBoard(shown.firstOrNull(), others)
     }
+
+    /** The score written into a card; four decimals keep a quiet refresh from rebuilding the board. */
+    private fun quantize(score: Double): Double = round(score * 10_000.0) / 10_000.0
 
     /** Default presentation: every task is its own card. */
     private fun presentPackage(

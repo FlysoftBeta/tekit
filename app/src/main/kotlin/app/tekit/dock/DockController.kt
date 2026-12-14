@@ -80,10 +80,11 @@ internal data class DockUiState(
 
 /**
  * The dock's state, owned by the process rather than by the dock's window: tekit stays resident,
- * so icons, their colors, labels, the app grid and thumbnails outlive each opening. Package changes
- * drop what they may have changed; a thumbnail is re-read only when the system rewrote the
- * snapshot. A refresh reads the recents list and folds the UsageStats switches since the last one
- * into [DockHistory]. All state changes happen on the main thread.
+ * so icons, their colors, labels, the app grid and thumbnails outlive each opening. Card screens,
+ * icons and their seeds also survive a process restart in [DockCache]. Package changes drop what
+ * they may have changed; a thumbnail is re-read only when the system rewrote the snapshot. A
+ * refresh reads the recents list and folds the UsageStats switches since the last one into
+ * [DockHistory]. All state changes happen on the main thread.
  */
 internal object DockController {
     private const val PACKAGE_SETTLE_MS = 500L
@@ -93,6 +94,9 @@ internal object DockController {
      * daemon answers (bounded by the client watchdog); keep the fan-out small.
      */
     private const val SNAPSHOT_READERS = 2
+
+    /** Cache decodes are bounded too; a cold dock can otherwise keep every screen in flight. */
+    private const val CACHE_READERS = 4
 
     /** A snapshot is halved until its longer side is at most this. */
     private const val THUMBNAIL_MAX_SIDE = 1200
@@ -113,12 +117,16 @@ internal object DockController {
 
     /** Credential-encrypted storage; null before unlock, when the dock shows tasks only. */
     private var store: DockHistoryStore? = null
+    private var cache: DockCache? = null
     private var history = DockHistory()
 
     /** The last recents list; closing cards re-presents it at once. */
     private var tasks: List<RecentTask> = emptyList()
     private var launcherApps: List<LauncherApp>? = null
     private val labels = ConcurrentHashMap<String, PackageLabel>()
+
+    /** `lastUpdateTime` by package; a package broadcast clears the table. */
+    private val fingerprints = ConcurrentHashMap<String, Long>()
 
     /** The snapshot file time each thumbnail was read at, by [DockCard.key]. */
     private val thumbnailTimes = mutableMapOf<String, Long>()
@@ -258,6 +266,14 @@ internal object DockController {
             return
         }
         store = opened
+        cache = DockCache(opened.cacheRoot)
+        withContext(Dispatchers.IO) {
+            try {
+                opened.deleteLegacyThumbnails()
+            } catch (failure: RuntimeException) {
+                Log.w(TAG, "could not remove the old dock thumbnails", failure)
+            }
+        }
         mutableState.update { it.copy(canPin = true) }
         // Before unlock the package manager hides the apps that are not direct-boot aware.
         reloadPackages()
@@ -285,6 +301,7 @@ internal object DockController {
             val apps = withContext(Dispatchers.IO) { loadLauncherApps(app) }
             launcherApps = apps
             labels.clear()
+            fingerprints.clear()
             mutableState.update { it.copy(icons = emptyMap()) }
             presentApps()
             if (mutableState.value.tasks is DockTasks.Ready) present()
@@ -355,38 +372,55 @@ internal object DockController {
         val board = withContext(Dispatchers.IO) { DockPresenter.present(input) }
         val keys = board.cards.map { it.key }.toSet()
         thumbnailTimes.keys.retainAll(keys)
-        mutableState.update { state ->
-            state.copy(tasks = DockTasks.Ready(board), thumbnails = state.thumbnails.filterKeys { it in keys })
+        // A quiet refresh produces an equal board; keeping the instance avoids a recomposition and
+        // leaves the tiles in the layout they were already placed in.
+        if ((mutableState.value.tasks as? DockTasks.Ready)?.board != board) {
+            mutableState.update { state ->
+                state.copy(tasks = DockTasks.Ready(board), thumbnails = state.thumbnails.filterKeys { it in keys })
+            }
         }
         loadThumbnails(board.cards)
         loadIcons(board.cards)
+        pruneCache(board.cards)
     }
 
     /**
-     * Re-reads the snapshots that changed since they were loaded, the previous task's first. The
-     * latest snapshot of a grid-launched app is kept for its recent card.
+     * Shows the cached screen first, then re-reads the snapshots that changed since they were
+     * loaded, the previous task's first. Every live screen refreshes the card cache; the latest
+     * snapshot of an offered app is mirrored for its future recent card.
      */
     private fun loadThumbnails(cards: List<DockCard>) {
+        val cache = cache
         thumbnailJob?.cancel()
         thumbnailJob = scope.launch {
             val newestTask = tasks.groupBy { it.packageName }.mapValues { (_, group) ->
                 group.maxBy { it.lastActiveAt }.taskId
             }
             val readers = Semaphore(SNAPSHOT_READERS)
+            val cacheReaders = Semaphore(CACHE_READERS)
             for (card in cards) {
                 launch {
+                    if (cache != null) {
+                        cacheReaders.withPermit { loadCachedThumbnail(cache, card) }
+                    }
                     readers.withPermit {
-                        when (val state = card.state) {
-                            is DockCardState.Task -> {
-                                val taskId = state.taskIds.first()
-                                loadSnapshot(card, taskId, keep = newestTask[card.packageName] == taskId)
-                            }
-                            DockCardState.Recent -> loadKeptScreen(card)
+                        val state = card.state
+                        if (state is DockCardState.Task) {
+                            val taskId = state.taskIds.first()
+                            loadSnapshot(card, taskId, keep = newestTask[card.packageName] == taskId)
                         }
                     }
                 }
             }
         }
+    }
+
+    /** A cached screen is shown until the live snapshot proves it stale. */
+    private suspend fun loadCachedThumbnail(cache: DockCache, card: DockCard) {
+        // The process already decoded this card; only a cold state or a rebuilt key needs the file.
+        if (mutableState.value.thumbnails.containsKey(card.key)) return
+        val cached = withContext(Dispatchers.IO) { cache.thumbnail(card.key) } ?: return
+        publishThumbnail(card, cached.time, DockThumbnail(cached.image, cached.tint))
     }
 
     /** An app without a snapshot (or with a stale one) keeps the icon placeholder. */
@@ -402,7 +436,9 @@ internal object DockController {
             return
         }
         val (time, jpeg) = read ?: return
-        if (showThumbnail(card, time, jpeg) && keep) keepThumbnail(card.packageName, jpeg)
+        val thumbnail = withContext(Dispatchers.Default) { decodeThumbnail(jpeg) } ?: return
+        if (!publishThumbnail(card, time, thumbnail)) return
+        keepThumbnail(card, time, thumbnail.image, thumbnail.tint, keep)
     }
 
     /** The snapshot and its file time, or null when that is still the [loaded] one. */
@@ -417,25 +453,16 @@ internal object DockController {
             if (time == loaded) null else time to stream.readBytes()
         }
 
-    private suspend fun loadKeptScreen(card: DockCard) {
-        val file = store?.thumbnail(card.packageName) ?: return
-        val loaded = thumbnailTimes[card.key]
-        val (time, jpeg) = withContext(Dispatchers.IO) {
-            val time = file.lastModified()
-            if (!file.isFile || time == loaded) return@withContext null
-            try {
-                time to file.readBytes()
-            } catch (failure: IOException) {
-                Log.w(TAG, "could not read $file", failure)
-                null
-            }
-        } ?: return
-        showThumbnail(card, time, jpeg)
-    }
-
-    /** False when [jpeg] does not decode, for instance while the system is still writing it. */
-    private suspend fun showThumbnail(card: DockCard, time: Long, jpeg: ByteArray): Boolean {
-        val thumbnail = withContext(Dispatchers.Default) { decodeThumbnail(jpeg) } ?: return false
+    /**
+     * Publishes a screen unless a newer one is already shown. A cache hit and the live snapshot
+     * can race; the file time decides, so an older decode never replaces the newer image.
+     */
+    private fun publishThumbnail(card: DockCard, time: Long, thumbnail: DockThumbnail): Boolean {
+        val known = thumbnailTimes[card.key]
+        if (known != null) {
+            if (time < known) return false
+            if (time == known && mutableState.value.thumbnails.containsKey(card.key)) return false
+        }
         thumbnailTimes[card.key] = time
         mutableState.update { it.copy(thumbnails = it.thumbnails + (card.key to thumbnail)) }
         return true
@@ -455,14 +482,26 @@ internal object DockController {
         return DockThumbnail(image, TileColor.thumbnailTint(image))
     }
 
-    private suspend fun keepThumbnail(packageName: String, jpeg: ByteArray) {
-        val store = store ?: return
-        if (history.packages.none { it.packageName == packageName && history.offers(it) }) return
+    /** Writes the card's screen, and the offered app's mirror for a recent card, in save order. */
+    private suspend fun keepThumbnail(
+        card: DockCard,
+        time: Long,
+        image: ImageBitmap,
+        tint: TileTint,
+        keepForRecent: Boolean,
+    ) {
+        val cache = cache ?: return
         withContext(saves) {
             try {
-                store.keepThumbnail(packageName, jpeg)
+                val bytes = cache.thumbnailBytes(image) ?: return@withContext
+                cache.keepThumbnail(card.key, bytes, time, tint)
+                if (keepForRecent && history.packages.any { it.packageName == card.packageName && history.offers(it) }) {
+                    cache.keepThumbnail(recentKey(card.packageName), bytes, time, tint)
+                }
             } catch (failure: IOException) {
-                Log.w(TAG, "could not keep the thumbnail of $packageName", failure)
+                Log.w(TAG, "could not keep the thumbnail of ${card.packageName}", failure)
+            } catch (failure: RuntimeException) {
+                Log.w(TAG, "could not keep the thumbnail of ${card.packageName}", failure)
             }
         }
     }
@@ -470,11 +509,69 @@ internal object DockController {
     private suspend fun loadIcons(cards: List<DockCard>) {
         val missing = cards.distinctBy { iconKey(it) }.filter { iconKey(it) !in mutableState.value.icons }
         if (missing.isEmpty()) return
+        val cache = cache
         val loaded = coroutineScope {
-            missing.map { card -> async(Dispatchers.Default) { icon(card)?.let { iconKey(card) to it } } }.awaitAll()
+            missing.map { card ->
+                async(Dispatchers.Default) {
+                    val key = iconKey(card)
+                    val fingerprint = fingerprintOf(card.packageName)
+                    val cached = cache?.let { withContext(Dispatchers.IO) { it.icon(key) } }
+                    if (cached != null && cached.fingerprint == fingerprint) {
+                        return@async key to TileIcon(cached.image, cached.seed)
+                    }
+                    val icon = icon(card)
+                    if (icon != null) {
+                        cache?.let { target ->
+                            withContext(Dispatchers.IO) {
+                                try {
+                                    target.keepIcon(key, icon.image, icon.seed, fingerprint)
+                                } catch (failure: IOException) {
+                                    Log.w(TAG, "could not keep the icon of ${card.packageName}", failure)
+                                } catch (failure: RuntimeException) {
+                                    Log.w(TAG, "could not keep the icon of ${card.packageName}", failure)
+                                }
+                            }
+                        }
+                        key to icon
+                    } else {
+                        cached?.let { key to TileIcon(it.image, it.seed) }
+                    }
+                }
+            }.awaitAll()
         }
         mutableState.update { it.copy(icons = it.icons + loaded.filterNotNull()) }
     }
+
+    /**
+     * The package's `lastUpdateTime`; an icon cached for the same value is still the installed one.
+     * A package broadcast clears the table, so a replaced package is read again.
+     */
+    private fun fingerprintOf(packageName: String): Long = fingerprints.getOrPut(packageName) {
+        try {
+            @Suppress("DEPRECATION")
+            val info = app.packageManager.getPackageInfo(packageName, 0)
+            info.lastUpdateTime
+        } catch (failure: PackageManager.NameNotFoundException) {
+            0L
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "could not read the package metadata of $packageName", failure)
+            0L
+        }
+    }
+
+    /** Drops cached screens and icons of cards that are no longer offered. */
+    private suspend fun pruneCache(cards: List<DockCard>) {
+        val cache = cache ?: return
+        val thumbnails = cards.mapTo(HashSet()) { it.key }
+        history.packages.filter(history::offers).mapTo(thumbnails) { recentKey(it.packageName) }
+        val icons = cards.mapTo(HashSet()) { iconKey(it) }
+        withContext(Dispatchers.IO) {
+            cache.pruneThumbnails(thumbnails)
+            cache.pruneIcons(icons)
+        }
+    }
+
+    private fun recentKey(packageName: String): String = "app-$packageName"
 
     /** A missing or broken icon is shown as the title's first letter. */
     private fun icon(card: DockCard): TileIcon? {

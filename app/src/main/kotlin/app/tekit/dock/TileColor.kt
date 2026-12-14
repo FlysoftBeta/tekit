@@ -9,6 +9,7 @@ import com.materialkolor.hct.Hct
 import com.materialkolor.palettes.TonalPalette
 import com.materialkolor.quantize.QuantizerCelebi
 import com.materialkolor.score.Score
+import java.util.concurrent.ConcurrentHashMap
 
 /** A tile's background and the color of everything drawn on it. */
 @Immutable
@@ -51,6 +52,13 @@ internal object TileColor {
 
     /** Both colors come from one palette, far enough apart in tone for any text size. */
     fun colors(seed: Int, dark: Boolean): TileColors {
+        val key = (seed.toLong() shl 1) or (if (dark) 1L else 0L)
+        val colors = palettes.getOrPut(key) { palette(seed, dark) }
+        if (palettes.size > MAX_PALETTES) palettes.clear()
+        return colors
+    }
+
+    private fun palette(seed: Int, dark: Boolean): TileColors {
         val hct = Hct.fromInt(seed)
         val palette = TonalPalette.fromHueAndChroma(hct.hue, minOf(hct.chroma, MAX_CHROMA))
         return if (dark) {
@@ -73,7 +81,9 @@ internal object TileColor {
     }
 
     const val NEUTRAL = 0xFF808080.toInt()
+    private val palettes = ConcurrentHashMap<Long, TileColors>()
     private const val SIDE = 64
     private const val MAX_COLORS = 64
     private const val MAX_CHROMA = 40.0
+    private const val MAX_PALETTES = 512
 }
