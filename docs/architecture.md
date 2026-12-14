@@ -608,7 +608,8 @@ snapshot when the window closes. Items live at `/sdcard/tekit/logs/<epochMs>-<se
 any app with the storage permission can read them. The App opens the store after the first unlock,
 once shared storage is mounted, and moves items found in the private `files/logs/items/` into it.
 The `Logs` page searches entries by title, time and log text. An entry's page filters the whole file
-by level and keywords, jumps to the trigger line and hands the file to another app through the
+by level and keywords, offers its lines for selection and copy, jumps to the trigger line and hands
+the file to another app through the
 `app.tekit.logs` `FileProvider`. Retention is at least one day, swept on a timer.
 The daemon writes bytes into the pipe and keeps no log file or configuration.
 

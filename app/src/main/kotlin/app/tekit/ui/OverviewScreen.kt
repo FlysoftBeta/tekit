@@ -1,5 +1,6 @@
 package app.tekit.ui
 
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -45,11 +46,13 @@ internal fun OverviewScreen(
             SettingsSection(stringResource(R.string.overview_last_error)) {
                 errors.forEach { message ->
                     SectionRow {
-                        Text(
-                            text = message,
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
+                        SelectionContainer {
+                            Text(
+                                text = message,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                     }
                 }
             }

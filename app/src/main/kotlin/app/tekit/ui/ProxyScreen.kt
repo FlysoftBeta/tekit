@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -89,11 +90,13 @@ private fun ProxyStatus(text: String, progress: Boolean = false, error: Boolean 
                 style = MaterialTheme.typography.bodyMedium,
             )
         } else {
-            Text(
-                text = text,
-                color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium,
-            )
+            SelectionContainer {
+                Text(
+                    text = text,
+                    color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
         }
     }
 }
@@ -132,11 +135,12 @@ private fun ReloadBanner(state: KernelReloadState, modifier: Modifier = Modifier
                     stringResource(R.string.proxy_reload_succeeded),
                     style = MaterialTheme.typography.bodySmall,
                 )
-                is KernelReloadState.Failed -> Text(
-                    text = stringResource(R.string.proxy_reload_failed, state.message),
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                is KernelReloadState.Failed -> SelectionContainer(Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.proxy_reload_failed, state.message),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 KernelReloadState.Idle -> Unit
             }
             if (state !is KernelReloadState.Running) {

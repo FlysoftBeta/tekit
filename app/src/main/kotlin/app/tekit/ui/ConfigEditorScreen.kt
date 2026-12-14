@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +19,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -32,11 +32,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,6 +62,7 @@ import app.tekit.vpn.ConfigEntry
 import app.tekit.vpn.MihomoConfigStore
 import app.tekit.vpn.ProfileStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -85,7 +89,8 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
     var treeLoading by remember { mutableStateOf(true) }
     var treeError by remember { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf<String?>(null) }
-    var text by remember { mutableStateOf("") }
+    // One state per opened file, so the selection and the undo history never cross files.
+    var editor by remember { mutableStateOf(TextFieldState()) }
     var saved by remember { mutableStateOf("") }
     var loadingFile by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
@@ -96,14 +101,15 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
     var nameRequest by remember { mutableStateOf<NameRequest?>(null) }
     var deletePath by remember { mutableStateOf<String?>(null) }
 
-    val dirty = selected != null && text != saved && !loadingFile
+    val dirty by remember {
+        derivedStateOf { selected != null && !loadingFile && !editor.text.contentEquals(saved) }
+    }
     val canSave = selected != null && !loadingFile && !saving && dirty
     val selectedEntry = remember(tree, selected) {
         selected?.let { path -> findNode(tree, path)?.entry }
     }
     val flatNodes = remember(tree, expanded) { flatten(tree, expanded) }
     val vertical = rememberScrollState()
-    val horizontal = rememberScrollState()
 
     suspend fun loadTreeNow() {
         treeLoading = true
@@ -145,7 +151,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
 
     fun save() {
         val path = selected ?: return
-        val content = text
+        val content = editor.text.toString()
         scope.launch {
             saving = true
             try {
@@ -208,7 +214,7 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
     LaunchedEffect(selected) {
         val path = selected
         if (path == null) {
-            text = ""
+            editor = TextFieldState()
             saved = ""
             validation = null
             fileError = null
@@ -217,19 +223,25 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
         loadingFile = true
         try {
             val content = withContext(Dispatchers.IO) { store.readText(path) }
-            text = content
+            editor = TextFieldState(content, TextRange.Zero)
             saved = content
             validation = null
             fileError = null
             vertical.scrollTo(0)
-            horizontal.scrollTo(0)
         } catch (failure: Exception) {
-            text = ""
+            editor = TextFieldState()
             saved = ""
             validation = null
             fileError = failure.describe()
         } finally {
             loadingFile = false
+        }
+    }
+
+    LaunchedEffect(editor) {
+        snapshotFlow { editor.text.toString() }.drop(1).collect {
+            validation = null
+            fileError = null
         }
     }
 
@@ -303,12 +315,14 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
                     }
                 }
                 treeError?.let { message ->
-                    Text(
-                        text = stringResource(R.string.config_load_failed, message),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                    )
+                    SelectionContainer {
+                        Text(
+                            text = stringResource(R.string.config_load_failed, message),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        )
+                    }
                 }
                 if (treeLoading) {
                     Row(
@@ -421,20 +435,24 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
                     }
                 }
                 fileError?.let { message ->
-                    Text(
-                        text = stringResource(R.string.config_file_error, message),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
-                    )
+                    SelectionContainer {
+                        Text(
+                            text = stringResource(R.string.config_file_error, message),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                        )
+                    }
                 }
                 validation?.let { message ->
-                    Text(
-                        text = stringResource(R.string.config_validation_failed, message),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
-                    )
+                    SelectionContainer {
+                        Text(
+                            text = stringResource(R.string.config_validation_failed, message),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                        )
+                    }
                 }
                 Box(
                     modifier = Modifier
@@ -443,29 +461,29 @@ internal fun ConfigEditorScreen(onBack: () -> Unit, modifier: Modifier = Modifie
                         .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp)
                         .clip(MaterialTheme.shapes.large)
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                        .padding(12.dp),
+                        .padding(horizontal = 12.dp),
                 ) {
                     when {
                         selected == null -> Text(
                             text = stringResource(R.string.config_pick_file),
+                            modifier = Modifier.padding(vertical = 12.dp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall,
                         )
                         loadingFile -> CircularProgressIndicator(Modifier.align(Alignment.Center))
+                        // The field owns its scrolling: it follows a dragged selection handle only
+                        // through its own scroll state. Long lines wrap, so selecting one never
+                        // pans sideways.
                         else -> BasicTextField(
-                            value = text,
-                            onValueChange = {
-                                text = it
-                                validation = null
-                                fileError = null
-                            },
+                            state = editor,
+                            scrollState = vertical,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .verticalScroll(vertical)
-                                .horizontalScroll(horizontal),
+                                .padding(vertical = 12.dp),
                             textStyle = TextStyle(
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 12.sp,
+                                fontSize = 14.sp,
+                                lineHeight = 21.sp,
                                 color = MaterialTheme.colorScheme.onSurface,
                             ),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),

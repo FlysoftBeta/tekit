@@ -19,6 +19,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -148,11 +150,13 @@ internal fun LogsScreen(
             )
             logs.lastError?.let { message ->
                 SectionRow {
-                    Text(
-                        text = message,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                    SelectionContainer {
+                        Text(
+                            text = message,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
                 }
             }
         }
@@ -492,19 +496,22 @@ private fun LogBody(
         text.lines.isEmpty() -> LogMessage(
             stringResource(if (filtered) R.string.log_filter_empty else R.string.log_empty_file),
         )
-        else -> LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = Spacing.Medium),
-            state = listState,
-        ) {
-            items(text.lines.subList(0, text.omittedAt)) { LogLineText(it, it.number == triggerLine) }
-            if (text.omitted > 0) {
-                item { Hint(stringResource(R.string.log_omitted, text.omitted)) }
-            }
-            items(text.lines.subList(text.omittedAt, text.lines.size)) {
-                LogLineText(it, it.number == triggerLine)
+        // The omission note is not log text and stays out of a copy.
+        else -> SelectionContainer {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = Spacing.Medium),
+                state = listState,
+            ) {
+                items(text.lines.subList(0, text.omittedAt)) { LogLineText(it, it.number == triggerLine) }
+                if (text.omitted > 0) {
+                    item { DisableSelection { Hint(stringResource(R.string.log_omitted, text.omitted)) } }
+                }
+                items(text.lines.subList(text.omittedAt, text.lines.size)) {
+                    LogLineText(it, it.number == triggerLine)
+                }
             }
         }
     }
@@ -543,12 +550,14 @@ private fun logLevelColor(level: LogLevel): Color {
 
 @Composable
 private fun LogMessage(text: String, color: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
-    Text(
-        text = text,
-        modifier = Modifier.padding(Spacing.Medium),
-        color = color,
-        style = MaterialTheme.typography.bodyMedium,
-    )
+    SelectionContainer {
+        Text(
+            text = text,
+            modifier = Modifier.padding(Spacing.Medium),
+            color = color,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
 }
 
 private val FilterPopoverWidth = 340.dp

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -154,10 +155,12 @@ private fun MineApps(
             )
         }
         snapshot.lastInstallMessage?.let { message ->
-            Hint(
-                text = stringResource(R.string.apps_last_install, message),
-                modifier = Modifier.padding(horizontal = Spacing.XSmall),
-            )
+            SelectionContainer {
+                Hint(
+                    text = stringResource(R.string.apps_last_install, message),
+                    modifier = Modifier.padding(horizontal = Spacing.XSmall),
+                )
+            }
         }
     }
     confirmUninstall?.let { packageName ->

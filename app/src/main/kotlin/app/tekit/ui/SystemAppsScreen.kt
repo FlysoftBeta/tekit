@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -267,16 +268,18 @@ private fun AppListOutcome(message: String, failed: Boolean) {
             MaterialTheme.colorScheme.surfaceContainerHigh
         },
     ) {
-        Text(
-            text = message,
-            modifier = Modifier.padding(horizontal = Spacing.Medium, vertical = Spacing.Small),
-            color = if (failed) {
-                MaterialTheme.colorScheme.onErrorContainer
-            } else {
-                MaterialTheme.colorScheme.onSurface
-            },
-            style = MaterialTheme.typography.bodyMedium,
-        )
+        SelectionContainer {
+            Text(
+                text = message,
+                modifier = Modifier.padding(horizontal = Spacing.Medium, vertical = Spacing.Small),
+                color = if (failed) {
+                    MaterialTheme.colorScheme.onErrorContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
     }
 }
 
