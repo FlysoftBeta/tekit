@@ -21,6 +21,8 @@ import app.tekit.ui.TekitTheme
  * in front.
  */
 class AssistantActivity : ComponentActivity() {
+    private val window = DockWindowGate()
+
     private val actions = object : DockActions {
         override fun open(card: DockCard) = DockController.open(card) { leave() }
         override fun close(card: DockCard) = DockController.close(card)
@@ -50,18 +52,26 @@ class AssistantActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        window.onResumed()
         DockController.refresh()
     }
 
+    override fun onPause() {
+        window.onPaused()
+        super.onPause()
+    }
+
     /**
-     * A second ASSIST reaches the singleTop activity instead of creating a window; the board of the
-     * previous opening must not be shown while the new one loads.
+     * A second ASSIST reaches the singleTop activity instead of creating a window. While the dock
+     * is already the visible window the board stays as it is; a window that was covered or paused
+     * must not show the previous board while it loads, so only that case starts a new opening.
      */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        DockController.beginOpening()
-        DockController.refresh()
+        if (window.resetOnNewIntent()) {
+            DockController.beginOpening()
+        }
     }
 
     /** The dock animates itself; the window leaves without the default activity transition. */
@@ -70,4 +80,25 @@ class AssistantActivity : ComponentActivity() {
         finish()
         overridePendingTransition(0, 0)
     }
+}
+
+/**
+ * Whether a new ASSIST that reaches the existing assistant activity starts a new board.
+ *
+ * The activity owns the gate: [onResumed] and [onPaused] follow the window, and [resetOnNewIntent]
+ * is asked before the board is replaced. While the window is resumed the dock is already showing
+ * the current board, so the request is ignored; on the way back it is reset.
+ */
+internal class DockWindowGate {
+    private var resumed = false
+
+    fun onResumed() {
+        resumed = true
+    }
+
+    fun onPaused() {
+        resumed = false
+    }
+
+    fun resetOnNewIntent(): Boolean = !resumed
 }
