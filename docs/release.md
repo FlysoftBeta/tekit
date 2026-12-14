@@ -56,36 +56,42 @@ The script:
 Output under `develop/release/out/`:
 
 ```text
-tekit-2.5.0-105.tar.zst
+tekit-<versionName>-<versionCode>.tar.zst
 SHA256SUMS
 volumes/
-  tekit-2.5.0-105.tar.zst.00
-  tekit-2.5.0-105.tar.zst.01
+  tekit-<versionName>-<versionCode>.tar.zst.00
+  tekit-<versionName>-<versionCode>.tar.zst.01
   SHA256SUMS
   README.txt
 ```
 
-The archive name is `tekit-<versionName>-<versionCode>.tar.zst`. The inner `SHA256SUMS` lists
-`update/tekit.apk`, `cert/iflytek.pem` and every file under `boot/`; the outer `SHA256SUMS` hashes the
-archive. The volumes are at most 90 MiB each and have their own `SHA256SUMS`; `volumes/README.txt`
+The inner `SHA256SUMS` lists `update/tekit.apk`, `cert/iflytek.pem` and every file under `boot/`; the
+outer `SHA256SUMS` hashes the archive. The volumes are at most 90 MiB each and have their own `SHA256SUMS`; `volumes/README.txt`
 records the concatenation command and the archive SHA-256.
 
 The script never uploads and never reads credentials from the environment.
 
 ## Version bump
 
-A version change is its own commit, separate from code changes:
+The version lives only in two files. A version change is its own commit, separate from code changes:
 
 - `app/build.gradle.kts`: `versionCode` and `versionName`;
 - `daemon/build.gradle.kts`: `buildConfigField("int", "VERSION_CODE", ...)` and
-  `buildConfigField("String", "VERSION_NAME", ...)`;
-- the version table in `docs/contracts.md`;
-- the current-version lines in `README.md` and `docs/architecture.md`, and the archive names in
-  `docs/bootstrap.md` and `boot/README.md`.
+  `buildConfigField("String", "VERSION_NAME", ...)`.
 
-Current values: `versionCode 105`, `versionName 2.5.0`; archive
-`tekit-2.5.0-105.tar.zst`. Build again after the bump, then commit, then push to `origin v2`
-before creating a release.
+Build again after the bump, then commit, then push to `origin v2` before creating a release.
+
+The upload commands below read the version from the App's build file:
+
+```powershell
+$gradle = Get-Content app/build.gradle.kts -Raw
+$name = [regex]::Match($gradle, 'versionName = "([^"]+)"').Groups[1].Value
+$code = [regex]::Match($gradle, 'versionCode = (\d+)').Groups[1].Value
+$tag = "tekit-$name"
+$title = "tekit $name"
+$notes = "tekit $name (versionCode $code)"
+$archive = "develop/release/out/tekit-$name-$code.tar.zst"
+```
 
 ## GitHub
 
@@ -94,14 +100,12 @@ Repository `FlysoftBeta/tekit`, target `v2`. GitHub carries the whole archive an
 
 ```powershell
 git push origin v2
-gh release create tekit-2.5.0 -R FlysoftBeta/tekit --target v2 `
-  --title "tekit 2.5.0" --notes "tekit 2.5.0 (versionCode 105)" `
-  develop/release/out/tekit-2.5.0-105.tar.zst develop/release/out/SHA256SUMS
+gh release create $tag -R FlysoftBeta/tekit --target v2 --title $title --notes $notes `
+  $archive develop/release/out/SHA256SUMS
 ```
 
-Tag format: `tekit-<versionName>`; title: `tekit <versionName>`; notes:
-`tekit <versionName> (versionCode <n>)`. Overwrite an existing release only when the user asks:
-`gh release upload tekit-2.5.0 -R FlysoftBeta/tekit --clobber <assets...>`.
+Overwrite an existing release only when the user asks:
+`gh release upload $tag -R FlysoftBeta/tekit --clobber <assets...>`.
 
 ## Gitee
 
@@ -124,7 +128,7 @@ normal release step; do not skip it and do not ask per release:
 $token = gitee auth token
 $base = "https://gitee.com/api/v5/repos/hi-flysoft/study/releases"
 foreach ($r in (curl.exe -sS "${base}?per_page=100&access_token=$token" | ConvertFrom-Json)) {
-  if ($r.tag_name -ne "tekit-2.5.0") {
+  if ($r.tag_name -ne $tag) {
     curl.exe -sS -o NUL -w "$($r.tag_name): %{http_code}`n" -X DELETE "$base/$($r.id)?access_token=$token"
   }
 }
@@ -133,9 +137,8 @@ foreach ($r in (curl.exe -sS "${base}?per_page=100&access_token=$token" | Conver
 Then create the release and upload every file in `volumes/`:
 
 ```powershell
-gitee release create -R hi-flysoft/study --tag tekit-2.5.0 --target master `
-  -n "tekit 2.5.0" -b "tekit 2.5.0 (versionCode 105)"
-$id = (gitee release view tekit-2.5.0 -R hi-flysoft/study --json=id | ConvertFrom-Json).id
+gitee release create -R hi-flysoft/study --tag $tag --target master -n $title -b $notes
+$id = (gitee release view $tag -R hi-flysoft/study --json=id | ConvertFrom-Json).id
 $token = gitee auth token
 foreach ($f in Get-ChildItem develop/release/out/volumes) {
   curl.exe -sSf --form-string "access_token=$token" -F "file=@$($f.FullName)" `
@@ -152,21 +155,8 @@ gitee api /repos/hi-flysoft/study/releases/$id/attach_files/<attachment-id> -X D
 
 ## Reassembling Gitee volumes
 
-The volume README contains these commands. From the directory that holds the volumes, in a POSIX
-shell:
-
-```sh
-cat tekit-2.5.0-105.tar.zst.?? > tekit-2.5.0-105.tar.zst
-sha256sum -c SHA256SUMS
-```
-
-In PowerShell use the byte copy, because `cat` is a text alias:
-
-```powershell
-cmd /c copy /b tekit-2.5.0-105.tar.zst.00+tekit-2.5.0-105.tar.zst.01 tekit-2.5.0-105.tar.zst
-```
-
-Verify the reassembled archive against the hash in `volumes/README.txt`.
+`volumes/README.txt` has the exact commands for a POSIX shell and for Windows, and the SHA-256 of the
+reassembled archive. In PowerShell use its byte copy, because `cat` is a text alias.
 
 ## Rules
 

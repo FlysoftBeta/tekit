@@ -62,7 +62,7 @@ against the keystore certificate, and writes under `develop/release/out/`:
 - `tekit-<versionName>-<versionCode>.tar.zst` — one composite package: `tekit/boot/` (pure-JS
   installer, rewriter, scripts and the single `config.example/`), `tekit/cert/iflytek.pem` (the
   combined PEM, also embedded in the APK for the device rewriter), `tekit/update/tekit.apk`,
-  `tekit/README.txt` and `tekit/SHA256SUMS`; current `tekit-2.5.0-105.tar.zst`;
+  `tekit/README.txt` and `tekit/SHA256SUMS`;
 - `SHA256SUMS` — SHA-256 of the archive;
 - `volumes/` — the archive split into at most 90 MiB parts for Gitee, with its own `SHA256SUMS`
   and `README.txt`.
@@ -71,8 +71,8 @@ against the keystore certificate, and writes under `develop/release/out/`:
 `boot/`. A failed install prints the failed phase, the primary error, the bootstrap helper output
 and a filtered logcat tail to stderr, and writes no files. `--skip-build` packages an existing
 release APK; the run writes the archive, its checksum file and the volumes, and never uploads.
-Current version: versionCode 105, versionName `2.5.0` (also compiled into the daemon). R8 stays off.
-Upload steps are in [docs/release.md](docs/release.md).
+The version is set in `app/build.gradle.kts` and `daemon/build.gradle.kts`. R8 stays off. Upload
+steps are in [docs/release.md](docs/release.md).
 
 ## Boot install
 

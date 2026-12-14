@@ -367,11 +367,11 @@ pushes policy and reconciles.
 [`DaemonVersion`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonVersion.kt) reports the version
 compiled into the APK the daemon was started from, not the attached App's version.
 
-| Constant | Source | Current |
-| --- | --- | --- |
-| `PROTOCOL_VERSION` | `Endpoints` | `1` |
-| App `versionCode` / `versionName` | `app/build.gradle.kts` | `105` / `2.5.0` |
-| Daemon `VERSION_CODE` / `VERSION_NAME` | `daemon/build.gradle.kts` | `105` / `2.5.0` |
+| Constant | Source |
+| --- | --- |
+| `PROTOCOL_VERSION` | `Endpoints` |
+| App `versionCode` / `versionName` | `app/build.gradle.kts` |
+| Daemon `VERSION_CODE` / `VERSION_NAME` | `daemon/build.gradle.kts` |
 
 A release bumps the two App fields and the two daemon fields together.
 [`DaemonVersionCheck`](../app/src/main/kotlin/app/tekit/DaemonVersionCheck.kt) compares

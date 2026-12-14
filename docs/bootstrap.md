@@ -274,12 +274,12 @@ before packaging.
 `node tools/release/package.js` builds one composite archive under `develop/release/out/`:
 
 ```text
-tekit-2.5.0-105.tar.zst
+tekit-<versionName>-<versionCode>.tar.zst
 SHA256SUMS
 volumes/
 ```
 
-The name follows `tekit-<versionName>-<versionCode>.tar.zst`. The archive root is `tekit/` with:
+The archive root is `tekit/` with:
 
 ```text
 tekit/
@@ -298,7 +298,7 @@ file under `boot/`. `volumes/` carries the archive split into at most 90 MiB par
 Node.js 20+, adb and a device:
 
 ```powershell
-tar -xf develop\release\out\tekit-2.5.0-105.tar.zst
+tar -xf (Get-Item develop\release\out\tekit-*.tar.zst)
 Set-Location tekit
 New-Item -ItemType Directory boot/config -Force | Out-Null
 Copy-Item boot/config.example/installer.json boot/config/installer.json
