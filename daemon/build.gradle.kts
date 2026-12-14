@@ -9,7 +9,6 @@ android {
     compileSdk = 37
     compileSdkMinor = 2
     buildToolsVersion = "37.0.0"
-    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         minSdk = 28
@@ -18,13 +17,6 @@ android {
         // versionName in app/build.gradle.kts.
         buildConfigField("int", "VERSION_CODE", "101")
         buildConfigField("String", "VERSION_NAME", "\"2.1.0\"")
-    }
-
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
     }
 
     buildFeatures {

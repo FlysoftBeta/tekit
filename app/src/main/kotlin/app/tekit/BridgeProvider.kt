@@ -112,8 +112,10 @@ class BridgeProvider : ContentProvider() {
                 putBinder(Endpoints.BRIDGE_REPLY_ACTIVITY_TASK_MANAGER, it)
             }
             putBinder(Endpoints.BRIDGE_REPLY_USAGE_STATS_MANAGER, usageStatsManagerBinder())
-            putString(Endpoints.BRIDGE_REPLY_NATIVE_LIBRARY_DIR, appInfo.nativeLibraryDir.orEmpty())
-            putString(Endpoints.BRIDGE_REPLY_PRIMARY_ABI, Build.SUPPORTED_ABIS.firstOrNull().orEmpty())
+            // A 2.1.0 daemon requires both keys to attach, and must attach to be restarted from this
+            // APK. Empty values keep it from loading a snapshot library.
+            putString(Endpoints.BRIDGE_REPLY_NATIVE_LIBRARY_DIR, "")
+            putString(Endpoints.BRIDGE_REPLY_PRIMARY_ABI, "")
             putInt(Endpoints.BRIDGE_REPLY_APP_UID, appInfo.uid)
             putString(Endpoints.BRIDGE_REPLY_PACKAGE, appContext.packageName)
             putString(Endpoints.BRIDGE_REPLY_SOURCE_DIR, sourceDir)

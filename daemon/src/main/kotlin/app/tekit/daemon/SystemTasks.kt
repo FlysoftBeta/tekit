@@ -131,42 +131,20 @@ internal class SystemTasks(private val runtime: DaemonRuntime) {
                 failure,
             )
         } ?: throw RpcException(ErrorCode.NOT_FOUND, "task $taskId has no snapshot buffer")
-        val width = intMethod(graphicBuffer, "getWidth", taskId)
-        val height = intMethod(graphicBuffer, "getHeight", taskId)
-        if (width <= 0 || height <= 0) {
-            throw RpcException(ErrorCode.NOT_FOUND, "task $taskId has an empty snapshot")
-        }
-        val session = runtime.session
-        if (session == null ||
-            !TaskSnapshots.ensureLoaded(session.sourceDir, session.nativeLibraryDir, session.primaryAbi)
-        ) {
-            throw RpcException(
-                ErrorCode.UNAVAILABLE,
-                "the snapshot native library is unavailable",
-            )
-        }
-        val pixels = TaskSnapshots.decode(graphicBuffer)
-            ?: throw RpcException(
-                ErrorCode.UNAVAILABLE,
-                "could not read the snapshot buffer of task $taskId",
-            )
-        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
-            setPixels(pixels, 0, width, 0, 0, width, height)
-        }
-    }
-
-    private fun intMethod(target: Any, name: String, taskId: Int): Int {
-        val value = try {
-            target.javaClass.getMethod(name).invoke(target)
+        val bitmap = try {
+            TaskSnapshots.toBitmap(graphicBuffer)
         } catch (failure: ReflectiveOperationException) {
+            val cause = (failure as? InvocationTargetException)?.targetException ?: failure
             throw RpcException(
                 ErrorCode.INTERNAL,
-                "could not read $name of the task $taskId snapshot: ${failure.describe()}",
-                failure,
+                "could not convert the snapshot buffer of task $taskId: ${cause.describe()}",
+                cause,
             )
         }
-        return value as? Int
-            ?: throw RpcException(ErrorCode.INTERNAL, "task $taskId snapshot returned no $name")
+        return bitmap ?: throw RpcException(
+            ErrorCode.UNAVAILABLE,
+            "could not read the snapshot buffer of task $taskId",
+        )
     }
 
     @Suppress("DEPRECATION")

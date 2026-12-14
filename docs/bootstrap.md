@@ -336,4 +336,4 @@ Results belong in uncommitted notes outside the release package.
 | `am start -W ... --es app.tekit.installer.APP_CONFIG <base64>` delivers a 64 KiB Base64 extra to `MainActivity` | First-install appConfig |
 | `app-state.json` absence at process start reliably identifies a fresh install | When the appConfig applies |
 | `logcat -b all -v threadtime`, `dmesg`, `UsageStats` foreground events, recents and `getInitialDisplayDensity` behave as used | Logs, dock, display density |
-| `getTaskSnapshot` plus the JNI `GraphicBuffer` read produce task thumbnails on the target ROM | Dock thumbnails; `/data/system_ce` is not read |
+| `getTaskSnapshot` plus the framework `GraphicBuffer` to `Bitmap` conversion produce task thumbnails on the target ROM | Dock thumbnails; `/data/system_ce` is not read |

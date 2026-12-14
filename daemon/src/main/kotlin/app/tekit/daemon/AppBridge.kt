@@ -236,8 +236,6 @@ internal class AppBridge(
             appUid = appUid,
             packageName = requiredString(reply, Endpoints.BRIDGE_REPLY_PACKAGE),
             sourceDir = requiredString(reply, Endpoints.BRIDGE_REPLY_SOURCE_DIR),
-            nativeLibraryDir = requiredString(reply, Endpoints.BRIDGE_REPLY_NATIVE_LIBRARY_DIR),
-            primaryAbi = requiredString(reply, Endpoints.BRIDGE_REPLY_PRIMARY_ABI),
             versionCode = requiredInt(reply, Endpoints.BRIDGE_REPLY_VERSION_CODE),
             versionName = requiredString(reply, Endpoints.BRIDGE_REPLY_VERSION_NAME),
             signature = requiredString(reply, Endpoints.BRIDGE_REPLY_SIGNATURE),

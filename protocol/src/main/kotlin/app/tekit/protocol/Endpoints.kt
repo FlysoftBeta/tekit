@@ -21,6 +21,7 @@ object Endpoints {
     const val BRIDGE_REPLY_WINDOW_MANAGER = "windowManager"
     const val BRIDGE_REPLY_ACTIVITY_TASK_MANAGER = "activityTaskManager"
     const val BRIDGE_REPLY_USAGE_STATS_MANAGER = "usageStatsManager"
+    /** Always empty; a 2.1.0 daemon rejects a reply without these two keys. */
     const val BRIDGE_REPLY_NATIVE_LIBRARY_DIR = "nativeLibraryDir"
     const val BRIDGE_REPLY_PRIMARY_ABI = "primaryAbi"
     const val BRIDGE_REPLY_APP_UID = "appUid"

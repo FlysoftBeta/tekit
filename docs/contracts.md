@@ -81,8 +81,8 @@ mismatch. It stores the daemon in `DaemonRegistry` and replies with:
 | `windowManager` | `IBinder` | `IWindowManager` from the App's `window` lookup |
 | `activityTaskManager` | `IBinder`? | `IActivityTaskManager` from `activity_task` on Android 10+; absent on 9 |
 | `usageStatsManager` | `IBinder` | `IUsageStatsManager` from the App's `usagestats` lookup |
-| `nativeLibraryDir` | `String` | Extracted APK native library directory, may be empty |
-| `primaryAbi` | `String` | Primary ABI used for the uncompressed APK `lib/<abi>` path |
+| `nativeLibraryDir` | `String` | Always empty; required by a 2.1.0 daemon to attach before its restart |
+| `primaryAbi` | `String` | Always empty; same purpose as `nativeLibraryDir` |
 | `appUid` | `int` | App's uid; the daemon's only caller check |
 | `packageName` | `String` | `app.tekit` |
 | `sourceDir` | `String` | Installed APK path |

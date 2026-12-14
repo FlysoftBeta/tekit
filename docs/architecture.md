@@ -601,7 +601,8 @@ Toolchain: AGP 9.5.3, Kotlin 2.5.0, Gradle 9.9.3, `compileSdk 37` (`compileSdkMi
 - R8 stays off until a signed release APK is verified on a device; `app/proguard-rules.pro` holds
   the keep rules for that pass.
 - Task thumbnails use `getTaskSnapshot` (Android 9 `activity`, 10+ the App-supplied
-  `activity_task`), then a JNI read of the returned `GraphicBuffer`; the native path is unverified on
-  a device, and a failure degrades to icon placeholders. `/data/system_ce` is not read.
+  `activity_task`), then wrap the returned `GraphicBuffer` as a hardware `Bitmap` through the hidden
+  framework factory and copy it to memory; this is unverified on the target ROM, and a failure
+  degrades to icon placeholders. `/data/system_ce` is not read.
 - There is intentionally no `MAIN`/`LAUNCHER` activity and no app icon. `MainActivity` is started
   by the bootstrap or explicitly with `am start`; the assistant entry opens the dock.
