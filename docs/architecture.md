@@ -448,6 +448,9 @@ response; this avoids the public rewriter's deliberate V7 403. Without a boot ne
 posts directly to the origin with `Proxy.NO_PROXY`. If the status probe misses but the direct answer
 is the boot rewriter's plain `403 Forbidden`, `ApiClient` retries once through the private
 passthrough with a short timeout; a failed retry reports the original 403 and the passthrough error.
+The decoder keeps only the elements whose `devModels` contains this device's `Build.MODEL`; an element
+without any model is for every device. A package left out this way is absent from the upload, so an
+existing catalogue row of it is a deletion candidate like any other absent package.
 Both paths bound the compressed/decompressed response (4 MiB / 16 MiB), normalise up to 1024 entries
 and upload one gzip payload as `mdm.appListPlan`, then re-upload the same list for
 `mdm.appListApply`. Plan is read-only and computed against the current catalogue; apply recomputes it
@@ -715,9 +718,6 @@ Toolchain: AGP 9.5.3, Kotlin 2.5.0, Gradle 9.9.3, `compileSdk 37` (`compileSdkMi
 
 - No on-device validation yet: the project has JVM unit tests only (no `androidTest`), and every Gate 0
   probe in [bootstrap.md](bootstrap.md#gate-0-unverified) is still open.
-- The V7 application list is not filtered by the device support list yet: the response schema for
-  that list is not decoded, so every normalised row is uploaded. `Build.MODEL` is sent as `devId`
-  in the request.
 - R8 stays off until a signed release APK is verified on a device; `app/proguard-rules.pro` holds
   the keep rules for that pass.
 - Task thumbnails use `getTaskSnapshot` (Android 9 `activity`, 10+ the App-supplied

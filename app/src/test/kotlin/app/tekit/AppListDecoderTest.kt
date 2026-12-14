@@ -30,7 +30,7 @@ class AppListDecoderTest {
             ]}
         """.trimIndent()
 
-        val decoded = AppListDecoder.decode(text)
+        val decoded = AppListDecoder.decode(text, MODEL)
 
         assertEquals(0, decoded.dropped)
         assertEquals(
@@ -72,7 +72,7 @@ class AppListDecoderTest {
             ]}
         """.trimIndent()
 
-        val entry = AppListDecoder.decode(text).entries.single()
+        val entry = AppListDecoder.decode(text, MODEL).entries.single()
 
         assertEquals(9007199254740993L, entry.appId)
         assertEquals("Legacy", entry.name)
@@ -99,7 +99,7 @@ class AppListDecoderTest {
             ]}
         """.trimIndent()
 
-        val decoded = AppListDecoder.decode(text)
+        val decoded = AppListDecoder.decode(text, MODEL)
 
         assertEquals(listOf("com.example.one"), decoded.entries.map { it.packageName })
         assertEquals(2, decoded.emptyPackages)
@@ -116,7 +116,7 @@ class AppListDecoderTest {
             ]}
         """.trimIndent()
 
-        val entry = AppListDecoder.decode(text).entries.single()
+        val entry = AppListDecoder.decode(text, MODEL).entries.single()
 
         assertEquals(0L, entry.appId)
         assertEquals("com.example.min", entry.name)
@@ -130,8 +130,8 @@ class AppListDecoderTest {
 
     @Test
     fun aDataObjectAndABareArrayAreAccepted() {
-        val nested = AppListDecoder.decode("""{"data":{"dataList":[$VALID_ONE]}}""")
-        val bare = AppListDecoder.decode("""[$VALID_ONE]""")
+        val nested = AppListDecoder.decode("""{"data":{"dataList":[$VALID_ONE]}}""", MODEL)
+        val bare = AppListDecoder.decode("""[$VALID_ONE]""", MODEL)
 
         assertEquals("com.example.one", nested.entries.single().packageName)
         assertEquals("com.example.one", bare.entries.single().packageName)
@@ -151,7 +151,7 @@ class AppListDecoderTest {
             append("]}")
         }
 
-        val decoded = AppListDecoder.decode(text)
+        val decoded = AppListDecoder.decode(text, MODEL)
 
         assertEquals(AppListDecoder.MAX_ENTRIES, decoded.entries.size)
         assertEquals(6, decoded.truncated)
@@ -162,10 +162,10 @@ class AppListDecoderTest {
     @Test
     fun aResponseWithoutAListIsAProtocolError() {
         val noList = assertThrows(RpcException::class.java) {
-            AppListDecoder.decode("""{"code":0,"message":"ok"}""")
+            AppListDecoder.decode("""{"code":0,"message":"ok"}""", MODEL)
         }
         val allInvalid = assertThrows(RpcException::class.java) {
-            AppListDecoder.decode("""{"list":[{"packageName":"com.example.bad"}]}""")
+            AppListDecoder.decode("""{"list":[{"packageName":"com.example.bad"}]}""", MODEL)
         }
 
         assertEquals(ErrorCode.PROTOCOL, noList.code)
@@ -173,7 +173,37 @@ class AppListDecoderTest {
         assertTrue(allInvalid.message.orEmpty().contains("没有可用条目"))
     }
 
+    @Test
+    fun onlyElementsForTheDeviceModelAreKept() {
+        fun element(name: String, models: String, versionCode: Int = 1) =
+            """{"packageName":"$name","versionCode":$versionCode,"md5":"$MD5",""" +
+                """"signature":"$SIGNATURE","devModels":$models}"""
+        val text = listOf(
+            element("com.example.array", """["OTHER","$MODEL"]"""),
+            element("com.example.separated", """"OTHER, ${MODEL.lowercase()}""""),
+            element("com.example.nested", """"[\"$MODEL\"]""""),
+            element("com.example.any", "[]"),
+            element("com.example.none", "null"),
+            element("com.example.blank", """"""""),
+            element("com.example.other", """["OTHER"]"""),
+            element("com.example.prefix", """["$MODEL-PRO"]"""),
+            element("com.example.perModel", """["OTHER"]""", versionCode = 1),
+            element("com.example.perModel", """["$MODEL"]""", versionCode = 2),
+        ).joinToString(separator = ",", prefix = """{"list":[""", postfix = "]}")
+
+        val decoded = AppListDecoder.decode(text, MODEL)
+
+        assertEquals(
+            listOf("array", "separated", "nested", "any", "none", "blank", "perModel"),
+            decoded.entries.map { it.packageName.removePrefix("com.example.") },
+        )
+        assertEquals(2, decoded.entries.last().versionCode)
+        assertEquals(3, decoded.unsupported)
+        assertEquals(3, decoded.dropped)
+    }
+
     private companion object {
+        const val MODEL = "TEST-A1"
         const val MD5 = "0123456789abcdef0123456789abcdef"
         const val MD5_UPPER = "0123456789ABCDEF0123456789ABCDEF"
         const val SIGNATURE = "abcdef0123456789abcdef0123456789"

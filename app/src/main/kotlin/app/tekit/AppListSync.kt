@@ -1,6 +1,7 @@
 package app.tekit
 
 import android.content.Context
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import app.tekit.protocol.AppListApply
@@ -71,12 +72,13 @@ internal class AppListSync(
             }
             val request = api.applicationList(login)
             val text = client.fetch(request)
-            val decoded = AppListDecoder.decode(text)
-            // TODO: drop entries the current device does not support once the OEM list schema
-            // exposes its device field.
+            val decoded = AppListDecoder.decode(text, Build.MODEL)
             Log.i(
                 TAG,
-                "OEM list: ${decoded.entries.size} entries, ${decoded.dropped} dropped",
+                "OEM list: ${decoded.entries.size} entries, ${decoded.dropped} dropped " +
+                    "(unsupported ${decoded.unsupported}, empty ${decoded.emptyPackages}, " +
+                    "duplicate ${decoded.duplicates}, invalid ${decoded.invalid}, " +
+                    "truncated ${decoded.truncated})",
             )
             val payload = appListPayload(runtime.state, decoded.entries)
             try {

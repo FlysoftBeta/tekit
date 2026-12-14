@@ -13,12 +13,13 @@ import kotlinx.serialization.json.JsonPrimitive
 /** What one OEM response yielded, with the entries it was not possible to use. */
 internal data class AppListDecodeResult(
     val entries: List<AppListEntry>,
+    val unsupported: Int = 0,
     val emptyPackages: Int = 0,
     val duplicates: Int = 0,
     val invalid: Int = 0,
     val truncated: Int = 0,
 ) {
-    val dropped: Int get() = emptyPackages + duplicates + invalid + truncated
+    val dropped: Int get() = unsupported + emptyPackages + duplicates + invalid + truncated
 }
 
 /**
@@ -29,7 +30,13 @@ internal data class AppListDecodeResult(
  * not fail the whole response. The boundary is still strict in the other direction: every returned
  * entry has a valid package name, a positive version code, a non-negative size, a finite rating and
  * the 32 character lowercase md5/signature the daemon validates. Entries that cannot satisfy that
- * are counted and dropped. More than [MAX_ENTRIES] usable entries are truncated.
+ * are counted and dropped.
+ *
+ * `devModels` lists the `Build.MODEL` values an element is for. An element for other models is
+ * dropped before the validation and the duplicate check, so one package may have an element per
+ * model. An element without any model is for every device.
+ *
+ * More than [MAX_ENTRIES] usable entries are truncated.
  */
 internal object AppListDecoder {
     const val MAX_ENTRIES = 1024
@@ -40,12 +47,14 @@ internal object AppListDecoder {
     private const val MAX_VERSION_NAME_LENGTH = 256
     private val PACKAGE_NAME = Regex("[A-Za-z0-9._]{1,$MAX_PACKAGE_NAME_LENGTH}")
     private val HEX_32 = Regex("[0-9a-f]{32}")
+    private val MODEL_SEPARATORS = charArrayOf(',', ';', '|', '，', '；', '、')
     private val LENIENT = Json {
         ignoreUnknownKeys = true
         isLenient = true
     }
 
-    fun decode(text: String): AppListDecodeResult {
+    /** [deviceModel] is the `Build.MODEL` of this device. */
+    fun decode(text: String, deviceModel: String): AppListDecodeResult {
         val root = try {
             LENIENT.parseToJsonElement(text)
         } catch (failure: IllegalArgumentException) {
@@ -58,6 +67,7 @@ internal object AppListDecoder {
         }
 
         val entries = LinkedHashMap<String, AppListEntry>()
+        var unsupported = 0
         var emptyPackages = 0
         var duplicates = 0
         var invalid = 0
@@ -66,6 +76,10 @@ internal object AppListDecoder {
             val item = element as? JsonObject
             if (item == null) {
                 invalid++
+                continue
+            }
+            if (!item.supports(deviceModel)) {
+                unsupported++
                 continue
             }
             val packageName = item.string("packageName") ?: item.string("package_name")
@@ -91,12 +105,13 @@ internal object AppListDecoder {
         if (entries.isEmpty()) {
             throw RpcException(
                 ErrorCode.PROTOCOL,
-                "OEM 应用列表中没有可用条目（空包名 $emptyPackages，重复 $duplicates，" +
+                "OEM 应用列表中没有可用条目（不支持本机型 $unsupported，空包名 $emptyPackages，重复 $duplicates，" +
                     "无效 $invalid，超出上限 $truncated）",
             )
         }
         return AppListDecodeResult(
             entries = entries.values.toList(),
+            unsupported = unsupported,
             emptyPackages = emptyPackages,
             duplicates = duplicates,
             invalid = invalid,
@@ -116,6 +131,32 @@ internal object AppListDecoder {
                 ?: (this["data"] as? JsonArray)
         }
         else -> null
+    }
+
+    private fun JsonObject.supports(deviceModel: String): Boolean {
+        val models = models(this["devModels"])
+        return models.isEmpty() || models.any { it.equals(deviceModel.trim(), ignoreCase = true) }
+    }
+
+    /** The model names of an array, of a JSON array in a string, or of a separated string. */
+    private fun models(value: JsonElement?): List<String> = when (value) {
+        null, JsonNull -> emptyList()
+        is JsonArray -> value.flatMap(::models)
+        is JsonPrimitive -> {
+            val text = value.content.trim()
+            val nested = if (text.startsWith("[")) {
+                try {
+                    LENIENT.parseToJsonElement(text) as? JsonArray
+                } catch (failure: IllegalArgumentException) {
+                    null
+                }
+            } else {
+                null
+            }
+            nested?.let(::models)
+                ?: text.split(*MODEL_SEPARATORS).map(String::trim).filter { it.isNotEmpty() && it != "null" }
+        }
+        is JsonObject -> emptyList()
     }
 
     /** One element to a strict row, or null when a required fact is missing or out of bounds. */
