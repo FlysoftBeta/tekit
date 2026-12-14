@@ -1,5 +1,6 @@
 package app.tekit
 
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -16,6 +17,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * tekit is direct-boot aware, so a component can run while credential-encrypted storage is still
  * unavailable. Background bring-up (the VPN and the daemon activation) waits for
  * `ACTION_USER_UNLOCKED` once and then runs the deferred work.
+ *
+ * That storage is unlocked before the lock screen is gone, and at boot without any user action when
+ * the device has no credential. Work that drives the screen checks [isScreenUnlocked] instead.
  */
 internal object UnlockState {
     private const val TAG = "UnlockState"
@@ -23,6 +27,11 @@ internal object UnlockState {
     /** Whether the user unlocked the device and credential-encrypted storage is available. */
     fun isUserUnlocked(context: Context): Boolean =
         context.getSystemService(UserManager::class.java)?.isUserUnlocked == true
+
+    /** Whether [isUserUnlocked] holds and the lock screen, secure or not, is dismissed. */
+    fun isScreenUnlocked(context: Context): Boolean =
+        isUserUnlocked(context) &&
+            context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
 
     /**
      * Runs [action] now when the user is already unlocked, otherwise once on

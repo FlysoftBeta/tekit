@@ -4,8 +4,10 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -16,6 +18,7 @@ import android.util.Log
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import androidx.core.content.ContextCompat
 import app.tekit.activation.AccessibilityNode
 import app.tekit.activation.EngineerModeAutomator
 import app.tekit.activation.Step
@@ -68,6 +71,26 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
         }
     }
 
+    private val userPresent = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_USER_PRESENT) {
+                ActivationController.onUserPresent()
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        // SystemUI sends this broadcast, and before Android 13 a not-exported receiver only hears
+        // the system UID and tekit itself. The action is protected, so no other app can send it.
+        ContextCompat.registerReceiver(
+            this,
+            userPresent,
+            IntentFilter(Intent.ACTION_USER_PRESENT),
+            ContextCompat.RECEIVER_EXPORTED,
+        )
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -93,6 +116,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
             finishActivation("无障碍服务已断开")
         }
         main.removeCallbacks(waitForExit)
+        unregisterReceiver(userPresent)
         preparationScope.cancel()
         removeOverlay()
         instance = null
@@ -104,7 +128,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
         if (running || finishing || DaemonRegistry.isConnected()) {
             return
         }
-        if (!UnlockState.isUserUnlocked(this)) {
+        if (!UnlockState.isScreenUnlocked(this)) {
             ActivationController.finished(MSG_LOCKED)
             return
         }

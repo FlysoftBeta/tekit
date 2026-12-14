@@ -125,7 +125,10 @@ view.post { service.startActivity(intent) }                  // 首帧之后再�
 撤掉遮罩（best effort）。连点 10 次仍是立即逃生，不等待。
 
 解锁前不启动激活：脚本写到 `/sdcard/tekit/daemon.sh`，direct-boot 的 App 在首次解锁前写不了这个
-路径。`ActivationController` 的交互路径直接拒绝并提示，后台路径等 `ACTION_USER_UNLOCKED`。
+路径；脚本还要操作屏幕，所以锁屏也必须已划开。`isUserUnlocked` 只说明凭据存储可用：没有锁屏密码的
+设备开机后、锁屏还在时它就是 `true`，要再查 `KeyguardManager.isKeyguardLocked`。
+`ActivationController` 的交互路径直接拒绝并提示，自动路径等 `ACTION_USER_PRESENT`。这个广播由 SystemUI 发出，
+Android 13 以前用 `RECEIVER_NOT_EXPORTED` 注册会收不到，要用 `RECEIVER_EXPORTED`（它是受保护广播，其他应用发不了）。
 
 ## 6.3 完成信号
 

@@ -71,6 +71,8 @@ function createFakeAdb(options = {}) {
         deviceOutput: options.deviceOutput ??
             'List of devices attached\nSER1\tdevice product:foo model:Pixel\n',
         logcat: options.logcat ?? LOGCAT,
+        /** Lock screen state per read; the last one repeats. */
+        keyguard: [...(options.keyguard ?? [false])],
     };
     const calls = { devices: [], shell: [], push: [], exec: [], serials: [] };
 
@@ -98,6 +100,10 @@ function createFakeAdb(options = {}) {
             }
             if (command === 'dumpsys user') {
                 return ok({ stdout: 'UserInfo{0:Owner} state=RUNNING_UNLOCKED\n' });
+            }
+            if (command === 'dumpsys window policy') {
+                const showing = state.keyguard.length > 1 ? state.keyguard.shift() : state.keyguard[0];
+                return ok({ stdout: `      KeyguardStateMonitor\n        mIsShowing=${showing}\n` });
             }
             if (command === 'pidof tekit-daemon') {
                 return state.daemon === 'running'
@@ -406,4 +412,47 @@ test('refuses more than one online device without a serial', async (t) => {
         runInstaller({ config, adb, log: () => {} }),
         /more than one online adb device/,
     );
+});
+
+test('waits until the lock screen of an unlocked user is dismissed', async (t) => {
+    const { apk } = fixture(t);
+    const adb = createFakeAdb({ keyguard: [true, true, false] });
+    const lines = [];
+    const run = await runInstaller({
+        config: { apk, timeouts: TIMEOUTS },
+        adb,
+        pollIntervalMs: 1,
+        log: (line) => lines.push(line),
+    });
+
+    assert.deepEqual(run.phases.map((phase) => phase.status), PHASE_NAMES.map(() => 'passed'));
+    assert.equal(lines.filter((line) => line.includes('dismiss the lock screen')).length, 1);
+});
+
+test('a lock screen that stays fails the unlock phase before anything is pushed', async (t) => {
+    const { apk } = fixture(t);
+    const adb = createFakeAdb({ keyguard: [true] });
+    const error = await failWith({
+        config: { apk, timeouts: TIMEOUTS },
+        adb,
+        pollIntervalMs: 50,
+        log: () => {},
+    });
+
+    assert.match(error.message, /the lock screen is showing/);
+    assert.equal(adb.calls.push.length, 0);
+});
+
+test('a device that locks again during the push is not driven', async (t) => {
+    const { apk } = fixture(t);
+    const adb = createFakeAdb({ keyguard: [false, true] });
+    const error = await failWith({
+        config: { apk, timeouts: TIMEOUTS },
+        adb,
+        pollIntervalMs: 50,
+        log: () => {},
+    });
+
+    assert.match(error.message, /the lock screen is showing/);
+    assert.equal(adb.calls.shell.some((call) => call.args.includes(BOOTSTRAP_CLASS)), false);
 });

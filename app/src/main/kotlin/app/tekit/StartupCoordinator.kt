@@ -29,7 +29,8 @@ import kotlinx.coroutines.launch
  * exponential backoff while the intent stays on. A missing prerequisite is logged once per reason.
  *
  * The daemon activation is a separate startup track: [ActivationController.autoStart] is requested
- * on the same unlock edge and from its accessibility service connection.
+ * on the same unlock edge and from its accessibility service connection; it also waits for the lock
+ * screen to be dismissed.
  */
 internal object StartupCoordinator {
     private const val TAG = "StartupCoordinator"

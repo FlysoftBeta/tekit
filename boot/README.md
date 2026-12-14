@@ -81,7 +81,7 @@ directory, and the first existing file wins.
 | Phase | What it does | Pass condition |
 | --- | --- | --- |
 | `device` | Reads the APK size and SHA-256, resolves adb (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, `%LOCALAPPDATA%\Android\Sdk`, `PATH`), waits for exactly one online device or the configured serial, reads model/build/SDK/ABI | APK is a file; one device selected |
-| `unlock` | Polls `adb shell dumpsys user` | `RUNNING_UNLOCKED` within `unlockSec` |
+| `unlock` | Polls `adb shell dumpsys user` and `dumpsys window policy`; checked again before the bootstrap | `RUNNING_UNLOCKED` and no lock screen (`mIsShowing`) within `unlockSec` |
 | `push` | Pushes the APK to `/data/local/tmp/tekit-install.apk`; with `appConfig`, also pushes its exact JSON text to `/data/local/tmp/tekit-installer-app-config.json` | Both pushes exit 0 |
 | `bootstrap` | Runs `app_process ... app.tekit.adb.BootstrapMain /data/local/tmp/tekit-install.apk [--app-config <path>]`; the helper submits `/system/bin/sh /sdcard/tekit/row.sh` and waits for `/sdcard/tekit/row.status` | Helper exits 0 within `bootstrapSec` |
 | `install` | `pm path app.tekit`, then `dumpsys package app.tekit` | Package path and version are readable |

@@ -42,7 +42,7 @@ object ActivationController {
     @Volatile
     private var inProgress = false
 
-    /** Set when an auto-start was requested while the accessibility service was not connected. */
+    /** Set while an auto-start waits for the accessibility service or for the lock screen to go. */
     private var autoStartPending = false
 
     fun addListener(listener: Listener) {
@@ -66,11 +66,12 @@ object ActivationController {
      * only produces a message instead of opening the system settings.
      *
      * Activation writes `/sdcard/tekit/daemon.sh`, which the direct-boot App cannot do before the
-     * first unlock; the request is refused with a message instead.
+     * first unlock, and drives the screen, which the lock screen covers. While the device is locked
+     * an interactive request is refused with a message and an automatic one waits in [autoStart].
      */
     fun activate(activity: Activity, interactive: Boolean = true) {
-        if (!UnlockState.isUserUnlocked(activity)) {
-            setMessage(MSG_LOCKED)
+        if (!UnlockState.isScreenUnlocked(activity)) {
+            if (interactive) setMessage(MSG_LOCKED) else autoStart()
             return
         }
         if (DaemonRegistry.isConnected()) {
@@ -97,8 +98,8 @@ object ActivationController {
     /**
      * Starts activation for the background startup, without an Activity.
      *
-     * A request made while the accessibility service is not connected is remembered and completed
-     * by [onServiceConnected]. The interactive path ([activate]) never uses this request flag, so
+     * A request made while the accessibility service is not connected or the device is locked is
+     * remembered and completed by [onServiceConnected] or [onUserPresent]. The interactive path ([activate]) never uses this request flag, so
      * the two entry points cannot activate twice: [begin] admits one run at a time.
      */
     fun autoStart() {
@@ -115,6 +116,14 @@ object ActivationController {
     }
 
     /**
+     * The lock screen was dismissed; completes an auto-start that was waiting for it. The keyguard
+     * state may trail the broadcast, so it is read again shortly after.
+     */
+    fun onUserPresent() {
+        USER_PRESENT_CHECKS_MS.forEach { delayMs -> main.postDelayed(::startAutoIfReady, delayMs) }
+    }
+
+    /**
      * Admits one pending auto-start when every prerequisite holds. The service is read under the
      * lock so a service that disconnected while the request waited is not driven.
      */
@@ -128,7 +137,7 @@ object ActivationController {
             }
             if (inProgress) return
             val connected = EngineerModeActivationService.current() ?: return
-            if (!UnlockState.isUserUnlocked(connected)) return
+            if (!UnlockState.isScreenUnlocked(connected)) return
             if (!begin()) return
             autoStartPending = false
             connected
@@ -179,6 +188,11 @@ object ActivationController {
             val service = EngineerModeActivationService.current()
             if (service == null) {
                 setMessage(MSG_NO_ACCESSIBILITY)
+                return@post
+            }
+            if (!UnlockState.isScreenUnlocked(service)) {
+                // Locked again while the probe ran; the next unlock completes the request.
+                synchronized(autoStartLock) { autoStartPending = true }
                 return@post
             }
             service.startActivation()
@@ -270,6 +284,7 @@ object ActivationController {
     private const val DAEMON_BOOT_ATTACH_TIMEOUT_MS = 2_000L
     private const val ATTACHING_TIMEOUT_MS = 60_000L
     private const val ATTACH_POLL_MS = 100L
+    private val USER_PRESENT_CHECKS_MS = longArrayOf(0L, 500L, 2_000L)
     private const val MSG_DAEMON_CONNECTED = "daemon 已连接"
     private const val MSG_NO_ACCESSIBILITY = "请先启用 tekit 无障碍服务"
     private const val MSG_LOCKED = "解锁后才能激活"

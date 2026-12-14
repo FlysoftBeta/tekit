@@ -195,7 +195,7 @@ registers the daemon listener, settles an interrupted update and opens log stora
 unlock. The
 [`BootReceiver`](../app/src/main/kotlin/app/tekit/BootReceiver.kt) starts the process after
 `BOOT_COMPLETED` and re-arms the idempotent startup tracks. `UnlockState` gates both background
-tracks on the first `ACTION_USER_UNLOCKED`.
+tracks on the first `ACTION_USER_UNLOCKED`; activation also needs the lock screen dismissed.
 
 [`StartupCoordinator`](../app/src/main/kotlin/app/tekit/StartupCoordinator.kt) watches the VPN every
 5 s after unlock and starts it when the user wants it, consent is held and the profile is valid; a
@@ -206,9 +206,10 @@ VPN gates.
 Daemon activation ([`ActivationController`](../app/src/main/kotlin/app/tekit/ActivationController.kt),
 [`EngineerModeActivationService`](../app/src/main/kotlin/app/tekit/EngineerModeActivationService.kt)):
 
-1. A request is admitted only after the first unlock: the script goes to shared storage, which the
-   direct-boot App cannot write before then. The background path waits for `ACTION_USER_UNLOCKED`;
-   an interactive request before the unlock is refused with a message.
+1. A request is admitted only when credential storage is unlocked and the lock screen is dismissed:
+   the script goes to shared storage, which the direct-boot App cannot write before the first
+   unlock, and the run drives the screen. An automatic request waits; the accessibility service
+   completes it on `ACTION_USER_PRESENT`. An interactive request is refused with a message.
 2. Wait up to 2 s for the daemon's own bridge attach loop, or up to 60 s once
    its attach call has begun. A running daemon attaches without any accessibility window; the App never connects to the daemon's abstract socket.
 3. With no daemon, the accessibility service covers the screen with a white overlay, opens
@@ -230,8 +231,8 @@ copies the command to the clipboard and opens the engineering-mode page, where t
 command; it needs no accessibility service. A failed write is reported and the page stays closed.
 
 The App starts activation on `MainActivity.onResume` when `autoActivation` is on, the daemon is not
-connected, the accessibility service is connected and the user has unlocked; the same request is
-made at boot and when the service connects, and both wait for the unlock.
+connected and the accessibility service is connected; the same request is made at boot and when the
+service connects. All of them wait until the lock screen is dismissed.
 
 On a first install, `MainActivity.onCreate` reads `Endpoints.EXTRA_INSTALLER_APP_CONFIG` — the
 Base64 payload the bootstrap passed with `am start` — and calls

@@ -17,7 +17,7 @@ The host side is pure JavaScript ([`boot/README.md`](../boot/README.md)); the de
 
 ## Prerequisites
 
-- A device visible to `adb devices`, USB debugging allowed, user unlocked.
+- A device visible to `adb devices`, USB debugging allowed, lock screen dismissed.
 - `com.sprd.engineermode` and `com.iflytek.mdmservice` present.
 - Node.js 20 or newer and `adb` in `PATH` on the host. The installer needs no Java toolchain;
   `JAVA_HOME` is only for building the APK and for `node tools/release/package.js`.
@@ -69,7 +69,7 @@ a fixed order:
 | Phase | What it checks | Pass condition |
 | --- | --- | --- |
 | `device` | Reads the APK size and SHA-256, resolves adb from `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `%LOCALAPPDATA%\Android\Sdk` or `PATH`, waits for exactly one online device or the configured serial, reads model/build/SDK/ABI | APK is a readable file; one device selected |
-| `unlock` | Polls `adb shell dumpsys user` | `RUNNING_UNLOCKED` within `unlockSec` |
+| `unlock` | Polls `adb shell dumpsys user` and `dumpsys window policy`; checked again before the bootstrap | `RUNNING_UNLOCKED` and no lock screen (`mIsShowing`) within `unlockSec` |
 | `push` | Pushes the APK to `/data/local/tmp/tekit-install.apk`; with `appConfig`, also the config text to `/data/local/tmp/tekit-installer-app-config.json` | Pushes exit 0 |
 | `bootstrap` | Runs the helper with a timeout; it drives the page and waits for `/sdcard/tekit/row.status` | Helper exits 0 within `bootstrapSec` |
 | `install` | `pm path app.tekit`, then `dumpsys package app.tekit` | Package path and version are readable |
@@ -224,7 +224,8 @@ shell` runs `row.sh` as uid 1000; the remaining CLI call is `am start`.
   `appSignature` and `md5` match the pushed APK and check whether `mdmstore` took the row. This is a
   release blocker, not something to hide with retries.
 - **Several devices online:** the installer refuses without `serial`; it does not guess.
-- **Locked user:** the helper and the activation need an unlocked user; the run fails at `unlock`.
+- **Locked device:** the helper and the activation drive the screen, so the user must be unlocked and
+  the lock screen dismissed; the run fails at `unlock`, or at `bootstrap` when the device locks again.
 - **Helper timeout:** the 180 s default usually means the engineering-mode UI is stuck; the CLI
   report carries the helper output and the `tekit-adb` lines from the logcat tail.
 

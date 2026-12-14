@@ -347,27 +347,51 @@ async function devicePhase(run, options) {
     );
 }
 
-async function unlockPhase(run, options) {
-    startPhase(run, 'unlock', options.log);
+/**
+ * Reads why the screen cannot be driven yet, or null when it can. A user without a credential is
+ * RUNNING_UNLOCKED right after boot while the lock screen still shows, so both are checked. A build
+ * whose window policy dump has no keyguard state is judged by the user state alone.
+ */
+function lockedReason(run) {
+    const user = run.adb.shell(['dumpsys', 'user'], QUICK_TIMEOUT_MS);
+    if (!user.ok) {
+        return `dumpsys user failed: ${describeResult(user)}`;
+    }
+    if (!user.stdout.includes('RUNNING_UNLOCKED')) {
+        return `the user is not running unlocked:\n${user.stdout.trim()}`;
+    }
+    const policy = run.adb.shell(['dumpsys', 'window', 'policy'], QUICK_TIMEOUT_MS);
+    if (!policy.ok) {
+        return `dumpsys window policy failed: ${describeResult(policy)}`;
+    }
+    return /\bmIsShowing=true\b/.test(policy.stdout) ? 'the lock screen is showing' : null;
+}
+
+async function waitForUnlock(run, options) {
     const timeoutSec = timeoutOf(run.config, 'unlockSec');
     const deadline = options.now() + timeoutSec * 1000;
-    let last = '(not read)';
-    for (;;) {
-        const result = run.adb.shell(['dumpsys', 'user'], QUICK_TIMEOUT_MS);
-        if (result.ok && result.stdout.includes('RUNNING_UNLOCKED')) {
-            endPhase(run, 'passed', 'the user is running unlocked', options.log);
+    for (let asked = false; ; asked = true) {
+        const reason = lockedReason(run);
+        if (reason === null) {
             return;
         }
-        last = result.ok ? result.stdout.trim() : describeResult(result);
         if (options.now() >= deadline) {
-            break;
+            throw new InstallerFailure(
+                `the device is still locked after ${timeoutSec}s; the bootstrap and the activation ` +
+                `drive the screen. Dismiss the lock screen and rerun.\nLast state: ${reason}`,
+            );
+        }
+        if (!asked) {
+            options.log(`waiting up to ${timeoutSec}s: unlock the device and dismiss the lock screen`);
         }
         await options.sleep(options.pollIntervalMs);
     }
-    throw new InstallerFailure(
-        `the device user is not unlocked after ${timeoutSec}s; the bootstrap and the activation ` +
-        `need an unlocked user. Unlock the device and rerun.\nLast dumpsys user:\n${last}`,
-    );
+}
+
+async function unlockPhase(run, options) {
+    startPhase(run, 'unlock', options.log);
+    await waitForUnlock(run, options);
+    endPhase(run, 'passed', 'the user is unlocked and the lock screen is dismissed', options.log);
 }
 
 function writeAppConfigFile(config) {
@@ -449,6 +473,7 @@ function bootstrapLogText(run, result) {
 
 async function bootstrapPhase(run, options) {
     startPhase(run, 'bootstrap', options.log);
+    await waitForUnlock(run, options);
     const remoteAppConfig = run.appConfigPushed ? REMOTE_APP_CONFIG : null;
     const args = bootstrapArgs(REMOTE_APK, remoteAppConfig);
     const result = run.adb.shell(args, timeoutOf(run.config, 'bootstrapSec') * 1000);
