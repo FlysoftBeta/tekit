@@ -179,12 +179,9 @@ class AppListDecoderTest {
             """{"packageName":"$name","versionCode":$versionCode,"md5":"$MD5",""" +
                 """"signature":"$SIGNATURE","devModels":$models}"""
         val text = listOf(
-            element("com.example.array", """["OTHER","$MODEL"]"""),
-            element("com.example.separated", """"OTHER, ${MODEL.lowercase()}""""),
-            element("com.example.nested", """"[\"$MODEL\"]""""),
+            element("com.example.array", """["OTHER","${MODEL.lowercase()}"]"""),
             element("com.example.any", "[]"),
             element("com.example.none", "null"),
-            element("com.example.blank", """"""""),
             element("com.example.other", """["OTHER"]"""),
             element("com.example.prefix", """["$MODEL-PRO"]"""),
             element("com.example.perModel", """["OTHER"]""", versionCode = 1),
@@ -194,7 +191,7 @@ class AppListDecoderTest {
         val decoded = AppListDecoder.decode(text, MODEL)
 
         assertEquals(
-            listOf("array", "separated", "nested", "any", "none", "blank", "perModel"),
+            listOf("array", "any", "none", "perModel"),
             decoded.entries.map { it.packageName.removePrefix("com.example.") },
         )
         assertEquals(2, decoded.entries.last().versionCode)

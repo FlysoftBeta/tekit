@@ -215,9 +215,8 @@ OEM 响应的 JSON 形状是外部输入，用宽松解码（`list`/`dataList`�
 同），但归一化后的每一行都必须是严格类型：包名合法、`versionCode > 0`、`size >= 0`、rating 是
 有限 Float、md5/signature 是 32 位小写 hex。坏条目计数后丢弃；可用条目超过 1024 截断。
 
-条目的 `devModels` 是它支持的 `Build.MODEL` 列表。App 先按本机 `Build.MODEL` 过滤（忽略大小写，整名
-匹配），再校验和去重；`devModels` 缺失或为空表示不限机型。列表接受 JSON 数组、字符串里的 JSON 数组
-和用分隔符连接的字符串。
+条目的 `devModels` 是它支持的 `Build.MODEL` 数组。App 先按本机 `Build.MODEL` 过滤（忽略大小写，整名
+匹配），再校验和去重；`devModels` 缺失或为空表示不限机型。
 
 上传到 `tekit-daemon` 的 `AppListPayload` 由 daemon 再验一遍：压缩 4 MiB / 解压 16 MiB 上界、
 `WireJson` 严格解码（未知字段拒绝）、条数 ≤ 1024、包名不重复、`keepPackages` 去空去重。任何违规

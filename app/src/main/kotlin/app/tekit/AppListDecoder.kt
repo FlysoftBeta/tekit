@@ -47,7 +47,6 @@ internal object AppListDecoder {
     private const val MAX_VERSION_NAME_LENGTH = 256
     private val PACKAGE_NAME = Regex("[A-Za-z0-9._]{1,$MAX_PACKAGE_NAME_LENGTH}")
     private val HEX_32 = Regex("[0-9a-f]{32}")
-    private val MODEL_SEPARATORS = charArrayOf(',', ';', '|', '，', '；', '、')
     private val LENIENT = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -134,29 +133,9 @@ internal object AppListDecoder {
     }
 
     private fun JsonObject.supports(deviceModel: String): Boolean {
-        val models = models(this["devModels"])
-        return models.isEmpty() || models.any { it.equals(deviceModel.trim(), ignoreCase = true) }
-    }
-
-    /** The model names of an array, of a JSON array in a string, or of a separated string. */
-    private fun models(value: JsonElement?): List<String> = when (value) {
-        null, JsonNull -> emptyList()
-        is JsonArray -> value.flatMap(::models)
-        is JsonPrimitive -> {
-            val text = value.content.trim()
-            val nested = if (text.startsWith("[")) {
-                try {
-                    LENIENT.parseToJsonElement(text) as? JsonArray
-                } catch (failure: IllegalArgumentException) {
-                    null
-                }
-            } else {
-                null
-            }
-            nested?.let(::models)
-                ?: text.split(*MODEL_SEPARATORS).map(String::trim).filter { it.isNotEmpty() && it != "null" }
-        }
-        is JsonObject -> emptyList()
+        val models = (this["devModels"] as? JsonArray).orEmpty()
+        return models.isEmpty() ||
+            models.any { (it as? JsonPrimitive)?.content.equals(deviceModel, ignoreCase = true) }
     }
 
     /** One element to a strict row, or null when a required fact is missing or out of bounds. */
