@@ -15,8 +15,8 @@ android {
         // The daemon runs from its own APK and reports this compiled identity, never the attached
         // App's version. A release must bump both fields together with the App's versionCode and
         // versionName in app/build.gradle.kts.
-        buildConfigField("int", "VERSION_CODE", "105")
-        buildConfigField("String", "VERSION_NAME", "\"2.5.0\"")
+        buildConfigField("int", "VERSION_CODE", "106")
+        buildConfigField("String", "VERSION_NAME", "\"2.5.1\"")
     }
 
     buildFeatures {
