@@ -86,6 +86,7 @@ mismatch. It stores the daemon in `DaemonRegistry` and replies with:
 | `appUid` | `int` | App's uid; the daemon's only caller check |
 | `packageName` | `String` | `app.tekit` |
 | `sourceDir` | `String` | Installed APK path |
+| `processSourceDir` | `String`? | APK path the App process was started from; differs from `sourceDir` when the process outlived a package replacement. Absent from builds up to 2.2.0 |
 | `versionCode` | `int` | App version code |
 | `versionName` | `String` | App version name |
 | `signature` | `String` | Lower-case hex MD5 of the signer DER certificate |
@@ -94,7 +95,7 @@ mismatch. It stores the daemon in `DaemonRegistry` and replies with:
 | `protocolVersion` | `int` | Same protocol version |
 | `session` | `long` | Per-App-process random id |
 
-The daemon validates every reply key; a missing key or an `appUid < 0` is `PROTOCOL`. A daemon
+The daemon validates every reply key; a missing required key or an `appUid < 0` is `PROTOCOL`. A daemon
 method call is accepted only when `Binder.getCallingUid()` equals the attached session's `appUid`.
 The App links the daemon binder to death; a dead daemon becomes `DISCONNECTED`, and a re-attach
 replaces the session.

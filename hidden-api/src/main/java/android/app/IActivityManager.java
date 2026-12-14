@@ -7,6 +7,8 @@ import android.os.IBinder;
 import android.os.IInterface;
 import android.os.RemoteException;
 
+import java.util.List;
+
 /** Compile-time subset of the device's IActivityManager ("activity"). */
 public interface IActivityManager extends IInterface {
     ContentProviderHolder getContentProviderExternal(String name, int userId, IBinder token)
@@ -19,6 +21,10 @@ public interface IActivityManager extends IInterface {
 
     void removeContentProviderExternalAsUser(String name, IBinder token, int userId)
             throws RemoteException;
+
+    List<ActivityManager.RunningAppProcessInfo> getRunningAppProcesses() throws RemoteException;
+
+    void killApplicationProcess(String processName, int uid) throws RemoteException;
 
     ParceledListSlice getRecentTasks(int maxNum, int flags, int userId) throws RemoteException;
 

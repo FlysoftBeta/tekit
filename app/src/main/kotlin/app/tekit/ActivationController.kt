@@ -114,7 +114,12 @@ object ActivationController {
     private fun startAutoIfReady() {
         val service = synchronized(autoStartLock) {
             if (!autoStartPending) return
-            if (DaemonRegistry.isConnected() || inProgress) return
+            if (DaemonRegistry.isConnected()) {
+                // The request is served; a later service reconnect must not activate again.
+                autoStartPending = false
+                return
+            }
+            if (inProgress) return
             val connected = EngineerModeActivationService.current() ?: return
             if (!UnlockState.isUserUnlocked(connected)) return
             if (!begin()) return

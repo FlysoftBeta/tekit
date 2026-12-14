@@ -20,7 +20,9 @@ import app.tekit.protocol.encodeJson
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -37,6 +39,9 @@ import kotlinx.serialization.json.JsonNull
  * class. The received descriptors are always closed on this side, after the handler and before the
  * reply.
  *
+ * The App can hold this binder before the first session is published, while this instance still takes
+ * over from another one. Such a call waits for [firstSession] instead of being refused.
+ *
  * A log stream descriptor is the exception: once validated it belongs to [LogStreams] until that
  * stream ends, so this class closes it only when the request is rejected.
  */
@@ -47,6 +52,7 @@ internal class DaemonServer(
     private val tasks: SystemTasks,
     private val logs: LogStreams,
     private val session: () -> AppSession?,
+    private val firstSession: Job,
     private val exclusive: (String) -> AutoCloseable,
 ) : IDaemonService.Stub() {
     override fun call(method: String?, paramsJson: String?, callback: IDaemonCallback?) {
@@ -228,6 +234,7 @@ internal class DaemonServer(
         files: List<ParcelFileDescriptor>,
         requiresFile: Boolean,
     ): Frame {
+        withTimeoutOrNull(FIRST_SESSION_TIMEOUT_MS) { firstSession.join() }
         val app = session()
         if (app == null || app.appUid != callerUid) {
             return Frame.Failure(
@@ -324,6 +331,9 @@ internal class DaemonServer(
 
     private companion object {
         const val TAG = "tekit-daemon-service"
+
+        /** Below the App's 30 s call deadline, so the App gets an answer instead of a timeout. */
+        const val FIRST_SESSION_TIMEOUT_MS = 20_000L
     }
 }
 

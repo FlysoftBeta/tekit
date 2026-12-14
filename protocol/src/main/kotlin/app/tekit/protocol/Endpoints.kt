@@ -27,6 +27,7 @@ object Endpoints {
     const val BRIDGE_REPLY_APP_UID = "appUid"
     const val BRIDGE_REPLY_PACKAGE = "packageName"
     const val BRIDGE_REPLY_SOURCE_DIR = "sourceDir"
+    const val BRIDGE_REPLY_PROCESS_SOURCE_DIR = "processSourceDir"
     const val BRIDGE_REPLY_VERSION_CODE = "versionCode"
     const val BRIDGE_REPLY_VERSION_NAME = "versionName"
     const val BRIDGE_REPLY_SIGNATURE = "signature"

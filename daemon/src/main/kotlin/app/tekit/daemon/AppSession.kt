@@ -12,12 +12,14 @@ import android.view.IWindowManager
  * [packageManager], [packageInstaller], [windowManager], [activityTaskManager] and
  * [usageStatsManager] are the system services the daemon may use: its vendor domain cannot look
  * them up, so the App passes the binders through the bridge reply. [appUid] is likewise the reply
- * value, not a package-name lookup.
+ * value, not a package-name lookup. [sourceDir] is the installed APK and [processSourceDir] the one the
+ * App process was started from, or null when its build does not report it.
  */
 internal data class AppSession(
     val appUid: Int,
     val packageName: String,
     val sourceDir: String,
+    val processSourceDir: String?,
     val versionCode: Int,
     val versionName: String,
     val signature: String,

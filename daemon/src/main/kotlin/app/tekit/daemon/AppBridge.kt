@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.Process
 import android.os.RemoteException
+import android.os.SystemClock
 import android.util.Log
 import android.view.IWindowManager
 import app.tekit.daemon.system.ProviderClient
@@ -65,6 +66,54 @@ internal class AppBridge(
                 return
             }
             job = scope.launch(Dispatchers.IO) { run() }
+        }
+    }
+
+    /**
+     * Pushes the daemon binder into the App once, before this instance owns the lock, and waits up
+     * to [timeoutMs] for it. The App then holds both daemons, so the running one can leave without
+     * the App ever being disconnected. The session is not published; [start] does that later.
+     *
+     * An App process that outlived the replacement of its package runs the replaced APK. It is
+     * ended once, and the next attempt starts it from the installed APK.
+     */
+    fun announce(timeoutMs: Long): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        var mayEndProcess = true
+        while (true) {
+            val answer = try {
+                val attachment = attach()
+                unlink(attachment)
+                val session = attachment.session
+                appProcessAnswer(session.processSourceDir, session.sourceDir)
+            } catch (failure: RpcException) {
+                Log.i(TAG, "could not announce to the App yet: ${failure.describe()}")
+                appProcessFailure(failure)
+            }
+            if (answer == AppProcessAnswer.CURRENT) {
+                return true
+            }
+            if (answer == AppProcessAnswer.REPLACED) {
+                if (!mayEndProcess) {
+                    Log.w(TAG, "the App process still runs a replaced APK")
+                    return true
+                }
+                mayEndProcess = false
+                endReplacedProcess()
+            }
+            if (SystemClock.elapsedRealtime() >= deadline) {
+                return false
+            }
+            SystemClock.sleep(ANNOUNCE_RETRY_MS)
+        }
+    }
+
+    private fun endReplacedProcess() {
+        try {
+            val ended = providers.endProcess(Endpoints.APP_PACKAGE)
+            Log.i(TAG, "the App process runs a replaced APK; ended: $ended")
+        } catch (failure: RpcException) {
+            Log.w(TAG, "could not end the replaced App process: ${failure.describe()}", failure)
         }
     }
 
@@ -236,6 +285,7 @@ internal class AppBridge(
             appUid = appUid,
             packageName = requiredString(reply, Endpoints.BRIDGE_REPLY_PACKAGE),
             sourceDir = requiredString(reply, Endpoints.BRIDGE_REPLY_SOURCE_DIR),
+            processSourceDir = reply.getString(Endpoints.BRIDGE_REPLY_PROCESS_SOURCE_DIR),
             versionCode = requiredInt(reply, Endpoints.BRIDGE_REPLY_VERSION_CODE),
             versionName = requiredString(reply, Endpoints.BRIDGE_REPLY_VERSION_NAME),
             signature = requiredString(reply, Endpoints.BRIDGE_REPLY_SIGNATURE),
@@ -288,5 +338,32 @@ internal class AppBridge(
     private companion object {
         const val TAG = "tekit-daemon-bridge"
         const val RETRY_MS = 1_000L
+        const val ANNOUNCE_RETRY_MS = 200L
     }
 }
+
+/** What one announce attempt tells about the App process. */
+internal enum class AppProcessAnswer {
+    /** The process runs the installed APK. */
+    CURRENT,
+
+    /** The process runs an APK that has been replaced. */
+    REPLACED,
+
+    /** No answer; the App is absent, starting or being replaced. */
+    NONE,
+}
+
+/**
+ * A process that does not report its own APK path runs a build without that reply key, which cannot
+ * be the installed build because the announcing daemon comes from the same APK.
+ */
+internal fun appProcessAnswer(processSourceDir: String?, sourceDir: String): AppProcessAnswer =
+    if (processSourceDir == sourceDir) AppProcessAnswer.CURRENT else AppProcessAnswer.REPLACED
+
+/**
+ * A running App refuses the attach with [IllegalStateException] when it cannot describe its
+ * package, for example because the APK it was started from is gone.
+ */
+internal fun appProcessFailure(failure: RpcException): AppProcessAnswer =
+    if (failure.cause is IllegalStateException) AppProcessAnswer.REPLACED else AppProcessAnswer.NONE

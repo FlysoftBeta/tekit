@@ -137,11 +137,18 @@ many seconds. Steps ([`Handoff`](../daemon/src/main/kotlin/app/tekit/daemon/Hand
 
 1. The running instance spawns `DaemonMain daemon` and waits up to 120 s. Calls that arrive
    meanwhile share the outcome.
-2. The new process finds the lock held, sends the yield request once and retries the bind for up to
-   35 s.
-3. The yield request ends the wait: the running instance sends its reply, runs its exit hooks and
+2. The new process finds the lock held, builds its runtime and pushes its binder into the App, for up
+   to 30 s. The App holds both daemons from here on, so it is never disconnected during the handoff.
+   Calls to the new daemon wait until it has published its session.
+3. An App process that outlived the package replacement runs the replaced APK. The attach reply shows
+   it (`processSourceDir` is absent or differs from `sourceDir`, or the App refuses the attach), and
+   the new process ends it once with `killApplicationProcess`; the next attach starts the App from
+   the installed APK. The system then restarts the App's services and reconnects its accessibility
+   service.
+4. The new process sends the yield request once and retries the bind for up to 35 s.
+5. The yield request ends the wait: the running instance sends its reply, runs its exit hooks and
    exits, which frees the lock.
-4. The new process binds the lock, starts serving and attaches to the App.
+6. The new process binds the lock, starts serving and attaches to the App to publish its session.
 
 If the new process dies or never asks, the running instance stays in charge and reports the failure.
 

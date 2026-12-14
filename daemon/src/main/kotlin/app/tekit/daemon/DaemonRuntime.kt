@@ -32,6 +32,7 @@ import app.tekit.protocol.describe
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -139,6 +140,9 @@ internal class DaemonRuntime {
 
     private val handoff = Handoff()
 
+    /** Completed when the first [session] is published. */
+    private val firstSession = Job()
+
     private lateinit var bootCoordinator: BootCoordinator
 
     /**
@@ -147,8 +151,10 @@ internal class DaemonRuntime {
      * the caller, which exits 1.
      */
     fun start(mode: StartMode): Boolean {
-        val acquired = takeInstance(mode) ?: return false
-        lock = acquired
+        val claim = claimInstance(mode)
+        if (claim == InstanceClaim.Leave) {
+            return false
+        }
         this.mode = mode
         cgroupDetached = CgroupDetach.detach(Endpoints.DAEMON_NICE_NAME)
         if (!cgroupDetached) {
@@ -171,7 +177,7 @@ internal class DaemonRuntime {
         }
         fileHandlers = FileHandlers()
         val logStreams = LogStreams()
-        server = DaemonServer(scope, handlers, fileHandlers, tasks, logStreams, { session }) { method ->
+        server = DaemonServer(scope, handlers, fileHandlers, tasks, logStreams, { session }, firstSession) { method ->
             lifecycle.exclusive(method, MutatingMethods.EXCLUSIVE_TIMEOUT_MS)
         }
         MdmHandlers(this).register(handlers)
@@ -192,6 +198,11 @@ internal class DaemonRuntime {
         lifecycle.onExit("App bridge") { bridge.stop() }
         lifecycle.onExit("ensure engine") { ensureEngine?.stop() }
         lifecycle.onExit("display density") { display.close() }
+        val acquired = when (claim) {
+            is InstanceClaim.Held -> claim.lock
+            else -> takeOver()
+        }
+        lock = acquired
         serveLock(acquired)
         // Serving starts before the first attach can arrive, so the App's policy push is not
         // refused as "still starting".
@@ -343,6 +354,7 @@ internal class DaemonRuntime {
         packages = packageStore
         installer = Installer(packageStore, session.packageInstaller)
         this.session = session
+        firstSession.complete()
         engine.start(scope)
         Log.i(
             TAG,
@@ -374,11 +386,10 @@ internal class DaemonRuntime {
         lock.serve()
     }
 
-    /** Binds the instance lock, or settles with the instance that holds it; null means leave. */
-    private fun takeInstance(mode: StartMode): DaemonLock? {
-        val appUid = { session?.appUid }
-        when (val acquisition = DaemonLock.acquire(appUid)) {
-            is LockAcquisition.Acquired -> return acquisition.lock
+    /** Binds the instance lock, or decides what to do about the instance that holds it. */
+    private fun claimInstance(mode: StartMode): InstanceClaim {
+        when (val acquisition = DaemonLock.acquire { session?.appUid }) {
+            is LockAcquisition.Acquired -> return InstanceClaim.Held(acquisition.lock)
             is LockAcquisition.Failed -> throw IllegalStateException(
                 "could not take the instance lock ${Endpoints.INSTANCE_LOCK_NAME}: " +
                     acquisition.cause.describe(),
@@ -391,16 +402,37 @@ internal class DaemonRuntime {
             HeldLockAction.REATTACH -> {
                 Log.i(TAG, "tekit-daemon $holder is already running; asking it to attach again")
                 DaemonLock.requestAttach()
-                null
+                InstanceClaim.Leave
             }
             HeldLockAction.TAKE_OVER -> {
                 Log.i(TAG, "taking the instance over from tekit-daemon ${holder ?: "(no version)"}")
-                DaemonLock.takeOver(TAKE_OVER_TIMEOUT_MS, appUid)
-                    ?: throw IllegalStateException(
-                        "the running tekit-daemon did not yield within ${TAKE_OVER_TIMEOUT_MS}ms",
-                    )
+                InstanceClaim.TakeOver
             }
         }
+    }
+
+    /**
+     * Connects this instance to the App first and only then asks the holder to leave, so the App
+     * has a daemon during the whole handoff. An App that cannot be reached does not block it.
+     */
+    private fun takeOver(): DaemonLock {
+        if (!bridge.announce(ANNOUNCE_TIMEOUT_MS)) {
+            Log.w(TAG, "the App did not answer within ${ANNOUNCE_TIMEOUT_MS}ms; taking over anyway")
+        }
+        return DaemonLock.takeOver(TAKE_OVER_TIMEOUT_MS) { session?.appUid }
+            ?: throw IllegalStateException(
+                "the running tekit-daemon did not yield within ${TAKE_OVER_TIMEOUT_MS}ms",
+            )
+    }
+
+    private sealed interface InstanceClaim {
+        class Held(val lock: DaemonLock) : InstanceClaim
+
+        /** Another instance holds the lock and has to hand it over. */
+        data object TakeOver : InstanceClaim
+
+        /** Another instance holds the lock and stays in charge. */
+        data object Leave : InstanceClaim
     }
 
     private companion object {
@@ -409,7 +441,10 @@ internal class DaemonRuntime {
         const val ARG_DAEMON = "daemon"
         const val REPLY_GRACE_MS = 500L
 
-        /** Covers the slow first start of `app_process` from a freshly installed APK. */
+        /** Covers an App restart and the hash of the whole APK in its first reply. */
+        const val ANNOUNCE_TIMEOUT_MS = 30_000L
+
+        /** Covers the slow first `app_process` start from a new APK and the announce to the App. */
         const val HANDOFF_TIMEOUT_MS = Methods.RESTART_TIMEOUT_MS
 
         /** Covers the holder's reply grace and its three exit hooks of at most 10 s each. */

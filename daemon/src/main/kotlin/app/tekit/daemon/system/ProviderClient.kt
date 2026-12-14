@@ -256,6 +256,20 @@ internal class ProviderClient {
             type.name == CANCELLATION_SIGNAL
     }
 
+    /**
+     * Ends the running main process of [packageName]. Only the process dies: the system restarts
+     * its services and reconnects a bound accessibility service, which a package kill or force stop
+     * would leave unbound. Returns false when no such process runs.
+     */
+    fun endProcess(packageName: String): Boolean = mapped("end $packageName") {
+        val activityManager = activityManager()
+        val process = activityManager.runningAppProcesses.orEmpty()
+            .firstOrNull { it.processName == packageName }
+            ?: return@mapped false
+        activityManager.killApplicationProcess(packageName, process.uid)
+        true
+    }
+
     private fun activityManager(): IActivityManager =
         IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the activity manager is unavailable")

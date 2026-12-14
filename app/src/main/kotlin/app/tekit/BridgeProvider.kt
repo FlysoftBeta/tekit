@@ -36,7 +36,16 @@ class BridgeProvider : ContentProvider() {
         val md5: String,
     )
 
-    override fun onCreate(): Boolean = true
+    /**
+     * The APK this process was started from. The OEM may replace the package without ending the
+     * process, and the framework then updates `applicationInfo` in place, so the path is kept here.
+     */
+    private var processSourceDir = ""
+
+    override fun onCreate(): Boolean {
+        processSourceDir = context?.applicationInfo?.sourceDir.orEmpty()
+        return true
+    }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         if (method != Endpoints.BRIDGE_METHOD_ATTACH) {
@@ -97,13 +106,13 @@ class BridgeProvider : ContentProvider() {
     private fun buildReply(): Bundle {
         val appContext = context ?: throw IllegalStateException("the bridge provider has no context")
         val appInfo = appContext.applicationInfo
-        val sourceDir = appInfo.sourceDir
+        val info = selfPackageInfo(appContext)
+        val sourceDir = info.applicationInfo?.sourceDir
             ?: throw IllegalStateException("the App has no source directory")
         val source = File(sourceDir)
         if (!source.isFile) {
             throw IllegalStateException("the App APK is missing at $sourceDir")
         }
-        val info = selfPackageInfo(appContext)
         val (packageManager, packageInstaller) = packageBinders()
         val digest = apkDigest(source, sourceDir)
         return Bundle().apply {
@@ -121,6 +130,7 @@ class BridgeProvider : ContentProvider() {
             putInt(Endpoints.BRIDGE_REPLY_APP_UID, appInfo.uid)
             putString(Endpoints.BRIDGE_REPLY_PACKAGE, appContext.packageName)
             putString(Endpoints.BRIDGE_REPLY_SOURCE_DIR, sourceDir)
+            putString(Endpoints.BRIDGE_REPLY_PROCESS_SOURCE_DIR, processSourceDir)
             putInt(
                 Endpoints.BRIDGE_REPLY_VERSION_CODE,
                 info.longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
@@ -135,8 +145,8 @@ class BridgeProvider : ContentProvider() {
     }
 
     /**
-     * The APK's size and MD5, computed once per process and source path. A self update replaces the
-     * package and kills this process, so a same-size replacement cannot go unnoticed.
+     * The APK's size and MD5, computed once per process and source path. Every install puts the
+     * package in a new directory, so a replaced APK is always hashed again.
      */
     private fun apkDigest(
         source: File,
