@@ -9,6 +9,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import app.tekit.ProductRuntime
 import app.tekit.R
+import app.tekit.state.AppConfig
 
 /** tekit itself: its services, diagnostics, updates and removal. */
 @Composable
@@ -22,6 +23,7 @@ internal fun MaintenanceScreen(
     onPickUpdate: () -> Unit,
     onRemoveCompanion: () -> Unit,
     onDeleteManagedProfile: () -> Unit,
+    onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
 ) {
     val context = LocalContext.current
     val connected = snapshot.daemonConnected
@@ -68,6 +70,13 @@ internal fun MaintenanceScreen(
                 value = {
                     ValueText(logStateLabel(context, snapshot.state.config.logCollect, logs.collecting))
                 },
+            )
+            SwitchItem(
+                title = stringResource(R.string.maintenance_ai_key_toast),
+                summary = stringResource(R.string.maintenance_ai_key_toast_summary),
+                icon = TekitIcons.Info,
+                checked = snapshot.state.config.aiKeyToast,
+                onCheckedChange = { checked -> onUpdateConfig { it.copy(aiKeyToast = checked) } },
             )
         }
     }

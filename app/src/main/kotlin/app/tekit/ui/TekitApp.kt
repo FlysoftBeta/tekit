@@ -282,6 +282,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     onPickUpdate = { filePickerTarget = FilePickerTarget.Update },
                     onRemoveCompanion = ui::removeCompanion,
                     onDeleteManagedProfile = ui::deleteManagedProfile,
+                    onUpdateConfig = ui::updateConfig,
                 )
             }
         }

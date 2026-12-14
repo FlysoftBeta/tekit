@@ -86,6 +86,11 @@ internal class DaemonRuntime {
     var cgroupDetached: Boolean = false
         private set
 
+    /** Created on the first App attach; reading stops on exit. */
+    @Volatile
+    var keys: InputKeys? = null
+        private set
+
     /** True once the daemon has asserted tekit's own main-user MDM row for the attached Companion build. */
     @Volatile
     var selfRegistered: Boolean = false
@@ -214,6 +219,8 @@ internal class DaemonRuntime {
                 "the main-user App could not resolve a connection owner: ${failure.describe()}",
             )
         }
+        val inputKeys = InputKeys()
+        keys = inputKeys
         server = DaemonServer(
             scope = scope,
             handlers = handlers,
@@ -222,6 +229,7 @@ internal class DaemonRuntime {
             logs = logStreams,
             companionTun = companionTun,
             companionOwners = companionOwners,
+            keys = inputKeys,
             session = { session },
             companionSession = { companionSession },
             firstSession = firstSession,
@@ -267,6 +275,7 @@ internal class DaemonRuntime {
         lifecycle.onExit("App bridge") { bridge.stop() }
         lifecycle.onExit("Companion App bridge") { companionBridge.stop() }
         lifecycle.onExit("Companion TUN") { companionTun.close() }
+        lifecycle.onExit("input keys") { inputKeys.stop() }
         lifecycle.onExit("ensure engine") { stopEnsureEngines(mainScope.ensureEngine) }
         lifecycle.onExit("main display density") { mainScope.display.close() }
         val acquired = when (claim) {
@@ -472,6 +481,7 @@ internal class DaemonRuntime {
         packages = null
         installer = null
         mainScope.detach()
+        keys?.stop()
     }
 
     /**

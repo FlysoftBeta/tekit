@@ -63,4 +63,11 @@ interface IDaemonService {
      */
     String resolveCompanionOwner(int protocol, String sourceIp, int sourcePort, String targetIp,
             int targetPort);
+
+    /**
+     * Reports every completed AI-key hold through [callback] until the daemon stops or the App dies.
+     * Frames carry the measured hold length; the App owns what a hold means. A device that cannot be
+     * read answers with an error frame, so the App can tell that apart from a short tap.
+     */
+    oneway void startKeyEvents(IDaemonCallback callback);
 }

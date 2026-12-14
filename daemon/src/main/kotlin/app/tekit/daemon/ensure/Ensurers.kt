@@ -124,13 +124,20 @@ internal class VpnIconEnsurer(private val settings: SettingsStore) : GuardedEnsu
     }
 }
 
-/** Keeps `Settings.Secure.assistant` on the App's component. */
+/**
+ * Keeps `Settings.Secure.assistant` on the App's component while the policy allows it.
+ *
+ * Clearing the key is how the AI-key hold blocks long-pressing Home: with no assistant set, the
+ * platform has no component to start. The write only happens when the stored value differs, so an
+ * ensure pass does not fight another writer.
+ */
 internal class AssistantEnsurer(private val settings: SettingsStore) : GuardedEnsurer() {
     override val id = "assistant"
 
     override fun ensure(policy: DevicePolicy) {
-        if (settings.secure(EnsureTargets.ASSISTANT) != EnsureTargets.ASSISTANT_COMPONENT) {
-            settings.putSecure(EnsureTargets.ASSISTANT, EnsureTargets.ASSISTANT_COMPONENT)
+        val wanted = if (policy.assistantEnabled) EnsureTargets.ASSISTANT_COMPONENT else null
+        if (settings.secure(EnsureTargets.ASSISTANT) != wanted) {
+            settings.putSecure(EnsureTargets.ASSISTANT, wanted)
         }
     }
 }

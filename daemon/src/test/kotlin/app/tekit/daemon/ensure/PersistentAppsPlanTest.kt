@@ -99,6 +99,7 @@ class PersistentAppsPlanTest {
             vpnEnabled = false,
             autoActivation = true,
             alwaysRunApps = listOf("com.example.one", Endpoints.APP_PACKAGE, Endpoints.ENGINEER_MODE_PACKAGE),
+            assistantEnabled = true,
         )
 
         assertEquals(listOf("com.example.one", Endpoints.ENGINEER_MODE_PACKAGE), persistentApps(policy))

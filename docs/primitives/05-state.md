@@ -10,7 +10,7 @@
 | ACTIVATE_VPN | AppOps `android:activate_vpn` | per-UID AppOp；`MODE_ALLOWED` / `MODE_IGNORED` / `MODE_DEFAULT` |
 | Always-on VPN | `Settings.Secure.always_on_vpn_app` / `always_on_vpn_lockdown` | 包名 / `1` 或 `0` |
 | 状态栏 VPN 图标 | `Settings.Secure.icon_blacklist` | 逗号列表；默认 `rotate,headset`；写入替换默认值 |
-| 助手 | `Settings.Secure.assistant` | 组件名 |
+| 助手 | `Settings.Secure.assistant` | 组件名；`DevicePolicy.assistantEnabled=false` 时写 `null` |
 | 应用/组件开关 | `IPackageManager.setApplicationEnabledSetting` / `setComponentEnabledSetting` | `DISABLED` / `DEFAULT` / `ENABLED` |
 | VPN 确认框 | `IPackageManager.setComponentEnabledSetting(com.android.vpndialogs/.ConfirmDialog)` | 停用组件可跳过确认框 |
 | ADB | `Settings.Global.adb_enabled` + helper 策略（[02](02-mdmservice.md)） | `1` / `0` |

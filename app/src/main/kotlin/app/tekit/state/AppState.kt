@@ -38,6 +38,10 @@ data class AppConfig(
     val autoActivation: Boolean = true,
     val findProcess: Boolean = false,
     val logCollect: LogCollectConfig = LogCollectConfig(),
+    /** The AI-key hold clears `Settings.Secure.assistant`; this is the inverse switch. */
+    val assistantEnabled: Boolean = true,
+    /** Whether holding the AI key toggles the assistant silently or also shows a toast. */
+    val aiKeyToast: Boolean = true,
 ) {
     /**
      * The policy the daemon enforces. Telemetry, local policy, process lookup and log collection
@@ -53,6 +57,7 @@ data class AppConfig(
             vpnEnabled = vpnEnabled,
             autoActivation = autoActivation,
             alwaysRunApps = alwaysRunApps,
+            assistantEnabled = assistantEnabled,
         )
 }
 

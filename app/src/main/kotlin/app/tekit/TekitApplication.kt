@@ -3,6 +3,7 @@ package app.tekit
 import android.app.Application
 import android.os.UserManager
 import android.util.Log
+import app.tekit.dock.DockController
 import app.tekit.protocol.describe
 import app.tekit.state.AppStateStore
 import app.tekit.vpn.CompanionOwnerBridgeRegistry
@@ -61,6 +62,11 @@ class TekitApplication : Application() {
         // the coordinator waits for the unlock itself, is idempotent across those entry points and
         // applies the same role gate.
         StartupCoordinator.start(this, runtime)
+        // The AI key is read by the daemon; this follows each attach so a restarted daemon resumes.
+        AiKeyToggle.start(this)
+        // The dock is process state: arming it here loads the grid, icons and history before the
+        // first opening, and child processes return above.
+        DockController.start(this, runtime)
     }
 
     /** Reads the public profile list; a failed query is null, which resolves to Primary off user 0. */

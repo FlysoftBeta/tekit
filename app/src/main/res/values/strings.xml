@@ -406,6 +406,8 @@
     <string name="apps_update_list_blocklist_hint">勾选的应用加入黑名单：它们的变更默认不勾选，排在最后。</string>
     <string name="apps_update_list_blocklist_save">保存</string>
 
+    <string name="maintenance_ai_key_toast">AI 键操作提示</string>
+    <string name="maintenance_ai_key_toast_summary">按住 AI 键 2 秒禁用，按住 60 秒恢复；开关控制是否弹出提示</string>
     <string name="maintenance_diagnostics">诊断</string>
     <string name="maintenance_update">更新</string>
     <string name="maintenance_version">当前版本</string>
@@ -443,6 +445,7 @@
     <string name="logs_clear_title">清空日志</string>
     <string name="logs_clear_text">删除缓冲中的全部日志和事件，正在记录的事件也会停止。</string>
     <string name="logs_clear_action">清空</string>
+
     <string name="log_settings_title">收集设置</string>
 
     <string name="status_title">运行状态</string>
@@ -451,6 +454,9 @@
     <string name="status_problem">需要处理</string>
     <string name="status_daemon_ok">Daemon 已连接</string>
     <string name="status_daemon_off">Daemon 未连接</string>
+    <string name="ai_key_disabled">已禁用长按 Home 唤起 tekit</string>
+    <string name="ai_key_enabled">已恢复长按 Home 唤起 tekit</string>
+    <string name="ai_key_failed">AI 键操作失败</string>
     <string name="vpn_connection">VPN 连接</string>
     <string name="permissions_repair_summary">由 daemon 重新授予以上权限</string>
 </resources>

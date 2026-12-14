@@ -15,6 +15,7 @@ class AppStateTest {
                 vpnEnabled = true,
                 autoActivation = true,
                 alwaysRunApps = emptyList(),
+                assistantEnabled = true,
             )
 
         assertEquals(expected, AppConfig().toDevicePolicy(vpnEnabled = true))
@@ -58,6 +59,7 @@ class AppStateTest {
                 vpnEnabled = false,
                 autoActivation = false,
                 alwaysRunApps = listOf("com.example.one", "com.example.two"),
+                assistantEnabled = true,
             )
 
         assertEquals(expected, config.toDevicePolicy(vpnEnabled = false))

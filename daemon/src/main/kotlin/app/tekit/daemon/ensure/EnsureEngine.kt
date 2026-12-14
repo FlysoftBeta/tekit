@@ -215,6 +215,16 @@ internal class EnsureEngine(
         const val TAG = "tekit-daemon-ensure"
         const val POLL_MS = 10_000L
 
+        val DEFAULT_POLICY = DevicePolicy(
+            usbDebugging = false,
+            allowDocumentsUi = false,
+            allowBluetooth = false,
+            vpnEnabled = false,
+            autoActivation = false,
+            alwaysRunApps = emptyList(),
+            assistantEnabled = true,
+        )
+
         val NOTHING_SET = PermissionSnapshot(
             accessibility = false,
             vpnAppOp = false,

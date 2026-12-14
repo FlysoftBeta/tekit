@@ -13,7 +13,7 @@ class ModelsTest {
         val result = runCatching {
             decodeDevicePolicy(
                 """{"usbDebugging":false,"allowDocumentsUi":false,"allowBluetooth":false,""" +
-                    """"vpnEnabled":true,"autoActivation":true,"alwaysRunApps":[],"extra":true}""",
+                    """"vpnEnabled":true,"autoActivation":true,"alwaysRunApps":[],"assistantEnabled":true,"extra":true}""",
             )
         }
 
@@ -24,12 +24,13 @@ class ModelsTest {
     fun devicePolicyCarriesVpnEnabled() {
         val policy = decodeDevicePolicy(
             """{"usbDebugging":true,"allowDocumentsUi":false,"allowBluetooth":true,""" +
-                """"vpnEnabled":false,"autoActivation":false,"alwaysRunApps":["com.example.app"]}""",
+                """"vpnEnabled":false,"autoActivation":false,"alwaysRunApps":["com.example.app"],"assistantEnabled":false}""",
         )
 
         assertTrue(policy.usbDebugging)
         assertFalse(policy.vpnEnabled)
         assertFalse(policy.autoActivation)
+        assertFalse(policy.assistantEnabled)
         assertEquals(listOf("com.example.app"), policy.alwaysRunApps)
     }
 
@@ -50,12 +51,27 @@ class ModelsTest {
         val result = runCatching {
             decodeDevicePolicy(
                 """{"usbDebugging":false,"allowDocumentsUi":false,"allowBluetooth":false,""" +
-                    """"vpnEnabled":true,"alwaysRunApps":[]}""",
+                    """"vpnEnabled":true,"alwaysRunApps":[],"assistantEnabled":true}""",
             )
         }
 
         assertTrue(
             "a missing autoActivation was accepted",
+            result.exceptionOrNull() is SerializationException,
+        )
+    }
+
+    @Test
+    fun devicePolicyRequiresAssistantEnabled() {
+        val result = runCatching {
+            decodeDevicePolicy(
+                """{"usbDebugging":false,"allowDocumentsUi":false,"allowBluetooth":false,""" +
+                    """"vpnEnabled":true,"autoActivation":true,"alwaysRunApps":[]}""",
+            )
+        }
+
+        assertTrue(
+            "a missing assistantEnabled was accepted",
             result.exceptionOrNull() is SerializationException,
         )
     }
@@ -69,6 +85,7 @@ class ModelsTest {
             vpnEnabled = true,
             autoActivation = false,
             alwaysRunApps = listOf("com.example.app"),
+            assistantEnabled = true,
         )
 
         val text = WireJson.json.encodeToString(DevicePolicy.serializer(), policy)

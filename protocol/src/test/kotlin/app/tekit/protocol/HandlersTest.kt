@@ -32,7 +32,15 @@ class HandlersTest {
         handlers.on(Methods.SystemPolicy) { throw RpcException(ErrorCode.PERMISSION_DENIED, "not allowed") }
         val params = encodeJson(
             Methods.SystemPolicy.params,
-            DevicePolicy(false, false, false, true, true, emptyList()),
+            DevicePolicy(
+                usbDebugging = false,
+                allowDocumentsUi = false,
+                allowBluetooth = false,
+                vpnEnabled = true,
+                autoActivation = true,
+                alwaysRunApps = emptyList(),
+                assistantEnabled = true,
+            ),
         )
 
         val failure = handlers.dispatch(4, "system.policy", params) as Frame.Failure

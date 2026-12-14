@@ -64,6 +64,7 @@ internal class DaemonServer(
     private val logs: LogStreams,
     private val companionTun: CompanionTun<ParcelFileDescriptor>,
     private val companionOwners: CompanionOwnerLookup,
+    private val keys: InputKeys,
     private val session: () -> AppSession?,
     private val companionSession: () -> AppSession?,
     private val firstSession: Job,
@@ -286,6 +287,28 @@ internal class DaemonServer(
         val query = companionOwnerQuery(protocol, sourceIp, sourcePort, targetIp, targetPort)
             ?: return null
         return companionOwners.lookup(query)
+    }
+
+    /**
+     * Reports completed AI-key holds through [callback] until the daemon stops. The key's input node
+     * belongs to `system`, so this process is the only one that can open it.
+     */
+    override fun startKeyEvents(callback: IDaemonCallback?) {
+        if (callback == null) {
+            Log.w(TAG, "dropping a key subscription without a callback")
+            return
+        }
+        if (session()?.appUid != Binder.getCallingUid()) {
+            reply(
+                callback,
+                Frame.Failure(
+                    0,
+                    RpcError(ErrorCode.PERMISSION_DENIED, "only the attached App may call tekit-daemon"),
+                ),
+            )
+            return
+        }
+        keys.subscribe(callback)
     }
 
     /**

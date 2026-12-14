@@ -67,6 +67,12 @@ data class DevicePolicy(
     /** The managed App's automatic activation intent, mirrored to the main user by the daemon. */
     val autoActivation: Boolean,
     val alwaysRunApps: List<String>,
+    /**
+     * Whether `Settings.Secure.assistant` stays on the App's component. Holding the AI key clears the
+     * key, and long-pressing Home starts whatever that setting names, so this is the switch the hold
+     * flips.
+     */
+    val assistantEnabled: Boolean,
 )
 
 /** One item of the one-shot VPN restore that failed. */
@@ -356,3 +362,17 @@ data class ForegroundSwitches(
 /** The result of `IDaemonService.takeCompanionTun`: [token] identifies the TUN the descriptor came from. */
 @Serializable
 data class CompanionTunTake(val token: String)
+
+/**
+ * One event of the AI-key subscription tekit-daemon runs.
+ *
+ * [armed] is the acknowledgement the daemon sends once it has the input device open; it carries no
+ * hold, and the App uses it to tell "subscribed, no press yet" from "the subscription never arrived".
+ * A hold sets [heldMs] to the press length in milliseconds. The interpretation (which ranges mean
+ * disable or enable) stays with the App, so no threshold is duplicated between the two processes.
+ */
+@Serializable
+data class InputKeyEvent(
+    val armed: Boolean = false,
+    val heldMs: Long? = null,
+)

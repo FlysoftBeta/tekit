@@ -162,6 +162,13 @@ class ProductRuntime(
     private val listeners = CopyOnWriteArraySet<Listener>()
     private val daemonListener = DaemonRegistry.Listener { daemon -> onDaemonChanged(daemon) }
     private var handshakeJob: Job? = null
+
+    /** One stale-daemon restart per attachment; cleared by the next successful handshake. */
+    private val staleRestart = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Consecutive restarts made because the daemon ignored the key; reset once it answers. */
+    private val staleRestarts = java.util.concurrent.atomic.AtomicInteger(0)
+
     private var updateSettleJob: Job? = null
     private var started = false
 
@@ -313,6 +320,8 @@ class ProductRuntime(
                 initialStateLoaded.complete(Unit)
             }
             observeVpnStops()
+            AiKeyToggle.onStaleDaemon = { requestDaemonRestart() }
+            AiKeyToggle.onArmed = { resetStaleRestarts() }
             DaemonRegistry.addListener(daemonListener)
             recoverUpdate()
             waitForLogStorage()
@@ -776,6 +785,7 @@ class ProductRuntime(
             }
         }
 
+
     /** Reads the text of the rows of a [LogView]. */
     val logLines: LogLines get() = requireLogs().lines
 
@@ -1186,6 +1196,7 @@ class ProductRuntime(
         handshakeJob?.cancel()
         handshakeJob = null
         if (daemon == null) {
+            AiKeyToggle.onDaemonGone()
             publish {
                 it.copy(
                     daemonConnected = false,
@@ -1296,12 +1307,54 @@ class ProductRuntime(
     }
 
     /**
+     * Restarts a daemon that ignores the AI-key subscription.
+     *
+     * A daemon started from an older APK does not know startKeyEvents and cannot answer it, and the
+     * version check cannot see that: an App rebuilt without a version bump reports the same code, so
+     * the two look compatible. Only one restart is attempted per daemon attachment, so a daemon that
+     * fails for another reason cannot turn this into a loop.
+     */
+    private fun requestDaemonRestart() {
+        val daemon = DaemonRegistry.daemon() ?: return
+        if (!staleRestart.compareAndSet(false, true)) return
+        scope.launch {
+            if (!isCurrent(daemon)) return@launch
+            if (staleRestarts.incrementAndGet() > MAX_STALE_RESTARTS) {
+                Log.w(TAG, "tekit-daemon still ignores the AI-key subscription; not restarting again")
+                return@launch
+            }
+            Log.w(TAG, "restarting tekit-daemon: it does not answer the AI-key subscription")
+            publish {
+                it.copy(statusText = STATUS_RESTARTING_DAEMON, lastError = null)
+            }
+            try {
+                daemonClient.call(Methods.SystemRestart, Unit)
+            } catch (failure: RpcException) {
+                Log.w(TAG, "the stale daemon could not be restarted: ${failure.describe()}")
+            }
+        }
+    }
+
+    /** Clears the one-shot stale-restart guard for the next daemon attachment. */
+    private fun resetStaleRestart() {
+        staleRestart.set(false)
+    }
+
+    /** The daemon answered the key subscription, so an earlier restart succeeded. */
+    private fun resetStaleRestarts() {
+        staleRestarts.set(0)
+    }
+
+    /**
      * Publishes the connected state for a handshake with a matching daemon build.
      *
      * A Primary session pushes the current DevicePolicy and reads the permission snapshot first,
      * under [vpnPolicyLock] so the handshake and an explicit policy write keep the user's last
      * intent. A daemon that does not implement either method stays connected. The Companion session
      * publishes only its connection state.
+     *
+     * The AI-key subscription is issued here, not on the bridge attach: the daemon publishes its App
+     * session only after `attach` returns, so a subscription sent from inside that call is refused.
      */
     private suspend fun runHandshakeSteps(daemon: IDaemonService, status: DaemonStatus) {
         if (!HandshakeSteps.pushesPolicyAndPermissions(role)) {
@@ -1316,6 +1369,8 @@ class ProductRuntime(
             }
             return
         }
+        resetStaleRestart()
+        AiKeyToggle.onDaemonReady(daemon)
         var permissions: PermissionSnapshot? = null
         var failure: String? = null
         vpnPolicyLock.withLock {
@@ -1515,8 +1570,14 @@ class ProductRuntime(
         private const val STATUS_CONNECTING = "正在连接 daemon…"
         private const val STATUS_HANDSHAKE_FAILED = "daemon 已连接（握手失败）"
         private const val STATUS_VERSION_MISMATCH = "daemon 版本不匹配"
+        private const val STATUS_RESTARTING_DAEMON = "正在重启 daemon…"
         private const val MAX_HANDSHAKE_RETRIES = 3
         private const val HANDSHAKE_RETRY_DELAY_MS = 200L
+        private const val RESTART_RPC_TIMEOUT_MS = Methods.RESTART_TIMEOUT_MS + 10_000L
+        private const val RESTART_ATTACH_TIMEOUT_MS = 20_000L
+
+        /** A stale daemon is restarted at most this many times in a row before giving up. */
+        private const val MAX_STALE_RESTARTS = 2
         private const val BYTES_PER_MEGABYTE = 1024L * 1024
         private const val LOGS_REFRESH_INTERVAL_MS = 250L
 

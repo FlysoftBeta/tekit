@@ -14,6 +14,7 @@ class AutoActivationEnsurerTest {
         vpnEnabled = false,
         autoActivation = enabled,
         alwaysRunApps = emptyList(),
+        assistantEnabled = true,
     )
 
     @Test
