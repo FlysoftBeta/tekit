@@ -52,7 +52,7 @@ internal data class DockHistory(
     }
 
     companion object {
-        const val VERSION = 1
+        const val VERSION = 2
 
         /** The console starts pinned: the grid is its only entry. */
         val DEFAULT_PINNED = listOf(Endpoints.APP_PACKAGE)
@@ -75,8 +75,15 @@ internal class CorruptDockHistory(message: String, cause: Throwable? = null) : E
  * The strict codec of `files/dock/history.json`: one JSON object with an integer `version` and the
  * serialized [DockHistory] fields. Unknown fields are errors; a missing `pinned` list keeps the
  * default console pin.
+ *
+ * A record of any version from [OLDEST] to [DockHistory.VERSION] decodes into [DockHistory]: those
+ * shapes differ only in the version number, and a decoded record carries the current one so the
+ * next save writes it.
  */
 internal object DockHistoryCodec {
+    /** The oldest version whose fields match [DockHistory]. */
+    private const val OLDEST = 1
+
     private val json = Json {
         encodeDefaults = true
         explicitNulls = true
@@ -90,21 +97,28 @@ internal object DockHistoryCodec {
         } catch (failure: IllegalArgumentException) {
             throw corrupt("is not JSON: ${failure.describe()}", failure)
         } ?: throw corrupt("is not a JSON object")
-        val version = (root["version"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
-            ?: throw corrupt("has no integer version")
+        val version = version(root) ?: throw corrupt("has no integer version")
         return when {
-            version == DockHistory.VERSION -> StoredDockHistory.Current(strict(root))
             version > DockHistory.VERSION -> StoredDockHistory.Newer(version)
-            else -> throw corrupt("has the invalid version $version")
+            version < OLDEST -> throw corrupt("has the invalid version $version")
+            else -> StoredDockHistory.Current(strict(root, version))
         }
     }
 
     fun encode(history: DockHistory): String = json.encodeToString(DockHistory.serializer(), history) + "\n"
 
-    private fun strict(root: JsonObject): DockHistory = try {
+    private fun version(root: JsonObject): Int? =
+        (root["version"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+
+    /**
+     * Decodes one record and rewrites its version number to [DockHistory.VERSION], so the next save
+     * writes the current format. Versions below [OLDEST] have no reader.
+     */
+    private fun strict(root: JsonObject, version: Int): DockHistory = try {
         json.decodeFromJsonElement(DockHistory.serializer(), root)
+            .copy(version = DockHistory.VERSION)
     } catch (failure: IllegalArgumentException) {
-        throw corrupt("does not match version ${DockHistory.VERSION}: ${failure.describe()}", failure)
+        throw corrupt("does not match version $version: ${failure.describe()}", failure)
     }
 
     private fun corrupt(detail: String, cause: Throwable? = null) =

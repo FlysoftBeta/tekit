@@ -22,9 +22,9 @@ class DockHistoryTest {
     }
 
     @Test
-    fun `the history is written in the current version 1 shape`() {
+    fun `the history is written in the current version shape`() {
         assertEquals(
-            """{"version":1,"usageUntil":null,"foreground":null,"packages":[],"pinned":["app.tekit"]}""" + "\n",
+            """{"version":2,"usageUntil":null,"foreground":null,"packages":[],"pinned":["app.tekit"]}""" + "\n",
             DockHistoryCodec.encode(DockHistory()),
         )
     }
@@ -43,7 +43,7 @@ class DockHistoryTest {
     @Test
     fun `a missing pinned list keeps the console pin`() {
         val text =
-            """{"version":1,"usageUntil":null,"foreground":null,"packages":[]}"""
+            """{"version":2,"usageUntil":null,"foreground":null,"packages":[]}"""
 
         assertEquals(
             StoredDockHistory.Current(DockHistory()),
@@ -53,7 +53,14 @@ class DockHistoryTest {
 
     @Test
     fun `an unknown field makes the history unreadable`() {
-        val text = """{"version":1,"usageUntil":null,"foreground":null,"packages":[],"pinned":[],"extra":1}"""
+        val text = """{"version":2,"usageUntil":null,"foreground":null,"packages":[],"pinned":[],"extra":1}"""
         assertThrows(CorruptDockHistory::class.java) { DockHistoryCodec.decode(text) }
+    }
+
+    @Test
+    fun `a version 1 record decodes into the current version`() {
+        val text = """{"version":1,"usageUntil":null,"foreground":null,"packages":[]}"""
+
+        assertEquals(StoredDockHistory.Current(DockHistory()), DockHistoryCodec.decode(text))
     }
 }
