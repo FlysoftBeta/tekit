@@ -201,17 +201,22 @@ VPN gates.
 Daemon activation ([`ActivationController`](../app/src/main/kotlin/app/tekit/ActivationController.kt),
 [`EngineerModeActivationService`](../app/src/main/kotlin/app/tekit/EngineerModeActivationService.kt)):
 
-1. Wait up to 2 s for the daemon's own bridge attach loop, or up to 60 s once
+1. A request is admitted only after the first unlock: the script goes to shared storage, which the
+   direct-boot App cannot write before then. The background path waits for `ACTION_USER_UNLOCKED`;
+   an interactive request before the unlock is refused with a message.
+2. Wait up to 2 s for the daemon's own bridge attach loop, or up to 60 s once
    its attach call has begun. A running daemon attaches without any accessibility window; the App never connects to the daemon's abstract socket.
-2. With no daemon, the accessibility service covers the screen with a white overlay, opens
+3. With no daemon, the accessibility service covers the screen with a white overlay, opens
    `com.sprd.engineermode/.EngineerModeActivity`, and drives `DEBUG&LOG -> Adb shell`.
-3. It writes `/sdcard/tekit/daemon.sh` with the `CLASSPATH`/`app_process` launch line and enters
+4. It writes `/sdcard/tekit/daemon.sh` with the `CLASSPATH`/`app_process` launch line and enters
    `/system/bin/sh /sdcard/tekit/daemon.sh`; the automator clicks an `END` button once to end a
    running command, enters the text, clicks `start_btn1` once and presses Home. The engineering-mode
    page is only a launcher, not a result channel.
-4. A daemon attach while the bridge runs is the success signal. Ten taps on the overlay and the
-   system's interrupt path are the manual escape. The run times out after 60 s.
-5. After the handshake, the App removes the vendor engineering-mode task from recents only when the
+5. A daemon attach while the bridge runs is the success signal. The overlay is removed only after
+   the active window is no longer `com.sprd.engineermode`, so Home has taken effect; a 5 s fallback
+   presses Home again and removes it. Ten taps on the overlay and the system's interrupt path are
+   the manual escape. The run times out after 60 s.
+6. After the handshake, the App removes the vendor engineering-mode task from recents only when the
    daemon reports that every pid-group cgroup hierarchy was left. Otherwise the task stays, because
    `tasks.remove` would kill a daemon still in the launcher's cgroup.
 
@@ -220,8 +225,8 @@ copies the command to the clipboard and opens the engineering-mode page, where t
 command; it needs no accessibility service. A failed write is reported and the page stays closed.
 
 The App starts activation on `MainActivity.onResume` when `autoActivation` is on, the daemon is not
-connected and the accessibility service is connected; the same request is made at boot and when the
-service connects.
+connected, the accessibility service is connected and the user has unlocked; the same request is
+made at boot and when the service connects, and both wait for the unlock.
 
 On a first install, `MainActivity.onCreate` reads `Endpoints.EXTRA_INSTALLER_APP_CONFIG` — the
 Base64 payload the bootstrap passed with `am start` — and calls
@@ -545,10 +550,13 @@ Layout and components:
 
 `MainActivity` is the only console Activity and has no `MAIN`/`LAUNCHER` filter. `AssistantActivity`
 is the visible entry: the daemon registers it as `Settings.Secure.assistant`, so a long-press Home
-opens the dock over the current app. The dock reads recents through `tasks.recent` (at most 32),
-folds foreground switches from `usage.foreground` into its history, shows task thumbnails from
-`openTaskSnapshot` when available and falls back to app icons, and holds pins/frecency in
-credential-encrypted history storage.
+opens the dock over the current app. A second ASSIST while that window is resumed leaves the board
+as it is; only a window that comes back from covered starts a new opening. The dock reads recents
+through `tasks.recent` (at most 32), folds foreground switches from `usage.foreground` into its
+history, shows task thumbnails from `openTaskSnapshot` when available and falls back to app icons,
+and holds pins/frecency in credential-encrypted history storage. Card screens, their tints, card
+icons and their seeds are cached in `files/dock/cache/` and refreshed from the live snapshot or
+`PackageManager`; a cache hit is shown at once and a quiet refresh does not rebuild the board.
 
 Log collection is App-owned. While enabled, the App holds one `logcat -b all -v threadtime` pipe
 from the daemon, keeps a 200-line/256 KiB lookback ring, and opens one item per trigger

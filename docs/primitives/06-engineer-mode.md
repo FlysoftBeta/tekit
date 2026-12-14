@@ -119,6 +119,14 @@ view.post { service.startActivity(intent) }                  // 首帧之后再�
 遮罩只做视觉遮挡。App 侧要注入 tap 时先给遮罩加 `FLAG_NOT_TOUCHABLE`，手势完成/超时后恢复，
 否则 tap 会被遮罩自己吃掉。
 
+遮罩的撤除时机由前台 activity 决定：脚本结束、daemon attach、失败或超时后，如果前台仍是
+`com.sprd.engineermode`，先按一次 Home，再每 250ms 读 `rootInActiveWindow` 的包名；只有它不再是
+工程模式包时才 `removeView`，避免 Home 生效前露出工程模式页面。5 秒内仍未退出就再按一次 Home 并
+撤掉遮罩（best effort）。连点 10 次仍是立即逃生，不等待。
+
+解锁前不启动激活：脚本写到 `/sdcard/tekit/daemon.sh`，direct-boot 的 App 在首次解锁前写不了这个
+路径。`ActivationController` 的交互路径直接拒绝并提示，后台路径等 `ACTION_USER_UNLOCKED`。
+
 ## 6.3 完成信号
 
 `EngineerModeAutomator` 是共享的状态机，App 与 `tekit-adb` 都调同一个 `tick()`：
