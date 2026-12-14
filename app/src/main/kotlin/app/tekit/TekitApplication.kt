@@ -13,7 +13,7 @@ import java.io.File
  * so [runtime] stays uninitialized outside `app.tekit`.
  *
  * State lives in device-protected storage because the daemon must be usable before the first
- * unlock. Log items live in credential-encrypted storage and are created after unlock. Background
+ * unlock. Log items live in shared storage and are created after unlock. Background
  * bring-up (the VPN and the daemon activation) is armed here through [StartupCoordinator];
  * [MainActivity] drives the interactive activation.
  */
@@ -29,8 +29,9 @@ class TekitApplication : Application() {
         runtime = ProductRuntime(
             store = AppStateStore(File(files, "app-state.json")),
             appContext = deviceProtected,
+            logRoot = File(DaemonCommand.SCRIPT_DIR, "logs"),
             // Credential-encrypted storage, resolved only after the first unlock.
-            logRoot = { File(filesDir, "logs") },
+            privateLogRoot = { File(filesDir, "logs") },
         )
         runtime.start()
         // Boot, the accessibility service and an explicit Activity start all create this process;

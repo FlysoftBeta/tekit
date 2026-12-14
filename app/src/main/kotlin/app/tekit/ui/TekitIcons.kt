@@ -27,6 +27,7 @@ import androidx.compose.material.icons.twotone.Description
 import androidx.compose.material.icons.twotone.Dns
 import androidx.compose.material.icons.twotone.DragIndicator
 import androidx.compose.material.icons.twotone.Edit
+import androidx.compose.material.icons.twotone.FilterAlt
 import androidx.compose.material.icons.twotone.Folder
 import androidx.compose.material.icons.twotone.GridView
 import androidx.compose.material.icons.twotone.HomeRepairService
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.twotone.Info
 import androidx.compose.material.icons.twotone.KeyboardArrowDown
 import androidx.compose.material.icons.twotone.Lock
 import androidx.compose.material.icons.twotone.Memory
+import androidx.compose.material.icons.twotone.MyLocation
 import androidx.compose.material.icons.twotone.PlayArrow
 import androidx.compose.material.icons.twotone.PowerSettingsNew
 import androidx.compose.material.icons.twotone.Public
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.twotone.Refresh
 import androidx.compose.material.icons.twotone.Remove
 import androidx.compose.material.icons.twotone.Save
 import androidx.compose.material.icons.twotone.ScreenSearchDesktop
+import androidx.compose.material.icons.twotone.Search
 import androidx.compose.material.icons.twotone.SettingsAccessibility
 import androidx.compose.material.icons.twotone.Speed
 import androidx.compose.material.icons.twotone.Stop
@@ -101,6 +104,9 @@ internal object TekitIcons {
     val Logs: ImageVector get() = Icons.AutoMirrored.TwoTone.ReceiptLong
     val Sliders: ImageVector get() = Icons.TwoTone.Tune
     val Keyword: ImageVector get() = Icons.AutoMirrored.TwoTone.Label
+    val Search: ImageVector get() = Icons.TwoTone.Search
+    val Filter: ImageVector get() = Icons.TwoTone.FilterAlt
+    val Locate: ImageVector get() = Icons.TwoTone.MyLocation
     val Timer: ImageVector get() = Icons.TwoTone.Timer
     val History: ImageVector get() = Icons.TwoTone.DateRange
     val Update: ImageVector get() = Icons.TwoTone.SystemUpdate

@@ -5,11 +5,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.os.Environment
 import android.os.UserManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import app.tekit.bridge.IDaemonService
 import app.tekit.logs.LogCollector
+import app.tekit.logs.LogFilter
 import app.tekit.logs.LogItem
 import app.tekit.logs.LogKind
 import app.tekit.logs.LogStore
@@ -59,6 +61,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -84,7 +87,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 class ProductRuntime(
     private val store: AppStateStore,
     private val appContext: Context,
-    private val logRoot: () -> File,
+    private val logRoot: File,
+    private val privateLogRoot: () -> File,
 ) {
     data class Snapshot(
         val state: AppState,
@@ -261,8 +265,8 @@ class ProductRuntime(
     /**
      * Loads the persisted state off the main thread and arms the daemon and log tracks.
      *
-     * The Application calls this from `onCreate`; the state file and the credential-encrypted log
-     * storage are read on [Dispatchers.IO], and [configLoaded] turns true only after the loaded
+     * The Application calls this from `onCreate`; the state file and the log storage
+     * are read on [Dispatchers.IO], and [configLoaded] turns true only after the loaded
      * snapshot is published. The daemon listener is registered afterwards, so a handshake always
      * sees the real state instead of the defaults.
      */
@@ -719,7 +723,7 @@ class ProductRuntime(
     }
 
     /**
-     * Republish the item list and the collecting flag; no-op until credential storage is open.
+     * Republish the item list and the collecting flag; no-op until the log storage is open.
      *
      * The wake-up is conflated and processed at most once per [LOGS_REFRESH_INTERVAL_MS], so a
      * burst of triggers cannot launch one store listing per line.
@@ -753,14 +757,36 @@ class ProductRuntime(
         }
     }
 
-    /** The last [maxLines] lines of an item file, read on the IO dispatcher. */
+    /** The lines of an item file that match [filter], read on the IO dispatcher. */
     suspend fun readLog(
-        id: String,
+        item: LogItem,
         kind: LogKind,
-        maxLines: Int = LOG_VIEW_MAX_LINES,
+        filter: LogFilter,
     ): LogText =
         withContext(Dispatchers.IO) {
-            requireLogStore().readLines(id, kind, maxLines)
+            requireLogStore().readLines(
+                id = item.id,
+                kind = kind,
+                maxLines = LOG_VIEW_MAX_LINES,
+                filter = filter,
+                triggerLine = item.triggerLine.takeIf { kind == LogKind.LOGCAT },
+            )
+        }
+
+    /** The item file itself, for another app to open. */
+    fun logFile(
+        id: String,
+        kind: LogKind,
+    ): File = requireLogStore().file(id, kind)
+
+    /** Whether the item's [label] or log text contains every one of [terms]. */
+    suspend fun logContains(
+        id: String,
+        label: String,
+        terms: List<String>,
+    ): Boolean =
+        withContext(Dispatchers.IO) {
+            requireLogStore().contains(id, label, terms) { ensureActive() }
         }
 
     private suspend fun refreshLogsNow() {
@@ -777,7 +803,7 @@ class ProductRuntime(
         }
     }
 
-    /** Starts or stops capture for [config]; nothing starts before the credential storage is open. */
+    /** Starts or stops capture for [config]; nothing starts before the log storage is open. */
     private fun applyLogConfig(config: LogCollectConfig) {
         if (!logsUnlocked) return
         if (config.enabled) {
@@ -795,8 +821,8 @@ class ProductRuntime(
         logCollector ?: throw IllegalStateException("日志收集尚未就绪")
 
     /**
-     * Logs live in credential-encrypted storage. The process is direct-boot aware, so wait for the
-     * unlock broadcast instead of touching `files/logs` before the first unlock.
+     * Shared storage is mounted only after the first unlock. The process is direct-boot aware, so
+     * wait for the unlock broadcast before touching [logRoot].
      */
     private fun waitForLogStorage() {
         val userManager = appContext.getSystemService(UserManager::class.java)
@@ -840,7 +866,7 @@ class ProductRuntime(
         }
     }
 
-    /** Starts the credential-encrypted preparation once; its I/O runs on [Dispatchers.IO]. */
+    /** Starts the log storage preparation once; its I/O runs on [Dispatchers.IO]. */
     private fun onLogStorageUnlocked() {
         synchronized(logsLock) {
             if (logsUnlocked || logsPreparing) return
@@ -850,11 +876,23 @@ class ProductRuntime(
     }
 
     /**
-     * Opens the log store off the main thread: settles items a previous process left open and
+     * Opens the log store off the main thread once shared storage is mounted: moves in the items of
+     * [privateLogRoot], settles items a previous process left open and
      * expires old ones before capture starts, then publishes the ready state.
      */
-    private fun prepareLogStorage() {
-        val storage = LogStore(logRoot())
+    private suspend fun prepareLogStorage() {
+        val mounted = withTimeoutOrNull(STORAGE_MOUNT_TIMEOUT_MS) {
+            while (Environment.getExternalStorageState() != Environment.MEDIA_MOUNTED) {
+                delay(STORAGE_MOUNT_POLL_MS)
+            }
+        }
+        if (mounted == null) Log.w(TAG, "shared storage is not mounted; log items cannot be saved")
+        val storage = LogStore(logRoot)
+        try {
+            storage.importFrom(privateLogRoot())
+        } catch (failure: IOException) {
+            Log.w(TAG, "could not move the private log items: ${failure.describe()}")
+        }
         // A previous process may have died with a window open; settle and expire before any capture.
         try {
             storage.closeAbandoned()
@@ -1805,6 +1843,10 @@ class ProductRuntime(
         private const val RESTART_ATTACH_TIMEOUT_MS = 20_000L
         private const val LOG_VIEW_MAX_LINES = 20_000
         private const val LOGS_REFRESH_INTERVAL_MS = 250L
+
+        /** The unlock broadcast may precede the mount of shared storage by a few seconds. */
+        private const val STORAGE_MOUNT_TIMEOUT_MS = 30_000L
+        private const val STORAGE_MOUNT_POLL_MS = 200L
     }
 }
 

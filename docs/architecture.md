@@ -144,7 +144,7 @@ rename` under a store lock; the runtime publishes an immutable `Snapshot` after 
 
 The schema is in [contracts.md](contracts.md#state-file-app-statejson-version-1); the upgrade map
 stays in the codec for a future version change.
-The App also owns the log items in credential-encrypted `files/logs/`, the mihomo home in
+The App also owns the log items in shared `/sdcard/tekit/logs/`, the mihomo home in
 device-protected `files/mihomo/`, and the dock history in credential-encrypted storage. The density
 trial is persisted in `display` and restored on attach when the daemon died mid-trial; the daemon
 only keeps the live ten-second timer.
@@ -525,8 +525,13 @@ credential-encrypted history storage.
 Log collection is App-owned. While enabled, the App holds one `logcat -b all -v threadtime` pipe
 from the daemon, keeps a 200-line/256 KiB lookback ring, and opens one item per trigger
 (`BOOT`/`MANUAL`/`KEYWORD`/`PRESET`); a windowed item appends live lines and takes one dmesg
-snapshot when the window closes. Items live at `files/logs/items/<epochMs>-<seq>/` with
-`logcat.txt`, `dmesg.txt`, `meta.json` (version 1). Retention is at least one day, swept on a timer.
+snapshot when the window closes. Items live at `/sdcard/tekit/logs/<epochMs>-<seq>/` with
+`logcat.txt`, `dmesg.txt`, `meta.json` (version 1, with the trigger's line number in `logcat.txt`);
+any app with the storage permission can read them. The App opens the store after the first unlock,
+once shared storage is mounted, and moves items found in the private `files/logs/items/` into it.
+The `Logs` page searches entries by title, time and log text. An entry's page filters the whole file
+by level and keywords, jumps to the trigger line and hands the file to another app through the
+`app.tekit.logs` `FileProvider`. Retention is at least one day, swept on a timer.
 The daemon writes bytes into the pipe and keeps no log file or configuration.
 
 ## Build, test and release

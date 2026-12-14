@@ -396,6 +396,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     onDelete = ui::deleteLog,
                     onOpenSettings = { navigator.open(Route.LogSettings) },
                     onOpenEntry = { navigator.open(Route.LogEntry(it.id)) },
+                    matches = ui::logMatches,
                 )
             }
             Route.LogSettings -> PageFrame(title = R.string.log_settings_title, onBack = back) {
@@ -405,6 +406,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                 item = logs.items.firstOrNull { it.id == route.id },
                 onBack = back,
                 onDelete = ui::deleteLog,
+                onOpenExternal = ui::openLogExternally,
                 loadLog = ui::readLog,
             )
             Route.Proxy -> ProxyScreen(onBack = back)

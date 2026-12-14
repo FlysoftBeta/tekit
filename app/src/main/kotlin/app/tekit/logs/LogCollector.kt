@@ -375,6 +375,8 @@ internal class LogCollector(
                 discard(id)
                 throw failure
             }
+        // The line that triggered is already the newest of the ring.
+        val lookback = ring.snapshot()
         val item = LogItem(
             id = id,
             reason = reason,
@@ -383,9 +385,10 @@ internal class LogCollector(
             closedAt = null,
             keywords = config.keywords,
             preset = if (reason == LogReason.PRESET) trigger else null,
+            triggerLine = (lookback.size - 1).coerceAtLeast(0),
         )
         try {
-            ring.snapshot().forEach { line ->
+            lookback.forEach { line ->
                 output.write((line + "\n").toByteArray(Charsets.UTF_8))
             }
             output.flush()

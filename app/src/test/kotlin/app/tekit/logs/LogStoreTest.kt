@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -132,9 +133,79 @@ class LogStoreTest {
         val store = store()
         store.save(item("1000-1"), logcat = "1\n2\n3\n")
 
-        assertEquals(LogText(listOf("2", "3"), truncated = true), store.readLines("1000-1", LogKind.LOGCAT, 2))
-        assertEquals(LogText(listOf("1", "2", "3"), truncated = false), store.readLines("1000-1", LogKind.LOGCAT, 10))
-        assertEquals(LogText(emptyList(), truncated = false), store.readLines("2000-2", LogKind.DMESG, 10))
+        assertEquals(
+            LogText(listOf(LogLine(1, "2", null), LogLine(2, "3", null)), omitted = 1),
+            store.readLines("1000-1", LogKind.LOGCAT, 2),
+        )
+        assertEquals(3, store.readLines("1000-1", LogKind.LOGCAT, 10).lines.size)
+        assertEquals(LogText(emptyList()), store.readLines("2000-2", LogKind.DMESG, 10))
+    }
+
+    @Test
+    fun `readLines keeps the trigger line of a file longer than the limit`() {
+        val store = store()
+        store.save(item("1000-1"), logcat = (0 until 100).joinToString("\n"))
+
+        val text = store.readLines("1000-1", LogKind.LOGCAT, 10, triggerLine = 3)
+
+        assertEquals(listOf(0, 1, 2, 3, 4, 95, 96, 97, 98, 99), text.lines.map { it.number })
+        assertEquals(90, text.omitted)
+        assertEquals(5, text.omittedAt)
+    }
+
+    @Test
+    fun `readLines filters by level and by any keyword and keeps the trigger line`() {
+        val store = store()
+        fun line(level: Char, message: String) = "12-14 10:00:00.000  1000  1001 $level Tag: $message"
+        val lines = listOf(
+            "--------- beginning of main",
+            line('E', "alpha"),
+            line('I', "Beta"),
+            line('W', "gamma"),
+            line('E', "Beta"),
+        )
+        store.save(item("1000-1"), logcat = lines.joinToString("\n"))
+        fun numbers(filter: LogFilter, triggerLine: Int? = null) =
+            store.readLines("1000-1", LogKind.LOGCAT, 10, filter, triggerLine).lines.map { it.number }
+
+        assertEquals(listOf(1, 4), numbers(LogFilter(levels = setOf(LogLevel.ERROR))))
+        assertEquals(listOf(1, 2, 4), numbers(LogFilter(keywords = listOf("ALPHA", "beta"))))
+        assertEquals(listOf(4), numbers(LogFilter(setOf(LogLevel.ERROR), listOf("beta"))))
+        assertEquals(listOf(3, 4), numbers(LogFilter(setOf(LogLevel.ERROR), listOf("beta")), triggerLine = 3))
+    }
+
+    @Test
+    fun `a search needs every term in the label or the files`() {
+        val store = store()
+        store.save(item("1000-1"), logcat = "one Alpha\ntwo\n", dmesg = "kernel panic\n")
+
+        assertTrue(store.contains("1000-1", "label", listOf("alpha", "PANIC", "label")))
+        assertFalse(store.contains("1000-1", "label", listOf("alpha", "missing")))
+    }
+
+    @Test
+    fun `private items are moved in and foreign directories stay untouched`() {
+        val private = File(folder.root, "private")
+        LogStore(File(private, "items")).save(item("1000-1"), logcat = "line")
+        val store = store()
+        val foreign = File(folder.root, "logs/notes").apply { mkdirs() }
+
+        store.importFrom(private)
+        assertEquals(listOf("1000-1"), store.list().map { it.id })
+        assertEquals("line", store.logcatFile("1000-1").readText())
+        assertTrue(File(private, "items").list()!!.isEmpty())
+
+        store.clear()
+        assertTrue(store.list().isEmpty())
+        assertTrue(foreign.isDirectory)
+    }
+
+    @Test
+    fun `a meta without a trigger line is read`() {
+        val record = record(item("1000-1"))
+        val item = JsonObject(record.getValue("item").jsonObject - "triggerLine")
+
+        assertNull(LogMetaCodec.decode(JsonObject(record + ("item" to item)).toString()).triggerLine)
     }
 
     @Test

@@ -11,12 +11,6 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-/** The last lines of an item file and whether the file held more. */
-data class LogText(
-    val lines: List<String>,
-    val truncated: Boolean,
-)
-
 /**
  * Versioned strict codec for `meta.json`.
  *
@@ -59,15 +53,13 @@ object LogMetaCodec {
 }
 
 /**
- * Owns `logs/items/` in credential-encrypted App storage: one directory per item with
+ * Owns the item directories in [root], `/sdcard/tekit/logs`: one directory per item with
  * `logcat.txt`, `dmesg.txt` and `meta.json`.
  *
  * The App is the only writer. Item ids are `<epochMs>-<seq>` and [list] sorts by start time. The
- * store takes a plain [File] so it stays independent of the Android context; the caller supplies
- * `files/logs`.
+ * directory is shared storage, so an entry whose name is not an item id is never read or deleted.
  */
 class LogStore(private val root: File) {
-    private val itemsDirectory = File(root, ITEMS_DIRECTORY)
     private val sequence = AtomicInteger()
 
     fun newId(now: Long): String = "$now-${sequence.incrementAndGet()}"
@@ -117,8 +109,7 @@ class LogStore(private val root: File) {
 
     /** Every readable item, newest first; an item without a readable meta is skipped. */
     fun list(): List<LogItem> {
-        val directories = itemsDirectory.listFiles { entry -> entry.isDirectory } ?: return emptyList()
-        return directories.mapNotNull(::readItem).sortedByDescending { it.startedAt }
+        return itemDirectories(root).mapNotNull(::readItem).sortedByDescending { it.startedAt }
     }
 
     fun delete(id: String) {
@@ -129,8 +120,7 @@ class LogStore(private val root: File) {
 
     /** Deletes every item except [keep], which the collector uses for items with an open window. */
     fun clear(keep: Set<String> = emptySet()) {
-        val directories = itemsDirectory.listFiles { entry -> entry.isDirectory } ?: return
-        directories.forEach { directory ->
+        itemDirectories(root).forEach { directory ->
             if (directory.name !in keep) remove(directory)
         }
     }
@@ -142,9 +132,8 @@ class LogStore(private val root: File) {
         keep: Set<String> = emptySet(),
     ): Int {
         val cutoff = retentionCutoff(retentionDays, now)
-        val directories = itemsDirectory.listFiles { entry -> entry.isDirectory } ?: return 0
         var removed = 0
-        for (directory in directories) {
+        for (directory in itemDirectories(root)) {
             if (directory.name in keep) continue
             val startedAt = idTime(directory.name) ?: continue
             if (startedAt < cutoff) {
@@ -153,6 +142,20 @@ class LogStore(private val root: File) {
             }
         }
         return removed
+    }
+
+    /**
+     * Moves the items of `<privateRoot>/items`, the App-private location, into this store. An
+     * interrupted copy leaves its source in place and is overwritten by the next call.
+     */
+    fun importFrom(privateRoot: File) {
+        for (source in itemDirectories(File(privateRoot, PRIVATE_ITEMS_DIRECTORY))) {
+            val target = directory(source.name)
+            source.copyRecursively(target, overwrite = true)
+            // [closeAbandoned] reads the end of an unfinished window from this time.
+            File(target, LOGCAT_FILE).setLastModified(File(source, LOGCAT_FILE).lastModified())
+            remove(source)
+        }
     }
 
     /**
@@ -167,27 +170,71 @@ class LogStore(private val root: File) {
         }
     }
 
-    /** The last [maxLines] lines of one item file; a missing file reads as empty. */
+    fun file(id: String, kind: LogKind): File =
+        if (kind == LogKind.LOGCAT) logcatFile(id) else dmesgFile(id)
+
+    /**
+     * The lines of one item file that match [filter], at most [maxLines]; a missing file reads as
+     * empty. [triggerLine] is always included. It sits near the start of the file, so with it the
+     * first half of the limit is taken from the start and the rest from the end; without it every
+     * line comes from the end.
+     */
     fun readLines(
         id: String,
         kind: LogKind,
         maxLines: Int,
+        filter: LogFilter = LogFilter(),
+        triggerLine: Int? = null,
     ): LogText {
         require(maxLines > 0) { "maxLines must be positive" }
-        val file = if (kind == LogKind.LOGCAT) logcatFile(id) else dmesgFile(id)
-        if (!file.isFile) return LogText(emptyList(), truncated = false)
-        val tail = ArrayDeque<String>()
-        var truncated = false
+        val file = file(id, kind)
+        if (!file.isFile) return LogText(emptyList())
+        val headLimit = if (triggerLine == null) 0 else maxLines / 2
+        val head = mutableListOf<LogLine>()
+        val tail = ArrayDeque<LogLine>()
+        var omitted = 0
         file.bufferedReader().use { reader ->
-            for (line in reader.lineSequence()) {
-                if (tail.size == maxLines) {
+            reader.lineSequence().forEachIndexed { number, text ->
+                val line = LogLine(number, text, LogLevel.of(text))
+                if (number != triggerLine && !filter.matches(line)) return@forEachIndexed
+                if (head.size < headLimit) {
+                    head += line
+                    return@forEachIndexed
+                }
+                if (head.size + tail.size == maxLines) {
                     tail.removeFirst()
-                    truncated = true
+                    omitted++
                 }
                 tail.addLast(line)
             }
         }
-        return LogText(tail.toList(), truncated)
+        return LogText(head + tail, omitted, omittedAt = head.size)
+    }
+
+    /**
+     * Whether every one of [terms] occurs in [label] or in a log file of the item, ignoring case.
+     * [checkActive] runs regularly while the files are read and may throw to end the search.
+     */
+    fun contains(
+        id: String,
+        label: String,
+        terms: List<String>,
+        checkActive: () -> Unit = {},
+    ): Boolean {
+        val missing = terms.filterNotTo(mutableListOf()) { label.contains(it, ignoreCase = true) }
+        for (kind in LogKind.entries) {
+            if (missing.isEmpty()) return true
+            val file = file(id, kind)
+            if (!file.isFile) continue
+            file.bufferedReader().use { reader ->
+                reader.lineSequence().forEachIndexed { number, line ->
+                    if (number % CHECK_INTERVAL_LINES == 0) checkActive()
+                    missing.removeAll { line.contains(it, ignoreCase = true) }
+                    if (missing.isEmpty()) return true
+                }
+            }
+        }
+        return missing.isEmpty()
     }
 
     private fun readItem(directory: File): LogItem? {
@@ -206,8 +253,13 @@ class LogStore(private val root: File) {
     /** Only a generated id may name a directory; the id comes from this store. */
     private fun directory(id: String): File {
         require(ID_PATTERN.matches(id)) { "invalid log item id" }
-        return File(itemsDirectory, id)
+        return File(root, id)
     }
+
+    private fun itemDirectories(parent: File): List<File> =
+        parent.listFiles { entry -> entry.isDirectory && ID_PATTERN.matches(entry.name) }
+            .orEmpty()
+            .toList()
 
     private fun remove(directory: File) {
         if (!directory.deleteRecursively() && directory.exists()) {
@@ -220,7 +272,8 @@ class LogStore(private val root: File) {
         const val DMESG_FILE = "dmesg.txt"
         const val META_FILE = "meta.json"
 
-        private const val ITEMS_DIRECTORY = "items"
+        private const val PRIVATE_ITEMS_DIRECTORY = "items"
+        private const val CHECK_INTERVAL_LINES = 1_000
         private val ID_PATTERN = Regex("""\d{1,18}-\d{1,9}""")
 
         /** The start time an item id encodes. */

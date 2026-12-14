@@ -1,6 +1,8 @@
 package app.tekit.ui
 
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.annotation.StringRes
 import androidx.compose.material3.SnackbarHostState
@@ -8,12 +10,14 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.FileProvider
 import app.tekit.DensityPercent
 import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.SystemApp
 import app.tekit.SystemApps
 import app.tekit.VolumeRequest
+import app.tekit.logs.LogFilter
 import app.tekit.logs.LogItem
 import app.tekit.logs.LogKind
 import app.tekit.logs.LogText
@@ -242,7 +246,43 @@ internal class TekitUiState(
         }
     }
 
-    suspend fun readLog(item: LogItem, kind: LogKind): LogText = runtime.readLog(item.id, kind)
+    suspend fun readLog(item: LogItem, kind: LogKind, filter: LogFilter): LogText =
+        runtime.readLog(item, kind, filter)
+
+    /** Whether the entry's title, time or log text contains every one of [terms]. */
+    suspend fun logMatches(item: LogItem, terms: List<String>): Boolean =
+        runtime.logContains(
+            id = item.id,
+            label = "${logReasonLabel(context, item)}\n${logTimeLabel(item.startedAt)}",
+            terms = terms,
+        )
+
+    /** Opens one log file as plain text in the app the user picks. */
+    fun openLogExternally(item: LogItem, kind: LogKind) {
+        scope.launch {
+            val error = try {
+                val file = runtime.logFile(item.id, kind)
+                if (withContext(Dispatchers.IO) { file.isFile }) {
+                    val uri = FileProvider.getUriForFile(context, LOG_FILE_AUTHORITY, file)
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW)
+                            .setDataAndType(uri, "text/plain")
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                    )
+                    null
+                } else {
+                    context.getString(R.string.msg_log_file_missing)
+                }
+            } catch (failure: ActivityNotFoundException) {
+                context.getString(R.string.msg_log_no_viewer)
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                context.getString(R.string.msg_log_open_failed, failure.describe())
+            }
+            if (error != null) showMessage(error)
+        }
+    }
 
     fun adjustDensity(delta: Int) {
         if (busy || trial != null) return
@@ -840,4 +880,6 @@ internal class TekitUiState(
     }
 }
 
+/** The manifest authority of the provider that shares `/sdcard/tekit/logs`. */
+private const val LOG_FILE_AUTHORITY = "app.tekit.logs"
 private const val MDM_ADMIN_LOGIN_ACTIVITY = Endpoints.MDM_ADMIN_PACKAGE + "/.ui.LoginActivity"

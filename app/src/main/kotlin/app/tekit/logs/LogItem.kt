@@ -22,7 +22,8 @@ enum class LogKind {
  * [trigger] is the matched keyword or preset name, null for [LogReason.BOOT] and
  * [LogReason.MANUAL]. [keywords] is the configured keyword list when the item was triggered and
  * [preset] the preset name of a [LogReason.PRESET] item. [closedAt] stays null while the
- * post-trigger window is open.
+ * post-trigger window is open. [triggerLine] is the zero-based `logcat.txt` line the capture was
+ * triggered at, null in a record that does not carry it.
  */
 @Serializable
 data class LogItem(
@@ -33,4 +34,5 @@ data class LogItem(
     val closedAt: Long?,
     val keywords: List<String>,
     val preset: String?,
+    val triggerLine: Int? = null,
 )
