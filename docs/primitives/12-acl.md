@@ -117,7 +117,8 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
   应用列表都用这条路径，不通过 `/sdcard` 交换。
 - **文件**：`/data/local/tmp` 不能当交换区（app 读不到，工程模式进程也读不到）；共享文件放
   `/sdcard/tekit`，且只用于脚本/标记，不用于大payload。
-- **unix socket**：跨域 `connectto` 不给，别用 localabstract。
+- **unix socket**：跨域 `connectto` 不给，别用 localabstract 通信。连接结果仍能判断 abstract 名字是否
+  有人监听：内核先查名字再过 SELinux，`Connection refused` 是没有监听者，`Permission denied` 是有。
 
 ## 12.8 核对
 

@@ -28,9 +28,8 @@ import kotlinx.coroutines.launch
  * clears it, and a system revocation does not. A transient start failure is retried with
  * exponential backoff while the intent stays on. A missing prerequisite is logged once per reason.
  *
- * The daemon activation is a separate startup track: [ActivationController.autoStart] is requested
- * on the same unlock edge and from its accessibility service connection; it also waits for the lock
- * screen to be dismissed.
+ * The daemon activation is a separate startup track: [ActivationController.start] arms it here, and
+ * [ActivationController.autoActivate] checks its own conditions.
  */
 internal object StartupCoordinator {
     private const val TAG = "StartupCoordinator"
@@ -57,8 +56,9 @@ internal object StartupCoordinator {
             if (started) return
             started = true
         }
+        ActivationController.start()
         UnlockState.runWhenUnlocked(application) { unlocked ->
-            ActivationController.autoStart()
+            ActivationController.autoActivate()
             scope.launch { watch(unlocked, runtime) }
         }
     }

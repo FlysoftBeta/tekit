@@ -441,11 +441,15 @@ class ProductRuntime(
         }
     }
 
-    /** Stops tekit-daemon with `system.stop` and publishes the disconnected state. */
+    /**
+     * Stops tekit-daemon with `system.stop` and publishes the disconnected state. The stop is marked
+     * first, so the daemon's death does not start the automatic activation.
+     */
     suspend fun stopDaemon() {
         val daemon = DaemonRegistry.daemon()
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "daemon 未连接，无法停止")
         try {
+            ActivationAttempts.mark(appContext)
             daemonCall(Methods.SystemStop, Unit)
         } catch (failure: RpcException) {
             reportError("停止 daemon 失败：${failure.describe()}")
@@ -1083,6 +1087,7 @@ class ProductRuntime(
         openLogs?.collector?.stop()
         setTeardownMessage("正在卸载…")
         return try {
+            ActivationAttempts.mark(appContext)
             val result = daemonCall(Methods.Teardown, TeardownRequest.params(snapshot.state))
             setTeardownMessage(teardownMessage(result))
             result

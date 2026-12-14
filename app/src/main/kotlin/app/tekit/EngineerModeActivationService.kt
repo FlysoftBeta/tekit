@@ -99,8 +99,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
             info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
             serviceInfo = info
         }
-        // An auto-start requested at boot may have waited for this connection.
-        ActivationController.onServiceConnected()
+        ActivationController.autoActivate()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
@@ -132,6 +131,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
             ActivationController.finished(MSG_LOCKED)
             return
         }
+        ActivationAttempts.mark(this)
         val sourceDir = applicationInfo.sourceDir
         if (sourceDir.isNullOrBlank()) {
             ActivationController.finished("找不到 App APK 路径")

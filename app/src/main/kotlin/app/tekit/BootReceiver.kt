@@ -19,7 +19,7 @@ class BootReceiver : BroadcastReceiver() {
         Log.i(TAG, "received ${intent.action}")
         val application = context.applicationContext as TekitApplication
         StartupCoordinator.start(context, application.runtime)
-        ActivationController.autoStart()
+        ActivationController.autoActivate()
     }
 
     private companion object {

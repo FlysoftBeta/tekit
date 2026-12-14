@@ -16,12 +16,16 @@ import kotlin.concurrent.thread
 /**
  * Entry point for starting tekit-daemon from the UI.
  *
- * An activation first probes the daemon's instance lock: a running daemon is asked to attach, and
- * only when no daemon holds the lock does the accessibility service drive the engineering-mode
- * script. The automatic path ([autoActivate]) never opens the accessibility settings; only the
- * interactive path does, because activation is an accessibility script. The background startup
- * ([autoStart]) probes the same way and waits for the accessibility service to connect instead of
- * opening its settings.
+ * The interactive path ([activate]) waits briefly for a running daemon to attach and otherwise lets
+ * the accessibility service drive the engineering-mode script; it opens the accessibility settings
+ * when the service is missing.
+ *
+ * The automatic path ([autoActivate]) has one rule wherever it is called from. It runs the script
+ * when the setting is on, the accessibility service is connected, the lock screen is dismissed, no
+ * daemon exists and [ActivationAttempts] has no mark. Every activation and a deliberate stop set the
+ * mark, so a failed or stopped daemon is not started again before the next boot or update. It is
+ * called whenever one of these conditions may have become true, and a call that finds one missing
+ * does nothing.
  *
  * Progress and the result are exposed here so the status screen does not need a second state
  * owner.
@@ -33,7 +37,6 @@ object ActivationController {
 
     private val listeners = CopyOnWriteArraySet<Listener>()
     private val inProgressLock = Any()
-    private val autoStartLock = Any()
     private val main = Handler(Looper.getMainLooper())
 
     @Volatile
@@ -41,9 +44,6 @@ object ActivationController {
 
     @Volatile
     private var inProgress = false
-
-    /** Set while an auto-start waits for the accessibility service or for the lock screen to go. */
-    private var autoStartPending = false
 
     fun addListener(listener: Listener) {
         listeners.add(listener)
@@ -62,16 +62,16 @@ object ActivationController {
     fun isRunning(): Boolean = inProgress
 
     /**
-     * Starts activation for a user action. With [interactive] false a missing accessibility service
-     * only produces a message instead of opening the system settings.
+     * Starts activation for a user action. A missing accessibility service opens the system
+     * settings.
      *
      * Activation writes `/sdcard/tekit/daemon.sh`, which the direct-boot App cannot do before the
-     * first unlock, and drives the screen, which the lock screen covers. While the device is locked
-     * an interactive request is refused with a message and an automatic one waits in [autoStart].
+     * first unlock, and drives the screen, which the lock screen covers; a request on a locked
+     * device is refused with a message.
      */
-    fun activate(activity: Activity, interactive: Boolean = true) {
+    fun activate(activity: Activity) {
         if (!UnlockState.isScreenUnlocked(activity)) {
-            if (interactive) setMessage(MSG_LOCKED) else autoStart()
+            setMessage(MSG_LOCKED)
             return
         }
         if (DaemonRegistry.isConnected()) {
@@ -82,7 +82,7 @@ object ActivationController {
         }
         thread(isDaemon = true, name = "tekit-activation") {
             try {
-                runActivation(activity, interactive)
+                runActivation(activity)
             } finally {
                 inProgress = false
                 notifyListeners()
@@ -90,61 +90,20 @@ object ActivationController {
         }
     }
 
-    /** The automatic path: probes the daemon and never opens the accessibility settings. */
-    fun autoActivate(activity: Activity) {
-        activate(activity, interactive = false)
+    /** Arms the automatic path for a daemon that dies; called once per App process. */
+    fun start() {
+        DaemonRegistry.addListener { daemon -> if (daemon == null) autoActivate() }
     }
 
-    /**
-     * Starts activation for the background startup, without an Activity.
-     *
-     * A request made while the accessibility service is not connected or the device is locked is
-     * remembered and completed by [onServiceConnected] or [onUserPresent]. The interactive path ([activate]) never uses this request flag, so
-     * the two entry points cannot activate twice: [begin] admits one run at a time.
-     */
-    fun autoStart() {
-        synchronized(autoStartLock) {
-            if (DaemonRegistry.isConnected() || inProgress) return
-            autoStartPending = true
-        }
-        startAutoIfReady()
-    }
-
-    /** The accessibility service connected; completes an auto-start that was waiting for it. */
-    fun onServiceConnected() {
-        startAutoIfReady()
-    }
-
-    /**
-     * The lock screen was dismissed; completes an auto-start that was waiting for it. The keyguard
-     * state may trail the broadcast, so it is read again shortly after.
-     */
-    fun onUserPresent() {
-        USER_PRESENT_CHECKS_MS.forEach { delayMs -> main.postDelayed(::startAutoIfReady, delayMs) }
-    }
-
-    /**
-     * Admits one pending auto-start when every prerequisite holds. The service is read under the
-     * lock so a service that disconnected while the request waited is not driven.
-     */
-    private fun startAutoIfReady() {
-        val service = synchronized(autoStartLock) {
-            if (!autoStartPending) return
-            if (DaemonRegistry.isConnected()) {
-                // The request is served; a later service reconnect must not activate again.
-                autoStartPending = false
-                return
-            }
-            if (inProgress) return
-            val connected = EngineerModeActivationService.current() ?: return
-            if (!UnlockState.isScreenUnlocked(connected)) return
-            if (!begin()) return
-            autoStartPending = false
-            connected
-        }
+    /** Makes the automatic attempt when every condition of the class comment holds. */
+    fun autoActivate() {
+        val service = EngineerModeActivationService.current() ?: return
+        if (!mayAutoActivate(service) || !begin()) return
         thread(isDaemon = true, name = "tekit-auto-activation") {
             try {
-                runAutoActivation()
+                if (autoActivationEnabled(service) && confirmAbsent()) {
+                    main.post(::startAutoActivation)
+                }
             } catch (failure: RuntimeException) {
                 Log.w(TAG, "the automatic activation failed: ${failure.describe()}", failure)
             } finally {
@@ -152,6 +111,59 @@ object ActivationController {
                 notifyListeners()
             }
         }
+    }
+
+    /**
+     * The lock screen was dismissed. The keyguard state may trail the broadcast, so it is read again
+     * shortly after.
+     */
+    fun onUserPresent() {
+        USER_PRESENT_CHECKS_MS.forEach { delayMs -> main.postDelayed(::autoActivate, delayMs) }
+    }
+
+    /** The conditions that can be read at once; they are checked before and after the probe. */
+    private fun mayAutoActivate(service: EngineerModeActivationService): Boolean =
+        !DaemonRegistry.isConnected() &&
+            UnlockState.isScreenUnlocked(service) &&
+            !ActivationAttempts.attempted(service)
+
+    /** Reads the setting, waiting for the asynchronous state load of a fresh process. */
+    private fun autoActivationEnabled(service: EngineerModeActivationService): Boolean {
+        val runtime = (service.application as TekitApplication).runtime
+        val deadline = SystemClock.elapsedRealtime() + CONFIG_TIMEOUT_MS
+        while (!runtime.configLoaded) {
+            if (SystemClock.elapsedRealtime() >= deadline) {
+                Log.w(TAG, "the App config did not load; not activating")
+                return false
+            }
+            Thread.sleep(ATTACH_POLL_MS)
+        }
+        return runtime.state.config.autoActivation
+    }
+
+    /**
+     * Whether no daemon exists for [ABSENT_CONFIRM_MS] on end. One look is not enough: the lock is
+     * free for a moment while one daemon hands over to another.
+     */
+    private fun confirmAbsent(): Boolean {
+        val confirmedAt = SystemClock.elapsedRealtime() + ABSENT_CONFIRM_MS
+        while (true) {
+            if (DaemonRegistry.isConnected() || DaemonRegistry.isAttaching()) return false
+            val presence = DaemonPresence.probe()
+            if (presence != DaemonPresence.ABSENT) {
+                Log.i(TAG, "not activating: the daemon is $presence")
+                return false
+            }
+            if (SystemClock.elapsedRealtime() >= confirmedAt) return true
+            Thread.sleep(ATTACH_POLL_MS)
+        }
+    }
+
+    private fun startAutoActivation() {
+        val service = EngineerModeActivationService.current() ?: return
+        if (!mayAutoActivate(service)) return
+        Log.i(TAG, "starting the automatic activation")
+        service.startActivation()
     }
 
     internal fun started() {
@@ -162,52 +174,23 @@ object ActivationController {
         setMessage(message)
     }
 
-    private fun runActivation(activity: Activity, interactive: Boolean) {
+    private fun runActivation(activity: Activity) {
         if (awaitAttach(DAEMON_BOOT_ATTACH_TIMEOUT_MS)) {
             setMessage(MSG_DAEMON_CONNECTED)
             return
         }
-        activity.runOnUiThread { activateWithoutDaemon(activity, interactive) }
+        activity.runOnUiThread { activateWithoutDaemon(activity) }
     }
 
     /**
-     * The background counterpart of [runActivation]. With no daemon, the engineering-mode script
-     * starts on the main thread and only when the accessibility service is connected; nothing here
-     * opens a settings screen.
-     */
-    private fun runAutoActivation() {
-        if (awaitAttach(DAEMON_BOOT_ATTACH_TIMEOUT_MS)) {
-            setMessage(MSG_DAEMON_CONNECTED)
-            return
-        }
-        main.post {
-            if (DaemonRegistry.isConnected()) {
-                setMessage(MSG_DAEMON_CONNECTED)
-                return@post
-            }
-            val service = EngineerModeActivationService.current()
-            if (service == null) {
-                setMessage(MSG_NO_ACCESSIBILITY)
-                return@post
-            }
-            if (!UnlockState.isScreenUnlocked(service)) {
-                // Locked again while the probe ran; the next unlock completes the request.
-                synchronized(autoStartLock) { autoStartPending = true }
-                return@post
-            }
-            service.startActivation()
-        }
-    }
-
-    /**
-     * Handles the "no daemon holds the lock" branch on the main thread. The service is read here so
+     * Handles the branch without a daemon on the main thread. The service is read here so
      * a service that disconnects while the probe runs is not driven after its death.
      */
-    private fun activateWithoutDaemon(activity: Activity, interactive: Boolean) {
+    private fun activateWithoutDaemon(activity: Activity) {
         val service = EngineerModeActivationService.current()
         if (service == null) {
             setMessage(MSG_NO_ACCESSIBILITY)
-            if (interactive && !activity.isFinishing && !activity.isDestroyed) {
+            if (!activity.isFinishing && !activity.isDestroyed) {
                 Toast.makeText(activity, MSG_NO_ACCESSIBILITY, Toast.LENGTH_LONG).show()
                 openAccessibilitySettings(activity)
             }
@@ -284,6 +267,8 @@ object ActivationController {
     private const val DAEMON_BOOT_ATTACH_TIMEOUT_MS = 2_000L
     private const val ATTACHING_TIMEOUT_MS = 60_000L
     private const val ATTACH_POLL_MS = 100L
+    private const val ABSENT_CONFIRM_MS = 3_000L
+    private const val CONFIG_TIMEOUT_MS = 10_000L
     private val USER_PRESENT_CHECKS_MS = longArrayOf(0L, 500L, 2_000L)
     private const val MSG_DAEMON_CONNECTED = "daemon 已连接"
     private const val MSG_NO_ACCESSIBILITY = "请先启用 tekit 无障碍服务"

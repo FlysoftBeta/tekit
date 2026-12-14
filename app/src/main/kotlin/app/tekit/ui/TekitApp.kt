@@ -54,6 +54,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.tekit.ActivationAttempts
 import app.tekit.ActivationController
 import app.tekit.DaemonCommand
 import app.tekit.DaemonRegistry
@@ -118,23 +119,14 @@ internal fun TekitApp(runtime: ProductRuntime) {
         onDispose { ActivationController.removeListener(activationListener) }
     }
 
-    // Resume is the only trigger of the automatic path: no background activation loop exists.
-    val latestSnapshot = rememberUpdatedState(snapshot)
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, activity) {
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 accessibilityConnected = ActivationController.isAccessibilityConnected()
                 activationMessage = ActivationController.message()
                 activationRunning = ActivationController.isRunning()
-                val current = latestSnapshot.value
-                if (activity != null &&
-                    current.state.config.autoActivation &&
-                    !current.daemonConnected &&
-                    ActivationController.isAccessibilityConnected()
-                ) {
-                    ActivationController.autoActivate(activity)
-                }
+                ActivationController.autoActivate()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -227,6 +219,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                 )
                 try {
                     context.startActivity(engineerModeIntent())
+                    ActivationAttempts.mark(context)
                     Toast.makeText(context, R.string.activation_command_copied, Toast.LENGTH_LONG)
                         .show()
                     null

@@ -115,8 +115,8 @@ The single-instance lock is the abstract socket `app.tekit.daemon`
 ([`DaemonLock`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonLock.kt)). A connection with no
 byte is a probe; `0x41` asks the daemon to attach to the App; `0x59` asks it to yield; `0x56`
 is answered with the holder's version code as a big-endian int. Only uid 1000 may ask for a yield,
-and only uid 1000 or the attached App uid may send the other requests. The App does not connect
-to this socket: activation relies on the daemon's bridge attach loop. `DaemonLock.acquire`
+and only uid 1000 or the attached App uid may send the other requests. The App only
+probes: a refused connect tells it that no daemon exists. `DaemonLock.acquire`
 distinguishes "another instance holds it" (probe answers) from a real bind failure, which the
 runtime treats as fatal.
 
@@ -208,10 +208,10 @@ Daemon activation ([`ActivationController`](../app/src/main/kotlin/app/tekit/Act
 
 1. A request is admitted only when credential storage is unlocked and the lock screen is dismissed:
    the script goes to shared storage, which the direct-boot App cannot write before the first
-   unlock, and the run drives the screen. An automatic request waits; the accessibility service
-   completes it on `ACTION_USER_PRESENT`. An interactive request is refused with a message.
-2. Wait up to 2 s for the daemon's own bridge attach loop, or up to 60 s once
-   its attach call has begun. A running daemon attaches without any accessibility window; the App never connects to the daemon's abstract socket.
+   unlock, and the run drives the screen. A user request on a locked device is refused with a
+   message.
+2. A user request waits up to 2 s for the daemon's own bridge attach loop, or up to 60 s once its
+   attach call has begun. A running daemon attaches without any accessibility window.
 3. With no daemon, the accessibility service covers the screen with a white overlay, opens
    `com.sprd.engineermode/.EngineerModeActivity`, and drives `DEBUG&LOG -> Adb shell`.
 4. It writes `/sdcard/tekit/daemon.sh` with the `CLASSPATH`/`app_process` launch line and enters
@@ -230,9 +230,23 @@ The manual path is the engineering-mode button on the `Status` page. It writes t
 copies the command to the clipboard and opens the engineering-mode page, where the user runs the
 command; it needs no accessibility service. A failed write is reported and the page stays closed.
 
-The App starts activation on `MainActivity.onResume` when `autoActivation` is on, the daemon is not
-connected and the accessibility service is connected; the same request is made at boot and when the
-service connects. All of them wait until the lock screen is dismissed.
+The automatic activation has one rule and makes one attempt per period. A period starts with a system
+boot or a package replacement, so a self update and a boot install start a new one. The attempt runs
+when all of these hold:
+
+- `autoActivation` is on, the accessibility service is connected and the lock screen is dismissed;
+- no daemon exists: for 3 s on end, none attaches and a connect to the instance lock is refused. A
+  denied connect means that a daemon holds the lock, because SELinux checks the peer only after the
+  kernel has found it. The App sends nothing over that socket;
+- [`ActivationAttempts`](../app/src/main/kotlin/app/tekit/ActivationAttempts.kt) has no mark for the
+  period. Every started script, automatic or requested, sets it, and so do opening the
+  engineering-mode page from `Status`, stopping the daemon and the teardown. A failed, stopped or
+  crashed daemon is then started again only by the user.
+
+The mark is the boot count and the package's update time in the device-protected `activation`
+preferences. The rule is evaluated after the unlock at process start, on `BOOT_COMPLETED`,
+`ACTION_USER_PRESENT`, `MainActivity.onResume`, when the accessibility service connects and when the
+daemon dies.
 
 On a first install, `MainActivity.onCreate` reads `Endpoints.EXTRA_INSTALLER_APP_CONFIG` — the
 Base64 payload the bootstrap passed with `am start` — and calls

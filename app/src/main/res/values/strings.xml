@@ -255,7 +255,7 @@
     <string name="overview_permissions">系统权限不完整</string>
     <string name="overview_permissions_summary">部分权限被系统收回，可由 daemon 重新授予</string>
     <string name="overview_accessibility">激活服务未连接</string>
-    <string name="overview_accessibility_summary">Daemon 停止后需要它才能自动恢复</string>
+    <string name="overview_accessibility_summary">激活 Daemon 需要它</string>
     <string name="overview_last_error">最近的错误</string>
 
     <string name="daemon_stop_section">停止</string>
@@ -267,7 +267,7 @@
     <string name="activation_title">激活</string>
     <string name="activation_start">激活 Daemon</string>
     <string name="activation_auto">自动激活</string>
-    <string name="activation_auto_summary">App 回到前台时尝试启动 daemon</string>
+    <string name="activation_auto_summary">每次开机或更新后，daemon 未运行时自动激活一次</string>
     <string name="activation_service">激活服务</string>
     <string name="activation_service_summary">在系统无障碍设置中开启，用于操作工程模式</string>
     <string name="activation_manual">手动激活</string>
