@@ -65,9 +65,11 @@ class BridgeProvider : ContentProvider() {
         }
         val daemon = IDaemonService.Stub.asInterface(binder)
             ?: throw SecurityException("the bridge attach has no daemon service")
-        val reply = buildReply()
-        DaemonRegistry.attach(daemon)
-        return reply
+        return DaemonRegistry.attaching {
+            val reply = buildReply()
+            DaemonRegistry.attach(daemon)
+            reply
+        }
     }
 
     override fun query(

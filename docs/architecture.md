@@ -36,7 +36,8 @@ spawns `daemon`.
 ([`DaemonRuntime.start`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt)):
 
 1. `setsid`, `Looper.prepareMainLooper`, set the process name (in `DaemonMain`).
-2. Bind the abstract-socket instance lock. If another instance holds it, exit 0.
+2. Bind the abstract-socket instance lock. If another instance holds it, take the instance over or
+   ask the holder to attach again and exit 0 (see [Instance handoff](#instance-handoff)).
 3. Best-effort `CgroupDetach` into a sibling group named `tekit-daemon`; failure only means the
    daemon keeps the launcher's lifetime.
 4. `ActivityThread.systemMain().getSystemContext()`; failure is fatal.
@@ -112,8 +113,9 @@ stream once accepted.
 
 The single-instance lock is the abstract socket `app.tekit.daemon`
 ([`DaemonLock`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonLock.kt)). A connection with no
-byte is a probe; `0x41` asks the daemon to attach to the App; `0x59` asks it to yield. Only uid 1000
-may yield, and only uid 1000 or the attached App uid may request an attach. The App does not connect
+byte is a probe; `0x41` asks the daemon to attach to the App; `0x59` asks it to yield; `0x56`
+is answered with the holder's version code as a big-endian int. Only uid 1000 may ask for a yield,
+and only uid 1000 or the attached App uid may send the other requests. The App does not connect
 to this socket: activation relies on the daemon's bridge attach loop. `DaemonLock.acquire`
 distinguishes "another instance holds it" (probe answers) from a real bind failure, which the
 runtime treats as fatal.
@@ -126,10 +128,29 @@ the instance is starting/stopping. `system.stop` moves to `STOPPING` immediately
 reply; a failed `system.restart` keeps the old instance serving. Exit hooks are bounded at 10 s
 each and are the only cleanup point (bridge, Ensure, display trial).
 
-`system.restart` starts a new `app_process` from the installed APK after closing the lock and waits
-up to 3 s (50 ms poll) for the child to own the instance lock before this instance exits. If the
-child dies or does not take the lock, the old instance re-acquires it and reports the failure. The
-App detects a stale daemon from `system.hello`'s `daemonVersionCode` and restarts it at most once.
+### Instance handoff
+
+`update.install` and `system.restart` replace the daemon with a process started from the installed
+APK; the App's activation is not involved. The running instance keeps the lock and keeps serving
+while the new `app_process` starts, because the first start from a freshly installed APK can take
+many seconds. Steps ([`Handoff`](../daemon/src/main/kotlin/app/tekit/daemon/Handoff.kt)):
+
+1. The running instance spawns `DaemonMain daemon` and waits up to 120 s. Calls that arrive
+   meanwhile share the outcome.
+2. The new process finds the lock held, sends the yield request once and retries the bind for up to
+   35 s.
+3. The yield request ends the wait: the running instance sends its reply, runs its exit hooks and
+   exits, which frees the lock.
+4. The new process binds the lock, starts serving and attaches to the App.
+
+If the new process dies or never asks, the running instance stays in charge and reports the failure.
+
+A `boot` start that finds the lock held takes over the same way when the holder is older than its
+own build or reports no version; otherwise it asks the holder to attach to the App again and exits.
+
+The App detects a stale daemon from `system.hello`'s `daemonVersionCode` and asks it to restart at
+most once per attach. When two daemons are attached during a handoff, `DaemonRegistry` uses the
+latest one and falls back to the survivor when that one exits.
 
 ## App state and daemon statelessness
 
@@ -173,8 +194,8 @@ VPN gates.
 Daemon activation ([`ActivationController`](../app/src/main/kotlin/app/tekit/ActivationController.kt),
 [`EngineerModeActivationService`](../app/src/main/kotlin/app/tekit/EngineerModeActivationService.kt)):
 
-1. Wait up to 2 s for the daemon's own bridge attach loop. A running daemon attaches without any
-   accessibility window; the App never connects to the daemon's abstract socket.
+1. Wait up to 2 s for the daemon's own bridge attach loop, or up to 60 s once
+   its attach call has begun. A running daemon attaches without any accessibility window; the App never connects to the daemon's abstract socket.
 2. With no daemon, the accessibility service covers the screen with a white overlay, opens
    `com.sprd.engineermode/.EngineerModeActivity`, and drives `DEBUG&LOG -> Adb shell`.
 3. It writes `/sdcard/tekit/daemon.sh` with the `CLASSPATH`/`app_process` launch line and enters

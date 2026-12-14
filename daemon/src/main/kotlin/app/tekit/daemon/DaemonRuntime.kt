@@ -27,10 +27,9 @@ import app.tekit.daemon.update.UpdateHandlers
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.Handlers
+import app.tekit.protocol.Methods
 import app.tekit.protocol.describe
 import java.io.IOException
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -135,30 +134,20 @@ internal class DaemonRuntime {
     lateinit var scope: CoroutineScope
         private set
 
+    /** Held until the process exits; the exit is what frees the name for the next instance. */
     private var lock: DaemonLock? = null
 
-    /** Guards against two restarts spawning two children; reset when the current instance keeps serving. */
-    private val restarting = AtomicBoolean(false)
+    private val handoff = Handoff()
 
     private lateinit var bootCoordinator: BootCoordinator
 
     /**
-     * Acquires the instance and starts serving. Returns false when another instance holds the lock;
-     * the caller exits 0 in that case. A real bind failure is thrown to the caller, which exits 1.
+     * Takes the instance and starts serving. Returns false when a running instance stays in charge;
+     * the caller exits 0 in that case. A lock that can be neither bound nor taken over is thrown to
+     * the caller, which exits 1.
      */
     fun start(mode: StartMode): Boolean {
-        val acquired = when (val acquisition = DaemonLock.acquire { session?.appUid }) {
-            is LockAcquisition.Acquired -> acquisition.lock
-            LockAcquisition.InUse -> {
-                Log.i(TAG, "another tekit-daemon instance holds ${Endpoints.INSTANCE_LOCK_NAME}")
-                return false
-            }
-            is LockAcquisition.Failed -> throw IllegalStateException(
-                "could not take the instance lock ${Endpoints.INSTANCE_LOCK_NAME}: " +
-                    acquisition.cause.describe(),
-                acquisition.cause,
-            )
-        }
+        val acquired = takeInstance(mode) ?: return false
         lock = acquired
         this.mode = mode
         cgroupDetached = CgroupDetach.detach(Endpoints.DAEMON_NICE_NAME)
@@ -234,21 +223,22 @@ internal class DaemonRuntime {
     /**
      * Schedules a restart from [sourceDir] after the reply has had time to be sent. Used by
      * `update.install`, whose reply must leave the daemon before the process is replaced. A failed
-     * restart keeps the current instance serving and records the reason in `system.status`.
+     * restart keeps the current instance serving and records the reason in `system.status`. A
+     * `system.restart` that joined the same handoff still gets its reply before the exit.
      */
     fun scheduleRestartFrom(sourceDir: String) {
         scope.launch {
             delay(REPLY_GRACE_MS)
             if (restartFrom(sourceDir)) {
-                lifecycle.stop()
+                scheduleExitAfterReply()
             }
         }
     }
 
     /**
      * Moves the instance to `STOPPING` now and exits after the reply had time to leave. Used after
-     * `system.restart` succeeded: the new instance already holds the lock, and no write may start on
-     * this one during the grace.
+     * a handoff succeeded: the new instance waits for this exit to free the lock, and no write may
+     * start on this one during the grace.
      */
     fun scheduleExitAfterReply() {
         lifecycle.beginStopping()
@@ -277,33 +267,21 @@ internal class DaemonRuntime {
     }
 
     /**
-     * Starts a new daemon process from [sourceDir] and waits until it owns the instance.
+     * Starts a new daemon process from [sourceDir] and waits until it asks for the instance.
      *
-     * The lock is released before the new process starts so it can take the instance. The old
-     * instance then waits until the child holds the instance lock, not merely until it is alive: a
-     * live child that cannot serve leaves no daemon behind. On failure this instance takes the lock
-     * back, keeps serving, records the reason in [lastError] and returns false; the caller then
-     * reports the failure instead of exiting. On success the caller exits; the lifecycle exit hooks
-     * (display trial rollback, Ensure stop, bridge stop) run on that exit, so a restart cannot leave
-     * the trial density applied or the ensure loop writing behind the new instance.
+     * This instance keeps the lock and keeps serving during the whole wait, because the first start
+     * from a freshly installed APK can take many seconds before `main` runs. The new process asks
+     * the lock holder to yield; that ends the wait with true and the caller exits, which frees the
+     * lock for the new process. The lifecycle exit hooks (display trial rollback, Ensure stop,
+     * bridge stop) run on that exit. When the process dies or never asks, the reason is recorded in
+     * [lastError] and false is returned. A call during a running handoff returns its outcome.
      */
     fun restartFrom(sourceDir: String): Boolean {
         if (sourceDir.isBlank()) {
-            val message = "there is no App APK to restart from"
-            lastError = message
-            Log.e(TAG, message)
-            return false
-        }
-        if (!restarting.compareAndSet(false, true)) {
-            lastError = "a daemon restart is already in progress"
-            Log.w(TAG, lastError!!)
-            return false
+            return restartFailed("there is no App APK to restart from")
         }
         if (lifecycle.state == DaemonState.STOPPING) {
-            restarting.set(false)
-            lastError = "the daemon is stopping and cannot restart"
-            Log.i(TAG, lastError!!)
-            return false
+            return restartFailed("the daemon is stopping and cannot restart")
         }
         val builder = ProcessBuilder(
             "/system/bin/app_process",
@@ -315,50 +293,33 @@ internal class DaemonRuntime {
         builder.environment()["CLASSPATH"] = sourceDir
         builder.redirectErrorStream(true)
         builder.redirectOutput(ProcessBuilder.Redirect.INHERIT)
-        lock?.close()
-        lock = null
-        val process = try {
-            builder.start()
+        val yielded = try {
+            handoff.run(
+                HANDOFF_TIMEOUT_MS,
+                start = {
+                    builder.start().also { Log.i(TAG, "started the new daemon from $sourceDir") }
+                },
+                isAlive = { process -> process.isAlive },
+            )
         } catch (failure: IOException) {
-            val message = "could not start the new daemon from $sourceDir: ${failure.describe()}"
-            lastError = message
-            Log.e(TAG, message, failure)
-            return keepServingAfterFailedRestart()
+            return restartFailed(
+                "could not start the new daemon from $sourceDir: ${failure.describe()}",
+            )
         }
-        Log.i(TAG, "started the new daemon from $sourceDir")
-        if (awaitNewInstance(process)) {
-            Log.i(TAG, "the new daemon holds the instance lock")
-            return true
+        if (!yielded) {
+            return restartFailed(
+                "the new daemon from $sourceDir exited or did not ask for the instance " +
+                    "within ${HANDOFF_TIMEOUT_MS}ms",
+            )
         }
-        val message = "the new daemon did not take ${Endpoints.INSTANCE_LOCK_NAME} " +
-            "within ${RESTART_LOCK_TIMEOUT_MS}ms"
-        lastError = message
-        Log.e(TAG, message)
-        return keepServingAfterFailedRestart()
+        Log.i(TAG, "the new daemon asked for the instance")
+        return true
     }
 
-    /**
-     * Waits until the child answers on the instance lock. False when it died or the lock stayed
-     * unclaimed for [RESTART_LOCK_TIMEOUT_MS]; the caller then either keeps the instance or, when a
-     * late claim shows another instance owns it, exits normally.
-     */
-    private fun awaitNewInstance(process: java.lang.Process): Boolean {
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(RESTART_LOCK_TIMEOUT_MS)
-        while (System.nanoTime() < deadline) {
-            if (!process.isAlive) {
-                return false
-            }
-            if (DaemonLock.probe()) {
-                return true
-            }
-            try {
-                Thread.sleep(RESTART_LOCK_POLL_MS)
-            } catch (failure: InterruptedException) {
-                Thread.currentThread().interrupt()
-                return false
-            }
-        }
-        return DaemonLock.probe()
+    private fun restartFailed(message: String): Boolean {
+        lastError = message
+        Log.e(TAG, message)
+        return false
     }
 
     /** Records that the startup path asserted tekit's own MDM row. */
@@ -405,46 +366,53 @@ internal class DaemonRuntime {
 
     private fun serveLock(lock: DaemonLock) {
         lock.onAttachRequested = { bridge.reattach() }
-        lock.onYieldRequested = { lifecycle.stop() }
+        lock.onYieldRequested = {
+            if (!handoff.onYieldRequested()) {
+                lifecycle.stop()
+            }
+        }
         lock.serve()
     }
 
-    /**
-     * Settles a failed restart. Returns true when another instance owns the lock after all, so the
-     * caller can exit through its normal reply path; false when this instance kept serving; exits 1
-     * when the lock can be neither re-taken nor accounted for.
-     */
-    private fun keepServingAfterFailedRestart(): Boolean =
-        when (val acquisition = DaemonLock.acquire { session?.appUid }) {
-            is LockAcquisition.Acquired -> {
-                lock = acquisition.lock
-                restarting.set(false)
-                serveLock(acquisition.lock)
-                Log.w(TAG, "kept the current daemon after the restart failed; reported as an error")
-                false
+    /** Binds the instance lock, or settles with the instance that holds it; null means leave. */
+    private fun takeInstance(mode: StartMode): DaemonLock? {
+        val appUid = { session?.appUid }
+        when (val acquisition = DaemonLock.acquire(appUid)) {
+            is LockAcquisition.Acquired -> return acquisition.lock
+            is LockAcquisition.Failed -> throw IllegalStateException(
+                "could not take the instance lock ${Endpoints.INSTANCE_LOCK_NAME}: " +
+                    acquisition.cause.describe(),
+                acquisition.cause,
+            )
+            LockAcquisition.InUse -> Unit
+        }
+        val holder = DaemonLock.holderVersion()
+        return when (heldLockAction(mode, holder, DaemonVersion.code)) {
+            HeldLockAction.REATTACH -> {
+                Log.i(TAG, "tekit-daemon $holder is already running; asking it to attach again")
+                DaemonLock.requestAttach()
+                null
             }
-            LockAcquisition.InUse -> {
-                // The new instance bound the lock just after the wait gave up: it is serving, so
-                // this instance exits through the caller's normal path and the hooks still run.
-                Log.i(TAG, "another daemon owns the instance lock; this instance exits")
-                true
-            }
-            is LockAcquisition.Failed -> {
-                Log.e(
-                    TAG,
-                    "could not take the instance lock back after the restart failed: " +
-                        acquisition.cause.describe(),
-                )
-                exitProcess(1)
+            HeldLockAction.TAKE_OVER -> {
+                Log.i(TAG, "taking the instance over from tekit-daemon ${holder ?: "(no version)"}")
+                DaemonLock.takeOver(TAKE_OVER_TIMEOUT_MS, appUid)
+                    ?: throw IllegalStateException(
+                        "the running tekit-daemon did not yield within ${TAKE_OVER_TIMEOUT_MS}ms",
+                    )
             }
         }
+    }
 
     private companion object {
         const val TAG = "tekit-daemon"
         const val MAIN_CLASS = "app.tekit.daemon.DaemonMain"
         const val ARG_DAEMON = "daemon"
         const val REPLY_GRACE_MS = 500L
-        const val RESTART_LOCK_TIMEOUT_MS = 3_000L
-        const val RESTART_LOCK_POLL_MS = 50L
+
+        /** Covers the slow first start of `app_process` from a freshly installed APK. */
+        const val HANDOFF_TIMEOUT_MS = Methods.RESTART_TIMEOUT_MS
+
+        /** Covers the holder's reply grace and its three exit hooks of at most 10 s each. */
+        const val TAKE_OVER_TIMEOUT_MS = 35_000L
     }
 }

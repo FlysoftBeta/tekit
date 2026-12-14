@@ -8,6 +8,7 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The one place that holds the daemon binder pushed by [BridgeProvider] and watches its death.
@@ -28,14 +29,15 @@ object DaemonRegistry {
         override fun binderDied() {
             val cleared = synchronized(lock) {
                 if (current === this) {
-                    current = null
+                    current = superseded.lastOrNull()?.also(superseded::remove)
                     true
                 } else {
+                    superseded.remove(this)
                     false
                 }
             }
             if (cleared) {
-                notifyListeners(null)
+                notifyListeners(daemon())
             }
         }
     }
@@ -45,6 +47,15 @@ object DaemonRegistry {
     @Volatile
     private var current: Attachment? = null
 
+    /**
+     * Live attachments that a different daemon replaced, oldest first. Two daemons overlap while
+     * one hands over to the other and may attach in either order; when the current one exits, the
+     * survivor is current again, because it does not attach a second time by itself.
+     */
+    private val superseded = ArrayList<Attachment>()
+
+    private val attachesInFlight = AtomicInteger()
+
     private val listeners = CopyOnWriteArraySet<Listener>()
 
     /** The attached daemon, or null while no daemon holds the App's bridge. */
@@ -52,10 +63,23 @@ object DaemonRegistry {
 
     fun isConnected(): Boolean = current != null
 
+    /** Whether a daemon is inside its attach call; the first one hashes the whole APK. */
+    fun isAttaching(): Boolean = attachesInFlight.get() > 0
+
+    /** Runs the body of one attach call, reported by [isAttaching]. */
+    internal fun <T> attaching(block: () -> T): T {
+        attachesInFlight.incrementAndGet()
+        try {
+            return block()
+        } finally {
+            attachesInFlight.decrementAndGet()
+        }
+    }
+
     /**
      * Stores [daemon], links its death and notifies every listener. A repeated attach of the same
      * binder replaces the death recipient and notifies again, so the runtime can redo its
-     * handshake; a different binder also replaces the previous attachment. A dead binder is
+     * handshake; a different binder supersedes the previous attachment. A dead binder is
      * rejected with DISCONNECTED.
      */
     fun attach(daemon: IDaemonService) {
@@ -66,14 +90,12 @@ object DaemonRegistry {
         } catch (failure: RemoteException) {
             throw RpcException(ErrorCode.DISCONNECTED, "the daemon died while attaching", failure)
         }
-        val previous = synchronized(lock) {
-            val attached = current
+        val stale = synchronized(lock) {
+            current?.let(superseded::add)
             current = next
-            attached
+            superseded.filter { it.binder === binder }.also(superseded::removeAll)
         }
-        if (previous != null) {
-            unlink(previous)
-        }
+        stale.forEach(::unlink)
         notifyListeners(daemon)
     }
 

@@ -591,6 +591,14 @@ class ProductRuntime(
         displayTrialLive = false
     }
 
+    /**
+     * Repeats the handshake for a user who asks to connect while a daemon is attached but not
+     * usable; a handshake that is still running is left alone.
+     */
+    fun retryHandshake() {
+        if (handshakeJob?.isActive != true) refresh()
+    }
+
     /** Re-runs the handshake; with no daemon it only re-publishes the disconnected state. */
     fun refresh() {
         val daemon = DaemonRegistry.daemon()
@@ -1400,9 +1408,10 @@ class ProductRuntime(
      * The wait is armed before `system.restart` is sent, so the replacement's attach cannot be
      * missed and the old binder's death during the call cannot cancel this handshake: the daemon
      * listener delivers both events here instead of starting another handshake. The daemon answers
-     * only after the new instance owns the instance lock; it exits after the reply, so the new
-     * instance is already serving when this returns. Returns the replacement attachment, or null
-     * after publishing the failure; the caller must not restart again.
+     * after the new instance asked for the instance lock and then exits, so the new instance
+     * attaches shortly after the reply. Returns the replacement attachment, or null after
+     * publishing the failure; the caller must not restart again. A replacement that attaches later
+     * gets its own handshake from the daemon listener.
      */
     private suspend fun restartOlderDaemon(
         daemon: IDaemonService,
@@ -1423,7 +1432,7 @@ class ProductRuntime(
         }
         var restartFailure: RpcException? = null
         val waited = try {
-            daemonClient.call(Methods.SystemRestart, Unit)
+            daemonClient.call(Methods.SystemRestart, Unit, RESTART_RPC_TIMEOUT_MS)
             withTimeoutOrNull(RESTART_ATTACH_TIMEOUT_MS) { wait.attached.await() }
         } catch (failure: RpcException) {
             restartFailure = failure
@@ -1840,6 +1849,7 @@ class ProductRuntime(
         private const val STATUS_VERSION_MISMATCH = "daemon 版本不匹配"
         private const val MAX_HANDSHAKE_RETRIES = 3
         private const val HANDSHAKE_RETRY_DELAY_MS = 200L
+        private const val RESTART_RPC_TIMEOUT_MS = Methods.RESTART_TIMEOUT_MS + 10_000L
         private const val RESTART_ATTACH_TIMEOUT_MS = 20_000L
         private const val LOG_VIEW_MAX_LINES = 20_000
         private const val LOGS_REFRESH_INTERVAL_MS = 250L

@@ -22,6 +22,9 @@ object Methods {
     val SystemStop = Method("system.stop", Unit.serializer(), Unit.serializer())
     val SystemRestart = Method("system.restart", Unit.serializer(), Unit.serializer())
 
+    /** How long `system.restart` waits for the new process; its first start from a new APK is slow. */
+    const val RESTART_TIMEOUT_MS = 120_000L
+
     val DisplayBaseline =
         Method("display.baseline", DisplayBaselineParams.serializer(), app.tekit.protocol.DisplayBaseline.serializer())
     val DisplayTry = Method("display.try", DisplayDensityParams.serializer(), DisplayTrial.serializer())

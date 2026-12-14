@@ -206,14 +206,17 @@ object ActivationController {
     /**
      * Waits for the daemon's own bridge attach loop. The daemon retries once per second, so a short
      * wait covers an App restart while the daemon is still running; no cross-domain socket is used.
+     * An attach call that has begun is waited for up to [ATTACHING_TIMEOUT_MS], because it hashes
+     * the APK before it connects.
      */
     private fun awaitAttach(timeoutMs: Long): Boolean {
-        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        val started = SystemClock.elapsedRealtime()
         while (true) {
             if (DaemonRegistry.isConnected()) {
                 return true
             }
-            val remaining = deadline - SystemClock.elapsedRealtime()
+            val limit = if (DaemonRegistry.isAttaching()) ATTACHING_TIMEOUT_MS else timeoutMs
+            val remaining = started + limit - SystemClock.elapsedRealtime()
             if (remaining <= 0L) {
                 return false
             }
@@ -253,6 +256,7 @@ object ActivationController {
 
     private const val TAG = "ActivationController"
     private const val DAEMON_BOOT_ATTACH_TIMEOUT_MS = 2_000L
+    private const val ATTACHING_TIMEOUT_MS = 60_000L
     private const val ATTACH_POLL_MS = 100L
     private const val MSG_DAEMON_CONNECTED = "daemon 已连接"
     private const val MSG_NO_ACCESSIBILITY = "请先启用 tekit 无障碍服务"

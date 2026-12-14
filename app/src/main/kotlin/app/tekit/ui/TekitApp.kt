@@ -55,6 +55,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.ActivationController
 import app.tekit.DaemonCommand
+import app.tekit.DaemonRegistry
 import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.UpdatePackage
@@ -236,7 +237,11 @@ internal fun TekitApp(runtime: ProductRuntime) {
         }
     }
     val activate: () -> Unit = {
-        activity?.let { ActivationController.activate(it) }
+        if (DaemonRegistry.isConnected()) {
+            runtime.retryHandshake()
+        } else {
+            activity?.let { ActivationController.activate(it) }
+        }
     }
 
     val activation = ActivationUi(activationMessage, activationRunning, accessibilityConnected)

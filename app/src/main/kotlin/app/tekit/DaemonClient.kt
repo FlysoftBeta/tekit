@@ -36,7 +36,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * [callWithFile] serves the descriptor methods. Every failure is converted once, here, into an
  * [RpcException]: a dead binder is DISCONNECTED (possibly executed), no reply within the caller's
  * deadline is TIMEOUT (possibly executed), and a `failure` frame keeps the daemon's error code.
- * [call] uses [TIMEOUT_MS]; [callWithFile] lets the caller cover a longer method timeout.
+ * The deadline is [TIMEOUT_MS] unless the caller covers a longer method timeout.
  *
  * A descriptor handed to [callWithFile] belongs to this client from the moment of the call: the
  * binder transaction duplicates it for the daemon, so this side closes it after the call whatever
@@ -53,8 +53,8 @@ class DaemonClient(
     @Volatile
     private var snapshotStuck = false
 
-    suspend fun <P, R> call(method: Method<P, R>, params: P): R =
-        exchange(method, params, TIMEOUT_MS) { service, paramsJson, callback ->
+    suspend fun <P, R> call(method: Method<P, R>, params: P, timeoutMs: Long = TIMEOUT_MS): R =
+        exchange(method, params, timeoutMs) { service, paramsJson, callback ->
             service.call(method.name, paramsJson, callback)
         }
 

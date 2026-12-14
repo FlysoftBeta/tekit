@@ -51,8 +51,8 @@ internal class CoreHandlers(private val runtime: DaemonRuntime) {
                     "there is no attached App APK to restart the daemon from",
                 )
             }
-            // The dispatcher's exclusive gate holds the instance for this method. The child must
-            // own the lock before this one exits; a failed restart keeps this instance serving and
+            // The dispatcher's exclusive gate holds the instance for this method. This instance
+            // exits only after the child asked for the lock; a failed restart keeps it serving and
             // is reported as INTERNAL because the reply has not left yet.
             if (!runtime.restartFrom(session.sourceDir)) {
                 throw RpcException(
