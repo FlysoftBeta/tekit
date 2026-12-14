@@ -362,8 +362,8 @@ compiled into the APK the daemon was started from, not the attached App's versio
 | Constant | Source | Current |
 | --- | --- | --- |
 | `PROTOCOL_VERSION` | `Endpoints` | `1` |
-| App `versionCode` / `versionName` | `app/build.gradle.kts` | `102` / `2.2.0` |
-| Daemon `VERSION_CODE` / `VERSION_NAME` | `daemon/build.gradle.kts` | `102` / `2.2.0` |
+| App `versionCode` / `versionName` | `app/build.gradle.kts` | `103` / `2.3.0` |
+| Daemon `VERSION_CODE` / `VERSION_NAME` | `daemon/build.gradle.kts` | `103` / `2.3.0` |
 
 A release bumps the two App fields and the two daemon fields together.
 [`DaemonVersionCheck`](../app/src/main/kotlin/app/tekit/DaemonVersionCheck.kt) compares

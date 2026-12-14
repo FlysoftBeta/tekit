@@ -273,7 +273,7 @@ and every file under `boot/`. `volumes/` splits the archive into at most 90 MiB 
 Run it on a host with Node.js 20+, adb and a device:
 
 ```powershell
-tar -xf develop\release\out\tekit-2.2.0-102.tar.zst
+tar -xf develop\release\out\tekit-2.3.0-103.tar.zst
 Set-Location tekit
 New-Item -ItemType Directory boot/config -Force | Out-Null
 Copy-Item boot/config.example/installer.json boot/config/installer.json
