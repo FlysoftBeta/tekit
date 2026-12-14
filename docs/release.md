@@ -56,11 +56,11 @@ The script:
 Output under `develop/release/out/`:
 
 ```text
-tekit-2.1.0-101.tar.zst
+tekit-2.2.0-102.tar.zst
 SHA256SUMS
 volumes/
-  tekit-2.1.0-101.tar.zst.00
-  tekit-2.1.0-101.tar.zst.01
+  tekit-2.2.0-102.tar.zst.00
+  tekit-2.2.0-102.tar.zst.01
   SHA256SUMS
   README.txt
 ```
@@ -83,8 +83,8 @@ A version change is its own commit, separate from code changes:
 - the current-version lines in `README.md` and `docs/architecture.md`, and the archive names in
   `docs/bootstrap.md` and `boot/README.md`.
 
-Current values: `versionCode 101`, `versionName 2.1.0`; archive
-`tekit-2.1.0-101.tar.zst`. Build again after the bump, then commit, then push to `origin v2`
+Current values: `versionCode 102`, `versionName 2.2.0`; archive
+`tekit-2.2.0-102.tar.zst`. Build again after the bump, then commit, then push to `origin v2`
 before creating a release.
 
 ## GitHub
@@ -94,14 +94,14 @@ Repository `FlysoftBeta/tekit`, target `v2`. GitHub carries the whole archive an
 
 ```powershell
 git push origin v2
-gh release create tekit-2.1.0 -R FlysoftBeta/tekit --target v2 `
-  --title "tekit 2.1.0" --notes "tekit 2.1.0 (versionCode 101)" `
-  develop/release/out/tekit-2.1.0-101.tar.zst develop/release/out/SHA256SUMS
+gh release create tekit-2.2.0 -R FlysoftBeta/tekit --target v2 `
+  --title "tekit 2.2.0" --notes "tekit 2.2.0 (versionCode 102)" `
+  develop/release/out/tekit-2.2.0-102.tar.zst develop/release/out/SHA256SUMS
 ```
 
 Tag format: `tekit-<versionName>`; title: `tekit <versionName>`; notes:
 `tekit <versionName> (versionCode <n>)`. Overwrite an existing release only when the user asks:
-`gh release upload tekit-2.1.0 -R FlysoftBeta/tekit --clobber <assets...>`.
+`gh release upload tekit-2.2.0 -R FlysoftBeta/tekit --clobber <assets...>`.
 
 ## Gitee
 
@@ -124,7 +124,7 @@ normal release step; do not skip it and do not ask per release:
 $token = gitee auth token
 $base = "https://gitee.com/api/v5/repos/hi-flysoft/study/releases"
 foreach ($r in (curl.exe -sS "${base}?per_page=100&access_token=$token" | ConvertFrom-Json)) {
-  if ($r.tag_name -ne "tekit-2.1.0") {
+  if ($r.tag_name -ne "tekit-2.2.0") {
     curl.exe -sS -o NUL -w "$($r.tag_name): %{http_code}`n" -X DELETE "$base/$($r.id)?access_token=$token"
   }
 }
@@ -133,9 +133,9 @@ foreach ($r in (curl.exe -sS "${base}?per_page=100&access_token=$token" | Conver
 Then create the release and upload every file in `volumes/`:
 
 ```powershell
-gitee release create -R hi-flysoft/study --tag tekit-2.1.0 --target master `
-  -n "tekit 2.1.0" -b "tekit 2.1.0 (versionCode 101)"
-$id = (gitee release view tekit-2.1.0 -R hi-flysoft/study --json=id | ConvertFrom-Json).id
+gitee release create -R hi-flysoft/study --tag tekit-2.2.0 --target master `
+  -n "tekit 2.2.0" -b "tekit 2.2.0 (versionCode 102)"
+$id = (gitee release view tekit-2.2.0 -R hi-flysoft/study --json=id | ConvertFrom-Json).id
 $token = gitee auth token
 foreach ($f in Get-ChildItem develop/release/out/volumes) {
   curl.exe -sSf --form-string "access_token=$token" -F "file=@$($f.FullName)" `
@@ -156,14 +156,14 @@ The volume README contains these commands. From the directory that holds the vol
 shell:
 
 ```sh
-cat tekit-2.1.0-101.tar.zst.?? > tekit-2.1.0-101.tar.zst
+cat tekit-2.2.0-102.tar.zst.?? > tekit-2.2.0-102.tar.zst
 sha256sum -c SHA256SUMS
 ```
 
 In PowerShell use the byte copy, because `cat` is a text alias:
 
 ```powershell
-cmd /c copy /b tekit-2.1.0-101.tar.zst.00+tekit-2.1.0-101.tar.zst.01 tekit-2.1.0-101.tar.zst
+cmd /c copy /b tekit-2.2.0-102.tar.zst.00+tekit-2.2.0-102.tar.zst.01 tekit-2.2.0-102.tar.zst
 ```
 
 Verify the reassembled archive against the hash in `volumes/README.txt`.
