@@ -46,6 +46,26 @@ function recordingUpstream() {
   };
 }
 
+function rewritingUpstream(answer) {
+  const calls = [];
+  return {
+    calls,
+    forward(req, res, url, options = {}) {
+      req.resume();
+      const rewrite = options.rewrite;
+      calls.push({
+        method: req.method,
+        url: url.toString(),
+        rewritten: typeof rewrite === 'function',
+      });
+      const response = (typeof rewrite === 'function' ? rewrite(answer) : null) ?? answer;
+      res.writeHead(response.status, response.headers);
+      res.end(response.body);
+    },
+    close() {},
+  };
+}
+
 let dir;
 let runtime;
 let httpPort;
@@ -187,6 +207,97 @@ test('a disabled toggle and every unmatched request go upstream', async () => {
     assert.equal(localUpstream.calls.length, 2);
     assert.equal(localUpstream.calls[0].method, 'POST');
     assert.equal(localUpstream.calls[1].url, 'http://api.changyan.com/some/other/path?x=1');
+  } finally {
+    await started.runtime.close();
+    removeDir(localDir);
+  }
+});
+
+test('the login-way route rewrites the origin answer only for the enabled POST route', async () => {
+  const localDir = makeTempDir('tekit-rewriter-loginway-');
+  const answer = {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+    body: Buffer.from('{"data":{},"status":"200"}', 'utf8'),
+  };
+  const localUpstream = rewritingUpstream(answer);
+  const started = await startTestServers(localDir, baseConfig(), {
+    createUpstream: () => localUpstream,
+  });
+  try {
+    const post = await httpRequest(started.httpPort, {
+      method: 'POST',
+      requestPath: '/mdm/loginWayV3?query=1',
+      host: 'api.changyan.com',
+      body: '{}',
+    });
+    assert.equal(post.status, 200);
+    assert.equal(JSON.parse(post.body).data.isMessageLogin, 1);
+
+    const get = await httpRequest(started.httpPort, {
+      method: 'GET',
+      requestPath: '/mdm/loginWayV3',
+      host: 'api.changyan.com',
+    });
+    assert.equal(get.status, 200);
+    assert.deepEqual(JSON.parse(get.body), JSON.parse(answer.body));
+
+    assert.deepEqual(localUpstream.calls.map(call => call.rewritten), [true, false]);
+  } finally {
+    await started.runtime.close();
+    removeDir(localDir);
+  }
+});
+
+test('a disabled loginWay toggle sends the request upstream unchanged', async () => {
+  const localDir = makeTempDir('tekit-rewriter-loginway-off-');
+  const answer = {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+    body: Buffer.from('{"data":{},"status":"200"}', 'utf8'),
+  };
+  const localUpstream = rewritingUpstream(answer);
+  const started = await startTestServers(localDir, { ...baseConfig(), mocks: { loginWay: false } }, {
+    createUpstream: () => localUpstream,
+  });
+  try {
+    const response = await httpRequest(started.httpPort, {
+      method: 'POST',
+      requestPath: '/mdm/loginWayV3',
+      host: 'api.changyan.com',
+      body: '{}',
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(JSON.parse(response.body), JSON.parse(answer.body));
+    assert.equal(localUpstream.calls.length, 1);
+    assert.equal(localUpstream.calls[0].rewritten, false);
+  } finally {
+    await started.runtime.close();
+    removeDir(localDir);
+  }
+});
+
+test('upstream:false answers 404 for a rewrite route and does not forward it', async () => {
+  const localDir = makeTempDir('tekit-rewriter-loginway-no-upstream-');
+  let forwarded = false;
+  const started = await startTestServers(localDir, { ...baseConfig(), upstream: false }, {
+    createUpstream: () => ({
+      forward() {
+        forwarded = true;
+      },
+      close() {},
+    }),
+  });
+  try {
+    const response = await httpRequest(started.httpPort, {
+      method: 'POST',
+      requestPath: '/mdm/loginWayV3',
+      host: 'api.changyan.com',
+      body: '{}',
+    });
+    assert.equal(response.status, 404);
+    assert.equal(response.body.toString('utf8'), 'Not Found');
+    assert.equal(forwarded, false);
   } finally {
     await started.runtime.close();
     removeDir(localDir);

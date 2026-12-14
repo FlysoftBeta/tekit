@@ -1,22 +1,14 @@
 package app.tekit.rewriter.rules
 
-import app.tekit.rewriter.HttpLimits
 import app.tekit.rewriter.OriginResponse
 import app.tekit.rewriter.RewriterRequest
 import app.tekit.rewriter.RewriterResponse
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.IOException
-import java.util.Locale
-import java.util.zip.GZIPInputStream
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 
 /** The two hiding-policy schemas. The xktptapi API omits every `class` field. */
 enum class HidingStyle {
@@ -36,11 +28,10 @@ enum class HidingStyle {
  * present for the same package only have `hidingFlag` raised to 1 so they are not duplicated.
  */
 object HidingRewrite {
-    const val MAX_BODY_BYTES = HttpLimits.MAX_REWRITE_BODY_BYTES
+    const val MAX_BODY_BYTES = JsonBodyRewrite.MAX_BODY_BYTES
 
     private const val APP_HIDE_CLASS = "com.iflytek.edu.mdm.model.AppHide"
     private const val APP_HIDE_MODEL_CLASS = "com.iflytek.edu.mdm.model.AppHideModel"
-    private const val JSON_CONTENT_TYPE = "application/json;charset=utf-8"
 
     /**
      * Returns the rewritten answer, or null when nothing applies: not a POST, not HTTP 200, an
@@ -56,14 +47,9 @@ object HidingRewrite {
         response: OriginResponse,
         packages: List<String>,
         style: HidingStyle,
-    ): RewriterResponse? {
-        if (request.method != "POST" || response.status != 200) return null
-        if (response.body.isEmpty() || response.body.size > MAX_BODY_BYTES) return null
-        val decoded = decode(response.headers, response.body) ?: return null
-        if (decoded.size > MAX_BODY_BYTES) return null
-        val root = parseObject(decoded)
+    ): RewriterResponse? = JsonBodyRewrite.rewrite(request, response, "getHidingApps") { root ->
         val status = (root["status"] as? JsonPrimitive)?.contentOrNull
-        if (status != null && status != "200") return null
+        if (status != null && status != "200") return@rewrite null
         val data = root["data"] as? JsonArray
             ?: throw UnexpectedOriginResponse(
                 "getHidingApps: data is ${root["data"]?.let { it::class.simpleName }}, not an array",
@@ -73,12 +59,8 @@ object HidingRewrite {
             JsonArray(listOf(hidingModel(0, mergeHidingEntries(emptyList(), wanted, style), style)))
         } else {
             rewriteHighestLevel(data, wanted, style)
-        } ?: return null
-        val body = Json.encodeToString(
-            JsonElement.serializer(),
-            JsonObject(root + ("data" to rewritten)),
-        )
-        return RewriterResponse(response.status, responseHeaders(response.headers), body.toByteArray())
+        } ?: return@rewrite null
+        JsonObject(root + ("data" to rewritten))
     }
 
     /**
@@ -149,62 +131,4 @@ object HidingRewrite {
 
     private fun JsonElement.packageName(): String? =
         ((this as? JsonObject)?.get("packageName") as? JsonPrimitive)?.contentOrNull
-
-    private fun parseObject(body: ByteArray): JsonObject {
-        val element = try {
-            Json.parseToJsonElement(body.toString(Charsets.UTF_8))
-        } catch (error: IllegalArgumentException) {
-            throw UnexpectedOriginResponse("getHidingApps: the body is not JSON", error)
-        }
-        return element as? JsonObject
-            ?: throw UnexpectedOriginResponse("getHidingApps: the body is not a JSON object")
-    }
-
-    /** Decodes identity/gzip bodies; other encodings are left untouched (null). */
-    private fun decode(headers: List<Pair<String, String>>, body: ByteArray): ByteArray? {
-        val encodings = headers
-            .filter { it.first.equals("Content-Encoding", ignoreCase = true) }
-            .flatMap { it.second.split(',') }
-            .map { it.trim().lowercase(Locale.ROOT) }
-            .filter { it.isNotEmpty() }
-        return when {
-            encodings.isEmpty() || encodings == listOf("identity") -> body
-            encodings == listOf("gzip") -> try {
-                gunzip(body)
-            } catch (error: IOException) {
-                throw UnexpectedOriginResponse("getHidingApps: the gzip body is corrupt", error)
-            }
-            else -> null
-        }
-    }
-
-    /**
-     * Decompresses up to [MAX_BODY_BYTES] and returns null beyond that, so a compressed answer can
-     * never grow into an unbounded buffer.
-     */
-    private fun gunzip(body: ByteArray): ByteArray? {
-        GZIPInputStream(ByteArrayInputStream(body)).use { input ->
-            val output = ByteArrayOutputStream()
-            val buffer = ByteArray(8192)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                if (output.size() + read > MAX_BODY_BYTES) return null
-                output.write(buffer, 0, read)
-            }
-            return output.toByteArray()
-        }
-    }
-
-    private fun responseHeaders(headers: List<Pair<String, String>>): List<Pair<String, String>> {
-        val kept = headers.filterNot { (name, _) ->
-            name.equals("Content-Encoding", ignoreCase = true) ||
-                name.equals("Content-Length", ignoreCase = true)
-        }
-        return if (kept.any { it.first.equals("Content-Type", ignoreCase = true) }) {
-            kept
-        } else {
-            kept + ("Content-Type" to JSON_CONTENT_TYPE)
-        }
-    }
 }

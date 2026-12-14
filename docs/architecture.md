@@ -83,7 +83,7 @@ rewriter -> okhttp (api), protocol
 | [`adb`](../adb/build.gradle.kts) | `app.tekit.adb` | `BootstrapMain`, APK metadata, self-row command, shell-owned installer/settings/AppOps, `am` runner |
 | [`app`](../app/build.gradle.kts) | `app.tekit` | Compose UI, product runtime, state, daemon client, activation controller, bridge provider, dock, logs |
 | [`vpn`](../vpn/build.gradle.kts) | `app.tekit.vpn` | `VpnService`, TUN, controller state, mihomo profile/config store, connection owners, local-admin window |
-| [`rewriter`](../rewriter/build.gradle.kts) | `app.tekit.rewriter` | CONNECT/transparent HTTP rewriter, TLS certificate selection, rules and hiding rewrite |
+| [`rewriter`](../rewriter/build.gradle.kts) | `app.tekit.rewriter` | CONNECT/transparent HTTP rewriter, TLS certificate selection, rules and response rewrites |
 | [`proxy`](../proxy/build.gradle.kts) | `app.tekit.mihomo` + Go | Vendored mihomo kernel built into `libmihomo.so`; JNI Kotlin facade |
 | [`okhttp`](../okhttp/build.gradle.kts) | OkHttp 5.5.1 fork | Vendored OkHttp without the certificate blocklist; used by the rewriter. Library, not a product layer |
 | [`boot`](../boot/README.md), [`tools`](../tools) | host | Pure-JS installer and rewriter, `tools/release/package.js` |
@@ -513,6 +513,8 @@ is also the fallback.
 - telemetry uploads (two `api.changyan.com` paths, `dcp.changyan.com/dcp-upload/upload` and
   `csmp.changyan.cn/admin/v3/log/upload`) answered with an OK body while `blockTelemetry` is on;
 - `/mdm/dev/queryApplicationByConditionV7` always 403;
+- `/mdm/loginWayV3` rewritten to set `data.isMessageLogin=1`, adding the field or a missing/null
+  `data` object; the other response conditions match the rules reference;
 - `getHidingApps` on `api.changyan.com` (`/mdm/getHidingApps`) and `xktptapi.changyan.com`
   (`/mdm/getHidingApps` and `/smdm/getHidingApps`) rewritten to the highest `level` group with
   `hidingFlag=1`, including tekit and every managed/pending package;

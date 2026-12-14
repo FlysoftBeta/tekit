@@ -134,6 +134,9 @@ test('loadConfig validates individual mock toggles and fills the rest', t => {
   const config = loadConfig(configCase(t, { ...baseConfig(), mocks: { userStrategy: false } }).file);
   assert.deepEqual(config.mocks, { ...DEFAULT_MOCKS, userStrategy: false });
 
+  const rewrite = loadConfig(configCase(t, { ...baseConfig(), mocks: { loginWay: false } }).file);
+  assert.deepEqual(rewrite.mocks, { ...DEFAULT_MOCKS, loginWay: false });
+
   assertConfigError(t, { ...baseConfig(), mocks: 'nope' }, /mocks must be an object/);
   assertConfigError(t, { ...baseConfig(), mocks: [] }, /mocks must be an object/);
   assertConfigError(t, { ...baseConfig(), mocks: null }, /mocks must be an object/);

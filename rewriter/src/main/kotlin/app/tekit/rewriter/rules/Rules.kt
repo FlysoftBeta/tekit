@@ -8,8 +8,8 @@ import app.tekit.rewriter.RewriterResponse
 /**
  * The built-in routes for the OEM MDM cloud API. They are read against the current
  * [RewriterPolicy] on every request: telemetry follows `blockTelemetry`, the asset routes follow
- * `useLocalPolicy` and their own switch, hiding and rejection are always on, and the two local-admin
- * routes exist only while [RewriterPolicy.localAdmin] is true.
+ * `useLocalPolicy` and their own switch, the login-way, hiding and rejection routes are always on,
+ * and the two local-admin routes exist only while [RewriterPolicy.localAdmin] is true.
  */
 object Rules {
     const val HOST_API = "api.changyan.com"
@@ -86,6 +86,12 @@ object Rules {
         )
 
         add(Route(HOST_API, "/mdm/dev/queryApplicationByConditionV7", RouteAction.Reject))
+
+        add(
+            Route(HOST_API, "/mdm/loginWayV3", RouteAction.Rewrite("loginWayV3") { request, origin ->
+                LoginWayRewrite.rewrite(request, origin)
+            }),
+        )
 
         add(hidingRoute(HOST_API, "/mdm/getHidingApps", HidingStyle.API, policy))
         add(hidingRoute(HOST_XKTPTAPI, "/mdm/getHidingApps", HidingStyle.XKTPTAPI, policy))

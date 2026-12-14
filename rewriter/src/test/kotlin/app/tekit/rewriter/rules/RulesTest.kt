@@ -129,6 +129,21 @@ class RulesTest {
     }
 
     @Test
+    fun loginWayRewriteIsAlwaysOnAndSetsTheField() {
+        val table = Rules.create({ RewriterPolicy() }, MapMockAssets(emptyMap()))
+        val rewrite = table.match(Rules.HOST_API, "/mdm/loginWayV3?query=1") as RouteAction.Rewrite
+        val origin = OriginResponse(
+            200,
+            listOf("Content-Type" to "application/json"),
+            """{"data":{},"status":"500"}""".toByteArray(),
+        )
+        val response = checkNotNull(rewrite.rewrite(request("/mdm/loginWayV3"), origin))
+        val data = Json.parseToJsonElement(response.body.toString(Charsets.UTF_8))
+            .jsonObject["data"]!!.jsonObject
+        assertEquals(1, data["isMessageLogin"]!!.jsonPrimitive.content.toInt())
+    }
+
+    @Test
     fun hidingRoutesAreAlwaysOnAndIncludeTekit() {
         val table = Rules.create(
             { RewriterPolicy(hiddenPackages = listOf("com.example.a")) },

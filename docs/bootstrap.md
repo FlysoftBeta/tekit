@@ -250,9 +250,10 @@ the same PEM for the device rewriter. Port `0` binds an ephemeral port. Unknown 
 types are rejected.
 
 The routes are the boot-time MDM answers: empty success JSON for `sendMessageV3`, `checkCodeV3`,
-`insertViolationRecord` and `uploadViolationV4`; 403 for `queryApplicationByConditionV7`; the five
-embedded strategy/site bodies for `teaManage`, `userStrategy`, `devStrategy`, `wobSite` and
-`appSite`; and the `dcp-upload/upload` and `admin/v3/log/upload` success bodies. Matching is
+`insertViolationRecord` and `uploadViolationV4`; 403 for `queryApplicationByConditionV7`; the
+`loginWayV3` response rewrite that forces `data.isMessageLogin=1`; the five embedded strategy/site
+bodies for `teaManage`, `userStrategy`, `devStrategy`, `wobSite` and `appSite`; and the
+`dcp-upload/upload` and `admin/v3/log/upload` success bodies. Matching is
 case-insensitive host plus exact path, the first match wins, and a disabled toggle falls through.
 Unmatched requests go upstream with hop-by-hop headers stripped; origin errors and a 30 s timeout
 answer 502. The private listener answers

@@ -80,6 +80,7 @@ first matching route wins. A route whose toggle is `false` does not match.
 | `api.changyan.com` | `/mdm/dev/insertViolationRecord` | empty MDM success JSON | `insertViolationRecord` |
 | `api.changyan.com` | `/mdm/uploadViolationV4` | empty MDM success JSON | `uploadViolation` |
 | `api.changyan.com` | `/mdm/dev/queryApplicationByConditionV7` | `403 Forbidden` | `queryApplication` |
+| `api.changyan.com` | `/mdm/loginWayV3` | Rewrite the origin answer to set `data.isMessageLogin=1` | `loginWay` |
 | `api.changyan.com` | `/mdm/teaManage/getTeaManageData` | `mock/teamanage.json` | `teaManage` |
 | `api.changyan.com` | `/mdm/getUserStrategyListV4` | `mock/user.json` | `userStrategy` |
 | `api.changyan.com` | `/mdm/getDevStrategyListV4` | `mock/dev.json` | `devStrategy` |
@@ -94,6 +95,14 @@ The MDM and dcp inline answers keep the legacy `application/json; charset=utf-8`
 content type; the csmp upload and the five embedded mocks answer
 `application/json;charset=utf-8`.
 
+The `loginWay` route matches any method; only a POST answer with HTTP 200, an
+identity/gzip body of at most 4 MiB and a JSON object is changed. It sets
+`data.isMessageLogin` to the number `1`, adding the field when absent and
+creating `{"isMessageLogin":1}` when `data` is missing or null; other answers
+pass through unchanged. The payload `status` field is not consulted. With
+`upstream: false` the route answers `404 Not Found` instead of contacting the
+origin.
+
 ## Upstream forwarding
 
 Every request that matches no route is forwarded to its origin. There is no host
@@ -102,8 +111,12 @@ boot network redirects all device DNS. The origin transport mirrors the
 intercepted request: the HTTPS listener forwards over HTTPS (default port 443)
 and the HTTP listener over HTTP (default port 80). The method, headers and body
 are preserved while hop-by-hop headers are stripped, and the origin response is
-streamed back. Errors and a 30 s origin timeout answer `502 Bad Gateway`; the
-error detail is logged, not returned.
+streamed back. A matched rewrite route buffers only the POST origin answer up to
+the 4 MiB rewrite limit, replaces the body, drops `Content-Encoding` and
+`Content-Length`, and supplies `application/json;charset=utf-8` when the answer
+has no `Content-Type`; a larger answer streams through unchanged. Errors and a
+30 s origin timeout answer `502 Bad Gateway`; the error detail is logged, not
+returned.
 
 ## HTTPS
 
@@ -154,7 +167,7 @@ node --test
 
 `npm test` from this directory runs the same build step before `node --test`.
 The tests bind port 0 only. They cover config strictness and defaults, BOM
-tolerance, route matching and toggles, embedded mock bodies, the HTTP/HTTPS
-listeners, the private API (status and passthrough), certificate loading, and
-upstream forwarding (including a local origin, HTTPS origin, timeout, and
-connection failure).
+tolerance, route matching and toggles, embedded mock bodies, response rewrites,
+the HTTP/HTTPS listeners, the private API (status and passthrough), certificate
+loading, and upstream forwarding (including a local origin, HTTPS origin,
+timeout, and connection failure).

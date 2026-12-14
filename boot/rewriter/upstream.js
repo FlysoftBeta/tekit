@@ -4,11 +4,14 @@
 // transport mirrors the intercepted request: an HTTPS listener forwards over
 // HTTPS (default port 443), an HTTP listener over HTTP (default port 80). All
 // hosts are forwarded; there is no host allowlist. Failures and timeouts answer
-// 502 Bad Gateway. Nothing is buffered.
+// 502 Bad Gateway. A caller-supplied rewrite buffers only the matched answers up
+// to the rewrite body limit and streams larger ones through unchanged.
 
 const http = require('node:http');
 const https = require('node:https');
 const net = require('node:net');
+
+const { MAX_REWRITE_BODY_BYTES } = require('./rewrites');
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const TEXT_CONTENT_TYPE = 'text/plain; charset=utf-8';
@@ -65,7 +68,7 @@ function createUpstream({
   });
   let closed = false;
 
-  function forward(req, res, url) {
+  function forward(req, res, url, { rewrite = null } = {}) {
     const target = originTarget(url);
     let responded = false;
     let failed = false;
@@ -118,9 +121,65 @@ function createUpstream({
         return;
       }
       responded = true;
-      res.writeHead(upstreamResponse.statusCode ?? 502, strippedHeaders(upstreamResponse.headers));
+      const status = upstreamResponse.statusCode ?? 502;
+      const headers = strippedHeaders(upstreamResponse.headers);
       upstreamResponse.on('error', () => res.destroy());
-      upstreamResponse.pipe(res);
+      if (typeof rewrite !== 'function') {
+        res.writeHead(status, headers);
+        upstreamResponse.pipe(res);
+        return;
+      }
+
+      const chunks = [];
+      let total = 0;
+      let done = false;
+
+      const send = answer => {
+        if (done) {
+          return;
+        }
+        done = true;
+        upstreamResponse.removeListener('data', onData);
+        upstreamResponse.removeListener('end', onEnd);
+        res.writeHead(answer.status, answer.headers);
+        res.end(answer.body);
+      };
+
+      const streamThrough = () => {
+        if (done) {
+          return;
+        }
+        done = true;
+        upstreamResponse.removeListener('data', onData);
+        upstreamResponse.removeListener('end', onEnd);
+        res.writeHead(status, headers);
+        for (const chunk of chunks) {
+          res.write(chunk);
+        }
+        chunks.length = 0;
+        upstreamResponse.pipe(res);
+      };
+
+      const onData = chunk => {
+        total += chunk.length;
+        chunks.push(chunk);
+        if (total > MAX_REWRITE_BODY_BYTES) {
+          streamThrough();
+        }
+      };
+      const onEnd = () => {
+        const raw = Buffer.concat(chunks);
+        let rewritten = null;
+        try {
+          rewritten = rewrite({ status, headers, body: raw });
+        } catch (err) {
+          log(`[rewrite] ${target.host}${target.path}: ${err.message}`);
+        }
+        send(rewritten ?? { status, headers, body: raw });
+      };
+
+      upstreamResponse.on('data', onData);
+      upstreamResponse.on('end', onEnd);
     });
 
     proxyRequest.on('error', fail);
@@ -143,13 +202,13 @@ function createUpstream({
   }
 
   return {
-    forward(req, res, url) {
+    forward(req, res, url, options = {}) {
       if (closed) {
         res.writeHead(502, { 'content-type': TEXT_CONTENT_TYPE });
         res.end('Bad Gateway');
         return;
       }
-      forward(req, res, url);
+      forward(req, res, url, options);
     },
     close,
   };

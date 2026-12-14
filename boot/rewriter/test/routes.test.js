@@ -32,6 +32,7 @@ const EXPECTED_ROUTES = [
   ['insertViolationRecord', 'api.changyan.com', '/mdm/dev/insertViolationRecord'],
   ['uploadViolation', 'api.changyan.com', '/mdm/uploadViolationV4'],
   ['queryApplication', 'api.changyan.com', '/mdm/dev/queryApplicationByConditionV7'],
+  ['loginWay', 'api.changyan.com', '/mdm/loginWayV3'],
   ['teaManage', 'api.changyan.com', '/mdm/teaManage/getTeaManageData'],
   ['userStrategy', 'api.changyan.com', '/mdm/getUserStrategyListV4'],
   ['devStrategy', 'api.changyan.com', '/mdm/getDevStrategyListV4'],
@@ -83,6 +84,7 @@ test('a disabled toggle removes the route and leaves the others alone', () => {
     matchRoute('api.changyan.com', '/mdm/sendMessageV3', { sendMessage: true }).toggle,
     'sendMessage',
   );
+  assert.equal(matchRoute('api.changyan.com', '/mdm/loginWayV3', { loginWay: false }), null);
 });
 
 test('the inline bodies and content types are the boot protocol answers', () => {
@@ -106,6 +108,9 @@ test('the inline bodies and content types are the boot protocol answers', () => 
     matchRoute('api.changyan.com', '/mdm/dev/queryApplicationByConditionV7').action,
     'forbidden',
   );
+  const loginWay = matchRoute('api.changyan.com', '/mdm/loginWayV3');
+  assert.equal(loginWay.action, 'rewrite');
+  assert.equal(loginWay.rewrite, 'loginWay');
 });
 
 test('mockBody serves the same JSON as the repository mock files', () => {

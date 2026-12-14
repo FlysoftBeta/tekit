@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
 const { createBufferedUpstream, createUpstream } = require('../upstream');
+const { rewriteLoginWay } = require('../rewrites');
 const {
   CERT_PEM,
   baseConfig,
@@ -158,6 +159,47 @@ test('the https listener forwards unknown requests over verified https', async (
     await started.runtime.close();
     await origin.close();
     removeDir(dir);
+  }
+});
+
+test('the default upstream buffers a rewrite answer and replaces its body and length', async () => {
+  const origin = await startHttpOrigin((req, res) => {
+    req.resume();
+    const body = Buffer.from('{"data":{},"status":"200"}', 'utf8');
+    res.writeHead(200, {
+      'content-type': 'application/json',
+      'content-length': String(body.length),
+      'x-origin': 'yes',
+    });
+    res.end(body);
+  });
+  const upstream = createUpstream({ log: () => {} });
+  const proxy = await startHttpOrigin((req, res) => {
+    upstream.forward(
+      req,
+      res,
+      new URL(`http://127.0.0.1:${origin.port}${req.url}`),
+      { rewrite: rewriteLoginWay },
+    );
+  });
+
+  try {
+    const response = await httpRequest(proxy.port, {
+      method: 'POST',
+      requestPath: '/mdm/loginWayV3',
+      host: 'api.changyan.com',
+      body: '{}',
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers['x-origin'], 'yes');
+    if (response.headers['content-length'] !== undefined) {
+      assert.equal(Number(response.headers['content-length']), response.body.length);
+    }
+    assert.equal(JSON.parse(response.body).data.isMessageLogin, 1);
+  } finally {
+    upstream.close();
+    await proxy.close();
+    await origin.close();
   }
 });
 

@@ -24,6 +24,7 @@
 | 遥测 | `dcp.changyan.com/dcp-upload/upload` | `blockTelemetry` | `mocks.dcpUpload` |
 | 遥测 | `csmp.changyan.cn/admin/v3/log/upload` | `blockTelemetry` | `mocks.csmpUpload` |
 | 拒绝 | `/mdm/dev/queryApplicationByConditionV7` | 始终 403 | `mocks.queryApplication` 时 403 |
+| 登录方式改写 | `/mdm/loginWayV3` | 始终改写 `data.isMessageLogin=1` | `mocks.loginWay` 时改写 |
 | 隐藏改写 | `api.changyan.com/mdm/getHidingApps` | 始终改写 | 无路由，透传 origin |
 | 隐藏改写 | `xktptapi.changyan.com/mdm/getHidingApps`、`.../smdm/getHidingApps` | 始终改写 | 无路由，透传 origin |
 
@@ -146,13 +147,28 @@ fun mergeHidingEntries(
 请求方法不是 POST、响应不是 200，直接不改。改写失败或响应无法解析时按原响应返回，不把上游的
 200 变成 500。
 
-## 8.5 设备侧与主机侧的差异
+## 8.5 登录方式改写
+
+`POST api.changyan.com/mdm/loginWayV3` 的响应把 `data.isMessageLogin` 固定为数字 `1`：已有该字段时
+覆盖，缺失时补上；`data` 缺失或为 `null` 时新建 `{"isMessageLogin":1}`；`data` 是其他类型时响应
+原样返回。
+
+只处理 POST + HTTP 200 + identity/gzip + 4 MiB 以内的 JSON 对象响应，响应体里的 `status` 不参与
+判断。其他响应原样透传。改写后去掉 `Content-Encoding` 与 `Content-Length`，没有 `Content-Type`
+时补 `application/json;charset=utf-8`。
+
+设备侧路由始终生效；主机侧路由由 `mocks.loginWay` 开关控制，只对 POST 请求把响应交给改写，
+非 POST 请求按普通上游透传。主机侧 `upstream: false` 时该路由返回 404，不请求 origin；改写路由
+对响应做有界缓冲，超过 4 MiB 时按原响应流式返回。
+
+## 8.6 设备侧与主机侧的差异
 
 | 行为 | 设备 rewriter | boot host rewriter |
 | --- | --- | --- |
 | 入口 | CONNECT（mihomo 把命中 host 送到本地端口） | HTTP/HTTPS listener，按 Host/path 匹配 |
 | 开关 | `AppConfig`（`useLocalPolicy`、五个 endpoint 开关、`blockTelemetry`）+ local-admin 窗口 | `mocks.<name>` 配置 |
 | 本地管理窗口 | 有；`checkCodeV3` 返回后关闭 | 无 |
+| 登录方式改写 | 始终 | `mocks.loginWay`，需上游可用 |
 | 隐藏改写 | 有 | 无；未命中路由直接透传 |
 | 未命中 | 转发 origin | `upstream: true` 时转发 origin，`false` 时 404 |
 | 错误 | 400/502 正文带原因；421/503 origin 响应改成 500 | 502，错误详情只进日志 |

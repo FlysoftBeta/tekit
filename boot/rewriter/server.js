@@ -13,6 +13,7 @@ const https = require('node:https');
 const tls = require('node:tls');
 
 const { createPrivateHandler } = require('./private');
+const { REWRITES } = require('./rewrites');
 const { matchRoute, mockBody } = require('./routes');
 const { createBufferedUpstream: createDefaultPassthrough, createUpstream: createDefaultUpstream } = require('./upstream');
 
@@ -43,6 +44,22 @@ function requestAuthority(req) {
   return req.headers.host || req.socket.servername || '';
 }
 
+function describeAction(route, config) {
+  if (route === null) {
+    return config.upstream ? 'upstream' : 'not-found';
+  }
+  if (route.action === 'rewrite' && !config.upstream) {
+    return 'not-found';
+  }
+  if (route.action === 'mock') {
+    return `mock:${route.mock ?? 'inline'}`;
+  }
+  if (route.action === 'rewrite') {
+    return `rewrite:${route.rewrite}`;
+  }
+  return route.action;
+}
+
 function createRequestHandler({ config, upstream, log = console.log }) {
   return function handleRequest(req, res) {
     const scheme = req.socket.encrypted ? 'https' : 'http';
@@ -57,22 +74,37 @@ function createRequestHandler({ config, upstream, log = console.log }) {
 
     const host = url.hostname.replace(/^\[|\]$/g, '');
     const route = matchRoute(host, url.pathname, config.mocks);
-    const action = route === null
-      ? (config.upstream ? 'upstream' : 'not-found')
-      : (route.action === 'forbidden' ? 'forbidden' : `mock:${route.mock ?? 'inline'}`);
+    const action = describeAction(route, config);
     log(`${scheme} ${req.method} ${host}${url.pathname} -> ${action}`);
 
     try {
       if (route !== null) {
-        req.resume();
         if (route.action === 'forbidden') {
+          req.resume();
           sendText(res, 403, 'Forbidden');
-        } else if (route.action === 'mock') {
-          sendMock(res, route);
-        } else {
-          throw new Error(`unknown route action ${route.action}`);
+          return;
         }
-        return;
+        if (route.action === 'mock') {
+          req.resume();
+          sendMock(res, route);
+          return;
+        }
+        if (route.action === 'rewrite') {
+          if (!config.upstream) {
+            req.resume();
+            sendText(res, 404, 'Not Found');
+            return;
+          }
+          const rewrite = REWRITES[route.rewrite];
+          if (typeof rewrite !== 'function') {
+            throw new Error(`unknown rewrite ${route.rewrite}`);
+          }
+          const options = req.method === 'POST' ? { rewrite } : undefined;
+          upstream.forward(req, res, url, options);
+          return;
+        }
+        req.resume();
+        throw new Error(`unknown route action ${route.action}`);
       }
 
       if (!config.upstream) {

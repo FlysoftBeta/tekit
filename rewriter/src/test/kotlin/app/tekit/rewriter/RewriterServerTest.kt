@@ -18,6 +18,9 @@ import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SNIHostName
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
@@ -284,6 +287,40 @@ class RewriterServerTest {
             }
             val request = checkNotNull(origin.takeRequest(5, TimeUnit.SECONDS))
             assertEquals("/mdm/getHidingApps", request.target)
+        }
+    }
+
+    @Test
+    fun rewritesLoginWayThroughTheOrigin() {
+        MockWebServer().use { origin ->
+            origin.start(InetAddress.getByName("127.0.0.1"), 0)
+            origin.enqueue(
+                MockResponse.Builder()
+                    .addHeader("Content-Type", "application/json")
+                    .body("""{"data":{},"status":"500"}""")
+                    .build(),
+            )
+            val rules = Rules.create({ RewriterPolicy() }, MapMockAssets(emptyMap()))
+            val upstream = RewriterServer.upstreamClient().newBuilder()
+                .dns { listOf(InetAddress.getByName("127.0.0.1")) }
+                .build()
+            RewriterServer(rules, certificates(), upstream = upstream).use { server ->
+                tunnel(server.start(), "api.changyan.com:${origin.port}") { client ->
+                    client.send(
+                        "POST /mdm/loginWayV3 HTTP/1.1\r\n" +
+                            "Host: api.changyan.com\r\nContent-Length: 0\r\n\r\n",
+                    )
+                    val response = BufferedInputStream(client.inputStream).readResponse()
+                    assertEquals(200, response.status)
+                    val root = Json.parseToJsonElement(response.body).jsonObject
+                    assertEquals(
+                        "1",
+                        root["data"]!!.jsonObject["isMessageLogin"]!!.jsonPrimitive.content,
+                    )
+                }
+            }
+            val request = checkNotNull(origin.takeRequest(5, TimeUnit.SECONDS))
+            assertEquals("/mdm/loginWayV3", request.target)
         }
     }
 

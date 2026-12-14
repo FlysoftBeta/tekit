@@ -25,6 +25,9 @@ const ROUTES = [
   { toggle: 'uploadViolation', host: 'api.changyan.com', path: '/mdm/uploadViolationV4', action: 'mock', contentType: LEGACY_JSON_CONTENT_TYPE, body: MDM_OK },
   { toggle: 'queryApplication', host: 'api.changyan.com', path: '/mdm/dev/queryApplicationByConditionV7', action: 'forbidden' },
 
+  // Rewrites the origin answer to force message login.
+  { toggle: 'loginWay', host: 'api.changyan.com', path: '/mdm/loginWayV3', action: 'rewrite', rewrite: 'loginWay' },
+
   // Fixed strategy/site answers used during bootstrap.
   { toggle: 'teaManage', host: 'api.changyan.com', path: '/mdm/teaManage/getTeaManageData', action: 'mock', contentType: JSON_CONTENT_TYPE, mock: 'teamanage' },
   { toggle: 'userStrategy', host: 'api.changyan.com', path: '/mdm/getUserStrategyListV4', action: 'mock', contentType: JSON_CONTENT_TYPE, mock: 'user' },

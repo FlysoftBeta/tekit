@@ -7,6 +7,7 @@
     "insertViolationRecord": true,
     "uploadViolation": true,
     "queryApplication": true,
+    "loginWay": true,
     "teaManage": true,
     "userStrategy": true,
     "devStrategy": true,
