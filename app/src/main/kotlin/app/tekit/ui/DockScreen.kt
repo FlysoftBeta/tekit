@@ -438,8 +438,8 @@ private fun blockSpan(halves: Int): Dp = HALF_STEP * halves - TILE_GAP
 /**
  * A tile: the cropped screen fills it, and the icon, title and last use sit on a gradient of the
  * screen's color, or of the icon's when there is no screen. Tap opens it, an upward swipe closes
- * it, a long press offers the rest. An app that is not running is faded. A small tile is the icon
- * alone.
+ * it, a long press offers the rest. An app that is not running shows a faded screen; its icon
+ * stays at full strength. A small tile is the icon alone.
  */
 @Composable
 private fun TaskTile(
@@ -510,9 +510,7 @@ private fun TaskTile(
                         .semantics { contentDescription = card.title },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Box(Modifier.graphicsLayer { alpha = runningAlpha(running) }) {
-                        AppIcon(icon?.image, card.title, size = 34)
-                    }
+                    AppIcon(icon?.image, card.title, size = 34)
                     RunningDot(
                         running,
                         Modifier
@@ -567,7 +565,7 @@ private fun TileImage(card: DockCard, running: Boolean, icon: ImageBitmap?, thum
                 alignment = Alignment.TopCenter,
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer { alpha = runningAlpha(running) },
+                    .graphicsLayer { alpha = thumbnailAlpha(running) },
             )
         } else {
             Box(
@@ -576,9 +574,7 @@ private fun TileImage(card: DockCard, running: Boolean, icon: ImageBitmap?, thum
                     .padding(bottom = 36.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Box(Modifier.graphicsLayer { alpha = runningAlpha(running) }) {
-                    AppIcon(icon, card.title, size = 40)
-                }
+                AppIcon(icon, card.title, size = 40)
             }
         }
     }
@@ -596,7 +592,7 @@ private fun TileLabel(
     if (form == TileForm.TALL) {
         Column(modifier) {
             if (icon != null) {
-                LabelIcon(card, running, icon, size = 28)
+                AppIcon(icon, card.title, size = 28)
                 Spacer(Modifier.height(4.dp))
             }
             LabelText(card, running, elapsed, MaterialTheme.typography.titleSmall)
@@ -604,19 +600,12 @@ private fun TileLabel(
     } else {
         Row(modifier, verticalAlignment = Alignment.CenterVertically) {
             if (icon != null) {
-                LabelIcon(card, running, icon, size = if (form == TileForm.WIDE) 28 else 22)
+                AppIcon(icon, card.title, size = if (form == TileForm.WIDE) 28 else 22)
                 Spacer(Modifier.width(6.dp))
             }
             val title = MaterialTheme.typography.run { if (form == TileForm.WIDE) titleSmall else labelMedium }
             LabelText(card, running, elapsed, title)
         }
-    }
-}
-
-@Composable
-private fun LabelIcon(card: DockCard, running: Boolean, icon: ImageBitmap, size: Int) {
-    Box(Modifier.graphicsLayer { alpha = runningAlpha(running) }) {
-        AppIcon(icon, card.title, size)
     }
 }
 
@@ -660,7 +649,7 @@ private fun RunningDot(running: Boolean, modifier: Modifier = Modifier) {
     )
 }
 
-private fun runningAlpha(running: Boolean): Float = if (running) 1f else 0.45f
+private fun thumbnailAlpha(running: Boolean): Float = if (running) 1f else 0.45f
 
 @Composable
 private fun CardMenu(card: DockCard, expanded: Boolean, actions: DockActions, onDismiss: () -> Unit) {
