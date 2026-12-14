@@ -3,7 +3,6 @@ package app.tekit.ui
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import androidx.annotation.StringRes
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Stable
@@ -437,30 +436,6 @@ internal class TekitUiState(
         }
     }
 
-    fun installApk(uri: Uri) {
-        if (busy) return
-        if (!runtime.daemonConnected) {
-            showMessage(ProductRuntime.NEEDS_DAEMON)
-            return
-        }
-        busy = true
-        scope.launch {
-            var picked: File? = null
-            try {
-                picked = withContext(Dispatchers.IO) { copyPickedApk(uri, "picked") }
-                val row = withContext(Dispatchers.IO) { runtime.installApk(picked) }
-                showMessage(context.getString(R.string.msg_install_succeeded, row.name, row.packageName))
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (failure: Exception) {
-                showMessage(context.getString(R.string.msg_install_failed, failure.describe()))
-            } finally {
-                picked?.delete()
-                busy = false
-            }
-        }
-    }
-
     fun uninstall(packageName: String) {
         if (busy) return
         busy = true
@@ -858,21 +833,6 @@ internal class TekitUiState(
                 }
             }
         }
-    }
-
-    private fun copyPickedApk(uri: Uri, prefix: String): File {
-        val target = File(context.cacheDir, "$prefix-${System.currentTimeMillis()}.apk")
-        try {
-            val input = context.contentResolver.openInputStream(uri)
-                ?: throw IOException(context.getString(R.string.apk_open_failed, uri))
-            input.use { source ->
-                target.outputStream().use { output -> source.copyTo(output) }
-            }
-        } catch (failure: Exception) {
-            target.delete()
-            throw failure
-        }
-        return target
     }
 
     private fun showMessage(message: String) {

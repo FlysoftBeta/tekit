@@ -81,7 +81,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * daemon: `system.hello`, `system.status`, the current policy, then `system.permissions`. The App
  * never calls `system.policy` without a live daemon session.
  *
- * Managed APK install and uninstall run through [installApk] and [uninstall]; their progress and
+ * Managed APK install and uninstall run through [installPackage] and [uninstall]; their progress and
  * result are published as [Snapshot.lastInstallMessage].
  */
 class ProductRuntime(
@@ -1050,14 +1050,15 @@ class ProductRuntime(
     }
 
     /**
-     * Installs one APK through the daemon. The caller waits; progress and the result are published
-     * as [Snapshot.lastInstallMessage] and a failure is rethrown for the UI.
+     * Installs one prepared package with the [selected] splits through the daemon. The caller waits;
+     * progress and the result are published as [Snapshot.lastInstallMessage] and a failure is
+     * rethrown for the UI.
      */
-    suspend fun installApk(file: File): MdmRow {
+    internal suspend fun installPackage(prepared: PreparedInstall, selected: Set<String>): MdmRow {
         requireDaemon()
-        setInstallMessage("正在安装 APK…")
+        setInstallMessage("正在安装 ${prepared.base.label}…")
         return try {
-            val row = ManagedApps.install(appContext, this, file)
+            val row = ManagedApps.install(this, prepared, selected)
             setInstallMessage("已安装 ${row.name}（${row.packageName}）")
             row
         } catch (failure: CancellationException) {

@@ -184,7 +184,7 @@ internal fun InstallAction(enabled: Boolean, busy: Boolean, onInstall: () -> Uni
     } else {
         Button(onClick = onInstall, enabled = enabled) {
             ButtonIcon(TekitIcons.Add)
-            Text(stringResource(R.string.action_install_apk))
+            Text(stringResource(R.string.action_install_package))
         }
     }
     Spacer(Modifier.width(Spacing.Medium))

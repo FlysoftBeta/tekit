@@ -132,7 +132,7 @@ App 只持有一个 daemon 的接口；双向都是同步/oneway 方法 + 一条
 
 ## 10.4 fd 规则
 
-- `callWithFile` 必须恰好一个描述符；`callWithFiles` 至少一个，`mdm.install` 最多 8 个。
+- `callWithFile` 必须恰好一个描述符；`callWithFiles` 至少一个，`mdm.install` 最多 64 个。
 - App 为 `mdm.install`、`mdm.appListPlan`、`mdm.appListApply`、`update.install` 打开只读描述符；
   daemon 只读，不写。
 - `DaemonClient` 在 binder 调用返回后关闭 App 的描述符（无论成败）；daemon 在 handler 之后、

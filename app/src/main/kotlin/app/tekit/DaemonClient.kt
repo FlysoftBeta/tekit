@@ -33,8 +33,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * The App's only RPC path to tekit-daemon: one oneway AIDL call plus a one-shot callback.
  *
  * There is deliberately no synchronous call: [call] serves the plain method table and
- * [callWithFile] serves the descriptor methods. Every failure is converted once, here, into an
- * [RpcException]: a dead binder is DISCONNECTED (possibly executed), no reply within the caller's
+ * [callWithFile] and [callWithFiles] serve the descriptor methods. Every failure is converted once,
+ * here, into an [RpcException]: a dead binder is DISCONNECTED (possibly executed), no reply within the caller's
  * deadline is TIMEOUT (possibly executed), and a `failure` frame keeps the daemon's error code.
  * The deadline is [TIMEOUT_MS] unless the caller covers a longer method timeout.
  *
@@ -70,6 +70,21 @@ class DaemonClient(
             }
         } finally {
             close(file)
+        }
+
+    /** Like [callWithFile] for an ordered descriptor list; every descriptor is closed here. */
+    suspend fun <P, R> callWithFiles(
+        method: Method<P, R>,
+        params: P,
+        files: List<ParcelFileDescriptor>,
+        timeoutMs: Long = TIMEOUT_MS,
+    ): R =
+        try {
+            exchange(method, params, timeoutMs) { service, paramsJson, callback ->
+                service.callWithFiles(method.name, paramsJson, files.toTypedArray(), callback)
+            }
+        } finally {
+            files.forEach(::close)
         }
 
     /**

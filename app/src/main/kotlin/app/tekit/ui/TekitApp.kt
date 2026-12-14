@@ -56,6 +56,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.ActivationController
 import app.tekit.DaemonCommand
 import app.tekit.DaemonRegistry
+import app.tekit.InstallActivity
+import app.tekit.InstallPackages
 import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.UpdatePackage
@@ -152,7 +154,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
         snapshot.displayRecovery?.let { ui.onDisplayRecovered(it.density) }
     }
 
-    // The APK dialogs run the App's own browser; the system document picker does not work on the
+    // The package dialogs run the App's own browser; the system document picker does not work on the
     // target ROM. The target is cleared when the dialog closes or a file is picked.
     var filePickerTarget by remember { mutableStateOf<FilePickerTarget?>(null) }
 
@@ -454,19 +456,21 @@ internal fun TekitApp(runtime: ProductRuntime) {
         FilePickerDialog(
             title = stringResource(
                 when (target) {
-                    FilePickerTarget.Install -> R.string.action_install_apk
+                    FilePickerTarget.Install -> R.string.action_install_package
                     FilePickerTarget.Update -> R.string.maintenance_update_pick
                 },
             ),
             accept = when (target) {
-                FilePickerTarget.Install -> ::isApkFile
+                FilePickerTarget.Install -> InstallPackages::isPackageFile
                 FilePickerTarget.Update -> UpdatePackage::isPackageFile
             },
             onDismiss = { filePickerTarget = null },
             onPick = { file ->
                 filePickerTarget = null
                 when (target) {
-                    FilePickerTarget.Install -> ui.installApk(Uri.fromFile(file))
+                    FilePickerTarget.Install -> context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.fromFile(file), context, InstallActivity::class.java),
+                    )
                     FilePickerTarget.Update -> ui.updatePackage(file)
                 }
             },
@@ -618,7 +622,5 @@ private enum class FilePickerTarget {
     Install,
     Update,
 }
-
-private fun isApkFile(name: String): Boolean = name.endsWith(".apk", ignoreCase = true)
 
 private const val TRIAL_SECONDS = 10

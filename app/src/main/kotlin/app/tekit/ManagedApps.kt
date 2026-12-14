@@ -103,73 +103,80 @@ object ManagedApps {
         )
 
     /**
-     * Installs one APK through `mdm.rowWrite` and `mdm.install`. The claim and scope are persisted
-     * before the row write; the returned row carries the version PackageManager actually reports,
-     * which may differ from the requested one. The App's RPC deadline outlives [timeoutMs], so the
-     * daemon's own result is awaited instead of reporting a premature TIMEOUT.
+     * Installs one package with the [selected] splits through `mdm.rowWrite` and `mdm.install`. The
+     * row describes the base APK; the splits travel only as descriptors. The claim and scope are persisted before the row write;
+     * the returned row carries the version PackageManager actually reports, which may differ from the
+     * requested one. The App's RPC deadline outlives [timeoutMs], so the daemon's own result is
+     * awaited instead of reporting a premature TIMEOUT.
+     *
+     * OBB files are written once the package is installed and managed, so a failed write reports an
+     * error but undoes nothing. The caller keeps [prepared] and deletes it.
      */
-    suspend fun install(
-        context: Context,
+    internal suspend fun install(
         runtime: ProductRuntime,
-        file: File,
+        prepared: PreparedInstall,
+        selected: Set<String>,
         timeoutMs: Long = DEFAULT_INSTALL_TIMEOUT_MS,
     ): MdmRow =
         PackageOperations.withLock {
-            val local = inspectForInstall(context, file)
-            validate(local)
-            val row = toMdmRow(local)
-            val cached = copyToInstallCache(context, file, local.md5)
-            try {
-                recordClaim(runtime, row)
-                PendingInstalls.add(row.packageName)
+            val row = toMdmRow(prepared.base)
+            val apks = prepared.apks(selected)
+            recordClaim(runtime, row)
+            PendingInstalls.add(row.packageName)
+            runtime.refreshVpnConfig()
+            var step = InstallStep.WRITE_ROW
+            val installedRow = try {
+                val written = installCatalogueRow(
+                    row = row,
+                    writeRow = { target -> runtime.daemonClient.call(Methods.MdmRowWrite, target) },
+                    install = {
+                        runtime.daemonClient.callWithFiles(
+                            Methods.MdmInstall,
+                            MdmInstallParams(
+                                packageName = row.packageName,
+                                versionCode = row.versionCode,
+                                size = apks.sumOf { it.length() },
+                                timeoutMs = timeoutMs,
+                            ),
+                            openForInstall(apks),
+                            installRpcTimeout(timeoutMs),
+                        )
+                    },
+                    onStep = { step = it },
+                )
+                completeInstall(runtime, row.packageName)
+                PendingInstalls.remove(row.packageName)
                 runtime.refreshVpnConfig()
-                var step = InstallStep.WRITE_ROW
-                try {
-                    val installedRow = installCatalogueRow(
-                        row = row,
-                        writeRow = { written -> runtime.daemonClient.call(Methods.MdmRowWrite, written) },
-                        install = {
-                            runtime.daemonClient.callWithFile(
-                                Methods.MdmInstall,
-                                MdmInstallParams(
-                                    packageName = row.packageName,
-                                    versionCode = local.versionCode,
-                                    size = local.size,
-                                    timeoutMs = timeoutMs,
-                                ),
-                                openForInstall(cached),
-                                installRpcTimeout(timeoutMs),
-                            )
-                        },
-                        onStep = { step = it },
-                    )
-                    completeInstall(runtime, row.packageName)
-                    PendingInstalls.remove(row.packageName)
-                    runtime.refreshVpnConfig()
-                    installedRow
-                } catch (failure: RpcException) {
-                    if (!installClaimSurvives(step, failure.code)) {
-                        dropClaim(runtime, row.packageName)
-                        PendingInstalls.remove(row.packageName)
-                        runtime.refreshVpnConfig()
-                    }
-                    throw failure
-                } catch (failure: CancellationException) {
-                    // The daemon may still be installing; the claim reconciles it on the next run.
-                    throw failure
-                } catch (failure: Exception) {
+                written
+            } catch (failure: RpcException) {
+                if (!installClaimSurvives(step, failure.code)) {
                     dropClaim(runtime, row.packageName)
                     PendingInstalls.remove(row.packageName)
                     runtime.refreshVpnConfig()
-                    throw RpcException(
-                        ErrorCode.BAD_REQUEST,
-                        "cannot install ${row.packageName}: ${failure.describe()}",
-                        failure,
-                    )
                 }
-            } finally {
-                cached.delete()
+                throw failure
+            } catch (failure: CancellationException) {
+                // The daemon may still be installing; the claim reconciles it on the next run.
+                throw failure
+            } catch (failure: Exception) {
+                dropClaim(runtime, row.packageName)
+                PendingInstalls.remove(row.packageName)
+                runtime.refreshVpnConfig()
+                throw RpcException(
+                    ErrorCode.BAD_REQUEST,
+                    "cannot install ${row.packageName}: ${failure.describe()}",
+                    failure,
+                )
             }
+            try {
+                prepared.writeExpansions()
+            } catch (failure: IOException) {
+                throw InstallPackageException(
+                    "${row.name} 已安装，但数据包（OBB）写入失败：${failure.describe()}",
+                    failure,
+                )
+            }
+            installedRow
         }
 
     /**
@@ -202,9 +209,10 @@ object ManagedApps {
         }
     }
 
-    private fun inspectForInstall(context: Context, file: File): LocalApk =
+    /** [inspect] plus the checks of a managed install; every refusal is a BAD_REQUEST. */
+    internal fun inspectForInstall(context: Context, file: File): LocalApk =
         try {
-            inspect(context, file)
+            inspect(context, file).also(::validate)
         } catch (failure: IllegalArgumentException) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
@@ -289,30 +297,6 @@ object ManagedApps {
         }
     }
 
-    private fun copyToInstallCache(context: Context, source: File, md5: String): File {
-        val directory = File(context.cacheDir, "install")
-        if (!directory.isDirectory && !directory.mkdirs()) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "cannot create the install cache $directory",
-            )
-        }
-        val target = File(directory, "$md5.apk")
-        try {
-            source.inputStream().use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
-            }
-        } catch (failure: IOException) {
-            target.delete()
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "cannot copy ${source.name} into the install cache: ${failure.describe()}",
-                failure,
-            )
-        }
-        return target
-    }
-
     private fun List<String>.withPackage(packageName: String): List<String> =
         if (packageName in this) this else this + packageName
 }
@@ -387,6 +371,18 @@ internal fun openForInstall(file: File): ParcelFileDescriptor =
             failure,
         )
     }
+
+/** Opens every APK of one install; when one cannot be opened the earlier ones are closed again. */
+internal fun openForInstall(files: List<File>): List<ParcelFileDescriptor> {
+    val opened = mutableListOf<ParcelFileDescriptor>()
+    try {
+        files.forEach { opened += openForInstall(it) }
+    } catch (failure: RpcException) {
+        opened.forEach { it.close() }
+        throw failure
+    }
+    return opened
+}
 
 /**
  * Process-local packages whose install the daemon may still be running. The hidden-app rewrite

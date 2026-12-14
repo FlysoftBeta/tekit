@@ -61,9 +61,16 @@ info.applicationInfo?.apply {          // 读名字/图标前必须先设源目�
 
 ## 3.2 base 与 split
 
-`mdm.install` 允许 1–8 个描述符：第一个写 `base.apk`，其余按顺序写 `splitN.apk`。tekit 的 App 目前
-只从一个选定的 APK 读元数据、传一个描述符，不做 bundletool 拆分或按 ABI/dpi/语言挑选分片；需要
-多分片时由调用方按 base 在前、split 在后的顺序传。
+`mdm.install` 允许 1–64 个描述符：第一个写 `base.apk`，其余按顺序写 `splitN.apk`。调用方按 base
+在前、split 在后的顺序传，`size` 是所有描述符的总字节数；目录行只描述 base。
+
+- `getPackageArchiveInfo` 对 split APK 返回 null，分片的 `package` / `split` 属性要直接解析二进制
+  `AndroidManifest.xml`；没有 `split` 属性的是 base。
+- 配置分片名是 `config.<限定符>` 或 `<feature>.config.<限定符>`，限定符为 ABI（`arm64_v8a`）、密度
+  （`xhdpi`）或语言（`zh`）。
+- 密度分片可能带着图标位图：读归档图标时除了 `sourceDir`，还要设 `splitSourceDirs` /
+  `splitPublicSourceDirs`，并用 `getResourcesForApplication` 取图，`loadIcon` 会命中同包名的缓存。
+- 容器格式和分片选择见[架构](../architecture.md#managed-package-install)。
 
 ## 3.3 先写应用目录行
 

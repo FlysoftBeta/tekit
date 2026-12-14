@@ -123,7 +123,7 @@ a one-element array and owns the descriptor it receives. A task without a snapsh
 
 ### File descriptor rules
 
-- `callWithFile` requires exactly one descriptor; `callWithFiles` requires at least one (up to 8
+- `callWithFile` requires exactly one descriptor; `callWithFiles` requires at least one (up to 64
   for `mdm.install`).
 - The App opens a read descriptor for `mdm.install`, `mdm.appListPlan`, `mdm.appListApply` and
   `update.install`. The daemon reads it and never writes into it.

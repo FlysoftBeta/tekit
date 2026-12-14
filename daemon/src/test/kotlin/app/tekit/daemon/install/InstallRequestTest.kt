@@ -22,8 +22,8 @@ class InstallRequestTest {
     }
 
     @Test
-    fun rejectsMoreThanEightFiles() {
-        assertEquals(ErrorCode.BAD_REQUEST, failureOf(fileCount = 9).code)
+    fun rejectsMoreThanTheMaximumOfFiles() {
+        assertEquals(ErrorCode.BAD_REQUEST, failureOf(fileCount = InstallRequest.MAX_FILES + 1).code)
     }
 
     @Test

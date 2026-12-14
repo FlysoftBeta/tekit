@@ -82,7 +82,7 @@ internal data class InstallRequest(
     val fileCount: Int,
 ) {
     companion object {
-        const val MAX_FILES = 8
+        const val MAX_FILES = 64
 
         fun validate(params: MdmInstallParams, fileCount: Int): InstallRequest {
             if (params.packageName == Endpoints.APP_PACKAGE) {

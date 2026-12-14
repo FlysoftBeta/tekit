@@ -18,7 +18,7 @@ document and [contracts.md](contracts.md).
 
 | Role | Process / entry | UID | Started by | Owns |
 | --- | --- | --- | --- | --- |
-| App | `app.tekit`, `TekitApplication` / `MainActivity` / `AssistantActivity` / `EngineerModeActivationService` | app UID | launcher-equivalent `am start`, assistant, boot receiver, accessibility bind | `app-state.json`, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
+| App | `app.tekit`, `TekitApplication` / `MainActivity` / `AssistantActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | launcher-equivalent `am start`, assistant, boot receiver, accessibility bind | `app-state.json`, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
 | `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon]` | 1000 | App's accessibility activation, or its own update/restart path | system services, OEM providers, installs, policy, display, recents/usage, log pipes, teardown |
 | `tekit-adb` | `app_process` with `--nice-name=tekit-adb`, `app.tekit.adb.BootstrapMain` | 2000 | `boot/installer` over adb | self `APP_INFO` row via the engineering-mode shell, App install, shell-side settings, installer appConfig extra |
 
@@ -236,16 +236,46 @@ existing record is never overwritten and a bad payload is logged and ignored.
 
 ## Install, uninstall, self update, teardown
 
-### Managed APK install
+### Managed package install
 
-[`ManagedApps.install`](../app/src/main/kotlin/app/tekit/ManagedApps.kt) reads the chosen APK with
-the App's `PackageManager`, validates that it is not `app.tekit`, has a positive version and a
-signing certificate, builds an `MdmRow` (`appId=0`, label as name, empty download URL, type 0,
-rating 0), and copies the bytes to `cache/install/<md5>.apk`. Before the call it persists the
-package into `mdmScope`, writes an `InstallClaim` and adds the package to `PendingInstalls`; the
+[`InstallActivity`](../app/src/main/kotlin/app/tekit/InstallActivity.kt) opens every managed install:
+the App's file picker starts it, and other apps reach it through its `VIEW` filters. It is exported,
+so it only inspects the file; the install starts when the user confirms. A failed install keeps the
+prepared files and can be repeated from the same card.
+
+[`InstallPackages`](../app/src/main/kotlin/app/tekit/InstallPackage.kt) prepares the file in
+`cache/install/<uuid>/`. The format is recognised from the content: a zip with `AndroidManifest.xml`
+at its root is an APK, a zip with APK entries is a bundle (APKS from SAI or bundletool, APKM, XAPK).
+An encrypted APKM is not a zip and is refused. A split is identified by the `package` and `split`
+attributes of its binary manifest ([`ApkManifest`](../app/src/main/kotlin/app/tekit/ApkManifest.kt)),
+not by its file name. A bundle without a supported ABI, with several bases or with several packages
+is refused.
+
+[`SplitSelection`](../app/src/main/kotlin/app/tekit/SplitSelection.kt) sorts the splits into features,
+ABIs, densities, languages and others, and builds the `SplitPlan` the user can change. Its defaults
+are:
+
+- every feature and every split of an unknown kind;
+- one ABI for the whole bundle: the first of `Build.SUPPORTED_ABIS` that the base and all features
+  with ABI splits offer, else the first one offered at all;
+- one density per base or feature: the lowest not below the panel's, else the highest;
+- the languages of the system locales and those whose splits the installed version has.
+
+Dropping a feature drops its configuration splits, choosing it adds their defaults, and choosing one
+of its configuration splits adds the feature. A selection that leaves the base or a selected feature
+without a usable ABI or without a density, although the bundle offers such splits, shows a warning
+but can be installed. All splits stay in the cache until the install succeeds or the card closes.
+
+The base is read with the App's `PackageManager` and must not be `app.tekit`; it must have a
+positive version and a signing certificate. Directories a killed process left behind are deleted after
+24 hours.
+
+[`ManagedApps.install`](../app/src/main/kotlin/app/tekit/ManagedApps.kt) builds an `MdmRow` from the
+base APK (`appId=0`, label as name, empty download URL, type 0, rating 0). Before the call it persists
+the package into `mdmScope`, writes an `InstallClaim` and adds the package to `PendingInstalls`; the
 VPN snapshot is refreshed so the rewriter hides it.
 
-`mdm.rowWrite` carries the `MdmRow`; `mdm.install` carries 1–8 read descriptors and only the target
+`mdm.rowWrite` carries the `MdmRow`; `mdm.install` carries 1–64 read descriptors and only the target
 package name, version, size and timeout, never the row itself. The App writes the row first. The
 daemon then checks that the row exists with the requested version, adds the package to the install
 whitelist, requests the OEM refresh and waits 2 s, then runs one PackageInstaller session owned by
@@ -255,10 +285,11 @@ target version. It returns the version PackageManager actually reports; when tha
 requested row, the App writes the corrected row with `mdm.rowWrite`. The App's RPC deadline is the
 daemon timeout (300 s default) plus 30 s.
 
-On success the App adds the package to `managedApps` and drops the claim and pending entry. A
-definite failure drops the claim but keeps `mdmScope`; a failure whose request may have executed
-keeps the claim for reconcile. A failed row write happens before the install, so its claim is
-dropped.
+On success the App adds the package to `managedApps` and drops the claim and pending entry, then
+writes the bundle's `.obb` entries to `Android/obb/<package>`; a failed write is reported but leaves
+the package installed and managed. A definite failure drops the claim but keeps `mdmScope`; a failure
+whose request may have executed keeps the claim for reconcile. A failed row write happens before the
+install, so its claim is dropped.
 
 `mdm.uninstall` removes only the package; `mdm.rowDelete` deletes the catalogue row and refreshes
 mdmservice. [`ManagedApps.uninstall`](../app/src/main/kotlin/app/tekit/ManagedApps.kt) calls them in
@@ -545,8 +576,17 @@ Layout and components:
 - [`TekitIcons`](../app/src/main/kotlin/app/tekit/ui/TekitIcons.kt) maps every icon by role to the
   Material TwoTone set; screens take icons only from there;
 - APK install and self update use the App's own `FilePickerDialog` (direct external-storage browser
-  for the target ROM): install accepts `.apk` files, self update accepts a whole `.tar.zst` or any
-  of its volumes and opens a volume picker when the next one is needed.
+  for the target ROM): install accepts `.apk`, `.apks`, `.apkm` and `.xapk` files, self update
+  accepts a whole `.tar.zst` or any of its volumes and opens a volume picker when the next one is needed.
+
+`InstallActivity` shows one centered card over the app that opened the file
+([`InstallScreen`](../app/src/main/kotlin/app/tekit/ui/InstallScreen.kt)): icon, name, package and
+version change stay in place while the status area and the buttons follow the stages inspect, confirm,
+install and result. The split tag shows the selected and total count and opens the split list inside
+the card; a failed bundle install offers the same list. The card's color scheme is built from the app
+icon's color, and it cannot be dismissed while an install runs. The Activity's filters accept the APK, APKM and XAPK MIME types, the four file extensions
+with any or no MIME type, and `application/octet-stream` from the system download and media providers,
+whose URIs carry no file name.
 
 `MainActivity` is the only console Activity and has no `MAIN`/`LAUNCHER` filter. `AssistantActivity`
 is the visible entry: the daemon registers it as `Settings.Secure.assistant`, so a long-press Home
