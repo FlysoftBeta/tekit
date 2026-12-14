@@ -4,6 +4,12 @@ import app.tekit.protocol.RecentTask
 import app.tekit.ui.LauncherApp
 import kotlin.math.round
 
+/**
+ * The app grid entry that opens the system Bluetooth settings. It is offered while Bluetooth is
+ * allowed; it can be pinned like a package, but it has no use record and no card of its own.
+ */
+internal const val BLUETOOTH_SHORTCUT = "app.tekit.shortcut.bluetooth"
+
 /** One card of the dock: [title] over a thumbnail, keyed for the list by [key]. */
 internal data class DockCard(
     val key: String,

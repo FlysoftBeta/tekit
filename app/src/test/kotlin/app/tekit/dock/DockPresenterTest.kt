@@ -263,6 +263,12 @@ class DockPresenterTest {
     }
 
     @Test
+    fun `the Bluetooth shortcut keeps its pin without a package`() {
+        val history = DockHistory(pinned = listOf("com.gone", BLUETOOTH_SHORTCUT))
+        assertEquals(listOf(BLUETOOTH_SHORTCUT), Frecency.prune(history, now) { false }.pinned)
+    }
+
+    @Test
     fun `a version 1 history without pinned keeps the console pin`() {
         val original = """{"version":1,"usageUntil":5,"foreground":"com.a","packages":[{"packageName":"com.a",""" +
             """"score":1.0,"scoredAt":4,"lastUsedAt":4,"fromDrawer":true}]}"""

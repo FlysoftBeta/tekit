@@ -1,6 +1,7 @@
 package app.tekit.dock
 
 import android.app.Application
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -11,6 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.ParcelFileDescriptor
 import android.os.UserManager
+import android.provider.Settings
 import android.system.ErrnoException
 import android.system.Os
 import android.util.Log
@@ -166,6 +168,12 @@ internal object DockController {
                 .distinctUntilChanged()
                 .collect { ready -> if (ready) refresh() }
         }
+        scope.launch {
+            runtime.snapshotFlow
+                .map { it.state.config.allowBluetooth }
+                .distinctUntilChanged()
+                .collect { presentApps() }
+        }
     }
 
     /** A new window must not offer the board of the last opening: the covered app has changed. */
@@ -213,9 +221,14 @@ internal object DockController {
         }
     }
 
-    /** Remembers a launch from the app grid; the launch itself is the caller's. */
-    fun launchedFromDrawer(packageName: String) =
+    /**
+     * Remembers a launch from the app grid; the launch itself is the caller's. The Bluetooth
+     * shortcut is not a package, so it leaves no record.
+     */
+    fun launchedFromDrawer(packageName: String) {
+        if (packageName == BLUETOOTH_SHORTCUT) return
         updateHistory { Frecency.launchedFromDrawer(it, packageName, System.currentTimeMillis()) }
+    }
 
     /**
      * Closes a task card (an app launched from the grid stays as a recent card) or, for a recent
@@ -309,7 +322,9 @@ internal object DockController {
     }
 
     private fun presentApps() {
-        val apps = launcherApps ?: return
+        val loaded = launcherApps ?: return
+        val bluetooth = runtime.state.config.allowBluetooth
+        val apps = loaded.filter { bluetooth || it.packageName != BLUETOOTH_SHORTCUT }
         mutableState.update { it.copy(apps = AppGrid.arrange(apps, history, System.currentTimeMillis())) }
     }
 
@@ -660,12 +675,19 @@ private fun unregister(application: Application, receiver: BroadcastReceiver) {
     }
 }
 
-/** Opens an app's launcher entry in a new task; tekit's own entry is its console. */
+/**
+ * Opens an app's launcher entry in a new task; tekit's own entry is its console and
+ * [BLUETOOTH_SHORTCUT] opens the system Bluetooth settings.
+ */
 internal fun Context.launchPackage(packageName: String) {
-    val intent = if (packageName == this.packageName) {
-        Intent(this, MainActivity::class.java)
-    } else {
-        packageManager.getLaunchIntentForPackage(packageName) ?: return
+    val intent = when (packageName) {
+        this.packageName -> Intent(this, MainActivity::class.java)
+        BLUETOOTH_SHORTCUT -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+        else -> packageManager.getLaunchIntentForPackage(packageName) ?: return
     }
-    startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    try {
+        startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (failure: ActivityNotFoundException) {
+        Log.w(TAG, "could not open $packageName", failure)
+    }
 }

@@ -597,6 +597,8 @@ history, shows task thumbnails from `openTaskSnapshot` when available and falls 
 and holds pins/frecency in credential-encrypted history storage. Card screens, their tints, card
 icons and their seeds are cached in `files/dock/cache/` and refreshed from the live snapshot or
 `PackageManager`; a cache hit is shown at once and a quiet refresh does not rebuild the board.
+While `allowBluetooth` is on, the all-apps grid also has a Bluetooth entry that opens the system
+Bluetooth settings; it can be searched and pinned like an app and leaves no use record.
 
 Log collection is App-owned. While enabled, the App holds one `logcat -b all -v threadtime` pipe
 from the daemon, keeps a 200-line/256 KiB lookback ring, and opens one item per trigger

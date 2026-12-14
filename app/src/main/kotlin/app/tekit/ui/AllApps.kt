@@ -61,19 +61,22 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.createBitmap
 import app.tekit.R
 import app.tekit.dock.AppGrid
+import app.tekit.dock.BLUETOOTH_SHORTCUT
 
 /** One launchable entry of the all-apps grid; [own] is the tekit console. */
 internal data class LauncherApp(
+    /** The entry's identity: a package, or [BLUETOOTH_SHORTCUT]. */
     val packageName: String,
     val label: String,
     val icon: ImageBitmap?,
     val own: Boolean,
 )
 
-/** The tekit console and every launcher activity's package. Blocking. */
+/** The tekit console, the Bluetooth shortcut and every launcher activity's package. Blocking. */
 internal fun loadLauncherApps(context: Context): List<LauncherApp> {
     val packageManager = context.packageManager
     val console = LauncherApp(
@@ -82,10 +85,16 @@ internal fun loadLauncherApps(context: Context): List<LauncherApp> {
         icon = runCatchingIcon { packageManager.getApplicationIcon(context.packageName).toImageBitmap() },
         own = true,
     )
+    val bluetooth = LauncherApp(
+        packageName = BLUETOOTH_SHORTCUT,
+        label = context.getString(R.string.device_bluetooth),
+        icon = runCatchingIcon { ContextCompat.getDrawable(context, R.drawable.ic_shortcut_bluetooth)?.toImageBitmap() },
+        own = false,
+    )
     val infos = try {
         packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
     } catch (failure: RuntimeException) {
-        return listOf(console)
+        return listOf(console, bluetooth)
     }
     val others = infos
         .mapNotNull { info -> info.activityInfo?.applicationInfo }
@@ -99,11 +108,11 @@ internal fun loadLauncherApps(context: Context): List<LauncherApp> {
                 own = false,
             )
         }
-    return listOf(console) + others
+    return listOf(console, bluetooth) + others
 }
 
 /** A missing or broken icon is shown as the label's first letter. */
-private inline fun runCatchingIcon(load: () -> ImageBitmap): ImageBitmap? = try {
+private inline fun runCatchingIcon(load: () -> ImageBitmap?): ImageBitmap? = try {
     load()
 } catch (failure: RuntimeException) {
     null

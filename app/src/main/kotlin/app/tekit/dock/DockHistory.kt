@@ -177,12 +177,12 @@ internal object Frecency {
 
     /**
      * Drops packages unused for [FORGET_AFTER_MS] and packages that are no longer installed; pins
-     * only leave with their package.
+     * only leave with their package, and the pin of [BLUETOOTH_SHORTCUT] stays.
      */
     fun prune(history: DockHistory, now: Long, installed: (String) -> Boolean): DockHistory =
         history.copy(
             packages = history.packages.filter { now - it.lastUsedAt <= FORGET_AFTER_MS && installed(it.packageName) },
-            pinned = history.pinned.filter(installed),
+            pinned = history.pinned.filter { it == BLUETOOTH_SHORTCUT || installed(it) },
         )
 }
 
