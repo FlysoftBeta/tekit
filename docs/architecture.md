@@ -48,18 +48,16 @@ spawns `daemon`.
 7. The `EnsureEngine` (owned for the daemon instance) starts on the first attach and applies the
    default policy until the App pushes `system.policy`.
 
-The daemon has no boot service and no root. There is no `tekrootd`, `tekfiled`,
-`mdmstored`/`mdmserviced`, `cmd_skt`, static C binary or setuid entry, and no
-`/data/local/tmp/tekit` deployment directory with `deploy.json`, `token`, `update.json` or
-`staging/current/previous/incoming`.
+The daemon has no boot service and no root; the App's activation and the daemon's own
+update/restart path are its only starts.
 
 `tekit-adb` reads the pushed APK metadata with the shell `PackageManager`, writes the row script to
 `/sdcard/tekit/row.sh`, drives the vendor engineering mode to submit
-`/system/bin/sh /sdcard/tekit/row.sh` as uid 1000 and waits for `/sdcard/tekit/row.status`, then
-installs the App with a shell-owned PackageInstaller session, writes the install whitelist, allows
-`android:activate_vpn`, enables the accessibility service and starts the App with the opaque
-installer appConfig extra. It never opens the OEM provider itself and never starts the daemon. See
-[bootstrap.md](bootstrap.md).
+`/system/bin/sh /sdcard/tekit/row.sh` as uid 1000 and waits for `/sdcard/tekit/row.status`, writes
+the install whitelist, installs the App with a shell-owned PackageInstaller session, grants its
+storage permissions, allows `android:activate_vpn`, enables the accessibility service and starts
+the App with the opaque installer appConfig extra. It never opens the OEM provider itself and never
+starts the daemon. See [bootstrap.md](bootstrap.md).
 
 ## Module graph
 
@@ -96,8 +94,10 @@ Only uid 1000 may call its `attach` method. The daemon opens the provider throug
 `IActivityManager.getContentProviderExternal`, sends its `IDaemonService` binder, pid, uid and
 protocol version, and receives the package binders, the `window`, `activity_task` (Android 10+) and
 `usagestats` binders, plus the App APK metadata. The App keeps the daemon binder in
-[`DaemonRegistry`](../app/src/main/kotlin/app/tekit/DaemonRegistry.kt), links death on both sides, and
-discards a daemon that is gone.
+[`DaemonRegistry`](../app/src/main/kotlin/app/tekit/DaemonRegistry.kt), links death on both sides,
+and falls back to a superseded attachment while a handoff is in progress. The daemon publishes the
+session only in `DaemonRuntime`: `onAppAttached` builds the package and installer wrappers and sets
+the session, `onAppDetached` withdraws it, and `DaemonServer` serves calls only while it exists.
 
 Only the attached App uid may call the daemon. Every reply is a JSON frame on the one-shot
 callback; the method table, attach keys and frame shapes are frozen in [contracts.md](contracts.md).
@@ -124,8 +124,9 @@ runtime treats as fatal.
 `DaemonState` transition: `STARTING -> SERVING <-> EXCLUSIVE(op) -> STOPPING`. A mutating method
 takes the instance for up to 5 s and is refused with `UNAVAILABLE` while another exclusive runs or
 the instance is starting/stopping. `system.stop` moves to `STOPPING` immediately and exits after a
-500 ms reply grace; a successful teardown schedules its self-uninstall and shutdown 1 s after the
-reply; a failed `system.restart` keeps the old instance serving. Exit hooks are bounded at 10 s
+500 ms reply grace; a successful teardown schedules its self-uninstall 1 s after the reply, and the
+daemon shuts down after the uninstall completes; a failed `system.restart` keeps the old instance
+serving. Exit hooks are bounded at 10 s
 each and are the only cleanup point (bridge, Ensure, display trial).
 
 ### Instance handoff
@@ -182,11 +183,13 @@ device-protected `files/mihomo/`, and the dock history in credential-encrypted s
 trial is persisted in `display` and restored on attach when the daemon died mid-trial; the daemon
 only keeps the live ten-second timer.
 
-The daemon persists no file of its own. It keeps only in-memory state: the attached `AppSession`
-with the `IPackageManager`/`IPackageInstaller` binders, the last `DevicePolicy`, the
-`selfRegistered`/`cgroupDetached`/`displayBaseline` flags, the display trial timer, open log
-streams and the restart schedule. A daemon restart loses all of it; the App re-attaches, pushes
-policy and reconciles.
+The daemon persists no file of its own. It keeps only in-memory state: the attached
+[`AppSession`](../daemon/src/main/kotlin/app/tekit/daemon/AppSession.kt) with the App's APK identity
+and the five service binders from the bridge reply, the `selfRegistered` and `cgroupDetached`
+flags, the measured `displayBaseline` (`Int?`), the `lastError` and the restart schedule in
+[`DaemonRuntime`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt); the last
+`DevicePolicy` in `EnsureEngine`; the display trial timer in `DisplayDensity`; and open log streams.
+A daemon restart loses all of it; the App re-attaches, pushes policy and reconciles.
 
 ## Startup and activation
 
@@ -374,7 +377,7 @@ daemon is never restarted.
    row and whitelist, then schedule the self-uninstall 1 s after the reply.
 
 A failure keeps tekit installed, re-asserts its self row and whitelist, restarts Ensure and returns
-the per-step failures. There is no `daemon_data` step and no root helper.
+the per-step failures.
 
 Without a daemon, the App still opens the same plan: the daemon steps are shown greyed with `Daemon
 未连接`, and the available path asks the system uninstaller for each managed package, then for
@@ -415,8 +418,9 @@ The catalogue is the OEM `APP_INFO` table behind `AppInfoProvider`
 ([`MdmCatalog`](../daemon/src/main/kotlin/app/tekit/daemon/mdm/MdmCatalog.kt)). Writes use the
 provider's camelCase keys, reads/selects use uppercase columns; a row is updated in place and
 inserted only when absent. `insert`'s URI is ignored. Every write is one provider call; a batch is
-not a transaction. After a write the daemon sends the OEM refresh broadcast and waits 2 s; the
-provider remains authoritative.
+not a transaction. `mdm.rowWrite` only upserts; `mdm.rowDelete` refreshes when it removed rows, and
+`mdm.install`, `update.install`, `mdm.appListApply`, self registration and teardown send the OEM
+refresh broadcast and wait 2 s; the provider remains authoritative.
 
 tekit's own row is asserted by
 [`SelfRegistration`](../daemon/src/main/kotlin/app/tekit/daemon/mdm/SelfRegistration.kt) with
@@ -450,12 +454,15 @@ is the boot rewriter's plain `403 Forbidden`, `ApiClient` retries once through t
 passthrough with a short timeout; a failed retry reports the original 403 and the passthrough error.
 The decoder keeps only the elements whose `devModels` contains this device's `Build.MODEL` and whose
 `proIds` contains the login's `userInfo.grantType`; an empty or missing array does not restrict. A
-package left out this way is absent from the upload, so an
-existing catalogue row of it is a deletion candidate like any other absent package.
-Every other field is copied as the OEM sends it. Both paths bound the compressed/decompressed response
-(4 MiB / 16 MiB) and upload one gzip payload as `mdm.appListPlan`, then re-upload the same list for
-`mdm.appListApply`. Plan is read-only and computed against the current catalogue; apply recomputes it
-and executes only the selected `(package, change)` keys, always re-asserting the self row.
+package left out this way is absent from the upload, so an existing catalogue row of it is a deletion
+candidate like any other absent package. The decoder normalises the other fields (trimmed text,
+lower-case hashes, defaults for missing values, aliases) and skips entries that cannot become a
+catalogue row ([04-api-server](primitives/04-api-server.md#45-响应解码与校验)). The direct path bounds
+the compressed response at 4 MiB and its decompressed body at 16 MiB; the passthrough frame carries
+at most 32 MiB and its decoded body at most 16 MiB. Both upload one gzip payload as
+`mdm.appListPlan`, then re-upload the same list for `mdm.appListApply`. Plan is read-only and computed
+against the current catalogue; apply recomputes it and executes only the selected
+`(package, change)` keys, always re-asserting the self row.
 
 The payload carries `dataList` and `keepPackages`; `keepPackages` is
 `managedApps + mdmScope + installClaims`. Every current row absent from `dataList`, not in
@@ -661,66 +668,25 @@ and writes no file.
 
 ## Build, test and release
 
-Prerequisites: `JAVA_HOME` at the Android Studio JBR, Android SDK platform 37.2 / build-tools
-37.0.0, NDK 30.0.16248370 (mihomo), Go (`C:/Program Files/Go/bin/go.exe` or `GO`), Node.js for the
-host tools, and `local.properties` with `sdk.dir`. From the project root:
+The build prerequisites, the debug build and the JVM test command are in the
+[README](../README.md#build-and-test); signing, packaging and uploads are in [release.md](release.md);
+the host installer is in [bootstrap.md](bootstrap.md). The product-level facts they share:
 
-```powershell
-$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-.\gradlew.bat :app:assembleDebug
-```
-
-JVM unit tests:
-
-```powershell
-$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-.\gradlew.bat :protocol:test :activation:testDebugUnitTest :adb:testDebugUnitTest `
-  :daemon:testDebugUnitTest :app:testDebugUnitTest :vpn:testDebugUnitTest `
-  :rewriter:test :okhttp:jvmTest
-```
-
-Release (signed):
-
-```powershell
-$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-node tools/release/package.js
-```
-
-The script runs `:app:assembleRelease`, verifies the APK with build-tools 37.0.0 `apksigner` and
-the signing key described by `develop/release/keystore.properties` (via `keytool`), and writes to
-`develop/release/out/`:
-
-- `tekit-<versionName>-<versionCode>.tar.zst` — the composite package: `tekit/boot/` (pure-JS
-  installer, rewriter, scripts and `config.example/`), `tekit/cert/iflytek.pem`,
-  `tekit/update/tekit.apk`, `tekit/README.txt` and `tekit/SHA256SUMS`;
-- `SHA256SUMS` — the archive hash;
-- `volumes/` — the archive split into at most 90 MiB parts for Gitee, with its own `SHA256SUMS`
-  and `README.txt`.
-
-`--skip-build` packages an existing release APK. The signing key path comes from the `storeFile`
-property in `develop/release/keystore.properties` and resolves from the project root to
-`develop/release/keystore/tekit-release.jks`; the keystore, properties, certificate and outputs
-are gitignored. Uploads are described in [release.md](release.md).
-`app/build.gradle.kts` and `daemon/build.gradle.kts` carry the same version. R8 is off
-(`isMinifyEnabled = false`); debug builds only ship `x86_64`, release builds only `arm64-v8a`.
-
-Boot install (see [bootstrap.md](bootstrap.md)):
-
-```powershell
-node boot/installer/index.js
-```
-
-The installer config, phases and diagnostics are in [bootstrap.md](bootstrap.md).
-
-Toolchain: AGP 9.5.3, Kotlin 2.5.0, Gradle 9.9.3, `compileSdk 37` (`compileSdkMinor 2`),
-`minSdk 28`, `targetSdk 37`, Java 17.
+- `app/build.gradle.kts` and `daemon/build.gradle.kts` carry the same version, which the daemon reports
+  in `system.hello` ([Version identity](contracts.md#version-identity)).
+- Debug APKs ship only `x86_64`, release APKs only `arm64-v8a`; `:proxy` builds `libmihomo.so` with Go
+  and the NDK.
+- R8 is off (`isMinifyEnabled = false`); `app/proguard-rules.pro` holds the keep rules.
+- `:vpn` compiles `develop/release/cert/iflytek.pem` into `BuildConfig.DEFAULT_REWRITER_PEM` (see
+  [Rewriter](#rewriter)), and the composite package `tekit-<versionName>-<versionCode>.tar.zst` carries the same APK under
+  `tekit/update/tekit.apk`, which is what [self update](#self-update) reads.
 
 ## Known limits
 
-- No on-device validation yet: the project has JVM unit tests only (no `androidTest`), and every Gate 0
-  probe in [bootstrap.md](bootstrap.md#gate-0-unverified) is still open.
-- R8 stays off until a signed release APK is verified on a device; `app/proguard-rules.pro` holds
-  the keep rules for that pass.
+- The Android modules have JVM unit tests only (no `androidTest`); the boot host has Node tests.
+  The device assumptions in [bootstrap.md](bootstrap.md#unverified-device-assumptions) are not
+  verified end to end on a real device.
+- R8 is off; enabling it needs a signed release APK checked on a device.
 - Task thumbnails use `getTaskSnapshot` (Android 9 `activity`, 10+ the App-supplied
   `activity_task`), then wrap the returned `GraphicBuffer` as a hardware `Bitmap` through the hidden
   framework factory and copy it to memory; this is unverified on the target ROM, and a failure

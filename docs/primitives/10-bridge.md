@@ -10,8 +10,8 @@
    binder 和 App 元数据；
 5. 之后 App 直接调 daemon 的 AIDL。
 
-extras / reply 的 key、类型、必填性，AIDL 方法顺序和 fd 规则是 tekit 的冻结契约，只在
-[contracts](../contracts.md#bridge-attach) 维护；attach 循环与会话发布见
+extras / reply 的 key、类型与必填性见 [contracts](../contracts.md#bridge-attach)；AIDL 方法顺序与
+fd 规则见 [contracts](../contracts.md#aidl)。attach 循环与会话发布属于
 [architecture](../architecture.md#app--daemon-bridge)。
 
 ## 10.1 App 侧
@@ -36,7 +36,7 @@ class BridgeProvider : ContentProvider() {
         // protocolVersion 必须相等、pid > 0、uid == callerUid（见 contracts）
         val daemon = IDaemonService.Stub.asInterface(binder)
         val reply = buildReply()      // 系统服务 binder + App 元数据
-        DaemonRegistry.attach(daemon) // linkToDeath，替换旧会话
+        DaemonRegistry.attach(daemon) // linkToDeath；新会话成为当前会话，旧 attachment 留作 handoff 回退
         return reply
     }
 
@@ -50,9 +50,9 @@ class BridgeProvider : ContentProvider() {
 - 导出但不声明权限，靠 `getCallingUid()` 挡：只有 system uid 能 attach。
 - int extra 用 `containsKey` 判存在；`getInt` 对缺失的 key 返回 0，不能当作“没传”。
 - reply 的系统服务 binder 由 App 进程取：`IPackageManager` 用 `ActivityThread.getPackageManager()`
-  反射，`IPackageInstaller` 用它的 `getPackageInstaller()`，`window`、`usagestats`、`activity_task`
-  （Android 10+）用 `ServiceManager.getService` 反射；都取 `asBinder()` 放进 Bundle。App 不依赖
-  `hidden-api` 桩（[07](07-hidden-api.md)）。
+  反射，`IPackageInstaller` 用它的 `getPackageInstaller()`，两者取 `asBinder()`；`window`、
+  `usagestats`、`activity_task`（Android 10+）用 `ServiceManager.getService` 反射，结果本身就是
+  `IBinder`。App 不依赖 `hidden-api` 桩（[07](07-hidden-api.md)）。
 - Android 9 没有 `activity_task` 服务，reply 里就不放这个 key。
 - `applicationInfo.sourceDir` 会在包被替换而进程未结束时原地更新；要知道进程启动时的 APK，只能在
   `onCreate` 里记下。
@@ -112,7 +112,8 @@ App 只持有 daemon 的一个接口；daemon 回 App 只用一个 callback：
 | App → daemon | `IDaemonService` | `call` / `callWithFile` / `callWithFiles`（oneway）、`openTaskSnapshot`（同步）、`startLogStream` / `startDmesgStream` / `startLogcatDump`（oneway） |
 | daemon → App | `IDaemonCallback` | `oneway onFrame(String)`，每次调用最多一次 |
 
-签名、事务顺序、frame 格式与 fd 所有权见 [contracts](../contracts.md#aidl)。要点：
+签名、事务顺序与 fd 所有权见 [contracts](../contracts.md#aidl)，frame 格式见
+[contracts](../contracts.md#frames)。要点：
 
 - 事务码就是 AIDL 声明顺序，跨版本只能追加方法。
 - 大块数据（APK、应用列表、快照、日志）用 `ParcelFileDescriptor` 传，不塞进 binder 事务；描述符

@@ -9,8 +9,8 @@ the build machine, never on the device.
 | Installer | `node boot/installer/index.js` | Pushes the App APK and the opaque `appConfig`, runs the device-side `tekit-adb` helper, verifies `app.tekit` and waits for `tekit-daemon` |
 | Rewriter | `node boot/rewriter/index.js` | Answers the OEM MDM cloud routes, rejects the application-list query, forwards every other request upstream, and serves the private status and passthrough API |
 
-The file list, phases and route table below match the code in this directory; the composite release
-package carries the same layout under `tekit/boot/`.
+The composite release package carries this directory under `tekit/boot/`. The end-to-end bootstrap
+flow, the device helper and its failure modes are in `docs/bootstrap.md` of the source tree.
 
 ## Layout
 
@@ -68,7 +68,7 @@ prints the failed phase, the error and a filtered logcat tail to stderr.
 | Field | Meaning |
 | --- | --- |
 | `apk` | Optional APK path, absolute or relative to the config file, the project root or the working directory. Default: the nearest ancestor of the installer that contains `update/tekit.apk` (the package root); when no ancestor does, `<project>/update/tekit.apk`. The source tree has no such file by default, so set `apk` there. |
-| `serial` | Optional adb serial. Required when more than one device is online; an empty or non-string value is rejected. |
+| `serial` | Optional adb serial. Required when more than one device is online; `null` or omitted means no serial, and a blank or non-string value is rejected. |
 | `appConfig` | Optional opaque JSON value passed to the App unchanged. The installer never decodes it. |
 | `timeouts` | Optional object overriding `deviceSec` (30), `unlockSec` (120), `pushSec` (120), `bootstrapSec` (180) and `daemonSec` (120). Unknown keys and non-positive values are rejected. |
 
@@ -82,9 +82,9 @@ directory, and the first existing file wins.
 | --- | --- | --- |
 | `device` | Reads the APK size and SHA-256, resolves adb (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, `%LOCALAPPDATA%\Android\Sdk`, `PATH`), waits for exactly one online device or the configured serial, reads model/build/SDK/ABI | APK is a file; one device selected |
 | `unlock` | Polls `adb shell dumpsys user` and `dumpsys window policy`; checked again before the bootstrap | `RUNNING_UNLOCKED` and no lock screen (`mIsShowing`) within `unlockSec` |
-| `push` | Pushes the APK to `/data/local/tmp/tekit-install.apk`; with `appConfig`, also pushes its exact JSON text to `/data/local/tmp/tekit-installer-app-config.json` | Both pushes exit 0 |
+| `push` | Pushes the APK to `/data/local/tmp/tekit-install.apk`; with `appConfig`, also pushes its JSON text (the exact source text when available) to `/data/local/tmp/tekit-installer-app-config.json` | Both pushes exit 0 |
 | `bootstrap` | Runs `app_process ... app.tekit.adb.BootstrapMain /data/local/tmp/tekit-install.apk [--app-config <path>]`; the helper submits `/system/bin/sh /sdcard/tekit/row.sh` and waits for `/sdcard/tekit/row.status` | Helper exits 0 within `bootstrapSec` |
-| `install` | `pm path app.tekit`, then `dumpsys package app.tekit` | Package path and version are readable |
+| `install` | `pm path app.tekit`, then `dumpsys package app.tekit` | `pm path` lists the package and `dumpsys package` succeeds; the version is recorded when readable |
 | `daemon` | `pidof tekit-daemon`, then `dumpsys activity processes` | A daemon pid appears within `daemonSec` |
 | `done` | Records completion | All previous phases passed |
 
@@ -244,32 +244,21 @@ step before `node --test`.
 
 ## Composite release package
 
-`node tools/release/package.js` (from the project root) builds the signed APK and one composite
-archive under `develop/release/out/`:
-
-```text
-tekit-<versionName>-<versionCode>.tar.zst
-SHA256SUMS
-volumes/
-```
-
-The archive root is `tekit/`:
+`node tools/release/package.js` (from the project root) builds the signed APK and the archive
+`develop/release/out/tekit-<versionName>-<versionCode>.tar.zst`; its contents, checksums and Gitee
+volumes are described in `docs/release.md` of the source tree. The archive root is `tekit/`:
 
 ```text
 tekit/
   boot/                 installer/, rewriter/, scripts/, package.json, config.example/
   cert/iflytek.pem      combined PEM (private key and chain) for both rewriters
-  update/tekit.apk      signed release APK (embeds the same PEM for the device rewriter)
+  update/tekit.apk      signed release APK
   README.txt
   SHA256SUMS
 ```
 
-The staged `boot/` excludes tests, `node_modules`, a local `boot/config/` and build output. There is
-exactly one `config.example`, at `boot/config.example/`; the package has no outer copy. The outer
-`SHA256SUMS` is the hash of the archive; the inner one lists `update/tekit.apk`, `cert/iflytek.pem`
-and every file under `boot/`. `volumes/` splits the archive into at most 90 MiB parts with its own
-`SHA256SUMS` for Gitee; the packaging step rewrites the example certificate path from the source
-`../../develop/release/cert/iflytek.pem` to the package `../../cert/iflytek.pem`.
+The staged `boot/` excludes tests, `node_modules`, a local `boot/config/` and build output, and the
+packaging step rewrites the example certificate path to the package-local `../../cert/iflytek.pem`.
 
 Run it on a host with Node.js 20+, adb and a device:
 
@@ -291,6 +280,7 @@ SHA-256 values. `--skip-build` repackages an existing release APK without runnin
 
 ## Limits
 
-The installer has no on-device validation yet: its phases and the device helper's assumptions are
-listed as Gate 0 items in `docs/bootstrap.md` in the source tree. The rewriter is a host-side
-mock/reject and private status/passthrough server; it does not run on the device.
+The device assumptions behind the bootstrap, activation, logs, dock and display are in
+`docs/bootstrap.md` of the source tree; they are not verified end to end on a real device. The
+rewriter is a host-side mock/reject and private status/passthrough server; it does not run on the
+device.

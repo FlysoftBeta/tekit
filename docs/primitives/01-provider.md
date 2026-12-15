@@ -1,13 +1,13 @@
 # 1. 外部 ContentProvider
 
 `ActivityThread.systemMain()` 拿到的 system Context 没有 ActivityManager 的 ProcessRecord，
-`context.contentResolver` 会被拒。改走 `IActivityManager.getContentProviderExternal` 取
+`context.contentResolver` 会被拒。这里走 `IActivityManager.getContentProviderExternal` 取
 `IContentProvider`：调用以 provider 宿主进程的 UID 执行（MDM 的行就落在它自己的库里），
 而且不需要 Context。
 
 `tekit-adb`（uid 2000）用同一套机制访问 settings provider，但 calling package 必须是
 `com.android.shell`：`android` 属于 uid 1000，settings provider 会按调用者 uid 校验包名并拒绝。
-`tekit-daemon`（uid 1000）继续用 `android`。
+`tekit-daemon`（uid 1000）用 `android`。
 
 ## 1.1 取句柄（带重试）
 
@@ -31,6 +31,8 @@ fun openProvider(authority: String): ProviderHandle {
             throw RpcException(ErrorCode.PERMISSION_DENIED, "denied: $authority", failure)
         } catch (failure: RemoteException) {
             throw RpcException(ErrorCode.UNAVAILABLE, "cannot open $authority", failure)
+        } catch (failure: RuntimeException) {
+            throw RpcException(ErrorCode.INTERNAL, "cannot open $authority", failure)
         }
         val provider = holder?.provider
         if (provider != null) return ProviderHandle(am, authority, token, provider)
@@ -44,9 +46,9 @@ fun openProvider(authority: String): ProviderHandle {
 ```
 
 `ProviderHandle.close()` 用打开它的 binder 释放：API 29+ 调
-`removeContentProviderExternalAsUser(authority, token, USER_ID)`，更早版本调
-`removeContentProviderExternal(authority, token)`。provider 已经死亡时释放会抛
-`RemoteException`，本地没有资源要清，直接吞掉。
+`removeContentProviderExternalAsUser(authority, token, USER_ID)`，SDK < 29 调
+`removeContentProviderExternal(authority, token)`。释放可重复调用（`closed` 标记）。provider
+死亡时释放会抛 `RemoteException`，本地没有资源要清，直接吞掉。
 
 ```kotlin
 fun <T> withProvider(authority: String, block: (IContentProvider) -> T): T {
@@ -145,7 +147,7 @@ fun invoke(provider: IContentProvider, uri: Uri, method: String, args: Args): An
         when (type) {
             ContentValues::class.java -> args.values
             Uri::class.java -> uri
-            STRINGS -> arrays[nextArray++]
+            STRINGS -> arrays.getOrNull(nextArray++)
             Bundle::class.java -> if (args.selection == null) null else Bundle().apply {
                 putString("android:query-arg-sql-selection", args.selection)
                 putStringArray("android:query-arg-sql-selection-args", args.selectionArgs)
@@ -179,7 +181,7 @@ private fun supported(types: Array<Class<*>>): Boolean = types.all {
 返回值：`query` → `Cursor`，`insert` → `Uri`，`update` / `delete` → `Int`（`as? Int ?: 0`）。
 
 `insert` 返回的 `Uri` 末段是 provider 自己的 `_id`，不要拿它当业务 id；单行 URI 的
-update/delete 仍按业务列匹配。
+update/delete 也按业务列匹配。
 
 ## 1.4 读 provider 里的文件
 
@@ -215,7 +217,8 @@ fun openAsset(provider: IContentProvider, uri: Uri): AssetFileDescriptor {
 | `FileNotFoundException` | UNAVAILABLE（文件不存在） |
 | `InvocationTargetException` | 先 unwrap 再判，否则永远是 INTERNAL |
 | `IllegalArgumentException` | BAD_REQUEST（参数形状不对） |
+| `ReflectiveOperationException` / `LinkageError` | INTERNAL（反射或链接失败） |
 | `RuntimeException` | INTERNAL |
 
-provider 启动慢用重试覆盖（2s / 200ms），不要当成不可用。每个边界只转换一次；已经转成
-`RpcException` 的失败不再包一层。
+provider 启动慢用重试覆盖（2s / 200ms），不要当成不可用。每个边界只转换一次；
+`RpcException` 原样返回，不重复包装。

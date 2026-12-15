@@ -66,8 +66,9 @@ volumes/
 ```
 
 The inner `SHA256SUMS` lists `update/tekit.apk`, `cert/iflytek.pem` and every file under `boot/`; the
-outer `SHA256SUMS` hashes the archive. The volumes are at most 90 MiB each and have their own `SHA256SUMS`; `volumes/README.txt`
-records the concatenation command and the archive SHA-256.
+outer `SHA256SUMS` hashes the archive. The package carries exactly one `config.example`, at
+`boot/config.example/`. The volumes are at most 90 MiB each and have their own `SHA256SUMS`;
+`volumes/README.txt` records the concatenation command and the archive SHA-256.
 
 The script never uploads and never reads credentials from the environment.
 

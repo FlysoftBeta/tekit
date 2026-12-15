@@ -13,8 +13,11 @@ primitive 正文使用 tekit 的角色名，对应关系如下：
 | --- | --- |
 | 守护进程 / system uid 进程 | `tekit-daemon`：uid 1000，`app_process --nice-name=tekit-daemon`，入口 `app.tekit.daemon.DaemonMain`（`boot` / `daemon`） |
 | 引导 / shell 侧助手 | `tekit-adb`：uid 2000，`app_process --nice-name=tekit-adb`，入口 `app.tekit.adb.BootstrapMain` |
-| App | `app.tekit`：App 自己的 uid，Compose UI、`app-state.json`、bridge provider、VPN/rewriter |
+| App | `app.tekit`：App 自己的 uid，Compose UI、`app-state.json`、bridge provider、激活、VPN/rewriter |
 | boot host | `boot/installer`、`boot/rewriter`、`tools/release/package.js`，只在构建机运行，不在设备上 |
+
+正文里的“工程模式页面”/“工程模式进程”是 SPRD 的 `com.sprd.engineermode`（uid 1000 的 vendor 进程，
+`sprd_engineermode_app` 域），不属于 tekit。
 
 provider 的 calling package / attribution 随调用者变化：
 
@@ -22,17 +25,18 @@ provider 的 calling package / attribution 随调用者变化：
 - `tekit-adb`（uid 2000）必须用 `com.android.shell`；`android` 属于 uid 1000，settings provider 会拒绝；
 - App 用 `app.tekit`，只能访问自己 uid 有权访问的 provider。
 
-设备上的共享通道只有 `/sdcard/tekit`：`tekit-adb` 写 `row.sh`/`row.status`/`row.log`，App 写
-`daemon.sh`，工程模式页面以 uid 1000 读它们。`/data/local/tmp` 只放 bootstrap 推送的 APK 和
-appConfig，不能当跨 uid 的交换目录。
+设备上跨 uid 的脚本与完成标记都在 `/sdcard/tekit`：`tekit-adb` 写 `row.sh`；工程模式页面以
+uid 1000 执行 `/system/bin/sh /sdcard/tekit/row.sh`，脚本写 `row.started`、`row.log`、
+`row-check.log` 和 `row.status`；App 写 `daemon.sh`（并持有 `logbuffer`）。`/data/local/tmp`
+只放 bootstrap 推送的 APK 和 appConfig，不能当跨 uid 的交换目录。
 
 ## primitives
 
 | 文件 | 能力 |
 | --- | --- |
-| [01-provider.md](01-provider.md) | 通过 `getContentProviderExternal` 打开并调用外部 ContentProvider（9 → 14 的各签名、settings、`openAssetFile`、错误映射） |
+| [01-provider.md](01-provider.md) | 通过 `getContentProviderExternal` 打开并调用外部 ContentProvider（9/10/12+ 的各签名、settings、`openAssetFile`、错误映射） |
 | [02-mdmservice.md](02-mdmservice.md) | `com.iflytek.mdmservice`：`APP_INFO` 列与 CRUD、`HELPER_POLICY` 行、应用列表写入规则 |
-| [03-install.md](03-install.md) | 包安装：元数据、白名单、PackageInstaller session、回执与校验、卸载、uid/session 归属、存储授权 |
+| [03-install.md](03-install.md) | 包安装：元数据、白名单、PackageInstaller session、回执与校验、卸载、uid/session 归属 |
 | [04-api-server.md](04-api-server.md) | OEM MDM API：auth 头与表单签名、登录态、应用列表接口、有界解码 |
 | [05-state.md](05-state.md) | 设备状态：settings、AppOps、组件开关、列表格式与异步生效 |
 | [06-engineer-mode.md](06-engineer-mode.md) | SPRD 工程模式：页面是 argv runner、遮罩、`EngineerModeAutomator`、UiAutomation、完成信号 |
@@ -47,8 +51,10 @@ appConfig，不能当跨 uid 的交换目录。
 
 - `acl/policy-c6`、`acl/policy-c8`：两份 vendor 层参考策略，配合 [12-acl.md](12-acl.md#128-核对) 的
   `sesearch`/`seinfo` 命令使用。它们是二进制策略文件，原样拷贝。
-- `rules/*.json`：rewriter 的本地策略覆盖与固定响应参考体。五个策略体与仓库 `mock/` 下的同名文件
-  逐字节一致；`mdm-ok.json`、`dcp-ok.json`、`csmp-ok.json` 是固定成功响应。
+- `rules/*.json`：rewriter 的本地策略覆盖与固定响应参考体。五个策略体（`teamanage`、`user`、`dev`、
+  `wob`、`appsite`）与仓库 `mock/` 下的同名文件逐字节一致；`mdm-ok.json`、`dcp-ok.json`、
+  `csmp-ok.json` 是固定成功响应，设备侧在 `Rules.kt`、主机侧在 `routes.js` 中是常量，`mock/`
+  没有对应文件。
 - rewriter 证书**不在文档目录里**：`iflytek.pem` 是带私钥的运营/构建秘密，位于
   `develop/release/cert/iflytek.pem`，构建时嵌入 APK，并以 `cert/iflytek.pem` 随发布包分发。
 
@@ -58,4 +64,5 @@ appConfig，不能当跨 uid 的交换目录。
 2. 推不出来的事实要写全：provider 的 URI/键/列、请求签名、响应字段、安装会话流程。
 3. 代码片段最小、自包含，直接对应当前 tekit 实现；路径和进程名使用 tekit 的名字。
 4. 有坑就给能直接抄的完整小实现，例如 `/proc/net` 解析、隐藏列表改写、UiAutomation 连接。
-5. 文案描述现状；相对链接必须可解析，代码围栏成对，资产文件与源文件逐字节一致。
+5. 文案描述现状；相对链接必须可解析，代码围栏成对；`rules/*.json` 的策略体与 `mock/` 源文件
+   逐字节一致，固定响应与代码里的常量一致。

@@ -6,20 +6,15 @@
 1. 目标包在 `Settings.Global` 的 `install_whitelist` 里（分号包起来：`;a;b;`）；
 2. session 的 installer 是它信任的 `com.android.packageinstaller`。
 
-tekit 有两个安装入口：
+tekit 的两个安装者：`tekit-adb`（uid 2000）在 bootstrap 中用自己创建的 session 安装 `app.tekit`；
+`tekit-daemon`（uid 1000）用 App 通过 bridge 交来的 `IPackageInstaller` 安装纳管应用和自身更新。
+App 只把 APK 读成 FD 传过来，daemon 不落 APK 文件。安装与更新的完整流程、状态归属见
+[architecture.md](../architecture.md#install-uninstall-self-update-teardown) 与
+[bootstrap.md](../bootstrap.md)。
 
-- `tekit-adb`（uid 2000，shell 域）在 bootstrap 里用自己创建的 session 安装 `app.tekit`；
-- `tekit-daemon`（uid 1000）用 App 通过 bridge 交来的 `IPackageInstaller` 安装纳管应用和自身更新。
-  App 只把 APK 读成 FD 传过来，daemon 不落 APK 文件。
-
-共同流程：读 APK 元数据 → 调用方写 `APP_INFO` 行 → 安装接口加白名单 → 一个 session 装完 → 回读版
-本号确认。写行和装包是两个接口：`mdm.rowWrite` 只写目录，`mdm.install` 只装包；安装接口要求行已经
-存在且版本一致。卸载同理：`mdm.uninstall` 只卸包，目录行由 `mdm.rowDelete` 单独删；系统应用卸载不
-删行。
-
-**先写 MDM 行，再装包。** MDM 在 `PACKAGE_ADDED` 时会按目录校验：没有对应行、或行里的
-`versionCode` 与已装版本不符，包会被静默卸载。顺序反过来的中间态是“包在、行不在”（会被卸载），
-而“行在、包没装”只是目录里多一行，下次对账删掉即可。
+写行和装包是分开的接口：`mdm.rowWrite` / `mdm.rowDelete` 只改目录，`mdm.install` / `mdm.uninstall`
+只动包；`mdm.install` 要求目录里已有同包、同 `versionCode` 的行，由调用方先写。安装前置条件与
+`PACKAGE_ADDED` 校验见 3.3。
 
 ## 3.1 APK 元数据与签名
 
@@ -28,8 +23,8 @@ tekit 里由发起安装的一侧读：
 
 - App 的 `ManagedApps.inspect` 用 `PackageManager.getPackageArchiveInfo` 读用户选中的 APK；
 - `tekit-adb` 的 `ApkMetadata` 用 shell 的 `PackageManager` 读推送到 `/data/local/tmp` 的 APK；
-- `tekit-daemon` 不读 APK，它信任 App 写的 `MdmRow`，在装完后用 `IPackageManager` 回读实际版本；
-  实际版本与目标不同时由 App 再 `mdm.rowWrite` 修正。
+- `tekit-daemon` 不读 APK，只接收 `packageName` / `versionCode` / `size` 元数据，在装完后用
+  `IPackageManager` 回读实际版本；实际版本与目标不同时由 App 再 `mdm.rowWrite` 修正行。
 
 ```kotlin
 // Android 9 只靠 GET_SIGNATURES 收集归档签名
@@ -49,45 +44,37 @@ info.applicationInfo?.apply {          // 读名字/图标前必须先设源目�
 
 | 字段 | 取法 |
 | --- | --- |
-| `versionCode` | `info.longVersionCode`，截到 Int |
+| `versionCode` | `info.longVersionCode`；App 侧截到 `Int.MAX_VALUE`，`ApkMetadata` 直接 `toInt()` |
 | `versionName` | `info.versionName`，空时用 `versionCode.toString()` |
-| `appSignature` | `signingInfo.apkContentsSigners.firstOrNull() ?: signingCertificateHistory.firstOrNull()`，对 DER 取小写 hex MD5 |
+| `appSignature` | `signingInfo.apkContentsSigners.firstOrNull() ?: signingInfo.signingCertificateHistory.firstOrNull() ?: info.signatures?.firstOrNull()`，对 signer DER 取小写 hex MD5 |
 | `md5` | base APK 文件的小写 hex MD5 |
-| 名称 / 图标 | `getApplicationLabel` / `getApplicationIcon`（先设上面两个 sourceDir） |
+| 名称 | `getApplicationLabel(applicationInfo)`（先设上面两个 sourceDir）；安装预览的图标见 3.2 |
 
 坑：**Android 9 只靠 `GET_SIGNATURES` 收集归档签名**，flags 里少了它 `signingInfo` 为 null；
-13+ 用 `PackageInfoFlags.of(...)`，旧版本用 int。archive 元数据里的 `applicationInfo` 只有设了
+13+ 用 `PackageInfoFlags.of(...)`，SDK < 33 用 int。archive 元数据里的 `applicationInfo` 只有设了
 `sourceDir`/`publicSourceDir` 才能读 label/icon。
 
 ## 3.2 base 与 split
 
-`mdm.install` 允许 1–64 个描述符：第一个写 `base.apk`，其余按顺序写 `splitN.apk`。调用方按 base
-在前、split 在后的顺序传，`size` 是所有描述符的总字节数；目录行只描述 base。
-
-- `getPackageArchiveInfo` 对 split APK 返回 null，分片的 `package` / `split` 属性要直接解析二进制
+- `getPackageArchiveInfo` 拒绝 split APK，分片的 `package` / `split` 属性要直接解析二进制
   `AndroidManifest.xml`；没有 `split` 属性的是 base。
 - 配置分片名是 `config.<限定符>` 或 `<feature>.config.<限定符>`，限定符为 ABI（`arm64_v8a`）、密度
   （`xhdpi`）或语言（`zh`）。
 - 密度分片可能带着图标位图：读归档图标时除了 `sourceDir`，还要设 `splitSourceDirs` /
-  `splitPublicSourceDirs`，并用 `getResourcesForApplication` 取图，`loadIcon` 会命中同包名的缓存。
+  `splitPublicSourceDirs`；`PackageManager.loadIcon` 会命中同包名的缓存，所以用
+  `getResourcesForApplication` 取图。
 - 容器格式和分片选择见[架构](../architecture.md#managed-package-install)。
 
 ## 3.3 先写应用目录行
 
-列与写入规则见 [02](02-mdmservice.md)；行按包名匹配，更新 0 行命中就插入：
+`mdm.install` 只装包，前置条件是目录里已有同包、同 `versionCode` 的行；写行由调用方用
+`mdm.rowWrite`（列与写入规则见 [02](02-mdmservice.md)）或应用列表 apply 完成。安装接口自己只做：
+加 `install_whitelist`、发 mdmservice refresh、创建并提交 session、回读版本。
 
-```kotlin
-// provider / uri 来自 02 的 com.iflytek.mdmservice.provider.AppInfoProvider；values 的列见 02 的映射表
-val updated = invoke(provider, uri, "update", Args(
-    values = values, selection = "PACKAGE_NAME=?", selectionArgs = arrayOf(pkg),
-)) as Int
-if (updated == 0) {
-    invoke(provider, uri, "insert", Args(values = values))
-}
-```
-
-`values` 里的 `versionCode` / `versionName` / `md5` / `appSignature` 必须是这次要装的那个 APK 的
-（怎么从 APK 读，见 3.1），否则 MDM 仍会判定版本不符。
+MDM 在 `PACKAGE_ADDED` 时会按目录校验：没有对应行、或行里的 `versionCode` 与已装版本不符，包会被
+静默卸载。所以行里的 `versionCode` / `versionName` / `md5` / `appSignature` 必须是这次要装的那个
+APK 的（怎么从 APK 读，见 3.1）。安装顺序（先写行、再装包、版本不同再校正行）见
+[architecture.md](../architecture.md#managed-package-install)。
 
 ## 3.4 安装白名单
 
@@ -117,36 +104,43 @@ fun removeInstallWhitelisted(pkgs: Collection<String>) = synchronized(lock) {
 }
 ```
 
-`SettingsSecure` 指 [01](01-provider.md) 的 settings provider 封装：`tekit-daemon` 用 `android`
-attribution，`tekit-adb` 用 `com.android.shell`。
+`SettingsSecure` 指 [01](01-provider.md) 的 settings provider 封装：daemon 的实现是 `SettingsStore`
+（`ListCodec` 读写），bootstrap 的实现是 `ShellSettings`；calling package 随进程：daemon 用
+`android`，`tekit-adb` 用 `com.android.shell`。写列表都要串行读改写。
 
 ## 3.5 一个 session 装 base + split
 
+`mdm.install` 允许 1–64 个描述符：第一个写 `base.apk`，其余按顺序写 `splitN.apk`；调用方按 base 在
+前、split 在后传，`size` 是所有描述符的总字节数，目录行只描述 base。
+
 ```kotlin
-const val INSTALLER = "com.android.packageinstaller"
+// installer：App 通过 bridge 交来的 IPackageInstaller；daemon 不能自己取 package service
 const val INSTALL_REPLACE_EXISTING = 0x00000002   // PackageManager 隐藏常量
 const val INSTALL_ALLOW_DOWNGRADE = 0x00000080
 
-fun sessionInstall(apks: List<File>, pkg: String, expectedVersion: Int, userId: Int, timeoutMs: Long) {
-    val installer = packageManager().getPackageInstaller()
-        ?: throw RpcException(ErrorCode.UNAVAILABLE, "package installer unavailable")
+fun installFromFds(fds: List<ParcelFileDescriptor>, metadata: InstallMetadata, timeoutMs: Long) {
     val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-        setAppPackageName(pkg)
-        setSize(apks.sumOf { it.length() })
+        setAppPackageName(metadata.packageName)
+        setSize(metadata.size)
     }
     allowReplaceAndDowngrade(params)
-    val sessionId = installer.createSession(params, INSTALLER, userId)
+    val sessionId = installer.createSession(
+        params, Endpoints.PACKAGE_INSTALLER_PACKAGE, Endpoints.USER_ID,
+    )
     val raw = installer.openSession(sessionId)
         ?: throw RpcException(ErrorCode.INTERNAL, "install session $sessionId unavailable")
     val session = wrapSession(raw)
 
     val receiver = LocalIntentReceiver()
     try {
-        apks.forEachIndexed { index, apk ->
+        fds.forEachIndexed { index, fd ->
             val name = if (index == 0) "base.apk" else "split$index.apk"
-            session.openWrite(name, 0, apk.length()).use { out ->
-                apk.inputStream().use { it.copyTo(out) }
-                session.fsync(out)          // 不 fsync 时 commit 可能读到缺页
+            val length = fd.statSize.takeIf { it >= 0 } ?: -1L
+            ParcelFileDescriptor.AutoCloseInputStream(fd.dup()).use { input ->
+                session.openWrite(name, 0, length).use { out ->
+                    input.copyTo(out)
+                    session.fsync(out)          // 不 fsync 时 commit 可能读到缺页
+                }
             }
         }
         session.commit(receiver.intentSender())
@@ -154,8 +148,8 @@ fun sessionInstall(apks: List<File>, pkg: String, expectedVersion: Int, userId: 
         runCatching { session.abandon() }
         throw failure
     }
-    receiver.awaitSuccess(pkg, timeoutMs)
-    confirmInstalled(pkg, expectedVersion, userId)   // commit 成功 ≠ 已生效
+    receiver.awaitSuccess(metadata.packageName, timeoutMs)
+    confirmInstalled(metadata.packageName, metadata.versionCode)   // commit 成功 ≠ 已生效
 }
 
 /** 让同版本覆盖写、回滚版本也能装。 */
@@ -181,16 +175,13 @@ fun wrapSession(raw: IPackageInstallerSession): PackageInstaller.Session {
 
 （“provided-fd 的 `write`”是 reverse 模式，只有 shell uid 能用，system uid 只能流式写。）
 
-tekit 的 daemon 版本从 FD 读，不复制 APK 到路径：每个描述符 `dup()` 后套
-`AutoCloseInputStream`，再 `openWrite(name)`、`copyTo`、`fsync`；调用方仍拥有原描述符。
-
 版本回读：
 
 ```kotlin
-fun confirmInstalled(pkg: String, expected: Int, userId: Int) {
+fun confirmInstalled(pkg: String, expected: Int) {
     val deadline = System.currentTimeMillis() + 15_000
     while (true) {
-        val installed = runCatching { versionCode(pkg, userId) }.getOrDefault(-1)
+        val installed = runCatching { versionCode(pkg) }.getOrDefault(-1)
         if (installed >= expected) return
         if (System.currentTimeMillis() >= deadline) {
             throw RpcException(ErrorCode.INTERNAL, "installed $pkg but PackageManager reports $installed")
@@ -271,8 +262,8 @@ fun uninstall(pkg: String, userId: Int) {
 }
 ```
 
-tekit 的 daemon 先用 `getPackageInfo` 判断是否已安装：已经不存在就是成功；`onPackageDeleted` 返回
-`DELETE_FAILED_INTERNAL_ERROR` 时再检查一次，仍然不存在也算成功。`app.tekit` 不走这条路径：
+tekit 的 daemon 先用 `getPackageInfo` 判断是否已安装：不存在就是成功；`onPackageDeleted` 返回
+`DELETE_FAILED_INTERNAL_ERROR` 时再检查一次，此时不存在也算成功。`app.tekit` 不走这条路径：
 自身更新和 teardown 有自己的安装/卸载流程。
 
 ## 3.8 谁在装：身份与 session 归属

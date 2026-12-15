@@ -62,16 +62,16 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
    `am start -W` 打开工程模式，写 `/sdcard/tekit/row.sh`，用 `UiAutomation` 驱动页面提交
    `/system/bin/sh /sdcard/tekit/row.sh`，等 `/sdcard/tekit/row.status`。之后它用 **shell 自己的
    PackageInstaller session**（installer `com.android.packageinstaller`）安装 `app.tekit`；
-   用 settings provider（calling package `com.android.shell`）合并
-   `install_whitelist` 和无障碍设置，用 `com.android.shell` package Context 写
-   `android:activate_vpn` 的 AppOps，最后 `am start` App。没有 `pm grant`、`appops set`、
+   用 `IPackageManager.grantRuntimePermission` 授予存储权限；用 settings provider（calling package
+   `com.android.shell`）合并 `install_whitelist` 和无障碍设置，用 `com.android.shell` package Context
+   写 `android:activate_vpn` 的 AppOps，最后 `am start` App。没有 `pm grant`、`appops set`、
    `settings` CLI，也没有 `su`/root。
 2. **激活（App → uid 1000）**：App 用无障碍服务打开工程模式，写
    `/sdcard/tekit/daemon.sh`（`CLASSPATH=<sourceDir>` + `app_process --nice-name=tekit-daemon
    app.tekit.daemon.DaemonMain boot`），在 Adb Shell 里提交
    `/system/bin/sh /sdcard/tekit/daemon.sh`；工程模式进程对 `apk_data_file` 有 read/execute，直接跑
    App 的 dex 和 APK 里解压出的 `.so`。页面只负责启动，完成信号是 daemon 通过 bridge attach。
-3. **拿系统服务**：App 用 `ActivityThread` 反射取 `IPackageManager`，用 `ServiceManager` 取
+3. **拿系统服务**：App 用 `ActivityThread` 反射取 `IPackageManager`，用 `ServiceManager` 反射取
    `window`、`usagestats` 和 Android 10+ 的 `activity_task`，通过 `app.tekit.bridge` 把这些 binder
    交给 uid 1000 的 `tekit-daemon`（appdomain 之间 `call`/`transfer` 放行；之后对 `system_server` 的
    `call` 也放行），由它按 uid 1000 调服务。session 的归属与 uid 判定见
@@ -96,8 +96,8 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
 | `content` | `sh` → `app_process`；`activity_service` find ✓；provider binder ✓ | 可用；但只在 `/sdcard/tekit/row.sh` 里由 uid 1000 页面执行；bootstrap 不直接调 |
 | `am` | 同上；`activity_service` find ✓ | bootstrap 实际用的一条 CLI；`am start -W` 打开工程模式和 App |
 | `pm` / `cmd package` / `service call package` | 需要 `package_service` 的 `service_manager find` | shell 有，但 bootstrap 不用：安装走 PackageInstaller session |
-| `pm grant` / `appops set` / `settings put` | 对应服务 find + 权限 | bootstrap 不用；分别用 AppOps `setMode`、settings provider |
-| `pm install --installer` 全链路 | 读 APK + 找 PMS + `INSTALL_PACKAGES` + installer 白名单 | 不采用；tekit 用 shell 自己的 PackageInstaller session |
+| `pm grant` / `appops set` / `settings put` | 对应服务 find + 权限 | bootstrap 不用；分别用 `IPackageManager.grantRuntimePermission`、AppOps `setMode`、settings provider |
+| `pm install --installer` 全链路 | 读 APK + 找 PMS + `INSTALL_PACKAGES` + installer 白名单 | bootstrap 不用；安装走 shell 自己的 PackageInstaller session |
 
 ## 12.6 与 adb 侧通信
 
@@ -111,12 +111,12 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
 ## 12.7 与 app 通信
 
 - **binder**：appdomain ↔ appdomain 可 `call`/`transfer`。App 导出 `app.tekit.bridge` provider，
-  `tekit-daemon` 用 `getContentProviderExternal` attach，并把 `IPackageManager`/`IPackageInstaller`
-  直接交给 uid 1000 进程使用（[10](10-bridge.md)）。Android 层需要 `exported` 与 uid 校验。
+  `tekit-daemon` 用 `getContentProviderExternal` attach，App 在 reply 里把 daemon 自己 find 不到的
+  系统服务 binder 交给 uid 1000 进程使用（[10](10-bridge.md)）。Android 层需要 `exported` 与 uid 校验。
 - **fd**：`appdomain appdomain:fd use`，可以传 fd；文件由 App 打开，daemon 只收 fd。安装包和
   应用列表都用这条路径，不通过 `/sdcard` 交换。
 - **文件**：`/data/local/tmp` 不能当交换区（app 读不到，工程模式进程也读不到）；共享文件放
-  `/sdcard/tekit`，且只用于脚本/标记，不用于大payload。
+  `/sdcard/tekit`，且只用于脚本/标记，不用于大 payload。
 - **unix socket**：跨域 `connectto` 不给，别用 localabstract 通信。连接结果仍能判断 abstract 名字是否
   有人监听：内核先查名字再过 SELinux，`Connection refused` 是没有监听者，`Permission denied` 是有。
 

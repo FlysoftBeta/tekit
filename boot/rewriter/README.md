@@ -55,9 +55,9 @@ that relative path. The packaging step rewrites it to `../../cert/iflytek.pem`, 
 | --- | --- |
 | `listen.httpPort` | HTTP port, default `80`; `null` disables the HTTP listener. |
 | `listen.httpsPort` | HTTPS port, default `443`; `null` disables the HTTPS listener. |
-| `listen.privatePort` | Private TLS port for the Boot Network status API, default `44752`; `null` disables the private listener. At least one of the three listeners must be enabled. |
+| `listen.privatePort` | Private TLS port for the Boot Network status and passthrough API, default `44752`; `null` disables the private listener. At least one of the three listeners must be enabled. |
 | `cert` | Combined PEM with the private key and certificate chain, used as both `key` and `cert` for HTTPS and the private listener. Defaults to `../../develop/release/cert/iflytek.pem` in the source tree and `../../cert/iflytek.pem` in the package. Required when `httpsPort` or `privatePort` is enabled. |
-| `mocks` | Per-route booleans. Omitted routes default to `true`; `false` sends that request upstream. |
+| `mocks` | Per-route booleans. Omitted routes default to `true`; `false` makes the route unmatched, so the request goes upstream or answers `404 Not Found` when `upstream` is `false`. |
 | `upstream` | Default `true`. When `false`, an unmatched request answers `404 Not Found` instead of going to its origin. |
 
 Unknown top-level fields, unknown `listen` fields, unknown mock names, and wrong
@@ -91,9 +91,8 @@ first matching route wins. A route whose toggle is `false` does not match.
 
 The empty MDM body is
 `{"message":"","class":"com.iflytek.edu.mdm.model.ResultModel","status":"200"}`.
-The MDM and dcp inline answers keep the legacy `application/json; charset=utf-8`
-content type; the csmp upload and the five embedded mocks answer
-`application/json;charset=utf-8`.
+The MDM and dcp inline answers use `application/json; charset=utf-8` (with a space); the csmp upload
+and the five embedded mocks answer `application/json;charset=utf-8`.
 
 The `loginWay` route matches any method; only a POST answer with HTTP 200, an
 identity/gzip body of at most 4 MiB and a JSON object is changed. It sets

@@ -11,7 +11,7 @@ it.
 - [Contracts](docs/contracts.md) — `Endpoints`, bridge attach keys, AIDL order, method table,
   frames, errors, `app-state.json` version 2 and daemon version constants.
 - [Bootstrap and boot host](docs/bootstrap.md) — helper flow, installer phases, rewriter, composite
-  package, the CLI failure report, failure modes and Gate 0.
+  package, the CLI failure report, failure modes and the unverified device assumptions.
 - [Release](docs/release.md) — signing inputs, packaging, GitHub and Gitee uploads, versioning.
 - [Primitive reference](docs/primitives/README.md) — OEM/Android primitives behind the daemon,
   bootstrap and rewriter, with the ACL/rules assets they refer to.
@@ -42,37 +42,14 @@ $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
 ```
 
 Debug APKs ship `x86_64`; release APKs ship `arm64-v8a`. The mihomo native library is built with Go
-(`C:/Program Files/Go/bin/go.exe` or `GO`) and NDK `30.0.16248370`.
+(`C:/Program Files/Go/bin/go.exe` or `GO`) and NDK `30.0.16248370`; Node.js 20+ runs the host tools.
 
 ## Release
 
-The release is signed with the private key described by the gitignored
-`develop/release/keystore.properties`: `storeFile` resolves from the project root to
-`develop/release/keystore/tekit-release.jks`. The combined rewriter PEM is the gitignored
-`develop/release/cert/iflytek.pem`. From the project root:
-
-```powershell
-$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-node tools/release/package.js
-```
-
-The script builds `:app:assembleRelease`, verifies the APK with build-tools 37.0.0 `apksigner`
-against the keystore certificate, and writes under `develop/release/out/`:
-
-- `tekit-<versionName>-<versionCode>.tar.zst` — one composite package: `tekit/boot/` (pure-JS
-  installer, rewriter, scripts and the single `config.example/`), `tekit/cert/iflytek.pem` (the
-  combined PEM, also embedded in the APK for the device rewriter), `tekit/update/tekit.apk`,
-  `tekit/README.txt` and `tekit/SHA256SUMS`;
-- `SHA256SUMS` — SHA-256 of the archive;
-- `volumes/` — the archive split into at most 90 MiB parts for Gitee, with its own `SHA256SUMS`
-  and `README.txt`.
-
-`SHA256SUMS` inside the package lists `update/tekit.apk`, `cert/iflytek.pem` and every file under
-`boot/`. A failed install prints the failed phase, the primary error, the bootstrap helper output
-and a filtered logcat tail to stderr, and writes no files. `--skip-build` packages an existing
-release APK; the run writes the archive, its checksum file and the volumes, and never uploads.
-The version is set in `app/build.gradle.kts` and `daemon/build.gradle.kts`. R8 stays off. Upload
-steps are in [docs/release.md](docs/release.md).
+`node tools/release/package.js` builds and signs `:app:assembleRelease` and writes the composite
+package `develop/release/out/tekit-<versionName>-<versionCode>.tar.zst` with its checksum file and
+Gitee volumes; it never uploads. The signing inputs, the package contents, the version files and the
+upload steps are in [docs/release.md](docs/release.md).
 
 ## Boot install
 
@@ -84,39 +61,12 @@ Copy-Item boot/config.example/installer.json boot/config/installer.json
 node boot/installer/index.js
 ```
 
-Set `"apk"` in that config when the APK is not at `<project>/update/tekit.apk`; the source tree has
-no such file by default, while the composite package has `update/tekit.apk` at its root. `appConfig` in
-the same file is opaque: the installer passes it through unchanged, and the App strictly decodes it
-and applies it only on a fresh install (no `app-state.json` when it starts).
-
-It pushes the APK and the optional appConfig, runs `tekit-adb`, verifies the installed `app.tekit`
-and waits for the App to activate `tekit-daemon`. The vendor `Adb shell` page is not a shell, so the
-helper writes its row command to `/sdcard/tekit/row.sh`, submits only
-`/system/bin/sh /sdcard/tekit/row.sh` and requires `rc=0 present=yes` from
-`/sdcard/tekit/row.status`; the engineering-mode page is only a launcher, so the automator ends a
-command still showing `END`, enters the short command and clicks the button once before Home. A
-failed run prints the failed phase, the primary error, the helper output and a bounded logcat tail
-to stderr; it writes no diagnostics directory or files. A successful run prints the serial, the
-installed version and the daemon pid. Exit 0 requires every phase to pass. See
-[docs/bootstrap.md](docs/bootstrap.md) and [boot/README.md](boot/README.md).
-
-## Current limits
-
-- No on-device validation yet; the tests are JVM-only and every Gate 0 item in
-  [docs/bootstrap.md](docs/bootstrap.md#gate-0-unverified) is open.
-- R8 is off until a signed release APK is verified on a device.
-- Task thumbnails read `/data/system_ce/0/snapshots/<id>_reduced.jpg` unverified; icons are the
-  fallback.
-- There is intentionally no launcher icon and no `MAIN`/`LAUNCHER` activity.
+From the source tree set `"apk"` in that config; the composite package has `update/tekit.apk` at its
+root and needs no `apk`. The flow is in [docs/bootstrap.md](docs/bootstrap.md), the config, phases
+and failure report in [boot/README.md](boot/README.md).
 
 ## Versions
 
-AGP 9.5.3, Kotlin 2.5.0, Gradle 9.9.3; `compileSdk 37` (minor 2), build-tools 37.0.0, `minSdk 28`,
-Java 17.
-
-## Not in this project
-
-No `tekrootd`, `tekfiled`, `mdmstored`/`mdmserviced`, `cmd_skt`, setuid entry or static C binary;
-no `/data/local/tmp/tekit` deployment directory (`deploy.json`, `token`, `update.json`,
-`staging/current/previous/incoming`); no root-level `boot/` pnpm workspace or `network` module in
-the product.
+AGP 9.5.3, Kotlin 2.5.0, Gradle 9.9.3; `compileSdk 37` (minor 2), `targetSdk 37`, build-tools 37.0.0,
+`minSdk 28`, Java 17. The known limits are in
+[docs/architecture.md](docs/architecture.md#known-limits).

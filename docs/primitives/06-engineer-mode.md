@@ -376,5 +376,6 @@ for (task in daemonClient.recentTasks().tasks) {
 }
 ```
 
-这是 best effort：daemon 不可达时保持原样，不让握手失败。App 激活期间遮罩还在时也可以先按 Home，
+移除 task 会杀掉它所在 cgroup 里的进程，所以只在 daemon 报告已脱离启动器的 `pid_<pid>` cgroup
+（`cgroupDetached`）时才做；否则保留卡片。这是 best effort：daemon 不可达时保持原样，不让握手失败。App 激活期间遮罩还在时也可以先按 Home，
 让用户回到原界面，再在后台清 recents。

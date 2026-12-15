@@ -4,8 +4,8 @@
 或两者混用。tekit 用**桩 + 反射**：
 
 - 编译期：`hidden-api` module 在 `android.*` 下声明空桩（Java 允许往 `android.*` 放类），只写签名，
-  方法体与构造器一律 `throw new RuntimeException("Stub!")`；`daemon` 与 `adb` 以 `compileOnly`
-  依赖它。
+  方法体与显式构造器抛 `throw new RuntimeException("Stub!")`；没有声明构造器的桩类只有编译器生成
+  的隐式构造器。`daemon` 与 `adb` 以 `compileOnly` 依赖它。
 - 运行期：bootclasspath 上的真实类优先，桩永远不会被加载执行；`IActivityManager.Stub.asInterface(…)`
   调的是真实 Stub。
 - 参数表必须与设备上的 binder 完全一致（类型、顺序、个数），否则运行时 `NoSuchMethodError`。
@@ -159,11 +159,14 @@ wm.clearForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, USER_ID)   // 回�
 
 ## 7.6 反射约定
 
-- 一律 `Class.forName` / `getDeclaredConstructor` 后再 `isAccessible = true`，别写死方法引用。
+daemon 与 adb 的反射边界按以下约定：
+
+- 能直接按 `hidden-api` 桩签名调用的，不用反射；需要按运行时类型选重载、或桩里没有的隐藏成员，
+  才用反射。公开成员按签名 `getMethod` / `getConstructor` 取；隐藏成员用 `getDeclared…` 后设
+  `isAccessible = true`。
 - `InvocationTargetException` 必须 unwrap（`targetException`），否则真正的 `SecurityException` 会被
   吞成 INTERNAL。
 - `ReflectiveOperationException` 与 `LinkageError`（含 `NoSuchMethodError`）分开捕获：桩签名与设备
   不符时表现为后者，它是 `Error` 不是 `Exception`。
 - 反射结果强转前判 null，`as? Type ?: throw`。
-- 能编译桩的就不要用 `getMethod("...")` 字符串，签名错了编译期就能发现。
 - 每个边界只转换一次错误；反射层抛出的 `RpcException` 原样上抛，不另包一层。

@@ -34,12 +34,13 @@ fun createSystemContext(): Context {
 | 起 Activity | `/system/bin/am start -W -n <组件> --user 0`（`ProcessBuilder`） | 不能用 `Context.startActivity`；见 [9.2](#92-拿它起-activity) |
 | 重启 | `getSystemService(PowerManager).reboot(null)` | system uid 持有 `REBOOT`；进程随系统一起结束，调用可能收不到返回 |
 | 进程 UID | `Process.myUid()` | 不是 1000 时部分 API 会被拒 |
-| 包服务 | **不能** `ServiceManager.getService("package")`，也不能用这个 Context 的 `PackageManager` | 用 App 交来的 `IPackageManager` / `IPackageInstaller`（[10](10-bridge.md)） |
+| 包服务 | daemon 的域 **不能** `ServiceManager.getService("package")`，也不能用这个 Context 的 `PackageManager`；`tekit-adb` 可以用 system Context 的 `PackageManager` 读 APK 元数据 | daemon 用 App 交来的 `IPackageManager` / `IPackageInstaller`（[10](10-bridge.md)）；`tekit-adb` 只把 system Context 用于 `PackageManager`，settings/AppOps 用 `com.android.shell` package Context |
 | window / usagestats / 任务 | **不能**自己 find `window`、`usagestats`、`activity_task` | 用 App 交来的 binder；uid 1000 调 `IUsageStatsManager.queryEventsForUser` 不需要 `PACKAGE_USAGE_STATS`；Android 9 的任务列表在 `activity` 上（[07](07-hidden-api.md#73-按-sdk-选签名)） |
 
-system Context 的 package name 是 `android`，它属于 uid 1000；这正是 daemon 访问 settings/OEM
-provider 时的 calling package。`tekit-adb`（uid 2000）不能用它，必须用 `com.android.shell`
-（[01](01-provider.md)）。
+system Context 的 package name 是 `android`，它属于 uid 1000；这是 daemon 访问 settings/OEM
+provider 时的 calling package。`tekit-adb`（uid 2000）不能把它当 settings/AppOps 的 calling
+package，必须用 `com.android.shell` 的 package Context；system Context 只用于其 `PackageManager`
+读 APK 元数据（[bootstrap.md#device-helper](../bootstrap.md#device-helper)、[01](01-provider.md)）。
 
 ## 9.2 拿它起 Activity
 

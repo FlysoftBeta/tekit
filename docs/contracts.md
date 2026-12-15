@@ -52,12 +52,11 @@ table:
 The private paths and the status body are mirrored in
 [`boot/rewriter/private.js`](../boot/rewriter/private.js).
 
-The App also depends on these OEM component names that are not in `Endpoints`:
-`com.iflytek.mdmservice.receiver.MdmRefeshServiceData` /
-`com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA` for the catalogue refresh broadcast, and
-`com.iflytek.mdmadmin/.ui.LoginActivity` for the local-admin entry
-([`MdmCatalog`](../daemon/src/main/kotlin/app/tekit/daemon/mdm/MdmCatalog.kt),
-[`TekitUiState`](../app/src/main/kotlin/app/tekit/ui/TekitUiState.kt)).
+Two OEM component names are not in `Endpoints`: `com.iflytek.mdmservice.receiver.MdmRefeshServiceData`
+with action `com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA` for the catalogue refresh broadcast
+sent by [`MdmCatalog`](../daemon/src/main/kotlin/app/tekit/daemon/mdm/MdmCatalog.kt), and
+`com.iflytek.mdmadmin/.ui.LoginActivity` for the local-admin entry opened by
+[`TekitUiState`](../app/src/main/kotlin/app/tekit/ui/TekitUiState.kt).
 
 ## Boot network passthrough
 
@@ -124,8 +123,9 @@ non-positive pid is an `IllegalStateException`. Any other provider method or ope
 [`AppBridge`](../daemon/src/main/kotlin/app/tekit/daemon/AppBridge.kt) turns a missing required key,
 an `appUid < 0` or any malformed reply into `PROTOCOL`. A daemon method call is accepted only when
 `Binder.getCallingUid()` equals the attached session's `appUid`; otherwise the reply is
-`PERMISSION_DENIED`. The App links the daemon binder to death; a dead daemon becomes `DISCONNECTED`,
-and a re-attach replaces the session.
+`PERMISSION_DENIED`. The App links the daemon binder to death; a call or stream whose daemon binder
+dies fails with `DISCONNECTED`, and a call with no daemon registered fails with `UNAVAILABLE`. A
+re-attach makes the new session current; the previous attachment stays as a handoff fallback.
 
 ## AIDL
 
@@ -150,15 +150,21 @@ is an encoded [`Frame`](../protocol/src/main/kotlin/app/tekit/protocol/Frames.kt
 a one-element array (otherwise `BAD_REQUEST`) and owns the descriptor it receives. A task without a
 snapshot is `NOT_FOUND`.
 
-[`DaemonServer`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonServer.kt) handles a call in this
-order: a call without a callback is dropped; a call that arrives before the first session waits up
-to 20 s for it; a caller other than the session's `appUid` is `PERMISSION_DENIED`; a blank method
-name, a missing descriptor or unparsable params JSON is `BAD_REQUEST`; an exclusive method then
-takes the gate ([Method table](#method-table)); an unregistered method is `UNKNOWN_METHOD`.
+[`DaemonServer`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonServer.kt) handles `call`,
+`callWithFile` and `callWithFiles` in this order: a call without a callback is dropped; the call
+waits up to 20 s for the first session; a caller other than the session's `appUid` is
+`PERMISSION_DENIED`; a blank method name or a missing descriptor is `BAD_REQUEST`; an exclusive
+method takes the gate ([Method table](#method-table)); then the params JSON is parsed
+(`BAD_REQUEST` when unparsable) and the method is looked up (`UNKNOWN_METHOD` when absent). For a
+file method the handler lookup comes before the parse. The three log streams only check the
+callback, the caller uid and the descriptor; `openTaskSnapshot` checks the caller uid and its
+one-element descriptor array.
 [`DaemonClient`](../app/src/main/kotlin/app/tekit/DaemonClient.kt) waits 30 s for a reply
 (`TIMEOUT` after that, `DISCONNECTED` when the binder dies) unless the caller passes a longer
-deadline: install and update calls pass a deadline that covers their install timeout, and `system.restart` passes
-`Methods.RESTART_TIMEOUT_MS` (120 s, the daemon's handoff wait) plus 10 s.
+deadline: install and update calls pass a deadline that covers their install timeout,
+`mdm.appListPlan` and `mdm.appListApply` pass 60 s and 300 s, and `system.restart` passes
+`Methods.RESTART_TIMEOUT_MS` (120 s, the daemon's handoff wait) plus 10 s. `openTaskSnapshot` has
+its own 3 s timeout.
 
 ### File descriptor rules
 
@@ -206,8 +212,9 @@ after `onUnexpected` records the stack.
 | `INTERNAL` | `internal` | true | false |
 
 `transient` is exactly `UNAVAILABLE`, `DISCONNECTED` and `TIMEOUT`. Consumers use the code and
-`mayHaveExecuted`, not the message text: an install claim survives a failure whose request may have
-executed, and is dropped for a definite failure.
+`mayHaveExecuted`, not the message text: an install claim survives an `INSTALL` failure whose
+request may have executed and is dropped for a definite failure; a failed row write drops the claim,
+and a failed post-install row correction keeps it.
 
 ## Method table
 
@@ -257,8 +264,9 @@ The catalogue and the package are separate interfaces: `mdm.rowWrite` and `mdm.r
 `APP_INFO`, `mdm.apps` reads it with the installed versions, `mdm.install` installs only a package
 whose row already exists with the same version, and `mdm.uninstall` uninstalls only the package. A
 system-app uninstall leaves the row in place; a managed uninstall calls `mdm.uninstall` and then
-`mdm.rowDelete`. `mdm.appListPlan`/`mdm.appListApply` write and delete rows in a reviewed batch and
-never install or uninstall a package.
+`mdm.rowDelete`. `mdm.appListPlan` only reads the catalogue and computes the plan;
+`mdm.appListApply` writes and deletes only the selected rows. Neither installs nor uninstalls a
+package.
 
 `AppListPayload` carries `dataList` and `keepPackages`; the App sends
 `managedApps + mdmScope + installClaims` package names as the keep set. Every catalogue row absent
@@ -420,13 +428,16 @@ The default record:
   `vpnEnabled` and `alwaysRunApps`. Telemetry, local policy, auto-activation, process lookup and log
   collection stay in the App. A fresh install's `config` comes from the
   [installer appConfig](#installer-appconfig).
-- `installClaims` record an install whose result is unknown; a claim expires after 10 minutes
-  (`InstallClaims.CLAIM_TTL_MS`).
+- `installClaims` record an install whose result is unknown. A claim whose package reaches the
+  target version is settled at once; one whose package is absent or below the target is settled
+  after 10 minutes (`InstallClaimSettlement.CLAIM_TTL_MS`); an unknown PackageManager query keeps
+  the claim.
 - `update.phase` is the `UpdatePhase` enum name (`IDLE`, `INSTALLING`, `INSTALLED`, `COMPLETE`,
   `FAILED`). It is the crash-recovery record for self update.
 - `display` is the App-persisted density record. The App writes the trial before calling
   `display.try` and clears it on confirm/cancel. On start or attach it settles a surviving trial
-  through the daemon: `display.cancel`, then `display.try` with the recorded base and
+  through the daemon: `display.cancel`, then, when a recorded base exists and the device still
+  reports the trial density or reports no density, `display.try` with the recorded base and
   `display.confirm`. The daemon owns the ten-second timer and the exit-hook rollback; the persisted
   record is the recovery evidence when the daemon was killed.
 - `appListBlocklist` is written by `ProductRuntime.updateAppListBlocklist`; the review starts every
@@ -444,11 +455,9 @@ clash) and starts from defaults. Writes use a sibling `app-state.json.tmp`, `fsy
 rename. The store serializes reads, writes and `update {}` with one lock, and `ProductRuntime`
 publishes an immutable snapshot after each write.
 
-Daemon statelessness: the daemon never reads `app-state.json`. Its runtime state is only the
-attached `AppSession` (with the five service binders from the bridge reply), the last
-`DevicePolicy` in `EnsureEngine`, the `selfRegistered`/`cgroupDetached` flags, the cached
-`displayBaseline`, `lastError`, the display trial timer, open log streams and the update restart
-schedule. A daemon restart loses all of it; the App re-attaches, pushes policy and reconciles.
+Daemon statelessness: the daemon never reads `app-state.json`; its in-memory state and restart
+behavior are described in
+[architecture.md](architecture.md#app-state-and-daemon-statelessness).
 
 ## Version identity
 
