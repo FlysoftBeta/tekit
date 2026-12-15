@@ -277,8 +277,3 @@ node boot/rewriter/index.js
 
 The package's `README.txt` repeats these steps and records the APK and signing-certificate
 SHA-256 values. `--skip-build` repackages an existing release APK without running Gradle.
-
-## Limits
-
-The rewriter is a host-side mock/reject and private status/passthrough server; it does not run on
-the device.

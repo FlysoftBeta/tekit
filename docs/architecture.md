@@ -622,7 +622,8 @@ icon's color, and it cannot be dismissed while an install runs. The Activity's f
 with any or no MIME type, and `application/octet-stream` from the system download and media providers,
 whose URIs carry no file name.
 
-`MainActivity` is the only console Activity and has no `MAIN`/`LAUNCHER` filter. `AssistantActivity`
+`MainActivity` is the only console Activity, has no `MAIN`/`LAUNCHER` filter, and the App has no
+icon. `AssistantActivity`
 is the visible entry: the daemon registers it as `Settings.Secure.assistant`, so a long-press Home
 opens the dock over the current app. A second ASSIST while that window is resumed leaves the board
 as it is; only a window that comes back from covered starts a new opening. The dock reads recents
@@ -681,13 +682,7 @@ the host installer is in [bootstrap.md](bootstrap.md). The product-level facts t
 - Debug APKs ship only `x86_64`, release APKs only `arm64-v8a`; `:proxy` builds `libmihomo.so` with Go
   and the NDK.
 - R8 is off (`isMinifyEnabled = false`); `app/proguard-rules.pro` holds the keep rules.
+- The Android modules have JVM unit tests only (no `androidTest`); the boot host has Node tests.
 - `:vpn` compiles `develop/release/cert/iflytek.pem` into `BuildConfig.DEFAULT_REWRITER_PEM` (see
   [Rewriter](#rewriter)), and the composite package `tekit-<versionName>-<versionCode>.tar.zst` carries the same APK under
   `tekit/update/tekit.apk`, which is what [self update](#self-update) reads.
-
-## Known limits
-
-- The Android modules have JVM unit tests only (no `androidTest`); the boot host has Node tests.
-- R8 is off; enabling it needs a signed release APK checked on a device.
-- There is intentionally no `MAIN`/`LAUNCHER` activity and no app icon. `MainActivity` is started
-  by the bootstrap or explicitly with `am start`; the assistant entry opens the dock.

@@ -7,7 +7,7 @@ it.
 ## Documentation
 
 - [Architecture](docs/architecture.md) — processes, modules, bridge, state, install/update,
-  MDM, VPN/rewriter/proxy, UI, build and limits.
+  MDM, VPN/rewriter/proxy, UI and build.
 - [Contracts](docs/contracts.md) — `Endpoints`, bridge attach keys, AIDL order, method table,
   frames, errors, `app-state.json` version 2 and daemon version constants.
 - [Bootstrap and boot host](docs/bootstrap.md) — helper flow, installer phases, rewriter, composite
@@ -68,5 +68,4 @@ and failure report in [boot/README.md](boot/README.md).
 ## Versions
 
 AGP 9.5.3, Kotlin 2.5.0, Gradle 9.9.3; `compileSdk 37` (minor 2), `targetSdk 37`, build-tools 37.0.0,
-`minSdk 28`, Java 17. The known limits are in
-[docs/architecture.md](docs/architecture.md#known-limits).
+`minSdk 28`, Java 17.
