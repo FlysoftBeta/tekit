@@ -53,6 +53,8 @@ internal data class DockInput(
     val now: Long,
     /** Flattened components whose tasks are never shown: the dock itself. */
     val hiddenActivities: Set<String>,
+    /** Packages that never get a card, from a task or from the use history. */
+    val hiddenPackages: Set<String> = emptySet(),
     val appLabel: (String) -> String,
     val installed: (String) -> Boolean,
 )
@@ -72,7 +74,9 @@ internal object DockPresenter {
         val scores = input.history.packages.associate {
             it.packageName to quantize(Frecency.score(it, input.now))
         }
-        val visible = input.tasks.filter { it.baseActivity !in input.hiddenActivities }
+        val visible = input.tasks.filter {
+            it.baseActivity !in input.hiddenActivities && it.packageName !in input.hiddenPackages
+        }
         val byRecency = visible
             .groupBy { it.packageName }
             .flatMap { (packageName, group) -> presentPackage(group, input.appLabel(packageName), scores[packageName] ?: 0.0) }
@@ -88,7 +92,12 @@ internal object DockPresenter {
         val shown = if (covered) byRecency.drop(1) else byRecency
         val taskPackages = byRecency.map { it.packageName }.toSet()
         val recent = input.history.packages
-            .filter { input.history.offers(it) && it.packageName !in taskPackages && input.installed(it.packageName) }
+            .filter {
+                input.history.offers(it) &&
+                    it.packageName !in taskPackages &&
+                    it.packageName !in input.hiddenPackages &&
+                    input.installed(it.packageName)
+            }
             .sortedByDescending { scores.getValue(it.packageName) }
             .take(MAX_RECENT_CARDS)
             .map { use ->

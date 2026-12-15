@@ -144,6 +144,30 @@ class DockPresenterTest {
     }
 
     @Test
+    fun `a hidden package gets neither a task card nor a history card`() {
+        val board = DockPresenter.present(
+            DockInput(
+                tasks = listOf(
+                    task(1, "com.sprd.engineermode", at = now - 1000),
+                    task(2, "com.a", at = now - 2000),
+                ),
+                history = DockHistory(
+                    packages = listOf(
+                        use("com.sprd.engineermode", 9.0, fromDrawer = true),
+                        use("com.b", 1.0, fromDrawer = true),
+                    ),
+                ),
+                now = now,
+                hiddenActivities = emptySet(),
+                hiddenPackages = setOf("com.sprd.engineermode"),
+                appLabel = { labels[it] ?: it },
+                installed = { true },
+            ),
+        )
+        assertEquals(listOf("com.a", "com.b"), board.cards.map { it.packageName })
+    }
+
+    @Test
     fun `a task label becomes the title and the app name the subtitle`() {
         val (labelled, plain) = present(
             listOf(task(1, "com.a", at = 2, label = "Report.docx"), task(2, "com.b", at = 1)),

@@ -112,6 +112,9 @@ internal object DockController {
         "${Endpoints.APP_PACKAGE}/app.tekit.MainActivity",
     )
 
+    /** The vendor engineering mode is the page the activation drives; it never gets a card. */
+    private val HIDDEN_PACKAGES = setOf(Endpoints.ENGINEER_MODE_PACKAGE)
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     /** One writer, so saves land in the order the history changed. */
@@ -387,6 +390,7 @@ internal object DockController {
             history = history,
             now = System.currentTimeMillis(),
             hiddenActivities = HIDDEN_ACTIVITIES,
+            hiddenPackages = HIDDEN_PACKAGES,
             appLabel = ::label,
             installed = ::isInstalled,
         )

@@ -627,7 +627,8 @@ launcher entry (`MAIN`/`LAUNCHER`, label `tekit`): it has no window, opens `Dock
 finishes. `DockActivity` shows the dock over the current app; the daemon also registers it as
 `Settings.Secure.assistant`, so a long-press Home opens it. `SettingsActivity` is the console; the
 bootstrap starts it with the installer appConfig, and the dock opens it as tekit's own app entry.
-Neither `DockActivity` nor `MainActivity` becomes a dock card. A second ASSIST while the dock is
+Neither `DockActivity` nor `MainActivity` becomes a dock card, and the vendor engineering mode
+(`com.sprd.engineermode`) gets no card from a task or from the use history. A second ASSIST while the dock is
 resumed leaves the board as it is; only a window that comes back from covered starts a new opening. The dock reads recents
 through `tasks.recent` (at most 32), folds foreground switches from `usage.foreground` into its
 history, and holds pins/frecency in credential-encrypted history storage. A task thumbnail comes
