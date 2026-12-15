@@ -180,26 +180,3 @@ The release package ([release.md](release.md#build-and-package)) carries `boot/`
 and `update/tekit.apk` under one `tekit/` root, so the installer finds the APK without an `apk`
 field and the rewriter example already points at `../../cert/iflytek.pem`. The steps to run it
 from an extracted package are in [`boot/README.md`](../boot/README.md#composite-release-package).
-
-## Unverified device assumptions
-
-The bootstrap, activation, logs, dock and display rely on these device behaviors; they are not
-verified end to end on a real device:
-
-| Assumption | Where it matters |
-| --- | --- |
-| `content insert/update` to `AppInfoProvider` works as uid 1000 from the engineering-mode `Adb shell`, including a null calling package | Self row, bootstrap, daemon self registration |
-| The provider rejects a direct shell (uid 2000) write | Why the helper uses the engineering mode instead |
-| A package whose row was written first survives mdmservice (`PACKAGE_ADDED` check) | Safe intermediate and self-protection |
-| `mdmstore` picks up the `APP_INFO` row / whitelist sync | Release blocker for every installed package |
-| The real `APP_INFO` columns and types match the query/update names | Catalogue reads and writes |
-| uid 1000 can call the `IPackageManager` and `IPackageInstaller` binders passed over the bridge | Every package query, install and uninstall |
-| Shell-written accessibility settings bind the service, and the accessibility automation can reach the vendor pages | App activation and its `boot` command |
-| `cgroupDetach` removes the daemon from the launcher's `pid_<pid>` group | Daemon surviving the engineering-mode task |
-| `content` exists in the engineering-mode shell, and the page runs `/system/bin/sh /sdcard/tekit/row.sh` as uid 1000 | Row script channel |
-| `/sdcard/tekit` is writable by the helper and readable by the engineering-mode shell | Row script channel |
-| The shell-owned PackageInstaller session with installer `com.android.packageinstaller` installs silently when the whitelist lists tekit | Bootstrap install |
-| `am start -W ... --es app.tekit.installer.APP_CONFIG <base64>` delivers the Base64 extra for an appConfig of at most 64 KiB to `MainActivity` | First-install appConfig |
-| `app-state.json` absence at process start reliably identifies a fresh install | When the appConfig applies |
-| `logcat -b all -v threadtime`, `dmesg`, `UsageStats` foreground events, recents and `getInitialDisplayDensity` behave as used | Logs, dock, display density |
-| `getTaskSnapshot` plus the framework `GraphicBuffer` to `Bitmap` conversion produce task thumbnails on the target ROM | Dock thumbnails; `/data/system_ce` is not read |

@@ -11,7 +11,7 @@ it.
 - [Contracts](docs/contracts.md) — `Endpoints`, bridge attach keys, AIDL order, method table,
   frames, errors, `app-state.json` version 2 and daemon version constants.
 - [Bootstrap and boot host](docs/bootstrap.md) — helper flow, installer phases, rewriter, composite
-  package, the CLI failure report, failure modes and the unverified device assumptions.
+  package, the CLI failure report and failure modes.
 - [Release](docs/release.md) — signing inputs, packaging, GitHub and Gitee uploads, versioning.
 - [Primitive reference](docs/primitives/README.md) — OEM/Android primitives behind the daemon,
   bootstrap and rewriter, with the ACL/rules assets they refer to.

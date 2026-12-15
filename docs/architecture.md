@@ -684,12 +684,10 @@ the host installer is in [bootstrap.md](bootstrap.md). The product-level facts t
 ## Known limits
 
 - The Android modules have JVM unit tests only (no `androidTest`); the boot host has Node tests.
-  The device assumptions in [bootstrap.md](bootstrap.md#unverified-device-assumptions) are not
-  verified end to end on a real device.
 - R8 is off; enabling it needs a signed release APK checked on a device.
 - Task thumbnails use `getTaskSnapshot` (Android 9 `activity`, 10+ the App-supplied
   `activity_task`), then wrap the returned `GraphicBuffer` as a hardware `Bitmap` through the hidden
-  framework factory and copy it to memory; this is unverified on the target ROM, and a failure
-  degrades to icon placeholders. `/data/system_ce` is not read.
+  framework factory and copy it to memory; a failure degrades to icon placeholders.
+  `/data/system_ce` is not read.
 - There is intentionally no `MAIN`/`LAUNCHER` activity and no app icon. `MainActivity` is started
   by the bootstrap or explicitly with `am start`; the assistant entry opens the dock.

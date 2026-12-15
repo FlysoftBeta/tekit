@@ -280,7 +280,5 @@ SHA-256 values. `--skip-build` repackages an existing release APK without runnin
 
 ## Limits
 
-The device assumptions behind the bootstrap, activation, logs, dock and display are in
-`docs/bootstrap.md` of the source tree; they are not verified end to end on a real device. The
-rewriter is a host-side mock/reject and private status/passthrough server; it does not run on the
-device.
+The rewriter is a host-side mock/reject and private status/passthrough server; it does not run on
+the device.
