@@ -12,12 +12,12 @@ class IflyLoginTest {
     @Test
     fun theSchoolAndTheClassAreReadFromTheUserInfo() {
         val payload = """
-            {"userInfo":{"id":"1001","name":"Student",
+            {"userInfo":{"id":"1001","name":"Student","grantType":"p_test",
               "classInfo":[{"schoolId":"2002","id":3003,"name":"Class"},{"schoolId":"9","id":"9"}]}}
         """.trimIndent()
 
         assertEquals(
-            IflyLoginState(userId = "1001", schoolId = "2002", classId = "3003"),
+            IflyLoginState(userId = "1001", schoolId = "2002", classId = "3003", grantType = "p_test"),
             parseLoginState(payload),
         )
     }

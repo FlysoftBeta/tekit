@@ -448,8 +448,9 @@ response; this avoids the public rewriter's deliberate V7 403. Without a boot ne
 posts directly to the origin with `Proxy.NO_PROXY`. If the status probe misses but the direct answer
 is the boot rewriter's plain `403 Forbidden`, `ApiClient` retries once through the private
 passthrough with a short timeout; a failed retry reports the original 403 and the passthrough error.
-The decoder keeps only the elements whose `devModels` contains this device's `Build.MODEL`; an element
-without any model is for every device. A package left out this way is absent from the upload, so an
+The decoder keeps only the elements whose `devModels` contains this device's `Build.MODEL` and whose
+`proIds` contains the login's `userInfo.grantType`; an empty or missing array does not restrict. A
+package left out this way is absent from the upload, so an
 existing catalogue row of it is a deletion candidate like any other absent package.
 Every other field is copied as the OEM sends it. Both paths bound the compressed/decompressed response
 (4 MiB / 16 MiB) and upload one gzip payload as `mdm.appListPlan`, then re-upload the same list for

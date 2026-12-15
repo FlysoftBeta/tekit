@@ -14,20 +14,24 @@ import kotlinx.serialization.json.JsonPrimitive
 internal data class AppListDecodeResult(
     val entries: List<AppListEntry>,
     val unsupported: Int = 0,
+    val otherProduct: Int = 0,
     val emptyPackages: Int = 0,
     val duplicates: Int = 0,
     val invalid: Int = 0,
 ) {
-    val dropped: Int get() = unsupported + emptyPackages + duplicates + invalid
+    val dropped: Int get() = unsupported + otherProduct + emptyPackages + duplicates + invalid
 }
 
 /**
  * Maps the OEM application-list answer onto [AppListEntry] rows.
  *
  * The JSON shape is read leniently (`list`/`dataList`, flat or under `data`) and field aliases of
- * several SDK versions are accepted. The only element filter is `devModels`: it lists the
- * `Build.MODEL` values an element is for, and an element without any model is for every device.
- * It runs before the duplicate check, so one package may have an element per model.
+ * several SDK versions are accepted. Two filters select the elements for this device:
+ * - `devModels` lists the `Build.MODEL` values an element is for;
+ * - `proIds` lists the product lines an element is for, matched against the login's
+ *   `userInfo.grantType`.
+ * An empty or missing array does not restrict. Both run before the duplicate check, so one package
+ * may have an element per model or product line.
  *
  * Every other field is copied as the OEM sends it; a missing field takes its default (empty text,
  * 0). An element is skipped only when it cannot make a catalogue row at all: it is not an object,
@@ -41,8 +45,8 @@ internal object AppListDecoder {
         isLenient = true
     }
 
-    /** [deviceModel] is the `Build.MODEL` of this device. */
-    fun decode(text: String, deviceModel: String): AppListDecodeResult {
+    /** [deviceModel] is the `Build.MODEL` of this device and [grantType] its product line. */
+    fun decode(text: String, deviceModel: String, grantType: String): AppListDecodeResult {
         val root = try {
             LENIENT.parseToJsonElement(text)
         } catch (failure: IllegalArgumentException) {
@@ -56,6 +60,7 @@ internal object AppListDecoder {
 
         val entries = LinkedHashMap<String, AppListEntry>()
         var unsupported = 0
+        var otherProduct = 0
         var emptyPackages = 0
         var duplicates = 0
         var invalid = 0
@@ -65,8 +70,12 @@ internal object AppListDecoder {
                 invalid++
                 continue
             }
-            if (!item.supports(deviceModel)) {
+            if (!item.listsOrUnrestricted("devModels", deviceModel, ignoreCase = true)) {
                 unsupported++
+                continue
+            }
+            if (!item.listsOrUnrestricted("proIds", grantType, ignoreCase = false)) {
+                otherProduct++
                 continue
             }
             val packageName = item.string("packageName") ?: item.string("package_name")
@@ -87,13 +96,14 @@ internal object AppListDecoder {
         if (entries.isEmpty()) {
             throw RpcException(
                 ErrorCode.PROTOCOL,
-                "OEM 应用列表中没有可用条目（不支持本机型 $unsupported，空包名 $emptyPackages，重复 $duplicates，" +
+                "OEM 应用列表中没有可用条目（不支持本机型 $unsupported，其他产品线 $otherProduct，空包名 $emptyPackages，重复 $duplicates，" +
                     "包名无效 $invalid）",
             )
         }
         return AppListDecodeResult(
             entries = entries.values.toList(),
             unsupported = unsupported,
+            otherProduct = otherProduct,
             emptyPackages = emptyPackages,
             duplicates = duplicates,
             invalid = invalid,
@@ -114,10 +124,11 @@ internal object AppListDecoder {
         else -> null
     }
 
-    private fun JsonObject.supports(deviceModel: String): Boolean {
-        val models = (this["devModels"] as? JsonArray).orEmpty()
-        return models.isEmpty() ||
-            models.any { (it as? JsonPrimitive)?.content.equals(deviceModel, ignoreCase = true) }
+    /** True when the [field] array is empty or missing, or names [value]. */
+    private fun JsonObject.listsOrUnrestricted(field: String, value: String, ignoreCase: Boolean): Boolean {
+        val values = (this[field] as? JsonArray).orEmpty()
+        return values.isEmpty() ||
+            values.any { (it as? JsonPrimitive)?.content.equals(value, ignoreCase = ignoreCase) }
     }
 
     /** One element to a row; a missing field takes its default. */

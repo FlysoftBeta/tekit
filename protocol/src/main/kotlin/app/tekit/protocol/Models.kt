@@ -106,11 +106,13 @@ data class DisplayDensityParams(val density: Int)
 @Serializable
 data class DisplayTrial(val previousDensity: Int)
 
+/** [grantType] is the device's product line, matched against an app-list element's `proIds`. */
 @Serializable
 data class IflyLoginState(
     val userId: String = "",
     val schoolId: String = "",
     val classId: String = "",
+    val grantType: String = "",
 ) {
     val loggedIn: Boolean get() = userId.isNotEmpty() && userId != "0"
 }

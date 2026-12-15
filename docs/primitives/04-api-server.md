@@ -112,6 +112,7 @@ fun newSalt(): String {
 | `userInfo.id` | 用户 id；缺失、空、`"0"` 都算未登录 |
 | `userInfo.classInfo[0].schoolId` | 学校 id；缺失即未登录 |
 | `userInfo.classInfo[0].id` | 班级 id；缺失即未登录 |
+| `userInfo.grantType` | 本机产品线（如 `p_qzk5`）；用于按应用列表条目的 `proIds` 过滤，不影响登录判定 |
 
 不是 JSON、或结构不符，是与“未登录”不同的错误——报 `PROTOCOL`，不要吞成未登录。
 
@@ -122,10 +123,11 @@ fun parseLogin(json: String): IflyLoginState = try {
     val userId = user?.get("id").text()
     val schoolId = classInfo?.get("schoolId").text()
     val classId = classInfo?.get("id").text()
+    val grantType = user?.get("grantType").text().orEmpty()
     if (userId.isNullOrBlank() || userId == "0" || schoolId.isNullOrBlank() || classId.isNullOrBlank()) {
         IflyLoginState()
     } else {
-        IflyLoginState(userId = userId, schoolId = schoolId, classId = classId)
+        IflyLoginState(userId = userId, schoolId = schoolId, classId = classId, grantType = grantType)
     }
 } catch (failure: IllegalArgumentException) {
     throw RpcException(ErrorCode.PROTOCOL, "login file unreadable", failure)
@@ -215,8 +217,10 @@ OEM 响应的 JSON 形状用宽松解码（`list`/`dataList`、扁平或 `data` 
 原值写入：缺失取默认值（文本为空、数值为 0），不做范围或格式校验；`md5`/`signature` 为空时目录列写
 NULL。条目只在无法成为目录行时跳过：不是对象、没有包名、包名不是 Android 包名、或同包名已有前一条。
 
-条目的 `devModels` 是它支持的 `Build.MODEL` 数组。App 先按本机 `Build.MODEL` 过滤（忽略大小写，整名
-匹配），再去重；`devModels` 缺失或为空表示不限机型。
+条目按两个数组选本机适用的条目，再去重；数组缺失或为空表示不限：
+
+- `devModels`：支持的 `Build.MODEL`，与本机 `Build.MODEL` 整名匹配，忽略大小写；
+- `proIds`：支持的产品线，与登录态 `userInfo.grantType` 整值匹配，区分大小写。
 
 上传到 `tekit-daemon` 的 `AppListPayload` 由 daemon 再验一遍：压缩 4 MiB / 解压 16 MiB 上界、
 `WireJson` 严格解码（未知字段拒绝）、包名合法且不重复、`keepPackages` 去空去重。任何违规

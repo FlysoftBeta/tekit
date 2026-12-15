@@ -70,7 +70,7 @@ internal class IflyLogin(private val providers: ProviderClient) {
 /**
  * Normalises the login file into [IflyLoginState].
  *
- * The school and the class are in `userInfo.classInfo[0]`. A missing, blank or `"0"` user id and a
+ * The school and the class are in `userInfo.classInfo[0]`; the product line is `userInfo.grantType`. A missing, blank or `"0"` user id and a
  * missing school or class id all yield the empty "not logged in" state, because an MDM request is
  * scoped by all three. Anything that is not the expected JSON structure is PROTOCOL, so a malformed
  * file is not reported as logged out.
@@ -90,10 +90,11 @@ internal fun parseLoginState(payload: String): IflyLoginState {
     val userId = identifier(userInfo?.get("id"), "userInfo.id")
     val schoolId = identifier(classInfo?.get("schoolId"), "userInfo.classInfo[0].schoolId")
     val classId = identifier(classInfo?.get("id"), "userInfo.classInfo[0].id")
+    val grantType = identifier(userInfo?.get("grantType"), "userInfo.grantType")
     if (userId.isEmpty() || userId == "0" || schoolId.isEmpty() || classId.isEmpty()) {
         return IflyLoginState()
     }
-    return IflyLoginState(userId = userId, schoolId = schoolId, classId = classId)
+    return IflyLoginState(userId = userId, schoolId = schoolId, classId = classId, grantType = grantType)
 }
 
 private val LOGIN_JSON = Json {

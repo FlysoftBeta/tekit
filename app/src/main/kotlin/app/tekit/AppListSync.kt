@@ -72,11 +72,11 @@ internal class AppListSync(
             }
             val request = api.applicationList(login)
             val text = client.fetch(request)
-            val decoded = AppListDecoder.decode(text, Build.MODEL)
+            val decoded = AppListDecoder.decode(text, Build.MODEL, login.grantType)
             Log.i(
                 TAG,
                 "OEM list: ${decoded.entries.size} entries, ${decoded.dropped} dropped " +
-                    "(unsupported ${decoded.unsupported}, empty ${decoded.emptyPackages}, " +
+                    "(unsupported ${decoded.unsupported}, other product ${decoded.otherProduct}, empty ${decoded.emptyPackages}, " +
                     "duplicate ${decoded.duplicates}, invalid ${decoded.invalid})",
             )
             val payload = appListPayload(runtime.state, decoded.entries)
