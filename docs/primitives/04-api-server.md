@@ -211,15 +211,15 @@ fun gunzipBounded(compressed: ByteArray): String {
 }
 ```
 
-OEM 响应的 JSON 形状是外部输入，用宽松解码（`list`/`dataList`、扁平或 `data` 下、字段别名都不
-同），但归一化后的每一行都必须是严格类型：包名合法、`versionCode > 0`、`size >= 0`、rating 是
-有限 Float、md5/signature 是 32 位小写 hex。坏条目计数后丢弃；可用条目超过 1024 截断。
+OEM 响应的 JSON 形状用宽松解码（`list`/`dataList`、扁平或 `data` 下、字段别名都认）。条目字段按 OEM
+原值写入：缺失取默认值（文本为空、数值为 0），不做范围或格式校验；`md5`/`signature` 为空时目录列写
+NULL。条目只在无法成为目录行时跳过：不是对象、没有包名、包名不是 Android 包名、或同包名已有前一条。
 
 条目的 `devModels` 是它支持的 `Build.MODEL` 数组。App 先按本机 `Build.MODEL` 过滤（忽略大小写，整名
-匹配），再校验和去重；`devModels` 缺失或为空表示不限机型。
+匹配），再去重；`devModels` 缺失或为空表示不限机型。
 
 上传到 `tekit-daemon` 的 `AppListPayload` 由 daemon 再验一遍：压缩 4 MiB / 解压 16 MiB 上界、
-`WireJson` 严格解码（未知字段拒绝）、条数 ≤ 1024、包名不重复、`keepPackages` 去空去重。任何违规
+`WireJson` 严格解码（未知字段拒绝）、包名合法且不重复、`keepPackages` 去空去重。任何违规
 整包拒绝，`BAD_REQUEST`，不读不写目录。
 
 ## 4.6 调用约定

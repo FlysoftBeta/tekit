@@ -77,8 +77,7 @@ internal class AppListSync(
                 TAG,
                 "OEM list: ${decoded.entries.size} entries, ${decoded.dropped} dropped " +
                     "(unsupported ${decoded.unsupported}, empty ${decoded.emptyPackages}, " +
-                    "duplicate ${decoded.duplicates}, invalid ${decoded.invalid}, " +
-                    "truncated ${decoded.truncated})",
+                    "duplicate ${decoded.duplicates}, invalid ${decoded.invalid})",
             )
             val payload = appListPayload(runtime.state, decoded.entries)
             try {

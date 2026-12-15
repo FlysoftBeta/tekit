@@ -86,15 +86,14 @@ class AppListDecoderTest {
     }
 
     @Test
-    fun emptyAndDuplicatePackagesAndInvalidEntriesAreCountedAndDropped() {
+    fun onlyElementsWithoutAUsablePackageAreDropped() {
         val text = """
             {"list":[
               $VALID_ONE,
               {"packageName":""},
               {"name":"no package"},
               $VALID_ONE,
-              {"packageName":"com.example.badVersion","versionCode":0,"md5":"$MD5","signature":"$SIGNATURE"},
-              {"packageName":"com.example.badMd5","versionCode":1,"md5":"zz","signature":"$SIGNATURE"},
+              {"packageName":"com.example/bad"},
               42
             ]}
         """.trimIndent()
@@ -104,15 +103,15 @@ class AppListDecoderTest {
         assertEquals(listOf("com.example.one"), decoded.entries.map { it.packageName })
         assertEquals(2, decoded.emptyPackages)
         assertEquals(1, decoded.duplicates)
-        assertEquals(3, decoded.invalid)
-        assertEquals(6, decoded.dropped)
+        assertEquals(2, decoded.invalid)
+        assertEquals(5, decoded.dropped)
     }
 
     @Test
-    fun missingOptionalFieldsUseTheirDefaults() {
+    fun missingFieldsUseTheirDefaults() {
         val text = """
             {"list":[
-              {"packageName":"com.example.min","versionCode":1,"md5":"$MD5","signature":"$SIGNATURE"}
+              {"packageName":"com.example.min"}
             ]}
         """.trimIndent()
 
@@ -122,10 +121,31 @@ class AppListDecoderTest {
         assertEquals("com.example.min", entry.name)
         assertEquals("", entry.iconUrl)
         assertEquals("", entry.downloadUrl)
+        assertEquals("", entry.signature)
+        assertEquals("", entry.md5)
+        assertEquals(0, entry.versionCode)
         assertEquals("", entry.versionName)
         assertEquals(0L, entry.size)
         assertEquals(0.0, entry.rating, 0.0)
         assertEquals(0, entry.source)
+    }
+
+    @Test
+    fun fieldsAreCopiedWithoutRangeOrFormatChecks() {
+        val text = """
+            {"list":[
+              {"packageName":"com.kingsoft.moffice_pro","type":1,"maxVersion":"399","md5":"zz",
+               "apkSign":"552EBAE6","size":-1,"versionCode":-3}
+            ]}
+        """.trimIndent()
+
+        val entry = AppListDecoder.decode(text, MODEL).entries.single()
+
+        assertEquals("zz", entry.md5)
+        assertEquals("552ebae6", entry.signature)
+        assertEquals(-1L, entry.size)
+        assertEquals(-3, entry.versionCode)
+        assertEquals(1, entry.source)
     }
 
     @Test
@@ -138,34 +158,12 @@ class AppListDecoderTest {
     }
 
     @Test
-    fun theListIsCappedAtTheDaemonLimit() {
-        val text = buildString {
-            append("""{"list":[""")
-            for (index in 0 until 1030) {
-                if (index > 0) append(',')
-                append(
-                    """{"packageName":"com.example.app$index","versionCode":1,""" +
-                        """"md5":"$MD5","signature":"$SIGNATURE"}""",
-                )
-            }
-            append("]}")
-        }
-
-        val decoded = AppListDecoder.decode(text, MODEL)
-
-        assertEquals(AppListDecoder.MAX_ENTRIES, decoded.entries.size)
-        assertEquals(6, decoded.truncated)
-        assertEquals("com.example.app0", decoded.entries.first().packageName)
-        assertEquals("com.example.app1023", decoded.entries.last().packageName)
-    }
-
-    @Test
     fun aResponseWithoutAListIsAProtocolError() {
         val noList = assertThrows(RpcException::class.java) {
             AppListDecoder.decode("""{"code":0,"message":"ok"}""", MODEL)
         }
         val allInvalid = assertThrows(RpcException::class.java) {
-            AppListDecoder.decode("""{"list":[{"packageName":"com.example.bad"}]}""", MODEL)
+            AppListDecoder.decode("""{"list":[{"packageName":""}]}""", MODEL)
         }
 
         assertEquals(ErrorCode.PROTOCOL, noList.code)

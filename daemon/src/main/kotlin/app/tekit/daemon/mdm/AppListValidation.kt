@@ -1,35 +1,27 @@
 package app.tekit.daemon.mdm
 
-import app.tekit.protocol.AppListEntry
 import app.tekit.protocol.AppListPayload
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 
 /**
- * Strict bounds of one application-list upload. The upload is untrusted input from another process:
- * every listed package, version and digest is checked here before the plan or the catalogue sees it,
- * and any violation rejects the whole request with [ErrorCode.BAD_REQUEST].
+ * Checks of one application-list upload. The upload comes from another process, so the package
+ * names that key the catalogue rows are checked here before the plan or the catalogue sees them,
+ * and any violation rejects the whole request with [ErrorCode.BAD_REQUEST]. Every other field is the
+ * OEM value as the App read it and is written unchanged.
  *
  * [keepPackages] is normalised: blank entries are dropped and duplicates removed. The self package
  * is not special here because the planner never plans a deletion of tekit itself.
  */
 internal object AppListValidation {
-    const val MAX_ENTRIES = 1024
     const val MAX_PACKAGE_NAME_LENGTH = 255
 
     private val PACKAGE_NAME = Regex("[A-Za-z0-9._]{1,$MAX_PACKAGE_NAME_LENGTH}")
-    private val HEX_32 = Regex("[0-9a-f]{32}")
 
     fun validate(payload: AppListPayload): AppListPayload {
-        if (payload.dataList.size > MAX_ENTRIES) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "the app list has ${payload.dataList.size} entries, the limit is $MAX_ENTRIES",
-            )
-        }
         val seen = HashSet<String>(payload.dataList.size)
         payload.dataList.forEachIndexed { index, entry ->
-            validateEntry(index, entry)
+            validatePackageName(entry.packageName, "app list entry $index")
             if (!seen.add(entry.packageName)) {
                 throw RpcException(
                     ErrorCode.BAD_REQUEST,
@@ -38,40 +30,6 @@ internal object AppListValidation {
             }
         }
         return payload.copy(keepPackages = normalizePackages(payload.keepPackages, "keepPackages"))
-    }
-
-    private fun validateEntry(index: Int, entry: AppListEntry) {
-        validatePackageName(entry.packageName, "app list entry $index")
-        if (entry.versionCode <= 0) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "app list entry $index (${entry.packageName}) has version code ${entry.versionCode}",
-            )
-        }
-        if (entry.size < 0) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "app list entry $index (${entry.packageName}) has size ${entry.size}",
-            )
-        }
-        if (!entry.rating.isFinite() || !entry.rating.toFloat().isFinite()) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "app list entry $index (${entry.packageName}) has a rating that is not a finite Float",
-            )
-        }
-        if (!entry.md5.matches(HEX_32)) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "app list entry $index (${entry.packageName}) has an invalid md5 ${entry.md5}",
-            )
-        }
-        if (!entry.signature.matches(HEX_32)) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "app list entry $index (${entry.packageName}) has an invalid signature ${entry.signature}",
-            )
-        }
     }
 
     private fun normalizePackages(packages: List<String>, what: String): List<String> {

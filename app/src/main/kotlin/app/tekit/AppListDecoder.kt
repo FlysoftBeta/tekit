@@ -17,36 +17,25 @@ internal data class AppListDecodeResult(
     val emptyPackages: Int = 0,
     val duplicates: Int = 0,
     val invalid: Int = 0,
-    val truncated: Int = 0,
 ) {
-    val dropped: Int get() = unsupported + emptyPackages + duplicates + invalid + truncated
+    val dropped: Int get() = unsupported + emptyPackages + duplicates + invalid
 }
 
 /**
- * Normalises the OEM application-list answer into the strict [AppListEntry] rows the daemon accepts.
+ * Maps the OEM application-list answer onto [AppListEntry] rows.
  *
- * The OEM payload is external input: the JSON shape is read leniently (`list`/`dataList`, flat or
- * under `data`), field aliases of several SDK versions are accepted, and one malformed element does
- * not fail the whole response. The boundary is still strict in the other direction: every returned
- * entry has a valid package name, a positive version code, a non-negative size, a finite rating and
- * the 32 character lowercase md5/signature the daemon validates. Entries that cannot satisfy that
- * are counted and dropped.
+ * The JSON shape is read leniently (`list`/`dataList`, flat or under `data`) and field aliases of
+ * several SDK versions are accepted. The only element filter is `devModels`: it lists the
+ * `Build.MODEL` values an element is for, and an element without any model is for every device.
+ * It runs before the duplicate check, so one package may have an element per model.
  *
- * `devModels` lists the `Build.MODEL` values an element is for. An element for other models is
- * dropped before the validation and the duplicate check, so one package may have an element per
- * model. An element without any model is for every device.
- *
- * More than [MAX_ENTRIES] usable entries are truncated.
+ * Every other field is copied as the OEM sends it; a missing field takes its default (empty text,
+ * 0). An element is skipped only when it cannot make a catalogue row at all: it is not an object,
+ * it has no package name, its package name is not an Android package name, or an earlier element
+ * already has the package.
  */
 internal object AppListDecoder {
-    const val MAX_ENTRIES = 1024
-
-    private const val MAX_PACKAGE_NAME_LENGTH = 255
-    private const val MAX_NAME_LENGTH = 512
-    private const val MAX_URL_LENGTH = 4096
-    private const val MAX_VERSION_NAME_LENGTH = 256
-    private val PACKAGE_NAME = Regex("[A-Za-z0-9._]{1,$MAX_PACKAGE_NAME_LENGTH}")
-    private val HEX_32 = Regex("[0-9a-f]{32}")
+    private val PACKAGE_NAME = Regex("[A-Za-z0-9._]{1,255}")
     private val LENIENT = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -70,7 +59,6 @@ internal object AppListDecoder {
         var emptyPackages = 0
         var duplicates = 0
         var invalid = 0
-        var truncated = 0
         for (element in list) {
             val item = element as? JsonObject
             if (item == null) {
@@ -86,26 +74,21 @@ internal object AppListDecoder {
                 emptyPackages++
                 continue
             }
-            val entry = item.toEntry(packageName)
-            if (entry == null) {
+            if (!packageName.matches(PACKAGE_NAME)) {
                 invalid++
                 continue
             }
-            if (entries.containsKey(entry.packageName)) {
+            if (entries.containsKey(packageName)) {
                 duplicates++
                 continue
             }
-            if (entries.size >= MAX_ENTRIES) {
-                truncated++
-                continue
-            }
-            entries[entry.packageName] = entry
+            entries[packageName] = item.toEntry(packageName)
         }
         if (entries.isEmpty()) {
             throw RpcException(
                 ErrorCode.PROTOCOL,
                 "OEM 应用列表中没有可用条目（不支持本机型 $unsupported，空包名 $emptyPackages，重复 $duplicates，" +
-                    "无效 $invalid，超出上限 $truncated）",
+                    "包名无效 $invalid）",
             )
         }
         return AppListDecodeResult(
@@ -114,7 +97,6 @@ internal object AppListDecoder {
             emptyPackages = emptyPackages,
             duplicates = duplicates,
             invalid = invalid,
-            truncated = truncated,
         )
     }
 
@@ -138,38 +120,21 @@ internal object AppListDecoder {
             models.any { (it as? JsonPrimitive)?.content.equals(deviceModel, ignoreCase = true) }
     }
 
-    /** One element to a strict row, or null when a required fact is missing or out of bounds. */
-    private fun JsonObject.toEntry(packageName: String): AppListEntry? {
-        if (!packageName.matches(PACKAGE_NAME)) return null
-        val versionCode = int("versionCode") ?: int("maxVersion") ?: return null
-        if (versionCode <= 0) return null
-        val md5 = string("md5")?.lowercase() ?: return null
-        if (!md5.matches(HEX_32)) return null
-        val signature = string("signature") ?: string("appSignature") ?: string("apkSign") ?: return null
-        if (!signature.lowercase().matches(HEX_32)) return null
-        val size = long("size") ?: 0L
-        if (size < 0) return null
-        val name = string("name") ?: string("appName") ?: packageName
-        if (name.length > MAX_NAME_LENGTH) return null
-        val iconUrl = string("iconUrl") ?: string("icon") ?: ""
-        if (iconUrl.length > MAX_URL_LENGTH) return null
-        val downloadUrl = string("downloadUrl") ?: string("appUrl") ?: ""
-        if (downloadUrl.length > MAX_URL_LENGTH) return null
-        val versionName = string("versionName") ?: ""
-        if (versionName.length > MAX_VERSION_NAME_LENGTH) return null
+    /** One element to a row; a missing field takes its default. */
+    private fun JsonObject.toEntry(packageName: String): AppListEntry {
         val rating = number("rating") ?: number("score") ?: 0.0
         return AppListEntry(
             appId = exactLong("appId") ?: exactLong("appVersionId") ?: 0L,
-            name = name,
-            iconUrl = iconUrl,
+            name = string("name") ?: string("appName") ?: packageName,
+            iconUrl = string("iconUrl") ?: string("icon") ?: "",
             packageName = packageName,
-            downloadUrl = downloadUrl,
-            signature = signature.lowercase(),
-            md5 = md5,
-            size = size,
-            versionCode = versionCode,
-            versionName = versionName,
-            // A non-finite or Float-overflowing score would reject the whole upload at the daemon.
+            downloadUrl = string("downloadUrl") ?: string("appUrl") ?: "",
+            signature = (string("signature") ?: string("appSignature") ?: string("apkSign") ?: "").lowercase(),
+            md5 = (string("md5") ?: "").lowercase(),
+            size = long("size") ?: 0L,
+            versionCode = int("versionCode") ?: int("maxVersion") ?: 0,
+            versionName = string("versionName") ?: "",
+            // A non-finite or Float-overflowing score cannot be stored as the REAL rating column.
             rating = if (rating.isFinite() && rating.toFloat().isFinite()) rating else 0.0,
             source = int("source") ?: int("type") ?: 0,
         )

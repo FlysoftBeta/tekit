@@ -158,8 +158,8 @@ internal class MdmCatalog(private val providers: ProviderClient) {
         put(KEY_VERSION_CODE, versionCode)
         put(KEY_VERSION_NAME, versionName)
         putNull(KEY_IS_LIMIT_VERSION)
-        put(KEY_APP_SIGNATURE, signature)
-        put(KEY_MD5, md5)
+        put(KEY_APP_SIGNATURE, signature.takeIf { it.isNotBlank() })
+        put(KEY_MD5, md5.takeIf { it.isNotBlank() })
         put(KEY_RATING, rating)
     }
 

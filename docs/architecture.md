@@ -451,8 +451,8 @@ passthrough with a short timeout; a failed retry reports the original 403 and th
 The decoder keeps only the elements whose `devModels` contains this device's `Build.MODEL`; an element
 without any model is for every device. A package left out this way is absent from the upload, so an
 existing catalogue row of it is a deletion candidate like any other absent package.
-Both paths bound the compressed/decompressed response (4 MiB / 16 MiB), normalise up to 1024 entries
-and upload one gzip payload as `mdm.appListPlan`, then re-upload the same list for
+Every other field is copied as the OEM sends it. Both paths bound the compressed/decompressed response
+(4 MiB / 16 MiB) and upload one gzip payload as `mdm.appListPlan`, then re-upload the same list for
 `mdm.appListApply`. Plan is read-only and computed against the current catalogue; apply recomputes it
 and executes only the selected `(package, change)` keys, always re-asserting the self row.
 

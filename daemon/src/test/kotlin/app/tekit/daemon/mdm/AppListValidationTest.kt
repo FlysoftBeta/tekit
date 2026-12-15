@@ -66,29 +66,13 @@ class AppListValidationTest {
     }
 
     @Test
-    fun rejectsANonPositiveVersionCode() {
-        assertEquals(ErrorCode.BAD_REQUEST, failureOf(entry(versionCode = 0)).code)
-        assertEquals(ErrorCode.BAD_REQUEST, failureOf(entry(versionCode = -1)).code)
-    }
+    fun acceptsTheOemValuesUnchecked() {
+        val entries = listOf(
+            entry("com.example.one", versionCode = 0, md5 = "", signature = ""),
+            entry("com.example.two", versionCode = -1, md5 = "zz", signature = "ABC", size = -1L),
+        )
 
-    @Test
-    fun rejectsAUppercaseOrShortDigest() {
-        assertEquals(ErrorCode.BAD_REQUEST, failureOf(entry(md5 = "0123456789ABCDEF0123456789abcdef")).code)
-        assertEquals(ErrorCode.BAD_REQUEST, failureOf(entry(md5 = "abc")).code)
-        assertEquals(ErrorCode.BAD_REQUEST, failureOf(entry(signature = "0123456789ABCDEF0123456789ABCDEF")).code)
-        assertEquals(ErrorCode.BAD_REQUEST, failureOf(entry(signature = "abc")).code)
-    }
-
-    @Test
-    fun rejectsANonFiniteRating() {
-        assertEquals(ErrorCode.BAD_REQUEST, failureOf(entry(rating = Double.NaN)).code)
-        assertEquals(ErrorCode.BAD_REQUEST, failureOf(entry(rating = Double.POSITIVE_INFINITY)).code)
-        assertEquals(ErrorCode.BAD_REQUEST, failureOf(entry(rating = Double.MAX_VALUE)).code)
-    }
-
-    @Test
-    fun rejectsANegativeSize() {
-        assertEquals(ErrorCode.BAD_REQUEST, failureOf(entry(size = -1L)).code)
+        AppListValidation.validate(payload(*entries.toTypedArray()))
     }
 
     @Test
@@ -96,20 +80,6 @@ class AppListValidationTest {
         val keep = AppListPayload(emptyList(), listOf("com/example"))
 
         assertEquals(ErrorCode.BAD_REQUEST, failureOf(keep).code)
-    }
-
-    @Test
-    fun rejectsMoreThanTheEntryLimit() {
-        val entries = (1..AppListValidation.MAX_ENTRIES + 1).map { entry("com.example.$it") }
-
-        assertEquals(ErrorCode.BAD_REQUEST, failureOf(*entries.toTypedArray()).code)
-    }
-
-    @Test
-    fun acceptsTheEntryLimit() {
-        val entries = (1..AppListValidation.MAX_ENTRIES).map { entry("com.example.$it") }
-
-        AppListValidation.validate(payload(*entries.toTypedArray()))
     }
 
     private fun failureOf(vararg entries: AppListEntry): RpcException = failureOf(payload(*entries))
