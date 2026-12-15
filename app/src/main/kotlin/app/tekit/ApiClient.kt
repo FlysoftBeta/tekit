@@ -5,8 +5,6 @@ import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -87,18 +85,16 @@ internal class ApiClient(
     }
 
     /**
-     * Streams [url] into [targetFile] and returns the number of bytes written.
+     * Opens [url] and hands its body to [consume], which reads it and returns the result.
      *
-     * The size and the MD5 are computed while reading: more than [maxBytes] (and never more than
-     * [MAX_APK_BYTES]) bytes and a hash that differs from [expectedMd5] both fail the download.
-     * [targetFile] is left to the caller, which created it and deletes it after the install.
+     * A declared length above [maxBytes] (and never more than [MAX_APK_BYTES]) is refused before
+     * the body is read; [consume] bounds what it reads itself. A read failure is an `IO_ERROR`.
      */
-    fun download(
+    fun <T> download(
         url: String,
-        targetFile: File,
         maxBytes: Long,
-        expectedMd5: String,
-    ): Long {
+        consume: (InputStream) -> T,
+    ): T {
         if (maxBytes <= 0) {
             throw RpcException(ErrorCode.INTERNAL, "下载上限必须为正数：$maxBytes")
         }
@@ -114,22 +110,11 @@ internal class ApiClient(
                     "下载内容声明长度 $declared 超过 $limit 字节",
                 )
             }
-            val size = try {
-                bodyInput(connection).use { input ->
-                    FileOutputStream(targetFile).use { output ->
-                        val (size, md5) = copyAndDigest(input, output, limit)
-                        requireDownloadedMd5(md5, expectedMd5)
-                        size
-                    }
-                }
+            return try {
+                bodyInput(connection).use(consume)
             } catch (failure: IOException) {
-                throw RpcException(
-                    ErrorCode.IO_ERROR,
-                    "下载 ${targetFile.name} 失败：${failure.describe()}",
-                    failure,
-                )
+                throw RpcException(ErrorCode.IO_ERROR, "下载失败：${failure.describe()}", failure)
             }
-            return size
         } finally {
             connection.disconnect()
         }

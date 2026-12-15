@@ -4,18 +4,29 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Resources
+import android.graphics.BitmapFactory
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.util.DisplayMetrics
 import app.tekit.protocol.describe
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileNotFoundException
+import java.io.FilterInputStream
 import java.io.IOException
-import java.util.UUID
+import java.io.InputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipException
 import java.util.zip.ZipFile
+import org.json.JSONException
+import org.json.JSONObject
 
 /** A package file that cannot be installed; the message is shown to the user as it is. */
 class InstallPackageException(message: String, cause: Throwable? = null) : IOException(message, cause)
@@ -24,51 +35,31 @@ class InstallPackageException(message: String, cause: Throwable? = null) : IOExc
  * One package ready to install: the base APK, all splits of the bundle and the OBB files. Which
  * splits are installed is a set of their names; [plan] holds the choices and the default.
  *
- * The APKs are private copies, so what was inspected is what gets installed. The owner calls
- * [delete] once the install ended or was declined.
+ * The APKs stay in the opened package: each [StreamedFile] reads its bytes again at install time and
+ * carries the MD5 they had when they were inspected, which the daemon checks before it commits, so
+ * what was inspected is what gets installed. The owner calls [close] once the install ended or was
+ * declined.
  */
 internal class PreparedInstall(
     val base: LocalApk,
     val plan: SplitPlan,
-    private val splitFiles: Map<String, File>,
+    private val baseFile: StreamedFile,
+    private val splitFiles: Map<String, StreamedFile>,
     private val expansions: Expansions?,
-    private val directory: File,
+    private val icon: (PackageManager) -> Drawable,
+    private val source: ParcelFileDescriptor?,
 ) {
     /** The size of each split by name. */
-    val splitSizes: Map<String, Long> = splitFiles.mapValues { it.value.length() }
+    val splitSizes: Map<String, Long> = splitFiles.mapValues { it.value.size }
 
     /** The APKs of an install with the [selected] splits in session order, base first. */
-    fun apks(selected: Set<String>): List<File> = listOf(base.file) + splitsOf(selected)
-
-    private fun splitsOf(selected: Set<String>): List<File> =
-        plan.splits.filter { it.name in selected }.map { splitFiles.getValue(it.name) }
+    fun files(selected: Set<String>): List<StreamedFile> =
+        listOf(baseFile) + plan.splits.filter { it.name in selected }.map { splitFiles.getValue(it.name) }
 
     val expansionSize: Long get() = expansions?.size ?: 0L
 
-    /**
-     * The launcher icon, or the system's default one. The default splits take part because a
-     * density split can hold the bitmaps.
-     */
-    fun loadIcon(packageManager: PackageManager): Drawable {
-        val info = packageManager.getPackageArchiveInfo(base.file.path, 0)?.applicationInfo
-            ?: return packageManager.defaultActivityIcon
-        info.sourceDir = base.file.path
-        info.publicSourceDir = base.file.path
-        val splits = splitsOf(plan.defaults)
-        if (splits.isNotEmpty()) {
-            val paths = splits.map { it.path }.toTypedArray()
-            info.splitSourceDirs = paths
-            info.splitPublicSourceDirs = paths
-        }
-        // PackageManager caches icons by package name, so loadIcon could return the installed one.
-        return try {
-            packageManager.getResourcesForApplication(info).getDrawable(info.icon, null)
-        } catch (failure: PackageManager.NameNotFoundException) {
-            null
-        } catch (failure: Resources.NotFoundException) {
-            null
-        } ?: packageManager.defaultActivityIcon
-    }
+    /** The launcher icon, or the system's default one. */
+    fun loadIcon(packageManager: PackageManager): Drawable = icon(packageManager)
 
     /** Writes the OBB files to `Android/obb/<package>`; a package without any does nothing. */
     fun writeExpansions() {
@@ -77,8 +68,12 @@ internal class PreparedInstall(
         )
     }
 
-    fun delete() {
-        directory.deleteRecursively()
+    fun close() {
+        try {
+            source?.close()
+        } catch (failure: IOException) {
+            // The descriptor was only read; nothing is lost when it fails to close.
+        }
     }
 }
 
@@ -113,70 +108,113 @@ internal class Expansions(
  *
  * The format is recognised from the content, because a `content:` URI may have no file name. An APK
  * has its own manifest at the zip root; a bundle has APK entries.
+ *
+ * The package is read where it is: a `file:` URI by its path, any other URI through its descriptor
+ * as `/proc/self/fd/<n>`. Nothing is copied, so the source must allow random access; a source that
+ * only streams is refused.
  */
 internal object InstallPackages {
     private val EXTENSIONS = listOf(".apk", ".apks", ".apkm", ".xapk")
     private val ZIP_MAGIC = byteArrayOf(0x50, 0x4b, 0x03, 0x04)
-    private const val STALE_MS = 24 * 60 * 60 * 1000L
+    private const val ICON_ENTRY = "icon.png"
+    private const val MAX_METADATA_BYTES = 1024 * 1024
+    private const val MAX_ICON_BYTES = 4 * 1024 * 1024
+
+    /** The metadata files of the bundle formats and the key of the app's name in each. */
+    private val METADATA = listOf(
+        "manifest.json" to "name",
+        "info.json" to "app_name",
+        "meta.sai_v2.json" to "label",
+        "meta.sai_v1.json" to "label",
+    )
 
     class BundleEntries(val apks: List<String>, val expansions: List<String>, val expansionSize: Long)
 
     fun isPackageFile(name: String): Boolean = EXTENSIONS.any { name.endsWith(it, ignoreCase = true) }
 
-    /** Copies and unpacks [uri] into the install cache. Blocking I/O: call it off the main thread. */
+    /** Opens and inspects [uri] in place. Blocking I/O: call it off the main thread. */
     fun prepare(context: Context, uri: Uri): PreparedInstall {
-        val root = File(context.cacheDir, "install")
-        purge(root)
-        val directory = File(root, UUID.randomUUID().toString())
-        if (!directory.mkdirs()) throw IOException("无法创建安装缓存 $directory")
+        val shared = uri.path?.takeIf { uri.scheme == ContentResolver.SCHEME_FILE }?.let(::File)
+        if (shared != null) {
+            if (!(shared.isFile && shared.canRead())) {
+                throw InstallPackageException("无法读取 ${shared.path}，请检查文件和存储权限")
+            }
+            return prepare(context, shared, null)
+        }
+        val descriptor = openSeekable(context, uri)
         try {
-            return prepare(context, uri, directory)
+            return prepare(context, File("/proc/self/fd/${descriptor.fd}"), descriptor)
         } catch (failure: Throwable) {
-            directory.deleteRecursively()
+            descriptor.close()
             throw failure
         }
     }
 
-    private fun prepare(context: Context, uri: Uri, directory: File): PreparedInstall {
-        // A bundle on shared storage is read in place: its APKs are copied out before they are
-        // inspected, so a second full copy would only cost space.
-        val shared = uri.path?.takeIf { uri.scheme == ContentResolver.SCHEME_FILE }?.let(::File)
-        if (shared != null && !(shared.isFile && shared.canRead())) {
-            throw InstallPackageException("无法读取 ${shared.path}，请检查文件和存储权限")
-        }
-        val archive = shared ?: File(directory, "package").also { copy(context, uri, it) }
+    private fun prepare(context: Context, archive: File, source: ParcelFileDescriptor?): PreparedInstall {
         val entries = bundleEntries(archive)
         if (entries == null) {
-            val apk = File(directory, "base.apk")
-            if (shared != null) {
-                archive.copyTo(apk)
-            } else if (!archive.renameTo(apk)) {
-                throw IOException("无法写入 $apk")
+            val base = ManagedApps.inspectForInstall(context, archive)
+            val file = StreamedFile(base.size, base.md5) { FileInputStream(archive) }
+            return PreparedInstall(
+                base = base,
+                plan = SplitPlan.NONE,
+                baseFile = file,
+                splitFiles = emptyMap(),
+                expansions = null,
+                icon = { packageManager -> archiveIcon(packageManager, archive) },
+                source = source,
+            )
+        }
+        ZipFile(archive).use { zip ->
+            val apks = inspectApks(archive, zip, entries.apks)
+            val base = SplitSelection.base(apks.keys.toList())
+            val baseApk = apks.getValue(base)
+            val splits = (apks - base).entries.associate { (apk, read) ->
+                apk.manifest.split!! to StreamedFile(read.size, read.md5, zipEntry(archive, apk.entry))
             }
-            val base = ManagedApps.inspectForInstall(context, apk)
-            return PreparedInstall(base, SplitPlan.NONE, emptyMap(), null, directory)
+            val plan = SplitSelection.plan(
+                names = splits.keys.toList(),
+                device = deviceTraits(context),
+                installed = installedSplits(context, base.manifest.packageName),
+            )
+            val packageName = base.manifest.packageName
+            val label = bundleLabel(zip) ?: installedLabel(context, packageName) ?: packageName
+            val local = ManagedApps.validateForInstall(baseApk.toLocalApk(label))
+            val iconBytes = zip.getEntry(ICON_ENTRY)?.let { readEntry(zip, it, MAX_ICON_BYTES) }
+            return PreparedInstall(
+                base = local,
+                plan = plan,
+                baseFile = StreamedFile(baseApk.size, baseApk.md5, zipEntry(archive, base.entry)),
+                splitFiles = splits,
+                expansions = entries.expansions.takeIf { it.isNotEmpty() }?.let {
+                    Expansions(archive, it, entries.expansionSize)
+                },
+                icon = { packageManager -> bundleIcon(packageManager, iconBytes, packageName) },
+                source = source,
+            )
         }
-        val apks = extractApks(archive, entries.apks, directory)
-        val base = SplitSelection.base(apks.keys.toList())
-        val splits = (apks - base).entries.associate { (apk, file) -> apk.manifest.split!! to file }
-        val plan = SplitSelection.plan(
-            names = splits.keys.toList(),
-            device = deviceTraits(context),
-            installed = installedSplits(context, base.manifest.packageName),
-        )
-        val expansions = if (entries.expansions.isEmpty()) {
-            if (shared == null) archive.delete()
-            null
-        } else {
-            Expansions(archive, entries.expansions, entries.expansionSize)
+    }
+
+    /** Opens [uri] for reading; a descriptor without random access cannot be read in place. */
+    private fun openSeekable(context: Context, uri: Uri): ParcelFileDescriptor {
+        val descriptor = try {
+            context.contentResolver.openFileDescriptor(uri, "r")
+        } catch (failure: SecurityException) {
+            throw InstallPackageException("没有读取该文件的权限", failure)
+        } catch (failure: FileNotFoundException) {
+            throw InstallPackageException("无法打开 $uri", failure)
+        } ?: throw InstallPackageException("无法打开 $uri")
+        val seekable = descriptor.statSize >= 0 && try {
+            Os.lseek(descriptor.fileDescriptor, 0, OsConstants.SEEK_SET)
+            true
+        } catch (failure: ErrnoException) {
+            false
         }
-        return PreparedInstall(
-            base = ManagedApps.inspectForInstall(context, apks.getValue(base)),
-            plan = plan,
-            splitFiles = splits,
-            expansions = expansions,
-            directory = directory,
-        )
+        if (!seekable) {
+            descriptor.close()
+            throw InstallPackageException("这个来源只能顺序读取，请先把文件保存到本地存储再安装")
+        }
+        return descriptor
     }
 
     /** The bundle's contents, or null when [archive] is to be read as one APK. */
@@ -220,33 +258,125 @@ internal object InstallPackages {
         if (apks.none { isBundletoolSplit(it.entry) }) {
             apks
         } else {
-            apks.groupBy { it.manifest }.map { (_, same) -> same.minBy { it.entry.length } }
+            apks.groupBy { it.manifest.packageName to it.manifest.split }
+                .map { (_, same) -> same.minBy { it.entry.length } }
         }
 
     private fun isBundletoolSplit(name: String): Boolean =
         name.startsWith("splits/") || name.startsWith("asset-slices/")
 
-    private fun extractApks(
+    /** Reads every APK entry once, in place: its manifest, signer, MD5 and size. */
+    private fun inspectApks(
         archive: File,
+        zip: ZipFile,
         names: List<String>,
-        directory: File,
-    ): Map<BundleApk, File> {
-        val files = LinkedHashMap<BundleApk, File>()
-        ZipFile(archive).use { zip ->
-            names.forEachIndexed { index, name ->
-                val file = File(directory, "$index.apk")
-                zip.extract(zip.getEntry(name) ?: throw IOException("$name 已不在安装包中"), file)
-                val manifest = try {
-                    ApkManifest.read(file)
-                } catch (failure: IOException) {
-                    throw InstallPackageException("无法解析 $name：${failure.describe()}", failure)
+    ): Map<BundleApk, StreamedApk> {
+        val apks = LinkedHashMap<BundleApk, StreamedApk>()
+        names.forEach { name ->
+            val entry = zip.getEntry(name) ?: throw IOException("$name 已不在安装包中")
+            val read = try {
+                zip.getInputStream(entry).use { ApkStream.read(it) }
+            } catch (failure: IOException) {
+                throw InstallPackageException("无法解析 $name：${failure.describe()}", failure)
+            }
+            apks[BundleApk(name, read.manifest)] = read
+        }
+        val kept = firstVariants(apks.keys.toList()).toSet()
+        return apks.filterKeys { it in kept }
+    }
+
+    private fun zipEntry(archive: File, name: String): () -> InputStream = {
+        val zip = ZipFile(archive)
+        try {
+            val entry = zip.getEntry(name) ?: throw IOException("$name 已不在安装包中")
+            object : FilterInputStream(zip.getInputStream(entry)) {
+                override fun close() {
+                    try {
+                        super.close()
+                    } finally {
+                        zip.close()
+                    }
                 }
-                files[BundleApk(name, manifest)] = file
+            }
+        } catch (failure: Throwable) {
+            zip.close()
+            throw failure
+        }
+    }
+
+    private fun StreamedApk.toLocalApk(label: String): LocalApk {
+        val code = manifest.versionCode
+            ?: throw InstallPackageException("${manifest.packageName} 的清单没有 versionCode")
+        val versionCode = code.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        return LocalApk(
+            packageName = manifest.packageName,
+            versionCode = versionCode,
+            versionName = manifest.versionName ?: versionCode.toString(),
+            signature = signature
+                ?: throw InstallPackageException("${manifest.packageName} 没有签名证书"),
+            md5 = md5,
+            size = size,
+            label = label,
+        )
+    }
+
+    /** The app's name from the bundle's own metadata file, when it has one. */
+    private fun bundleLabel(zip: ZipFile): String? =
+        METADATA.firstNotNullOfOrNull { (name, key) ->
+            val entry = zip.getEntry(name) ?: return@firstNotNullOfOrNull null
+            try {
+                val text = String(readEntry(zip, entry, MAX_METADATA_BYTES), Charsets.UTF_8)
+                JSONObject(text).optString(key).takeIf { it.isNotBlank() }
+            } catch (failure: JSONException) {
+                null
+            } catch (failure: IOException) {
+                null
             }
         }
-        val kept = firstVariants(files.keys.toList()).toSet()
-        (files.keys - kept).forEach { files.remove(it)?.delete() }
-        return files
+
+    private fun installedLabel(context: Context, packageName: String): String? =
+        try {
+            val info = context.packageManager.getApplicationInfo(packageName, 0)
+            context.packageManager.getApplicationLabel(info).toString()
+        } catch (failure: PackageManager.NameNotFoundException) {
+            null
+        }
+
+    /**
+     * The bundle's `icon.png`, else the installed version's icon, else the system's default one. The
+     * base APK is never written out, so its own resources are not read.
+     */
+    private fun bundleIcon(packageManager: PackageManager, bytes: ByteArray?, packageName: String): Drawable {
+        val bitmap = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+        if (bitmap != null) return BitmapDrawable(Resources.getSystem(), bitmap)
+        return try {
+            packageManager.getApplicationIcon(packageName)
+        } catch (failure: PackageManager.NameNotFoundException) {
+            packageManager.defaultActivityIcon
+        }
+    }
+
+    /** The launcher icon of a plain APK at [apk], or the system's default one. */
+    private fun archiveIcon(packageManager: PackageManager, apk: File): Drawable {
+        val info = packageManager.getPackageArchiveInfo(apk.path, 0)?.applicationInfo
+            ?: return packageManager.defaultActivityIcon
+        info.sourceDir = apk.path
+        info.publicSourceDir = apk.path
+        // PackageManager caches icons by package name, so loadIcon could return the installed one.
+        return try {
+            packageManager.getResourcesForApplication(info).getDrawable(info.icon, null)
+        } catch (failure: PackageManager.NameNotFoundException) {
+            null
+        } catch (failure: Resources.NotFoundException) {
+            null
+        } ?: packageManager.defaultActivityIcon
+    }
+
+    private fun readEntry(zip: ZipFile, entry: ZipEntry, limit: Int): ByteArray {
+        if (entry.size > limit) throw IOException("${entry.name} is larger than $limit bytes")
+        val bytes = zip.getInputStream(entry).use { it.readBytes() }
+        if (bytes.size > limit) throw IOException("${entry.name} is larger than $limit bytes")
+        return bytes
     }
 
     private fun installedSplits(context: Context, packageName: String): Set<String> =
@@ -266,26 +396,11 @@ internal object InstallPackages {
         )
     }
 
-    private fun copy(context: Context, uri: Uri, target: File) {
-        val input = try {
-            context.contentResolver.openInputStream(uri)
-        } catch (failure: SecurityException) {
-            throw InstallPackageException("没有读取该文件的权限", failure)
-        } ?: throw InstallPackageException("无法打开 $uri")
-        input.use { source -> target.outputStream().use { source.copyTo(it) } }
-    }
-
     private fun isZip(file: File): Boolean =
         file.inputStream().use { input ->
             val magic = ByteArray(ZIP_MAGIC.size)
             input.read(magic) == magic.size && magic.contentEquals(ZIP_MAGIC)
         }
-
-    /** Removes what a killed process left behind; a package waiting for its user is younger. */
-    private fun purge(root: File) {
-        val oldest = System.currentTimeMillis() - STALE_MS
-        root.listFiles()?.filter { it.lastModified() < oldest }?.forEach { it.deleteRecursively() }
-    }
 }
 
 private fun ZipFile.extract(entry: ZipEntry, target: File) {

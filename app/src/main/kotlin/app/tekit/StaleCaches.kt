@@ -6,16 +6,17 @@ import java.io.File
 import kotlin.concurrent.thread
 
 /**
- * Removes package files a killed process left in the cache directories of both storages.
+ * Compatibility cleanup for the cache directories of both storages.
  *
- * Replacing `app.tekit` kills the process that started the install, so its own cleanup never runs.
- * Only entries older than this process are removed: an install this process starts meanwhile is
- * younger. Credential-encrypted storage is swept once it is unlocked.
+ * Builds that staged packages in these directories left them behind when replacing `app.tekit`
+ * killed the installing process. This build streams every package and writes none of them, so the
+ * sweep only removes such leftovers. Only entries older than this process are removed, and
+ * credential-encrypted storage is swept once it is unlocked.
  */
 internal object StaleCaches {
     private const val TAG = "StaleCaches"
 
-    /** The cache subdirectories that hold package files or install payloads. */
+    /** The cache subdirectories that staged package files or install payloads. */
     internal val DIRECTORIES = listOf("install", "self-update", "mdm-download", "applist")
 
     fun start(application: Context, deviceProtected: Context) {

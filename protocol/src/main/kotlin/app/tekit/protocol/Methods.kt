@@ -43,7 +43,10 @@ object Methods {
     /** Catalogue row delete plus the mdmservice refresh; never uninstalls a package. */
     val MdmRowDelete = Method("mdm.rowDelete", PackageParams.serializer(), Unit.serializer())
 
-    /** The APK files travel as `IDaemonService.callWithFiles` descriptors, base first. */
+    /**
+     * The APK files travel as `IDaemonService.callWithFiles` descriptors, base first; a descriptor
+     * may be a pipe.
+     */
     val MdmInstall = Method("mdm.install", MdmInstallParams.serializer(), MdmInstalled.serializer())
     val MdmUninstall = Method("mdm.uninstall", PackageParams.serializer(), Unit.serializer())
     val MdmReconcile = Method("mdm.reconcile", MdmReconcileParams.serializer(), MdmReconcileResult.serializer())
@@ -52,7 +55,7 @@ object Methods {
     val SystemdAppListPlan = Method("mdm.appListPlan", Unit.serializer(), AppListPlan.serializer())
     val SystemdAppListApply = Method("mdm.appListApply", AppListApply.serializer(), AppListSyncResult.serializer())
 
-    /** The APK travels as the `IDaemonService.callWithFile` descriptor. */
+    /** The APK travels as the `IDaemonService.callWithFile` descriptor, which may be a pipe. */
     val UpdateInstall = Method("update.install", UpdateInstallParams.serializer(), UpdateStatus.serializer())
 
     val Teardown = Method("teardown", TeardownParams.serializer(), TeardownResult.serializer())

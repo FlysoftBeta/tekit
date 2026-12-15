@@ -22,13 +22,9 @@ class UpdateRequestTest {
     }
 
     @Test
-    fun acceptsAZeroSizeAndAnEmptyVersionName() {
-        val request = UpdateRequest.validate(
-            params(size = 0L, versionName = ""),
-            fileCount = 1,
-        )
+    fun acceptsAnEmptyVersionName() {
+        val request = UpdateRequest.validate(params(versionName = ""), fileCount = 1)
 
-        assertEquals(0L, request.size)
         assertEquals("", request.versionName)
     }
 
@@ -69,8 +65,15 @@ class UpdateRequestTest {
     }
 
     @Test
-    fun rejectsANegativeSize() {
+    fun rejectsAnUppercaseOrShortMd5() {
+        assertEquals(ErrorCode.BAD_REQUEST, failureOf(params(md5 = MD5.uppercase())).code)
+        assertEquals(ErrorCode.BAD_REQUEST, failureOf(params(md5 = MD5.drop(1))).code)
+    }
+
+    @Test
+    fun rejectsANonPositiveSize() {
         assertEquals(ErrorCode.BAD_REQUEST, failureOf(params(size = -1L)).code)
+        assertEquals(ErrorCode.BAD_REQUEST, failureOf(params(size = 0L)).code)
     }
 
     @Test
@@ -89,7 +92,7 @@ class UpdateRequestTest {
     fun doesNotWriteAnythingForARejectedRequest() {
         val failure = failureOf(params(md5 = "zz"))
 
-        assertEquals("md5 zz is not a hex string", failure.message)
+        assertEquals("md5 zz is not 32 lowercase hex characters", failure.message)
     }
 
     private fun failureOf(

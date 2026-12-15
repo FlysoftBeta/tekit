@@ -489,7 +489,7 @@ internal class TekitUiState(
         systemBusy = systemBusy + packageName
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { SystemApps.install(context, runtime, app) }
+                withContext(Dispatchers.IO) { SystemApps.install(runtime, app) }
                 showMessage(context.getString(successRes, app.displayName()))
             } catch (failure: CancellationException) {
                 throw failure
@@ -639,8 +639,8 @@ internal class TekitUiState(
 
     /**
      * Installs the update package [file] (a whole `*.tar.zst` or its first volume). The selected
-     * file stays where it is: `SelfUpdate` extracts into the cache and asks for the following
-     * volumes through [volumeRequest] when the stream crosses a volume boundary.
+     * file stays where it is: `SelfUpdate` reads it in place and asks for the following volumes
+     * through [volumeRequest] when the stream crosses a volume boundary.
      */
     fun updatePackage(file: File) {
         if (busy) return

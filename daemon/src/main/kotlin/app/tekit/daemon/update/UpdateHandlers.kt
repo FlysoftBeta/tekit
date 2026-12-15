@@ -9,6 +9,7 @@ import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonServer
 import app.tekit.daemon.mdm.MdmCatalog
 import app.tekit.daemon.mdm.SelfRegistration
+import app.tekit.daemon.system.ExpectedFile
 import app.tekit.daemon.system.InstallMetadata
 import app.tekit.daemon.system.Installer
 import app.tekit.daemon.system.Packages
@@ -65,7 +66,8 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
         try {
             services.installer.installFromFds(
                 files,
-                InstallMetadata(Endpoints.APP_PACKAGE, request.versionCode, request.size),
+                listOf(ExpectedFile(request.size, request.md5)),
+                InstallMetadata(Endpoints.APP_PACKAGE, request.versionCode),
                 request.timeoutMs,
             )
         } catch (failure: RpcException) {
@@ -193,11 +195,14 @@ internal data class UpdateRequest(
                     "signature ${params.signature} is not a hex string",
                 )
             }
-            if (!params.md5.isHex()) {
-                throw RpcException(ErrorCode.BAD_REQUEST, "md5 ${params.md5} is not a hex string")
+            if (!MD5.matches(params.md5)) {
+                throw RpcException(
+                    ErrorCode.BAD_REQUEST,
+                    "md5 ${params.md5} is not 32 lowercase hex characters",
+                )
             }
-            if (params.size < 0) {
-                throw RpcException(ErrorCode.BAD_REQUEST, "install size ${params.size} is negative")
+            if (params.size <= 0) {
+                throw RpcException(ErrorCode.BAD_REQUEST, "install size ${params.size} is not positive")
             }
             if (params.timeoutMs <= 0) {
                 throw RpcException(
@@ -220,6 +225,8 @@ internal data class UpdateRequest(
                 timeoutMs = params.timeoutMs,
             )
         }
+
+        private val MD5 = Regex("[0-9a-f]{32}")
 
         private fun String.isHex(): Boolean =
             isNotEmpty() && all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }

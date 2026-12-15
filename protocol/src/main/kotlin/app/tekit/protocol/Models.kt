@@ -151,14 +151,26 @@ data class MdmApps(
 )
 
 /**
+ * One APK of an install as the App inspected it. The daemon writes the descriptor into the session
+ * and commits only when the bytes it read have the lowercase hex [md5] and, unless [size] is 0
+ * (unknown), exactly [size] bytes.
+ */
+@Serializable
+data class InstallFile(
+    val size: Long,
+    val md5: String,
+)
+
+/**
  * The target package of one install. The `APP_INFO` row is written separately with
- * [Methods.MdmRowWrite], so an install never writes or deletes catalogue rows.
+ * [Methods.MdmRowWrite], so an install never writes or deletes catalogue rows. [files] describes
+ * the descriptors in order: base first, then the splits.
  */
 @Serializable
 data class MdmInstallParams(
     val packageName: String,
     val versionCode: Int,
-    val size: Long,
+    val files: List<InstallFile>,
     val timeoutMs: Long,
 )
 
@@ -268,7 +280,10 @@ data class AppListSyncResult(
     val rows: Int,
 )
 
-/** The self update to install; the APK travels as the AIDL file descriptor. */
+/**
+ * The self update to install; the APK travels as the AIDL file descriptor, and [md5] and [size]
+ * describe exactly the bytes the daemon must read from it.
+ */
 @Serializable
 data class UpdateInstallParams(
     val packageName: String,

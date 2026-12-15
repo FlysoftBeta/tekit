@@ -136,7 +136,7 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
     private var started = false
     private var prepared: PreparedInstall? = null
 
-    /** Copies and inspects [uri]; only the first call of this model does anything. */
+    /** Opens and inspects [uri] in place; only the first call of this model does anything. */
     fun prepare(uri: Uri) {
         if (started) return
         started = true
@@ -185,7 +185,7 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
         viewModelScope.launch {
             mutableState.value = try {
                 withContext(Dispatchers.IO) { runtime.installPackage(files, splits) }
-                files.delete()
+                files.close()
                 prepared = null
                 InstallUiState.Done(
                     facts = facts,
@@ -202,7 +202,7 @@ internal class InstallViewModel(application: Application) : AndroidViewModel(app
     }
 
     override fun onCleared() {
-        prepared?.delete()
+        prepared?.close()
     }
 
     private fun factsOf(files: PreparedInstall): InstallFacts {

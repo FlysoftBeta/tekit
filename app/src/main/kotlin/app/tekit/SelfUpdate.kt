@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
-import android.os.ParcelFileDescriptor
 import android.util.Log
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.Methods
@@ -16,6 +15,7 @@ import app.tekit.protocol.describe
 import app.tekit.state.UpdateState
 import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -25,10 +25,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * The facts of one candidate self-update APK, read from the chosen file.
+ * The facts of one candidate self-update APK, read from the release package.
  *
- * [md5] and [size] describe exactly [file]; the daemon writes them into tekit's own catalogue row
- * and the installer checks the streamed APK against the metadata.
+ * [md5] and [size] describe exactly the APK's bytes; the daemon writes them into tekit's own
+ * catalogue row and installs the streamed APK only when its bytes match them.
  */
 data class SelfApk(
     val packageName: String,
@@ -37,7 +37,6 @@ data class SelfApk(
     val signature: String,
     val md5: String,
     val size: Long,
-    val file: File,
 )
 
 /**
@@ -133,103 +132,36 @@ internal object UpdateRecovery {
  * installed one. A failure whose request may have executed keeps `INSTALLING` for that recovery;
  * only a definite failure is recorded as `FAILED`.
  *
- * The candidate comes from the composite release package: [installPackage] extracts
- * `tekit/update/tekit.apk` from the whole `tar.zst` or its user-selected volumes, then [install]
- * validates that APK and copies it to a private cache file. The APK travels as one read descriptor
- * so the bytes that were validated are the bytes the daemon reads; the copies are removed in
- * `finally` (a process killed by the replacement leaves them to the system cache cleanup).
+ * The candidate comes from the composite release package, and no APK is written to a file.
+ * [installPackage] reads `tekit/update/tekit.apk` from the whole `tar.zst` or its user-selected
+ * volumes twice: the first pass reads the APK's package, version, signer, MD5 and size and checks
+ * them against the installed App; the second pass streams the same entry through a pipe to the
+ * daemon, which commits only bytes with that MD5 and size.
  */
 object SelfUpdate {
     const val DEFAULT_TIMEOUT_MS = 600_000L
 
     private const val TAG = "SelfUpdate"
 
-    /** Serializes self updates: the persisted phase and the shared cache file belong to one run. */
+    /** Serializes self updates: the persisted phase belongs to one run. */
     private val operationLock = Mutex()
-
-    /**
-     * Reads [file] as a candidate and validates it against the installed App.
-     *
-     * @throws IllegalArgumentException when the file is not an APK, is not `app.tekit`, has a lower
-     *   version than the installed one, or has no/different signing certificate.
-     */
-    fun inspect(context: Context, file: File): SelfApk {
-        if (!file.isFile) {
-            throw IllegalArgumentException("${file.path} is not a readable file")
-        }
-        val packageManager = context.packageManager
-        val info = archiveInfo(packageManager, file)
-            ?: throw IllegalArgumentException("cannot read an APK from ${file.path}")
-        val packageName = info.packageName
-        if (packageName.isNullOrBlank()) {
-            throw IllegalArgumentException("${file.path} has no package name")
-        }
-        val versionCode = versionCodeOf(info)
-        val signature = signatureMd5(info)
-            ?: throw IllegalArgumentException("${file.path} has no signing certificate")
-        val apk =
-            SelfApk(
-                packageName = packageName,
-                versionCode = versionCode,
-                versionName = info.versionName?.takeIf { it.isNotBlank() } ?: versionCode.toString(),
-                signature = signature,
-                md5 = md5Hex(file),
-                size = file.length(),
-                file = file,
-            )
-        SelfUpdatePolicy.validate(apk, installedSelf(context))
-        return apk
-    }
 
     /** The installed `app.tekit` version code, or 0 when PackageManager cannot read it. */
     fun installedVersionCode(context: Context): Int =
         installedPackageInfo(context, Endpoints.APP_PACKAGE)?.let(::versionCodeOf) ?: 0
 
     /**
-     * Installs [file] as the new `app.tekit`.
+     * Installs the APK of [packageFile] as the new `app.tekit` and returns the daemon's status.
+     *
+     * [packageFile] is the whole `*.tar.zst` or its first volume (`.00`). When the zstd stream
+     * crosses a volume boundary, [nextVolume] is called with the 1-based number of the volume to
+     * read next (2 is `.01`) and must return the file the user picked for it; the second pass reads
+     * the same picked files again without asking.
      *
      * `INSTALLING` is persisted before the daemon is called; the daemon reply moves it to
      * `INSTALLED`. A request that may have executed keeps `INSTALLING`, and a definite failure
      * records `FAILED` and is rethrown. The persisted record is the recovery point when the package
      * replacement kills this process.
-     */
-    suspend fun install(
-        context: Context,
-        runtime: ProductRuntime,
-        file: File,
-        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
-    ): UpdateStatus =
-        operationLock.withLock {
-            val apk = inspect(context, file)
-            val cached = copyToCache(context, apk)
-            try {
-                runtime.persistState { state ->
-                    state.copy(
-                        update =
-                            UpdateState(
-                                phase = UpdatePhase.INSTALLING,
-                                targetVersionCode = apk.versionCode,
-                                targetMd5 = apk.md5,
-                                startedAt = System.currentTimeMillis(),
-                            ),
-                    )
-                }
-                val status = callInstall(runtime, cached, apk, timeoutMs)
-                persistInstalled(runtime)
-                status
-            } finally {
-                cached.delete()
-            }
-        }
-
-    /**
-     * Installs the APK from [packageFile] and returns the daemon's status.
-     *
-     * [packageFile] is the whole `*.tar.zst` or its first volume (`.00`). When the zstd stream
-     * crosses a volume boundary, [nextVolume] is called with the 1-based number of the volume to
-     * read next (2 is `.01`) and must return the file the user picked for it. [SelfUpdate.install]
-     * performs the package, version and signature checks and the daemon call; the extracted APK is
-     * deleted in `finally`.
      */
     suspend fun installPackage(
         context: Context,
@@ -237,47 +169,94 @@ object SelfUpdate {
         packageFile: File,
         nextVolume: suspend (number: Int) -> File,
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
-    ): UpdateStatus {
-        val apk = withContext(Dispatchers.IO) {
-            UpdatePackage.extractApk(context, packageFile) { number ->
-                runBlocking { nextVolume(number) }
+    ): UpdateStatus =
+        operationLock.withLock {
+            val volumes = mutableListOf<File>()
+            val apk = withContext(Dispatchers.IO) {
+                val streamed = UpdatePackage.readApk(
+                    packageFile,
+                    nextVolume = { number ->
+                        runBlocking { nextVolume(number) }.also { volumes += it }
+                    },
+                ) { input ->
+                    try {
+                        ApkStream.read(input, maxBytes = UpdatePackage.MAX_APK_BYTES)
+                    } catch (failure: MalformedApkException) {
+                        throw IllegalArgumentException(
+                            "${UpdatePackage.APK_ENTRY} is not a readable APK: ${failure.message}",
+                            failure,
+                        )
+                    }
+                }
+                candidate(streamed).also { SelfUpdatePolicy.validate(it, installedSelf(context)) }
             }
+            runtime.persistState { state ->
+                state.copy(
+                    update =
+                        UpdateState(
+                            phase = UpdatePhase.INSTALLING,
+                            targetVersionCode = apk.versionCode,
+                            targetMd5 = apk.md5,
+                            startedAt = System.currentTimeMillis(),
+                        ),
+                )
+            }
+            val status = callInstall(runtime, apk, timeoutMs) { sink ->
+                UpdatePackage.readApk(
+                    packageFile,
+                    nextVolume = { number ->
+                        volumes.getOrNull(number - 2)
+                            ?: throw IOException("volume $number was not picked in the first pass")
+                    },
+                ) { input -> input.copyTo(sink) }
+            }
+            persistInstalled(runtime)
+            status
         }
-        return try {
-            install(context, runtime, apk, timeoutMs)
-        } finally {
-            apk.delete()
+
+    /** The facts of the APK read from the package; any missing one refuses the candidate. */
+    private fun candidate(streamed: StreamedApk): SelfApk {
+        val manifest = streamed.manifest
+        if (manifest.split != null) {
+            throw IllegalArgumentException("${UpdatePackage.APK_ENTRY} is the split ${manifest.split}")
         }
+        val code = manifest.versionCode
+            ?: throw IllegalArgumentException("${UpdatePackage.APK_ENTRY} has no versionCode")
+        val versionCode = code.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        return SelfApk(
+            packageName = manifest.packageName,
+            versionCode = versionCode,
+            versionName = manifest.versionName ?: versionCode.toString(),
+            signature = streamed.signature
+                ?: throw IllegalArgumentException("${UpdatePackage.APK_ENTRY} has no signing certificate"),
+            md5 = streamed.md5,
+            size = streamed.size,
+        )
     }
 
     private suspend fun callInstall(
         runtime: ProductRuntime,
-        file: File,
         apk: SelfApk,
         timeoutMs: Long,
-    ): UpdateStatus {
-        val descriptor =
-            try {
-                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-            } catch (failure: Exception) {
-                markFailed(runtime, "无法打开更新文件：${failure.describe()}")
-                throw failure
+        write: (OutputStream) -> Unit,
+    ): UpdateStatus =
+        try {
+            DaemonStreams.stream(listOf(write)) { descriptors ->
+                runtime.daemonClient.callWithFile(
+                    Methods.UpdateInstall,
+                    UpdateInstallParams(
+                        packageName = apk.packageName,
+                        versionCode = apk.versionCode,
+                        versionName = apk.versionName,
+                        signature = apk.signature,
+                        md5 = apk.md5,
+                        size = apk.size,
+                        timeoutMs = timeoutMs,
+                    ),
+                    descriptors.single(),
+                    installRpcTimeout(timeoutMs),
+                )
             }
-        return try {
-            runtime.daemonClient.callWithFile(
-                Methods.UpdateInstall,
-                UpdateInstallParams(
-                    packageName = apk.packageName,
-                    versionCode = apk.versionCode,
-                    versionName = apk.versionName,
-                    signature = apk.signature,
-                    md5 = apk.md5,
-                    size = apk.size,
-                    timeoutMs = timeoutMs,
-                ),
-                descriptor,
-                installRpcTimeout(timeoutMs),
-            )
         } catch (failure: RpcException) {
             if (!failure.code.mayHaveExecuted) {
                 markFailed(runtime, failure.describe())
@@ -290,7 +269,6 @@ object SelfUpdate {
             markFailed(runtime, failure.describe())
             throw failure
         }
-    }
 
     private fun persistInstalled(runtime: ProductRuntime) {
         try {
@@ -330,44 +308,8 @@ object SelfUpdate {
         )
     }
 
-    private fun copyToCache(context: Context, apk: SelfApk): File {
-        val directory = File(context.cacheDir, "self-update")
-        if (!directory.isDirectory && !directory.mkdirs()) {
-            throw IOException("cannot create the self-update cache $directory")
-        }
-        val target = File(directory, "${apk.md5}.apk")
-        try {
-            apk.file.inputStream().use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
-            }
-        } catch (failure: IOException) {
-            target.delete()
-            throw failure
-        }
-        if (target.length() != apk.size || md5Hex(target) != apk.md5) {
-            target.delete()
-            throw IllegalArgumentException("${apk.file.path} changed while it was copied")
-        }
-        return target
-    }
-
     private fun versionCodeOf(info: PackageInfo): Int =
         info.longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-
-    @Suppress("DEPRECATION")
-    private fun archiveInfo(packageManager: PackageManager, file: File): PackageInfo? {
-        // API 28 collects archive signatures only through GET_SIGNATURES; 33+ takes a long flags
-        // argument. Both flags are needed so the signer is available on every supported OS.
-        val flags = PackageManager.GET_SIGNATURES or PackageManager.GET_SIGNING_CERTIFICATES
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            packageManager.getPackageArchiveInfo(
-                file.path,
-                PackageManager.PackageInfoFlags.of(flags.toLong()),
-            )
-        } else {
-            packageManager.getPackageArchiveInfo(file.path, flags)
-        }
-    }
 
     @Suppress("DEPRECATION")
     private fun installedPackageInfo(context: Context, packageName: String): PackageInfo? {
@@ -392,19 +334,6 @@ object SelfUpdate {
             ?: info.signingInfo?.signingCertificateHistory?.firstOrNull()
             ?: info.signatures?.firstOrNull()
         return signer?.let { md5Hex(it.toByteArray()) }
-    }
-
-    private fun md5Hex(file: File): String {
-        val digest = MessageDigest.getInstance("MD5")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                digest.update(buffer, 0, read)
-            }
-        }
-        return digest.digest().toHex()
     }
 
     private fun md5Hex(bytes: ByteArray): String =

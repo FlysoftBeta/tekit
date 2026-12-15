@@ -1,6 +1,8 @@
 package app.tekit.daemon.install
 
+import app.tekit.daemon.system.ExpectedFile
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.InstallFile
 import app.tekit.protocol.MdmInstallParams
 import app.tekit.protocol.MdmRow
 import app.tekit.protocol.RpcException
@@ -11,14 +13,32 @@ import org.junit.Test
 class InstallRequestTest {
     @Test
     fun acceptsABaseApkAlone() {
-        assertEquals(1, InstallRequest.validate(params(), 1).fileCount)
+        assertEquals(listOf(ExpectedFile(SIZE, MD5)), InstallRequest.validate(params(), 1).files)
     }
 
     @Test
     fun acceptsTheMaximumNumberOfFiles() {
-        val request = InstallRequest.validate(params(), InstallRequest.MAX_FILES)
+        val request = InstallRequest.validate(
+            params(fileCount = InstallRequest.MAX_FILES),
+            InstallRequest.MAX_FILES,
+        )
 
-        assertEquals(InstallRequest.MAX_FILES, request.fileCount)
+        assertEquals(InstallRequest.MAX_FILES, request.files.size)
+    }
+
+    @Test
+    fun rejectsDescriptionsThatDoNotMatchTheDescriptors() {
+        val failure = assertThrows(RpcException::class.java) {
+            InstallRequest.validate(params(fileCount = 1), 2)
+        }
+
+        assertEquals(ErrorCode.BAD_REQUEST, failure.code)
+    }
+
+    @Test
+    fun rejectsAMalformedMd5() {
+        assertEquals(ErrorCode.BAD_REQUEST, failureOf(md5 = MD5.uppercase()).code)
+        assertEquals(ErrorCode.BAD_REQUEST, failureOf(md5 = "zz").code)
     }
 
     @Test
@@ -57,6 +77,11 @@ class InstallRequestTest {
     }
 
     @Test
+    fun acceptsAnUnknownSize() {
+        assertEquals(0L, InstallRequest.validate(params(size = 0L), 1).files.single().size)
+    }
+
+    @Test
     fun rejectsANonPositiveTimeout() {
         assertEquals(ErrorCode.BAD_REQUEST, failureOf(timeoutMs = 0).code)
     }
@@ -88,29 +113,28 @@ class InstallRequestTest {
         packageName: String = PACKAGE,
         versionCode: Int = VERSION_CODE,
         size: Long = SIZE,
+        md5: String = MD5,
         fileCount: Int = 1,
         timeoutMs: Long = TIMEOUT_MS,
     ): RpcException = assertThrows(RpcException::class.java) {
-        request(packageName, versionCode, size, fileCount, timeoutMs)
+        InstallRequest.validate(
+            params(packageName, versionCode, size, md5, maxOf(fileCount, 1), timeoutMs),
+            fileCount,
+        )
     }
 
     private fun params(
         packageName: String = PACKAGE,
         versionCode: Int = VERSION_CODE,
         size: Long = SIZE,
-        timeoutMs: Long = TIMEOUT_MS,
-    ): MdmInstallParams = MdmInstallParams(packageName, versionCode, size, timeoutMs)
-
-    private fun request(
-        packageName: String = PACKAGE,
-        versionCode: Int = VERSION_CODE,
-        size: Long = SIZE,
+        md5: String = MD5,
         fileCount: Int = 1,
         timeoutMs: Long = TIMEOUT_MS,
-    ): InstallRequest = InstallRequest.validate(
-        params(packageName, versionCode, size, timeoutMs),
-        fileCount,
-    )
+    ): MdmInstallParams =
+        MdmInstallParams(packageName, versionCode, List(fileCount) { InstallFile(size, md5) }, timeoutMs)
+
+    private fun request(versionCode: Int = VERSION_CODE): InstallRequest =
+        InstallRequest.validate(params(versionCode = versionCode), 1)
 
     private fun row(
         packageName: String = PACKAGE,

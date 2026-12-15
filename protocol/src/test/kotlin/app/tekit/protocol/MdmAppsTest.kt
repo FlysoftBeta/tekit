@@ -31,7 +31,10 @@ class MdmAppsTest {
         val params = MdmInstallParams(
             packageName = "com.example.one",
             versionCode = 12,
-            size = 4_096,
+            files = listOf(
+                InstallFile(size = 4_096, md5 = "0123456789abcdef0123456789abcdef"),
+                InstallFile(size = 512, md5 = "fedcba9876543210fedcba9876543210"),
+            ),
             timeoutMs = 300_000,
         )
 

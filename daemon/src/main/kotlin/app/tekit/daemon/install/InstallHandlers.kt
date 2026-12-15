@@ -4,6 +4,7 @@ import android.content.pm.PackageInfo
 import android.os.ParcelFileDescriptor
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonServer
+import app.tekit.daemon.system.ExpectedFile
 import app.tekit.daemon.system.InstallMetadata
 import app.tekit.daemon.system.Installer
 import app.tekit.daemon.system.Packages
@@ -39,7 +40,8 @@ internal class InstallHandlers(private val runtime: DaemonRuntime) {
         runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
         services.installer.installFromFds(
             files,
-            InstallMetadata(request.packageName, request.versionCode, request.size),
+            request.files,
+            InstallMetadata(request.packageName, request.versionCode),
             request.timeoutMs,
         )
         val installed = services.packages.getPackageInfo(request.packageName, 0)
@@ -72,17 +74,17 @@ internal class InstallHandlers(private val runtime: DaemonRuntime) {
  * The validated part of an `mdm.install` call. Everything is checked before the catalogue is read, so
  * a malformed request never reaches the provider. The descriptors are not part of this value:
  * [InstallHandlers] hands them to the installer in the order the App sent them (base first, then
- * splits) and never closes them.
+ * splits) and never closes them; [files] describes them in the same order.
  */
 internal data class InstallRequest(
     val packageName: String,
     val versionCode: Int,
-    val size: Long,
+    val files: List<ExpectedFile>,
     val timeoutMs: Long,
-    val fileCount: Int,
 ) {
     companion object {
         const val MAX_FILES = 64
+        private val MD5 = Regex("[0-9a-f]{32}")
 
         fun validate(params: MdmInstallParams, fileCount: Int): InstallRequest {
             if (params.packageName == Endpoints.APP_PACKAGE) {
@@ -100,17 +102,28 @@ internal data class InstallRequest(
                     "version code ${params.versionCode} is not positive",
                 )
             }
-            if (params.size < 0) {
-                throw RpcException(
-                    ErrorCode.BAD_REQUEST,
-                    "install size ${params.size} is negative",
-                )
-            }
             if (fileCount !in 1..MAX_FILES) {
                 throw RpcException(
                     ErrorCode.BAD_REQUEST,
                     "mdm.install takes 1 to $MAX_FILES APK files, got $fileCount",
                 )
+            }
+            if (params.files.size != fileCount) {
+                throw RpcException(
+                    ErrorCode.BAD_REQUEST,
+                    "mdm.install got $fileCount APK files but ${params.files.size} file descriptions",
+                )
+            }
+            params.files.forEach { file ->
+                if (file.size < 0) {
+                    throw RpcException(ErrorCode.BAD_REQUEST, "APK size ${file.size} is negative")
+                }
+                if (!MD5.matches(file.md5)) {
+                    throw RpcException(
+                        ErrorCode.BAD_REQUEST,
+                        "md5 ${file.md5} is not 32 lowercase hex characters",
+                    )
+                }
             }
             if (params.timeoutMs <= 0) {
                 throw RpcException(
@@ -121,9 +134,8 @@ internal data class InstallRequest(
             return InstallRequest(
                 packageName = params.packageName,
                 versionCode = params.versionCode,
-                size = params.size,
+                files = params.files.map { ExpectedFile(it.size, it.md5) },
                 timeoutMs = params.timeoutMs,
-                fileCount = fileCount,
             )
         }
     }

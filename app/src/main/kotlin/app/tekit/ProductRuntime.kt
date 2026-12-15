@@ -151,7 +151,7 @@ class ProductRuntime(
 
     /** The daemon RPC client; the dock reads recents, task control and snapshots through it too. */
     internal val daemonClient = DaemonClient()
-    private val appListSync = AppListSync(appContext)
+    private val appListSync = AppListSync()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutableVpnConfig = MutableStateFlow<VpnConfig?>(null)
     private val mutableLogs = MutableStateFlow(LogsState())

@@ -4,9 +4,9 @@ import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
-import android.os.ParcelFileDescriptor
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.InstallFile
 import app.tekit.protocol.MdmInstalled
 import app.tekit.protocol.MdmInstallParams
 import app.tekit.protocol.MdmRow
@@ -16,16 +16,14 @@ import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import app.tekit.state.InstallClaim
 import java.io.File
-import java.io.FileNotFoundException
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * The installed APK's facts, read locally before an install request.
- *
- * [file] is the file that was inspected; [md5] and [size] describe exactly that file.
+ * The base APK's facts, read locally before an install request; [md5] and [size] describe exactly
+ * the bytes that were inspected.
  */
 data class LocalApk(
     val packageName: String,
@@ -35,7 +33,6 @@ data class LocalApk(
     val md5: String,
     val size: Long,
     val label: String,
-    val file: File,
 )
 
 /**
@@ -81,7 +78,6 @@ object ManagedApps {
             md5 = md5Hex(file),
             size = file.length(),
             label = packageManager.getApplicationLabel(applicationInfo).toString(),
-            file = file,
         )
     }
 
@@ -109,8 +105,9 @@ object ManagedApps {
      * requested one. The App's RPC deadline outlives [timeoutMs], so the daemon's own result is
      * awaited instead of reporting a premature TIMEOUT.
      *
-     * OBB files are written once the package is installed and managed, so a failed write reports an
-     * error but undoes nothing. The caller keeps [prepared] and deletes it.
+     * The APKs travel through pipes from the opened package; the daemon commits only bytes with the
+     * inspected MD5. OBB files are written once the package is installed and managed, so a failed
+     * write reports an error but undoes nothing. The caller keeps [prepared] and closes it.
      */
     internal suspend fun install(
         runtime: ProductRuntime,
@@ -120,7 +117,7 @@ object ManagedApps {
     ): MdmRow =
         PackageOperations.withLock {
             val row = toMdmRow(prepared.base)
-            val apks = prepared.apks(selected)
+            val apks = prepared.files(selected)
             recordClaim(runtime, row)
             PendingInstalls.add(row.packageName)
             runtime.refreshVpnConfig()
@@ -130,17 +127,19 @@ object ManagedApps {
                     row = row,
                     writeRow = { target -> runtime.daemonClient.call(Methods.MdmRowWrite, target) },
                     install = {
-                        runtime.daemonClient.callWithFiles(
-                            Methods.MdmInstall,
-                            MdmInstallParams(
-                                packageName = row.packageName,
-                                versionCode = row.versionCode,
-                                size = apks.sumOf { it.length() },
-                                timeoutMs = timeoutMs,
-                            ),
-                            openForInstall(apks),
-                            installRpcTimeout(timeoutMs),
-                        )
+                        DaemonStreams.stream(apks.map { apk -> apk::writeTo }) { descriptors ->
+                            runtime.daemonClient.callWithFiles(
+                                Methods.MdmInstall,
+                                MdmInstallParams(
+                                    packageName = row.packageName,
+                                    versionCode = row.versionCode,
+                                    files = apks.map { InstallFile(it.size, it.md5) },
+                                    timeoutMs = timeoutMs,
+                                ),
+                                descriptors,
+                                installRpcTimeout(timeoutMs),
+                            )
+                        }
                     },
                     onStep = { step = it },
                 )
@@ -208,6 +207,9 @@ object ManagedApps {
             runtime.refreshVpnConfig()
         }
     }
+
+    /** The checks of a managed install on facts read elsewhere; every refusal is a BAD_REQUEST. */
+    internal fun validateForInstall(local: LocalApk): LocalApk = local.also(::validate)
 
     /** [inspect] plus the checks of a managed install; every refusal is a BAD_REQUEST. */
     internal fun inspectForInstall(context: Context, file: File): LocalApk =
@@ -359,30 +361,6 @@ internal fun installClaimSurvives(step: InstallStep, code: ErrorCode): Boolean =
         InstallStep.INSTALL -> InstallClaimPolicy.survives(code)
         InstallStep.CORRECT_ROW -> true
     }
-
-/** Opens [file] read-only for a `callWithFile`, reporting an unreadable file as a request error. */
-internal fun openForInstall(file: File): ParcelFileDescriptor =
-    try {
-        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-    } catch (failure: FileNotFoundException) {
-        throw RpcException(
-            ErrorCode.BAD_REQUEST,
-            "cannot open ${file.name} for install: ${failure.describe()}",
-            failure,
-        )
-    }
-
-/** Opens every APK of one install; when one cannot be opened the earlier ones are closed again. */
-internal fun openForInstall(files: List<File>): List<ParcelFileDescriptor> {
-    val opened = mutableListOf<ParcelFileDescriptor>()
-    try {
-        files.forEach { opened += openForInstall(it) }
-    } catch (failure: RpcException) {
-        opened.forEach { it.close() }
-        throw failure
-    }
-    return opened
-}
 
 /**
  * Process-local packages whose install the daemon may still be running. The hidden-app rewrite

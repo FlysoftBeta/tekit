@@ -1,10 +1,10 @@
 package app.tekit
 
-import android.content.Context
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmApp
 import app.tekit.protocol.MdmApps
+import app.tekit.protocol.InstallFile
 import app.tekit.protocol.MdmInstallParams
 import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Methods
@@ -12,8 +12,7 @@ import app.tekit.protocol.PackageParams
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import app.tekit.state.AppState
-import java.io.File
-import java.io.IOException
+import java.io.OutputStream
 
 /**
  * One row of the system-app store as the App shows it: the catalogue row, its relation to the
@@ -34,8 +33,6 @@ data class SystemApp(
  * catalogue row is the only record of the install.
  */
 internal object SystemApps {
-    private const val DOWNLOAD_DIRECTORY = "mdm-download"
-
     /** The catalogue rows the App may install and update, with their status. */
     suspend fun list(runtime: ProductRuntime): List<SystemApp> =
         systemAppsOf(runtime.daemonClient.call(Methods.MdmApps, Unit), runtime.state)
@@ -43,15 +40,14 @@ internal object SystemApps {
     /**
      * Downloads and installs one system app.
      *
-     * The APK is streamed into `cache/mdm-download`, hashed and inspected locally; its package name,
-     * version code and signing certificate must match the catalogue row. Under [PackageOperations]
-     * the row is written, the APK is installed and, when the installed version differs, the row is
-     * written again. The cached file is deleted in every case. No tekit state is written: the
-     * package stays out of `managedApps`, `mdmScope`, `installClaims`, `alwaysRunApps` and
-     * [PendingInstalls].
+     * Under [PackageOperations] the row is written, the APK is installed and, when the installed
+     * version differs, the row is written again. The download streams through a pipe into the
+     * daemon's install session and is read on the way: its MD5, package name, version code, signing
+     * certificate and size must match the catalogue row, otherwise the pipe closes with an error and
+     * the daemon abandons the session. No file is written and no tekit state is written: the package
+     * stays out of `managedApps`, `mdmScope`, `installClaims`, `alwaysRunApps` and [PendingInstalls].
      */
     suspend fun install(
-        context: Context,
         runtime: ProductRuntime,
         app: SystemApp,
         timeoutMs: Long = ManagedApps.DEFAULT_INSTALL_TIMEOUT_MS,
@@ -83,41 +79,45 @@ internal object SystemApps {
                     "系统应用 ${row.packageName} 的已安装版本高于目录版本 ${row.versionCode}",
                 )
         }
-        val apk = createDownloadFile(context)
-        try {
-            val size = api.download(row.downloadUrl, apk, ApiClient.MAX_APK_BYTES, row.md5)
-            if (row.size > 0 && size != row.size) {
-                throw RpcException(
-                    ErrorCode.PROTOCOL,
-                    "下载的 APK 有 $size 字节，目录记录 ${row.size} 字节",
-                )
-            }
-            val local = inspectDownloaded(context, apk)
-            requireMatches(row, local)
-            return PackageOperations.withLock {
-                installCatalogueRow(
-                    row = row,
-                    writeRow = { written ->
-                        runtime.daemonClient.call(Methods.MdmRowWrite, written)
-                    },
-                    install = {
-                        runtime.daemonClient.callWithFile(
+        return PackageOperations.withLock {
+            installCatalogueRow(
+                row = row,
+                writeRow = { written ->
+                    runtime.daemonClient.call(Methods.MdmRowWrite, written)
+                },
+                install = {
+                    DaemonStreams.stream(listOf { sink -> download(api, row, sink) }) { descriptors ->
+                        runtime.daemonClient.callWithFiles(
                             Methods.MdmInstall,
                             MdmInstallParams(
                                 packageName = row.packageName,
                                 versionCode = row.versionCode,
-                                size = size,
+                                files = listOf(InstallFile(row.size, row.md5)),
                                 timeoutMs = timeoutMs,
                             ),
-                            openForInstall(apk),
+                            descriptors,
                             installRpcTimeout(timeoutMs),
                         )
-                    },
-                )
-            }
-        } finally {
-            apk.delete()
+                    }
+                },
+            )
         }
+    }
+
+    /**
+     * Downloads the APK of [row] into [sink] and reads it on the way. A download that does not
+     * match the row throws before the pipe is closed, so the daemon never commits it.
+     */
+    private fun download(api: ApiClient, row: MdmRow, sink: OutputStream) {
+        val streamed = api.download(row.downloadUrl, ApiClient.MAX_APK_BYTES) { body ->
+            try {
+                ApkStream.read(body, sink, ApiClient.MAX_APK_BYTES)
+            } catch (failure: MalformedApkException) {
+                throw RpcException(ErrorCode.PROTOCOL, "下载的 APK 不可读：${failure.describe()}", failure)
+            }
+        }
+        requireDownloadedMd5(streamed.md5, row.md5)
+        requireMatches(row, streamed)
     }
 
     /** Uninstalls one system-app package; its catalogue row is left untouched. */
@@ -145,62 +145,30 @@ internal object SystemApps {
         }
     }
 
-    private fun createDownloadFile(context: Context): File {
-        val directory = File(context.cacheDir, DOWNLOAD_DIRECTORY)
-        if (!directory.isDirectory && !directory.mkdirs()) {
-            throw RpcException(ErrorCode.INTERNAL, "无法创建下载缓存目录 $directory")
-        }
-        return try {
-            File.createTempFile("mdm-", ".apk", directory)
-        } catch (failure: IOException) {
-            throw RpcException(
-                ErrorCode.INTERNAL,
-                "无法创建下载文件：${failure.describe()}",
-                failure,
-            )
-        }
-    }
-
-    private fun inspectDownloaded(context: Context, apk: File): LocalApk =
-        try {
-            ManagedApps.inspect(context, apk)
-        } catch (failure: IllegalArgumentException) {
+    private fun requireMatches(row: MdmRow, apk: StreamedApk) {
+        val manifest = apk.manifest
+        if (manifest.packageName != row.packageName || manifest.split != null) {
             throw RpcException(
                 ErrorCode.PROTOCOL,
-                "下载的 APK 不可读：${failure.describe()}",
-                failure,
-            )
-        } catch (failure: IOException) {
-            throw RpcException(
-                ErrorCode.PROTOCOL,
-                "下载的 APK 不可读：${failure.describe()}",
-                failure,
+                "下载的 APK 包名 ${manifest.packageName} 与目录 ${row.packageName} 不符",
             )
         }
-
-    private fun requireMatches(row: MdmRow, local: LocalApk) {
-        if (local.packageName != row.packageName) {
+        if (manifest.versionCode != row.versionCode.toLong()) {
             throw RpcException(
                 ErrorCode.PROTOCOL,
-                "下载的 APK 包名 ${local.packageName} 与目录 ${row.packageName} 不符",
+                "下载的 APK 版本 ${manifest.versionCode} 与目录 ${row.versionCode} 不符",
             )
         }
-        if (local.versionCode != row.versionCode) {
+        if (apk.signature != row.signature) {
             throw RpcException(
                 ErrorCode.PROTOCOL,
-                "下载的 APK 版本 ${local.versionCode} 与目录 ${row.versionCode} 不符",
+                "下载的 APK 签名 ${apk.signature} 与目录 ${row.signature} 不符",
             )
         }
-        if (local.signature != row.signature) {
+        if (row.size > 0 && apk.size != row.size) {
             throw RpcException(
                 ErrorCode.PROTOCOL,
-                "下载的 APK 签名 ${local.signature} 与目录 ${row.signature} 不符",
-            )
-        }
-        if (row.size > 0 && local.size != row.size) {
-            throw RpcException(
-                ErrorCode.PROTOCOL,
-                "下载的 APK 有 ${local.size} 字节，目录记录 ${row.size} 字节",
+                "下载的 APK 有 ${apk.size} 字节，目录记录 ${row.size} 字节",
             )
         }
     }

@@ -15,10 +15,9 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The composite package extractor; the Android package checks stay in [SelfUpdate]. */
+/** The composite package reader; the Android package checks stay in [SelfUpdate]. */
 class UpdatePackageTest {
     private val root: File = Files.createTempDirectory("update-package").toFile()
-    private val cache = File(root, "cache")
     private val apk = Random(1).nextBytes(200_000)
 
     @After
@@ -43,10 +42,9 @@ class UpdatePackageTest {
     fun extractsTheApkFromAWholePackageAndIgnoresOtherEntries() {
         val whole = whole("tekit-2.0.0-55.tar.zst")
 
-        val extracted = UpdatePackage.extractPackage(whole, cache, nextVolume = neverVolume)
+        val extracted = extract(whole, nextVolume = neverVolume)
 
-        assertArrayEquals(apk, extracted.readBytes())
-        assertEquals(1, extracted.parentFile!!.listFiles()!!.size)
+        assertArrayEquals(apk, extracted)
     }
 
     @Test
@@ -54,12 +52,12 @@ class UpdatePackageTest {
         val volumes = split("tekit-2.0.0-55.tar.zst", 3, root)
         val requested = mutableListOf<Int>()
 
-        val extracted = UpdatePackage.extractPackage(volumes.first(), cache, nextVolume = { number ->
+        val extracted = extract(volumes.first(), nextVolume = { number ->
             requested += number
             volumes[number - 1]
         })
 
-        assertArrayEquals(apk, extracted.readBytes())
+        assertArrayEquals(apk, extracted)
         assertEquals(listOf(2, 3), requested)
     }
 
@@ -76,12 +74,12 @@ class UpdatePackageTest {
             writeBytes(archive.copyOfRange(firstHalf, archive.size))
         }
 
-        val extracted = UpdatePackage.extractPackage(first, cache, nextVolume = { number ->
+        val extracted = extract(first, nextVolume = { number ->
             assertEquals(2, number)
             second
         })
 
-        assertArrayEquals(apk, extracted.readBytes())
+        assertArrayEquals(apk, extracted)
     }
 
     @Test
@@ -90,7 +88,7 @@ class UpdatePackageTest {
         val second = File(root, "tekit-2.0.0-55.tar.zst.01").apply { writeBytes(packageBytes()) }
 
         val error = assertThrows(IllegalArgumentException::class.java) {
-            UpdatePackage.extractPackage(second, cache, nextVolume = neverVolume)
+            extract(second, nextVolume = neverVolume)
         }
 
         assertTrue(error.message!!.contains("volume 2"))
@@ -102,7 +100,7 @@ class UpdatePackageTest {
         val first = split("tekit-2.0.0-55.tar.zst", 2, root).first()
 
         val error = assertThrows(IllegalArgumentException::class.java) {
-            UpdatePackage.extractPackage(first, cache, nextVolume = { number ->
+            extract(first, nextVolume = { number ->
                 throw IllegalArgumentException("volume $number cancelled")
             })
         }
@@ -125,7 +123,7 @@ class UpdatePackageTest {
         }
 
         val error = assertThrows(IllegalArgumentException::class.java) {
-            UpdatePackage.extractPackage(packageFile, cache, nextVolume = neverVolume)
+            extract(packageFile, nextVolume = neverVolume)
         }
 
         assertTrue(error.message!!.contains(UpdatePackage.APK_ENTRY))
@@ -138,7 +136,7 @@ class UpdatePackageTest {
         }
 
         val error = assertThrows(IllegalArgumentException::class.java) {
-            UpdatePackage.extractPackage(packageFile, cache, nextVolume = neverVolume)
+            extract(packageFile, nextVolume = neverVolume)
         }
 
         assertTrue(error.message!!.contains("empty"))
@@ -163,7 +161,7 @@ class UpdatePackageTest {
 
     private fun assertRejected(packageFile: File, label: String) {
         val error = assertThrows(IllegalArgumentException::class.java) {
-            UpdatePackage.extractPackage(packageFile, cache, nextVolume = neverVolume)
+            extract(packageFile, nextVolume = neverVolume)
         }
         assertTrue("$label: ${error.message}", error.message!!.contains("safe path"))
     }
@@ -175,7 +173,7 @@ class UpdatePackageTest {
         }
 
         val error = assertThrows(IllegalArgumentException::class.java) {
-            UpdatePackage.extractPackage(packageFile, cache, maxApkBytes = 16, nextVolume = neverVolume)
+            extract(packageFile, maxApkBytes = 16, nextVolume = neverVolume)
         }
 
         assertTrue(error.message!!.contains("limit"))
@@ -183,6 +181,12 @@ class UpdatePackageTest {
 
     private fun whole(name: String): File =
         File(root, name).apply { writeBytes(packageBytes()) }
+
+    private fun extract(
+        selected: File,
+        maxApkBytes: Long = UpdatePackage.MAX_APK_BYTES,
+        nextVolume: (Int) -> File,
+    ): ByteArray = UpdatePackage.readApk(selected, nextVolume, maxApkBytes) { it.readBytes() }
 
     private fun packageBytes(
         entries: List<Pair<String, ByteArray>> = defaultEntries(),

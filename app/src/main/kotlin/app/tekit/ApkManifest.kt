@@ -10,9 +10,16 @@ import java.util.zip.ZipFile
  * The identity an APK declares on its `<manifest>` element.
  *
  * `PackageManager.getPackageArchiveInfo` refuses a split APK, so a split is identified by reading the
- * binary manifest directly. [split] is null for a base APK.
+ * binary manifest directly. [split] is null for a base APK. [versionCode] combines
+ * `versionCodeMajor` and `versionCode`; [versionName] is null when the manifest has none or names it
+ * through a resource reference.
  */
-internal data class ApkManifest(val packageName: String, val split: String?) {
+internal data class ApkManifest(
+    val packageName: String,
+    val split: String?,
+    val versionCode: Long? = null,
+    val versionName: String? = null,
+) {
     companion object {
         const val ENTRY = "AndroidManifest.xml"
 
@@ -62,23 +69,42 @@ internal data class ApkManifest(val packageName: String, val split: String?) {
             val stride = buffer.u16(element + 10)
             var packageName: String? = null
             var split: String? = null
+            var versionCode: Int? = null
+            var versionCodeMajor: Int? = null
+            var versionName: String? = null
             repeat(buffer.u16(element + 12)) { index ->
                 val attribute = first + index * stride
                 val raw = buffer.getInt(attribute + 8)
-                if (raw >= 0) {
-                    when (strings[buffer.getInt(attribute + 4)]) {
-                        "package" -> packageName = strings[raw]
-                        "split" -> split = strings[raw]
-                    }
+                val type = buffer.u8(attribute + 15)
+                val data = buffer.getInt(attribute + 16)
+                val text = when {
+                    raw >= 0 -> strings[raw]
+                    type == TYPE_STRING -> strings[data]
+                    else -> null
+                }
+                val integer = if (type == TYPE_INT_DEC || type == TYPE_INT_HEX) data else null
+                when (strings[buffer.getInt(attribute + 4)]) {
+                    "package" -> packageName = text
+                    "split" -> split = text
+                    "versionCode" -> versionCode = integer ?: text?.toIntOrNull()
+                    "versionCodeMajor" -> versionCodeMajor = integer ?: text?.toIntOrNull()
+                    "versionName" -> versionName = text
                 }
             }
             return ApkManifest(
                 packageName = packageName?.takeIf { it.isNotBlank() }
                     ?: throw IOException("the manifest has no package name"),
                 split = split?.takeIf { it.isNotBlank() },
+                versionCode = versionCode?.let { code ->
+                    ((versionCodeMajor ?: 0).toLong() shl 32) or (code.toLong() and 0xffffffffL)
+                },
+                versionName = versionName?.takeIf { it.isNotBlank() },
             )
         }
 
+        private const val TYPE_STRING = 0x03
+        private const val TYPE_INT_DEC = 0x10
+        private const val TYPE_INT_HEX = 0x11
         private const val TYPE_STRING_POOL = 0x0001
         private const val TYPE_XML = 0x0003
         private const val TYPE_START_ELEMENT = 0x0102

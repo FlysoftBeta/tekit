@@ -1,6 +1,5 @@
 package app.tekit
 
-import java.io.File
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -66,7 +65,6 @@ class SelfUpdateTest {
             signature = signature,
             md5 = "0123456789abcdef0123456789abcdef",
             size = 12_345_678L,
-            file = File("tekit.apk"),
         )
 
     private fun installed(

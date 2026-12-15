@@ -4,7 +4,6 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmInstalled
 import app.tekit.protocol.MdmRow
 import app.tekit.protocol.RpcException
-import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,7 +23,6 @@ class ManagedAppsTest {
                 md5 = "aabbccdd",
                 size = 1234L,
                 label = "示例应用",
-                file = File("/data/local/tmp/example.apk"),
             )
 
         assertEquals(
