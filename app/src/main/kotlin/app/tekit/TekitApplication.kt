@@ -25,6 +25,7 @@ class TekitApplication : Application() {
         super.onCreate()
         if (Application.getProcessName() != packageName) return
         val deviceProtected = createDeviceProtectedStorageContext()
+        StaleCaches.start(this, deviceProtected)
         val files = deviceProtected.filesDir
         runtime = ProductRuntime(
             store = AppStateStore(File(files, "app-state.json")),
