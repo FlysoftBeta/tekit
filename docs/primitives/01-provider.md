@@ -203,7 +203,7 @@ fun openAsset(provider: IContentProvider, uri: Uri): AssetFileDescriptor {
 ```
 
 `tekit-daemon` 用这条路径读 `content://com.iflytek.iflylogin.userdata/cylogin.json`（见
-[04](04-api-server.md#43-登录态)）。读到的字节按 OEM 外部输入处理：有大小上界，结构不符报
+[04](04-api-server.md#43-登录态参数来源)）。读到的字节按 OEM 外部输入处理：有大小上界，结构不符报
 `PROTOCOL`，不要当成“未登录”。
 
 ## 1.5 错误映射

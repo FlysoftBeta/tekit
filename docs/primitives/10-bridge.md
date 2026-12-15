@@ -1,13 +1,18 @@
 # 10. Binder 桥（daemon → App）
 
-`app_process` 里的进程不能作为客户端去 bind App 的 service（没有 ActivityManager ProcessRecord）。
+`app_process` 里的进程没有 ActivityManager ProcessRecord，不能作为客户端去 bind App 的 service。
 方向反过来做：
 
 1. App 暴露一个**导出**的 ContentProvider；
-2. `tekit-daemon` 用 `IActivityManager.getContentProviderExternal` 拿到它的 binder；
-3. daemon `call("attach")`，把**自己的 binder** 和身份信息放进 `extras` 送过去；
-4. App 校验 `Binder.getCallingUid() == 1000` 后收下，并回传包服务 binder 和 App APK 元数据；
+2. daemon 用 `IActivityManager.getContentProviderExternal` 拿到它的 `IContentProvider`；
+3. daemon `call("attach")`，把**自己的 binder** 和身份信息放进 `extras`；
+4. App 校验 `Binder.getCallingUid() == 1000` 后收下，在 reply 里回传 daemon 自己查不到的系统服务
+   binder 和 App 元数据；
 5. 之后 App 直接调 daemon 的 AIDL。
+
+extras / reply 的 key、类型、必填性，AIDL 方法顺序和 fd 规则是 tekit 的冻结契约，只在
+[contracts](../contracts.md#bridge-attach) 维护；attach 循环与会话发布见
+[architecture](../architecture.md#app--daemon-bridge)。
 
 ## 10.1 App 侧
 
@@ -23,50 +28,34 @@ class BridgeProvider : ContentProvider() {
     override fun onCreate() = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
-        require(method == "attach") { "unsupported bridge method: $method" }
-        if (Binder.getCallingUid() != 1000) throw SecurityException("attach requires the system uid")
-        val binder = requireNotNull(extras?.getBinder("daemon")) { "missing daemon binder" }
-        val protocol = extras.getInt("protocolVersion")
-        require(protocol == PROTOCOL_VERSION) { "protocol $protocol" }
-        val pid = extras.getInt("pid")
-        require(pid > 0) { "invalid daemon pid $pid" }
-        require(extras.getInt("uid") == Binder.getCallingUid()) { "daemon uid mismatch" }
-        val service = IDaemonService.Stub.asInterface(binder)
-        val reply = buildReply()           // 包 binder、appUid、APK 元数据
-        DaemonRegistry.attach(service)
+        if (method != Endpoints.BRIDGE_METHOD_ATTACH) throw UnsupportedOperationException(method)
+        val callerUid = Binder.getCallingUid()
+        if (callerUid != Endpoints.SYSTEM_UID) throw SecurityException("attach requires uid 1000")
+        val data = extras ?: throw SecurityException("no extras")
+        val binder = data.getBinder(Endpoints.BRIDGE_EXTRA_DAEMON) ?: throw SecurityException("no binder")
+        // protocolVersion 必须相等、pid > 0、uid == callerUid（见 contracts）
+        val daemon = IDaemonService.Stub.asInterface(binder)
+        val reply = buildReply()      // 系统服务 binder + App 元数据
+        DaemonRegistry.attach(daemon) // linkToDeath，替换旧会话
         return reply
     }
 
-    override fun query(uri: Uri, projection: Array<String>?, selection: String?,
-                       selectionArgs: Array<String>?, sortOrder: String?): Cursor =
+    override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
+                       selectionArgs: Array<out String>?, sortOrder: String?): Cursor =
         throw UnsupportedOperationException()
-    // insert/update/delete/getType 同样不支持
+    // insert/update/delete/getType 同样抛 UnsupportedOperationException
 }
 ```
 
-导出但无权限，靠 `getCallingUid()` 挡：只有 system uid 能 attach。reply 的 key 集合是冻结契约
-（见 [contracts](../contracts.md#bridge-attach)），不能多送业务字段：
-
-| reply key | 类型 | 含义 |
-| --- | --- | --- |
-| `packageManager` | `IBinder` | App 的 `IPackageManager` |
-| `packageInstaller` | `IBinder` | App 的 `IPackageInstaller` |
-| `windowManager` | `IBinder` | App 的 `IWindowManager`（`window` 服务） |
-| `activityTaskManager` | `IBinder`，可缺 | Android 10+ 的 `IActivityTaskManager`（`activity_task` 服务）；9 上无此键 |
-| `usageStatsManager` | `IBinder` | `IUsageStatsManager`（`usagestats` 服务） |
-| `nativeLibraryDir` | `String` | 恒为空串；2.1.0 daemon 缺此键会拒绝 attach，无法被重启到新 APK |
-| `primaryAbi` | `String` | 恒为空串；用途同 `nativeLibraryDir` |
-| `appUid` | `int` | App uid；daemon 的唯一调用者校验 |
-| `packageName` | `String` | `app.tekit` |
-| `sourceDir` | `String` | 已安装 APK 路径 |
-| `versionCode` / `versionName` | `int` / `String` | App 版本 |
-| `signature` / `md5` / `size` | `String` / `String` / `long` | signer DER MD5、APK MD5、APK 大小 |
-| `protocolVersion` | `int` | 同一个协议版本 |
-| `session` | `long` | 每次 App 进程随机的 id |
-
-App 只在这里用 `ActivityThread` 反射拿两个包服务 binder，并用 `ServiceManager` 拿 `window`、
-`usagestats` 与 Android 10+ 的 `activity_task` binder；`BridgeProvider` 的 query/insert 等一律不支持，
-别把数据放进去。
+- 导出但不声明权限，靠 `getCallingUid()` 挡：只有 system uid 能 attach。
+- int extra 用 `containsKey` 判存在；`getInt` 对缺失的 key 返回 0，不能当作“没传”。
+- reply 的系统服务 binder 由 App 进程取：`IPackageManager` 用 `ActivityThread.getPackageManager()`
+  反射，`IPackageInstaller` 用它的 `getPackageInstaller()`，`window`、`usagestats`、`activity_task`
+  （Android 10+）用 `ServiceManager.getService` 反射；都取 `asBinder()` 放进 Bundle。App 不依赖
+  `hidden-api` 桩（[07](07-hidden-api.md)）。
+- Android 9 没有 `activity_task` 服务，reply 里就不放这个 key。
+- `applicationInfo.sourceDir` 会在包被替换而进程未结束时原地更新；要知道进程启动时的 APK，只能在
+  `onCreate` 里记下。
 
 ## 10.2 daemon 侧
 
@@ -75,12 +64,12 @@ fun attach(): Attachment {
     val am = IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
     val token = Binder()
     val holder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        am.getContentProviderExternal(AUTHORITY, USER_ID, token, "daemon")
+        am.getContentProviderExternal(AUTHORITY, USER_ID, token, "android")
     } else {
         am.getContentProviderExternal(AUTHORITY, USER_ID, token)
     }
     val provider = holder?.provider
-        ?: throw RpcException(ErrorCode.UNAVAILABLE, "App bridge is not up")
+        ?: throw RpcException(ErrorCode.UNAVAILABLE, "provider $AUTHORITY is unavailable")
     try {
         val extras = Bundle().apply {
             putBinder("daemon", service)
@@ -90,53 +79,44 @@ fun attach(): Attachment {
         }
         val reply = call(provider, AUTHORITY, "attach", null, extras)   // 01 的 IContentProvider.call
             ?: throw RpcException(ErrorCode.PROTOCOL, "attach returned no reply")
-        val session = sessionFrom(reply)                                // 严格校验每个 key
+        val session = sessionFrom(reply)                                // 按契约校验
         val binder = provider.asBinder()
         binder.linkToDeath(recipient, 0)
         return Attachment(binder, session)
     } finally {
-        releaseProvider(am, token)     // provider 句柄释放，binder 留给 death 通知
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            am.removeContentProviderExternalAsUser(AUTHORITY, token, USER_ID)
+        } else {
+            am.removeContentProviderExternal(AUTHORITY, token)
+        }
     }
 }
 ```
 
-生命周期：
-
-- App 还没装 / 还没起：attach 每隔 1 秒重试，直到 provider 出现。
-- `provider.asBinder()` 交给 `linkToDeath`：App 一死就重新 attach；App 重装会换进程，旧 binder
-  失效，同样靠 death 通知触发。
-- daemon 需要主动重推自己的 binder 时（例如 App 重启后）调 `reattach()`；已经 attach 的会话被
-  新的替换，旧 death recipient 解绑。
-- 会话只在 `DaemonRuntime` 里发布/撤回；daemon 的每个方法都校验 `Binder.getCallingUid()` 等于
-  `AppSession.appUid`，不是只看 provider 的 attach 校验。
+- provider 句柄用完即释放；`provider.asBinder()` 仍可 `linkToDeath`，App 进程结束或重装时收到
+  death 通知，再次 attach。
+- App 未安装或未启动时 `holder` / `provider` 为 null，attach 只能轮询重试。
+- `IContentProvider.call` 的重载随版本变化（[01](01-provider.md)、[07](07-hidden-api.md)）；
+  provider 里抛出的 `SecurityException` / `IllegalStateException` 会原样跨进程回到 daemon。
+- daemon 的 vendor 域 `service_manager find` 不到 `package`、`window`、`activity_task`、`usagestats`，
+  这些服务只能用 reply 里的 binder；`activity` 和 settings provider 可以自己取。
+- provider 的 attach 校验只证明调用方是 uid 1000；daemon 方法另外按 reply 里的 `appUid` 校验每次
+  调用者。
 
 ## 10.3 AIDL 形状
 
-App 只持有一个 daemon 的接口；双向都是同步/oneway 方法 + 一条 frame 字符串：
+App 只持有 daemon 的一个接口；daemon 回 App 只用一个 callback：
 
 | 方向 | 接口 | 内容 |
 | --- | --- | --- |
-| App → daemon | `IDaemonService` | `call(method, paramsJson, callback)`；`callWithFile(...)`；`callWithFiles(...)`；`openTaskSnapshot(taskId, out fd[])`；`startLogStream(sink, callback)`；`startDmesgStream(sink, callback)`；`startLogcatDump(sink, callback)` |
-| daemon → App | `IDaemonCallback` | `onFrame(String)`，一次调用一个结果，最多一次 |
+| App → daemon | `IDaemonService` | `call` / `callWithFile` / `callWithFiles`（oneway）、`openTaskSnapshot`（同步）、`startLogStream` / `startDmesgStream` / `startLogcatDump`（oneway） |
+| daemon → App | `IDaemonCallback` | `oneway onFrame(String)`，每次调用最多一次 |
 
-事务顺序是 AIDL 声明顺序（`call`、`callWithFile`、`callWithFiles`、`openTaskSnapshot`、
-`startLogStream`、`startDmesgStream`、`startLogcatDump`），新方法只能追加。除 `openTaskSnapshot` 外全部 `oneway`；
-`openTaskSnapshot` 是唯一同步事务，fd 随 reply 返回。
+签名、事务顺序、frame 格式与 fd 所有权见 [contracts](../contracts.md#aidl)。要点：
 
-要点：
-
-- 大块数据（应用列表、更新文件、快照、日志）用 `ParcelFileDescriptor` 传，不塞进 binder 事务。
-- 会阻塞的调用走 `callWithFile`/`callWithFiles` + `oneway`，别占 binder 线程；超时和重连由 App 侧重试。
-- 只用 `call` 家族，provider 的 query/insert 等一律不支持，别把数据放进去。
-- frame 是 `{"type":"response",…}` 或 `{"type":"failure",…}`；未知字段、缺失字段、未知 enum 都拒绝。
-
-## 10.4 fd 规则
-
-- `callWithFile` 必须恰好一个描述符；`callWithFiles` 至少一个，`mdm.install` 最多 64 个。
-- App 为 `mdm.install`、`mdm.appListPlan`、`mdm.appListApply`、`update.install` 打开只读描述符；
-  daemon 只读，不写。
-- `DaemonClient` 在 binder 调用返回后关闭 App 的描述符（无论成败）；daemon 在 handler 之后、
-  reply 之前关闭收到的描述符。handler 需要读时先 `dup()`，所以原描述符只有 server 关一次。
-- 日志流 sink 例外：`startLogStream`/`startDmesgStream`/`startLogcatDump` 接受后由流拥有并只关一次；App 关自己的
-  读端即结束流。
-- 描述符不跨调用共享，也不靠文件路径传递；App 与 daemon 不通过 `/sdcard` 交换安装包。
+- 事务码就是 AIDL 声明顺序，跨版本只能追加方法。
+- 大块数据（APK、应用列表、快照、日志）用 `ParcelFileDescriptor` 传，不塞进 binder 事务；描述符
+  不跨调用共享，也不靠文件路径传递。
+- `oneway` 方法立即返回，结果走 callback；需要随事务带回 fd 的只能是同步方法（`out
+  ParcelFileDescriptor[]`）。
+- binder 事务会 dup 描述符，发送方在调用返回后关闭自己那一份。

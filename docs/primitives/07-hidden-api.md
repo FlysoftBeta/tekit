@@ -1,62 +1,65 @@
 # 7. hidden API
 
 `android.jar` 里没有的类/方法（system API、@hide binder 接口）有三条路：反射字符串、自建编译桩、
-或两者混用。tekit 的做法是**桩 + 反射**：
+或两者混用。tekit 用**桩 + 反射**：
 
-- 编译期：`hidden-api` module 在 `android.*` 下声明空桩（Java 允许往 `android.*` 放类），只写签名、
-  方法体 `throw new RuntimeException("Stub!")`；`daemon` 与 `adb` 以 `compileOnly` 依赖它。
+- 编译期：`hidden-api` module 在 `android.*` 下声明空桩（Java 允许往 `android.*` 放类），只写签名，
+  方法体与构造器一律 `throw new RuntimeException("Stub!")`；`daemon` 与 `adb` 以 `compileOnly`
+  依赖它。
 - 运行期：bootclasspath 上的真实类优先，桩永远不会被加载执行；`IActivityManager.Stub.asInterface(…)`
   调的是真实 Stub。
-- 参数表必须与设备上的 binder 完全一致（AIDL 生成的顺序、是否 oneway），否则运行时
-  `NoSuchMethodError` / `TransactionTooLarge`。
-- App 进程不依赖 `hidden-api`：它用 `ActivityThread` 反射拿 `IPackageManager`/`IPackageInstaller`，
-  再把 binder 交给 `tekit-daemon`（[10](10-bridge.md)）。
+- 参数表必须与设备上的 binder 完全一致（类型、顺序、个数），否则运行时 `NoSuchMethodError`。
+- App 与 `activation` 不依赖 `hidden-api`：App 用反射取系统服务 binder 交给 daemon
+  （[10](10-bridge.md)），`activation` 用反射构造 `UiAutomation`（[7.4](#74-隐藏构造--隐藏字段反射)）。
 
-## 7.1 需要的桩
+## 7.1 桩清单
 
-| 桩 | 只需这些成员 |
+| 桩 | 声明的成员 |
 | --- | --- |
 | `android.os.ServiceManager` | `getService(String)` |
-| `android.os.SystemProperties` | `get/get(String,String)`、`set` |
-| `android.app.IActivityManager` | `getContentProviderExternal(name,userId,token[,tag])`、`removeContentProviderExternal[AsUser]`、`getRunningAppProcesses`、`killApplicationProcess`、`killUid`、`getRecentTasks`、`startActivityFromRecents`、`removeTask` |
-| `android.app.IActivityTaskManager` | `getRecentTasks`、`startActivityFromRecents`、`removeTask`（10+，服务名 `activity_task`） |
-| `android.app.ContentProviderHolder` | `public IContentProvider provider`（`info` 可省） |
-| `android.content.IContentProvider` | `call` 三个重载（4 参 / 5 参 / AttributionSource 5 参） |
-| `android.content.IIntentSender` | `send(code, intent, resolvedType, whitelistToken, finishedReceiver, requiredPermission, options)`（API 28 形状）+ `Stub` |
+| `android.os.SystemProperties` | `get(String)`、`get(String,String)`、`set(String,String)` |
+| `android.app.IActivityManager` | `getContentProviderExternal(name,userId,token)` 与带 `tag` 的 4 参版、`removeContentProviderExternal(name,token)`、`removeContentProviderExternalAsUser(name,token,userId)`、`getRunningAppProcesses`、`killApplicationProcess(processName,uid)`、`killUid(appId,userId,reason)`、`getRecentTasks(maxNum,flags,userId)`、`startActivityFromRecents(taskId,options)`、`removeTask(taskId)` + `Stub` |
+| `android.app.IActivityTaskManager` | `getRecentTasks`、`startActivityFromRecents`、`removeTask`（与上同参数）+ `Stub` |
+| `android.app.ContentProviderHolder` | `info`、`provider` 字段 |
+| `android.content.IContentProvider` | `call` 三个重载：`(callingPackage, method, arg, extras)`、`(callingPackage, authority, method, arg, extras)`、`(AttributionSource, authority, method, arg, extras)` |
+| `android.content.IIntentSender` | `send(code, intent, resolvedType, whitelistToken, finishedReceiver, requiredPermission, options)` + `Stub` |
 | `android.content.IIntentReceiver` | 仅作参数类型，空接口 |
-| `android.content.pm.IPackageManager` | `getPackageUid`/`getPackageInfo`（int 与 long flags 两版）、`deletePackageVersioned`、`setApplicationEnabledSetting`（5 参，末位 `callingPackage`）、`getApplicationEnabledSetting`、`setComponentEnabledSetting`（4/5 参）、`getComponentEnabledSetting`、`getPackageInstaller` |
-| `android.content.pm.IPackageInstaller` | `createSession(params, installerPackageName, userId)`、`openSession(sessionId)` |
-| `android.content.pm.IPackageInstallerSession` | 只要类型（实际被包进公开 `PackageInstaller.Session`） |
+| `android.content.pm.IPackageManager` | `getPackageUid` / `getPackageInfo`（int 与 long flags 两版）、`deletePackageVersioned(versionedPackage, observer, userId, flags)`、`setApplicationEnabledSetting`（5 参，末位 `callingPackage`）、`getApplicationEnabledSetting`、`setComponentEnabledSetting`（4 参与 5 参）、`getComponentEnabledSetting`、`getPackageInstaller` + `Stub` |
+| `android.content.pm.IPackageInstaller` | `createSession(params, installerPackageName, userId)`、`openSession(sessionId)` + `Stub` |
+| `android.content.pm.IPackageInstallerSession` | 只要类型（包进公开 `PackageInstaller.Session`） |
 | `android.content.pm.IPackageDeleteObserver2` | `onUserActionRequired`、`onPackageDeleted` + `Stub` |
 | `android.content.pm.ParceledListSlice<T>` | `getList()` |
-| `android.view.IWindowManager` | `getBaseDisplayDensity`、`getInitialDisplayDensity`、`setForcedDisplayDensityForUser`、`clearForcedDisplayDensityForUser` |
-| `android.app.usage.IUsageStatsManager` | `queryEventsForUser` |
-| `android.app.UiAutomation` | `getRootInActiveWindow`、`performGlobalAction`；`getServiceInfo`/`setServiceInfo` 用反射调（打开 `FLAG_REPORT_VIEW_IDS`） |
+| `android.view.IWindowManager` | `getBaseDisplayDensity`、`getInitialDisplayDensity`、`setForcedDisplayDensityForUser`、`clearForcedDisplayDensityForUser` + `Stub` |
+| `android.app.usage.IUsageStatsManager` | `queryEventsForUser(beginTime, endTime, userId, callingPackage)` + `Stub` |
+| `android.app.UiAutomation` | `getRootInActiveWindow`、`performGlobalAction` |
 
-`Stub` 类写成 `abstract class Stub extends Binder implements X`，`asInterface` 抛异常、`asBinder` 返回
-`this`——编译期只需要它能被 `asInterface` 调用，运行时用的是真类。
+`Stub` 写成 `abstract class Stub extends Binder implements X`，构造器、`asInterface`（以及需要时的
+`asBinder`）都抛 `Stub!`：编译期只需要它能被继承和调用，运行时用的是真类。daemon 自己实现的
+回调（`IIntentSender.Stub`、`IPackageDeleteObserver2.Stub`）继承的也是运行时的真 Stub。
+
+桩里没有的隐藏方法直接反射：`getTaskSnapshot(int, boolean)`、`AppOpsManager.setMode`、
+`UiAutomation.connect/getServiceInfo/setServiceInfo/injectInputEvent` 等。
 
 ## 7.2 拿服务
 
 ```kotlin
+fun activityManager(): IActivityManager =
+    IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
+        ?: throw RpcException(ErrorCode.UNAVAILABLE, "activity manager unavailable")
+
+// tekit-adb（shell 域）可以自己 find package
 fun packageManager(): IPackageManager =
     IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
         ?: throw RpcException(ErrorCode.UNAVAILABLE, "package manager unavailable")
 
-// App 侧取 window；daemon 用 bridge 交来的 binder，不自己 find
-fun windowManager(): IWindowManager =
-    IWindowManager.Stub.asInterface(ServiceManager.getService("window"))
-        ?: throw RpcException(ErrorCode.UNAVAILABLE, "window manager unavailable")
-
-fun activityManager(): IActivityManager =
-    IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
-        ?: throw RpcException(ErrorCode.UNAVAILABLE, "activity manager unavailable")
+// tekit-daemon 只能包装 App 交来的 binder
+val windowManager = IWindowManager.Stub.asInterface(reply.getBinder("windowManager"))
 ```
 
-`tekit-daemon` 自己**不**查 `package`、`window`、`activity_task`、`usagestats` 服务：它的 vendor
-域没有这些 `service_manager find`。`packages`、`installer`、`windowManager`、Android 10+ 的
-`activityTaskManager`、`usageStatsManager` 只能用 App 通过 bridge 交来的 binder；`activity`、
-`settings` provider 则可以自己拿。
+`ServiceManager.getService` 受调用进程 SELinux 域的 `service_manager find` 约束：`tekit-daemon` 的
+vendor 域找不到 `package`、`window`、`activity_task`、`usagestats`，这些 binder 只能用 App 经
+bridge 交来的（[10](10-bridge.md)）；`activity` 与 settings provider 可以自己取。`tekit-adb`
+（uid 2000）可以直接取 `package` 和 `activity`。
 
 ## 7.3 按 SDK 选签名
 
@@ -64,7 +67,7 @@ fun activityManager(): IActivityManager =
 
 ```kotlin
 val uid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-    packageManager.getPackageUid(pkg, 0L, USER_ID)        // 13 起 flags 变 long
+    packageManager.getPackageUid(pkg, 0L, USER_ID)        // 13 起 flags 是 long
 } else {
     packageManager.getPackageUid(pkg, 0, USER_ID)
 }
@@ -80,18 +83,26 @@ if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
 } else {
     am.getContentProviderExternal(authority, USER_ID, token)
 }
+
+if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+    am.removeContentProviderExternalAsUser(authority, token, USER_ID)
+} else {
+    am.removeContentProviderExternal(authority, token)
+}
 ```
 
-应用级的 enabled 设置没有版本分支：设备上只有 5 参形式（末位 `callingPackage`），4 参形式只属于
-组件的旧签名；组件在 Android 14 起才多出 `callingPackage`：
+应用级 enabled 设置没有版本分支：设备上只有 5 参形式（末位 `callingPackage`），4 参形式是 Android 13
+及以下的**组件**签名，不能用在应用级；组件签名从 Android 14 起多出 `callingPackage`：
 
 ```kotlin
 packageManager.setApplicationEnabledSetting(pkg, state, 0, USER_ID, "android")
 ```
 
-任务列表在 Android 9 用 `IActivityManager`，10+ 用 `IActivityTaskManager`（服务名 `activity_task`）；
-两套方法同名同参数，按 SDK 选服务。Android 10+ 的 `activity_task` binder 也由 App 取好后经 bridge
-交给 daemon，daemon 不自己 find。
+`IContentProvider.call` 在 API 31+ 用 `AttributionSource` 重载（按第一个参数类型名反射挑选）；更早
+版本先试 5 参 `(callingPackage, authority, …)`，`NoSuchMethodError` 时退回 4 参。
+
+任务列表：Android 9 在 `IActivityManager` 上，10+ 在 `IActivityTaskManager`（服务名
+`activity_task`）上，方法同名同参数，按 SDK 选服务。
 
 ## 7.4 隐藏构造 / 隐藏字段（反射）
 
@@ -110,40 +121,49 @@ val sender = IntentSender::class.java
     .apply { isAccessible = true }
     .newInstance(stub) as IntentSender
 
-// SessionParams.installFlags（隐藏字段）
+// SessionParams.installFlags（隐藏字段）：INSTALL_REPLACE_EXISTING 0x2 | INSTALL_ALLOW_DOWNGRADE 0x80
 val field = PackageInstaller.SessionParams::class.java.getField("installFlags")
 field.setInt(params, field.getInt(params) or 0x2 or 0x80)
 
 // AttributionSource.Builder(uid).setPackageName(pkg).build()
 val builder = Class.forName("android.content.AttributionSource\$Builder")
+    .getConstructor(Int::class.javaPrimitiveType).newInstance(Process.myUid())
+
+// UiAutomation(Looper, IUiAutomationConnection[, int flags])
+val connection = Class.forName("android.app.UiAutomationConnection")
+    .getDeclaredConstructor().apply { isAccessible = true }.newInstance()
 ```
+
+`UiAutomation` 的隐藏构造有 2 参与 3 参（多一个 `flags`）两种形状，先找 2 参再退回 3 参；构造后
+反射调 `connect()`，再用 `getServiceInfo` / `setServiceInfo` 打开 `FLAG_REPORT_VIEW_IDS`，否则节点
+没有 view id。它要求进程已 `Looper.prepareMainLooper()`，且所有调用在同一线程。
 
 App 侧用 `ActivityThread.getPackageManager()` 和 `IPackageManager.getPackageInstaller()` 拿两个
 binder；两者都不在公开 SDK 里，按方法名反射，拿到后 `asBinder()` 放进 bridge reply。
 
 ## 7.5 显示密度
 
-`IWindowManager` 上就是 `wm density` 那几个调用。改密度先记原值，超时没确认就回滚：
+`IWindowManager` 上就是 `wm density` 那几个调用：
 
 ```kotlin
-val wm = IWindowManager.Stub.asInterface(ServiceManager.getService("window"))
-val before = wm.getBaseDisplayDensity(Display.DEFAULT_DISPLAY)
+val initial = wm.getInitialDisplayDensity(Display.DEFAULT_DISPLAY)   // 面板值；部分 OEM 会抛
+val current = wm.getBaseDisplayDensity(Display.DEFAULT_DISPLAY)      // 当前生效值（含 override）
 
-wm.setForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, density, USER_ID)   // 试改
-// 确认失败/超时：
-wm.clearForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, USER_ID)         // 回滚到设备值
+wm.setForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, density, USER_ID)
+wm.clearForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, USER_ID)   // 回到“无 override”
 ```
 
-tekit 的 `DisplayDensity` 先读 `getInitialDisplayDensity`（面板值）作为基线，失败才退回
-`getBaseDisplayDensity`；设置目标等于 initial 时用 `clearForcedDisplayDensityForUser`，让设备回到
-“没有 override”的状态。一次试改有 10 秒计时器，`confirm` 取消计时器，`cancel` 和 `close` 立即恢复。
+目标等于面板值时用 `clear…` 而不是 `setForced…(initial)`，设备才回到无 override 的状态。tekit 的
+试改/确认/超时回滚流程见 [architecture](../architecture.md) 与 [contracts](../contracts.md#method-table)
+里的 `display.*` 方法。
 
 ## 7.6 反射约定
 
 - 一律 `Class.forName` / `getDeclaredConstructor` 后再 `isAccessible = true`，别写死方法引用。
-- `InvocationTargetException` 必须 unwrap，否则真正的 `SecurityException` 会被吞成 INTERNAL。
-- 捕获顺序：`ReflectiveOperationException` / `LinkageError` / `NoSuchMethodError` 分开处理，
-  隐藏 API 改签名时表现为后两者，不是异常而是错误。
+- `InvocationTargetException` 必须 unwrap（`targetException`），否则真正的 `SecurityException` 会被
+  吞成 INTERNAL。
+- `ReflectiveOperationException` 与 `LinkageError`（含 `NoSuchMethodError`）分开捕获：桩签名与设备
+  不符时表现为后者，它是 `Error` 不是 `Exception`。
 - 反射结果强转前判 null，`as? Type ?: throw`。
-- 只在必要时反射：能编译桩的就不要用 `getMethod("...")` 字符串，签名错了编译期就能发现。
-- 每个边界只转换一次错误；反射层抛出的 `RpcException` 不再包一层。
+- 能编译桩的就不要用 `getMethod("...")` 字符串，签名错了编译期就能发现。
+- 每个边界只转换一次错误；反射层抛出的 `RpcException` 原样上抛，不另包一层。

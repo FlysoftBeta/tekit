@@ -1,45 +1,50 @@
 # 9. system Context（无 ProcessRecord）
 
-以 system uid（1000）跑在 `app_process` 里的 `tekit-daemon` 没有 ActivityManager 的 ProcessRecord，
-`Context` 得自己从 `ActivityThread` 拿：
+以 system uid（1000）跑在 `app_process` 里的进程没有 ActivityThread，也没有 ActivityManager 的
+ProcessRecord，`Context` 得自己从 `ActivityThread` 造：
 
 ```kotlin
 fun createSystemContext(): Context {
     val threadClass = Class.forName("android.app.ActivityThread")
     val thread = threadClass.getMethod("systemMain").invoke(null)
-    return threadClass.getMethod("getSystemContext").invoke(thread) as Context
+    return threadClass.getMethod("getSystemContext").invoke(thread) as? Context
+        ?: throw RpcException(ErrorCode.INTERNAL, "ActivityThread.getSystemContext() returned null")
 }
 ```
 
-前提与收尾：
+前提与失败形态：
 
-- 先 `Looper.prepareMainLooper()`——没有 ActivityThread 帮你准备；`DaemonMain` 已设置进程名并
-  `setsid`，之后才建 Context。
-- 拿不到 system Context 是致命错误，daemon 直接退出；不要回退到普通 App Context。
-- 失败形态是 `InvocationTargetException` / `ReflectiveOperationException` / `LinkageError`，三种都要接，
-  unwrap 后报 `INTERNAL` 并带上失败的 step。
+- 先 `Looper.prepareMainLooper()`（没有 ActivityThread 替你准备），之后才建 Context；进程最后
+  `Looper.loop()`。`tekit-daemon` 的入口顺序是 `Os.setsid()`、`prepareMainLooper()`、
+  `Process.setArgV0` 设进程名，再在启动流程里建 Context
+  （[`DaemonMain`](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonMain.kt)、
+  [`SystemContext`](../../daemon/src/main/kotlin/app/tekit/daemon/system/SystemContext.kt)）。
+- 反射失败表现为 `InvocationTargetException` / `ReflectiveOperationException` / `LinkageError`，
+  三种都要接；unwrap 后 `SecurityException` 报 `PERMISSION_DENIED`，其余报 `INTERNAL`，消息带上失败
+  的 step。
+- 拿不到 system Context 是致命错误，进程以退出码 1 结束；没有可回退的普通 App Context。
 
 ## 9.1 这个 Context 能做什么
 
 | 能力 | 用法 | 注意 |
 | --- | --- | --- |
-| 读 AppOps | `getSystemService(AppOpsManager).checkOpNoThrow(op, uid, pkg)` | 写 mode 要反射（见 [07](07-hidden-api.md)） |
-| 写设置 | 不能走 `contentResolver`，走 settings provider（见 [01](01-provider.md)） | `PUT_secure/PUT_global`；uid 1000 用 `android` attribution |
-| 发包 | `sendBroadcast(intent)` | 只发不收：`registerReceiver` 在无 ProcessRecord 时直接抛 |
-| 起 Activity | `am start -W -n <组件> --user 0`（`ProcessBuilder`） | 不要用 `Context.startActivity`；`-W` 等启动完成 |
-| 重启 | `getSystemService(PowerManager).reboot(null)` | system uid 才有 `REBOOT` |
-| 用户状态 | `getSystemService(UserManager).isUserUnlocked` | 解锁前安全设置不存在 |
-| 前台应用 | `getSystemService(UsageStatsManager)` 读事件 | uid 1000 不需要 `PACKAGE_USAGE_STATS` |
-| 进程 UID | `Process.myUid()` | 不是 system 时部分 API 会被拒 |
-| 任务列表 | `IActivityManager` / `IActivityTaskManager`（见 [07](07-hidden-api.md)） | Android 9 与 10+ 的服务名不同 |
-| 包服务 | **不能** `ServiceManager.getService("package")` | 用 App 交来的 `IPackageManager`（[10](10-bridge.md)） |
+| AppOps | `getSystemService(AppOpsManager).checkOpNoThrow(op, uid, pkg)` | 写 mode 要反射隐藏的 `setMode`：新版本是 String op，旧版本先 `strOpToOp` 再用 int op |
+| 写设置 | 不能走 `contentResolver`，走 settings provider（见 [01](01-provider.md)） | `PUT_secure` / `PUT_global`；uid 1000 用 `android` 作 calling package |
+| 发广播 | `sendBroadcast(intent)` | 只发不收：没有 ProcessRecord 时 `registerReceiver` 直接抛 |
+| 起 Activity | `/system/bin/am start -W -n <组件> --user 0`（`ProcessBuilder`） | 不能用 `Context.startActivity`；见 [9.2](#92-拿它起-activity) |
+| 重启 | `getSystemService(PowerManager).reboot(null)` | system uid 持有 `REBOOT`；进程随系统一起结束，调用可能收不到返回 |
+| 进程 UID | `Process.myUid()` | 不是 1000 时部分 API 会被拒 |
+| 包服务 | **不能** `ServiceManager.getService("package")`，也不能用这个 Context 的 `PackageManager` | 用 App 交来的 `IPackageManager` / `IPackageInstaller`（[10](10-bridge.md)） |
+| window / usagestats / 任务 | **不能**自己 find `window`、`usagestats`、`activity_task` | 用 App 交来的 binder；uid 1000 调 `IUsageStatsManager.queryEventsForUser` 不需要 `PACKAGE_USAGE_STATS`；Android 9 的任务列表在 `activity` 上（[07](07-hidden-api.md#73-按-sdk-选签名)） |
 
 system Context 的 package name 是 `android`，它属于 uid 1000；这正是 daemon 访问 settings/OEM
-provider 时的 calling package。`tekit-adb`（uid 2000）不能复用它，必须换成 `com.android.shell`（[01](01-provider.md)）。
+provider 时的 calling package。`tekit-adb`（uid 2000）不能用它，必须用 `com.android.shell`
+（[01](01-provider.md)）。
 
 ## 9.2 拿它起 Activity
 
-`am` 的退出码和输出都要看：`-W` 返回后 Activity 才在前台，失败能直接拿到原因。
+`am` 的退出码和输出都要看：`-W` 返回后 Activity 才在前台，失败原因在合并后的输出里
+（`Error: Activity class ... does not exist`、安全异常等）。
 
 ```kotlin
 val process = ProcessBuilder("/system/bin/am", "start", "-W", "-n", component, "--user", "0")
@@ -55,8 +60,9 @@ if (process.exitValue() != 0) {
 }
 ```
 
-组件名只接受 `package/activity` 且不含空白；`am` 只拿到一个 argv 元素，不能把用户输入直接拼进去。
-`tekit-daemon` 的 `system.startActivity` 和本地管理登录都走这一条路径，它是 daemon 唯一的 `am` 用法。
+组件名只接受恰好一个 `/` 分隔的 `package/activity`，两段非空且不含空白：`am` 只拿到一个 argv 元素，
+不能把用户输入拼进命令行。`tekit-daemon` 里这是 `system.startActivity` 的实现，也是它唯一的 `am`
+用法。
 
 ## 9.3 坑
 
@@ -65,5 +71,6 @@ if (process.exitValue() != 0) {
 - 它是“system uid 的 Context”，不是 system_server：部分写入仍要 MDM 放行（`install_whitelist`、
   `adb_enabled`、helper policy）。
 - 必须在 `app_process` 里跑；普通 App 进程拿不到 `ActivityThread.systemMain`。
-- 包查询/安装/卸载不要走这个 Context 的 `PackageManager`：daemon 的 SELinux 域没有
-  `package_service` 的 `find`，全部走 App 交来的 binder。
+- `getSystemService` 返回的 Manager 内部同样走 `ServiceManager`，受 SELinux `find` 约束：daemon 的
+  vendor 域缺 `package_service`、`window_service` 等时，对应 Manager 不可用，只能用 bridge 交来的
+  binder。
