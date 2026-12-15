@@ -45,6 +45,9 @@ PEM 里只允许 `CERTIFICATE` 与 `PRIVATE KEY` 块：一条或多条证书组�
   keep-alive、`Expect: 100-continue`、HEAD/204/304。
 - 路由命中后按动作处理（mock / 改写 / 403，见 [08](08-rules.md)）；未命中转发 origin。
 - 上游用自己的 OkHttp：`proxy(NO_PROXY)`、不跟随重定向、`retryOnConnectionFailure(false)`。
+- App 的 [network_security_config.xml](../../app/src/main/res/xml/network_security_config.xml)
+  在基础配置里放行 cleartext。上游 OkHttp 在 App 进程内运行，明文 HTTP 转发同样经过
+  `NetworkSecurityPolicy` 检查。
 - OkHttp 即使关了重试也可能重放 421/503，所以在 network interceptor 里把这两种状态改成 500 再返回。
 - 设备侧没有额外中继：未命中路由的请求直接按 origin 转发，不存在“探测到中继后失败必须 502”的
   分支，也没有 relay。

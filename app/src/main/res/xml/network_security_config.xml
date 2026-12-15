@@ -1,8 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The mihomo controller and metacubexd are reached over loopback HTTP. -->
+<!-- The rewriter forwards plain HTTP to arbitrary origins, and the mihomo controller and
+     metacubexd are reached over loopback HTTP. -->
 <network-security-config>
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">127.0.0.1</domain>
-        <domain includeSubdomains="false">localhost</domain>
-    </domain-config>
+    <base-config cleartextTrafficPermitted="true" />
 </network-security-config>
