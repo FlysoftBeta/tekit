@@ -371,7 +371,7 @@ daemon is never restarted.
    refresh the catalogue.
 4. `system`: remove tekit's accessibility component, clear always-on VPN/lockdown only when still
    tekit's, remove the VPN icon, clear tekit's assistant, restore DocumentsUI and the VPN confirm
-   dialog, remove tekit/always-run entries from the persistent-app list, restore the VPN AppOps, and
+   dialog, remove tekit, the engineering mode and the always-run entries from the persistent-app list, restore the VPN AppOps, and
    cancel an open density trial.
 5. `uninstall_self`: when this step is selected and every executed step succeeded, remove tekit's
    row and whitelist, then schedule the self-uninstall 1 s after the reply.
@@ -404,7 +404,7 @@ Each ensurer owns one setting and never touches another ensurer's key:
 | Bluetooth | helper row `{2:1}` |
 | DocumentsUI | enable/restore `com.android.documentsui` |
 | VpnConsent | while `vpnEnabled`: disable `com.android.vpndialogs/.ConfirmDialog` |
-| PersistentApps | add `alwaysRunApps`; remove tekit and the entries this instance added |
+| PersistentApps | add `alwaysRunApps` and `com.sprd.engineermode`; remove tekit and the entries this instance added |
 
 The one-shot cleanup is the separate `vpn.restore` op, not an ensure pass. It clears tekit's
 always-on/lockdown, restores the App and mdmservice `activate_vpn` ops, and restores the VPN

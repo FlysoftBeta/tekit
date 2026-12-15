@@ -230,7 +230,8 @@ internal class VpnConsentEnsurer(private val runtime: DaemonRuntime) : GuardedEn
 }
 
 /**
- * Keeps [DevicePolicy.alwaysRunApps] in the OEM persistent-app list and tekit out of it.
+ * Keeps [DevicePolicy.alwaysRunApps] and the vendor engineering mode in the OEM persistent-app list
+ * and tekit out of it. The engineering mode is the page the activation drives, so it stays resident.
  *
  * The system restarts a persistent process from the APK path it was first started with, so a listed
  * App crashes in a loop once a self update has replaced that APK. The daemon's bridge, the
@@ -247,7 +248,7 @@ internal class PersistentAppsEnsurer(private val settings: SettingsStore) : Guar
     private var added: Set<String> = emptySet()
 
     override fun ensure(policy: DevicePolicy) {
-        val desired = policy.alwaysRunApps - Endpoints.APP_PACKAGE
+        val desired = persistentApps(policy)
         val plan = PersistentAppsPlan.compute(
             current = settings.global(EnsureTargets.PERSISTENT_APPS),
             desired = desired,
@@ -264,6 +265,10 @@ internal class PersistentAppsEnsurer(private val settings: SettingsStore) : Guar
         }
     }
 }
+
+/** The packages tekit keeps in the persistent-app list for [policy]; never tekit itself. */
+internal fun persistentApps(policy: DevicePolicy): List<String> =
+    (policy.alwaysRunApps + Endpoints.ENGINEER_MODE_PACKAGE).distinct() - Endpoints.APP_PACKAGE
 
 /**
  * The pure diff between the persistent-app list, the desired packages and the entries this engine

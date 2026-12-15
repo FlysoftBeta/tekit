@@ -1,5 +1,7 @@
 package app.tekit.daemon.ensure
 
+import app.tekit.protocol.DevicePolicy
+import app.tekit.protocol.Endpoints
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -86,5 +88,22 @@ class PersistentAppsPlanTest {
 
         assertEquals(emptyList<String>(), plan.missing)
         assertEquals(emptyList<String>(), plan.stale)
+    }
+
+    @Test
+    fun theEngineeringModeIsAlwaysKeptAndTekitNever() {
+        val policy = DevicePolicy(
+            usbDebugging = false,
+            allowDocumentsUi = false,
+            allowBluetooth = false,
+            vpnEnabled = false,
+            alwaysRunApps = listOf("com.example.one", Endpoints.APP_PACKAGE, Endpoints.ENGINEER_MODE_PACKAGE),
+        )
+
+        assertEquals(listOf("com.example.one", Endpoints.ENGINEER_MODE_PACKAGE), persistentApps(policy))
+        assertEquals(
+            listOf(Endpoints.ENGINEER_MODE_PACKAGE),
+            persistentApps(policy.copy(alwaysRunApps = emptyList())),
+        )
     }
 }

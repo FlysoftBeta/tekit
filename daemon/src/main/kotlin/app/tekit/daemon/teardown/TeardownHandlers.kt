@@ -365,7 +365,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
     private fun removePersistentApps(params: TeardownParams, report: TeardownReport) {
         val alwaysRun = runtime.ensureEngine?.currentPolicy()?.alwaysRunApps.orEmpty()
         val apps = TeardownPackages.clean(
-            listOf(Endpoints.APP_PACKAGE) + params.managedApps + alwaysRun,
+            listOf(Endpoints.APP_PACKAGE, Endpoints.ENGINEER_MODE_PACKAGE) + params.managedApps + alwaysRun,
         )
         attempt(TeardownStep.SYSTEM, "remove tekit's persistent-app entries", report) {
             runtime.settings.removePersistentApps(apps)
