@@ -146,9 +146,9 @@ order, which is the transaction order. New methods go at the end only.
 `oneway void onFrame(String frame)`, delivered at most once per call or stream.
 
 `openTaskSnapshot` is the only synchronous transaction: the descriptor travels in it, so the reply
-is an encoded [`Frame`](../protocol/src/main/kotlin/app/tekit/protocol/Frames.kt). The caller passes
-a one-element array (otherwise `BAD_REQUEST`) and owns the descriptor it receives. A task without a
-snapshot is `NOT_FOUND`.
+is an encoded [`Frame`](../protocol/src/main/kotlin/app/tekit/protocol/Frames.kt). The descriptor
+carries the task snapshot as JPEG. The caller passes a one-element array (otherwise `BAD_REQUEST`)
+and owns the descriptor it receives. A task without a snapshot is `NOT_FOUND`.
 
 [`DaemonServer`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonServer.kt) handles `call`,
 `callWithFile` and `callWithFiles` in this order: a call without a callback is dropped; the call

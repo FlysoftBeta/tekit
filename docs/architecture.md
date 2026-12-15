@@ -627,10 +627,14 @@ is the visible entry: the daemon registers it as `Settings.Secure.assistant`, so
 opens the dock over the current app. A second ASSIST while that window is resumed leaves the board
 as it is; only a window that comes back from covered starts a new opening. The dock reads recents
 through `tasks.recent` (at most 32), folds foreground switches from `usage.foreground` into its
-history, shows task thumbnails from `openTaskSnapshot` when available and falls back to app icons,
-and holds pins/frecency in credential-encrypted history storage. Card screens, their tints, card
-icons and their seeds are cached in `files/dock/cache/` and refreshed from the live snapshot or
-`PackageManager`; a cache hit is shown at once and a quiet refresh does not rebuild the board.
+history, and holds pins/frecency in credential-encrypted history storage. A task thumbnail comes
+from `openTaskSnapshot`: the daemon calls `getTaskSnapshot` (Android 9 `activity`, 10+ the
+App-supplied `activity_task`), reads the snapshot's `GraphicBuffer` through `getSnapshot`, wraps it
+as a hardware `Bitmap` through the hidden framework factory (`createHardwareBitmap` on 9,
+`wrapHardwareBuffer` on 10+), copies it to memory and returns it as JPEG; a missing or failed
+snapshot leaves the icon placeholder. Card screens, their tints, card icons and their seeds are
+cached in `files/dock/cache/` and refreshed from the live snapshot or `PackageManager`; a cache hit
+is shown at once and a quiet refresh does not rebuild the board.
 While `allowBluetooth` is on, the all-apps grid also has a Bluetooth entry that opens the system
 Bluetooth settings; it can be searched and pinned like an app and leaves no use record.
 
@@ -685,9 +689,5 @@ the host installer is in [bootstrap.md](bootstrap.md). The product-level facts t
 
 - The Android modules have JVM unit tests only (no `androidTest`); the boot host has Node tests.
 - R8 is off; enabling it needs a signed release APK checked on a device.
-- Task thumbnails use `getTaskSnapshot` (Android 9 `activity`, 10+ the App-supplied
-  `activity_task`), then wrap the returned `GraphicBuffer` as a hardware `Bitmap` through the hidden
-  framework factory and copy it to memory; a failure degrades to icon placeholders.
-  `/data/system_ce` is not read.
 - There is intentionally no `MAIN`/`LAUNCHER` activity and no app icon. `MainActivity` is started
   by the bootstrap or explicitly with `am start`; the assistant entry opens the dock.
