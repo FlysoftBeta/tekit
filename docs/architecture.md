@@ -681,7 +681,9 @@ the host installer is in [bootstrap.md](bootstrap.md). The product-level facts t
   in `system.hello` ([Version identity](contracts.md#version-identity)).
 - Debug APKs ship only `x86_64`, release APKs only `arm64-v8a`; `:proxy` builds `libmihomo.so` with Go
   and the NDK.
-- R8 is off (`isMinifyEnabled = false`); `app/proguard-rules.pro` holds the keep rules.
+- R8 runs on the release (`isMinifyEnabled = true`); `app/proguard-rules.pro` holds the keep rules,
+  keeps the tekit class and member names, and keeps source file and line number attributes for
+  retracing with the release mapping file.
 - The Android modules have JVM unit tests only (no `androidTest`); the boot host has Node tests.
 - `:vpn` compiles `develop/release/cert/iflytek.pem` into `BuildConfig.DEFAULT_REWRITER_PEM` (see
   [Rewriter](#rewriter)), and the composite package `tekit-<versionName>-<versionCode>.tar.zst` carries the same APK under

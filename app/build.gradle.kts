@@ -87,9 +87,9 @@ android {
             }
         }
         release {
-            // R8 stays off until the signed APK is verified on a device; the keep rules in
-            // proguard-rules.pro are the contract for the pass that enables it.
-            isMinifyEnabled = false
+            // R8 shrinks and optimizes the release; proguard-rules.pro keeps the tekit names and
+            // the entrypoints that are resolved by name.
+            isMinifyEnabled = true
             isShrinkResources = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

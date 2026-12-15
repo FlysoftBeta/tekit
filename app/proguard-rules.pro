@@ -1,21 +1,31 @@
-# R8 is off for the release (isMinifyEnabled = false) until the signed APK is verified on a
-# device. These rules are the contract for the pass that enables it: they keep every class that is
-# started by name, exposed through AIDL or reached by reflection.
+# R8 runs on the release. These rules keep every class that is started by name, exposed through
+# AIDL or reached by reflection, and keep the tekit class and member names readable in stack
+# traces while the rest of the app is shrunk and optimized.
 
 # app_process entrypoints and their helpers. The App starts tekit-daemon and the bootstrap helper by
-# class name, so these names and main methods must survive a future R8 pass.
+# class name, so these names and main methods must survive R8.
 -keep class app.tekit.daemon.** { *; }
 -keep class app.tekit.adb.** { *; }
 -keep class app.tekit.protocol.** { *; }
 -keep class app.tekit.activation.** { *; }
 -keep class app.tekit.bridge.** { *; }
 
+# Every tekit class and member keeps its name, so crash traces show the source names. Shrinking
+# and optimization still run; the rules above keep the cross-process entrypoints whole. The source
+# file and line numbers in a trace are restored by retracing with the release mapping file.
+-keepnames class app.tekit.** { *; }
+-keepattributes SourceFile,LineNumberTable
+
 # Components the framework instantiates by name from the manifest.
 -keep class app.tekit.TekitApplication { *; }
 -keep class app.tekit.MainActivity { *; }
+-keep class app.tekit.AssistantActivity { *; }
+-keep class app.tekit.InstallActivity { *; }
+-keep class app.tekit.BootReceiver { *; }
 -keep class app.tekit.EngineerModeActivationService { *; }
 -keep class app.tekit.BridgeProvider { *; }
-# The manifest declares no broadcast receivers.
+-keep class app.tekit.logs.LogContentProvider { *; }
+-keep class app.tekit.vpn.TekitVpnService { *; }
 
 # kotlinx.serialization resolves generated serializers through the companion and class names.
 -keepattributes *Annotation*, InnerClasses
@@ -27,6 +37,11 @@
 }
 -keep,includedescriptorclasses class app.tekit.**$$serializer { *; }
 
+# The mihomo native library resolves this method by name and signature (proxy/src/main/go/owner.go).
+-keepclassmembers class app.tekit.mihomo.MihomoCore {
+    static java.lang.String resolvePackage(int, java.lang.String, int, java.lang.String, int);
+}
+
 # The daemon compiles against the :hidden-api compile-only stubs; the real classes exist only in
 # the device framework. Keep this list equal to the files in hidden-api.
 -dontwarn android.app.ContentProviderHolder
@@ -34,6 +49,8 @@
 -dontwarn android.app.IActivityManager$*
 -dontwarn android.app.IActivityTaskManager
 -dontwarn android.app.IActivityTaskManager$*
+-dontwarn android.app.usage.IUsageStatsManager
+-dontwarn android.app.usage.IUsageStatsManager$*
 -dontwarn android.app.UiAutomation
 -dontwarn android.content.IContentProvider
 -dontwarn android.content.IIntentReceiver
