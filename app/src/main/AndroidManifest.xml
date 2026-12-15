@@ -9,21 +9,37 @@
 
     <application
         android:name=".TekitApplication"
-        android:label="tekit"
+        android:label="AAA_core"
         android:allowBackup="false"
         android:directBootAware="true"
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
 
+        <!-- The launcher entry opens the dock and finishes. -->
         <activity
             android:name=".MainActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/launcher_label"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".SettingsActivity"
+            android:label="@string/dock_console"
             android:configChanges="density|screenSize|smallestScreenSize|screenLayout|orientation"
             android:exported="true"
             android:windowSoftInputMode="adjustResize" />
 
         <activity
-            android:name=".AssistantActivity"
+            android:name=".DockActivity"
             android:exported="true"
+            android:label="@string/dock_label"
             android:excludeFromRecents="true"
             android:launchMode="singleTop"
             android:taskAffinity=""

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="launcher_label">tekit</string>
+    <string name="dock_label">tekit Dock</string>
     <string name="dock_close_all">关闭全部</string>
     <string name="dock_pinned">已固定</string>
     <string name="dock_pin">固定</string>

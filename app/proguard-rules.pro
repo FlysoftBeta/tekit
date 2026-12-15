@@ -19,7 +19,8 @@
 # Components the framework instantiates by name from the manifest.
 -keep class app.tekit.TekitApplication { *; }
 -keep class app.tekit.MainActivity { *; }
--keep class app.tekit.AssistantActivity { *; }
+-keep class app.tekit.SettingsActivity { *; }
+-keep class app.tekit.DockActivity { *; }
 -keep class app.tekit.InstallActivity { *; }
 -keep class app.tekit.BootReceiver { *; }
 -keep class app.tekit.EngineerModeActivationService { *; }

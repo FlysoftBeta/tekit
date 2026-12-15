@@ -104,7 +104,7 @@ order:
 8. Merge `app.tekit/app.tekit.EngineerModeActivationService` into
    `Settings.Secure.enabled_accessibility_services` and set `accessibility_enabled=1`, preserving
    other services ([`ShellSettings`](../adb/src/main/kotlin/app/tekit/adb/ShellSettings.kt)).
-9. Start `app.tekit/.MainActivity` with the Base64 appConfig extra when one was passed; a failure is
+9. Start `app.tekit/.SettingsActivity` with the Base64 appConfig extra when one was passed; a failure is
    logged and does not undo the install.
 10. Verify `app.tekit` with `PackageManager.getPackageInfo`, delete the pushed APK when it is under
     `/data/local/tmp`, and exit 0.

@@ -328,7 +328,7 @@ class ProductRuntime(
     /**
      * Applies the installer's opaque appConfig to a fresh install.
      *
-     * [MainActivity] calls this before the first frame. The payload is decoded strictly and written
+     * [SettingsActivity] calls this before the first frame. The payload is decoded strictly and written
      * only when this process found no `app-state.json` at start, so it never overwrites existing
      * user state; within the process it is applied at most once. A malformed payload is logged and
      * ignored, so the installer itself never fails. Blocking I/O: it waits for the initial state

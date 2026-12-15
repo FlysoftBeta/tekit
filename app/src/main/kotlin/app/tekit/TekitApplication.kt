@@ -15,7 +15,7 @@ import java.io.File
  * State lives in device-protected storage because the daemon must be usable before the first
  * unlock. The log buffer lives in shared storage and is opened after unlock. Background
  * bring-up (the VPN and the daemon activation) is armed here through [StartupCoordinator];
- * [MainActivity] drives the interactive activation.
+ * [SettingsActivity] drives the interactive activation.
  */
 class TekitApplication : Application() {
     lateinit var runtime: ProductRuntime

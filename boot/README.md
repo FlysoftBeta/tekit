@@ -119,11 +119,11 @@ a temporary file. The installer pushes the file and appends `--app-config <remot
 helper command; it never parses the payload into an installer shape.
 
 The helper reads the file as raw bytes, Base64-encodes them without line wrapping and starts the App
-with `am start -W -n app.tekit/.MainActivity --es app.tekit.installer.APP_CONFIG <base64>`. A
+with `am start -W -n app.tekit/.SettingsActivity --es app.tekit.installer.APP_CONFIG <base64>`. A
 missing, unreadable or larger-than-64 KiB `appConfig` file fails the bootstrap before the engineering
 mode is opened.
 
-The App is the only validator. `MainActivity` hands the extra to
+The App is the only validator. `SettingsActivity` hands the extra to
 `ProductRuntime.applyInstallerConfig`, which decodes it strictly as `AppConfig` (standard Base64,
 strict JSON, unknown fields rejected) and applies it only when `app-state.json` did not exist when
 the process started, and at most once per process. A payload that does not decode is logged and

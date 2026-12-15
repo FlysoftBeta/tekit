@@ -503,11 +503,11 @@ private object Bootstrap {
         ShellSettings.putSecure(ACCESSIBILITY_ENABLED, "1")
     }
 
-    /** The App's main activity may not exist before the App phase; that must not undo the install. */
+    /** The App's console activity may not exist before the App phase; that must not undo the install. */
     private fun startApp(appConfigBase64: String?) {
         val component = ComponentName(
             Endpoints.APP_PACKAGE,
-            "${Endpoints.APP_PACKAGE}.MainActivity",
+            "${Endpoints.APP_PACKAGE}.SettingsActivity",
         ).flattenToShortString()
         val extra = appConfigBase64?.let { value ->
             Log.i(TAG, "passing the installer appConfig extra (${value.length} base64 chars)")

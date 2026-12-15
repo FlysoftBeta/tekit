@@ -20,7 +20,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.ContextCompat
 import app.tekit.DaemonRegistry
-import app.tekit.MainActivity
+import app.tekit.SettingsActivity
 import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.protocol.Endpoints
@@ -103,8 +103,14 @@ internal object DockController {
     /** A snapshot is halved until its longer side is at most this. */
     private const val THUMBNAIL_MAX_SIDE = 1200
 
-    /** The dock's own window: never a card, and its resumes are not app switches. */
-    private val HIDDEN_ACTIVITIES = setOf("${Endpoints.APP_PACKAGE}/app.tekit.AssistantActivity")
+    /**
+     * The dock's own window and the launcher entry that opens it: never a card, and their resumes
+     * are not app switches.
+     */
+    private val HIDDEN_ACTIVITIES = setOf(
+        "${Endpoints.APP_PACKAGE}/app.tekit.DockActivity",
+        "${Endpoints.APP_PACKAGE}/app.tekit.MainActivity",
+    )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -681,7 +687,7 @@ private fun unregister(application: Application, receiver: BroadcastReceiver) {
  */
 internal fun Context.launchPackage(packageName: String) {
     val intent = when (packageName) {
-        this.packageName -> Intent(this, MainActivity::class.java)
+        this.packageName -> Intent(this, SettingsActivity::class.java)
         BLUETOOTH_SHORTCUT -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
         else -> packageManager.getLaunchIntentForPackage(packageName) ?: return
     }

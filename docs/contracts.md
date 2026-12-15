@@ -27,7 +27,7 @@ table:
 | `INSTANCE_LOCK_NAME` | `app.tekit.daemon` | Abstract socket of the single-instance lock |
 | `DAEMON_NICE_NAME` | `tekit-daemon` | `app_process --nice-name`, cgroup name, logcat tag |
 | `BOOTSTRAP_NICE_NAME` | `tekit-adb` | `app_process --nice-name`, logcat tag |
-| `EXTRA_INSTALLER_APP_CONFIG` | `app.tekit.installer.APP_CONFIG` | Intent extra carrying the installer appConfig to `MainActivity` |
+| `EXTRA_INSTALLER_APP_CONFIG` | `app.tekit.installer.APP_CONFIG` | Intent extra carrying the installer appConfig to `SettingsActivity` |
 | `ENGINEER_MODE_PACKAGE` | `com.sprd.engineermode` | Vendor engineering mode |
 | `ENGINEER_MODE_ACTIVITY` | `com.sprd.engineermode.EngineerModeActivity` | Activity to open |
 | `ACCESSIBILITY_COMPONENT` | `app.tekit/app.tekit.EngineerModeActivationService` | Accessibility settings entry |
@@ -298,11 +298,11 @@ temporary file, pushes it to `/data/local/tmp/tekit-installer-app-config.json` a
 to the bootstrap helper as `--app-config <path>`. The helper
 ([`BootstrapMain`](../adb/src/main/kotlin/app/tekit/adb/BootstrapMain.kt)) reads those bytes,
 Base64-encodes them without line wrapping and starts the App with
-`am start -W -n app.tekit/.MainActivity --es app.tekit.installer.APP_CONFIG <base64>`. A missing,
+`am start -W -n app.tekit/.SettingsActivity --es app.tekit.installer.APP_CONFIG <base64>`. A missing,
 unreadable or larger-than-64 KiB file fails the bootstrap. The installer removes the pushed file
 afterwards.
 
-[`MainActivity`](../app/src/main/kotlin/app/tekit/MainActivity.kt) passes a non-empty extra to
+[`SettingsActivity`](../app/src/main/kotlin/app/tekit/SettingsActivity.kt) passes a non-empty extra to
 `ProductRuntime.applyInstallerConfig`, which decodes standard Base64
 ([`InstallerAppConfig`](../app/src/main/kotlin/app/tekit/state/InstallerAppConfig.kt)) and then a
 strict [`AppConfig`](../app/src/main/kotlin/app/tekit/state/AppState.kt) JSON document (the `config`

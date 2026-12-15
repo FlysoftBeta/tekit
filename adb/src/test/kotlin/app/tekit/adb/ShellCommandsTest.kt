@@ -5,7 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ShellCommandsTest {
-    private val component = "app.tekit/app.tekit.MainActivity"
+    private val component = "app.tekit/app.tekit.SettingsActivity"
     private val extraKey = Endpoints.EXTRA_INSTALLER_APP_CONFIG
     private val extraValue = "eyJ1c2VyQ29uZmlnIjp0cnVlfQ=="
 

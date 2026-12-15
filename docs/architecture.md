@@ -18,7 +18,7 @@ document and [contracts.md](contracts.md).
 
 | Role | Process / entry | UID | Started by | Owns |
 | --- | --- | --- | --- | --- |
-| App | `app.tekit`, `TekitApplication` / `MainActivity` / `AssistantActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | launcher-equivalent `am start`, assistant, boot receiver, accessibility bind | `app-state.json`, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
+| App | `app.tekit`, `TekitApplication` / `MainActivity` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | launcher, assistant, bootstrap `am start`, boot receiver, accessibility bind | `app-state.json`, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
 | `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon]` | 1000 | App's accessibility activation, or its own update/restart path | system services, OEM providers, installs, policy, display, recents/usage, log pipes, teardown |
 | `tekit-adb` | `app_process` with `--nice-name=tekit-adb`, `app.tekit.adb.BootstrapMain` | 2000 | `boot/installer` over adb | self `APP_INFO` row via the engineering-mode shell, App install, shell-side settings, installer appConfig extra |
 
@@ -248,10 +248,10 @@ when all of these hold:
 
 The mark is the boot count and the package's update time in the device-protected `activation`
 preferences. The rule is evaluated after the unlock at process start, on `BOOT_COMPLETED`,
-`ACTION_USER_PRESENT`, `MainActivity.onResume`, when the accessibility service connects and when the
+`ACTION_USER_PRESENT`, the console's resume in `SettingsActivity`, when the accessibility service connects and when the
 daemon dies.
 
-On a first install, `MainActivity.onCreate` reads `Endpoints.EXTRA_INSTALLER_APP_CONFIG` — the
+On a first install, `SettingsActivity.onCreate` reads `Endpoints.EXTRA_INSTALLER_APP_CONFIG` — the
 Base64 payload the bootstrap passed with `am start` — and calls
 `ProductRuntime.applyInstallerConfig`. The config is decoded strictly as `AppConfig` and applied
 only when `app-state.json` did not exist when the process started, at most once per process; an
@@ -399,7 +399,7 @@ Each ensurer owns one setting and never touches another ensurer's key:
 | VpnAppOp | while `vpnEnabled`: App `activate_vpn=ALLOWED`, mdmservice `=IGNORED` |
 | AlwaysOnVpn | while `vpnEnabled`: `always_on_vpn_app=app.tekit`, `always_on_vpn_lockdown=1` |
 | VpnIcon | add `vpn` to `icon_blacklist` (default `rotate,headset`) |
-| Assistant | `assistant=app.tekit/app.tekit.AssistantActivity` |
+| Assistant | `assistant=app.tekit/app.tekit.DockActivity` |
 | UsbDebugging | helper row `{3:1,19:1}` and `adb_enabled` read-back |
 | Bluetooth | helper row `{2:1}` |
 | DocumentsUI | enable/restore `com.android.documentsui` |
@@ -622,11 +622,13 @@ icon's color, and it cannot be dismissed while an install runs. The Activity's f
 with any or no MIME type, and `application/octet-stream` from the system download and media providers,
 whose URIs carry no file name.
 
-`MainActivity` is the only console Activity, has no `MAIN`/`LAUNCHER` filter, and the App has no
-icon. `AssistantActivity`
-is the visible entry: the daemon registers it as `Settings.Secure.assistant`, so a long-press Home
-opens the dock over the current app. A second ASSIST while that window is resumed leaves the board
-as it is; only a window that comes back from covered starts a new opening. The dock reads recents
+The App's package label is `AAA_core`; its Activities carry tekit labels. `MainActivity` is the
+launcher entry (`MAIN`/`LAUNCHER`, label `tekit`): it has no window, opens `DockActivity` and
+finishes. `DockActivity` shows the dock over the current app; the daemon also registers it as
+`Settings.Secure.assistant`, so a long-press Home opens it. `SettingsActivity` is the console; the
+bootstrap starts it with the installer appConfig, and the dock opens it as tekit's own app entry.
+Neither `DockActivity` nor `MainActivity` becomes a dock card. A second ASSIST while the dock is
+resumed leaves the board as it is; only a window that comes back from covered starts a new opening. The dock reads recents
 through `tasks.recent` (at most 32), folds foreground switches from `usage.foreground` into its
 history, and holds pins/frecency in credential-encrypted history storage. A task thumbnail comes
 from `openTaskSnapshot`: the daemon calls `getTaskSnapshot` (Android 9 `activity`, 10+ the

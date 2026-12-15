@@ -16,7 +16,7 @@ VPN 相关的三项状态（`VpnAppOp`、`AlwaysOnVpn`、`VpnConsent`）只在
 | ACTIVATE_VPN | AppOps `android:activate_vpn` | 开启时 App `MODE_ALLOWED`、mdmservice `MODE_IGNORED`；restore 两者为 `MODE_DEFAULT` |
 | Always-on VPN | `Settings.Secure.always_on_vpn_app` / `always_on_vpn_lockdown` | 开启时 `app.tekit` / `1`；restore 清为 `null` / `null`（仅当前是 tekit 时） |
 | 状态栏 VPN 图标 | `Settings.Secure.icon_blacklist` | 逗号列表；Ensure 补 `vpn`，teardown 去掉；默认 `rotate,headset` |
-| 助手 | `Settings.Secure.assistant` | `app.tekit/app.tekit.AssistantActivity` |
+| 助手 | `Settings.Secure.assistant` | `app.tekit/app.tekit.DockActivity` |
 | 系统文件管理器 | `IPackageManager.setApplicationEnabledSetting` | `com.android.documentsui`；`ENABLED` / `DEFAULT` |
 | VPN 确认框 | `IPackageManager.setComponentEnabledSetting(com.android.vpndialogs/.ConfirmDialog)` | 开启时 `DISABLED`；restore 为 `DEFAULT` |
 | ADB | `Settings.Global.adb_enabled` + helper 策略（[02](02-mdmservice.md)） | `1` / `0`；策略 `{3:1,19:1}` |

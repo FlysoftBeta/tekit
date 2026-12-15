@@ -59,7 +59,7 @@ class InstallActivity : ComponentActivity() {
                 onInstall = model::install,
                 onOpenTekit = {
                     startActivity(
-                        Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     )
                 },
                 onLaunch = { launch ->

@@ -36,10 +36,10 @@ internal object EnsureTargets {
     val VPN_CONFIRM_DIALOG = ComponentName(VPN_DIALOGS_PACKAGE, "$VPN_DIALOGS_PACKAGE.ConfirmDialog")
 
     /**
-     * The assistant is the dock: long-pressing Home opens `AssistantActivity` over the app in
+     * The assistant is the dock: long-pressing Home opens `DockActivity` over the app in
      * front. The constant moves together with the App manifest.
      */
-    const val ASSISTANT_COMPONENT = Endpoints.APP_PACKAGE + "/app.tekit.AssistantActivity"
+    const val ASSISTANT_COMPONENT = Endpoints.APP_PACKAGE + "/app.tekit.DockActivity"
 }
 
 /**

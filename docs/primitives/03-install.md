@@ -308,6 +308,6 @@ new PackageInstallerSession(..., installerPackageName, callingUid, ...);
 
 ## 3.9 bootstrap 安装后的 App 启动
 
-`tekit-adb` 用 `am start -W -n app.tekit/.MainActivity`（有 appConfig 时再带
+`tekit-adb` 用 `am start -W -n app.tekit/.SettingsActivity`（有 appConfig 时再带
 `--es app.tekit.installer.APP_CONFIG <base64>`）启动 App。App 启动失败只记录日志，不回滚安装；
 daemon 的启动属于 App 的激活流程，不属于 bootstrap。

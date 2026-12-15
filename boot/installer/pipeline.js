@@ -15,7 +15,7 @@ const { createAdb, describeResult, deviceCommand, parseDevices, resolveAdb } = r
 const { DEFAULT_TIMEOUTS } = require('./config');
 
 const APP_PACKAGE = 'app.tekit';
-const MAIN_ACTIVITY = 'app.tekit/.MainActivity';
+const SETTINGS_ACTIVITY = 'app.tekit/.SettingsActivity';
 const BOOTSTRAP_CLASS = 'app.tekit.adb.BootstrapMain';
 const BOOTSTRAP_NICE_NAME = 'tekit-adb';
 const DAEMON_NAME = 'tekit-daemon';
@@ -742,8 +742,8 @@ module.exports = {
     APP_PACKAGE,
     BOOTSTRAP_CLASS,
     DAEMON_NAME,
-    MAIN_ACTIVITY,
     PHASE_NAMES,
+    SETTINGS_ACTIVITY,
     REMOTE_APP_CONFIG,
     REMOTE_APK,
     InstallerError,
