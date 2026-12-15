@@ -264,10 +264,13 @@ existing record is never overwritten and a bad payload is logged and ignored.
 [`InstallActivity`](../app/src/main/kotlin/app/tekit/InstallActivity.kt) opens every managed install:
 the App's file picker starts it, and other apps reach it through its `VIEW` filters. It is exported,
 so it only inspects the file; the install starts when the user confirms. A failed install keeps the
-prepared files and can be repeated from the same card.
+opened source and can be repeated from the same card.
 
-[`InstallPackages`](../app/src/main/kotlin/app/tekit/InstallPackage.kt) prepares the file in
-`cache/install/<uuid>/`. The format is recognised from the content: a zip with `AndroidManifest.xml`
+[`InstallPackages`](../app/src/main/kotlin/app/tekit/InstallPackage.kt) reads the file where it is
+and writes no copy: a `file:` URI by its path, any other URI through the descriptor the provider
+returns, opened by its `/proc/self/fd` path. A source that can only be read in order (a pipe, or a
+descriptor that cannot seek) is refused with a request to save the file to local storage first. The
+format is recognised from the content: a zip with `AndroidManifest.xml`
 at its root is an APK, a zip with APK entries is a bundle (APKS from SAI or bundletool, APKM, XAPK).
 An encrypted APKM is not a zip and is refused. A split is identified by the `package` and `split`
 attributes of its binary manifest ([`ApkManifest`](../app/src/main/kotlin/app/tekit/ApkManifest.kt)),
@@ -287,11 +290,15 @@ are:
 Dropping a feature drops its configuration splits, choosing it adds their defaults, and choosing one
 of its configuration splits adds the feature. A selection that leaves the base or a selected feature
 without a usable ABI or without a density, although the bundle offers such splits, shows a warning
-but can be installed. All splits stay in the cache until the install succeeds or the card closes.
+but can be installed. The source stays open until the install succeeds or the card closes.
 
-The base is read with the App's `PackageManager` and must not be `app.tekit`; it must have a
-positive version and a signing certificate. Directories a killed process left behind are deleted after
-24 hours.
+A plain APK is read with the App's `PackageManager`. A bundle's APKs are read from the archive by
+[`ApkStream`](../app/src/main/kotlin/app/tekit/ApkStream.kt) in one pass over each entry: the binary
+manifest, the signer (v3, else v2 from the APK Signing Block, else the v1 PKCS#7 certificate), the
+md5 and the size. The base must not be `app.tekit`; it must have a positive version and a signing
+certificate. A bundle's label and icon come from its metadata (`manifest.json`, `info.json`,
+`meta.sai_v2.json` or `meta.sai_v1.json`, and `icon.png`), else from the installed version, else
+the package name and the default icon.
 
 [`ManagedApps.install`](../app/src/main/kotlin/app/tekit/ManagedApps.kt) builds an `MdmRow` from the
 base APK (`appId=0`, label as name, empty download URL, type 0, rating 0). Before the call it persists
@@ -299,7 +306,11 @@ the package into `mdmScope`, writes an `InstallClaim` and adds the package to `P
 VPN snapshot is refreshed so the rewriter hides it.
 
 `mdm.rowWrite` carries the `MdmRow`; `mdm.install` carries 1–64 read descriptors and only the target
-package name, version, size and timeout, never the row itself. The App writes the row first. The
+package name, version, the md5 and size of each descriptor and the timeout, never the row itself.
+[`DaemonStreams`](../app/src/main/kotlin/app/tekit/DaemonStreams.kt) feeds every APK through a
+reliable pipe from its source; a source failure closes the pipe with an error. The daemon writes
+each descriptor into the session while computing its md5 and abandons the session when the md5 or
+the size differs or the writer reported an error. The App writes the row first. The
 daemon then checks that the row exists with the requested version, adds the package to the install
 whitelist, requests the OEM refresh and waits 2 s, then runs one PackageInstaller session owned by
 uid 1000 with installer `com.android.packageinstaller`: `base.apk`, `splitN.apk`, `fsync`, commit,
@@ -327,9 +338,10 @@ package, pairs each row with the installed version PackageManager reports and sk
 [`SystemApps`](../app/src/main/kotlin/app/tekit/SystemApps.kt) drops packages in `managedApps` or
 `mdmScope`, so the tab and `我的应用` are disjoint.
 
-A system-app install downloads `DOWNLOAD_URL` through
-[`ApiClient`](../app/src/main/kotlin/app/tekit/ApiClient.kt), verifies size/md5 and the APK's package,
-version and signer, then writes the row with `mdm.rowWrite` and installs with `mdm.install`. It does
+A system-app install writes the row with `mdm.rowWrite`, then downloads `DOWNLOAD_URL` through
+[`ApiClient`](../app/src/main/kotlin/app/tekit/ApiClient.kt) straight into the `mdm.install` pipe.
+`ApkStream` reads the body as it passes: a size or md5 that differs from the row, or an APK whose
+package, version or signer differs, fails the writer, so the daemon abandons the session. It does
 not write `managedApps`, `mdmScope`, `installClaims`, `alwaysRunApps` or `PendingInstalls`, so the
 package stays out of tekit's management and hidden-app sets. A system-app uninstall calls only
 `mdm.uninstall`; the catalogue row stays, the list then shows the app as not installed and it can be
@@ -343,13 +355,16 @@ Self update accepts only the composite release package.
 selection must be the whole archive or `.00`; when the zstd stream crosses a volume boundary the
 App asks the user to pick volume 2, 3, ... and reads only that file. The picked files are
 concatenated through `VolumeInputStream`, the zstd frames are decoded, and only
-`tekit/update/tekit.apk` is extracted from the tar; `boot/`, `cert/`, `README.txt`, `SHA256SUMS`
-and directories are ignored, unsafe entry paths are rejected, and the APK is capped at 512 MiB.
+`tekit/update/tekit.apk` is read from the tar, as a stream; `boot/`, `cert/`, `README.txt`,
+`SHA256SUMS` and directories are ignored, unsafe entry paths are rejected, and the APK is capped at
+512 MiB. No file is written.
 
-[`SelfUpdate`](../app/src/main/kotlin/app/tekit/SelfUpdate.kt) accepts only `app.tekit`, requires a
-version not lower than the installed one and the same signing certificate, copies the extracted APK
-to `cache/self-update/<md5>.apk`, persists `update = INSTALLING`, and sends `update.install` with one
-read descriptor (600 s daemon timeout). The extracted APK is deleted after the install. The daemon
+[`SelfUpdate`](../app/src/main/kotlin/app/tekit/SelfUpdate.kt) reads the package twice. The first
+pass reads the APK's manifest, signer, md5 and size with `ApkStream`; it accepts only `app.tekit`
+and requires a version not lower than the installed one and the same signing certificate. It then
+persists `update = INSTALLING`; the second pass reads the same picked files again, without asking
+for volumes, and streams the APK through a pipe with `update.install` (600 s daemon timeout). The
+daemon installs only bytes with the first pass's md5 and size. The daemon
 refuses the update while the App process is persistent and asks for a device restart; otherwise it
 writes the target self row first, keeps the whitelist, installs, confirms the version, rewrites the
 row to the installed version, and schedules a restart from the installed `sourceDir`; the reply
@@ -459,7 +474,7 @@ candidate like any other absent package. The decoder normalises the other fields
 lower-case hashes, defaults for missing values, aliases) and skips entries that cannot become a
 catalogue row ([04-api-server](primitives/04-api-server.md#45-响应解码与校验)). The direct path bounds
 the compressed response at 4 MiB and its decompressed body at 16 MiB; the passthrough frame carries
-at most 32 MiB and its decoded body at most 16 MiB. Both upload one gzip payload as
+at most 32 MiB and its decoded body at most 16 MiB. Both stream one gzip payload through a pipe as
 `mdm.appListPlan`, then re-upload the same list for `mdm.appListApply`. Plan is read-only and computed
 against the current catalogue; apply recomputes it and executes only the selected
 `(package, change)` keys, always re-asserting the self row.

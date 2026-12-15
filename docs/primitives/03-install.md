@@ -8,7 +8,7 @@
 
 tekit 的两个安装者：`tekit-adb`（uid 2000）在 bootstrap 中用自己创建的 session 安装 `app.tekit`；
 `tekit-daemon`（uid 1000）用 App 通过 bridge 交来的 `IPackageInstaller` 安装纳管应用和自身更新。
-App 只把 APK 读成 FD 传过来，daemon 不落 APK 文件。安装与更新的完整流程、状态归属见
+App 把 APK 字节经可靠管道（`ParcelFileDescriptor.createReliablePipe`）的读端传过来，daemon 不落 APK 文件。安装与更新的完整流程、状态归属见
 [architecture.md](../architecture.md#install-uninstall-self-update-teardown) 与
 [bootstrap.md](../bootstrap.md)。
 
@@ -21,10 +21,13 @@ App 只把 APK 读成 FD 传过来，daemon 不落 APK 文件。安装与更新�
 写 `APP_INFO` 行要的 `packageName` / `versionCode` / `versionName` / `appSignature` / `md5` 全部从 APK 读。
 tekit 里由发起安装的一侧读：
 
-- App 的 `ManagedApps.inspect` 用 `PackageManager.getPackageArchiveInfo` 读用户选中的 APK；
+- App 的 `ManagedApps.inspect` 用 `PackageManager.getPackageArchiveInfo` 读用户选中的单个 APK；
+  bundle 里的 APK、系统应用下载和自更新包里的 APK 由 `ApkStream` 顺序读一遍得到同样的字段
+  （二进制清单；签名取 APK Signing Block 的 v3，否则 v2，否则 v1 PKCS#7 证书；`md5` 与大小）；
 - `tekit-adb` 的 `ApkMetadata` 用 shell 的 `PackageManager` 读推送到 `/data/local/tmp` 的 APK；
-- `tekit-daemon` 不读 APK，只接收 `packageName` / `versionCode` / `size` 元数据，在装完后用
-  `IPackageManager` 回读实际版本；实际版本与目标不同时由 App 再 `mdm.rowWrite` 修正行。
+- `tekit-daemon` 不解析 APK，只接收 `packageName` / `versionCode` 和每个描述符的 `md5` / `size`，
+  写 session 时边写边算 `md5`，在装完后用 `IPackageManager` 回读实际版本；实际版本与目标不同时由
+  App 再 `mdm.rowWrite` 修正行。
 
 ```kotlin
 // Android 9 只靠 GET_SIGNATURES 收集归档签名
@@ -111,17 +114,25 @@ fun removeInstallWhitelisted(pkgs: Collection<String>) = synchronized(lock) {
 ## 3.5 一个 session 装 base + split
 
 `mdm.install` 允许 1–64 个描述符：第一个写 `base.apk`，其余按顺序写 `splitN.apk`；调用方按 base 在
-前、split 在后传，`size` 是所有描述符的总字节数，目录行只描述 base。
+前、split 在后传，`files` 按同样顺序给出每个描述符的 `md5` 与 `size`（`size` 为 0 表示未知，只校验
+`md5`），目录行只描述 base。描述符是管道时没有长度：`openWrite` 的长度用 `size`，未知时传 -1。
+读完后调 `fd.checkError()`，可靠管道的写端用 `closeWithError` 关闭时这里会抛错；字节数或 `md5`
+不符时 `abandon`，不 commit。
 
 ```kotlin
 // installer：App 通过 bridge 交来的 IPackageInstaller；daemon 不能自己取 package service
 const val INSTALL_REPLACE_EXISTING = 0x00000002   // PackageManager 隐藏常量
 const val INSTALL_ALLOW_DOWNGRADE = 0x00000080
 
-fun installFromFds(fds: List<ParcelFileDescriptor>, metadata: InstallMetadata, timeoutMs: Long) {
+fun installFromFds(
+    fds: List<ParcelFileDescriptor>,
+    expected: List<ExpectedFile>,           // 每个描述符的 size / md5，顺序与 fds 相同
+    metadata: InstallMetadata,
+    timeoutMs: Long,
+) {
     val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
         setAppPackageName(metadata.packageName)
-        setSize(metadata.size)
+        setSize(expected.sumOf { it.size })
     }
     allowReplaceAndDowngrade(params)
     val sessionId = installer.createSession(
@@ -135,10 +146,14 @@ fun installFromFds(fds: List<ParcelFileDescriptor>, metadata: InstallMetadata, t
     try {
         fds.forEachIndexed { index, fd ->
             val name = if (index == 0) "base.apk" else "split$index.apk"
-            val length = fd.statSize.takeIf { it >= 0 } ?: -1L
+            val want = expected[index]
+            val digest = MessageDigest.getInstance("MD5")
             ParcelFileDescriptor.AutoCloseInputStream(fd.dup()).use { input ->
-                session.openWrite(name, 0, length).use { out ->
-                    input.copyTo(out)
+                session.openWrite(name, 0, want.size.takeIf { it > 0 } ?: -1L).use { out ->
+                    val total = DigestInputStream(input, digest).copyTo(out)
+                    fd.checkError()             // 管道写端出错时抛 IOException
+                    require(want.size == 0L || total == want.size) { "$name size differs" }
+                    require(digest.digest().toHex() == want.md5) { "$name md5 differs" }
                     session.fsync(out)          // 不 fsync 时 commit 可能读到缺页
                 }
             }

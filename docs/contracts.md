@@ -171,8 +171,10 @@ its own 3 s timeout.
 - `callWithFile` carries one descriptor; `callWithFiles` carries at least one, and a `null` element
   makes the whole call `BAD_REQUEST`. `mdm.install` takes 1 to 64 files; `update.install`,
   `mdm.appListPlan` and `mdm.appListApply` take exactly one.
-- The App opens a read descriptor for `mdm.install`, `mdm.appListPlan`, `mdm.appListApply` and
-  `update.install`. The daemon reads it and never writes into it.
+- The App passes the read end of a reliable pipe for `mdm.install`, `mdm.appListPlan`,
+  `mdm.appListApply` and `update.install` and writes the bytes from another thread. The daemon
+  reads it and never writes into it; for an install it calls `checkError()` after the last byte,
+  so a writer that closed with an error fails the call.
 - `DaemonClient` closes the App's descriptor after the binder call in every outcome. The daemon
   closes its received descriptor in `DaemonServer.submit` after the handler and before the reply.
   Handlers that read a descriptor use a duplicate, so the server's close is the only close of the
