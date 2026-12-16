@@ -17,6 +17,7 @@ import app.tekit.daemon.mdm.MdmAppHandlers
 import app.tekit.daemon.mdm.MdmCatalog
 import app.tekit.daemon.mdm.MdmHandlers
 import app.tekit.daemon.profile.ManagedProfileDeleteHandlers
+import app.tekit.daemon.profile.ProfileDevices
 import app.tekit.daemon.system.AppOps
 import app.tekit.daemon.system.DisplayDensity
 import app.tekit.daemon.system.IflyLogin
@@ -180,6 +181,7 @@ internal class DaemonRuntime {
             Log.w(TAG, "the process did not leave its launcher cgroup")
         }
         system = SystemContext.create()
+        requireManagedTarget()
         providers = ProviderClient()
         settings = SettingsStore(providers, targetUserId)
         mdmCatalog = MdmCatalog(providers)
@@ -286,6 +288,19 @@ internal class DaemonRuntime {
                 "is serving as uid ${Process.myUid()} for user $targetUserId",
         )
         return true
+    }
+
+    /**
+     * Verifies that [targetUserId] is a managed profile of the main user before any service starts.
+     *
+     * The App/Companion launch path already selects the marker's managed user; this check keeps a
+     * manually supplied secondary user from starting a daemon outside the product target model.
+     */
+    private fun requireManagedTarget() {
+        val profiles = ProfileDevices(system).profiles(Endpoints.USER_ID)
+        require(profiles.any { it.userId == targetUserId && it.managed }) {
+            "daemon target $targetUserId is not a managed profile of user ${Endpoints.USER_ID}"
+        }
     }
 
     /**
