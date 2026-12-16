@@ -4,8 +4,10 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -16,6 +18,7 @@ import android.util.Log
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import androidx.core.content.ContextCompat
 import app.tekit.activation.AccessibilityNode
 import app.tekit.activation.EngineerModeAutomator
 import app.tekit.activation.Step
@@ -33,7 +36,8 @@ import app.tekit.protocol.describe
  * is the success signal. Ten taps on the overlay and [onInterrupt] are the manual escape paths.
  *
  * Only the Companion role starts the automation; the service ignores a connection under any other
- * role.
+ * role. On connect and on the user-present broadcast it asks [ActivationController] to evaluate the
+ * automatic activation.
  */
 class EngineerModeActivationService : AccessibilityService(), WindowSource {
     private val main = Handler(Looper.getMainLooper())
@@ -61,6 +65,26 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
         }
     }
 
+    private val userPresent = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_USER_PRESENT) {
+                ActivationController.onUserPresent()
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        // SystemUI sends this broadcast, and before Android 13 a not-exported receiver only hears
+        // the system UID and tekit itself. The action is protected, so no other app can send it.
+        ContextCompat.registerReceiver(
+            this,
+            userPresent,
+            IntentFilter(Intent.ACTION_USER_PRESENT),
+            ContextCompat.RECEIVER_EXPORTED,
+        )
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         if (runtimeRole() != RuntimeRole.COMPANION) return
@@ -70,6 +94,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
             info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
             serviceInfo = info
         }
+        ActivationController.autoActivate()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
@@ -85,6 +110,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
             finishActivation("无障碍服务已断开")
         }
         main.removeCallbacks(waitForExit)
+        unregisterReceiver(userPresent)
         removeOverlay()
         instance = null
         super.onDestroy()
@@ -102,6 +128,11 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
             ActivationController.finished(MSG_LOCKED)
             return
         }
+        val target = CompanionTarget.managedUserId(this)
+        if (target == null) {
+            ActivationController.finished(getString(R.string.activation_target_missing))
+            return
+        }
         ActivationAttempts.mark(this)
         val sourceDir = applicationInfo.sourceDir
         if (sourceDir.isNullOrBlank()) {
@@ -109,7 +140,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
             return
         }
         val command = try {
-            DaemonCommand.command(sourceDir, currentUserId())
+            DaemonCommand.command(sourceDir, target)
         } catch (failure: RuntimeException) {
             ActivationController.finished("无法构造激活命令：${failure.describe()}")
             return

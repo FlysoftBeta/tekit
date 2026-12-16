@@ -36,13 +36,16 @@ import kotlinx.coroutines.withTimeoutOrNull
  * [reattach] and then attaches again. The provider handle is closed after the attach call, but the
  * provider binder is kept linked for death notification. The authoritative session belongs to
  * [DaemonRuntime]: [onAttached] publishes a reply, [onDetached] withdraws it. The provider is opened
- * in [targetUserId]; a reply from another user, or one without the user key, is rejected.
+ * in [providerUserId]; a reply whose userId differs from [expectedUserId], or one without the user
+ * key, is rejected. The primary bridge expects the daemon target and the companion bridge expects
+ * the main user.
  */
 internal class AppBridge(
     private val providers: ProviderClient,
     private val daemon: IBinder,
     private val scope: CoroutineScope,
-    private val targetUserId: Int,
+    private val providerUserId: Int,
+    private val expectedUserId: Int,
     private val onAttached: (AppSession) -> Unit,
     private val onDetached: () -> Unit,
 ) {
@@ -237,7 +240,7 @@ internal class AppBridge(
     }
 
     private fun attach(): Attachment {
-        val handle = providers.open(Endpoints.BRIDGE_AUTHORITY, targetUserId)
+        val handle = providers.open(Endpoints.BRIDGE_AUTHORITY, providerUserId)
         try {
             val provider = handle.provider
             val extras = Bundle().apply {
@@ -300,7 +303,7 @@ internal class AppBridge(
         }
         val userId = bridgeSessionUserId(
             optionalInt(reply, Endpoints.BRIDGE_REPLY_APP_USER_ID),
-            targetUserId,
+            expectedUserId,
         )
         AppSession(
             appUid = appUid,
@@ -407,21 +410,21 @@ internal fun appProcessFailure(failure: RpcException): AppProcessAnswer =
     if (failure.cause is IllegalStateException) AppProcessAnswer.REPLACED else AppProcessAnswer.NONE
 
 /**
- * Validates the reply's user against the daemon target. A reply without the user key or from
- * another user is rejected.
+ * Validates the reply's user against the bridge's expected App user. A reply without the user key
+ * or from another user is rejected.
  */
-internal fun bridgeSessionUserId(replyUserId: Int?, targetUserId: Int): Int {
+internal fun bridgeSessionUserId(replyUserId: Int?, expectedUserId: Int): Int {
     if (replyUserId == null) {
         throw RpcException(
             ErrorCode.PROTOCOL,
             "the App bridge reply has no userId",
         )
     }
-    if (replyUserId != targetUserId) {
+    if (replyUserId != expectedUserId) {
         throw RpcException(
             ErrorCode.PROTOCOL,
-            "the App bridge reply is for user $replyUserId, not target user $targetUserId",
+            "the App bridge reply is for user $replyUserId, not expected user $expectedUserId",
         )
     }
-    return targetUserId
+    return expectedUserId
 }

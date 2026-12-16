@@ -5,15 +5,22 @@
 
 1. App 暴露一个**导出**的 ContentProvider；
 2. daemon 在它的目标用户里用 `IActivityManager.getContentProviderExternal` 拿到它的
-   `IContentProvider`；
+   `IContentProvider`；目标不是主用户时，还会为主用户的 companion bridge 打开主用户的同一个
+   provider；
 3. daemon `call("attach")`，把**自己的 binder** 和身份信息放进 `extras`；
 4. App 校验 `Binder.getCallingUid() == 1000` 后收下，在 reply 里回传 daemon 自己查不到的系统服务
-   binder、App 元数据和 App 自己的用户；
+   binder、App 元数据和 App 自己的用户；每条 bridge 校验 reply 的用户是否等于自己的期望用户；
 5. 需要 profile owner 时，daemon 在同一个 provider 上调 `profileOwner`，同样只允许 uid 1000；
    reply 用 `ownerKnown` / `owner` 区分查询失败、无 owner、有 owner；
 6. 之后 App 直接调 daemon 的 AIDL。
 
-extras / reply 的 key、类型与必填性见 [contracts](../contracts.md#bridge-attach)；AIDL 方法顺序与
+目标不是主用户时 daemon 同时持有两条 bridge：primary 打开目标用户 provider 并期望目标用户 App，
+companion 打开主用户 provider 并期望主用户 App；target=main 时没有 companion bridge。两条 bridge
+使用同一个 daemon binder，companion bridge 只在 primary session 发布后启动；一条 bridge 的 attach
+或 detach 不覆盖另一条的 session；shutdown/exit 停两条。
+
+extras / reply 的 key、类型与必填性见 [contracts](../contracts.md#bridge-attach)；双 session 的
+UID 授权与 allowlist 见 [contracts](../contracts.md#session-authorization)；AIDL 方法顺序与
 fd 规则见 [contracts](../contracts.md#aidl)。attach 循环与会话发布属于
 [architecture](../architecture.md#app--daemon-bridge)。
 
@@ -66,15 +73,16 @@ class BridgeProvider : ContentProvider() {
   `usagestats`、`activity_task`（Android 10+）用 `ServiceManager.getService` 反射，结果本身就是
   `IBinder`。App 不依赖 `hidden-api` 桩（[07](07-hidden-api.md)）。
 - Android 9 没有 `activity_task` 服务，reply 里就不放这个 key。
-- reply 的 `userId` 是 App 进程自己的用户（普通 App UID / `Endpoints.USER_ID_RANGE`）。daemon
-  校验它与 daemon 目标用户一致；缺少这个 key 的 reply 是 `PROTOCOL`。字段与校验规则见
+- reply 的 `userId` 是 App 进程自己的用户（普通 App UID / `Endpoints.USER_ID_RANGE`）。每条
+  bridge 校验它等于自己的期望用户：primary 是 daemon 目标用户，companion 是主用户；缺少这个 key
+  或不相等的 reply 是 `PROTOCOL`。字段与校验规则见
   [contracts](../contracts.md#bridge-attach)。
 - `applicationInfo.sourceDir` 会在包被替换而进程未结束时原地更新；要知道进程启动时的 APK，只能在
   `onCreate` 里记下。
 
 ## 10.2 daemon 侧
 
-provider 在 daemon 的目标用户里打开，释放时用同一个用户。
+primary bridge 的 provider 在 daemon 的目标用户里打开，释放时用同一个用户；companion bridge 用主用户打开和释放同一个 provider。
 
 ```kotlin
 fun attach(userId: Int): Attachment {
@@ -114,7 +122,8 @@ fun attach(userId: Int): Attachment {
   death 通知，再次 attach。
 - provider 在 daemon 的目标用户里打开。该用户已安装 App 且处于 running/unlocked 时，打开
   provider 会由系统按需启动该用户的 App 进程并提供 provider，daemon 不需要用 `am` 启动 App；
-  managed profile 作为目标时，启动的是 profile 用户里的 `app.tekit` 进程。未安装或用户不可用时
+  managed profile 作为目标时，启动的是 profile 用户里的 `app.tekit` 进程。companion bridge 打开
+  主用户的 provider，启动的是主用户 Companion 进程。未安装或用户不可用时
   `holder` / `provider` 为 null，attach 只能轮询重试。
 - `IContentProvider.call` 的重载随版本变化（[01](01-provider.md)、[07](07-hidden-api.md)）；
   provider 里抛出的 `SecurityException` / `IllegalStateException` 会原样跨进程回到 daemon。
@@ -122,8 +131,12 @@ fun attach(userId: Int): Attachment {
   这些服务只能用 reply 里的 binder；`device_policy` 也不在 daemon 域 find 名单里，profile owner
   由 App 的 DPM 查询（见 [contracts](../contracts.md#bridge-profile-owner-query)）；`activity`、
   settings provider 与 system Context 的 `UserManager` 可以自己用。
-- provider 的 attach 校验只证明调用方是 uid 1000；daemon 方法另外按 reply 里的 `appUid` 校验每次
-  调用者。
+- provider 的 attach 校验只证明调用方是 uid 1000；daemon 方法按 primary session 和 companion
+  session 的 `appUid` 分别校验调用者。primary 保持全部方法；companion 只允许 `system.hello` 和
+  `system.status`，其余方法、文件调用、`openTaskSnapshot` 和日志流都拒绝 `PERMISSION_DENIED`。
+  调用者 UID 同时匹配两个 session 或都不匹配时也拒绝；`DaemonStatus` 只描述 primary session。
+  companion session 不替换 primary，也不发布 packages、installer、Ensure 或 first-session
+  完成。授权细节见 [contracts](../contracts.md#session-authorization)。
 
 ## 10.3 AIDL 形状
 

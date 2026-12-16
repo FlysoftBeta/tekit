@@ -21,10 +21,12 @@ import kotlin.concurrent.thread
  * when the service is missing.
  *
  * The automatic path ([autoActivate]) starts the engineering-mode page when the setting is on, the
- * accessibility service is connected, the lock screen is dismissed, no daemon exists and
- * [ActivationAttempts] has no mark. Every activation and a deliberate stop set the mark, so a failed
- * or stopped daemon is not started again before the next boot or update. A call that finds one
- * condition missing does nothing.
+ * managed-profile marker names a target user, the current boot is not suppressed by a deliberate
+ * daemon stop, the accessibility service is connected, the lock screen is dismissed, no daemon
+ * exists and [ActivationAttempts] has no mark. The daemon is started for the marked user, never for
+ * the main user. Every activation and a deliberate stop set the mark, so a failed or stopped daemon
+ * is not started again before the next boot or update. A call that finds one condition missing does
+ * nothing.
  *
  * Both activation paths are gated by [RuntimeRole]. Only [RuntimeRole.COMPANION] may drive the
  * engineering-mode page; every other role returns without starting anything.
@@ -134,7 +136,9 @@ object ActivationController {
         roleOf(service) == RuntimeRole.COMPANION &&
             !DaemonRegistry.isConnected() &&
             UnlockState.isScreenUnlocked(service) &&
-            !ActivationAttempts.attempted(service)
+            !ActivationAttempts.attempted(service) &&
+            CompanionTarget.managedUserId(service) != null &&
+            !CompanionSuppression.suppressedForBoot(service)
 
     private fun roleOf(service: EngineerModeActivationService): RuntimeRole =
         (service.application as TekitApplication).role

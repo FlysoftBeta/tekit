@@ -14,16 +14,29 @@ primitive 正文使用 tekit 的角色名，对应关系如下：
 | 守护进程 / system uid 进程 | `tekit-daemon`：uid 1000，`app_process --nice-name=tekit-daemon`，入口 `app.tekit.daemon.DaemonMain boot <userId>` / `daemon <userId>`，两个参数都必须给出 |
 | 引导 / shell 侧助手 | `tekit-adb`：uid 2000，`app_process --nice-name=tekit-adb`，入口 `app.tekit.adb.BootstrapMain` |
 | managed profile helper | `ProfileSetupMain`：uid 1000，bootstrap 时从已安装主 APK 以 `app_process` 运行一次 |
-| App | `app.tekit`：App 自己的 uid，managed Primary 的 Compose UI、`app-state.json`、bridge provider、Status 页的手动启动命令、VPN/rewriter |
+| App | `app.tekit`：App 自己的 uid，managed Primary 的 Compose UI、`app-state.json`、bridge provider、Status 页的手动启动命令、主 Companion 的自动激活、VPN/rewriter |
 | boot host | `boot/installer`、`boot/rewriter`、`tools/release/package.js`，只在构建机运行，不在设备上 |
 
 App 进程的运行时角色（`PRIMARY` / `COMPANION` / `UNSUPPORTED`）由进程用户和公开 profile 列表派生，
 不持久化：主用户进程是 `COMPANION`（无 UI），非主用户进程在 profile 列表不是恰好一项时是
 `PRIMARY`（唯一 UI），只看到自身一个 profile 时是 `UNSUPPORTED`。首次 bootstrap 通过工程模式直连
 命令启动 target=managed 的 daemon；`Status` 页的手动激活入口属于 Primary UI：它复制直启命令并打开
-工程模式，由用户执行。没有启动或界面事件触发自动激活，也没有自动 target 配置。daemon 的主用户作用域
-按该实例的目标用户判断，与 App 的运行时角色无关。角色的解析与门控规则见
-[architecture](../architecture.md#app-runtime-role)，daemon 主用户作用域见
+工程模式，由用户执行。
+
+主用户 Companion 会自动激活 daemon：target 取 `Settings.Global.tekit_managed_profile_user`（只接受
+1..99999；缺失、非法或读取失败不自动，也不回退 user 0），`sourceDir` 是 Companion 自己的已安装
+APK。触发点是 App 启动后解锁、无障碍服务连接、`ACTION_USER_PRESENT` 和 daemon 死亡监听；要求
+Companion 角色、`AppConfig.autoActivation` 开启、无障碍服务已连接、屏幕解锁、无 daemon、本
+boot/package period 未尝试且本 boot 未被抑制。成功信号是 daemon 的 companion session attach，该
+session 只在 primary session 建立后出现。`system.stop` 把当前 `Settings.Global.BOOT_COUNT` 写入
+`Settings.Global.tekit_auto_activation_suppressed_boot`，本 boot 不再自动；下一 boot 恢复，手动直启
+仍可用。没有 Companion 或无障碍服务时，仍走 Primary 的手动工程模式命令。Companion session 只读，
+只允许 `system.hello` 和 `system.status`，主用户 policy/VPN/rewriter 不由它控制。
+
+daemon 的主用户作用域按该实例的目标用户判断，与 App 的运行时角色无关。角色的解析与门控规则见
+[architecture](../architecture.md#app-runtime-role)，自动激活条件见
+[architecture](../architecture.md#startup-and-daemon-activation)，Companion session 授权见
+[contracts](../contracts.md#session-authorization)，daemon 主用户作用域见
 [contracts](../contracts.md#main-user-target-scope)。
 
 正文里的“工程模式页面”/“工程模式进程”是 SPRD 的 `com.sprd.engineermode`（uid 1000 的 vendor 进程，
@@ -37,9 +50,9 @@ provider 的 calling package / attribution 随调用者变化：
 
 设备上跨 uid 的脚本与完成标记都在 `/sdcard/tekit`：`tekit-adb` 写 `row.sh`、`profile.sh` 和
 `system-packages.txt`；工程模式页面以 uid 1000 执行脚本，脚本写各自的状态、日志与结果文件，profile
-helper 写 `profile.result`；App 持有 `logbuffer`。Status 页的手动启动 daemon 和 bootstrap 的 managed
-daemon 启动都使用直启命令，不写共享脚本。`/data/local/tmp` 只放 bootstrap 推送的 APK 和 appConfig，
-不能当跨 uid 的交换目录。
+helper 写 `profile.result`；App 持有 `logbuffer`。Status 页的手动启动 daemon、bootstrap 的 managed
+daemon 启动和 Companion 自动激活都使用直启命令，不写共享脚本。`/data/local/tmp` 只放 bootstrap 推送的
+APK 和 appConfig，不能当跨 uid 的交换目录。
 
 ## primitives
 
@@ -49,14 +62,14 @@ daemon 启动都使用直启命令，不写共享脚本。`/data/local/tmp` 只�
 | [02-mdmservice.md](02-mdmservice.md) | 主用户的 `com.iflytek.mdmservice`：`APP_INFO` 列与 CRUD、`HELPER_POLICY` 行、应用列表写入规则 |
 | [03-install.md](03-install.md) | 包安装：元数据、白名单、PackageInstaller session（bootstrap 的主用户/managed 安装、目标用户自更新与 managed profile 自安装）、回执与校验、卸载、uid/session 归属 |
 | [04-api-server.md](04-api-server.md) | OEM MDM API：auth 头与表单签名、登录态、应用列表接口、有界解码 |
-| [05-state.md](05-state.md) | 设备状态：settings、AppOps、组件开关、列表格式与异步生效 |
-| [06-engineer-mode.md](06-engineer-mode.md) | SPRD 工程模式：页面是 argv runner、遮罩、`EngineerModeAutomator`、UiAutomation、完成信号 |
+| [05-state.md](05-state.md) | 设备状态：settings、AppOps、组件开关、列表格式、异步生效、自动激活 marker/suppression 键 |
+| [06-engineer-mode.md](06-engineer-mode.md) | SPRD 工程模式：页面是 argv runner、遮罩、`EngineerModeAutomator`、UiAutomation、完成信号、Companion 自动激活 |
 | [07-hidden-api.md](07-hidden-api.md) | hidden API 桩与反射；用户/managed profile；显示密度 |
 | [08-rules.md](08-rules.md) | Rewriter 路由：本地策略覆盖、固定响应、隐藏应用改写 |
 | [09-system-context.md](09-system-context.md) | 无 ProcessRecord 的 system Context：创建、`am start`、能力与限制 |
-| [10-bridge.md](10-bridge.md) | Binder 桥：App 导出 provider，`tekit-daemon` 反向 attach 与 profile owner 查询，AIDL 形状与 fd 规则 |
+| [10-bridge.md](10-bridge.md) | Binder 桥：App 导出 provider，`tekit-daemon` 反向 attach 与 profile owner 查询，主用户 Companion bridge 与只读 session，AIDL 形状与 fd 规则 |
 | [11-rewriter.md](11-rewriter.md) | Rewriter 与证书：CONNECT/透明、SNI 选证书、ALPN、上游、OkHttp fork、连接来源 |
-| [12-acl.md](12-acl.md) | `sprd_engineermode_app` 的 SELinux 边界、bootstrap/手动启动链路、CLI 与跨域通信 |
+| [12-acl.md](12-acl.md) | `sprd_engineermode_app` 的 SELinux 边界、bootstrap/手动/Companion 自动激活链路、CLI 与跨域通信 |
 
 ## 附带资产
 

@@ -66,6 +66,13 @@ object Endpoints {
      * bootstrap helper. Device-global; the helper writes it and the host and App read it.
      */
     const val MANAGED_PROFILE_USER_KEY = "tekit_managed_profile_user"
+
+    /**
+     * `Settings.Global` key holding the `BOOT_COUNT` string observed when the user stopped the
+     * daemon. The companion auto activation compares it with the current boot count and stays
+     * suppressed for that boot. The daemon writes it before `system.stop` shuts down.
+     */
+    const val AUTO_ACTIVATION_SUPPRESSION_KEY = "tekit_auto_activation_suppressed_boot"
     const val SELF_APP_ID = 1922656L
     const val SELF_DOWNLOAD_PREFIX = "https://api.changyan.com/tekit/apk/"
 

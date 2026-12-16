@@ -61,6 +61,11 @@ internal class DaemonRuntime {
     var session: AppSession? = null
         private set
 
+    /** The main-user companion App; present only while the daemon targets another user. */
+    @Volatile
+    var companionSession: AppSession? = null
+        private set
+
     /** The user the Primary App runs as. Set before the instance lock is claimed. */
     @Volatile
     var targetUserId: Int = Endpoints.USER_ID
@@ -151,6 +156,9 @@ internal class DaemonRuntime {
     lateinit var bridge: AppBridge
         private set
 
+    /** The bridge for the main-user companion; absent when this daemon targets the main user. */
+    private var companionBridge: AppBridge? = null
+
     lateinit var scope: CoroutineScope
         private set
 
@@ -200,7 +208,16 @@ internal class DaemonRuntime {
         }
         fileHandlers = FileHandlers()
         val logStreams = LogStreams()
-        server = DaemonServer(scope, handlers, fileHandlers, tasks, logStreams, { session }, firstSession) { method ->
+        server = DaemonServer(
+            scope = scope,
+            handlers = handlers,
+            fileHandlers = fileHandlers,
+            tasks = tasks,
+            logs = logStreams,
+            session = { session },
+            companionSession = { companionSession },
+            firstSession = firstSession,
+        ) { method ->
             lifecycle.exclusive(method, MutatingMethods.EXCLUSIVE_TIMEOUT_MS)
         }
         MdmHandlers(this).register(handlers)
@@ -216,17 +233,33 @@ internal class DaemonRuntime {
         TaskHandlers(this).register(handlers)
         ProfileHandlers(this).register(handlers)
         bootCoordinator = BootCoordinator(this)
+        val bridgeTargets = daemonBridgeTargets(targetUserId)
         bridge = AppBridge(
-            providers,
-            server.asBinder(),
-            scope,
-            targetUserId,
-            ::onAppAttached,
-            ::onAppDetached,
+            providers = providers,
+            daemon = server.asBinder(),
+            scope = scope,
+            providerUserId = bridgeTargets.primary.providerUserId,
+            expectedUserId = bridgeTargets.primary.expectedUserId,
+            onAttached = ::onAppAttached,
+            onDetached = ::onAppDetached,
         )
+        companionBridge = bridgeTargets.companion?.let { target ->
+            AppBridge(
+                providers = providers,
+                daemon = server.asBinder(),
+                scope = scope,
+                providerUserId = target.providerUserId,
+                expectedUserId = target.expectedUserId,
+                onAttached = ::onCompanionAttached,
+                onDetached = ::onCompanionDetached,
+            )
+        }
         CoreHandlers(this).register(handlers)
         SystemHandlers(this).register(handlers)
         lifecycle.onExit("App bridge") { bridge.stop() }
+        companionBridge?.let { companion ->
+            lifecycle.onExit("Companion App bridge") { companion.stop() }
+        }
         lifecycle.onExit("ensure engine") { ensureEngine?.stop() }
         lifecycle.onExit("display density") { display.close() }
         val acquired = when (claim) {
@@ -304,6 +337,7 @@ internal class DaemonRuntime {
         if (this::bridge.isInitialized) {
             bridge.stop()
         }
+        companionBridge?.stop()
         ensureEngine?.stop()
         if (this::lifecycle.isInitialized) {
             lifecycle.stop()
@@ -411,6 +445,9 @@ internal class DaemonRuntime {
         mainInstaller = Installer(mainStore, session.packageInstaller, Endpoints.USER_ID)
         this.session = session
         firstSession.complete()
+        // The companion is offered only after the target App attached, so a companion session
+        // proves the daemon serves a live Primary rather than merely running for its target.
+        companionBridge?.start()
         ensure?.start(scope)
         Log.i(
             TAG,
@@ -432,6 +469,26 @@ internal class DaemonRuntime {
         installer = null
         mainPackages = null
         mainInstaller = null
+    }
+
+    /**
+     * Publishes the main-user companion session. The companion neither replaces the primary
+     * session nor publishes packages, the installer, Ensure or the first-session completion.
+     */
+    private fun onCompanionAttached(session: AppSession) {
+        companionSession = session
+        Log.i(
+            TAG,
+            "main-user companion App ${session.packageName} ${session.versionName} " +
+                "(${session.versionCode}) attached as uid ${session.appUid}",
+        )
+    }
+
+    private fun onCompanionDetached() {
+        if (companionSession != null) {
+            Log.i(TAG, "the main-user companion App session is gone")
+        }
+        companionSession = null
     }
 
     private fun serveLock(lock: DaemonLock) {

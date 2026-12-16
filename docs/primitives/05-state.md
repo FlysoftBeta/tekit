@@ -24,13 +24,22 @@ VPN 相关的三项状态（`VpnAppOp`、`AlwaysOnVpn`、`VpnConsent`）只在
 | 蓝牙 | helper 策略（[02](02-mdmservice.md)） | `{2:1}` |
 | 常驻应用 | `Settings.Global.persistent_app_white_list` | 逗号列表 |
 | 安装白名单 | `Settings.Global.install_whitelist` | 分号包起来，`;a;b;`（[03](03-install.md)） |
-| managed profile marker | `Settings.Global.tekit_managed_profile_user` | managed profile 的 user id；bootstrap profile helper 读写，host 的 `install` phase 校验 |
+| managed profile marker | `Settings.Global.tekit_managed_profile_user` | managed profile 的 user id；bootstrap profile helper 读写，host 的 `install` phase 校验，Companion 读取作为自动激活 daemon 的 target |
+| 自动激活 stop 抑制 | `Settings.Global.tekit_auto_activation_suppressed_boot` | daemon `system.stop` 写入当前 `BOOT_COUNT`；Companion 与当前 `BOOT_COUNT` 比较，相等时本 boot 不自动激活 |
+| boot count | `Settings.Global.boot_count` | 系统维护的 boot 计数；自动激活尝试周期与 stop 抑制比较读取 |
 
 `Settings` 的读写走 [01](01-provider.md) 的 settings provider；daemon 用 `SettingsStore`，bootstrap
 用 `ShellSettings`，profile helper 用 `SettingsStore`（主用户的 provider 句柄）。daemon 的 settings
 provider 句柄与 `_user` 参数使用 daemon 的目标用户；`Settings.Secure` 是每用户设置，`Settings.Global`
 设备级。bootstrap 的 `ShellSettings` 固定主用户（user 0）；managed profile marker 是 `Settings.Global`
 键，由 profile helper 读写，host 在 `install` phase 用 `settings get global` 校验。写 `null` 即“未设置”。
+
+`Settings.Global.tekit_auto_activation_suppressed_boot` 由 daemon 的 `system.stop` 在
+`scheduleShutdown` 前写入当前 `BOOT_COUNT` 字符串；写入失败记录日志但仍 stop；`system.restart`
+和 teardown 不写。Companion 自动激活读取当前 `BOOT_COUNT` 与该键：相等则本 boot 不自动；缺失、
+非法、不同 boot 或读取失败不抑制。主动 stop 后同一 boot 不会自动重启，下一 boot 恢复；手动直启
+仍可用。`tekit_managed_profile_user` 也是 Companion 自动激活的 target 来源，只接受 1..99999；
+缺失、非法或读取失败不自动，也不回退 user 0。
 
 ## 5.2 多值 Secure 设置
 

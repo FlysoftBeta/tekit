@@ -22,13 +22,21 @@ it.
 
 - App (`app.tekit`) — one APK in the main user and the managed profile; the managed Primary runs the
   Compose console, while the main Companion runs the VPN and has no UI. It owns `app-state.json`,
-  the bridge provider, the manual EngineerMode activation command and the VPN/rewriter/proxy runtime.
+  the bridge provider, the Primary's manual EngineerMode activation command, the Companion's
+  automatic activation and the VPN/rewriter/proxy runtime.
 - `tekit-daemon` — uid 1000, `app_process`, `app.tekit.daemon.DaemonMain`, one target user, single
-  instance on the abstract socket `app.tekit.daemon`.
+  instance on the abstract socket `app.tekit.daemon`. When the target is not the main user it also
+  attaches to the main Companion through a second bridge; that companion session is read-only
+  (`system.hello`, `system.status`). A main target has no companion bridge.
 - `tekit-adb` — uid 2000, `app_process`, `app.tekit.adb.BootstrapMain`, one bootstrap run; installs
   both App users, prepares the managed profile and starts the managed Primary and daemon.
 - Host boot suite and release — `boot/installer`, `boot/rewriter`, `tools/release/package.js`; they
   run on the build machine, not on the device.
+
+The Companion's automatic activation starts the daemon for the managed-profile marker user and is
+suppressed for the boot in which the daemon was deliberately stopped; it requires the enabled
+accessibility service. Without a Companion or its accessibility service, the Primary's manual
+EngineerMode command remains the path.
 
 ## Build and test
 
@@ -69,9 +77,10 @@ root and needs no `apk`. The installer runs the device helper, which writes the 
 prepares the managed profile through the `tekit_managed_profile_user` marker, installs the App into
 the main user and the managed profile, starts the managed Primary with the appConfig extra and starts
 the managed-target daemon. The main Companion is installed without a UI and is not started by the
-bootstrap. The installer verifies the main version, the marker and the managed package, then observes
-the daemon. The flow is in [docs/bootstrap.md](docs/bootstrap.md), the config, phases and failure
-report in [boot/README.md](boot/README.md).
+bootstrap; the bootstrap enables its accessibility service, which the Companion's automatic
+activation requires. The installer verifies the main version, the marker and the managed package,
+then observes the daemon. The flow is in [docs/bootstrap.md](docs/bootstrap.md), the config, phases
+and failure report in [boot/README.md](boot/README.md).
 
 ## Versions
 

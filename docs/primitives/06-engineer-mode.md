@@ -6,13 +6,13 @@ tekit 的工程模式使用路径：
 | 路径 | uid | 手段 | 何时用 |
 | --- | --- | --- | --- |
 | App 手动 | app uid | Status 页复制直启命令并打开工程模式页面 | Primary UI 的手动启动 daemon |
-| App 无障碍自动化 | app uid | `AccessibilityService`（`EngineerModeActivationService`） | 代码保留给后续 Companion session；当前没有启动或界面事件触发它，也没有自动 target 配置 |
+| App 无障碍自动化 | app uid | `AccessibilityService`（`EngineerModeActivationService`） | 主用户 Companion 的自动激活：target 取 `Settings.Global.tekit_managed_profile_user`，条件与成功信号见 6.3 |
 | bootstrap | 2000 (shell) | 系统 `UiAutomation`（反射构造） | 首次安装：self row 脚本、profile 脚本、managed daemon 直连命令 |
 
-下文的遮罩与自动化状态机描述的是 App 内保留的组件能力；当前产品里 bootstrap 的页面提交和
-Status 页的手动命令被使用。手动路径不经过无障碍自动化：App 复制下面这条直启命令并打开工程模式，
-用户在 Adb shell 页面里自行提交。bootstrap 在一次运行中会多次打开页面，分别提交 row 脚本、
-profile 脚本和 managed daemon 命令。
+下文的遮罩与自动化状态机描述 App 的无障碍自动化能力。bootstrap 的页面提交和 Status 页的手动命令
+不经过无障碍自动化：手动路径中，App 复制下面这条直启命令并打开工程模式，用户在 Adb shell 页面里
+自行提交；bootstrap 在一次运行中会多次打开页面，分别提交 row 脚本、profile 脚本和 managed daemon
+命令。Companion 的自动激活使用 `EngineerModeActivationService` 驱动同一页面。
 
 `com.sprd.engineermode/.EngineerModeActivity` 的结构：
 
@@ -65,15 +65,17 @@ if grep -q app.tekit /sdcard/tekit/row-check.log; then present=yes; else present
 echo "rc=$rc present=$present" > /sdcard/tekit/row.status
 ```
 
-Status 页手动入口和 bootstrap 的 managed daemon 启动使用同一条直启命令，由 `DaemonLaunch.command`
-生成，页面按 argv 直接执行，不使用脚本文件：
+Status 页手动入口、bootstrap 的 managed daemon 启动和 Companion 自动激活使用同一条直启命令，由
+`DaemonLaunch.command` 生成，页面按 argv 直接执行，不使用脚本文件：
 
 ```text
 /system/bin/env CLASSPATH=/data/app/.../base.apk /system/bin/app_process /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain boot <userId>
 ```
 
 `env` 设置 CLASSPATH，`app_process` 从已安装 APK 启动 daemon；手动入口的 `userId` 是当前 App 的
-用户，bootstrap 的是 managed profile 的用户。App 的 `DaemonCommand` 委托同一实现。命令为单行、
+用户，bootstrap 的是 managed profile 的用户，Companion 自动激活的是
+`Settings.Global.tekit_managed_profile_user` marker 指定的 managed profile 用户，`sourceDir` 是
+Companion 自己的已安装 APK。App 的 `DaemonCommand` 委托同一实现。命令为单行、
 无引号，路径不能含空白，且不写入 `/sdcard`。
 
 bootstrap 的 profile 页面命令是 `/system/bin/sh /sdcard/tekit/profile.sh`；脚本在 uid 1000 下启动
@@ -160,8 +162,26 @@ enum class Step { OPENING, DEBUG_LOG, ADB_SHELL, COMMAND, DONE, FAILED }
   `rc=124 timeout=yes` 表示脚本的 120 秒等待超时并杀掉了 helper。
 - bootstrap 的 managed daemon 完成信号不是页面文件：命令提交后轮询 `pidof tekit-daemon`，60 秒内
   出现进程即完成。
-- App 无障碍自动化的完成信号是 `tekit-daemon` 通过 bridge attach 上来；`DONE` 之后还要等
-  `DaemonRegistry`。60 秒超时，期间 daemon 没 attach 就是失败。该自动化当前没有启动或界面入口。
+- App 无障碍自动化的成功信号是 `tekit-daemon` 建立 companion session 并通过 bridge attach 到主用户
+  Companion（`DaemonRegistry` 收到 daemon）；该 companion session 只在 daemon 的 primary session
+  建立后出现。`DONE` 只表示命令已提交，不是结果；页面也不是结果来源。一次激活从开始到 `DONE`
+  有 60 秒超时。
+- Companion 自动激活只在 `COMPANION` 角色中触发：App 启动后解锁、无障碍服务连接、
+  `ACTION_USER_PRESENT`、daemon 死亡监听都会重新检查。它要求 `AppConfig.autoActivation` 开启、
+  无障碍服务已连接、屏幕解锁、无 daemon、本 boot/package period 未尝试过、本 boot 未被主动 stop
+  抑制，并且 `Settings.Global.tekit_managed_profile_user` 给出 1..99999 的 target；marker 缺失、
+  非法或读取失败不自动，也不回退 user 0。`sourceDir` 是 Companion 自己的已安装 APK。没有 Companion
+  或无障碍服务时，仍走 Primary 的手动工程模式命令。完整条件见
+  [architecture](../architecture.md#startup-and-daemon-activation) 与
+  [contracts](../contracts.md#companion-automatic-activation)。
+- daemon 的 `system.stop` 在 shutdown 前把当前 `Settings.Global.BOOT_COUNT` 字符串写入
+  `Settings.Global.tekit_auto_activation_suppressed_boot`；写入失败记录日志但仍 stop。
+  `system.restart` 与 teardown 不写。Companion 读取当前 `BOOT_COUNT` 与该键，相等则本 boot 不自动；
+  缺失、非法、不同 boot 或读取失败不抑制。主动 stop 后同 boot 不自动重启，下一 boot 恢复；手动
+  直启仍可用。
+- Companion session 只读：只允许 `system.hello` 和 `system.status`；其余方法、文件调用、
+  `openTaskSnapshot` 和日志流以 `PERMISSION_DENIED` 拒绝。主用户的 policy/VPN/rewriter 没有
+  main-scope RPC，也不由 Companion 控制。
 - bootstrap 的一次运行按 row、profile、managed daemon 的顺序多次打开页面；每次由 `withEngineeringMode`
   建立独立的 `UiAutomation` 连接，`DONE` 只表示本次命令已提交。
 - 如果进入输入页时 `start_btn1` 显示 `END`，说明上一条命令还在跑：点一次结束它，再重新输入。

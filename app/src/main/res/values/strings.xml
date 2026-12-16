@@ -269,6 +269,7 @@
     <string name="activation_command_copied">已复制激活命令，请粘贴到 Adb shell</string>
     <string name="activation_command_failed">无法构造激活命令：%1$s</string>
     <string name="activation_apk_missing">找不到 App APK 路径</string>
+    <string name="activation_target_missing">找不到 managed profile 用户，无法激活 daemon</string>
     <string name="activation_open_engineer_mode">打开工程模式</string>
     <string name="activation_unavailable_role">当前角色无法使用此激活入口</string>
     <string name="engineer_mode_missing">设备上没有工程模式</string>

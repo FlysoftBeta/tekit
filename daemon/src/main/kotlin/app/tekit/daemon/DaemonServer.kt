@@ -30,14 +30,16 @@ import kotlinx.serialization.json.JsonNull
 /**
  * The daemon binder the App receives through the bridge.
  *
- * Every call is authenticated against the attached session: the caller must run as
- * [AppSession.appUid] or the reply is PERMISSION_DENIED. Mutating methods take the lifecycle
- * exclusively before their handler runs and are refused with UNAVAILABLE while another exclusive
- * operation holds it or the instance is stopping; read-only methods are dispatched directly. The
- * params JSON is parsed strictly and dispatched through [handlers]; file methods use the separate
- * [fileHandlers] table, so install and update implementations are added later without changing this
- * class. The received descriptors are always closed on this side, after the handler and before the
- * reply.
+ * Every call is authenticated against the attached sessions: the caller must run as the primary
+ * session's [AppSession.appUid] or the main-user companion's, or the reply is PERMISSION_DENIED.
+ * The primary session keeps every method; the companion session may call only the methods in
+ * [CompanionMethods]. A caller UID that matches neither session, or both, is refused. Mutating
+ * methods take the lifecycle exclusively before their handler runs and are refused with UNAVAILABLE
+ * while another exclusive operation holds it or the instance is stopping; read-only methods are
+ * dispatched directly. The params JSON is parsed strictly and dispatched through [handlers]; file
+ * methods use the separate [fileHandlers] table, so install and update implementations are added
+ * later without changing this class. The received descriptors are always closed on this side,
+ * after the handler and before the reply.
  *
  * The App can hold this binder before the first session is published, while this instance still takes
  * over from another one. Such a call waits for [firstSession] instead of being refused.
@@ -52,6 +54,7 @@ internal class DaemonServer(
     private val tasks: SystemTasks,
     private val logs: LogStreams,
     private val session: () -> AppSession?,
+    private val companionSession: () -> AppSession?,
     private val firstSession: Job,
     private val exclusive: (String) -> AutoCloseable,
 ) : IDaemonService.Stub() {
@@ -116,7 +119,7 @@ internal class DaemonServer(
      * synchronous because the descriptor travels in this transaction, not in a reply frame.
      */
     override fun openTaskSnapshot(taskId: Int, snapshot: Array<ParcelFileDescriptor?>?): String {
-        if (session()?.appUid != Binder.getCallingUid()) {
+        if (!isPrimaryCaller(Binder.getCallingUid())) {
             return encodeFailure(ErrorCode.PERMISSION_DENIED, "only the attached App may call tekit-daemon")
         }
         if (snapshot == null || snapshot.size != 1) {
@@ -172,7 +175,7 @@ internal class DaemonServer(
             Log.w(TAG, "dropping a log stream without a callback")
             return
         }
-        if (session()?.appUid != Binder.getCallingUid()) {
+        if (!isPrimaryCaller(Binder.getCallingUid())) {
             sink?.let(::closeFd)
             reply(
                 callback,
@@ -192,6 +195,10 @@ internal class DaemonServer(
         }
         start(sink, callback)
     }
+
+    private fun isPrimaryCaller(callerUid: Int): Boolean =
+        SessionAccess.role(callerUid, session()?.appUid, companionSession()?.appUid) ==
+            CallerRole.PRIMARY
 
     private fun encodeFailure(code: ErrorCode, message: String): String =
         FrameCodec.encode(Frame.Failure(0, RpcError(code, message)))
@@ -240,8 +247,15 @@ internal class DaemonServer(
         requiresFile: Boolean,
     ): Frame {
         withTimeoutOrNull(FIRST_SESSION_TIMEOUT_MS) { firstSession.join() }
-        val app = session()
-        if (app == null || app.appUid != callerUid) {
+        val primary = session()
+        val companion = companionSession()
+        val role = SessionAccess.role(callerUid, primary?.appUid, companion?.appUid)
+        val app = when (role) {
+            CallerRole.PRIMARY -> primary
+            CallerRole.COMPANION -> companion
+            null -> null
+        }
+        if (role == null || app == null) {
             return Frame.Failure(
                 0,
                 RpcError(ErrorCode.PERMISSION_DENIED, "only the attached App may call tekit-daemon"),
@@ -249,6 +263,18 @@ internal class DaemonServer(
         }
         val name = method?.takeIf { it.isNotBlank() }
             ?: return Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "the method name is required"))
+        if (!SessionAccess.allows(role, name)) {
+            return Frame.Failure(
+                0,
+                RpcError(ErrorCode.PERMISSION_DENIED, "the companion session may not call $name"),
+            )
+        }
+        if (role == CallerRole.COMPANION && requiresFile) {
+            return Frame.Failure(
+                0,
+                RpcError(ErrorCode.PERMISSION_DENIED, "the companion session may not use file calls"),
+            )
+        }
         if (requiresFile && files.isEmpty()) {
             return Frame.Failure(0, RpcError(ErrorCode.BAD_REQUEST, "a file descriptor is required"))
         }

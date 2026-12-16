@@ -74,8 +74,8 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
    `DaemonLaunch` 直连命令启动 target=managed 的 daemon 并等 `pidof`，最后配置主 Companion 的存储、
    `android:activate_vpn` AppOp 与无障碍设置。没有 `pm grant`、`appops set`、`settings` CLI，也没有
    `su`/root。
-2. **手动启动 daemon（Primary 的 Status 页 → uid 1000）**：Status 页的激活区复制下面这条单行
-   命令并打开工程模式，用户在 Adb Shell 里粘贴执行（无引号；`<userId>` 是当前 App 的用户）：
+2. **启动 daemon（Primary 手动 / Companion 自动 → uid 1000）**：Primary 的 Status 页激活区复制下面
+   这条单行命令并打开工程模式，用户在 Adb Shell 里粘贴执行（无引号；`<userId>` 是当前 App 的用户）：
 
    ```text
    /system/bin/env CLASSPATH=<sourceDir> /system/bin/app_process /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain boot <userId>
@@ -84,8 +84,19 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
    首次 bootstrap 也提交同一条由 `DaemonLaunch` 生成的命令，`<userId>` 是 managed profile 用户，
    daemon target=managed。页面按 argv 执行，工程模式进程对 `apk_data_file` 有 read/execute，直接跑
    App 的 dex 和 APK 里解压出的 `.so`，无需 `/sdcard` 脚本。页面只负责启动；daemon 起来后通过
-   bridge attach 到目标用户的 App。bootstrap 的 managed daemon 启动属于首次安装；当前没有启动或
-   界面事件触发 Companion 的自动激活/session，也没有自动 target 配置。
+   bridge attach 到目标用户的 App。bootstrap 的 managed daemon 启动属于首次安装。
+
+   主用户 Companion 的自动激活也通过同一页面和同一命令：target 取
+   `Settings.Global.tekit_managed_profile_user`（只接受 1..99999；缺失、非法或读取失败不自动，也不
+   回退 user 0），`sourceDir` 是 Companion 自己的已安装 APK。触发点是 App 启动后解锁、无障碍服务
+   连接、`ACTION_USER_PRESENT` 和 daemon 死亡监听；它要求 Companion 角色、`AppConfig.autoActivation`
+   开启、无障碍服务已连接、屏幕解锁、无 daemon、本 boot/package period 未尝试且本 boot 未被抑制。
+   成功信号是 daemon 的 companion session attach，该 session 只在 primary session 建立后出现；
+   没有 Companion 或自动条件不满足时，Primary 的手动工程模式命令仍可用。
+   daemon 的 `system.stop` 在 shutdown 前把当前 `Settings.Global.BOOT_COUNT` 字符串写入
+   `Settings.Global.tekit_auto_activation_suppressed_boot`；写入失败记录日志但仍 stop，
+   `system.restart` 与 teardown 不写。Companion 与当前 `BOOT_COUNT` 比较，相等则本 boot 不自动，
+   下一 boot 恢复，手动直启仍可用。
 3. **拿系统服务**：App 用 `ActivityThread` 反射取 `IPackageManager`，用 `ServiceManager` 反射取
    `window`、`usagestats` 和 Android 10+ 的 `activity_task`，通过 `app.tekit.bridge` 把这些 binder
    交给 uid 1000 的 `tekit-daemon`（appdomain 之间 `call`/`transfer` 放行；之后对 `system_server` 的
@@ -131,6 +142,10 @@ daemon 时运行的 `pidof`。`row.sh` 里的 `content` 和 `profile.sh` 里的 
 - **binder**：appdomain ↔ appdomain 可 `call`/`transfer`。App 导出 `app.tekit.bridge` provider，
   `tekit-daemon` 用 `getContentProviderExternal` attach，App 在 reply 里把 daemon 自己 find 不到的
   系统服务 binder 交给 uid 1000 进程使用（[10](10-bridge.md)）。Android 层需要 `exported` 与 uid 校验。
+- **Companion bridge**：目标不是主用户时，daemon 还会打开主用户 provider 得到独立的只读 companion
+  session。daemon 对它只放行 `system.hello`、`system.status`；其他方法、文件调用、
+  `openTaskSnapshot` 和日志流拒绝 `PERMISSION_DENIED`。主用户 policy/VPN/rewriter 没有
+  main-scope RPC（[contracts](../contracts.md#session-authorization)）。
 - **profile owner**：参考策略 c6 里 `sprd_engineermode_app` 没有 `device_policy_service` 的
   `service_manager find`；AOSP 把 `device_policy_service` 归入 `app_api_service`，
   `untrusted_app_all` 有 `app_api_service` find。daemon 的本地 DPM 查询失败时，经 bridge 的

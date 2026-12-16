@@ -1,6 +1,7 @@
 package app.tekit.daemon
 
 import android.os.Process
+import android.util.Log
 import app.tekit.protocol.DaemonStatus
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
@@ -8,6 +9,7 @@ import app.tekit.protocol.Handlers
 import app.tekit.protocol.HelloResult
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
 
 /**
  * The stable lifecycle methods. Other daemon components register their own methods through
@@ -41,6 +43,7 @@ internal class CoreHandlers(private val runtime: DaemonRuntime) {
             )
         }
         on(Methods.SystemStop) {
+            suppressAutoActivation()
             runtime.scheduleShutdown()
         }
         on(Methods.SystemRestart) {
@@ -62,5 +65,33 @@ internal class CoreHandlers(private val runtime: DaemonRuntime) {
             }
             runtime.scheduleExitAfterReply()
         }
+    }
+
+    /**
+     * Records the current boot count that suppresses companion auto activation after this
+     * deliberate stop. A settings failure is logged and does not block the stop.
+     */
+    private fun suppressAutoActivation() {
+        try {
+            val bootCount = runtime.settings.global(BOOT_COUNT_KEY)
+            if (bootCount == null) {
+                Log.w(TAG, "could not record the auto activation suppression: boot count is unset")
+                return
+            }
+            runtime.settings.putGlobal(Endpoints.AUTO_ACTIVATION_SUPPRESSION_KEY, bootCount)
+        } catch (failure: Throwable) {
+            Log.w(
+                TAG,
+                "could not record the auto activation suppression: ${failure.describe()}",
+                failure,
+            )
+        }
+    }
+
+    private companion object {
+        const val TAG = "tekit-daemon-core"
+
+        /** `Settings.Global.BOOT_COUNT`. */
+        const val BOOT_COUNT_KEY = "boot_count"
     }
 }
