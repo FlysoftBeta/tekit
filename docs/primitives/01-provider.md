@@ -1,13 +1,11 @@
 # 1. 外部 ContentProvider
 
 `ActivityThread.systemMain()` 拿到的 system Context 没有 ActivityManager 的 ProcessRecord，
-`context.contentResolver` 会被拒。这里走 `IActivityManager.getContentProviderExternal` 取
-`IContentProvider`：调用以 provider 宿主进程的 UID 执行（MDM 的行就落在它自己的库里），
-而且不需要 Context。
+`context.contentResolver` 会被拒。跨进程访问用 `IActivityManager.getContentProviderExternal`
+取 `IContentProvider`：调用以 provider 宿主进程的 UID 执行，而且不需要 Context。
 
-`tekit-adb`（uid 2000）用同一套机制访问 settings provider，但 calling package 必须是
-`com.android.shell`：`android` 属于 uid 1000，settings provider 会按调用者 uid 校验包名并拒绝。
-`tekit-daemon`（uid 1000）用 `android`。
+calling package 随调用者 uid：uid 1000 用框架包 `android`，uid 2000 必须用
+`com.android.shell`；settings provider 会按调用者 uid 校验包名，`android` 属于 uid 1000。
 
 ## 1.1 取句柄（带重试）
 
@@ -16,7 +14,7 @@ private const val CALLING_PACKAGE = "android"   // uid 1000 的 attribution/tag
 
 fun openProvider(authority: String, userId: Int): ProviderHandle {
     val am = IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
-        ?: throw RpcException(ErrorCode.UNAVAILABLE, "activity manager is unavailable")
+        ?: throw IllegalStateException("activity manager is unavailable")
     val deadline = SystemClock.uptimeMillis() + 2_000
     while (true) {
         val token = Binder()
@@ -26,27 +24,21 @@ fun openProvider(authority: String, userId: Int): ProviderHandle {
             } else {
                 am.getContentProviderExternal(authority, userId, token)
             }
-        } catch (failure: SecurityException) {
-            throw RpcException(ErrorCode.PERMISSION_DENIED, "denied: $authority", failure)
         } catch (failure: RemoteException) {
-            throw RpcException(ErrorCode.UNAVAILABLE, "cannot open $authority", failure)
-        } catch (failure: RuntimeException) {
-            throw RpcException(ErrorCode.INTERNAL, "cannot open $authority", failure)
+            throw IllegalStateException("cannot open $authority", failure)
         }
         val provider = holder?.provider
         if (provider != null) return ProviderHandle(am, authority, token, userId, provider)
-        // 开机 / 切换用户后 provider 可能还在启动，2s 内每 200ms 重试一次
+        // Provider 可能还在启动，周期重试；SecurityException 直接向上抛
         if (SystemClock.uptimeMillis() >= deadline) {
-            throw RpcException(ErrorCode.UNAVAILABLE, "provider $authority unavailable")
+            throw IllegalStateException("provider $authority unavailable")
         }
         SystemClock.sleep(200)
     }
 }
 ```
 
-`userId` 是本次打开的目标用户，句柄携带并在释放时使用同一个值。`ProviderClient.open` 不传
-`userId` 时默认主用户 0：bridge 与 settings provider 使用 daemon 的目标用户，MDM、helper、login
-等 OEM provider 固定主用户 0，`tekit-adb` 的 settings provider 使用主用户 0。
+`userId` 是本次打开的目标用户，句柄携带并在释放时使用同一个值。
 
 `ProviderHandle.close()` 用打开它的 binder 释放：API 29+ 调
 `removeContentProviderExternalAsUser(authority, token, userId)`，SDK < 29 调
@@ -76,7 +68,7 @@ fun call(provider: IContentProvider, authority: String, method: String, arg: Str
         val m = provider.javaClass.methods.firstOrNull {
             it.name == "call" && it.parameterTypes.size == 5 &&
                 it.parameterTypes[0].name == "android.content.AttributionSource"
-        } ?: throw RpcException(ErrorCode.INTERNAL, "call(AttributionSource,…) is unavailable")
+        } ?: throw IllegalStateException("call(AttributionSource,…) is unavailable")
         return m.invoke(provider, source, authority, method, arg, extras) as Bundle?
     }
     return try {
@@ -99,11 +91,7 @@ Settings provider：authority 固定 `settings`，方法 `GET_secure / PUT_secur
 参数只有 `_user` 与 `value` 两个键。写 `null` 表示“未设置”。
 
 settings provider 的句柄与 `_user` 传本次目标用户；`Settings.Secure` 是每用户设置，
-`Settings.Global` 设备级。`tekit-daemon` 传 daemon 的目标用户，`tekit-adb` 传主用户 0。
-
-`tekit-daemon`（uid 1000）用 `CALLING_PACKAGE = "android"`。`tekit-adb`（uid 2000）用同一套调用，
-但 `CALLING_PACKAGE = "com.android.shell"`：`android` 属于 uid 1000，settings provider 按调用者 uid
-校验包名，会直接拒绝。
+`Settings.Global` 设备级。`_user` 是目标用户参数，与调用者 uid 无关。
 
 ```kotlin
 fun getGlobal(key: String, userId: Int): String? = withProvider("settings", userId) { p ->
@@ -138,7 +126,7 @@ fun invoke(provider: IContentProvider, uri: Uri, method: String, args: Args): An
     val candidate = provider.javaClass.methods
         .filter { it.name == method && it.parameterTypes.any { t -> t == ContentValues::class.java } == hasValues }
         .firstOrNull { supported(it.parameterTypes) }
-        ?: throw RpcException(ErrorCode.INTERNAL, "no $method on this provider")
+        ?: throw IllegalStateException("no $method on this provider")
     val types = candidate.parameterTypes
     val inBundle = types.contains(Bundle::class.java)
     // 9 的 query 有两个数组（projection、selectionArgs），其余只有一个
@@ -166,14 +154,14 @@ fun invoke(provider: IContentProvider, uri: Uri, method: String, args: Args): An
             else -> when (type.name) {
                 "android.content.AttributionSource" -> attributionSource(CALLING_PACKAGE)
                 "android.os.ICancellationSignal" -> null
-                else -> throw RpcException(ErrorCode.INTERNAL, "unexpected ${type.name}")
+                else -> throw IllegalStateException("unexpected ${type.name}")
             }
         }
     }.toTypedArray()
     return try {
         candidate.invoke(provider, *values)
     } catch (failure: InvocationTargetException) {
-        throw mapError(failure.targetException ?: failure)
+        throw failure.targetException ?: failure
     }
 }
 
@@ -199,32 +187,31 @@ fun openAsset(provider: IContentProvider, uri: Uri): AssetFileDescriptor {
         it.name == "openAssetFile" && it.parameterTypes.size == 4 &&
             (it.parameterTypes[0] == String::class.java ||
                 it.parameterTypes[0].name == "android.content.AttributionSource")
-    } ?: throw RpcException(ErrorCode.INTERNAL, "no openAssetFile")
+    } ?: throw IllegalStateException("no openAssetFile")
     val caller = if (m.parameterTypes[0] == String::class.java) {
         CALLING_PACKAGE
     } else {
         attributionSource(CALLING_PACKAGE)
     }
     return m.invoke(provider, caller, uri, "r", null) as? AssetFileDescriptor
-        ?: throw RpcException(ErrorCode.UNAVAILABLE, "file absent: $uri")
+        ?: throw IllegalStateException("file absent: $uri")
 }
 ```
 
-`tekit-daemon` 用这条路径读 `content://com.iflytek.iflylogin.userdata/cylogin.json`（见
-[04](04-api-server.md#43-登录态参数来源)）。读到的字节按 OEM 外部输入处理：有大小上界，结构不符报
-`PROTOCOL`，不要当成“未登录”。
+读到的字节按 OEM 外部输入处理：有大小上界，结构不符按协议错误返回，不要当成“空/未登录”。
+路径与字段见 [04 §4.3](04-api-server.md#43-登录态参数来源)。
 
-## 1.5 错误映射
+## 1.5 平台异常
 
-| 抛出 | 含义 |
+| 抛出 | 平台含义 |
 | --- | --- |
-| `SecurityException` | PERMISSION_DENIED（权限/签名/包名不符） |
-| `RemoteException` | UNAVAILABLE（provider 进程没了） |
-| `FileNotFoundException` | UNAVAILABLE（文件不存在） |
-| `InvocationTargetException` | 先 unwrap 再判，否则永远是 INTERNAL |
-| `IllegalArgumentException` | BAD_REQUEST（参数形状不对） |
-| `ReflectiveOperationException` / `LinkageError` | INTERNAL（反射或链接失败） |
-| `RuntimeException` | INTERNAL |
+| `SecurityException` | 权限/签名/包名不符，或 provider 拒绝调用者 |
+| `RemoteException` | provider 进程结束或 binder 不可达 |
+| `FileNotFoundException` | 文件不存在 |
+| `InvocationTargetException` | provider 内部抛出的异常被包装，必须先 unwrap |
+| `IllegalArgumentException` | 参数形状不对 |
+| `ReflectiveOperationException` / `LinkageError` | 反射失败、桩签名与设备不符 |
+| `RuntimeException` | provider 或调用层其他错误 |
 
-provider 启动慢用重试覆盖（2s / 200ms），不要当成不可用。每个边界只转换一次；
-`RpcException` 原样返回，不重复包装。
+provider 启动慢用重试覆盖；重试时间与间隔按 provider 启动时间调整。
+provider 里抛出的异常经 binder 回到调用方，调用方按平台异常类型处理。

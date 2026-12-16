@@ -2,17 +2,13 @@
 
 OEM 的 MDM 服务进程（`com.iflytek.mdmservice`）把配置放在自己的库里，对外只开 ContentProvider。
 通过 [01-provider](01-provider.md) 打开，写入即以 mdmservice 的 UID 落地，并触发它的观察者。
-tekit 固定以主用户（user 0）打开这两个 provider；MDM 目录、主用户安装和主用户卸载固定使用主用户
-0，不随 daemon 的目标用户变化。
 
 | 用途 | authority | URI |
 | --- | --- | --- |
 | 应用目录 `APP_INFO` | `com.iflytek.mdmservice.provider.AppInfoProvider` | `content://…/policy` |
 | helper 策略 `HELPER_POLICY` | `com.iflytek.mdmservice.provider.PolicyHelperProvider` | `content://…/policy` |
 
-`tekit-daemon`（uid 1000）用 calling package `android` 访问这两个 provider；`tekit-adb` 不能直接写
-（会被 provider 拒绝），它把 `content insert/update` 放进 `/sdcard/tekit/row.sh`，由工程模式页面以
-uid 1000 执行（见 [06](06-engineer-mode.md)）。
+uid 1000 用 calling package `android` 访问这两个 provider；uid 2000 的调用会被 provider 拒绝。
 
 ## 2.1 应用目录的列
 
@@ -36,14 +32,12 @@ uid 1000 执行（见 [06](06-engineer-mode.md)）。
 
 其他要点：
 
-- `insert` 返回的 `Uri` 末段是自增 `_id`，与 `appId` 无关；tekit 的 update/delete 都用
-  `PACKAGE_NAME=?` 按包名匹配，不用返回的 URI。
+- `insert` 返回的 `Uri` 末段是自增 `_id`，与 `appId` 无关；update/delete 按
+  `PACKAGE_NAME=?` 匹配，不用返回的 URI。
 - `projection` 与 `sortOrder` 会被 provider 丢弃；selection 用列名，如 `PACKAGE_NAME=?`。
 - `INSTALL_TIME` / `UNINSTALL_TIME` 不写（保留原值）；`SOURCE` / `APP_TYPE` / `SHOW_HIDING` 没有可写 key。
 - 更新 0 行命中就改走 insert，重试幂等。
-- `MdmCatalog.upsert/delete` 本身不发广播；refresh 由调用方发：`mdm.rowDelete`（确实删行时）、
-  `mdm.install`、`update.install`、`mdm.appListApply`、self registration 与 teardown 发，`mdm.rowWrite`
-  不发。发送后固定等 2 s；服务没有完成信号，这是启发式等待，provider 是权威，下一次读决定结果。
+- provider 是权威；写入后由 MDM 异步刷新，没有完成信号，读回决定结果。
 
 refresh 广播形状：
 
@@ -56,7 +50,6 @@ context.sendBroadcast(Intent("com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA
     .putExtra("isOnlyWhiteList", true)
     .putExtra("syncApplist", 1)
     .putExtra("serviceSyncWhiteUrl", true))
-SystemClock.sleep(2_000)
 ```
 
 ## 2.2 应用目录的 CRUD
@@ -65,7 +58,7 @@ SystemClock.sleep(2_000)
 val authority = "com.iflytek.mdmservice.provider.AppInfoProvider"
 val uri = Uri.parse("content://$authority/policy")
 
-withProvider(authority) { provider ->                        // 01 的句柄，一次复用
+withProvider(authority, userId) { provider ->               // 01 的句柄，一次复用
     // 读：selection 用列名
     val cursor = invoke(provider, uri, "query", Args(
         selection = "PACKAGE_NAME=?", selectionArgs = arrayOf(pkg),
@@ -91,7 +84,7 @@ withProvider(authority) { provider ->                        // 01 的句柄，�
     ))
 }
 
-/** 把当前行读成“列名 → 值”；NULL 列为 null。tekit 的 `MdmCatalog.row` 按列名取值，缺失/NULL 用 MdmRow 默认值。 */
+/** 把当前行读成“列名 → 值”；NULL 列为 null。 */
 fun Cursor.columns(): Map<String, Any?> = buildMap {
     for (i in 0 until columnCount) {
         put(getColumnName(i), when (getType(i)) {
@@ -107,7 +100,7 @@ fun Cursor.columns(): Map<String, Any?> = buildMap {
 ## 2.3 helper 策略行
 
 一行 = 一条 device policy 覆盖。`DEVICE` 列是 payload，`type` 是策略类型（`1` = USB enable，只有 > 0 才被读）。
-值语义：`0` 禁用 / `1` 允许 / `2` 未设置。写自己的行，别动 OEM 的行。
+值语义：`0` 禁用 / `1` 允许 / `2` 未设置。只按自己识别的 `DEVICE` 行读改写，其他行不动。
 
 | 用途 | key / 列 | 值 |
 | --- | --- | --- |
@@ -118,7 +111,7 @@ fun Cursor.columns(): Map<String, Any?> = buildMap {
 val authority = "com.iflytek.mdmservice.provider.PolicyHelperProvider"
 val uri = Uri.parse("content://$authority/policy")
 
-withProvider(authority) { provider ->
+withProvider(authority, userId) { provider ->
     val values = ContentValues().apply {
         put("device", device)          // insert 读小写 key
         put("type", 1)
@@ -138,24 +131,10 @@ withProvider(authority) { provider ->
 }
 ```
 
-`tekit-daemon` 只拥有这两行，`HELPER_POLICY` 的其它行保持不动。
-
-## 2.4 应用列表写入规则
-
-来自 [04](04-api-server.md) 的 `dataList` / `keepPackages` 由 `mdm.appListPlan` / `mdm.appListApply`
-处理。primitive 层只关心行匹配和写入形状：
+## 2.4 应用列表写入形状
 
 - 行按 `PACKAGE_NAME` 匹配；已有行原地 update（保留 `_id`），没有行 insert。
-- 两边都有时，只有 `NAME` 或 `VERSION_CODE` 不同才产生 UPDATE；UPDATE 写整行新值，包括 `APP_INFO`
-  里的其它列。字段完全相同则不产生变更。
-- 当前行不在 `dataList`、不在 `keepPackages`、且不是 `app.tekit` → DELETE 候选；apply 只删除 App
-  review 选中的条目。`app.tekit` 不在 plan 中，apply 结束后重写自己的行。
-- 一次 plan/apply 针对调用时的目录重新计算；批量不是事务，逐包写入；update 命中 0 行改走 insert，
-  重复 apply 幂等。
-- `keepPackages` 的组成和启动 `mdm.reconcile` 的范围规则是业务状态，见
-  [architecture.md](../architecture.md#mdm-catalogue-and-application-list) 与
-  [contracts.md](../contracts.md#method-table)。
-- 行里的 `versionCode` / `versionName` / `md5` / `appSignature` 必须描述实际要装的那个 APK（安装
-  前置条件与 MDM 的 `PACKAGE_ADDED` 校验见 [03](03-install.md)）。
-- 目录与安装是两套接口：`mdm.rowWrite` / `mdm.rowDelete` / `mdm.appListApply` 只改 `APP_INFO`，
-  `mdm.install` / `mdm.uninstall` 只动包；方法表见 [contracts.md](../contracts.md#method-table)。
+- UPDATE 写整行新值，包括 `APP_INFO` 里的其它列。
+- 批量写入不是事务，逐包执行；update 命中 0 行改走 insert，重复 apply 幂等。
+- 行里的 `versionCode` / `versionName` / `md5` / `appSignature` 必须描述实际要装的那个 APK
+  （安装后的目录校验见 [03](03-install.md#33-mdm-对已安装包的目录校验)）。
