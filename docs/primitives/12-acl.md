@@ -52,21 +52,28 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
   的名单更长，含 `activity`、`package`。
 - unix socket 跨域 `connectto` 基本不给：只有同域、以及工程模式进程 → `cmd_services`/`engpc`。
   不要拿 localabstract 当 App↔工程模式进程 通道。
-- `/sdcard/tekit` 是三个域都能按存储权限读写的共享位置：`tekit-adb` 写 `row.sh`，App 持有
-  `logbuffer`；工程模式进程从页面执行 bootstrap 的脚本。Status 页的手动启动 daemon 使用直启命令，
-  不经过这个位置。`/data/local/tmp` 只有 shell 能读，不能当交换区。
+- `/sdcard/tekit` 是三个域都能按存储权限读写的共享位置：`tekit-adb` 写 `row.sh`、`profile.sh`、
+  `system-packages.txt`；页面脚本和 profile helper 写状态与结果文件；App 持有 `logbuffer`；工程模式
+  进程从页面执行 bootstrap 的脚本。bootstrap 和 Status 页的 daemon 直连命令都不经过这个位置。
+  `/data/local/tmp` 只有 shell 能读，不能当交换区。
 
 ## 12.4 启动与更新链路
 
-1. **bootstrap（shell 域，一次 adb，主用户 0）**：host `boot/installer` 把 APK 推到 `/data/local/tmp`，
-   运行 `tekit-adb`（uid 2000）。`tekit-adb` 用系统 Context 的 `PackageManager` 读 APK 元数据，
-   `am start -W` 打开工程模式，写 `/sdcard/tekit/row.sh`，用 `UiAutomation` 驱动页面提交
-   `/system/bin/sh /sdcard/tekit/row.sh`，等 `/sdcard/tekit/row.status`。之后它用 **shell 自己的
-   PackageInstaller session**（installer `com.android.packageinstaller`）安装主用户的 `app.tekit`；
-   用 `IPackageManager.grantRuntimePermission` 授予存储权限；用 settings provider（calling package
-   `com.android.shell`）合并 `install_whitelist` 和无障碍设置，用 `com.android.shell` package Context
-   写 `android:activate_vpn` 的 AppOps，最后 `am start` App。没有 `pm grant`、`appops set`、
-   `settings` CLI，也没有 `su`/root。
+1. **首次 bootstrap（shell 域，一次 adb）**：host `boot/installer` 把 APK（和可选 appConfig）推到
+   `/data/local/tmp`，运行 `tekit-adb`（uid 2000）。`tekit-adb` 用系统 Context 的 `PackageManager`
+   读 APK 元数据，`am start -W` 打开工程模式，写 `/sdcard/tekit/row.sh`，用 `UiAutomation` 驱动页面
+   提交 `/system/bin/sh /sdcard/tekit/row.sh`，等 `/sdcard/tekit/row.status`；再用 settings provider
+   （calling package `com.android.shell`）合并 `install_whitelist`，并用 **shell 自己的 PackageInstaller
+   session**（installer `com.android.packageinstaller`）把 `app.tekit` 安装到主用户。随后它用系统
+   `PackageManager` 枚举主用户的 `FLAG_SYSTEM` 包写入 `/sdcard/tekit/system-packages.txt`，写
+   `/sdcard/tekit/profile.sh`，由工程模式页面以 uid 1000 运行已安装主 APK 的
+   `ProfileSetupMain`，创建/采纳 managed profile 并写 `Settings.Global.tekit_managed_profile_user`；
+   再开 shell session 把同一 APK 安装到该 managed 用户（复用全局白名单，不写行、不发 refresh），
+   通过该用户的 package view 读 managed `sourceDir`，授予 managed App 存储权限，用
+   `am start -W ... --user <id>` 启动 managed Primary（带 appConfig Base64 extra），在页面提交
+   `DaemonLaunch` 直连命令启动 target=managed 的 daemon 并等 `pidof`，最后配置主 Companion 的存储、
+   `android:activate_vpn` AppOp 与无障碍设置。没有 `pm grant`、`appops set`、`settings` CLI，也没有
+   `su`/root。
 2. **手动启动 daemon（Primary 的 Status 页 → uid 1000）**：Status 页的激活区复制下面这条单行
    命令并打开工程模式，用户在 Adb Shell 里粘贴执行（无引号；`<userId>` 是当前 App 的用户）：
 
@@ -74,9 +81,11 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
    /system/bin/env CLASSPATH=<sourceDir> /system/bin/app_process /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain boot <userId>
    ```
 
-   页面按 argv 执行，工程模式进程对 `apk_data_file` 有 read/execute，直接跑 App 的 dex 和 APK
-   里解压出的 `.so`，无需 `/sdcard` 脚本。页面只负责启动；daemon 起来后通过 bridge attach 到目标
-   用户的 App。当前没有启动或界面事件触发自动激活，也没有自动 target 配置。
+   首次 bootstrap 也提交同一条由 `DaemonLaunch` 生成的命令，`<userId>` 是 managed profile 用户，
+   daemon target=managed。页面按 argv 执行，工程模式进程对 `apk_data_file` 有 read/execute，直接跑
+   App 的 dex 和 APK 里解压出的 `.so`，无需 `/sdcard` 脚本。页面只负责启动；daemon 起来后通过
+   bridge attach 到目标用户的 App。bootstrap 的 managed daemon 启动属于首次安装；当前没有启动或
+   界面事件触发 Companion 的自动激活/session，也没有自动 target 配置。
 3. **拿系统服务**：App 用 `ActivityThread` 反射取 `IPackageManager`，用 `ServiceManager` 反射取
    `window`、`usagestats` 和 Android 10+ 的 `activity_task`，通过 `app.tekit.bridge` 把这些 binder
    交给 uid 1000 的 `tekit-daemon`（appdomain 之间 `call`/`transfer` 放行；之后对 `system_server` 的
@@ -88,21 +97,22 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
    `update.install`。装完由 `update.install` 调度从新的 `sourceDir` 重启 `app_process`。
 
 不需要动态 dex loader，也不需要从 `shell_data_file` 借道。bootstrap 的 APK 和 appConfig 可以放在
-`/data/local/tmp`，但 bootstrap 的脚本和完成标记必须放在 `/sdcard/tekit`；Status 页的手动启动
-daemon 只用 `env` 和 `app_process`，不需要共享文件。
+`/data/local/tmp`，但 bootstrap 的 row/profile 脚本和结果文件必须放在 `/sdcard/tekit`；bootstrap 与
+Status 页的 daemon 启动只用 `env` 和 `app_process`，不经过共享脚本。
 
 ## 12.5 纯 CLI（bootstrap 用）
 
 `tekit-adb` 是 uid 2000、跑在 `app_process` 里的进程：设置、AppOps、安装都走 Android API；
-唯一还需要 CLI 的是 Activity 启动（没有 ProcessRecord 时 `Context.startActivity` 用不了）。
-`row.sh` 里的 `content` 是工程模式页面以 uid 1000 执行的，不是 bootstrap 的 CLI。
+还需要 CLI 的是 Activity 启动（没有 ProcessRecord 时 `Context.startActivity` 用不了）和等待
+daemon 时运行的 `pidof`。`row.sh` 里的 `content` 和 `profile.sh` 里的 `app_process` 都由工程模式
+页面以 uid 1000 执行，不是 bootstrap 的 CLI。
 
 | 命令 | SELinux 链 | 结论 |
 | --- | --- | --- |
 | `sh`、系统二进制 | `shell_exec` / `system_file` 的 execute_no_trans | 能跑；工程模式进程跑不了 `/data/local/tmp` 里的自备文件 |
-| `app_process` | `zygote_exec` execute_no_trans | 能跑；dex 必须在可读位置：已安装 APK ✓、自己 app_data ✓、`/data/local/tmp` ✗ |
+| `app_process` | `zygote_exec` execute_no_trans | 能跑；dex 必须在可读位置：已安装 APK ✓、自己 app_data ✓、`/data/local/tmp` ✗；`profile.sh` 和 daemon 直连命令都从已安装 APK 启动 |
 | `content` | `sh` → `app_process`；`activity_service` find ✓；provider binder ✓ | 可用；但只在 `/sdcard/tekit/row.sh` 里由 uid 1000 页面执行；bootstrap 不直接调 |
-| `am` | 同上；`activity_service` find ✓ | bootstrap 实际用的一条 CLI；`am start -W` 打开工程模式和 App |
+| `am` | 同上；`activity_service` find ✓ | bootstrap 实际用的一条 CLI；`am start -W` 打开工程模式（不传 `--user`）和 managed `SettingsActivity`（`--user <id>`） |
 | `pm` / `cmd package` / `service call package` | 需要 `package_service` 的 `service_manager find` | shell 有，但 bootstrap 不用：安装走 PackageInstaller session |
 | `pm grant` / `appops set` / `settings put` | 对应服务 find + 权限 | bootstrap 不用；分别用 `IPackageManager.grantRuntimePermission`、AppOps `setMode`、settings provider |
 | `pm install --installer` 全链路 | 读 APK + 找 PMS + `INSTALL_PACKAGES` + installer 白名单 | bootstrap 不用；安装走 shell 自己的 PackageInstaller session |

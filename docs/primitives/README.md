@@ -13,15 +13,17 @@ primitive 正文使用 tekit 的角色名，对应关系如下：
 | --- | --- |
 | 守护进程 / system uid 进程 | `tekit-daemon`：uid 1000，`app_process --nice-name=tekit-daemon`，入口 `app.tekit.daemon.DaemonMain boot <userId>` / `daemon <userId>`，两个参数都必须给出 |
 | 引导 / shell 侧助手 | `tekit-adb`：uid 2000，`app_process --nice-name=tekit-adb`，入口 `app.tekit.adb.BootstrapMain` |
-| App | `app.tekit`：App 自己的 uid，Primary 的 Compose UI、`app-state.json`、bridge provider、Status 页的手动启动命令、VPN/rewriter |
+| managed profile helper | `ProfileSetupMain`：uid 1000，bootstrap 时从已安装主 APK 以 `app_process` 运行一次 |
+| App | `app.tekit`：App 自己的 uid，managed Primary 的 Compose UI、`app-state.json`、bridge provider、Status 页的手动启动命令、VPN/rewriter |
 | boot host | `boot/installer`、`boot/rewriter`、`tools/release/package.js`，只在构建机运行，不在设备上 |
 
 App 进程的运行时角色（`PRIMARY` / `COMPANION` / `UNSUPPORTED`）由进程用户和公开 profile 列表派生，
 不持久化：主用户进程是 `COMPANION`（无 UI），非主用户进程在 profile 列表不是恰好一项时是
-`PRIMARY`（唯一 UI），只看到自身一个 profile 时是 `UNSUPPORTED`。`Status` 页的手动激活入口属于
-Primary UI：它复制直启命令并打开工程模式，由用户执行；没有启动或界面事件触发自动激活，也没有自动
-target 配置。daemon 的主用户作用域按该实例的目标用户判断，与 App 的运行时角色无关。角色的解析与
-门控规则见 [architecture](../architecture.md#app-runtime-role)，daemon 主用户作用域见
+`PRIMARY`（唯一 UI），只看到自身一个 profile 时是 `UNSUPPORTED`。首次 bootstrap 通过工程模式直连
+命令启动 target=managed 的 daemon；`Status` 页的手动激活入口属于 Primary UI：它复制直启命令并打开
+工程模式，由用户执行。没有启动或界面事件触发自动激活，也没有自动 target 配置。daemon 的主用户作用域
+按该实例的目标用户判断，与 App 的运行时角色无关。角色的解析与门控规则见
+[architecture](../architecture.md#app-runtime-role)，daemon 主用户作用域见
 [contracts](../contracts.md#main-user-target-scope)。
 
 正文里的“工程模式页面”/“工程模式进程”是 SPRD 的 `com.sprd.engineermode`（uid 1000 的 vendor 进程，
@@ -33,10 +35,11 @@ provider 的 calling package / attribution 随调用者变化：
 - `tekit-adb`（uid 2000）必须用 `com.android.shell`；`android` 属于 uid 1000，settings provider 会拒绝；
 - App 用 `app.tekit`，只能访问自己 uid 有权访问的 provider。
 
-设备上跨 uid 的脚本与完成标记都在 `/sdcard/tekit`：`tekit-adb` 写 `row.sh`；工程模式页面以
-uid 1000 执行 `/system/bin/sh /sdcard/tekit/row.sh`，脚本写 `row.started`、`row.log`、
-`row-check.log` 和 `row.status`；App 持有 `logbuffer`，Status 页的手动启动 daemon 使用直启命令、不写共享脚本。
-`/data/local/tmp` 只放 bootstrap 推送的 APK 和 appConfig，不能当跨 uid 的交换目录。
+设备上跨 uid 的脚本与完成标记都在 `/sdcard/tekit`：`tekit-adb` 写 `row.sh`、`profile.sh` 和
+`system-packages.txt`；工程模式页面以 uid 1000 执行脚本，脚本写各自的状态、日志与结果文件，profile
+helper 写 `profile.result`；App 持有 `logbuffer`。Status 页的手动启动 daemon 和 bootstrap 的 managed
+daemon 启动都使用直启命令，不写共享脚本。`/data/local/tmp` 只放 bootstrap 推送的 APK 和 appConfig，
+不能当跨 uid 的交换目录。
 
 ## primitives
 
@@ -44,7 +47,7 @@ uid 1000 执行 `/system/bin/sh /sdcard/tekit/row.sh`，脚本写 `row.started`�
 | --- | --- |
 | [01-provider.md](01-provider.md) | 通过 `getContentProviderExternal` 打开并调用外部 ContentProvider（9/10/12+ 的各签名、settings、`openAssetFile`、错误映射） |
 | [02-mdmservice.md](02-mdmservice.md) | 主用户的 `com.iflytek.mdmservice`：`APP_INFO` 列与 CRUD、`HELPER_POLICY` 行、应用列表写入规则 |
-| [03-install.md](03-install.md) | 包安装：元数据、白名单、PackageInstaller session（主用户安装、目标用户自更新与 managed profile 自安装）、回执与校验、卸载、uid/session 归属 |
+| [03-install.md](03-install.md) | 包安装：元数据、白名单、PackageInstaller session（bootstrap 的主用户/managed 安装、目标用户自更新与 managed profile 自安装）、回执与校验、卸载、uid/session 归属 |
 | [04-api-server.md](04-api-server.md) | OEM MDM API：auth 头与表单签名、登录态、应用列表接口、有界解码 |
 | [05-state.md](05-state.md) | 设备状态：settings、AppOps、组件开关、列表格式与异步生效 |
 | [06-engineer-mode.md](06-engineer-mode.md) | SPRD 工程模式：页面是 argv runner、遮罩、`EngineerModeAutomator`、UiAutomation、完成信号 |

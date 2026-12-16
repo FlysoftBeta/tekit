@@ -6,12 +6,13 @@
 1. 目标包在 `Settings.Global` 的 `install_whitelist` 里（分号包起来：`;a;b;`）；
 2. session 的 installer 是它信任的 `com.android.packageinstaller`。
 
-tekit 的两个安装进程：`tekit-adb`（uid 2000）在 bootstrap 中用自己创建的 session 安装主用户的
-`app.tekit`；`tekit-daemon`（uid 1000）用 App 通过 bridge 交来的 `IPackageInstaller` 安装主用户的
-纳管应用，并在主用户目标下安装自身更新。纳管安装和自更新中，App 把 APK 字节经
-可靠管道（`ParcelFileDescriptor.createReliablePipe`）的读端传过来，daemon 不落 APK 文件。
-`profile.installSelf` 也由 daemon 执行：它为 managed profile 用户用 App 交来的 `IPackageInstaller`
-创建 session，APK 直接取自 App session 的 `sourceDir` 只读描述符，不经过管道。安装与更新的完整流程、状态归属见
+tekit 的两个安装进程：`tekit-adb`（uid 2000）在首次 bootstrap 中用自己创建的 session 把同一
+APK 安装到主用户和 marker 指定的 managed profile 用户；`tekit-daemon`（uid 1000）用 App 通过
+bridge 交来的 `IPackageInstaller` 安装主用户的纳管应用，并在主用户目标下安装自身更新。纳管安装和
+自更新中，App 把 APK 字节经可靠管道（`ParcelFileDescriptor.createReliablePipe`）的读端传过来，
+daemon 不落 APK 文件。`profile.installSelf` 也由 daemon 执行：它为 managed profile 用户用 App
+交来的 `IPackageInstaller` 创建 session，APK 直接取自 App session 的 `sourceDir` 只读描述符，
+不经过管道。安装与更新的完整流程、状态归属见
 [architecture.md](../architecture.md#install-uninstall-self-update-teardown) 与
 [bootstrap.md](../bootstrap.md)。
 
@@ -84,6 +85,8 @@ info.applicationInfo?.apply {          // 读名字/图标前必须先设源目�
 APK 的（怎么从 APK 读，见 3.1）。安装顺序（先写行、再装包、版本不同再校正行）见
 [architecture.md](../architecture.md#managed-package-install)。`profile.installSelf` 安装
 `app.tekit` 自身，不写 `APP_INFO` 行，也不发 mdmservice refresh；它只写全局 `install_whitelist`。
+首次 bootstrap 的 managed 安装同样不写行、不发 refresh，只复用主用户 bootstrap 已合并的全局
+`install_whitelist`；主用户的 `app.tekit` 行在该安装之前由 `row.sh` 写好。
 
 ## 3.4 安装白名单
 
@@ -130,7 +133,7 @@ fun removeInstallWhitelisted(pkgs: Collection<String>) = synchronized(lock) {
 const val INSTALL_REPLACE_EXISTING = 0x00000002   // PackageManager 隐藏常量
 const val INSTALL_ALLOW_DOWNGRADE = 0x00000080
 
-// Installer 的构造参数含 userId：主用户 0、daemon 目标用户或 profile.installSelf 的 profile 用户；createSession 使用它
+// Installer 的构造参数含 userId：主用户 0、managed profile 用户、daemon 目标用户或 profile.installSelf 的 profile 用户；createSession 使用它
 // update.install 只在主用户目标下执行；非主用户目标由 handler 直接拒绝
 fun installFromFds(
     fds: List<ParcelFileDescriptor>,
@@ -317,8 +320,9 @@ new PackageInstallerSession(..., installerPackageName, callingUid, ...);
 → **App 只能把 `IPackageManager` / `IPackageInstaller` 服务句柄交出去；session 必须由真正执行安装的进程自己建、自己写、自己 commit。**
 把 App 建好的 session 转手没有用。
 
-- `tekit-adb` 是 uid 2000：它创建的 session 归 shell uid，`INSTALL_FROM_ADB` 分支生效；这是 bootstrap
-  安装 `app.tekit` 的路径。
+- `tekit-adb` 是 uid 2000：它创建的 session 归 shell uid，`INSTALL_FROM_ADB` 分支生效；首次
+  bootstrap 用两条 session 分别安装主用户和 managed profile 的 `app.tekit`，session 的
+  target user 分别是 0 和 marker 的 user id，installer 名称与全局白名单不变。
 - `tekit-daemon` 是 uid 1000：`Context.checkCallingOrSelfPermission` 最终走
   `ActivityManager.checkComponentPermission`，AOSP 9 对 `uid == 0 || uid == SYSTEM_UID` 直接返回
   `PERMISSION_GRANTED`（[ActivityManager.java](http://androidxref.com/9.0.0_r3/xref/frameworks/base/core/java/android/app/ActivityManager.java#2254)）。
@@ -331,10 +335,17 @@ new PackageInstallerSession(..., installerPackageName, callingUid, ...);
 例外：设备改掉 system-uid 特判或进程被降权时，会退回 `checkPackage(1000, installer)` 而失败；以
 `logcat` / `dmesg` 为准。
 
-## 3.9 bootstrap 安装后的 App 启动
+## 3.9 bootstrap 安装后的 App 启动与 daemon 启动
 
-`tekit-adb` 用 `am start -W -n app.tekit/.SettingsActivity`（有 appConfig 时再带
-`--es app.tekit.installer.APP_CONFIG <base64>`）启动 App。App 启动失败只记录日志，不回滚安装。
-主用户里 App 进程的角色是 `COMPANION`，`SettingsActivity` 直接 finish，不应用 appConfig；启动
-`tekit-daemon` 不属于 bootstrap，手动启动入口在 Primary 的 Status 页，而 managed profile 的
-bootstrap 及其 Primary 路径尚未实现。
+主用户安装的是无 UI 的 `COMPANION`，bootstrap 不启动它。managed profile 的 App 用
+`am start -W -n app.tekit/.SettingsActivity --user <id>` 启动；有 appConfig 时再带
+`--es app.tekit.installer.APP_CONFIG <base64>`。managed profile 的 App 进程角色是 `PRIMARY`，
+`SettingsActivity` 读取应用配置并按首次应用语义使用；`am start` 失败会使 bootstrap 失败，不回滚
+已安装的 App。
+
+daemon 的首次启动也在 bootstrap 内：页面提交
+`/system/bin/env CLASSPATH=<managedSourceDir> /system/bin/app_process /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain boot <id>`，
+等待 `pidof tekit-daemon` 可见。命令由 `DaemonLaunch.command` 生成，target=managed，不写入
+`/sdcard`；bootstrap 不依赖 App 或无障碍激活启动 daemon。主 Companion 的存储权限、VPN AppOp
+与无障碍由 bootstrap 最后配置；managed App 只获得存储权限。Status 页的手动激活入口是后续运行期
+路径，App 内没有首次 bootstrap 或 onboarding 流程。

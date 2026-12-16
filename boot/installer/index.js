@@ -16,8 +16,9 @@ const {
 const USAGE = `Usage: node boot/installer/index.js [options]
 
 Pushes the App APK (and an optional opaque appConfig) over adb, runs the shell-side bootstrap
-helper app.tekit.adb.BootstrapMain, verifies app.tekit and waits for tekit-daemon. It never uses a
-host shell and keeps no deployment state on the device.
+helper app.tekit.adb.BootstrapMain, which prepares the managed profile and starts the managed
+Primary, verifies app.tekit in the main user and the managed profile and waits for tekit-daemon. It
+never uses a host shell and keeps no deployment state on the device.
 
 Options:
   --config <path>   Installer config. Default: boot/config/installer.json.
@@ -26,7 +27,9 @@ Options:
 Config fields:
   "apk"             Optional APK path. Default: <package root>/update/tekit.apk.
   "serial"          Optional adb serial; required when more than one device is online.
-  "appConfig"       Optional opaque JSON value passed to the App unchanged.
+  "appConfig"       Optional opaque JSON value passed to the App unchanged; the device helper
+                    starts app.tekit/.SettingsActivity as the managed Primary and hands it the
+                    value.
   "timeouts"        Optional { deviceSec, unlockSec, pushSec, bootstrapSec, daemonSec }.
 
 Exit status: 0 only when every phase passes, 1 otherwise. On failure it prints the failed phase, the
@@ -76,6 +79,9 @@ function printSuccess(run) {
     console.log('');
     console.log(`installer: success on ${run.serial}`);
     console.log(`  ${APP_PACKAGE} ${version}`);
+    if (Number.isSafeInteger(run.profileUserId) && run.profileUserId > 0) {
+        console.log(`  managed profile user ${run.profileUserId}`);
+    }
     console.log(`  ${DAEMON_NAME} pid ${run.daemonPid}`);
 }
 

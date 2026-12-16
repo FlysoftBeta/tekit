@@ -1,5 +1,8 @@
 {
   "serial": null,
+  "timeouts": {
+    "bootstrapSec": 300
+  },
   "appConfig": {
     "blockTelemetry": true,
     "useLocalPolicy": true,

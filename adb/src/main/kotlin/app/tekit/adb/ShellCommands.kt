@@ -45,7 +45,8 @@ internal data class ShellResult(
 }
 
 /**
- * Runs the one `/system/bin` CLI the bootstrap still needs: `am start -W`.
+ * Runs the `/system/bin` CLIs the bootstrap needs: `am start -W`, `pidof` and a generic shell
+ * command.
  *
  * Activity launch is the only step without a shell-usable Android API: an `app_process` started by
  * adb has no ActivityManager ProcessRecord, so neither `Context.startActivity` nor
@@ -56,17 +57,34 @@ internal data class ShellResult(
  */
 internal object ShellCommands {
     const val AM = "/system/bin/am"
+    const val SH = "/system/bin/sh"
+    const val PIDOF = "/system/bin/pidof"
     const val TIMEOUT_MS = 30_000L
 
     fun am(args: List<String>, timeoutMs: Long = TIMEOUT_MS): ShellResult =
         run(listOf(AM) + args, timeoutMs)
 
-    /** Starts [component]; [extra] is passed as one `--es <key> <value>` pair when present. */
-    fun startApp(component: String, extra: Pair<String, String>? = null): ShellResult =
-        am(startAppArgs(component, extra))
+    /**
+     * Starts [component]; [userId] is passed as `--user <id>` for a profile target and [extra] as
+     * one `--es <key> <value>` pair after it.
+     */
+    fun startApp(
+        component: String,
+        extra: Pair<String, String>? = null,
+        userId: Int? = null,
+    ): ShellResult = am(startAppArgs(component, extra, userId))
 
-    internal fun startAppArgs(component: String, extra: Pair<String, String>? = null): List<String> {
+    internal fun startAppArgs(
+        component: String,
+        extra: Pair<String, String>? = null,
+        userId: Int? = null,
+    ): List<String> {
         val args = mutableListOf("start", "-W", "-n", component)
+        if (userId != null) {
+            requireValidUserId(userId)
+            args += "--user"
+            args += userId.toString()
+        }
         if (extra != null) {
             args += "--es"
             args += extra.first
@@ -74,6 +92,26 @@ internal object ShellCommands {
         }
         return args
     }
+
+    /** Runs [command] through the system shell; the caller supplies the complete command text. */
+    fun shell(command: String, timeoutMs: Long = TIMEOUT_MS): ShellResult {
+        if (command.isBlank()) {
+            throw BootstrapFailure("cannot run a blank shell command")
+        }
+        return run(shellArgs(command), timeoutMs)
+    }
+
+    internal fun shellArgs(command: String): List<String> = listOf(SH, "-c", command)
+
+    /** Looks up the running process ids of [name]. */
+    fun pidof(name: String, timeoutMs: Long = TIMEOUT_MS): ShellResult {
+        if (name.isBlank()) {
+            throw BootstrapFailure("cannot look up a blank process name")
+        }
+        return run(pidofArgs(name), timeoutMs)
+    }
+
+    internal fun pidofArgs(name: String): List<String> = listOf(PIDOF, name)
 
     private fun run(argv: List<String>, timeoutMs: Long = TIMEOUT_MS): ShellResult {
         if (argv.isEmpty()) {

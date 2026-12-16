@@ -112,7 +112,7 @@ internal class ProfileHandlers(private val runtime: DaemonRuntime) {
                     "not ${session.packageName}",
             )
         }
-        val devices = ProfileDevices(runtime)
+        val devices = ProfileDevices(runtime.system)
         val profiles = devices.profiles(Endpoints.USER_ID)
         val profile = profiles.firstOrNull {
             it.userId == params.profileUserId &&
@@ -202,7 +202,7 @@ internal class ProfileHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun snapshot(session: AppSession): Snapshot {
-        val devices = ProfileDevices(runtime)
+        val devices = ProfileDevices(runtime.system)
         val users = devices.profiles(Endpoints.USER_ID)
         val profile = managedProfile(users)
         val owner = if (profile == null) {

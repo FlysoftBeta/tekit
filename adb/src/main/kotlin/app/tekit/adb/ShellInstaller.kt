@@ -23,7 +23,8 @@ import java.util.concurrent.TimeUnit
  * Installs the pushed APK through the Android [PackageInstaller] API as shell (uid 2000).
  *
  * The session is created, written and committed by this process, so its owner is the shell uid:
- * the daemon's installer (uid 1000) is not involved. The raw `IPackageInstallerSession` binder is
+ * the daemon's installer (uid 1000) is not involved. The session is created for the target user,
+ * either the main user or the managed profile. The raw `IPackageInstallerSession` binder is
  * wrapped in the public [PackageInstaller.Session] so `openWrite` speaks the version's write
  * protocol.
  *
@@ -31,8 +32,13 @@ import java.util.concurrent.TimeUnit
  * ActivityManager ProcessRecord, so it cannot receive the broadcast a normal caller would get.
  */
 internal object ShellInstaller {
-    /** Installs [apk] as [packageName], replacing an installed copy and allowing a downgrade. */
-    fun install(apk: File, packageName: String) {
+    /**
+     * Installs [apk] as [packageName] for [userId], replacing an installed copy and allowing a
+     * downgrade. The session is created for that user; the global install whitelist is the only
+     * installer setting consulted.
+     */
+    fun install(apk: File, packageName: String, userId: Int = Endpoints.USER_ID) {
+        requireValidUserId(userId)
         val packageManager = IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
             ?: throw BootstrapFailure("the package service is unavailable")
         val installer = mapped("get the package installer") { packageManager.packageInstaller }
@@ -47,9 +53,10 @@ internal object ShellInstaller {
         // the session names this installer; a null installer is derived from uid 2000, so the
         // session would come back STATUS_PENDING_USER_ACTION.
         val sessionId = mapped(
-            "create the install session as installer ${Endpoints.PACKAGE_INSTALLER_PACKAGE}",
+            "create the install session for user $userId as installer " +
+                Endpoints.PACKAGE_INSTALLER_PACKAGE,
         ) {
-            installer.createSession(params, Endpoints.PACKAGE_INSTALLER_PACKAGE, Endpoints.USER_ID)
+            installer.createSession(params, Endpoints.PACKAGE_INSTALLER_PACKAGE, userId)
         }
         val raw = mapped("open the install session") { installer.openSession(sessionId) }
             ?: throw BootstrapFailure("install session $sessionId is unavailable")
@@ -71,8 +78,11 @@ internal object ShellInstaller {
                 failure,
             )
         }
-        receiver.await(packageName)
-        Log.i(TAG, "installed $packageName from ${apk.absolutePath} in session $sessionId")
+        receiver.await(packageName, userId)
+        Log.i(
+            TAG,
+            "installed $packageName for user $userId from ${apk.absolutePath} in session $sessionId",
+        )
     }
 
     /** Wraps the raw session binder in the public type, whose byte protocol matches the release. */
@@ -200,10 +210,11 @@ internal object ShellInstaller {
             }
         }
 
-        fun await(packageName: String) {
+        fun await(packageName: String, userId: Int) {
             val intent = results.poll(SESSION_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 ?: throw BootstrapFailure(
-                    "installing $packageName did not report a result within $SESSION_TIMEOUT_MS ms",
+                    "installing $packageName for user $userId did not report a result within " +
+                        "$SESSION_TIMEOUT_MS ms",
                 )
             val status = intent.getIntExtra(
                 PackageInstaller.EXTRA_STATUS,
@@ -214,12 +225,13 @@ internal object ShellInstaller {
             when (status) {
                 PackageInstaller.STATUS_SUCCESS -> Unit
                 PackageInstaller.STATUS_PENDING_USER_ACTION -> throw BootstrapFailure(
-                    "installing $packageName needs user confirmation (status $status): " +
-                        "check ${Endpoints.INSTALL_WHITELIST_KEY} and installer " +
+                    "installing $packageName for user $userId needs user confirmation " +
+                        "(status $status): check ${Endpoints.INSTALL_WHITELIST_KEY} and installer " +
                         "${Endpoints.PACKAGE_INSTALLER_PACKAGE}; $message",
                 )
                 else -> throw BootstrapFailure(
-                    "the install session refused $packageName (status $status): $message",
+                    "the install session refused $packageName for user $userId " +
+                        "(status $status): $message",
                 )
             }
         }

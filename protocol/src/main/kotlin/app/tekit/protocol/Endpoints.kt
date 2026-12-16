@@ -60,6 +60,12 @@ object Endpoints {
     const val IFly_LOGIN_AUTHORITY = "com.iflytek.iflylogin.userdata"
     const val PACKAGE_INSTALLER_PACKAGE = "com.android.packageinstaller"
     const val INSTALL_WHITELIST_KEY = "install_whitelist"
+
+    /**
+     * `Settings.Global` key that records the managed profile user id provisioned by the uid 1000
+     * bootstrap helper. Device-global; the helper writes it and the host and App read it.
+     */
+    const val MANAGED_PROFILE_USER_KEY = "tekit_managed_profile_user"
     const val SELF_APP_ID = 1922656L
     const val SELF_DOWNLOAD_PREFIX = "https://api.changyan.com/tekit/apk/"
 

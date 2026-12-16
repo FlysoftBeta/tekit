@@ -31,22 +31,24 @@ fun createSystemContext(): Context {
 | AppOps | `getSystemService(AppOpsManager).checkOpNoThrow(op, uid, pkg)` | 写 mode 要反射隐藏的 `setMode`：新版本是 String op，旧版本先 `strOpToOp` 再用 int op |
 | 写设置 | 不能走 `contentResolver`，走 settings provider（见 [01](01-provider.md)） | `PUT_secure` / `PUT_global`；uid 1000 用 `android` 作 calling package |
 | 发广播 | `sendBroadcast(intent)` | 只发不收：没有 ProcessRecord 时 `registerReceiver` 直接抛 |
-| 起 Activity | `/system/bin/am start -W -n <组件> --user <userId>`（`ProcessBuilder`） | `userId` 是 daemon 的目标用户；不能用 `Context.startActivity`；见 [9.2](#92-拿它起-activity) |
+| 起 Activity | `/system/bin/am start -W -n <组件> --user <userId>`（`ProcessBuilder`） | `userId` 是目标用户：daemon 用其目标用户，bootstrap 启动 managed `SettingsActivity` 用 managed 用户；打开工程模式不传 `--user`。不能用 `Context.startActivity`；见 [9.2](#92-拿它起-activity) |
 | 重启 | `getSystemService(PowerManager).reboot(null)` | system uid 持有 `REBOOT`；进程随系统一起结束，调用可能收不到返回 |
 | 进程 UID | `Process.myUid()` | 不是 1000 时部分 API 会被拒 |
-| 包服务 | daemon 的域 **不能** `ServiceManager.getService("package")`，也不能用这个 Context 的 `PackageManager`；`tekit-adb` 可以用 system Context 的 `PackageManager` 读 APK 元数据 | daemon 用 App 交来的 `IPackageManager` / `IPackageInstaller`（[10](10-bridge.md)）；`tekit-adb` 只把 system Context 用于 `PackageManager`，settings/AppOps 用 `com.android.shell` package Context |
+| 包服务 | daemon 的域 **不能** `ServiceManager.getService("package")`，也不能用这个 Context 的 `PackageManager`；`tekit-adb` 可以用 system Context 的 `PackageManager` 读 APK 元数据、枚举主用户系统包 | daemon 用 App 交来的 `IPackageManager` / `IPackageInstaller`（[10](10-bridge.md)）；`tekit-adb` 的 managed package 信息用 hidden `IPackageManager.getPackageInfo(app.tekit, 0, <id>)`，settings/AppOps 用 `com.android.shell` package Context |
 | window / usagestats / 任务 | **不能**自己 find `window`、`usagestats`、`activity_task` | 用 App 交来的 binder；uid 1000 调 `IUsageStatsManager.queryEventsForUser` 不需要 `PACKAGE_USAGE_STATS`；Android 9 的任务列表在 `activity` 上（[07](07-hidden-api.md#73-按-sdk-选签名)） |
 
 system Context 的 package name 是 `android`，它属于 uid 1000；这是 daemon 访问 settings/OEM
 provider 时的 calling package。`tekit-adb`（uid 2000）不能把它当 settings/AppOps 的 calling
 package，必须用 `com.android.shell` 的 package Context；system Context 只用于其 `PackageManager`
-读 APK 元数据（[bootstrap.md#device-helper](../bootstrap.md#device-helper)、[01](01-provider.md)）。
+读 APK 元数据、枚举主用户系统包（[bootstrap.md#device-helper](../bootstrap.md#device-helper)、
+[01](01-provider.md)）。
 
 ## 9.2 拿它起 Activity
 
 `am` 的退出码和输出都要看：`-W` 返回后 Activity 才在前台，失败原因在合并后的输出里
 （`Error: Activity class ... does not exist`、安全异常等）。daemon 的 `system.startActivity` 用
-daemon 的目标用户作为 `--user`；bootstrap 的 `am start` 不传 `--user`，在主用户运行。
+daemon 的目标用户作为 `--user`；bootstrap 打开工程模式时不传 `--user`，启动 managed Primary 时用
+managed 用户作为 `--user`。
 
 ```kotlin
 val process = ProcessBuilder(

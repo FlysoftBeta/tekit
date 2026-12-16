@@ -3,6 +3,7 @@
 // Installer configuration. The loader owns the envelope only: the outer JSON must be an object
 // with an `apk` string. `appConfig` is opaque — any JSON value, or absent — and is kept as the
 // exact source text when possible so the installer never re-shapes the payload it passes through.
+// The device helper hands the payload to the managed Primary it starts in app.tekit/.SettingsActivity.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -16,7 +17,7 @@ const DEFAULT_TIMEOUTS = Object.freeze({
     deviceSec: 30,
     unlockSec: 120,
     pushSec: 120,
-    bootstrapSec: 180,
+    bootstrapSec: 300,
     daemonSec: 120,
 });
 

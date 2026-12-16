@@ -166,6 +166,12 @@ test('merges timeouts with the defaults', () => {
     assert.throws(() => normalizeTimeouts({ unknownSec: 1 }), /unknown field/);
 });
 
+test('defaults bootstrapSec to 300s for the profile setup and accepts an override', () => {
+    assert.equal(DEFAULT_TIMEOUTS.bootstrapSec, 300);
+    assert.equal(normalizeTimeouts({}).bootstrapSec, 300);
+    assert.equal(normalizeTimeouts({ bootstrapSec: 90 }).bootstrapSec, 90);
+});
+
 test('resolveApkPath prefers the config directory, then the repo, then cwd', (t) => {
     const base = makeTempDir(t);
     const configDir = path.join(base, 'config');

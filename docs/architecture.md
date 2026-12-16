@@ -1,9 +1,9 @@
 # tekit architecture
 
-Current design of this tekit project: one APK, one App process, one uid-1000
-`app_process` daemon, and a shell-side bootstrap helper. Contracts are in
-[contracts.md](contracts.md); install and boot-host details are in [bootstrap.md](bootstrap.md);
-release and upload steps are in [release.md](release.md).
+Current design of this tekit project: one APK installed in the main user and the managed profile,
+one uid-1000 `app_process` daemon for a target user, and a shell-side bootstrap helper. Contracts
+are in [contracts.md](contracts.md); install and boot-host details are in
+[bootstrap.md](bootstrap.md); release and upload steps are in [release.md](release.md).
 
 ## Primitive reference
 
@@ -18,9 +18,9 @@ document and [contracts.md](contracts.md).
 
 | Role | Process / entry | UID | Started by | Owns |
 | --- | --- | --- | --- | --- |
-| App | `app.tekit`, `TekitApplication` / `MainActivity` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | launcher, assistant, bootstrap `am start`, boot receiver, accessibility bind, daemon bridge open | `app-state.json`, derived runtime role, Primary UI, bridge provider, manual activation command, VPN/rewriter/proxy, network, logs |
-| `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain boot\|daemon <userId>` | 1000 | the manual activation command on the Status page, or its own update/restart path | one target user's App session; system services, OEM providers, installs, profile lifecycle, policy, display, recents/usage, log pipes, teardown |
-| `tekit-adb` | `app_process` with `--nice-name=tekit-adb`, `app.tekit.adb.BootstrapMain` | 2000 | `boot/installer` over adb | self `APP_INFO` row via the engineering-mode shell, App install, shell-side settings, installer appConfig extra |
+| App | `app.tekit`, `TekitApplication` / `MainActivity` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | launcher, assistant, bootstrap `am start` in the managed profile, boot receiver, accessibility bind, daemon bridge open | `app-state.json`, derived runtime role, Primary UI, bridge provider, manual activation command, VPN/rewriter/proxy, network, logs |
+| `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain boot\|daemon <userId>` | 1000 | the first bootstrap's engineering-mode command with target=managed, the manual activation command on the Status page, or its own update/restart path | one target user's App session; system services, OEM providers, installs, profile lifecycle, policy, display, recents/usage, log pipes, teardown |
+| `tekit-adb` | `app_process` with `--nice-name=tekit-adb`, `app.tekit.adb.BootstrapMain` | 2000 | `boot/installer` over adb | self `APP_INFO` row via the engineering-mode shell, install whitelist, App installs in the main user and the managed profile, profile helper setup, managed Primary start, managed daemon start, main Companion storage/VPN/accessibility, installer appConfig extra |
 
 The App's `RuntimeRole` is separate from these process roles: it classifies one App process as a
 Primary non-main App, a main-user Companion or an Unsupported non-main process. It is derived from
@@ -35,7 +35,9 @@ class selects the entrypoint. `DaemonMain` accepts exactly `boot <userId>` or `d
 both arguments are required, an unknown mode or an invalid user id exits 1, and both entrypoints
 build the same runtime and run the same idempotent startup. The manual command on the Status page
 always sends `boot` and the App's current user
-([`DaemonCommand`](../app/src/main/kotlin/app/tekit/DaemonCommand.kt)). `update.install` and
+([`DaemonCommand`](../app/src/main/kotlin/app/tekit/DaemonCommand.kt)); the App delegates its
+builder to [`DaemonLaunch`](../protocol/src/main/kotlin/app/tekit/protocol/DaemonLaunch.kt), which
+the bootstrap uses for the managed user. `update.install` and
 `system.restart` spawn `daemon` for the daemon's current target.
 [`daemonProcessArguments`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt) builds that
 argv with the target user as its last argument. A daemon instance serves one target user: it opens
@@ -79,16 +81,44 @@ check follows the daemon target, not the App runtime role. There is no request-s
 explicit main-scoped RPC or companion session that carries the main scope to a daemon targeting
 another user; the instance's target alone decides.
 
-The daemon has no boot service and no root; the manual engineering-mode command on the Status page
-and the daemon's own update/restart path are its starts.
+The daemon has no boot service and no root. The first bootstrap starts it through the engineering
+mode with target=managed; after that, the manual engineering-mode command on the Status page and
+the daemon's own update/restart path are its starts.
 
-`tekit-adb` reads the pushed APK metadata with the shell `PackageManager`, writes the row script to
-`/sdcard/tekit/row.sh`, drives the vendor engineering mode to submit
-`/system/bin/sh /sdcard/tekit/row.sh` as uid 1000 and waits for `/sdcard/tekit/row.status`, writes
-the install whitelist, installs the App with a shell-owned PackageInstaller session, grants its
-storage permissions, allows `android:activate_vpn`, enables the accessibility service and starts
-the App with the opaque installer appConfig extra. It never opens the OEM provider itself and never
-starts the daemon. See [bootstrap.md](bootstrap.md).
+## First bootstrap
+
+The first install is driven by the host installer (`boot/installer`). The App has no in-app
+first-run bootstrap or onboarding flow and imports no main-user data. `tekit-adb` runs as uid 2000
+and performs the device side:
+
+1. It reads the pushed APK metadata with the shell `PackageManager`, writes
+   `/sdcard/tekit/row.sh`, submits `/system/bin/sh /sdcard/tekit/row.sh` on the engineering-mode
+   page as uid 1000 and waits for `/sdcard/tekit/row.status` to report `rc=0 present=yes`. It then
+   merges `app.tekit` into the global `install_whitelist`.
+2. It installs the App into the main user with a shell-owned PackageInstaller session, then writes
+   the main user's system packages to `/sdcard/tekit/system-packages.txt`.
+3. It writes `/sdcard/tekit/profile.sh`, which runs the uid 1000
+   [`ProfileSetupMain`](../daemon/src/main/kotlin/app/tekit/daemon/ProfileSetupMain.kt) from the
+   installed main-user App APK. The helper creates or adopts the managed profile under the
+   `Settings.Global.tekit_managed_profile_user` marker and writes `profile.result`
+   (`userId=<id>` or `error=<reason>`). The helper sets no profile owner and never queries the
+   owner.
+4. It installs the same APK into the managed user with another shell-owned PackageInstaller
+   session targeting that user. This install writes no MDM row and sends no OEM refresh; it reuses
+   the global install whitelist. It reads the managed source directory from that user's package
+   view and grants the managed App both storage permissions.
+5. It starts `app.tekit/.SettingsActivity` in the managed user with `--user <id>` and the
+   installer appConfig extra, then submits the direct `DaemonLaunch` command on the engineering
+   mode with target=managed and waits for `pidof tekit-daemon`. The managed Primary is the only
+   App process with UI; the managed App receives no VPN AppOp.
+6. It grants the main Companion storage permissions, allows `android:activate_vpn`, enables the
+   accessibility service, verifies the package and deletes the pushed APK. The main Companion is
+   installed but not started by the bootstrap.
+
+The host `install` phase verifies the main-user version, reads the positive marker, and checks
+`app.tekit` in the managed user; the `daemon` phase observes the managed-target process. The
+engineering-mode channels, marker conflict rules and failure details are in
+[bootstrap.md](bootstrap.md).
 
 ## Module graph
 
@@ -285,14 +315,27 @@ The roles gate startup and UI; the runtime handshake is the same for every role:
 
 ## Managed profile
 
+The first bootstrap provisions the managed profile with the one-shot uid 1000
+[`ProfileSetupMain`](../daemon/src/main/kotlin/app/tekit/daemon/ProfileSetupMain.kt), launched from
+the installed main-user APK. The helper decides from the device-global
+`Settings.Global.tekit_managed_profile_user` marker and the main user's managed children. With no
+marker and no managed child it creates `tekit` (parent user 0, managed flag, disallowed packages
+from the system-package list), immediately writes the marker and waits up to 60 s for the profile
+to be running, unlocked and initialized. An existing managed child without a marker is
+`existing_without_marker` and is not adopted; a present marker must parse to the sole managed child,
+enabled and not quiet, which is then adopted. The helper never sets or queries a profile owner,
+never enables or un-quiets a profile and never replaces a marker; a failure leaves the marker and
+profile in place. The rules are in [contracts.md](contracts.md#bootstrap-profile-helper).
+
 The daemon serves the main user's managed profile through `profile.status`, `profile.ensure` and
 `profile.installSelf`
 ([`ProfileHandlers`](../daemon/src/main/kotlin/app/tekit/daemon/profile/ProfileHandlers.kt)).
-Only an instance whose target is the main user serves them; any other target is `BAD_REQUEST`. They
-need the attached App session and return `UNAVAILABLE` without it; `profile.installSelf` requires
-that session's package to be `app.tekit` (`PERMISSION_DENIED` otherwise). `profile.status` is
-read-only; `profile.ensure` and `profile.installSelf` take the exclusive gate. The DTO fields and
-request bounds are in [contracts.md](contracts.md#managed-profile).
+Only an instance whose target is the main user serves them; any other target is `BAD_REQUEST`. The
+daemon started by the first bootstrap targets the managed user and therefore refuses these methods.
+They need the attached App session and return `UNAVAILABLE` without it; `profile.installSelf`
+requires that session's package to be `app.tekit` (`PERMISSION_DENIED` otherwise). `profile.status`
+is read-only; `profile.ensure` and `profile.installSelf` take the exclusive gate. The DTO fields
+and request bounds are in [contracts.md](contracts.md#managed-profile).
 
 The profile API reads the main user's profile group through the daemon's system `UserManager`.
 Profiles are the users other than user 0 that carry `FLAG_MANAGED_PROFILE`. The status describes the
@@ -376,8 +419,10 @@ change the daemon target.
 There is no profile activation or target-switch method: a daemon's target user is set only when
 the process starts. The App has [`DaemonClient`](../app/src/main/kotlin/app/tekit/DaemonClient.kt)
 helpers `profileStatus`, `profileEnsure` and `profileInstallSelf`; the ensure and install helpers
-extend their RPC deadlines to cover the daemon-side waits. No App screen or flow calls them. A
-profile-target App resolves its own runtime role and uses the same handshake as every App process.
+extend their RPC deadlines to cover the daemon-side waits. No App screen or flow calls them. The
+first bootstrap does not use these methods: its uid 1000 profile helper and shell sessions provision
+the profile and both App installs. A profile-target App resolves its own runtime role and uses the
+same handshake as every App process.
 
 ## Startup and daemon activation
 
@@ -395,10 +440,10 @@ valid; a failed start backs off up to 60 s. Only the Network page's master switc
 a system or another-app revocation is reported and the watch keeps retrying while the ensurer
 maintains the VPN gates.
 
-Daemon activation is manual. The Status page's activation section shows the direct command and an
-engineering-mode button; the button copies the same direct command to the clipboard and opens
-`com.sprd.engineermode/.EngineerModeActivity`. The user pastes and runs the command in the Adb
-shell page. The command is one line, and `<userId>` is the App's current user:
+After the first bootstrap, daemon activation is manual. The Status page's activation section shows
+the direct command and an engineering-mode button; the button copies the same direct command to the
+clipboard and opens `com.sprd.engineermode/.EngineerModeActivity`. The user pastes and runs the
+command in the Adb shell page. The command is one line, and `<userId>` is the App's current user:
 
 ```text
 /system/bin/env CLASSPATH=<sourceDir> /system/bin/app_process /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain boot <userId>
@@ -414,14 +459,14 @@ automatic target is configured and no activation run is scheduled.
 [`ActivationAttempts`](../app/src/main/kotlin/app/tekit/ActivationAttempts.kt) keeps its period
 mark; stopping the daemon and teardown record it.
 
-On a first install, `SettingsActivity.onCreate` reads `Endpoints.EXTRA_INSTALLER_APP_CONFIG` — the
-Base64 payload the bootstrap passed with `am start` — and calls
+On a first install, the bootstrap starts `SettingsActivity` in the managed profile with
+`Endpoints.EXTRA_INSTALLER_APP_CONFIG`, the Base64 payload passed with `am start`. The managed
+process is the `PRIMARY`; `SettingsActivity.onCreate` reads the extra and calls
 `ProductRuntime.applyInstallerConfig`. The config is decoded strictly as `AppConfig` and applied
 only when `app-state.json` did not exist when the process started, at most once per process; an
-existing record is never overwritten and a bad payload is logged and ignored. Only a `PRIMARY`
-process reaches this code: in the current main-user bootstrap the process role is `COMPANION` and
-`SettingsActivity` finishes before reading the extra, so that path applies no installer config. The
-installer and helper never decode the payload.
+existing record is never overwritten and a bad payload is logged and ignored. The main Companion is
+not started and receives no extra. The installer and helper never decode the payload. The App has no
+in-app first-run bootstrap or onboarding flow.
 
 ## Install, uninstall, self update, teardown
 
@@ -807,10 +852,10 @@ whose URIs carry no file name.
 The App's package label is `AAA_core`; its Activities carry tekit labels. `MainActivity` is the
 launcher entry (`MAIN`/`LAUNCHER`, label `tekit`): it has no window, opens `SettingsActivity` only
 when the process role is `PRIMARY`, and finishes. `SettingsActivity` is the Primary settings shell;
-the bootstrap sends it the installer appConfig extra, and it hosts the Compose shell only in a
-`PRIMARY` process. `DockActivity` is the exported `ASSIST` entry and finishes without composing a
-board; the daemon sets `Settings.Secure.assistant` to it. The dock package and its
-history/cache code are not on the current UI path. The daemon exposes `tasks.recent`,
+the bootstrap starts it in the managed profile with the installer appConfig extra, and it hosts the
+Compose shell only in a `PRIMARY` process. `DockActivity` is the exported `ASSIST` entry and
+finishes without composing a board; the daemon sets `Settings.Secure.assistant` to it. The dock
+package and its history/cache code are not on the current UI path. The daemon exposes `tasks.recent`,
 `tasks.start`, `tasks.remove`, `usage.foreground` and `openTaskSnapshot`; no current UI consumes
 them.
 

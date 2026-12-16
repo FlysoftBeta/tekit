@@ -68,6 +68,8 @@ function createFakeAdb(options = {}) {
         daemon: options.daemon ?? 'running',
         bootstrap: options.bootstrap ?? 'ok',
         install: options.install ?? 'ok',
+        profileUser: options.profileUser ?? '10',
+        managedInstall: options.managedInstall ?? 'ok',
         deviceOutput: options.deviceOutput ??
             'List of devices attached\nSER1\tdevice product:foo model:Pixel\n',
         logcat: options.logcat ?? LOGCAT,
@@ -126,6 +128,24 @@ function createFakeAdb(options = {}) {
             }
             if (command === 'dumpsys package app.tekit') {
                 return ok({ stdout: 'versionCode=55 versionName=2.0.0\n' });
+            }
+            if (command === 'settings get global tekit_managed_profile_user') {
+                if (state.profileUser === 'command-fail') {
+                    return failure({ stderr: 'settings exploded' });
+                }
+                return ok({ stdout: `${state.profileUser}\n` });
+            }
+            if (command.startsWith('pm list packages --user ')) {
+                if (state.managedInstall === 'command-fail') {
+                    return failure({ stderr: 'pm exploded' });
+                }
+                if (state.managedInstall === 'ok') {
+                    return ok({ stdout: 'package:app.tekit\n' });
+                }
+                if (state.managedInstall === 'other') {
+                    return ok({ stdout: 'package:app.tekit.other\n' });
+                }
+                return ok({ stdout: '' });
             }
             if (command.startsWith('logcat ')) {
                 if (state.logcat === 'fail') {
@@ -197,6 +217,7 @@ test('runs all phases and passes the appConfig file with --app-config', async (t
     assert.equal(run.daemonPid, 4242);
     assert.equal(run.versionCode, 55);
     assert.equal(run.versionName, '2.0.0');
+    assert.equal(run.profileUserId, 10);
 
     assert.equal(adb.calls.push.length, 2);
     assert.equal(adb.calls.push[0].dst, REMOTE_APK);
@@ -272,6 +293,92 @@ test('writes the appConfig source text without normalizing it', async (t) => {
     assert.equal(adb.calls.push[1].content, '{ "z": 1, "list": [1, 2] }');
 });
 
+test('reads the profile marker after the main-user checks and verifies the managed install', async (t) => {
+    const { apk } = fixture(t);
+    const adb = createFakeAdb({ profileUser: '10' });
+    const run = await runInstaller({
+        config: { apk, serial: 'SER1', timeouts: TIMEOUTS },
+        adb,
+        log: () => {},
+    });
+
+    assert.equal(run.profileUserId, 10);
+    const commands = adb.calls.shell.map((call) => call.args.join(' '));
+    const mainPath = commands.indexOf('pm path app.tekit');
+    const dump = commands.indexOf('dumpsys package app.tekit');
+    const marker = commands.indexOf('settings get global tekit_managed_profile_user');
+    const managed = commands.indexOf('pm list packages --user 10 app.tekit');
+    assert.ok(mainPath >= 0);
+    assert.ok(dump > mainPath);
+    assert.ok(marker > dump, 'the marker is read after the main-user checks');
+    assert.ok(managed > marker, 'the managed package is checked after the marker');
+
+    const installPhase = run.phases.find((phase) => phase.name === 'install');
+    assert.equal(installPhase.status, 'passed');
+    assert.match(installPhase.detail, /managed profile user 10/);
+});
+
+test('fails install when the bootstrap marker is missing or invalid', async (t) => {
+    for (const value of ['null', '', 'abc', '0', '-1', '1.5', '010']) {
+        const { apk } = fixture(t);
+        const adb = createFakeAdb({ profileUser: value });
+        const error = await failWith({
+            config: { apk, serial: 'SER1', timeouts: TIMEOUTS },
+            adb,
+            log: () => {},
+        });
+
+        assert.equal(error.run.failedPhase, 'install', `marker ${JSON.stringify(value)}`);
+        assert.equal(error.run.profileUserId, null);
+        assert.match(error.message, /bootstrap marker tekit_managed_profile_user/);
+        assert.match(error.message, /was not written/);
+        assert.equal(
+            adb.calls.shell.some((call) => call.args.join(' ').startsWith('pm list packages --user ')),
+            false,
+        );
+    }
+});
+
+test('fails install when the profile marker cannot be read', async (t) => {
+    const { apk } = fixture(t);
+    const adb = createFakeAdb({ profileUser: 'command-fail' });
+    const error = await failWith({
+        config: { apk, serial: 'SER1', timeouts: TIMEOUTS },
+        adb,
+        log: () => {},
+    });
+
+    assert.equal(error.run.failedPhase, 'install');
+    assert.equal(error.run.profileUserId, null);
+    assert.match(error.message, /reading the bootstrap marker tekit_managed_profile_user failed/);
+    assert.match(error.message, /settings exploded/);
+});
+
+test('fails install when app.tekit is not installed for the managed profile user', async (t) => {
+    for (const managedInstall of ['missing', 'other', 'command-fail']) {
+        const { apk } = fixture(t);
+        const adb = createFakeAdb({ profileUser: '10', managedInstall });
+        const error = await failWith({
+            config: { apk, serial: 'SER1', timeouts: TIMEOUTS },
+            adb,
+            log: () => {},
+        });
+
+        assert.equal(error.run.failedPhase, 'install', managedInstall);
+        assert.equal(error.run.profileUserId, 10);
+        assert.equal(error.run.versionCode, 55, 'the main-user version is still recorded');
+        assert.match(error.message, /app\.tekit is not installed for managed profile user 10/);
+
+        const call = adb.calls.shell.find(
+            (entry) => entry.args.join(' ') === 'pm list packages --user 10 app.tekit',
+        );
+        assert.ok(call, 'the managed-user package list command is used');
+        const report = formatFailureReport(error.run);
+        assert.match(report, /^installer: failed at install\n/);
+        assert.match(report, /not installed for managed profile user 10/);
+    }
+});
+
 test('fails at daemon, prints the phase, error and filtered logcat tail', async (t) => {
     const { apk, directory } = fixture(t);
     const adb = createFakeAdb({ daemon: 'missing' });
@@ -289,6 +396,12 @@ test('fails at daemon, prints the phase, error and filtered logcat tail', async 
     assert.equal(error.run.outDir, undefined);
     assert.equal(error.outDir, undefined);
     assert.match(error.message, /tekit-daemon is not running/);
+    assert.match(error.message, /EngineerMode/);
+    assert.match(error.message, /target=managed/);
+    assert.match(error.message, /bootstrap log/);
+    assert.match(error.message, /profile marker/);
+    assert.match(error.message, /logcat/);
+    assert.doesNotMatch(error.message, /accessibility|Open the App/);
     assert.deepEqual(fs.readdirSync(directory), ['app.apk'], 'the failure writes no files');
 
     const logcatCall = adb.calls.shell.find((call) => call.args[0] === 'logcat');

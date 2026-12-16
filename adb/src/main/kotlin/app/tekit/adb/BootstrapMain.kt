@@ -2,14 +2,19 @@ package app.tekit.adb
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.pm.IPackageManager
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Looper
+import android.os.RemoteException
+import android.os.ServiceManager
 import android.util.Base64
 import android.util.Log
 import app.tekit.activation.EngineerModeAutomator
 import app.tekit.activation.Step
 import app.tekit.activation.UiAutomationSource
 import app.tekit.activation.WindowSource
+import app.tekit.protocol.DaemonLaunch
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
 import java.io.File
@@ -20,26 +25,13 @@ private const val TAG = "tekit-adb"
 private const val ENGINEER_MODE_START_TIMEOUT_MS = 10_000L
 private const val ENGINEER_MODE_COMMAND_TIMEOUT_MS = 60_000L
 private const val ENGINEER_MODE_POLL_INTERVAL_MS = 200L
+private const val SCRIPT_STATUS_POLL_INTERVAL_MS = 200L
+private const val DAEMON_START_TIMEOUT_MS = 60_000L
+private const val DAEMON_POLL_INTERVAL_MS = 500L
+private const val LOG_TAIL_LINES = 40
 private const val BOOTSTRAP_APK_DIR = "/data/local/tmp"
 private const val APP_CONFIG_FLAG = "--app-config"
 private const val MAX_APP_CONFIG_BYTES = 64 * 1024
-
-/**
- * The row script and its markers live on `/sdcard`, the only storage the engineering-mode `Adb
- * shell` (uid 1000) and the bootstrap (uid 2000) both reach. The APK and appConfig stay in
- * [BOOTSTRAP_APK_DIR].
- */
-private const val ROW_DIR = "/sdcard/tekit"
-private const val ROW_SCRIPT_PATH = "$ROW_DIR/row.sh"
-private const val ROW_STATUS_PATH = "$ROW_DIR/row.status"
-private const val ROW_LOG_PATH = "$ROW_DIR/row.log"
-private const val ROW_STARTED_PATH = "$ROW_DIR/row.started"
-private const val ROW_CHECK_PATH = "$ROW_DIR/row-check.log"
-
-/** The only thing submitted on the page: one absolute executable plus its argument. */
-private const val ROW_SCRIPT_COMMAND = "/system/bin/sh $ROW_SCRIPT_PATH"
-private const val ROW_POLL_INTERVAL_MS = 200L
-private const val ROW_LOG_TAIL_LINES = 40
 
 /** An expected bootstrap failure; the message is written for the host operator. */
 internal class BootstrapFailure(message: String, cause: Throwable? = null) :
@@ -48,17 +40,22 @@ internal class BootstrapFailure(message: String, cause: Throwable? = null) :
 /**
  * `app_process` entrypoint of the shell-side bootstrap (uid 2000).
  *
- * One run installs tekit from the pushed APK without root: it reads the APK metadata with the
- * system Context, opens the vendor engineering mode, writes `/sdcard/tekit/row.sh` and submits
- * `/system/bin/sh /sdcard/tekit/row.sh` on the `Adb shell` page, then waits for the status the
- * script writes. It then writes the install whitelist and accessibility settings through the
- * settings provider as `com.android.shell`, installs the App with a PackageInstaller session
- * owned by the shell uid, grants its storage permissions through the package service and its VPN
- * AppOp through the same package Context, and starts it.
+ * One run installs tekit from the pushed APK without root. It reads the APK metadata with the
+ * system Context, opens the vendor engineering mode and writes the self MDM row from
+ * `/sdcard/tekit/row.sh`. It ensures the install whitelist, installs the Companion into the main
+ * user with a shell-owned PackageInstaller session, lists the main user's system packages, runs
+ * `app.tekit.daemon.ProfileSetupMain` from the installed APK on the engineering-mode page to
+ * create or adopt the managed profile, installs the same APK into that user, grants its storage
+ * permissions, starts the managed Primary with the installer appConfig and submits the direct
+ * daemon command for that user on the page.
  *
- * Only the engineering-mode row command (uid 1000) and `am start` are CLI calls; everything else
- * goes through the Android APIs. It never opens the OEM provider itself. On success it deletes the
- * pushed APK; the row script and its logs stay under `/sdcard/tekit` for diagnostics.
+ * The Companion's storage permissions, VPN AppOp and accessibility service are configured after the
+ * engineering-mode work; the managed user receives no VPN AppOp. The managed profile marker is
+ * written by the profile helper, not by the bootstrap.
+ *
+ * Only the engineering-mode page commands and `am`/`pidof` are CLI calls; everything else goes
+ * through the Android APIs. On success it deletes the pushed APK; scripts and their logs stay under
+ * `/sdcard/tekit` for diagnostics.
  */
 object BootstrapMain {
     @JvmStatic
@@ -213,23 +210,28 @@ private object Bootstrap {
         )
 
         val row = SelfRowCommand.fromApk(metadata)
-        openEngineeringMode()
-        writeSelfRow(row)
-        Log.i(TAG, "the self APP_INFO row is in place; installing the App")
+        submitSelfRow(row)
+        Log.i(TAG, "the self APP_INFO row is in place; installing the App into the main user")
 
         ensureInstallWhitelist()
         installApk(apkPath)
-        grantStoragePermissions()
-        allowVpnAppOp(shellContext)
-        enableAccessibility()
-        startApp(appConfigBase64)
+        val mainSourceDir = installedMainSourceDir(systemContext)
+        writeSystemPackages(systemContext)
+        val managedUserId = setupManagedProfile(mainSourceDir)
+        installApk(apkPath, managedUserId)
+        val managedSourceDir = verifyManagedInstalled(managedUserId)
+        grantStoragePermissions(managedUserId)
+        startManagedPrimary(managedUserId, appConfigBase64)
+        startManagedDaemon(managedSourceDir, managedUserId)
+        configureMainCompanion(shellContext)
         verifyInstalled(systemContext)
+        verifyManagedInstalled(managedUserId)
         removePushedApk(apkPath)
     }
 
     /**
-     * Activity launch is the only CLI left in the bootstrap: a shell `app_process` has no
-     * ActivityManager ProcessRecord, so `Context.startActivity` and
+     * Activity launch is the only step without a shell-usable Android API: a shell `app_process`
+     * has no ActivityManager ProcessRecord, so `Context.startActivity` and
      * `IActivityManager.startActivity` are unusable.
      */
     private fun openEngineeringMode() {
@@ -251,28 +253,149 @@ private object Bootstrap {
     }
 
     /**
-     * Writes the row script to `/sdcard/tekit/row.sh` and submits the one absolute `sh` command on
-     * the engineering-mode page.
-     *
-     * The page cannot run a compound command (it splits on whitespace and treats `;` literally), so
-     * the `if`/`then`/`else` row command lives in the script. The engineering mode is only a
-     * launcher: its page text is never read as a result, and the script's files under [ROW_DIR] are
-     * the completion signal.
-     *
-     * `UiAutomation` binds its connection to the calling thread, so the automation runs on the
-     * bootstrap's main thread. The connection is dropped on every path.
+     * The self-row script: its command is submitted on the engineering-mode page and its files
+     * under [BootstrapChannel.DIR] are the completion signal. The page is only a launcher; its
+     * text is never read as a result.
      */
-    private fun writeSelfRow(row: SelfRow) {
-        prepareRowDirectory()
-        writeRowScript(row)
+    private fun submitSelfRow(row: SelfRow) {
+        prepareChannelDirectory()
+        writeChannelFile(BootstrapChannel.ROW_SCRIPT, rowScript(row))
+        val channel = ScriptChannel(
+            command = BootstrapChannel.ROW_COMMAND,
+            startedPath = BootstrapChannel.ROW_STARTED,
+            statusPath = BootstrapChannel.ROW_STATUS,
+            logPath = BootstrapChannel.ROW_LOG,
+            timeoutMs = ENGINEER_MODE_COMMAND_TIMEOUT_MS,
+        )
+        withEngineeringMode(channel.command, channel.logPath) {
+            awaitScriptResult(channel) { text ->
+                val parsed = parseRowScriptStatus(text)
+                if (parsed == null) {
+                    throw BootstrapFailure(
+                        "${channel.statusPath} does not contain rc= and present=: ${text.trim()}" +
+                            failureDetail(channel.logPath),
+                    )
+                }
+                if (parsed.rc != 0 || !parsed.present) {
+                    throw BootstrapFailure(
+                        "the row command finished with rc=${parsed.rc} " +
+                            "present=${if (parsed.present) "yes" else "no"}: ${text.trim()}" +
+                            failureDetail(channel.logPath),
+                    )
+                }
+                Log.i(TAG, "row command finished: ${text.trim()}")
+            }
+        }
+    }
+
+    /**
+     * Runs the profile helper from the installed APK, waits for the script's status, then reads the
+     * managed user id from the result file. The helper owns the marker and the profile lifecycle.
+     */
+    private fun setupManagedProfile(sourceDir: String): Int {
+        writeChannelFile(BootstrapChannel.PROFILE_SCRIPT, profileScript(sourceDir))
+        val channel = ScriptChannel(
+            command = BootstrapChannel.PROFILE_COMMAND,
+            startedPath = BootstrapChannel.PROFILE_STARTED,
+            statusPath = BootstrapChannel.PROFILE_STATUS,
+            logPath = BootstrapChannel.PROFILE_LOG,
+            timeoutMs = PROFILE_RESULT_TIMEOUT_MS,
+        )
+        withEngineeringMode(channel.command, channel.logPath) {
+            awaitScriptResult(channel) { text ->
+                val parsed = parseProfileScriptStatus(text)
+                if (parsed == null) {
+                    throw BootstrapFailure(
+                        "${channel.statusPath} does not contain rc= and timeout=: ${text.trim()}" +
+                            failureDetail(channel.logPath),
+                    )
+                }
+                if (parsed.timeout || parsed.rc != 0) {
+                    throw BootstrapFailure(
+                        "the profile setup script finished with rc=${parsed.rc} " +
+                            "timeout=${if (parsed.timeout) "yes" else "no"}: ${text.trim()}" +
+                            failureDetail(channel.logPath),
+                    )
+                }
+                Log.i(TAG, "profile setup script finished: ${text.trim()}")
+            }
+        }
+        val resultPath = BootstrapChannel.PROFILE_RESULT
+        val result = File(resultPath)
+        if (!result.isFile) {
+            throw BootstrapFailure(
+                "the profile setup did not write $resultPath" + failureDetail(BootstrapChannel.PROFILE_LOG),
+            )
+        }
+        val text = readChannelFile(resultPath)
+        val userId = parseProfileUserId(text)
+            ?: throw BootstrapFailure(
+                "$resultPath has no valid userId=: ${text.trim()}" +
+                    failureDetail(BootstrapChannel.PROFILE_LOG),
+            )
+        Log.i(TAG, "the managed profile user is $userId")
+        return userId
+    }
+
+    /** Writes the main user's system packages, one per line, sorted and deduplicated. */
+    private fun writeSystemPackages(context: Context) {
+        val packages = try {
+            context.packageManager.getInstalledPackages(0)
+        } catch (failure: SecurityException) {
+            throw BootstrapFailure(
+                "not allowed to list the main user packages: ${failure.describe()}",
+                failure,
+            )
+        } catch (failure: RuntimeException) {
+            throw BootstrapFailure(
+                "could not list the main user packages: ${failure.describe()}",
+                failure,
+            )
+        } catch (failure: LinkageError) {
+            throw BootstrapFailure(
+                "could not list the main user packages: ${failure.describe()}",
+                failure,
+            )
+        }
+        val names = SystemPackages.names(
+            packages.map { packageInfo ->
+                InstalledPackage(
+                    name = packageInfo.packageName.orEmpty(),
+                    flags = packageInfo.applicationInfo?.flags ?: 0,
+                )
+            },
+        )
+        if (names.isEmpty()) {
+            throw BootstrapFailure("no system packages were found for user ${Endpoints.USER_ID}")
+        }
+        writeChannelFile(
+            BootstrapChannel.SYSTEM_PACKAGES,
+            names.joinToString(separator = "\n", postfix = "\n"),
+        )
+        Log.i(
+            TAG,
+            "wrote ${names.size} system packages to ${BootstrapChannel.SYSTEM_PACKAGES}",
+        )
+    }
+
+    /**
+     * Runs the page command on the bootstrap's main thread because `UiAutomation` binds its
+     * connection to the calling thread. The connection is dropped on every path.
+     */
+    private fun withEngineeringMode(
+        command: String,
+        logPath: String?,
+        afterSubmission: () -> Unit,
+    ) {
+        openEngineeringMode()
         val source = try {
             UiAutomationSource.connect()
         } catch (failure: IllegalStateException) {
             throw BootstrapFailure("could not start UiAutomation: ${failure.describe()}", failure)
         }
         try {
-            driveEngineeringMode(source)
-            awaitRowResult()
+            driveEngineeringMode(source, command, logPath)
+            afterSubmission()
         } finally {
             source.close()
         }
@@ -283,49 +406,41 @@ private object Bootstrap {
      * engineering-mode screen and reports [Step.DONE]. The automator handles an `END` button by
      * ending the previous command first; completion is never read from the page.
      */
-    private fun driveEngineeringMode(source: WindowSource) {
-        val automator = EngineerModeAutomator(source, ROW_SCRIPT_COMMAND)
+    private fun driveEngineeringMode(source: WindowSource, command: String, logPath: String?) {
+        val automator = EngineerModeAutomator(source, command)
         val deadline = System.currentTimeMillis() + ENGINEER_MODE_COMMAND_TIMEOUT_MS
         while (true) {
             when (automator.tick()) {
                 Step.DONE -> {
-                    Log.i(TAG, "submitted \"$ROW_SCRIPT_COMMAND\"")
+                    Log.i(TAG, "submitted \"$command\"")
                     return
                 }
                 Step.FAILED -> throw BootstrapFailure(
-                    "the engineering mode did not submit \"$ROW_SCRIPT_COMMAND\": " +
+                    "the engineering mode did not submit \"$command\": " +
                         (automator.failure ?: "unknown reason") +
-                        rowFailureDetail(),
+                        failureDetail(logPath),
                 )
                 else -> Unit
             }
             val remaining = deadline - System.currentTimeMillis()
             if (remaining <= 0) {
                 throw BootstrapFailure(
-                    "the engineering mode did not submit \"$ROW_SCRIPT_COMMAND\" within " +
+                    "the engineering mode did not submit \"$command\" within " +
                         "$ENGINEER_MODE_COMMAND_TIMEOUT_MS ms (step ${automator.step})" +
-                        rowFailureDetail(),
+                        failureDetail(logPath),
                 )
             }
-            try {
-                Thread.sleep(minOf(remaining, ENGINEER_MODE_POLL_INTERVAL_MS))
-            } catch (interrupted: InterruptedException) {
-                Thread.currentThread().interrupt()
-                throw BootstrapFailure(
-                    "interrupted while driving the engineering mode",
-                    interrupted,
-                )
-            }
+            pause(minOf(remaining, ENGINEER_MODE_POLL_INTERVAL_MS), "driving the engineering mode")
         }
     }
 
-    /** Recreates the row channel directory and removes the markers of an earlier run. */
-    private fun prepareRowDirectory() {
-        val directory = File(ROW_DIR)
+    /** Recreates the channel directory and removes the markers of an earlier run. */
+    private fun prepareChannelDirectory() {
+        val directory = File(BootstrapChannel.DIR)
         if (!directory.isDirectory && !directory.mkdirs()) {
-            throw BootstrapFailure("could not create $ROW_DIR")
+            throw BootstrapFailure("could not create ${BootstrapChannel.DIR}")
         }
-        for (path in listOf(ROW_STATUS_PATH, ROW_STARTED_PATH, ROW_LOG_PATH, ROW_CHECK_PATH)) {
+        for (path in BootstrapChannel.STALE_OUTPUTS) {
             val stale = File(path)
             if (stale.exists() && !stale.delete()) {
                 throw BootstrapFailure("could not delete the stale $path")
@@ -333,128 +448,95 @@ private object Bootstrap {
         }
     }
 
-    /**
-     * The script reports its own result. `exec` redirects every line of the row command and the
-     * check query to the log; the status line is written last, also when the row command failed.
-     * Keep [SelfRowCommand.full] and [SelfRowCommand.query] as they are.
-     */
-    private fun rowScript(row: SelfRow): String = buildString {
-        appendLine("#!/system/bin/sh")
-        appendLine("exec >$ROW_LOG_PATH 2>&1")
-        appendLine("echo started > $ROW_STARTED_PATH")
-        appendLine(SelfRowCommand.full(row))
-        appendLine("rc=$?")
-        appendLine("${SelfRowCommand.query()} > $ROW_CHECK_PATH 2>&1")
-        appendLine(
-            "if grep -q ${Endpoints.APP_PACKAGE} $ROW_CHECK_PATH; " +
-                "then present=yes; else present=no; fi",
-        )
-        appendLine("echo \"rc=\$rc present=\$present\" > $ROW_STATUS_PATH")
-    }
-
-    private fun writeRowScript(row: SelfRow) {
-        val script = File(ROW_SCRIPT_PATH)
+    private fun writeChannelFile(path: String, text: String) {
         try {
-            script.writeText(rowScript(row))
+            File(path).writeText(text)
         } catch (failure: IOException) {
-            throw BootstrapFailure(
-                "could not write $ROW_SCRIPT_PATH: ${failure.describe()}",
-                failure,
-            )
+            throw BootstrapFailure("could not write $path: ${failure.describe()}", failure)
         } catch (failure: SecurityException) {
-            throw BootstrapFailure(
-                "not allowed to write $ROW_SCRIPT_PATH: ${failure.describe()}",
-                failure,
-            )
+            throw BootstrapFailure("not allowed to write $path: ${failure.describe()}", failure)
         }
-        Log.i(TAG, "wrote $ROW_SCRIPT_PATH")
+        Log.i(TAG, "wrote $path")
     }
 
+    private data class ScriptChannel(
+        val command: String,
+        val startedPath: String,
+        val statusPath: String,
+        val logPath: String,
+        val timeoutMs: Long,
+    )
+
     /**
-     * Waits for the script's status. A missing [ROW_STARTED_PATH] means the page did not run the
-     * script at all; a missing [ROW_STATUS_PATH] means it started but did not finish. Every failure
-     * carries the tail of [ROW_LOG_PATH].
+     * Waits for the script's status. A missing started marker means the page did not run the
+     * script at all; a missing status means it started but did not finish. Every failure carries the
+     * tail of the script's log.
      */
-    private fun awaitRowResult() {
-        val started = File(ROW_STARTED_PATH)
-        val status = File(ROW_STATUS_PATH)
-        val deadline = System.currentTimeMillis() + ENGINEER_MODE_COMMAND_TIMEOUT_MS
+    private fun awaitScriptResult(channel: ScriptChannel, check: (String) -> Unit) {
+        val started = File(channel.startedPath)
+        val status = File(channel.statusPath)
+        val deadline = System.currentTimeMillis() + channel.timeoutMs
         while (true) {
             if (status.isFile) {
-                val text = readRowFile(status)
-                val parsed = parseRowStatus(text)
-                if (parsed == null) {
-                    throw BootstrapFailure(
-                        "$ROW_STATUS_PATH does not contain rc= and present=: ${text.trim()}" +
-                            rowFailureDetail(),
-                    )
-                }
-                if (parsed.rc != 0 || !parsed.present) {
-                    throw BootstrapFailure(
-                        "the row command finished with rc=${parsed.rc} " +
-                            "present=${if (parsed.present) "yes" else "no"}: ${text.trim()}" +
-                            rowFailureDetail(),
-                    )
-                }
-                Log.i(TAG, "row command finished: ${text.trim()}")
+                check(readChannelFile(channel.statusPath))
                 return
             }
             val remaining = deadline - System.currentTimeMillis()
             if (remaining <= 0) {
                 if (!started.isFile) {
                     throw BootstrapFailure(
-                        "the Adb shell page did not run \"$ROW_SCRIPT_COMMAND\": " +
-                            "$ROW_STARTED_PATH never appeared" +
-                            rowFailureDetail(),
+                        "the Adb shell page did not run \"${channel.command}\": " +
+                            "${channel.startedPath} never appeared" +
+                            failureDetail(channel.logPath),
                     )
                 }
                 throw BootstrapFailure(
-                    "\"$ROW_SCRIPT_COMMAND\" started but did not write $ROW_STATUS_PATH within " +
-                        "$ENGINEER_MODE_COMMAND_TIMEOUT_MS ms" +
-                        rowFailureDetail(),
+                    "\"${channel.command}\" started but did not write ${channel.statusPath} " +
+                        "within ${channel.timeoutMs} ms" +
+                        failureDetail(channel.logPath),
                 )
             }
-            try {
-                Thread.sleep(minOf(remaining, ROW_POLL_INTERVAL_MS))
-            } catch (interrupted: InterruptedException) {
-                Thread.currentThread().interrupt()
-                throw BootstrapFailure(
-                    "interrupted while waiting for $ROW_STATUS_PATH",
-                    interrupted,
-                )
-            }
+            pause(
+                minOf(remaining, SCRIPT_STATUS_POLL_INTERVAL_MS),
+                "waiting for ${channel.statusPath}",
+            )
         }
     }
 
-    private data class RowStatus(val rc: Int, val present: Boolean)
-
-    private val ROW_RC = Regex("""\brc=(-?\d+)""")
-    private val ROW_PRESENT = Regex("""\bpresent=(yes|no)""")
-
-    private fun parseRowStatus(text: String): RowStatus? {
-        val rc = ROW_RC.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: return null
-        val present = ROW_PRESENT.find(text)?.groupValues?.getOrNull(1) ?: return null
-        return RowStatus(rc, present == "yes")
-    }
-
-    private fun readRowFile(file: File): String = try {
-        file.readText()
+    private fun readChannelFile(path: String): String = try {
+        File(path).readText()
     } catch (failure: IOException) {
-        throw BootstrapFailure("could not read ${file.path}: ${failure.describe()}", failure)
+        throw BootstrapFailure("could not read $path: ${failure.describe()}", failure)
+    } catch (failure: SecurityException) {
+        throw BootstrapFailure("not allowed to read $path: ${failure.describe()}", failure)
     }
 
-    private fun rowFailureDetail(): String = "\n$ROW_LOG_PATH tail:\n${logTail()}"
+    private fun failureDetail(logPath: String?): String {
+        if (logPath == null) return ""
+        return "\n$logPath tail:\n${logTail(logPath)}"
+    }
 
-    private fun logTail(): String {
-        val log = File(ROW_LOG_PATH)
-        if (!log.isFile) return "(no $ROW_LOG_PATH)"
+    private fun logTail(path: String): String {
+        val log = File(path)
+        if (!log.isFile) return "(no $path)"
         val lines = try {
             log.readLines()
         } catch (failure: IOException) {
-            return "(cannot read $ROW_LOG_PATH: ${failure.describe()})"
+            return "(cannot read $path: ${failure.describe()})"
+        } catch (failure: SecurityException) {
+            return "(cannot read $path: ${failure.describe()})"
         }
         if (lines.isEmpty()) return "(empty)"
-        return lines.takeLast(ROW_LOG_TAIL_LINES).joinToString("\n")
+        return lines.takeLast(LOG_TAIL_LINES).joinToString("\n")
+    }
+
+    private fun pause(millis: Long, what: String) {
+        try {
+            Thread.sleep(millis)
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw BootstrapFailure("interrupted while $what", interrupted)
+        }
     }
 
     /** `install_whitelist` is `;a;b;`; only the missing self entry is appended. */
@@ -471,18 +553,94 @@ private object Bootstrap {
         Log.i(TAG, "wrote ${Endpoints.INSTALL_WHITELIST_KEY}=$merged")
     }
 
-    /** The pushed APK is installed by a shell-owned PackageInstaller session. */
-    private fun installApk(apkPath: String) {
-        ShellInstaller.install(File(apkPath), Endpoints.APP_PACKAGE)
+    /** Installs the pushed APK with a shell-owned PackageInstaller session for [userId]. */
+    private fun installApk(apkPath: String, userId: Int = Endpoints.USER_ID) {
+        ShellInstaller.install(File(apkPath), Endpoints.APP_PACKAGE, userId)
+    }
+
+    /** The main user's installed App source directory, read from the shell package manager. */
+    private fun installedMainSourceDir(context: Context): String {
+        val info = try {
+            context.packageManager.getPackageInfo(Endpoints.APP_PACKAGE, 0)
+        } catch (failure: PackageManager.NameNotFoundException) {
+            throw BootstrapFailure(
+                "${Endpoints.APP_PACKAGE} is not installed for user ${Endpoints.USER_ID} after " +
+                    "the install session: ${failure.describe()}",
+                failure,
+            )
+        }
+        return sourceDirOf(info, Endpoints.USER_ID)
     }
 
     /**
-     * The App runs as its own uid and needs shared storage for the log buffer and install sources;
-     * the fresh install leaves both permissions ungranted. A refused grant fails the bootstrap.
+     * The App's installed information in [userId] through the hidden package manager. The target
+     * user has its own package view, so this is never derived from the main user's install.
      */
-    private fun grantStoragePermissions() {
-        ShellPermissions.grantStorage()
-        Log.i(TAG, "granted the storage permissions to ${Endpoints.APP_PACKAGE}")
+    private fun managedPackageInfo(userId: Int): PackageInfo {
+        requireValidUserId(userId)
+        val packageManager = try {
+            IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
+        } catch (failure: RuntimeException) {
+            throw BootstrapFailure(
+                "could not get the package service: ${failure.describe()}",
+                failure,
+            )
+        } ?: throw BootstrapFailure("the package service is unavailable")
+        val info: PackageInfo? = try {
+            packageManager.getPackageInfo(Endpoints.APP_PACKAGE, 0, userId)
+        } catch (failure: RemoteException) {
+            throw BootstrapFailure(
+                "the package service failed while looking up ${Endpoints.APP_PACKAGE} in " +
+                    "user $userId: ${failure.describe()}",
+                failure,
+            )
+        } catch (failure: SecurityException) {
+            throw BootstrapFailure(
+                "the shell uid is not allowed to look up ${Endpoints.APP_PACKAGE} in user " +
+                    "$userId: ${failure.describe()}",
+                failure,
+            )
+        } catch (failure: RuntimeException) {
+            throw BootstrapFailure(
+                "could not look up ${Endpoints.APP_PACKAGE} in user $userId: ${failure.describe()}",
+                failure,
+            )
+        }
+        return info ?: throw BootstrapFailure(
+            "${Endpoints.APP_PACKAGE} is not installed for user $userId",
+        )
+    }
+
+    private fun verifyManagedInstalled(userId: Int): String {
+        val info = managedPackageInfo(userId)
+        val sourceDir = sourceDirOf(info, userId)
+        Log.i(
+            TAG,
+            "installed ${Endpoints.APP_PACKAGE} in user $userId " +
+                "versionCode=${info.longVersionCode} at $sourceDir",
+        )
+        return sourceDir
+    }
+
+    private fun sourceDirOf(info: PackageInfo, userId: Int): String {
+        val sourceDir = info.applicationInfo?.sourceDir
+        if (sourceDir.isNullOrBlank()) {
+            throw BootstrapFailure(
+                "${Endpoints.APP_PACKAGE} in user $userId has no APK source directory",
+            )
+        }
+        return sourceDir
+    }
+
+    private fun grantStoragePermissions(userId: Int = Endpoints.USER_ID) {
+        ShellPermissions.grantStorage(userId)
+        Log.i(TAG, "granted the storage permissions to ${Endpoints.APP_PACKAGE} in user $userId")
+    }
+
+    private fun configureMainCompanion(shellContext: Context) {
+        grantStoragePermissions()
+        allowVpnAppOp(shellContext)
+        enableAccessibility()
     }
 
     private fun allowVpnAppOp(shellContext: Context) {
@@ -502,8 +660,8 @@ private object Bootstrap {
         ShellSettings.putSecure(ACCESSIBILITY_ENABLED, "1")
     }
 
-    /** The App's console activity may not exist before the App phase; that must not undo the install. */
-    private fun startApp(appConfigBase64: String?) {
+    /** Starts the managed Primary with the installer extra; its launch is part of the bootstrap. */
+    private fun startManagedPrimary(userId: Int, appConfigBase64: String?) {
         val component = ComponentName(
             Endpoints.APP_PACKAGE,
             "${Endpoints.APP_PACKAGE}.SettingsActivity",
@@ -512,16 +670,54 @@ private object Bootstrap {
             Log.i(TAG, "passing the installer appConfig extra (${value.length} base64 chars)")
             Endpoints.EXTRA_INSTALLER_APP_CONFIG to value
         }
-        val result = ShellCommands.startApp(component, extra)
+        val result = ShellCommands.startApp(component, extra, userId)
         if (result.succeeded && !result.output.contains("Error:")) {
-            Log.i(TAG, "started $component")
+            Log.i(TAG, "started $component as user $userId")
             return
         }
-        Log.w(
-            TAG,
-            "could not start $component; the install and the self row are kept: " +
-                result.describe(),
+        throw BootstrapFailure(
+            "could not start $component as user $userId: ${result.describe()}",
         )
+    }
+
+    /**
+     * Submits the protocol's direct daemon command on the engineering-mode page for [userId] and
+     * waits until the daemon process is visible. The command is never staged under `/sdcard`.
+     */
+    private fun startManagedDaemon(sourceDir: String, userId: Int) {
+        val command = try {
+            DaemonLaunch.command(sourceDir, userId)
+        } catch (failure: IllegalArgumentException) {
+            throw BootstrapFailure(
+                "could not build the daemon command for user $userId: ${failure.describe()}",
+                failure,
+            )
+        }
+        withEngineeringMode(command, null) {}
+        awaitDaemonVisible(userId)
+    }
+
+    private fun awaitDaemonVisible(userId: Int) {
+        val deadline = System.currentTimeMillis() + DAEMON_START_TIMEOUT_MS
+        while (true) {
+            val result = ShellCommands.pidof(Endpoints.DAEMON_NICE_NAME)
+            if (result.succeeded && parsePids(result.stdout).isNotEmpty()) {
+                Log.i(
+                    TAG,
+                    "${Endpoints.DAEMON_NICE_NAME} for user $userId is running: " +
+                        result.stdout.trim(),
+                )
+                return
+            }
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0) {
+                throw BootstrapFailure(
+                    "${Endpoints.DAEMON_NICE_NAME} for user $userId was not visible within " +
+                        "$DAEMON_START_TIMEOUT_MS ms: ${result.output.ifEmpty { result.describe() }}",
+                )
+            }
+            pause(minOf(remaining, DAEMON_POLL_INTERVAL_MS), "waiting for ${Endpoints.DAEMON_NICE_NAME}")
+        }
     }
 
     private fun verifyInstalled(context: Context) {
@@ -534,10 +730,10 @@ private object Bootstrap {
                 failure,
             )
         }
+        val sourceDir = sourceDirOf(info, Endpoints.USER_ID)
         Log.i(
             TAG,
-            "installed ${Endpoints.APP_PACKAGE} versionCode=${info.longVersionCode} at " +
-                "${info.applicationInfo?.sourceDir}",
+            "installed ${Endpoints.APP_PACKAGE} versionCode=${info.longVersionCode} at $sourceDir",
         )
     }
 

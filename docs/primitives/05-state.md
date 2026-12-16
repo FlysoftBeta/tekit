@@ -3,7 +3,8 @@
 这些状态会被 MDM 重置或被系统改回去，所以不是设一次：定时读、缺什么补什么，每条都幂等。
 运行期由 `tekit-daemon` 的 Ensure 维持（触发、锁与默认策略见
 [architecture.md#ensure](../architecture.md#ensure)）；App 只拥有用户意图，不直接写系统设置。
-安装时 `tekit-adb` 写无障碍、安装白名单与 App 的 `activate_vpn`（[bootstrap.md](../bootstrap.md#device-helper)）。
+首次 bootstrap 中，`tekit-adb` 写全局安装白名单、主 Companion 的无障碍与 `activate_vpn`；uid 1000
+profile helper 写 managed profile marker（[bootstrap.md](../bootstrap.md#device-helper)）。
 VPN 相关的三项状态（`VpnAppOp`、`AlwaysOnVpn`、`VpnConsent`）只在
 `DevicePolicy.vpnEnabled=true` 时由 Ensure 维持；关闭后的清理是 App 触发的 `vpn.restore`
 一次性 op，不进入 Ensure 循环。
@@ -23,11 +24,13 @@ VPN 相关的三项状态（`VpnAppOp`、`AlwaysOnVpn`、`VpnConsent`）只在
 | 蓝牙 | helper 策略（[02](02-mdmservice.md)） | `{2:1}` |
 | 常驻应用 | `Settings.Global.persistent_app_white_list` | 逗号列表 |
 | 安装白名单 | `Settings.Global.install_whitelist` | 分号包起来，`;a;b;`（[03](03-install.md)） |
+| managed profile marker | `Settings.Global.tekit_managed_profile_user` | managed profile 的 user id；bootstrap profile helper 读写，host 的 `install` phase 校验 |
 
 `Settings` 的读写走 [01](01-provider.md) 的 settings provider；daemon 用 `SettingsStore`，bootstrap
-用 `ShellSettings`。daemon 的 settings provider 句柄与 `_user` 参数使用 daemon 的目标用户；
-`Settings.Secure` 是每用户设置，`Settings.Global` 设备级。bootstrap 的 `ShellSettings` 固定主用户
-（user 0）。写 `null` 即“未设置”。
+用 `ShellSettings`，profile helper 用 `SettingsStore`（主用户的 provider 句柄）。daemon 的 settings
+provider 句柄与 `_user` 参数使用 daemon 的目标用户；`Settings.Secure` 是每用户设置，`Settings.Global`
+设备级。bootstrap 的 `ShellSettings` 固定主用户（user 0）；managed profile marker 是 `Settings.Global`
+键，由 profile helper 读写，host 在 `install` phase 用 `settings get global` 校验。写 `null` 即“未设置”。
 
 ## 5.2 多值 Secure 设置
 
@@ -95,8 +98,9 @@ if (stringOverload != null) {
 
 读用公开的 `checkOpNoThrow(operation, uid, pkg) == MODE_ALLOWED`。`tekit-daemon` 的 manager 来自
 system Context；`tekit-adb` 的 manager 来自 `com.android.shell` package Context，不能用 `android`
-的 Context 写 AppOps。bootstrap 用 `ShellAppOps.allowVpn` 把 App 的 `android:activate_vpn` 设为
-`MODE_ALLOWED`；daemon 找不到重载时抛 `RpcException(INTERNAL, ...)`，bootstrap 抛
+的 Context 写 AppOps。bootstrap 用 `ShellAppOps.allowVpn` 把主 Companion 的
+`android:activate_vpn` 设为 `MODE_ALLOWED`（managed App 不授予该 AppOp）；daemon 找不到重载时抛
+`RpcException(INTERNAL, ...)`，bootstrap 抛
 `BootstrapFailure`。
 
 ## 5.4 组件 / 应用开关

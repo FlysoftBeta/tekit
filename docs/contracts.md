@@ -1,7 +1,8 @@
 # tekit contracts
 
-The wire and state contracts shared by the App, `tekit-daemon` and `tekit-adb`. They are checked
-against [`protocol`](../protocol/src/main/kotlin/app/tekit/protocol/Endpoints.kt),
+The wire and state contracts shared by the App, `tekit-daemon`, `tekit-adb` and the bootstrap
+profile helper. They are checked against
+[`protocol`](../protocol/src/main/kotlin/app/tekit/protocol/Endpoints.kt),
 [`bridge`](../bridge/src/main/aidl/app/tekit/bridge/IDaemonService.aidl),
 [`app-state`](../app/src/main/kotlin/app/tekit/state/AppState.kt) and
 [`DaemonVersion`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonVersion.kt). A change here must
@@ -45,6 +46,7 @@ table:
 | `IFly_LOGIN_AUTHORITY` | `com.iflytek.iflylogin.userdata` | `cylogin.json` login state |
 | `PACKAGE_INSTALLER_PACKAGE` | `com.android.packageinstaller` | Install session installer name |
 | `INSTALL_WHITELIST_KEY` | `install_whitelist` | `Settings.Global` OEM install allow-list |
+| `MANAGED_PROFILE_USER_KEY` | `tekit_managed_profile_user` | `Settings.Global` managed profile marker written by the bootstrap profile helper |
 | `SELF_APP_ID` | `1922656` (`Long`) | tekit's own `APP_INFO.APP_ID` |
 | `SELF_DOWNLOAD_PREFIX` | `https://api.changyan.com/tekit/apk/` | Self row download URL prefix |
 | `PRIVATE_API_PATH` | `/edeb7378-8a9a-4d61-9ab3-569b84d9d37b` | Path prefix of the boot host's private API |
@@ -331,7 +333,9 @@ measures the display baseline only for a main-target daemon.
 main-target requirement, which returns `BAD_REQUEST` on a non-main target. The check follows the
 daemon target, not the App runtime role. No request-scoped main session, companion session or
 explicit main-scoped RPC carries the main target to a daemon targeting another user; the daemon
-target alone decides.
+target alone decides. No automatic Companion activation or session exists: the main Companion has
+no UI, and the first bootstrap starts the managed-target daemon directly through its engineering-mode
+command.
 
 The catalogue and the package are separate interfaces: `mdm.rowWrite` and `mdm.rowDelete` change only
 `APP_INFO`, `mdm.apps` reads it with the main user's installed versions, `mdm.install` installs only
@@ -441,6 +445,82 @@ is `TIMEOUT`, and a user the system does not start is `INTERNAL`.
 String}`; `packageName` is `app.tekit` and `versionName` falls back to the version code string when
 blank.
 
+## Bootstrap profile helper
+
+The first bootstrap writes `/sdcard/tekit/profile.sh`; the engineering-mode page runs it as uid
+1000, and it starts the helper from the installed main-user App APK:
+
+```text
+/system/bin/env CLASSPATH=<mainSourceDir> /system/bin/app_process /system/bin app.tekit.daemon.ProfileSetupMain --packages /sdcard/tekit/system-packages.txt --result /sdcard/tekit/profile.result
+```
+
+[`ProfileSetupMain`](../daemon/src/main/kotlin/app/tekit/daemon/ProfileSetupMain.kt) runs only as
+uid 1000 (`Endpoints.SYSTEM_UID`) and accepts exactly one `--packages <file>` and one
+`--result <path>`, in either order; both values must be nonblank. The bootstrap writes the main
+user's `FLAG_SYSTEM` packages to the packages file, sorted and deduplicated. The file lists one
+package name per line; blank lines and surrounding whitespace are ignored. Each listed package is
+treated as a system package and the profile's disallowed list uses the retained set described in
+[architecture.md](architecture.md#managed-profile). The helper writes the result file itself:
+`userId=<id>` on success and `error=<reason>` on failure when the result path is known, one line in
+both cases.
+
+`profile.sh` waits at most 120 s for the helper and writes `profile.status` last with
+`rc=<exit code> timeout=<yes or no>`. A helper exit code of 0 without a non-empty result file is
+reported as `rc=1`; a helper still running at the wait limit is killed and reported as
+`rc=124 timeout=yes`. The bootstrap requires `profile.status` `rc=0 timeout=no` and `profile.result`
+`userId=<id>` for a child user id.
+
+The helper reads and writes the device-global `Settings.Global` marker
+`tekit_managed_profile_user` (`Endpoints.MANAGED_PROFILE_USER_KEY`); its value is the decimal user
+id of the managed child. It reads the main user's profile group. Its decision is:
+
+| Marker | Managed children of user 0 | Result |
+| --- | --- | --- |
+| absent | none | create `tekit`, parent 0, `FLAG_MANAGED_PROFILE`, disallowed packages; write the marker immediately |
+| absent | one or more | conflict `existing_without_marker` |
+| present, not an integer in 1..99999 | any | conflict `marker_invalid` |
+| present, valid id | none | conflict `profile_missing` |
+| present, valid id | more than one | conflict `multiple` |
+| present, valid id | one, with a different id | conflict `profile_mismatch` |
+| present, valid id | one, named by the marker, disabled | conflict `disabled` |
+| present, valid id | one, named by the marker, quiet | conflict `quiet` |
+| present, valid id | one, named by the marker, enabled and not quiet | adopt |
+
+The helper writes no profile owner and never queries the owner. It starts the selected profile in
+the background when it is not running and waits up to 60 s for it to be running, unlocked and
+initialized. It never enables or un-quiets an existing profile and never replaces an existing
+marker. A failure leaves the profile and marker in place. The host `install` phase reads the marker with
+`settings get global tekit_managed_profile_user`, requires a positive integer, and then checks
+`pm list packages --user <id> app.tekit` for the managed App.
+
+## Bootstrap installs
+
+The bootstrap performs two shell-owned PackageInstaller sessions with installer package
+`com.android.packageinstaller`: the main-user session targets user 0, and the managed session
+targets the user id named by the marker. Both share the global `install_whitelist`. The managed
+install writes no MDM row and sends no OEM refresh. The managed App's source directory is read with
+the hidden `IPackageManager.getPackageInfo(app.tekit, 0, <id>)` for that user. Both App users receive
+storage permission grants. The managed App does not receive the VPN AppOp or the accessibility
+settings; those belong to the main Companion. The bootstrap starts the managed Primary with
+`am start -W -n app.tekit/.SettingsActivity --user <id>`; the main Companion is not started.
+
+## Daemon launch command
+
+[`DaemonLaunch.command`](../protocol/src/main/kotlin/app/tekit/protocol/DaemonLaunch.kt) builds the
+single-line command that starts the daemon from an installed App APK:
+
+```text
+/system/bin/env CLASSPATH=<sourceDir> /system/bin/app_process /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain boot <userId>
+```
+
+`sourceDir` must be nonblank and contain no whitespace, and `userId` must be 0..99999. The
+engineering-mode page splits the line on whitespace and does not expand quoting, so the command is
+one line with no quotes. The first bootstrap submits it on the page for the managed user and waits
+for `pidof tekit-daemon`; the Status page's manual activation entry uses the same builder for the
+App's current user. [`DaemonCommand`](../app/src/main/kotlin/app/tekit/DaemonCommand.kt) delegates
+to it, and the bootstrap does not write the command under `/sdcard`. `update.install` and
+`system.restart` start the daemon from the installed APK through their own `daemon` arguments.
+
 ## Installer appConfig
 
 The host installer config's `appConfig` member is opaque JSON. The installer
@@ -448,10 +528,11 @@ The host installer config's `appConfig` member is opaque JSON. The installer
 temporary file, pushes it to `/data/local/tmp/tekit-installer-app-config.json` and passes that path
 to the bootstrap helper as `--app-config <path>`. The helper
 ([`BootstrapMain`](../adb/src/main/kotlin/app/tekit/adb/BootstrapMain.kt)) reads those bytes,
-Base64-encodes them without line wrapping and starts the App with
-`am start -W -n app.tekit/.SettingsActivity --es app.tekit.installer.APP_CONFIG <base64>`. A missing,
-unreadable or larger-than-64 KiB file fails the bootstrap. The installer removes the pushed file
-afterwards.
+Base64-encodes them without line wrapping and starts the managed Primary with
+`am start -W -n app.tekit/.SettingsActivity --user <id> --es
+app.tekit.installer.APP_CONFIG <base64>`. The main Companion is not started and receives no extra. A
+missing, unreadable or larger-than-64 KiB file fails the bootstrap. The installer removes the pushed
+file afterwards.
 
 [`SettingsActivity`](../app/src/main/kotlin/app/tekit/SettingsActivity.kt) passes a non-empty extra to
 `ProductRuntime.applyInstallerConfig`, which decodes standard Base64
@@ -463,8 +544,8 @@ are errors; absent fields keep their defaults; `logCollect.postTriggerSeconds` a
 `app-state.json` did not exist when the App process started, and at most once per process; an
 existing record is never overwritten. A payload that fails to decode is logged and ignored. The
 installer and the helper never decode the payload, so the App is its only validator.
-`SettingsActivity` reads the extra only in a `PRIMARY` process; the current main-user bootstrap
-starts it in a `COMPANION` process, which finishes without applying the extra.
+`SettingsActivity` reads the extra only in a `PRIMARY` process; the bootstrap starts it in the
+managed profile, where the App process is that `PRIMARY`.
 
 ## Boot network status
 
@@ -580,8 +661,8 @@ The default record:
   value the daemon receives; it carries `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`,
   `vpnEnabled` and `alwaysRunApps`. Telemetry, local policy, the auto-activation setting, process
   lookup and log collection stay in the App. A fresh-install `config` is applied from the
-  [installer appConfig](#installer-appconfig) only when a `PRIMARY` `SettingsActivity` reads it;
-  the current main-user bootstrap path applies none.
+  [installer appConfig](#installer-appconfig) when the managed Primary's `SettingsActivity` reads
+  it; the main Companion is not started with the extra.
 - `installClaims` record an install whose result is unknown. The install path writes the claim
   before the row write and clears it on a definite result; a possibly executed failure keeps it.
   No current startup handshake sends `mdm.reconcile` or settles an open claim.

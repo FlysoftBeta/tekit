@@ -67,7 +67,8 @@ owner 查询走 App 的 DPM fallback（[7.7](#77-用户与-managed-profile)）�
 
 同一个 binder 方法在不同版本上参数不同，桩里两版都声明，调用处切换。下面片段里的 `userId` 是
 本次调用的目标用户，不是全局常量：daemon 的包、provider、任务、usage 与密度调用传 daemon 的目标
-用户；MDM provider、主用户安装/卸载与 bootstrap 传主用户 0。
+用户；MDM provider、主用户安装/卸载传主用户 0；bootstrap 对主用户用 0，对 managed profile 用
+marker 指定的 user id。
 
 ```kotlin
 val uid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -177,8 +178,9 @@ daemon 与 adb 的反射边界按以下约定：
 
 ## 7.7 用户与 managed profile
 
-profile 管理用 system Context 的 `UserManager`；c6 的 `sprd_engineermode_app` 有 `user_service`
-的 find。Android 9 的 profile 方法不在公开 SDK，按运行时签名反射：
+profile 管理（daemon 的运行期 profile 方法与首次 bootstrap 的 `ProfileSetupMain`）用 system Context
+的 `UserManager`；c6 的 `sprd_engineermode_app` 有 `user_service` 的 find。Android 9 的 profile 方法
+不在公开 SDK，按运行时签名反射：
 
 ```kotlin
 // Android 9 的隐藏方法
@@ -216,15 +218,18 @@ val canAdd = manager.javaClass.getMethod(
 - 启动用户走隐藏的 `IActivityManager.startUserInBackground(int)`，返回 boolean；managed profile
   只在后台启动，不切到前台。`isUserRunning(UserHandle)`、`isUserUnlocked(UserHandle)` 是公开方法，但
   `UserHandle.of(int)` 是隐藏的，用 `UserHandle.getUserHandleForUid(userId * 100000)` 取句柄。
-- 包的枚举和 `FEATURE_MANAGED_USERS` 查询走 App 经 bridge 交来的 `IPackageManager`：Android 9 的
-  `getInstalledPackages(int flags, int userId)` 返回 `ParceledListSlice`，flag 可用
+- daemon 的包的枚举和 `FEATURE_MANAGED_USERS` 查询走 App 经 bridge 交来的 `IPackageManager`：
+  Android 9 的 `getInstalledPackages(int flags, int userId)` 返回 `ParceledListSlice`，flag 可用
   `MATCH_ANY_USER = 0x00400000`、`MATCH_UNINSTALLED_PACKAGES = 0x00002000`；`hasSystemFeature(name, version)`
   的 version 传 0（`FEATURE_MANAGED_USERS` 也走这个方法）。系统包按 `ApplicationInfo.FLAG_SYSTEM`
   判断，带 `FLAG_UPDATED_SYSTEM_APP` 的包同时带 `FLAG_SYSTEM`；保留集和过滤规则见
-  [architecture](../architecture.md#managed-profile)。
+  [architecture](../architecture.md#managed-profile)。bootstrap 的主用户系统包用 shell 的 system
+  Context `PackageManager` 枚举，managed App 的 package info 用 shell 直接取的 hidden
+  `IPackageManager.getPackageInfo(package, 0, userId)`。
 - profile owner 用隐藏的 `DevicePolicyManager.getProfileOwnerAsUser(int)` 查询；它在没有 owner 和
   DPM 的服务 binder 不可用时都返回 null，所以查询前先检查 `ServiceManager.getService("device_policy")`。
   参考策略 c6 里 `sprd_engineermode_app` 没有 `device_policy_service` 的 `service_manager find`，
   daemon 的本地 DPM 查询不能依赖这条授权；AOSP 把 `device_policy_service` 归入 `app_api_service`，
   `untrusted_app_all` 有 `app_api_service` 的 find，App 的 DPM fallback 仍依赖其隐藏 API 反射可用。
-  任一层失败都得到 owner 未知，不能当成无 owner。
+  任一层失败都得到 owner 未知，不能当成无 owner。首次 bootstrap 的 `ProfileSetupMain` 使用
+  `Settings.Global` marker，不设置也不查询 profile owner。

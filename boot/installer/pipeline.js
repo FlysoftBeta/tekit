@@ -1,10 +1,11 @@
 'use strict';
 
 // Host-side first install for tekit. The installer pushes the App APK (and an optional opaque
-// appConfig file), runs the shell-side helper app.tekit.adb.BootstrapMain, verifies app.tekit and
-// waits for tekit-daemon. It never uses a shell on the host and keeps no deployment state on the
-// device. A failed run prints the failed phase, the primary error, the helper output and a bounded
-// logcat tail; it writes no files.
+// appConfig file), runs the shell-side helper app.tekit.adb.BootstrapMain, which prepares the
+// managed profile and starts the managed Primary, verifies app.tekit in the main user and the
+// managed profile and waits for tekit-daemon. It never uses a shell on the host and keeps no
+// deployment state on the device. A failed run prints the failed phase, the primary error, the
+// helper output and a bounded logcat tail; it writes no files.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -15,6 +16,7 @@ const { createAdb, describeResult, deviceCommand, parseDevices, resolveAdb } = r
 const { DEFAULT_TIMEOUTS } = require('./config');
 
 const APP_PACKAGE = 'app.tekit';
+const MANAGED_PROFILE_USER_KEY = 'tekit_managed_profile_user';
 const SETTINGS_ACTIVITY = 'app.tekit/.SettingsActivity';
 const BOOTSTRAP_CLASS = 'app.tekit.adb.BootstrapMain';
 const BOOTSTRAP_NICE_NAME = 'tekit-adb';
@@ -123,6 +125,7 @@ function createRun(options) {
         device: null,
         versionName: null,
         versionCode: null,
+        profileUserId: null,
         daemonPid: null,
         phases: [],
         active: null,
@@ -494,6 +497,61 @@ async function bootstrapPhase(run, options) {
     endPhase(run, 'passed', 'the helper exited 0', options.log);
 }
 
+/**
+ * Reads the managed profile user id the device helper writes to Settings.Global, or throws when the
+ * marker is absent, malformed or unreadable. A missing marker means the helper did not complete the
+ * profile setup.
+ */
+function readProfileUserId(run) {
+    const result = run.adb.shell(
+        ['settings', 'get', 'global', MANAGED_PROFILE_USER_KEY],
+        QUICK_TIMEOUT_MS,
+    );
+    if (!result.ok) {
+        throw new InstallerFailure(
+            `reading the bootstrap marker ${MANAGED_PROFILE_USER_KEY} failed:\n` +
+            describeResult(result),
+        );
+    }
+    const text = result.stdout.trim();
+    const profileUserId = Number(text);
+    if (!/^[1-9]\d*$/.test(text) ||
+        !Number.isSafeInteger(profileUserId) || profileUserId <= 0) {
+        const shown = text === '' ? 'empty' : JSON.stringify(text);
+        throw new InstallerFailure(
+            `the bootstrap marker ${MANAGED_PROFILE_USER_KEY} was not written or is invalid ` +
+            `(${shown}); the helper did not write the managed profile user. Check the bootstrap ` +
+            `log, then rerun.\nadb shell settings get global ${MANAGED_PROFILE_USER_KEY}:\n` +
+            describeResult(result),
+        );
+    }
+    return profileUserId;
+}
+
+function profileUserIdText(run) {
+    return String(run.profileUserId);
+}
+
+/** The managed profile must hold the same App package the main user has. */
+function verifyManagedPackage(run) {
+    const user = profileUserIdText(run);
+    const result = run.adb.shell(
+        ['pm', 'list', 'packages', '--user', user, APP_PACKAGE],
+        QUICK_TIMEOUT_MS,
+    );
+    const installed = result.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .includes(`package:${APP_PACKAGE}`);
+    if (!result.ok || !installed) {
+        throw new InstallerFailure(
+            `${APP_PACKAGE} is not installed for managed profile user ${user} after the ` +
+            `bootstrap. adb shell pm list packages --user ${user} ${APP_PACKAGE} output:\n` +
+            describeResult(result),
+        );
+    }
+}
+
 async function installPhase(run, options) {
     startPhase(run, 'install', options.log);
     const pathResult = run.adb.shell(['pm', 'path', APP_PACKAGE], QUICK_TIMEOUT_MS);
@@ -518,10 +576,17 @@ async function installPhase(run, options) {
     const versionCode = Number(versionCodeText);
     run.versionCode = Number.isSafeInteger(versionCode) && versionCode > 0 ? versionCode : null;
     run.versionName = versionName;
+    run.profileUserId = readProfileUserId(run);
+    verifyManagedPackage(run);
     const versionDetail = run.versionCode !== null && run.versionName !== null
         ? `versionName=${run.versionName} versionCode=${run.versionCode}`
         : `installed at ${packagePaths[0]}`;
-    endPhase(run, 'passed', versionDetail, options.log);
+    endPhase(
+        run,
+        'passed',
+        `${versionDetail}; managed profile user ${run.profileUserId}`,
+        options.log,
+    );
 }
 
 function findDaemonPid(run) {
@@ -574,9 +639,10 @@ async function daemonPhase(run, options) {
         await options.sleep(options.pollIntervalMs);
     }
     throw new InstallerFailure(
-        `${DAEMON_NAME} is not running after ${timeoutSec}s. The install likely succeeded but ` +
-        'the daemon did not start; check activation and logcat. Open the App once so it activates ' +
-        'the daemon, make sure the tekit accessibility service is enabled, then rerun.',
+        `${DAEMON_NAME} is not running after ${timeoutSec}s. The bootstrap helper starts the ` +
+        'daemon through EngineerMode with target=managed; the install likely succeeded but the ' +
+        'daemon did not start. Check the bootstrap log, the tekit_managed_profile_user profile ' +
+        'marker and logcat, then rerun.',
     );
 }
 
@@ -742,6 +808,7 @@ module.exports = {
     APP_PACKAGE,
     BOOTSTRAP_CLASS,
     DAEMON_NAME,
+    MANAGED_PROFILE_USER_KEY,
     PHASE_NAMES,
     SETTINGS_ACTIVITY,
     REMOTE_APP_CONFIG,

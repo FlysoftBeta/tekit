@@ -1,6 +1,7 @@
 # tekit
 
-The design: one signed APK, one uid-1000 `app_process` daemon and one shell-side bootstrap helper.
+The design: one signed APK installed in the main user and the managed profile, one uid-1000
+`app_process` daemon for a target user, and one shell-side bootstrap helper.
 This directory is a self-contained Gradle project; the build, signing and release inputs live below
 it.
 
@@ -10,8 +11,8 @@ it.
   MDM, VPN/rewriter/proxy, UI and build.
 - [Contracts](docs/contracts.md) — `Endpoints`, bridge attach keys, AIDL order, method table,
   frames, errors, `app-state.json` version 2 and daemon version constants.
-- [Bootstrap and boot host](docs/bootstrap.md) — helper flow, installer phases, rewriter, composite
-  package, the CLI failure report and failure modes.
+- [Bootstrap and boot host](docs/bootstrap.md) — first-install flow, the managed profile marker,
+  installer phases, rewriter, composite package, the CLI failure report and failure modes.
 - [Release](docs/release.md) — signing inputs, packaging, GitHub and Gitee uploads, versioning.
 - [Primitive reference](docs/primitives/README.md) — OEM/Android primitives behind the daemon,
   bootstrap and rewriter, with the ACL/rules assets they refer to.
@@ -19,12 +20,13 @@ it.
 
 ## Processes
 
-- App (`app.tekit`) — one APK in both users; the managed Primary runs the Compose console, while the
-  main Companion runs the VPN and has no UI. It owns `app-state.json`, the bridge provider, the
-  manual EngineerMode activation command and the VPN/rewriter/proxy runtime.
-- `tekit-daemon` — uid 1000, `app_process`, `app.tekit.daemon.DaemonMain`, single instance on the
-  abstract socket `app.tekit.daemon`.
-- `tekit-adb` — uid 2000, `app_process`, `app.tekit.adb.BootstrapMain`, one bootstrap run.
+- App (`app.tekit`) — one APK in the main user and the managed profile; the managed Primary runs the
+  Compose console, while the main Companion runs the VPN and has no UI. It owns `app-state.json`,
+  the bridge provider, the manual EngineerMode activation command and the VPN/rewriter/proxy runtime.
+- `tekit-daemon` — uid 1000, `app_process`, `app.tekit.daemon.DaemonMain`, one target user, single
+  instance on the abstract socket `app.tekit.daemon`.
+- `tekit-adb` — uid 2000, `app_process`, `app.tekit.adb.BootstrapMain`, one bootstrap run; installs
+  both App users, prepares the managed profile and starts the managed Primary and daemon.
 - Host boot suite and release — `boot/installer`, `boot/rewriter`, `tools/release/package.js`; they
   run on the build machine, not on the device.
 
@@ -63,8 +65,13 @@ node boot/installer/index.js
 ```
 
 From the source tree set `"apk"` in that config; the composite package has `update/tekit.apk` at its
-root and needs no `apk`. The flow is in [docs/bootstrap.md](docs/bootstrap.md), the config, phases
-and failure report in [boot/README.md](boot/README.md).
+root and needs no `apk`. The installer runs the device helper, which writes the self MDM row,
+prepares the managed profile through the `tekit_managed_profile_user` marker, installs the App into
+the main user and the managed profile, starts the managed Primary with the appConfig extra and starts
+the managed-target daemon. The main Companion is installed without a UI and is not started by the
+bootstrap. The installer verifies the main version, the marker and the managed package, then observes
+the daemon. The flow is in [docs/bootstrap.md](docs/bootstrap.md), the config, phases and failure
+report in [boot/README.md](boot/README.md).
 
 ## Versions
 

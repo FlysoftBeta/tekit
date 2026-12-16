@@ -7,11 +7,12 @@ tekit 的工程模式使用路径：
 | --- | --- | --- | --- |
 | App 手动 | app uid | Status 页复制直启命令并打开工程模式页面 | Primary UI 的手动启动 daemon |
 | App 无障碍自动化 | app uid | `AccessibilityService`（`EngineerModeActivationService`） | 代码保留给后续 Companion session；当前没有启动或界面事件触发它，也没有自动 target 配置 |
-| bootstrap | 2000 (shell) | 系统 `UiAutomation`（反射构造） | 装 App 之前，执行 self row 脚本 |
+| bootstrap | 2000 (shell) | 系统 `UiAutomation`（反射构造） | 首次安装：self row 脚本、profile 脚本、managed daemon 直连命令 |
 
-下文的遮罩与自动化状态机描述的是 App 内保留的组件能力；当前产品里只有 bootstrap 脚本和 Status
-页的手动命令被使用。手动路径不经过无障碍自动化：App 复制下面这条直启命令并打开工程模式，用户在
-Adb shell 页面里自行提交。
+下文的遮罩与自动化状态机描述的是 App 内保留的组件能力；当前产品里 bootstrap 的页面提交和
+Status 页的手动命令被使用。手动路径不经过无障碍自动化：App 复制下面这条直启命令并打开工程模式，
+用户在 Adb shell 页面里自行提交。bootstrap 在一次运行中会多次打开页面，分别提交 row 脚本、
+profile 脚本和 managed daemon 命令。
 
 `com.sprd.engineermode/.EngineerModeActivity` 的结构：
 
@@ -64,15 +65,26 @@ if grep -q app.tekit /sdcard/tekit/row-check.log; then present=yes; else present
 echo "rc=$rc present=$present" > /sdcard/tekit/row.status
 ```
 
-App 手动路径使用的启动命令由 App 自己生成，页面按 argv 直接执行，不使用脚本文件：
+Status 页手动入口和 bootstrap 的 managed daemon 启动使用同一条直启命令，由 `DaemonLaunch.command`
+生成，页面按 argv 直接执行，不使用脚本文件：
 
 ```text
 /system/bin/env CLASSPATH=/data/app/.../base.apk /system/bin/app_process /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain boot <userId>
 ```
 
-`env` 设置 CLASSPATH，`app_process` 从已安装 APK 启动 daemon；`userId` 是当前 App 的用户。命令
-为单行、无引号，路径不能含空白。`/sdcard/tekit` 保存 bootstrap 的 `row.sh`、row 日志、完成标记和
-App 的 `logbuffer`；不要把脚本放到 `/data/local/tmp`，工程模式进程读不到那里。
+`env` 设置 CLASSPATH，`app_process` 从已安装 APK 启动 daemon；手动入口的 `userId` 是当前 App 的
+用户，bootstrap 的是 managed profile 的用户。App 的 `DaemonCommand` 委托同一实现。命令为单行、
+无引号，路径不能含空白，且不写入 `/sdcard`。
+
+bootstrap 的 profile 页面命令是 `/system/bin/sh /sdcard/tekit/profile.sh`；脚本在 uid 1000 下启动
+已安装主 APK 里的 helper：
+
+```text
+/system/bin/env CLASSPATH=<mainSourceDir> /system/bin/app_process /system/bin app.tekit.daemon.ProfileSetupMain --packages /sdcard/tekit/system-packages.txt --result /sdcard/tekit/profile.result
+```
+
+`/sdcard/tekit` 保存 bootstrap 的 `row.sh`、`profile.sh`、`system-packages.txt`、各自日志与结果文件，
+以及 App 的 `logbuffer`；不要把脚本放到 `/data/local/tmp`，工程模式进程读不到那里。
 
 ## 6.2 遮罩
 
@@ -141,10 +153,17 @@ enum class Step { OPENING, DEBUG_LOG, ADB_SHELL, COMMAND, DONE, FAILED }
 
 - `DONE` 只表示：命令文本已经写入、`start_btn1` 已点、已按 Home。它**不表示命令执行完成**。
 - 页面从不被当成结果来源：不回读 `start_btn1` 文案判断成功，不解析 `Command result:`。
-- bootstrap 的完成信号是脚本自己写的 `/sdcard/tekit/row.status`：内容必须含 `rc=0` 和
+- bootstrap 的 row 完成信号是脚本自己写的 `/sdcard/tekit/row.status`：内容必须含 `rc=0` 和
   `present=yes`；`row.started` 缺失表示页面根本没执行脚本。
+- bootstrap 的 profile 完成信号是 `/sdcard/tekit/profile.status` 的 `rc=0 timeout=no` 和
+  `/sdcard/tekit/profile.result` 的 `userId=<id>`；`profile.started` 缺失表示页面没执行脚本，
+  `rc=124 timeout=yes` 表示脚本的 120 秒等待超时并杀掉了 helper。
+- bootstrap 的 managed daemon 完成信号不是页面文件：命令提交后轮询 `pidof tekit-daemon`，60 秒内
+  出现进程即完成。
 - App 无障碍自动化的完成信号是 `tekit-daemon` 通过 bridge attach 上来；`DONE` 之后还要等
   `DaemonRegistry`。60 秒超时，期间 daemon 没 attach 就是失败。该自动化当前没有启动或界面入口。
+- bootstrap 的一次运行按 row、profile、managed daemon 的顺序多次打开页面；每次由 `withEngineeringMode`
+  建立独立的 `UiAutomation` 连接，`DONE` 只表示本次命令已提交。
 - 如果进入输入页时 `start_btn1` 显示 `END`，说明上一条命令还在跑：点一次结束它，再重新输入。
   不要用 `CLEAR DATA` 结束命令，也不要用 `END`/`START` 的切换推断结果。
 - 每一步都重新读树纠偏：点击返回 true 不代表页面变了。

@@ -1,13 +1,13 @@
 package app.tekit.daemon.profile
 
 import android.app.IActivityManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.RemoteException
 import android.os.ServiceManager
 import android.os.UserHandle
 import android.os.UserManager
 import android.util.Log
-import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.system.Packages
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
@@ -19,9 +19,9 @@ import java.lang.reflect.InvocationTargetException
  * The Android bindings of the managed-profile lifecycle: read the profiles of a parent user, ask
  * whether another managed profile can be added, create one, and start it in the background.
  *
- * The daemon's system Context has a UserManager (`user` service is reachable from the vendor
- * daemon domain), but the profile methods it needs are hidden on API 28, so they are invoked by
- * reflection with the API 28 signatures:
+ * The system Context has a UserManager (`user` service is reachable from the system uid), but the
+ * profile methods it needs are hidden on API 28, so they are invoked by reflection with the API 28
+ * signatures:
  * `getProfiles(int, boolean)`, `canAddMoreManagedProfiles(int, boolean)` and
  * `createProfileForUserEvenWhenDisallowed(String, int, int, String[])`. Some builds expose only
  * the one-argument `getProfiles(int)`, which returns the same list of enabled and disabled
@@ -34,11 +34,11 @@ import java.lang.reflect.InvocationTargetException
  * `IActivityManager.startUserInBackground(int)`; the daemon never brings a managed profile to the
  * foreground.
  */
-internal class ProfileDevices(private val runtime: DaemonRuntime) {
+internal class ProfileDevices(private val context: Context) : ProfileSetupDevices {
     /** `UserManager.getProfiles`'s second argument; false returns enabled and disabled profiles. */
     private val loadProfiles = false
 
-    fun profiles(parentUserId: Int): List<ProfileUser> =
+    override fun profiles(parentUserId: Int): List<ProfileUser> =
         call("read the profiles of user $parentUserId") {
             readProfiles(userManager(), parentUserId).map(::profileUser)
         }
@@ -85,7 +85,11 @@ internal class ProfileDevices(private val runtime: DaemonRuntime) {
      * its user id, or null when the system refuses to create it. No profile owner is set and the
      * profile is not started here.
      */
-    fun createProfile(name: String, parentUserId: Int, disallowedPackages: Array<String>): Int? =
+    override fun createProfile(
+        name: String,
+        parentUserId: Int,
+        disallowedPackages: Array<String>,
+    ): Int? =
         call("create a managed profile for user $parentUserId") {
             val manager = userManager()
             val method = manager.javaClass.getMethod(
@@ -106,7 +110,7 @@ internal class ProfileDevices(private val runtime: DaemonRuntime) {
         }
 
     /** Starts [userId] in the background; the system reports whether it started it. */
-    fun startUserInBackground(userId: Int): Boolean =
+    override fun startUserInBackground(userId: Int): Boolean =
         call("start user $userId in the background") {
             val manager = IActivityManager.Stub.asInterface(
                 ServiceManager.getService(ACTIVITY_SERVICE),
@@ -114,12 +118,12 @@ internal class ProfileDevices(private val runtime: DaemonRuntime) {
             manager.startUserInBackground(userId)
         }
 
-    fun isUserRunning(userId: Int): Boolean =
+    override fun isUserRunning(userId: Int): Boolean =
         call("check whether user $userId is running") {
             userManager().isUserRunning(userHandle(userId))
         }
 
-    fun isUserUnlocked(userId: Int): Boolean =
+    override fun isUserUnlocked(userId: Int): Boolean =
         call("check whether user $userId is unlocked") {
             userManager().isUserUnlocked(userHandle(userId))
         }
@@ -132,7 +136,7 @@ internal class ProfileDevices(private val runtime: DaemonRuntime) {
         UserHandle.getUserHandleForUid(userId * Endpoints.USER_ID_RANGE)
 
     private fun userManager(): UserManager =
-        runtime.system.getSystemService(UserManager::class.java)
+        context.getSystemService(UserManager::class.java)
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the system UserManager is unavailable")
 
     private fun readProfiles(manager: UserManager, parentUserId: Int): List<*> {
