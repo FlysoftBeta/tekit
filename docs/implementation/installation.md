@@ -61,10 +61,9 @@ and publishes `lastInstallMessage`.
    timeout plus 30 s (`installRpcTimeout`).
 
 `PendingInstalls` is process-local and unpersisted; it is read by the VPN config to hide pending
-packages. `InstallClaimSettlement` is a pure policy for later claim reconciliation (installed version
-proves success, a missing package stays open until `CLAIM_TTL_MS` 10 min, a failed query stays open);
-no current call site invokes it. `mdmScope` is the set of packages tekit has written a row for and is
-the scope passed to `mdm.reconcile`; it is not removed on install failure.
+packages. The persisted `installClaims` have no automatic settlement pass: a claim is cleared by the
+App's later managed-app operations, not by a reconcile or startup sweep. `mdmScope` is the set of
+packages tekit has written a row for; it is not removed on install failure.
 
 The daemon's `mdm.install` validation and sequence:
 
@@ -145,9 +144,8 @@ There is no aggregate "clean up managed apps" RPC. Cleanup facts:
 
 - `mdm.uninstall` removes one main-user package; `mdm.rowDelete` removes one catalogue package row;
   `ManagedApps.uninstall` performs both and then clears the package from the App's managed state.
-- `mdm.reconcile` computes deletion candidates from `scope` minus `managed` minus `app.tekit` and
-  deletes rows one at a time; it reports managed packages without rows in `missing` and sends no
-  refresh.
+- There is no daemon reconcile sweep: rows outside the packages the App explicitly writes stay
+  untouched, and a managed package without a row stays reported by `mdm.apps`, not rebuilt.
 - `companion.remove` removes only the main-user Companion, its self row/whitelist and the main-user
   settings/policy rows; managed apps and their catalogue rows stay. `managedProfile.delete` removes
   the managed profile (and the managed App/settings with it); the main-user Companion and its row are
@@ -263,8 +261,8 @@ restart uses the managed installed path and the same target user (see [daemon.md
   and the daemon result contract together.
 - The release package entry is `tekit/update/tekit.apk`; the volume naming and reassembly are part
   of `UpdatePackage` and the release package (see [release.md](release.md)).
-- `InstallClaimSettlement` is a policy with no caller; adding a claim settlement pass needs an
-  explicit App start/attach trigger and a decision on open claims.
+- `installClaims` have no automatic settlement loop; adding one needs an explicit App start/attach
+  trigger and a decision on open claims.
 
 ## Code paths
 

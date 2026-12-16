@@ -37,6 +37,11 @@ class InstallActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val tekit = application as TekitApplication
+        if (tekit.role != RuntimeRole.PRIMARY) {
+            finish()
+            return
+        }
         enableEdgeToEdge()
         val uri = intent?.data
         if (uri == null) {
@@ -44,7 +49,7 @@ class InstallActivity : ComponentActivity() {
             return
         }
         model.prepare(uri)
-        val runtime = (application as TekitApplication).runtime
+        val runtime = tekit.runtime
         setContent {
             val state by model.state.collectAsStateWithLifecycle()
             val selected by model.selected.collectAsStateWithLifecycle()

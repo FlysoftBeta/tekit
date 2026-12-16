@@ -185,7 +185,6 @@ dispatcher: **primary** is the managed-target App; **both** adds the main-user c
 | `mdm.rowDelete` | `PackageParams` | `Unit` | `call` | catalogue | yes | primary |
 | `mdm.install` | `MdmInstallParams` | `MdmInstalled` | `callWithFiles` | main packages | yes | primary |
 | `mdm.uninstall` | `PackageParams` | `Unit` | `call` | main packages | yes | primary |
-| `mdm.reconcile` | `MdmReconcileParams` | `MdmReconcileResult` | `call` | catalogue | yes | primary |
 | `mdm.appListPlan` | `Unit` | `AppListPlan` | `callWithFile` | catalogue | no | primary |
 | `mdm.appListApply` | `AppListApply` | `AppListSyncResult` | `callWithFile` | catalogue | yes | primary |
 | `update.install` | `UpdateInstallParams` | `UpdateStatus` | `callWithFile` | main + target packages | yes | primary |

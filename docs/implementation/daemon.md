@@ -159,7 +159,7 @@ Registered handlers at runtime construction, in order:
 
 | Component | Methods / handlers |
 | --- | --- |
-| `MdmHandlers` | `ifly.login`, `mdm.reconcile` |
+| `MdmHandlers` | `ifly.login` |
 | `MdmAppHandlers` | `mdm.apps`, `mdm.rowWrite`, `mdm.rowDelete` |
 | `AppListHandlers` | `mdm.appListPlan`, `mdm.appListApply` (file handlers) |
 | `InstallHandlers` | `mdm.install` (file handler) |

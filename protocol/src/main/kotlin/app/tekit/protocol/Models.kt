@@ -179,19 +179,6 @@ data class MdmInstalled(
 @Serializable
 data class PackageParams(val packageName: String)
 
-@Serializable
-data class MdmReconcileParams(
-    val scope: List<String>,
-    val managed: List<String>,
-)
-
-@Serializable
-data class MdmReconcileResult(
-    val deleted: Int,
-    val rows: Int,
-    val missing: List<String>,
-)
-
 /** One `dataList` element of the OEM application list. [source] is written to `APP_INFO.TYPE`. */
 @Serializable
 data class AppListEntry(

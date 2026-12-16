@@ -13,6 +13,10 @@ layers link here instead of repeating them.
 
 ## Display
 
+- The display density and trial target the main user from the managed Primary. The platform applies
+  a forced density only while that target user is the foreground user, so the managed UI cannot show
+  the main-user trial result before the user switches; that product boundary is inherent to the
+  target choice.
 - Changing and clearing the main-user display density through the managed Primary's App-supplied
   window service is not verified on a device. OEM permission, SELinux behavior, rollback and closing
   the display owners are not covered by JVM tests.
@@ -43,6 +47,12 @@ layers link here instead of repeating them.
 - The main-user auto-activation mirror from the managed Primary's policy to the Companion's
   automatic path is not verified on a device, and the automatic activation through the vendor
   engineering-mode page is not covered by JVM tests.
+
+## Install claims and catalogue cleanup
+
+- `installClaims` are persisted App state but have no automatic settlement pass, and the daemon has
+  no catalogue reconcile method. A claim or a stale catalogue row stays until an explicit App
+  managed-app operation removes it; the App list keep set still includes unresolved claims.
 
 The platform behavior behind these boundaries is in [07-hidden-api](../primitives/07-hidden-api.md),
 [05-state](../primitives/05-state.md), [06-engineer-mode](../primitives/06-engineer-mode.md),

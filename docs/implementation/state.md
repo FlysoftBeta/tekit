@@ -145,9 +145,8 @@ and application-list sync.
   startup watch reads the in-memory value; the Companion reads the main user's
   `always_on_vpn_app` instead.
 - `display` transitions are `trialStarted(base, target, startedAt)` (written before `display.try`),
-  `trialConfirmed(target)` and `trialCleared()`. The App's `DisplayTrialRecovery` decides a persisted
-  trial after a daemon restart: no trial, wait for a daemon, or recover; the daemon owns its
-  ten-second timer and exit-hook rollback.
+  `trialConfirmed(target)` and `trialCleared()`. The daemon owns the ten-second timer and exit-hook
+  rollback; the App persists the trial record and has no automatic startup recovery pass.
 - `update` is written before `update.install` and settled by `UpdateRecovery` from the managed
   installed version; `INSTALLED` becomes `COMPLETE`, a success that lands after `FAILED` turns it back
   to `COMPLETE`, and an `INSTALLING` record stays open for `SelfUpdate.TOTAL_TIMEOUT_MS + 60 s`.

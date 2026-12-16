@@ -84,7 +84,7 @@ Scope of changes:
 
 Not changed: the managed profile, managed applications and their catalogue rows, any other main-user
 application or its row, the main profile marker, and the activation-suppression key. The operation
-checks no profile owner and does not call `mdm.reconcile`.
+checks no profile owner.
 
 Result: `CompanionRemoveResult(failures)`. An empty list means the cleanup completed and the main
 App removal was scheduled after the reply; a non-empty list means the main App was not scheduled and

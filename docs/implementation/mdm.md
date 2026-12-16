@@ -83,7 +83,6 @@ Self-row writers and the flow around them:
 | Caller | Writes | Refresh |
 | --- | --- | --- |
 | `BootCoordinator.registerSelf` on companion attach | `SelfRegistration.ensure` (row, whitelist) | yes, inside `ensure` |
-| `MdmReconcile` | `SelfRegistration.assert` from the attached companion session | no |
 | `mdm.appListApply` | `SelfRegistration.assert` from the attached companion session | yes, after the apply |
 | `update.install` | target row and whitelist before the main install; row rewritten to the reported installed version; rollback/restore paths | yes, after the target row write and whitelist |
 | `companion.remove` | removes the self whitelist entry, deletes the self row; re-asserts on failure when a companion session is attached | yes, after helper-policy/self-row removal |
@@ -95,19 +94,7 @@ target APK metadata and the update's borrowed identity.
 
 ## Catalogue methods
 
-`MdmHandlers` registers `ifly.login` and `mdm.reconcile`.
-
-`mdm.reconcile(params: MdmReconcileParams(scope, managed))` requires an attached primary session. It
-computes `ReconcilePlan` from the current rows:
-
-- deletion candidates: non-blank, distinct `scope` packages that have a row, are not in `managed`,
-  and are not `app.tekit`;
-- missing: sorted non-blank `managed` packages with no row.
-
-It deletes the candidates one row at a time, re-asserts tekit's own row when a companion session is
-attached (no refresh), and returns `deleted` (row count), `rows` (catalogue size after deletes) and
-`missing`. Rows outside `scope`, tekit's own row, and managed packages are not deleted; a managed
-package without a row is reported, not written.
+`MdmHandlers` registers `ifly.login`.
 
 `MdmAppHandlers` registers `mdm.apps`, `mdm.rowWrite` and `mdm.rowDelete`.
 
@@ -139,9 +126,8 @@ package to the main install whitelist and sends the refresh before the install s
 | `update.install` | After the target self row and whitelist |
 | `companion.remove` | After helper-policy removal (when mdmservice is installed) and after the self-row delete |
 
-`mdm.appListPlan`, `mdm.reconcile` and `managedProfile.delete` send no refresh. A missing mdmservice
-is skipped where noted in [removal.md](removal.md); a catalogue read does not imply an installed
-service.
+`mdm.appListPlan` and `managedProfile.delete` send no refresh. A missing mdmservice is skipped where
+noted in [removal.md](removal.md); a catalogue read does not imply an installed service.
 
 ## Application list
 
@@ -219,8 +205,8 @@ App side:
   duplicate rejection and strict JSON are part of the contract. Changing the payload shape requires a
   matching App encoder and daemon decoder in one release.
 - Refresh call sites are the table above; adding a write path that changes the catalogue or the
-  install whitelist must decide whether the OEM service needs a refresh. `managedProfile.delete` and
-  `mdm.reconcile` are not refresh callers.
+  install whitelist must decide whether the OEM service needs a refresh. `managedProfile.delete` is
+  not a refresh caller.
 - The MDM API credentials are build inputs; a missing `mdm-sdk.properties` leaves the fields empty
   and the signed request fails with `INTERNAL` (see [release.md](release.md)).
 
@@ -229,7 +215,7 @@ App side:
 | Path | Role |
 | --- | --- |
 | `daemon/.../mdm/MdmCatalog.kt` | Provider reads/writes, refresh broadcast |
-| `daemon/.../mdm/MdmHandlers.kt`, `MdmAppHandlers.kt` | `ifly.login`, reconcile, apps, row write/delete |
+| `daemon/.../mdm/MdmHandlers.kt`, `MdmAppHandlers.kt` | `ifly.login`, apps, row write/delete |
 | `daemon/.../mdm/SelfRegistration.kt`, `BootCoordinator.kt` | Self row, companion-attach registration |
 | `daemon/.../mdm/HelperPolicyStore.kt` | USB/Bluetooth helper-policy rows |
 | `daemon/.../mdm/AppListHandlers.kt`, `AppListCodec.kt`, `AppListValidation.kt`, `AppListPlan.kt` | Application list |

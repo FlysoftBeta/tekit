@@ -49,7 +49,6 @@ object Methods {
      */
     val MdmInstall = Method("mdm.install", MdmInstallParams.serializer(), MdmInstalled.serializer())
     val MdmUninstall = Method("mdm.uninstall", PackageParams.serializer(), Unit.serializer())
-    val MdmReconcile = Method("mdm.reconcile", MdmReconcileParams.serializer(), MdmReconcileResult.serializer())
 
     /** The gzip application list travels as the `IDaemonService.callWithFile` descriptor. */
     val SystemdAppListPlan = Method("mdm.appListPlan", Unit.serializer(), AppListPlan.serializer())

@@ -48,7 +48,6 @@ class CompanionMethodsTest {
             Methods.MdmRowDelete.name to false,
             Methods.MdmInstall.name to false,
             Methods.MdmUninstall.name to false,
-            Methods.MdmReconcile.name to false,
             Methods.SystemdAppListPlan.name to false,
             Methods.SystemdAppListApply.name to false,
             Methods.UpdateInstall.name to false,

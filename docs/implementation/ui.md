@@ -32,7 +32,7 @@ Code: [`MainActivity.kt`](../../app/src/main/kotlin/app/tekit/MainActivity.kt),
 | --- | --- | --- | --- |
 | `MainActivity` | Launcher entry, no window | Only `PRIMARY` starts `SettingsActivity`; every other role finishes | Launcher entry |
 | `SettingsActivity` | Exported | `role != PRIMARY` finishes without composing | The Compose shell host; applies the installer appConfig extra before `setContent` |
-| `InstallActivity` | Exported package viewer (APK/APKS/APKM/XAPK) | No explicit role gate; an install call needs a daemon session that accepts the method | Inspects the opened package, confirms, then installs through the runtime |
+| `InstallActivity` | Exported package viewer (APK/APKS/APKM/XAPK) | Only `PRIMARY`; every other role finishes without inspecting the package | Inspects the opened package, confirms, then installs through the runtime |
 | `DockActivity` | Exported `ASSIST` | None; finishes immediately | No dock UI is composed |
 | `EngineerModeActivationService` | Accessibility service | Only `COMPANION` becomes the current service and starts automation | Activation execution; see [app.md](app.md) |
 
@@ -185,9 +185,8 @@ shared log buffer; it has no product-state file of its own.
 ## Upgrade notes
 
 - `SettingsActivity` is the only Primary shell host. Any new Activity that should show Primary UI
-  must enforce the same role gate; `MainActivity` and the activation service already gate by
-  `RuntimeRole`. `InstallActivity` currently has no role gate and relies on the daemon session for
-  its install action.
+  must enforce the same role gate; `MainActivity`, `InstallActivity` and the activation service gate
+  by `RuntimeRole`.
 - `TekitUiState` is transient; product facts are read from `ProductRuntime.snapshot`/`state`. New
   persistent UI state belongs in `AppState` (with a codec version bump) or in a documented device
   setting, not in Compose state.
