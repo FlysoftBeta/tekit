@@ -455,8 +455,10 @@ The bootstrap grants the managed App its `android:activate_vpn` AppOp before the
 starts; the shell grants no `VpnService.prepare` consent. The App checks the prepare consent
 intent. The Companion's AppOp and accessibility service remain configured for the main user.
 `vpn.restore` is not a main-target-only method: the primary session may call it for a managed
-target, and it acts on the main user's settings, packages and App UID. `MainScopedMethods` holds
-only `display.*`, `teardown` and `update.install`; the Companion generic allowlist remains
+target, and it acts on the main user's settings, packages and App UID. The four display methods are
+also outside `MainScopedMethods`; the primary session may call them on a managed target, where they
+address the main display (see [Main-user target scope](#main-user-target-scope)). `MainScopedMethods`
+holds only `teardown` and `update.install`; the Companion generic allowlist remains
 `system.hello` and `system.status`.
 
 Boundaries: merged dual-end VPN status and UI are not implemented; real-device token replacement,
@@ -619,15 +621,35 @@ file calls, `openTaskSnapshot` and the log streams are refused before dispatch (
 
 ### Main-user target scope
 
-The daemon's target user selects the Ensure engine and which handlers run only in the
-main-user scope. The main-target-only handlers are `display.baseline`, `display.try`,
-`display.confirm`, `display.cancel`, `teardown` and `update.install`. They call
+The daemon's target user selects the Ensure engine, the display used by the display methods, and
+which handlers run only in the main-user scope. The main-target-only handlers are `teardown` and
+`update.install`. They call
 [`DaemonRuntime.requireMainTarget`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt),
 which refuses a non-main target with `PERMISSION_DENIED`; the refusal message names the operation
 and the daemon target.
 [`MainScopedMethods`](../daemon/src/main/kotlin/app/tekit/daemon/MainScopedMethods.kt) holds this
 list and builds the refusal. The target check runs before the operation reads its attachment or
-plan. `BootCoordinator` measures the display baseline only for a main-target daemon.
+plan.
+
+The four display methods are not target-only. `DisplayHandlers` serves `display.baseline`,
+`display.try`, `display.confirm` and `display.cancel` from the primary session on every daemon
+target and keeps the attached-App check. The daemon target selects the display: a main target uses
+the target display, and any other target uses the main display.
+[`DaemonRuntime`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt) holds a target display
+(`DisplayDensity`, `userId = target`) and a main display (`DisplayDensity`, `userId = 0`), both
+using the primary session's `windowManager` binder; shutdown and exit close both. `display.baseline`
+returns a baseline recorded for the selected display; when none is
+recorded and `measure=true`, it measures the selected display and records the baseline, and when
+none is recorded and `measure=false`, it returns `NOT_FOUND`. A daemon targeting a user other than
+main does not touch or record the target display's baseline. `BootCoordinator` measures the startup
+baseline only for a main target; a managed target obtains the main-display baseline through
+`display.baseline` with `measure=true`. The Primary App's `Device` page density control calls these
+methods, so a managed-target daemon changes the main user's display. The App persists
+`display.baseDensity`, `display.targetDensity` and the open trial; it writes the trial before
+`display.try` and clears it on confirm or cancel. No start or attach path settles a surviving trial,
+and the handshake reads no display state. The daemon owns the ten-second trial timer and the
+exit-hook rollback; the persisted trial is the recovery evidence when the daemon was killed. The
+display flow is in [Display density](architecture.md#display-density).
 
 `vpn.restore` is outside `MainScopedMethods`. The primary session may call it on a managed target,
 where it acts on the main user: it uses `mainSettings`, `mainPackages` and the main App UID (the
@@ -688,7 +710,12 @@ or timeout is unknown and does not fall back. Merged dual-end VPN state/UI is no
 real-device token replacement, daemon reconnect, descriptor lifetime and the two-end forwarder/core
 path are not verified. Without a Companion, the Primary's core starts independently, but the main
 user has no VPN. The Managed Primary's core `VpnService` serves the managed user and is outside this
-main-user scope. The Companion's automatic activation starts the daemon for the managed-profile
+main-user scope. Teardown and self-update through a managed-target daemon, profile self-management
+and old main-user import are not implemented. Real-device
+`setForcedDisplayDensityForUser`/`clearForcedDisplayDensityForUser` on the main user through the
+managed Primary's App-supplied `windowManager` binder are not verified: OEM permission and SELinux
+behavior, rollback and closing both display wrappers are not covered by JVM tests. The Companion's
+automatic activation starts the daemon for the managed-profile
 marker user, never user 0; without a Companion the Primary's manual EngineerMode command starts it.
 The main Companion has no UI, and the first bootstrap starts the managed-target daemon directly
 through its engineering-mode command.
@@ -702,12 +729,13 @@ only the main-user package. A system-app uninstall leaves the row in place; a ma
 package.
 
 The daemon's target user applies to Settings.Secure and the settings-provider `_user` argument,
-package queries and enabled settings, display density, recent tasks, usage foreground and
-`system.startActivity`; the `mainEnsureEngine` PolicyScope is the main-user exception and uses
-main-user settings and packages. `Settings.Global` is device-wide. `update.install` requires the
-main target and writes and rolls back the self row; `mdm.*`, `ifly.login` and the MDM catalogue use
-the main user, and `mdm.install` and `mdm.uninstall` act only on the main user. The profile methods
-are served only while the daemon targets user 0; another target is `BAD_REQUEST`.
+package queries and enabled settings, recent tasks, usage foreground and `system.startActivity`;
+the display methods select the display by daemon target as described above. The `mainEnsureEngine`
+PolicyScope is the main-user exception and uses main-user settings and packages. `Settings.Global`
+is device-wide. `teardown` and `update.install` require the main target; `update.install` writes and
+rolls back the self row. `mdm.*`, `ifly.login` and the MDM catalogue use the main user, and
+`mdm.install` and `mdm.uninstall` act only on the main user. The profile methods are served only
+while the daemon targets user 0; another target is `BAD_REQUEST`.
 `profile.installSelf` acts on the managed profile user named by `profileUserId`, not on the daemon
 target. The daemon target is set only when the process starts.
 
@@ -1089,9 +1117,11 @@ The default record:
 - `update.phase` is the `UpdatePhase` enum name (`IDLE`, `INSTALLING`, `INSTALLED`, `COMPLETE`,
   `FAILED`). It is the crash-recovery record for self update.
 - `display` is the App-persisted density record. The App writes the trial before calling
-  `display.try` and clears it on confirm/cancel. No start or attach path settles a surviving trial;
-  the handshake reads no display state. The daemon owns the ten-second timer and the exit-hook
-  rollback; the persisted record is the recovery evidence when the daemon was killed.
+  `display.try` and clears it on confirm/cancel. The daemon's display choice follows its target:
+  the target display for a main target and the main display otherwise. No start or attach path
+  settles a surviving trial; the handshake reads no display state. The daemon owns the ten-second
+  timer and the exit-hook rollback; the persisted record is the recovery evidence when the daemon
+  was killed.
 - `appListBlocklist` is written by `ProductRuntime.updateAppListBlocklist`; the review starts every
   change of a blocklisted package unselected and moves it to the end. It does not enter
   `keepPackages` and does not change the catalogue directly.

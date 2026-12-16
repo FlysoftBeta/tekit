@@ -114,7 +114,10 @@ internal class DaemonRuntime {
     var selfRegistered: Boolean = false
         private set
 
-    /** The display density measured at startup, or null when the measurement failed. */
+    /**
+     * The main-user display density measured once, at startup or on the first measurement request;
+     * null until it is measured.
+     */
     @Volatile
     var displayBaseline: Int? = null
         private set
@@ -150,7 +153,12 @@ internal class DaemonRuntime {
     lateinit var appOps: AppOps
         private set
 
+    /** The display density owner for the target user. */
     lateinit var display: DisplayDensity
+        private set
+
+    /** The display density owner for the main user, driven when the target is another user. */
+    lateinit var mainDisplay: DisplayDensity
         private set
 
     lateinit var tasks: SystemTasks
@@ -217,6 +225,7 @@ internal class DaemonRuntime {
         helperPolicy = HelperPolicyStore(providers)
         appOps = AppOps(system)
         display = DisplayDensity({ session?.windowManager }, targetUserId)
+        mainDisplay = DisplayDensity({ session?.windowManager }, Endpoints.USER_ID)
         tasks = SystemTasks(this)
         iflyLogin = IflyLogin(providers)
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -291,6 +300,7 @@ internal class DaemonRuntime {
         lifecycle.onExit("Companion TUN") { companionTun.close() }
         lifecycle.onExit("ensure engine") { stopEnsureEngines(ensureEngine, mainEnsureEngine) }
         lifecycle.onExit("display density") { display.close() }
+        lifecycle.onExit("main display density") { mainDisplay.close() }
         val acquired = when (claim) {
             is InstanceClaim.Held -> claim.lock
             else -> takeOver()
@@ -371,10 +381,25 @@ internal class DaemonRuntime {
             companionTun.close()
         }
         stopEnsureEngines(ensureEngine, mainEnsureEngine)
+        if (this::display.isInitialized) {
+            closeDisplay("target display density", display)
+        }
+        if (this::mainDisplay.isInitialized) {
+            closeDisplay("main display density", mainDisplay)
+        }
         if (this::lifecycle.isInitialized) {
             lifecycle.stop()
         }
         exitProcess(0)
+    }
+
+    /** Closes one display density owner, recording a failed trial restore without stopping the exit. */
+    private fun closeDisplay(label: String, owner: DisplayDensity) {
+        try {
+            owner.close()
+        } catch (failure: Throwable) {
+            Log.e(TAG, "could not close the $label: ${failure.describe()}", failure)
+        }
     }
 
     /**
@@ -439,7 +464,7 @@ internal class DaemonRuntime {
         selfRegistered = true
     }
 
-    /** Records the display density measured at startup as the reference for density trials. */
+    /** Records the main-user display density as the reference for density trials. */
     fun recordDisplayBaseline(density: Int) {
         displayBaseline = density
     }

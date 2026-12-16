@@ -6,23 +6,19 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 
 /**
- * The methods that are served only by a daemon targeting the main user.
+ * The methods that are served only by a daemon targeting the main user: teardown and self-update.
  *
  * A daemon instance targets one user. The methods in [names] read or write the main user's teardown
- * state, display baseline and self-update, so the instance serves them only while its target is the
- * main user. Methods outside [names] keep their own target semantics; `system.policy`,
- * `system.permissions` and `system.repair` select the ensure engine for their policy scope, and
- * `vpn.restore` selects the main-user settings, package service and App UID when its target is not
- * the main user.
+ * state and self-update, so the instance serves them only while its target is the main user. Methods
+ * outside [names] keep their own target semantics; the display methods drive the main-user display
+ * when the target is another user, `system.policy`, `system.permissions` and `system.repair` select
+ * the ensure engine for their policy scope, and `vpn.restore` selects the main-user settings, package
+ * service and App UID when its target is not the main user.
  *
  * The main Companion session is read-only and carries no main scope for the operations in [names].
  */
 internal object MainScopedMethods {
     private val names: Set<String> = setOf(
-        Methods.DisplayBaseline.name,
-        Methods.DisplayTry.name,
-        Methods.DisplayConfirm.name,
-        Methods.DisplayCancel.name,
         Methods.Teardown.name,
         Methods.UpdateInstall.name,
     )

@@ -156,8 +156,10 @@ fun attach(userId: Int): Attachment {
   同样不经过 generic dispatcher 或 exclusive gate（见 [10.5](#105-companion-owner-查询通道)）。
   授权细节见 [contracts](../contracts.md#session-authorization)。managed target 下 primary session
   可以调用 `vpn.restore`，daemon 用主用户的 settings/packages 和主 App UID 执行；Companion
-  session 不能调用 generic 方法 `vpn.restore`。`MainScopedMethods` 只剩 display、teardown 和
-  `update.install`。
+  session 不能调用 generic 方法 `vpn.restore`。`MainScopedMethods` 只包含 `teardown` 和
+  `update.install`。display 四个方法由 primary session 调用：target=main 选 target display，其他
+  target 选主用户 display（userId 0）；两者都使用 primary session 的 `windowManager` binder。
+  真机主用户 display 的密度修改未验证。
 - daemon 的 `CompanionOwnerLookup` 每次查询打开主用户（userId 0）的 App provider 并调用
   `resolveOwner`，在 uid 1000 下解析。它读取 reply 的 `owner`；缺失或空字符串按无结果处理。
   每次查询是一次同步的 provider open/call，不是缓存表快照。该 provider 与 companion bridge

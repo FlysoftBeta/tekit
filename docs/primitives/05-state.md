@@ -219,6 +219,7 @@ fun setAdbEnabled(enabled: Boolean) {
   `MODE_DEFAULT`，确认框恢复 `DEFAULT`。`teardown` 的 `SYSTEM` 步骤复用同一实现
   （[architecture.md#teardown](../architecture.md#teardown)）。managed target 下 primary session
   可以调用它，daemon 用主用户的 `mainSettings`/`mainPackages` 和主 App UID 执行，清空主用户
-  always-on 后 Companion 的 forwarder follow watch 停止 live forwarder。`MainScopedMethods` 只剩
-  display、teardown 和 `update.install`；Companion session 的 generic 白名单只有
-  `system.hello` 和 `system.status`。
+  always-on 后 Companion 的 forwarder follow watch 停止 live forwarder。`MainScopedMethods` 只包含
+  `teardown` 和 `update.install`；display 四个方法由 primary session 调用，display 选择与 baseline
+  规则见 [contracts](../contracts.md#main-user-target-scope)。Companion session 的 generic 白名单
+  只有 `system.hello` 和 `system.status`。真机主用户 display 的密度修改未验证，JVM 测试不覆盖。

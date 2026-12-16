@@ -78,10 +78,12 @@ non-main target also opens the main-user companion bridge (see
 5. Build the provider, settings, catalogue, helper-policy, AppOps, display, task and login
    primitives, register handlers, start the bridge attach loop and enter `SERVING`.
 6. On every App attach, `BootCoordinator` asserts the self MDM row and the install whitelist and
-   requests the OEM catalogue refresh when the target is the main user, and measures the display
-   baseline once per process for a main target. Bridge, settings, package, installer, task, usage,
-   display and activity-start calls use the target user, except the main-user Ensure PolicyScope;
-   MDM providers, the catalogue and main-user install/uninstall remain on user 0.
+   requests the OEM catalogue refresh when the target is the main user. It measures the display
+   baseline once per process only for a main target. Bridge, settings, package, installer, task,
+   usage and activity-start calls use the target user, except the main-user Ensure PolicyScope;
+   display methods select the target display for a main target and the main display otherwise (see
+   [Display density](#display-density)). MDM providers, the catalogue and main-user install/uninstall
+   remain on user 0.
 7. The Ensure engine follows the target. A main target starts the target-user `EnsureEngine` on the
    first attach: target settings and packages, the primary session's App UID, and the Assistant
    ensurer. Its loop starts at attach with the default policy and uses the policy pushed by
@@ -95,17 +97,18 @@ non-main target also opens the main-user companion bridge (see
    `system.permissions`, while the main Companion handshake sends neither. When the target is not
    the main user, the main-user engine does not write that target user's settings.
 
-### Daemon target scope
+### Main-user target scope
 
-A daemon's target user bounds the operations that run only in the main-user scope. The
-handlers for `display.baseline`, `display.try`, `display.confirm`, `display.cancel`, `teardown` and
-`update.install` call
+A daemon's target user bounds the operations that run only in the main-user scope and selects the
+display used by the display methods. The handlers for `teardown` and `update.install` call
 [`DaemonRuntime.requireMainTarget`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt),
 which refuses a non-main target with `PERMISSION_DENIED` before the operation runs; the refusal
 names the operation and the daemon target;
 [`MainScopedMethods`](../daemon/src/main/kotlin/app/tekit/daemon/MainScopedMethods.kt) holds the
 list. `vpn.restore` is outside that list: the primary session may call it on a managed target and
-it acts on the main user. `system.stop`, `system.restart`,
+it acts on the main user. `display.baseline`, `display.try`, `display.confirm` and `display.cancel`
+are also outside that list and are served from the primary session on every target (see
+[Display density](#display-density)). `system.stop`, `system.restart`,
 `system.reboot`, `system.startActivity`, `profile.*`, `mdm.*`, `ifly.login`, tasks and usage keep
 their own target rules. `profile.installSelf` is outside this rule and remains subject to the
 profile handlers' own main-target requirement.
@@ -114,8 +117,8 @@ profile handlers' own main-target requirement.
 target instead of applying a target guard: a main target uses the target-user engine, another
 target uses `mainEnsureEngine`, created on primary attach, and a missing engine is
 `UNAVAILABLE`. On a managed target these three methods serve the main user's policy and four-gate
-permission snapshot while the same daemon's display, teardown and self-update handlers are refused;
-the primary session's `vpn.restore` serves the main user and is accepted. The primary session's UID
+permission snapshot; the display methods address the main display; `teardown` and `update.install`
+are refused; the primary session's `vpn.restore` serves the main user and is accepted. The primary session's UID
 may call every generic method; the companion session's generic allowlist is `system.hello` and
 `system.status`. The typed companion TUN descriptor methods are the explicit descriptor exception:
 `offerCompanionTun` carries the token and accepts the companion session, `takeCompanionTun` accepts
@@ -126,9 +129,9 @@ method is the owner-lookup exception: only the primary session may call it, it r
 session, and a denial, missing companion session or missing result returns null.
 
 There is no request-scoped main session or explicit main-scoped RPC; the daemon target alone selects
-the Ensure engine and decides the main-target-only handlers. `vpn.restore` is a fixed main-user
-operation and does not change the daemon target. The main-user Companion session does not carry a
-main scope to a daemon targeting another user. The managed target's settings are not
+the Ensure engine and decides the main-target-only handlers (`teardown` and `update.install`).
+`vpn.restore` is a fixed main-user operation and does not change the daemon target. The main-user
+Companion session does not carry a main scope to a daemon targeting another user. The managed target's settings are not
 written by `mainEnsureEngine`; the target-user engine for a main target keeps the Assistant
 ensurer, while the main-user engine excludes it. The VPN split has the Managed Primary as the single
 owner of the profile, rules, rewriter and switch with one mihomo core; it starts its core VPN
@@ -143,9 +146,9 @@ Companion resolves the connection with its main-user `ConnectionOwners` and the 
 package to the Managed core. Merged dual-end VPN state/UI is not implemented; real-device token
 replacement, daemon reconnect, descriptor lifetime and the two-end forwarder/core path are not
 verified.
-Main-user display scope, teardown and self-update through a managed-target daemon are not
-implemented. The Managed Primary's core `VpnService` serves the managed user and is outside this
-main-user scope.
+Teardown and self-update through a managed-target daemon, profile self-management and old main-user
+import are not implemented. The Managed Primary's core `VpnService` serves the managed user and is
+outside this main-user scope.
 
 The daemon has no boot service and no root. The first bootstrap starts it through the engineering
 mode with target=managed; after that, the Companion automatic activation, the manual
@@ -322,7 +325,8 @@ automatic-activation suppression, then moves to `STOPPING` immediately and exits
 500 ms reply grace; a successful teardown schedules its self-uninstall 1 s after the reply, and the
 daemon shuts down after the uninstall completes; a failed `system.restart` keeps the old instance
 serving. Exit hooks are bounded at 10 s
-each and are the only cleanup point (both App bridges, Ensure, display trial).
+each and are the only cleanup point (both App bridges, Ensure, display trial, both display
+wrappers).
 
 ### Instance handoff
 
@@ -389,14 +393,16 @@ The daemon persists no file of its own. It keeps only in-memory state: the targe
 [`AppSession`](../daemon/src/main/kotlin/app/tekit/daemon/AppSession.kt) and, for a non-main target,
 the main-user companion session, each with the App's APK identity, its user and the five service
 binders from the bridge reply, the `selfRegistered` and
-`cgroupDetached` flags, the measured `displayBaseline` (`Int?`), the `lastError` and the restart
-schedule in [`DaemonRuntime`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt); the last
+`cgroupDetached` flags, the target and main `DisplayDensity` wrappers with their recorded baselines,
+the `lastError` and the restart schedule in
+[`DaemonRuntime`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt); the last
 `DevicePolicy` in the selected Ensure engine; the display trial timer in `DisplayDensity`; the one
 held companion TUN descriptor; and open log streams.
 A daemon restart loses all of it; the App re-attaches. A Primary handshake pushes policy and reads
 permissions; the main Companion handshake reads only `system.hello` and `system.status`.
 Policy and permission state reach the daemon through the Primary handshake and explicit UI actions;
-display state reaches it only through explicit display actions.
+App-persisted display state reaches it only through explicit display actions, and the startup
+display baseline for a main target is measured at attach.
 Managed-profile facts are system state: every profile call reads them from the system user,
 device-policy and package services; the daemon keeps no profile record.
 
@@ -576,6 +582,32 @@ extend their RPC deadlines to cover the daemon-side waits. No App screen or flow
 first bootstrap does not use these methods: its uid 1000 profile helper and shell sessions provision
 the profile and both App installs. A profile-target App resolves its own runtime role and uses the
 same handshake as every App process.
+
+## Display density
+
+The Primary UI's `Device` page density control calls `display.baseline`, `display.try`,
+`display.confirm` and `display.cancel` through the primary session. The App persists `display.baseDensity`,
+`display.targetDensity` and the open trial: it writes the trial before `display.try` and clears it
+on confirm or cancel. No start or attach path settles a surviving trial, and the handshake reads no
+display state. The daemon owns the live ten-second timer and the exit-hook rollback; the
+App-persisted trial is the recovery evidence when the daemon was killed.
+
+`DisplayHandlers` serves the four display methods from the primary session on every daemon target
+and keeps the attached-App check. The daemon target selects the display: a main target addresses
+the target display, and any other target addresses the main display.
+[`DaemonRuntime`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt) holds a target display
+(`DisplayDensity`, `userId = target`) and a main display (`DisplayDensity`, `userId = 0`), both
+using the primary session's `windowManager` binder; shutdown and exit close both. `display.baseline`
+returns a recorded baseline for the selected display; when
+none is recorded and `measure=true`, it measures the selected display and records the baseline;
+when none is recorded and `measure=false`, it returns `NOT_FOUND`. A daemon targeting a user other
+than main does not touch or record the target display's baseline. `BootCoordinator` measures the
+startup baseline only for a main target; a managed target obtains the main-display baseline
+through `display.baseline` with `measure=true`.
+
+Real-device `setForcedDisplayDensityForUser` and `clearForcedDisplayDensityForUser` on the main user
+through the managed Primary's App-supplied `windowManager` binder are not verified: OEM permission
+and SELinux behavior, rollback and closing both display wrappers are not covered by JVM tests.
 
 ## Startup and daemon activation
 
@@ -1107,7 +1139,7 @@ Destinations:
   Boot Network probe, dashboard, config editor, process lookup, kernel reload, telemetry blocking,
   local policy, controller/secret while running;
 - `Device`: USB/DocumentsUI/Bluetooth policy, local admin, density control with a 10 s confirm
-  dialog;
+  dialog; on a daemon targeting another user the density control addresses the main-user display;
 - `Maintenance`: the permanent entries to `Status` and the log pages, self update, teardown. The
   uninstall plan lists every step with its availability; without a daemon the daemon steps are greyed
   out and a manual sequence uninstalls each managed app, then tekit. A failed full teardown opens a

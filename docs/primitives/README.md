@@ -47,13 +47,18 @@ Managed 解析。每次查询是同步 provider open/call，不是表快照。�
 token 替换、daemon 重连、fd 生命周期与真机跨用户 provider/owner 路径未验证。
 managed target 下主用户的 `system.policy`/`system.permissions`/`system.repair` 由 daemon 的
 `mainEnsureEngine` 服务，由 managed Primary 通过 primary session 调用；managed target 下 primary
-session 也可以调用 `vpn.restore`，它作用于主用户。`MainScopedMethods` 只剩 display、teardown 和
-`update.install`。
+session 也可以调用 `vpn.restore`，它作用于主用户。`MainScopedMethods` 只包含 `teardown` 和
+`update.install`；display 四个方法由 primary session 调用：target=main 选 target display，其他
+target 选主用户 display（userId 0）；managed target 不触碰 target display 的基线。
 
 daemon 的 Ensure engine 按该实例的目标用户选择（main 用 target-user engine，其他 target 用
-`mainEnsureEngine`），与 App 的运行时角色无关；main-target-only 方法（display、teardown、
-`update.install`）由 daemon target 决定。`vpn.restore` 不在其中，managed target 下由 primary
-session 调用并作用于主用户。
+`mainEnsureEngine`），与 App 的运行时角色无关；main-target-only 方法（teardown、`update.install`）
+由 daemon target 决定；display 四个方法按 target 选择 display，不由 target 拒绝。`vpn.restore` 不在
+其中，managed target 下由 primary session 调用并作用于主用户；display 的 baseline 规则见
+[contracts](../contracts.md#main-user-target-scope)。Teardown/UpdateInstall 的 managed-target 主用户
+scope、无 Companion 的主用户 VPN、双端 VPN 状态/UI、profile 自管理、旧 main 导入未实现；真机主用户
+display 的密度修改未验证（managed App binder 的 OEM 权限、SELinux、回滚、双 display close），
+JVM 测试不覆盖。
 角色的解析与门控规则见 [architecture](../architecture.md#app-runtime-role)，自动激活条件见
 [architecture](../architecture.md#startup-and-daemon-activation)，Companion session 授权见
 [contracts](../contracts.md#session-authorization)，daemon 主用户作用域见

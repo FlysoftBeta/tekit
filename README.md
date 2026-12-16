@@ -60,6 +60,22 @@ suppressed for the boot in which the daemon was deliberately stopped; it require
 accessibility service. Without a Companion or its accessibility service, the Primary's manual
 EngineerMode command remains the path.
 
+## Display density
+
+The Primary UI's `Device` page density control calls the daemon's `display.baseline`, `display.try`,
+`display.confirm` and `display.cancel` methods through the primary session. A daemon targeting the
+main user changes the target display; a daemon targeting another user, such as the managed profile,
+changes the main user's display (userId 0). The daemon keeps a target display and a main display,
+both using the primary session's `windowManager` binder, and closes both on shutdown and exit.
+`MainScopedMethods` holds only `teardown` and `update.install`; the four display methods are not
+main-target-only. A managed-target daemon does not change the managed target display's baseline.
+Teardown and self-update through a managed-target daemon, profile self-management and old main-user
+import are not implemented; the [VPN split](#vpn-split) below states its own unimplemented and
+unverified boundaries. Real-device density changes on the main user through the managed Primary's
+App-supplied `windowManager` binder are not verified: OEM permission and SELinux behavior for
+`setForcedDisplayDensityForUser` and `clearForcedDisplayDensityForUser`, rollback and the two-display
+close path are not covered by JVM tests.
+
 ## VPN split
 
 The Managed Primary owns the VPN profile, rules, rewriter, master switch and one mihomo core, and

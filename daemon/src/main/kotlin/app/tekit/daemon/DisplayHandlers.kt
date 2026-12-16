@@ -18,27 +18,28 @@ import app.tekit.protocol.RpcException
  * the App-facing rules: the App must be attached, the measured baseline is recorded so later calls
  * return it instead of measuring again, and a trial density must be positive.
  *
- * The four methods are main-scoped (Phase 3B): the target check runs before the attachment check.
+ * [DisplayRouter] selects the display the target addresses: the target display when the daemon
+ * targets the main user, and the main-user display when it targets another user.
  */
 internal class DisplayHandlers(private val runtime: DaemonRuntime) {
+    private val displays = DisplayRouter(
+        target = runtime.display,
+        main = runtime.mainDisplay,
+        targetUserId = runtime.targetUserId,
+        recordedBaseline = { runtime.displayBaseline },
+        recordBaseline = runtime::recordDisplayBaseline,
+    )
+
     fun register(handlers: Handlers) = with(handlers) {
-        on(Methods.DisplayBaseline) { params ->
-            runtime.requireMainTarget(Methods.DisplayBaseline.name)
-            baseline(params)
-        }
-        on(Methods.DisplayTry) { params ->
-            runtime.requireMainTarget(Methods.DisplayTry.name)
-            trial(params)
-        }
+        on(Methods.DisplayBaseline) { params -> baseline(params) }
+        on(Methods.DisplayTry) { params -> trial(params) }
         on(Methods.DisplayConfirm) {
-            runtime.requireMainTarget(Methods.DisplayConfirm.name)
             requireAttached()
-            runtime.display.confirm()
+            displays.confirm()
         }
         on(Methods.DisplayCancel) {
-            runtime.requireMainTarget(Methods.DisplayCancel.name)
             requireAttached()
-            runtime.display.cancel()
+            displays.cancel()
         }
     }
 
@@ -49,20 +50,14 @@ internal class DisplayHandlers(private val runtime: DaemonRuntime) {
      */
     private fun baseline(params: DisplayBaselineParams): DisplayBaseline {
         requireAttached()
-        runtime.displayBaseline?.let { return DisplayBaseline(it) }
-        if (!params.measure) {
-            throw RpcException(ErrorCode.NOT_FOUND, "the display baseline has not been measured")
-        }
-        val density = runtime.display.baseline()
-        runtime.recordDisplayBaseline(density)
-        return DisplayBaseline(density)
+        return DisplayBaseline(displays.baseline(params.measure))
     }
 
     /** Starts a trial and returns the density the ten-second timer restores if it is not confirmed. */
     private fun trial(params: DisplayDensityParams): DisplayTrial {
         requireAttached()
         requirePositiveDensity(params.density)
-        return DisplayTrial(runtime.display.tryDensity(params.density))
+        return DisplayTrial(displays.tryDensity(params.density))
     }
 
     /** The display service does not need the App, but this API is App-facing. */

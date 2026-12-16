@@ -159,8 +159,11 @@ wm.clearForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, userId)   // 回到
 ```
 
 目标等于面板值时用 `clear…` 而不是 `setForced…(initial)`，设备才回到无 override 的状态。tekit 的
-试改/确认/超时回滚流程见 [architecture](../architecture.md) 与 [contracts](../contracts.md#method-table)
-里的 `display.*` 方法。
+试改/确认/超时回滚流程见 [architecture](../architecture.md#display-density) 与
+[contracts](../contracts.md#method-table) 里的 `display.*` 方法。daemon 的 `display.*` 按 daemon
+target 选择 userId：target=main 用 target，其他 target 用主用户（0）；两个 display 都通过 primary
+session 的 `windowManager` binder 调用。真机主用户 display 的密度修改未验证（OEM 权限、SELinux、
+回滚、双 display close）。
 
 ## 7.6 反射约定
 

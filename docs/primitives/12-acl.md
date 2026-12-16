@@ -158,8 +158,10 @@ daemon 时运行的 `pidof`。`row.sh` 里的 `content` 和 `profile.sh` 里的 
   按主用户 always-on selection 建立主用户 TUN，生成 UUID token 并 offer fd 与 token，不拥有独立
   VPN 配置或开关，不运行完整本地 VPN/rewriter；core 对同 token 丢弃新 duplicate，对不同 token
   替换第二个 TUN。managed target 下 primary session 可以调用 `vpn.restore`，它作用于主用户；
-  `MainScopedMethods` 只剩 display、teardown 和 `update.install`
-  （[contracts](../contracts.md#session-authorization)）。typed `resolveCompanionOwner` 是
+  `MainScopedMethods` 只包含 `teardown` 和 `update.install`
+  （[contracts](../contracts.md#main-user-target-scope)）。display 四个方法不受 target 限制，由
+  primary session 调用：target=main 选 target display，其他 target 选主用户 display（userId 0）；
+  真机主用户 display 的密度修改未验证。typed `resolveCompanionOwner` 是
   primary-only 的 owner 查询，且需要 companion session：daemon 打开主用户（userId 0）App 的
   `BridgeProvider` 调 `resolveOwner`，由 uid 1000 在 Companion 主 App 进程里用主用户 Context 的
   `ConnectionOwners` 解析并返回 package；拒绝、无 companion 或无结果返回 null，不经过 generic

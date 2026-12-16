@@ -53,6 +53,35 @@ class MainScopedMethodsTest {
     }
 
     @Test
+    fun displayMethodsHaveNoMainTargetRule() {
+        val displayMethods = listOf(
+            Methods.DisplayBaseline.name,
+            Methods.DisplayTry.name,
+            Methods.DisplayConfirm.name,
+            Methods.DisplayCancel.name,
+        )
+        for (method in displayMethods) {
+            assertFalse(method, MainScopedMethods.requiresMainTarget(method))
+            for (target in listOf(Endpoints.USER_ID, 10, 11, Endpoints.MAX_USER_ID)) {
+                assertTrue("$method for target $target", MainScopedMethods.allows(method, target))
+            }
+        }
+    }
+
+    @Test
+    fun teardownAndUpdateInstallRefuseNonMainTargets() {
+        for (method in listOf(Methods.Teardown.name, Methods.UpdateInstall.name)) {
+            assertTrue(method, MainScopedMethods.requiresMainTarget(method))
+            assertNull(method, MainScopedMethods.refusal(method, Endpoints.USER_ID))
+            for (target in listOf(10, 11, Endpoints.MAX_USER_ID)) {
+                val refusal = MainScopedMethods.refusal(method, target)
+                assertEquals(method, ErrorCode.PERMISSION_DENIED, refusal?.code)
+                assertTrue("$method for target $target", refusal?.message.orEmpty().contains("target is $target"))
+            }
+        }
+    }
+
+    @Test
     fun refusalIsNullForTheMainTarget() {
         assertNull(MainScopedMethods.refusal(Methods.Teardown.name, Endpoints.USER_ID))
     }
@@ -84,10 +113,10 @@ class MainScopedMethodsTest {
             Methods.SystemReboot.name to false,
             Methods.SystemStop.name to false,
             Methods.SystemRestart.name to false,
-            Methods.DisplayBaseline.name to true,
-            Methods.DisplayTry.name to true,
-            Methods.DisplayConfirm.name to true,
-            Methods.DisplayCancel.name to true,
+            Methods.DisplayBaseline.name to false,
+            Methods.DisplayTry.name to false,
+            Methods.DisplayConfirm.name to false,
+            Methods.DisplayCancel.name to false,
             Methods.IflyLogin.name to false,
             Methods.MdmApps.name to false,
             Methods.MdmRowWrite.name to false,

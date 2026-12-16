@@ -24,7 +24,7 @@ import java.util.concurrent.TimeUnit
 internal class DisplayDensity(
     private val windowManager: () -> IWindowManager?,
     private val userId: Int,
-) : AutoCloseable {
+) : AutoCloseable, DisplayControl {
     private val lock = Any()
     private val scheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "tekit-daemon-display").apply { isDaemon = true }
@@ -38,7 +38,7 @@ internal class DisplayDensity(
     private var closed = false
 
     /** Prefers the panel's initial density, falling back to the current base density. */
-    fun baseline(): Int {
+    override fun baseline(): Int {
         synchronized(lock) {
             checkOpen()
             val initial = try {
@@ -58,7 +58,7 @@ internal class DisplayDensity(
      * Applies [density] and returns the density to restore. If a trial is already open, its
      * original restore value is kept and returned, so repeated attempts cannot stack.
      */
-    fun tryDensity(density: Int): Int {
+    override fun tryDensity(density: Int): Int {
         synchronized(lock) {
             checkOpen()
             requirePositiveDensity(density)
@@ -78,7 +78,7 @@ internal class DisplayDensity(
     }
 
     /** Keeps the current density and drops the rollback timer. Idempotent. */
-    fun confirm() {
+    override fun confirm() {
         synchronized(lock) {
             val open = trial ?: return
             open.timer?.cancel(false)
@@ -87,7 +87,7 @@ internal class DisplayDensity(
     }
 
     /** Restores the density from before the trial. Idempotent. */
-    fun cancel() {
+    override fun cancel() {
         synchronized(lock) {
             val open = trial ?: return
             open.timer?.cancel(false)
