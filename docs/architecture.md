@@ -68,13 +68,15 @@ A daemon's target user bounds the main-user operations it serves. The handlers f
 `system.policy`, `system.permissions`, `system.repair`, `vpn.restore`, `display.baseline`,
 `display.try`, `display.confirm`, `display.cancel`, `teardown` and `update.install` call
 [`DaemonRuntime.requireMainTarget`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt),
-which refuses a non-main target with `PERMISSION_DENIED` before the operation runs;
+which refuses a non-main target with `PERMISSION_DENIED` before the operation runs; the refusal
+names the operation and the daemon target;
 [`MainScopedMethods`](../daemon/src/main/kotlin/app/tekit/daemon/MainScopedMethods.kt) holds the
 list. `system.stop`, `system.restart`, `system.reboot`, `system.startActivity`, `profile.*`,
-`mdm.*`, `ifly.login`, tasks and usage keep their own target rules. `profile.installSelf` remains
-covered by the profile methods' own main-target requirement. No request-scoped main session or
-companion session carries the main scope to a daemon targeting another user; the instance's target
-alone decides.
+`mdm.*`, `ifly.login`, tasks and usage keep their own target rules. `profile.installSelf` is
+outside this rule and remains subject to the profile handlers' own main-target requirement. The
+check follows the daemon target, not the App runtime role. There is no request-scoped main scope,
+explicit main-scoped RPC or companion session that carries the main scope to a daemon targeting
+another user; the instance's target alone decides.
 
 The daemon has no boot service and no root; the App's activation, the daemon's own update/restart
 path and the `profile.activate` handoff are its only starts.
@@ -268,7 +270,8 @@ The roles gate startup, UI, activation and handshake side effects:
   only for `CONSOLE`.
 - [`StartupCoordinator`](../app/src/main/kotlin/app/tekit/StartupCoordinator.kt) arms no background
   track for `PRIMARY` or `UNSUPPORTED`, only the VPN watch for `COMPANION`, and both the VPN watch
-  and activation for `CONSOLE`.
+  and activation for `CONSOLE`. A `COMPANION` process calls neither `ActivationController.start`
+  nor `autoActivate`.
 - [`MainActivity`](../app/src/main/kotlin/app/tekit/MainActivity.kt) sends `CONSOLE` to
   `DockActivity`, `PRIMARY` to `SettingsActivity`, and finishes without opening a screen for
   `COMPANION` and `UNSUPPORTED`; [`DockActivity`](../app/src/main/kotlin/app/tekit/DockActivity.kt)
@@ -276,8 +279,9 @@ The roles gate startup, UI, activation and handshake side effects:
 - A non-Console `ProductRuntime` handshake reads `system.hello` and `system.status` and publishes
   the local connection and status. It sends no `system.policy`, reads no `system.permissions`, runs
   no `mdm.reconcile`, recovers no display trial, removes no engineering-mode task and never calls
-  `system.restart` for an older daemon. The Console keeps the full handshake described in
-  [Startup and activation](#startup-and-activation).
+  `system.restart` for an older daemon. The start-time display-trial recovery is Console-only as
+  well; another role leaves the persisted record for a later Console process. The Console keeps
+  the full handshake described in [Startup and activation](#startup-and-activation).
 - Only the Console starts daemon activation: `ActivationController.activate` and `autoActivate`, the
   accessibility service's automation and the `BootReceiver` automatic attempt are Console-only. The
   Primary keeps the Status page's manual command and engineering-mode button; that path copies the

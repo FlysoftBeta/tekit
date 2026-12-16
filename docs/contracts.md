@@ -319,18 +319,21 @@ when its target user is user 0. The handlers for `system.policy`, `system.permis
 `system.repair`, `vpn.restore`, `display.baseline`, `display.try`, `display.confirm`,
 `display.cancel`, `teardown` and `update.install` call
 [`DaemonRuntime.requireMainTarget`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt),
-which refuses a non-main target with `PERMISSION_DENIED`.
+which refuses a non-main target with `PERMISSION_DENIED`; the refusal message names the operation
+and the daemon target.
 [`MainScopedMethods`](../daemon/src/main/kotlin/app/tekit/daemon/MainScopedMethods.kt) holds the
-method list and the refusal. The target check runs before the operation reads its ensure engine,
-attachment or plan. A non-main daemon has no ensure engine; its ensure handlers still answer
-`PERMISSION_DENIED` because the target check precedes the engine lookup. `BootCoordinator` measures
-the display baseline only for a main-target daemon.
+method list and builds the refusal. The target check runs before the operation reads its ensure
+engine, attachment or plan. A non-main daemon has no ensure engine; its ensure handlers still
+answer `PERMISSION_DENIED` because the target check precedes the engine lookup. `BootCoordinator`
+measures the display baseline only for a main-target daemon.
 
 `system.stop`, `system.restart`, `system.reboot`, `system.startActivity`, `profile.*`, `mdm.*`,
 `ifly.login`, tasks and usage are outside the rule and keep their own target semantics.
-`profile.installSelf` remains subject to the profile methods' separate main-target requirement,
-which returns `BAD_REQUEST` on a non-main target. No request-scoped main session or companion
-session carries the main target to a daemon targeting another user; the daemon target alone decides.
+`profile.installSelf` is outside this rule and remains subject to the profile methods' separate
+main-target requirement, which returns `BAD_REQUEST` on a non-main target. The check follows the
+daemon target, not the App runtime role. No request-scoped main session, companion session or
+explicit main-scoped RPC carries the main target to a daemon targeting another user; the daemon
+target alone decides.
 
 The catalogue and the package are separate interfaces: `mdm.rowWrite` and `mdm.rowDelete` change only
 `APP_INFO`, `mdm.apps` reads it with the main user's installed versions, `mdm.install` installs only
@@ -600,11 +603,12 @@ The default record:
 - `update.phase` is the `UpdatePhase` enum name (`IDLE`, `INSTALLING`, `INSTALLED`, `COMPLETE`,
   `FAILED`). It is the crash-recovery record for self update.
 - `display` is the App-persisted density record. The App writes the trial before calling
-  `display.try` and clears it on confirm/cancel. On start or attach it settles a surviving trial
-  through the daemon: `display.cancel`, then, when a recorded base exists and the device still
-  reports the trial density or reports no density, `display.try` with the recorded base and
-  `display.confirm`. The daemon owns the ten-second timer and the exit-hook rollback; the persisted
-  record is the recovery evidence when the daemon was killed.
+  `display.try` and clears it on confirm/cancel. On the Console, start or attach settles a
+  surviving trial through the daemon: `display.cancel`, then, when a recorded base exists and the
+  device still reports the trial density or reports no density, `display.try` with the recorded
+  base and `display.confirm`. A non-Console role leaves the record for a later Console process.
+  The daemon owns the ten-second timer and the exit-hook rollback; the persisted record is the
+  recovery evidence when the daemon was killed.
 - `appListBlocklist` is written by `ProductRuntime.updateAppListBlocklist`; the review starts every
   change of a blocklisted package unselected and moves it to the end. It does not enter
   `keepPackages` and does not change the catalogue directly.
@@ -664,4 +668,5 @@ compiled into the APK the daemon was started from, not the attached App's versio
 A release bumps the two App fields and the two daemon fields together.
 [`DaemonVersionCheck`](../app/src/main/kotlin/app/tekit/DaemonVersionCheck.kt) compares
 `HelloResult.daemonVersionCode` with the App's code: for the Console, older permits one
-`system.restart`, newer is reported and never restarted, equal runs the handshake steps.
+`system.restart`, newer is reported and never restarted, equal runs the handshake steps. A
+non-Console process never restarts an older daemon.
