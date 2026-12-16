@@ -34,6 +34,9 @@ public interface IActivityManager extends IInterface {
 
     boolean removeTask(int taskId) throws RemoteException;
 
+    /** Android 9 AIDL: boolean startUserInBackground(int userid). */
+    boolean startUserInBackground(int userId) throws RemoteException;
+
     abstract class Stub extends Binder implements IActivityManager {
         public Stub() {
             throw new RuntimeException("Stub!");

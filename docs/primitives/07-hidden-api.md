@@ -18,13 +18,13 @@
 | --- | --- |
 | `android.os.ServiceManager` | `getService(String)` |
 | `android.os.SystemProperties` | `get(String)`、`get(String,String)`、`set(String,String)` |
-| `android.app.IActivityManager` | `getContentProviderExternal(name,userId,token)` 与带 `tag` 的 4 参版、`removeContentProviderExternal(name,token)`、`removeContentProviderExternalAsUser(name,token,userId)`、`getRunningAppProcesses`、`killApplicationProcess(processName,uid)`、`killUid(appId,userId,reason)`、`getRecentTasks(maxNum,flags,userId)`、`startActivityFromRecents(taskId,options)`、`removeTask(taskId)` + `Stub` |
+| `android.app.IActivityManager` | `getContentProviderExternal(name,userId,token)` 与带 `tag` 的 4 参版、`removeContentProviderExternal(name,token)`、`removeContentProviderExternalAsUser(name,token,userId)`、`getRunningAppProcesses`、`killApplicationProcess(processName,uid)`、`killUid(appId,userId,reason)`、`getRecentTasks(maxNum,flags,userId)`、`startActivityFromRecents(taskId,options)`、`removeTask(taskId)`、`startUserInBackground(userId)` + `Stub` |
 | `android.app.IActivityTaskManager` | `getRecentTasks`、`startActivityFromRecents`、`removeTask`（与上同参数）+ `Stub` |
 | `android.app.ContentProviderHolder` | `info`、`provider` 字段 |
 | `android.content.IContentProvider` | `call` 三个重载：`(callingPackage, method, arg, extras)`、`(callingPackage, authority, method, arg, extras)`、`(AttributionSource, authority, method, arg, extras)` |
 | `android.content.IIntentSender` | `send(code, intent, resolvedType, whitelistToken, finishedReceiver, requiredPermission, options)` + `Stub` |
 | `android.content.IIntentReceiver` | 仅作参数类型，空接口 |
-| `android.content.pm.IPackageManager` | `getPackageUid` / `getPackageInfo`（int 与 long flags 两版）、`deletePackageVersioned(versionedPackage, observer, userId, flags)`、`setApplicationEnabledSetting`（5 参，末位 `callingPackage`）、`getApplicationEnabledSetting`、`setComponentEnabledSetting`（4 参与 5 参）、`getComponentEnabledSetting`、`getPackageInstaller` + `Stub` |
+| `android.content.pm.IPackageManager` | `getPackageUid` / `getPackageInfo`（int 与 long flags 两版）、`getInstalledPackages(flags, userId)`、`hasSystemFeature(name, version)`、`deletePackageVersioned(versionedPackage, observer, userId, flags)`、`setApplicationEnabledSetting`（5 参，末位 `callingPackage`）、`getApplicationEnabledSetting`、`setComponentEnabledSetting`（4 参与 5 参）、`getComponentEnabledSetting`、`getPackageInstaller` + `Stub` |
 | `android.content.pm.IPackageInstaller` | `createSession(params, installerPackageName, userId)`、`openSession(sessionId)` + `Stub` |
 | `android.content.pm.IPackageInstallerSession` | 只要类型（包进公开 `PackageInstaller.Session`） |
 | `android.content.pm.IPackageDeleteObserver2` | `onUserActionRequired`、`onPackageDeleted` + `Stub` |
@@ -38,7 +38,8 @@
 回调（`IIntentSender.Stub`、`IPackageDeleteObserver2.Stub`）继承的也是运行时的真 Stub。
 
 桩里没有的隐藏方法直接反射：`getTaskSnapshot(int, boolean)`、`AppOpsManager.setMode`、
-`UiAutomation.connect/getServiceInfo/setServiceInfo/injectInputEvent` 等。
+`UiAutomation.connect/getServiceInfo/setServiceInfo/injectInputEvent`、`DevicePolicyManager.getProfileOwnerAsUser(int)`、
+`UserManager` 的 profile 方法（[7.7](#77-用户与-managed-profile)）等。
 
 ## 7.2 拿服务
 
@@ -58,8 +59,9 @@ val windowManager = IWindowManager.Stub.asInterface(reply.getBinder("windowManag
 
 `ServiceManager.getService` 受调用进程 SELinux 域的 `service_manager find` 约束：`tekit-daemon` 的
 vendor 域找不到 `package`、`window`、`activity_task`、`usagestats`，这些 binder 只能用 App 经
-bridge 交来的（[10](10-bridge.md)）；`activity` 与 settings provider 可以自己取。`tekit-adb`
-（uid 2000）可以直接取 `package` 和 `activity`。
+bridge 交来的（[10](10-bridge.md)）；`device_policy` 也不在 daemon 域的 find 名单里，profile
+owner 查询走 App 的 DPM fallback（[7.7](#77-用户与-managed-profile)）；`activity`、settings provider
+与 system Context 的 `UserManager` 可以自己用。`tekit-adb`（uid 2000）可以直接取 `package` 和 `activity`。
 
 ## 7.3 按 SDK 选签名
 
@@ -172,3 +174,54 @@ daemon 与 adb 的反射边界按以下约定：
   不符时表现为后者，它是 `Error` 不是 `Exception`。
 - 反射结果强转前判 null，`as? Type ?: throw`。
 - 每个边界只转换一次错误；反射层抛出的 `RpcException` 原样上抛，不另包一层。
+
+## 7.7 用户与 managed profile
+
+profile 管理用 system Context 的 `UserManager`；c6 的 `sprd_engineermode_app` 有 `user_service`
+的 find。Android 9 的 profile 方法不在公开 SDK，按运行时签名反射：
+
+```kotlin
+// Android 9 的隐藏方法
+val getProfiles = manager.javaClass.getMethod(
+    "getProfiles", Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
+)
+val profiles = getProfiles.invoke(manager, parentUserId, false) // false: 含禁用 profile
+
+val create = manager.javaClass.getMethod(
+    "createProfileForUserEvenWhenDisallowed",
+    String::class.java,
+    Int::class.javaPrimitiveType,
+    Int::class.javaPrimitiveType,
+    Array<String>::class.java,
+)
+val created = create.invoke(manager, name, 0x20, parentUserId, disallowedPackages) // UserInfo?，null 无原因
+
+val canAdd = manager.javaClass.getMethod(
+    "canAddMoreManagedProfiles",
+    Int::class.javaPrimitiveType,
+    Boolean::class.javaPrimitiveType,
+).invoke(manager, parentUserId, false) as Boolean
+```
+
+- 有的构建只有一参 `getProfiles(int)`；它同样返回启用和禁用的 profile。
+- `createProfileForUserEvenWhenDisallowed(name, flags, parentUserId, disallowedPackages)` 返回
+  `UserInfo` 或 null（没有失败原因）；`FLAG_MANAGED_PROFILE = 0x20`。它不设 profile owner，也不启动
+  新 profile。
+- `UserInfo` 是隐藏类，按公开字段 `id`、`flags` 反射读取。`flags` 里：`FLAG_INITIALIZED = 0x10`、
+  `FLAG_MANAGED_PROFILE = 0x20`、`FLAG_DISABLED = 0x40`、`FLAG_QUIET_MODE = 0x80`；`enabled` 是
+  `FLAG_DISABLED` 为 0。
+- 启动用户走隐藏的 `IActivityManager.startUserInBackground(int)`，返回 boolean；managed profile
+  只在后台启动，不切到前台。`isUserRunning(UserHandle)`、`isUserUnlocked(UserHandle)` 是公开方法，但
+  `UserHandle.of(int)` 是隐藏的，用 `UserHandle.getUserHandleForUid(userId * 100000)` 取句柄。
+- 包的枚举和 `FEATURE_MANAGED_USERS` 查询走 App 经 bridge 交来的 `IPackageManager`：Android 9 的
+  `getInstalledPackages(int flags, int userId)` 返回 `ParceledListSlice`，flag 可用
+  `MATCH_ANY_USER = 0x00400000`、`MATCH_UNINSTALLED_PACKAGES = 0x00002000`；`hasSystemFeature(name, version)`
+  的 version 传 0（`FEATURE_MANAGED_USERS` 也走这个方法）。系统包按 `ApplicationInfo.FLAG_SYSTEM`
+  判断，带 `FLAG_UPDATED_SYSTEM_APP` 的包同时带 `FLAG_SYSTEM`；保留集和过滤规则见
+  [architecture](../architecture.md#managed-profile)。
+- profile owner 用隐藏的 `DevicePolicyManager.getProfileOwnerAsUser(int)` 查询；它在没有 owner 和
+  DPM 的服务 binder 不可用时都返回 null，所以查询前先检查 `ServiceManager.getService("device_policy")`。
+  参考策略 c6 里 `sprd_engineermode_app` 没有 `device_policy_service` 的 `service_manager find`，
+  daemon 的本地 DPM 查询不能依赖这条授权；AOSP 把 `device_policy_service` 归入 `app_api_service`，
+  `untrusted_app_all` 有 `app_api_service` 的 find，App 的 DPM fallback 仍依赖其隐藏 API 反射可用。
+  任一层失败都得到 owner 未知，不能当成无 owner。

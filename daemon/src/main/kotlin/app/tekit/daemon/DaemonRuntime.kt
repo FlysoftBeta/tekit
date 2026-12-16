@@ -14,6 +14,7 @@ import app.tekit.daemon.mdm.HelperPolicyStore
 import app.tekit.daemon.mdm.MdmAppHandlers
 import app.tekit.daemon.mdm.MdmCatalog
 import app.tekit.daemon.mdm.MdmHandlers
+import app.tekit.daemon.profile.ProfileHandlers
 import app.tekit.daemon.system.AppOps
 import app.tekit.daemon.system.DisplayDensity
 import app.tekit.daemon.system.IflyLogin
@@ -213,6 +214,7 @@ internal class DaemonRuntime {
         TeardownHandlers(this).register(handlers)
         DisplayHandlers(this).register(handlers)
         TaskHandlers(this).register(handlers)
+        ProfileHandlers(this).register(handlers)
         bootCoordinator = BootCoordinator(this)
         bridge = AppBridge(
             providers,

@@ -1,5 +1,7 @@
 package app.tekit
 
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
@@ -20,10 +22,12 @@ import java.security.SecureRandom
 /**
  * The App's exported bridge: tekit-daemon attaches here and receives everything it needs to operate.
  *
- * Only UID 1000 may call `attach`. The reply carries the package service binders and the current
- * App APK metadata; the daemon validates every key, so the key set is exactly the frozen bridge
- * contract and nothing else. Package facts are read through the public [PackageManager]; the two
- * hidden package binders are reached by reflection only.
+ * Only UID 1000 may call the bridge methods: `attach` carries the package service binders and the
+ * current App APK metadata, and `profileOwner` answers the owner of one profile user through the
+ * App's own DevicePolicyManager. The daemon validates every key, so the key set is exactly the
+ * frozen bridge contract and nothing else. Package facts are read through the public
+ * [PackageManager]; the two hidden package binders and the hidden
+ * `DevicePolicyManager.getProfileOwnerAsUser(int)` are reached by reflection only.
  */
 class BridgeProvider : ContentProvider() {
     /** One APK digest per process: the APK is over 100 MB with GeckoView, so hashing per attach stalls. */
@@ -48,13 +52,18 @@ class BridgeProvider : ContentProvider() {
     }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
-        if (method != Endpoints.BRIDGE_METHOD_ATTACH) {
-            throw UnsupportedOperationException("unsupported bridge method: $method")
-        }
         val callerUid = Binder.getCallingUid()
         if (callerUid != Endpoints.SYSTEM_UID) {
-            throw SecurityException("the bridge attach requires UID ${Endpoints.SYSTEM_UID}")
+            throw SecurityException("the bridge method $method requires UID ${Endpoints.SYSTEM_UID}")
         }
+        return when (method) {
+            Endpoints.BRIDGE_METHOD_ATTACH -> attach(extras)
+            Endpoints.BRIDGE_METHOD_PROFILE_OWNER -> profileOwner(extras)
+            else -> throw UnsupportedOperationException("unsupported bridge method: $method")
+        }
+    }
+
+    private fun attach(extras: Bundle?): Bundle {
         val data = extras ?: throw SecurityException("the bridge attach has no extras")
         val binder = data.getBinder(Endpoints.BRIDGE_EXTRA_DAEMON)
             ?: throw SecurityException("the bridge attach has no daemon binder")
@@ -69,8 +78,8 @@ class BridgeProvider : ContentProvider() {
             throw IllegalStateException("the daemon pid $pid is invalid")
         }
         val uid = requiredInt(data, Endpoints.BRIDGE_EXTRA_UID)
-        if (uid != callerUid) {
-            throw SecurityException("the daemon uid $uid does not match the caller $callerUid")
+        if (uid != Binder.getCallingUid()) {
+            throw SecurityException("the daemon uid $uid does not match the caller ${Binder.getCallingUid()}")
         }
         val daemon = IDaemonService.Stub.asInterface(binder)
             ?: throw SecurityException("the bridge attach has no daemon service")
@@ -79,6 +88,49 @@ class BridgeProvider : ContentProvider() {
             DaemonRegistry.attach(daemon)
             reply
         }
+    }
+
+    /**
+     * Answers one profile owner query for the daemon. The daemon's vendor domain may not be
+     * allowed to look up `device_policy`, so it asks the App, which uses its own
+     * `DevicePolicyManager`.
+     *
+     * The hidden `getProfileOwnerAsUser(int)` returns null both for "no owner" and for a DPM whose
+     * service binder is missing, so the service is checked first: a missing service, a failed
+     * reflection or a refused call answers `ownerKnown=false`, never "no owner". A successful
+     * query answers `ownerKnown=true` and omits the owner key when the profile has no owner.
+     */
+    private fun profileOwner(extras: Bundle?): Bundle {
+        val data = extras ?: throw SecurityException("the profile owner query has no extras")
+        val userId = requiredInt(data, Endpoints.BRIDGE_EXTRA_PROFILE_USER_ID)
+        return try {
+            val service = Class.forName("android.os.ServiceManager")
+                .getMethod("getService", String::class.java)
+                .invoke(null, DEVICE_POLICY_SERVICE) as? IBinder
+            val appContext = context
+            val manager = appContext?.getSystemService(DevicePolicyManager::class.java)
+            if (service == null || manager == null) {
+                ownerUnknown()
+            } else {
+                val owner = manager.javaClass
+                    .getMethod("getProfileOwnerAsUser", Int::class.javaPrimitiveType)
+                    .invoke(manager, userId) as? ComponentName
+                Bundle().apply {
+                    putBoolean(Endpoints.BRIDGE_REPLY_PROFILE_OWNER_KNOWN, true)
+                    owner?.let { putString(Endpoints.BRIDGE_REPLY_PROFILE_OWNER, it.flattenToString()) }
+                }
+            }
+        } catch (failure: ReflectiveOperationException) {
+            ownerUnknown()
+        } catch (failure: RuntimeException) {
+            ownerUnknown()
+        } catch (failure: LinkageError) {
+            ownerUnknown()
+        }
+    }
+
+    private fun ownerUnknown(): Bundle = Bundle().apply {
+        putBoolean(Endpoints.BRIDGE_REPLY_PROFILE_OWNER_KNOWN, false)
     }
 
     override fun query(
@@ -260,6 +312,7 @@ class BridgeProvider : ContentProvider() {
         const val WINDOW_SERVICE = "window"
         const val ACTIVITY_TASK_SERVICE = "activity_task"
         const val USAGE_STATS_SERVICE = "usagestats"
+        const val DEVICE_POLICY_SERVICE = "device_policy"
         val SESSION_ID: Long = SecureRandom().nextLong() and Long.MAX_VALUE
 
         fun md5Hex(file: File): String {

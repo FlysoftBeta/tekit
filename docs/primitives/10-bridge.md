@@ -9,7 +9,9 @@
 3. daemon `call("attach")`，把**自己的 binder** 和身份信息放进 `extras`；
 4. App 校验 `Binder.getCallingUid() == 1000` 后收下，在 reply 里回传 daemon 自己查不到的系统服务
    binder、App 元数据和 App 自己的用户；
-5. 之后 App 直接调 daemon 的 AIDL。
+5. 需要 profile owner 时，daemon 在同一个 provider 上调 `profileOwner`，同样只允许 uid 1000；
+   reply 用 `ownerKnown` / `owner` 区分查询失败、无 owner、有 owner；
+6. 之后 App 直接调 daemon 的 AIDL。
 
 extras / reply 的 key、类型与必填性见 [contracts](../contracts.md#bridge-attach)；AIDL 方法顺序与
 fd 规则见 [contracts](../contracts.md#aidl)。attach 循环与会话发布属于
@@ -29,16 +31,21 @@ class BridgeProvider : ContentProvider() {
     override fun onCreate() = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
-        if (method != Endpoints.BRIDGE_METHOD_ATTACH) throw UnsupportedOperationException(method)
         val callerUid = Binder.getCallingUid()
-        if (callerUid != Endpoints.SYSTEM_UID) throw SecurityException("attach requires uid 1000")
-        val data = extras ?: throw SecurityException("no extras")
-        val binder = data.getBinder(Endpoints.BRIDGE_EXTRA_DAEMON) ?: throw SecurityException("no binder")
-        // protocolVersion 必须相等、pid > 0、uid == callerUid（见 contracts）
-        val daemon = IDaemonService.Stub.asInterface(binder)
-        val reply = buildReply()      // 系统服务 binder + App 元数据 + App 的 userId
-        DaemonRegistry.attach(daemon) // linkToDeath；新会话成为当前会话，旧 attachment 留作 handoff 回退
-        return reply
+        if (callerUid != Endpoints.SYSTEM_UID) throw SecurityException("bridge requires uid 1000")
+        return when (method) {
+            Endpoints.BRIDGE_METHOD_ATTACH -> {
+                val data = extras ?: throw SecurityException("no extras")
+                val binder = data.getBinder(Endpoints.BRIDGE_EXTRA_DAEMON) ?: throw SecurityException("no binder")
+                // protocolVersion 必须相等、pid > 0、uid == callerUid（见 contracts）
+                val daemon = IDaemonService.Stub.asInterface(binder)
+                val reply = buildReply()      // 系统服务 binder + App 元数据 + App 的 userId
+                DaemonRegistry.attach(daemon) // linkToDeath；新会话成为当前会话，旧 attachment 留作 handoff 回退
+                reply
+            }
+            Endpoints.BRIDGE_METHOD_PROFILE_OWNER -> profileOwner(extras)
+            else -> throw UnsupportedOperationException(method)
+        }
     }
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
@@ -48,8 +55,12 @@ class BridgeProvider : ContentProvider() {
 }
 ```
 
-- 导出但不声明权限，靠 `getCallingUid()` 挡：只有 system uid 能 attach。
+- 导出但不声明权限，靠 `getCallingUid()` 挡：只有 system uid 能调 `attach` 和 `profileOwner`。
 - int extra 用 `containsKey` 判存在；`getInt` 对缺失的 key 返回 0，不能当作“没传”。
+- `profileOwner` 的 extra 是 `userId`（要查 owner 的 profile 用户）；App 先检查 `device_policy`
+  binder，再用自己的 `DevicePolicyManager` 反射 `getProfileOwnerAsUser(int)`。reply 的
+  `ownerKnown` 为 false 表示查询失败，此时不能当作无 owner；成功且无 owner 是 `ownerKnown=true`
+  且不带 `owner` 键。`owner` 是 `ComponentName.flattenToString()`。
 - reply 的系统服务 binder 由 App 进程取：`IPackageManager` 用 `ActivityThread.getPackageManager()`
   反射，`IPackageInstaller` 用它的 `getPackageInstaller()`，两者取 `asBinder()`；`window`、
   `usagestats`、`activity_task`（Android 10+）用 `ServiceManager.getService` 反射，结果本身就是
@@ -105,7 +116,9 @@ fun attach(userId: Int): Attachment {
 - `IContentProvider.call` 的重载随版本变化（[01](01-provider.md)、[07](07-hidden-api.md)）；
   provider 里抛出的 `SecurityException` / `IllegalStateException` 会原样跨进程回到 daemon。
 - daemon 的 vendor 域 `service_manager find` 不到 `package`、`window`、`activity_task`、`usagestats`，
-  这些服务只能用 reply 里的 binder；`activity` 和 settings provider 可以自己取。
+  这些服务只能用 reply 里的 binder；`device_policy` 也不在 daemon 域 find 名单里，profile owner
+  由 App 的 DPM 查询（见 [contracts](../contracts.md#bridge-profile-owner-query)）；`activity`、
+  settings provider 与 system Context 的 `UserManager` 可以自己用。
 - provider 的 attach 校验只证明调用方是 uid 1000；daemon 方法另外按 reply 里的 `appUid` 校验每次
   调用者。
 

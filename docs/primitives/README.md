@@ -36,14 +36,14 @@ uid 1000 执行 `/system/bin/sh /sdcard/tekit/row.sh`，脚本写 `row.started`�
 | --- | --- |
 | [01-provider.md](01-provider.md) | 通过 `getContentProviderExternal` 打开并调用外部 ContentProvider（9/10/12+ 的各签名、settings、`openAssetFile`、错误映射） |
 | [02-mdmservice.md](02-mdmservice.md) | 主用户的 `com.iflytek.mdmservice`：`APP_INFO` 列与 CRUD、`HELPER_POLICY` 行、应用列表写入规则 |
-| [03-install.md](03-install.md) | 包安装：元数据、白名单、PackageInstaller session（主用户安装与目标用户自更新）、回执与校验、卸载、uid/session 归属 |
+| [03-install.md](03-install.md) | 包安装：元数据、白名单、PackageInstaller session（主用户安装、目标用户自更新与 managed profile 自安装）、回执与校验、卸载、uid/session 归属 |
 | [04-api-server.md](04-api-server.md) | OEM MDM API：auth 头与表单签名、登录态、应用列表接口、有界解码 |
 | [05-state.md](05-state.md) | 设备状态：settings、AppOps、组件开关、列表格式与异步生效 |
 | [06-engineer-mode.md](06-engineer-mode.md) | SPRD 工程模式：页面是 argv runner、遮罩、`EngineerModeAutomator`、UiAutomation、完成信号 |
-| [07-hidden-api.md](07-hidden-api.md) | hidden API 桩与反射；显示密度 |
+| [07-hidden-api.md](07-hidden-api.md) | hidden API 桩与反射；用户/managed profile；显示密度 |
 | [08-rules.md](08-rules.md) | Rewriter 路由：本地策略覆盖、固定响应、隐藏应用改写 |
 | [09-system-context.md](09-system-context.md) | 无 ProcessRecord 的 system Context：创建、`am start`、能力与限制 |
-| [10-bridge.md](10-bridge.md) | Binder 桥：App 导出 provider，`tekit-daemon` 反向 attach，AIDL 形状与 fd 规则 |
+| [10-bridge.md](10-bridge.md) | Binder 桥：App 导出 provider，`tekit-daemon` 反向 attach 与 profile owner 查询，AIDL 形状与 fd 规则 |
 | [11-rewriter.md](11-rewriter.md) | Rewriter 与证书：CONNECT/透明、SNI 选证书、ALPN、上游、OkHttp fork、连接来源 |
 | [12-acl.md](12-acl.md) | `sprd_engineermode_app` 的 SELinux 边界、bootstrap/激活链路、CLI 与跨域通信 |
 

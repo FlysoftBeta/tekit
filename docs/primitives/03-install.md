@@ -6,10 +6,12 @@
 1. 目标包在 `Settings.Global` 的 `install_whitelist` 里（分号包起来：`;a;b;`）；
 2. session 的 installer 是它信任的 `com.android.packageinstaller`。
 
-tekit 的两个安装者：`tekit-adb`（uid 2000）在 bootstrap 中用自己创建的 session 安装主用户的
+tekit 的两个安装进程：`tekit-adb`（uid 2000）在 bootstrap 中用自己创建的 session 安装主用户的
 `app.tekit`；`tekit-daemon`（uid 1000）用 App 通过 bridge 交来的 `IPackageInstaller` 安装主用户的
-纳管应用，并用 daemon 目标用户的 installer 安装自身更新。App 把 APK 字节经可靠管道
-（`ParcelFileDescriptor.createReliablePipe`）的读端传过来，daemon 不落 APK 文件。安装与更新的完整流程、状态归属见
+纳管应用，并用 daemon 目标用户的 installer 安装自身更新。纳管安装和自更新中，App 把 APK 字节经
+可靠管道（`ParcelFileDescriptor.createReliablePipe`）的读端传过来，daemon 不落 APK 文件。
+`profile.installSelf` 也由 daemon 执行：它为 managed profile 用户用 App 交来的 `IPackageInstaller`
+创建 session，APK 直接取自 App session 的 `sourceDir` 只读描述符，不经过管道。安装与更新的完整流程、状态归属见
 [architecture.md](../architecture.md#install-uninstall-self-update-teardown) 与
 [bootstrap.md](../bootstrap.md)。
 
@@ -79,7 +81,8 @@ info.applicationInfo?.apply {          // 读名字/图标前必须先设源目�
 主用户的 MDM 在 `PACKAGE_ADDED` 时会按目录校验：没有对应行、或行里的 `versionCode` 与已装版本
 不符，包会被静默卸载。所以行里的 `versionCode` / `versionName` / `md5` / `appSignature` 必须是这次要装的那个
 APK 的（怎么从 APK 读，见 3.1）。安装顺序（先写行、再装包、版本不同再校正行）见
-[architecture.md](../architecture.md#managed-package-install)。
+[architecture.md](../architecture.md#managed-package-install)。`profile.installSelf` 安装
+`app.tekit` 自身，不写 `APP_INFO` 行，也不发 mdmservice refresh；它只写全局 `install_whitelist`。
 
 ## 3.4 安装白名单
 
@@ -126,7 +129,7 @@ fun removeInstallWhitelisted(pkgs: Collection<String>) = synchronized(lock) {
 const val INSTALL_REPLACE_EXISTING = 0x00000002   // PackageManager 隐藏常量
 const val INSTALL_ALLOW_DOWNGRADE = 0x00000080
 
-// Installer 的构造参数含 userId：主用户 0 或 daemon 目标用户；createSession 使用它
+// Installer 的构造参数含 userId：主用户 0、daemon 目标用户或 profile.installSelf 的 profile 用户；createSession 使用它
 fun installFromFds(
     fds: List<ParcelFileDescriptor>,
     expected: List<ExpectedFile>,           // 每个描述符的 size / md5，顺序与 fds 相同
@@ -320,6 +323,8 @@ new PackageInstallerSession(..., installerPackageName, callingUid, ...);
   因此 `createSession` 的 `INSTALL_PACKAGES` 检查直接通过、`mAppOps.checkPackage` 被跳过（installer 可以写
   `com.android.packageinstaller`），后续 `isInstallerSystem` 也免掉权限确认；`DELETE_PACKAGES`、
   `WRITE_SECURE_SETTINGS` 这类走 `Context` 的检查同理。
+- `profile.installSelf` 的 session 同样由 daemon 创建，`userId` 是请求里的 profile 用户；
+  `install_whitelist` 和 installer 名称不变，版本回读用该用户的 PackageManager。
 
 例外：设备改掉 system-uid 特判或进程被降权时，会退回 `checkPackage(1000, installer)` 而失败；以
 `logcat` / `dmesg` 为准。

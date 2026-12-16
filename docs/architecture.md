@@ -9,8 +9,8 @@ release and upload steps are in [release.md](release.md).
 
 [`primitives/`](primitives/README.md) is the OEM/Android capability reference the daemon, bootstrap
 and rewriter are built on: external providers, mdmservice, install sessions, the OEM API signature,
-device-state keys, the vendor engineering mode, hidden-API stubs, rewriter routes and certificates,
-the system Context, the bridge, and the SELinux boundary. It documents the platform primitives, not
+device-state keys, the vendor engineering mode, hidden-API stubs, managed-profile user APIs,
+rewriter routes and certificates, the system Context, the bridge, and the SELinux boundary. It documents the platform primitives, not
 this project's own decisions; process roles, wire contracts and state ownership stay in this
 document and [contracts.md](contracts.md).
 
@@ -19,7 +19,7 @@ document and [contracts.md](contracts.md).
 | Role | Process / entry | UID | Started by | Owns |
 | --- | --- | --- | --- | --- |
 | App | `app.tekit`, `TekitApplication` / `MainActivity` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | launcher, assistant, bootstrap `am start`, boot receiver, accessibility bind | `app-state.json`, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
-| `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon] [userId]` | 1000 | App's activation, or its own update/restart path | one target user's App session; system services, OEM providers, installs, policy, display, recents/usage, log pipes, teardown |
+| `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon] [userId]` | 1000 | App's activation, or its own update/restart path | one target user's App session; system services, OEM providers, installs, profile lifecycle, policy, display, recents/usage, log pipes, teardown |
 | `tekit-adb` | `app_process` with `--nice-name=tekit-adb`, `app.tekit.adb.BootstrapMain` | 2000 | `boot/installer` over adb | self `APP_INFO` row via the engineering-mode shell, App install, shell-side settings, installer appConfig extra |
 
 Host-side boot and release tooling (`boot/installer`, `boot/rewriter`,
@@ -83,7 +83,7 @@ rewriter -> okhttp (api), protocol
 | [`hidden-api`](../hidden-api/build.gradle.kts) | `android.*` | Compile-only stubs of `ServiceManager`, `IActivityManager`, `IActivityTaskManager`, `IContentProvider`, package installer/manager interfaces, `IWindowManager`, `UiAutomation`, `SystemProperties` |
 | [`bridge`](../bridge/build.gradle.kts) | `app.tekit.bridge` | The two AIDL interfaces |
 | [`activation`](../activation/build.gradle.kts) | `app.tekit.activation` | Pure-Kotlin UI tree model, `EngineerModeAutomator` and the accessibility/`UiAutomation` adapters |
-| [`daemon`](../daemon/build.gradle.kts) | `app.tekit.daemon` | Runtime, lifecycle, bridge, system primitives, MDM catalogue, Ensure, install, update, teardown, log pipes |
+| [`daemon`](../daemon/build.gradle.kts) | `app.tekit.daemon` | Runtime, lifecycle, bridge, system primitives, MDM catalogue, Ensure, install, update, profile, teardown, log pipes |
 | [`adb`](../adb/build.gradle.kts) | `app.tekit.adb` | `BootstrapMain`, APK metadata, self-row command, shell-owned installer/settings/AppOps, `am` runner |
 | [`app`](../app/build.gradle.kts) | `app.tekit` | Compose UI, product runtime, state, daemon client, activation controller, bridge provider, dock, logs |
 | [`vpn`](../vpn/build.gradle.kts) | `app.tekit.vpn` | `VpnService`, TUN, controller state, mihomo profile/config store, connection owners, local-admin window |
@@ -96,11 +96,14 @@ rewriter -> okhttp (api), protocol
 
 The daemon reaches the App; the App never binds it. The App exports a ContentProvider with
 authority `app.tekit.bridge` ([`BridgeProvider`](../app/src/main/kotlin/app/tekit/BridgeProvider.kt)).
-Only uid 1000 may call its `attach` method. The daemon opens the provider in its target user through
-`IActivityManager.getContentProviderExternal`, sends its `IDaemonService` binder, pid, uid and
-protocol version, and receives the package binders, the `window`, `activity_task` (Android 10+) and
-`usagestats` binders, the App APK metadata, and the App's own user. A reply for another user is
-rejected; a reply without the user key is accepted only when the target is user 0. The App keeps the
+Only uid 1000 may call its `attach` and `profileOwner` methods. The daemon opens the provider in its
+target user through `IActivityManager.getContentProviderExternal`, sends its `IDaemonService` binder,
+pid, uid and protocol version, and receives the package binders, the `window`, `activity_task`
+(Android 10+) and `usagestats` binders, the App APK metadata, and the App's own user. A reply for
+another user is rejected; a reply without the user key is accepted only when the target is user 0.
+The `profileOwner` query asks the App for one profile user's owner; it is used when the daemon's own
+`DevicePolicyManager` cannot answer, and its reply distinguishes a known owner (present or absent)
+from a failed query. The App keeps the
 daemon binder in
 [`DaemonRegistry`](../app/src/main/kotlin/app/tekit/DaemonRegistry.kt), links death on both sides,
 and falls back to a superseded attachment while a handoff is in progress. The daemon publishes the
@@ -200,7 +203,97 @@ its user and the five service binders from the bridge reply, the `selfRegistered
 `cgroupDetached` flags, the measured `displayBaseline` (`Int?`), the `lastError` and the restart
 schedule in [`DaemonRuntime`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt); the last
 `DevicePolicy` in `EnsureEngine`; the display trial timer in `DisplayDensity`; and open log streams.
-A daemon restart loses all of it; the App re-attaches, pushes policy and reconciles.
+A daemon restart loses all of it; the App re-attaches, pushes policy and reconciles. Managed-profile
+facts are system state: every profile call reads them from the system user, device-policy and
+package services; the daemon keeps no profile record.
+
+## Managed profile
+
+The daemon serves the main user's managed profile through `profile.status`, `profile.ensure` and
+`profile.installSelf` ([`ProfileHandlers`](../daemon/src/main/kotlin/app/tekit/daemon/profile/ProfileHandlers.kt)).
+Only an instance whose target is the main user serves them; any other target is `BAD_REQUEST`. They
+need the attached App session and return `UNAVAILABLE` without it. `profile.status` is read-only;
+`profile.ensure` and `profile.installSelf` take the exclusive gate. The DTO fields and request
+bounds are in [contracts.md](contracts.md#managed-profile).
+
+The profile API reads the main user's profile group through the daemon's system `UserManager`.
+Profiles are the users other than user 0 that carry `FLAG_MANAGED_PROFILE`. The status describes the
+managed child with the lowest user id; a second managed child is a `multiple` conflict that blocks
+ensure. `enabled` is `FLAG_DISABLED` clear, `quietMode` is `FLAG_QUIET_MODE` set, and `initialized` is
+`FLAG_INITIALIZED` set.
+
+The profile owner is queried in two steps. The daemon first checks the `device_policy` service and
+reflects `DevicePolicyManager.getProfileOwnerAsUser(int)` on its own context; no service, a failed
+reflection or a failed call leaves the answer unknown. It then asks the attached App through bridge
+method `profileOwner` for that user id; the App checks the same service and reflects the method with
+its own `DevicePolicyManager`. A successful query with no owner is `ownerKnown=true`, `owner=null`; a
+failed query is `ownerKnown=false`. The daemon reports an unknown owner as the `owner_unknown`
+conflict and never treats it as "no owner".
+
+`profile.status` returns parent user 0 and, for the selected managed child, the owner fact, flags,
+running/unlocked state, and whether `app.tekit` is installed in that user with its version and
+sourceDir. A missing profile reports `managed=false`, `ownerKnown=true` with owner null, and no
+package facts. `conflict` is null or one of `multiple`, `owner_unknown`, `owner_present`, `disabled`
+and `quiet`. `canCreate` is the App-supplied package service's `FEATURE_MANAGED_USERS` check and
+`UserManager.canAddMoreManagedProfiles(0, false)`; a failed capability query reports false and an
+existing managed profile reports false. It is informational: `profile.ensure` asks the system to
+create a profile whenever none exists, and a false `canCreate` does not replace the system's answer.
+
+`profile.ensure` creates a managed profile with
+`UserManager.createProfileForUserEvenWhenDisallowed(name, FLAG_MANAGED_PROFILE, 0, disallowedPackages)`
+when none exists. It sets no profile owner and does not use the device-policy service. A null
+creation result or a created id that is not a positive child user id is `INTERNAL`. The disallowed
+list is built from the main user's packages queried with `MATCH_ANY_USER|MATCH_UNINSTALLED_PACKAGES`:
+every package with `ApplicationInfo.FLAG_SYSTEM`, minus the 14-package retained set below, sorted
+and deduplicated. An updated system app carries `FLAG_SYSTEM` alongside `FLAG_UPDATED_SYSTEM_APP`
+and is treated as a system package.
+
+```text
+android
+android.auto_generated_rro__
+android.ext.shared
+android.ext.services
+com.android.providers.settings
+com.android.packageinstaller
+com.android.webview
+com.android.providers.media
+com.android.documentsui
+com.android.externalstorage
+com.android.providers.downloads
+com.android.settings
+com.android.keychain
+com.sprd.engineermode
+```
+
+An existing managed child is adopted only when the owner is known, the owner is null, the profile is
+enabled and it is not quiet; otherwise ensure returns `created=false` with the conflict status and
+changes nothing. It never enables, un-quiets or sets an owner on an existing profile, never recreates
+a profile and never installs a package. Adoption and a newly created profile both wait for the
+profile user to be running, unlocked and initialized. The daemon starts a profile with
+`IActivityManager.startUserInBackground` and never brings it to the foreground; a new profile is
+started immediately, an adopted one only when it is not ready. A user that the system does not start
+and does not report running is `INTERNAL`; a wait that expires is `TIMEOUT`. A readable
+`initialized=false` keeps waiting; an initialized flag that cannot be read because the profile list
+query failed does not block a running, unlocked profile.
+
+`profile.installSelf` requires the attached session to be `app.tekit` (`PERMISSION_DENIED` otherwise);
+the daemon already requires the main target. The target user must be an enabled, non-quiet managed
+child of user 0, with a known absent owner; otherwise the call is `BAD_REQUEST`. It reads the
+installed `app.tekit` in that user with `GET_SIGNATURES|GET_SIGNING_CERTIFICATES` and compares the
+signer MD5 with the session's signature; a certificate that differs or cannot be read is
+`BAD_REQUEST`. An installed version equal to the session version returns the installed facts without
+installing; a higher installed version is refused; only an absent or older package is installed.
+
+Before installing, the daemon waits for the profile to be ready, starting it in the background when
+needed, and refuses with `BAD_REQUEST` when the installed `app.tekit` in the profile or in user 0 has
+split APKs. It writes `app.tekit` to the global `install_whitelist`, opens `session.sourceDir`
+read-only, and installs the base APK through the App-supplied `IPackageInstaller` for the profile
+user, with installer package `com.android.packageinstaller`, the session's size and MD5, and the
+session's version.
+It confirms that PackageManager reports at least the target version, then reads back the profile
+user's installed version and sourceDir for the reply. The call writes no MDM row, sends no OEM
+refresh and does not change the MDM scope; it leaves the main-user package untouched and does not
+change the daemon target.
 
 ## Startup and activation
 

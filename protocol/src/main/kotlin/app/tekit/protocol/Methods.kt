@@ -72,4 +72,16 @@ object Methods {
     /** Foreground switches of user 0 from UsageStats; raw, the App decides what counts as a use. */
     val UsageForeground =
         Method("usage.foreground", ForegroundSwitchesParams.serializer(), ForegroundSwitches.serializer())
+
+    /** The managed profile of the main user as the system currently reports it. */
+    val ProfileStatus =
+        Method("profile.status", Unit.serializer(), app.tekit.protocol.ProfileStatus.serializer())
+
+    /** Creates the managed profile when absent, or reports why the existing one cannot be adopted. */
+    val ProfileEnsure =
+        Method("profile.ensure", ProfileEnsureParams.serializer(), ProfileEnsureResult.serializer())
+
+    /** Installs this App's own base APK into one managed profile. */
+    val ProfileInstallSelf =
+        Method("profile.installSelf", ProfileInstallSelfParams.serializer(), InstalledPackage.serializer())
 }

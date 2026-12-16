@@ -377,3 +377,58 @@ data class ForegroundSwitches(
         const val MAX_SWITCHES = 2000
     }
 }
+
+/**
+ * The managed profile of the daemon's parent user as the system reports it. `profileUserId` and the
+ * installed-package fields are null when the corresponding fact does not exist; `ownerKnown` is
+ * false when the profile owner could not be queried, which is never reported as "no owner".
+ * [conflict] is the name of the rule that blocks adopting or creating the profile, or null.
+ */
+@Serializable
+data class ProfileStatus(
+    val parentUserId: Int,
+    val profileUserId: Int?,
+    val managed: Boolean,
+    val ownerKnown: Boolean,
+    val owner: String?,
+    val enabled: Boolean,
+    val quietMode: Boolean,
+    val initialized: Boolean,
+    val running: Boolean,
+    val unlocked: Boolean,
+    val packageInstalled: Boolean,
+    val installedVersionCode: Int?,
+    val installedVersionName: String?,
+    val sourceDir: String?,
+    val canCreate: Boolean,
+    val conflict: String?,
+)
+
+/** One managed-profile ensure request; [name] is the label the system creates the profile with. */
+@Serializable
+data class ProfileEnsureParams(
+    val name: String,
+    val timeoutMs: Long,
+)
+
+/** [created] is true only when this call created the profile; an adopted profile reports false. */
+@Serializable
+data class ProfileEnsureResult(
+    val created: Boolean,
+    val status: ProfileStatus,
+)
+
+@Serializable
+data class ProfileInstallSelfParams(
+    val profileUserId: Int,
+    val timeoutMs: Long,
+)
+
+/** The installed base APK facts of one package in the target user. */
+@Serializable
+data class InstalledPackage(
+    val packageName: String,
+    val versionCode: Int,
+    val versionName: String,
+    val sourceDir: String,
+)

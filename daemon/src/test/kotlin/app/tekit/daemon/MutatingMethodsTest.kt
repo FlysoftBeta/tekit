@@ -38,6 +38,9 @@ class MutatingMethodsTest {
             Methods.TasksStart.name to false,
             Methods.TasksRemove.name to false,
             Methods.UsageForeground.name to false,
+            Methods.ProfileStatus.name to false,
+            Methods.ProfileEnsure.name to true,
+            Methods.ProfileInstallSelf.name to true,
         )
 
         for ((method, mutating) in expected) {

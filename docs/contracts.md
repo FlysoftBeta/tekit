@@ -23,9 +23,13 @@ table:
 | `SYSTEM_UID` | `1000` | Daemon UID and bridge caller check |
 | `SHELL_UID` | `2000` | Bootstrap uid |
 | `BRIDGE_AUTHORITY` | `app.tekit.bridge` | App's exported ContentProvider |
-| `BRIDGE_METHOD_ATTACH` | `attach` | The provider's only method |
+| `BRIDGE_METHOD_ATTACH` | `attach` | Attach request |
+| `BRIDGE_METHOD_PROFILE_OWNER` | `profileOwner` | Profile owner query |
 | `BRIDGE_EXTRA_*` | `daemon`, `protocolVersion`, `pid`, `uid` | Attach request keys ([Bridge attach](#bridge-attach)) |
+| `BRIDGE_EXTRA_PROFILE_USER_ID` | `userId` | Profile owner query: the user whose owner is queried |
 | `BRIDGE_REPLY_*` | `packageManager` … `session`, `userId` | Attach reply keys ([Bridge attach](#bridge-attach)) |
+| `BRIDGE_REPLY_PROFILE_OWNER_KNOWN` | `ownerKnown` | Whether the profile owner query succeeded; false means unknown, not "no owner" |
+| `BRIDGE_REPLY_PROFILE_OWNER` | `owner` | Flattened owner `ComponentName`; absent when there is no owner |
 | `INSTANCE_LOCK_NAME` | `app.tekit.daemon` | Abstract socket of the single-instance lock |
 | `DAEMON_NICE_NAME` | `tekit-daemon` | `app_process --nice-name`, cgroup name, logcat tag |
 | `BOOTSTRAP_NICE_NAME` | `tekit-adb` | `app_process --nice-name`, logcat tag |
@@ -101,9 +105,10 @@ Request: `ContentProvider.call(Endpoints.BRIDGE_METHOD_ATTACH, null, extras)` on
 | `uid` | `int` | Daemon uid, must equal `Binder.getCallingUid()` |
 
 [`BridgeProvider`](../app/src/main/kotlin/app/tekit/BridgeProvider.kt) accepts only caller uid
-`1000` and requires all four extras (`SecurityException` otherwise); a protocol mismatch or a
-non-positive pid is an `IllegalStateException`. Any other provider method or operation throws
-`UnsupportedOperationException`. It stores the daemon in `DaemonRegistry` and replies with:
+`1000` for both provider methods. `attach` requires all four extras (`SecurityException` otherwise);
+a protocol mismatch or a non-positive pid is an `IllegalStateException`. Any other provider method
+or operation throws `UnsupportedOperationException`. It stores the daemon in `DaemonRegistry` and
+replies with:
 
 | Reply key | Type | Daemon | Meaning |
 | --- | --- | --- | --- |
@@ -141,6 +146,29 @@ it to attach again. `daemon` starts replace the instance. The lock protocol is d
 binder to death; a call or stream whose daemon binder dies fails with `DISCONNECTED`, and a call with
 no daemon registered fails with `UNAVAILABLE`. A re-attach makes the new session current; the
 previous attachment stays as a handoff fallback.
+
+### Bridge profile owner query
+
+The provider's `profileOwner` method requires the same caller uid `1000` and an extras bundle with
+`userId` (`int`, the profile user whose owner is queried); a missing extras bundle or key is a
+`SecurityException`. It does not attach or replace the daemon session. The request is:
+
+| Extra key | Type | Meaning |
+| --- | --- | --- |
+| `userId` | `int` | The user whose profile owner is queried |
+
+The App checks that its own `device_policy` service binder exists, then calls the hidden
+`DevicePolicyManager.getProfileOwnerAsUser(int)` through reflection. A missing service, failed
+reflection or failed call answers a failed query. The reply is:
+
+| Reply key | Type | Meaning |
+| --- | --- | --- |
+| `ownerKnown` | `Boolean` | Required for a successful query; false when the App could not query the owner |
+| `owner` | `String` | Flattened `ComponentName`; omitted when the successful query found no owner |
+
+A missing `ownerKnown` key is a failed query. `ownerKnown=true` with no `owner` means no owner;
+`ownerKnown=false` is never an absent owner. The daemon consults the App only when its own device
+policy query failed; a successful local query, including one that finds no owner, is final.
 
 ## AIDL
 
@@ -269,6 +297,9 @@ and a failed post-install row correction keeps it.
 | `tasks.start` | `TaskParams` | `Unit` | — | no |
 | `tasks.remove` | `TaskParams` | `Unit` | — | no |
 | `usage.foreground` | `ForegroundSwitchesParams` | `ForegroundSwitches` | — | no |
+| `profile.status` | `Unit` | `ProfileStatus` | — | no |
+| `profile.ensure` | `ProfileEnsureParams` | `ProfileEnsureResult` | — | yes |
+| `profile.installSelf` | `ProfileInstallSelfParams` | `InstalledPackage` | — | yes |
 
 The param and result shapes are the serializers in
 [`Models`](../protocol/src/main/kotlin/app/tekit/protocol/Models.kt). "Exclusive" is
@@ -291,6 +322,9 @@ foreground and `system.startActivity`; `Settings.Global` is device-wide. `mdm.*`
 the MDM catalogue use the main user, and `mdm.install` and `mdm.uninstall` act only on the main user.
 A non-main `update.install` writes the install whitelist and installs through the target-user
 installer without an MDM self row; a main-user update writes and rolls back the self row.
+The profile methods are served only while the daemon targets user 0; another target is
+`BAD_REQUEST`. `profile.installSelf` acts on the managed profile user named by `profileUserId`, not
+on the daemon target.
 
 `AppListPayload` carries `dataList` and `keepPackages`; the App sends
 `managedApps + mdmScope + installClaims` package names as the keep set. Every catalogue row absent
@@ -313,6 +347,74 @@ returns the failed items, and the App stops its VPN only when that list is empty
 `VpnRestoreResult` is `{failures: [{step, error}]}` with step `ALWAYS_ON`, `APP_OPS` or
 `CONFIRM_DIALOG` and `error` an `RpcError`. `PermissionSnapshot` is the four gates `accessibility`,
 `vpnAppOp`, `alwaysOnVpn` and `lockdown`.
+
+## Managed profile
+
+The profile methods operate on the managed child users of user 0. `profile.status`,
+`profile.ensure` and `profile.installSelf`
+([`ProfileHandlers`](../daemon/src/main/kotlin/app/tekit/daemon/profile/ProfileHandlers.kt)) are
+served only when the daemon target is the main user; any other target is `BAD_REQUEST`. They require
+an attached App session and return `UNAVAILABLE` without it. `profile.status` is read-only;
+`profile.ensure` and `profile.installSelf` are exclusive. Process behavior is in
+[architecture.md](architecture.md#managed-profile).
+
+`ProfileStatus` describes the managed child with the lowest user id; the fields are:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `parentUserId` | `Int` | Always user 0 |
+| `profileUserId` | `Int?` | The selected managed child; null when none exists |
+| `managed` | `Boolean` | A managed child exists |
+| `ownerKnown` | `Boolean` | False when the owner query failed; never means "no owner" |
+| `owner` | `String?` | Flattened `ComponentName`; null when `ownerKnown=true` finds none or when unknown |
+| `enabled` | `Boolean` | `FLAG_DISABLED` is clear |
+| `quietMode` | `Boolean` | `FLAG_QUIET_MODE` is set |
+| `initialized` | `Boolean` | `FLAG_INITIALIZED` is set |
+| `running` | `Boolean` | `UserManager.isUserRunning` for the profile |
+| `unlocked` | `Boolean` | `UserManager.isUserUnlocked` for the profile |
+| `packageInstalled` | `Boolean` | `app.tekit` is installed in the profile |
+| `installedVersionCode` | `Int?` | Installed `app.tekit` version code |
+| `installedVersionName` | `String?` | Installed version name; the version code string when blank |
+| `sourceDir` | `String?` | Installed base APK path |
+| `canCreate` | `Boolean` | `FEATURE_MANAGED_USERS` and `canAddMoreManagedProfiles(0, false)`; false when the query fails or a profile exists |
+| `conflict` | `String?` | Null or `multiple`, `owner_unknown`, `owner_present`, `disabled`, `quiet` |
+
+Without a managed profile, `profileUserId` and the package fields are null; `managed`, `enabled`,
+`quietMode`, `initialized`, `running`, `unlocked` and `packageInstalled` are false, `canCreate` is
+computed as above, `ownerKnown` is true with no owner, and `conflict` is null. Conflicts are checked
+in the order `multiple`, `owner_unknown`, `owner_present`, `disabled`, `quiet`. `owner_present`
+means an owner string is present; `owner_unknown` means the owner query failed.
+
+`ProfileEnsureParams` is `{name: String, timeoutMs: Long}`;
+`ProfileInstallSelfParams` is `{profileUserId: Int, timeoutMs: Long}`. The bounds are:
+
+| DTO | Field | Rule |
+| --- | --- | --- |
+| `ProfileEnsureParams` | `name` | Nonblank; blank is `BAD_REQUEST` |
+| `ProfileEnsureParams` | `timeoutMs` | 1 to 120000 ms; outside is `BAD_REQUEST` |
+| `ProfileInstallSelfParams` | `profileUserId` | 1 to 99999; outside is `BAD_REQUEST` |
+| `ProfileInstallSelfParams` | `timeoutMs` | 1 to 600000 ms; outside is `BAD_REQUEST` |
+
+`ProfileEnsureResult` is `{created: Boolean, status: ProfileStatus}`. `created` is true only when
+this call created the profile; adoption and a conflict report false. `profile.ensure` returns a
+conflict as a normal result and changes nothing; with no managed child it creates one and sets no
+owner, and with one child it adopts only when the owner is known to be absent, the profile is
+enabled and it is not quiet.
+
+`profile.installSelf` requires the attached session package to be `app.tekit`
+(`PERMISSION_DENIED` otherwise) and the target to be an enabled, non-quiet managed child of user 0
+with a known absent owner (`BAD_REQUEST` otherwise). A same-version profile install returns the
+installed facts unchanged; a higher installed version, a different or unreadable signing certificate,
+or a split APK in the profile or main user is `BAD_REQUEST`. The call writes the global
+`install_whitelist`, installs the session's APK into the profile user with the App-supplied package
+services and installer package `com.android.packageinstaller`, confirms PackageManager reports at
+least the session version, and returns `InstalledPackage` read from that user. It writes no MDM row,
+sends no refresh and does not change the MDM scope. Readiness waits use `timeoutMs`: an expired wait
+is `TIMEOUT`, and a user the system does not start is `INTERNAL`.
+
+`InstalledPackage` is `{packageName: String, versionCode: Int, versionName: String, sourceDir:
+String}`; `packageName` is `app.tekit` and `versionName` falls back to the version code string when
+blank.
 
 ## Installer appConfig
 

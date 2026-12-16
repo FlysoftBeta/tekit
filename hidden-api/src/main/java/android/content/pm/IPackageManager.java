@@ -16,6 +16,12 @@ public interface IPackageManager extends IInterface {
 
     PackageInfo getPackageInfo(String packageName, long flags, int userId) throws RemoteException;
 
+    /** Android 9 AIDL: ParceledListSlice getInstalledPackages(int flags, in int userId). */
+    ParceledListSlice getInstalledPackages(int flags, int userId) throws RemoteException;
+
+    /** Android 9 AIDL: boolean hasSystemFeature(String name, int version). */
+    boolean hasSystemFeature(String name, int version) throws RemoteException;
+
     void deletePackageVersioned(VersionedPackage versionedPackage, IPackageDeleteObserver2 observer,
             int userId, int flags) throws RemoteException;
 

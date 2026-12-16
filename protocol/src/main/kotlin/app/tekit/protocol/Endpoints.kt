@@ -14,6 +14,8 @@ object Endpoints {
     const val SHELL_UID = 2000
     const val BRIDGE_AUTHORITY = "app.tekit.bridge"
     const val BRIDGE_METHOD_ATTACH = "attach"
+    /** Queries a user's profile owner through the App's DevicePolicyManager. */
+    const val BRIDGE_METHOD_PROFILE_OWNER = "profileOwner"
     const val BRIDGE_EXTRA_DAEMON = "daemon"
     const val BRIDGE_EXTRA_PROTOCOL = "protocolVersion"
     const val BRIDGE_EXTRA_PID = "pid"
@@ -37,6 +39,12 @@ object Endpoints {
     const val BRIDGE_REPLY_MD5 = "md5"
     const val BRIDGE_REPLY_SIZE = "size"
     const val BRIDGE_REPLY_SESSION = "session"
+    /** The user whose profile owner [BRIDGE_METHOD_PROFILE_OWNER] asks about. */
+    const val BRIDGE_EXTRA_PROFILE_USER_ID = "userId"
+    /** False when the App could not query the profile owner; the owner key then carries no answer. */
+    const val BRIDGE_REPLY_PROFILE_OWNER_KNOWN = "ownerKnown"
+    /** The flattened ComponentName of the profile owner, absent when there is none. */
+    const val BRIDGE_REPLY_PROFILE_OWNER = "owner"
     const val INSTANCE_LOCK_NAME = "app.tekit.daemon"
     const val DAEMON_NICE_NAME = "tekit-daemon"
     const val BOOTSTRAP_NICE_NAME = "tekit-adb"

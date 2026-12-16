@@ -60,6 +60,30 @@ internal class Packages(
     fun versionCode(packageName: String): Int = getPackageInfo(packageName).longVersionCode.toInt()
 
     /**
+     * The packages the supplied package service knows for this wrapper's user. The App supplies
+     * the binder because the daemon domain has no `package` service lookup.
+     *
+     * Android 9's `IPackageManager.getInstalledPackages(int flags, int userId)` returns a
+     * `ParceledListSlice`; [flags] is passed through unchanged.
+     */
+    fun installedPackages(flags: Int): List<PackageInfo> {
+        val slice = binderCall("list the installed packages") {
+            manager.getInstalledPackages(flags, userId)
+        }
+        return slice?.list?.filterIsInstance<PackageInfo>() ?: emptyList()
+    }
+
+    /** Reads one package-manager system feature through the supplied package service. */
+    fun hasSystemFeature(name: String): Boolean {
+        if (name.isBlank()) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "system feature name is blank")
+        }
+        return binderCall("read the system feature $name") {
+            manager.hasSystemFeature(name, 0)
+        }
+    }
+
+    /**
      * Deletes the highest installed version; user confirmation is reported as PERMISSION_DENIED.
      *
      * An already-absent package is success: PackageManager reports a generic failure for it, so the

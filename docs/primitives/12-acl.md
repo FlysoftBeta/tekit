@@ -47,9 +47,9 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
 | adbd 的 unix socket | connect/read/write | 同左 | 同左 |
 | binder | appdomain↔appdomain、→`binderservicedomain`、`servicemanager` call | 同左 | 同左 |
 
-- binder 是通用通道，但 `service_manager` 的 `find` 是逐服务放行的：工程模式进程的名单里只有
-  `activity`、`appops`、`audio` 等，**没有 `package`**；shell 的名单更长，含 `activity`、
-  `package`。
+- binder 是通用通道，但 `service_manager` 的 `find` 是逐服务放行的：参考策略 c6 里工程模式进程
+  的名单有 `activity`、`appops`、`audio`、`user` 等，**没有 `package`、`device_policy`**；shell
+  的名单更长，含 `activity`、`package`。
 - unix socket 跨域 `connectto` 基本不给：只有同域、以及工程模式进程 → `cmd_services`/`engpc`。
   不要拿 localabstract 当 App↔工程模式进程 通道。
 - `/sdcard/tekit` 是三个域都能按存储权限读写的共享位置：`tekit-adb` 写 `row.sh`，App 持有
@@ -120,6 +120,11 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
 - **binder**：appdomain ↔ appdomain 可 `call`/`transfer`。App 导出 `app.tekit.bridge` provider，
   `tekit-daemon` 用 `getContentProviderExternal` attach，App 在 reply 里把 daemon 自己 find 不到的
   系统服务 binder 交给 uid 1000 进程使用（[10](10-bridge.md)）。Android 层需要 `exported` 与 uid 校验。
+- **profile owner**：参考策略 c6 里 `sprd_engineermode_app` 没有 `device_policy_service` 的
+  `service_manager find`；AOSP 把 `device_policy_service` 归入 `app_api_service`，
+  `untrusted_app_all` 有 `app_api_service` find。daemon 的本地 DPM 查询失败时，经 bridge 的
+  `profileOwner` 方法让 App 用自己的 `DevicePolicyManager` 反射 `getProfileOwnerAsUser(int)`；
+  App 的查询仍依赖隐藏 API 反射可用。任一层失败都是 owner 未知，不作为无 owner。
 - **fd**：`appdomain appdomain:fd use`，可以传 fd；文件由 App 打开，daemon 只收 fd。安装包和
   应用列表都用这条路径，不通过 `/sdcard` 交换。
 - **文件**：`/data/local/tmp` 不能当交换区（app 读不到，工程模式进程也读不到）；共享文件放
