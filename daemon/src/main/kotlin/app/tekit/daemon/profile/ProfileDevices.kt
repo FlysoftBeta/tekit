@@ -17,15 +17,17 @@ import java.lang.reflect.InvocationTargetException
 
 /**
  * The Android bindings of the managed-profile lifecycle: read the profiles of a parent user, ask
- * whether another managed profile can be added, create one, and start it in the background.
+ * whether another managed profile can be added, create one, start it in the background and delete
+ * one.
  *
  * The system Context has a UserManager (`user` service is reachable from the system uid), but the
  * profile methods it needs are hidden on API 28, so they are invoked by reflection with the API 28
  * signatures:
- * `getProfiles(int, boolean)`, `canAddMoreManagedProfiles(int, boolean)` and
- * `createProfileForUserEvenWhenDisallowed(String, int, int, String[])`. Some builds expose only
- * the one-argument `getProfiles(int)`, which returns the same list of enabled and disabled
- * profiles; that method is used when the two-argument one is absent.
+ * `getProfiles(int, boolean)`, `canAddMoreManagedProfiles(int, boolean)`,
+ * `createProfileForUserEvenWhenDisallowed(String, int, int, String[])` and
+ * `removeUserEvenWhenDisallowed(int)`. Some builds expose only the one-argument `getProfiles(int)`,
+ * which returns the same list of enabled and disabled profiles; that method is used when the
+ * two-argument one is absent.
  *
  * `UserInfo` is a hidden class, so its public `id` and `flags` fields are read reflectively and
  * mapped by [ProfileUser.fromFlags]. `isUserRunning(UserHandle)` and `isUserUnlocked(UserHandle)`
@@ -34,7 +36,9 @@ import java.lang.reflect.InvocationTargetException
  * `IActivityManager.startUserInBackground(int)`; the daemon never brings a managed profile to the
  * foreground.
  */
-internal class ProfileDevices(private val context: Context) : ProfileSetupDevices {
+internal class ProfileDevices(private val context: Context) :
+    ProfileSetupDevices,
+    ManagedProfileDeleteDevices {
     /** `UserManager.getProfiles`'s second argument; false returns enabled and disabled profiles. */
     private val loadProfiles = false
 
@@ -42,6 +46,51 @@ internal class ProfileDevices(private val context: Context) : ProfileSetupDevice
         call("read the profiles of user $parentUserId") {
             readProfiles(userManager(), parentUserId).map(::profileUser)
         }
+
+    /** True when the hidden `removeUserEvenWhenDisallowed(int)` is exposed by this UserManager. */
+    override fun supportsDelete(): Boolean = try {
+        deleteUserMethod(userManager()) != null
+    } catch (failure: Exception) {
+        Log.w(
+            TAG,
+            "could not check the managed-profile deletion method: ${failure.describe()}",
+            failure,
+        )
+        false
+    } catch (failure: LinkageError) {
+        Log.w(
+            TAG,
+            "could not check the managed-profile deletion method: ${failure.describe()}",
+            failure,
+        )
+        false
+    }
+
+    /**
+     * Deletes [userId] through the hidden `UserManager.removeUserEvenWhenDisallowed(int)`. The
+     * daemon runs as the system uid, which holds the user-management permission; the method
+     * bypasses the DISALLOW_REMOVE_USER and DISALLOW_REMOVE_MANAGED_PROFILE restrictions.
+     */
+    override fun deleteProfile(userId: Int): Boolean =
+        call("delete managed profile $userId") {
+            val manager = userManager()
+            val method = deleteUserMethod(manager) ?: throw RpcException(
+                ErrorCode.UNAVAILABLE,
+                "UserManager has no $REMOVE_USER_EVEN_WHEN_DISALLOWED(int) method",
+            )
+            val removed = method.invoke(manager, userId) as? Boolean
+                ?: throw RpcException(
+                    ErrorCode.INTERNAL,
+                    "UserManager.$REMOVE_USER_EVEN_WHEN_DISALLOWED returned no boolean",
+                )
+            removed
+        }
+
+    private fun deleteUserMethod(manager: UserManager): java.lang.reflect.Method? = try {
+        manager.javaClass.getMethod(REMOVE_USER_EVEN_WHEN_DISALLOWED, Int::class.javaPrimitiveType)
+    } catch (_: NoSuchMethodException) {
+        null
+    }
 
     /**
      * Whether this device can add another managed profile: the App-supplied package service
@@ -213,5 +262,6 @@ internal class ProfileDevices(private val context: Context) : ProfileSetupDevice
         const val GET_PROFILES = "getProfiles"
         const val CAN_ADD_MORE_MANAGED_PROFILES = "canAddMoreManagedProfiles"
         const val CREATE_PROFILE_EVEN_WHEN_DISALLOWED = "createProfileForUserEvenWhenDisallowed"
+        const val REMOVE_USER_EVEN_WHEN_DISALLOWED = "removeUserEvenWhenDisallowed"
     }
 }

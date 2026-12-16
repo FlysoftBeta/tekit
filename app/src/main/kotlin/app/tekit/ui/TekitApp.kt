@@ -280,7 +280,8 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     onOpenStatus = openStatus,
                     onOpenLogs = { navigator.open(Route.Logs) },
                     onPickUpdate = { filePickerTarget = FilePickerTarget.Update },
-                    onTeardown = ui::teardown,
+                    onRemoveCompanion = ui::removeCompanion,
+                    onDeleteManagedProfile = ui::deleteManagedProfile,
                 )
             }
         }
@@ -414,20 +415,13 @@ internal fun TekitApp(runtime: ProductRuntime) {
             onDismiss = ui::dismissAppListUpdate,
         )
     }
-    ui.teardownFailures?.let { result ->
+    ui.removalFailure?.let { failure ->
         AlertDialog(
-            onDismissRequest = ui::dismissTeardownFailures,
-            title = { Text(stringResource(R.string.teardown_failed_title)) },
-            text = {
-                Text(
-                    stringResource(
-                        R.string.teardown_failed_text,
-                        teardownFailuresText(context, result),
-                    ),
-                )
-            },
+            onDismissRequest = ui::dismissRemovalFailure,
+            title = { Text(failure.title) },
+            text = { Text(failure.dialogText()) },
             confirmButton = {
-                TextButton(onClick = ui::dismissTeardownFailures) {
+                TextButton(onClick = ui::dismissRemovalFailure) {
                     Text(stringResource(R.string.got_it))
                 }
             },

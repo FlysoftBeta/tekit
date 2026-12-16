@@ -12,7 +12,7 @@ import app.tekit.protocol.RpcException
  * `mdm.rowDelete` owns the row.
  *
  * A package that is already absent counts as success, so a retried or duplicated call converges.
- * `app.tekit` is out of scope: self-update and teardown own its removal.
+ * `app.tekit` is out of scope: self-update and `companion.remove` own its removal.
  */
 internal class UninstallHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
@@ -26,7 +26,7 @@ internal class UninstallHandlers(private val runtime: DaemonRuntime) {
         if (packageName == Endpoints.APP_PACKAGE) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
-                "app.tekit is removed by self-update or teardown, not by mdm.uninstall",
+                "app.tekit is removed by self-update or companion.remove, not by mdm.uninstall",
             )
         }
         if (runtime.session == null) {

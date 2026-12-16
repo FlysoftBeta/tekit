@@ -69,28 +69,37 @@ class MainScopedMethodsTest {
     }
 
     @Test
-    fun teardownAndUpdateInstallRefuseNonMainTargets() {
-        for (method in listOf(Methods.Teardown.name, Methods.UpdateInstall.name)) {
-            assertTrue(method, MainScopedMethods.requiresMainTarget(method))
-            assertNull(method, MainScopedMethods.refusal(method, Endpoints.USER_ID))
-            for (target in listOf(10, 11, Endpoints.MAX_USER_ID)) {
-                val refusal = MainScopedMethods.refusal(method, target)
-                assertEquals(method, ErrorCode.PERMISSION_DENIED, refusal?.code)
-                assertTrue("$method for target $target", refusal?.message.orEmpty().contains("target is $target"))
+    fun updateInstallRefusesNonMainTargets() {
+        val method = Methods.UpdateInstall.name
+        assertTrue(method, MainScopedMethods.requiresMainTarget(method))
+        assertNull(method, MainScopedMethods.refusal(method, Endpoints.USER_ID))
+        for (target in listOf(10, 11, Endpoints.MAX_USER_ID)) {
+            val refusal = MainScopedMethods.refusal(method, target)
+            assertEquals(method, ErrorCode.PERMISSION_DENIED, refusal?.code)
+            assertTrue("$method for target $target", refusal?.message.orEmpty().contains("target is $target"))
+        }
+    }
+
+    @Test
+    fun companionRemoveAndManagedProfileDeleteHaveNoMainTargetRule() {
+        for (method in listOf(Methods.CompanionRemove.name, Methods.ManagedProfileDelete.name)) {
+            assertFalse(method, MainScopedMethods.requiresMainTarget(method))
+            for (target in listOf(Endpoints.USER_ID, 10, 11, Endpoints.MAX_USER_ID)) {
+                assertTrue("$method for target $target", MainScopedMethods.allows(method, target))
             }
         }
     }
 
     @Test
     fun refusalIsNullForTheMainTarget() {
-        assertNull(MainScopedMethods.refusal(Methods.Teardown.name, Endpoints.USER_ID))
+        assertNull(MainScopedMethods.refusal(Methods.UpdateInstall.name, Endpoints.USER_ID))
     }
 
     @Test
     fun refusalNamesTheOperationAndTarget() {
-        val refusal = MainScopedMethods.refusal(Methods.Teardown.name, 10)
+        val refusal = MainScopedMethods.refusal(Methods.UpdateInstall.name, 10)
         assertEquals(ErrorCode.PERMISSION_DENIED, refusal?.code)
-        assertTrue(refusal?.message.orEmpty().contains(Methods.Teardown.name))
+        assertTrue(refusal?.message.orEmpty().contains(Methods.UpdateInstall.name))
         assertTrue(refusal?.message.orEmpty().contains("target is 10"))
     }
 
@@ -127,7 +136,8 @@ class MainScopedMethodsTest {
             Methods.SystemdAppListPlan.name to false,
             Methods.SystemdAppListApply.name to false,
             Methods.UpdateInstall.name to true,
-            Methods.Teardown.name to true,
+            Methods.CompanionRemove.name to false,
+            Methods.ManagedProfileDelete.name to false,
             Methods.TasksRecent.name to false,
             Methods.TasksStart.name to false,
             Methods.TasksRemove.name to false,

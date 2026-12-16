@@ -24,7 +24,6 @@ import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListPlan
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.RpcException
-import app.tekit.protocol.TeardownResult
 import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
 import app.tekit.vpn.LocalAdminController
@@ -74,7 +73,7 @@ internal sealed interface AppListUpdateState {
  *
  * The product state itself stays in [ProductRuntime]; this class only tracks what is local to a
  * running UI: the operation lock, the density baseline/trial, the Apps tab and its system
- * catalogue, the application-list review and the last teardown failure list.
+ * catalogue, the application-list review and the last removal failure list.
  * All blocking runtime calls run on [Dispatchers.IO], while published state writes stay on the
  * Main-dispatcher [scope].
  */
@@ -122,7 +121,7 @@ internal class TekitUiState(
     var trial by mutableStateOf<DensityTrial?>(null)
         private set
 
-    var teardownFailures by mutableStateOf<TeardownResult?>(null)
+    var removalFailure by mutableStateOf<RemovalFailure?>(null)
         private set
 
     /** The volume the running update waits for; null when no picker is open. */
@@ -719,35 +718,72 @@ internal class TekitUiState(
         }
     }
 
-    fun teardown() {
+    /** Removes the main-user Companion; the managed profile stays. */
+    fun removeCompanion() {
         if (busy) return
         if (!runtime.daemonConnected) {
-            showMessage(context.getString(R.string.msg_teardown_needs_daemon))
+            showMessage(context.getString(R.string.msg_daemon_not_connected))
             return
         }
         busy = true
         scope.launch {
-            var result: TeardownResult? = null
             try {
-                result = withContext(Dispatchers.IO) { runtime.teardown() }
+                val result = withContext(Dispatchers.IO) { runtime.removeCompanion() }
                 if (result.failures.isEmpty()) {
-                    // A successful teardown removes tekit itself; keep the UI locked until it does.
-                    showMessage(context.getString(R.string.msg_teardown_running))
+                    busy = false
+                    showMessage(
+                        runtime.lastCompanionRemoveMessage
+                            ?: RemovalAction.REMOVE_COMPANION.runningMessage,
+                    )
                 } else {
-                    teardownFailures = result
+                    removalFailure = RemovalFailure.CompanionRemove(result)
                     busy = false
                 }
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                showMessage(context.getString(R.string.msg_uninstall_failed, failure.describe()))
                 busy = false
+                showMessage(
+                    "${RemovalAction.REMOVE_COMPANION.title} 失败：${failure.describe()}",
+                )
             }
         }
     }
 
-    fun dismissTeardownFailures() {
-        teardownFailures = null
+    /** Deletes the current managed profile, which also removes this App. */
+    fun deleteManagedProfile() {
+        if (busy) return
+        if (!runtime.daemonConnected) {
+            showMessage(context.getString(R.string.msg_daemon_not_connected))
+            return
+        }
+        busy = true
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { runtime.deleteManagedProfile() }
+                if (result.failures.isEmpty()) {
+                    // The profile deletion removes this App; keep the UI locked until it does.
+                    showMessage(
+                        runtime.lastManagedProfileDeleteMessage
+                            ?: RemovalAction.DELETE_MANAGED_PROFILE.runningMessage,
+                    )
+                } else {
+                    removalFailure = RemovalFailure.ManagedProfileDelete(result)
+                    busy = false
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                busy = false
+                showMessage(
+                    "${RemovalAction.DELETE_MANAGED_PROFILE.title} 失败：${failure.describe()}",
+                )
+            }
+        }
+    }
+
+    fun dismissRemovalFailure() {
+        removalFailure = null
     }
 
     private fun restoreDensity(previous: Int) {

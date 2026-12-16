@@ -58,7 +58,20 @@ object Methods {
     /** The APK travels as the `IDaemonService.callWithFile` descriptor, which may be a pipe. */
     val UpdateInstall = Method("update.install", UpdateInstallParams.serializer(), UpdateStatus.serializer())
 
-    val Teardown = Method("teardown", TeardownParams.serializer(), TeardownResult.serializer())
+    /**
+     * Removes the main-user App, its own MDM registration and the main-user state tekit changed.
+     * The daemon schedules the App removal after the reply; an already removed App is idempotent.
+     */
+    val CompanionRemove =
+        Method("companion.remove", Unit.serializer(), CompanionRemoveResult.serializer())
+
+    /**
+     * Deletes a managed profile of the main user and clears the marker that names it. A daemon
+     * targeting a managed profile deletes that target; a main-target daemon resolves the profile
+     * from the marker. The deletion runs after the reply; a deleted or absent profile is idempotent.
+     */
+    val ManagedProfileDelete =
+        Method("managedProfile.delete", Unit.serializer(), ManagedProfileDeleteResult.serializer())
 
     /** The system's recent tasks of user 0, most recent first; raw, the App decides what to show. */
     val TasksRecent = Method("tasks.recent", Unit.serializer(), RecentTasks.serializer())

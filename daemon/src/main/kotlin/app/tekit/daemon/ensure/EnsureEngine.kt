@@ -124,8 +124,8 @@ internal class EnsureEngine(
     }
 
     /**
-     * Revives the loop after [stop]. A teardown that failed after stopping the engine uses this so
-     * the daemon keeps serving with the App's policy applied.
+     * Revives the loop after [stop]. A `companion.remove` that failed after stopping the engine uses
+     * this so the daemon keeps serving with the App's policy applied.
      */
     fun restart(scope: CoroutineScope) {
         synchronized(guard) {

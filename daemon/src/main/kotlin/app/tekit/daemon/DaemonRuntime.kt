@@ -5,6 +5,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import app.tekit.daemon.companion.CompanionRemoveHandlers
 import app.tekit.daemon.ensure.EnsureEngine
 import app.tekit.daemon.ensure.EnsureHandlers
 import app.tekit.daemon.ensure.PolicyScope
@@ -18,6 +19,7 @@ import app.tekit.daemon.mdm.HelperPolicyStore
 import app.tekit.daemon.mdm.MdmAppHandlers
 import app.tekit.daemon.mdm.MdmCatalog
 import app.tekit.daemon.mdm.MdmHandlers
+import app.tekit.daemon.profile.ManagedProfileDeleteHandlers
 import app.tekit.daemon.profile.ProfileHandlers
 import app.tekit.daemon.system.AppOps
 import app.tekit.daemon.system.DisplayDensity
@@ -28,7 +30,6 @@ import app.tekit.daemon.system.ProviderClient
 import app.tekit.daemon.system.SettingsStore
 import app.tekit.daemon.system.SystemContext
 import app.tekit.daemon.system.VpnRestoreHandlers
-import app.tekit.daemon.teardown.TeardownHandlers
 import app.tekit.daemon.update.UpdateHandlers
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.Endpoints
@@ -265,7 +266,8 @@ internal class DaemonRuntime {
         UninstallHandlers(this).register(handlers)
         EnsureHandlers(this).register(handlers)
         VpnRestoreHandlers(this).register(handlers)
-        TeardownHandlers(this).register(handlers)
+        CompanionRemoveHandlers(this).register(handlers)
+        ManagedProfileDeleteHandlers(this).register(handlers)
         DisplayHandlers(this).register(handlers)
         TaskHandlers(this).register(handlers)
         ProfileHandlers(this).register(handlers)
@@ -367,7 +369,7 @@ internal class DaemonRuntime {
 
     /**
      * Stops the bridge, then the lifecycle; the lifecycle runs the exit hooks and exits the process.
-     * The teardown handler calls this from the daemon scope after its reply; [Lifecycle.stop] moves
+     * The removal handlers call this from the daemon scope after their reply; [Lifecycle.stop] moves
      * the instance to `STOPPING` without waiting for a held exclusive, so neither side blocks the
      * other.
      */

@@ -1,6 +1,5 @@
 package app.tekit.protocol
 
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
@@ -311,27 +310,21 @@ data class UpdateStatus(
     val detail: String? = null,
 )
 
+/** One failed item of `companion.remove`; the message names the main-user operation that failed. */
 @Serializable
-enum class TeardownStep {
-    @SerialName("uninstall_apps") UNINSTALL_APPS,
-    @SerialName("mdm_rows") MDM_ROWS,
-    @SerialName("mdm_policy") MDM_POLICY,
-    @SerialName("system") SYSTEM,
-    @SerialName("uninstall_self") UNINSTALL_SELF,
-}
+data class CompanionRemoveFailure(val error: RpcError)
 
+/** The result of `companion.remove`; an empty failure list means the main side is removed. */
 @Serializable
-data class TeardownParams(
-    val steps: List<TeardownStep>,
-    val managedApps: List<String>,
-    val mdmPackages: List<String>,
-)
+data class CompanionRemoveResult(val failures: List<CompanionRemoveFailure>)
 
+/** One failed item of `managedProfile.delete`; the message names the profile operation that failed. */
 @Serializable
-data class TeardownFailure(val step: TeardownStep, val error: RpcError)
+data class ManagedProfileDeleteFailure(val error: RpcError)
 
+/** The result of `managedProfile.delete`; an empty failure list means the profile is gone. */
 @Serializable
-data class TeardownResult(val failures: List<TeardownFailure>)
+data class ManagedProfileDeleteResult(val failures: List<ManagedProfileDeleteFailure>)
 
 @Serializable data class TaskParams(val taskId: Int)
 

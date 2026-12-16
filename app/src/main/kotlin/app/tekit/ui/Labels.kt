@@ -18,8 +18,9 @@ import app.tekit.SystemApp
 import app.tekit.logs.LogEvent
 import app.tekit.logs.LogPreset
 import app.tekit.logs.LogReason
-import app.tekit.protocol.TeardownResult
-import app.tekit.protocol.TeardownStep
+import app.tekit.protocol.CompanionRemoveResult
+import app.tekit.protocol.ManagedProfileDeleteResult
+import app.tekit.protocol.RpcError
 import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.UpdateStatus
 import app.tekit.state.LogCollectConfig
@@ -92,26 +93,13 @@ internal fun updateResultLabel(context: Context, status: UpdateStatus): String {
     }
 }
 
-internal fun teardownStepLabel(context: Context, step: TeardownStep): String =
-    context.getString(
-        when (step) {
-            TeardownStep.UNINSTALL_APPS -> R.string.teardown_step_uninstall_apps
-            TeardownStep.MDM_ROWS -> R.string.teardown_step_mdm_rows
-            TeardownStep.MDM_POLICY -> R.string.teardown_step_mdm_policy
-            TeardownStep.SYSTEM -> R.string.teardown_step_system
-            TeardownStep.UNINSTALL_SELF -> R.string.teardown_step_uninstall_self
-        },
-    )
+internal fun companionRemoveFailuresText(result: CompanionRemoveResult): String =
+    result.failures.joinToString("\n") { failureText(it.error) }
 
-internal fun teardownFailuresText(context: Context, result: TeardownResult): String =
-    result.failures.joinToString("\n") { failure ->
-        context.getString(
-            R.string.teardown_failure,
-            teardownStepLabel(context, failure.step),
-            failure.error.code.name,
-            failure.error.message,
-        )
-    }
+internal fun managedProfileDeleteFailuresText(result: ManagedProfileDeleteResult): String =
+    result.failures.joinToString("\n") { failureText(it.error) }
+
+private fun failureText(error: RpcError): String = "${error.code.name}：${error.message}"
 
 /** The installed App version shown on the status screen. */
 internal fun appVersion(context: Context): String {

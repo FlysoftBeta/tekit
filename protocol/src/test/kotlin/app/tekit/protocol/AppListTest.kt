@@ -154,7 +154,8 @@ class AppListTest {
             Methods.SystemdAppListPlan,
             Methods.SystemdAppListApply,
             Methods.UpdateInstall,
-            Methods.Teardown,
+            Methods.CompanionRemove,
+            Methods.ManagedProfileDelete,
         ).map { it.name }
 
         assertEquals(
@@ -182,7 +183,8 @@ class AppListTest {
                 "mdm.appListPlan",
                 "mdm.appListApply",
                 "update.install",
-                "teardown",
+                "companion.remove",
+                "managedProfile.delete",
             ),
             names,
         )

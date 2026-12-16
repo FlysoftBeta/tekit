@@ -15,8 +15,8 @@ import app.tekit.protocol.describe
 /**
  * The one-shot undo of the VPN state the ensure pass writes while the App's VPN is enabled.
  *
- * It runs on the transition to `vpnEnabled=false` and from an explicit repair or teardown, never
- * from the ten-second ensure loop. The settings, package service and App UID are the user scope the
+ * It runs on the transition to `vpnEnabled=false` and from an explicit repair or companion removal,
+ * never from the ten-second ensure loop. The settings, package service and App UID are the user scope the
  * cleanup applies to; the caller selects the target user or the main user. Each item runs best
  * effort: a failed item is reported and the remaining items still run. The App's own `activate_vpn`
  * op is restored to `MODE_DEFAULT`, and so is mdmservice's when that package is installed;
@@ -144,7 +144,7 @@ internal class VpnRestore(
         failure: Exception,
     ): VpnRestoreFailure = VpnRestoreFailure(step, toError(what, failure))
 
-    /** Keeps the failed operation's code and describes it the same way the teardown report does. */
+    /** Keeps the failed operation's code and describes it the same way the companion removal report does. */
     private fun toError(what: String, failure: Exception): RpcError {
         if (failure is RpcException) {
             val detail = failure.message?.takeIf { it.isNotBlank() } ?: failure.code.name

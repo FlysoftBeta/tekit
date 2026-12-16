@@ -81,7 +81,7 @@ internal class MdmAppHandlers(private val runtime: DaemonRuntime) {
         if (packageName == Endpoints.APP_PACKAGE) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
-                "app.tekit's row is removed by the self registration or teardown, " +
+                "app.tekit's row is removed by the self registration or companion.remove, " +
                     "not by mdm.rowDelete",
             )
         }

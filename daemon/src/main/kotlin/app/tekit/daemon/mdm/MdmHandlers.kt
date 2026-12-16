@@ -12,7 +12,7 @@ import app.tekit.protocol.RpcException
 
 /**
  * The OEM-facing methods: the login state and the catalogue reconcile. Installation, uninstallation
- * and teardown are separate components and register their own methods.
+ * and companion removal are separate components and register their own methods.
  *
  * Reconcile is driven by the App's `scope` (packages tekit has ever written a row for) and `managed`
  * (packages tekit installed). Because tekit-daemon keeps no catalogue state, it reads the provider,

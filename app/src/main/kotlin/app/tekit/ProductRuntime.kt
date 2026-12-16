@@ -21,6 +21,7 @@ import app.tekit.logs.LogViewBuilder
 import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListPlan
 import app.tekit.protocol.AppListSyncResult
+import app.tekit.protocol.CompanionRemoveResult
 import app.tekit.protocol.DaemonStatus
 import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.DisplayBaselineParams
@@ -29,15 +30,13 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.HelloResult
 import app.tekit.protocol.IflyLoginState
+import app.tekit.protocol.ManagedProfileDeleteResult
 import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.StartActivityParams
-import app.tekit.protocol.TeardownParams
-import app.tekit.protocol.TeardownResult
-import app.tekit.protocol.TeardownStep
 import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.UpdateStatus
 import app.tekit.protocol.describe
@@ -103,7 +102,8 @@ class ProductRuntime(
         val lastError: String?,
         val lastInstallMessage: String? = null,
         val lastUpdateMessage: String? = null,
-        val lastTeardownMessage: String? = null,
+        val lastCompanionRemoveMessage: String? = null,
+        val lastManagedProfileDeleteMessage: String? = null,
         val lastAppListMessage: String? = null,
     )
 
@@ -231,7 +231,8 @@ class ProductRuntime(
     val lastError: String? get() = snapshot.lastError
     val lastInstallMessage: String? get() = snapshot.lastInstallMessage
     val lastUpdateMessage: String? get() = snapshot.lastUpdateMessage
-    val lastTeardownMessage: String? get() = snapshot.lastTeardownMessage
+    val lastCompanionRemoveMessage: String? get() = snapshot.lastCompanionRemoveMessage
+    val lastManagedProfileDeleteMessage: String? get() = snapshot.lastManagedProfileDeleteMessage
     val lastAppListMessage: String? get() = snapshot.lastAppListMessage
 
     /** The VPN snapshot most recently published to [VpnStateSource]. */
@@ -1019,24 +1020,45 @@ class ProductRuntime(
     }
 
     /**
-     * Runs every teardown step and returns the daemon's failure list.
-     *
-     * The daemon removes tekit itself after a successful reply, so the caller must tell the user
-     * that tekit is being removed *before* calling this; the process may die afterwards.
+     * Removes the main-user Companion through `companion.remove` and returns the daemon's failure
+     * list. The managed profile is left untouched; the result is published as
+     * [Snapshot.lastCompanionRemoveMessage] and a failure is rethrown for the UI.
      */
-    suspend fun teardown(): TeardownResult {
+    suspend fun removeCompanion(): CompanionRemoveResult {
         requireDaemon()
-        openLogs?.collector?.stop()
-        setTeardownMessage("正在卸载…")
+        setCompanionRemoveMessage("正在移除主侧 Companion…")
         return try {
             ActivationAttempts.mark(appContext)
-            val result = daemonCall(Methods.Teardown, TeardownRequest.params(snapshot.state))
-            setTeardownMessage(teardownMessage(result))
+            val result = daemonCall(Methods.CompanionRemove, Unit)
+            setCompanionRemoveMessage(companionRemoveMessage(result))
             result
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: Exception) {
-            setTeardownMessage("卸载失败：${failure.describe()}")
+            setCompanionRemoveMessage("移除主侧 Companion 失败：${failure.describe()}")
+            throw failure
+        }
+    }
+
+    /**
+     * Deletes the current managed profile through `managedProfile.delete` and returns the daemon's
+     * failure list. The managed Primary, its settings and data go with the profile; the daemon
+     * removes this App's profile after a successful reply, so the process may die afterwards.
+     * Progress and the result are published as [Snapshot.lastManagedProfileDeleteMessage].
+     */
+    suspend fun deleteManagedProfile(): ManagedProfileDeleteResult {
+        requireDaemon()
+        openLogs?.collector?.stop()
+        setManagedProfileDeleteMessage("正在删除 managed profile…")
+        return try {
+            ActivationAttempts.mark(appContext)
+            val result = daemonCall(Methods.ManagedProfileDelete, Unit)
+            setManagedProfileDeleteMessage(managedProfileDeleteMessage(result))
+            result
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            setManagedProfileDeleteMessage("删除 managed profile 失败：${failure.describe()}")
             throw failure
         }
     }
@@ -1305,8 +1327,12 @@ class ProductRuntime(
         publish { it.copy(lastUpdateMessage = message) }
     }
 
-    private fun setTeardownMessage(message: String) {
-        publish { it.copy(lastTeardownMessage = message) }
+    private fun setCompanionRemoveMessage(message: String) {
+        publish { it.copy(lastCompanionRemoveMessage = message) }
+    }
+
+    private fun setManagedProfileDeleteMessage(message: String) {
+        publish { it.copy(lastManagedProfileDeleteMessage = message) }
     }
 
     /** Publishes one application-list failure as both the status message and the last error. */
@@ -1329,11 +1355,18 @@ class ProductRuntime(
         return if (detail == null) phase else "$phase：$detail"
     }
 
-    private fun teardownMessage(result: TeardownResult): String =
+    private fun companionRemoveMessage(result: CompanionRemoveResult): String =
         if (result.failures.isEmpty()) {
-            "卸载请求已完成，tekit 即将被卸载"
+            "主侧 Companion 移除请求已完成"
         } else {
-            "卸载未完成，${result.failures.size} 项失败；tekit 未被卸载"
+            "主侧 Companion 移除未完成，${result.failures.size} 项失败"
+        }
+
+    private fun managedProfileDeleteMessage(result: ManagedProfileDeleteResult): String =
+        if (result.failures.isEmpty()) {
+            "managed profile 删除请求已完成，profile 即将被删除"
+        } else {
+            "managed profile 删除未完成，${result.failures.size} 项失败"
         }
 
     private fun reportError(message: String) {
@@ -1427,18 +1460,3 @@ class ProductRuntime(
 
 private fun ErrorCode.isAttachRace(): Boolean =
     this == ErrorCode.PERMISSION_DENIED || this == ErrorCode.UNAVAILABLE
-
-/**
- * The teardown request the App sends: every step, the managed packages and the full MDM scope.
- *
- * `mdmPackages` is the union of the MDM scope and the managed packages so a row left by an earlier
- * install is removed too; duplicates collapse because the daemon deletes one row per package.
- */
-internal object TeardownRequest {
-    fun params(state: AppState): TeardownParams =
-        TeardownParams(
-            steps = TeardownStep.entries,
-            managedApps = state.managedApps,
-            mdmPackages = (state.mdmScope + state.managedApps).distinct(),
-        )
-}

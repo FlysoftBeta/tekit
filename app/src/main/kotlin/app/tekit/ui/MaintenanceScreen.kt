@@ -20,11 +20,12 @@ internal fun MaintenanceScreen(
     onOpenStatus: () -> Unit,
     onOpenLogs: () -> Unit,
     onPickUpdate: () -> Unit,
-    onTeardown: () -> Unit,
+    onRemoveCompanion: () -> Unit,
+    onDeleteManagedProfile: () -> Unit,
 ) {
     val context = LocalContext.current
     val connected = snapshot.daemonConnected
-    var showUninstall by remember { mutableStateOf(false) }
+    var pendingRemoval by remember { mutableStateOf<RemovalAction?>(null) }
     PageContent(
         header = { DaemonNotice(connected, onOpenStatus) },
         secondary = {
@@ -44,14 +45,16 @@ internal fun MaintenanceScreen(
                 SectionRow { Hint(updateSummary(context, snapshot)) }
             }
             SettingsSection(stringResource(R.string.maintenance_remove)) {
-                LinkItem(
-                    title = stringResource(R.string.maintenance_teardown),
-                    summary = stringResource(R.string.maintenance_teardown_warning),
-                    icon = TekitIcons.Delete,
-                    destructive = true,
-                    enabled = !busy,
-                    onClick = { showUninstall = true },
-                )
+                RemovalAction.entries.forEach { action ->
+                    LinkItem(
+                        title = action.title,
+                        summary = action.summary,
+                        icon = TekitIcons.Delete,
+                        destructive = true,
+                        enabled = action.available(connected, busy),
+                        onClick = { pendingRemoval = action },
+                    )
+                }
             }
         },
     ) {
@@ -68,12 +71,17 @@ internal fun MaintenanceScreen(
             )
         }
     }
-    if (showUninstall) {
-        UninstallDialog(
-            snapshot = snapshot,
+    pendingRemoval?.let { action ->
+        RemovalDialog(
+            action = action,
             busy = busy,
-            onTeardown = onTeardown,
-            onDismiss = { showUninstall = false },
+            onConfirm = {
+                when (action) {
+                    RemovalAction.REMOVE_COMPANION -> onRemoveCompanion()
+                    RemovalAction.DELETE_MANAGED_PROFILE -> onDeleteManagedProfile()
+                }
+            },
+            onDismiss = { pendingRemoval = null },
         )
     }
 }
