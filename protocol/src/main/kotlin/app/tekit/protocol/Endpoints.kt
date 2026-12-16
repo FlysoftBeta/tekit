@@ -8,6 +8,8 @@ object Endpoints {
     const val PROTOCOL_VERSION = 1
     const val APP_PACKAGE = "app.tekit"
     const val USER_ID = 0
+    const val USER_ID_RANGE = 100_000
+    const val MAX_USER_ID = 99_999
     const val SYSTEM_UID = 1000
     const val SHELL_UID = 2000
     const val BRIDGE_AUTHORITY = "app.tekit.bridge"
@@ -25,6 +27,10 @@ object Endpoints {
     const val BRIDGE_REPLY_NATIVE_LIBRARY_DIR = "nativeLibraryDir"
     const val BRIDGE_REPLY_PRIMARY_ABI = "primaryAbi"
     const val BRIDGE_REPLY_APP_UID = "appUid"
+    const val BRIDGE_REPLY_APP_USER_ID = "userId"
+    const val BRIDGE_REPLY_APP_ROLE = "role"
+    const val APP_ROLE_PRIMARY = "primary"
+    const val APP_ROLE_COMPANION = "companion"
     const val BRIDGE_REPLY_PACKAGE = "packageName"
     const val BRIDGE_REPLY_SOURCE_DIR = "sourceDir"
     const val BRIDGE_REPLY_PROCESS_SOURCE_DIR = "processSourceDir"

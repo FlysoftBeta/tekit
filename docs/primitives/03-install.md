@@ -7,14 +7,16 @@
 2. session 的 installer 是它信任的 `com.android.packageinstaller`。
 
 tekit 的两个安装者：`tekit-adb`（uid 2000）在 bootstrap 中用自己创建的 session 安装 `app.tekit`；
-`tekit-daemon`（uid 1000）用 App 通过 bridge 交来的 `IPackageInstaller` 安装纳管应用和自身更新。
+`tekit-daemon`（uid 1000）用 App 通过 bridge 交来的 `IPackageInstaller` 安装主用户的纳管应用和
+自身更新。
 App 把 APK 字节经可靠管道（`ParcelFileDescriptor.createReliablePipe`）的读端传过来，daemon 不落 APK 文件。安装与更新的完整流程、状态归属见
 [architecture.md](../architecture.md#install-uninstall-self-update-teardown) 与
 [bootstrap.md](../bootstrap.md)。
 
 写行和装包是分开的接口：`mdm.rowWrite` / `mdm.rowDelete` 只改目录，`mdm.install` / `mdm.uninstall`
-只动包；`mdm.install` 要求目录里已有同包、同 `versionCode` 的行，由调用方先写。安装前置条件与
-`PACKAGE_ADDED` 校验见 3.3。
+只动主用户里的包；`mdm.install` 要求目录里已有同包、同 `versionCode` 的行，由调用方先写。主用户
+安装的前置条件与 `PACKAGE_ADDED` 校验见 3.3。`update.install` 在主用户目标下写自身 row；在
+profile 目标下不写 MDM row，只写白名单并用 installer 安装。
 
 ## 3.1 APK 元数据与签名
 
@@ -68,14 +70,14 @@ info.applicationInfo?.apply {          // 读名字/图标前必须先设源目�
   `getResourcesForApplication` 取图。
 - 容器格式和分片选择见[架构](../architecture.md#managed-package-install)。
 
-## 3.3 先写应用目录行
+## 3.3 主用户安装先写应用目录行
 
-`mdm.install` 只装包，前置条件是目录里已有同包、同 `versionCode` 的行；写行由调用方用
+`mdm.install` 只装主用户的包，前置条件是目录里已有同包、同 `versionCode` 的行；写行由调用方用
 `mdm.rowWrite`（列与写入规则见 [02](02-mdmservice.md)）或应用列表 apply 完成。安装接口自己只做：
 加 `install_whitelist`、发 mdmservice refresh、创建并提交 session、回读版本。
 
-MDM 在 `PACKAGE_ADDED` 时会按目录校验：没有对应行、或行里的 `versionCode` 与已装版本不符，包会被
-静默卸载。所以行里的 `versionCode` / `versionName` / `md5` / `appSignature` 必须是这次要装的那个
+主用户的 MDM 在 `PACKAGE_ADDED` 时会按目录校验：没有对应行、或行里的 `versionCode` 与已装版本
+不符，包会被静默卸载。所以行里的 `versionCode` / `versionName` / `md5` / `appSignature` 必须是这次要装的那个
 APK 的（怎么从 APK 读，见 3.1）。安装顺序（先写行、再装包、版本不同再校正行）见
 [architecture.md](../architecture.md#managed-package-install)。
 

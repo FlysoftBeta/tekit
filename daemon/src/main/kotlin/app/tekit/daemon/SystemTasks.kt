@@ -35,9 +35,9 @@ internal class SystemTasks(private val runtime: DaemonRuntime) {
     fun recentTasks(max: Int = MAX_TASKS): RecentTasks {
         val slice = call("read the recent tasks") {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                taskManager().getRecentTasks(max, RECENT_IGNORE_UNAVAILABLE, Endpoints.USER_ID)
+                taskManager().getRecentTasks(max, RECENT_IGNORE_UNAVAILABLE, runtime.targetUserId)
             } else {
-                activityManager().getRecentTasks(max, RECENT_IGNORE_UNAVAILABLE, Endpoints.USER_ID)
+                activityManager().getRecentTasks(max, RECENT_IGNORE_UNAVAILABLE, runtime.targetUserId)
             }
         } ?: return RecentTasks(emptyList())
         // lastActiveTime is SystemClock.elapsedRealtime() based; the wire carries wall-clock time.
@@ -171,7 +171,7 @@ internal class SystemTasks(private val runtime: DaemonRuntime) {
                 info.id != UNKNOWN_TASK_ID
             },
         )
-        return mapRecentTask(fields, wallOffset)
+        return mapRecentTask(fields, wallOffset, runtime.targetUserId)
     }
 
     private fun isInstalled(packageName: String): Boolean {
@@ -266,11 +266,15 @@ internal data class RecentTaskFields(
 )
 
 /**
- * Narrows one task to the wire DTO: user 0 only, and only tasks whose root package is known.
+ * Narrows one task to the wire DTO: one target user only, and only tasks whose root package is known.
  * [wallOffset] turns the elapsed-realtime [RecentTaskFields.lastActiveTime] into wall clock.
  */
-internal fun mapRecentTask(fields: RecentTaskFields, wallOffset: Long): RecentTask? {
-    if (fields.userId != Endpoints.USER_ID) {
+internal fun mapRecentTask(
+    fields: RecentTaskFields,
+    wallOffset: Long,
+    userId: Int = Endpoints.USER_ID,
+): RecentTask? {
+    if (fields.userId != userId) {
         return null
     }
     if (fields.packageName.isBlank()) {

@@ -30,7 +30,7 @@ class TekitApplication : Application() {
         runtime = ProductRuntime(
             store = AppStateStore(File(files, "app-state.json")),
             appContext = deviceProtected,
-            logBufferFile = File(DaemonCommand.SCRIPT_DIR, "logbuffer"),
+            logBufferFile = File(DaemonCommand.LOG_BUFFER_PATH),
         )
         runtime.start()
         // Boot, the accessibility service and an explicit Activity start all create this process;

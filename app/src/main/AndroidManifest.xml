@@ -3,7 +3,7 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- Android 9 needs both to write /sdcard/tekit/daemon.sh and the log items; the bootstrap grants them at install. -->
+    <!-- Android 9 needs both for the shared log buffer and selected install sources; the bootstrap grants them at install. -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
 

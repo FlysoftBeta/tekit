@@ -23,7 +23,12 @@ import kotlin.concurrent.thread
  * - a peer that only connects is probing whether the daemon runs and gets no reply;
  * - a single [ATTACH_REQUEST] byte asks the daemon to attach to the App again;
  * - a single [YIELD_REQUEST] byte asks it to yield; only uid 1000 may send it;
- * - a single [VERSION_REQUEST] byte is answered with the holder's version code as one big-endian int.
+ * - a single [VERSION_REQUEST] byte is answered with the holder's version code as one big-endian int;
+ * - a single [TARGET_REQUEST] byte is answered with the holder's target user id.
+ *
+ * A new activation compares the holder's target user with its own before deciding whether to ask
+ * the holder to attach again or to take the instance; a holder that predates [TARGET_REQUEST] can
+ * only be reused for the main user.
  *
  * Every request is authenticated from [LocalSocket.getPeerCredentials]; an unknown peer or byte is
  * logged and ignored, never acted on. The request bytes are intentionally not a process-kill
@@ -32,6 +37,7 @@ import kotlin.concurrent.thread
 class DaemonLock private constructor(
     private val server: LocalServerSocket,
     private val appUid: () -> Int?,
+    private val targetUserId: () -> Int,
 ) {
     @Volatile
     internal var onAttachRequested: (() -> Unit)? = null
@@ -113,6 +119,14 @@ class DaemonLock private constructor(
             } catch (failure: IOException) {
                 Log.w(TAG, "could not answer a version request: ${failure.describe()}", failure)
             }
+            TARGET_REQUEST.toInt() -> try {
+                DataOutputStream(peer.outputStream).apply {
+                    writeInt(targetUserId())
+                    flush()
+                }
+            } catch (failure: IOException) {
+                Log.w(TAG, "could not answer a target-user request: ${failure.describe()}", failure)
+            }
             else -> Log.w(TAG, "ignoring lock request $request from uid $uid")
         }
     }
@@ -133,6 +147,7 @@ class DaemonLock private constructor(
         internal const val ATTACH_REQUEST: Byte = 0x41
         internal const val YIELD_REQUEST: Byte = 0x59
         internal const val VERSION_REQUEST: Byte = 0x56
+        internal const val TARGET_REQUEST: Byte = 0x55
 
         /**
          * Binds the instance lock. [appUid] supplies the attached App's uid so its attach requests
@@ -142,9 +157,12 @@ class DaemonLock private constructor(
          * it ([LockAcquisition.InUse]); when it does not, the bind failed for a real reason
          * ([LockAcquisition.Failed]).
          */
-        internal fun acquire(appUid: () -> Int? = { null }): LockAcquisition {
+        internal fun acquire(
+            appUid: () -> Int? = { null },
+            targetUserId: () -> Int = { Endpoints.USER_ID },
+        ): LockAcquisition {
             val lock = try {
-                DaemonLock(LocalServerSocket(Endpoints.INSTANCE_LOCK_NAME), appUid)
+                DaemonLock(LocalServerSocket(Endpoints.INSTANCE_LOCK_NAME), appUid, targetUserId)
             } catch (failure: IOException) {
                 return classify(failure)
             } catch (failure: RuntimeException) {
@@ -158,12 +176,20 @@ class DaemonLock private constructor(
          * Returns null when the name stayed taken for [timeoutMs]. The wait only binds and never
          * probes: connections would pile up on a holder that is busy running its exit hooks.
          */
-        internal fun takeOver(timeoutMs: Long, appUid: () -> Int?): DaemonLock? {
+        internal fun takeOver(
+            timeoutMs: Long,
+            appUid: () -> Int?,
+            targetUserId: () -> Int = { Endpoints.USER_ID },
+        ): DaemonLock? {
             requestYield()
             val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
             while (true) {
                 try {
-                    return DaemonLock(LocalServerSocket(Endpoints.INSTANCE_LOCK_NAME), appUid)
+                    return DaemonLock(
+                        LocalServerSocket(Endpoints.INSTANCE_LOCK_NAME),
+                        appUid,
+                        targetUserId,
+                    )
                 } catch (failure: IOException) {
                     if (System.nanoTime() >= deadline) {
                         Log.e(TAG, "the lock holder did not yield: ${failure.describe()}", failure)
@@ -175,16 +201,21 @@ class DaemonLock private constructor(
         }
 
         /** The holder's version code, or null when it gives no answer. */
-        internal fun holderVersion(): Int? = try {
+        internal fun holderVersion(): Int? = queryInt(VERSION_REQUEST, "no version")
+
+        /** The holder's target user, or null when the holder predates target-aware daemons. */
+        internal fun holderTargetUserId(): Int? = queryInt(TARGET_REQUEST, "no target user")
+
+        private fun queryInt(request: Byte, failureLabel: String): Int? = try {
             LocalSocket().use { socket ->
                 socket.connect(address())
                 socket.soTimeout = READ_TIMEOUT_MS
-                socket.outputStream.write(VERSION_REQUEST.toInt())
+                socket.outputStream.write(request.toInt())
                 socket.outputStream.flush()
                 DataInputStream(socket.inputStream).readInt()
             }
         } catch (failure: IOException) {
-            Log.i(TAG, "the lock holder reports no version: ${failure.describe()}")
+            Log.i(TAG, "the lock holder answers $failureLabel: ${failure.describe()}")
             null
         }
 

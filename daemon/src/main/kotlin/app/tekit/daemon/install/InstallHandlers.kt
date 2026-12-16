@@ -17,11 +17,11 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 
 /**
- * `mdm.install`: installs the APK set the App streams and reports the version PackageManager ends up
- * with.
+ * `mdm.install`: installs the APK set the App streams into the main user and reports the version
+ * PackageManager ends up with.
  *
- * The catalogue row is not touched: `mdm.rowWrite` owns it, and the install only requires that a row
- * for the requested package and version already exists. The whitelist entry and the mdmservice
+ * This is the main-user OEM path. The catalogue row is not touched: `mdm.rowWrite` owns it, and the
+ * install only requires that a row for the requested package and version already exists. The whitelist entry and the mdmservice
  * refresh run before the session so the OEM install path accepts the package.
  *
  * The handler never closes the descriptors (the server owns them) and keeps no state of its own: the
@@ -57,10 +57,13 @@ internal class InstallHandlers(private val runtime: DaemonRuntime) {
         if (runtime.session == null) {
             throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
         }
-        val installer = runtime.installer
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the installer is not available")
-        val packages = runtime.packages
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available")
+        val installer = runtime.mainInstaller
+            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the main installer is not available")
+        val packages = runtime.mainPackages
+            ?: throw RpcException(
+                ErrorCode.UNAVAILABLE,
+                "the main package service is not available",
+            )
         return Services(installer, packages)
     }
 

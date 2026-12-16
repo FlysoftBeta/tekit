@@ -50,13 +50,19 @@ internal enum class StartMode {
  * Everything the daemon instance owns: the instance lock, the system Context, the provider and
  * package services, the lifecycle, the RPC surface and the App bridge.
  *
- * The runtime publishes at most one [session]. [onAppAttached] replaces it and builds the package
- * wrappers; [onAppDetached] withdraws it, so [DaemonServer] refuses calls from a dead App process.
+ * The runtime publishes at most one [session] for [targetUserId]. [onAppAttached] replaces it and
+ * builds the package wrappers for that user and for the main-user OEM calls; [onAppDetached]
+ * withdraws it, so [DaemonServer] refuses calls from a dead App process.
  * [lastError] is the most recent unexpected handler failure and is reported by `system.status`.
  */
 internal class DaemonRuntime {
     @Volatile
     var session: AppSession? = null
+        private set
+
+    /** The user the Primary App runs as. Set before the instance lock is claimed. */
+    @Volatile
+    var targetUserId: Int = Endpoints.USER_ID
         private set
 
     @Volatile
@@ -65,6 +71,15 @@ internal class DaemonRuntime {
 
     @Volatile
     var installer: Installer? = null
+        private set
+
+    /** Package services for main-user-only OEM calls such as the MDM catalogue and its installs. */
+    @Volatile
+    var mainPackages: Packages? = null
+        private set
+
+    @Volatile
+    var mainInstaller: Installer? = null
         private set
 
     /** Created on the first App attach; it outlives the attachment and is stopped on exit. */
@@ -156,7 +171,8 @@ internal class DaemonRuntime {
      * the caller exits 0 in that case. A lock that can be neither bound nor taken over is thrown to
      * the caller, which exits 1.
      */
-    fun start(mode: StartMode): Boolean {
+    fun start(mode: StartMode, targetUserId: Int = Endpoints.USER_ID): Boolean {
+        this.targetUserId = targetUserId
         val claim = claimInstance(mode)
         if (claim == InstanceClaim.Leave) {
             return false
@@ -168,11 +184,11 @@ internal class DaemonRuntime {
         }
         system = SystemContext.create()
         providers = ProviderClient()
-        settings = SettingsStore(providers)
+        settings = SettingsStore(providers, targetUserId)
         mdmCatalog = MdmCatalog(providers)
         helperPolicy = HelperPolicyStore(providers)
         appOps = AppOps(system)
-        display = DisplayDensity { session?.windowManager }
+        display = DisplayDensity({ session?.windowManager }, targetUserId)
         tasks = SystemTasks(this)
         iflyLogin = IflyLogin(providers)
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -198,7 +214,14 @@ internal class DaemonRuntime {
         DisplayHandlers(this).register(handlers)
         TaskHandlers(this).register(handlers)
         bootCoordinator = BootCoordinator(this)
-        bridge = AppBridge(providers, server.asBinder(), scope, ::onAppAttached, ::onAppDetached)
+        bridge = AppBridge(
+            providers,
+            server.asBinder(),
+            scope,
+            targetUserId,
+            ::onAppAttached,
+            ::onAppDetached,
+        )
         CoreHandlers(this).register(handlers)
         SystemHandlers(this).register(handlers)
         lifecycle.onExit("App bridge") { bridge.stop() }
@@ -220,7 +243,7 @@ internal class DaemonRuntime {
         Log.i(
             TAG,
             "tekit-daemon ${DaemonVersion.name} (${DaemonVersion.code}, ${mode.name.lowercase()}) " +
-                "is serving as uid ${Process.myUid()}",
+                "is serving as uid ${Process.myUid()} for user $targetUserId",
         )
         return true
     }
@@ -309,6 +332,7 @@ internal class DaemonRuntime {
             "--nice-name=${Endpoints.DAEMON_NICE_NAME}",
             MAIN_CLASS,
             ARG_DAEMON,
+            targetUserId.toString(),
         )
         builder.environment()["CLASSPATH"] = sourceDir
         builder.redirectErrorStream(true)
@@ -358,10 +382,13 @@ internal class DaemonRuntime {
     }
 
     private fun onAppAttached(session: AppSession) {
-        val packageStore = Packages(session.packageManager)
+        val packageStore = Packages(session.packageManager, targetUserId)
+        val mainStore = Packages(session.packageManager, Endpoints.USER_ID)
         val engine = ensureEngine ?: EnsureEngine(this).also { ensureEngine = it }
         packages = packageStore
-        installer = Installer(packageStore, session.packageInstaller)
+        installer = Installer(packageStore, session.packageInstaller, targetUserId)
+        mainPackages = mainStore
+        mainInstaller = Installer(mainStore, session.packageInstaller, Endpoints.USER_ID)
         this.session = session
         firstSession.complete()
         engine.start(scope)
@@ -383,6 +410,8 @@ internal class DaemonRuntime {
         session = null
         packages = null
         installer = null
+        mainPackages = null
+        mainInstaller = null
     }
 
     private fun serveLock(lock: DaemonLock) {
@@ -397,7 +426,11 @@ internal class DaemonRuntime {
 
     /** Binds the instance lock, or decides what to do about the instance that holds it. */
     private fun claimInstance(mode: StartMode): InstanceClaim {
-        when (val acquisition = DaemonLock.acquire { session?.appUid }) {
+        val acquisition = DaemonLock.acquire(
+            appUid = { session?.appUid },
+            targetUserId = { targetUserId },
+        )
+        when (acquisition) {
             is LockAcquisition.Acquired -> return InstanceClaim.Held(acquisition.lock)
             is LockAcquisition.Failed -> throw IllegalStateException(
                 "could not take the instance lock ${Endpoints.INSTANCE_LOCK_NAME}: " +
@@ -407,7 +440,8 @@ internal class DaemonRuntime {
             LockAcquisition.InUse -> Unit
         }
         val holder = DaemonLock.holderVersion()
-        return when (heldLockAction(mode, holder, DaemonVersion.code)) {
+        val holderTarget = DaemonLock.holderTargetUserId()
+        return when (heldLockAction(mode, holder, DaemonVersion.code, holderTarget, targetUserId)) {
             HeldLockAction.REATTACH -> {
                 Log.i(TAG, "tekit-daemon $holder is already running; asking it to attach again")
                 DaemonLock.requestAttach()
@@ -431,7 +465,11 @@ internal class DaemonRuntime {
             Announcement.NO_ANSWER ->
                 Log.w(TAG, "the App did not answer within ${ANNOUNCE_TIMEOUT_MS}ms; taking over anyway")
         }
-        return DaemonLock.takeOver(TAKE_OVER_TIMEOUT_MS) { session?.appUid }
+        return DaemonLock.takeOver(
+            TAKE_OVER_TIMEOUT_MS,
+            appUid = { session?.appUid },
+            targetUserId = { targetUserId },
+        )
             ?: throw IllegalStateException(
                 "the running tekit-daemon did not yield within ${TAKE_OVER_TIMEOUT_MS}ms",
             )

@@ -8,8 +8,8 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 
 /**
- * `mdm.uninstall`: removes the installed package and leaves the catalogue alone; `mdm.rowDelete`
- * owns the row.
+ * `mdm.uninstall`: removes the package installed in the main user and leaves the catalogue alone;
+ * `mdm.rowDelete` owns the row.
  *
  * A package that is already absent counts as success, so a retried or duplicated call converges.
  * `app.tekit` is out of scope: self-update and teardown own its removal.
@@ -32,8 +32,8 @@ internal class UninstallHandlers(private val runtime: DaemonRuntime) {
         if (runtime.session == null) {
             throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
         }
-        val installer = runtime.installer
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the installer is not available")
+        val installer = runtime.mainInstaller
+            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the main installer is not available")
         // An already-absent package is success, so a retried or duplicated call converges.
         installer.uninstall(packageName)
     }

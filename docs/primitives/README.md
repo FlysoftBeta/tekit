@@ -27,8 +27,8 @@ provider 的 calling package / attribution 随调用者变化：
 
 设备上跨 uid 的脚本与完成标记都在 `/sdcard/tekit`：`tekit-adb` 写 `row.sh`；工程模式页面以
 uid 1000 执行 `/system/bin/sh /sdcard/tekit/row.sh`，脚本写 `row.started`、`row.log`、
-`row-check.log` 和 `row.status`；App 写 `daemon.sh`（并持有 `logbuffer`）。`/data/local/tmp`
-只放 bootstrap 推送的 APK 和 appConfig，不能当跨 uid 的交换目录。
+`row-check.log` 和 `row.status`；App 持有 `logbuffer`，daemon 的激活使用直启命令、不写共享脚本。
+`/data/local/tmp` 只放 bootstrap 推送的 APK 和 appConfig，不能当跨 uid 的交换目录。
 
 ## primitives
 

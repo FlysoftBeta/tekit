@@ -9,7 +9,6 @@ import android.content.pm.PackageManager
 import android.content.pm.VersionedPackage
 import android.os.Build
 import android.os.RemoteException
-import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
@@ -24,14 +23,17 @@ import java.util.concurrent.atomic.AtomicInteger
  * `ServiceManager.getService("package")`: its SELinux domain has no `package` service lookup, so
  * every package query, uninstall and enabled-setting call goes through the supplied binder.
  */
-internal class Packages(private val manager: IPackageManager) {
+internal class Packages(
+    private val manager: IPackageManager,
+    private val userId: Int,
+) {
     fun getPackageUid(packageName: String, flags: Int = 0): Int {
         requirePackageName(packageName)
         val uid = binderCall("look up the uid of $packageName") {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                manager.getPackageUid(packageName, flags.toLong(), Endpoints.USER_ID)
+                manager.getPackageUid(packageName, flags.toLong(), userId)
             } else {
-                manager.getPackageUid(packageName, flags, Endpoints.USER_ID)
+                manager.getPackageUid(packageName, flags, userId)
             }
         }
         if (uid == -1) {
@@ -44,9 +46,9 @@ internal class Packages(private val manager: IPackageManager) {
         requirePackageName(packageName)
         val info = binderCall("look up $packageName") {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                manager.getPackageInfo(packageName, flags.toLong(), Endpoints.USER_ID)
+                manager.getPackageInfo(packageName, flags.toLong(), userId)
             } else {
-                manager.getPackageInfo(packageName, flags, Endpoints.USER_ID)
+                manager.getPackageInfo(packageName, flags, userId)
             }
         }
         if (info == null) {
@@ -86,7 +88,7 @@ internal class Packages(private val manager: IPackageManager) {
             manager.deletePackageVersioned(
                 VersionedPackage(packageName, PackageManager.VERSION_CODE_HIGHEST),
                 observer,
-                Endpoints.USER_ID,
+                userId,
                 0,
             )
         }
@@ -125,7 +127,7 @@ internal class Packages(private val manager: IPackageManager) {
                 packageName,
                 newState,
                 flags,
-                Endpoints.USER_ID,
+                userId,
                 CALLING_PACKAGE,
             )
         }
@@ -138,11 +140,11 @@ internal class Packages(private val manager: IPackageManager) {
                     component,
                     newState,
                     flags,
-                    Endpoints.USER_ID,
+                    userId,
                     CALLING_PACKAGE,
                 )
             } else {
-                manager.setComponentEnabledSetting(component, newState, flags, Endpoints.USER_ID)
+                manager.setComponentEnabledSetting(component, newState, flags, userId)
             }
         }
     }
@@ -150,13 +152,13 @@ internal class Packages(private val manager: IPackageManager) {
     fun getApplicationEnabledSetting(packageName: String): Int {
         requirePackageName(packageName)
         return binderCall("read the enabled state of $packageName") {
-            manager.getApplicationEnabledSetting(packageName, Endpoints.USER_ID)
+            manager.getApplicationEnabledSetting(packageName, userId)
         }
     }
 
     fun getComponentEnabledSetting(component: ComponentName): Int =
         binderCall("read the enabled state of $component") {
-            manager.getComponentEnabledSetting(component, Endpoints.USER_ID)
+            manager.getComponentEnabledSetting(component, userId)
         }
 
     private fun isInstalled(packageName: String): Boolean = try {

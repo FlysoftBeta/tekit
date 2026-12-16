@@ -39,13 +39,9 @@ tekit 有两条驱动路径：
 - 页面可能在上一条命令运行时把 `start_btn1` 显示成 `END`；`END` 只表示按钮状态，不是完成回执；
 - 页面上的 `CLEAR DATA` 不是结束命令，也不是页面重置；不要把它当完成信号。
 
-所以页面只提交一个绝对可执行文件加一个参数：
-
-```text
-/system/bin/sh /sdcard/tekit/<script>.sh
-```
-
-脚本以页面进程的 uid（1000）运行。`if`、变量赋值、重定向、`grep` 都放在脚本里：
+页面的命令由绝对可执行文件和空白分隔的参数组成，不经过 shell。bootstrap 的 row 路径提交
+`/system/bin/sh /sdcard/tekit/row.sh`，脚本以页面进程的 uid（1000）运行；`if`、变量赋值、
+重定向、`grep` 都放在脚本里：
 
 ```sh
 #!/system/bin/sh
@@ -58,18 +54,15 @@ if grep -q app.tekit /sdcard/tekit/row-check.log; then present=yes; else present
 echo "rc=$rc present=$present" > /sdcard/tekit/row.status
 ```
 
-App 侧的 `daemon.sh` 由 App 自己写，页面只负责执行：
+App 侧的启动命令由 App 自己生成，页面只负责按 argv 执行，不需要脚本文件：
 
-```sh
-#!/system/bin/sh
-CLASSPATH='/data/app/.../base.apk'
-export CLASSPATH
-exec /system/bin/app_process /system/bin --nice-name=tekit-daemon \
-  app.tekit.daemon.DaemonMain boot
+```text
+/system/bin/env CLASSPATH=/data/app/.../base.apk /system/bin/app_process /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain boot <userId>
 ```
 
-`/sdcard/tekit` 是 uid 1000 页面与 uid 2000 bootstrap / App 都能读写的唯一位置；不要把脚本放到
-`/data/local/tmp`，工程模式进程读不到那里。
+`env` 设置 CLASSPATH，`app_process` 从已安装 APK 启动 daemon；`userId` 是当前 App 的用户。
+命令为单行、无引号，路径不能含空白。`/sdcard/tekit` 只保留 bootstrap 的 `row.sh`、完成标记和
+App 的 `logbuffer`；不要把脚本放到 `/data/local/tmp`，工程模式进程读不到那里。
 
 ## 6.2 遮罩
 
@@ -124,9 +117,8 @@ view.post { service.startActivity(intent) }                  // 首帧之后再�
 工程模式包时才 `removeView`，避免 Home 生效前露出工程模式页面。5 秒内仍未退出就再按一次 Home 并
 撤掉遮罩（best effort）。连点 10 次仍是立即逃生，不等待。
 
-解锁前不启动激活：脚本写到 `/sdcard/tekit/daemon.sh`，direct-boot 的 App 在首次解锁前写不了这个
-路径；脚本还要操作屏幕，所以锁屏也必须已划开。`isUserUnlocked` 只说明凭据存储可用：没有锁屏密码的
-设备开机后、锁屏还在时它就是 `true`，要再查 `KeyguardManager.isKeyguardLocked`。
+解锁前不启动激活：激活需要操作屏幕，所以锁屏必须已划开。`isUserUnlocked` 只说明凭据存储可用：
+没有锁屏密码的设备开机后、锁屏还在时它就是 `true`，要再查 `KeyguardManager.isKeyguardLocked`。
 `ActivationController` 的交互路径直接拒绝并提示，自动路径在 `ACTION_USER_PRESENT` 时再判断一次。这个广播由 SystemUI 发出，
 Android 13 以前用 `RECEIVER_NOT_EXPORTED` 注册会收不到，要用 `RECEIVER_EXPORTED`（它是受保护广播，其他应用发不了）。
 

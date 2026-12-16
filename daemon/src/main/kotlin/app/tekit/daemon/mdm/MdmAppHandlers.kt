@@ -15,8 +15,8 @@ import app.tekit.protocol.RpcException
  * `mdm.apps`, `mdm.rowWrite` and `mdm.rowDelete`: the system-app store's view of the catalogue and
  * its single-row writes.
  *
- * `mdm.apps` pairs every distinct catalogue package with the version the App's package service
- * reports; tekit's own row is not part of the store listing. Neither write touches an installed
+ * `mdm.apps` pairs every distinct catalogue package with the version installed in the main user;
+ * tekit's own row is not part of the store listing. Neither write touches an installed
  * package: a row write only updates the catalogue, and a row delete only removes the store entry and
  * asks mdmservice to refresh when a row was actually removed.
  */
@@ -28,7 +28,7 @@ internal class MdmAppHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun apps(): MdmApps {
-        val packages = runtime.packages
+        val packages = runtime.mainPackages
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available")
         return MdmAppCatalog.apps(runtime.mdmCatalog.queryAll()) { packageName ->
             installedVersion(packages, packageName)

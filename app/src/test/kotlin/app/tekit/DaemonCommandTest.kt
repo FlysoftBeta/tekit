@@ -6,40 +6,50 @@ import org.junit.Test
 
 class DaemonCommandTest {
     @Test
-    fun `writes a shell script that exports CLASSPATH and execs the daemon`() {
+    fun `builds the direct start command with a non-zero user id`() {
         assertEquals(
-            """
-            #!/system/bin/sh
-            CLASSPATH='/data/app/~~abc==/app.tekit-xyz==/base.apk'
-            export CLASSPATH
-            exec /system/bin/app_process /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain boot
-            """.trimIndent() + "\n",
-            DaemonCommand.script("/data/app/~~abc==/app.tekit-xyz==/base.apk"),
+            "/system/bin/env CLASSPATH=/data/app/~~abc==/app.tekit-xyz==/base.apk " +
+                "/system/bin/app_process /system/bin --nice-name=tekit-daemon " +
+                "app.tekit.daemon.DaemonMain boot 10",
+            DaemonCommand.command("/data/app/~~abc==/app.tekit-xyz==/base.apk", 10),
         )
     }
 
     @Test
-    fun `escapes a single quote in the source directory`() {
+    fun `builds the direct start command for user zero`() {
         assertEquals(
-            """
-            #!/system/bin/sh
-            CLASSPATH='/data/app/a'\''b/base.apk'
-            export CLASSPATH
-            exec /system/bin/app_process /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain boot
-            """.trimIndent() + "\n",
-            DaemonCommand.script("/data/app/a'b/base.apk"),
+            "/system/bin/env CLASSPATH=/data/app/~~abc==/app.tekit-xyz==/base.apk " +
+                "/system/bin/app_process /system/bin --nice-name=tekit-daemon " +
+                "app.tekit.daemon.DaemonMain boot 0",
+            DaemonCommand.command("/data/app/~~abc==/app.tekit-xyz==/base.apk", 0),
         )
-    }
-
-    @Test
-    fun `submits only the script invocation on the page`() {
-        assertEquals("/system/bin/sh /sdcard/tekit/daemon.sh", DaemonCommand.command())
     }
 
     @Test
     fun `rejects a blank source directory`() {
         assertThrows(IllegalArgumentException::class.java) {
-            DaemonCommand.script("  ")
+            DaemonCommand.command("  ", 0)
+        }
+    }
+
+    @Test
+    fun `rejects a source directory with whitespace`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            DaemonCommand.command("/data/app/a b/base.apk", 0)
+        }
+    }
+
+    @Test
+    fun `rejects a user id below the range`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            DaemonCommand.command("/data/app/base.apk", -1)
+        }
+    }
+
+    @Test
+    fun `rejects a user id above the range`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            DaemonCommand.command("/data/app/base.apk", 100_000)
         }
     }
 }
