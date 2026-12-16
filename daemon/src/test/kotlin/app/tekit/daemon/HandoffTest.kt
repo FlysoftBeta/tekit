@@ -78,40 +78,4 @@ class HandoffTest {
         assertEquals(HeldLockAction.REATTACH, heldLockAction(StartMode.BOOT, 101, 101))
         assertEquals(HeldLockAction.REATTACH, heldLockAction(StartMode.BOOT, 102, 101))
     }
-
-    @Test
-    fun anActivationForAnotherUserTakesTheInstance() {
-        assertEquals(
-            HeldLockAction.TAKE_OVER,
-            heldLockAction(StartMode.BOOT, 101, 101, holderTarget = 0, ownTarget = 10),
-        )
-        assertEquals(
-            HeldLockAction.TAKE_OVER,
-            heldLockAction(StartMode.BOOT, 101, 101, holderTarget = 10, ownTarget = 0),
-        )
-    }
-
-    @Test
-    fun anOldHolderThatCannotReportItsUserIsReusedOnlyForMain() {
-        assertEquals(
-            HeldLockAction.TAKE_OVER,
-            heldLockAction(StartMode.BOOT, 101, 101, holderTarget = null, ownTarget = 10),
-        )
-        assertEquals(
-            HeldLockAction.REATTACH,
-            heldLockAction(StartMode.BOOT, 101, 101, holderTarget = null, ownTarget = 0),
-        )
-    }
-
-    @Test
-    fun anActivationForTheSameTargetKeepsACompatibleHolder() {
-        assertEquals(
-            HeldLockAction.REATTACH,
-            heldLockAction(StartMode.BOOT, 101, 101, holderTarget = 10, ownTarget = 10),
-        )
-        assertEquals(
-            HeldLockAction.TAKE_OVER,
-            heldLockAction(StartMode.BOOT, 100, 101, holderTarget = 10, ownTarget = 10),
-        )
-    }
 }

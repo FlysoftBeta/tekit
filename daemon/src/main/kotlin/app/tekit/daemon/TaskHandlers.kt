@@ -24,7 +24,7 @@ internal class TaskHandlers(private val runtime: DaemonRuntime) {
                     ErrorCode.UNAVAILABLE,
                     "the App is not attached; usage stats are unavailable",
                 )
-            ForegroundUsage.switches(manager, params, runtime.targetUserId)
+            ForegroundUsage.switches(manager, params)
         }
     }
 }

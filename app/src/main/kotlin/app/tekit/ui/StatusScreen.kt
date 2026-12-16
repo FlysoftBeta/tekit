@@ -19,10 +19,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import app.tekit.DaemonCommand
-import app.tekit.currentUserId
 import app.tekit.ProductRuntime
 import app.tekit.R
-import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
 import app.tekit.vpn.VpnState
 
@@ -43,22 +41,6 @@ internal fun StatusScreen(
 ) {
     val connected = snapshot.daemonConnected
     var confirmStop by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-    val manualCommand = remember(context) {
-        runCatching {
-            val sourceDir = context.applicationInfo.sourceDir
-            if (sourceDir.isNullOrBlank()) {
-                throw IllegalStateException(context.getString(R.string.activation_apk_missing))
-            }
-            DaemonCommand.command(sourceDir, currentUserId())
-        }
-    }
-    val commandFailure = manualCommand.exceptionOrNull()
-    val commandText = if (commandFailure == null) {
-        manualCommand.getOrThrow()
-    } else {
-        stringResource(R.string.activation_command_failed, commandFailure.describe())
-    }
     PageContent(
         secondary = {
             SettingsSection(stringResource(R.string.vpn_title)) {
@@ -141,7 +123,7 @@ internal fun StatusScreen(
             )
             SettingsItem(
                 title = stringResource(R.string.activation_manual),
-                summary = stringResource(R.string.activation_manual_summary),
+                summary = stringResource(R.string.activation_manual_script, DaemonCommand.SCRIPT_PATH),
                 icon = TekitIcons.Terminal,
             )
             SectionRow {
@@ -151,7 +133,7 @@ internal fun StatusScreen(
                 ) {
                     SelectionContainer(Modifier.weight(1f)) {
                         Text(
-                            text = commandText,
+                            text = DaemonCommand.command(),
                             fontFamily = FontFamily.Monospace,
                             style = MaterialTheme.typography.bodySmall,
                         )

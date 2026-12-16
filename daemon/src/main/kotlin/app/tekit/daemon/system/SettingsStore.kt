@@ -2,19 +2,16 @@ package app.tekit.daemon.system
 
 import android.os.Bundle
 import android.os.SystemClock
+import app.tekit.protocol.Endpoints
 
 /**
  * `Settings.Secure` / `Settings.Global` through the settings provider's external provider handle.
  *
- * Secure reads and writes carry [userId]; `Settings.Global` itself is device-wide. Every
- * read-modify-write helper runs under one lock, because concurrent ensure/install passes must not
- * overwrite each other's list value. A helper returns the value it wrote, or `null` when the
+ * Every read-modify-write helper runs under one lock, because concurrent ensure/install passes must
+ * not overwrite each other's list value. A helper returns the value it wrote, or `null` when the
  * stored value already had the requested shape and no write was needed.
  */
-internal class SettingsStore(
-    private val providers: ProviderClient,
-    private val userId: Int,
-) {
+internal class SettingsStore(private val providers: ProviderClient) {
     private val lock = Any()
 
     fun secure(key: String): String? = read(SECURE_GET, key)
@@ -120,13 +117,12 @@ internal class SettingsStore(
         }
     }
 
-    private fun read(method: String, key: String): String? =
-        providers.withProvider(AUTHORITY, userId) { provider ->
-            providers.call(provider, AUTHORITY, method, key, userArguments())?.getString(VALUE)
-        }
+    private fun read(method: String, key: String): String? = providers.withProvider(AUTHORITY) { provider ->
+        providers.call(provider, AUTHORITY, method, key, userArguments())?.getString(VALUE)
+    }
 
     private fun write(method: String, key: String, value: String?) {
-        providers.withProvider(AUTHORITY, userId) { provider ->
+        providers.withProvider(AUTHORITY) { provider ->
             providers.call(
                 provider,
                 AUTHORITY,
@@ -137,7 +133,7 @@ internal class SettingsStore(
         }
     }
 
-    private fun userArguments(): Bundle = Bundle().apply { putInt(USER_KEY, userId) }
+    private fun userArguments(): Bundle = Bundle().apply { putInt(USER_KEY, Endpoints.USER_ID) }
 
     private companion object {
         const val AUTHORITY = "settings"

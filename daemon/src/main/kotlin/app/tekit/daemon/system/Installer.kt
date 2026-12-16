@@ -48,7 +48,6 @@ internal data class ExpectedFile(val size: Long, val md5: String)
 internal class Installer(
     private val packages: Packages,
     private val installer: IPackageInstaller,
-    private val userId: Int,
 ) {
     fun installFromFds(
         fds: List<ParcelFileDescriptor>,
@@ -80,7 +79,7 @@ internal class Installer(
         params.setSize(expected.sumOf { it.size })
         allowReplaceAndDowngrade(params)
         val sessionId = step("create an install session for ${metadata.packageName}") {
-            installer.createSession(params, Endpoints.PACKAGE_INSTALLER_PACKAGE, userId)
+            installer.createSession(params, Endpoints.PACKAGE_INSTALLER_PACKAGE, Endpoints.USER_ID)
         }
         val raw = step("open install session $sessionId") {
             installer.openSession(sessionId)

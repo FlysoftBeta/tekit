@@ -57,7 +57,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.ActivationAttempts
 import app.tekit.ActivationController
 import app.tekit.DaemonCommand
-import app.tekit.currentUserId
 import app.tekit.DaemonRegistry
 import app.tekit.InstallActivity
 import app.tekit.InstallPackages
@@ -68,8 +67,12 @@ import app.tekit.engineerModeIntent
 import app.tekit.protocol.describe
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
+import app.tekit.writeActivationScript
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The Compose shell: the five destinations with their pages, under a bottom bar on narrow windows
@@ -187,43 +190,46 @@ internal fun TekitApp(runtime: ProductRuntime) {
             }
         }
     }
-    // The manual path copies the direct-start command before opening the page; the confirmation is
-    // a toast because the page covers the App's snackbar.
-    val openEngineerMode: () -> Unit = manual@{
-        val sourceDir = context.applicationInfo.sourceDir
-        if (sourceDir.isNullOrBlank()) {
-            scope.launch {
-                snackbarHostState.showSnackbar(context.getString(R.string.activation_apk_missing))
+    // The manual command runs the script, so the page opens only once the script is in place. The
+    // confirmation is a toast because the page covers the App's snackbar.
+    val openEngineerMode: () -> Unit = {
+        scope.launch {
+            val writeFailure = withContext(Dispatchers.IO) {
+                try {
+                    writeActivationScript(DaemonCommand.script(context.applicationInfo.sourceDir))
+                    null
+                } catch (failure: IOException) {
+                    failure
+                } catch (failure: SecurityException) {
+                    failure
+                }
             }
-            return@manual
-        }
-        val command = try {
-            DaemonCommand.command(sourceDir, currentUserId())
-        } catch (failure: RuntimeException) {
-            scope.launch {
-                snackbarHostState.showSnackbar(
-                    context.getString(R.string.activation_command_failed, failure.describe()),
+            val error = if (writeFailure != null) {
+                context.getString(
+                    R.string.activation_script_failed,
+                    DaemonCommand.SCRIPT_PATH,
+                    writeFailure.describe(),
                 )
-            }
-            return@manual
-        }
-        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(
-            ClipData.newPlainText(context.getString(R.string.activation_manual), command),
-        )
-        try {
-            context.startActivity(engineerModeIntent())
-            ActivationAttempts.mark(context)
-            Toast.makeText(context, R.string.activation_command_copied, Toast.LENGTH_LONG).show()
-        } catch (failure: ActivityNotFoundException) {
-            scope.launch {
-                snackbarHostState.showSnackbar(context.getString(R.string.engineer_mode_missing))
-            }
-        } catch (failure: SecurityException) {
-            scope.launch {
-                snackbarHostState.showSnackbar(
-                    context.getString(R.string.engineer_mode_failed, failure.describe()),
+            } else {
+                context.getSystemService(ClipboardManager::class.java).setPrimaryClip(
+                    ClipData.newPlainText(
+                        context.getString(R.string.activation_manual),
+                        DaemonCommand.command(),
+                    ),
                 )
+                try {
+                    context.startActivity(engineerModeIntent())
+                    ActivationAttempts.mark(context)
+                    Toast.makeText(context, R.string.activation_command_copied, Toast.LENGTH_LONG)
+                        .show()
+                    null
+                } catch (failure: ActivityNotFoundException) {
+                    context.getString(R.string.engineer_mode_missing)
+                } catch (failure: SecurityException) {
+                    context.getString(R.string.engineer_mode_failed, failure.describe())
+                }
             }
+            if (error != null) snackbarHostState.showSnackbar(error)
         }
     }
     val activate: () -> Unit = {

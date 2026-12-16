@@ -52,9 +52,8 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
   `package`。
 - unix socket 跨域 `connectto` 基本不给：只有同域、以及工程模式进程 → `cmd_services`/`engpc`。
   不要拿 localabstract 当 App↔工程模式进程 通道。
-- `/sdcard/tekit` 是三个域都能按存储权限读写的共享位置：`tekit-adb` 写 `row.sh`，App 持有
-  `logbuffer`；工程模式进程从页面执行 bootstrap 的脚本。daemon 的 App 激活使用直启命令，不经过
-  这个位置。`/data/local/tmp` 只有 shell 能读，不能当交换区。
+- `/sdcard/tekit` 是三个域都能按存储权限读写的共享位置：`tekit-adb` 写 `row.sh`，App 写
+  `daemon.sh`，工程模式进程从页面执行它们。`/data/local/tmp` 只有 shell 能读，不能当交换区。
 
 ## 12.4 启动与更新链路
 
@@ -67,11 +66,11 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
    `com.android.shell`）合并 `install_whitelist` 和无障碍设置，用 `com.android.shell` package Context
    写 `android:activate_vpn` 的 AppOps，最后 `am start` App。没有 `pm grant`、`appops set`、
    `settings` CLI，也没有 `su`/root。
-2. **激活（App → uid 1000）**：App 用无障碍服务打开工程模式，在 Adb Shell 里提交
-   `/system/bin/env CLASSPATH=<sourceDir> /system/bin/app_process /system/bin
-   --nice-name=tekit-daemon app.tekit.daemon.DaemonMain boot <userId>`。页面按 argv 执行，工程模式
-   进程对 `apk_data_file` 有 read/execute，直接跑 App 的 dex 和 APK 里解压出的 `.so`；不写
-   `/sdcard` 脚本。页面只负责启动，完成信号是 daemon 通过 bridge attach。
+2. **激活（App → uid 1000）**：App 用无障碍服务打开工程模式，写
+   `/sdcard/tekit/daemon.sh`（`CLASSPATH=<sourceDir>` + `app_process --nice-name=tekit-daemon
+   app.tekit.daemon.DaemonMain boot`），在 Adb Shell 里提交
+   `/system/bin/sh /sdcard/tekit/daemon.sh`；工程模式进程对 `apk_data_file` 有 read/execute，直接跑
+   App 的 dex 和 APK 里解压出的 `.so`。页面只负责启动，完成信号是 daemon 通过 bridge attach。
 3. **拿系统服务**：App 用 `ActivityThread` 反射取 `IPackageManager`，用 `ServiceManager` 反射取
    `window`、`usagestats` 和 Android 10+ 的 `activity_task`，通过 `app.tekit.bridge` 把这些 binder
    交给 uid 1000 的 `tekit-daemon`（appdomain 之间 `call`/`transfer` 放行；之后对 `system_server` 的
@@ -82,8 +81,7 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
    installer 见 [03](03-install.md)）；装完 `system.restart` 用新的 `sourceDir` 重启 `app_process`。
 
 不需要动态 dex loader，也不需要从 `shell_data_file` 借道。bootstrap 的 APK 和 appConfig 可以放在
-`/data/local/tmp`，但 bootstrap 的脚本和完成标记必须放在 `/sdcard/tekit`。App 的 daemon 激活只用
-`env` 和 `app_process`，不需要共享文件。
+`/data/local/tmp`，但脚本和完成标记必须放在 `/sdcard/tekit`。
 
 ## 12.5 纯 CLI（bootstrap 用）
 

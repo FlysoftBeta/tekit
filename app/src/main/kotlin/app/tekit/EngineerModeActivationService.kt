@@ -26,21 +26,31 @@ import app.tekit.activation.UiNode
 import app.tekit.activation.WindowSource
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
+import java.io.IOException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The App's half of the engineering-mode activation.
  *
  * It covers the screen with a white accessibility overlay, starts the vendor activity, and drives
  * [EngineerModeAutomator] against the active window every [POLL_MS]. The daemon connects by calling
- * the App's bridge provider, not the other way around, so a daemon attach while the automation runs
- * is the success signal. Ten taps on the overlay and [onInterrupt] are the manual escape paths.
+ * the App's bridge provider, not the other way around, so a daemon attach while the script runs is
+ * the success signal. Ten taps on the overlay and [onInterrupt] are the manual escape paths.
  */
 class EngineerModeActivationService : AccessibilityService(), WindowSource {
     private val main = Handler(Looper.getMainLooper())
+    private val preparationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var overlay: View? = null
     private var overlayParams: WindowManager.LayoutParams? = null
     private var automator: EngineerModeAutomator? = null
+    private var preparation: Job? = null
     private var running = false
     private var finishing = false
     private var deadline = 0L
@@ -106,6 +116,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
         }
         main.removeCallbacks(waitForExit)
         unregisterReceiver(userPresent)
+        preparationScope.cancel()
         removeOverlay()
         instance = null
         super.onDestroy()
@@ -126,8 +137,8 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
             ActivationController.finished("找不到 App APK 路径")
             return
         }
-        val command = try {
-            DaemonCommand.command(sourceDir, currentUserId())
+        val script = try {
+            DaemonCommand.script(sourceDir)
         } catch (failure: RuntimeException) {
             ActivationController.finished("无法构造激活命令：${failure.describe()}")
             return
@@ -137,10 +148,36 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
         tapCount = 0
         deadline = SystemClock.uptimeMillis() + ACTIVATION_TIMEOUT_MS
         ActivationController.started()
-        automator = EngineerModeAutomator(this@EngineerModeActivationService, command)
-        DaemonRegistry.addListener(daemonChanged)
-        if (!showOverlay()) {
-            finishActivation("无法显示激活遮罩")
+        preparation = preparationScope.launch {
+            val writeFailure = withContext(Dispatchers.IO) {
+                try {
+                    writeActivationScript(script)
+                    null
+                } catch (failure: IOException) {
+                    failure
+                } catch (failure: SecurityException) {
+                    failure
+                }
+            }
+            if (writeFailure != null) {
+                Log.w(
+                    TAG,
+                    "could not write ${DaemonCommand.SCRIPT_PATH}: ${writeFailure.describe()}",
+                    writeFailure,
+                )
+                finishActivation(
+                    "无法写入激活脚本 ${DaemonCommand.SCRIPT_PATH}：${writeFailure.describe()}",
+                )
+                return@launch
+            }
+            if (!running) {
+                return@launch
+            }
+            automator = EngineerModeAutomator(this@EngineerModeActivationService, DaemonCommand.command())
+            DaemonRegistry.addListener(daemonChanged)
+            if (!showOverlay()) {
+                finishActivation("无法显示激活遮罩")
+            }
         }
     }
 
@@ -261,7 +298,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
         val step = try {
             script.tick()
         } catch (failure: RuntimeException) {
-            finishActivation("工程模式自动化失败：${failure.describe()}")
+            finishActivation("激活脚本失败：${failure.describe()}")
             return
         }
         when (step) {
@@ -282,8 +319,8 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
     }
 
     /**
-     * Stops the automation and reports [message]. The overlay is removed only after the vendor page
-     * has left the foreground, so Home has time to take effect; [waitForExit] false is the manual
+     * Stops the script and reports [message]. The overlay is removed only after the vendor page has
+     * left the foreground, so Home has time to take effect; [waitForExit] false is the manual
      * escape, where the user asked to get out at once.
      */
     private fun finishActivation(message: String, waitForExit: Boolean = true) {
@@ -296,11 +333,13 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
         main.removeCallbacks(poll)
         main.removeCallbacks(finishOnDone)
         main.removeCallbacks(this.waitForExit)
+        preparation?.cancel()
+        preparation = null
         DaemonRegistry.removeListener(daemonChanged)
         val script = automator
         automator = null
-        // Leave the vendor page only when it is still in front; a failed automation may already
-        // have returned the user to the app, and pressing Home then would be an unrelated jump.
+        // Leave the vendor page only when it is still in front; a failed script may already have
+        // returned the user to the app, and pressing Home then would be an unrelated jump.
         if (engineeringPageInForeground() && (script == null || script.step != Step.DONE)) {
             pressHome()
         }

@@ -27,8 +27,8 @@ import java.lang.reflect.InvocationTargetException
  * ProcessRecord, so `Context.contentResolver` is rejected and this is the only provider path.
  *
  * All provider failures leave through this class already translated to [RpcException]; callers do
- * not inspect binder exceptions. The calling package is the attribution-only `android` tag. The
- * target user belongs to each open handle and defaults to the main user for OEM-only providers.
+ * not inspect binder exceptions. The calling package is the attribution-only `android` tag and the
+ * user is always [Endpoints.USER_ID].
  */
 internal class ProviderClient {
     /**
@@ -39,7 +39,6 @@ internal class ProviderClient {
         private val activityManager: IActivityManager,
         private val authority: String,
         private val token: IBinder,
-        private val userId: Int,
         val provider: IContentProvider,
     ) : AutoCloseable {
         private var closed = false
@@ -51,7 +50,7 @@ internal class ProviderClient {
             closed = true
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    activityManager.removeContentProviderExternalAsUser(authority, token, userId)
+                    activityManager.removeContentProviderExternalAsUser(authority, token, Endpoints.USER_ID)
                 } else {
                     activityManager.removeContentProviderExternal(authority, token)
                 }
@@ -72,16 +71,16 @@ internal class ProviderClient {
      * Opens [authority], retrying a provider that is still starting for two seconds. A missing
      * activity manager is UNAVAILABLE, a denied open is PERMISSION_DENIED.
      */
-    fun open(authority: String, userId: Int = Endpoints.USER_ID): ProviderHandle {
+    fun open(authority: String): ProviderHandle {
         val activityManager = activityManager()
         val deadline = SystemClock.uptimeMillis() + OPEN_TIMEOUT_MS
         while (true) {
             val token = Binder()
             val holder = try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    activityManager.getContentProviderExternal(authority, userId, token, CALLING_PACKAGE)
+                    activityManager.getContentProviderExternal(authority, Endpoints.USER_ID, token, CALLING_PACKAGE)
                 } else {
-                    activityManager.getContentProviderExternal(authority, userId, token)
+                    activityManager.getContentProviderExternal(authority, Endpoints.USER_ID, token)
                 }
             } catch (failure: SecurityException) {
                 throw RpcException(
@@ -104,7 +103,7 @@ internal class ProviderClient {
             }
             val provider = holder?.provider
             if (provider != null) {
-                return ProviderHandle(activityManager, authority, token, userId, provider)
+                return ProviderHandle(activityManager, authority, token, provider)
             }
             if (SystemClock.uptimeMillis() >= deadline) {
                 throw RpcException(ErrorCode.UNAVAILABLE, "provider $authority is unavailable")
@@ -113,12 +112,8 @@ internal class ProviderClient {
         }
     }
 
-    fun <T> withProvider(
-        authority: String,
-        userId: Int = Endpoints.USER_ID,
-        block: (IContentProvider) -> T,
-    ): T {
-        val handle = open(authority, userId)
+    fun <T> withProvider(authority: String, block: (IContentProvider) -> T): T {
+        val handle = open(authority)
         return try {
             block(handle.provider)
         } finally {

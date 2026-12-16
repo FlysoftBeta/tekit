@@ -4,6 +4,7 @@ import android.app.usage.IUsageStatsManager
 import android.app.usage.UsageEvents
 import android.os.Build
 import android.os.RemoteException
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ForegroundSwitch
 import app.tekit.protocol.ForegroundSwitches
@@ -14,8 +15,7 @@ import app.tekit.protocol.describe
 /**
  * Which package came to the foreground when, read from UsageStats.
  *
- * The App supplies the `usagestats` binder and the target user of the Primary session. The call is
- * made by this process (uid 1000), which
+ * The App supplies the `usagestats` binder. The call is made by this process (uid 1000), which
  * UsageStatsService authorizes without the PACKAGE_USAGE_STATS app op; the daemon's vendor domain
  * cannot look the service up itself.
  */
@@ -28,11 +28,7 @@ internal object ForegroundUsage {
         UsageEvents.Event.MOVE_TO_FOREGROUND
     }
 
-    fun switches(
-        manager: IUsageStatsManager,
-        params: ForegroundSwitchesParams,
-        userId: Int,
-    ): ForegroundSwitches {
+    fun switches(manager: IUsageStatsManager, params: ForegroundSwitchesParams): ForegroundSwitches {
         val until = System.currentTimeMillis()
         if (params.since >= until) {
             return ForegroundSwitches(until, emptyList())
@@ -41,7 +37,7 @@ internal object ForegroundUsage {
             manager.queryEventsForUser(
                 params.since,
                 until,
-                userId,
+                Endpoints.USER_ID,
                 CALLING_PACKAGE,
             )
         } catch (failure: SecurityException) {
@@ -80,7 +76,7 @@ internal object ForegroundUsage {
     private const val CALLING_PACKAGE = "android"
 }
 
-/** One activity resume of the target user, before the merge; [className] is the resumed activity's class. */
+/** One activity resume of user 0, before the merge; [className] is the resumed activity's class. */
 internal data class ForegroundResume(
     val packageName: String,
     val className: String?,

@@ -42,7 +42,6 @@ android {
         versionCode = 109
         versionName = "2.5.4"
 
-        buildConfigField("String", "APP_ROLE", "\"primary\"")
         buildConfigField(
             "String",
             "MDM_SDK_APP_ID",
