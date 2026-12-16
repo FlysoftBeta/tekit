@@ -189,7 +189,13 @@ enum class Step { OPENING, DEBUG_LOG, ADB_SHELL, COMMAND, DONE, FAILED }
   是主用户里的 daemon-like role，只运行 forwarder，按主用户 always-on selection 建立主用户 TUN 并
   提供 fd，不拥有独立 VPN 配置或开关，不运行完整本地 VPN/rewriter。managed target 下 primary
   session 可以调用 `vpn.restore` 并作用于主用户；`MainScopedMethods` 只剩 display、teardown 和
-  `update.install`。主用户 owner 解析与回传、双端状态合并/UI、真机双端路径未实现。
+  `update.install`。typed `resolveCompanionOwner` 只接受 primary session 且需要 companion
+  session；daemon 打开主用户 App 的 `BridgeProvider` 调 `resolveOwner`，由 uid 1000 在 Companion
+  主 App 进程里用主用户 Context 的 `ConnectionOwners` 三参解析并返回 package；拒绝、无 companion
+  或无结果返回 null。Managed Primary 的四参 `ConnectionOwners` 对 `companion-tun` 走这条通道，
+  未安装 bridge 或 null 不回退本用户解析。双端状态合并/UI、运行中 core 替换 forwarder 重建后的
+  新 TUN fd（缺少 offer token/generation，只有 daemon 重连重发同一 TUN 可用）、真机跨用户路径
+  未实现。
 - bootstrap 的一次运行按 row、profile、managed daemon 的顺序多次打开页面；每次由 `withEngineeringMode`
   建立独立的 `UiAutomation` 连接，`DONE` 只表示本次命令已提交。
 - 如果进入输入页时 `start_btn1` 显示 `END`，说明上一条命令还在跑：点一次结束它，再重新输入。

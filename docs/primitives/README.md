@@ -32,11 +32,17 @@ session 只在 primary session 建立后出现。`system.stop` 把当前 `Settin
 `Settings.Global.tekit_auto_activation_suppressed_boot`，本 boot 不再自动；下一 boot 恢复，手动直启
 仍可用。没有 Companion 或无障碍服务时，仍走 Primary 的手动工程模式命令。Companion session 的
 generic RPC 白名单是 `system.hello` 和 `system.status`；typed companion TUN 三个方法是该白名单的
-显式 fd 例外。它不推 policy、不读 permissions。Companion 是主用户里的 daemon-like role，不是独立
+显式 fd 例外，typed `resolveCompanionOwner` 是只允许 primary 且需要 companion session 的 owner
+查询例外。它不推 policy、不读 permissions。Companion 是主用户里的 daemon-like role，不是独立
 产品 App，也不拥有 VPN profile、规则、rewriter 或开关；这些归 Managed Primary。Companion 的
 process-level `VpnProcessMode.forwarder` 为 true：它按主用户 always-on selection 建立主用户 TUN，
 经 `CompanionTunChannel` 把 fd 交给 daemon；Managed Primary 的 core 用同一 mihomo core 增加第二个
-TUN inbound。Companion 侧主用户 owner 解析与回传、双端状态合并/UI、真机双端路径未实现。
+TUN inbound。`companion-tun` 的 owner 查询从 Managed core 的 public `ConnectionOwners` 四参经
+App 安装的 `CompanionOwnerBridge` 和 daemon 的 typed `resolveCompanionOwner`，到 Companion App
+`BridgeProvider` 的 `resolveOwner`；provider 在 uid 1000 下用主用户 Context 的 `ConnectionOwners`
+三参解析并返回 package，未安装 bridge 或 null 不回退 Managed 解析。每次查询是同步 provider
+open/call，不是表快照。双端状态合并/UI、forwarder 服务重建时运行中 core 替换新 TUN fd（缺少
+offer token/generation，只有 daemon 重连重发同一 TUN 可用）、真机跨用户 provider/整体路径未实现。
 managed target 下主用户的 `system.policy`/`system.permissions`/`system.repair` 由 daemon 的
 `mainEnsureEngine` 服务，由 managed Primary 通过 primary session 调用；managed target 下 primary
 session 也可以调用 `vpn.restore`，它作用于主用户。`MainScopedMethods` 只剩 display、teardown 和
@@ -79,8 +85,8 @@ APK 和 appConfig，不能当跨 uid 的交换目录。
 | [07-hidden-api.md](07-hidden-api.md) | hidden API 桩与反射；用户/managed profile；显示密度 |
 | [08-rules.md](08-rules.md) | Rewriter 路由：本地策略覆盖、固定响应、隐藏应用改写 |
 | [09-system-context.md](09-system-context.md) | 无 ProcessRecord 的 system Context：创建、`am start`、能力与限制 |
-| [10-bridge.md](10-bridge.md) | Binder 桥：App 导出 provider，`tekit-daemon` 反向 attach 与 profile owner 查询，主用户 Companion bridge 与 generic session，typed companion TUN fd 通道，VPN core/forwarder 的 fd 使用，AIDL 形状与 fd 规则 |
-| [11-rewriter.md](11-rewriter.md) | Rewriter 与证书：CONNECT/透明、SNI 选证书、ALPN、上游、OkHttp fork、连接来源；4 参 owner resolver、inbound 名与待实现的主用户 owner 解析 |
+| [10-bridge.md](10-bridge.md) | Binder 桥：App 导出 provider，`tekit-daemon` 反向 attach、profile owner 与连接 owner 查询，主用户 Companion bridge 与 generic session，typed companion TUN fd 通道与 primary-only owner 查询，VPN core/forwarder 的 fd 使用，AIDL 形状与 fd 规则 |
+| [11-rewriter.md](11-rewriter.md) | Rewriter 与证书：CONNECT/透明、SNI 选证书、ALPN、上游、OkHttp fork、连接来源；4 参 owner resolver、inbound 名、owner 路由与 bridge 查询 |
 | [12-acl.md](12-acl.md) | `sprd_engineermode_app` 的 SELinux 边界、bootstrap/手动/Companion 自动激活链路、CLI、跨域通信、VPN role 与 main-scoped 权限边界 |
 
 ## 附带资产

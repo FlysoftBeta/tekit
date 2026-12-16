@@ -53,4 +53,11 @@ interface IDaemonService {
      * descriptor; the reply frame goes to [callback].
      */
     oneway void withdrawCompanionTun(IDaemonCallback callback);
+
+    /**
+     * Primary role: resolves the owner of one connection through the main-user companion App.
+     * Returns the owning package, or null when no owner is known or the lookup is unavailable.
+     */
+    String resolveCompanionOwner(int protocol, String sourceIp, int sourcePort, String targetIp,
+            int targetPort);
 }

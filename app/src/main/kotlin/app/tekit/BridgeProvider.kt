@@ -15,7 +15,10 @@ import android.os.Bundle
 import android.os.IBinder
 import app.tekit.bridge.IDaemonService
 import app.tekit.protocol.Endpoints
+import app.tekit.vpn.ConnectionOwners
 import java.io.File
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.security.MessageDigest
 import java.security.SecureRandom
 
@@ -23,8 +26,9 @@ import java.security.SecureRandom
  * The App's exported bridge: tekit-daemon attaches here and receives everything it needs to operate.
  *
  * Only UID 1000 may call the bridge methods: `attach` carries the package service binders and the
- * current App APK metadata, and `profileOwner` answers the owner of one profile user through the
- * App's own DevicePolicyManager. The daemon validates every key, so the key set is exactly the
+ * current App APK metadata, `profileOwner` answers the owner of one profile user through the
+ * App's own DevicePolicyManager, and `resolveOwner` resolves one connection owner through the
+ * main-user [ConnectionOwners]. The daemon validates every key, so the key set is exactly the
  * frozen bridge contract and nothing else. Package facts are read through the public
  * [PackageManager]; the two hidden package binders and the hidden
  * `DevicePolicyManager.getProfileOwnerAsUser(int)` are reached by reflection only.
@@ -46,6 +50,13 @@ class BridgeProvider : ContentProvider() {
      */
     private var processSourceDir = ""
 
+    /** The main-user resolver for [resolveOwner], created once and kept for this process lifetime. */
+    private val connectionOwners: ConnectionOwners by lazy {
+        val appContext = context?.applicationContext
+            ?: throw IllegalStateException("the bridge provider has no context")
+        ConnectionOwners(appContext)
+    }
+
     override fun onCreate(): Boolean {
         processSourceDir = context?.applicationInfo?.sourceDir.orEmpty()
         return true
@@ -59,6 +70,7 @@ class BridgeProvider : ContentProvider() {
         return when (method) {
             Endpoints.BRIDGE_METHOD_ATTACH -> attach(extras)
             Endpoints.BRIDGE_METHOD_PROFILE_OWNER -> profileOwner(extras)
+            Endpoints.BRIDGE_METHOD_RESOLVE_OWNER -> resolveOwner(extras)
             else -> throw UnsupportedOperationException("unsupported bridge method: $method")
         }
     }
@@ -132,6 +144,53 @@ class BridgeProvider : ContentProvider() {
     private fun ownerUnknown(): Bundle = Bundle().apply {
         putBoolean(Endpoints.BRIDGE_REPLY_PROFILE_OWNER_KNOWN, false)
     }
+
+    /**
+     * Resolves one connection owner for the daemon through the main-user [ConnectionOwners].
+     *
+     * The source and target addresses come from the bridge extras. A missing or malformed extra, an
+     * invalid address and a failed lookup answer an empty Bundle; the owner key is present only
+     * when a package is resolved.
+     */
+    private fun resolveOwner(extras: Bundle?): Bundle {
+        val data = extras ?: return Bundle()
+        return try {
+            val protocol = ownerInt(data, Endpoints.BRIDGE_EXTRA_OWNER_PROTOCOL)
+            val sourceIp = ownerString(data, Endpoints.BRIDGE_EXTRA_OWNER_SOURCE_IP)
+            val sourcePort = ownerInt(data, Endpoints.BRIDGE_EXTRA_OWNER_SOURCE_PORT)
+            val targetIp = ownerString(data, Endpoints.BRIDGE_EXTRA_OWNER_TARGET_IP)
+            val targetPort = ownerInt(data, Endpoints.BRIDGE_EXTRA_OWNER_TARGET_PORT)
+            val owner = connectionOwners.resolve(
+                protocol,
+                InetSocketAddress(InetAddress.getByName(sourceIp), sourcePort),
+                InetSocketAddress(InetAddress.getByName(targetIp), targetPort),
+            )
+            Bundle().apply {
+                owner?.takeIf { it.isNotBlank() }?.let {
+                    putString(Endpoints.BRIDGE_REPLY_OWNER, it)
+                }
+            }
+        } catch (failure: Exception) {
+            Bundle()
+        } catch (failure: LinkageError) {
+            Bundle()
+        }
+    }
+
+    private fun ownerInt(bundle: Bundle, key: String): Int =
+        if (bundle.containsKey(key)) {
+            bundle.getInt(key)
+        } else {
+            throw SecurityException("the bridge owner query has no $key")
+        }
+
+    private fun ownerString(bundle: Bundle, key: String): String =
+        if (bundle.containsKey(key)) {
+            bundle.getString(key)
+                ?: throw SecurityException("the bridge owner query has no $key")
+        } else {
+            throw SecurityException("the bridge owner query has no $key")
+        }
 
     override fun query(
         uri: Uri,

@@ -12,14 +12,19 @@
    binder、App 元数据和 App 自己的用户；每条 bridge 校验 reply 的用户是否等于自己的期望用户；
 5. 需要 profile owner 时，daemon 在同一个 provider 上调 `profileOwner`，同样只允许 uid 1000；
    reply 用 `ownerKnown` / `owner` 区分查询失败、无 owner、有 owner；
-6. 之后 App 直接调 daemon 的 AIDL。
+6. 需要连接 owner 时，daemon 打开主用户的同一个 provider 并调 `resolveOwner`，extras 是
+   `protocol`、`sourceIp`、`sourcePort`、`targetIp`、`targetPort`，reply 只有 `owner`（未知或失败
+   返回空 Bundle），同样只允许 uid 1000；Companion App 用主用户 Context 的 `ConnectionOwners`
+   三参解析；
+7. 之后 App 直接调 daemon 的 AIDL。
 
 目标不是主用户时 daemon 同时持有两条 bridge：primary 打开目标用户 provider 并期望目标用户 App，
 companion 打开主用户 provider 并期望主用户 App；target=main 时没有 companion bridge。两条 bridge
 使用同一个 daemon binder，companion bridge 只在 primary session 发布后启动；一条 bridge 的 attach
 或 detach 不覆盖另一条的 session；shutdown/exit 停两条。companion session 的 generic RPC 白名单保持
 `system.hello` 与 `system.status`；typed companion TUN 三个方法是白名单之外的显式 fd 通道，不是
-generic 方法。
+generic 方法。typed `resolveCompanionOwner` 是 primary-only 的 owner 查询，需要 companion session，
+不经过 generic dispatcher 或 exclusive gate（见 [10.5](#105-companion-owner-查询通道)）。
 
 extras / reply 的 key、类型与必填性见 [contracts](../contracts.md#bridge-attach)；双 session 的
 UID 授权与 allowlist 见 [contracts](../contracts.md#session-authorization)；AIDL 方法顺序与
@@ -53,6 +58,7 @@ class BridgeProvider : ContentProvider() {
                 reply
             }
             Endpoints.BRIDGE_METHOD_PROFILE_OWNER -> profileOwner(extras)
+            Endpoints.BRIDGE_METHOD_RESOLVE_OWNER -> resolveOwner(extras)
             else -> throw UnsupportedOperationException(method)
         }
     }
@@ -70,6 +76,11 @@ class BridgeProvider : ContentProvider() {
   binder，再用自己的 `DevicePolicyManager` 反射 `getProfileOwnerAsUser(int)`。reply 的
   `ownerKnown` 为 false 表示查询失败，此时不能当作无 owner；成功且无 owner 是 `ownerKnown=true`
   且不带 `owner` 键。`owner` 是 `ComponentName.flattenToString()`。
+- `resolveOwner` 的 extras 是 `protocol`（int）、`sourceIp`、`sourcePort`（int）、`targetIp`、
+  `targetPort`（int）；主用户 Context 的 `ConnectionOwners` 三参解析 TCP/UDP 归属，reply 只带
+  `owner` 字符串（包名）。未知、异常或空结果返回空 Bundle，不带 `owner`，也没有 `ownerKnown`
+  之类的布尔标记。该 `ConnectionOwners` 在 Companion 主 App 进程里懒创建一次后常驻，close 与
+  provider 生命周期配对。
 - reply 的系统服务 binder 由 App 进程取：`IPackageManager` 用 `ActivityThread.getPackageManager()`
   反射，`IPackageInstaller` 用它的 `getPackageInstaller()`，两者取 `asBinder()`；`window`、
   `usagestats`、`activity_task`（Android 10+）用 `ServiceManager.getService` 反射，结果本身就是
@@ -140,10 +151,17 @@ fun attach(userId: Int): Attachment {
   `DaemonStatus` 只描述 primary session。companion session 不替换 primary，也不发布 packages、
   installer、Ensure 或 first-session 完成。typed companion TUN 三个方法是 companion generic
   白名单的显式 fd 例外，按 session 角色授权，不经过 generic dispatcher 或 exclusive gate
-  （见 [10.4](#104-companion-tun-fd-通道)）。授权细节见
-  [contracts](../contracts.md#session-authorization)。managed target 下 primary session 可以调用
-  `vpn.restore`，daemon 用主用户的 settings/packages 和主 App UID 执行；Companion session 不能调用
-  generic 方法 `vpn.restore`。`MainScopedMethods` 只剩 display、teardown 和 `update.install`。
+  （见 [10.4](#104-companion-tun-fd-通道)）。typed `resolveCompanionOwner` 是 primary-only 的
+  owner 查询例外：只在 companion session 存在时查询，拒绝、无 companion 或无结果都返回 null，
+  同样不经过 generic dispatcher 或 exclusive gate（见 [10.5](#105-companion-owner-查询通道)）。
+  授权细节见 [contracts](../contracts.md#session-authorization)。managed target 下 primary session
+  可以调用 `vpn.restore`，daemon 用主用户的 settings/packages 和主 App UID 执行；Companion
+  session 不能调用 generic 方法 `vpn.restore`。`MainScopedMethods` 只剩 display、teardown 和
+  `update.install`。
+- daemon 的 `CompanionOwnerLookup` 每次查询打开主用户（userId 0）的 App provider 并调用
+  `resolveOwner`，在 uid 1000 下解析。它读取 reply 的 `owner`；缺失或空字符串按无结果处理。
+  每次查询是一次同步的 provider open/call，不是缓存表快照。该 provider 与 companion bridge
+  使用同一个主用户 `BridgeProvider`，打开时可按需启动 Companion 进程。
 
 ## 10.3 AIDL 形状
 
@@ -151,7 +169,7 @@ App 只持有 daemon 的一个接口；daemon 回 App 只用一个 callback：
 
 | 方向 | 接口 | 内容 |
 | --- | --- | --- |
-| App → daemon | `IDaemonService` | `call` / `callWithFile` / `callWithFiles`（oneway）、`openTaskSnapshot`（同步）、`startLogStream` / `startDmesgStream` / `startLogcatDump`（oneway）；typed companion TUN：`offerCompanionTun` / `withdrawCompanionTun`（oneway）、`takeCompanionTun`（同步 `out PFD[]`） |
+| App → daemon | `IDaemonService` | `call` / `callWithFile` / `callWithFiles`（oneway）、`openTaskSnapshot`（同步）、`startLogStream` / `startDmesgStream` / `startLogcatDump`（oneway）；typed companion TUN：`offerCompanionTun` / `withdrawCompanionTun`（oneway）、`takeCompanionTun`（同步 `out PFD[]`）；typed owner：`resolveCompanionOwner`（同步，返回 package 或 null） |
 | daemon → App | `IDaemonCallback` | `oneway onFrame(String)`，每次调用最多一次 |
 
 签名、事务顺序与 fd 所有权见 [contracts](../contracts.md#aidl)，frame 格式见
@@ -161,7 +179,8 @@ App 只持有 daemon 的一个接口；daemon 回 App 只用一个 callback：
 - 大块数据（APK、应用列表、快照、日志）用 `ParcelFileDescriptor` 传，不塞进 binder 事务；描述符
   不跨调用共享，也不靠文件路径传递。
 - `oneway` 方法立即返回，结果走 callback；需要随事务带回 fd 的只能是同步方法（`out
-  ParcelFileDescriptor[]`）。`openTaskSnapshot` 和 `takeCompanionTun` 是同步方法。
+  ParcelFileDescriptor[]`）。`openTaskSnapshot`、`takeCompanionTun` 和 `resolveCompanionOwner`
+  是同步方法。
 - binder 事务会 dup 描述符，发送方在调用返回后关闭自己那一份。
 
 ## 10.4 Companion TUN fd 通道
@@ -188,7 +207,33 @@ gate：
   重启，失败退避；在 STOP/onRevoke/onDestroy 时 withdraw 并关闭自己的 PFD。Primary 的 core
   `VpnService` 在启动前和运行中每 2 s 用 `takeCompanionTun` 取 duplicate，设置
   `CoreOverrides.forwardTunFd` 给同一个 mihomo core 增加第二个 TUN inbound，Companion 撤销时移除。
-  daemon 暂时不可用不会移除已持有的 fd；top-level TUN 和 rewriter 保持。forwarder 不启动
-  mihomo/rewriter/ConnectionOwners/LocalAdmin，也不读 profile；其状态是
-  `VpnState.Running("forwarder", "", 0)`，reload 被忽略。主用户 owner 解析与回传、双端状态合并/UI、
-  真机双端路径未实现。契约见 [contracts](../contracts.md#companion-tun-descriptor)。
+  daemon 暂时不可用不会移除已持有的 fd；top-level TUN 和 rewriter 保持。forwarder 服务不启动
+  mihomo/rewriter/ConnectionOwners/LocalAdmin，也不读 profile；Companion App 的 BridgeProvider
+  只在 `resolveOwner` 查询时懒创建主用户 `ConnectionOwners`。其状态是
+  `VpnState.Running("forwarder", "", 0)`，reload 被忽略。双端状态合并/UI、forwarder 服务重建时
+  运行中 core 替换新 TUN fd（core watcher 已有 forward 时丢弃新 duplicate，只有 daemon 重连重发
+  同一 TUN 可用，offer 无 token/generation）、真机双端路径未实现。契约见
+  [contracts](../contracts.md#companion-tun-descriptor)。
+
+## 10.5 Companion owner 查询通道
+
+`companion-tun` 的 owner 查询由 Managed Primary 的 `ConnectionOwners` 四参路径发起，结果经
+daemon 回到同一个 mihomo core：
+
+| 方法 / 调用 | 角色 | 内容 |
+| --- | --- | --- |
+| `ConnectionOwners` 4 参 | Managed Primary 的 core | 收到 `Metadata.InName`；`companion-tun` 调 App 安装的 `CompanionOwnerBridgeRegistry.bridge`，`DEFAULT-TUN`/null/其他走 3 参本用户解析 |
+| `DaemonCompanionOwnerBridge` | Managed Primary App | 通过 `DaemonClient.resolveCompanionOwner(protocol, source, target)` 同步查询；独立线程、5 s 超时；失败/超时返回 null，超时后该 App 进程后续查询快速返回 null |
+| `resolveCompanionOwner` | daemon typed AIDL | 仅 primary session 可调用且需要 companion session；拒绝、无 companion 或无结果返回 null；不经过 generic dispatcher/exclusive gate |
+| `resolveOwner` | Companion App `BridgeProvider` | daemon 打开主用户（userId 0）provider，uid 1000 调用；`owner` reply 是包名；缺失/空为无结果 |
+| 主用户 `ConnectionOwners` | Companion 主 App 进程 | 用主用户 Context 的三参解析 TCP/UDP 归属；懒创建一次并常驻，close 与 provider 生命周期配对 |
+
+- 未安装 bridge、返回 null、拒绝、缺少 companion session、失败或超时都表示 owner 未知，不回退
+  到 Managed 本用户的解析结果。
+- 每次查询是 daemon 线程上的一次同步 provider open/call，不是表快照。
+- companion 的 generic 白名单保持 `system.hello` 和 `system.status`；typed TUN 的
+  offer/withdraw/take 与 typed `resolveCompanionOwner` 都在白名单之外，按 session 角色授权。
+- 双端状态合并/UI、真实设备的跨用户 provider/`ConnectivityManager`/`/proc/net` 与整体路径不在
+  JVM 测试覆盖内；无 Companion 时主用户没有 VPN。契约见
+  [contracts](../contracts.md#connection-owner-resolver) 与
+  [contracts](../contracts.md#bridge-connection-owner-query)。

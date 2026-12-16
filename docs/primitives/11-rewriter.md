@@ -2,8 +2,9 @@
 
 本地 rewriter 是“代理 + 终止 TLS + 按路由返回/改写”的一体件。设备侧由 Managed Primary 的
 `TekitVpnService` core 模式在 CONNECT 模式下启动 `rewriter` 的 `RewriterServer`；主用户 Companion
-的 forwarder 模式不启动 rewriter，也不申请连接 owner（启动与接线见
-[architecture.md#rewriter](../architecture.md#rewriter)）：
+的 forwarder 服务不启动 rewriter 或连接 owner resolver（主用户 owner 查询由 Companion App 的
+`BridgeProvider` 懒创建 `ConnectionOwners`），启动与接线见
+[architecture.md#rewriter](../architecture.md#rewriter)：
 
 | 模式 | 客户端怎么来 | 目标怎么定 |
 | --- | --- | --- |
@@ -71,16 +72,30 @@ CVE-2026-111943 影响的中间证书链。
 ## 11.4 连接来源（uid → 应用）
 
 `vpn` 的 `ConnectionOwners` 实现 `app.tekit.mihomo.ConnectionOwnerResolver`；`TekitVpnService` 在
-`findProcess` 开启时把它注册给 `MihomoCore.ownerResolver`，关闭或 VPN 停止时注销。mihomo 的
-`PROCESS-NAME` 匹配通过 JNI 调 `MihomoCore.resolvePackage`，由该 resolver 把连接反查成应用名。
+`findProcess` 开启时把它注册给 `MihomoCore.ownerResolver`，关闭或 VPN 停止时注销并 `close()`。
+mihomo 的 `PROCESS-NAME` 匹配通过 JNI 调 `MihomoCore.resolvePackage`，由该 resolver 把连接反查成
+应用名。
 
-`ConnectionOwnerResolver` 保留三参数抽象方法 `resolve(protocol, source, target)`，新增四参数
-`inboundName` 重载，默认委托给三参数方法。mihomo 的 `Metadata.InName` 经 JNI 传到 Kotlin，
-`MihomoCore` 调四参数方法。顶层 TUN 的 inbound 名是 `DEFAULT-TUN`，第二 TUN 的 inbound 名是
-`companion-tun`。`ConnectionOwners` 只在 core 模式注册；Companion 的 forwarder 模式不启动它。
-`vpn` 的 `ConnectionOwners` 只实现三参数方法，只解析本用户（Managed 路径）的包；四参数默认实现
-丢弃 `inboundName`。没有主用户 owner 表或回调，Companion 的主用户 owner 解析以及把结果交给
-Managed 的通道未实现；双端状态合并/UI 与真机双端路径也未实现。
+`ConnectionOwnerResolver` 保留三参数抽象方法 `resolve(protocol, source, target)`，另有四参数
+`inboundName` 重载，默认委托给三参数方法。mihomo 的 `Metadata.InName` 经 JNI 传到
+Kotlin，`MihomoCore` 调四参数方法。顶层 TUN 的 inbound 名是 `DEFAULT-TUN`，第二 TUN 的 inbound
+名是 `companion-tun`。`ConnectionOwners` 只在 core 模式注册；Companion 的 forwarder 服务不启动它。
+
+`ConnectionOwners` 是 public 的，四参路由如下：
+
+- `DEFAULT-TUN`、null 和其他名字走三参方法，解析当前用户（Managed 路径）的包；
+- `companion-tun` 调 App 安装的 `CompanionOwnerBridgeRegistry.bridge`（实现是
+  `DaemonCompanionOwnerBridge`）。未安装 bridge 或返回 null 都是 owner 未知，不回退到 Managed
+  本用户解析。
+
+`DaemonCompanionOwnerBridge` 通过 `DaemonClient.resolveCompanionOwner(protocol, source, target)`
+同步查询 daemon：独立线程、5 s 超时；失败或超时返回 null，超时后该 App 进程后续查询快速返回
+null。daemon 的 typed `resolveCompanionOwner` 只接受 primary session 且需要 companion session；
+被拒绝、无 companion 或无结果都返回 null，不经过 generic dispatcher 或 exclusive gate。daemon 的
+`CompanionOwnerLookup` 打开主用户（userId 0）App 的 `BridgeProvider` 并调新方法 `resolveOwner`，
+由 uid 1000 在 Companion 主 App 进程里用主用户 Context 的三参 `ConnectionOwners` 解析 TCP/UDP
+归属并返回 package；异常或未知返回空。该 `ConnectionOwners` 懒创建一次并常驻，close 与 provider
+生命周期配对。每次查询是 daemon 线程上的一次同步 provider open/call，不是表快照。
 
 - 10+：`ConnectivityManager.getConnectionOwnerUid(protocol, source, target)` 只返回与调用 VPN 的
   `VpnService` 隧道相关的连接（平台按 `vpn.appliesToUid(uid)` 过滤），其他返回
@@ -91,6 +106,11 @@ Managed 的通道未实现；双端状态合并/UI 与真机双端路径也未�
   的 UDP 就是通配绑定。
 - 表里的地址按 32 位字**小端**打印；`InetAddress.getByAddress` 会把 `::ffff:` 自动转成
   `Inet4Address`，所以直接比 `InetAddress` 即可。
+
+双端状态合并/UI、forwarder 服务重建时运行中 core 替换新 TUN fd（core watcher 已有 forward 时
+丢弃新 duplicate；只有 daemon 重连重发同一 TUN 可用，offer 无 token/generation）、真实设备的
+跨用户 provider/`ConnectivityManager`/`/proc/net` 与整体路径未实现；JVM 测试不覆盖这些路径。
+无 Companion 时主用户没有 VPN。
 
 ```kotlin
 object ProcNetSockets {
@@ -210,7 +230,8 @@ class ConnectionOwners(private val context: Context) : ConnectionOwnerResolver {
 }
 ```
 
-整表在第一次查询时建（`getInstalledPackages(0)`），之后按 app id 命中；receiver 在 API 33+ 用
+该片段展示本用户三参解析与整表缓存；四参路由见上文。整表在第一次查询时建
+（`getInstalledPackages(0)`），之后按 app id 命中；receiver 在 API 33+ 用
 `RECEIVER_NOT_EXPORTED` 注册，更低版本用两参注册；`findProcess` 关闭或 VPN 停止时调用 `close()`
 注销。
 

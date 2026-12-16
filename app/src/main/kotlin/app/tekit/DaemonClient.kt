@@ -25,6 +25,7 @@ import app.tekit.protocol.decodeResult
 import app.tekit.protocol.describe
 import app.tekit.protocol.encodeJson
 import java.io.IOException
+import java.net.InetSocketAddress
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
@@ -42,8 +43,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * converted once, here, into an [RpcException]: a dead binder is DISCONNECTED (possibly executed),
  * no reply within the caller's deadline is TIMEOUT (possibly executed), and a `failure` frame keeps
  * the daemon's error code. The deadline is [TIMEOUT_MS] unless the caller covers a longer method
- * timeout. The descriptor-returning methods [openTaskSnapshot] and [takeCompanionTun] are
- * synchronous binder calls on dedicated threads with their own deadlines.
+ * timeout. The typed binder methods [openTaskSnapshot], [takeCompanionTun] and
+ * [resolveCompanionOwner] are synchronous calls on dedicated threads with their own deadlines.
  *
  * A descriptor handed to [callWithFile] belongs to this client from the moment of the call: the
  * binder transaction duplicates it for the daemon, so this side closes it after the call whatever
@@ -68,6 +69,14 @@ class DaemonClient(
 
     @Volatile
     private var companionTunStuck = false
+
+    /** One thread for the synchronous connection owner lookup, separate from descriptor calls. */
+    private val ownerLookupExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "tekit-owner-lookup").apply { isDaemon = true }
+    }
+
+    @Volatile
+    private var ownerLookupStuck = false
 
     suspend fun <P, R> call(method: Method<P, R>, params: P, timeoutMs: Long = TIMEOUT_MS): R =
         exchange(method, params, timeoutMs) { service, paramsJson, callback ->
@@ -288,6 +297,72 @@ class DaemonClient(
         }
     }
 
+    /**
+     * Resolves the owner of one connection through tekit-daemon and the main-user companion.
+     *
+     * The synchronous binder call runs on a dedicated thread and this side waits at most
+     * [OWNER_LOOKUP_TIMEOUT_MS]. A missing daemon, a dead binder, a failed call, a timeout and an
+     * unknown owner all answer null. A call that overruns marks the lookup as stalled, so later
+     * lookups answer null instead of queueing behind it.
+     */
+    fun resolveCompanionOwner(
+        protocol: Int,
+        source: InetSocketAddress,
+        target: InetSocketAddress,
+    ): String? {
+        if (ownerLookupStuck) return null
+        val service = daemon() ?: return null
+        val sourceIp = source.address?.hostAddress ?: source.hostString
+        val targetIp = target.address?.hostAddress ?: target.hostString
+        val call = try {
+            ownerLookupExecutor.submit(Callable {
+                resolveOwner(service, protocol, sourceIp, source.port, targetIp, target.port)
+            })
+        } catch (failure: RejectedExecutionException) {
+            Log.w(TAG, "could not queue the connection owner lookup: ${failure.describe()}")
+            return null
+        }
+        return try {
+            call.get(OWNER_LOOKUP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (failure: TimeoutException) {
+            ownerLookupStuck = true
+            Log.w(
+                TAG,
+                "the connection owner lookup did not return within $OWNER_LOOKUP_TIMEOUT_MS ms; " +
+                    "owner lookups are disabled for this process",
+            )
+            null
+        } catch (failure: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
+        } catch (failure: ExecutionException) {
+            Log.w(TAG, "the connection owner lookup failed: ${failure.cause?.describe()}")
+            null
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "the connection owner lookup failed: ${failure.describe()}", failure)
+            null
+        }
+    }
+
+    /** The synchronous owner lookup; runs on the dedicated owner-lookup thread. */
+    private fun resolveOwner(
+        service: IDaemonService,
+        protocol: Int,
+        sourceIp: String,
+        sourcePort: Int,
+        targetIp: String,
+        targetPort: Int,
+    ): String? = try {
+        service.resolveCompanionOwner(protocol, sourceIp, sourcePort, targetIp, targetPort)
+            ?.takeIf { it.isNotBlank() }
+    } catch (failure: RemoteException) {
+        Log.w(TAG, "tekit-daemon died during the connection owner lookup: ${failure.describe()}")
+        null
+    } catch (failure: RuntimeException) {
+        Log.w(TAG, "could not resolve the connection owner: ${failure.describe()}", failure)
+        null
+    }
+
     /** The synchronous TUN body; runs on the dedicated companion TUN thread. */
     private fun takeTun(service: IDaemonService): ParcelFileDescriptor? {
         val tun = arrayOfNulls<ParcelFileDescriptor>(1)
@@ -486,6 +561,9 @@ class DaemonClient(
 
         /** The companion TUN call also returns a descriptor; a healthy daemon answers in ms. */
         const val TUN_TIMEOUT_MS = 3_000L
+
+        /** Covers the provider open retry and one main-user owner query. */
+        const val OWNER_LOOKUP_TIMEOUT_MS = 5_000L
 
         /** A stream start always needs a callback; the collector learns about the end from EOF. */
         val NOOP_CALLBACK: IDaemonCallback = object : IDaemonCallback.Stub() {

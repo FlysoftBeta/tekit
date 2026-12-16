@@ -15,7 +15,7 @@ internal enum class CallerRole {
  *
  * A UID that matches neither attached session, or matches both, has no role and is refused. The
  * companion is restricted by [CompanionMethods]; the primary keeps every generic method. The typed
- * binder methods check their roles through the companion TUN rules below.
+ * binder methods check their roles through the companion TUN and connection-owner rules below.
  */
 internal object SessionAccess {
     fun role(callerUid: Int, primaryAppUid: Int?, companionAppUid: Int?): CallerRole? {
@@ -43,4 +43,8 @@ internal object SessionAccess {
     /** Either attached session withdraws the held TUN. */
     fun allowsCompanionTunWithdraw(role: CallerRole?): Boolean =
         role == CallerRole.PRIMARY || role == CallerRole.COMPANION
+
+    /** The primary session queries connection owners while a main-user companion is attached. */
+    fun allowsCompanionOwnerLookup(role: CallerRole?, companionAttached: Boolean): Boolean =
+        role == CallerRole.PRIMARY && companionAttached
 }

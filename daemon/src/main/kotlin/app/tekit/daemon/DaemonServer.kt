@@ -36,7 +36,9 @@ import kotlinx.serialization.json.JsonNull
  * in [CompanionMethods]. A caller UID that matches neither session, or both, is refused. Each
  * typed binder method checks the role it requires directly: task snapshots and log streams belong
  * to the primary, while the companion TUN channel allows an offer from the companion, a take from
- * the primary and a withdrawal from either. Typed methods bypass [handlers] and the exclusive gate.
+ * the primary and a withdrawal from either, and connection-owner lookups belong to the primary
+ * while a main-user companion session is attached. Typed methods bypass [handlers] and the
+ * exclusive gate.
  *
  * Generic mutating methods take the lifecycle exclusively before their handler runs and are
  * refused with UNAVAILABLE while another exclusive operation holds it or the instance is stopping;
@@ -59,6 +61,7 @@ internal class DaemonServer(
     private val tasks: SystemTasks,
     private val logs: LogStreams,
     private val companionTun: CompanionTun<ParcelFileDescriptor>,
+    private val companionOwners: CompanionOwnerLookup,
     private val session: () -> AppSession?,
     private val companionSession: () -> AppSession?,
     private val firstSession: Job,
@@ -244,6 +247,28 @@ internal class DaemonServer(
         }
         companionTun.withdraw()
         reply(callback, Frame.Response(0, JsonNull))
+    }
+
+    /**
+     * Resolves one connection owner through the main-user companion App. Only the primary session
+     * may ask, and only while a companion session is attached; every other caller, an invalid
+     * address or port, an unavailable companion and a failed provider query answer null. The lookup
+     * is synchronous and runs outside the generic dispatcher and exclusive gate.
+     */
+    override fun resolveCompanionOwner(
+        protocol: Int,
+        sourceIp: String?,
+        sourcePort: Int,
+        targetIp: String?,
+        targetPort: Int,
+    ): String? {
+        val role = callerRole(Binder.getCallingUid())
+        if (!SessionAccess.allowsCompanionOwnerLookup(role, companionSession() != null)) {
+            return null
+        }
+        val query = companionOwnerQuery(protocol, sourceIp, sourcePort, targetIp, targetPort)
+            ?: return null
+        return companionOwners.lookup(query)
     }
 
     /**

@@ -228,6 +228,12 @@ internal class DaemonRuntime {
         fileHandlers = FileHandlers()
         companionTun = androidCompanionTun()
         val logStreams = LogStreams()
+        val companionOwners = CompanionOwnerLookup.over(providers) { failure ->
+            Log.i(
+                TAG,
+                "the main-user App could not resolve a connection owner: ${failure.describe()}",
+            )
+        }
         server = DaemonServer(
             scope = scope,
             handlers = handlers,
@@ -235,6 +241,7 @@ internal class DaemonRuntime {
             tasks = tasks,
             logs = logStreams,
             companionTun = companionTun,
+            companionOwners = companionOwners,
             session = { session },
             companionSession = { companionSession },
             firstSession = firstSession,

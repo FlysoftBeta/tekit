@@ -142,7 +142,8 @@ daemon 时运行的 `pidof`。`row.sh` 里的 `content` 和 `profile.sh` 里的 
 
 - **binder**：appdomain ↔ appdomain 可 `call`/`transfer`。App 导出 `app.tekit.bridge` provider，
   `tekit-daemon` 用 `getContentProviderExternal` attach，App 在 reply 里把 daemon 自己 find 不到的
-  系统服务 binder 交给 uid 1000 进程使用（[10](10-bridge.md)）。Android 层需要 `exported` 与 uid 校验。
+  系统服务 binder 交给 uid 1000 进程使用（[10](10-bridge.md)）。`attach`、`profileOwner` 和
+  `resolveOwner` 都只接受 uid 1000 的调用者；Android 层需要 `exported` 与 uid 校验。
 - **Companion bridge**：目标不是主用户时，daemon 还会打开主用户 provider 得到独立的 companion
   session。它的 generic RPC 白名单是 `system.hello`、`system.status`；其他 generic 方法、generic
   文件调用、`openTaskSnapshot` 和日志流拒绝 `PERMISSION_DENIED`。typed companion TUN 三个方法是
@@ -154,8 +155,15 @@ daemon 时运行的 `pidof`。`row.sh` 里的 `content` 和 `profile.sh` 里的 
   按主用户 always-on selection 建立主用户 TUN 并 offer fd，不拥有独立 VPN 配置或开关，不运行完整
   本地 VPN/rewriter。managed target 下 primary session 可以调用 `vpn.restore`，它作用于主用户；
   `MainScopedMethods` 只剩 display、teardown 和 `update.install`
-  （[contracts](../contracts.md#session-authorization)）。主用户 owner 解析与回传、双端状态合并/UI、
-  真机双端路径未实现。
+  （[contracts](../contracts.md#session-authorization)）。typed `resolveCompanionOwner` 是
+  primary-only 的 owner 查询，且需要 companion session：daemon 打开主用户（userId 0）App 的
+  `BridgeProvider` 调 `resolveOwner`，由 uid 1000 在 Companion 主 App 进程里用主用户 Context 的
+  `ConnectionOwners` 解析并返回 package；拒绝、无 companion 或无结果返回 null，不经过 generic
+  dispatcher 或 exclusive gate。Managed Primary 的四参 `ConnectionOwners` 对 `companion-tun` 走这条
+  通道，未安装 bridge 或 null 不回退本用户解析；每次查询是同步 provider open/call，不是表快照。
+  双端状态合并/UI、运行中 core 替换 forwarder 重建后的新 TUN fd（缺少 offer token/generation，
+  只有 daemon 重连重发同一 TUN 可用）、真实设备跨用户 provider/`ConnectivityManager`/`/proc/net`
+  与整体路径未实现。
 - **profile owner**：参考策略 c6 里 `sprd_engineermode_app` 没有 `device_policy_service` 的
   `service_manager find`；AOSP 把 `device_policy_service` 归入 `app_api_service`，
   `untrusted_app_all` 有 `app_api_service` find。daemon 的本地 DPM 查询失败时，经 bridge 的
