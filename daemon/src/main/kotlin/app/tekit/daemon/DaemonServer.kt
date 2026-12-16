@@ -30,22 +30,27 @@ import kotlinx.serialization.json.JsonNull
 /**
  * The daemon binder the App receives through the bridge.
  *
- * Every call is authenticated against the attached sessions: the caller must run as the primary
+ * Generic calls are authenticated against the attached sessions: the caller must run as the primary
  * session's [AppSession.appUid] or the main-user companion's, or the reply is PERMISSION_DENIED.
- * The primary session keeps every method; the companion session may call only the methods in
- * [CompanionMethods]. A caller UID that matches neither session, or both, is refused. Mutating
- * methods take the lifecycle exclusively before their handler runs and are refused with UNAVAILABLE
- * while another exclusive operation holds it or the instance is stopping; read-only methods are
- * dispatched directly. The params JSON is parsed strictly and dispatched through [handlers]; file
- * methods use the separate [fileHandlers] table, so install and update implementations are added
- * later without changing this class. The received descriptors are always closed on this side,
- * after the handler and before the reply.
+ * The primary session keeps every generic method; the companion session may call only the methods
+ * in [CompanionMethods]. A caller UID that matches neither session, or both, is refused. Each
+ * typed binder method checks the role it requires directly: task snapshots and log streams belong
+ * to the primary, while the companion TUN channel allows an offer from the companion, a take from
+ * the primary and a withdrawal from either. Typed methods bypass [handlers] and the exclusive gate.
  *
- * The App can hold this binder before the first session is published, while this instance still takes
- * over from another one. Such a call waits for [firstSession] instead of being refused.
+ * Generic mutating methods take the lifecycle exclusively before their handler runs and are
+ * refused with UNAVAILABLE while another exclusive operation holds it or the instance is stopping;
+ * read-only methods are dispatched directly. The params JSON is parsed strictly and dispatched
+ * through [handlers]; file methods use the separate [fileHandlers] table. Received generic-call
+ * descriptors are closed on this side after the handler and before the reply.
  *
- * A log stream descriptor is the exception: once validated it belongs to [LogStreams] until that
- * stream ends, so this class closes it only when the request is rejected.
+ * The App can hold this binder before the first session is published, while this instance still
+ * takes over from another one. Such a generic call waits for [firstSession] instead of being
+ * refused.
+ *
+ * Two descriptors outlive their call: a log stream sink belongs to [LogStreams] until that stream
+ * ends, and an accepted companion TUN belongs to [CompanionTun] until it is replaced, withdrawn or
+ * the daemon exits. This class closes each of them only when the request is rejected.
  */
 internal class DaemonServer(
     private val scope: CoroutineScope,
@@ -53,6 +58,7 @@ internal class DaemonServer(
     val fileHandlers: FileHandlers,
     private val tasks: SystemTasks,
     private val logs: LogStreams,
+    private val companionTun: CompanionTun<ParcelFileDescriptor>,
     private val session: () -> AppSession?,
     private val companionSession: () -> AppSession?,
     private val firstSession: Job,
@@ -162,6 +168,85 @@ internal class DaemonServer(
     }
 
     /**
+     * Holds the companion's TUN, replacing the descriptor the daemon held before. The store owns
+     * the received descriptor after acceptance; this server closes it only when the request is
+     * refused.
+     */
+    override fun offerCompanionTun(tun: ParcelFileDescriptor?, callback: IDaemonCallback?) {
+        if (callback == null) {
+            tun?.let(::closeFd)
+            Log.w(TAG, "dropping a companion TUN offer without a callback")
+            return
+        }
+        if (!SessionAccess.allowsCompanionTunOffer(callerRole(Binder.getCallingUid()))) {
+            tun?.let(::closeFd)
+            replyFailure(
+                callback,
+                ErrorCode.PERMISSION_DENIED,
+                "only the companion session may offer the primary user's TUN",
+            )
+            return
+        }
+        if (tun == null) {
+            replyFailure(callback, ErrorCode.BAD_REQUEST, "a TUN descriptor is required")
+            return
+        }
+        companionTun.offer(tun)
+        reply(callback, Frame.Response(0, JsonNull))
+    }
+
+    /**
+     * Writes a new duplicate of the held TUN into `tun[0]`; the App closes it. The call is
+     * synchronous because the descriptor travels in this transaction, not in a reply frame. The
+     * held descriptor stays in [companionTun] for later takes.
+     */
+    override fun takeCompanionTun(tun: Array<ParcelFileDescriptor?>?): String {
+        if (!SessionAccess.allowsCompanionTunTake(callerRole(Binder.getCallingUid()))) {
+            return encodeFailure(
+                ErrorCode.PERMISSION_DENIED,
+                "only the attached App may take the companion TUN",
+            )
+        }
+        if (tun == null || tun.size != 1) {
+            return encodeFailure(
+                ErrorCode.BAD_REQUEST,
+                "the companion TUN array must hold one descriptor",
+            )
+        }
+        val success = FrameCodec.encode(Frame.Response(0, JsonNull))
+        return try {
+            val duplicate = companionTun.take()
+                ?: return encodeFailure(ErrorCode.NOT_FOUND, "no companion TUN is available")
+            tun[0] = duplicate
+            success
+        } catch (failure: Throwable) {
+            Log.e(TAG, "could not duplicate the companion TUN: ${failure.describe()}", failure)
+            encodeFailure(
+                ErrorCode.INTERNAL,
+                "could not duplicate the companion TUN: ${failure.describe()}",
+            )
+        }
+    }
+
+    /** Withdraws the held TUN for either attached role, closing the daemon's descriptor. */
+    override fun withdrawCompanionTun(callback: IDaemonCallback?) {
+        if (callback == null) {
+            Log.w(TAG, "dropping a companion TUN withdrawal without a callback")
+            return
+        }
+        if (!SessionAccess.allowsCompanionTunWithdraw(callerRole(Binder.getCallingUid()))) {
+            replyFailure(
+                callback,
+                ErrorCode.PERMISSION_DENIED,
+                "only an attached App session may withdraw the companion TUN",
+            )
+            return
+        }
+        companionTun.withdraw()
+        reply(callback, Frame.Response(0, JsonNull))
+    }
+
+    /**
      * Validates a stream request once for both commands. The server closes the descriptor only on a
      * rejection; after [start] returns, the stream is its single owner.
      */
@@ -196,12 +281,18 @@ internal class DaemonServer(
         start(sink, callback)
     }
 
+    private fun callerRole(callerUid: Int): CallerRole? =
+        SessionAccess.role(callerUid, session()?.appUid, companionSession()?.appUid)
+
     private fun isPrimaryCaller(callerUid: Int): Boolean =
-        SessionAccess.role(callerUid, session()?.appUid, companionSession()?.appUid) ==
-            CallerRole.PRIMARY
+        callerRole(callerUid) == CallerRole.PRIMARY
 
     private fun encodeFailure(code: ErrorCode, message: String): String =
         FrameCodec.encode(Frame.Failure(0, RpcError(code, message)))
+
+    private fun replyFailure(callback: IDaemonCallback, code: ErrorCode, message: String) {
+        reply(callback, Frame.Failure(0, RpcError(code, message)))
+    }
 
     /** Registers more plain methods after construction; later daemon components use this. */
     fun register(block: Handlers.() -> Unit) {

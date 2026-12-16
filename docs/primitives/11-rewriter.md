@@ -73,6 +73,13 @@ CVE-2026-111943 影响的中间证书链。
 `findProcess` 开启时把它注册给 `MihomoCore.ownerResolver`，关闭或 VPN 停止时注销。mihomo 的
 `PROCESS-NAME` 匹配通过 JNI 调 `MihomoCore.resolvePackage`，由该 resolver 把连接反查成应用名。
 
+`ConnectionOwnerResolver` 保留三参数抽象方法 `resolve(protocol, source, target)`，新增四参数
+`inboundName` 重载，默认委托给三参数方法。mihomo 的 `Metadata.InName` 经 JNI 传到 Kotlin，
+`MihomoCore` 调四参数方法。顶层 TUN 的 inbound 名是 `DEFAULT-TUN`，第二 TUN 的 inbound 名是
+`companion-tun`。当前 `vpn` 的 `ConnectionOwners` 只实现三参数方法，只解析本用户（Managed 路径）
+的包；四参数默认实现丢弃 `inboundName`。没有主用户 owner 表或回调，Companion 的主用户 owner
+解析以及把结果交给 Managed 的通道未实现。
+
 - 10+：`ConnectivityManager.getConnectionOwnerUid(protocol, source, target)` 只返回与调用 VPN 的
   `VpnService` 隧道相关的连接（平台按 `vpn.appliesToUid(uid)` 过滤），其他返回
   `Process.INVALID_UID`。

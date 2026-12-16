@@ -24,6 +24,8 @@ data class CoreOverrides(
     val uiDir: String,
     /** False forces `find-process-mode: off`; true keeps the profile's mode for PROCESS-NAME rules. */
     val findProcess: Boolean,
+    /** Detached fd of the Companion main user TUN; mihomo owns it. Absent starts no second TUN inbound. */
+    val forwardTunFd: Int? = null,
 )
 
 class MihomoException(message: String) : Exception(message)
@@ -35,6 +37,18 @@ fun interface ConnectionOwnerResolver {
      * block for long. [protocol] is `IPPROTO_TCP` or `IPPROTO_UDP`; null when the owner is unknown.
      */
     fun resolve(protocol: Int, source: InetSocketAddress, target: InetSocketAddress): String?
+
+    /**
+     * Resolves a connection that arrived through a TUN listener. [inboundName] is mihomo's inbound
+     * name, `DEFAULT-TUN` for the top-level TUN or `companion-tun` for the second TUN. Resolvers
+     * that do not distinguish inbounds use the default delegation.
+     */
+    fun resolve(
+        protocol: Int,
+        source: InetSocketAddress,
+        target: InetSocketAddress,
+        inboundName: String?,
+    ): String? = resolve(protocol, source, target)
 }
 
 /** In-process mihomo (Clash Meta) kernel, built from Go into libmihomo.so. One instance per process. */
@@ -60,7 +74,7 @@ object MihomoCore {
         if (error != null) throw MihomoException(error)
     }
 
-    /** Stops the kernel and closes the TUN fd it owns. Idempotent. */
+    /** Stops the kernel and closes the TUN descriptors it owns. Idempotent. */
     external fun stop()
 
     /** Called from native code; see `owner.go`. */
@@ -71,6 +85,7 @@ object MihomoCore {
         sourcePort: Int,
         targetIp: String,
         targetPort: Int,
+        inboundName: String?,
     ): String? {
         val resolver = ownerResolver ?: return null
         return try {
@@ -78,6 +93,7 @@ object MihomoCore {
                 protocol,
                 InetSocketAddress(InetAddress.getByName(sourceIp), sourcePort),
                 InetSocketAddress(InetAddress.getByName(targetIp), targetPort),
+                inboundName,
             )
         } catch (failure: Exception) {
             Log.w(TAG, "Could not resolve the owner of $sourceIp:$sourcePort", failure)

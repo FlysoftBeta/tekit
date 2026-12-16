@@ -11,10 +11,11 @@ internal enum class CallerRole {
 
 /**
  * Resolves a caller UID to the primary or companion App session and decides whether that role may
- * call a method.
+ * call a generic method.
  *
  * A UID that matches neither attached session, or matches both, has no role and is refused. The
- * companion is restricted by [CompanionMethods]; the primary keeps every method.
+ * companion is restricted by [CompanionMethods]; the primary keeps every generic method. The typed
+ * binder methods check their roles through the companion TUN rules below.
  */
 internal object SessionAccess {
     fun role(callerUid: Int, primaryAppUid: Int?, companionAppUid: Int?): CallerRole? {
@@ -32,4 +33,14 @@ internal object SessionAccess {
         CallerRole.PRIMARY -> true
         CallerRole.COMPANION -> CompanionMethods.allows(method)
     }
+
+    /** Only the companion session offers the primary user's TUN. */
+    fun allowsCompanionTunOffer(role: CallerRole?): Boolean = role == CallerRole.COMPANION
+
+    /** Only the primary session takes a duplicate of the held TUN. */
+    fun allowsCompanionTunTake(role: CallerRole?): Boolean = role == CallerRole.PRIMARY
+
+    /** Either attached session withdraws the held TUN. */
+    fun allowsCompanionTunWithdraw(role: CallerRole?): Boolean =
+        role == CallerRole.PRIMARY || role == CallerRole.COMPANION
 }

@@ -17,7 +17,9 @@
 目标不是主用户时 daemon 同时持有两条 bridge：primary 打开目标用户 provider 并期望目标用户 App，
 companion 打开主用户 provider 并期望主用户 App；target=main 时没有 companion bridge。两条 bridge
 使用同一个 daemon binder，companion bridge 只在 primary session 发布后启动；一条 bridge 的 attach
-或 detach 不覆盖另一条的 session；shutdown/exit 停两条。
+或 detach 不覆盖另一条的 session；shutdown/exit 停两条。companion session 的 generic RPC 白名单保持
+`system.hello` 与 `system.status`；typed companion TUN 三个方法是白名单之外的显式 fd 通道，不是
+generic 方法。
 
 extras / reply 的 key、类型与必填性见 [contracts](../contracts.md#bridge-attach)；双 session 的
 UID 授权与 allowlist 见 [contracts](../contracts.md#session-authorization)；AIDL 方法顺序与
@@ -132,11 +134,14 @@ fun attach(userId: Int): Attachment {
   由 App 的 DPM 查询（见 [contracts](../contracts.md#bridge-profile-owner-query)）；`activity`、
   settings provider 与 system Context 的 `UserManager` 可以自己用。
 - provider 的 attach 校验只证明调用方是 uid 1000；daemon 方法按 primary session 和 companion
-  session 的 `appUid` 分别校验调用者。primary 保持全部方法；companion 只允许 `system.hello` 和
-  `system.status`，其余方法、文件调用、`openTaskSnapshot` 和日志流都拒绝 `PERMISSION_DENIED`。
-  调用者 UID 同时匹配两个 session 或都不匹配时也拒绝；`DaemonStatus` 只描述 primary session。
-  companion session 不替换 primary，也不发布 packages、installer、Ensure 或 first-session
-  完成。授权细节见 [contracts](../contracts.md#session-authorization)。
+  session 的 `appUid` 分别校验调用者。primary 保持全部 generic 方法；companion 的 generic 白名单
+  是 `system.hello` 和 `system.status`，其余 generic 方法、generic 文件调用、`openTaskSnapshot`
+  和日志流都拒绝 `PERMISSION_DENIED`。调用者 UID 同时匹配两个 session 或都不匹配时也拒绝；
+  `DaemonStatus` 只描述 primary session。companion session 不替换 primary，也不发布 packages、
+  installer、Ensure 或 first-session 完成。typed companion TUN 三个方法是 companion generic
+  白名单的显式 fd 例外，按 session 角色授权，不经过 generic dispatcher 或 exclusive gate
+  （见 [10.4](#104-companion-tun-fd-通道)）。授权细节见
+  [contracts](../contracts.md#session-authorization)。
 
 ## 10.3 AIDL 形状
 
@@ -144,7 +149,7 @@ App 只持有 daemon 的一个接口；daemon 回 App 只用一个 callback：
 
 | 方向 | 接口 | 内容 |
 | --- | --- | --- |
-| App → daemon | `IDaemonService` | `call` / `callWithFile` / `callWithFiles`（oneway）、`openTaskSnapshot`（同步）、`startLogStream` / `startDmesgStream` / `startLogcatDump`（oneway） |
+| App → daemon | `IDaemonService` | `call` / `callWithFile` / `callWithFiles`（oneway）、`openTaskSnapshot`（同步）、`startLogStream` / `startDmesgStream` / `startLogcatDump`（oneway）；typed companion TUN：`offerCompanionTun` / `withdrawCompanionTun`（oneway）、`takeCompanionTun`（同步 `out PFD[]`） |
 | daemon → App | `IDaemonCallback` | `oneway onFrame(String)`，每次调用最多一次 |
 
 签名、事务顺序与 fd 所有权见 [contracts](../contracts.md#aidl)，frame 格式见
@@ -154,5 +159,28 @@ App 只持有 daemon 的一个接口；daemon 回 App 只用一个 callback：
 - 大块数据（APK、应用列表、快照、日志）用 `ParcelFileDescriptor` 传，不塞进 binder 事务；描述符
   不跨调用共享，也不靠文件路径传递。
 - `oneway` 方法立即返回，结果走 callback；需要随事务带回 fd 的只能是同步方法（`out
-  ParcelFileDescriptor[]`）。
+  ParcelFileDescriptor[]`）。`openTaskSnapshot` 和 `takeCompanionTun` 是同步方法。
 - binder 事务会 dup 描述符，发送方在调用返回后关闭自己那一份。
+
+## 10.4 Companion TUN fd 通道
+
+三个 typed 方法只传 TUN 描述符，不是 JSON-RPC 方法，不经过 generic dispatcher，也不拿 exclusive
+gate：
+
+| 方法 | 允许的 session | 行为 |
+| --- | --- | --- |
+| `offerCompanionTun(in ParcelFileDescriptor fd, IDaemonCallback callback)` | companion | 传入 TUN fd；daemon 持有副本，替换时关闭旧副本 |
+| `takeCompanionTun(out ParcelFileDescriptor[] fd)` | primary | 同步；传入一元素数组，写入新 duplicate；无可用为 `NOT_FOUND` |
+| `withdrawCompanionTun(IDaemonCallback callback)` | primary 或 companion | 释放并关闭 daemon 持有的 TUN fd |
+
+- daemon 只有一个 companion TUN 槽位。`offerCompanionTun` 替换并关闭旧 fd；`withdrawCompanionTun`
+  和 daemon 关闭/退出释放并关闭当前 fd。
+- `offerCompanionTun` 不关闭调用方的 fd，`DaemonClient` 的封装同样不关闭；调用方关闭自己的
+  descriptor。`takeCompanionTun` 返回的是新的 duplicate，daemon 保留自己的句柄，调用方关闭返回
+  的 fd。两侧各自只关闭自己的副本。
+- 未知 UID、同时匹配 primary 和 companion 两个 session 的 UID，或没有 attach 的调用方都是
+  `PERMISSION_DENIED`。companion 的 generic 白名单不增加方法；这三个 typed 方法就是白名单的
+  显式 fd 例外。
+- `DaemonClient` 有这三个方法的封装；VPN 启动路径不调用它们，生产代码没有设置
+  `forwardTunFd` 的调用方。契约见
+  [contracts](../contracts.md#companion-tun-descriptor)。

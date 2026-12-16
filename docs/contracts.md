@@ -160,14 +160,29 @@ previous attachment stays as a handoff fallback.
 against the primary and companion sessions
 ([`SessionAccess`](../daemon/src/main/kotlin/app/tekit/daemon/SessionAccess.kt)). A UID that matches
 neither session, or both sessions, is `PERMISSION_DENIED`. The primary session's UID keeps every
-method, including `system.policy`, `system.permissions` and `system.repair`. The companion
-session's UID may call only `system.hello` and `system.status`
+generic method, including `system.policy`, `system.permissions` and `system.repair`. The companion
+session's UID may call only `system.hello` and `system.status` through the generic dispatcher
 ([`CompanionMethods`](../daemon/src/main/kotlin/app/tekit/daemon/CompanionMethods.kt)); every other
-method, `callWithFile`/`callWithFiles`, `openTaskSnapshot` and the log streams are
-`PERMISSION_DENIED` before dispatch. The companion session is read-only and does not select the
-main-user ensure engine. The primary session's three ensure calls do; there is no separate
-request-scoped main scope or main-scoped RPC (see
+generic method, `callWithFile`/`callWithFiles`, `openTaskSnapshot` and the log streams are
+`PERMISSION_DENIED` before dispatch. The companion session is generic-RPC read-only and does not
+select the main-user ensure engine. The primary session's three ensure calls do; there is no
+separate request-scoped main scope or main-scoped RPC (see
 [Main-user target scope](#main-user-target-scope)).
+
+The typed companion TUN methods are the explicit exception to the companion generic allowlist. They
+are not generic JSON-RPC methods and do not pass through the generic dispatcher or the exclusive
+gate:
+
+| Typed AIDL method | Primary session UID | Companion session UID |
+| --- | --- | --- |
+| `offerCompanionTun(in PFD, callback)` | denied | allowed |
+| `takeCompanionTun(out PFD[])` | allowed | denied |
+| `withdrawCompanionTun(callback)` | allowed | allowed |
+
+An unknown UID, a UID matching both sessions, or an unattached caller is `PERMISSION_DENIED`. The
+daemon holds one companion TUN descriptor; its ownership rules are in
+[Companion TUN descriptor](#companion-tun-descriptor). The companion generic allowlist stays
+`system.hello` and `system.status`, and no generic companion method carries a descriptor.
 
 The primary session is the target-user App session; the companion session is the main-user App
 session and exists only while the daemon target is not the main user. The first-session wait is the
@@ -219,14 +234,23 @@ order, which is the transaction order. New methods go at the end only.
 | 5 | `oneway void startLogStream(in ParcelFileDescriptor sink, IDaemonCallback callback)` | Streams logcat until the reader closes |
 | 6 | `oneway void startDmesgStream(in ParcelFileDescriptor sink, IDaemonCallback callback)` | Copies one `dmesg -r` snapshot, then closes |
 | 7 | `oneway void startLogcatDump(in ParcelFileDescriptor sink, IDaemonCallback callback)` | Copies the whole logcat buffer, then closes |
+| 8 | `oneway void offerCompanionTun(in ParcelFileDescriptor fd, IDaemonCallback callback)` | Companion session only; replaces the held descriptor, closing the old one |
+| 9 | `takeCompanionTun(out ParcelFileDescriptor[] fd)` | Synchronous; primary session only; one-element array; returns a new duplicate; `NOT_FOUND` when none is held |
+| 10 | `oneway void withdrawCompanionTun(IDaemonCallback callback)` | Primary or companion session; releases and closes the held descriptor |
+
+The typed methods keep the companion generic allowlist at `system.hello` and `system.status`; they
+do not use the generic dispatcher, the method table or the exclusive gate.
 
 [`IDaemonCallback`](../bridge/src/main/aidl/app/tekit/bridge/IDaemonCallback.aidl) has one method:
 `oneway void onFrame(String frame)`, delivered at most once per call or stream.
 
-`openTaskSnapshot` is the only synchronous transaction: the descriptor travels in it, so the reply
-is an encoded [`Frame`](../protocol/src/main/kotlin/app/tekit/protocol/Frames.kt). The descriptor
-carries the task snapshot as JPEG. The caller passes a one-element array (otherwise `BAD_REQUEST`)
-and owns the descriptor it receives. A task without a snapshot is `NOT_FOUND`.
+`openTaskSnapshot` and `takeCompanionTun` are synchronous transactions. For `openTaskSnapshot` the
+descriptor travels in the reply, so the reply is an encoded
+[`Frame`](../protocol/src/main/kotlin/app/tekit/protocol/Frames.kt). The descriptor carries the
+task snapshot as JPEG. The caller passes a one-element array (otherwise `BAD_REQUEST`) and owns the
+descriptor it receives. A task without a snapshot is `NOT_FOUND`. `takeCompanionTun` carries the
+TUN descriptor in its one-element `out` array; its descriptor rules are in
+[Companion TUN descriptor](#companion-tun-descriptor).
 
 [`DaemonServer`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonServer.kt) handles `call`,
 `callWithFile` and `callWithFiles` in this order: a call without a callback is dropped; the call
@@ -263,6 +287,65 @@ request's `timeoutMs` plus 30 s, and `profileInstallSelf` passes twice `timeoutM
 - A log stream sink is the exception: once `startLogStream`/`startDmesgStream`/`startLogcatDump`
   accepts it, the stream owns it and closes it exactly once. `DaemonServer` closes it only when the
   request is rejected (no callback, wrong uid). The App closes its read end to end a logcat stream.
+
+### Companion TUN descriptor
+
+The typed companion TUN methods have a separate descriptor contract outside `callWithFile` and its
+exclusive gate. The daemon holds at most one received TUN descriptor.
+
+- `offerCompanionTun` accepts only the companion session. A successful offer takes a duplicate of
+  the passed `ParcelFileDescriptor`; when a descriptor is already held, the offer replaces it and
+  the daemon closes the old hold. The offer does not close the caller's descriptor. The App's
+  `DaemonClient` wrapper leaves that caller-owned descriptor open for the caller to close.
+- `takeCompanionTun` accepts only the primary session and a one-element `out` array. The daemon
+  writes a new duplicate into the array and keeps its own hold. The caller owns and closes the
+  returned descriptor. With no held descriptor the call reports `NOT_FOUND`.
+- `withdrawCompanionTun` accepts the primary or companion session and releases the daemon's hold,
+  closing its descriptor. Daemon shutdown and exit also release and close a held descriptor.
+- An unknown UID, a UID matching both sessions, or no attached session is `PERMISSION_DENIED`.
+  These methods do not use the generic dispatcher or the exclusive gate, and their names are not
+  entries in the [method table](#method-table). The generic companion allowlist is
+  `system.hello` and `system.status`.
+- The caller closes the descriptor it offered; the daemon closes its held duplicate and each
+  descriptor it returns; the taker closes the returned duplicate. Each side closes its own copy
+  exactly once.
+
+## mihomo profile overrides
+
+The JNI facade accepts `CoreOverrides`, whose `forwardTunFd: Int?` defaults to `null`. A null value
+adds no companion listener. A non-null value makes
+[`profile.go`](../proxy/src/main/go/profile.go) add one synthetic inbound to `listeners`:
+
+| Field | Value |
+| --- | --- |
+| name | `companion-tun` |
+| type | `tun` |
+| `file-descriptor` | the passed fd |
+| stack | `gvisor` |
+| MTU | `9000` |
+| inet4 | `172.19.0.1/30` |
+| inet6 | `fdfe:dcba:9876::1/126` |
+| `dns-hijack` | `any:53` |
+| `auto-route` | `false` |
+
+The top-level TUN is the Managed user's own TUN, and both TUNs share the same mihomo core's tunnel,
+rules and rewriter. The override carries a descriptor number, not a file path. No
+production caller sets `forwardTunFd`; the Managed App's descriptor take and `forwardTunFd` wiring
+and the Companion forwarder are not implemented.
+
+## Connection owner resolver
+
+The core's connection metadata reaches Kotlin through JNI with `Metadata.InName`. The top-level
+TUN's inbound name is `DEFAULT-TUN`; the second TUN's name is `companion-tun`. `MihomoCore` calls the
+four-argument resolver with that inbound name.
+
+`ConnectionOwnerResolver` keeps the abstract three-argument method
+`resolve(protocol: Int, source: InetSocketAddress, target: InetSocketAddress): String?`. It adds a
+four-argument overload with an `inboundName` parameter whose default implementation delegates to
+the three-argument method. The current `vpn` `ConnectionOwners` implements only the three-argument
+method and resolves packages for the current user (the Managed user); it has no main-user owner
+table and the default overload discards `inboundName`. Main-user owner resolution and the transfer
+of its results to the Managed App are not implemented.
 
 ## Frames
 
@@ -344,10 +427,11 @@ The param and result shapes are the serializers in
 [`MutatingMethods.requiresExclusive`](../daemon/src/main/kotlin/app/tekit/daemon/MutatingMethods.kt).
 A mutating method waits up to 5 s (`EXCLUSIVE_TIMEOUT_MS`) for a running exclusive operation and is
 refused with `UNAVAILABLE` while another exclusive holds the instance or the instance is
-starting/stopping. Read-only methods bypass the gate. The companion session may call only
-`system.hello` and `system.status`; the primary session keeps the full table. Companion file calls,
-`openTaskSnapshot` and the log streams are refused before dispatch (see
-[Session authorization](#session-authorization)).
+starting/stopping. Read-only methods bypass the gate. The companion session's generic allowlist is
+`system.hello` and `system.status`; the primary session keeps the full table. Companion generic
+file calls, `openTaskSnapshot` and the log streams are refused before dispatch (see
+[Session authorization](#session-authorization)). The typed companion TUN methods are outside this
+table and are authorized by session role (see [AIDL](#aidl)).
 
 ### Main-user target scope
 
@@ -366,7 +450,7 @@ Ensure engine by the daemon target: a main target uses the target-user engine, a
 `mainEnsureEngine`, and a missing engine is `UNAVAILABLE`. On a managed target these three methods
 operate on the main user's policy and `PermissionSnapshot`, while the managed target's settings are
 not written by the main-user engine. The primary session's UID may call them; the companion
-session is limited to `system.hello` and `system.status` (see
+session's generic allowlist is `system.hello` and `system.status` (see
 [Session authorization](#session-authorization)).
 
 Each engine is built from a
@@ -396,13 +480,18 @@ main-target requirement, which returns `BAD_REQUEST` on a non-main target. The c
 daemon target, not the App runtime role. No request-scoped main session or explicit main-scoped RPC
 carries a main target to a daemon targeting another user; the daemon target alone selects the
 Ensure engine and decides the main-target-only handlers. The main-user Companion session is not a
-main scope: it is read-only (`system.hello`/`system.status`) and cannot call the three Ensure
-methods. Main-user VPN/rewriter configuration sync and Companion-side VPN/rewriter control are not
-implemented; Ensure maintains only the main-user VPN system gates, and the Primary's local
-VpnService path is outside this main-user scope. The Companion's automatic activation starts the
-daemon for the managed-profile marker user, never user 0; without a Companion the Primary's manual
-EngineerMode command starts it. The main Companion has no UI, and the first bootstrap starts the
-managed-target daemon directly through its engineering-mode command.
+generic main scope: its generic allowlist is `system.hello` and `system.status`, and it cannot call
+the three Ensure methods. Its typed companion TUN methods are the explicit descriptor exception.
+The VPN split has the Managed App as the sole owner of the profile, rules, rewriter and switch with
+one mihomo core; the main-user Companion supplies the main-user TUN descriptor and main-user
+connection-owner lookups. The daemon has the typed descriptor slot, but the Managed App does not
+take the descriptor or set `forwardTunFd`, the Companion does not run as a forwarder, and main-user
+owner transfer and dual-end lifecycle are not implemented. Ensure maintains only the main-user VPN
+system gates; the Managed App's local `VpnService` serves the managed user and is outside this
+main-user scope. The Companion's automatic activation starts the daemon for the managed-profile
+marker user, never user 0; without a Companion the Primary's manual EngineerMode command starts it.
+The main Companion has no UI, and the first bootstrap starts the managed-target daemon directly
+through its engineering-mode command.
 
 The catalogue and the package are separate interfaces: `mdm.rowWrite` and `mdm.rowDelete` change only
 `APP_INFO`, `mdm.apps` reads it with the main user's installed versions, `mdm.install` installs only
@@ -584,8 +673,10 @@ targets the user id named by the marker. Both share the global `install_whitelis
 install writes no MDM row and sends no OEM refresh. The managed App's source directory is read with
 the hidden `IPackageManager.getPackageInfo(app.tekit, 0, <id>)` for that user. Both App users receive
 storage permission grants. The managed App does not receive the VPN AppOp or the accessibility
-settings; those belong to the main Companion. The bootstrap starts the managed Primary with
-`am start -W -n app.tekit/.SettingsActivity --user <id>`; the main Companion is not started.
+settings; those are configured for the main Companion. The managed user's own `VpnService`
+permission/consent and AppOp bootstrap is not implemented. The bootstrap starts the managed
+Primary with `am start -W -n app.tekit/.SettingsActivity --user <id>`; the main Companion is not
+started.
 
 ## Daemon launch command
 
@@ -776,9 +867,12 @@ The default record:
 - `logCollect.windows` maps a trigger (`BOOT`, `MANUAL`, `KEYWORD:<keyword>`, `PRESET:<preset>`) to the
   logcat lines kept before and after it; `before: null` is the whole system buffer and an absent
   trigger uses `{before: 1000, after: 500}`.
-- `vpnWanted` is the App's VPN master intent. `AppConfig.toDevicePolicy(vpnEnabled)` builds the
-  `DevicePolicy`; the Primary handshake and explicit UI policy actions send it to the daemon. It
-  carries `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`, `vpnEnabled` and `alwaysRunApps`.
+- `vpnWanted` is the VPN master intent of the App process that owns the state file. In the target
+  split the Managed App's value is the single VPN intent for both ends and the Companion follows it;
+  the per-user value and the Companion's local VPN watch are not unified. `AppConfig.toDevicePolicy(vpnEnabled)`
+  builds the `DevicePolicy`; the Primary handshake and explicit UI policy actions send it to the
+  daemon. It carries `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`, `vpnEnabled` and
+  `alwaysRunApps`.
   Telemetry, local policy, the auto-activation setting, process lookup and log collection stay in
   the App. A fresh-install `config` is applied from the
   [installer appConfig](#installer-appconfig) when the managed Primary's `SettingsActivity` reads

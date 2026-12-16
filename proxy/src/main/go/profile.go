@@ -14,8 +14,11 @@ import (
 
 const rewriterProxy = "tekit-rewriter"
 
+const companionTunName = "companion-tun"
+
 type coreOverrides struct {
 	tunFD         int
+	forwardTunFD  int
 	rewriterPort  int
 	rewriterRules []string
 	controller    string
@@ -27,6 +30,7 @@ type coreOverrides struct {
 func decodeOverrides(data string) (coreOverrides, error) {
 	var fields struct {
 		TunFD         *int     `json:"tunFd"`
+		ForwardTunFD  *int     `json:"forwardTunFd"`
 		RewriterPort  *int     `json:"rewriterPort"`
 		RewriterRules []string `json:"rewriterRules"`
 		Controller    *string  `json:"controller"`
@@ -34,13 +38,19 @@ func decodeOverrides(data string) (coreOverrides, error) {
 		UIDir         *string  `json:"uiDir"`
 		FindProcess   *bool    `json:"findProcess"`
 	}
-	overrides := coreOverrides{tunFD: -1}
+	overrides := coreOverrides{tunFD: -1, forwardTunFD: -1}
 	err := json.Unmarshal([]byte(data), &fields, json.RejectUnknownMembers(true))
 	if fields.TunFD != nil {
 		overrides.tunFD = *fields.TunFD
 	}
+	if fields.ForwardTunFD != nil {
+		overrides.forwardTunFD = *fields.ForwardTunFD
+	}
 	if err != nil {
 		return overrides, fmt.Errorf("invalid core overrides: %w", err)
+	}
+	if fields.ForwardTunFD != nil && *fields.ForwardTunFD <= 0 {
+		return overrides, errors.New("forward TUN descriptor must be positive")
 	}
 	if fields.TunFD == nil || fields.RewriterPort == nil || fields.RewriterRules == nil ||
 		fields.Controller == nil || fields.Secret == nil || fields.UIDir == nil || fields.FindProcess == nil {
@@ -100,6 +110,22 @@ func mergeProfile(profile string, overrides coreOverrides) ([]byte, error) {
 		"auto-route":            false,
 		"auto-detect-interface": false,
 		"dns-hijack":            []string{"any:53"},
+	}
+	if overrides.forwardTunFD > 0 {
+		settings["listeners"] = []any{
+			map[string]any{
+				"name":                  companionTunName,
+				"type":                  "tun",
+				"file-descriptor":       overrides.forwardTunFD,
+				"stack":                 "gvisor",
+				"mtu":                   9000,
+				"inet4-address":         []string{"172.19.0.1/30"},
+				"inet6-address":         []string{"fdfe:dcba:9876::1/126"},
+				"dns-hijack":            []string{"any:53"},
+				"auto-route":            false,
+				"auto-detect-interface": false,
+			},
+		}
 	}
 	settings["sniffer"] = map[string]any{
 		"enable": true,

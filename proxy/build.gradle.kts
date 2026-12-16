@@ -39,6 +39,7 @@ kotlin.compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
 
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
+    testImplementation("junit:junit:4.13.2")
 }
 
 abstract class BuildMihomo @Inject constructor(private val execOperations: ExecOperations) : DefaultTask() {

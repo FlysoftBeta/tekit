@@ -21,19 +21,27 @@ it.
 ## Processes
 
 - App (`app.tekit`) — one APK in the main user and the managed profile; the managed Primary runs the
-  Compose console, while the main Companion runs the VPN and has no UI. It owns `app-state.json`,
-  the bridge provider, the Primary's manual EngineerMode activation command, the Companion's
-  automatic activation and the VPN/rewriter/proxy runtime.
+  Compose UI, while the main Companion has no UI. The App owns its per-user `app-state.json`, the
+  bridge provider, the Primary's manual EngineerMode activation command, the Companion's automatic
+  activation and the local VPN/rewriter/proxy runtime. Both App roles currently run the full local
+  `TekitVpnService`/mihomo/rewriter stack. The Managed App is the sole VPN source of truth in the
+  target split; the Companion is a daemon-like role that supplies the main-user TUN descriptor and
+  main-user owner lookups, with no independent VPN profile, rules, rewriter or switch.
 - `tekit-daemon` — uid 1000, `app_process`, `app.tekit.daemon.DaemonMain`, one target user, single
   instance on the abstract socket `app.tekit.daemon`. When the target is not the main user it also
-  attaches to the main Companion through a second bridge; that companion session is read-only
-  (`system.hello`, `system.status`). A main target has no companion bridge. The managed Primary
-  handshake pushes the persisted `DevicePolicy` and reads `system.permissions`; the main Companion
-  handshake sends only `system.hello` and `system.status`. For a managed target the daemon creates
-  the main-user Ensure engine on primary attach and starts its loop only after the Primary's first
-  `system.policy`, applying that policy first; the default policy does not write the main user's
-  settings. The main-user engine does not write the managed user's settings. Main-user VPN/rewriter
-  configuration sync and Companion-side VPN/rewriter control are not implemented.
+  attaches to the main Companion through a second bridge; the companion session's generic RPC
+  allowlist is `system.hello` and `system.status`. A main target has no companion bridge. The
+  managed Primary handshake pushes the persisted `DevicePolicy` and reads `system.permissions`; the
+  main Companion handshake sends only `system.hello` and `system.status`. For a managed target the
+  daemon creates the main-user Ensure engine on primary attach and starts its loop only after the
+  Primary's first `system.policy`, applying that policy first; the default policy does not write the
+  main user's settings. The main-user engine does not write the managed user's settings. The daemon
+  holds one companion TUN descriptor supplied by the companion session through typed AIDL methods:
+  the primary session takes a duplicate, either session can withdraw it, and these methods bypass
+  the generic dispatcher and the exclusive gate (see [contracts](docs/contracts.md#session-authorization)).
+  Cross-App VPN/rewriter configuration transfer is not implemented: the Managed App has no path to
+  drive a main-user Companion forwarder, and the Companion owns no independent VPN profile, rules,
+  rewriter or switch.
 - `tekit-adb` — uid 2000, `app_process`, `app.tekit.adb.BootstrapMain`, one bootstrap run; installs
   both App users, prepares the managed profile and starts the managed Primary and daemon.
 - Host boot suite and release — `boot/installer`, `boot/rewriter`, `tools/release/package.js`; they
@@ -43,6 +51,24 @@ The Companion's automatic activation starts the daemon for the managed-profile m
 suppressed for the boot in which the daemon was deliberately stopped; it requires the enabled
 accessibility service. Without a Companion or its accessibility service, the Primary's manual
 EngineerMode command remains the path.
+
+## VPN split
+
+Both App users can hold a `VpnService`. In the target split the Managed App is the only owner of the
+VPN profile, rules, rewriter, master switch and single mihomo core. The main-user Companion is a
+daemon-like role: it establishes the main-user TUN, offers that descriptor to the daemon, resolves
+main-user connection owners and delivers the results to the Managed App, and follows the Managed
+App's lifecycle. Without the Companion, the Managed App's own `VpnService` is required to work for
+the managed user on its own; the Companion does not own an independent VPN configuration or switch.
+The Managed App's own VPN permission, consent and AppOp are not configured by the bootstrap.
+
+The current code has the second-TUN and owner-name foundations: `CoreOverrides.forwardTunFd` and the
+synthetic mihomo inbound `companion-tun`, the `Metadata.InName` JNI hop with the four-argument owner
+resolver, and the typed daemon methods for offering, taking and withdrawing the descriptor. No
+production caller sets `forwardTunFd`; the Companion does not run a forwarder, the Managed App does
+not take the descriptor, main-user owner transfer and dual-end start/stop/status are not
+implemented, and simultaneous two-TUN forwarding has no device verification. Both App roles
+currently run the full local `TekitVpnService`/mihomo/rewriter stack, which is the active VPN path.
 
 ## Build and test
 

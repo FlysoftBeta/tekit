@@ -72,8 +72,8 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
    通过该用户的 package view 读 managed `sourceDir`，授予 managed App 存储权限，用
    `am start -W ... --user <id>` 启动 managed Primary（带 appConfig Base64 extra），在页面提交
    `DaemonLaunch` 直连命令启动 target=managed 的 daemon 并等 `pidof`，最后配置主 Companion 的存储、
-   `android:activate_vpn` AppOp 与无障碍设置。没有 `pm grant`、`appops set`、`settings` CLI，也没有
-   `su`/root。
+   `android:activate_vpn` AppOp 与无障碍设置。managed user 自身 VPN 的 permission/consent/AppOp 未配置。
+   没有 `pm grant`、`appops set`、`settings` CLI，也没有 `su`/root。
 2. **启动 daemon（Primary 手动 / Companion 自动 → uid 1000）**：Primary 的 Status 页激活区复制下面
    这条单行命令并打开工程模式，用户在 Adb Shell 里粘贴执行（无引号；`<userId>` 是当前 App 的用户）：
 
@@ -142,20 +142,27 @@ daemon 时运行的 `pidof`。`row.sh` 里的 `content` 和 `profile.sh` 里的 
 - **binder**：appdomain ↔ appdomain 可 `call`/`transfer`。App 导出 `app.tekit.bridge` provider，
   `tekit-daemon` 用 `getContentProviderExternal` attach，App 在 reply 里把 daemon 自己 find 不到的
   系统服务 binder 交给 uid 1000 进程使用（[10](10-bridge.md)）。Android 层需要 `exported` 与 uid 校验。
-- **Companion bridge**：目标不是主用户时，daemon 还会打开主用户 provider 得到独立的只读 companion
-  session。daemon 对它只放行 `system.hello`、`system.status`；其他方法、文件调用、
-  `openTaskSnapshot` 和日志流拒绝 `PERMISSION_DENIED`。managed target 下主用户的
-  `system.policy`/`system.permissions`/`system.repair` 由 `mainEnsureEngine` 服务，由 primary
-  session 调用；Companion 不推 policy、不读 permissions，也不控制主用户 VPN/rewriter。
-  `vpn.restore`、display、teardown 和 `update.install` 要求 main target
-  （[contracts](../contracts.md#session-authorization)）。
+- **Companion bridge**：目标不是主用户时，daemon 还会打开主用户 provider 得到独立的 companion
+  session。它的 generic RPC 白名单是 `system.hello`、`system.status`；其他 generic 方法、generic
+  文件调用、`openTaskSnapshot` 和日志流拒绝 `PERMISSION_DENIED`。typed companion TUN 三个方法是
+  白名单的显式 fd 例外：`offerCompanionTun` 只允许 companion，`takeCompanionTun` 只允许 primary，
+  `withdrawCompanionTun` 允许两者；它们不经过 generic dispatcher 或 exclusive gate。managed target
+  下主用户的 `system.policy`/`system.permissions`/`system.repair` 由 `mainEnsureEngine` 服务，
+  由 primary session 调用；Companion 不推 policy、不读 permissions。目标拆分中，VPN 的配置、规则、
+  rewriter、开关和单 core 归 Managed App；Companion 是主用户里的 daemon-like role，不是独立产品
+  App，只提供主用户 TUN fd 与主用户 owner 解析，不拥有独立 VPN 配置或开关。这两项接线未实现，
+  当前两个 App role 都运行本地 `TekitVpnService`/mihomo/rewriter。`vpn.restore`、display、teardown
+  和 `update.install` 要求 main target（[contracts](../contracts.md#session-authorization)）。
 - **profile owner**：参考策略 c6 里 `sprd_engineermode_app` 没有 `device_policy_service` 的
   `service_manager find`；AOSP 把 `device_policy_service` 归入 `app_api_service`，
   `untrusted_app_all` 有 `app_api_service` find。daemon 的本地 DPM 查询失败时，经 bridge 的
   `profileOwner` 方法让 App 用自己的 `DevicePolicyManager` 反射 `getProfileOwnerAsUser(int)`；
   App 的查询仍依赖隐藏 API 反射可用。任一层失败都是 owner 未知，不作为无 owner。
-- **fd**：`appdomain appdomain:fd use`，可以传 fd；文件由 App 打开，daemon 只收 fd。安装包和
-  应用列表都用这条路径，不通过 `/sdcard` 交换。
+- **fd**：`appdomain appdomain:fd use`，可以传 fd；文件由 App 打开，daemon 只收 fd。安装包、
+  应用列表和 companion TUN 都用这条路径，不通过 `/sdcard` 交换。companion TUN 的 fd 由
+  companion 通过 typed `offerCompanionTun` 交给 daemon，primary 通过 `takeCompanionTun` 取新的
+  duplicate；daemon 保留自己的句柄，两侧各自关闭自己的副本
+  （[contracts](../contracts.md#companion-tun-descriptor)）。
 - **文件**：`/data/local/tmp` 不能当交换区（app 读不到，工程模式进程也读不到）；共享文件放
   `/sdcard/tekit`，只用于 bootstrap 的脚本/标记和 App 自有的日志缓冲区，不用于进程间传递数据。
 - **unix socket**：跨域 `connectto` 不给，别用 localabstract 通信。连接结果仍能判断 abstract 名字是否

@@ -17,14 +17,14 @@ static inline int tekit_owner_init(JNIEnv *env, jobject receiver) {
 	tekit_core_class = (*env)->NewGlobalRef(env, local);
 	(*env)->DeleteLocalRef(env, local);
 	tekit_resolve_package_method = (*env)->GetStaticMethodID(env, tekit_core_class, "resolvePackage",
-		"(ILjava/lang/String;ILjava/lang/String;I)Ljava/lang/String;");
+		"(ILjava/lang/String;ILjava/lang/String;ILjava/lang/String;)Ljava/lang/String;");
 	return tekit_resolve_package_method != NULL;
 }
 
 // Returns a malloc'ed name, or NULL when the owner is unknown. Kernel goroutines run on threads the
 // JVM has not seen, so the call attaches the thread for its duration.
 static inline char *tekit_resolve_package(int protocol, const char *source, int sourcePort,
-		const char *target, int targetPort) {
+		const char *target, int targetPort, const char *inbound) {
 	if (tekit_resolve_package_method == NULL) {
 		return NULL;
 	}
@@ -42,9 +42,10 @@ static inline char *tekit_resolve_package(int protocol, const char *source, int 
 	char *result = NULL;
 	jstring sourceString = (*env)->NewStringUTF(env, source);
 	jstring targetString = (*env)->NewStringUTF(env, target);
-	if (sourceString != NULL && targetString != NULL) {
+	jstring inboundString = (*env)->NewStringUTF(env, inbound);
+	if (sourceString != NULL && targetString != NULL && inboundString != NULL) {
 		jstring name = (jstring)(*env)->CallStaticObjectMethod(env, tekit_core_class,
-			tekit_resolve_package_method, protocol, sourceString, sourcePort, targetString, targetPort);
+			tekit_resolve_package_method, protocol, sourceString, sourcePort, targetString, targetPort, inboundString);
 		if (!(*env)->ExceptionCheck(env) && name != NULL) {
 			const char *chars = (*env)->GetStringUTFChars(env, name, NULL);
 			if (chars != NULL) {
@@ -62,6 +63,9 @@ static inline char *tekit_resolve_package(int protocol, const char *source, int 
 	}
 	if (targetString != NULL) {
 		(*env)->DeleteLocalRef(env, targetString);
+	}
+	if (inboundString != NULL) {
+		(*env)->DeleteLocalRef(env, inboundString);
 	}
 	if (attached) {
 		(*tekit_vm)->DetachCurrentThread(tekit_vm);
@@ -113,7 +117,9 @@ func resolvePackage(metadata *constant.Metadata) (string, error) {
 	defer C.free(unsafe.Pointer(sourceIP))
 	targetIP := C.CString(target.Addr().Unmap().String())
 	defer C.free(unsafe.Pointer(targetIP))
-	name := C.tekit_resolve_package(C.int(protocol), sourceIP, C.int(source.Port()), targetIP, C.int(target.Port()))
+	inbound := C.CString(metadata.InName)
+	defer C.free(unsafe.Pointer(inbound))
+	name := C.tekit_resolve_package(C.int(protocol), sourceIP, C.int(source.Port()), targetIP, C.int(target.Port()), inbound)
 	if name == nil {
 		return "", process.ErrNotFound
 	}

@@ -35,17 +35,20 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * The App's only RPC path to tekit-daemon: one oneway AIDL call plus a one-shot callback.
+ * The App's only RPC path to tekit-daemon.
  *
- * There is deliberately no synchronous call: [call] serves the plain method table and
- * [callWithFile] and [callWithFiles] serve the descriptor methods. Every failure is converted once,
- * here, into an [RpcException]: a dead binder is DISCONNECTED (possibly executed), no reply within the caller's
- * deadline is TIMEOUT (possibly executed), and a `failure` frame keeps the daemon's error code.
- * The deadline is [TIMEOUT_MS] unless the caller covers a longer method timeout.
+ * Generic calls use one oneway AIDL call plus a one-shot callback: [call] serves the plain method
+ * table and [callWithFile] and [callWithFiles] serve the descriptor methods. Every failure is
+ * converted once, here, into an [RpcException]: a dead binder is DISCONNECTED (possibly executed),
+ * no reply within the caller's deadline is TIMEOUT (possibly executed), and a `failure` frame keeps
+ * the daemon's error code. The deadline is [TIMEOUT_MS] unless the caller covers a longer method
+ * timeout. The descriptor-returning methods [openTaskSnapshot] and [takeCompanionTun] are
+ * synchronous binder calls on dedicated threads with their own deadlines.
  *
  * A descriptor handed to [callWithFile] belongs to this client from the moment of the call: the
  * binder transaction duplicates it for the daemon, so this side closes it after the call whatever
- * the outcome.
+ * the outcome. The descriptor handed to [offerCompanionTun] remains with the caller and is not
+ * closed here; a descriptor returned by [takeCompanionTun] is a new duplicate the caller closes.
  */
 class DaemonClient(
     private val daemon: () -> IDaemonService? = DaemonRegistry::daemon,
@@ -57,6 +60,14 @@ class DaemonClient(
 
     @Volatile
     private var snapshotStuck = false
+
+    /** One thread for the synchronous companion TUN call, separate from snapshot reads. */
+    private val companionTunExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "tekit-companion-tun").apply { isDaemon = true }
+    }
+
+    @Volatile
+    private var companionTunStuck = false
 
     suspend fun <P, R> call(method: Method<P, R>, params: P, timeoutMs: Long = TIMEOUT_MS): R =
         exchange(method, params, timeoutMs) { service, paramsJson, callback ->
@@ -168,12 +179,12 @@ class DaemonClient(
     /**
      * Opens the system's persisted snapshot of task [taskId], or null when there is none.
      *
-     * This is the one synchronous call: the descriptor travels in the binder transaction, so
-     * `IDaemonService.openTaskSnapshot` answers with an encoded frame instead of a callback. The AIDL
-     * method has no deadline of its own, so the call runs on one dedicated daemon thread and this
-     * side waits at most [SNAPSHOT_TIMEOUT_MS]. A binder call cannot be interrupted, so a call that
-     * overruns marks the daemon as wedged and disables snapshot reads for the rest of the process
-     * instead of stacking blocked IO threads behind it; the dock then keeps its icon placeholders.
+     * The descriptor travels in the binder transaction, so `IDaemonService.openTaskSnapshot` answers
+     * with an encoded frame instead of a callback. The AIDL method has no deadline of its own, so
+     * the call runs on one dedicated daemon thread and this side waits at most
+     * [SNAPSHOT_TIMEOUT_MS]. A binder call cannot be interrupted, so a call that overruns marks the
+     * daemon as wedged and disables snapshot reads for the rest of the process instead of stacking
+     * blocked IO threads behind it; the dock then keeps its icon placeholders.
      */
     fun openTaskSnapshot(taskId: Int): ParcelFileDescriptor? {
         if (snapshotStuck) return null
@@ -200,6 +211,114 @@ class DaemonClient(
         } catch (failure: ExecutionException) {
             Log.w(TAG, "the snapshot call of task $taskId failed: ${failure.cause?.describe()}")
             null
+        }
+    }
+
+    /**
+     * Offers [tun] as the primary user's TUN with the companion role. The oneway call returns when
+     * tekit-daemon replies through the one-shot callback; a `failure` frame is thrown as an
+     * [RpcException]. The caller keeps [tun], which this client does not close.
+     */
+    suspend fun offerCompanionTun(tun: ParcelFileDescriptor) {
+        awaitSuccess("offerCompanionTun") { service, callback ->
+            service.offerCompanionTun(tun, callback)
+        }
+    }
+
+    /**
+     * Withdraws the primary user's held TUN as either attached role. The daemon closes and clears
+     * its descriptor before replying through the one-shot callback.
+     */
+    suspend fun withdrawCompanionTun() {
+        awaitSuccess("withdrawCompanionTun") { service, callback ->
+            service.withdrawCompanionTun(callback)
+        }
+    }
+
+    /**
+     * Takes a new duplicate of the primary user's held TUN, or null when none is held.
+     *
+     * The synchronous binder call runs on a dedicated thread with a deadline. The caller owns the
+     * returned descriptor and closes it. A failure frame other than NOT_FOUND, a dead binder, a
+     * missing daemon and a timeout are thrown as [RpcException].
+     */
+    fun takeCompanionTun(): ParcelFileDescriptor? {
+        if (companionTunStuck) {
+            throw RpcException(
+                ErrorCode.TIMEOUT,
+                "the previous companion TUN call is still blocked; tekit-daemon is not answering it",
+            )
+        }
+        val service = daemon()
+            ?: throw RpcException(ErrorCode.UNAVAILABLE, "tekit-daemon is not connected")
+        val call = try {
+            companionTunExecutor.submit(Callable { takeTun(service) })
+        } catch (failure: RejectedExecutionException) {
+            throw RpcException(
+                ErrorCode.UNAVAILABLE,
+                "could not queue the companion TUN call: ${failure.describe()}",
+                failure,
+            )
+        }
+        return try {
+            call.get(TUN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (failure: TimeoutException) {
+            companionTunStuck = true
+            throw RpcException(
+                ErrorCode.TIMEOUT,
+                "tekit-daemon did not return the companion TUN within $TUN_TIMEOUT_MS ms",
+            )
+        } catch (failure: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw RpcException(
+                ErrorCode.TIMEOUT,
+                "waiting for the companion TUN was interrupted",
+                failure,
+            )
+        } catch (failure: ExecutionException) {
+            val cause = failure.cause
+            if (cause is RpcException) {
+                throw cause
+            }
+            throw RpcException(
+                ErrorCode.INTERNAL,
+                "could not take the companion TUN: ${cause?.describe()}",
+                cause,
+            )
+        }
+    }
+
+    /** The synchronous TUN body; runs on the dedicated companion TUN thread. */
+    private fun takeTun(service: IDaemonService): ParcelFileDescriptor? {
+        val tun = arrayOfNulls<ParcelFileDescriptor>(1)
+        val reply = try {
+            service.takeCompanionTun(tun)
+        } catch (failure: RemoteException) {
+            throw RpcException(
+                ErrorCode.DISCONNECTED,
+                "tekit-daemon died before returning the companion TUN: ${failure.describe()}",
+                failure,
+            )
+        } catch (failure: RuntimeException) {
+            throw RpcException(
+                ErrorCode.INTERNAL,
+                "could not take the companion TUN: ${failure.describe()}",
+                failure,
+            )
+        }
+        if (reply == null) {
+            throw RpcException(ErrorCode.PROTOCOL, "tekit-daemon sent a null companion TUN frame")
+        }
+        return when (val frame = FrameCodec.decode(reply)) {
+            is Frame.Response -> tun[0]
+                ?: throw RpcException(ErrorCode.PROTOCOL, "tekit-daemon returned no companion TUN")
+            is Frame.Failure -> {
+                if (frame.error.code == ErrorCode.NOT_FOUND) {
+                    null
+                } else {
+                    throw RpcException(frame.error.code, frame.error.message)
+                }
+            }
         }
     }
 
@@ -247,6 +366,23 @@ class DaemonClient(
     ): R {
         val service = daemon()
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "tekit-daemon is not connected")
+        val paramsJson = encodeJson(method.params, params).toString()
+        val frame = awaitFrame(service, method.name, timeoutMs) { target, callback ->
+            send(target, paramsJson, callback)
+        }
+        return when (frame) {
+            is Frame.Response -> method.decodeResult(frame.result)
+            is Frame.Failure -> throw RpcException(frame.error.code, frame.error.message)
+        }
+    }
+
+    /** Waits for the one-shot callback frame of one oneway call on [service]. */
+    private suspend fun awaitFrame(
+        service: IDaemonService,
+        name: String,
+        timeoutMs: Long,
+        send: (IDaemonService, IDaemonCallback) -> Unit,
+    ): Frame {
         val reply = CompletableDeferred<Frame>()
         val callback = object : IDaemonCallback.Stub() {
             override fun onFrame(frame: String?) {
@@ -266,7 +402,7 @@ class DaemonClient(
         val binder = service.asBinder()
         val death = IBinder.DeathRecipient {
             reply.completeExceptionally(
-                RpcException(ErrorCode.DISCONNECTED, "tekit-daemon died during ${method.name}"),
+                RpcException(ErrorCode.DISCONNECTED, "tekit-daemon died during $name"),
             )
         }
         try {
@@ -274,38 +410,46 @@ class DaemonClient(
         } catch (failure: RemoteException) {
             throw RpcException(
                 ErrorCode.DISCONNECTED,
-                "tekit-daemon is already gone before ${method.name}",
+                "tekit-daemon is already gone before $name",
                 failure,
             )
         }
         return try {
-            val paramsJson = encodeJson(method.params, params).toString()
             try {
-                send(service, paramsJson, callback)
+                send(service, callback)
             } catch (failure: RemoteException) {
                 throw RpcException(
                     ErrorCode.DISCONNECTED,
-                    "tekit-daemon died before ${method.name}: ${failure.describe()}",
+                    "tekit-daemon died before $name: ${failure.describe()}",
                     failure,
                 )
             } catch (failure: RuntimeException) {
                 throw RpcException(
                     ErrorCode.INTERNAL,
-                    "could not send ${method.name}: ${failure.describe()}",
+                    "could not send $name: ${failure.describe()}",
                     failure,
                 )
             }
-            val frame = withTimeoutOrNull(timeoutMs) { reply.await() }
+            withTimeoutOrNull(timeoutMs) { reply.await() }
                 ?: throw RpcException(
                     ErrorCode.TIMEOUT,
-                    "tekit-daemon did not answer ${method.name} within $timeoutMs ms",
+                    "tekit-daemon did not answer $name within $timeoutMs ms",
                 )
-            when (frame) {
-                is Frame.Response -> method.decodeResult(frame.result)
-                is Frame.Failure -> throw RpcException(frame.error.code, frame.error.message)
-            }
         } finally {
             binder.unlinkToDeath(death, 0)
+        }
+    }
+
+    /** Sends one oneway call and requires a success frame. */
+    private suspend fun awaitSuccess(
+        name: String,
+        send: (IDaemonService, IDaemonCallback) -> Unit,
+    ) {
+        val service = daemon()
+            ?: throw RpcException(ErrorCode.UNAVAILABLE, "tekit-daemon is not connected")
+        when (val frame = awaitFrame(service, name, TIMEOUT_MS, send)) {
+            is Frame.Response -> Unit
+            is Frame.Failure -> throw RpcException(frame.error.code, frame.error.message)
         }
     }
 
@@ -339,6 +483,9 @@ class DaemonClient(
 
         /** The snapshot call returns a descriptor, not its bytes; a healthy daemon answers in ms. */
         const val SNAPSHOT_TIMEOUT_MS = 3_000L
+
+        /** The companion TUN call also returns a descriptor; a healthy daemon answers in ms. */
+        const val TUN_TIMEOUT_MS = 3_000L
 
         /** A stream start always needs a callback; the collector learns about the end from EOF. */
         val NOOP_CALLBACK: IDaemonCallback = object : IDaemonCallback.Stub() {

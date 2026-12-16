@@ -1,6 +1,7 @@
 package app.tekit.daemon
 
 import android.content.Context
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
@@ -164,6 +165,9 @@ internal class DaemonRuntime {
     lateinit var fileHandlers: FileHandlers
         private set
 
+    /** The single main-user TUN descriptor offered by the companion and taken by the primary. */
+    private lateinit var companionTun: CompanionTun<ParcelFileDescriptor>
+
     lateinit var server: DaemonServer
         private set
 
@@ -222,6 +226,7 @@ internal class DaemonRuntime {
             Log.e(TAG, "unexpected failure in $method", failure)
         }
         fileHandlers = FileHandlers()
+        companionTun = androidCompanionTun()
         val logStreams = LogStreams()
         server = DaemonServer(
             scope = scope,
@@ -229,6 +234,7 @@ internal class DaemonRuntime {
             fileHandlers = fileHandlers,
             tasks = tasks,
             logs = logStreams,
+            companionTun = companionTun,
             session = { session },
             companionSession = { companionSession },
             firstSession = firstSession,
@@ -275,6 +281,7 @@ internal class DaemonRuntime {
         companionBridge?.let { companion ->
             lifecycle.onExit("Companion App bridge") { companion.stop() }
         }
+        lifecycle.onExit("Companion TUN") { companionTun.close() }
         lifecycle.onExit("ensure engine") { stopEnsureEngines(ensureEngine, mainEnsureEngine) }
         lifecycle.onExit("display density") { display.close() }
         val acquired = when (claim) {
@@ -353,6 +360,9 @@ internal class DaemonRuntime {
             bridge.stop()
         }
         companionBridge?.stop()
+        if (this::companionTun.isInitialized) {
+            companionTun.close()
+        }
         stopEnsureEngines(ensureEngine, mainEnsureEngine)
         if (this::lifecycle.isInitialized) {
             lifecycle.stop()
