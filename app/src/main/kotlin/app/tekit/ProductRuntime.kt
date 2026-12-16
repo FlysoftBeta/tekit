@@ -165,8 +165,9 @@ class ProductRuntime(
     private var stateLoaded = false
 
     /**
-     * The user's VPN intent, changed only by the Network page's master switch. The startup watch
-     * reads it from its own thread; the persisted copy is [AppState.vpnWanted].
+     * The Primary's VPN intent, changed only by the Network page's master switch. The core startup
+     * watch reads it from its own thread; the persisted copy is [AppState.vpnWanted]. The Companion
+     * follows the primary user's always-on VPN setting instead of this value.
      */
     @Volatile
     internal var vpnWanted: Boolean = true
@@ -569,10 +570,12 @@ class ProductRuntime(
     }
 
     /**
-     * Turns the VPN intent on, pushes the enabled policy and starts the service. The caller obtains
-     * the system consent dialog itself; the startup watch keeps the service up from here.
+     * Turns the Primary's VPN intent on, pushes the enabled policy and starts the service. The
+     * caller obtains the system consent dialog itself; the core startup watch keeps the service up
+     * from here. A Companion has no local VPN switch and returns without doing anything.
      */
     fun startVpn() {
+        if (role != RuntimeRole.PRIMARY) return
         if (!DaemonRegistry.isConnected()) {
             reportError("daemon 未连接，无法启动 VPN")
             return
@@ -609,11 +612,13 @@ class ProductRuntime(
     }
 
     /**
-     * Turns the VPN intent off: push the off policy, run the one-shot `vpn.restore` op, and stop the
-     * service only when it reports no failed item. The op needs a live daemon; this method refuses
-     * without one, and a failed op restores the enabled policy so the switch stays on.
+     * Turns the Primary's VPN intent off: push the off policy, run the one-shot `vpn.restore` op,
+     * and stop the service only when it reports no failed item. The op needs a live daemon; this
+     * method refuses without one, and a failed op restores the enabled policy so the switch stays
+     * on. A Companion has no local VPN switch and returns without doing anything.
      */
     fun disableVpn() {
+        if (role != RuntimeRole.PRIMARY) return
         if (!DaemonRegistry.isConnected()) {
             reportError("daemon 未连接，无法关闭 VPN")
             return
@@ -653,8 +658,12 @@ class ProductRuntime(
         }
     }
 
-    /** Best-effort re-enable after a failed disable; the ensure pass re-asserts the gates. */
+    /**
+     * Best-effort re-enable after a failed disable; the ensure pass re-asserts the gates. Only the
+     * Primary owns this intent.
+     */
     private suspend fun restoreEnabledPolicy() {
+        if (role != RuntimeRole.PRIMARY) return
         vpnWanted = true
         try {
             daemonClient.call(
@@ -1250,8 +1259,12 @@ class ProductRuntime(
         }
     }
 
-    /** Pushes the current VPN intent with [config] off the main thread, serialized with the switch. */
+    /**
+     * Pushes the Primary's current VPN intent with [config] off the main thread, serialized with
+     * the switch. The Companion follows the primary user's always-on VPN and pushes no policy.
+     */
     private fun pushCurrentPolicySoon(config: AppConfig) {
+        if (role != RuntimeRole.PRIMARY) return
         scope.launch {
             vpnPolicyLock.withLock {
                 pushCurrentPolicy(config.toDevicePolicy(vpnEnabled = vpnWanted))
@@ -1261,6 +1274,7 @@ class ProductRuntime(
 
     /** Pushes [policy] before [updateConfig] returns; the config itself is already persisted. */
     private suspend fun pushCurrentPolicy(policy: DevicePolicy) {
+        if (role != RuntimeRole.PRIMARY) return
         if (!DaemonRegistry.isConnected()) return
         try {
             daemonClient.call(Methods.SystemPolicy, policy)
@@ -1371,10 +1385,12 @@ class ProductRuntime(
         }
 
     /**
-     * Reports a VPN that the system or another app revoked. The intent stays on: the startup watch
-     * keeps retrying while the ensurer maintains the VPN gates.
+     * Reports a VPN that the system or another app revoked. The Primary's intent stays on: its core
+     * startup watch keeps retrying while the ensurer maintains the VPN gates. The Companion follows
+     * the primary user's always-on VPN and has no service state of its own to report here.
      */
     private fun observeVpnStops() {
+        if (role != RuntimeRole.PRIMARY) return
         scope.launch {
             var previous = VpnController.state.value
             VpnController.state.collect { state ->

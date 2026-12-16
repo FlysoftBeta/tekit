@@ -346,6 +346,8 @@ new PackageInstallerSession(..., installerPackageName, callingUid, ...);
 daemon 的首次启动也在 bootstrap 内：页面提交
 `/system/bin/env CLASSPATH=<managedSourceDir> /system/bin/app_process /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain boot <id>`，
 等待 `pidof tekit-daemon` 可见。命令由 `DaemonLaunch.command` 生成，target=managed，不写入
-`/sdcard`；bootstrap 不依赖 App 或无障碍激活启动 daemon。主 Companion 的存储权限、VPN AppOp
-与无障碍由 bootstrap 最后配置；managed App 只获得存储权限。运行期 daemon 启动包括 Companion 自动
-激活和 Primary 的 Status 页手动入口，App 内没有首次 bootstrap 或 onboarding 流程。
+`/sdcard`；bootstrap 不依赖 App 或无障碍激活启动 daemon。managed App 在 managed Primary 启动前
+获得存储权限和 `android:activate_vpn` AppOp；shell 只授予 AppOp，不直接授予
+`VpnService.prepare` consent。主 Companion 的存储权限、VPN AppOp 与无障碍由 bootstrap 最后配置。
+运行期 daemon 启动包括 Companion 自动激活和 Primary 的 Status 页手动入口，App 内没有首次
+bootstrap 或 onboarding 流程。

@@ -6,21 +6,19 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 
 /**
- * The Phase 3B main scope rule for the methods that operate on the main user's state.
+ * The methods that are served only by a daemon targeting the main user.
  *
- * A daemon instance targets one user. The methods in [names] read or write the main user's VPN
- * restore and teardown state, display baseline and self-update, so the instance serves them only
- * while its target is the main user. Methods outside [names] keep their own target semantics;
- * `system.policy`, `system.permissions` and `system.repair` select the ensure engine for their
- * policy scope.
+ * A daemon instance targets one user. The methods in [names] read or write the main user's teardown
+ * state, display baseline and self-update, so the instance serves them only while its target is the
+ * main user. Methods outside [names] keep their own target semantics; `system.policy`,
+ * `system.permissions` and `system.repair` select the ensure engine for their policy scope, and
+ * `vpn.restore` selects the main-user settings, package service and App UID when its target is not
+ * the main user.
  *
- * The main Companion session is read-only and does not carry a main scope for these operations.
- * The rule belongs to the request's scope, not to the method names permanently; a future explicit
- * main-scoped request can serve them from a daemon targeting another user.
+ * The main Companion session is read-only and carries no main scope for the operations in [names].
  */
 internal object MainScopedMethods {
     private val names: Set<String> = setOf(
-        Methods.VpnRestore.name,
         Methods.DisplayBaseline.name,
         Methods.DisplayTry.name,
         Methods.DisplayConfirm.name,
@@ -29,7 +27,7 @@ internal object MainScopedMethods {
         Methods.UpdateInstall.name,
     )
 
-    /** True when [method] is part of the Phase 3B main scope rule. */
+    /** True when [method] is subject to the main-target rule. */
     fun requiresMainTarget(method: String): Boolean = method in names
 
     /** True when a daemon targeting [targetUserId] may run [method] under this rule. */

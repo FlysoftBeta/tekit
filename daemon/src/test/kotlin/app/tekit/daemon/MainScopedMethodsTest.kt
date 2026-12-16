@@ -44,15 +44,24 @@ class MainScopedMethodsTest {
     }
 
     @Test
+    fun vpnRestoreIsAllowedForEveryTarget() {
+        assertFalse(MainScopedMethods.requiresMainTarget(Methods.VpnRestore.name))
+        assertTrue(MainScopedMethods.allows(Methods.VpnRestore.name, Endpoints.USER_ID))
+        for (target in listOf(10, 11, Endpoints.MAX_USER_ID)) {
+            assertTrue("target $target", MainScopedMethods.allows(Methods.VpnRestore.name, target))
+        }
+    }
+
+    @Test
     fun refusalIsNullForTheMainTarget() {
-        assertNull(MainScopedMethods.refusal(Methods.VpnRestore.name, Endpoints.USER_ID))
+        assertNull(MainScopedMethods.refusal(Methods.Teardown.name, Endpoints.USER_ID))
     }
 
     @Test
     fun refusalNamesTheOperationAndTarget() {
-        val refusal = MainScopedMethods.refusal(Methods.VpnRestore.name, 10)
+        val refusal = MainScopedMethods.refusal(Methods.Teardown.name, 10)
         assertEquals(ErrorCode.PERMISSION_DENIED, refusal?.code)
-        assertTrue(refusal?.message.orEmpty().contains(Methods.VpnRestore.name))
+        assertTrue(refusal?.message.orEmpty().contains(Methods.Teardown.name))
         assertTrue(refusal?.message.orEmpty().contains("target is 10"))
     }
 
@@ -70,7 +79,7 @@ class MainScopedMethodsTest {
             Methods.SystemPermissions.name to false,
             Methods.SystemRepair.name to false,
             Methods.SystemPolicy.name to false,
-            Methods.VpnRestore.name to true,
+            Methods.VpnRestore.name to false,
             Methods.SystemStartActivity.name to false,
             Methods.SystemReboot.name to false,
             Methods.SystemStop.name to false,

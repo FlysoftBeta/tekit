@@ -454,8 +454,8 @@ internal class DaemonRuntime {
     /**
      * Refuses [operation] unless this daemon instance targets the main user.
      *
-     * The remaining main-scope methods are served by a main-targeted instance. The main Companion
-     * session is read-only and does not carry this scope; a future explicit main-scoped request can.
+     * The main-scope methods in [MainScopedMethods] are served by a main-targeted instance. The
+     * main Companion session is read-only and does not carry this scope.
      */
     fun requireMainTarget(operation: String, detail: String? = null) {
         MainScopedMethods.refusal(operation, targetUserId, detail)?.let { throw it }

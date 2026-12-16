@@ -141,7 +141,9 @@ fun attach(userId: Int): Attachment {
   installer、Ensure 或 first-session 完成。typed companion TUN 三个方法是 companion generic
   白名单的显式 fd 例外，按 session 角色授权，不经过 generic dispatcher 或 exclusive gate
   （见 [10.4](#104-companion-tun-fd-通道)）。授权细节见
-  [contracts](../contracts.md#session-authorization)。
+  [contracts](../contracts.md#session-authorization)。managed target 下 primary session 可以调用
+  `vpn.restore`，daemon 用主用户的 settings/packages 和主 App UID 执行；Companion session 不能调用
+  generic 方法 `vpn.restore`。`MainScopedMethods` 只剩 display、teardown 和 `update.install`。
 
 ## 10.3 AIDL 形状
 
@@ -181,6 +183,12 @@ gate：
 - 未知 UID、同时匹配 primary 和 companion 两个 session 的 UID，或没有 attach 的调用方都是
   `PERMISSION_DENIED`。companion 的 generic 白名单不增加方法；这三个 typed 方法就是白名单的
   显式 fd 例外。
-- `DaemonClient` 有这三个方法的封装；VPN 启动路径不调用它们，生产代码没有设置
-  `forwardTunFd` 的调用方。契约见
-  [contracts](../contracts.md#companion-tun-descriptor)。
+- `DaemonClient` 有这三个方法的封装。`VpnProcessMode.forwarder` 为 true 的 Companion 通过
+  `CompanionTunChannel` 使用 `offerCompanionTun`：每 5 s 提交主用户 TUN，成功后也重发以覆盖 daemon
+  重启，失败退避；在 STOP/onRevoke/onDestroy 时 withdraw 并关闭自己的 PFD。Primary 的 core
+  `VpnService` 在启动前和运行中每 2 s 用 `takeCompanionTun` 取 duplicate，设置
+  `CoreOverrides.forwardTunFd` 给同一个 mihomo core 增加第二个 TUN inbound，Companion 撤销时移除。
+  daemon 暂时不可用不会移除已持有的 fd；top-level TUN 和 rewriter 保持。forwarder 不启动
+  mihomo/rewriter/ConnectionOwners/LocalAdmin，也不读 profile；其状态是
+  `VpnState.Running("forwarder", "", 0)`，reload 被忽略。主用户 owner 解析与回传、双端状态合并/UI、
+  真机双端路径未实现。契约见 [contracts](../contracts.md#companion-tun-descriptor)。

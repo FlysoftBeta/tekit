@@ -16,10 +16,12 @@ import app.tekit.protocol.describe
  * The one-shot undo of the VPN state the ensure pass writes while the App's VPN is enabled.
  *
  * It runs on the transition to `vpnEnabled=false` and from an explicit repair or teardown, never
- * from the ten-second ensure loop. Each item runs best effort: a failed item is reported and the
- * remaining items still run. The App's own `activate_vpn` op is restored to `MODE_DEFAULT`, and so
- * is mdmservice's when that package is installed; [Packages] is the only package service the daemon
- * may use, so its absence is reported per item instead of guessed.
+ * from the ten-second ensure loop. The settings, package service and App UID are the user scope the
+ * cleanup applies to; the caller selects the target user or the main user. Each item runs best
+ * effort: a failed item is reported and the remaining items still run. The App's own `activate_vpn`
+ * op is restored to `MODE_DEFAULT`, and so is mdmservice's when that package is installed;
+ * [Packages] is the only package service the daemon may use, so its absence is reported per item
+ * instead of guessed.
  */
 internal class VpnRestore(
     private val settings: SettingsStore,

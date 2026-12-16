@@ -69,10 +69,11 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
    `/sdcard/tekit/profile.sh`，由工程模式页面以 uid 1000 运行已安装主 APK 的
    `ProfileSetupMain`，创建/采纳 managed profile 并写 `Settings.Global.tekit_managed_profile_user`；
    再开 shell session 把同一 APK 安装到该 managed 用户（复用全局白名单，不写行、不发 refresh），
-   通过该用户的 package view 读 managed `sourceDir`，授予 managed App 存储权限，用
-   `am start -W ... --user <id>` 启动 managed Primary（带 appConfig Base64 extra），在页面提交
-   `DaemonLaunch` 直连命令启动 target=managed 的 daemon 并等 `pidof`，最后配置主 Companion 的存储、
-   `android:activate_vpn` AppOp 与无障碍设置。managed user 自身 VPN 的 permission/consent/AppOp 未配置。
+   通过该用户的 package view 读 managed `sourceDir`，授予 managed App 存储权限和
+   `android:activate_vpn` AppOp，用 `am start -W ... --user <id>` 启动 managed Primary（带 appConfig
+   Base64 extra），在页面提交 `DaemonLaunch` 直连命令启动 target=managed 的 daemon 并等 `pidof`，
+   最后配置主 Companion 的存储、`android:activate_vpn` AppOp 与无障碍设置。shell 只授予 AppOp，
+   不直接授予 `VpnService.prepare` consent；managed App 自行检查 prepare consent intent。
    没有 `pm grant`、`appops set`、`settings` CLI，也没有 `su`/root。
 2. **启动 daemon（Primary 手动 / Companion 自动 → uid 1000）**：Primary 的 Status 页激活区复制下面
    这条单行命令并打开工程模式，用户在 Adb Shell 里粘贴执行（无引号；`<userId>` 是当前 App 的用户）：
@@ -148,11 +149,13 @@ daemon 时运行的 `pidof`。`row.sh` 里的 `content` 和 `profile.sh` 里的 
   白名单的显式 fd 例外：`offerCompanionTun` 只允许 companion，`takeCompanionTun` 只允许 primary，
   `withdrawCompanionTun` 允许两者；它们不经过 generic dispatcher 或 exclusive gate。managed target
   下主用户的 `system.policy`/`system.permissions`/`system.repair` 由 `mainEnsureEngine` 服务，
-  由 primary session 调用；Companion 不推 policy、不读 permissions。目标拆分中，VPN 的配置、规则、
-  rewriter、开关和单 core 归 Managed App；Companion 是主用户里的 daemon-like role，不是独立产品
-  App，只提供主用户 TUN fd 与主用户 owner 解析，不拥有独立 VPN 配置或开关。这两项接线未实现，
-  当前两个 App role 都运行本地 `TekitVpnService`/mihomo/rewriter。`vpn.restore`、display、teardown
-  和 `update.install` 要求 main target（[contracts](../contracts.md#session-authorization)）。
+  由 primary session 调用；Companion 不推 policy、不读 permissions。VPN 的配置、规则、rewriter、
+  开关和单 core 归 Managed Primary；Companion 是主用户里的 daemon-like role，只运行 forwarder：
+  按主用户 always-on selection 建立主用户 TUN 并 offer fd，不拥有独立 VPN 配置或开关，不运行完整
+  本地 VPN/rewriter。managed target 下 primary session 可以调用 `vpn.restore`，它作用于主用户；
+  `MainScopedMethods` 只剩 display、teardown 和 `update.install`
+  （[contracts](../contracts.md#session-authorization)）。主用户 owner 解析与回传、双端状态合并/UI、
+  真机双端路径未实现。
 - **profile owner**：参考策略 c6 里 `sprd_engineermode_app` 没有 `device_policy_service` 的
   `service_manager find`；AOSP 把 `device_policy_service` 归入 `app_api_service`，
   `untrusted_app_all` 有 `app_api_service` find。daemon 的本地 DPM 查询失败时，经 bridge 的

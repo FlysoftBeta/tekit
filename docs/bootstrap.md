@@ -5,9 +5,10 @@ and, when configured, the opaque installer `appConfig`, runs the shell-side `tek
 the helper prepares both App users: the main user's Companion and the managed profile's Primary.
 The helper writes tekit's self MDM row through the vendor engineering mode, ensures the global
 install whitelist, runs a uid 1000 profile helper from the installed APK to create or adopt the
-managed profile, installs the App into both users, starts the managed Primary with the `appConfig`
-extra, starts a daemon whose target is the managed profile, and configures the main Companion. The
-main-user Companion has no UI; the managed Primary is the only App process with UI.
+managed profile, installs the App into both users, grants the managed App its VPN AppOp, starts the
+managed Primary with the `appConfig` extra, starts a daemon whose target is the managed profile, and
+configures the main Companion. The main-user Companion has no UI; the managed Primary is the only
+App process with UI.
 
 The first install is host-driven. The App has no in-app first-run bootstrap or onboarding flow, and
 no App data is imported from a main-user installation.
@@ -130,11 +131,13 @@ order:
 8. Install the same pushed APK into the managed user with another shell-owned PackageInstaller
    session, this time with target user `<id>`. The global whitelist still lists `app.tekit`; there is
    no MDM row write or OEM refresh. Read the managed App's source directory with the hidden
-   `IPackageManager.getPackageInfo(app.tekit, 0, <id>)`, not from the main-user install, and grant
-   both storage permissions to the managed App.
+   `IPackageManager.getPackageInfo(app.tekit, 0, <id>)`, not from the main-user install, grant both
+   storage permissions to the managed App, and grant its `app.tekit` UID the `android:activate_vpn`
+   AppOp before the managed Primary starts.
 9. Start the managed Primary with `am start -W -n app.tekit/.SettingsActivity --user <id>` and the
    `app.tekit.installer.APP_CONFIG` extra when an appConfig was passed. The main Companion is not
-   started. A refused `am start` fails the bootstrap.
+   started. A refused `am start` fails the bootstrap. The shell AppOp grant does not supply
+   `VpnService.prepare` consent; the managed App checks its prepare consent intent.
 10. Submit the managed daemon command on the engineering-mode page again. The command is generated
     by [`DaemonLaunch.command`](../protocol/src/main/kotlin/app/tekit/protocol/DaemonLaunch.kt)
     from the managed source directory and the managed user id, and is not staged under `/sdcard`.
@@ -144,13 +147,18 @@ order:
     `com.android.shell` package context, and merge
     `app.tekit/app.tekit.EngineerModeActivationService` into
     `Settings.Secure.enabled_accessibility_services` with `accessibility_enabled=1`, preserving
-    other services. The managed user receives the storage grants but no VPN AppOp and no
-    accessibility entry. The main Companion's AppOp is the bootstrap's only VPN AppOp grant; the
-    managed App's own `VpnService` permission/consent and AppOp setup are not performed by the
-    bootstrap.
+    other services. The managed user receives storage grants and its own
+    `android:activate_vpn` AppOp but no accessibility entry. The bootstrap grants AppOps only; it
+    does not grant `VpnService.prepare` consent, and the managed App checks its prepare consent
+    intent.
 12. Verify `app.tekit` in the main and managed users with `PackageManager`, delete the pushed APK
     when it is under `/data/local/tmp`, and exit 0. The appConfig file is left for the installer's
     cleanup.
+
+The start order is: install the App into both users, grant the managed App its storage permissions
+and `android:activate_vpn` AppOp, start the managed Primary, start the managed-target daemon, then
+configure the main Companion's storage, AppOp and accessibility service. The managed Primary starts
+only after its AppOp grant; the managed daemon starts only after the managed Primary.
 
 The appConfig file is read as raw bytes, Base64-encoded without line wrapping and passed to the
 managed Primary's `SettingsActivity` in `app.tekit.installer.APP_CONFIG`. The helper does not decode
@@ -245,9 +253,10 @@ The managed install is the same APK and the same shell session code as the main 
 target user `<id>` and installer package `com.android.packageinstaller`. The global whitelist is
 already merged; no `APP_INFO` row and no mdmservice refresh are written for the managed install.
 The managed App's source directory is read from that user's package view. The managed App receives
-both storage permissions; `android:activate_vpn` and the accessibility service are configured only
-for the main Companion. The bootstrap configures no VPN AppOp in the managed user, so the Managed
-App's own `VpnService` permission/consent and AppOp are not configured.
+both storage permissions and its `android:activate_vpn` AppOp before the managed Primary starts.
+The accessibility service remains configured only for the main Companion, which also keeps its own
+`android:activate_vpn` AppOp. The shell grants the AppOp only: the managed App checks the
+`VpnService.prepare` consent intent.
 
 The managed daemon command is one line generated by `DaemonLaunch.command(managedSourceDir, id)`:
 

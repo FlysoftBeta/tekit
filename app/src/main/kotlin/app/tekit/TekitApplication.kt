@@ -5,6 +5,8 @@ import android.os.UserManager
 import android.util.Log
 import app.tekit.protocol.describe
 import app.tekit.state.AppStateStore
+import app.tekit.vpn.CompanionTunChannelRegistry
+import app.tekit.vpn.VpnProcessMode
 import java.io.File
 
 /**
@@ -15,11 +17,14 @@ import java.io.File
  * so [runtime] stays uninitialized outside `app.tekit`.
  *
  * State lives in device-protected storage because the daemon must be usable before the first
- * unlock. The log buffer lives in shared storage and is opened after unlock. The Companion's VPN
- * startup watch is armed here through [StartupCoordinator] according to the resolved role.
+ * unlock. The log buffer lives in shared storage and is opened after unlock. The resolved role
+ * selects the VPN process mode and the startup tracks armed through [StartupCoordinator]: the
+ * Primary runs its own core VPN, the Companion follows the primary user's always-on VPN with the
+ * forwarder, and Unsupported arms none.
  *
- * [role] is resolved from the process user and the public profile list before any product runtime
- * exists.
+ * The role is resolved from the process user and the public profile list before any product
+ * runtime exists. The VPN process mode and the daemon-backed TUN channel are installed before the
+ * startup coordinator can start the VPN service.
  */
 class TekitApplication : Application() {
     lateinit var runtime: ProductRuntime
@@ -39,12 +44,15 @@ class TekitApplication : Application() {
             currentUserId = currentUserId(),
             profileCount = profileCount(),
         )
+        // The VpnService reads this when it starts; false covers Primary and Unsupported.
+        VpnProcessMode.forwarder = role == RuntimeRole.COMPANION
         runtime = ProductRuntime(
             store = AppStateStore(File(files, "app-state.json")),
             appContext = deviceProtected,
             logBufferFile = File(DaemonCommand.LOG_BUFFER_PATH),
             role = role,
         )
+        CompanionTunChannelRegistry.channel = DaemonCompanionTunChannel(runtime.daemonClient)
         runtime.start()
         // Boot, the accessibility service and an explicit Activity start all create this process;
         // the coordinator waits for the unlock itself, is idempotent across those entry points and

@@ -3,8 +3,10 @@
 这些状态会被 MDM 重置或被系统改回去，所以不是设一次：定时读、缺什么补什么，每条都幂等。
 运行期由 `tekit-daemon` 的 Ensure 维持（触发、锁与默认策略见
 [architecture.md#ensure](../architecture.md#ensure)）；App 只拥有用户意图，不直接写系统设置。
-首次 bootstrap 中，`tekit-adb` 写全局安装白名单、主 Companion 的无障碍与 `activate_vpn`；uid 1000
-profile helper 写 managed profile marker（[bootstrap.md](../bootstrap.md#device-helper)）。
+首次 bootstrap 中，`tekit-adb` 写全局安装白名单、managed App 与主 Companion 的
+`android:activate_vpn` AppOp、主 Companion 的无障碍（managed App 在启动前获得 AppOp；shell 只授予
+AppOp，不直接授予 `VpnService.prepare` consent）；uid 1000 profile helper 写 managed profile marker
+（[bootstrap.md](../bootstrap.md#device-helper)）。
 VPN 相关的三项状态（`VpnAppOp`、`AlwaysOnVpn`、`VpnConsent`）只在
 `DevicePolicy.vpnEnabled=true` 时由 Ensure 维持；关闭后的清理是 App 触发的 `vpn.restore`
 一次性 op，不进入 Ensure 循环。
@@ -108,10 +110,10 @@ if (stringOverload != null) {
 
 读用公开的 `checkOpNoThrow(operation, uid, pkg) == MODE_ALLOWED`。`tekit-daemon` 的 manager 来自
 system Context；`tekit-adb` 的 manager 来自 `com.android.shell` package Context，不能用 `android`
-的 Context 写 AppOps。bootstrap 用 `ShellAppOps.allowVpn` 把主 Companion 的
-`android:activate_vpn` 设为 `MODE_ALLOWED`（managed App 不授予该 AppOp）；daemon 找不到重载时抛
-`RpcException(INTERNAL, ...)`，bootstrap 抛
-`BootstrapFailure`。
+的 Context 写 AppOps。bootstrap 用 `ShellAppOps.allowVpn` 把 managed App 和主 Companion 的
+`android:activate_vpn` 设为 `MODE_ALLOWED`；managed App 的 AppOp 在启动 managed Primary 前授予。
+shell 不授予 `VpnService.prepare` consent，App 检查 prepare consent intent。daemon 找不到重载时
+抛 `RpcException(INTERNAL, ...)`，bootstrap 抛 `BootstrapFailure`。
 
 ## 5.4 组件 / 应用开关
 
@@ -213,7 +215,10 @@ fun setAdbEnabled(enabled: Boolean) {
   只读，不启动循环，只报告四项门禁（无障碍、VPN AppOp、always-on VPN、lockdown）。Ensure 的
   职责表见 [architecture.md#ensure](../architecture.md#ensure)。
 - `vpn.restore` 是独立的一次性 op：只清 tekit 的条目，清 always-on 时先写 lockdown 再写 app，且
-  只在当前 always-on 仍是 `app.tekit` 时清；App 与 mdmservice 的 `activate_vpn` 恢复
+  只在当前 always-on 仍是 `app.tekit` 时清；主 App 与 mdmservice 的 `activate_vpn` 恢复
   `MODE_DEFAULT`，确认框恢复 `DEFAULT`。`teardown` 的 `SYSTEM` 步骤复用同一实现
-  （[architecture.md#teardown](../architecture.md#teardown)）。`vpn.restore` 只在 daemon
-  target 是 main 时可用；managed target 的 daemon 返回 `PERMISSION_DENIED`。
+  （[architecture.md#teardown](../architecture.md#teardown)）。managed target 下 primary session
+  可以调用它，daemon 用主用户的 `mainSettings`/`mainPackages` 和主 App UID 执行，清空主用户
+  always-on 后 Companion 的 forwarder follow watch 停止 live forwarder。`MainScopedMethods` 只剩
+  display、teardown 和 `update.install`；Companion session 的 generic 白名单只有
+  `system.hello` 和 `system.status`。

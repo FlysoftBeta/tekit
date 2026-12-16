@@ -46,12 +46,15 @@ internal class BootstrapFailure(message: String, cause: Throwable? = null) :
  * user with a shell-owned PackageInstaller session, lists the main user's system packages, runs
  * `app.tekit.daemon.ProfileSetupMain` from the installed APK on the engineering-mode page to
  * create or adopt the managed profile, installs the same APK into that user, grants its storage
- * permissions, starts the managed Primary with the installer appConfig and submits the direct
- * daemon command for that user on the page.
+ * permissions and VPN AppOp, starts the managed Primary with the installer appConfig and submits
+ * the direct daemon command for that user on the page.
  *
- * The Companion's storage permissions, VPN AppOp and accessibility service are configured after the
- * engineering-mode work; the managed user receives no VPN AppOp. The managed profile marker is
- * written by the profile helper, not by the bootstrap.
+ * The Companion's storage permissions, VPN AppOp and accessibility service are configured in the
+ * main user after the engineering-mode work. The managed Primary receives its storage permissions
+ * and VPN AppOp before launch; accessibility and other services are configured for the main
+ * Companion only. The VPN AppOp permits the App's VpnService, while the App obtains its own
+ * `VpnService.prepare` consent. The managed profile marker is written by the profile helper, not
+ * by the bootstrap.
  *
  * Only the engineering-mode page commands and `am`/`pidof` are CLI calls; everything else goes
  * through the Android APIs. On success it deletes the pushed APK; scripts and their logs stay under
@@ -221,6 +224,8 @@ private object Bootstrap {
         installApk(apkPath, managedUserId)
         val managedSourceDir = verifyManagedInstalled(managedUserId)
         grantStoragePermissions(managedUserId)
+        // The managed Primary runs its own VPN core, so the AppOp is set before it launches.
+        allowVpnAppOp(shellContext, managedUserId)
         startManagedPrimary(managedUserId, appConfigBase64)
         startManagedDaemon(managedSourceDir, managedUserId)
         configureMainCompanion(shellContext)
@@ -643,9 +648,10 @@ private object Bootstrap {
         enableAccessibility()
     }
 
-    private fun allowVpnAppOp(shellContext: Context) {
-        ShellAppOps.allowVpn(shellContext, Endpoints.APP_PACKAGE)
-        Log.i(TAG, "allowed android:activate_vpn for ${Endpoints.APP_PACKAGE}")
+    /** Sets the App's VPN AppOp in [userId]; the App obtains its own `VpnService.prepare` consent. */
+    private fun allowVpnAppOp(shellContext: Context, userId: Int = Endpoints.USER_ID) {
+        ShellAppOps.allowVpn(shellContext, Endpoints.APP_PACKAGE, userId)
+        Log.i(TAG, "allowed android:activate_vpn for ${Endpoints.APP_PACKAGE} in user $userId")
     }
 
     /** Accessibility services are a colon-separated list; other entries are preserved. */

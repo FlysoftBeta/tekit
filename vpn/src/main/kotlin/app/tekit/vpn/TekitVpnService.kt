@@ -24,15 +24,26 @@ import app.tekit.rewriter.RewriterPolicy
 import app.tekit.rewriter.RewriterServer
 import app.tekit.rewriter.rules.Rules
 import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * The device-side VPN: a TUN device, the mihomo kernel and the rewriter that terminates the OEM
- * TLS connections. All work runs on [VpnController.worker]; the App only sends start/stop/reload
- * intents and observes [VpnController].
+ * The device-side VPN. In the core role it establishes the main TUN and runs the mihomo kernel and
+ * the rewriter that terminates the OEM TLS connections. In the forwarder role it only establishes
+ * the main user TUN, keeps it open and offers its descriptor through
+ * [CompanionTunChannelRegistry]. Start, stop, reload and kernel changes run on
+ * [VpnController.worker]; the blocking companion TUN calls and the forwarder offer wait run off
+ * it. The App only sends start/stop/reload intents and observes [VpnController].
  */
 class TekitVpnService : VpnService() {
     private val scope = CoroutineScope(SupervisorJob() + VpnController.worker)
@@ -40,6 +51,9 @@ class TekitVpnService : VpnService() {
     private var coreOverrides: CoreOverrides? = null
     private var connectionOwners: ConnectionOwners? = null
     private var latestStartId = 0
+    private var forwarderTun: ParcelFileDescriptor? = null
+    private var offerJob: Job? = null
+    private var companionPollJob: Job? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // START_STICKY can restart the service before the user unlocks the device. The profile is in
@@ -94,11 +108,15 @@ class TekitVpnService : VpnService() {
         super.onDestroy()
     }
 
-    private fun bringUp(foregroundError: Exception?) {
+    private suspend fun bringUp(foregroundError: Exception?) {
         try {
             if (foregroundError != null) throw foregroundError
             if (VpnController.state.value is VpnState.Running) return
             VpnController.starting()
+            if (VpnProcessMode.forwarder) {
+                bringUpForwarder()
+                return
+            }
 
             val config = VpnStateSource.current()
                 ?: throw IllegalStateException("the App has not published VpnConfig")
@@ -139,6 +157,7 @@ class TekitVpnService : VpnService() {
             val secret = randomSecret()
             applyFindProcess(config.findProcess)
             establishTun().use { tun ->
+                val companion = takeCompanionTunForStart()
                 val overrides = CoreOverrides(
                     tunFd = tun.detachFd(),
                     rewriterPort = rewriterPort,
@@ -147,11 +166,13 @@ class TekitVpnService : VpnService() {
                     secret = secret,
                     uiDir = uiDir.absolutePath,
                     findProcess = config.findProcess,
+                    forwardTunFd = companion?.detachFd(),
                 )
                 startCore(overrides, store.homeDir.absolutePath, profile)
             }
 
             VpnController.running(VpnState.Running(CONTROLLER, secret, rewriterPort))
+            startCompanionTunWatcher()
         } catch (error: Exception) {
             fail("Could not start VPN", error)
         } catch (error: LinkageError) {
@@ -160,11 +181,26 @@ class TekitVpnService : VpnService() {
     }
 
     /**
+     * Establishes the main user TUN and offers its descriptor to the daemon. The service keeps the
+     * descriptor and the VPN alive; the daemon duplicates it for the core role.
+     */
+    private fun bringUpForwarder() {
+        val tun = establishTun()
+        forwarderTun = tun
+        VpnController.running(VpnState.Running(FORWARDER_CONTROLLER, "", 0))
+        startForwarderOfferLoop(tun)
+    }
+
+    /**
      * Applies a new profile and the current process-lookup setting to the running kernel. The TUN
      * descriptor, controller, secret and rewriter port stay unchanged, so the VPN interface never
      * goes down and the controller endpoint survives a reload.
      */
     private fun reloadKernel() {
+        if (VpnProcessMode.forwarder) {
+            VpnController.dismissKernelReload()
+            return
+        }
         val running = coreOverrides
         if (running == null) {
             VpnController.reloadFailed("VPN is not running")
@@ -191,6 +227,163 @@ class TekitVpnService : VpnService() {
         } catch (error: Exception) {
             Log.e(TAG, "Could not read the mihomo profile for a reload", error)
             VpnController.reloadFailed("could not read the mihomo profile: ${error.describe()}")
+        }
+    }
+
+    /**
+     * Samples the companion channel while the core runs. Each sample is applied on
+     * [VpnController.worker], so it serializes with reload and teardown. The synchronous channel
+     * call runs on the IO dispatcher.
+     */
+    private fun startCompanionTunWatcher() {
+        companionPollJob?.cancel()
+        companionPollJob = scope.launch {
+            var backoff = COMPANION_POLL_MS
+            while (isActive) {
+                delay(backoff)
+                val channel = CompanionTunChannelRegistry.channel
+                if (channel == null) {
+                    backoff = nextBackoff(backoff, MAX_BACKOFF_MS)
+                    continue
+                }
+                val sample = sampleCompanionTun(channel)
+                if (sample is CompanionTunSample.Unavailable) {
+                    backoff = nextBackoff(backoff, MAX_BACKOFF_MS)
+                    continue
+                }
+                backoff = COMPANION_POLL_MS
+                val present = sample as? CompanionTunSample.Present
+                when (companionTunAction(hasForwardTun(coreOverrides?.forwardTunFd), present != null)) {
+                    CompanionTunAction.Keep -> Unit
+                    CompanionTunAction.Discard -> closeCompanionDescriptor(present!!.tun)
+                    CompanionTunAction.Attach -> applyForwardTun(present!!.tun)
+                    CompanionTunAction.Detach -> applyForwardTun(null)
+                }
+            }
+        }
+    }
+
+    /**
+     * Takes a companion TUN duplicate off the worker thread. The holder closes a descriptor whose
+     * coroutine is cancelled before the sample reaches the service.
+     */
+    private suspend fun sampleCompanionTun(channel: CompanionTunChannel): CompanionTunSample {
+        val holder = AtomicReference<ParcelFileDescriptor?>(null)
+        try {
+            return withContext(Dispatchers.IO) {
+                val tun = try {
+                    channel.take()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Log.w(TAG, "Could not take the companion TUN", error)
+                    return@withContext CompanionTunSample.Unavailable
+                }
+                when {
+                    tun == null -> CompanionTunSample.Absent
+                    !isActive -> {
+                        closeCompanionDescriptor(tun)
+                        CompanionTunSample.Unavailable
+                    }
+                    else -> {
+                        holder.set(tun)
+                        CompanionTunSample.Present(tun)
+                    }
+                }
+            }.also { holder.set(null) }
+        } catch (error: CancellationException) {
+            holder.getAndSet(null)?.let(::closeCompanionDescriptor)
+            throw error
+        }
+    }
+
+    /** Takes the companion TUN once before the core starts; null when the channel is unavailable. */
+    private fun takeCompanionTunForStart(): ParcelFileDescriptor? {
+        val channel = CompanionTunChannelRegistry.channel ?: return null
+        return try {
+            channel.take()
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not take the companion TUN before starting the kernel", error)
+            null
+        }
+    }
+
+    /**
+     * Re-applies the current profile to the running kernel with [forward] as the second TUN, or
+     * without a second TUN when [forward] is null. The top-level TUN descriptor, rewriter port,
+     * controller and secret stay as they are in [coreOverrides].
+     */
+    private fun applyForwardTun(forward: ParcelFileDescriptor?) {
+        val running = coreOverrides
+        if (running == null) {
+            forward?.let(::closeCompanionDescriptor)
+            return
+        }
+        val store = ProfileStore(this)
+        val profile = try {
+            store.read()
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not read the mihomo profile for the companion TUN", error)
+            forward?.let(::closeCompanionDescriptor)
+            return
+        }
+        val overrides = try {
+            running.copy(forwardTunFd = forward?.detachFd())
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not detach the companion TUN descriptor", error)
+            forward?.let(::closeCompanionDescriptor)
+            return
+        }
+        try {
+            MihomoCore.start(store.homeDir.absolutePath, profile, overrides)
+            coreOverrides = overrides
+        } catch (error: MihomoException) {
+            // The native start owns the descriptor even when it reports a config error.
+            Log.e(TAG, "Could not apply the companion TUN to the VPN kernel", error)
+        } catch (error: LinkageError) {
+            Log.e(TAG, "Could not load the VPN kernel for the companion TUN", error)
+            overrides.forwardTunFd?.let(::closeDetachedFd)
+        } catch (error: Exception) {
+            Log.e(TAG, "Could not apply the companion TUN to the VPN kernel", error)
+            overrides.forwardTunFd?.let(::closeDetachedFd)
+        }
+    }
+
+    /**
+     * Offers the forwarder TUN at a fixed interval after each success, so a daemon that restarts
+     * receives it again. A missing channel and a failed offer back off.
+     */
+    private fun startForwarderOfferLoop(tun: ParcelFileDescriptor) {
+        offerJob?.cancel()
+        offerJob = scope.launch(Dispatchers.IO) {
+            var backoff = OFFER_INTERVAL_MS
+            while (isActive) {
+                val channel = CompanionTunChannelRegistry.channel
+                if (channel == null) {
+                    delay(backoff)
+                    backoff = nextBackoff(backoff, MAX_BACKOFF_MS)
+                    continue
+                }
+                try {
+                    channel.offer(tun)
+                    backoff = OFFER_INTERVAL_MS
+                    delay(OFFER_INTERVAL_MS)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Log.w(TAG, "Could not offer the forwarder TUN to the daemon", error)
+                    delay(backoff)
+                    backoff = nextBackoff(backoff, MAX_BACKOFF_MS)
+                }
+            }
+        }
+    }
+
+    private fun closeCompanionDescriptor(tun: ParcelFileDescriptor) {
+        try {
+            tun.close()
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not close the companion TUN descriptor", error)
         }
     }
 
@@ -228,6 +421,7 @@ class TekitVpnService : VpnService() {
         } finally {
             if (coreOverrides == null) {
                 closeDetachedFd(overrides.tunFd)
+                overrides.forwardTunFd?.let(::closeDetachedFd)
             }
         }
     }
@@ -267,14 +461,20 @@ class TekitVpnService : VpnService() {
         return builder.establish() ?: throw IllegalStateException("VPN permission was revoked")
     }
 
-    private fun fail(operation: String, error: Throwable) {
+    private suspend fun fail(operation: String, error: Throwable) {
         Log.e(TAG, operation, error)
         tearDown(VpnState.Failed("$operation: ${error.describe()}"))
         stopSelf(latestStartId)
     }
 
-    private fun tearDown(failure: VpnState.Failed? = null) {
+    private suspend fun tearDown(failure: VpnState.Failed? = null) {
+        if (VpnProcessMode.forwarder) {
+            tearDownForwarder(failure)
+            return
+        }
         LocalAdminController.onCheckServed()
+        companionPollJob?.cancel()
+        companionPollJob = null
         if (coreOverrides != null) {
             coreOverrides = null
             try {
@@ -295,6 +495,42 @@ class TekitVpnService : VpnService() {
         closeConnectionOwners()
         VpnController.ended(failure)
         stopForeground(STOP_FOREGROUND_REMOVE)
+    }
+
+    /**
+     * Stops the forwarder: the offer loop finishes before the withdrawal so a late offer cannot
+     * reinstate the descriptor, then the service releases its own descriptor and ends the state.
+     */
+    private suspend fun tearDownForwarder(failure: VpnState.Failed?) {
+        val job = offerJob
+        offerJob = null
+        val tun = forwarderTun
+        forwarderTun = null
+        var cancelled: CancellationException? = null
+        try {
+            if (job != null) {
+                try {
+                    job.cancelAndJoin()
+                } catch (error: CancellationException) {
+                    cancelled = error
+                }
+            }
+            val channel = CompanionTunChannelRegistry.channel
+            if (channel != null) {
+                try {
+                    channel.withdraw()
+                } catch (error: CancellationException) {
+                    cancelled = error
+                } catch (error: Exception) {
+                    Log.w(TAG, "Could not withdraw the forwarder TUN", error)
+                }
+            }
+        } finally {
+            if (tun != null) closeCompanionDescriptor(tun)
+            VpnController.ended(failure)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        }
+        cancelled?.let { throw it }
     }
 
     private fun enterForeground(): Exception? = try {
@@ -330,11 +566,21 @@ class TekitVpnService : VpnService() {
         error
     }
 
+    private sealed interface CompanionTunSample {
+        data object Absent : CompanionTunSample
+        data class Present(val tun: ParcelFileDescriptor) : CompanionTunSample
+        data object Unavailable : CompanionTunSample
+    }
+
     private companion object {
         const val TAG = "tekit-vpn"
         const val CHANNEL = "vpn"
         const val NOTIFICATION_ID = 9097
         const val CONTROLLER = "127.0.0.1:9097"
+        const val FORWARDER_CONTROLLER = "forwarder"
+        const val OFFER_INTERVAL_MS = 5_000L
+        const val COMPANION_POLL_MS = 2_000L
+        const val MAX_BACKOFF_MS = 60_000L
         const val HEX = "0123456789abcdef"
 
         fun randomSecret(): String {

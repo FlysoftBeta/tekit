@@ -185,9 +185,11 @@ enum class Step { OPENING, DEBUG_LOG, ADB_SHELL, COMMAND, DONE, FAILED }
   primary 调，`withdrawCompanionTun` 两者都可调；它们不经过 generic dispatcher 或 exclusive gate。
   Companion 不推 `system.policy`、不读 `system.permissions`。managed target 下主用户的
   `system.policy`/`system.permissions`/`system.repair` 由 daemon 的 `mainEnsureEngine` 服务，由
-  primary session 调用。目标拆分中，VPN 的 profile、规则、rewriter、开关和单 core 归 Managed App；
-  Companion 是主用户里的 daemon-like role，不是独立产品 App，不拥有独立 VPN 配置或开关；
-  `vpn.restore`、display、teardown 和 `update.install` 要求 main target。
+  primary session 调用。VPN 的 profile、规则、rewriter、开关和单 core 归 Managed Primary；Companion
+  是主用户里的 daemon-like role，只运行 forwarder，按主用户 always-on selection 建立主用户 TUN 并
+  提供 fd，不拥有独立 VPN 配置或开关，不运行完整本地 VPN/rewriter。managed target 下 primary
+  session 可以调用 `vpn.restore` 并作用于主用户；`MainScopedMethods` 只剩 display、teardown 和
+  `update.install`。主用户 owner 解析与回传、双端状态合并/UI、真机双端路径未实现。
 - bootstrap 的一次运行按 row、profile、managed daemon 的顺序多次打开页面；每次由 `withEngineeringMode`
   建立独立的 `UiAutomation` 连接，`DONE` 只表示本次命令已提交。
 - 如果进入输入页时 `start_btn1` 显示 `END`，说明上一条命令还在跑：点一次结束它，再重新输入。

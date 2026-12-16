@@ -18,23 +18,25 @@ document and [contracts.md](contracts.md).
 
 | Role | Process / entry | UID | Started by | Owns |
 | --- | --- | --- | --- | --- |
-| App | `app.tekit`, `TekitApplication` / `MainActivity` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | launcher, assistant, bootstrap `am start` in the managed profile, boot receiver, accessibility bind, daemon bridge open | per-user `app-state.json`, derived runtime role, Primary UI, bridge provider, manual activation command, Companion automatic activation, the local VPN/rewriter/proxy runtime in both App roles, network, logs; the Managed App is the target VPN source of truth |
+| App | `app.tekit`, `TekitApplication` / `MainActivity` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | launcher, assistant, bootstrap `am start` in the managed profile, boot receiver, accessibility bind, daemon bridge open | per-user `app-state.json`, derived runtime role, Primary UI, bridge provider, manual activation command, Companion automatic activation, the Managed Primary's core VPN/rewriter/proxy runtime and the Companion's main-user forwarder, network, logs; the Managed Primary is the VPN source of truth |
 | `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain boot\|daemon <userId>` | 1000 | the first bootstrap's engineering-mode command with target=managed, the manual activation command on the Status page, the Companion automatic activation, or its own update/restart path | the target user's Primary session and, for a non-main target, the main-user Companion session; system services, OEM providers, installs, profile lifecycle, policy, display, recents/usage, log pipes, teardown |
-| `tekit-adb` | `app_process` with `--nice-name=tekit-adb`, `app.tekit.adb.BootstrapMain` | 2000 | `boot/installer` over adb | self `APP_INFO` row via the engineering-mode shell, install whitelist, App installs in the main user and the managed profile, profile helper setup, managed Primary start, managed daemon start, main Companion storage/VPN/accessibility, installer appConfig extra |
+| `tekit-adb` | `app_process` with `--nice-name=tekit-adb`, `app.tekit.adb.BootstrapMain` | 2000 | `boot/installer` over adb | self `APP_INFO` row via the engineering-mode shell, install whitelist, App installs in the main user and the managed profile, profile helper setup, managed App storage/VPN AppOp before managed Primary start, managed daemon start, main Companion storage/VPN/accessibility, installer appConfig extra |
 
 The App's `RuntimeRole` is separate from these process roles: it classifies one App process as a
 Primary non-main App, a main-user Companion or an Unsupported non-main process. It is derived from
 the process user and the public profile list, and is not persisted; see
 [App runtime role](#app-runtime-role).
 
-The VPN roles follow the App split. The Managed App owns the VPN profile, rules, rewriter, master
-switch and the single mihomo core. The Companion is a daemon-like role in the main user, not an
-independent product App: it has no VPN profile, rules, rewriter or switch; it establishes the
-main-user TUN, offers that descriptor to the daemon, resolves main-user connection owners and
-delivers the results to the Managed App, and follows the Managed App's lifecycle. The Managed App's
-own `VpnService` serves the managed user and is required to work without a Companion. Both App
-roles currently run the full local `TekitVpnService`/mihomo/rewriter stack; the Companion forwarder,
-descriptor consumption, main-user owner transfer and dual-end lifecycle are not implemented.
+The VPN roles follow the App split. The Managed Primary owns the VPN profile, rules, rewriter, master
+switch and the single mihomo core; its own `VpnService` serves the managed user in the core mode.
+The Companion is a daemon-like role in the main user, not an independent product App: its
+process-level `VpnProcessMode` selects the forwarder. It has no VPN profile, rules, rewriter or
+switch; it establishes the main-user TUN, offers that descriptor to the daemon and follows the
+main user's always-on VPN selection. The Managed Primary takes the descriptor into its core and adds
+it to the same mihomo core as a second TUN inbound. Companion-side main-user connection-owner
+resolution and transfer, merged dual-end VPN state/UI, and the two-end forwarder/core path on a
+device are not implemented. Without a Companion the Primary's core runs independently for the
+managed user, but the main user has no VPN.
 
 Host-side boot and release tooling (`boot/installer`, `boot/rewriter`,
 `tools/release/package.js`) run on the build machine, not on the device.
@@ -89,40 +91,44 @@ non-main target also opens the main-user companion bridge (see
 ### Daemon target scope
 
 A daemon's target user bounds the operations that run only in the main-user scope. The
-handlers for `vpn.restore`, `display.baseline`, `display.try`, `display.confirm`, `display.cancel`,
-`teardown` and `update.install` call
+handlers for `display.baseline`, `display.try`, `display.confirm`, `display.cancel`, `teardown` and
+`update.install` call
 [`DaemonRuntime.requireMainTarget`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt),
 which refuses a non-main target with `PERMISSION_DENIED` before the operation runs; the refusal
 names the operation and the daemon target;
 [`MainScopedMethods`](../daemon/src/main/kotlin/app/tekit/daemon/MainScopedMethods.kt) holds the
-list. `system.stop`, `system.restart`, `system.reboot`, `system.startActivity`, `profile.*`,
-`mdm.*`, `ifly.login`, tasks and usage keep their own target rules. `profile.installSelf` is
-outside this rule and remains subject to the profile handlers' own main-target requirement.
+list. `vpn.restore` is outside that list: the primary session may call it on a managed target and
+it acts on the main user. `system.stop`, `system.restart`,
+`system.reboot`, `system.startActivity`, `profile.*`, `mdm.*`, `ifly.login`, tasks and usage keep
+their own target rules. `profile.installSelf` is outside this rule and remains subject to the
+profile handlers' own main-target requirement.
 
 `system.policy`, `system.permissions` and `system.repair` select the Ensure engine by the daemon
 target instead of applying a target guard: a main target uses the target-user engine, another
 target uses `mainEnsureEngine`, created on primary attach, and a missing engine is
 `UNAVAILABLE`. On a managed target these three methods serve the main user's policy and four-gate
-permission snapshot while the same daemon's `vpn.restore`, display, teardown and self-update
-handlers are refused. The primary session's UID may call every generic method; the companion
-session's generic allowlist is `system.hello` and `system.status`. The typed companion TUN
-descriptor methods are the explicit descriptor exception: `offerCompanionTun` accepts the companion
-session, `takeCompanionTun` the primary session and `withdrawCompanionTun` either; they are not
-generic methods and do not take the exclusive gate (see
+permission snapshot while the same daemon's display, teardown and self-update handlers are refused;
+the primary session's `vpn.restore` serves the main user and is accepted. The primary session's UID
+may call every generic method; the companion session's generic allowlist is `system.hello` and
+`system.status`. The typed companion TUN descriptor methods are the explicit descriptor exception:
+`offerCompanionTun` accepts the companion session, `takeCompanionTun` the primary session and
+`withdrawCompanionTun` either; they are not generic methods and do not take the exclusive gate (see
 [Session authorization](contracts.md#session-authorization)).
 
 There is no request-scoped main session or explicit main-scoped RPC; the daemon target alone selects
-the Ensure engine and decides the main-target-only handlers. The main-user Companion session does
-not carry a main scope to a daemon targeting another user. The managed target's settings are not
+the Ensure engine and decides the main-target-only handlers. `vpn.restore` is a fixed main-user
+operation and does not change the daemon target. The main-user Companion session does not carry a
+main scope to a daemon targeting another user. The managed target's settings are not
 written by `mainEnsureEngine`; the target-user engine for a main target keeps the Assistant
-ensurer, while the main-user engine excludes it. The VPN split has the Managed App as the single
-owner of the profile, rules, rewriter and switch with one mihomo core; the main-user Companion
-supplies the main-user TUN descriptor and main-user connection-owner lookups. The daemon has the
-typed descriptor slot, but the Managed App does not take the descriptor or set `forwardTunFd`, the
-Companion does not run as a forwarder, and main-user owner transfer and dual-end lifecycle are not
-implemented. Main-user display scope, and main-user `vpn.restore`, teardown and self-update through
-a managed-target daemon are not implemented. The Managed App's local `VpnService` serves the managed
-user and is outside this main-user scope.
+ensurer, while the main-user engine excludes it. The VPN split has the Managed Primary as the single
+owner of the profile, rules, rewriter and switch with one mihomo core; it starts its core VPN
+independently and takes the main-user TUN descriptor from the daemon. The Companion's forwarder
+offers that descriptor while the main user's always-on selection names `app.tekit`; its session
+does not expose a VPN switch or policy. Companion-side main-user connection-owner resolution and transfer, merged
+dual-end VPN state/UI, and the two-end forwarder/core path on a device are not implemented.
+Main-user display scope, teardown and self-update through a managed-target daemon are not
+implemented. The Managed Primary's core `VpnService` serves the managed user and is outside this
+main-user scope.
 
 The daemon has no boot service and no root. The first bootstrap starts it through the engineering
 mode with target=managed; after that, the Companion automatic activation, the manual
@@ -150,13 +156,13 @@ and performs the device side:
 4. It installs the same APK into the managed user with another shell-owned PackageInstaller
    session targeting that user. This install writes no MDM row and sends no OEM refresh; it reuses
    the global install whitelist. It reads the managed source directory from that user's package
-   view and grants the managed App both storage permissions.
+   view, grants the managed App both storage permissions, and grants its `app.tekit` UID the
+   `android:activate_vpn` AppOp before the managed Primary starts.
 5. It starts `app.tekit/.SettingsActivity` in the managed user with `--user <id>` and the
    installer appConfig extra, then submits the direct `DaemonLaunch` command on the engineering
    mode with target=managed and waits for `pidof tekit-daemon`. The managed Primary is the only
-   App process with UI. The bootstrap configures `android:activate_vpn` for the main Companion
-   only; the managed App receives no VPN AppOp, and the managed user's own VPN permission/consent
-   and AppOp setup is not implemented.
+   App process with UI. The AppOp grant is the shell's VPN setup: the managed user's
+   `VpnService.prepare` consent intent is checked by the App and is not granted by the bootstrap.
 6. It grants the main Companion storage permissions, allows `android:activate_vpn`, enables the
    accessibility service, verifies the package and deletes the pushed APK. The main Companion is
    installed but not started by the bootstrap; after the daemon's primary session is published its
@@ -248,8 +254,11 @@ accepts either session and releases the daemon's hold. An unknown UID, a UID mat
 or an unattached caller is `PERMISSION_DENIED`. The daemon closes the held descriptor on withdrawal
 or shutdown. It keeps the companion generic allowlist unchanged, and no companion generic method
 carries a descriptor. The App's `DaemonClient` wraps the three methods: an offer does not close the
-caller's descriptor, and the caller closes the duplicate returned by take. The VPN start paths do
-not call this channel, and no production caller sets `CoreOverrides.forwardTunFd`.
+caller's descriptor, and the caller closes the duplicate returned by take. The Companion forwarder
+offers the main-user TUN through `CompanionTunChannel` and keeps its own descriptor; the Managed
+Primary's core service takes the duplicate before start and every 2 s while running, and sets
+`CoreOverrides.forwardTunFd` for the second inbound. The offer, withdrawal and second-inbound
+lifecycle is described in [VPN](#vpn).
 
 ## Instance lock and lifecycle
 
@@ -366,16 +375,22 @@ stored as product state.
 | non-main | exactly one (`1`) | `UNSUPPORTED` |
 | non-main | any other size, or query failed | `PRIMARY` |
 
-The roles gate startup and UI; the runtime handshake follows the role:
+The roles gate startup and UI and select the process-level VPN mode: `VpnProcessMode.forwarder` is
+true only for `COMPANION`; `PRIMARY` and `UNSUPPORTED` run the core mode. The runtime handshake
+follows the role:
 
 - [`TekitApplication`](../app/src/main/kotlin/app/tekit/TekitApplication.kt) resolves the role,
   constructs the single `ProductRuntime` with that role and starts `StartupCoordinator`. It does not
   start [`DockController`](../app/src/main/kotlin/app/tekit/dock/DockController.kt).
-- [`StartupCoordinator`](../app/src/main/kotlin/app/tekit/StartupCoordinator.kt) arms no background
-  track for `PRIMARY` or `UNSUPPORTED`; only `COMPANION` starts the daemon activation listener and
-  the VPN watch. The target split requires the Managed App to own the VPN switch and lifecycle with
-  the Companion following; that Managed-App-owned VPN watch and the Companion's following mode are
-  not implemented, and both App roles currently run the full local VPN stack.
+- [`StartupCoordinator`](../app/src/main/kotlin/app/tekit/StartupCoordinator.kt) arms role-specific
+  tracks after unlock. `PRIMARY` runs the core VPN watch with its own `vpnWanted`,
+  `consentIntent` from `VpnService.prepare`, profile validation, backoff and `VpnController.start`.
+  `COMPANION` keeps the daemon activation listener and [`ActivationController`](../app/src/main/kotlin/app/tekit/ActivationController.kt),
+  and runs the forwarder follow watch: it reads the main user's
+  `Settings.Secure.always_on_vpn_app`, starts the forwarder when the selection is `app.tekit`,
+  `consentIntent` is empty and the service is not `Running` or `Starting`, and stops a live
+  forwarder when the selection names another package or is empty. `UNSUPPORTED` starts no
+  background track.
 - [`MainActivity`](../app/src/main/kotlin/app/tekit/MainActivity.kt) opens `SettingsActivity` only
   for `PRIMARY` and finishes for `COMPANION` and `UNSUPPORTED`.
   [`SettingsActivity`](../app/src/main/kotlin/app/tekit/SettingsActivity.kt) finishes unless its
@@ -392,8 +407,10 @@ The roles gate startup and UI; the runtime handshake follows the role:
   longer current aborts the handshake. Explicit UI policy pushes keep their own error handling.
   The `COMPANION` role's handshake uses only `system.hello` and `system.status`; it sends no policy
   and reads no permissions, and the main-user companion session's generic allowlist is those two
-  methods. No handshake sends `mdm.reconcile`, settles a display trial, removes an engineering-mode
-  task or sends `system.restart`.
+  methods. The Primary's VPN controls `startVpn`, `disableVpn` and `observeVpnStops` act only in
+  the `PRIMARY` role; the Companion has the forwarder follow watch instead. No handshake sends
+  `mdm.reconcile`, settles a display trial, removes an engineering-mode task or sends
+  `system.restart`.
 - The Companion automatic activation runs through
   [`ActivationController`](../app/src/main/kotlin/app/tekit/ActivationController.kt),
   [`EngineerModeActivationService`](../app/src/main/kotlin/app/tekit/EngineerModeActivationService.kt)
@@ -522,20 +539,27 @@ same handshake as every App process.
 runtime loads the state off the main thread, adopts the persisted VPN intent, registers the daemon
 listener, settles an interrupted update and opens log storage after the first unlock. The
 [`BootReceiver`](../app/src/main/kotlin/app/tekit/BootReceiver.kt) starts the process after
-`BOOT_COMPLETED` and re-arms the idempotent startup coordinator; `UnlockState` gates the Companion
-startup tracks on the first `ACTION_USER_UNLOCKED`.
+`BOOT_COMPLETED` and re-arms the idempotent startup coordinator; `UnlockState` gates the startup
+tracks on the first `ACTION_USER_UNLOCKED`.
 
-[`StartupCoordinator`](../app/src/main/kotlin/app/tekit/StartupCoordinator.kt) arms the Companion
-activation listener, evaluates the automatic activation after unlock and starts the VPN watch;
-`PRIMARY` and `UNSUPPORTED` start no background track. The current VPN watch is armed only for
-`COMPANION`, runs every 5 s after unlock, and starts that process's local VPN when the user wants
-it, consent is held and the profile is valid; a failed start backs off up to 60 s. Only the Network
-page's master switch clears `vpnWanted`; a system or another-app revocation is reported and the
-watch keeps retrying while the ensurer maintains the VPN gates. The target split moves the VPN
-intent, watch and start/stop ownership to the Managed App, whose `VpnService` serves the managed
-user independently of the Companion; the Companion follows the Managed App and has no independent
-VPN watch or switch. That Managed-App-owned watch, the Companion's following mode and the shared
-intent are not implemented; both App roles currently run the full local VPN stack.
+[`StartupCoordinator`](../app/src/main/kotlin/app/tekit/StartupCoordinator.kt) arms the role-specific
+tracks. `PRIMARY` runs the core VPN watch after unlock: it uses the Primary's `vpnWanted`,
+`consentIntent`, profile validation, backoff after a failed start and `VpnController.start`. Only
+the Network page's master switch clears `vpnWanted`; a system or
+another-app revocation is reported, and the watch keeps retrying while the ensurer maintains the VPN
+gates. `COMPANION` keeps the daemon activation listener and `ActivationController` and runs the
+forwarder follow watch over the main user's always-on VPN selection: it starts the forwarder when
+the selection is `app.tekit`, `consentIntent` is empty and the service is not `Running` or
+`Starting`, and stops a live forwarder when the selection names another package or is empty. The
+Companion has no local VPN switch and does not read its local profile or `vpnWanted` for VPN
+control. `UNSUPPORTED` starts no background track.
+
+The Managed Primary is the VPN source of truth. Its `vpnWanted` and policy push drive the daemon's
+main-user Ensure engine, including `Settings.Secure.always_on_vpn_app` for `app.tekit`; the
+Companion forwarder follow watch starts a forwarder on that selection and stops it when the
+selection clears. Turning the Primary's switch off pushes `system.policy(vpnEnabled=false)`, runs
+`vpn.restore` and stops the core; the main-user always-on selection is cleared, so a live Companion
+forwarder stops. Merged dual-end VPN status and UI state are not implemented.
 
 On the Primary, the Status page's activation section shows
 the direct command and an engineering-mode button; the button copies the same direct command to the
@@ -780,11 +804,13 @@ Each ensurer owns one setting and never touches another ensurer's key:
 | VpnConsent | while `vpnEnabled`: disable `com.android.vpndialogs/.ConfirmDialog` |
 | PersistentApps | add `alwaysRunApps` and `com.sprd.engineermode`; remove tekit and the entries this instance added |
 
-The one-shot cleanup is the separate `vpn.restore` op, not an ensure pass. It clears tekit's
-always-on/lockdown, restores the App and mdmservice `activate_vpn` ops, and restores the VPN
-confirmation dialog through
-[`VpnRestore`](../daemon/src/main/kotlin/app/tekit/daemon/system/VpnRestore.kt). The ten-second loop
-never runs it; `system.permissions` stays the four gates.
+The one-shot cleanup is the separate `vpn.restore` op, not an ensure pass. It clears the main
+user's tekit always-on/lockdown when it names `app.tekit`, restores the main App and
+mdmservice `activate_vpn` ops, and restores the VPN confirmation dialog through
+[`VpnRestore`](../daemon/src/main/kotlin/app/tekit/daemon/system/VpnRestore.kt). The primary session
+may call it on a managed target, where it acts on the main user; it uses `mainSettings`,
+`mainPackages` and the main App UID. The ten-second loop never runs it; `system.permissions` stays
+the four gates.
 
 ## MDM catalogue and application list
 
@@ -847,36 +873,36 @@ is the UI for this flow and for the catalogue rows themselves.
 
 ### VPN
 
-Both App users can hold a `VpnService`. In the target split the Managed App solely owns the VPN
-profile, rules, rewriter, master switch and one mihomo core; its own `VpnService` serves the managed
-user and is required to work without the Companion. The main-user Companion is a daemon-like role,
-not an independent product App: it owns no VPN profile, rules, rewriter or switch; it establishes
-the main-user TUN, offers the descriptor to the daemon, resolves main-user connection owners and
-delivers the results to the Managed App, and follows the Managed App's lifecycle. In that split,
-without a Companion the Managed App's own VPN runs independently, and the Companion never
-independently controls it.
+The Managed Primary runs the VPN core: it owns the profile, rules, rewriter, master switch and one
+mihomo core, and its `VpnService` serves the managed user. The main-user Companion is a daemon-like
+role, not an independent product App: its process-level `VpnProcessMode` selects the forwarder. It
+owns no VPN profile, rules, rewriter or switch; it establishes the main-user TUN, offers the
+descriptor to the daemon and follows the main user's always-on VPN selection. A process-level
+`VpnProcessMode.forwarder` is true only for the Companion; Primary and Unsupported run with it
+false. The Managed Primary's `vpnWanted` is the VPN source of truth; the Companion does not read its
+local profile or `vpnWanted` as a VPN switch.
 
-Both App roles currently run the full local `TekitVpnService`/mihomo/rewriter stack, and the
-Managed App's local `VpnService` is the active path for the managed user. The Companion forwarder
-mode, the Managed App taking the descriptor and setting `CoreOverrides.forwardTunFd`, main-user
-owner transfer, dual-end start/stop/status, and simultaneous two-TUN device verification are not
-implemented. The bootstrap configures `android:activate_vpn` for the main Companion only; the
-managed App's own VPN permission, consent and AppOp are not configured. On the owner path,
-`MihomoCore` passes the inbound name from `Metadata.InName` to a four-argument
-`ConnectionOwnerResolver`: `DEFAULT-TUN` for the Managed user's TUN and `companion-tun` for the
-second TUN. The current `ConnectionOwners` resolves only the current user's packages; no main-user
-owner table or callback exists.
+The Managed Primary's core service consumes the offered descriptor as a second TUN inbound and
+keeps its own top-level TUN and rewriter. The Companion-side main-user connection-owner resolution
+and its transfer to the Managed core are not implemented: `MihomoCore` passes the inbound name from
+`Metadata.InName` to a four-argument `ConnectionOwnerResolver` (`DEFAULT-TUN` for the managed
+user's TUN and `companion-tun` for the second TUN), and the current `ConnectionOwners` resolves only
+the current user's packages, with no main-user owner table or callback. Merged dual-end VPN status
+and UI state, and the two-end forwarder/core path on a device, are not implemented. The JVM unit
+tests do not cover the device path. Without a Companion the Primary's core starts independently for
+the managed user, but the main user has no VPN.
 
-[`TekitVpnService`](../vpn/src/main/kotlin/app/tekit/vpn/TekitVpnService.kt) is the local
-`VpnService` and all TLS/rewrite work runs in the App process. `VpnController` is the single control
-and state entry: `Stopped`, `Starting`, `Running(controller, secret, rewriterPort)`,
-`Failed(message)`, plus `KernelReloadState`. `start`, `stop` and `reload` are serialized on one
-worker thread.
+[`TekitVpnService`](../vpn/src/main/kotlin/app/tekit/vpn/TekitVpnService.kt) is the App's
+`VpnService` for both process modes; in core mode all TLS/rewrite work runs in the App process.
+`VpnController` is the single control and state entry: `Stopped`, `Starting`,
+`Running(controller, secret, rewriterPort)`, `Failed(message)`, plus `KernelReloadState`. `start`,
+`stop` and `reload` are serialized on one worker thread.
 
-On start the service declines before user unlock, enters the foreground, requires the App's
-published `VpnConfig`, requires the compiled rewriter certificate, prepares `files/mihomo/` and
-reads `profile.yaml` (the built-in default when absent), installs the metacubexd assets, starts
-`RewriterServer` in CONNECT mode, establishes the TUN and starts mihomo. The TUN is:
+On core start the service declines before user unlock, enters the foreground, requires the
+`VpnService.prepare` consent intent and the App's published `VpnConfig`, requires the compiled
+rewriter certificate, prepares `files/mihomo/` and reads `profile.yaml` (the built-in default when
+absent), installs the metacubexd assets, starts `RewriterServer` in CONNECT mode, establishes the
+TUN and starts mihomo. The TUN is:
 
 - IPv4 `172.19.0.1/30`, IPv6 `fdfe:dcba:9876::1/126`, MTU 9000, DNS `172.19.0.2`;
 - routes `0.0.0.0/0` and `::/0`, non-blocking, unmetered on Android 10+;
@@ -897,32 +923,50 @@ targeting `tekit-rewriter`. `find-process-mode: off` is set when process lookup 
 When `CoreOverrides.forwardTunFd` is non-null, the same merge adds one synthetic inbound to
 `listeners`: name `companion-tun`, type `tun`, `file-descriptor` set to that fd, stack gvisor, MTU
 9000, inet4 `172.19.0.1/30`, inet6 `fdfe:dcba:9876::1/126`, `dns-hijack: any:53` and `auto-route:
-false`. In the Managed App's core the top-level TUN is the Managed user's own TUN. Both TUNs run in
-the same mihomo core and share its tunnel, rules and rewriter. Both App roles currently run their
-own local cores; the single-core, two-TUN topology is not wired. No production caller sets
-`forwardTunFd`: the Managed App does not take the descriptor from the daemon, and the Companion does
-not offer one.
+false`. The top-level TUN is the Managed user's own TUN. Both TUNs run in the same mihomo core and
+share its tunnel, rules and rewriter.
 
-A reload re-reads the profile and restarts the kernel with the same TUN fd, controller, secret and
-rewriter port, so the interface and dashboard endpoint survive.
+The core service takes a Companion TUN duplicate before start and polls every 2 s while running.
+While a descriptor is held it sets `CoreOverrides.forwardTunFd` and the same mihomo core gains the
+second TUN inbound; when the Companion withdraws the descriptor it removes the override and the
+second inbound. A temporarily unavailable daemon does not remove a descriptor the service already
+holds. The top-level TUN, rules and rewriter stay in place.
+
+In the forwarder mode the service establishes only the main-user TUN, keeps its `ParcelFileDescriptor`
+and stays in the foreground. The Companion's `CompanionTunChannel` offers that descriptor to the
+daemon every 5 s, including after a successful offer, so a restarted daemon receives it again; a
+failed offer backs off. The forwarder starts no mihomo, `RewriterServer`, `ConnectionOwners` or
+`LocalAdminController` and reads no profile. Its state is `VpnState.Running("forwarder", "", 0)`.
+`STOP`, `onRevoke` and `onDestroy` withdraw the descriptor and close the service's own PFD; `reload`
+is ignored.
+
+In core mode, a reload re-reads the profile and restarts the kernel with the same TUN fd,
+controller, secret and rewriter port, so the interface and dashboard endpoint survive.
 
 ### VPN master switch and Boot Network
 
-`AppState.vpnWanted` is the VPN master intent of the App process that owns that state file. In the
-target split the Managed App's value is the single VPN intent for both ends and the Companion has
-no VPN switch; the current code keeps per-user state and the Companion's VPN watch reads its own
-value, with the shared intent not implemented. The Managed App's Network page master switch sets
-its value and pushes `DevicePolicy.vpnEnabled`; the Primary handshake also pushes the same persisted
-policy on attach. While on, the daemon's Ensure engine writes the VPN gates in the main user:
-tekit's `activate_vpn` allowed, mdmservice ignored, tekit as always-on with lockdown, and the VPN
-consent dialog disabled. While off, those ensurers write nothing. These are main-user system gates
-for the daemon Ensure policy; they do not start, stop or configure the Companion's local `VpnService`
-and they do not transfer a companion TUN descriptor. The switch is an op-backed control: with no
-daemon session it is disabled and changes nothing. Turning it off pushes the off policy, runs the
-one-shot `vpn.restore` op, and stops the service only when the op reports no failed item; a failure
-pushes the enabled policy back and leaves the switch on. `vpn.restore` is main-target-only, so a
-managed-target daemon refuses it. The Managed-App-owned switch controlling the Companion forwarder
-and the cross-App rewriter profile are not implemented.
+`AppState.vpnWanted` is the VPN master intent of the App process that owns that state file. For the
+Managed Primary it is the VPN source of truth: the Network page master switch sets it and pushes
+`DevicePolicy.vpnEnabled`, and the Primary handshake also pushes the persisted policy on attach.
+The Companion does not use its own `vpnWanted` as a VPN switch; its forwarder follows the main
+user's always-on selection. The per-user state files remain, and merged dual-end VPN status/UI
+state is not implemented.
+
+While `vpnEnabled` is on, the daemon's `mainEnsureEngine` writes the VPN gates in the main user:
+tekit's `activate_vpn` allowed, mdmservice ignored, `app.tekit` as always-on with lockdown, and the
+VPN consent dialog disabled. While off, those ensurers write nothing. These are main-user system
+gates for the daemon Ensure policy; `always_on_vpn_app=app.tekit` is the selection that the
+Companion forwarder follow watch reads. The switch is an op-backed control: with no daemon session
+it is disabled and changes nothing. Turning it off pushes the off policy, runs the one-shot
+`vpn.restore` op, and stops the core service only when the op reports no failed item; a failure
+pushes the enabled policy back and leaves the switch on.
+
+The primary session may call `vpn.restore` on a managed target. The daemon runs it against the main
+user with `mainSettings`, `mainPackages` and the main App UID (the companion session's App UID when
+present, otherwise the `app.tekit` UID from `mainPackages`); it clears the main user's
+always-on/lockdown, restores the main App and mdmservice `activate_vpn` AppOps and restores the VPN
+confirm dialog. Clearing the main user's always-on makes the Companion forwarder follow watch stop
+a live forwarder. The forwarder carries no rewriter profile of its own.
 
 Turning the switch off opens a warning with a coloured Boot Network line and a 10 s confirmation
 countdown. [`BootNetworkProbe`](../app/src/main/kotlin/app/tekit/BootNetworkProbe.kt) reads the boot

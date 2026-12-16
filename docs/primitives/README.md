@@ -14,7 +14,7 @@ primitive 正文使用 tekit 的角色名，对应关系如下：
 | 守护进程 / system uid 进程 | `tekit-daemon`：uid 1000，`app_process --nice-name=tekit-daemon`，入口 `app.tekit.daemon.DaemonMain boot <userId>` / `daemon <userId>`，两个参数都必须给出 |
 | 引导 / shell 侧助手 | `tekit-adb`：uid 2000，`app_process --nice-name=tekit-adb`，入口 `app.tekit.adb.BootstrapMain` |
 | managed profile helper | `ProfileSetupMain`：uid 1000，bootstrap 时从已安装主 APK 以 `app_process` 运行一次 |
-| App | `app.tekit`：App 自己的 uid，managed Primary 的 Compose UI、按用户保存的 `app-state.json`、bridge provider、Status 页的手动启动命令、主 Companion 的自动激活、本地 VPN/rewriter；当前两个 App role 都运行完整的本地 `TekitVpnService`/mihomo/rewriter |
+| App | `app.tekit`：App 自己的 uid，managed Primary 的 Compose UI、按用户保存的 `app-state.json`、bridge provider、Status 页的手动启动命令、主 Companion 的自动激活；Managed Primary 运行 core `TekitVpnService`/mihomo/rewriter，主 Companion 运行 forwarder |
 | boot host | `boot/installer`、`boot/rewriter`、`tools/release/package.js`，只在构建机运行，不在设备上 |
 
 App 进程的运行时角色（`PRIMARY` / `COMPANION` / `UNSUPPORTED`）由进程用户和公开 profile 列表派生，
@@ -33,14 +33,19 @@ session 只在 primary session 建立后出现。`system.stop` 把当前 `Settin
 仍可用。没有 Companion 或无障碍服务时，仍走 Primary 的手动工程模式命令。Companion session 的
 generic RPC 白名单是 `system.hello` 和 `system.status`；typed companion TUN 三个方法是该白名单的
 显式 fd 例外。它不推 policy、不读 permissions。Companion 是主用户里的 daemon-like role，不是独立
-产品 App，也不拥有 VPN profile、规则、rewriter 或开关；目标拆分中这些归 Managed App。Companion 提供主用户
-TUN fd 和主用户 owner 解析，这两项接线未实现，当前两个 App role 都运行本地 VPN/rewriter stack。
+产品 App，也不拥有 VPN profile、规则、rewriter 或开关；这些归 Managed Primary。Companion 的
+process-level `VpnProcessMode.forwarder` 为 true：它按主用户 always-on selection 建立主用户 TUN，
+经 `CompanionTunChannel` 把 fd 交给 daemon；Managed Primary 的 core 用同一 mihomo core 增加第二个
+TUN inbound。Companion 侧主用户 owner 解析与回传、双端状态合并/UI、真机双端路径未实现。
 managed target 下主用户的 `system.policy`/`system.permissions`/`system.repair` 由 daemon 的
-`mainEnsureEngine` 服务，由 managed Primary 通过 primary session 调用；`vpn.restore`、display、
-teardown 和 `update.install` 要求 main target。
+`mainEnsureEngine` 服务，由 managed Primary 通过 primary session 调用；managed target 下 primary
+session 也可以调用 `vpn.restore`，它作用于主用户。`MainScopedMethods` 只剩 display、teardown 和
+`update.install`。
 
 daemon 的 Ensure engine 按该实例的目标用户选择（main 用 target-user engine，其他 target 用
-`mainEnsureEngine`），与 App 的运行时角色无关；main-target-only 方法由 daemon target 决定。
+`mainEnsureEngine`），与 App 的运行时角色无关；main-target-only 方法（display、teardown、
+`update.install`）由 daemon target 决定。`vpn.restore` 不在其中，managed target 下由 primary
+session 调用并作用于主用户。
 角色的解析与门控规则见 [architecture](../architecture.md#app-runtime-role)，自动激活条件见
 [architecture](../architecture.md#startup-and-daemon-activation)，Companion session 授权见
 [contracts](../contracts.md#session-authorization)，daemon 主用户作用域见
@@ -74,9 +79,9 @@ APK 和 appConfig，不能当跨 uid 的交换目录。
 | [07-hidden-api.md](07-hidden-api.md) | hidden API 桩与反射；用户/managed profile；显示密度 |
 | [08-rules.md](08-rules.md) | Rewriter 路由：本地策略覆盖、固定响应、隐藏应用改写 |
 | [09-system-context.md](09-system-context.md) | 无 ProcessRecord 的 system Context：创建、`am start`、能力与限制 |
-| [10-bridge.md](10-bridge.md) | Binder 桥：App 导出 provider，`tekit-daemon` 反向 attach 与 profile owner 查询，主用户 Companion bridge 与 generic session，typed companion TUN fd 通道，AIDL 形状与 fd 规则 |
-| [11-rewriter.md](11-rewriter.md) | Rewriter 与证书：CONNECT/透明、SNI 选证书、ALPN、上游、OkHttp fork、连接来源；4 参 owner resolver、inbound 名与当前限制 |
-| [12-acl.md](12-acl.md) | `sprd_engineermode_app` 的 SELinux 边界、bootstrap/手动/Companion 自动激活链路、CLI、跨域通信与 role 边界 |
+| [10-bridge.md](10-bridge.md) | Binder 桥：App 导出 provider，`tekit-daemon` 反向 attach 与 profile owner 查询，主用户 Companion bridge 与 generic session，typed companion TUN fd 通道，VPN core/forwarder 的 fd 使用，AIDL 形状与 fd 规则 |
+| [11-rewriter.md](11-rewriter.md) | Rewriter 与证书：CONNECT/透明、SNI 选证书、ALPN、上游、OkHttp fork、连接来源；4 参 owner resolver、inbound 名与待实现的主用户 owner 解析 |
+| [12-acl.md](12-acl.md) | `sprd_engineermode_app` 的 SELinux 边界、bootstrap/手动/Companion 自动激活链路、CLI、跨域通信、VPN role 与 main-scoped 权限边界 |
 
 ## 附带资产
 

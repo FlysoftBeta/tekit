@@ -3,6 +3,7 @@ package app.tekit.adb
 import android.app.AppOpsManager
 import android.content.Context
 import android.content.pm.PackageManager
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
 import java.lang.reflect.InvocationTargetException
 
@@ -15,14 +16,30 @@ import java.lang.reflect.InvocationTargetException
  * The manager comes from the `com.android.shell` package Context. [AppOpsManager.setMode] is
  * authorized by the shell uid's grants; a refusal is reported as a failure and never falls back
  * to the `appops` CLI.
+ *
+ * The write sets the AppOp for the package's UID in the requested user. The App's own
+ * `VpnService.prepare` consent is separate from the AppOp: this object grants the AppOp and the
+ * App obtains its consent.
  */
 internal object ShellAppOps {
-    /** Sets `android:activate_vpn` to `MODE_ALLOWED` for [packageName]. */
-    fun allowVpn(shellContext: Context, packageName: String) {
+    /**
+     * Sets `android:activate_vpn` to `MODE_ALLOWED` for [packageName] in [userId], which
+     * defaults to the main user.
+     *
+     * The package manager lookup reports the main user's UID; [appUidForUser] maps its app id
+     * into [userId]. The App's `VpnService.prepare` consent is not part of this write.
+     */
+    fun allowVpn(
+        shellContext: Context,
+        packageName: String,
+        userId: Int = Endpoints.USER_ID,
+    ) {
+        requireValidUserId(userId)
         val manager = shellContext.getSystemService(AppOpsManager::class.java)
             ?: throw BootstrapFailure("the app ops manager is unavailable")
         val uid = try {
-            shellContext.packageManager.getApplicationInfo(packageName, 0).uid
+            val mainUid = shellContext.packageManager.getApplicationInfo(packageName, 0).uid
+            appUidForUser(mainUid, userId)
         } catch (failure: PackageManager.NameNotFoundException) {
             throw BootstrapFailure(
                 "$packageName is not installed, so its app op cannot be set: ${failure.describe()}",
@@ -101,3 +118,20 @@ internal object ShellAppOps {
         Int::class.javaPrimitiveType!!,
     )
 }
+
+/**
+ * Maps [mainUid], the package's UID in the bootstrap's main user, to its UID in [userId].
+ *
+ * Android app UIDs are `userId * 100000 + appId`; the main user contributes no prefix, so the
+ * app id is the remainder of the per-user range.
+ */
+internal fun appUidForUser(mainUid: Int, userId: Int): Int {
+    requireValidUserId(userId)
+    val uid = userId.toLong() * PER_USER_RANGE + (mainUid % PER_USER_RANGE).toLong()
+    require(uid <= Int.MAX_VALUE.toLong()) {
+        "user $userId produces an app UID outside the Android uid range"
+    }
+    return uid.toInt()
+}
+
+private const val PER_USER_RANGE = 100_000

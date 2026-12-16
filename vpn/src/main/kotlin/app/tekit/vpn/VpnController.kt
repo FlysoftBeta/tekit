@@ -44,8 +44,12 @@ object VpnController {
         context.startService(Intent(context, TekitVpnService::class.java).setAction(ACTION_STOP))
     }
 
-    /** Re-reads the mihomo profile and applies it without recreating the VPN or its TUN device. */
+    /**
+     * Re-reads the mihomo profile and applies it without recreating the VPN or its TUN device.
+     * The forwarder role has no kernel, so it ignores reload.
+     */
     fun reload(context: Context) {
+        if (VpnProcessMode.forwarder) return
         if (mutableState.value !is VpnState.Running) {
             mutableKernelReload.value = KernelReloadState.Failed("VPN is not running")
             return
