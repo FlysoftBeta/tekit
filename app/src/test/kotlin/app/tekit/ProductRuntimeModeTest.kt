@@ -6,14 +6,10 @@ import org.junit.Test
 
 class ProductRuntimeModeTest {
     @Test
-    fun theCompanionKeepsNoProductStateFile() {
+    fun onlyThePrimaryOwnsTheProductStateFile() {
         assertFalse(ProductRuntimeMode.ownsProductState(RuntimeRole.COMPANION))
-    }
-
-    @Test
-    fun primaryAndUnsupportedKeepTheProductStateFile() {
+        assertFalse(ProductRuntimeMode.ownsProductState(RuntimeRole.UNSUPPORTED))
         assertTrue(ProductRuntimeMode.ownsProductState(RuntimeRole.PRIMARY))
-        assertTrue(ProductRuntimeMode.ownsProductState(RuntimeRole.UNSUPPORTED))
     }
 
     @Test

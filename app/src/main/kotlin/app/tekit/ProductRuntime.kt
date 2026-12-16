@@ -82,7 +82,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * tracks.
  */
 internal object ProductRuntimeMode {
-    fun ownsProductState(role: RuntimeRole): Boolean = role != RuntimeRole.COMPANION
+    /** Only the managed Primary App owns the product state file. */
+    fun ownsProductState(role: RuntimeRole): Boolean = role == RuntimeRole.PRIMARY
 
     fun registersDaemonListener(role: RuntimeRole): Boolean =
         when (role) {
