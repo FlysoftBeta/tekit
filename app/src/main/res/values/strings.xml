@@ -134,7 +134,6 @@
     <string name="file_picker_grant">授予权限</string>
     <string name="file_picker_app_settings">应用设置</string>
     <string name="vpn_consent_unavailable">没有可用的 VPN 授权界面</string>
-    <string name="accessibility_settings_unavailable">无法打开无障碍设置</string>
     <string name="teardown_failed_title">teardown 未完成</string>
     <string name="teardown_failed_text">以下项目失败，tekit 未被卸载，可以重试：\n%1$s</string>
     <string name="got_it">知道了</string>
@@ -256,8 +255,6 @@
     <string name="overview_vpn_summary">启动后网络策略才会生效；首次启动会请求系统授权</string>
     <string name="overview_permissions">系统权限不完整</string>
     <string name="overview_permissions_summary">部分权限被系统收回，可由 daemon 重新授予</string>
-    <string name="overview_accessibility">激活服务未连接</string>
-    <string name="overview_accessibility_summary">激活 Daemon 需要它</string>
     <string name="overview_last_error">最近的错误</string>
 
     <string name="daemon_stop_section">停止</string>
@@ -267,11 +264,6 @@
     <string name="daemon_stop_action">停止</string>
 
     <string name="activation_title">激活</string>
-    <string name="activation_start">激活 Daemon</string>
-    <string name="activation_auto">自动激活</string>
-    <string name="activation_auto_summary">每次开机或更新后，daemon 未运行时自动激活一次</string>
-    <string name="activation_service">激活服务</string>
-    <string name="activation_service_summary">在系统无障碍设置中开启，用于操作工程模式</string>
     <string name="activation_manual">手动激活</string>
     <string name="activation_manual_summary">打开工程模式，在 Adb shell 中粘贴并执行以下命令；打开时会复制该命令</string>
     <string name="activation_command_copied">已复制激活命令，请粘贴到 Adb shell</string>
@@ -304,7 +296,6 @@
     <string name="permission_always_on_summary">系统启动后自动连接并保持运行</string>
     <string name="permission_lockdown">锁定模式</string>
     <string name="permission_lockdown_summary">VPN 未连接时阻止所有网络访问</string>
-    <string name="accessibility_open_settings">打开无障碍设置</string>
 
     <string name="vpn_title">VPN</string>
     <string name="vpn_summary">代理与网络策略的运行基础</string>

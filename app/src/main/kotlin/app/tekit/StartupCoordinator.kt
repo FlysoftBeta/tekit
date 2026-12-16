@@ -16,8 +16,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Brings the VPN up on startup for the roles that own the VPN watch, after the first unlock, as
- * long as the user wants it.
+ * Brings the VPN up on startup for the Companion role, after the first unlock, as long as the user
+ * wants it.
  *
  * The App is the only component that can start the VPN: the VPN service lives in the App process,
  * and a reboot does not restart it. Every eligible App main-process start arms this coordinator; it
@@ -28,10 +28,7 @@ import kotlinx.coroutines.launch
  * clears it, and a system revocation does not. A transient start failure is retried with
  * exponential backoff while the intent stays on. A missing prerequisite is logged once per reason.
  *
- * The daemon activation is a separate startup track: [ActivationController.start] arms it here, and
- * [ActivationController.autoActivate] checks its own conditions. Phase 3B role gating applies the
- * same runtime role: Primary and Unsupported start neither track, Companion starts only the VPN
- * watch, and Console arms both.
+ * Only the Companion role starts the VPN watch; Primary and Unsupported start no startup track.
  */
 internal object StartupCoordinator {
     private const val TAG = "StartupCoordinator"
@@ -51,22 +48,15 @@ internal object StartupCoordinator {
     private var failureBackoffMs = 0L
     private var nextStartAttemptAt = 0L
 
-    /** Arms the role's startup track once per App process; repeated calls are no-ops. */
+    /** Arms the Companion VPN watch once per App process; repeated calls are no-ops. */
     fun start(context: Context, runtime: ProductRuntime) {
+        if (runtime.role != RuntimeRole.COMPANION) return
         val application = context.applicationContext
-        val role = runtime.role
-        if (role == RuntimeRole.PRIMARY || role == RuntimeRole.UNSUPPORTED) return
         synchronized(lock) {
             if (started) return
             started = true
         }
-        if (role == RuntimeRole.CONSOLE) {
-            ActivationController.start()
-        }
         UnlockState.runWhenUnlocked(application) { unlocked ->
-            if (role == RuntimeRole.CONSOLE) {
-                ActivationController.autoActivate()
-            }
             scope.launch { watch(unlocked, runtime) }
         }
     }

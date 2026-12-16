@@ -11,15 +11,17 @@ primitive 正文使用 tekit 的角色名，对应关系如下：
 
 | primitive 里的角色 | tekit 实现 |
 | --- | --- |
-| 守护进程 / system uid 进程 | `tekit-daemon`：uid 1000，`app_process --nice-name=tekit-daemon`，入口 `app.tekit.daemon.DaemonMain`（`boot [userId]` / `daemon [userId]`；缺省入口 `daemon`、缺省用户 0） |
+| 守护进程 / system uid 进程 | `tekit-daemon`：uid 1000，`app_process --nice-name=tekit-daemon`，入口 `app.tekit.daemon.DaemonMain boot <userId>` / `daemon <userId>`，两个参数都必须给出 |
 | 引导 / shell 侧助手 | `tekit-adb`：uid 2000，`app_process --nice-name=tekit-adb`，入口 `app.tekit.adb.BootstrapMain` |
-| App | `app.tekit`：App 自己的 uid，Compose UI、`app-state.json`、bridge provider、激活、VPN/rewriter |
+| App | `app.tekit`：App 自己的 uid，Primary 的 Compose UI、`app-state.json`、bridge provider、Status 页的手动启动命令、VPN/rewriter |
 | boot host | `boot/installer`、`boot/rewriter`、`tools/release/package.js`，只在构建机运行，不在设备上 |
 
-App 进程的运行时角色（`CONSOLE` / `PRIMARY` / `COMPANION` / `UNSUPPORTED`）由进程用户、profile journal
-和 profile 列表派生；正文的“Console”指 `CONSOLE`。只有 `CONSOLE` 启动 dock 并驱动工程模式的无障碍激活；
-daemon 的主用户作用域按该实例的目标用户判断，与 App 的运行时角色无关。角色的解析与门控规则见
-[architecture](../architecture.md#app-runtime-role)，daemon 主用户作用域见
+App 进程的运行时角色（`PRIMARY` / `COMPANION` / `UNSUPPORTED`）由进程用户和公开 profile 列表派生，
+不持久化：主用户进程是 `COMPANION`（无 UI），非主用户进程在 profile 列表不是恰好一项时是
+`PRIMARY`（唯一 UI），只看到自身一个 profile 时是 `UNSUPPORTED`。`Status` 页的手动激活入口属于
+Primary UI：它复制直启命令并打开工程模式，由用户执行；没有启动或界面事件触发自动激活，也没有自动
+target 配置。daemon 的主用户作用域按该实例的目标用户判断，与 App 的运行时角色无关。角色的解析与
+门控规则见 [architecture](../architecture.md#app-runtime-role)，daemon 主用户作用域见
 [contracts](../contracts.md#main-user-target-scope)。
 
 正文里的“工程模式页面”/“工程模式进程”是 SPRD 的 `com.sprd.engineermode`（uid 1000 的 vendor 进程，
@@ -33,7 +35,7 @@ provider 的 calling package / attribution 随调用者变化：
 
 设备上跨 uid 的脚本与完成标记都在 `/sdcard/tekit`：`tekit-adb` 写 `row.sh`；工程模式页面以
 uid 1000 执行 `/system/bin/sh /sdcard/tekit/row.sh`，脚本写 `row.started`、`row.log`、
-`row-check.log` 和 `row.status`；App 持有 `logbuffer`，daemon 的激活使用直启命令、不写共享脚本。
+`row-check.log` 和 `row.status`；App 持有 `logbuffer`，Status 页的手动启动 daemon 使用直启命令、不写共享脚本。
 `/data/local/tmp` 只放 bootstrap 推送的 APK 和 appConfig，不能当跨 uid 的交换目录。
 
 ## primitives
@@ -51,7 +53,7 @@ uid 1000 执行 `/system/bin/sh /sdcard/tekit/row.sh`，脚本写 `row.started`�
 | [09-system-context.md](09-system-context.md) | 无 ProcessRecord 的 system Context：创建、`am start`、能力与限制 |
 | [10-bridge.md](10-bridge.md) | Binder 桥：App 导出 provider，`tekit-daemon` 反向 attach 与 profile owner 查询，AIDL 形状与 fd 规则 |
 | [11-rewriter.md](11-rewriter.md) | Rewriter 与证书：CONNECT/透明、SNI 选证书、ALPN、上游、OkHttp fork、连接来源 |
-| [12-acl.md](12-acl.md) | `sprd_engineermode_app` 的 SELinux 边界、bootstrap/激活链路、CLI 与跨域通信 |
+| [12-acl.md](12-acl.md) | `sprd_engineermode_app` 的 SELinux 边界、bootstrap/手动启动链路、CLI 与跨域通信 |
 
 ## 附带资产
 

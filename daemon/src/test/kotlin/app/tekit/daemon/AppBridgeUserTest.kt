@@ -14,8 +14,8 @@ class AppBridgeUserTest {
     }
 
     @Test
-    fun `a reply without a user is accepted only for the main target`() {
-        assertEquals(Endpoints.USER_ID, bridgeSessionUserId(null, Endpoints.USER_ID))
+    fun `a reply without a user is rejected`() {
+        assertProtocol { bridgeSessionUserId(null, Endpoints.USER_ID) }
         assertProtocol { bridgeSessionUserId(null, 10) }
     }
 

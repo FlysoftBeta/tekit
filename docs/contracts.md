@@ -89,9 +89,10 @@ listener answers `/mdm/dev/queryApplicationByConditionV7` with 403
 ## Bridge attach
 
 The daemon attaches to the App; the App never binds the daemon. A daemon instance has one target
-user, supplied at startup as `boot [userId]` or `daemon [userId]`; without the argument it targets
-user 0. It opens the App provider in that user, and that target is the session's user for the
-lifetime of the daemon instance. The App derives its own user with
+user, supplied at startup as `DaemonMain boot <userId>` or `DaemonMain daemon <userId>`; both
+arguments are required, and a missing argument, unknown mode or invalid user id exits 1. It opens
+the App provider in that user, and that target is the session's user for the lifetime of the
+daemon instance. The App derives its own user with
 `Process.myUid() / Endpoints.USER_ID_RANGE` and returns it in the reply.
 
 Request: `ContentProvider.call(Endpoints.BRIDGE_METHOD_ATTACH, null, extras)` on authority
@@ -117,13 +118,13 @@ replies with:
 | `windowManager` | `IBinder` | required | `IWindowManager` from the App's `window` lookup |
 | `activityTaskManager` | `IBinder` | optional | `IActivityTaskManager` from `activity_task`; absent on Android 9 |
 | `usageStatsManager` | `IBinder` | required | `IUsageStatsManager` from the App's `usagestats` lookup |
-| `nativeLibraryDir` | `String` | not read | Always empty; a 2.1.0 daemon rejects a reply without it and must attach to be restarted from the current APK |
-| `primaryAbi` | `String` | not read | Always empty; same purpose as `nativeLibraryDir` |
+| `nativeLibraryDir` | `String` | not read | Always empty; part of the reply key set |
+| `primaryAbi` | `String` | not read | Always empty; part of the reply key set |
 | `appUid` | `int` | required, `>= 0` | App's uid; the daemon's caller check |
-| `userId` | `int` | required for a non-main target | The reply App's user; must equal the daemon target. An App that predates the key is accepted only when the target is user 0 |
+| `userId` | `int` | required | The reply App's user; must equal the daemon target. A missing key is `PROTOCOL` |
 | `packageName` | `String` | required | `app.tekit` |
 | `sourceDir` | `String` | required | Installed APK path |
-| `processSourceDir` | `String` | optional | APK path the App process was started from; differs from `sourceDir` when the process outlived a package replacement. App builds up to 2.2.0 do not send it, and a reply without it counts as a replaced process |
+| `processSourceDir` | `String` | optional | APK path the App process was started from; differs from `sourceDir` when the process outlived a package replacement. A reply without it counts as a replaced process |
 | `versionCode` | `int` | required | App version code |
 | `versionName` | `String` | required | App version name |
 | `signature` | `String` | required | Lower-case hex MD5 of the signer DER certificate |
@@ -133,15 +134,15 @@ replies with:
 | `session` | `long` | not read | Per-App-process random id |
 
 [`AppBridge`](../daemon/src/main/kotlin/app/tekit/daemon/AppBridge.kt) turns a missing required key,
-an `appUid < 0`, a reply from another user, a missing `userId` for a non-main target or any malformed
-reply into `PROTOCOL`. A daemon method call is accepted only when
+an `appUid < 0`, a reply from another user, a missing `userId` or any malformed reply into
+`PROTOCOL`. A daemon method call is accepted only when
 `Binder.getCallingUid()` equals the attached session's `appUid`; otherwise the reply is
 `PERMISSION_DENIED`.
 
-The daemon's instance lock also answers its target user. A `boot` activation takes the instance over
-when the holder targets another user, does not answer the target query for a non-main target,
-reports no version or is older; an activation for the same target keeps a compatible holder and asks
-it to attach again. `daemon` starts replace the instance. The lock protocol is described in
+The daemon's instance lock also answers its target user. A `boot` start takes the instance over
+when the holder targets another user, does not answer the target query, reports no version or is
+older; a same-target, answerable holder at the same or newer build is kept and asked to attach
+again. `daemon` starts replace the instance. The lock protocol is described in
 [`DaemonLock`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonLock.kt). The App links the daemon
 binder to death; a call or stream whose daemon binder dies fails with `DISCONNECTED`, and a call with
 no daemon registered fails with `UNAVAILABLE`. A re-attach makes the new session current; the
@@ -204,13 +205,11 @@ callback, the caller uid and the descriptor; `openTaskSnapshot` checks the calle
 one-element descriptor array.
 [`DaemonClient`](../app/src/main/kotlin/app/tekit/DaemonClient.kt) waits 30 s for a reply
 (`TIMEOUT` after that, `DISCONNECTED` when the binder dies) unless the caller passes a longer
-deadline: install and update calls pass a deadline that covers their install timeout,
-`mdm.appListPlan` and `mdm.appListApply` pass 60 s and 300 s, and `system.restart` passes
-`Methods.RESTART_TIMEOUT_MS` (120 s, the daemon's handoff wait) plus 10 s. The profile helpers
-extend their deadlines over the daemon waits: `profileStatus` uses the 30 s default, `profileEnsure`
-passes the request's `timeoutMs` plus 30 s, `profileInstallSelf` passes twice `timeoutMs` plus 30 s
-(readiness and install), and `profileActivate` passes `Methods.RESTART_TIMEOUT_MS` plus 30 s.
-`openTaskSnapshot` has its own 3 s timeout.
+deadline: install and update calls pass a deadline that covers their install timeout, and
+`mdm.appListPlan` and `mdm.appListApply` pass 60 s and 300 s. The profile helpers extend their
+deadlines over the daemon waits: `profileStatus` uses the 30 s default, `profileEnsure` passes the
+request's `timeoutMs` plus 30 s, and `profileInstallSelf` passes twice `timeoutMs` plus 30 s
+(readiness and install). `openTaskSnapshot` has its own 3 s timeout.
 
 ### File descriptor rules
 
@@ -303,7 +302,6 @@ and a failed post-install row correction keeps it.
 | `profile.status` | `Unit` | `ProfileStatus` | — | no |
 | `profile.ensure` | `ProfileEnsureParams` | `ProfileEnsureResult` | — | yes |
 | `profile.installSelf` | `ProfileInstallSelfParams` | `InstalledPackage` | — | yes |
-| `profile.activate` | `ProfileActivateParams` | `Unit` | — | yes |
 
 The param and result shapes are the serializers in
 [`Models`](../protocol/src/main/kotlin/app/tekit/protocol/Models.kt). "Exclusive" is
@@ -350,13 +348,13 @@ and writes and rolls back the self row; `mdm.*`, `ifly.login` and the MDM catalo
 user, and `mdm.install` and `mdm.uninstall` act only on the main user. The profile methods are
 served only while the daemon targets user 0; another target is `BAD_REQUEST`.
 `profile.installSelf` acts on the managed profile user named by `profileUserId`, not on the daemon
-target; `profile.activate` starts a replacement daemon targeting that user.
+target. The daemon target is set only when the process starts.
 
 `AppListPayload` carries `dataList` and `keepPackages`; the App sends
 `managedApps + mdmScope + installClaims` package names as the keep set. Every catalogue row absent
 from `dataList`, not in `keepPackages` and not `app.tekit` is a deletion candidate;
 `mdm.appListApply` deletes only the selected ones. `mdm.reconcile` applies its own narrower scope
-rule for the startup cleanup.
+rule when called; the current App handshake does not call it.
 
 Continuous logging uses the AIDL streams; there is no JSON-RPC log method.
 
@@ -377,13 +375,12 @@ returns the failed items, and the App stops its VPN only when that list is empty
 ## Managed profile
 
 The profile methods operate on the managed child users of user 0. `profile.status`,
-`profile.ensure`, `profile.installSelf` and `profile.activate`
+`profile.ensure` and `profile.installSelf`
 ([`ProfileHandlers`](../daemon/src/main/kotlin/app/tekit/daemon/profile/ProfileHandlers.kt)) are
 served only when the daemon target is the main user; any other target is `BAD_REQUEST`. They require
-an attached App session and return `UNAVAILABLE` without it; `profile.installSelf` and
-`profile.activate` also require the session package to be `app.tekit` (`PERMISSION_DENIED`
-otherwise). `profile.status` is read-only; `profile.ensure`, `profile.installSelf` and
-`profile.activate` are exclusive. Process behavior is in
+an attached App session and return `UNAVAILABLE` without it; `profile.installSelf` also requires the
+session package to be `app.tekit` (`PERMISSION_DENIED` otherwise). `profile.status` is read-only;
+`profile.ensure` and `profile.installSelf` are exclusive. Process behavior is in
 [architecture.md](architecture.md#managed-profile).
 
 `ProfileStatus` describes the managed child with the lowest user id; the fields are:
@@ -414,9 +411,7 @@ in the order `multiple`, `owner_unknown`, `owner_present`, `disabled`, `quiet`. 
 means an owner string is present; `owner_unknown` means the owner query failed.
 
 `ProfileEnsureParams` is `{name: String, timeoutMs: Long}`;
-`ProfileInstallSelfParams` is `{profileUserId: Int, timeoutMs: Long}`;
-`ProfileActivateParams` is `{profileUserId: Int}` and has no timeout, and its result is `Unit`. The
-bounds are:
+`ProfileInstallSelfParams` is `{profileUserId: Int, timeoutMs: Long}`. The bounds are:
 
 | DTO | Field | Rule |
 | --- | --- | --- |
@@ -424,7 +419,6 @@ bounds are:
 | `ProfileEnsureParams` | `timeoutMs` | 1 to 120000 ms; outside is `BAD_REQUEST` |
 | `ProfileInstallSelfParams` | `profileUserId` | 1 to 99999; outside is `BAD_REQUEST` |
 | `ProfileInstallSelfParams` | `timeoutMs` | 1 to 600000 ms; outside is `BAD_REQUEST` |
-| `ProfileActivateParams` | `profileUserId` | 1 to 99999; outside is `BAD_REQUEST` |
 
 `ProfileEnsureResult` is `{created: Boolean, status: ProfileStatus}`. `created` is true only when
 this call created the profile; adoption and a conflict report false. `profile.ensure` returns a
@@ -442,17 +436,6 @@ services and installer package `com.android.packageinstaller`, confirms PackageM
 least the session version, and returns `InstalledPackage` read from that user. It writes no MDM row,
 sends no refresh and does not change the MDM scope. Readiness waits use `timeoutMs`: an expired wait
 is `TIMEOUT`, and a user the system does not start is `INTERNAL`.
-
-`profile.activate` requires the attached session package to be `app.tekit` (`PERMISSION_DENIED`
-otherwise) and the requested profile user to be an enabled, non-quiet managed child of user 0 with a
-known absent owner; the profile user must be running, unlocked and not reporting `initialized=false`,
-and `app.tekit` in that user must be installed with the session's version code, the session's signing
-certificate and no split APKs. Any failed check is `BAD_REQUEST` with the specific refusal; an
-unknown owner is not accepted as absent. The call changes no profile or package state. After the
-checks it starts a replacement daemon targeting the profile. The old daemon keeps serving until the
-replacement requests the instance; success means that request happened, after which the old daemon
-schedules its exit. A replacement that cannot start or does not request the instance is `INTERNAL`
-and leaves the old daemon serving.
 
 `InstalledPackage` is `{packageName: String, versionCode: Int, versionName: String, sourceDir:
 String}`; `packageName` is `app.tekit` and `versionName` falls back to the version code string when
@@ -480,6 +463,8 @@ are errors; absent fields keep their defaults; `logCollect.postTriggerSeconds` a
 `app-state.json` did not exist when the App process started, and at most once per process; an
 existing record is never overwritten. A payload that fails to decode is logged and ignored. The
 installer and the helper never decode the payload, so the App is its only validator.
+`SettingsActivity` reads the extra only in a `PRIMARY` process; the current main-user bootstrap
+starts it in a `COMPANION` process, which finishes without applying the extra.
 
 ## Boot network status
 
@@ -563,7 +548,7 @@ The default record:
 | `config.allowDocumentsUi` | `Boolean` | `false` | `DevicePolicy` |
 | `config.allowBluetooth` | `Boolean` | `false` | `DevicePolicy` |
 | `config.alwaysRunApps` | `List<String>` | `[]` | `DevicePolicy` |
-| `config.autoActivation` | `Boolean` | `true` | App-side |
+| `config.autoActivation` | `Boolean` | `true` | App-side; no current startup or UI event triggers automatic activation |
 | `config.findProcess` | `Boolean` | `false` | App-side |
 | `config.logCollect.enabled` | `Boolean` | `false` | Log collection on |
 | `config.logCollect.bootTrigger` | `Boolean` | `false` | Boot trigger on |
@@ -593,22 +578,19 @@ The default record:
   trigger uses `{before: 1000, after: 500}`.
 - `vpnWanted` is the App's VPN master intent. `AppConfig.toDevicePolicy(vpnEnabled)` is the only
   value the daemon receives; it carries `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`,
-  `vpnEnabled` and `alwaysRunApps`. Telemetry, local policy, auto-activation, process lookup and log
-  collection stay in the App. A fresh install's `config` comes from the
-  [installer appConfig](#installer-appconfig).
-- `installClaims` record an install whose result is unknown. A claim whose package reaches the
-  target version is settled at once; one whose package is absent or below the target is settled
-  after 10 minutes (`InstallClaimSettlement.CLAIM_TTL_MS`); an unknown PackageManager query keeps
-  the claim.
+  `vpnEnabled` and `alwaysRunApps`. Telemetry, local policy, the auto-activation setting, process
+  lookup and log collection stay in the App. A fresh-install `config` is applied from the
+  [installer appConfig](#installer-appconfig) only when a `PRIMARY` `SettingsActivity` reads it;
+  the current main-user bootstrap path applies none.
+- `installClaims` record an install whose result is unknown. The install path writes the claim
+  before the row write and clears it on a definite result; a possibly executed failure keeps it.
+  No current startup handshake sends `mdm.reconcile` or settles an open claim.
 - `update.phase` is the `UpdatePhase` enum name (`IDLE`, `INSTALLING`, `INSTALLED`, `COMPLETE`,
   `FAILED`). It is the crash-recovery record for self update.
 - `display` is the App-persisted density record. The App writes the trial before calling
-  `display.try` and clears it on confirm/cancel. On the Console, start or attach settles a
-  surviving trial through the daemon: `display.cancel`, then, when a recorded base exists and the
-  device still reports the trial density or reports no density, `display.try` with the recorded
-  base and `display.confirm`. A non-Console role leaves the record for a later Console process.
-  The daemon owns the ten-second timer and the exit-hook rollback; the persisted record is the
-  recovery evidence when the daemon was killed.
+  `display.try` and clears it on confirm/cancel. No start or attach path settles a surviving trial;
+  the handshake reads no display state. The daemon owns the ten-second timer and the exit-hook
+  rollback; the persisted record is the recovery evidence when the daemon was killed.
 - `appListBlocklist` is written by `ProductRuntime.updateAppListBlocklist`; the review starts every
   change of a blocklisted package unselected and moves it to the end. It does not enter
   `keepPackages` and does not change the catalogue directly.
@@ -628,32 +610,6 @@ Daemon statelessness: the daemon never reads `app-state.json`; its in-memory sta
 behavior are described in
 [architecture.md](architecture.md#app-state-and-daemon-statelessness).
 
-## Profile journal
-
-The runtime role is derived, not stored (see
-[architecture.md](architecture.md#app-runtime-role)). The profile journal is a separate
-device-protected file, `files/profile-journal.json`, with its own version and no part of
-`app-state.json`. [`ProfileJournal`](../app/src/main/kotlin/app/tekit/ProfileJournal.kt) has these
-fields:
-
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `version` | `Int` | Required numeric version; must equal `1` (`ProfileJournal.CURRENT_VERSION`) |
-| `phase` | `ProfileJournalPhase` | Required; one of `NONE`, `PREPARED`, `ACTIVATION_REQUESTED`, `HANDED_OFF` |
-| `profileUserId` | `Int?` | Managed profile user; null when absent |
-| `managedVersionCode` | `Int?` | Version code of the App installed in that profile; null when absent |
-| `managedVersionName` | `String?` | Version name of that App; null when absent |
-| `parentUserId` | `Int?` | Parent user; null when absent |
-| `updatedAt` | `Long` | Default `0`; timestamp used by recovery |
-
-[`ProfileJournalCodec`](../app/src/main/kotlin/app/tekit/ProfileJournal.kt) encodes and decodes
-strict JSON: the version must be present, numeric and current; malformed JSON, unknown fields, a
-missing phase and another version are rejected. [`ProfileJournalStore`](../app/src/main/kotlin/app/tekit/ProfileJournalStore.kt)
-serializes `load`, `save` and `update` under one lock. `load` never throws and treats a missing,
-unreadable, malformed, unknown-version or unknown-field record as `NONE`; `save` and `update` write an
-fsynced sibling temp file followed by an atomic replacement rename. The App reads the journal once at
-process start to resolve the role; no onboarding UI or App flow writes it.
-
 ## Version identity
 
 [`DaemonVersion`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonVersion.kt) reports the version
@@ -667,6 +623,6 @@ compiled into the APK the daemon was started from, not the attached App's versio
 
 A release bumps the two App fields and the two daemon fields together.
 [`DaemonVersionCheck`](../app/src/main/kotlin/app/tekit/DaemonVersionCheck.kt) compares
-`HelloResult.daemonVersionCode` with the App's code: for the Console, older permits one
-`system.restart`, newer is reported and never restarted, equal runs the handshake steps. A
-non-Console process never restarts an older daemon.
+`HelloResult.daemonVersionCode` with the App's code. A matching build publishes the connected
+session state; both an older and a newer daemon are reported as a version mismatch and the
+handshake starts no restart.

@@ -84,8 +84,4 @@ object Methods {
     /** Installs this App's own base APK into one managed profile. */
     val ProfileInstallSelf =
         Method("profile.installSelf", ProfileInstallSelfParams.serializer(), InstalledPackage.serializer())
-
-    /** Hands the instance from a daemon targeting main to one targeting a managed profile user. */
-    val ProfileActivate =
-        Method("profile.activate", ProfileActivateParams.serializer(), Unit.serializer())
 }

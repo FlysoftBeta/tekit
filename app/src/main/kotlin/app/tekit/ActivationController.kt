@@ -14,25 +14,22 @@ import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.concurrent.thread
 
 /**
- * Entry point for starting tekit-daemon from the UI.
+ * Entry point for starting tekit-daemon through an interactive or automatic activation.
  *
  * The interactive path ([activate]) waits briefly for a running daemon to attach and otherwise lets
  * the accessibility service drive the engineering-mode page; it opens the accessibility settings
  * when the service is missing.
  *
- * The automatic path ([autoActivate]) has one rule wherever it is called from. It starts the
- * engineering-mode page when the setting is on, the accessibility service is connected, the lock
- * screen is dismissed, no daemon exists and [ActivationAttempts] has no mark. Every activation and a
- * deliberate stop set the mark, so a failed or stopped daemon is not started again before the next
- * boot or update. It is called whenever one of these conditions may have become true, and a call
- * that finds one missing does nothing.
+ * The automatic path ([autoActivate]) starts the engineering-mode page when the setting is on, the
+ * accessibility service is connected, the lock screen is dismissed, no daemon exists and
+ * [ActivationAttempts] has no mark. Every activation and a deliberate stop set the mark, so a failed
+ * or stopped daemon is not started again before the next boot or update. A call that finds one
+ * condition missing does nothing.
  *
- * Phase 3B gates both activation paths by [RuntimeRole]. Only [RuntimeRole.CONSOLE] may drive the
- * engineering-mode page; every non-Console role returns without starting anything. Companion has
- * its own minimal page and companion session separate from this controller.
+ * Both activation paths are gated by [RuntimeRole]. Only [RuntimeRole.COMPANION] may drive the
+ * engineering-mode page; every other role returns without starting anything.
  *
- * Progress and the result are exposed here so the status screen does not need a second state
- * owner.
+ * Progress and the result are exposed here through the listener API and [message]/[isRunning].
  */
 object ActivationController {
     fun interface Listener {
@@ -62,7 +59,7 @@ object ActivationController {
 
     fun isAccessibilityConnected(): Boolean = EngineerModeActivationService.isConnected()
 
-    /** Whether one activation run is in progress; the status screen disables its button while so. */
+    /** Whether one activation run is in progress. */
     fun isRunning(): Boolean = inProgress
 
     /**
@@ -74,7 +71,7 @@ object ActivationController {
      */
     fun activate(activity: Activity) {
         val application = activity.application
-        if (application is TekitApplication && application.role != RuntimeRole.CONSOLE) {
+        if (application is TekitApplication && application.role != RuntimeRole.COMPANION) {
             setMessage(activity.getString(R.string.activation_unavailable_role))
             return
         }
@@ -98,7 +95,7 @@ object ActivationController {
         }
     }
 
-    /** Arms the automatic path for a daemon that dies; called once per App process. */
+    /** Arms the automatic path for a daemon that dies. */
     fun start() {
         DaemonRegistry.addListener { daemon -> if (daemon == null) autoActivate() }
     }
@@ -106,7 +103,7 @@ object ActivationController {
     /** Makes the automatic attempt when every condition of the class comment holds. */
     fun autoActivate() {
         val service = EngineerModeActivationService.current() ?: return
-        if (roleOf(service) != RuntimeRole.CONSOLE) return
+        if (roleOf(service) != RuntimeRole.COMPANION) return
         if (!mayAutoActivate(service) || !begin()) return
         thread(isDaemon = true, name = "tekit-auto-activation") {
             try {
@@ -128,13 +125,13 @@ object ActivationController {
      */
     fun onUserPresent() {
         val service = EngineerModeActivationService.current() ?: return
-        if (roleOf(service) != RuntimeRole.CONSOLE) return
+        if (roleOf(service) != RuntimeRole.COMPANION) return
         USER_PRESENT_CHECKS_MS.forEach { delayMs -> main.postDelayed(::autoActivate, delayMs) }
     }
 
     /** The conditions that can be read at once; they are checked before and after the probe. */
     private fun mayAutoActivate(service: EngineerModeActivationService): Boolean =
-        roleOf(service) == RuntimeRole.CONSOLE &&
+        roleOf(service) == RuntimeRole.COMPANION &&
             !DaemonRegistry.isConnected() &&
             UnlockState.isScreenUnlocked(service) &&
             !ActivationAttempts.attempted(service)
@@ -176,7 +173,7 @@ object ActivationController {
 
     private fun startAutoActivation() {
         val service = EngineerModeActivationService.current() ?: return
-        if (roleOf(service) != RuntimeRole.CONSOLE) return
+        if (roleOf(service) != RuntimeRole.COMPANION) return
         if (!mayAutoActivate(service)) return
         Log.i(TAG, "starting the automatic activation")
         service.startActivation()

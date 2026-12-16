@@ -14,7 +14,6 @@ import app.tekit.protocol.FrameCodec
 import app.tekit.protocol.InstalledPackage
 import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
-import app.tekit.protocol.ProfileActivateParams
 import app.tekit.protocol.ProfileEnsureParams
 import app.tekit.protocol.ProfileEnsureResult
 import app.tekit.protocol.ProfileInstallSelfParams
@@ -165,17 +164,6 @@ class DaemonClient(
     /** Installs this App's base APK into the managed profile; readiness and install both wait. */
     suspend fun profileInstallSelf(params: ProfileInstallSelfParams): InstalledPackage =
         call(Methods.ProfileInstallSelf, params, profileRpcTimeout(params.timeoutMs, phases = 2))
-
-    /**
-     * Hands the daemon from the main user to the managed profile [ProfileActivateParams.profileUserId].
-     * The deadline covers the replacement daemon's handoff wait and its reply.
-     */
-    suspend fun profileActivate(params: ProfileActivateParams): Unit =
-        call(
-            Methods.ProfileActivate,
-            params,
-            Methods.RESTART_TIMEOUT_MS + PROFILE_RPC_GRACE_MS,
-        )
 
     /**
      * Opens the system's persisted snapshot of task [taskId], or null when there is none.

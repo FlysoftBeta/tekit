@@ -7,33 +7,36 @@ import org.junit.Test
 
 class DaemonMainArgumentsTest {
     @Test
-    fun `no arguments keep the legacy daemon entrypoint for user zero`() {
+    fun `boot and daemon require a target user`() {
         assertEquals(
-            DaemonEntrypoint(StartMode.DAEMON, Endpoints.USER_ID),
-            DaemonMain.parseEntrypoint(emptyArray()),
+            DaemonEntrypoint(StartMode.BOOT, 10),
+            DaemonMain.parseEntrypoint(arrayOf("boot", "10")),
         )
-    }
-
-    @Test
-    fun `boot without a user keeps the legacy user zero target`() {
+        assertEquals(
+            DaemonEntrypoint(StartMode.DAEMON, 10),
+            DaemonMain.parseEntrypoint(arrayOf("daemon", "10")),
+        )
         assertEquals(
             DaemonEntrypoint(StartMode.BOOT, Endpoints.USER_ID),
-            DaemonMain.parseEntrypoint(arrayOf("boot")),
+            DaemonMain.parseEntrypoint(arrayOf("boot", Endpoints.USER_ID.toString())),
         )
     }
 
     @Test
-    fun `an activation carries its target user`() {
-        assertEquals(DaemonEntrypoint(StartMode.BOOT, 10), DaemonMain.parseEntrypoint(arrayOf("boot", "10")))
-        assertEquals(DaemonEntrypoint(StartMode.DAEMON, 10), DaemonMain.parseEntrypoint(arrayOf("daemon", "10")))
+    fun `a mode without a user is rejected`() {
+        assertNull(DaemonMain.parseEntrypoint(emptyArray()))
+        assertNull(DaemonMain.parseEntrypoint(arrayOf("boot")))
+        assertNull(DaemonMain.parseEntrypoint(arrayOf("daemon")))
     }
 
     @Test
     fun `malformed arguments are rejected`() {
         assertNull(DaemonMain.parseEntrypoint(arrayOf("boot", "-1")))
-        assertNull(DaemonMain.parseEntrypoint(arrayOf("boot", "100000")))
+        assertNull(DaemonMain.parseEntrypoint(arrayOf("boot", (Endpoints.MAX_USER_ID + 1).toString())))
         assertNull(DaemonMain.parseEntrypoint(arrayOf("boot", "abc")))
         assertNull(DaemonMain.parseEntrypoint(arrayOf("other")))
+        assertNull(DaemonMain.parseEntrypoint(arrayOf("other", "10")))
         assertNull(DaemonMain.parseEntrypoint(arrayOf("boot", "10", "extra")))
+        assertNull(DaemonMain.parseEntrypoint(arrayOf("10")))
     }
 }

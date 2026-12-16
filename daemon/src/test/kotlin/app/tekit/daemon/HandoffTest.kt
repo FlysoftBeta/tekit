@@ -73,10 +73,10 @@ class HandoffTest {
 
     @Test
     fun anActivationReplacesOnlyAnOlderOrUnknownHolder() {
-        assertEquals(HeldLockAction.TAKE_OVER, heldLockAction(StartMode.BOOT, null, 101))
-        assertEquals(HeldLockAction.TAKE_OVER, heldLockAction(StartMode.BOOT, 100, 101))
-        assertEquals(HeldLockAction.REATTACH, heldLockAction(StartMode.BOOT, 101, 101))
-        assertEquals(HeldLockAction.REATTACH, heldLockAction(StartMode.BOOT, 102, 101))
+        assertEquals(HeldLockAction.TAKE_OVER, heldLockAction(StartMode.BOOT, null, 101, holderTarget = 0))
+        assertEquals(HeldLockAction.TAKE_OVER, heldLockAction(StartMode.BOOT, 100, 101, holderTarget = 0))
+        assertEquals(HeldLockAction.REATTACH, heldLockAction(StartMode.BOOT, 101, 101, holderTarget = 0))
+        assertEquals(HeldLockAction.REATTACH, heldLockAction(StartMode.BOOT, 102, 101, holderTarget = 0))
     }
 
     @Test
@@ -92,13 +92,13 @@ class HandoffTest {
     }
 
     @Test
-    fun anOldHolderThatCannotReportItsUserIsReusedOnlyForMain() {
+    fun anActivationTakesOverAHolderThatCannotReportItsUser() {
         assertEquals(
             HeldLockAction.TAKE_OVER,
             heldLockAction(StartMode.BOOT, 101, 101, holderTarget = null, ownTarget = 10),
         )
         assertEquals(
-            HeldLockAction.REATTACH,
+            HeldLockAction.TAKE_OVER,
             heldLockAction(StartMode.BOOT, 101, 101, holderTarget = null, ownTarget = 0),
         )
     }

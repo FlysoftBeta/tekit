@@ -1,12 +1,17 @@
 # 6. SPRD 工程模式
 
 普通 App 起不了后台守护进程。SPRD 工程模式里有一个 **Adb shell** 页面，入口只能靠 UI 操作。
-tekit 有两条驱动路径：
+tekit 的工程模式使用路径：
 
 | 路径 | uid | 手段 | 何时用 |
 | --- | --- | --- | --- |
-| App | app uid | `AccessibilityService`（`EngineerModeActivationService`） | App 已装、无障碍已开，启动 `tekit-daemon` |
+| App 手动 | app uid | Status 页复制直启命令并打开工程模式页面 | Primary UI 的手动启动 daemon |
+| App 无障碍自动化 | app uid | `AccessibilityService`（`EngineerModeActivationService`） | 代码保留给后续 Companion session；当前没有启动或界面事件触发它，也没有自动 target 配置 |
 | bootstrap | 2000 (shell) | 系统 `UiAutomation`（反射构造） | 装 App 之前，执行 self row 脚本 |
+
+下文的遮罩与自动化状态机描述的是 App 内保留的组件能力；当前产品里只有 bootstrap 脚本和 Status
+页的手动命令被使用。手动路径不经过无障碍自动化：App 复制下面这条直启命令并打开工程模式，用户在
+Adb shell 页面里自行提交。
 
 `com.sprd.engineermode/.EngineerModeActivity` 的结构：
 
@@ -59,7 +64,7 @@ if grep -q app.tekit /sdcard/tekit/row-check.log; then present=yes; else present
 echo "rc=$rc present=$present" > /sdcard/tekit/row.status
 ```
 
-App 侧的启动命令由 App 自己生成，页面按 argv 直接执行，不使用脚本文件：
+App 手动路径使用的启动命令由 App 自己生成，页面按 argv 直接执行，不使用脚本文件：
 
 ```text
 /system/bin/env CLASSPATH=/data/app/.../base.apk /system/bin/app_process /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain boot <userId>
@@ -124,8 +129,7 @@ view.post { service.startActivity(intent) }                  // 首帧之后再�
 
 解锁前不启动激活：激活要操作屏幕，所以锁屏必须已划开。`isUserUnlocked` 只说明凭据存储可用：没有锁屏密码的
 设备开机后、锁屏还在时它就是 `true`，要再查 `KeyguardManager.isKeyguardLocked`。
-`ActivationController` 的交互路径直接拒绝并提示，自动路径在 `ACTION_USER_PRESENT` 时再判断一次。这个广播由 SystemUI 发出，
-Android 13 以前用 `RECEIVER_NOT_EXPORTED` 注册会收不到，要用 `RECEIVER_EXPORTED`（它是受保护广播，其他应用发不了）。
+`ActivationController` 与 `EngineerModeActivationService` 在启动或检查时都会拒绝锁屏状态。
 
 ## 6.3 完成信号
 
@@ -139,8 +143,8 @@ enum class Step { OPENING, DEBUG_LOG, ADB_SHELL, COMMAND, DONE, FAILED }
 - 页面从不被当成结果来源：不回读 `start_btn1` 文案判断成功，不解析 `Command result:`。
 - bootstrap 的完成信号是脚本自己写的 `/sdcard/tekit/row.status`：内容必须含 `rc=0` 和
   `present=yes`；`row.started` 缺失表示页面根本没执行脚本。
-- App 激活的完成信号是 `tekit-daemon` 通过 bridge attach 上来；`DONE` 之后还要等
-  `DaemonRegistry`。60 秒超时，期间 daemon 没 attach 就是失败。
+- App 无障碍自动化的完成信号是 `tekit-daemon` 通过 bridge attach 上来；`DONE` 之后还要等
+  `DaemonRegistry`。60 秒超时，期间 daemon 没 attach 就是失败。该自动化当前没有启动或界面入口。
 - 如果进入输入页时 `start_btn1` 显示 `END`，说明上一条命令还在跑：点一次结束它，再重新输入。
   不要用 `CLEAR DATA` 结束命令，也不要用 `END`/`START` 的切换推断结果。
 - 每一步都重新读树纠偏：点击返回 true 不代表页面变了。
@@ -361,10 +365,11 @@ fun enableViewIds(automation: UiAutomation): Boolean = runCatching {
 `disconnect` 放在 finally。`app_process` 里还要先 `Looper.prepareMainLooper()`（没有 ActivityThread）。
 App 侧的无障碍服务在主线程轮询（400ms），bootstrap 在 200ms 轮询；超时和重试由调用方负责。
 
-## 6.6 收尾：用 recents 关掉工程模式
+## 6.6 收尾：工程模式 task 与 cgroup
 
-不要 force-stop（会连带杀别的）。daemon 握手成功后，App 读 `tasks.recent`，找到该包的 task，
-调 `tasks.remove` —— 等价于划掉卡片：
+不要 force-stop（会连带杀别的）。当前 App 的启动、握手和 daemon attach 路径不读 `tasks.recent`，
+也不调用 `tasks.remove` 清理工程模式 task；页面留在 recents。`tasks.recent` / `tasks.remove` 是
+daemon 的显式方法，调用方若要移除任务，形状是：
 
 ```kotlin
 for (task in daemonClient.recentTasks().tasks) {
@@ -374,5 +379,4 @@ for (task in daemonClient.recentTasks().tasks) {
 ```
 
 移除 task 会杀掉它所在 cgroup 里的进程，所以只在 daemon 报告已脱离启动器的 `pid_<pid>` cgroup
-（`cgroupDetached`）时才做；否则保留卡片。这是 best effort：daemon 不可达时保持原样，不让握手失败。App 激活期间遮罩还在时也可以先按 Home，
-让用户回到原界面，再在后台清 recents。
+（`cgroupDetached`）时才做；否则保留卡片。daemon 不可达时保持原样。

@@ -67,7 +67,7 @@ class BridgeProvider : ContentProvider() {
   `IBinder`。App 不依赖 `hidden-api` 桩（[07](07-hidden-api.md)）。
 - Android 9 没有 `activity_task` 服务，reply 里就不放这个 key。
 - reply 的 `userId` 是 App 进程自己的用户（普通 App UID / `Endpoints.USER_ID_RANGE`）。daemon
-  校验它与 daemon 目标用户一致；没有这个 key 的 reply 只在目标为主用户 0 时接受。字段与校验规则见
+  校验它与 daemon 目标用户一致；缺少这个 key 的 reply 是 `PROTOCOL`。字段与校验规则见
   [contracts](../contracts.md#bridge-attach)。
 - `applicationInfo.sourceDir` 会在包被替换而进程未结束时原地更新；要知道进程启动时的 APK，只能在
   `onCreate` 里记下。

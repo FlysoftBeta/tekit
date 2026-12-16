@@ -41,7 +41,6 @@ class MutatingMethodsTest {
             Methods.ProfileStatus.name to false,
             Methods.ProfileEnsure.name to true,
             Methods.ProfileInstallSelf.name to true,
-            Methods.ProfileActivate.name to true,
         )
 
         for ((method, mutating) in expected) {

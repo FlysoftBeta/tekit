@@ -7,8 +7,7 @@ import app.tekit.state.DisplayTrialState
  * The persisted transitions of one density trial.
  *
  * The trial lives in [DisplayState] so a process death between `display.try` and its confirm or
- * cancel cannot silently leave the forced density behind: the runtime reconciles the record on
- * start and on every daemon attach.
+ * cancel does not lose the record of the forced density.
  */
 
 /** Records the trial before the daemon is asked to apply it. */
@@ -32,18 +31,17 @@ internal fun DisplayState.trialCleared(): DisplayState =
     copy(targetDensity = null, trial = null)
 
 /**
- * The decision the runtime makes for a trial record left by an earlier process.
+ * Decisions for a trial record left by an earlier process.
  *
- * The runtime only settles the record while a daemon is attached: a trial without a daemon cannot
- * be rolled back, so it stays in `AppState.display` until the next attach. While this process owns
- * a live trial the UI is the record's owner and the runtime leaves it alone.
+ * A trial without a daemon cannot be rolled back, so its record stays in `AppState.display`. The
+ * record is settled only while a daemon is attached; a live trial owned by the UI is left alone.
  */
 internal object DisplayTrialRecovery {
     sealed interface Decision {
         /** No trial is recorded. */
         data object None : Decision
 
-        /** A trial is recorded but no daemon is attached; keep it for the next attach. */
+        /** A trial is recorded but no daemon is attached; keep the record. */
         data object AwaitDaemon : Decision
 
         /** A daemon is attached; cancel and settle the record. */
@@ -75,9 +73,8 @@ internal object DisplayTrialRecovery {
     /**
      * The record to persist after a recovery attempt, or null when the record must stay.
      *
-     * A failed attempt keeps the trial so the next attach or start retries it; a successful
-     * attempt drops the trial and its target but keeps the measured base as the reference for a
-     * later trial.
+     * A failed attempt keeps the trial; a successful attempt drops the trial and its target but
+     * keeps the measured base as the reference for a later trial.
      */
     fun afterAttempt(display: DisplayState, succeeded: Boolean): DisplayState? =
         when {

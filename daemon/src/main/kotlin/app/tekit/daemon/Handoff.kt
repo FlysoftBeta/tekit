@@ -78,9 +78,9 @@ internal enum class HeldLockAction {
 
 /**
  * A `daemon` start is the replacement its holder spawned, so it always takes over. A `boot` start
- * is an activation: it replaces a holder that targets another user, predates target queries for a
- * non-main target, is older than this build or reports no version; otherwise it only makes the
- * running holder attach again.
+ * is an activation: it takes over when the holder targets another user or cannot report its target,
+ * is older than this build or reports no version; otherwise it only makes the running holder attach
+ * again.
  */
 internal fun heldLockAction(
     mode: StartMode,
@@ -91,10 +91,7 @@ internal fun heldLockAction(
 ): HeldLockAction =
     when {
         mode == StartMode.DAEMON -> HeldLockAction.TAKE_OVER
-        holderTarget != null && holderTarget != ownTarget -> HeldLockAction.TAKE_OVER
-        // A holder that does not answer the target query predates target-aware daemons. Only user 0
-        // can reuse it; switching to a profile has to take the instance.
-        holderTarget == null && ownTarget != Endpoints.USER_ID -> HeldLockAction.TAKE_OVER
+        holderTarget != ownTarget -> HeldLockAction.TAKE_OVER
         holderVersion == null || holderVersion < ownVersion -> HeldLockAction.TAKE_OVER
         else -> HeldLockAction.REATTACH
     }

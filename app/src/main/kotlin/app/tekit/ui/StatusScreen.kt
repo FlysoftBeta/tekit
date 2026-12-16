@@ -3,9 +3,7 @@ package app.tekit.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,22 +21,17 @@ import app.tekit.currentUserId
 import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.protocol.describe
-import app.tekit.state.AppConfig
 import app.tekit.vpn.VpnState
 
-/** Everything tekit needs to run: daemon activation, the VPN state, the permissions and the session. */
+/** Everything tekit needs to run: the daemon session, the VPN state, the permissions and the commands. */
 @Composable
 internal fun StatusScreen(
     snapshot: ProductRuntime.Snapshot,
     busy: Boolean,
     vpnState: VpnState,
-    activation: ActivationUi,
-    onActivate: () -> Unit,
-    onOpenAccessibility: () -> Unit,
     onOpenEngineerMode: () -> Unit,
     onOpenNetwork: () -> Unit,
     onRepair: () -> Unit,
-    onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
     onStopDaemon: () -> Unit,
 ) {
     val connected = snapshot.daemonConnected
@@ -97,48 +90,10 @@ internal fun StatusScreen(
             title = stringResource(
                 if (connected) R.string.status_daemon_ok else R.string.status_daemon_off,
             ),
-            summary = if (connected) {
-                snapshot.statusText
-            } else {
-                activation.message ?: snapshot.statusText
-            },
+            summary = snapshot.statusText,
             tone = if (connected) HeroTone.Good else HeroTone.Problem,
-            actions = if (connected) {
-                null
-            } else {
-                {
-                    if (activation.running) {
-                        LinearProgressIndicator()
-                    } else {
-                        Button(onClick = onActivate) {
-                            ButtonIcon(TekitIcons.Bolt)
-                            Text(stringResource(R.string.activation_start))
-                        }
-                    }
-                }
-            },
         )
         SettingsSection(stringResource(R.string.activation_title)) {
-            SwitchItem(
-                title = stringResource(R.string.activation_auto),
-                summary = stringResource(R.string.activation_auto_summary),
-                icon = TekitIcons.Bolt,
-                checked = snapshot.state.config.autoActivation,
-                onCheckedChange = { checked -> onUpdateConfig { it.copy(autoActivation = checked) } },
-            )
-            LinkItem(
-                title = stringResource(R.string.activation_service),
-                summary = stringResource(R.string.activation_service_summary),
-                icon = TekitIcons.Accessibility,
-                onClick = onOpenAccessibility,
-                value = {
-                    StatusValue(
-                        ok = activation.serviceConnected,
-                        okText = stringResource(R.string.state_connected),
-                        problemText = stringResource(R.string.state_disconnected),
-                    )
-                },
-            )
             SettingsItem(
                 title = stringResource(R.string.activation_manual),
                 summary = stringResource(R.string.activation_manual_summary),

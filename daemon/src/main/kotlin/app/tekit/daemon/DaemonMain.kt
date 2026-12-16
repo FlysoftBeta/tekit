@@ -46,24 +46,19 @@ object DaemonMain {
     }
 
     /**
-     * Parses `boot|daemon [userId]`. The user argument is optional so commands written for the
-     * single-user daemon keep starting user 0; an activation command passes the target user.
+     * Parses `boot|daemon <userId>`. Both arguments are required: the mode must be `boot` or
+     * `daemon`, and the user must be a valid user id.
      */
     internal fun parseEntrypoint(args: Array<String>): DaemonEntrypoint? {
-        if (args.size > 2) {
+        if (args.size != 2) {
             return null
         }
-        val mode = when (args.getOrNull(0)) {
-            null, "daemon" -> StartMode.DAEMON
+        val mode = when (args[0]) {
             "boot" -> StartMode.BOOT
+            "daemon" -> StartMode.DAEMON
             else -> return null
         }
-        val userText = args.getOrNull(1)
-        val userId = if (userText == null) {
-            Endpoints.USER_ID
-        } else {
-            userText.toIntOrNull()?.takeIf { it in 0..Endpoints.MAX_USER_ID } ?: return null
-        }
+        val userId = args[1].toIntOrNull()?.takeIf { it in 0..Endpoints.MAX_USER_ID } ?: return null
         return DaemonEntrypoint(mode, userId)
     }
 

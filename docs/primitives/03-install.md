@@ -334,5 +334,7 @@ new PackageInstallerSession(..., installerPackageName, callingUid, ...);
 ## 3.9 bootstrap 安装后的 App 启动
 
 `tekit-adb` 用 `am start -W -n app.tekit/.SettingsActivity`（有 appConfig 时再带
-`--es app.tekit.installer.APP_CONFIG <base64>`）启动 App。App 启动失败只记录日志，不回滚安装；
-daemon 的启动属于 App 的激活流程，不属于 bootstrap。
+`--es app.tekit.installer.APP_CONFIG <base64>`）启动 App。App 启动失败只记录日志，不回滚安装。
+主用户里 App 进程的角色是 `COMPANION`，`SettingsActivity` 直接 finish，不应用 appConfig；启动
+`tekit-daemon` 不属于 bootstrap，手动启动入口在 Primary 的 Status 页，而 managed profile 的
+bootstrap 及其 Primary 路径尚未实现。

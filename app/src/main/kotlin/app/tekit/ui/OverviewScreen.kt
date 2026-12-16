@@ -2,7 +2,6 @@ package app.tekit.ui
 
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -20,11 +19,8 @@ internal fun OverviewScreen(
     snapshot: ProductRuntime.Snapshot,
     issue: StatusIssue?,
     vpnState: VpnState,
-    activation: ActivationUi,
-    onActivate: () -> Unit,
     onStartVpn: () -> Unit,
     onRepair: () -> Unit,
-    onOpenAccessibility: () -> Unit,
     onOpenStatus: () -> Unit,
 ) {
     PageContent {
@@ -32,11 +28,8 @@ internal fun OverviewScreen(
             issue = issue,
             vpnEnabled = snapshot.state.vpnWanted,
             vpnState = vpnState,
-            activation = activation,
-            onActivate = onActivate,
             onStartVpn = onStartVpn,
             onRepair = onRepair,
-            onOpenAccessibility = onOpenAccessibility,
         )
         if (issue != null) {
             SettingsSection(title = null) { StatusLink(issue, onOpenStatus) }
@@ -60,20 +53,12 @@ internal fun OverviewScreen(
     }
 }
 
-/** What the activation controller last published, as the pages show it. */
-internal data class ActivationUi(
-    val message: String?,
-    val running: Boolean,
-    val serviceConnected: Boolean,
-)
-
 /** The first thing that keeps tekit from working, in the order the user has to fix it. */
-internal enum class StatusIssue { Daemon, Vpn, Permissions, Accessibility }
+internal enum class StatusIssue { Daemon, Vpn, Permissions }
 
 internal fun statusIssue(
     snapshot: ProductRuntime.Snapshot,
     vpnState: VpnState,
-    accessibilityConnected: Boolean,
 ): StatusIssue? {
     val vpnEnabled = snapshot.state.vpnWanted
     return when {
@@ -81,7 +66,6 @@ internal fun statusIssue(
         vpnEnabled && vpnState !is VpnState.Running && vpnState !is VpnState.Starting ->
             StatusIssue.Vpn
         snapshot.permissions?.allGranted(vpnEnabled) == false -> StatusIssue.Permissions
-        !accessibilityConnected -> StatusIssue.Accessibility
         else -> null
     }
 }
@@ -91,11 +75,8 @@ private fun OverviewHero(
     issue: StatusIssue?,
     vpnEnabled: Boolean,
     vpnState: VpnState,
-    activation: ActivationUi,
-    onActivate: () -> Unit,
     onStartVpn: () -> Unit,
     onRepair: () -> Unit,
-    onOpenAccessibility: () -> Unit,
 ) {
     val context = LocalContext.current
     when (issue) {
@@ -114,15 +95,9 @@ private fun OverviewHero(
         StatusIssue.Daemon -> HeroCard(
             icon = TekitIcons.Warning,
             title = stringResource(R.string.overview_daemon),
-            summary = activation.message ?: stringResource(R.string.overview_daemon_summary),
+            summary = stringResource(R.string.overview_daemon_summary),
             tone = HeroTone.Problem,
-        ) {
-            if (activation.running) {
-                LinearProgressIndicator()
-            } else {
-                HeroAction(R.string.activation_start, TekitIcons.Bolt, onActivate)
-            }
-        }
+        )
         StatusIssue.Vpn -> HeroCard(
             icon = TekitIcons.Warning,
             title = stringResource(R.string.overview_vpn),
@@ -142,18 +117,6 @@ private fun OverviewHero(
             tone = HeroTone.Problem,
         ) {
             HeroAction(R.string.permissions_repair, TekitIcons.Repair, onRepair)
-        }
-        StatusIssue.Accessibility -> HeroCard(
-            icon = TekitIcons.Warning,
-            title = stringResource(R.string.overview_accessibility),
-            summary = stringResource(R.string.overview_accessibility_summary),
-            tone = HeroTone.Problem,
-        ) {
-            HeroAction(
-                label = R.string.accessibility_open_settings,
-                icon = TekitIcons.OpenExternal,
-                onClick = onOpenAccessibility,
-            )
         }
     }
 }

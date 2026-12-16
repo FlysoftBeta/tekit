@@ -19,8 +19,9 @@ it.
 
 ## Processes
 
-- App (`app.tekit`) — Compose UI, `app-state.json`, bridge provider, accessibility activation,
-  VPN/rewriter/proxy.
+- App (`app.tekit`) — one APK in both users; the managed Primary runs the Compose console, while the
+  main Companion runs the VPN and has no UI. It owns `app-state.json`, the bridge provider, the
+  manual EngineerMode activation command and the VPN/rewriter/proxy runtime.
 - `tekit-daemon` — uid 1000, `app_process`, `app.tekit.daemon.DaemonMain`, single instance on the
   abstract socket `app.tekit.daemon`.
 - `tekit-adb` — uid 2000, `app_process`, `app.tekit.adb.BootstrapMain`, one bootstrap run.

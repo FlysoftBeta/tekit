@@ -3,10 +3,12 @@
 First install of tekit without root: the host installer pushes the signed App APK and, when
 configured, the opaque installer `appConfig`, runs the shell-side `tekit-adb` helper, and the helper
 writes tekit's self MDM row through the vendor engineering mode before installing the App. The
-helper starts the App with the `appConfig` intent extra; the App applies it only on a fresh install.
-Bootstrap operates on the main user (user 0): the self row, install whitelist, shell settings and App
-install target that user. Starting `tekit-daemon` is the App's job, not the bootstrap's; the App
-activates it for its own user.
+helper starts `app.tekit/.SettingsActivity` with the `appConfig` intent extra; only a `PRIMARY`
+process reads and applies that extra. Bootstrap operates on the main user (user 0): the self row,
+install whitelist, shell settings and App install target that user. Starting `tekit-daemon` is not
+part of the bootstrap. In the current role model the main-user App process is the `COMPANION`, which
+has no UI; the managed-profile bootstrap that installs the App into a managed profile and starts a
+`PRIMARY` is not implemented, and no current bootstrap path starts the daemon.
 
 The vendor `Adb shell` page is a command launcher, not a shell: it splits arguments on whitespace,
 does not expand variables, treats `;` literally and shows the output in a `Command result:` area.
@@ -52,7 +54,8 @@ in [`boot/README.md`](../boot/README.md#installer). What the phases rely on:
   text at `/data/local/tmp/tekit-installer-app-config.json`; both are removed after the bootstrap,
   also when it fails.
 - `bootstrap` runs the device helper below; `install` and `daemon` only observe the result, with
-  `pm path`/`dumpsys package` and `pidof tekit-daemon`.
+  `pm path`/`dumpsys package` and `pidof tekit-daemon`. The bootstrap does not start the daemon, so
+  the `daemon` phase fails when none is running.
 - A failed run prints the failed phase, the primary error, the helper output and a filtered logcat
   tail to stderr, exits 1 and writes no file; nothing is pulled from the device.
 
@@ -107,7 +110,8 @@ order:
    `Settings.Secure.enabled_accessibility_services` and set `accessibility_enabled=1`, preserving
    other services ([`ShellSettings`](../adb/src/main/kotlin/app/tekit/adb/ShellSettings.kt)).
 9. Start `app.tekit/.SettingsActivity` with the Base64 appConfig extra when one was passed; a failure is
-   logged and does not undo the install.
+   logged and does not undo the install. In the main user the App process resolves as `COMPANION`,
+   so `SettingsActivity` finishes without applying the extra and no UI opens.
 10. Verify `app.tekit` with `PackageManager.getPackageInfo`, delete the pushed APK when it is under
     `/data/local/tmp`, and exit 0.
 
@@ -152,17 +156,21 @@ shell` runs `row.sh` as uid 1000; the remaining CLI call is `am start`.
   installer, then rerun; the row command updates the existing row.
 - **Helper exits 0 but `app.tekit` is absent:** the `install` phase fails. The error carries the
   `pm path` output; read the PackageManager/ActivityManager lines in the logcat tail.
-- **App installed but `tekit-daemon` missing:** open the App once so the accessibility activation
-  starts the daemon; check the `tekit-daemon` logcat lines.
-- **Invalid appConfig payload:** the App logs the decode error and keeps its default config; the
-  install is not undone. A missing, unreadable or oversized file fails the bootstrap instead, before
-  the row is written.
+- **App installed but `tekit-daemon` missing:** the bootstrap does not start the daemon and the
+  installer's `daemon` phase fails. In the main user the App is the Companion role with no UI; the
+  manual start command on the Status page requires a Primary process, which the managed bootstrap
+  would provide and which is not implemented. Check the `tekit-daemon` logcat lines if a daemon was
+  started manually.
+- **Invalid appConfig payload:** a `PRIMARY` `SettingsActivity` logs the decode error and keeps its
+  default config; the install is not undone. In the main-user path the process is the Companion and
+  the extra is not applied. A missing, unreadable or oversized file fails the bootstrap instead,
+  before the row is written.
 - **OEM removes the App after a successful bootstrap:** verify the row's `versionCode`,
   `appSignature` and `md5` match the pushed APK and check whether `mdmstore` took the row. This is a
   release blocker, not something to hide with retries.
 - **Several devices online:** the installer refuses without `serial`; it does not guess.
-- **Locked device:** the helper and the activation drive the screen, so the user must be unlocked and
-  the lock screen dismissed; the run fails at `unlock`, or at `bootstrap` when the device locks again.
+- **Locked device:** the helper drives the screen, so the user must be unlocked and the lock screen
+  dismissed; the run fails at `unlock`, or at `bootstrap` when the device locks again.
 - **Helper timeout:** the 180 s default usually means the engineering-mode UI is stuck; the CLI
   report carries the helper output and the `tekit-adb` lines from the logcat tail.
 

@@ -4,7 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.os.Environment
 import android.os.UserManager
 import android.util.Log
@@ -30,7 +29,6 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.HelloResult
 import app.tekit.protocol.IflyLoginState
-import app.tekit.protocol.MdmReconcileParams
 import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
@@ -81,12 +79,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  *
  * Only the main process constructs it. It loads `app-state.json` once, publishes an immutable
  * [Snapshot] after every change, and drives the session handshake whenever [DaemonRegistry] gains a
- * daemon: `system.hello`, `system.status`, the current policy, then `system.permissions`. The App
- * never calls `system.policy` without a live daemon session.
- *
- * Phase 3B gates the handshake by [RuntimeRole]. A non-Console handshake only reads `system.hello`
- * and `system.status` and publishes local status; policy, permissions, MDM reconcile, display
- * recovery, engineer-mode cleanup and daemon version repair are Console-only.
+ * daemon: the handshake reads `system.hello` and `system.status` and publishes the local session
+ * state. Policy, permission, MDM, display and engineer-mode operations happen only through explicit
+ * UI actions on a live daemon session.
  *
  * Managed APK install and uninstall run through [installPackage] and [uninstall]; their progress and
  * result are published as [Snapshot.lastInstallMessage].
@@ -108,12 +103,7 @@ class ProductRuntime(
         val lastUpdateMessage: String? = null,
         val lastTeardownMessage: String? = null,
         val lastAppListMessage: String? = null,
-        /** A density a recovery pass settled on, so the UI can follow a daemon restart. */
-        val displayRecovery: DisplayRecovery? = null,
     )
-
-    /** One recovered density; [settledAt] tells repeated recoveries of the same dpi apart. */
-    data class DisplayRecovery(val density: Int, val settledAt: Long)
 
     /** The live capture state shown by the log screen. */
     data class LogsState(
@@ -136,19 +126,6 @@ class ProductRuntime(
 
     fun interface Listener {
         fun onRuntimeChanged(snapshot: Snapshot)
-    }
-
-    /**
-     * One `system.restart` in flight: [previous] is the instance that reported the older build.
-     *
-     * [delivered] and [finished] are guarded by [ProductRuntime.restartLock]; the daemon listener
-     * completes [attached] under that lock, so an attach that races the timeout is either returned
-     * to the waiting handshake or observed as a normal attach, never lost.
-     */
-    private class RestartWait(val previous: IDaemonService) {
-        val attached = CompletableDeferred<IDaemonService>()
-        var delivered: IDaemonService? = null
-        var finished = false
     }
 
     /** The hello/status pair of one handshake, taken before the version decision. */
@@ -182,12 +159,6 @@ class ProductRuntime(
     @Volatile
     private var installerConfigApplied = false
 
-    /** Guards [restartWait] between the handshake coroutine and the binder-thread listener. */
-    private val restartLock = Any()
-
-    /** Set while a handshake waits for the instance it restarted; the listener delivers it. */
-    private var restartWait: RestartWait? = null
-
     @Volatile
     private var stateLoaded = false
 
@@ -207,18 +178,6 @@ class ProductRuntime(
 
     /** Serializes the store write and its publication, so a snapshot never lags the state file. */
     private val stateLock = Any()
-
-    /** Arbitrates a trial start against recovery; recovery holds it while it runs. */
-    private val displayTrialLock = Mutex()
-
-    /**
-     * True while the UI owns the trial record of this process.
-     *
-     * Recovery must not settle a record the UI has just written: the dialog and the persisted
-     * record belong to the same live trial until it is confirmed, cancelled or its daemon dies.
-     */
-    @Volatile
-    private var displayTrialLive = false
 
     private val logsLock = Any()
     private var logsPreparing = false
@@ -324,8 +283,6 @@ class ProductRuntime(
             observeVpnStops()
             DaemonRegistry.addListener(daemonListener)
             recoverUpdate()
-            // A trial from an earlier process is settled on start or on the first daemon attach.
-            recoverDisplayTrial()
             waitForLogStorage()
         }
     }
@@ -448,7 +405,7 @@ class ProductRuntime(
 
     /**
      * Stops tekit-daemon with `system.stop` and publishes the disconnected state. The stop is marked
-     * first, so the daemon's death does not start the automatic activation.
+     * before the daemon call.
      */
     suspend fun stopDaemon() {
         val daemon = DaemonRegistry.daemon()
@@ -532,84 +489,53 @@ class ProductRuntime(
      * Persists an opened trial before the daemon is asked to apply it. Blocking I/O.
      *
      * The record is written first so a daemon call whose reply is lost, or a process death right
-     * after the call, still has a recovery point. The write and the "the UI owns the record" marker
-     * are serialized with the recovery pass, so recovery cannot settle a trial that is being
-     * opened.
+     * after the call, still leaves the trial record in the state file.
      */
     suspend fun beginDisplayTrial(baseDensity: Int, targetDensity: Int, startedAt: Long) {
-        displayTrialLock.withLock {
-            displayTrialLive = true
-            try {
-                persistState { state ->
-                    state.copy(
-                        display = state.display.trialStarted(baseDensity, targetDensity, startedAt),
-                    )
-                }
-            } catch (failure: RuntimeException) {
-                displayTrialLive = false
-                throw failure
-            }
+        persistState { state ->
+            state.copy(
+                display = state.display.trialStarted(baseDensity, targetDensity, startedAt),
+            )
         }
     }
 
-    /** Persists the confirmed density and gives the trial record back to recovery. Blocking I/O. */
+    /** Persists the confirmed density. Blocking I/O. */
     suspend fun confirmDisplayTrial(targetDensity: Int) {
-        try {
-            persistState { state ->
-                state.copy(display = state.display.trialConfirmed(targetDensity))
-            }
-        } finally {
-            displayTrialLive = false
+        persistState { state ->
+            state.copy(display = state.display.trialConfirmed(targetDensity))
         }
     }
 
-    /** Persists a cleared trial record and gives it back to recovery. Blocking I/O. */
+    /** Persists a cleared trial record. Blocking I/O. */
     suspend fun clearDisplayTrial() {
-        try {
-            persistState { state -> state.copy(display = state.display.trialCleared()) }
-        } finally {
-            displayTrialLive = false
-        }
+        persistState { state -> state.copy(display = state.display.trialCleared()) }
     }
 
     /**
      * Cancels an open density trial from a lifecycle callback without blocking it.
      *
      * The persisted record is cleared only after `display.cancel` succeeds. A missing daemon or a
-     * failed call keeps the record, because a killed daemon cannot be trusted to have restored the
-     * forced density; [recoverDisplayTrial] settles it on the next start or attach. Nothing is
-     * reported to the user: the Activity that owned the trial no longer exists.
+     * failed call keeps the record. Nothing is reported to the user: the Activity that owned the
+     * trial no longer exists.
      */
     fun cancelDisplayTrial() {
-        if (!DaemonRegistry.isConnected()) {
-            releaseDisplayTrial()
-            return
-        }
+        if (!DaemonRegistry.isConnected()) return
         scope.launch {
             try {
-                try {
-                    daemonClient.call(Methods.DisplayCancel, Unit)
-                } catch (failure: RpcException) {
-                    Log.w(TAG, "could not cancel the display trial: ${failure.describe()}")
-                    return@launch
-                }
-                try {
-                    persistState { state -> state.copy(display = state.display.trialCleared()) }
-                } catch (failure: RuntimeException) {
-                    Log.w(
-                        TAG,
-                        "could not persist the cancelled display trial: ${failure.describe()}",
-                    )
-                }
-            } finally {
-                releaseDisplayTrial()
+                daemonClient.call(Methods.DisplayCancel, Unit)
+            } catch (failure: RpcException) {
+                Log.w(TAG, "could not cancel the display trial: ${failure.describe()}")
+                return@launch
+            }
+            try {
+                persistState { state -> state.copy(display = state.display.trialCleared()) }
+            } catch (failure: RuntimeException) {
+                Log.w(
+                    TAG,
+                    "could not persist the cancelled display trial: ${failure.describe()}",
+                )
             }
         }
-    }
-
-    /** Stops letting recovery skip the record without changing it; it stays for the next attach. */
-    fun releaseDisplayTrial() {
-        displayTrialLive = false
     }
 
     /**
@@ -1105,89 +1031,6 @@ class ProductRuntime(
     }
 
     /**
-     * Settles a density trial left by an earlier process, or by a daemon that died with one open.
-     *
-     * Runs after the state load and in every handshake with a matching daemon. With no daemon the
-     * record stays for the next attach. A live trial owned by this process's UI is left alone. The
-     * record is cleared only after every daemon call succeeded, so a failure keeps it for the next
-     * attach instead of retrying in a loop here.
-     */
-    private fun recoverDisplayTrial() {
-        // Phase 3B: display recovery is a Console-only side effect. Non-Console roles keep any
-        // recovered record for a later Console session instead of applying it to their daemon.
-        if (role != RuntimeRole.CONSOLE) return
-        scope.launch {
-            val daemon = DaemonRegistry.daemon() ?: return@launch
-            val failure = recoverDisplayTrial(daemon)
-            if (failure != null) reportError(failure)
-        }
-    }
-
-    /**
-     * One recovery pass for [daemon]; returns the message to report, or null on success or no-op.
-     *
-     * `display.cancel` runs first: an open daemon trial restores its own previous density. A
-     * restarted daemon has no trial, so a forced density left at the trial value is cleared by
-     * trying the recorded baseline (the daemon clears the override when the requested density
-     * equals the panel's initial density) and confirming it.
-     */
-    private suspend fun recoverDisplayTrial(daemon: IDaemonService): String? =
-        displayTrialLock.withLock {
-            if (displayTrialLive) return@withLock null
-            if (!isCurrent(daemon)) return@withLock null
-            val display = snapshot.state.display
-            when (DisplayTrialRecovery.decide(display, DaemonRegistry.isConnected())) {
-                DisplayTrialRecovery.Decision.None,
-                DisplayTrialRecovery.Decision.AwaitDaemon,
-                -> return@withLock null
-                DisplayTrialRecovery.Decision.Recover -> Unit
-            }
-            try {
-                daemonClient.call(Methods.DisplayCancel, Unit)
-            } catch (failure: RpcException) {
-                return@withLock "恢复显示密度失败：${failure.describe()}"
-            }
-            if (!isCurrent(daemon)) return@withLock null
-            val restore = DisplayTrialRecovery.restoreDensity(display, deviceDensity())
-            if (restore != null) {
-                try {
-                    daemonClient.call(Methods.DisplayTry, DisplayDensityParams(restore))
-                    daemonClient.call(Methods.DisplayConfirm, Unit)
-                } catch (failure: RpcException) {
-                    return@withLock "恢复显示密度失败：${failure.describe()}"
-                }
-            } else if (display.baseDensity == null) {
-                Log.w(TAG, "the density trial has no base density to restore")
-            }
-            if (!isCurrent(daemon)) return@withLock null
-            val cleared = DisplayTrialRecovery.afterAttempt(display, succeeded = true)
-                ?: return@withLock null
-            try {
-                persistState { state -> state.copy(display = cleared) }
-            } catch (failure: RuntimeException) {
-                return@withLock "保存显示密度状态失败：${failure.describe()}"
-            }
-            val settledDensity = restore ?: deviceDensity()
-            if (settledDensity != null) {
-                publish {
-                    it.copy(
-                        displayRecovery = DisplayRecovery(settledDensity, System.nanoTime()),
-                    )
-                }
-            }
-            Log.i(
-                TAG,
-                "recovered the density trial; base density ${display.baseDensity}, " +
-                    "restored ${restore != null}",
-            )
-            null
-        }
-
-    /** The density the process currently sees, or null when the resources do not report one. */
-    private fun deviceDensity(): Int? =
-        appContext.resources.displayMetrics.densityDpi.takeIf { it > 0 }
-
-    /**
      * Settles an update record left open by a previous process.
      *
      * Only the installed version proves a completed install; an `INSTALLING` record stays open for
@@ -1243,18 +1086,6 @@ class ProductRuntime(
 
     private fun onDaemonChanged(daemon: IDaemonService?) {
         openLogs?.collector?.onDaemonChanged(daemon != null)
-        // A dead daemon can no longer own a trial; recovery settles its record on the next attach.
-        if (daemon == null) displayTrialLive = false
-        if (daemon != null && deliverToRestartWait(daemon)) {
-            scope.launch { recoverUpdate() }
-            return
-        }
-        val waiting = synchronized(restartLock) { restartWait != null }
-        if (waiting) {
-            // The restarted instance's old binder died or the old instance re-attached. The
-            // waiting handshake owns the next publish instead of a second one starting here.
-            return
-        }
         handshakeJob?.cancel()
         handshakeJob = null
         if (daemon == null) {
@@ -1280,23 +1111,6 @@ class ProductRuntime(
         scope.launch { recoverUpdate() }
         handshakeJob = scope.launch { handshake(daemon) }
     }
-
-    /**
-     * Hands [daemon] to the handshake that waits for its restarted instance.
-     *
-     * Returns false for the normal attach path: there is no wait, the wait already timed out, or
-     * this is the old instance re-attaching. Completion happens under [restartLock] so the waiter
-     * either receives the attachment or sees it as a normal attach on its next registry event.
-     */
-    private fun deliverToRestartWait(daemon: IDaemonService): Boolean =
-        synchronized(restartLock) {
-            val wait = restartWait ?: return false
-            if (wait.finished || daemon.asBinder() === wait.previous.asBinder()) return false
-            wait.delivered = daemon
-            wait.attached.complete(daemon)
-            restartWait = null
-            true
-        }
 
     /**
      * Runs the hello/status pair of the initial handshake. The daemon publishes its App session only
@@ -1328,11 +1142,10 @@ class ProductRuntime(
     }
 
     /**
-     * Runs one daemon handshake. A daemon that reports an older build is restarted once, then the
-     * handshake repeats against the replacement; neither a newer daemon nor a replacement that is
-     * still older is retried, so a version mismatch can never become a restart loop.
+     * Runs one daemon handshake. A build mismatch is reported with its status; a matching build
+     * publishes the connected session state.
      */
-    private suspend fun handshake(daemon: IDaemonService, allowRestart: Boolean = true) {
+    private suspend fun handshake(daemon: IDaemonService) {
         val reply = try {
             handshakeReply()
         } catch (failure: RpcException) {
@@ -1353,100 +1166,18 @@ class ProductRuntime(
                     daemon,
                     reply.status,
                     "daemon 版本 ${reply.hello.daemonVersionCode} 高于 App 版本 " +
-                        "${DaemonVersionCheck.appCode}；版本回退不受支持，daemon 未重启",
+                        "${DaemonVersionCheck.appCode}；版本回退不受支持",
                 )
-            DaemonVersionRelation.DAEMON_OLDER -> {
-                if (role != RuntimeRole.CONSOLE) {
-                    publishVersionMismatch(
-                        daemon,
-                        reply.status,
-                        "daemon 版本 ${reply.hello.daemonVersionCode} 低于 App 版本 " +
-                            "${DaemonVersionCheck.appCode}；当前角色不执行版本修复",
-                    )
-                    return
-                }
-                if (!allowRestart) {
-                    publishVersionMismatch(
-                        daemon,
-                        reply.status,
-                        "daemon 重启后版本仍为 ${reply.hello.daemonVersionCode}，低于 App 版本 " +
-                            "${DaemonVersionCheck.appCode}；请重新安装 tekit",
-                    )
-                    return
-                }
-                val restarted = restartOlderDaemon(daemon, reply)
-                if (restarted != null) handshake(restarted, allowRestart = false)
-            }
+            DaemonVersionRelation.DAEMON_OLDER ->
+                publishVersionMismatch(
+                    daemon,
+                    reply.status,
+                    "daemon 版本 ${reply.hello.daemonVersionCode} 低于 App 版本 " +
+                        "${DaemonVersionCheck.appCode}；请重新安装 tekit",
+                )
             DaemonVersionRelation.MATCH -> runHandshakeSteps(daemon, reply.status)
         }
     }
-
-    /**
-     * Restarts [daemon] because it reports an older build and waits for the replacement to attach.
-     *
-     * The wait is armed before `system.restart` is sent, so the replacement's attach cannot be
-     * missed and the old binder's death during the call cannot cancel this handshake: the daemon
-     * listener delivers both events here instead of starting another handshake. The daemon answers
-     * after the new instance asked for the instance lock and then exits, so the new instance
-     * attaches shortly after the reply. Returns the replacement attachment, or null after
-     * publishing the failure; the caller must not restart again. A replacement that attaches later
-     * gets its own handshake from the daemon listener.
-     */
-    private suspend fun restartOlderDaemon(
-        daemon: IDaemonService,
-        reply: HandshakeReply,
-    ): IDaemonService? {
-        val wait = RestartWait(daemon)
-        synchronized(restartLock) { restartWait = wait }
-        publish(currentDaemon = daemon) {
-            it.copy(
-                daemonConnected = true,
-                daemonStatus = reply.status,
-                permissions = null,
-                statusText =
-                    "daemon 版本 ${reply.hello.daemonVersionCode} 低于 App 版本 " +
-                        "${DaemonVersionCheck.appCode}，正在重启…",
-                lastError = null,
-            )
-        }
-        var restartFailure: RpcException? = null
-        val waited = try {
-            daemonClient.call(Methods.SystemRestart, Unit, RESTART_RPC_TIMEOUT_MS)
-            withTimeoutOrNull(RESTART_ATTACH_TIMEOUT_MS) { wait.attached.await() }
-        } catch (failure: RpcException) {
-            restartFailure = failure
-            null
-        } finally {
-            // Also reached on cancellation; the registry then treats a later attach normally.
-            finishRestartWait(wait)
-        }
-        val replacement = restartedDaemon(wait) ?: waited
-        if (replacement != null) return replacement
-        val failure = restartFailure
-        if (failure != null) {
-            publishRestartFailure(daemon, reply.status, "重启 daemon 失败：${failure.describe()}")
-        } else {
-            publishRestartFailure(
-                daemon,
-                reply.status,
-                "daemon 重启后 ${RESTART_ATTACH_TIMEOUT_MS / 1000} 秒内未重新连接；版本 " +
-                    "${reply.hello.daemonVersionCode} 低于 App 版本 ${DaemonVersionCheck.appCode}",
-            )
-        }
-        return null
-    }
-
-    /** Stops accepting a replacement for [wait]; the registry handles later attaches normally. */
-    private fun finishRestartWait(wait: RestartWait) {
-        synchronized(restartLock) {
-            wait.finished = true
-            if (restartWait === wait) restartWait = null
-        }
-    }
-
-    /** The replacement delivered before [wait] finished, if any. */
-    private fun restartedDaemon(wait: RestartWait): IDaemonService? =
-        synchronized(restartLock) { wait.delivered }
 
     /** Publishes a daemon build this App cannot drive, keeping its status for the UI. */
     private fun publishVersionMismatch(
@@ -1466,227 +1197,17 @@ class ProductRuntime(
     }
 
     /**
-     * Publishes a failed or timed-out restart. A replacement that attached meanwhile owns the
-     * state; otherwise the snapshot reports whether the old daemon is still attached.
+     * Publishes the connected state for a handshake with a matching daemon build.
      */
-    private fun publishRestartFailure(
-        daemon: IDaemonService,
-        status: DaemonStatus,
-        message: String,
-    ) {
-        publish { snapshot ->
-            val current = DaemonRegistry.daemon()
-            if (current != null && current.asBinder() !== daemon.asBinder()) {
-                snapshot
-            } else {
-                snapshot.copy(
-                    daemonConnected = current != null,
-                    daemonStatus = if (current != null) status else null,
-                    permissions = null,
-                    statusText = if (current != null) {
-                        STATUS_VERSION_MISMATCH
-                    } else {
-                        STATUS_DISCONNECTED
-                    },
-                    lastError = message,
-                )
-            }
-        }
-    }
-
-    /**
-     * The policy, permission, reconcile and display-recovery steps of a handshake with a matching
-     * daemon build.
-     */
-    private suspend fun runHandshakeSteps(daemon: IDaemonService, status: DaemonStatus) {
-        if (role != RuntimeRole.CONSOLE) {
-            publish(currentDaemon = daemon) {
-                it.copy(
-                    daemonConnected = true,
-                    daemonStatus = status,
-                    permissions = null,
-                    statusText = "daemon 已连接（${status.state}，pid ${status.pid}）",
-                    lastError = status.lastError,
-                )
-            }
-            return
-        }
-        var permissions: PermissionSnapshot? = null
-        var failure: String? = null
-        vpnPolicyLock.withLock {
-            try {
-                daemonClient.call(
-                    Methods.SystemPolicy,
-                    snapshot.state.config.toDevicePolicy(vpnEnabled = vpnWanted),
-                )
-            } catch (error: RpcException) {
-                if (error.code != ErrorCode.UNKNOWN_METHOD) {
-                    failure = "推送策略失败：${error.describe()}"
-                }
-            }
-            try {
-                permissions = daemonClient.call(Methods.SystemPermissions, Unit)
-            } catch (error: RpcException) {
-                if (error.code != ErrorCode.UNKNOWN_METHOD) {
-                    failure = "读取权限状态失败：${error.describe()}"
-                }
-            }
-        }
-        if (!isCurrent(daemon)) return
-        var mdmNote: String? = null
-        try {
-            mdmNote = reconcileMdm(daemon)
-        } catch (error: RpcException) {
-            if (error.code != ErrorCode.UNKNOWN_METHOD) {
-                if (mdmStateUsed()) {
-                    failure = "结算 MDM 目录失败：${error.describe()}"
-                } else {
-                    Log.w(TAG, "mdm.reconcile is unavailable: ${error.describe()}")
-                }
-            }
-        }
-        if (status.cgroupDetached) {
-            cleanupEngineerModeTasks()
-        } else {
-            Log.w(
-                TAG,
-                "daemon is still in the launcher cgroup; keeping the engineering-mode task",
-            )
-        }
-        if (!isCurrent(daemon)) return
-        val recoveryFailure = recoverDisplayTrial(daemon)
-        if (!isCurrent(daemon)) return
+    private fun runHandshakeSteps(daemon: IDaemonService, status: DaemonStatus) {
         publish(currentDaemon = daemon) {
             it.copy(
                 daemonConnected = true,
                 daemonStatus = status,
-                permissions = permissions,
+                permissions = null,
                 statusText = "daemon 已连接（${status.state}，pid ${status.pid}）",
-                lastError = failure ?: recoveryFailure ?: mdmNote ?: status.lastError,
+                lastError = status.lastError,
             )
-        }
-    }
-
-    /**
-     * Settles the persisted install claims, then reconciles the OEM catalogue for the packages
-     * tekit manages. Runs after the policy and permission steps of the handshake.
-     *
-     * The daemon deletes the rows of packages in `scope` that are not managed, never tekit's own
-     * row, and reports managed packages without a row as `missing`. On success the local scope
-     * collapses to the managed packages plus the claims that are still open; managed packages are
-     * never dropped here. Returns the message to report for missing rows.
-     */
-    private suspend fun reconcileMdm(daemon: IDaemonService): String? {
-        settleInstallClaims()
-        val state = snapshot.state
-        val result = daemonClient.call(
-            Methods.MdmReconcile,
-            MdmReconcileParams(
-                scope = state.mdmScope.distinct(),
-                managed = state.managedApps.distinct(),
-            ),
-        )
-        if (!isCurrent(daemon)) return null
-        val beforeCollapse = snapshot.state
-        if (beforeCollapse.collapsedMdmScope() != beforeCollapse.mdmScope) {
-            persistState { current -> current.copy(mdmScope = current.collapsedMdmScope()) }
-        }
-        Log.i(
-            TAG,
-            "mdm.reconcile: deleted ${result.deleted}, rows ${result.rows}, " +
-                "missing ${result.missing.size}",
-        )
-        return if (result.missing.isEmpty()) {
-            null
-        } else {
-            "MDM 目录缺少已管理应用：${result.missing.joinToString("、")}"
-        }
-    }
-
-    /** Whether tekit ever wrote MDM state; only then is a reconcile failure worth reporting. */
-    private fun mdmStateUsed(): Boolean {
-        val state = snapshot.state
-        return state.mdmScope.isNotEmpty() ||
-            state.managedApps.isNotEmpty() ||
-            state.installClaims.isNotEmpty()
-    }
-
-    /** Applies the local claim settlement; the reconcile call then works from the settled state. */
-    private fun settleInstallClaims() {
-        val settlement = InstallClaimSettlement.settle(
-            claims = snapshot.state.installClaims,
-            now = System.currentTimeMillis(),
-            installed = ::installedVersionOf,
-        )
-        if (settlement.settled.isEmpty()) return
-        try {
-            persistState { state ->
-                state.copy(
-                    managedApps = state.managedApps.withPackages(settlement.managed),
-                    installClaims = state.installClaims.filterNot { it in settlement.settled },
-                )
-            }
-        } catch (failure: RuntimeException) {
-            reportError("保存安装结算结果失败：${failure.describe()}")
-            return
-        }
-        settlement.settled.forEach { PendingInstalls.remove(it.packageName) }
-        settlement.managed.forEach(PendingInstalls::remove)
-    }
-
-    private fun installedVersionOf(packageName: String): ClaimedPackage =
-        try {
-            @Suppress("DEPRECATION")
-            val info = appContext.packageManager.getPackageInfo(packageName, 0)
-            ClaimedPackage.Installed(info.longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-        } catch (failure: PackageManager.NameNotFoundException) {
-            ClaimedPackage.Missing
-        } catch (failure: RuntimeException) {
-            Log.w(TAG, "could not read the installed version of $packageName: ${failure.describe()}")
-            ClaimedPackage.Unknown
-        }
-
-    private fun List<String>.withPackages(packages: List<String>): List<String> {
-        val additions = packages.filter { it.isNotBlank() && it !in this }
-        return if (additions.isEmpty()) this else this + additions
-    }
-
-    /** The MDM scope after a successful reconcile: every managed package plus every open claim. */
-    private fun AppState.collapsedMdmScope(): List<String> =
-        (managedApps + installClaims.map { it.packageName })
-            .map(String::trim)
-            .filter(String::isNotEmpty)
-            .distinct()
-
-    /**
-     * Removes the vendor engineering-mode task that activation opened.
-     *
-     * Only called when the daemon reports `cgroupDetached`: `tasks.remove` kills the task's process
-     * group, and a daemon still in the launcher's cgroup would be killed with it. When detach
-     * failed, the task is kept so the daemon stays alive; the user or a later cleanup can remove it.
-     *
-     * The daemon's recents list is authoritative and `tasks.remove` finishes the task's activities,
-     * so a later user or app cannot resume it. Best effort: an unreachable daemon leaves the task
-     * alone instead of failing the handshake.
-     */
-    private suspend fun cleanupEngineerModeTasks() {
-        val tasks = try {
-            daemonClient.recentTasks().tasks
-        } catch (failure: RpcException) {
-            Log.w(TAG, "could not read recents for the activation cleanup: ${failure.describe()}")
-            return
-        }
-        for (task in tasks) {
-            if (task.packageName != Endpoints.ENGINEER_MODE_PACKAGE) continue
-            try {
-                daemonClient.taskRemove(task.taskId)
-                Log.i(TAG, "removed the vendor engineering-mode task ${task.taskId}")
-            } catch (failure: RpcException) {
-                Log.w(
-                    TAG,
-                    "could not remove the engineering-mode task ${task.taskId}: ${failure.describe()}",
-                )
-            }
         }
     }
 
@@ -1840,8 +1361,6 @@ class ProductRuntime(
         private const val STATUS_VERSION_MISMATCH = "daemon 版本不匹配"
         private const val MAX_HANDSHAKE_RETRIES = 3
         private const val HANDSHAKE_RETRY_DELAY_MS = 200L
-        private const val RESTART_RPC_TIMEOUT_MS = Methods.RESTART_TIMEOUT_MS + 10_000L
-        private const val RESTART_ATTACH_TIMEOUT_MS = 20_000L
         private const val BYTES_PER_MEGABYTE = 1024L * 1024
         private const val LOGS_REFRESH_INTERVAL_MS = 250L
 

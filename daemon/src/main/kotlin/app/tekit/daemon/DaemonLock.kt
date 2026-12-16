@@ -27,8 +27,8 @@ import kotlin.concurrent.thread
  * - a single [TARGET_REQUEST] byte is answered with the holder's target user id.
  *
  * A new activation compares the holder's target user with its own before deciding whether to ask
- * the holder to attach again or to take the instance; a holder that predates [TARGET_REQUEST] can
- * only be reused for the main user.
+ * the holder to attach again or to take the instance; a holder that cannot report its target user
+ * is taken over.
  *
  * Every request is authenticated from [LocalSocket.getPeerCredentials]; an unknown peer or byte is
  * logged and ignored, never acted on. The request bytes are intentionally not a process-kill
@@ -203,7 +203,7 @@ class DaemonLock private constructor(
         /** The holder's version code, or null when it gives no answer. */
         internal fun holderVersion(): Int? = queryInt(VERSION_REQUEST, "no version")
 
-        /** The holder's target user, or null when the holder predates target-aware daemons. */
+        /** The holder's target user, or null when the holder gives no answer. */
         internal fun holderTargetUserId(): Int? = queryInt(TARGET_REQUEST, "no target user")
 
         private fun queryInt(request: Byte, failureLabel: String): Int? = try {

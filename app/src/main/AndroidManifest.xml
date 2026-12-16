@@ -15,7 +15,7 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
 
-        <!-- The launcher entry opens the dock and finishes. -->
+        <!-- The launcher entry opens the Primary settings page and finishes. -->
         <activity
             android:name=".MainActivity"
             android:excludeFromRecents="true"

@@ -36,8 +36,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * [reattach] and then attaches again. The provider handle is closed after the attach call, but the
  * provider binder is kept linked for death notification. The authoritative session belongs to
  * [DaemonRuntime]: [onAttached] publishes a reply, [onDetached] withdraws it. The provider is opened
- * in [targetUserId]; a reply from another user, or one that predates the user key for a non-main
- * target, is rejected.
+ * in [targetUserId]; a reply from another user, or one without the user key, is rejected.
  */
 internal class AppBridge(
     private val providers: ProviderClient,
@@ -334,7 +333,7 @@ internal class AppBridge(
             "the App bridge reply has no $key",
         )
 
-    /** `null` when a build that predates the key answered; the caller applies the compatibility rule. */
+    /** `null` when the key is absent. */
     private fun optionalInt(reply: Bundle, key: String): Int? =
         if (reply.containsKey(key)) reply.getInt(key) else null
 
@@ -408,21 +407,20 @@ internal fun appProcessFailure(failure: RpcException): AppProcessAnswer =
     if (failure.cause is IllegalStateException) AppProcessAnswer.REPLACED else AppProcessAnswer.NONE
 
 /**
- * Validates the reply's user against the daemon target. A reply from another user is always
- * rejected; a reply without the key is accepted only for the main target, so builds that predate
- * the key keep serving user 0.
+ * Validates the reply's user against the daemon target. A reply without the user key or from
+ * another user is rejected.
  */
 internal fun bridgeSessionUserId(replyUserId: Int?, targetUserId: Int): Int {
-    if (replyUserId != null && replyUserId != targetUserId) {
+    if (replyUserId == null) {
+        throw RpcException(
+            ErrorCode.PROTOCOL,
+            "the App bridge reply has no userId",
+        )
+    }
+    if (replyUserId != targetUserId) {
         throw RpcException(
             ErrorCode.PROTOCOL,
             "the App bridge reply is for user $replyUserId, not target user $targetUserId",
-        )
-    }
-    if (replyUserId == null && targetUserId != Endpoints.USER_ID) {
-        throw RpcException(
-            ErrorCode.PROTOCOL,
-            "the App bridge reply has no userId for target user $targetUserId",
         )
     }
     return targetUserId

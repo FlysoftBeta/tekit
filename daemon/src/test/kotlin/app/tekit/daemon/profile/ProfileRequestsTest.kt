@@ -2,7 +2,6 @@ package app.tekit.daemon.profile
 
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
-import app.tekit.protocol.ProfileActivateParams
 import app.tekit.protocol.ProfileEnsureParams
 import app.tekit.protocol.ProfileInstallSelfParams
 import app.tekit.protocol.RpcException
@@ -37,25 +36,6 @@ class ProfileRequestsTest {
             ProfileRequests.requireValidEnsure(
                 ProfileEnsureParams("Work", ProfileRequests.MAX_ENSURE_TIMEOUT_MS + 1),
             )
-        }
-    }
-
-    @Test
-    fun activateAcceptsAProfileUser() {
-        ProfileRequests.requireValidActivate(ProfileActivateParams(10))
-        ProfileRequests.requireValidActivate(ProfileActivateParams(Endpoints.MAX_USER_ID))
-    }
-
-    @Test
-    fun activateRejectsInvalidProfileUsers() {
-        assertBadRequest {
-            ProfileRequests.requireValidActivate(ProfileActivateParams(0))
-        }
-        assertBadRequest {
-            ProfileRequests.requireValidActivate(ProfileActivateParams(-1))
-        }
-        assertBadRequest {
-            ProfileRequests.requireValidActivate(ProfileActivateParams(Endpoints.MAX_USER_ID + 1))
         }
     }
 

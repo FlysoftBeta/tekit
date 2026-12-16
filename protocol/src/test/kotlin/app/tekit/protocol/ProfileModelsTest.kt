@@ -131,23 +131,9 @@ class ProfileModelsTest {
     }
 
     @Test
-    fun activateParamsRoundTrip() {
-        val params = ProfileActivateParams(profileUserId = 10)
-
-        assertEquals(
-            params,
-            WireJson.json.decodeFromString(
-                ProfileActivateParams.serializer(),
-                WireJson.json.encodeToString(ProfileActivateParams.serializer(), params),
-            ),
-        )
-    }
-
-    @Test
     fun profileMethodsHaveTheirWireNames() {
         assertEquals("profile.status", Methods.ProfileStatus.name)
         assertEquals("profile.ensure", Methods.ProfileEnsure.name)
         assertEquals("profile.installSelf", Methods.ProfileInstallSelf.name)
-        assertEquals("profile.activate", Methods.ProfileActivate.name)
     }
 }

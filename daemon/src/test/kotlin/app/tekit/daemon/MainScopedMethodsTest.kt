@@ -97,7 +97,6 @@ class MainScopedMethodsTest {
             Methods.ProfileStatus.name to false,
             Methods.ProfileEnsure.name to false,
             Methods.ProfileInstallSelf.name to false,
-            Methods.ProfileActivate.name to false,
         )
     }
 }

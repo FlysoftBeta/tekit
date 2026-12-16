@@ -316,10 +316,10 @@ internal class DaemonRuntime {
      *
      * The replacement runs `DaemonMain daemon <targetUserId>` with the target user as the last
      * argument. [targetUserId] defaults to this instance's target, so `update.install` and
-     * `system.restart` keep replacing the same target.
-     * A profile activation passes the managed profile user; the replacement opens the bridge
-     * provider in that user and attaches to that user's App itself. The replacement is a `daemon`
-     * start, so the target-aware lock lets it take over instead of leaving the holder in charge.
+     * `system.restart` keep replacing the same target. A caller starting the replacement for
+     * another user opens the bridge provider in that user and attaches to that user's App itself.
+     * The replacement is a `daemon` start, so the target-aware lock lets it take over instead of
+     * leaving the holder in charge.
      *
      * This instance keeps the lock and keeps serving during the whole wait, because the first start
      * from a freshly installed APK can take many seconds before `main` runs. The new process asks
