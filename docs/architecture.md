@@ -18,9 +18,14 @@ document and [contracts.md](contracts.md).
 
 | Role | Process / entry | UID | Started by | Owns |
 | --- | --- | --- | --- | --- |
-| App | `app.tekit`, `TekitApplication` / `MainActivity` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | launcher, assistant, bootstrap `am start`, boot receiver, accessibility bind, daemon bridge open | `app-state.json`, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
+| App | `app.tekit`, `TekitApplication` / `MainActivity` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | launcher, assistant, bootstrap `am start`, boot receiver, accessibility bind, daemon bridge open | `app-state.json`, profile journal, runtime role, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
 | `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon] [userId]` | 1000 | App's activation, its own update/restart path, or a `profile.activate` handoff | one target user's App session; system services, OEM providers, installs, profile lifecycle, policy, display, recents/usage, log pipes, teardown |
 | `tekit-adb` | `app_process` with `--nice-name=tekit-adb`, `app.tekit.adb.BootstrapMain` | 2000 | `boot/installer` over adb | self `APP_INFO` row via the engineering-mode shell, App install, shell-side settings, installer appConfig extra |
+
+The App's `RuntimeRole` is separate from these process roles: it classifies one App process as the
+Console, a Primary non-main App, a main-user Companion or an Unsupported non-main process. It is
+derived from the process user, the profile journal and the profile list, and is not persisted; see
+[App runtime role](#app-runtime-role).
 
 Host-side boot and release tooling (`boot/installer`, `boot/rewriter`,
 `tools/release/package.js`) run on the build machine, not on the device.
@@ -50,11 +55,26 @@ the bridge provider in that user and validates the App's reply against it.
    primitives, register handlers, start the bridge attach loop and enter `SERVING`.
 6. On every App attach, `BootCoordinator` asserts the self MDM row and the install whitelist and
    requests the OEM catalogue refresh when the target is the main user, and measures the display
-   baseline once per process. Bridge, settings, package, installer, task, usage, display and
-   activity-start calls use the target user; MDM providers, the catalogue and main-user
-   install/uninstall remain on user 0.
-7. The `EnsureEngine` (owned for the daemon instance) starts on the first attach and applies the
-   default policy until the App pushes `system.policy`.
+   baseline once per process for a main target. Bridge, settings, package, installer, task, usage,
+   display and activity-start calls use the target user; MDM providers, the catalogue and
+   main-user install/uninstall remain on user 0.
+7. For a main target, the `EnsureEngine` (owned for the daemon instance) starts on the first attach
+   and applies the default policy until the App pushes `system.policy`. A daemon targeting another
+   user has no ensure engine.
+
+### Daemon target scope
+
+A daemon's target user bounds the main-user operations it serves. The handlers for
+`system.policy`, `system.permissions`, `system.repair`, `vpn.restore`, `display.baseline`,
+`display.try`, `display.confirm`, `display.cancel`, `teardown` and `update.install` call
+[`DaemonRuntime.requireMainTarget`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt),
+which refuses a non-main target with `PERMISSION_DENIED` before the operation runs;
+[`MainScopedMethods`](../daemon/src/main/kotlin/app/tekit/daemon/MainScopedMethods.kt) holds the
+list. `system.stop`, `system.restart`, `system.reboot`, `system.startActivity`, `profile.*`,
+`mdm.*`, `ifly.login`, tasks and usage keep their own target rules. `profile.installSelf` remains
+covered by the profile methods' own main-target requirement. No request-scoped main session or
+companion session carries the main scope to a daemon targeting another user; the instance's target
+alone decides.
 
 The daemon has no boot service and no root; the App's activation, the daemon's own update/restart
 path and the `profile.activate` handoff are its only starts.
@@ -220,6 +240,59 @@ A daemon restart loses all of it; the App re-attaches, pushes policy and reconci
 facts are system state: every profile call reads them from the system user, device-policy and
 package services; the daemon keeps no profile record.
 
+The runtime role and the profile journal are separate from `app-state.json`; the role is derived at
+process start and the journal has its own file, as described in [App runtime role](#app-runtime-role).
+
+## App runtime role
+
+[`RoleResolver`](../app/src/main/kotlin/app/tekit/RuntimeRole.kt) resolves one `RuntimeRole` at App
+process start. The inputs are the process's Android user
+(`Process.myUid() / Endpoints.USER_ID_RANGE`), the profile-journal phase and the size of the public
+`UserManager.getUserProfiles()` list; a failed profile-list query supplies `null`. The role is not
+stored as product state.
+
+| Process user | Journal phase | Profile list | Role |
+| --- | --- | --- | --- |
+| non-main | any | exactly one (`1`) | `UNSUPPORTED` |
+| non-main | any | any other size, or query failed | `PRIMARY` |
+| main | `ACTIVATION_REQUESTED` or `HANDED_OFF` | any | `COMPANION` |
+| main | `PREPARED` | any | `CONSOLE` |
+| main | `NONE` | more than one (`> 1`) | `COMPANION` |
+| main | `NONE` | one, zero, or query failed | `CONSOLE` |
+
+The roles gate startup, UI, activation and handshake side effects:
+
+- [`TekitApplication`](../app/src/main/kotlin/app/tekit/TekitApplication.kt) loads the journal,
+  resolves the role, constructs the single `ProductRuntime` with that role and starts
+  `StartupCoordinator`; it starts [`DockController`](../app/src/main/kotlin/app/tekit/dock/DockController.kt)
+  only for `CONSOLE`.
+- [`StartupCoordinator`](../app/src/main/kotlin/app/tekit/StartupCoordinator.kt) arms no background
+  track for `PRIMARY` or `UNSUPPORTED`, only the VPN watch for `COMPANION`, and both the VPN watch
+  and activation for `CONSOLE`.
+- [`MainActivity`](../app/src/main/kotlin/app/tekit/MainActivity.kt) sends `CONSOLE` to
+  `DockActivity`, `PRIMARY` to `SettingsActivity`, and finishes without opening a screen for
+  `COMPANION` and `UNSUPPORTED`; [`DockActivity`](../app/src/main/kotlin/app/tekit/DockActivity.kt)
+  finishes unless its role is `CONSOLE`. There is no Companion page or companion session.
+- A non-Console `ProductRuntime` handshake reads `system.hello` and `system.status` and publishes
+  the local connection and status. It sends no `system.policy`, reads no `system.permissions`, runs
+  no `mdm.reconcile`, recovers no display trial, removes no engineering-mode task and never calls
+  `system.restart` for an older daemon. The Console keeps the full handshake described in
+  [Startup and activation](#startup-and-activation).
+- Only the Console starts daemon activation: `ActivationController.activate` and `autoActivate`, the
+  accessibility service's automation and the `BootReceiver` automatic attempt are Console-only. The
+  Primary keeps the Status page's manual command and engineering-mode button; that path copies the
+  direct command and opens the vendor page without the accessibility automation.
+
+The profile journal is device-protected `files/profile-journal.json`, a separate file from
+`app-state.json` with its own version. [`ProfileJournal`](../app/src/main/kotlin/app/tekit/ProfileJournal.kt)
+records the version, phase, `profileUserId`, `managedVersionCode`, `managedVersionName`,
+`parentUserId` and `updatedAt`; the fields are in [contracts.md](contracts.md#profile-journal).
+[`ProfileJournalStore`](../app/src/main/kotlin/app/tekit/ProfileJournalStore.kt) owns load, save and
+update under one lock and writes an fsynced sibling temp file followed by an atomic rename. `load`
+treats a missing, unreadable, malformed, unknown-version or unknown-field record as `NONE` and never
+throws. The App reads the journal once at process start to resolve the role; no onboarding UI or
+App flow writes it.
+
 ## Managed profile
 
 The daemon serves the main user's managed profile through `profile.status`, `profile.ensure`,
@@ -329,28 +402,34 @@ failed handoff, including a replacement that dies or never requests the instance
 daemon serving the main App. When the old instance exits, the main App has no daemon connection; the
 profile daemon's only session is with the profile's App.
 
-The App reaches these methods through [`DaemonClient`](../app/src/main/kotlin/app/tekit/DaemonClient.kt)
-with the `profileStatus`, `profileEnsure`, `profileInstallSelf` and `profileActivate` helpers. The
-ensure, install and activate helpers extend their RPC deadlines to cover the daemon-side waits; the
-methods are RPC calls without a dedicated screen.
+The App has [`DaemonClient`](../app/src/main/kotlin/app/tekit/DaemonClient.kt) helpers
+`profileStatus`, `profileEnsure`, `profileInstallSelf` and `profileActivate`; the ensure, install
+and activate helpers extend their RPC deadlines to cover the daemon-side waits. No App screen or
+onboarding flow calls them, and no flow writes the profile journal. The profile-target App resolves
+its own runtime role and uses the matching handshake.
 
 ## Startup and activation
 
-`TekitApplication.onCreate` loads the state off the main thread, adopts the persisted VPN intent,
-registers the daemon listener, settles an interrupted update and opens log storage after the first
-unlock. The
+`TekitApplication.onCreate` loads the profile journal, resolves the runtime role and constructs
+`ProductRuntime(role)`. The runtime loads the state off the main thread, adopts the persisted VPN
+intent, registers the daemon listener, settles an interrupted update and opens log storage after the
+first unlock. The
 [`BootReceiver`](../app/src/main/kotlin/app/tekit/BootReceiver.kt) starts the process after
-`BOOT_COMPLETED` and re-arms the idempotent startup tracks. `UnlockState` gates both background
-tracks on the first `ACTION_USER_UNLOCKED`; activation also needs the lock screen dismissed.
+`BOOT_COMPLETED` and re-arms the idempotent startup tracks; its direct `autoActivate` call is
+Console-only. `UnlockState` gates both background tracks on the first `ACTION_USER_UNLOCKED`;
+activation also needs the lock screen dismissed.
 
-[`StartupCoordinator`](../app/src/main/kotlin/app/tekit/StartupCoordinator.kt) watches the VPN every
-5 s after unlock and starts it when the user wants it, consent is held and the profile is valid; a
-failed start backs off up to 60 s. Only the Network page's master switch clears the intent; a system
-or another-app revocation is reported and the watch keeps retrying while the ensurer maintains the
-VPN gates.
+[`StartupCoordinator`](../app/src/main/kotlin/app/tekit/StartupCoordinator.kt) arms only the tracks
+its role allows: none for `PRIMARY` or `UNSUPPORTED`, only the VPN watch for `COMPANION`, and the VPN
+watch plus activation for `CONSOLE`. The VPN watch runs every 5 s after unlock and starts the VPN
+when the user wants it, consent is held and the profile is valid; a failed start backs off up to
+60 s. Only the Network page's master switch clears the intent; a system or another-app revocation
+is reported and the watch keeps retrying while the ensurer maintains the VPN gates.
 
-Daemon activation ([`ActivationController`](../app/src/main/kotlin/app/tekit/ActivationController.kt),
-[`EngineerModeActivationService`](../app/src/main/kotlin/app/tekit/EngineerModeActivationService.kt)):
+Only the Console admits a daemon activation run: `ActivationController.activate` and `autoActivate`
+refuse other roles, and [`EngineerModeActivationService`](../app/src/main/kotlin/app/tekit/EngineerModeActivationService.kt)
+neither starts the automation nor responds to `ACTION_USER_PRESENT` under another role. The steps
+below describe the Console path ([`ActivationController`](../app/src/main/kotlin/app/tekit/ActivationController.kt)):
 
 1. A request is admitted only when credential storage is unlocked and the lock screen is dismissed;
    the run drives the screen. A user request on a locked device is refused with a message.
@@ -374,15 +453,18 @@ Daemon activation ([`ActivationController`](../app/src/main/kotlin/app/tekit/Act
    daemon reports that every pid-group cgroup hierarchy was left. Otherwise the task stays, because
    `tasks.remove` would kill a daemon still in the launcher's cgroup.
 
-The manual path is the engineering-mode button on the `Status` page. It copies the same direct
-command to the clipboard and opens the engineering-mode page, where the user runs the command; it
-needs no accessibility service. A missing APK path or an unconstructable command is reported and
-the page stays closed.
+The manual path is the engineering-mode button on the `Status` page. It is available to the Console
+and the Primary (which opens `SettingsActivity` from `MainActivity`) and does not use
+`ActivationController`'s accessibility automation. It copies the same direct command to the
+clipboard and opens the engineering-mode page, where the user runs the command; it needs no
+accessibility service. A missing APK path or an unconstructable command is reported and the page
+stays closed.
 
 The automatic activation has one rule and makes one attempt per period. A period starts with a system
 boot or a package replacement, so a self update and a boot install start a new one. The attempt runs
 when all of these hold:
 
+- the runtime role is `CONSOLE`;
 - `autoActivation` is on, the accessibility service is connected and the lock screen is dismissed;
 - no daemon exists: for 3 s on end, none attaches and a connect to the instance lock is refused. A
   denied connect means that a daemon holds the lock, because SELinux checks the peer only after the
@@ -394,8 +476,8 @@ when all of these hold:
 
 The mark is the boot count and the package's update time in the device-protected `activation`
 preferences. The rule is evaluated after the unlock at process start, on `BOOT_COMPLETED`,
-`ACTION_USER_PRESENT`, the console's resume in `SettingsActivity`, when the accessibility service connects and when the
-daemon dies.
+`ACTION_USER_PRESENT`, the `SettingsActivity` resume, when the accessibility service connects and
+when the daemon dies; the controller ignores it outside the Console.
 
 On a first install, `SettingsActivity.onCreate` reads `Endpoints.EXTRA_INSTALLER_APP_CONFIG` — the
 Base64 payload the bootstrap passed with `am start` — and calls
@@ -511,22 +593,23 @@ pass reads the APK's manifest, signer, md5 and size with `ApkStream`; it accepts
 and requires a version not lower than the installed one and the same signing certificate. It then
 persists `update = INSTALLING`; the second pass reads the same picked files again, without asking
 for volumes, and streams the APK through a pipe with `update.install` (600 s daemon timeout). The
-daemon installs only bytes with the first pass's md5 and size. The daemon
-refuses the update while the App process is persistent and asks for a device restart. For a main-user
-target it writes the target self row first, keeps the whitelist, installs, confirms the version and
-rewrites the row to the installed version; a non-main target only writes the install whitelist and
-installs the package. It schedules a restart from the installed `sourceDir` for the target user; the
-reply leaves before the restart. On a failed main-user install it re-asserts the old row if the old
-App session is still attached.
+daemon installs only bytes with the first pass's md5 and size. `update.install` requires the main
+target; a daemon targeting another user refuses it with `PERMISSION_DENIED`. The daemon refuses the
+update while the App process is persistent and asks for a device restart. It writes the target self
+row first, keeps the whitelist, installs, confirms the version and rewrites the row to the installed
+version. It schedules a restart from the installed `sourceDir` for the target user; the reply leaves
+before the restart. On a failed install it re-asserts the old row if the old App session is still
+attached.
 
 The App settles `INSTALLING` only from the installed version. It stays open for a grace period of
 660 s; then a version below the target becomes `FAILED`, but a later observed success turns
-`FAILED` back to `COMPLETE`. An older daemon detected in the handshake is restarted once; a newer
-daemon is never restarted.
+`FAILED` back to `COMPLETE`. For the Console, an older daemon detected in the handshake is restarted
+once; a newer daemon is never restarted.
 
 ### Teardown
 
-`teardown` runs under the exclusive gate and executes, in order:
+`teardown` requires the main target; a daemon targeting another user returns `PERMISSION_DENIED`
+before the steps. It runs under the exclusive gate and executes, in order:
 
 1. `uninstall_apps`: uninstall `managedApps`; an absent package counts as success.
 2. `mdm_rows`: delete catalogue rows of `managedApps + mdmPackages`.
@@ -583,7 +666,7 @@ main-user installs use user 0 regardless of the daemon target. Writes use the
 provider's camelCase keys, reads/selects use uppercase columns; a row is updated in place and
 inserted only when absent. `insert`'s URI is ignored. Every write is one provider call; a batch is
 not a transaction. `mdm.rowWrite` only upserts; `mdm.rowDelete` refreshes when it removed rows, and
-`mdm.install`, a main-user `update.install`, `mdm.appListApply`, self registration and teardown send
+`mdm.install`, `update.install`, `mdm.appListApply`, self registration and teardown send
 the OEM refresh broadcast and wait 2 s; the provider remains authoritative.
 
 tekit's own row is asserted by
@@ -757,9 +840,10 @@ Destinations:
 
 Routes:
 
-- `Status`: daemon activation (button, auto activation, accessibility service, manual command with a
-  shortcut to engineering mode), the VPN state leading to `Network`, the four permission gates and
-  their repair, session facts, stop;
+- `Status`: daemon activation controls (the accessibility automation and automatic activation are
+  Console-only; other roles are refused), the manual command and its engineering-mode shortcut
+  (also available to the Primary), the VPN state leading to `Network`, the four permission gates
+  and their repair, session facts, stop;
 - `LocalPolicy`: the local-policy switch and the five endpoint switches;
 - `Logs`, `LogSettings`: the log stream beside its events, and the collection switch, the triggers
   with their line windows, the buffer size and clearing;
@@ -787,10 +871,13 @@ with any or no MIME type, and `application/octet-stream` from the system downloa
 whose URIs carry no file name.
 
 The App's package label is `AAA_core`; its Activities carry tekit labels. `MainActivity` is the
-launcher entry (`MAIN`/`LAUNCHER`, label `tekit`): it has no window, opens `DockActivity` and
-finishes. `DockActivity` shows the dock over the current app; the daemon also registers it as
-`Settings.Secure.assistant`, so a long-press Home opens it. `SettingsActivity` is the console; the
-bootstrap starts it with the installer appConfig, and the dock opens it as tekit's own app entry.
+launcher entry (`MAIN`/`LAUNCHER`, label `tekit`): it has no window and routes by runtime role;
+`CONSOLE` opens `DockActivity` with `ASSIST`, `PRIMARY` opens `SettingsActivity`, and `COMPANION` and
+`UNSUPPORTED` finish without opening a screen. `DockActivity` shows the dock over the current app
+only for `CONSOLE` (other roles finish); the daemon also registers it as
+`Settings.Secure.assistant`, so a long-press Home opens it. `SettingsActivity` is the product
+settings shell; the bootstrap starts it with the installer appConfig, the dock opens it as tekit's
+own app entry, and the Primary reaches it through `MainActivity`.
 Neither `DockActivity` nor `MainActivity` becomes a dock card, and the vendor engineering mode
 (`com.sprd.engineermode`) gets no card from a task or from the use history. A second ASSIST while the dock is
 resumed leaves the board as it is; only a window that comes back from covered starts a new opening. The dock reads recents

@@ -67,7 +67,7 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
    `com.android.shell`）合并 `install_whitelist` 和无障碍设置，用 `com.android.shell` package Context
    写 `android:activate_vpn` 的 AppOps，最后 `am start` App。没有 `pm grant`、`appops set`、
    `settings` CLI，也没有 `su`/root。
-2. **激活（App → uid 1000）**：App 用无障碍服务打开工程模式，在 Adb Shell 里提交下面这条单行
+2. **激活（Console App → uid 1000）**：Console 用无障碍服务打开工程模式，在 Adb Shell 里提交下面这条单行
    命令（无引号；`<userId>` 是当前 App 的用户）：
 
    ```text
@@ -81,10 +81,10 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
    交给 uid 1000 的 `tekit-daemon`（appdomain 之间 `call`/`transfer` 放行；之后对 `system_server` 的
    `call` 也放行），由它按 uid 1000 调服务。session 的归属与 uid 判定见
    [03.8](03-install.md#38-谁在装身份与-session-归属)。
-4. **自更新**：更新就是**安装新版本的 `app.tekit` APK**（dex + native 都在里面），由 uid 1000 的
-   `tekit-daemon` 用 App 交来的 `IPackageInstaller` 在 daemon 目标用户里完成（`INSTALL_PACKAGES`、
-   `install_whitelist`、installer 见 [03](03-install.md)）；装完 `system.restart` 用新的 `sourceDir`
-   重启 `app_process`。
+4. **自更新**：更新就是**安装新版本的 `app.tekit` APK**（dex + native 都在里面），由主用户目标的
+   uid 1000 `tekit-daemon` 用 App 交来的 `IPackageInstaller` 在主用户里完成（`INSTALL_PACKAGES`、
+   `install_whitelist`、installer 见 [03](03-install.md)）；非主用户目标的 daemon 拒绝
+   `update.install`。装完 `system.restart` 用新的 `sourceDir` 重启 `app_process`。
 
 不需要动态 dex loader，也不需要从 `shell_data_file` 借道。bootstrap 的 APK 和 appConfig 可以放在
 `/data/local/tmp`，但 bootstrap 的脚本和完成标记必须放在 `/sdcard/tekit`；App 的 daemon 激活只用

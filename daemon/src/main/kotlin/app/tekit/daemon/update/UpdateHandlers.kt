@@ -28,13 +28,14 @@ import app.tekit.protocol.describe
  * `update.install`: replaces `app.tekit` with the APK the App streams through one descriptor and then
  * restarts tekit-daemon from the installed path.
  *
- * The target is the Primary session's user. When that is the main user, the OEM row rules are the
- * same as for any main-installed package: mdmservice removes a package whose `APP_INFO` row no
- * longer matches the installed version, so the row of the *target* APK is written before the
- * install session starts. A profile target has no mdmservice and only writes the install whitelist
- * before the session. If the install fails while the old App is still attached, the old row is
- * re-asserted from the current session metadata; if the App is already gone (the install may have
- * committed), the target row is left in place and the failure is reported.
+ * The method is main-scoped (Phase 3B): a daemon targeting a managed profile refuses it, because
+ * replacing both the main and the Managed App instances is not implemented. The target is the
+ * Primary session's main user, and the OEM row rules are the same as for any main-installed
+ * package: mdmservice removes a package whose `APP_INFO` row no longer matches the installed
+ * version, so the row of the *target* APK is written before the install session starts. If the
+ * install fails while the old App is still attached, the old row is re-asserted from the current
+ * session metadata; if the App is already gone (the install may have committed), the target row is
+ * left in place and the failure is reported.
  *
  * A persistent App process is refused before anything is written: it would survive the install and
  * the system would restart it from the replaced APK. tekit is kept out of the persistent list, so a
@@ -50,6 +51,10 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun install(params: UpdateInstallParams, files: List<ParcelFileDescriptor>): UpdateStatus {
+        runtime.requireMainTarget(
+            Methods.UpdateInstall.name,
+            "updating both the main and the Managed App instances is not implemented",
+        )
         val services = attachedServices()
         val request = UpdateRequest.validate(params, files.size)
         if (runtime.providers.isPersistent(Endpoints.APP_PACKAGE)) {

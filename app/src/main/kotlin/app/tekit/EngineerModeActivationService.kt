@@ -34,6 +34,9 @@ import app.tekit.protocol.describe
  * [EngineerModeAutomator] against the active window every [POLL_MS]. The daemon connects by calling
  * the App's bridge provider, not the other way around, so a daemon attach while the automation runs
  * is the success signal. Ten taps on the overlay and [onInterrupt] are the manual escape paths.
+ *
+ * Phase 3B makes this Console-only: a service that connects or receives a user-present broadcast
+ * under any non-Console role never starts the automation.
  */
 class EngineerModeActivationService : AccessibilityService(), WindowSource {
     private val main = Handler(Looper.getMainLooper())
@@ -89,6 +92,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
             info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
             serviceInfo = info
         }
+        if (runtimeRole() != RuntimeRole.CONSOLE) return
         ActivationController.autoActivate()
     }
 
@@ -113,6 +117,9 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
 
     /** Starts one activation; called from [ActivationController] on the main thread. */
     internal fun startActivation() {
+        if (runtimeRole() != RuntimeRole.CONSOLE) {
+            return
+        }
         if (running || finishing || DaemonRegistry.isConnected()) {
             return
         }
@@ -143,6 +150,8 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
             finishActivation("无法显示激活遮罩")
         }
     }
+
+    private fun runtimeRole(): RuntimeRole = (application as TekitApplication).role
 
     override fun window(): UiNode? = rootInActiveWindow?.let(::AccessibilityNode)
 

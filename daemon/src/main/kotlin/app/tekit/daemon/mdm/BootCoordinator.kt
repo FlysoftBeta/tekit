@@ -19,8 +19,9 @@ import kotlinx.coroutines.launch
  * measured again, and a failed step is recorded in `DaemonRuntime.lastError` and logcat without
  * failing the attach, so the App still gets a working RPC surface.
  *
- * Device policy is not applied here: the App pushes `system.policy` after attaching, and the ensure
- * engine owns that.
+ * The display baseline belongs to the main user's display, so only a daemon whose target is the
+ * main user measures it (Phase 3B main scope). Device policy is not applied here: the App pushes
+ * `system.policy` after attaching, and the ensure engine owns that.
  */
 internal class BootCoordinator(private val runtime: DaemonRuntime) {
     fun onAppAttached(session: AppSession) {
@@ -28,7 +29,9 @@ internal class BootCoordinator(private val runtime: DaemonRuntime) {
             if (session.userId == Endpoints.USER_ID) {
                 registerSelf(session)
             }
-            measureDisplayBaseline()
+            if (runtime.targetUserId == Endpoints.USER_ID) {
+                measureDisplayBaseline()
+            }
         }
     }
 

@@ -8,7 +8,7 @@
 
 tekit 的两个安装进程：`tekit-adb`（uid 2000）在 bootstrap 中用自己创建的 session 安装主用户的
 `app.tekit`；`tekit-daemon`（uid 1000）用 App 通过 bridge 交来的 `IPackageInstaller` 安装主用户的
-纳管应用，并用 daemon 目标用户的 installer 安装自身更新。纳管安装和自更新中，App 把 APK 字节经
+纳管应用，并在主用户目标下安装自身更新。纳管安装和自更新中，App 把 APK 字节经
 可靠管道（`ParcelFileDescriptor.createReliablePipe`）的读端传过来，daemon 不落 APK 文件。
 `profile.installSelf` 也由 daemon 执行：它为 managed profile 用户用 App 交来的 `IPackageInstaller`
 创建 session，APK 直接取自 App session 的 `sourceDir` 只读描述符，不经过管道。安装与更新的完整流程、状态归属见
@@ -17,8 +17,9 @@ tekit 的两个安装进程：`tekit-adb`（uid 2000）在 bootstrap 中用自�
 
 写行和装包是分开的接口：`mdm.rowWrite` / `mdm.rowDelete` 只改目录，`mdm.install` / `mdm.uninstall`
 只动主用户里的包；`mdm.install` 要求目录里已有同包、同 `versionCode` 的行，由调用方先写。
-`update.install` 在主用户目标下写自身 row；在非主用户目标下不写 MDM row，只写白名单并用
-目标用户 installer 安装。主用户安装的前置条件与 `PACKAGE_ADDED` 校验见 3.3。
+`update.install` 是主用户作用域：非主用户目标的 daemon 返回 `PERMISSION_DENIED`；主用户目标下
+写自身 row，保留白名单、安装、确认版本并把 row 改成已装版本。主用户安装的前置条件与
+`PACKAGE_ADDED` 校验见 3.3。
 
 ## 3.1 APK 元数据与签名
 
@@ -130,6 +131,7 @@ const val INSTALL_REPLACE_EXISTING = 0x00000002   // PackageManager 隐藏常量
 const val INSTALL_ALLOW_DOWNGRADE = 0x00000080
 
 // Installer 的构造参数含 userId：主用户 0、daemon 目标用户或 profile.installSelf 的 profile 用户；createSession 使用它
+// update.install 只在主用户目标下执行；非主用户目标由 handler 直接拒绝
 fun installFromFds(
     fds: List<ParcelFileDescriptor>,
     expected: List<ExpectedFile>,           // 每个描述符的 size / md5，顺序与 fds 相同

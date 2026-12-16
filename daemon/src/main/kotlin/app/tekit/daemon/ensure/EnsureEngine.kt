@@ -31,6 +31,9 @@ import kotlinx.coroutines.launch
  * The engine is alive for the daemon instance, not for one App attachment. A pass without an
  * attached session still keeps the settings that do not need the package service, and the ensurers
  * that do need it skip until the App comes back.
+ *
+ * The engine is created and started only when the daemon targets the main user (Phase 3B main
+ * scope). A daemon targeting a managed profile keeps no ensure loop.
  */
 internal class EnsureEngine(private val runtime: DaemonRuntime) {
     private val ensurers: List<Ensurer> = listOf(

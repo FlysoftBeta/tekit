@@ -203,6 +203,9 @@ val canAdd = manager.javaClass.getMethod(
 ).invoke(manager, parentUserId, false) as Boolean
 ```
 
+- App 的运行时角色解析用公开的 `UserManager.getUserProfiles()` 读取当前用户的 profile 列表（包含
+  当前用户）并取列表大小；查询抛错按失败处理。该公开方法不需要反射，daemon 的 profile 管理仍用
+  上面的隐藏方法。
 - 有的构建只有一参 `getProfiles(int)`；它同样返回启用和禁用的 profile。
 - `createProfileForUserEvenWhenDisallowed(name, flags, parentUserId, disallowedPackages)` 返回
   `UserInfo` 或 null（没有失败原因）；`FLAG_MANAGED_PROFILE = 0x20`。它不设 profile owner，也不启动

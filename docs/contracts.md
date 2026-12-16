@@ -312,6 +312,26 @@ A mutating method waits up to 5 s (`EXCLUSIVE_TIMEOUT_MS`) for a running exclusi
 refused with `UNAVAILABLE` while another exclusive holds the instance or the instance is
 starting/stopping. Read-only methods bypass the gate.
 
+### Main-user target scope
+
+A daemon serves the main user's policy, permission, repair, VPN, display and self-update state only
+when its target user is user 0. The handlers for `system.policy`, `system.permissions`,
+`system.repair`, `vpn.restore`, `display.baseline`, `display.try`, `display.confirm`,
+`display.cancel`, `teardown` and `update.install` call
+[`DaemonRuntime.requireMainTarget`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt),
+which refuses a non-main target with `PERMISSION_DENIED`.
+[`MainScopedMethods`](../daemon/src/main/kotlin/app/tekit/daemon/MainScopedMethods.kt) holds the
+method list and the refusal. The target check runs before the operation reads its ensure engine,
+attachment or plan. A non-main daemon has no ensure engine; its ensure handlers still answer
+`PERMISSION_DENIED` because the target check precedes the engine lookup. `BootCoordinator` measures
+the display baseline only for a main-target daemon.
+
+`system.stop`, `system.restart`, `system.reboot`, `system.startActivity`, `profile.*`, `mdm.*`,
+`ifly.login`, tasks and usage are outside the rule and keep their own target semantics.
+`profile.installSelf` remains subject to the profile methods' separate main-target requirement,
+which returns `BAD_REQUEST` on a non-main target. No request-scoped main session or companion
+session carries the main target to a daemon targeting another user; the daemon target alone decides.
+
 The catalogue and the package are separate interfaces: `mdm.rowWrite` and `mdm.rowDelete` change only
 `APP_INFO`, `mdm.apps` reads it with the main user's installed versions, `mdm.install` installs only
 a main-user package whose row already exists with the same version, and `mdm.uninstall` uninstalls
@@ -321,14 +341,13 @@ only the main-user package. A system-app uninstall leaves the row in place; a ma
 package.
 
 The daemon's target user applies to Settings.Secure and the settings-provider `_user` argument,
-package queries and enabled settings, self-update installs, display density, recent tasks, usage
-foreground and `system.startActivity`; `Settings.Global` is device-wide. `mdm.*`, `ifly.login` and
-the MDM catalogue use the main user, and `mdm.install` and `mdm.uninstall` act only on the main user.
-A non-main `update.install` writes the install whitelist and installs through the target-user
-installer without an MDM self row; a main-user update writes and rolls back the self row.
-The profile methods are served only while the daemon targets user 0; another target is
-`BAD_REQUEST`. `profile.installSelf` acts on the managed profile user named by `profileUserId`, not
-on the daemon target; `profile.activate` starts a replacement daemon targeting that user.
+package queries and enabled settings, display density, recent tasks, usage foreground and
+`system.startActivity`; `Settings.Global` is device-wide. `update.install` requires the main target
+and writes and rolls back the self row; `mdm.*`, `ifly.login` and the MDM catalogue use the main
+user, and `mdm.install` and `mdm.uninstall` act only on the main user. The profile methods are
+served only while the daemon targets user 0; another target is `BAD_REQUEST`.
+`profile.installSelf` acts on the managed profile user named by `profileUserId`, not on the daemon
+target; `profile.activate` starts a replacement daemon targeting that user.
 
 `AppListPayload` carries `dataList` and `keepPackages`; the App sends
 `managedApps + mdmScope + installClaims` package names as the keep set. Every catalogue row absent
@@ -605,6 +624,32 @@ Daemon statelessness: the daemon never reads `app-state.json`; its in-memory sta
 behavior are described in
 [architecture.md](architecture.md#app-state-and-daemon-statelessness).
 
+## Profile journal
+
+The runtime role is derived, not stored (see
+[architecture.md](architecture.md#app-runtime-role)). The profile journal is a separate
+device-protected file, `files/profile-journal.json`, with its own version and no part of
+`app-state.json`. [`ProfileJournal`](../app/src/main/kotlin/app/tekit/ProfileJournal.kt) has these
+fields:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `version` | `Int` | Required numeric version; must equal `1` (`ProfileJournal.CURRENT_VERSION`) |
+| `phase` | `ProfileJournalPhase` | Required; one of `NONE`, `PREPARED`, `ACTIVATION_REQUESTED`, `HANDED_OFF` |
+| `profileUserId` | `Int?` | Managed profile user; null when absent |
+| `managedVersionCode` | `Int?` | Version code of the App installed in that profile; null when absent |
+| `managedVersionName` | `String?` | Version name of that App; null when absent |
+| `parentUserId` | `Int?` | Parent user; null when absent |
+| `updatedAt` | `Long` | Default `0`; timestamp used by recovery |
+
+[`ProfileJournalCodec`](../app/src/main/kotlin/app/tekit/ProfileJournal.kt) encodes and decodes
+strict JSON: the version must be present, numeric and current; malformed JSON, unknown fields, a
+missing phase and another version are rejected. [`ProfileJournalStore`](../app/src/main/kotlin/app/tekit/ProfileJournalStore.kt)
+serializes `load`, `save` and `update` under one lock. `load` never throws and treats a missing,
+unreadable, malformed, unknown-version or unknown-field record as `NONE`; `save` and `update` write an
+fsynced sibling temp file followed by an atomic replacement rename. The App reads the journal once at
+process start to resolve the role; no onboarding UI or App flow writes it.
+
 ## Version identity
 
 [`DaemonVersion`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonVersion.kt) reports the version
@@ -618,5 +663,5 @@ compiled into the APK the daemon was started from, not the attached App's versio
 
 A release bumps the two App fields and the two daemon fields together.
 [`DaemonVersionCheck`](../app/src/main/kotlin/app/tekit/DaemonVersionCheck.kt) compares
-`HelloResult.daemonVersionCode` with the App's code: older permits one `system.restart`, newer is
-reported and never restarted, equal runs the handshake steps.
+`HelloResult.daemonVersionCode` with the App's code: for the Console, older permits one
+`system.restart`, newer is reported and never restarted, equal runs the handshake steps.

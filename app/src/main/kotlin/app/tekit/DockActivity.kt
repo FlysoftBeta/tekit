@@ -18,6 +18,7 @@ import app.tekit.ui.TekitTheme
 /**
  * The dock over whatever app is in front. Long-press Home launches it because tekit-daemon
  * registered it as the system assistant, and the launcher entry [MainActivity] opens it too.
+ * Only the Console may show it; every other runtime role finishes without composing the board.
  */
 class DockActivity : ComponentActivity() {
     private val window = DockWindowGate()
@@ -39,6 +40,10 @@ class DockActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if ((application as TekitApplication).role != RuntimeRole.CONSOLE) {
+            finish()
+            return
+        }
         enableEdgeToEdge()
         DockController.beginOpening()
         setContent {

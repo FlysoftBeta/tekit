@@ -27,6 +27,10 @@ import kotlin.concurrent.thread
  * boot or update. It is called whenever one of these conditions may have become true, and a call
  * that finds one missing does nothing.
  *
+ * Phase 3B gates both activation paths by [RuntimeRole]. Only [RuntimeRole.CONSOLE] may drive the
+ * engineering-mode page; every non-Console role returns without starting anything. Companion has
+ * its own minimal page and companion session separate from this controller.
+ *
  * Progress and the result are exposed here so the status screen does not need a second state
  * owner.
  */
@@ -69,6 +73,11 @@ object ActivationController {
      * locked device is refused with a message.
      */
     fun activate(activity: Activity) {
+        val application = activity.application
+        if (application is TekitApplication && application.role != RuntimeRole.CONSOLE) {
+            setMessage(activity.getString(R.string.activation_unavailable_role))
+            return
+        }
         if (!UnlockState.isScreenUnlocked(activity)) {
             setMessage(MSG_LOCKED)
             return
@@ -97,6 +106,7 @@ object ActivationController {
     /** Makes the automatic attempt when every condition of the class comment holds. */
     fun autoActivate() {
         val service = EngineerModeActivationService.current() ?: return
+        if (roleOf(service) != RuntimeRole.CONSOLE) return
         if (!mayAutoActivate(service) || !begin()) return
         thread(isDaemon = true, name = "tekit-auto-activation") {
             try {
@@ -117,14 +127,20 @@ object ActivationController {
      * shortly after.
      */
     fun onUserPresent() {
+        val service = EngineerModeActivationService.current() ?: return
+        if (roleOf(service) != RuntimeRole.CONSOLE) return
         USER_PRESENT_CHECKS_MS.forEach { delayMs -> main.postDelayed(::autoActivate, delayMs) }
     }
 
     /** The conditions that can be read at once; they are checked before and after the probe. */
     private fun mayAutoActivate(service: EngineerModeActivationService): Boolean =
-        !DaemonRegistry.isConnected() &&
+        roleOf(service) == RuntimeRole.CONSOLE &&
+            !DaemonRegistry.isConnected() &&
             UnlockState.isScreenUnlocked(service) &&
             !ActivationAttempts.attempted(service)
+
+    private fun roleOf(service: EngineerModeActivationService): RuntimeRole =
+        (service.application as TekitApplication).role
 
     /** Reads the setting, waiting for the asynchronous state load of a fresh process. */
     private fun autoActivationEnabled(service: EngineerModeActivationService): Boolean {
@@ -160,6 +176,7 @@ object ActivationController {
 
     private fun startAutoActivation() {
         val service = EngineerModeActivationService.current() ?: return
+        if (roleOf(service) != RuntimeRole.CONSOLE) return
         if (!mayAutoActivate(service)) return
         Log.i(TAG, "starting the automatic activation")
         service.startActivation()

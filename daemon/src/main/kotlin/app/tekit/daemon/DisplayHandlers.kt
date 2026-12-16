@@ -17,16 +17,26 @@ import app.tekit.protocol.RpcException
  * [app.tekit.daemon.system.DisplayDensity] owns the override and its timer. This class only enforces
  * the App-facing rules: the App must be attached, the measured baseline is recorded so later calls
  * return it instead of measuring again, and a trial density must be positive.
+ *
+ * The four methods are main-scoped (Phase 3B): the target check runs before the attachment check.
  */
 internal class DisplayHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
-        on(Methods.DisplayBaseline) { params -> baseline(params) }
-        on(Methods.DisplayTry) { params -> trial(params) }
+        on(Methods.DisplayBaseline) { params ->
+            runtime.requireMainTarget(Methods.DisplayBaseline.name)
+            baseline(params)
+        }
+        on(Methods.DisplayTry) { params ->
+            runtime.requireMainTarget(Methods.DisplayTry.name)
+            trial(params)
+        }
         on(Methods.DisplayConfirm) {
+            runtime.requireMainTarget(Methods.DisplayConfirm.name)
             requireAttached()
             runtime.display.confirm()
         }
         on(Methods.DisplayCancel) {
+            runtime.requireMainTarget(Methods.DisplayCancel.name)
             requireAttached()
             runtime.display.cancel()
         }

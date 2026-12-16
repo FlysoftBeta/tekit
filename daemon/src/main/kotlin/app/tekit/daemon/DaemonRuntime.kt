@@ -383,17 +383,35 @@ internal class DaemonRuntime {
         lastError = message
     }
 
+    /**
+     * Refuses [operation] unless this daemon instance targets the main user.
+     *
+     * Phase 3B main scope: the ensure loop, the display baseline and the main-user write methods
+     * are served by the main-targeted instance. The rule belongs to the request's scope, not to
+     * the method names permanently: an explicit main-scoped or companion session can carry the
+     * main scope to a daemon targeting another user.
+     */
+    fun requireMainTarget(operation: String, detail: String? = null) {
+        MainScopedMethods.refusal(operation, targetUserId, detail)?.let { throw it }
+    }
+
     private fun onAppAttached(session: AppSession) {
         val packageStore = Packages(session.packageManager, targetUserId)
         val mainStore = Packages(session.packageManager, Endpoints.USER_ID)
-        val engine = ensureEngine ?: EnsureEngine(this).also { ensureEngine = it }
+        // Phase 3B main scope: the ensure loop reconciles the main user's policy and permissions,
+        // so a daemon targeting a managed profile neither creates nor starts it.
+        val ensure = if (targetUserId == Endpoints.USER_ID) {
+            ensureEngine ?: EnsureEngine(this).also { ensureEngine = it }
+        } else {
+            null
+        }
         packages = packageStore
         installer = Installer(packageStore, session.packageInstaller, targetUserId)
         mainPackages = mainStore
         mainInstaller = Installer(mainStore, session.packageInstaller, Endpoints.USER_ID)
         this.session = session
         firstSession.complete()
-        engine.start(scope)
+        ensure?.start(scope)
         Log.i(
             TAG,
             "App ${session.packageName} ${session.versionName} (${session.versionCode}) " +

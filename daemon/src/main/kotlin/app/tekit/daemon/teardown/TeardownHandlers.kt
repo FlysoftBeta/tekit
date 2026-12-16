@@ -40,6 +40,9 @@ import kotlinx.coroutines.launch
  * scheduling happens before the reply but the uninstall happens about a second later, so the frame
  * leaves the daemon first. A failed run keeps tekit installed, restarts the ensure engine and
  * returns the failures for the App to show and retry.
+ *
+ * The method is main-scoped (Phase 3B): it restores the main user's policy, MDM rows and display
+ * state, so the target check runs before the plan and the attachment check.
  */
 internal class TeardownHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
@@ -47,6 +50,7 @@ internal class TeardownHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun teardown(params: TeardownParams): TeardownResult {
+        runtime.requireMainTarget(Methods.Teardown.name)
         val plan = TeardownPlan.of(params.steps)
         val session = requireAttached()
         // The ensure loop would re-add the settings that the SYSTEM step is about to remove.

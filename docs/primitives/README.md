@@ -16,6 +16,10 @@ primitive 正文使用 tekit 的角色名，对应关系如下：
 | App | `app.tekit`：App 自己的 uid，Compose UI、`app-state.json`、bridge provider、激活、VPN/rewriter |
 | boot host | `boot/installer`、`boot/rewriter`、`tools/release/package.js`，只在构建机运行，不在设备上 |
 
+App 进程的运行时角色（`CONSOLE` / `PRIMARY` / `COMPANION` / `UNSUPPORTED`）由进程用户、profile journal
+和 profile 列表派生；正文的“Console”指 `CONSOLE`。角色的解析与门控规则见
+[architecture](../architecture.md#app-runtime-role)。
+
 正文里的“工程模式页面”/“工程模式进程”是 SPRD 的 `com.sprd.engineermode`（uid 1000 的 vendor 进程，
 `sprd_engineermode_app` 域），不属于 tekit。
 

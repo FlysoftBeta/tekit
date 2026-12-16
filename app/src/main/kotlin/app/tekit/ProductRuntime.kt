@@ -84,6 +84,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  * daemon: `system.hello`, `system.status`, the current policy, then `system.permissions`. The App
  * never calls `system.policy` without a live daemon session.
  *
+ * Phase 3B gates the handshake by [RuntimeRole]. A non-Console handshake only reads `system.hello`
+ * and `system.status` and publishes local status; policy, permissions, MDM reconcile, display
+ * recovery, engineer-mode cleanup and daemon version repair are Console-only.
+ *
  * Managed APK install and uninstall run through [installPackage] and [uninstall]; their progress and
  * result are published as [Snapshot.lastInstallMessage].
  */
@@ -91,6 +95,7 @@ class ProductRuntime(
     private val store: AppStateStore,
     private val appContext: Context,
     private val logBufferFile: File,
+    val role: RuntimeRole,
 ) {
     data class Snapshot(
         val state: AppState,
@@ -1108,6 +1113,9 @@ class ProductRuntime(
      * attach instead of retrying in a loop here.
      */
     private fun recoverDisplayTrial() {
+        // Phase 3B: display recovery is a Console-only side effect. Non-Console roles keep any
+        // recovered record for a later Console session instead of applying it to their daemon.
+        if (role != RuntimeRole.CONSOLE) return
         scope.launch {
             val daemon = DaemonRegistry.daemon() ?: return@launch
             val failure = recoverDisplayTrial(daemon)
@@ -1348,6 +1356,15 @@ class ProductRuntime(
                         "${DaemonVersionCheck.appCode}；版本回退不受支持，daemon 未重启",
                 )
             DaemonVersionRelation.DAEMON_OLDER -> {
+                if (role != RuntimeRole.CONSOLE) {
+                    publishVersionMismatch(
+                        daemon,
+                        reply.status,
+                        "daemon 版本 ${reply.hello.daemonVersionCode} 低于 App 版本 " +
+                            "${DaemonVersionCheck.appCode}；当前角色不执行版本修复",
+                    )
+                    return
+                }
                 if (!allowRestart) {
                     publishVersionMismatch(
                         daemon,
@@ -1482,6 +1499,18 @@ class ProductRuntime(
      * daemon build.
      */
     private suspend fun runHandshakeSteps(daemon: IDaemonService, status: DaemonStatus) {
+        if (role != RuntimeRole.CONSOLE) {
+            publish(currentDaemon = daemon) {
+                it.copy(
+                    daemonConnected = true,
+                    daemonStatus = status,
+                    permissions = null,
+                    statusText = "daemon 已连接（${status.state}，pid ${status.pid}）",
+                    lastError = status.lastError,
+                )
+            }
+            return
+        }
         var permissions: PermissionSnapshot? = null
         var failure: String? = null
         vpnPolicyLock.withLock {
