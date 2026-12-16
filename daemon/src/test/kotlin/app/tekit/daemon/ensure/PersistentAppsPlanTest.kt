@@ -97,6 +97,7 @@ class PersistentAppsPlanTest {
             allowDocumentsUi = false,
             allowBluetooth = false,
             vpnEnabled = false,
+            autoActivation = true,
             alwaysRunApps = listOf("com.example.one", Endpoints.APP_PACKAGE, Endpoints.ENGINEER_MODE_PACKAGE),
         )
 

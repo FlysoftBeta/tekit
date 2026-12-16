@@ -32,13 +32,13 @@ import kotlinx.coroutines.launch
  *
  * The Companion runs the daemon activation track and the forwarder follow watch.
  * [ActivationController.start] arms the daemon death listener, and
- * [ActivationController.autoActivate] checks the daemon, managed-profile target, boot suppression
- * and attempt conditions itself. The forwarder watch reads the primary user's
- * `Settings.Secure.always_on_vpn_app`: while it selects this package and the App holds VPN consent
- * it starts the service unless one is Running/Starting; when it selects another package or none it
- * stops a live service. The service state, including a system-started forwarder, is the only local
- * state the watch reads. The accessibility service triggers the automatic activation again when it
- * connects or the user presents the device.
+ * [ActivationController.autoActivate] checks the main-user auto-activation mirror, the daemon,
+ * managed-profile target, boot suppression and attempt conditions itself. The forwarder watch
+ * reads the primary user's `Settings.Secure.always_on_vpn_app`: while it selects this package and
+ * the App holds VPN consent it starts the service unless one is Running/Starting; when it selects
+ * another package or none it stops a live service. The service state, including a system-started
+ * forwarder, is the only local state the watch reads. The accessibility service triggers the
+ * automatic activation again when it connects or the user presents the device.
  *
  * Unsupported starts no track.
  */

@@ -20,6 +20,7 @@ class EnsurePlanTest {
                 EnsureKind.DOCUMENTS_UI,
                 EnsureKind.VPN_CONSENT,
                 EnsureKind.PERSISTENT_APPS,
+                EnsureKind.AUTO_ACTIVATION,
             ),
             ensureKinds(includeAssistant = true),
         )
@@ -28,6 +29,12 @@ class EnsurePlanTest {
     @Test
     fun theMainEngineOmitsTheAssistant() {
         assertFalse(EnsureKind.ASSISTANT in ensureKinds(includeAssistant = false))
+    }
+
+    @Test
+    fun theAutoActivationMirrorRunsInBothEngines() {
+        assertTrue(EnsureKind.AUTO_ACTIVATION in ensureKinds(includeAssistant = true))
+        assertTrue(EnsureKind.AUTO_ACTIVATION in ensureKinds(includeAssistant = false))
     }
 
     @Test

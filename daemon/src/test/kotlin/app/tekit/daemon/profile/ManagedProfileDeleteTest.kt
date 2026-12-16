@@ -69,6 +69,12 @@ class ManagedProfileDeleteTest {
         val markerWrites = mutableListOf<String?>()
         var markerReadThrows: Exception? = null
         var markerWriteThrows: Exception? = null
+        var autoActivationValue: String? = "1"
+        val autoActivationWrites = mutableListOf<String?>()
+        var autoActivationReadThrows: Exception? = null
+        var autoActivationWriteThrows: Exception? = null
+        var ensureStops = 0
+        var stopHook: () -> Unit = {}
         val scheduled = mutableListOf<() -> Unit>()
         var shutdowns = 0
         var waitCalls = 0
@@ -87,6 +93,19 @@ class ManagedProfileDeleteTest {
                 markerWriteThrows?.let { throw it }
                 markerValue = value
                 markerWrites += value
+            },
+            readAutoActivation = {
+                autoActivationReadThrows?.let { throw it }
+                autoActivationValue
+            },
+            writeAutoActivation = { value ->
+                autoActivationWriteThrows?.let { throw it }
+                autoActivationValue = value
+                autoActivationWrites += value
+            },
+            stopMainEnsure = {
+                ensureStops++
+                stopHook()
             },
             scheduleAfterReply = { task -> scheduled += task },
             shutdown = { shutdowns++ },
@@ -173,12 +192,14 @@ class ManagedProfileDeleteTest {
     @Test
     fun anAlreadyAbsentProfileWithoutAMarkerWritesNothing() {
         val harness = Harness(listOf(mainUser), marker = null)
+        harness.autoActivationValue = null
 
         val result = harness.operation.run()
         harness.runScheduled()
 
         assertTrue(result.failures.isEmpty())
         assertTrue(harness.markerWrites.isEmpty())
+        assertTrue(harness.autoActivationWrites.isEmpty())
         assertEquals(1, harness.shutdowns)
     }
 
@@ -367,5 +388,104 @@ class ManagedProfileDeleteTest {
         assertTrue(harness.scheduled.isEmpty())
         assertEquals(0, harness.devices.deleteCalls)
         assertTrue(harness.errors.isEmpty())
+    }
+
+    @Test
+    fun deletingTheManagedProfileClearsTheMainUserAutoActivationMirror() {
+        val harness = Harness(listOf(mainUser, managed()))
+        harness.stopHook = { assertTrue(harness.autoActivationWrites.isEmpty()) }
+
+        val result = harness.operation.run()
+        assertTrue(harness.autoActivationWrites.isEmpty())
+
+        harness.runScheduled()
+
+        assertTrue(result.failures.isEmpty())
+        assertEquals(listOf<String?>(null), harness.autoActivationWrites)
+        assertEquals(null, harness.autoActivationValue)
+        assertEquals(1, harness.ensureStops)
+        assertEquals(1, harness.shutdowns)
+    }
+
+    @Test
+    fun anAlreadyAbsentProfileClearsTheMainUserAutoActivationMirrorBeforeTheReply() {
+        val harness = Harness(listOf(mainUser), marker = "10")
+        harness.stopHook = { assertTrue(harness.autoActivationWrites.isEmpty()) }
+
+        val result = harness.operation.run()
+
+        assertTrue(result.failures.isEmpty())
+        assertEquals(listOf<String?>(null), harness.autoActivationWrites)
+        assertEquals(null, harness.autoActivationValue)
+        assertEquals(1, harness.ensureStops)
+        assertEquals(1, harness.scheduled.size)
+    }
+
+    @Test
+    fun anAbsentAutoActivationMirrorNeedsNoWrite() {
+        val harness = Harness(listOf(mainUser, managed()))
+        harness.autoActivationValue = null
+
+        harness.operation.run()
+        harness.runScheduled()
+
+        assertTrue(harness.autoActivationWrites.isEmpty())
+        assertEquals(1, harness.shutdowns)
+    }
+
+    @Test
+    fun aFailedDeletionKeepsTheMainUserAutoActivationMirror() {
+        val harness = Harness(listOf(mainUser, managed()), deleteResult = false)
+
+        harness.operation.run()
+        harness.runScheduled()
+
+        assertTrue(harness.autoActivationWrites.isEmpty())
+        assertEquals("1", harness.autoActivationValue)
+        assertEquals(0, harness.ensureStops)
+        assertEquals(0, harness.shutdowns)
+    }
+
+    @Test
+    fun anAutoActivationCleanupFailureForAnAlreadyAbsentProfileIsReturned() {
+        val harness = Harness(listOf(mainUser), marker = "10")
+        harness.autoActivationWriteThrows = RpcException(ErrorCode.PERMISSION_DENIED, "refused")
+
+        val result = harness.operation.run()
+
+        val failure = result.failures.single()
+        assertEquals(ErrorCode.PERMISSION_DENIED, failure.error.code)
+        assertTrue(
+            failure.error.message.contains("clear tekit_auto_activation_enabled: refused"),
+        )
+        harness.runScheduled()
+        assertEquals(1, harness.shutdowns)
+    }
+
+    @Test
+    fun anAutoActivationCleanupFailureAfterDeletionIsRecordedAndTheDaemonStillExits() {
+        val harness = Harness(listOf(mainUser, managed()))
+        harness.autoActivationWriteThrows = IllegalStateException("the settings provider is gone")
+
+        harness.operation.run()
+        harness.runScheduled()
+
+        assertEquals(1, harness.shutdowns)
+        assertEquals(1, harness.errors.size)
+        assertTrue(harness.errors.single().contains("tekit_auto_activation_enabled was not cleared"))
+    }
+
+    @Test
+    fun anAutoActivationReadFailureForAnAlreadyAbsentProfileIsReturned() {
+        val harness = Harness(listOf(mainUser), marker = "10")
+        harness.autoActivationReadThrows = IllegalStateException("the settings provider is gone")
+
+        val result = harness.operation.run()
+
+        val failure = result.failures.single()
+        assertEquals(ErrorCode.INTERNAL, failure.error.code)
+        assertTrue(failure.error.message.contains("clear tekit_auto_activation_enabled"))
+        harness.runScheduled()
+        assertEquals(1, harness.shutdowns)
     }
 }

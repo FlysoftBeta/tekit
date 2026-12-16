@@ -64,6 +64,8 @@ data class DevicePolicy(
     val allowDocumentsUi: Boolean,
     val allowBluetooth: Boolean,
     val vpnEnabled: Boolean,
+    /** The managed App's automatic activation intent, mirrored to the main user by the daemon. */
+    val autoActivation: Boolean,
     val alwaysRunApps: List<String>,
 )
 

@@ -28,6 +28,7 @@ internal enum class EnsureKind {
     DOCUMENTS_UI,
     VPN_CONSENT,
     PERSISTENT_APPS,
+    AUTO_ACTIVATION,
 }
 
 /**
@@ -45,6 +46,7 @@ internal fun ensureKinds(includeAssistant: Boolean): List<EnsureKind> = buildLis
     add(EnsureKind.DOCUMENTS_UI)
     add(EnsureKind.VPN_CONSENT)
     add(EnsureKind.PERSISTENT_APPS)
+    add(EnsureKind.AUTO_ACTIVATION)
 }
 
 /** A running ensure loop that can be stopped. */
@@ -68,7 +70,8 @@ internal fun stopEnsureEngines(vararg engines: EnsureStopper?) {
  * before the Primary has pushed its first policy.
  *
  * The engine reconciles one [PolicyScope]. An engine built with [includeAssistant] includes
- * [AssistantEnsurer]; the main-user engine of a daemon omits it.
+ * [AssistantEnsurer]; the main-user engine of a daemon omits it. [AutoActivationEnsurer] runs in
+ * both engines and writes the main user's auto-activation mirror.
  *
  * The engine only reconciles the desired state. While the policy keeps the VPN off, the three VPN
  * ensurers return immediately; the one-shot cleanup is the separate `vpn.restore` op.
@@ -94,6 +97,7 @@ internal class EnsureEngine(
             EnsureKind.DOCUMENTS_UI -> DocumentsUiEnsurer(policyScope)
             EnsureKind.VPN_CONSENT -> VpnConsentEnsurer(policyScope)
             EnsureKind.PERSISTENT_APPS -> PersistentAppsEnsurer(policyScope.settings)
+            EnsureKind.AUTO_ACTIVATION -> AutoActivationEnsurer(policyScope.settings)
         }
     }
 

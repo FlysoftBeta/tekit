@@ -1,5 +1,6 @@
 package app.tekit.daemon.profile
 
+import app.tekit.daemon.ensure.clearAutoActivationMirror
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ManagedProfileDeleteFailure
@@ -39,15 +40,23 @@ internal interface ManagedProfileDeleteDevices {
  * return before the profile leaves the profile list, so the daemon rechecks the list up to
  * [confirmChecks] times with [waitForDeletion] between checks. Only a profile still present after
  * that bounded window is recorded through [recordError]; a profile that disappears within the
- * window clears its marker and exits the daemon. When the list cannot be read, a successful delete
- * is trusted and a failed one stays unconfirmed. A marker cleanup failure is recorded through
- * [recordError]; the target daemon still exits because its profile is gone.
+ * window clears its marker, clears the main-user auto-activation mirror and exits the daemon. An
+ * already absent target clears the same main-user values before the reply. The main-user ensure
+ * engine is stopped before those values are cleared, so it cannot write the mirror again from the
+ * last policy; it keeps running when the target profile is still present. When the list cannot be
+ * read, a successful delete is trusted and a failed one stays unconfirmed. After the reply, a marker
+ * or mirror cleanup failure is recorded through [recordError]; the target daemon still exits
+ * because its profile is gone. For an already absent target a cleanup failure is returned in the
+ * result.
  */
 internal class ManagedProfileDelete(
     private val targetUserId: Int,
     private val devices: ManagedProfileDeleteDevices,
     private val readMarker: () -> String?,
     private val writeMarker: (String?) -> Unit,
+    private val readAutoActivation: () -> String?,
+    private val writeAutoActivation: (String?) -> Unit,
+    private val stopMainEnsure: () -> Unit,
     private val scheduleAfterReply: (() -> Unit) -> Unit,
     private val shutdown: () -> Unit,
     private val recordError: (String) -> Unit,
@@ -85,6 +94,7 @@ internal class ManagedProfileDelete(
 
     private fun finishAlreadyAbsent(plan: ManagedProfileDeletePlan): ManagedProfileDeleteResult {
         val failures = mutableListOf<ManagedProfileDeleteFailure>()
+        stopMainEnsure()
         if (plan.clearMarker) {
             try {
                 writeMarker(null)
@@ -93,6 +103,13 @@ internal class ManagedProfileDelete(
                     managedProfileDeleteError("clear ${Endpoints.MANAGED_PROFILE_USER_KEY}", failure),
                 )
             }
+        }
+        try {
+            clearAutoActivationMirror(readAutoActivation, writeAutoActivation)
+        } catch (failure: Exception) {
+            failures += ManagedProfileDeleteFailure(
+                managedProfileDeleteError("clear ${Endpoints.AUTO_ACTIVATION_ENABLED_KEY}", failure),
+            )
         }
         scheduleAfterReply { shutdown() }
         log("no managed profile to delete for daemon target $targetUserId")
@@ -150,7 +167,9 @@ internal class ManagedProfileDelete(
         if (reportedFailure != null) {
             log("managed profile $profileUserId is absent; deletion reported: $reportedFailure")
         }
+        stopMainEnsure()
         clearMarkerAfterDeletion(profileUserId)
+        clearAutoActivationAfterDeletion()
         log("deleted managed profile $profileUserId")
         shutdown()
     }
@@ -189,6 +208,19 @@ internal class ManagedProfileDelete(
         } catch (failure: Exception) {
             val message = "managed profile $profileUserId is gone but " +
                 "${Endpoints.MANAGED_PROFILE_USER_KEY} was not cleared: ${failure.describe()}"
+            recordError(message)
+            log(message)
+        }
+    }
+
+    private fun clearAutoActivationAfterDeletion() {
+        try {
+            if (clearAutoActivationMirror(readAutoActivation, writeAutoActivation)) {
+                log("cleared ${Endpoints.AUTO_ACTIVATION_ENABLED_KEY}")
+            }
+        } catch (failure: Exception) {
+            val message = "managed profile is gone but " +
+                "${Endpoints.AUTO_ACTIVATION_ENABLED_KEY} was not cleared: ${failure.describe()}"
             recordError(message)
             log(message)
         }

@@ -13,7 +13,7 @@ class ModelsTest {
         val result = runCatching {
             decodeDevicePolicy(
                 """{"usbDebugging":false,"allowDocumentsUi":false,"allowBluetooth":false,""" +
-                    """"vpnEnabled":true,"alwaysRunApps":[],"extra":true}""",
+                    """"vpnEnabled":true,"autoActivation":true,"alwaysRunApps":[],"extra":true}""",
             )
         }
 
@@ -24,11 +24,12 @@ class ModelsTest {
     fun devicePolicyCarriesVpnEnabled() {
         val policy = decodeDevicePolicy(
             """{"usbDebugging":true,"allowDocumentsUi":false,"allowBluetooth":true,""" +
-                """"vpnEnabled":false,"alwaysRunApps":["com.example.app"]}""",
+                """"vpnEnabled":false,"autoActivation":false,"alwaysRunApps":["com.example.app"]}""",
         )
 
         assertTrue(policy.usbDebugging)
         assertFalse(policy.vpnEnabled)
+        assertFalse(policy.autoActivation)
         assertEquals(listOf("com.example.app"), policy.alwaysRunApps)
     }
 
@@ -37,11 +38,43 @@ class ModelsTest {
         val result = runCatching {
             decodeDevicePolicy(
                 """{"usbDebugging":false,"allowDocumentsUi":false,"allowBluetooth":false,""" +
-                    """"alwaysRunApps":[]}""",
+                    """"autoActivation":true,"alwaysRunApps":[]}""",
             )
         }
 
         assertTrue("a missing vpnEnabled was accepted", result.exceptionOrNull() is SerializationException)
+    }
+
+    @Test
+    fun devicePolicyRequiresAutoActivation() {
+        val result = runCatching {
+            decodeDevicePolicy(
+                """{"usbDebugging":false,"allowDocumentsUi":false,"allowBluetooth":false,""" +
+                    """"vpnEnabled":true,"alwaysRunApps":[]}""",
+            )
+        }
+
+        assertTrue(
+            "a missing autoActivation was accepted",
+            result.exceptionOrNull() is SerializationException,
+        )
+    }
+
+    @Test
+    fun devicePolicyRoundTripsAutoActivation() {
+        val policy = DevicePolicy(
+            usbDebugging = false,
+            allowDocumentsUi = true,
+            allowBluetooth = false,
+            vpnEnabled = true,
+            autoActivation = false,
+            alwaysRunApps = listOf("com.example.app"),
+        )
+
+        val text = WireJson.json.encodeToString(DevicePolicy.serializer(), policy)
+
+        assertTrue(text, text.contains(""""autoActivation":false"""))
+        assertEquals(policy, decodeDevicePolicy(text))
     }
 
     @Test

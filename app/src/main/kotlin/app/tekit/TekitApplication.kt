@@ -13,15 +13,16 @@ import java.io.File
 /**
  * Process-level entry of the App.
  *
- * Only the main process owns product state. Child processes (for example a future WebView process)
- * get an Application instance too; loading or writing `app-state.json` there would race the owner,
- * so [runtime] stays uninitialized outside `app.tekit`.
+ * The app.tekit process constructs the runtime and resolves its role. Child processes (for example
+ * a future WebView process) get an Application instance too; loading or writing `app-state.json`
+ * there would race the owner, so [runtime] stays uninitialized outside `app.tekit`.
  *
- * State lives in device-protected storage because the daemon must be usable before the first
- * unlock. The log buffer lives in shared storage and is opened after unlock. The resolved role
- * selects the VPN process mode and the startup tracks armed through [StartupCoordinator]: the
- * Primary runs its own core VPN, the Companion follows the primary user's always-on VPN with the
- * forwarder, and Unsupported arms none.
+ * The Primary's product state lives in device-protected storage because the daemon must be usable
+ * before the first unlock; the Companion publishes a runtime default state without reading or
+ * writing that file. The log buffer lives in shared storage and is opened after unlock by the
+ * Primary. The resolved role selects the VPN process mode and the startup tracks armed through
+ * [StartupCoordinator]: the Primary runs its own core VPN, the Companion follows the primary
+ * user's always-on VPN with the forwarder, and Unsupported arms none.
  *
  * The role is resolved from the process user and the public profile list before any product
  * runtime exists. The VPN process mode and the daemon-backed TUN and connection-owner bridges are

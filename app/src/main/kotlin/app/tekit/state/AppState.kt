@@ -6,8 +6,8 @@ import app.tekit.protocol.UpdatePhase
 import kotlinx.serialization.Serializable
 
 /**
- * The runtime state owned by the App. It is the only persisted product state; the daemon keeps a
- * derived copy and never reads this file.
+ * The Primary's product state. It is the only persisted product state; the daemon keeps a derived
+ * copy and never reads this file. The Companion holds the same type as an in-memory default.
  */
 @Serializable
 data class AppState(
@@ -40,9 +40,10 @@ data class AppConfig(
     val logCollect: LogCollectConfig = LogCollectConfig(),
 ) {
     /**
-     * The policy the daemon enforces. Telemetry, local policy, auto-activation, process lookup and
-     * log collection are App-side concerns and are deliberately absent from [DevicePolicy];
-     * [vpnEnabled] is the persisted switch owned by [AppState.vpnWanted].
+     * The policy the daemon enforces. Telemetry, local policy, process lookup and log collection
+     * are App-side concerns absent from [DevicePolicy]; [autoActivation] is the App intent the
+     * daemon mirrors to the main user, and [vpnEnabled] is the persisted switch owned by
+     * [AppState.vpnWanted].
      */
     fun toDevicePolicy(vpnEnabled: Boolean): DevicePolicy =
         DevicePolicy(
@@ -50,6 +51,7 @@ data class AppConfig(
             allowDocumentsUi = allowDocumentsUi,
             allowBluetooth = allowBluetooth,
             vpnEnabled = vpnEnabled,
+            autoActivation = autoActivation,
             alwaysRunApps = alwaysRunApps,
         )
 }

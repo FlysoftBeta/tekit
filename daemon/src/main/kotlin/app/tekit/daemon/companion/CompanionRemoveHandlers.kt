@@ -8,6 +8,7 @@ import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonTarget
 import app.tekit.daemon.MainScope
 import app.tekit.daemon.ensure.EnsureTargets
+import app.tekit.daemon.ensure.clearAutoActivationMirror
 import app.tekit.daemon.mdm.SelfRegistration
 import app.tekit.daemon.system.Installer
 import app.tekit.daemon.system.ListCodec
@@ -37,9 +38,9 @@ private typealias MainCompanionRemoveScope = MainScope
  *
  * The call holds the dispatcher's exclusive gate. The handler stops the main-user ensure engine so
  * it cannot write the restored settings back, restores the main-user settings and tekit's
- * helper-policy rows, and removes app.tekit's own MDM row and install-whitelist entry. The
- * main-user App is removed after the reply, so the frame leaves the daemon first; the call is
- * idempotent when the App is already absent.
+ * helper-policy rows including the main-user auto-activation mirror, and removes app.tekit's own
+ * MDM row and install-whitelist entry. The main-user App is removed after the reply, so the frame
+ * leaves the daemon first; the call is idempotent when the App is already absent.
  *
  * A failed run before the reply does not remove the main App: it re-asserts tekit's main-user
  * registration when the main App session is attached, restarts the main-user ensure engine, and
@@ -99,6 +100,7 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
         restoreVpn(scope, report)
         removeVpnIcon(scope, report)
         clearAssistant(scope, report)
+        clearAutoActivation(scope, report)
         restoreDocumentsUi(scope, report)
         removePersistentApps(scope, report)
         attempt(report, "revert the main-user display density trial") {
@@ -175,6 +177,20 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
     private fun isTekitAssistant(value: String?): Boolean {
         val component = value?.let(ComponentName::unflattenFromString) ?: return false
         return component == ASSISTANT_TARGET
+    }
+
+    private fun clearAutoActivation(
+        scope: MainCompanionRemoveScope,
+        report: CompanionRemoveReport,
+    ) {
+        attempt(report, "clear the main-user auto activation setting") {
+            clearAutoActivationMirror(
+                read = { scope.settings.global(Endpoints.AUTO_ACTIVATION_ENABLED_KEY) },
+                write = { value ->
+                    scope.settings.putGlobal(Endpoints.AUTO_ACTIVATION_ENABLED_KEY, value)
+                },
+            )
+        }
     }
 
     private fun restoreDocumentsUi(

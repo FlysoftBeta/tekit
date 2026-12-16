@@ -13,6 +13,7 @@ class AppStateTest {
                 allowDocumentsUi = false,
                 allowBluetooth = false,
                 vpnEnabled = true,
+                autoActivation = true,
                 alwaysRunApps = emptyList(),
             )
 
@@ -20,7 +21,7 @@ class AppStateTest {
     }
 
     @Test
-    fun toDevicePolicyMapsOnlyTheEnforcedFields() {
+    fun toDevicePolicyMapsTheDaemonFields() {
         val config =
             AppConfig(
                 blockTelemetry = false,
@@ -55,9 +56,22 @@ class AppStateTest {
                 allowDocumentsUi = true,
                 allowBluetooth = true,
                 vpnEnabled = false,
+                autoActivation = false,
                 alwaysRunApps = listOf("com.example.one", "com.example.two"),
             )
 
         assertEquals(expected, config.toDevicePolicy(vpnEnabled = false))
+    }
+
+    @Test
+    fun autoActivationFollowsTheConfig() {
+        assertEquals(
+            true,
+            AppConfig(autoActivation = true).toDevicePolicy(vpnEnabled = false).autoActivation,
+        )
+        assertEquals(
+            false,
+            AppConfig(autoActivation = false).toDevicePolicy(vpnEnabled = false).autoActivation,
+        )
     }
 }

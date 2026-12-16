@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.concurrent.thread
@@ -20,13 +21,13 @@ import kotlin.concurrent.thread
  * the accessibility service drive the engineering-mode page; it opens the accessibility settings
  * when the service is missing.
  *
- * The automatic path ([autoActivate]) starts the engineering-mode page when the setting is on, the
- * managed-profile marker names a target user, the current boot is not suppressed by a deliberate
- * daemon stop, the accessibility service is connected, the lock screen is dismissed, no daemon
- * exists and [ActivationAttempts] has no mark. The daemon is started for the marked user, never for
- * the main user. Every activation and a deliberate stop set the mark, so a failed or stopped daemon
- * is not started again before the next boot or update. A call that finds one condition missing does
- * nothing.
+ * The automatic path ([autoActivate]) starts the engineering-mode page when the main-user
+ * auto-activation mirror in `Settings.Global` is on, the managed-profile marker names a target
+ * user, the current boot is not suppressed by a deliberate daemon stop, the accessibility service
+ * is connected, the lock screen is dismissed, no daemon exists and [ActivationAttempts] has no
+ * mark. The daemon is started for the marked user, never for the main user. Every activation and a
+ * deliberate stop set the mark, so a failed or stopped daemon is not started again before the next
+ * boot or update. A call that finds one condition missing does nothing.
  *
  * Both activation paths are gated by [RuntimeRole]. Only [RuntimeRole.COMPANION] may drive the
  * engineering-mode page; every other role returns without starting anything.
@@ -143,18 +144,18 @@ object ActivationController {
     private fun roleOf(service: EngineerModeActivationService): RuntimeRole =
         (service.application as TekitApplication).role
 
-    /** Reads the setting, waiting for the asynchronous state load of a fresh process. */
+    /** Reads the main-user auto-activation mirror written by the daemon's main-scope ensure. */
     private fun autoActivationEnabled(service: EngineerModeActivationService): Boolean {
-        val runtime = (service.application as TekitApplication).runtime
-        val deadline = SystemClock.elapsedRealtime() + CONFIG_TIMEOUT_MS
-        while (!runtime.configLoaded) {
-            if (SystemClock.elapsedRealtime() >= deadline) {
-                Log.w(TAG, "the App config did not load; not activating")
-                return false
-            }
-            Thread.sleep(ATTACH_POLL_MS)
+        val value = try {
+            Settings.Global.getString(
+                service.contentResolver,
+                Endpoints.AUTO_ACTIVATION_ENABLED_KEY,
+            )
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "could not read the auto activation setting: ${failure.describe()}", failure)
+            null
         }
-        return runtime.state.config.autoActivation
+        return autoActivationFromMirror(value)
     }
 
     /**
@@ -285,9 +286,19 @@ object ActivationController {
     private const val ATTACHING_TIMEOUT_MS = 60_000L
     private const val ATTACH_POLL_MS = 100L
     private const val ABSENT_CONFIRM_MS = 3_000L
-    private const val CONFIG_TIMEOUT_MS = 10_000L
     private val USER_PRESENT_CHECKS_MS = longArrayOf(0L, 500L, 2_000L)
     private const val MSG_DAEMON_CONNECTED = "daemon 已连接"
     private const val MSG_NO_ACCESSIBILITY = "请先启用 tekit 无障碍服务"
     private const val MSG_LOCKED = "解锁后才能激活"
 }
+
+/**
+ * Whether the main-user auto-activation mirror enables automatic activation. The daemon writes
+ * `1` or `0`; a missing or unrecognised value uses the AppConfig default of enabled.
+ */
+internal fun autoActivationFromMirror(value: String?): Boolean =
+    when (value) {
+        "0" -> false
+        "1" -> true
+        else -> true
+    }

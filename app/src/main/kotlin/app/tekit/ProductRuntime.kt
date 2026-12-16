@@ -74,15 +74,34 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
+ * The product-state work of one [RuntimeRole].
+ *
+ * The Companion publishes a runtime default state and registers the daemon listener so the
+ * session bridges and activation tracks see attaches; it reads and writes no product file and
+ * schedules no log or update track. Primary and Unsupported keep the product state file and its
+ * tracks.
+ */
+internal object ProductRuntimeMode {
+    fun ownsProductState(role: RuntimeRole): Boolean = role != RuntimeRole.COMPANION
+
+    fun registersDaemonListener(role: RuntimeRole): Boolean =
+        when (role) {
+            RuntimeRole.PRIMARY, RuntimeRole.COMPANION, RuntimeRole.UNSUPPORTED -> true
+        }
+}
+
+/**
  * The App-side owner of product state and of the daemon session.
  *
- * Only the main process constructs it. It loads `app-state.json` once, publishes an immutable
- * [Snapshot] after every change, and drives the session handshake whenever [DaemonRegistry] gains a
- * daemon: the handshake reads `system.hello` and `system.status`; a [RuntimeRole.PRIMARY] session
- * also pushes the current DevicePolicy with `system.policy` and reads the permission snapshot with
- * `system.permissions` before publishing the session state, while a [RuntimeRole.COMPANION] session
- * publishes only its connection state. Policy, permission, MDM, display and engineer-mode operations
- * outside that handshake happen only through explicit UI actions on a live daemon session.
+ * The app.tekit process constructs it. A [RuntimeRole.PRIMARY] loads `app-state.json` once,
+ * publishes an immutable [Snapshot] after every change, and drives the session handshake whenever
+ * [DaemonRegistry] gains a daemon: the handshake reads `system.hello` and `system.status`; a
+ * Primary session also pushes the current DevicePolicy with `system.policy` and reads the
+ * permission snapshot with `system.permissions` before publishing the session state, while a
+ * [RuntimeRole.COMPANION] session publishes only its connection state. A Companion publishes a
+ * runtime default [AppState] and registers the daemon listener without reading or writing a
+ * product file. Policy, permission, MDM, display and engineer-mode operations outside that
+ * handshake happen only through explicit UI actions on a live daemon session.
  *
  * Managed APK install and uninstall run through [installPackage] and [uninstall]; their progress and
  * result are published as [Snapshot.lastInstallMessage].
@@ -145,14 +164,18 @@ class ProductRuntime(
     private var updateSettleJob: Job? = null
     private var started = false
 
+    /** Whether this role owns `app-state.json` and its background product tracks. */
+    private val ownsProductState = ProductRuntimeMode.ownsProductState(role)
+
     /**
-     * Whether `app-state.json` existed when [start] captured it. The installer's appConfig applies
-     * only to a fresh install; an existing record is the user's state.
+     * Whether the Primary found `app-state.json` when [start] began. The installer's appConfig
+     * applies only to a fresh Primary install; an existing record is the user's state. The
+     * Companion has no product file and keeps this false.
      */
     @Volatile
     private var stateExistedAtStart = false
 
-    /** Completed once [start] published the loaded state; [applyInstallerConfig] waits for it. */
+    /** Completed once [start] published the initial state; [applyInstallerConfig] waits for it. */
     private val initialStateLoaded = CompletableDeferred<Unit>()
 
     /** Arbitrates the once-per-process application of the installer appConfig. */
@@ -179,7 +202,7 @@ class ProductRuntime(
     /** Guards every read-modify-write of [snapshot] and the publication that follows it. */
     private val publishLock = Any()
 
-    /** Serializes the store write and its publication, so a snapshot never lags the state file. */
+    /** Serializes state changes and their publication. */
     private val stateLock = Any()
 
     private val logsLock = Any()
@@ -221,7 +244,7 @@ class ProductRuntime(
     /** The capture state; the log screen collects this. */
     val logs: StateFlow<LogsState> = mutableLogs.asStateFlow()
 
-    /** True after [start] loaded the persisted state and published the VPN config. */
+    /** True after [start] published the initial state and the VPN config. */
     val configLoaded: Boolean get() = stateLoaded
 
     val state: AppState get() = snapshot.state
@@ -243,16 +266,20 @@ class ProductRuntime(
     val kernelReload: StateFlow<KernelReloadState> get() = VpnController.kernelReload
 
     /**
-     * Loads the persisted state off the main thread and arms the daemon and log tracks.
+     * Publishes the initial state and arms the daemon and log tracks.
      *
-     * The Application calls this from `onCreate`; the state file and the log storage
-     * are read on [Dispatchers.IO], and [configLoaded] turns true only after the loaded
-     * snapshot is published. The daemon listener is registered afterwards, so a handshake always
-     * sees the real state instead of the defaults.
+     * The Application calls this from `onCreate`. The Primary loads the persisted state and the log
+     * storage off the main thread and registers the daemon listener after the load; the Companion
+     * publishes the runtime default state and registers the listener directly. [configLoaded] turns
+     * true only after the initial snapshot is published.
      */
     fun start() {
         if (started) return
         started = true
+        if (!ownsProductState) {
+            startCompanion()
+            return
+        }
         // Captured before the first load or write: a missing record is a fresh install, whatever
         // the loaded defaults look like.
         stateExistedAtStart = store.exists()
@@ -292,13 +319,38 @@ class ProductRuntime(
     }
 
     /**
+     * Publishes the Companion's runtime default state and registers the daemon listener. No product
+     * file, log storage or update recovery is touched.
+     */
+    private fun startCompanion() {
+        synchronized(publishLock) {
+            snapshot = Snapshot(
+                state = AppState(),
+                daemonConnected = false,
+                daemonStatus = null,
+                permissions = null,
+                statusText = STATUS_DISCONNECTED,
+                lastError = null,
+            )
+            mutableSnapshot.value = snapshot
+            publishVpnConfig(snapshot.state)
+        }
+        stateLoaded = true
+        initialStateLoaded.complete(Unit)
+        if (ProductRuntimeMode.registersDaemonListener(role)) {
+            DaemonRegistry.addListener(daemonListener)
+        }
+    }
+
+    /**
      * Applies the installer's opaque appConfig to a fresh install.
      *
-     * [SettingsActivity] calls this before the first frame. The payload is decoded strictly and written
-     * only when this process found no `app-state.json` at start, so it never overwrites existing
-     * user state; within the process it is applied at most once. A malformed payload is logged and
-     * ignored, so the installer itself never fails. Blocking I/O: it waits for the initial state
-     * load and writes the state file.
+     * [SettingsActivity] calls this before the first frame. The payload is decoded strictly and
+     * applied at most once per process; the Primary applies it only when it found no
+     * `app-state.json` at start, so it never overwrites existing user state. A malformed payload is
+     * logged and ignored, so the installer itself never fails. The Primary writes the resulting
+     * state to `app-state.json`; the Companion updates only its runtime state. Blocking I/O: it
+     * waits for the initial state publication.
      */
     fun applyInstallerConfig(encoded: String) {
         if (encoded.isEmpty()) return
@@ -338,7 +390,11 @@ class ProductRuntime(
         listeners.remove(listener)
     }
 
-    /** Persists a change, publishes it and pushes the derived policy to a live daemon. Blocking I/O. */
+    /**
+     * Applies a state change, publishes it and pushes the derived policy to a live daemon. The
+     * Primary writes the product file; the Companion keeps the change in its runtime state. Blocking
+     * I/O on the Primary.
+     */
     fun updateState(block: (AppState) -> AppState) {
         val next = try {
             persistState(block)
@@ -350,33 +406,36 @@ class ProductRuntime(
     }
 
     /**
-     * Persists a state change and publishes it, throwing when the store write fails.
+     * Applies a state change and publishes it, throwing when the Primary's store write fails.
      *
      * A caller that must not continue without the record (a self update) uses this instead of
-     * [updateState], which only reports the failure. Blocking I/O.
+     * [updateState], which only reports the failure. The Companion applies the change to its
+     * runtime state without a file. Blocking I/O on the Primary.
      */
     internal fun persistState(block: (AppState) -> AppState): AppState =
         synchronized(stateLock) {
-            val next = store.update(block)
+            val next = if (ownsProductState) {
+                store.update(block)
+            } else {
+                block(snapshot.state)
+            }
             publish { it.copy(state = next) }
             next
         }
 
     /**
-     * Persists a config change, publishes it and, when a daemon is attached, pushes the derived
-     * [DevicePolicy] with `system.policy`.
+     * Applies a config change, publishes it and, when the Primary has an attached daemon, pushes
+     * the derived [DevicePolicy] with `system.policy`.
      *
-     * The config is persisted whether or not a daemon is connected; the next handshake pushes it.
-     * A daemon that does not know `system.policy` reports [NEEDS_DAEMON] instead of failing the
-     * change. The store write is blocking I/O, so callers run this off the main thread.
+     * The Primary persists the config whether or not a daemon is connected; the next handshake
+     * pushes it. The Companion applies the change to its runtime state without a file and pushes
+     * nothing. A daemon that does not know `system.policy` reports [NEEDS_DAEMON] instead of
+     * failing the change. The write is blocking I/O on the Primary, so callers run this off the
+     * main thread.
      */
     suspend fun updateConfig(block: (AppConfig) -> AppConfig): AppState {
         val next = try {
-            synchronized(stateLock) {
-                val updated = store.update { state -> state.copy(config = block(state.config)) }
-                publish { it.copy(state = updated) }
-                updated
-            }
+            persistState { state -> state.copy(config = block(state.config)) }
         } catch (failure: RuntimeException) {
             val message = "保存配置失败：${failure.describe()}"
             reportError(message)
@@ -1145,7 +1204,9 @@ class ProductRuntime(
                 statusText = STATUS_CONNECTING,
             )
         }
-        scope.launch { recoverUpdate() }
+        if (ownsProductState) {
+            scope.launch { recoverUpdate() }
+        }
         handshakeJob = scope.launch { handshake(daemon) }
     }
 
