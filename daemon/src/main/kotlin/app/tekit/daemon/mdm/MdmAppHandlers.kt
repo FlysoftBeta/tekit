@@ -28,7 +28,7 @@ internal class MdmAppHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun apps(): MdmApps {
-        val packages = runtime.mainPackages
+        val packages = runtime.mainScope.packages
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the package service is not available")
         return MdmAppCatalog.apps(runtime.mdmCatalog.queryAll()) { packageName ->
             installedVersion(packages, packageName)

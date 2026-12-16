@@ -6,10 +6,7 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import app.tekit.daemon.companion.CompanionRemoveHandlers
-import app.tekit.daemon.ensure.EnsureEngine
 import app.tekit.daemon.ensure.EnsureHandlers
-import app.tekit.daemon.ensure.PolicyScope
-import app.tekit.daemon.ensure.mainScopeAppUid
 import app.tekit.daemon.ensure.stopEnsureEngines
 import app.tekit.daemon.install.InstallHandlers
 import app.tekit.daemon.install.UninstallHandlers
@@ -20,7 +17,6 @@ import app.tekit.daemon.mdm.MdmAppHandlers
 import app.tekit.daemon.mdm.MdmCatalog
 import app.tekit.daemon.mdm.MdmHandlers
 import app.tekit.daemon.profile.ManagedProfileDeleteHandlers
-import app.tekit.daemon.profile.ProfileHandlers
 import app.tekit.daemon.system.AppOps
 import app.tekit.daemon.system.DisplayDensity
 import app.tekit.daemon.system.IflyLogin
@@ -56,24 +52,25 @@ internal enum class StartMode {
  * Everything the daemon instance owns: the instance lock, the system Context, the provider and
  * package services, the lifecycle, the RPC surface and the App bridge.
  *
- * The runtime publishes at most one [session] for [targetUserId]. [onAppAttached] replaces it and
- * builds the package wrappers for that user and for the main-user OEM calls; [onAppDetached]
- * withdraws it, so [DaemonServer] refuses calls from a dead App process. [lastError] is the most
- * recent unexpected handler failure and is reported by `system.status`.
+ * The runtime publishes at most one [session] for the managed target user [targetUserId] and one
+ * main-user [companionSession]. [onAppAttached] replaces the target session and builds the target
+ * package wrappers plus the [mainScope] resources; [onAppDetached] withdraws it, so [DaemonServer]
+ * refuses calls from a dead App process. [lastError] is the most recent unexpected handler failure
+ * and is reported by `system.status`.
  */
 internal class DaemonRuntime {
     @Volatile
     var session: AppSession? = null
         private set
 
-    /** The main-user companion App; present only while the daemon targets another user. */
+    /** The main-user companion App session. */
     @Volatile
     var companionSession: AppSession? = null
         private set
 
-    /** The user the Primary App runs as. Set before the instance lock is claimed. */
+    /** The managed user the Primary App runs as. Set before the instance lock is claimed. */
     @Volatile
-    var targetUserId: Int = Endpoints.USER_ID
+    var targetUserId: Int = -1
         private set
 
     @Volatile
@@ -84,43 +81,13 @@ internal class DaemonRuntime {
     var installer: Installer? = null
         private set
 
-    /** Package services for main-user-only OEM calls such as the MDM catalogue and its installs. */
-    @Volatile
-    var mainPackages: Packages? = null
-        private set
-
-    @Volatile
-    var mainInstaller: Installer? = null
-        private set
-
-    /** The target user's ensure engine; created on the first App attach and stopped on exit. */
-    @Volatile
-    var ensureEngine: EnsureEngine? = null
-        private set
-
-    /**
-     * The main user's ensure engine; created on the first primary App attach of an instance
-     * targeting another user and stopped on exit.
-     */
-    @Volatile
-    var mainEnsureEngine: EnsureEngine? = null
-        private set
-
     @Volatile
     var cgroupDetached: Boolean = false
         private set
 
-    /** True once the startup path has asserted tekit's own MDM row for the attached App build. */
+    /** True once the daemon has asserted tekit's own main-user MDM row for the attached Companion build. */
     @Volatile
     var selfRegistered: Boolean = false
-        private set
-
-    /**
-     * The main-user display density measured once, at startup or on the first measurement request;
-     * null until it is measured.
-     */
-    @Volatile
-    var displayBaseline: Int? = null
         private set
 
     @Volatile
@@ -142,7 +109,8 @@ internal class DaemonRuntime {
     lateinit var settings: SettingsStore
         private set
 
-    lateinit var mainSettings: SettingsStore
+    /** The fixed main-user scope every main-scope operation uses. */
+    lateinit var mainScope: MainScope
         private set
 
     lateinit var mdmCatalog: MdmCatalog
@@ -152,14 +120,6 @@ internal class DaemonRuntime {
         private set
 
     lateinit var appOps: AppOps
-        private set
-
-    /** The display density owner for the target user. */
-    lateinit var display: DisplayDensity
-        private set
-
-    /** The display density owner for the main user, driven when the target is another user. */
-    lateinit var mainDisplay: DisplayDensity
         private set
 
     lateinit var tasks: SystemTasks
@@ -183,8 +143,8 @@ internal class DaemonRuntime {
     lateinit var bridge: AppBridge
         private set
 
-    /** The bridge for the main-user companion; absent when this daemon targets the main user. */
-    private var companionBridge: AppBridge? = null
+    /** The bridge for the main-user companion. */
+    private lateinit var companionBridge: AppBridge
 
     lateinit var scope: CoroutineScope
         private set
@@ -207,7 +167,8 @@ internal class DaemonRuntime {
      * the caller exits 0 in that case. A lock that can be neither bound nor taken over is thrown to
      * the caller, which exits 1.
      */
-    fun start(mode: StartMode, targetUserId: Int = Endpoints.USER_ID): Boolean {
+    fun start(mode: StartMode, targetUserId: Int): Boolean {
+        DaemonTarget.requireValid(targetUserId)
         this.targetUserId = targetUserId
         val claim = claimInstance(mode)
         if (claim == InstanceClaim.Leave) {
@@ -221,12 +182,19 @@ internal class DaemonRuntime {
         system = SystemContext.create()
         providers = ProviderClient()
         settings = SettingsStore(providers, targetUserId)
-        mainSettings = SettingsStore(providers, Endpoints.USER_ID)
         mdmCatalog = MdmCatalog(providers)
         helperPolicy = HelperPolicyStore(providers)
         appOps = AppOps(system)
-        display = DisplayDensity({ session?.windowManager }, targetUserId)
-        mainDisplay = DisplayDensity({ session?.windowManager }, Endpoints.USER_ID)
+        mainScope = MainScope(
+            settings = SettingsStore(providers, Endpoints.USER_ID),
+            display = DisplayDensity(
+                { (companionSession ?: session)?.windowManager },
+                Endpoints.USER_ID,
+            ),
+            appOps = appOps,
+            helperPolicy = helperPolicy,
+            companionAppUid = { companionSession?.appUid },
+        )
         tasks = SystemTasks(this)
         iflyLogin = IflyLogin(providers)
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -270,7 +238,6 @@ internal class DaemonRuntime {
         ManagedProfileDeleteHandlers(this).register(handlers)
         DisplayHandlers(this).register(handlers)
         TaskHandlers(this).register(handlers)
-        ProfileHandlers(this).register(handlers)
         bootCoordinator = BootCoordinator(this)
         val bridgeTargets = daemonBridgeTargets(targetUserId)
         bridge = AppBridge(
@@ -282,7 +249,7 @@ internal class DaemonRuntime {
             onAttached = ::onAppAttached,
             onDetached = ::onAppDetached,
         )
-        companionBridge = bridgeTargets.companion?.let { target ->
+        companionBridge = bridgeTargets.companion.let { target ->
             AppBridge(
                 providers = providers,
                 daemon = server.asBinder(),
@@ -296,13 +263,10 @@ internal class DaemonRuntime {
         CoreHandlers(this).register(handlers)
         SystemHandlers(this).register(handlers)
         lifecycle.onExit("App bridge") { bridge.stop() }
-        companionBridge?.let { companion ->
-            lifecycle.onExit("Companion App bridge") { companion.stop() }
-        }
+        lifecycle.onExit("Companion App bridge") { companionBridge.stop() }
         lifecycle.onExit("Companion TUN") { companionTun.close() }
-        lifecycle.onExit("ensure engine") { stopEnsureEngines(ensureEngine, mainEnsureEngine) }
-        lifecycle.onExit("display density") { display.close() }
-        lifecycle.onExit("main display density") { mainDisplay.close() }
+        lifecycle.onExit("ensure engine") { stopEnsureEngines(mainScope.ensureEngine) }
+        lifecycle.onExit("main display density") { mainScope.display.close() }
         val acquired = when (claim) {
             is InstanceClaim.Held -> claim.lock
             else -> takeOver()
@@ -378,16 +342,15 @@ internal class DaemonRuntime {
         if (this::bridge.isInitialized) {
             bridge.stop()
         }
-        companionBridge?.stop()
+        if (this::companionBridge.isInitialized) {
+            companionBridge.stop()
+        }
         if (this::companionTun.isInitialized) {
             companionTun.close()
         }
-        stopEnsureEngines(ensureEngine, mainEnsureEngine)
-        if (this::display.isInitialized) {
-            closeDisplay("target display density", display)
-        }
-        if (this::mainDisplay.isInitialized) {
-            closeDisplay("main display density", mainDisplay)
+        if (this::mainScope.isInitialized) {
+            stopEnsureEngines(mainScope.ensureEngine)
+            closeDisplay("main display density", mainScope.display)
         }
         if (this::lifecycle.isInitialized) {
             lifecycle.stop()
@@ -407,12 +370,10 @@ internal class DaemonRuntime {
     /**
      * Starts a new daemon process from [sourceDir] and waits until it asks for the instance.
      *
-     * The replacement runs `DaemonMain daemon <targetUserId>` with the target user as the last
-     * argument. [targetUserId] defaults to this instance's target, so `update.install` and
-     * `system.restart` keep replacing the same target. A caller starting the replacement for
-     * another user opens the bridge provider in that user and attaches to that user's App itself.
-     * The replacement is a `daemon` start, so the target-aware lock lets it take over instead of
-     * leaving the holder in charge.
+     * The replacement runs `DaemonMain daemon <targetUserId>` with the managed target user as the
+     * last argument. [targetUserId] defaults to this instance's target, so `system.restart` keeps
+     * replacing the same managed App. The replacement is a `daemon` start, so the target-aware lock
+     * lets it take over instead of leaving the holder in charge.
      *
      * This instance keeps the lock and keeps serving during the whole wait, because the first start
      * from a freshly installed APK can take many seconds before `main` runs. The new process asks
@@ -461,14 +422,9 @@ internal class DaemonRuntime {
         return false
     }
 
-    /** Records that the startup path asserted tekit's own MDM row. */
+    /** Records that the main-scope self registration asserted tekit's own MDM row. */
     fun markSelfRegistered() {
         selfRegistered = true
-    }
-
-    /** Records the main-user display density as the reference for density trials. */
-    fun recordDisplayBaseline(density: Int) {
-        displayBaseline = density
     }
 
     /** Records a startup-step failure so `system.status` reports it like a handler failure. */
@@ -476,78 +432,22 @@ internal class DaemonRuntime {
         lastError = message
     }
 
-    /**
-     * Starts the main-user ensure loop on a daemon targeting another user. Called after the Primary
-     * sends its first policy; a main-target daemon already started its own target engine.
-     */
-    fun startMainEnsureEngine() {
-        if (targetUserId == Endpoints.USER_ID) return
-        mainEnsureEngine?.start(scope)
-    }
-
-    /**
-     * Refuses [operation] unless this daemon instance targets the main user.
-     *
-     * The main-scope methods in [MainScopedMethods] are served by a main-targeted instance. The
-     * main Companion session is read-only and does not carry this scope.
-     */
-    fun requireMainTarget(operation: String, detail: String? = null) {
-        MainScopedMethods.refusal(operation, targetUserId, detail)?.let { throw it }
-    }
-
     private fun onAppAttached(session: AppSession) {
         val packageStore = Packages(session.packageManager, targetUserId)
-        val mainStore = Packages(session.packageManager, Endpoints.USER_ID)
-        val ensure = if (targetUserId == Endpoints.USER_ID) {
-            ensureEngine ?: EnsureEngine(targetPolicyScope()).also { ensureEngine = it }
-        } else {
-            mainEnsureEngine ?: EnsureEngine(mainPolicyScope(), includeAssistant = false)
-                .also { mainEnsureEngine = it }
-        }
         packages = packageStore
         installer = Installer(packageStore, session.packageInstaller, targetUserId)
-        mainPackages = mainStore
-        mainInstaller = Installer(mainStore, session.packageInstaller, Endpoints.USER_ID)
+        mainScope.attach(session)
         this.session = session
         firstSession.complete()
         // The companion is offered only after the target App attached, so a companion session
         // proves the daemon serves a live Primary rather than merely running for its target.
-        companionBridge?.start()
-        if (targetUserId == Endpoints.USER_ID) {
-            ensure.start(scope)
-        }
+        companionBridge.start()
         Log.i(
             TAG,
             "App ${session.packageName} ${session.versionName} (${session.versionCode}) " +
                 "attached as uid ${session.appUid}",
         )
-        // Both entrypoints run the same idempotent startup: the self row and whitelist must be
-        // asserted for an instance started by the restart path too, and the baseline is measured
-        // once per process (BootCoordinator skips a recorded one).
-        bootCoordinator.onAppAttached(session)
     }
-
-    /** The target user's policy scope. */
-    private fun targetPolicyScope(): PolicyScope = PolicyScope(
-        settings = settings,
-        packages = { packages },
-        appUid = { session?.appUid },
-        appOps = appOps,
-        helperPolicy = helperPolicy,
-    )
-
-    /** The main user's policy scope, served by a daemon targeting another user. */
-    private fun mainPolicyScope(): PolicyScope = PolicyScope(
-        settings = mainSettings,
-        packages = { mainPackages },
-        appUid = {
-            mainScopeAppUid(companionSession?.appUid) {
-                mainPackages?.getPackageUid(Endpoints.APP_PACKAGE)
-            }
-        },
-        appOps = appOps,
-        helperPolicy = helperPolicy,
-    )
 
     private fun onAppDetached() {
         if (session != null) {
@@ -556,13 +456,14 @@ internal class DaemonRuntime {
         session = null
         packages = null
         installer = null
-        mainPackages = null
-        mainInstaller = null
+        mainScope.detach()
     }
 
     /**
      * Publishes the main-user companion session. The companion neither replaces the primary
-     * session nor publishes packages, the installer, Ensure or the first-session completion.
+     * session nor publishes packages, the installer, Ensure or the first-session completion. Its
+     * attach is the main-scope owner that asserts tekit's main-user self registration and measures
+     * the main display baseline.
      */
     private fun onCompanionAttached(session: AppSession) {
         companionSession = session
@@ -571,6 +472,7 @@ internal class DaemonRuntime {
             "main-user companion App ${session.packageName} ${session.versionName} " +
                 "(${session.versionCode}) attached as uid ${session.appUid}",
         )
+        bootCoordinator.onCompanionAttached(session)
     }
 
     private fun onCompanionDetached() {
@@ -694,8 +596,9 @@ internal class DaemonRuntime {
 }
 
 /**
- * The argv of the replacement daemon process for [userId]. The target user is the last argument of
- * `DaemonMain daemon <userId>`, which [app.tekit.daemon.DaemonMain.parseEntrypoint] reads back.
+ * The argv of the replacement daemon process for the managed target [userId]. The target user is
+ * the last argument of `DaemonMain daemon <userId>`, which
+ * [app.tekit.daemon.DaemonMain.parseEntrypoint] reads back.
  */
 internal fun daemonProcessArguments(userId: Int): List<String> = listOf(
     "/system/bin/app_process",
@@ -703,5 +606,5 @@ internal fun daemonProcessArguments(userId: Int): List<String> = listOf(
     "--nice-name=${Endpoints.DAEMON_NICE_NAME}",
     "app.tekit.daemon.DaemonMain",
     "daemon",
-    userId.toString(),
+    DaemonTarget.requireValid(userId).toString(),
 )

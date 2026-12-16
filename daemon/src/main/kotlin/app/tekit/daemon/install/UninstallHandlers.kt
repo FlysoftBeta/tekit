@@ -32,7 +32,7 @@ internal class UninstallHandlers(private val runtime: DaemonRuntime) {
         if (runtime.session == null) {
             throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
         }
-        val installer = runtime.mainInstaller
+        val installer = runtime.mainScope.installer
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the main installer is not available")
         // An already-absent package is success, so a retried or duplicated call converges.
         installer.uninstall(packageName)

@@ -129,6 +129,15 @@ class AppListTest {
     }
 
     @Test
+    fun methodTableHasNoProfileLifecycleMethods() {
+        val getters = Methods::class.java.declaredMethods.map { it.name }
+
+        for (removed in listOf("getProfileStatus", "getProfileEnsure", "getProfileInstallSelf")) {
+            assertTrue("$removed is still exposed", removed !in getters)
+        }
+    }
+
+    @Test
     fun methodTableKeepsTheExistingNames() {
         val names = listOf<Method<*, *>>(
             Methods.SystemHello,

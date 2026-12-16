@@ -16,10 +16,10 @@ import app.tekit.protocol.RpcException
  *
  * Reconcile is driven by the App's `scope` (packages tekit has ever written a row for) and `managed`
  * (packages tekit installed). Because tekit-daemon keeps no catalogue state, it reads the provider,
- * plans the deletes, applies them one row at a time and re-asserts tekit's own row. Rows outside
- * `scope` belong to the OEM and are never touched, and a managed row is not rewritten because
- * tekit-daemon has no authoritative data for a third-party package: a managed package without a
- * row is reported in [MdmReconcileResult.missing] instead.
+ * plans the deletes, applies them one row at a time, and re-asserts tekit's own main-user row from
+ * the attached Companion session. Rows outside `scope` belong to the OEM and are never touched, and
+ * a managed row is not rewritten because tekit-daemon has no authoritative data for a third-party
+ * package: a managed package without a row is reported in [MdmReconcileResult.missing] instead.
  */
 internal class MdmHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
@@ -28,7 +28,7 @@ internal class MdmHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun reconcile(params: MdmReconcileParams): MdmReconcileResult {
-        val session = runtime.session
+        runtime.session
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
         val catalog = runtime.mdmCatalog
         val plan = ReconcilePlan.compute(catalog.queryAll(), params.scope, params.managed)
@@ -36,7 +36,9 @@ internal class MdmHandlers(private val runtime: DaemonRuntime) {
         for (packageName in plan.deletePackages) {
             deleted += catalog.delete(packageName)
         }
-        SelfRegistration.assert(session, catalog)
+        runtime.companionSession?.let { mainSession ->
+            SelfRegistration.assert(mainSession, catalog)
+        }
         return MdmReconcileResult(
             deleted = deleted,
             rows = catalog.queryAll().size,

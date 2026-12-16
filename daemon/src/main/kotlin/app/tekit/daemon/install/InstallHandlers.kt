@@ -37,7 +37,7 @@ internal class InstallHandlers(private val runtime: DaemonRuntime) {
         val services = attachedServices()
         val request = InstallRequest.validate(params, files.size)
         InstallRow.require(runtime.mdmCatalog.queryByPackage(request.packageName), request)
-        runtime.settings.addInstallWhitelist(request.packageName)
+        runtime.mainScope.settings.addInstallWhitelist(request.packageName)
         runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
         services.installer.installFromFds(
             files,
@@ -58,9 +58,9 @@ internal class InstallHandlers(private val runtime: DaemonRuntime) {
         if (runtime.session == null) {
             throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
         }
-        val installer = runtime.mainInstaller
+        val installer = runtime.mainScope.installer
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the main installer is not available")
-        val packages = runtime.mainPackages
+        val packages = runtime.mainScope.packages
             ?: throw RpcException(
                 ErrorCode.UNAVAILABLE,
                 "the main package service is not available",

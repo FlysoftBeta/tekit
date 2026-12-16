@@ -2,35 +2,47 @@ package app.tekit.daemon.mdm
 
 import android.util.Log
 import app.tekit.daemon.AppSession
+import app.tekit.daemon.CallerRole
 import app.tekit.daemon.DaemonRuntime
-import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 
+/** The main-scope boot steps a session attach can trigger. */
+internal enum class BootStep {
+    SELF_REGISTRATION,
+    DISPLAY_BASELINE,
+}
+
 /**
- * The startup steps every daemon entrypoint runs once the App has attached: assert tekit's own MDM
- * row and install whitelist when the Primary session is the main user, then measure the display
+ * The boot steps that a session attach owns. The managed Primary attach triggers none: the main
+ * user's self row, install whitelist and display baseline belong to the main Companion session.
+ */
+internal fun bootSteps(role: CallerRole): Set<BootStep> = when (role) {
+    CallerRole.PRIMARY -> emptySet()
+    CallerRole.COMPANION -> setOf(BootStep.SELF_REGISTRATION, BootStep.DISPLAY_BASELINE)
+}
+
+/**
+ * Runs the main-scope startup steps when the main Companion attaches: asserts tekit's own MDM row
+ * and install whitelist from the Companion's build metadata, then measures the main display
  * baseline the density trials are restored to.
  *
- * The `boot` and `daemon` entrypoints (including the one the restart path spawns) run exactly these
- * steps, so re-activation and self-update keep the self registration that mdmservice requires for
- * the main user. Both steps are idempotent: a baseline already recorded by this process is not
- * measured again, and a failed step is recorded in `DaemonRuntime.lastError` and logcat without
- * failing the attach, so the App still gets a working RPC surface.
- *
- * The display baseline belongs to the main user's display. A daemon targeting the main user
- * measures it at startup; a daemon targeting another user measures it on the first display baseline
- * request that asks for a measurement. Device policy is not applied here: the App pushes
- * `system.policy` after attaching, and the ensure engine owns that.
+ * The steps are idempotent: a baseline already recorded by this process is not measured again, and
+ * a failed step is recorded in `DaemonRuntime.lastError` and logcat without failing the attach, so
+ * the App still gets a working RPC surface. The bootstrap helper establishes the initial self row
+ * before the daemon runs, so the daemon does not need a Companion to exist for that initial row.
+ * Device policy is not applied here: the Primary pushes `system.policy` after attaching, and the
+ * main ensure engine owns that.
  */
 internal class BootCoordinator(private val runtime: DaemonRuntime) {
-    fun onAppAttached(session: AppSession) {
+    fun onCompanionAttached(session: AppSession) {
+        val steps = bootSteps(CallerRole.COMPANION)
         runtime.scope.launch {
-            if (session.userId == Endpoints.USER_ID) {
+            if (BootStep.SELF_REGISTRATION in steps) {
                 registerSelf(session)
             }
-            if (runtime.targetUserId == Endpoints.USER_ID) {
+            if (BootStep.DISPLAY_BASELINE in steps) {
                 measureDisplayBaseline()
             }
         }
@@ -41,7 +53,7 @@ internal class BootCoordinator(private val runtime: DaemonRuntime) {
             val row = SelfRegistration.ensure(
                 session,
                 runtime.mdmCatalog,
-                runtime.settings,
+                runtime.mainScope.settings,
                 runtime.system,
             )
             runtime.markSelfRegistered()
@@ -56,12 +68,12 @@ internal class BootCoordinator(private val runtime: DaemonRuntime) {
     private fun measureDisplayBaseline() {
         // Reattaching must not re-measure: when getInitialDisplayDensity is unavailable, the
         // fallback reads the base density, which may already be a trial's override.
-        if (runtime.displayBaseline != null) {
+        if (runtime.mainScope.baseline != null) {
             return
         }
         try {
-            val density = runtime.display.baseline()
-            runtime.recordDisplayBaseline(density)
+            val density = runtime.mainScope.display.baseline()
+            runtime.mainScope.recordBaseline(density)
             Log.i(TAG, "display baseline is $density dpi")
         } catch (failure: CancellationException) {
             throw failure

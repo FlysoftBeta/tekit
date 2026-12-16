@@ -47,7 +47,7 @@ object DaemonMain {
 
     /**
      * Parses `boot|daemon <userId>`. Both arguments are required: the mode must be `boot` or
-     * `daemon`, and the user must be a valid user id.
+     * `daemon`, and the user must be a managed profile user id, never the main user.
      */
     internal fun parseEntrypoint(args: Array<String>): DaemonEntrypoint? {
         if (args.size != 2) {
@@ -58,7 +58,7 @@ object DaemonMain {
             "daemon" -> StartMode.DAEMON
             else -> return null
         }
-        val userId = args[1].toIntOrNull()?.takeIf { it in 0..Endpoints.MAX_USER_ID } ?: return null
+        val userId = args[1].toIntOrNull()?.takeIf(DaemonTarget::isValid) ?: return null
         return DaemonEntrypoint(mode, userId)
     }
 

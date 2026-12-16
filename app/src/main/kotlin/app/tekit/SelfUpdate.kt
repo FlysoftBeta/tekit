@@ -25,9 +25,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * The facts of one candidate self-update APK, read from the release package.
+ * The facts of one candidate installation-update APK, read from the release package.
  *
- * [md5] and [size] describe exactly the APK's bytes; the daemon writes them into tekit's own
+ * [md5] and [size] describe exactly the APK's bytes; the daemon writes them into tekit's main-user
  * catalogue row and installs the streamed APK only when its bytes match them.
  */
 data class SelfApk(
@@ -45,35 +45,36 @@ data class SelfApk(
  */
 internal data class VolumeRequest(val number: Int, val directory: File?)
 
-/** The installed `app.tekit` facts a self-update candidate must match. */
+/** The installed `app.tekit` facts an installation-update candidate must match. */
 internal data class InstalledSelf(
     val versionCode: Int,
     val signature: String,
 )
 
 /**
- * The package, version and signing checks of one self-update candidate.
+ * The package, version and signing checks of one installation-update candidate.
  *
- * A candidate may replace the installed App only when it is the same package, does not downgrade it
- * and is signed with the same certificate: the daemon installs it as `app.tekit`, so a wrong APK
- * would replace the App with another build instead of failing loudly.
+ * A candidate may replace the installation only when it is the same package, does not downgrade the
+ * installed managed App and is signed with the same certificate: the daemon installs it as
+ * `app.tekit` in both users, so a wrong APK would replace an installed App with another build
+ * instead of failing loudly.
  */
 internal object SelfUpdatePolicy {
     fun validate(candidate: SelfApk, installed: InstalledSelf) {
         if (candidate.packageName != Endpoints.APP_PACKAGE) {
             throw IllegalArgumentException(
-                "self update must be ${Endpoints.APP_PACKAGE}, got ${candidate.packageName}",
+                "update must be ${Endpoints.APP_PACKAGE}, got ${candidate.packageName}",
             )
         }
         if (candidate.versionCode < installed.versionCode) {
             throw IllegalArgumentException(
-                "self update version ${candidate.versionCode} is lower than the installed " +
+                "update version ${candidate.versionCode} is lower than the installed " +
                     "${installed.versionCode}",
             )
         }
         if (!candidate.signature.equals(installed.signature, ignoreCase = true)) {
             throw IllegalArgumentException(
-                "self update signature ${candidate.signature} does not match the installed " +
+                "update signature ${candidate.signature} does not match the installed " +
                     "${installed.signature}",
             )
         }
@@ -83,15 +84,16 @@ internal object SelfUpdatePolicy {
 /**
  * The state a persisted update settles into.
  *
- * Only the installed version proves a completed install; a lost reply does not. An `INSTALLING`
- * record stays open for [SETTLE_GRACE_MS] because a live daemon may still be installing it (the
- * daemon's own install timeout is [SelfUpdate.DEFAULT_TIMEOUT_MS]); only after that deadline is it
- * recorded as failed. A success that lands later still turns a premature `FAILED` back into
- * `COMPLETE`, so the record never claims a permanently failed update that actually installed.
+ * Only the installed managed App version proves a completed installation update; a lost reply does
+ * not. An `INSTALLING` record stays open for [SETTLE_GRACE_MS] because a live daemon may still be
+ * installing both APKs (its install timeout is [SelfUpdate.DEFAULT_TIMEOUT_MS] for each of
+ * [SelfUpdate.INSTALL_COUNT] installs); only after that deadline is it recorded as failed. A
+ * success that lands later still turns a premature `FAILED` back into `COMPLETE`, so the record
+ * never claims a permanently failed update that actually installed.
  */
 internal object UpdateRecovery {
-    /** The daemon's install timeout plus a reply grace period. */
-    const val SETTLE_GRACE_MS: Long = SelfUpdate.DEFAULT_TIMEOUT_MS + 60_000L
+    /** The daemon's install budget for both APKs plus a reply grace period. */
+    const val SETTLE_GRACE_MS: Long = SelfUpdate.TOTAL_TIMEOUT_MS + 60_000L
 
     fun settle(
         current: UpdateState,
@@ -125,25 +127,35 @@ internal object UpdateRecovery {
 }
 
 /**
- * Self update is the App replacing its own APK through `update.install`.
+ * Installation update is the managed App replacing `app.tekit` in both the main user and the
+ * managed user through one `update.install` call.
  *
- * The App records `INSTALLING` before the binder call, so a process death caused by the package
- * replacement still leaves a recovery point: the next start compares the target version with the
- * installed one. A failure whose request may have executed keeps `INSTALLING` for that recovery;
- * only a definite failure is recorded as `FAILED`.
+ * The daemon installs the main Companion first from the request stream, then the managed App from
+ * the main Companion's installed APK, and restarts tekit-daemon from the managed installed path.
+ * The App records `INSTALLING` before the binder call, so the replacement of its own process still
+ * leaves a recovery point: the next start compares the target version with the installed managed
+ * App. A failure whose request may have executed keeps `INSTALLING` for that recovery; only a
+ * definite failure is recorded as `FAILED`.
  *
  * The candidate comes from the composite release package, and no APK is written to a file.
  * [installPackage] reads `tekit/update/tekit.apk` from the whole `tar.zst` or its user-selected
  * volumes twice: the first pass reads the APK's package, version, signer, MD5 and size and checks
- * them against the installed App; the second pass streams the same entry through a pipe to the
- * daemon, which commits only bytes with that MD5 and size.
+ * them against the installed managed App; the second pass streams the same entry through one pipe
+ * to the daemon, which installs both APKs only when the bytes match that MD5 and size.
  */
 object SelfUpdate {
+    /** The daemon's install timeout for each of the main Companion and managed App installs. */
     const val DEFAULT_TIMEOUT_MS = 600_000L
+
+    /** One update installs the main Companion and the managed App from the same APK. */
+    const val INSTALL_COUNT = 2
+
+    /** The daemon's total install budget for one update. */
+    const val TOTAL_TIMEOUT_MS = DEFAULT_TIMEOUT_MS * INSTALL_COUNT
 
     private const val TAG = "SelfUpdate"
 
-    /** Serializes self updates: the persisted phase belongs to one run. */
+    /** Serializes updates: the persisted phase belongs to one run. */
     private val operationLock = Mutex()
 
     /** The installed `app.tekit` version code, or 0 when PackageManager cannot read it. */
@@ -151,17 +163,19 @@ object SelfUpdate {
         installedPackageInfo(context, Endpoints.APP_PACKAGE)?.let(::versionCodeOf) ?: 0
 
     /**
-     * Installs the APK of [packageFile] as the new `app.tekit` and returns the daemon's status.
+     * Installs the APK of [packageFile] as the main Companion and the managed App and returns the
+     * daemon's status.
      *
      * [packageFile] is the whole `*.tar.zst` or its first volume (`.00`). When the zstd stream
      * crosses a volume boundary, [nextVolume] is called with the 1-based number of the volume to
      * read next (2 is `.01`) and must return the file the user picked for it; the second pass reads
      * the same picked files again without asking.
      *
-     * `INSTALLING` is persisted before the daemon is called; the daemon reply moves it to
+     * [timeoutMs] is the daemon's install timeout for each APK; the reply deadline covers both
+     * installs. `INSTALLING` is persisted before the daemon is called; the daemon reply moves it to
      * `INSTALLED`. A request that may have executed keeps `INSTALLING`, and a definite failure
-     * records `FAILED` and is rethrown. The persisted record is the recovery point when the package
-     * replacement kills this process.
+     * records `FAILED` and is rethrown. The persisted record is the recovery point when the managed
+     * App replacement kills this process.
      */
     suspend fun installPackage(
         context: Context,
@@ -234,6 +248,9 @@ object SelfUpdate {
         )
     }
 
+    private fun totalInstallTimeout(timeoutMs: Long): Long =
+        timeoutMs.coerceAtMost(Long.MAX_VALUE / INSTALL_COUNT) * INSTALL_COUNT
+
     private suspend fun callInstall(
         runtime: ProductRuntime,
         apk: SelfApk,
@@ -254,7 +271,7 @@ object SelfUpdate {
                         timeoutMs = timeoutMs,
                     ),
                     descriptors.single(),
-                    installRpcTimeout(timeoutMs),
+                    installRpcTimeout(totalInstallTimeout(timeoutMs)),
                 )
             }
         } catch (failure: RpcException) {

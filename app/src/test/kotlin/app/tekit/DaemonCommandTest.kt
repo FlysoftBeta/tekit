@@ -16,13 +16,10 @@ class DaemonCommandTest {
     }
 
     @Test
-    fun `builds the direct start command for user zero`() {
-        assertEquals(
-            "/system/bin/env CLASSPATH=/data/app/~~abc==/app.tekit-xyz==/base.apk " +
-                "/system/bin/app_process /system/bin --nice-name=tekit-daemon " +
-                "app.tekit.daemon.DaemonMain boot 0",
-            DaemonCommand.command("/data/app/~~abc==/app.tekit-xyz==/base.apk", 0),
-        )
+    fun `rejects the main user id`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            DaemonCommand.command("/data/app/~~abc==/app.tekit-xyz==/base.apk", 0)
+        }
     }
 
     @Test

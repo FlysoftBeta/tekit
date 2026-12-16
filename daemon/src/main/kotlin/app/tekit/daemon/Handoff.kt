@@ -1,6 +1,5 @@
 package app.tekit.daemon
 
-import app.tekit.protocol.Endpoints
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -87,7 +86,7 @@ internal fun heldLockAction(
     holderVersion: Int?,
     ownVersion: Int,
     holderTarget: Int? = null,
-    ownTarget: Int = Endpoints.USER_ID,
+    ownTarget: Int,
 ): HeldLockAction =
     when {
         mode == StartMode.DAEMON -> HeldLockAction.TAKE_OVER

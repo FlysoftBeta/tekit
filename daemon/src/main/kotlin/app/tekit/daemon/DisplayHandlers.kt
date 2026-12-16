@@ -18,16 +18,13 @@ import app.tekit.protocol.RpcException
  * the App-facing rules: the App must be attached, the measured baseline is recorded so later calls
  * return it instead of measuring again, and a trial density must be positive.
  *
- * [DisplayRouter] selects the display the target addresses: the target display when the daemon
- * targets the main user, and the main-user display when it targets another user.
+ * [DisplayRouter] addresses the main-user display, the fixed secondary scope of every daemon.
  */
 internal class DisplayHandlers(private val runtime: DaemonRuntime) {
     private val displays = DisplayRouter(
-        target = runtime.display,
-        main = runtime.mainDisplay,
-        targetUserId = runtime.targetUserId,
-        recordedBaseline = { runtime.displayBaseline },
-        recordBaseline = runtime::recordDisplayBaseline,
+        display = runtime.mainScope.display,
+        recordedBaseline = { runtime.mainScope.baseline },
+        recordBaseline = runtime.mainScope::recordBaseline,
     )
 
     fun register(handlers: Handlers) = with(handlers) {

@@ -71,6 +71,8 @@ class ManagedProfileDeleteTest {
         var markerWriteThrows: Exception? = null
         val scheduled = mutableListOf<() -> Unit>()
         var shutdowns = 0
+        var waitCalls = 0
+        var waitHook: () -> Unit = {}
         val errors = mutableListOf<String>()
         val logs = mutableListOf<String>()
 
@@ -90,6 +92,10 @@ class ManagedProfileDeleteTest {
             shutdown = { shutdowns++ },
             recordError = { message -> errors += message },
             log = { message -> logs += message },
+            waitForDeletion = {
+                waitCalls++
+                waitHook()
+            },
         )
 
         fun runScheduled() {
@@ -193,78 +199,16 @@ class ManagedProfileDeleteTest {
     }
 
     @Test
-    fun aMainTargetDeletesTheMarkerNamedManagedProfileAfterTheReplyWithoutExiting() {
-        val harness = Harness(listOf(mainUser, managed()), marker = "10", targetUserId = 0)
+    fun theMainUserTargetIsRefusedWithoutTouchingAnything() {
+        val harness = Harness(listOf(mainUser, managed()), targetUserId = 0)
 
         val result = harness.operation.run()
 
-        assertTrue(result.failures.isEmpty())
+        assertEquals(ErrorCode.BAD_REQUEST, result.failures.single().error.code)
         assertEquals(0, harness.devices.deleteCalls)
-        assertEquals(1, harness.scheduled.size)
-        assertTrue(harness.markerWrites.isEmpty())
-
-        harness.runScheduled()
-
-        assertEquals(1, harness.devices.deleteCalls)
-        assertEquals(listOf<String?>(null), harness.markerWrites)
-        assertEquals(0, harness.shutdowns)
-        assertTrue(harness.errors.isEmpty())
-    }
-
-    @Test
-    fun aMainTargetWithAStaleMarkerIsIdempotentAndClearsIt() {
-        val harness = Harness(listOf(mainUser), marker = "10", targetUserId = 0)
-
-        val result = harness.operation.run()
-
-        assertTrue(result.failures.isEmpty())
-        assertEquals(0, harness.devices.deleteCalls)
-        assertEquals(listOf<String?>(null), harness.markerWrites)
         assertTrue(harness.scheduled.isEmpty())
-        assertEquals(0, harness.shutdowns)
-    }
-
-    @Test
-    fun aMainTargetWithoutAMarkerIsIdempotentAndLeavesTheManagedProfileAlone() {
-        val harness = Harness(listOf(mainUser, managed()), marker = null, targetUserId = 0)
-
-        val result = harness.operation.run()
-
-        assertTrue(result.failures.isEmpty())
-        assertEquals(0, harness.devices.deleteCalls)
         assertTrue(harness.markerWrites.isEmpty())
-        assertTrue(harness.scheduled.isEmpty())
         assertEquals(0, harness.shutdowns)
-    }
-
-    @Test
-    fun aMainTargetMarkerWriteFailureIsReturnedAndTheDaemonStaysServing() {
-        val harness = Harness(listOf(mainUser), marker = "10", targetUserId = 0)
-        harness.markerWriteThrows = RpcException(ErrorCode.PERMISSION_DENIED, "refused")
-
-        val result = harness.operation.run()
-
-        assertEquals(ErrorCode.PERMISSION_DENIED, result.failures.single().error.code)
-        assertTrue(harness.scheduled.isEmpty())
-        assertEquals(0, harness.shutdowns)
-    }
-
-    @Test
-    fun aMainTargetDeletionFailureKeepsTheDaemonServing() {
-        val harness = Harness(
-            listOf(mainUser, managed()),
-            marker = "10",
-            targetUserId = 0,
-            deleteResult = false,
-        )
-
-        harness.operation.run()
-        harness.runScheduled()
-
-        assertEquals(1, harness.devices.deleteCalls)
-        assertEquals(1, harness.errors.size)
-        assertEquals(0, harness.shutdowns)
-        assertTrue(harness.markerWrites.isEmpty())
     }
 
     @Test
@@ -333,7 +277,7 @@ class ManagedProfileDeleteTest {
     }
 
     @Test
-    fun aDeletionThatLeavesTheProfileRecordsTheFailureAndKeepsServing() {
+    fun aDeletionThatLeavesTheProfileRecordsTheFailureAfterTheConfirmWindow() {
         val harness = Harness(listOf(mainUser, managed()), deleteResult = false)
 
         val result = harness.operation.run()
@@ -341,11 +285,30 @@ class ManagedProfileDeleteTest {
         harness.runScheduled()
 
         assertEquals(1, harness.devices.deleteCalls)
+        assertEquals(PROFILE_DELETE_CONFIRM_CHECKS, harness.waitCalls)
         assertEquals(1, harness.errors.size)
         assertTrue(harness.errors.single().contains("still present"))
         assertEquals(0, harness.shutdowns)
         assertTrue(harness.markerWrites.isEmpty())
         assertEquals("10", harness.markerValue)
+    }
+
+    @Test
+    fun aProfileThatDisappearsAfterItsFirstRecheckIsConfirmed() {
+        val harness = Harness(listOf(mainUser, managed()), deleteResult = false)
+        harness.waitHook = {
+            harness.devices.users = harness.devices.users.filterNot { it.userId == 10 }
+        }
+
+        val result = harness.operation.run()
+        assertTrue(result.failures.isEmpty())
+        harness.runScheduled()
+
+        assertEquals(1, harness.devices.deleteCalls)
+        assertEquals(1, harness.waitCalls)
+        assertEquals(listOf<String?>(null), harness.markerWrites)
+        assertEquals(1, harness.shutdowns)
+        assertTrue(harness.errors.isEmpty())
     }
 
     @Test
@@ -357,6 +320,7 @@ class ManagedProfileDeleteTest {
         harness.runScheduled()
 
         assertEquals(1, harness.devices.deleteCalls)
+        assertEquals(PROFILE_DELETE_CONFIRM_CHECKS, harness.waitCalls)
         assertEquals(1, harness.errors.size)
         assertTrue(harness.errors.single().contains("refused"))
         assertEquals(0, harness.shutdowns)

@@ -10,8 +10,8 @@ package app.tekit.protocol
 object DaemonLaunch {
     /**
      * The page command. [sourceDir] is the installed App APK directory from
-     * `ApplicationInfo.sourceDir` and must contain no whitespace; [userId] is the App's current
-     * user, and the daemon runs for that user.
+     * `ApplicationInfo.sourceDir` and must contain no whitespace; [userId] is the managed App's
+     * user, and the daemon runs for that managed user, never the main user.
      */
     fun command(sourceDir: String, userId: Int): String {
         require(sourceDir.isNotBlank()) { "the App APK source directory is blank" }
@@ -33,5 +33,5 @@ object DaemonLaunch {
     private const val SYSTEM_BIN = "/system/bin"
     private const val MAIN_CLASS = "app.tekit.daemon.DaemonMain"
     private const val ARG_BOOT = "boot"
-    private const val MIN_USER_ID = 0
+    private const val MIN_USER_ID = 1
 }

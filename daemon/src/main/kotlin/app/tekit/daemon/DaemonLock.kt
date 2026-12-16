@@ -159,7 +159,7 @@ class DaemonLock private constructor(
          */
         internal fun acquire(
             appUid: () -> Int? = { null },
-            targetUserId: () -> Int = { Endpoints.USER_ID },
+            targetUserId: () -> Int,
         ): LockAcquisition {
             val lock = try {
                 DaemonLock(LocalServerSocket(Endpoints.INSTANCE_LOCK_NAME), appUid, targetUserId)
@@ -179,7 +179,7 @@ class DaemonLock private constructor(
         internal fun takeOver(
             timeoutMs: Long,
             appUid: () -> Int?,
-            targetUserId: () -> Int = { Endpoints.USER_ID },
+            targetUserId: () -> Int,
         ): DaemonLock? {
             requestYield()
             val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)

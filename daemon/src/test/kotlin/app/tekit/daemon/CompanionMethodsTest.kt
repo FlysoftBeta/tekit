@@ -58,9 +58,6 @@ class CompanionMethodsTest {
             Methods.TasksStart.name to false,
             Methods.TasksRemove.name to false,
             Methods.UsageForeground.name to false,
-            Methods.ProfileStatus.name to false,
-            Methods.ProfileEnsure.name to false,
-            Methods.ProfileInstallSelf.name to false,
         )
     }
 }

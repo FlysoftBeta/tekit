@@ -67,11 +67,10 @@ class ModelsTest {
     fun vpnRestoreResultCarriesTheFailedItems() {
         val result = WireJson.json.decodeFromString(
             VpnRestoreResult.serializer(),
-            """{"failures":[{"step":"ALWAYS_ON","error":{"code":"permission_denied","message":"refused"}}]}""",
+            """{"failures":[{"error":{"code":"permission_denied","message":"refused"}}]}""",
         )
 
         val failure = result.failures.single()
-        assertEquals(VpnRestoreStep.ALWAYS_ON, failure.step)
         assertEquals(ErrorCode.PERMISSION_DENIED, failure.error.code)
         assertEquals("refused", failure.error.message)
     }

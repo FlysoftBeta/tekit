@@ -7,7 +7,7 @@ import org.junit.Test
 
 class DaemonMainArgumentsTest {
     @Test
-    fun `boot and daemon require a target user`() {
+    fun `boot and daemon require a managed target user`() {
         assertEquals(
             DaemonEntrypoint(StartMode.BOOT, 10),
             DaemonMain.parseEntrypoint(arrayOf("boot", "10")),
@@ -16,10 +16,12 @@ class DaemonMainArgumentsTest {
             DaemonEntrypoint(StartMode.DAEMON, 10),
             DaemonMain.parseEntrypoint(arrayOf("daemon", "10")),
         )
-        assertEquals(
-            DaemonEntrypoint(StartMode.BOOT, Endpoints.USER_ID),
-            DaemonMain.parseEntrypoint(arrayOf("boot", Endpoints.USER_ID.toString())),
-        )
+    }
+
+    @Test
+    fun `the main user is not a daemon target`() {
+        assertNull(DaemonMain.parseEntrypoint(arrayOf("boot", Endpoints.USER_ID.toString())))
+        assertNull(DaemonMain.parseEntrypoint(arrayOf("daemon", Endpoints.USER_ID.toString())))
     }
 
     @Test

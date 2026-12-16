@@ -7,7 +7,7 @@ import org.junit.Test
 
 class EnsurePlanTest {
     @Test
-    fun theTargetMainEngineRunsTheAssistant() {
+    fun theEngineWithTheAssistantRunsIt() {
         assertEquals(
             listOf(
                 EnsureKind.ACCESSIBILITY,
@@ -26,7 +26,7 @@ class EnsurePlanTest {
     }
 
     @Test
-    fun theMainEngineOfAManagedTargetOmitsTheAssistant() {
+    fun theMainEngineOmitsTheAssistant() {
         assertFalse(EnsureKind.ASSISTANT in ensureKinds(includeAssistant = false))
     }
 

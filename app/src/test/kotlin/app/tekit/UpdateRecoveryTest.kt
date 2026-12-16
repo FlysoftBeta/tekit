@@ -51,7 +51,31 @@ class UpdateRecoveryTest {
 
     @Test
     fun theGraceCoversTheDaemonInstallTimeout() {
-        assertTrue(UpdateRecovery.SETTLE_GRACE_MS >= SelfUpdate.DEFAULT_TIMEOUT_MS)
+        assertTrue(UpdateRecovery.SETTLE_GRACE_MS >= SelfUpdate.TOTAL_TIMEOUT_MS)
+        assertTrue(
+            SelfUpdate.TOTAL_TIMEOUT_MS >=
+                SelfUpdate.DEFAULT_TIMEOUT_MS * SelfUpdate.INSTALL_COUNT,
+        )
+    }
+
+    @Test
+    fun aMainOnlyUpdateStaysOpenUntilTheManagedAppReportsTheTarget() {
+        val current = UpdateState(UpdatePhase.INSTALLING, 56, "abc", startedAt)
+
+        assertNull(
+            UpdateRecovery.settle(
+                current = current,
+                installedVersionCode = 55,
+                now = startedAt + UpdateRecovery.SETTLE_GRACE_MS - 1,
+            ),
+        )
+        val settled =
+            UpdateRecovery.settle(
+                current = current,
+                installedVersionCode = 55,
+                now = startedAt + UpdateRecovery.SETTLE_GRACE_MS,
+            )
+        assertEquals(UpdatePhase.FAILED, settled?.phase)
     }
 
     @Test

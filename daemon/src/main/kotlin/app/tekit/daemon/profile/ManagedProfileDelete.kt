@@ -8,6 +8,12 @@ import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 
+/** How many delayed rechecks confirm a deletion before it is recorded as failed. */
+internal const val PROFILE_DELETE_CONFIRM_CHECKS = 10
+
+/** The delay between two profile deletion rechecks. */
+internal const val PROFILE_DELETE_CONFIRM_INTERVAL_MS = 200L
+
 /** The profile operations `managedProfile.delete` needs, expressed without Android types. */
 internal interface ManagedProfileDeleteDevices {
     fun profiles(parentUserId: Int): List<ProfileUser>
@@ -20,21 +26,22 @@ internal interface ManagedProfileDeleteDevices {
 }
 
 /**
- * The one-shot deletion of the managed profile selected by [ManagedProfileDeleteRules],
- * independent of Android bindings and clocks.
+ * The one-shot deletion of the daemon's managed profile, independent of Android bindings and
+ * clocks.
  *
- * A daemon targeting a managed profile deletes that target after the reply and exits, because the
- * system removes the managed Primary App together with the profile. A daemon targeting the main
- * user resolves the profile from the marker, deletes it when it names a managed profile, and stays
- * serving. An already absent profile or a stale marker is idempotent.
+ * The daemon target is always a managed profile. The target profile is deleted after the reply and
+ * the daemon exits once the profile is confirmed gone, because the system removes the managed
+ * Primary App together with the profile. An already absent target or a marker naming another
+ * profile is idempotent.
  *
  * The deletion itself runs through [scheduleAfterReply], so the reply frame leaves the daemon
- * before the managed App is removed; the App receives the preflight result. After the scheduled
- * deletion, the profile list decides the observable outcome. A profile that is still present is
- * recorded through [recordError] and leaves the daemon serving. When the profile is absent, the
- * marker is cleared when it names the deleted profile and the daemon exits only when it targets
- * that profile. A marker cleanup failure is recorded through [recordError]; the target daemon still
- * exits because its profile is gone.
+ * before the managed App is removed; the App receives the preflight result. A system deletion can
+ * return before the profile leaves the profile list, so the daemon rechecks the list up to
+ * [confirmChecks] times with [waitForDeletion] between checks. Only a profile still present after
+ * that bounded window is recorded through [recordError]; a profile that disappears within the
+ * window clears its marker and exits the daemon. When the list cannot be read, a successful delete
+ * is trusted and a failed one stays unconfirmed. A marker cleanup failure is recorded through
+ * [recordError]; the target daemon still exits because its profile is gone.
  */
 internal class ManagedProfileDelete(
     private val targetUserId: Int,
@@ -45,6 +52,8 @@ internal class ManagedProfileDelete(
     private val shutdown: () -> Unit,
     private val recordError: (String) -> Unit,
     private val log: (String) -> Unit = {},
+    private val waitForDeletion: () -> Unit = {},
+    private val confirmChecks: Int = PROFILE_DELETE_CONFIRM_CHECKS,
 ) {
     fun run(): ManagedProfileDeleteResult {
         val profiles = try {
@@ -85,9 +94,7 @@ internal class ManagedProfileDelete(
                 )
             }
         }
-        if (plan.exitAfter) {
-            scheduleAfterReply { shutdown() }
-        }
+        scheduleAfterReply { shutdown() }
         log("no managed profile to delete for daemon target $targetUserId")
         return ManagedProfileDeleteResult(failures)
     }
@@ -121,12 +128,12 @@ internal class ManagedProfileDelete(
                 ),
             )
         }
-        scheduleAfterReply { deleteNow(profileUserId, plan.exitAfter) }
+        scheduleAfterReply { deleteNow(profileUserId) }
         log("scheduled the deletion of managed profile $profileUserId after the reply")
         return ManagedProfileDeleteResult(emptyList())
     }
 
-    private fun deleteNow(profileUserId: Int, exitAfter: Boolean) {
+    private fun deleteNow(profileUserId: Int) {
         var reportedFailure: String? = null
         val reportedRemoved = try {
             devices.deleteProfile(profileUserId)
@@ -134,13 +141,7 @@ internal class ManagedProfileDelete(
             reportedFailure = "delete managed profile $profileUserId: ${failure.describe()}"
             false
         }
-        val stillPresent = try {
-            devices.profiles(Endpoints.USER_ID).any { it.userId == profileUserId }
-        } catch (failure: Exception) {
-            // The list is unreadable; trust a successful delete and keep a failed one unconfirmed.
-            !reportedRemoved
-        }
-        if (stillPresent) {
+        if (stillPresentAfterWindow(profileUserId, reportedRemoved)) {
             val message = reportedFailure ?: "managed profile $profileUserId is still present after deletion"
             recordError(message)
             log(message)
@@ -151,8 +152,31 @@ internal class ManagedProfileDelete(
         }
         clearMarkerAfterDeletion(profileUserId)
         log("deleted managed profile $profileUserId")
-        if (exitAfter) {
-            shutdown()
+        shutdown()
+    }
+
+    /**
+     * Rechecks the profile list with a bounded number of delayed retries. The list can still name
+     * the profile right after `removeUserEvenWhenDisallowed` returns; only a profile still present
+     * after the whole window confirms failure. An unreadable list trusts a successful delete and
+     * keeps a failed one unconfirmed.
+     */
+    private fun stillPresentAfterWindow(profileUserId: Int, reportedRemoved: Boolean): Boolean {
+        var checks = 0
+        while (true) {
+            val present = try {
+                devices.profiles(Endpoints.USER_ID).any { it.userId == profileUserId }
+            } catch (failure: Exception) {
+                return !reportedRemoved
+            }
+            if (!present) {
+                return false
+            }
+            if (checks >= confirmChecks) {
+                return true
+            }
+            checks += 1
+            waitForDeletion()
         }
     }
 

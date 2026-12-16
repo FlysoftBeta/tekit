@@ -2,21 +2,20 @@ package app.tekit.daemon
 
 import app.tekit.protocol.Endpoints
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class AppBridgeTargetsTest {
     @Test
-    fun mainTargetHasOnlyThePrimaryBridge() {
-        val targets = daemonBridgeTargets(Endpoints.USER_ID)
-
-        assertEquals(BridgeTarget(Endpoints.USER_ID, Endpoints.USER_ID), targets.primary)
-        assertNull(targets.companion)
+    fun mainTargetIsNotADaemonTarget() {
+        assertThrows(IllegalArgumentException::class.java) {
+            daemonBridgeTargets(Endpoints.USER_ID)
+        }
     }
 
     @Test
-    fun managedTargetHasAMainUserCompanionBridge() {
-        for (targetUserId in listOf(10, 11, Endpoints.MAX_USER_ID)) {
+    fun managedTargetHasTheMainUserCompanionBridge() {
+        for (targetUserId in listOf(1, 10, 11, Endpoints.MAX_USER_ID)) {
             val targets = daemonBridgeTargets(targetUserId)
 
             assertEquals(BridgeTarget(targetUserId, targetUserId), targets.primary)

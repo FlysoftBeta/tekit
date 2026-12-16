@@ -32,8 +32,7 @@ internal enum class EnsureKind {
 
 /**
  * The ensurers an engine runs when [includeAssistant] is set. The assistant is the App's dock
- * shortcut; the main-user scope of a daemon targeting another user has no dock UI, so its engine
- * omits it.
+ * shortcut; the main-user scope has no dock UI, so the main engine omits it.
  */
 internal fun ensureKinds(includeAssistant: Boolean): List<EnsureKind> = buildList {
     add(EnsureKind.ACCESSIBILITY)
@@ -65,11 +64,11 @@ internal fun stopEnsureEngines(vararg engines: EnsureStopper?) {
  *
  * One pass is one call to every [Ensurer]; a pass holds [passLock], so a policy change, a repair,
  * the ten-second loop and an in-flight pass never write concurrently. Nothing is persisted: the
- * policy is the App's, and after a daemon restart the App pushes it again while the default policy
- * covers the interval.
+ * policy is the App's, and after a daemon restart the App pushes it again. No pass writes anything
+ * before the Primary has pushed its first policy.
  *
  * The engine reconciles one [PolicyScope]. An engine built with [includeAssistant] includes
- * [AssistantEnsurer]; a daemon targeting another user runs its main-user engine without it.
+ * [AssistantEnsurer]; the main-user engine of a daemon omits it.
  *
  * The engine only reconciles the desired state. While the policy keeps the VPN off, the three VPN
  * ensurers return immediately; the one-shot cleanup is the separate `vpn.restore` op.
@@ -106,7 +105,7 @@ internal class EnsureEngine(
 
     private var job: Job? = null
 
-    /** Null until the App pushes its policy; a pass then uses [DEFAULT_POLICY]. */
+    /** Null until the Primary pushes its policy; a pass before that applies nothing. */
     private var policy: DevicePolicy? = null
 
     @Volatile
@@ -185,7 +184,7 @@ internal class EnsureEngine(
 
     private fun runPassLocked() {
         if (stopped) return
-        val desired = synchronized(guard) { policy } ?: DEFAULT_POLICY
+        val desired = synchronized(guard) { policy } ?: return
         for (ensurer in ensurers) {
             ensurer.apply(desired)
         }
@@ -211,14 +210,6 @@ internal class EnsureEngine(
     private companion object {
         const val TAG = "tekit-daemon-ensure"
         const val POLL_MS = 10_000L
-
-        val DEFAULT_POLICY = DevicePolicy(
-            usbDebugging = false,
-            allowDocumentsUi = false,
-            allowBluetooth = false,
-            vpnEnabled = false,
-            alwaysRunApps = emptyList(),
-        )
 
         val NOTHING_SET = PermissionSnapshot(
             accessibility = false,

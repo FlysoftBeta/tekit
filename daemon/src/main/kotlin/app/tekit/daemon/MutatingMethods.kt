@@ -35,8 +35,6 @@ internal object MutatingMethods {
         Methods.DisplayTry.name,
         Methods.DisplayConfirm.name,
         Methods.DisplayCancel.name,
-        Methods.ProfileEnsure.name,
-        Methods.ProfileInstallSelf.name,
     )
 
     fun requiresExclusive(method: String): Boolean = method in names

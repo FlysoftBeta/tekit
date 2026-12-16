@@ -2,6 +2,7 @@ package app.tekit.daemon
 
 import app.tekit.protocol.Endpoints
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class DaemonProcessArgumentsTest {
@@ -34,7 +35,9 @@ class DaemonProcessArgumentsTest {
     }
 
     @Test
-    fun `the main replacement keeps user zero`() {
-        assertEquals(Endpoints.USER_ID.toString(), daemonProcessArguments(Endpoints.USER_ID).last())
+    fun `the main user cannot be the replacement target`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            daemonProcessArguments(Endpoints.USER_ID)
+        }
     }
 }

@@ -8,25 +8,23 @@ internal data class BridgeTarget(
     val expectedUserId: Int,
 )
 
-/** The App bridges a daemon instance owns. */
+/** The App bridges a daemon instance owns: the managed Primary and the main Companion. */
 internal data class DaemonBridgeTargets(
     val primary: BridgeTarget,
-    val companion: BridgeTarget?,
+    val companion: BridgeTarget,
 )
 
 /**
- * The bridge targets for a daemon targeting [targetUserId].
+ * The bridge targets for a daemon targeting the managed [targetUserId].
  *
- * The primary bridge opens the target user's provider and expects that user's App. A daemon
- * targeting another user also has a companion bridge, which opens the main-user provider and
- * expects the main-user App. A daemon targeting the main user has no companion bridge.
+ * The primary bridge opens the target user's provider and expects that user's App. The companion
+ * bridge opens the main-user provider and expects the main-user App. The main user is never a
+ * daemon target.
  */
 internal fun daemonBridgeTargets(targetUserId: Int): DaemonBridgeTargets {
-    val primary = BridgeTarget(targetUserId, targetUserId)
-    val companion = if (targetUserId == Endpoints.USER_ID) {
-        null
-    } else {
-        BridgeTarget(Endpoints.USER_ID, Endpoints.USER_ID)
-    }
-    return DaemonBridgeTargets(primary, companion)
+    DaemonTarget.requireValid(targetUserId)
+    return DaemonBridgeTargets(
+        primary = BridgeTarget(targetUserId, targetUserId),
+        companion = BridgeTarget(Endpoints.USER_ID, Endpoints.USER_ID),
+    )
 }

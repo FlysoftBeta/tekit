@@ -9,12 +9,12 @@ class EnsureStopTest {
         val stopped = mutableListOf<String>()
 
         stopEnsureEngines(
-            EnsureStopper { stopped += "target" },
+            EnsureStopper { stopped += "first" },
             null,
-            EnsureStopper { stopped += "main" },
+            EnsureStopper { stopped += "second" },
         )
 
-        assertEquals(listOf("target", "main"), stopped)
+        assertEquals(listOf("first", "second"), stopped)
     }
 
     @Test

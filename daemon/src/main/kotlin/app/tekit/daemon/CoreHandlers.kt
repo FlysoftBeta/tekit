@@ -73,12 +73,12 @@ internal class CoreHandlers(private val runtime: DaemonRuntime) {
      */
     private fun suppressAutoActivation() {
         try {
-            val bootCount = runtime.settings.global(BOOT_COUNT_KEY)
+            val bootCount = runtime.mainScope.settings.global(BOOT_COUNT_KEY)
             if (bootCount == null) {
                 Log.w(TAG, "could not record the auto activation suppression: boot count is unset")
                 return
             }
-            runtime.settings.putGlobal(Endpoints.AUTO_ACTIVATION_SUPPRESSION_KEY, bootCount)
+            runtime.mainScope.settings.putGlobal(Endpoints.AUTO_ACTIVATION_SUPPRESSION_KEY, bootCount)
         } catch (failure: Throwable) {
             Log.w(
                 TAG,

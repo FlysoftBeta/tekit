@@ -22,9 +22,10 @@ import kotlinx.coroutines.sync.withLock
  *
  * Both methods read the same gzipped upload and compute the plan against the catalogue as it is at
  * call time; the App's earlier plan is never trusted. Plan only reads. Apply writes only the
- * `(package, change)` pairs the App selected, re-asserts tekit's own row, refreshes mdmservice and
- * returns the counts. A batch is not a transaction, but every write is per package and an update
- * that matched no row inserts instead, so repeating an apply is idempotent.
+ * `(package, change)` pairs the App selected, re-asserts tekit's own main-user row from the attached
+ * Companion session, refreshes mdmservice and returns the counts. A batch is not a transaction, but
+ * every write is per package and an update that matched no row inserts instead, so repeating an
+ * apply is idempotent.
  *
  * [mutex] serialises the read-plan-write sequence of concurrent applies; the catalogue itself has no
  * cross-call lock. Plan is read-only and is not serialised.
@@ -41,8 +42,10 @@ internal class AppListHandlers(private val runtime: DaemonRuntime) {
         val services = attachedServices()
         val payload = AppListCodec.decode(singleFile(files))
         val current = services.catalog.queryAll()
+        // The plan only consumes the self package name; the write path below re-asserts the row
+        // from the main Companion session when it is attached.
         val selfRow = SelfRegistration.row(
-            services.session,
+            runtime.companionSession ?: services.session,
             services.catalog.borrowDisplayIdentity(Endpoints.APP_PACKAGE),
         )
         return AppListPlanner.compute(current, payload, selfRow)
@@ -53,10 +56,11 @@ internal class AppListHandlers(private val runtime: DaemonRuntime) {
         files: List<ParcelFileDescriptor>,
     ): AppListSyncResult = mutex.withLock {
         val services = attachedServices()
+        val companion = runtime.companionSession
         val payload = AppListCodec.decode(singleFile(files))
         val current = services.catalog.queryAll()
         val selfRow = SelfRegistration.row(
-            services.session,
+            companion ?: services.session,
             services.catalog.borrowDisplayIdentity(Endpoints.APP_PACKAGE),
         )
         val plan = AppListPlanner.compute(current, payload, selfRow)
@@ -83,7 +87,7 @@ internal class AppListHandlers(private val runtime: DaemonRuntime) {
                 AppListChange.DELETE -> deleted += services.catalog.delete(entry.packageName)
             }
         }
-        SelfRegistration.assert(services.session, services.catalog)
+        companion?.let { SelfRegistration.assert(it, services.catalog) }
         services.catalog.sendRefreshBroadcast(services.context)
         AppListSyncResult(
             synced = plan.synced,

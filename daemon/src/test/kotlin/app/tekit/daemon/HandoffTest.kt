@@ -67,16 +67,31 @@ class HandoffTest {
     @Test
     fun aSpawnedReplacementAlwaysTakesOver() {
         for (holder in listOf(null, 100, 101, 102)) {
-            assertEquals(HeldLockAction.TAKE_OVER, heldLockAction(StartMode.DAEMON, holder, 101))
+            assertEquals(
+                HeldLockAction.TAKE_OVER,
+                heldLockAction(StartMode.DAEMON, holder, 101, ownTarget = 10),
+            )
         }
     }
 
     @Test
     fun anActivationReplacesOnlyAnOlderOrUnknownHolder() {
-        assertEquals(HeldLockAction.TAKE_OVER, heldLockAction(StartMode.BOOT, null, 101, holderTarget = 0))
-        assertEquals(HeldLockAction.TAKE_OVER, heldLockAction(StartMode.BOOT, 100, 101, holderTarget = 0))
-        assertEquals(HeldLockAction.REATTACH, heldLockAction(StartMode.BOOT, 101, 101, holderTarget = 0))
-        assertEquals(HeldLockAction.REATTACH, heldLockAction(StartMode.BOOT, 102, 101, holderTarget = 0))
+        assertEquals(
+            HeldLockAction.TAKE_OVER,
+            heldLockAction(StartMode.BOOT, null, 101, holderTarget = 10, ownTarget = 10),
+        )
+        assertEquals(
+            HeldLockAction.TAKE_OVER,
+            heldLockAction(StartMode.BOOT, 100, 101, holderTarget = 10, ownTarget = 10),
+        )
+        assertEquals(
+            HeldLockAction.REATTACH,
+            heldLockAction(StartMode.BOOT, 101, 101, holderTarget = 10, ownTarget = 10),
+        )
+        assertEquals(
+            HeldLockAction.REATTACH,
+            heldLockAction(StartMode.BOOT, 102, 101, holderTarget = 10, ownTarget = 10),
+        )
     }
 
     @Test
@@ -87,7 +102,7 @@ class HandoffTest {
         )
         assertEquals(
             HeldLockAction.TAKE_OVER,
-            heldLockAction(StartMode.BOOT, 101, 101, holderTarget = 10, ownTarget = 0),
+            heldLockAction(StartMode.BOOT, 101, 101, holderTarget = 10, ownTarget = 11),
         )
     }
 
@@ -99,7 +114,7 @@ class HandoffTest {
         )
         assertEquals(
             HeldLockAction.TAKE_OVER,
-            heldLockAction(StartMode.BOOT, 101, 101, holderTarget = null, ownTarget = 0),
+            heldLockAction(StartMode.BOOT, 101, 101, holderTarget = null, ownTarget = 11),
         )
     }
 

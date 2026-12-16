@@ -66,9 +66,9 @@ object Methods {
         Method("companion.remove", Unit.serializer(), CompanionRemoveResult.serializer())
 
     /**
-     * Deletes a managed profile of the main user and clears the marker that names it. A daemon
-     * targeting a managed profile deletes that target; a main-target daemon resolves the profile
-     * from the marker. The deletion runs after the reply; a deleted or absent profile is idempotent.
+     * Deletes the daemon's managed profile and clears the marker that names it. The daemon target
+     * is the managed profile; the deletion runs after the reply; a deleted or absent profile is
+     * idempotent.
      */
     val ManagedProfileDelete =
         Method("managedProfile.delete", Unit.serializer(), ManagedProfileDeleteResult.serializer())
@@ -85,16 +85,4 @@ object Methods {
     /** Foreground switches of user 0 from UsageStats; raw, the App decides what counts as a use. */
     val UsageForeground =
         Method("usage.foreground", ForegroundSwitchesParams.serializer(), ForegroundSwitches.serializer())
-
-    /** The managed profile of the main user as the system currently reports it. */
-    val ProfileStatus =
-        Method("profile.status", Unit.serializer(), app.tekit.protocol.ProfileStatus.serializer())
-
-    /** Creates the managed profile when absent, or reports why the existing one cannot be adopted. */
-    val ProfileEnsure =
-        Method("profile.ensure", ProfileEnsureParams.serializer(), ProfileEnsureResult.serializer())
-
-    /** Installs this App's own base APK into one managed profile. */
-    val ProfileInstallSelf =
-        Method("profile.installSelf", ProfileInstallSelfParams.serializer(), InstalledPackage.serializer())
 }

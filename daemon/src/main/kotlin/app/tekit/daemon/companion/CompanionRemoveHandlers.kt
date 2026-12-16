@@ -5,38 +5,35 @@ import android.content.pm.PackageManager
 import android.util.Log
 import app.tekit.daemon.AppSession
 import app.tekit.daemon.DaemonRuntime
-import app.tekit.daemon.ensure.EnsureEngine
+import app.tekit.daemon.DaemonTarget
+import app.tekit.daemon.MainScope
 import app.tekit.daemon.ensure.EnsureTargets
 import app.tekit.daemon.mdm.SelfRegistration
-import app.tekit.daemon.system.DisplayDensity
 import app.tekit.daemon.system.Installer
 import app.tekit.daemon.system.ListCodec
-import app.tekit.daemon.system.Packages
-import app.tekit.daemon.system.SettingsStore
 import app.tekit.daemon.system.VpnRestore
+import app.tekit.daemon.system.VpnRestoreItem
+import app.tekit.daemon.system.VpnRestoreStage
 import app.tekit.protocol.CompanionRemoveResult
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
-import app.tekit.protocol.VpnRestoreFailure
-import app.tekit.protocol.VpnRestoreStep
 import app.tekit.protocol.describe
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private typealias MainCompanionRemoveScope =
-    CompanionRemoveScope<SettingsStore, Packages, Installer, DisplayDensity, EnsureEngine>
+private typealias MainCompanionRemoveScope = MainScope
 
 /**
  * `companion.remove`: removes the main-user App and everything tekit registered or changed for the
  * main user.
  *
- * The run always uses the main-user settings, package service, installer, display and ensure
- * engine, whatever user the daemon targets. The target-user services are not read or written. When
- * the main App is not attached, the main package service and installer supplied by the primary
- * session still carry the cleanup and the removal.
+ * The run always uses the fixed [MainScope]: the main-user settings, package service, installer,
+ * display and ensure engine. The managed target's services are not read or written. When the main
+ * App is not attached, the main package service and installer supplied by the primary session still
+ * carry the cleanup and the removal.
  *
  * The call holds the dispatcher's exclusive gate. The handler stops the main-user ensure engine so
  * it cannot write the restored settings back, restores the main-user settings and tekit's
@@ -47,7 +44,8 @@ private typealias MainCompanionRemoveScope =
  * A failed run before the reply does not remove the main App: it re-asserts tekit's main-user
  * registration when the main App session is attached, restarts the main-user ensure engine, and
  * returns the failures in the result. A removal that fails after the reply is logged and recorded
- * while the daemon stays serving; a daemon targeting the main user exits after the removal attempt.
+ * while the daemon stays serving. The daemon keeps serving after the removal attempt because its
+ * target is the managed App.
  */
 internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
@@ -55,21 +53,15 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
     }
 
     private fun remove(): CompanionRemoveResult {
-        val caller = runtime.session
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
-        val scope = selectCompanionRemoveScope(
-            targetUserId = runtime.targetUserId,
-            targetAppUid = caller.appUid,
-            companionAppUid = runtime.companionSession?.appUid,
-            mainSettings = runtime.mainSettings,
-            mainPackages = runtime.mainPackages,
-            mainInstaller = runtime.mainInstaller,
-            mainDisplay = runtime.mainDisplay,
-            targetEnsureEngine = runtime.ensureEngine,
-            mainEnsureEngine = runtime.mainEnsureEngine,
-            mainAppUid = { packages -> packages.getPackageUid(Endpoints.APP_PACKAGE) },
-        )
-        val mainSession = mainAppSession()
+        if (!DaemonTarget.isValid(runtime.targetUserId)) {
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "companion.remove requires a managed daemon target",
+            )
+        }
+        runtime.session ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
+        val scope = runtime.mainScope
+        val mainSession = runtime.companionSession
         scope.ensureEngine?.stop()
         val report = CompanionRemoveReport()
         val mdmInstalled = mdmServiceInstalled(scope, report)
@@ -97,13 +89,6 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
         scheduleMainAppRemoval(installer, mainSession)
         return report.result()
     }
-
-    /**
-     * The attached main-user App session: the primary session on a main-target daemon, the
-     * companion session on a daemon targeting another user. Null when no main-user App is attached.
-     */
-    private fun mainAppSession(): AppSession? =
-        if (runtime.targetUserId == Endpoints.USER_ID) runtime.session else runtime.companionSession
 
     /** Resolves the main package service and removes tekit's main-user settings that tekit set. */
     private fun restoreSystem(
@@ -163,9 +148,9 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
      * An app op restore failure for a main App that is not installed. The app op belongs to the
      * removed package, while the mdmservice app op and the VPN settings were still restored.
      */
-    private fun isMissingMainAppOpFailure(failure: VpnRestoreFailure): Boolean =
-        failure.step == VpnRestoreStep.APP_OPS &&
-            failure.error.message?.startsWith("restore the App's activate_vpn app op:") == true
+    private fun isMissingMainAppOpFailure(failure: VpnRestoreItem): Boolean =
+        failure.stage == VpnRestoreStage.APP_OPS &&
+            failure.error.message.startsWith("restore the App's activate_vpn app op:")
 
     private fun removeVpnIcon(
         scope: MainCompanionRemoveScope,
@@ -365,9 +350,6 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
             runtime.recordError("companion.remove could not remove the main-user ${Endpoints.APP_PACKAGE}")
             reassertRegistrationQuietly(mainSession)
         }
-        if (runtime.targetUserId == Endpoints.USER_ID) {
-            runtime.shutdown()
-        }
     }
 
     /** Best-effort registration restore after a failed main App removal. */
@@ -381,7 +363,7 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
         }
         try {
             SelfRegistration.assert(mainSession, runtime.mdmCatalog)
-            runtime.mainSettings.addInstallWhitelist(Endpoints.APP_PACKAGE)
+            runtime.mainScope.settings.addInstallWhitelist(Endpoints.APP_PACKAGE)
             Log.i(TAG, "kept the main-user tekit registered because its removal failed")
         } catch (failure: Exception) {
             Log.e(

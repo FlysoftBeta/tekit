@@ -14,8 +14,6 @@ object Endpoints {
     const val SHELL_UID = 2000
     const val BRIDGE_AUTHORITY = "app.tekit.bridge"
     const val BRIDGE_METHOD_ATTACH = "attach"
-    /** Queries a user's profile owner through the App's DevicePolicyManager. */
-    const val BRIDGE_METHOD_PROFILE_OWNER = "profileOwner"
     const val BRIDGE_EXTRA_DAEMON = "daemon"
     const val BRIDGE_EXTRA_PROTOCOL = "protocolVersion"
     const val BRIDGE_EXTRA_PID = "pid"
@@ -39,12 +37,6 @@ object Endpoints {
     const val BRIDGE_REPLY_MD5 = "md5"
     const val BRIDGE_REPLY_SIZE = "size"
     const val BRIDGE_REPLY_SESSION = "session"
-    /** The user whose profile owner [BRIDGE_METHOD_PROFILE_OWNER] asks about. */
-    const val BRIDGE_EXTRA_PROFILE_USER_ID = "userId"
-    /** False when the App could not query the profile owner; the owner key then carries no answer. */
-    const val BRIDGE_REPLY_PROFILE_OWNER_KNOWN = "ownerKnown"
-    /** The flattened ComponentName of the profile owner, absent when there is none. */
-    const val BRIDGE_REPLY_PROFILE_OWNER = "owner"
     /** Queries the owner of one connection through the main-user App's connection owners. */
     const val BRIDGE_METHOD_RESOLVE_OWNER = "resolveOwner"
     /** The protocol of the connection [BRIDGE_METHOD_RESOLVE_OWNER] asks about. */

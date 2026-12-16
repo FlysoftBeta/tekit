@@ -408,14 +408,13 @@ class ProductRuntime(
     }
 
     /**
-     * Stops tekit-daemon with `system.stop` and publishes the disconnected state. The stop is marked
-     * before the daemon call.
+     * Stops tekit-daemon with `system.stop` and publishes the disconnected state. The daemon writes
+     * the deliberate-stop suppression; the main-user Companion owns activation attempts.
      */
     suspend fun stopDaemon() {
         val daemon = DaemonRegistry.daemon()
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "daemon 未连接，无法停止")
         try {
-            ActivationAttempts.mark(appContext)
             daemonCall(Methods.SystemStop, Unit)
         } catch (failure: RpcException) {
             reportError("停止 daemon 失败：${failure.describe()}")
@@ -641,7 +640,7 @@ class ProductRuntime(
                     if (result.failures.isNotEmpty()) {
                         restoreEnabledPolicy()
                         val detail = result.failures.joinToString("；") {
-                            "${it.step}: ${it.error.message}"
+                            it.error.message
                         }
                         reportError("禁用 VPN 未完成：$detail")
                         return@withLock
@@ -988,20 +987,21 @@ class ProductRuntime(
     }
 
     /**
-     * Replaces the App with the APK in [file] through `update.install`. The caller waits; the
-     * result is published as [Snapshot.lastUpdateMessage] and a failure is rethrown for the UI.
+     * Replaces the main Companion and the managed App with the APK in [file] through
+     * `update.install`. The caller waits; the result is published as
+     * [Snapshot.lastUpdateMessage] and a failure is rethrown for the UI.
      *
      * [file] is the composite update package or its first volume. [nextVolume] is asked for each
      * following volume the zstd stream needs and returns the file the user picked. The persisted
      * `update` record is written by [SelfUpdate] before the daemon call, so a process death caused
-     * by the package replacement is recovered on the next start.
+     * by replacing the managed App is recovered on the next start.
      */
     suspend fun updateSelf(
         file: File,
         nextVolume: suspend (number: Int) -> File,
     ): UpdateStatus {
         requireDaemon()
-        setUpdateMessage("正在安装更新…")
+        setUpdateMessage("正在安装主侧与当前 App 的更新…")
         return try {
             val status = SelfUpdate.installPackage(appContext, this, file, nextVolume)
             setUpdateMessage(updateStatusMessage(status))
@@ -1012,6 +1012,9 @@ class ProductRuntime(
             // An executed request keeps INSTALLING; the message must not claim it definitely failed.
             val prefix = if (failure.code.mayHaveExecuted) "更新结果未知" else "更新失败"
             setUpdateMessage("$prefix：${failure.describe()}")
+            if (failure.code.mayHaveExecuted) {
+                recoverUpdate()
+            }
             throw failure
         } catch (failure: Exception) {
             setUpdateMessage("更新失败：${failure.describe()}")
@@ -1028,7 +1031,6 @@ class ProductRuntime(
         requireDaemon()
         setCompanionRemoveMessage("正在移除主侧 Companion…")
         return try {
-            ActivationAttempts.mark(appContext)
             val result = daemonCall(Methods.CompanionRemove, Unit)
             setCompanionRemoveMessage(companionRemoveMessage(result))
             result
@@ -1051,7 +1053,6 @@ class ProductRuntime(
         openLogs?.collector?.stop()
         setManagedProfileDeleteMessage("正在删除 managed profile…")
         return try {
-            ActivationAttempts.mark(appContext)
             val result = daemonCall(Methods.ManagedProfileDelete, Unit)
             setManagedProfileDeleteMessage(managedProfileDeleteMessage(result))
             result
@@ -1066,11 +1067,12 @@ class ProductRuntime(
     /**
      * Settles an update record left open by a previous process.
      *
-     * Only the installed version proves a completed install; an `INSTALLING` record stays open for
-     * [UpdateRecovery.SETTLE_GRACE_MS], which covers the daemon's own install timeout, so a daemon
-     * that is still installing is never reported as failed. The check runs after the state load,
-     * on every daemon attach and once the grace deadline passes; a success that lands later still
-     * turns a premature `FAILED` back into `COMPLETE`.
+     * Only the installed managed App version proves a completed installation update; an
+     * `INSTALLING` record stays open for [UpdateRecovery.SETTLE_GRACE_MS], which covers the
+     * daemon's install budget for the main Companion and the managed App, so a daemon that is
+     * still installing is never reported as failed. The check runs after the state load, on every
+     * daemon attach and once the grace deadline passes; a success that lands later still turns a
+     * premature `FAILED` back into `COMPLETE`.
      */
     private fun recoverUpdate() {
         val settled =
@@ -1097,7 +1099,9 @@ class ProductRuntime(
             }
         when (persisted.update.phase) {
             UpdatePhase.COMPLETE ->
-                setUpdateMessage("更新已完成（版本 ${persisted.update.targetVersionCode}）")
+                setUpdateMessage(
+                    "主侧与当前 App 更新已完成（版本 ${persisted.update.targetVersionCode}）",
+                )
             UpdatePhase.FAILED ->
                 setUpdateMessage("更新失败：${persisted.update.detail ?: "更新未生效"}")
             else -> scheduleUpdateSettle()
@@ -1345,10 +1349,12 @@ class ProductRuntime(
         val phase =
             when (status.phase) {
                 UpdatePhase.IDLE -> "更新空闲"
-                UpdatePhase.INSTALLING -> "正在安装更新（目标版本 ${status.targetVersionCode}）"
+                UpdatePhase.INSTALLING ->
+                    "正在安装主侧与当前 App（目标版本 ${status.targetVersionCode}）"
                 UpdatePhase.INSTALLED ->
-                    "已安装更新（目标版本 ${status.targetVersionCode}），等待 daemon 重启"
-                UpdatePhase.COMPLETE -> "更新已完成（版本 ${status.targetVersionCode}）"
+                    "已安装主侧与当前 App（目标版本 ${status.targetVersionCode}），等待 daemon 重启"
+                UpdatePhase.COMPLETE ->
+                    "主侧与当前 App 更新已完成（版本 ${status.targetVersionCode}）"
                 UpdatePhase.FAILED -> "更新失败（目标版本 ${status.targetVersionCode}）"
             }
         val detail = status.detail?.takeIf { it.isNotBlank() }
