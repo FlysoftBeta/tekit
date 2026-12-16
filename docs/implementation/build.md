@@ -93,7 +93,8 @@ The rules:
   `DockActivity`, `InstallActivity`, `BootReceiver`, `EngineerModeActivationService`, `BridgeProvider`,
   `LogContentProvider`, `TekitVpnService`);
 - keep serialization annotations/companions and the generated `$$serializer` classes;
-- keep `MihomoCore.resolvePackage(int, String, int, String, int)` for the native owner callback;
+- keep the whole `app.tekit.mihomo.MihomoCore` class for the native owner callback and native
+  entrypoints;
 - `-dontwarn` every hidden-api stub class listed in `hidden-api`; keep that list equal to the stub
   files.
 

@@ -38,10 +38,10 @@
 }
 -keep,includedescriptorclasses class app.tekit.**$$serializer { *; }
 
-# The mihomo native library resolves this method by name and signature (proxy/src/main/go/owner.go).
--keepclassmembers class app.tekit.mihomo.MihomoCore {
-    static java.lang.String resolvePackage(int, java.lang.String, int, java.lang.String, int);
-}
+# The mihomo native library resolves the owner callback and native entrypoints by name and
+# signature (proxy/src/main/go/owner.go). Keep the whole class so a callback signature change does
+# not silently drop it from the release APK.
+-keep class app.tekit.mihomo.MihomoCore { *; }
 
 # The daemon compiles against the :hidden-api compile-only stubs; the real classes exist only in
 # the device framework. Keep this list equal to the files in hidden-api.
