@@ -2,6 +2,7 @@ package app.tekit.daemon.profile
 
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.ProfileActivateParams
 import app.tekit.protocol.ProfileEnsureParams
 import app.tekit.protocol.ProfileInstallSelfParams
 import app.tekit.protocol.RpcException
@@ -9,7 +10,7 @@ import app.tekit.protocol.RpcException
 /**
  * The request bounds of the profile methods. A profile creation may have to start a whole user,
  * and a self install writes and verifies the App APK, so both timeouts are capped as well as
- * required to be positive.
+ * required to be positive. Activation names only the target profile user.
  */
 internal object ProfileRequests {
     const val MAX_ENSURE_TIMEOUT_MS = 120_000L
@@ -29,6 +30,15 @@ internal object ProfileRequests {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
                 "profile timeout ${params.timeoutMs} exceeds $MAX_ENSURE_TIMEOUT_MS",
+            )
+        }
+    }
+
+    fun requireValidActivate(params: ProfileActivateParams) {
+        if (params.profileUserId <= 0 || params.profileUserId > Endpoints.MAX_USER_ID) {
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "profile user id ${params.profileUserId} is not a valid user id",
             )
         }
     }

@@ -11,8 +11,14 @@ import app.tekit.protocol.ForegroundSwitches
 import app.tekit.protocol.ForegroundSwitchesParams
 import app.tekit.protocol.Frame
 import app.tekit.protocol.FrameCodec
+import app.tekit.protocol.InstalledPackage
 import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
+import app.tekit.protocol.ProfileActivateParams
+import app.tekit.protocol.ProfileEnsureParams
+import app.tekit.protocol.ProfileEnsureResult
+import app.tekit.protocol.ProfileInstallSelfParams
+import app.tekit.protocol.ProfileStatus
 import app.tekit.protocol.RecentTasks
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.TaskParams
@@ -148,6 +154,28 @@ class DaemonClient(
     /** The foreground switches of user 0 from [since] on, skipping [ignoredActivities]. */
     suspend fun foregroundSwitches(since: Long, ignoredActivities: List<String>): ForegroundSwitches =
         call(Methods.UsageForeground, ForegroundSwitchesParams(since, ignoredActivities))
+
+    /** The managed profile of the main user as the system reports it. */
+    suspend fun profileStatus(): ProfileStatus = call(Methods.ProfileStatus, Unit)
+
+    /** Creates or adopts the managed profile; the daemon's own timeout and the reply are covered. */
+    suspend fun profileEnsure(params: ProfileEnsureParams): ProfileEnsureResult =
+        call(Methods.ProfileEnsure, params, profileRpcTimeout(params.timeoutMs))
+
+    /** Installs this App's base APK into the managed profile; readiness and install both wait. */
+    suspend fun profileInstallSelf(params: ProfileInstallSelfParams): InstalledPackage =
+        call(Methods.ProfileInstallSelf, params, profileRpcTimeout(params.timeoutMs, phases = 2))
+
+    /**
+     * Hands the daemon from the main user to the managed profile [ProfileActivateParams.profileUserId].
+     * The deadline covers the replacement daemon's handoff wait and its reply.
+     */
+    suspend fun profileActivate(params: ProfileActivateParams): Unit =
+        call(
+            Methods.ProfileActivate,
+            params,
+            Methods.RESTART_TIMEOUT_MS + PROFILE_RPC_GRACE_MS,
+        )
 
     /**
      * Opens the system's persisted snapshot of task [taskId], or null when there is none.
@@ -293,6 +321,19 @@ class DaemonClient(
         }
     }
 
+    /**
+     * The App-side deadline for a profile call that has its own daemon timeout. [phases] counts the
+     * daemon waits in the call (one for ensure, readiness and install for installSelf).
+     */
+    private fun profileRpcTimeout(daemonTimeoutMs: Long, phases: Int = 1): Long {
+        val scaled = if (daemonTimeoutMs > Long.MAX_VALUE / phases) {
+            Long.MAX_VALUE
+        } else {
+            daemonTimeoutMs * phases
+        }
+        return scaled.coerceAtMost(Long.MAX_VALUE - PROFILE_RPC_GRACE_MS) + PROFILE_RPC_GRACE_MS
+    }
+
     private fun close(file: ParcelFileDescriptor) {
         try {
             file.close()
@@ -304,6 +345,9 @@ class DaemonClient(
     private companion object {
         const val TAG = "DaemonClient"
         const val TIMEOUT_MS = 30_000L
+
+        /** Lets the daemon return its own timeout result before the App stops waiting. */
+        const val PROFILE_RPC_GRACE_MS = 30_000L
 
         /** The snapshot call returns a descriptor, not its bytes; a healthy daemon answers in ms. */
         const val SNAPSHOT_TIMEOUT_MS = 3_000L

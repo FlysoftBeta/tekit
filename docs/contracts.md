@@ -206,8 +206,11 @@ one-element descriptor array.
 (`TIMEOUT` after that, `DISCONNECTED` when the binder dies) unless the caller passes a longer
 deadline: install and update calls pass a deadline that covers their install timeout,
 `mdm.appListPlan` and `mdm.appListApply` pass 60 s and 300 s, and `system.restart` passes
-`Methods.RESTART_TIMEOUT_MS` (120 s, the daemon's handoff wait) plus 10 s. `openTaskSnapshot` has
-its own 3 s timeout.
+`Methods.RESTART_TIMEOUT_MS` (120 s, the daemon's handoff wait) plus 10 s. The profile helpers
+extend their deadlines over the daemon waits: `profileStatus` uses the 30 s default, `profileEnsure`
+passes the request's `timeoutMs` plus 30 s, `profileInstallSelf` passes twice `timeoutMs` plus 30 s
+(readiness and install), and `profileActivate` passes `Methods.RESTART_TIMEOUT_MS` plus 30 s.
+`openTaskSnapshot` has its own 3 s timeout.
 
 ### File descriptor rules
 
@@ -300,6 +303,7 @@ and a failed post-install row correction keeps it.
 | `profile.status` | `Unit` | `ProfileStatus` | — | no |
 | `profile.ensure` | `ProfileEnsureParams` | `ProfileEnsureResult` | — | yes |
 | `profile.installSelf` | `ProfileInstallSelfParams` | `InstalledPackage` | — | yes |
+| `profile.activate` | `ProfileActivateParams` | `Unit` | — | yes |
 
 The param and result shapes are the serializers in
 [`Models`](../protocol/src/main/kotlin/app/tekit/protocol/Models.kt). "Exclusive" is
@@ -324,7 +328,7 @@ A non-main `update.install` writes the install whitelist and installs through th
 installer without an MDM self row; a main-user update writes and rolls back the self row.
 The profile methods are served only while the daemon targets user 0; another target is
 `BAD_REQUEST`. `profile.installSelf` acts on the managed profile user named by `profileUserId`, not
-on the daemon target.
+on the daemon target; `profile.activate` starts a replacement daemon targeting that user.
 
 `AppListPayload` carries `dataList` and `keepPackages`; the App sends
 `managedApps + mdmScope + installClaims` package names as the keep set. Every catalogue row absent
@@ -351,11 +355,13 @@ returns the failed items, and the App stops its VPN only when that list is empty
 ## Managed profile
 
 The profile methods operate on the managed child users of user 0. `profile.status`,
-`profile.ensure` and `profile.installSelf`
+`profile.ensure`, `profile.installSelf` and `profile.activate`
 ([`ProfileHandlers`](../daemon/src/main/kotlin/app/tekit/daemon/profile/ProfileHandlers.kt)) are
 served only when the daemon target is the main user; any other target is `BAD_REQUEST`. They require
-an attached App session and return `UNAVAILABLE` without it. `profile.status` is read-only;
-`profile.ensure` and `profile.installSelf` are exclusive. Process behavior is in
+an attached App session and return `UNAVAILABLE` without it; `profile.installSelf` and
+`profile.activate` also require the session package to be `app.tekit` (`PERMISSION_DENIED`
+otherwise). `profile.status` is read-only; `profile.ensure`, `profile.installSelf` and
+`profile.activate` are exclusive. Process behavior is in
 [architecture.md](architecture.md#managed-profile).
 
 `ProfileStatus` describes the managed child with the lowest user id; the fields are:
@@ -386,7 +392,9 @@ in the order `multiple`, `owner_unknown`, `owner_present`, `disabled`, `quiet`. 
 means an owner string is present; `owner_unknown` means the owner query failed.
 
 `ProfileEnsureParams` is `{name: String, timeoutMs: Long}`;
-`ProfileInstallSelfParams` is `{profileUserId: Int, timeoutMs: Long}`. The bounds are:
+`ProfileInstallSelfParams` is `{profileUserId: Int, timeoutMs: Long}`;
+`ProfileActivateParams` is `{profileUserId: Int}` and has no timeout, and its result is `Unit`. The
+bounds are:
 
 | DTO | Field | Rule |
 | --- | --- | --- |
@@ -394,6 +402,7 @@ means an owner string is present; `owner_unknown` means the owner query failed.
 | `ProfileEnsureParams` | `timeoutMs` | 1 to 120000 ms; outside is `BAD_REQUEST` |
 | `ProfileInstallSelfParams` | `profileUserId` | 1 to 99999; outside is `BAD_REQUEST` |
 | `ProfileInstallSelfParams` | `timeoutMs` | 1 to 600000 ms; outside is `BAD_REQUEST` |
+| `ProfileActivateParams` | `profileUserId` | 1 to 99999; outside is `BAD_REQUEST` |
 
 `ProfileEnsureResult` is `{created: Boolean, status: ProfileStatus}`. `created` is true only when
 this call created the profile; adoption and a conflict report false. `profile.ensure` returns a
@@ -411,6 +420,17 @@ services and installer package `com.android.packageinstaller`, confirms PackageM
 least the session version, and returns `InstalledPackage` read from that user. It writes no MDM row,
 sends no refresh and does not change the MDM scope. Readiness waits use `timeoutMs`: an expired wait
 is `TIMEOUT`, and a user the system does not start is `INTERNAL`.
+
+`profile.activate` requires the attached session package to be `app.tekit` (`PERMISSION_DENIED`
+otherwise) and the requested profile user to be an enabled, non-quiet managed child of user 0 with a
+known absent owner; the profile user must be running, unlocked and not reporting `initialized=false`,
+and `app.tekit` in that user must be installed with the session's version code, the session's signing
+certificate and no split APKs. Any failed check is `BAD_REQUEST` with the specific refusal; an
+unknown owner is not accepted as absent. The call changes no profile or package state. After the
+checks it starts a replacement daemon targeting the profile. The old daemon keeps serving until the
+replacement requests the instance; success means that request happened, after which the old daemon
+schedules its exit. A replacement that cannot start or does not request the instance is `INTERNAL`
+and leaves the old daemon serving.
 
 `InstalledPackage` is `{packageName: String, versionCode: Int, versionName: String, sourceDir:
 String}`; `packageName` is `app.tekit` and `versionName` falls back to the version code string when

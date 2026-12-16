@@ -18,8 +18,8 @@ document and [contracts.md](contracts.md).
 
 | Role | Process / entry | UID | Started by | Owns |
 | --- | --- | --- | --- | --- |
-| App | `app.tekit`, `TekitApplication` / `MainActivity` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | launcher, assistant, bootstrap `am start`, boot receiver, accessibility bind | `app-state.json`, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
-| `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon] [userId]` | 1000 | App's activation, or its own update/restart path | one target user's App session; system services, OEM providers, installs, profile lifecycle, policy, display, recents/usage, log pipes, teardown |
+| App | `app.tekit`, `TekitApplication` / `MainActivity` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | launcher, assistant, bootstrap `am start`, boot receiver, accessibility bind, daemon bridge open | `app-state.json`, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
+| `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon] [userId]` | 1000 | App's activation, its own update/restart path, or a `profile.activate` handoff | one target user's App session; system services, OEM providers, installs, profile lifecycle, policy, display, recents/usage, log pipes, teardown |
 | `tekit-adb` | `app_process` with `--nice-name=tekit-adb`, `app.tekit.adb.BootstrapMain` | 2000 | `boot/installer` over adb | self `APP_INFO` row via the engineering-mode shell, App install, shell-side settings, installer appConfig extra |
 
 Host-side boot and release tooling (`boot/installer`, `boot/rewriter`,
@@ -29,9 +29,11 @@ The App and the daemon run from the same APK: `CLASSPATH` points at the installe
 class selects the entrypoint. `DaemonMain` accepts `boot [userId]` or `daemon [userId]`; both build
 the same runtime and run the same idempotent startup, and a missing mode means `daemon` while a
 missing user id means user 0. The App's activation command always sends `boot` and the App's
-current user
-([`DaemonCommand`](../app/src/main/kotlin/app/tekit/DaemonCommand.kt)); the update/restart path
-spawns `daemon` with the daemon's target user. A daemon instance serves one target user: it opens
+current user ([`DaemonCommand`](../app/src/main/kotlin/app/tekit/DaemonCommand.kt)). `update.install`
+and `system.restart` spawn `daemon` for the daemon's current target; `profile.activate` spawns
+`daemon` for the managed profile user.
+[`daemonProcessArguments`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt) builds that
+argv with the target user as its last argument. A daemon instance serves one target user: it opens
 the bridge provider in that user and validates the App's reply against it.
 
 `tekit-daemon` startup order
@@ -54,8 +56,8 @@ the bridge provider in that user and validates the App's reply against it.
 7. The `EnsureEngine` (owned for the daemon instance) starts on the first attach and applies the
    default policy until the App pushes `system.policy`.
 
-The daemon has no boot service and no root; the App's activation and the daemon's own
-update/restart path are its only starts.
+The daemon has no boot service and no root; the App's activation, the daemon's own update/restart
+path and the `profile.activate` handoff are its only starts.
 
 `tekit-adb` reads the pushed APK metadata with the shell `PackageManager`, writes the row script to
 `/sdcard/tekit/row.sh`, drives the vendor engineering mode to submit
@@ -101,6 +103,8 @@ target user through `IActivityManager.getContentProviderExternal`, sends its `ID
 pid, uid and protocol version, and receives the package binders, the `window`, `activity_task`
 (Android 10+) and `usagestats` binders, the App APK metadata, and the App's own user. A reply for
 another user is rejected; a reply without the user key is accepted only when the target is user 0.
+For a managed-profile target, the provider is that user's `app.tekit`; opening it starts that App
+process when needed, and the daemon's session belongs only to that profile's App.
 The `profileOwner` query asks the App for one profile user's owner; it is used when the daemon's own
 `DevicePolicyManager` cannot answer, and its reply distinguishes a known owner (present or absent)
 from a failed query. The App keeps the
@@ -144,22 +148,27 @@ each and are the only cleanup point (bridge, Ensure, display trial).
 
 ### Instance handoff
 
-`update.install` and `system.restart` replace the daemon with a process started from the installed
-APK; the App's activation is not involved. The running instance keeps the lock and keeps serving
-while the new `app_process` starts, because the first start from a freshly installed APK can take
-many seconds. Steps ([`Handoff`](../daemon/src/main/kotlin/app/tekit/daemon/Handoff.kt)):
+`update.install`, `system.restart` and `profile.activate` replace the daemon with a process started
+from the installed APK; the App's activation is not involved. `update.install` and `system.restart`
+keep the daemon's current target; `profile.activate` starts the replacement for the managed profile
+user. The running instance keeps the lock and keeps serving while the new `app_process` starts,
+because the first start from a freshly installed APK can take many seconds. Steps
+([`Handoff`](../daemon/src/main/kotlin/app/tekit/daemon/Handoff.kt)):
 
-1. The running instance spawns `DaemonMain daemon <userId>` and waits up to 120 s. Calls that arrive
-   meanwhile share the outcome.
-2. The new process finds the lock held, builds its runtime and pushes its binder into the App, for up
-   to 30 s. The App holds both daemons from here on, so it is never disconnected during the handoff.
-   Calls to the new daemon wait until it has published its session.
-3. An App process that outlived the package replacement runs the replaced APK. The attach reply shows
-   it (`processSourceDir` is absent or differs from `sourceDir`, or the App refuses the attach), and
-   the new process ends it once with `killApplicationProcess`; the next attach starts the App from
-   the installed APK. The system then restarts the App's services and reconnects its accessibility
-   service. A persistent App process is left running until step 6, because the system would restart
-   it from the replaced APK and the running instance may keep tekit in the persistent-app list.
+1. The running instance spawns `DaemonMain daemon <userId>`, with the replacement target as the last
+   argument, and waits up to 120 s. Calls that arrive meanwhile share the outcome.
+2. The new process finds the lock held, builds its runtime and pushes its binder into the App of its
+   target user, for up to 30 s. For the same target, the App holds both daemons from here on, so it
+   is never disconnected during the handoff; for a profile target, the new daemon attaches to the
+   profile's App and the main App holds only the old daemon. Calls to the new daemon wait until it
+   has published its session.
+3. An App process of the target user that outlived the package replacement runs the replaced APK.
+   The attach reply shows it (`processSourceDir` is absent or differs from `sourceDir`, or the App
+   refuses the attach), and the new process ends it once with `killApplicationProcess`; the next
+   attach starts the App from the installed APK. The system then restarts the App's services and
+   reconnects its accessibility service. A persistent App process is left running until step 6,
+   because the system would restart it from the replaced APK and the running instance may keep
+   tekit in the persistent-app list.
 4. The new process sends the yield request once and retries the bind for up to 35 s.
 5. The yield request ends the wait: the running instance sends its reply, runs its exit hooks and
    exits, which frees the lock.
@@ -169,15 +178,19 @@ many seconds. Steps ([`Handoff`](../daemon/src/main/kotlin/app/tekit/daemon/Hand
    the installed APK. If the list cannot be changed the process is left alone and the failure asks
    for a device restart. The new process then attaches to the App to publish its session.
 
+`profile.activate` uses this handoff with the managed profile as the new target. The replacement
+attaches to the profile's App; the main App keeps only the old daemon until that instance exits.
+
 If the new process dies or never asks, the running instance stays in charge and reports the failure.
 
 A `boot` start that finds the lock held takes over when the holder targets another user, does not
 answer the target query for a non-main target, is older than its own build or reports no version;
-otherwise it asks the holder to attach to the App again and exits.
+otherwise it asks the holder to attach to the App again and exits. A `daemon` start always takes
+the instance over; `update.install`, `system.restart` and `profile.activate` use it.
 
 The App detects a stale daemon from `system.hello`'s `daemonVersionCode` and asks it to restart at
-most once per attach. When two daemons are attached during a handoff, `DaemonRegistry` uses the
-latest one and falls back to the survivor when that one exits.
+most once per attach. When two daemons are attached to the same App during a handoff,
+`DaemonRegistry` uses the latest one and falls back to the survivor when that one exits.
 
 ## App state and daemon statelessness
 
@@ -209,12 +222,15 @@ package services; the daemon keeps no profile record.
 
 ## Managed profile
 
-The daemon serves the main user's managed profile through `profile.status`, `profile.ensure` and
-`profile.installSelf` ([`ProfileHandlers`](../daemon/src/main/kotlin/app/tekit/daemon/profile/ProfileHandlers.kt)).
+The daemon serves the main user's managed profile through `profile.status`, `profile.ensure`,
+`profile.installSelf` and `profile.activate`
+([`ProfileHandlers`](../daemon/src/main/kotlin/app/tekit/daemon/profile/ProfileHandlers.kt)).
 Only an instance whose target is the main user serves them; any other target is `BAD_REQUEST`. They
-need the attached App session and return `UNAVAILABLE` without it. `profile.status` is read-only;
-`profile.ensure` and `profile.installSelf` take the exclusive gate. The DTO fields and request
-bounds are in [contracts.md](contracts.md#managed-profile).
+need the attached App session and return `UNAVAILABLE` without it; `profile.installSelf` and
+`profile.activate` require that session's package to be `app.tekit` (`PERMISSION_DENIED` otherwise).
+`profile.status` is read-only; `profile.ensure`, `profile.installSelf` and `profile.activate` take
+the exclusive gate. The DTO fields and request bounds are in
+[contracts.md](contracts.md#managed-profile).
 
 The profile API reads the main user's profile group through the daemon's system `UserManager`.
 Profiles are the users other than user 0 that carry `FLAG_MANAGED_PROFILE`. The status describes the
@@ -294,6 +310,29 @@ It confirms that PackageManager reports at least the target version, then reads 
 user's installed version and sourceDir for the reply. The call writes no MDM row, sends no OEM
 refresh and does not change the MDM scope; it leaves the main-user package untouched and does not
 change the daemon target.
+
+`profile.activate` hands the instance from a main-target daemon to one targeting the requested
+managed profile. The target must be an enabled, non-quiet managed child of user 0 with a known absent
+owner; the installed `app.tekit` in that user must have the session's version code and signing
+certificate and no split APKs; and the user must be running, unlocked and not reporting
+`initialized=false`. A failed check is `BAD_REQUEST` with the reason; an unknown owner is refused
+rather than treated as absent. The call changes no profile or package state: it never enables or
+un-quiets the profile, starts the user, or installs a package.
+
+After the checks, `DaemonRuntime.restartFrom(session.sourceDir, profileUserId)` starts
+`DaemonMain daemon <profileUserId>` from the attached App APK and waits for the replacement to
+request the instance. The new daemon opens the bridge provider in the profile user and attaches to
+the profile's App; opening the provider starts that App process, and the daemon does not launch it
+with `am`. Once the new process requests the instance, the old daemon schedules its exit after the
+reply; the new daemon takes the target-aware instance lock and serves the profile. A refusal or a
+failed handoff, including a replacement that dies or never requests the instance, leaves the old
+daemon serving the main App. When the old instance exits, the main App has no daemon connection; the
+profile daemon's only session is with the profile's App.
+
+The App reaches these methods through [`DaemonClient`](../app/src/main/kotlin/app/tekit/DaemonClient.kt)
+with the `profileStatus`, `profileEnsure`, `profileInstallSelf` and `profileActivate` helpers. The
+ensure, install and activate helpers extend their RPC deadlines to cover the daemon-side waits; the
+methods are RPC calls without a dedicated screen.
 
 ## Startup and activation
 

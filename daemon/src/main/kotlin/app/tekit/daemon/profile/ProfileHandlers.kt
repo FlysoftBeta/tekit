@@ -15,6 +15,7 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.InstalledPackage
 import app.tekit.protocol.Methods
+import app.tekit.protocol.ProfileActivateParams
 import app.tekit.protocol.ProfileEnsureParams
 import app.tekit.protocol.ProfileEnsureResult
 import app.tekit.protocol.ProfileInstallSelfParams
@@ -29,9 +30,10 @@ import java.security.NoSuchAlgorithmException
 
 /**
  * The profile lifecycle methods: read the managed profile of the main user, create or adopt it,
- * and install this App's own APK into one enabled ownerless managed profile.
+ * install this App's own APK into one enabled ownerless managed profile, and hand the instance to
+ * a daemon targeting that profile.
  *
- * All three methods are only served while the daemon targets the main user; a daemon running as a
+ * All four methods are only served while the daemon targets the main user; a daemon running as a
  * profile cannot inspect or create profiles of another user. The session is the attached
  * `app.tekit`; its package binder is the only package service the daemon may use. The created
  * profile has no profile owner, is not enabled or un-quieted implicitly, and is never installed
@@ -41,12 +43,21 @@ import java.security.NoSuchAlgorithmException
  * it, writes only the global install whitelist, installs through a session owned by this daemon
  * for the profile user, and reads the installed version back through that user's package view.
  * It never touches the main user's package, an MDM row or the mdmdservice refresh.
+ *
+ * `profile.activate` is the only path from a daemon targeting main to a daemon targeting a managed
+ * profile. It validates the profile and the installed App in that user, writes nothing, and starts
+ * the replacement daemon from the attached App's `sourceDir`. The old instance keeps serving until
+ * the replacement requests the instance; a refusal or handoff failure leaves the old instance
+ * serving. The replacement attaches to the profile user's App through the bridge provider, so
+ * activating does not start the App with `am`. After the old instance exits, the main App has no
+ * daemon connection; no companion session is created here.
  */
 internal class ProfileHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
         on(Methods.ProfileStatus) { profileStatus() }
         on(Methods.ProfileEnsure) { params -> ensure(params) }
         on(Methods.ProfileInstallSelf) { params -> installSelf(params) }
+        on(Methods.ProfileActivate) { params -> activate(params) }
     }
 
     private fun profileStatus(): ProfileStatus {
@@ -199,6 +210,128 @@ internal class ProfileHandlers(private val runtime: DaemonRuntime) {
                     "PackageManager reports it absent",
             )
         return installedPackage(after, profile.userId)
+    }
+
+    /**
+     * Hands the instance to a daemon targeting the managed profile [ProfileActivateParams.profileUserId].
+     *
+     * The target must be an enabled, non-quiet managed child of user 0 with a known absent owner;
+     * `app.tekit` in that user must be installed with the session's version and certificate and
+     * without splits; and the user must be running, unlocked and not initialized=false. Every check
+     * reads system state, with package facts coming from the target user's package view. A disabled
+     * or quiet profile is refused rather than changed. The replacement runs
+     * `DaemonMain daemon <profileUserId>` from the attached App's APK and reaches the profile App
+     * through the bridge provider. Only the replacement's request for the instance lets this handler
+     * schedule its exit after the reply; a failed handoff leaves this instance serving.
+     */
+    private fun activate(params: ProfileActivateParams) {
+        ProfileRequests.requireValidActivate(params)
+        val session = mainSession(METHOD_ACTIVATE)
+        if (session.packageName != Endpoints.APP_PACKAGE) {
+            throw RpcException(
+                ErrorCode.PERMISSION_DENIED,
+                "$METHOD_ACTIVATE is only available to ${Endpoints.APP_PACKAGE}, " +
+                    "not ${session.packageName}",
+            )
+        }
+        val devices = ProfileDevices(runtime)
+        val users = devices.profiles(Endpoints.USER_ID)
+        val profile = users.firstOrNull { it.userId == params.profileUserId }
+        ProfileActivation.profileRefusal(profile, Endpoints.USER_ID)?.let { refusal ->
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                activationMessage(refusal, params.profileUserId),
+            )
+        }
+        val owner = ProfileOwnerLookup(runtime).lookup(params.profileUserId)
+        ProfileActivation.ownerRefusal(owner)?.let { refusal ->
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                activationMessage(refusal, params.profileUserId, owner = owner),
+            )
+        }
+        val packages = Packages(session.packageManager, params.profileUserId)
+        val installedInfo = readInstalled(packages, SIGNING_FLAGS)
+        val installed = installedInfo?.let {
+            ActivationApp(
+                versionCode = it.longVersionCode.toInt(),
+                signerMd5 = signerMd5(it),
+                splits = hasSplits(it),
+            )
+        }
+        ProfileActivation.appRefusal(installed, session.versionCode, session.signature)
+            ?.let { refusal ->
+                throw RpcException(
+                    ErrorCode.BAD_REQUEST,
+                    activationMessage(
+                        refusal,
+                        params.profileUserId,
+                        installed = installed,
+                        sessionVersionCode = session.versionCode,
+                    ),
+                )
+            }
+        val running = devices.isUserRunning(params.profileUserId)
+        val unlocked = devices.isUserUnlocked(params.profileUserId)
+        val initialized = initializedOf(devices, params.profileUserId)
+        ProfileActivation.readinessRefusal(running, unlocked, initialized)?.let { refusal ->
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                activationMessage(refusal, params.profileUserId),
+            )
+        }
+        // The replacement is started only after every check passed. It attaches to the profile
+        // App itself; this instance keeps serving while that process starts and until the
+        // replacement asks for the instance. A failed handoff is reported and leaves this instance
+        // serving. On success the reply leaves before this process exits, which frees the lock.
+        if (!runtime.restartFrom(session.sourceDir, params.profileUserId)) {
+            throw RpcException(
+                ErrorCode.INTERNAL,
+                runtime.lastError ?: "the daemon handoff failed",
+            )
+        }
+        runtime.scheduleExitAfterReply()
+    }
+
+    private fun activationMessage(
+        refusal: ActivationRefusal,
+        profileUserId: Int,
+        owner: ProfileOwner? = null,
+        installed: ActivationApp? = null,
+        sessionVersionCode: Int? = null,
+    ): String = when (refusal) {
+        ActivationRefusal.NOT_MANAGED_PROFILE ->
+            "user $profileUserId is not a managed profile of user ${Endpoints.USER_ID}"
+        ActivationRefusal.DISABLED ->
+            "managed profile $profileUserId is disabled; refusing to activate"
+        ActivationRefusal.QUIET ->
+            "managed profile $profileUserId is in quiet mode; refusing to activate"
+        ActivationRefusal.OWNER_UNKNOWN ->
+            "the profile owner of user $profileUserId is unknown; refusing to activate"
+        ActivationRefusal.OWNER_PRESENT ->
+            "user $profileUserId has profile owner ${owner?.owner}; refusing to activate"
+        ActivationRefusal.APP_NOT_INSTALLED ->
+            "${Endpoints.APP_PACKAGE} is not installed in user $profileUserId; " +
+                "run profile.installSelf before activating"
+        ActivationRefusal.APP_VERSION_MISMATCH ->
+            "${Endpoints.APP_PACKAGE} version ${installed?.versionCode} in user $profileUserId " +
+                "does not match the session version $sessionVersionCode; " +
+                "run profile.installSelf before activating"
+        ActivationRefusal.APP_SIGNATURE_UNREADABLE ->
+            "could not read the signing certificate of ${Endpoints.APP_PACKAGE} in user " +
+                "$profileUserId; refusing to activate"
+        ActivationRefusal.APP_SIGNATURE_MISMATCH ->
+            "${Endpoints.APP_PACKAGE} in user $profileUserId is signed by a different " +
+                "certificate than the attached App"
+        ActivationRefusal.APP_SPLITS ->
+            "${Endpoints.APP_PACKAGE} in user $profileUserId has split APKs; reinstall the base " +
+                "APK through profile.installSelf before activating"
+        ActivationRefusal.USER_NOT_RUNNING ->
+            "managed profile $profileUserId is not running; refusing to activate"
+        ActivationRefusal.USER_NOT_UNLOCKED ->
+            "managed profile $profileUserId is not unlocked; refusing to activate"
+        ActivationRefusal.USER_NOT_INITIALIZED ->
+            "managed profile $profileUserId is not initialized; refusing to activate"
     }
 
     private fun snapshot(session: AppSession): Snapshot {
@@ -434,6 +567,7 @@ internal class ProfileHandlers(private val runtime: DaemonRuntime) {
         const val METHOD_STATUS = "profile.status"
         const val METHOD_ENSURE = "profile.ensure"
         const val METHOD_INSTALL_SELF = "profile.installSelf"
+        const val METHOD_ACTIVATE = "profile.activate"
         const val POLL_INTERVAL_MS = 500L
 
         /** PackageManager.MATCH_ANY_USER. */

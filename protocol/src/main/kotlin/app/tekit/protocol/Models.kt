@@ -424,6 +424,12 @@ data class ProfileInstallSelfParams(
     val timeoutMs: Long,
 )
 
+/** One managed-profile activation request; [profileUserId] is the user the new daemon targets. */
+@Serializable
+data class ProfileActivateParams(
+    val profileUserId: Int,
+)
+
 /** The installed base APK facts of one package in the target user. */
 @Serializable
 data class InstalledPackage(

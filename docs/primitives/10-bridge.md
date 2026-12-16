@@ -112,7 +112,10 @@ fun attach(userId: Int): Attachment {
 
 - provider 句柄用完即释放；`provider.asBinder()` 仍可 `linkToDeath`，App 进程结束或重装时收到
   death 通知，再次 attach。
-- App 未安装或未启动时 `holder` / `provider` 为 null，attach 只能轮询重试。
+- provider 在 daemon 的目标用户里打开。该用户已安装 App 且处于 running/unlocked 时，打开
+  provider 会由系统按需启动该用户的 App 进程并提供 provider，daemon 不需要用 `am` 启动 App；
+  managed profile 作为目标时，启动的是 profile 用户里的 `app.tekit` 进程。未安装或用户不可用时
+  `holder` / `provider` 为 null，attach 只能轮询重试。
 - `IContentProvider.call` 的重载随版本变化（[01](01-provider.md)、[07](07-hidden-api.md)）；
   provider 里抛出的 `SecurityException` / `IllegalStateException` 会原样跨进程回到 daemon。
 - daemon 的 vendor 域 `service_manager find` 不到 `package`、`window`、`activity_task`、`usagestats`，

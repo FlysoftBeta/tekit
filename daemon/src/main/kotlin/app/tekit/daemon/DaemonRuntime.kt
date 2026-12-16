@@ -314,6 +314,13 @@ internal class DaemonRuntime {
     /**
      * Starts a new daemon process from [sourceDir] and waits until it asks for the instance.
      *
+     * The replacement runs `DaemonMain daemon <targetUserId>` with the target user as the last
+     * argument. [targetUserId] defaults to this instance's target, so `update.install` and
+     * `system.restart` keep replacing the same target.
+     * A profile activation passes the managed profile user; the replacement opens the bridge
+     * provider in that user and attaches to that user's App itself. The replacement is a `daemon`
+     * start, so the target-aware lock lets it take over instead of leaving the holder in charge.
+     *
      * This instance keeps the lock and keeps serving during the whole wait, because the first start
      * from a freshly installed APK can take many seconds before `main` runs. The new process asks
      * the lock holder to yield; that ends the wait with true and the caller exits, which frees the
@@ -321,21 +328,14 @@ internal class DaemonRuntime {
      * bridge stop) run on that exit. When the process dies or never asks, the reason is recorded in
      * [lastError] and false is returned. A call during a running handoff returns its outcome.
      */
-    fun restartFrom(sourceDir: String): Boolean {
+    fun restartFrom(sourceDir: String, targetUserId: Int = this.targetUserId): Boolean {
         if (sourceDir.isBlank()) {
             return restartFailed("there is no App APK to restart from")
         }
         if (lifecycle.state == DaemonState.STOPPING) {
             return restartFailed("the daemon is stopping and cannot restart")
         }
-        val builder = ProcessBuilder(
-            "/system/bin/app_process",
-            "/system/bin",
-            "--nice-name=${Endpoints.DAEMON_NICE_NAME}",
-            MAIN_CLASS,
-            ARG_DAEMON,
-            targetUserId.toString(),
-        )
+        val builder = ProcessBuilder(daemonProcessArguments(targetUserId))
         builder.environment()["CLASSPATH"] = sourceDir
         builder.redirectErrorStream(true)
         builder.redirectOutput(ProcessBuilder.Redirect.INHERIT)
@@ -513,8 +513,6 @@ internal class DaemonRuntime {
 
     private companion object {
         const val TAG = "tekit-daemon"
-        const val MAIN_CLASS = "app.tekit.daemon.DaemonMain"
-        const val ARG_DAEMON = "daemon"
         const val REPLY_GRACE_MS = 500L
 
         /** Covers an App restart and the hash of the whole APK in its first reply. */
@@ -530,3 +528,16 @@ internal class DaemonRuntime {
         const val TAKE_OVER_TIMEOUT_MS = 35_000L
     }
 }
+
+/**
+ * The argv of the replacement daemon process for [userId]. The target user is the last argument of
+ * `DaemonMain daemon <userId>`, which [app.tekit.daemon.DaemonMain.parseEntrypoint] reads back.
+ */
+internal fun daemonProcessArguments(userId: Int): List<String> = listOf(
+    "/system/bin/app_process",
+    "/system/bin",
+    "--nice-name=${Endpoints.DAEMON_NICE_NAME}",
+    "app.tekit.daemon.DaemonMain",
+    "daemon",
+    userId.toString(),
+)
