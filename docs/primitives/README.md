@@ -2,8 +2,8 @@
 
 这组文档记录平台与 OEM 侧的能力边界：每个 primitive 能做什么、最小调用形状、权限与
 SELinux/uid 限制、OEM 数据格式和已知坑。它不是 tekit 的架构或契约文档：进程划分、RPC 契约、
-状态文件、安装/更新与发布决策以 [architecture.md](../architecture.md)、
-[contracts.md](../contracts.md) 和 [bootstrap.md](../bootstrap.md) 为准。
+状态文件、安装/更新与发布决策以 [docs 分层文档](../README.md) 的 Idea、Architecture 和
+Implementation 层为准。
 
 ## 调用者身份
 

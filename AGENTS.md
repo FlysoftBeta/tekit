@@ -91,7 +91,7 @@ agent 可以在一个 turn 中间发送用户可见的短消息，用来报告�
   - 自动推送只针对分支提交，不包括 tag、release、版本号变更和合并到其他分支。
 - 不 force push，不提交凭据、日志、构建产物或临时文件。
 - 版本号变更、上传、覆盖已有 release 必须由用户明确要求；构建完成不等于可以上传。
-- 用户只说“构建”时，默认按 [docs/release.md](docs/release.md) 的 Build and package 执行完整 release 打包（`node tools/release/package.js`），产物在 `develop/release/out/`；构建不等于发布：不创建或上传 GitHub/Gitee release，不推送 release 资产，不改版本号。只有用户明确说“发布/上传”才执行文档里的上传步骤；明确说“只编译/只 assembleRelease”才只跑 Gradle。
+- 用户只说“构建”时，默认按 [docs/implementation/release.md](docs/implementation/release.md) 的 Build and package 执行完整 release 打包（`node tools/release/package.js`），产物在 `develop/release/out/`；构建不等于发布：不创建或上传 GitHub/Gitee release，不推送 release 资产，不改版本号。只有用户明确说“发布/上传”才执行文档里的上传步骤；明确说“只编译/只 assembleRelease”才只跑 Gradle。
 
 ## 9. subagent 任务模板
 

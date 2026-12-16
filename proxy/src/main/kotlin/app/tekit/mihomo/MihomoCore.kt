@@ -8,7 +8,7 @@ import kotlinx.serialization.json.Json
 
 /**
  * What tekit forces onto the user's profile before mihomo sees it. The native side owns the merge
- * rules (see docs/architecture.md, "mihomo 配置合成").
+ * rules (see docs/implementation/vpn-runtime.md).
  */
 @Serializable
 data class CoreOverrides(

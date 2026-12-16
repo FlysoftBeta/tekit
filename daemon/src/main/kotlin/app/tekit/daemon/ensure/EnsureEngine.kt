@@ -70,8 +70,8 @@ internal fun stopEnsureEngines(vararg engines: EnsureStopper?) {
  * before the Primary has pushed its first policy.
  *
  * The engine reconciles one [PolicyScope]. An engine built with [includeAssistant] includes
- * [AssistantEnsurer]; the main-user engine of a daemon omits it. [AutoActivationEnsurer] runs in
- * both engines and writes the main user's auto-activation mirror.
+ * [AssistantEnsurer]; the main-user engine of a daemon omits it. [AutoActivationEnsurer] runs
+ * regardless of [includeAssistant] and writes the main user's auto-activation mirror.
  *
  * The engine only reconciles the desired state. While the policy keeps the VPN off, the three VPN
  * ensurers return immediately; the one-shot cleanup is the separate `vpn.restore` op.

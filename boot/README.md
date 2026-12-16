@@ -10,7 +10,8 @@ the build machine, never on the device.
 | Rewriter | `node boot/rewriter/index.js` | Answers the OEM MDM cloud routes, rejects the application-list query, forwards every other request upstream, and serves the private status and passthrough API |
 
 The composite release package carries this directory under `tekit/boot/`. The end-to-end bootstrap
-flow, the device helper and its failure modes are in `docs/bootstrap.md` of the source tree.
+flow, the device helper and its failure modes are in `docs/idea/first-install.md` and
+`docs/implementation/bootstrap-helper.md` of the source tree.
 
 ## Layout
 
@@ -286,7 +287,7 @@ step before `node --test`.
 
 `node tools/release/package.js` (from the project root) builds the signed APK and the archive
 `develop/release/out/tekit-<versionName>-<versionCode>.tar.zst`; its contents, checksums and Gitee
-volumes are described in `docs/release.md` of the source tree. The archive root is `tekit/`:
+volumes are described in `docs/implementation/release.md` of the source tree. The archive root is `tekit/`:
 
 ```text
 tekit/
