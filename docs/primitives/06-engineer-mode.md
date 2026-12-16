@@ -180,8 +180,11 @@ enum class Step { OPENING, DEBUG_LOG, ADB_SHELL, COMMAND, DONE, FAILED }
   缺失、非法、不同 boot 或读取失败不抑制。主动 stop 后同 boot 不自动重启，下一 boot 恢复；手动
   直启仍可用。
 - Companion session 只读：只允许 `system.hello` 和 `system.status`；其余方法、文件调用、
-  `openTaskSnapshot` 和日志流以 `PERMISSION_DENIED` 拒绝。主用户的 policy/VPN/rewriter 没有
-  main-scope RPC，也不由 Companion 控制。
+  `openTaskSnapshot` 和日志流以 `PERMISSION_DENIED` 拒绝，Companion 也不推 `system.policy`、不读
+  `system.permissions`。managed target 下主用户的 `system.policy`/`system.permissions`/
+  `system.repair` 由 daemon 的 `mainEnsureEngine` 服务，由 primary session 调用；主用户
+  VPN/rewriter 不由 Companion 控制，`vpn.restore`、display、teardown 和 `update.install` 要求
+  main target。
 - bootstrap 的一次运行按 row、profile、managed daemon 的顺序多次打开页面；每次由 `withEngineeringMode`
   建立独立的 `UiAutomation` 连接，`DONE` 只表示本次命令已提交。
 - 如果进入输入页时 `start_btn1` 显示 `END`，说明上一条命令还在跑：点一次结束它，再重新输入。

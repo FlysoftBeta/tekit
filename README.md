@@ -27,7 +27,13 @@ it.
 - `tekit-daemon` — uid 1000, `app_process`, `app.tekit.daemon.DaemonMain`, one target user, single
   instance on the abstract socket `app.tekit.daemon`. When the target is not the main user it also
   attaches to the main Companion through a second bridge; that companion session is read-only
-  (`system.hello`, `system.status`). A main target has no companion bridge.
+  (`system.hello`, `system.status`). A main target has no companion bridge. The managed Primary
+  handshake pushes the persisted `DevicePolicy` and reads `system.permissions`; the main Companion
+  handshake sends only `system.hello` and `system.status`. For a managed target the daemon creates
+  the main-user Ensure engine on primary attach and starts its loop only after the Primary's first
+  `system.policy`, applying that policy first; the default policy does not write the main user's
+  settings. The main-user engine does not write the managed user's settings. Main-user VPN/rewriter
+  configuration sync and Companion-side VPN/rewriter control are not implemented.
 - `tekit-adb` — uid 2000, `app_process`, `app.tekit.adb.BootstrapMain`, one bootstrap run; installs
   both App users, prepares the managed profile and starts the managed Primary and daemon.
 - Host boot suite and release — `boot/installer`, `boot/rewriter`, `tools/release/package.js`; they

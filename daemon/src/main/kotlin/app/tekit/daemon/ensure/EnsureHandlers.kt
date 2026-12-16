@@ -13,25 +13,24 @@ import app.tekit.protocol.RpcException
  * `system.policy` and `system.repair` like every other mutating method, and the engine's pass lock
  * serializes the passes either way. `system.permissions` only reads the snapshot.
  *
- * The three methods are main-scoped (Phase 3B): the target check runs before the engine lookup, so a
- * daemon targeting a managed profile answers PERMISSION_DENIED while it has no ensure engine.
+ * The daemon serving the main user runs the target-user engine; a daemon targeting another user
+ * runs the engine for the main user's policy. The selected engine is absent until the primary App
+ * has attached.
  */
 internal class EnsureHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
         on(Methods.SystemPolicy) { policy ->
-            runtime.requireMainTarget(Methods.SystemPolicy.name)
             engine().apply(policy)
+            // A daemon targeting another user defers the main-user engine loop until the Primary
+            // sends its first policy, so the default policy cannot briefly disable USB debugging
+            // before the App's own policy arrives.
+            runtime.startMainEnsureEngine()
         }
-        on(Methods.SystemPermissions) {
-            runtime.requireMainTarget(Methods.SystemPermissions.name)
-            engine().snapshot()
-        }
-        on(Methods.SystemRepair) {
-            runtime.requireMainTarget(Methods.SystemRepair.name)
-            engine().repair()
-        }
+        on(Methods.SystemPermissions) { engine().snapshot() }
+        on(Methods.SystemRepair) { engine().repair() }
     }
 
-    private fun engine(): EnsureEngine = runtime.ensureEngine
-        ?: throw RpcException(ErrorCode.UNAVAILABLE, "the ensure engine is not running")
+    private fun engine(): EnsureEngine =
+        selectEnsureEngine(runtime.targetUserId, runtime.ensureEngine, runtime.mainEnsureEngine)
+            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the ensure engine is not running")
 }

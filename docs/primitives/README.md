@@ -31,10 +31,14 @@ boot/package period 未尝试且本 boot 未被抑制。成功信号是 daemon �
 session 只在 primary session 建立后出现。`system.stop` 把当前 `Settings.Global.BOOT_COUNT` 写入
 `Settings.Global.tekit_auto_activation_suppressed_boot`，本 boot 不再自动；下一 boot 恢复，手动直启
 仍可用。没有 Companion 或无障碍服务时，仍走 Primary 的手动工程模式命令。Companion session 只读，
-只允许 `system.hello` 和 `system.status`，主用户 policy/VPN/rewriter 不由它控制。
+只允许 `system.hello` 和 `system.status`；它不推 policy、不读 permissions，主用户 VPN/rewriter
+不由它控制。managed target 下主用户的 `system.policy`/`system.permissions`/`system.repair` 由
+daemon 的 `mainEnsureEngine` 服务，由 managed Primary 通过 primary session 调用；`vpn.restore`、
+display、teardown 和 `update.install` 要求 main target。
 
-daemon 的主用户作用域按该实例的目标用户判断，与 App 的运行时角色无关。角色的解析与门控规则见
-[architecture](../architecture.md#app-runtime-role)，自动激活条件见
+daemon 的 Ensure engine 按该实例的目标用户选择（main 用 target-user engine，其他 target 用
+`mainEnsureEngine`），与 App 的运行时角色无关；main-target-only 方法由 daemon target 决定。
+角色的解析与门控规则见 [architecture](../architecture.md#app-runtime-role)，自动激活条件见
 [architecture](../architecture.md#startup-and-daemon-activation)，Companion session 授权见
 [contracts](../contracts.md#session-authorization)，daemon 主用户作用域见
 [contracts](../contracts.md#main-user-target-scope)。

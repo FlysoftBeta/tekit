@@ -8,20 +8,18 @@ import app.tekit.protocol.RpcException
 /**
  * The Phase 3B main scope rule for the methods that operate on the main user's state.
  *
- * A daemon instance targets one user. The methods in [names] read or write the main user's policy,
- * permissions, repair, VPN/teardown state, display baseline and self-update, so the instance serves
- * them only while its target is the main user. Methods outside [names] keep their own target
- * semantics.
+ * A daemon instance targets one user. The methods in [names] read or write the main user's VPN
+ * restore and teardown state, display baseline and self-update, so the instance serves them only
+ * while its target is the main user. Methods outside [names] keep their own target semantics;
+ * `system.policy`, `system.permissions` and `system.repair` select the ensure engine for their
+ * policy scope.
  *
- * The rule is temporary (Phase 3B) and belongs to the request's scope, not to the method names
- * permanently: an explicit main-scoped or companion session can carry the main scope to a daemon
- * targeting another user.
+ * The main Companion session is read-only and does not carry a main scope for these operations.
+ * The rule belongs to the request's scope, not to the method names permanently; a future explicit
+ * main-scoped request can serve them from a daemon targeting another user.
  */
 internal object MainScopedMethods {
     private val names: Set<String> = setOf(
-        Methods.SystemPolicy.name,
-        Methods.SystemPermissions.name,
-        Methods.SystemRepair.name,
         Methods.VpnRestore.name,
         Methods.DisplayBaseline.name,
         Methods.DisplayTry.name,
@@ -49,7 +47,7 @@ internal object MainScopedMethods {
         return RpcException(
             ErrorCode.PERMISSION_DENIED,
             "$operation requires the main user target (target is $targetUserId): $reason; " +
-                "a main-scoped or companion session is not available yet",
+                "no request-scoped main scope is available for this operation",
         )
     }
 }

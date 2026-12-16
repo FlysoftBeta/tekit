@@ -79,9 +79,11 @@ import kotlinx.coroutines.withTimeoutOrNull
  *
  * Only the main process constructs it. It loads `app-state.json` once, publishes an immutable
  * [Snapshot] after every change, and drives the session handshake whenever [DaemonRegistry] gains a
- * daemon: the handshake reads `system.hello` and `system.status` and publishes the local session
- * state. Policy, permission, MDM, display and engineer-mode operations happen only through explicit
- * UI actions on a live daemon session.
+ * daemon: the handshake reads `system.hello` and `system.status`; a [RuntimeRole.PRIMARY] session
+ * also pushes the current DevicePolicy with `system.policy` and reads the permission snapshot with
+ * `system.permissions` before publishing the session state, while a [RuntimeRole.COMPANION] session
+ * publishes only its connection state. Policy, permission, MDM, display and engineer-mode operations
+ * outside that handshake happen only through explicit UI actions on a live daemon session.
  *
  * Managed APK install and uninstall run through [installPackage] and [uninstall]; their progress and
  * result are published as [Snapshot.lastInstallMessage].
@@ -1198,15 +1200,52 @@ class ProductRuntime(
 
     /**
      * Publishes the connected state for a handshake with a matching daemon build.
+     *
+     * A Primary session pushes the current DevicePolicy and reads the permission snapshot first,
+     * under [vpnPolicyLock] so the handshake and an explicit policy write keep the user's last
+     * intent. A daemon that does not implement either method stays connected. The Companion session
+     * publishes only its connection state.
      */
-    private fun runHandshakeSteps(daemon: IDaemonService, status: DaemonStatus) {
+    private suspend fun runHandshakeSteps(daemon: IDaemonService, status: DaemonStatus) {
+        if (!HandshakeSteps.pushesPolicyAndPermissions(role)) {
+            publish(currentDaemon = daemon) {
+                it.copy(
+                    daemonConnected = true,
+                    daemonStatus = status,
+                    permissions = null,
+                    statusText = "daemon 已连接（${status.state}，pid ${status.pid}）",
+                    lastError = status.lastError,
+                )
+            }
+            return
+        }
+        var permissions: PermissionSnapshot? = null
+        var failure: String? = null
+        vpnPolicyLock.withLock {
+            if (!isCurrent(daemon)) return@withLock
+            try {
+                daemonClient.call(
+                    Methods.SystemPolicy,
+                    snapshot.state.config.toDevicePolicy(vpnEnabled = vpnWanted),
+                )
+            } catch (error: RpcException) {
+                HandshakeSteps.failureMessage(error, "推送策略失败")?.let { failure = it }
+            }
+            if (!isCurrent(daemon)) return@withLock
+            try {
+                permissions = daemonClient.call(Methods.SystemPermissions, Unit)
+            } catch (error: RpcException) {
+                HandshakeSteps.failureMessage(error, "读取权限状态失败")?.let { failure = it }
+            }
+        }
+        if (!isCurrent(daemon)) return
         publish(currentDaemon = daemon) {
             it.copy(
                 daemonConnected = true,
                 daemonStatus = status,
-                permissions = null,
+                permissions = permissions,
                 statusText = "daemon 已连接（${status.state}，pid ${status.pid}）",
-                lastError = status.lastError,
+                lastError = failure ?: status.lastError,
             )
         }
     }

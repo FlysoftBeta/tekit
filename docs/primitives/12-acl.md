@@ -144,8 +144,11 @@ daemon 时运行的 `pidof`。`row.sh` 里的 `content` 和 `profile.sh` 里的 
   系统服务 binder 交给 uid 1000 进程使用（[10](10-bridge.md)）。Android 层需要 `exported` 与 uid 校验。
 - **Companion bridge**：目标不是主用户时，daemon 还会打开主用户 provider 得到独立的只读 companion
   session。daemon 对它只放行 `system.hello`、`system.status`；其他方法、文件调用、
-  `openTaskSnapshot` 和日志流拒绝 `PERMISSION_DENIED`。主用户 policy/VPN/rewriter 没有
-  main-scope RPC（[contracts](../contracts.md#session-authorization)）。
+  `openTaskSnapshot` 和日志流拒绝 `PERMISSION_DENIED`。managed target 下主用户的
+  `system.policy`/`system.permissions`/`system.repair` 由 `mainEnsureEngine` 服务，由 primary
+  session 调用；Companion 不推 policy、不读 permissions，也不控制主用户 VPN/rewriter。
+  `vpn.restore`、display、teardown 和 `update.install` 要求 main target
+  （[contracts](../contracts.md#session-authorization)）。
 - **profile owner**：参考策略 c6 里 `sprd_engineermode_app` 没有 `device_policy_service` 的
   `service_manager find`；AOSP 把 `device_policy_service` 归入 `app_api_service`，
   `untrusted_app_all` 有 `app_api_service` find。daemon 的本地 DPM 查询失败时，经 bridge 的

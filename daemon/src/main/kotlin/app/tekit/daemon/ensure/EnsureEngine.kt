@@ -1,7 +1,6 @@
 package app.tekit.daemon.ensure
 
 import android.util.Log
-import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.system.AppOps
 import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.Endpoints
@@ -17,6 +16,50 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+/** The ensurers one engine runs, in pass order. */
+internal enum class EnsureKind {
+    ACCESSIBILITY,
+    VPN_APP_OP,
+    ALWAYS_ON_VPN,
+    VPN_ICON,
+    ASSISTANT,
+    USB_DEBUGGING,
+    BLUETOOTH,
+    DOCUMENTS_UI,
+    VPN_CONSENT,
+    PERSISTENT_APPS,
+}
+
+/**
+ * The ensurers an engine runs when [includeAssistant] is set. The assistant is the App's dock
+ * shortcut; the main-user scope of a daemon targeting another user has no dock UI, so its engine
+ * omits it.
+ */
+internal fun ensureKinds(includeAssistant: Boolean): List<EnsureKind> = buildList {
+    add(EnsureKind.ACCESSIBILITY)
+    add(EnsureKind.VPN_APP_OP)
+    add(EnsureKind.ALWAYS_ON_VPN)
+    add(EnsureKind.VPN_ICON)
+    if (includeAssistant) add(EnsureKind.ASSISTANT)
+    add(EnsureKind.USB_DEBUGGING)
+    add(EnsureKind.BLUETOOTH)
+    add(EnsureKind.DOCUMENTS_UI)
+    add(EnsureKind.VPN_CONSENT)
+    add(EnsureKind.PERSISTENT_APPS)
+}
+
+/** A running ensure loop that can be stopped. */
+internal fun interface EnsureStopper {
+    fun stop()
+}
+
+/** Stops every engine that exists; a missing engine is a no-op. */
+internal fun stopEnsureEngines(vararg engines: EnsureStopper?) {
+    for (engine in engines) {
+        engine?.stop()
+    }
+}
+
 /**
  * Keeps the device state tekit depends on at the value of the App's [DevicePolicy].
  *
@@ -25,29 +68,35 @@ import kotlinx.coroutines.launch
  * policy is the App's, and after a daemon restart the App pushes it again while the default policy
  * covers the interval.
  *
+ * The engine reconciles one [PolicyScope]. An engine built with [includeAssistant] includes
+ * [AssistantEnsurer]; a daemon targeting another user runs its main-user engine without it.
+ *
  * The engine only reconciles the desired state. While the policy keeps the VPN off, the three VPN
  * ensurers return immediately; the one-shot cleanup is the separate `vpn.restore` op.
  *
  * The engine is alive for the daemon instance, not for one App attachment. A pass without an
  * attached session still keeps the settings that do not need the package service, and the ensurers
  * that do need it skip until the App comes back.
- *
- * The engine is created and started only when the daemon targets the main user (Phase 3B main
- * scope). A daemon targeting a managed profile keeps no ensure loop.
  */
-internal class EnsureEngine(private val runtime: DaemonRuntime) {
-    private val ensurers: List<Ensurer> = listOf(
-        AccessibilityEnsurer(runtime.settings),
-        VpnAppOpEnsurer(runtime),
-        AlwaysOnVpnEnsurer(runtime.settings),
-        VpnIconEnsurer(runtime.settings),
-        AssistantEnsurer(runtime.settings),
-        UsbDebuggingEnsurer(runtime.helperPolicy, runtime.settings),
-        BluetoothEnsurer(runtime.helperPolicy),
-        DocumentsUiEnsurer(runtime),
-        VpnConsentEnsurer(runtime),
-        PersistentAppsEnsurer(runtime.settings),
-    )
+internal class EnsureEngine(
+    private val policyScope: PolicyScope,
+    includeAssistant: Boolean = true,
+) : EnsureStopper {
+    private val ensurers: List<Ensurer> = ensureKinds(includeAssistant).map { kind ->
+        when (kind) {
+            EnsureKind.ACCESSIBILITY -> AccessibilityEnsurer(policyScope.settings)
+            EnsureKind.VPN_APP_OP -> VpnAppOpEnsurer(policyScope)
+            EnsureKind.ALWAYS_ON_VPN -> AlwaysOnVpnEnsurer(policyScope.settings)
+            EnsureKind.VPN_ICON -> VpnIconEnsurer(policyScope.settings)
+            EnsureKind.ASSISTANT -> AssistantEnsurer(policyScope.settings)
+            EnsureKind.USB_DEBUGGING ->
+                UsbDebuggingEnsurer(policyScope.helperPolicy, policyScope.settings)
+            EnsureKind.BLUETOOTH -> BluetoothEnsurer(policyScope.helperPolicy)
+            EnsureKind.DOCUMENTS_UI -> DocumentsUiEnsurer(policyScope)
+            EnsureKind.VPN_CONSENT -> VpnConsentEnsurer(policyScope)
+            EnsureKind.PERSISTENT_APPS -> PersistentAppsEnsurer(policyScope.settings)
+        }
+    }
 
     /** Held by every pass and by every snapshot, so a read never observes a half-applied pass. */
     private val passLock = ReentrantLock()
@@ -122,7 +171,7 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
      * Stops the loop and waits for a pass that is already running. Idempotent, so calling it both
      * before the lifecycle hooks and from the exit hook is safe.
      */
-    fun stop() {
+    override fun stop() {
         val running = synchronized(guard) {
             stopped = true
             val current = job
@@ -143,13 +192,19 @@ internal class EnsureEngine(private val runtime: DaemonRuntime) {
     }
 
     private fun readSnapshotLocked(): PermissionSnapshot {
-        val session = runtime.session ?: return NOTHING_SET
+        val appUid = policyScope.appUid() ?: return NOTHING_SET
         return permissionSnapshot(
-            accessibilityServices = runtime.settings.secure(EnsureTargets.ACCESSIBILITY_SERVICES),
-            accessibilityEnabled = runtime.settings.secure(EnsureTargets.ACCESSIBILITY_ENABLED),
-            vpnAppOp = runtime.appOps.checkOp(AppOps.ACTIVATE_VPN, session.appUid, Endpoints.APP_PACKAGE),
-            alwaysOnVpnApp = runtime.settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP),
-            alwaysOnVpnLockdown = runtime.settings.secure(EnsureTargets.ALWAYS_ON_VPN_LOCKDOWN),
+            accessibilityServices = policyScope.settings.secure(
+                EnsureTargets.ACCESSIBILITY_SERVICES,
+            ),
+            accessibilityEnabled = policyScope.settings.secure(EnsureTargets.ACCESSIBILITY_ENABLED),
+            vpnAppOp = policyScope.appOps.checkOp(
+                AppOps.ACTIVATE_VPN,
+                appUid,
+                Endpoints.APP_PACKAGE,
+            ),
+            alwaysOnVpnApp = policyScope.settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP),
+            alwaysOnVpnLockdown = policyScope.settings.secure(EnsureTargets.ALWAYS_ON_VPN_LOCKDOWN),
         )
     }
 

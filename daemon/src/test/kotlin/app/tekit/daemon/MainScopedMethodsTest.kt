@@ -45,14 +45,14 @@ class MainScopedMethodsTest {
 
     @Test
     fun refusalIsNullForTheMainTarget() {
-        assertNull(MainScopedMethods.refusal(Methods.SystemPolicy.name, Endpoints.USER_ID))
+        assertNull(MainScopedMethods.refusal(Methods.VpnRestore.name, Endpoints.USER_ID))
     }
 
     @Test
     fun refusalNamesTheOperationAndTarget() {
-        val refusal = MainScopedMethods.refusal(Methods.SystemPolicy.name, 10)
+        val refusal = MainScopedMethods.refusal(Methods.VpnRestore.name, 10)
         assertEquals(ErrorCode.PERMISSION_DENIED, refusal?.code)
-        assertTrue(refusal?.message.orEmpty().contains(Methods.SystemPolicy.name))
+        assertTrue(refusal?.message.orEmpty().contains(Methods.VpnRestore.name))
         assertTrue(refusal?.message.orEmpty().contains("target is 10"))
     }
 
@@ -67,9 +67,9 @@ class MainScopedMethodsTest {
         val expected = mapOf(
             Methods.SystemHello.name to false,
             Methods.SystemStatus.name to false,
-            Methods.SystemPermissions.name to true,
-            Methods.SystemRepair.name to true,
-            Methods.SystemPolicy.name to true,
+            Methods.SystemPermissions.name to false,
+            Methods.SystemRepair.name to false,
+            Methods.SystemPolicy.name to false,
             Methods.VpnRestore.name to true,
             Methods.SystemStartActivity.name to false,
             Methods.SystemReboot.name to false,

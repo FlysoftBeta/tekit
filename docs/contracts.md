@@ -160,11 +160,13 @@ previous attachment stays as a handoff fallback.
 against the primary and companion sessions
 ([`SessionAccess`](../daemon/src/main/kotlin/app/tekit/daemon/SessionAccess.kt)). A UID that matches
 neither session, or both sessions, is `PERMISSION_DENIED`. The primary session's UID keeps every
-method. The companion session's UID may call only `system.hello` and `system.status`
+method, including `system.policy`, `system.permissions` and `system.repair`. The companion
+session's UID may call only `system.hello` and `system.status`
 ([`CompanionMethods`](../daemon/src/main/kotlin/app/tekit/daemon/CompanionMethods.kt)); every other
 method, `callWithFile`/`callWithFiles`, `openTaskSnapshot` and the log streams are
-`PERMISSION_DENIED` before dispatch. The companion session is read-only and does not call the
-main-target methods; there is no request-scoped main scope or explicit main-scoped RPC (see
+`PERMISSION_DENIED` before dispatch. The companion session is read-only and does not select the
+main-user ensure engine. The primary session's three ensure calls do; there is no separate
+request-scoped main scope or main-scoped RPC (see
 [Main-user target scope](#main-user-target-scope)).
 
 The primary session is the target-user App session; the companion session is the main-user App
@@ -349,30 +351,58 @@ starting/stopping. Read-only methods bypass the gate. The companion session may 
 
 ### Main-user target scope
 
-A daemon serves the main user's policy, permission, repair, VPN, display and self-update state only
-when its target user is user 0. The handlers for `system.policy`, `system.permissions`,
-`system.repair`, `vpn.restore`, `display.baseline`, `display.try`, `display.confirm`,
-`display.cancel`, `teardown` and `update.install` call
+The daemon's target user selects the Ensure engine and which handlers run only in the
+main-user scope. The remaining main-target-only handlers are `vpn.restore`, `display.baseline`,
+`display.try`, `display.confirm`, `display.cancel`, `teardown` and `update.install`. They call
 [`DaemonRuntime.requireMainTarget`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt),
 which refuses a non-main target with `PERMISSION_DENIED`; the refusal message names the operation
 and the daemon target.
-[`MainScopedMethods`](../daemon/src/main/kotlin/app/tekit/daemon/MainScopedMethods.kt) holds the
-method list and builds the refusal. The target check runs before the operation reads its ensure
-engine, attachment or plan. A non-main daemon has no ensure engine; its ensure handlers still
-answer `PERMISSION_DENIED` because the target check precedes the engine lookup. `BootCoordinator`
-measures the display baseline only for a main-target daemon.
+[`MainScopedMethods`](../daemon/src/main/kotlin/app/tekit/daemon/MainScopedMethods.kt) holds this
+list and builds the refusal. The target check runs before the operation reads its attachment or
+plan. `BootCoordinator` measures the display baseline only for a main-target daemon.
+
+`system.policy`, `system.permissions` and `system.repair` have no target guard. They select the
+Ensure engine by the daemon target: a main target uses the target-user engine, another target uses
+`mainEnsureEngine`, and a missing engine is `UNAVAILABLE`. On a managed target these three methods
+operate on the main user's policy and `PermissionSnapshot`, while the managed target's settings are
+not written by the main-user engine. The primary session's UID may call them; the companion
+session is limited to `system.hello` and `system.status` (see
+[Session authorization](#session-authorization)).
+
+Each engine is built from a
+[`PolicyScope`](../daemon/src/main/kotlin/app/tekit/daemon/ensure/PolicyScope.kt) of settings,
+packages, `appUid`, appOps and helperPolicy. For `target == main`, the target-user engine uses
+`runtime.settings`, `runtime.packages`, the primary session's App UID, the daemon AppOps and helper
+policy, and `includeAssistant = true`; its loop starts at primary attach with the default policy.
+For another target, `mainEnsureEngine` is created on primary attach; its loop starts on the first
+`system.policy`, which is applied before the loop starts, so the default policy does not write the
+main user's settings. It uses a main-user `SettingsStore(providers, 0)` and `mainPackages`, shares
+the AppOps and helper policy, and sets `includeAssistant = false`. Its `appUid` is the companion
+session's App UID when present; otherwise it is `mainPackages.getPackageUid(app.tekit)`, and a
+`NOT_FOUND` lookup yields a null UID. The main user has no dock UI, so the Assistant ensurer does
+not run in `mainEnsureEngine`; Bluetooth, USB debugging, accessibility, VPN, DocumentsUI and
+persistent apps are included. Before the first `system.policy`, a pass uses the default policy;
+`system.repair` before the first `system.policy` runs a pass with that default, and
+`system.permissions` reads the snapshot and does not start the loop. The target-user engine for a
+main target starts its loop at primary attach; the main-user engine for another target starts its
+loop on the first `system.policy`. The managed Primary's handshake pushes a policy and reads the
+permission snapshot, while the main Companion handshake pushes none. The settings Ensure writes are
+outputs, not the source of the policy.
 
 `system.stop`, `system.restart`, `system.reboot`, `system.startActivity`, `profile.*`, `mdm.*`,
 `ifly.login`, tasks and usage are outside the rule and keep their own target semantics.
 `profile.installSelf` is outside this rule and remains subject to the profile methods' separate
 main-target requirement, which returns `BAD_REQUEST` on a non-main target. The check follows the
 daemon target, not the App runtime role. No request-scoped main session or explicit main-scoped RPC
-carries the main target to a daemon targeting another user; the daemon target alone decides. The
-main-user Companion session is not a main scope: it is read-only (`system.hello`/`system.status`),
-and the main-user policy, VPN and rewriter operations stay unavailable to it. The Companion's
-automatic activation starts the daemon for the managed-profile marker user, never user 0; without a
-Companion the Primary's manual EngineerMode command starts it. The main Companion has no UI, and the
-first bootstrap starts the managed-target daemon directly through its engineering-mode command.
+carries a main target to a daemon targeting another user; the daemon target alone selects the
+Ensure engine and decides the main-target-only handlers. The main-user Companion session is not a
+main scope: it is read-only (`system.hello`/`system.status`) and cannot call the three Ensure
+methods. Main-user VPN/rewriter configuration sync and Companion-side VPN/rewriter control are not
+implemented; Ensure maintains only the main-user VPN system gates, and the Primary's local
+VpnService path is outside this main-user scope. The Companion's automatic activation starts the
+daemon for the managed-profile marker user, never user 0; without a Companion the Primary's manual
+EngineerMode command starts it. The main Companion has no UI, and the first bootstrap starts the
+managed-target daemon directly through its engineering-mode command.
 
 The catalogue and the package are separate interfaces: `mdm.rowWrite` and `mdm.rowDelete` change only
 `APP_INFO`, `mdm.apps` reads it with the main user's installed versions, `mdm.install` installs only
@@ -384,10 +414,11 @@ package.
 
 The daemon's target user applies to Settings.Secure and the settings-provider `_user` argument,
 package queries and enabled settings, display density, recent tasks, usage foreground and
-`system.startActivity`; `Settings.Global` is device-wide. `update.install` requires the main target
-and writes and rolls back the self row; `mdm.*`, `ifly.login` and the MDM catalogue use the main
-user, and `mdm.install` and `mdm.uninstall` act only on the main user. The profile methods are
-served only while the daemon targets user 0; another target is `BAD_REQUEST`.
+`system.startActivity`; the `mainEnsureEngine` PolicyScope is the main-user exception and uses
+main-user settings and packages. `Settings.Global` is device-wide. `update.install` requires the
+main target and writes and rolls back the self row; `mdm.*`, `ifly.login` and the MDM catalogue use
+the main user, and `mdm.install` and `mdm.uninstall` act only on the main user. The profile methods
+are served only while the daemon targets user 0; another target is `BAD_REQUEST`.
 `profile.installSelf` acts on the managed profile user named by `profileUserId`, not on the daemon
 target. The daemon target is set only when the process starts.
 
@@ -412,6 +443,21 @@ returns the failed items, and the App stops its VPN only when that list is empty
 `VpnRestoreResult` is `{failures: [{step, error}]}` with step `ALWAYS_ON`, `APP_OPS` or
 `CONFIRM_DIALOG` and `error` an `RpcError`. `PermissionSnapshot` is the four gates `accessibility`,
 `vpnAppOp`, `alwaysOnVpn` and `lockdown`.
+
+### Primary and companion handshakes
+
+[`ProductRuntime`](../app/src/main/kotlin/app/tekit/ProductRuntime.kt) publishes the connection,
+build relation and status from `system.hello` and `system.status`. For a `PRIMARY` App the handshake
+serializes two further calls in `vpnPolicyLock`: it first sends `system.policy` with
+`snapshot.state.config.toDevicePolicy(vpnEnabled = snapshot.state.vpnWanted)` and then reads
+`system.permissions`. Under a managed target the returned `PermissionSnapshot` is the main user's
+four gates. The handshake tolerates `UNKNOWN_METHOD` for these calls; a daemon disconnect or a
+superseded session aborts it. Explicit UI policy pushes retain their own error
+semantics.
+
+A `COMPANION` App's handshake sends only `system.hello` and `system.status`; it sends no policy and
+reads no permissions. No handshake sends `mdm.reconcile`, settles a display trial, removes an
+engineering-mode task or sends `system.restart`.
 
 ## Managed profile
 
@@ -730,10 +776,11 @@ The default record:
 - `logCollect.windows` maps a trigger (`BOOT`, `MANUAL`, `KEYWORD:<keyword>`, `PRESET:<preset>`) to the
   logcat lines kept before and after it; `before: null` is the whole system buffer and an absent
   trigger uses `{before: 1000, after: 500}`.
-- `vpnWanted` is the App's VPN master intent. `AppConfig.toDevicePolicy(vpnEnabled)` is the only
-  value the daemon receives; it carries `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`,
-  `vpnEnabled` and `alwaysRunApps`. Telemetry, local policy, the auto-activation setting, process
-  lookup and log collection stay in the App. A fresh-install `config` is applied from the
+- `vpnWanted` is the App's VPN master intent. `AppConfig.toDevicePolicy(vpnEnabled)` builds the
+  `DevicePolicy`; the Primary handshake and explicit UI policy actions send it to the daemon. It
+  carries `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`, `vpnEnabled` and `alwaysRunApps`.
+  Telemetry, local policy, the auto-activation setting, process lookup and log collection stay in
+  the App. A fresh-install `config` is applied from the
   [installer appConfig](#installer-appconfig) when the managed Primary's `SettingsActivity` reads
   it; the main Companion is not started with the extra and its automatic activation reads the
   setting from its own `app-state.json`.

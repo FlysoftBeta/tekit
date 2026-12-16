@@ -6,6 +6,9 @@ import android.os.SystemClock
 import android.util.Log
 import app.tekit.daemon.ensure.EnsureEngine
 import app.tekit.daemon.ensure.EnsureHandlers
+import app.tekit.daemon.ensure.PolicyScope
+import app.tekit.daemon.ensure.mainScopeAppUid
+import app.tekit.daemon.ensure.stopEnsureEngines
 import app.tekit.daemon.install.InstallHandlers
 import app.tekit.daemon.install.UninstallHandlers
 import app.tekit.daemon.mdm.AppListHandlers
@@ -88,9 +91,17 @@ internal class DaemonRuntime {
     var mainInstaller: Installer? = null
         private set
 
-    /** Created on the first App attach; it outlives the attachment and is stopped on exit. */
+    /** The target user's ensure engine; created on the first App attach and stopped on exit. */
     @Volatile
     var ensureEngine: EnsureEngine? = null
+        private set
+
+    /**
+     * The main user's ensure engine; created on the first primary App attach of an instance
+     * targeting another user and stopped on exit.
+     */
+    @Volatile
+    var mainEnsureEngine: EnsureEngine? = null
         private set
 
     @Volatile
@@ -124,6 +135,9 @@ internal class DaemonRuntime {
         private set
 
     lateinit var settings: SettingsStore
+        private set
+
+    lateinit var mainSettings: SettingsStore
         private set
 
     lateinit var mdmCatalog: MdmCatalog
@@ -194,6 +208,7 @@ internal class DaemonRuntime {
         system = SystemContext.create()
         providers = ProviderClient()
         settings = SettingsStore(providers, targetUserId)
+        mainSettings = SettingsStore(providers, Endpoints.USER_ID)
         mdmCatalog = MdmCatalog(providers)
         helperPolicy = HelperPolicyStore(providers)
         appOps = AppOps(system)
@@ -260,7 +275,7 @@ internal class DaemonRuntime {
         companionBridge?.let { companion ->
             lifecycle.onExit("Companion App bridge") { companion.stop() }
         }
-        lifecycle.onExit("ensure engine") { ensureEngine?.stop() }
+        lifecycle.onExit("ensure engine") { stopEnsureEngines(ensureEngine, mainEnsureEngine) }
         lifecycle.onExit("display density") { display.close() }
         val acquired = when (claim) {
             is InstanceClaim.Held -> claim.lock
@@ -338,7 +353,7 @@ internal class DaemonRuntime {
             bridge.stop()
         }
         companionBridge?.stop()
-        ensureEngine?.stop()
+        stopEnsureEngines(ensureEngine, mainEnsureEngine)
         if (this::lifecycle.isInitialized) {
             lifecycle.stop()
         }
@@ -418,12 +433,19 @@ internal class DaemonRuntime {
     }
 
     /**
+     * Starts the main-user ensure loop on a daemon targeting another user. Called after the Primary
+     * sends its first policy; a main-target daemon already started its own target engine.
+     */
+    fun startMainEnsureEngine() {
+        if (targetUserId == Endpoints.USER_ID) return
+        mainEnsureEngine?.start(scope)
+    }
+
+    /**
      * Refuses [operation] unless this daemon instance targets the main user.
      *
-     * Phase 3B main scope: the ensure loop, the display baseline and the main-user write methods
-     * are served by the main-targeted instance. The rule belongs to the request's scope, not to
-     * the method names permanently: an explicit main-scoped or companion session can carry the
-     * main scope to a daemon targeting another user.
+     * The remaining main-scope methods are served by a main-targeted instance. The main Companion
+     * session is read-only and does not carry this scope; a future explicit main-scoped request can.
      */
     fun requireMainTarget(operation: String, detail: String? = null) {
         MainScopedMethods.refusal(operation, targetUserId, detail)?.let { throw it }
@@ -432,12 +454,11 @@ internal class DaemonRuntime {
     private fun onAppAttached(session: AppSession) {
         val packageStore = Packages(session.packageManager, targetUserId)
         val mainStore = Packages(session.packageManager, Endpoints.USER_ID)
-        // Phase 3B main scope: the ensure loop reconciles the main user's policy and permissions,
-        // so a daemon targeting a managed profile neither creates nor starts it.
         val ensure = if (targetUserId == Endpoints.USER_ID) {
-            ensureEngine ?: EnsureEngine(this).also { ensureEngine = it }
+            ensureEngine ?: EnsureEngine(targetPolicyScope()).also { ensureEngine = it }
         } else {
-            null
+            mainEnsureEngine ?: EnsureEngine(mainPolicyScope(), includeAssistant = false)
+                .also { mainEnsureEngine = it }
         }
         packages = packageStore
         installer = Installer(packageStore, session.packageInstaller, targetUserId)
@@ -448,7 +469,9 @@ internal class DaemonRuntime {
         // The companion is offered only after the target App attached, so a companion session
         // proves the daemon serves a live Primary rather than merely running for its target.
         companionBridge?.start()
-        ensure?.start(scope)
+        if (targetUserId == Endpoints.USER_ID) {
+            ensure.start(scope)
+        }
         Log.i(
             TAG,
             "App ${session.packageName} ${session.versionName} (${session.versionCode}) " +
@@ -459,6 +482,28 @@ internal class DaemonRuntime {
         // once per process (BootCoordinator skips a recorded one).
         bootCoordinator.onAppAttached(session)
     }
+
+    /** The target user's policy scope. */
+    private fun targetPolicyScope(): PolicyScope = PolicyScope(
+        settings = settings,
+        packages = { packages },
+        appUid = { session?.appUid },
+        appOps = appOps,
+        helperPolicy = helperPolicy,
+    )
+
+    /** The main user's policy scope, served by a daemon targeting another user. */
+    private fun mainPolicyScope(): PolicyScope = PolicyScope(
+        settings = mainSettings,
+        packages = { mainPackages },
+        appUid = {
+            mainScopeAppUid(companionSession?.appUid) {
+                mainPackages?.getPackageUid(Endpoints.APP_PACKAGE)
+            }
+        },
+        appOps = appOps,
+        helperPolicy = helperPolicy,
+    )
 
     private fun onAppDetached() {
         if (session != null) {
