@@ -181,21 +181,24 @@ enum class Step { OPENING, DEBUG_LOG, ADB_SHELL, COMMAND, DONE, FAILED }
   直启仍可用。
 - Companion session 的 generic RPC 白名单是 `system.hello` 和 `system.status`；其余 generic 方法、
   generic 文件调用、`openTaskSnapshot` 和日志流以 `PERMISSION_DENIED` 拒绝。typed companion TUN
-  三个方法是白名单的显式 fd 例外：`offerCompanionTun` 只由 companion 调，`takeCompanionTun` 只由
-  primary 调，`withdrawCompanionTun` 两者都可调；它们不经过 generic dispatcher 或 exclusive gate。
+  三个方法是白名单的显式 fd 例外：`offerCompanionTun(String token, in PFD, callback)` 只由 companion
+  调，参数顺序固定 token 在前、fd 在后；`takeCompanionTun(out PFD[])` 只由 primary 调，成功 frame
+  result 为 `CompanionTunTake(token)`；`withdrawCompanionTun` 两者都可调且不带 token。它们不经过
+  generic dispatcher 或 exclusive gate。daemon 对同 token 的重复 offer 关闭新 duplicate 并保留
+  已持有的 fd/token；不同 token 替换并关闭旧 fd。
   Companion 不推 `system.policy`、不读 `system.permissions`。managed target 下主用户的
   `system.policy`/`system.permissions`/`system.repair` 由 daemon 的 `mainEnsureEngine` 服务，由
   primary session 调用。VPN 的 profile、规则、rewriter、开关和单 core 归 Managed Primary；Companion
-  是主用户里的 daemon-like role，只运行 forwarder，按主用户 always-on selection 建立主用户 TUN 并
-  提供 fd，不拥有独立 VPN 配置或开关，不运行完整本地 VPN/rewriter。managed target 下 primary
-  session 可以调用 `vpn.restore` 并作用于主用户；`MainScopedMethods` 只剩 display、teardown 和
-  `update.install`。typed `resolveCompanionOwner` 只接受 primary session 且需要 companion
-  session；daemon 打开主用户 App 的 `BridgeProvider` 调 `resolveOwner`，由 uid 1000 在 Companion
-  主 App 进程里用主用户 Context 的 `ConnectionOwners` 三参解析并返回 package；拒绝、无 companion
-  或无结果返回 null。Managed Primary 的四参 `ConnectionOwners` 对 `companion-tun` 走这条通道，
-  未安装 bridge 或 null 不回退本用户解析。双端状态合并/UI、运行中 core 替换 forwarder 重建后的
-  新 TUN fd（缺少 offer token/generation，只有 daemon 重连重发同一 TUN 可用）、真机跨用户路径
-  未实现。
+  是主用户里的 daemon-like role，只运行 forwarder，按主用户 always-on selection 建立主用户 TUN，
+  生成 UUID token 并 offer fd 与 token，不拥有独立 VPN 配置或开关，不运行完整本地
+  VPN/rewriter；core 对同 token 丢弃新 duplicate，对不同 token 替换第二个 TUN。managed target 下
+  primary session 可以调用 `vpn.restore` 并作用于主用户；`MainScopedMethods` 只剩 display、
+  teardown 和 `update.install`。typed `resolveCompanionOwner` 只接受 primary session 且需要
+  companion session；daemon 打开主用户 App 的 `BridgeProvider` 调 `resolveOwner`，由 uid 1000 在
+  Companion 主 App 进程里用主用户 Context 的 `ConnectionOwners` 三参解析并返回 package；拒绝、无
+  companion 或无结果返回 null。Managed Primary 的四参 `ConnectionOwners` 对 `companion-tun` 走这条
+  通道，未安装 bridge 或 null 不回退本用户解析。双端状态合并/UI 未实现；真机 token 替换、daemon
+  重连、fd 生命周期与真机跨用户路径未验证。
 - bootstrap 的一次运行按 row、profile、managed daemon 的顺序多次打开页面；每次由 `withEngineeringMode`
   建立独立的 `UiAutomation` 连接，`DONE` 只表示本次命令已提交。
 - 如果进入输入页时 `start_btn1` 显示 `END`，说明上一条命令还在跑：点一次结束它，再重新输入。

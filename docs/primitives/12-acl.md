@@ -147,13 +147,17 @@ daemon 时运行的 `pidof`。`row.sh` 里的 `content` 和 `profile.sh` 里的 
 - **Companion bridge**：目标不是主用户时，daemon 还会打开主用户 provider 得到独立的 companion
   session。它的 generic RPC 白名单是 `system.hello`、`system.status`；其他 generic 方法、generic
   文件调用、`openTaskSnapshot` 和日志流拒绝 `PERMISSION_DENIED`。typed companion TUN 三个方法是
-  白名单的显式 fd 例外：`offerCompanionTun` 只允许 companion，`takeCompanionTun` 只允许 primary，
-  `withdrawCompanionTun` 允许两者；它们不经过 generic dispatcher 或 exclusive gate。managed target
+  白名单的显式 fd 例外：`offerCompanionTun(String token, in PFD, callback)` 只允许 companion，参数
+  顺序固定 token 在前、fd 在后；`takeCompanionTun(out PFD[])` 只允许 primary，成功 frame result
+  为 `CompanionTunTake(token)`；`withdrawCompanionTun` 允许两者，且不带 token。它们不经过 generic
+  dispatcher 或 exclusive gate。daemon 对同 token 的重复 offer 关闭新 duplicate 并保留已持有的
+  fd/token；不同 token 替换并关闭旧 fd。managed target
   下主用户的 `system.policy`/`system.permissions`/`system.repair` 由 `mainEnsureEngine` 服务，
   由 primary session 调用；Companion 不推 policy、不读 permissions。VPN 的配置、规则、rewriter、
   开关和单 core 归 Managed Primary；Companion 是主用户里的 daemon-like role，只运行 forwarder：
-  按主用户 always-on selection 建立主用户 TUN 并 offer fd，不拥有独立 VPN 配置或开关，不运行完整
-  本地 VPN/rewriter。managed target 下 primary session 可以调用 `vpn.restore`，它作用于主用户；
+  按主用户 always-on selection 建立主用户 TUN，生成 UUID token 并 offer fd 与 token，不拥有独立
+  VPN 配置或开关，不运行完整本地 VPN/rewriter；core 对同 token 丢弃新 duplicate，对不同 token
+  替换第二个 TUN。managed target 下 primary session 可以调用 `vpn.restore`，它作用于主用户；
   `MainScopedMethods` 只剩 display、teardown 和 `update.install`
   （[contracts](../contracts.md#session-authorization)）。typed `resolveCompanionOwner` 是
   primary-only 的 owner 查询，且需要 companion session：daemon 打开主用户（userId 0）App 的
@@ -161,18 +165,17 @@ daemon 时运行的 `pidof`。`row.sh` 里的 `content` 和 `profile.sh` 里的 
   `ConnectionOwners` 解析并返回 package；拒绝、无 companion 或无结果返回 null，不经过 generic
   dispatcher 或 exclusive gate。Managed Primary 的四参 `ConnectionOwners` 对 `companion-tun` 走这条
   通道，未安装 bridge 或 null 不回退本用户解析；每次查询是同步 provider open/call，不是表快照。
-  双端状态合并/UI、运行中 core 替换 forwarder 重建后的新 TUN fd（缺少 offer token/generation，
-  只有 daemon 重连重发同一 TUN 可用）、真实设备跨用户 provider/`ConnectivityManager`/`/proc/net`
-  与整体路径未实现。
+  双端状态合并/UI 未实现；真机 token 替换、daemon 重连、fd 生命周期、真实设备跨用户
+  provider/owner、`ConnectivityManager`/`/proc/net` 与整体路径未验证。
 - **profile owner**：参考策略 c6 里 `sprd_engineermode_app` 没有 `device_policy_service` 的
   `service_manager find`；AOSP 把 `device_policy_service` 归入 `app_api_service`，
   `untrusted_app_all` 有 `app_api_service` find。daemon 的本地 DPM 查询失败时，经 bridge 的
   `profileOwner` 方法让 App 用自己的 `DevicePolicyManager` 反射 `getProfileOwnerAsUser(int)`；
   App 的查询仍依赖隐藏 API 反射可用。任一层失败都是 owner 未知，不作为无 owner。
 - **fd**：`appdomain appdomain:fd use`，可以传 fd；文件由 App 打开，daemon 只收 fd。安装包、
-  应用列表和 companion TUN 都用这条路径，不通过 `/sdcard` 交换。companion TUN 的 fd 由
+  应用列表和 companion TUN 都用这条路径，不通过 `/sdcard` 交换。companion TUN 的 fd 与 token 由
   companion 通过 typed `offerCompanionTun` 交给 daemon，primary 通过 `takeCompanionTun` 取新的
-  duplicate；daemon 保留自己的句柄，两侧各自关闭自己的副本
+  duplicate 和 `CompanionTunTake(token)`；daemon 保留自己的句柄，两侧各自关闭自己的副本
   （[contracts](../contracts.md#companion-tun-descriptor)）。
 - **文件**：`/data/local/tmp` 不能当交换区（app 读不到，工程模式进程也读不到）；共享文件放
   `/sdcard/tekit`，只用于 bootstrap 的脚本/标记和 App 自有的日志缓冲区，不用于进程间传递数据。

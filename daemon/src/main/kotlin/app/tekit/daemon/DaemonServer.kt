@@ -6,6 +6,7 @@ import android.os.RemoteException
 import android.util.Log
 import app.tekit.bridge.IDaemonCallback
 import app.tekit.bridge.IDaemonService
+import app.tekit.protocol.CompanionTunTake
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Frame
 import app.tekit.protocol.FrameCodec
@@ -51,8 +52,9 @@ import kotlinx.serialization.json.JsonNull
  * refused.
  *
  * Two descriptors outlive their call: a log stream sink belongs to [LogStreams] until that stream
- * ends, and an accepted companion TUN belongs to [CompanionTun] until it is replaced, withdrawn or
- * the daemon exits. This class closes each of them only when the request is rejected.
+ * ends, and an accepted companion TUN belongs to [CompanionTun] under its token until another token
+ * replaces it, it is withdrawn or the daemon exits. This class closes each of them only when the
+ * request is rejected.
  */
 internal class DaemonServer(
     private val scope: CoroutineScope,
@@ -171,11 +173,16 @@ internal class DaemonServer(
     }
 
     /**
-     * Holds the companion's TUN, replacing the descriptor the daemon held before. The store owns
-     * the received descriptor after acceptance; this server closes it only when the request is
-     * refused.
+     * Holds the companion's TUN under [token]. An offer with the held token keeps the held
+     * descriptor and closes the offered one; another token replaces the held descriptor. The store
+     * owns the received descriptor after acceptance; this server closes it only when the request
+     * is refused.
      */
-    override fun offerCompanionTun(tun: ParcelFileDescriptor?, callback: IDaemonCallback?) {
+    override fun offerCompanionTun(
+        token: String?,
+        tun: ParcelFileDescriptor?,
+        callback: IDaemonCallback?,
+    ) {
         if (callback == null) {
             tun?.let(::closeFd)
             Log.w(TAG, "dropping a companion TUN offer without a callback")
@@ -194,14 +201,20 @@ internal class DaemonServer(
             replyFailure(callback, ErrorCode.BAD_REQUEST, "a TUN descriptor is required")
             return
         }
-        companionTun.offer(tun)
+        if (token.isNullOrBlank()) {
+            closeFd(tun)
+            replyFailure(callback, ErrorCode.BAD_REQUEST, "a companion TUN token is required")
+            return
+        }
+        companionTun.offer(tun, token)
         reply(callback, Frame.Response(0, JsonNull))
     }
 
     /**
      * Writes a new duplicate of the held TUN into `tun[0]`; the App closes it. The call is
      * synchronous because the descriptor travels in this transaction, not in a reply frame. The
-     * held descriptor stays in [companionTun] for later takes.
+     * reply frame result carries the held token as [CompanionTunTake]. The held descriptor and
+     * token stay in [companionTun] for later takes.
      */
     override fun takeCompanionTun(tun: Array<ParcelFileDescriptor?>?): String {
         if (!SessionAccess.allowsCompanionTunTake(callerRole(Binder.getCallingUid()))) {
@@ -216,13 +229,17 @@ internal class DaemonServer(
                 "the companion TUN array must hold one descriptor",
             )
         }
-        val success = FrameCodec.encode(Frame.Response(0, JsonNull))
+        var duplicate: ParcelFileDescriptor? = null
         return try {
-            val duplicate = companionTun.take()
+            val taken = companionTun.take()
                 ?: return encodeFailure(ErrorCode.NOT_FOUND, "no companion TUN is available")
-            tun[0] = duplicate
-            success
+            duplicate = taken.tun
+            val result = encodeJson(CompanionTunTake.serializer(), CompanionTunTake(taken.token))
+            tun[0] = taken.tun
+            duplicate = null
+            FrameCodec.encode(Frame.Response(0, result))
         } catch (failure: Throwable) {
+            duplicate?.let(::closeFd)
             Log.e(TAG, "could not duplicate the companion TUN: ${failure.describe()}", failure)
             encodeFailure(
                 ErrorCode.INTERNAL,

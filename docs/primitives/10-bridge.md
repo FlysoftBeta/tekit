@@ -169,7 +169,7 @@ App 只持有 daemon 的一个接口；daemon 回 App 只用一个 callback：
 
 | 方向 | 接口 | 内容 |
 | --- | --- | --- |
-| App → daemon | `IDaemonService` | `call` / `callWithFile` / `callWithFiles`（oneway）、`openTaskSnapshot`（同步）、`startLogStream` / `startDmesgStream` / `startLogcatDump`（oneway）；typed companion TUN：`offerCompanionTun` / `withdrawCompanionTun`（oneway）、`takeCompanionTun`（同步 `out PFD[]`）；typed owner：`resolveCompanionOwner`（同步，返回 package 或 null） |
+| App → daemon | `IDaemonService` | `call` / `callWithFile` / `callWithFiles`（oneway）、`openTaskSnapshot`（同步）、`startLogStream` / `startDmesgStream` / `startLogcatDump`（oneway）；typed companion TUN：`offerCompanionTun` / `withdrawCompanionTun`（oneway）、`takeCompanionTun`（同步 `out PFD[]`，成功 result 为 `CompanionTunTake`）；typed owner：`resolveCompanionOwner`（同步，返回 package 或 null） |
 | daemon → App | `IDaemonCallback` | `oneway onFrame(String)`，每次调用最多一次 |
 
 签名、事务顺序与 fd 所有权见 [contracts](../contracts.md#aidl)，frame 格式见
@@ -185,34 +185,39 @@ App 只持有 daemon 的一个接口；daemon 回 App 只用一个 callback：
 
 ## 10.4 Companion TUN fd 通道
 
-三个 typed 方法只传 TUN 描述符，不是 JSON-RPC 方法，不经过 generic dispatcher，也不拿 exclusive
-gate：
+三个 typed 方法只处理 TUN token、描述符和回调，不是 JSON-RPC 方法，不经过 generic dispatcher，
+也不拿 exclusive gate：
 
 | 方法 | 允许的 session | 行为 |
 | --- | --- | --- |
-| `offerCompanionTun(in ParcelFileDescriptor fd, IDaemonCallback callback)` | companion | 传入 TUN fd；daemon 持有副本，替换时关闭旧副本 |
-| `takeCompanionTun(out ParcelFileDescriptor[] fd)` | primary | 同步；传入一元素数组，写入新 duplicate；无可用为 `NOT_FOUND` |
+| `offerCompanionTun(String token, in ParcelFileDescriptor tun, IDaemonCallback callback)` | companion | token 在前；传入 token 与 TUN fd；daemon 持有副本和 token，同 token 关闭新 duplicate 并保留已持有的 fd/token，不同 token 替换并关闭旧 fd |
+| `String takeCompanionTun(out ParcelFileDescriptor[] fd)` | primary | 同步；传入一元素数组，写入新 duplicate；成功 frame result 为 `CompanionTunTake(token)`；无可用为 `NOT_FOUND` |
 | `withdrawCompanionTun(IDaemonCallback callback)` | primary 或 companion | 释放并关闭 daemon 持有的 TUN fd |
 
-- daemon 只有一个 companion TUN 槽位。`offerCompanionTun` 替换并关闭旧 fd；`withdrawCompanionTun`
-  和 daemon 关闭/退出释放并关闭当前 fd。
+- daemon 只有一个 companion TUN 槽位，保存 fd 与 token。`offerCompanionTun` 在持有相同 token 时
+  关闭新收到的 duplicate 并保留已持有的 fd/token；token 不同时替换并关闭旧 fd；无持有时保存。
+  `withdrawCompanionTun` 和 daemon 关闭/退出释放并关闭当前 fd。
 - `offerCompanionTun` 不关闭调用方的 fd，`DaemonClient` 的封装同样不关闭；调用方关闭自己的
-  descriptor。`takeCompanionTun` 返回的是新的 duplicate，daemon 保留自己的句柄，调用方关闭返回
-  的 fd。两侧各自只关闭自己的副本。
+  descriptor。`takeCompanionTun` 返回的是新的 duplicate，token 在成功 frame result
+  `CompanionTunTake` 的 `{token}` JSON 中；daemon 保留自己的句柄和 token，调用方关闭返回的 fd。
+  两侧各自只关闭自己的副本。
 - 未知 UID、同时匹配 primary 和 companion 两个 session 的 UID，或没有 attach 的调用方都是
   `PERMISSION_DENIED`。companion 的 generic 白名单不增加方法；这三个 typed 方法就是白名单的
   显式 fd 例外。
-- `DaemonClient` 有这三个方法的封装。`VpnProcessMode.forwarder` 为 true 的 Companion 通过
-  `CompanionTunChannel` 使用 `offerCompanionTun`：每 5 s 提交主用户 TUN，成功后也重发以覆盖 daemon
-  重启，失败退避；在 STOP/onRevoke/onDestroy 时 withdraw 并关闭自己的 PFD。Primary 的 core
-  `VpnService` 在启动前和运行中每 2 s 用 `takeCompanionTun` 取 duplicate，设置
-  `CoreOverrides.forwardTunFd` 给同一个 mihomo core 增加第二个 TUN inbound，Companion 撤销时移除。
-  daemon 暂时不可用不会移除已持有的 fd；top-level TUN 和 rewriter 保持。forwarder 服务不启动
-  mihomo/rewriter/ConnectionOwners/LocalAdmin，也不读 profile；Companion App 的 BridgeProvider
-  只在 `resolveOwner` 查询时懒创建主用户 `ConnectionOwners`。其状态是
-  `VpnState.Running("forwarder", "", 0)`，reload 被忽略。双端状态合并/UI、forwarder 服务重建时
-  运行中 core 替换新 TUN fd（core watcher 已有 forward 时丢弃新 duplicate，只有 daemon 重连重发
-  同一 TUN 可用，offer 无 token/generation）、真机双端路径未实现。契约见
+- `DaemonClient` 的封装是 `offerCompanionTun(tun, token)` 与
+  `takeCompanionTun(): CompanionTunLease?`；`DaemonCompanionTunChannel` 实现
+  `CompanionTunChannel`（`offer(tun, token)`、`take()`、`withdraw()`）。AIDL offer 的 token 在 fd
+  前，客户端封装先传 fd 再传 token。`VpnProcessMode.forwarder` 为 true 的 Companion 每次建立主用户
+  TUN 生成新的 UUID token 并保存；`CompanionTunChannel` 每 5 s 用同一 token 提交，成功后也重发以
+  覆盖 daemon 重连，失败退避；在 STOP/onRevoke/onDestroy 时 withdraw（不带 token）并关闭自己的
+  PFD。Primary 的 core `VpnService` 启动前和运行中每 2 s 取 lease；无 forward 且 offered 时 Attach，
+  同 token 时 Discard（关闭 duplicate，不重载），token 不同时 Replace（用新 fd 重新应用 profile，
+  替换第二个 TUN，保留 top-level TUN/rewriter/controller/secret），absent 且持有 fd 时 Detach，
+  unavailable 或无变化时 Keep。daemon 暂时不可用不会移除已持有的 fd；top-level TUN 和 rewriter
+  保持。forwarder 服务不启动 mihomo/rewriter/ConnectionOwners/LocalAdmin，也不读 profile；
+  Companion App 的 BridgeProvider 只在 `resolveOwner` 查询时懒创建主用户 `ConnectionOwners`。其
+  状态是 `VpnState.Running("forwarder", "", 0)`，reload 被忽略。双端状态合并/UI 未实现；真机
+  token 替换、daemon 重连、fd 生命周期与真机双端路径未验证。契约见
   [contracts](../contracts.md#companion-tun-descriptor)。
 
 ## 10.5 Companion owner 查询通道
@@ -233,7 +238,8 @@ daemon 回到同一个 mihomo core：
 - 每次查询是 daemon 线程上的一次同步 provider open/call，不是表快照。
 - companion 的 generic 白名单保持 `system.hello` 和 `system.status`；typed TUN 的
   offer/withdraw/take 与 typed `resolveCompanionOwner` 都在白名单之外，按 session 角色授权。
-- 双端状态合并/UI、真实设备的跨用户 provider/`ConnectivityManager`/`/proc/net` 与整体路径不在
-  JVM 测试覆盖内；无 Companion 时主用户没有 VPN。契约见
+- 双端状态合并/UI 未实现；真机 token 替换、daemon 重连、fd 生命周期、真实设备的跨用户
+  provider/owner、`ConnectivityManager`/`/proc/net` 与整体路径未验证；JVM 测试不覆盖这些路径。无
+  Companion 时主用户没有 VPN。契约见
   [contracts](../contracts.md#connection-owner-resolver) 与
   [contracts](../contracts.md#bridge-connection-owner-query)。

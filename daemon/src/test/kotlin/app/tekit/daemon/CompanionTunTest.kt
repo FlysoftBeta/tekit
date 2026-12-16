@@ -38,56 +38,80 @@ class CompanionTunTest {
     }
 
     @Test
-    fun takeReturnsANewDuplicateEachTimeAndKeepsTheHeldDescriptor() {
+    fun takeReturnsANewDuplicateAndTheHeldTokenEachTime() {
         val harness = Harness()
         val held = FakeDescriptor("tun")
-        harness.store.offer(held)
+        harness.store.offer(held, "token-a")
 
         val first = requireNotNull(harness.store.take())
         val second = requireNotNull(harness.store.take())
 
-        assertNotSame(held, first)
-        assertNotSame(first, second)
-        assertEquals("tun-dup", first.id)
-        assertEquals("tun-dup", second.id)
+        assertNotSame(held, first.tun)
+        assertNotSame(first.tun, second.tun)
+        assertEquals("tun-dup", first.tun.id)
+        assertEquals("tun-dup", second.tun.id)
+        assertEquals("token-a", first.token)
+        assertEquals("token-a", second.token)
         assertEquals(listOf("tun", "tun"), harness.duplicated)
         assertFalse(held.closed)
         assertTrue(harness.closed.isEmpty())
     }
 
     @Test
-    fun offerClosesTheDescriptorItReplaces() {
+    fun offerWithANewTokenClosesTheDescriptorItReplaces() {
         val harness = Harness()
         val first = FakeDescriptor("first")
         val second = FakeDescriptor("second")
-        harness.store.offer(first)
+        harness.store.offer(first, "token-a")
 
-        harness.store.offer(second)
+        harness.store.offer(second, "token-b")
 
         assertTrue(first.closed)
         assertEquals(listOf("first"), harness.closed)
         assertFalse(second.closed)
-        assertEquals("second-dup", requireNotNull(harness.store.take()).id)
+        val taken = requireNotNull(harness.store.take())
+        assertEquals("second-dup", taken.tun.id)
+        assertEquals("token-b", taken.token)
     }
 
     @Test
-    fun offeringTheSameDescriptorAgainKeepsItOpen() {
+    fun offerWithTheHeldTokenClosesTheReceivedDescriptorAndKeepsTheHeldOne() {
         val harness = Harness()
         val held = FakeDescriptor("tun")
-        harness.store.offer(held)
+        val resent = FakeDescriptor("tun-resent")
+        harness.store.offer(held, "token-a")
 
-        harness.store.offer(held)
+        harness.store.offer(resent, "token-a")
+
+        assertTrue(resent.closed)
+        assertEquals(listOf("tun-resent"), harness.closed)
+        assertFalse(held.closed)
+        val taken = requireNotNull(harness.store.take())
+        assertEquals("tun-dup", taken.tun.id)
+        assertEquals("token-a", taken.token)
+        assertEquals(listOf("tun"), harness.duplicated)
+    }
+
+    @Test
+    fun offeringTheHeldDescriptorAgainKeepsItOpen() {
+        val harness = Harness()
+        val held = FakeDescriptor("tun")
+        harness.store.offer(held, "token-a")
+
+        harness.store.offer(held, "token-a")
 
         assertFalse(held.closed)
         assertTrue(harness.closed.isEmpty())
-        assertEquals("tun-dup", requireNotNull(harness.store.take()).id)
+        val taken = requireNotNull(harness.store.take())
+        assertEquals("tun-dup", taken.tun.id)
+        assertEquals("token-a", taken.token)
     }
 
     @Test
-    fun withdrawClosesAndClearsTheHeldDescriptor() {
+    fun withdrawClosesAndClearsTheHeldDescriptorAndToken() {
         val harness = Harness()
         val held = FakeDescriptor("tun")
-        harness.store.offer(held)
+        harness.store.offer(held, "token-a")
 
         harness.store.withdraw()
 
@@ -102,7 +126,7 @@ class CompanionTunTest {
     fun closeReleasesTheHeldDescriptorOnce() {
         val harness = Harness()
         val held = FakeDescriptor("tun")
-        harness.store.offer(held)
+        harness.store.offer(held, "token-a")
 
         harness.store.close()
         harness.store.close()
@@ -114,22 +138,24 @@ class CompanionTunTest {
     }
 
     @Test
-    fun offerAfterWithdrawHoldsTheNewDescriptor() {
+    fun offerAfterWithdrawHoldsTheNewDescriptorAndToken() {
         val harness = Harness()
         val first = FakeDescriptor("first")
         val second = FakeDescriptor("second")
-        harness.store.offer(first)
+        harness.store.offer(first, "token-a")
         harness.store.withdraw()
 
-        harness.store.offer(second)
+        harness.store.offer(second, "token-b")
 
         assertEquals(listOf("first"), harness.closed)
-        assertEquals("second-dup", requireNotNull(harness.store.take()).id)
+        val taken = requireNotNull(harness.store.take())
+        assertEquals("second-dup", taken.tun.id)
+        assertEquals("token-b", taken.token)
         assertFalse(second.closed)
     }
 
     @Test
-    fun aFailedDuplicateLeavesTheHeldDescriptorInPlace() {
+    fun aFailedDuplicateLeavesTheHeldDescriptorAndTokenInPlace() {
         val held = FakeDescriptor("tun")
         var failDuplicate = true
         val store = CompanionTun<FakeDescriptor>(
@@ -139,17 +165,19 @@ class CompanionTunTest {
             },
             closeDescriptor = { descriptor -> descriptor.closed = true },
         )
-        store.offer(held)
+        store.offer(held, "token-a")
 
         try {
             store.take()
             fail("take should have thrown")
         } catch (_: IllegalStateException) {
-            // The duplicate failed; the held descriptor stays available.
+            // The duplicate failed; the held descriptor and token stay available.
         }
         failDuplicate = false
 
-        assertEquals("tun-dup", requireNotNull(store.take()).id)
+        val taken = requireNotNull(store.take())
+        assertEquals("tun-dup", taken.tun.id)
+        assertEquals("token-a", taken.token)
         assertFalse(held.closed)
     }
 }

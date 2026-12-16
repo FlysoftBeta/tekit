@@ -6,6 +6,7 @@ import android.os.RemoteException
 import android.util.Log
 import app.tekit.bridge.IDaemonCallback
 import app.tekit.bridge.IDaemonService
+import app.tekit.protocol.CompanionTunTake
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ForegroundSwitches
 import app.tekit.protocol.ForegroundSwitchesParams
@@ -21,9 +22,11 @@ import app.tekit.protocol.ProfileStatus
 import app.tekit.protocol.RecentTasks
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.TaskParams
+import app.tekit.protocol.WireJson
 import app.tekit.protocol.decodeResult
 import app.tekit.protocol.describe
 import app.tekit.protocol.encodeJson
+import app.tekit.vpn.CompanionTunLease
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.util.concurrent.Callable
@@ -34,6 +37,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.SerializationException
 
 /**
  * The App's only RPC path to tekit-daemon.
@@ -49,7 +53,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * A descriptor handed to [callWithFile] belongs to this client from the moment of the call: the
  * binder transaction duplicates it for the daemon, so this side closes it after the call whatever
  * the outcome. The descriptor handed to [offerCompanionTun] remains with the caller and is not
- * closed here; a descriptor returned by [takeCompanionTun] is a new duplicate the caller closes.
+ * closed here; [takeCompanionTun] returns a new duplicate with the token of its TUN, and the
+ * caller closes the descriptor.
  */
 class DaemonClient(
     private val daemon: () -> IDaemonService? = DaemonRegistry::daemon,
@@ -224,13 +229,13 @@ class DaemonClient(
     }
 
     /**
-     * Offers [tun] as the primary user's TUN with the companion role. The oneway call returns when
-     * tekit-daemon replies through the one-shot callback; a `failure` frame is thrown as an
-     * [RpcException]. The caller keeps [tun], which this client does not close.
+     * Offers [tun] as the primary user's TUN under [token] with the companion role. The oneway call
+     * returns when tekit-daemon replies through the one-shot callback; a `failure` frame is thrown
+     * as an [RpcException]. The caller keeps [tun], which this client does not close.
      */
-    suspend fun offerCompanionTun(tun: ParcelFileDescriptor) {
+    suspend fun offerCompanionTun(tun: ParcelFileDescriptor, token: String) {
         awaitSuccess("offerCompanionTun") { service, callback ->
-            service.offerCompanionTun(tun, callback)
+            service.offerCompanionTun(token, tun, callback)
         }
     }
 
@@ -245,13 +250,14 @@ class DaemonClient(
     }
 
     /**
-     * Takes a new duplicate of the primary user's held TUN, or null when none is held.
+     * Takes a new duplicate of the primary user's held TUN with its token, or null when none is
+     * held.
      *
      * The synchronous binder call runs on a dedicated thread with a deadline. The caller owns the
      * returned descriptor and closes it. A failure frame other than NOT_FOUND, a dead binder, a
-     * missing daemon and a timeout are thrown as [RpcException].
+     * missing daemon, a malformed token result and a timeout are thrown as [RpcException].
      */
-    fun takeCompanionTun(): ParcelFileDescriptor? {
+    fun takeCompanionTun(): CompanionTunLease? {
         if (companionTunStuck) {
             throw RpcException(
                 ErrorCode.TIMEOUT,
@@ -364,7 +370,7 @@ class DaemonClient(
     }
 
     /** The synchronous TUN body; runs on the dedicated companion TUN thread. */
-    private fun takeTun(service: IDaemonService): ParcelFileDescriptor? {
+    private fun takeTun(service: IDaemonService): CompanionTunLease? {
         val tun = arrayOfNulls<ParcelFileDescriptor>(1)
         val reply = try {
             service.takeCompanionTun(tun)
@@ -385,8 +391,31 @@ class DaemonClient(
             throw RpcException(ErrorCode.PROTOCOL, "tekit-daemon sent a null companion TUN frame")
         }
         return when (val frame = FrameCodec.decode(reply)) {
-            is Frame.Response -> tun[0]
-                ?: throw RpcException(ErrorCode.PROTOCOL, "tekit-daemon returned no companion TUN")
+            is Frame.Response -> {
+                val descriptor = tun[0]
+                    ?: throw RpcException(ErrorCode.PROTOCOL, "tekit-daemon returned no companion TUN")
+                val token = try {
+                    WireJson.json.decodeFromJsonElement(
+                        CompanionTunTake.serializer(),
+                        frame.result,
+                    ).token
+                } catch (failure: SerializationException) {
+                    close(descriptor)
+                    throw RpcException(
+                        ErrorCode.PROTOCOL,
+                        "invalid companion TUN result: ${failure.describe()}",
+                        failure,
+                    )
+                }
+                if (token.isBlank()) {
+                    close(descriptor)
+                    throw RpcException(
+                        ErrorCode.PROTOCOL,
+                        "tekit-daemon returned an empty companion TUN token",
+                    )
+                }
+                CompanionTunLease(descriptor, token)
+            }
             is Frame.Failure -> {
                 if (frame.error.code == ErrorCode.NOT_FOUND) {
                     null

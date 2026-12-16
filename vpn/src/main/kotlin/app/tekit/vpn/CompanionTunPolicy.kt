@@ -5,32 +5,51 @@ internal enum class CompanionTunAction {
     /** Leave the second TUN exactly as it is. */
     Keep,
 
-    /** Attach the taken descriptor as the second TUN. */
+    /** Attach the offered descriptor as the second TUN. */
     Attach,
 
-    /** Release the taken descriptor because a second TUN is already attached. */
+    /** Close the offered descriptor because the attached second TUN carries the same token. */
     Discard,
+
+    /** Replace the attached second TUN with the offered descriptor. */
+    Replace,
 
     /** Remove the second TUN because the channel holds no descriptor. */
     Detach,
 }
 
-/** True when a second TUN descriptor is attached to the core. */
-internal fun hasForwardTun(forwardTunFd: Int?): Boolean = forwardTunFd != null
+/** What one companion channel sample reports about the descriptor the daemon holds. */
+internal sealed interface CompanionTunSample {
+    /** The channel holds no descriptor. */
+    data object Absent : CompanionTunSample
+
+    /** The channel returned a lease tagged with [token]. */
+    data class Offered(val token: String) : CompanionTunSample
+
+    /** The channel could not be reached. */
+    data object Unavailable : CompanionTunSample
+}
 
 /**
- * Decides the second TUN state from whether it is attached and the channel sample. [offered] is
- * true when the channel returned a descriptor, false when it answered that none is held, and null
- * when the channel was unavailable.
+ * Decides the second TUN state from the token of the attached TUN and the channel sample.
+ *
+ * [currentToken] is the token of the attached second TUN, or null when none is attached. An offer
+ * whose token equals the attached token is a duplicate and is discarded; an offer with a different
+ * token replaces the attached TUN. An unavailable channel keeps the current state.
  */
-internal fun companionTunAction(attached: Boolean, offered: Boolean?): CompanionTunAction =
-    when {
-        offered == null -> CompanionTunAction.Keep
-        attached && offered -> CompanionTunAction.Discard
-        attached -> CompanionTunAction.Detach
-        offered -> CompanionTunAction.Attach
-        else -> CompanionTunAction.Keep
+internal fun companionTunAction(
+    currentToken: String?,
+    sample: CompanionTunSample,
+): CompanionTunAction = when (sample) {
+    CompanionTunSample.Unavailable -> CompanionTunAction.Keep
+    CompanionTunSample.Absent ->
+        if (currentToken == null) CompanionTunAction.Keep else CompanionTunAction.Detach
+    is CompanionTunSample.Offered -> when {
+        currentToken == null -> CompanionTunAction.Attach
+        currentToken == sample.token -> CompanionTunAction.Discard
+        else -> CompanionTunAction.Replace
     }
+}
 
 /** The next retry delay after [currentMs], capped at [maxMs]. */
 internal fun nextBackoff(currentMs: Long, maxMs: Long): Long =

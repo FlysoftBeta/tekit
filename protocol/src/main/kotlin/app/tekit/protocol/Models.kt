@@ -432,3 +432,7 @@ data class InstalledPackage(
     val versionName: String,
     val sourceDir: String,
 )
+
+/** The result of `IDaemonService.takeCompanionTun`: [token] identifies the TUN the descriptor came from. */
+@Serializable
+data class CompanionTunTake(val token: String)

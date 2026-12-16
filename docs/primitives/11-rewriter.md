@@ -107,10 +107,11 @@ null。daemon 的 typed `resolveCompanionOwner` 只接受 primary session 且需
 - 表里的地址按 32 位字**小端**打印；`InetAddress.getByAddress` 会把 `::ffff:` 自动转成
   `Inet4Address`，所以直接比 `InetAddress` 即可。
 
-双端状态合并/UI、forwarder 服务重建时运行中 core 替换新 TUN fd（core watcher 已有 forward 时
-丢弃新 duplicate；只有 daemon 重连重发同一 TUN 可用，offer 无 token/generation）、真实设备的
-跨用户 provider/`ConnectivityManager`/`/proc/net` 与整体路径未实现；JVM 测试不覆盖这些路径。
-无 Companion 时主用户没有 VPN。
+forwarder 服务重建后产生新的 token，运行中的 core 用新的 fd 替换第二个 TUN（保留 top-level
+TUN/rewriter/controller/secret），同 token 的重复 offer 关闭新 duplicate 而不重载。双端状态合并/UI
+未实现；真机 token 替换、daemon 重连、fd 生命周期与真实设备的跨用户
+provider/owner、`ConnectivityManager`/`/proc/net` 及整体路径未验证；JVM 测试不覆盖这些路径。无
+Companion 时主用户没有 VPN。
 
 ```kotlin
 object ProcNetSockets {

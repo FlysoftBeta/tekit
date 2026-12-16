@@ -37,16 +37,19 @@ it.
   daemon creates the main-user Ensure engine on primary attach and starts its loop only after the
   Primary's first `system.policy`, applying that policy first; the default policy does not write the
   main user's settings. The main-user engine does not write the managed user's settings. The daemon
-  holds one companion TUN descriptor supplied by the companion session through typed AIDL methods:
-  the primary session takes a duplicate, either session can withdraw it, and these methods bypass
-  the generic dispatcher and the exclusive gate (see [contracts](docs/contracts.md#session-authorization)).
-  The managed Primary takes that descriptor into its core VPN and adds it to the same mihomo core as
-  a second TUN inbound; the Companion offers it while its forwarder runs. Connection-owner lookups
+  holds one companion TUN descriptor and its token supplied by the companion session through typed
+  AIDL methods: the offer carries the token, the primary session takes a duplicate with that token,
+  either session can withdraw it, and these methods bypass the generic dispatcher and the exclusive
+  gate (see [contracts](docs/contracts.md#session-authorization)). A same-token offer closes its
+  duplicate and keeps the held descriptor; a different token replaces it. The managed Primary takes
+  that lease into its core VPN and adds the descriptor to the same mihomo core as a second TUN
+  inbound; the Companion offers it while its forwarder runs and creates a new token when it
+  establishes a new TUN. Connection-owner lookups
   for that second TUN go from the Managed core through the App-installed `CompanionOwnerBridge` and
   the daemon's typed `resolveCompanionOwner` to the Companion App's `resolveOwner` provider method,
   which resolves with the main-user `ConnectionOwners`; the result returns through the daemon to the
-  Managed core. Merged dual-end VPN state/UI, replacing a rebuilt forwarder's TUN fd in a running
-  core, and the two-end forwarder/core path on a device are not implemented.
+  Managed core. Merged dual-end VPN state/UI is not implemented; the two-end forwarder/core path,
+  token replacement, daemon reconnect and descriptor lifetime are not verified on a device.
 - `tekit-adb` — uid 2000, `app_process`, `app.tekit.adb.BootstrapMain`, one bootstrap run; installs
   both App users, prepares the managed profile and starts the managed Primary and daemon.
 - Host boot suite and release — `boot/installer`, `boot/rewriter`, `tools/release/package.js`; they
@@ -62,35 +65,41 @@ EngineerMode command remains the path.
 The Managed Primary owns the VPN profile, rules, rewriter, master switch and one mihomo core, and
 runs it as its own `VpnService`. The main-user Companion is a daemon-like role: its process-level
 `VpnProcessMode` selects the forwarder, which establishes the main-user TUN, offers the descriptor
-to the daemon and follows the main user's `Settings.Secure.always_on_vpn_app` selection. The
-forwarder service starts no mihomo, rewriter, connection-owner resolver or local-admin window, and
-does not read its local profile or `vpnWanted` as a VPN switch.
+and its token to the daemon and follows the main user's `Settings.Secure.always_on_vpn_app`
+selection. The forwarder service starts no mihomo, rewriter, connection-owner resolver or local-admin
+window, and does not read its local profile or `vpnWanted` as a VPN switch.
 
 The daemon's main-user Ensure engine writes `app.tekit` as the main user's always-on VPN under the
-Primary's policy. The Primary's core service takes a Companion TUN descriptor before start and polls
-every 2 s while running: it adds the descriptor to the same mihomo core as the synthetic
-`companion-tun` inbound while it is offered and removes it when the Companion withdraws it. The
-top-level TUN, rewriter and rules remain. A temporarily unavailable daemon does not remove a
-descriptor the service already holds. With process lookup enabled, the core's public
-`ConnectionOwners` is registered as the mihomo connection-owner resolver and receives the inbound
-name from `Metadata.InName`. `DEFAULT-TUN`, a null name and any other name resolve the Managed
-user's packages with the three-argument local path. `companion-tun` calls the App-installed
-`CompanionOwnerBridge` (`DaemonCompanionOwnerBridge`), which makes a synchronous typed call to the
-daemon on a dedicated thread with a 5 s timeout. The daemon accepts `resolveCompanionOwner` only
-from the primary session and only while a companion session exists; it opens the main-user App
-provider and calls `resolveOwner`, which uses the main-user Context's `ConnectionOwners`
-three-argument path and returns the package. A missing bridge, unknown package, refusal, missing
-companion session, failure or timeout is unknown and does not fall back to the Managed user's
-resolution. The Companion provider's `ConnectionOwners` is lazily created once, stays resident for
-that process and closes with its provider. Each lookup is a synchronous provider open and call on
-the daemon thread, not a cached table snapshot.
+Primary's policy. The Companion forwarder creates a new UUID token each time it establishes the
+main-user TUN, including after a forwarder service rebuild, and re-offers that token with the
+descriptor every 5 s, so a reconnecting daemon receives the same TUN again. The daemon holds the
+descriptor with its token: a same-token offer closes the new duplicate and keeps the held
+descriptor, and a different token replaces the held descriptor and closes the old one. The Primary's
+core service takes a `CompanionTunLease` (descriptor and token) before start and polls every 2 s
+while running. It adds the descriptor to the same mihomo core as the synthetic `companion-tun`
+inbound; a same-token offer closes its duplicate and keeps the second TUN without a reload, a
+different token replaces the second TUN with the new descriptor and re-applies the profile while
+keeping the top-level TUN, rewriter, controller and secret, and a withdrawal detaches the second
+TUN. The top-level TUN, rewriter and rules remain. A temporarily unavailable daemon does not remove
+a descriptor the service already holds. With process lookup
+enabled, the core's public `ConnectionOwners` is registered as the mihomo connection-owner resolver
+and receives the inbound name from `Metadata.InName`. `DEFAULT-TUN`, a null name and any other name
+resolve the Managed user's packages with the three-argument local path. `companion-tun` calls the
+App-installed `CompanionOwnerBridge` (`DaemonCompanionOwnerBridge`), which makes a synchronous typed
+call to the daemon on a dedicated thread with a 5 s timeout. The daemon accepts
+`resolveCompanionOwner` only from the primary session and only while a companion session exists; it
+opens the main-user App provider and calls `resolveOwner`, which uses the main-user Context's
+`ConnectionOwners` three-argument path and returns the package. A missing bridge, unknown package,
+refusal, missing companion session, failure or timeout is unknown and does not fall back to the
+Managed user's resolution. The Companion provider's `ConnectionOwners` is lazily created once, stays
+resident for that process and closes with its provider. Each lookup is a synchronous provider open
+and call on the daemon thread, not a cached table snapshot.
 
-Merged dual-end VPN state/UI, replacing the TUN fd of a rebuilt Companion forwarder while the core
-runs, and the two-end forwarder/core path on a device are not implemented. The core watcher discards
-a new duplicate while a forward fd is already installed; only a daemon reconnect that re-offers the
-same TUN is picked up, because the offer has no token or generation. The JVM tests do not cover that
-device path. Without a Companion, the Primary's core starts independently for the managed user, but
-the main user has no VPN.
+Merged dual-end VPN state/UI is not implemented. Real-device token replacement, daemon reconnect,
+descriptor lifetime and the two-end forwarder/core path are not verified. The JVM tests do not cover
+the cross-user provider/owner path, `ConnectivityManager`/`/proc/net` or that device path. Without a
+Companion, the Primary's core starts independently for the managed user, but the main user has no
+VPN.
 
 The bootstrap grants `android:activate_vpn` to the managed App before starting the managed Primary
 and also configures the main Companion's AppOp and accessibility service. It does not grant the

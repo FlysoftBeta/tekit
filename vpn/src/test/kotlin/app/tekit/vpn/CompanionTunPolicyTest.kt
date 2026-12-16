@@ -7,35 +7,77 @@ import org.junit.Test
 
 class CompanionTunPolicyTest {
     @Test
-    fun keepsTheSecondTunWhenTheChannelIsUnavailable() {
-        assertEquals(CompanionTunAction.Keep, companionTunAction(false, null))
-        assertEquals(CompanionTunAction.Keep, companionTunAction(true, null))
+    fun attachesAnInitialLeaseWhenNoTokenIsAttached() {
+        assertEquals(
+            CompanionTunAction.Attach,
+            companionTunAction(null, CompanionTunSample.Offered(TOKEN_A)),
+        )
+    }
+
+    @Test
+    fun discardsAnOfferWithTheSameTokenAsTheAttachedTun() {
+        assertEquals(
+            CompanionTunAction.Discard,
+            companionTunAction(TOKEN_A, CompanionTunSample.Offered(TOKEN_A)),
+        )
+    }
+
+    @Test
+    fun replacesTheAttachedTunWhenTheOfferedTokenChanges() {
+        assertEquals(
+            CompanionTunAction.Replace,
+            companionTunAction(TOKEN_A, CompanionTunSample.Offered(TOKEN_B)),
+        )
+    }
+
+    @Test
+    fun detachesTheAttachedTunWhenTheChannelReportsNone() {
+        assertEquals(
+            CompanionTunAction.Detach,
+            companionTunAction(TOKEN_A, CompanionTunSample.Absent),
+        )
+    }
+
+    @Test
+    fun keepsTheCurrentStateWhileTheChannelIsUnavailable() {
+        assertEquals(
+            CompanionTunAction.Keep,
+            companionTunAction(null, CompanionTunSample.Unavailable),
+        )
+        assertEquals(
+            CompanionTunAction.Keep,
+            companionTunAction(TOKEN_A, CompanionTunSample.Unavailable),
+        )
     }
 
     @Test
     fun keepsNoSecondTunWhenNoneIsAttachedAndNoneIsOffered() {
-        assertEquals(CompanionTunAction.Keep, companionTunAction(false, false))
+        assertEquals(CompanionTunAction.Keep, companionTunAction(null, CompanionTunSample.Absent))
     }
 
     @Test
-    fun attachesTheOfferedDescriptorWhenNoSecondTunIsAttached() {
-        assertEquals(CompanionTunAction.Attach, companionTunAction(false, true))
-    }
-
-    @Test
-    fun discardsTheOfferedDescriptorWhenASecondTunIsAlreadyAttached() {
-        assertEquals(CompanionTunAction.Discard, companionTunAction(true, true))
-    }
-
-    @Test
-    fun detachesTheSecondTunWhenTheChannelHoldsNone() {
-        assertEquals(CompanionTunAction.Detach, companionTunAction(true, false))
-    }
-
-    @Test
-    fun detectsWhetherTheCoreHasAForwardTunDescriptor() {
-        assertFalse(hasForwardTun(null))
-        assertTrue(hasForwardTun(7))
+    fun coversEveryTokenCombination() {
+        for (current in listOf<String?>(null, TOKEN_A, TOKEN_B)) {
+            assertEquals(
+                if (current == null) CompanionTunAction.Keep else CompanionTunAction.Detach,
+                companionTunAction(current, CompanionTunSample.Absent),
+            )
+            assertEquals(
+                CompanionTunAction.Keep,
+                companionTunAction(current, CompanionTunSample.Unavailable),
+            )
+            for (offered in listOf(TOKEN_A, TOKEN_B)) {
+                val expected = when {
+                    current == null -> CompanionTunAction.Attach
+                    current == offered -> CompanionTunAction.Discard
+                    else -> CompanionTunAction.Replace
+                }
+                assertEquals(
+                    expected,
+                    companionTunAction(current, CompanionTunSample.Offered(offered)),
+                )
+            }
+        }
     }
 
     @Test
@@ -54,5 +96,10 @@ class CompanionTunPolicyTest {
         assertEquals(10_000L, nextBackoff(5_000L, 60_000L))
         assertEquals(60_000L, nextBackoff(40_000L, 60_000L))
         assertEquals(60_000L, nextBackoff(60_000L, 60_000L))
+    }
+
+    private companion object {
+        const val TOKEN_A = "token-a"
+        const val TOKEN_B = "token-b"
     }
 }
