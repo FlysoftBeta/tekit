@@ -2,6 +2,8 @@
 
 OEM 的 MDM 服务进程（`com.iflytek.mdmservice`）把配置放在自己的库里，对外只开 ContentProvider。
 通过 [01-provider](01-provider.md) 打开，写入即以 mdmservice 的 UID 落地，并触发它的观察者。
+tekit 固定以主用户（user 0）打开这两个 provider；MDM 目录、主用户安装和主用户卸载固定使用主用户
+0，不随 daemon 的目标用户变化。
 
 | 用途 | authority | URI |
 | --- | --- | --- |

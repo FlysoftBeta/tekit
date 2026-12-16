@@ -35,12 +35,15 @@ import kotlinx.coroutines.withTimeoutOrNull
  * arrives it retries every [RETRY_MS]; once attached it waits for the provider binder to die or for
  * [reattach] and then attaches again. The provider handle is closed after the attach call, but the
  * provider binder is kept linked for death notification. The authoritative session belongs to
- * [DaemonRuntime]: [onAttached] publishes a reply, [onDetached] withdraws it.
+ * [DaemonRuntime]: [onAttached] publishes a reply, [onDetached] withdraws it. The provider is opened
+ * in [targetUserId]; a reply from another user, or one that predates the user key for a non-main
+ * target, is rejected.
  */
 internal class AppBridge(
     private val providers: ProviderClient,
     private val daemon: IBinder,
     private val scope: CoroutineScope,
+    private val targetUserId: Int,
     private val onAttached: (AppSession) -> Unit,
     private val onDetached: () -> Unit,
 ) {
@@ -235,7 +238,7 @@ internal class AppBridge(
     }
 
     private fun attach(): Attachment {
-        val handle = providers.open(Endpoints.BRIDGE_AUTHORITY)
+        val handle = providers.open(Endpoints.BRIDGE_AUTHORITY, targetUserId)
         try {
             val provider = handle.provider
             val extras = Bundle().apply {
@@ -296,8 +299,13 @@ internal class AppBridge(
         if (appUid < 0) {
             throw RpcException(ErrorCode.PROTOCOL, "the App bridge reply has appUid $appUid")
         }
+        val userId = bridgeSessionUserId(
+            optionalInt(reply, Endpoints.BRIDGE_REPLY_APP_USER_ID),
+            targetUserId,
+        )
         AppSession(
             appUid = appUid,
+            userId = userId,
             packageName = requiredString(reply, Endpoints.BRIDGE_REPLY_PACKAGE),
             sourceDir = requiredString(reply, Endpoints.BRIDGE_REPLY_SOURCE_DIR),
             processSourceDir = reply.getString(Endpoints.BRIDGE_REPLY_PROCESS_SOURCE_DIR),
@@ -325,6 +333,10 @@ internal class AppBridge(
             ErrorCode.PROTOCOL,
             "the App bridge reply has no $key",
         )
+
+    /** `null` when a build that predates the key answered; the caller applies the compatibility rule. */
+    private fun optionalInt(reply: Bundle, key: String): Int? =
+        if (reply.containsKey(key)) reply.getInt(key) else null
 
     private fun requiredInt(reply: Bundle, key: String): Int =
         if (reply.containsKey(key)) {
@@ -394,3 +406,24 @@ internal fun appProcessAnswer(processSourceDir: String?, sourceDir: String): App
  */
 internal fun appProcessFailure(failure: RpcException): AppProcessAnswer =
     if (failure.cause is IllegalStateException) AppProcessAnswer.REPLACED else AppProcessAnswer.NONE
+
+/**
+ * Validates the reply's user against the daemon target. A reply from another user is always
+ * rejected; a reply without the key is accepted only for the main target, so builds that predate
+ * the key keep serving user 0.
+ */
+internal fun bridgeSessionUserId(replyUserId: Int?, targetUserId: Int): Int {
+    if (replyUserId != null && replyUserId != targetUserId) {
+        throw RpcException(
+            ErrorCode.PROTOCOL,
+            "the App bridge reply is for user $replyUserId, not target user $targetUserId",
+        )
+    }
+    if (replyUserId == null && targetUserId != Endpoints.USER_ID) {
+        throw RpcException(
+            ErrorCode.PROTOCOL,
+            "the App bridge reply has no userId for target user $targetUserId",
+        )
+    }
+    return targetUserId
+}

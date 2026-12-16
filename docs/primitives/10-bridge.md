@@ -4,10 +4,11 @@
 方向反过来做：
 
 1. App 暴露一个**导出**的 ContentProvider；
-2. daemon 用 `IActivityManager.getContentProviderExternal` 拿到它的 `IContentProvider`；
+2. daemon 在它的目标用户里用 `IActivityManager.getContentProviderExternal` 拿到它的
+   `IContentProvider`；
 3. daemon `call("attach")`，把**自己的 binder** 和身份信息放进 `extras`；
 4. App 校验 `Binder.getCallingUid() == 1000` 后收下，在 reply 里回传 daemon 自己查不到的系统服务
-   binder 和 App 元数据；
+   binder、App 元数据和 App 自己的用户；
 5. 之后 App 直接调 daemon 的 AIDL。
 
 extras / reply 的 key、类型与必填性见 [contracts](../contracts.md#bridge-attach)；AIDL 方法顺序与
@@ -35,7 +36,7 @@ class BridgeProvider : ContentProvider() {
         val binder = data.getBinder(Endpoints.BRIDGE_EXTRA_DAEMON) ?: throw SecurityException("no binder")
         // protocolVersion 必须相等、pid > 0、uid == callerUid（见 contracts）
         val daemon = IDaemonService.Stub.asInterface(binder)
-        val reply = buildReply()      // 系统服务 binder + App 元数据
+        val reply = buildReply()      // 系统服务 binder + App 元数据 + App 的 userId
         DaemonRegistry.attach(daemon) // linkToDeath；新会话成为当前会话，旧 attachment 留作 handoff 回退
         return reply
     }
@@ -54,19 +55,24 @@ class BridgeProvider : ContentProvider() {
   `usagestats`、`activity_task`（Android 10+）用 `ServiceManager.getService` 反射，结果本身就是
   `IBinder`。App 不依赖 `hidden-api` 桩（[07](07-hidden-api.md)）。
 - Android 9 没有 `activity_task` 服务，reply 里就不放这个 key。
+- reply 的 `userId` 是 App 进程自己的用户（普通 App UID / `Endpoints.USER_ID_RANGE`）。daemon
+  校验它与 daemon 目标用户一致；没有这个 key 的 reply 只在目标为主用户 0 时接受。字段与校验规则见
+  [contracts](../contracts.md#bridge-attach)。
 - `applicationInfo.sourceDir` 会在包被替换而进程未结束时原地更新；要知道进程启动时的 APK，只能在
   `onCreate` 里记下。
 
 ## 10.2 daemon 侧
 
+provider 在 daemon 的目标用户里打开，释放时用同一个用户。
+
 ```kotlin
-fun attach(): Attachment {
+fun attach(userId: Int): Attachment {
     val am = IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
     val token = Binder()
     val holder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        am.getContentProviderExternal(AUTHORITY, USER_ID, token, "android")
+        am.getContentProviderExternal(AUTHORITY, userId, token, "android")
     } else {
-        am.getContentProviderExternal(AUTHORITY, USER_ID, token)
+        am.getContentProviderExternal(AUTHORITY, userId, token)
     }
     val provider = holder?.provider
         ?: throw RpcException(ErrorCode.UNAVAILABLE, "provider $AUTHORITY is unavailable")
@@ -85,7 +91,7 @@ fun attach(): Attachment {
         return Attachment(binder, session)
     } finally {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            am.removeContentProviderExternalAsUser(AUTHORITY, token, USER_ID)
+            am.removeContentProviderExternalAsUser(AUTHORITY, token, userId)
         } else {
             am.removeContentProviderExternal(AUTHORITY, token)
         }

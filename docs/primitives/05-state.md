@@ -25,7 +25,9 @@ VPN 相关的三项状态（`VpnAppOp`、`AlwaysOnVpn`、`VpnConsent`）只在
 | 安装白名单 | `Settings.Global.install_whitelist` | 分号包起来，`;a;b;`（[03](03-install.md)） |
 
 `Settings` 的读写走 [01](01-provider.md) 的 settings provider；daemon 用 `SettingsStore`，bootstrap
-用 `ShellSettings`。写 `null` 即“未设置”。
+用 `ShellSettings`。daemon 的 settings provider 句柄与 `_user` 参数使用 daemon 的目标用户；
+`Settings.Secure` 是每用户设置，`Settings.Global` 设备级。bootstrap 的 `ShellSettings` 固定主用户
+（user 0）。写 `null` 即“未设置”。
 
 ## 5.2 多值 Secure 设置
 

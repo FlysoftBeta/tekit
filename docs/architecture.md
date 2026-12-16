@@ -19,32 +19,38 @@ document and [contracts.md](contracts.md).
 | Role | Process / entry | UID | Started by | Owns |
 | --- | --- | --- | --- | --- |
 | App | `app.tekit`, `TekitApplication` / `MainActivity` / `DockActivity` / `SettingsActivity` / `InstallActivity` / `EngineerModeActivationService` | app UID | launcher, assistant, bootstrap `am start`, boot receiver, accessibility bind | `app-state.json`, UI, bridge provider, activation, VPN/rewriter/proxy, network, dock, logs |
-| `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon]` | 1000 | App's accessibility activation, or its own update/restart path | system services, OEM providers, installs, policy, display, recents/usage, log pipes, teardown |
+| `tekit-daemon` | `app_process` with `--nice-name=tekit-daemon`, `app.tekit.daemon.DaemonMain [boot\|daemon] [userId]` | 1000 | App's activation, or its own update/restart path | one target user's App session; system services, OEM providers, installs, policy, display, recents/usage, log pipes, teardown |
 | `tekit-adb` | `app_process` with `--nice-name=tekit-adb`, `app.tekit.adb.BootstrapMain` | 2000 | `boot/installer` over adb | self `APP_INFO` row via the engineering-mode shell, App install, shell-side settings, installer appConfig extra |
 
 Host-side boot and release tooling (`boot/installer`, `boot/rewriter`,
 `tools/release/package.js`) run on the build machine, not on the device.
 
 The App and the daemon run from the same APK: `CLASSPATH` points at the installed APK and the main
-class selects the entrypoint. `DaemonMain` accepts `boot` or `daemon`; both build the same runtime
-and run the same idempotent startup, and a missing argument means `daemon`. The App's activation
-command always sends `boot`
+class selects the entrypoint. `DaemonMain` accepts `boot [userId]` or `daemon [userId]`; both build
+the same runtime and run the same idempotent startup, and a missing mode means `daemon` while a
+missing user id means user 0. The App's activation command always sends `boot` and the App's
+current user
 ([`DaemonCommand`](../app/src/main/kotlin/app/tekit/DaemonCommand.kt)); the update/restart path
-spawns `daemon`.
+spawns `daemon` with the daemon's target user. A daemon instance serves one target user: it opens
+the bridge provider in that user and validates the App's reply against it.
 
 `tekit-daemon` startup order
 ([`DaemonRuntime.start`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt)):
 
 1. `setsid`, `Looper.prepareMainLooper`, set the process name (in `DaemonMain`).
-2. Bind the abstract-socket instance lock. If another instance holds it, take the instance over or
-   ask the holder to attach again and exit 0 (see [Instance handoff](#instance-handoff)).
+2. Bind the abstract-socket instance lock. If another instance holds it, compare its target user and
+   version with this start; take the instance over or ask the holder to attach again and exit 0 (see
+   [Instance handoff](#instance-handoff)). A target change takes the instance over.
 3. Best-effort `CgroupDetach` into a sibling group named `tekit-daemon`; failure only means the
    daemon keeps the launcher's lifetime.
 4. `ActivityThread.systemMain().getSystemContext()`; failure is fatal.
 5. Build the provider, settings, catalogue, helper-policy, AppOps, display, task and login
    primitives, register handlers, start the bridge attach loop and enter `SERVING`.
-6. On every App attach, `BootCoordinator` asserts the self MDM row and the install whitelist,
-   requests the OEM catalogue refresh, and measures the display baseline once per process.
+6. On every App attach, `BootCoordinator` asserts the self MDM row and the install whitelist and
+   requests the OEM catalogue refresh when the target is the main user, and measures the display
+   baseline once per process. Bridge, settings, package, installer, task, usage, display and
+   activity-start calls use the target user; MDM providers, the catalogue and main-user
+   install/uninstall remain on user 0.
 7. The `EnsureEngine` (owned for the daemon instance) starts on the first attach and applies the
    default policy until the App pushes `system.policy`.
 
@@ -90,14 +96,17 @@ rewriter -> okhttp (api), protocol
 
 The daemon reaches the App; the App never binds it. The App exports a ContentProvider with
 authority `app.tekit.bridge` ([`BridgeProvider`](../app/src/main/kotlin/app/tekit/BridgeProvider.kt)).
-Only uid 1000 may call its `attach` method. The daemon opens the provider through
+Only uid 1000 may call its `attach` method. The daemon opens the provider in its target user through
 `IActivityManager.getContentProviderExternal`, sends its `IDaemonService` binder, pid, uid and
 protocol version, and receives the package binders, the `window`, `activity_task` (Android 10+) and
-`usagestats` binders, plus the App APK metadata. The App keeps the daemon binder in
+`usagestats` binders, the App APK metadata, and the App's own user. A reply for another user is
+rejected; a reply without the user key is accepted only when the target is user 0. The App keeps the
+daemon binder in
 [`DaemonRegistry`](../app/src/main/kotlin/app/tekit/DaemonRegistry.kt), links death on both sides,
 and falls back to a superseded attachment while a handoff is in progress. The daemon publishes the
-session only in `DaemonRuntime`: `onAppAttached` builds the package and installer wrappers and sets
-the session, `onAppDetached` withdraws it, and `DaemonServer` serves calls only while it exists.
+session only in `DaemonRuntime`: `onAppAttached` builds the target-user and main-user package and
+installer wrappers and sets the session, `onAppDetached` withdraws it, and `DaemonServer` serves
+calls only while it exists.
 
 Only the attached App uid may call the daemon. Every reply is a JSON frame on the one-shot
 callback; the method table, attach keys and frame shapes are frozen in [contracts.md](contracts.md).
@@ -114,8 +123,9 @@ stream once accepted.
 The single-instance lock is the abstract socket `app.tekit.daemon`
 ([`DaemonLock`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonLock.kt)). A connection with no
 byte is a probe; `0x41` asks the daemon to attach to the App; `0x59` asks it to yield; `0x56`
-is answered with the holder's version code as a big-endian int. Only uid 1000 may ask for a yield,
-and only uid 1000 or the attached App uid may send the other requests. The App only
+is answered with the holder's version code as a big-endian int; `0x55` is answered with the holder's
+target user id as a big-endian int. Only uid 1000 may ask for a yield, and only uid 1000 or the attached App uid may send
+the other requests. The App only
 probes: a refused connect tells it that no daemon exists. `DaemonLock.acquire`
 distinguishes "another instance holds it" (probe answers) from a real bind failure, which the
 runtime treats as fatal.
@@ -136,7 +146,7 @@ APK; the App's activation is not involved. The running instance keeps the lock a
 while the new `app_process` starts, because the first start from a freshly installed APK can take
 many seconds. Steps ([`Handoff`](../daemon/src/main/kotlin/app/tekit/daemon/Handoff.kt)):
 
-1. The running instance spawns `DaemonMain daemon` and waits up to 120 s. Calls that arrive
+1. The running instance spawns `DaemonMain daemon <userId>` and waits up to 120 s. Calls that arrive
    meanwhile share the outcome.
 2. The new process finds the lock held, builds its runtime and pushes its binder into the App, for up
    to 30 s. The App holds both daemons from here on, so it is never disconnected during the handoff.
@@ -158,8 +168,9 @@ many seconds. Steps ([`Handoff`](../daemon/src/main/kotlin/app/tekit/daemon/Hand
 
 If the new process dies or never asks, the running instance stays in charge and reports the failure.
 
-A `boot` start that finds the lock held takes over the same way when the holder is older than its
-own build or reports no version; otherwise it asks the holder to attach to the App again and exits.
+A `boot` start that finds the lock held takes over when the holder targets another user, does not
+answer the target query for a non-main target, is older than its own build or reports no version;
+otherwise it asks the holder to attach to the App again and exits.
 
 The App detects a stale daemon from `system.hello`'s `daemonVersionCode` and asks it to restart at
 most once per attach. When two daemons are attached during a handoff, `DaemonRegistry` uses the
@@ -183,11 +194,11 @@ device-protected `files/mihomo/`, and the dock history in credential-encrypted s
 trial is persisted in `display` and restored on attach when the daemon died mid-trial; the daemon
 only keeps the live ten-second timer.
 
-The daemon persists no file of its own. It keeps only in-memory state: the attached
-[`AppSession`](../daemon/src/main/kotlin/app/tekit/daemon/AppSession.kt) with the App's APK identity
-and the five service binders from the bridge reply, the `selfRegistered` and `cgroupDetached`
-flags, the measured `displayBaseline` (`Int?`), the `lastError` and the restart schedule in
-[`DaemonRuntime`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt); the last
+The daemon persists no file of its own. It keeps only in-memory state: the target user, the attached
+[`AppSession`](../daemon/src/main/kotlin/app/tekit/daemon/AppSession.kt) with the App's APK identity,
+its user and the five service binders from the bridge reply, the `selfRegistered` and
+`cgroupDetached` flags, the measured `displayBaseline` (`Int?`), the `lastError` and the restart
+schedule in [`DaemonRuntime`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt); the last
 `DevicePolicy` in `EnsureEngine`; the display trial timer in `DisplayDensity`; and open log streams.
 A daemon restart loses all of it; the App re-attaches, pushes policy and reconciles.
 
@@ -209,18 +220,20 @@ VPN gates.
 Daemon activation ([`ActivationController`](../app/src/main/kotlin/app/tekit/ActivationController.kt),
 [`EngineerModeActivationService`](../app/src/main/kotlin/app/tekit/EngineerModeActivationService.kt)):
 
-1. A request is admitted only when credential storage is unlocked and the lock screen is dismissed:
-   the script goes to shared storage, which the direct-boot App cannot write before the first
-   unlock, and the run drives the screen. A user request on a locked device is refused with a
-   message.
+1. A request is admitted only when credential storage is unlocked and the lock screen is dismissed;
+   the run drives the screen. A user request on a locked device is refused with a message.
 2. A user request waits up to 2 s for the daemon's own bridge attach loop, or up to 60 s once its
    attach call has begun. A running daemon attaches without any accessibility window.
 3. With no daemon, the accessibility service covers the screen with a white overlay, opens
    `com.sprd.engineermode/.EngineerModeActivity`, and drives `DEBUG&LOG -> Adb shell`.
-4. It writes `/sdcard/tekit/daemon.sh` with the `CLASSPATH`/`app_process` launch line and enters
-   `/system/bin/sh /sdcard/tekit/daemon.sh`; the automator clicks an `END` button once to end a
-   running command, enters the text, clicks `start_btn1` once and presses Home. The engineering-mode
-   page is only a launcher, not a result channel.
+4. It enters the direct command below (one line, no shell quoting; `<userId>` is the App's current
+   user); the automator clicks an `END` button once to end a running command, enters the text,
+   clicks `start_btn1` once and presses Home. The engineering-mode page is only a launcher, not a
+   result channel.
+
+   ```text
+   /system/bin/env CLASSPATH=<sourceDir> /system/bin/app_process /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain boot <userId>
+   ```
 5. A daemon attach while the bridge runs is the success signal. The overlay is removed only after
    the active window is no longer `com.sprd.engineermode`, so Home has taken effect; a 5 s fallback
    presses Home again and removes it. Ten taps on the overlay and the system's interrupt path are
@@ -229,9 +242,10 @@ Daemon activation ([`ActivationController`](../app/src/main/kotlin/app/tekit/Act
    daemon reports that every pid-group cgroup hierarchy was left. Otherwise the task stays, because
    `tasks.remove` would kill a daemon still in the launcher's cgroup.
 
-The manual path is the engineering-mode button on the `Status` page. It writes the same `daemon.sh`,
-copies the command to the clipboard and opens the engineering-mode page, where the user runs the
-command; it needs no accessibility service. A failed write is reported and the page stays closed.
+The manual path is the engineering-mode button on the `Status` page. It copies the same direct
+command to the clipboard and opens the engineering-mode page, where the user runs the command; it
+needs no accessibility service. A missing APK path or an unconstructable command is reported and
+the page stays closed.
 
 The automatic activation has one rule and makes one attempt per period. A period starts with a system
 boot or a package replacement, so a self update and a boot install start a new one. The attempt runs
@@ -242,7 +256,7 @@ when all of these hold:
   denied connect means that a daemon holds the lock, because SELinux checks the peer only after the
   kernel has found it. The App sends nothing over that socket;
 - [`ActivationAttempts`](../app/src/main/kotlin/app/tekit/ActivationAttempts.kt) has no mark for the
-  period. Every started script, automatic or requested, sets it, and so do opening the
+  period. Every started activation, automatic or requested, sets it, and so do opening the
   engineering-mode page from `Status`, stopping the daemon and the teardown. A failed, stopped or
   crashed daemon is then started again only by the user.
 
@@ -312,8 +326,8 @@ reliable pipe from its source; a source failure closes the pipe with an error. T
 each descriptor into the session while computing its md5 and abandons the session when the md5 or
 the size differs or the writer reported an error. The App writes the row first. The
 daemon then checks that the row exists with the requested version, adds the package to the install
-whitelist, requests the OEM refresh and waits 2 s, then runs one PackageInstaller session owned by
-uid 1000 with installer `com.android.packageinstaller`: `base.apk`, `splitN.apk`, `fsync`, commit,
+whitelist, requests the OEM refresh and waits 2 s, then runs one PackageInstaller session in the
+main user owned by uid 1000 with installer `com.android.packageinstaller`: `base.apk`, `splitN.apk`, `fsync`, commit,
 wait for the local `IIntentSender` result, and confirm that PackageManager reports at least the
 target version. It returns the version PackageManager actually reports; when that differs from the
 requested row, the App writes the corrected row with `mdm.rowWrite`. The App's RPC deadline is the
@@ -325,8 +339,8 @@ the package installed and managed. A definite failure drops the claim but keeps 
 whose request may have executed keeps the claim for reconcile. A failed row write happens before the
 install, so its claim is dropped.
 
-`mdm.uninstall` removes only the package; `mdm.rowDelete` deletes the catalogue row and refreshes
-mdmservice. [`ManagedApps.uninstall`](../app/src/main/kotlin/app/tekit/ManagedApps.kt) calls them in
+`mdm.uninstall` removes only the main-user package; `mdm.rowDelete` deletes the catalogue row and
+refreshes mdmservice. [`ManagedApps.uninstall`](../app/src/main/kotlin/app/tekit/ManagedApps.kt) calls them in
 that order and clears `managedApps`, `mdmScope` and `installClaims` only after both succeed. An
 already absent package is success. `app.tekit` is rejected by both: self removal belongs to self
 update and teardown.
@@ -334,7 +348,8 @@ update and teardown.
 ### System-app store
 
 The `系统应用` tab reads the catalogue with `mdm.apps`: the daemon folds `APP_INFO` to one row per
-package, pairs each row with the installed version PackageManager reports and skips `app.tekit`.
+package, pairs each row with the installed version PackageManager reports for the main user and
+skips `app.tekit`.
 [`SystemApps`](../app/src/main/kotlin/app/tekit/SystemApps.kt) drops packages in `managedApps` or
 `mdmScope`, so the tab and `我的应用` are disjoint.
 
@@ -365,11 +380,12 @@ and requires a version not lower than the installed one and the same signing cer
 persists `update = INSTALLING`; the second pass reads the same picked files again, without asking
 for volumes, and streams the APK through a pipe with `update.install` (600 s daemon timeout). The
 daemon installs only bytes with the first pass's md5 and size. The daemon
-refuses the update while the App process is persistent and asks for a device restart; otherwise it
-writes the target self row first, keeps the whitelist, installs, confirms the version, rewrites the
-row to the installed version, and schedules a restart from the installed `sourceDir`; the reply
-leaves before the restart. On a failed install it re-asserts the old row if the old App session is
-still attached.
+refuses the update while the App process is persistent and asks for a device restart. For a main-user
+target it writes the target self row first, keeps the whitelist, installs, confirms the version and
+rewrites the row to the installed version; a non-main target only writes the install whitelist and
+installs the package. It schedules a restart from the installed `sourceDir` for the target user; the
+reply leaves before the restart. On a failed main-user install it re-asserts the old row if the old
+App session is still attached.
 
 The App settles `INSTALLING` only from the installed version. It stays open for a grace period of
 660 s; then a version below the target becomes `FAILED`, but a later observed success turns
@@ -430,12 +446,13 @@ never runs it; `system.permissions` stays the four gates.
 ## MDM catalogue and application list
 
 The catalogue is the OEM `APP_INFO` table behind `AppInfoProvider`
-([`MdmCatalog`](../daemon/src/main/kotlin/app/tekit/daemon/mdm/MdmCatalog.kt)). Writes use the
+([`MdmCatalog`](../daemon/src/main/kotlin/app/tekit/daemon/mdm/MdmCatalog.kt)). Provider access and
+main-user installs use user 0 regardless of the daemon target. Writes use the
 provider's camelCase keys, reads/selects use uppercase columns; a row is updated in place and
 inserted only when absent. `insert`'s URI is ignored. Every write is one provider call; a batch is
 not a transaction. `mdm.rowWrite` only upserts; `mdm.rowDelete` refreshes when it removed rows, and
-`mdm.install`, `update.install`, `mdm.appListApply`, self registration and teardown send the OEM
-refresh broadcast and wait 2 s; the provider remains authoritative.
+`mdm.install`, a main-user `update.install`, `mdm.appListApply`, self registration and teardown send
+the OEM refresh broadcast and wait 2 s; the provider remains authoritative.
 
 tekit's own row is asserted by
 [`SelfRegistration`](../daemon/src/main/kotlin/app/tekit/daemon/mdm/SelfRegistration.kt) with

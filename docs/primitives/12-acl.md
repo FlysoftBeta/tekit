@@ -52,36 +52,43 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
   `package`。
 - unix socket 跨域 `connectto` 基本不给：只有同域、以及工程模式进程 → `cmd_services`/`engpc`。
   不要拿 localabstract 当 App↔工程模式进程 通道。
-- `/sdcard/tekit` 是三个域都能按存储权限读写的共享位置：`tekit-adb` 写 `row.sh`，App 写
-  `daemon.sh`，工程模式进程从页面执行它们。`/data/local/tmp` 只有 shell 能读，不能当交换区。
+- `/sdcard/tekit` 是三个域都能按存储权限读写的共享位置：`tekit-adb` 写 `row.sh`，App 持有
+  `logbuffer`；工程模式进程从页面执行 bootstrap 的脚本。daemon 的 App 激活使用直启命令，不经过
+  这个位置。`/data/local/tmp` 只有 shell 能读，不能当交换区。
 
 ## 12.4 启动与更新链路
 
-1. **bootstrap（shell 域，一次 adb）**：host `boot/installer` 把 APK 推到 `/data/local/tmp`，
+1. **bootstrap（shell 域，一次 adb，主用户 0）**：host `boot/installer` 把 APK 推到 `/data/local/tmp`，
    运行 `tekit-adb`（uid 2000）。`tekit-adb` 用系统 Context 的 `PackageManager` 读 APK 元数据，
    `am start -W` 打开工程模式，写 `/sdcard/tekit/row.sh`，用 `UiAutomation` 驱动页面提交
    `/system/bin/sh /sdcard/tekit/row.sh`，等 `/sdcard/tekit/row.status`。之后它用 **shell 自己的
-   PackageInstaller session**（installer `com.android.packageinstaller`）安装 `app.tekit`；
+   PackageInstaller session**（installer `com.android.packageinstaller`）安装主用户的 `app.tekit`；
    用 `IPackageManager.grantRuntimePermission` 授予存储权限；用 settings provider（calling package
    `com.android.shell`）合并 `install_whitelist` 和无障碍设置，用 `com.android.shell` package Context
    写 `android:activate_vpn` 的 AppOps，最后 `am start` App。没有 `pm grant`、`appops set`、
    `settings` CLI，也没有 `su`/root。
-2. **激活（App → uid 1000）**：App 用无障碍服务打开工程模式，写
-   `/sdcard/tekit/daemon.sh`（`CLASSPATH=<sourceDir>` + `app_process --nice-name=tekit-daemon
-   app.tekit.daemon.DaemonMain boot`），在 Adb Shell 里提交
-   `/system/bin/sh /sdcard/tekit/daemon.sh`；工程模式进程对 `apk_data_file` 有 read/execute，直接跑
-   App 的 dex 和 APK 里解压出的 `.so`。页面只负责启动，完成信号是 daemon 通过 bridge attach。
+2. **激活（App → uid 1000）**：App 用无障碍服务打开工程模式，在 Adb Shell 里提交下面这条单行
+   命令（无引号；`<userId>` 是当前 App 的用户）：
+
+   ```text
+   /system/bin/env CLASSPATH=<sourceDir> /system/bin/app_process /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain boot <userId>
+   ```
+
+   页面按 argv 执行，工程模式进程对 `apk_data_file` 有 read/execute，直接跑 App 的 dex 和 APK
+   里解压出的 `.so`，无需 `/sdcard` 脚本。页面只负责启动，完成信号是 daemon 通过 bridge attach。
 3. **拿系统服务**：App 用 `ActivityThread` 反射取 `IPackageManager`，用 `ServiceManager` 反射取
    `window`、`usagestats` 和 Android 10+ 的 `activity_task`，通过 `app.tekit.bridge` 把这些 binder
    交给 uid 1000 的 `tekit-daemon`（appdomain 之间 `call`/`transfer` 放行；之后对 `system_server` 的
    `call` 也放行），由它按 uid 1000 调服务。session 的归属与 uid 判定见
    [03.8](03-install.md#38-谁在装身份与-session-归属)。
 4. **自更新**：更新就是**安装新版本的 `app.tekit` APK**（dex + native 都在里面），由 uid 1000 的
-   `tekit-daemon` 用 App 交来的 `IPackageInstaller` 完成（`INSTALL_PACKAGES`、`install_whitelist`、
-   installer 见 [03](03-install.md)）；装完 `system.restart` 用新的 `sourceDir` 重启 `app_process`。
+   `tekit-daemon` 用 App 交来的 `IPackageInstaller` 在 daemon 目标用户里完成（`INSTALL_PACKAGES`、
+   `install_whitelist`、installer 见 [03](03-install.md)）；装完 `system.restart` 用新的 `sourceDir`
+   重启 `app_process`。
 
 不需要动态 dex loader，也不需要从 `shell_data_file` 借道。bootstrap 的 APK 和 appConfig 可以放在
-`/data/local/tmp`，但脚本和完成标记必须放在 `/sdcard/tekit`。
+`/data/local/tmp`，但 bootstrap 的脚本和完成标记必须放在 `/sdcard/tekit`；App 的 daemon 激活只用
+`env` 和 `app_process`，不需要共享文件。
 
 ## 12.5 纯 CLI（bootstrap 用）
 
@@ -116,7 +123,7 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
 - **fd**：`appdomain appdomain:fd use`，可以传 fd；文件由 App 打开，daemon 只收 fd。安装包和
   应用列表都用这条路径，不通过 `/sdcard` 交换。
 - **文件**：`/data/local/tmp` 不能当交换区（app 读不到，工程模式进程也读不到）；共享文件放
-  `/sdcard/tekit`，且只用于脚本/标记，不用于大 payload。
+  `/sdcard/tekit`，只用于 bootstrap 的脚本/标记和 App 自有的日志缓冲区，不用于进程间传递数据。
 - **unix socket**：跨域 `connectto` 不给，别用 localabstract 通信。连接结果仍能判断 abstract 名字是否
   有人监听：内核先查名字再过 SELinux，`Connection refused` 是没有监听者，`Permission denied` 是有。
 

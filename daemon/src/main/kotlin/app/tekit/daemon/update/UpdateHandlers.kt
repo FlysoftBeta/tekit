@@ -28,11 +28,13 @@ import app.tekit.protocol.describe
  * `update.install`: replaces `app.tekit` with the APK the App streams through one descriptor and then
  * restarts tekit-daemon from the installed path.
  *
- * The OEM row rules are the same as for any managed package: mdmservice removes a package whose
- * `APP_INFO` row no longer matches the installed version, so the row of the *target* APK is written
- * before the install session starts. If the install fails while the old App is still attached, the
- * old row is re-asserted from the current session metadata; if the App is already gone (the install
- * may have committed), the target row is left in place and the failure is reported.
+ * The target is the Primary session's user. When that is the main user, the OEM row rules are the
+ * same as for any main-installed package: mdmservice removes a package whose `APP_INFO` row no
+ * longer matches the installed version, so the row of the *target* APK is written before the
+ * install session starts. A profile target has no mdmservice and only writes the install whitelist
+ * before the session. If the install fails while the old App is still attached, the old row is
+ * re-asserted from the current session metadata; if the App is already gone (the install may have
+ * committed), the target row is left in place and the failure is reported.
  *
  * A persistent App process is refused before anything is written: it would survive the install and
  * the system would restart it from the replaced APK. tekit is kept out of the persistent list, so a
@@ -56,13 +58,19 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
                 "tekit 仍是系统常驻进程，请重启设备后再更新",
             )
         }
-        val target = UpdateRow.target(
-            request,
-            services.catalog.borrowDisplayIdentity(Endpoints.APP_PACKAGE),
-        )
-        services.catalog.upsert(target)
-        services.settings.addInstallWhitelist(Endpoints.APP_PACKAGE)
-        services.catalog.sendRefreshBroadcast(services.system)
+        val target = if (services.useMdm) {
+            UpdateRow.target(
+                request,
+                services.catalog.borrowDisplayIdentity(Endpoints.APP_PACKAGE),
+            ).also { row ->
+                services.catalog.upsert(row)
+                services.settings.addInstallWhitelist(Endpoints.APP_PACKAGE)
+                services.catalog.sendRefreshBroadcast(services.system)
+            }
+        } else {
+            services.settings.addInstallWhitelist(Endpoints.APP_PACKAGE)
+            null
+        }
         try {
             services.installer.installFromFds(
                 files,
@@ -71,17 +79,21 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
                 request.timeoutMs,
             )
         } catch (failure: RpcException) {
-            rollback(services, failure)
+            if (services.useMdm) {
+                rollback(services, failure)
+            }
             throw failure
         }
         val installed = services.packages.getPackageInfo(Endpoints.APP_PACKAGE)
-        services.catalog.upsert(
-            UpdateRow.rewrite(
-                target,
-                installed.longVersionCode.toInt(),
-                installed.installedVersionName(),
-            ),
-        )
+        if (target != null) {
+            services.catalog.upsert(
+                UpdateRow.rewrite(
+                    target,
+                    installed.longVersionCode.toInt(),
+                    installed.installedVersionName(),
+                ),
+            )
+        }
         val sourceDir = installed.applicationInfo?.sourceDir
         if (sourceDir.isNullOrBlank()) {
             throw RpcException(
@@ -141,6 +153,7 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
             catalog = runtime.mdmCatalog,
             settings = runtime.settings,
             system = runtime.system,
+            useMdm = session.userId == Endpoints.USER_ID,
         )
     }
 
@@ -154,6 +167,7 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
         val catalog: MdmCatalog,
         val settings: SettingsStore,
         val system: Context,
+        val useMdm: Boolean,
     )
 
     private companion object {

@@ -17,13 +17,15 @@ table:
 | --- | --- | --- |
 | `PROTOCOL_VERSION` | `1` | Bridge attach and every handshake |
 | `APP_PACKAGE` | `app.tekit` | App, self MDM row, self update |
-| `USER_ID` | `0` | Every provider, package and task call |
+| `USER_ID` | `0` | Main user; OEM provider access and main-user installs |
+| `USER_ID_RANGE` | `100000` | App UID to user conversion in the App (normal app UIDs only) |
+| `MAX_USER_ID` | `99999` | Highest accepted target user id |
 | `SYSTEM_UID` | `1000` | Daemon UID and bridge caller check |
 | `SHELL_UID` | `2000` | Bootstrap uid |
 | `BRIDGE_AUTHORITY` | `app.tekit.bridge` | App's exported ContentProvider |
 | `BRIDGE_METHOD_ATTACH` | `attach` | The provider's only method |
 | `BRIDGE_EXTRA_*` | `daemon`, `protocolVersion`, `pid`, `uid` | Attach request keys ([Bridge attach](#bridge-attach)) |
-| `BRIDGE_REPLY_*` | `packageManager` … `session` | Attach reply keys ([Bridge attach](#bridge-attach)) |
+| `BRIDGE_REPLY_*` | `packageManager` … `session`, `userId` | Attach reply keys ([Bridge attach](#bridge-attach)) |
 | `INSTANCE_LOCK_NAME` | `app.tekit.daemon` | Abstract socket of the single-instance lock |
 | `DAEMON_NICE_NAME` | `tekit-daemon` | `app_process --nice-name`, cgroup name, logcat tag |
 | `BOOTSTRAP_NICE_NAME` | `tekit-adb` | `app_process --nice-name`, logcat tag |
@@ -82,7 +84,11 @@ listener answers `/mdm/dev/queryApplicationByConditionV7` with 403
 
 ## Bridge attach
 
-The daemon attaches to the App; the App never binds the daemon.
+The daemon attaches to the App; the App never binds the daemon. A daemon instance has one target
+user, supplied at startup as `boot [userId]` or `daemon [userId]`; without the argument it targets
+user 0. It opens the App provider in that user, and that target is the session's user for the
+lifetime of the daemon instance. The App derives its own user with
+`Process.myUid() / Endpoints.USER_ID_RANGE` and returns it in the reply.
 
 Request: `ContentProvider.call(Endpoints.BRIDGE_METHOD_ATTACH, null, extras)` on authority
 `app.tekit.bridge`, opened through `IActivityManager.getContentProviderExternal`.
@@ -108,7 +114,8 @@ non-positive pid is an `IllegalStateException`. Any other provider method or ope
 | `usageStatsManager` | `IBinder` | required | `IUsageStatsManager` from the App's `usagestats` lookup |
 | `nativeLibraryDir` | `String` | not read | Always empty; a 2.1.0 daemon rejects a reply without it and must attach to be restarted from the current APK |
 | `primaryAbi` | `String` | not read | Always empty; same purpose as `nativeLibraryDir` |
-| `appUid` | `int` | required, `>= 0` | App's uid; the daemon's only caller check |
+| `appUid` | `int` | required, `>= 0` | App's uid; the daemon's caller check |
+| `userId` | `int` | required for a non-main target | The reply App's user; must equal the daemon target. An App that predates the key is accepted only when the target is user 0 |
 | `packageName` | `String` | required | `app.tekit` |
 | `sourceDir` | `String` | required | Installed APK path |
 | `processSourceDir` | `String` | optional | APK path the App process was started from; differs from `sourceDir` when the process outlived a package replacement. App builds up to 2.2.0 do not send it, and a reply without it counts as a replaced process |
@@ -121,11 +128,19 @@ non-positive pid is an `IllegalStateException`. Any other provider method or ope
 | `session` | `long` | not read | Per-App-process random id |
 
 [`AppBridge`](../daemon/src/main/kotlin/app/tekit/daemon/AppBridge.kt) turns a missing required key,
-an `appUid < 0` or any malformed reply into `PROTOCOL`. A daemon method call is accepted only when
+an `appUid < 0`, a reply from another user, a missing `userId` for a non-main target or any malformed
+reply into `PROTOCOL`. A daemon method call is accepted only when
 `Binder.getCallingUid()` equals the attached session's `appUid`; otherwise the reply is
-`PERMISSION_DENIED`. The App links the daemon binder to death; a call or stream whose daemon binder
-dies fails with `DISCONNECTED`, and a call with no daemon registered fails with `UNAVAILABLE`. A
-re-attach makes the new session current; the previous attachment stays as a handoff fallback.
+`PERMISSION_DENIED`.
+
+The daemon's instance lock also answers its target user. A `boot` activation takes the instance over
+when the holder targets another user, does not answer the target query for a non-main target,
+reports no version or is older; an activation for the same target keeps a compatible holder and asks
+it to attach again. `daemon` starts replace the instance. The lock protocol is described in
+[`DaemonLock`](../daemon/src/main/kotlin/app/tekit/daemon/DaemonLock.kt). The App links the daemon
+binder to death; a call or stream whose daemon binder dies fails with `DISCONNECTED`, and a call with
+no daemon registered fails with `UNAVAILABLE`. A re-attach makes the new session current; the
+previous attachment stays as a handoff fallback.
 
 ## AIDL
 
@@ -263,12 +278,19 @@ refused with `UNAVAILABLE` while another exclusive holds the instance or the ins
 starting/stopping. Read-only methods bypass the gate.
 
 The catalogue and the package are separate interfaces: `mdm.rowWrite` and `mdm.rowDelete` change only
-`APP_INFO`, `mdm.apps` reads it with the installed versions, `mdm.install` installs only a package
-whose row already exists with the same version, and `mdm.uninstall` uninstalls only the package. A
-system-app uninstall leaves the row in place; a managed uninstall calls `mdm.uninstall` and then
+`APP_INFO`, `mdm.apps` reads it with the main user's installed versions, `mdm.install` installs only
+a main-user package whose row already exists with the same version, and `mdm.uninstall` uninstalls
+only the main-user package. A system-app uninstall leaves the row in place; a managed uninstall calls `mdm.uninstall` and then
 `mdm.rowDelete`. `mdm.appListPlan` only reads the catalogue and computes the plan;
 `mdm.appListApply` writes and deletes only the selected rows. Neither installs nor uninstalls a
 package.
+
+The daemon's target user applies to Settings.Secure and the settings-provider `_user` argument,
+package queries and enabled settings, self-update installs, display density, recent tasks, usage
+foreground and `system.startActivity`; `Settings.Global` is device-wide. `mdm.*`, `ifly.login` and
+the MDM catalogue use the main user, and `mdm.install` and `mdm.uninstall` act only on the main user.
+A non-main `update.install` writes the install whitelist and installs through the target-user
+installer without an MDM self row; a main-user update writes and rolls back the self row.
 
 `AppListPayload` carries `dataList` and `keepPackages`; the App sends
 `managedApps + mdmScope + installClaims` package names as the keep set. Every catalogue row absent

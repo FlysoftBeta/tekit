@@ -34,7 +34,7 @@ internal class SystemHandlers(private val runtime: DaemonRuntime) {
     private fun startActivity(params: StartActivityParams) {
         val component = requireActivityComponent(params.component)
         val process = try {
-            ProcessBuilder(AM, "start", "-W", "-n", component, "--user", "0")
+            ProcessBuilder(startActivityArguments(component, runtime.targetUserId))
                 .redirectErrorStream(true)
                 .start()
         } catch (failure: IOException) {
@@ -103,10 +103,18 @@ internal class SystemHandlers(private val runtime: DaemonRuntime) {
     }
 
     private companion object {
-        const val AM = "/system/bin/am"
         const val AM_TIMEOUT_SECONDS = 30L
     }
 }
+
+private const val AM = "/system/bin/am"
+
+/**
+ * The `am start -W` argv for one activity in [userId]. The component has already passed
+ * [requireActivityComponent], so every element stays a single argv element.
+ */
+internal fun startActivityArguments(component: String, userId: Int): List<String> =
+    listOf(AM, "start", "-W", "-n", component, "--user", userId.toString())
 
 /**
  * The flattened `package/activity` pair `am -n` accepts. The component travels as one argv element,

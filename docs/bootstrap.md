@@ -4,7 +4,9 @@ First install of tekit without root: the host installer pushes the signed App AP
 configured, the opaque installer `appConfig`, runs the shell-side `tekit-adb` helper, and the helper
 writes tekit's self MDM row through the vendor engineering mode before installing the App. The
 helper starts the App with the `appConfig` intent extra; the App applies it only on a fresh install.
-Starting `tekit-daemon` is the App's job, not the bootstrap's.
+Bootstrap operates on the main user (user 0): the self row, install whitelist, shell settings and App
+install target that user. Starting `tekit-daemon` is the App's job, not the bootstrap's; the App
+activates it for its own user.
 
 The vendor `Adb shell` page is a command launcher, not a shell: it splits arguments on whitespace,
 does not expand variables, treats `;` literally and shows the output in a `Command result:` area.

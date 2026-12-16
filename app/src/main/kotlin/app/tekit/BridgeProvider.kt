@@ -128,6 +128,7 @@ class BridgeProvider : ContentProvider() {
             putString(Endpoints.BRIDGE_REPLY_NATIVE_LIBRARY_DIR, "")
             putString(Endpoints.BRIDGE_REPLY_PRIMARY_ABI, "")
             putInt(Endpoints.BRIDGE_REPLY_APP_UID, appInfo.uid)
+            putInt(Endpoints.BRIDGE_REPLY_APP_USER_ID, currentUserId())
             putString(Endpoints.BRIDGE_REPLY_PACKAGE, appContext.packageName)
             putString(Endpoints.BRIDGE_REPLY_SOURCE_DIR, sourceDir)
             putString(Endpoints.BRIDGE_REPLY_PROCESS_SOURCE_DIR, processSourceDir)

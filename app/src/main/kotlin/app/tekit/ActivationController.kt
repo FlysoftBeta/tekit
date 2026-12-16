@@ -17,15 +17,15 @@ import kotlin.concurrent.thread
  * Entry point for starting tekit-daemon from the UI.
  *
  * The interactive path ([activate]) waits briefly for a running daemon to attach and otherwise lets
- * the accessibility service drive the engineering-mode script; it opens the accessibility settings
+ * the accessibility service drive the engineering-mode page; it opens the accessibility settings
  * when the service is missing.
  *
- * The automatic path ([autoActivate]) has one rule wherever it is called from. It runs the script
- * when the setting is on, the accessibility service is connected, the lock screen is dismissed, no
- * daemon exists and [ActivationAttempts] has no mark. Every activation and a deliberate stop set the
- * mark, so a failed or stopped daemon is not started again before the next boot or update. It is
- * called whenever one of these conditions may have become true, and a call that finds one missing
- * does nothing.
+ * The automatic path ([autoActivate]) has one rule wherever it is called from. It starts the
+ * engineering-mode page when the setting is on, the accessibility service is connected, the lock
+ * screen is dismissed, no daemon exists and [ActivationAttempts] has no mark. Every activation and a
+ * deliberate stop set the mark, so a failed or stopped daemon is not started again before the next
+ * boot or update. It is called whenever one of these conditions may have become true, and a call
+ * that finds one missing does nothing.
  *
  * Progress and the result are exposed here so the status screen does not need a second state
  * owner.
@@ -65,9 +65,8 @@ object ActivationController {
      * Starts activation for a user action. A missing accessibility service opens the system
      * settings.
      *
-     * Activation writes `/sdcard/tekit/daemon.sh`, which the direct-boot App cannot do before the
-     * first unlock, and drives the screen, which the lock screen covers; a request on a locked
-     * device is refused with a message.
+     * Activation drives the engineering-mode page, which the lock screen covers; a request on a
+     * locked device is refused with a message.
      */
     fun activate(activity: Activity) {
         if (!UnlockState.isScreenUnlocked(activity)) {

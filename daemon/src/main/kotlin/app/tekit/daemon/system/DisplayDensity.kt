@@ -4,7 +4,6 @@ import android.os.RemoteException
 import android.util.Log
 import android.view.Display
 import android.view.IWindowManager
-import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
@@ -24,6 +23,7 @@ import java.util.concurrent.TimeUnit
  */
 internal class DisplayDensity(
     private val windowManager: () -> IWindowManager?,
+    private val userId: Int,
 ) : AutoCloseable {
     private val lock = Any()
     private val scheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
@@ -159,9 +159,9 @@ internal class DisplayDensity(
             0
         }
         if (initial > 0 && density == initial) {
-            call { clearForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, Endpoints.USER_ID) }
+            call { clearForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, userId) }
         } else {
-            call { setForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, density, Endpoints.USER_ID) }
+            call { setForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, density, userId) }
         }
     }
 

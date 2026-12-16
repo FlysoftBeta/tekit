@@ -63,29 +63,31 @@ bridge 交来的（[10](10-bridge.md)）；`activity` 与 settings provider 可�
 
 ## 7.3 按 SDK 选签名
 
-同一个 binder 方法在不同版本上参数不同，桩里两版都声明，调用处切换：
+同一个 binder 方法在不同版本上参数不同，桩里两版都声明，调用处切换。下面片段里的 `userId` 是
+本次调用的目标用户，不是全局常量：daemon 的包、provider、任务、usage 与密度调用传 daemon 的目标
+用户；MDM provider、主用户安装/卸载与 bootstrap 传主用户 0。
 
 ```kotlin
 val uid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-    packageManager.getPackageUid(pkg, 0L, USER_ID)        // 13 起 flags 是 long
+    packageManager.getPackageUid(pkg, 0L, userId)        // 13 起 flags 是 long
 } else {
-    packageManager.getPackageUid(pkg, 0, USER_ID)
+    packageManager.getPackageUid(pkg, 0, userId)
 }
 
 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-    packageManager.setComponentEnabledSetting(name, state, 0, USER_ID, "android")
+    packageManager.setComponentEnabledSetting(name, state, 0, userId, "android")
 } else {
-    packageManager.setComponentEnabledSetting(name, state, 0, USER_ID)
+    packageManager.setComponentEnabledSetting(name, state, 0, userId)
 }
 
 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-    am.getContentProviderExternal(authority, USER_ID, token, "android")   // 31 起多一个 attribution tag
+    am.getContentProviderExternal(authority, userId, token, "android")   // 31 起多一个 attribution tag
 } else {
-    am.getContentProviderExternal(authority, USER_ID, token)
+    am.getContentProviderExternal(authority, userId, token)
 }
 
 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-    am.removeContentProviderExternalAsUser(authority, token, USER_ID)
+    am.removeContentProviderExternalAsUser(authority, token, userId)
 } else {
     am.removeContentProviderExternal(authority, token)
 }
@@ -95,7 +97,7 @@ if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
 及以下的**组件**签名，不能用在应用级；组件签名从 Android 14 起多出 `callingPackage`：
 
 ```kotlin
-packageManager.setApplicationEnabledSetting(pkg, state, 0, USER_ID, "android")
+packageManager.setApplicationEnabledSetting(pkg, state, 0, userId, "android")
 ```
 
 `IContentProvider.call` 在 API 31+ 用 `AttributionSource` 重载（按第一个参数类型名反射挑选）；更早
@@ -149,8 +151,8 @@ binder；两者都不在公开 SDK 里，按方法名反射，拿到后 `asBinde
 val initial = wm.getInitialDisplayDensity(Display.DEFAULT_DISPLAY)   // 面板值；部分 OEM 会抛
 val current = wm.getBaseDisplayDensity(Display.DEFAULT_DISPLAY)      // 当前生效值（含 override）
 
-wm.setForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, density, USER_ID)
-wm.clearForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, USER_ID)   // 回到“无 override”
+wm.setForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, density, userId)
+wm.clearForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, userId)   // 回到“无 override”
 ```
 
 目标等于面板值时用 `clear…` 而不是 `setForced…(initial)`，设备才回到无 override 的状态。tekit 的

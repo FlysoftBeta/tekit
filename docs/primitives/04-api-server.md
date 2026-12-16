@@ -108,8 +108,8 @@ fun newSalt(): String {
 ## 4.3 登录态（参数来源）
 
 登录态在 `com.iflytek.iflylogin.userdata` 的 `content://…/cylogin.json` asset 里。App 不直接打开
-这个 provider：它调用 `ifly.login`，由 `tekit-daemon`（uid 1000，`android` attribution）每次现读，
-不缓存（切账号立刻可见）。字段与判据：
+这个 provider：它调用 `ifly.login`，由 `tekit-daemon`（uid 1000，`android` attribution，provider
+固定以主用户 0 打开）每次现读，不缓存（切账号立刻可见）。字段与判据：
 
 | 字段 | 含义 |
 | --- | --- |

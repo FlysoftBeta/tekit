@@ -11,7 +11,7 @@ primitive 正文使用 tekit 的角色名，对应关系如下：
 
 | primitive 里的角色 | tekit 实现 |
 | --- | --- |
-| 守护进程 / system uid 进程 | `tekit-daemon`：uid 1000，`app_process --nice-name=tekit-daemon`，入口 `app.tekit.daemon.DaemonMain`（`boot` / `daemon`） |
+| 守护进程 / system uid 进程 | `tekit-daemon`：uid 1000，`app_process --nice-name=tekit-daemon`，入口 `app.tekit.daemon.DaemonMain`（`boot [userId]` / `daemon [userId]`；缺省入口 `daemon`、缺省用户 0） |
 | 引导 / shell 侧助手 | `tekit-adb`：uid 2000，`app_process --nice-name=tekit-adb`，入口 `app.tekit.adb.BootstrapMain` |
 | App | `app.tekit`：App 自己的 uid，Compose UI、`app-state.json`、bridge provider、激活、VPN/rewriter |
 | boot host | `boot/installer`、`boot/rewriter`、`tools/release/package.js`，只在构建机运行，不在设备上 |
@@ -27,16 +27,16 @@ provider 的 calling package / attribution 随调用者变化：
 
 设备上跨 uid 的脚本与完成标记都在 `/sdcard/tekit`：`tekit-adb` 写 `row.sh`；工程模式页面以
 uid 1000 执行 `/system/bin/sh /sdcard/tekit/row.sh`，脚本写 `row.started`、`row.log`、
-`row-check.log` 和 `row.status`；App 写 `daemon.sh`（并持有 `logbuffer`）。`/data/local/tmp`
-只放 bootstrap 推送的 APK 和 appConfig，不能当跨 uid 的交换目录。
+`row-check.log` 和 `row.status`；App 持有 `logbuffer`，daemon 的激活使用直启命令、不写共享脚本。
+`/data/local/tmp` 只放 bootstrap 推送的 APK 和 appConfig，不能当跨 uid 的交换目录。
 
 ## primitives
 
 | 文件 | 能力 |
 | --- | --- |
 | [01-provider.md](01-provider.md) | 通过 `getContentProviderExternal` 打开并调用外部 ContentProvider（9/10/12+ 的各签名、settings、`openAssetFile`、错误映射） |
-| [02-mdmservice.md](02-mdmservice.md) | `com.iflytek.mdmservice`：`APP_INFO` 列与 CRUD、`HELPER_POLICY` 行、应用列表写入规则 |
-| [03-install.md](03-install.md) | 包安装：元数据、白名单、PackageInstaller session、回执与校验、卸载、uid/session 归属 |
+| [02-mdmservice.md](02-mdmservice.md) | 主用户的 `com.iflytek.mdmservice`：`APP_INFO` 列与 CRUD、`HELPER_POLICY` 行、应用列表写入规则 |
+| [03-install.md](03-install.md) | 包安装：元数据、白名单、PackageInstaller session（主用户安装与目标用户自更新）、回执与校验、卸载、uid/session 归属 |
 | [04-api-server.md](04-api-server.md) | OEM MDM API：auth 头与表单签名、登录态、应用列表接口、有界解码 |
 | [05-state.md](05-state.md) | 设备状态：settings、AppOps、组件开关、列表格式与异步生效 |
 | [06-engineer-mode.md](06-engineer-mode.md) | SPRD 工程模式：页面是 argv runner、遮罩、`EngineerModeAutomator`、UiAutomation、完成信号 |

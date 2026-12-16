@@ -40,6 +40,14 @@ class SystemTasksTest {
     }
 
     @Test
+    fun keepsTasksOfTheTargetUser() {
+        val task = mapRecentTask(fields(userId = 10), wallOffset = 0, userId = 10)
+
+        assertEquals("com.example.one", task?.packageName)
+        assertNull(mapRecentTask(fields(userId = 0), wallOffset = 0, userId = 10))
+    }
+
+    @Test
     fun keepsAnAbsentLabelNull() {
         val task = mapRecentTask(fields(packageName = "com.example.one", label = null), wallOffset = 0)
 

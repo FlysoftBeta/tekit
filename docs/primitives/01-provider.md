@@ -13,9 +13,8 @@
 
 ```kotlin
 private const val CALLING_PACKAGE = "android"   // uid 1000 的 attribution/tag
-private const val USER_ID = 0
 
-fun openProvider(authority: String): ProviderHandle {
+fun openProvider(authority: String, userId: Int): ProviderHandle {
     val am = IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
         ?: throw RpcException(ErrorCode.UNAVAILABLE, "activity manager is unavailable")
     val deadline = SystemClock.uptimeMillis() + 2_000
@@ -23,9 +22,9 @@ fun openProvider(authority: String): ProviderHandle {
         val token = Binder()
         val holder = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                am.getContentProviderExternal(authority, USER_ID, token, CALLING_PACKAGE)
+                am.getContentProviderExternal(authority, userId, token, CALLING_PACKAGE)
             } else {
-                am.getContentProviderExternal(authority, USER_ID, token)
+                am.getContentProviderExternal(authority, userId, token)
             }
         } catch (failure: SecurityException) {
             throw RpcException(ErrorCode.PERMISSION_DENIED, "denied: $authority", failure)
@@ -35,7 +34,7 @@ fun openProvider(authority: String): ProviderHandle {
             throw RpcException(ErrorCode.INTERNAL, "cannot open $authority", failure)
         }
         val provider = holder?.provider
-        if (provider != null) return ProviderHandle(am, authority, token, provider)
+        if (provider != null) return ProviderHandle(am, authority, token, userId, provider)
         // 开机 / 切换用户后 provider 可能还在启动，2s 内每 200ms 重试一次
         if (SystemClock.uptimeMillis() >= deadline) {
             throw RpcException(ErrorCode.UNAVAILABLE, "provider $authority unavailable")
@@ -45,14 +44,18 @@ fun openProvider(authority: String): ProviderHandle {
 }
 ```
 
+`userId` 是本次打开的目标用户，句柄携带并在释放时使用同一个值。`ProviderClient.open` 不传
+`userId` 时默认主用户 0：bridge 与 settings provider 使用 daemon 的目标用户，MDM、helper、login
+等 OEM provider 固定主用户 0，`tekit-adb` 的 settings provider 使用主用户 0。
+
 `ProviderHandle.close()` 用打开它的 binder 释放：API 29+ 调
-`removeContentProviderExternalAsUser(authority, token, USER_ID)`，SDK < 29 调
+`removeContentProviderExternalAsUser(authority, token, userId)`，SDK < 29 调
 `removeContentProviderExternal(authority, token)`。释放可重复调用（`closed` 标记）。provider
 死亡时释放会抛 `RemoteException`，本地没有资源要清，直接吞掉。
 
 ```kotlin
-fun <T> withProvider(authority: String, block: (IContentProvider) -> T): T {
-    val handle = openProvider(authority)
+fun <T> withProvider(authority: String, userId: Int, block: (IContentProvider) -> T): T {
+    val handle = openProvider(authority, userId)
     return try {
         block(handle.provider)
     } finally {
@@ -95,18 +98,21 @@ fun attributionSource(pkg: String): Any {
 Settings provider：authority 固定 `settings`，方法 `GET_secure / PUT_secure / GET_global / PUT_global`，
 参数只有 `_user` 与 `value` 两个键。写 `null` 表示“未设置”。
 
+settings provider 的句柄与 `_user` 传本次目标用户；`Settings.Secure` 是每用户设置，
+`Settings.Global` 设备级。`tekit-daemon` 传 daemon 的目标用户，`tekit-adb` 传主用户 0。
+
 `tekit-daemon`（uid 1000）用 `CALLING_PACKAGE = "android"`。`tekit-adb`（uid 2000）用同一套调用，
 但 `CALLING_PACKAGE = "com.android.shell"`：`android` 属于 uid 1000，settings provider 按调用者 uid
 校验包名，会直接拒绝。
 
 ```kotlin
-fun getGlobal(key: String): String? = withProvider("settings") { p ->
-    call(p, "settings", "GET_global", key, Bundle().apply { putInt("_user", USER_ID) })?.getString("value")
+fun getGlobal(key: String, userId: Int): String? = withProvider("settings", userId) { p ->
+    call(p, "settings", "GET_global", key, Bundle().apply { putInt("_user", userId) })?.getString("value")
 }
 
-fun putGlobal(key: String, value: String?) = withProvider("settings") { p ->
+fun putGlobal(key: String, value: String?, userId: Int) = withProvider("settings", userId) { p ->
     call(p, "settings", "PUT_global", key, Bundle().apply {
-        putInt("_user", USER_ID)
+        putInt("_user", userId)
         putString("value", value)
     })
 }
