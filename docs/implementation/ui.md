@@ -166,7 +166,9 @@ the daemon. A disabled density baseline shows the unavailable/loading text and c
   failure result opens a failure list dialog; a successful result shows the runtime message. The
   managed-profile action may end this App after the reply.
 - **Diagnostics**: the status link and the logs entry (with collecting state); it opens the logs
-  page.
+  page. It also edits the AI-key hold thresholds (`aiKey`: ignore seconds and the unlock range in
+  seconds, with the
+  `ignore ≤ unlockMin < unlockMax` validation) and the `aiKeyToast` switch.
 
 ### Status and logs
 

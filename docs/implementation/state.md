@@ -60,9 +60,14 @@ Code: [`AppState.kt`](../../app/src/main/kotlin/app/tekit/state/AppState.kt),
 | `autoActivation` | `Boolean` | `true` |
 | `findProcess` | `Boolean` | `false` |
 | `logCollect` | `LogCollectConfig` | below |
+| `aiKey` | `AiKeyConfig` | `ignoreSeconds=2`, `unlockMinSeconds=60`, `unlockMaxSeconds=600` |
+| `assistantEnabled` | `Boolean` | `true` |
+| `aiKeyToast` | `Boolean` | `true` |
 
 `LocalPolicyConfig` fields: `teaManage`, `userStrategy`, `devStrategy`, `wobSite`, `appSite` (all
-`Boolean`, default `true`). `LogCollectConfig`: `enabled = false`, `bootTrigger = false`,
+`Boolean`, default `true`). `AiKeyConfig` holds the AI-key hold thresholds in seconds:
+`ignoreSeconds` is the ignore edge, `[unlockMinSeconds, unlockMaxSeconds]` is the unlock range, and
+a hold outside that range locks the assistant. `LogCollectConfig`: `enabled = false`, `bootTrigger = false`,
 `keywords = []`, `presets = []`, `windows = {}`, `bufferMegabytes = 64`. `LogWindow`: `before: Int? =
 1000`, `after = 500`; `MAX_BEFORE = 10000`; map keys are trigger names, a trigger without an entry
 uses the default. `LogFilter`: `sources: Set<LogSource> = {LOGCAT, DMESG}`, `levels: Set<LogLevel> =
@@ -76,8 +81,9 @@ null)` and `DisplayTrialState(density: Int, startedAt: Long)` record the density
 detail: String? = null)` is the update recovery record.
 
 `AppConfig.toDevicePolicy(vpnEnabled)` maps `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`,
-`autoActivation`, `alwaysRunApps` and the supplied `vpnEnabled` into `DevicePolicy`. Telemetry, local
-policy, process lookup and log collection stay in the App. The daemon receives the policy only
+`autoActivation`, `alwaysRunApps`, `assistantEnabled` and the supplied `vpnEnabled` into
+`DevicePolicy`. Telemetry, local policy, the AI-key thresholds, the toast switch, process lookup and
+log collection stay in the App. The daemon receives the policy only
 through `system.policy`; a restart relies on the App's attach/policy push.
 
 ## Codec

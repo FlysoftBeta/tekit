@@ -406,8 +406,16 @@
     <string name="apps_update_list_blocklist_hint">勾选的应用加入黑名单：它们的变更默认不勾选，排在最后。</string>
     <string name="apps_update_list_blocklist_save">保存</string>
 
+    <string name="maintenance_ai_key_thresholds">AI 键按住时长</string>
+    <string name="maintenance_ai_key_thresholds_summary">按住不足忽略时长时保持系统原行为；解锁范围内解锁长按 Home，范围外锁定</string>
+    <string name="maintenance_ai_key_thresholds_value">%1$d / %2$d~%3$d 秒</string>
+    <string name="maintenance_ai_key_thresholds_hint">单位：秒。忽略时长不能大于解锁下限，解锁下限必须小于上限。</string>
+    <string name="maintenance_ai_key_thresholds_invalid">阈值不合法：需满足 忽略 ≤ 下限 &lt; 上限</string>
+    <string name="maintenance_ai_key_ignore_seconds">忽略时长（秒）</string>
+    <string name="maintenance_ai_key_unlock_min_seconds">解锁范围下限（秒）</string>
+    <string name="maintenance_ai_key_unlock_max_seconds">解锁范围上限（秒）</string>
     <string name="maintenance_ai_key_toast">AI 键操作提示</string>
-    <string name="maintenance_ai_key_toast_summary">按住 AI 键 2 秒禁用，按住 60 秒恢复；开关控制是否弹出提示</string>
+    <string name="maintenance_ai_key_toast_summary">按住 AI 键按配置的阈值锁定或解锁；开关控制是否弹出提示</string>
     <string name="maintenance_diagnostics">诊断</string>
     <string name="maintenance_update">更新</string>
     <string name="maintenance_version">当前版本</string>

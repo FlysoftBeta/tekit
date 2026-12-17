@@ -11,6 +11,7 @@ import app.tekit.protocol.FrameCodec
 import app.tekit.protocol.InputKeyFrames
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
+import app.tekit.state.AiKeyConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -19,12 +20,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * The AI key as a two-action switch for the assistant.
+ * The AI key as a configurable switch for the assistant.
  *
- * Holding the key for at least [DISABLE_AFTER_MS] but less than [ENABLE_AFTER_MS] clears
- * `Settings.Secure.assistant` through the daemon's policy, so long-pressing Home no longer opens the
- * dock. Holding it for [ENABLE_AFTER_MS] or longer writes the setting back. A shorter press is
- * ignored, so the key keeps its vendor behaviour.
+ * A hold shorter than the configured ignore threshold keeps the vendor behaviour. A hold inside the
+ * configured unlock range writes `Settings.Secure.assistant` back to the App's component, and a
+ * longer hold outside that range clears it so long-pressing Home opens nothing. The thresholds live
+ * in [AiKeyConfig] and are editable from the Maintenance page.
  *
  * The hold is measured by tekit-daemon: the key's input node belongs to `system`, and an
  * accessibility service on this ROM never receives the event. [onDaemonReady] is driven by the App's
@@ -32,20 +33,17 @@ import kotlinx.coroutines.withContext
  * subscription once it has published the session it authenticates against.
  */
 internal object AiKeyToggle {
-    /** Below this a press is the vendor's own use of the key. */
-    const val DISABLE_AFTER_MS = 2_000L
-
-    /** At or above this the hold enables the assistant again. */
-    const val ENABLE_AFTER_MS = 60_000L
-
     /** What one completed hold asks for. */
-    enum class Action { NONE, DISABLE, ENABLE }
+    enum class Action { NONE, LOCK, UNLOCK }
 
-    /** Classifies a hold of [heldMs]; a press under [DISABLE_AFTER_MS] is the key's vendor use. */
-    fun action(heldMs: Long): Action = when {
-        heldMs < DISABLE_AFTER_MS -> Action.NONE
-        heldMs < ENABLE_AFTER_MS -> Action.DISABLE
-        else -> Action.ENABLE
+    /** Classifies a hold of [heldMs] using [config]'s thresholds. */
+    fun action(heldMs: Long, config: AiKeyConfig = AiKeyConfig()): Action {
+        val (ignore, min, max) = config.thresholdsMs()
+        return when {
+            heldMs < ignore -> Action.NONE
+            heldMs in min..max -> Action.UNLOCK
+            else -> Action.LOCK
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -162,13 +160,14 @@ internal object AiKeyToggle {
      * hold re-states the intent anyway, and two writes racing would let an older one land last.
      */
     fun onHold(context: Context, heldMs: Long) {
-        val action = action(heldMs)
+        val application = context.applicationContext as? TekitApplication ?: return
+        val action = action(heldMs, application.runtime.state.config.aiKey)
         Log.i(TAG, "the AI key was held ${heldMs}ms: $action")
         if (action == Action.NONE) return
-        scope.launch { apply(context, enabled = action == Action.ENABLE) }
+        scope.launch { apply(context, unlock = action == Action.UNLOCK) }
     }
 
-    private suspend fun apply(context: Context, enabled: Boolean) {
+    private suspend fun apply(context: Context, unlock: Boolean) {
         if (toggling) return
         val application = context.applicationContext as? TekitApplication ?: return
         if (!DaemonRegistry.isConnected()) {
@@ -178,13 +177,13 @@ internal object AiKeyToggle {
         toggling = true
         try {
             withContext(Dispatchers.IO) {
-                application.runtime.updateConfig { it.copy(assistantEnabled = enabled) }
+                application.runtime.updateConfig { it.copy(assistantEnabled = unlock) }
             }
             if (application.runtime.state.config.aiKeyToast) {
-                toast(context, enabled)
+                toast(context, unlock)
             }
         } catch (failure: RuntimeException) {
-            Log.w(TAG, "could not turn the assistant ${if (enabled) "on" else "off"}", failure)
+            Log.w(TAG, "could not ${if (unlock) "unlock" else "lock"} the assistant", failure)
             toast(context, null)
         } finally {
             toggling = false

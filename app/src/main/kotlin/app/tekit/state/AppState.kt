@@ -38,6 +38,8 @@ data class AppConfig(
     val autoActivation: Boolean = true,
     val findProcess: Boolean = false,
     val logCollect: LogCollectConfig = LogCollectConfig(),
+    /** The hold-length thresholds that classify an AI-key press. */
+    val aiKey: AiKeyConfig = AiKeyConfig(),
     /** The AI-key hold clears `Settings.Secure.assistant`; this is the inverse switch. */
     val assistantEnabled: Boolean = true,
     /** Whether holding the AI key toggles the assistant silently or also shows a toast. */
@@ -69,6 +71,22 @@ data class LocalPolicyConfig(
     val wobSite: Boolean = true,
     val appSite: Boolean = true,
 )
+
+/** Hold-length thresholds of the AI key: ignore below [ignoreSeconds], unlock inside the window, lock otherwise. */
+@Serializable
+data class AiKeyConfig(
+    val ignoreSeconds: Int = 2,
+    val unlockMinSeconds: Int = 60,
+    val unlockMaxSeconds: Int = 600,
+) {
+    /** The thresholds in milliseconds; negative values are treated as zero. */
+    fun thresholdsMs(): Triple<Long, Long, Long> {
+        val ignore = ignoreSeconds.coerceAtLeast(0).toLong() * 1_000L
+        val min = unlockMinSeconds.coerceAtLeast(0).toLong() * 1_000L
+        val max = unlockMaxSeconds.coerceAtLeast(0).toLong() * 1_000L
+        return Triple(ignore, min, max)
+    }
+}
 
 @Serializable
 data class LogCollectConfig(

@@ -250,7 +250,7 @@ the OEM MDM applies the policy asynchronously. The main-scope setters and their 
 | `VpnAppOpEnsurer` | While `vpnEnabled`, allows tekit's `activate_vpn` and sets mdmservice's op to ignored. |
 | `AlwaysOnVpnEnsurer` | While `vpnEnabled`, sets `always_on_vpn_app=app.tekit` and `always_on_vpn_lockdown=1`. |
 | `VpnIconEnsurer` | Adds `vpn` to `icon_blacklist`. |
-| `AssistantEnsurer` | Sets `assistant` to `app.tekit/app.tekit.DockActivity`. |
+| `AssistantEnsurer` | Sets `assistant` to `app.tekit/app.tekit.DockActivity` while `assistantEnabled`; otherwise clears it. |
 | `UsbDebuggingEnsurer` | Ensures/removes the USB+ADB helper-policy row and sets `adb_enabled`. |
 | `BluetoothEnsurer` | Ensures/removes the Bluetooth helper-policy row. |
 | `DocumentsUiEnsurer` | Enables/restores `com.android.documentsui`. |
