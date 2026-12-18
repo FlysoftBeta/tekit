@@ -220,7 +220,7 @@ activation on connect and on `ACTION_USER_PRESENT` through `ActivationController
 `ActivationController` is the Companion-side entry for starting the daemon through the
 engineering-mode page.
 
-- `activate(activity)` (user action): requires `COMPANION`, an unlocked screen and no connected
+- `activate(activity)` (Companion-only interactive path; no current Managed Primary UI caller): requires `COMPANION`, an unlocked screen and no connected
   daemon; if the accessibility service is absent it shows the message and opens accessibility
   settings; otherwise it starts the activation thread. It waits up to 2 s for an existing daemon to
   attach (60 s while an attach call is in flight), then reads the accessibility service and starts

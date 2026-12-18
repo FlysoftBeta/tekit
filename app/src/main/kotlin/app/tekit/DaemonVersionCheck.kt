@@ -11,9 +11,9 @@ internal enum class DaemonVersionRelation {
  * The version decision of the daemon handshake.
  *
  * The daemon reports the version compiled into the APK it was started from, so after an App update
- * it still reports the previous App version until `system.restart` starts it from the new APK. Only
- * an older daemon may be restarted; a newer daemon means the App was rolled back and must not drive
- * device state that its build does not understand.
+ * it still reports the previous App version until the installation update restarts it from the new
+ * APK. The current handshake reports a mismatch and starts no restart; a newer daemon means the App
+ * was rolled back and must not drive device state that its build does not understand.
  */
 internal object DaemonVersionCheck {
     /** The App build this process runs; the daemon's `system.hello` is compared with it. */

@@ -199,7 +199,8 @@ once, without root.
 5. Start the managed Primary with the optional installer configuration; the App applies it only to
    a fresh product record.
 6. Start the daemon for the managed target and wait for the process. The host verifies the managed
-   profile and the managed App; the main placement is not verified and not installed.
+   profile and its marker, the managed App, and the daemon process; the main placement is not
+   verified and not installed.
 
 The bootstrap installs no main Companion, writes no main-user MDM row, configures no main-user
 setting, and runs no boot-network check. The main Companion and the main-user configuration are
@@ -225,7 +226,8 @@ its caller; the caller expresses the operation and the daemon schedules the inte
 Owner: host bootstrap with the shell helper and the uid-1000 profile helper. Boundary: the managed
 profile, the managed App, its initial placement, the daemon and the first managed daemon start.
 Failure boundary: no rollback, no automatic profile repair, and a rerun is the retry path. The
-host verifies the managed profile and App only. See [Bootstrap](#bootstrap).
+host verifies the managed profile and its marker, the managed App and the daemon process only. See
+[Bootstrap](#bootstrap).
 
 ### Companion setup
 
