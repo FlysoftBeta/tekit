@@ -6,6 +6,8 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import app.tekit.daemon.companion.CompanionRemoveHandlers
+import app.tekit.daemon.companion.CompanionSetupHandlers
+import app.tekit.daemon.companion.DockHandlers
 import app.tekit.daemon.ensure.EnsureHandlers
 import app.tekit.daemon.ensure.stopEnsureEngines
 import app.tekit.daemon.install.InstallHandlers
@@ -84,11 +86,6 @@ internal class DaemonRuntime {
 
     @Volatile
     var cgroupDetached: Boolean = false
-        private set
-
-    /** True once the daemon has asserted tekit's own main-user MDM row for the attached Companion build. */
-    @Volatile
-    var selfRegistered: Boolean = false
         private set
 
     @Volatile
@@ -236,7 +233,9 @@ internal class DaemonRuntime {
         UninstallHandlers(this).register(handlers)
         EnsureHandlers(this).register(handlers)
         VpnRestoreHandlers(this).register(handlers)
+        CompanionSetupHandlers(this).register(handlers)
         CompanionRemoveHandlers(this).register(handlers)
+        DockHandlers(this).register(handlers)
         ManagedProfileDeleteHandlers(this).register(handlers)
         DisplayHandlers(this).register(handlers)
         TaskHandlers(this).register(handlers)
@@ -437,11 +436,6 @@ internal class DaemonRuntime {
         return false
     }
 
-    /** Records that the main-scope self registration asserted tekit's own MDM row. */
-    fun markSelfRegistered() {
-        selfRegistered = true
-    }
-
     /** Records a startup-step failure so `system.status` reports it like a handler failure. */
     fun recordError(message: String) {
         lastError = message
@@ -477,8 +471,7 @@ internal class DaemonRuntime {
     /**
      * Publishes the main-user companion session. The companion neither replaces the primary
      * session nor publishes packages, the installer, Ensure or the first-session completion. Its
-     * attach is the main-scope owner that asserts tekit's main-user self registration and measures
-     * the main display baseline.
+     * attach only measures the main display baseline; the self MDM row is not tied to it.
      */
     private fun onCompanionAttached(session: AppSession) {
         companionSession = session
@@ -487,7 +480,7 @@ internal class DaemonRuntime {
             "main-user companion App ${session.packageName} ${session.versionName} " +
                 "(${session.versionCode}) attached as uid ${session.appUid}",
         )
-        bootCoordinator.onCompanionAttached(session)
+        bootCoordinator.onCompanionAttached()
     }
 
     private fun onCompanionDetached() {

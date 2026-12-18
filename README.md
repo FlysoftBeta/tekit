@@ -1,12 +1,18 @@
 # tekit
 
-tekit is one signed APK installed in the main user and the managed profile, one uid-1000
-`app_process` daemon serving the managed App and the fixed main-user scope, and one shell-side
-bootstrap helper. This directory is a self-contained Gradle project; the build, signing and release
-inputs live below it.
+tekit is one App installation, `app.tekit`, with two per-user placements: the Managed Primary in the
+managed profile owns the product UI, product record, setup intent and VPN core; the Companion in the
+main user provides the main-user session, forwarder, automatic daemon activation and Assistant entry
+and keeps no product file. One uid-1000 `app_process` daemon per instance serves the managed target
+and the fixed main-user scope. A managed-only host bootstrap creates or adopts the managed profile,
+installs the managed App and starts the daemon.
+
+This directory is a self-contained Gradle project; the build, signing and release inputs live below it.
 
 ## Documentation
 
+- [Architecture](docs/architecture/README.md) — the single architecture entry: roles, scopes,
+  ownership, primitive composition, business paths and failure boundaries.
 - [Documentation map](docs/README.md) — the Primitive/Idea/Architecture/Implementation layers,
   product dimensions and shortest reading paths.
 - [Primitives](docs/primitives/README.md) — Android/OEM capabilities, constraints and response
@@ -42,16 +48,26 @@ are in [release](docs/implementation/release.md).
 
 ## Boot install
 
-The host installer is pure JavaScript (Node.js 20+). From the project root:
+The host installer is pure JavaScript (Node.js 20+). It pushes a signed APK and the optional opaque
+`appConfig` over adb, then runs the shell-side `tekit-adb` helper for the managed-only bootstrap:
+the helper ensures the install whitelist, creates or adopts the managed profile through the uid-1000
+helper from the pushed APK, installs `app.tekit` into that profile, grants its storage permissions
+and VPN app op, starts the managed Primary with the config, and starts `tekit-daemon` for the
+managed target. The host verifies the managed profile marker and the managed App and waits for the
+daemon. The main Companion and main-user configuration belong to the App's Companion setup, not to
+the host bootstrap.
+
+From the project root:
 
 ```powershell
 New-Item -ItemType Directory boot/config -Force | Out-Null
 Copy-Item boot/config.example/installer.json boot/config/installer.json
+# source tree: edit boot/config/installer.json and set "apk" to the built APK
 node boot/installer/index.js
 ```
 
-The first-install intent and phases are in [first install](docs/idea/first-install.md); the device
-helper path is in [bootstrap-helper](docs/implementation/bootstrap-helper.md); the host runbook is
+The architecture boundary is in [Bootstrap](docs/architecture/README.md#bootstrap); the device helper
+path is in [bootstrap-helper](docs/implementation/bootstrap-helper.md); the full host runbook is
 [boot/README.md](boot/README.md).
 
 ## Versions

@@ -9,43 +9,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BootstrapScriptsTest {
-    private val sourceDir = "/data/app/~~abc==/app.tekit-xyz==/base.apk"
-    private val metadata = ApkMetadata(
-        packageName = Endpoints.APP_PACKAGE,
-        versionCode = 55,
-        versionName = "2.0.0",
-        signature = "0123456789abcdef0123456789abcdef",
-        md5 = "fedcba9876543210fedcba9876543210",
-        size = 12_345_678L,
-    )
-    private val row = SelfRowCommand.fromApk(metadata)
+    private val pushedApk = "/data/local/tmp/tekit-install.apk"
 
     @Test
-    fun rowScriptUpdatesTheRowThenWritesTheStatus() {
-        val script = rowScript(row)
-        assertTrue(script.startsWith("#!/system/bin/sh\n"))
-        assertTrue(script.contains("exec >${BootstrapChannel.ROW_LOG} 2>&1\n"))
-        assertTrue(script.contains("echo started > ${BootstrapChannel.ROW_STARTED}\n"))
-        assertTrue(script.contains(SelfRowCommand.full(row) + "\n"))
-        assertTrue(script.contains(SelfRowCommand.query()))
-        assertTrue(script.contains(BootstrapChannel.ROW_STATUS))
-        assertTrue(script.contains("present=yes"))
-    }
-
-    @Test
-    fun profileSetupRunsTheInstalledHelperAsUid1000() {
+    fun profileSetupRunsThePushedHelperAsUid1000() {
         assertEquals(
-            "/system/bin/env CLASSPATH=$sourceDir /system/bin/app_process /system/bin " +
-                "app.tekit.daemon.ProfileSetupMain --packages " +
-                "${BootstrapChannel.SYSTEM_PACKAGES} --result ${BootstrapChannel.PROFILE_RESULT}",
-            profileSetupCommand(sourceDir),
+            "/system/bin/env CLASSPATH=$pushedApk /system/bin/app_process /system/bin " +
+                "app.tekit.daemon.ProfileSetupMain --result ${BootstrapChannel.PROFILE_RESULT}",
+            profileSetupCommand(pushedApk),
         )
     }
 
     @Test
-    fun profileSetupRejectsASourceDirectoryWithWhitespace() {
+    fun profileSetupCommandHasNoPackagesFile() {
+        val command = profileSetupCommand(pushedApk)
+        assertFalse(command.contains("--packages"))
+        assertFalse(command.contains("system-packages"))
+    }
+
+    @Test
+    fun profileSetupRejectsAPathWithWhitespace() {
         assertThrows(IllegalArgumentException::class.java) {
-            profileSetupCommand("/data/app/a b/base.apk")
+            profileSetupCommand("/data/local/tmp/a b.apk")
         }
         assertThrows(IllegalArgumentException::class.java) {
             profileSetupCommand("  ")
@@ -54,11 +39,11 @@ class BootstrapScriptsTest {
 
     @Test
     fun profileScriptStartsTheHelperAndReportsStatusAndTimeout() {
-        val script = profileScript(sourceDir)
+        val script = profileScript(pushedApk)
         assertTrue(script.startsWith("#!/system/bin/sh\n"))
         assertTrue(script.contains("exec >${BootstrapChannel.PROFILE_LOG} 2>&1\n"))
         assertTrue(script.contains("echo started > ${BootstrapChannel.PROFILE_STARTED}\n"))
-        assertTrue(script.contains("${profileSetupCommand(sourceDir)} &"))
+        assertTrue(script.contains("${profileSetupCommand(pushedApk)} &"))
         assertTrue(script.contains("remaining=$PROFILE_SETUP_WAIT_SECONDS"))
         assertTrue(script.contains("${BootstrapChannel.PROFILE_RESULT}"))
         assertTrue(script.contains("\"rc=\$rc timeout=no\" > ${BootstrapChannel.PROFILE_STATUS}"))
@@ -70,21 +55,7 @@ class BootstrapScriptsTest {
     fun theProfileWaitCoversTheHelperTimeout() {
         assertTrue(PROFILE_SETUP_WAIT_SECONDS >= 120)
         assertTrue(PROFILE_RESULT_TIMEOUT_MS > PROFILE_SETUP_WAIT_SECONDS * 1000L)
-        assertTrue(profileScript(sourceDir).contains("sleep 1"))
-    }
-
-    @Test
-    fun parsesTheRowStatus() {
-        assertEquals(
-            RowScriptStatus(rc = 0, present = true),
-            parseRowScriptStatus("rc=0 present=yes\n"),
-        )
-        assertEquals(
-            RowScriptStatus(rc = 2, present = false),
-            parseRowScriptStatus("rc=2 present=no"),
-        )
-        assertNull(parseRowScriptStatus("rc=0"))
-        assertNull(parseRowScriptStatus("present=yes"))
+        assertTrue(profileScript(pushedApk).contains("sleep 1"))
     }
 
     @Test
@@ -110,23 +81,6 @@ class BootstrapScriptsTest {
         assertNull(parseProfileUserId("userId=-1"))
         assertNull(parseProfileUserId("error=createProfile returned null"))
         assertNull(parseProfileUserId("userId="))
-    }
-
-    @Test
-    fun keepsOnlySortedDistinctSystemPackages() {
-        val packages = listOf(
-            InstalledPackage("com.example.user", 0),
-            InstalledPackage("com.example.zeta", SYSTEM_APPLICATION_FLAG),
-            InstalledPackage("com.example.alpha", SYSTEM_APPLICATION_FLAG),
-            InstalledPackage("com.example.updated", SYSTEM_APPLICATION_FLAG or 0x80),
-            InstalledPackage("com.example.zeta", SYSTEM_APPLICATION_FLAG),
-            InstalledPackage(" ", SYSTEM_APPLICATION_FLAG),
-            InstalledPackage("com.example.blank", 0),
-        )
-        assertEquals(
-            listOf("com.example.alpha", "com.example.updated", "com.example.zeta"),
-            SystemPackages.names(packages),
-        )
     }
 
     @Test

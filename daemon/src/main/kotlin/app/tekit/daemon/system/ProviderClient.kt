@@ -303,6 +303,19 @@ internal class ProviderClient {
         true
     }
 
+    /**
+     * Kills every process of exactly [uid]'s appId in its user. The caller passes the full package
+     * UID from the package service, so the kill is bounded to that appId/user scope.
+     */
+    fun killUid(uid: Int, reason: String): Unit = mapped("kill uid $uid") {
+        activityManager().killUid(uid % PER_USER_RANGE, uid / PER_USER_RANGE, reason)
+    }
+
+    /** Whether any process of exactly [uid] is running. */
+    fun isUidRunning(uid: Int): Boolean = mapped("read the processes of uid $uid") {
+        activityManager().runningAppProcesses.orEmpty().any { process -> process.uid == uid }
+    }
+
     private fun mainProcess(
         activityManager: IActivityManager,
         packageName: String,

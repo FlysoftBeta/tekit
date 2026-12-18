@@ -37,7 +37,6 @@ internal class CoreHandlers(private val runtime: DaemonRuntime) {
                 daemonVersionCode = DaemonVersion.code,
                 appUid = session?.appUid ?: -1,
                 appConnected = session != null,
-                selfRegistered = runtime.selfRegistered,
                 cgroupDetached = runtime.cgroupDetached,
                 lastError = runtime.lastError,
             )

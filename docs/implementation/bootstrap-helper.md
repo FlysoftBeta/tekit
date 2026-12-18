@@ -1,8 +1,8 @@
 # bootstrap-helper
 
 Implementation contract for the device bootstrap helper (`tekit-adb`), the uid-1000 profile helper,
-their scripts and shared-storage channels, and the initial install/profile setup sequence. Platform
-constraints are in [`primitives/03-install.md`](../primitives/03-install.md),
+their scripts and shared-storage channel, and the managed-user first-install/profile setup sequence.
+Platform constraints are in [`primitives/03-install.md`](../primitives/03-install.md),
 [`primitives/06-engineer-mode.md`](../primitives/06-engineer-mode.md),
 [`primitives/07-hidden-api.md`](../primitives/07-hidden-api.md),
 [`primitives/12-acl.md`](../primitives/12-acl.md). The host-side installer that invokes this helper
@@ -10,11 +10,10 @@ is documented in [boot/README.md](../../boot/README.md); the shipped release pac
 [release.md](release.md); the daemon it starts is in [daemon.md](daemon.md).
 
 Device-only verification boundaries are in
-[`architecture/limits.md`](../architecture/limits.md).
+[architecture/README.md § Failure boundaries and limits](../architecture/README.md#failure-boundaries-and-limits).
 
 Code: [`BootstrapMain.kt`](../../adb/src/main/kotlin/app/tekit/adb/BootstrapMain.kt),
 [`BootstrapScripts.kt`](../../adb/src/main/kotlin/app/tekit/adb/BootstrapScripts.kt),
-[`SelfRowCommand.kt`](../../adb/src/main/kotlin/app/tekit/adb/SelfRowCommand.kt),
 [`ShellInstaller.kt`](../../adb/src/main/kotlin/app/tekit/adb/ShellInstaller.kt),
 [`ShellSettings.kt`](../../adb/src/main/kotlin/app/tekit/adb/ShellSettings.kt),
 [`ShellAppOps.kt`](../../adb/src/main/kotlin/app/tekit/adb/ShellAppOps.kt),
@@ -45,31 +44,50 @@ a successful run exits 0.
 Process setup: main looper, process name `tekit-adb`, `ShellContext.systemContext()` for the package
 manager, and `ShellContext.shellContext(system)` (the `com.android.shell` package context) for
 settings and AppOps. Settings/AppOps calls are attributed to `com.android.shell`; the system Context
-is used only for PackageManager metadata and verification.
+is used for PackageManager metadata and verification.
 
-`Bootstrap.run(apkPath, appConfigBase64)` order:
+## `Bootstrap.run`
 
-1. Read `ApkMetadata` from the APK and require `packageName == app.tekit`; log version, size, MD5 and
-   signer.
-2. Build the self `APP_INFO` row and submit the row script through the engineering-mode page.
-3. Ensure the main-user `install_whitelist` contains `app.tekit`.
-4. Install the APK in the main user via `ShellInstaller` (target user 0).
-5. Read the main installed source directory; write the main user's `FLAG_SYSTEM` package names to
-   `/sdcard/tekit/system-packages.txt`.
-6. Create or adopt the managed profile with the `ProfileSetupMain` helper via `profile.sh`.
-7. Install the same APK in the managed user via `ShellInstaller`.
-8. Read and verify the managed installed source directory.
-9. Grant both storage permissions in the managed user; grant the managed App's
-   `android:activate_vpn` AppOp before launch.
-10. Start the managed Primary `SettingsActivity` with the optional appConfig extra.
-11. Submit the direct daemon command for the managed user and wait for `pidof tekit-daemon`.
-12. Configure the main Companion: storage permissions, VPN AppOp and accessibility service.
-13. Verify both installs and delete the pushed APK when it is under `/data/local/tmp` (scripts and
-    logs under `/sdcard/tekit` remain).
+The ordered device steps:
 
-The main Companion is installed but not started; the bootstrap configures its AppOp and enables its
-accessibility service. The managed Primary obtains its own `VpnService.prepare` consent; the AppOp
-write is separate from that consent. No profile owner is set or queried.
+1. Read the pushed APK's `ApkMetadata` with the system Context and require its package name to be
+   `app.tekit`; log version, size, MD5 and signer.
+2. Ensure the main-user `Settings.Global.install_whitelist` contains `app.tekit` in the wrapped
+   `;a;b;` shape.
+3. Prepare `/sdcard/tekit` and run the profile setup script through the vendor engineering-mode page:
+   write `profile.sh` from the pushed APK and open the page with `am start -W -n
+   com.sprd.engineermode/com.sprd.engineermode.EngineerModeActivity`; the automation enters
+   `/system/bin/sh /sdcard/tekit/profile.sh`, presses `start_btn1`, leaves the page and reports
+   `DONE`. Completion is read from the status/result files, never from page text.
+4. The profile script runs `app.tekit.daemon.ProfileSetupMain --result
+   /sdcard/tekit/profile.result` as uid 1000 from the pushed APK. The bootstrap waits for
+   `profile.status` and requires `rc=0 timeout=no`, then reads `profile.result` and requires a valid
+   `userId=<id>` (1..99999). The helper owns the managed profile, its marker and its readiness wait.
+5. Install the same pushed APK into the managed user with a shell-owned `PackageInstaller` session
+   (`ShellInstaller.install(apk, app.tekit, managedUserId)`), then read the managed installation's
+   source directory through the hidden user-scoped package service and log it.
+6. Grant the managed placement both storage permissions (`ShellPermissions.grantStorage(managedUserId)`)
+   and set its `android:activate_vpn` AppOp (`ShellAppOps.allowVpn(shellContext, app.tekit,
+   managedUserId)`). The App obtains its own `VpnService.prepare` consent separately.
+7. Start the managed Primary with `am start -W -n app.tekit/.SettingsActivity --user <managedUserId>`
+   and, when present, `--es app.tekit.installer.APP_CONFIG <base64>`; a nonzero exit or an `Error:`
+   line fails.
+8. Build `DaemonLaunch.command(managedSourceDir, managedUserId)` and submit that command on the
+   engineering-mode page; no script or command containing the APK path is staged under `/sdcard`.
+   Wait up to 60 s for `pidof tekit-daemon` to report a process.
+9. Verify the managed installation again and delete the pushed APK when it is under
+   `/data/local/tmp`; scripts and logs under `/sdcard/tekit` remain for diagnostics.
+
+The bootstrap is **managed-only**: it installs, configures and verifies only the managed placement
+and starts the managed Primary and daemon. It installs no main Companion, writes no main-user MDM
+row, configures no main-user setting or accessibility component, and runs no boot-network check. The
+main Companion and main-user configuration belong to `companion.setup`. The host installer verifies
+the managed profile and managed App only. The bootstrap has no partial rollback: a failure leaves
+the profile, marker, managed install and daemon in place, and a rerun reuses them. No profile owner
+is set or queried.
+
+The bootstrap's shell installation writes one base APK. The daemon's framework install primitive
+accepts base plus splits; there is no host split configuration.
 
 ### Shared-storage channel
 
@@ -78,81 +96,49 @@ mode page is a command launcher.
 
 | Path | Content |
 | --- | --- |
-| `row.sh` | The self-row script submitted on the page |
-| `row.started` | Written first by the script |
-| `row.log` | stdout/stderr of the row command |
-| `row-check.log` | The `content query` result |
-| `row.status` | `rc=<n> present=yes|no`, written last |
-| `system-packages.txt` | Main-user `FLAG_SYSTEM` package names, sorted and deduplicated, one per line |
 | `profile.sh` | The profile setup script submitted on the page |
 | `profile.started` | Written first by the script |
 | `profile.log` | stdout/stderr of the script and helper |
 | `profile.status` | `rc=<n> timeout=yes|no`, written last |
 | `profile.result` | `userId=<id>` or `error=<reason>` |
 
-The two page commands are `/system/bin/sh /sdcard/tekit/row.sh` and
-`/system/bin/sh /sdcard/tekit/profile.sh`. A run removes the stale output files (status, started,
-logs, `system-packages.txt`, result) before writing the scripts. A missing `started` marker means the
-page did not run the script; a missing status marker means it started but did not finish. The helper
-waits for the status file and carries the tail of the log in a failure.
+The one page command is `/system/bin/sh /sdcard/tekit/profile.sh`. A run removes the stale
+status/started/log/result files before writing the script. A missing `started` marker means the page
+did not run the script; a missing status marker means it started but did not finish. The helper
+waits for the status file and carries the tail of the log in a failure. The page splits on
+whitespace, so the pushed APK path must be one token and no quoting is available.
 
 The engineering-mode automation (`EngineerModeAutomator` + `UiAutomationSource`) opens the vendor
 activity, enters the command, presses `start_btn1`, leaves the page and reports `DONE`; completion is
-read from the files, never from page text. The page splits on whitespace, so the installed APK
-directory must be one token and no quoting is available.
-
-### Self row command
-
-`SelfRowCommand.fromApk` builds the row with:
-
-- `appId = 1922656`, `name = tekit`, `packageName = app.tekit`;
-- `downloadUrl = https://api.changyan.com/tekit/apk/<md5>.apk`;
-- `type = 0`, `size`, `versionCode`, `versionName`, signer MD5, APK MD5, `rating = 5.0`;
-- version name from the APK is quoted for the shell when it contains spaces or shell characters.
-
-The row script runs the `content` CLI as uid 1000 from the engineering-mode page:
-`content query` with `PACKAGE_NAME='app.tekit'`; if present, `content update` with all binds,
-otherwise `content insert`. The script records `rc` and whether the query returns `app.tekit`, and
-the helper requires `rc=0 present=yes`. The self row and install whitelist are the initial main-user
-registration; the daemon re-asserts them (with the borrowed display identity) when the main Companion
-attaches (see [mdm.md](mdm.md)).
+read from the files, never from page text.
 
 ### Whitelist and install
 
 `ensureInstallWhitelist` reads `Settings.Global.install_whitelist`, splits on `;`, drops empty
 entries and, when `app.tekit` is absent, writes the entries plus `app.tekit` in the wrapped `;a;b;`
-shape. `ShellInstaller.install(apk, app.tekit, userId)` creates a PackageInstaller session as the
-shell uid with `MODE_FULL_INSTALL`, package name, size, replace/downgrade flags, installer name
-`com.android.packageinstaller` and the target user. It writes `base.apk`, commits with a local
-`IIntentSender` and waits up to 120 s. `STATUS_PENDING_USER_ACTION` is a failure naming the
-whitelist/installer; other non-success statuses fail. The session owner is the shell uid, not the
-daemon's uid 1000.
+shape.
 
-`ShellPermissions.grantStorage(userId)` grants `READ_EXTERNAL_STORAGE` and `WRITE_EXTERNAL_STORAGE`
-through `IPackageManager.grantRuntimePermission` to `app.tekit` in the user. The grants run for both
-users: the Companion in the main user and the Primary in the managed profile.
+`ShellInstaller.install(apk, app.tekit, userId)` requires the target user explicitly, creates a
+PackageInstaller session as the shell uid with `MODE_FULL_INSTALL`, package name, size,
+replace/downgrade flags, installer name `com.android.packageinstaller` and that target user. It
+writes the single `base.apk`, commits with a local `IIntentSender` and waits up to 120 s.
+`STATUS_PENDING_USER_ACTION` is a failure naming the whitelist/installer; other non-success
+statuses fail. The session owner is the shell uid, not the daemon's uid 1000.
 
-### AppOp and main Companion configuration
-
-`ShellAppOps.allowVpn(shellContext, app.tekit, userId)` sets `android:activate_vpn` to
-`MODE_ALLOWED`. It reads the package's main-user UID through the shell package manager, maps the
-app id into the target user (`userId * 100000 + mainUid % 100000`) and calls the hidden
-`AppOpsManager.setMode` (string or int overload) reflectively on the shell Context's manager. A
-refusal is a failure; no `appops` CLI fallback exists. The managed AppOp is set before the managed
-Primary starts; the main Companion's AppOp is set in `configureMainCompanion`.
-
-`configureMainCompanion` also grants the main storage permissions and enables tekit's accessibility
-component: it reads `enabled_accessibility_services`, adds `app.tekit/app.tekit.EngineerModeActivationService`
-when absent, writes the colon list and sets `accessibility_enabled=1`.
+`ShellPermissions.grantStorage(userId)` grants `READ_EXTERNAL_STORAGE` and
+`WRITE_EXTERNAL_STORAGE` through `IPackageManager.grantRuntimePermission` to `app.tekit` in the
+target user. `ShellAppOps.allowVpn(shellContext, app.tekit, userId)` sets `android:activate_vpn` to
+`MODE_ALLOWED`: it reads the package UID for that user through the package service and calls the
+hidden `AppOpsManager.setMode` (string or int overload) reflectively on the shell Context's manager.
+A refusal is a failure; no `appops` CLI fallback exists. Both primitives require the target user
+explicitly; the bootstrap passes only the managed profile.
 
 ### Managed Primary and daemon launch
 
-The managed Primary is started as
-`am start -W -n app.tekit/.SettingsActivity --user <id> [--es app.tekit.installer.APP_CONFIG <base64>]`
-via `ShellCommands.startApp`; a nonzero exit or an `Error:` line fails. `SettingsActivity` applies a
-valid appConfig only on a fresh install (see [state.md](state.md)).
+The managed Primary is started with the installer appConfig extra as described above.
+`SettingsActivity` applies a valid appConfig only on a fresh install (see [state.md](state.md)).
 
-The daemon command is built by `DaemonLaunch.command(managedSourceDir, userId)`:
+The daemon command is built by `DaemonLaunch.command(managedSourceDir, managedUserId)`:
 
 ```text
 /system/bin/env CLASSPATH=<sourceDir> /system/bin/app_process /system/bin \
@@ -161,18 +147,31 @@ The daemon command is built by `DaemonLaunch.command(managedSourceDir, userId)`:
 
 The source directory must be non-blank and whitespace-free; the user id must be in `1..99999`. The
 command is submitted on the engineering-mode page and is not stored under `/sdcard`. The helper
-waits for a `pidof tekit-daemon` result within 60 s. The daemon then validates the target as a
-managed profile of user 0 and attaches to the managed App; the App's manual activation uses the same
+waits for a `pidof tekit-daemon` result within 60 s. The daemon validates the target as a managed
+profile of user 0 and attaches to the managed App; the App's manual activation uses the same
 `DaemonLaunch` command (`DaemonCommand`) with the installed source directory and the App's own
 target user.
 
 ## Profile setup helper
 
-`ProfileSetupMain` is the uid-1000 one-shot helper started from the installed main-user APK. It
-accepts `--packages <file> --result <path>` in either order, each flag once, with non-blank values.
-A malformed invocation tries to write the failure to the result path when one can be found. The
-helper requires `Process.myUid() == 1000`; it uses the system Context, `ProviderClient` and main-user
-`SettingsStore`, and never uses the App session or bridge.
+`ProfileSetupMain` is the uid-1000 one-shot helper started from the pushed APK. It accepts
+`--result <path>` only: exactly two arguments with the flag once and a non-blank path. A malformed
+invocation tries to write the failure to the result path when a `--result` value can be found. The
+helper requires `Process.myUid() == 1000`; it uses the system Context, `ProviderClient` and the
+main-user `SettingsStore`, and never uses the App session or bridge.
+
+The helper reads the main user's installed package facts itself with
+`packageManager.getInstalledPackages(0)`; an empty list fails. It maps each package to
+`ProfilePackageFact(name, flags)` and applies the App's packaged package policy:
+`ProfileSetupPackages.disallowedPackages` filters to `SystemPackageFilter.FLAG_SYSTEM` packages,
+removes the retained 14 and sorts/deduplicates the result. `FLAG_UPDATED_SYSTEM_APP` does not remove
+`FLAG_SYSTEM`, so an updated system app stays subject to the filter. The retained 14 are `android`,
+`android.auto_generated_rro__`, `android.ext.shared`, `android.ext.services`,
+`com.android.providers.settings`, `com.android.packageinstaller`, `com.android.webview`,
+`com.android.providers.media`, `com.android.documentsui`, `com.android.externalstorage`,
+`com.android.providers.downloads`, `com.android.settings`, `com.android.keychain` and
+`com.sprd.engineermode`. The helper takes the package facts directly from the main user's
+installed packages; the bootstrap has one shared-storage script and one result file.
 
 `ProfileSetup` decision (`ProfileSetupRules.decide(parentUserId = 0, users = profiles(0), marker)`):
 
@@ -190,50 +189,33 @@ helper requires `Process.myUid() == 1000`; it uses the system Context, `Provider
 `CREATE` calls the hidden `createProfileForUserEvenWhenDisallowed(name = "tekit", flags =
 FLAG_MANAGED_PROFILE, parent = 0, disallowedPackages)`, validates the returned user id, writes the
 marker immediately, then starts the user if not running (`startUserInBackground`) and polls up to
-60 s (500 ms interval) until running, unlocked and initialized. The disallowed package list is the
-main user's `FLAG_SYSTEM` packages minus the retained list. The retained 14 are `android`,
-`android.auto_generated_rro__`, `android.ext.shared`, `android.ext.services`,
-`com.android.providers.settings`, `com.android.packageinstaller`, `com.android.webview`,
-`com.android.providers.media`, `com.android.documentsui`, `com.android.externalstorage`,
-`com.android.providers.downloads`, `com.android.settings`, `com.android.keychain` and
-`com.sprd.engineermode`; an updated system app keeps `FLAG_SYSTEM`, so it remains subject to
-the filter. The list is sorted and deduplicated. The helper leaves a created profile, marker and
-lists in place on failure; it never enables or un-quiets a profile and never replaces an existing
-marker.
+60 s (500 ms interval) until running, unlocked and initialized. An unreadable initialization flag
+does not block a running, unlocked profile. The helper leaves a created profile and marker in place
+on failure; it never enables or un-quiets a profile and never replaces an existing marker. It sets
+and checks no profile owner. No profile owner is set or queried on adopt either.
 
 `profile.sh` removes the result and status files, writes `profile.started`, launches the helper in
 the background and waits up to 120 s, writing `rc=<n> timeout=no` when the helper exits or
 `rc=124 timeout=yes` and killing it on timeout. A zero helper exit without a non-empty result is
-reported as `rc=1`. On success the result file contains `userId=<id>`; the bootstrap requires
-`rc=0 timeout=no` and a valid `userId` in `1..99999`. A failure result is `error=<single-line
-reason>`.
+reported as `rc=1`. On success the result file contains `userId=<id>`; on failure it contains
+`error=<single-line reason>`. The bootstrap requires `rc=0 timeout=no` and a valid `userId` in
+`1..99999`.
 
 The helper uses `SettingsStore` (main user) for the marker:
 `Settings.Global.tekit_managed_profile_user`, written as the decimal user id immediately after
-creation and read before decision. The marker is also read by the daemon's
-`managedProfile.delete` and the Companion's automatic activation target. No profile owner is set or
-queried; `ProfileDevices` uses `getProfiles`, `canAddMoreManagedProfiles`,
-`createProfileForUserEvenWhenDisallowed`, `startUserInBackground`, `isUserRunning`,
-`isUserUnlocked` and, for deletion, `removeUserEvenWhenDisallowed`.
-
-## Profile install and initial daemon
-
-After the helper returns the managed user id, the bootstrap installs the pushed APK into that user
-with `ShellInstaller`, reads the installed `app.tekit` source directory through the hidden package
-service for the target user, grants the target's storage permissions and `activate_vpn` AppOp,
-starts the managed Primary with the appConfig extra, and submits the daemon command. The daemon's
-`DaemonMain boot <id>` run attaches to the managed Primary; the App's handshake pushes the initial
-policy and the main-scope Ensure engine writes the main-user settings, the auto-activation mirror
-and (via the companion attach) the main self row and display baseline. The bootstrap itself writes
-the initial self row, install whitelist, initial main Companion settings/permissions and the main
-accessibility component.
+creation and read before the decision. The marker is also read by the daemon's
+`managedProfile.delete` and the Companion's automatic activation target. `ProfileDevices` reads
+`getProfiles`, checks managed-profile capacity (`canAddMoreManagedProfiles` with
+`FEATURE_MANAGED_USERS`), creates with `createProfileForUserEvenWhenDisallowed`, starts with
+`startUserInBackground`, reads `isUserRunning`/`isUserUnlocked`, and deletes with
+`removeUserEvenWhenDisallowed` for the deletion operation.
 
 ## Upgrade notes
 
-- The shared-storage paths, script/status/result formats (`rc=`, `present=`, `timeout=`,
-  `userId=`, `error=`) and the 120 s/profile 60 s waits are a contract between the device helper, the
-  engineering-mode automation, the profile helper and the host installer. A format change requires
-  all of them in one release.
+- The shared-storage path, the script/status/result formats (`rc=`, `timeout=`, `userId=`,
+  `error=`) and the 120 s script/60 s profile-ready waits are a contract between the device helper,
+  the engineering-mode automation, the profile helper and the host installer. A format change
+  requires all of them in one release.
 - The profile marker is the decimal managed user id in
   `Settings.Global.tekit_managed_profile_user`. The helper writes it on creation; the daemon reads it
   through the main-user settings provider, and `managedProfile.delete` clears it only when it names
@@ -244,27 +226,30 @@ accessibility component.
 - `disallowedPackages` is the `FLAG_SYSTEM` set minus the retained 14. A new retained package or a
   changed package filter changes the created profile's package set and belongs in
   `SystemPackageFilter`.
-- The bootstrap installs with the shell uid and package-installer name; the daemon installs with
-  uid 1000 and the same package-installer name. Both rely on `install_whitelist` and the session
-  installer identity. `app.tekit` is added to the whitelist by the bootstrap and re-asserted by the
-  daemon self registration/update paths.
-- `android:activate_vpn` is granted through AppOps; the App obtains `VpnService.prepare` consent
-  itself. The bootstrap does not grant or bypass consent.
+- The bootstrap installs one base APK with the shell uid (2000) and package-installer name into the
+  managed user; the daemon's framework install primitive accepts base plus splits with uid 1000 and
+  the same package-installer name. Both rely on `install_whitelist` and the session installer
+  identity. The bootstrap ensures `app.tekit`'s whitelist entry; `companion.remove` removes it as the
+  main-side destruction and a later install/update re-ensures it through the install primitive.
+- `android:activate_vpn` is granted through AppOps for the managed user; the App obtains
+  `VpnService.prepare` consent itself. The bootstrap does not grant or bypass consent and configures
+  no main-user AppOp or accessibility component.
 - The appConfig extra is opaque to the bootstrap and installer, Base64-encoded by the helper, and
   validated/applied only by the Primary's `ProductRuntime.applyInstallerConfig` on a fresh record.
   The payload limit is 64 KiB before Base64.
 - The helper sets no profile owner, does not query one, and does not send an MDM refresh for the
   profile. A new profile lifecycle step belongs in `ProfileSetup`/`ProfileSetupMain` and its scripts.
+- The profile helper runs from the pushed APK, not from an installed main-user App; it reads the
+  main user's system-package facts itself through the packaged `SystemPackageFilter` policy.
 
 ## Code paths
 
 | Path | Role |
 | --- | --- |
-| `adb/.../BootstrapMain.kt` | Entry, ordered bootstrap, appConfig, channel writes |
-| `adb/.../BootstrapScripts.kt` | Paths, row/profile scripts, status parsing, system package selection |
-| `adb/.../SelfRowCommand.kt` | Self `APP_INFO` row and `content` command |
-| `adb/.../ShellInstaller.kt` | Shell-owned PackageInstaller session |
-| `adb/.../ShellSettings.kt`, `ShellAppOps.kt`, `ShellPermissions.kt`, `ShellCommands.kt`, `ShellContext.kt` | Settings, AppOps, permissions, CLI, Contexts |
-| `daemon/.../ProfileSetupMain.kt`, `profile/ProfileSetup*.kt`, `profile/ProfileDevices.kt`, `profile/SystemPackageFilter.kt` | Profile helper and rules |
+| `adb/.../BootstrapMain.kt` | Entry, ordered managed-only bootstrap, appConfig, channel writes |
+| `adb/.../BootstrapScripts.kt` | Channel paths, profile script/command, status parsing |
+| `adb/.../ShellInstaller.kt` | Shell-owned single-base PackageInstaller session |
+| `adb/.../ShellSettings.kt`, `ShellAppOps.kt`, `ShellPermissions.kt`, `ShellCommands.kt`, `ShellContext.kt` | Settings, AppOps, permissions, CLI, Contexts with explicit target user |
+| `daemon/.../ProfileSetupMain.kt`, `profile/ProfileSetup*.kt`, `profile/ProfileDevices.kt`, `profile/SystemPackageFilter.kt` | Profile helper, rules, package policy and markers |
 | `protocol/.../DaemonLaunch.kt` | Direct daemon command and `LOG_BUFFER_PATH` |
-| `boot/installer/*` | Host installer phases and diagnostics (see `boot/README.md`) |
+| `boot/installer/*` | Host installer phases and managed-only verification (see `boot/README.md`) |

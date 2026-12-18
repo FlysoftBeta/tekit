@@ -8,8 +8,9 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 
 /**
- * `mdm.uninstall`: removes the package installed in the main user and leaves the catalogue alone;
- * `mdm.rowDelete` owns the row.
+ * `mdm.uninstall`: removes the package from the main-user install whitelist, uninstalls it from the
+ * main user and sends the MDM catalogue refresh. The catalogue row is left alone; `mdm.rowDelete`
+ * owns the row.
  *
  * A package that is already absent counts as success, so a retried or duplicated call converges.
  * `app.tekit` is out of scope: self-update and `companion.remove` own its removal.
@@ -34,7 +35,27 @@ internal class UninstallHandlers(private val runtime: DaemonRuntime) {
         }
         val installer = runtime.mainScope.installer
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the main installer is not available")
-        // An already-absent package is success, so a retried or duplicated call converges.
-        installer.uninstall(packageName)
+        val settings = runtime.mainScope.settings
+        UninstallOperation(
+            removeWhitelist = { name -> settings.removeInstallWhitelist(name) },
+            uninstall = { name -> installer.uninstall(name) },
+            refresh = { runtime.mdmCatalog.sendRefreshBroadcast(runtime.system) },
+        ).run(packageName)
+    }
+}
+
+/**
+ * The `mdm.uninstall` composition: remove the install-whitelist entry, uninstall the package and
+ * then send the MDM catalogue refresh. The row delete stays a separate MDM call.
+ */
+internal class UninstallOperation(
+    private val removeWhitelist: (String) -> Unit,
+    private val uninstall: (String) -> Unit,
+    private val refresh: () -> Unit,
+) {
+    fun run(packageName: String) {
+        removeWhitelist(packageName)
+        uninstall(packageName)
+        refresh()
     }
 }

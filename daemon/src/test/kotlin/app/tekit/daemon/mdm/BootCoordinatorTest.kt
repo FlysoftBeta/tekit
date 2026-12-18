@@ -12,10 +12,7 @@ class BootCoordinatorTest {
     }
 
     @Test
-    fun theMainCompanionAttachOwnsSelfRegistrationAndTheDisplayBaseline() {
-        assertEquals(
-            setOf(BootStep.SELF_REGISTRATION, BootStep.DISPLAY_BASELINE),
-            bootSteps(CallerRole.COMPANION),
-        )
+    fun theMainCompanionAttachOwnsOnlyTheDisplayBaseline() {
+        assertEquals(setOf(BootStep.DISPLAY_BASELINE), bootSteps(CallerRole.COMPANION))
     }
 }

@@ -64,10 +64,26 @@ class AppStateStoreTest {
     }
 
     @Test
+    fun versionTwoRecordIsUpgradedToVersionThreeAndBackedUp() {
+        val file = stateFile()
+        val original = """{"version":2,"vpnWanted":false}"""
+        file.writeText(original)
+
+        val state = AppStateStore(file).load()
+
+        assertEquals(CompanionSetupIntent.DONE, state.companionSetupIntent)
+        assertFalse(state.vpnWanted)
+        assertEquals(3, AppStateCodec.versionOf(file.readText()))
+        val backup = backupFiles().single()
+        assertEquals("app-state.json.v2", backup.name)
+        assertEquals(original, backup.readText())
+    }
+
+    @Test
     fun newerVersionIsPreservedAndLoadsDefaults() {
         val file = stateFile()
         val record = Json.parseToJsonElement(AppStateCodec.encode(AppState())).jsonObject
-        val newer = JsonObject(record + ("version" to JsonPrimitive(3)))
+        val newer = JsonObject(record + ("version" to JsonPrimitive(4)))
         file.writeText(newer.toString())
 
         val state = AppStateStore(file).load()
@@ -76,7 +92,49 @@ class AppStateStoreTest {
         assertFalse(file.exists())
         val backup = backupFiles().single()
         assertTrue(backup.name.startsWith("app-state.json.corrupt-"))
-        assertEquals(3, AppStateCodec.versionOf(backup.readText()))
+        assertEquals(4, AppStateCodec.versionOf(backup.readText()))
+    }
+
+    @Test
+    fun loadOrSeedWritesTheMissingRecord() {
+        val file = stateFile()
+        val store = AppStateStore(file)
+        val state = AppState(companionSetupIntent = CompanionSetupIntent.PENDING)
+
+        val seeded = store.loadOrSeed(state)
+
+        assertEquals(state, seeded)
+        assertTrue(file.exists())
+        assertEquals(state, AppStateStore(file).load())
+    }
+
+    @Test
+    fun loadOrSeedLeavesAnExistingRecord() {
+        val file = stateFile()
+        val store = AppStateStore(file)
+        store.save(AppState(companionSetupIntent = CompanionSetupIntent.REMOVED))
+
+        val seeded =
+            store.loadOrSeed(AppState(companionSetupIntent = CompanionSetupIntent.PENDING))
+
+        assertEquals(CompanionSetupIntent.REMOVED, seeded.companionSetupIntent)
+        assertEquals(CompanionSetupIntent.REMOVED, AppStateStore(file).load().companionSetupIntent)
+    }
+
+    @Test
+    fun loadOrSeedWritesTheDefaultAfterQuarantine() {
+        val file = stateFile()
+        file.writeText("{ this is not json")
+        val store = AppStateStore(file)
+
+        val state = store.loadOrSeed(AppState(companionSetupIntent = CompanionSetupIntent.PENDING))
+
+        assertEquals(CompanionSetupIntent.DONE, state.companionSetupIntent)
+        assertTrue(file.exists())
+        assertEquals(CompanionSetupIntent.DONE, store.load().companionSetupIntent)
+        val backup = backupFiles().single()
+        assertTrue(backup.name.startsWith("app-state.json.corrupt-"))
+        assertEquals("{ this is not json", backup.readText())
     }
 
     private fun stateFile(): File = File(temp.root, "app-state.json")

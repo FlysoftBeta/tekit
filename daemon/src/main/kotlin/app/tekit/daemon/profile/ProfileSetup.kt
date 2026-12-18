@@ -28,12 +28,13 @@ internal interface ProfileSetupDevices {
  * The one-shot setup of the main user's managed profile, independent of Android bindings and
  * clocks.
  *
- * The marker read and write, the package list, the profile operations, the time source and the
- * sleep are supplied by the caller. The flow creates a profile only when the marker is absent and
- * the main user has no managed profile, writes the marker immediately after the creation, and
- * waits for the selected profile to become running, unlocked and initialized. An existing profile
- * is adopted only when its marker matches it and it is enabled and not quiet. A failure leaves the
- * marker and the profile in place; the caller reports the reason and exits non-zero.
+ * The marker read and write, the disallowed package list, the profile operations, the time source
+ * and the sleep are supplied by the caller. The flow creates a profile only when the marker is
+ * absent and the main user has no managed profile, writes the marker immediately after the
+ * creation, and waits for the selected profile to become running, unlocked and initialized. An
+ * existing profile is adopted only when its marker matches it and it is enabled and not quiet. A
+ * failure leaves the marker and the profile in place; the caller reports the reason and exits
+ * non-zero.
  */
 internal class ProfileSetup(
     private val devices: ProfileSetupDevices,

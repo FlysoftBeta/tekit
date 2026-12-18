@@ -5,39 +5,57 @@ import org.junit.Test
 
 class ProfileSetupPackagesTest {
     @Test
-    fun `the packages file treats every non-blank line as a system package`() {
-        val packages = ProfileSetupPackages.systemPackages(
-            " android \n\ncom.example.a\r\n com.android.settings \n",
+    fun `the App policy keeps only system packages outside the retained set`() {
+        val facts = listOf(
+            ProfilePackageFact("android", SystemPackageFilter.FLAG_SYSTEM),
+            ProfilePackageFact("com.android.settings", SystemPackageFilter.FLAG_SYSTEM),
+            ProfilePackageFact("com.sprd.engineermode", SystemPackageFilter.FLAG_SYSTEM),
+            ProfilePackageFact("com.example.system", SystemPackageFilter.FLAG_SYSTEM),
+            ProfilePackageFact("app.tekit", 0),
         )
 
         assertEquals(
-            listOf(
-                SystemPackage("android", isSystem = true),
-                SystemPackage("com.example.a", isSystem = true),
-                SystemPackage("com.android.settings", isSystem = true),
+            listOf("com.example.system"),
+            ProfileSetupPackages.disallowedPackages(facts),
+        )
+    }
+
+    @Test
+    fun `updated system packages still count as system packages`() {
+        val updatedSystem = SystemPackageFilter.FLAG_SYSTEM or
+            SystemPackageFilter.FLAG_UPDATED_SYSTEM_APP
+        val facts = listOf(
+            ProfilePackageFact("com.example.updated", updatedSystem),
+            ProfilePackageFact(
+                "com.example.updated-only",
+                SystemPackageFilter.FLAG_UPDATED_SYSTEM_APP,
             ),
-            packages,
+            ProfilePackageFact("com.example.user", 0),
+        )
+
+        assertEquals(
+            listOf("com.example.updated"),
+            ProfileSetupPackages.disallowedPackages(facts),
         )
     }
 
     @Test
-    fun `the retained packages are removed and the rest is sorted and deduplicated`() {
-        val disallowed = ProfileSetupPackages.disallowedPackages(
-            """
-            com.example.z
-            android
-            com.android.settings
-            com.example.a
-            com.example.z
-            com.sprd.engineermode
-            """.trimIndent(),
+    fun `the policy sorts and deduplicates package names`() {
+        val facts = listOf(
+            ProfilePackageFact("com.example.z", SystemPackageFilter.FLAG_SYSTEM),
+            ProfilePackageFact("com.example.a", SystemPackageFilter.FLAG_SYSTEM),
+            ProfilePackageFact("com.example.z", SystemPackageFilter.FLAG_SYSTEM),
+            ProfilePackageFact(" ", SystemPackageFilter.FLAG_SYSTEM),
         )
 
-        assertEquals(listOf("com.example.a", "com.example.z"), disallowed)
+        assertEquals(
+            listOf("com.example.a", "com.example.z"),
+            ProfileSetupPackages.disallowedPackages(facts),
+        )
     }
 
     @Test
-    fun `an empty packages file disallows nothing`() {
-        assertEquals(emptyList<String>(), ProfileSetupPackages.disallowedPackages(" \n\n"))
+    fun `no package facts disallow nothing`() {
+        assertEquals(emptyList<String>(), ProfileSetupPackages.disallowedPackages(emptyList()))
     }
 }

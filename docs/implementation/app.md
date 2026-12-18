@@ -5,16 +5,19 @@ the daemon handshake and client, startup tracks, activation, and log capture. Pl
 are in [`primitives/06-engineer-mode.md`](../primitives/06-engineer-mode.md),
 [`primitives/10-bridge.md`](../primitives/10-bridge.md) and
 [`primitives/12-acl.md`](../primitives/12-acl.md). Device-only verification boundaries are in
-[`architecture/limits.md`](../architecture/limits.md).
+[architecture/README.md § Failure boundaries and limits](../architecture/README.md#failure-boundaries-and-limits).
 
 Code: [`TekitApplication.kt`](../../app/src/main/kotlin/app/tekit/TekitApplication.kt),
 [`RuntimeRole.kt`](../../app/src/main/kotlin/app/tekit/RuntimeRole.kt),
 [`ProductRuntime.kt`](../../app/src/main/kotlin/app/tekit/ProductRuntime.kt),
+[`MainActivity.kt`](../../app/src/main/kotlin/app/tekit/MainActivity.kt),
+[`DockActivity.kt`](../../app/src/main/kotlin/app/tekit/DockActivity.kt),
 [`DaemonClient.kt`](../../app/src/main/kotlin/app/tekit/DaemonClient.kt),
 [`DaemonRegistry.kt`](../../app/src/main/kotlin/app/tekit/DaemonRegistry.kt),
 [`BridgeProvider.kt`](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt),
 [`StartupCoordinator.kt`](../../app/src/main/kotlin/app/tekit/StartupCoordinator.kt),
 [`StartupTracks.kt`](../../app/src/main/kotlin/app/tekit/StartupTracks.kt),
+[`VpnStartupPolicy.kt`](../../app/src/main/kotlin/app/tekit/VpnStartupPolicy.kt),
 [`ActivationController.kt`](../../app/src/main/kotlin/app/tekit/ActivationController.kt),
 [`EngineerModeActivationService.kt`](../../app/src/main/kotlin/app/tekit/EngineerModeActivationService.kt),
 [`logs/`](../../app/src/main/kotlin/app/tekit/logs). The state file and its version are in
@@ -33,7 +36,9 @@ For the `app.tekit` process it:
    logBufferFile, role)`;
 5. installs `DaemonCompanionTunChannel` and `DaemonCompanionOwnerBridge` over the runtime's
    `DaemonClient`;
-6. calls `runtime.start()` and `StartupCoordinator.start(this, runtime)`.
+6. calls `runtime.start()` and `StartupCoordinator.start(this, runtime)`;
+7. for `PRIMARY`, calls `DockController.start(this, runtime)` so the dock grid, icons and history
+   are loaded before the first dock opening.
 
 `RoleResolver.resolve(currentUserId, profileCount)`:
 
@@ -52,8 +57,8 @@ Process differences:
 
 | Area | `PRIMARY` (managed profile) | `COMPANION` (main user) | `UNSUPPORTED` |
 | --- | --- | --- | --- |
-| Product state | Reads/writes `app-state.json`, log buffer, update recovery | Runtime default `AppState` in memory; no product file, log buffer or update recovery | Runtime default `AppState` in memory; no product file, log buffer or update recovery |
-| UI | `SettingsActivity` Compose shell | `SettingsActivity` finishes; no Primary UI | No Primary UI |
+| Product state | Reads/writes `app-state.json` (schema 3 with `companionSetupIntent`) and log buffer; runs update recovery | Runtime default `AppState` in memory; no product file, log buffer or update recovery | Runtime default `AppState` in memory; no product file, log buffer or update recovery |
+| UI | `SettingsActivity` Compose shell | `MainActivity` opens the `DockActivity` Assistant trampoline; `SettingsActivity` finishes; no Primary UI | No Primary UI |
 | Daemon listener | Yes | Yes | Yes |
 | Startup tracks | `CORE_VPN` | `ACTIVATION`, `FORWARDER_VPN` | none |
 | VPN process mode | Core | Forwarder | core (not started) |
@@ -77,11 +82,34 @@ PermissionSnapshot?`, `statusText`, `lastError`, `lastInstallMessage`, `lastUpda
 `lastCompanionRemoveMessage`, `lastManagedProfileDeleteMessage`, `lastAppListMessage`. The snapshot
 is published through `snapshotFlow`; a listener API delivers the same values.
 
-Primary start: `store.exists()` is captured, the record loads off the main thread, `vpnWanted` is
-set from it, the snapshot and `VpnConfig` publish, `stateLoaded` turns true, `observeVpnStops`
-starts, the daemon listener registers, an open update recovers and log storage waits for unlock.
-A non-owning start (`COMPANION`, `UNSUPPORTED`) publishes the default snapshot, marks state loaded,
-completes `initialStateLoaded` and registers the daemon listener.
+Primary start: `store.exists()` is captured before the first load; the record is loaded through
+`CompanionSetupTrigger.loadOrSeedFreshInstall`, so a missing record is seeded
+`CompanionSetupIntent.PENDING` and persisted before the initial snapshot and before the installer
+appConfig can write the record. `vpnWanted` is set from the record, the snapshot and `VpnConfig`
+publish, `stateLoaded` turns true, `observeVpnStops` starts, the daemon listener registers, an open
+update recovers and log storage waits for unlock. A non-owning start (`COMPANION`, `UNSUPPORTED`)
+publishes the default snapshot, marks state loaded, completes `initialStateLoaded` and registers
+the daemon listener. The non-owning role has no product file and never calls the store.
+
+The Primary setup intent (`AppState.companionSetupIntent`, schema 3):
+
+- A fresh record is seeded `PENDING`; a record from an earlier schema or without the field decodes
+  as `DONE`. The installed installer appConfig applies only to a fresh record and preserves the
+  seeded intent.
+- After a handshake whose `system.policy` push and `system.permissions` read both succeeded, the
+  Primary requests `companion.setup` once per process while the intent is `PENDING`. An empty
+  failure list records `DONE` only while the intent is still `PENDING`; a failed or uncertain reply,
+  an RPC exception or process death leaves `PENDING`, publishes the failure in `lastError` and is
+  not retried automatically in that process. A later process's handshake can request it again.
+- `removeCompanion` writes `REMOVED` and persists it before the daemon call; when that write fails
+  the call is not started. The intent stays `REMOVED` for every call outcome (success, returned
+  failures, failed or uncertain reply).
+- `updateSelf` does not change the intent.
+- `retryCompanionSetup` is the explicit Maintenance action for every recorded intent: it requires
+  `PRIMARY` and a connected daemon, records `PENDING`, clears this process's one-shot and requests
+  the operation; an active setup job or a store-write failure returns false and publishes the
+  reason. Only this action or a fresh installation creates the main Companion again after a
+  removal; `DONE` never creates an externally removed placement automatically.
 
 Common operations:
 
@@ -101,7 +129,10 @@ Common operations:
   through `beginDisplayTrial`/`confirmDisplayTrial`/`clearDisplayTrial` and clears it after a
   successful cancel.
 - `installPackage`, `uninstall`, `updateSelf`, `removeCompanion`, `deleteManagedProfile` delegate to
-  the package, update and removal owners and publish their messages.
+  the package, update and removal owners and publish their messages. `updateSelf` updates the
+  placements that exist (the managed App always and the main Companion only when it is installed),
+  and `removeCompanion` records the setup intent before its call. `retryCompanionSetup` is the
+  explicit setup retry described above.
 - `appListPlan`/`appListApply`, `updateAppListBlocklist` and `repairPermissions` cover the catalogue
   sync and permission repair.
 - `iflyLogin` and `startOemActivity` call the daemon methods.
@@ -127,6 +158,11 @@ handshake. The handshake:
    step; other failures set `lastError`.
 4. for `COMPANION` (and `UNSUPPORTED`), publishes only the connected state and does not push policy
    or read permissions. `HandshakeSteps.pushesPolicyAndPermissions` is true only for `PRIMARY`.
+5. for `PRIMARY` with no policy or permission failure, requests `companion.setup` when the recorded
+   intent is `PENDING` and this process has not requested it: the request runs on the runtime scope
+   and does not block the handshake or UI. An empty failure list records `DONE`; a failure or an
+   uncertain reply keeps `PENDING`, publishes the error and is not retried in the same process. A
+   handshake with a policy/permission failure or a version mismatch starts no setup request.
 
 A matching handshake publishes `daemonConnected = true`, the status, the permission snapshot and
 `daemon 已连接（<state>，pid <pid>）`. The handshake runs from the runtime scope; a dead binder clears
@@ -143,9 +179,12 @@ the typed snapshot/TUN/owner calls, are in [bridge.md](bridge.md).
 - `COMPANION`: `ACTIVATION`, `FORWARDER_VPN`;
 - `UNSUPPORTED`: none.
 
-`StartupCoordinator.start` is once per process. It arms `ActivationController.start()` for
-`ACTIVATION`, then waits for the first unlock (`UnlockState.runWhenUnlocked`) and starts the role's
-watch. Repeated boot/activity/accessibility entry points are no-ops.
+`StartupCoordinator.start` is once per process. For a role with `FORWARDER_VPN` it first installs
+`ForwarderBackhaulRegistry.backhaul = ForwarderBackhaul { DaemonRegistry.isConnected() }`; the
+registry's default backhaul returns false, and the install happens before the VPN service can start,
+so a system-started companion service sees the same provider. It arms `ActivationController.start()`
+for `ACTIVATION`, then waits for the first unlock (`UnlockState.runWhenUnlocked`) and starts the
+role's watch. Repeated boot/activity/accessibility entry points are no-ops.
 
 `CORE_VPN` watch (`watchCoreVpn`): every 5 s (200 ms while `configLoaded` is false) it checks the
 Primary VPN intent and prerequisites, then calls `VpnController.start`:
@@ -162,10 +201,15 @@ The backoff starts at 5 s and doubles to 60 s; it resets when a service reaches
 intent.
 
 `FORWARDER_VPN` watch (`watchForwarder`): every 5 s it reads the main user's
-`Settings.Secure.always_on_vpn_app` and applies `VpnStartupPolicy.followForwarder`:
-`START` when the App is selected, consent is not pending and the service is not live; `STOP` when
-another package or none is selected and the service is live; otherwise `NONE`. The forwarder has no
-local profile or VPN intent decision. `VpnStartupPolicy.isLive` is `Running` or `Starting`.
+`Settings.Secure.always_on_vpn_app`, the daemon backhaul and the service state, and applies
+`VpnStartupPolicy.followForwarder(appPackage, alwaysOnPackage, consentPending, state,
+daemonAvailable)`: while the daemon is unavailable it returns `STOP` for a live service and `NONE`
+otherwise (never `START`); while the daemon is available it returns `START` when the App is
+selected, consent is not pending and the service is not live, `STOP` when another package or none
+is selected and the service is live, and `NONE` otherwise. The daemon is the backhaul that carries
+the forwarder TUN to the managed core; without it no main-user TUN is established or kept. The
+forwarder has no local profile or VPN intent decision. `VpnStartupPolicy.isLive` is `Running` or
+`Starting`.
 
 `BootReceiver` handles `ACTION_BOOT_COMPLETED` by calling `StartupCoordinator.start`; the App process
 start already does this and the call is idempotent. The accessibility service triggers automatic
@@ -251,25 +295,39 @@ collection configuration and triggers are in `AppConfig.logCollect`.
   feature that needs persisted state must use a device-backed setting with an explicit owner.
 - The handshake's policy push and permission read happen only for `PRIMARY`. A new session step
   must preserve the attach-race retry and the `UNKNOWN_METHOD` tolerance used by the handshake.
+- The setup intent is product state with its own schema field: a fresh record is seeded `PENDING`,
+  an existing record without the field upgrades to `DONE`, and the constructor default is `DONE`.
+  The one-shot trigger is process-local and cleared by the explicit retry; the recorded intent is the
+  cross-process fact. `removeCompanion` writes `REMOVED` before its daemon call and never reverts it
+  on failure; `updateSelf` leaves the intent unchanged. The explicit Maintenance retry exists for
+  every recorded intent (`PENDING` retry, `REMOVED` restore, `DONE` repair) and is the only path
+  that creates the main Companion again after a removal.
 - `DaemonRegistry` reports attach/death once and keeps a superseded attachment for handoff; consumers
   must observe the registry rather than bind the daemon.
-- `StartupCoordinator` is once per process; the `BootReceiver` call is idempotent. The core watch
-  retries while `vpnWanted` is true, the forwarder watch follows the main-user always-on selection.
+- `StartupCoordinator` is once per process; the `BootReceiver` call is idempotent. For
+  `FORWARDER_VPN` it installs the daemon backhaul before the service can start, and the forwarder
+  watch stops a live service and never starts one while the daemon is unavailable. The core watch
+  retries while `vpnWanted` is true. A daemon available again resumes the forwarder follow of the
+  main-user always-on selection.
+- The Managed Primary's launcher opens the settings page; the Companion launcher starts its
+  `DockActivity` trampoline; an Unsupported user opens nothing. The real dock UI exists only in the
+  Managed Primary's `DockActivity`.
 - The log buffer path, size and collectors share storage with the bootstrap; changes to the path or
   the file format require a migration and a matching bootstrap/release update.
 - `ActivationAttempts` is keyed by boot count and package update time; the mark is written
-  synchronously before the automation starts. `system.stop` writes boot suppression; removal methods
-  do not.
+  synchronously before the automation starts. `system.stop` writes boot suppression; removal and
+  setup operations do not.
 
 ## Code paths
 
 | Path | Role |
 | --- | --- |
 | `app/.../TekitApplication.kt`, `RuntimeRole.kt` | Process entry, role resolution, runtime wiring |
-| `app/.../ProductRuntime.kt` | Snapshot, state, handshake, feature entry points |
+| `app/.../ProductRuntime.kt` | Snapshot, state, setup intent/removal/retry, handshake, feature entry points |
+| `app/.../MainActivity.kt`, `DockActivity.kt` | Launcher role table and the Companion dock trampoline / managed real dock |
 | `app/.../DaemonClient.kt`, `DaemonRegistry.kt`, `DaemonPresence.kt` | Daemon transport and presence |
 | `app/.../HandshakeSteps.kt`, `DaemonVersionCheck.kt` | Handshake decisions |
-| `app/.../StartupCoordinator.kt`, `StartupTracks.kt`, `BootReceiver.kt` | Startup tracks |
+| `app/.../StartupCoordinator.kt`, `StartupTracks.kt`, `VpnStartupPolicy.kt`, `BootReceiver.kt` | Startup tracks and forwarder follow/backhaul |
 | `app/.../ActivationController.kt`, `EngineerModeActivationService.kt` | Manual/automatic activation |
 | `app/.../ActivationAttempts.kt`, `CompanionSuppression.kt`, `CompanionTarget.kt` | Activation state |
 | `app/.../DaemonCommand.kt`, `protocol/.../DaemonLaunch.kt` | Direct daemon command |

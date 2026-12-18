@@ -161,7 +161,8 @@ or writes: **main** is the daemon's fixed main-user scope (`MainScope`, user 0),
 daemon target user (a managed profile), **device** is device-global state, **daemon** is the daemon
 process, **catalogue** is the OEM `APP_INFO` provider, and **main packages** is the main-user package
 service. `Session` is the attached App session allowed to call the method through the generic
-dispatcher: **primary** is the managed-target App; **both** adds the main-user companion session.
+dispatcher: **primary** is the managed-target App; **both** adds the main-user companion session;
+**companion only** is the main-user companion session and the primary session is refused.
 
 | Method | Params | Result | Transport | Target / scope | Mutating / exclusive | Session |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -188,27 +189,50 @@ dispatcher: **primary** is the managed-target App; **both** adds the main-user c
 | `mdm.appListPlan` | `Unit` | `AppListPlan` | `callWithFile` | catalogue | no | primary |
 | `mdm.appListApply` | `AppListApply` | `AppListSyncResult` | `callWithFile` | catalogue | yes | primary |
 | `update.install` | `UpdateInstallParams` | `UpdateStatus` | `callWithFile` | main + target packages | yes | primary |
+| `companion.setup` | `Unit` | `CompanionSetupResult` | `call` | main | yes | primary |
 | `companion.remove` | `Unit` | `CompanionRemoveResult` | `call` | main | yes | primary |
 | `managedProfile.delete` | `Unit` | `ManagedProfileDeleteResult` | `call` | target profile + main settings | yes | primary |
+| `dock.open` | `Unit` | `Unit` | `call` | target | no | companion only |
 | `tasks.recent` | `Unit` | `RecentTasks` | `call` | target | no | primary |
 | `tasks.start` | `TaskParams` | `Unit` | `call` | target | no | primary |
 | `tasks.remove` | `TaskParams` | `Unit` | `call` | target | no | primary |
 | `usage.foreground` | `ForegroundSwitchesParams` | `ForegroundSwitches` | `call` | target | no | primary |
 
-`update.install` is installation-level: the daemon writes the main Companion's self row and install
-whitelist, installs the main Companion from the request stream, installs the managed App from the
-main Companion's installed source directory, then schedules a daemon restart from the managed
-installed path. Its result is `UpdateStatus(phase, targetVersionCode, detail)`; a successful call
-returns `INSTALLED`.
+`update.install` updates the placements that exist: it always installs or updates the managed App and
+updates the main Companion only when that placement is installed at call start. With the main
+Companion installed it writes the target main-user self row, installs the main Companion from the
+request stream through the framework install primitive (which ensures the install whitelist), reads
+the installed build back and rewrites the row, sends the explicit catalogue refresh, installs the
+managed App from the main Companion's installed source directory and schedules a daemon restart from
+the managed installed path. With the main Companion absent it installs the managed App from the
+request stream through the same primitive, sends the explicit catalogue refresh and schedules the
+restart; it writes no main row and creates no main Companion. The target version is at least the
+installed version of each placement that exists. Its result is
+`UpdateStatus(phase, targetVersionCode, detail)`; a successful call returns `INSTALLED`. The exact
+order and failure handling are in [installation.md](installation.md).
+
+`companion.setup` installs and configures the main-user Companion and the main-user VPN protection
+as one callee-scheduled operation. It is primary-only, holds the exclusive gate for the whole run
+and carries no step or plan parameter. Its result is
+`CompanionSetupResult(failures: List<CompanionSetupFailure>)`; an empty failure list means the main
+Companion is installed and configured. Completed side effects are kept; the exact order, operation
+journal and cleanup are in [daemon.md](daemon.md).
+
+`dock.open` carries no parameters and no result value. It opens the fixed
+`app.tekit/app.tekit.DockActivity` in the daemon's managed target and is companion-only; a primary
+call is `PERMISSION_DENIED`. It is not an exclusive operation and writes no product, catalogue or
+setting state. The generic `system.startActivity` remains the primary exclusive action with a
+caller-chosen component; neither falls back to a main-user activity.
 
 `vpn.restore` returns `VpnRestoreResult(failures: List<VpnRestoreFailure>)`, where
 `VpnRestoreFailure(error: RpcError)` carries no stage. The daemon's internal restore stage
 (`ALWAYS_ON`, `APP_OPS`, `CONFIRM_DIALOG`) stays inside the daemon and appears only in the error
 message.
 
-`companion.remove` and `managedProfile.delete` return a failure list of `{error: RpcError}`. The two
-failure types (`CompanionRemoveFailure`, `ManagedProfileDeleteFailure`) and result types are
-separate. Neither exposes steps or a plan. The exact handler order and result semantics are in
+`companion.setup`, `companion.remove` and `managedProfile.delete` return a failure list of
+`{error: RpcError}`. The three failure types (`CompanionSetupFailure`, `CompanionRemoveFailure`,
+`ManagedProfileDeleteFailure`) and result types are separate. None exposes steps or a plan. The
+exact handler order and result semantics are in [daemon.md](daemon.md) and
 [removal.md](removal.md).
 
 The complete wire method set is the rows above. Every daemon instance serves this table for its
@@ -219,13 +243,15 @@ managed target; main-user work is routed through `MainScope`, not through a seco
 | DTO | Shape |
 | --- | --- |
 | `HelloResult` | `protocolVersion: Int`, `daemonVersionCode: Int`, `pid: Int`, `uid: Int`, `state: DaemonState` |
-| `DaemonStatus` | `protocolVersion`, `pid`, `uid`, `state`, `daemonVersionCode`, `appUid`, `appConnected`, `selfRegistered`, `cgroupDetached`, `lastError: String?` |
+| `DaemonStatus` | `protocolVersion`, `pid`, `uid`, `state`, `daemonVersionCode`, `appUid`, `appConnected`, `cgroupDetached`, `lastError: String?` |
 | `DaemonState` | `STARTING`, `SERVING`, `EXCLUSIVE`, `STOPPING` |
 | `DevicePolicy` | `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`, `vpnEnabled`, `autoActivation`, `alwaysRunApps: List<String>` |
 | `PermissionSnapshot` | `accessibility`, `vpnAppOp`, `alwaysOnVpn`, `lockdown` |
 | `IflyLoginState` | `userId`, `schoolId`, `classId`, `grantType` (strings; `loggedIn` is `userId` non-empty and not `"0"`) |
 | `UpdatePhase` | `IDLE`, `INSTALLING`, `INSTALLED`, `COMPLETE`, `FAILED` |
 | `UpdateStatus` | `phase`, `targetVersionCode`, `detail: String?` |
+| `CompanionSetupResult` | `failures: List<CompanionSetupFailure>` |
+| `CompanionSetupFailure` | `error: RpcError` |
 
 `DevicePolicy.vpnEnabled` comes from the App's persisted `vpnWanted` when `AppConfig.toDevicePolicy`
 is called. `autoActivation` is the managed App's intent; the daemon's main-user Ensure engine mirrors
@@ -237,6 +263,10 @@ that mirror; it does not persist `AppState`. `permissionSnapshot` semantics are 
 `type: Int`, `size: Long`, `versionCode: Int`, `versionName`, `signature`, `md5`, `rating: Float`.
 Install, catalogue and app-list DTOs are in [mdm.md](mdm.md) and [installation.md](installation.md).
 
+`AppState` is the Managed Primary's persisted product record ([state.md](state.md)), not a protocol
+DTO: no generic or typed method accepts or returns it. The daemon receives `DevicePolicy` and the
+operation parameters and reports the DTOs above.
+
 `ForegroundSwitches(until, switches)` caps `switches` at `MAX_SWITCHES = 2000`; `RecentTask` carries
 `taskId`, `packageName`, `baseActivity?`, `topActivity?`, `label?`, `lastActiveAt`, `running`.
 
@@ -245,15 +275,19 @@ Install, catalogue and app-list DTOs are in [mdm.md](mdm.md) and [installation.m
 Every generic call carries only the caller UID (the binder identity); the daemon computes the caller
 role from the attached sessions:
 
-- `PRIMARY` = the managed-target App UID; it may call the whole table.
-- `COMPANION` = the main-user App UID; it may call only `system.hello` and `system.status`. A
-  companion generic file call is refused with `PERMISSION_DENIED`.
+- `PRIMARY` = the managed-target App UID; it may call every generic method except companion-only
+  operations. A primary call to `dock.open` is refused with `PERMISSION_DENIED`.
+- `COMPANION` = the main-user App UID; it may call only `system.hello`, `system.status` and
+  `dock.open`. A companion generic file call is refused with `PERMISSION_DENIED`.
 - A UID matching neither session, or matching both, is refused with `PERMISSION_DENIED`.
 - Before the first primary session exists, a generic call waits up to 20 s for it
   (`FIRST_SESSION_TIMEOUT_MS`), then is refused.
 - The primary session's App UID is `AppSession.appUid` from the bridge reply for the daemon target;
   the companion session's App UID is the bridge reply for user 0. A companion session is published
   only after the primary session attaches.
+- `companion.setup` is a primary-session generic call; its handler requires the primary session and
+  holds the exclusive gate for its whole run. `dock.open` is the companion-only generic call and its
+  handler also requires an attached companion session and the daemon's managed target.
 
 Typed binder methods are outside the generic table and the exclusive gate; their role rules are in
 [bridge.md](bridge.md). The method name is required and non-blank (`BAD_REQUEST` otherwise); an
@@ -261,9 +295,10 @@ unregistered name is `UNKNOWN_METHOD`.
 
 The method table is fixed by `Methods`; adding a method requires a handler registration, a
 `MutatingMethods` entry when the handler writes device/catalogue/package state, and matching App
-serializers. The companion allowlist in
-[`CompanionMethods.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/CompanionMethods.kt) is a
-separate set.
+serializers. The companion allowlist and the companion-only set in
+[`CompanionMethods.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/CompanionMethods.kt) are
+separate sets: the allowlist limits the companion session, and the companion-only set is refused
+for the primary session.
 
 ## Version identity
 
@@ -292,10 +327,11 @@ The bridge attach `protocolVersion` and `system.hello`'s `protocolVersion` both 
 - Error codes are a closed enum; the App dispatches on `mayHaveExecuted` and `transient`, never on
   message text.
 - The method table is the dispatch contract. A new write method belongs in `MutatingMethods`; the
-  companion allowlist is explicit. Descriptor methods register on `FileHandlers` and use
-  `callWithFile`/`callWithFiles`.
-- `update.install` and the two removal methods have separate result types; a change to one does not
-  change the others.
+  companion allowlist and companion-only set are explicit. Descriptor methods register on
+  `FileHandlers` and use `callWithFile`/`callWithFiles`.
+- `update.install`, `companion.setup` and the two removal methods have separate result types; a
+  change to one does not change the others. `companion.setup` is exclusive; `dock.open` is
+  non-exclusive and companion-only.
 - The device rewriter's rewrite limits and JSON shapes are code constants in `:rewriter`; changing
   them changes the wire behavior of the OEM routes. See [rewriter-runtime.md](rewriter-runtime.md).
 
@@ -309,5 +345,7 @@ The bridge attach `protocolVersion` and `system.hello`'s `protocolVersion` both 
 | `protocol/.../Frames.kt`, `Errors.kt`, `Rpc.kt` | Frame codec, error codes, dispatch |
 | `protocol/.../DaemonLaunch.kt` | Direct daemon command; `DaemonCommand` re-exports it |
 | `daemon/.../MutatingMethods.kt` | Exclusive classification |
-| `daemon/.../SessionAccess.kt`, `CompanionMethods.kt` | Session roles and companion allowlist |
+| `daemon/.../SessionAccess.kt`, `CompanionMethods.kt` | Session roles, companion allowlist and companion-only set |
+| `daemon/.../companion/CompanionSetupHandlers.kt`, `CompanionSetupFlow.kt`, `CompanionSetupRecovery.kt` | `companion.setup` execution, proof, cleanup and journal |
+| `daemon/.../companion/DockHandlers.kt` | Fixed companion-only `dock.open` |
 | `daemon/.../DaemonServer.kt` | Generic dispatch, gate, descriptor close |

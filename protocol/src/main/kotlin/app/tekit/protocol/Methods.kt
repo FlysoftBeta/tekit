@@ -3,7 +3,7 @@ package app.tekit.protocol
 import kotlinx.serialization.builtins.serializer
 
 /**
- * The Phase 0 method table. The names are the wire contract; the serializers are the strict shapes
+ * The wire method table. The names are the wire contract; the serializers are the strict shapes
  * the params and results must have.
  */
 object Methods {
@@ -58,6 +58,13 @@ object Methods {
     val UpdateInstall = Method("update.install", UpdateInstallParams.serializer(), UpdateStatus.serializer())
 
     /**
+     * Installs and configures the main-user Companion and the main-user VPN protection as one
+     * callee-scheduled operation. Repeated on an already configured state; no step parameters.
+     */
+    val CompanionSetup =
+        Method("companion.setup", Unit.serializer(), CompanionSetupResult.serializer())
+
+    /**
      * Removes the main-user App, its own MDM registration and the main-user state tekit changed.
      * The daemon schedules the App removal after the reply; an already removed App is idempotent.
      */
@@ -72,7 +79,14 @@ object Methods {
     val ManagedProfileDelete =
         Method("managedProfile.delete", Unit.serializer(), ManagedProfileDeleteResult.serializer())
 
-    /** The system's recent tasks of user 0, most recent first; raw, the App decides what to show. */
+    /**
+     * Opens the actual DockActivity in the daemon's managed target. The main-user Companion's
+     * Assistant entry calls this narrow bridge; it carries no product data and starts only the
+     * target's fixed Dock component.
+     */
+    val DockOpen = Method("dock.open", Unit.serializer(), Unit.serializer())
+
+    /** The system's recent tasks of the daemon's target user, most recent first; raw, the App decides what to show. */
     val TasksRecent = Method("tasks.recent", Unit.serializer(), RecentTasks.serializer())
 
     /** Brings a recent task to the front the way the system recents screen does. */
@@ -81,7 +95,7 @@ object Methods {
     /** Removes a recent task (and finishes its activities), like swiping its card away; idempotent. */
     val TasksRemove = Method("tasks.remove", TaskParams.serializer(), Unit.serializer())
 
-    /** Foreground switches of user 0 from UsageStats; raw, the App decides what counts as a use. */
+    /** Foreground switches of the daemon's target user from UsageStats; raw, the App decides what counts as a use. */
     val UsageForeground =
         Method("usage.foreground", ForegroundSwitchesParams.serializer(), ForegroundSwitches.serializer())
 }

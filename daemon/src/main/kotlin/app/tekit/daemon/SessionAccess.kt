@@ -14,8 +14,9 @@ internal enum class CallerRole {
  * call a generic method.
  *
  * A UID that matches neither attached session, or matches both, has no role and is refused. The
- * companion is restricted by [CompanionMethods]; the primary keeps every generic method. The typed
- * binder methods check their roles through the companion TUN and connection-owner rules below.
+ * companion is restricted by [CompanionMethods]; the primary keeps every generic method except the
+ * companion-only operations. The typed binder methods check their roles through the companion TUN
+ * and connection-owner rules below.
  */
 internal object SessionAccess {
     fun role(callerUid: Int, primaryAppUid: Int?, companionAppUid: Int?): CallerRole? {
@@ -30,7 +31,7 @@ internal object SessionAccess {
     }
 
     fun allows(role: CallerRole, method: String): Boolean = when (role) {
-        CallerRole.PRIMARY -> true
+        CallerRole.PRIMARY -> !CompanionMethods.isCompanionOnly(method)
         CallerRole.COMPANION -> CompanionMethods.allows(method)
     }
 

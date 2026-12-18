@@ -4,7 +4,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.IPackageManager
 import android.content.pm.PackageInfo
-import android.content.pm.PackageManager
 import android.os.Looper
 import android.os.RemoteException
 import android.os.ServiceManager
@@ -41,20 +40,16 @@ internal class BootstrapFailure(message: String, cause: Throwable? = null) :
  * `app_process` entrypoint of the shell-side bootstrap (uid 2000).
  *
  * One run installs tekit from the pushed APK without root. It reads the APK metadata with the
- * system Context, opens the vendor engineering mode and writes the self MDM row from
- * `/sdcard/tekit/row.sh`. It ensures the install whitelist, installs the Companion into the main
- * user with a shell-owned PackageInstaller session, lists the main user's system packages, runs
- * `app.tekit.daemon.ProfileSetupMain` from the installed APK on the engineering-mode page to
- * create or adopt the managed profile, installs the same APK into that user, grants its storage
- * permissions and VPN AppOp, starts the managed Primary with the installer appConfig and submits
- * the direct daemon command for that user on the page.
+ * system Context, ensures the install whitelist, opens the vendor engineering mode and runs
+ * `app.tekit.daemon.ProfileSetupMain` from the pushed APK on the page to create or adopt the
+ * managed profile. It installs the same APK into that user with a shell-owned PackageInstaller
+ * session, grants the managed Primary's storage permissions and VPN AppOp, starts the managed
+ * Primary with the installer appConfig and submits the direct daemon command for that user on the
+ * page.
  *
- * The Companion's storage permissions, VPN AppOp and accessibility service are configured in the
- * main user after the engineering-mode work. The managed Primary receives its storage permissions
- * and VPN AppOp before launch; accessibility and other services are configured for the main
- * Companion only. The VPN AppOp permits the App's VpnService, while the App obtains its own
- * `VpnService.prepare` consent. The managed profile marker is written by the profile helper, not
- * by the bootstrap.
+ * The bootstrap writes no MDM row: the managed profile marker is written by the profile helper,
+ * the self row belongs to the daemon, and the managed Primary obtains its own
+ * `VpnService.prepare` consent for the VPN AppOp.
  *
  * Only the engineering-mode page commands and `am`/`pidof` are CLI calls; everything else goes
  * through the Android APIs. On success it deletes the pushed APK; scripts and their logs stay under
@@ -201,8 +196,7 @@ private object Bootstrap {
         val metadata = ApkMetadata.read(systemContext.packageManager, apkPath)
         if (metadata.packageName != Endpoints.APP_PACKAGE) {
             throw BootstrapFailure(
-                "the pushed APK installs ${metadata.packageName}, not ${Endpoints.APP_PACKAGE}; " +
-                    "the self row would describe the wrong package",
+                "the pushed APK installs ${metadata.packageName}, not ${Endpoints.APP_PACKAGE}",
             )
         }
         Log.i(
@@ -212,15 +206,8 @@ private object Bootstrap {
                 "signature=${metadata.signature}",
         )
 
-        val row = SelfRowCommand.fromApk(metadata)
-        submitSelfRow(row)
-        Log.i(TAG, "the self APP_INFO row is in place; installing the App into the main user")
-
         ensureInstallWhitelist()
-        installApk(apkPath)
-        val mainSourceDir = installedMainSourceDir(systemContext)
-        writeSystemPackages(systemContext)
-        val managedUserId = setupManagedProfile(mainSourceDir)
+        val managedUserId = setupManagedProfile(apkPath)
         installApk(apkPath, managedUserId)
         val managedSourceDir = verifyManagedInstalled(managedUserId)
         grantStoragePermissions(managedUserId)
@@ -228,8 +215,6 @@ private object Bootstrap {
         allowVpnAppOp(shellContext, managedUserId)
         startManagedPrimary(managedUserId, appConfigBase64)
         startManagedDaemon(managedSourceDir, managedUserId)
-        configureMainCompanion(shellContext)
-        verifyInstalled(systemContext)
         verifyManagedInstalled(managedUserId)
         removePushedApk(apkPath)
     }
@@ -258,47 +243,12 @@ private object Bootstrap {
     }
 
     /**
-     * The self-row script: its command is submitted on the engineering-mode page and its files
-     * under [BootstrapChannel.DIR] are the completion signal. The page is only a launcher; its
-     * text is never read as a result.
-     */
-    private fun submitSelfRow(row: SelfRow) {
-        prepareChannelDirectory()
-        writeChannelFile(BootstrapChannel.ROW_SCRIPT, rowScript(row))
-        val channel = ScriptChannel(
-            command = BootstrapChannel.ROW_COMMAND,
-            startedPath = BootstrapChannel.ROW_STARTED,
-            statusPath = BootstrapChannel.ROW_STATUS,
-            logPath = BootstrapChannel.ROW_LOG,
-            timeoutMs = ENGINEER_MODE_COMMAND_TIMEOUT_MS,
-        )
-        withEngineeringMode(channel.command, channel.logPath) {
-            awaitScriptResult(channel) { text ->
-                val parsed = parseRowScriptStatus(text)
-                if (parsed == null) {
-                    throw BootstrapFailure(
-                        "${channel.statusPath} does not contain rc= and present=: ${text.trim()}" +
-                            failureDetail(channel.logPath),
-                    )
-                }
-                if (parsed.rc != 0 || !parsed.present) {
-                    throw BootstrapFailure(
-                        "the row command finished with rc=${parsed.rc} " +
-                            "present=${if (parsed.present) "yes" else "no"}: ${text.trim()}" +
-                            failureDetail(channel.logPath),
-                    )
-                }
-                Log.i(TAG, "row command finished: ${text.trim()}")
-            }
-        }
-    }
-
-    /**
-     * Runs the profile helper from the installed APK, waits for the script's status, then reads the
+     * Runs the profile helper from the pushed APK, waits for the script's status, then reads the
      * managed user id from the result file. The helper owns the marker and the profile lifecycle.
      */
-    private fun setupManagedProfile(sourceDir: String): Int {
-        writeChannelFile(BootstrapChannel.PROFILE_SCRIPT, profileScript(sourceDir))
+    private fun setupManagedProfile(apkPath: String): Int {
+        prepareChannelDirectory()
+        writeChannelFile(BootstrapChannel.PROFILE_SCRIPT, profileScript(apkPath))
         val channel = ScriptChannel(
             command = BootstrapChannel.PROFILE_COMMAND,
             startedPath = BootstrapChannel.PROFILE_STARTED,
@@ -340,47 +290,6 @@ private object Bootstrap {
             )
         Log.i(TAG, "the managed profile user is $userId")
         return userId
-    }
-
-    /** Writes the main user's system packages, one per line, sorted and deduplicated. */
-    private fun writeSystemPackages(context: Context) {
-        val packages = try {
-            context.packageManager.getInstalledPackages(0)
-        } catch (failure: SecurityException) {
-            throw BootstrapFailure(
-                "not allowed to list the main user packages: ${failure.describe()}",
-                failure,
-            )
-        } catch (failure: RuntimeException) {
-            throw BootstrapFailure(
-                "could not list the main user packages: ${failure.describe()}",
-                failure,
-            )
-        } catch (failure: LinkageError) {
-            throw BootstrapFailure(
-                "could not list the main user packages: ${failure.describe()}",
-                failure,
-            )
-        }
-        val names = SystemPackages.names(
-            packages.map { packageInfo ->
-                InstalledPackage(
-                    name = packageInfo.packageName.orEmpty(),
-                    flags = packageInfo.applicationInfo?.flags ?: 0,
-                )
-            },
-        )
-        if (names.isEmpty()) {
-            throw BootstrapFailure("no system packages were found for user ${Endpoints.USER_ID}")
-        }
-        writeChannelFile(
-            BootstrapChannel.SYSTEM_PACKAGES,
-            names.joinToString(separator = "\n", postfix = "\n"),
-        )
-        Log.i(
-            TAG,
-            "wrote ${names.size} system packages to ${BootstrapChannel.SYSTEM_PACKAGES}",
-        )
     }
 
     /**
@@ -544,7 +453,7 @@ private object Bootstrap {
         }
     }
 
-    /** `install_whitelist` is `;a;b;`; only the missing self entry is appended. */
+    /** `install_whitelist` is `;a;b;`; only the missing App entry is appended. */
     private fun ensureInstallWhitelist() {
         val current = ShellSettings.getGlobal(Endpoints.INSTALL_WHITELIST_KEY)
         val entries = current.orEmpty().split(';').map(String::trim).filter(String::isNotEmpty)
@@ -559,27 +468,14 @@ private object Bootstrap {
     }
 
     /** Installs the pushed APK with a shell-owned PackageInstaller session for [userId]. */
-    private fun installApk(apkPath: String, userId: Int = Endpoints.USER_ID) {
+    private fun installApk(apkPath: String, userId: Int) {
         ShellInstaller.install(File(apkPath), Endpoints.APP_PACKAGE, userId)
     }
 
-    /** The main user's installed App source directory, read from the shell package manager. */
-    private fun installedMainSourceDir(context: Context): String {
-        val info = try {
-            context.packageManager.getPackageInfo(Endpoints.APP_PACKAGE, 0)
-        } catch (failure: PackageManager.NameNotFoundException) {
-            throw BootstrapFailure(
-                "${Endpoints.APP_PACKAGE} is not installed for user ${Endpoints.USER_ID} after " +
-                    "the install session: ${failure.describe()}",
-                failure,
-            )
-        }
-        return sourceDirOf(info, Endpoints.USER_ID)
-    }
-
     /**
-     * The App's installed information in [userId] through the hidden package manager. The target
-     * user has its own package view, so this is never derived from the main user's install.
+     * The App's installed information in [userId] through the hidden package manager. The managed
+     * user has its own package view; the bootstrap never installs or verifies the App for the main
+     * user.
      */
     private fun managedPackageInfo(userId: Int): PackageInfo {
         requireValidUserId(userId)
@@ -637,33 +533,15 @@ private object Bootstrap {
         return sourceDir
     }
 
-    private fun grantStoragePermissions(userId: Int = Endpoints.USER_ID) {
+    private fun grantStoragePermissions(userId: Int) {
         ShellPermissions.grantStorage(userId)
         Log.i(TAG, "granted the storage permissions to ${Endpoints.APP_PACKAGE} in user $userId")
     }
 
-    private fun configureMainCompanion(shellContext: Context) {
-        grantStoragePermissions()
-        allowVpnAppOp(shellContext)
-        enableAccessibility()
-    }
-
     /** Sets the App's VPN AppOp in [userId]; the App obtains its own `VpnService.prepare` consent. */
-    private fun allowVpnAppOp(shellContext: Context, userId: Int = Endpoints.USER_ID) {
+    private fun allowVpnAppOp(shellContext: Context, userId: Int) {
         ShellAppOps.allowVpn(shellContext, Endpoints.APP_PACKAGE, userId)
         Log.i(TAG, "allowed android:activate_vpn for ${Endpoints.APP_PACKAGE} in user $userId")
-    }
-
-    /** Accessibility services are a colon-separated list; other entries are preserved. */
-    private fun enableAccessibility() {
-        val current = ShellSettings.getSecure(ENABLED_ACCESSIBILITY_SERVICES)
-        val services = current.orEmpty().split(':').map(String::trim).filter(String::isNotEmpty)
-        if (Endpoints.ACCESSIBILITY_COMPONENT !in services) {
-            val merged = (services + Endpoints.ACCESSIBILITY_COMPONENT).joinToString(":")
-            ShellSettings.putSecure(ENABLED_ACCESSIBILITY_SERVICES, merged)
-            Log.i(TAG, "enabled accessibility services: $merged")
-        }
-        ShellSettings.putSecure(ACCESSIBILITY_ENABLED, "1")
     }
 
     /** Starts the managed Primary with the installer extra; its launch is part of the bootstrap. */
@@ -726,23 +604,6 @@ private object Bootstrap {
         }
     }
 
-    private fun verifyInstalled(context: Context) {
-        val info = try {
-            context.packageManager.getPackageInfo(Endpoints.APP_PACKAGE, 0)
-        } catch (failure: PackageManager.NameNotFoundException) {
-            throw BootstrapFailure(
-                "${Endpoints.APP_PACKAGE} is not installed after the install session: " +
-                    failure.describe(),
-                failure,
-            )
-        }
-        val sourceDir = sourceDirOf(info, Endpoints.USER_ID)
-        Log.i(
-            TAG,
-            "installed ${Endpoints.APP_PACKAGE} versionCode=${info.longVersionCode} at $sourceDir",
-        )
-    }
-
     private fun removePushedApk(apkPath: String) {
         val apk = File(apkPath)
         if (!apk.absolutePath.startsWith("$BOOTSTRAP_APK_DIR/")) {
@@ -753,7 +614,4 @@ private object Bootstrap {
             Log.w(TAG, "could not delete the pushed APK $apkPath; the host script removes it")
         }
     }
-
-    private const val ENABLED_ACCESSIBILITY_SERVICES = "enabled_accessibility_services"
-    private const val ACCESSIBILITY_ENABLED = "accessibility_enabled"
 }

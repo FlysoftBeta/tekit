@@ -53,7 +53,6 @@ data class DaemonStatus(
     val daemonVersionCode: Int,
     val appUid: Int,
     val appConnected: Boolean,
-    val selfRegistered: Boolean,
     val cgroupDetached: Boolean,
     val lastError: String?,
 )
@@ -299,6 +298,17 @@ data class CompanionRemoveFailure(val error: RpcError)
 /** The result of `companion.remove`; an empty failure list means the main side is removed. */
 @Serializable
 data class CompanionRemoveResult(val failures: List<CompanionRemoveFailure>)
+
+/** One failed item of `companion.setup`; the message names the main-user operation that failed. */
+@Serializable
+data class CompanionSetupFailure(val error: RpcError)
+
+/**
+ * The result of `companion.setup`; an empty failure list means the main Companion is installed and
+ * configured. The operation's internal stages are not part of the result.
+ */
+@Serializable
+data class CompanionSetupResult(val failures: List<CompanionSetupFailure>)
 
 /** One failed item of `managedProfile.delete`; the message names the profile operation that failed. */
 @Serializable

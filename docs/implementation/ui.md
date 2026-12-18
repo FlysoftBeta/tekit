@@ -24,22 +24,33 @@ Code: [`MainActivity.kt`](../../app/src/main/kotlin/app/tekit/MainActivity.kt),
 [`ui/LogsScreen.kt`](../../app/src/main/kotlin/app/tekit/ui/LogsScreen.kt),
 [`ui/ConfigEditorScreen.kt`](../../app/src/main/kotlin/app/tekit/ui/ConfigEditorScreen.kt),
 [`ui/ProxyScreen.kt`](../../app/src/main/kotlin/app/tekit/ui/ProxyScreen.kt),
+[`dock/`](../../app/src/main/kotlin/app/tekit/dock),
 [`AndroidManifest.xml`](../../app/src/main/AndroidManifest.xml).
 
 ## Activities and role gates
 
 | Component | Exported / launcher | Role gate | Behavior |
 | --- | --- | --- | --- |
-| `MainActivity` | Launcher entry, no window | Only `PRIMARY` starts `SettingsActivity`; every other role finishes | Launcher entry |
+| `MainActivity` | Launcher entry, no window | `PRIMARY` opens `SettingsActivity`; `COMPANION` starts its `DockActivity` Assistant trampoline; other roles finish | Launcher entry; the explicit Companion start uses `ACTION_ASSIST` and `FLAG_ACTIVITY_NEW_TASK` |
 | `SettingsActivity` | Exported | `role != PRIMARY` finishes without composing | The Compose shell host; applies the installer appConfig extra before `setContent` |
 | `InstallActivity` | Exported package viewer (APK/APKS/APKM/XAPK) | Only `PRIMARY`; every other role finishes without inspecting the package | Inspects the opened package, confirms, then installs through the runtime |
-| `DockActivity` | Exported `ASSIST` | None; finishes immediately | No dock UI is composed |
+| `DockActivity` | Exported `ASSIST` | `PRIMARY` composes the real dock UI; `COMPANION` runs the bounded forwarding trampoline; other roles finish | Managed Primary: real dock over the app in front. Companion: waits for the daemon/companion session, calls `dock.open`, then finishes; no UI on failure |
 | `EngineerModeActivationService` | Accessibility service | Only `COMPANION` becomes the current service and starts automation | Activation execution; see [app.md](app.md) |
 
 `SettingsActivity` uses `enableEdgeToEdge`, reads `EXTRA_INSTALLER_APP_CONFIG` (`app.tekit.installer.APP_CONFIG`)
 and calls `runtime.applyInstallerConfig` when non-empty, then sets `TekitTheme { TekitApp(runtime) }`.
 Its manifest declares `configChanges="density|screenSize|smallestScreenSize|screenLayout|orientation"`
 and `windowSoftInputMode="adjustResize"`.
+
+`DockActivity` is role-gated by `DockEntryPolicy`. In the Managed Primary it composes the real
+`DockScreen` over the app in front through `DockController`; `TekitApplication` arms
+`DockController.start` for `PRIMARY` so the grid, icons and history load before the first opening.
+In the Companion it composes no UI: it waits up to 5 s (60 s while `DaemonRegistry.isAttaching()`)
+for the daemon and companion session, calls `dock.open`, retries only `UNAVAILABLE`,
+`DISCONNECTED` and `PERMISSION_DENIED` while time remains, and finishes; a timeout or unavailable
+daemon opens nothing. Other roles finish. The Assistant setting in the main user points to this
+component, so the main-user gesture reaches the Companion trampoline and the daemon opens the
+managed Primary's fixed dock.
 
 `InstallActivity` hosts `InstallViewModel` (`AndroidViewModel`, so an Activity recreation keeps the
 prepared files) and the `InstallScreen`. `InstallPackages.prepare` inspects the source; the screen
@@ -90,8 +101,10 @@ the system catalogue (`systemApps`, loading/error, per-package `systemBusy`, gen
 application-list update state (`Idle`, `Planning`, `Review`, `Applying`, `Done`, `Failed`), the density
 baseline/percent/trial/unavailable flags, the last removal failure and the volume request. It runs
 blocking runtime calls on `Dispatchers.IO` and publishes results on the Main dispatcher; failures
-become snackbar messages. `busy` guards install, uninstall, display, removal, update and
-application-list operations.
+become snackbar messages. `busy` guards install, uninstall, display, removal, update,
+application-list and setup-retry operations. `retryCompanionSetup` requires a connected daemon, runs
+`runtime.retryCompanionSetup()` on the IO dispatcher, and shows the runtime's `lastError` when the
+request is refused or the retry reports a failure.
 
 ## Pages
 
@@ -160,6 +173,13 @@ the daemon. A disabled density baseline shows the unavailable/loading text and c
 - **Update**: version row, the update-package picker (enabled with a live daemon and not busy),
   and the update summary from the runtime; the picker accepts a whole `*.tar.zst` or its first volume
   and the split-volume requests open the next picker.
+- **Main Companion setup**: a section that is always shown and offers the explicit retry for every
+  recorded `companionSetupIntent` (`PENDING`, `REMOVED`, `DONE`). The row is enabled with a live
+  daemon and no busy operation. `REMOVED` uses “重新设置主侧 Companion” and its removal/reinstall
+  summary; `PENDING` uses “重试主侧 Companion 设置” and the incomplete-setup summary; `DONE` uses
+  “重新设置主侧 Companion” and the summary that an externally removed or reconfigured placement is
+  repaired on request and is not re-created automatically. The action calls the retry, which
+  records `PENDING` and requests `companion.setup`.
 - **Remove**: exactly two independent destructive `RemovalAction` rows — `REMOVE_COMPANION` and
   `DELETE_MANAGED_PROFILE`. Each has its own title/summary/warning/confirm label and its own
   confirmation dialog; each is enabled only with a live daemon and no busy operation. A non-empty
@@ -185,11 +205,16 @@ shared log buffer; it has no product-state file of its own.
 ## Upgrade notes
 
 - `SettingsActivity` is the only Primary shell host. Any new Activity that should show Primary UI
-  must enforce the same role gate; `MainActivity`, `InstallActivity` and the activation service gate
-  by `RuntimeRole`.
+  must enforce the same role gate; `MainActivity`, `DockActivity`, `InstallActivity` and the
+  activation service gate by `RuntimeRole`. The Companion's `DockActivity` path is a trampoline with
+  no UI; the real dock is composed only in the Managed Primary's `DockActivity`.
 - `TekitUiState` is transient; product facts are read from `ProductRuntime.snapshot`/`state`. New
   persistent UI state belongs in `AppState` (with a codec version bump) or in a documented device
   setting, not in Compose state.
+- The Maintenance setup retry is always present for every recorded intent: `PENDING` retries an
+  incomplete setup, `REMOVED` restores a user-removed main Companion, and `DONE` repairs a placement
+  removed or reconfigured outside the product. `DONE` never creates a missing main Companion
+  automatically. A new intent value must update the label/summary table and the runtime retry.
 - The two Maintenance removal actions are separate `RemovalAction` values with separate confirm
   dialogs and separate failure types. A new removal action needs its own enum value, dialog text,
   RPC wrapper and failure dialog; do not reuse one plan/step dialog.
@@ -201,8 +226,10 @@ shared log buffer; it has no product-state file of its own.
   state on the Main dispatcher.
 - The appConfig extra is applied in `SettingsActivity` before the first frame; only the managed
   Primary receives it from the bootstrap.
-- The dock manifest entry composes no UI. Adding a dock means adding a real entry and updating the
-  assistant setting owner; the current `DockActivity` finishes.
+- The managed Primary's `DockActivity` composes the real dock; the Companion's `DockActivity` is the
+  Assistant trampoline that forwards the fixed `dock.open` and finishes. The Assistant setting owner
+  is the daemon's main ensure (`assistant` -> `app.tekit/app.tekit.DockActivity`); changing the dock
+  entry component means updating that setting target and the dock activity contract together.
 
 ## Code paths
 
@@ -219,3 +246,4 @@ shared log buffer; it has no product-state file of its own.
 | `app/.../ui/MaintenanceScreen.kt`, `Uninstall.kt` | Maintenance and the two removal actions |
 | `app/.../ui/LogsScreen.kt`, `LogSettingsScreen.kt`, `LogWaterfallPane.kt` | Logs |
 | `app/.../ui/InstallScreen.kt`, `InstallActivity.kt` | Package install UI |
+| `app/.../ui/DockScreen.kt`, `app/.../dock/*` | Managed Primary's real dock UI, controller, cache and history |

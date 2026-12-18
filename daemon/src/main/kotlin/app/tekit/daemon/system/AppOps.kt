@@ -22,6 +22,12 @@ internal class AppOps(context: Context) {
             manager.checkOpNoThrow(operation, uid, packageName) == AppOpsManager.MODE_ALLOWED
         }
 
+    /** The current mode of one app op; one of the `AppOpsManager.MODE_*` values. */
+    fun mode(operation: String, uid: Int, packageName: String): Int =
+        mapped("read app op $operation for $packageName") {
+            manager.checkOpNoThrow(operation, uid, packageName)
+        }
+
     fun setMode(operation: String, uid: Int, packageName: String, mode: Int) {
         mapped("set app op $operation for $packageName") {
             val stringOverload = AppOpsManager::class.java.methods.firstOrNull { candidate ->

@@ -1,11 +1,13 @@
 package app.tekit.daemon
 
+import android.content.pm.PackageManager
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import app.tekit.daemon.profile.PROFILE_SETUP_READY_TIMEOUT_MS
 import app.tekit.daemon.profile.ProfileDevices
+import app.tekit.daemon.profile.ProfilePackageFact
 import app.tekit.daemon.profile.ProfileSetup
 import app.tekit.daemon.profile.ProfileSetupArgs
 import app.tekit.daemon.profile.ProfileSetupPackages
@@ -23,11 +25,12 @@ import kotlin.system.exitProcess
  * The uid 1000 one-shot helper that creates or adopts the main user's managed profile before the
  * App runs.
  *
- * The adb bootstrap starts it with `app_process` from the installed App APK:
- * `app.tekit.daemon.ProfileSetupMain --packages <file> --result <path>`. The packages file lists
- * one system package name per line. On success the result file contains `userId=<id>`; on failure
- * it contains `error=<reason>` where the result path is known. The helper uses the system Context
- * directly, never the App session or bridge, and never sets or queries a profile owner.
+ * The adb bootstrap starts it with `app_process` from the pushed APK:
+ * `app.tekit.daemon.ProfileSetupMain --result <path>`. The helper reads the main user's installed
+ * package facts with the system Context and applies the App's packaged package policy to the new
+ * profile. On success the result file contains `userId=<id>`; on failure it contains
+ * `error=<reason>` where the result path is known. The helper uses the system Context directly,
+ * never the App session or bridge, and never sets or queries a profile owner.
  */
 object ProfileSetupMain {
     @JvmStatic
@@ -52,14 +55,17 @@ object ProfileSetupMain {
             val systemContext = SystemContext.create()
             val providers = ProviderClient()
             val settings = SettingsStore(providers, Endpoints.USER_ID)
-            val packageList = readPackages(parsed.packagesPath)
             val setup = ProfileSetup(
                 devices = ProfileDevices(systemContext),
                 readMarker = { settings.global(Endpoints.MANAGED_PROFILE_USER_KEY) },
                 writeMarker = { value ->
                     settings.putGlobal(Endpoints.MANAGED_PROFILE_USER_KEY, value)
                 },
-                disallowedPackages = { ProfileSetupPackages.disallowedPackages(packageList) },
+                disallowedPackages = {
+                    ProfileSetupPackages.disallowedPackages(
+                        mainUserPackages(systemContext.packageManager),
+                    )
+                },
                 now = SystemClock::uptimeMillis,
                 sleep = SystemClock::sleep,
                 timeoutMs = PROFILE_SETUP_READY_TIMEOUT_MS,
@@ -76,19 +82,38 @@ object ProfileSetupMain {
         }
     }
 
-    private fun readPackages(path: String): String {
-        val file = File(path)
-        return try {
-            file.readText()
-        } catch (failure: IOException) {
-            throw IllegalStateException(
-                "could not read the packages file $path: ${failure.describe()}",
-                failure,
-            )
+    /**
+     * Reads the installed package facts of the main user from the helper's package manager. The
+     * helper runs as uid 1000; the package manager returns the main user's package set.
+     */
+    private fun mainUserPackages(packageManager: PackageManager): List<ProfilePackageFact> {
+        val packages = try {
+            packageManager.getInstalledPackages(0)
         } catch (failure: SecurityException) {
             throw IllegalStateException(
-                "not allowed to read the packages file $path: ${failure.describe()}",
+                "not allowed to list the main user packages: ${failure.describe()}",
                 failure,
+            )
+        } catch (failure: RuntimeException) {
+            throw IllegalStateException(
+                "could not list the main user packages: ${failure.describe()}",
+                failure,
+            )
+        } catch (failure: LinkageError) {
+            throw IllegalStateException(
+                "could not list the main user packages: ${failure.describe()}",
+                failure,
+            )
+        }
+        if (packages.isEmpty()) {
+            throw IllegalStateException(
+                "no installed packages were found for user ${Endpoints.USER_ID}",
+            )
+        }
+        return packages.map { info ->
+            ProfilePackageFact(
+                name = info.packageName.orEmpty(),
+                flags = info.applicationInfo?.flags ?: 0,
             )
         }
     }

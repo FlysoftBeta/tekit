@@ -136,6 +136,34 @@ class ProfileSetupTest {
     }
 
     @Test
+    fun `create disallows the App package policy applied to the main user package facts`() {
+        val marker = Marker()
+        val devices = FakeDevices(users = listOf(mainUser), createResult = 10)
+        devices.onStart = {
+            devices.running = true
+            devices.unlocked = true
+        }
+        val facts = listOf(
+            ProfilePackageFact("android", SystemPackageFilter.FLAG_SYSTEM),
+            ProfilePackageFact("com.android.settings", SystemPackageFilter.FLAG_SYSTEM),
+            ProfilePackageFact("com.example.system", SystemPackageFilter.FLAG_SYSTEM),
+            ProfilePackageFact("app.tekit", 0),
+        )
+
+        assertEquals(
+            10,
+            setup(
+                devices = devices,
+                marker = marker,
+                clock = Clock(),
+                disallowed = ProfileSetupPackages.disallowedPackages(facts),
+            ).run(),
+        )
+
+        assertEquals(listOf("com.example.system"), devices.lastDisallowed)
+    }
+
+    @Test
     fun `create keeps the marker when the profile cannot be started`() {
         val marker = Marker()
         val devices = FakeDevices(users = listOf(mainUser), createResult = 10)

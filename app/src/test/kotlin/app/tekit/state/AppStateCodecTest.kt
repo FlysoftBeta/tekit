@@ -49,6 +49,7 @@ class AppStateCodecTest {
                     ),
                 update = UpdateState(UpdatePhase.INSTALLING, 56, "abc", 77L),
                 logFilter = LogFilter(setOf(LogSource.DMESG), setOf(LogLevel.ERROR), listOf("key")),
+                companionSetupIntent = CompanionSetupIntent.REMOVED,
             )
 
         assertEquals(state, AppStateCodec.decode(AppStateCodec.encode(state)))
@@ -58,7 +59,8 @@ class AppStateCodecTest {
     fun encodeWritesDefaultsAndExplicitNulls() {
         val text = AppStateCodec.encode(AppState())
 
-        assertTrue(text.contains("\"version\":2"))
+        assertTrue(text.contains("\"version\":3"))
+        assertTrue(text.contains("\"companionSetupIntent\":\"DONE\""))
         assertTrue(text.contains("\"vpnWanted\":true"))
         assertTrue(text.contains("\"blockTelemetry\":true"))
         assertTrue(text.contains("\"trial\":null"))
@@ -105,11 +107,11 @@ class AppStateCodecTest {
 
     @Test
     fun newerVersionIsRejected() {
-        val text = record().with("version", JsonPrimitive(3)).toString()
+        val text = record().with("version", JsonPrimitive(4)).toString()
 
         val error = assertThrows(IllegalArgumentException::class.java) { AppStateCodec.decode(text) }
 
-        assertTrue(error.message!!.contains("newer than the supported 2"))
+        assertTrue(error.message!!.contains("newer than the supported 3"))
     }
 
     @Test
@@ -133,6 +135,29 @@ class AppStateCodecTest {
             ),
             state,
         )
+    }
+
+    @Test
+    fun versionTwoIsUpgradedWithDoneIntent() {
+        val state = AppStateCodec.decode(
+            """{"version":2,"vpnWanted":false,"config":{"usbDebugging":true}}""",
+        )
+
+        assertEquals(CompanionSetupIntent.DONE, state.companionSetupIntent)
+        assertEquals(3, state.version)
+        assertEquals(false, state.vpnWanted)
+        assertEquals(true, state.config.usbDebugging)
+    }
+
+    @Test
+    fun missingIntentFieldDecodesAsDone() {
+        val record =
+            Json.parseToJsonElement(
+                AppStateCodec.encode(AppState(companionSetupIntent = CompanionSetupIntent.REMOVED)),
+            ).jsonObject
+        val text = JsonObject(record - "companionSetupIntent").toString()
+
+        assertEquals(CompanionSetupIntent.DONE, AppStateCodec.decode(text).companionSetupIntent)
     }
 
     @Test

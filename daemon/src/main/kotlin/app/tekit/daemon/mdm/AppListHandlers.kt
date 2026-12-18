@@ -10,7 +10,6 @@ import app.tekit.protocol.AppListChange
 import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListPlan
 import app.tekit.protocol.AppListSyncResult
-import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
@@ -23,9 +22,10 @@ import kotlinx.coroutines.sync.withLock
  * Both methods read the same gzipped upload and compute the plan against the catalogue as it is at
  * call time; the App's earlier plan is never trusted. Plan only reads. Apply writes only the
  * `(package, change)` pairs the App selected, re-asserts tekit's own main-user row from the attached
- * Companion session, refreshes mdmservice and returns the counts. A batch is not a transaction, but
- * every write is per package and an update that matched no row inserts instead, so repeating an
- * apply is idempotent.
+ * Primary session while the main Companion is installed, refreshes mdmservice and returns the
+ * counts. A batch is not a transaction, but every write is per package and an update that matched
+ * no row inserts instead, so repeating an apply is idempotent. When the main Companion is not
+ * installed there is no self row to assert, so an apply never registers a missing main Companion.
  *
  * [mutex] serialises the read-plan-write sequence of concurrent applies; the catalogue itself has no
  * cross-call lock. Plan is read-only and is not serialised.
@@ -43,10 +43,10 @@ internal class AppListHandlers(private val runtime: DaemonRuntime) {
         val payload = AppListCodec.decode(singleFile(files))
         val current = services.catalog.queryAll()
         // The plan only consumes the self package name; the write path below re-asserts the row
-        // from the main Companion session when it is attached.
+        // from the attached Primary session while the main Companion is installed.
         val selfRow = SelfRegistration.row(
-            runtime.companionSession ?: services.session,
-            services.catalog.borrowDisplayIdentity(Endpoints.APP_PACKAGE),
+            services.session,
+            SelfRegistration.borrowDisplayIdentity(current),
         )
         return AppListPlanner.compute(current, payload, selfRow)
     }
@@ -56,12 +56,11 @@ internal class AppListHandlers(private val runtime: DaemonRuntime) {
         files: List<ParcelFileDescriptor>,
     ): AppListSyncResult = mutex.withLock {
         val services = attachedServices()
-        val companion = runtime.companionSession
         val payload = AppListCodec.decode(singleFile(files))
         val current = services.catalog.queryAll()
         val selfRow = SelfRegistration.row(
-            companion ?: services.session,
-            services.catalog.borrowDisplayIdentity(Endpoints.APP_PACKAGE),
+            services.session,
+            SelfRegistration.borrowDisplayIdentity(current),
         )
         val plan = AppListPlanner.compute(current, payload, selfRow)
         val selected = params.selected.toHashSet()
@@ -87,7 +86,9 @@ internal class AppListHandlers(private val runtime: DaemonRuntime) {
                 AppListChange.DELETE -> deleted += services.catalog.delete(entry.packageName)
             }
         }
-        companion?.let { SelfRegistration.assert(it, services.catalog) }
+        AppListSelfRow.assertIfInstalled(runtime.mainScope.mainCompanionInstalled) {
+            SelfRegistration.assert(services.session, services.catalog)
+        }
         services.catalog.sendRefreshBroadcast(services.context)
         AppListSyncResult(
             synced = plan.synced,
@@ -124,4 +125,17 @@ internal class AppListHandlers(private val runtime: DaemonRuntime) {
         val catalog: MdmCatalog,
         val context: Context,
     )
+}
+
+/**
+ * tekit's self row describes the main-user `app.tekit` installation. An application-list apply
+ * re-asserts it only while that main Companion is installed; when it is absent an apply leaves the
+ * catalogue without a self row instead of registering a missing installation.
+ */
+internal object AppListSelfRow {
+    fun assertIfInstalled(mainInstalled: Boolean, write: () -> Unit) {
+        if (mainInstalled) {
+            write()
+        }
+    }
 }

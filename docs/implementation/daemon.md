@@ -8,7 +8,7 @@ handler registration. Platform constraints are in
 [`primitives/09-system-context.md`](../primitives/09-system-context.md),
 [`primitives/10-bridge.md`](../primitives/10-bridge.md) and
 [`primitives/12-acl.md`](../primitives/12-acl.md). Device-only verification boundaries are in
-[`architecture/limits.md`](../architecture/limits.md).
+[architecture/README.md § Failure boundaries and limits](../architecture/README.md#failure-boundaries-and-limits).
 
 Code: [`DaemonMain.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonMain.kt),
 [`DaemonRuntime.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt),
@@ -18,10 +18,13 @@ Code: [`DaemonMain.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonMain
 [`Lifecycle.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/Lifecycle.kt),
 [`MainScope.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/MainScope.kt),
 [`ensure/`](../../daemon/src/main/kotlin/app/tekit/daemon/ensure),
+[`companion/`](../../daemon/src/main/kotlin/app/tekit/daemon/companion),
+[`install/FrameworkInstall.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/install/FrameworkInstall.kt),
+[`update/UpdateFlow.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/update/UpdateFlow.kt),
 [`DisplayHandlers.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/DisplayHandlers.kt),
 [`SystemHandlers.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/SystemHandlers.kt),
 [`CoreHandlers.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/CoreHandlers.kt),
-[`BootCoordinator.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/BootCoordinator.kt). Wire
+[`mdm/BootCoordinator.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/BootCoordinator.kt). Wire
 methods and descriptors are in [protocol.md](protocol.md) and [bridge.md](bridge.md); main-user
 removal is in [removal.md](removal.md).
 
@@ -60,6 +63,26 @@ Start order:
 
 The primary bridge starts the companion bridge only after the primary session attaches. Sessions and
 `AppSession` fields are in [bridge.md](bridge.md).
+
+## Shell and runtime boundaries
+
+- The shell bootstrap (`tekit-adb`, uid 2000) and the profile helper
+  (`app.tekit.daemon.ProfileSetupMain`, uid 1000) are one-shot helpers run from the pushed APK. The
+  profile helper creates or adopts the managed profile and writes its marker; the bootstrap ensures
+  the install whitelist and installs the single pushed base APK into the managed profile with a
+  shell-owned `PackageInstaller` session. The host installs no main Companion and no main-user
+  configuration ([bootstrap-helper.md](bootstrap-helper.md)).
+- The daemon is a uid-1000 process for one managed target with the fixed main scope of user 0. It
+  owns the main-user settings, policy outputs and package-install actions; it persists no product
+  file and reads none. Its only persisted operation record is the bounded setup journal in the
+  main-user `Settings.Global` scope (see [Companion setup](#companion-setup)).
+- The Managed Primary owns `app-state.json`, the setup intent and the VPN product state. The
+  Companion has no product file and no VPN switch; its generic methods are limited to `system.hello`,
+  `system.status` and `dock.open` ([protocol.md](protocol.md)); the main-user forwarder additionally
+  uses the typed companion-TUN offer/withdraw calls.
+- The daemon install primitive (`FrameworkInstall`) accepts base plus splits, ensures the
+  installation's install whitelist and sends no MDM row or catalogue refresh; the shell bootstrap
+  installs one base APK without the primitive. There is no host split feature.
 
 ## Instance lock
 
@@ -167,7 +190,9 @@ Registered handlers at runtime construction, in order:
 | `UninstallHandlers` | `mdm.uninstall` |
 | `EnsureHandlers` | `system.permissions`, `system.policy`, `system.repair` |
 | `VpnRestoreHandlers` | `vpn.restore` |
+| `CompanionSetupHandlers` | `companion.setup` |
 | `CompanionRemoveHandlers` | `companion.remove` |
+| `DockHandlers` | `dock.open` |
 | `ManagedProfileDeleteHandlers` | `managedProfile.delete` |
 | `DisplayHandlers` | `display.baseline`, `display.try`, `display.confirm`, `display.cancel` |
 | `TaskHandlers` | `tasks.recent`, `tasks.start`, `tasks.remove`, `usage.foreground` |
@@ -188,13 +213,15 @@ connection-owner lookup. See [bridge.md](bridge.md).
 | `display` | `DisplayDensity({ (companionSession ?: session)?.windowManager }, USER_ID)` at start | closed on shutdown and exit |
 | `packages` | `Packages(session.packageManager, USER_ID)` in `attach(primary session)` | cleared on primary detach |
 | `installer` | `Installer(packages, session.packageInstaller, USER_ID)` in `attach` | cleared on primary detach |
-| `ensureEngine` | `EnsureEngine(policyScope(), includeAssistant = false)` created once in `attach` | stopped/restarted by handlers and exit hooks |
+| `ensureEngine` | `EnsureEngine.forMainScope(policyScope(), installed = { mainCompanionInstalled })` created once in `attach` | stopped/restarted by handlers, setup and exit hooks; gated by the main package |
 | `appUid` | attached companion UID, else the main package lookup for `app.tekit` | computed on access |
+| `mainCompanionInstalled` | main package service lookup for `app.tekit`; missing or unreadable package state is false | computed on access |
 | `baseline` | measured once by the companion attach or `display.baseline(measure=true)` | instance lifetime |
 
 The Ensure `PolicyScope` uses the main `settings`, main packages, main `appUid`, the shared
-device-wide `AppOps` and `HelperPolicyStore`. The main engine omits `AssistantEnsurer`;
-`AutoActivationEnsurer` runs in its pass and writes the main-user mirror. Main-scope handlers use
+device-wide `AppOps` and `HelperPolicyStore`. The main engine runs the main ensure kinds including
+`AssistantEnsurer`, and `AutoActivationEnsurer` runs in its pass and writes the main-user mirror.
+The loop and every pass write only while the main Companion is installed. Main-scope handlers use
 `mainScope.settings`; no handler writes the target user's settings through the target-user
 `SettingsStore` at the runtime root.
 
@@ -205,15 +232,22 @@ device-wide `AppOps` and `HelperPolicyStore`. The main engine omits `AssistantEn
 snapshot never observe a half-applied pass. The policy is stored in memory and is null until the
 first `system.policy`; a pass with no policy applies nothing. `start(scope)` runs a pass at once and
 then every 10 s. `stop()` cancels and waits for an in-flight pass; it is idempotent and does not
-clear the policy. `restart(scope)` revives a stopped loop.
+clear the policy. `restart(scope)` revives a stopped loop when the main Companion is installed.
 
-Pass order (`ensureKinds(includeAssistant)`):
+The main engine's gate is the main-user `app.tekit` package (`MainScope.mainCompanionInstalled`):
+the loop, a pass, a policy apply and a repair write only while the package is installed. While it is
+absent, `system.policy` records the policy without applying it, `system.repair` returns the snapshot
+without applying, and the loop does not start; a missing or unreadable package state leaves the gate
+closed. The gate is derived from the main package service on every call; no persistent flag is kept.
+The policy remains recorded for the later install.
+
+Pass order (`mainEnsureKinds()` = `ensureKinds(includeAssistant = true)`):
 
 1. `ACCESSIBILITY`
 2. `VPN_APP_OP`
 3. `ALWAYS_ON_VPN`
 4. `VPN_ICON`
-5. `ASSISTANT` (only when `includeAssistant`; the main engine omits it)
+5. `ASSISTANT`
 6. `USB_DEBUGGING`
 7. `BLUETOOTH`
 8. `DOCUMENTS_UI`
@@ -224,12 +258,14 @@ Pass order (`ensureKinds(includeAssistant)`):
 Each ensurer is wrapped by `GuardedEnsurer`: a `NOT_FOUND` or `IllegalArgumentException` is logged
 as unavailable, other failures are logged and the pass continues. The handlers are:
 
-- `system.policy`: apply the `DevicePolicy`, then start the main Ensure loop;
+- `system.policy`: apply the `DevicePolicy` and start the main Ensure loop when the main Companion
+  is installed; otherwise record the policy only;
 - `system.permissions`: return the current snapshot without writing;
-- `system.repair`: apply the current policy and return the snapshot.
+- `system.repair`: apply the current policy and return the snapshot when the main Companion is
+  installed; otherwise return the snapshot.
 
 `EnsureHandlers.engine()` returns `UNAVAILABLE` while the main engine is not created. There is no
-default policy; no pass writes before the Primary pushes one.
+default policy; no pass writes before the Primary pushes one and the main Companion is installed.
 
 Snapshot meaning (`permissionSnapshot`):
 
@@ -250,7 +286,7 @@ the OEM MDM applies the policy asynchronously. The main-scope setters and their 
 | `VpnAppOpEnsurer` | While `vpnEnabled`, allows tekit's `activate_vpn` and sets mdmservice's op to ignored. |
 | `AlwaysOnVpnEnsurer` | While `vpnEnabled`, sets `always_on_vpn_app=app.tekit` and `always_on_vpn_lockdown=1`. |
 | `VpnIconEnsurer` | Adds `vpn` to `icon_blacklist`. |
-| `AssistantEnsurer` | Sets `assistant` to `app.tekit/app.tekit.DockActivity`. |
+| `AssistantEnsurer` | Sets `assistant` to `app.tekit/app.tekit.DockActivity`, the Companion's Assistant trampoline to the managed dock. |
 | `UsbDebuggingEnsurer` | Ensures/removes the USB+ADB helper-policy row and sets `adb_enabled`. |
 | `BluetoothEnsurer` | Ensures/removes the Bluetooth helper-policy row. |
 | `DocumentsUiEnsurer` | Enables/restores `com.android.documentsui`. |
@@ -263,7 +299,122 @@ the OEM MDM applies the policy asynchronously. The main-scope setters and their 
 [vpn-runtime.md](vpn-runtime.md).
 
 `AutoActivationEnsurer` writes the main-user `Settings.Global` mirror. The main-user Companion reads
-that mirror for automatic activation; it does not persist `appState`.
+that mirror for automatic activation; it does not persist `AppState`.
+
+## Companion setup
+
+`companion.setup` is a primary-only, exclusive generic method with no parameters. Its result is
+`CompanionSetupResult(failures)`; an empty failure list means the main Companion is installed and
+configured. The handler requires a valid managed target (`BAD_REQUEST`), an attached primary
+session (`UNAVAILABLE`), and the captured main-user package service, installer and ensure engine
+(`UNAVAILABLE` when absent). One run captures the services at its start so a primary session that
+ends during the install cannot change the install or row path.
+
+The operation order:
+
+1. Stop the main ensure engine so a pass cannot write during the protection window.
+2. Require the recorded Primary policy (`engine.currentPolicy()`); a missing policy records a
+   `UNAVAILABLE` failure prefixed `check the main policy is recorded:` and skips every further setup
+   step; the cleanup still restarts the main ensure, which has no policy and performs no pass write.
+   The ensure engine is still stopped first.
+3. Recover a previous operation journal if the main-user `Settings.Global` key
+   `tekit_companion_setup_journal` is present. A malformed journal is an `INTERNAL` failure.
+   Restore the journal's Private DNS, its main VPN settings (the captured values are always
+   restored), and mdmservice for its captured UID. Every recovery
+   restore step is attempted even when an earlier one fails. Clear the journal only when all three
+   restores succeeded; a restore or clear failure keeps the journal, records the failures and stops
+   the run before any new capture, protection, Private DNS or install write; the cleanup still
+   restarts the main ensure, which may apply the recorded policy.
+4. Capture the main Private DNS (`private_dns_mode`, `private_dns_specifier`) and the main VPN
+   protection state (always-on app, always-on lockdown, VPN confirm-dialog enabled state,
+   mdmservice main-user UID and its `activate_vpn` AppOp mode; the UID and mode are null when
+   mdmservice is not installed). Write the journal before any protection or DNS write. The journal
+   format has the header `tekit.companion.setup.journal/1`, one `key=value` line per captured field,
+   percent-encoded strings with `~` for null and canonical decimal integers; decoding rejects an
+   unknown header, unknown/duplicate/missing keys, malformed escapes, non-canonical values and
+   trailing content. A surviving journal is never overwritten (`UNAVAILABLE`); the journal value is
+   read back within a 2 s bounded window and a value that does not become visible fails the run.
+   A failed journal write stops before protection, Private DNS and install writes; the cleanup still
+   restarts the main ensure, which may apply the recorded policy.
+5. Apply the one-shot pre-install protection: clear the main always-on VPN app and lockdown, disable
+   `com.android.vpndialogs/.ConfirmDialog` (a missing package is ignored), and set mdmservice's
+   `activate_vpn` AppOp to ignored while it is installed.
+6. Force the main Private DNS to loopback: `private_dns_specifier = 127.0.0.1` and
+   `private_dns_mode = hostname`. Kill mdmservice by its exact main-user UID with
+   `ProviderClient.killUid`, wait for the UID's processes to stop, then open the OEM provider to
+   restart it under the forced DNS; the stop and restart polls are bounded by 20 s.
+7. Write tekit's main-user self row from the attached primary session's installation build
+   (`SelfRegistration.assert`). The row is written before the main install.
+8. If the main Companion is installed, ensure its install whitelist through `FrameworkInstall` and
+   send the catalogue refresh, then require it still installed. Otherwise install the main Companion
+   from the managed installed APK (`primary.sourceDir`) through `FrameworkInstall` with one
+   descriptor, the primary build's size/md5/version and a 120 s install timeout, then send the
+   explicit catalogue refresh. The shared device-wide code is never installed twice.
+9. Apply the recorded main policy while the forced-offline window is active: restore the captured
+   main package services when the session changed, restart the main ensure loop, run a synchronous
+   repair and read the state back through a bounded 5 s / 200 ms poll. The proof requires the main
+   `app.tekit` version to equal the primary `versionCode`, accessibility enabled, and `assistant`
+   equal to `app.tekit/app.tekit.DockActivity`. While `policy.vpnEnabled` is true it also requires
+   the App's `activate_vpn` AppOp allowed, always-on app `app.tekit`, lockdown `1`, the confirm
+   dialog disabled (a missing dialog package counts as disabled) and mdmservice's AppOp ignored (a
+   missing mdmservice is not applicable). Any unmet gate fails this stage with
+   `INTERNAL: the post-install state is not verified: ...`. The stage returns whether a VPN-enabled
+   policy's proof passed, which is the only condition that lets cleanup keep the VPN protection.
+10. Verify the main self row: it must exist, its `versionCode` and `md5` must equal the primary
+    build's, and the main Companion must be installed.
+
+Cleanup runs after the ordered stages even when a stage failed, in order:
+
+- restore the captured Private DNS when the DNS write was attempted;
+- restore the captured always-on VPN, confirm-dialog state and mdmservice AppOp when the protection
+  was attempted, unless the post-install VPN protection was verified in this run; a VPN-disabled
+  policy or a failed proof restores the captured values;
+- restart mdmservice for the captured UID when the mdmservice kill/restart was attempted, so it
+  restarts again under the restored Private DNS;
+- clear the journal only when it was written and all three restores succeeded; a clear failure is
+  recorded and keeps the journal;
+- restart the main ensure loop and run a repair when the main Companion is installed, after
+  re-attaching the captured primary session if the live main package services were withdrawn.
+
+A failure records one `CompanionSetupFailure` with the failed operation as the message prefix
+(`<what>: <detail>` for an `RpcException`, keeping its code; other failures become `INTERNAL` with
+`could not <what>: ...`). The first failed stage stops the remaining stages; cleanup still runs.
+Completed side effects (row, install) are kept and no rollback is attempted. The exclusive gate holds
+the policy, update and removal operations off for the whole run.
+
+The journal is transient operation recovery in the main-user settings of the daemon's fixed scope,
+not product state and not a daemon product file. Recovery is a next-setup recovery, not a
+daemon-start recovery. The App's `CompanionSetupIntent` remains the App's own record; the daemon
+does not read or write it.
+
+## Dock
+
+`dock.open` is a non-exclusive generic method, companion-only through the method ACL, with no
+parameters and no result. Its handler also requires an attached companion session
+(`PERMISSION_DENIED`) and that the daemon's target is still a managed profile of user 0
+(`BAD_REQUEST`). It starts the fixed component `app.tekit/app.tekit.DockActivity` in the managed
+target with the same `am start -W -n <component> --user <targetUserId>` shape as
+`system.startActivity`: a 30 s wait maps a timeout to `TIMEOUT`, a nonzero exit to `INTERNAL` with
+the output tail, and a spawn refusal to `PERMISSION_DENIED` or `INTERNAL`. The call carries no
+component, no target and no product data, writes no product, catalogue or setting state, and falls
+back to no main-user activity. The primary session is refused this companion-only method; the
+primary's generic `system.startActivity` remains a separate exclusive system action with a
+caller-chosen component.
+
+## Installation update
+
+`update.install` updates only the `app.tekit` placements that exist. It always installs or updates
+the managed App and updates the main Companion only when it is installed at call start. With the
+main Companion present it writes the target main-user row, installs the main Companion from the
+request stream through `FrameworkInstall` (whitelist plus one PackageInstaller session), rewrites
+the row to the installed build, sends the explicit catalogue refresh, installs the managed App from
+the main Companion's installed source directory through the same primitive, and schedules a restart
+from the managed installed path. With the main Companion absent it installs the managed App from
+the request stream through the primitive, sends the explicit refresh, and schedules the same restart;
+it writes no main row and creates no main Companion. The target version is at least the maximum of
+the installed managed and, when present, main versions, and the request signer matches each installed
+placement. The update has no rollback to the previous build and does not change the App's setup
+intent. The full order and failure handling are in [installation.md](installation.md).
 
 ## Display density
 
@@ -301,7 +452,7 @@ when not already recorded; `DisplayRouter` records a measurement requested by th
 
 - `system.hello` returns protocol version, daemon version code, pid, uid and lifecycle state.
 - `system.status` returns those plus `appUid` (attached session uid or `-1`), `appConnected`,
-  `selfRegistered`, `cgroupDetached` and `lastError`.
+  `cgroupDetached` and `lastError`.
 - `system.stop`: records the current boot count in
   `Settings.Global.tekit_auto_activation_suppressed_boot` through `mainScope.settings` (a settings
   failure is logged and does not block the stop), then schedules shutdown.
@@ -326,19 +477,22 @@ a dead package service.
 `LogStreams` owns the stream workers; `CompanionTun` owns the held TUN; `DaemonServer` closes call
 descriptors after the handler. These are the descriptor lifetime contracts in [bridge.md](bridge.md).
 
-## Self registration and boot steps
+## Boot steps and self row
 
-`BootCoordinator.onCompanionAttached` launches the two main-scope boot steps on the daemon scope:
+`BootCoordinator.onCompanionAttached` launches one main-scope boot step on the daemon scope:
+`DISPLAY_BASELINE` measures the main display once when `mainScope.baseline` is null and records it.
+The step is idempotent and a failure records `lastError` and logcat without failing the attach. The
+primary session attach triggers no boot step. A companion attach writes no MDM row and sends no
+catalogue refresh.
 
-1. `SELF_REGISTRATION`: `SelfRegistration.ensure(session, mdmCatalog, mainScope.settings, system)`:
-   read the catalogue and borrow display identity, upsert tekit's main-user row, add `app.tekit` to
-   `install_whitelist`, send the MDM refresh broadcast; mark `selfRegistered`.
-2. `DISPLAY_BASELINE`: if `mainScope.baseline` is null, measure the main display once and record it.
-
-Each step is idempotent and a failure records `lastError` and logcat without failing the attach. The
-primary session attach triggers neither step. The bootstrap helper writes the initial main-user self
-row and install whitelist before the daemon starts; the companion attach re-asserts them for its
-build metadata. Self-row fields and the borrowed identity are in [mdm.md](mdm.md).
+The self row is written only by the operations that own its state: `companion.setup` before the
+main Companion install, `update.install` when the main Companion is installed at call start,
+`mdm.appListApply` only while the main Companion is installed, and `companion.remove` recovery while
+a main App session is attached. `SelfRegistration` is row-only: it does not ensure the whitelist or
+send the refresh; the install primitive owns the whitelist and the MDM compositions send the
+refresh explicitly. The bootstrap helper ensures `app.tekit` in the install whitelist and writes no
+self row. Self-row fields, the borrowed display identity and the refresh call sites are in
+[mdm.md](mdm.md).
 
 ## Service wrappers
 
@@ -346,10 +500,17 @@ build metadata. Self-row fields and the borrowed identity are in [mdm.md](mdm.md
   `IActivityManager.getContentProviderExternal` with the attribution package `android` (the system
   UID), retries an unavailable provider for 2 s, and maps failures to `RpcException`. It uses
   `Settings` (secure/global), `settings` provider for `SettingsStore`, the OEM providers for
-  catalogue/helper policy/login, and the App bridge provider for connection-owner lookup.
+  catalogue/helper policy/login, and the App bridge provider for connection-owner lookup. It kills
+  one specific UID and reports whether a UID has a running process (`killUid`, `isUidRunning`) for
+  the setup forced-offline window.
 - `SettingsStore` reads/writes `Settings.Secure` and `Settings.Global` through the settings
   provider's external handle, passing `_user` for user-scoped operations. It serializes list
-  read-modify-write helpers.
+  read-modify-write helpers and owns the install-whitelist add/remove helpers. The setup operation
+  journal is stored through the same global settings handle under `tekit_companion_setup_journal`.
+- `FrameworkInstall` is the install primitive: validate the request, ensure the package's
+  `install_whitelist` entry, then run one `Installer` session for base plus splits; it reads and
+  writes no MDM row and sends no catalogue refresh. `mdm.install`, `update.install` and
+  `companion.setup` compose it with their explicit refresh.
 - `Packages` wraps the App-supplied `IPackageManager` for the target or main user: uid/info lookup,
   installed list, feature query, uninstall via `deletePackageVersioned` and a local
   `IPackageDeleteObserver2`, enabled-setting writes and reads. Uninstall treats an absent package as
@@ -359,8 +520,9 @@ build metadata. Self-row fields and the borrowed identity are in [mdm.md](mdm.md
   MD5 and size and the reliable-pipe error, waits for the commit result through a local
   `IIntentSender`, then confirms PackageManager reports at least the target version. Session name
   `base.apk` / `splitN.apk`; installer name `com.android.packageinstaller`.
-- `AppOps` reads with `checkOpNoThrow`, writes the hidden `setMode` (string op on newer releases,
-  int op on older) for `android:activate_vpn`.
+- `AppOps` reads the current mode with `checkOpNoThrow` (used by the setup capture, proof and
+  restore) and writes the hidden `setMode` (string op on newer releases, int op on older) for
+  `android:activate_vpn`.
 - `IflyLogin` reads `content://com.iflytek.iflylogin.userdata/cylogin.json` (bounded to 1 MiB) and
   normalises `userInfo.id`, `classInfo[0].schoolId/id` and `userInfo.grantType`; a missing user,
   school or class yields the empty logged-out state, malformed structure is `PROTOCOL`.
@@ -383,10 +545,16 @@ build metadata. Self-row fields and the borrowed identity are in [mdm.md](mdm.md
   release.
 - Exit hooks are the only cleanup path on shutdown; new long-lived resources register a hook and
   remain closeable from both the hook and the normal handler path.
-- Ensure runs the listed kinds in order and applies no policy before the first `system.policy`. The
-  main scope writes user 0 only; target-scoped writes use the target `SettingsStore` and package
-  wrappers.
-- `system.stop` is the single writer of the suppression key; removal operations leave it alone.
+- Ensure runs the listed kinds in order and applies no policy before the first `system.policy` or
+  while the main Companion is not installed. The gate is the main package state, not the App's setup
+  intent. The main scope writes user 0 only; target-scoped writes use the target `SettingsStore` and
+  package wrappers.
+- Companion setup requires the recorded Primary policy and holds the exclusive gate for its whole
+  run. Its operation journal is `Settings.Global.tekit_companion_setup_journal` in the main-user
+  scope; the header/field format is a compatibility contract with the next setup's recovery. The
+  journal is cleared only after the restore steps succeed and is never overwritten while present.
+- `system.stop` is the single writer of the suppression key; the removal and setup operations leave
+  it alone.
 - `restartFrom` and `scheduleRestartFrom` rely on the replacement carrying the target user and on the
   shared `CLASSPATH` being the installed APK. A restart from a different target or a stale APK breaks
   the handoff.
@@ -402,9 +570,13 @@ build metadata. Self-row fields and the borrowed identity are in [mdm.md](mdm.md
 | `daemon/.../Lifecycle.kt` | State, exclusive gate, exit hooks |
 | `daemon/.../MainScope.kt` | Main-user resources |
 | `daemon/.../ensure/*` | Ensure engine, ensurers, snapshot, auto-activation mirror |
+| `daemon/.../companion/CompanionSetup*.kt`, `DockHandlers.kt` | `companion.setup` flow/journal/proof and `dock.open` |
+| `daemon/.../install/FrameworkInstall.kt`, `InstallHandlers.kt`, `UninstallHandlers.kt` | Install primitive and install/uninstall compositions |
+| `daemon/.../update/UpdateHandlers.kt`, `UpdateFlow.kt` | Existing-placement installation update and restart |
 | `daemon/.../DisplayHandlers.kt`, `DisplayRouting.kt`, `system/DisplayDensity.kt` | Main display |
 | `daemon/.../CoreHandlers.kt`, `SystemHandlers.kt`, `SystemTasks.kt`, `ForegroundUsage.kt` | Lifecycle, system actions, tasks, usage |
-| `daemon/.../BootCoordinator.kt`, `mdm/SelfRegistration.kt` | Companion-attach boot steps |
+| `daemon/.../mdm/BootCoordinator.kt`, `mdm/SelfRegistration.kt` | Companion-attach display baseline and the row-only self row |
+| `daemon/.../companion/CompanionRemoveHandlers.kt`, `profile/ManagedProfileDelete*.kt` | Main-side removal and managed-profile deletion |
 | `daemon/.../system/*` | Provider/package/settings/app-op/login wrappers |
 | `daemon/.../DaemonServer.kt`, `AppBridge.kt`, `CompanionTun.kt`, `CompanionOwnerLookup.kt`, `LogStreams.kt` | RPC server and descriptor owners |
 | `daemon/.../profile/*` | Profile devices, setup rules, managed-profile deletion |

@@ -22,7 +22,9 @@ import app.tekit.protocol.describe
  * Writes use the camelCase key names the provider's `DaoImpl` accepts; reads and the selection use
  * the table's uppercase column names. The provider drops the projection and the sort order, and the
  * `Uri` returned by `insert` is the self-incrementing `_id`, not tekit's `appId`, so it is ignored.
- * Every write is one provider call: a sequence of row changes is not a transaction.
+ * Every write is one provider call: a sequence of row changes is not a transaction. The self row's
+ * display-identity policy lives in [SelfRegistration]; this primitive only performs the provider
+ * CRUD calls and the catalogue refresh.
  */
 internal class MdmCatalog(private val providers: ProviderClient) {
     /** Every row of the catalogue, in the provider's order. */
@@ -86,22 +88,6 @@ internal class MdmCatalog(private val providers: ProviderClient) {
             ) as? Int ?: 0
         }
     }
-
-    /**
-     * The display identity (`NAME` and `TYPE`) an owned row borrows so the catalogue lists tekit
-     * under another app's name. [excludePackage] is the row's own package, so a re-assert does not
-     * borrow from the previous stale row; tekit's own row is never a source either. Returns null
-     * when the catalogue has no other named row, in which case the caller keeps its base identity.
-     */
-    fun borrowDisplayIdentity(excludePackage: String): Pair<String, Int>? = queryAll()
-        .filter { candidate ->
-            candidate.packageName.isNotBlank() &&
-                candidate.packageName != Endpoints.APP_PACKAGE &&
-                candidate.packageName != excludePackage &&
-                candidate.name.isNotBlank()
-        }
-        .randomOrNull()
-        ?.let { candidate -> candidate.name to candidate.type }
 
     /**
      * Asks mdmservice to re-read the catalogue after a write. The service offers no completion

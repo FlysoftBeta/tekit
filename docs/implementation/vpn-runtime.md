@@ -6,13 +6,14 @@ stop and the Primary's switch-off path. Platform constraints are in
 [`primitives/05-state.md`](../primitives/05-state.md),
 [`primitives/10-bridge.md`](../primitives/10-bridge.md) and
 [`primitives/11-rewriter.md`](../primitives/11-rewriter.md). Device-only verification boundaries are
-in [`architecture/limits.md`](../architecture/limits.md).
+in [architecture/README.md § Failure boundaries and limits](../architecture/README.md#failure-boundaries-and-limits).
 
 Code: [`TekitVpnService.kt`](../../vpn/src/main/kotlin/app/tekit/vpn/TekitVpnService.kt),
 [`VpnController.kt`](../../vpn/src/main/kotlin/app/tekit/vpn/VpnController.kt),
 [`VpnState.kt`](../../vpn/src/main/kotlin/app/tekit/vpn/VpnState.kt),
 [`VpnProcessMode.kt`](../../vpn/src/main/kotlin/app/tekit/vpn/VpnProcessMode.kt),
 [`VpnStateSource.kt`](../../vpn/src/main/kotlin/app/tekit/vpn/VpnStateSource.kt),
+[`ForwarderBackhaul.kt`](../../vpn/src/main/kotlin/app/tekit/vpn/ForwarderBackhaul.kt),
 [`CompanionTunPolicy.kt`](../../vpn/src/main/kotlin/app/tekit/vpn/CompanionTunPolicy.kt),
 [`CompanionTunChannel.kt`](../../vpn/src/main/kotlin/app/tekit/vpn/CompanionTunChannel.kt),
 [`CompanionOwnerBridge.kt`](../../vpn/src/main/kotlin/app/tekit/vpn/CompanionOwnerBridge.kt),
@@ -101,20 +102,39 @@ and is the VPN's only source of App settings; the service never reads `app-state
 
 ## Forwarder bring-up and offer loop
 
+The Companion forwarder's TUN has no handler without the daemon, so the forwarder requires the
+daemon backhaul: `ForwarderBackhaulRegistry.backhaul` defaults to `isAvailable() = false`, and
+`StartupCoordinator.start` installs `ForwarderBackhaul { DaemonRegistry.isConnected() }` for the
+`FORWARDER_VPN` track before the VPN service can run (including a system-started always-on service).
+The service checks the backhaul before creating a forwarder TUN and again after establishing it.
+When the backhaul is absent it creates no TUN (an already established TUN is closed),
+`VpnController.ended(null)`, removes the foreground notification and stops the service; it does not
+publish `Running` or offer a descriptor.
+
 `bringUpForwarder` establishes the main-user TUN, creates a random UUID token, stores both, publishes
 `Running("forwarder", "", 0)` and starts the offer loop. It starts no mihomo kernel, no rewriter, no
 owner resolver and no local-admin window, and it does not read the local profile or `vpnWanted`.
 
 The offer loop runs on `Dispatchers.IO`:
 
+- every iteration checks the backhaul; when it is unavailable the service stops itself, so the stop
+  path withdraws the descriptor instead of leaving a TUN without a handler;
 - while the channel registry has no channel it backs off from 5 s doubling to 60 s;
-- it calls `channel.offer(tun, token)`; success resets the interval and waits 5 s; a failure backs
-  off;
+- it calls `channel.offer(tun, token)`; success resets the interval and waits 5 s; a failure checks
+  the backhaul, stops the service when it is unavailable, otherwise backs off;
 - the service's own `forwarderTun`/`forwarderToken` stay until the service stops.
 
-The stop path cancels and joins the offer job first, then calls `channel.withdraw()`, then closes the
-service's own TUN and publishes the end state. The daemon-side offer/take/withdraw and token rules
-are in [bridge.md](bridge.md).
+The stop path cancels and joins the offer job first, then calls `channel.withdraw()` when a local TUN
+exists, then closes the service's own TUN and publishes the end state. A failed withdraw after the
+daemon is gone still closes the local TUN. The daemon-side offer/take/withdraw and token rules are in
+[bridge.md](bridge.md).
+
+The Companion's forwarder follow watch treats the daemon as required: while it is unavailable a live
+service is stopped and no start is attempted; when the daemon returns the watch follows the main
+user's always-on selection again. The forwarder has no target of its own: the daemon it offers the
+TUN to is fixed to its managed target, and the forwarder has no main-user fallback. After
+`managedProfile.delete` the main Companion stays installed but has no daemon backhaul, so no
+main-user TUN is kept.
 
 ## Second TUN inbound and companion polling
 
@@ -205,18 +225,59 @@ while `vpnEnabled` is true. The exact restore items and failure handling are in
 [daemon.md](daemon.md) and the main-side cleanup order is in [removal.md](removal.md).
 
 Main-scope operations that touch the same settings are serialized by the daemon's exclusive gate
-(`vpn.restore`, `system.policy`, `companion.remove`, `managedProfile.delete` are all exclusive).
-`companion.remove` runs the same `VpnRestore` then `display.cancel`; `managedProfile.delete` stops
-the main Ensure engine before clearing the main auto-activation mirror. The display trial and the
-VPN restore are separate one-shot operations in that scope.
+(`vpn.restore`, `system.policy`, `companion.setup`, `companion.remove`, `managedProfile.delete` are
+all exclusive). `companion.remove` runs the same `VpnRestore` then `display.cancel`;
+`managedProfile.delete` stops the main Ensure engine before clearing the main auto-activation
+mirror. The display trial and the VPN restore are separate one-shot operations in that scope.
+
+## Companion setup protection window
+
+`companion.setup` runs a one-shot setup protection window outside DevicePolicy and outside
+`vpn.restore`. Before any device write, it captures the main Private DNS (`private_dns_mode`,
+`private_dns_specifier`) and the main VPN protection values (always-on app and lockdown, the VPN
+confirm-dialog component state, the mdmservice main-user UID and its `activate_vpn` AppOp mode) and
+writes them to the daemon operation journal
+`Settings.Global.tekit_companion_setup_journal` in the main-user settings scope. A failed journal
+write stops before the protection/DNS writes; the journal format and read-back window are in
+[daemon.md](daemon.md).
+
+The window then clears the main always-on VPN selection and lockdown, disables the VPN confirmation
+dialog (`com.android.vpndialogs/.ConfirmDialog`; a missing package is ignored), sets mdmservice's
+`activate_vpn` AppOp to ignored while it is installed, forces Private DNS to the loopback resolver
+(`private_dns_mode = hostname`, `private_dns_specifier = 127.0.0.1`), kills mdmservice by its exact
+main-user UID and waits for it to restart under that resolver (bounded 20 s). While the window is
+active the setup writes the self row, installs or registers the main Companion, and verifies the
+recorded main policy: accessibility, the Assistant entry, the main package build, and, while the
+policy keeps the VPN enabled, the App's `activate_vpn` AppOp allowed, always-on app `app.tekit`,
+lockdown `1`, the confirmation dialog disabled and mdmservice's AppOp ignored.
+
+Cleanup restores the captured Private DNS when the DNS write was attempted, restores the captured
+always-on, confirm-dialog and mdmservice AppOp values when protection was attempted unless a
+VPN-enabled post-install proof verified the protection, restarts mdmservice for the captured UID
+under the restored DNS, clears the journal only after those restores succeeded, and restarts the
+main ensure loop when the main Companion is installed. A restore or clear failure keeps the journal
+and is reported; the setup does not roll back a completed row or install.
+
+The next `companion.setup` reads the journal before any new capture: it restores the recorded
+Private DNS, VPN settings (always the captured values) and mdmservice for the recorded UID, attempts
+all three restore steps, and clears the journal only when all succeed. A failed restore or clear
+keeps the journal and stops the run before a new capture or device write; a malformed journal is an
+`INTERNAL` failure. Recovery is a next-setup recovery, not a daemon-start recovery. The journal is
+transient operation recovery in the main-user settings scope, not product state and not a daemon
+product file; the daemon still persists no product file.
+
+The window applies tekit's own VPN gates, the loopback Private DNS and the exact-UID mdmservice
+restart. It does not force-stop an arbitrary third-party VPN; the loopback DNS is a best-effort
+offline window for asynchronous OEM activity, not device-level network isolation.
 
 ## Service stop
 
 - Core: close the local-admin window, cancel the companion watcher, clear the tracked token, stop
   mihomo (`MihomoCore.stop()` closes its TUNs), close the rewriter server, close the connection
   owner resolver, publish the end state, remove the foreground notification.
-- Forwarder: cancel/join the offer job, withdraw the TUN from the daemon, close the service's own
-  TUN, publish the end state, remove the foreground notification.
+- Forwarder: cancel/join the offer job, withdraw the TUN from the daemon when a local TUN exists,
+  close the service's own TUN, publish the end state, remove the foreground notification. A missing
+  daemon backhaul stops the service through this path; a failed withdraw still closes the local TUN.
 - Both run on the VPN worker; `onDestroy` passes the current `Failed` state when present.
 - The notification channel is `vpn`; the foreground notification id is 9097; Android 14+ uses
   `FOREGROUND_SERVICE_TYPE_SPECIAL_USE`.
@@ -238,7 +299,19 @@ VPN restore are separate one-shot operations in that scope.
 - `findProcess` is applied at start and reload. Other policy switches reach the rewriter per request.
 - `vpn.restore` is a main-scope one-shot; `vpnEnabled` is the Ensure gate and does not itself clear
   the always-on selection, app ops or confirm dialog. A new VPN gate belongs to an Ensure ensurer;
-  a one-shot cleanup belongs to `VpnRestore`.
+  a one-shot cleanup belongs to `VpnRestore`. The setup protection window is a third, setup-only
+  one-shot path owned by `companion.setup`, not an Ensure ensurer and not `vpn.restore`.
+- The forwarder requires `ForwarderBackhaulRegistry.backhaul`; any process that can start the
+  Companion service must have the daemon backhaul installed by `StartupCoordinator.start` before the
+  service can run. A missing backhaul must create no forwarder TUN and stop a live forwarder;
+  following the main-user always-on selection continues once a daemon is available. This dependency
+  is what makes a retained main Companion inert after `managedProfile.delete`.
+- The setup operation journal key, format and restore rules are a compatibility contract between a
+  setup run and the next setup's recovery. A journal write failure stops before every device write;
+  a failed restore or clear keeps the journal and stops before a new capture; only a
+  VPN-enabled-and-verified post-install proof keeps the captured VPN settings. The loopback Private
+  DNS is a best-effort offline window, not a hard network isolation, and no arbitrary third-party
+  VPN is force-stopped.
 - The second-TUN action table is pure and shared with tests; changing token semantics changes the
   daemon offer/take contract in [bridge.md](bridge.md).
 
@@ -249,7 +322,10 @@ VPN restore are separate one-shot operations in that scope.
 | `vpn/.../TekitVpnService.kt` | Service, core/forwarder bring-up, polling, reload, service stop |
 | `vpn/.../VpnController.kt`, `VpnState.kt` | App-facing actions and state flows |
 | `vpn/.../VpnProcessMode.kt` | Process mode flag |
+| `vpn/.../ForwarderBackhaul.kt` | Forwarder daemon-backhaul contract and default-deny registry |
 | `vpn/.../VpnStateSource.kt`, `app/.../VpnConfigMapping.kt` | Published VPN config |
+| `app/.../VpnStartupPolicy.kt`, `app/.../StartupCoordinator.kt` | Forwarder follow, backhaul install and service start/stop |
+| `daemon/.../system/VpnRestore.kt`, `daemon/.../companion/CompanionSetup*.kt` | One-shot restore and the setup protection window |
 | `vpn/.../CompanionTunPolicy.kt`, `CompanionTunChannel.kt`, `CompanionOwnerBridge.kt` | Second TUN decisions/channels |
 | `vpn/.../ConnectionOwners.kt`, `ProcNetSockets.kt` | Owner resolution |
 | `vpn/.../LocalAdminController.kt` | Local-admin window |

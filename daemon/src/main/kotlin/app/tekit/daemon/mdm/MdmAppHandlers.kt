@@ -17,8 +17,8 @@ import app.tekit.protocol.RpcException
  *
  * `mdm.apps` pairs every distinct catalogue package with the version installed in the main user;
  * tekit's own row is not part of the store listing. Neither write touches an installed package: a
- * row write only updates the catalogue, and a row delete only removes the store entry and asks
- * mdmservice to refresh when a row was actually removed.
+ * row write only updates the catalogue and asks mdmservice to refresh, and a row delete removes
+ * the store entry and asks mdmservice to refresh when a row was actually removed.
  */
 internal class MdmAppHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
@@ -59,7 +59,7 @@ internal class MdmAppHandlers(private val runtime: DaemonRuntime) {
         if (row.packageName == Endpoints.APP_PACKAGE) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
-                "app.tekit's row is written by the self registration, not by mdm.rowWrite",
+                "app.tekit's row is written by the self row, not by mdm.rowWrite",
             )
         }
         if (row.versionCode <= 0) {
@@ -74,20 +74,48 @@ internal class MdmAppHandlers(private val runtime: DaemonRuntime) {
         if (!row.rating.isFinite()) {
             throw RpcException(ErrorCode.BAD_REQUEST, "rating ${row.rating} is not finite")
         }
-        runtime.mdmCatalog.upsert(row)
+        rowOperations().write(row)
     }
 
     private fun deleteRow(packageName: String) {
         if (packageName == Endpoints.APP_PACKAGE) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
-                "app.tekit's row is removed by the self registration or companion.remove, " +
+                "app.tekit's row is removed by the self row or companion.remove, " +
                     "not by mdm.rowDelete",
             )
         }
-        if (runtime.mdmCatalog.delete(packageName) > 0) {
-            runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
+        rowOperations().delete(packageName)
+    }
+
+    private fun rowOperations(): MdmRowOperations = MdmRowOperations(
+        upsertRow = { row -> runtime.mdmCatalog.upsert(row) },
+        deleteRows = { packageName -> runtime.mdmCatalog.delete(packageName) },
+        refresh = { runtime.mdmCatalog.sendRefreshBroadcast(runtime.system) },
+    )
+}
+
+/**
+ * The MDM catalogue row-write composition: the provider write or delete, followed by the explicit
+ * catalogue refresh. A row write always refreshes; a row delete refreshes only when it removed a
+ * row.
+ */
+internal class MdmRowOperations(
+    private val upsertRow: (MdmRow) -> Unit,
+    private val deleteRows: (String) -> Int,
+    private val refresh: () -> Unit,
+) {
+    fun write(row: MdmRow) {
+        upsertRow(row)
+        refresh()
+    }
+
+    fun delete(packageName: String): Int {
+        val removed = deleteRows(packageName)
+        if (removed > 0) {
+            refresh()
         }
+        return removed
     }
 }
 

@@ -19,13 +19,12 @@ internal data class InstalledUpdateApp(
  * The side effects of one `update.install`, bound by the handler to the daemon's main-user and
  * managed-user services.
  *
- * The request stream is consumed only by [installMainFromStream]; [installManagedFromMain] reads
- * the file descriptor opened from the main Companion's installed source directory.
+ * The request stream is consumed only by the main install when the main Companion is installed, or
+ * by the managed install when the main Companion is absent. The managed install otherwise reads the
+ * file descriptor opened from the main Companion's installed source directory.
  */
 internal interface UpdateInstallSteps {
     fun upsertMainRow(row: MdmRow)
-
-    fun addMainWhitelist()
 
     fun refreshMainMdm()
 
@@ -36,6 +35,9 @@ internal interface UpdateInstallSteps {
     fun restoreMainRow(): Boolean
 
     fun installManagedFromMain(mainSourceDir: String)
+
+    /** Installs the managed App directly from the request APK stream. */
+    fun installManagedFromStream()
 
     fun readManagedInstalled(): InstalledUpdateApp
 
@@ -51,8 +53,8 @@ internal interface UpdateInstallSteps {
  * The package, version and signer checks of an installation update.
  *
  * The daemon does not parse APK bytes: the install verifies the streamed bytes against the request
- * md5 and size and confirms the installed version. The signer is checked against the installed
- * managed App before anything is written and against the installed main Companion and managed App
+ * md5 and size and confirms the installed version. The signer is checked against each installed
+ * placement before anything is written and against the installed main Companion and managed App
  * afterwards, so a request that does not describe the installed build is refused.
  */
 internal object UpdateChecks {
@@ -107,33 +109,79 @@ internal object UpdateChecks {
 }
 
 /**
- * Runs one installation update: writes the main-user self row for the target APK, installs the
- * main Companion from the request stream, then installs the managed App from the main Companion's
- * installed APK and schedules the daemon restart from the managed installed path.
+ * Runs one installation update. It updates the managed App always and updates the main Companion
+ * only when it was installed when the update started:
  *
- * A failure before the managed install starts restores the main row when the main Companion session
- * attached at call start is still attached; otherwise the target row stays and the reason is
- * recorded. A failure after the main Companion is installed keeps the actual main row, records the
- * managed readback and the attached managed App session state, and restarts from the managed
- * installed path when the readback proves the target build is installed.
+ * - main Companion installed: writes the target main-user self row, installs the main Companion
+ *   from the request stream through the framework install primitive (which ensures the install
+ *   whitelist), reads the installed version back and rewrites the row, sends the explicit MDM
+ *   refresh, then installs the managed App from the main Companion's installed APK through the
+ *   same primitive;
+ * - main Companion absent: installs the managed App directly from the request stream through the
+ *   framework install primitive (which ensures the install whitelist) and sends the explicit MDM
+ *   refresh, without writing the main-user row and without creating or recovering the main
+ *   Companion.
  *
- * The returned [UpdateStatus] reports the confirmed target version of both installs. The App
+ * The target version must be at least both installed placements' versions (the managed App alone
+ * when the main Companion is absent), so a retry after a partial update cannot downgrade the
+ * placement that already reached a higher version. The request signature must match each installed
+ * placement.
+ *
+ * A failure before the managed install starts (the main-installed branch only) restores the main
+ * row when the main Companion session attached at call start is still attached; otherwise the
+ * target row stays and the reason is recorded. A failure after the main Companion is installed
+ * keeps the actual main row, records the managed readback and the attached managed App session
+ * state, and restarts from the managed installed path when the readback proves the target build is
+ * installed. A failure in the main-absent branch records the managed readback and session state
+ * and schedules the same restart; it never reads, restores or otherwise recovers a main placement.
+ *
+ * The returned [UpdateStatus] reports the confirmed target version of the managed install. The App
  * settles a reply lost while the managed App process is replaced from the managed installed
  * version.
  */
 internal class UpdateFlow(
     private val request: UpdateRequest,
-    private val targetRow: MdmRow,
-    private val mainAttachedAtStart: Boolean,
+    private val targetRow: MdmRow?,
+    private val managedInstalledAtStart: InstalledUpdateApp,
+    private val mainInstalledAtStart: InstalledUpdateApp?,
+    private val mainSessionAttachedAtStart: Boolean,
     private val steps: UpdateInstallSteps,
 ) {
     fun run(): UpdateStatus {
+        UpdateChecks.requireReplacement(request, managedInstalledAtStart)
+        mainInstalledAtStart?.let { UpdateChecks.requireReplacement(request, it) }
+        return if (mainInstalledAtStart == null) {
+            installManagedOnly()
+        } else {
+            updateMainAndManaged()
+        }
+    }
+
+    private fun installManagedOnly(): UpdateStatus = try {
+        steps.installManagedFromStream()
+        steps.refreshMainMdm()
+        val managed = steps.readManagedInstalled()
+        UpdateChecks.requireInstalled(request, managed, "the managed App")
+        steps.scheduleRestartFrom(managed.sourceDir)
+        UpdateStatus(
+            phase = UpdatePhase.INSTALLED,
+            targetVersionCode = request.versionCode,
+        )
+    } catch (failure: Exception) {
+        recoverManagedFailure(failure, main = null)
+        throw failure
+    }
+
+    private fun updateMainAndManaged(): UpdateStatus {
+        val row = targetRow
+            ?: throw RpcException(
+                ErrorCode.INTERNAL,
+                "update.install has an installed main Companion but no target row",
+            )
         var rowWritten = false
         try {
-            steps.upsertMainRow(targetRow)
+            steps.upsertMainRow(row)
             rowWritten = true
-            steps.addMainWhitelist()
-            steps.refreshMainMdm()
             steps.installMainFromStream()
         } catch (failure: Exception) {
             if (rowWritten) {
@@ -145,7 +193,7 @@ internal class UpdateFlow(
             val installed = steps.readMainInstalled()
             UpdateChecks.requireInstalled(request, installed, "the main Companion")
             steps.upsertMainRow(
-                UpdateRow.rewrite(targetRow, installed.versionCode, installed.versionName),
+                UpdateRow.rewrite(row, installed.versionCode, installed.versionName),
             )
             installed
         } catch (failure: Exception) {
@@ -155,12 +203,13 @@ internal class UpdateFlow(
             )
             throw failure
         }
-        try {
+        steps.refreshMainMdm()
+        return try {
             steps.installManagedFromMain(main.sourceDir)
             val managed = steps.readManagedInstalled()
             UpdateChecks.requireInstalled(request, managed, "the managed App")
             steps.scheduleRestartFrom(managed.sourceDir)
-            return UpdateStatus(
+            UpdateStatus(
                 phase = UpdatePhase.INSTALLED,
                 targetVersionCode = request.versionCode,
             )
@@ -174,7 +223,7 @@ internal class UpdateFlow(
         if (steps.restoreMainRow()) {
             return
         }
-        val reason = if (mainAttachedAtStart) {
+        val reason = if (mainSessionAttachedAtStart) {
             "the main Companion session changed or ended"
         } else {
             "no main Companion was attached"
@@ -185,7 +234,7 @@ internal class UpdateFlow(
         )
     }
 
-    private fun recoverManagedFailure(failure: Exception, main: InstalledUpdateApp) {
+    private fun recoverManagedFailure(failure: Exception, main: InstalledUpdateApp?) {
         val attached = try {
             steps.managedSessionStillAttached()
         } catch (_: Exception) {
@@ -212,11 +261,18 @@ internal class UpdateFlow(
             }
             return
         }
+        val managedState = "managed App installed version ${managed?.versionCode ?: "unknown"}, " +
+            "managed App session " + (if (attached) "still attached" else "gone or changed")
+        if (main == null) {
+            steps.recordError(
+                "update.install failed with no main Companion installed; $managedState: " +
+                    failure.describe(),
+            )
+            return
+        }
         steps.recordError(
             "update.install failed after the main Companion was installed as " +
-                "${main.versionCode}; main row target ${request.versionCode}, managed App " +
-                "installed version ${managed?.versionCode ?: "unknown"}, managed App session " +
-                (if (attached) "still attached" else "gone or changed") + ": " +
+                "${main.versionCode}; main row target ${request.versionCode}, $managedState: " +
                 failure.describe(),
         )
     }

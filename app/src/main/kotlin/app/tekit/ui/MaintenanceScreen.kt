@@ -9,8 +9,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import app.tekit.ProductRuntime
 import app.tekit.R
+import app.tekit.state.CompanionSetupIntent
 
-/** tekit itself: its services, diagnostics, updates and removal. */
+/** tekit itself: its services, diagnostics, updates, setup retry and removal. */
 @Composable
 internal fun MaintenanceScreen(
     snapshot: ProductRuntime.Snapshot,
@@ -21,10 +22,12 @@ internal fun MaintenanceScreen(
     onOpenLogs: () -> Unit,
     onPickUpdate: () -> Unit,
     onRemoveCompanion: () -> Unit,
+    onRetryCompanionSetup: () -> Unit,
     onDeleteManagedProfile: () -> Unit,
 ) {
     val context = LocalContext.current
     val connected = snapshot.daemonConnected
+    val setupIntent = snapshot.state.companionSetupIntent
     var pendingRemoval by remember { mutableStateOf<RemovalAction?>(null) }
     PageContent(
         header = { DaemonNotice(connected, onOpenStatus) },
@@ -43,6 +46,23 @@ internal fun MaintenanceScreen(
                     onClick = onPickUpdate,
                 )
                 SectionRow { Hint(updateSummary(context, snapshot)) }
+            }
+            SettingsSection("主侧 Companion") {
+                LinkItem(
+                    title = when (setupIntent) {
+                        CompanionSetupIntent.REMOVED -> "重新设置主侧 Companion"
+                        CompanionSetupIntent.PENDING -> "重试主侧 Companion 设置"
+                        CompanionSetupIntent.DONE -> "重新设置主侧 Companion"
+                    },
+                    summary = when (setupIntent) {
+                        CompanionSetupIntent.REMOVED -> "主侧 Companion 已移除；重新安装并配置主侧 Companion"
+                        CompanionSetupIntent.PENDING -> "主侧 Companion 设置未完成；重新发起设置"
+                        CompanionSetupIntent.DONE -> "主侧 Companion 被外部移除或需要重新配置时使用；不会自动重建"
+                    },
+                    icon = TekitIcons.Update,
+                    enabled = connected && !busy,
+                    onClick = onRetryCompanionSetup,
+                )
             }
             SettingsSection(stringResource(R.string.maintenance_remove)) {
                 RemovalAction.entries.forEach { action ->

@@ -10,7 +10,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.security.NoSuchAlgorithmException
 
-/** The subset of APK metadata written into the self `APP_INFO` row. */
+/** The subset of APK metadata the bootstrap reads from the pushed APK for validation and logging. */
 internal data class ApkMetadata(
     val packageName: String,
     val versionCode: Int,

@@ -72,6 +72,59 @@ class VpnStartupPolicyTest {
     }
 
     @Test
+    fun `never starts a forwarder without the daemon`() {
+        assertEquals(
+            ForwarderAction.NONE,
+            action(
+                alwaysOn = appPackage,
+                consentPending = false,
+                state = VpnState.Stopped,
+                daemonAvailable = false,
+            ),
+        )
+        assertEquals(
+            ForwarderAction.NONE,
+            action(
+                alwaysOn = otherPackage,
+                consentPending = false,
+                state = VpnState.Stopped,
+                daemonAvailable = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `stops a live forwarder when the daemon disappears`() {
+        assertEquals(
+            ForwarderAction.STOP,
+            action(
+                alwaysOn = appPackage,
+                consentPending = false,
+                state = runningForwarder,
+                daemonAvailable = false,
+            ),
+        )
+        assertEquals(
+            ForwarderAction.STOP,
+            action(
+                alwaysOn = appPackage,
+                consentPending = false,
+                state = VpnState.Starting,
+                daemonAvailable = false,
+            ),
+        )
+        assertEquals(
+            ForwarderAction.STOP,
+            action(
+                alwaysOn = otherPackage,
+                consentPending = false,
+                state = runningForwarder,
+                daemonAvailable = false,
+            ),
+        )
+    }
+
+    @Test
     fun `live states are Running and Starting`() {
         assertTrue(VpnStartupPolicy.isLive(VpnState.Starting))
         assertTrue(VpnStartupPolicy.isLive(runningForwarder))
@@ -82,11 +135,13 @@ class VpnStartupPolicyTest {
         alwaysOn: String?,
         consentPending: Boolean,
         state: VpnState,
+        daemonAvailable: Boolean = true,
     ): ForwarderAction =
         VpnStartupPolicy.followForwarder(
             appPackage = appPackage,
             alwaysOnPackage = alwaysOn,
             consentPending = consentPending,
             state = state,
+            daemonAvailable = daemonAvailable,
         )
 }

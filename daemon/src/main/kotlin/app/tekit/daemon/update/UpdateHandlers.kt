@@ -7,6 +7,9 @@ import android.util.Log
 import app.tekit.daemon.AppSession
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonServer
+import app.tekit.daemon.install.FrameworkInstall
+import app.tekit.daemon.install.frameworkInstall
+import app.tekit.daemon.install.installFromFds
 import app.tekit.daemon.mdm.MdmCatalog
 import app.tekit.daemon.mdm.SelfRegistration
 import app.tekit.daemon.system.ExpectedFile
@@ -29,22 +32,36 @@ import java.security.MessageDigest
 import java.security.NoSuchAlgorithmException
 
 /**
- * `update.install`: replaces `app.tekit` in the main user and the managed user from the APK the
- * managed Primary streams through one descriptor, then restarts tekit-daemon from the managed
- * installed path.
+ * `update.install`: updates the existing `app.tekit` placements from the APK the managed Primary
+ * streams through one descriptor, then restarts tekit-daemon from the managed installed path. It
+ * updates placements; it never creates the main Companion.
  *
- * The main Companion is installed first from the request stream with the main-user package and
- * installer services supplied by the Primary session. The managed App is installed next from the
- * main Companion's installed source directory, so the request pipe is read only by the main
- * install. Both installs use the request md5, size and target version.
+ * The managed App is always installed or updated. The main Companion is updated only when it is
+ * installed when the call starts:
  *
- * The main-user self row and install whitelist are written for the target version before the main
- * install, and the row is rewritten to the version main PackageManager reports after it. When the
- * main install fails, the attached main Companion's self row is restored while that main Companion
- * session is still attached; otherwise the target row stays and the failure is recorded. The
- * managed App has no MDM row. When the managed install fails, the main row stays at the installed
- * main version and the managed readback and session state are recorded; a managed readback that
- * shows the target build schedules the restart from its installed path.
+ * - main Companion installed: the target main-user self row is written, the main Companion is
+ *   installed first from the request stream through the framework install primitive (which ensures
+ *   the install whitelist) with the main-user installer service supplied by the Primary session,
+ *   its installed build is read back and the row is rewritten to the reported version, the MDM
+ *   catalogue refresh is sent, then the managed App is installed from the main Companion's
+ *   installed source directory through the same primitive;
+ * - main Companion absent: the managed App is installed directly from the request stream through
+ *   the framework install primitive (which ensures the install whitelist) and the MDM catalogue
+ *   refresh is sent; no main-user self row is written and no main Companion is created or
+ *   recovered.
+ *
+ * Both branches install the managed App with the request md5, size and target version and restart
+ * the daemon from its managed installed path. The request must not downgrade either installed
+ * placement: the target version is at least the installed managed App version and, when present,
+ * the installed main Companion version, so a retry after a partial update cannot downgrade the
+ * placement that already reached a higher version.
+ *
+ * When the main install fails in the main-installed branch, the attached main Companion's self row
+ * is restored while that main Companion session is still attached; otherwise the target row stays
+ * and the failure is recorded. The managed App has no MDM row. When the managed install fails, the
+ * installed main version is recorded in the main-installed branch; in the main-absent branch only
+ * the managed readback and session state are recorded. A managed readback that shows the target
+ * build schedules the restart from its installed path in both branches.
  *
  * A persistent App process is refused before anything is written: it would survive the install and
  * the system would restart it from the replaced APK. tekit is kept out of the persistent list, so a
@@ -68,16 +85,21 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
                 "tekit 仍是系统常驻进程，请重启设备后再更新",
             )
         }
-        UpdateChecks.requireReplacement(request, installedApp(services.packages))
-        val targetRow = UpdateRow.target(
-            request,
-            services.catalog.borrowDisplayIdentity(Endpoints.APP_PACKAGE),
-        )
+        val managedInstalled = installedApp(services.packages)
+        val mainInstalled = installedMainOrNull(services.mainPackages)
+        val targetRow = mainInstalled?.let {
+            UpdateRow.target(
+                request,
+                SelfRegistration.borrowDisplayIdentity(services.catalog),
+            )
+        }
         val steps = HandlerSteps(services, request, files.single())
         return UpdateFlow(
             request = request,
             targetRow = targetRow,
-            mainAttachedAtStart = services.mainApp != null,
+            managedInstalledAtStart = managedInstalled,
+            mainInstalledAtStart = mainInstalled,
+            mainSessionAttachedAtStart = services.mainApp != null,
             steps = steps,
         ).run()
     }
@@ -115,12 +137,10 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
         private val request: UpdateRequest,
         private val requestStream: ParcelFileDescriptor,
     ) : UpdateInstallSteps {
+        private val framework: FrameworkInstall = frameworkInstall(services.mainSettings)
+
         override fun upsertMainRow(row: MdmRow) {
             services.catalog.upsert(row)
-        }
-
-        override fun addMainWhitelist() {
-            services.mainSettings.addInstallWhitelist(Endpoints.APP_PACKAGE)
         }
 
         override fun refreshMainMdm() {
@@ -128,11 +148,12 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
         }
 
         override fun installMainFromStream() {
-            services.mainInstaller.installFromFds(
-                listOf(requestStream),
-                listOf(ExpectedFile(request.size, request.md5)),
-                InstallMetadata(Endpoints.APP_PACKAGE, request.versionCode),
-                request.timeoutMs,
+            framework.installFromFds(
+                installer = services.mainInstaller,
+                fds = listOf(requestStream),
+                expected = listOf(ExpectedFile(request.size, request.md5)),
+                metadata = InstallMetadata(Endpoints.APP_PACKAGE, request.versionCode),
+                timeoutMs = request.timeoutMs,
             )
         }
 
@@ -164,15 +185,26 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
         override fun installManagedFromMain(mainSourceDir: String) {
             val fd = openBaseApk(mainSourceDir)
             try {
-                services.installer.installFromFds(
-                    listOf(fd),
-                    listOf(ExpectedFile(request.size, request.md5)),
-                    InstallMetadata(Endpoints.APP_PACKAGE, request.versionCode),
-                    request.timeoutMs,
+                framework.installFromFds(
+                    installer = services.installer,
+                    fds = listOf(fd),
+                    expected = listOf(ExpectedFile(request.size, request.md5)),
+                    metadata = InstallMetadata(Endpoints.APP_PACKAGE, request.versionCode),
+                    timeoutMs = request.timeoutMs,
                 )
             } finally {
                 closeQuietly(fd)
             }
+        }
+
+        override fun installManagedFromStream() {
+            framework.installFromFds(
+                installer = services.installer,
+                fds = listOf(requestStream),
+                expected = listOf(ExpectedFile(request.size, request.md5)),
+                metadata = InstallMetadata(Endpoints.APP_PACKAGE, request.versionCode),
+                timeoutMs = request.timeoutMs,
+            )
         }
 
         override fun readManagedInstalled(): InstalledUpdateApp = installedApp(services.packages)
@@ -184,13 +216,24 @@ internal class UpdateHandlers(private val runtime: DaemonRuntime) {
             Log.i(
                 TAG,
                 "installed ${Endpoints.APP_PACKAGE} ${request.versionName} (${request.versionCode}) " +
-                    "in the main user and the managed user; restarting from $sourceDir",
+                    "in the updated placements; restarting from $sourceDir",
             )
         }
 
         override fun recordError(message: String) {
             runtime.recordError(message)
             Log.w(TAG, message)
+        }
+    }
+
+    /** The installed main Companion, or null when the main-user package is not installed. */
+    private fun installedMainOrNull(packages: Packages): InstalledUpdateApp? = try {
+        installedApp(packages)
+    } catch (failure: RpcException) {
+        if (failure.code == ErrorCode.NOT_FOUND) {
+            null
+        } else {
+            throw failure
         }
     }
 

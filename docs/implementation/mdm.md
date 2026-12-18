@@ -17,7 +17,11 @@ Code: [`MdmCatalog.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/MdmCat
 [`AppListValidation.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/AppListValidation.kt),
 [`AppListPlan.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/AppListPlan.kt),
 [`HelperPolicyStore.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/HelperPolicyStore.kt),
-[`BootCoordinator.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/BootCoordinator.kt),
+[`install/FrameworkInstall.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/install/FrameworkInstall.kt),
+[`install/InstallHandlers.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/install/InstallHandlers.kt),
+[`install/UninstallHandlers.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/install/UninstallHandlers.kt),
+[`update/UpdateFlow.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/update/UpdateFlow.kt),
+[`update/UpdateHandlers.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/update/UpdateHandlers.kt),
 [`MdmApi.kt`](../../app/src/main/kotlin/app/tekit/MdmApi.kt),
 [`ApiClient.kt`](../../app/src/main/kotlin/app/tekit/ApiClient.kt),
 [`AppListDecoder.kt`](../../app/src/main/kotlin/app/tekit/AppListDecoder.kt),
@@ -41,9 +45,8 @@ reads as the row default (`""`, `0`, `0L`, `0f`); `icon` is null when absent. `i
 written as NULL.
 
 `MdmCatalog` operations: `queryAll` (provider order), `queryByPackage`, `upsert`, `delete` (returns
-rows matched), `borrowDisplayIdentity(excludePackage)` (a random catalogue row with a non-blank name,
-excluding `app.tekit` and the excluded package, yielding its `name`/`type`; null when none),
-`sendRefreshBroadcast(context)`.
+rows matched) and `sendRefreshBroadcast(context)`. It owns only the provider CRUD and the refresh
+broadcast; the self row's display-identity borrow is a product policy in `SelfRegistration`.
 
 `sendRefreshBroadcast` sends `ACTION_REFRESH_SERVICE_DATA`
 (`com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA`) to
@@ -57,9 +60,11 @@ signal; the call sleeps a fixed 2 s and returns. The provider stays authoritativ
 deletes only that device payload. The policy rows are device state; their Ensure use is in
 [daemon.md](daemon.md).
 
-## Self registration
+## Self row
 
-`SelfRegistration` builds tekit's own `APP_INFO` row from the attached App session:
+`SelfRegistration` writes only tekit's own `APP_INFO` row. Its facts are the shared installation
+build, supplied as `SelfMetadata` from the attached Managed Primary session or from an
+installation's build facts; there is no per-user version.
 
 | Field | Value |
 | --- | --- |
@@ -69,28 +74,30 @@ deletes only that device payload. The policy rows are device state; their Ensure
 | `packageName` | `app.tekit` |
 | `downloadUrl` | `SELF_DOWNLOAD_PREFIX + md5 + ".apk"` |
 | `type` | borrowed row type, else `0` |
-| `size`, `versionCode`, `versionName`, `signature`, `md5` | `AppSession` reply values |
+| `size`, `versionCode`, `versionName`, `signature`, `md5` | `SelfMetadata` values |
 | `rating` | `5.0f` |
 
-`assert(session, catalog)` reads the catalogue to borrow the identity (excluding `app.tekit`), then
-upserts the row. `ensure(session, catalog, settings, context)` additionally adds `app.tekit` to the
-main-user install whitelist and sends the MDM refresh. `row(session, borrowed)` builds the row
-without writing (plan paths and update target rows). The identity borrow is re-read each assert; the
-row's own previous name is never a source.
+`row(metadata, borrowed)` builds the row without writing; `write(metadata, borrow, upsert)` builds
+and writes it; `assert(metadata, catalog)` and `assert(session, catalog)` borrow the display
+identity from the current catalogue and upsert the row. The borrow is the product's self-row
+display-identity policy: `borrowDisplayIdentity(rows)` picks a random catalogue row with a non-blank
+package name, a package other than `app.tekit` and a non-blank name, and returns its `name`/`type`,
+or null when none exists. The borrow is re-read on each assert; the row's own previous name is never
+a source and the icon stays null. `SelfRegistration` does not ensure the install whitelist, send the
+refresh or require a Companion session.
 
-Self-row writers and the flow around them:
+Self-row writers and their guards:
 
-| Caller | Writes | Refresh |
+| Caller | Row write | Refresh |
 | --- | --- | --- |
-| `BootCoordinator.registerSelf` on companion attach | `SelfRegistration.ensure` (row, whitelist) | yes, inside `ensure` |
-| `mdm.appListApply` | `SelfRegistration.assert` from the attached companion session | yes, after the apply |
-| `update.install` | target row and whitelist before the main install; row rewritten to the reported installed version; rollback/restore paths | yes, after the target row write and whitelist |
-| `companion.remove` | removes the self whitelist entry, deletes the self row; re-asserts on failure when a companion session is attached | yes, after helper-policy/self-row removal |
+| `companion.setup` | Before the main install, from the Managed Primary session's build; the row verifies version/md5 after install | Explicit in the setup composition after the install/whitelist branch |
+| `update.install` | Only when the main Companion is installed at call start: target row from the request metadata, then rewritten to the installed main version; a failure restores the row from the attached main session when it is still current | Explicit in the update composition in both branches |
+| `mdm.appListApply` | Only while the main Companion is installed (`AppListSelfRow.assertIfInstalled`), from the attached primary session | After the apply |
+| `companion.remove` | Removes the self whitelist entry then deletes the self row when mdmservice is installed; a failed run re-asserts the row and whitelist when a main session is attached | After helper-policy removal and after the self-row delete |
 
-The bootstrap helper writes the initial main-user self row as `name = tekit`, `type = 0` (new
-device, no catalogue identity) and adds `app.tekit` to `install_whitelist`; the companion attach
-re-asserts it with the borrowed identity. The `update.install` row uses the same builder with the
-target APK metadata and the update's borrowed identity.
+The bootstrap helper ensures `app.tekit` in the install whitelist and writes no self row. A companion
+attach or a daemon start writes no self row. An application-list apply with no main Companion writes
+no self row and does not remove an existing stale row; explicit removal owns that deletion.
 
 ## Catalogue methods
 
@@ -104,30 +111,38 @@ target APK metadata and the update's borrowed identity.
   `versionName` (fallback to the code as text); `NOT_FOUND` means not installed. At most 1024
   packages are listed and `truncated` reports whether more existed.
 - `mdm.rowWrite` rejects blank package names, `app.tekit`, `versionCode <= 0`, negative size and a
-  non-finite rating, then upserts the row. It does not touch a package.
+  non-finite rating, then upserts the row and sends the refresh (`MdmRowOperations.write`). It does
+  not touch a package.
 - `mdm.rowDelete` rejects `app.tekit`, deletes all rows for the package, and sends the refresh only
-  when at least one row was deleted. It does not touch a package.
+  when at least one row was removed (`MdmRowOperations.delete`). It does not touch a package.
 
-`mdm.install` requires a matching catalogue row before installing and never writes or deletes a row;
-`mdm.uninstall` removes a main-user package and leaves the catalogue alone. `InstallHandlers` adds the
-package to the main install whitelist and sends the refresh before the install session. See
-[installation.md](installation.md).
+`mdm.install` requires a matching catalogue row before installing and never writes or deletes a row.
+Its composition is the framework install primitive (validate, main-user install whitelist, one
+PackageInstaller session) followed by the explicit refresh (`MdmInstallOperation`). `mdm.uninstall`
+removes the package from the main-user install whitelist, uninstalls it from the main user and sends
+the explicit refresh; it leaves the catalogue row to `mdm.rowDelete`. `app.tekit` is refused by both
+`mdm.install` and `mdm.uninstall`; its installation is owned by `update.install` and `companion.setup`,
+and its removal by `companion.remove`. See [installation.md](installation.md).
 
 ### Refresh call sites
 
-`sendRefreshBroadcast` is called by exactly these paths:
+`sendRefreshBroadcast` is called by exactly these MDM compositions:
 
 | Path | When |
 | --- | --- |
-| `SelfRegistration.ensure` | Companion attach, after the self row and whitelist |
-| `mdm.install` | After the whitelist entry, before the install session |
-| `mdm.rowDelete` | When a row was deleted |
-| `mdm.appListApply` | After the selected changes and self re-assert |
-| `update.install` | After the target self row and whitelist |
+| `mdm.rowWrite` | After the row upsert, always |
+| `mdm.rowDelete` | Only when at least one row was deleted |
+| `mdm.install` | After the install primitive's session |
+| `mdm.uninstall` | After the package uninstall |
+| `mdm.appListApply` | After the selected changes and the guarded self row |
+| `update.install` | Main present: after the main install and row rewrite, before the managed install. Main absent: after the managed install |
+| `companion.setup` | After the existing-whitelist branch or the main install |
 | `companion.remove` | After helper-policy removal (when mdmservice is installed) and after the self-row delete |
 
-`mdm.appListPlan` and `managedProfile.delete` send no refresh. A missing mdmservice is skipped where
-noted in [removal.md](removal.md); a catalogue read does not imply an installed service.
+`FrameworkInstall`, the bootstrap shell install, `mdm.appListPlan` and `managedProfile.delete` send
+no refresh. The refresh is an MDM-service operation with a fixed 2 s settle wait and no completion
+signal; the next provider read decides. A missing mdmservice is skipped where noted in
+[removal.md](removal.md); a catalogue read does not imply an installed service.
 
 ## Application list
 
@@ -158,9 +173,10 @@ to `Float`).
 `mdm.appListApply(params.selected)` has a `Mutex` serialising read-plan-write; `Plan` is read-only
 and not serialised. Apply recomputes the plan against the catalogue at call time (the App's earlier
 plan is not trusted), applies only selected `(packageName, change)` pairs with
-`AppListChangeKey`, then re-asserts the companion self row when attached, sends the refresh, and
-returns `synced, inserted, updated, deleted, rows`. A batch is not a transaction; repeating an apply
-is idempotent because each write is per package and a zero-row update inserts.
+`AppListChangeKey`, then re-asserts tekit's self row from the attached primary session only while
+the main Companion is installed (`AppListSelfRow.assertIfInstalled`), sends the refresh, and returns
+`synced, inserted, updated, deleted, rows`. A batch is not a transaction; repeating an apply is
+idempotent because each write is per package and a zero-row update inserts.
 
 App side:
 
@@ -185,8 +201,9 @@ App side:
   and bounds the compressed response (4 MiB), decompressed text (16 MiB) and error excerpt (4 KiB).
 - `SystemApps` lists catalogue rows after removing managed and scoped packages; its install path
   validates the downloaded APK against the row (package, version, signature, size, MD5) and writes
-  the row/installs the package without adding the package to the managed state. Its uninstall path
-  removes the package and leaves the row. See [installation.md](installation.md).
+  the row/installs the package through `mdm.install` without adding the package to the managed
+  state. Its uninstall path calls `mdm.uninstall` (whitelist removal, uninstall and refresh) and
+  leaves the row. See [installation.md](installation.md).
 
 ## Upgrade notes
 
@@ -196,17 +213,21 @@ App side:
 - `upsert` is update-then-insert; a multi-row operation is not a transaction. A retryable plan must
   tolerate a partial batch. The refresh broadcast has a fixed 2 s settle wait, not a completion
   guarantee; the next provider read decides.
-- Self rows borrow a display identity from another catalogue row. The borrow excludes `app.tekit` and
-  the row's own package; the self row's icon is always null and its download URL is derived from the
-  APK MD5. A new self-row field or URL scheme changes the download bridge and the App-side update.
+- Self rows borrow a display identity from another named catalogue row; the policy belongs to
+  `SelfRegistration`, not the catalogue CRUD. The borrow excludes `app.tekit`, blank packages and
+  blank names; the self row's icon is always null and its download URL is derived from the APK MD5.
+  A new self-row field or URL scheme changes the download bridge and the App-side update.
 - `mdm.rowWrite`/`mdm.rowDelete` never touch a package; install/uninstall never touch a row. The
-  catalogue row is the ownership boundary between the store and the installer.
+  catalogue row is the ownership boundary between the store and the installer. The install
+  primitive owns the package's install-whitelist entry and sends no refresh; `mdm.uninstall` removes
+  the package's whitelist entry before uninstalling and sends the refresh.
 - The application-list upload is compressed and untrusted; both byte bounds, the package-name check,
   duplicate rejection and strict JSON are part of the contract. Changing the payload shape requires a
   matching App encoder and daemon decoder in one release.
-- Refresh call sites are the table above; adding a write path that changes the catalogue or the
-  install whitelist must decide whether the OEM service needs a refresh. `managedProfile.delete` is
-  not a refresh caller.
+- Refresh call sites are the table above; the refresh is a separate MDM-service operation, not part
+  of the install primitive or the bootstrap. A new write path that changes MDM-visible state decides
+  explicitly whether the OEM service needs a refresh. `FrameworkInstall`, the bootstrap shell
+  install and `managedProfile.delete` are not refresh callers.
 - The MDM API credentials are build inputs; a missing `mdm-sdk.properties` leaves the fields empty
   and the signed request fails with `INTERNAL` (see [release.md](release.md)).
 
@@ -216,10 +237,11 @@ App side:
 | --- | --- |
 | `daemon/.../mdm/MdmCatalog.kt` | Provider reads/writes, refresh broadcast |
 | `daemon/.../mdm/MdmHandlers.kt`, `MdmAppHandlers.kt` | `ifly.login`, apps, row write/delete |
-| `daemon/.../mdm/SelfRegistration.kt`, `BootCoordinator.kt` | Self row, companion-attach registration |
+| `daemon/.../mdm/SelfRegistration.kt` | Row-only self row and its display-identity borrow |
 | `daemon/.../mdm/HelperPolicyStore.kt` | USB/Bluetooth helper-policy rows |
 | `daemon/.../mdm/AppListHandlers.kt`, `AppListCodec.kt`, `AppListValidation.kt`, `AppListPlan.kt` | Application list |
-| `daemon/.../install/InstallHandlers.kt` | Install-side whitelist/refresh and row precondition |
+| `daemon/.../install/FrameworkInstall.kt`, `InstallHandlers.kt`, `UninstallHandlers.kt` | Install primitive, install/uninstall compositions and refresh |
+| `daemon/.../update/UpdateHandlers.kt`, `UpdateFlow.kt` | Installation update, row rewrite and refresh |
 | `app/.../MdmApi.kt`, `ApiClient.kt`, `BootNetworkProbe.kt`, `BootNetworkRelay.kt` | OEM API and boot passthrough |
 | `app/.../AppListDecoder.kt`, `AppListSync.kt` | List decode, keep set, plan/apply client |
 | `app/.../SystemApps.kt`, `SystemAppStatus.kt` | System-app store tab |

@@ -10,7 +10,7 @@ bindings in [bootstrap-helper.md](bootstrap-helper.md). Platform constraints are
 [`primitives/10-bridge.md`](../primitives/10-bridge.md).
 
 Device-only verification boundaries are in
-[`architecture/limits.md`](../architecture/limits.md).
+[architecture/README.md § Failure boundaries and limits](../architecture/README.md#failure-boundaries-and-limits).
 
 Code: [`CompanionRemoveHandlers.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionRemoveHandlers.kt),
 [`CompanionRemoveScope.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionRemoveScope.kt),
@@ -93,10 +93,15 @@ recorded in `system.status`, not returned. The failure message names the operati
 example `remove tekit's accessibility service from the main user: ...`); an `RpcException` keeps its
 code, other exceptions become `INTERNAL`.
 
-The App entry point is `ProductRuntime.removeCompanion`: it requires a connected daemon, calls
-`companion.remove`, and publishes the progress/result message. The Maintenance action is enabled
-only with a connected daemon and no other page operation; it has its own confirmation dialog. A
-non-empty failure list opens the failure dialog. A failed RPC rethrows for the UI.
+The App entry point is `ProductRuntime.removeCompanion`: it requires a connected daemon, writes
+`CompanionSetupIntent.REMOVED` and persists it before the daemon call, then calls `companion.remove`
+and publishes the progress/result message. When the intent write fails, the daemon call is not
+started. The intent stays `REMOVED` for every outcome (success, returned failures, an exception or
+an uncertain reply), so a later process does not create the main Companion automatically; the user
+retries the removal or uses the explicit Maintenance setup retry. The daemon handler neither reads
+nor writes the setup intent. The Maintenance action is enabled only with a connected daemon and no
+other page operation; it has its own confirmation dialog. A non-empty failure list opens the failure
+dialog. A failed RPC rethrows for the UI.
 
 ## `managedProfile.delete`
 
@@ -156,6 +161,13 @@ data with it), the `tekit_managed_profile_user` marker only when it names that t
 whitelist, other catalogue rows and other main-user settings are untouched. The operation sends no
 MDM refresh, checks no profile owner and does not touch `install_whitelist`.
 
+The main Companion stays installed after the profile deletion and has no daemon to serve it: the
+Companion forwarder requires the daemon backhaul for its main-user TUN, so it establishes no TUN and
+stops a live one when the daemon is gone (see [vpn-runtime.md](vpn-runtime.md)). If the user also
+wants the main Companion removed, `companion.remove` runs before `managedProfile.delete`; after the
+deletion the Managed Primary and its Maintenance action are gone and the platform uninstall is the
+remaining path. The two operations are independent and do not cascade.
+
 Result: `ManagedProfileDeleteResult(failures)`. An empty list means the deletion was scheduled (or
 the profile was already absent with cleanup succeeding); preflight failures are returned and the
 daemon stays serving; already-absent cleanup failures are returned; deletion/cleanup failures after
@@ -169,7 +181,9 @@ the log collector, calls `managedProfile.delete`, and publishes the progress/res
 Maintenance action is a separate destructive action with its own confirmation dialog; both
 Maintenance actions are available only with a connected daemon and no other page operation. A
 non-empty failure list opens the failure dialog; a successful result keeps the UI busy because the
-profile deletion removes the App after the reply (the App process may die).
+profile deletion removes the App after the reply (the App process may die). The operation does not
+change `CompanionSetupIntent`; the retained main Companion is inert until a daemon is available
+again or the platform uninstall removes it.
 
 ## App entry and UI facts
 
@@ -195,7 +209,14 @@ profile deletion removes the App after the reply (the App process may die).
 - `companion.remove` must keep the main Ensure engine stopped while it restores main-user settings;
   on any failure before the reply it restarts the engine and re-asserts the self row/whitelist when a
   main companion session is attached. A new cleanup item belongs in the `restoreSystem` order and
-  must be idempotent.
+  must be idempotent. The App writes `CompanionSetupIntent.REMOVED` before the call; the daemon
+  handler does not own or write that intent.
+- `companion.remove` removes the main Companion, its main-user settings, its self MDM row and the
+  `app.tekit` install-whitelist entry; the managed profile, managed apps and the daemon stay.
+  `managedProfile.delete` deletes the target profile and its app while keeping the main Companion.
+  If both are wanted, the main-side removal runs first; after profile deletion only the platform
+  uninstall removes the main Companion. The retained main Companion's forwarder has no daemon
+  backhaul and therefore no TUN.
 - `companion.remove` removes the whitelist before the self row and schedules the App removal after
   the reply. A new post-reply step must keep the reply free of the App removal and record its
   failure through `lastError`.
@@ -206,8 +227,10 @@ profile deletion removes the App after the reply (the App process may die).
   operation. A longer system deletion must change the constants and the result semantics together;
   a profile remaining at the end of the window is not treated as removed.
 - `managedProfile.delete` does not check the profile owner, does not send an MDM refresh and does not
-  touch the main Companion's registration. A new check or refresh belongs to design and must be
-  added deliberately.
+  touch the main Companion's registration, row or whitelist. A new check or refresh belongs to design
+  and must be added deliberately. The main Companion is designed to remain installed and inert until
+  a daemon is available or the platform uninstall removes it; the forwarder's daemon dependency is
+  the mechanism, not a removal of the main App.
 - The operation relies on the system removing the managed App with the profile. A target daemon
   that exits after the confirmation must not be restarted from the deleted profile.
 - `companion.remove` does not clear `tekit_managed_profile_user`; `managedProfile.delete` clears it

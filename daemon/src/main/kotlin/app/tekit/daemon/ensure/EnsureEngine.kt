@@ -32,8 +32,14 @@ internal enum class EnsureKind {
 }
 
 /**
- * The ensurers an engine runs when [includeAssistant] is set. The assistant is the App's dock
- * shortcut; the main-user scope has no dock UI, so the main engine omits it.
+ * The ensurers the main-user engine runs, in pass order. The assistant is the Companion's
+ * `DockActivity` entry the main user's assist gesture opens, so the main engine includes it.
+ */
+internal fun mainEnsureKinds(): List<EnsureKind> = ensureKinds(includeAssistant = true)
+
+/**
+ * The ensurers an engine runs when [includeAssistant] is set. The assistant is the Companion's
+ * `DockActivity` entry; the main-user engine includes it.
  */
 internal fun ensureKinds(includeAssistant: Boolean): List<EnsureKind> = buildList {
     add(EnsureKind.ACCESSIBILITY)
@@ -69,38 +75,28 @@ internal fun stopEnsureEngines(vararg engines: EnsureStopper?) {
  * policy is the App's, and after a daemon restart the App pushes it again. No pass writes anything
  * before the Primary has pushed its first policy.
  *
- * The engine reconciles one [PolicyScope]. An engine built with [includeAssistant] includes
- * [AssistantEnsurer]; the main-user engine of a daemon omits it. [AutoActivationEnsurer] runs
- * regardless of [includeAssistant] and writes the main user's auto-activation mirror.
+ * A pass, a policy apply, a repair and the loop all require the main Companion to be installed:
+ * [installed] is the gate derived from the main package installation state. While it is false the
+ * policy is still recorded so the daemon can apply it once the install exists, but no ensurer runs
+ * and the loop does not start. `system.policy` and `system.repair` therefore keep the settings
+ * untouched before the main Companion is installed and after it is removed.
+ *
+ * The engine reconciles one [PolicyScope]. The main-user engine includes [AssistantEnsurer];
+ * [AutoActivationEnsurer] runs regardless of [includeAssistant] and writes the main user's
+ * auto-activation mirror.
  *
  * The engine only reconciles the desired state. While the policy keeps the VPN off, the three VPN
  * ensurers return immediately; the one-shot cleanup is the separate `vpn.restore` op.
  *
- * The engine is alive for the daemon instance, not for one App attachment. A pass without an
- * attached session still keeps the settings that do not need the package service, and the ensurers
- * that do need it skip until the App comes back.
+ * The engine is alive for the daemon instance, not for one App attachment. A pass runs only while
+ * [installed] is true; when the main Companion's package/session is unavailable the gate is false
+ * and no pass runs until the App and its package service return.
  */
 internal class EnsureEngine(
-    private val policyScope: PolicyScope,
-    includeAssistant: Boolean = true,
+    private val ensurers: List<Ensurer>,
+    private val readSnapshot: () -> PermissionSnapshot,
+    private val installed: () -> Boolean,
 ) : EnsureStopper {
-    private val ensurers: List<Ensurer> = ensureKinds(includeAssistant).map { kind ->
-        when (kind) {
-            EnsureKind.ACCESSIBILITY -> AccessibilityEnsurer(policyScope.settings)
-            EnsureKind.VPN_APP_OP -> VpnAppOpEnsurer(policyScope)
-            EnsureKind.ALWAYS_ON_VPN -> AlwaysOnVpnEnsurer(policyScope.settings)
-            EnsureKind.VPN_ICON -> VpnIconEnsurer(policyScope.settings)
-            EnsureKind.ASSISTANT -> AssistantEnsurer(policyScope.settings)
-            EnsureKind.USB_DEBUGGING ->
-                UsbDebuggingEnsurer(policyScope.helperPolicy, policyScope.settings)
-            EnsureKind.BLUETOOTH -> BluetoothEnsurer(policyScope.helperPolicy)
-            EnsureKind.DOCUMENTS_UI -> DocumentsUiEnsurer(policyScope)
-            EnsureKind.VPN_CONSENT -> VpnConsentEnsurer(policyScope)
-            EnsureKind.PERSISTENT_APPS -> PersistentAppsEnsurer(policyScope.settings)
-            EnsureKind.AUTO_ACTIVATION -> AutoActivationEnsurer(policyScope.settings)
-        }
-    }
-
     /** Held by every pass and by every snapshot, so a read never observes a half-applied pass. */
     private val passLock = ReentrantLock()
 
@@ -115,24 +111,30 @@ internal class EnsureEngine(
     @Volatile
     private var stopped = false
 
+    /** Whether the loop is running. */
+    internal val isRunning: Boolean
+        get() = synchronized(guard) { job != null }
+
     /**
-     * Starts the loop and runs the default policy at once, then every ten seconds. A second call is
-     * a no-op, so an App reattach keeps the loop it already has.
+     * Starts the loop and runs the recorded policy at once, then every ten seconds. A second call
+     * is a no-op, so an App reattach keeps the loop it already has. The loop does not start while
+     * [installed] is false.
      */
     fun start(scope: CoroutineScope) {
         synchronized(guard) {
-            if (job != null || stopped) return
+            if (job != null || stopped || !installed()) return
             job = launchLoop(scope)
         }
     }
 
     /**
-     * Revives the loop after [stop]. A `companion.remove` that failed after stopping the engine uses
-     * this so the daemon keeps serving with the App's policy applied.
+     * Revives the loop after [stop] when the main Companion is installed. A `companion.remove`
+     * that failed after stopping the engine uses this so the daemon keeps serving with the App's
+     * policy applied.
      */
     fun restart(scope: CoroutineScope) {
         synchronized(guard) {
-            if (job != null) return
+            if (job != null || !installed()) return
             stopped = false
             job = launchLoop(scope)
         }
@@ -151,16 +153,21 @@ internal class EnsureEngine(
         }
     }
 
-    /** Records the App's policy and applies it now; returns the resulting gate snapshot. */
+    /** Records the App's policy without applying it; the recorded policy applies after install. */
+    fun record(policy: DevicePolicy) {
+        synchronized(guard) { this.policy = policy }
+    }
+
+    /** Records the App's policy and applies it when the main Companion is installed. */
     fun apply(policy: DevicePolicy): PermissionSnapshot = passLock.withLock {
         synchronized(guard) { this.policy = policy }
-        runPassLocked()
+        if (installed()) runPassLocked()
         readSnapshotLocked()
     }
 
-    /** Applies the current policy now; used by `system.repair`. */
+    /** Applies the current policy now when the main Companion is installed; used by `system.repair`. */
     fun repair(): PermissionSnapshot = passLock.withLock {
-        runPassLocked()
+        if (installed()) runPassLocked()
         readSnapshotLocked()
     }
 
@@ -187,39 +194,67 @@ internal class EnsureEngine(
     }
 
     private fun runPassLocked() {
-        if (stopped) return
+        if (stopped || !installed()) return
         val desired = synchronized(guard) { policy } ?: return
         for (ensurer in ensurers) {
             ensurer.apply(desired)
         }
     }
 
-    private fun readSnapshotLocked(): PermissionSnapshot {
-        val appUid = policyScope.appUid() ?: return NOTHING_SET
-        return permissionSnapshot(
-            accessibilityServices = policyScope.settings.secure(
-                EnsureTargets.ACCESSIBILITY_SERVICES,
-            ),
-            accessibilityEnabled = policyScope.settings.secure(EnsureTargets.ACCESSIBILITY_ENABLED),
-            vpnAppOp = policyScope.appOps.checkOp(
-                AppOps.ACTIVATE_VPN,
-                appUid,
-                Endpoints.APP_PACKAGE,
-            ),
-            alwaysOnVpnApp = policyScope.settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP),
-            alwaysOnVpnLockdown = policyScope.settings.secure(EnsureTargets.ALWAYS_ON_VPN_LOCKDOWN),
-        )
-    }
+    private fun readSnapshotLocked(): PermissionSnapshot = readSnapshot()
 
-    private companion object {
-        const val TAG = "tekit-daemon-ensure"
-        const val POLL_MS = 10_000L
+    companion object {
+        private const val TAG = "tekit-daemon-ensure"
+        private const val POLL_MS = 10_000L
 
-        val NOTHING_SET = PermissionSnapshot(
+        private val NOTHING_SET = PermissionSnapshot(
             accessibility = false,
             vpnAppOp = false,
             alwaysOnVpn = false,
             lockdown = false,
         )
+
+        /**
+         * The main-user engine: it runs the main ensure kinds (with the Assistant) and writes only
+         * while the supplied installation gate reports the main Companion package as installed.
+         */
+        fun forMainScope(policyScope: PolicyScope, installed: () -> Boolean): EnsureEngine =
+            EnsureEngine(
+                ensurers = mainEnsureKinds().map { kind -> ensurer(kind, policyScope) },
+                readSnapshot = { readSnapshot(policyScope) },
+                installed = installed,
+            )
+
+        private fun ensurer(kind: EnsureKind, scope: PolicyScope): Ensurer = when (kind) {
+            EnsureKind.ACCESSIBILITY -> AccessibilityEnsurer(scope.settings)
+            EnsureKind.VPN_APP_OP -> VpnAppOpEnsurer(scope)
+            EnsureKind.ALWAYS_ON_VPN -> AlwaysOnVpnEnsurer(scope.settings)
+            EnsureKind.VPN_ICON -> VpnIconEnsurer(scope.settings)
+            EnsureKind.ASSISTANT -> AssistantEnsurer(scope.settings)
+            EnsureKind.USB_DEBUGGING ->
+                UsbDebuggingEnsurer(scope.helperPolicy, scope.settings)
+            EnsureKind.BLUETOOTH -> BluetoothEnsurer(scope.helperPolicy)
+            EnsureKind.DOCUMENTS_UI -> DocumentsUiEnsurer(scope)
+            EnsureKind.VPN_CONSENT -> VpnConsentEnsurer(scope)
+            EnsureKind.PERSISTENT_APPS -> PersistentAppsEnsurer(scope.settings)
+            EnsureKind.AUTO_ACTIVATION -> AutoActivationEnsurer(scope.settings)
+        }
+
+        private fun readSnapshot(scope: PolicyScope): PermissionSnapshot {
+            val appUid = scope.appUid() ?: return NOTHING_SET
+            return permissionSnapshot(
+                accessibilityServices = scope.settings.secure(
+                    EnsureTargets.ACCESSIBILITY_SERVICES,
+                ),
+                accessibilityEnabled = scope.settings.secure(EnsureTargets.ACCESSIBILITY_ENABLED),
+                vpnAppOp = scope.appOps.checkOp(
+                    AppOps.ACTIVATE_VPN,
+                    appUid,
+                    Endpoints.APP_PACKAGE,
+                ),
+                alwaysOnVpnApp = scope.settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP),
+                alwaysOnVpnLockdown = scope.settings.secure(EnsureTargets.ALWAYS_ON_VPN_LOCKDOWN),
+            )
+        }
     }
 }

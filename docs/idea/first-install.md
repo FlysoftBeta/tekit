@@ -1,117 +1,78 @@
 # First install
 
-**Intent.** An unprovisioned device gets the managed profile, both user installs and a running
-daemon without root, driven from the host. The App has no in-app onboarding, no main-user data
-import and no automatic rollback of a partial install.
+**Intent.** An unprovisioned device gets a managed profile, the managed App and a running managed
+daemon without root, driven from the host. The main Companion is assembled separately by the
+App-side Companion setup after the managed Primary starts. First install has no in-app onboarding,
+no main-user data import, no boot-network check and no automatic rollback of a partial install.
 
 ```mermaid
 flowchart LR
   host["host installer"] -->|"push APK and optional appConfig"| shell["device helper (uid 2000)"]
-  shell -->|"engineering page: self row and whitelist"| row["tekit MDM row and whitelist"]
-  shell -->|"install Companion"| mainapp["main-user Companion"]
-  shell -->|"engineering page: profile helper (uid 1000)"| profile["managed profile created or adopted"]
-  shell -->|"install Primary"| primary["managed-profile App"]
+  shell -->|"ensure the installation's<br/>install whitelist entry"| whitelist["install whitelist entry"]
+  shell -->|"engineering page: profile helper (uid 1000)<br/>from the pushed APK, App package policy"| profile["managed profile created or adopted<br/>marker written"]
+  shell -->|"install the base APK"| primary["managed-profile App"]
+  shell -->|"storage permissions and VPN AppOp"| primary
   shell -->|"start with appConfig"| primary
   shell -->|"engineering page: daemon command"| daemon["daemon for the managed target"]
-  shell -->|"storage, VPN AppOp, accessibility"| companion["Companion configured"]
-  host -->|"verify installs, marker, daemon"| done["first install complete"]
+  host -->|"verify managed profile and managed App"| done["first install complete"]
+  primary -.->|"App-side Companion setup<br/>after the daemon attaches"| companion["main Companion in the main user"]
 ```
 
-> 什么招数/效果（Intent）：one host-driven run provisions the profile, both Apps and the managed
-> daemon; the App and the Companion take over later starts.
+> 构想 → Intent：one host-driven run provisions the managed profile, the managed App and the
+> managed daemon; the main Companion belongs to the App-side Companion setup.
 
-## Preconditions
+## Rough assembly
 
-- A device visible to the host over adb, with the lock screen dismissed and the user unlocked.
-- The vendor engineering mode and the OEM mdmservice present.
-- A main user that can hold a managed profile, and a profile state the helper can create or adopt.
-- The signed App APK, the host installer toolchain, and an optional installer `appConfig`.
-- For the VPN rewriter, the release certificate input configured for the build and package.
+The host pushes the signed App APK with an optional opaque installer configuration. The device
+helper runs as the shell user, reads the APK metadata and ensures the installation's install
+whitelist entry. It uses the shell package context for settings and AppOps attribution.
 
-The exact host configuration, timeouts and commands are in the host runbook
-[boot/README.md](../../boot/README.md) and in
-[implementation/bootstrap-helper.md](../implementation/bootstrap-helper.md).
+The profile helper runs as uid 1000 from the pushed APK with the App's packaged managed-profile
+package policy. It creates or adopts the managed profile, writes the marker, waits for the profile
+to be ready and reports the managed user id. The marker and the profile lifecycle belong to the
+helper. The profile exists before the managed App install.
 
-## Device provisioning
+The managed App is installed from one base APK into that profile with a shell-owned session, then
+granted its storage permissions and VPN AppOp. The managed Primary starts with the optional
+installer configuration; the App validates and applies that configuration only to a fresh product
+record, and the shell helper decodes no part of it.
 
-The device helper runs as the shell user and drives the vendor engineering-mode page for the
-commands that must run as uid 1000. It uses the shell package context for settings and AppOps
-attribution. The phases are:
+The daemon starts for the managed target made by the profile helper, and the host waits for the
+process. The daemon is started directly; this path writes no deliberate-stop suppression and
+records no automatic-activation attempt. The host verifies the managed profile and the managed
+App only. The bootstrap installs no main Companion, writes no main-user MDM row, configures no
+main-user policy setting and runs no boot-network check. The installation's install whitelist entry
+is ensured as an install-primitive step of this path.
 
-1. **Self registration and whitelist.** Write tekit's own main-user MDM row from the pushed APK
-   metadata, then merge `app.tekit` into the main-user install whitelist. Success means the row
-   query finds the package and the whitelist contains it.
-2. **Main Companion install.** Install the same APK into the main user with a shell-owned session
-   and read the main user's system package list for the profile helper.
-3. **Profile setup.** Run the uid 1000 profile helper from the installed main-user APK. It creates or
-   adopts the managed profile, writes the marker and waits for the profile to be ready. Success
-   means the helper reports a child profile user id; a conflict or timeout leaves the marker and
-   profile in place for diagnosis.
-4. **Managed App install.** Install the same APK into the managed profile, read its source directory
-   from that user's package view, grant its storage permissions and its VPN AppOp.
-5. **Managed Primary start.** Start the managed Primary with the installer `appConfig` extra. The
-   App validates and applies that extra only to a fresh product record; the helper does not decode
-   it, and the Companion receives no extra.
-6. **Daemon start.** Submit the direct daemon command for the managed target on the engineering
-   page and wait for the process. The target is the managed profile that the profile helper selected.
-7. **Companion configuration.** Grant the main Companion its storage permissions and VPN AppOp and
-   enable its accessibility service. The Companion is not the daemon start path for the first
-   install.
+The main Companion is not a first-install step. After the managed Primary starts and its daemon
+attaches, the Primary's recorded Companion setup intent drives the App-side Companion setup, which
+creates or registers the main Companion and applies the main-user policy. That path is in
+[Companion setup](../architecture/README.md#companion-setup) and its intent model is in
+[Companion setup intent](../architecture/README.md#companion-setup-intent).
 
-Ordering matters: the profile exists before the managed App install; the managed App and its VPN
-AppOp exist before the managed Primary starts; the managed Primary exists before the daemon starts;
-the main Companion is configured after the daemon is started. The exact install-session, uid and
-engineering-mode constraints are in [03-install](../primitives/03-install.md),
-[06-engineer-mode](../primitives/06-engineer-mode.md),
-[07-hidden-api](../primitives/07-hidden-api.md) and [12-acl](../primitives/12-acl.md).
+## Staged path
 
-## Activation after first install
+| Phase | Move | Success signal | Failure boundary |
+| --- | --- | --- | --- |
+| Provision | Read the pushed APK, ensure the install whitelist entry, run the profile helper from that APK | The managed profile is ready and the marker names it | A conflict changes nothing; a failure leaves the created profile and marker for diagnosis; rerun after fixing the state |
+| Managed install | Install the base APK into the profile and grant storage permissions and the VPN AppOp | The managed App is installed in the profile | The profile stays; a later install or rerun retries |
+| Primary start | Start the managed Primary with the optional installer configuration | The managed Primary runs; a fresh record receives the configuration | An invalid configuration is logged and ignored; the install is not undone |
+| Daemon start | Start the daemon for the managed target and wait for the process | The daemon process exists for that target | A missing daemon fails the run; rerun after checking the marker, the managed user and the daemon log |
+| Verify | The host checks the managed profile and the managed App | The managed provision is complete | A rerun reuses the completed profile, marker, install and daemon |
 
-The first install starts the daemon directly. It does not write the deliberate-stop suppression and
-does not record an automatic-activation attempt. When the daemon is absent later, the Companion's
-automatic path can start it for the marker's managed user, subject to the conditions in
-[activation](../architecture/activation.md): the accessibility service, an unlocked screen, the
-auto-activation mirror, no daemon, no attempt in the period and no boot suppression. The Primary's
-manual activation page is available as the operator path. Both paths are limited to a managed
-target; neither falls back to the main user.
+## Failure boundaries
 
-The automatic activation intent comes from the managed Primary's app configuration through the
-daemon's main-user mirror. The installer `appConfig` configures the managed Primary, not the
-Companion; the Companion reads only the main-user mirror. The initial daemon start does not need
-that mirror.
+- There is no automatic uninstall, profile deletion, profile repair or partial-install rollback.
+  A rerun is the retry path and reuses the completed steps.
+- A profile conflict leaves the state for diagnosis; an unmarked profile is not adopted
+  automatically.
+- A main Companion setup failure belongs to the Companion setup path and leaves the App setup
+  intent `PENDING`; the main ensure loop converges and an explicit retry is available.
+- No step checks a profile owner, and the host verifies no main-user placement.
 
-## Success and verification
-
-A first install is complete when the main Companion is installed, the profile marker names the
-ready managed profile, the managed App is installed in that profile, the daemon for that profile is
-running and attached, and the main Companion's storage, VPN AppOp and accessibility are configured.
-The host checks the main install, the marker, the managed App and the daemon process.
-
-## Failure boundaries and fallback
-
-- A row or whitelist failure stops before any install; rerun.
-- A main install failure can leave the row present and the package absent; rerun reuses the row and
-  the whitelist.
-- A profile conflict reports the state and leaves the marker and profile in place; the main
-  Companion may already be installed. Resolve the profile or marker state and rerun. There is no
-  automatic adoption of an unmarked profile and no automatic repair.
-- A managed install or managed Primary start failure leaves the earlier phase's results in place;
-  rerun after fixing the cause. The existing marker and profile are reused.
-- A daemon that does not appear fails the bootstrap; rerun after checking the marker, the managed
-  user and the daemon log. The first install does not record an automatic activation attempt for
-  this path.
-- An invalid `appConfig` is logged and ignored by the managed Primary; the install is not undone. A
-  missing, unreadable or oversized file fails earlier, before the row is written.
-- Staged APK and appConfig files are removed after the run, including on failure. The script and
-  log files stay under the device's shared path for diagnosis.
-
-There is no automatic uninstall, automatic profile deletion or partial-install rollback. A rerun is
-the retry path, and it requires an unlocked device and a valid profile state. Successful first
-install is followed by normal operation and, later, by the installation update in
-[update](update.md).
-
-The ownership and lifecycle boundaries are in [processes](../architecture/processes.md),
-[ownership](../architecture/ownership.md) and
-[profile lifecycle](../architecture/profile-lifecycle.md). The device path is in
-[bootstrap-helper](../implementation/bootstrap-helper.md); activation is in
-[app](../implementation/app.md) and [daemon](../implementation/daemon.md).
+The installation and role model is in
+[installation and roles](../architecture/README.md#installation-and-roles); the bootstrap
+boundary is in [Bootstrap](../architecture/README.md#bootstrap). The device path is in
+[bootstrap-helper](../implementation/bootstrap-helper.md) and the package-install contract is in
+[installation](../implementation/installation.md). The profile intent is in [profile](profile.md);
+the later installation update is in [update](update.md).

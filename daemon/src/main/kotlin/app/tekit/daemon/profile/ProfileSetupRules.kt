@@ -98,64 +98,40 @@ internal object ProfileSetupRules {
     }
 }
 
+/** One installed package and its `ApplicationInfo.flags` read from the main user by the helper. */
+internal data class ProfilePackageFact(val name: String, val flags: Int)
+
 /**
- * Reads the system package list of the bootstrap helper. The file contains one package name per
- * line; blank lines and surrounding whitespace are ignored, and every listed package is treated as
- * a system package. [SystemPackageFilter] then removes the retained 14 packages and sorts the
- * result into the `disallowedPackages` argument of profile creation.
+ * Applies the App's packaged package policy to the main user's installed package facts.
+ * [SystemPackageFilter] keeps the system packages (including updated system apps), removes the
+ * retained 14 packages and sorts the result into the `disallowedPackages` argument of profile
+ * creation.
  */
 internal object ProfileSetupPackages {
-    fun systemPackages(text: String): List<SystemPackage> = text.lineSequence()
-        .map(String::trim)
-        .filter(String::isNotEmpty)
-        .map { SystemPackage(it, isSystem = true) }
-        .toList()
+    fun systemPackages(facts: List<ProfilePackageFact>): List<SystemPackage> = facts.map { fact ->
+        SystemPackage(
+            name = fact.name,
+            isSystem = SystemPackageFilter.isSystemPackage(fact.flags),
+        )
+    }
 
-    fun disallowedPackages(text: String): List<String> =
-        SystemPackageFilter.disallowedPackages(systemPackages(text))
+    fun disallowedPackages(facts: List<ProfilePackageFact>): List<String> =
+        SystemPackageFilter.disallowedPackages(systemPackages(facts))
 }
 
 /**
- * The helper arguments. The adb bootstrap invokes
- * `ProfileSetupMain --packages <file> --result <path>`; either flag order is accepted, each flag
- * once, and both values must be non-blank.
+ * The helper arguments. The adb bootstrap invokes `ProfileSetupMain --result <path>`; the flag
+ * appears once and its value must be non-blank.
  */
 internal data class ProfileSetupArgs(
-    val packagesPath: String,
     val resultPath: String,
 ) {
     companion object {
         fun parse(args: Array<String>): ProfileSetupArgs? {
-            if (args.size != 4) {
+            if (args.size != 2 || args[0] != RESULT_FLAG || args[1].isBlank()) {
                 return null
             }
-            var packagesPath: String? = null
-            var resultPath: String? = null
-            var index = 0
-            while (index < args.size) {
-                val flag = args[index]
-                val value = args[index + 1]
-                if (value.isBlank()) {
-                    return null
-                }
-                when (flag) {
-                    "--packages" -> {
-                        if (packagesPath != null) return null
-                        packagesPath = value
-                    }
-                    "--result" -> {
-                        if (resultPath != null) return null
-                        resultPath = value
-                    }
-                    else -> return null
-                }
-                index += 2
-            }
-            return if (packagesPath != null && resultPath != null) {
-                ProfileSetupArgs(packagesPath, resultPath)
-            } else {
-                null
-            }
+            return ProfileSetupArgs(args[1])
         }
 
         /** Best-effort result path for a malformed invocation, so a failure can still be reported. */

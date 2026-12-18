@@ -8,16 +8,25 @@ import org.junit.Test
 
 class CompanionMethodsTest {
     @Test
-    fun allowsTheTwoLifecycleQueries() {
+    fun allowsTheLifecycleQueriesAndTheDockOpen() {
         assertTrue(CompanionMethods.allows(Methods.SystemHello.name))
         assertTrue(CompanionMethods.allows(Methods.SystemStatus.name))
+        assertTrue(CompanionMethods.allows(Methods.DockOpen.name))
     }
 
     @Test
-    fun allowlistIsExactlyTheTwoLifecycleQueries() {
+    fun allowlistIsExactlyTheTwoLifecycleQueriesAndTheDockOpen() {
         for ((method, allowed) in expected) {
             assertEquals(method, allowed, CompanionMethods.allows(method))
         }
+    }
+
+    @Test
+    fun onlyDockOpenIsCompanionOnly() {
+        for (method in expected.keys) {
+            assertEquals(method, method == Methods.DockOpen.name, CompanionMethods.isCompanionOnly(method))
+        }
+        assertFalse(CompanionMethods.isCompanionOnly("unknown.method"))
     }
 
     @Test
@@ -30,6 +39,7 @@ class CompanionMethodsTest {
         val expected = mapOf(
             Methods.SystemHello.name to true,
             Methods.SystemStatus.name to true,
+            Methods.DockOpen.name to true,
             Methods.SystemPermissions.name to false,
             Methods.SystemRepair.name to false,
             Methods.SystemPolicy.name to false,
@@ -51,6 +61,7 @@ class CompanionMethodsTest {
             Methods.SystemdAppListPlan.name to false,
             Methods.SystemdAppListApply.name to false,
             Methods.UpdateInstall.name to false,
+            Methods.CompanionSetup.name to false,
             Methods.CompanionRemove.name to false,
             Methods.ManagedProfileDelete.name to false,
             Methods.TasksRecent.name to false,

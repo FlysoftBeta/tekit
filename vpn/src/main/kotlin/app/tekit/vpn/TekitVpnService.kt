@@ -41,10 +41,12 @@ import kotlinx.coroutines.withContext
 /**
  * The device-side VPN. In the core role it establishes the main TUN and runs the mihomo kernel and
  * the rewriter that terminates the OEM TLS connections. In the forwarder role it only establishes
- * the main user TUN, keeps it open and offers its descriptor and per-TUN token through
- * [CompanionTunChannelRegistry]. Start, stop, reload and kernel changes run on
- * [VpnController.worker]; the blocking companion TUN calls and the forwarder offer wait run off
- * it. The App only sends start/stop/reload intents and observes [VpnController].
+ * the main user TUN while [ForwarderBackhaulRegistry] reports the daemon connection, keeps it open
+ * and offers its descriptor and per-TUN token through [CompanionTunChannelRegistry]; a missing
+ * daemon stops the service rather than leaving a full-route TUN without a handler. Start, stop,
+ * reload and kernel changes run on [VpnController.worker]; the blocking companion TUN calls and
+ * the forwarder offer wait run off it. The App only sends start/stop/reload intents and observes
+ * [VpnController].
  */
 class TekitVpnService : VpnService() {
     private val scope = CoroutineScope(SupervisorJob() + VpnController.worker)
@@ -117,6 +119,11 @@ class TekitVpnService : VpnService() {
             if (VpnController.state.value is VpnState.Running) return
             VpnController.starting()
             if (VpnProcessMode.forwarder) {
+                if (!ForwarderBackhaulRegistry.backhaul.isAvailable()) {
+                    Log.i(TAG, "not starting the forwarder without the daemon")
+                    declineForwarderStart()
+                    return
+                }
                 bringUpForwarder()
                 return
             }
@@ -202,11 +209,24 @@ class TekitVpnService : VpnService() {
      */
     private fun bringUpForwarder() {
         val tun = establishTun()
+        if (!ForwarderBackhaulRegistry.backhaul.isAvailable()) {
+            Log.i(TAG, "not keeping the forwarder TUN without the daemon")
+            closeCompanionDescriptor(tun)
+            declineForwarderStart()
+            return
+        }
         val token = UUID.randomUUID().toString()
         forwarderTun = tun
         forwarderToken = token
         VpnController.running(VpnState.Running(FORWARDER_CONTROLLER, "", 0))
         startForwarderOfferLoop(tun)
+    }
+
+    /** Ends a forwarder start that must not keep a TUN without the daemon that carries it. */
+    private fun declineForwarderStart() {
+        VpnController.ended(null)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(latestStartId)
     }
 
     /**
@@ -382,7 +402,8 @@ class TekitVpnService : VpnService() {
     /**
      * Offers the forwarder TUN with [forwarderToken] at a fixed interval after each success, so a
      * daemon that restarts receives the descriptor and its token again. A missing channel and a
-     * failed offer back off.
+     * failed offer back off. A missing daemon backhaul stops the service, so the TUN is withdrawn
+     * instead of staying up without a handler.
      */
     private fun startForwarderOfferLoop(tun: ParcelFileDescriptor) {
         val token = forwarderToken ?: return
@@ -390,6 +411,11 @@ class TekitVpnService : VpnService() {
         offerJob = scope.launch(Dispatchers.IO) {
             var backoff = OFFER_INTERVAL_MS
             while (isActive) {
+                if (!ForwarderBackhaulRegistry.backhaul.isAvailable()) {
+                    Log.i(TAG, "stopping the forwarder without the daemon")
+                    stopSelf()
+                    return@launch
+                }
                 val channel = CompanionTunChannelRegistry.channel
                 if (channel == null) {
                     delay(backoff)
@@ -404,6 +430,11 @@ class TekitVpnService : VpnService() {
                     throw error
                 } catch (error: Exception) {
                     Log.w(TAG, "Could not offer the forwarder TUN to the daemon", error)
+                    if (!ForwarderBackhaulRegistry.backhaul.isAvailable()) {
+                        Log.i(TAG, "stopping the forwarder without the daemon")
+                        stopSelf()
+                        return@launch
+                    }
                     delay(backoff)
                     backoff = nextBackoff(backoff, MAX_BACKOFF_MS)
                 }
@@ -550,7 +581,7 @@ class TekitVpnService : VpnService() {
                 }
             }
             val channel = CompanionTunChannelRegistry.channel
-            if (channel != null) {
+            if (tun != null && channel != null) {
                 try {
                     channel.withdraw()
                 } catch (error: CancellationException) {

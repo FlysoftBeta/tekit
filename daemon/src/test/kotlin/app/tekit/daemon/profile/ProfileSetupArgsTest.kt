@@ -6,60 +6,23 @@ import org.junit.Test
 
 class ProfileSetupArgsTest {
     @Test
-    fun `parses the fixed packages then result arguments`() {
+    fun `parses the result argument`() {
         assertEquals(
-            ProfileSetupArgs("/data/local/tmp/packages", "/data/local/tmp/result"),
-            ProfileSetupArgs.parse(
-                arrayOf(
-                    "--packages",
-                    "/data/local/tmp/packages",
-                    "--result",
-                    "/data/local/tmp/result",
-                ),
-            ),
+            ProfileSetupArgs("/data/local/tmp/result"),
+            ProfileSetupArgs.parse(arrayOf("--result", "/data/local/tmp/result")),
         )
     }
 
     @Test
-    fun `parses the flags in either order`() {
-        assertEquals(
-            ProfileSetupArgs("/tmp/packages", "/tmp/result"),
-            ProfileSetupArgs.parse(
-                arrayOf("--result", "/tmp/result", "--packages", "/tmp/packages"),
-            ),
-        )
-    }
-
-    @Test
-    fun `rejects missing, unknown, duplicate and blank arguments`() {
+    fun `rejects the packages flag, missing, duplicate, unknown and blank arguments`() {
         assertNull(ProfileSetupArgs.parse(emptyArray()))
-        assertNull(ProfileSetupArgs.parse(arrayOf("--packages", "/tmp/p")))
-        assertNull(ProfileSetupArgs.parse(arrayOf("--packages", "/tmp/p", "--result")))
-        assertNull(
-            ProfileSetupArgs.parse(
-                arrayOf("--packages", "/tmp/p", "--result", "/tmp/r", "--extra"),
-            ),
-        )
-        assertNull(
-            ProfileSetupArgs.parse(
-                arrayOf("--other", "/tmp/p", "--result", "/tmp/r"),
-            ),
-        )
-        assertNull(
-            ProfileSetupArgs.parse(
-                arrayOf("--packages", "/tmp/p", "--packages", "/tmp/q"),
-            ),
-        )
-        assertNull(
-            ProfileSetupArgs.parse(
-                arrayOf("--packages", " ", "--result", "/tmp/r"),
-            ),
-        )
-        assertNull(
-            ProfileSetupArgs.parse(
-                arrayOf("--packages", "/tmp/p", "--result", "/tmp/r", "/tmp/extra"),
-            ),
-        )
+        assertNull(ProfileSetupArgs.parse(arrayOf("--result")))
+        assertNull(ProfileSetupArgs.parse(arrayOf("--result", "/tmp/r", "--packages", "/tmp/p")))
+        assertNull(ProfileSetupArgs.parse(arrayOf("--packages", "/tmp/p", "--result", "/tmp/r")))
+        assertNull(ProfileSetupArgs.parse(arrayOf("--other", "/tmp/r")))
+        assertNull(ProfileSetupArgs.parse(arrayOf("--result", " ")))
+        assertNull(ProfileSetupArgs.parse(arrayOf("--result", "/tmp/r", "/tmp/extra")))
+        assertNull(ProfileSetupArgs.parse(arrayOf("--result", "/tmp/r", "--result", "/tmp/q")))
     }
 
     @Test

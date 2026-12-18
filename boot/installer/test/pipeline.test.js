@@ -67,7 +67,6 @@ function createFakeAdb(options = {}) {
         props: { ...PROPS, ...(options.props ?? {}) },
         daemon: options.daemon ?? 'running',
         bootstrap: options.bootstrap ?? 'ok',
-        install: options.install ?? 'ok',
         profileUser: options.profileUser ?? '10',
         managedInstall: options.managedInstall ?? 'ok',
         deviceOutput: options.deviceOutput ??
@@ -76,6 +75,8 @@ function createFakeAdb(options = {}) {
         /** Lock screen state per read; the last one repeats. */
         keyguard: [...(options.keyguard ?? [false])],
     };
+    // No `pm path app.tekit` branch: the installer verifies the managed package only, so a
+    // main-user path lookup would fall through and be caught by the explicit command assertions.
     const calls = { devices: [], shell: [], push: [], exec: [], serials: [] };
 
     const adb = {
@@ -117,13 +118,6 @@ function createFakeAdb(options = {}) {
                     stdout: state.daemon === 'running'
                         ? '  *APP* UID 2000 4242:tekit-daemon/u0a200\n'
                         : '  (no matching process)\n',
-                });
-            }
-            if (command === 'pm path app.tekit') {
-                return ok({
-                    stdout: state.install === 'ok'
-                        ? 'package:/data/app/app.tekit/base.apk\n'
-                        : '',
                 });
             }
             if (command === 'dumpsys package app.tekit') {
@@ -293,7 +287,7 @@ test('writes the appConfig source text without normalizing it', async (t) => {
     assert.equal(adb.calls.push[1].content, '{ "z": 1, "list": [1, 2] }');
 });
 
-test('reads the profile marker after the main-user checks and verifies the managed install', async (t) => {
+test('verifies only the managed profile and App, with no main-user package check', async (t) => {
     const { apk } = fixture(t);
     const adb = createFakeAdb({ profileUser: '10' });
     const run = await runInstaller({
@@ -304,18 +298,20 @@ test('reads the profile marker after the main-user checks and verifies the manag
 
     assert.equal(run.profileUserId, 10);
     const commands = adb.calls.shell.map((call) => call.args.join(' '));
-    const mainPath = commands.indexOf('pm path app.tekit');
-    const dump = commands.indexOf('dumpsys package app.tekit');
     const marker = commands.indexOf('settings get global tekit_managed_profile_user');
     const managed = commands.indexOf('pm list packages --user 10 app.tekit');
-    assert.ok(mainPath >= 0);
-    assert.ok(dump > mainPath);
-    assert.ok(marker > dump, 'the marker is read after the main-user checks');
+    const dump = commands.indexOf('dumpsys package app.tekit');
+    assert.equal(commands.includes('pm path app.tekit'), false,
+        'no main-user package path is checked');
+    assert.equal(commands.some((command) => command.startsWith('pm path')), false);
+    assert.ok(marker >= 0);
     assert.ok(managed > marker, 'the managed package is checked after the marker');
+    assert.ok(dump > managed, 'the version metadata is read after the managed package check');
 
     const installPhase = run.phases.find((phase) => phase.name === 'install');
     assert.equal(installPhase.status, 'passed');
     assert.match(installPhase.detail, /managed profile user 10/);
+    assert.doesNotMatch(installPhase.detail, /main/);
 });
 
 test('fails install when the bootstrap marker is missing or invalid', async (t) => {
@@ -366,13 +362,16 @@ test('fails install when app.tekit is not installed for the managed profile user
 
         assert.equal(error.run.failedPhase, 'install', managedInstall);
         assert.equal(error.run.profileUserId, 10);
-        assert.equal(error.run.versionCode, 55, 'the main-user version is still recorded');
+        assert.equal(error.run.versionCode, null, 'no package version is read before the managed check');
         assert.match(error.message, /app\.tekit is not installed for managed profile user 10/);
 
         const call = adb.calls.shell.find(
             (entry) => entry.args.join(' ') === 'pm list packages --user 10 app.tekit',
         );
         assert.ok(call, 'the managed-user package list command is used');
+        const commands = adb.calls.shell.map((entry) => entry.args.join(' '));
+        assert.equal(commands.some((command) => command.startsWith('pm path')), false,
+            'the main-user package path is never checked');
         const report = formatFailureReport(error.run);
         assert.match(report, /^installer: failed at install\n/);
         assert.match(report, /not installed for managed profile user 10/);

@@ -30,6 +30,51 @@ internal data class InstallMetadata(
 /** What one descriptor must deliver: bytes with the lowercase hex [md5], exactly [size] unless 0. */
 internal data class ExpectedFile(val size: Long, val md5: String)
 
+private val EXPECTED_MD5 = Regex("[0-9a-f]{32}")
+
+/**
+ * The request checks shared by the framework install primitive and the [Installer] session: a
+ * non-blank package, a non-negative version, a positive timeout, one file description per
+ * descriptor and valid expected file facts. No MDM catalogue row and no package restriction is
+ * checked here.
+ */
+internal fun requireInstallRequest(
+    metadata: InstallMetadata,
+    expected: List<ExpectedFile>,
+    fileCount: Int,
+    timeoutMs: Long,
+) {
+    if (metadata.packageName.isBlank()) {
+        throw RpcException(ErrorCode.BAD_REQUEST, "package name is blank")
+    }
+    if (metadata.versionCode < 0) {
+        throw RpcException(ErrorCode.BAD_REQUEST, "version code ${metadata.versionCode} is negative")
+    }
+    if (timeoutMs <= 0) {
+        throw RpcException(ErrorCode.BAD_REQUEST, "install timeout $timeoutMs is not positive")
+    }
+    if (fileCount <= 0) {
+        throw RpcException(ErrorCode.BAD_REQUEST, "no APK descriptors to install")
+    }
+    if (expected.size != fileCount) {
+        throw RpcException(
+            ErrorCode.BAD_REQUEST,
+            "$fileCount APK descriptors but ${expected.size} file descriptions",
+        )
+    }
+    expected.forEach { file ->
+        if (file.size < 0) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "APK size ${file.size} is negative")
+        }
+        if (!EXPECTED_MD5.matches(file.md5)) {
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "md5 ${file.md5} is not 32 lowercase hex characters",
+            )
+        }
+    }
+}
+
 /**
  * Installs an APK set from file descriptors through one [PackageInstaller] session.
  *
@@ -56,25 +101,7 @@ internal class Installer(
         metadata: InstallMetadata,
         timeoutMs: Long,
     ) {
-        if (metadata.packageName.isBlank()) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "package name is blank")
-        }
-        if (metadata.versionCode < 0) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "version code ${metadata.versionCode} is negative")
-        }
-        if (timeoutMs <= 0) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "install timeout $timeoutMs is not positive")
-        }
-        if (fds.isEmpty()) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "no APK descriptors to install")
-        }
-        if (expected.size != fds.size) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "${fds.size} APK descriptors but ${expected.size} file descriptions",
-            )
-        }
-        expected.forEach(::requireValid)
+        requireInstallRequest(metadata, expected, fds.size, timeoutMs)
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(metadata.packageName)
         params.setSize(expected.sumOf { it.size })
@@ -153,15 +180,6 @@ internal class Installer(
                 }
                 session.fsync(output)
             }
-        }
-    }
-
-    private fun requireValid(file: ExpectedFile) {
-        if (file.size < 0) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "APK size ${file.size} is negative")
-        }
-        if (!MD5.matches(file.md5)) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "md5 ${file.md5} is not 32 lowercase hex characters")
         }
     }
 
@@ -315,7 +333,6 @@ internal class Installer(
         const val BASE_APK = "base.apk"
         const val COPY_BUFFER_BYTES = 64 * 1024
         const val UNKNOWN_LENGTH = -1L
-        val MD5 = Regex("[0-9a-f]{32}")
         const val OFFER_TIMEOUT_SECONDS = 5L
         const val CONFIRM_TIMEOUT_MS = 15_000L
         const val CONFIRM_POLL_MS = 500L

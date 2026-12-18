@@ -750,6 +750,38 @@ internal class TekitUiState(
         }
     }
 
+    /**
+     * Records the setup intent PENDING and requests `companion.setup` again. The Maintenance page
+     * offers this for every recorded intent: PENDING retries, REMOVED restores, and DONE repairs a
+     * main placement that was removed outside the product without automatically creating it.
+     */
+    fun retryCompanionSetup() {
+        if (busy) return
+        if (!runtime.daemonConnected) {
+            showMessage(context.getString(R.string.msg_daemon_not_connected))
+            return
+        }
+        busy = true
+        scope.launch {
+            try {
+                val started = withContext(Dispatchers.IO) { runtime.retryCompanionSetup() }
+                showMessage(
+                    if (started) {
+                        "已发起主侧 Companion 设置"
+                    } else {
+                        runtime.lastError ?: "无法发起主侧 Companion 设置"
+                    },
+                )
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                showMessage("重试主侧 Companion 设置失败：${failure.describe()}")
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     /** Deletes the current managed profile, which also removes this App. */
     fun deleteManagedProfile() {
         if (busy) return

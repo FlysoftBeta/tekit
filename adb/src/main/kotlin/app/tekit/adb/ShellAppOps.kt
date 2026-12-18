@@ -2,8 +2,10 @@ package app.tekit.adb
 
 import android.app.AppOpsManager
 import android.content.Context
-import android.content.pm.PackageManager
-import app.tekit.protocol.Endpoints
+import android.content.pm.IPackageManager
+import android.os.Build
+import android.os.RemoteException
+import android.os.ServiceManager
 import app.tekit.protocol.describe
 import java.lang.reflect.InvocationTargetException
 
@@ -17,36 +19,68 @@ import java.lang.reflect.InvocationTargetException
  * authorized by the shell uid's grants; a refusal is reported as a failure and never falls back
  * to the `appops` CLI.
  *
- * The write sets the AppOp for the package's UID in the requested user. The App's own
- * `VpnService.prepare` consent is separate from the AppOp: this object grants the AppOp and the
- * App obtains its consent.
+ * The write sets the AppOp for the package's UID in the requested user. The package UID is read
+ * from the package service for that user, so the package does not need an installation in the
+ * main user. The App's own `VpnService.prepare` consent is separate from the AppOp: this object
+ * grants the AppOp and the App obtains its consent.
  */
 internal object ShellAppOps {
     /**
-     * Sets `android:activate_vpn` to `MODE_ALLOWED` for [packageName] in [userId], which
-     * defaults to the main user.
-     *
-     * The package manager lookup reports the main user's UID; [appUidForUser] maps its app id
-     * into [userId]. The App's `VpnService.prepare` consent is not part of this write.
+     * Sets `android:activate_vpn` to `MODE_ALLOWED` for [packageName] in [userId]. The caller
+     * passes the target user explicitly; the bootstrap passes the managed profile. The App's
+     * `VpnService.prepare` consent is not part of this write.
      */
     fun allowVpn(
         shellContext: Context,
         packageName: String,
-        userId: Int = Endpoints.USER_ID,
+        userId: Int,
     ) {
         requireValidUserId(userId)
         val manager = shellContext.getSystemService(AppOpsManager::class.java)
             ?: throw BootstrapFailure("the app ops manager is unavailable")
-        val uid = try {
-            val mainUid = shellContext.packageManager.getApplicationInfo(packageName, 0).uid
-            appUidForUser(mainUid, userId)
-        } catch (failure: PackageManager.NameNotFoundException) {
+        val uid = packageUid(packageName, userId)
+        setMode(manager, OP_ACTIVATE_VPN, uid, packageName, AppOpsManager.MODE_ALLOWED)
+    }
+
+    private fun packageUid(packageName: String, userId: Int): Int {
+        val packageManager = try {
+            IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
+        } catch (failure: RuntimeException) {
             throw BootstrapFailure(
-                "$packageName is not installed, so its app op cannot be set: ${failure.describe()}",
+                "could not get the package service: ${failure.describe()}",
+                failure,
+            )
+        } ?: throw BootstrapFailure("the package service is unavailable")
+        val uid = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageUid(packageName, 0L, userId)
+            } else {
+                packageManager.getPackageUid(packageName, 0, userId)
+            }
+        } catch (failure: RemoteException) {
+            throw BootstrapFailure(
+                "the package service failed while looking up $packageName in user $userId: " +
+                    failure.describe(),
+                failure,
+            )
+        } catch (failure: SecurityException) {
+            throw BootstrapFailure(
+                "the shell uid is not allowed to look up $packageName in user $userId: " +
+                    failure.describe(),
+                failure,
+            )
+        } catch (failure: RuntimeException) {
+            throw BootstrapFailure(
+                "could not look up $packageName in user $userId: ${failure.describe()}",
                 failure,
             )
         }
-        setMode(manager, OP_ACTIVATE_VPN, uid, packageName, AppOpsManager.MODE_ALLOWED)
+        if (uid <= 0) {
+            throw BootstrapFailure(
+                "$packageName is not installed for user $userId, so its app op cannot be set",
+            )
+        }
+        return uid
     }
 
     private fun setMode(
@@ -118,20 +152,3 @@ internal object ShellAppOps {
         Int::class.javaPrimitiveType!!,
     )
 }
-
-/**
- * Maps [mainUid], the package's UID in the bootstrap's main user, to its UID in [userId].
- *
- * Android app UIDs are `userId * 100000 + appId`; the main user contributes no prefix, so the
- * app id is the remainder of the per-user range.
- */
-internal fun appUidForUser(mainUid: Int, userId: Int): Int {
-    requireValidUserId(userId)
-    val uid = userId.toLong() * PER_USER_RANGE + (mainUid % PER_USER_RANGE).toLong()
-    require(uid <= Int.MAX_VALUE.toLong()) {
-        "user $userId produces an app UID outside the Android uid range"
-    }
-    return uid.toInt()
-}
-
-private const val PER_USER_RANGE = 100_000

@@ -1,17 +1,22 @@
 package app.tekit.daemon.mdm
 
-import android.content.Context
 import app.tekit.daemon.AppSession
-import app.tekit.daemon.system.SettingsStore
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.MdmRow
 
 /**
- * tekit's own `APP_INFO` row. The row is derived from the APK metadata the attached App supplies
- * over the bridge and is asserted before the OEM catalogue can decide the package is unlisted.
+ * tekit's own `APP_INFO` row. The row is derived from the build metadata of the current installation
+ * and is asserted before the OEM catalogue can decide the package is unlisted. The metadata comes
+ * from the Managed Primary session or from an installation's build facts; the row needs no
+ * Companion session. The target package stays the main-user `app.tekit`.
+ *
+ * Only the row write lives here. The install whitelist and the mdmservice catalogue refresh are
+ * separate primitives: the whitelist belongs to the framework install primitive and the refresh is
+ * sent explicitly by the MDM composition that changes MDM-visible state.
  *
  * The row borrows the display identity (`NAME` and `TYPE`) of another catalogue entry, so the OEM
- * list shows tekit under an existing app's identity. `icon` is tekit's own and stays NULL.
+ * list shows tekit under an existing app's identity. `icon` is tekit's own and stays NULL; this
+ * product display-identity policy belongs here rather than in the catalogue primitive.
  */
 internal object SelfRegistration {
     private const val FALLBACK_NAME = "tekit"
@@ -47,31 +52,51 @@ internal object SelfRegistration {
     fun row(session: AppSession, borrowed: Pair<String, Int>?): MdmRow = row(metadata(session), borrowed)
 
     /**
-     * Builds the self row from the attached App and upserts it. The identity is borrowed after the
-     * catalogue has been read, so a row is never borrowed from tekit's own previous entry.
+     * The display identity (`NAME` and `TYPE`) the self row borrows from another named catalogue
+     * row, so the catalogue lists tekit under another app's name. Blank package names, tekit's own
+     * row and unnamed rows are never sources. Returns null when [rows] has no other named row, in
+     * which case the caller keeps the base identity.
      */
-    fun assert(session: AppSession, catalog: MdmCatalog): MdmRow {
-        val row = row(metadata(session), catalog.borrowDisplayIdentity(Endpoints.APP_PACKAGE))
-        catalog.upsert(row)
+    fun borrowDisplayIdentity(rows: List<MdmRow>): Pair<String, Int>? = rows
+        .filter { candidate ->
+            candidate.packageName.isNotBlank() &&
+                candidate.packageName != Endpoints.APP_PACKAGE &&
+                candidate.name.isNotBlank()
+        }
+        .randomOrNull()
+        ?.let { candidate -> candidate.name to candidate.type }
+
+    /** The display identity borrowed from the current rows of [catalog]. */
+    fun borrowDisplayIdentity(catalog: MdmCatalog): Pair<String, Int>? =
+        borrowDisplayIdentity(catalog.queryAll())
+
+    /**
+     * Builds the self row from [metadata], derives the borrowed display identity through [borrow]
+     * and upserts it through [upsert]. The row write itself does not depend on a Companion session.
+     */
+    fun write(
+        metadata: SelfMetadata,
+        borrow: () -> Pair<String, Int>?,
+        upsert: (MdmRow) -> Unit,
+    ): MdmRow {
+        val row = row(metadata, borrow())
+        upsert(row)
         return row
     }
 
     /**
-     * Asserts the self row, keeps `app.tekit` in the install whitelist and asks mdmservice to
-     * refresh its catalogue. Used by the main Companion attach; a failure leaves the row and
-     * whitelist as they were, and the next attach repeats the whole sequence.
+     * Builds the self row from [metadata] and upserts it. The identity is borrowed after the
+     * catalogue has been read, so a row is never borrowed from tekit's own previous entry.
      */
-    fun ensure(
-        session: AppSession,
-        catalog: MdmCatalog,
-        settings: SettingsStore,
-        context: Context,
-    ): MdmRow {
-        val row = assert(session, catalog)
-        settings.addInstallWhitelist(Endpoints.APP_PACKAGE)
-        catalog.sendRefreshBroadcast(context)
-        return row
-    }
+    fun assert(metadata: SelfMetadata, catalog: MdmCatalog): MdmRow = write(
+        metadata = metadata,
+        borrow = { borrowDisplayIdentity(catalog) },
+        upsert = { row -> catalog.upsert(row) },
+    )
+
+    /** Builds the self row from an attached App session and upserts it. */
+    fun assert(session: AppSession, catalog: MdmCatalog): MdmRow =
+        assert(metadata(session), catalog)
 
     private fun metadata(session: AppSession): SelfMetadata = SelfMetadata(
         versionCode = session.versionCode,

@@ -40,7 +40,9 @@ private typealias MainCompanionRemoveScope = MainScope
  * it cannot write the restored settings back, restores the main-user settings and tekit's
  * helper-policy rows including the main-user auto-activation mirror, and removes app.tekit's own
  * MDM row and install-whitelist entry. The main-user App is removed after the reply, so the frame
- * leaves the daemon first; the call is idempotent when the App is already absent.
+ * leaves the daemon first; the call is idempotent when the App is already absent. Once the main
+ * App is absent, a later `system.policy` only records its policy and the main ensure does not
+ * restart until the main Companion is installed again.
  *
  * A failed run before the reply does not remove the main App: it re-asserts tekit's main-user
  * registration when the main App session is attached, restarts the main-user ensure engine, and

@@ -42,17 +42,19 @@ class SessionAccessTest {
     }
 
     @Test
-    fun primaryMayCallEveryMethod() {
+    fun primaryMayCallEveryMethodExceptCompanionOnly() {
         assertTrue(SessionAccess.allows(CallerRole.PRIMARY, Methods.SystemHello.name))
         assertTrue(SessionAccess.allows(CallerRole.PRIMARY, Methods.SystemStop.name))
         assertTrue(SessionAccess.allows(CallerRole.PRIMARY, Methods.MdmInstall.name))
         assertTrue(SessionAccess.allows(CallerRole.PRIMARY, "unknown.method"))
+        assertFalse(SessionAccess.allows(CallerRole.PRIMARY, Methods.DockOpen.name))
     }
 
     @Test
     fun companionMayCallOnlyTheCompanionMethods() {
         assertTrue(SessionAccess.allows(CallerRole.COMPANION, Methods.SystemHello.name))
         assertTrue(SessionAccess.allows(CallerRole.COMPANION, Methods.SystemStatus.name))
+        assertTrue(SessionAccess.allows(CallerRole.COMPANION, Methods.DockOpen.name))
         assertFalse(SessionAccess.allows(CallerRole.COMPANION, Methods.SystemStop.name))
         assertFalse(SessionAccess.allows(CallerRole.COMPANION, Methods.SystemPolicy.name))
         assertFalse(SessionAccess.allows(CallerRole.COMPANION, Methods.MdmInstall.name))

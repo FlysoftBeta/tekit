@@ -6,13 +6,33 @@ import app.tekit.protocol.UpdatePhase
 import kotlinx.serialization.Serializable
 
 /**
+ * The main-user Companion setup intent owned by the App.
+ *
+ * [PENDING] means a setup is owed; [DONE] means the setup completed and an external removal is not
+ * re-created automatically, though an explicit setup retry can repair it; [REMOVED] means the user
+ * removed the main Companion and only the explicit setup retry or a fresh install sets it up again.
+ */
+@Serializable
+enum class CompanionSetupIntent {
+    PENDING,
+    DONE,
+    REMOVED,
+}
+
+/**
  * The Primary's product state. It is the only persisted product state; the daemon keeps a derived
  * copy and never reads this file. The Companion holds the same type as an in-memory default.
  */
 @Serializable
 data class AppState(
-    val version: Int = 2,
+    val version: Int = 3,
     val config: AppConfig = AppConfig(),
+    /**
+     * The main Companion setup intent. The constructor default is the safe
+     * [CompanionSetupIntent.DONE]; a fresh install seeds [CompanionSetupIntent.PENDING] before its
+     * record is used.
+     */
+    val companionSetupIntent: CompanionSetupIntent = CompanionSetupIntent.DONE,
     /** The user wants the VPN enabled; only the Network page's master switch changes it. */
     val vpnWanted: Boolean = true,
     val managedApps: List<String> = emptyList(),

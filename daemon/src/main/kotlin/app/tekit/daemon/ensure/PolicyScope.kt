@@ -32,3 +32,14 @@ internal fun mainScopeAppUid(companionAppUid: Int?, lookup: () -> Int?): Int? =
     } catch (failure: RpcException) {
         if (failure.code == ErrorCode.NOT_FOUND) null else throw failure
     }
+
+/**
+ * Whether tekit's App is installed in the main user, derived from the package service lookup. A
+ * missing package and an unreadable package state both leave the main ensure gate closed, so the
+ * ensure never writes or starts on an installation state it cannot confirm.
+ */
+internal fun mainPackageInstalled(lookup: () -> Int?): Boolean = try {
+    lookup() != null
+} catch (_: RpcException) {
+    false
+}

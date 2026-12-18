@@ -5,6 +5,7 @@ import app.tekit.protocol.RpcException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
@@ -47,5 +48,29 @@ class PolicyScopeTest {
         } catch (failure: RpcException) {
             assertEquals(ErrorCode.UNAVAILABLE, failure.code)
         }
+    }
+
+    @Test
+    fun anInstalledMainAppSatisfiesTheEnsureGate() {
+        assertTrue(mainPackageInstalled { 10042 })
+    }
+
+    @Test
+    fun aMissingMainAppIsTheAbsentInstallationState() {
+        assertFalse(mainPackageInstalled { null })
+        assertFalse(
+            mainPackageInstalled {
+                throw RpcException(ErrorCode.NOT_FOUND, "package app.tekit is not installed")
+            },
+        )
+    }
+
+    @Test
+    fun anUnreadableMainAppLookupIsNotTreatedAsAnInstall() {
+        assertFalse(
+            mainPackageInstalled {
+                throw RpcException(ErrorCode.UNAVAILABLE, "could not read the package uid")
+            },
+        )
     }
 }

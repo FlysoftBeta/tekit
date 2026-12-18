@@ -1,17 +1,17 @@
 # tekit boot host suite
 
 Pure JavaScript host tools for tekit, run with Node.js 20 or newer. There are no third-party
-dependencies and no shell scripts: the installer and the rewriter are CommonJS programs that run on
-the build machine, never on the device.
+dependencies and no host shell scripts: the installer and the rewriter are CommonJS programs that
+run on the build machine, never on the device.
 
 | Tool | Entry | Role |
 | --- | --- | --- |
-| Installer | `node boot/installer/index.js` | Pushes the App APK and the opaque `appConfig`, runs the device-side `tekit-adb` helper, verifies `app.tekit` in the main user and the managed profile, and waits for `tekit-daemon` |
+| Installer | `node boot/installer/index.js` | Pushes the App APK and the opaque `appConfig`, runs the device-side `tekit-adb` helper, verifies the managed profile marker and `app.tekit` in the managed profile, and waits for `tekit-daemon` |
 | Rewriter | `node boot/rewriter/index.js` | Answers the OEM MDM cloud routes, rejects the application-list query, forwards every other request upstream, and serves the private status and passthrough API |
 
-The composite release package carries this directory under `tekit/boot/`. The end-to-end bootstrap
-flow, the device helper and its failure modes are in `docs/idea/first-install.md` and
-`docs/implementation/bootstrap-helper.md` of the source tree.
+The composite release package carries this directory under `tekit/boot/`. The architecture,
+implementation and idea docs are in the source tree's `docs/` directory; they are not staged into
+the release package.
 
 ## Layout
 
@@ -84,51 +84,68 @@ directory, and the first existing file wins.
 | `device` | Reads the APK size and SHA-256, resolves adb (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, `%LOCALAPPDATA%\Android\Sdk`, `PATH`), waits for exactly one online device or the configured serial, reads model/build/SDK/ABI | APK is a file; one device selected |
 | `unlock` | Polls `adb shell dumpsys user` and `dumpsys window policy`; checked again before the bootstrap | `RUNNING_UNLOCKED` and no lock screen (`mIsShowing`) within `unlockSec` |
 | `push` | Pushes the APK to `/data/local/tmp/tekit-install.apk`; with `appConfig`, also pushes its JSON text (the exact source text when available) to `/data/local/tmp/tekit-installer-app-config.json` | Both pushes exit 0 |
-| `bootstrap` | Runs `app_process ... app.tekit.adb.BootstrapMain /data/local/tmp/tekit-install.apk [--app-config <path>]`; the helper submits `/system/bin/sh /sdcard/tekit/row.sh`, `/system/bin/sh /sdcard/tekit/profile.sh` and the managed daemon command through the engineering mode, and starts the managed Primary | Helper exits 0 within `bootstrapSec` |
-| `install` | `pm path app.tekit`, `dumpsys package app.tekit`, `settings get global tekit_managed_profile_user`, then `pm list packages --user <id> app.tekit` | The main-user package is listed and readable, the marker is a positive integer, and the managed package is listed |
+| `bootstrap` | Runs the pushed APK's `BootstrapMain` as uid 2000: `CLASSPATH=/data/local/tmp/tekit-install.apk app_process /system/bin --nice-name=tekit-adb app.tekit.adb.BootstrapMain /data/local/tmp/tekit-install.apk [--app-config /data/local/tmp/tekit-installer-app-config.json]` | Helper exits 0 within `bootstrapSec` |
+| `install` | Reads `settings get global tekit_managed_profile_user`, then `pm list packages --user <id> app.tekit`, then `dumpsys package app.tekit` | The marker is a positive integer, the managed package is listed and the package metadata is readable |
 | `daemon` | `pidof tekit-daemon`, then `dumpsys activity processes` | A daemon pid appears within `daemonSec`; the helper starts it through the engineering mode with target=managed |
 | `done` | Records completion | All previous phases passed |
 
-On failure the remaining phases are marked `skipped`. The pushed APK and appConfig are removed from
-the device even when the bootstrap fails; the row and profile files under `/sdcard/tekit` are kept.
+On failure the remaining phases are marked `skipped`. The host removes the staged APK and appConfig
+from `/data/local/tmp` after the bootstrap phase, including on failure; the profile script, logs,
+status and result under `/sdcard/tekit` stay for diagnosis.
 
-### Device row channel
+### Bootstrap sequence
+
+The device helper `app.tekit.adb.BootstrapMain` runs as uid 2000 from the pushed APK. In order it:
+
+1. Reads the APK metadata and requires package `app.tekit`.
+2. Ensures the main-user `install_whitelist` contains `app.tekit`.
+3. Writes `/sdcard/tekit/profile.sh` and submits `/system/bin/sh /sdcard/tekit/profile.sh` on the
+   engineering-mode page; the uid-1000 profile helper runs from the same pushed APK and creates or
+   adopts the managed profile.
+4. Installs the single base APK into the managed profile with a shell-owned PackageInstaller session
+   and reads the installed source directory.
+5. Grants the managed App both storage permissions and the `android:activate_vpn` AppOp.
+6. Starts the managed Primary `app.tekit/.SettingsActivity` as the managed user with the optional
+   installer appConfig.
+7. Submits the daemon command for the managed user on the engineering-mode page and waits for
+   `pidof tekit-daemon`.
+8. Verifies the managed install and deletes the pushed APK when it is under `/data/local/tmp`.
+
+The sequence is managed-only: it installs no main Companion, writes no main-user MDM row, configures no
+main-user setting and verifies no main-user package. The main Companion is created and configured by
+the App's Companion setup after the managed Primary handshake; that path is not part of this host
+bootstrap. The helper sets no profile owner and performs no rollback: a failure leaves completed
+steps in place and a rerun reuses them.
+
+### Engineering-mode page
 
 The vendor `Adb shell` page is a command launcher, not a shell: it splits arguments on whitespace,
 does not expand variables, treats `;` literally and reports output in a `Command result:` area. The
-helper therefore writes `/sdcard/tekit/row.sh` on the device and submits only
-`/system/bin/sh /sdcard/tekit/row.sh`. The script writes:
+helper opens the page, enters one command and presses `start_btn1`; an `END` button is pressed once
+to finish a running command. The automator leaves the page after submitting, presses Home and treats
+the submission as complete; completion is read from the script's status file and, for the daemon,
+from `pidof`, never from the page. The two submitted commands are
+`/system/bin/sh /sdcard/tekit/profile.sh` and the direct daemon command. Commands stay one line with
+no shell quoting, so the pushed APK path and the installed source directory must not contain
+whitespace.
 
-| File | Content |
-| --- | --- |
-| `row.started` | Written as soon as the script runs |
-| `row.log` | stdout and stderr of the row command |
-| `row-check.log` | The `content query` result used to decide between update and insert |
-| `row.status` | `rc=<exit code>` and `present=<yes or no>`, written last even when the row command failed |
+### Profile helper
 
-The helper requires `rc=0` and `present=yes`. A missing `row.started` means the page did not run the
-script; a missing `row.status` means it started but did not finish. A failure carries the tail of
-`row.log`. The engineering-mode page is only a launcher: an `END` button is clicked once to finish
-the running command, then the helper enters the short command, clicks the button once, presses Home
-and waits for `/sdcard/tekit/row.status`, never for the page. The bootstrap opens the page again for
-the profile script and for the managed daemon command; those submissions use the same automation.
-
-### Profile channel
-
-`/sdcard/tekit/profile.sh` is submitted the same way as the row script. It runs the uid 1000
-`app.tekit.daemon.ProfileSetupMain` from the installed main-user APK:
+The helper writes `/sdcard/tekit/profile.sh` and submits `/system/bin/sh /sdcard/tekit/profile.sh`
+on the engineering-mode page. The script runs the uid-1000 profile helper from the same pushed APK:
 
 ```text
-/system/bin/env CLASSPATH=<mainSourceDir> /system/bin/app_process /system/bin app.tekit.daemon.ProfileSetupMain --packages /sdcard/tekit/system-packages.txt --result /sdcard/tekit/profile.result
+/system/bin/env CLASSPATH=<pushed APK> /system/bin/app_process /system/bin app.tekit.daemon.ProfileSetupMain --result /sdcard/tekit/profile.result
 ```
 
-The script writes `profile.started` when it runs, starts the helper in the background and waits at
-most 120 s before writing `profile.status`; the helper writes `profile.result`. The bootstrap
-requires status `rc=0 timeout=no` and result `userId=<child id>`.
+The helper takes `--result <path>` and reads the main user's installed package facts itself; it
+applies the App's packaged package policy to a new profile. The APK path must be one whitespace-free
+token. The script writes `profile.started` when it runs, starts the helper in the background and
+waits at most 120 s before writing `profile.status`; the helper writes `profile.result`. The
+bootstrap requires status `rc=0 timeout=no` and result `userId=<child id>`.
 
 | File | Content |
 | --- | --- |
-| `system-packages.txt` | Main-user packages with `FLAG_SYSTEM`, sorted and deduplicated, one per line |
 | `profile.sh` | The profile setup script submitted on the page |
 | `profile.started` | Written as soon as the script runs |
 | `profile.log` | stdout and stderr of the script and helper |
@@ -141,15 +158,21 @@ flag and immediately writes the marker. A managed profile without a marker is
 `existing_without_marker` and is not adopted. A present marker must name the sole managed profile
 of the main user, enabled and not quiet; it is adopted only then. The helper does not set or query a
 profile owner, enable or un-quiet a profile, or replace a marker. It waits up to 60 s for the
-selected profile to be running, unlocked and initialized. The installer reads the marker in its `install` phase.
+selected profile to be running, unlocked and initialized. The installer reads the marker in its
+`install` phase.
 
 ### Managed daemon command
 
-The helper starts `tekit-daemon` with the direct command generated by
-`DaemonLaunch.command(managedSourceDir, id)`: `/system/bin/env CLASSPATH=... app_process ...` with
-`DaemonMain boot <id>`. The command is submitted on the engineering-mode page and is not stored under
-`/sdcard`. The helper waits for `pidof tekit-daemon`; the installer's `daemon` phase observes the
-process.
+The helper submits the direct command generated by `DaemonLaunch.command(managedSourceDir, id)` on
+the engineering-mode page:
+
+```text
+/system/bin/env CLASSPATH=<managed source dir> /system/bin/app_process /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain boot <managed user id>
+```
+
+The source directory is the installed managed App's `sourceDir`; it must be whitespace-free. The
+command is not stored under `/sdcard`. The helper waits up to 60 s for `pidof tekit-daemon`; the
+installer's `daemon` phase observes the process within `daemonSec`.
 
 ### appConfig pass-through
 
@@ -160,9 +183,9 @@ helper command; it never parses the payload into an installer shape.
 
 The helper reads the file as raw bytes, Base64-encodes them without line wrapping and starts the
 managed Primary with `am start -W -n app.tekit/.SettingsActivity --user <id> --es
-app.tekit.installer.APP_CONFIG <base64>`. The main Companion is not started and receives no extra.
-A missing, unreadable or larger-than-64 KiB `appConfig` file fails the bootstrap before the
-engineering mode is opened.
+app.tekit.installer.APP_CONFIG <base64>`. The extra goes only to the managed Primary; the bootstrap
+starts and configures no main Companion. A missing, unreadable or larger-than-64 KiB `appConfig`
+file fails the bootstrap before the engineering mode is opened.
 
 The App is the only validator. In the managed Primary, `SettingsActivity` hands the extra to
 `ProductRuntime.applyInstallerConfig`, which decodes it strictly as `AppConfig` (standard Base64,

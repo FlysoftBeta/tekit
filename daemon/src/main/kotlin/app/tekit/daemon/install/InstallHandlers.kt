@@ -22,11 +22,11 @@ import app.tekit.protocol.RpcException
  *
  * This is the main-user OEM path. The catalogue row is not touched: `mdm.rowWrite` owns it, and the
  * install only requires that a row for the requested package and version already exists. The
- * whitelist entry and the mdmservice refresh run before the session so the OEM install path accepts
- * the package.
+ * framework install primitive writes the install-whitelist entry and creates, writes and commits
+ * the session, so the OEM install path accepts the package; this composition then sends the MDM
+ * catalogue refresh explicitly.
  *
- * The handler never closes the descriptors (the server owns them) and keeps no state of its own: the
- * daemon creates, writes and commits its own install session.
+ * The handler never closes the descriptors (the server owns them) and keeps no state of its own.
  */
 internal class InstallHandlers(private val runtime: DaemonRuntime) {
     fun register(server: DaemonServer) {
@@ -37,14 +37,18 @@ internal class InstallHandlers(private val runtime: DaemonRuntime) {
         val services = attachedServices()
         val request = InstallRequest.validate(params, files.size)
         InstallRow.require(runtime.mdmCatalog.queryByPackage(request.packageName), request)
-        runtime.mainScope.settings.addInstallWhitelist(request.packageName)
-        runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
-        services.installer.installFromFds(
-            files,
-            request.files,
-            InstallMetadata(request.packageName, request.versionCode),
-            request.timeoutMs,
-        )
+        val metadata = InstallMetadata(request.packageName, request.versionCode)
+        MdmInstallOperation(
+            framework = frameworkInstall(settings = runtime.mainScope.settings),
+            refresh = { runtime.mdmCatalog.sendRefreshBroadcast(runtime.system) },
+        ).install(
+            metadata = metadata,
+            expected = request.files,
+            fileCount = files.size,
+            timeoutMs = request.timeoutMs,
+        ) {
+            services.installer.installFromFds(files, request.files, metadata, request.timeoutMs)
+        }
         val installed = services.packages.getPackageInfo(request.packageName, 0)
         return MdmInstalled(
             packageName = request.packageName,
@@ -94,7 +98,8 @@ internal data class InstallRequest(
             if (params.packageName == Endpoints.APP_PACKAGE) {
                 throw RpcException(
                     ErrorCode.BAD_REQUEST,
-                    "app.tekit is installed by update.install, not by mdm.install",
+                    "app.tekit is installed by update.install or companion.setup, " +
+                        "not by mdm.install",
                 )
             }
             if (params.packageName.isBlank()) {
@@ -142,6 +147,28 @@ internal data class InstallRequest(
                 timeoutMs = params.timeoutMs,
             )
         }
+    }
+}
+
+/**
+ * The `mdm.install` upper composition: the framework install primitive, followed by the explicit MDM
+ * catalogue refresh. The refresh is a separate MDM-service operation, not part of the install
+ * primitive; the caller supplies the session that writes and commits the APK descriptors.
+ */
+internal class MdmInstallOperation(
+    private val framework: FrameworkInstall,
+    private val refresh: () -> Unit,
+) {
+    fun <T> install(
+        metadata: InstallMetadata,
+        expected: List<ExpectedFile>,
+        fileCount: Int,
+        timeoutMs: Long,
+        session: () -> T,
+    ): T {
+        val result = framework.install(metadata, expected, fileCount, timeoutMs, session)
+        refresh()
+        return result
     }
 }
 

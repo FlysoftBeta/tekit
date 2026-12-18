@@ -399,7 +399,7 @@ internal class DaemonServer(
         if (!SessionAccess.allows(role, name)) {
             return Frame.Failure(
                 0,
-                RpcError(ErrorCode.PERMISSION_DENIED, "the companion session may not call $name"),
+                RpcError(ErrorCode.PERMISSION_DENIED, "the attached session may not call $name"),
             )
         }
         if (role == CallerRole.COMPANION && requiresFile) {

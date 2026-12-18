@@ -3,6 +3,7 @@ package app.tekit
 import android.app.Application
 import android.os.UserManager
 import android.util.Log
+import app.tekit.dock.DockController
 import app.tekit.protocol.describe
 import app.tekit.state.AppStateStore
 import app.tekit.vpn.CompanionOwnerBridgeRegistry
@@ -61,6 +62,11 @@ class TekitApplication : Application() {
         // the coordinator waits for the unlock itself, is idempotent across those entry points and
         // applies the same role gate.
         StartupCoordinator.start(this, runtime)
+        // The dock is process state of the managed Primary: arming it here loads the grid, icons
+        // and history before the first opening. The Companion and Unsupported roles host no dock.
+        if (role == RuntimeRole.PRIMARY) {
+            DockController.start(this, runtime)
+        }
     }
 
     /** Reads the public profile list; a failed query is null, which resolves to Primary off user 0. */

@@ -11,7 +11,7 @@ import java.lang.reflect.InvocationTargetException
  * A process started with `app_process` has no ActivityThread and therefore no Context.
  * `ActivityThread.systemMain().getSystemContext()` builds one whose services run as the calling
  * uid (shell, 2000). That Context's package name is `android` (uid 1000), so it is only used for
- * the PackageManager: the APK metadata and the install verification.
+ * the PackageManager: the pushed APK metadata.
  *
  * Settings and AppOps must present the shell package rather than the framework package, so the
  * bootstrap creates a `com.android.shell` package Context: the settings provider receives that

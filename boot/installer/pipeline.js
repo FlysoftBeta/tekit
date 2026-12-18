@@ -2,10 +2,10 @@
 
 // Host-side first install for tekit. The installer pushes the App APK (and an optional opaque
 // appConfig file), runs the shell-side helper app.tekit.adb.BootstrapMain, which prepares the
-// managed profile and starts the managed Primary, verifies app.tekit in the main user and the
-// managed profile and waits for tekit-daemon. It never uses a shell on the host and keeps no
-// deployment state on the device. A failed run prints the failed phase, the primary error, the
-// helper output and a bounded logcat tail; it writes no files.
+// managed profile and starts the managed Primary, verifies app.tekit in the managed profile and
+// waits for tekit-daemon. It never uses a shell on the host and keeps no deployment state on the
+// device. A failed run prints the failed phase, the primary error, the helper output and a bounded
+// logcat tail; it writes no files.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -532,7 +532,7 @@ function profileUserIdText(run) {
     return String(run.profileUserId);
 }
 
-/** The managed profile must hold the same App package the main user has. */
+/** The managed profile must hold the App package installed by the bootstrap. */
 function verifyManagedPackage(run) {
     const user = profileUserIdText(run);
     const result = run.adb.shell(
@@ -554,17 +554,8 @@ function verifyManagedPackage(run) {
 
 async function installPhase(run, options) {
     startPhase(run, 'install', options.log);
-    const pathResult = run.adb.shell(['pm', 'path', APP_PACKAGE], QUICK_TIMEOUT_MS);
-    const packagePaths = pathResult.stdout
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter((line) => line.startsWith('package:'));
-    if (!pathResult.ok || packagePaths.length === 0) {
-        throw new InstallerFailure(
-            `${APP_PACKAGE} is not installed after the bootstrap. adb shell pm path output:\n` +
-            describeResult(pathResult),
-        );
-    }
+    run.profileUserId = readProfileUserId(run);
+    verifyManagedPackage(run);
     const dumpResult = run.adb.shell(['dumpsys', 'package', APP_PACKAGE], DUMPSYS_TIMEOUT_MS);
     if (!dumpResult.ok) {
         throw new InstallerFailure(
@@ -576,11 +567,9 @@ async function installPhase(run, options) {
     const versionCode = Number(versionCodeText);
     run.versionCode = Number.isSafeInteger(versionCode) && versionCode > 0 ? versionCode : null;
     run.versionName = versionName;
-    run.profileUserId = readProfileUserId(run);
-    verifyManagedPackage(run);
     const versionDetail = run.versionCode !== null && run.versionName !== null
         ? `versionName=${run.versionName} versionCode=${run.versionCode}`
-        : `installed at ${packagePaths[0]}`;
+        : 'version unknown';
     endPhase(
         run,
         'passed',

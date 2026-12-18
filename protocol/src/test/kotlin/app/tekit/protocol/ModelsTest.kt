@@ -109,6 +109,26 @@ class ModelsTest {
     }
 
     @Test
+    fun daemonStatusHasNoSelfRegisteredFlag() {
+        val status = DaemonStatus(
+            protocolVersion = 1,
+            pid = 2,
+            uid = 3,
+            state = DaemonState.SERVING,
+            daemonVersionCode = 4,
+            appUid = 5,
+            appConnected = true,
+            cgroupDetached = false,
+            lastError = null,
+        )
+
+        val json = WireJson.json.encodeToString(DaemonStatus.serializer(), status)
+
+        assertFalse(json.contains("selfRegistered"))
+        assertEquals(status, WireJson.json.decodeFromString(DaemonStatus.serializer(), json))
+    }
+
+    @Test
     fun mdmRowKeepsAppIdLongAndRatingFloat() {
         val row = WireJson.json.decodeFromString(
             MdmRow.serializer(),

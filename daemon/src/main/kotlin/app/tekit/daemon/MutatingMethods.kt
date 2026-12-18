@@ -29,6 +29,7 @@ internal object MutatingMethods {
         Methods.MdmUninstall.name,
         Methods.SystemdAppListApply.name,
         Methods.UpdateInstall.name,
+        Methods.CompanionSetup.name,
         Methods.CompanionRemove.name,
         Methods.ManagedProfileDelete.name,
         Methods.DisplayTry.name,

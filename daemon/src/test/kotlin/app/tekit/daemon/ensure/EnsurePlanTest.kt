@@ -27,7 +27,13 @@ class EnsurePlanTest {
     }
 
     @Test
-    fun theMainEngineOmitsTheAssistant() {
+    fun theMainEngineIncludesTheAssistant() {
+        assertTrue(EnsureKind.ASSISTANT in mainEnsureKinds())
+        assertEquals(ensureKinds(includeAssistant = true), mainEnsureKinds())
+    }
+
+    @Test
+    fun anEngineWithoutTheAssistantOmitsIt() {
         assertFalse(EnsureKind.ASSISTANT in ensureKinds(includeAssistant = false))
     }
 

@@ -1,56 +1,81 @@
 # Managed profile
 
 **Intent.** One device gets one managed profile that hosts the Managed Primary. First install
-creates or adopts it, normal operation keeps it, and a user can explicitly delete it. No profile
-owner and no automatic profile repair.
+creates or adopts it; normal operation keeps it; the user can explicitly delete it. Provisioning is
+managed-only, the product sets and checks no profile owner, and there is no automatic repair,
+rollback or adoption of an unmarked profile.
 
 ```mermaid
 flowchart LR
-  install["first install"] -->|"create or adopt"| profile["managed profile"]
-  profile -->|"install the Primary"| primary["Managed Primary"]
+  install["first install (managed-only)"] -->|"pushed APK profile helper<br/>App package policy"| profile["managed profile created or adopted<br/>marker written"]
+  profile -->|"install the base APK"| primary["Managed Primary"]
   primary -->|"daemon target"| daemon["daemon serves the profile"]
   daemon -->|"normal operation"| keep["profile stays"]
-  primary -->|"managedProfile.delete"| gone["profile gone"]
+  primary -->|"explicit delete"| gone["target profile deleted<br/>daemon exits after confirmation"]
+  gone -->|"main Companion, row and whitelist stay"| mainstay["main side stays"]
   gone -.->|"new first install"| profile
 ```
 
-> 什么招数/效果（Intent）：provision once, serve the same profile, and make deletion an explicit
-> separate action.
+> 构想 → Intent：provision once as a managed profile, serve the same profile, and make deletion an
+> explicit separate action with no profile owner and no automatic repair.
 
 ## Rough assembly
 
-A first-install helper creates or adopts the marked managed profile and waits for it to be ready
-before the managed App is installed. The marker rules, adoption cases and conflicts are owned by
-[profile lifecycle](../architecture/profile-lifecycle.md).
+First install is the only profile-creation path. The host pushes the App APK; the uid-1000 profile
+helper runs from that pushed APK with the App's packaged managed-profile package policy. It
+creates or adopts the managed profile, writes the marker, waits for the profile to be ready and
+reports the user id. The helper owns the marker. A conflict changes nothing; a created profile
+stays on failure for diagnosis and a rerun reuses it. No profile owner is set or queried.
 
-The managed Primary is installed into the profile after the profile exists. The main Companion is
-installed separately in the main user. The daemon starts for the managed profile and validates that
-its target is a managed profile of the main user. Normal daemon and App operation does not create,
-enable, repair or adopt a profile; it reads the profile facts from the system and the marker.
+The install is managed-only. The bootstrap installs the App into the profile after the profile
+exists; it installs no main Companion, writes no main-user MDM row and verifies only the managed
+profile and managed App. The main Companion is assembled separately by the App-side Companion setup
+after the managed Primary starts and its daemon attaches. An installation update replaces only the
+placements that exist.
 
-Deletion is the explicit Maintenance operation owned by [removal](../architecture/removal.md); it
-removes the target profile and the marker. The main Companion and tekit's main-user registration
-stay.
+The daemon starts for the managed profile and validates that its target is a managed profile of
+the main user. Normal daemon and App operation reads the profile facts from the system and the
+marker; it does not create, enable, repair or adopt a profile. The main user is a fixed scope of
+the daemon, not a second target.
+
+Deletion is the explicit Maintenance operation. The daemon replies, the system deletes the target
+profile, the daemon confirms the absence within a bounded window, clears the marker only when it
+names the target, clears the auto-activation mirror and exits; the Managed Primary and its product
+record go with the profile. The main Companion, its MDM row and the installation's whitelist entry
+stay; the forwarder follows a connected daemon, so it is inert after the daemon exits. An absent
+target is idempotent: the applicable main-user values are cleared and the daemon exits. A
+preflight failure is returned while the daemon keeps serving; a post-reply failure is recorded
+while the daemon keeps serving.
 
 ## Staged path
 
 | Phase | Move | Success signal | Failure boundary |
 | --- | --- | --- | --- |
-| Provision | Create or adopt, write marker, wait for ready | Profile running, unlocked and initialized; marker names it | A conflict or timeout leaves the profile and marker in place; rerun after fixing the state |
-| Install | Install the Primary into the profile | The managed App exists in the profile user | The profile stays; a later install can retry |
-| Start | Start the daemon with the profile as target | The daemon validates the target and attaches the Primary | A non-managed or invalid target is not served; no main-user fallback |
-| Operate | Read profile facts from the system | The daemon serves the validated target | No runtime creation or repair |
-| Delete | Delete the target profile | Profile absent; daemon exits after confirmation | A preflight failure is returned; a post-reply failure is recorded while the service continues |
+| Provision | Run the profile helper from the pushed APK; create or adopt, write the marker, wait for ready | The profile is running, unlocked and initialised; the marker names it | A conflict changes nothing; a failure leaves the created profile and marker for diagnosis; rerun after fixing the state |
+| Install | Install the base APK into the profile | The managed App exists in the profile user | The profile stays; a later install or rerun retries |
+| Start | Start the daemon for the managed profile | The daemon validates the target and attaches the Primary | A non-managed or invalid target is not served; no main-user fallback |
+| Operate | Read the profile facts from the system and the marker | The daemon serves the validated target | No runtime creation, repair or adoption |
+| Delete | Delete the target profile | The profile is absent and the daemon exits after confirmation | A preflight failure is returned; a post-reply failure is recorded while the service continues |
 
-## Manual flow and fallback
+## Failure and fallback
 
-First install is host-driven and provisioning is its only profile-creation path. An operator resolves
-a marker or profile conflict and reruns provisioning; there is no in-app onboarding and no
-automatic rollback of a created profile. Managed-profile deletion is the explicit Maintenance
-action with its own confirmation. Once deleted, the profile is created again only by a new
-first-install provisioning run.
+Provisioning is host-driven and is the only profile-creation path. An operator resolves a marker
+or profile conflict and reruns provisioning; there is no in-app onboarding and no automatic
+rollback of a created profile. Managed-profile deletion is the explicit Maintenance action with its
+own confirmation. Once deleted, the profile is created again only by a new first-install
+provisioning run.
 
-The profile's role, target and session boundaries are in [processes](../architecture/processes.md)
-and [profile lifecycle](../architecture/profile-lifecycle.md). The device path and exact contracts
-are in [bootstrap-helper](../implementation/bootstrap-helper.md),
-[installation](../implementation/installation.md) and [removal](../implementation/removal.md).
+If the user also wants the main Companion removed, main-side removal runs before the profile
+deletion; after deletion the Managed Primary is gone, so the platform uninstall is the remaining
+path for the main Companion. This is an order boundary of two independent actions, not an automatic
+cascade.
+
+The installation and role model is in
+[installation and roles](../architecture/README.md#installation-and-roles); the profile
+provisioning is in [Bootstrap](../architecture/README.md#bootstrap); deletion is in
+[Managed-profile deletion](../architecture/README.md#managed-profile-deletion) and
+[Main-side removal](../architecture/README.md#main-side-removal); the main-side assembly is in
+[Companion setup](../architecture/README.md#companion-setup). The device path is in
+[bootstrap-helper](../implementation/bootstrap-helper.md) and the deletion contract is in
+[removal](../implementation/removal.md). The staged intent pages are [first install](first-install.md),
+[removal](removal.md) and [update](update.md).

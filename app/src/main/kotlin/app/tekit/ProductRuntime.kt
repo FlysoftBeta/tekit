@@ -22,6 +22,7 @@ import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListPlan
 import app.tekit.protocol.AppListSyncResult
 import app.tekit.protocol.CompanionRemoveResult
+import app.tekit.protocol.CompanionSetupResult
 import app.tekit.protocol.DaemonStatus
 import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.DisplayBaselineParams
@@ -43,6 +44,7 @@ import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
+import app.tekit.state.CompanionSetupIntent
 import app.tekit.state.InstallerAppConfig
 import app.tekit.state.LogCollectConfig
 import app.tekit.vpn.KernelReloadState
@@ -54,6 +56,7 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -92,6 +95,92 @@ internal object ProductRuntimeMode {
 }
 
 /**
+ * Gating and state transitions of the Primary's `companion.setup` intent.
+ *
+ * [CompanionSetupIntent.PENDING] records that the main Companion setup is owed. The Primary
+ * requests the operation once per process after a successful handshake while the intent is
+ * PENDING; an empty failure list records DONE, while a failed or uncertain reply keeps PENDING and
+ * is not retried automatically in the same process. A fresh install is seeded PENDING; records
+ * from an earlier schema and records without the field decode as DONE.
+ */
+internal object CompanionSetupTrigger {
+    /** The record of a fresh install, seeded before the installer appConfig can write the file. */
+    fun freshInstallState(): AppState =
+        AppState().copy(companionSetupIntent = CompanionSetupIntent.PENDING)
+
+    /**
+     * Loads the Primary's record, or writes and returns the fresh-install one when it is missing.
+     * An existing record is loaded and returned unchanged.
+     */
+    fun loadOrSeedFreshInstall(store: AppStateStore): AppState =
+        store.loadOrSeed(freshInstallState())
+
+    fun shouldRequest(
+        role: RuntimeRole,
+        intent: CompanionSetupIntent,
+        alreadyRequested: Boolean,
+    ): Boolean =
+        role == RuntimeRole.PRIMARY &&
+            intent == CompanionSetupIntent.PENDING &&
+            !alreadyRequested
+
+    /** The record after an explicit retry: the setup is owed again. */
+    fun retry(state: AppState): AppState =
+        state.copy(companionSetupIntent = CompanionSetupIntent.PENDING)
+
+    /**
+     * The intent after a setup reply. An empty failure list records DONE from PENDING; a failed or
+     * uncertain reply leaves the intent unchanged, and a recorded removal is never overwritten.
+     */
+    fun afterResult(
+        current: CompanionSetupIntent,
+        result: CompanionSetupResult?,
+    ): CompanionSetupIntent =
+        if (result != null && result.failures.isEmpty() && current == CompanionSetupIntent.PENDING) {
+            CompanionSetupIntent.DONE
+        } else {
+            current
+        }
+
+    /** The record after a setup reply; see [afterResult]. */
+    fun afterResult(state: AppState, result: CompanionSetupResult?): AppState =
+        state.copy(companionSetupIntent = afterResult(state.companionSetupIntent, result))
+
+    /** The message for a result with failed items, or null when the operation succeeded. */
+    fun resultMessage(result: CompanionSetupResult): String? =
+        if (result.failures.isEmpty()) {
+            null
+        } else {
+            "主侧 Companion 设置未完成，${result.failures.size} 项失败：" +
+                result.failures.joinToString("；") {
+                    "${it.error.code.name}：${it.error.message}"
+                }
+        }
+}
+
+/** The App-side intent sequence of the main-user Companion removal. */
+internal object CompanionRemoval {
+    /** The record with the main Companion removal intent written. */
+    fun removed(state: AppState): AppState =
+        state.copy(companionSetupIntent = CompanionSetupIntent.REMOVED)
+
+    /**
+     * Persists the removal intent before the daemon call.
+     *
+     * The call result, an uncertain reply or a thrown failure never clears the intent, so a later
+     * process does not create the main Companion again automatically. Only a fresh install or the
+     * explicit setup retry changes it.
+     */
+    suspend fun <R> afterMarkingRemoved(
+        markRemoved: suspend () -> Unit,
+        call: suspend () -> R,
+    ): R {
+        markRemoved()
+        return call()
+    }
+}
+
+/**
  * The App-side owner of product state and of the daemon session.
  *
  * The app.tekit process constructs it. A [RuntimeRole.PRIMARY] loads `app-state.json` once,
@@ -99,10 +188,16 @@ internal object ProductRuntimeMode {
  * [DaemonRegistry] gains a daemon: the handshake reads `system.hello` and `system.status`; a
  * Primary session also pushes the current DevicePolicy with `system.policy` and reads the
  * permission snapshot with `system.permissions` before publishing the session state, while a
- * [RuntimeRole.COMPANION] session publishes only its connection state. A Companion publishes a
- * runtime default [AppState] and registers the daemon listener without reading or writing a
- * product file. Policy, permission, MDM, display and engineer-mode operations outside that
- * handshake happen only through explicit UI actions on a live daemon session.
+ * [RuntimeRole.COMPANION] session publishes only its connection state. A fresh Primary install
+ * seeds the record with [CompanionSetupIntent.PENDING] before the installer appConfig can write it.
+ * A Primary session requests `companion.setup` once per process after a handshake with no policy or
+ * permission failure while the recorded intent is PENDING; an empty failure list records DONE, and
+ * a failed or uncertain reply keeps PENDING, publishes [Snapshot.lastError] and is not retried
+ * automatically in that process. The Maintenance page can retry explicitly, which records PENDING
+ * again and requests the operation. A Companion publishes a runtime default [AppState] and registers
+ * the daemon listener without reading or writing a product file. Other policy, permission, MDM,
+ * display and engineer-mode operations happen only through explicit UI actions on a live daemon
+ * session.
  *
  * Managed APK install and uninstall run through [installPackage] and [uninstall]; their progress and
  * result are published as [Snapshot.lastInstallMessage].
@@ -165,13 +260,25 @@ class ProductRuntime(
     private var updateSettleJob: Job? = null
     private var started = false
 
+    /**
+     * Whether this process already requested `companion.setup`. Process-local so a failed request
+     * is not retried automatically in the same process; the recorded [CompanionSetupIntent] is the
+     * cross-process fact, and the explicit retry clears this flag.
+     */
+    private val companionSetupRequested = AtomicBoolean(false)
+
+    /** The running setup request, if any; the explicit retry does not start a second one. */
+    @Volatile
+    private var companionSetupJob: Job? = null
+
     /** Whether this role owns `app-state.json` and its background product tracks. */
     private val ownsProductState = ProductRuntimeMode.ownsProductState(role)
 
     /**
-     * Whether the Primary found `app-state.json` when [start] began. The installer's appConfig
-     * applies only to a fresh Primary install; an existing record is the user's state. The
-     * Companion has no product file and keeps this false.
+     * Whether the Primary found `app-state.json` when [start] began. It gates only the installer
+     * appConfig: a missing record is a fresh install whose appConfig applies, while an existing
+     * record is the user's state. The setup trigger reads the recorded intent. The Companion has no
+     * product file and keeps this false.
      */
     @Volatile
     private var stateExistedAtStart = false
@@ -286,10 +393,12 @@ class ProductRuntime(
         stateExistedAtStart = store.exists()
         scope.launch {
             var loadError: String? = null
-            val loaded = try {
-                store.load()
+            val loaded: AppState = try {
+                // A missing record is seeded PENDING here, before this task publishes the initial
+                // state that [applyInstallerConfig] waits for before writing its config.
+                CompanionSetupTrigger.loadOrSeedFreshInstall(store)
             } catch (failure: RuntimeException) {
-                loadError = "读取 app-state.json 失败：${failure.describe()}"
+                loadError = "读取或初始化 app-state.json 失败：${failure.describe()}"
                 AppState()
             }
             vpnWanted = loaded.vpnWanted
@@ -348,10 +457,11 @@ class ProductRuntime(
      *
      * [SettingsActivity] calls this before the first frame. The payload is decoded strictly and
      * applied at most once per process; the Primary applies it only when it found no
-     * `app-state.json` at start, so it never overwrites existing user state. A malformed payload is
-     * logged and ignored, so the installer itself never fails. The Primary writes the resulting
-     * state to `app-state.json`; the Companion updates only its runtime state. Blocking I/O: it
-     * waits for the initial state publication.
+     * `app-state.json` at start, so it never overwrites existing user state. The fresh record has
+     * already been seeded with [CompanionSetupIntent.PENDING] at start, and this config write
+     * preserves that intent. A malformed payload is logged and ignored, so the installer itself
+     * never fails. The Primary writes the resulting state to `app-state.json`; the Companion updates
+     * only its runtime state. Blocking I/O: it waits for the initial state publication.
      */
     fun applyInstallerConfig(encoded: String) {
         if (encoded.isEmpty()) return
@@ -1084,14 +1194,20 @@ class ProductRuntime(
 
     /**
      * Removes the main-user Companion through `companion.remove` and returns the daemon's failure
-     * list. The managed profile is left untouched; the result is published as
+     * list. The intent is recorded as [CompanionSetupIntent.REMOVED] before the call and stays
+     * REMOVED for every outcome, so a later process does not create the main Companion
+     * automatically; the user retries the removal or the explicit setup retry from the Maintenance
+     * page. The managed profile is left untouched; the result is published as
      * [Snapshot.lastCompanionRemoveMessage] and a failure is rethrown for the UI.
      */
     suspend fun removeCompanion(): CompanionRemoveResult {
         requireDaemon()
         setCompanionRemoveMessage("正在移除主侧 Companion…")
         return try {
-            val result = daemonCall(Methods.CompanionRemove, Unit)
+            val result = CompanionRemoval.afterMarkingRemoved(
+                markRemoved = { persistState { CompanionRemoval.removed(it) } },
+                call = { daemonCall(Methods.CompanionRemove, Unit) },
+            )
             setCompanionRemoveMessage(companionRemoveMessage(result))
             result
         } catch (failure: CancellationException) {
@@ -1100,6 +1216,35 @@ class ProductRuntime(
             setCompanionRemoveMessage("移除主侧 Companion 失败：${failure.describe()}")
             throw failure
         }
+    }
+
+    /**
+     * Explicitly records [CompanionSetupIntent.PENDING] and requests `companion.setup` on the
+     * runtime scope. The Maintenance page uses this to retry an incomplete setup, restore a removed
+     * main Companion, or repair a done placement removed outside the product. Returns false when
+     * the role, the daemon
+     * connection or a request already in flight prevents the new request.
+     */
+    fun retryCompanionSetup(): Boolean {
+        if (role != RuntimeRole.PRIMARY) return false
+        val daemon = DaemonRegistry.daemon()
+        if (daemon == null) {
+            reportError("daemon 未连接，无法重试主侧 Companion 设置")
+            return false
+        }
+        if (companionSetupJob?.isActive == true) {
+            reportError("主侧 Companion 设置正在进行")
+            return false
+        }
+        try {
+            persistState { CompanionSetupTrigger.retry(it) }
+        } catch (failure: RuntimeException) {
+            reportError("保存状态失败：${failure.describe()}")
+            return false
+        }
+        companionSetupRequested.set(false)
+        requestCompanionSetup(daemon)
+        return true
     }
 
     /**
@@ -1345,6 +1490,76 @@ class ProductRuntime(
                 lastError = failure ?: status.lastError,
             )
         }
+        if (failure == null) requestCompanionSetup(daemon)
+    }
+
+    /**
+     * Starts the one-shot `companion.setup` after the handshake published the connected state with
+     * `system.policy` pushed and the permissions read.
+     *
+     * The request needs a Primary session, the recorded intent [CompanionSetupIntent.PENDING] and no
+     * request made yet in this process. A handshake whose policy push or permission read reported a
+     * failure does not request the setup, so the daemon never starts the main side without the
+     * Primary's policy; a later successful handshake can still request it. The call runs on [scope]
+     * so neither the handshake nor the UI waits for the long daemon operation. A failure publishes
+     * [Snapshot.lastError] and the log and is not retried automatically in this process.
+     */
+    private fun requestCompanionSetup(daemon: IDaemonService) {
+        if (!isCurrent(daemon)) return
+        if (companionSetupJob?.isActive == true) return
+        if (
+            !CompanionSetupTrigger.shouldRequest(
+                role = role,
+                intent = snapshot.state.companionSetupIntent,
+                alreadyRequested = companionSetupRequested.get(),
+            )
+        ) {
+            return
+        }
+        if (!companionSetupRequested.compareAndSet(false, true)) return
+        companionSetupJob = scope.launch { runCompanionSetup() }
+    }
+
+    /** Runs `companion.setup` with no parameters and publishes its failure information. */
+    private suspend fun runCompanionSetup() {
+        val result = try {
+            daemonClient.call(
+                Methods.CompanionSetup,
+                Unit,
+                COMPANION_SETUP_TIMEOUT_MS,
+            )
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: RpcException) {
+            Log.w(TAG, "companion setup failed: ${failure.describe()}")
+            reportError("主侧 Companion 设置失败：${failure.describe()}")
+            return
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "companion setup failed: ${failure.describe()}", failure)
+            reportError("主侧 Companion 设置失败：${failure.describe()}")
+            return
+        }
+        val message = CompanionSetupTrigger.resultMessage(result)
+        if (message == null) {
+            Log.i(TAG, "companion setup completed")
+            recordCompanionSetupDone(result)
+        } else {
+            Log.w(TAG, "companion setup incomplete: $message")
+            reportError(message)
+        }
+    }
+
+    /** Records DONE when the intent is still PENDING; a recorded removal is left untouched. */
+    private fun recordCompanionSetupDone(result: CompanionSetupResult) {
+        val current = snapshot.state.companionSetupIntent
+        if (CompanionSetupTrigger.afterResult(current, result) != CompanionSetupIntent.DONE) {
+            return
+        }
+        try {
+            persistState { state -> CompanionSetupTrigger.afterResult(state, result) }
+        } catch (failure: RuntimeException) {
+            reportError("保存状态失败：${failure.describe()}")
+        }
     }
 
     /**
@@ -1517,6 +1732,9 @@ class ProductRuntime(
         private const val STATUS_VERSION_MISMATCH = "daemon 版本不匹配"
         private const val MAX_HANDSHAKE_RETRIES = 3
         private const val HANDSHAKE_RETRY_DELAY_MS = 200L
+
+        /** Covers the daemon's main Companion install and its post-install ensure pass. */
+        private const val COMPANION_SETUP_TIMEOUT_MS = 600_000L
         private const val BYTES_PER_MEGABYTE = 1024L * 1024
         private const val LOGS_REFRESH_INTERVAL_MS = 250L
 

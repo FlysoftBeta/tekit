@@ -13,8 +13,8 @@ import java.lang.reflect.Method
  * Runtime permission grants for the shell bootstrap.
  *
  * The App runs as its own uid and owns `/sdcard/tekit/logbuffer` and picks install sources from
- * shared storage, so both storage permissions are granted to it in each user that gets the App:
- * the Companion in the main user and the Primary in the managed profile. The grant goes through
+ * shared storage, so both storage permissions are granted to it in the managed profile where the
+ * bootstrap installs it. The grant goes through
  * the package service: the shell uid (2000) holds `GRANT_RUNTIME_PERMISSIONS`, and
  * `grantRuntimePermission` is what a `pm grant` would call, without a `pm` process.
  *
@@ -23,8 +23,11 @@ import java.lang.reflect.Method
  * as a no-op, so a bootstrap rerun is idempotent.
  */
 internal object ShellPermissions {
-    /** Grants both storage permissions to [Endpoints.APP_PACKAGE] in [userId]. */
-    fun grantStorage(userId: Int = Endpoints.USER_ID) {
+    /**
+     * Grants both storage permissions to [Endpoints.APP_PACKAGE] in [userId]. The caller passes
+     * the target user explicitly; the bootstrap passes the managed profile.
+     */
+    fun grantStorage(userId: Int) {
         requireValidUserId(userId)
         val packageManager = IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
             ?: throw BootstrapFailure("the package service is unavailable")

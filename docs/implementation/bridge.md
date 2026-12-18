@@ -5,7 +5,8 @@ daemon's binder, the attach/session handshake, the AIDL surface, descriptor owne
 TUN channel and the connection-owner lookup. Provider/binder/uid/SELinux constraints are in
 [`primitives/10-bridge.md`](../primitives/10-bridge.md) and
 [`primitives/01-provider.md`](../primitives/01-provider.md). Cross-user transport verification
-boundaries are in [`architecture/limits.md`](../architecture/limits.md).
+boundaries are in
+[architecture/README.md § Failure boundaries and limits](../architecture/README.md#failure-boundaries-and-limits).
 
 Code: [`BridgeProvider.kt`](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt),
 [`AppBridge.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/AppBridge.kt),
@@ -150,16 +151,23 @@ The daemon resolves a caller UID against the two App UIDs:
 | neither | none → `PERMISSION_DENIED` |
 | both | none → `PERMISSION_DENIED` |
 
-Primary may call every generic method. Companion may call only `system.hello` and `system.status`;
-any other generic method, including any file method, is `PERMISSION_DENIED` before dispatch. The
-companion allowlist is `CompanionMethods`; typed AIDL methods check their roles separately.
+Primary may call every generic method except companion-only operations: a primary call to
+`dock.open` is `PERMISSION_DENIED` before dispatch. Companion may call only `system.hello`,
+`system.status` and `dock.open`; any other generic method, including any file method, is
+`PERMISSION_DENIED` before dispatch. The companion allowlist and the companion-only set are the two
+sets in `CompanionMethods`; `SessionAccess` applies both and typed AIDL methods check their roles
+separately.
+
+`companion.setup` is a primary-session generic call: the primary session dispatches it like any other
+exclusive primary method, and its handler requires the attached primary session and holds the
+exclusive gate for the whole run. A companion call to `companion.setup` is refused by the allowlist.
 
 Dispatch order in `DaemonServer.dispatch`:
 
 1. wait up to 20 s for the first primary session (`firstSession`);
 2. resolve role; refuse unknown/no session;
 3. require a non-blank method name;
-4. apply the session allowlist;
+4. apply the session allowlist (including the primary's refusal of companion-only methods);
 5. refuse a companion file call;
 6. require at least one descriptor for a file method;
 7. take the exclusive gate for a `MutatingMethods` entry (5 s wait, `UNAVAILABLE` on timeout or a
@@ -167,6 +175,14 @@ Dispatch order in `DaemonServer.dispatch`:
 8. decode params and run the handler;
 9. close the received descriptors after the handler;
 10. send the frame through the one-shot callback.
+
+The companion session exists only after the primary session is published and its bridge attaches;
+before that, a companion App call has no matching session role and is refused. The Companion's dock
+trampoline waits and retries only the attach-race failures (`UNAVAILABLE`, `DISCONNECTED`,
+`PERMISSION_DENIED`) within its bounded window; the daemon ACL itself stays strict and the handler
+rechecks the companion session and the managed target on every `dock.open` call. `dock.open` is not
+exclusive and carries no target or component: it always serves the daemon's fixed managed target
+through its fixed component.
 
 A descriptor passed to `callWithFile`/`callWithFiles` is duplicated by the binder transaction. The
 App closes its copy in `DaemonClient` after the call regardless of outcome. The daemon closes every
@@ -180,7 +196,7 @@ TUN belongs to `CompanionTun` under its token.
 
 | # | Method | Direction / result | Authorization |
 | --- | --- | --- | --- |
-| 1 | `oneway call(method, paramsJson, callback)` | one-shot `IDaemonCallback` frame | primary/companion per `CompanionMethods` |
+| 1 | `oneway call(method, paramsJson, callback)` | one-shot `IDaemonCallback` frame | per `SessionAccess` and `CompanionMethods`: primary except companion-only, companion allowlist |
 | 2 | `oneway callWithFile(method, paramsJson, in fd, callback)` | one-shot frame | primary only |
 | 3 | `oneway callWithFiles(method, paramsJson, in fd[], callback)` | one-shot frame | primary only |
 | 4 | `String openTaskSnapshot(taskId, out fd[1])` | encoded frame; descriptor in the array | primary only |
@@ -264,10 +280,13 @@ lookup; package changes drop its uid-name cache. The daemon does not cache the a
   that retains a descriptor must hand it to a long-lived owner (`LogStreams`, `CompanionTun`) before
   returning.
 - A new generic method must be registered on the daemon, added to `Methods`, given an App
-  serializer, and classified in `MutatingMethods` when it writes state. A typed method needs a
-  role check on both ends.
-- The companion allowlist and the typed-method role matrix are security boundaries; widening either
-  changes the trust model of the companion session.
+  serializer, and classified in `MutatingMethods` when it writes state. A fixed-target companion
+  method must also be added to the companion-only set so the primary is refused; a typed method
+  needs a role check on both ends.
+- The companion allowlist, the companion-only set and the typed-method role matrix are security
+  boundaries; widening either changes the trust model of the companion session. The fixed
+  `dock.open` call is companion-only and non-exclusive; `system.startActivity` is the primary's
+  generic exclusive action.
 
 ## Code paths
 

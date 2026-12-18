@@ -281,6 +281,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     onOpenLogs = { navigator.open(Route.Logs) },
                     onPickUpdate = { filePickerTarget = FilePickerTarget.Update },
                     onRemoveCompanion = ui::removeCompanion,
+                    onRetryCompanionSetup = ui::retryCompanionSetup,
                     onDeleteManagedProfile = ui::deleteManagedProfile,
                 )
             }

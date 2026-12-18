@@ -23,21 +23,23 @@ import java.util.concurrent.TimeUnit
  * Installs the pushed APK through the Android [PackageInstaller] API as shell (uid 2000).
  *
  * The session is created, written and committed by this process, so its owner is the shell uid:
- * the daemon's installer (uid 1000) is not involved. The session is created for the target user,
- * either the main user or the managed profile. The raw `IPackageInstallerSession` binder is
- * wrapped in the public [PackageInstaller.Session] so `openWrite` speaks the version's write
- * protocol.
+ * the daemon's installer (uid 1000) is not involved. The session is created for the target user the
+ * caller passes; the bootstrap passes the managed profile and installs the single base APK it
+ * pushed. The daemon's framework install primitive supports base plus splits; this bootstrap
+ * install does not. The raw `IPackageInstallerSession` binder is wrapped in the public
+ * [PackageInstaller.Session] so `openWrite` speaks the version's write protocol.
  *
  * The commit result arrives through a local [IIntentSender]: a shell `app_process` has no
  * ActivityManager ProcessRecord, so it cannot receive the broadcast a normal caller would get.
  */
 internal object ShellInstaller {
     /**
-     * Installs [apk] as [packageName] for [userId], replacing an installed copy and allowing a
-     * downgrade. The session is created for that user; the global install whitelist is the only
-     * installer setting consulted.
+     * Installs the single base [apk] as [packageName] for [userId], replacing an installed copy
+     * and allowing a downgrade. The caller passes the target user explicitly; the bootstrap passes
+     * the managed profile. The session is created for that user; the global install whitelist is
+     * the only installer setting consulted.
      */
-    fun install(apk: File, packageName: String, userId: Int = Endpoints.USER_ID) {
+    fun install(apk: File, packageName: String, userId: Int) {
         requireValidUserId(userId)
         val packageManager = IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
             ?: throw BootstrapFailure("the package service is unavailable")

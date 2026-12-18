@@ -1,75 +1,104 @@
 # Daemon activation
 
-**Intent.** The managed daemon should come back without root and without a boot service. In normal
-operation the main Companion starts it automatically for the managed profile; the Primary can show
-a manual command when automation is unavailable; first install and update start it directly. A
-deliberate stop is respected, and an automatic attempt is not repeated until the next boot or
-package update.
+**Intent.** The managed daemon comes back without root and without a boot service. The main
+Companion starts it automatically for the marked managed profile through the vendor engineering
+mode; the managed Primary can show a manual direct command; first install starts it directly; an
+installation update replaces it directly. A deliberate stop is respected, and an automatic attempt
+is not repeated in the same boot and package period. The daemon's main ensure is gated by the
+actual main Companion installation, and activation performs no boot-network check.
 
 ```mermaid
 flowchart LR
-  config["Primary config"] -->|"policy"| mirror["daemon main ensure<br/>main-user mirror"]
-  mirror -->|"read"| auto["Companion automatic path"]
-  marker["managed profile marker"] --> auto
-  signal["accessibility, unlocked screen,<br/>no daemon, no attempt, no stop"] --> auto
-  auto -->|"command for the marker user"| daemon["daemon starts"]
-  manual["Primary manual page"] -->|"user runs the command"| daemon
-  bootstrap["first install"] -->|"direct start"| daemon
-  update["update / restart"] -->|"direct replacement"| daemon
-  daemon -->|"primary session then companion session"| signalOK["success"]
-  stop["deliberate stop"] -->|"writes suppression"| block["automatic start blocked<br/>for that boot"]
+  config["Primary auto-activation intent"] -->|"device policy"| ensure["daemon main ensure"]
+  ensure -->|"mirror"| mirror["main-user auto-activation mirror"]
+  ensure -->|"gate: main Companion installed"| gate["missing: record policy, write nothing"]
+  mirror --> auto["Companion automatic path"]
+  marker["managed-profile marker"] --> auto
+  cond["Companion role, accessibility, unlocked,<br/>no daemon, no attempt, boot not suppressed"] --> auto
+  auto -->|"vendor engineering-mode page"| start["daemon for the marked managed profile"]
+  manual["Primary Status page<br/>manual direct command"] -->|"operator runs the command"| start
+  first["first install"] -->|"direct start"| start
+  update["installation update"] -->|"direct replacement"| start
+  start --> attach["daemon attaches; success signal"]
+  stop["deliberate stop"] -->|"write boot suppression"| block["automatic start blocked for that boot"]
 ```
 
-> 什么招数/效果（Intent）：one daemon, four start paths, one success signal, and two gates that keep
-> a stopped or failed daemon from looping.
+> 构想 → Intent：the Primary owns the activation intent, the daemon mirrors it and gates the main
+> ensure on the installed Companion, the Companion may start the marked target, and the daemon's
+> attach is the success signal.
 
 ## Rough assembly
 
-The automatic enablement moves from the Managed Primary's product configuration into the device
-policy, is written by the daemon's main ensure into the main user's setting, and is read by the
-Companion. The Companion holds no product file. A missing or unrecognised mirror value means
-enabled, matching the product default. See [activation](../architecture/activation.md) for the
-ownership.
+The automatic-activation intent lives in the Managed Primary's product configuration and travels
+in the device policy. The daemon's main ensure writes it into the main-user mirror; the Companion
+reads the mirror and holds no product file. A missing or unrecognised mirror value means enabled,
+matching the product default.
 
-The Companion automatic path checks the conditions before it drives the engineering-mode page: the
-Companion role, a connected accessibility service, an unlocked screen, no attached or running
-daemon, no attempt mark in the current period, a valid managed-profile marker and no boot
-suppression. It starts the daemon with the Companion's installed APK for the marker's user; it never
-falls back to the main user. Starting the automation records the period's attempt. A failed or
-stopped daemon is not automatically retried in that period.
+The main ensure applies the recorded policy to the main user only and uses the actual main
+Companion package as its gate; the App's setup intent is not the gate. While the main Companion is
+missing it records the policy for the later install but writes nothing. When the Companion is installed, the ensure reconciles
+the Assistant entry, accessibility, the VPN gates and always-on selection, the auto-activation
+mirror and the other main-user policy outputs. A per-item failure is logged and the other items
+continue; the ensure writes no managed-profile setting.
 
-A deliberate stop writes the current boot count into the main-user suppression marker. The
-Companion treats that boot as suppressed; a missing or malformed marker, another boot, or a failed
-read does not suppress. A restart or an installation update does not write the suppression; it
-starts a replacement directly or lets the package replacement begin a new period. The boot and
-package identity form the attempt period, so a package update makes a new automatic attempt
-possible.
+The App-side paths and their roles:
 
-The Primary's manual path is on the Status page: it shows the direct command for the Primary's
-managed user and opens the vendor engineering-mode page for the user to run it. It does not use the
-accessibility automation. The vendor page is only a launcher; the daemon's attach is the success
-signal. First install starts the daemon directly and does not need an App-side path.
+- **Companion setup** is the only operation that creates a missing main Companion. It requires a
+  recorded Primary policy, installs or registers the main Companion, applies the main policy,
+  restarts the main ensure and verifies the gates while its protection window is active.
+- **Installation update** replaces only existing placements, including the main Companion when it
+  exists, and schedules a direct daemon replacement from the managed installed path. It writes no
+  suppression and does not use the automatic path.
+- **Main-side removal** stops the main ensure and clears the main-user mirror and tekit's main-user
+  settings; **managed-profile deletion** stops the main ensure, clears the mirror and the marker,
+  and lets the daemon exit. Neither writes the suppression or an attempt mark.
+- **First install** starts the daemon directly and writes no suppression or attempt.
+
+The start paths:
+
+- **First install** starts the daemon directly for the managed target; the daemon's attach is the
+  success signal.
+- **Manual** is a Status-page action on the Managed Primary. The page shows the direct command for
+  the Primary's managed user and opens the vendor engineering-mode page for a person to run. It
+  uses no accessibility automation; the vendor page is a launcher, not a result channel.
+- **Restart or automatic** is the Companion's path after a reboot or a daemon absence. The
+  Companion waits for an unlocked screen and the connected accessibility service. The automatic
+  check requires the Companion role, the auto-activation mirror, a valid managed-profile marker,
+  no attached or running daemon, no attempt mark for the current boot and package period, and no
+  boot suppression. It starts the daemon for the marker's user through the vendor engineering
+  mode and never falls back to the main user. The accessibility service also triggers the check
+  when it connects or the user presents an unlocked device.
+- An automatic start writes the period's attempt mark before the automation begins. A failed or
+  stopped daemon is not retried automatically in that period. A package replacement begins a new
+  boot and package period, so a later absence is eligible for one attempt again.
+
+A deliberate stop writes the current boot count before stopping. The Companion treats that boot
+as suppressed; a missing, malformed or unreadable marker, another boot, or a failed suppression
+read does not suppress, and a failed suppression write does not block the stop. A restart, an
+installation update and either removal action write no suppression.
 
 ## Staged path
 
 | Phase | Move | Success signal | Failure boundary |
 | --- | --- | --- | --- |
-| Configure | Primary sends the activation intent; daemon mirrors it to the main user | Mirror matches the policy | A missing mirror leaves automatic activation enabled |
-| Automatic start | Companion checks its conditions and starts the marked target | The companion session attaches after the primary session | A missing condition does nothing; the attempt mark blocks a repeat in the period |
-| Manual start | The Primary shows the command and opens the engine page | The daemon attaches | The page is not a result channel; a missing APK or command is reported without a start |
-| Stop | The daemon writes the boot suppression and stops | Later automatic checks see the boot suppressed | A failed suppression write does not block the stop |
-| Update or restart | The daemon replaces itself from the installed APK | The replacement serves the same target and reattaches | A failed replacement leaves the running instance serving |
+| Configure | The Primary sends the activation intent; the daemon mirrors it to the main user | The mirror matches the policy | A missing mirror leaves automatic activation enabled |
+| Setup | Companion setup installs or registers the main Companion, applies policy and restarts the main ensure | The setup proof passes and the setup intent records completion | A missing policy or failed proof leaves the setup intent `PENDING`; completed side effects stay |
+| Automatic start | The Companion checks its conditions and starts the marked target | The daemon attaches | A missing condition does nothing; the attempt mark blocks a repeat in the period |
+| Manual start | The Primary shows the direct command and opens the engineering-mode page | The daemon attaches | The page is not a result channel; a missing APK or command reports without a start |
+| Stop | The daemon writes the boot suppression and stops | Later automatic checks read the boot as suppressed | A failed suppression write does not block the stop |
+| Update or restart | The daemon is replaced from the managed installed source | The same managed target is served and reattaches | A failed replacement leaves the running daemon serving |
 
-## Manual flow and fallback
+## Failure and fallback
 
-When the Companion's automatic path is unavailable, the Primary's manual command remains the
-operator path; a missing accessibility service does not remove it. The manual path needs the vendor
-engineering-mode page and a person to run the command. Without a valid marker the automatic path has
-no target and does nothing; the manual path targets the Primary's own managed user and is not
-blocked by the marker.
+When the Companion's automatic path cannot run, the Primary's manual command remains the operator
+path; a missing accessibility service does not remove it. Without a valid marker the automatic
+path has no target and does nothing. The manual path targets the Primary's own managed user and
+is not gated by the marker. The daemon's attach is the only success signal; the engineering-mode
+page is not a result channel.
 
-First install's direct daemon start is covered in [first install](first-install.md); the update's
-direct restart is covered in [update](update.md). The exact conditions and contracts are in
-[app](../implementation/app.md) and [daemon](../implementation/daemon.md). Platform constraints for
-the vendor page are in [06-engineer-mode](../primitives/06-engineer-mode.md) and
-[12-acl](../primitives/12-acl.md).
+First install's direct start is in [first install](first-install.md); the update's direct
+replacement is in [update](update.md); the removal roles are in [removal](removal.md). The
+activation and main-ensure boundaries are in
+[Activation](../architecture/README.md#activation) and
+[Device policy and main ensure](../architecture/README.md#device-policy-and-main-ensure); the exact
+conditions are in [app](../implementation/app.md) and [daemon](../implementation/daemon.md).

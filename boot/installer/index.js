@@ -17,8 +17,8 @@ const USAGE = `Usage: node boot/installer/index.js [options]
 
 Pushes the App APK (and an optional opaque appConfig) over adb, runs the shell-side bootstrap
 helper app.tekit.adb.BootstrapMain, which prepares the managed profile and starts the managed
-Primary, verifies app.tekit in the main user and the managed profile and waits for tekit-daemon. It
-never uses a host shell and keeps no deployment state on the device.
+Primary, verifies app.tekit in the managed profile and waits for tekit-daemon. It never uses a
+host shell and keeps no deployment state on the device.
 
 Options:
   --config <path>   Installer config. Default: boot/config/installer.json.

@@ -7,6 +7,8 @@ import android.util.Log
 import app.tekit.mihomo.MihomoCore
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
+import app.tekit.vpn.ForwarderBackhaul
+import app.tekit.vpn.ForwarderBackhaulRegistry
 import app.tekit.vpn.ProfileStore
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
@@ -34,9 +36,10 @@ import kotlinx.coroutines.launch
  * [ActivationController.start] arms the daemon death listener, and
  * [ActivationController.autoActivate] checks the main-user auto-activation mirror, the daemon,
  * managed-profile target, boot suppression and attempt conditions itself. The forwarder watch
- * reads the primary user's `Settings.Secure.always_on_vpn_app`: while it selects this package and
- * the App holds VPN consent it starts the service unless one is Running/Starting; when it selects
- * another package or none it stops a live service. The service state, including a system-started
+ * reads the primary user's `Settings.Secure.always_on_vpn_app` and the attached daemon: while the
+ * daemon is available, the setting selects this package and the App holds VPN consent, it starts
+ * the service unless one is Running/Starting; when it selects another package or none, or the
+ * daemon disappears, it stops a live service. The service state, including a system-started
  * forwarder, is the only local state the watch reads. The accessibility service triggers the
  * automatic activation again when it connects or the user presents the device.
  *
@@ -65,6 +68,10 @@ internal object StartupCoordinator {
     fun start(context: Context, runtime: ProductRuntime) {
         val tracks = StartupTracks.of(runtime.role)
         if (tracks.isEmpty()) return
+        if (StartupTrack.FORWARDER_VPN in tracks) {
+            ForwarderBackhaulRegistry.backhaul =
+                ForwarderBackhaul { DaemonRegistry.isConnected() }
+        }
         val application = context.applicationContext
         synchronized(lock) {
             if (started) return
@@ -156,8 +163,9 @@ internal object StartupCoordinator {
     }
 
     /**
-     * One forwarder follow tick. The primary user's always-on VPN package and the service state are
-     * read here; the local VPN intent and the local mihomo profile are not part of this decision.
+     * One forwarder follow tick. The primary user's always-on VPN package, the daemon backhaul and
+     * the service state are read here; the local VPN intent and the local mihomo profile are not
+     * part of this decision.
      */
     private fun followForwarder(context: Context) {
         val alwaysOn = Settings.Secure.getString(
@@ -167,12 +175,14 @@ internal object StartupCoordinator {
         val selected = alwaysOn == Endpoints.APP_PACKAGE
         val consentPending = selected && VpnController.consentIntent(context) != null
         val state = VpnController.state.value
+        val daemonAvailable = ForwarderBackhaulRegistry.backhaul.isAvailable()
         when (
             VpnStartupPolicy.followForwarder(
                 appPackage = Endpoints.APP_PACKAGE,
                 alwaysOnPackage = alwaysOn,
                 consentPending = consentPending,
                 state = state,
+                daemonAvailable = daemonAvailable,
             )
         ) {
             ForwarderAction.START -> {
@@ -185,12 +195,18 @@ internal object StartupCoordinator {
                 Log.i(TAG, "stopping the forwarder VPN")
                 VpnController.stop(context)
             }
-            ForwarderAction.NONE -> skipForwarder(alwaysOn, consentPending, state)
+            ForwarderAction.NONE -> skipForwarder(alwaysOn, consentPending, daemonAvailable, state)
         }
     }
 
-    private fun skipForwarder(alwaysOn: String?, consentPending: Boolean, state: VpnState) {
+    private fun skipForwarder(
+        alwaysOn: String?,
+        consentPending: Boolean,
+        daemonAvailable: Boolean,
+        state: VpnState,
+    ) {
         val reason = when {
+            !daemonAvailable -> "the daemon backhaul is not connected"
             alwaysOn == Endpoints.APP_PACKAGE && consentPending ->
                 "the system still requires VPN consent"
             VpnStartupPolicy.isLive(state) ->

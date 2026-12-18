@@ -6,6 +6,14 @@ import org.junit.Test
 
 class AppStateTest {
     @Test
+    fun defaultStateHasTheSafeSetupIntentAndCurrentVersion() {
+        val state = AppState()
+
+        assertEquals(CompanionSetupIntent.DONE, state.companionSetupIntent)
+        assertEquals(3, state.version)
+    }
+
+    @Test
     fun defaultConfigMapsToDefaultPolicy() {
         val expected =
             DevicePolicy(

@@ -15,7 +15,7 @@ import kotlinx.serialization.json.intOrNull
  * is rejected instead of guessed.
  */
 object AppStateCodec {
-    const val CURRENT_VERSION: Int = 2
+    const val CURRENT_VERSION: Int = 3
 
     val json: Json = Json {
         encodeDefaults = true
@@ -26,13 +26,22 @@ object AppStateCodec {
 
     /**
      * The upgrade chain, keyed by source version: `n` maps to a function producing a `n + 1`
-     * record. Version 2 measures log windows in lines and bounds the log by size.
+     * record. Version 2 measures log windows in lines and bounds the log by size. Version 3 records
+     * the main Companion setup intent; a record without one decodes as [CompanionSetupIntent.DONE],
+     * so an upgrade never arms an automatic setup.
      */
     val upgrades: Map<Int, (JsonObject) -> JsonObject> = mapOf(
         1 to { record ->
             val config = record["config"]
             val upgraded = if (config is JsonObject) record + ("config" to withoutLogDurations(config)) else record
             JsonObject(upgraded + ("version" to JsonPrimitive(2)))
+        },
+        2 to { record ->
+            JsonObject(
+                record +
+                    ("companionSetupIntent" to JsonPrimitive(CompanionSetupIntent.DONE.name)) +
+                    ("version" to JsonPrimitive(3)),
+            )
         },
     )
 

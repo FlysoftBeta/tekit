@@ -23,8 +23,8 @@ class AppStateStore(
     /**
      * Whether the record exists now.
      *
-     * The owner calls this once before its first [load] to tell a fresh install from an existing
-     * one; a missing file is a fresh install, not an empty state.
+     * The owner calls this once before its first load for the installer appConfig gate; a missing
+     * file is a fresh install, not an empty state.
      */
     fun exists(): Boolean = synchronized(lock) { file.exists() }
 
@@ -41,6 +41,26 @@ class AppStateStore(
      * preserved as `backupDir/app-state.json.v<old>` before the upgraded record is written.
      */
     fun load(): AppState = synchronized(lock) { loadLocked() }
+
+    /**
+     * Loads the record, or writes [initial] and returns it when no record exists.
+     *
+     * The owner starts with this so a fresh install record is persisted before any later write such
+     * as the installer appConfig creates it. An existing record is loaded and returned unchanged; a
+     * record that cannot be decoded is quarantined and its decoded default is written, so a later
+     * start does not read the missing file as a fresh install.
+     */
+    fun loadOrSeed(initial: AppState): AppState =
+        synchronized(lock) {
+            if (!file.exists()) {
+                saveLocked(initial)
+                initial
+            } else {
+                val state = loadLocked()
+                if (!file.exists()) saveLocked(state)
+                state
+            }
+        }
 
     /**
      * Writes [state] atomically: a sibling temp file is written and fsynced, then renamed over the

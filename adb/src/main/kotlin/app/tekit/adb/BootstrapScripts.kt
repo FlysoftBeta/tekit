@@ -9,29 +9,17 @@ import app.tekit.protocol.Endpoints
  */
 internal object BootstrapChannel {
     const val DIR = "/sdcard/tekit"
-    const val ROW_SCRIPT = "$DIR/row.sh"
-    const val ROW_STATUS = "$DIR/row.status"
-    const val ROW_STARTED = "$DIR/row.started"
-    const val ROW_LOG = "$DIR/row.log"
-    const val ROW_CHECK = "$DIR/row-check.log"
-    const val SYSTEM_PACKAGES = "$DIR/system-packages.txt"
     const val PROFILE_SCRIPT = "$DIR/profile.sh"
     const val PROFILE_STATUS = "$DIR/profile.status"
     const val PROFILE_STARTED = "$DIR/profile.started"
     const val PROFILE_LOG = "$DIR/profile.log"
     const val PROFILE_RESULT = "$DIR/profile.result"
 
-    /** The one command submitted on the page for each script. */
-    const val ROW_COMMAND = "/system/bin/sh $ROW_SCRIPT"
+    /** The one command submitted on the page for the profile script. */
     const val PROFILE_COMMAND = "/system/bin/sh $PROFILE_SCRIPT"
 
-    /** Outputs of an earlier run removed before a new run; the scripts themselves are overwritten. */
+    /** Outputs of an earlier run removed before a new run; the script itself is overwritten. */
     val STALE_OUTPUTS = listOf(
-        ROW_STATUS,
-        ROW_STARTED,
-        ROW_LOG,
-        ROW_CHECK,
-        SYSTEM_PACKAGES,
         PROFILE_STATUS,
         PROFILE_STARTED,
         PROFILE_LOG,
@@ -45,61 +33,27 @@ internal const val PROFILE_SETUP_WAIT_SECONDS = 120
 /** The bootstrap timeout for the profile status file; it exceeds the script's own wait. */
 internal const val PROFILE_RESULT_TIMEOUT_MS = (PROFILE_SETUP_WAIT_SECONDS + 30) * 1000L
 
-/** `ApplicationInfo.FLAG_SYSTEM`; updated system apps keep this flag too. */
-internal const val SYSTEM_APPLICATION_FLAG = 0x00000001
-
-/** One installed package and its `ApplicationInfo.flags`. */
-internal data class InstalledPackage(val name: String, val flags: Int)
-
-/** Selects the system packages that the managed-profile setup receives. */
-internal object SystemPackages {
-    /** System package names, sorted and deduplicated, with blank names dropped. */
-    fun names(packages: List<InstalledPackage>): List<String> = packages.asSequence()
-        .filter { it.flags and SYSTEM_APPLICATION_FLAG != 0 }
-        .map { it.name }
-        .filter { it.isNotBlank() }
-        .distinct()
-        .sorted()
-        .toList()
-}
-
-/** The self-row script: update or insert the MDM row, then report `rc` and whether it is listed. */
-internal fun rowScript(row: SelfRow): String = buildString {
-    appendLine("#!/system/bin/sh")
-    appendLine("exec >${BootstrapChannel.ROW_LOG} 2>&1")
-    appendLine("echo started > ${BootstrapChannel.ROW_STARTED}")
-    appendLine(SelfRowCommand.full(row))
-    appendLine("rc=$?")
-    appendLine("${SelfRowCommand.query()} > ${BootstrapChannel.ROW_CHECK} 2>&1")
-    appendLine(
-        "if grep -q ${Endpoints.APP_PACKAGE} ${BootstrapChannel.ROW_CHECK}; " +
-            "then present=yes; else present=no; fi",
-    )
-    appendLine("echo \"rc=\$rc present=\$present\" > ${BootstrapChannel.ROW_STATUS}")
-}
-
 /**
- * The one-shot profile helper command, run by uid 1000 from the installed APK. The page splits on
- * whitespace, so the installed APK directory must stay one token.
+ * The one-shot profile helper command, run by uid 1000 from the pushed APK. The page splits on
+ * whitespace, so the pushed APK path must stay one token. The helper reads the main user's system
+ * package facts itself and applies the App's packaged package policy.
  */
 internal fun profileSetupCommand(
-    sourceDir: String,
-    packagesPath: String = BootstrapChannel.SYSTEM_PACKAGES,
+    apkPath: String,
     resultPath: String = BootstrapChannel.PROFILE_RESULT,
 ): String {
-    requireToken("the App APK source directory", sourceDir)
-    requireToken("the system-packages path", packagesPath)
+    requireToken("the pushed APK path", apkPath)
     requireToken("the profile result path", resultPath)
-    return "/system/bin/env CLASSPATH=$sourceDir /system/bin/app_process /system/bin " +
-        "app.tekit.daemon.ProfileSetupMain --packages $packagesPath --result $resultPath"
+    return "/system/bin/env CLASSPATH=$apkPath /system/bin/app_process /system/bin " +
+        "app.tekit.daemon.ProfileSetupMain --result $resultPath"
 }
 
 /**
  * The profile script starts the helper, waits at most [PROFILE_SETUP_WAIT_SECONDS] for it to exit
  * and writes `rc=... timeout=...`. A zero exit without a result file is reported as `rc=1`.
  */
-internal fun profileScript(sourceDir: String): String {
-    val launch = profileSetupCommand(sourceDir)
+internal fun profileScript(apkPath: String): String {
+    val launch = profileSetupCommand(apkPath)
     return buildString {
         appendLine("#!/system/bin/sh")
         appendLine("exec >${BootstrapChannel.PROFILE_LOG} 2>&1")
@@ -127,21 +81,11 @@ internal fun profileScript(sourceDir: String): String {
     }
 }
 
-internal data class RowScriptStatus(val rc: Int, val present: Boolean)
-
 internal data class ProfileScriptStatus(val rc: Int, val timeout: Boolean)
 
 private val SCRIPT_RC = Regex("""\brc=(-?\d+)""")
-private val ROW_PRESENT = Regex("""\bpresent=(yes|no)""")
 private val PROFILE_TIMEOUT = Regex("""\btimeout=(yes|no)""")
 private val PROFILE_USER_ID = Regex("""\buserId=(\d+)""")
-
-/** Parses the row status line `rc=<n> present=yes|no`. */
-internal fun parseRowScriptStatus(text: String): RowScriptStatus? {
-    val rc = SCRIPT_RC.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: return null
-    val present = ROW_PRESENT.find(text)?.groupValues?.getOrNull(1) ?: return null
-    return RowScriptStatus(rc, present == "yes")
-}
 
 /** Parses the profile status line `rc=<n> timeout=yes|no`. */
 internal fun parseProfileScriptStatus(text: String): ProfileScriptStatus? {
