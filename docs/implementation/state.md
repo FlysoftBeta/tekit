@@ -40,7 +40,7 @@ Primary (Managed Profile) 的 [`AppState`](../../app/src/main/kotlin/app/tekit/s
 
 ## 业务写入边界
 
-- **Companion 设置**。`PENDING` 等待 Primary 握手发起设置，空失败列表将它写为 `DONE`，失败或结果不明保留 `PENDING`。用户移除时先写 `REMOVED` 再请求 Daemon。维护页显式重试接受每个枚举值并写回 `PENDING`。`DONE` 对应操作已完成，外部移除后的恢复由维护入口显式发起。自更新保留意图，握手细节见 [App 实现](app.md)。
+- **Companion 设置**。`PENDING` 等待 Primary 握手发起设置，空失败列表将它写为 `DONE`，失败或结果不明保留 `PENDING`。用户确认移除时先写 `MANUAL_ONLY` 再请求 Daemon，表示 Companion 只能手动设置。维护页显式重试接受每个枚举值并写回 `PENDING`。`DONE` 对应设置已完成，外部移除后的恢复由维护入口显式发起。自更新保留意图，握手细节见 [App 实现](app.md)。
 - **VPN**。Primary 加载记录时发布 `vpnWanted`，网络开关保存成功后更新发布值，并触发本地 VPN 策略收敛。通过主用户管理检查的 Companion 装配 `CrossProfileVpnSession`，会话连接后直接接收 Primary 的意图。Companion 结合直连会话状态和 Main User 的 Android VPN 策略决定本地转发服务是否运行。参见 [VPN 运行时](vpn-runtime.md)。
 - **显示密度**。`DisplayState(baseDensity, targetDensity, trial)` 存储 `DisplayTrialState(density, startedAt)`。Primary 在 `display.try` 前保存试调，确认更新目标密度，成功取消后清除试调。Daemon 管理十秒计时和退出回滚，App 启动时无独立恢复任务。
 - **安装与目录**。域外登记写入 `mdmScope`，删除目录成功后移出范围。域外文件安装请求发送前保存 `InstallClaim(packageName, versionCode, claimedAt)`。安装成功写入 `managedApps` 并清除该包的申请，明确未执行时恢复请求前的申请，可能已执行时保留待确认记录。域外卸载完成后清除该包的安装记录和申请。域外列表及清单同步的保留集合使用这三项记录中的包名，安装事实由 Main User 回读。应用列表排除项入库前去空白、去空项、去重并排序。
@@ -52,7 +52,7 @@ Primary (Managed Profile) 的 [`AppState`](../../app/src/main/kotlin/app/tekit/s
 [`AppStateCodec`](../../app/src/main/kotlin/app/tekit/state/AppStateCodec.kt) 使用严格 JSON，`encodeDefaults=true`、`explicitNulls=true`、`ignoreUnknownKeys=false`、`isLenient=false`。输入必须是含数值型整型 `version` 的对象。格式错误、未知字段、高于当前版本、迁移缺档、迁移结果版本错误以及缺少必需字段时抛出 `IllegalArgumentException`。带 Kotlin 默认值的缺省字段取默认值。编码只接受 `CURRENT_VERSION`。
 
 - 当前接受 schema `3`，迁移表为空。迁移表按源版本索引，每步生成下一个相邻版本，直到达到 `CURRENT_VERSION`。
-- 调整记录形状时递增 `CURRENT_VERSION`，同时增加相邻版本迁移。变更枚举时同步更新创建记录的初始值、迁移默认值、运行时触发规则和维护页文案。
+- 枚举只接受当前定义的值，未知值按解码失败隔离，使用默认记录。
 
 [`InstallerAppConfig`](../../app/src/main/kotlin/app/tekit/state/InstallerAppConfig.kt) 解码标准 Base64 (`NO_WRAP`) 和严格 `AppConfig` JSON。Bootstrap 原样传递该负载。Primary 仅在进程启动时记录缺失且本进程尚未应用的条件下替换整个 `config`，记录中的其他字段由原状态保留。缺省配置字段取默认值，无效负载记日志。Activity 传递时机见 [UX](ui.md)。
 
@@ -68,6 +68,6 @@ Primary (Managed Profile) 的 [`AppState`](../../app/src/main/kotlin/app/tekit/s
 | `mainScope.baseline` | Companion attach 或首次 `display.baseline(measure=true)` 时测量 |
 | `cgroupDetached`、`lastError` | 启动时的进程组操作结果与最近的异常失败，经 `system.status` 发布 |
 | `companionTun` | 一个 TUN 描述符及其令牌，生命周期见 [Bridge](bridge.md) |
-| 设置 Companion、移除 Companion、删除 Managed Profile 的报告 | 每次调用各自生成，回复后的失败进入 `lastError` |
+| 设置 Companion、移除 Companion、删除 Managed Profile 的报告 | 每次调用各自生成。移除与删除的确认失败可写入 `lastError` |
 
 Daemon 重启重新建立会话、策略和显示基准。需要跨重启保留的产品意图由 Primary 存档并经显式接口传递。`Settings.Global.tekit_companion_setup_journal` 是独立的主用户操作恢复记录，由下一次 `companion.setup` 在开始新操作前恢复。对应实现见 [`DaemonRuntime.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt)、[`MainScope.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/MainScope.kt)、[`CompanionSetupRecovery.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionSetupRecovery.kt)。

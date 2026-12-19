@@ -65,15 +65,15 @@ object Methods {
 
     /**
      * Removes the main-user App, its own MDM registration and the main-user state tekit changed.
-     * The daemon schedules the App removal after the reply; an already removed App is idempotent.
+     * The daemon verifies package absence within the exclusive call, including for an absent App.
      */
     val CompanionRemove =
         Method("companion.remove", Unit.serializer(), CompanionRemoveResult.serializer())
 
     /**
      * Deletes the daemon's managed profile and clears the marker that names it. The daemon target
-     * is the managed profile; the deletion runs after the reply; a deleted or absent profile is
-     * idempotent.
+     * is the managed profile. The call checks for the target's absence and returns any cleanup
+     * failures. Android may stop the calling App during deletion.
      */
     val ManagedProfileDelete =
         Method("managedProfile.delete", Unit.serializer(), ManagedProfileDeleteResult.serializer())

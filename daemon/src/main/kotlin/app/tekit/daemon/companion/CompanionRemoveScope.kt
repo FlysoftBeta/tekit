@@ -31,6 +31,39 @@ internal object CompanionRemoveTargets {
             .distinct()
 }
 
+internal const val COMPANION_REMOVE_CONFIRM_INTERVAL_MS = 200L
+internal const val COMPANION_REMOVE_CONFIRM_CHECKS = 10
+
+/** Only an absent package read confirms removal, including when the uninstall observer times out. */
+internal fun uninstallMainCompanion(
+    uninstall: () -> Unit,
+    isInstalled: () -> Boolean,
+    waitForRemoval: () -> Unit,
+) {
+    val uninstallFailure = try {
+        uninstall()
+        null
+    } catch (failure: Exception) {
+        failure
+    }
+    var readFailure: Exception? = null
+    for (check in 0..COMPANION_REMOVE_CONFIRM_CHECKS) {
+        try {
+            if (!isInstalled()) return
+            readFailure = null
+        } catch (failure: Exception) {
+            readFailure = failure
+        }
+        if (check < COMPANION_REMOVE_CONFIRM_CHECKS) waitForRemoval()
+    }
+    if (readFailure == null && uninstallFailure != null) throw uninstallFailure
+    val detail = when {
+        readFailure != null -> "package state could not be read: ${readFailure.describe()}"
+        else -> "the package is still installed after the confirmation window"
+    }
+    throw RpcException(ErrorCode.TIMEOUT, "main Companion removal could not be confirmed: $detail")
+}
+
 /** The failures of one `companion.remove` run, in execution order. */
 internal class CompanionRemoveReport {
     private val entries = mutableListOf<CompanionRemoveFailure>()

@@ -74,7 +74,24 @@ class RemovalActionTest {
             ),
         )
 
-        assertEquals("删除 managed profile 未完成", failure.title)
+        assertEquals("删除 managed profile 操作未完成", failure.title)
         assertEquals("IO_ERROR：unwritable", failure.details)
+    }
+
+    @Test
+    fun unconfirmedRemovalResultsAskTheUserToCheckAndroidBeforeRetrying() {
+        val timeout = RpcError(ErrorCode.TIMEOUT, "result unknown")
+        val companion = RemovalFailure.CompanionRemove(
+            CompanionRemoveResult(listOf(CompanionRemoveFailure(timeout))),
+        )
+        val profile = RemovalFailure.ManagedProfileDelete(
+            ManagedProfileDeleteResult(listOf(ManagedProfileDeleteFailure(timeout))),
+        )
+
+        assertEquals("主侧 Companion 移除结果未确认", companion.title)
+        assertEquals("managed profile 删除结果未确认", profile.title)
+        for (failure in listOf(companion, profile)) {
+            assertTrue(failure.dialogText().contains("先在 Android 设置中检查实际状态"))
+        }
     }
 }

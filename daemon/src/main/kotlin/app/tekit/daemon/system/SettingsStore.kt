@@ -67,6 +67,9 @@ internal class SettingsStore(
 
     fun addInstallWhitelist(packageName: String): String? = addInstallWhitelist(listOf(packageName))
 
+    fun hasInstallWhitelistEntry(packageName: String): Boolean =
+        packageName in ListCodec.values(global(INSTALL_WHITELIST), SEMICOLON)
+
     fun removeInstallWhitelist(packages: Collection<String>): String? = synchronized(lock) {
         val updated = ListCodec.remove(global(INSTALL_WHITELIST), packages, SEMICOLON, wrapped = true)
             ?: return@synchronized null

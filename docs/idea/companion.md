@@ -16,7 +16,7 @@ flowchart LR
 
 ## 何时设置
 
-首次运行的 Primary 记录 `PENDING`，握手并提交策略后尝试设置。同一进程中的一次自动尝试失败时，维护页可显式重试。维护页也可以重建被移除的 Companion，或重新配置已安装的 Companion。成功后产品记录为 `DONE`。主侧移除请求会先记录 `REMOVED`，用户可明确重新设置以回到 `PENDING`。
+首次运行的 Primary 记录 `PENDING`，握手并提交策略后尝试设置。同一进程中的一次自动尝试失败时，维护页可显式重试。维护页也可以重建被移除的 Companion，或重新配置已安装的 Companion。设置成功后产品记录为 `DONE`。主侧移除请求会先记录 `MANUAL_ONLY`，用户可明确重新设置以回到 `PENDING`。
 
 设置信息保存在 Primary，表示产品是否需要安排设置。Daemon 日常应用主侧策略时，以 Main User 中 Companion 的实际安装作为条件。已设置的 Companion 被外部移除后，通过维护页重新建立。
 

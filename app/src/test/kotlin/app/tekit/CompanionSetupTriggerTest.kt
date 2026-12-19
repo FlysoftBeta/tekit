@@ -30,8 +30,8 @@ class CompanionSetupTriggerTest {
     }
 
     @Test
-    fun `done and removed intents do not request the setup`() {
-        for (intent in listOf(CompanionSetupIntent.DONE, CompanionSetupIntent.REMOVED)) {
+    fun `done and manual-only intents do not request the setup`() {
+        for (intent in listOf(CompanionSetupIntent.DONE, CompanionSetupIntent.MANUAL_ONLY)) {
             assertFalse(
                 intent.name,
                 CompanionSetupTrigger.shouldRequest(
@@ -75,13 +75,13 @@ class CompanionSetupTriggerTest {
     fun `an existing record is not seeded again`() {
         val file = File(temp.root, "app-state.json")
         val store = AppStateStore(file)
-        store.save(AppState(companionSetupIntent = CompanionSetupIntent.REMOVED))
+        store.save(AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY))
 
         val seeded = CompanionSetupTrigger.loadOrSeedFreshInstall(store)
 
-        assertEquals(CompanionSetupIntent.REMOVED, seeded.companionSetupIntent)
+        assertEquals(CompanionSetupIntent.MANUAL_ONLY, seeded.companionSetupIntent)
         assertEquals(
-            CompanionSetupIntent.REMOVED,
+            CompanionSetupIntent.MANUAL_ONLY,
             AppStateStore(file).load().companionSetupIntent,
         )
     }
@@ -115,17 +115,17 @@ class CompanionSetupTriggerTest {
     }
 
     @Test
-    fun `a recorded removal is not overwritten by a setup result`() {
+    fun `a setup result preserves manual-only setup`() {
         assertEquals(
-            CompanionSetupIntent.REMOVED,
+            CompanionSetupIntent.MANUAL_ONLY,
             CompanionSetupTrigger.afterResult(
-                CompanionSetupIntent.REMOVED,
+                CompanionSetupIntent.MANUAL_ONLY,
                 CompanionSetupResult(emptyList()),
             ),
         )
         assertEquals(
-            CompanionSetupIntent.REMOVED,
-            CompanionSetupTrigger.afterResult(CompanionSetupIntent.REMOVED, null),
+            CompanionSetupIntent.MANUAL_ONLY,
+            CompanionSetupTrigger.afterResult(CompanionSetupIntent.MANUAL_ONLY, null),
         )
     }
 
@@ -133,7 +133,7 @@ class CompanionSetupTriggerTest {
     fun `a retry records pending and requests the setup again`() {
         val retried =
             CompanionSetupTrigger.retry(
-                AppState(companionSetupIntent = CompanionSetupIntent.REMOVED),
+                AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY),
             )
 
         assertEquals(CompanionSetupIntent.PENDING, retried.companionSetupIntent)

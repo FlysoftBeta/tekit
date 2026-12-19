@@ -49,7 +49,7 @@ class AppStateCodecTest {
                     ),
                 update = UpdateState(UpdatePhase.INSTALLING, 56, "abc", 77L),
                 logFilter = LogFilter(setOf(LogSource.DMESG), setOf(LogLevel.ERROR), listOf("key")),
-                companionSetupIntent = CompanionSetupIntent.REMOVED,
+                companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY,
             )
 
         assertEquals(state, AppStateCodec.decode(AppStateCodec.encode(state)))
@@ -136,11 +136,20 @@ class AppStateCodecTest {
     fun missingIntentFieldDecodesAsDone() {
         val record =
             Json.parseToJsonElement(
-                AppStateCodec.encode(AppState(companionSetupIntent = CompanionSetupIntent.REMOVED)),
+                AppStateCodec.encode(AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY)),
             ).jsonObject
         val text = JsonObject(record - "companionSetupIntent").toString()
 
         assertEquals(CompanionSetupIntent.DONE, AppStateCodec.decode(text).companionSetupIntent)
+    }
+
+    @Test
+    fun legacyRemovedIntentIsRejectedByTheStrictCodec() {
+        val text = record().with("companionSetupIntent", JsonPrimitive("REMOVED")).toString()
+
+        val failure = assertThrows(IllegalArgumentException::class.java) { AppStateCodec.decode(text) }
+
+        assertTrue(failure.message.orEmpty().contains("REMOVED"))
     }
 
     @Test

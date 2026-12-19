@@ -112,13 +112,13 @@ class AppStateStoreTest {
     fun loadOrSeedLeavesAnExistingRecord() {
         val file = stateFile()
         val store = AppStateStore(file)
-        store.save(AppState(companionSetupIntent = CompanionSetupIntent.REMOVED))
+        store.save(AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY))
 
         val seeded =
             store.loadOrSeed(AppState(companionSetupIntent = CompanionSetupIntent.PENDING))
 
-        assertEquals(CompanionSetupIntent.REMOVED, seeded.companionSetupIntent)
-        assertEquals(CompanionSetupIntent.REMOVED, AppStateStore(file).load().companionSetupIntent)
+        assertEquals(CompanionSetupIntent.MANUAL_ONLY, seeded.companionSetupIntent)
+        assertEquals(CompanionSetupIntent.MANUAL_ONLY, AppStateStore(file).load().companionSetupIntent)
     }
 
     @Test

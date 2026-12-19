@@ -284,7 +284,7 @@ data class UpdateStatus(
 @Serializable
 data class CompanionRemoveFailure(val error: RpcError)
 
-/** The result of `companion.remove`; an empty failure list means the main side is removed. */
+/** Empty failures mean cleanup succeeded and Main User package absence was confirmed. */
 @Serializable
 data class CompanionRemoveResult(val failures: List<CompanionRemoveFailure>)
 
@@ -303,7 +303,7 @@ data class CompanionSetupResult(val failures: List<CompanionSetupFailure>)
 @Serializable
 data class ManagedProfileDeleteFailure(val error: RpcError)
 
-/** The result of `managedProfile.delete`; an empty failure list means the profile is gone. */
+/** Empty failures mean the target's absence and Main User settings cleanup were confirmed. */
 @Serializable
 data class ManagedProfileDeleteResult(val failures: List<ManagedProfileDeleteFailure>)
 

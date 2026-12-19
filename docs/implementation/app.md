@@ -35,9 +35,9 @@ Primary 在 Managed Profile 中持有产品状态并提供主要界面。Compani
 2. 握手读取 `system.hello` 和 `system.status`，分别将回复的构建版本码与 App 的 `BuildConfig.VERSION_CODE` 比较。版本不符报告 `PROTOCOL`。附着竞争导致的 `PERMISSION_DENIED` 或 `UNAVAILABLE` 按 200 ms 间隔重试，初次调用失败后最多重试三次。
 3. 版本匹配后，Primary 在 `vpnPolicyLock` 下推送 `system.policy`，再读取 `system.permissions`。策略推送或权限读取的 RPC 错误进入 `lastError`。
 
-握手的策略和权限步骤没有记录错误时，Primary 在 `companionSetupIntent == PENDING` 且本进程尚未发起设置的条件下，异步请求 `companion.setup`。空失败列表仅在记录仍为 `PENDING` 时写为 `DONE`。失败、回复不确定或进程结束使 `PENDING` 可在下次进程启动时重试，当前进程的自动触发为一次。`removeCompanion` 先持久化 `REMOVED`，写入成功才发送 RPC，该意图适用于所有移除结果。自更新保留此字段。
+握手的策略和权限步骤没有记录错误时，Primary 在 `companionSetupIntent == PENDING` 且本进程尚未发起设置的条件下，异步请求 `companion.setup`。空失败列表仅在记录仍为 `PENDING` 时写为 `DONE`。失败、回复不确定或进程结束使 `PENDING` 可在下次进程启动时重试，当前进程的自动触发为一次。`removeCompanion` 先持久化 `MANUAL_ONLY`，写入成功且设置任务空闲时发送 RPC。该字段控制自动设置，自更新保留此字段。
 
-维护页的 `retryCompanionSetup` 接受任一记录值，要求 Primary、Daemon 已连接且没有正在执行的设置任务。它保存 `PENDING` 并重置本进程的触发标记，然后等待进行中的握手，必要时发起一轮握手。布尔返回值表示握手已发出设置请求，设置完成与否由后续 RPC 结果确定。`DONE` 和 `REMOVED` 的设置需求由用户从维护页明确发起。
+维护页的 `retryCompanionSetup` 接受任一记录值，要求 Primary、Daemon 已连接且没有正在执行的设置任务。它保存 `PENDING` 并重置本进程的触发标记，然后等待进行中的握手，必要时发起一轮握手。布尔返回值表示握手已发出设置请求，设置完成与否由后续 RPC 结果确定。`DONE` 和 `MANUAL_ONLY` 的设置需求由用户从维护页明确发起。
 
 握手代码见 [`ProductRuntime.kt`](../../app/src/main/kotlin/app/tekit/ProductRuntime.kt)、[`DaemonVersionCheck.kt`](../../app/src/main/kotlin/app/tekit/DaemonVersionCheck.kt) 和 [`DaemonRegistry.kt`](../../app/src/main/kotlin/app/tekit/DaemonRegistry.kt)。
 

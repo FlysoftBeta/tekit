@@ -2,52 +2,30 @@ package app.tekit.daemon.companion
 
 import android.content.ComponentName
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import android.util.Log
-import app.tekit.daemon.AppSession
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonTarget
 import app.tekit.daemon.MainScope
 import app.tekit.daemon.ensure.EnsureTargets
 import app.tekit.daemon.ensure.clearAutoActivationMirror
-import app.tekit.daemon.mdm.SelfRegistration
-import app.tekit.daemon.system.Installer
 import app.tekit.daemon.system.ListCodec
+import app.tekit.daemon.system.Packages
 import app.tekit.daemon.system.requireVpnProviderRemovable
 import app.tekit.protocol.CompanionRemoveResult
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
+import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 private typealias MainCompanionRemoveScope = MainScope
 
-/**
- * `companion.remove`: removes the main-user App and everything tekit registered or changed for the
- * main user.
- *
- * The run always uses the fixed [MainScope]: the main-user settings, package service, installer,
- * display and ensure engine. The managed target's services are not read or written. When the main
- * App is not attached, the main package service and installer supplied by the primary session still
- * carry the cleanup and the removal.
- *
- * The call holds the dispatcher's exclusive gate. The handler stops the main-user ensure engine so
- * it cannot write the restored settings back, restores the main-user settings and tekit's
- * helper-policy rows including the main-user auto-activation mirror, and removes app.tekit's own
- * MDM row and install-whitelist entry. The main-user App is removed after the reply, so the frame
- * leaves the daemon first; the call is idempotent when the App is already absent. Once the main
- * App is absent, a later `system.policy` only records its policy and the main ensure does not
- * restart until the main Companion is installed again.
- *
- * A failed run before the reply does not remove the main App: it re-asserts tekit's main-user
- * registration when the main App session is attached, restarts the main-user ensure engine, and
- * returns the failures in the result. A removal that fails after the reply is logged and recorded
- * while the daemon stays serving. The daemon keeps serving after the removal attempt because its
- * target is the managed App.
- */
+private data class MainCompanionRegistration(val row: MdmRow?, val whitelisted: Boolean)
+
+/** Removes the main-user Companion, confirms its absence and handles recovery under one exclusive RPC. */
 internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
         on(Methods.CompanionRemove) { remove() }
@@ -62,7 +40,6 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
         }
         runtime.session ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
         val scope = runtime.mainScope
-        val mainSession = runtime.companionSession
         val report = CompanionRemoveReport()
         if (!attemptStep(report, "check whether the main Companion can be removed") {
                 scope.settings.requireVpnProviderRemovable(Endpoints.APP_PACKAGE)
@@ -70,30 +47,37 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
         ) {
             return report.result()
         }
+        val installer = scope.installer
+        val packages = scope.packages
+        if (installer == null || packages == null) {
+            report.record(
+                "prepare to uninstall ${Endpoints.APP_PACKAGE}",
+                RpcException(ErrorCode.UNAVAILABLE, "the main package service or installer is not available"),
+            )
+            return report.result()
+        }
         scope.ensureEngine?.stop()
         val mdmInstalled = mdmServiceInstalled(scope, report)
         restoreSystem(scope, report)
         restoreHelperPolicy(mdmInstalled, report)
-        if (report.succeeded) {
-            removeSelfRegistration(scope, mdmInstalled, report)
+        val registration = if (report.succeeded && mdmInstalled) {
+            removeSelfRegistration(scope, report)
         } else {
-            recoverAfterFailure(scope, mainSession, report)
-            return report.result()
+            null
+        }
+        if (report.succeeded) {
+            attempt(report, "uninstall ${Endpoints.APP_PACKAGE} from the main user") {
+                scope.settings.requireVpnProviderRemovable(Endpoints.APP_PACKAGE)
+                uninstallMainCompanion(
+                    uninstall = { installer.uninstall(Endpoints.APP_PACKAGE) },
+                    isInstalled = { packages.isInstalledForUser(Endpoints.APP_PACKAGE) },
+                    waitForRemoval = { SystemClock.sleep(COMPANION_REMOVE_CONFIRM_INTERVAL_MS) },
+                )
+            }
         }
         if (!report.succeeded) {
-            recoverAfterFailure(scope, mainSession, report)
-            return report.result()
+            recoverAfterFailure(scope, packages, registration, report)
         }
-        val installer = scope.installer
-        if (installer == null) {
-            report.record(
-                "uninstall ${Endpoints.APP_PACKAGE}",
-                RpcException(ErrorCode.UNAVAILABLE, "the main installer is not available"),
-            )
-            recoverAfterFailure(scope, mainSession, report)
-            return report.result()
-        }
-        scheduleMainAppRemoval(installer, mainSession)
         return report.result()
     }
 
@@ -215,34 +199,33 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
         }
     }
 
-    /**
-     * Removes app.tekit's main-user install-whitelist entry and MDM row. The whitelist is removed
-     * first, so a failed row delete leaves the row in place while the whitelist can be restored
-     * without an App session.
-     */
+    /** Captures tekit's own row and whitelist entry, then clears them and refreshes the catalogue. */
     private fun removeSelfRegistration(
         scope: MainCompanionRemoveScope,
-        mdmInstalled: Boolean,
         report: CompanionRemoveReport,
-    ) {
-        if (!mdmInstalled) {
-            return
-        }
+    ): MainCompanionRegistration? {
+        val registration = attempt(report, "read tekit's main-user registration") {
+            MainCompanionRegistration(
+                row = runtime.mdmCatalog.queryByPackage(Endpoints.APP_PACKAGE),
+                whitelisted = scope.settings.hasInstallWhitelistEntry(Endpoints.APP_PACKAGE),
+            )
+        } ?: return null
         if (!attemptStep(report, "remove ${Endpoints.APP_PACKAGE} from the main-user install whitelist") {
                 scope.settings.removeInstallWhitelist(CompanionRemoveTargets.selfPackages)
             }
         ) {
-            return
+            return registration
         }
         if (!attemptStep(report, "delete the MDM row of ${Endpoints.APP_PACKAGE}") {
                 runtime.mdmCatalog.delete(Endpoints.APP_PACKAGE)
             }
         ) {
-            return
+            return registration
         }
         attemptStep(report, "refresh the MDM catalogue") {
             runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
         }
+        return registration
     }
 
     /** True when mdmservice is installed; a missing MDM is skipped, an unreadable state is recorded. */
@@ -272,90 +255,33 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
         }
     }
 
-    /**
-     * Puts tekit's main-user registration back after a failed run and restarts the main-user
-     * ensure engine. The row needs the attached main App session; when no main App is attached,
-     * the failure is logged without guessing its build metadata.
-     */
+    /** Restores captured registration for a possibly installed Companion and revives Ensure. */
     private fun recoverAfterFailure(
         scope: MainCompanionRemoveScope,
-        mainSession: AppSession?,
+        packages: Packages,
+        registration: MainCompanionRegistration?,
         report: CompanionRemoveReport,
     ) {
-        if (mainSession != null) {
-            attemptStep(report, "re-assert tekit's main-user MDM row") {
-                SelfRegistration.assert(mainSession, runtime.mdmCatalog)
+        if (registration != null && attempt(report, "check the main Companion during recovery") {
+                packages.isInstalledForUser(Endpoints.APP_PACKAGE)
+            } != false
+        ) {
+            if (registration.whitelisted) {
+                attemptStep(report, "restore tekit's main-user install whitelist entry") {
+                    scope.settings.addInstallWhitelist(Endpoints.APP_PACKAGE)
+                }
             }
-            attemptStep(report, "restore tekit's main-user install whitelist entry") {
-                scope.settings.addInstallWhitelist(Endpoints.APP_PACKAGE)
+            registration.row?.let { row ->
+                attemptStep(report, "restore tekit's main-user MDM row") {
+                    runtime.mdmCatalog.upsert(row)
+                    runtime.mdmCatalog.sendRefreshBroadcast(runtime.system)
+                }
             }
-        } else {
-            Log.w(
-                TAG,
-                "the main App is not attached; tekit's main-user MDM registration cannot be re-asserted",
-            )
         }
-        scope.ensureEngine?.restart(runtime.scope)
-        Log.i(TAG, "companion.remove did not complete; the main ensure engine is protecting the main user again")
-    }
-
-    /**
-     * Schedules the main App removal after the reply. The main App's row and whitelist are already
-     * gone; a failed removal logs the reason, records it in `system.status`, and re-asserts the
-     * registration when the main App session is still attached.
-     */
-    private fun scheduleMainAppRemoval(installer: Installer, mainSession: AppSession?) {
-        runtime.scope.launch {
-            delay(APP_REMOVE_DELAY_MS)
-            removeMainApp(installer, mainSession)
+        attempt(report, "restart the main-user ensure engine") {
+            scope.restartEnsure(runtime.scope)
         }
-        Log.i(TAG, "scheduled the main-user ${Endpoints.APP_PACKAGE} removal after the reply")
-    }
-
-    private fun removeMainApp(installer: Installer, mainSession: AppSession?) {
-        var removed = false
-        try {
-            runtime.mainScope.settings.requireVpnProviderRemovable(Endpoints.APP_PACKAGE)
-            installer.uninstall(Endpoints.APP_PACKAGE)
-            removed = true
-            Log.i(TAG, "removed the main-user ${Endpoints.APP_PACKAGE}")
-        } catch (failure: RpcException) {
-            if (failure.code == ErrorCode.NOT_FOUND) {
-                removed = true
-                Log.i(TAG, "the main-user ${Endpoints.APP_PACKAGE} was already absent")
-            } else {
-                Log.e(TAG, "main-user App removal failed: ${failure.describe()}", failure)
-            }
-        } catch (failure: Exception) {
-            Log.e(TAG, "main-user App removal failed: ${failure.describe()}", failure)
-        }
-        if (!removed) {
-            runtime.recordError("companion.remove could not remove the main-user ${Endpoints.APP_PACKAGE}")
-            reassertRegistrationQuietly(mainSession)
-        }
-    }
-
-    /** Best-effort registration restore after a failed main App removal. */
-    private fun reassertRegistrationQuietly(mainSession: AppSession?) {
-        if (mainSession == null) {
-            Log.w(
-                TAG,
-                "the main App is not attached; the failed main-user App removal leaves its registration unchanged",
-            )
-            return
-        }
-        try {
-            SelfRegistration.assert(mainSession, runtime.mdmCatalog)
-            runtime.mainScope.settings.addInstallWhitelist(Endpoints.APP_PACKAGE)
-            Log.i(TAG, "kept the main-user tekit registered because its removal failed")
-        } catch (failure: Exception) {
-            Log.e(
-                TAG,
-                "could not re-assert tekit's main-user MDM row after the failed removal: " +
-                    failure.describe(),
-                failure,
-            )
-        }
+        runtime.recordError(report.failures.joinToString("; ") { it.error.message })
     }
 
     private inline fun <T> attempt(
@@ -386,7 +312,6 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
 
     private companion object {
         const val TAG = "tekit-daemon-companion-remove"
-        const val APP_REMOVE_DELAY_MS = 1_000L
 
         val ASSISTANT_TARGET: ComponentName =
             ComponentName.unflattenFromString(EnsureTargets.ASSISTANT_COMPONENT)

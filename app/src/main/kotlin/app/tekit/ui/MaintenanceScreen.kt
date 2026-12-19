@@ -50,12 +50,12 @@ internal fun MaintenanceScreen(
             SettingsSection("主侧 Companion") {
                 LinkItem(
                     title = when (setupIntent) {
-                        CompanionSetupIntent.REMOVED -> "重新设置主侧 Companion"
+                        CompanionSetupIntent.MANUAL_ONLY -> "重新设置主侧 Companion"
                         CompanionSetupIntent.PENDING -> "重试主侧 Companion 设置"
                         CompanionSetupIntent.DONE -> "重新设置主侧 Companion"
                     },
                     summary = when (setupIntent) {
-                        CompanionSetupIntent.REMOVED -> "主侧 Companion 已移除；重新安装并配置主侧 Companion"
+                        CompanionSetupIntent.MANUAL_ONLY -> "自动设置已停用；可手动安装或配置主侧 Companion"
                         CompanionSetupIntent.PENDING -> "主侧 Companion 设置未完成；重新发起设置"
                         CompanionSetupIntent.DONE -> "主侧 Companion 被外部移除或需要重新配置时使用；不会自动重建"
                     },

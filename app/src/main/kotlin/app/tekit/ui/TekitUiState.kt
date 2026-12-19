@@ -765,31 +765,24 @@ internal class TekitUiState(
             try {
                 val result = withContext(Dispatchers.IO) { runtime.removeCompanion() }
                 if (result.failures.isEmpty()) {
-                    busy = false
-                    showMessage(
-                        runtime.lastCompanionRemoveMessage
-                            ?: RemovalAction.REMOVE_COMPANION.runningMessage,
-                    )
+                    runtime.lastCompanionRemoveMessage?.let(::showMessage)
                 } else {
                     removalFailure = RemovalFailure.CompanionRemove(result)
-                    busy = false
                 }
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
+                showMessage(runtime.lastCompanionRemoveMessage ?: failure.describe())
+            } finally {
                 busy = false
-                showMessage(
-                    "${RemovalAction.REMOVE_COMPANION.title} 失败：${failure.describe()}",
-                )
             }
         }
     }
 
     /**
      * Records the setup intent PENDING and drives the handshake whose policy push and permission
-     * read request `companion.setup` through the runtime. The Maintenance page offers this for every
-     * recorded intent: PENDING retries, REMOVED restores, and DONE repairs a main placement that was
-     * removed outside the product without automatically creating it.
+     * read request `companion.setup` through the runtime. The Maintenance page offers explicit setup
+     * for every recorded intent.
      */
     fun retryCompanionSetup() {
         if (busy) return
@@ -830,22 +823,16 @@ internal class TekitUiState(
             try {
                 val result = withContext(Dispatchers.IO) { runtime.deleteManagedProfile() }
                 if (result.failures.isEmpty()) {
-                    // The profile deletion removes this App; keep the UI locked until it does.
-                    showMessage(
-                        runtime.lastManagedProfileDeleteMessage
-                            ?: RemovalAction.DELETE_MANAGED_PROFILE.runningMessage,
-                    )
+                    runtime.lastManagedProfileDeleteMessage?.let(::showMessage)
                 } else {
                     removalFailure = RemovalFailure.ManagedProfileDelete(result)
-                    busy = false
                 }
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
+                showMessage(runtime.lastManagedProfileDeleteMessage ?: failure.describe())
+            } finally {
                 busy = false
-                showMessage(
-                    "${RemovalAction.DELETE_MANAGED_PROFILE.title} 失败：${failure.describe()}",
-                )
             }
         }
     }

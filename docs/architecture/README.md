@@ -97,15 +97,15 @@ Android 的工作资料托管注册建立 Managed Profile 并将 tekit 管理员
 
 ### Companion 设置意图
 
-Primary 持久化意图，并在策略推送和权限读取均成功的握手中协调设置。新建记录初始化为 `pending`，安装器配置保留该值。缺少意图字段的记录按 `done` 处理。
+Primary 持久化意图，并在策略推送和权限读取均成功的握手中协调设置。新建记录初始化为 `PENDING`，安装器配置保留该值。缺少意图字段的记录按 `DONE` 处理。
 
 | 意图 | 产品行为 |
 | --- | --- |
-| `pending` | 设置待完成。每个 Primary 进程最多自动请求一次。只有空失败列表才能写入 `done`，失败、不确定回复或进程死亡继续保留 `pending`。 |
-| `done` | 设置完成。外部卸载后的恢复由用户显式重试触发。 |
-| `removed` | 已要求移除 Main User 侧组件。Primary 先写入该值，写入成功才请求移除。失败和不确定结果也保留该意图。 |
+| `PENDING` | 设置待完成。每个 Primary 进程最多自动请求一次。只有空失败列表才能写入 `DONE`，失败、不确定回复或进程死亡继续保留 `PENDING`。 |
+| `DONE` | 设置完成。外部卸载后的恢复由用户显式重试触发。 |
+| `MANUAL_ONLY` | 仅手动设置 Companion。Primary 在用户确认移除后先写入该值，写入成功才请求移除。该意图独立于 Main User 的安装事实。 |
 
-维护页上的显式重试适用于所有意图，先写 `pending`，再经一次满足条件的握手请求设置。只有 Companion 设置可创建缺失的 Main User 落点。Main User 已有安装时，Daemon 按安装事实收敛策略，即使意图为 `removed`。用户可再次请求移除。[App 实现](../implementation/app.md) · [状态实现](../implementation/state.md)
+维护页上的显式重试适用于所有意图，先写 `PENDING`，再经一次满足条件的握手请求设置。只有 Companion 设置可创建缺失的 Main User 落点。Main User 已有安装时，Daemon 按安装事实收敛策略。用户可再次请求移除。[App 实现](../implementation/app.md) · [状态实现](../implementation/state.md)
 
 <a id="companion-setup"></a>
 
@@ -208,15 +208,15 @@ Primary 验证候选更新并记录更新请求。目标必须与现有安装的
 
 ## Main User 侧移除
 
-Primary 先持久化 `removed`，再请求 Daemon 处理固定 Main User 作用域。操作要求 tekit 当前未被配置为 Main User 的 Always-on VPN。Daemon 停止策略收敛、恢复所管理的 Main User 系统值、移除 helper 策略行和自身注册，在回复后卸载 Companion。Managed Profile、其他应用及其目录行和 Daemon 服务均保留。该操作可用于 Companion 已经缺失的情形。
+Primary 先持久化 `MANUAL_ONLY`，再请求 Daemon 处理固定 Main User 作用域。操作要求 tekit 当前未被配置为 Main User 的 Always-on VPN。Daemon 在独占操作内停止策略收敛、恢复所管理的 Main User 系统值、移除 helper 策略行和自身注册、卸载 Companion 并回读包状态。Managed Profile、其他应用及其目录行和 Daemon 服务均保留。该操作可用于 Companion 已经缺位的情形。
 
-回复前失败会保留 Companion，Daemon 恢复策略收敛，并在 Main User 会话仍有效时补偿自身注册。回复后卸载仍可能失败，失败写入日志。有效的 Main User 会话允许补偿注册。Primary 一直保留 `removed`，用户可显式重试。[移除实现](../implementation/removal.md)
+操作失败时，Daemon 在同一独占操作内尝试恢复策略收敛，并根据包状态恢复捕获的自身注册。只有包管理器确认 Companion 缺位且清理成功，Primary 才报告完成。用户可核对系统状态后重试。[移除实现](../implementation/removal.md)
 
 <a id="managed-profile-deletion"></a>
 
 ## Managed Profile 删除
 
-Primary 请求 Daemon 删除固定目标。Daemon 先回复，再执行系统删除并在有限窗口中确认目标消失。资料确实缺失后，Daemon 清理指向该目标的标记与 Main User 自动激活镜像，并退出。Primary 与 Product State 随资料移除。已经缺失的目标走相同的清理和退出路径。预检或删除确认失败时，Daemon 保持服务。确认删除后的清理失败写入日志，Daemon 仍退出。
+Primary 请求 Daemon 删除固定目标。Daemon 独占执行目标预检、Android 删除调用和有界的用户状态确认。资料缺位后，Daemon 清理匹配的资料标记及 Main User 自动激活镜像，并进入停止状态。已缺位的目标走相同的清理和退出路径。预检或删除确认失败时，Daemon 保持服务。Android 可在回复送达前结束 Primary 和其资料。
 
 本操作保留 Companion、自身目录行和白名单。失去目标后，Companion 无法维持转发。若两个落点均需移除，应先请求 Main User 侧移除。资料删除后，Main User 可从 Android 系统设置卸载 Companion。两条产品内移除路径均要求 Daemon 已连接。[移除构想](../idea/removal.md) · [移除实现](../implementation/removal.md)
 
@@ -224,7 +224,7 @@ Primary 请求 Daemon 删除固定目标。Daemon 先回复，再执行系统删
 
 ## 失败边界与平台验证
 
-- **产品意图和设备事实分别结算。** 设置按失败列表结算，更新按目标版读回结算，资料删除按系统用户列表确认。设置和更新的部分副作用可保留，后续请求按实际状态运行。
+- **产品意图和设备事实分别结算。** 设置按失败列表结算，更新按目标版读回结算，Companion 移除按包状态确认，资料删除按 Android 用户状态确认。后续请求按实际状态运行。
 - **短期恢复与稳态收敛分别执行。** 设置日志供下一次设置恢复。策略循环由已收到的策略和 Main User 的真实安装状态驱动。
 - **跨用户能力依赖设备环境。** 安装、OEM Provider、系统设置、AppOps、工程模式和资料 API 都依赖 Android 或 OEM 服务。关键服务不可用时报告失败。
-- **真机验证覆盖系统交互。** 托管注册与权限检查、域内安装回执、跨用户会话、两侧 VPN 策略与转发、回复后的移除和删除确认、自动激活，以及前台用户的显示试调，均需在设备上验证。
+- **真机验证覆盖系统交互。** 托管注册与权限检查、域内安装回执、跨用户会话、两侧 VPN 策略与转发、Companion 与资料的删除确认、自动激活，以及前台用户的显示试调，均需在设备上验证。

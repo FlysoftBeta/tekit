@@ -65,9 +65,9 @@ Primary 的 `SettingsActivity` 处理 `density|screenSize|smallestScreenSize|scr
 
 [`MaintenanceScreen`](../../app/src/main/kotlin/app/tekit/ui/MaintenanceScreen.kt) 显示版本、更新结果、Companion 设置、移除操作和诊断入口。更新选择器接受完整 `*.tar.zst` 或首卷，运行时请求下一卷时打开对应选择器。
 
-Companion 设置行始终可见，Daemon 已连接且操作空闲时可用。`PENDING` 使用“重试主侧 Companion 设置”，`REMOVED` 和 `DONE` 使用“重新设置主侧 Companion”。摘要分别描述未完成、已移除、外部移除或变更的状态。三个值都走 `retryCompanionSetup`，先保存 `PENDING`，再由握手触发设置请求。新增意图值时同步维护页文案及运行时触发条件。
+Companion 设置行始终可见，Daemon 已连接且操作空闲时可用。`PENDING` 使用“重试主侧 Companion 设置”，`MANUAL_ONLY` 和 `DONE` 使用“重新设置主侧 Companion”。`MANUAL_ONLY` 的摘要说明自动设置已停用。三个值都走 `retryCompanionSetup`，先保存 `PENDING`，再由握手触发设置请求。
 
-[`RemovalAction`](../../app/src/main/kotlin/app/tekit/ui/Uninstall.kt) 分别处理 `REMOVE_COMPANION` 和 `DELETE_MANAGED_PROFILE`，各自拥有摘要、确认文案、RPC 结果和失败列表。Daemon 未连接时两项禁用，并提示可在系统设置卸载 Companion。删除 Managed Profile 可能在返回成功后结束当前 App。参见 [移除](removal.md)。
+[`RemovalAction`](../../app/src/main/kotlin/app/tekit/ui/Uninstall.kt) 分别处理 `REMOVE_COMPANION` 和 `DELETE_MANAGED_PROFILE`，各自拥有摘要、确认文案、RPC 结果和失败列表。Daemon 未连接时两项禁用，并提示可在系统设置卸载 Companion。回复丢失或结果未确认时，页面释放操作锁并提示核对 Android 状态。Android 删除 Managed Profile 时可在回复前结束当前 App。参见 [移除](removal.md)。
 
 ### 日志
 

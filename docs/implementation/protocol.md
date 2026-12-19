@@ -147,7 +147,7 @@ App 按 `mayHaveExecuted` 判定能否清理安装 claim。请求可能已执行
 
 - `update.install` 总是安装或更新 Primary，并按调用开始时的安装状态决定是否更新 Companion。请求版本至少等于现存位置的已安装版本。Companion 存在时，Daemon 负责安装、self row、目录刷新和 Primary 安装，并从更新后的 Primary APK 安排重启。Companion 缺失时仅更新 Primary、刷新目录和安排重启。成功返回 `UpdateStatus`，其中 `phase = INSTALLED`。见 [installation.md](installation.md)。
 - `companion.setup` 由 Primary 发起并全程持有独占。Daemon 调度整个安装配置过程，返回 `CompanionSetupResult`。空失败列表表示安装和配置已完成。失败时保留已完成的安装和目录更新，恢复逻辑见 [daemon.md](daemon.md)。
-- `companion.setup`、`companion.remove`、`managedProfile.delete` 各自定义结果和失败类型。每个结果包含 `failures`，失败项包含 `error: RpcError`。清理由各操作自行调度，阶段信息通过错误消息报告。见 [daemon.md](daemon.md) 和 [removal.md](removal.md)。
+- `companion.setup`、`companion.remove`、`managedProfile.delete` 各自定义结果和失败类型。每个结果包含 `failures`，失败项包含 `error: RpcError`。移除和删除的空失败列表表示目标缺位且清理完成。Android 删除资料时能在回复前结束调用方。见 [daemon.md](daemon.md) 和 [removal.md](removal.md)。
 - `dock.open` 是 Companion 专属的固定窗口调用。Daemon 在目标 Profile 打开 `app.tekit/app.tekit.DockActivity`。`system.startActivity` 由 Primary 提交组件名并独占执行，作用域同样为目标 Profile。
 
 ### 数据结构

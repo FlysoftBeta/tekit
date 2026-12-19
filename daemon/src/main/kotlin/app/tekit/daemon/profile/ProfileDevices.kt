@@ -25,7 +25,7 @@ import java.lang.reflect.InvocationTargetException
  * signatures:
  * `getProfiles(int, boolean)`, `canAddMoreManagedProfiles(int, boolean)`,
  * `createProfileForUserEvenWhenDisallowed(String, int, int, String[])` and
- * `removeUserEvenWhenDisallowed(int)`. Some builds expose only the one-argument `getProfiles(int)`,
+ * `removeUser(int)` and `getUserInfo(int)`. Some builds expose only the one-argument `getProfiles(int)`,
  * which returns the same list of enabled and disabled profiles; that method is used when the
  * two-argument one is absent.
  *
@@ -47,7 +47,14 @@ internal class ProfileDevices(private val context: Context) :
             readProfiles(userManager(), parentUserId).map(::profileUser)
         }
 
-    /** True when the hidden `removeUserEvenWhenDisallowed(int)` is exposed by this UserManager. */
+    override fun userExists(userId: Int): Boolean =
+        call("check whether user $userId exists") {
+            val manager = userManager()
+            val method = manager.javaClass.getMethod(GET_USER_INFO, Int::class.javaPrimitiveType)
+            method.invoke(manager, userId) != null
+        }
+
+    /** True when the policy-enforcing deletion method is exposed by this UserManager. */
     override fun supportsDelete(): Boolean = try {
         deleteUserMethod(userManager()) != null
     } catch (failure: Exception) {
@@ -66,28 +73,24 @@ internal class ProfileDevices(private val context: Context) :
         false
     }
 
-    /**
-     * Deletes [userId] through the hidden `UserManager.removeUserEvenWhenDisallowed(int)`. The
-     * daemon runs as the system uid, which holds the user-management permission; the method
-     * bypasses the DISALLOW_REMOVE_USER and DISALLOW_REMOVE_MANAGED_PROFILE restrictions.
-     */
+    /** Asks Android to delete [userId] subject to its user restrictions. */
     override fun deleteProfile(userId: Int): Boolean =
         call("delete managed profile $userId") {
             val manager = userManager()
             val method = deleteUserMethod(manager) ?: throw RpcException(
                 ErrorCode.UNAVAILABLE,
-                "UserManager has no $REMOVE_USER_EVEN_WHEN_DISALLOWED(int) method",
+                "UserManager has no $REMOVE_USER(int) method",
             )
             val removed = method.invoke(manager, userId) as? Boolean
                 ?: throw RpcException(
                     ErrorCode.INTERNAL,
-                    "UserManager.$REMOVE_USER_EVEN_WHEN_DISALLOWED returned no boolean",
+                    "UserManager.$REMOVE_USER returned no boolean",
                 )
             removed
         }
 
     private fun deleteUserMethod(manager: UserManager): java.lang.reflect.Method? = try {
-        manager.javaClass.getMethod(REMOVE_USER_EVEN_WHEN_DISALLOWED, Int::class.javaPrimitiveType)
+        manager.javaClass.getMethod(REMOVE_USER, Int::class.javaPrimitiveType)
     } catch (_: NoSuchMethodException) {
         null
     }
@@ -262,6 +265,7 @@ internal class ProfileDevices(private val context: Context) :
         const val GET_PROFILES = "getProfiles"
         const val CAN_ADD_MORE_MANAGED_PROFILES = "canAddMoreManagedProfiles"
         const val CREATE_PROFILE_EVEN_WHEN_DISALLOWED = "createProfileForUserEvenWhenDisallowed"
-        const val REMOVE_USER_EVEN_WHEN_DISALLOWED = "removeUserEvenWhenDisallowed"
+        const val REMOVE_USER = "removeUser"
+        const val GET_USER_INFO = "getUserInfo"
     }
 }

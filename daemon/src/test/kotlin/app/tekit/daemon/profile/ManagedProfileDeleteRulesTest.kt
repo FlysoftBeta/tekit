@@ -24,56 +24,35 @@ class ManagedProfileDeleteRulesTest {
     )
 
     @Test
-    fun aManagedTargetIsDeletedAndItsMarkerIsCleared() {
-        val plan = ManagedProfileDeleteRules.decide(10, listOf(mainUser, managed()), "10")
+    fun aManagedTargetIsSelectedForDeletion() {
+        val plan = ManagedProfileDeleteRules.decide(10, listOf(mainUser, managed()))
 
         assertEquals(ManagedProfileDeleteAction.DELETE, plan.action)
         assertEquals(10, plan.profileUserId)
-        assertTrue(plan.clearMarker)
         assertNull(plan.reason)
     }
 
     @Test
-    fun aManagedTargetWithoutItsMarkerIsStillDeleted() {
-        val plan = ManagedProfileDeleteRules.decide(10, listOf(mainUser, managed()), null)
-
-        assertEquals(ManagedProfileDeleteAction.DELETE, plan.action)
-        assertFalse(plan.clearMarker)
-    }
-
-    @Test
-    fun anotherProfilesMarkerIsKept() {
-        for (marker in listOf("11", "not-a-user", "")) {
-            val plan = ManagedProfileDeleteRules.decide(10, listOf(mainUser, managed()), marker)
-
-            assertEquals(marker, ManagedProfileDeleteAction.DELETE, plan.action)
-            assertFalse(marker, plan.clearMarker)
+    fun onlyValidMarkersForTheTargetMatch() {
+        assertTrue(ManagedProfileDeleteRules.markerNames("10", 10))
+        for (marker in listOf("11", "not-a-user", "", null)) {
+            assertFalse(ManagedProfileDeleteRules.markerNames(marker, 10))
         }
     }
 
     @Test
-    fun anAbsentTargetIsAlreadyDeletedAndItsMarkerIsCleared() {
-        val plan = ManagedProfileDeleteRules.decide(10, listOf(mainUser), "10")
+    fun aTargetMissingFromTheParentProfileListRequiresAbsenceConfirmation() {
+        val plan = ManagedProfileDeleteRules.decide(10, listOf(mainUser))
 
-        assertEquals(ManagedProfileDeleteAction.ALREADY_ABSENT, plan.action)
-        assertTrue(plan.clearMarker)
+        assertEquals(ManagedProfileDeleteAction.CHECK_ABSENCE, plan.action)
     }
 
     @Test
-    fun anAbsentTargetWithoutItsMarkerIsAlreadyDeleted() {
-        val plan = ManagedProfileDeleteRules.decide(10, listOf(mainUser), null)
-
-        assertEquals(ManagedProfileDeleteAction.ALREADY_ABSENT, plan.action)
-        assertFalse(plan.clearMarker)
-    }
-
-    @Test
-    fun theMainUserIsRefusedWithoutResolvingAMarkerProfile() {
-        val plan = ManagedProfileDeleteRules.decide(0, listOf(mainUser, managed()), "10")
+    fun theMainUserIsRefused() {
+        val plan = ManagedProfileDeleteRules.decide(0, listOf(mainUser, managed()))
 
         assertEquals(ManagedProfileDeleteAction.REFUSE, plan.action)
         assertNull(plan.profileUserId)
-        assertFalse(plan.clearMarker)
     }
 
     @Test
@@ -86,19 +65,17 @@ class ManagedProfileDeleteRulesTest {
             initialized = true,
         )
 
-        val plan = ManagedProfileDeleteRules.decide(11, listOf(mainUser, secondary), "11")
+        val plan = ManagedProfileDeleteRules.decide(11, listOf(mainUser, secondary))
 
         assertEquals(ManagedProfileDeleteAction.REFUSE, plan.action)
         assertTrue(plan.reason.orEmpty().contains("not a managed profile"))
-        assertFalse(plan.clearMarker)
     }
 
     @Test
     fun anInvalidTargetUserIsRefused() {
-        val plan = ManagedProfileDeleteRules.decide(-1, listOf(mainUser), "-1")
+        val plan = ManagedProfileDeleteRules.decide(-1, listOf(mainUser))
 
         assertEquals(ManagedProfileDeleteAction.REFUSE, plan.action)
-        assertFalse(plan.clearMarker)
         assertNull(plan.profileUserId)
     }
 
@@ -107,10 +84,9 @@ class ManagedProfileDeleteRulesTest {
         val plan = ManagedProfileDeleteRules.decide(
             10,
             listOf(mainUser, managed(id = 10), managed(id = 11)),
-            "10",
         )
 
         assertEquals(ManagedProfileDeleteAction.DELETE, plan.action)
-        assertTrue(plan.clearMarker)
+        assertEquals(10, plan.profileUserId)
     }
 }

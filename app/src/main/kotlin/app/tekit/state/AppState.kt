@@ -8,15 +8,14 @@ import kotlinx.serialization.Serializable
 /**
  * The main-user Companion setup intent owned by the App.
  *
- * [PENDING] means a setup is owed; [DONE] means the setup completed and an external removal is not
- * re-created automatically, though an explicit setup retry can repair it; [REMOVED] means the user
- * removed the main Companion and only the explicit setup retry or a fresh install sets it up again.
+ * [PENDING] requests automatic setup. [DONE] records a completed setup. [MANUAL_ONLY] disables
+ * automatic setup after the user requests removal, whatever the Main User installation state.
  */
 @Serializable
 enum class CompanionSetupIntent {
     PENDING,
     DONE,
-    REMOVED,
+    MANUAL_ONLY,
 }
 
 /**

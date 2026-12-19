@@ -116,7 +116,7 @@ internal object CompanionSetupTrigger {
 
     /**
      * The intent after a setup reply. An empty failure list records DONE from PENDING; a failed or
-     * uncertain reply leaves the intent unchanged, and a recorded removal is never overwritten.
+     * uncertain reply leaves the intent unchanged.
      */
     fun afterResult(
         current: CompanionSetupIntent,
@@ -146,22 +146,19 @@ internal object CompanionSetupTrigger {
 
 /** The App-side intent sequence of the main-user Companion removal. */
 internal object CompanionRemoval {
-    /** The record with the main Companion removal intent written. */
-    fun removed(state: AppState): AppState =
-        state.copy(companionSetupIntent = CompanionSetupIntent.REMOVED)
+    /** The setup intent written when the user confirms the removal request. */
+    fun manualSetupOnly(state: AppState): AppState =
+        state.copy(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY)
 
     /**
-     * Persists the removal intent before the daemon call.
-     *
-     * The call result, an uncertain reply or a thrown failure never clears the intent, so a later
-     * process does not create the main Companion again automatically. Only a fresh install or the
-     * explicit setup retry changes it.
+     * Persists manual-only setup before calling the daemon. The user's setup choice is independent
+     * of the outcome of removal.
      */
-    suspend fun <R> afterMarkingRemoved(
-        markRemoved: suspend () -> Unit,
+    suspend fun <R> afterDisablingAutomaticSetup(
+        disableAutomaticSetup: suspend () -> Unit,
         call: suspend () -> R,
     ): R {
-        markRemoved()
+        disableAutomaticSetup()
         return call()
     }
 }
@@ -1006,28 +1003,34 @@ class ProductRuntime internal constructor(
         }
     }
 
-    /**
-     * Removes the main-user Companion through `companion.remove` and returns the daemon's failure
-     * list. The intent is recorded as [CompanionSetupIntent.REMOVED] before the call and stays
-     * REMOVED for every outcome, so a later process does not create the main Companion
-     * automatically; the user retries the removal or the explicit setup retry from the Maintenance
-     * page. The managed profile is left untouched; the result is published as
-     * [Snapshot.lastCompanionRemoveMessage] and a failure is rethrown for the UI.
-     */
+    /** Saves manual-only setup and asks the daemon to remove and confirm the Main User Companion. */
     suspend fun removeCompanion(): CompanionRemoveResult {
-        requireDaemon()
         setCompanionRemoveMessage("正在移除主侧 Companion…")
         return try {
-            val result = CompanionRemoval.afterMarkingRemoved(
-                markRemoved = { persistState { CompanionRemoval.removed(it) } },
-                call = { daemonCall(Methods.CompanionRemove, Unit) },
+            requireDaemon()
+            val result = CompanionRemoval.afterDisablingAutomaticSetup(
+                disableAutomaticSetup = { persistState(CompanionRemoval::manualSetupOnly) },
+                call = {
+                    if (companionSetupJob?.isActive == true) {
+                        throw RpcException(
+                            ErrorCode.UNAVAILABLE,
+                            "主侧 Companion 正在设置，请在设置结束后重试移除",
+                        )
+                    }
+                    daemonClient.call(Methods.CompanionRemove, Unit, COMPANION_REMOVE_TIMEOUT_MS)
+                },
             )
             setCompanionRemoveMessage(companionRemoveMessage(result))
             result
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: Exception) {
-            setCompanionRemoveMessage("移除主侧 Companion 失败：${failure.describe()}")
+            val message = if (failure.isMaintenanceOutcomeUnknown()) {
+                "无法确认主侧 Companion 的移除结果。请检查主用户的应用状态，再按需重试"
+            } else {
+                "移除主侧 Companion 失败"
+            }
+            setCompanionRemoveMessage("$message：${failure.describe()}")
             throw failure
         }
     }
@@ -1073,23 +1076,24 @@ class ProductRuntime internal constructor(
     }
 
     /**
-     * Deletes the current managed profile through `managedProfile.delete` and returns the daemon's
-     * failure list. The managed Primary, its settings and data go with the profile; the daemon
-     * removes this App's profile after a successful reply, so the process may die afterwards.
-     * Progress and the result are published as [Snapshot.lastManagedProfileDeleteMessage].
+     * Asks the daemon to delete its managed profile. Android can stop the Primary during deletion.
+     * Progress and any received result are published as [Snapshot.lastManagedProfileDeleteMessage].
      */
     suspend fun deleteManagedProfile(): ManagedProfileDeleteResult {
-        requireDaemon()
-        openLogs?.collector?.stop()
         setManagedProfileDeleteMessage("正在删除 managed profile…")
         return try {
-            val result = daemonCall(Methods.ManagedProfileDelete, Unit)
+            val result = daemonClient.call(Methods.ManagedProfileDelete, Unit)
             setManagedProfileDeleteMessage(managedProfileDeleteMessage(result))
             result
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: Exception) {
-            setManagedProfileDeleteMessage("删除 managed profile 失败：${failure.describe()}")
+            val message = if (failure.isMaintenanceOutcomeUnknown()) {
+                "无法确认 managed profile 的删除结果。请在 Android 设置中检查资料状态，再按需重试"
+            } else {
+                "删除 managed profile 失败"
+            }
+            setManagedProfileDeleteMessage("$message：${failure.describe()}")
             throw failure
         }
     }
@@ -1282,18 +1286,18 @@ class ProductRuntime internal constructor(
      * so neither the handshake nor the UI waits for the long daemon operation. A failure publishes
      * [Snapshot.lastError] and the log and is not retried automatically in this process.
      */
-    private fun requestCompanionSetup(daemon: IDaemonService) {
-        if (!isCurrent(daemon)) return
-        if (companionSetupJob?.isActive == true) return
+    private fun requestCompanionSetup(daemon: IDaemonService) = synchronized(publishLock) {
+        if (!isCurrent(daemon)) return@synchronized
+        if (companionSetupJob?.isActive == true) return@synchronized
         if (
             !CompanionSetupTrigger.shouldRequest(
                 intent = snapshot.state.companionSetupIntent,
                 alreadyRequested = companionSetupRequested.get(),
             )
         ) {
-            return
+            return@synchronized
         }
-        if (!companionSetupRequested.compareAndSet(false, true)) return
+        if (!companionSetupRequested.compareAndSet(false, true)) return@synchronized
         companionSetupJob = scope.launch { runCompanionSetup() }
     }
 
@@ -1326,7 +1330,7 @@ class ProductRuntime internal constructor(
         }
     }
 
-    /** Records DONE when the intent is still PENDING; a recorded removal is left untouched. */
+    /** Records DONE only for an active PENDING setup intent. */
     private fun recordCompanionSetupDone(result: CompanionSetupResult) {
         val current = snapshot.state.companionSetupIntent
         if (CompanionSetupTrigger.afterResult(current, result) != CompanionSetupIntent.DONE) {
@@ -1413,17 +1417,19 @@ class ProductRuntime internal constructor(
     }
 
     private fun companionRemoveMessage(result: CompanionRemoveResult): String =
-        if (result.failures.isEmpty()) {
-            "主侧 Companion 移除请求已完成"
-        } else {
-            "主侧 Companion 移除未完成，${result.failures.size} 项失败"
+        when {
+            result.failures.isEmpty() -> "主侧 Companion 已移除"
+            result.failures.any { it.error.code == ErrorCode.TIMEOUT } ->
+                "主侧 Companion 的移除结果未确认"
+            else -> "主侧 Companion 移除未完成，${result.failures.size} 项失败"
         }
 
     private fun managedProfileDeleteMessage(result: ManagedProfileDeleteResult): String =
-        if (result.failures.isEmpty()) {
-            "managed profile 删除请求已完成，profile 即将被删除"
-        } else {
-            "managed profile 删除未完成，${result.failures.size} 项失败"
+        when {
+            result.failures.isEmpty() -> "managed profile 已删除"
+            result.failures.any { it.error.code == ErrorCode.TIMEOUT } ->
+                "managed profile 的删除结果未确认"
+            else -> "managed profile 删除未完成，${result.failures.size} 项失败"
         }
 
     private fun reportError(message: String) {
@@ -1503,6 +1509,8 @@ class ProductRuntime internal constructor(
 
         /** Covers the daemon's main Companion install and its post-install ensure pass. */
         private const val COMPANION_SETUP_TIMEOUT_MS = 600_000L
+        /** Covers the exclusive wait, the uninstall observer and the package readback. */
+        private const val COMPANION_REMOVE_TIMEOUT_MS = 90_000L
         private const val BYTES_PER_MEGABYTE = 1024L * 1024
         private const val LOGS_REFRESH_INTERVAL_MS = 250L
 
@@ -1514,3 +1522,6 @@ class ProductRuntime internal constructor(
 
 private fun ErrorCode.isAttachRace(): Boolean =
     this == ErrorCode.PERMISSION_DENIED || this == ErrorCode.UNAVAILABLE
+
+private fun Exception.isMaintenanceOutcomeUnknown(): Boolean =
+    this is RpcException && (code.mayHaveExecuted || code == ErrorCode.PROTOCOL)

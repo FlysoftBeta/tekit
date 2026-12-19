@@ -186,23 +186,20 @@ val canAdd = manager.javaClass.getMethod(
 ).invoke(manager, parentUserId, false) as Boolean
 
 val remove = manager.javaClass.getMethod(
-    "removeUserEvenWhenDisallowed", Int::class.javaPrimitiveType,
+    "removeUser", Int::class.javaPrimitiveType,
 )
 val removed = remove.invoke(manager, userId) as Boolean
+
+val getUserInfo = manager.javaClass.getMethod("getUserInfo", Int::class.javaPrimitiveType)
+val exists = getUserInfo.invoke(manager, userId) != null
 ```
 
 - 部分构建提供一参 `getProfiles(int)`，返回启用及禁用的 profile。
 - `createProfileForUserEvenWhenDisallowed(name, flags, parentUserId, disallowedPackages)` 返回
   `UserInfo` 或 null（没有失败原因）；`FLAG_MANAGED_PROFILE = 0x20`。它不设 profile owner，也不启动
   新 profile。
-- `removeUserEvenWhenDisallowed(int)` 是 Android 9 的隐藏方法：UserManagerService 端要求
-  `MANAGE_USERS` 或 `CREATE_USERS`，uid 1000 的 system appId 在 `checkComponentPermission` 中直接放行，
-  system uid 可调用；它**绕过** `DISALLOW_REMOVE_USER` / `DISALLOW_REMOVE_MANAGED_PROFILE`。
-  返回 `false` 的情况至少包括：目标是 user 0、是当前用户、用户不存在、正在删除中；不能把 `false`
-  一概当“失败原因未知”。删除是异步的：服务先把用户标记为 disabled/removing，`stopUser` 的回调
-  完成后才 `finishRemoveUser`/`removeUserState`；调用后立即 `getProfiles` 可能仍看到这个禁用用户，
-  调用方要等待用户列表变化。OEM 可能不暴露该方法：反射 `getMethod("removeUserEvenWhenDisallowed", int)`
-  缺失时按“不可用”处理，不要假成功。真机时序与 OEM 可用性未验证。
+- `removeUser(int)` 是 UserManager 的隐藏方法，应用 Android 用户删除限制。布尔返回值表示平台是否接受请求。删除是异步的，用户可处于删除中。
+- `getUserInfo(int)` 按用户 ID 返回 `UserInfo` 或 null，可读到 `getProfiles` 省略的删除中用户。删除确认按目标 ID 回读。方法缺失或读失败表示无法确认用户状态。
 - 隐藏类 `UserInfo` 的 `id` 和 `flags` 是可反射读取的公开字段。`FLAG_INITIALIZED = 0x10`、
   `FLAG_MANAGED_PROFILE = 0x20`、`FLAG_DISABLED = 0x40`、`FLAG_QUIET_MODE = 0x80`。
   `FLAG_DISABLED` 位未设置时表示已启用。

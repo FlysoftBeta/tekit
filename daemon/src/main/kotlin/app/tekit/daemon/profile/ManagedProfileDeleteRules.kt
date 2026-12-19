@@ -3,18 +3,14 @@ package app.tekit.daemon.profile
 /** What `managedProfile.delete` should do with the target profile. */
 internal enum class ManagedProfileDeleteAction {
     DELETE,
-    ALREADY_ABSENT,
+    CHECK_ABSENCE,
     REFUSE,
 }
 
-/**
- * The deletion plan. [profileUserId] is the managed profile to delete for [DELETE]; [clearMarker]
- * is true only when the global marker names the deleted target; [reason] is set for [REFUSE].
- */
+/** The target to delete, or the reason it was refused. */
 internal data class ManagedProfileDeletePlan(
     val action: ManagedProfileDeleteAction,
     val profileUserId: Int? = null,
-    val clearMarker: Boolean = false,
     val reason: String? = null,
 )
 
@@ -29,7 +25,6 @@ internal object ManagedProfileDeleteRules {
     fun decide(
         targetUserId: Int,
         parentProfiles: List<ProfileUser>,
-        marker: String?,
     ): ManagedProfileDeletePlan {
         if (!ProfileSetupRules.isValidUserId(targetUserId)) {
             return ManagedProfileDeletePlan(
@@ -37,13 +32,9 @@ internal object ManagedProfileDeleteRules {
                 reason = "user $targetUserId is not a valid profile user",
             )
         }
-        val markerMatches = markerNames(marker, targetUserId)
         val profile = parentProfiles.firstOrNull { it.userId == targetUserId }
         if (profile == null) {
-            return ManagedProfileDeletePlan(
-                action = ManagedProfileDeleteAction.ALREADY_ABSENT,
-                clearMarker = markerMatches,
-            )
+            return ManagedProfileDeletePlan(ManagedProfileDeleteAction.CHECK_ABSENCE)
         }
         if (!profile.managed) {
             return ManagedProfileDeletePlan(
@@ -54,7 +45,6 @@ internal object ManagedProfileDeleteRules {
         return ManagedProfileDeletePlan(
             action = ManagedProfileDeleteAction.DELETE,
             profileUserId = targetUserId,
-            clearMarker = markerMatches,
         )
     }
 

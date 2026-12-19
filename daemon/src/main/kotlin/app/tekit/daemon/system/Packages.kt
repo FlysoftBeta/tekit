@@ -2,6 +2,7 @@ package app.tekit.daemon.system
 
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.IPackageDeleteObserver2
 import android.content.pm.IPackageManager
 import android.content.pm.PackageInfo
@@ -184,6 +185,17 @@ internal class Packages(
         binderCall("read the enabled state of $component") {
             manager.getComponentEnabledSetting(component, userId)
         }
+
+    /** Reads the bound user's installed bit, including packages hidden for that user. */
+    fun isInstalledForUser(packageName: String): Boolean = try {
+        val info = getPackageInfo(packageName, PackageManager.MATCH_UNINSTALLED_PACKAGES)
+        val app = info.applicationInfo
+            ?: throw RpcException(ErrorCode.UNAVAILABLE, "no application info for $packageName")
+        app.flags and ApplicationInfo.FLAG_INSTALLED != 0
+    } catch (failure: RpcException) {
+        if (failure.code != ErrorCode.NOT_FOUND) throw failure
+        false
+    }
 
     private fun isInstalled(packageName: String): Boolean = try {
         getPackageInfo(packageName)

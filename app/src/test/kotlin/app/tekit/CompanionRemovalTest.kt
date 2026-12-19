@@ -20,14 +20,14 @@ class CompanionRemovalTest {
     @get:Rule val temp = TemporaryFolder()
 
     @Test
-    fun `the removal intent is persisted before the daemon call`() = runBlocking {
+    fun `manual-only setup is persisted before the daemon call`() = runBlocking {
         val store = AppStateStore(File(temp.root, "app-state.json"))
         store.save(AppState(companionSetupIntent = CompanionSetupIntent.PENDING))
         var observedBeforeCall: CompanionSetupIntent? = null
 
         val result =
-            CompanionRemoval.afterMarkingRemoved(
-                markRemoved = { store.update(CompanionRemoval::removed) },
+            CompanionRemoval.afterDisablingAutomaticSetup(
+                disableAutomaticSetup = { store.update(CompanionRemoval::manualSetupOnly) },
                 call = {
                     observedBeforeCall = store.load().companionSetupIntent
                     CompanionRemoveResult(emptyList())
@@ -35,23 +35,23 @@ class CompanionRemovalTest {
             )
 
         assertTrue(result.failures.isEmpty())
-        assertEquals(CompanionSetupIntent.REMOVED, observedBeforeCall)
-        assertEquals(CompanionSetupIntent.REMOVED, store.load().companionSetupIntent)
+        assertEquals(CompanionSetupIntent.MANUAL_ONLY, observedBeforeCall)
+        assertEquals(CompanionSetupIntent.MANUAL_ONLY, store.load().companionSetupIntent)
     }
 
     @Test
-    fun `a failed daemon call keeps the removal intent`() = runBlocking {
+    fun `a lost daemon reply keeps manual-only setup`() = runBlocking {
         val store = AppStateStore(File(temp.root, "app-state.json"))
         store.save(AppState(companionSetupIntent = CompanionSetupIntent.DONE))
         var observedBeforeCall: CompanionSetupIntent? = null
         var failure: RpcException? = null
 
         try {
-            CompanionRemoval.afterMarkingRemoved(
-                markRemoved = { store.update(CompanionRemoval::removed) },
+            CompanionRemoval.afterDisablingAutomaticSetup(
+                disableAutomaticSetup = { store.update(CompanionRemoval::manualSetupOnly) },
                 call = {
                     observedBeforeCall = store.load().companionSetupIntent
-                    throw RpcException(ErrorCode.UNAVAILABLE, "gone")
+                    throw RpcException(ErrorCode.DISCONNECTED, "reply lost")
                 },
             )
         } catch (caught: RpcException) {
@@ -59,8 +59,8 @@ class CompanionRemovalTest {
         }
 
         assertNotNull(failure)
-        assertEquals(CompanionSetupIntent.REMOVED, observedBeforeCall)
-        assertEquals(CompanionSetupIntent.REMOVED, store.load().companionSetupIntent)
+        assertEquals(CompanionSetupIntent.MANUAL_ONLY, observedBeforeCall)
+        assertEquals(CompanionSetupIntent.MANUAL_ONLY, store.load().companionSetupIntent)
     }
 
     @Test
@@ -69,8 +69,8 @@ class CompanionRemovalTest {
         var failure: IllegalStateException? = null
 
         try {
-            CompanionRemoval.afterMarkingRemoved(
-                markRemoved = { throw IllegalStateException("disk") },
+            CompanionRemoval.afterDisablingAutomaticSetup(
+                disableAutomaticSetup = { throw IllegalStateException("disk") },
                 call = {
                     called = true
                     CompanionRemoveResult(emptyList())
