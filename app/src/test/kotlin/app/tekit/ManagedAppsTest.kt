@@ -62,14 +62,6 @@ class ManagedAppsTest {
     }
 
     @Test
-    fun aFailedRowWriteDropsTheClaimAndAFailedInstallDependsOnTheCode() {
-        assertFalse(installClaimSurvives(InstallStep.WRITE_ROW, ErrorCode.TIMEOUT))
-        assertFalse(installClaimSurvives(InstallStep.INSTALL, ErrorCode.BAD_REQUEST))
-        assertTrue(installClaimSurvives(InstallStep.INSTALL, ErrorCode.TIMEOUT))
-        assertTrue(installClaimSurvives(InstallStep.CORRECT_ROW, ErrorCode.BAD_REQUEST))
-    }
-
-    @Test
     fun theCatalogueRowIsWrittenInstalledAndCorrected() = runBlocking {
         val events = mutableListOf<String>()
 

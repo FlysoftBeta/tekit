@@ -32,7 +32,7 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.HelloResult
 import app.tekit.protocol.IflyLoginState
 import app.tekit.protocol.ManagedProfileDeleteResult
-import app.tekit.protocol.MdmRow
+import app.tekit.protocol.MdmInstalled
 import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PermissionSnapshot
@@ -47,6 +47,7 @@ import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
 import app.tekit.state.InstallerAppConfig
 import app.tekit.state.LogCollectConfig
+import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnConfig
 import app.tekit.vpn.VpnController
@@ -303,17 +304,9 @@ class ProductRuntime(
     @Volatile
     private var stateLoaded = false
 
-    /**
-     * The Primary's VPN intent, changed only by the Network page's master switch. The core startup
-     * watch reads it from its own thread; the persisted copy is [AppState.vpnWanted]. The Companion
-     * follows the primary user's always-on VPN setting instead of this value.
-     */
-    @Volatile
-    internal var vpnWanted: Boolean = true
-        private set
-
-    /** Serializes the policy writes that follow the switch, so the last user intent wins. */
+    /** Serializes daemon device policy writes with the handshake. */
     private val vpnPolicyLock = Mutex()
+    private val profileVpnLock = Mutex()
 
     /** Guards every read-modify-write of [snapshot] and the publication that follows it. */
     private val publishLock = Any()
@@ -409,7 +402,6 @@ class ProductRuntime(
                 loadError = "读取或初始化 app-state.json 失败：${failure.describe()}"
                 AppState()
             }
-            vpnWanted = loaded.vpnWanted
             try {
                 synchronized(publishLock) {
                     snapshot = Snapshot(
@@ -423,6 +415,7 @@ class ProductRuntime(
                     mutableSnapshot.value = snapshot
                     publishVpnConfig(loaded)
                 }
+                CrossProfileVpnSession.setVpnWanted(loaded.vpnWanted)
                 stateLoaded = true
             } finally {
                 // Also reached on a failed publication, so a waiting [applyInstallerConfig] never
@@ -561,7 +554,7 @@ class ProductRuntime(
             throw IllegalStateException(message, failure)
         }
         vpnPolicyLock.withLock {
-            pushCurrentPolicy(next.config.toDevicePolicy(vpnEnabled = vpnWanted))
+            pushCurrentPolicy(next.config.toDevicePolicy())
         }
         applyLogConfig(next.config.logCollect)
         return next
@@ -747,118 +740,26 @@ class ProductRuntime(
         handshakeJob = scope.launch { handshake(daemon) }
     }
 
-    /**
-     * Turns the Primary's VPN intent on, pushes the enabled policy and starts the service. The
-     * caller obtains the system consent dialog itself; the core startup watch keeps the service up
-     * from here. A Companion has no local VPN switch and returns without doing anything.
-     */
-    fun startVpn() {
+    fun startVpn() = setVpnWanted(true)
+
+    fun disableVpn() = setVpnWanted(false)
+
+    private fun setVpnWanted(wanted: Boolean) {
         if (role != RuntimeRole.PRIMARY) return
-        if (!DaemonRegistry.isConnected()) {
-            reportError("daemon 未连接，无法启动 VPN")
-            return
-        }
         scope.launch {
-            vpnPolicyLock.withLock {
-                if (!DaemonRegistry.isConnected()) {
-                    reportError("daemon 未连接，无法启动 VPN")
-                    return@withLock
-                }
-                try {
-                    daemonClient.call(
-                        Methods.SystemPolicy,
-                        snapshot.state.config.toDevicePolicy(vpnEnabled = true),
-                    )
-                    vpnWanted = true
-                    if (!persistVpnWantedNow(true)) {
-                        vpnWanted = false
-                        daemonClient.call(
-                            Methods.SystemPolicy,
-                            snapshot.state.config.toDevicePolicy(vpnEnabled = false),
-                        )
-                        return@withLock
-                    }
-                    refreshVpnConfig()
-                    VpnController.start(appContext)
-                } catch (failure: RpcException) {
-                    reportError("启动 VPN 失败：${failure.describe()}")
-                } catch (failure: RuntimeException) {
-                    reportError("启动 VPN 失败：${failure.describe()}")
-                }
+            initialStateLoaded.await()
+            profileVpnLock.withLock {
+                if (snapshot.state.vpnWanted != wanted && !persistVpnWantedNow(wanted)) return@withLock
+                CrossProfileVpnSession.setVpnWanted(wanted)
             }
+            StartupCoordinator.onVpnIntentChanged()
         }
     }
 
-    /**
-     * Turns the Primary's VPN intent off: push the off policy, run the one-shot `vpn.restore` op,
-     * and stop the service only when it reports no failed item. The op needs a live daemon; this
-     * method refuses without one, and a failed op restores the enabled policy so the switch stays
-     * on. A Companion has no local VPN switch and returns without doing anything.
-     */
-    fun disableVpn() {
-        if (role != RuntimeRole.PRIMARY) return
-        if (!DaemonRegistry.isConnected()) {
-            reportError("daemon 未连接，无法关闭 VPN")
-            return
-        }
-        scope.launch {
-            vpnPolicyLock.withLock {
-                if (!DaemonRegistry.isConnected()) {
-                    reportError("daemon 未连接，无法关闭 VPN")
-                    return@withLock
-                }
-                // Stop the startup watch from starting the service while the restore is running.
-                vpnWanted = false
-                try {
-                    daemonClient.call(
-                        Methods.SystemPolicy,
-                        snapshot.state.config.toDevicePolicy(vpnEnabled = false),
-                    )
-                    val result = daemonClient.call(Methods.VpnRestore, Unit)
-                    if (result.failures.isNotEmpty()) {
-                        restoreEnabledPolicy()
-                        val detail = result.failures.joinToString("；") {
-                            it.error.message
-                        }
-                        reportError("禁用 VPN 未完成：$detail")
-                        return@withLock
-                    }
-                    if (!persistVpnWantedNow(false)) {
-                        restoreEnabledPolicy()
-                        return@withLock
-                    }
-                    stopVpnService()
-                } catch (failure: RpcException) {
-                    restoreEnabledPolicy()
-                    reportError("禁用 VPN 失败：${failure.describe()}")
-                }
-            }
-        }
-    }
-
-    /**
-     * Best-effort re-enable after a failed disable; the ensure pass re-asserts the gates. Only the
-     * Primary owns this intent.
-     */
-    private suspend fun restoreEnabledPolicy() {
-        if (role != RuntimeRole.PRIMARY) return
-        vpnWanted = true
-        try {
-            daemonClient.call(
-                Methods.SystemPolicy,
-                snapshot.state.config.toDevicePolicy(vpnEnabled = true),
-            )
-        } catch (failure: RpcException) {
-            Log.w(TAG, "could not restore the enabled VPN policy: ${failure.describe()}")
-        }
-    }
-
-    /** Stops the service without changing the intent; used after the restore op succeeded. */
-    internal fun stopVpnService() {
-        try {
-            VpnController.stop(appContext)
-        } catch (failure: RuntimeException) {
-            reportError("停止 VPN 失败：${failure.describe()}")
+    /** Serializes local policy reconciliation with changes to the saved intent. */
+    internal suspend fun withVpnIntent(action: (Boolean) -> Unit) {
+        profileVpnLock.withLock {
+            if (configLoaded) action(snapshot.state.vpnWanted)
         }
     }
 
@@ -1129,39 +1030,42 @@ class ProductRuntime(
         persistState { state -> state.copy(appListBlocklist = normalized) }
     }
 
-    /**
-     * Installs one prepared package with the [selected] splits through the daemon. The caller waits;
-     * progress and the result are published as [Snapshot.lastInstallMessage] and a failure is
-     * rethrown for the UI.
-     */
-    internal suspend fun installPackage(prepared: PreparedInstall, selected: Set<String>): MdmRow {
+    internal suspend fun registerOutsidePackage(prepared: PreparedInstall, acceptUnknownVersion: Boolean) {
         requireDaemon()
-        setInstallMessage("正在安装 ${prepared.base.label}…")
+        ManagedApps.register(this, prepared, acceptUnknownVersion)
+    }
+
+    internal suspend fun deleteOutsideRegistration(packageName: String) {
+        requireDaemon()
+        ManagedApps.deleteRegistration(this, packageName)
+    }
+
+    internal suspend fun installOutsidePackage(
+        prepared: PreparedInstall,
+        selected: Set<String>,
+    ): MdmInstalled {
+        requireDaemon()
+        setInstallMessage("正在域外安装 ${prepared.base.label}…")
         return try {
-            val row = ManagedApps.install(this, prepared, selected)
-            setInstallMessage("已安装 ${row.name}（${row.packageName}）")
-            row
+            val installed = ManagedApps.install(this, prepared, selected)
+            setInstallMessage("已在域外安装 ${prepared.base.label}（${installed.packageName}）")
+            installed
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: Exception) {
-            setInstallMessage("安装失败：${failure.describe()}")
+            val prefix = if (failure is RpcException && failure.code.mayHaveExecuted) {
+                "域外安装结果待确认"
+            } else {
+                "域外安装未完成"
+            }
+            setInstallMessage("$prefix：${failure.describe()}")
             throw failure
         }
     }
 
-    /** Uninstalls one managed package; the caller waits and a failure is rethrown for the UI. */
-    suspend fun uninstall(packageName: String) {
+    internal suspend fun uninstallOutsidePackage(packageName: String) {
         requireDaemon()
-        setInstallMessage("正在卸载 $packageName…")
-        try {
-            ManagedApps.uninstall(this, packageName)
-            setInstallMessage("已卸载 $packageName")
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (failure: Exception) {
-            setInstallMessage("卸载失败：${failure.describe()}")
-            throw failure
-        }
+        ManagedApps.uninstall(this, packageName)
     }
 
     /**
@@ -1464,8 +1368,7 @@ class ProductRuntime(
      * Publishes the connected state for a handshake with a matching daemon build.
      *
      * A Primary session pushes the current DevicePolicy and reads the permission snapshot first,
-     * under [vpnPolicyLock] so the handshake and an explicit policy write keep the user's last
-     * intent. A daemon that does not implement either method stays connected. The Companion session
+     * under [vpnPolicyLock] so the handshake and an explicit device policy write stay ordered. A daemon that does not implement either method stays connected. The Companion session
      * publishes only its connection state.
      */
     private suspend fun runHandshakeSteps(daemon: IDaemonService, status: DaemonStatus) {
@@ -1488,7 +1391,7 @@ class ProductRuntime(
             try {
                 daemonClient.call(
                     Methods.SystemPolicy,
-                    snapshot.state.config.toDevicePolicy(vpnEnabled = vpnWanted),
+                    snapshot.state.config.toDevicePolicy(),
                 )
             } catch (error: RpcException) {
                 HandshakeSteps.failureMessage(error, "推送策略失败")?.let { failure = it }
@@ -1583,14 +1486,13 @@ class ProductRuntime(
     }
 
     /**
-     * Pushes the Primary's current VPN intent with [config] off the main thread, serialized with
-     * the switch. The Companion follows the primary user's always-on VPN and pushes no policy.
+     * Pushes the Primary's device policy off the main thread. The Companion pushes no policy.
      */
     private fun pushCurrentPolicySoon(config: AppConfig) {
         if (role != RuntimeRole.PRIMARY) return
         scope.launch {
             vpnPolicyLock.withLock {
-                pushCurrentPolicy(config.toDevicePolicy(vpnEnabled = vpnWanted))
+                pushCurrentPolicy(config.toDevicePolicy())
             }
         }
     }
@@ -1679,7 +1581,7 @@ class ProductRuntime(
     private fun publishVpnConfig(state: AppState) {
         val config = vpnConfigOf(state, PendingInstalls.snapshot())
         mutableVpnConfig.value = config
-        VpnStateSource.publish(config)
+        VpnStateSource.publish(config.takeIf { role == RuntimeRole.PRIMARY && state.vpnWanted })
     }
 
     /**
@@ -1711,7 +1613,7 @@ class ProductRuntime(
         }
     }
 
-    private suspend fun persistVpnWantedNow(wanted: Boolean): Boolean =
+    private fun persistVpnWantedNow(wanted: Boolean): Boolean =
         try {
             persistState { state -> state.copy(vpnWanted = wanted) }
             true
@@ -1720,18 +1622,14 @@ class ProductRuntime(
             false
         }
 
-    /**
-     * Reports a VPN that the system or another app revoked. The Primary's intent stays on: its core
-     * startup watch keeps retrying while the ensurer maintains the VPN gates. The Companion follows
-     * the primary user's always-on VPN and has no service state of its own to report here.
-     */
+    /** Reports a work-profile VPN disconnected by Android while its local intent is enabled. */
     private fun observeVpnStops() {
         if (role != RuntimeRole.PRIMARY) return
         scope.launch {
             var previous = VpnController.state.value
             VpnController.state.collect { state ->
-                if (vpnWanted && previous.wasLive() && state is VpnState.Stopped) {
-                    reportError("VPN 已被系统或其它应用断开；正在重试")
+                if (snapshot.state.vpnWanted && previous.wasLive() && state is VpnState.Stopped) {
+                    reportError("工作资料 VPN 已停止，正在检查策略并重试")
                 }
                 previous = state
             }

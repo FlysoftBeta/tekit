@@ -1,7 +1,6 @@
 package app.tekit
 
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import app.tekit.protocol.Endpoints
@@ -10,20 +9,14 @@ import app.tekit.ui.TekitTheme
 
 /**
  * The Primary Activity. It only hosts the Compose shell; every product decision lives in
- * [ProductRuntime] and its owners. Every other runtime role finishes without hosting the shell, so
- * an explicit Activity start on the Companion or an Unsupported user shows no Primary UI.
+ * [ProductRuntime] and its owners. The management gate checks access before the shell is created.
  *
  * The bootstrap starts it explicitly with the installer appConfig; the launcher entry
  * [MainActivity] opens it for the Primary.
  */
-class SettingsActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+class SettingsActivity : ManagementGatedActivity() {
+    override fun onProductCreate(savedInstanceState: Bundle?) {
         val tekit = application as TekitApplication
-        if (tekit.role != RuntimeRole.PRIMARY) {
-            finish()
-            return
-        }
         enableEdgeToEdge()
         val runtime = tekit.runtime
         // The installer hands the opaque appConfig over as an intent extra. Applying it here, before

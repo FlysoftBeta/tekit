@@ -84,10 +84,14 @@ internal fun InstallScreen(
     state: InstallUiState,
     selected: Set<String>,
     connected: Boolean,
+    outside: Boolean,
     onToggleSplit: (String) -> Unit,
     onResetSplits: () -> Unit,
     onReview: () -> Unit,
     onInstall: () -> Unit,
+    onRegister: () -> Unit,
+    onConfirmRegistration: () -> Unit,
+    onInstallSettings: () -> Unit,
     onOpenTekit: () -> Unit,
     onLaunch: (Intent) -> Unit,
     onClose: () -> Unit,
@@ -129,7 +133,13 @@ internal fun InstallScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (!choosing) state.facts?.let { Identity(it) }
+                    if (!choosing) {
+                        Text(
+                            stringResource(if (outside) R.string.apps_tab_outside else R.string.apps_inside_title),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        state.facts?.let { Identity(it) }
+                    }
                     // Keyed by stage: a change inside one stage is not a transition.
                     AnimatedContent(
                         targetState = Stage(state, choosing),
@@ -146,7 +156,7 @@ internal fun InstallScreen(
                         if (choosingShown && facts != null) {
                             SplitChooser(facts, selected, onToggleSplit)
                         } else {
-                            Status(shown, selected, connected, onChooseSplits = { splitsOpen = true })
+                            Status(shown, selected, connected, outside, onChooseSplits = { splitsOpen = true })
                         }
                     }
                     if (choosing) {
@@ -159,6 +169,10 @@ internal fun InstallScreen(
                             state = state,
                             connected = connected,
                             onInstall = onInstall,
+                            onRegister = onRegister.takeIf { outside },
+                            onConfirmRegistration = onConfirmRegistration,
+                            onInstallSettings = onInstallSettings,
+                            onReview = onReview,
                             onChangeSplits = {
                                 onReview()
                                 splitsOpen = true
@@ -246,21 +260,43 @@ private fun Status(
     state: InstallUiState,
     selected: Set<String>,
     connected: Boolean,
+    outside: Boolean,
     onChooseSplits: () -> Unit,
 ) {
     when (state) {
         InstallUiState.Preparing -> Progress(stringResource(R.string.install_preparing))
-        is InstallUiState.Ready -> ReadyStatus(state.facts, selected, connected, onChooseSplits)
-        is InstallUiState.Installing -> Progress(stringResource(R.string.install_running))
-        is InstallUiState.Done -> CenteredText(
-            stringResource(
-                if (state.restartDevice) R.string.install_done_restart else R.string.install_done,
-            ),
+        is InstallUiState.Ready -> ReadyStatus(state.facts, selected, connected, outside, onChooseSplits)
+        is InstallUiState.Installing -> Progress(
+            stringResource(if (state.registering) R.string.apps_register_running else R.string.install_running),
         )
+        is InstallUiState.Registered -> CenteredText(stringResource(R.string.apps_register_done))
+        is InstallUiState.ConfirmRegistration -> CenteredText(
+            stringResource(R.string.apps_register_confirm_unknown),
+            MaterialTheme.colorScheme.error,
+        )
+        is InstallUiState.Done -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            CenteredText(
+                stringResource(
+                    if (state.restartDevice) R.string.install_done_restart else R.string.install_done,
+                ),
+            )
+            state.warning?.let { CenteredText(it, MaterialTheme.colorScheme.error) }
+        }
         is InstallUiState.Failed -> Column(
             verticalArrangement = Arrangement.spacedBy(Spacing.Small),
         ) {
-            CenteredText(stringResource(R.string.install_failed_title), MaterialTheme.colorScheme.error)
+            if (!state.cancelled) {
+                CenteredText(
+                    stringResource(
+                        when {
+                            state.registering -> R.string.apps_register_failed_title
+                            state.installPending -> R.string.install_pending_title
+                            else -> R.string.install_failed_title
+                        },
+                    ),
+                    MaterialTheme.colorScheme.error,
+                )
+            }
             Surface(
                 modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
                 shape = RoundedCornerShape(GroupCorner),
@@ -284,6 +320,7 @@ private fun ReadyStatus(
     facts: InstallFacts,
     selected: Set<String>,
     connected: Boolean,
+    outside: Boolean,
     onChooseSplits: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -315,6 +352,13 @@ private fun ReadyStatus(
             }
         }
         MissingSplits(facts, selected)
+        when {
+            !outside -> CenteredText(stringResource(R.string.install_profile_version_shared))
+            facts.outsideVersionUnknown -> CenteredText(stringResource(R.string.install_outside_version_unobserved))
+            facts.current != null && facts.current.code != facts.version.code -> {
+                CenteredText(stringResource(R.string.apps_register_version_conflict))
+            }
+        }
         if (changeOf(facts) == VersionChangeKind.DOWNGRADE) {
             CenteredText(
                 stringResource(R.string.install_downgrade_hint),
@@ -513,6 +557,10 @@ private fun Actions(
     state: InstallUiState,
     connected: Boolean,
     onInstall: () -> Unit,
+    onRegister: (() -> Unit)?,
+    onConfirmRegistration: () -> Unit,
+    onInstallSettings: () -> Unit,
+    onReview: () -> Unit,
     onChangeSplits: () -> Unit,
     onOpenTekit: () -> Unit,
     onLaunch: (Intent) -> Unit,
@@ -525,10 +573,19 @@ private fun Actions(
             is InstallUiState.Ready -> {
                 if (connected) {
                     Action(changeOf(state.facts).action, onInstall)
+                    onRegister?.let { Action(R.string.apps_register, it) }
                 } else {
                     Action(R.string.install_open_tekit, onOpenTekit)
                 }
                 Action(R.string.cancel, onClose)
+            }
+            is InstallUiState.ConfirmRegistration -> {
+                if (connected) Action(R.string.apps_register_confirm_action, onConfirmRegistration)
+                Action(R.string.cancel, onReview)
+            }
+            is InstallUiState.Registered -> {
+                Action(R.string.apps_review_package, onReview)
+                Action(R.string.install_finish, onClose)
             }
             is InstallUiState.Done -> {
                 state.launch?.let { launch -> Action(R.string.install_open_app) { onLaunch(launch) } }
@@ -536,8 +593,13 @@ private fun Actions(
             }
             is InstallUiState.Failed -> {
                 val facts = state.facts
-                if (facts != null) Action(R.string.install_retry, onInstall)
-                if (facts != null && facts.plan.splits.isNotEmpty()) {
+                if (state.settingsAvailable) Action(R.string.install_source_settings, onInstallSettings)
+                if (facts != null && connected && !state.installPending) {
+                    val retry = if (state.registering) onRegister else onInstall
+                    retry?.let { Action(R.string.install_retry, it) }
+                    if (onRegister != null) Action(R.string.apps_review_package, onReview)
+                }
+                if (facts != null && facts.plan.splits.isNotEmpty() && !state.installPending) {
                     Action(R.string.install_splits_change, onChangeSplits)
                 }
                 Action(R.string.install_close, onClose)

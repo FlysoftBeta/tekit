@@ -16,14 +16,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.BootNetworkProbe
 import app.tekit.BootNetworkState
 import app.tekit.R
+import app.tekit.ProfileVpnPolicy
+import app.tekit.ProfileVpnReadiness
 import app.tekit.state.AppConfig
 import app.tekit.state.LocalPolicyConfig
+import app.tekit.vpn.CrossProfileVpnSession
+import app.tekit.vpn.CrossProfileVpnState
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /** The VPN master switch, its kernel and what the VPN filters. */
 @Composable
@@ -31,10 +38,10 @@ internal fun NetworkScreen(
     config: AppConfig,
     vpnEnabled: Boolean,
     vpnState: VpnState,
-    daemonConnected: Boolean,
     kernelReload: KernelReloadState,
     onEnableVpn: () -> Unit,
     onDisableVpn: () -> Unit,
+    onPairVpn: () -> Unit,
     onReload: () -> Unit,
     onOpenPanel: () -> Unit,
     onEditConfig: () -> Unit,
@@ -82,10 +89,18 @@ internal fun NetworkScreen(
         VpnSection(
             vpnEnabled = vpnEnabled,
             vpnState = vpnState,
-            daemonConnected = daemonConnected,
             onEnableVpn = onEnableVpn,
             onRequestDisable = { showDisable = true },
         )
+        SettingsSection(stringResource(R.string.vpn_main_title)) {
+            ProfilePairingStatus()
+            LinkItem(
+                title = stringResource(R.string.vpn_pair_action),
+                summary = stringResource(R.string.vpn_pair_summary),
+                icon = TekitIcons.Vpn,
+                onClick = onPairVpn,
+            )
+        }
         SettingsSection(stringResource(R.string.network_kernel_title)) {
             LinkItem(
                 title = stringResource(R.string.proxy_panel),
@@ -125,7 +140,6 @@ internal fun NetworkScreen(
     }
     if (showDisable) {
         DisableVpnDialog(
-            daemonConnected = daemonConnected,
             onConfirm = {
                 showDisable = false
                 onDisableVpn()
@@ -140,23 +154,25 @@ internal fun NetworkScreen(
 private fun VpnSection(
     vpnEnabled: Boolean,
     vpnState: VpnState,
-    daemonConnected: Boolean,
     onEnableVpn: () -> Unit,
     onRequestDisable: () -> Unit,
 ) {
-    SettingsSection(stringResource(R.string.vpn_title)) {
+    val readiness = localVpnReadiness(vpnEnabled)
+    SettingsSection(stringResource(R.string.vpn_work_title)) {
+        SettingsItem(
+            title = stringResource(R.string.vpn_policy_title),
+            summary = stringResource(readiness.label),
+        )
         SwitchItem(
             title = stringResource(R.string.network_vpn_switch),
             summary = stringResource(
                 when {
-                    !daemonConnected -> R.string.network_vpn_needs_daemon
                     vpnEnabled -> R.string.network_vpn_summary
                     else -> R.string.network_vpn_disabled_summary
                 },
             ),
             icon = TekitIcons.Vpn,
             checked = vpnEnabled,
-            enabled = daemonConnected,
             onCheckedChange = { checked ->
                 if (checked) onEnableVpn() else onRequestDisable()
             },
@@ -168,9 +184,8 @@ private fun VpnSection(
         if (vpnEnabled && vpnState !is VpnState.Starting && vpnState !is VpnState.Running) {
             SettingsItem(
                 title = stringResource(R.string.network_vpn_start),
-                enabled = daemonConnected,
                 trailing = {
-                    TextButton(onClick = onEnableVpn, enabled = daemonConnected) {
+                    TextButton(onClick = onEnableVpn) {
                         Text(
                             stringResource(
                                 if (vpnState is VpnState.Failed) {
@@ -188,6 +203,34 @@ private fun VpnSection(
 }
 
 @Composable
+internal fun localVpnReadiness(wanted: Boolean?): ProfileVpnReadiness {
+    val context = LocalContext.current
+    val readiness by produceState(ProfileVpnReadiness.UNAVAILABLE, context, wanted) {
+        val policy = ProfileVpnPolicy(context)
+        while (true) {
+            value = withContext(Dispatchers.IO) { policy.readiness(wanted) }
+            delay(2_000)
+        }
+    }
+    return readiness
+}
+
+@Composable
+internal fun ProfilePairingStatus() {
+    val pairing by CrossProfileVpnSession.state.collectAsStateWithLifecycle()
+    SettingsItem(
+        title = stringResource(R.string.vpn_pair_status),
+        summary = stringResource(
+            when (pairing) {
+                CrossProfileVpnState.Disconnected -> R.string.vpn_pair_disconnected
+                CrossProfileVpnState.Connecting -> R.string.vpn_pair_connecting
+                CrossProfileVpnState.Connected -> R.string.vpn_pair_connected
+            },
+        ),
+    )
+}
+
+@Composable
 private fun vpnStatusText(vpnEnabled: Boolean, vpnState: VpnState): String {
     val context = LocalContext.current
     return when {
@@ -200,11 +243,10 @@ private fun vpnStatusText(vpnEnabled: Boolean, vpnState: VpnState): String {
 
 /**
  * The warning shown before the intent goes off. The confirm waits for the boot network to identify
- * itself and for a fixed countdown; a disconnected daemon delays the actual stop, not the intent.
+ * itself and for a fixed countdown.
  */
 @Composable
 private fun DisableVpnDialog(
-    daemonConnected: Boolean,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -234,7 +276,7 @@ private fun DisableVpnDialog(
         null -> stringResource(R.string.boot_network_probing)
     }
     val canConfirm =
-        seconds == 0 && bootState == BootNetworkState.Connected && daemonConnected
+        seconds == 0 && bootState == BootNetworkState.Connected
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.vpn_disable_title)) },
@@ -244,9 +286,6 @@ private fun DisableVpnDialog(
                 Text(stringResource(R.string.boot_network_line, bootLabel), color = bootColor)
                 if (bootState != BootNetworkState.Connected) {
                     Hint(stringResource(R.string.vpn_disable_boot_required))
-                }
-                if (!daemonConnected) {
-                    Hint(stringResource(R.string.vpn_disable_daemon_pending))
                 }
             }
         },

@@ -13,6 +13,7 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CompletableDeferred
 
 /** One file the daemon reads from a pipe: what it must hash to and how to open its bytes again. */
 internal class StreamedFile(
@@ -30,6 +31,13 @@ internal class StreamedFile(
     }
 }
 
+/** Source error and whether the reliable pipe reported invalid input to its reader. */
+internal class DaemonStreamWriteException(
+    cause: Throwable,
+    val inputRejected: Boolean,
+    val callFailure: Throwable,
+) : IOException(cause.message, cause)
+
 /**
  * Hands streams to a descriptor call of tekit-daemon through reliable pipes, so no file is written.
  *
@@ -46,18 +54,18 @@ internal object DaemonStreams {
         writers: List<(OutputStream) -> Unit>,
         call: suspend (List<ParcelFileDescriptor>) -> R,
     ): R {
+        val sourceFailure = AtomicReference<SourceFailure?>()
+        val aborted = AtomicBoolean(false)
         val pipes = ArrayList<Array<ParcelFileDescriptor>>(writers.size)
         try {
             repeat(writers.size) { pipes += ParcelFileDescriptor.createReliablePipe() }
-        } catch (failure: IOException) {
+            val writeEnds = pipes.map { it[1] }
+            thread(name = "daemon-stream", isDaemon = true) {
+                writeAll(writers, writeEnds, sourceFailure, aborted)
+            }
+        } catch (failure: Exception) {
             pipes.forEach { pair -> pair.forEach(::closeQuietly) }
-            throw RpcException(ErrorCode.INTERNAL, "无法创建安装管道：${failure.describe()}", failure)
-        }
-        val sourceFailure = AtomicReference<Throwable?>()
-        val aborted = AtomicBoolean(false)
-        val writeEnds = pipes.map { it[1] }
-        thread(name = "daemon-stream", isDaemon = true) {
-            writeAll(writers, writeEnds, sourceFailure, aborted)
+            throw RpcException(ErrorCode.UNAVAILABLE, "无法准备传输管道：${failure.describe()}", failure)
         }
         try {
             return call(pipes.map { it[0] })
@@ -67,18 +75,21 @@ internal object DaemonStreams {
         } catch (failure: Throwable) {
             aborted.set(true)
             val source = sourceFailure.get()
-            if (source != null && source !== failure) {
-                source.addSuppressed(failure)
-                throw source
+            if (source != null && source.cause !== failure && failure is Exception) {
+                val streamFailure = DaemonStreamWriteException(source.cause, source.inputRejected.await(), failure)
+                streamFailure.addSuppressed(failure)
+                throw streamFailure
             }
             throw failure
         }
     }
 
+    private data class SourceFailure(val cause: Throwable, val inputRejected: CompletableDeferred<Boolean>)
+
     private fun writeAll(
         writers: List<(OutputStream) -> Unit>,
         ends: List<ParcelFileDescriptor>,
-        sourceFailure: AtomicReference<Throwable?>,
+        sourceFailure: AtomicReference<SourceFailure?>,
         aborted: AtomicBoolean,
     ) {
         writers.forEachIndexed { index, write ->
@@ -86,22 +97,35 @@ internal object DaemonStreams {
             val sink = PipeSink(FileOutputStream(end.fileDescriptor), aborted)
             try {
                 write(sink)
-                end.close()
             } catch (failure: Throwable) {
-                if (!sink.failed) sourceFailure.compareAndSet(null, failure)
-                closeWithError(end, failure.describe())
+                val rejected = CompletableDeferred<Boolean>()
+                if (!sink.failed) sourceFailure.set(SourceFailure(failure, rejected))
+                try {
+                    rejected.complete(closeWithError(end, failure.describe()))
+                } finally {
+                    rejected.complete(false)
+                }
                 ends.drop(index + 1).forEach { closeWithError(it, "an earlier file failed") }
                 if (failure !is Exception) throw failure
+                return
+            }
+            try {
+                end.close()
+            } catch (failure: IOException) {
+                sourceFailure.set(SourceFailure(failure, CompletableDeferred(false)))
+                ends.drop(index + 1).forEach { closeWithError(it, "an earlier file failed") }
                 return
             }
         }
     }
 
-    private fun closeWithError(end: ParcelFileDescriptor, message: String) {
+    private fun closeWithError(end: ParcelFileDescriptor, message: String): Boolean {
         try {
             end.closeWithError(message)
+            return true
         } catch (failure: IOException) {
             Log.w(TAG, "could not close an install pipe: ${failure.describe()}")
+            return false
         }
     }
 

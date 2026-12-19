@@ -2,62 +2,40 @@ package app.tekit
 
 import android.content.Context
 import android.os.SystemClock
-import android.provider.Settings
 import android.util.Log
 import app.tekit.mihomo.MihomoCore
-import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
-import app.tekit.vpn.ForwarderBackhaul
-import app.tekit.vpn.ForwarderBackhaulRegistry
+import app.tekit.vpn.CrossProfileVpnSession
+import app.tekit.vpn.CrossProfileVpnState
 import app.tekit.vpn.ProfileStore
 import app.tekit.vpn.VpnController
-import app.tekit.vpn.VpnState
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
-/**
- * Runs the startup tracks of the resolved role after the first unlock.
- *
- * The Primary runs the core VPN watch. The App is the only component that can start its VPN
- * service: the service lives in the App process, and a reboot does not restart it. The watch waits
- * for the unlock, then re-checks the prerequisites every [RETRY_MS] because the VPN consent and
- * the profile file change without a callback here.
- *
- * The Primary's persisted user intent ([ProductRuntime.vpnWanted]) is authoritative: only the
- * Network page's switch clears it, and a system revocation does not. A transient start failure is
- * retried with exponential backoff while the intent stays on. A missing prerequisite is logged once
- * per reason.
- *
- * The Companion runs the daemon activation track and the forwarder follow watch.
- * [ActivationController.start] arms the daemon death listener, and
- * [ActivationController.autoActivate] checks the main-user auto-activation mirror, the daemon,
- * managed-profile target, boot suppression and attempt conditions itself. The forwarder watch
- * reads the primary user's `Settings.Secure.always_on_vpn_app` and the attached daemon: while the
- * daemon is available, the setting selects this package and the App holds VPN consent, it starts
- * the service unless one is Running/Starting; when it selects another package or none, or the
- * daemon disappears, it stops a live service. The service state, including a system-started
- * forwarder, is the only local state the watch reads. The accessibility service triggers the
- * automatic activation again when it connects or the user presents the device.
- *
- * Unsupported starts no track.
- */
+/** Arms local VPN recovery and Companion activation after the Android user unlocks. */
 internal object StartupCoordinator {
     private const val TAG = "StartupCoordinator"
-    private const val ALWAYS_ON_VPN_APP = "always_on_vpn_app"
     private const val RETRY_MS = 5_000L
     private const val CONFIG_WAIT_MS = 200L
     private const val MAX_FAILURE_BACKOFF_MS = 60_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
+    private val vpnChanges = Channel<Unit>(Channel.CONFLATED)
+    private val forwarderLock = Mutex()
 
     private var started = false
 
-    // The watch coroutine is the only writer of the fields below.
+    // The local role's watch and its serialized retries update this timing state.
     private var lastSkipReason: String? = null
     private var lastProfile: String? = null
     private var lastProfileValid = false
@@ -68,10 +46,6 @@ internal object StartupCoordinator {
     fun start(context: Context, runtime: ProductRuntime) {
         val tracks = StartupTracks.of(runtime.role)
         if (tracks.isEmpty()) return
-        if (StartupTrack.FORWARDER_VPN in tracks) {
-            ForwarderBackhaulRegistry.backhaul =
-                ForwarderBackhaul { DaemonRegistry.isConnected() }
-        }
         val application = context.applicationContext
         synchronized(lock) {
             if (started) return
@@ -83,65 +57,87 @@ internal object StartupCoordinator {
             when {
                 StartupTrack.CORE_VPN in tracks ->
                     scope.launch { watchCoreVpn(unlocked, runtime) }
-                StartupTrack.FORWARDER_VPN in tracks ->
+                StartupTrack.FORWARDER_VPN in tracks -> {
+                    scope.launch {
+                        combine(CrossProfileVpnSession.state, CrossProfileVpnSession.vpnWanted) { session, wanted ->
+                            session to wanted
+                        }.collect { onVpnIntentChanged() }
+                    }
                     scope.launch { watchForwarder(unlocked) }
+                }
                 else -> Unit
             }
         }
     }
 
+    fun onVpnIntentChanged() {
+        vpnChanges.trySend(Unit)
+    }
+
     private suspend fun watchCoreVpn(context: Context, runtime: ProductRuntime) {
-        Log.i(TAG, "VPN core startup watch begins")
+        val policy = ProfileVpnPolicy(context)
         while (true) {
             try {
-                startVpnIfReady(context, runtime)
+                runtime.withVpnIntent { wanted -> reconcileCore(context, policy, wanted) }
+            } catch (failure: CancellationException) {
+                throw failure
             } catch (failure: Exception) {
-                Log.w(TAG, "could not evaluate the VPN prerequisites: ${failure.describe()}", failure)
+                Log.w(TAG, "could not reconcile the work-profile VPN: ${failure.describe()}", failure)
             } catch (failure: LinkageError) {
                 Log.e(TAG, "could not load the VPN kernel while checking", failure)
             }
-            // The state load is asynchronous; do not add a whole retry interval to the startup.
-            delay(if (runtime.configLoaded) RETRY_MS else CONFIG_WAIT_MS)
+            val wait = if (runtime.configLoaded) RETRY_MS else CONFIG_WAIT_MS
+            if (withTimeoutOrNull(wait) { vpnChanges.receive() } != null) resetFailureBackoff()
         }
     }
 
     private suspend fun watchForwarder(context: Context) {
-        Log.i(TAG, "forwarder follow watch begins")
+        val policy = ProfileVpnPolicy(context)
         while (true) {
             try {
-                followForwarder(context)
+                forwarderLock.withLock { reconcileForwarder(context, policy) }
+            } catch (failure: CancellationException) {
+                throw failure
             } catch (failure: Exception) {
-                Log.w(TAG, "could not evaluate the always-on VPN setting: ${failure.describe()}", failure)
-            } catch (failure: LinkageError) {
-                Log.e(TAG, "could not load the forwarder VPN state", failure)
+                Log.w(TAG, "could not reconcile the main-user VPN: ${failure.describe()}", failure)
             }
-            delay(RETRY_MS)
+            if (withTimeoutOrNull(RETRY_MS) { vpnChanges.receive() } != null) {
+                forwarderLock.withLock { resetFailureBackoff() }
+            }
         }
     }
 
-    private fun startVpnIfReady(context: Context, runtime: ProductRuntime) {
-        if (!runtime.configLoaded) {
-            skip("the App config is not loaded yet")
-            return
-        }
-        if (!runtime.vpnWanted) {
-            skip("the user stopped the VPN")
-            return
-        }
-        val state = VpnController.state.value
-        if (state is VpnState.Running || state is VpnState.Starting) {
+    /** Retries the same Companion policy and service operation from the foreground UI. */
+    suspend fun retryForwarder(context: Context) {
+        forwarderLock.withLock {
             resetFailureBackoff()
-            skip("the VPN is already ${state.javaClass.simpleName}")
+            reconcileForwarder(context, ProfileVpnPolicy(context))
+        }
+    }
+
+    private fun reconcileCore(context: Context, policy: ProfileVpnPolicy, wanted: Boolean) {
+        val live = VpnStartupPolicy.isLive(VpnController.state.value)
+        if (!wanted) {
+            applyDisabledPolicy(context, policy, live)
+            resetFailureBackoff()
+            return
+        }
+        val readiness = policy.readiness()
+        if (readiness != ProfileVpnReadiness.READY && live) {
+            VpnController.stop(context)
+            resetFailureBackoff()
+            return
+        }
+        if (readiness != ProfileVpnReadiness.READY && policy.enable() != ProfileVpnReadiness.READY) {
+            skip("Android VPN policy or authorization is not ready")
+            return
+        }
+        if (VpnStartupPolicy.isLive(VpnController.state.value)) {
+            resetFailureBackoff()
             return
         }
         if (SystemClock.elapsedRealtime() < nextStartAttemptAt) {
             skip("waiting before retrying a failed start")
-            return
-        }
-        // A failed start keeps its state and an exception keeps the VPN stopped; neither resets the
-        // backoff, which only a reached Running/Starting state does.
-        if (VpnController.consentIntent(context) != null) {
-            skip("the system still requires VPN consent")
             return
         }
         val store = ProfileStore(context)
@@ -162,58 +158,52 @@ internal object StartupCoordinator {
         VpnController.start(context)
     }
 
-    /**
-     * One forwarder follow tick. The primary user's always-on VPN package, the daemon backhaul and
-     * the service state are read here; the local VPN intent and the local mihomo profile are not
-     * part of this decision.
-     */
-    private fun followForwarder(context: Context) {
-        val alwaysOn = Settings.Secure.getString(
-            context.contentResolver,
-            ALWAYS_ON_VPN_APP,
-        )
-        val selected = alwaysOn == Endpoints.APP_PACKAGE
-        val consentPending = selected && VpnController.consentIntent(context) != null
+    private fun reconcileForwarder(context: Context, policy: ProfileVpnPolicy) {
+        val paired = CrossProfileVpnSession.state.value == CrossProfileVpnState.Connected
+        val wanted = CrossProfileVpnSession.vpnWanted.value.takeIf { paired }
         val state = VpnController.state.value
-        val daemonAvailable = ForwarderBackhaulRegistry.backhaul.isAvailable()
-        when (
-            VpnStartupPolicy.followForwarder(
-                appPackage = Endpoints.APP_PACKAGE,
-                alwaysOnPackage = alwaysOn,
-                consentPending = consentPending,
-                state = state,
-                daemonAvailable = daemonAvailable,
-            )
+        val readiness = if (wanted == true) policy.readiness() else null
+        val action = VpnStartupPolicy.followForwarder(
+            wanted = wanted,
+            androidAllowsVpn = readiness == ProfileVpnReadiness.READY,
+            sessionConnected = paired,
+            state = state,
+        )
+        if (wanted == false) {
+            if (confirmedCompanionIntent(false)) {
+                applyDisabledPolicy(context, policy, action == ForwarderAction.STOP)
+                resetFailureBackoff()
+            }
+            return
+        }
+        if (action == ForwarderAction.STOP) {
+            resetFailureBackoff()
+            VpnController.stop(context)
+            return
+        }
+        if (wanted != true || !confirmedCompanionIntent(true)) return
+        val ready = readiness == ProfileVpnReadiness.READY || policy.enable() == ProfileVpnReadiness.READY
+        val afterPolicy = VpnStartupPolicy.followForwarder(true, ready, true, VpnController.state.value)
+        if (VpnStartupPolicy.isLive(VpnController.state.value)) {
+            resetFailureBackoff()
+        } else if (afterPolicy == ForwarderAction.START &&
+            SystemClock.elapsedRealtime() >= nextStartAttemptAt && confirmedCompanionIntent(true)
         ) {
-            ForwarderAction.START -> {
-                lastSkipReason = null
-                Log.i(TAG, "starting the forwarder VPN")
-                VpnController.start(context)
-            }
-            ForwarderAction.STOP -> {
-                lastSkipReason = null
-                Log.i(TAG, "stopping the forwarder VPN")
-                VpnController.stop(context)
-            }
-            ForwarderAction.NONE -> skipForwarder(alwaysOn, consentPending, daemonAvailable, state)
+            armRetry()
+            VpnController.start(context)
         }
     }
 
-    private fun skipForwarder(
-        alwaysOn: String?,
-        consentPending: Boolean,
-        daemonAvailable: Boolean,
-        state: VpnState,
-    ) {
-        val reason = when {
-            !daemonAvailable -> "the daemon backhaul is not connected"
-            alwaysOn == Endpoints.APP_PACKAGE && consentPending ->
-                "the system still requires VPN consent"
-            VpnStartupPolicy.isLive(state) ->
-                "the forwarder VPN is already ${state.javaClass.simpleName}"
-            else -> "the primary user's always-on VPN does not select this App"
+    private fun confirmedCompanionIntent(wanted: Boolean): Boolean =
+        CrossProfileVpnSession.state.value == CrossProfileVpnState.Connected &&
+            CrossProfileVpnSession.vpnWanted.value == wanted
+
+    private fun applyDisabledPolicy(context: Context, policy: ProfileVpnPolicy, live: Boolean) {
+        try {
+            policy.disable()
+        } finally {
+            if (live) VpnController.stop(context)
         }
-        skip(reason)
     }
 
     /**

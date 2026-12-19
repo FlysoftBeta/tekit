@@ -10,7 +10,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import app.tekit.ProductRuntime
 import app.tekit.R
-import app.tekit.protocol.PermissionSnapshot
 import app.tekit.vpn.VpnState
 
 /** The overall state with its one next step; an open [issue] adds the way to the status page. */
@@ -65,7 +64,7 @@ internal fun statusIssue(
         !snapshot.daemonConnected -> StatusIssue.Daemon
         vpnEnabled && vpnState !is VpnState.Running && vpnState !is VpnState.Starting ->
             StatusIssue.Vpn
-        snapshot.permissions?.allGranted(vpnEnabled) == false -> StatusIssue.Permissions
+        snapshot.permissions?.accessibility == false -> StatusIssue.Permissions
         else -> null
     }
 }
@@ -150,6 +149,3 @@ internal fun StatusLink(issue: StatusIssue?, onClick: () -> Unit) {
         },
     )
 }
-
-private fun PermissionSnapshot.allGranted(vpnEnabled: Boolean): Boolean =
-    accessibility && (!vpnEnabled || (vpnAppOp && alwaysOnVpn && lockdown))

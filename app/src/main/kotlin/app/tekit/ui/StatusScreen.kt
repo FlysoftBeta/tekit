@@ -179,11 +179,11 @@ private fun SessionSection(snapshot: ProductRuntime.Snapshot) {
     }
 }
 
-/** The four system gates the daemon grants, and the repair action for them. */
+/** The local Android VPN policy and the accessibility permission. */
 @Composable
 private fun PermissionsSection(snapshot: ProductRuntime.Snapshot, onRepair: () -> Unit) {
     val permissions = snapshot.permissions
-    val vpnEnabled = snapshot.state.vpnWanted
+    val readiness = localVpnReadiness(snapshot.state.vpnWanted)
     SettingsSection(stringResource(R.string.permissions_title)) {
         SettingsItem(
             title = stringResource(R.string.permission_accessibility),
@@ -192,22 +192,9 @@ private fun PermissionsSection(snapshot: ProductRuntime.Snapshot, onRepair: () -
             trailing = { StatusValue(permissions?.accessibility) },
         )
         SettingsItem(
-            title = stringResource(R.string.permission_vpn_appop),
-            summary = stringResource(R.string.permission_vpn_appop_summary),
+            title = stringResource(R.string.vpn_policy_title),
+            summary = stringResource(readiness.label),
             icon = TekitIcons.Vpn,
-            trailing = { VpnPermissionValue(permissions?.vpnAppOp, vpnEnabled) },
-        )
-        SettingsItem(
-            title = stringResource(R.string.permission_always_on),
-            summary = stringResource(R.string.permission_always_on_summary),
-            icon = TekitIcons.Network,
-            trailing = { VpnPermissionValue(permissions?.alwaysOnVpn, vpnEnabled) },
-        )
-        SettingsItem(
-            title = stringResource(R.string.permission_lockdown),
-            summary = stringResource(R.string.permission_lockdown_summary),
-            icon = TekitIcons.Lock,
-            trailing = { VpnPermissionValue(permissions?.lockdown, vpnEnabled) },
         )
         SettingsItem(
             title = stringResource(R.string.permissions_repair),
@@ -216,15 +203,6 @@ private fun PermissionsSection(snapshot: ProductRuntime.Snapshot, onRepair: () -
             enabled = snapshot.daemonConnected,
             onClick = onRepair,
         )
-    }
-}
-
-@Composable
-private fun VpnPermissionValue(ok: Boolean?, vpnEnabled: Boolean) {
-    if (vpnEnabled) {
-        StatusValue(ok)
-    } else {
-        ValueText(stringResource(R.string.vpn_state_disabled))
     }
 }
 

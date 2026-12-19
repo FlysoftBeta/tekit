@@ -1,5 +1,9 @@
 package app.tekit.ui
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,30 +23,40 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import app.tekit.OutsideApp
+import app.tekit.ProfileApp
+import app.tekit.ProfileApps
 import app.tekit.ProductRuntime
+import app.tekit.outsideAppsOf
+import app.tekit.protocol.MdmApps
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import app.tekit.R
 import app.tekit.SystemApp
 import app.tekit.state.AppConfig
 
-/**
- * The Apps page. A fixed chip row picks between the managed apps and the OEM application
- * catalogue; the managed list keeps the page scroll container, the catalogue uses its own list.
- */
 @Composable
 internal fun AppsScreen(
     snapshot: ProductRuntime.Snapshot,
     tab: AppsTab,
     systemApps: List<SystemApp>,
+    outsideCatalogue: MdmApps?,
     systemLoading: Boolean,
     systemError: String?,
     systemBusy: Set<String>,
@@ -50,7 +64,8 @@ internal fun AppsScreen(
     busy: Boolean,
     onSelectTab: (AppsTab) -> Unit,
     onReloadSystemApps: () -> Unit,
-    onUninstall: (String) -> Unit,
+    onUninstallOutside: (String) -> Unit,
+    onDeleteOutsideRegistration: (String) -> Unit,
     onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
     onInstallSystemApp: (SystemApp) -> Unit,
     onUpdateSystemApp: (SystemApp) -> Unit,
@@ -61,10 +76,16 @@ internal fun AppsScreen(
         AppsTabRow(tab = tab, onSelect = onSelectTab)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
-                AppsTab.MINE -> MineApps(
+                AppsTab.MINE -> ProfileAppsScreen()
+                AppsTab.OUTSIDE -> OutsideAppsScreen(
                     snapshot = snapshot,
-                    busy = busy,
-                    onUninstall = onUninstall,
+                    catalogue = outsideCatalogue,
+                    loading = systemLoading,
+                    error = systemError,
+                    busy = busy || systemBusy.isNotEmpty(),
+                    onReload = onReloadSystemApps,
+                    onUninstall = onUninstallOutside,
+                    onDeleteRegistration = onDeleteOutsideRegistration,
                     onUpdateConfig = onUpdateConfig,
                     onOpenStatus = onOpenStatus,
                 )
@@ -103,6 +124,11 @@ private fun AppsTabRow(tab: AppsTab, onSelect: (AppsTab) -> Unit) {
                 label = { Text(stringResource(R.string.apps_tab_mine)) },
             )
             FilterChip(
+                selected = tab == AppsTab.OUTSIDE,
+                onClick = { onSelect(AppsTab.OUTSIDE) },
+                label = { Text(stringResource(R.string.apps_tab_outside)) },
+            )
+            FilterChip(
                 selected = tab == AppsTab.SYSTEM,
                 onClick = { onSelect(AppsTab.SYSTEM) },
                 label = { Text(stringResource(R.string.apps_tab_system)) },
@@ -111,83 +137,224 @@ private fun AppsTabRow(tab: AppsTab, onSelect: (AppsTab) -> Unit) {
     }
 }
 
-/** The managed apps; each row holds the keep-running choice and the uninstall action. */
 @Composable
-private fun MineApps(
-    snapshot: ProductRuntime.Snapshot,
-    busy: Boolean,
-    onUninstall: (String) -> Unit,
-    onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
-    onOpenStatus: () -> Unit,
-) {
-    val packages = snapshot.state.managedApps
-    val alwaysRun = snapshot.state.config.alwaysRunApps
-    val factsByPackage = rememberInstalledAppFacts(packages, snapshot.lastInstallMessage)
-    var confirmUninstall by remember { mutableStateOf<String?>(null) }
-    PageContent {
-        DaemonNotice(snapshot.daemonConnected, onOpenStatus)
-        if (packages.isEmpty()) {
-            EmptyApps()
-        } else {
-            SettingsSection(stringResource(R.string.apps_managed_title, packages.size)) {
-                packages.forEach { packageName ->
-                    ManagedAppRow(
-                        packageName = packageName,
-                        facts = factsByPackage[packageName],
-                        alwaysRun = packageName in alwaysRun,
-                        busy = busy,
-                        connected = snapshot.daemonConnected,
-                        onAlwaysRun = { enabled ->
-                            onUpdateConfig { current ->
-                                val others = current.alwaysRunApps.filterNot { it == packageName }
-                                current.copy(
-                                    alwaysRunApps = if (enabled) others + packageName else others,
-                                )
-                            }
-                        },
-                        onUninstall = { confirmUninstall = packageName },
-                    )
-                }
-            }
-            Hint(
-                text = stringResource(R.string.apps_always_run_summary),
-                modifier = Modifier.padding(horizontal = Spacing.XSmall),
-            )
+private fun ProfileAppsScreen() {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var apps by remember { mutableStateOf<List<ProfileApp>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var uninstallMessage by remember { mutableStateOf<Int?>(null) }
+    var refresh by remember { mutableStateOf(0) }
+    val uninstall = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        uninstallMessage = when (result.resultCode) {
+            Activity.RESULT_OK -> R.string.apps_inside_uninstall_done
+            Activity.RESULT_CANCELED -> R.string.apps_inside_uninstall_cancelled
+            else -> R.string.apps_inside_uninstall_failed
         }
-        snapshot.lastInstallMessage?.let { message ->
-            SelectionContainer {
-                Hint(
-                    text = stringResource(R.string.apps_last_install, message),
-                    modifier = Modifier.padding(horizontal = Spacing.XSmall),
-                )
+        refresh++
+    }
+    LaunchedEffect(lifecycle, refresh) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            try {
+                apps = withContext(Dispatchers.IO) { ProfileApps.list(context) }
+                error = null
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                error = failure.localizedMessage ?: failure.javaClass.simpleName
             }
         }
     }
-    confirmUninstall?.let { packageName ->
-        val label = factsByPackage[packageName]?.label ?: packageName
+    PageContent {
+        Hint(stringResource(R.string.apps_inside_title))
+        uninstallMessage?.let { Hint(stringResource(it)) }
+        error?.let {
+            Hint(stringResource(R.string.apps_inside_load_failed, it))
+            TextButton(onClick = { refresh++ }) { Text(stringResource(R.string.apps_system_retry)) }
+        }
+        val current = apps
+        when {
+            current == null && error == null -> Hint(stringResource(R.string.apps_reading))
+            current?.isEmpty() == true -> Hint(stringResource(R.string.apps_inside_empty))
+            current != null -> SettingsSection(title = null) {
+                current.forEach { app ->
+                    SettingsItem(
+                        title = app.label,
+                        summary = stringResource(R.string.apps_package_version, app.packageName, app.version),
+                        trailing = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                app.launch?.let { launch ->
+                                    TextButton(onClick = {
+                                        try {
+                                            context.startActivity(launch)
+                                        } catch (_: ActivityNotFoundException) {
+                                            uninstallMessage = R.string.apps_inside_open_failed
+                                            refresh++
+                                        } catch (_: SecurityException) {
+                                            uninstallMessage = R.string.apps_inside_open_failed
+                                        }
+                                    }) { Text(stringResource(R.string.install_open_app)) }
+                                }
+                                IconButton(onClick = {
+                                    try {
+                                        uninstall.launch(ProfileApps.uninstallIntent(app.packageName))
+                                    } catch (_: ActivityNotFoundException) {
+                                        uninstallMessage = R.string.apps_inside_uninstall_failed
+                                    } catch (_: SecurityException) {
+                                        uninstallMessage = R.string.apps_inside_uninstall_failed
+                                    }
+                                }) {
+                                    Icon(TekitIcons.Delete, stringResource(R.string.apps_uninstall))
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OutsideAppsScreen(
+    snapshot: ProductRuntime.Snapshot,
+    catalogue: MdmApps?,
+    loading: Boolean,
+    error: String?,
+    busy: Boolean,
+    onReload: () -> Unit,
+    onUninstall: (String) -> Unit,
+    onDeleteRegistration: (String) -> Unit,
+    onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
+    onOpenStatus: () -> Unit,
+) {
+    val packages = remember(catalogue, snapshot.state) { outsideAppsOf(catalogue, snapshot.state) }
+    val alwaysRun = snapshot.state.config.alwaysRunApps
+    var confirmUninstall by remember { mutableStateOf<OutsideApp?>(null) }
+    var confirmDelete by remember { mutableStateOf<OutsideApp?>(null) }
+    val enabled = snapshot.daemonConnected && !busy
+    PageContent {
+        DaemonNotice(snapshot.daemonConnected, onOpenStatus)
+        if (loading) Hint(stringResource(R.string.apps_reading))
+        if (error != null) {
+            Hint(stringResource(R.string.apps_outside_load_failed, error))
+            TextButton(onClick = onReload) { Text(stringResource(R.string.apps_system_retry)) }
+        }
+        if (packages.isEmpty()) {
+            Hint(stringResource(R.string.apps_outside_empty))
+        } else {
+            SettingsSection(title = null) {
+                packages.forEach { app ->
+                    OutsideAppRow(
+                        app = app,
+                        alwaysRun = app.packageName in alwaysRun,
+                        enabled = enabled,
+                        onAlwaysRun = { selected ->
+                            onUpdateConfig { current ->
+                                val others = current.alwaysRunApps - app.packageName
+                                current.copy(alwaysRunApps = if (selected) others + app.packageName else others)
+                            }
+                        },
+                        onUninstall = { confirmUninstall = app },
+                        onDeleteRegistration = { confirmDelete = app },
+                    )
+                }
+            }
+            Hint(stringResource(R.string.apps_always_run_summary))
+        }
+        snapshot.lastInstallMessage?.let { message ->
+            SelectionContainer { Hint(message) }
+        }
+    }
+    confirmUninstall?.let { app ->
         ConfirmDialog(
-            title = stringResource(R.string.apps_uninstall_title, label),
-            text = stringResource(R.string.apps_uninstall_text, label, packageName),
+            title = stringResource(R.string.apps_uninstall_title, app.label),
+            text = stringResource(R.string.apps_uninstall_text, app.label, app.packageName),
             confirmLabel = stringResource(R.string.apps_uninstall),
             destructive = true,
             onConfirm = {
                 confirmUninstall = null
-                onUninstall(packageName)
+                onUninstall(app.packageName)
             },
             onDismiss = { confirmUninstall = null },
         )
+    }
+    confirmDelete?.let { app ->
+        ConfirmDialog(
+            title = stringResource(R.string.apps_delete_registration_title, app.label),
+            text = stringResource(R.string.apps_delete_registration_text, app.packageName),
+            confirmLabel = stringResource(R.string.apps_delete_registration),
+            destructive = true,
+            onConfirm = {
+                confirmDelete = null
+                onDeleteRegistration(app.packageName)
+            },
+            onDismiss = { confirmDelete = null },
+        )
+    }
+}
+
+@Composable
+private fun OutsideAppRow(
+    app: OutsideApp,
+    alwaysRun: Boolean,
+    enabled: Boolean,
+    onAlwaysRun: (Boolean) -> Unit,
+    onUninstall: () -> Unit,
+    onDeleteRegistration: () -> Unit,
+) {
+    val observed = app.catalogue
+    val version = observed?.installedVersionCode
+    val installation = when {
+        observed != null && version != null -> stringResource(
+            R.string.apps_system_version_value,
+            observed.installedVersionName.orEmpty(),
+            version,
+        )
+        observed != null -> stringResource(R.string.apps_not_installed)
+        else -> stringResource(R.string.apps_outside_install_unknown)
+    }
+    val registration = stringResource(
+        when (app.hasRegistration) {
+            true -> R.string.apps_outside_registered
+            false -> R.string.apps_outside_not_registered
+            null -> R.string.apps_outside_registration_unknown
+        },
+    )
+    SectionRow {
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.XSmall)) {
+            Text(app.label, style = MaterialTheme.typography.titleMedium)
+            Hint(app.packageName)
+            Hint(stringResource(R.string.apps_outside_status, installation, registration))
+            if (app.installPending) Hint(stringResource(R.string.install_pending_title))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                FilterChip(
+                    selected = alwaysRun,
+                    onClick = { onAlwaysRun(!alwaysRun) },
+                    enabled = alwaysRun || version != null,
+                    label = { Text(stringResource(R.string.apps_always_run)) },
+                )
+                TextButton(
+                    onClick = onUninstall,
+                    enabled = enabled && (version != null || app.trackedInstall),
+                ) { Text(stringResource(R.string.apps_uninstall)) }
+                TextButton(onClick = onDeleteRegistration, enabled = enabled && app.hasRegistration != false) {
+                    Text(stringResource(R.string.apps_delete_registration))
+                }
+            }
+        }
     }
 }
 
 /** The install action of the Apps top bar; it shows the running operation instead while [busy]. */
 @Composable
-internal fun InstallAction(enabled: Boolean, busy: Boolean, onInstall: () -> Unit) {
+internal fun InstallAction(label: Int, enabled: Boolean, busy: Boolean, onInstall: () -> Unit) {
     if (busy) {
         CircularProgressIndicator(Modifier.size(Spacing.Large), strokeWidth = 2.dp)
     } else {
         Button(onClick = onInstall, enabled = enabled) {
             ButtonIcon(TekitIcons.Add)
-            Text(stringResource(R.string.action_install_package))
+            Text(stringResource(label))
         }
     }
     Spacer(Modifier.width(Spacing.Medium))
@@ -209,81 +376,4 @@ internal fun UpdateAppListAction(
         }
     }
     Spacer(Modifier.width(Spacing.Medium))
-}
-
-@Composable
-private fun ManagedAppRow(
-    packageName: String,
-    facts: InstalledAppFacts?,
-    alwaysRun: Boolean,
-    busy: Boolean,
-    connected: Boolean,
-    onAlwaysRun: (Boolean) -> Unit,
-    onUninstall: () -> Unit,
-) {
-    SettingsItem(
-        title = facts?.label ?: packageName,
-        summary = when {
-            facts == null -> stringResource(R.string.apps_reading)
-            facts.installed -> stringResource(
-                R.string.apps_package_version,
-                facts.packageName,
-                facts.version.orEmpty(),
-            )
-            else -> stringResource(R.string.apps_not_installed)
-        },
-        leading = { ManagedAppIcon(facts?.icon) },
-        trailing = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                FilterChip(
-                    selected = alwaysRun,
-                    onClick = { onAlwaysRun(!alwaysRun) },
-                    label = { Text(stringResource(R.string.apps_always_run)) },
-                    leadingIcon = if (alwaysRun) {
-                        {
-                            Icon(
-                                imageVector = TekitIcons.Check,
-                                contentDescription = null,
-                                modifier = Modifier.size(Spacing.IconSmall),
-                            )
-                        }
-                    } else {
-                        null
-                    },
-                )
-                IconButton(onClick = onUninstall, enabled = connected && !busy) {
-                    Icon(
-                        imageVector = TekitIcons.Delete,
-                        contentDescription = stringResource(R.string.apps_uninstall),
-                    )
-                }
-            }
-        },
-    )
-}
-
-@Composable
-private fun EmptyApps() {
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(
-            imageVector = TekitIcons.Apps,
-            contentDescription = null,
-            modifier = Modifier.size(64.dp),
-            tint = MaterialTheme.colorScheme.primary,
-        )
-        Text(
-            text = stringResource(R.string.apps_empty),
-            modifier = Modifier.padding(top = Spacing.Medium, bottom = Spacing.XSmall),
-            style = MaterialTheme.typography.titleMedium,
-        )
-        Text(
-            text = stringResource(R.string.apps_empty_hint),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.Center,
-        )
-    }
 }

@@ -24,10 +24,8 @@ private const val TAG = "tekit-adb"
 private const val ENGINEER_MODE_START_TIMEOUT_MS = 10_000L
 private const val ENGINEER_MODE_COMMAND_TIMEOUT_MS = 60_000L
 private const val ENGINEER_MODE_POLL_INTERVAL_MS = 200L
-private const val SCRIPT_STATUS_POLL_INTERVAL_MS = 200L
 private const val DAEMON_START_TIMEOUT_MS = 60_000L
 private const val DAEMON_POLL_INTERVAL_MS = 500L
-private const val LOG_TAIL_LINES = 40
 private const val BOOTSTRAP_APK_DIR = "/data/local/tmp"
 private const val APP_CONFIG_FLAG = "--app-config"
 private const val MAX_APP_CONFIG_BYTES = 64 * 1024
@@ -39,21 +37,10 @@ internal class BootstrapFailure(message: String, cause: Throwable? = null) :
 /**
  * `app_process` entrypoint of the shell-side bootstrap (uid 2000).
  *
- * One run installs tekit from the pushed APK without root. It reads the APK metadata with the
- * system Context, ensures the install whitelist, opens the vendor engineering mode and runs
- * `app.tekit.daemon.ProfileSetupMain` from the pushed APK on the page to create or adopt the
- * managed profile. It installs the same APK into that user with a shell-owned PackageInstaller
- * session, grants the managed Primary's storage permissions and VPN AppOp, starts the managed
- * Primary with the installer appConfig and submits the direct daemon command for that user on the
- * page.
- *
- * The bootstrap writes no MDM row: the managed profile marker is written by the profile helper,
- * the self row belongs to the daemon, and the managed Primary obtains its own
- * `VpnService.prepare` consent for the VPN AppOp.
- *
- * Only the engineering-mode page commands and `am`/`pidof` are CLI calls; everything else goes
- * through the Android APIs. On success it deletes the pushed APK; scripts and their logs stay under
- * `/sdcard/tekit` for diagnostics.
+ * Bootstrap verifies the Android Profile Owner and readiness of the main user's managed profile
+ * before installing the APK into that user. It records the verified target, configures the managed
+ * Primary's permissions and VPN AppOp, and starts Primary and its daemon. On success it deletes the
+ * pushed APK.
  */
 object BootstrapMain {
     @JvmStatic
@@ -206,16 +193,22 @@ private object Bootstrap {
                 "signature=${metadata.signature}",
         )
 
+        val profiles = ProvisionedProfile(shellContext)
+        val managedUserId = profiles.requireReady()
+        Log.i(TAG, "verified the Android Profile Owner for managed profile user $managedUserId")
         ensureInstallWhitelist()
-        val managedUserId = setupManagedProfile(apkPath)
         installApk(apkPath, managedUserId)
         val managedSourceDir = verifyManagedInstalled(managedUserId)
+        profiles.requireReady(managedUserId)
+        profiles.recordTarget(managedUserId)
         grantStoragePermissions(managedUserId)
         // The managed Primary runs its own VPN core, so the AppOp is set before it launches.
         allowVpnAppOp(shellContext, managedUserId)
+        profiles.requireReady(managedUserId)
         startManagedPrimary(managedUserId, appConfigBase64)
         startManagedDaemon(managedSourceDir, managedUserId)
         verifyManagedInstalled(managedUserId)
+        profiles.requireReady(managedUserId)
         removePushedApk(apkPath)
     }
 
@@ -242,65 +235,8 @@ private object Bootstrap {
         Log.i(TAG, "engineering mode started")
     }
 
-    /**
-     * Runs the profile helper from the pushed APK, waits for the script's status, then reads the
-     * managed user id from the result file. The helper owns the marker and the profile lifecycle.
-     */
-    private fun setupManagedProfile(apkPath: String): Int {
-        prepareChannelDirectory()
-        writeChannelFile(BootstrapChannel.PROFILE_SCRIPT, profileScript(apkPath))
-        val channel = ScriptChannel(
-            command = BootstrapChannel.PROFILE_COMMAND,
-            startedPath = BootstrapChannel.PROFILE_STARTED,
-            statusPath = BootstrapChannel.PROFILE_STATUS,
-            logPath = BootstrapChannel.PROFILE_LOG,
-            timeoutMs = PROFILE_RESULT_TIMEOUT_MS,
-        )
-        withEngineeringMode(channel.command, channel.logPath) {
-            awaitScriptResult(channel) { text ->
-                val parsed = parseProfileScriptStatus(text)
-                if (parsed == null) {
-                    throw BootstrapFailure(
-                        "${channel.statusPath} does not contain rc= and timeout=: ${text.trim()}" +
-                            failureDetail(channel.logPath),
-                    )
-                }
-                if (parsed.timeout || parsed.rc != 0) {
-                    throw BootstrapFailure(
-                        "the profile setup script finished with rc=${parsed.rc} " +
-                            "timeout=${if (parsed.timeout) "yes" else "no"}: ${text.trim()}" +
-                            failureDetail(channel.logPath),
-                    )
-                }
-                Log.i(TAG, "profile setup script finished: ${text.trim()}")
-            }
-        }
-        val resultPath = BootstrapChannel.PROFILE_RESULT
-        val result = File(resultPath)
-        if (!result.isFile) {
-            throw BootstrapFailure(
-                "the profile setup did not write $resultPath" + failureDetail(BootstrapChannel.PROFILE_LOG),
-            )
-        }
-        val text = readChannelFile(resultPath)
-        val userId = parseProfileUserId(text)
-            ?: throw BootstrapFailure(
-                "$resultPath has no valid userId=: ${text.trim()}" +
-                    failureDetail(BootstrapChannel.PROFILE_LOG),
-            )
-        Log.i(TAG, "the managed profile user is $userId")
-        return userId
-    }
-
-    /**
-     * Runs the page command on the bootstrap's main thread because `UiAutomation` binds its
-     * connection to the calling thread. The connection is dropped on every path.
-     */
-    private fun withEngineeringMode(
-        command: String,
-        logPath: String?,
-        afterSubmission: () -> Unit,
-    ) {
+    /** Runs the page command on the main thread that owns the UiAutomation connection. */
+    private fun withEngineeringMode(command: String) {
         openEngineeringMode()
         val source = try {
             UiAutomationSource.connect()
@@ -308,8 +244,7 @@ private object Bootstrap {
             throw BootstrapFailure("could not start UiAutomation: ${failure.describe()}", failure)
         }
         try {
-            driveEngineeringMode(source, command, logPath)
-            afterSubmission()
+            driveEngineeringMode(source, command)
         } finally {
             source.close()
         }
@@ -320,7 +255,7 @@ private object Bootstrap {
      * engineering-mode screen and reports [Step.DONE]. The automator handles an `END` button by
      * ending the previous command first; completion is never read from the page.
      */
-    private fun driveEngineeringMode(source: WindowSource, command: String, logPath: String?) {
+    private fun driveEngineeringMode(source: WindowSource, command: String) {
         val automator = EngineerModeAutomator(source, command)
         val deadline = System.currentTimeMillis() + ENGINEER_MODE_COMMAND_TIMEOUT_MS
         while (true) {
@@ -331,8 +266,7 @@ private object Bootstrap {
                 }
                 Step.FAILED -> throw BootstrapFailure(
                     "the engineering mode did not submit \"$command\": " +
-                        (automator.failure ?: "unknown reason") +
-                        failureDetail(logPath),
+                        (automator.failure ?: "unknown reason"),
                 )
                 else -> Unit
             }
@@ -340,108 +274,11 @@ private object Bootstrap {
             if (remaining <= 0) {
                 throw BootstrapFailure(
                     "the engineering mode did not submit \"$command\" within " +
-                        "$ENGINEER_MODE_COMMAND_TIMEOUT_MS ms (step ${automator.step})" +
-                        failureDetail(logPath),
+                        "$ENGINEER_MODE_COMMAND_TIMEOUT_MS ms (step ${automator.step})",
                 )
             }
             pause(minOf(remaining, ENGINEER_MODE_POLL_INTERVAL_MS), "driving the engineering mode")
         }
-    }
-
-    /** Recreates the channel directory and removes the markers of an earlier run. */
-    private fun prepareChannelDirectory() {
-        val directory = File(BootstrapChannel.DIR)
-        if (!directory.isDirectory && !directory.mkdirs()) {
-            throw BootstrapFailure("could not create ${BootstrapChannel.DIR}")
-        }
-        for (path in BootstrapChannel.STALE_OUTPUTS) {
-            val stale = File(path)
-            if (stale.exists() && !stale.delete()) {
-                throw BootstrapFailure("could not delete the stale $path")
-            }
-        }
-    }
-
-    private fun writeChannelFile(path: String, text: String) {
-        try {
-            File(path).writeText(text)
-        } catch (failure: IOException) {
-            throw BootstrapFailure("could not write $path: ${failure.describe()}", failure)
-        } catch (failure: SecurityException) {
-            throw BootstrapFailure("not allowed to write $path: ${failure.describe()}", failure)
-        }
-        Log.i(TAG, "wrote $path")
-    }
-
-    private data class ScriptChannel(
-        val command: String,
-        val startedPath: String,
-        val statusPath: String,
-        val logPath: String,
-        val timeoutMs: Long,
-    )
-
-    /**
-     * Waits for the script's status. A missing started marker means the page did not run the
-     * script at all; a missing status means it started but did not finish. Every failure carries the
-     * tail of the script's log.
-     */
-    private fun awaitScriptResult(channel: ScriptChannel, check: (String) -> Unit) {
-        val started = File(channel.startedPath)
-        val status = File(channel.statusPath)
-        val deadline = System.currentTimeMillis() + channel.timeoutMs
-        while (true) {
-            if (status.isFile) {
-                check(readChannelFile(channel.statusPath))
-                return
-            }
-            val remaining = deadline - System.currentTimeMillis()
-            if (remaining <= 0) {
-                if (!started.isFile) {
-                    throw BootstrapFailure(
-                        "the Adb shell page did not run \"${channel.command}\": " +
-                            "${channel.startedPath} never appeared" +
-                            failureDetail(channel.logPath),
-                    )
-                }
-                throw BootstrapFailure(
-                    "\"${channel.command}\" started but did not write ${channel.statusPath} " +
-                        "within ${channel.timeoutMs} ms" +
-                        failureDetail(channel.logPath),
-                )
-            }
-            pause(
-                minOf(remaining, SCRIPT_STATUS_POLL_INTERVAL_MS),
-                "waiting for ${channel.statusPath}",
-            )
-        }
-    }
-
-    private fun readChannelFile(path: String): String = try {
-        File(path).readText()
-    } catch (failure: IOException) {
-        throw BootstrapFailure("could not read $path: ${failure.describe()}", failure)
-    } catch (failure: SecurityException) {
-        throw BootstrapFailure("not allowed to read $path: ${failure.describe()}", failure)
-    }
-
-    private fun failureDetail(logPath: String?): String {
-        if (logPath == null) return ""
-        return "\n$logPath tail:\n${logTail(logPath)}"
-    }
-
-    private fun logTail(path: String): String {
-        val log = File(path)
-        if (!log.isFile) return "(no $path)"
-        val lines = try {
-            log.readLines()
-        } catch (failure: IOException) {
-            return "(cannot read $path: ${failure.describe()})"
-        } catch (failure: SecurityException) {
-            return "(cannot read $path: ${failure.describe()})"
-        }
-        if (lines.isEmpty()) return "(empty)"
-        return lines.takeLast(LOG_TAIL_LINES).joinToString("\n")
     }
 
     private fun pause(millis: Long, what: String) {
@@ -577,7 +414,7 @@ private object Bootstrap {
                 failure,
             )
         }
-        withEngineeringMode(command, null) {}
+        withEngineeringMode(command)
         awaitDaemonVisible(userId)
     }
 

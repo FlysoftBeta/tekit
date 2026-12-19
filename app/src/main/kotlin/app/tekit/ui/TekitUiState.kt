@@ -14,6 +14,7 @@ import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.SystemApp
 import app.tekit.SystemApps
+import app.tekit.systemAppsOf
 import app.tekit.VolumeRequest
 import app.tekit.logs.LogContentProvider
 import app.tekit.logs.LogEvent
@@ -23,6 +24,8 @@ import app.tekit.logs.LogView
 import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListPlan
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.MdmApps
+import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
@@ -47,8 +50,7 @@ internal data class DensityTrial(
     val previousDensity: Int,
 )
 
-/** The two mutually exclusive lists of the Apps page. */
-internal enum class AppsTab { MINE, SYSTEM }
+internal enum class AppsTab { MINE, OUTSIDE, SYSTEM }
 
 /** The OEM application-list update, from the fetch to the applied result. */
 internal sealed interface AppListUpdateState {
@@ -91,6 +93,9 @@ internal class TekitUiState(
         private set
 
     var systemApps by mutableStateOf<List<SystemApp>>(emptyList())
+        private set
+
+    var outsideCatalogue by mutableStateOf<MdmApps?>(null)
         private set
 
     var systemLoading by mutableStateOf(false)
@@ -144,6 +149,7 @@ internal class TekitUiState(
             trial = null
             systemLoadGeneration++
             systemApps = emptyList()
+            outsideCatalogue = null
             systemLoading = false
             systemError = null
             systemBusy = emptySet()
@@ -396,19 +402,45 @@ internal class TekitUiState(
         }
     }
 
-    fun uninstall(packageName: String) {
-        if (busy) return
+    fun uninstallOutside(packageName: String) = runOutsideOperation(
+        packageName,
+        success = R.string.msg_outside_uninstall_done,
+        failureMessage = R.string.msg_outside_uninstall_failed,
+        uncertain = R.string.msg_outside_uninstall_unknown,
+    ) { runtime.uninstallOutsidePackage(packageName) }
+
+    fun deleteOutsideRegistration(packageName: String) = runOutsideOperation(
+        packageName,
+        success = R.string.msg_outside_delete_done,
+        failureMessage = R.string.msg_outside_delete_failed,
+        uncertain = R.string.msg_outside_delete_unknown,
+    ) { runtime.deleteOutsideRegistration(packageName) }
+
+    private fun runOutsideOperation(
+        packageName: String,
+        @StringRes success: Int,
+        @StringRes failureMessage: Int,
+        @StringRes uncertain: Int,
+        operation: suspend () -> Unit,
+    ) {
+        if (busy || systemBusy.isNotEmpty()) return
         busy = true
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { runtime.uninstall(packageName) }
-                showMessage(context.getString(R.string.msg_uninstall_succeeded, packageName))
+                withContext(Dispatchers.IO) { operation() }
+                showMessage(context.getString(success, packageName))
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                showMessage(context.getString(R.string.msg_uninstall_failed, failure.describe()))
+                val message = if (failure is RpcException && failure.code.mayHaveExecuted) {
+                    uncertain
+                } else {
+                    failureMessage
+                }
+                showMessage(context.getString(message, failure.describe()))
             } finally {
                 busy = false
+                loadSystemApps()
             }
         }
     }
@@ -417,7 +449,7 @@ internal class TekitUiState(
         if (appsTab == tab) return
         appsTab = tab
         // A read started by the daemon attach already covers this tab.
-        if (tab == AppsTab.SYSTEM && !systemLoading) loadSystemApps()
+        if (tab != AppsTab.MINE && !systemLoading) loadSystemApps()
     }
 
     /**
@@ -428,6 +460,7 @@ internal class TekitUiState(
         val generation = ++systemLoadGeneration
         if (!runtime.daemonConnected) {
             systemApps = emptyList()
+            outsideCatalogue = null
             systemLoading = false
             systemError = null
             return
@@ -436,13 +469,15 @@ internal class TekitUiState(
         systemError = null
         scope.launch {
             try {
-                val apps = withContext(Dispatchers.IO) { SystemApps.list(runtime) }
+                val catalogue = withContext(Dispatchers.IO) { runtime.daemonClient.call(Methods.MdmApps, Unit) }
                 if (generation != systemLoadGeneration) return@launch
-                systemApps = apps
+                outsideCatalogue = catalogue
+                systemApps = systemAppsOf(catalogue, runtime.state)
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
                 if (generation == systemLoadGeneration) {
+                    outsideCatalogue = null
                     systemError = failure.describe()
                 }
             } finally {

@@ -21,11 +21,11 @@ class LauncherEntryPolicyTest {
     }
 
     @Test
-    fun `unsupported and unknown roles finish`() {
+    fun `unsupported and unknown roles open installation status`() {
         assertEquals(
-            LauncherEntryAction.FINISH,
+            LauncherEntryAction.OPEN_MANAGEMENT_STATUS,
             LauncherEntryPolicy.action(RuntimeRole.UNSUPPORTED),
         )
-        assertEquals(LauncherEntryAction.FINISH, LauncherEntryPolicy.action(null))
+        assertEquals(LauncherEntryAction.OPEN_MANAGEMENT_STATUS, LauncherEntryPolicy.action(null))
     }
 }

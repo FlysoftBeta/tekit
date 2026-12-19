@@ -8,7 +8,7 @@ internal enum class StartupTrack {
     /** The Primary's watch over its own core VPN service. */
     CORE_VPN,
 
-    /** The Companion's follow watch over the primary user's always-on VPN setting. */
+    /** The Companion's watch over its Android VPN policy and cross-profile session. */
     FORWARDER_VPN,
 }
 

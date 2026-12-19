@@ -103,26 +103,32 @@ internal class AppListSync(
         runtime: ProductRuntime,
         plan: AppListPlan,
         selected: List<AppListChangeKey>,
-    ): AppListSyncResult = mutex.withLock {
-        withContext(Dispatchers.IO) {
-            val entries = plannedEntries
-                ?: throw RpcException(ErrorCode.BAD_REQUEST, "没有待应用的应用列表，请重新获取")
-            if (entries.size != plan.synced) {
-                throw RpcException(ErrorCode.BAD_REQUEST, "应用列表计划已过期，请重新获取")
+    ): AppListSyncResult = PackageOperations.withLock {
+        mutex.withLock { applyPlanned(runtime, plan, selected) }
+    }
+
+    private suspend fun applyPlanned(
+        runtime: ProductRuntime,
+        plan: AppListPlan,
+        selected: List<AppListChangeKey>,
+    ): AppListSyncResult = withContext(Dispatchers.IO) {
+        val entries = plannedEntries
+            ?: throw RpcException(ErrorCode.BAD_REQUEST, "没有待应用的应用列表，请重新获取")
+        if (entries.size != plan.synced) {
+            throw RpcException(ErrorCode.BAD_REQUEST, "应用列表计划已过期，请重新获取")
+        }
+        val payload = appListPayload(runtime.state, entries)
+        try {
+            withPayloadFile(payload) { descriptor ->
+                runtime.daemonClient.callWithFile(
+                    Methods.SystemdAppListApply,
+                    AppListApply(selected.distinct()),
+                    descriptor,
+                    APPLY_TIMEOUT_MS,
+                )
             }
-            val payload = appListPayload(runtime.state, entries)
-            try {
-                withPayloadFile(payload) { descriptor ->
-                    runtime.daemonClient.callWithFile(
-                        Methods.SystemdAppListApply,
-                        AppListApply(selected.distinct()),
-                        descriptor,
-                        APPLY_TIMEOUT_MS,
-                    )
-                }
-            } finally {
-                plannedEntries = null
-            }
+        } finally {
+            plannedEntries = null
         }
     }
 

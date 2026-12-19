@@ -35,21 +35,7 @@ data class LocalApk(
     val label: String,
 )
 
-/**
- * The App side of managed APK install and uninstall.
- *
- * The App records its intent before the daemon call: the package joins `mdmScope`, an
- * [InstallClaim] is persisted and the package enters [PendingInstalls]. The catalogue row is written
- * with `mdm.rowWrite`, the APK is installed with `mdm.install`, and a row whose installed version
- * differs is written again. A confirmed success moves the package to `managedApps`; a definite
- * failure drops the claim; a failure that may have executed keeps the claim and the scope so a later
- * reconcile can settle them. `mdmScope` is never removed on install failure, because the catalogue
- * row is written before the install.
- *
- * [PackageOperations] serialises install and uninstall together with the system-app operations, so a
- * second operation cannot interleave with the claim and scope writes of the first. There is no
- * background worker: the caller waits for the daemon call.
- */
+/** Catalogue and package operations for the main user. */
 object ManagedApps {
     const val DEFAULT_INSTALL_TIMEOUT_MS = 300_000L
 
@@ -98,108 +84,104 @@ object ManagedApps {
             rating = 0f,
         )
 
-    /**
-     * Installs one package with the [selected] splits through `mdm.rowWrite` and `mdm.install`. The
-     * row describes the base APK; the splits travel only as descriptors. The claim and scope are persisted before the row write;
-     * the returned row carries the version PackageManager actually reports, which may differ from the
-     * requested one. The App's RPC deadline outlives [timeoutMs], so the daemon's own result is
-     * awaited instead of reporting a premature TIMEOUT.
-     *
-     * The APKs travel through pipes from the opened package; the daemon commits only bytes with the
-     * inspected MD5. OBB files are written once the package is installed and managed, so a failed
-     * write reports an error but undoes nothing. The caller keeps [prepared] and closes it.
-     */
+    internal suspend fun register(
+        runtime: ProductRuntime,
+        prepared: PreparedInstall,
+        acceptUnknownVersion: Boolean,
+    ) = PackageOperations.withLock {
+        prepared.requireOutsideCompatible()
+        val row = toMdmRow(prepared.base)
+        val catalogue = runtime.daemonClient.call(Methods.MdmApps, Unit)
+        requireOutsideRegistrationVersion(
+            catalogue.observeOutsideInstall(row.packageName),
+            row.versionCode,
+            acceptUnknownVersion,
+        )
+        val wasScoped = row.packageName in runtime.state.mdmScope
+        runtime.updateState { state ->
+            state.copy(mdmScope = state.mdmScope.withPackage(row.packageName))
+        }
+        try {
+            runtime.daemonClient.call(Methods.MdmRowWrite, row)
+        } catch (failure: RpcException) {
+            if (!wasScoped && !failure.code.mayHaveExecuted) {
+                runtime.updateState { state -> state.copy(mdmScope = state.mdmScope - row.packageName) }
+            }
+            throw failure
+        }
+    }
+
+    internal suspend fun deleteRegistration(runtime: ProductRuntime, packageName: String) =
+        PackageOperations.withLock {
+            runtime.daemonClient.call(Methods.MdmRowDelete, PackageParams(packageName))
+            runtime.updateState { state -> state.copy(mdmScope = state.mdmScope - packageName) }
+        }
+
     internal suspend fun install(
         runtime: ProductRuntime,
         prepared: PreparedInstall,
         selected: Set<String>,
         timeoutMs: Long = DEFAULT_INSTALL_TIMEOUT_MS,
-    ): MdmRow =
-        PackageOperations.withLock {
-            val row = toMdmRow(prepared.base)
-            val apks = prepared.files(selected)
-            recordClaim(runtime, row)
-            PendingInstalls.add(row.packageName)
+    ): MdmInstalled = PackageOperations.withLock {
+        prepared.requireOutsideCompatible()
+        val base = prepared.base
+        if (base.packageName !in runtime.state.mdmScope) {
+            throw InstallPackageException("请先登记此安装包的域外目录")
+        }
+        val apks = prepared.files(selected)
+        val previousClaim = runtime.state.installClaims.lastOrNull { it.packageName == base.packageName }
+        val wasPending = PendingInstalls.contains(base.packageName)
+        recordClaim(runtime, base)
+        PendingInstalls.add(base.packageName)
+        runtime.refreshVpnConfig()
+        try {
+            val result = DaemonStreams.stream(apks.map { apk -> apk::writeTo }) { descriptors ->
+                runtime.daemonClient.callWithFiles(
+                    Methods.MdmInstall,
+                    MdmInstallParams(
+                        packageName = base.packageName,
+                        versionCode = base.versionCode,
+                        files = apks.map { InstallFile(it.size, it.md5) },
+                        timeoutMs = timeoutMs,
+                    ),
+                    descriptors,
+                    installRpcTimeout(timeoutMs),
+                )
+            }
+            if (result.packageName != base.packageName) {
+                throw RpcException(ErrorCode.INTERNAL, "域外安装返回了其他包名：${result.packageName}")
+            }
+            completeInstall(runtime, base.packageName)
+            PendingInstalls.remove(base.packageName)
             runtime.refreshVpnConfig()
-            var step = InstallStep.WRITE_ROW
-            val installedRow = try {
-                val written = installCatalogueRow(
-                    row = row,
-                    writeRow = { target -> runtime.daemonClient.call(Methods.MdmRowWrite, target) },
-                    install = {
-                        DaemonStreams.stream(apks.map { apk -> apk::writeTo }) { descriptors ->
-                            runtime.daemonClient.callWithFiles(
-                                Methods.MdmInstall,
-                                MdmInstallParams(
-                                    packageName = row.packageName,
-                                    versionCode = row.versionCode,
-                                    files = apks.map { InstallFile(it.size, it.md5) },
-                                    timeoutMs = timeoutMs,
-                                ),
-                                descriptors,
-                                installRpcTimeout(timeoutMs),
-                            )
-                        }
-                    },
-                    onStep = { step = it },
-                )
-                completeInstall(runtime, row.packageName)
-                PendingInstalls.remove(row.packageName)
+            result
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            val unconfirmed = InstallClaimPolicy.survives(failure)
+            if (!unconfirmed) {
+                restoreClaim(runtime, base.packageName, previousClaim)
+                if (!wasPending) PendingInstalls.remove(base.packageName)
                 runtime.refreshVpnConfig()
-                written
-            } catch (failure: RpcException) {
-                if (!installClaimSurvives(step, failure.code)) {
-                    dropClaim(runtime, row.packageName)
-                    PendingInstalls.remove(row.packageName)
-                    runtime.refreshVpnConfig()
-                }
-                throw failure
-            } catch (failure: CancellationException) {
-                // The daemon may still be installing; the claim reconciles it on the next run.
-                throw failure
-            } catch (failure: Exception) {
-                dropClaim(runtime, row.packageName)
-                PendingInstalls.remove(row.packageName)
-                runtime.refreshVpnConfig()
-                throw RpcException(
-                    ErrorCode.BAD_REQUEST,
-                    "cannot install ${row.packageName}: ${failure.describe()}",
-                    failure,
-                )
             }
-            try {
-                prepared.writeExpansions()
-            } catch (failure: IOException) {
-                throw InstallPackageException(
-                    "${row.name} 已安装，但数据包（OBB）写入失败：${failure.describe()}",
-                    failure,
-                )
+            if (unconfirmed && failure !is RpcException) {
+                throw RpcException(ErrorCode.INTERNAL, "无法核对域外安装结果：${failure.describe()}", failure)
             }
-            installedRow
+            throw failure
         }
+    }
 
-    /**
-     * Uninstalls [packageName] through `mdm.uninstall`, then deletes its catalogue row with
-     * `mdm.rowDelete`. The local state is cleared only after the row delete succeeds: a failed row
-     * delete keeps the package in `mdmScope` so a retry can remove the row instead of leaving an
-     * orphan scope entry. A package the daemon reports as NOT_FOUND is already gone, so it is
-     * removed from the App state as well.
-     */
     suspend fun uninstall(runtime: ProductRuntime, packageName: String) {
-        if (packageName.isBlank()) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "the package name is blank")
-        }
+        require(packageName.isNotBlank())
         PackageOperations.withLock {
             try {
                 runtime.daemonClient.call(Methods.MdmUninstall, PackageParams(packageName))
             } catch (failure: RpcException) {
                 if (failure.code != ErrorCode.NOT_FOUND) throw failure
             }
-            runtime.daemonClient.call(Methods.MdmRowDelete, PackageParams(packageName))
             runtime.updateState { state ->
                 state.copy(
                     managedApps = state.managedApps - packageName,
-                    mdmScope = state.mdmScope - packageName,
                     installClaims = state.installClaims.filterNot { it.packageName == packageName },
                 )
             }
@@ -270,14 +252,13 @@ object ManagedApps {
         }
     }
 
-    private fun recordClaim(runtime: ProductRuntime, row: MdmRow) {
+    private fun recordClaim(runtime: ProductRuntime, base: LocalApk) {
         val claimedAt = System.currentTimeMillis()
         runtime.updateState { state ->
             state.copy(
-                mdmScope = state.mdmScope.withPackage(row.packageName),
                 installClaims =
-                    state.installClaims.filterNot { it.packageName == row.packageName } +
-                        InstallClaim(row.packageName, row.versionCode, claimedAt),
+                    state.installClaims.filterNot { it.packageName == base.packageName } +
+                        InstallClaim(base.packageName, base.versionCode, claimedAt),
             )
         }
     }
@@ -291,10 +272,11 @@ object ManagedApps {
         }
     }
 
-    private fun dropClaim(runtime: ProductRuntime, packageName: String) {
+    private fun restoreClaim(runtime: ProductRuntime, packageName: String, previousClaim: InstallClaim?) {
         runtime.updateState { state ->
             state.copy(
-                installClaims = state.installClaims.filterNot { it.packageName == packageName },
+                installClaims = state.installClaims.filterNot { it.packageName == packageName } +
+                    listOfNotNull(previousClaim),
             )
         }
     }
@@ -349,23 +331,8 @@ internal fun correctedRow(row: MdmRow, installed: MdmInstalled): MdmRow? =
     }
 
 /**
- * Whether the persisted claim must survive a failure at [step].
- *
- * A failed row write means the install never started, so the claim is dropped. A failed install
- * keeps the claim when the request may have run. A failed correction runs after a successful
- * install, so the claim always stays and the next reconcile settles the package.
- */
-internal fun installClaimSurvives(step: InstallStep, code: ErrorCode): Boolean =
-    when (step) {
-        InstallStep.WRITE_ROW -> false
-        InstallStep.INSTALL -> InstallClaimPolicy.survives(code)
-        InstallStep.CORRECT_ROW -> true
-    }
-
-/**
  * Process-local packages whose install the daemon may still be running. The hidden-app rewrite
- * reads it; it is neither persisted nor shown in the UI. Across a process death the persisted
- * `installClaims` carry the same information.
+ * reads it. Persisted `installClaims` identify packages whose install outcome is pending.
  */
 object PendingInstalls {
     private val packages: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -398,6 +365,12 @@ private const val RPC_DEADLINE_GRACE_MS = 30_000L
  */
 internal object InstallClaimPolicy {
     fun survives(code: ErrorCode): Boolean = code.mayHaveExecuted
+
+    fun survives(failure: Throwable): Boolean = when (failure) {
+        is RpcException -> survives(failure.code)
+        is DaemonStreamWriteException -> !failure.inputRejected && survives(failure.callFailure)
+        else -> true
+    }
 }
 
 private fun md5Hex(file: File): String {

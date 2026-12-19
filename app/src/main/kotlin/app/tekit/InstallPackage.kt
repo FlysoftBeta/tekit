@@ -58,6 +58,12 @@ internal class PreparedInstall(
 
     val expansionSize: Long get() = expansions?.size ?: 0L
 
+    fun requireOutsideCompatible() {
+        if (expansions != null) {
+            throw InstallPackageException("此安装包包含 OBB 数据包。tekit 无法写入域外的 OBB 目录，请选择不含 OBB 的安装包。")
+        }
+    }
+
     /** The launcher icon, or the system's default one. */
     fun loadIcon(packageManager: PackageManager): Drawable = icon(packageManager)
 
@@ -133,24 +139,29 @@ internal object InstallPackages {
     fun isPackageFile(name: String): Boolean = EXTENSIONS.any { name.endsWith(it, ignoreCase = true) }
 
     /** Opens and inspects [uri] in place. Blocking I/O: call it off the main thread. */
-    fun prepare(context: Context, uri: Uri): PreparedInstall {
+    fun prepare(context: Context, uri: Uri, useInstalledSplits: Boolean = true): PreparedInstall {
         val shared = uri.path?.takeIf { uri.scheme == ContentResolver.SCHEME_FILE }?.let(::File)
         if (shared != null) {
             if (!(shared.isFile && shared.canRead())) {
                 throw InstallPackageException("无法读取 ${shared.path}，请检查文件和存储权限")
             }
-            return prepare(context, shared, null)
+            return prepare(context, shared, null, useInstalledSplits)
         }
         val descriptor = openSeekable(context, uri)
         try {
-            return prepare(context, File("/proc/self/fd/${descriptor.fd}"), descriptor)
+            return prepare(context, File("/proc/self/fd/${descriptor.fd}"), descriptor, useInstalledSplits)
         } catch (failure: Throwable) {
             descriptor.close()
             throw failure
         }
     }
 
-    private fun prepare(context: Context, archive: File, source: ParcelFileDescriptor?): PreparedInstall {
+    private fun prepare(
+        context: Context,
+        archive: File,
+        source: ParcelFileDescriptor?,
+        useInstalledSplits: Boolean,
+    ): PreparedInstall {
         val entries = bundleEntries(archive)
         if (entries == null) {
             val base = ManagedApps.inspectForInstall(context, archive)
@@ -175,7 +186,7 @@ internal object InstallPackages {
             val plan = SplitSelection.plan(
                 names = splits.keys.toList(),
                 device = deviceTraits(context),
-                installed = installedSplits(context, base.manifest.packageName),
+                installed = if (useInstalledSplits) installedSplits(context, base.manifest.packageName) else emptySet(),
             )
             val packageName = base.manifest.packageName
             val label = bundleLabel(zip) ?: installedLabel(context, packageName) ?: packageName

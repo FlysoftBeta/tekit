@@ -8,10 +8,8 @@ import android.util.Log
 /**
  * Starts the App process after a reboot.
  *
- * tekit-daemon is not a boot service, and the VPN service dies with the reboot, so the App is the
- * only component that can bring the VPN watch back. The receiver exists so the system starts the
- * App process; [TekitApplication.onCreate] then arms the startup track. The call here is a
- * defensive re-arm for a process that was already alive, and it is idempotent.
+ * Android starts the App process and [TekitApplication.onCreate] arms the startup tracks. The
+ * receiver idempotently ensures those tracks are armed when the App process is already running.
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {

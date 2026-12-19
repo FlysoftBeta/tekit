@@ -28,15 +28,10 @@ data class SystemApp(
 /**
  * The system-app tab: the MDM catalogue rows that are not managed by the App.
  *
- * The tab and "我的应用" are disjoint: [list] drops tekit's own package and every package in
- * `managedApps` or `mdmScope`. Installing a system app never writes tekit's managed-app state; the
- * catalogue row is the only record of the install.
+ * The system catalogue excludes packages tracked by outside app management. A system-app install
+ * uses the catalogue row and the main-user package state.
  */
 internal object SystemApps {
-    /** The catalogue rows the App may install and update, with their status. */
-    suspend fun list(runtime: ProductRuntime): List<SystemApp> =
-        systemAppsOf(runtime.daemonClient.call(Methods.MdmApps, Unit), runtime.state)
-
     /**
      * Downloads and installs one system app.
      *
@@ -60,7 +55,6 @@ internal object SystemApps {
                 "app.tekit is installed by self-update, not by the system-app store",
             )
         }
-        requireNotManaged(runtime, row.packageName)
         when (SystemAppStatus.classify(row, app.installedVersionCode)) {
             SystemAppStatus.NOT_INSTALLED, SystemAppStatus.UPDATE_AVAILABLE -> Unit
             SystemAppStatus.INVALID ->
@@ -80,6 +74,7 @@ internal object SystemApps {
                 )
         }
         return PackageOperations.withLock {
+            requireNotManaged(runtime, row.packageName)
             installCatalogueRow(
                 row = row,
                 writeRow = { written ->
@@ -125,22 +120,24 @@ internal object SystemApps {
         if (packageName.isBlank()) {
             throw RpcException(ErrorCode.BAD_REQUEST, "the package name is blank")
         }
-        requireNotManaged(runtime, packageName)
         PackageOperations.withLock {
+            requireNotManaged(runtime, packageName)
             runtime.daemonClient.call(Methods.MdmUninstall, PackageParams(packageName))
         }
     }
 
     /**
-     * The system-app path never operates on a package the App manages: those belong to the
-     * "我的应用" tab and to the managed state machine.
+     * Packages tracked by outside app management use the outside apps actions.
      */
     private fun requireNotManaged(runtime: ProductRuntime, packageName: String) {
         val state = runtime.state
-        if (packageName in state.managedApps || packageName in state.mdmScope) {
+        if (
+            packageName in state.managedApps || packageName in state.mdmScope ||
+            state.installClaims.any { it.packageName == packageName }
+        ) {
             throw RpcException(
                 ErrorCode.BAD_REQUEST,
-                "package $packageName is managed by tekit; use 我的应用",
+                "package $packageName is managed by tekit; use 域外应用",
             )
         }
     }
@@ -176,10 +173,10 @@ internal object SystemApps {
 
 /**
  * The rows of [catalogue] that belong to the system-app tab: everything except tekit's own package
- * and the packages in `managedApps` or `mdmScope`.
+ * and the packages tracked by outside app management.
  */
 internal fun systemAppsOf(catalogue: MdmApps, state: AppState): List<SystemApp> {
-    val excluded = (state.managedApps + state.mdmScope + Endpoints.APP_PACKAGE)
+    val excluded = (state.managedApps + state.mdmScope + state.installClaims.map { it.packageName } + Endpoints.APP_PACKAGE)
         .map(String::trim)
         .filter(String::isNotEmpty)
         .toSet()

@@ -1,6 +1,5 @@
 package app.tekit.ui
 
-import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -8,8 +7,6 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -47,12 +44,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.DaemonCommand
 import app.tekit.currentUserId
 import app.tekit.InstallActivity
 import app.tekit.InstallPackages
+import app.tekit.OutsideInstallActivity
 import app.tekit.ProductRuntime
+import app.tekit.ProfileVpnPolicy
 import app.tekit.R
 import app.tekit.UpdatePackage
 import app.tekit.engineerModeIntent
@@ -99,31 +100,15 @@ internal fun TekitApp(runtime: ProductRuntime) {
     // target ROM. The target is cleared when the dialog closes or a file is picked.
     var filePickerTarget by remember { mutableStateOf<FilePickerTarget?>(null) }
 
-    val vpnConsent = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            runtime.startVpn()
-        } else {
+    val startVpn = runtime::startVpn
+    val pairVpn: () -> Unit = {
+        try {
+            context.startActivity(ProfileVpnPolicy(context).pairingIntent())
+        } catch (failure: RuntimeException) {
             scope.launch {
-                snackbarHostState.showSnackbar(context.getString(R.string.vpn_permission_denied))
-            }
-        }
-    }
-
-    val startVpn: () -> Unit = {
-        if (vpnState !is VpnState.Starting && vpnState !is VpnState.Running) {
-            val consent = VpnController.consentIntent(context)
-            if (consent == null) {
-                runtime.startVpn()
-            } else {
-                try {
-                    vpnConsent.launch(consent)
-                } catch (failure: ActivityNotFoundException) {
-                    scope.launch {
-                        snackbarHostState.showSnackbar(context.getString(R.string.vpn_consent_unavailable))
-                    }
-                }
+                snackbarHostState.showSnackbar(
+                    context.getString(R.string.vpn_pair_failed, failure.describe()),
+                )
             }
         }
     }
@@ -206,9 +191,16 @@ internal fun TekitApp(runtime: ProductRuntime) {
                 actions = {
                     when (ui.appsTab) {
                         AppsTab.MINE -> InstallAction(
-                            enabled = snapshot.daemonConnected,
-                            busy = ui.busy,
+                            label = R.string.action_install_package,
+                            enabled = true,
+                            busy = false,
                             onInstall = { filePickerTarget = FilePickerTarget.Install },
+                        )
+                        AppsTab.OUTSIDE -> InstallAction(
+                            label = R.string.apps_outside_choose_package,
+                            enabled = snapshot.daemonConnected && ui.systemBusy.isEmpty(),
+                            busy = ui.busy,
+                            onInstall = { filePickerTarget = FilePickerTarget.OutsideInstall },
                         )
                         AppsTab.SYSTEM -> UpdateAppListAction(
                             enabled = snapshot.daemonConnected &&
@@ -221,10 +213,14 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     }
                 },
             ) {
+                LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                    if (ui.appsTab == AppsTab.OUTSIDE) ui.loadSystemApps()
+                }
                 AppsScreen(
                     snapshot = snapshot,
                     tab = ui.appsTab,
                     systemApps = ui.systemApps,
+                    outsideCatalogue = ui.outsideCatalogue,
                     systemLoading = ui.systemLoading,
                     systemError = ui.systemError,
                     systemBusy = ui.systemBusy,
@@ -232,7 +228,8 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     busy = ui.busy,
                     onSelectTab = ui::selectAppsTab,
                     onReloadSystemApps = ui::loadSystemApps,
-                    onUninstall = ui::uninstall,
+                    onUninstallOutside = ui::uninstallOutside,
+                    onDeleteOutsideRegistration = ui::deleteOutsideRegistration,
                     onUpdateConfig = ui::updateConfig,
                     onInstallSystemApp = ui::installSystemApp,
                     onUpdateSystemApp = ui::updateSystemApp,
@@ -245,10 +242,10 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     config = config,
                     vpnEnabled = snapshot.state.vpnWanted,
                     vpnState = vpnState,
-                    daemonConnected = snapshot.daemonConnected,
                     kernelReload = kernelReload,
                     onEnableVpn = startVpn,
                     onDisableVpn = ui::disableVpn,
+                    onPairVpn = pairVpn,
                     onReload = ui::reloadVpn,
                     onOpenPanel = { navigator.open(Route.Proxy) },
                     onEditConfig = { navigator.open(Route.Config) },
@@ -369,11 +366,12 @@ internal fun TekitApp(runtime: ProductRuntime) {
             title = stringResource(
                 when (target) {
                     FilePickerTarget.Install -> R.string.action_install_package
+                    FilePickerTarget.OutsideInstall -> R.string.apps_outside_choose_package
                     FilePickerTarget.Update -> R.string.maintenance_update_pick
                 },
             ),
             accept = when (target) {
-                FilePickerTarget.Install -> InstallPackages::isPackageFile
+                FilePickerTarget.Install, FilePickerTarget.OutsideInstall -> InstallPackages::isPackageFile
                 FilePickerTarget.Update -> UpdatePackage::isPackageFile
             },
             onDismiss = { filePickerTarget = null },
@@ -382,6 +380,9 @@ internal fun TekitApp(runtime: ProductRuntime) {
                 when (target) {
                     FilePickerTarget.Install -> context.startActivity(
                         Intent(Intent.ACTION_VIEW, Uri.fromFile(file), context, InstallActivity::class.java),
+                    )
+                    FilePickerTarget.OutsideInstall -> context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.fromFile(file), context, OutsideInstallActivity::class.java),
                     )
                     FilePickerTarget.Update -> ui.updatePackage(file)
                 }
@@ -518,6 +519,7 @@ private fun DensityTrialDialog(
 /** Which operation the file picker is collecting a file for. */
 private enum class FilePickerTarget {
     Install,
+    OutsideInstall,
     Update,
 }
 

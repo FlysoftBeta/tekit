@@ -20,12 +20,12 @@ class AppStateTest {
                 usbDebugging = false,
                 allowDocumentsUi = false,
                 allowBluetooth = false,
-                vpnEnabled = true,
+                vpnEnabled = false,
                 autoActivation = true,
                 alwaysRunApps = emptyList(),
             )
 
-        assertEquals(expected, AppConfig().toDevicePolicy(vpnEnabled = true))
+        assertEquals(expected, AppConfig().toDevicePolicy())
     }
 
     @Test
@@ -68,18 +68,18 @@ class AppStateTest {
                 alwaysRunApps = listOf("com.example.one", "com.example.two"),
             )
 
-        assertEquals(expected, config.toDevicePolicy(vpnEnabled = false))
+        assertEquals(expected, config.toDevicePolicy())
     }
 
     @Test
     fun autoActivationFollowsTheConfig() {
         assertEquals(
             true,
-            AppConfig(autoActivation = true).toDevicePolicy(vpnEnabled = false).autoActivation,
+            AppConfig(autoActivation = true).toDevicePolicy().autoActivation,
         )
         assertEquals(
             false,
-            AppConfig(autoActivation = false).toDevicePolicy(vpnEnabled = false).autoActivation,
+            AppConfig(autoActivation = false).toDevicePolicy().autoActivation,
         )
     }
 }

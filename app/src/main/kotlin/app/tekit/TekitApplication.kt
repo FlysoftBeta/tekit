@@ -1,13 +1,15 @@
 package app.tekit
 
 import android.app.Application
+import android.content.ComponentName
+import android.content.pm.PackageManager
 import android.os.UserManager
 import android.util.Log
 import app.tekit.dock.DockController
 import app.tekit.protocol.describe
 import app.tekit.state.AppStateStore
-import app.tekit.vpn.CompanionOwnerBridgeRegistry
-import app.tekit.vpn.CompanionTunChannelRegistry
+import app.tekit.vpn.CrossProfileVpnRole
+import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.VpnProcessMode
 import java.io.File
 
@@ -22,12 +24,12 @@ import java.io.File
  * before the first unlock; the Companion publishes a runtime default state without reading or
  * writing that file. The log buffer lives in shared storage and is opened after unlock by the
  * Primary. The resolved role selects the VPN process mode and the startup tracks armed through
- * [StartupCoordinator]: the Primary runs its own core VPN, the Companion follows the primary
- * user's always-on VPN with the forwarder, and Unsupported arms none.
+ * [StartupCoordinator]. The Primary runs the core VPN and the Companion forwards the main-user
+ * TUN through the cross-profile VPN session.
  *
  * The role is resolved from the process user and the public profile list before any product
- * runtime exists. The VPN process mode and the daemon-backed TUN and connection-owner bridges are
- * installed before the startup coordinator can start the VPN service.
+ * runtime exists. The VPN process mode and the cross-profile session are installed before VPN
+ * service startup.
  */
 class TekitApplication : Application() {
     lateinit var runtime: ProductRuntime
@@ -47,16 +49,28 @@ class TekitApplication : Application() {
             currentUserId = currentUserId(),
             profileCount = profileCount(),
         )
+        val mainUserVpn = ComponentName(this, MainUserVpnActivity::class.java)
+        val entryState = if (role == RuntimeRole.COMPANION) {
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        } else {
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        }
+        if (packageManager.getComponentEnabledSetting(mainUserVpn) != entryState) {
+            packageManager.setComponentEnabledSetting(mainUserVpn, entryState, PackageManager.DONT_KILL_APP)
+        }
         // The VpnService reads this when it starts; false covers Primary and Unsupported.
         VpnProcessMode.forwarder = role == RuntimeRole.COMPANION
+        when (role) {
+            RuntimeRole.PRIMARY -> CrossProfileVpnSession.install(this, CrossProfileVpnRole.PRIMARY)
+            RuntimeRole.COMPANION -> CrossProfileVpnSession.install(this, CrossProfileVpnRole.COMPANION)
+            RuntimeRole.UNSUPPORTED -> Unit
+        }
         runtime = ProductRuntime(
             store = AppStateStore(File(files, "app-state.json")),
             appContext = deviceProtected,
             logBufferFile = File(DaemonCommand.LOG_BUFFER_PATH),
             role = role,
         )
-        CompanionTunChannelRegistry.channel = DaemonCompanionTunChannel(runtime.daemonClient)
-        CompanionOwnerBridgeRegistry.bridge = DaemonCompanionOwnerBridge(runtime.daemonClient)
         runtime.start()
         // Boot, the accessibility service and an explicit Activity start all create this process;
         // the coordinator waits for the unlock itself, is idempotent across those entry points and

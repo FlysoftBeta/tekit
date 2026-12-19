@@ -15,7 +15,7 @@ import java.lang.reflect.InvocationTargetException
  *
  * Settings and AppOps must present the shell package rather than the framework package, so the
  * bootstrap creates a `com.android.shell` package Context: the settings provider receives that
- * package name, and AppOps uses that Context's manager.
+ * package name, and profile queries and AppOps use that Context's managers.
  *
  * Failures are returned as a [BootstrapFailure] naming the failed step. There is no fallback to
  * the `android` package.
@@ -35,7 +35,7 @@ internal object ShellContext {
         }
     }
 
-    /** The `com.android.shell` package Context over [system], used for settings and AppOps. */
+    /** The `com.android.shell` package Context over [system]. */
     fun shellContext(system: Context): Context = try {
         system.createPackageContext(SHELL_PACKAGE, 0)
     } catch (failure: PackageManager.NameNotFoundException) {

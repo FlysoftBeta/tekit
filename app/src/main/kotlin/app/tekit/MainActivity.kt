@@ -12,8 +12,7 @@ internal enum class LauncherEntryAction {
     /** The main-user Companion attempts automatic activation and opens its Assistant trampoline [DockActivity]. */
     OPEN_DOCK,
 
-    /** No page is opened. */
-    FINISH,
+    OPEN_MANAGEMENT_STATUS,
 }
 
 /** The role table of [MainActivity]. */
@@ -21,14 +20,14 @@ internal object LauncherEntryPolicy {
     fun action(role: RuntimeRole?): LauncherEntryAction = when (role) {
         RuntimeRole.PRIMARY -> LauncherEntryAction.OPEN_SETTINGS
         RuntimeRole.COMPANION -> LauncherEntryAction.OPEN_DOCK
-        RuntimeRole.UNSUPPORTED, null -> LauncherEntryAction.FINISH
+        RuntimeRole.UNSUPPORTED, null -> LauncherEntryAction.OPEN_MANAGEMENT_STATUS
     }
 }
 
 /**
  * The launcher entry. It has no window: the managed Primary opens [SettingsActivity], the
  * main-user Companion attempts [ActivationController.autoActivate] and starts its [DockActivity]
- * Assistant trampoline, and Unsupported finishes without opening a page.
+ * Assistant trampoline, and an Unsupported user sees the installation status.
  *
  * The automatic activation attempt is subject to the same mirror, target, service, unlock,
  * attempt and suppression conditions as every other trigger. The Companion trampoline composes no
@@ -50,7 +49,7 @@ class MainActivity : Activity() {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
             }
-            LauncherEntryAction.FINISH -> Unit
+            LauncherEntryAction.OPEN_MANAGEMENT_STATUS -> ManagementStatusActivity.open(this, companion = false)
         }
         finish()
     }

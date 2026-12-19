@@ -4,7 +4,6 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
@@ -90,7 +89,9 @@ internal object DockCompanionWait {
  * state. An Unsupported user, or a Companion whose daemon does not become available in time,
  * finishes without opening anything.
  */
-class DockActivity : ComponentActivity() {
+class DockActivity : ManagementGatedActivity() {
+    override val productEntry get() = ProductUiEntry.DOCK
+
     private val window = DockWindowGate()
     private val trampoline = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var showsDock = false
@@ -110,8 +111,7 @@ class DockActivity : ComponentActivity() {
         override fun dismiss() = leave()
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+    override fun onProductCreate(savedInstanceState: Bundle?) {
         val tekit = application as? TekitApplication
         when (DockEntryPolicy.action(tekit?.role, DaemonRegistry.isConnected())) {
             DockEntryAction.SHOW_DOCK -> showDock()
@@ -184,8 +184,7 @@ class DockActivity : ComponentActivity() {
         }
     }
 
-    override fun onResume() {
-        super.onResume()
+    override fun onProductResume() {
         if (!showsDock) return
         window.onResumed()
         DockController.refresh()
@@ -201,9 +200,7 @@ class DockActivity : ComponentActivity() {
      * is already the visible window the board stays as it is; a window that was covered or paused
      * must not show the previous board while it loads, so only that case starts a new opening.
      */
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
+    override fun onProductNewIntent(intent: Intent) {
         if (showsDock && window.resetOnNewIntent()) {
             DockController.beginOpening()
         }

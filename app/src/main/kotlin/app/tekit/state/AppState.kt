@@ -62,15 +62,14 @@ data class AppConfig(
     /**
      * The policy the daemon enforces. Telemetry, local policy, process lookup and log collection
      * are App-side concerns absent from [DevicePolicy]; [autoActivation] is the App intent the
-     * daemon mirrors to the main user, and [vpnEnabled] is the persisted switch owned by
-     * [AppState.vpnWanted].
+     * daemon mirrors to the main user. The VPN wire field is reserved.
      */
-    fun toDevicePolicy(vpnEnabled: Boolean): DevicePolicy =
+    fun toDevicePolicy(): DevicePolicy =
         DevicePolicy(
             usbDebugging = usbDebugging,
             allowDocumentsUi = allowDocumentsUi,
             allowBluetooth = allowBluetooth,
-            vpnEnabled = vpnEnabled,
+            vpnEnabled = false,
             autoActivation = autoActivation,
             alwaysRunApps = alwaysRunApps,
         )
