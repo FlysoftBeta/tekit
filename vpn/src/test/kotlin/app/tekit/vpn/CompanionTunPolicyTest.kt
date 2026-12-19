@@ -39,13 +39,13 @@ class CompanionTunPolicyTest {
     }
 
     @Test
-    fun keepsTheCurrentStateWhileTheChannelIsUnavailable() {
+    fun releasesAnAttachedLeaseWhenTheChannelIsUnavailable() {
         assertEquals(
             CompanionTunAction.Keep,
             companionTunAction(null, CompanionTunSample.Unavailable),
         )
         assertEquals(
-            CompanionTunAction.Keep,
+            CompanionTunAction.Detach,
             companionTunAction(TOKEN_A, CompanionTunSample.Unavailable),
         )
     }
@@ -63,7 +63,7 @@ class CompanionTunPolicyTest {
                 companionTunAction(current, CompanionTunSample.Absent),
             )
             assertEquals(
-                CompanionTunAction.Keep,
+                if (current == null) CompanionTunAction.Keep else CompanionTunAction.Detach,
                 companionTunAction(current, CompanionTunSample.Unavailable),
             )
             for (offered in listOf(TOKEN_A, TOKEN_B)) {
@@ -78,6 +78,21 @@ class CompanionTunPolicyTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun forwarderHasABoundedWindowToReceiveAnAttachment() {
+        val window = ForwarderAttachmentWindow(startedAt = 1_000, timeoutMs = 10_000)
+        assertFalse(window.expired(now = 10_999, attached = false))
+        assertTrue(window.expired(now = 11_000, attached = false))
+    }
+
+    @Test
+    fun attachmentRenewsTheWindowAndLosingItStartsANewDeadline() {
+        val window = ForwarderAttachmentWindow(startedAt = 0, timeoutMs = 10_000)
+        assertFalse(window.expired(now = 9_000, attached = true))
+        assertFalse(window.expired(now = 18_999, attached = false))
+        assertTrue(window.expired(now = 19_000, attached = false))
     }
 
     @Test

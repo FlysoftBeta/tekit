@@ -1,11 +1,9 @@
 package app.tekit.vpn
 
 /**
- * The daemon connection that carries the main-user forwarder's TUN to the managed core.
+ * The connection that carries the Main User forwarder's TUN to the Managed core.
  *
- * The forwarder creates and keeps its full-route TUN only while [isAvailable] is true. Without the
- * daemon the TUN has no handler, so the App reports its attached daemon here before the VPN
- * service can run.
+ * The forwarder creates and keeps its full-route TUN only while [isAvailable] is true.
  */
 fun interface ForwarderBackhaul {
     fun isAvailable(): Boolean

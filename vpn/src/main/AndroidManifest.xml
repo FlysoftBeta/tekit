@@ -9,6 +9,12 @@
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
     <application>
+        <provider
+            android:name="app.tekit.vpn.CrossProfileVpnProvider"
+            android:authorities="${applicationId}.vpn-session"
+            android:exported="false">
+            <grant-uri-permission android:pathPrefix="/connect/" />
+        </provider>
         <service
             android:name="app.tekit.vpn.TekitVpnService"
             android:directBootAware="true"

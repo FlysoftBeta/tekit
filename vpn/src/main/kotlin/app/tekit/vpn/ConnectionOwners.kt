@@ -20,10 +20,7 @@ import java.net.InetSocketAddress
  * mihomo serves two TUN inbounds: `DEFAULT-TUN` for the Managed user and [COMPANION_TUN_INBOUND] for
  * the Companion main user. A connection on `DEFAULT-TUN` or any other inbound resolves its owner in
  * the current user. A connection on [COMPANION_TUN_INBOUND] is resolved by the [CompanionOwnerBridge]
- * the Companion App installs: the Companion bridge provider runs the resolution in the main user,
- * and the daemon carries the name back to the Managed core. Without an installed bridge, or with a
- * null bridge answer, the owner stays unknown. The daemon and App sides of that lookup live outside
- * this module.
+ * for Main User lookups. An absent bridge or a null answer leaves the owner unknown.
  *
  * The uid table is cached and dropped whenever a package is added, removed or replaced, because a
  * reinstall may give a package a different uid. [close] is the single release point.

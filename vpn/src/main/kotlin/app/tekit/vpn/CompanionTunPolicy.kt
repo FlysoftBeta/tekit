@@ -18,7 +18,7 @@ internal enum class CompanionTunAction {
     Detach,
 }
 
-/** What one companion channel sample reports about the descriptor the daemon holds. */
+/** What one companion channel sample reports about the published descriptor. */
 internal sealed interface CompanionTunSample {
     /** The channel holds no descriptor. */
     data object Absent : CompanionTunSample
@@ -35,19 +35,28 @@ internal sealed interface CompanionTunSample {
  *
  * [currentToken] is the token of the attached second TUN, or null when none is attached. An offer
  * whose token equals the attached token is a duplicate and is discarded; an offer with a different
- * token replaces the attached TUN. An unavailable channel keeps the current state.
+ * token replaces the attached TUN. An unavailable channel invalidates an attached lease.
  */
 internal fun companionTunAction(
     currentToken: String?,
     sample: CompanionTunSample,
 ): CompanionTunAction = when (sample) {
-    CompanionTunSample.Unavailable -> CompanionTunAction.Keep
-    CompanionTunSample.Absent ->
+    CompanionTunSample.Unavailable, CompanionTunSample.Absent ->
         if (currentToken == null) CompanionTunAction.Keep else CompanionTunAction.Detach
     is CompanionTunSample.Offered -> when {
         currentToken == null -> CompanionTunAction.Attach
         currentToken == sample.token -> CompanionTunAction.Discard
         else -> CompanionTunAction.Replace
+    }
+}
+
+/** A forwarder offers its TUN while the core has time to confirm the current lease. */
+internal class ForwarderAttachmentWindow(startedAt: Long, private val timeoutMs: Long) {
+    private var lastAttachedAt = startedAt
+
+    fun expired(now: Long, attached: Boolean): Boolean {
+        if (attached) lastAttachedAt = now
+        return now - lastAttachedAt >= timeoutMs
     }
 }
 
