@@ -82,9 +82,11 @@ The bootstrap is **managed-only**: it installs, configures and verifies only the
 and starts the managed Primary and daemon. It installs no main Companion, writes no main-user MDM
 row, configures no main-user setting or accessibility component, and runs no boot-network check. The
 main Companion and main-user configuration belong to `companion.setup`. The host installer verifies
-the managed profile and managed App only. The bootstrap has no partial rollback: a failure leaves
-the profile, marker, managed install and daemon in place, and a rerun reuses them. No profile owner
-is set or queried.
+the managed profile and its marker, the managed App and the daemon process; it verifies no main
+placement. The storage grant and VPN app op go to the managed placement; the main Companion
+receives no storage grant and no current Companion path consumes shared storage. The bootstrap has
+no partial rollback: a failure leaves the profile, marker, managed install and daemon in place, and
+a rerun reuses them. No profile owner is set or queried.
 
 The bootstrap's shell installation writes one base APK. The daemon's framework install primitive
 accepts base plus splits; there is no host split configuration.
@@ -150,7 +152,7 @@ command is submitted on the engineering-mode page and is not stored under `/sdca
 waits for a `pidof tekit-daemon` result within 60 s. The daemon validates the target as a managed
 profile of user 0 and attaches to the managed App; the App's manual activation uses the same
 `DaemonLaunch` command (`DaemonCommand`) with the installed source directory and the App's own
-target user.
+target user. The manual path writes no script and no attempt mark.
 
 ## Profile setup helper
 

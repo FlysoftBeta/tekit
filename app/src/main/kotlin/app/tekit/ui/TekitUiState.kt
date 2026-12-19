@@ -751,9 +751,10 @@ internal class TekitUiState(
     }
 
     /**
-     * Records the setup intent PENDING and requests `companion.setup` again. The Maintenance page
-     * offers this for every recorded intent: PENDING retries, REMOVED restores, and DONE repairs a
-     * main placement that was removed outside the product without automatically creating it.
+     * Records the setup intent PENDING and drives the handshake whose policy push and permission
+     * read request `companion.setup` through the runtime. The Maintenance page offers this for every
+     * recorded intent: PENDING retries, REMOVED restores, and DONE repairs a main placement that was
+     * removed outside the product without automatically creating it.
      */
     fun retryCompanionSetup() {
         if (busy) return

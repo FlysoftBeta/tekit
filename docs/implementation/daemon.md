@@ -75,7 +75,9 @@ The primary bridge starts the companion bridge only after the primary session at
 - The daemon is a uid-1000 process for one managed target with the fixed main scope of user 0. It
   owns the main-user settings, policy outputs and package-install actions; it persists no product
   file and reads none. Its only persisted operation record is the bounded setup journal in the
-  main-user `Settings.Global` scope (see [Companion setup](#companion-setup)).
+  main-user `Settings.Global` scope (see [Companion setup](#companion-setup)). The daemon has no
+  boot service; its bridge attach loop opens the exported App bridge provider and can thus start a
+  stopped placement process, including the Primary. There is no explicit cross-user boot order.
 - The Managed Primary owns `app-state.json`, the setup intent and the VPN product state. The
   Companion has no product file and no VPN switch; its generic methods are limited to `system.hello`,
   `system.status` and `dock.open` ([protocol.md](protocol.md)); the main-user forwarder additionally
@@ -298,8 +300,11 @@ the OEM MDM applies the policy asynchronously. The main-scope setters and their 
 `policy.vpnEnabled` is false. The one-shot cleanup is `vpn.restore`; see
 [vpn-runtime.md](vpn-runtime.md).
 
-`AutoActivationEnsurer` writes the main-user `Settings.Global` mirror. The main-user Companion reads
-that mirror for automatic activation; it does not persist `AppState`.
+`AutoActivationEnsurer` is the only writer of the main-user `Settings.Global` mirror and writes
+`1`/`0` from `policy.autoActivation`. The `AppConfig.autoActivation` default of true is the Primary's
+product intent, and the mirror is only its delivery to the main user. The Companion reads that
+mirror for automatic activation and treats only `1` as enabled; a missing or unrecognised value is
+disabled. The Companion does not persist `AppState`.
 
 ## Companion setup
 
@@ -308,7 +313,9 @@ that mirror for automatic activation; it does not persist `AppState`.
 configured. The handler requires a valid managed target (`BAD_REQUEST`), an attached primary
 session (`UNAVAILABLE`), and the captured main-user package service, installer and ensure engine
 (`UNAVAILABLE` when absent). One run captures the services at its start so a primary session that
-ends during the install cannot change the install or row path.
+ends during the install cannot change the install or row path. The explicit App retry reaches this
+operation only through a handshake whose `system.policy` push and `system.permissions` read
+succeeded; the daemon still requires the recorded policy before any setup write.
 
 The operation order:
 
@@ -353,13 +360,17 @@ The operation order:
 9. Apply the recorded main policy while the forced-offline window is active: restore the captured
    main package services when the session changed, restart the main ensure loop, run a synchronous
    repair and read the state back through a bounded 5 s / 200 ms poll. The proof requires the main
-   `app.tekit` version to equal the primary `versionCode`, accessibility enabled, and `assistant`
-   equal to `app.tekit/app.tekit.DockActivity`. While `policy.vpnEnabled` is true it also requires
-   the App's `activate_vpn` AppOp allowed, always-on app `app.tekit`, lockdown `1`, the confirm
-   dialog disabled (a missing dialog package counts as disabled) and mdmservice's AppOp ignored (a
-   missing mdmservice is not applicable). Any unmet gate fails this stage with
-   `INTERNAL: the post-install state is not verified: ...`. The stage returns whether a VPN-enabled
-   policy's proof passed, which is the only condition that lets cleanup keep the VPN protection.
+   `app.tekit` version to equal the primary `versionCode`, accessibility enabled, `assistant`
+   equal to `app.tekit/app.tekit.DockActivity`, and the main-user auto-activation mirror equal to
+   `policy.autoActivation` (`1`/`0`), regardless of `policy.vpnEnabled`. While `policy.vpnEnabled`
+   is true it also requires the App's `activate_vpn` AppOp allowed, always-on app `app.tekit`,
+   lockdown `1`, the confirm dialog disabled (a missing dialog package counts as disabled) and
+   mdmservice's AppOp ignored (a missing mdmservice is not applicable). These are the only proof
+   outputs: USB debugging, Bluetooth, DocumentsUI, alwaysRunApps and persistent apps are
+   steady-state ensure outputs and are not checked by setup proof. Any unmet gate fails this stage
+   with `INTERNAL: the post-install state is not verified: ...`. The stage returns whether a
+   VPN-enabled policy's proof passed, which is the only condition that lets cleanup keep the VPN
+   protection.
 10. Verify the main self row: it must exist, its `versionCode` and `md5` must equal the primary
     build's, and the main Companion must be installed.
 
@@ -461,8 +472,9 @@ when not already recorded; `DisplayRouter` records a measurement requested by th
   `INTERNAL`.
 
 `system.stop` is the only path that writes the auto-activation suppression key. The two removal
-methods do not write it. The Companion's `ActivationAttempts` mark is written by the activation
-service when it starts the engineering-mode activation.
+methods do not write it. The Companion's `ActivationAttempts` mark is written only by the activation
+service when it starts an automatic engineering-mode activation; the manual Status command and the
+removal methods do not write it.
 
 `SystemTasks` reads the recent tasks of `targetUserId` (max 32, `RECENT_IGNORE_UNAVAILABLE`) through
 `IActivityTaskManager` (Android 10+) or `IActivityManager` (Android 9); it filters to that user, keeps

@@ -164,6 +164,16 @@ class CompanionSetupTriggerTest {
     }
 
     @Test
+    fun `an explicit retry runs a handshake when the setup was not requested`() {
+        assertTrue(CompanionSetupTrigger.retryNeedsHandshake(setupRequested = false))
+    }
+
+    @Test
+    fun `an explicit retry skips the handshake after a handshake requested the setup`() {
+        assertFalse(CompanionSetupTrigger.retryNeedsHandshake(setupRequested = true))
+    }
+
+    @Test
     fun `a successful result has no failure message`() {
         assertNull(CompanionSetupTrigger.resultMessage(CompanionSetupResult(emptyList())))
     }

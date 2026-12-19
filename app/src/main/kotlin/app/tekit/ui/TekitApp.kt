@@ -301,6 +301,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
                     onOpenNetwork = { navigator.select(Destination.Network) },
                     onRepair = ui::repairPermissions,
                     onStopDaemon = ui::stopDaemon,
+                    onUpdateConfig = ui::updateConfig,
                 )
             }
             Route.LocalPolicy -> PageFrame(title = R.string.local_policy_title, onBack = back) {

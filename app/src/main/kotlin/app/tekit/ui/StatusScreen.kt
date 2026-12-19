@@ -21,6 +21,7 @@ import app.tekit.currentUserId
 import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.protocol.describe
+import app.tekit.state.AppConfig
 import app.tekit.vpn.VpnState
 
 /** Everything tekit needs to run: the daemon session, the VPN state, the permissions and the commands. */
@@ -33,6 +34,7 @@ internal fun StatusScreen(
     onOpenNetwork: () -> Unit,
     onRepair: () -> Unit,
     onStopDaemon: () -> Unit,
+    onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
 ) {
     val connected = snapshot.daemonConnected
     var confirmStop by remember { mutableStateOf(false) }
@@ -94,6 +96,22 @@ internal fun StatusScreen(
             tone = if (connected) HeroTone.Good else HeroTone.Problem,
         )
         SettingsSection(stringResource(R.string.activation_title)) {
+            SwitchItem(
+                title = stringResource(R.string.activation_auto),
+                summary = stringResource(
+                    if (connected) {
+                        R.string.activation_auto_summary
+                    } else {
+                        R.string.activation_auto_offline
+                    },
+                ),
+                icon = TekitIcons.Bolt,
+                checked = snapshot.state.config.autoActivation,
+                enabled = connected && !busy,
+                onCheckedChange = { checked ->
+                    onUpdateConfig { it.copy(autoActivation = checked) }
+                },
+            )
             SettingsItem(
                 title = stringResource(R.string.activation_manual),
                 summary = stringResource(R.string.activation_manual_summary),

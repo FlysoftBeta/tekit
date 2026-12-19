@@ -31,7 +31,7 @@ Code: [`MainActivity.kt`](../../app/src/main/kotlin/app/tekit/MainActivity.kt),
 
 | Component | Exported / launcher | Role gate | Behavior |
 | --- | --- | --- | --- |
-| `MainActivity` | Launcher entry, no window | `PRIMARY` opens `SettingsActivity`; `COMPANION` starts its `DockActivity` Assistant trampoline; other roles finish | Launcher entry; the explicit Companion start uses `ACTION_ASSIST` and `FLAG_ACTIVITY_NEW_TASK` |
+| `MainActivity` | Launcher entry, no window | `PRIMARY` opens `SettingsActivity`; `COMPANION` attempts automatic activation and starts its `DockActivity` Assistant trampoline; other roles finish | Launcher entry; the explicit Companion start uses `ACTION_ASSIST` and `FLAG_ACTIVITY_NEW_TASK` |
 | `SettingsActivity` | Exported | `role != PRIMARY` finishes without composing | The Compose shell host; applies the installer appConfig extra before `setContent` |
 | `InstallActivity` | Exported package viewer (APK/APKS/APKM/XAPK) | Only `PRIMARY`; every other role finishes without inspecting the package | Inspects the opened package, confirms, then installs through the runtime |
 | `DockActivity` | Exported `ASSIST` | `PRIMARY` composes the real dock UI; `COMPANION` runs the bounded forwarding trampoline; other roles finish | Managed Primary: real dock over the app in front. Companion: waits for the daemon/companion session, calls `dock.open`, then finishes; no UI on failure |
@@ -104,7 +104,8 @@ blocking runtime calls on `Dispatchers.IO` and publishes results on the Main dis
 become snackbar messages. `busy` guards install, uninstall, display, removal, update,
 application-list and setup-retry operations. `retryCompanionSetup` requires a connected daemon, runs
 `runtime.retryCompanionSetup()` on the IO dispatcher, and shows the runtime's `lastError` when the
-request is refused or the retry reports a failure.
+request is refused or the retry reports a failure. The retry records `PENDING` and runs through the
+handshake's policy and permission precondition; it does not request `companion.setup` directly.
 
 ## Pages
 
@@ -179,10 +180,13 @@ the daemon. A disabled density baseline shows the unavailable/loading text and c
   summary; `PENDING` uses “重试主侧 Companion 设置” and the incomplete-setup summary; `DONE` uses
   “重新设置主侧 Companion” and the summary that an externally removed or reconfigured placement is
   repaired on request and is not re-created automatically. The action calls the retry, which
-  records `PENDING` and requests `companion.setup`.
+  records `PENDING` and drives a handshake; the handshake's successful policy push and permission
+  read request `companion.setup`, so the retry cannot bypass the policy precondition.
 - **Remove**: exactly two independent destructive `RemovalAction` rows — `REMOVE_COMPANION` and
   `DELETE_MANAGED_PROFILE`. Each has its own title/summary/warning/confirm label and its own
-  confirmation dialog; each is enabled only with a live daemon and no busy operation. A non-empty
+  confirmation dialog; each is enabled only with a live daemon and no busy operation. When no
+  daemon is connected, both rows are disabled and a hint points the user to the platform settings
+  uninstall for the main Companion. A non-empty
   failure result opens a failure list dialog; a successful result shows the runtime message. The
   managed-profile action may end this App after the reply.
 - **Diagnostics**: the status link and the logs entry (with collecting state); it opens the logs
@@ -191,10 +195,17 @@ the daemon. A disabled density baseline shows the unavailable/loading text and c
 ### Status and logs
 
 `StatusScreen` shows the daemon/session state, the VPN connection shortcut, the permissions snapshot
-(with repair), the manual activation command (`DaemonCommand.command(installedSourceDir,
-currentUserId())`, copied to the clipboard before opening the engineering mode), and a confirmed
-"stop daemon" action when connected. Stopping uses `system.stop`; the daemon writes the boot
-suppression.
+(with repair), and the activation section. The activation section has the auto-activation switch
+(`activation_auto`) and the manual command; a separate confirmed "stop daemon" action appears when
+connected. The switch reads `snapshot.state.config.autoActivation`, is enabled only with a connected
+daemon and no busy operation, and calls `onUpdateConfig { it.copy(autoActivation = checked) }`; while
+disconnected its summary states that a daemon connection is required to change it. The value
+persists to `AppConfig` and reaches the daemon through the device policy; the main-user mirror is
+the daemon ensure's delivery of that product state. The manual command is
+`DaemonCommand.command(installedSourceDir, currentUserId())`, copied to the clipboard before
+opening the engineering mode; it writes no script and no attempt mark. The activation section has
+no separate direct-activation control or accessibility-settings link. Stopping uses `system.stop`;
+the daemon writes the boot suppression.
 
 `LogsScreen` shows the virtualized log stream, source/level/keyword filters, event markers and
 waterfall, a "采集当前" action, an external open of one event (content URI) and the log settings
@@ -214,10 +225,17 @@ shared log buffer; it has no product-state file of its own.
 - The Maintenance setup retry is always present for every recorded intent: `PENDING` retries an
   incomplete setup, `REMOVED` restores a user-removed main Companion, and `DONE` repairs a placement
   removed or reconfigured outside the product. `DONE` never creates a missing main Companion
-  automatically. A new intent value must update the label/summary table and the runtime retry.
+  automatically. The retry records `PENDING` and goes through the handshake's policy and permission
+  precondition; it never requests setup directly. A new intent value must update the label/summary
+  table and the runtime retry.
+- The auto-activation switch is product state in `AppConfig.autoActivation`; the Status page edits
+  it through `ProductRuntime.updateConfig` and the daemon main ensure mirrors it to the main user.
+  With no daemon the switch is disabled and states that a connection is required to change it.
 - The two Maintenance removal actions are separate `RemovalAction` values with separate confirm
   dialogs and separate failure types. A new removal action needs its own enum value, dialog text,
-  RPC wrapper and failure dialog; do not reuse one plan/step dialog.
+  RPC wrapper and failure dialog; do not reuse one plan/step dialog. When no daemon is connected,
+  the rows are disabled and the disconnected hint names the platform settings uninstall for the
+  main Companion.
 - The density trial dialog and the App-persisted trial record are paired: the App writes the record
   before `display.try`, confirms/cancels through the daemon, and clears the record only after a
   successful cancel. A new lifecycle path must not settle a trial without the daemon.

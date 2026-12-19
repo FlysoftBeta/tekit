@@ -26,9 +26,11 @@ Code: [`ManagedApps.kt`](../../app/src/main/kotlin/app/tekit/ManagedApps.kt),
 The first-install bootstrap is a separate shell path: it ensures `app.tekit` in the install whitelist,
 installs the single pushed base APK into the managed user with a shell-owned session, runs the
 profile helper from the pushed APK with the App's packaged package policy, and starts the managed
-Primary and daemon. The host verifies the managed profile and managed App only. The bootstrap
-installs no main Companion and no main-user configuration; those belong to `companion.setup`. See
-[bootstrap-helper.md](bootstrap-helper.md).
+Primary and daemon. The host verifies the managed profile and its marker, the managed App and the
+daemon process; it verifies no main placement. The bootstrap installs no main Companion and no
+main-user configuration; those belong to `companion.setup`. The managed placement receives the
+storage grant and VPN AppOp; the main Companion has no storage grant and no current shared-storage
+consumer. See [bootstrap-helper.md](bootstrap-helper.md).
 
 ## Managed package install: App side
 
@@ -204,7 +206,8 @@ preparation and the daemon-side sequence are:
   or `FAILED` when `startedAt + TOTAL_TIMEOUT_MS + 60 s` has passed; `INSTALLED` becomes `COMPLETE`;
   a later installed version turns `FAILED` back to `COMPLETE`. The installed managed version is the
   only success proof.
-- The update leaves `AppState.companionSetupIntent` unchanged and creates no main Companion.
+- The update leaves `AppState.companionSetupIntent` unchanged and creates no main Companion. There
+  is no package-replaced product receiver; an update is a user-selected package.
 
 ### Daemon sequence
 

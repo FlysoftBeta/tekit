@@ -25,8 +25,10 @@ flowchart LR
 ## Rough assembly
 
 Both actions start from the Maintenance page, each with its own confirmation. They need a live
-daemon and the Managed Primary's session. The daemon owns the internal order; the caller expresses
-the action and receives the failed items of that action only.
+daemon and the Managed Primary's session. When no daemon is connected neither action starts, and
+the Maintenance page points to the platform settings uninstall for the main Companion. The daemon
+owns the internal order; the caller expresses the action and receives the failed items of that
+action only.
 
 **Main-side removal** removes the main Companion, the main-user settings tekit set, tekit's
 main-user helper-policy rows, its main-user MDM row, the installation's install whitelist entry
@@ -87,8 +89,9 @@ stage list and no automatic cleanup of the other side.
 ## Failure and fallback
 
 The two actions are separate entries on the Maintenance page and are never combined. Both need a
-live daemon and the Primary session; there is no daemon-free shell or system-uninstaller path in
-the product. A pre-reply failure appears in that action's failure dialog and can be retried from
+live daemon and the Primary session; there is no daemon-free removal path inside the product.
+When no daemon is connected, the Maintenance page points to the platform settings uninstall for the
+main Companion. A pre-reply failure appears in that action's failure dialog and can be retried from
 the same action. A post-reply failure is recorded in the daemon's status and log; the daemon's
 continued service allows the state to be inspected.
 

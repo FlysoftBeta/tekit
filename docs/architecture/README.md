@@ -64,7 +64,7 @@ consumes the main side; the OEM provider is the catalogue authority.
 | State | Owner | Boundary |
 | --- | --- | --- |
 | Product record: configuration, VPN intent, managed apps, MDM scope, install claims, application-list blocklist, display state, update record, log filter, setup intent | Managed Primary (`PRIMARY` role) | The Companion and Unsupported roles read and write no product file; the daemon never reads it |
-| Automatic-activation intent | Managed Primary configuration, carried in the device policy | The daemon writes the main-user mirror; the Companion reads the mirror |
+| Automatic-activation intent | Managed Primary configuration, carried in the device policy | The switch requires a connected daemon; the daemon writes the main-user mirror; the Companion reads the mirror, and a missing or unrecognised mirror is disabled |
 | Main-user settings, policy outputs, main ensure loop, Assistant, accessibility, VPN gates and auto-activation mirror | Daemon, through the fixed main scope, from the Primary's policy | The App supplies policy and actions; the daemon performs the writes |
 | Main-user display baseline and live density trial timer | Daemon main scope | The Primary persists the trial record; the daemon owns the live timer and rollback |
 | Managed profile existence and its main-user marker | Profile helper creates or adopts the profile and writes the marker; the daemon deletes the profile and clears the marker | No profile owner; the daemon creates or repairs no profile |
@@ -171,10 +171,12 @@ record. A record without an intent is treated as done; the model's default is do
 configuration is applied only to a fresh record and preserves the seeded intent.
 
 The Maintenance page offers an explicit setup retry for every recorded intent: it records pending,
-clears the process one-shot and requests Companion setup. It retries a pending setup, restores a
-removed one, and repairs a done main placement that was removed outside the product; none of those
-states creates the main Companion automatically. Companion setup is the only operation that
-creates a missing main Companion. An installation update updates only placements that exist, and a
+clears the process one-shot and drives a handshake. Companion setup is requested only by a handshake
+whose policy push and permission read succeeded; an active handshake is awaited and a handshake is
+run when the wait did not request the setup, so the retry never bypasses the policy precondition. It
+retries a pending setup, restores a removed one, and repairs a done main placement that was removed
+outside the product; none of those states creates the main Companion automatically. Companion setup
+is the only operation that creates a missing main Companion. An installation update updates only placements that exist, and a
 missing main Companion does not block the managed update; the update changes neither the setup
 intent nor the main-side creation boundary. The application-list apply does not create the main
 placement either.
@@ -203,7 +205,9 @@ once, without root.
    verified and not installed.
 
 The bootstrap installs no main Companion, writes no main-user MDM row, configures no main-user
-setting, and runs no boot-network check. The main Companion and the main-user configuration are
+setting, and runs no boot-network check. The storage grant and the VPN app op go to the managed
+placement; the main Companion receives no storage grant and no current Companion path consumes
+shared storage. The main Companion and the main-user configuration are
 the Companion setup path; the main-user state belongs to the daemon. The bootstrap has no partial
 rollback: a failure leaves completed steps (profile, marker, managed install, daemon) in place and
 a rerun reuses them. No profile owner is set or queried.
@@ -278,10 +282,12 @@ Order and boundaries:
    device-wide code is not installed twice.
 6. **Post-install proof.** Apply the recorded main policy, restart the main ensure and read the
    state back while the window is still active: the main package matches the installation build,
-   accessibility is enabled, the Assistant entry is the Companion dock, and, when the policy keeps
-   the VPN enabled, the VPN app op is allowed, the always-on selection names tekit with lockdown,
-   the confirmation dialog is disabled and the mdmservice VPN app op is ignored. A pass that logs
-   failures is not proof; the read-back is the proof.
+   accessibility is enabled, the Assistant entry is the Companion dock, the auto-activation mirror
+   matches the policy regardless of the VPN policy, and, when the policy keeps the VPN enabled, the
+   VPN app op is allowed, the always-on selection names tekit with lockdown, the confirmation
+   dialog is disabled and the mdmservice VPN app op is ignored. The proof covers only these outputs;
+   USB debugging, Bluetooth, DocumentsUI, alwaysRunApps and persistent apps are steady-state ensure
+   outputs, not setup proof. A pass that logs failures is not proof; the read-back is the proof.
 7. **Cleanup.** Restore the Private DNS when it was changed; restore the captured VPN settings
    unless the post-install VPN protection was verified in this run; restart the mdmservice after
    the DNS restore. The journal is cleared only when those restorations succeed; a restore or clear
@@ -312,11 +318,11 @@ flowchart TB
 
 ### Activation
 
-Owner: the Companion for the automatic and manual App-side paths; the Primary owns the
-automatic-activation intent. Boundary: the automatic path targets the marked managed profile and
-never the main user; the manual path targets the Primary's own managed user. Failure boundary: a
-missing condition does nothing, one automatic attempt is made per boot and package period, and a
-deliberate stop suppresses that boot.
+Owner: the Companion for the automatic App-side path; the Managed Primary owns the
+automatic-activation intent and the manual Status command. Boundary: the automatic path targets
+the marked managed profile and never the main user; the manual path targets the Primary's own
+managed user. Failure boundary: a missing condition does nothing, one automatic attempt is made per
+boot and package period, and a deliberate stop suppresses that boot.
 
 ```mermaid
 flowchart LR
@@ -326,7 +332,7 @@ flowchart LR
   marker["managed-profile marker"] --> companion
   conditions["accessibility, unlock, no daemon,<br/>no attempt, boot not suppressed"] --> companion
   companion -->|"engineering-mode page"| start["daemon for marked target"]
-  primary["Primary manual page"] --> start
+  primary["Primary Status page<br/>manual command"] --> start
   bootstrap["first install"] --> start
   update["update or restart"] --> start
 ```
@@ -335,23 +341,43 @@ flowchart LR
 > marked managed target, and the daemon's attach is the success signal.
 
 The automatic path requires the Companion role, a connected accessibility service, an unlocked
-screen, no attached or running daemon, a valid marker, no attempt mark in the current boot and
-package period, and no boot suppression. It starts the daemon for the marker's user through the
-vendor engineering-mode page. A missing, malformed or unreadable marker leaves no target; there is
-no main-user fallback. The attempt mark is written before the automation starts, and a failed or
-stopped daemon is not retried automatically in that period.
+screen, no attached or running daemon, the main-user mirror explicitly enabling automatic
+activation, a valid marker, no attempt mark in the current boot and package period, and no boot
+suppression. It starts the daemon for the marker's user through the vendor engineering-mode page. A
+missing, malformed or unreadable marker leaves no target; there is no main-user fallback. The
+mirror is only the main-user delivery of the Primary's product intent: the product intent defaults
+to enabled, the main ensure writes the mirror, and the Companion follows only the written value; a
+missing or unrecognised mirror is disabled. The attempt mark is written only by an automatic
+activation, before the automation starts, and a failed or stopped daemon is not retried
+automatically in that period.
 
-The manual path is a Status-page action: it shows the direct command and opens the vendor
-engineering-mode page for a person to run. The page is a launcher, not a result channel; the
-daemon's attach is the success signal, and the path does not use accessibility automation. The
-first install starts the daemon directly and records no attempt. An installation update or daemon
-restart schedules a direct replacement for the same managed target and writes no suppression.
+The automatic check is triggered by boot and first unlock, accessibility connect, user present,
+daemon death, and the Companion launcher tap; the launcher tap attempts the automatic path before
+it opens the dock trampoline. The App declares no package-replaced product receiver.
+
+Boot has no explicit cross-user order. The Primary's boot arms only its core VPN watch; it starts
+no daemon, pushes no policy and runs no main ensure. The Companion's boot, after unlock, reads the
+mirror, marker and suppression and may start the daemon. The daemon's bridge can open either
+placement's exported bridge provider and bring that process up, including the Primary. The
+placements therefore depend on each other at boot without a guaranteed sequence.
+
+The manual path is a Managed Primary Status-page action: it shows the direct command for the
+Primary's own managed user and opens the vendor engineering-mode page for a person to run. The page
+is a launcher, not a result channel; the daemon's attach is the success signal, and the path does
+not use accessibility automation. The manual command writes no script and no attempt mark. The
+Managed Primary exposes no separate direct-activation control or accessibility settings link; the
+manual entry is this Status-page command. The first install starts the daemon directly and records
+no attempt. An installation update or daemon restart schedules a direct replacement for the same
+managed target and writes no suppression.
 
 A deliberate daemon stop writes the current boot count before stopping; the Companion treats that
 boot as suppressed. A missing, malformed or different marker does not suppress, and a failed
 suppression write does not block the stop. A reboot starts the App process, not the daemon; the
 Companion's automatic path is the normal daemon start after a reboot, subject to the conditions.
-A restart, an update and either removal action do not write the suppression.
+A restart, an update and either removal action do not write the suppression. If the first install
+is interrupted before Companion setup creates the main Companion, there is no main Companion, main
+accessibility or Companion automatic path; the available paths are a bootstrap rerun, the explicit
+setup from a connected Managed Primary, and the manual Status command.
 
 The exact activation, marker, mirror and suppression contracts are in
 [implementation/app](../implementation/app.md), [implementation/daemon](../implementation/daemon.md)
@@ -453,7 +479,10 @@ VPN always-on and app ops and confirmation dialog, VPN icon, Assistant, auto-act
 DocumentsUI, persistent apps, display trial), removes the helper-policy rows, removes the
 installation's whitelist entry and self row with the catalogue refresh when the OEM mdmservice is
 present, and removes the main App after the reply. The daemon keeps serving because its target is
-the managed profile. The operation is idempotent for an already absent App.
+the managed profile. The operation is idempotent for an already absent App. Both removal actions
+require a connected daemon; without one neither action starts, and the Maintenance page points to
+the platform settings uninstall for the main Companion. There is no daemon-free removal path inside
+the product.
 
 A failure before the reply does not remove the main App, re-asserts the row and whitelist when the
 main session is attached, restarts the main ensure and returns the failed items. A failure after
@@ -527,8 +556,9 @@ flowchart LR
 The main ensure sets the main user's Assistant component to the Companion's dock entry. The
 Companion's dock activity waits boundedly for the daemon and its companion session, forwards the
 request and finishes; a daemon that does not become available leaves no UI. The Companion launcher
-opens the same trampoline. The Primary launcher opens the settings page; an Unsupported user opens
-nothing. The real dock is composed only in the Managed Primary.
+attempts automatic activation and then opens the same trampoline; the automatic path conditions
+apply. The Primary launcher opens the settings page; an Unsupported user opens nothing. The real
+dock is composed only in the Managed Primary.
 
 The daemon's dock request is a fixed navigation operation: it carries no component, starts only the
 managed target's dock and requires the companion session. It is not an exclusive operation because
@@ -660,6 +690,18 @@ journal tells the daemon what device values it must restore before a new protect
   after a later failure. The App intent stays pending, the main ensure keeps converging, and only
   an empty failure list records done. The cleanup restores the captured values on every path; a
   verified VPN protection is the only reason to keep the captured VPN settings.
+- **Setup proof covers the listed gates only.** The post-install proof is the main package and
+  version, accessibility, the Assistant entry, the auto-activation mirror and, when the VPN is
+  enabled, the VPN gates. USB debugging, Bluetooth, DocumentsUI, alwaysRunApps and persistent apps
+  converge through the main ensure and are not setup proof.
+- **Boot has no explicit cross-user order.** The Primary's boot arms only its core VPN watch; the
+  Companion's boot may start the daemon from the mirror, marker and suppression; the daemon's bridge
+  can bring either App placement up through its bridge provider. The placements depend on each other
+  at boot without a guaranteed sequence.
+- **An interrupted first install before Companion setup leaves no main-side path.** Without the
+  main Companion created by setup there is no main accessibility and no Companion automatic
+  activation; the remaining paths are a bootstrap rerun, the explicit setup from a connected
+  Managed Primary, and the manual Status command.
 - **Forced-offline recovery is journalled.** A daemon death inside the window is recovered by the
   main-settings operation journal on the next setup, which restores it before a new capture; the
   journal is cleared only when the restorations succeed and is not overwritten when recovery fails.
@@ -674,7 +716,8 @@ journal tells the daemon what device values it must restore before a new protect
 - **Managed-profile deletion and main removal are separate.** If the user wants both, main-side
   removal runs before the profile deletion; after the deletion the Primary is gone and only the
   platform uninstall can remove the main Companion. The main Companion is retained and inert after
-  the deletion.
+  the deletion. Both actions require a connected daemon; without one neither starts and the
+  Maintenance page points to the platform settings uninstall for the main Companion.
 - **OEM dependence.** Silent install requires the installation whitelist entry and the trusted
   package-installer session identity; the OEM mdmservice, engineering mode, main-settings
   provider, AppOps, and profile APIs are dependencies. A missing or unreadable service is a

@@ -129,6 +129,13 @@ internal object CompanionSetupTrigger {
         state.copy(companionSetupIntent = CompanionSetupIntent.PENDING)
 
     /**
+     * Whether an explicit retry still needs a handshake. The setup is requested only by a
+     * handshake whose policy push and permission read succeeded, so a retry that waited for an
+     * existing handshake runs one itself when that handshake did not request the setup.
+     */
+    fun retryNeedsHandshake(setupRequested: Boolean): Boolean = !setupRequested
+
+    /**
      * The intent after a setup reply. An empty failure list records DONE from PENDING; a failed or
      * uncertain reply leaves the intent unchanged, and a recorded removal is never overwritten.
      */
@@ -193,8 +200,9 @@ internal object CompanionRemoval {
  * A Primary session requests `companion.setup` once per process after a handshake with no policy or
  * permission failure while the recorded intent is PENDING; an empty failure list records DONE, and
  * a failed or uncertain reply keeps PENDING, publishes [Snapshot.lastError] and is not retried
- * automatically in that process. The Maintenance page can retry explicitly, which records PENDING
- * again and requests the operation. A Companion publishes a runtime default [AppState] and registers
+ * automatically in that process. The Maintenance page can retry explicitly: it records PENDING
+ * again, waits for an in-flight handshake and runs one handshake itself when that wait did not
+ * request the setup. A Companion publishes a runtime default [AppState] and registers
  * the daemon listener without reading or writing a product file. Other policy, permission, MDM,
  * display and engineer-mode operations happen only through explicit UI actions on a live daemon
  * session.
@@ -1219,16 +1227,20 @@ class ProductRuntime(
     }
 
     /**
-     * Explicitly records [CompanionSetupIntent.PENDING] and requests `companion.setup` on the
-     * runtime scope. The Maintenance page uses this to retry an incomplete setup, restore a removed
-     * main Companion, or repair a done placement removed outside the product. Returns false when
-     * the role, the daemon
-     * connection or a request already in flight prevents the new request.
+     * Explicitly records [CompanionSetupIntent.PENDING] and drives the setup through a handshake.
+     * The Maintenance page uses this to retry an incomplete setup, restore a removed main
+     * Companion, or repair a done placement removed outside the product.
+     *
+     * After the record and the process one-shot are reset, an active handshake is awaited; when it
+     * did not request the setup, one handshake runs. The setup is requested only by the handshake's
+     * successful `system.policy` push and `system.permissions` read, never directly here. Returns
+     * true only when the setup was requested. A missing daemon, a setup already in flight, a state
+     * write failure or a failed handshake/policy/permission step returns false and publishes
+     * [Snapshot.lastError].
      */
-    fun retryCompanionSetup(): Boolean {
+    suspend fun retryCompanionSetup(): Boolean {
         if (role != RuntimeRole.PRIMARY) return false
-        val daemon = DaemonRegistry.daemon()
-        if (daemon == null) {
+        if (DaemonRegistry.daemon() == null) {
             reportError("daemon 未连接，无法重试主侧 Companion 设置")
             return false
         }
@@ -1243,8 +1255,16 @@ class ProductRuntime(
             return false
         }
         companionSetupRequested.set(false)
-        requestCompanionSetup(daemon)
-        return true
+        handshakeJob?.takeIf { it.isActive }?.join()
+        if (CompanionSetupTrigger.retryNeedsHandshake(companionSetupRequested.get())) {
+            val daemon = DaemonRegistry.daemon()
+            if (daemon == null) {
+                reportError("daemon 未连接，无法重试主侧 Companion 设置")
+                return false
+            }
+            handshake(daemon)
+        }
+        return companionSetupRequested.get()
     }
 
     /**

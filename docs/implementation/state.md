@@ -59,7 +59,9 @@ setup is owed; the Primary requests `companion.setup` once per process after a s
 ([app.md](app.md)). `DONE` records a completed setup; an external removal is not re-created
 automatically. `REMOVED` records a user-removed main side and is written before `companion.remove`
 is called. The explicit Maintenance retry works from every recorded intent (PENDING retry, REMOVED
-restore, DONE repair) and records `PENDING`. `update.install` does not change the intent.
+restore, DONE repair) and records `PENDING`; it then goes through the handshake's policy and
+permission precondition, and setup is requested only by that handshake. `update.install` does not
+change the intent.
 
 `AppConfig`:
 
@@ -75,6 +77,12 @@ restore, DONE repair) and records `PENDING`. `update.install` does not change th
 | `autoActivation` | `Boolean` | `true` |
 | `findProcess` | `Boolean` | `false` |
 | `logCollect` | `LogCollectConfig` | below |
+
+`autoActivation` defaults to `true` and is the product intent owned by the Primary's configuration;
+the Status page edits it through `updateConfig` only with a connected daemon. The daemon's main
+ensure writes the main-user `Settings.Global` mirror from the derived policy, and the Companion
+reads only that mirror. The mirror is a delivery of product state, not product state: a missing,
+`0` or unrecognised value is disabled, and only `1` enables automatic activation.
 
 `LocalPolicyConfig` fields: `teaManage`, `userStrategy`, `devStrategy`, `wobSite`, `appSite` (all
 `Boolean`, default `true`). `LogCollectConfig`: `enabled = false`, `bootTrigger = false`,
@@ -161,9 +169,10 @@ and application-list sync.
 - `companionSetupIntent` transitions: a fresh seed is `PENDING`; an empty `companion.setup` failure
   list changes `PENDING` to `DONE`; a failed or uncertain call leaves `PENDING`; `removeCompanion`
   writes `REMOVED` before the daemon call and keeps it for every outcome; the explicit
-  `retryCompanionSetup` writes `PENDING` and clears the process one-shot from any intent;
-  `updateSelf` leaves the intent unchanged. The setup trigger is `PRIMARY` + `PENDING` + a
-  successful handshake + no request yet in this process.
+  `retryCompanionSetup` writes `PENDING` and clears the process one-shot from any intent, then joins
+  an active handshake and runs one when needed; setup is requested only after the handshake's policy
+  push and permission read succeed; `updateSelf` leaves the intent unchanged. The setup trigger is
+  `PRIMARY` + `PENDING` + a successful handshake + no request yet in this process.
 - The Primary persists state before or around each product action and publishes an immutable
   snapshot after each write; UI reads `snapshotFlow`.
 - A non-owning role's `start()` publishes the runtime default `AppState` and registers the daemon
@@ -232,8 +241,9 @@ product file.
 - `InstallerAppConfig` accepts the version 1 log-duration keys; keep that filter when changing
   `LogCollectConfig` so installer payloads of either shape apply.
 - The Companion and Unsupported never persist product state. `Settings.Global` mirrors written by the main-scope
-  Ensure engine are device state, not product state; they are read by activation and removed by the
-  two removal operations (see [removal.md](removal.md)).
+  Ensure engine are device state, not product state; the auto-activation mirror is the main-user
+  delivery of the Primary's `autoActivation` intent and only `1` enables. Mirrors are read by
+  activation and removed by the two removal operations (see [removal.md](removal.md)).
 
 ## Code paths
 

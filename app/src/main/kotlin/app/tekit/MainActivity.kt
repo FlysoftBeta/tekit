@@ -9,7 +9,7 @@ internal enum class LauncherEntryAction {
     /** The managed Primary opens its settings page. */
     OPEN_SETTINGS,
 
-    /** The main-user Companion opens its Assistant trampoline [DockActivity]. */
+    /** The main-user Companion attempts automatic activation and opens its Assistant trampoline [DockActivity]. */
     OPEN_DOCK,
 
     /** No page is opened. */
@@ -27,12 +27,14 @@ internal object LauncherEntryPolicy {
 
 /**
  * The launcher entry. It has no window: the managed Primary opens [SettingsActivity], the
- * main-user Companion starts its [DockActivity] Assistant trampoline, and Unsupported finishes
- * without opening a page.
+ * main-user Companion attempts [ActivationController.autoActivate] and starts its [DockActivity]
+ * Assistant trampoline, and Unsupported finishes without opening a page.
  *
- * The Companion trampoline composes no dock UI; it forwards the request to the managed Primary
- * through the daemon and finishes. The explicit start keeps the launcher independent of how the
- * system resolves an implicit ASSIST intent.
+ * The automatic activation attempt is subject to the same mirror, target, service, unlock,
+ * attempt and suppression conditions as every other trigger. The Companion trampoline composes no
+ * dock UI; it forwards the request to the managed Primary through the daemon and finishes. The
+ * explicit start keeps the launcher independent of how the system resolves an implicit ASSIST
+ * intent.
  */
 class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -40,12 +42,14 @@ class MainActivity : Activity() {
         when (LauncherEntryPolicy.action((application as? TekitApplication)?.role)) {
             LauncherEntryAction.OPEN_SETTINGS ->
                 startActivity(Intent(this, SettingsActivity::class.java))
-            LauncherEntryAction.OPEN_DOCK ->
+            LauncherEntryAction.OPEN_DOCK -> {
+                ActivationController.autoActivate()
                 startActivity(
                     Intent(this, DockActivity::class.java)
                         .setAction(Intent.ACTION_ASSIST)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
+            }
             LauncherEntryAction.FINISH -> Unit
         }
         finish()

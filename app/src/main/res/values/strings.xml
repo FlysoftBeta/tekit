@@ -254,6 +254,9 @@
     <string name="daemon_stop_action">停止</string>
 
     <string name="activation_title">激活</string>
+    <string name="activation_auto">自动激活</string>
+    <string name="activation_auto_summary">每次开机或更新后，daemon 未运行时自动激活一次</string>
+    <string name="activation_auto_offline">需要 daemon 连接才能修改</string>
     <string name="activation_manual">手动激活</string>
     <string name="activation_manual_summary">打开工程模式，在 Adb shell 中粘贴并执行以下命令；打开时会复制该命令</string>
     <string name="activation_command_copied">已复制激活命令，请粘贴到 Adb shell</string>
@@ -261,7 +264,6 @@
     <string name="activation_apk_missing">找不到 App APK 路径</string>
     <string name="activation_target_missing">找不到 managed profile 用户，无法激活 daemon</string>
     <string name="activation_open_engineer_mode">打开工程模式</string>
-    <string name="activation_unavailable_role">当前角色无法使用此激活入口</string>
     <string name="engineer_mode_missing">设备上没有工程模式</string>
     <string name="engineer_mode_failed">无法打开工程模式：%1$s</string>
 

@@ -75,6 +75,11 @@ internal fun MaintenanceScreen(
                         onClick = { pendingRemoval = action },
                     )
                 }
+                if (!connected) {
+                    SectionRow {
+                        Hint("移除需要 daemon 连接；无 daemon 时请使用系统设置卸载主 Companion")
+                    }
+                }
             }
         },
     ) {

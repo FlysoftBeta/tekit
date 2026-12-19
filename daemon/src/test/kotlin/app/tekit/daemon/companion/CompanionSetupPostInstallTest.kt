@@ -12,6 +12,7 @@ class CompanionSetupPostInstallTest {
     fun everyRequiredGateSatisfiedLeavesNoProblems() {
         val problems = postInstallProblems(
             vpnEnabled = true,
+            autoActivation = true,
             expectedVersion = EXPECTED_VERSION,
             readings = complete(),
         )
@@ -23,11 +24,13 @@ class CompanionSetupPostInstallTest {
     fun theMainCompanionMustBeInstalledAtTheExpectedVersion() {
         val missing = postInstallProblems(
             vpnEnabled = false,
+            autoActivation = true,
             expectedVersion = EXPECTED_VERSION,
             readings = complete().copy(installedVersion = null),
         )
         val outdated = postInstallProblems(
             vpnEnabled = false,
+            autoActivation = true,
             expectedVersion = EXPECTED_VERSION,
             readings = complete().copy(installedVersion = EXPECTED_VERSION - 1),
         )
@@ -49,6 +52,7 @@ class CompanionSetupPostInstallTest {
     fun accessibilityAndAssistantAreAlwaysRequired() {
         val problems = postInstallProblems(
             vpnEnabled = false,
+            autoActivation = true,
             expectedVersion = EXPECTED_VERSION,
             readings = complete().copy(
                 snapshot = completeSnapshot(accessibility = false),
@@ -70,6 +74,7 @@ class CompanionSetupPostInstallTest {
     fun aVpnEnabledPolicyRequiresEveryVpnGate() {
         val problems = postInstallProblems(
             vpnEnabled = true,
+            autoActivation = true,
             expectedVersion = EXPECTED_VERSION,
             readings = complete().copy(
                 snapshot = completeSnapshot(vpnAppOp = false, alwaysOnVpn = false, lockdown = false),
@@ -94,6 +99,7 @@ class CompanionSetupPostInstallTest {
     fun aVpnDisabledPolicyDoesNotRequireTheVpnGates() {
         val problems = postInstallProblems(
             vpnEnabled = false,
+            autoActivation = true,
             expectedVersion = EXPECTED_VERSION,
             readings = complete().copy(
                 snapshot = completeSnapshot(vpnAppOp = false, alwaysOnVpn = false, lockdown = false),
@@ -109,6 +115,7 @@ class CompanionSetupPostInstallTest {
     fun anAbsentMdmserviceIsNotRequiredAndNoDialogPackageMeansNoDialog() {
         val problems = postInstallProblems(
             vpnEnabled = true,
+            autoActivation = true,
             expectedVersion = EXPECTED_VERSION,
             readings = complete().copy(
                 confirmDialogDisabled = true,
@@ -117,6 +124,90 @@ class CompanionSetupPostInstallTest {
         )
 
         assertTrue(problems.isEmpty())
+    }
+
+    @Test
+    fun anEnabledPolicyRequiresTheMirrorToBeOne() {
+        val satisfied = postInstallProblems(
+            vpnEnabled = false,
+            autoActivation = true,
+            expectedVersion = EXPECTED_VERSION,
+            readings = complete().copy(autoActivation = "1"),
+        )
+        val mismatched = postInstallProblems(
+            vpnEnabled = false,
+            autoActivation = true,
+            expectedVersion = EXPECTED_VERSION,
+            readings = complete().copy(autoActivation = "0"),
+        )
+
+        assertTrue(satisfied.isEmpty())
+        assertEquals(
+            listOf("the main user's auto activation mirror is 0, expected 1"),
+            mismatched,
+        )
+    }
+
+    @Test
+    fun aDisabledPolicyRequiresTheMirrorToBeZero() {
+        val satisfied = postInstallProblems(
+            vpnEnabled = false,
+            autoActivation = false,
+            expectedVersion = EXPECTED_VERSION,
+            readings = complete().copy(autoActivation = "0"),
+        )
+        val mismatched = postInstallProblems(
+            vpnEnabled = false,
+            autoActivation = false,
+            expectedVersion = EXPECTED_VERSION,
+            readings = complete().copy(autoActivation = "1"),
+        )
+
+        assertTrue(satisfied.isEmpty())
+        assertEquals(
+            listOf("the main user's auto activation mirror is 1, expected 0"),
+            mismatched,
+        )
+    }
+
+    @Test
+    fun aMissingAutoActivationMirrorIsAProblemForEitherPolicy() {
+        val forEnabled = postInstallProblems(
+            vpnEnabled = false,
+            autoActivation = true,
+            expectedVersion = EXPECTED_VERSION,
+            readings = complete().copy(autoActivation = null),
+        )
+        val forDisabled = postInstallProblems(
+            vpnEnabled = false,
+            autoActivation = false,
+            expectedVersion = EXPECTED_VERSION,
+            readings = complete().copy(autoActivation = null),
+        )
+
+        assertEquals(
+            listOf("the main user's auto activation mirror is unset, expected 1"),
+            forEnabled,
+        )
+        assertEquals(
+            listOf("the main user's auto activation mirror is unset, expected 0"),
+            forDisabled,
+        )
+    }
+
+    @Test
+    fun theAutoActivationMirrorIsRequiredWhenTheVpnIsDisabled() {
+        val problems = postInstallProblems(
+            vpnEnabled = false,
+            autoActivation = true,
+            expectedVersion = EXPECTED_VERSION,
+            readings = complete().copy(autoActivation = "0"),
+        )
+
+        assertEquals(
+            listOf("the main user's auto activation mirror is 0, expected 1"),
+            problems,
+        )
     }
 
     @Test
@@ -133,12 +224,73 @@ class CompanionSetupPostInstallTest {
                 reads += 1
                 sequence[reads - 1]
             },
-            problems = { postInstallProblems(true, EXPECTED_VERSION, it) },
+            problems = { postInstallProblems(true, true, EXPECTED_VERSION, it) },
         )
 
         assertTrue(problems.isEmpty())
         assertEquals(2, reads)
         assertEquals(listOf(200L), sleeps)
+    }
+
+    @Test
+    fun theAutoActivationMirrorReadBackRetriesUntilTheWriteIsVisible() {
+        val sequence = listOf(complete().copy(autoActivation = null), complete())
+        val sleeps = mutableListOf<Long>()
+        var reads = 0
+
+        val problems = awaitPostInstallProblems(
+            timeoutMs = 1_000,
+            pollMs = 200,
+            sleep = { sleeps += it },
+            read = {
+                reads += 1
+                sequence[reads - 1]
+            },
+            problems = {
+                postInstallProblems(
+                    vpnEnabled = false,
+                    autoActivation = true,
+                    expectedVersion = EXPECTED_VERSION,
+                    readings = it,
+                )
+            },
+        )
+
+        assertTrue(problems.isEmpty())
+        assertEquals(2, reads)
+        assertEquals(listOf(200L), sleeps)
+    }
+
+    @Test
+    fun theAutoActivationMirrorReadBackStaysBoundedWhenTheWriteNeverAppears() {
+        val sleeps = mutableListOf<Long>()
+        var reads = 0
+
+        val problems = awaitPostInstallProblems(
+            timeoutMs = 600,
+            pollMs = 200,
+            sleep = { sleeps += it },
+            read = {
+                reads += 1
+                complete().copy(autoActivation = null)
+            },
+            problems = {
+                postInstallProblems(
+                    vpnEnabled = false,
+                    autoActivation = true,
+                    expectedVersion = EXPECTED_VERSION,
+                    readings = it,
+                )
+            },
+        )
+
+        assertEquals(
+            listOf("the main user's auto activation mirror is unset, expected 1"),
+            problems,
+        )
+        // 600ms / 200ms poll: the first read plus three bounded retries.
+        assertEquals(4, reads)
+        assertEquals(listOf(200L, 200L, 200L), sleeps)
     }
 
     @Test
@@ -154,7 +306,7 @@ class CompanionSetupPostInstallTest {
                 reads += 1
                 complete().copy(assistant = null)
             },
-            problems = { postInstallProblems(false, EXPECTED_VERSION, it) },
+            problems = { postInstallProblems(false, true, EXPECTED_VERSION, it) },
         )
 
         assertEquals(1, problems.size)
@@ -177,7 +329,7 @@ class CompanionSetupPostInstallTest {
                 reads += 1
                 complete()
             },
-            problems = { postInstallProblems(true, EXPECTED_VERSION, it) },
+            problems = { postInstallProblems(true, true, EXPECTED_VERSION, it) },
         )
 
         assertTrue(problems.isEmpty())
@@ -189,6 +341,7 @@ class CompanionSetupPostInstallTest {
         installedVersion = EXPECTED_VERSION,
         snapshot = completeSnapshot(),
         assistant = EnsureTargets.ASSISTANT_COMPONENT,
+        autoActivation = "1",
         confirmDialogDisabled = true,
         mdmserviceVpnIgnored = true,
     )

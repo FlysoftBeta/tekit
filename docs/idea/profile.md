@@ -23,13 +23,13 @@ flowchart LR
 
 First install is the only profile-creation path. The host pushes the App APK; the uid-1000 profile
 helper runs from that pushed APK with the App's packaged managed-profile package policy. It
-creates or adopts the managed profile, writes the marker, waits for the profile to be ready and
-reports the user id. The helper owns the marker. A conflict changes nothing; a created profile
+creates the managed profile and writes the marker, or adopts an already-marked profile without
+changing the marker, waits for the profile to be ready and reports the user id. The helper owns the marker. A conflict changes nothing; a created profile
 stays on failure for diagnosis and a rerun reuses it. No profile owner is set or queried.
 
 The install is managed-only. The bootstrap installs the App into the profile after the profile
 exists; it installs no main Companion, writes no main-user MDM row and verifies only the managed
-profile and managed App. The main Companion is assembled separately by the App-side Companion setup
+profile/marker, the managed App and the daemon. The main Companion is assembled separately by the App-side Companion setup
 after the managed Primary starts and its daemon attaches. An installation update replaces only the
 placements that exist.
 

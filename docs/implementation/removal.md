@@ -190,16 +190,19 @@ again or the platform uninstall removes it.
 - Two `RemovalAction` values: `REMOVE_COMPANION` and `DELETE_MANAGED_PROFILE`. Each has its own
   title, summary, warning, running message and confirm label; each is confirmed in its own dialog
   and shown one at a time.
-- `RemovalAction.available(daemonConnected, busy) = daemonConnected && !busy`.
+- `RemovalAction.available(daemonConnected, busy) = daemonConnected && !busy`. When no daemon is
+  connected, both rows are disabled and the Maintenance page shows a hint to use the platform
+  settings to uninstall the main Companion; no product removal call starts.
 - The warning for `REMOVE_COMPANION` states that the main Companion, main-user settings and MDM row/
   whitelist are cleaned and the managed profile and its apps are not removed; the warning for
   `DELETE_MANAGED_PROFILE` states the profile, managed Primary, settings, data and current App are
   deleted and the main user side is kept.
 - The failure dialog lists the returned `RpcError` messages, one per failed item; the success
   message comes from the published runtime message.
-- The App's removal RPC wrappers do not write `ActivationAttempts`; the only activation-attempt mark
-  is written by `EngineerModeActivationService.startActivation`. Neither removal operation writes
-  the boot-suppression key (`system.stop` is the only writer).
+- The App's removal RPC wrappers do not write `ActivationAttempts`; the manual Status command does
+  not either, and the only activation-attempt mark is written by
+  `EngineerModeActivationService.startActivation` for an automatic activation. Neither removal
+  operation writes the boot-suppression key (`system.stop` is the only writer).
 
 ## Upgrade notes
 

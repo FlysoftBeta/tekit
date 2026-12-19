@@ -14,7 +14,7 @@ flowchart LR
   shell -->|"storage permissions and VPN AppOp"| primary
   shell -->|"start with appConfig"| primary
   shell -->|"engineering page: daemon command"| daemon["daemon for the managed target"]
-  host -->|"verify managed profile and managed App"| done["first install complete"]
+  host -->|"verify managed profile/marker, managed App and daemon"| done["first install complete"]
   primary -.->|"App-side Companion setup<br/>after the daemon attaches"| companion["main Companion in the main user"]
 ```
 
@@ -39,8 +39,8 @@ record, and the shell helper decodes no part of it.
 
 The daemon starts for the managed target made by the profile helper, and the host waits for the
 process. The daemon is started directly; this path writes no deliberate-stop suppression and
-records no automatic-activation attempt. The host verifies the managed profile and the managed
-App only. The bootstrap installs no main Companion, writes no main-user MDM row, configures no
+records no automatic-activation attempt. The host verifies the managed profile/marker, the managed
+App and the daemon process only. The bootstrap installs no main Companion, writes no main-user MDM row, configures no
 main-user policy setting and runs no boot-network check. The installation's install whitelist entry
 is ensured as an install-primitive step of this path.
 
@@ -58,7 +58,7 @@ creates or registers the main Companion and applies the main-user policy. That p
 | Managed install | Install the base APK into the profile and grant storage permissions and the VPN AppOp | The managed App is installed in the profile | The profile stays; a later install or rerun retries |
 | Primary start | Start the managed Primary with the optional installer configuration | The managed Primary runs; a fresh record receives the configuration | An invalid configuration is logged and ignored; the install is not undone |
 | Daemon start | Start the daemon for the managed target and wait for the process | The daemon process exists for that target | A missing daemon fails the run; rerun after checking the marker, the managed user and the daemon log |
-| Verify | The host checks the managed profile and the managed App | The managed provision is complete | A rerun reuses the completed profile, marker, install and daemon |
+| Verify | The host checks the managed profile/marker, the managed App and the daemon process | The managed provision is complete | A rerun reuses the completed profile, marker, install and daemon |
 
 ## Failure boundaries
 

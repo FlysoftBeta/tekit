@@ -6,8 +6,8 @@ import org.junit.Test
 
 class ActivationMirrorTest {
     @Test
-    fun aMissingMirrorUsesTheEnabledDefault() {
-        assertTrue(autoActivationFromMirror(null))
+    fun aMissingMirrorDisablesAutomaticActivation() {
+        assertFalse(autoActivationFromMirror(null))
     }
 
     @Test
@@ -21,7 +21,9 @@ class ActivationMirrorTest {
     }
 
     @Test
-    fun anUnrecognisedMirrorUsesTheEnabledDefault() {
-        assertTrue(autoActivationFromMirror("true"))
+    fun anUnknownMirrorDisablesAutomaticActivation() {
+        assertFalse(autoActivationFromMirror(""))
+        assertFalse(autoActivationFromMirror("true"))
+        assertFalse(autoActivationFromMirror("2"))
     }
 }

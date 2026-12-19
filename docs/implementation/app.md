@@ -58,7 +58,7 @@ Process differences:
 | Area | `PRIMARY` (managed profile) | `COMPANION` (main user) | `UNSUPPORTED` |
 | --- | --- | --- | --- |
 | Product state | Reads/writes `app-state.json` (schema 3 with `companionSetupIntent`) and log buffer; runs update recovery | Runtime default `AppState` in memory; no product file, log buffer or update recovery | Runtime default `AppState` in memory; no product file, log buffer or update recovery |
-| UI | `SettingsActivity` Compose shell | `MainActivity` opens the `DockActivity` Assistant trampoline; `SettingsActivity` finishes; no Primary UI | No Primary UI |
+| UI | `SettingsActivity` Compose shell | `MainActivity` attempts automatic activation and opens the `DockActivity` Assistant trampoline; `SettingsActivity` finishes; no Primary UI | No Primary UI |
 | Daemon listener | Yes | Yes | Yes |
 | Startup tracks | `CORE_VPN` | `ACTIVATION`, `FORWARDER_VPN` | none |
 | VPN process mode | Core | Forwarder | core (not started) |
@@ -106,10 +106,15 @@ The Primary setup intent (`AppState.companionSetupIntent`, schema 3):
   failures, failed or uncertain reply).
 - `updateSelf` does not change the intent.
 - `retryCompanionSetup` is the explicit Maintenance action for every recorded intent: it requires
-  `PRIMARY` and a connected daemon, records `PENDING`, clears this process's one-shot and requests
-  the operation; an active setup job or a store-write failure returns false and publishes the
-  reason. Only this action or a fresh installation creates the main Companion again after a
-  removal; `DONE` never creates an externally removed placement automatically.
+  `PRIMARY` and a connected daemon, records `PENDING` and clears this process's one-shot. It is
+  suspend: it joins an active `handshakeJob` and, when that wait did not request setup, runs one
+  `handshake(daemon)`. The setup request still comes only from the handshake's
+  `runHandshakeSteps` after `system.policy` and `system.permissions` succeed, so the retry never
+  calls `requestCompanionSetup` directly. It returns true only when the handshake requested setup;
+  an active setup job, a failed handshake/policy/permission step or a store-write failure returns
+  false and publishes the reason. Only this action or a fresh installation creates the main
+  Companion again after a removal; `DONE` never creates an externally removed placement
+  automatically.
 
 Common operations:
 
@@ -120,7 +125,8 @@ Common operations:
   the synchronous form used where the caller must not continue without the record (self update,
   display trial, log filter, app list blocklist).
 - `updateConfig` persists a config change for the Primary, applies it to the runtime state for a
-  non-owning role, pushes the device policy only for the Primary, and applies the log config.
+  non-owning role, pushes the device policy only for the Primary, and applies the log config. The
+  Status page uses it for the `autoActivation` switch.
 - `refresh`/`retryHandshake` re-run the daemon handshake.
 - `stopDaemon` calls `system.stop` and publishes the disconnected state.
 - `startVpn`/`disableVpn` implement the Primary switch; a non-Primary role returns without action.
@@ -183,8 +189,9 @@ the typed snapshot/TUN/owner calls, are in [bridge.md](bridge.md).
 `ForwarderBackhaulRegistry.backhaul = ForwarderBackhaul { DaemonRegistry.isConnected() }`; the
 registry's default backhaul returns false, and the install happens before the VPN service can start,
 so a system-started companion service sees the same provider. It arms `ActivationController.start()`
-for `ACTIVATION`, then waits for the first unlock (`UnlockState.runWhenUnlocked`) and starts the
-role's watch. Repeated boot/activity/accessibility entry points are no-ops.
+for `ACTIVATION`, then waits for the first unlock (`UnlockState.runWhenUnlocked`); after the unlock
+it calls `ActivationController.autoActivate()` for `ACTIVATION` and starts the role's watch.
+Repeated boot/activity/accessibility entry points are no-ops.
 
 `CORE_VPN` watch (`watchCoreVpn`): every 5 s (200 ms while `configLoaded` is false) it checks the
 Primary VPN intent and prerequisites, then calls `VpnController.start`:
@@ -213,33 +220,48 @@ forwarder has no local profile or VPN intent decision. `VpnStartupPolicy.isLive`
 
 `BootReceiver` handles `ACTION_BOOT_COMPLETED` by calling `StartupCoordinator.start`; the App process
 start already does this and the call is idempotent. The accessibility service triggers automatic
-activation on connect and on `ACTION_USER_PRESENT` through `ActivationController`.
+activation on connect and on `ACTION_USER_PRESENT` through `ActivationController`; the daemon-death
+listener and the Companion launcher tap trigger it as well. There is no explicit cross-user boot
+order: the Primary's boot arms only `CORE_VPN` and starts no daemon, policy push or main ensure; the
+Companion's boot reads the mirror, marker and suppression after unlock; the daemon's bridge attach
+can bring either App process up through `BridgeProvider`. The App declares no package-replaced
+receiver; only `BOOT_COMPLETED` is declared.
 
 ## Activation
 
-`ActivationController` is the Companion-side entry for starting the daemon through the
-engineering-mode page.
+`ActivationController` is the Companion-side entry for automatic daemon activation through the
+engineering-mode page. It exposes no listener or progress query; the Managed Primary's manual entry
+is the Status page command.
 
-- `activate(activity)` (Companion-only interactive path; no current Managed Primary UI caller): requires `COMPANION`, an unlocked screen and no connected
-  daemon; if the accessibility service is absent it shows the message and opens accessibility
-  settings; otherwise it starts the activation thread. It waits up to 2 s for an existing daemon to
-  attach (60 s while an attach call is in flight), then reads the accessibility service and starts
-  the automation.
 - `autoActivate()`: requires `EngineerModeActivationService.current()`, role `COMPANION`, no
   connected daemon, unlocked screen, no `ActivationAttempts` mark for the current period, a
   managed-profile marker target from `CompanionTarget`, and no boot suppression. It reads the
-  `AUTO_ACTIVATION_ENABLED_KEY` mirror (missing/unknown means enabled), confirms no daemon is
-  present for 3 s (no registry connection/attaching and `DaemonPresence.probe() == ABSENT`), then
-  starts the activation service on the main thread. The conditions are rechecked before starting.
+  `AUTO_ACTIVATION_ENABLED_KEY` mirror; only `"1"` enables, and `"0"`, a missing value or any other
+  value is disabled. The `AppConfig.autoActivation` default of true is the product intent the daemon
+  mirrors; the Companion reads only the mirror written by the daemon's main ensure. It confirms no
+  daemon is present for 3 s (no registry connection/attaching and `DaemonPresence.probe() == ABSENT`),
+  then starts the activation service on the main thread. The conditions are rechecked before
+  starting.
 - `onUserPresent()` posts `autoActivate` at 0, 500 and 2000 ms.
 - `start()` registers a daemon death listener that calls `autoActivate` when the daemon goes away.
+  Accessibility service connect, `ACTION_USER_PRESENT`, daemon death, boot/unlock startup and the
+  Companion launcher tap are the automatic triggers; `MainActivity` calls `autoActivate()` before it
+  starts the `DockActivity` trampoline.
+- `started()` and `finished(message)` log the service's progress and outcome; no activation progress
+  or result is exposed to UI.
 - Activation attempts are stored in device-protected SharedPreferences (`activation` /
   `attemptedPeriod`) keyed by `"<boot count>:<package lastUpdateTime>"`; the mark is written
-  synchronously by `EngineerModeActivationService.startActivation`. The mark is a separate file
-  from `app-state.json`.
+  synchronously by `EngineerModeActivationService.startActivation` for an automatic activation only.
+  The manual command and the removal operations do not write it. The mark is a separate file from
+  `app-state.json`.
 - Boot suppression compares `Settings.Global.BOOT_COUNT` with
   `tekit_auto_activation_suppressed_boot`; a missing, malformed or different value does not suppress.
   The target marker is parsed as a user id in `1..99999`; a missing or invalid marker means no target.
+
+The Managed Primary's manual entry is the Status page action: it shows
+`DaemonCommand.command(installedSourceDir, currentUserId())`, copies it to the clipboard and opens
+the vendor engineering-mode page. It writes no script and no attempt mark and is not gated by the
+marker; it is the only manual entry and there is no separate accessibility settings link.
 
 `EngineerModeActivationService` (accessibility service) is the Companion's execution side:
 
@@ -254,8 +276,8 @@ engineering-mode page.
   text; a 60 s timeout ends the attempt. Ten taps on the overlay or `onInterrupt` are manual exits;
 - the overlay is removed after the vendor page leaves the foreground (up to 5 s, then one more Home
   press), except the manual escape, which removes it at once;
-- `finishActivation` reports a message to `ActivationController`, removes the daemon listener, and
-  leaves the page when it is in front.
+- `finishActivation` calls `ActivationController.finished(message)`, which logs it, removes the
+  daemon listener, and leaves the page when it is in front.
 
 `DaemonPresence.probe` connects to the instance lock socket without writing: connection refused is
 `ABSENT`, permission denied is `PRESENT` (the holder exists but the App cannot connect), and any
@@ -300,8 +322,10 @@ collection configuration and triggers are in `AppConfig.logCollect`.
   The one-shot trigger is process-local and cleared by the explicit retry; the recorded intent is the
   cross-process fact. `removeCompanion` writes `REMOVED` before its daemon call and never reverts it
   on failure; `updateSelf` leaves the intent unchanged. The explicit Maintenance retry exists for
-  every recorded intent (`PENDING` retry, `REMOVED` restore, `DONE` repair) and is the only path
-  that creates the main Companion again after a removal.
+  every recorded intent (`PENDING` retry, `REMOVED` restore, `DONE` repair); it records `PENDING`,
+  waits for an active handshake and runs one when needed, and setup is requested only after that
+  handshake's policy push and permission read succeed. It is the only path that creates the main
+  Companion again after a removal.
 - `DaemonRegistry` reports attach/death once and keeps a superseded attachment for handoff; consumers
   must observe the registry rather than bind the daemon.
 - `StartupCoordinator` is once per process; the `BootReceiver` call is idempotent. For
@@ -309,14 +333,16 @@ collection configuration and triggers are in `AppConfig.logCollect`.
   watch stops a live service and never starts one while the daemon is unavailable. The core watch
   retries while `vpnWanted` is true. A daemon available again resumes the forwarder follow of the
   main-user always-on selection.
-- The Managed Primary's launcher opens the settings page; the Companion launcher starts its
-  `DockActivity` trampoline; an Unsupported user opens nothing. The real dock UI exists only in the
-  Managed Primary's `DockActivity`.
+- The Managed Primary's launcher opens the settings page; the Companion launcher calls
+  `autoActivate()` and then starts its `DockActivity` trampoline; an Unsupported user opens nothing.
+  The real dock UI exists only in the Managed Primary's `DockActivity`.
 - The log buffer path, size and collectors share storage with the bootstrap; changes to the path or
   the file format require a migration and a matching bootstrap/release update.
 - `ActivationAttempts` is keyed by boot count and package update time; the mark is written
-  synchronously before the automation starts. `system.stop` writes boot suppression; removal and
-  setup operations do not.
+  synchronously before the automation starts and only by an automatic activation. The manual
+  Status command writes no script and no mark; the removal and setup operations do not write the
+  mark either. `system.stop` writes boot suppression. There is no package-replaced product receiver;
+  only `BOOT_COMPLETED` is declared.
 
 ## Code paths
 
@@ -328,7 +354,7 @@ collection configuration and triggers are in `AppConfig.logCollect`.
 | `app/.../DaemonClient.kt`, `DaemonRegistry.kt`, `DaemonPresence.kt` | Daemon transport and presence |
 | `app/.../HandshakeSteps.kt`, `DaemonVersionCheck.kt` | Handshake decisions |
 | `app/.../StartupCoordinator.kt`, `StartupTracks.kt`, `VpnStartupPolicy.kt`, `BootReceiver.kt` | Startup tracks and forwarder follow/backhaul |
-| `app/.../ActivationController.kt`, `EngineerModeActivationService.kt` | Manual/automatic activation |
+| `app/.../ActivationController.kt`, `EngineerModeActivationService.kt` | Automatic activation and mirror read |
 | `app/.../ActivationAttempts.kt`, `CompanionSuppression.kt`, `CompanionTarget.kt` | Activation state |
 | `app/.../DaemonCommand.kt`, `protocol/.../DaemonLaunch.kt` | Direct daemon command |
 | `app/.../logs/*` | Buffer, session, collector, view, content provider |

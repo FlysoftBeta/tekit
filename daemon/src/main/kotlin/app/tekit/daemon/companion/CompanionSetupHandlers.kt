@@ -10,6 +10,7 @@ import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonTarget
 import app.tekit.daemon.MainScope
 import app.tekit.daemon.ensure.EnsureTargets
+import app.tekit.daemon.ensure.autoActivationMirrorValue
 import app.tekit.daemon.ensure.mainPackageInstalled
 import app.tekit.daemon.install.FrameworkInstall
 import app.tekit.daemon.install.frameworkInstall
@@ -24,6 +25,7 @@ import app.tekit.daemon.system.Packages
 import app.tekit.daemon.system.ProviderClient
 import app.tekit.daemon.system.SettingsStore
 import app.tekit.protocol.CompanionSetupResult
+import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
@@ -39,25 +41,30 @@ import java.io.IOException
  * The main-user state read back after the post-install ensure pass.
  *
  * [installedVersion] is the version of the device-wide main Companion package and is null when the
- * package is absent. [confirmDialogDisabled] is true when the VPN confirmation dialog is disabled
- * or its package is not installed. [mdmserviceVpnIgnored] is null when mdmservice is not installed.
+ * package is absent. [autoActivation] is the main user's `Settings.Global` mirror of
+ * [DevicePolicy.autoActivation] and is null when the key is missing. [confirmDialogDisabled] is
+ * true when the VPN confirmation dialog is disabled or its package is not installed.
+ * [mdmserviceVpnIgnored] is null when mdmservice is not installed.
  */
 internal data class PostInstallReadings(
     val installedVersion: Int?,
     val snapshot: PermissionSnapshot,
     val assistant: String?,
+    val autoActivation: String?,
     val confirmDialogDisabled: Boolean,
     val mdmserviceVpnIgnored: Boolean?,
 )
 
 /**
  * The required post-install gates that [readings] do not satisfy. An empty list proves the main
- * Companion installation, accessibility, Assistant and, while [vpnEnabled] is true, the VPN
- * protection agree with the setup. When the policy keeps the VPN off, the VPN gates are not
+ * Companion installation, accessibility, Assistant, the [autoActivation] mirror and, while
+ * [vpnEnabled] is true, the VPN protection agree with the setup. The auto activation mirror is
+ * required regardless of [vpnEnabled]. When the policy keeps the VPN off, the VPN gates are not
  * required and the cleanup restores the captured VPN settings.
  */
 internal fun postInstallProblems(
     vpnEnabled: Boolean,
+    autoActivation: Boolean,
     expectedVersion: Int,
     readings: PostInstallReadings,
 ): List<String> = buildList {
@@ -74,6 +81,13 @@ internal fun postInstallProblems(
         add(
             "the main user's assistant is ${readings.assistant ?: "unset"}, " +
                 "expected ${EnsureTargets.ASSISTANT_COMPONENT}",
+        )
+    }
+    val expectedAutoActivation = autoActivationMirrorValue(autoActivation)
+    if (readings.autoActivation != expectedAutoActivation) {
+        add(
+            "the main user's auto activation mirror is " +
+                "${readings.autoActivation ?: "unset"}, expected $expectedAutoActivation",
         )
     }
     if (vpnEnabled) {
@@ -142,9 +156,10 @@ internal fun awaitPostInstallProblems(
  * primitive, or only its install whitelist is ensured when it already exists (the shared
  * device-wide code is never installed twice); either path sends the MDM catalogue refresh
  * explicitly. While the forced-offline window is still active the recorded main policy is applied
- * and the ensure loop is revived, and the resulting install/accessibility/Assistant/VPN state is
- * read back and verified: the ensurers log their failures, so a completed pass is not itself a
- * proof. The finally path restores Private DNS/mdmservice and the captured VPN settings unless
+ * and the ensure loop is revived, and the resulting install/accessibility/Assistant/auto-activation
+ * mirror/VPN state is read back and verified: the ensurers log their failures, so a completed pass
+ * is not itself a proof. The auto-activation mirror is verified regardless of the VPN policy. The
+ * finally path restores Private DNS/mdmservice and the captured VPN settings unless
  * this run verified the post-install VPN protection, clears the journal only after those restore
  * steps succeeded, then restarts the main ensure when the main Companion is installed.
  *
@@ -328,7 +343,14 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
                 pollMs = POST_INSTALL_VERIFY_POLL_MS,
                 sleep = { SystemClock.sleep(it) },
                 read = { readPostInstall() },
-                problems = { postInstallProblems(policy.vpnEnabled, primary.versionCode, it) },
+                problems = {
+                    postInstallProblems(
+                        policy.vpnEnabled,
+                        policy.autoActivation,
+                        primary.versionCode,
+                        it,
+                    )
+                },
             )
             if (problems.isNotEmpty()) {
                 throw RpcException(
@@ -413,6 +435,7 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
             installedVersion = installedVersion(),
             snapshot = engine.snapshot(),
             assistant = settings.secure(EnsureTargets.ASSISTANT),
+            autoActivation = settings.global(Endpoints.AUTO_ACTIVATION_ENABLED_KEY),
             confirmDialogDisabled = confirmDialogDisabled(),
             mdmserviceVpnIgnored = mdmserviceVpnIgnored(),
         )
