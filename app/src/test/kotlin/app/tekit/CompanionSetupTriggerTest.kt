@@ -1,5 +1,6 @@
 package app.tekit
 
+import app.tekit.primary.CompanionSetupTrigger
 import app.tekit.protocol.CompanionSetupFailure
 import app.tekit.protocol.CompanionSetupResult
 import app.tekit.protocol.ErrorCode

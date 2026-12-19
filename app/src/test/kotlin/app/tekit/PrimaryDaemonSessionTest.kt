@@ -4,6 +4,9 @@ import android.os.IBinder
 import app.tekit.DaemonRegistry.Attachment
 import app.tekit.bridge.IDaemonCallback
 import app.tekit.bridge.IDaemonService
+import app.tekit.primary.PrimaryCompanionSetup
+import app.tekit.primary.PrimaryState
+import app.tekit.protocol.CompanionSetupResult
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.DaemonStatus
 import app.tekit.protocol.DevicePolicy
@@ -17,6 +20,9 @@ import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.encodeJson
+import app.tekit.state.AppState
+import app.tekit.state.AppStateStore
+import app.tekit.state.CompanionSetupIntent
 import java.lang.reflect.Proxy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -28,13 +34,18 @@ import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class PrimaryDaemonSessionTest {
+    @get:Rule val temp = TemporaryFolder()
+
     @Test
     fun waitsForPolicyAndPermissionsAndCanRetryFailure() = withSession { fixture ->
         val daemon = FakeDaemon()
@@ -133,6 +144,32 @@ class PrimaryDaemonSessionTest {
         }
     }
 
+    @Test
+    fun removalIntentSurvivesASuccessfulSetupAlreadyInFlight() = withSession { fixture ->
+        val store = AppStateStore(temp.root.resolve("app-state.json"))
+        val record = fixture.startRecord(store)
+        val setup = PrimaryCompanionSetup(fixture.scope, record, fixture.session) { message, _ -> error(message) }
+        fixture.onReady = setup::onDaemonReady
+        val daemon = FakeDaemon()
+        fixture.attach(daemon, 1)
+        daemon.answerIdentity()
+        daemon.next(Methods.SystemPolicy).success(Methods.SystemPolicy, Unit)
+        val permissions = daemon.next(Methods.SystemPermissions)
+        assertTrue(daemon.calls.tryReceive().isFailure)
+        permissions.success(Methods.SystemPermissions, PermissionSnapshot(true, true, true, true))
+        val setupCall = daemon.next(Methods.CompanionSetup)
+
+        val failure = runCatching { setup.remove() }.exceptionOrNull() as RpcException
+        assertEquals(ErrorCode.UNAVAILABLE, failure.code)
+        assertEquals(CompanionSetupIntent.MANUAL_ONLY, store.load().companionSetupIntent)
+        assertTrue(daemon.calls.tryReceive().isFailure)
+
+        setupCall.success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+        // The fixture scope runs on one event loop. Yield to the awakened setup after its reply.
+        yield()
+        assertEquals(CompanionSetupIntent.MANUAL_ONLY, store.load().companionSetupIntent)
+    }
+
     private fun withSession(test: suspend (Fixture) -> Unit) = runBlocking {
         withTimeout(5_000) {
             val fixture = Fixture(this)
@@ -144,14 +181,18 @@ class PrimaryDaemonSessionTest {
         }
     }
 
-    private class Fixture(scope: CoroutineScope) {
+    private class Fixture(val scope: CoroutineScope) {
         private val attachments = MutableStateFlow<Attachment?>(null)
         val ready = mutableListOf<Attachment>()
         var policy: DevicePolicy? = POLICY
+        var onReady: (Attachment) -> Unit = {}
         val session = PrimaryDaemonSession(
             scope,
             { policy },
-            { ready += it },
+            {
+                ready += it
+                onReady(it)
+            },
             attachments,
             { receive ->
                 object : IDaemonCallback.Default() {
@@ -163,6 +204,14 @@ class PrimaryDaemonSessionTest {
 
         fun attach(daemon: FakeDaemon, generation: Long): Attachment =
             Attachment(daemon.service, generation).also { attachments.value = it }
+
+        suspend fun startRecord(store: AppStateStore): PrimaryState {
+            var state = AppState()
+            val record = PrimaryState(store, scope, { state }, { next, _ -> state = next }) { error(it) }
+            record.start { loaded -> check(loaded) }
+            record.awaitLoad()
+            return record
+        }
     }
 
     private class FakeDaemon {

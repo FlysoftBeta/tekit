@@ -1,5 +1,6 @@
 package app.tekit
 
+import app.tekit.primary.CompanionRemoval
 import app.tekit.protocol.CompanionRemoveResult
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException

@@ -1,29 +1,20 @@
 package app.tekit
 
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import android.os.Environment
-import android.os.UserManager
 import android.util.Log
-import androidx.core.content.ContextCompat
-import app.tekit.primary.PrimaryVpnStartup
 import app.tekit.DaemonRegistry.Attachment
-import app.tekit.logs.LogBuffer
-import app.tekit.logs.LogCollector
 import app.tekit.logs.LogDocument
-import app.tekit.logs.LogEvent
 import app.tekit.logs.LogFilter
 import app.tekit.logs.LogLines
-import app.tekit.logs.LogSession
 import app.tekit.logs.LogView
-import app.tekit.logs.LogViewBuilder
+import app.tekit.primary.PrimaryCompanionSetup
+import app.tekit.primary.PrimaryLogs
+import app.tekit.primary.PrimaryState
+import app.tekit.primary.PrimaryVpn
 import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListPlan
 import app.tekit.protocol.AppListSyncResult
 import app.tekit.protocol.CompanionRemoveResult
-import app.tekit.protocol.CompanionSetupResult
 import app.tekit.protocol.DaemonStatus
 import app.tekit.protocol.DisplayBaselineParams
 import app.tekit.protocol.DisplayDensityParams
@@ -41,131 +32,31 @@ import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
-import app.tekit.state.CompanionSetupIntent
-import app.tekit.state.InstallerAppConfig
-import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnConfig
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
 import app.tekit.vpn.VpnStateSource
 import java.io.File
-import java.io.IOException
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CopyOnWriteArraySet
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Gating and state transitions of the Primary's `companion.setup` intent.
- *
- * [CompanionSetupIntent.PENDING] records that the main Companion setup is owed. The Primary
- * requests the operation once per process after a successful handshake while the intent is
- * PENDING; an empty failure list records DONE, while a failed or uncertain reply keeps PENDING and
- * is not retried automatically in the same process. A fresh install is seeded PENDING; records
- * from an earlier schema and records without the field decode as DONE.
- */
-internal object CompanionSetupTrigger {
-    /** The record of a fresh install, seeded before the installer appConfig can write the file. */
-    fun freshInstallState(): AppState =
-        AppState().copy(companionSetupIntent = CompanionSetupIntent.PENDING)
-
-    /**
-     * Loads the Primary's record, or writes and returns the fresh-install one when it is missing.
-     * An existing record is loaded and returned unchanged.
-     */
-    fun loadOrSeedFreshInstall(store: AppStateStore): AppState =
-        store.loadOrSeed(freshInstallState(), requireValid = true)
-
-    fun shouldRequest(
-        intent: CompanionSetupIntent,
-        alreadyRequested: Boolean,
-    ): Boolean =
-        intent == CompanionSetupIntent.PENDING && !alreadyRequested
-
-    /** The record after an explicit retry: the setup is owed again. */
-    fun retry(state: AppState): AppState =
-        state.copy(companionSetupIntent = CompanionSetupIntent.PENDING)
-
-    /**
-     * Whether an explicit retry still needs a handshake. The setup is requested only by a
-     * handshake whose policy push and permission read succeeded, so a retry that waited for an
-     * existing handshake runs one itself when that handshake did not request the setup.
-     */
-    fun retryNeedsHandshake(setupRequested: Boolean): Boolean = !setupRequested
-
-    /**
-     * The intent after a setup reply. An empty failure list records DONE from PENDING; a failed or
-     * uncertain reply leaves the intent unchanged.
-     */
-    fun afterResult(
-        current: CompanionSetupIntent,
-        result: CompanionSetupResult?,
-    ): CompanionSetupIntent =
-        if (result != null && result.failures.isEmpty() && current == CompanionSetupIntent.PENDING) {
-            CompanionSetupIntent.DONE
-        } else {
-            current
-        }
-
-    /** The record after a setup reply; see [afterResult]. */
-    fun afterResult(state: AppState, result: CompanionSetupResult?): AppState =
-        state.copy(companionSetupIntent = afterResult(state.companionSetupIntent, result))
-
-    /** The message for a result with failed items, or null when the operation succeeded. */
-    fun resultMessage(result: CompanionSetupResult): String? =
-        if (result.failures.isEmpty()) {
-            null
-        } else {
-            "主侧 Companion 设置未完成，${result.failures.size} 项失败：" +
-                result.failures.joinToString("；") {
-                    "${it.error.code.name}：${it.error.message}"
-                }
-        }
-}
-
-/** The App-side intent sequence of the main-user Companion removal. */
-internal object CompanionRemoval {
-    /** The setup intent written when the user confirms the removal request. */
-    fun manualSetupOnly(state: AppState): AppState =
-        state.copy(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY)
-
-    /**
-     * Persists manual-only setup before calling the daemon. The user's setup choice is independent
-     * of the outcome of removal.
-     */
-    suspend fun <R> afterDisablingAutomaticSetup(
-        disableAutomaticSetup: suspend () -> Unit,
-        call: suspend () -> R,
-    ): R {
-        disableAutomaticSetup()
-        return call()
-    }
-}
-
-/**
- * Owns the Primary product record and publishes it together with the current daemon readiness.
+ * Assembles Primary services and publishes product state with daemon readiness.
  */
 class ProductRuntime internal constructor(
-    private val store: AppStateStore,
+    store: AppStateStore,
     private val appContext: Context,
-    private val logBufferFile: File,
+    logBufferFile: File,
 ) {
     data class Snapshot(
         val state: AppState,
@@ -192,88 +83,18 @@ class ProductRuntime internal constructor(
         val lastError: String? = null,
     )
 
-    /** The open log buffer with everything that reads or writes it. */
-    private class Logs(
-        val buffer: LogBuffer,
-        val session: LogSession,
-        val collector: LogCollector,
-    ) {
-        val lines = LogLines(buffer)
-        val viewBuilder = LogViewBuilder(buffer)
-        val viewLock = Mutex()
-    }
-
     fun interface Listener {
         fun onRuntimeChanged(snapshot: Snapshot)
     }
 
     private val appListSync = AppListSync()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val mutableVpnConfig = MutableStateFlow<VpnConfig?>(null)
-    private val mutableLogs = MutableStateFlow(LogsState())
     private val listeners = CopyOnWriteArraySet<Listener>()
-    private val daemonSession = PrimaryDaemonSession(
-        scope = scope,
-        readPolicy = { if (stateLoaded) snapshot.state.config.toDevicePolicy() else null },
-        onReady = ::requestCompanionSetup,
-    )
-    internal val daemonClient: DaemonClient get() = daemonSession.client
-
-    internal fun readyDaemonClient(): DaemonClient = daemonSession.clientFor(requireDaemon())
-    private var updateSettleJob: Job? = null
-    private var started = false
-
-    private val companionSetupLock = Any()
-    private var companionSetupRequested = false
-    private var companionSetupJob: Job? = null
-
-    /**
-     * Whether the Primary found `app-state.json` when [start] began. It gates only the installer
-     * appConfig: a missing record is a fresh install whose appConfig applies, while an existing
-     * record is the user's state. The setup trigger reads the recorded intent.
-     */
-    @Volatile
-    private var stateExistedAtStart = false
-
-    /** Completed once [start] published the initial state; [applyInstallerConfig] waits for it. */
-    private val initialStateLoaded = CompletableDeferred<Unit>()
-
-    /** Arbitrates the once-per-process application of the installer appConfig. */
-    private val installerConfigLock = Any()
-
-    @Volatile
-    private var installerConfigApplied = false
-
-    @Volatile
-    private var stateLoaded = false
-
-    private val profileVpnLock = Mutex()
 
     /** Guards every read-modify-write of [snapshot] and the publication that follows it. */
     private val publishLock = Any()
 
-    /** Serializes state changes and their publication. */
-    private val stateLock = Any()
-
-    private val logsLock = Any()
-    private var logsPreparing = false
-
-    private var unlockReceiver: BroadcastReceiver? = null
-
-    @Volatile
-    private var openLogs: Logs? = null
-
-    /** Conflated wake-ups for the log page: a noisy capture must not rebuild it per line. */
-    private val logsRefresh = Channel<Unit>(Channel.CONFLATED)
-
-    init {
-        scope.launch {
-            for (ignored in logsRefresh) {
-                publishLogs()
-                delay(LOGS_REFRESH_INTERVAL_MS)
-            }
-        }
-    }
+    private var updateSettleJob: Job? = null
 
     @Volatile
     var snapshot: Snapshot = Snapshot(
@@ -289,14 +110,34 @@ class ProductRuntime internal constructor(
 
     private val mutableSnapshot = MutableStateFlow(snapshot)
 
-    /** The published [Snapshot] as a flow; Compose collects this and the listener API stays as is. */
+    private val record = PrimaryState(
+        store = store,
+        scope = scope,
+        readPublished = { snapshot.state },
+        publish = ::publishState,
+        reportError = { reportError(it) },
+    )
+    private val daemonSession: PrimaryDaemonSession = PrimaryDaemonSession(
+        scope = scope,
+        readPolicy = { if (record.loaded) state.config.toDevicePolicy() else null },
+        onReady = { attachment -> companionSetup.onDaemonReady(attachment) },
+    )
+    private val companionSetup = PrimaryCompanionSetup(scope, record, daemonSession, ::reportError)
+    private val vpn = PrimaryVpn(scope, record) { reportError(it) }
+    private val logCapture = PrimaryLogs(appContext, logBufferFile, scope, daemonSession) { state }
+
+    internal val daemonClient: DaemonClient get() = daemonSession.client
+
+    internal fun readyDaemonClient(): DaemonClient = daemonSession.clientFor(requireDaemon())
+
+    /** The published [Snapshot] as a flow. */
     val snapshotFlow: StateFlow<Snapshot> = mutableSnapshot.asStateFlow()
 
     /** The capture state; the log screen collects this. */
-    val logs: StateFlow<LogsState> = mutableLogs.asStateFlow()
+    val logs: StateFlow<LogsState> get() = logCapture.state
 
-    /** True after [start] published the initial state and the VPN config. */
-    val configLoaded: Boolean get() = stateLoaded
+    /** True once the product record is loaded. */
+    val configLoaded: Boolean get() = record.loaded
 
     val state: AppState get() = snapshot.state
     val currentState: AppState get() = snapshot.state
@@ -310,85 +151,32 @@ class ProductRuntime internal constructor(
     val lastAppListMessage: String? get() = snapshot.lastAppListMessage
 
     /** The VPN snapshot most recently published to [VpnStateSource]. */
-    val vpnConfig: StateFlow<VpnConfig?> = mutableVpnConfig.asStateFlow()
+    val vpnConfig: StateFlow<VpnConfig?> = vpn.config
 
     /** The VPN service's state; the service owns it and the App only observes it. */
     val vpnState: StateFlow<VpnState> get() = VpnController.state
     val kernelReload: StateFlow<KernelReloadState> get() = VpnController.kernelReload
 
-    /** Loads the initial snapshot and arms the daemon, update and log tracks. */
+    /** Loads the initial snapshot and starts the Primary's background observations. */
     fun start() {
-        if (started) return
-        started = true
-        // Captured before the first load or write: a missing record is a fresh install, whatever
-        // the loaded defaults look like.
-        stateExistedAtStart = store.exists()
-        scope.launch {
-            val loaded = try {
-                CompanionSetupTrigger.loadOrSeedFreshInstall(store)
-            } catch (failure: RuntimeException) {
-                reportError("读取或初始化 app-state.json 失败：${failure.describe()}")
-                null
-            }
-            try {
-                if (loaded != null) {
-                    synchronized(stateLock) {
-                        stateLoaded = true
-                        publish { it.copy(state = loaded) }
-                    }
-                    CrossProfileVpnSession.setVpnWanted(loaded.vpnWanted)
-                }
-            } finally {
-                initialStateLoaded.complete(Unit)
-            }
-            if (loaded != null) {
-                observeVpnStops()
+        record.start { loaded ->
+            if (loaded) {
+                vpn.observeStops()
                 recoverUpdate()
             }
             observeDaemonSession()
             daemonSession.start()
-            waitForLogStorage()
+            logCapture.start()
         }
     }
 
-    /**
-     * Applies the installer's opaque appConfig to a fresh install.
-     *
-     * [SettingsActivity] calls this before the first frame. The payload is decoded strictly and
-     * applied at most once per process; the Primary applies it only when it found no
-     * `app-state.json` at start, so it never overwrites existing user state. The fresh record has
-     * already been seeded with [CompanionSetupIntent.PENDING] at start, and this config write
-     * preserves that intent. A malformed payload is logged and ignored, so the installer itself
-     * never fails. The write to `app-state.json` waits for the initial state publication.
-     */
+    /** Applies the installer's opaque appConfig to a fresh install. */
     fun applyInstallerConfig(encoded: String) {
         if (encoded.isEmpty()) return
         start()
-        if (stateExistedAtStart) {
-            Log.i(TAG, "ignoring installer appConfig: existing state")
-            return
-        }
-        val config =
-            try {
-                InstallerAppConfig.decode(encoded)
-            } catch (failure: IllegalArgumentException) {
-                Log.e(TAG, "invalid installer appConfig: ${failure.describe()}", failure)
-                return
-            }
-        // The initial load publishes asynchronously; waiting for it keeps that older snapshot from
-        // overwriting the applied config.
-        runBlocking { initialStateLoaded.await() }
-        if (!stateLoaded) return
-        synchronized(installerConfigLock) {
-            if (!InstallerAppConfig.shouldApply(stateExistedAtStart, installerConfigApplied)) {
-                Log.i(TAG, "installer appConfig already applied")
-                return
-            }
-            installerConfigApplied = true
-        }
-        Log.i(TAG, "applying the installer appConfig")
-        updateState { state -> state.copy(config = config) }
-        scope.launch { applyLogConfig() }
+        val config = record.takeInstallerConfig(encoded) ?: return
+        updateState { it.copy(config = config) }
+        scope.launch { logCapture.applyConfig() }
     }
 
     fun addListener(listener: Listener) {
@@ -420,13 +208,7 @@ class ProductRuntime internal constructor(
      * A caller that must not continue without the record (a self update) uses this instead of
      * [updateState], which only reports the failure. Performs blocking I/O.
      */
-    internal fun persistState(block: (AppState) -> AppState): AppState =
-        synchronized(stateLock) {
-            check(stateLoaded) { "产品记录未就绪" }
-            val next = store.update(requireValid = true, block = block)
-            publish { it.copy(state = next) }
-            next
-        }
+    internal fun persistState(block: (AppState) -> AppState): AppState = record.persist(block)
 
     /** Persists the config and reconciles device policy when the Primary session is ready. */
     suspend fun updateConfig(block: (AppConfig) -> AppConfig): AppState {
@@ -439,7 +221,7 @@ class ProductRuntime internal constructor(
         }
         scope.launch {
             pushCurrentPolicy()
-            applyLogConfig()
+            logCapture.applyConfig()
         }.join()
         return next
     }
@@ -578,187 +360,34 @@ class ProductRuntime internal constructor(
         daemonSession.retry()
     }
 
-    fun startVpn() = setVpnWanted(true)
+    fun startVpn() = vpn.setWanted(true)
 
-    fun disableVpn() = setVpnWanted(false)
+    fun disableVpn() = vpn.setWanted(false)
 
-    private fun setVpnWanted(wanted: Boolean) {
-        scope.launch {
-            initialStateLoaded.await()
-            profileVpnLock.withLock {
-                if (!stateLoaded || (snapshot.state.vpnWanted != wanted && !persistVpnWantedNow(wanted))) return@withLock
-                CrossProfileVpnSession.setVpnWanted(wanted)
-            }
-            PrimaryVpnStartup.onVpnIntentChanged()
-        }
-    }
-
-    /** Serializes local policy reconciliation with changes to the saved intent. */
-    internal suspend fun withVpnIntent(action: (Boolean) -> Unit) {
-        profileVpnLock.withLock {
-            if (configLoaded) action(snapshot.state.vpnWanted)
-        }
-    }
+    internal suspend fun withVpnIntent(action: (Boolean) -> Unit) = vpn.withIntent(action)
 
     fun reloadVpn() {
         VpnController.reload(appContext)
     }
 
-    private fun publishLogs() {
-        val logs = openLogs ?: return
-        mutableLogs.update {
-            it.copy(revision = it.revision + 1, collecting = logs.collector.isCollecting)
-        }
-    }
+    fun captureLogNow() = logCapture.captureLogNow()
 
-    /** Records an event now; throws while capture is not running. */
-    fun captureLogNow() {
-        requireLogs().collector.captureNow()
-        mutableLogs.update { it.copy(lastError = null) }
-    }
+    fun clearLogs() = logCapture.clearLogs()
 
-    /** Drops every stored line and event. */
-    fun clearLogs() {
-        requireLogs().session.clear()
-        publishLogs()
-    }
+    suspend fun logView(filter: LogFilter): LogView = logCapture.logView(filter)
 
-    /** The stored lines under [filter] with the events on them, built on the IO dispatcher. */
-    suspend fun logView(filter: LogFilter): LogView =
-        withContext(Dispatchers.IO) {
-            val logs = requireLogs()
-            logs.viewLock.withLock {
-                logs.viewBuilder.build(filter, logs.session.events()) { ensureActive() }
-            }
-        }
+    val logLines: LogLines get() = logCapture.logLines
 
-    /** Reads the text of the rows of a [LogView]. */
-    val logLines: LogLines get() = requireLogs().lines
+    internal fun logDocument(eventId: Long): LogDocument? = logCapture.logDocument(eventId)
 
-    /** The text of one event under the saved filter; null when none of its lines are left. */
-    internal fun logDocument(eventId: Long): LogDocument? {
-        val logs = openLogs ?: return null
-        val event: LogEvent = logs.session.events().firstOrNull { it.id == eventId } ?: return null
-        val view = LogViewBuilder(logs.buffer).build(state.logFilter, listOf(event), only = event)
-        val range = view.events.firstOrNull() ?: return null
-        return LogDocument(view, view.rowsBetween(range.start, range.end), LogLines(logs.buffer))
-    }
-
-    /** Remembers the filter of the log page. */
     fun setLogFilter(filter: LogFilter) {
         persistState { it.copy(logFilter = filter) }
     }
 
-    private fun applyLogConfig() {
-        synchronized(logsLock) {
-            openLogs?.collector?.start(snapshot.state.config.logCollect)
-        }
-    }
-
-    private fun requireLogs(): Logs = openLogs ?: throw IllegalStateException("日志缓冲尚未就绪")
-
-    /**
-     * Shared storage is mounted only after the first unlock. The process is direct-boot aware, so
-     * wait for the unlock broadcast before touching [logBufferFile].
-     */
-    private fun waitForLogStorage() {
-        val userManager = appContext.getSystemService(UserManager::class.java)
-        if (userManager == null || userManager.isUserUnlocked) {
-            onLogStorageUnlocked()
-            return
-        }
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) {
-                if (intent.action != Intent.ACTION_USER_UNLOCKED) return
-                unregisterUnlockReceiver()
-                onLogStorageUnlocked()
-            }
-        }
-        unlockReceiver = receiver
-        try {
-            ContextCompat.registerReceiver(
-                appContext,
-                receiver,
-                IntentFilter(Intent.ACTION_USER_UNLOCKED),
-                ContextCompat.RECEIVER_NOT_EXPORTED,
-            )
-        } catch (failure: RuntimeException) {
-            Log.e(TAG, "could not wait for the unlock broadcast: ${failure.describe()}")
-            return
-        }
-        // The broadcast may have arrived between the check and the registration.
-        if (userManager.isUserUnlocked) {
-            unregisterUnlockReceiver()
-            onLogStorageUnlocked()
-        }
-    }
-
-    private fun unregisterUnlockReceiver() {
-        val receiver = unlockReceiver ?: return
-        unlockReceiver = null
-        try {
-            appContext.unregisterReceiver(receiver)
-        } catch (failure: IllegalArgumentException) {
-            Log.w(TAG, "the unlock receiver was not registered: ${failure.describe()}")
-        }
-    }
-
-    /** Starts the log storage preparation once; its I/O runs on [Dispatchers.IO]. */
-    private fun onLogStorageUnlocked() {
-        synchronized(logsLock) {
-            if (openLogs != null || logsPreparing) return
-            logsPreparing = true
-        }
-        scope.launch(Dispatchers.IO) { prepareLogStorage() }
-    }
-
-    /** Opens the log buffer off the main thread once shared storage is mounted, then starts capture. */
-    private suspend fun prepareLogStorage() {
-        val mounted = withTimeoutOrNull(STORAGE_MOUNT_TIMEOUT_MS) {
-            while (Environment.getExternalStorageState() != Environment.MEDIA_MOUNTED) {
-                delay(STORAGE_MOUNT_POLL_MS)
-            }
-        }
-        if (mounted == null) Log.w(TAG, "shared storage is not mounted; logs cannot be saved")
-        val config = snapshot.state.config.logCollect
-        val buffer = try {
-            LogBuffer.open(logBufferFile, config.bufferMegabytes * BYTES_PER_MEGABYTE)
-        } catch (failure: IOException) {
-            Log.w(TAG, "could not open the log buffer: ${failure.describe()}")
-            mutableLogs.update { it.copy(lastError = "打开日志缓冲失败：${failure.describe()}") }
-            synchronized(logsLock) { logsPreparing = false }
-            return
-        }
-        val session = LogSession(buffer)
-        val collector = LogCollector(
-            session = session,
-            readyAttachment = daemonSession::readyAttachment,
-            clientFor = daemonSession::clientFor,
-            scope = scope,
-            listener = object : LogCollector.Listener {
-                override fun onCollectorChanged() {
-                    logsRefresh.trySend(Unit)
-                }
-
-                override fun onCollectorError(message: String) {
-                    mutableLogs.update { it.copy(lastError = message) }
-                }
-            },
-        )
-        synchronized(logsLock) {
-            openLogs = Logs(buffer, session, collector)
-            logsPreparing = false
-        }
-        applyLogConfig()
-    }
-
-    /**
-     * Republishes the snapshot for the current state. [PendingInstalls] changes between state
-     * writes during an install, so the install path calls this after updating that set.
-     */
+    /** Republishes the VPN configuration after a change in [PendingInstalls]. */
     internal fun refreshVpnConfig() {
         synchronized(publishLock) {
-            if (stateLoaded) publishVpnConfig(snapshot.state)
+            if (record.loaded) vpn.refreshConfig(state)
         }
     }
 
@@ -939,19 +568,7 @@ class ProductRuntime internal constructor(
     suspend fun removeCompanion(): CompanionRemoveResult {
         setCompanionRemoveMessage("正在移除主侧 Companion…")
         return try {
-            val rpc = readyDaemonClient()
-            val result = CompanionRemoval.afterDisablingAutomaticSetup(
-                disableAutomaticSetup = { persistState(CompanionRemoval::manualSetupOnly) },
-                call = {
-                    if (synchronized(companionSetupLock) { companionSetupJob?.isActive == true }) {
-                        throw RpcException(
-                            ErrorCode.UNAVAILABLE,
-                            "主侧 Companion 正在设置，请在设置结束后重试移除",
-                        )
-                    }
-                    rpc.call(Methods.CompanionRemove, Unit, COMPANION_REMOVE_TIMEOUT_MS)
-                },
-            )
+            val result = companionSetup.remove()
             setCompanionRemoveMessage(companionRemoveMessage(result))
             result
         } catch (failure: CancellationException) {
@@ -968,35 +585,7 @@ class ProductRuntime internal constructor(
     }
 
     /** Persists the setup intent and drives it through a successful Primary handshake. */
-    suspend fun retryCompanionSetup(): Boolean {
-        if (!daemonAttached) {
-            reportError("daemon 未连接，无法重试主侧 Companion 设置")
-            return false
-        }
-        synchronized(stateLock) {
-            synchronized(companionSetupLock) {
-                if (companionSetupJob?.isActive == true) {
-                    reportError("主侧 Companion 设置正在进行")
-                    return false
-                }
-                try {
-                    persistState { CompanionSetupTrigger.retry(it) }
-                } catch (failure: RuntimeException) {
-                    reportError("保存状态失败：${failure.describe()}")
-                    return false
-                }
-                companionSetupRequested = false
-            }
-        }
-        val attempt = daemonSession.retry()
-        attempt?.join()
-        fun setupRequested() = synchronized(companionSetupLock) { companionSetupRequested }
-        // A retry can join an attempt that already checked the setup intent.
-        if (attempt != null && daemonReady && CompanionSetupTrigger.retryNeedsHandshake(setupRequested())) {
-            daemonSession.retry()?.join()
-        }
-        return setupRequested()
-    }
+    suspend fun retryCompanionSetup(): Boolean = companionSetup.retry()
 
     /**
      * Asks the daemon to delete its managed profile. Android can stop the Primary during deletion.
@@ -1087,7 +676,7 @@ class ProductRuntime internal constructor(
                     val generation = ready?.session?.generation
                     val lastError = when {
                         session is PrimaryDaemonSession.State.Failed ->
-                            if (stateLoaded) session.error else snapshot.lastError ?: session.error
+                            if (record.loaded) session.error else snapshot.lastError ?: session.error
                         ready != null && generation != snapshot.daemonGeneration -> ready.status.lastError
                         else -> snapshot.lastError
                     }
@@ -1103,54 +692,14 @@ class ProductRuntime internal constructor(
                 val session = daemonSession.current
                 val ready = session as? PrimaryDaemonSession.State.Ready
                 if (ready?.session !== previousReady) {
-                    openLogs?.collector?.onDaemonChanged()
+                    logCapture.onDaemonChanged()
                     previousReady = ready?.session
                 }
                 if (session.attachment !== previousAttachment) {
                     previousAttachment = session.attachment
-                    if (previousAttachment != null && stateLoaded) recoverUpdate()
+                    if (previousAttachment != null && record.loaded) recoverUpdate()
                 }
             }
-        }
-    }
-
-    /** Requests pending Companion setup once per process, on the verified attachment. */
-    private fun requestCompanionSetup(attachment: Attachment) {
-        synchronized(stateLock) {
-            synchronized(companionSetupLock) {
-                if (daemonSession.readyAttachment() !== attachment || companionSetupJob?.isActive == true) return
-                if (!CompanionSetupTrigger.shouldRequest(snapshot.state.companionSetupIntent, companionSetupRequested)) {
-                    return
-                }
-                companionSetupRequested = true
-                companionSetupJob = scope.launch { runCompanionSetup(attachment) }
-            }
-        }
-    }
-
-    private suspend fun runCompanionSetup(attachment: Attachment) {
-        val result = try {
-            daemonSession.clientFor(attachment).call(Methods.CompanionSetup, Unit, COMPANION_SETUP_TIMEOUT_MS)
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (failure: Exception) {
-            Log.w(TAG, "companion setup failed: ${failure.describe()}", failure)
-            reportError("主侧 Companion 设置失败：${failure.describe()}", attachment)
-            return
-        }
-        val message = CompanionSetupTrigger.resultMessage(result)
-        if (message == null) {
-            synchronized(stateLock) {
-                if (daemonSession.readyAttachment() !== attachment) return
-                try {
-                    persistState { state -> CompanionSetupTrigger.afterResult(state, result) }
-                } catch (failure: RuntimeException) {
-                    reportError("保存状态失败：${failure.describe()}", attachment)
-                }
-            }
-        } else {
-            Log.w(TAG, "companion setup incomplete: $message")
-            reportError(message, attachment)
         }
     }
 
@@ -1231,56 +780,39 @@ class ProductRuntime internal constructor(
         }
     }
 
-    private fun publishVpnConfig(state: AppState) {
-        val config = vpnConfigOf(state, PendingInstalls.snapshot())
-        mutableVpnConfig.value = config
-        VpnStateSource.publish(config.takeIf { state.vpnWanted })
+    private fun publishState(state: AppState, initial: Boolean) {
+        synchronized(publishLock) {
+            val previous = snapshot.state
+            val next = snapshot.copy(state = state)
+            updateSnapshot(next)
+            vpn.onStatePublished(previous, state, initial)
+            notifyListeners(next)
+        }
     }
 
     /** Serializes concurrent snapshot changes and listener delivery. */
     private fun publish(transform: (Snapshot) -> Snapshot) {
         synchronized(publishLock) {
-            val previous = snapshot
-            val next = transform(previous)
-            snapshot = next
-            mutableSnapshot.value = next
-            if (stateLoaded && (previous.state != next.state || mutableVpnConfig.value == null)) {
-                publishVpnConfig(next.state)
-            }
-            listeners.forEach { listener ->
-                try {
-                    listener.onRuntimeChanged(next)
-                } catch (failure: RuntimeException) {
-                    Log.w(TAG, "a runtime listener failed: ${failure.describe()}")
-                }
-            }
+            val next = transform(snapshot)
+            updateSnapshot(next)
+            notifyListeners(next)
         }
     }
 
-    private fun persistVpnWantedNow(wanted: Boolean): Boolean =
-        try {
-            persistState { state -> state.copy(vpnWanted = wanted) }
-            true
-        } catch (failure: RuntimeException) {
-            reportError("保存 VPN 状态失败：${failure.describe()}")
-            false
-        }
+    private fun updateSnapshot(next: Snapshot) {
+        snapshot = next
+        mutableSnapshot.value = next
+    }
 
-    /** Reports a work-profile VPN disconnected by Android while its local intent is enabled. */
-    private fun observeVpnStops() {
-        scope.launch {
-            var previous = VpnController.state.value
-            VpnController.state.collect { state ->
-                if (snapshot.state.vpnWanted && previous.wasLive() && state is VpnState.Stopped) {
-                    reportError("工作资料 VPN 已停止，正在检查策略并重试")
-                }
-                previous = state
+    private fun notifyListeners(next: Snapshot) {
+        listeners.forEach { listener ->
+            try {
+                listener.onRuntimeChanged(next)
+            } catch (failure: RuntimeException) {
+                Log.w(TAG, "a runtime listener failed: ${failure.describe()}")
             }
         }
     }
-
-    private fun VpnState.wasLive(): Boolean =
-        this is VpnState.Starting || this is VpnState.Running || this is VpnState.Failed
 
     companion object {
         /** One readable line for "there is no daemon that can serve this method". */
@@ -1288,17 +820,6 @@ class ProductRuntime internal constructor(
 
         private const val TAG = "ProductRuntime"
         private const val STATUS_DISCONNECTED = "daemon 未连接"
-
-        /** Covers the daemon's main Companion install and its post-install ensure pass. */
-        private const val COMPANION_SETUP_TIMEOUT_MS = 600_000L
-        /** Covers the exclusive wait, the uninstall observer and the package readback. */
-        private const val COMPANION_REMOVE_TIMEOUT_MS = 90_000L
-        private const val BYTES_PER_MEGABYTE = 1024L * 1024
-        private const val LOGS_REFRESH_INTERVAL_MS = 250L
-
-        /** The unlock broadcast may precede the mount of shared storage by a few seconds. */
-        private const val STORAGE_MOUNT_TIMEOUT_MS = 30_000L
-        private const val STORAGE_MOUNT_POLL_MS = 200L
     }
 }
 
