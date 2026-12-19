@@ -12,9 +12,7 @@ import app.tekit.daemon.ensure.clearAutoActivationMirror
 import app.tekit.daemon.mdm.SelfRegistration
 import app.tekit.daemon.system.Installer
 import app.tekit.daemon.system.ListCodec
-import app.tekit.daemon.system.VpnRestore
-import app.tekit.daemon.system.VpnRestoreItem
-import app.tekit.daemon.system.VpnRestoreStage
+import app.tekit.daemon.system.requireVpnProviderRemovable
 import app.tekit.protocol.CompanionRemoveResult
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
@@ -65,8 +63,14 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
         runtime.session ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
         val scope = runtime.mainScope
         val mainSession = runtime.companionSession
-        scope.ensureEngine?.stop()
         val report = CompanionRemoveReport()
+        if (!attemptStep(report, "check whether the main Companion can be removed") {
+                scope.settings.requireVpnProviderRemovable(Endpoints.APP_PACKAGE)
+            }
+        ) {
+            return report.result()
+        }
+        scope.ensureEngine?.stop()
         val mdmInstalled = mdmServiceInstalled(scope, report)
         restoreSystem(scope, report)
         restoreHelperPolicy(mdmInstalled, report)
@@ -99,8 +103,6 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
         report: CompanionRemoveReport,
     ) {
         removeAccessibility(scope, report)
-        restoreVpn(scope, report)
-        removeVpnIcon(scope, report)
         clearAssistant(scope, report)
         clearAutoActivation(scope, report)
         restoreDocumentsUi(scope, report)
@@ -124,44 +126,6 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
             ) {
                 settings.putSecure(EnsureTargets.ACCESSIBILITY_ENABLED, "0")
             }
-        }
-    }
-
-    /** Restores the main-user VPN settings and records each item that failed. */
-    private fun restoreVpn(
-        scope: MainCompanionRemoveScope,
-        report: CompanionRemoveReport,
-    ) {
-        val mainAppAbsent = scope.packages != null && scope.appUid == null
-        val failures = VpnRestore(
-            settings = scope.settings,
-            appOps = runtime.appOps,
-            packages = scope.packages,
-            appUid = scope.appUid,
-        ).run()
-        for (failure in failures) {
-            if (mainAppAbsent && isMissingMainAppOpFailure(failure)) {
-                Log.i(TAG, "the main App is absent; its activate_vpn app op needs no restore")
-                continue
-            }
-            report.record(failure.error)
-        }
-    }
-
-    /**
-     * An app op restore failure for a main App that is not installed. The app op belongs to the
-     * removed package, while the mdmservice app op and the VPN settings were still restored.
-     */
-    private fun isMissingMainAppOpFailure(failure: VpnRestoreItem): Boolean =
-        failure.stage == VpnRestoreStage.APP_OPS &&
-            failure.error.message.startsWith("restore the App's activate_vpn app op:")
-
-    private fun removeVpnIcon(
-        scope: MainCompanionRemoveScope,
-        report: CompanionRemoveReport,
-    ) {
-        attempt(report, "remove the VPN icon from the main user's blacklist") {
-            scope.settings.removeIconBlacklist(EnsureTargets.VPN_ICON)
         }
     }
 
@@ -351,6 +315,7 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
     private fun removeMainApp(installer: Installer, mainSession: AppSession?) {
         var removed = false
         try {
+            runtime.mainScope.settings.requireVpnProviderRemovable(Endpoints.APP_PACKAGE)
             installer.uninstall(Endpoints.APP_PACKAGE)
             removed = true
             Log.i(TAG, "removed the main-user ${Endpoints.APP_PACKAGE}")

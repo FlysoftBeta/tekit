@@ -1,23 +1,20 @@
 package app.tekit.daemon.companion
 
-import android.app.AppOpsManager
-import android.content.pm.PackageManager
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
-import android.util.Log
 import app.tekit.daemon.AppSession
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonTarget
 import app.tekit.daemon.MainScope
 import app.tekit.daemon.ensure.EnsureTargets
 import app.tekit.daemon.ensure.autoActivationMirrorValue
+import app.tekit.daemon.ensure.isAccessibilityEnabled
 import app.tekit.daemon.ensure.mainPackageInstalled
 import app.tekit.daemon.install.FrameworkInstall
 import app.tekit.daemon.install.frameworkInstall
 import app.tekit.daemon.install.installFromFds
 import app.tekit.daemon.mdm.MdmCatalog
 import app.tekit.daemon.mdm.SelfRegistration
-import app.tekit.daemon.system.AppOps
 import app.tekit.daemon.system.ExpectedFile
 import app.tekit.daemon.system.InstallMetadata
 import app.tekit.daemon.system.Installer
@@ -30,40 +27,22 @@ import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
 import app.tekit.protocol.Methods
-import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 
-/**
- * The main-user state read back after the post-install ensure pass.
- *
- * [installedVersion] is the version of the device-wide main Companion package and is null when the
- * package is absent. [autoActivation] is the main user's `Settings.Global` mirror of
- * [DevicePolicy.autoActivation] and is null when the key is missing. [confirmDialogDisabled] is
- * true when the VPN confirmation dialog is disabled or its package is not installed.
- * [mdmserviceVpnIgnored] is null when mdmservice is not installed.
- */
+/** The main-user state read back after the post-install ensure pass. */
 internal data class PostInstallReadings(
     val installedVersion: Int?,
-    val snapshot: PermissionSnapshot,
+    val accessibility: Boolean,
     val assistant: String?,
     val autoActivation: String?,
-    val confirmDialogDisabled: Boolean,
-    val mdmserviceVpnIgnored: Boolean?,
 )
 
-/**
- * The required post-install gates that [readings] do not satisfy. An empty list proves the main
- * Companion installation, accessibility, Assistant, the [autoActivation] mirror and, while
- * [vpnEnabled] is true, the VPN protection agree with the setup. The auto activation mirror is
- * required regardless of [vpnEnabled]. When the policy keeps the VPN off, the VPN gates are not
- * required and the cleanup restores the captured VPN settings.
- */
+/** The required installation and device-policy gates that [readings] do not satisfy. */
 internal fun postInstallProblems(
-    vpnEnabled: Boolean,
     autoActivation: Boolean,
     expectedVersion: Int,
     readings: PostInstallReadings,
@@ -74,7 +53,7 @@ internal fun postInstallProblems(
     } else if (installed != expectedVersion) {
         add("${Endpoints.APP_PACKAGE} is version $installed, expected $expectedVersion")
     }
-    if (!readings.snapshot.accessibility) {
+    if (!readings.accessibility) {
         add("the accessibility service is not enabled")
     }
     if (readings.assistant != EnsureTargets.ASSISTANT_COMPONENT) {
@@ -90,28 +69,11 @@ internal fun postInstallProblems(
                 "${readings.autoActivation ?: "unset"}, expected $expectedAutoActivation",
         )
     }
-    if (vpnEnabled) {
-        if (!readings.snapshot.vpnAppOp) {
-            add("${Endpoints.APP_PACKAGE}'s activate_vpn app op is not allowed")
-        }
-        if (!readings.snapshot.alwaysOnVpn) {
-            add("the always-on VPN is not ${Endpoints.APP_PACKAGE}")
-        }
-        if (!readings.snapshot.lockdown) {
-            add("the always-on VPN lockdown is not 1")
-        }
-        if (!readings.confirmDialogDisabled) {
-            add("the VPN confirmation dialog is not disabled")
-        }
-        if (readings.mdmserviceVpnIgnored == false) {
-            add("${Endpoints.MDM_SERVICE_PACKAGE}'s activate_vpn app op is not ignored")
-        }
-    }
 }
 
 /**
  * Reads [read] back until [problems] is empty or the bounded window of [timeoutMs] elapsed,
- * sleeping [pollMs] between attempts. OEM settings and AppOps writes can land asynchronously, so a
+ * sleeping [pollMs] between attempts. OEM settings writes can land asynchronously, so a
  * single immediate read can be a false negative; the last problem list is returned either way.
  */
 internal fun awaitPostInstallProblems(
@@ -133,40 +95,8 @@ internal fun awaitPostInstallProblems(
 }
 
 /**
- * `companion.setup`: installs and configures the main-user Companion and the main-user VPN
- * protection as one callee-scheduled operation.
- *
- * The call is primary-only through the method table and holds the dispatcher's exclusive gate for
- * its whole run, so `system.policy`, `vpn.restore`, `update.install`, `companion.remove` and
- * `managedProfile.delete` cannot interleave with the protection window. The handler checks the
- * attached primary session and captures the session, source directory and package/installer/ensure
- * services before any install can replace the managed App or end the session.
- *
- * The main ensure is stopped for the window. A journal left by an interrupted earlier setup is
- * recovered first: its Private DNS/VPN settings are restored, mdmservice is restarted under the
- * restored DNS, and only then is the journal cleared; a failed recovery keeps the journal and
- * stops the run before any new capture or device write. The main user's Private DNS and VPN
- * settings are captured and written to the operation journal in the main-user settings scope
- * before the one-shot pre-install protection is applied. A surviving journal is never overwritten,
- * and a failed journal write stops before any protection/DNS write.
- *
- * Private DNS is forced to `127.0.0.1` strict, mdmservice is killed by its exact main-user UID and
- * restarted under that DNS, and the self MDM row is written from the Managed Primary session. The
- * main Companion is then installed from the managed installed APK through the framework install
- * primitive, or only its install whitelist is ensured when it already exists (the shared
- * device-wide code is never installed twice); either path sends the MDM catalogue refresh
- * explicitly. While the forced-offline window is still active the recorded main policy is applied
- * and the ensure loop is revived, and the resulting install/accessibility/Assistant/auto-activation
- * mirror/VPN state is read back and verified: the ensurers log their failures, so a completed pass
- * is not itself a proof. The auto-activation mirror is verified regardless of the VPN policy. The
- * finally path restores Private DNS/mdmservice and the captured VPN settings unless
- * this run verified the post-install VPN protection, clears the journal only after those restore
- * steps succeeded, then restarts the main ensure when the main Companion is installed.
- *
- * A run without a recorded Primary policy fails before any device write. The operation holds the
- * exclusive gate for its whole run, so the policy cannot change while the proof is read back. The
- * journal is transient operation recovery in `Settings.Global`; the App remains the product source
- * of truth.
+ * Installs and configures the main-user Companion under the dispatcher's exclusive gate. The
+ * managed Primary session supplies the main-user services and the Companion APK.
  */
 internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
@@ -202,7 +132,6 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the main installer is not available")
         private val engine = mainScope.ensureEngine
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the ensure engine is not running")
-        private val appOps: AppOps = runtime.appOps
         private val catalog: MdmCatalog = runtime.mdmCatalog
         private val providers: ProviderClient = runtime.providers
         private val framework: FrameworkInstall =
@@ -215,7 +144,7 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
 
         override fun hasRecordedPolicy(): Boolean = engine.currentPolicy() != null
 
-        override fun readPreviousJournal(): CompanionSetupState? {
+        override fun readPreviousJournal(): CompanionSetupJournal? {
             val stored = settings.global(COMPANION_SETUP_JOURNAL_KEY) ?: return null
             return try {
                 CompanionSetupJournalCodec.decode(stored)
@@ -245,31 +174,32 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
             putJournal(CompanionSetupJournalCodec.encode(state), "written")
         }
 
+        override fun checkRecoverySafety(journal: CompanionSetupJournal) {
+            val vpn = journal.vpnBeforeSetup
+            if (vpn != null && !vpn.canRestoreDns(
+                    currentPackage = settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP),
+                    currentLockdown = settings.secure(EnsureTargets.ALWAYS_ON_VPN_LOCKDOWN) == "1",
+                )
+            ) {
+                throw RpcException(
+                    ErrorCode.UNAVAILABLE,
+                    "restore the main profile's VPN protection through Android before retrying setup",
+                )
+            }
+            restartableMdmserviceUid(journal.state.mdmserviceUid)
+        }
+
         override fun captureState(): CompanionSetupState {
-            val mdmserviceUid = mdmserviceUid()
+            val uid = restartableMdmserviceUid(mdmserviceUid())
             val state = CompanionSetupState(
                 privateDns = PrivateDnsState(
                     mode = settings.global(PRIVATE_DNS_MODE),
                     specifier = settings.global(PRIVATE_DNS_SPECIFIER),
                 ),
-                vpn = VpnSetupState(
-                    alwaysOnApp = settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP),
-                    alwaysOnLockdown = settings.secure(EnsureTargets.ALWAYS_ON_VPN_LOCKDOWN),
-                    confirmDialogState = confirmDialogState(),
-                    mdmserviceUid = mdmserviceUid,
-                    mdmserviceAppOpMode = mdmserviceUid?.let { uid ->
-                        appOps.mode(AppOps.ACTIVATE_VPN, uid, Endpoints.MDM_SERVICE_PACKAGE)
-                    },
-                ),
+                mdmserviceUid = uid,
             )
             captured = state
             return state
-        }
-
-        override fun protectVpn() {
-            clearAlwaysOnVpn()
-            disableVpnConfirmDialog()
-            ignoreMdmserviceVpn()
         }
 
         override fun forceOfflineDns() {
@@ -282,12 +212,12 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
         }
 
         override fun killMdmservice() {
-            val uid = captured.vpn.mdmserviceUid ?: return
+            val uid = restartableMdmserviceUid(captured.mdmserviceUid) ?: return
             providers.killUid(uid, KILL_REASON)
         }
 
         override fun awaitMdmserviceRestart() {
-            val uid = captured.vpn.mdmserviceUid ?: return
+            val uid = restartableMdmserviceUid(captured.mdmserviceUid) ?: return
             awaitMdmservice(uid)
         }
 
@@ -325,14 +255,14 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
             catalog.sendRefreshBroadcast(runtime.system)
         }
 
-        override fun applyPostInstallEnsure(): Boolean {
+        override fun applyPostInstallEnsure() {
             if (!mainCompanionInstalled()) {
                 throw RpcException(ErrorCode.INTERNAL, "the main Companion is not installed")
             }
             ensureMainServices()
             mainScope.restartEnsure(runtime.scope)
             // The pass is synchronous under the engine pass lock; wait for it before the cleanup.
-            engine.repair()
+            engine.reconcile()
             val policy = engine.currentPolicy()
                 ?: throw RpcException(
                     ErrorCode.UNAVAILABLE,
@@ -345,7 +275,6 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
                 read = { readPostInstall() },
                 problems = {
                     postInstallProblems(
-                        policy.vpnEnabled,
                         policy.autoActivation,
                         primary.versionCode,
                         it,
@@ -358,7 +287,6 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
                     "the post-install state is not verified: ${problems.joinToString("; ")}",
                 )
             }
-            return policy.vpnEnabled
         }
 
         override fun verifySelfRow() {
@@ -393,22 +321,10 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
             }
         }
 
-        override fun restoreVpnSettings(state: VpnSetupState, keepVpnProtection: Boolean) {
-            if (keepVpnProtection) {
-                Log.i(TAG, "the verified post-install VPN protection stays in place; keeping it")
-                return
-            }
-            restoreAlwaysOnVpn(state)
-            restoreVpnConfirmDialog(state)
-            restoreMdmserviceVpnAppOp(state)
-        }
-
-        override fun restoreMdmservice(state: VpnSetupState) {
-            val uid = state.mdmserviceUid ?: return
-            // The forced-offline restart left mdmservice running under the loopback DNS; restart it
-            // again after the Private DNS is restored so it resolves normally.
-            providers.killUid(uid, KILL_REASON)
-            awaitMdmservice(uid)
+        override fun restoreMdmservice(uid: Int?) {
+            val currentUid = restartableMdmserviceUid(uid) ?: return
+            providers.killUid(currentUid, KILL_REASON)
+            awaitMdmservice(currentUid)
         }
 
         override fun restartEnsureIfInstalled() {
@@ -417,7 +333,7 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
             }
             ensureMainServices()
             mainScope.restartEnsure(runtime.scope)
-            engine.repair()
+            engine.reconcile()
         }
 
         /**
@@ -433,11 +349,12 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
 
         private fun readPostInstall(): PostInstallReadings = PostInstallReadings(
             installedVersion = installedVersion(),
-            snapshot = engine.snapshot(),
+            accessibility = isAccessibilityEnabled(
+                services = settings.secure(EnsureTargets.ACCESSIBILITY_SERVICES),
+                enabled = settings.secure(EnsureTargets.ACCESSIBILITY_ENABLED),
+            ),
             assistant = settings.secure(EnsureTargets.ASSISTANT),
             autoActivation = settings.global(Endpoints.AUTO_ACTIVATION_ENABLED_KEY),
-            confirmDialogDisabled = confirmDialogDisabled(),
-            mdmserviceVpnIgnored = mdmserviceVpnIgnored(),
         )
 
         private fun installedVersion(): Int? = try {
@@ -446,103 +363,19 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
             if (failure.code == ErrorCode.NOT_FOUND) null else throw failure
         }
 
-        private fun confirmDialogDisabled(): Boolean = try {
-            packages.getComponentEnabledSetting(EnsureTargets.VPN_CONFIRM_DIALOG) ==
-                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-        } catch (failure: RpcException) {
-            if (failure.code != ErrorCode.NOT_FOUND) throw failure
-            // No dialog package means there is no dialog to disable.
-            true
-        }
-
-        private fun mdmserviceVpnIgnored(): Boolean? {
-            val uid = mdmserviceUid() ?: return null
-            return appOps.mode(AppOps.ACTIVATE_VPN, uid, Endpoints.MDM_SERVICE_PACKAGE) ==
-                AppOpsManager.MODE_IGNORED
-        }
-
-        private fun clearAlwaysOnVpn() {
-            val app = settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP)
-            val lockdown = settings.secure(EnsureTargets.ALWAYS_ON_VPN_LOCKDOWN)
-            if (lockdown != null) {
-                settings.putSecure(EnsureTargets.ALWAYS_ON_VPN_LOCKDOWN, null)
+        private fun restartableMdmserviceUid(uid: Int?): Int? {
+            if (uid == null) return null
+            val currentUid = mdmserviceUid() ?: return null
+            if (currentUid != uid) {
+                throw RpcException(ErrorCode.UNAVAILABLE, "the main mdmservice UID has changed")
             }
-            if (app != null) {
-                settings.putSecure(EnsureTargets.ALWAYS_ON_VPN_APP, null)
-            }
-        }
-
-        private fun disableVpnConfirmDialog() {
-            try {
-                if (packages.getComponentEnabledSetting(EnsureTargets.VPN_CONFIRM_DIALOG) !=
-                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-                ) {
-                    packages.setComponentEnabledSetting(
-                        EnsureTargets.VPN_CONFIRM_DIALOG,
-                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                        0,
-                    )
-                }
-            } catch (failure: RpcException) {
-                if (failure.code != ErrorCode.NOT_FOUND) throw failure
-            }
-        }
-
-        private fun ignoreMdmserviceVpn() {
-            val uid = captured.vpn.mdmserviceUid ?: return
-            if (appOps.mode(AppOps.ACTIVATE_VPN, uid, Endpoints.MDM_SERVICE_PACKAGE) !=
-                AppOpsManager.MODE_IGNORED
-            ) {
-                appOps.setMode(
-                    AppOps.ACTIVATE_VPN,
-                    uid,
-                    Endpoints.MDM_SERVICE_PACKAGE,
-                    AppOpsManager.MODE_IGNORED,
+            if (settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP) == Endpoints.MDM_SERVICE_PACKAGE) {
+                throw RpcException(
+                    ErrorCode.UNAVAILABLE,
+                    "the main profile's always-on VPN is provided by mdmservice",
                 )
             }
-        }
-
-        private fun restoreAlwaysOnVpn(state: VpnSetupState) {
-            if (settings.secure(EnsureTargets.ALWAYS_ON_VPN_APP) != state.alwaysOnApp) {
-                settings.putSecure(EnsureTargets.ALWAYS_ON_VPN_APP, state.alwaysOnApp)
-            }
-            if (settings.secure(EnsureTargets.ALWAYS_ON_VPN_LOCKDOWN) != state.alwaysOnLockdown) {
-                settings.putSecure(EnsureTargets.ALWAYS_ON_VPN_LOCKDOWN, state.alwaysOnLockdown)
-            }
-        }
-
-        private fun restoreVpnConfirmDialog(state: VpnSetupState) {
-            val original = state.confirmDialogState ?: return
-            try {
-                if (packages.getComponentEnabledSetting(EnsureTargets.VPN_CONFIRM_DIALOG) != original) {
-                    packages.setComponentEnabledSetting(
-                        EnsureTargets.VPN_CONFIRM_DIALOG,
-                        original,
-                        0,
-                    )
-                }
-            } catch (failure: RpcException) {
-                if (failure.code != ErrorCode.NOT_FOUND) throw failure
-            }
-        }
-
-        private fun restoreMdmserviceVpnAppOp(state: VpnSetupState) {
-            val uid = state.mdmserviceUid ?: return
-            val original = state.mdmserviceAppOpMode ?: return
-            if (appOps.mode(AppOps.ACTIVATE_VPN, uid, Endpoints.MDM_SERVICE_PACKAGE) != original) {
-                appOps.setMode(
-                    AppOps.ACTIVATE_VPN,
-                    uid,
-                    Endpoints.MDM_SERVICE_PACKAGE,
-                    original,
-                )
-            }
-        }
-
-        private fun confirmDialogState(): Int? = try {
-            packages.getComponentEnabledSetting(EnsureTargets.VPN_CONFIRM_DIALOG)
-        } catch (failure: RpcException) {
-            if (failure.code == ErrorCode.NOT_FOUND) null else throw failure
+            return currentUid
         }
 
         private fun mdmserviceUid(): Int? = try {
@@ -622,7 +455,7 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
 
         /**
          * Writes the journal value and reads it back within a bounded window. The setup must not
-         * start the protection/DNS writes before the journal is visible, and must not treat a
+         * start changing Private DNS before the journal is visible, and must not treat a
          * journal as cleared while the old value still reads back.
          */
         private fun putJournal(value: String?, action: String) {
@@ -644,7 +477,6 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
         }
 
         private companion object {
-            const val TAG = "tekit-daemon-companion-setup"
             const val PRIVATE_DNS_MODE = "private_dns_mode"
             const val PRIVATE_DNS_SPECIFIER = "private_dns_specifier"
             const val FORCED_DNS_MODE = "hostname"

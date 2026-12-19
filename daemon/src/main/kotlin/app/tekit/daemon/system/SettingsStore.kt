@@ -46,24 +46,6 @@ internal class SettingsStore(
         updated
     }
 
-    /**
-     * Adds an icon to hide. The system default is `rotate,headset`; an unset setting means that
-     * default, and writing the setting replaces it, so the first write starts from the default.
-     */
-    fun addIconBlacklist(entry: String): String? = synchronized(lock) {
-        val current = secure(ICON_BLACKLIST) ?: DEFAULT_ICON_BLACKLIST
-        val updated = ListCodec.add(current, entry, COMMA) ?: return@synchronized null
-        putSecure(ICON_BLACKLIST, updated)
-        updated
-    }
-
-    fun removeIconBlacklist(entry: String): String? = synchronized(lock) {
-        val current = secure(ICON_BLACKLIST) ?: DEFAULT_ICON_BLACKLIST
-        val updated = ListCodec.remove(current, listOf(entry), COMMA) ?: return@synchronized null
-        putSecure(ICON_BLACKLIST, updated)
-        updated
-    }
-
     fun mergePersistentApps(apps: Collection<String>): String? = synchronized(lock) {
         val updated = ListCodec.merge(global(PERSISTENT_APPS), apps, COMMA) ?: return@synchronized null
         putGlobal(PERSISTENT_APPS, updated)
@@ -149,11 +131,9 @@ internal class SettingsStore(
         const val VALUE = "value"
         const val ACCESSIBILITY_SERVICES = "enabled_accessibility_services"
         const val ACCESSIBILITY_ENABLED = "accessibility_enabled"
-        const val ICON_BLACKLIST = "icon_blacklist"
         const val PERSISTENT_APPS = "persistent_app_white_list"
         const val INSTALL_WHITELIST = "install_whitelist"
         const val ADB_ENABLED = "adb_enabled"
-        const val DEFAULT_ICON_BLACKLIST = "rotate,headset"
         const val COLON = ':'
         const val COMMA = ','
         const val SEMICOLON = ';'

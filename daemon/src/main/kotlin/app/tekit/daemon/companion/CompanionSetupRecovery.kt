@@ -3,9 +3,8 @@ package app.tekit.daemon.companion
 import java.io.ByteArrayOutputStream
 
 /**
- * The `Settings.Global` key that holds the operation journal for the forced-offline/pre-install
- * protection window. The main-user settings scope stores it; it is transient operation recovery,
- * not product state.
+ * The `Settings.Global` key for the forced-offline window's operation journal. The main-user
+ * settings scope stores it for recovery.
  */
 internal const val COMPANION_SETUP_JOURNAL_KEY = "tekit_companion_setup_journal"
 
@@ -21,9 +20,10 @@ internal const val COMPANION_SETUP_JOURNAL_KEY = "tekit_companion_setup_journal"
  */
 internal object CompanionSetupJournalCodec {
     const val FORMAT = "tekit.companion.setup.journal"
-    const val VERSION = 1
+    const val VERSION = 2
 
     private const val HEADER = "$FORMAT/$VERSION"
+    private const val VPN_SNAPSHOT_HEADER = "$FORMAT/1"
     private const val NULL_VALUE = "~"
 
     private const val KEY_PRIVATE_DNS_MODE = "private_dns_mode"
@@ -34,13 +34,11 @@ internal object CompanionSetupJournalCodec {
     private const val KEY_MDMSERVICE_UID = "mdmservice_uid"
     private const val KEY_MDMSERVICE_APP_OP_MODE = "mdmservice_app_op_mode"
 
-    private val KEYS = setOf(
-        KEY_PRIVATE_DNS_MODE,
-        KEY_PRIVATE_DNS_SPECIFIER,
+    private val KEYS = setOf(KEY_PRIVATE_DNS_MODE, KEY_PRIVATE_DNS_SPECIFIER, KEY_MDMSERVICE_UID)
+    private val VPN_SNAPSHOT_KEYS = KEYS + setOf(
         KEY_ALWAYS_ON_VPN_APP,
         KEY_ALWAYS_ON_VPN_LOCKDOWN,
         KEY_CONFIRM_DIALOG_STATE,
-        KEY_MDMSERVICE_UID,
         KEY_MDMSERVICE_APP_OP_MODE,
     )
 
@@ -48,17 +46,15 @@ internal object CompanionSetupJournalCodec {
         append(HEADER)
         field(KEY_PRIVATE_DNS_MODE, encodeText(state.privateDns.mode))
         field(KEY_PRIVATE_DNS_SPECIFIER, encodeText(state.privateDns.specifier))
-        field(KEY_ALWAYS_ON_VPN_APP, encodeText(state.vpn.alwaysOnApp))
-        field(KEY_ALWAYS_ON_VPN_LOCKDOWN, encodeText(state.vpn.alwaysOnLockdown))
-        field(KEY_CONFIRM_DIALOG_STATE, encodeInt(state.vpn.confirmDialogState))
-        field(KEY_MDMSERVICE_UID, encodeInt(state.vpn.mdmserviceUid))
-        field(KEY_MDMSERVICE_APP_OP_MODE, encodeInt(state.vpn.mdmserviceAppOpMode))
+        field(KEY_MDMSERVICE_UID, encodeInt(state.mdmserviceUid))
     }
 
-    fun decode(text: String): CompanionSetupState {
+    fun decode(text: String): CompanionSetupJournal {
         val lines = text.split('\n')
-        if (lines.firstOrNull() != HEADER) {
-            throw IllegalArgumentException("unsupported setup journal header")
+        val keys = when (lines.first()) {
+            HEADER -> KEYS
+            VPN_SNAPSHOT_HEADER -> VPN_SNAPSHOT_KEYS
+            else -> throw IllegalArgumentException("unsupported setup journal header")
         }
         val fields = LinkedHashMap<String, String>()
         for (index in 1 until lines.size) {
@@ -68,18 +64,18 @@ internal object CompanionSetupJournalCodec {
                 throw IllegalArgumentException("malformed setup journal line ${index + 1}")
             }
             val key = line.substring(0, separator)
-            if (key !in KEYS) {
+            if (key !in keys) {
                 throw IllegalArgumentException("unknown setup journal key '$key'")
             }
             if (fields.put(key, line.substring(separator + 1)) != null) {
                 throw IllegalArgumentException("duplicate setup journal key '$key'")
             }
         }
-        val missing = KEYS.firstOrNull { it !in fields }
+        val missing = keys.firstOrNull { it !in fields }
         if (missing != null) {
             throw IllegalArgumentException("missing setup journal key '$missing'")
         }
-        return CompanionSetupState(
+        val state = CompanionSetupState(
             privateDns = PrivateDnsState(
                 mode = decodeText(KEY_PRIVATE_DNS_MODE, fields.getValue(KEY_PRIVATE_DNS_MODE)),
                 specifier = decodeText(
@@ -87,26 +83,26 @@ internal object CompanionSetupJournalCodec {
                     fields.getValue(KEY_PRIVATE_DNS_SPECIFIER),
                 ),
             ),
-            vpn = VpnSetupState(
-                alwaysOnApp = decodeText(
+            mdmserviceUid = decodeInt(KEY_MDMSERVICE_UID, fields.getValue(KEY_MDMSERVICE_UID)),
+        )
+        val vpn = if (keys == VPN_SNAPSHOT_KEYS) {
+            // Validate every field of the archived format. Only the VPN protection guard is used.
+            decodeInt(KEY_CONFIRM_DIALOG_STATE, fields.getValue(KEY_CONFIRM_DIALOG_STATE))
+            decodeInt(KEY_MDMSERVICE_APP_OP_MODE, fields.getValue(KEY_MDMSERVICE_APP_OP_MODE))
+            LegacySetupVpn(
+                alwaysOnPackage = decodeText(
                     KEY_ALWAYS_ON_VPN_APP,
                     fields.getValue(KEY_ALWAYS_ON_VPN_APP),
                 ),
-                alwaysOnLockdown = decodeText(
+                lockdown = decodeText(
                     KEY_ALWAYS_ON_VPN_LOCKDOWN,
                     fields.getValue(KEY_ALWAYS_ON_VPN_LOCKDOWN),
-                ),
-                confirmDialogState = decodeInt(
-                    KEY_CONFIRM_DIALOG_STATE,
-                    fields.getValue(KEY_CONFIRM_DIALOG_STATE),
-                ),
-                mdmserviceUid = decodeInt(KEY_MDMSERVICE_UID, fields.getValue(KEY_MDMSERVICE_UID)),
-                mdmserviceAppOpMode = decodeInt(
-                    KEY_MDMSERVICE_APP_OP_MODE,
-                    fields.getValue(KEY_MDMSERVICE_APP_OP_MODE),
-                ),
-            ),
-        )
+                ) == "1",
+            )
+        } else {
+            null
+        }
+        return CompanionSetupJournal(state, vpn)
     }
 
     private fun StringBuilder.field(key: String, value: String) {

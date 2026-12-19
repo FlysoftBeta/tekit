@@ -1,6 +1,7 @@
 package app.tekit.daemon.install
 
 import app.tekit.daemon.DaemonRuntime
+import app.tekit.daemon.system.requireVpnProviderRemovable
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Handlers
@@ -36,9 +37,13 @@ internal class UninstallHandlers(private val runtime: DaemonRuntime) {
         val installer = runtime.mainScope.installer
             ?: throw RpcException(ErrorCode.UNAVAILABLE, "the main installer is not available")
         val settings = runtime.mainScope.settings
+        settings.requireVpnProviderRemovable(packageName)
         UninstallOperation(
             removeWhitelist = { name -> settings.removeInstallWhitelist(name) },
-            uninstall = { name -> installer.uninstall(name) },
+            uninstall = { name ->
+                settings.requireVpnProviderRemovable(name)
+                installer.uninstall(name)
+            },
             refresh = { runtime.mdmCatalog.sendRefreshBroadcast(runtime.system) },
         ).run(packageName)
     }

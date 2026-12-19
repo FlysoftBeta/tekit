@@ -13,32 +13,26 @@ internal data class PrivateDnsState(
     val specifier: String?,
 )
 
-/**
- * The main-user VPN protection settings captured before the setup applies its one-shot measures.
- * [mdmserviceUid] is the main-user mdmservice UID and [mdmserviceAppOpMode] its `activate_vpn`
- * mode; both are null when mdmservice is not installed.
- */
-internal data class VpnSetupState(
-    val alwaysOnApp: String?,
-    val alwaysOnLockdown: String?,
-    val confirmDialogState: Int?,
-    val mdmserviceUid: Int?,
-    val mdmserviceAppOpMode: Int?,
-)
-
-/** Everything one `companion.setup` run captures for restoration. */
 internal data class CompanionSetupState(
     val privateDns: PrivateDnsState,
-    val vpn: VpnSetupState,
+    val mdmserviceUid: Int?,
 )
+
+internal data class CompanionSetupJournal(
+    val state: CompanionSetupState,
+    val vpnBeforeSetup: LegacySetupVpn? = null,
+)
+
+/** A read-only recovery guard for version 1 setup journals. */
+internal data class LegacySetupVpn(val alwaysOnPackage: String?, val lockdown: Boolean) {
+    fun canRestoreDns(currentPackage: String?, currentLockdown: Boolean): Boolean =
+        (alwaysOnPackage.isNullOrEmpty() || alwaysOnPackage == currentPackage) &&
+            (!lockdown || (!currentPackage.isNullOrEmpty() && currentLockdown))
+}
 
 /**
  * The side effects of one `companion.setup`, bound by the handler to the main-user settings,
  * package service, installer, ensure engine and MDM providers.
- *
- * The main-user settings are captured before the pre-install protection changes them. The
- * protection and forced-offline operations are setup-only; the post-install ensure applies the
- * App's recorded policy while the forced-offline window is still active.
  */
 internal interface CompanionSetupSteps {
     fun stopEnsure()
@@ -50,7 +44,9 @@ internal interface CompanionSetupSteps {
      * Reads the operation journal captured by an interrupted setup, or returns null when no journal
      * is stored. A malformed journal is an error, not an absent journal.
      */
-    fun readPreviousJournal(): CompanionSetupState?
+    fun readPreviousJournal(): CompanionSetupJournal?
+
+    fun checkRecoverySafety(journal: CompanionSetupJournal)
 
     /** Clears the operation journal; the stored value must be gone after this returns. */
     fun clearJournal()
@@ -58,12 +54,10 @@ internal interface CompanionSetupSteps {
     fun captureState(): CompanionSetupState
 
     /**
-     * Stores [state] as the operation journal before any pre-install protection or forced DNS write.
+     * Stores [state] as the operation journal before the forced DNS write.
      * A surviving journal is never overwritten.
      */
     fun writeJournal(state: CompanionSetupState)
-
-    fun protectVpn()
 
     fun forceOfflineDns()
 
@@ -83,60 +77,33 @@ internal interface CompanionSetupSteps {
 
     /**
      * Applies the recorded main policy and revives the loop, waits for the pass, then reads the
-     * post-install state back and fails when any required gate is still missing. Returns whether the
-     * post-install VPN protection was verified, so the cleanup may keep it.
+     * post-install state back and fails when any required gate is missing.
      */
-    fun applyPostInstallEnsure(): Boolean
+    fun applyPostInstallEnsure()
 
     fun verifySelfRow()
 
     fun restorePrivateDns(state: PrivateDnsState)
 
-    /**
-     * Restores the captured VPN settings; [keepVpnProtection] skips the restore only when the
-     * post-install VPN protection was verified in this run.
-     */
-    fun restoreVpnSettings(state: VpnSetupState, keepVpnProtection: Boolean)
-
-    /** Restarts mdmservice under the restored DNS for the captured main-user UID in [state]. */
-    fun restoreMdmservice(state: VpnSetupState)
+    /** Restarts the captured main-user mdmservice under the restored DNS. */
+    fun restoreMdmservice(uid: Int?)
 
     fun restartEnsureIfInstalled()
 }
 
 /**
- * Runs one callee-scheduled `companion.setup`:
- *
- * 1. stop the main ensure and require that the Primary has recorded its policy before any device
- *    write; a missing policy fails the run without modifying the device;
- * 2. recover a previous setup journal, if present: restore its Private DNS, VPN settings
- *    (`keepVpnProtection = false`) and mdmservice, then clear the journal only when every restore
- *    step succeeded; a failed recovery keeps the journal and stops before any new capture/write;
- * 3. capture Private DNS and VPN settings and write them to the operation journal before the first
- *    device write; a failed journal write stops before the protection/DNS writes;
- * 4. apply the one-shot pre-install VPN protection;
- * 5. force Private DNS to `127.0.0.1`, kill mdmservice by its exact UID and wait for its restart
- *    under that DNS;
- * 6. write the self row from the Managed Primary session and install/ensure the main Companion;
- * 7. apply and verify the recorded main ensure policy while the forced-offline window is active;
- * 8. restore Private DNS/mdmservice and the captured VPN settings unless the post-install VPN
- *    protection was verified, clear the journal only after those restore steps succeeded, then
- *    restart the main ensure when the main Companion is installed.
- *
- * The first failed main-user operation stops the sequence; the cleanup still runs in every case.
- * Completed side effects (row, install) are kept and no rollback is attempted. The result carries
- * failed operations only; internal stages are not exposed.
+ * Journals the main user's Private DNS and mdmservice UID before the forced-offline window.
+ * Setup verifies the installed Companion, applies its recorded device policy and verifies its MDM
+ * row. Cleanup restores the DNS and process and clears the journal once recovery succeeds.
  */
 internal class CompanionSetupFlow(private val steps: CompanionSetupSteps) {
     fun run(): CompanionSetupResult {
         val report = CompanionSetupReport()
         var state: CompanionSetupState? = null
         var journalWritten = false
-        var protectAttempted = false
         var dnsAttempted = false
         var mdmserviceAttempted = false
         var failed = false
-        var vpnProtectionVerified = false
 
         fun stage(what: String, block: () -> Unit) {
             if (failed) return
@@ -167,6 +134,7 @@ internal class CompanionSetupFlow(private val steps: CompanionSetupSteps) {
         }
         stage("recover the previous setup journal") {
             val previous = steps.readPreviousJournal() ?: return@stage
+            steps.checkRecoverySafety(previous)
             var recoveryFailed = false
             fun recover(what: String, block: () -> Unit) {
                 if (!cleanup(what, block)) {
@@ -175,13 +143,10 @@ internal class CompanionSetupFlow(private val steps: CompanionSetupSteps) {
             }
 
             recover("restore the main Private DNS of the previous setup") {
-                steps.restorePrivateDns(previous.privateDns)
-            }
-            recover("restore the main VPN settings of the previous setup") {
-                steps.restoreVpnSettings(previous.vpn, keepVpnProtection = false)
+                steps.restorePrivateDns(previous.state.privateDns)
             }
             recover("restore mdmservice for the previous setup") {
-                steps.restoreMdmservice(previous.vpn)
+                steps.restoreMdmservice(previous.state.mdmserviceUid)
             }
             if (!recoveryFailed) {
                 recover("clear the previous setup journal") { steps.clearJournal() }
@@ -190,16 +155,12 @@ internal class CompanionSetupFlow(private val steps: CompanionSetupSteps) {
                 failed = true
             }
         }
-        stage("capture the main Private DNS and VPN settings") { state = steps.captureState() }
+        stage("capture the main Private DNS and mdmservice UID") { state = steps.captureState() }
         stage("write the setup journal") {
             val captured = state
                 ?: throw RpcException(ErrorCode.INTERNAL, "the setup state was not captured")
             steps.writeJournal(captured)
             journalWritten = true
-        }
-        stage("apply the pre-install VPN protection") {
-            protectAttempted = true
-            steps.protectVpn()
         }
         stage("set the main Private DNS to ${FORCED_DNS}") {
             dnsAttempted = true
@@ -224,7 +185,7 @@ internal class CompanionSetupFlow(private val steps: CompanionSetupSteps) {
             if (!steps.mainCompanionInstalled()) {
                 throw RpcException(ErrorCode.INTERNAL, "the main Companion is not installed after setup")
             }
-            vpnProtectionVerified = steps.applyPostInstallEnsure()
+            steps.applyPostInstallEnsure()
         }
         stage("verify tekit's main-user MDM row") { steps.verifySelfRow() }
 
@@ -239,13 +200,8 @@ internal class CompanionSetupFlow(private val steps: CompanionSetupSteps) {
         restore("restore the main Private DNS") {
             if (captured != null && dnsAttempted) steps.restorePrivateDns(captured.privateDns)
         }
-        restore("restore the main VPN settings") {
-            if (captured != null && protectAttempted) {
-                steps.restoreVpnSettings(captured.vpn, vpnProtectionVerified)
-            }
-        }
         restore("restore mdmservice") {
-            if (captured != null && mdmserviceAttempted) steps.restoreMdmservice(captured.vpn)
+            if (captured != null && mdmserviceAttempted) steps.restoreMdmservice(captured.mdmserviceUid)
         }
         if (journalWritten && restored) {
             cleanup("clear the setup journal") { steps.clearJournal() }

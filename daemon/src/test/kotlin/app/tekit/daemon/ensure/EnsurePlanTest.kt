@@ -11,14 +11,10 @@ class EnsurePlanTest {
         assertEquals(
             listOf(
                 EnsureKind.ACCESSIBILITY,
-                EnsureKind.VPN_APP_OP,
-                EnsureKind.ALWAYS_ON_VPN,
-                EnsureKind.VPN_ICON,
                 EnsureKind.ASSISTANT,
                 EnsureKind.USB_DEBUGGING,
                 EnsureKind.BLUETOOTH,
                 EnsureKind.DOCUMENTS_UI,
-                EnsureKind.VPN_CONSENT,
                 EnsureKind.PERSISTENT_APPS,
                 EnsureKind.AUTO_ACTIVATION,
             ),

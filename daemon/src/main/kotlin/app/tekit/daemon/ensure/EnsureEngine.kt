@@ -19,14 +19,10 @@ import kotlinx.coroutines.launch
 /** The ensurers one engine runs, in pass order. */
 internal enum class EnsureKind {
     ACCESSIBILITY,
-    VPN_APP_OP,
-    ALWAYS_ON_VPN,
-    VPN_ICON,
     ASSISTANT,
     USB_DEBUGGING,
     BLUETOOTH,
     DOCUMENTS_UI,
-    VPN_CONSENT,
     PERSISTENT_APPS,
     AUTO_ACTIVATION,
 }
@@ -43,14 +39,10 @@ internal fun mainEnsureKinds(): List<EnsureKind> = ensureKinds(includeAssistant 
  */
 internal fun ensureKinds(includeAssistant: Boolean): List<EnsureKind> = buildList {
     add(EnsureKind.ACCESSIBILITY)
-    add(EnsureKind.VPN_APP_OP)
-    add(EnsureKind.ALWAYS_ON_VPN)
-    add(EnsureKind.VPN_ICON)
     if (includeAssistant) add(EnsureKind.ASSISTANT)
     add(EnsureKind.USB_DEBUGGING)
     add(EnsureKind.BLUETOOTH)
     add(EnsureKind.DOCUMENTS_UI)
-    add(EnsureKind.VPN_CONSENT)
     add(EnsureKind.PERSISTENT_APPS)
     add(EnsureKind.AUTO_ACTIVATION)
 }
@@ -84,9 +76,6 @@ internal fun stopEnsureEngines(vararg engines: EnsureStopper?) {
  * The engine reconciles one [PolicyScope]. The main-user engine includes [AssistantEnsurer];
  * [AutoActivationEnsurer] runs regardless of [includeAssistant] and writes the main user's
  * auto-activation mirror.
- *
- * The engine only reconciles the desired state. While the policy keeps the VPN off, the three VPN
- * ensurers return immediately; the one-shot cleanup is the separate `vpn.restore` op.
  *
  * The engine is alive for the daemon instance, not for one App attachment. A pass runs only while
  * [installed] is true; when the main Companion's package/session is unavailable the gate is false
@@ -171,6 +160,9 @@ internal class EnsureEngine(
         readSnapshotLocked()
     }
 
+    /** Applies the recorded device policy without reading the permission report. */
+    fun reconcile() = passLock.withLock { runPassLocked() }
+
     /** Reads the snapshot without writing. */
     fun snapshot(): PermissionSnapshot = passLock.withLock { readSnapshotLocked() }
 
@@ -227,15 +219,11 @@ internal class EnsureEngine(
 
         private fun ensurer(kind: EnsureKind, scope: PolicyScope): Ensurer = when (kind) {
             EnsureKind.ACCESSIBILITY -> AccessibilityEnsurer(scope.settings)
-            EnsureKind.VPN_APP_OP -> VpnAppOpEnsurer(scope)
-            EnsureKind.ALWAYS_ON_VPN -> AlwaysOnVpnEnsurer(scope.settings)
-            EnsureKind.VPN_ICON -> VpnIconEnsurer(scope.settings)
             EnsureKind.ASSISTANT -> AssistantEnsurer(scope.settings)
             EnsureKind.USB_DEBUGGING ->
                 UsbDebuggingEnsurer(scope.helperPolicy, scope.settings)
             EnsureKind.BLUETOOTH -> BluetoothEnsurer(scope.helperPolicy)
             EnsureKind.DOCUMENTS_UI -> DocumentsUiEnsurer(scope)
-            EnsureKind.VPN_CONSENT -> VpnConsentEnsurer(scope)
             EnsureKind.PERSISTENT_APPS -> PersistentAppsEnsurer(scope.settings)
             EnsureKind.AUTO_ACTIVATION -> AutoActivationEnsurer(scope.settings)
         }

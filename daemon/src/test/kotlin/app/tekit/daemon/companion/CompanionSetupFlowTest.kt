@@ -30,7 +30,6 @@ class CompanionSetupFlowTest {
                 "read-journal",
                 "capture",
                 "write-journal",
-                "protect",
                 "offline-dns",
                 "kill-mdmservice",
                 "await-mdmservice",
@@ -39,7 +38,6 @@ class CompanionSetupFlowTest {
                 "post-install-ensure",
                 "verify-row",
                 "restore-dns",
-                "restore-vpn-settings",
                 "restore-mdmservice",
                 "clear-journal",
                 "restart-ensure",
@@ -79,11 +77,8 @@ class CompanionSetupFlowTest {
         assertTrue("install" in steps.events)
         assertFalse("verify-row" in steps.events)
         assertTrue("restore-dns" in steps.events)
-        assertTrue("restore-vpn-settings" in steps.events)
         assertTrue("restore-mdmservice" in steps.events)
         assertTrue("restart-ensure" in steps.events)
-        // The post-install protection was not verified, so the captured VPN settings are restored.
-        assertEquals(listOf(false), steps.vpnRestoreKeep)
     }
 
     @Test
@@ -100,46 +95,8 @@ class CompanionSetupFlowTest {
             ),
         )
         assertEquals(listOf("stop-ensure", "check-policy", "restart-ensure"), steps.events)
-        assertTrue(steps.vpnRestoreKeep.isEmpty())
         assertFalse("read-journal" in steps.events)
         assertEquals(PREVIOUS_STATE, steps.journal)
-    }
-
-    @Test
-    fun verifiedPostInstallVpnProtectionIsKeptByCleanup() {
-        val steps = FakeSteps()
-
-        val result = CompanionSetupFlow(steps).run()
-
-        assertTrue(result.failures.isEmpty())
-        assertEquals(listOf(true), steps.vpnRestoreKeep)
-    }
-
-    @Test
-    fun aPostInstallVerificationFailureRestoresTheCapturedVpnSettings() {
-        val steps = FakeSteps().apply {
-            postInstallEnsureFailure = RpcException(
-                ErrorCode.INTERNAL,
-                "the post-install state is not verified: the accessibility service is not enabled",
-            )
-        }
-
-        val result = CompanionSetupFlow(steps).run()
-
-        assertTrue(result.failures.single().error.message.contains("not verified"))
-        assertEquals(listOf(false), steps.vpnRestoreKeep)
-        assertFalse("verify-row" in steps.events)
-        assertTrue("restart-ensure" in steps.events)
-    }
-
-    @Test
-    fun aDisabledVpnPolicyRestoresTheCapturedVpnSettings() {
-        val steps = FakeSteps().apply { postInstallVpnVerified = false }
-
-        val result = CompanionSetupFlow(steps).run()
-
-        assertTrue(result.failures.isEmpty())
-        assertEquals(listOf(false), steps.vpnRestoreKeep)
     }
 
     @Test
@@ -153,7 +110,6 @@ class CompanionSetupFlowTest {
         assertTrue(second.failures.isEmpty())
         assertEquals(2, steps.events.count { it == "register-existing" })
         assertFalse("install" in steps.events)
-        assertEquals(listOf(true, true), steps.vpnRestoreKeep)
     }
 
     @Test
@@ -186,27 +142,10 @@ class CompanionSetupFlowTest {
         val failure = result.failures.single().error
         assertEquals(ErrorCode.TIMEOUT, failure.code)
         assertTrue(failure.message.startsWith("restore the main Private DNS: dns restore timed out"))
-        assertTrue("restore-vpn-settings" in steps.events)
         assertTrue("restore-mdmservice" in steps.events)
         assertTrue("restart-ensure" in steps.events)
         assertFalse("clear-journal" in steps.events)
         assertTrue(steps.journal != null)
-    }
-
-    @Test
-    fun aProtectionFailureRestoresTheCapturedVpnSettingsAndRestartsTheEnsure() {
-        val steps = FakeSteps().apply {
-            protectFailure = RpcException(ErrorCode.PERMISSION_DENIED, "protect failed")
-        }
-
-        val result = CompanionSetupFlow(steps).run()
-
-        assertEquals(ErrorCode.PERMISSION_DENIED, result.failures.single().error.code)
-        assertTrue("restore-vpn-settings" in steps.events)
-        assertTrue("restart-ensure" in steps.events)
-        assertFalse("offline-dns" in steps.events)
-        assertFalse("restore-dns" in steps.events)
-        assertFalse("restore-mdmservice" in steps.events)
     }
 
     @Test
@@ -238,13 +177,12 @@ class CompanionSetupFlowTest {
                 "stop-ensure",
                 "check-policy",
                 "read-journal",
+                "check-recovery",
                 "restore-dns",
-                "restore-vpn-settings",
                 "restore-mdmservice",
                 "clear-journal",
                 "capture",
                 "write-journal",
-                "protect",
                 "offline-dns",
                 "kill-mdmservice",
                 "await-mdmservice",
@@ -253,24 +191,18 @@ class CompanionSetupFlowTest {
                 "post-install-ensure",
                 "verify-row",
                 "restore-dns",
-                "restore-vpn-settings",
                 "restore-mdmservice",
                 "clear-journal",
                 "restart-ensure",
             ),
             steps.events,
         )
-        assertEquals(listOf(false, true), steps.vpnRestoreKeep)
         assertEquals(
-            listOf(PREVIOUS_STATE.privateDns, STATE.privateDns),
+            listOf(PREVIOUS_STATE.state.privateDns, STATE.privateDns),
             steps.restoredDns,
         )
         assertEquals(
-            listOf(PREVIOUS_STATE.vpn, STATE.vpn),
-            steps.restoredVpn,
-        )
-        assertEquals(
-            listOf(PREVIOUS_STATE.vpn, STATE.vpn),
+            listOf(PREVIOUS_STATE.state.mdmserviceUid, STATE.mdmserviceUid),
             steps.restoredMdmservice,
         )
         assertEquals(listOf(STATE), steps.journalWrites)
@@ -296,8 +228,8 @@ class CompanionSetupFlowTest {
                 "stop-ensure",
                 "check-policy",
                 "read-journal",
+                "check-recovery",
                 "restore-dns",
-                "restore-vpn-settings",
                 "restore-mdmservice",
                 "restart-ensure",
             ),
@@ -305,11 +237,24 @@ class CompanionSetupFlowTest {
         )
         assertFalse("capture" in steps.events)
         assertFalse("write-journal" in steps.events)
-        assertFalse("protect" in steps.events)
         assertFalse("offline-dns" in steps.events)
-        assertEquals(listOf(false), steps.vpnRestoreKeep)
-        assertEquals(listOf(PREVIOUS_STATE.vpn), steps.restoredVpn)
         assertTrue(steps.journalWrites.isEmpty())
+        assertEquals(PREVIOUS_STATE, steps.journal)
+    }
+
+    @Test
+    fun aRecoverySafetyConflictKeepsTheJournalAndSkipsRecoveryWrites() {
+        val steps = FakeSteps(initialJournal = PREVIOUS_STATE).apply {
+            recoverySafetyFailure = RpcException(ErrorCode.UNAVAILABLE, "VPN protection was changed")
+        }
+
+        val result = CompanionSetupFlow(steps).run()
+
+        assertEquals(ErrorCode.UNAVAILABLE, result.failures.single().error.code)
+        assertEquals(
+            listOf("stop-ensure", "check-policy", "read-journal", "check-recovery", "restart-ensure"),
+            steps.events,
+        )
         assertEquals(PREVIOUS_STATE, steps.journal)
     }
 
@@ -331,8 +276,8 @@ class CompanionSetupFlowTest {
                 "stop-ensure",
                 "check-policy",
                 "read-journal",
+                "check-recovery",
                 "restore-dns",
-                "restore-vpn-settings",
                 "restore-mdmservice",
                 "clear-journal",
                 "restart-ensure",
@@ -341,14 +286,13 @@ class CompanionSetupFlowTest {
         )
         assertFalse("capture" in steps.events)
         assertFalse("write-journal" in steps.events)
-        assertFalse("protect" in steps.events)
         assertFalse("offline-dns" in steps.events)
         assertTrue(steps.journalWrites.isEmpty())
         assertEquals(PREVIOUS_STATE, steps.journal)
     }
 
     @Test
-    fun aJournalWriteFailureStopsBeforeAnyProtectionOrDnsWrite() {
+    fun aJournalWriteFailureStopsBeforeTheDnsWrite() {
         val steps = FakeSteps().apply {
             writeJournalFailure = RpcException(ErrorCode.INTERNAL, "journal write failed")
         }
@@ -368,10 +312,8 @@ class CompanionSetupFlowTest {
             ),
             steps.events,
         )
-        assertFalse("protect" in steps.events)
         assertFalse("offline-dns" in steps.events)
         assertFalse("kill-mdmservice" in steps.events)
-        assertFalse("restore-vpn-settings" in steps.events)
         assertFalse("clear-journal" in steps.events)
         assertTrue(steps.journal == null)
     }
@@ -387,7 +329,6 @@ class CompanionSetupFlowTest {
         val failure = result.failures.single().error
         assertEquals("clear the setup journal: journal clear failed", failure.message)
         assertTrue("restore-dns" in steps.events)
-        assertTrue("restore-vpn-settings" in steps.events)
         assertTrue("restore-mdmservice" in steps.events)
         assertTrue(
             steps.events.indexOf("clear-journal") < steps.events.indexOf("restart-ensure"),
@@ -408,8 +349,8 @@ class CompanionSetupFlowTest {
         assertTrue(report.succeeded)
 
         report.record(
-            "apply the pre-install VPN protection",
-            RpcException(ErrorCode.PERMISSION_DENIED, "the app op was denied"),
+            "write the setup journal",
+            RpcException(ErrorCode.PERMISSION_DENIED, "the settings write was denied"),
         )
         report.record("verify the self row", IllegalStateException("cursor is closed"))
 
@@ -418,7 +359,7 @@ class CompanionSetupFlowTest {
         assertEquals(2, failures.size)
         assertEquals(ErrorCode.PERMISSION_DENIED, failures[0].error.code)
         assertEquals(
-            "apply the pre-install VPN protection: the app op was denied",
+            "write the setup journal: the settings write was denied",
             failures[0].error.message,
         )
         assertEquals(ErrorCode.INTERNAL, failures[1].error.code)
@@ -451,25 +392,21 @@ class CompanionSetupFlowTest {
     private class FakeSteps(
         initialInstalled: Boolean = false,
         private val recordedPolicy: Boolean = true,
-        initialJournal: CompanionSetupState? = null,
+        initialJournal: CompanionSetupJournal? = null,
     ) : CompanionSetupSteps {
         val events = mutableListOf<String>()
-        val vpnRestoreKeep = mutableListOf<Boolean>()
         val restoredDns = mutableListOf<PrivateDnsState>()
-        val restoredVpn = mutableListOf<VpnSetupState>()
-        val restoredMdmservice = mutableListOf<VpnSetupState>()
+        val restoredMdmservice = mutableListOf<Int?>()
         val journalWrites = mutableListOf<CompanionSetupState>()
-        var journal: CompanionSetupState? = initialJournal
+        var journal: CompanionSetupJournal? = initialJournal
         private var installed = initialInstalled
+        var recoverySafetyFailure: Exception? = null
         var captureFailure: Exception? = null
-        var protectFailure: Exception? = null
         var rowFailure: Exception? = null
         var installFailure: Exception? = null
         var postInstallEnsureFailure: Exception? = null
-        var postInstallVpnVerified: Boolean = true
         var verifyRowFailure: Exception? = null
         var restoreDnsFailure: Exception? = null
-        var restoreVpnFailure: Exception? = null
         var restoreMdmserviceFailure: Exception? = null
         var restartEnsureFailure: Exception? = null
         var writeJournalFailure: Exception? = null
@@ -484,9 +421,14 @@ class CompanionSetupFlowTest {
             return recordedPolicy
         }
 
-        override fun readPreviousJournal(): CompanionSetupState? {
+        override fun readPreviousJournal(): CompanionSetupJournal? {
             events += "read-journal"
             return journal
+        }
+
+        override fun checkRecoverySafety(journal: CompanionSetupJournal) {
+            events += "check-recovery"
+            recoverySafetyFailure?.let { throw it }
         }
 
         override fun clearJournal() {
@@ -499,7 +441,7 @@ class CompanionSetupFlowTest {
             events += "write-journal"
             writeJournalFailure?.let { throw it }
             check(journal == null) { "a surviving setup journal was overwritten" }
-            journal = state
+            journal = CompanionSetupJournal(state)
             journalWrites += state
         }
 
@@ -507,11 +449,6 @@ class CompanionSetupFlowTest {
             events += "capture"
             captureFailure?.let { throw it }
             return CompanionSetupFlowTest.STATE
-        }
-
-        override fun protectVpn() {
-            events += "protect"
-            protectFailure?.let { throw it }
         }
 
         override fun forceOfflineDns() {
@@ -543,10 +480,9 @@ class CompanionSetupFlowTest {
             installed = true
         }
 
-        override fun applyPostInstallEnsure(): Boolean {
+        override fun applyPostInstallEnsure() {
             events += "post-install-ensure"
             postInstallEnsureFailure?.let { throw it }
-            return postInstallVpnVerified
         }
 
         override fun verifySelfRow() {
@@ -560,16 +496,9 @@ class CompanionSetupFlowTest {
             restoreDnsFailure?.let { throw it }
         }
 
-        override fun restoreVpnSettings(state: VpnSetupState, keepVpnProtection: Boolean) {
-            events += "restore-vpn-settings"
-            vpnRestoreKeep += keepVpnProtection
-            restoredVpn += state
-            restoreVpnFailure?.let { throw it }
-        }
-
-        override fun restoreMdmservice(state: VpnSetupState) {
+        override fun restoreMdmservice(uid: Int?) {
             events += "restore-mdmservice"
-            restoredMdmservice += state
+            restoredMdmservice += uid
             restoreMdmserviceFailure?.let { throw it }
         }
 
@@ -582,23 +511,14 @@ class CompanionSetupFlowTest {
     private companion object {
         val STATE = CompanionSetupState(
             privateDns = PrivateDnsState(mode = "hostname", specifier = "dns.example.test"),
-            vpn = VpnSetupState(
-                alwaysOnApp = "com.example.vpn",
-                alwaysOnLockdown = "1",
-                confirmDialogState = 0,
-                mdmserviceUid = 10_050,
-                mdmserviceAppOpMode = 0,
-            ),
+            mdmserviceUid = 10_050,
         )
-        val PREVIOUS_STATE = CompanionSetupState(
-            privateDns = PrivateDnsState(mode = "off", specifier = null),
-            vpn = VpnSetupState(
-                alwaysOnApp = "com.example.previous",
-                alwaysOnLockdown = null,
-                confirmDialogState = 1,
+        val PREVIOUS_STATE = CompanionSetupJournal(
+            state = CompanionSetupState(
+                privateDns = PrivateDnsState(mode = "off", specifier = null),
                 mdmserviceUid = 20_100,
-                mdmserviceAppOpMode = 1,
             ),
+            vpnBeforeSetup = LegacySetupVpn("com.example.previous", lockdown = true),
         )
     }
 }
