@@ -18,9 +18,8 @@ import (
 )
 
 var (
-	kernelMutex sync.Mutex
-	// activeForwardTunFD is the descriptor configured into the companion-tun inbound, or -1.
-	activeForwardTunFD = -1
+	kernelMutex      sync.Mutex
+	activeForwardTun *companionTunListener
 )
 
 func validate(homeDir, profile string) error {
@@ -50,6 +49,10 @@ func start(homeDir, profile, overridesJSON string) error {
 	fd := overrides.tunFD
 	forwardFD := overrides.forwardTunFD
 	activeTun := listener.GetTunConf()
+	activeForwardTunFD := -1
+	if activeForwardTun != nil && activeForwardTun.listening.Load() {
+		activeForwardTunFD = activeForwardTun.fd
+	}
 	// A reload may pass the descriptor that the existing listener already owns.
 	pendingFD := fd >= 0 && (!activeTun.Enable || activeTun.FileDescriptor != fd) && fd != activeForwardTunFD
 	pendingForwardFD := forwardFD > 0 && forwardFD != fd &&
@@ -73,6 +76,9 @@ func start(homeDir, profile, overridesJSON string) error {
 	if fd <= 0 {
 		return errors.New("TUN descriptor must be positive")
 	}
+	if forwardFD == fd {
+		return errors.New("TUN and forward TUN descriptors must differ")
+	}
 	if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err != nil {
 		return fmt.Errorf("check TUN descriptor: %w", err)
 	}
@@ -93,20 +99,35 @@ func start(homeDir, profile, overridesJSON string) error {
 		return err
 	}
 
-	// Mihomo owns both descriptors once ApplyConfig runs; a listener start failure after this
-	// point is reported by mihomo and is not closed by this package.
-	pendingFD = false
-	pendingForwardFD = false
-	activeForwardTunFD = -1
+	var forwardTun *companionTunListener
 	if forwardFD > 0 {
-		activeForwardTunFD = forwardFD
+		inbound := cfg.Listeners[companionTunName]
+		if inbound == nil {
+			constant.SetHomeDir(previousHome)
+			return fmt.Errorf("missing mihomo listener %s", companionTunName)
+		}
+		forwardTun = activeForwardTun.forConfig(inbound, forwardFD)
+		cfg.Listeners[companionTunName] = forwardTun
 	}
+
+	// Mihomo owns the main descriptor once ApplyConfig runs and the forward descriptor
+	// once the companion listener takes it in Listen.
+	pendingFD = false
 	hub.ApplyConfig(cfg)
+	if forwardTun != nil && forwardTun.listenAttempted {
+		pendingForwardFD = false
+	}
 	if !listener.GetTunConf().Enable {
+		err = errors.New("mihomo could not start the TUN listener")
+	} else if forwardTun != nil {
+		err = forwardTun.startError()
+	}
+	if err != nil {
 		shutdown()
 		constant.SetHomeDir(previousHome)
-		return errors.New("mihomo could not start the TUN listener")
+		return err
 	}
+	activeForwardTun = forwardTun
 	return nil
 }
 
@@ -114,7 +135,7 @@ func stop() {
 	kernelMutex.Lock()
 	defer kernelMutex.Unlock()
 
-	if listener.GetTunConf().Enable || activeForwardTunFD > 0 {
+	if listener.GetTunConf().Enable || activeForwardTun != nil {
 		shutdown()
 	}
 }
@@ -127,5 +148,5 @@ func shutdown() {
 	// Cleanup closes the listener but retains LastTunConf, including its old descriptor.
 	listener.ReCreateTun(listenerconfig.Tun{}, tunnel.Tunnel)
 	route.ReCreateServer(&route.Config{})
-	activeForwardTunFD = -1
+	activeForwardTun = nil
 }

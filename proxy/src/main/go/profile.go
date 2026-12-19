@@ -14,8 +14,6 @@ import (
 
 const rewriterProxy = "tekit-rewriter"
 
-const companionTunName = "companion-tun"
-
 type coreOverrides struct {
 	tunFD         int
 	forwardTunFD  int
