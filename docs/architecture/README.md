@@ -52,6 +52,8 @@ flowchart LR
 | Main User 启动器或 Assistant 跳转 Primary dock | 是 | Companion 通过主侧管理检查后，经自己的 Daemon 会话发起固定目标跳转。 |
 | tekit 安装更新、Companion 移除、Managed Profile 删除 | 是 | Daemon 执行产品内的维护操作。 |
 | 首次部署与手动或自动激活 | 无需已在线 | 正式部署先由 Android 托管注册，Bootstrap 接续并启动 Daemon。激活负责启动 Daemon，用回连确认结果。 |
+| 更改自动激活设置 | 是 | Primary 在状态页显示保存值。Daemon 就绪时允许修改，域外设置由 Daemon 写入。保存与域外写入分开完成。 |
+| 读取自动激活设置 | 否 | Companion 读取上次成功写入的域外设置。缺失或无效时禁止自动尝试。跨资料 VPN 配对只传输 VPN 相关信息。 |
 
 <a id="ownership"></a>
 

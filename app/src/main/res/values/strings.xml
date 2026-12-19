@@ -270,8 +270,8 @@
 
     <string name="activation_title">激活</string>
     <string name="activation_auto">自动激活</string>
-    <string name="activation_auto_summary">每次开机或更新后，daemon 未运行时自动激活一次</string>
-    <string name="activation_auto_offline">需要 daemon 连接才能修改</string>
+    <string name="activation_auto_summary">开关显示域内保存值。每次开机或更新后，域外按已同步的设置最多尝试一次。同步失败时两侧可能不一致。</string>
+    <string name="activation_auto_offline">开关显示域内保存值。需要 Daemon 就绪才能修改，域外沿用上次同步的设置。</string>
     <string name="activation_manual">手动激活</string>
     <string name="activation_manual_summary">打开工程模式，在 Adb shell 中粘贴并执行以下命令；打开时会复制该命令</string>
     <string name="activation_command_copied">已复制激活命令，请粘贴到 Adb shell</string>

@@ -19,7 +19,7 @@ flowchart LR
 
 ## 自动与手动入口
 
-自动 Activation 的开关属于 Primary 的产品记录，修改时需要在线的 Daemon。Daemon 将策略镜像到 Main User，Companion 读取镜像。缺失或无法识别的镜像按关闭处理。
+Primary 的状态页显示产品记录中的保存值。Daemon 就绪后才允许修改开关。Companion 使用 Main User 上一次成功同步的值，缺失或无法识别时按关闭处理。若保存后连接中断，或域外写入失败，两侧的值可能不同。状态页上的开关不能用来确认域外已生效。
 
 Companion 在屏幕解锁、Android 已连接无障碍服务且目标标记可用时检查 Daemon。当前目标已有 Daemon、当前开机与软件包周期已尝试或本次开机已受主动停止抑制时，自动路径结束检查。无障碍服务接入、解锁、Daemon 断开和点击 Companion 入口可以触发检查。自动路径只面向标记所指的 Managed Profile。每个开机与软件包周期最多发起一次自动尝试，软件包替换开启新周期。
 
