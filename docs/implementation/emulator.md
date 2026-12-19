@@ -1,0 +1,36 @@
+# Android 模拟器测试
+
+从项目根目录运行 [模拟器运行器](../../tools/emulator/run.js)。需要 Node.js 20 或更新版本、Android SDK 的 Emulator 与 Platform Tools，以及本地配置好的测试 AVD。SDK 路径依次取 `--sdk`、`ANDROID_HOME`、`ANDROID_SDK_ROOT` 和 `local.properties` 的 `sdk.dir`。编译环境见[编译与测试](build.md)。
+
+| AVD | Android 版本 | 验证范围 |
+| --- | --- | --- |
+| `tekit28_test` | Android 9 / API 28，Google APIs `x86_64` | Android 9 平台行为。Google APIs 镜像与纯 AOSP 镜像属于不同的测试环境。 |
+| `tekit36` | API 36 | API 36 平台行为。 |
+
+应用清单测试使用 Android 管道验证 GZIP 上传解码、大小限制和文件描述符生命周期。目录同步测试使用 Android 的 `ContentValues`、`MatrixCursor` 和 Provider 测试替身，覆盖同步计划、应用变更、自身条目、失败重试与游标字段处理。实际 OEM MDM Provider 的调用与权限需要在装有该服务的设备上验证。
+
+## 启动检查
+
+运行器启动一台无窗口的只读实例，关闭快照并使用软件图形渲染。它按分配的模拟器序列号核对 AVD 名称、启动完成标记、API 级别和 Android 系统包可查询性。每次运行结束时只清理本次启动的进程。
+
+```powershell
+node tools/emulator/run.js --avd tekit28_test --smoke
+node tools/emulator/run.js --avd tekit36 --smoke
+```
+
+`tekit28_test` 每次从系统镜像初始化独立的 `userdata`，文件位于 `develop/tmp/emulator-userdata-*`。这可避免复用 AVD 的数据镜像时出现的 ADB 离线问题。需要为完整数据分区留出磁盘空间，并为首次初始化留出启动时间。运行器停掉模拟器后会删除本次的数据目录。
+
+串行启动测试实例。启动超过 `--boot-timeout` 时，运行器返回非零退出码并输出最后一次启动检查和模拟器日志尾部。默认启动期限为 240 秒。若 Windows WHPX 上 ADB 长时间离线，先等运行器退出，再用 `adb devices -l` 核对上一次的序列号是否已经消失。
+
+## 运行设备侧测试
+
+在配置好构建环境后编译 daemon 测试 APK。把 `--avd` 设为需要验证的测试设备。
+
+```powershell
+.\gradlew.bat :daemon:assembleDebugAndroidTest
+node tools/emulator/run.js --avd tekit28_test `
+  --test-apk daemon/build/outputs/apk/androidTest/debug/daemon-debug-androidTest.apk `
+  --runner app.tekit.daemon.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+需要单独安装被测应用时，加上 `--target-apk <file>`。`--test-timeout` 设置 instrumentation 期限，默认为 180 秒。运行器输出 instrumentation 结果，测试运行成功且至少一项通过时返回成功。

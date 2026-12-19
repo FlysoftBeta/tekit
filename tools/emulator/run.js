@@ -1,0 +1,439 @@
+#!/usr/bin/env node
+'use strict';
+
+const { spawn } = require('node:child_process');
+const { randomInt } = require('node:crypto');
+const { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } = require('node:fs');
+const net = require('node:net');
+const path = require('node:path');
+const { performance } = require('node:perf_hooks');
+const { setTimeout: delay } = require('node:timers/promises');
+const { parseArgs } = require('node:util');
+
+const avds = new Map([['tekit28_test', '28'], ['tekit36', '36']]);
+const windows = process.platform === 'win32';
+const loopback = '127.0.0.1';
+const adbTimeout = 10_000;
+const installTimeout = 120_000;
+const cleanupTimeout = 5_000;
+const outputLimit = 8 * 1024 * 1024;
+
+const usage = `Usage:
+  node tools/emulator/run.js --avd <tekit28_test|tekit36> --smoke
+  node tools/emulator/run.js --avd <tekit28_test|tekit36> --test-apk <file> --runner <package/runner> [--target-apk <file>]
+
+Options:
+  --sdk <dir>              Android SDK directory
+  --boot-timeout <seconds>  Emulator startup deadline (default 240)
+  --test-timeout <seconds>  Instrumentation deadline (default 180)`;
+
+function seconds(value, option) {
+    const number = Number(value);
+    if (!/^\d+$/.test(value) || !Number.isSafeInteger(number) || number < 1 || number > 1800) {
+        throw new Error(`--${option} must be an integer from 1 to 1800`);
+    }
+    return number * 1000;
+}
+
+function parseOptions(args) {
+    const { values } = parseArgs({
+        args,
+        options: {
+            help: { type: 'boolean', short: 'h' },
+            avd: { type: 'string' },
+            smoke: { type: 'boolean' },
+            'test-apk': { type: 'string' },
+            'target-apk': { type: 'string' },
+            runner: { type: 'string' },
+            sdk: { type: 'string' },
+            'boot-timeout': { type: 'string', default: '240' },
+            'test-timeout': { type: 'string', default: '180' },
+        },
+    });
+    if (values.help) return { help: true };
+    if (!avds.has(values.avd)) throw new Error('--avd must be tekit28_test or tekit36');
+    for (const option of ['sdk', 'test-apk', 'target-apk', 'runner']) {
+        if (values[option] !== undefined && !values[option].trim()) {
+            throw new Error(`--${option} requires a nonempty value`);
+        }
+    }
+    if (values.smoke) {
+        if (values['test-apk'] || values['target-apk'] || values.runner) {
+            throw new Error('--smoke cannot be combined with APK or runner options');
+        }
+    } else if (!values['test-apk'] || !values.runner) {
+        throw new Error('instrumentation requires --test-apk and --runner');
+    }
+    if (values.runner && !/^[A-Za-z_]\w*(?:\.\w+)*\/\.?[A-Za-z_]\w*(?:\.\w+)*$/.test(values.runner)) {
+        throw new Error('--runner must be an Android package/runner component');
+    }
+
+    return {
+        avd: values.avd,
+        api: avds.get(values.avd),
+        sdk: values.sdk,
+        testApk: values['test-apk'],
+        targetApk: values['target-apk'],
+        runner: values.runner,
+        bootTimeout: seconds(values['boot-timeout'], 'boot-timeout'),
+        testTimeout: seconds(values['test-timeout'], 'test-timeout'),
+    };
+}
+
+// Windows adb can emit CR CR LF when relaying an emulator console reply.
+function adbLines(output) {
+    return output.split(/\r*\n/);
+}
+
+function instrumentationCount(stdout) {
+    const completed = new Set();
+    let testClass;
+    let testName;
+    let finalCode;
+    let summaryCount;
+    for (const line of adbLines(stdout)) {
+        if (line.startsWith('INSTRUMENTATION_FAILED:') ||
+            line.startsWith('INSTRUMENTATION_ABORTED:') ||
+            /^\s*FAILURES!!!\s*$/.test(line) ||
+            /^INSTRUMENTATION_RESULT: (?:shortMsg|longMsg)=/.test(line)) {
+            throw new Error('instrumentation runner reported an error');
+        }
+        const status = /^INSTRUMENTATION_STATUS_CODE: (-?\d+)\s*$/.exec(line);
+        const result = /^INSTRUMENTATION_CODE: (-?\d+)\s*$/.exec(line);
+        const summary = /^(?:INSTRUMENTATION_RESULT: stream=)?\s*OK \((\d+) tests?\)\s*$/.exec(line);
+        if (result) finalCode = Number(result[1]);
+        if (summary) summaryCount = Number(summary[1]);
+        const field = /^INSTRUMENTATION_STATUS: (class|test)=(\S+)\s*$/.exec(line);
+        if (field?.[1] === 'class') testClass = field[2];
+        if (field?.[1] === 'test') testName = field[2];
+        if (status) {
+            const code = Number(status[1]);
+            if (code === 0 && testClass && testName) completed.add(`${testClass}#${testName}`);
+            if (code < 0 && code !== -3 && code !== -4) {
+                throw new Error(`instrumentation reported a failed test (status ${code})`);
+            }
+            testClass = undefined;
+            testName = undefined;
+        }
+    }
+    if (finalCode !== -1 || !(summaryCount > 0) || completed.size === 0) {
+        throw new Error('instrumentation did not finish successfully with at least one passing test');
+    }
+    return completed.size;
+}
+
+function localSdk() {
+    try {
+        const properties = readFileSync(path.join(__dirname, '../../local.properties'), 'utf8');
+        return /^\s*sdk\.dir\s*=\s*(.+)$/m.exec(properties)?.[1].trim()
+            .replace(/\\u([0-9a-fA-F]{4})|\\([\\:= !#])/g, (_, hex, escaped) =>
+                hex ? String.fromCharCode(parseInt(hex, 16)) : escaped);
+    } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        return undefined;
+    }
+}
+
+function requireFile(file) {
+    const resolved = path.resolve(file);
+    if (!statSync(resolved).isFile()) throw new Error(`Expected a file at ${resolved}`);
+    return resolved;
+}
+
+function command(file, args, timeout, signal, env) {
+    const label = [path.basename(file), ...args].join(' ');
+    signal?.throwIfAborted();
+    return new Promise((resolve, reject) => {
+        const child = spawn(file, args, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        let stdout = '';
+        let stderr = '';
+        let settled = false;
+
+        function finish(error, code) {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', abort);
+            child.stdout.destroy();
+            child.stderr.destroy();
+            child.unref();
+            if (error) {
+                reject(new Error(`${label}: ${error.message}\n${(stdout + stderr).slice(-4000)}`.trimEnd()));
+            } else {
+                resolve({ code, stdout, stderr });
+            }
+        }
+
+        function stop(error) {
+            child.kill('SIGKILL');
+            finish(error);
+        }
+
+        function abort() {
+            stop(signal.reason);
+        }
+
+        const timer = setTimeout(() => stop(new Error(`timed out after ${timeout} ms`)), timeout);
+        signal?.addEventListener('abort', abort, { once: true });
+        child.once('error', finish);
+        child.once('close', (code) => finish(null, code));
+        child.stdout.setEncoding('utf8').on('data', (chunk) => {
+            stdout += chunk;
+            if (stdout.length > outputLimit) stop(new Error('stdout limit exceeded'));
+        });
+        child.stderr.setEncoding('utf8').on('data', (chunk) => {
+            stderr += chunk;
+            if (stderr.length > outputLimit) stop(new Error('stderr limit exceeded'));
+        });
+    });
+}
+
+function listen(port, connection) {
+    const server = net.createServer(connection);
+    return new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen({ port, host: loopback, exclusive: true }, () => resolve(server));
+    });
+}
+
+async function reservePorts() {
+    const preferred = randomInt(16);
+    for (let offset = 0; offset < 16; offset += 1) {
+        const port = 5554 + 2 * ((preferred + offset) % 16);
+        let consolePort;
+        try {
+            consolePort = await listen(port, (socket) => socket.destroy());
+            const adbPort = await listen(port + 1, (socket) => socket.destroy());
+            return { port, release: () => { consolePort.close(); adbPort.close(); } };
+        } catch (error) {
+            consolePort?.close();
+            if (error.code !== 'EADDRINUSE' && error.code !== 'EACCES') throw error;
+        }
+    }
+    throw new Error('No free emulator console/ADB port pair');
+}
+
+async function consoleReport(port) {
+    const sockets = new Set();
+    let reported = false;
+    const server = await listen(0, (socket) => {
+        sockets.add(socket);
+        let data = '';
+        socket.setEncoding('utf8');
+        socket.setTimeout(2000, () => socket.destroy());
+        socket.on('error', () => socket.destroy());
+        socket.on('close', () => sockets.delete(socket));
+        socket.on('data', (chunk) => {
+            data += chunk;
+            if (data.length > 16) socket.destroy();
+        });
+        socket.on('end', () => {
+            if (data.trim() === String(port)) reported = true;
+        });
+    });
+    return {
+        port: server.address().port,
+        received: () => reported,
+        close: () => {
+            for (const socket of sockets) socket.destroy();
+            server.close();
+        },
+    };
+}
+
+function launchEmulator(file, args, controller, env) {
+    const child = spawn(file, args, {
+        detached: !windows,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env,
+    });
+    let logs = '';
+    const addLog = (chunk) => { logs = (logs + chunk).slice(-16_000); };
+    child.stdout.setEncoding('utf8').on('data', addLog);
+    child.stderr.setEncoding('utf8').on('data', addLog);
+    child.once('error', (error) => controller.abort(error));
+    child.once('exit', (code, signal) => {
+        controller.abort(new Error(`Emulator exited (${signal ?? code})`));
+    });
+    return { child, logs: () => logs.trim() };
+}
+
+function isRunning(child) {
+    return child.pid && child.exitCode === null && child.signalCode === null;
+}
+
+async function stopEmulator(child) {
+    try {
+        if (!isRunning(child)) return;
+        if (windows) {
+            const taskkill = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
+            const { code, stderr, stdout } = await command(taskkill,
+                ['/PID', String(child.pid), '/T', '/F'], cleanupTimeout);
+            if (code !== 0 && isRunning(child)) {
+                throw new Error(`Emulator PID ${child.pid} cleanup failed: ${stderr || stdout}`);
+            }
+        } else {
+            try {
+                process.kill(-child.pid, 'SIGKILL');
+            } catch (error) {
+                if (error.code !== 'ESRCH') throw error;
+            }
+        }
+        const deadline = performance.now() + cleanupTimeout;
+        while (isRunning(child) && performance.now() < deadline) await delay(100);
+        if (isRunning(child)) throw new Error(`Emulator PID ${child.pid} did not exit`);
+    } finally {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        child.unref();
+    }
+}
+
+async function waitForBoot(adb, report, options, signal) {
+    const deadline = performance.now() + options.bootTimeout;
+    let reason = 'waiting for the emulator console port report';
+    while (performance.now() < deadline) {
+        signal.throwIfAborted();
+        if (report.received()) {
+            const probe = async (args) => {
+                const remaining = Math.ceil(deadline - performance.now());
+                if (remaining < 1) throw new Error('boot deadline reached');
+                const result = await adb(args, Math.min(adbTimeout, remaining));
+                if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
+                return result.stdout.trim();
+            };
+            try {
+                const name = await probe(['emu', 'avd', 'name']);
+                const lines = adbLines(name);
+                if (lines.at(-1) !== 'OK') throw new Error(name || 'AVD console is not ready');
+                if (lines[0] !== options.avd) {
+                    throw new Error(`Expected console for ${options.avd}, received ${lines[0]}`);
+                }
+                const boot = await probe(['shell', 'getprop', 'sys.boot_completed']);
+                if (boot !== '1') throw new Error('Android framework boot is incomplete');
+                const api = await probe(['shell', 'getprop', 'ro.build.version.sdk']);
+                if (api !== options.api) throw new Error(`Expected API ${options.api}, received ${api}`);
+                const platform = await probe(['shell', 'pm', 'path', 'android']);
+                if (!platform.startsWith('package:')) throw new Error('Android package manager is not ready');
+                return;
+            } catch (error) {
+                signal.throwIfAborted();
+                reason = error.message;
+            }
+        }
+        await delay(Math.max(0, Math.min(1000, deadline - performance.now())), undefined, { signal });
+    }
+    throw new Error(`Boot timed out after ${options.bootTimeout / 1000}s (${reason})`);
+}
+
+function emulatorArguments(avd, port, reportPort, userdataImage) {
+    return [
+        '-avd', avd, '-port', String(port), '-report-console', `tcp:${reportPort},max=5`,
+        '-read-only', '-no-snapshot', '-no-window', '-no-audio', '-no-boot-anim', '-gpu', 'software',
+        ...(userdataImage ? ['-data', userdataImage] : []),
+    ];
+}
+
+async function run(options, controller) {
+    const sdk = options.sdk ?? process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT ?? localSdk();
+    if (!sdk) throw new Error('Set --sdk, ANDROID_HOME, ANDROID_SDK_ROOT or local.properties sdk.dir');
+    const exe = windows ? '.exe' : '';
+    const adbFile = requireFile(path.join(sdk, 'platform-tools', `adb${exe}`));
+    const emulatorFile = requireFile(path.join(sdk, 'emulator', `emulator${exe}`));
+    const target = options.targetApk && requireFile(options.targetApk);
+    const testApk = options.testApk && requireFile(options.testApk);
+    const env = { ...process.env, ANDROID_HOME: path.resolve(sdk), ANDROID_SDK_ROOT: path.resolve(sdk) };
+    delete env.ADB_SERVER_SOCKET;
+    delete env.ANDROID_ADB_SERVER_ADDRESS;
+    env.ANDROID_ADB_SERVER_PORT = '5037';
+
+    const reservation = await reservePorts();
+    const serial = `emulator-${reservation.port}`;
+    const adb = (args, timeout = adbTimeout) =>
+        command(adbFile, ['-H', loopback, '-P', '5037', '-s', serial, ...args],
+            timeout, controller.signal, env);
+    let report;
+    let emulator;
+    let userdataDirectory;
+    let error;
+    let outcome;
+    try {
+        const check = await adb(['get-state']);
+        if (check.code === 0 || !/device .*not found/i.test(check.stderr)) {
+            throw new Error(`Cannot reserve ${serial}: ${(check.stderr || check.stdout).trim()}`);
+        }
+        report = await consoleReport(reservation.port);
+        if (options.avd === 'tekit28_test') {
+            const temporary = path.join(__dirname, '../../develop/tmp');
+            mkdirSync(temporary, { recursive: true });
+            userdataDirectory = mkdtempSync(path.join(temporary, 'emulator-userdata-'));
+        }
+        const userdataImage = userdataDirectory && path.join(userdataDirectory, 'userdata-qemu.img');
+        controller.signal.throwIfAborted();
+        reservation.release();
+        emulator = launchEmulator(emulatorFile,
+            emulatorArguments(options.avd, reservation.port, report.port, userdataImage), controller, env);
+        console.log(`Starting ${options.avd} on ${serial}`);
+        await waitForBoot(adb, report, options, controller.signal);
+        if (testApk) {
+            for (const [apk, flags] of [[target, []], [testApk, ['-t']]]) {
+                if (!apk) continue;
+                const result = await adb(['install', '-r', ...flags, apk], installTimeout);
+                if (result.code !== 0 || !/^Success\s*$/m.test(result.stdout)) {
+                    throw new Error(`Install failed for ${apk}\n${result.stdout}${result.stderr}`);
+                }
+            }
+            const result = await adb(['shell', 'am', 'instrument', '-w', '-r', options.runner],
+                options.testTimeout);
+            process.stdout.write(result.stdout);
+            process.stderr.write(result.stderr);
+            if (result.code !== 0) throw new Error(`Instrumentation command exited with ${result.code}`);
+            const count = instrumentationCount(result.stdout);
+            outcome = `Instrumentation passed on ${serial} (${count} passing test(s))`;
+        } else {
+            outcome = `Smoke passed on ${serial} (API ${options.api})`;
+        }
+        controller.signal.throwIfAborted();
+    } catch (failure) {
+        error = failure;
+    } finally {
+        if (!emulator) reservation.release();
+        report?.close();
+        try {
+            if (emulator) await stopEmulator(emulator.child);
+            if (userdataDirectory) {
+                rmSync(userdataDirectory, { recursive: true, force: true, maxRetries: 4 });
+            }
+        } catch (failure) {
+            error = error ? new Error(`${error.message}\n${failure.message}`) : failure;
+        }
+    }
+    if (error) {
+        const logs = emulator?.logs();
+        throw new Error(logs ? `${error.message}\nEmulator output:\n${logs}` : error.message);
+    }
+    console.log(outcome);
+}
+
+async function main() {
+    const controller = new AbortController();
+    const interrupt = () => controller.abort(new Error('Interrupted'));
+    process.on('SIGINT', interrupt);
+    process.on('SIGTERM', interrupt);
+    try {
+        const options = parseOptions(process.argv.slice(2));
+        if (options.help) console.log(usage);
+        else await run(options, controller);
+    } catch (error) {
+        process.exitCode = 1;
+        console.error(`emulator: ${error.message}`);
+    } finally {
+        process.off('SIGINT', interrupt);
+        process.off('SIGTERM', interrupt);
+    }
+}
+
+module.exports = { adbLines, emulatorArguments, instrumentationCount, parseOptions };
+
+if (require.main === module) void main();

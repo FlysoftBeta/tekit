@@ -57,6 +57,8 @@ node tools/release/package.js --skip-build
 
 ## 运行本地测试
 
+需要验证 Android 文件描述符或 OEM 目录字段映射时，按[模拟器测试](emulator.md)编译并运行独立测试 APK。优先在 Android 9 上验证，再用 API 36 复查版本差异。运行器本身的参数、启动隔离和结果判定用 `node --test tools/emulator/run.test.js` 验证。
+
 从项目根目录串行执行 Gradle。Android 模块的 `testDebugUnitTest` 是本地 JVM 单测，设备侧运行需在匹配 ABI 的真机或模拟器验证。Kotlin/JVM 模块用 `test`，OkHttp 多平台模块的 JVM 目标用 `jvmTest`。
 
 ```powershell

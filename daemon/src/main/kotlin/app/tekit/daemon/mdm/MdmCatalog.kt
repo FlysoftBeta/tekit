@@ -3,7 +3,6 @@ package app.tekit.daemon.mdm
 import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
-import android.content.IContentProvider
 import android.content.Intent
 import android.database.Cursor
 import android.net.Uri
@@ -14,6 +13,13 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.MdmRow
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
+
+internal typealias MdmCatalogCall = (uri: Uri, method: String, args: ProviderClient.Args) -> Any?
+
+/** Scopes a catalogue operation's calls to one provider handle. */
+internal interface MdmCatalogAccess {
+    fun <T> withProvider(block: (MdmCatalogCall) -> T): T
+}
 
 /**
  * The mdmservice application catalogue (`APP_INFO`), read and written through its
@@ -26,9 +32,16 @@ import app.tekit.protocol.describe
  * display-identity policy lives in [SelfRegistration]; this primitive only performs the provider
  * CRUD calls and the catalogue refresh.
  */
-internal class MdmCatalog(private val providers: ProviderClient) {
+internal class MdmCatalog(private val access: MdmCatalogAccess) {
+    constructor(providers: ProviderClient) : this(object : MdmCatalogAccess {
+        override fun <T> withProvider(block: (MdmCatalogCall) -> T): T =
+            providers.withProvider(AUTHORITY) { provider ->
+                block { uri, method, args -> providers.invoke(provider, uri, method, args) }
+            }
+    })
+
     /** Every row of the catalogue, in the provider's order. */
-    fun queryAll(): List<MdmRow> = providers.withProvider(AUTHORITY) { provider ->
+    fun queryAll(): List<MdmRow> = access.withProvider { provider ->
         query(provider, selection = null, selectionArgs = null).use { rows ->
             buildList {
                 while (rows.moveToNext()) {
@@ -41,7 +54,7 @@ internal class MdmCatalog(private val providers: ProviderClient) {
     /** The first row of [packageName], or null when the catalogue has none. */
     fun queryByPackage(packageName: String): MdmRow? {
         requirePackageName(packageName)
-        return providers.withProvider(AUTHORITY) { provider ->
+        return access.withProvider { provider ->
             query(provider, PACKAGE_SELECTION, arrayOf(packageName)).use { rows ->
                 if (rows.moveToNext()) row(rows) else null
             }
@@ -55,10 +68,9 @@ internal class MdmCatalog(private val providers: ProviderClient) {
      */
     fun upsert(row: MdmRow) {
         requirePackageName(row.packageName)
-        providers.withProvider(AUTHORITY) { provider ->
+        access.withProvider { provider ->
             val values = row.values()
-            val updated = providers.invoke(
-                provider,
+            val updated = provider(
                 URI,
                 "update",
                 ProviderClient.Args(
@@ -68,7 +80,7 @@ internal class MdmCatalog(private val providers: ProviderClient) {
                 ),
             ) as? Int ?: 0
             if (updated == 0) {
-                providers.invoke(provider, URI, "insert", ProviderClient.Args(values = values))
+                provider(URI, "insert", ProviderClient.Args(values = values))
             }
         }
     }
@@ -76,9 +88,8 @@ internal class MdmCatalog(private val providers: ProviderClient) {
     /** Deletes every row of [packageName]; returns how many rows matched. */
     fun delete(packageName: String): Int {
         requirePackageName(packageName)
-        return providers.withProvider(AUTHORITY) { provider ->
-            providers.invoke(
-                provider,
+        return access.withProvider { provider ->
+            provider(
                 URI,
                 "delete",
                 ProviderClient.Args(
@@ -113,12 +124,11 @@ internal class MdmCatalog(private val providers: ProviderClient) {
     }
 
     private fun query(
-        provider: IContentProvider,
+        provider: MdmCatalogCall,
         selection: String?,
         selectionArgs: Array<String>?,
     ): Cursor {
-        val cursor = providers.invoke(
-            provider,
+        val cursor = provider(
             URI,
             "query",
             ProviderClient.Args(selection = selection, selectionArgs = selectionArgs),

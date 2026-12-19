@@ -12,6 +12,7 @@ android {
 
     defaultConfig {
         minSdk = 28
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // The daemon runs from its own APK and reports this compiled identity, never the attached
         // App's version. A release must bump both fields together with the App's versionCode and
         // versionName in app/build.gradle.kts.
@@ -37,4 +38,6 @@ dependencies {
     compileOnly(project(":hidden-api"))
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("junit:junit:4.13.2")
 }

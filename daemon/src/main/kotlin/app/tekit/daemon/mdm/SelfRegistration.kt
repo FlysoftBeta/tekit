@@ -48,9 +48,6 @@ internal object SelfRegistration {
         rating = SELF_RATING,
     )
 
-    /** The row of the attached App; the plan paths use it without writing anything. */
-    fun row(session: AppSession, borrowed: Pair<String, Int>?): MdmRow = row(metadata(session), borrowed)
-
     /**
      * The display identity (`NAME` and `TYPE`) the self row borrows from another named catalogue
      * row, so the catalogue lists tekit under another app's name. Blank package names, tekit's own
@@ -98,7 +95,7 @@ internal object SelfRegistration {
     fun assert(session: AppSession, catalog: MdmCatalog): MdmRow =
         assert(metadata(session), catalog)
 
-    private fun metadata(session: AppSession): SelfMetadata = SelfMetadata(
+    fun metadata(session: AppSession): SelfMetadata = SelfMetadata(
         versionCode = session.versionCode,
         versionName = session.versionName,
         signature = session.signature,

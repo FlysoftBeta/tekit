@@ -1,68 +1,88 @@
 package app.tekit.daemon.mdm
 
-import android.content.Context
 import android.os.ParcelFileDescriptor
-import app.tekit.daemon.AppSession
 import app.tekit.daemon.DaemonRuntime
 import app.tekit.daemon.DaemonServer
 import app.tekit.protocol.AppListApply
 import app.tekit.protocol.AppListChange
 import app.tekit.protocol.AppListChangeKey
+import app.tekit.protocol.AppListPayload
 import app.tekit.protocol.AppListPlan
 import app.tekit.protocol.AppListSyncResult
 import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.MdmRow
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/**
- * `mdm.appListPlan` and `mdm.appListApply`: commit the OEM application list to the catalogue.
- *
- * Both methods read the same gzipped upload and compute the plan against the catalogue as it is at
- * call time; the App's earlier plan is never trusted. Plan only reads. Apply writes only the
- * `(package, change)` pairs the App selected, re-asserts tekit's own main-user row from the attached
- * Primary session while the main Companion is installed, refreshes mdmservice and returns the
- * counts. A batch is not a transaction, but every write is per package and an update that matched
- * no row inserts instead, so repeating an apply is idempotent. When the main Companion is not
- * installed there is no self row to assert, so an apply never registers a missing main Companion.
- *
- * [mutex] serialises the read-plan-write sequence of concurrent applies; the catalogue itself has no
- * cross-call lock. Plan is read-only and is not serialised.
- */
-internal class AppListHandlers(private val runtime: DaemonRuntime) {
-    private val mutex = Mutex()
+/** Descriptor entry points for `mdm.appListPlan` and `mdm.appListApply`. */
+internal class AppListHandlers(private val sync: AppListSync) {
+    constructor(runtime: DaemonRuntime) : this(
+        AppListSync(
+            requireAttachedMetadata = {
+                val session = runtime.session
+                    ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
+                SelfRegistration.metadata(session)
+            },
+            queryAll = { runtime.mdmCatalog.queryAll() },
+            upsert = { row -> runtime.mdmCatalog.upsert(row) },
+            delete = { packageName -> runtime.mdmCatalog.delete(packageName) },
+            mainCompanionInstalled = { runtime.mainScope.mainCompanionInstalled },
+            refresh = { runtime.mdmCatalog.sendRefreshBroadcast(runtime.system) },
+        ),
+    )
 
     fun register(server: DaemonServer) {
         server.registerFile(Methods.SystemdAppListPlan) { _, files -> plan(files) }
         server.registerFile(Methods.SystemdAppListApply) { params, files -> apply(params, files) }
     }
 
-    private fun plan(files: List<ParcelFileDescriptor>): AppListPlan {
-        val services = attachedServices()
-        val payload = AppListCodec.decode(singleFile(files))
-        val current = services.catalog.queryAll()
-        // The plan only consumes the self package name; the write path below re-asserts the row
-        // from the attached Primary session while the main Companion is installed.
-        val selfRow = SelfRegistration.row(
-            services.session,
-            SelfRegistration.borrowDisplayIdentity(current),
-        )
-        return AppListPlanner.compute(current, payload, selfRow)
-    }
+    fun plan(files: List<ParcelFileDescriptor>): AppListPlan = sync.plan { decode(files) }
 
-    private suspend fun apply(
+    suspend fun apply(
         params: AppListApply,
         files: List<ParcelFileDescriptor>,
+    ): AppListSyncResult = sync.apply(params) { decode(files) }
+
+    private fun decode(files: List<ParcelFileDescriptor>): AppListPayload {
+        if (files.size != 1) {
+            throw RpcException(
+                ErrorCode.BAD_REQUEST,
+                "the application list takes exactly one file descriptor, got ${files.size}",
+            )
+        }
+        return AppListCodec.decode(files.single())
+    }
+}
+
+/**
+ * Applies the selected `(package, change)` pairs against a fresh catalogue snapshot. Applies use
+ * one mutex across upload, planning, individual row writes, refresh and readback. Plan only reads.
+ */
+internal class AppListSync(
+    private val requireAttachedMetadata: () -> SelfRegistration.SelfMetadata,
+    private val queryAll: () -> List<MdmRow>,
+    private val upsert: (MdmRow) -> Unit,
+    private val delete: (String) -> Int,
+    private val mainCompanionInstalled: () -> Boolean,
+    private val refresh: () -> Unit,
+) {
+    private val mutex = Mutex()
+
+    fun plan(decode: () -> AppListPayload): AppListPlan {
+        val metadata = requireAttachedMetadata()
+        val payload = decode()
+        return computePlan(queryAll(), payload, metadata)
+    }
+
+    suspend fun apply(
+        params: AppListApply,
+        decode: () -> AppListPayload,
     ): AppListSyncResult = mutex.withLock {
-        val services = attachedServices()
-        val payload = AppListCodec.decode(singleFile(files))
-        val current = services.catalog.queryAll()
-        val selfRow = SelfRegistration.row(
-            services.session,
-            SelfRegistration.borrowDisplayIdentity(current),
-        )
-        val plan = AppListPlanner.compute(current, payload, selfRow)
+        val metadata = requireAttachedMetadata()
+        val payload = decode()
+        val plan = computePlan(queryAll(), payload, metadata)
         val selected = params.selected.toHashSet()
         val desired = payload.dataList.associateBy { it.packageName }
         var inserted = 0
@@ -75,67 +95,41 @@ internal class AppListHandlers(private val runtime: DaemonRuntime) {
             when (entry.change) {
                 AppListChange.INSERT -> {
                     val row = desired[entry.packageName] ?: continue
-                    services.catalog.upsert(row.toRow())
+                    upsert(row.toRow())
                     inserted += 1
                 }
                 AppListChange.UPDATE -> {
                     val row = desired[entry.packageName] ?: continue
-                    services.catalog.upsert(row.toRow())
+                    upsert(row.toRow())
                     updated += 1
                 }
-                AppListChange.DELETE -> deleted += services.catalog.delete(entry.packageName)
+                AppListChange.DELETE -> deleted += delete(entry.packageName)
             }
         }
-        AppListSelfRow.assertIfInstalled(runtime.mainScope.mainCompanionInstalled) {
-            SelfRegistration.assert(services.session, services.catalog)
+        if (mainCompanionInstalled()) {
+            SelfRegistration.write(
+                metadata = metadata,
+                borrow = { SelfRegistration.borrowDisplayIdentity(queryAll()) },
+                upsert = upsert,
+            )
         }
-        services.catalog.sendRefreshBroadcast(services.context)
+        refresh()
         AppListSyncResult(
             synced = plan.synced,
             inserted = inserted,
             updated = updated,
             deleted = deleted,
-            rows = services.catalog.queryAll().size,
+            rows = queryAll().size,
         )
     }
 
-    /** Only an attached App has the metadata the self row borrows its identity from. */
-    private fun attachedServices(): Services {
-        val session = runtime.session
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
-        return Services(
-            session = session,
-            catalog = runtime.mdmCatalog,
-            context = runtime.system,
-        )
-    }
-
-    private fun singleFile(files: List<ParcelFileDescriptor>): ParcelFileDescriptor {
-        if (files.size != 1) {
-            throw RpcException(
-                ErrorCode.BAD_REQUEST,
-                "the application list takes exactly one file descriptor, got ${files.size}",
-            )
-        }
-        return files.single()
-    }
-
-    private class Services(
-        val session: AppSession,
-        val catalog: MdmCatalog,
-        val context: Context,
+    private fun computePlan(
+        current: List<MdmRow>,
+        payload: AppListPayload,
+        metadata: SelfRegistration.SelfMetadata,
+    ): AppListPlan = AppListPlanner.compute(
+        current,
+        payload,
+        SelfRegistration.row(metadata, SelfRegistration.borrowDisplayIdentity(current)),
     )
-}
-
-/**
- * tekit's self row describes the main-user `app.tekit` installation. An application-list apply
- * re-asserts it only while that main Companion is installed; when it is absent an apply leaves the
- * catalogue without a self row instead of registering a missing installation.
- */
-internal object AppListSelfRow {
-    fun assertIfInstalled(mainInstalled: Boolean, write: () -> Unit) {
-        if (mainInstalled) {
-            write()
-        }
-    }
 }
