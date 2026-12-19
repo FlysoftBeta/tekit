@@ -3,8 +3,11 @@
 Android 的公开 `PackageInstaller` 接口为 APK 创建安装会话。调用者写入 APK 后通过
 `Session.commit(IntentSender)` 提交，系统异步返回 `EXTRA_STATUS`。提交返回表示系统收到请求。
 `STATUS_PENDING_USER_ACTION` 表示系统要求用户操作，普通安装可使用回执 `Intent.EXTRA_INTENT`
-中的系统界面继续。`STATUS_SUCCESS` 表示安装成功。其他终态结合 `EXTRA_STATUS_MESSAGE` 处理。
+中的系统界面继续。`STATUS_SUCCESS` 表示安装成功。`STATUS_FAILURE_ABORTED` 表示操作中止，
+`STATUS_FAILURE_BLOCKED` 表示安装被系统或策略阻止。失败回执可用 `EXTRA_STATUS_MESSAGE` 取得说明。
 [Android PackageInstaller 状态](https://developer.android.com/reference/android/content/pm/PackageInstaller#STATUS_PENDING_USER_ACTION)
+
+公开安装会话作用于调用者所在的 Android 用户。系统按用户记录软件包的安装状态，并可在设备上的多个用户之间共享同包名应用的代码和版本。用当前用户的 `PackageManager` 读取本用户的安装状态。
 
 Android Enterprise 为具备相应管理身份的安装器提供免交互能力。全托管设备上的 Device Owner 在
 Android 6.0（API 23）起受支持。全托管设备上已关联的次用户或工作资料的 Profile Owner 在 Android 9

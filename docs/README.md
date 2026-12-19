@@ -1,6 +1,6 @@
 # tekit 文档
 
-先查[术语表](glossary.md)，再按问题选择入口。定位一次操作时，分别确认发起者、执行者、目标用户和状态所有者。例如，Primary 发起的应用目录安装请求由 Daemon 执行，目标是 Main User。Primary 自身所在的 Managed Profile 是另一个安装范围。
+先查[术语表](glossary.md)，再按问题选择入口。界面中的域内是 Primary 所在的 Managed Profile，域外是 Main User。域内包操作和两侧 VPN 的本地策略与运行可独立于 Daemon，域外包操作和 OEM 目录通过 Daemon 执行。前提和在线依赖见[是否依赖 Daemon](architecture/README.md#daemon-dependencies)。
 
 ## 四层各回答什么
 
@@ -15,10 +15,10 @@
 
 | 问题 | 构想 | 实现 | 相关 Primitive |
 | --- | --- | --- | --- |
-| 首次安装如何识别目标资料？ | [首次安装](idea/first-install.md) · [资料归属](idea/profile.md) | [设备端部署](implementation/bootstrap-helper.md) | [用户与系统接口](primitives/07-hidden-api.md) |
+| Android 如何托管注册，首次安装如何校验目标资料？ | [首次安装](idea/first-install.md) · [资料归属](idea/profile.md) | [设备端部署](implementation/bootstrap-helper.md) | [用户与系统接口](primitives/07-hidden-api.md) |
 | Primary 和 Companion 分别提供什么？ | [Companion 配置](idea/companion.md) | [App 入口](implementation/app.md) · [UX](implementation/ui.md) | [设备设置](primitives/05-state.md) |
 | 自动激活如何读取设置？ | [激活](idea/activation.md) | [状态](implementation/state.md) · [进程连接](implementation/bridge.md) | [Binder](primitives/10-bridge.md) |
-| 安装应用后如何核对目录？ | [应用管理](idea/mdm.md) | [安装](implementation/installation.md) · [目录](implementation/mdm.md) | [安装接口](primitives/03-install.md) · [数据提供方](primitives/01-provider.md) |
+| 域内与域外如何分别安装、卸载和核对状态？ | [应用管理](idea/mdm.md) | [安装](implementation/installation.md) · [目录](implementation/mdm.md) | [安装接口](primitives/03-install.md) · [数据提供方](primitives/01-provider.md) |
 | 两个用户如何共用一个 VPN 核心？ | [VPN](idea/vpn.md) | [VPN 运行时](implementation/vpn-runtime.md) · [Rewriter](implementation/rewriter-runtime.md) | [响应资产](primitives/08-rules.md) · [传输](primitives/11-rewriter.md) |
 | 更新如何影响运行中的进程？ | [更新](idea/update.md) | [安装与更新](implementation/installation.md) · [通信协议](implementation/protocol.md) | [服务连接](primitives/10-bridge.md) |
 | 移除操作会影响哪些数据？ | [移除](idea/removal.md) | [删除范围与结果](implementation/removal.md) | [用户接口](primitives/07-hidden-api.md) |

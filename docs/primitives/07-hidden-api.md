@@ -220,3 +220,9 @@ val removed = remove.invoke(manager, userId) as Boolean
   本地 DPM 查询不能依赖这条授权；AOSP 把 `device_policy_service` 归入 `app_api_service`，
   `untrusted_app_all` 有 `app_api_service` 的 find，App 侧查询仍依赖其隐藏 API 反射可用。任一层失败
   都得到 owner 未知，不能当成无 owner。
+
+## 7.8 DPC 工作资料注册
+
+- `PackageManager.hasSystemFeature(FEATURE_MANAGED_USERS)` 查询设备是否支持托管用户。`DevicePolicyManager.isProvisioningAllowed(ACTION_PROVISION_MANAGED_PROFILE)` 查询当前调用方能否按系统政策发起工作资料注册。实际注册由系统 Activity 与用户确认流程执行。[Android DevicePolicyManager](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#ACTION_PROVISION_MANAGED_PROFILE)
+- `Intent(DevicePolicyManager.ACTION_PROVISION_MANAGED_PROFILE)` 可通过 `EXTRA_PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME` 指定调用方同包的 `DeviceAdminReceiver` 组件，值为 `ComponentName`。注册 Activity 返回 `RESULT_OK` 表示同步部分成功，完整注册结果由系统回调确认。[Android 工作资料注册](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#ACTION_PROVISION_MANAGED_PROFILE)
+- 系统在工作资料中向 DPC 发送 `ACTION_PROFILE_PROVISIONING_COMPLETE`，由 `DeviceAdminReceiver.onProfileProvisioningComplete(Context, Intent)` 接收。DPC 完成初始化后，用 `DevicePolicyManager.setProfileEnabled(admin)` 启用当前工作资料。[Android Enterprise DPC 指南](https://developer.android.com/work/dpc/build-dpc#finish-enabling-the-work-profile)

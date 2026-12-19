@@ -121,3 +121,9 @@ fun setSettingVerified(global: (String) -> String?, putGlobal: (String, String) 
 ```
 
 等待只涉及设置键，helper 策略行有独立的生命周期。
+
+## 5.7 DevicePolicyManager VPN 策略
+
+`setAlwaysOnVpnPackage(admin, vpnPackage, lockdownEnabled)` 自 API 24 起可由当前用户的 Device Owner 或 Profile Owner 调用。非空包名须对应已安装、目标 API 至少为 24、声明了受 `BIND_VPN_SERVICE` 保护的 `VpnService` 且支持 Always-on 的应用。成功配置后 Android 自动授予该 VPN 授权，并在重启后保留常驻设置。`lockdownEnabled=true` 时，VPN 未连通期间 Android 限制网络。传入 `null` 清除常驻策略。自 API 31 起，只能以 `null` 清理由该管理员配置的策略。[Android API 文档](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#setAlwaysOnVpnPackage(android.content.ComponentName,%20java.lang.String,%20boolean))
+
+`getAlwaysOnVpnPackage(admin)` 自 API 24 起返回包名，`isAlwaysOnVpnLockdownEnabled(admin)` 自 API 29 起查询 Lockdown。OEM 和 Android 版本可能限制 Secure 状态键的可读性。应用授权就绪状态由 `VpnService.prepare` 的返回值表示。[Android API 文档](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#isAlwaysOnVpnLockdownEnabled(android.content.ComponentName))

@@ -1,42 +1,51 @@
 # 安装、卸载与更新
 
-Primary (Managed Profile) 管理安装请求、目录归属和恢复状态。Daemon 的 `mdm.install` 与 `mdm.uninstall` 操作 Main User 的应用，涵盖从文件导入和从系统应用目录下载的包。Primary 与 Companion (Main User) 共用 `app.tekit` 的包身份，安装位置分别读取。PackageManager 在各用户范围中的查询结果用于确认位置与观测版本，目录版本和请求版本各有独立语义。
+Primary (Managed Profile) 提供域内安装，并管理域外目录和安装请求。域内流程由 Android 的公开 `PackageInstaller` 处理。域外流程由 Daemon 操作 Main User 的目录和软件包。各用户的包查询提供对应用户的安装事实，Android 可在用户之间共享同包名应用的版本。请求版本、目录版本和观测版本各有独立语义。
 
 首次部署见 [bootstrap-helper.md](bootstrap-helper.md)，目录字段和刷新见 [mdm.md](mdm.md)，RPC 数据形状见 [protocol.md](protocol.md)，Companion 和资料的移除见 [removal.md](removal.md)。
 
 ## 导入软件包
 
-`InstallPackages.prepare` 读取 APK、APKS、APKM 或 XAPK。普通文件按路径读取，内容 URI 通过可定位的描述符读取。描述符须支持定位。普通 APK 的根目录包含 `AndroidManifest.xml`，归档按 APK、OBB 和图标条目解析，bundletool 的 `splits/` 和 `asset-slices/` 取首个变体。基准 APK 的清单没有 `split` 字段。默认拆分选择取决于 ABI、密度和已安装拆分。`PreparedInstall` 保存读取器、大小、MD5 和拆分映射，由调用方关闭。
+`InstallPackages.prepare` 读取 APK、APKS、APKM 或 XAPK。普通文件按路径读取，内容 URI 通过可定位的描述符读取。普通 APK 的根目录包含 `AndroidManifest.xml`，归档按 APK、OBB 和图标条目解析，bundletool 的 `splits/` 和 `asset-slices/` 取首个变体。基准 APK 的清单没有 `split` 字段。默认拆分选择考虑设备 ABI 和密度，域内流程也参考当前资料中已安装的拆分。`PreparedInstall` 保存读取器、大小、MD5 和拆分映射，由 `InstallViewModel` 持有并关闭。
 
-`ManagedApps.inspectForInstall` 读取基准 APK 的包名、版本号、版本名、签名证书 MD5、文件 MD5、大小和标签，拒绝 `app.tekit`、非正版本号和无签名 APK。`InstallActivity` 将打开的包交给 `ProductRuntime.installPackage`，结果写入 `lastInstallMessage`。
+读取基准 APK 时提取包名、版本号、版本名、签名证书 MD5、文件 MD5、大小和标签，并拒绝 `app.tekit`、非正版本号和无签名 APK。普通安装入口是 `InstallActivity`，域外应用页打开 `OutsideInstallActivity`。两者要求应用运行于 Primary，由安装页分别展示目录登记与安装结果。
 
-`ManagedApps.install` 与卸载共享 `PackageOperations.withLock`。它使用基准 APK 元数据构造目录行，额外设 `appId=0`、`iconUrl=null`、`downloadUrl=""`、`type=0`、`rating=0`，名称采用 APK 标签。在写目录前，持久化 `mdmScope` 和 `InstallClaim(packageName, versionCode, now)`，将包加入进程内 `PendingInstalls` 并刷新 VPN 配置快照。
+## 域内安装与卸载
 
-`installCatalogueRow` 写入目录行，按基准 APK、选定拆分的顺序传送文件，再按 `MdmInstalled` 回读结果修正目录版本号和版本名。请求文件与 `files` 清单按同一顺序排列。RPC 截止时间为安装超时加 30 秒。成功后将包移入 `managedApps`，清除待处理标记与申请并更新 VPN 配置，随后写 OBB。OBB 失败返回 `InstallPackageException`，已完成的包安装保留。
+`ProfileApps.install` 在当前 Managed Profile 使用 `PackageInstaller.MODE_FULL_INSTALL` 会话。写入基准 APK 与用户选定的拆分时校验文件摘要，逐个同步后提交。每次提交使用独立的回执标识，由私有接收器 `InstallStatusReceiver` 分发给对应会话。系统要求用户确认时，安装 Activity 在恢复到前台后打开回执中的确认界面。安装以系统的终态回执结算。
 
-| 失败位置 | `installClaims` |
+| 系统回执 | 安装页结果 |
 | --- | --- |
-| 写目录行失败 | 清除 |
-| 安装 RPC 失败 | 仅当错误为 `mayHaveExecuted` 时保留 |
-| 安装后的目录版本回写失败 | 保留 |
+| `STATUS_PENDING_USER_ACTION` | 打开系统确认界面并继续等待。确认 Intent 缺失或无法打开时报告失败 |
+| `STATUS_SUCCESS` | 安装成功，随后尝试写入所附 OBB |
+| `STATUS_FAILURE_ABORTED` | 安装已取消 |
+| `STATUS_FAILURE_BLOCKED` | 安装被系统阻止。应用缺少安装来源权限时提供系统设置入口 |
+| 其他状态 | 系统安装失败 |
 
-清除申请时同步清除 `PendingInstalls` 并刷新 VPN 配置。失败保留 `mdmScope`。非 RPC 安装失败包装为 `BAD_REQUEST`。VPN 配置读取当前进程的待处理状态，后续应用操作结算持久化的申请。
+系统失败文案可附带回执的 `EXTRA_STATUS_MESSAGE`。安装成功后写入当前资料共享存储的 `Android/obb/<package>`，写入遇到 I/O 或权限错误时，安装页在成功结果中显示 OBB 警告。我的应用通过系统卸载界面提出请求，按 Activity 回执显示完成、取消或失败并重新查询列表。域内的包操作使用当前资料的 Android 权限和包状态。
 
-## 安装 RPC
+## 域外文件登记与安装
+
+域外操作要求 Daemon 可用，含 OBB 的归档在检查阶段被拒绝。目录操作、域外软件包操作和应用清单提交通过 `PackageOperations.withLock` 串行。
+
+- **登记 MDM 目录**由 `ManagedApps.register` 读取 Main User 的包观测结果。已观察到不同版本时拒绝登记，无法观测时要求用户确认。确认后调用 `mdm.rowWrite`，以基准 APK 元数据构造目录行，名称采用 APK 标签，另设 `appId=0`、`iconUrl=null`、`downloadUrl=""`、`type=0`、`rating=0`。先保存 `mdmScope`，RPC 明确未执行时撤销本次新增的范围。登记成功后可返回安装包详情。
+- **安装**由 `ManagedApps.install` 处理，要求包已纳入 `mdmScope`，Daemon 还要求目录中的包名和版本匹配。发送安装请求前保存 `InstallClaim(packageName, versionCode, claimedAt)`，将包加入进程内 `PendingInstalls` 并刷新 VPN 配置。RPC 截止时间为安装超时加 30 秒。成功后检查回执包名，写入 `managedApps`，清除该包的申请及进程内标记并刷新 VPN 配置。明确未执行时恢复请求前的申请与标记，可能已执行时保留待确认记录。
+- **删除目录**调用 `mdm.rowDelete`，成功后清除 `mdmScope`。目录刷新后，OEM 管理服务可能根据目录校验结果移除应用。
+- **卸载**调用 `mdm.uninstall`，接受 `NOT_FOUND`。随后清除 `managedApps`、`installClaims` 与 `PendingInstalls`，并刷新 VPN 配置。目录项由删除目录操作管理。
+
+## 域外安装 RPC
 
 `mdm.install` 要求 Primary 会话已附着，以及 Main User 的安装器与软件包服务可用。校验要求包名非空且不为 `app.tekit`，`versionCode` 和 `timeoutMs` 为正，描述符数为 1 至 64，与 `files` 数量一致，每个大小非负、MD5 为 32 位小写十六进制。目录中必须存在包名和版本号吻合的行。
 
 Daemon 为每批 APK 创建一个 Main User 软件包安装会话，以 `base.apk` 和 `splitN.apk` 写入描述符内容。依据正预期大小检查读入上限与最终长度，同时检查可靠管道的写端错误及文件摘要。写入完成后同步并提交，失败时放弃会话。待用户操作映射为 `PERMISSION_DENIED`，其他提交失败映射为 `INTERNAL`。提交成功后最多 15 秒等待软件包服务报告达到目标的版本。
 
-`FrameworkInstall` 负责安装会话与安装前置状态。目录行由调用方通过独立方法写入。安装会话成功后 `mdm.install` 发起目录刷新，并回读 Main User 的 `MdmInstalled(packageName, versionCode, versionName)`，空白版本名回退到版本号的文本。DaemonServer 持有请求描述符，安装器读取副本。
+`FrameworkInstall` 负责安装会话与安装前置状态，目录写入通过独立的 `mdm.rowWrite` 执行。安装会话成功后 `mdm.install` 发起目录刷新，并回读 Main User 的 `MdmInstalled(packageName, versionCode, versionName)`，空白版本名回退到版本号的文本。DaemonServer 持有请求描述符，安装器读取副本。
 
 ## Main User 卸载和系统应用目录
 
-`mdm.uninstall` 要求 Primary 会话和 Main User 软件包服务，拒绝 `app.tekit`。它清理该包的安装状态，卸载后刷新 MDM，目录行归 `mdm.rowDelete` 管理。缺少已安装包视为成功。软件包删除最多等待 60 秒，要求用户操作映射为 `PERMISSION_DENIED`，内部错误且回读已不存在视为完成，其余失败映射为 `INTERNAL`。
+`mdm.uninstall` 要求 Primary 会话和 Main User 安装器，拒绝 `app.tekit` 以及当前 Main User 的始终开启 VPN 提供者。它清理该包的安装白名单条目，卸载后刷新 MDM，目录行归 `mdm.rowDelete` 管理。缺少已安装包视为成功。软件包删除最多等待 60 秒，要求用户操作映射为 `PERMISSION_DENIED`，内部错误且回读已不存在视为完成，其余失败映射为 `INTERNAL`。
 
-`ManagedApps.uninstall` 调用 `mdm.uninstall`，容许 `NOT_FOUND`，随后调用 `mdm.rowDelete`。目录删除成功后才清除 `managedApps`、`mdmScope`、`installClaims` 和 `PendingInstalls` 并刷新 VPN 配置。目录删除失败保留本地归属供重试。应用目录清理按包进行。
-
-`SystemApps` 的系统应用目录排除 `app.tekit`、`managedApps` 和 `mdmScope` 中的包。状态为 `INSTALLED`、`UPDATE_AVAILABLE`、`NOT_INSTALLED`、`VERSION_AHEAD` 或 `INVALID`。可用目录行要求正版本号、非负大小、32 位小写十六进制的文件及证书 MD5，以及带主机名的 HTTPS URL。安装接受 `NOT_INSTALLED` 和 `UPDATE_AVAILABLE`，边下载边校验包名、版本、证书、摘要和大小，以可靠管道交给安装会话。校验错误作为管道错误终止会话。下载和包操作不登记文件导入的应用归属。卸载仅调用 `mdm.uninstall`，目录记录由目录同步或独立的目录操作处理。
+`SystemApps` 的系统应用目录排除 `app.tekit`、`managedApps`、`mdmScope` 和 `installClaims` 中的包。状态为 `INSTALLED`、`UPDATE_AVAILABLE`、`NOT_INSTALLED`、`VERSION_AHEAD` 或 `INVALID`。可用目录行要求正版本号、非负大小、32 位小写十六进制的文件及证书 MD5，以及带主机名的 HTTPS URL。安装接受 `NOT_INSTALLED` 和 `UPDATE_AVAILABLE`，写入目录后边下载边校验包名、版本、证书、摘要和大小，以可靠管道交给安装会话。校验错误作为管道错误终止会话。回读版本号与目标不同时回写目录版本号和版本名。安装和卸载仅作用于 Main User 的系统应用流程，归属保存在 OEM 目录。卸载调用 `mdm.uninstall` 后保留目录项。
 
 ## tekit 安装更新
 
@@ -63,6 +72,6 @@ Companion 安装失败时，调用开始捕获的 Companion 会话仍有效则�
 
 - 拆分文件的请求描述符、期望大小与摘要必须保持一一对应。目录行、安装请求、已安装观测值分别更新。
 - 更新流只消费一次。已安装 Companion 分支从它的安装源路径更新 Primary，缺位分支直接消费请求流。修改更新阶段需同步 `UpdatePhase`、RPC 结果和 Primary 恢复逻辑。
-- App 导入和目录操作见 [ManagedApps.kt](../../app/src/main/kotlin/app/tekit/ManagedApps.kt)、[InstallPackage.kt](../../app/src/main/kotlin/app/tekit/InstallPackage.kt) 和 [SystemApps.kt](../../app/src/main/kotlin/app/tekit/SystemApps.kt)。
+- App 导入和包操作见 [InstallPackage.kt](../../app/src/main/kotlin/app/tekit/InstallPackage.kt)、[ProfileApps.kt](../../app/src/main/kotlin/app/tekit/ProfileApps.kt)、[ManagedApps.kt](../../app/src/main/kotlin/app/tekit/ManagedApps.kt) 和 [SystemApps.kt](../../app/src/main/kotlin/app/tekit/SystemApps.kt)。
 - Daemon 安装与卸载入口见 [InstallHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/install/InstallHandlers.kt)、[UninstallHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/install/UninstallHandlers.kt) 和 [Installer.kt](../../daemon/src/main/kotlin/app/tekit/daemon/system/Installer.kt)。
 - 自更新见 [SelfUpdate.kt](../../app/src/main/kotlin/app/tekit/SelfUpdate.kt)、[UpdatePackage.kt](../../app/src/main/kotlin/app/tekit/UpdatePackage.kt)、[UpdateHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/update/UpdateHandlers.kt) 和 [UpdateFlow.kt](../../daemon/src/main/kotlin/app/tekit/daemon/update/UpdateFlow.kt)。发布归档及卷命名见 [release.md](release.md)。

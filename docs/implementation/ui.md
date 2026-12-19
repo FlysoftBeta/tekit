@@ -1,27 +1,31 @@
 # UX 实现
 
-Primary (Managed Profile) 提供设置、安装和 Dock 界面。Companion (Main User) 接收主用户 Assistant 请求，经 Daemon 唤起 Primary 的 Dock。产品状态和设备操作由 [App 运行时](app.md) 提供，持久化见 [状态](state.md)。
+Primary 在 Managed Profile 中提供设置、安装和 Dock 界面。应用页中的“域内”指该工作资料，“域外”指 Main User。Companion 接收 Main User 的 Assistant 请求，经 Daemon 唤起 Primary 的 Dock，并提供独立的主用户 VPN 界面。产品状态和设备操作由 [App 运行时](app.md) 提供，持久化见 [状态](state.md)。
 
 ## 界面入口与角色
 
 | 组件 | 入口与角色行为 |
 | --- | --- |
-| [`MainActivity`](../../app/src/main/kotlin/app/tekit/MainActivity.kt) | 无窗口的启动器入口。Primary 打开 `SettingsActivity`。Companion 请求自动激活，再用 `ACTION_ASSIST` 和 `FLAG_ACTIVITY_NEW_TASK` 打开本侧的 `DockActivity`。其余角色结束。 |
-| [`SettingsActivity`](../../app/src/main/kotlin/app/tekit/SettingsActivity.kt) | 导出的 Primary 设置入口。启用 edge-to-edge，读取 `app.tekit.installer.APP_CONFIG` 后调用 `applyInstallerConfig`，再组合 `TekitTheme { TekitApp(runtime) }`。其余角色直接结束。 |
-| [`InstallActivity`](../../app/src/main/kotlin/app/tekit/InstallActivity.kt) | 导出的 APK、APKS、APKM、XAPK 查看和安装入口。Primary 检查选定文件并显示安装确认，其余角色直接结束。 |
-| [`DockActivity`](../../app/src/main/kotlin/app/tekit/DockActivity.kt) | 导出的 `ASSIST` 入口。Primary 在前台应用上方展示 `DockScreen`，Companion 转发 `dock.open` 后结束，其余角色直接结束。 |
+| [`MainActivity`](../../app/src/main/kotlin/app/tekit/MainActivity.kt) | 无窗口的启动器入口。Primary 打开 `SettingsActivity`。Companion 请求自动激活，再用 `ACTION_ASSIST` 和 `FLAG_ACTIVITY_NEW_TASK` 打开本侧的 `DockActivity`。不支持的角色打开重装状态页。 |
+| [`SettingsActivity`](../../app/src/main/kotlin/app/tekit/SettingsActivity.kt) | 导出的 Primary 设置入口。启用 edge-to-edge，读取 `app.tekit.installer.APP_CONFIG` 后调用 `applyInstallerConfig`，再组合 `TekitTheme { TekitApp(runtime) }`。 |
+| [`InstallActivity` 和 `OutsideInstallActivity`](../../app/src/main/kotlin/app/tekit/InstallActivity.kt) | Primary 的安装入口。前者可从外部打开 APK、APKS、APKM、XAPK 并进行域内安装，后者由应用页进入，办理域外目录登记和安装。 |
+| [`DockActivity`](../../app/src/main/kotlin/app/tekit/DockActivity.kt) | 导出的 `ASSIST` 入口。Primary 在前台应用上方展示 `DockScreen`，Companion 转发 `dock.open` 后结束。 |
+| [`MainUserVpnActivity`](../../app/src/main/kotlin/app/tekit/MainUserVpnActivity.kt) | 由 Companion 进程启用的独立启动器入口，显示主用户的 VPN 策略、服务、配对状态和收到的 VPN 意图。 |
+| [`CrossProfileVpnAuthorizationActivity`](../../app/src/main/kotlin/app/tekit/vpn/CrossProfileVpnAuthorizationActivity.kt) | Companion 的跨资料 VPN 确认入口。收到授权 Intent 后检查主用户管理权限和授权数据。用户确认后，在持久化授权前再次检查管理权限。 |
 
 Primary 的 `SettingsActivity` 处理 `density|screenSize|smallestScreenSize|screenLayout|orientation`，软键盘使用 `adjustResize`。入口和导出配置见 [`AndroidManifest.xml`](../../app/src/main/AndroidManifest.xml)。
+
+[`ManagementGatedActivity`](../../app/src/main/kotlin/app/tekit/ManagementGatedActivity.kt) 在创建、进入前台、收到新 Intent、获取焦点及收到 Owner 变化广播时检查入口权限。Primary 的设置、安装和 Dock 使用工作资料管理检查，Companion 的主用户 VPN 页与跨资料 VPN 确认入口使用本侧管理检查。Companion 的 Assistant 跳板可转发至 Primary，由 Primary 的 Dock 检查权限。角色适用但权限缺失，以及角色不受支持时，[重装状态页](../../app/src/main/kotlin/app/tekit/ManagementStatusActivity.kt) 只显示对应的重装提示。失去权限的产品窗口被隐藏并结束，跨资料确认入口同时关闭对话框并取消本次授权操作。管理权限条件见 [App 运行时](app.md#管理组件声明)。
 
 ### Dock 与安装窗口
 
 `DockController` 在 Primary 进程启动时预加载网格、图标和历史。Dock 通过 `DockCache` 缓存图标和缩略图，并按当前任务与历史条目修剪缓存。Dock 恢复前台时刷新数据，已在前台的 `singleTop` 窗口接受新的 `ASSIST` 时保留当前面板，被覆盖或暂停的窗口重新开始打开流程。Companion 等待 Daemon 连接与 Companion 会话通常最多 5 秒，正在 attach 时采用 60 秒上限，每 100 ms 检查，`dock.open` 只对 `UNAVAILABLE`、`DISCONNECTED`、`PERMISSION_DENIED` 在等待窗口内重试。超时或失败时转发窗口结束。修改 Assistant 入口组件时需同步 Daemon 的主用户设置目标 `app.tekit/app.tekit.DockActivity`。代码见 [Dock 目录](../../app/src/main/kotlin/app/tekit/dock) 和 [`DockScreen.kt`](../../app/src/main/kotlin/app/tekit/ui/DockScreen.kt)。
 
-安装窗口使用 `InstallViewModel` 跨 Activity 重建保留准备的文件。`InstallPackages.prepare` 检查源文件，页面按 `Preparing`、`Ready`、`Installing`、`Done`、`Failed` 显示流程。分包选择可以切换和重置，失败后的重试回到确认。安装完成时可打开被安装应用、打开 tekit 或关闭窗口。替换列入 `alwaysRunApps` 的应用时，完成页提示需重启设备以结束持有被替换 APK 的常驻进程。代码见 [`InstallScreen.kt`](../../app/src/main/kotlin/app/tekit/ui/InstallScreen.kt)。
+安装窗口使用 `InstallViewModel` 跨 Activity 重建保留准备的文件。`InstallPackages.prepare` 检查源文件，分包选择可以切换和重置。域内安装在 Android 要求时打开系统确认窗口，完成后可打开已安装应用。域外窗口分别显示登记确认、登记结果和安装结果。登记遇到域外安装版本未知时另行确认，观测到版本冲突时拒绝登记。域外安装替换已知版本且应用列入 `alwaysRunApps` 时，完成页提示重启设备。两侧版本信息分别显示，并提示 Android 可能在用户之间共享同包名应用的版本。代码见 [`InstallScreen.kt`](../../app/src/main/kotlin/app/tekit/ui/InstallScreen.kt)，操作契约见 [安装更新](installation.md)。
 
 ## Compose 导航与操作状态
 
-[`TekitApp`](../../app/src/main/kotlin/app/tekit/ui/TekitApp.kt) 收集 `snapshotFlow`、`VpnController.state` 和 `kernelReload`。它持有 VPN 同意启动器、安装和更新文件选择器、多卷选择器，以及密度试调、应用列表审阅、移除失败的对话框和共用 Snackbar。VPN 同意成功后调用 `startVpn`，页面销毁时触发密度试调取消。
+[`TekitApp`](../../app/src/main/kotlin/app/tekit/ui/TekitApp.kt) 收集 `snapshotFlow`、`VpnController.state` 和 `kernelReload`。它持有安装和更新文件选择器、多卷选择器，以及密度试调、应用列表审阅、移除失败的对话框和共用 Snackbar。网络页直接提交 VPN 意图，页面销毁时触发密度试调取消。
 
 - 一级目的地按 `Overview`、`Apps`、`Network`、`Device`、`Maintenance` 排列。小于 600 dp 时用底部导航，否则用侧边导航。常规页面宽度上限为 720 dp，有副栏的页面从 760 dp 起可双栏，上限为 1200 dp。
 - [`Navigator`](../../app/src/main/kotlin/app/tekit/ui/Navigation.kt) 保存一个目的地和路由栈。`Status`、`LocalPolicy`、`Logs`、`LogSettings` 使用常规页面，`Proxy`、`Config` 全屏并隐藏导航。选择目的地清空栈，返回弹出栈顶或返回 `Overview`。`rememberSaveableStateHolder` 按目的地或路由保存页面状态，移出栈的页面释放自身保存状态。
@@ -35,17 +39,21 @@ Primary 的 `SettingsActivity` 处理 `density|screenSize|smallestScreenSize|scr
 
 [`OverviewScreen`](../../app/src/main/kotlin/app/tekit/ui/OverviewScreen.kt) 按 Daemon 未连接、VPN 意图已开启但服务未启动、权限不完整的顺序显示首个问题。对应的操作可启动 VPN、修复权限或进入状态页。存在 Daemon 或运行时错误时显示错误信息。
 
-[`StatusScreen`](../../app/src/main/kotlin/app/tekit/ui/StatusScreen.kt) 显示 Daemon 会话、VPN 入口及权限状态。自动激活开关 `activation_auto` 读取 `snapshot.state.config.autoActivation`，仅在 Daemon 已连接且页面空闲时可用，通过 `updateConfig` 保存，由 Daemon 将派生配置投递至主用户镜像。状态页提供手动激活入口，停止 Daemon 则经单独确认后调用 `system.stop`。
+[`StatusScreen`](../../app/src/main/kotlin/app/tekit/ui/StatusScreen.kt) 显示 Daemon 会话、无障碍权限和工作资料的 VPN 状态。Android VPN 策略从当前资料读取，服务状态从 `VpnController` 读取，Daemon 离线时仍可查看并进入网络页。自动激活开关 `activation_auto` 读取 `snapshot.state.config.autoActivation`，仅在 Daemon 已连接且页面空闲时可用，通过 `updateConfig` 保存，由 Daemon 将派生配置投递至主用户镜像。状态页提供手动激活入口，停止 Daemon 则经单独确认后调用 `system.stop`。
 
-### 我的应用与系统应用
+### 应用页
 
-[`AppsScreen`](../../app/src/main/kotlin/app/tekit/ui/AppsScreen.kt) 的“我的应用”页显示 `managedApps`、安装结果与 `alwaysRunApps` 标记，安装入口需要 Daemon，单包卸载还要求空闲并确认。
+[`AppsScreen`](../../app/src/main/kotlin/app/tekit/ui/AppsScreen.kt) 提供三个标签，并按当前标签显示工具栏操作。
 
-“系统应用”页使用 `mdm.apps` 目录，排除 `app.tekit`、受管应用和已纳入管理范围的包。每行按版本和状态提供安装、更新或确认卸载。无效行和本地版本较新的行不可操作。Daemon 已连接、没有进行中的行操作或审阅时可请求应用列表更新。审阅仅应用用户选中的 `(package, change)`，排除清单中的包默认不选且置后，清单可直接编辑保存。Daemon attach、安装、卸载和应用目录变更后刷新，代次号丢弃过期回复。代码见 [`SystemAppsScreen.kt`](../../app/src/main/kotlin/app/tekit/ui/SystemAppsScreen.kt) 和 [`AppListReviewDialog.kt`](../../app/src/main/kotlin/app/tekit/ui/AppListReviewDialog.kt)。
+- “我的应用”列出当前工作资料中 `app.tekit` 以外的非系统应用。选择安装包、打开具有启动入口的应用、请求系统卸载均可在 Daemon 离线时操作。
+- “域外应用”结合产品记录和域外目录回读，分别显示包安装、目录登记和安装结果待确认的状态。文件入口分别提供目录登记与安装。列表分别提供域外卸载和删除目录，两个动作各自确认。删除目录的确认提示目录刷新可能触发 OEM 移除。安装、卸载和目录操作需要 Daemon。常驻标记在此页编辑。
+- “系统应用”使用 `mdm.apps` 目录，排除 `app.tekit` 和 [域外应用范围](mdm.md)。每行按版本和状态提供安装、更新或确认卸载。无效行和本地版本较新的行不可操作。Daemon 已连接、没有进行中的行操作或审阅时可请求应用列表更新。审阅仅应用用户选中的 `(package, change)`，排除清单中的包默认不选且置后，清单可直接编辑保存。Daemon attach、安装、卸载和应用目录变更后刷新，代次号丢弃过期回复。代码见 [`SystemAppsScreen.kt`](../../app/src/main/kotlin/app/tekit/ui/SystemAppsScreen.kt) 和 [`AppListReviewDialog.kt`](../../app/src/main/kotlin/app/tekit/ui/AppListReviewDialog.kt)。
 
 ### 网络、代理面板与配置
 
-[`NetworkScreen`](../../app/src/main/kotlin/app/tekit/ui/NetworkScreen.kt) 的 VPN 总开关需要 Daemon。开启走系统同意流程，关闭先确认。过滤区提供遥测开关和本地策略页，Core 运行时显示控制器地址与密钥。内核区提供代理面板、mihomo 编辑器、进程查找开关和重载。进程查找变更会保存，运行中会请求重载。重载入口在 `Running` 且未重载时可用。
+[`NetworkScreen`](../../app/src/main/kotlin/app/tekit/ui/NetworkScreen.kt) 分别显示工作资料的 Android VPN 策略、持久化总开关和服务状态。Daemon 离线时也能查看状态、开启或重试 VPN，以及发起关闭操作。关闭确认须等待 10 秒倒计时结束，并要求启动网络探测为已连接。有管理权限时，两侧各自在所属用户配置 Always-on VPN 和 Lockdown，由 Android 自动授权。主用户区显示跨资料配对状态并提供配对入口。主用户 VPN 页显示本侧实际状态、收到的开关意图，并在已配对、收到开启意图且条件允许时提供启动重试。总开关由工作资料持有。参见 [VPN 运行时](vpn-runtime.md)。
+
+过滤区提供遥测开关和本地策略页，Core 运行时显示控制器地址与密钥。内核区提供代理面板、mihomo 编辑器、进程查找开关和重载。进程查找变更会保存，运行中会请求重载。重载入口在 `Running` 且未重载时可用。
 
 [`ProxyScreen`](../../app/src/main/kotlin/app/tekit/ui/ProxyScreen.kt) 在内核运行时通过 WebView 打开面板，其余状态显示相应提示，成功重载提示 3 秒后消失。[`ConfigEditorScreen`](../../app/src/main/kotlin/app/tekit/ui/ConfigEditorScreen.kt) 使用 `MihomoConfigStore(ProfileStore.homeDir)`，提供目录树、脏状态、撤销、原子保存、创建、重命名、删除以及 `MihomoCore.validate` 验证。目录隐藏 mihomo 的 `ui/` 和缓存，保存的配置在下次内核重载或服务启动时生效。
 

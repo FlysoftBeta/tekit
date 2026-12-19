@@ -8,14 +8,18 @@
 
 3.0.0 面向全新部署。跨主版本的资料、应用安装位置、设备策略与运行状态不提供自动迁移。配置记录按独立的格式版本校验，详见[状态与配置](docs/implementation/state.md)。[应用更新](docs/idea/update.md)适用于相同部署结构内的包替换。
 
-Host 使用 Node.js 20 或更高版本执行 [Bootstrap](docs/idea/first-install.md)。在项目根目录准备本地配置，将 `apk` 设置为构建出的 APK 路径。已有配置时直接核对其内容。
+获授权的设备管理员先通过 Main User 中的「tekit 管理员部署」进入 Android 的工作资料注册流程。设备和系统策略允许时，由管理员核对并确认 tekit 的管理权限。已有资料或第三方管理策略由设备管理员处理，系统提示移除现有资料时应取消部署。
+
+工作资料注册完成、启用并解锁后，Host 使用 Node.js 20 或更高版本执行 [Bootstrap](docs/idea/first-install.md)。在项目根目录准备本地配置，将 `apk` 设置为用于注册的同一签名 APK 路径。已有配置时直接核对其内容。
 
 ```powershell
 New-Item -ItemType Directory boot/config -Force | Out-Null
 Copy-Item boot/config.example/installer.json boot/config/installer.json -Confirm
 ```
 
-配置完成后运行 `node boot/installer/index.js`。Host 验证 Managed Profile 标记、资料内的应用和 Daemon 进程。[Companion 设置](docs/idea/companion.md)负责 Main User 的安装与配置。参数和排错见 [Host 使用说明](boot/README.md)与[设备端部署](docs/implementation/bootstrap-helper.md)。
+配置完成后运行 `node boot/installer/index.js`。设备端验证资料的 Profile Owner 和就绪状态，Host 检查资料标记、资料内的应用和 Daemon 进程。[Companion 设置](docs/idea/companion.md)负责 Main User 的安装与配置。参数和排错见 [Host 使用说明](boot/README.md)与[设备端部署](docs/implementation/bootstrap-helper.md)。
+
+Primary 操作页面要求工作资料的 Profile Owner 权限。Companion 的 VPN 管理入口要求 Main User 自己的 Device Owner 或 Profile Owner 权限。对应权限校验失败时，受限页面只显示状态与重新安装指引。
 
 ## 开发验证
 

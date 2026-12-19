@@ -128,7 +128,7 @@ App 按 `mayHaveExecuted` 判定能否清理安装 claim。请求可能已执行
 | `system.permissions` | `Unit` | `PermissionSnapshot` | `call` | 用户 0 | 否 | Primary |
 | `system.policy` | `DevicePolicy` | `Unit` | `call` | 用户 0 | 是 | Primary |
 | `system.repair` | `Unit` | `PermissionSnapshot` | `call` | 用户 0 | 是 | Primary |
-| `vpn.restore` | `Unit` | `VpnRestoreResult` | `call` | 用户 0 | 是 | Primary |
+| `vpn.restore` | `Unit` | `VpnRestoreResult` | `call` | 兼容应答 | 是 | Primary |
 | `system.startActivity` | `StartActivityParams` | `Unit` | `call` | 目标 Profile | 是 | Primary |
 | `system.reboot` | `Unit` | `Unit` | `call` | 设备 | 是 | Primary |
 | `system.stop` | `Unit` | `Unit` | `call` | 用户 0 设置和 Daemon | 是 | Primary |
@@ -159,7 +159,7 @@ App 按 `mayHaveExecuted` 判定能否清理安装 claim。请求可能已执行
 
 - `update.install` 总是安装或更新 Primary，并按调用开始时的安装状态决定是否更新 Companion。请求版本至少等于现存位置的已安装版本。Companion 存在时，Daemon 负责安装、self row、目录刷新和 Primary 安装，并从更新后的 Primary APK 安排重启。Companion 缺失时仅更新 Primary、刷新目录和安排重启。成功返回 `UpdateStatus`，其中 `phase = INSTALLED`。见 [installation.md](installation.md)。
 - `companion.setup` 由 Primary 发起并全程持有独占。Daemon 调度整个安装配置过程，返回 `CompanionSetupResult`。空失败列表表示安装和配置已完成。失败时保留已完成的安装和目录更新，恢复逻辑见 [daemon.md](daemon.md)。
-- `companion.setup`、`companion.remove`、`managedProfile.delete`、`vpn.restore` 各自定义结果和失败类型。每个结果包含 `failures`，失败项包含 `error: RpcError`。清理由各操作自行调度，阶段信息通过错误消息报告。见 [daemon.md](daemon.md) 和 [removal.md](removal.md)。
+- `companion.setup`、`companion.remove`、`managedProfile.delete` 各自定义结果和失败类型。每个结果包含 `failures`，失败项包含 `error: RpcError`。清理由各操作自行调度，阶段信息通过错误消息报告。见 [daemon.md](daemon.md) 和 [removal.md](removal.md)。
 - `dock.open` 是 Companion 专属的固定窗口调用。Daemon 在目标 Profile 打开 `app.tekit/app.tekit.DockActivity`。`system.startActivity` 由 Primary 提交组件名并独占执行，作用域同样为目标 Profile。
 
 ### 数据结构
@@ -178,7 +178,7 @@ App 按 `mayHaveExecuted` 判定能否清理安装 claim。请求可能已执行
 | `CompanionSetupFailure` | `error: RpcError` |
 
 
-`DevicePolicy.vpnEnabled` 取自 Primary 持久化的 `vpnWanted`。`DevicePolicy.autoActivation` 由 Ensure 写入用户 0 的 `Settings.Global` 镜像键，值为 `1` 或 `0`，由 Companion 读取。`AppState` 是 Primary 持有的产品记录，RPC 传输的是 `DevicePolicy` 与各操作的 DTO。见 [state.md](state.md)。
+`DevicePolicy.vpnEnabled` 是兼容字段，当前客户端发送 `false`。VPN 意图由 `AppState.vpnWanted` 持久化，经 [跨资料 VPN 会话](bridge.md#跨资料-vpn-会话) 发布。`vpn.restore` 保留兼容响应类型，返回一个 `UNAVAILABLE` 失败项，提示通过 Android 管理 VPN 策略。`DevicePolicy.autoActivation` 由 Ensure 写入用户 0 的 `Settings.Global` 镜像键，值为 `1` 或 `0`，由 Companion 读取。`AppState` 是 Primary 持有的产品记录，RPC 传输的是 `DevicePolicy` 与各操作的 DTO。见 [state.md](state.md)。
 
 `MdmRow` 包含 `appId: Long`、`name`、`iconUrl: String?`、`packageName`、`downloadUrl`、`type: Int`、`size: Long`、`versionCode: Int`、`versionName`、`signature`、`md5` 和 `rating: Float`。安装和目录数据结构见 [mdm.md](mdm.md) 和 [installation.md](installation.md)。
 

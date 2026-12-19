@@ -1,6 +1,6 @@
 # Rewriter 运行时
 
-Primary (Managed Profile) 的 VPN Core 启动一个设备侧 Rewriter，按 OEM API 的 host 和 path 选择本地响应、源站转发或响应改写。TLS 与响应格式的参考材料见 [Rewriter Primitive](../primitives/11-rewriter.md)，VPN 侧入口见 [VPN 运行时](vpn-runtime.md)。
+Primary (Managed Profile) 的 VPN Core 启动一个设备侧 Rewriter，按 OEM API 的 host 和 path 选择本地响应、源站转发或响应改写。TLS 与响应格式的参考材料见 [Rewriter Primitive](../primitives/11-rewriter.md)，VPN 侧入口见 [VPN 运行时](vpn-runtime.md)。Core 为自身 TUN 和跨资料会话挂载的 `companion-tun` 使用同一组 Rewriter 路由。
 
 ## 设备侧监听与路由
 
@@ -68,7 +68,7 @@ CONNECT 使用请求中的 authority 作为目标。Server 还提供 `RewriterMo
 
 ## 升级注意事项
 
-- 已有路由的策略开关按请求生效。新增 host 要随 Core 重新启动生成域名规则。手动重载 profile 和第二路 TUN 变更沿用服务启动时的 `rewriterRules`。
+- 已有路由的策略开关按请求生效。新增 host 要随 Core 重新启动生成域名规则。手动重载 profile 和第二路 TUN 变更沿用服务启动时的 `rewriterRules`。第二路 TUN 变更使用当前已加载的 profile。
 - OEM 接口变化时分别核对设备和主机端规则表。设备的资源名以 `Rules.assetNames` 为准，主机使用自身生成的响应体。
 - 隐藏列表升级须核对 `level` 的数值格式、`appHide` 的合并语义，以及两个 API 风格的新增对象结构。
 - 调整响应改写时须维持压缩体与解压体的上限及超限后的流式响应。新增本地登录入口须让窗口在 OEM Activity 启动时生效，并在最后一次窗口内请求后结束。

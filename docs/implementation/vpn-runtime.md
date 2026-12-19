@@ -1,10 +1,10 @@
 # VPN 运行时
 
-Primary (Managed Profile) 的 VPN 服务运行 mihomo 和 [Rewriter](rewriter-runtime.md)。Companion (Main User) 的 VPN 服务建立 Main User TUN，经 Daemon 提供给 Primary。两种模式共用 `TekitVpnService` 和 `VpnController`。跨用户文件描述符和连接归属的桥接契约见 [Bridge](bridge.md)，设备验证边界见 [架构](../architecture/README.md)。
+Primary (Managed Profile) 的 VPN 服务运行 mihomo 和 [Rewriter](rewriter-runtime.md)。Companion (Main User) 的 VPN 服务建立 Main User TUN，经独立的跨资料会话提供给 Primary。两种模式共用 `TekitVpnService` 和 `VpnController`。跨用户文件描述符和连接归属的桥接契约见 [Bridge](bridge.md)，平台验证边界见下文。
 
 ## 服务入口和状态
 
-`TekitApplication` 在服务启动前写入进程级 `VpnProcessMode.forwarder`。角色 `COMPANION` 对应 forwarder，其他角色使用 core 模式。应用启动条件由 [App](app.md) 的启动协调器决定。
+`TekitApplication` 在服务启动前写入进程级 `VpnProcessMode.forwarder`。角色 `COMPANION` 对应 forwarder，其他角色使用 core 模式。应用入口由 [App](app.md) 的启动协调器管理。
 
 `VpnController` 通过 `VpnService.prepare(context)` 获取授权 Intent，向服务发送 `ACTION_START`、`ACTION_STOP` 和 `ACTION_RELOAD`，并发布 `VpnState`。
 
@@ -23,7 +23,7 @@ Core 启动要求 App 已发布 `VpnConfig`，且 APK 包含 `BuildConfig.DEFAUL
 
 两种模式使用同一个 TUN 构造器。会话名为 `tekit`，MTU 为 9000，地址为 `172.19.0.1/30` 与 `fdfe:dcba:9876::1/126`，路由为 `0.0.0.0/0` 与 `::/0`，DNS 为 `172.19.0.2`。TUN 使用非阻塞模式，Android 10 及以上将其标为非计量。构造器排除 `app.tekit` 的套接字以避免控制器、内核和 Rewriter 流量回流。`establish()` 返回空值时，服务以 VPN 授权已撤销结束本次启动。
 
-Core 首次启动时在 VPN worker 上尝试获取一份 Companion TUN 租约，缺少租约或查询失败时可独立启动。服务通过 `detachFd()` 取出文件描述符，将下列 `CoreOverrides` 交给 `MihomoCore.start`。
+Core 先启动自身 TUN 并报告就绪，随后轮询 Companion 租约。服务通过 `detachFd()` 取出文件描述符，将下列 `CoreOverrides` 交给 `MihomoCore.start`。
 
 | 字段 | 用途 |
 | --- | --- |
@@ -32,26 +32,23 @@ Core 首次启动时在 VPN worker 上尝试获取一份 Companion TUN 租约，
 | `controller`、`secret`、`uiDir` | 控制器地址、控制器密钥和 Dashboard 路径 |
 | `findProcess` | 连接归属查询开关 |
 
-描述符在进入原生启动调用后由原生端负责。原生端关闭配置失败时未被 mihomo 监听器接管的新描述符，既有监听器持有的描述符按监听器生命周期处理。若原生调用尚未执行，Kotlin 服务负责关闭已转出的描述符。原生启动成功后，服务记录 Companion token、发布 `Running` 并启动轮询。
+描述符在进入原生启动调用后由原生端负责。原生端关闭配置失败时未被 mihomo 监听器接管的新描述符，既有监听器持有的描述符按监听器生命周期处理。若原生调用尚未执行，Kotlin 服务负责关闭已转出的描述符。原生启动成功后，服务发布 `Running` 并启动轮询。
 
 ## Companion 转发和第二路入站
 
-Companion 的启动协调器在服务可运行前安装 `ForwarderBackhaulRegistry.backhaul`，用 `DaemonRegistry.isConnected()` 表示回程可用性，涵盖系统启动的 always-on 服务。注册表默认不可用。Forwarder 在创建 TUN 前后均检查回程，回程不可用时以 `Stopped` 结束并释放已创建的 TUN。
+`CrossProfileVpnSession` 在各自进程安装通道。Companion 的回程状态要求会话有效、Primary 的 VPN 意图已确认开启、Core 已就绪且当前未处于重试等待。Forwarder 在建立 TUN 前后检查回程，失去回程时停止并释放接口。初次发布后由 Primary 回报所挂载的 token。连续 10 秒未确认时 Companion 撤回租约、停止服务，并设置 15 秒的回程重试等待。
 
-回程可用时，Companion 持有本地 TUN，为本次接口分配随机 UUID token，发布 `Running`，随后在 `Dispatchers.IO` 上执行 offer。Daemon 保存描述符副本，供 Primary 获取。每次成功后等待 5 秒再次 offer，通道不存在或 offer 失败时从 5 秒起退避，最多 60 秒。每轮和 offer 失败时均检查回程，丢失回程会停止服务。回程恢复后，Companion 的启动协调器按 Main User 的 always-on 选择继续跟随。Daemon 的目标固定为 Managed Profile，因此删除 Managed Profile 后，保留在 Main User 的 Companion 缺少建立转发 TUN 所需的回程。
-
-Primary 运行后每 2 秒检查一次 Companion 通道，通道不可用时退避至最多 60 秒。轮询的 `take()` 在 IO dispatcher 执行，服务在 VPN worker 应用采样结果。取消采样时，服务关闭未交付的副本。
+Primary 运行后每 2 秒检查 Companion 通道。尚未挂载且通道不可用时逐步退避至最多 60 秒。同步的 `take` 在 IO dispatcher 执行，采样等待上限为 2 秒。服务在 VPN worker 应用结果，关闭超时后返回或取消时未交付的副本。
 
 | 通道结果 | 内核当前 token | 处理 |
 | --- | --- | --- |
-| `Unavailable` | 任意 | 保持当前入站 |
-| `Absent` | 无 | 保持当前入站 |
-| `Absent` | 有 | 移除第二路入站 |
+| `Unavailable` 或 `Absent` | 无 | 保持单路入站 |
+| `Unavailable` 或 `Absent` | 有 | 移除第二路入站 |
 | `Offered(token)` | 无 | 挂载第二路入站 |
 | `Offered(token)` | 相同 | 关闭重复副本 |
 | `Offered(token)` | 不同 | 替换第二路入站 |
 
-第二路入站名为 `companion-tun`。挂载、替换和移除时，服务重新读取 profile，以当前覆盖项和目标 `forwardTunFd` 调用 `MihomoCore.start`。调用成功后更新描述符和 token 记录，失败时记录日志。Primary TUN、Rewriter 端口、控制器地址和密钥沿用当前覆盖项。
+第二路入站名为 `companion-tun`。挂载、替换和移除时，服务以正在运行的 Core 保存的 profile 和目标 `forwardTunFd` 调用 `MihomoCore.start`，沿用 Primary TUN、Rewriter 端口和控制器。原生端确认第二路监听器已启动后，服务才报告挂载 token。应用失败进入服务失败与清理流程。
 
 ## 策略、连接归属与重载
 
@@ -59,26 +56,26 @@ Primary 运行后每 2 秒检查一次 Companion 通道，通道不可用时退�
 
 `findProcess` 在启动和手动重载时应用。启用时，`ConnectionOwners` 注册为 `MihomoCore.ownerResolver`。Android 10 起查询 `ConnectivityManager.getConnectionOwnerUid`，较低版本通过 `ProcNetSockets` 查询。查询结果按 app id 映射为包名，多包共享 UID 时使用 `sharedUserId`。包变更广播使映射失效，关闭解析器时注销广播接收器。
 
-`companion-tun` 的连接归属经 App 注册的 `CompanionOwnerBridge` 和 Daemon，由 Companion 的 bridge provider 在 Main User 查询。桥接缺失、会话缺失、拒绝、超时或查询失败时返回未知。其他入站在 Core 所在用户查询。消息、鉴权和超时约定见 [Bridge](bridge.md)。
+`companion-tun` 的连接归属由 Primary 的 `CompanionOwnerBridge` 经跨资料 AIDL 交给 Companion 查询。会话缺失、调用失败或未知归属返回空结果。其他入站在 Core 所在用户查询。消息与鉴权见 [Bridge](bridge.md)。
 
-`VpnController.reload` 受理运行中的 Core，且同一时间只接受一次手动重载。`KernelReloadState` 依次反映 `Idle`、`Running` 和 `Succeeded` 或 `Failed(message)`。服务重读 profile 和 `findProcess`，用当前描述符和其余覆盖项调用 `MihomoCore.start`。profile 编辑在下次重载、第二路 TUN 变更或服务启动时读取。重载错误由 `KernelReloadState` 报告。原生端解析失败时保留既有监听器，配置应用后若主 TUN 未启动，原生端清理内核。
+`VpnController.reload` 受理运行中的 Core，且同一时间只接受一次手动重载。`KernelReloadState` 依次反映 `Idle`、`Running` 和 `Succeeded` 或 `Failed(message)`。服务重读 profile 和 `findProcess`，用当前描述符和其余覆盖项调用 `MihomoCore.start`。profile 编辑在下次手动重载或服务启动时读取。重载错误由 `KernelReloadState` 报告。原生端解析失败时保留既有监听器，配置应用后若主 TUN 未启动，原生端清理内核。
 
-## 关闭开关和结束服务
+## 每用户策略与关闭流程
 
-Primary 持有 VPN 意图 `ProductRuntime.vpnWanted`，其持久化字段为 `AppState.vpnWanted`。关闭开关要求 Daemon 已连接。App 在 VPN policy 锁内先将进程内意图设为 `false`，暂停启动协调器的拉起动作，再调用 `system.policy` 下发 `vpnEnabled = false`，随后调用 `vpn.restore`。恢复结果无失败项且意图持久化成功时，App 才调用 `VpnController.stop`。恢复或持久化失败时，App 将内存意图恢复为启用，并尽力重新下发启用策略。
+Primary 持久化 `AppState.vpnWanted`，在进程内通知启动协调器，并通过跨资料会话向 Main User 发布该意图。两侧在各自 Android 用户内检查 Always-on 选择、Lockdown 和 `VpnService.prepare` 授权。启用需要 tekit 的管理员组件已激活且本包具有该侧的 Profile Owner 或 Device Owner 身份。启动协调器调用 DPM 配置 tekit 为 Always-on VPN 并开启 Lockdown，由 Android 授予 VPN 权限。平台 API 与兼容条件见 [状态 Primitive](../primitives/05-state.md#57-devicepolicymanager-vpn-策略)。
 
-`vpnEnabled` 是 Main User Ensure 的门控值。`vpn.restore` 是 Daemon 面向 Main User 的一次性恢复操作，负责 tekit 的 always-on 选择、相应的 `activate_vpn` AppOp 和 VPN 确认组件，失败项为 `{error: RpcError}`。Daemon 用独占门串行处理该操作与同一范围内的策略更新、Companion 设置和移除、Managed Profile 删除。
+Managed Profile 的 Core 可独立于 Companion 会话运行。Main User 在已认证会话报告开启且本地策略就绪时跟随。已有其他 Always-on 包、管理员权限不足或读回失败时，本地状态反映该条件。仅安装 Companion 和完成跨资料配对均不会赋予 Main User 的管理员身份。系统触发的服务入口也会检查用户解锁，Forwarder 还会检查回程状态。
 
-`companion.setup` 的设置保护窗口有自己的恢复日志 `Settings.Global.tekit_companion_setup_journal`。Daemon 在写入设备设置前记录 Private DNS 和 Main User VPN 保护快照。清理失败保留日志，下一次设置先恢复快照再开启新窗口。具体快照、恢复和清除条件见 [Daemon](daemon.md)，用户侧操作及清理顺序见 [移除](removal.md)。
+关闭时 Primary 先保存关闭意图。两侧在各自用户内尝试撤销 tekit 的 DPM 策略并收尾本地服务。Main User 只对会话确认的关闭意图执行策略撤销，断开或意图未知时仅停止转发。DPM 拒绝或配置仍存在时，策略与运行状态可以不同，Lockdown 也可能继续限制网络。Companion 设置和移除是独立的维护操作，见 [Daemon](daemon.md) 和 [移除](removal.md)。
 
-Android 撤销 VPN 授权或服务销毁时也进入服务清理。Core 关闭本地管理员窗口、取消轮询、清除 token，停止 mihomo、关闭 Rewriter 和归属解析器。Forwarder 先取消并等待 offer 任务，再在通道可用时向 Daemon 撤回描述符，最后释放本地 TUN。撤回失败也会释放本地 TUN。两种模式均发布结束状态并移除前台通知，`onDestroy` 会保留当前的 `Failed` 状态并取消服务的协程作用域。
+Android 撤销 VPN 授权或服务销毁时也进入服务清理。Core 关闭本地管理员窗口、取消轮询、清除 token，停止 mihomo、关闭 Rewriter 和归属解析器。Forwarder 先取消并等待 offer 任务，再从本进程的会话撤回发布的描述符，最后释放本地 TUN。撤回失败也会释放本地 TUN。两种模式均发布结束状态并移除前台通知，`onDestroy` 会保留当前的 `Failed` 状态并取消服务的协程作用域。
 
 ## 升级注意事项
 
 - 新增描述符路径时，须明确 `detachFd()` 前后、原生入口失败及监听器关闭时的所有权。每个新 Companion TUN 使用新 token。token 语义与 [Bridge](bridge.md) 的 offer、take、withdraw 同步。
 - Companion 的回程提供者和进程角色须在服务可运行前就绪，涵盖系统 always-on 入口。
 - Rewriter 所用 PEM 随 APK 编译，打包与设备、主机的证书约定见 [发布](release.md)。运行中重载沿用当前 `CoreOverrides.rewriterRules`，新域名集合在下次 Core 启动时生成。
-- 新增 Main User VPN 持续门控由 Ensure 管理，一次性恢复由 `VpnRestore` 管理。设置保护窗口的日志键、格式和恢复规则需要兼容下一次 `companion.setup` 读取的未清理记录。
+- 目标系统需要验证 DPM 策略配置及撤销、跨资料 URI 授权与撤回、重启和工作资料暂停后的恢复，以及跨资料 TUN 的实际读写、连接归属和 Lockdown 的断线行为。代码中的会话与挂载状态仅表示对应的检查有结果。
 
 ## 代码路径
 
@@ -86,11 +83,11 @@ Android 撤销 VPN 授权或服务销毁时也进入服务清理。Core 关闭�
 | --- | --- |
 | [TekitVpnService.kt](../../vpn/src/main/kotlin/app/tekit/vpn/TekitVpnService.kt)、[VpnController.kt](../../vpn/src/main/kotlin/app/tekit/vpn/VpnController.kt)、[VpnState.kt](../../vpn/src/main/kotlin/app/tekit/vpn/VpnState.kt) | 服务、状态和应用动作 |
 | [TekitApplication.kt](../../app/src/main/kotlin/app/tekit/TekitApplication.kt)、[StartupCoordinator.kt](../../app/src/main/kotlin/app/tekit/StartupCoordinator.kt)、[ForwarderBackhaul.kt](../../vpn/src/main/kotlin/app/tekit/vpn/ForwarderBackhaul.kt) | 角色选择、启动协调和回程 |
-| [CompanionTunChannel.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CompanionTunChannel.kt)、[CompanionTunPolicy.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CompanionTunPolicy.kt)、[CompanionTun.kt](../../daemon/src/main/kotlin/app/tekit/daemon/CompanionTun.kt) | 租约接口、采样决策和 Daemon 描述符持有 |
+| [CompanionTunChannel.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CompanionTunChannel.kt)、[CompanionTunPolicy.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CompanionTunPolicy.kt)、[CrossProfileVpnSession.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CrossProfileVpnSession.kt) | 租约接口、采样决策和跨资料会话 |
 | [ConnectionOwners.kt](../../vpn/src/main/kotlin/app/tekit/vpn/ConnectionOwners.kt)、[ProcNetSockets.kt](../../vpn/src/main/kotlin/app/tekit/vpn/ProcNetSockets.kt)、[CompanionOwnerBridge.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CompanionOwnerBridge.kt) | 连接归属识别 |
 | [VpnConfigMapping.kt](../../app/src/main/kotlin/app/tekit/VpnConfigMapping.kt)、[VpnStateSource.kt](../../vpn/src/main/kotlin/app/tekit/vpn/VpnStateSource.kt)、[LocalAdminController.kt](../../vpn/src/main/kotlin/app/tekit/vpn/LocalAdminController.kt) | 策略快照与窗口 |
 | [ProfileStore.kt](../../vpn/src/main/kotlin/app/tekit/vpn/ProfileStore.kt)、[MihomoConfigStore.kt](../../vpn/src/main/kotlin/app/tekit/vpn/MihomoConfigStore.kt)、[UiAssets.kt](../../vpn/src/main/kotlin/app/tekit/vpn/UiAssets.kt)、[MihomoRules.kt](../../vpn/src/main/kotlin/app/tekit/vpn/MihomoRules.kt) | profile、配置树、静态资源和域名规则 |
 | [MihomoCore.kt](../../proxy/src/main/kotlin/app/tekit/mihomo/MihomoCore.kt)、[kernel.go](../../proxy/src/main/go/kernel.go) | JNI 与原生内核 |
-| [ProductRuntime.kt](../../app/src/main/kotlin/app/tekit/ProductRuntime.kt)、[VpnRestore.kt](../../daemon/src/main/kotlin/app/tekit/daemon/system/VpnRestore.kt)、[CompanionSetupRecovery.kt](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionSetupRecovery.kt) | VPN 意图、Main User 恢复和设置窗口恢复 |
+| [ProductRuntime.kt](../../app/src/main/kotlin/app/tekit/ProductRuntime.kt)、[ProfileVpnPolicy.kt](../../app/src/main/kotlin/app/tekit/ProfileVpnPolicy.kt) | 持久化 VPN 意图与每用户平台策略 |
 
 Android 平台约束见 [状态 Primitive](../primitives/05-state.md)、[桥接 Primitive](../primitives/10-bridge.md) 和 [Rewriter Primitive](../primitives/11-rewriter.md)。

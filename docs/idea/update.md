@@ -1,6 +1,6 @@
 # 安装更新
 
-一次更新用同一个签名 APK 替换设备上已有的安装位置。Primary 发起更新，Daemon 根据实际安装选择路径。更新完成以 Managed Profile 中读到的构建版本为准。
+一次更新用同一个签名 APK 替换设备上已有的安装位置。具备 Android 管理权限的 Primary 发起更新，已接入的 Daemon 根据实际安装选择路径。更新完成以 Managed Profile 中读到的构建版本为准。
 
 ```mermaid
 flowchart LR
@@ -13,7 +13,7 @@ flowchart LR
   managed --> settle["Primary 根据实际版本结算更新记录"]
 ```
 
-> 构想 → Intent：用户选择一个更新包，产品更新已有安装，并以设备实际版本判断完成。
+> 构想 → Intent 用户选择一个更新包，产品更新已有安装，并以设备实际版本判断完成。
 
 ## 更新现有安装
 
@@ -21,7 +21,7 @@ Primary 读取发布归档里的更新 APK，分卷归档按需读取后续分�
 
 Main User 已安装 Companion 时，Daemon 更新其目录记录和软件包，再以主侧实际安装的 APK 更新 Primary。只有 Primary 已安装时，Daemon 用请求提供的 APK 直接更新 Primary。两条路径都在确认 Managed Profile 中的目标构建后，从该位置安排 Daemon 直接替换。
 
-更新以安装事实为准，保留 Primary 的 Companion 设置意图。缺少 Companion 时，需要通过 [Companion 设置](companion.md) 建立主侧安装。
+更新以安装事实为准，保留 Primary 的 Companion 设置意图。Android 托管注册负责资料所有者身份，更新沿用已注册的安装目标。缺少 Companion 时，通过 [Companion 设置](companion.md) 建立主侧安装。
 
 ## 部分成功与结算
 

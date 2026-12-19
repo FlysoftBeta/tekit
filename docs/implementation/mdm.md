@@ -27,8 +27,18 @@ Daemon 通过 OEM provider 读写目录，Primary (Managed Profile) 获取应用
 - `mdm.apps` 折叠同包多行并保留最高 `versionCode`，排除空白包名及 `app.tekit`，最多返回 1024 个包。更多结果通过 `truncated` 标记。每项把目录 `row` 与 Main User 的 `installedVersionCode`、`installedVersionName` 配对。未安装的两项为 null，空白版本名回退到版本号文本。
 - `mdm.rowWrite` 写入目录并刷新。拒绝空白包名、`app.tekit`、非正版本、负大小和非有限评分。
 - `mdm.rowDelete` 按包删除目录行，拒绝 `app.tekit`，删除实际命中时刷新。
-- `mdm.install` 校验目录已有对应包名和版本，再安装到 Main User 并刷新。结果版本来自 Main User 的安装回读，目录更正由调用方发起。
+- `mdm.install` 校验目录已有对应包名和版本，再安装到 Main User 并刷新。结果版本来自 Main User 的安装回读。系统应用安装流程按需要发起目录更正。
 - `mdm.uninstall` 卸载 Main User 的包并刷新，目录行由 `mdm.rowDelete` 清理。两项包操作均拒绝 `app.tekit`，tekit 安装由 `companion.setup` 和 `update.install` 负责，Companion 卸载由 `companion.remove` 负责。
+
+## 应用列表中的数据来源
+
+| 列表 | 数据来源与范围 |
+| --- | --- |
+| 我的应用 | `ProfileApps.list` 查询 Managed Profile，展示 tekit 以外的非系统包。启动和卸载走当前资料的 Android 接口 |
+| 域外应用 | `OutsideApps` 将 `mdmScope`、`managedApps` 和 `installClaims` 的包名与 `mdm.apps` 的回读组合。分别展示目录登记、Main User 安装以及待确认状态 |
+| 系统应用 | `SystemApps` 展示 OEM 目录中排除域外应用范围及 `app.tekit` 后的条目。安装或更新使用目录中的下载信息 |
+
+域外应用在找到目录行时显示已登记，并用该行附带的安装版本判断是否已安装。完整回读中没有对应行时，目录显示未登记，安装状态显示未知。回读缺失或被截断且未找到对应行时，目录状态也显示未知。目录登记与删除、包安装与卸载各自报告结果。
 
 ## tekit 自身目录行
 
@@ -57,7 +67,7 @@ self row 展示字段由 `SelfRegistration` 计算，安装事实、行写入及
 
 计划按包名排序，`synced` 为 `dataList.size`。Plan 只读。Apply 用互斥锁串行执行读取、重新计算和写入，按当前计划匹配 `params.selected` 的 `(packageName, change)`。提交后按 Companion 安装状态维护 self row，随后刷新并返回 `synced, inserted, updated, deleted, rows`。`rows` 源于最后一次 provider 回读。
 
-Primary 登录校验要求非空且非 `"0"` 的 `userId`，并具备学校与班级信息。OEM V7 请求配置由构建提供，签名请求配置缺失时返回 `INTERNAL`，见 [release.md](release.md)。响应解析接受顶层或 `data` 内的 `list`、`dataList`，按机型和授权类型筛选并统计不可用和重复条目。`AppListSync` 在计划和提交之间保留同批条目，保留集合为 `managedApps + mdmScope + installClaims`，提交返回的 `synced` 须匹配该批输入条目数。
+Primary 登录校验要求非空且非 `"0"` 的 `userId`，并具备学校与班级信息。OEM V7 请求配置由构建提供，签名请求配置缺失时返回 `INTERNAL`，见 [release.md](release.md)。响应解析接受顶层或 `data` 内的 `list`、`dataList`，按机型和授权类型筛选并统计不可用和重复条目。`AppListSync` 在计划和提交之间保留同批条目，保留集合为 `managedApps`、`mdmScope` 和 `installClaims` 中的包名。提交时通过 `PackageOperations.withLock` 与域外安装和目录操作串行，使用当前产品记录重建保留集合。提交返回的 `synced` 须匹配该批输入条目数。
 
 App 网络客户端要求 HTTPS 和非环回目标，最多跟随三次 HTTPS 跳转。响应限制为压缩 4 MiB、解压 16 MiB，错误摘要上限为 4 KiB。
 
@@ -68,3 +78,4 @@ App 网络客户端要求 HTTPS 和非环回目标，最多跟随三次 HTTPS �
 - 目录与 RPC 见 [MdmCatalog.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/MdmCatalog.kt)、[MdmAppHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/MdmAppHandlers.kt)、[MdmHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/MdmHandlers.kt) 和 [SelfRegistration.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/SelfRegistration.kt)。
 - 列表同步见 [AppListHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/AppListHandlers.kt)、[AppListCodec.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/AppListCodec.kt)、[AppListValidation.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/AppListValidation.kt)、[AppListPlan.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/AppListPlan.kt) 和 [AppListSync.kt](../../app/src/main/kotlin/app/tekit/AppListSync.kt)。
 - OEM API 与网络请求见 [MdmApi.kt](../../app/src/main/kotlin/app/tekit/MdmApi.kt)、[ApiClient.kt](../../app/src/main/kotlin/app/tekit/ApiClient.kt) 和 [AppListDecoder.kt](../../app/src/main/kotlin/app/tekit/AppListDecoder.kt)。
+- 应用列表数据见 [ProfileApps.kt](../../app/src/main/kotlin/app/tekit/ProfileApps.kt)、[OutsideApps.kt](../../app/src/main/kotlin/app/tekit/OutsideApps.kt) 和 [SystemApps.kt](../../app/src/main/kotlin/app/tekit/SystemApps.kt)。

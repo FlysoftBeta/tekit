@@ -1,6 +1,6 @@
 # tekit 架构
 
-本页按业务维度说明角色、状态所有者、跨用户边界和失败后的状态。产品意图见[构想](../idea/first-install.md)，平台能力见 [Primitive](../primitives/README.md)，接口和代码路径见[实现](../implementation/daemon.md)。术语见[术语表](../glossary.md)。
+本页按业务维度说明角色、状态所有者、跨用户边界和失败后的状态。功能的在线依赖见[是否依赖 Daemon](#daemon-dependencies)。产品意图见[构想](../idea/first-install.md)，平台能力见 [Primitive](../primitives/README.md)，接口和代码路径见[实现](../implementation/README.md)。术语见[术语表](../glossary.md)。
 
 <a id="installation-and-roles"></a>
 
@@ -10,11 +10,11 @@
 
 | Android 用户 | tekit 角色 | 职责 |
 | --- | --- | --- |
-| Managed Profile | Primary（`PRIMARY`） | 提供产品 UX，保存 Product State，运行 VPN 核心，发出设置、更新和移除请求 |
+| Managed Profile | Primary（`PRIMARY`） | 提供产品 UX、域内包操作，保存 Product State，运行 VPN 核心，发出设置、更新和移除请求 |
 | Main User | Companion（`COMPANION`） | 提供 Main User 会话、VPN 转发、自动激活和系统入口 |
-| 仅能看到自身的其他非主用户 | `UNSUPPORTED` | 产品入口停用 |
+| 仅能看到自身的其他非主用户 | `UNSUPPORTED` | 启动器显示只读安装状态 |
 
-Daemon 是由启动入口拉起的 uid 1000 进程，拥有一个 Managed Profile 目标和固定的 Main User 作用域。会话分别向两个 App 进程建立，并按角色授权。Primary 与 Companion 通过 Daemon 中转跨用户请求。目标与作用域由实例和操作决定。Android Profile Owner 属于独立的系统角色，tekit 建立、采用和删除资料的流程均独立于它。
+Daemon 是由启动入口拉起的 UID 1000 进程，拥有一个 Managed Profile 目标和固定的 Main User 作用域。会话分别向两个 App 进程建立，并按角色授权。系统入口跳转经 Daemon 中转，VPN 另有用户授权的跨资料会话。Android 的用户边界称为 Managed Profile 和 Main User。界面里的「域内」指当前 Managed Profile，「域外」指 Main User 的应用与 VPN 操作。
 
 ```mermaid
 flowchart LR
@@ -25,12 +25,31 @@ flowchart LR
     Companion["Companion｜激活、转发、系统入口"]
     Outputs["Main User 设置与系统服务"]
   end
+  Primary <-->|"用户授权的 VPN 会话"| Companion
   Primary ---|"Primary 会话"| Daemon["Daemon｜固定资料目标"]
   Companion ---|"Companion 会话"| Daemon
   Daemon -->|"固定 Main User 作用域"| Outputs
 ```
 
-> **思路** 同一应用在两个 Android 用户中承担不同角色，Daemon 用两个独立会话把 Primary 的意图和 Main User 的行为连接起来。
+> **思路** 两个 Android 用户分别拥有自己的包和 VPN 状态，跨用户设备管理与 VPN 转发使用各自的会话。
+
+<a id="daemon-dependencies"></a>
+
+## 是否依赖 Daemon
+
+| 功能 | 是否依赖 Daemon 在线 | 执行者与前提 |
+| --- | --- | --- |
+| Primary 设置、状态和资料内 dock 入口 | 否 | Primary 通过 Android 管理权限检查。权限缺失时只显示重装指引。 |
+| 域内包列表、启动、安装和卸载 | 否 | Primary 使用当前资料的系统包服务和安装、卸载界面。Android 决定安装来源权限、用户确认和系统结果。 |
+| 域外包状态、安装和卸载 | 是 | Daemon 使用 Main User 的包服务。域外安装要求 OEM 目录有匹配的包名和版本。 |
+| OEM MDM 数据库读取、登记、删除、审核应用和刷新 | 是 | Daemon 在 Main User 调用 OEM Provider 及目录刷新接口。 |
+| 域内 VPN 配置、启停和核心运行 | 否 | Primary 保存开启意图和核心配置，管理本用户 VPN。运行需要已解锁的资料、本侧有效的管理身份、tekit 的 Always-on VPN、Lockdown 与授权。核心可单独运行。 |
+| 域外 VPN 配置、启停、转发和连接归属 | 否 | Main User 需要安装 Companion、本侧有效的管理身份、tekit 的 Always-on VPN、Lockdown 与授权。转发需要用户确认的跨资料会话、已确认的开启意图和就绪的 Primary 核心。 |
+| 打开本地管理员登录窗口 | 是 | 需要 VPN 已运行，打开系统登录界面由 Daemon 执行。 |
+| Companion 安装与设置、主侧设备策略、显示试调 | 是 | Primary 提交意图，Daemon 应用并读回 Main User 设备状态。Companion 的安装配置与 Android 管理身份、VPN 配对各有独立前提。 |
+| Main User 启动器或 Assistant 跳转 Primary dock | 是 | Companion 通过自己的 Daemon 会话发起固定目标跳转。 |
+| tekit 安装更新、Companion 移除、Managed Profile 删除 | 是 | Daemon 执行产品内的维护操作。 |
+| 首次部署与手动或自动激活 | 无需已在线 | 正式部署先由 Android 托管注册，Bootstrap 接续并启动 Daemon。激活负责启动 Daemon，用回连确认结果。 |
 
 <a id="ownership"></a>
 
@@ -40,13 +59,13 @@ flowchart LR
 | --- | --- |
 | Product State | Primary 的持久化记录。包括配置、Companion 设置意图、VPN 意图、托管应用与安装认领、MDM 范围、应用列表屏蔽项、显示试调记录、更新记录和日志过滤。 |
 | Main User 的设备策略输出 | Primary 保存意图并推送策略，由 Daemon 在固定作用域写入系统设置。Companion 读取自动激活镜像、跟随系统 VPN 选择。 |
-| Android 用户与安装状态 | Android 用户服务与包服务给出当前事实。资料辅助程序建立或采用资料并写标记，Daemon 执行资料删除并清理标记。 |
+| Android 用户与安装状态 | Android 托管注册建立资料并赋予 Profile Owner 身份。用户服务与包服务提供当前事实，Bootstrap 校验资料并记录目标，Daemon 执行资料删除并清理标记。 |
 | MDM 目录 | OEM mdmservice Provider 拥有目录行。Primary 决定管理范围和批准的变更，Daemon 执行读写。 |
 | 显示 | Daemon 拥有 Main User 的密度基线、运行中的试调计时和回退。Primary 保存试调记录。 |
-| VPN | Primary 拥有核心和规则配置。Companion 创建 Main User TUN 和令牌，Daemon 保存 TUN 租约并向核心交付副本。 |
+| VPN | Primary 拥有开启意图、核心和规则配置，Android 管理各用户的 VPN 策略与授权。Companion 创建 Main User TUN，跨资料会话管理租约和描述符交付。 |
 | 激活辅助状态 | Companion 在设备保护存储中记录本次开机与当前安装周期的自动尝试。Daemon 显式停止时写入开机抑制，Companion 读取。 |
 | 设置恢复日志 | Daemon 写入 Main User 系统设置，在后续设置请求中恢复设备值。 |
-| Daemon 运行时 | 目标、会话、已接收策略、策略收敛循环、TUN 租约和日志流由 Daemon 持有。进程退出后，连接与策略需要重新建立。 |
+| Daemon 运行时 | 目标、会话、已接收的设备策略、策略收敛循环和日志流由 Daemon 持有。进程退出后，连接与策略需要重新建立。 |
 
 固定 Main User 作用域包含系统设置、包和安装服务、显示、策略收敛循环、OEM 目录、安装白名单以及 helper 策略行。Primary 是产品记录的唯一读写方。系统输出和运行时状态各自由实际所有者提供。[状态实现](../implementation/state.md) · [Daemon](../implementation/daemon.md) · [桥接](../implementation/bridge.md)
 
@@ -56,11 +75,11 @@ flowchart LR
 
 | 产品能力 | 架构组合 | 平台能力 |
 | --- | --- | --- |
-| 应用包安装 | 安装白名单与 PackageInstaller 会话。目录行和刷新由上层组合维护 | [安装](../primitives/03-install.md) |
+| 应用包安装 | 域内使用当前资料的 PackageInstaller，域外由 Daemon 在 Main User 组合目录、安装白名单与 PackageInstaller 会话 | [安装](../primitives/03-install.md) |
 | 应用目录 | OEM Provider 读写与目录刷新。同步仅应用经过审核的选择 | [MDM Provider](../primitives/02-mdmservice.md) · [OEM API](../primitives/04-api-server.md) |
 | 设备策略 | Primary 提交意图，Daemon 按实际 Main User 安装状态收敛 | [系统状态](../primitives/05-state.md) |
 | VPN 重写 | 产品配置由 Primary 发布，核心按请求组织规则与本地策略 | [规则](../primitives/08-rules.md) · [重写](../primitives/11-rewriter.md) |
-| 资料与跨用户会话 | Bootstrap 设置资料，Daemon 建立角色会话并授权操作 | [平台 API](../primitives/07-hidden-api.md) · [跨用户桥接](../primitives/10-bridge.md) · [ACL](../primitives/12-acl.md) |
+| 资料与跨用户会话 | Android 注册 Profile Owner，Bootstrap 校验并记录资料目标，Daemon 建立角色会话。VPN 使用 Android 转交的用户授权建立跨资料会话 | [平台 API](../primitives/07-hidden-api.md) · [跨用户桥接](../primitives/10-bridge.md) · [ACL](../primitives/12-acl.md) |
 
 <a id="business-paths"></a>
 <a id="first-install"></a>
@@ -68,9 +87,9 @@ flowchart LR
 
 ## 首次安装与资料建立
 
-Bootstrap 是宿主侧发起的一次性安装。资料辅助程序负责创建或采用 Managed Profile、保存资料标记并确认资料可用。Bootstrap 在其中安装单个基础 APK，启动 Primary 和固定目标的 Daemon。宿主确认范围是资料、标记、Managed Profile 中的安装以及 Daemon 进程。Primary 仅在新建记录时应用可选的安装器配置。Main User 的 Companion 与设备设置交由后续 Companion 设置完成。
+Android 的工作资料托管注册建立 Managed Profile 并将 tekit 管理员组件注册为该资料的 Profile Owner。Bootstrap 接续已注册资料，验证 Main User 下有唯一的目标工作资料，确认 tekit 为已激活的资料所有者、资料已初始化且运行解锁，保存或核对资料标记。Bootstrap 在该资料中安装单个基础 APK，再启动 Primary 和固定目标的 Daemon。Primary 仅在新建记录时应用可选的安装器配置。Main User 的 Companion 与设备设置交由 Companion 设置完成。
 
-失败后已完成的资料、标记或安装供 Bootstrap 重跑复用，冲突保留现场供诊断。资料建立与采用属于 Bootstrap。Daemon 的另一条框架安装路径支持基础 APK 加 splits。[首次安装构想](../idea/first-install.md) · [Bootstrap 实现](../implementation/bootstrap-helper.md)
+失败后已完成的注册、标记或安装可供 Bootstrap 重跑校验和复用。资料缺失、所有者不符或目标冲突时，部署停在校验阶段，由获授权的管理员处理。域内普通应用安装和 Daemon 的框架安装路径支持基础 APK 加拆分包。[首次安装构想](../idea/first-install.md) · [Bootstrap 实现](../implementation/bootstrap-helper.md)
 
 <a id="companion-setup-intent"></a>
 
@@ -103,15 +122,15 @@ flowchart LR
 
 > **思路** Primary 只请求设置，Daemon 在一个受控窗口内执行安装、验证和恢复，Primary 根据结果结算意图。
 
-读回范围是 Main User 的包与版本、无障碍服务、Assistant 入口和自动激活镜像，以及 VPN 启用时对应的系统门控。USB 调试与蓝牙的 helper 策略行、DocumentsUI 和持久应用由常规策略收敛处理。失败保存已完成的行写入和包安装。当前进程的设置重试由用户触发，Daemon 的收敛循环负责已安装后的策略。安装中断且 Companion 尚未创建时，恢复入口为 Bootstrap 重跑、连上 Daemon 后的显式设置，或 Primary 状态页的手动激活。[Daemon 实现](../implementation/daemon.md) · [安装实现](../implementation/installation.md)
+读回范围是 Main User 的包与版本、自身目录行、无障碍服务、Assistant 入口和自动激活镜像。USB 调试与蓝牙的 helper 策略行、DocumentsUI 和持久应用由常规策略收敛处理。失败保存已完成的行写入和包安装。当前进程的设置重试由用户触发，Daemon 的收敛循环负责已安装后的策略。安装中断且 Companion 尚未创建时，可从 Primary 状态页手动激活或重跑 Bootstrap，在 Daemon 接入后重试设置。[Daemon 实现](../implementation/daemon.md) · [安装实现](../implementation/installation.md)
 
 <a id="forced-offline-recovery"></a>
 
 ### 设置窗口的故障恢复
 
-Daemon 在首次临时设备写入前记录 Private DNS 与 Main User VPN 相关系统值的恢复基线。下一次 Companion 设置必须先恢复遗留日志，全部恢复并清除成功才开始新窗口。恢复、写入或清除失败时，设置报告失败并回到收尾，常规策略收敛可继续应用已收到的策略。遗留日志在下次设置中继续生效，Daemon 启动本身不触发恢复。
+Daemon 在临时设备写入前记录 Private DNS 与 OEM 服务恢复所需的信息。下一次 Companion 设置先恢复遗留日志，恢复并清除成功才开始新窗口。恢复、写入或清除失败时，设置报告失败并回到收尾，常规策略收敛可继续应用已收到的策略。遗留日志由 Companion 设置入口处理。
 
-本次读回只有验证 VPN 门控成功才保留已应用的 VPN 值，其余情形按基线恢复。临时 Private DNS 和 OEM 服务的恢复结果也计入设置结果。临时窗口只约束其管理的系统资源，设备上的其他 VPN 可能继续运行，网络连通性取决于设备状态。[Daemon 实现](../implementation/daemon.md) · [VPN 实现](../implementation/vpn-runtime.md)
+Private DNS 和 OEM 服务的恢复结果计入设置结果。临时窗口的前提包括设备当前的 VPN 保护状态。两侧的 Always-on VPN、Lockdown 和授权由各自 App 通过 Android 管理。[Daemon 实现](../implementation/daemon.md) · [VPN 实现](../implementation/vpn-runtime.md)
 
 <a id="activation"></a>
 
@@ -127,15 +146,17 @@ Activation 的结果由 Daemon 回连确认。自动路径由 Companion 执行�
 
 ### Main User 策略收敛
 
-Primary 推送策略，Daemon 接收并保存策略后，以 Main User 的实际包安装状态为门槛运行收敛循环。收敛涉及无障碍、Assistant、自动激活镜像、USB 调试与蓝牙的 helper 策略行、DocumentsUI、持久应用和启用期间的 VPN 门控。单项失败写入日志，其余项继续。写入范围固定在 Main User。
+Primary 推送策略，Daemon 接收并保存策略后，以 Main User 的实际包安装状态为门槛运行收敛循环。收敛涉及无障碍、Assistant、自动激活镜像、USB 调试与蓝牙的 helper 策略行、DocumentsUI 和持久应用。单项失败写入日志，其余项继续。写入范围固定在 Main User。
 
-Companion 设置的临时窗口是一次性操作。VPN 关闭时的一次性恢复也由关停路径负责。常规策略收敛可因策略变化运行，并负责持续应用收到的策略。[Daemon 实现](../implementation/daemon.md) · [VPN 实现](../implementation/vpn-runtime.md)
+Companion 设置的临时窗口是一次性操作。常规策略收敛可因策略变化运行，并负责持续应用收到的策略。Daemon 权限快照可提供 Main User 的 VPN 观测结果，各侧 App 独立配置本用户的 VPN。[Daemon 实现](../implementation/daemon.md) · [VPN 实现](../implementation/vpn-runtime.md)
 
 <a id="system-entry"></a>
 
 ### 系统入口和 UX
 
-Main User 的 Assistant 入口指向 Companion。Companion 的启动器入口先检查自动激活，再走同一个跳转入口。该入口在有限时间内等待 Daemon 和 Companion 会话，请求 Daemon 打开固定 Managed Profile 中的 Primary dock。缺少 Daemon、会话或目标时跳转终止，产品界面由 Primary 提供。Primary 启动器打开设置页。
+Main User 的 Assistant 入口指向 Companion。Companion 的启动器入口先检查自动激活，再走同一个跳转入口。该入口在有限时间内等待 Daemon 和 Companion 会话，请求 Daemon 打开固定 Managed Profile 中的 Primary dock。缺少 Daemon、会话或目标时跳转终止。Primary 启动器打开设置页。
+
+Primary 产品页面的管理权限不变量由 Android 判定。tekit 必须是当前 Managed Profile 的 Profile Owner，指定管理员组件已激活，且能读取本侧 VPN 管理策略，VPN 尚未配置时也允许读取。页面在进入、返回前台、收到新请求、重新获得窗口焦点及收到所有者变化事件时重查。检查失败会关闭产品页面，只展示带重装指引的只读状态页，手动激活入口也随产品页面关闭。Main User VPN 页面独立检查本用户的 tekit Device Owner 或 Profile Owner、已激活的管理员组件与 VPN 策略读权限，失败时显示本侧重装指引。Companion 的 dock 跳转入口委托 Primary 检查目标页面权限。Daemon 在线状态与系统管理身份分别显示和校验。
 
 固定 dock 跳转仅允许 Companion 会话，目标组件由 Daemon 持有，走非独占的导航路径。Primary 的通用活动启动是另一项独占设备操作，组件由调用方提供，目标用户同样由 Daemon 固定。[界面实现](../implementation/ui.md) · [桥接实现](../implementation/bridge.md)
 
@@ -143,17 +164,21 @@ Main User 的 Assistant 入口指向 Companion。Companion 的启动器入口先
 
 ## VPN 与重写
 
-Primary 拥有唯一的 VPN 产品开关、配置、规则、重写器与核心。Daemon 在 Main User 应用对应的 VPN 门控，Companion 跟随系统的常开 VPN 选择和授权，创建 Main User TUN 后提供给 Daemon。Daemon 保留租约，把描述符副本交给 Primary 的核心。核心同时持有自己所在资料的 TUN。Main User 的第二入站和连接归属查询依赖 Companion 会话。重写规则与本地策略由核心执行。
+Primary 拥有唯一的 VPN 产品开关、配置、规则、重写器与核心。两个 App 进程分别通过本用户的 Android 管理身份读取、配置和撤销 tekit 的 Always-on VPN 与 Lockdown，并检查 Android VPN 授权。系统已选择其他 Always-on 包时，保留该选择并显示状态。Primary 在本地条件满足时运行 Managed Profile 的 TUN 与核心，流量应用该核心的重写和代理规则。
 
-Daemon 失联时，Companion 停止现有转发 TUN 并暂停建立新 TUN。在 Daemon 恢复且系统仍选择 tekit 时才可重建。核心持有的副本在通道报告租约消失时移除。清除 Main User 的常开选择同样会停止转发。关闭产品 VPN 时，Primary 发送禁用策略并请求恢复 Main User 设置，恢复成功才停止核心，恢复失败则重新推送启用策略并保持开关开启。[VPN 构想](../idea/vpn.md) · [VPN 实现](../implementation/vpn-runtime.md) · [重写实现](../implementation/rewriter-runtime.md)
+Main User 的 DPM 权限取决于该用户中的 Android 管理身份。安装 Companion、工作资料的 Profile Owner 注册和跨资料 VPN 授权分别提供应用落点、资料管理身份与会话访问。
+
+Primary 发起跨资料授权，用户在 Main User 确认连接。Companion 通过该会话获得已确认的开启意图与核心就绪状态，创建 Main User TUN 并交付描述符副本，由核心确认挂载。域外连接归属在 Main User 查询。会话失效时 Companion 停止转发，核心移除第二入站。关闭产品 VPN 时，Primary 保存并发布关闭意图，两侧各自尝试撤销 VPN 策略并停止服务。Main User 仅在会话确认关闭意图时撤销策略。会话断开或策略撤销失败时，剩余的 Lockdown 仍可能限制网络。[VPN 构想](../idea/vpn.md) · [VPN 实现](../implementation/vpn-runtime.md) · [重写实现](../implementation/rewriter-runtime.md)
 
 <a id="oem-catalogue-and-application-list"></a>
 
 ## MDM 目录与应用安装
 
-OEM Provider 是目录事实来源，包服务是安装事实来源。Primary 负责托管范围、安装认领与审核，Daemon 负责目录变更及安装操作。应用列表同步先获取设备型号和登录授权对应的数据，Daemon 按请求时的目录状态计算候选变更，Primary 审核后，Daemon 重新计算并应用选中的项目、请求目录刷新。登录或拉取失败时目录不变。批量应用允许部分成功，后续可重新审核。托管应用、MDM 范围和未结算安装认领组成保留集合，保护对应目录行。
+域内的「我的应用」由 Primary 使用当前 Managed Profile 的包服务查询。安装通过本用户的 PackageInstaller 提交，由系统回执结算。卸载经本用户的 Android 卸载界面确认。域外的「域外应用」显示 Primary 跟踪的 Main User 软件包及其登记、安装状态，「系统应用」显示跟踪范围以外的目录条目。OEM Provider 是域外目录事实来源，Main User 包服务是域外安装事实来源。
 
-托管应用和系统应用商店的 `mdm.install` 均以 Main User 为安装目标，要求有对应包与版本的目录行，返回包服务读回的安装结果。托管应用路径分别写入目录行与包安装。托管卸载完成后显式删除目录行。系统应用商店从现有行取得下载地址，卸载保留目录行。未结算认领通过显式托管应用操作处理。tekit 自身的包走安装更新和移除路径。[MDM 构想](../idea/mdm.md) · [MDM 实现](../implementation/mdm.md) · [安装实现](../implementation/installation.md)
+Primary 负责域外跟踪范围、安装认领与审核。应用列表同步先获取设备型号和登录授权对应的数据，Daemon 按实时目录状态计算候选变更，Primary 审核后，Daemon 重新计算并应用选中项目、请求目录刷新。登录或拉取失败时目录不变。批量应用允许部分成功，后续可重新审核。已跟踪的域外安装、MDM 范围和未结算安装认领组成保留集合，保护对应目录行。
+
+域外登记、安装、删除目录和卸载是独立操作，分别更新相应的状态。域外安装及系统应用安装均要求有包名和版本匹配的目录行，返回 Main User 包服务读回的安装结果。系统应用从目录取得下载地址，卸载后保留目录行。域外卸载结算安装记录，目录删除结算登记范围。tekit 自身的包走安装更新和移除路径。[MDM 构想](../idea/mdm.md) · [MDM 实现](../implementation/mdm.md) · [安装实现](../implementation/installation.md)
 
 <a id="own-row-install-whitelist-and-catalogue-refresh"></a>
 
@@ -181,7 +206,7 @@ Primary 验证候选更新并记录更新请求。目标必须与现有安装的
 
 ## Main User 侧移除
 
-Primary 先持久化 `removed`，再请求 Daemon 处理固定 Main User 作用域。Daemon 停止策略收敛、恢复管理过的 Main User 系统值、移除 helper 策略行和自身注册，在回复后卸载 Companion。Managed Profile、托管应用及其目录行和 Daemon 服务均保留。该操作可用于 Companion 已经缺失的情形。
+Primary 先持久化 `removed`，再请求 Daemon 处理固定 Main User 作用域。操作要求 tekit 当前未被配置为 Main User 的 Always-on VPN。Daemon 停止策略收敛、恢复所管理的 Main User 系统值、移除 helper 策略行和自身注册，在回复后卸载 Companion。Managed Profile、其他应用及其目录行和 Daemon 服务均保留。该操作可用于 Companion 已经缺失的情形。
 
 回复前失败会保留 Companion，Daemon 恢复策略收敛，并在 Main User 会话仍有效时补偿自身注册。回复后卸载仍可能失败，失败写入日志。有效的 Main User 会话允许补偿注册。Primary 一直保留 `removed`，用户可显式重试。[移除实现](../implementation/removal.md)
 
@@ -200,4 +225,4 @@ Primary 请求 Daemon 删除固定目标。Daemon 先回复，再执行系统删
 - **产品意图和设备事实分别结算。** 设置按失败列表结算，更新按目标版读回结算，资料删除按系统用户列表确认。设置和更新的部分副作用可保留，后续请求按实际状态运行。
 - **短期恢复与稳态收敛分别执行。** 设置日志供下一次设置恢复。策略循环由已收到的策略和 Main User 的真实安装状态驱动。
 - **跨用户能力依赖设备环境。** 安装、OEM Provider、系统设置、AppOps、工程模式和资料 API 都依赖 Android 或 OEM 服务。关键服务不可用时报告失败。
-- **真机验证覆盖系统交互。** 跨用户会话、VPN 转发与重写、回复后的移除和删除确认、自动激活、外部配置了 Profile Owner 的资料删除，以及前台用户的显示试调，均需在设备上验证。
+- **真机验证覆盖系统交互。** 托管注册与权限检查、域内安装回执、跨用户会话、两侧 VPN 策略与转发、回复后的移除和删除确认、自动激活，以及前台用户的显示试调，均需在设备上验证。

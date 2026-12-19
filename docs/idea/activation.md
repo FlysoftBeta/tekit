@@ -1,6 +1,6 @@
 # Daemon Activation
 
-Activation 让 Daemon 在 Managed Profile 中恢复服务。设备重启或 Daemon 缺席时可由 Companion 自动发起，用户也可从 Primary 的状态页手动发起。主动停止会抑制本次开机内的自动启动。
+Activation 启动服务指定 Managed Profile 的 Daemon。设备重启或 Daemon 缺席时可由 Companion 自动发起，具备当前 Android 管理权限的 Primary 可从状态页手动发起。主动停止会抑制本次开机内的自动启动。
 
 ```mermaid
 flowchart LR
@@ -15,7 +15,7 @@ flowchart LR
   daemon --> attached["Daemon 接入 Primary"]
 ```
 
-> 构想 → Intent：让自动和手动 Activation 服务同一个 Managed Profile，以 Daemon 接入确认产品恢复。
+> 构想 → Intent 让自动和手动 Activation 服务同一个 Managed Profile，以 Daemon 接入确认设备管理恢复。
 
 ## 自动与手动入口
 
@@ -23,10 +23,10 @@ flowchart LR
 
 Companion 在角色、屏幕解锁、无障碍服务和目标标记齐备时检查 Daemon。只要当前目标已有 Daemon、当前开机与软件包周期已尝试、或本次开机已受主动停止抑制，自动路径就不发起。无障碍服务接入、解锁、Daemon 断开和点击 Companion 入口可以触发检查。自动路径只面向标记所指的 Managed Profile。每个开机与软件包周期最多发起一次自动尝试，软件包替换开启新周期。
 
-Primary 的状态页提供手动入口，目标是 Primary 所在的 Managed Profile。用户按页面指引发起，接入结果由 Daemon 确认。标记或自动条件缺失时，手动入口仍可使用。Primary 开机时不安排 Activation，也不触发主侧策略维护。
+通过 Android 管理权限检查的 Primary 状态页提供手动入口，目标是 Primary 所在的 Managed Profile。手动入口独立于自动标记和自动触发条件，接入结果由 Daemon 确认。失去管理权限时打开的是只读重装指引页。Primary 开机路径协调本资料的 VPN，自动 Activation 由 Companion 负责。
 
 ## 启动和停止的边界
 
-Bootstrap 直接启动 Daemon，安装更新直接安排替换。主动停止由 Daemon 尝试写入当前开机的抑制值，即使写入失败也会继续停止。Activation 无启动网络检查。
+Bootstrap 校验已由 Android 托管注册的资料后启动 Daemon，安装更新安排同一目标的 Daemon 替换。主动停止由 Daemon 尝试写入当前开机的抑制值，即使写入失败也会继续停止。域内包操作和两侧 VPN 可独立运行，在线依赖见[架构](../architecture/README.md#daemon-dependencies)。
 
 Main User 尚未安装 Companion 时，可以从 [首次安装](first-install.md) 恢复 Bootstrap，也可在 Daemon 接入后通过 [Companion 设置](companion.md) 安装它。直接替换见 [安装更新](update.md)，删除范围见 [移除](removal.md)。

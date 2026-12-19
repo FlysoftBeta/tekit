@@ -82,17 +82,28 @@ Daemon 以 Binder UID 匹配已发布会话。只匹配 Primary 得到 `PRIMARY`
 
 日志事务对应持续 logcat、一次 dmesg 和一次 logcat dump。收到有效调用后，`LogStreams` 接管 Daemon 端 sink，复制输出、关闭描述符并等待子进程结束，最后交付一帧。App 在 Binder 调用返回后关闭该 sink 的 App 端副本。
 
-## Companion TUN
+## Daemon 兼容事务
+
+表中第 8 至 11 项保留给使用 Daemon VPN 接口的兼容客户端。当前 App VPN 的租约和 owner 查询走下文的跨资料会话。
 
 `CompanionTun` 最多持有一个描述符及其 token。首次 offer 保存描述符和 token。同 token 的 offer 关闭收到的副本并沿用所持描述符，不同 token 的 offer 替换描述符并关闭被替换项。take 返回所持描述符的新副本及 token，保留 Daemon 的描述符供后续调用。withdraw 和 close 关闭并清空所持描述符，多次调用结果一致。
 
-空 token 的 offer 返回 `BAD_REQUEST`。没有所持 TUN 时 take 返回 `NOT_FOUND`，非法 token 或畸形结果按 `PROTOCOL` 处理。客户端通过专用线程等待 take，3 秒超时后该进程后续 take 返回 `TIMEOUT`。Companion 的转发服务每 5 秒重新 offer，停止时 withdraw。Primary 的 VPN 核心在启动前获取租约，运行时每 2 秒轮询并按 token 决定保留、挂载、替换或卸载。见 [vpn-runtime.md](vpn-runtime.md)。
+空 token 的 offer 返回 `BAD_REQUEST`。没有所持 TUN 时 take 返回 `NOT_FOUND`，非法 token 或畸形结果按 `PROTOCOL` 处理。兼容的 owner 查询由 Daemon 校验角色及 Companion 会话后，在 Main User 调用 App Provider 的 `resolveOwner`，未知归属返回 `null`。
 
-## 连接归属查询
+## 跨资料 VPN 会话
 
-Primary 的 mihomo 核心对 `companion-tun` 入站使用 `DaemonCompanionOwnerBridge`。Daemon 校验角色与 Companion 会话后，向用户 0 的 Provider 调用 `resolveOwner`，传入协议、源地址和端口、目标地址和端口。Companion 通过自己的 `ConnectionOwners` 解析，已知时以 `owner` 字段返回非空包名。
+Primary 的 Profile Owner 向 Android 登记 Managed Profile 到 Main User 的 Intent 过滤器。入口 `app.tekit.vpn.AUTHORIZE_COMPANION` 带单条 `content://<profileUser>@app.tekit.vpn-session/connect/<profileUser>` URI 的可持久化读授权。Main User 用户确认后，Companion 持久化该 URI 授权及来源用户。跨资料 VPN Provider 标记为未导出，仅为匹配的路径授予 URI 访问权限。
 
-无效参数、权限拒绝、Companion 不可用、查询失败和未知归属统一表现为未知，查询范围固定为用户 0。Provider 在进程内复用 `ConnectionOwners`，包变更会清空其 UID 到包名缓存。客户端在专用线程等待 5 秒，超时后的查询返回 `null`。
+Companion 以 `connect-vpn-session` 调用 Provider，参数为本次会话的 UUID nonce，`endpoint` 携带 Companion Binder。Primary 核对来源包、Binder UID、对应用户和持久化授权，并以 `authenticate(nonce, primary)` 回调交换端点，核验 `isActive(nonce)` 后应答 `proof`。Companion 核对 nonce 和 Primary 状态后发布连接成功。双方按对端用户和 app ID 校验 Binder 调用身份，并复查资料与 URI 授权。会话端点监视 Binder 死亡。Companion 每 2 秒检查或刷新状态，距最后有效回应 6 秒时会话过期。主动断开时，Primary 撤销 URI 授权，或由 Companion 释放其持久化读授权并清理已保存的来源用户。
+
+| 接口 | 方法 | 结果 |
+| --- | --- | --- |
+| `IPrimaryVpnEndpoint` | `status(nonce)` | `coreTun` 为 `stopped`、`ready` 或当前会话的挂载 token，`vpnWanted` 为 `1`、`0` 或 `-1`（未知） |
+| `ICompanionVpnEndpoint` | `authenticate(nonce, primary)`、`isActive(nonce)` | 交握回应、会话存活校验 |
+| `ICompanionVpnEndpoint` | `take(out String[] token)` | 一份 TUN fd 副本，token 通过长度为 1 的数组返回 |
+| `ICompanionVpnEndpoint` | `resolve(protocol, source, sourcePort, target, targetPort)` | Main User 的包名或 `null`，支持 TCP 与 UDP，地址参数为 IPv4 或 IPv6 字节 |
+
+Companion 的 VPN 服务拥有原始 TUN，Companion 会话持有一个发布副本。token 由会话 nonce 与 TUN UUID 组成。同 token 重复发布复用会话持有的副本，替换和撤回会关闭该副本。会话结束、Core 停止或开启意图失效时，Companion 清理发布。Primary 负责接收的副本，未挂载的副本由服务关闭，已移交的副本由原生监听器负责关闭。Main User 的 owner 查询要求当前会话有已发布的租约。启动、确认和失效处理见 [VPN 运行时](vpn-runtime.md)。
 
 ## 升级与代码入口
 
@@ -108,4 +119,5 @@ Primary 的 mihomo 核心对 `companion-tun` 入站使用 `DaemonCompanionOwnerB
 | [AppBridge.kt](../../daemon/src/main/kotlin/app/tekit/daemon/AppBridge.kt)、[AppBridgeTargets.kt](../../daemon/src/main/kotlin/app/tekit/daemon/AppBridgeTargets.kt)、[AppSession.kt](../../daemon/src/main/kotlin/app/tekit/daemon/AppSession.kt) | Daemon 端连接、预期用户、回复校验及会话 |
 | [DaemonServer.kt](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonServer.kt)、[SessionAccess.kt](../../daemon/src/main/kotlin/app/tekit/daemon/SessionAccess.kt) | 调度、独占、权限与类型化接口 |
 | [CompanionTun.kt](../../daemon/src/main/kotlin/app/tekit/daemon/CompanionTun.kt)、[CompanionOwnerLookup.kt](../../daemon/src/main/kotlin/app/tekit/daemon/CompanionOwnerLookup.kt) | TUN 持有和归属查询 |
+| [CrossProfileVpnSession.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CrossProfileVpnSession.kt)、[IPrimaryVpnEndpoint.aidl](../../vpn/src/main/aidl/app/tekit/vpn/IPrimaryVpnEndpoint.aidl)、[ICompanionVpnEndpoint.aidl](../../vpn/src/main/aidl/app/tekit/vpn/ICompanionVpnEndpoint.aidl) | 跨资料 VPN 会话与事务 |
 | [IDaemonService.aidl](../../bridge/src/main/aidl/app/tekit/bridge/IDaemonService.aidl)、[IDaemonCallback.aidl](../../bridge/src/main/aidl/app/tekit/bridge/IDaemonCallback.aidl) | Binder 事务 |

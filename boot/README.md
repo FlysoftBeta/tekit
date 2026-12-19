@@ -55,6 +55,13 @@ Copy-Item boot/config.example/rewriter.json boot/config/rewriter.json
 
 ## Installer
 
+On the main user, an authorized administrator installs the signed APK through an approved channel
+and opens **tekit 管理员部署**. The entry point opens Android's work profile setup when the device
+supports managed users, the app sees no other profile, and device policy permits enrollment. Cancel
+if Android asks to remove an existing work profile. Android determines the initial set of enabled
+system apps in the profile. Finish enrollment and enable and unlock the work profile before running
+the installer with the same signed APK.
+
 ```powershell
 # from the project root
 node boot/installer/index.js
@@ -90,32 +97,33 @@ directory, and the first existing file wins.
 | `done` | Records completion | All previous phases passed |
 
 On failure the remaining phases are marked `skipped`. The host removes the staged APK and appConfig
-from `/data/local/tmp` after the bootstrap phase, including on failure; the profile script, logs,
-status and result under `/sdcard/tekit` stay for diagnosis.
+from `/data/local/tmp`, including on failure. Use the helper output and filtered logcat for diagnosis.
 
 ### Bootstrap sequence
 
 The device helper `app.tekit.adb.BootstrapMain` runs as uid 2000 from the pushed APK. In order it:
 
 1. Reads the APK metadata and requires package `app.tekit`.
-2. Ensures the main-user `install_whitelist` contains `app.tekit`.
-3. Writes `/sdcard/tekit/profile.sh` and submits `/system/bin/sh /sdcard/tekit/profile.sh` on the
-   engineering-mode page; the uid-1000 profile helper runs from the same pushed APK and creates or
-   adopts the managed profile.
-4. Installs the single base APK into the managed profile with a shell-owned PackageInstaller session
-   and reads the installed source directory.
+2. Verifies that the main user has exactly one managed profile, with an active tekit Profile Owner,
+   and that the profile is enabled, initialized, running, unlocked, and out of quiet mode.
+3. Prepares the install conditions and installs the single base APK into the verified profile with a
+   shell-owned PackageInstaller session.
+4. Reads the installed source directory, rechecks the profile, and records its user ID as
+   `Settings.Global.tekit_managed_profile_user` when the marker is absent. An existing marker must
+   match that user ID.
 5. Grants the managed App both storage permissions and the `android:activate_vpn` AppOp.
 6. Starts the managed Primary `app.tekit/.SettingsActivity` as the managed user with the optional
    installer appConfig.
 7. Submits the daemon command for the managed user on the engineering-mode page and waits for
    `pidof tekit-daemon`.
-8. Verifies the managed install and deletes the pushed APK when it is under `/data/local/tmp`.
+8. Verifies the managed install and profile again, then deletes the pushed APK when it is under
+   `/data/local/tmp`.
 
-The sequence is managed-only: it installs no main Companion, writes no main-user MDM row, configures no
-main-user setting and verifies no main-user package. The main Companion is created and configured by
-the App's Companion setup after the managed Primary handshake; that path is not part of this host
-bootstrap. The helper sets no profile owner and performs no rollback: a failure leaves completed
-steps in place and a rerun reuses them.
+Android owns profile enrollment and the Profile Owner assignment. Bootstrap stops on a missing or
+ambiguous profile, an unavailable policy query, a missing or third-party owner, or a conflicting
+marker. An authorized administrator verifies the device state and resolves enrollment or marker
+conflicts. A failed Bootstrap leaves completed steps in place, and a rerun verifies the target again.
+The app's Companion setup configures the main user after the managed Primary handshake.
 
 ### Engineering-mode page
 
@@ -123,43 +131,7 @@ The vendor `Adb shell` page is a command launcher, not a shell: it splits argume
 does not expand variables, treats `;` literally and reports output in a `Command result:` area. The
 helper opens the page, enters one command and presses `start_btn1`; an `END` button is pressed once
 to finish a running command. The automator leaves the page after submitting, presses Home and treats
-the submission as complete; completion is read from the script's status file and, for the daemon,
-from `pidof`, never from the page. The two submitted commands are
-`/system/bin/sh /sdcard/tekit/profile.sh` and the direct daemon command. Commands stay one line with
-no shell quoting, so the pushed APK path and the installed source directory must not contain
-whitespace.
-
-### Profile helper
-
-The helper writes `/sdcard/tekit/profile.sh` and submits `/system/bin/sh /sdcard/tekit/profile.sh`
-on the engineering-mode page. The script runs the uid-1000 profile helper from the same pushed APK:
-
-```text
-/system/bin/env CLASSPATH=<pushed APK> /system/bin/app_process /system/bin app.tekit.daemon.ProfileSetupMain --result /sdcard/tekit/profile.result
-```
-
-The helper takes `--result <path>` and reads the main user's installed package facts itself; it
-applies the App's packaged package policy to a new profile. The APK path must be one whitespace-free
-token. The script writes `profile.started` when it runs, starts the helper in the background and
-waits at most 120 s before writing `profile.status`; the helper writes `profile.result`. The
-bootstrap requires status `rc=0 timeout=no` and result `userId=<child id>`.
-
-| File | Content |
-| --- | --- |
-| `profile.sh` | The profile setup script submitted on the page |
-| `profile.started` | Written as soon as the script runs |
-| `profile.log` | stdout and stderr of the script and helper |
-| `profile.status` | `rc=<exit code> timeout=<yes or no>`, written last; a helper exit 0 without a non-empty result is reported as `rc=1`, and a 120 s timeout is `rc=124 timeout=yes` |
-| `profile.result` | Helper result: `userId=<id>` on success, `error=<reason>` on failure when the result path is known |
-
-`ProfileSetupMain` reads and writes `Settings.Global.tekit_managed_profile_user`. With no marker and
-no managed profile, it creates a managed profile named `tekit` for parent user 0 with the managed
-flag and immediately writes the marker. A managed profile without a marker is
-`existing_without_marker` and is not adopted. A present marker must name the sole managed profile
-of the main user, enabled and not quiet; it is adopted only then. The helper does not set or query a
-profile owner, enable or un-quiet a profile, or replace a marker. It waits up to 60 s for the
-selected profile to be running, unlocked and initialized. The installer reads the marker in its
-`install` phase.
+the submission as complete. Daemon process visibility is checked with `pidof`.
 
 ### Managed daemon command
 
@@ -324,7 +296,7 @@ tekit/
 The staged `boot/` excludes tests, `node_modules`, a local `boot/config/` and build output, and the
 packaging step rewrites the example certificate path to the package-local `../../cert/iflytek.pem`.
 
-Run it on a host with Node.js 20+, adb and a device:
+Run it on a host with Node.js 20+, adb and a device with the tekit work profile enrolled and unlocked:
 
 ```powershell
 tar -xf (Get-Item develop\release\out\tekit-*.tar.zst)

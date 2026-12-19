@@ -91,7 +91,14 @@ fun attach(authority: String, userId: Int, service: IBinder): Attachment {
 
 ## 10.4 跨用户与 fd 生命周期约束
 
-- 每次跨用户查询独立执行同步的 provider open/call，取得调用时的返回值。
+- 同步的 provider open/call 可用于交付 Binder 端点。后续调用直接通过已取得的 Binder 接口进行，端点可以监视对端进程死亡。
 - 连接 owner 的查询由拥有 VPN 的进程在其 UID 下执行。见 [连接归属](11-rewriter.md)。
 - 跨用户的 TUN fd 副本指向同一个 TUN 设备。VPN 网络与 TUN 设备由创建它们的 `VpnService` 及其用户
   管理。服务停止、系统撤销 VPN 或切换用户后，副本能否继续读写取决于设备和系统行为，需在目标设备验证。
+
+## 10.5 跨资料 Intent 与 URI 读授权
+
+- Profile Owner 可以通过 `DevicePolicyManager.addCrossProfileIntentFilter(admin, filter, FLAG_PARENT_CAN_ACCESS_MANAGED)` 登记从 Managed Profile 转到父用户的匹配规则。Intent filter 可以限定 action、category、scheme、authority 和 path。[Android API 文档](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#FLAG_PARENT_CAN_ACCESS_MANAGED)
+- ContentProvider 可用 `grant-uri-permission` 声明可临时授权的 URI 路径。通过系统转发的 Intent 可携带限定单条 URI 的 `FLAG_GRANT_READ_URI_PERMISSION` 与 `FLAG_GRANT_PERSISTABLE_URI_PERMISSION`。接收侧调用 `takePersistableUriPermission(uri, FLAG_GRANT_READ_URI_PERMISSION)` 保留读授权。URI 显式包含来源用户时，其 authority 形如 `userId@authority`。
+- 提供侧可检查 `outgoingPersistedUriPermissions`，接收侧可检查 `persistedUriPermissions`，当前 UID 的访问资格可通过 `checkUriPermission` 查询。提供侧撤销授权，接收侧释放持久化授权。
+- 资料暂停、用户锁定、OEM Intent 转发限制、授权撤销及进程死亡会影响可达性。Binder 引用的存活与 URI 授权是独立状态。

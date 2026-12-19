@@ -15,10 +15,10 @@ Primary (Managed Profile) 的 [`AppState`](../../app/src/main/kotlin/app/tekit/s
 | `version` | `Int` | `3`，编码时与 `CURRENT_VERSION` 一致 |
 | `config` | `AppConfig` | 用户配置，派生 `DevicePolicy` |
 | `companionSetupIntent` | `CompanionSetupIntent` | `DONE`，首次创建记录时写 `PENDING` |
-| `vpnWanted` | `Boolean` | `true`，Primary 的 VPN 开关意图 |
-| `managedApps` | `List<String>` | `[]`，经受管安装路径安装的包 |
-| `mdmScope` | `List<String>` | `[]`，tekit 写过目录行的包 |
-| `installClaims` | `List<InstallClaim>` | `[]`，安装结果待确认的包 |
+| `vpnWanted` | `Boolean` | `true`，Primary 网络页保存的 VPN 开关意图 |
+| `managedApps` | `List<String>` | `[]`，域外文件安装已确认成功的包 |
+| `mdmScope` | `List<String>` | `[]`，域外目录登记操作跟踪的包 |
+| `installClaims` | `List<InstallClaim>` | `[]`，域外文件安装结果待确认的包 |
 | `appListBlocklist` | `List<String>` | `[]`，应用列表变更的排除项 |
 | `display` | `DisplayState` | 基准、目标和试调均为空 |
 | `update` | `UpdateState` | `IDLE`，目标版本与起始时间为 `0`，目标 MD5 为 `""`，`detail` 为 `null` |
@@ -36,14 +36,14 @@ Primary (Managed Profile) 的 [`AppState`](../../app/src/main/kotlin/app/tekit/s
 
 `logCollect.windows` 按触发器名称保存 `LogWindow`。默认窗口为 `before=1000`、`after=500`，`before=null` 表示整个系统缓冲区，有限的 `before` 上限为 `10000`。`LogFilter.levels` 支持 `VERBOSE`、`DEBUG`、`INFO`、`WARN`、`ERROR`、`FATAL`，空级别集合和空关键字列表分别表示不施加该项筛选。
 
-`AppConfig.toDevicePolicy(vpnEnabled)` 映射 `usbDebugging`、`allowDocumentsUi`、`allowBluetooth`、`autoActivation`、`alwaysRunApps` 和调用方传入的 `vpnEnabled`。遥测、本地策略、进程查询和日志采集配置由 App 使用。主用户的 `Settings.Global` 自动激活镜像由 Daemon 的主用户 Ensure 从策略写入。Companion 只在镜像值为 `1` 时启用自动激活。
+`AppConfig.toDevicePolicy()` 映射 `usbDebugging`、`allowDocumentsUi`、`allowBluetooth`、`autoActivation` 和 `alwaysRunApps`。`DevicePolicy.vpnEnabled` 是保留字段，Primary 传 `false`。遥测、本地策略、进程查询和日志采集配置由 App 使用。Main User 的 `Settings.Global` 自动激活镜像由 Daemon 的 Main User Ensure 从策略写入。Companion 只在镜像值为 `1` 时启用自动激活。
 
 ## 业务写入边界
 
 - **Companion 设置**。`PENDING` 等待 Primary 握手发起设置，空失败列表将它写为 `DONE`，失败或结果不明保留 `PENDING`。用户移除时先写 `REMOVED` 再请求 Daemon。维护页显式重试接受每个枚举值并写回 `PENDING`。`DONE` 对应操作已完成，外部移除后的恢复由维护入口显式发起。自更新保留意图，握手细节见 [App 实现](app.md)。
-- **VPN**。Primary 网络开关路径更新 `vpnWanted`。启动先请求启用策略再写记录，关闭在策略与 `vpn.restore` 成功后写记录并停止服务。Companion 跟随主用户系统设置 `always_on_vpn_app`。参见 [VPN 运行时](vpn-runtime.md)。
+- **VPN**。Primary 加载记录时发布 `vpnWanted`，网络开关保存成功后更新发布值，并触发本地 VPN 策略收敛。该意图由 `CrossProfileVpnSession` 直接传给已连接的 Companion。Companion 结合直连会话状态和 Main User 的 Android VPN 策略决定本地转发服务是否运行。参见 [VPN 运行时](vpn-runtime.md)。
 - **显示密度**。`DisplayState(baseDensity, targetDensity, trial)` 存储 `DisplayTrialState(density, startedAt)`。Primary 在 `display.try` 前保存试调，确认更新目标密度，成功取消后清除试调。Daemon 管理十秒计时和退出回滚，App 启动时无独立恢复任务。
-- **安装与目录**。`InstallClaim(packageName, versionCode, claimedAt)` 在写目录行前建立，结果明确时清除。可能执行过的失败保留 claim 和 `mdmScope`。已写的目录行在后续安装失败时依然属于 `mdmScope`。目录保留集合来自 `managedApps + mdmScope + installClaims`。应用列表排除项入库前去空白、去空项、去重并排序。
+- **安装与目录**。域外登记写入 `mdmScope`，删除目录成功后移出范围。域外文件安装请求发送前保存 `InstallClaim(packageName, versionCode, claimedAt)`。安装成功写入 `managedApps` 并清除该包的申请，明确未执行时恢复请求前的申请，可能已执行时保留待确认记录。域外卸载完成后清除该包的安装记录和申请。域外列表及清单同步的保留集合使用这三项记录中的包名，安装事实由 Main User 回读。应用列表排除项入库前去空白、去空项、去重并排序。
 - **更新**。`UpdateState(phase, targetVersionCode, targetMd5, startedAt, detail)` 在 `update.install` 前写入。`UpdateRecovery` 按 Primary 的已安装版本结算，已生效时将 `INSTALLED` 或 `FAILED` 结算为 `COMPLETE`。`INSTALLING` 的结算宽限期是 `SelfUpdate.TOTAL_TIMEOUT_MS + 60 s`。参见 [安装更新](installation.md)。
 - **日志**。日志页保存 `logFilter`，日志内容在单独的共享缓冲。参见 [App 日志](app.md)。
 

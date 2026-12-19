@@ -22,8 +22,8 @@ flowchart LR
 
 ## 如何完成
 
-Daemon 在一次临时保护窗口内登记 tekit 自身的目录记录、安装缺失的 Companion 或确认已有安装，并应用 Primary 策略。关键核验包括软件包、无障碍服务、Assistant 入口和 Activation 镜像。VPN 开启时还会核验 VPN 条件。窗口是尽力而为的临时离线措施，第三方 VPN 可能继续运行。
+Daemon 在一次临时保护窗口内登记 tekit 自身的目录记录、安装缺失的 Companion 或确认已有安装，并应用 Primary 策略。关键核验包括软件包、无障碍服务、Assistant 入口和 Activation 镜像。安装窗口的恢复范围是 Private DNS 与相关服务状态。域外 VPN 的 Always-on、Lockdown 和授权由 Android 管理，转发连接由用户在 Main User 确认。
 
-临时修改前，Daemon 记录恢复所需的设备值。上一次设置遗留的操作日志必须恢复后才能开始新窗口。操作结束时，Daemon 负责恢复临时设置并重新启动适用的主侧策略维护。恢复失败时保留日志供重试，已完成的安装和目录登记保留。设置失败使 Primary 的意图保持 `PENDING`。
+临时修改前，Daemon 记录恢复所需的设备值。开启新窗口前必须完成现有操作日志的恢复。操作结束时，Daemon 负责恢复临时设置并重新启动适用的主侧策略维护。恢复失败时保留日志供重试，已完成的安装和目录登记保留。设置失败使 Primary 的意图保持 `PENDING`。
 
 相关职责见 [首次安装](first-install.md) 与 [架构](../architecture/README.md)。设置完成后的主侧功能见 [Activation](activation.md) 和 [VPN](vpn.md)。

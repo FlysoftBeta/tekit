@@ -46,7 +46,7 @@
 | `EXCLUSIVE` | 独占操作持有实例，后续独占请求最多等待 5 秒。释放时只结束同名操作的独占 |
 | `STOPPING` | 停止释放等待者，后续独占请求返回 `UNAVAILABLE` |
 
-`Lifecycle.stop()` 只运行一次退出钩子并以退出码 0 结束。每个钩子在线程中运行，最长等待 10 秒，超时则中断并记录。资源清理包括两条连接、Companion TUN、Ensure 循环和显示密度所有者。交接成功时 `scheduleExitAfterReply()` 进入 `STOPPING`，延迟 500 毫秒执行退出。
+`Lifecycle.stop()` 只运行一次退出钩子并以退出码 0 结束。每个钩子在线程中运行，最长等待 10 秒，超时则中断并记录。资源清理包括两条连接、兼容 Binder 接口持有的描述符、Ensure 循环和显示密度所有者。交接成功时 `scheduleExitAfterReply()` 进入 `STOPPING`，延迟 500 毫秒执行退出。
 
 Primary 会话创建目标用户的 `Packages` 和 `Installer`，也给 `MainScope` 提供用户 0 的包管理 Binder。Primary 断开时清除相应会话与包服务引用。Companion 连接单独发布 `companionSession`，断开时清除这一引用。`BootCoordinator` 在 Companion 连接时测量一次用户 0 的显示基线，失败只更新 `lastError` 和日志。
 
@@ -68,20 +68,22 @@ Primary 会话创建目标用户的 `Packages` 和 `Installer`，也给 `MainSco
 
 `system.policy` 更新策略，有 Companion 时应用并启动循环，缺失时只记录策略。`system.permissions` 返回当前快照。`system.repair` 在 Companion 存在时应用策略并返回快照，缺失时只返回快照。引擎尚未创建时以上方法返回 `UNAVAILABLE`。
 
-快照包含 `accessibility`、`vpnAppOp`、`alwaysOnVpn` 和 `lockdown`，分别表示 tekit 无障碍服务是否启用、用户 0 App 的 VPN AppOp 是否获准、用户 0 的常驻 VPN 是否为 tekit，以及 lockdown 是否启用。策略还将 `autoActivation` 以 `1` 或 `0` 写到用户 0 的 `AUTO_ACTIVATION_ENABLED_KEY`，由 Companion 读取。`system.stop` 是启动抑制键的唯一写入者。
+快照包含 `accessibility`、`vpnAppOp`、`alwaysOnVpn` 和 `lockdown`，分别表示 tekit 无障碍服务是否启用、用户 0 App 的 VPN AppOp 是否获准、用户 0 的常驻 VPN 是否为 tekit，以及 lockdown 是否启用。VPN 字段用于报告读取结果。当前 App 的跨资料 VPN 数据路径由两侧 App 会话管理。策略还将 `autoActivation` 以 `1` 或 `0` 写到用户 0 的 `AUTO_ACTIVATION_ENABLED_KEY`，由 Companion 读取。`system.stop` 是启动抑制键的唯一写入者。
 
 ## Companion 安装配置
 
 `companion.setup` 是由 Primary 发起的无参独占调用，Daemon 持有操作顺序和清理边界。处理器要求有效的目标 Profile、已连接的 Primary、用户 0 包服务、安装器与 Ensure。运行期间持有开始时取得的服务引用。缺少会话、服务或已记录策略时返回或记录 `UNAVAILABLE`。
 
-1. 暂停 Ensure，确认策略已记录，并恢复用户 0 的 `Settings.Global.tekit_companion_setup_journal` 中的未完成操作。恢复逐项尝试。恢复或清理日志失败时保留日志并结束本次配置。
-2. 捕获需要恢复的 Private DNS、VPN 及相关服务状态，写入并在 2 秒内读回操作日志。发现日志仍存在或日志写入失败时结束本次配置。
-3. 运行安装配置，写入 self row，使用 `FrameworkInstall` 处理用户 0 的包，刷新目录。需要安装时使用 Primary APK，安装等待最长 120 秒。
-4. 应用记录中的策略，读回包版本、无障碍、Assistant、自动启动镜像以及策略启用时的 VPN 状态。验证窗口为 5 秒，间隔 200 毫秒。最后检查 self row 对应 Primary 构建的版本与摘要，并确认 Companion 已安装。
+1. 暂停 Ensure，确认策略已记录，并尝试恢复 `Settings.Global.tekit_companion_setup_journal` 中的操作。恢复或清除日志失败时保留日志并结束本次配置。
+2. 捕获 Private DNS 和 `mdmservice` UID，写入并在 2 秒内读回日志。`mdmservice` 是 Main User 的 Always-on 提供者，或 UID 与日志不一致时，操作返回 `UNAVAILABLE`。
+3. 在临时 Private DNS 窗口中完成目录登记和安装。需要安装时使用 Primary APK，安装等待最长 120 秒。已安装时核验安装登记。
+4. 应用记录中的策略，读回包版本、无障碍、Assistant 和自动启动镜像，验证窗口为 5 秒，间隔 200 毫秒。最后核验 self row 的版本和摘要。
 
-任一阶段失败即停止后续阶段，记录 `CompanionSetupFailure(error: RpcError)`，错误消息包含失败操作。清理继续恢复本次已尝试变更的临时状态。VPN 策略已通过验证时保留验证后的用户 0 VPN 状态。只有恢复全部成功才清理操作日志。清理结束时重启 Ensure，并在 Companion 已安装时执行修复。已写入的 self row 和已完成的安装保留。空失败列表表示安装配置成功。
+任一阶段失败即停止后续阶段，记录 `CompanionSetupFailure(error: RpcError)`。收尾恢复本次尝试修改的 Private DNS 和 `mdmservice` 运行状态，恢复成功后清理日志，并在 Companion 已安装时恢复 Ensure。已写入的 self row 和已完成的安装保留。空失败列表表示安装配置成功。VPN 策略与授权由各侧 App 通过 Android 管理，见 [VPN 运行时](vpn-runtime.md)。
 
-日志是下一次 `companion.setup` 的恢复记录。格式头为 `tekit.companion.setup.journal/1`，其后是逐字段的 `key=value` 行，字符串用百分号编码，`~` 表示 null，整数用规范十进制。解码拒绝未知、重复或缺失键及畸形内容。Primary 持有 `CompanionSetupIntent` 与 `AppState`。卸载和删除的接口见 [removal.md](removal.md)，更新路径和确认边界见 [installation.md](installation.md)。
+写入日志的格式头为 `tekit.companion.setup.journal/2`，字段为 `private_dns_mode`、`private_dns_specifier` 和 `mdmservice_uid`。每项写为一行 `key=value`，字符串用百分号编码，`~` 表示 null，整数用规范十进制。读入时严格校验格式与字段。兼容 `/1` 的 VPN 字段用于恢复保护检查：记录中的非空 Always-on 包必须与当前包一致，记录为 Lockdown 时当前也须具有非空 VPN 包及 Lockdown。检查失败时需通过 Android 恢复保护后重试。可恢复项为 Private DNS 与 `mdmservice` 状态，VPN 快照字段仅供检查。
+
+卸载和删除的接口见 [removal.md](removal.md)，更新路径和确认边界见 [installation.md](installation.md)。
 
 ## 窗口、任务与设备动作
 
