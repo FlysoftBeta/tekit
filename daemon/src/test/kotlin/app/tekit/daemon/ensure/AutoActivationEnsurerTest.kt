@@ -11,7 +11,6 @@ class AutoActivationEnsurerTest {
         usbDebugging = false,
         allowDocumentsUi = false,
         allowBluetooth = false,
-        vpnEnabled = false,
         autoActivation = enabled,
         alwaysRunApps = emptyList(),
     )

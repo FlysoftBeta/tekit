@@ -20,7 +20,6 @@ class AppStateTest {
                 usbDebugging = false,
                 allowDocumentsUi = false,
                 allowBluetooth = false,
-                vpnEnabled = false,
                 autoActivation = true,
                 alwaysRunApps = emptyList(),
             )
@@ -63,7 +62,6 @@ class AppStateTest {
                 usbDebugging = true,
                 allowDocumentsUi = true,
                 allowBluetooth = true,
-                vpnEnabled = false,
                 autoActivation = false,
                 alwaysRunApps = listOf("com.example.one", "com.example.two"),
             )

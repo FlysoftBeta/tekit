@@ -72,7 +72,7 @@ Android 撤销 VPN 授权或服务销毁时也进入服务清理。Core 关闭�
 
 ## 升级注意事项
 
-- 新增描述符路径时，须明确 `detachFd()` 前后、原生入口失败及监听器关闭时的所有权。每个新 Companion TUN 使用新 token。token 语义与 [Bridge](bridge.md) 的 offer、take、withdraw 同步。
+- 新增描述符路径时，须明确 `detachFd()` 前后、原生入口失败及监听器关闭时的所有权。每个新 Companion TUN 使用新 token。token 与描述符归属由[跨资料 VPN 会话](bridge.md#跨资料-vpn-会话)约定。
 - Companion 的回程提供者和进程角色须在服务可运行前就绪，涵盖系统 always-on 入口。
 - Rewriter 所用 PEM 随 APK 编译，打包与设备、主机的证书约定见 [发布](release.md)。运行中重载沿用当前 `CoreOverrides.rewriterRules`，新域名集合在下次 Core 启动时生成。
 - 目标系统需要验证 DPM 策略配置及撤销、跨资料 URI 授权与撤回、重启和工作资料暂停后的恢复，以及跨资料 TUN 的实际读写、连接归属和 Lockdown 的断线行为。代码中的会话与挂载状态仅表示对应的检查有结果。

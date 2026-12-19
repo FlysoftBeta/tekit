@@ -20,7 +20,6 @@ internal class CoreHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
         on(Methods.SystemHello) {
             HelloResult(
-                protocolVersion = Endpoints.PROTOCOL_VERSION,
                 daemonVersionCode = DaemonVersion.code,
                 pid = Process.myPid(),
                 uid = Process.myUid(),
@@ -30,7 +29,6 @@ internal class CoreHandlers(private val runtime: DaemonRuntime) {
         on(Methods.SystemStatus) {
             val session = runtime.session
             DaemonStatus(
-                protocolVersion = Endpoints.PROTOCOL_VERSION,
                 pid = Process.myPid(),
                 uid = Process.myUid(),
                 state = runtime.lifecycle.state,

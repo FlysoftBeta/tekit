@@ -13,21 +13,15 @@ import android.os.Bundle
 import android.os.IBinder
 import app.tekit.bridge.IDaemonService
 import app.tekit.protocol.Endpoints
-import app.tekit.vpn.ConnectionOwners
 import java.io.File
-import java.net.InetAddress
-import java.net.InetSocketAddress
 import java.security.MessageDigest
-import java.security.SecureRandom
 
 /**
  * The App's exported bridge: tekit-daemon attaches here and receives everything it needs to operate.
  *
- * Only UID 1000 may call the bridge methods: `attach` carries the package service binders and the
- * current App APK metadata, and `resolveOwner` resolves one connection owner through the main-user
- * [ConnectionOwners]. The daemon validates every key, so the key set is exactly the frozen bridge
- * contract and nothing else. Package facts are read through the public [PackageManager]; the two
- * hidden package binders are reached by reflection only.
+ * Only UID 1000 may call `attach`. Both processes verify the build version before publishing
+ * either side of the session. The reply carries the system service binders and installed APK
+ * metadata from [PackageManager].
  */
 class BridgeProvider : ContentProvider() {
     /** One APK digest per process: the APK is over 100 MB with GeckoView, so hashing per attach stalls. */
@@ -46,13 +40,6 @@ class BridgeProvider : ContentProvider() {
      */
     private var processSourceDir = ""
 
-    /** The main-user resolver for [resolveOwner], created once and kept for this process lifetime. */
-    private val connectionOwners: ConnectionOwners by lazy {
-        val appContext = context?.applicationContext
-            ?: throw IllegalStateException("the bridge provider has no context")
-        ConnectionOwners(appContext)
-    }
-
     override fun onCreate(): Boolean {
         processSourceDir = context?.applicationInfo?.sourceDir.orEmpty()
         return true
@@ -65,7 +52,6 @@ class BridgeProvider : ContentProvider() {
         }
         return when (method) {
             Endpoints.BRIDGE_METHOD_ATTACH -> attach(extras)
-            Endpoints.BRIDGE_METHOD_RESOLVE_OWNER -> resolveOwner(extras)
             else -> throw UnsupportedOperationException("unsupported bridge method: $method")
         }
     }
@@ -74,75 +60,35 @@ class BridgeProvider : ContentProvider() {
         val data = extras ?: throw SecurityException("the bridge attach has no extras")
         val binder = data.getBinder(Endpoints.BRIDGE_EXTRA_DAEMON)
             ?: throw SecurityException("the bridge attach has no daemon binder")
-        val protocol = requiredInt(data, Endpoints.BRIDGE_EXTRA_PROTOCOL)
-        if (protocol != Endpoints.PROTOCOL_VERSION) {
-            throw IllegalStateException(
-                "the daemon protocol $protocol does not match ${Endpoints.PROTOCOL_VERSION}",
-            )
-        }
         val pid = requiredInt(data, Endpoints.BRIDGE_EXTRA_PID)
         if (pid <= 0) {
-            throw IllegalStateException("the daemon pid $pid is invalid")
+            throw IllegalArgumentException("the daemon pid $pid is invalid")
         }
         val uid = requiredInt(data, Endpoints.BRIDGE_EXTRA_UID)
         if (uid != Binder.getCallingUid()) {
             throw SecurityException("the daemon uid $uid does not match the caller ${Binder.getCallingUid()}")
         }
+        val appContext = context ?: throw IllegalStateException("the bridge provider has no context")
+        val info = selfPackageInfo(appContext)
+        val sourceDir = info.applicationInfo?.sourceDir
+            ?: throw IllegalStateException("the App has no source directory")
+        if (processSourceDir != sourceDir || info.longVersionCode != BuildConfig.VERSION_CODE.toLong()) {
+            throw IllegalStateException("the App process runs $processSourceDir, installed APK is $sourceDir")
+        }
+        val versionCode = data.getInt(Endpoints.BRIDGE_EXTRA_VERSION_CODE)
+        if (!DaemonVersionCheck.matches(versionCode)) {
+            return Bundle().apply {
+                putInt(Endpoints.BRIDGE_REPLY_VERSION_CODE, BuildConfig.VERSION_CODE)
+            }
+        }
         val daemon = IDaemonService.Stub.asInterface(binder)
             ?: throw SecurityException("the bridge attach has no daemon service")
         return DaemonRegistry.attaching {
-            val reply = buildReply()
+            val reply = buildReply(appContext, info, sourceDir)
             DaemonRegistry.attach(daemon)
             reply
         }
     }
-
-    /**
-     * Resolves one connection owner for the daemon through the main-user [ConnectionOwners].
-     *
-     * The source and target addresses come from the bridge extras. A missing or malformed extra, an
-     * invalid address and a failed lookup answer an empty Bundle; the owner key is present only
-     * when a package is resolved.
-     */
-    private fun resolveOwner(extras: Bundle?): Bundle {
-        val data = extras ?: return Bundle()
-        return try {
-            val protocol = ownerInt(data, Endpoints.BRIDGE_EXTRA_OWNER_PROTOCOL)
-            val sourceIp = ownerString(data, Endpoints.BRIDGE_EXTRA_OWNER_SOURCE_IP)
-            val sourcePort = ownerInt(data, Endpoints.BRIDGE_EXTRA_OWNER_SOURCE_PORT)
-            val targetIp = ownerString(data, Endpoints.BRIDGE_EXTRA_OWNER_TARGET_IP)
-            val targetPort = ownerInt(data, Endpoints.BRIDGE_EXTRA_OWNER_TARGET_PORT)
-            val owner = connectionOwners.resolve(
-                protocol,
-                InetSocketAddress(InetAddress.getByName(sourceIp), sourcePort),
-                InetSocketAddress(InetAddress.getByName(targetIp), targetPort),
-            )
-            Bundle().apply {
-                owner?.takeIf { it.isNotBlank() }?.let {
-                    putString(Endpoints.BRIDGE_REPLY_OWNER, it)
-                }
-            }
-        } catch (failure: Exception) {
-            Bundle()
-        } catch (failure: LinkageError) {
-            Bundle()
-        }
-    }
-
-    private fun ownerInt(bundle: Bundle, key: String): Int =
-        if (bundle.containsKey(key)) {
-            bundle.getInt(key)
-        } else {
-            throw SecurityException("the bridge owner query has no $key")
-        }
-
-    private fun ownerString(bundle: Bundle, key: String): String =
-        if (bundle.containsKey(key)) {
-            bundle.getString(key)
-                ?: throw SecurityException("the bridge owner query has no $key")
-        } else {
-            throw SecurityException("the bridge owner query has no $key")
-        }
 
     override fun query(
         uri: Uri,
@@ -166,12 +112,7 @@ class BridgeProvider : ContentProvider() {
         selectionArgs: Array<out String>?,
     ): Int = throw UnsupportedOperationException()
 
-    private fun buildReply(): Bundle {
-        val appContext = context ?: throw IllegalStateException("the bridge provider has no context")
-        val appInfo = appContext.applicationInfo
-        val info = selfPackageInfo(appContext)
-        val sourceDir = info.applicationInfo?.sourceDir
-            ?: throw IllegalStateException("the App has no source directory")
+    private fun buildReply(appContext: Context, info: PackageInfo, sourceDir: String): Bundle {
         val source = File(sourceDir)
         if (!source.isFile) {
             throw IllegalStateException("the App APK is missing at $sourceDir")
@@ -186,25 +127,16 @@ class BridgeProvider : ContentProvider() {
                 putBinder(Endpoints.BRIDGE_REPLY_ACTIVITY_TASK_MANAGER, it)
             }
             putBinder(Endpoints.BRIDGE_REPLY_USAGE_STATS_MANAGER, usageStatsManagerBinder())
-            // A 2.1.0 daemon requires both keys to attach, and must attach to be restarted from this
-            // APK. Empty values keep it from loading a snapshot library.
-            putString(Endpoints.BRIDGE_REPLY_NATIVE_LIBRARY_DIR, "")
-            putString(Endpoints.BRIDGE_REPLY_PRIMARY_ABI, "")
-            putInt(Endpoints.BRIDGE_REPLY_APP_UID, appInfo.uid)
+            putInt(Endpoints.BRIDGE_REPLY_APP_UID, appContext.applicationInfo.uid)
             putInt(Endpoints.BRIDGE_REPLY_APP_USER_ID, currentUserId())
             putString(Endpoints.BRIDGE_REPLY_PACKAGE, appContext.packageName)
             putString(Endpoints.BRIDGE_REPLY_SOURCE_DIR, sourceDir)
             putString(Endpoints.BRIDGE_REPLY_PROCESS_SOURCE_DIR, processSourceDir)
-            putInt(
-                Endpoints.BRIDGE_REPLY_VERSION_CODE,
-                info.longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-            )
+            putInt(Endpoints.BRIDGE_REPLY_VERSION_CODE, BuildConfig.VERSION_CODE)
             putString(Endpoints.BRIDGE_REPLY_VERSION_NAME, info.versionName ?: "")
             putString(Endpoints.BRIDGE_REPLY_SIGNATURE, signingCertificateMd5(info))
             putString(Endpoints.BRIDGE_REPLY_MD5, digest.md5)
             putLong(Endpoints.BRIDGE_REPLY_SIZE, digest.size)
-            putInt(Endpoints.BRIDGE_EXTRA_PROTOCOL, Endpoints.PROTOCOL_VERSION)
-            putLong(Endpoints.BRIDGE_REPLY_SESSION, SESSION_ID)
         }
     }
 
@@ -323,7 +255,6 @@ class BridgeProvider : ContentProvider() {
         const val WINDOW_SERVICE = "window"
         const val ACTIVITY_TASK_SERVICE = "activity_task"
         const val USAGE_STATS_SERVICE = "usagestats"
-        val SESSION_ID: Long = SecureRandom().nextLong() and Long.MAX_VALUE
 
         fun md5Hex(file: File): String {
             val digest = MessageDigest.getInstance("MD5")

@@ -28,7 +28,7 @@
 
 `daemon` 模式对已有持有者执行 `TAKE_OVER`。`boot` 模式在目标一致且持有者版本大于等于启动版本时发送 attach 并退出。目标不同、目标或版本无法读取、持有者版本较低时执行 `TAKE_OVER`。
 
-交接时，新 Daemon 先向 Primary 预告其 Binder，再请求持有者让渡，轮询绑定最多 35 秒。预告结果是 `ANSWERED`、`PERSISTENT` 或 `NO_ANSWER`，其中 `PERSISTENT` 在取得锁后触发 Primary 进程重建。
+交接时，新 Daemon 先尝试向同版本 Primary 预告其 Binder，再通过实例锁请求持有者让渡，轮询绑定最多 35 秒。让渡请求适用于各构建版本。预告结果是 `ANSWERED`、`PERSISTENT` 或 `NO_ANSWER`，其中 `PERSISTENT` 在取得锁后触发 Primary 进程重建。
 
 `Handoff` 同时只启动一个替换进程，并发请求共享结果。替换进程继承输出，使用已安装 APK 的 `sourceDir` 作为 `CLASSPATH`。参数由 `daemonProcessArguments(targetUserId)` 生成，对应 `/system/bin/app_process /system/bin --nice-name=tekit-daemon app.tekit.daemon.DaemonMain daemon <userId>`。持有者收到替换进程的让渡请求才确认交接。等待期间持有者继续服务，替换进程退出或无应答时也继续服务。
 
@@ -46,7 +46,7 @@
 | `EXCLUSIVE` | 独占操作持有实例，后续独占请求最多等待 5 秒。释放时只结束同名操作的独占 |
 | `STOPPING` | 停止释放等待者，后续独占请求返回 `UNAVAILABLE` |
 
-`Lifecycle.stop()` 只运行一次退出钩子并以退出码 0 结束。每个钩子在线程中运行，最长等待 10 秒，超时则中断并记录。资源清理包括两条连接、兼容 Binder 接口持有的描述符、Ensure 循环和显示密度所有者。交接成功时 `scheduleExitAfterReply()` 进入 `STOPPING`，延迟 500 毫秒执行退出。
+`Lifecycle.stop()` 只运行一次退出钩子并以退出码 0 结束。每个钩子在线程中运行，最长等待 10 秒，超时则中断并记录。资源清理包括两条连接、Ensure 循环和显示密度所有者。交接成功时 `scheduleExitAfterReply()` 进入 `STOPPING`，延迟 500 毫秒执行退出。
 
 Primary 会话创建目标用户的 `Packages` 和 `Installer`，也给 `MainScope` 提供用户 0 的包管理 Binder。Primary 断开时清除相应会话与包服务引用。Companion 连接单独发布 `companionSession`，断开时清除这一引用。`BootCoordinator` 在 Companion 连接时测量一次用户 0 的显示基线，失败只更新 `lastError` 和日志。
 

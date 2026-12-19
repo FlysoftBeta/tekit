@@ -33,34 +33,4 @@ interface IDaemonService {
 
     /** Copies the whole logcat buffer into [sink], closes it, and reports the end through [callback]. */
     oneway void startLogcatDump(in ParcelFileDescriptor sink, IDaemonCallback callback);
-
-    /**
-     * Companion role: offers the primary user's TUN under [token]. An offer with the token the
-     * daemon currently holds closes the received descriptor and keeps the held one; a different
-     * token replaces the held descriptor. The daemon owns the received descriptor from this call
-     * on in either case, and the caller keeps its own descriptor. The reply frame goes to
-     * [callback].
-     */
-    oneway void offerCompanionTun(String token, in ParcelFileDescriptor tun, IDaemonCallback callback);
-
-    /**
-     * Primary role: writes a new duplicate of the held TUN into tun[0]; the daemon keeps its held
-     * descriptor for later takes and the caller closes the returned descriptor. The caller passes
-     * a one-element array. Returns an encoded protocol frame whose success result carries the
-     * `app.tekit.protocol.CompanionTunTake` token of the TUN; no held TUN is NOT_FOUND.
-     */
-    String takeCompanionTun(out ParcelFileDescriptor[] tun);
-
-    /**
-     * Primary or companion role: withdraws the held TUN. The daemon closes and clears its
-     * descriptor; the reply frame goes to [callback].
-     */
-    oneway void withdrawCompanionTun(IDaemonCallback callback);
-
-    /**
-     * Primary role: resolves the owner of one connection through the main-user companion App.
-     * Returns the owning package, or null when no owner is known or the lookup is unavailable.
-     */
-    String resolveCompanionOwner(int protocol, String sourceIp, int sourcePort, String targetIp,
-            int targetPort);
 }

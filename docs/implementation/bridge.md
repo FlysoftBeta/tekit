@@ -15,16 +15,16 @@ Daemon 在发布 Primary 会话、完成 `firstSession` 并建立包服务、安
 
 ## Attach 请求
 
-Provider 对 `attach` 和 `resolveOwner` 均检查 Binder 调用 UID 为 `SYSTEM_UID`。它只支持这两个方法。
+Provider 仅接受 Binder 调用 UID 为 `SYSTEM_UID` 的 `attach`。
 
 | Bundle 字段 | 类型 | 含义 |
 | --- | --- | --- |
 | `daemon` | Binder | `IDaemonService` |
-| `protocolVersion` | Int | 必须等于 `Endpoints.PROTOCOL_VERSION` |
+| `versionCode` | Int | Daemon 的编译版本，必须等于 App 进程的 `BuildConfig.VERSION_CODE` |
 | `pid` | Int | Daemon 进程 ID，必须大于 0 |
 | `uid` | Int | Daemon UID，必须等于 Binder 调用 UID |
 
-Provider 校验 Bundle 和 Binder 后，在 `DaemonRegistry.attaching` 作用域内登记绑定并生成回复。App 通过 `isAttaching()` 跟踪正在进行的连接。首轮回复需要计算 APK 摘要，App 会延长等待。
+Provider 核对调用身份和运行中 APK。请求缺少有效版本或版本不等时，仅回复 App 的 `versionCode`。条件满足后，Provider 在 `DaemonRegistry.attaching` 内生成会话回复，再向 `DaemonRegistry` 注册 Binder。App 通过 `isAttaching()` 跟踪正在进行的连接。首轮回复需要计算 APK 摘要，App 会延长等待。
 
 ## Attach 回复
 
@@ -35,20 +35,17 @@ Provider 校验 Bundle 和 Binder 后，在 `DaemonRegistry.attaching` 作用域
 | `windowManager` | Binder | `window` 服务 |
 | `activityTaskManager` | Binder? | `activity_task` 服务，Android 9 可缺省 |
 | `usageStatsManager` | Binder | `usagestats` 服务 |
-| `nativeLibraryDir`、`primaryAbi` | String | 兼容连接的空字符串 |
 | `appUid`、`userId` | Int | App UID 和所属用户 |
 | `packageName` | String | App 包名 |
 | `sourceDir` | String | 已安装 APK 路径 |
-| `processSourceDir` | String? | Provider 创建时捕获的运行中 APK 路径，可缺省 |
-| `versionCode`、`versionName` | Int、String | 已安装 App 版本 |
+| `processSourceDir` | String | Provider 创建时捕获的运行中 APK 路径 |
+| `versionCode`、`versionName` | Int、String | App 进程的编译版本码和已安装版本名 |
 | `signature`、`md5` | String | 签名证书字节的 MD5 与已安装 APK 的 MD5 |
 | `size` | Long | 已安装 APK 字节数 |
-| `session` | Long | 每个 App 进程的正数会话标识 |
-| `protocolVersion` | Int | 协议版本 |
 
-Provider 按 APK 路径和大小在进程内复用文件摘要。Daemon 从回复建立 `AppSession`。其中 `packageManager`、`packageInstaller`、`windowManager`、`usageStatsManager`、`packageName`、`sourceDir`、`versionCode`、`versionName`、`signature`、`md5` 和 `size` 为必填项，`appUid` 需大于等于 0，`userId` 须等于预期用户。`activityTaskManager` 和 `processSourceDir` 可缺省。回复中的 `session`、`protocolVersion` 和兼容空字符串由 Provider 提供，版本检查使用 attach 请求中的字段。缺少必填项或用户不匹配时，Daemon 按 `PROTOCOL` 处理并继续重试。
+Provider 按 APK 路径和大小在进程内复用文件摘要。`activityTaskManager` 可缺省。Daemon 先比较回复的 `versionCode` 是否等于 `DaemonVersion.code`，再校验 `appUid` 非负、`userId` 等于预期用户、运行中和已安装的 APK 路径相符，并读取系统服务和 APK 元数据。回复缺少必填项或校验失败时，Daemon 按 `PROTOCOL` 处理并重试。校验通过后，正式连接循环才发布 `AppSession`。
 
-交接时，`AppBridge.announce` 在取得实例锁前向 Primary 交付 Binder，间隔 200 毫秒重试，调用窗口为 30 秒。它返回 `ANSWERED`、`PERSISTENT` 或 `NO_ANSWER`。若回复显示运行中 APK 已被替换，普通进程最多结束一次后重试，persistent 进程由 Daemon 取得锁后重建。只有正式连接循环发布会话。交接流程见 [daemon.md](daemon.md)。
+交接时，`AppBridge.announce` 在取得实例锁前向 Primary 交付 Binder，间隔 200 毫秒重试，调用窗口为 30 秒。它返回 `ANSWERED`、`PERSISTENT` 或 `NO_ANSWER`。若 Provider 报告运行中 APK 已被替换，普通进程最多结束一次后重试，persistent 进程由 Daemon 取得锁后重建。交接流程见 [daemon.md](daemon.md)。
 
 ## 通用调用与权限
 
@@ -71,24 +68,12 @@ Daemon 以 Binder UID 匹配已发布会话。只匹配 Primary 得到 `PRIMARY`
 | 5 | `oneway startLogStream(in fd, callback)` | 流结束帧 | Primary |
 | 6 | `oneway startDmesgStream(in fd, callback)` | 流结束帧 | Primary |
 | 7 | `oneway startLogcatDump(in fd, callback)` | 流结束帧 | Primary |
-| 8 | `oneway offerCompanionTun(token, in fd, callback)` | 一次回调帧 | Companion |
-| 9 | `String takeCompanionTun(out fd[1])` | `CompanionTunTake(token)` 结果帧和描述符 | Primary |
-| 10 | `oneway withdrawCompanionTun(callback)` | 一次回调帧 | Primary 或 Companion |
-| 11 | `String resolveCompanionOwner(protocol, sourceIp, sourcePort, targetIp, targetPort)` | 包名或 `null` | Primary，且 Companion 已连接 |
 
 `IDaemonCallback.onFrame(frame)` 是 `oneway`，携带编码后的 `response` 或 `failure`。缺少回调时 Daemon 丢弃请求并关闭已接收的描述符。同步返回描述符的事务要求长度为 1 的输出数组，接收方关闭返回的描述符。
 
 任务快照成功帧的 `id` 为 0、结果为空。工作线程将质量 85 的 JPEG 写入管道。快照缺失返回 `NOT_FOUND`。客户端在专用线程等待 3 秒，超时后停止该进程后续的快照读取。
 
 日志事务对应持续 logcat、一次 dmesg 和一次 logcat dump。收到有效调用后，`LogStreams` 接管 Daemon 端 sink，复制输出、关闭描述符并等待子进程结束，最后交付一帧。App 在 Binder 调用返回后关闭该 sink 的 App 端副本。
-
-## Daemon 兼容事务
-
-表中第 8 至 11 项保留给使用 Daemon VPN 接口的兼容客户端。当前 App VPN 的租约和 owner 查询走下文的跨资料会话。
-
-`CompanionTun` 最多持有一个描述符及其 token。首次 offer 保存描述符和 token。同 token 的 offer 关闭收到的副本并沿用所持描述符，不同 token 的 offer 替换描述符并关闭被替换项。take 返回所持描述符的新副本及 token，保留 Daemon 的描述符供后续调用。withdraw 和 close 关闭并清空所持描述符，多次调用结果一致。
-
-空 token 的 offer 返回 `BAD_REQUEST`。没有所持 TUN 时 take 返回 `NOT_FOUND`，非法 token 或畸形结果按 `PROTOCOL` 处理。兼容的 owner 查询由 Daemon 校验角色及 Companion 会话后，在 Main User 调用 App Provider 的 `resolveOwner`，未知归属返回 `null`。
 
 ## 跨资料 VPN 会话
 
@@ -108,16 +93,15 @@ Companion 的 VPN 服务拥有原始 TUN，Companion 会话持有一个发布副
 ## 升级与代码入口
 
 - AIDL 新事务追加到接口末尾。同步描述符调用保留长度为 1 的数组。
-- Attach Bundle 与 RPC 版本变化需要协调发布。新增必填键需要双方同时支持。
+- Attach Bundle、RPC 和 AIDL 随同一 APK 发布。变更契约时同步更新调用端和实现端。
 - 新通用方法需要匹配的 `Methods`、序列化器和处理器。需要独占时更新 `MutatingMethods`。Companion 方法白名单、专属方法集和类型化角色矩阵分别维护。
-- 通用文件调用由双方各自关闭收到或持有的副本。跨调用存活的描述符在返回前交给 `LogStreams` 或 `CompanionTun`。
+- 通用文件调用由双方各自关闭收到或持有的副本。日志描述符在返回前交给 `LogStreams`。
 
 | 路径 | 职责 |
 | --- | --- |
-| [BridgeProvider.kt](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt)、[DaemonRegistry.kt](../../app/src/main/kotlin/app/tekit/DaemonRegistry.kt) | App 端接入、回复、Binder 和归属查询 |
+| [BridgeProvider.kt](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt)、[DaemonRegistry.kt](../../app/src/main/kotlin/app/tekit/DaemonRegistry.kt) | App 端接入、回复及 Binder 登记 |
 | [DaemonClient.kt](../../app/src/main/kotlin/app/tekit/DaemonClient.kt) | App 端 RPC、超时和描述符生命周期 |
 | [AppBridge.kt](../../daemon/src/main/kotlin/app/tekit/daemon/AppBridge.kt)、[AppBridgeTargets.kt](../../daemon/src/main/kotlin/app/tekit/daemon/AppBridgeTargets.kt)、[AppSession.kt](../../daemon/src/main/kotlin/app/tekit/daemon/AppSession.kt) | Daemon 端连接、预期用户、回复校验及会话 |
 | [DaemonServer.kt](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonServer.kt)、[SessionAccess.kt](../../daemon/src/main/kotlin/app/tekit/daemon/SessionAccess.kt) | 调度、独占、权限与类型化接口 |
-| [CompanionTun.kt](../../daemon/src/main/kotlin/app/tekit/daemon/CompanionTun.kt)、[CompanionOwnerLookup.kt](../../daemon/src/main/kotlin/app/tekit/daemon/CompanionOwnerLookup.kt) | TUN 持有和归属查询 |
 | [CrossProfileVpnSession.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CrossProfileVpnSession.kt)、[IPrimaryVpnEndpoint.aidl](../../vpn/src/main/aidl/app/tekit/vpn/IPrimaryVpnEndpoint.aidl)、[ICompanionVpnEndpoint.aidl](../../vpn/src/main/aidl/app/tekit/vpn/ICompanionVpnEndpoint.aidl) | 跨资料 VPN 会话与事务 |
 | [IDaemonService.aidl](../../bridge/src/main/aidl/app/tekit/bridge/IDaemonService.aidl)、[IDaemonCallback.aidl](../../bridge/src/main/aidl/app/tekit/bridge/IDaemonCallback.aidl) | Binder 事务 |

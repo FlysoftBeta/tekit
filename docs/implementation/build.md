@@ -115,7 +115,6 @@ Release 启用 R8 收缩和优化，`isMinifyEnabled = true`、`isShrinkResource
 | --- | --- | --- |
 | App 版本 | [app/build.gradle.kts](../../app/build.gradle.kts) 的 `versionCode`、`versionName` | APK 元数据、App 握手、`UpdateInstallParams`、归档命名 |
 | Daemon 版本 | [daemon/build.gradle.kts](../../daemon/build.gradle.kts) 的 `VERSION_CODE`、`VERSION_NAME` | `DaemonVersion` 在 `system.hello` 和 `system.status` 报告实际运行的构建身份 |
-| 协议版本 | [Endpoints.kt](../../protocol/src/main/kotlin/app/tekit/protocol/Endpoints.kt) 的 `PROTOCOL_VERSION` | Bridge attach、握手的线协议版本 |
 | Rewriter PEM | `develop/release/cert/iflytek.pem` | `:vpn` 的 `BuildConfig.DEFAULT_REWRITER_PEM`、主机侧 TLS 和 Boot Network 证书校验 |
 | OEM MDM SDK 字段 | `develop/release/mdm-sdk.properties` | `:app` 的 `BuildConfig.MDM_SDK_*`，由 `MdmApi` 使用 |
 

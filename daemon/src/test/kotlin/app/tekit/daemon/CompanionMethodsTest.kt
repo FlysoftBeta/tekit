@@ -43,7 +43,6 @@ class CompanionMethodsTest {
             Methods.SystemPermissions.name to false,
             Methods.SystemRepair.name to false,
             Methods.SystemPolicy.name to false,
-            Methods.VpnRestore.name to false,
             Methods.SystemStartActivity.name to false,
             Methods.SystemReboot.name to false,
             Methods.SystemStop.name to false,

@@ -16,7 +16,7 @@ class EnsureGateTest {
     fun aPolicyBeforeTheMainCompanionIsInstalledIsOnlyRecorded() {
         val ensurer = RecordingEnsurer()
         val engine = engine(ensurer, installed = { false })
-        val policy = policy(vpnEnabled = true)
+        val policy = policy(autoActivation = true)
 
         val snapshot = engine.apply(policy)
 
@@ -29,7 +29,7 @@ class EnsureGateTest {
     fun aPolicyWritesOnceTheMainCompanionIsInstalled() {
         val ensurer = RecordingEnsurer()
         val engine = engine(ensurer, installed = { true })
-        val policy = policy(vpnEnabled = true)
+        val policy = policy(autoActivation = true)
 
         engine.apply(policy)
 
@@ -40,7 +40,7 @@ class EnsureGateTest {
     fun aRepairBeforeTheMainCompanionIsInstalledOnlyReadsTheSnapshot() {
         val ensurer = RecordingEnsurer()
         val engine = engine(ensurer, installed = { false })
-        engine.record(policy(vpnEnabled = true))
+        engine.record(policy(autoActivation = true))
 
         val snapshot = engine.repair()
 
@@ -52,7 +52,7 @@ class EnsureGateTest {
     fun aRepairWritesWhenTheMainCompanionIsInstalled() {
         val ensurer = RecordingEnsurer()
         val engine = engine(ensurer, installed = { true })
-        val policy = policy(vpnEnabled = true)
+        val policy = policy(autoActivation = true)
         engine.record(policy)
 
         engine.repair()
@@ -65,11 +65,11 @@ class EnsureGateTest {
         var installed = true
         val ensurer = RecordingEnsurer()
         val engine = engine(ensurer, installed = { installed })
-        engine.apply(policy(vpnEnabled = true))
+        engine.apply(policy(autoActivation = true))
         assertEquals(1, ensurer.policies.size)
 
         installed = false
-        engine.apply(policy(vpnEnabled = false))
+        engine.apply(policy(autoActivation = false))
         engine.repair()
 
         assertEquals(1, ensurer.policies.size)
@@ -86,7 +86,7 @@ class EnsureGateTest {
             assertFalse(engine.isRunning)
 
             installed = true
-            engine.record(policy(vpnEnabled = true))
+            engine.record(policy(autoActivation = true))
             engine.start(scope)
             assertTrue(engine.isRunning)
         } finally {
@@ -122,12 +122,11 @@ class EnsureGateTest {
             installed = installed,
         )
 
-    private fun policy(vpnEnabled: Boolean): DevicePolicy = DevicePolicy(
+    private fun policy(autoActivation: Boolean): DevicePolicy = DevicePolicy(
         usbDebugging = false,
         allowDocumentsUi = false,
         allowBluetooth = false,
-        vpnEnabled = vpnEnabled,
-        autoActivation = false,
+        autoActivation = autoActivation,
         alwaysRunApps = emptyList(),
     )
 

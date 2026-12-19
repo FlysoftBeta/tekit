@@ -28,9 +28,7 @@ import app.tekit.protocol.DaemonStatus
 import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.DisplayBaselineParams
 import app.tekit.protocol.DisplayDensityParams
-import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
-import app.tekit.protocol.HelloResult
 import app.tekit.protocol.IflyLoginState
 import app.tekit.protocol.ManagedProfileDeleteResult
 import app.tekit.protocol.MdmInstalled
@@ -214,9 +212,6 @@ class ProductRuntime internal constructor(
     fun interface Listener {
         fun onRuntimeChanged(snapshot: Snapshot)
     }
-
-    /** The hello/status pair of one handshake, taken before the version decision. */
-    private data class HandshakeReply(val hello: HelloResult, val status: DaemonStatus)
 
     /** The daemon RPC client; the dock reads recents, task control and snapshots through it too. */
     internal val daemonClient = DaemonClient()
@@ -471,10 +466,7 @@ class ProductRuntime internal constructor(
         return next
     }
 
-    /**
-     * Runs one daemon method. A missing daemon or a daemon without that method becomes
-     * [NEEDS_DAEMON], so the UI shows one readable message instead of an error code.
-     */
+    /** Runs one daemon method and reports an unavailable connection to the caller. */
     suspend fun <P, R> daemonCall(method: Method<P, R>, params: P): R {
         if (!DaemonRegistry.isConnected()) {
             throw RpcException(ErrorCode.UNAVAILABLE, NEEDS_DAEMON)
@@ -482,7 +474,7 @@ class ProductRuntime internal constructor(
         try {
             return daemonClient.call(method, params)
         } catch (failure: RpcException) {
-            if (failure.code == ErrorCode.UNKNOWN_METHOD || failure.code == ErrorCode.UNAVAILABLE) {
+            if (failure.code == ErrorCode.UNAVAILABLE) {
                 throw RpcException(failure.code, NEEDS_DAEMON, failure)
             }
             throw failure
@@ -1193,18 +1185,15 @@ class ProductRuntime internal constructor(
      * can see PERMISSION_DENIED or UNAVAILABLE for a few milliseconds. Both methods are idempotent;
      * retry only those two codes, up to [MAX_HANDSHAKE_RETRIES] times, 200 ms apart.
      */
-    private suspend fun handshakeReply(): HandshakeReply {
+    private suspend fun handshakeStatus(): DaemonStatus {
         var lastFailure: RpcException? = null
         for (attempt in 0..MAX_HANDSHAKE_RETRIES) {
             try {
                 val hello = daemonClient.call(Methods.SystemHello, Unit)
-                if (hello.protocolVersion != Endpoints.PROTOCOL_VERSION) {
-                    throw RpcException(
-                        ErrorCode.PROTOCOL,
-                        "daemon protocol ${hello.protocolVersion} does not match ${Endpoints.PROTOCOL_VERSION}",
-                    )
-                }
-                return HandshakeReply(hello, daemonClient.call(Methods.SystemStatus, Unit))
+                requireDaemonVersion(hello.daemonVersionCode)
+                val status = daemonClient.call(Methods.SystemStatus, Unit)
+                requireDaemonVersion(status.daemonVersionCode)
+                return status
             } catch (failure: RpcException) {
                 if (!failure.code.isAttachRace()) throw failure
                 lastFailure = failure
@@ -1216,13 +1205,9 @@ class ProductRuntime internal constructor(
         throw lastFailure ?: RpcException(ErrorCode.INTERNAL, "the daemon handshake made no attempt")
     }
 
-    /**
-     * Runs one daemon handshake. A build mismatch is reported with its status; a matching build
-     * publishes the connected session state.
-     */
     private suspend fun handshake(daemon: IDaemonService) {
-        val reply = try {
-            handshakeReply()
+        val status = try {
+            handshakeStatus()
         } catch (failure: RpcException) {
             publish(currentDaemon = daemon) {
                 it.copy(
@@ -1235,38 +1220,14 @@ class ProductRuntime internal constructor(
             }
             return
         }
-        when (DaemonVersionCheck.relation(reply.hello.daemonVersionCode)) {
-            DaemonVersionRelation.DAEMON_NEWER ->
-                publishVersionMismatch(
-                    daemon,
-                    reply.status,
-                    "daemon 版本 ${reply.hello.daemonVersionCode} 高于 App 版本 " +
-                        "${DaemonVersionCheck.appCode}；版本回退不受支持",
-                )
-            DaemonVersionRelation.DAEMON_OLDER ->
-                publishVersionMismatch(
-                    daemon,
-                    reply.status,
-                    "daemon 版本 ${reply.hello.daemonVersionCode} 低于 App 版本 " +
-                        "${DaemonVersionCheck.appCode}；请重新安装 tekit",
-                )
-            DaemonVersionRelation.MATCH -> runHandshakeSteps(daemon, reply.status)
-        }
+        runHandshakeSteps(daemon, status)
     }
 
-    /** Publishes a daemon build this App cannot drive, keeping its status for the UI. */
-    private fun publishVersionMismatch(
-        daemon: IDaemonService,
-        status: DaemonStatus,
-        message: String,
-    ) {
-        publish(currentDaemon = daemon) {
-            it.copy(
-                daemonConnected = true,
-                daemonStatus = status,
-                permissions = null,
-                statusText = STATUS_VERSION_MISMATCH,
-                lastError = message,
+    private fun requireDaemonVersion(versionCode: Int) {
+        if (!DaemonVersionCheck.matches(versionCode)) {
+            throw RpcException(
+                ErrorCode.PROTOCOL,
+                "daemon versionCode $versionCode does not match ${BuildConfig.VERSION_CODE}",
             )
         }
     }
@@ -1288,13 +1249,13 @@ class ProductRuntime internal constructor(
                     snapshot.state.config.toDevicePolicy(),
                 )
             } catch (error: RpcException) {
-                HandshakeSteps.failureMessage(error, "推送策略失败")?.let { failure = it }
+                failure = "推送策略失败：${error.describe()}"
             }
             if (!isCurrent(daemon)) return@withLock
             try {
                 permissions = daemonClient.call(Methods.SystemPermissions, Unit)
             } catch (error: RpcException) {
-                HandshakeSteps.failureMessage(error, "读取权限状态失败")?.let { failure = it }
+                failure = "读取权限状态失败：${error.describe()}"
             }
         }
         if (!isCurrent(daemon)) return
@@ -1397,7 +1358,7 @@ class ProductRuntime internal constructor(
         } catch (failure: RpcException) {
             reportError(
                 when (failure.code) {
-                    ErrorCode.UNKNOWN_METHOD, ErrorCode.UNAVAILABLE -> "策略未推送：$NEEDS_DAEMON"
+                    ErrorCode.UNAVAILABLE -> "策略未推送：$NEEDS_DAEMON"
                     else -> "推送策略失败：${failure.describe()}"
                 },
             )
@@ -1537,7 +1498,6 @@ class ProductRuntime internal constructor(
         private const val STATUS_DISCONNECTED = "daemon 未连接"
         private const val STATUS_CONNECTING = "正在连接 daemon…"
         private const val STATUS_HANDSHAKE_FAILED = "daemon 已连接（握手失败）"
-        private const val STATUS_VERSION_MISMATCH = "daemon 版本不匹配"
         private const val MAX_HANDSHAKE_RETRIES = 3
         private const val HANDSHAKE_RETRY_DELAY_MS = 200L
 

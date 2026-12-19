@@ -29,7 +29,6 @@ data class BootPassthroughResponse(
 
 @Serializable
 data class HelloResult(
-    val protocolVersion: Int,
     val daemonVersionCode: Int,
     val pid: Int,
     val uid: Int,
@@ -46,7 +45,6 @@ enum class DaemonState {
 
 @Serializable
 data class DaemonStatus(
-    val protocolVersion: Int,
     val pid: Int,
     val uid: Int,
     val state: DaemonState,
@@ -62,19 +60,10 @@ data class DevicePolicy(
     val usbDebugging: Boolean,
     val allowDocumentsUi: Boolean,
     val allowBluetooth: Boolean,
-    val vpnEnabled: Boolean,
     /** The managed App's automatic activation intent, mirrored to the main user by the daemon. */
     val autoActivation: Boolean,
     val alwaysRunApps: List<String>,
 )
-
-/** One item of the one-shot VPN restore that failed. */
-@Serializable
-data class VpnRestoreFailure(val error: RpcError)
-
-/** The result of the one-shot `vpn.restore` op; the App stops the VPN only when it is empty. */
-@Serializable
-data class VpnRestoreResult(val failures: List<VpnRestoreFailure>)
 
 @Serializable
 data class PermissionSnapshot(
@@ -362,7 +351,3 @@ data class ForegroundSwitches(
         const val MAX_SWITCHES = 2000
     }
 }
-
-/** The result of `IDaemonService.takeCompanionTun`: [token] identifies the TUN the descriptor came from. */
-@Serializable
-data class CompanionTunTake(val token: String)

@@ -17,11 +17,6 @@ class AppProcessAnswerTest {
     }
 
     @Test
-    fun `a build that does not report its APK is replaced`() {
-        assertEquals(AppProcessAnswer.REPLACED, appProcessAnswer(null, INSTALLED))
-    }
-
-    @Test
     fun `only a refusal from the running App counts as replaced`() {
         assertEquals(
             AppProcessAnswer.REPLACED,

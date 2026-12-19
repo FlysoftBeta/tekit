@@ -12,7 +12,7 @@ Primary 在 Managed Profile 中持有产品状态并提供主要界面。Compani
 | Main User | Companion (`COMPANION`) | `CompanionRuntime` 和自动激活。主用户管理检查通过时装配跨资料 VPN 会话、`FORWARDER` 模式及 `CompanionVpnStartup` |
 | 非 Main User 且资料归属或管理检查失败 | `UNSUPPORTED` | VPN 为 `DISABLED`，启动器提供只读重装状态页 |
 
-角色在进程启动时确定，在下一次进程启动时重新解析。Primary 使用 device-protected Context 清理缓存、加载产品记录并恢复自更新，在解锁后初始化日志。[`CompanionRuntime`](../../app/src/main/kotlin/app/tekit/companion/CompanionRuntime.kt) 使用 `DaemonRegistry` 和 `DaemonClient` 请求打开固定目标的 Primary Dock。[`BridgeProvider`](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt) 提供的 Binder 附着与兼容归属查询是独立的 IPC 入口。Primary 的产品运行时和 Companion 的自动激活各自订阅 Daemon 连接。
+角色在进程启动时确定，在下一次进程启动时重新解析。Primary 使用 device-protected Context 清理缓存、加载产品记录并恢复自更新，在解锁后初始化日志。[`CompanionRuntime`](../../app/src/main/kotlin/app/tekit/companion/CompanionRuntime.kt) 使用 `DaemonRegistry` 和 `DaemonClient` 请求打开固定目标的 Primary Dock。[`BridgeProvider`](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt) 提供 Daemon Binder 的附着入口。Primary 的产品运行时和 Companion 的自动激活各自订阅 Daemon 连接。
 
 ### 管理组件声明
 
@@ -25,22 +25,21 @@ Primary 在 Managed Profile 中持有产品状态并提供主要界面。Compani
 [`ProductRuntime`](../../app/src/main/kotlin/app/tekit/ProductRuntime.kt) 管理产品记录、Daemon 会话、VPN 意图和日志。`snapshotFlow` 与监听器发布同一 `Snapshot`，字段包括 `state`、`daemonConnected`、`daemonStatus`、`permissions`、`statusText`、`lastError`，以及 `lastInstallMessage`、`lastUpdateMessage`、`lastCompanionRemoveMessage`、`lastManagedProfileDeleteMessage`、`lastAppListMessage`。
 
 - `updateState` 和 `updateConfig` 由 Primary 持久化。`persistState` 用于必须先写入记录的操作。配置变更更新日志配置，Primary 将派生设备策略推送给 Daemon。写入失败发布 `lastError`。
-- `daemonCall` 需要有效连接。无连接以及服务端返回 `UNKNOWN_METHOD` 或 `UNAVAILABLE` 时，通用操作入口将其报告为 `NEEDS_DAEMON`。`stopDaemon` 调用 `system.stop` 并发布断开状态。
+- `daemonCall` 需要有效连接。无连接或服务端返回 `UNAVAILABLE` 时，通用操作入口将其报告为 `NEEDS_DAEMON`。`stopDaemon` 调用 `system.stop` 并发布断开状态。
 - `startVpn` 和 `disableVpn` 是 Primary 的本地操作。它们等待记录加载，在 `profileVpnLock` 下保存 `vpnWanted` 并向跨资料会话发布，再唤醒 `PrimaryVpnStartup`。试调密度经 `display.baseline`、`display.try`、`display.confirm`、`display.cancel`，生命周期取消成功后才清除试调记录。
 - 域内安装、启动和卸载使用当前资料的 Android 接口。域外目录登记和删除、Main User 包的安装和卸载各有独立入口与结果。自更新覆盖 Primary 及已安装的 Companion。`removeCompanion` 与 `deleteManagedProfile` 分别发布结果。系统应用清单由 `appListPlan`、`appListApply` 和 `updateAppListBlocklist` 管理。`repairPermissions` 发起权限修复，`iflyLogin` 和 `startOemActivity` 委托 Daemon 打开设备入口。参见 [安装更新](installation.md) 和 [移除](removal.md)。
 
 ## Daemon 握手与 Companion 设置
 
 1. `DaemonRegistry` 的连接变化取消正在运行的握手，并重新发布连接状态。`refresh` 可重新发起握手，`retryHandshake` 会让进行中的握手继续。Binder 死亡由注册表清除连接。
-2. 握手读取 `system.hello` 和 `system.status`。协议版本不符报告 `PROTOCOL`。附着竞争导致的 `PERMISSION_DENIED` 或 `UNAVAILABLE` 按 200 ms 间隔重试，初次调用失败后最多重试三次。
-3. 比较 `HelloResult.daemonVersionCode` 与 `DaemonVersionCheck.appCode`。版本不等时发布版本不匹配及可得的状态，本轮到此结束。App 和 Daemon 随同一 APK 发布，更新协议或 Bridge 时需要保持二者匹配。
-4. 版本匹配后，Primary 在 `vpnPolicyLock` 下推送 `system.policy`，再读取 `system.permissions`。握手将 `UNKNOWN_METHOD` 视为可容忍的缺失能力，其余 RPC 错误进入 `lastError`。
+2. 握手读取 `system.hello` 和 `system.status`，分别将回复的构建版本码与 App 的 `BuildConfig.VERSION_CODE` 比较。版本不符报告 `PROTOCOL`。附着竞争导致的 `PERMISSION_DENIED` 或 `UNAVAILABLE` 按 200 ms 间隔重试，初次调用失败后最多重试三次。
+3. 版本匹配后，Primary 在 `vpnPolicyLock` 下推送 `system.policy`，再读取 `system.permissions`。策略推送或权限读取的 RPC 错误进入 `lastError`。
 
 握手的策略和权限步骤没有记录错误时，Primary 在 `companionSetupIntent == PENDING` 且本进程尚未发起设置的条件下，异步请求 `companion.setup`。空失败列表仅在记录仍为 `PENDING` 时写为 `DONE`。失败、回复不确定或进程结束使 `PENDING` 可在下次进程启动时重试，当前进程的自动触发为一次。`removeCompanion` 先持久化 `REMOVED`，写入成功才发送 RPC，该意图适用于所有移除结果。自更新保留此字段。
 
 维护页的 `retryCompanionSetup` 接受任一记录值，要求 Primary、Daemon 已连接且没有正在执行的设置任务。它保存 `PENDING` 并重置本进程的触发标记，然后等待进行中的握手，必要时发起一轮握手。布尔返回值表示握手已发出设置请求，设置完成与否由后续 RPC 结果确定。`DONE` 和 `REMOVED` 的设置需求由用户从维护页明确发起。
 
-握手代码见 [`HandshakeSteps.kt`](../../app/src/main/kotlin/app/tekit/HandshakeSteps.kt)、[`DaemonVersionCheck.kt`](../../app/src/main/kotlin/app/tekit/DaemonVersionCheck.kt) 和 [`DaemonRegistry.kt`](../../app/src/main/kotlin/app/tekit/DaemonRegistry.kt)。
+握手代码见 [`ProductRuntime.kt`](../../app/src/main/kotlin/app/tekit/ProductRuntime.kt)、[`DaemonVersionCheck.kt`](../../app/src/main/kotlin/app/tekit/DaemonVersionCheck.kt) 和 [`DaemonRegistry.kt`](../../app/src/main/kotlin/app/tekit/DaemonRegistry.kt)。
 
 ## 解锁、VPN 与激活
 

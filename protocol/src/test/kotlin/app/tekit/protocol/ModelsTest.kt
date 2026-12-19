@@ -13,7 +13,7 @@ class ModelsTest {
         val result = runCatching {
             decodeDevicePolicy(
                 """{"usbDebugging":false,"allowDocumentsUi":false,"allowBluetooth":false,""" +
-                    """"vpnEnabled":true,"autoActivation":true,"alwaysRunApps":[],"extra":true}""",
+                    """"autoActivation":true,"alwaysRunApps":[],"extra":true}""",
             )
         }
 
@@ -21,28 +21,15 @@ class ModelsTest {
     }
 
     @Test
-    fun devicePolicyCarriesVpnEnabled() {
+    fun devicePolicyCarriesAutoActivation() {
         val policy = decodeDevicePolicy(
             """{"usbDebugging":true,"allowDocumentsUi":false,"allowBluetooth":true,""" +
-                """"vpnEnabled":false,"autoActivation":false,"alwaysRunApps":["com.example.app"]}""",
+                """"autoActivation":false,"alwaysRunApps":["com.example.app"]}""",
         )
 
         assertTrue(policy.usbDebugging)
-        assertFalse(policy.vpnEnabled)
         assertFalse(policy.autoActivation)
         assertEquals(listOf("com.example.app"), policy.alwaysRunApps)
-    }
-
-    @Test
-    fun devicePolicyRequiresVpnEnabled() {
-        val result = runCatching {
-            decodeDevicePolicy(
-                """{"usbDebugging":false,"allowDocumentsUi":false,"allowBluetooth":false,""" +
-                    """"autoActivation":true,"alwaysRunApps":[]}""",
-            )
-        }
-
-        assertTrue("a missing vpnEnabled was accepted", result.exceptionOrNull() is SerializationException)
     }
 
     @Test
@@ -50,7 +37,7 @@ class ModelsTest {
         val result = runCatching {
             decodeDevicePolicy(
                 """{"usbDebugging":false,"allowDocumentsUi":false,"allowBluetooth":false,""" +
-                    """"vpnEnabled":true,"alwaysRunApps":[]}""",
+                    """"alwaysRunApps":[]}""",
             )
         }
 
@@ -66,7 +53,6 @@ class ModelsTest {
             usbDebugging = false,
             allowDocumentsUi = true,
             allowBluetooth = false,
-            vpnEnabled = true,
             autoActivation = false,
             alwaysRunApps = listOf("com.example.app"),
         )
@@ -97,21 +83,8 @@ class ModelsTest {
     }
 
     @Test
-    fun vpnRestoreResultCarriesTheFailedItems() {
-        val result = WireJson.json.decodeFromString(
-            VpnRestoreResult.serializer(),
-            """{"failures":[{"error":{"code":"permission_denied","message":"refused"}}]}""",
-        )
-
-        val failure = result.failures.single()
-        assertEquals(ErrorCode.PERMISSION_DENIED, failure.error.code)
-        assertEquals("refused", failure.error.message)
-    }
-
-    @Test
     fun daemonStatusHasNoSelfRegisteredFlag() {
         val status = DaemonStatus(
-            protocolVersion = 1,
             pid = 2,
             uid = 3,
             state = DaemonState.SERVING,

@@ -16,7 +16,7 @@ class HandlersTest {
 
     @Test
     fun dispatchReturnsTheHandlerResult() = runBlocking {
-        val hello = HelloResult(Endpoints.PROTOCOL_VERSION, 55, 1234, Endpoints.SYSTEM_UID, DaemonState.SERVING)
+        val hello = HelloResult(55, 1234, Endpoints.SYSTEM_UID, DaemonState.SERVING)
         val handlers = Handlers(noUnexpected)
         handlers.on(Methods.SystemHello) { hello }
 
@@ -32,7 +32,7 @@ class HandlersTest {
         handlers.on(Methods.SystemPolicy) { throw RpcException(ErrorCode.PERMISSION_DENIED, "not allowed") }
         val params = encodeJson(
             Methods.SystemPolicy.params,
-            DevicePolicy(false, false, false, true, true, emptyList()),
+            DevicePolicy(false, false, false, true, emptyList()),
         )
 
         val failure = handlers.dispatch(4, "system.policy", params) as Frame.Failure

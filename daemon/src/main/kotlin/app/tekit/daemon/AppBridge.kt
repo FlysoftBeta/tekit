@@ -92,8 +92,7 @@ internal class AppBridge(
             val answer = try {
                 val attachment = attach()
                 unlink(attachment)
-                val session = attachment.session
-                appProcessAnswer(session.processSourceDir, session.sourceDir)
+                AppProcessAnswer.CURRENT
             } catch (failure: RpcException) {
                 Log.i(TAG, "could not announce to the App yet: ${failure.describe()}")
                 appProcessFailure(failure)
@@ -101,19 +100,18 @@ internal class AppBridge(
             if (answer == AppProcessAnswer.CURRENT) {
                 return Announcement.ANSWERED
             }
-            if (answer == AppProcessAnswer.REPLACED) {
+            if (answer == AppProcessAnswer.REPLACED && mayEndProcess) {
                 if (isPersistent()) {
                     Log.i(TAG, "the App process runs a replaced APK and is persistent")
                     return Announcement.PERSISTENT
-                }
-                if (!mayEndProcess) {
-                    Log.w(TAG, "the App process still runs a replaced APK")
-                    return Announcement.ANSWERED
                 }
                 mayEndProcess = false
                 endReplacedProcess()
             }
             if (SystemClock.elapsedRealtime() >= deadline) {
+                if (answer == AppProcessAnswer.REPLACED) {
+                    Log.w(TAG, "the App process still runs a replaced APK")
+                }
                 return Announcement.NO_ANSWER
             }
             SystemClock.sleep(ANNOUNCE_RETRY_MS)
@@ -245,7 +243,7 @@ internal class AppBridge(
             val provider = handle.provider
             val extras = Bundle().apply {
                 putBinder(Endpoints.BRIDGE_EXTRA_DAEMON, daemon)
-                putInt(Endpoints.BRIDGE_EXTRA_PROTOCOL, Endpoints.PROTOCOL_VERSION)
+                putInt(Endpoints.BRIDGE_EXTRA_VERSION_CODE, DaemonVersion.code)
                 putInt(Endpoints.BRIDGE_EXTRA_PID, Process.myPid())
                 putInt(Endpoints.BRIDGE_EXTRA_UID, Process.myUid())
             }
@@ -271,6 +269,24 @@ internal class AppBridge(
     }
 
     private fun sessionFrom(reply: Bundle): AppSession = try {
+        val versionCode = bridgeSessionVersionCode(
+            optionalInt(reply, Endpoints.BRIDGE_REPLY_VERSION_CODE),
+            DaemonVersion.code,
+        )
+        val appUid = requiredInt(reply, Endpoints.BRIDGE_REPLY_APP_UID)
+        if (appUid < 0) {
+            throw RpcException(ErrorCode.PROTOCOL, "the App bridge reply has appUid $appUid")
+        }
+        val userId = bridgeSessionUserId(
+            optionalInt(reply, Endpoints.BRIDGE_REPLY_APP_USER_ID),
+            expectedUserId,
+        )
+        val sourceDir = requiredString(reply, Endpoints.BRIDGE_REPLY_SOURCE_DIR)
+        val processSourceDir = requiredString(reply, Endpoints.BRIDGE_REPLY_PROCESS_SOURCE_DIR)
+        if (appProcessAnswer(processSourceDir, sourceDir) == AppProcessAnswer.REPLACED) {
+            val message = "the App process runs $processSourceDir, installed APK is $sourceDir"
+            throw RpcException(ErrorCode.PROTOCOL, message, IllegalStateException(message))
+        }
         val packageManager = reply.getBinder(Endpoints.BRIDGE_REPLY_PACKAGE_MANAGER)
             ?.let { binder -> IPackageManager.Stub.asInterface(binder) }
             ?: throw RpcException(
@@ -297,21 +313,12 @@ internal class AppBridge(
                 ErrorCode.PROTOCOL,
                 "the App bridge reply has no usageStatsManager binder",
             )
-        val appUid = requiredInt(reply, Endpoints.BRIDGE_REPLY_APP_UID)
-        if (appUid < 0) {
-            throw RpcException(ErrorCode.PROTOCOL, "the App bridge reply has appUid $appUid")
-        }
-        val userId = bridgeSessionUserId(
-            optionalInt(reply, Endpoints.BRIDGE_REPLY_APP_USER_ID),
-            expectedUserId,
-        )
         AppSession(
             appUid = appUid,
             userId = userId,
             packageName = requiredString(reply, Endpoints.BRIDGE_REPLY_PACKAGE),
-            sourceDir = requiredString(reply, Endpoints.BRIDGE_REPLY_SOURCE_DIR),
-            processSourceDir = reply.getString(Endpoints.BRIDGE_REPLY_PROCESS_SOURCE_DIR),
-            versionCode = requiredInt(reply, Endpoints.BRIDGE_REPLY_VERSION_CODE),
+            sourceDir = sourceDir,
+            versionCode = versionCode,
             versionName = requiredString(reply, Endpoints.BRIDGE_REPLY_VERSION_NAME),
             signature = requiredString(reply, Endpoints.BRIDGE_REPLY_SIGNATURE),
             md5 = requiredString(reply, Endpoints.BRIDGE_REPLY_MD5),
@@ -396,10 +403,9 @@ internal enum class AppProcessAnswer {
 }
 
 /**
- * A process that does not report its own APK path runs a build without that reply key, which cannot
- * be the installed build because the announcing daemon comes from the same APK.
+ * The process must report the path of the installed APK as its startup path.
  */
-internal fun appProcessAnswer(processSourceDir: String?, sourceDir: String): AppProcessAnswer =
+internal fun appProcessAnswer(processSourceDir: String, sourceDir: String): AppProcessAnswer =
     if (processSourceDir == sourceDir) AppProcessAnswer.CURRENT else AppProcessAnswer.REPLACED
 
 /**
@@ -427,4 +433,18 @@ internal fun bridgeSessionUserId(replyUserId: Int?, expectedUserId: Int): Int {
         )
     }
     return expectedUserId
+}
+
+/** Checks the App build before the daemon accepts any session data. */
+internal fun bridgeSessionVersionCode(replyVersionCode: Int?, daemonVersionCode: Int): Int {
+    if (replyVersionCode == null) {
+        throw RpcException(ErrorCode.PROTOCOL, "the App bridge reply has no versionCode")
+    }
+    if (replyVersionCode <= 0 || replyVersionCode != daemonVersionCode) {
+        throw RpcException(
+            ErrorCode.PROTOCOL,
+            "the App versionCode $replyVersionCode does not match $daemonVersionCode",
+        )
+    }
+    return replyVersionCode
 }

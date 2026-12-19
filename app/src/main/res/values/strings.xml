@@ -286,7 +286,6 @@
     <string name="session_app_version">App 版本</string>
     <string name="session_empty">连接 daemon 后显示</string>
     <string name="session_daemon_version">Daemon 版本</string>
-    <string name="session_protocol">协议版本</string>
     <string name="session_state">状态</string>
     <string name="session_pid">PID</string>
     <string name="session_uid">UID</string>

@@ -6,7 +6,7 @@ import app.tekit.protocol.RpcException
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-class AppBridgeUserTest {
+class AppBridgeReplyTest {
     @Test
     fun `a reply for the target user is accepted`() {
         assertEquals(10, bridgeSessionUserId(10, 10))
@@ -24,6 +24,19 @@ class AppBridgeUserTest {
         assertProtocol { bridgeSessionUserId(0, 10) }
         assertProtocol { bridgeSessionUserId(10, Endpoints.USER_ID) }
         assertProtocol { bridgeSessionUserId(11, 10) }
+    }
+
+    @Test
+    fun `a reply from the same build is accepted`() {
+        assertEquals(110, bridgeSessionVersionCode(110, 110))
+    }
+
+    @Test
+    fun `missing lower and higher build versions are rejected`() {
+        assertProtocol { bridgeSessionVersionCode(null, 110) }
+        assertProtocol { bridgeSessionVersionCode(0, 110) }
+        assertProtocol { bridgeSessionVersionCode(109, 110) }
+        assertProtocol { bridgeSessionVersionCode(111, 110) }
     }
 
     private fun assertProtocol(block: () -> Int) {

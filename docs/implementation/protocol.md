@@ -6,11 +6,10 @@
 
 `Endpoints` 定义跨进程使用的标识。用户 0 是 Companion 所在的 Main User，Daemon 的目标用户是 Primary 所在的 Managed Profile。
 
-### 身份与版本
+### 身份与进程
 
 | 常量 | 值 |
 | --- | --- |
-| `PROTOCOL_VERSION` | `1` |
 | `APP_PACKAGE` | `app.tekit` |
 | `USER_ID` | `0` （Main User） |
 | `USER_ID_RANGE` | `100000` |
@@ -30,9 +29,8 @@
 | --- | --- |
 | `BRIDGE_AUTHORITY` | `app.tekit.bridge` |
 | `BRIDGE_METHOD_ATTACH` | `attach` |
-| `BRIDGE_METHOD_RESOLVE_OWNER` | `resolveOwner` |
 | `BRIDGE_EXTRA_DAEMON` | `daemon` |
-| `BRIDGE_EXTRA_PROTOCOL` | `protocolVersion` |
+| `BRIDGE_EXTRA_VERSION_CODE` | `versionCode` |
 | `BRIDGE_EXTRA_PID` | `pid` |
 | `BRIDGE_EXTRA_UID` | `uid` |
 | `BRIDGE_REPLY_PACKAGE_MANAGER` | `packageManager` |
@@ -40,8 +38,6 @@
 | `BRIDGE_REPLY_WINDOW_MANAGER` | `windowManager` |
 | `BRIDGE_REPLY_ACTIVITY_TASK_MANAGER` | `activityTaskManager` |
 | `BRIDGE_REPLY_USAGE_STATS_MANAGER` | `usageStatsManager` |
-| `BRIDGE_REPLY_NATIVE_LIBRARY_DIR` | `nativeLibraryDir` |
-| `BRIDGE_REPLY_PRIMARY_ABI` | `primaryAbi` |
 | `BRIDGE_REPLY_APP_UID` | `appUid` |
 | `BRIDGE_REPLY_APP_USER_ID` | `userId` |
 | `BRIDGE_REPLY_PACKAGE` | `packageName` |
@@ -52,13 +48,6 @@
 | `BRIDGE_REPLY_SIGNATURE` | `signature` |
 | `BRIDGE_REPLY_MD5` | `md5` |
 | `BRIDGE_REPLY_SIZE` | `size` |
-| `BRIDGE_REPLY_SESSION` | `session` |
-| `BRIDGE_EXTRA_OWNER_PROTOCOL` | `protocol` |
-| `BRIDGE_EXTRA_OWNER_SOURCE_IP` | `sourceIp` |
-| `BRIDGE_EXTRA_OWNER_SOURCE_PORT` | `sourcePort` |
-| `BRIDGE_EXTRA_OWNER_TARGET_IP` | `targetIp` |
-| `BRIDGE_EXTRA_OWNER_TARGET_PORT` | `targetPort` |
-| `BRIDGE_REPLY_OWNER` | `owner` |
 
 ### 设备与 OEM 标识
 
@@ -128,7 +117,6 @@ App 按 `mayHaveExecuted` 判定能否清理安装 claim。请求可能已执行
 | `system.permissions` | `Unit` | `PermissionSnapshot` | `call` | 用户 0 | 否 | Primary |
 | `system.policy` | `DevicePolicy` | `Unit` | `call` | 用户 0 | 是 | Primary |
 | `system.repair` | `Unit` | `PermissionSnapshot` | `call` | 用户 0 | 是 | Primary |
-| `vpn.restore` | `Unit` | `VpnRestoreResult` | `call` | 兼容应答 | 是 | Primary |
 | `system.startActivity` | `StartActivityParams` | `Unit` | `call` | 目标 Profile | 是 | Primary |
 | `system.reboot` | `Unit` | `Unit` | `call` | 设备 | 是 | Primary |
 | `system.stop` | `Unit` | `Unit` | `call` | 用户 0 设置和 Daemon | 是 | Primary |
@@ -166,10 +154,10 @@ App 按 `mayHaveExecuted` 判定能否清理安装 claim。请求可能已执行
 
 | DTO | 字段 |
 | --- | --- |
-| `HelloResult` | `protocolVersion: Int`, `daemonVersionCode: Int`, `pid: Int`, `uid: Int`, `state: DaemonState` |
-| `DaemonStatus` | `protocolVersion`, `pid`, `uid`, `state`, `daemonVersionCode`, `appUid`, `appConnected`, `cgroupDetached`, `lastError: String?` |
+| `HelloResult` | `daemonVersionCode: Int`, `pid: Int`, `uid: Int`, `state: DaemonState` |
+| `DaemonStatus` | `pid`, `uid`, `state`, `daemonVersionCode`, `appUid`, `appConnected`, `cgroupDetached`, `lastError: String?` |
 | `DaemonState` | `STARTING`, `SERVING`, `EXCLUSIVE`, `STOPPING` |
-| `DevicePolicy` | `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`, `vpnEnabled`, `autoActivation`, `alwaysRunApps: List<String>` |
+| `DevicePolicy` | `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`, `autoActivation`, `alwaysRunApps: List<String>` |
 | `PermissionSnapshot` | `accessibility`, `vpnAppOp`, `alwaysOnVpn`, `lockdown` |
 | `IflyLoginState` | `userId`, `schoolId`, `classId`, `grantType` （字符串，`userId` 非空且不等于 `"0"` 时 `loggedIn` 为真） |
 | `UpdatePhase` | `IDLE`, `INSTALLING`, `INSTALLED`, `COMPLETE`, `FAILED` |
@@ -178,7 +166,7 @@ App 按 `mayHaveExecuted` 判定能否清理安装 claim。请求可能已执行
 | `CompanionSetupFailure` | `error: RpcError` |
 
 
-`DevicePolicy.vpnEnabled` 是兼容字段，当前客户端发送 `false`。VPN 意图由 `AppState.vpnWanted` 持久化，经 [跨资料 VPN 会话](bridge.md#跨资料-vpn-会话) 发布。`vpn.restore` 保留兼容响应类型，返回一个 `UNAVAILABLE` 失败项，提示通过 Android 管理 VPN 策略。`DevicePolicy.autoActivation` 由 Ensure 写入用户 0 的 `Settings.Global` 镜像键，值为 `1` 或 `0`，由 Companion 读取。`AppState` 是 Primary 持有的产品记录，RPC 传输的是 `DevicePolicy` 与各操作的 DTO。见 [state.md](state.md)。
+VPN 意图由 `AppState.vpnWanted` 持久化，经 [跨资料 VPN 会话](bridge.md#跨资料-vpn-会话) 发布。`DevicePolicy.autoActivation` 由 Ensure 写入用户 0 的 `Settings.Global` 镜像键，值为 `1` 或 `0`，由 Companion 读取。`AppState` 是 Primary 持有的产品记录，RPC 传输的是 `DevicePolicy` 与各操作的 DTO。见 [state.md](state.md)。
 
 `MdmRow` 包含 `appId: Long`、`name`、`iconUrl: String?`、`packageName`、`downloadUrl`、`type: Int`、`size: Long`、`versionCode: Int`、`versionName`、`signature`、`md5` 和 `rating: Float`。安装和目录数据结构见 [mdm.md](mdm.md) 和 [installation.md](installation.md)。
 
@@ -192,16 +180,15 @@ Primary 可调用表中除 Companion 专属项外的全部方法。Companion 的
 
 | 版本或标识 | 来源 | 使用位置 |
 | --- | --- | --- |
-| `PROTOCOL_VERSION` | `Endpoints.PROTOCOL_VERSION` | Bridge attach、`system.hello`、`system.status` |
-| App `versionCode`、`versionName` | [app/build.gradle.kts](../../app/build.gradle.kts) | App `BuildConfig` |
-| Daemon `VERSION_CODE`、`VERSION_NAME` | [daemon/build.gradle.kts](../../daemon/build.gradle.kts) | `DaemonVersion`，版本码由 `system.hello` 和 `system.status` 返回 |
+| App `versionCode`、`versionName` | [app/build.gradle.kts](../../app/build.gradle.kts) | App `BuildConfig`，版本码用于 Bridge attach 和启动握手 |
+| Daemon `VERSION_CODE`、`VERSION_NAME` | [daemon/build.gradle.kts](../../daemon/build.gradle.kts) | `DaemonVersion`，版本码用于 Bridge attach 并由 `system.hello` 和 `system.status` 返回 |
 | Rewriter 证书 | `develop/release/cert/iflytek.pem` 编入 `:vpn` 的 `BuildConfig.DEFAULT_REWRITER_PEM` | 设备 Rewriter，打包见 [release.md](release.md) |
 
-Daemon 报告其启动 APK 的编译版本。App 握手比较 `HelloResult.daemonVersionCode` 与自身 `BuildConfig.VERSION_CODE`。相等时才运行会话步骤。Bridge attach 和 `system.hello` 均要求与本端协议版本一致。
+App 与 Daemon 在 Bridge attach 发布绑定前分别校验对端的 `versionCode`。`system.hello` 和 `system.status` 报告 Daemon 启动 APK 的编译版本码，App 比较两者与自身 `BuildConfig.VERSION_CODE`，一致时才推送策略并读取权限。
 
 ## 升级与代码入口
 
-- App、Daemon、安装辅助进程及 AIDL 随同一个 APK 发布。调整字段、错误码、方法、事务或 Bridge 键时，需要同步更新相关端。版本检查以协议版本及 Daemon 构建版本为准。
+- App、Daemon、安装辅助进程及 AIDL 随同一个 APK 发布。调整字段、错误码、方法、事务或 Bridge 键时，需要同步更新相关端。版本检查以 APK 的 `versionCode` 为准。
 - 编解码选项、帧格式和错误码属于协议契约。新增 DTO 字段时考虑默认值和未知字段拒绝规则。调用方使用错误枚举及其标记。
 - 新方法需要对应的序列化器和处理器。需要独占或接收描述符的方法分别加入 `MutatingMethods` 或 `FileHandlers`。更新 Companion 权限时分别核对通用白名单、专属方法和类型化角色规则。
 - 装包时统一 App 和 Daemon 的版本字段。Rewriter 路由的 JSON 和限制见 [rewriter-runtime.md](rewriter-runtime.md)。

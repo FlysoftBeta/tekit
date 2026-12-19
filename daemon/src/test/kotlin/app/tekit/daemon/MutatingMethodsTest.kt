@@ -14,7 +14,6 @@ class MutatingMethodsTest {
             Methods.SystemPermissions.name to false,
             Methods.SystemRepair.name to true,
             Methods.SystemPolicy.name to true,
-            Methods.VpnRestore.name to true,
             Methods.SystemStartActivity.name to true,
             Methods.SystemReboot.name to true,
             Methods.SystemStop.name to true,

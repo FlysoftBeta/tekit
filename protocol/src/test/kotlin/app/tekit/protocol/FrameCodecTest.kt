@@ -10,7 +10,7 @@ import org.junit.Test
 class FrameCodecTest {
     @Test
     fun responseRoundTrip() {
-        val frame = Frame.Response(42, JsonObject(mapOf("protocolVersion" to JsonPrimitive(1))))
+        val frame = Frame.Response(42, JsonObject(mapOf("daemonVersionCode" to JsonPrimitive(1))))
 
         assertEquals(frame, FrameCodec.decode(FrameCodec.encode(frame)))
     }

@@ -168,10 +168,6 @@ private fun SessionSection(snapshot: ProductRuntime.Snapshot) {
                 label = stringResource(R.string.session_daemon_version),
                 value = status.daemonVersionCode.toString(),
             )
-            DetailRow(
-                label = stringResource(R.string.session_protocol),
-                value = status.protocolVersion.toString(),
-            )
             DetailRow(label = stringResource(R.string.session_state), value = status.state.name)
             DetailRow(label = stringResource(R.string.session_pid), value = status.pid.toString())
             DetailRow(label = stringResource(R.string.session_uid), value = status.uid.toString())

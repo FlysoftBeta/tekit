@@ -1,7 +1,6 @@
 package app.tekit.daemon
 
 import android.content.Context
-import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
@@ -28,7 +27,6 @@ import app.tekit.daemon.system.Packages
 import app.tekit.daemon.system.ProviderClient
 import app.tekit.daemon.system.SettingsStore
 import app.tekit.daemon.system.SystemContext
-import app.tekit.daemon.system.registerVpnRestore
 import app.tekit.daemon.update.UpdateHandlers
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.Endpoints
@@ -132,9 +130,6 @@ internal class DaemonRuntime {
     lateinit var fileHandlers: FileHandlers
         private set
 
-    /** The single main-user TUN descriptor offered by the companion and taken by the primary. */
-    private lateinit var companionTun: CompanionTun<ParcelFileDescriptor>
-
     lateinit var server: DaemonServer
         private set
 
@@ -203,22 +198,13 @@ internal class DaemonRuntime {
             Log.e(TAG, "unexpected failure in $method", failure)
         }
         fileHandlers = FileHandlers()
-        companionTun = androidCompanionTun()
         val logStreams = LogStreams()
-        val companionOwners = CompanionOwnerLookup.over(providers) { failure ->
-            Log.i(
-                TAG,
-                "the main-user App could not resolve a connection owner: ${failure.describe()}",
-            )
-        }
         server = DaemonServer(
             scope = scope,
             handlers = handlers,
             fileHandlers = fileHandlers,
             tasks = tasks,
             logs = logStreams,
-            companionTun = companionTun,
-            companionOwners = companionOwners,
             session = { session },
             companionSession = { companionSession },
             firstSession = firstSession,
@@ -232,7 +218,6 @@ internal class DaemonRuntime {
         UpdateHandlers(this).register(server)
         UninstallHandlers(this).register(handlers)
         EnsureHandlers(this).register(handlers)
-        registerVpnRestore(handlers)
         CompanionSetupHandlers(this).register(handlers)
         CompanionRemoveHandlers(this).register(handlers)
         DockHandlers(this).register(handlers)
@@ -265,7 +250,6 @@ internal class DaemonRuntime {
         SystemHandlers(this).register(handlers)
         lifecycle.onExit("App bridge") { bridge.stop() }
         lifecycle.onExit("Companion App bridge") { companionBridge.stop() }
-        lifecycle.onExit("Companion TUN") { companionTun.close() }
         lifecycle.onExit("ensure engine") { stopEnsureEngines(mainScope.ensureEngine) }
         lifecycle.onExit("main display density") { mainScope.display.close() }
         val acquired = when (claim) {
@@ -358,9 +342,6 @@ internal class DaemonRuntime {
         }
         if (this::companionBridge.isInitialized) {
             companionBridge.stop()
-        }
-        if (this::companionTun.isInitialized) {
-            companionTun.close()
         }
         if (this::mainScope.isInitialized) {
             stopEnsureEngines(mainScope.ensureEngine)

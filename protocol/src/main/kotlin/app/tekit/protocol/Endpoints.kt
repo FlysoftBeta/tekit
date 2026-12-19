@@ -5,7 +5,6 @@ package app.tekit.protocol
  * OEM contract, so every peer must change in the same release.
  */
 object Endpoints {
-    const val PROTOCOL_VERSION = 1
     const val APP_PACKAGE = "app.tekit"
     const val USER_ID = 0
     const val USER_ID_RANGE = 100_000
@@ -15,7 +14,7 @@ object Endpoints {
     const val BRIDGE_AUTHORITY = "app.tekit.bridge"
     const val BRIDGE_METHOD_ATTACH = "attach"
     const val BRIDGE_EXTRA_DAEMON = "daemon"
-    const val BRIDGE_EXTRA_PROTOCOL = "protocolVersion"
+    const val BRIDGE_EXTRA_VERSION_CODE = "versionCode"
     const val BRIDGE_EXTRA_PID = "pid"
     const val BRIDGE_EXTRA_UID = "uid"
     const val BRIDGE_REPLY_PACKAGE_MANAGER = "packageManager"
@@ -23,9 +22,6 @@ object Endpoints {
     const val BRIDGE_REPLY_WINDOW_MANAGER = "windowManager"
     const val BRIDGE_REPLY_ACTIVITY_TASK_MANAGER = "activityTaskManager"
     const val BRIDGE_REPLY_USAGE_STATS_MANAGER = "usageStatsManager"
-    /** Always empty; a 2.1.0 daemon rejects a reply without these two keys. */
-    const val BRIDGE_REPLY_NATIVE_LIBRARY_DIR = "nativeLibraryDir"
-    const val BRIDGE_REPLY_PRIMARY_ABI = "primaryAbi"
     const val BRIDGE_REPLY_APP_UID = "appUid"
     const val BRIDGE_REPLY_APP_USER_ID = "userId"
     const val BRIDGE_REPLY_PACKAGE = "packageName"
@@ -36,19 +32,6 @@ object Endpoints {
     const val BRIDGE_REPLY_SIGNATURE = "signature"
     const val BRIDGE_REPLY_MD5 = "md5"
     const val BRIDGE_REPLY_SIZE = "size"
-    const val BRIDGE_REPLY_SESSION = "session"
-    /** Queries the owner of one connection through the main-user App's connection owners. */
-    const val BRIDGE_METHOD_RESOLVE_OWNER = "resolveOwner"
-    /** The protocol of the connection [BRIDGE_METHOD_RESOLVE_OWNER] asks about. */
-    const val BRIDGE_EXTRA_OWNER_PROTOCOL = "protocol"
-    /** Source address and port of the connection [BRIDGE_METHOD_RESOLVE_OWNER] asks about. */
-    const val BRIDGE_EXTRA_OWNER_SOURCE_IP = "sourceIp"
-    const val BRIDGE_EXTRA_OWNER_SOURCE_PORT = "sourcePort"
-    /** Target address and port of the connection [BRIDGE_METHOD_RESOLVE_OWNER] asks about. */
-    const val BRIDGE_EXTRA_OWNER_TARGET_IP = "targetIp"
-    const val BRIDGE_EXTRA_OWNER_TARGET_PORT = "targetPort"
-    /** The owning package returned by [BRIDGE_METHOD_RESOLVE_OWNER], absent when unknown. */
-    const val BRIDGE_REPLY_OWNER = "owner"
     const val INSTANCE_LOCK_NAME = "app.tekit.daemon"
     const val DAEMON_NICE_NAME = "tekit-daemon"
     const val BOOTSTRAP_NICE_NAME = "tekit-adb"

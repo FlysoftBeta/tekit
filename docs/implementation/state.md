@@ -36,7 +36,7 @@ Primary (Managed Profile) 的 [`AppState`](../../app/src/main/kotlin/app/tekit/s
 
 `logCollect.windows` 按触发器名称保存 `LogWindow`。默认窗口为 `before=1000`、`after=500`，`before=null` 表示整个系统缓冲区，有限的 `before` 上限为 `10000`。`LogFilter.levels` 支持 `VERBOSE`、`DEBUG`、`INFO`、`WARN`、`ERROR`、`FATAL`，空级别集合和空关键字列表分别表示不施加该项筛选。
 
-`AppConfig.toDevicePolicy()` 映射 `usbDebugging`、`allowDocumentsUi`、`allowBluetooth`、`autoActivation` 和 `alwaysRunApps`。`DevicePolicy.vpnEnabled` 是保留字段，Primary 传 `false`。遥测、本地策略、进程查询和日志采集配置由 App 使用。Main User 的 `Settings.Global` 自动激活镜像由 Daemon 的 Main User Ensure 从策略写入。Companion 只在镜像值为 `1` 时启用自动激活。
+`AppConfig.toDevicePolicy()` 映射 `usbDebugging`、`allowDocumentsUi`、`allowBluetooth`、`autoActivation` 和 `alwaysRunApps`。遥测、本地策略、进程查询和日志采集配置由 App 使用。Main User 的 `Settings.Global` 自动激活镜像由 Daemon 的 Main User Ensure 从策略写入。Companion 只在镜像值为 `1` 时启用自动激活。
 
 ## 业务写入边界
 

@@ -69,7 +69,6 @@ data class AppConfig(
             usbDebugging = usbDebugging,
             allowDocumentsUi = allowDocumentsUi,
             allowBluetooth = allowBluetooth,
-            vpnEnabled = false,
             autoActivation = autoActivation,
             alwaysRunApps = alwaysRunApps,
         )
