@@ -7,21 +7,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ManagedProfileDeleteTest {
-    private val mainUser = ProfileUser(
-        userId = 0,
-        managed = false,
-        enabled = true,
-        quietMode = false,
-        initialized = true,
-    )
+    private val mainUser = ProfileUser(userId = 0, managed = false)
 
-    private fun managed(id: Int = 10) = ProfileUser(
-        userId = id,
-        managed = true,
-        enabled = true,
-        quietMode = false,
-        initialized = true,
-    )
+    private fun managed(id: Int = 10) = ProfileUser(userId = id, managed = true)
 
     private class FakeDevices(
         var users: List<ProfileUser>,
@@ -215,13 +203,7 @@ class ManagedProfileDeleteTest {
 
     @Test
     fun aNonManagedTargetIsRefusedWithoutTouchingAnything() {
-        val secondary = ProfileUser(
-            userId = 11,
-            managed = false,
-            enabled = true,
-            quietMode = false,
-            initialized = true,
-        )
+        val secondary = ProfileUser(userId = 11, managed = false)
         val harness = Harness(listOf(mainUser, secondary), marker = "11", targetUserId = 11)
 
         val result = harness.operation.run()

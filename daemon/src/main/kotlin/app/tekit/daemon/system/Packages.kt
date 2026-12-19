@@ -74,16 +74,6 @@ internal class Packages(
         return slice?.list?.filterIsInstance<PackageInfo>() ?: emptyList()
     }
 
-    /** Reads one package-manager system feature through the supplied package service. */
-    fun hasSystemFeature(name: String): Boolean {
-        if (name.isBlank()) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "system feature name is blank")
-        }
-        return binderCall("read the system feature $name") {
-            manager.hasSystemFeature(name, 0)
-        }
-    }
-
     /**
      * Deletes the highest installed version; user confirmation is reported as PERMISSION_DENIED.
      *

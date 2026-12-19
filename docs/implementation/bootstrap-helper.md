@@ -6,6 +6,8 @@ Android 负责创建工作资料并登记 Profile Owner。Bootstrap 验证管理
 
 Main User 的「tekit 管理员部署」入口实现在 [ProfileProvisioningActivity.kt](../../app/src/main/kotlin/app/tekit/primary/ProfileProvisioningActivity.kt)。用户确认后，入口要求设备支持 `FEATURE_MANAGED_USERS`，`UserManager.userProfiles` 仅包含当前用户，且 `DevicePolicyManager.isProvisioningAllowed(ACTION_PROVISION_MANAGED_PROFILE)` 返回 `true`。入口仅启动系统应用的注册 Activity，并传入 `app.tekit/app.tekit.primary.PrimaryAdminReceiver` 作为管理员组件。系统决定工作资料初始启用的系统软件包集合。已有资料时入口拒绝发起注册。出现移除现有工作资料的系统提示时应取消部署。
 
+[工作资料软件包保留策略](../primitives/07-hidden-api.md#79-工作资料软件包保留策略)及其参数计算仅用于参考和单元测试。参数计算位于 [ManagedProfilePackagePolicy.kt](../../daemon/src/test/kotlin/app/tekit/daemon/profile/ManagedProfilePackagePolicy.kt)，部署产物只使用 Android 系统提供的初始软件包集合。
+
 系统 Activity 的成功结果表示 Android 已接受请求。收到注册完成回调后，[PrimaryAdminReceiver.kt](../../app/src/main/kotlin/app/tekit/primary/PrimaryAdminReceiver.kt) 核对当前资料的 Profile Owner、活动管理员组件与资料类型，启用资料并在该资料内停用管理员部署入口。管理员完成系统配置、启用并解锁工作资料后，才运行 Bootstrap。公开平台接口见 [DPC 工作资料注册](../primitives/07-hidden-api.md#78-dpc-工作资料注册)。
 
 ## 输入与安装结果

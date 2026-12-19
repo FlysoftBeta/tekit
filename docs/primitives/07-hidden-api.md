@@ -170,21 +170,6 @@ val getProfiles = manager.javaClass.getMethod(
 )
 val profiles = getProfiles.invoke(manager, parentUserId, false) // false: 含禁用 profile
 
-val create = manager.javaClass.getMethod(
-    "createProfileForUserEvenWhenDisallowed",
-    String::class.java,
-    Int::class.javaPrimitiveType,
-    Int::class.javaPrimitiveType,
-    Array<String>::class.java,
-)
-val created = create.invoke(manager, name, 0x20, parentUserId, disallowedPackages) // UserInfo?，null 无原因
-
-val canAdd = manager.javaClass.getMethod(
-    "canAddMoreManagedProfiles",
-    Int::class.javaPrimitiveType,
-    Boolean::class.javaPrimitiveType,
-).invoke(manager, parentUserId, false) as Boolean
-
 val remove = manager.javaClass.getMethod(
     "removeUser", Int::class.javaPrimitiveType,
 )
@@ -195,16 +180,13 @@ val exists = getUserInfo.invoke(manager, userId) != null
 ```
 
 - 部分构建提供一参 `getProfiles(int)`，返回启用及禁用的 profile。
-- `createProfileForUserEvenWhenDisallowed(name, flags, parentUserId, disallowedPackages)` 返回
-  `UserInfo` 或 null（没有失败原因）；`FLAG_MANAGED_PROFILE = 0x20`。它不设 profile owner，也不启动
-  新 profile。
 - `removeUser(int)` 是 UserManager 的隐藏方法，应用 Android 用户删除限制。布尔返回值表示平台是否接受请求。删除是异步的，用户可处于删除中。
 - `getUserInfo(int)` 按用户 ID 返回 `UserInfo` 或 null，可读到 `getProfiles` 省略的删除中用户。删除确认按目标 ID 回读。方法缺失或读失败表示无法确认用户状态。
 - 隐藏类 `UserInfo` 的 `id` 和 `flags` 是可反射读取的公开字段。`FLAG_INITIALIZED = 0x10`、
   `FLAG_MANAGED_PROFILE = 0x20`、`FLAG_DISABLED = 0x40`、`FLAG_QUIET_MODE = 0x80`。
   `FLAG_DISABLED` 位未设置时表示已启用。
-- `IActivityManager.startUserInBackground(int)` 启动后台用户并返回 boolean。公开的
-  `isUserRunning(UserHandle)` 和 `isUserUnlocked(UserHandle)` 可查询启动与解锁状态。
+- 公开的 `isQuietModeEnabled(UserHandle)`、`isUserRunning(UserHandle)` 和 `isUserUnlocked(UserHandle)`
+  分别查询安静模式、运行与解锁状态。
   可通过 `UserHandle.getUserHandleForUid(userId * 100000)` 得到用户句柄，`UserHandle.of(int)` 属于隐藏 API。
 - 包的枚举和 `FEATURE_MANAGED_USERS` 查询走 `IPackageManager`：Android 9 的
   `getInstalledPackages(int flags, int userId)` 返回 `ParceledListSlice`，flag 可用
@@ -223,3 +205,24 @@ val exists = getUserInfo.invoke(manager, userId) != null
 - `PackageManager.hasSystemFeature(FEATURE_MANAGED_USERS)` 查询设备是否支持托管用户。`DevicePolicyManager.isProvisioningAllowed(ACTION_PROVISION_MANAGED_PROFILE)` 查询当前调用方能否按系统政策发起工作资料注册。实际注册由系统 Activity 与用户确认流程执行。[Android DevicePolicyManager](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#ACTION_PROVISION_MANAGED_PROFILE)
 - `Intent(DevicePolicyManager.ACTION_PROVISION_MANAGED_PROFILE)` 可通过 `EXTRA_PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME` 指定调用方同包的 `DeviceAdminReceiver` 组件，值为 `ComponentName`。注册 Activity 返回 `RESULT_OK` 表示同步部分成功，完整注册结果由系统回调确认。[Android 工作资料注册](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#ACTION_PROVISION_MANAGED_PROFILE)
 - 系统在工作资料中向 DPC 发送 `ACTION_PROFILE_PROVISIONING_COMPLETE`，由 `DeviceAdminReceiver.onProfileProvisioningComplete(Context, Intent)` 接收。DPC 完成初始化后，用 `DevicePolicyManager.setProfileEnabled(admin)` 启用当前工作资料。[Android Enterprise DPC 指南](https://developer.android.com/work/dpc/build-dpc#finish-enabling-the-work-profile)
+
+## 7.9 工作资料软件包保留策略
+
+参考策略的输入是已安装软件包的名称与 `ApplicationInfo.flags`。取 `FLAG_SYSTEM`（`0x00000001`）已置位、包名非空白且不在下列保留集合中的名称，去重后按名称排序，得到 `disallowedPackages` 字符串数组。`FLAG_UPDATED_SYSTEM_APP`（`0x00000080`）单独置位不满足系统包条件。
+
+```text
+android
+android.auto_generated_rro__
+android.ext.shared
+android.ext.services
+com.android.providers.settings
+com.android.packageinstaller
+com.android.webview
+com.android.providers.media
+com.android.documentsui
+com.android.externalstorage
+com.android.providers.downloads
+com.android.settings
+com.android.keychain
+com.sprd.engineermode
+```

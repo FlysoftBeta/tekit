@@ -1,5 +1,6 @@
 package app.tekit.daemon.profile
 
+import app.tekit.protocol.Endpoints
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -7,21 +8,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ManagedProfileDeleteRulesTest {
-    private val mainUser = ProfileUser(
-        userId = 0,
-        managed = false,
-        enabled = true,
-        quietMode = false,
-        initialized = true,
-    )
+    private val mainUser = ProfileUser(userId = 0, managed = false)
 
-    private fun managed(id: Int = 10) = ProfileUser(
-        userId = id,
-        managed = true,
-        enabled = true,
-        quietMode = false,
-        initialized = true,
-    )
+    private fun managed(id: Int = 10) = ProfileUser(userId = id, managed = true)
 
     @Test
     fun aManagedTargetIsSelectedForDeletion() {
@@ -35,7 +24,13 @@ class ManagedProfileDeleteRulesTest {
     @Test
     fun onlyValidMarkersForTheTargetMatch() {
         assertTrue(ManagedProfileDeleteRules.markerNames("10", 10))
-        for (marker in listOf("11", "not-a-user", "", null)) {
+        assertTrue(ManagedProfileDeleteRules.markerNames("010", 10))
+        val maxUserId = Endpoints.MAX_USER_ID
+        assertTrue(ManagedProfileDeleteRules.markerNames(maxUserId.toString(), maxUserId))
+        assertFalse(ManagedProfileDeleteRules.markerNames("0", 0))
+        val outOfRange = maxUserId + 1
+        assertFalse(ManagedProfileDeleteRules.markerNames(outOfRange.toString(), outOfRange))
+        for (marker in listOf("11", "not-a-user", " 10", "", null)) {
             assertFalse(ManagedProfileDeleteRules.markerNames(marker, 10))
         }
     }
@@ -57,13 +52,7 @@ class ManagedProfileDeleteRulesTest {
 
     @Test
     fun aNonManagedTargetIsRefused() {
-        val secondary = ProfileUser(
-            userId = 11,
-            managed = false,
-            enabled = true,
-            quietMode = false,
-            initialized = true,
-        )
+        val secondary = ProfileUser(userId = 11, managed = false)
 
         val plan = ManagedProfileDeleteRules.decide(11, listOf(mainUser, secondary))
 
