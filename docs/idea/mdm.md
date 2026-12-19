@@ -1,109 +1,31 @@
-# OEM catalogue and application list
+# OEM 应用目录
 
-**Intent.** Use the OEM application catalogue as the application store while keeping a catalogue
-row and an installed package as separate facts. The App chooses the management scope and reviews
-catalogue changes; the daemon reads and writes the provider and keeps tekit's main-user row
-current from the shared installation build. The install whitelist belongs to the install
-primitive, the catalogue refresh is a separate MDM-service step, and tekit's self-row display
-policy is separate from the generic catalogue CRUD. The system-app store and the managed-app list
-stay separate.
+OEM 目录为系统应用商店提供数据。Primary 确定管理范围并让用户审阅目录变更，Daemon 按 OEM 目录的实际内容计算和应用变更。软件包是否安装由系统安装状态确认，目录是否登记由 OEM 目录确认。
 
 ```mermaid
 flowchart LR
-  login["OEM login"] --> fetch["fetch and filter the list"]
-  fetch --> payload["list plus keep set"]
-  payload --> plan["daemon plan against the catalogue"]
-  plan --> review["App review"]
-  review -->|"selected changes"| apply["daemon apply"]
-  apply --> catalog["OEM application catalogue"]
-  apply --> refresh["catalogue refresh"]
-  catalog --> store["system-app store"]
-  install["managed-app and system-app package install"] -->|"install primitive:<br/>whitelist + package"| packages["main-user packages"]
-  packages --> catalog
-  build["shared installation build"] --> selfrow["tekit's main-user self row<br/>only while the main Companion is installed"]
-  selfrow --> catalog
+  oem["读取 OEM 应用清单"] --> plan["Daemon 比对清单、保留项与目录"]
+  plan --> review["Primary 展示候选变更，用户选择"]
+  review --> apply["Daemon 重新计算并应用选中项"]
+  apply --> catalogue["OEM 目录"]
+  catalogue --> store["系统应用商店"]
+  catalogue --> matching["匹配的软件包及版本记录"]
+  matching --> install["Daemon 安装至 Main User"]
+  install --> readback["读取实际安装版本"]
 ```
 
-> 构想 → Intent：the provider is the store; the App reviews the proposed changes; installed
-> packages and catalogue rows stay separate facts, and tekit's own row is a daemon-written
-> installation fact.
+> 构想 → Intent：让用户可以审阅 OEM 目录变更，并分别确认目录登记与 Main User 安装的结果。
 
-## Rough assembly
+## 应用清单与安装
 
-The OEM provider is authoritative; the daemon keeps no local catalogue copy. The App reads the
-catalogue view through the daemon. A catalogue row write or delete is one operation and a package
-install or uninstall is another; neither owns the other.
+Primary 按设备型号和登录授权读取 OEM 清单，并提交标准化条目及保留集合。保留集合包括托管应用、MDM 范围和未结算安装认领。Daemon 基于实时目录计算候选新增、更新和删除，应用时重新计算再提交所选变更。取得清单失败时目录保持原样。批量写入可以部分成功，成功项保留，下一次可对剩余差异重新审阅。
 
-The daemon writes tekit's own row in the main user. The row's facts are the shared installation
-build: the same version, size, MD5 and signature the device-wide code carries, with no per-user
-version. The row borrows its display name and type from another catalogue row and keeps its own
-icon empty; that display policy belongs to the self-row composition, not to the generic provider
-CRUD. The daemon writes the row only while the main Companion is installed or Companion setup is
-installing it. Without the main Companion, the application-list apply leaves the catalogue without
-a self row, and the setup path is the only place that writes the row before the main install. The
-application-list plan never contains or proposes tekit's own row. A stale self row is removed by
-the explicit main-side removal, not by an application-list apply. There is no stored
-self-registration flag: the provider row and the main package read are the facts.
+托管应用是 Primary 选中的 Main User 应用，系统应用商店展示管理范围外的目录记录。`mdm.install` 安装到 Main User，要求目录已登记匹配的软件包及版本，并以系统安装结果为准。安装与目录写入各自执行。卸载系统应用保留其目录项。卸载托管应用还会清理该目录项和产品管理状态。
 
-The install whitelist is a property of the installation, not of the self row. The install
-primitive ensures the installation's whitelist entry for every install or update, including a
-managed-only update when the main Companion is absent. The first install ensures it through the
-bootstrap shell install. Main-side removal removes it as the main-side destruction, and a generic
-uninstall removes the package's whitelist entry before uninstalling. A later install or update
-re-ensures it through the install primitive. A catalogue row write or delete never owns the
-whitelist.
+## tekit 自身的目录记录
 
-The catalogue refresh is an MDM-service operation, separate from the install primitive and the
-row write. The compositions that affect MDM-visible state call it explicitly: a row write or
-delete, the self-row write, the application-list apply, the managed install and update
-compositions, Companion setup and main-side removal. The framework install and the bootstrap shell
-install do not refresh. The refresh has no completion signal; the next provider read decides.
+Daemon 根据设备共享的安装构建维护 tekit 的 Main User 目录记录。在 Companion 已安装或正在设置时写入，目的是让记录与主侧安装匹配。应用清单同步排除 tekit 自身记录。设置、更新和主侧移除各自负责该记录的生命周期。
 
-tekit's managed apps are main-user packages chosen by the App. A managed install writes a
-catalogue row and installs the package as separate writes; the install does not own the row. A
-system app is installed from its catalogue row's download and stays outside the managed list and
-hidden-app selection. The system-app store shows catalogue rows outside the managed scope, so the
-two App lists are disjoint. A system-app uninstall removes the package and keeps the row; a
-managed-app uninstall removes the package and then its row. tekit itself is replaced by the
-installation update and removed by the removal operations, not by the generic package actions.
+安装白名单随安装和卸载操作管理。目录刷新是独立的 MDM 服务操作，由影响目录或其安装可见性的业务流程发起，并通过下一次目录读取观察结果。
 
-The application-list sync is a catalogue sync, not an install or uninstall command. The App logs
-in to the OEM API, fetches and decodes the list for the device model and login grant type, and
-sends the normalised entries with a keep set. The daemon computes insert, update and delete
-candidates against the provider at call time. The App reviews the plan; the daemon recomputes it
-and applies only the selected changes, then refreshes the catalogue. The keep set is the managed
-apps, the MDM scope and the unresolved install claims, so those packages are not proposed for
-deletion. A batch is not a transaction: a partial apply is visible and can be reviewed again. A
-failed fetch or login changes nothing.
-
-## Staged path
-
-| Phase | Move | Success signal | Failure boundary |
-| --- | --- | --- | --- |
-| Read | Log in and fetch the OEM list; filter by device model and grant | Decoded entries and dropped-entry counts | No login or a failed fetch leaves the catalogue and scope unchanged |
-| Plan | Send the list and keep set; the daemon computes changes against the provider | Insert, update and delete candidates | Malformed entries cannot become rows and are dropped; absent packages become delete candidates |
-| Review | The App shows the candidates and the blocklist | A selected set of package changes | The App's earlier plan is not trusted; the daemon recomputes it |
-| Apply | The daemon writes the selected rows and refreshes the catalogue | Rows inserted, updated or deleted as selected | A batch is not a transaction; a partial apply is visible and repeatable |
-| Store | Read the catalogue for the system-app store; install or uninstall separately | Installed and catalogue facts stay separate | A package operation never creates or deletes a row for the system-app store |
-| Self row | Write tekit's main-user row from the shared installation build while the main Companion is installed or setup is installing it | The row describes the installed main-user build | No main Companion means no self row; explicit main-side removal owns stale-row deletion |
-| Whitelist | The install primitive ensures the entry; uninstall and main-side removal remove it | The installation is whitelisted while an install or update needs it | A row operation does not own the whitelist; a later install or update re-ensures it |
-
-## Failure and fallback
-
-The user refreshes the application list, reviews the proposed changes and selects what to apply.
-A partial apply leaves the successful rows in place; the same sync can be reviewed again. A failed
-fetch or login changes nothing. Installing a system app from its store row and uninstalling it are
-package actions; the row remains. A managed app's uninstall clears the package, row and management
-state only after the package and row operations succeed.
-
-The provider authority and failure boundaries are in
-[OEM catalogue and application list](../architecture/README.md#oem-catalogue-and-application-list);
-the self-row, whitelist and refresh ownership is in
-[Own row, install whitelist and catalogue refresh](../architecture/README.md#own-row-install-whitelist-and-catalogue-refresh);
-the install and update boundaries are in
-[Companion setup](../architecture/README.md#companion-setup),
-[Installation update](../architecture/README.md#installation-update) and
-[Main-side removal](../architecture/README.md#main-side-removal). The exact interactions are in
-[mdm](../implementation/mdm.md), [protocol](../implementation/protocol.md) and
-[installation](../implementation/installation.md). The catalogue intent meets the installation
-paths in [update](update.md) and [removal](removal.md).
+安装与目录交互见 [MDM 实现](../implementation/mdm.md) 和 [安装实现](../implementation/installation.md)。tekit 自身的生命周期见 [Companion 设置](companion.md)、[安装更新](update.md) 与 [移除](removal.md)。

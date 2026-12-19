@@ -1,338 +1,68 @@
-# installation
+# 安装、卸载与更新
 
-Implementation contract for managed package install and uninstall, the main-user store, managed-app
-state, and installation-level self update. Package-installer/provider constraints are in
-[`primitives/03-install.md`](../primitives/03-install.md); wire DTOs in [protocol.md](protocol.md);
-catalogue details in [mdm.md](mdm.md); the two removal operations in [removal.md](removal.md).
+Primary (Managed Profile) 管理安装请求、目录归属和恢复状态。Daemon 的 `mdm.install` 与 `mdm.uninstall` 操作 Main User 的应用，涵盖从文件导入和从系统应用目录下载的包。Primary 与 Companion (Main User) 共用 `app.tekit` 的包身份，安装位置分别读取。PackageManager 在各用户范围中的查询结果用于确认位置与观测版本，目录版本和请求版本各有独立语义。
 
-Device-only verification boundaries are in
-[architecture/README.md § Failure boundaries and limits](../architecture/README.md#failure-boundaries-and-limits).
+首次部署见 [bootstrap-helper.md](bootstrap-helper.md)，目录字段和刷新见 [mdm.md](mdm.md)，RPC 数据形状见 [protocol.md](protocol.md)，Companion 和资料的移除见 [removal.md](removal.md)。
 
-Code: [`ManagedApps.kt`](../../app/src/main/kotlin/app/tekit/ManagedApps.kt),
-[`InstallPackage.kt`](../../app/src/main/kotlin/app/tekit/InstallPackage.kt),
-[`PackageOperations.kt`](../../app/src/main/kotlin/app/tekit/PackageOperations.kt),
-[`SystemApps.kt`](../../app/src/main/kotlin/app/tekit/SystemApps.kt),
-[`SelfUpdate.kt`](../../app/src/main/kotlin/app/tekit/SelfUpdate.kt),
-[`UpdatePackage.kt`](../../app/src/main/kotlin/app/tekit/UpdatePackage.kt),
-[`DaemonStreams.kt`](../../app/src/main/kotlin/app/tekit/DaemonStreams.kt),
-[`daemon/.../install/FrameworkInstall.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/install/FrameworkInstall.kt),
-[`daemon/.../install/InstallHandlers.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/install/InstallHandlers.kt),
-[`daemon/.../install/UninstallHandlers.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/install/UninstallHandlers.kt),
-[`daemon/.../system/Installer.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/system/Installer.kt),
-[`daemon/.../system/Packages.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/system/Packages.kt),
-[`daemon/.../update/UpdateHandlers.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/update/UpdateHandlers.kt),
-[`daemon/.../update/UpdateFlow.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/update/UpdateFlow.kt).
+## 导入软件包
 
-The first-install bootstrap is a separate shell path: it ensures `app.tekit` in the install whitelist,
-installs the single pushed base APK into the managed user with a shell-owned session, runs the
-profile helper from the pushed APK with the App's packaged package policy, and starts the managed
-Primary and daemon. The host verifies the managed profile and its marker, the managed App and the
-daemon process; it verifies no main placement. The bootstrap installs no main Companion and no
-main-user configuration; those belong to `companion.setup`. The managed placement receives the
-storage grant and VPN AppOp; the main Companion has no storage grant and no current shared-storage
-consumer. See [bootstrap-helper.md](bootstrap-helper.md).
+`InstallPackages.prepare` 读取 APK、APKS、APKM 或 XAPK。普通文件按路径读取，内容 URI 通过可定位的描述符读取。描述符须支持定位。普通 APK 的根目录包含 `AndroidManifest.xml`，归档按 APK、OBB 和图标条目解析，bundletool 的 `splits/` 和 `asset-slices/` 取首个变体。基准 APK 的清单没有 `split` 字段。默认拆分选择取决于 ABI、密度和已安装拆分。`PreparedInstall` 保存读取器、大小、MD5 和拆分映射，由调用方关闭。
 
-## Managed package install: App side
+`ManagedApps.inspectForInstall` 读取基准 APK 的包名、版本号、版本名、签名证书 MD5、文件 MD5、大小和标签，拒绝 `app.tekit`、非正版本号和无签名 APK。`InstallActivity` 将打开的包交给 `ProductRuntime.installPackage`，结果写入 `lastInstallMessage`。
 
-`InstallPackages.prepare(context, uri)` opens an APK, APKS, APKM or XAPK in place. A `file:` URI is
-read by path; another URI opens a seekable descriptor and is read through `/proc/self/fd/<n>`; a
-non-seekable source is refused. A plain APK has `AndroidManifest.xml` at the zip root; a bundle is
-inspected for APK entries (bundletool `splits/` and `asset-slices/` variants narrow to the first
-variant), OBB entries and an icon. The base APK is the one whose manifest has no `split`; split
-entries become named streams. `SplitSelection.plan` computes the default split set from ABIs,
-device density and installed splits. `PreparedInstall` keeps `StreamedFile` readers (each carries
-the MD5/size inspected at prepare time) and a split map; the caller closes it once.
+`ManagedApps.install` 与卸载共享 `PackageOperations.withLock`。它使用基准 APK 元数据构造目录行，额外设 `appId=0`、`iconUrl=null`、`downloadUrl=""`、`type=0`、`rating=0`，名称采用 APK 标签。在写目录前，持久化 `mdmScope` 和 `InstallClaim(packageName, versionCode, now)`，将包加入进程内 `PendingInstalls` 并刷新 VPN 配置快照。
 
-`ManagedApps.inspectForInstall` reads the base APK's package name, version code/name, signer MD5,
-file MD5 and size and label; it rejects `app.tekit`, a non-positive version code and a missing
-signature as `BAD_REQUEST`. The App's `InstallActivity` (or the system file handler) passes the
-opened package to `ProductRuntime.installPackage(prepared, selected)`, which runs the sequence below
-and publishes `lastInstallMessage`.
+`installCatalogueRow` 写入目录行，按基准 APK、选定拆分的顺序传送文件，再按 `MdmInstalled` 回读结果修正目录版本号和版本名。请求文件与 `files` 清单按同一顺序排列。RPC 截止时间为安装超时加 30 秒。成功后将包移入 `managedApps`，清除待处理标记与申请并更新 VPN 配置，随后写 OBB。OBB 失败返回 `InstallPackageException`，已完成的包安装保留。
 
-`ManagedApps.install` under `PackageOperations.withLock`:
-
-1. Build the catalogue row from the base APK (`appId = 0`, `name = label`, `iconUrl = null`,
-   `downloadUrl = ""`, `type = 0`, `size`, version, signature, MD5, `rating = 0`).
-2. Choose the selected split streams, base first.
-3. Persist `mdmScope += packageName` and an `InstallClaim(packageName, versionCode, now)`; add the
-   package to `PendingInstalls`; refresh the VPN config snapshot.
-4. Run `installCatalogueRow`: `mdm.rowWrite` the row → stream the selected APKs through reliable
-   pipes to `mdm.install` (`files` in the same order, `timeoutMs`) → when the result reports a
-   different installed version, `mdm.rowWrite` the corrected row. The corrected row keeps the name
-   and other target fields and replaces version code/name.
-5. On success, add the package to `managedApps`, drop the claim, remove it from `PendingInstalls`,
-   refresh the VPN config, then write OBB files. An OBB write failure after the package is installed
-   throws `InstallPackageException` and does not undo the install.
-6. On failure: a failed row write drops the claim; a failed install keeps it when the error
-   `mayHaveExecuted`, otherwise drops it; a failed post-install row correction keeps it. `mdmScope`
-   stays in every case because the row was written. On a dropped claim, `PendingInstalls` is removed
-   and the VPN config refreshed. A non-RPC failure is wrapped as `BAD_REQUEST`.
-7. The caller keeps and closes `PreparedInstall`; the App's RPC deadline is the daemon install
-   timeout plus 30 s (`installRpcTimeout`).
-
-`PendingInstalls` is process-local and unpersisted; it is read by the VPN config to hide pending
-packages. The persisted `installClaims` have no automatic settlement pass: a claim is cleared by the
-App's later managed-app operations, not by a reconcile or startup sweep. `mdmScope` is the set of
-packages tekit has written a row for; it is not removed on install failure.
-
-The daemon's `mdm.install` validation and sequence:
-
-- requires an attached primary session and the main-scope installer/package wrappers;
-- rejects `app.tekit` (naming `update.install` and `companion.setup`), a blank package, a
-  non-positive version code, no descriptor or more than 64, a count mismatch, a negative file size,
-  a non-lowercase-32-hex MD5, or a non-positive timeout;
-- requires a catalogue row for the package with exactly the requested version;
-- runs the framework install primitive: validate the request, ensure the package's main-user
-  `install_whitelist` entry, then `Installer.installFromFds(files, expected,
-  InstallMetadata(package, version), timeout)` for one base-plus-splits session;
-- sends the explicit MDM catalogue refresh after the session (`MdmInstallOperation`);
-- reads the installed package from the main package service and returns
-  `MdmInstalled(packageName, versionCode, versionName)` (version name fallback is the code).
-
-`FrameworkInstall` writes no MDM row and sends no refresh. Its `ensureWhitelist` step validates the
-request and adds the package to the whitelist without opening a session; `install` adds the session.
-The install request checks are shared with `Installer` through `requireInstallRequest`.
-
-`Installer.installFromFds` creates one `PackageInstaller` session with `MODE_FULL_INSTALL`, the App
-package name, size equal to the sum of expected sizes, `INSTALL_REPLACE_EXISTING` and
-`INSTALL_ALLOW_DOWNGRADE` set reflectively, installer name `com.android.packageinstaller` and the
-wrapper's user. It opens the session, wraps the raw `IPackageInstallerSession` in the public
-`PackageInstaller.Session`, writes each descriptor as `base.apk` then `splitN.apk`, and verifies:
-
-- read bytes do not exceed a positive expected size;
-- the pipe reports no writer error (`fd.checkError()`);
-- the byte count equals a positive expected size;
-- the MD5 equals the expected lowercase hex;
-- `fsync` then commit with a local one-shot `IIntentSender`.
-
-A write or commit failure abandons the session. Commit results: `STATUS_SUCCESS` is success;
-`STATUS_PENDING_USER_ACTION` is `PERMISSION_DENIED` (check the whitelist/installer); other statuses
-are `INTERNAL`. After a successful commit, `confirmInstalled` polls the package service for up to
-15 s until the reported version code is at least the target; a timeout is `INTERNAL`. The caller
-owns and closes the descriptors; the installer reads through a duplicate.
-
-The main install whitelist is `Settings.Global.install_whitelist` in the `;a;b;` shape. The bootstrap
-ensures `app.tekit` in it; the framework install primitive ensures the package's entry for every
-install or update, including `mdm.install`, `update.install` and the `companion.setup` main install.
-`mdm.uninstall` removes the package's entry before uninstalling; `companion.remove` removes
-`app.tekit`'s entry as the main-side destruction; a later install or update re-ensures it through
-the primitive. The session names `com.android.packageinstaller` as its installer; without the
-whitelist entry and that installer name the OEM path reports `STATUS_PENDING_USER_ACTION`. The
-bootstrap grants the managed placement's storage permissions and `android:activate_vpn` AppOp
-separately ([bootstrap-helper.md](bootstrap-helper.md)).
-
-## Uninstall
-
-`ManagedApps.uninstall(runtime, packageName)` under `PackageOperations.withLock`:
-
-1. require a non-blank package name;
-2. call `mdm.uninstall`; `NOT_FOUND` is ignored because the package is already absent;
-3. call `mdm.rowDelete` for the package;
-4. only after that call, remove the package from `managedApps`, `mdmScope` and `installClaims`, remove
-   it from `PendingInstalls`, and refresh the VPN config.
-
-A failed row delete keeps the package in `mdmScope` so a retry removes the row; the local state is
-cleared only after the row delete succeeds. `mdm.uninstall` rejects `app.tekit` (self update and
-`companion.remove` own it), requires a primary session and the main installer, and runs the
-uninstall composition: remove the package from the main-user `install_whitelist` entry, call
-`Packages.uninstall`, then send the explicit MDM catalogue refresh (`UninstallOperation`). A failed
-uninstall does not send the refresh. `Packages.uninstall` checks whether the package is installed
-first; an absent package is success. It calls `deletePackageVersioned(package,
-VERSION_CODE_HIGHEST)` with a local `IPackageDeleteObserver2` and the wrapper's user, waits up to
-60 s, and maps: success → done; user action required → `PERMISSION_DENIED`; internal failure while
-the package is absent → done; other failures → `INTERNAL`. `mdm.uninstall` never changes the
-catalogue row; the upper managed-app operation removes the row with `mdm.rowDelete`.
-
-## System-app store
-
-`SystemApps` is the catalogue tab, disjoint from managed apps: `systemAppsOf` excludes `app.tekit` and
-every package in `managedApps` or `mdmScope`. The status classification is
-`INSTALLED`/`UPDATE_AVAILABLE`/`NOT_INSTALLED`/`VERSION_AHEAD`/`INVALID` from
-`SystemAppStatus`; a row is usable when version > 0, size >= 0, MD5 and signature are 32 lowercase
-hex, and `downloadUrl` is HTTPS with a host.
-
-`SystemApps.install(runtime, app)` requires the package to be not managed, accepts only
-`NOT_INSTALLED` or `UPDATE_AVAILABLE`, and under `PackageOperations.withLock` runs
-`installCatalogueRow`: write the row, stream the APK downloaded from the row into `mdm.install`, and
-write the corrected row when needed. The download is read while being piped: the stream's MD5, package
-name, version code, signing certificate and size must match the row, otherwise the pipe closes with
-an error and the daemon abandons the session. No file is written; no `managedApps`, `mdmScope`,
-`installClaims`, `alwaysRunApps` or `PendingInstalls` entry is written. Its uninstall calls
-`mdm.uninstall` only (whitelist removal, package uninstall and refresh) and leaves the row.
-
-## Managed-app cleanup
-
-There is no aggregate "clean up managed apps" RPC. Cleanup facts:
-
-- `mdm.uninstall` removes one main-user package; `mdm.rowDelete` removes one catalogue package row;
-  `ManagedApps.uninstall` performs both and then clears the package from the App's managed state.
-- There is no daemon reconcile sweep: rows outside the packages the App explicitly writes stay
-  untouched, and a managed package without a row stays reported by `mdm.apps`, not rebuilt.
-- `companion.remove` removes only the main-user Companion, its self row/whitelist and the main-user
-  settings/policy rows; managed apps and their catalogue rows stay. `managedProfile.delete` removes
-  the managed profile (and the managed App/settings with it); the main-user Companion and its row are
-  not touched. See [removal.md](removal.md).
-- The App's managed state is persisted in `managedApps`, `mdmScope` and `installClaims`; the
-  application-list keep set is those lists. `PendingInstalls` is the only process-local addition.
-- `managedApps` and `mdmScope` can be removed package-by-package by `ManagedApps.uninstall`; a
-  profile deletion removes the managed App by removing its profile.
-
-## Self update (installation level)
-
-Self update is the `update.install` operation; it updates the placements that exist from one APK
-stream and restarts the daemon from the managed installed path. The managed App is always installed
-or updated; the main Companion is updated only when it is installed at call start. The App-side
-preparation and the daemon-side sequence are:
-
-### App preparation
-
-- The candidate file is a whole `tekit-<versionName>-<versionCode>.tar.zst` or its first volume
-  (`*.tar.zst.00`). `UpdatePackage.readApk` reads only the entry `tekit/update/tekit.apk`, streaming it
-  through zstd (continuous mode) and tar; it rejects unsafe entry names, a missing/duplicate/empty
-  entry, an entry above 512 MiB, and a volume selected out of order. A split stream asks
-  `nextVolume(n)` (1-based; 2 is `.01`) for the user-picked file; no sibling file is opened and
-  nothing is written to disk. The package is read twice: once to inspect, once to stream to the
-  daemon.
-- `SelfUpdate.installPackage` serializes updates with a mutex. It reads the APK manifest/signature
-  through `ApkStream`, rejects a split APK, missing version code/signature, a package other than
-  `app.tekit`, a version lower than the installed managed App, or a different signer (`SelfUpdatePolicy`).
-- It persists `UpdateState(phase = INSTALLING, targetVersionCode, targetMd5, startedAt)` before the
-  binder call, streams the APK through one reliable pipe to `callWithFile(update.install)`, and
-  persists `INSTALLED` on the success reply. A definite `RpcException` or any non-RPC exception
-  marks `FAILED`; a cancellation or an `RpcException` whose code may have executed keeps `INSTALLING`
-  for recovery. The RPC deadline is `DEFAULT_TIMEOUT_MS × 2` (2 × 600 s) plus a reply grace.
-- `UpdateRecovery.settle` runs on the Primary start, every daemon attach, and after the grace
-  deadline: `INSTALLING` becomes `COMPLETE` when the installed managed version reaches the target,
-  or `FAILED` when `startedAt + TOTAL_TIMEOUT_MS + 60 s` has passed; `INSTALLED` becomes `COMPLETE`;
-  a later installed version turns `FAILED` back to `COMPLETE`. The installed managed version is the
-  only success proof.
-- The update leaves `AppState.companionSetupIntent` unchanged and creates no main Companion. There
-  is no package-replaced product receiver; an update is a user-selected package.
-
-### Daemon sequence
-
-`UpdateHandlers.install` captures every service at call start (primary session; target installer and
-packages; main installer and packages; catalogue; main settings; system Context; current companion
-session), so replacing either App cannot null them. It validates `UpdateInstallParams`:
-
-- package must be `app.tekit`;
-- version code positive; signature hex; MD5 32 lowercase hex; size positive; timeout positive;
-- exactly one descriptor.
-
-The handler then refuses when the main App's process is persistent (`providers.isPersistent`; the
-process would survive the install and the system would restart it from the replaced APK), reads the
-installed managed App and the installed main Companion (`NOT_FOUND` means the main placement is
-absent; other read failures propagate), and builds the target self row from the request metadata
-with a borrowed display identity only when the main Companion is installed. A preflight refusal
-writes nothing.
-
-`UpdateFlow.run` first runs `UpdateChecks.requireReplacement` for the installed managed App and,
-when present, the installed main Companion: the request signer must match each installed placement
-and the request version must be at least each installed version. The target version is therefore at
-least the maximum of the installed placements' versions, so a retry after a partial update cannot
-downgrade a placement that reached a higher version. This preflight writes nothing.
-
-With the main Companion installed:
-
-1. upsert the target main Companion row;
-2. install the main Companion from the request stream through the framework install primitive
-   (validate, main-user install whitelist, one PackageInstaller session in the main user) with the
-   request MD5/size and target version; the stream is consumed here only;
-3. read the main installed package and require its signer/version to match the target and its source
-   directory; rewrite the row to the version PackageManager reports and upsert it; a readback/record
-   failure records `lastError` and rethrows;
-4. send the explicit MDM catalogue refresh;
-5. install the managed App from the main Companion's installed source directory: open the main
-   `sourceDir` APK, install it in the target user through the same primitive with the request
-   MD5/size and target version, and close the opened descriptor;
-6. read the managed installed package and require its signer/version/source directory;
-7. schedule a daemon restart from the managed installed `sourceDir` and return
-   `UpdateStatus(INSTALLED, targetVersionCode)`.
-
-With the main Companion absent:
-
-1. install the managed App from the request stream through the framework install primitive
-   (validate, install whitelist, one PackageInstaller session in the target user) with the request
-   MD5/size and target version;
-2. send the explicit MDM catalogue refresh;
-3. read the managed installed package and require its signer/version/source directory;
-4. schedule a daemon restart from the managed installed `sourceDir` and return
-   `UpdateStatus(INSTALLED, targetVersionCode)`.
-
-The main-absent branch writes no main self row, starts no main install, reads no main placement and
-enters no main recovery path. Both branches ensure the `app.tekit` installation whitelist through the
-primitive and restart the daemon from the managed installed path.
-
-Failure handling:
-
-- A failure while the target row was written and the main install was attempted restores the main
-  Companion's self row when the main session attached at call start is still the current one
-  (`SelfRegistration.assert`); otherwise the target row stays and `lastError` records that the main
-  session changed/ended or was absent. The original failure is rethrown.
-- A failure while reading or recording the installed main Companion records `lastError` and
-  rethrows; no managed install or restart starts. The main row is at the target or the rewritten
-  installed version depending on the step that failed.
-- A failure after the main install attempt reads the managed installed package and records the main
-  version, target row, managed version and whether the managed session remains attached. If the
-  managed readback proves the target build (version >= target, same signer, source directory
-  present), it schedules a restart from that source directory. The main-absent branch records only
-  the managed readback and session state and never reads, restores or installs the main placement.
-  The App's `UpdateRecovery` settles the record.
-
-The daemon handler never closes the request descriptor; `DaemonServer` closes it after the handler.
-The restart is scheduled 500 ms after the reply (`scheduleRestartFrom`); a failed restart keeps the
-current instance serving and records `lastError`.
-
-`update.install` is installation-level and updates only the placements that exist. It is exclusive;
-the App marks `INSTALLING` before the call and keeps it open for a possibly executed failure. The
-daemon restart uses the managed installed path and the same target user (see [daemon.md](daemon.md)).
-
-## Upgrade notes
-
-- A managed install request is one `mdm.install` with one descriptor per APK in base-then-splits
-  order. The descriptor MD5/size are verified by the daemon before commit; the App's `InstallFile`
-  list must match the descriptor order and count.
-- The catalogue row is a precondition and a separate write. Installing never writes/deletes rows;
-  uninstalling never changes rows; `ManagedApps` persists the claim and scope before writing the row.
-  A failed install keeps `mdmScope`; a failed row delete keeps the scope entry.
-- The install session installer name `com.android.packageinstaller`, the `install_whitelist` entry
-  and the session's target user are the OEM silent-install path. A new installer package or whitelist
-  key needs the bootstrap, daemon and package-installer caller updated together.
-- The framework install primitive (`FrameworkInstall`) owns the install-whitelist entry and one
-  PackageInstaller session (base plus splits); it writes no MDM row and sends no refresh. `mdm.install`,
-  `update.install` and `companion.setup` compose it with their explicit refresh; `mdm.uninstall`
-  removes the whitelist entry, uninstalls and refreshes; the bootstrap's shell install is a single
-  base APK without the primitive.
-- `update.install` consumes its single request stream once: the main install when the main Companion
-  is installed, or the managed install when it is absent. With the main Companion present, the
-  managed App is installed from the main Companion's installed APK. A new update step that re-reads
-  the request pipe or installs the managed App from a second file changes the stream contract.
-- `update.install` refuses a persistent App process before writing anything; a persistent process
-  must be rebuilt or the device restarted before updating.
-- The update target version is at least the maximum of the installed managed App and, when present,
-  installed main Companion versions; the request signer must match each installed placement. A
-  main-absent update writes no main self row and creates no main Companion; a later `companion.setup`
-  is the only creator of a missing main Companion.
-- Update success is proven by the managed installed version, not by a reply; `UpdateState` is the
-  crash-recovery record. A new update phase must be added to `UpdatePhase`, the App's recovery policy
-  and the daemon result contract together.
-- The release package entry is `tekit/update/tekit.apk`; the volume naming and reassembly are part
-  of `UpdatePackage` and the release package (see [release.md](release.md)).
-- `installClaims` have no automatic settlement loop; adding one needs an explicit App start/attach
-  trigger and a decision on open claims.
-
-## Code paths
-
-| Path | Role |
+| 失败位置 | `installClaims` |
 | --- | --- |
-| `app/.../ManagedApps.kt` | Managed install/uninstall state, claims, row/install sequence |
-| `app/.../InstallPackage.kt`, `SplitSelection.kt` | Package formats, splits, OBB |
-| `app/.../PackageOperations.kt` | Install/uninstall serialization |
-| `app/.../SystemApps.kt`, `SystemAppStatus.kt` | System-app store tab and validation |
-| `app/.../DaemonStreams.kt` | Reliable pipes |
-| `app/.../SelfUpdate.kt`, `UpdatePackage.kt`, `UpdateRecovery` | Self update client and recovery |
-| `daemon/.../install/FrameworkInstall.kt` | Validate + whitelist + PackageInstaller session primitive |
-| `daemon/.../install/InstallHandlers.kt`, `UninstallHandlers.kt` | `mdm.install` (primitive + refresh), `mdm.uninstall` (whitelist + uninstall + refresh) |
-| `daemon/.../system/Installer.kt`, `Packages.kt` | PackageInstaller session and package service |
-| `daemon/.../update/UpdateHandlers.kt`, `UpdateFlow.kt` | Existing-placement update, row and restart |
-| `daemon/.../system/SettingsStore.kt` | Whitelist list helpers |
+| 写目录行失败 | 清除 |
+| 安装 RPC 失败 | 仅当错误为 `mayHaveExecuted` 时保留 |
+| 安装后的目录版本回写失败 | 保留 |
+
+清除申请时同步清除 `PendingInstalls` 并刷新 VPN 配置。失败保留 `mdmScope`。非 RPC 安装失败包装为 `BAD_REQUEST`。VPN 配置读取当前进程的待处理状态，后续应用操作结算持久化的申请。
+
+## 安装 RPC
+
+`mdm.install` 要求 Primary 会话已附着，以及 Main User 的安装器与软件包服务可用。校验要求包名非空且不为 `app.tekit`，`versionCode` 和 `timeoutMs` 为正，描述符数为 1 至 64，与 `files` 数量一致，每个大小非负、MD5 为 32 位小写十六进制。目录中必须存在包名和版本号吻合的行。
+
+Daemon 为每批 APK 创建一个 Main User 软件包安装会话，以 `base.apk` 和 `splitN.apk` 写入描述符内容。依据正预期大小检查读入上限与最终长度，同时检查可靠管道的写端错误及文件摘要。写入完成后同步并提交，失败时放弃会话。待用户操作映射为 `PERMISSION_DENIED`，其他提交失败映射为 `INTERNAL`。提交成功后最多 15 秒等待软件包服务报告达到目标的版本。
+
+`FrameworkInstall` 负责安装会话与安装前置状态。目录行由调用方通过独立方法写入。安装会话成功后 `mdm.install` 发起目录刷新，并回读 Main User 的 `MdmInstalled(packageName, versionCode, versionName)`，空白版本名回退到版本号的文本。DaemonServer 持有请求描述符，安装器读取副本。
+
+## Main User 卸载和系统应用目录
+
+`mdm.uninstall` 要求 Primary 会话和 Main User 软件包服务，拒绝 `app.tekit`。它清理该包的安装状态，卸载后刷新 MDM，目录行归 `mdm.rowDelete` 管理。缺少已安装包视为成功。软件包删除最多等待 60 秒，要求用户操作映射为 `PERMISSION_DENIED`，内部错误且回读已不存在视为完成，其余失败映射为 `INTERNAL`。
+
+`ManagedApps.uninstall` 调用 `mdm.uninstall`，容许 `NOT_FOUND`，随后调用 `mdm.rowDelete`。目录删除成功后才清除 `managedApps`、`mdmScope`、`installClaims` 和 `PendingInstalls` 并刷新 VPN 配置。目录删除失败保留本地归属供重试。应用目录清理按包进行。
+
+`SystemApps` 的系统应用目录排除 `app.tekit`、`managedApps` 和 `mdmScope` 中的包。状态为 `INSTALLED`、`UPDATE_AVAILABLE`、`NOT_INSTALLED`、`VERSION_AHEAD` 或 `INVALID`。可用目录行要求正版本号、非负大小、32 位小写十六进制的文件及证书 MD5，以及带主机名的 HTTPS URL。安装接受 `NOT_INSTALLED` 和 `UPDATE_AVAILABLE`，边下载边校验包名、版本、证书、摘要和大小，以可靠管道交给安装会话。校验错误作为管道错误终止会话。下载和包操作不登记文件导入的应用归属。卸载仅调用 `mdm.uninstall`，目录记录由目录同步或独立的目录操作处理。
+
+## tekit 安装更新
+
+`update.install` 接收一个 `app.tekit` 基准 APK。目标包括 Primary 和调用开始时已安装的 Companion。缺少 Companion 时只处理 Primary，部署 Companion 由 `companion.setup` 负责。
+
+App 从完整的 `tekit-<versionName>-<versionCode>.tar.zst` 或首卷 `*.tar.zst.00` 读取 `tekit/update/tekit.apk`。候选流读取两次，分别用于检查和传输。更新包拒绝不安全路径、缺失或重复 APK、空内容、超过 512 MiB 的条目和卷顺序错误。续卷按 `nextVolume(n)` 由用户选择，编号从 1 开始，第 2 卷对应 `.01`。App 拒绝拆分 APK、包名不符、缺少版本号或签名、签名不符及低于当前 Primary 的版本。
+
+`SelfUpdate` 串行处理更新并先写入 `UpdateState(INSTALLING, targetVersionCode, targetMd5, startedAt)`，再通过 `callWithFile(update.install)` 传送一个描述符。RPC 超时为两个默认安装窗口（每个 600 秒）加回复宽限。成功回复推进到 `INSTALLED`，明确失败写入 `FAILED`，取消或可能已执行的 RPC 错误保留 `INSTALLING`。Primary 启动、Daemon 附着及宽限期结束时，`UpdateRecovery.settle` 按观测版本结算。达到目标版本即推进到 `COMPLETE`，超过总安装窗口加 60 秒而版本未达到目标则记录 `FAILED`。成功回复的 `INSTALLED` 状态可结算为 `COMPLETE`，已失败的记录也可根据后续观测版本转为完成。
+
+### Daemon 安装顺序与异常
+
+`UpdateHandlers` 在调用开始捕获 Main User 和目标资料的软件包服务与安装器、会话、目录、Main User 设置和系统 Context，供应用替换期间使用。Daemon 校验目标包名、版本、签名格式、32 位小写十六进制 MD5、正大小、正超时和单描述符。App 进程处于持久运行状态时拒绝更新。读取 Primary 和 Companion 的当前安装信息，Companion 的 `NOT_FOUND` 进入缺位分支，其余查询错误原样传播。签名须匹配每个已安装位置，版本须至少达到各位置的最大观测版本。预检失败不会进入写入阶段。
+
+| Companion | 安装顺序 |
+| --- | --- |
+| 已安装 | 写入目标 self row，从请求流更新 Companion，回读实际版本及源 APK 路径并同步目录行，刷新 MDM，再从该源 APK 更新 Primary |
+| 缺位 | 从请求流安装 Primary，刷新 MDM |
+
+两个分支均校验 Primary 的签名、版本和源 APK 路径，返回 `UpdateStatus(INSTALLED, targetVersionCode)`，并安排回复后 500 毫秒从 Primary 的源路径重启 Daemon。Daemon 重启失败保留当前实例，记录 `lastError`。
+
+Companion 安装失败时，调用开始捕获的 Companion 会话仍有效则恢复 self row。会话缺失或已变更时保留目标行并记录 `lastError`，同时传播原始失败。Companion 回读或目录回写失败在启动 Primary 更新前结束。部分安装失败会记录可回读的安装状态与会话。Primary 的回读满足目标版本、签名和源路径条件时安排重启。Primary 的观测版本决定异常后的最终结算。
+
+## 升级与代码位置
+
+- 拆分文件的请求描述符、期望大小与摘要必须保持一一对应。目录行、安装请求、已安装观测值分别更新。
+- 更新流只消费一次。已安装 Companion 分支从它的安装源路径更新 Primary，缺位分支直接消费请求流。修改更新阶段需同步 `UpdatePhase`、RPC 结果和 Primary 恢复逻辑。
+- App 导入和目录操作见 [ManagedApps.kt](../../app/src/main/kotlin/app/tekit/ManagedApps.kt)、[InstallPackage.kt](../../app/src/main/kotlin/app/tekit/InstallPackage.kt) 和 [SystemApps.kt](../../app/src/main/kotlin/app/tekit/SystemApps.kt)。
+- Daemon 安装与卸载入口见 [InstallHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/install/InstallHandlers.kt)、[UninstallHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/install/UninstallHandlers.kt) 和 [Installer.kt](../../daemon/src/main/kotlin/app/tekit/daemon/system/Installer.kt)。
+- 自更新见 [SelfUpdate.kt](../../app/src/main/kotlin/app/tekit/SelfUpdate.kt)、[UpdatePackage.kt](../../app/src/main/kotlin/app/tekit/UpdatePackage.kt)、[UpdateHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/update/UpdateHandlers.kt) 和 [UpdateFlow.kt](../../daemon/src/main/kotlin/app/tekit/daemon/update/UpdateFlow.kt)。发布归档及卷命名见 [release.md](release.md)。

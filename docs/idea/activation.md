@@ -1,117 +1,32 @@
-# Daemon activation
+# Daemon Activation
 
-**Intent.** The managed daemon comes back without root and without a boot service. The main
-Companion starts it automatically for the marked managed profile through the vendor engineering
-mode; the managed Primary can show a manual direct command; first install starts it directly; an
-installation update replaces it directly. A deliberate stop is respected, and an automatic attempt
-is not repeated in the same boot and package period. The daemon's main ensure is gated by the
-actual main Companion installation, and activation performs no boot-network check.
+Activation 让 Daemon 在 Managed Profile 中恢复服务。设备重启或 Daemon 缺席时可由 Companion 自动发起，用户也可从 Primary 的状态页手动发起。主动停止会抑制本次开机内的自动启动。
 
 ```mermaid
 flowchart LR
-  config["Primary auto-activation intent"] -->|"device policy"| ensure["daemon main ensure"]
-  ensure -->|"mirror"| mirror["main-user auto-activation mirror"]
-  ensure -->|"gate: main Companion installed"| gate["missing: record policy, write nothing"]
-  mirror --> auto["Companion automatic path"]
-  marker["managed-profile marker"] --> auto
-  cond["Companion role, accessibility, unlocked,<br/>no daemon, no attempt, boot not suppressed"] --> auto
-  auto -->|"vendor engineering-mode page"| start["daemon for the marked managed profile"]
-  manual["Primary Status page<br/>manual direct command"] -->|"operator runs the command"| start
-  first["first install"] -->|"direct start"| start
-  update["installation update"] -->|"direct replacement"| start
-  start --> attach["daemon attaches; success signal"]
-  stop["deliberate stop"] -->|"write boot suppression"| block["automatic start blocked for that boot"]
+  primary["Primary 的自动 Activation 意图"] --> policy["Daemon 接收设备策略"]
+  policy --> mirror["已安装 Companion 时写入 Main User 镜像"]
+  mirror --> auto["Companion 检查目标与启动条件"]
+  marker["Managed Profile 标记"] --> auto
+  auto --> daemon["为 Managed Profile 启动 Daemon"]
+  manual["Primary 状态页手动 Activation"] --> daemon
+  first["Bootstrap 直接启动"] --> daemon
+  update["安装更新直接替换"] --> daemon
+  daemon --> attached["Daemon 接入 Primary"]
 ```
 
-> 构想 → Intent：the Primary owns the activation intent, the daemon mirrors it and gates the main
-> ensure on the installed Companion, the Companion may start the marked target, and the daemon's
-> attach is the success signal.
+> 构想 → Intent：让自动和手动 Activation 服务同一个 Managed Profile，以 Daemon 接入确认产品恢复。
 
-## Rough assembly
+## 自动与手动入口
 
-The automatic-activation intent lives in the Managed Primary's product configuration and travels
-in the device policy. The Status page switch edits that intent and requires a connected daemon; the
-daemon's main ensure writes the intent into the main-user mirror; the Companion reads the mirror
-and holds no product file. The product default of enabled is the intent the daemon mirrors; a
-missing or unrecognised mirror is disabled.
+自动 Activation 的开关属于 Primary 的产品记录，修改时需要在线的 Daemon。Daemon 将策略镜像到 Main User，Companion 读取镜像。缺失或无法识别的镜像按关闭处理。
 
-The main ensure applies the recorded policy to the main user only and uses the actual main
-Companion package as its gate; the App's setup intent is not the gate. While the main Companion is
-missing it records the policy for the later install but writes nothing. When the Companion is installed, the ensure reconciles
-the Assistant entry, accessibility, the VPN gates and always-on selection, the auto-activation
-mirror and the other main-user policy outputs. A per-item failure is logged and the other items
-continue; the ensure writes no managed-profile setting.
+Companion 在角色、屏幕解锁、无障碍服务和目标标记齐备时检查 Daemon。只要当前目标已有 Daemon、当前开机与软件包周期已尝试、或本次开机已受主动停止抑制，自动路径就不发起。无障碍服务接入、解锁、Daemon 断开和点击 Companion 入口可以触发检查。自动路径只面向标记所指的 Managed Profile。每个开机与软件包周期最多发起一次自动尝试，软件包替换开启新周期。
 
-The App-side paths and their roles:
+Primary 的状态页提供手动入口，目标是 Primary 所在的 Managed Profile。用户按页面指引发起，接入结果由 Daemon 确认。标记或自动条件缺失时，手动入口仍可使用。Primary 开机时不安排 Activation，也不触发主侧策略维护。
 
-- **Companion setup** is the only operation that creates a missing main Companion. It requires a
-  recorded Primary policy, installs or registers the main Companion, applies the main policy,
-  restarts the main ensure and verifies the gates while its protection window is active. The proof
-  covers the main package, accessibility, Assistant, the auto-activation mirror and, when the VPN is
-  enabled, the VPN gates; the rest of the main policy converges through the main ensure.
-- **Installation update** replaces only existing placements, including the main Companion when it
-  exists, and schedules a direct daemon replacement from the managed installed path. It writes no
-  suppression and does not use the automatic path.
-- **Main-side removal** stops the main ensure and clears the main-user mirror and tekit's main-user
-  settings; **managed-profile deletion** stops the main ensure, clears the mirror and the marker,
-  and lets the daemon exit. Neither writes the suppression or an attempt mark.
-- **First install** starts the daemon directly and writes no suppression or attempt.
+## 启动和停止的边界
 
-The start paths:
+Bootstrap 直接启动 Daemon，安装更新直接安排替换。主动停止由 Daemon 尝试写入当前开机的抑制值，即使写入失败也会继续停止。Activation 无启动网络检查。
 
-- **First install** starts the daemon directly for the managed target; the daemon's attach is the
-  success signal.
-- **Manual** is a Status-page action on the Managed Primary. The page shows the direct command for
-  the Primary's managed user and opens the vendor engineering-mode page for a person to run. It
-  uses no accessibility automation; the vendor page is a launcher, not a result channel. It writes
-  no script and no attempt mark; the Managed Primary exposes no separate direct-activation control
-  or accessibility settings link.
-- **Restart or automatic** is the Companion's path after a reboot or a daemon absence. The
-  Companion waits for an unlocked screen and the connected accessibility service. The automatic
-  check requires the Companion role, the auto-activation mirror explicitly enabling automatic
-  activation, a valid managed-profile marker, no attached or running daemon, no attempt mark for
-  the current boot and package period, and no boot suppression. It starts the daemon for the
-  marker's user through the vendor engineering mode and never falls back to the main user. The
-  accessibility service also triggers the check when it connects or the user presents an unlocked
-  device; daemon death and the Companion launcher tap trigger the same check, and the launcher tap
-  attempts it before opening the dock trampoline.
-- An automatic start writes the period's attempt mark before the automation begins. A failed or
-  stopped daemon is not retried automatically in that period. A package replacement begins a new
-  boot and package period, so a later absence is eligible for one attempt again.
-
-A deliberate stop writes the current boot count before stopping. The Companion treats that boot
-as suppressed; a missing, malformed or unreadable marker, another boot, or a failed suppression
-read does not suppress, and a failed suppression write does not block the stop. A restart, an
-installation update and either removal action write no suppression.
-
-## Staged path
-
-| Phase | Move | Success signal | Failure boundary |
-| --- | --- | --- | --- |
-| Configure | The Primary sends the activation intent; the daemon mirrors it to the main user | The mirror matches the policy | A missing mirror leaves automatic activation disabled |
-| Setup | Companion setup installs or registers the main Companion, applies policy and restarts the main ensure | The setup proof passes, including the auto-activation mirror, and the setup intent records completion | A missing policy or failed proof leaves the setup intent `PENDING`; completed side effects stay |
-| Automatic start | The Companion checks its conditions and starts the marked target | The daemon attaches | A missing condition does nothing; the attempt mark blocks a repeat in the period |
-| Manual start | The Primary shows the direct command and opens the engineering-mode page | The daemon attaches | The page is not a result channel; a missing APK or command reports without a start |
-| Stop | The daemon writes the boot suppression and stops | Later automatic checks read the boot as suppressed | A failed suppression write does not block the stop |
-| Update or restart | The daemon is replaced from the managed installed source | The same managed target is served and reattaches | A failed replacement leaves the running daemon serving |
-
-## Failure and fallback
-
-When the Companion's automatic path cannot run, the Primary's manual command remains the operator
-path; a missing accessibility service does not remove it. Without a valid marker the automatic
-path has no target and does nothing. The manual path targets the Primary's own managed user and
-is not gated by the marker. The daemon's attach is the only success signal; the engineering-mode
-page is not a result channel. If the first install is interrupted before Companion setup creates
-the main Companion, there is no main Companion, main accessibility or Companion automatic path;
-the remaining paths are a bootstrap rerun, the explicit setup from a connected Managed Primary,
-and the manual Status command. Boot is not an ordered cross-user sequence: the Primary's boot
-starts no daemon, policy push or main ensure, the Companion's boot after unlock may start the
-daemon from the mirror, marker and suppression, and the daemon can bring the Primary up through
-its bridge provider.
-
-First install's direct start is in [first install](first-install.md); the update's direct
-replacement is in [update](update.md); the removal roles are in [removal](removal.md). The
-activation and main-ensure boundaries are in
-[Activation](../architecture/README.md#activation) and
-[Device policy and main ensure](../architecture/README.md#device-policy-and-main-ensure); the exact
-conditions are in [app](../implementation/app.md) and [daemon](../implementation/daemon.md).
+Main User 尚未安装 Companion 时，可以从 [首次安装](first-install.md) 恢复 Bootstrap，也可在 Daemon 接入后通过 [Companion 设置](companion.md) 安装它。直接替换见 [安装更新](update.md)，删除范围见 [移除](removal.md)。

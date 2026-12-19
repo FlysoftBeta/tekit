@@ -1,11 +1,11 @@
 # 12. ACL：sprd_engineermode_app 的边界
 
-起点是 `sprd_engineermode_app`（uid 1000），只关心它与两个域的关系：`shell`（adb 侧）和
-`untrusted_app`（普通 App）。
+Android 权限检查使用 uid，SELinux 使用进程所在的安全域。uid 1000 可对应多个域，包括
+`system_server`、`system_app`、`cmd_services` 和 `sprd_engineermode_app`。
 
-SELinux 看**域**不看 uid：同样 uid 1000，入口不同就是不同域（`system_server` / `system_app` /
-`cmd_services` / `sprd_engineermode_app`）。`acl/` 下的策略是 vendor 层参考，缺 base 规则、也没有
-file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上以 `adb shell dmesg | grep avc` 复核。
+以下比较工程模式、adb shell 和普通 App 的授权。`acl/` 中的 vendor 参考策略缺少 base 规则及
+`file_contexts`，表格描述参考策略中可见的权限。设备上的拒绝记录可通过
+`adb shell dmesg | grep avc` 核对。
 
 ## 12.1 三个域
 
@@ -15,7 +15,7 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
 | `shell` | adb shell | 2000 |
 | `untrusted_app` | 普通 App | 应用 uid |
 
-三者同属 `appdomain`，公共规则（binder、adbd socket、`zygote_exec`、`apk_data_file`）对三者都生效。
+三个域都有 `appdomain` 属性，Binder、adbd socket、`zygote_exec` 和 `apk_data_file` 受相应的公共规则约束。
 
 ## 12.2 能执行什么
 
@@ -29,13 +29,10 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
 | `app_data_file`（应用私有目录） | 自己的 rwx，**无 execute** | rwx，无 execute；别人的仍受 DAC/MLS 限制 | 自己的 rwx + execute/execute_no_trans/execmod |
 | `shell_data_file`（`/data/local/tmp`） | 只有 `getattr write`（读不到、不能执行） | execute_no_trans + 读写 | 只有 `getattr write`（读不到） |
 
-结论：
-
-- 工程模式进程 **不能执行自备 ELF**（自己目录无 execute，`/data/local/tmp` 读不到）。
-- shell 可以在 `/data/local/tmp` 跑自备 ELF。
-- app 可以在自己私有目录跑 ELF（vendor 策略显式放开了 exec/execmod）。
-- 工程模式进程能读已安装 APK 和 APK 里解压出的 `.so`，所以 `app_process` 可以从 `apk_data_file`
-  启动；不需要把 dex 放到 `/data/local/tmp`，也不需要动态 dex loader。
+`execute_no_trans` 表示执行后延续调用进程的域。执行 ELF 要求目标文件有执行授权，读取 APK 中的 dex
+则要求对应文件可读。工程模式域可读 `apk_data_file`，但对自身私有目录缺少 ELF 执行权限，对
+`/data/local/tmp` 缺少读取及执行权限。shell 对 `shell_data_file` 有执行权限，普通 App 对自有的
+`app_data_file` 有参考策略中的 execute、execute_no_trans 和 execmod 授权。
 
 ## 12.3 能读什么、怎么通
 
@@ -47,18 +44,16 @@ file_contexts，所以“行/不行”指 vendor 层可见的规则；设备上�
 | adbd 的 unix socket | connect/read/write | 同左 | 同左 |
 | binder | appdomain↔appdomain、→`binderservicedomain`、`servicemanager` call | 同左 | 同左 |
 
-- binder 是通用通道，但 `service_manager` 的 `find` 是逐服务放行的：参考策略 c6 里工程模式进程
-  的名单有 `activity`、`appops`、`audio`、`user` 等，**没有 `package`、`device_policy`**；shell
-  的名单更长，含 `activity`、`package`。
-- unix socket 跨域 `connectto` 基本不给：只有同域、以及工程模式进程 → `cmd_services`/`engpc`。
-  不要拿 localabstract 当 App↔工程模式进程的通道。
-- `/sdcard/tekit` 是三个域都能按存储权限读写的共享位置；`/data/local/tmp` 只有 shell 能读/执行，
-  不能当跨 uid 交换区。
+- Binder `call` 和 `service_manager find` 是独立权限。参考策略 c6 中，工程模式域可查找
+  `activity`、`appops`、`audio`、`user` 等服务，对 `package` 和 `device_policy` 缺少查找授权。
+  shell 可查找 `activity` 和 `package`。
+- UNIX socket 的 `connectto` 按源域与目标域授权。参考策略包含同域访问，以及工程模式域访问
+  `cmd_services` 和 `engpc`，缺少普通 App 与工程模式域的授权。
+- 三个域可按存储权限读写共享目录 `/sdcard/tekit`。`/data/local/tmp` 的读或执行权限只对 shell 可用。
 
 ## 12.4 纯 CLI
 
-uid 2000 的 `app_process` 进程里，设置、AppOps、安装都走 Android API；还需要 CLI 的是 Activity
-启动（没有 ProcessRecord 时 `Context.startActivity` 用不了）和等待进程时运行的 `pidof`。
+CLI 调用同时依赖可执行文件授权和下游服务授权。下表列出系统命令的主要检查。
 
 | 命令 | SELinux 链 | 结论 |
 | --- | --- | --- |
@@ -72,31 +67,29 @@ uid 2000 的 `app_process` 进程里，设置、AppOps、安装都走 Android AP
 
 ## 12.5 与 adb 侧通信
 
-- appdomain 可 `connectto/read/write` adbd 的 unix socket；`adbd_socket`（socket 文件）只有
-  `system_server` 可写。
-- TCP：`adb reverse tcp:P tcp:P` 后连 `127.0.0.1:P`。`shell`、`app` 在 `netdomain`（`name_connect`
-  放行）；工程模式进程是否在 `netdomain` 随设备策略，以 audit 为准。
-- adbd 能读写 `/data/local/tmp`，但读不到 app 私有目录（只有 dir search / sock write）→ adb 不能
-  直接取 app 数据，除非 debuggable + `run-as`。
+- `appdomain` 对 adbd 的 UNIX socket 有 `connectto/read/write` 权限。`adbd_socket` 文件的写权限
+  属于 `system_server`。
+- `adb reverse tcp:P tcp:P` 的设备侧入口为 `127.0.0.1:P`。连接受 `name_connect` 约束，
+  `shell` 和普通 App 属于 `netdomain`，工程模式域的属性以设备策略和 audit 为准。
+- adbd 可读写 `/data/local/tmp`，访问 App 私有目录只有目录搜索及 socket 写入权限。
+  debuggable 应用可通过 `run-as` 访问对应的应用数据。
 
 ## 12.6 与 app 通信
 
-- **binder**：appdomain ↔ appdomain 可 `call`/`transfer`。App 导出 ContentProvider，
-  uid 1000 的进程用 `getContentProviderExternal` attach，App 在 reply 里把调用方自己 find 不到的
-  系统服务 binder 交出来（[10](10-bridge.md)）。Android 层需要 `exported` 与调用者 uid 校验。
-- **fd**：`appdomain appdomain:fd use`，可以传 fd；文件由 App 打开，另一个进程只收 fd，两侧各自关闭
-  自己的副本，不通过 `/sdcard` 交换。
-- **文件**：`/data/local/tmp` 不能当交换区（app 读不到，工程模式进程也读不到）；共享文件放 `/sdcard/tekit`。
-- **unix socket**：跨域 `connectto` 不给，别用 localabstract 通信。连接结果仍能判断 abstract 名字是否
-  有人监听：内核先查名字再过 SELinux，`Connection refused` 是没有监听者，`Permission denied` 是有。
-- **profile owner**：参考策略 c6 里 `sprd_engineermode_app` 没有 `device_policy_service` 的
+- **Binder**。两个 `appdomain` 域之间可 `call` 和 `transfer`。Provider 使用 Android 的导出规则和调用者
+  uid 校验。见 [Binder 桥](10-bridge.md)。
+- **fd**。`appdomain appdomain:fd use` 允许接收方使用经 Binder 传递的描述符，两侧分别管理自己的副本。
+- **文件**。共享读取依赖共享存储授权。工程模式域和普通 App 对 `/data/local/tmp` 缺少读取权限。
+- **UNIX socket**。普通 App 和工程模式域缺少跨域 `connectto` 权限。对于 abstract socket，内核先查找
+  地址，再执行 SELinux 检查。参考表现为无监听者时 `Connection refused`，连接拒绝时 `Permission denied`。
+- **Profile owner**。参考策略 c6 里 `sprd_engineermode_app` 没有 `device_policy_service` 的
   `service_manager find`；AOSP 把 `device_policy_service` 归入 `app_api_service`，
   `untrusted_app_all` 有 `app_api_service` find。App 侧查询 `DevicePolicyManager.getProfileOwnerAsUser(int)`
-  仍依赖隐藏 API 反射可用；任一层失败都是 owner 未知，不作为无 owner。
+  也依赖隐藏 API 的反射可用性。服务不可达或反射失败时，owner 状态为未知。
 
 ## 12.7 核对
 
-两份参考策略：[policy-c6](acl/policy-c6)、[policy-c8](acl/policy-c8)，下面命令任选其一。
+在本目录运行查询，`P` 可指定 [policy-c6](acl/policy-c6) 或 [policy-c8](acl/policy-c8)。
 
 ```bash
 P=acl/policy-c8
@@ -106,5 +99,5 @@ sesearch -A $P -s shell -t package_service -c service_manager
 seinfo $P -a appdomain -x
 ```
 
-注意三点：策略是 vendor 层、缺 base 规则；没有 file_contexts，`app_process`/`/data/app/.../lib` 的
-实际标签要设备上确认；uid 决定的是 Android 权限，域决定 SELinux，两者独立。
+参考文件没有 file_contexts。核对设备时确认 `app_process` 和 `/data/app/.../lib` 的实际文件标签，
+并分别检查 Android 权限和 SELinux 域。

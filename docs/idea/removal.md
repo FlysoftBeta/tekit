@@ -1,108 +1,31 @@
-# Removal
+# 移除
 
-**Intent.** Give the user two independent destructive actions, not one broad cleanup: remove the
-main side, or delete the managed profile. Each states what leaves and what stays, has its own
-confirmation and reports its own failures. There is no combined removal action and no automatic
-cascade between the two actions.
+Primary 的维护页提供两个破坏性操作，各自确认并报告结果。移除主侧 Companion 面向 Main User。删除 Managed Profile 面向 Daemon 正在服务的资料。
 
 ```mermaid
 flowchart LR
-  ui["Primary Maintenance"] -->|"remove the main side"| a["main-side removal"]
-  ui -->|"delete the managed profile"| b["managed-profile deletion"]
-  a -->|"before the call:<br/>App records the setup intent REMOVED"| intent["setup intent"]
-  a -->|"stop ensure, restore main settings,<br/>remove helper rows, self row, whitelist and mirror"| astate["main-user state"]
-  a -->|"after reply"| aapp["main Companion removed"]
-  a --> keepA["managed profile, managed apps,<br/>catalogue rows and daemon stay"]
-  b -->|"after reply"| bprofile["target profile removed"]
-  b --> bclean["marker and activation mirror cleared"]
-  b --> bexit["daemon exits after confirmation"]
-  b --> keepB["main Companion, its row and whitelist stay;<br/>the forwarder has no daemon and is inert"]
+  ui["Primary 维护页"] --> main["确认移除主侧 Companion"]
+  ui --> profile["确认删除 Managed Profile"]
+  main --> intent["Primary 记录 REMOVED"]
+  intent --> restore["Daemon 恢复主侧设置并移除登记"]
+  restore --> remove["回包后卸载 Companion"]
+  profile --> preflight["Daemon 检查目标和删除能力"]
+  preflight --> delete["回包后删除并确认资料消失"]
+  delete --> stop["清理目标标记及 Activation 镜像，退出 Daemon"]
 ```
 
-> 构想 → Intent：remove only the main side or only the managed profile, keep the other side, and
-> keep each operation's result its own.
+> 构想 → Intent：让用户明确选择移除 Main User 的 Companion 或删除 Managed Profile，并得到所选操作的结果。
 
-## Rough assembly
+## 移除主侧 Companion
 
-Both actions start from the Maintenance page, each with its own confirmation. They need a live
-daemon and the Managed Primary's session. When no daemon is connected neither action starts, and
-the Maintenance page points to the platform settings uninstall for the main Companion. The daemon
-owns the internal order; the caller expresses the action and receives the failed items of that
-action only.
+Primary 先持久化 `REMOVED`，然后请求 Daemon。该意图在失败或结果不确定时也保留。用户可显式重新设置 Companion。Daemon 停止主侧策略维护，恢复 tekit 写入的 Main User 设置，并清理辅助策略记录、安装白名单、自身目录记录和 Activation 镜像。回复后卸载 Main User 中的 Companion。
 
-**Main-side removal** removes the main Companion, the main-user settings tekit set, tekit's
-main-user helper-policy rows, its main-user MDM row, the installation's install whitelist entry
-and the auto-activation mirror. The managed profile, the managed apps, their catalogue rows and
-the daemon stay.
+回包前失败时，Daemon 返回失败项，并尝试在适用会话内恢复登记及策略维护。回包后卸载失败记入 Daemon 状态和日志，在适用会话内恢复登记。Companion 已不存在可视为卸载成功。Managed Profile、受管理应用及其目录记录、Daemon 继续可用。
 
-Before the daemon call the App records the setup intent `REMOVED`; if the intent cannot be stored
-the call is not started. The intent stays `REMOVED` for every outcome, including a failed or
-uncertain call, so the product does not create the main side again automatically. The main side
-is set up again only by an explicit setup retry or a fresh installation. The Maintenance page
-offers the setup retry for every recorded intent: it retries a pending setup, restores a removed
-one, and repairs a done main placement removed outside the product. A failed removal can be
-retried as the same removal action.
+## 删除 Managed Profile
 
-The daemon stops the main ensure, restores the main-user settings tekit set, removes the
-helper-policy rows, removes the installation's whitelist entry and the main self row with the
-catalogue refresh when the OEM mdmservice is present, and removes the main App after the reply. A
-failure before the reply leaves the main App installed, re-asserts the self row and install-whitelist
-entry while the main session is attached, restarts the main ensure and returns the failed items. A
-failure after the reply is recorded; a failed App removal restores the self row and install-whitelist
-entry while the main session remains.
-An absent main App is success. The action writes no boot suppression and no activation attempt.
+Daemon 检查目标并在成功回复后安排删除。确认资料缺失后，清理匹配的标记与 Activation 镜像并退出。目标已经不存在时同样收尾。删除带走 Primary 及其产品记录。Main User 中的 Companion、其自身目录记录和安装白名单保留，VPN 转发会随 Daemon 断开而停止。
 
-**Managed-profile deletion** removes the daemon's target profile and the main-user values that
-name it. The daemon replies, the system deletes the target profile, the daemon confirms the
-absence within a bounded window, clears the marker only when it names the target, clears the
-auto-activation mirror and exits. The Managed Primary and its product record go with the profile.
-An absent target is idempotent: the applicable main-user values are cleared and the daemon exits.
-A preflight failure is returned while the daemon keeps serving; a post-reply failure is recorded
-while the daemon keeps serving.
+回包前失败由维护页展示，回包后失败由 Daemon 记录，用户可以在仍在线时查看状态。两项操作均依赖活跃的 Primary 与 Daemon 连接。连接不可用时，维护页指向通过系统设置卸载 Main User 中的 Companion。通过维护页执行两项操作时，先移除主侧 Companion，再删除 Managed Profile。
 
-The main Companion, its MDM row and the installation's whitelist entry stay after the profile
-deletion. The forwarder establishes or keeps no TUN without a connected daemon, so the retained
-Companion is inert and leaves no full-route TUN. The operation touches no main Companion state, no
-self row, no whitelist and no catalogue refresh.
-
-## Order boundary
-
-The two actions do not cascade. If the user wants both the main Companion and the managed profile
-removed, main-side removal must run before the profile deletion. After the profile deletion the
-Managed Primary and its Maintenance action are gone, so the platform uninstall is the remaining
-path for the main Companion. The profile is then created again only by a new first install.
-
-No action checks or sets a profile owner. There is no combined removal action, no caller-selected
-stage list and no automatic cleanup of the other side.
-
-## Staged path
-
-| Phase | Main-side removal | Managed-profile deletion |
-| --- | --- | --- |
-| Ask | Confirm on a live daemon | Confirm on a live daemon |
-| Intent and preflight | Record `REMOVED`, then let the daemon stop the main ensure | Check the target and the deletion capability |
-| Before reply | Restore main-user settings, remove helper rows, the whitelist entry, the self row and the mirror | Return preflight failures; schedule the deletion after the reply |
-| Reply | Return failed items; the daemon stays serving | The deletion is scheduled after the reply |
-| After reply | Remove the main App; on failure record it and restore the registration while the main session is attached | Delete the target profile, confirm its absence, clear the marker and mirror, and exit the daemon |
-| Idempotence | A missing main App is success | A missing target profile is success |
-
-## Failure and fallback
-
-The two actions are separate entries on the Maintenance page and are never combined. Both need a
-live daemon and the Primary session; there is no daemon-free removal path inside the product.
-When no daemon is connected, the Maintenance page points to the platform settings uninstall for the
-main Companion. A pre-reply failure appears in that action's failure dialog and can be retried from
-the same action. A post-reply failure is recorded in the daemon's status and log; the daemon's
-continued service allows the state to be inspected.
-
-Main-side removal is not a way to delete the managed profile or the managed apps, and profile
-deletion is not a way to remove the main Companion. The installation update is in [update](update.md);
-activation suppression is in [activation](activation.md); the profile intent is in
-[profile](profile.md).
-
-The two scopes and invariants are in [Main-side removal](../architecture/README.md#main-side-removal)
-and [Managed-profile deletion](../architecture/README.md#managed-profile-deletion); the setup
-intent is in [Companion setup intent](../architecture/README.md#companion-setup-intent) and the
-forwarder boundary is in [VPN](../architecture/README.md#vpn). The exact operations, result shapes
-and UI behavior are in [removal](../implementation/removal.md), [ui](../implementation/ui.md) and
-[protocol](../implementation/protocol.md).
+设置意图见 [Companion 设置](companion.md)，资料生命周期见 [Managed Profile](profile.md)，操作结果见 [移除实现](../implementation/removal.md)。

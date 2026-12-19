@@ -1,766 +1,203 @@
-# tekit architecture
+# tekit 架构
 
-This page is the architecture entry: what exists together, who owns it, how the platform primitives
-are composed, how the installation and its intent are modeled, and where each business path starts
-and stops. The other layers hold the rest: intent and the staged moves in [idea](../idea/first-install.md),
-exact contracts and code paths in [implementation](../implementation/daemon.md), and platform/OEM
-capabilities in [primitives](../primitives/README.md).
+本页按业务维度说明角色、状态所有者、跨用户边界和失败后的状态。产品意图见[构想](../idea/first-install.md)，平台能力见 [Primitive](../primitives/README.md)，接口和代码路径见[实现](../implementation/daemon.md)。术语见[术语表](../glossary.md)。
 
-## Installation and roles
+<a id="installation-and-roles"></a>
 
-tekit is one App installation, `app.tekit`, with one package identity, one signer and one build
-version across the device. The code is device-wide; a user placement does not carry its own version.
-Android installs the package per user, so the installation has two placements and a runtime role is
-resolved for each App process.
+## 安装身份与运行角色
 
-| Placement | Process | Runtime role | What it owns |
-| --- | --- | --- | --- |
-| Managed placement | App process inside the managed profile | `PRIMARY` (Managed Primary) | The only product UI, the single persisted product record, the setup intent, the VPN product state and core, and the actions on the installation |
-| Main placement | App process in the main user | `COMPANION` (Companion) | The main-user session, the forwarder, automatic daemon activation, and the Assistant entry; it keeps no product file and no VPN switch |
+`app.tekit` 以同一包名和签名标识整套安装。Android 分别记录 Main User 与 Managed Profile 的安装状态，应用代码和构建版本由设备共享。两个落点都使用该包，进程在启动时按所在用户和公开资料列表判断角色。
 
-A non-main user that sees only its own profile is `UNSUPPORTED` and exposes no product surface. A
-role is a runtime fact derived from the process's Android user and the public profile list; it is
-never persisted as product state. The main user is an Android user and a fixed scope, not an App
-role.
-
-The daemon is one uid-1000 process per instance, started for one managed target, with the main user
-as a fixed secondary scope. The daemon has no boot service and no root. It owns the target-user
-session, the fixed main-user scope, the system services, the OEM provider access, installation and
-profile deletion actions, the main-user policy outputs, display, and the held main-user TUN. It
-persists no product file. Its bounded operation journal for a forced-offline setup window lives in
-the main-user system settings (see [Forced-offline recovery](#forced-offline-recovery)); it is
-operation recovery, not product state.
-
-There is no profile owner in the model: the product neither sets nor checks one. There is no per-user
-App version: a placement reports the same installation build. The Managed Primary is the product
-source of truth; the Companion and the daemon do not keep a second product record.
-
-```mermaid
-flowchart LR
-  host["host bootstrap<br/>one-shot"] -->|"pushed APK"| helper["profile helper<br/>uid 1000"]
-  helper -->|"create or adopt, marker"| managed
-  subgraph managed["managed profile (daemon target)"]
-    primary["Managed Primary<br/>PRIMARY runtime role<br/>product record, UI, VPN core"]
-  end
-  subgraph main["main user (fixed scope)"]
-    companion["Companion<br/>COMPANION runtime role<br/>no product file"]
-  end
-  primary ---|"primary session"| daemon["tekit-daemon<br/>uid 1000"]
-  companion ---|"companion session"| daemon
-  daemon -->|"main scope"| main
-  primary -.->|"policy and setup intent"| daemon
-```
-
-> 思路：one installation with two user placements, one managed-target daemon and one fixed main
-> scope; the Managed Primary owns the product, the daemon owns the main-user outputs, and the
-> Companion consumes them.
-
-## Ownership
-
-A fact has one owner. The App turns user intent into product state and policy; the daemon turns
-that policy into main-user system state and holds the resources only it can hold; the Companion
-consumes the main side; the OEM provider is the catalogue authority.
-
-| State | Owner | Boundary |
+| Android 用户 | tekit 角色 | 职责 |
 | --- | --- | --- |
-| Product record: configuration, VPN intent, managed apps, MDM scope, install claims, application-list blocklist, display state, update record, log filter, setup intent | Managed Primary (`PRIMARY` role) | The Companion and Unsupported roles read and write no product file; the daemon never reads it |
-| Automatic-activation intent | Managed Primary configuration, carried in the device policy | The switch requires a connected daemon; the daemon writes the main-user mirror; the Companion reads the mirror, and a missing or unrecognised mirror is disabled |
-| Main-user settings, policy outputs, main ensure loop, Assistant, accessibility, VPN gates and auto-activation mirror | Daemon, through the fixed main scope, from the Primary's policy | The App supplies policy and actions; the daemon performs the writes |
-| Main-user display baseline and live density trial timer | Daemon main scope | The Primary persists the trial record; the daemon owns the live timer and rollback |
-| Managed profile existence and its main-user marker | Profile helper creates or adopts the profile and writes the marker; the daemon deletes the profile and clears the marker | No profile owner; the daemon creates or repairs no profile |
-| Managed placement | Bootstrap installs the App into the profile; an installation update replaces it; the profile deletion removes it with the profile | The main placement is a separate package installation in the main user |
-| Main Companion placement | Companion setup creates it; an installation update updates it only while it exists; main-side removal removes it | No other operation creates the main placement |
-| tekit's own main-user MDM row | Daemon, from the shared installation build | Written only while the main placement exists or Companion setup is installing it |
-| Install whitelist entry of the installation | The bootstrap ensures it at first install; the framework install primitive ensures it for later install and update; upper removal operations remove it | It is an installation property, not a main-row property |
-| OEM catalogue | OEM mdmservice provider | The App decides management scope and reviews catalogue changes; the daemon reads and writes rows |
-| Managed-app installs and the system-app store | App owns the intent and selected entries; the daemon executes the package operations | Catalogue rows and installed packages are separate facts |
-| VPN product intent, profile, rules, rewriter and core | Managed Primary | The Companion has no VPN switch, profile or rewriter of its own |
-| Main-user VPN gates, always-on selection and main display | Daemon main scope, from the Primary's policy | The Companion follows the selection; it does not set policy |
-| Companion forwarder TUN and its token | Companion creates the descriptor and token | The daemon holds one offered descriptor and gives the core a duplicate |
-| Main-user TUN lease | Daemon, until replacement, withdrawal or exit | The core takes a duplicate; the daemon keeps its hold |
-| Automatic activation attempt | Companion, in device-protected storage for the current boot and package period | Not product state and not in the product record |
-| Boot suppression after a deliberate daemon stop | Daemon writes the current boot count; the Companion reads it | A restart, an update and either removal action do not write it |
-| Setup forced-offline recovery journal | Daemon, in the main-user system settings of its fixed scope | A bounded operation journal restored by the next setup before a new capture; not product state and not a daemon product file |
-| Daemon runtime state: sessions, target, policy in memory, ensure loop, display baseline and trial, held TUN, log streams | Daemon process memory | Lost on exit; rebuilt from sessions and pushed policy |
+| Managed Profile | Primary（`PRIMARY`） | 提供产品 UX，保存 Product State，运行 VPN 核心，发出设置、更新和移除请求 |
+| Main User | Companion（`COMPANION`） | 提供 Main User 会话、VPN 转发、自动激活和系统入口 |
+| 仅能看到自身的其他非主用户 | `UNSUPPORTED` | 产品入口停用 |
 
-The main scope is the fixed main-user resource set of a daemon instance: main-user settings, the
-main-user package and installer services, the main display, the main ensure engine, the OEM
-catalogue, the install whitelist, and the helper-policy rows. It exists for every daemon instance
-and is selected by what an operation does, not by a request parameter. The main scope is not a
-second product owner. The daemon target is the managed profile; a request selects neither the
-target nor the scope.
-
-The exact state schema, runtime owners and wire contracts are in [state](../implementation/state.md),
-[daemon](../implementation/daemon.md) and [protocol](../implementation/protocol.md). The platform
-facts behind the main-user state are in [05-state](../primitives/05-state.md) and
-[02-mdmservice](../primitives/02-mdmservice.md).
-
-## Primitive composition
-
-A platform primitive answers what the platform allows. A product capability group composes those
-primitives; it is a boundary in this page, not a new platform primitive. The platform primitives
-stay in [primitives](../primitives/README.md).
-
-| Product composition | Composed of | Does not own | Platform primitive |
-| --- | --- | --- | --- |
-| Framework install and uninstall | Install whitelist entry, then one PackageInstaller session for base plus splits; uninstall removes the whitelist entry and uninstalls the package | It writes no catalogue row and owns no catalogue refresh; the row is a separate MDM write | [03-install](../primitives/03-install.md), [02-mdmservice](../primitives/02-mdmservice.md) |
-| MDM application list | Provider CRUD reads and writes, then the MDM-service catalogue refresh; the plan/apply composition commands only the selected changes | It does not install or uninstall packages; the self row's borrowed display identity is a self-row policy, not generic CRUD | [02-mdmservice](../primitives/02-mdmservice.md), [04-api-server](../primitives/04-api-server.md) |
-| MDM device policy | The Primary's policy is pushed to the daemon; the main scope ensures accessibility, VPN gates, Assistant, auto-activation mirror, helper-policy rows, DocumentsUI and persistent apps; a one-shot VPN restore runs on the switch-off transition | It does not own the VPN intent, the profile or the setup protection window | [05-state](../primitives/05-state.md), [02-mdmservice](../primitives/02-mdmservice.md) |
-| Rewriter | The product switch lives in the product record; the App publishes the VPN configuration; the core builds the rewriter policy per request; local-policy assets and the local-admin window stay device-side | It does not hold product state; the host rewriter is a separate host tool | [11-rewriter](../primitives/11-rewriter.md), [08-rules](../primitives/08-rules.md) |
-| Profile, bridge and ACL | The uid-1000 profile helper runs from the pushed APK with the App's packaged package policy; App processes attach through the bridge as a primary or companion session; the daemon validates the target and the fixed scope | No profile owner, no daemon target switch, no root, no caller-chosen dock target | [07-hidden-api](../primitives/07-hidden-api.md), [10-bridge](../primitives/10-bridge.md), [12-acl](../primitives/12-acl.md), [06-engineer-mode](../primitives/06-engineer-mode.md), [09-system-context](../primitives/09-system-context.md) |
-
-The framework install primitive always ensures the installation's whitelist entry, including for a
-managed-only update whose main placement is absent. The bootstrap install is a separate platform
-path: it uses a shell-owned session and a single base APK, while the daemon primitive accepts base
-plus splits. No host split feature exists.
-
-## Own row, install whitelist and catalogue refresh
-
-tekit's own MDM row describes the main-user `app.tekit` placement. Its facts are the shared
-installation build: the same version, signature, size and MD5 the device-wide code carries. The row
-borrows a display identity (name and type) from another named catalogue row and keeps its own icon
-empty; that display-identity policy belongs to the self-row composition, not to the catalogue CRUD.
-
-The daemon writes the row only while the main placement exists or Companion setup is installing it:
-
-- Companion setup writes the row before it installs the missing main Companion;
-- an installation update writes the target row only when the main placement exists, then rewrites
-  it to the installation version read back after the install;
-- an application-list apply writes the row only while the main placement is installed; without the
-  main placement the apply leaves the catalogue without a self row;
-- a main-side removal deletes the row and the installation's whitelist entry when the OEM mdmservice
-  is present; a failure before the reply restores them when the main session is attached, and a
-  failed post-reply App removal restores them while that session remains.
-
-The install whitelist is a property of the installation. The framework install primitive ensures
-the entry for every install or update, including a managed-only update after the main removal. The
-main-side removal removes it as the main-side destruction; the generic uninstall removes the
-package's entry before uninstalling. A later install or update re-ensures it through the install
-primitive. The whitelist is not part of the self row: a catalogue row write or delete does not own
-the whitelist, and the install primitive owns its presence for an install.
-
-The catalogue refresh is an MDM-service operation, not part of the install primitive. The
-compositions that change MDM-visible state call it explicitly: row write and row delete, the
-self-row write, the application-list apply, the install and update compositions, Companion setup,
-and the main-side removal. The framework install primitive and the bootstrap shell install do not
-refresh. The refresh has no completion signal; the next provider read decides.
-
-There is no stored self-registration flag. The row in the provider and the main package read are
-the facts; a daemon restart loses nothing and a stale flag cannot disagree with the catalogue.
-
-## Companion setup intent
-
-The Managed Primary's product record carries the three-state setup intent model: pending, done or
-removed. It answers whether the product still owes
-the main Companion's creation and configuration, not whether the daemon can see a main package.
-
-- pending means a Companion setup is owed. The Primary requests it after a successful handshake
-  (the policy push and permission read succeeded) and only in a process that has not already
-  requested it while the intent is pending. An empty failure list records done; a failed or
-  uncertain reply, or process death, leaves pending, and the same process does not retry
-  automatically. A later process can request it again.
-- done means the setup completed. An external removal of the main Companion is not re-created
-  automatically; only an explicit setup retry changes this state.
-- removed means the user removed the main side. A main-side removal writes removed before the
-  daemon call and keeps it for every outcome, including a failed or uncertain call; the daemon call
-  is not started when the intent cannot be stored. Only the explicit setup retry or a fresh
-  installation sets up the main side again.
-
-A missing product record is seeded pending before the installer configuration can write the
-record. A record without an intent is treated as done; the model's default is done. The installer
-configuration is applied only to a fresh record and preserves the seeded intent.
-
-The Maintenance page offers an explicit setup retry for every recorded intent: it records pending,
-clears the process one-shot and drives a handshake. Companion setup is requested only by a handshake
-whose policy push and permission read succeeded; an active handshake is awaited and a handshake is
-run when the wait did not request the setup, so the retry never bypasses the policy precondition. It
-retries a pending setup, restores a removed one, and repairs a done main placement that was removed
-outside the product; none of those states creates the main Companion automatically. Companion setup
-is the only operation that creates a missing main Companion. An installation update updates only placements that exist, and a
-missing main Companion does not block the managed update; the update changes neither the setup
-intent nor the main-side creation boundary. The application-list apply does not create the main
-placement either.
-
-The intent guides the product's automatic creation. The daemon still gates the main ensure on the
-actual main installation: a main package that exists (a delayed removal failure or an external
-install) can be configured even when the App records removed. The product response is the existing
-removal action, not the intent as a daemon-side barrier.
-
-## Bootstrap
-
-The first install is host-driven and managed-only. The host pushes the APK with an optional opaque
-installer configuration; the shell helper and the uid-1000 profile helper from that pushed APK run
-once, without root.
-
-1. Read the APK metadata and ensure the installation's whitelist entry.
-2. Create or adopt the managed profile from the pushed APK with the App's packaged managed-profile
-   package policy; the helper owns the marker and waits for the profile to be ready. A created
-   profile stays on failure for diagnosis; a conflict changes nothing.
-3. Install the single base APK into the managed profile with a shell-owned session.
-4. Grant the managed placement its storage permissions and VPN app op.
-5. Start the managed Primary with the optional installer configuration; the App applies it only to
-   a fresh product record.
-6. Start the daemon for the managed target and wait for the process. The host verifies the managed
-   profile and its marker, the managed App, and the daemon process; the main placement is not
-   verified and not installed.
-
-The bootstrap installs no main Companion, writes no main-user MDM row, configures no main-user
-setting, and runs no boot-network check. The storage grant and the VPN app op go to the managed
-placement; the main Companion receives no storage grant and no current Companion path consumes
-shared storage. The main Companion and the main-user configuration are
-the Companion setup path; the main-user state belongs to the daemon. The bootstrap has no partial
-rollback: a failure leaves completed steps (profile, marker, managed install, daemon) in place and
-a rerun reuses them. No profile owner is set or queried.
-
-The bootstrap's shell install writes one base APK. The daemon's framework install primitive accepts
-base plus splits. That difference is a boundary of the two install paths, not a host feature.
-
-The host installer and device path are in
-[implementation/bootstrap-helper](../implementation/bootstrap-helper.md), the host runbook is
-[boot/README.md](../../boot/README.md), and the intent is in
-[idea/first-install](../idea/first-install.md).
-
-## Business paths
-
-Each path names its owner, its boundary and its failure boundary. A path does not expose steps to
-its caller; the caller expresses the operation and the daemon schedules the internal order.
-
-### First install
-
-Owner: host bootstrap with the shell helper and the uid-1000 profile helper. Boundary: the managed
-profile, the managed App, its initial placement, the daemon and the first managed daemon start.
-Failure boundary: no rollback, no automatic profile repair, and a rerun is the retry path. The
-host verifies the managed profile and its marker, the managed App and the daemon process only. See
-[Bootstrap](#bootstrap).
-
-### Companion setup
-
-Owner: daemon, on the Managed Primary's request. Boundary: the main user only; the call holds the
-exclusive gate for the whole window, so policy, update and removal operations cannot interleave
-with the protection and install.
+Daemon 是由启动入口拉起的 uid 1000 进程，拥有一个 Managed Profile 目标和固定的 Main User 作用域。会话分别向两个 App 进程建立，并按角色授权。Primary 与 Companion 通过 Daemon 中转跨用户请求。目标与作用域由实例和操作决定。Android Profile Owner 属于独立的系统角色，tekit 建立、采用和删除资料的流程均独立于它。
 
 ```mermaid
 flowchart LR
-  app["Managed Primary<br/>pending intent"] -->|"one request"| daemon["daemon"]
-  daemon -->|"recorded policy required"| recover["restore previous journal, if any<br/>before a new capture"]
-  recover --> capture["capture Private DNS<br/>and main VPN/protection"]
-  capture --> journal["write the operation journal"]
-  journal --> window["one-shot protection + loopback<br/>Private DNS + exact-UID mdmservice restart"]
-  window --> row["self row from installation build"]
-  row --> install["install or whitelist<br/>the main Companion"]
-  install --> proof["apply main ensure and verify gates<br/>while the window is active"]
-  proof --> cleanup["restore captured values, clear journal<br/>restart ensure"]
-  cleanup --> app
+  subgraph Managed["Managed Profile"]
+    Primary["Primary｜产品 UX、产品状态、VPN 核心"]
+  end
+  subgraph Main["Main User"]
+    Companion["Companion｜激活、转发、系统入口"]
+    Outputs["Main User 设置与系统服务"]
+  end
+  Primary ---|"Primary 会话"| Daemon["Daemon｜固定资料目标"]
+  Companion ---|"Companion 会话"| Daemon
+  Daemon -->|"固定 Main User 作用域"| Outputs
 ```
 
-> 思路：one callee-scheduled operation protects the window, installs or registers the main
-> Companion, proves the gates under the forced window, then restores what it captured.
+> **思路** 同一应用在两个 Android 用户中承担不同角色，Daemon 用两个独立会话把 Primary 的意图和 Main User 的行为连接起来。
 
-Order and boundaries:
+<a id="ownership"></a>
 
-1. **Policy precondition.** The main ensure is stopped and the recorded Primary policy is required
-   before any protection, Private DNS, install or row write. A missing policy is a setup failure.
-2. **Previous journal recovery.** A journal left by an interrupted window is restored at the start
-   of the next setup, before a new capture: the captured Private DNS, VPN settings and mdmservice
-   are restored, and the journal is cleared only when every restoration succeeds. A failed
-   restoration keeps the journal and stops the setup before any new capture, protection, Private
-   DNS or install write; the cleanup still restarts the main ensure, which may apply the recorded
-   policy.
-3. **Capture, journal and protection.** Capture the main Private DNS and main VPN/protection values
-   (always-on selection and lockdown, VPN confirmation dialog, mdmservice UID and VPN app op) and
-   write them to the daemon operation journal before the first device write. A journal write
-   failure stops before protection, Private DNS and install writes; the cleanup still restarts the
-   main ensure, which may apply the recorded policy. Then apply the one-shot pre-install protection: clear
-   the main always-on selection and lockdown, disable the VPN confirmation dialog and ignore the
-   mdmservice VPN app op.
-4. **Forced offline.** Force the main Private DNS to a loopback resolver, kill the OEM mdmservice
-   by its exact main-user UID and wait for it to restart under that resolver. This window is
-   setup-only; it is not a device policy output.
-5. **Row and main placement.** Write the self row from the shared installation build, then either
-   install the missing main Companion from the managed installed APK through the framework install
-   primitive or, when it exists, ensure only the whitelist and refresh the catalogue. The shared
-   device-wide code is not installed twice.
-6. **Post-install proof.** Apply the recorded main policy, restart the main ensure and read the
-   state back while the window is still active: the main package matches the installation build,
-   accessibility is enabled, the Assistant entry is the Companion dock, the auto-activation mirror
-   matches the policy regardless of the VPN policy, and, when the policy keeps the VPN enabled, the
-   VPN app op is allowed, the always-on selection names tekit with lockdown, the confirmation
-   dialog is disabled and the mdmservice VPN app op is ignored. The proof covers only these outputs;
-   USB debugging, Bluetooth, DocumentsUI, alwaysRunApps and persistent apps are steady-state ensure
-   outputs, not setup proof. A pass that logs failures is not proof; the read-back is the proof.
-7. **Cleanup.** Restore the Private DNS when it was changed; restore the captured VPN settings
-   unless the post-install VPN protection was verified in this run; restart the mdmservice after
-   the DNS restore. The journal is cleared only when those restorations succeed; a restore or clear
-   failure keeps the journal and is reported. Then restart the main ensure when the main Companion
-   is installed.
+### 状态所有者
 
-Success is an empty failure list, which the App records as done. A failure leaves pending and
-the process does not retry automatically; the main ensure loop retries convergence, and the user can
-retry explicitly. A missing policy, a failed install, a failed proof or a failed cleanup item is
-reported as a setup failure. Completed side effects (row, install) are kept; there is no rollback.
-The proof governs cleanup ownership: the captured VPN settings are kept only when the protection
-was actually verified, not merely because the policy asks for VPN. The exclusive gate keeps the
-policy from changing while the proof is read.
+| 状态 | 权威来源与写入边界 |
+| --- | --- |
+| Product State | Primary 的持久化记录。包括配置、Companion 设置意图、VPN 意图、托管应用与安装认领、MDM 范围、应用列表屏蔽项、显示试调记录、更新记录和日志过滤。 |
+| Main User 的设备策略输出 | Primary 保存意图并推送策略，由 Daemon 在固定作用域写入系统设置。Companion 读取自动激活镜像、跟随系统 VPN 选择。 |
+| Android 用户与安装状态 | Android 用户服务与包服务给出当前事实。资料辅助程序建立或采用资料并写标记，Daemon 执行资料删除并清理标记。 |
+| MDM 目录 | OEM mdmservice Provider 拥有目录行。Primary 决定管理范围和批准的变更，Daemon 执行读写。 |
+| 显示 | Daemon 拥有 Main User 的密度基线、运行中的试调计时和回退。Primary 保存试调记录。 |
+| VPN | Primary 拥有核心和规则配置。Companion 创建 Main User TUN 和令牌，Daemon 保存 TUN 租约并向核心交付副本。 |
+| 激活辅助状态 | Companion 在设备保护存储中记录本次开机与当前安装周期的自动尝试。Daemon 显式停止时写入开机抑制，Companion 读取。 |
+| 设置恢复日志 | Daemon 写入 Main User 系统设置，在后续设置请求中恢复设备值。 |
+| Daemon 运行时 | 目标、会话、已接收策略、策略收敛循环、TUN 租约和日志流由 Daemon 持有。进程退出后，连接与策略需要重新建立。 |
 
-```mermaid
-flowchart TB
-  fail["failure or process death"] --> pending["App intent stays pending"]
-  pending --> retry["later process handshake<br/>or explicit retry"]
-  success["empty failures"] --> done["App intent done"]
-  install["row and install already done"] --> kept["kept; no rollback"]
-  proof["gate read-back fails"] --> pending
-  keep["verified VPN protection stays"] --> cleanup["Private DNS and mdmservice restored"]
-  unverified["unverified protection"] --> restore["captured VPN settings restored"]
-```
+固定 Main User 作用域包含系统设置、包和安装服务、显示、策略收敛循环、OEM 目录、安装白名单以及 helper 策略行。Primary 是产品记录的唯一读写方。系统输出和运行时状态各自由实际所有者提供。[状态实现](../implementation/state.md) · [Daemon](../implementation/daemon.md) · [桥接](../implementation/bridge.md)
 
-> 思路：a failed or dead setup keeps pending and keeps its completed row and install; only an
-> empty failure list records done.
+<a id="primitive-composition"></a>
 
-### Activation
+### 平台能力组合
 
-Owner: the Companion for the automatic App-side path; the Managed Primary owns the
-automatic-activation intent and the manual Status command. Boundary: the automatic path targets
-the marked managed profile and never the main user; the manual path targets the Primary's own
-managed user. Failure boundary: a missing condition does nothing, one automatic attempt is made per
-boot and package period, and a deliberate stop suppresses that boot.
+| 产品能力 | 架构组合 | 平台能力 |
+| --- | --- | --- |
+| 应用包安装 | 安装白名单与 PackageInstaller 会话。目录行和刷新由上层组合维护 | [安装](../primitives/03-install.md) |
+| 应用目录 | OEM Provider 读写与目录刷新。同步仅应用经过审核的选择 | [MDM Provider](../primitives/02-mdmservice.md) · [OEM API](../primitives/04-api-server.md) |
+| 设备策略 | Primary 提交意图，Daemon 按实际 Main User 安装状态收敛 | [系统状态](../primitives/05-state.md) |
+| VPN 重写 | 产品配置由 Primary 发布，核心按请求组织规则与本地策略 | [规则](../primitives/08-rules.md) · [重写](../primitives/11-rewriter.md) |
+| 资料与跨用户会话 | Bootstrap 设置资料，Daemon 建立角色会话并授权操作 | [平台 API](../primitives/07-hidden-api.md) · [跨用户桥接](../primitives/10-bridge.md) · [ACL](../primitives/12-acl.md) |
+
+<a id="business-paths"></a>
+<a id="first-install"></a>
+<a id="bootstrap"></a>
+
+## 首次安装与资料建立
+
+Bootstrap 是宿主侧发起的一次性安装。资料辅助程序负责创建或采用 Managed Profile、保存资料标记并确认资料可用。Bootstrap 在其中安装单个基础 APK，启动 Primary 和固定目标的 Daemon。宿主确认范围是资料、标记、Managed Profile 中的安装以及 Daemon 进程。Primary 仅在新建记录时应用可选的安装器配置。Main User 的 Companion 与设备设置交由后续 Companion 设置完成。
+
+失败后已完成的资料、标记或安装供 Bootstrap 重跑复用，冲突保留现场供诊断。资料建立与采用属于 Bootstrap。Daemon 的另一条框架安装路径支持基础 APK 加 splits。[首次安装构想](../idea/first-install.md) · [Bootstrap 实现](../implementation/bootstrap-helper.md)
+
+<a id="companion-setup-intent"></a>
+
+### Companion 设置意图
+
+Primary 持久化意图，并在策略推送和权限读取均成功的握手中协调设置。新建记录初始化为 `pending`，安装器配置保留该值。缺少意图字段的记录按 `done` 处理。
+
+| 意图 | 产品行为 |
+| --- | --- |
+| `pending` | 设置待完成。每个 Primary 进程最多自动请求一次。只有空失败列表才能写入 `done`，失败、不确定回复或进程死亡继续保留 `pending`。 |
+| `done` | 设置完成。外部卸载后的恢复由用户显式重试触发。 |
+| `removed` | 已要求移除 Main User 侧组件。Primary 先写入该值，写入成功才请求移除。失败和不确定结果也保留该意图。 |
+
+维护页上的显式重试适用于所有意图，先写 `pending`，再经一次满足条件的握手请求设置。只有 Companion 设置可创建缺失的 Main User 落点。Main User 已有安装时，Daemon 按安装事实收敛策略，即使意图为 `removed`。用户可再次请求移除。[App 实现](../implementation/app.md) · [状态实现](../implementation/state.md)
+
+<a id="companion-setup"></a>
+
+### Companion 设置
+
+Primary 发出一个操作请求，Daemon 独占 Main User 的设置窗口并负责内部顺序、验证和收尾。请求要求已收到 Primary 策略。运行中暂停常规策略收敛，防止策略、更新和移除交叉写入。Daemon 处理恢复日志，在临时窗口内维护 tekit 自身的目录注册与安装，应用策略并用设备读回作为成功依据。
 
 ```mermaid
 flowchart LR
-  config["Primary auto-activation intent"] -->|"device policy"| ensure["daemon main ensure"]
-  ensure -->|"mirror"| mirror["main-user mirror"]
-  mirror --> companion["Companion automatic path"]
-  marker["managed-profile marker"] --> companion
-  conditions["accessibility, unlock, no daemon,<br/>no attempt, boot not suppressed"] --> companion
-  companion -->|"engineering-mode page"| start["daemon for marked target"]
-  primary["Primary Status page<br/>manual command"] --> start
-  bootstrap["first install"] --> start
-  update["update or restart"] --> start
+  Primary["Primary｜pending"] --> Setup["Daemon｜独占设置"]
+  Setup --> Recovery["处理遗留日志，记录本次恢复基线"]
+  Recovery --> Install["Main User 注册、安装与策略读回"]
+  Install --> Cleanup["收尾并恢复策略收敛"]
+  Cleanup --> Result["仅空失败列表写入 done"]
 ```
 
-> 思路：the Primary owns the activation intent, the daemon mirrors it, the Companion may start the
-> marked managed target, and the daemon's attach is the success signal.
+> **思路** Primary 只请求设置，Daemon 在一个受控窗口内执行安装、验证和恢复，Primary 根据结果结算意图。
 
-The automatic path requires the Companion role, a connected accessibility service, an unlocked
-screen, no attached or running daemon, the main-user mirror explicitly enabling automatic
-activation, a valid marker, no attempt mark in the current boot and package period, and no boot
-suppression. It starts the daemon for the marker's user through the vendor engineering-mode page. A
-missing, malformed or unreadable marker leaves no target; there is no main-user fallback. The
-mirror is only the main-user delivery of the Primary's product intent: the product intent defaults
-to enabled, the main ensure writes the mirror, and the Companion follows only the written value; a
-missing or unrecognised mirror is disabled. The attempt mark is written only by an automatic
-activation, before the automation starts, and a failed or stopped daemon is not retried
-automatically in that period.
+读回范围是 Main User 的包与版本、无障碍服务、Assistant 入口和自动激活镜像，以及 VPN 启用时对应的系统门控。USB 调试与蓝牙的 helper 策略行、DocumentsUI 和持久应用由常规策略收敛处理。失败保存已完成的行写入和包安装。当前进程的设置重试由用户触发，Daemon 的收敛循环负责已安装后的策略。安装中断且 Companion 尚未创建时，恢复入口为 Bootstrap 重跑、连上 Daemon 后的显式设置，或 Primary 状态页的手动激活。[Daemon 实现](../implementation/daemon.md) · [安装实现](../implementation/installation.md)
 
-The automatic check is triggered by boot and first unlock, accessibility connect, user present,
-daemon death, and the Companion launcher tap; the launcher tap attempts the automatic path before
-it opens the dock trampoline. The App declares no package-replaced product receiver.
+<a id="forced-offline-recovery"></a>
 
-Boot has no explicit cross-user order. The Primary's boot arms only its core VPN watch; it starts
-no daemon, pushes no policy and runs no main ensure. The Companion's boot, after unlock, reads the
-mirror, marker and suppression and may start the daemon. The daemon's bridge can open either
-placement's exported bridge provider and bring that process up, including the Primary. The
-placements therefore depend on each other at boot without a guaranteed sequence.
+### 设置窗口的故障恢复
 
-The manual path is a Managed Primary Status-page action: it shows the direct command for the
-Primary's own managed user and opens the vendor engineering-mode page for a person to run. The page
-is a launcher, not a result channel; the daemon's attach is the success signal, and the path does
-not use accessibility automation. The manual command writes no script and no attempt mark. The
-Managed Primary exposes no separate direct-activation control or accessibility settings link; the
-manual entry is this Status-page command. The first install starts the daemon directly and records
-no attempt. An installation update or daemon restart schedules a direct replacement for the same
-managed target and writes no suppression.
+Daemon 在首次临时设备写入前记录 Private DNS 与 Main User VPN 相关系统值的恢复基线。下一次 Companion 设置必须先恢复遗留日志，全部恢复并清除成功才开始新窗口。恢复、写入或清除失败时，设置报告失败并回到收尾，常规策略收敛可继续应用已收到的策略。遗留日志在下次设置中继续生效，Daemon 启动本身不触发恢复。
 
-A deliberate daemon stop writes the current boot count before stopping; the Companion treats that
-boot as suppressed. A missing, malformed or different marker does not suppress, and a failed
-suppression write does not block the stop. A reboot starts the App process, not the daemon; the
-Companion's automatic path is the normal daemon start after a reboot, subject to the conditions.
-A restart, an update and either removal action do not write the suppression. If the first install
-is interrupted before Companion setup creates the main Companion, there is no main Companion, main
-accessibility or Companion automatic path; the available paths are a bootstrap rerun, the explicit
-setup from a connected Managed Primary, and the manual Status command.
+本次读回只有验证 VPN 门控成功才保留已应用的 VPN 值，其余情形按基线恢复。临时 Private DNS 和 OEM 服务的恢复结果也计入设置结果。临时窗口只约束其管理的系统资源，设备上的其他 VPN 可能继续运行，网络连通性取决于设备状态。[Daemon 实现](../implementation/daemon.md) · [VPN 实现](../implementation/vpn-runtime.md)
 
-The exact activation, marker, mirror and suppression contracts are in
-[implementation/app](../implementation/app.md), [implementation/daemon](../implementation/daemon.md)
-and [implementation/bootstrap-helper](../implementation/bootstrap-helper.md); the staged path is
-[idea/activation](../idea/activation.md).
+<a id="activation"></a>
 
-### Device policy and main ensure
+## 激活、策略与入口
 
-Owner: the Primary owns the policy intent; the daemon's main scope owns the writes. Boundary: the
-main ensure applies the recorded policy to the main user only; it writes nothing before the first
-policy arrives and runs no pass while the main Companion is not installed, although it still
-records the policy for the later install. Its gate is the actual main package, not the App's setup
-intent.
+Activation 的结果由 Daemon 回连确认。自动路径由 Companion 执行，依赖 Main User 自动激活镜像明确启用、可用的 Managed Profile 标记、已连接的无障碍服务、解锁、无运行或已连接的 Daemon，并且本次开机未被抑制、当前开机及安装周期未尝试。产品意图默认启用，镜像缺失或无法识别时，Companion 视为停用。标记必须指向有效资料。自动尝试的标记先于实际尝试写入。
 
-The ensure loop reconciles accessibility, the App's VPN app op, always-on VPN and lockdown, the VPN
-icon, the Assistant entry, USB debugging and Bluetooth helper-policy rows, DocumentsUI, the VPN
-confirmation dialog, persistent apps and the auto-activation mirror. The Assistant entry points to
-the Companion's dock trampoline; the main user's assist gesture therefore reaches the Companion
-even though the real dock lives in the Managed Primary. The VPN gates only write while the policy
-keeps the VPN enabled. A policy change triggers a pass; a failure in one item is logged and the
-other items in the pass continue. The main ensure never writes the managed profile's settings.
+开机和首次解锁、无障碍服务连接、用户解锁返回、Daemon 断开和 Companion 启动器入口均能触发条件检查。Primary 的开机路径只监视 VPN 核心。Daemon 可通过桥接提供者唤起任一落点，启动时两个 Android 用户之间无保证顺序。显式停止 Daemon 会尝试写入当次开机抑制，写入失败也会继续停止。热重启、更新和两种移除操作独立于开机抑制。
 
-The setup protection window is separate from the device policy: it is one-shot and runs only inside
-Companion setup, while the ensure loop owns the steady-state policy outputs. The one-shot VPN
-restore runs on the switch-off transition; the loop does not run it. The exact policy, ensure and
-restore contracts are in [implementation/daemon](../implementation/daemon.md) and
-[implementation/vpn-runtime](../implementation/vpn-runtime.md).
+手动激活入口位于 Primary 状态页，以 Primary 所在的 Managed Profile 为目标。Bootstrap、更新和重启也能启动同一目标的 Daemon，自动尝试记录仅由 Companion 自动路径写入。[激活构想](../idea/activation.md) · [App 实现](../implementation/app.md) · [Daemon 实现](../implementation/daemon.md)
 
-### Installation update
+<a id="device-policy-and-main-ensure"></a>
 
-Owner: the Managed Primary requests it; the daemon performs it. Boundary: it replaces `app.tekit`
-in the placement that exists, under one installation identity, and restarts the daemon from the
-managed installed path. It never creates a missing main Companion and never changes the setup
-intent.
+### Main User 策略收敛
 
-```mermaid
-flowchart LR
-  pkg["composite update package"] --> app["Managed Primary<br/>validates candidate"]
-  app -->|"one request with the APK"| daemon["daemon"]
-  daemon -->|"main present"| main["main placement:<br/>update Companion"]
-  daemon -->|"main absent"| managed["managed placement only"]
-  main --> managed
-  managed --> restart["daemon restart from the<br/>managed installed path"]
-  app --> record["update record<br/>settled from the installed build"]
-```
+Primary 推送策略，Daemon 接收并保存策略后，以 Main User 的实际包安装状态为门槛运行收敛循环。收敛涉及无障碍、Assistant、自动激活镜像、USB 调试与蓝牙的 helper 策略行、DocumentsUI、持久应用和启用期间的 VPN 门控。单项失败写入日志，其余项继续。写入范围固定在 Main User。
 
-> 思路：one installation update replaces only existing placements and restarts the same managed
-> target; the App records the update and judges completion by the installed managed build.
+Companion 设置的临时窗口是一次性操作。VPN 关闭时的一次性恢复也由关停路径负责。常规策略收敛可因策略变化运行，并负责持续应用收到的策略。[Daemon 实现](../implementation/daemon.md) · [VPN 实现](../implementation/vpn-runtime.md)
 
-The candidate must be the same package, the same signer and not a lower version than each
-installed placement. The target version is at least the maximum of the installed managed and main
-versions, so a retry after a partial update cannot lower the placement that reached a higher
-version. The App records the update before the request and settles it from the installed managed
-build; the daemon keeps no update record. A lost reply is not treated as a definite failure, and a
-later observation of the target build turns a premature failure into completion.
+<a id="system-entry"></a>
 
-When the main placement exists, the update writes the target self row, installs the main Companion
-from the request through the framework install primitive, reads the installed build back, rewrites
-the row, refreshes the catalogue, installs the managed placement from the main installed source and
-schedules the restart. When the main placement is absent, it installs the managed placement from the
-request through the same primitive, which ensures the installation whitelist, refreshes the
-catalogue and writes no main row and no main Companion; the managed install does not wait for the
-main side.
+### 系统入口和 UX
 
-Failure boundaries: a preflight refusal writes nothing; a failure before the managed install
-restores the main row only while the main session attached at the start still exists, otherwise
-the target row stays; a failure after the main install keeps the installed main build and records
-the managed readback, and restarts when the readback proves the target build. There is no rollback
-to the previous build. A persistent App process is refused before any write. A version mismatch
-between the App and daemon is reported and starts no restart. The update removes no profile, no
-main Companion and no VPN split.
+Main User 的 Assistant 入口指向 Companion。Companion 的启动器入口先检查自动激活，再走同一个跳转入口。该入口在有限时间内等待 Daemon 和 Companion 会话，请求 Daemon 打开固定 Managed Profile 中的 Primary dock。缺少 Daemon、会话或目标时跳转终止，产品界面由 Primary 提供。Primary 启动器打开设置页。
 
-The exact update flow is in [implementation/installation](../implementation/installation.md) and
-[implementation/app](../implementation/app.md); the staged path is [idea/update](../idea/update.md).
+固定 dock 跳转仅允许 Companion 会话，目标组件由 Daemon 持有，走非独占的导航路径。Primary 的通用活动启动是另一项独占设备操作，组件由调用方提供，目标用户同样由 Daemon 固定。[界面实现](../implementation/ui.md) · [桥接实现](../implementation/bridge.md)
 
-### Main-side removal
+<a id="vpn"></a>
 
-Owner: the daemon, on the Managed Primary's request. Boundary: the main user only; the managed
-profile, the managed apps, their catalogue rows and the daemon's service stay. Before the call the
-App records removed, so the product does not create the main side again automatically; the intent
-stays removed for every outcome.
+## VPN 与重写
 
-```mermaid
-flowchart LR
-  app["Managed Primary<br/>writes removed"] --> daemon["daemon main scope"]
-  daemon --> stop["stop main ensure"]
-  stop --> restore["restore main-user settings<br/>and helper-policy rows"]
-  restore --> row["remove self whitelist and row"]
-  row --> reply["reply with failures"]
-  reply -->|"after reply"| uninstall["remove the main Companion"]
-  row --> keep["managed profile, managed apps,<br/>catalogue rows stay"]
-```
+Primary 拥有唯一的 VPN 产品开关、配置、规则、重写器与核心。Daemon 在 Main User 应用对应的 VPN 门控，Companion 跟随系统的常开 VPN 选择和授权，创建 Main User TUN 后提供给 Daemon。Daemon 保留租约，把描述符副本交给 Primary 的核心。核心同时持有自己所在资料的 TUN。Main User 的第二入站和连接归属查询依赖 Companion 会话。重写规则与本地策略由核心执行。
 
-> 思路：main-side removal removes the Companion and tekit's main-user settings and registration,
-> while the managed side and the daemon stay.
+Daemon 失联时，Companion 停止现有转发 TUN 并暂停建立新 TUN。在 Daemon 恢复且系统仍选择 tekit 时才可重建。核心持有的副本在通道报告租约消失时移除。清除 Main User 的常开选择同样会停止转发。关闭产品 VPN 时，Primary 发送禁用策略并请求恢复 Main User 设置，恢复成功才停止核心，恢复失败则重新推送启用策略并保持开关开启。[VPN 构想](../idea/vpn.md) · [VPN 实现](../implementation/vpn-runtime.md) · [重写实现](../implementation/rewriter-runtime.md)
 
-The operation stops the main ensure, restores the main-user settings tekit changed (accessibility,
-VPN always-on and app ops and confirmation dialog, VPN icon, Assistant, auto-activation mirror,
-DocumentsUI, persistent apps, display trial), removes the helper-policy rows, removes the
-installation's whitelist entry and self row with the catalogue refresh when the OEM mdmservice is
-present, and removes the main App after the reply. The daemon keeps serving because its target is
-the managed profile. The operation is idempotent for an already absent App. Both removal actions
-require a connected daemon; without one neither action starts, and the Maintenance page points to
-the platform settings uninstall for the main Companion. There is no daemon-free removal path inside
-the product.
+<a id="oem-catalogue-and-application-list"></a>
 
-A failure before the reply does not remove the main App, re-asserts the row and whitelist when the
-main session is attached, restarts the main ensure and returns the failed items. A failure after
-the reply is recorded; a failed App removal restores the registration when the main session is
-still attached. The explicit removal action can be retried; the setup intent is not cleared by a
-failed removal. The operation writes no boot suppression and no activation attempt.
+## MDM 目录与应用安装
 
-The exact operation is in [implementation/removal](../implementation/removal.md); the staged path
-is [idea/removal](../idea/removal.md).
+OEM Provider 是目录事实来源，包服务是安装事实来源。Primary 负责托管范围、安装认领与审核，Daemon 负责目录变更及安装操作。应用列表同步先获取设备型号和登录授权对应的数据，Daemon 按请求时的目录状态计算候选变更，Primary 审核后，Daemon 重新计算并应用选中的项目、请求目录刷新。登录或拉取失败时目录不变。批量应用允许部分成功，后续可重新审核。托管应用、MDM 范围和未结算安装认领组成保留集合，保护对应目录行。
 
-### Managed-profile deletion
+托管应用和系统应用商店的 `mdm.install` 均以 Main User 为安装目标，要求有对应包与版本的目录行，返回包服务读回的安装结果。托管应用路径分别写入目录行与包安装。托管卸载完成后显式删除目录行。系统应用商店从现有行取得下载地址，卸载保留目录行。未结算认领通过显式托管应用操作处理。tekit 自身的包走安装更新和移除路径。[MDM 构想](../idea/mdm.md) · [MDM 实现](../implementation/mdm.md) · [安装实现](../implementation/installation.md)
 
-Owner: the daemon, on the Managed Primary's request. Boundary: the daemon's target profile, the
-marker that names it and the main-user auto-activation mirror; the main Companion, its row and the
-whitelist stay. The daemon replies before the system deletes the profile, confirms the absence over
-a bounded window and exits after the confirmation; the Managed Primary and its product record go
-with the profile. An absent target is idempotent: the applicable main-user values are cleared and
-the daemon exits. No profile owner is checked.
+<a id="own-row-install-whitelist-and-catalogue-refresh"></a>
 
-```mermaid
-flowchart LR
-  app["Managed Primary"] -->|"delete target"| daemon["daemon"]
-  daemon -->|"after reply"| gone["target profile deleted"]
-  gone --> confirm["bounded absence confirmation"]
-  confirm --> marker["clear marker when it names the target<br/>clear main auto-activation mirror"]
-  marker --> exit["daemon exits"]
-  gone --> keep["main Companion, its row and<br/>whitelist stay"]
-```
+### tekit 目录行、安装白名单与刷新
 
-> 思路：deletion removes the target profile and the values that name it; the main Companion stays
-> installed but has no daemon to serve it.
+tekit 目录行描述 Main User 落点，版本、签名、大小等来自共享构建。显示身份由自身行规则生成。Companion 设置安装时、Main User 落点存在时的更新和应用列表应用可以写自身行。同步候选排除该行，删除由显式 Main User 移除操作负责。Provider 行与 Main User 包服务读回直接决定注册状态。
 
-The main Companion stays installed after the profile deletion and is inert: the forwarder does not
-establish or keep a full-route TUN without a connected daemon, and the daemon's target is gone. If
-the user also wants the main Companion removed, the main-side removal must run before the profile
-deletion; after deletion the Managed Primary is gone and its Maintenance action is unavailable, so
-the platform uninstall is the remaining path. That order is a boundary of the two independent
-operations, not an automatic cascade.
+白名单属于安装操作所维护的安装属性，包括仅更新 Managed Profile 的情形。目录刷新由产生 MDM 可见变化的上层操作显式触发，框架安装和 Bootstrap 安装各自负责包操作。刷新无完成信号，后续 Provider 读回给出目录事实。[MDM 实现](../implementation/mdm.md) · [安装实现](../implementation/installation.md)
 
-A preflight failure (unreadable profile list, missing system deletion method, target not managed)
-is returned and the daemon keeps serving. A failure after the reply, including a profile still
-present after the confirmation window, is recorded while the daemon keeps serving. A cleanup
-failure after the confirmed deletion is recorded; the daemon still exits because its profile is
-gone. The operation touches no main Companion state, no self row, no whitelist and no catalogue
-refresh.
+<a id="display"></a>
 
-The profile lifecycle and exact operation are in
-[implementation/bootstrap-helper](../implementation/bootstrap-helper.md) and
-[implementation/removal](../implementation/removal.md); the staged path is
-[idea/removal](../idea/removal.md).
+## Main User 显示密度
 
-### System entry
+Daemon 在 Main User 作用域测量基线并管理试调计时。Primary 在执行试调前持久化记录，并在成功取消后清除。失败、超时或取消触发回退，移除 Main User 侧组件时也会取消打开的试调。密度效果以目标用户前台显示为准，用户切到 Main User 后才能观察结果。[Daemon 实现](../implementation/daemon.md) · [界面实现](../implementation/ui.md)
 
-Owner: the main ensure writes the main Assistant entry while the main Companion is installed; the
-Companion hosts the Assistant trampoline; the daemon owns the fixed target; the Managed Primary
-hosts the real dock. Boundary: the Companion has no product UI and no product state; the dock
-request carries no target and is fixed to the managed Primary's dock.
+<a id="installation-update"></a>
 
-```mermaid
-flowchart LR
-  assist["main-user Assistant<br/>gesture"] --> tramp["Companion dock entry<br/>trampoline, no UI"]
-  tramp -->|"bounded daemon wait"| daemon["daemon<br/>managed target"]
-  daemon -->|"fixed component"| dock["Managed Primary<br/>real dock"]
-  launcher["Companion launcher"] --> tramp
-  primaryLauncher["Primary launcher"] --> settings["Primary settings"]
-```
+## 安装更新
 
-> 思路：the Assistant entry is a Companion trampoline that asks the daemon to open the fixed dock
-> in the managed Primary; there is no fallback UI.
+Primary 验证候选更新并记录更新请求。目标必须与现有安装的包名、签名一致，且版本达到两个已安装落点中的最高版本。Daemon 更新现有落点，Main User 落点缺失时只更新 Managed Profile。更新保留 Companion 设置意图，从 Managed Profile 安装位置重启同一目标的 Daemon。
 
-The main ensure sets the main user's Assistant component to the Companion's dock entry. The
-Companion's dock activity waits boundedly for the daemon and its companion session, forwards the
-request and finishes; a daemon that does not become available leaves no UI. The Companion launcher
-attempts automatic activation and then opens the same trampoline; the automatic path conditions
-apply. The Primary launcher opens the settings page; an Unsupported user opens nothing. The real
-dock is composed only in the Managed Primary.
+预检拒绝时不写入设备。部分成功时不会回退安装版本，后续更新可收敛。Main User 自身行的补偿依赖出错阶段及起始会话是否仍有效。Managed Profile 的安装读回决定操作完成，即使调用回复丢失，Primary 也可用当前版本结算更新记录。[更新构想](../idea/update.md) · [安装实现](../implementation/installation.md)
 
-The daemon's dock request is a fixed navigation operation: it carries no component, starts only the
-managed target's dock and requires the companion session. It is not an exclusive operation because
-it writes no product, catalogue or setting state. The generic activity start from the Primary is a
-different operation: it takes a caller-chosen component, acts on the managed target and holds the
-exclusive gate as a device operation. The two are intentionally different: one is the Companion's
-fixed entry, the other is the Primary's general system action. Neither falls back to a main-user
-activity. The fixed target and companion-only access are in the bridge/ACL platform boundaries.
+<a id="main-side-removal"></a>
 
-The exact UI and bridge contracts are in [implementation/ui](../implementation/ui.md),
-[implementation/daemon](../implementation/daemon.md) and
-[implementation/bridge](../implementation/bridge.md).
+## Main User 侧移除
 
-### VPN
+Primary 先持久化 `removed`，再请求 Daemon 处理固定 Main User 作用域。Daemon 停止策略收敛、恢复管理过的 Main User 系统值、移除 helper 策略行和自身注册，在回复后卸载 Companion。Managed Profile、托管应用及其目录行和 Daemon 服务均保留。该操作可用于 Companion 已经缺失的情形。
 
-Owner: the Managed Primary owns the VPN product intent, profile, rules, rewriter and core. The
-Companion forwards the main user into that one core and has no VPN switch or profile. The daemon
-owns the main-user VPN gates, the always-on selection, the main-user TUN lease and the helper
-restore.
+回复前失败会保留 Companion，Daemon 恢复策略收敛，并在 Main User 会话仍有效时补偿自身注册。回复后卸载仍可能失败，失败写入日志。有效的 Main User 会话允许补偿注册。Primary 一直保留 `removed`，用户可显式重试。[移除实现](../implementation/removal.md)
 
-The main ensure writes the main-user gates while the policy keeps the VPN enabled: the App's VPN
-app op is allowed, the mdmservice VPN app op is ignored, tekit is the always-on VPN with lockdown,
-the VPN confirmation dialog is disabled and the VPN icon is hidden. These are outputs of the
-Primary's policy, not the source of the VPN intent. The Companion's forwarder follows the main
-user's always-on selection and VPN consent; it creates the main-user TUN and token and offers the
-descriptor. The daemon holds one offered descriptor and gives the core a duplicate; the core keeps
-its managed TUN, rules, rewriter and controller. A companion session is required for the main
-user's second inbound and its connection-owner lookups.
+<a id="managed-profile-deletion"></a>
 
-The setup window is a separate, one-shot protection: it clears the main always-on selection and
-lockdown, disables the confirmation dialog, ignores the mdmservice VPN app op, forces Private DNS
-to a loopback resolver and restarts the OEM mdmservice by exact UID, then verifies the post-install
-VPN gates while that window is active. It restores the captured values unless the gates are
-verified. It does not force-stop an arbitrary third-party VPN and does not claim device-level
-network isolation; a third-party VPN can still be active, and the loopback Private DNS is a
-best-effort offline window. Hard isolation is a platform limit unless a stronger primitive is
-chosen.
+## Managed Profile 删除
 
-Turning the VPN off pushes the disabled policy, runs the one-shot main-user restore and stops the
-core only when the restore reports no failed item; a failed restore pushes the enabled policy again
-and keeps the switch on. Clearing the main always-on selection stops a live forwarder. The
-forwarder depends on a connected daemon: without one it establishes no TUN, stops a live TUN and
-does not start again until a daemon is available and the selection still names tekit. A daemon
-death loses the companion session and the held lease; the core keeps the second TUN only through
-its existing duplicate until the channel reports it absent. The Primary's VPN surface is the only
-VPN surface; a merged dual-end status is not present.
+Primary 请求 Daemon 删除固定目标。Daemon 先回复，再执行系统删除并在有限窗口中确认目标消失。资料确实缺失后，Daemon 清理指向该目标的标记与 Main User 自动激活镜像，并退出。Primary 与 Product State 随资料移除。已经缺失的目标走相同的清理和退出路径。预检或删除确认失败时，Daemon 保持服务。确认删除后的清理失败写入日志，Daemon 仍退出。
 
-The exact VPN runtime is in [implementation/vpn-runtime](../implementation/vpn-runtime.md) and
-[implementation/bridge](../implementation/bridge.md); the staged path is [idea/vpn](../idea/vpn.md).
+本操作保留 Companion、自身目录行和白名单。失去目标后，Companion 无法维持转发。若两个落点均需移除，应先请求 Main User 侧移除。资料删除后，Main User 可从 Android 系统设置卸载 Companion。两条产品内移除路径均要求 Daemon 已连接。[移除构想](../idea/removal.md) · [移除实现](../implementation/removal.md)
 
-### OEM catalogue and application list
+<a id="failure-boundaries-and-limits"></a>
 
-Owner: the OEM mdmservice provider is the catalogue authority; the App owns the management scope
-and review; the daemon performs provider reads and writes and the application-list plan/apply.
-Boundary: a catalogue row and an installed package are separate facts. The catalogue is not part of
-the product record.
+## 失败边界与平台验证
 
-An application-list sync is a catalogue sync, not an install or uninstall command. The App reads
-the OEM login, fetches and decodes the list for the device model and login grant type, and sends
-the normalized entries with a keep set. The daemon computes the plan against the provider at call
-time; the App reviews and selects changes; the daemon recomputes and applies only the selected
-changes, then refreshes the catalogue. A batch is not a transaction; a partial apply is visible and
-can be reviewed again. A failed fetch or login changes nothing. The keep set is the managed apps,
-the MDM scope and the unresolved install claims, so those packages are not proposed for deletion.
-
-The plan never includes or proposes tekit's own row. The apply writes the self row only while the
-main placement exists; without it the apply leaves the catalogue without a self row. tekit's own
-row, whitelist and refresh ownership are in [Own row, install whitelist and catalogue
-refresh](#own-row-install-whitelist-and-catalogue-refresh).
-
-Managed apps are main-user packages chosen by the App. A managed install writes the catalogue row
-and installs the package through the install primitive; the row and the package are separate
-writes and the install does not own the row. A system app is installed from its row's download and
-stays outside the managed list; a system-app uninstall removes the package and keeps the row. A
-managed-app uninstall removes the package and then its row; the generic uninstall removes the
-whitelist entry and refreshes and leaves the row to the explicit row delete. tekit itself is
-handled by the installation update and the removal operations, not by the generic package paths.
-
-The platform format and OEM API are in [02-mdmservice](../primitives/02-mdmservice.md),
-[03-install](../primitives/03-install.md) and [04-api-server](../primitives/04-api-server.md);
-the exact catalogue and sync contracts are in [implementation/mdm](../implementation/mdm.md) and
-[implementation/protocol](../implementation/protocol.md); the staged path is
-[idea/mdm](../idea/mdm.md).
-
-### Display
-
-Owner: the daemon's main scope owns the main-user display density, the measured baseline, the live
-trial timer and its rollback; the Managed Primary persists the trial record and drives the
-operations. Boundary: the display changes target the main user from the managed Primary. The
-platform applies a forced density while the target user is foreground, so the managed UI cannot
-show the main-user trial result before the user switches; that boundary is inherent to the target
-choice. The device path is not covered by JVM tests and is a platform boundary.
-
-The display baseline is measured once (on the companion attach when absent or on a measurement
-request) and is restored on a failed or cancelled trial. The trial uses a bounded timer owned by the
-daemon; the App persists the record before applying and clears it only after a successful cancel.
-A main-side removal cancels an open trial. The exact display contract is in
-[implementation/daemon](../implementation/daemon.md) and [implementation/ui](../implementation/ui.md).
-
-### Forced-offline recovery
-
-The forced-offline/install-protection window is a bounded daemon operation, not product state. Its
-recovery record is a daemon operation journal in the main-user system settings owned by the daemon's
-fixed scope; the daemon still persists no product file, and the App remains the product source of
-truth.
-
-Before the first device write of a setup window the journal records the captured Private DNS and
-the main VPN/protection values: always-on selection and lockdown, the VPN confirmation dialog, and
-the mdmservice UID and VPN app op. A failed journal write stops the setup before protection,
-Private DNS and install writes; the cleanup still restarts the main ensure, which may apply the
-recorded policy.
-
-The next Companion setup restores the previous journal before its own capture: it restores the
-captured Private DNS, VPN settings and mdmservice, and clears the journal only when all of those
-restorations succeed. A restoration or clear failure keeps the journal and is reported; the setup
-stops before a new capture, the cleanup still restarts the main ensure, which may apply the
-recorded policy, and the App setup intent stays pending. The cleanup of the current
-run clears the journal only after its Private DNS, VPN-settings and mdmservice restorations succeed;
-a clear failure keeps the journal and is reported. Recovery is a next-setup recovery, not an
-automatic daemon-start recovery. A new capture does not overwrite a surviving journal.
-
-The journal is operation recovery for the daemon's fixed main scope, not an installation intent and
-not part of the product record. The App's pending tells the product that a setup is owed; the
-journal tells the daemon what device values it must restore before a new protection window.
-
-## Failure boundaries and limits
-
-- **Setup partial completion is not rolled back.** A row write or main-install that completed stays
-  after a later failure. The App intent stays pending, the main ensure keeps converging, and only
-  an empty failure list records done. The cleanup restores the captured values on every path; a
-  verified VPN protection is the only reason to keep the captured VPN settings.
-- **Setup proof covers the listed gates only.** The post-install proof is the main package and
-  version, accessibility, the Assistant entry, the auto-activation mirror and, when the VPN is
-  enabled, the VPN gates. USB debugging, Bluetooth, DocumentsUI, alwaysRunApps and persistent apps
-  converge through the main ensure and are not setup proof.
-- **Boot has no explicit cross-user order.** The Primary's boot arms only its core VPN watch; the
-  Companion's boot may start the daemon from the mirror, marker and suppression; the daemon's bridge
-  can bring either App placement up through its bridge provider. The placements depend on each other
-  at boot without a guaranteed sequence.
-- **An interrupted first install before Companion setup leaves no main-side path.** Without the
-  main Companion created by setup there is no main accessibility and no Companion automatic
-  activation; the remaining paths are a bootstrap rerun, the explicit setup from a connected
-  Managed Primary, and the manual Status command.
-- **Forced-offline recovery is journalled.** A daemon death inside the window is recovered by the
-  main-settings operation journal on the next setup, which restores it before a new capture; the
-  journal is cleared only when the restorations succeed and is not overwritten when recovery fails.
-  A journal write failure stops before protection, Private DNS and install writes; the cleanup still
-  restarts the main ensure, which may apply the recorded policy. The Private DNS loopback is a best-effort
-  window for asynchronous OEM activity, not a hard network isolation.
-- **Daemon death and the forwarder.** The daemon holds the sessions, the policy, the ensure state
-  and the main-user TUN lease in memory. On death the Companion loses the session and the
-  forwarder dependency; the forwarder establishes no TUN and stops a live one, and resumes
-  following the main always-on selection when a daemon is available again. A forwarder must not
-  keep a full-route TUN without a daemon backhaul.
-- **Managed-profile deletion and main removal are separate.** If the user wants both, main-side
-  removal runs before the profile deletion; after the deletion the Primary is gone and only the
-  platform uninstall can remove the main Companion. The main Companion is retained and inert after
-  the deletion. Both actions require a connected daemon; without one neither starts and the
-  Maintenance page points to the platform settings uninstall for the main Companion.
-- **OEM dependence.** Silent install requires the installation whitelist entry and the trusted
-  package-installer session identity; the OEM mdmservice, engineering mode, main-settings
-  provider, AppOps, and profile APIs are dependencies. A missing or unreadable service is a
-  reported failure, not a silent success. The catalogue row and the installed package are separate
-  facts, and the catalogue refresh has no completion signal.
-- **No profile owner.** The product sets and checks no profile owner. Profile creation and adoption
-  are explicit bootstrap work; normal operation creates, repairs or adopts no profile. A conflict
-  leaves the profile and marker for diagnosis and a rerun.
-- **No per-user version.** The two placements share the device-wide code and build; the daemon has
-  no per-user version and no per-user product record. A placement's installed state is read from
-  the package service, not stored as product state.
-- **Bootstrap installs one base APK.** The shell bootstrap install has no split support; the daemon
-  framework install primitive supports base plus splits. No host split configuration exists.
-- **The dock request is not an exclusive system action.** The Companion's fixed dock request is
-  non-exclusive navigation; the Primary's generic activity start is an exclusive device action
-  with a caller-chosen component. The fixed request requires the companion session and the managed
-  target; a missing daemon, target or companion session leaves no fallback UI after the bounded
-  wait.
-- **No stored self-registration flag.** The provider row and the main package read are the facts;
-  the daemon holds no self-registration bit that could disagree with the catalogue. A stale row is
-  removed by an explicit removal, not by the application-list apply.
-- **The setup intent does not gate the daemon.** A removed intent stops the product's automatic
-  creation; it does not stop the main ensure from configuring a main package that actually exists
-  (a delayed removal failure or an external install). The response is an explicit removal retry.
-- **The installation update has no rollback.** A target below either installed placement is
-  refused; a partial update can leave one placement newer, and the next update converges the
-  placements. The managed install is proven by its installed version, not by the reply.
-- **Third-party VPN is not force-stopped.** Setup applies tekit's own gates, the forced-offline
-  window and the mdmservice restart; it does not stop an arbitrary third-party VPN. Device-level
-  isolation is a platform limit, not a tekit guarantee. The VPN split has one product surface; a
-  merged dual-end status is not present.
-- **Display is limited to the foreground user.** The main-user density trial cannot be observed in
-  the managed UI before the user switch; the display device path remains a platform boundary.
-- **Unsettled install claims and catalogue rows.** Install claims have no automatic settlement
-  sweep, and the daemon has no catalogue reconcile operation; a claim or a stale row stays until an
-  explicit managed-app action. The application-list keep set still includes unresolved claims.
-- **Device-only paths.** Cross-user transport, the device rewriter and VPN core/forwarder
-  replacement, the after-reply removal and profile-deletion confirmation, the automatic activation
-  mirror/engineering-mode path, and the profile deletion with a profile owner present are device
-  paths; their platform behavior is not established by JVM tests.
-
-Platform constraints behind these boundaries are in
-[07-hidden-api](../primitives/07-hidden-api.md), [05-state](../primitives/05-state.md),
-[06-engineer-mode](../primitives/06-engineer-mode.md), [10-bridge](../primitives/10-bridge.md) and
-[11-rewriter](../primitives/11-rewriter.md). The exact contracts are in the implementation pages
-and the staged paths are in the idea pages.
+- **产品意图和设备事实分别结算。** 设置按失败列表结算，更新按目标版读回结算，资料删除按系统用户列表确认。设置和更新的部分副作用可保留，后续请求按实际状态运行。
+- **短期恢复与稳态收敛分别执行。** 设置日志供下一次设置恢复。策略循环由已收到的策略和 Main User 的真实安装状态驱动。
+- **跨用户能力依赖设备环境。** 安装、OEM Provider、系统设置、AppOps、工程模式和资料 API 都依赖 Android 或 OEM 服务。关键服务不可用时报告失败。
+- **真机验证覆盖系统交互。** 跨用户会话、VPN 转发与重写、回复后的移除和删除确认、自动激活、外部配置了 Profile Owner 的资料删除，以及前台用户的显示试调，均需在设备上验证。

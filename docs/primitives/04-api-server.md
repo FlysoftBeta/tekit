@@ -1,30 +1,30 @@
 # 4. OEM MDM API 服务器（鉴权与调用）
 
-需要鉴权的请求都发往 `https://api.changyan.com`。鉴权由三部分组成：header 里的 HMAC、表单里的
-`sign`、以及登录态参数。
+应用列表接口接收一个表单 POST。登录态提供用户、学校和班级参数。请求头和表单各自带签名，并共享同一毫秒时间戳。
 
 ## 4.1 鉴权头
 
-| header | 值 |
+需要鉴权的 OEM MDM SDK 请求使用 `https://api.changyan.com`。`APP_ID`、`APP_SECRET` 和 `GROUP_ID` 是 SDK 凭据，三项配齐后才能发送请求。
+
+| 请求头 | 值 |
 | --- | --- |
-| `S-Auth-Nonce` | 每次请求新 UUID |
+| `S-Auth-Nonce` | 每次请求生成的新 UUID |
 | `S-Auth-Version` | `1` |
-| `S-Auth-Timestamp` | 毫秒时间戳，与表单里的 `timeStamp` 相同 |
+| `S-Auth-Timestamp` | 毫秒时间戳，与表单 `timeStamp` 相同 |
 | `S-Auth-GroupId` | `GROUP_ID` |
 | `S-Auth-AppId` | `APP_ID` |
 | `S-Auth-Stage` | `RELEASE` |
-| `S-Auth-Signature` | 见下式 |
+| `S-Auth-Signature` | HMAC-SHA256 签名的标准 Base64 编码 |
 | `User-Agent` | `ShieldAndroidSDK` |
 | `S-SDK-Version` | `1.0.6` |
 | `Content-Type` | `application/x-www-form-urlencoded` |
 
-`S-Auth-Signature` = `Base64(HMAC-SHA256(APP_SECRET, path + "|" + nonce + "|" + timestamp + "|" + appId))`。
-
-`APP_ID` / `APP_SECRET` / `GROUP_ID` 是 OEM MDM SDK 凭据。缺任一项时不要发出未签名的请求。
+`path` 是以 `/` 开头的接口路径。用 `APP_SECRET` 作为 HMAC 密钥，对 `path|nonce|timestamp|appId` 的 UTF-8 字节签名。
 
 ## 4.2 表单签名
 
-`param` 是 `TreeMap` 序列化出的紧凑 JSON（自然序、无空格）；签的是拼上 `timeStamp` 后**转小写**的源串：
+`param` 是按键自然排序的紧凑 JSON。表单中的 `param` 对原始 JSON 做 UTF-8 URL 编码，计算 `sign` 时则将
+`param=<json>&timeStamp=<毫秒时间戳>` 整串转为小写。
 
 ```kotlin
 data class Request(val path: String, val headers: List<Pair<String, String>>, val body: ByteArray)
@@ -100,37 +100,35 @@ fun newSalt(): String {
 
 ## 4.3 登录态（参数来源）
 
-登录态在 `com.iflytek.iflylogin.userdata` 的 `content://…/cylogin.json` asset 里，通过
-`openAssetFile` 读取（[01 §1.4](01-provider.md#14-读-provider-里的文件)）。字段与判据：
+登录态 asset 的 URI 是 `content://com.iflytek.iflylogin.userdata/cylogin.json`，通过 [openAssetFile](01-provider.md#14-读-provider-里的文件) 读取。数据位于凭据加密存储，用户解锁后可读。
 
-| 字段 | 含义 |
+| JSON 路径 | 语义 |
 | --- | --- |
-| `userInfo.id` | 用户 id；缺失、空、`"0"` 都算未登录 |
-| `userInfo.classInfo[0].schoolId` | 学校 id；缺失即未登录 |
-| `userInfo.classInfo[0].id` | 班级 id；缺失即未登录 |
-| `userInfo.grantType` | 本机产品线（如 `p_qzk5`）；用于按应用列表条目的 `proIds` 过滤，不影响登录判定 |
+| `userInfo.id` | 用户 ID。缺失、空文本或 `"0"` 表示未登录。 |
+| `userInfo.classInfo[0].schoolId` | 学校 ID。缺失表示未登录。 |
+| `userInfo.classInfo[0].id` | 班级 ID。缺失表示未登录。 |
+| `userInfo.grantType` | 设备产品线，例如 `p_qzk5`，用于匹配条目的 `proIds`。 |
 
-不是 JSON、或结构不符，是与“未登录”不同的错误——按协议错误返回，不要吞成未登录。
-provider 的数据在 credential-encrypted storage，用户未解锁前不可读。
+用户、学校和班级三个 ID 决定登录判据。非法 JSON 或结构不符按协议错误处理。
 
 ## 4.4 一个需要鉴权的接口：应用列表
 
-```
+```http
 POST /mdm/dev/queryApplicationByConditionV7
 ```
 
-| 参数 | 值 |
+| `param` 键 | 字符串值 |
 | --- | --- |
-| `classId` | 登录态里的班级 id |
+| `classId` | 登录态的班级 ID |
 | `devId` | `Build.MODEL` |
 | `platformId` | `563542604814225408` |
-| `schoolId` | 登录态里的学校 id |
+| `schoolId` | 登录态的学校 ID |
 | `serviceDueFlag` | `0` |
-| `userId` | 登录态用户 id，**只有转成数字 > 0 才发** |
+| `userId` | 登录态的用户 ID，仅在能解析为正 `Long` 时传入 |
 
-`AppListEntry` 到 `APP_INFO` 写入 key 的映射：
+条目写入 [APP_INFO](02-mdmservice.md) 时使用以下键。
 
-| `AppListEntry` 字段 | 写入 `APP_INFO` 的 key |
+| `AppListEntry` 字段 | `APP_INFO` 写入键 |
 | --- | --- |
 | `appId` | `appId` |
 | `name` | `name` |
@@ -147,8 +145,7 @@ POST /mdm/dev/queryApplicationByConditionV7
 
 ## 4.5 响应解码与校验
 
-外部响应与上传内容都不可信：压缩体和解压后的长度都要有界，不能直接 `readBytes()` 再
-`gunzip`；声明的 `Content-Length` 也不可信，要边读边计数。
+外部响应与上传内容均需分别限制压缩体和解压后内容的长度。实际读取的字节数决定是否超限，`Content-Length` 只描述发送方声明的长度。
 
 ```kotlin
 fun readBounded(input: InputStream, limit: Int): ByteArray {
@@ -182,13 +179,13 @@ fun decompressBounded(compressed: ByteArray, limit: Int): ByteArray {
 }
 ```
 
-OEM 响应的 JSON 形状用宽松解码（`list`/`dataList`、扁平或 `data` 下、字段别名都认）；响应不是 JSON、
-没有 `list`/`dataList` 数组、列表为空、或过滤后没有可用条目都按协议错误处理。条目按两个数组选本机
-适用的条目，再按包名去重（先过滤，后去重，第一个同包名条目保留）；数组缺失或为空表示不限：
+响应接受顶层或 `data` 下的 `list`、`dataList` 数组。非法 JSON、缺少列表数组、列表为空或筛选后没有可用条目均为协议错误。
 
-- `devModels`：支持的 `Build.MODEL`，与本机 `Build.MODEL` 整名匹配，忽略大小写；
-- `proIds`：支持的产品线，与登录态 `userInfo.grantType` 整值匹配，区分大小写。
+| 适用字段 | 匹配方式 |
+| --- | --- |
+| `devModels` | 与 `Build.MODEL` 整值匹配，忽略大小写 |
+| `proIds` | 与登录态 `userInfo.grantType` 整值匹配，区分大小写 |
 
-字段取值：文本去首尾空白，`signature`/`md5` 转小写；`name` 缺省用包名，其余缺失或数值越界/非有限
-取默认（文本空串、数值 0，`rating` 非有限取 0）。包名必须匹配 `[A-Za-z0-9._]{1,255}`；一条只在不是
-对象、没有包名、包名不合法或同包名已有前一条时跳过。`signature`/`md5` 为空时目录列写 NULL。
+筛选字段缺失或为空数组时，该维度不限。筛选适用条目后按包名去重，保留第一个有效条目。条目必须为对象，包名必须存在且匹配 `[A-Za-z0-9._]{1,255}`。
+
+解码允许字段别名。文本去除首尾空白，`signature` 和 `md5` 转小写。名称缺省时取包名，其余缺省文本取空串。缺失、越界或非有限数值取 `0`。空的 `signature` 或 `md5` 写入目录时对应列取 `NULL`。

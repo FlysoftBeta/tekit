@@ -1,361 +1,56 @@
-# app
+# App 实现
 
-Implementation contract for the App process: role resolution, `TekitApplication`, `ProductRuntime`,
-the daemon handshake and client, startup tracks, activation, and log capture. Platform constraints
-are in [`primitives/06-engineer-mode.md`](../primitives/06-engineer-mode.md),
-[`primitives/10-bridge.md`](../primitives/10-bridge.md) and
-[`primitives/12-acl.md`](../primitives/12-acl.md). Device-only verification boundaries are in
-[architecture/README.md § Failure boundaries and limits](../architecture/README.md#failure-boundaries-and-limits).
+Primary (Managed Profile) 持有产品状态和主要界面。Companion (Main User) 承接主用户的 Assistant 入口、自动激活和 VPN 转发。角色来自进程用户及公开的用户资料列表，运行时无需 Profile Owner。界面入口见 [UX](ui.md)，存储契约见 [状态](state.md)，IPC 见 [Bridge](bridge.md)。
 
-Code: [`TekitApplication.kt`](../../app/src/main/kotlin/app/tekit/TekitApplication.kt),
-[`RuntimeRole.kt`](../../app/src/main/kotlin/app/tekit/RuntimeRole.kt),
-[`ProductRuntime.kt`](../../app/src/main/kotlin/app/tekit/ProductRuntime.kt),
-[`MainActivity.kt`](../../app/src/main/kotlin/app/tekit/MainActivity.kt),
-[`DockActivity.kt`](../../app/src/main/kotlin/app/tekit/DockActivity.kt),
-[`DaemonClient.kt`](../../app/src/main/kotlin/app/tekit/DaemonClient.kt),
-[`DaemonRegistry.kt`](../../app/src/main/kotlin/app/tekit/DaemonRegistry.kt),
-[`BridgeProvider.kt`](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt),
-[`StartupCoordinator.kt`](../../app/src/main/kotlin/app/tekit/StartupCoordinator.kt),
-[`StartupTracks.kt`](../../app/src/main/kotlin/app/tekit/StartupTracks.kt),
-[`VpnStartupPolicy.kt`](../../app/src/main/kotlin/app/tekit/VpnStartupPolicy.kt),
-[`ActivationController.kt`](../../app/src/main/kotlin/app/tekit/ActivationController.kt),
-[`EngineerModeActivationService.kt`](../../app/src/main/kotlin/app/tekit/EngineerModeActivationService.kt),
-[`logs/`](../../app/src/main/kotlin/app/tekit/logs). The state file and its version are in
-[state.md](state.md); VPN runtime is in [vpn-runtime.md](vpn-runtime.md); install/update/removal
-paths are in [installation.md](installation.md) and [removal.md](removal.md).
+## 进程与角色
 
-## Process and role
+[`TekitApplication.onCreate`](../../app/src/main/kotlin/app/tekit/TekitApplication.kt) 仅在进程名等于 `packageName` 时初始化运行时。它使用 device-protected Context 启动 `StaleCaches`，解析角色，设置 `VpnProcessMode.forwarder`，构造 `ProductRuntime` 并连接 Companion TUN 和 owner 通道，随后启动运行时和 `StartupCoordinator`。Primary 还会启动 `DockController` 预加载网格、图标和历史。
 
-`TekitApplication.onCreate` returns immediately unless the process name equals the package name.
-For the `app.tekit` process it:
+| `RoleResolver` 输入 | 角色 | 启动轨道 |
+| --- | --- | --- |
+| `currentUserId == 0` | Companion (`COMPANION`) | `ACTIVATION`、`FORWARDER_VPN` |
+| 用户 ID 非零且 `profileCount == 1` | `UNSUPPORTED` | 无 |
+| 用户 ID 非零且资料数为其他值，含查询失败的 `null` | Primary (`PRIMARY`) | `CORE_VPN` |
 
-1. creates the device-protected storage Context and calls `StaleCaches.start`;
-2. resolves `RuntimeRole` from the process user and the public `UserManager.getUserProfiles()` count;
-3. sets `VpnProcessMode.forwarder = (role == RuntimeRole.COMPANION)`;
-4. constructs `ProductRuntime(AppStateStore(deviceProtected.filesDir/app-state.json), appContext,
-   logBufferFile, role)`;
-5. installs `DaemonCompanionTunChannel` and `DaemonCompanionOwnerBridge` over the runtime's
-   `DaemonClient`;
-6. calls `runtime.start()` and `StartupCoordinator.start(this, runtime)`;
-7. for `PRIMARY`, calls `DockController.start(this, runtime)` so the dock grid, icons and history
-   are loaded before the first dock opening.
+三个角色均注册 Daemon 连接监听并提供 `BridgeProvider` 的 attach 和 owner 查询入口。Primary 加载与保存产品记录，恢复自更新并在解锁后初始化日志。Companion 和 `UNSUPPORTED` 发布内存默认状态。角色在进程启动时确定，重启时重新解析。代码见 [`RuntimeRole.kt`](../../app/src/main/kotlin/app/tekit/RuntimeRole.kt) 和 [`BridgeProvider.kt`](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt)。
 
-`RoleResolver.resolve(currentUserId, profileCount)`:
+### 管理组件声明
 
-| Input | Role |
-| --- | --- |
-| `currentUserId == 0` | `COMPANION` |
-| non-zero user with `profileCount == 1` | `UNSUPPORTED` |
-| non-zero user, any other count (including a failed query = `null`) | `PRIMARY` |
+[Manifest](../../app/src/main/AndroidManifest.xml) 声明 `app.tekit.primary.PrimaryAdminReceiver` 为需要 `android.permission.BIND_DEVICE_ADMIN` 的 Device Admin receiver，并绑定到 `:primary_admin` 独立进程。该组件使用 [空的管理策略列表](../../app/src/main/res/xml/primary_admin.xml)。组件声明和 Android 授予 Profile Owner 身份是独立步骤，当前安装流程没有授予该身份。`TekitApplication` 在该进程命中主进程检查后直接返回，因此接收器进程不会构造产品运行时。类声明见 [PrimaryAdminReceiver.kt](../../app/src/main/kotlin/app/tekit/primary/PrimaryAdminReceiver.kt)。
 
-The role is derived at process start and never persisted as product state. Only the managed
-`PRIMARY` owns the product-state file; `COMPANION` and `UNSUPPORTED` publish the runtime default
-state and neither read nor write `app-state.json`. The process writes no `app-state.json` outside
-`app.tekit`; child processes receive an Application instance but return before the runtime exists.
+## 产品运行时与业务操作
 
-Process differences:
+[`ProductRuntime`](../../app/src/main/kotlin/app/tekit/ProductRuntime.kt) 管理产品记录、Daemon 会话、VPN 意图和日志。`snapshotFlow` 与监听器发布同一 `Snapshot`，字段包括 `state`、`daemonConnected`、`daemonStatus`、`permissions`、`statusText`、`lastError`，以及 `lastInstallMessage`、`lastUpdateMessage`、`lastCompanionRemoveMessage`、`lastManagedProfileDeleteMessage`、`lastAppListMessage`。
 
-| Area | `PRIMARY` (managed profile) | `COMPANION` (main user) | `UNSUPPORTED` |
-| --- | --- | --- | --- |
-| Product state | Reads/writes `app-state.json` (schema 3 with `companionSetupIntent`) and log buffer; runs update recovery | Runtime default `AppState` in memory; no product file, log buffer or update recovery | Runtime default `AppState` in memory; no product file, log buffer or update recovery |
-| UI | `SettingsActivity` Compose shell | `MainActivity` attempts automatic activation and opens the `DockActivity` Assistant trampoline; `SettingsActivity` finishes; no Primary UI | No Primary UI |
-| Daemon listener | Yes | Yes | Yes |
-| Startup tracks | `CORE_VPN` | `ACTIVATION`, `FORWARDER_VPN` | none |
-| VPN process mode | Core | Forwarder | core (not started) |
-| Bridge provider | Exports attach/resolveOwner | Exports attach/resolveOwner | Exports attach/resolveOwner |
-| Accessibility service | Ignores connection | Hosts activation | Ignores connection |
-| Compatibility cleanup | `StaleCaches` | `StaleCaches` | `StaleCaches` |
+- `updateState` 和 `updateConfig` 在 Primary 持久化，在其余角色更新内存。`persistState` 用于必须先写入记录的操作。配置变更更新日志配置，Primary 将派生设备策略推送给 Daemon。写入失败发布 `lastError`。
+- `daemonCall` 需要有效连接。无连接以及服务端返回 `UNKNOWN_METHOD` 或 `UNAVAILABLE` 时，通用操作入口将其报告为 `NEEDS_DAEMON`。`stopDaemon` 调用 `system.stop` 并发布断开状态。
+- `startVpn` 和 `disableVpn` 供 Primary 的网络开关调用。试调密度经 `display.baseline`、`display.try`、`display.confirm`、`display.cancel`，生命周期取消成功后才清除试调记录。VPN 的一次性恢复及失败补偿见 [VPN 运行时](vpn-runtime.md)。
+- 安装、卸载和自更新由对应业务入口处理。自更新覆盖 Primary 及已安装的 Companion。`removeCompanion` 与 `deleteManagedProfile` 分别发布结果。应用列表由 `appListPlan`、`appListApply` 和 `updateAppListBlocklist` 管理。`repairPermissions` 发起权限修复，`iflyLogin` 和 `startOemActivity` 委托 Daemon 打开设备入口。参见 [安装更新](installation.md) 和 [移除](removal.md)。
 
-Every role constructs `AppStateStore` and `DaemonClient`; `TekitApplication` installs the companion
-TUN/owner channels for the process and arms `StartupTracks.of(role)`. A non-owning role
-(`COMPANION`, `UNSUPPORTED`) runs `ProductRuntime.startCompanion`, which publishes the runtime
-default state and neither loads nor saves the store file. The Companion is the role that also arms
-activation and the forwarder watch.
+## Daemon 握手与 Companion 设置
 
-## ProductRuntime
+1. `DaemonRegistry` 的连接变化取消正在运行的握手，并重新发布连接状态。`refresh` 可重新发起握手，`retryHandshake` 会让进行中的握手继续。Binder 死亡由注册表清除连接。
+2. 握手读取 `system.hello` 和 `system.status`。协议版本不符报告 `PROTOCOL`。附着竞争导致的 `PERMISSION_DENIED` 或 `UNAVAILABLE` 按 200 ms 间隔重试，初次调用失败后最多重试三次。
+3. 比较 `HelloResult.daemonVersionCode` 与 `DaemonVersionCheck.appCode`。版本不等时发布版本不匹配及可得的状态，本轮到此结束。App 和 Daemon 随同一 APK 发布，更新协议或 Bridge 时需要保持二者匹配。
+4. 版本匹配后，Primary 在 `vpnPolicyLock` 下推送 `system.policy`，再读取 `system.permissions`。握手将 `UNKNOWN_METHOD` 视为可容忍的缺失能力，其余 RPC 错误进入 `lastError`。Companion 和 `UNSUPPORTED` 发布连接及 Daemon 状态。
 
-`ProductRuntime` is the App's owner of the snapshot, product-state operations, the daemon session,
-the VPN intent and log storage. `Snapshot` fields:
+握手的策略和权限步骤没有记录错误时，Primary 在 `companionSetupIntent == PENDING` 且本进程尚未发起设置的条件下，异步请求 `companion.setup`。空失败列表仅在记录仍为 `PENDING` 时写为 `DONE`。失败、回复不确定或进程结束使 `PENDING` 可在下次进程启动时重试，当前进程的自动触发为一次。`removeCompanion` 先持久化 `REMOVED`，写入成功才发送 RPC，该意图适用于所有移除结果。自更新保留此字段。
 
-`state: AppState`, `daemonConnected`, `daemonStatus: DaemonStatus?`, `permissions:
-PermissionSnapshot?`, `statusText`, `lastError`, `lastInstallMessage`, `lastUpdateMessage`,
-`lastCompanionRemoveMessage`, `lastManagedProfileDeleteMessage`, `lastAppListMessage`. The snapshot
-is published through `snapshotFlow`; a listener API delivers the same values.
+维护页的 `retryCompanionSetup` 接受任一记录值，要求 Primary、Daemon 已连接且没有正在执行的设置任务。它保存 `PENDING` 并重置本进程的触发标记，然后等待进行中的握手，必要时发起一轮握手。布尔返回值表示握手已发出设置请求，设置完成与否由后续 RPC 结果确定。`DONE` 和 `REMOVED` 的设置需求由用户从维护页明确发起。
 
-Primary start: `store.exists()` is captured before the first load; the record is loaded through
-`CompanionSetupTrigger.loadOrSeedFreshInstall`, so a missing record is seeded
-`CompanionSetupIntent.PENDING` and persisted before the initial snapshot and before the installer
-appConfig can write the record. `vpnWanted` is set from the record, the snapshot and `VpnConfig`
-publish, `stateLoaded` turns true, `observeVpnStops` starts, the daemon listener registers, an open
-update recovers and log storage waits for unlock. A non-owning start (`COMPANION`, `UNSUPPORTED`)
-publishes the default snapshot, marks state loaded, completes `initialStateLoaded` and registers
-the daemon listener. The non-owning role has no product file and never calls the store.
+握手代码见 [`HandshakeSteps.kt`](../../app/src/main/kotlin/app/tekit/HandshakeSteps.kt)、[`DaemonVersionCheck.kt`](../../app/src/main/kotlin/app/tekit/DaemonVersionCheck.kt) 和 [`DaemonRegistry.kt`](../../app/src/main/kotlin/app/tekit/DaemonRegistry.kt)。
 
-The Primary setup intent (`AppState.companionSetupIntent`, schema 3):
+## 解锁、VPN 与激活
 
-- A fresh record is seeded `PENDING`; a record from an earlier schema or without the field decodes
-  as `DONE`. The installed installer appConfig applies only to a fresh record and preserves the
-  seeded intent.
-- After a handshake whose `system.policy` push and `system.permissions` read both succeeded, the
-  Primary requests `companion.setup` once per process while the intent is `PENDING`. An empty
-  failure list records `DONE` only while the intent is still `PENDING`; a failed or uncertain reply,
-  an RPC exception or process death leaves `PENDING`, publishes the failure in `lastError` and is
-  not retried automatically in that process. A later process's handshake can request it again.
-- `removeCompanion` writes `REMOVED` and persists it before the daemon call; when that write fails
-  the call is not started. The intent stays `REMOVED` for every call outcome (success, returned
-  failures, failed or uncertain reply).
-- `updateSelf` does not change the intent.
-- `retryCompanionSetup` is the explicit Maintenance action for every recorded intent: it requires
-  `PRIMARY` and a connected daemon, records `PENDING` and clears this process's one-shot. It is
-  suspend: it joins an active `handshakeJob` and, when that wait did not request setup, runs one
-  `handshake(daemon)`. The setup request still comes only from the handshake's
-  `runHandshakeSteps` after `system.policy` and `system.permissions` succeed, so the retry never
-  calls `requestCompanionSetup` directly. It returns true only when the handshake requested setup;
-  an active setup job, a failed handshake/policy/permission step or a store-write failure returns
-  false and publishes the reason. Only this action or a fresh installation creates the main
-  Companion again after a removal; `DONE` never creates an externally removed placement
-  automatically.
+[`StartupCoordinator`](../../app/src/main/kotlin/app/tekit/StartupCoordinator.kt) 每进程启动一次。Companion 在服务启动前安装 `ForwarderBackhaulRegistry.backhaul`，以 `DaemonRegistry.isConnected()` 提供回传可用性。`BootReceiver` 处理 `BOOT_COMPLETED` 并复用同一协调器。解锁后协调器启动对应 VPN 监视任务，并在 Companion 请求自动激活。各用户的开机入口独立，Daemon 的 Bridge attach 也可拉起 App 进程。
 
-Common operations:
+- Core 每 5 秒检查一次，配置加载期间每 200 ms 检查。配置就绪、`vpnWanted` 为真、系统同意已获得且 mihomo 配置通过验证时可启动。失败退避从 5 秒倍增至 60 秒，`Running` 或 `Starting` 重置退避。系统撤销 VPN 不改变持久化意图。
+- Forwarder 每 5 秒读取主用户 `Settings.Secure.always_on_vpn_app`、服务状态和回传可用性。Daemon 可用、系统选中 tekit、已同意且服务未运行时启动。Daemon 不可用或系统已改选时停止现有服务。`VpnStartupPolicy` 将 `Running` 和 `Starting` 视为存活。Companion 依赖 Daemon 将 TUN 交给 Primary 的 Core。
 
-- `daemonCall(method, params)`: requires `DaemonRegistry.isConnected()`; a missing daemon, or a
-  daemon answering `UNKNOWN_METHOD`/`UNAVAILABLE`, becomes `NEEDS_DAEMON` (`需要 daemon/暂不可用`).
-- `updateState` persists the change (Primary) or applies it to the runtime state (a non-owning
-  role) and pushes the derived policy soon; a store failure records `lastError`. `persistState` is
-  the synchronous form used where the caller must not continue without the record (self update,
-  display trial, log filter, app list blocklist).
-- `updateConfig` persists a config change for the Primary, applies it to the runtime state for a
-  non-owning role, pushes the device policy only for the Primary, and applies the log config. The
-  Status page uses it for the `autoActivation` switch.
-- `refresh`/`retryHandshake` re-run the daemon handshake.
-- `stopDaemon` calls `system.stop` and publishes the disconnected state.
-- `startVpn`/`disableVpn` implement the Primary switch; a non-Primary role returns without action.
-  The disable path and restore contract are in [vpn-runtime.md](vpn-runtime.md).
-- Display operations call `display.baseline/try/confirm/cancel`; the App persists the trial record
-  through `beginDisplayTrial`/`confirmDisplayTrial`/`clearDisplayTrial` and clears it after a
-  successful cancel.
-- `installPackage`, `uninstall`, `updateSelf`, `removeCompanion`, `deleteManagedProfile` delegate to
-  the package, update and removal owners and publish their messages. `updateSelf` updates the
-  placements that exist (the managed App always and the main Companion only when it is installed),
-  and `removeCompanion` records the setup intent before its call. `retryCompanionSetup` is the
-  explicit setup retry described above.
-- `appListPlan`/`appListApply`, `updateAppListBlocklist` and `repairPermissions` cover the catalogue
-  sync and permission repair.
-- `iflyLogin` and `startOemActivity` call the daemon methods.
-- Logs: `captureLogNow`, `clearLogs`, `logView`, `logLines`, `logDocument`, `setLogFilter`.
+Companion 的 [`ActivationController`](../../app/src/main/kotlin/app/tekit/ActivationController.kt) 接收解锁、无障碍服务连接、Daemon 死亡和启动器入口的自动激活请求。它要求服务可用、屏幕解锁、自动激活镜像值为 `1`、存在有效目标且本次开机未抑制。确认 Daemon 持续缺席 3 秒后再次检查条件。探测结果不明时不启动。自动尝试使用 device-protected SharedPreferences `activation/attemptedPeriod`，周期由开机计数和 APK 更新时间组成。状态页有独立的手动入口，手动入口不写尝试标记。激活结果由连接事件和日志反映。
 
-`ProductRuntimeMode` decides product-state ownership and listener registration:
-`ownsProductState = (role == PRIMARY)`; `registersDaemonListener` is true for all three roles.
+## 日志采集与读取
 
-## Daemon handshake
+Primary 解锁后打开共享存储 `/sdcard/tekit/logbuffer`，最多等待挂载 30 秒。容量由 `AppConfig.logCollect.bufferMegabytes` 指定，默认 64 MiB。`LogsState` 发布 `revision`、`collecting`、`lastError`，活跃采集期间的内容刷新间隔至少 250 ms。
 
-`onDaemonChanged` cancels a running handshake, publishes disconnected/connected state, and starts a
-handshake. The handshake:
-
-1. calls `system.hello` and `system.status`; a protocol version other than `PROTOCOL_VERSION` is
-   `PROTOCOL`; `PERMISSION_DENIED`/`UNAVAILABLE` is retried up to three times, 200 ms apart;
-2. compares `HelloResult.daemonVersionCode` with `DaemonVersionCheck.appCode`:
-   - lower or higher → version mismatch; the status is published with the mismatch message and no
-     restart starts;
-   - equal → the session steps;
-3. for `PRIMARY`, under `vpnPolicyLock`, pushes `system.policy` with
-   `state.config.toDevicePolicy(vpnEnabled = vpnWanted)` and reads `system.permissions`. A daemon
-   without either method (`UNKNOWN_METHOD`) remains connected and records no failure against the
-   step; other failures set `lastError`.
-4. for `COMPANION` (and `UNSUPPORTED`), publishes only the connected state and does not push policy
-   or read permissions. `HandshakeSteps.pushesPolicyAndPermissions` is true only for `PRIMARY`.
-5. for `PRIMARY` with no policy or permission failure, requests `companion.setup` when the recorded
-   intent is `PENDING` and this process has not requested it: the request runs on the runtime scope
-   and does not block the handshake or UI. An empty failure list records `DONE`; a failure or an
-   uncertain reply keeps `PENDING`, publishes the error and is not retried in the same process. A
-   handshake with a policy/permission failure or a version mismatch starts no setup request.
-
-A matching handshake publishes `daemonConnected = true`, the status, the permission snapshot and
-`daemon 已连接（<state>，pid <pid>）`. The handshake runs from the runtime scope; a dead binder clears
-the connection through `DaemonRegistry`.
-
-The App's daemon client and registry contracts, including retries, timeouts, descriptor closing and
-the typed snapshot/TUN/owner calls, are in [bridge.md](bridge.md).
-
-## Startup tracks
-
-`StartupTracks.of(role)` arms:
-
-- `PRIMARY`: `CORE_VPN`;
-- `COMPANION`: `ACTIVATION`, `FORWARDER_VPN`;
-- `UNSUPPORTED`: none.
-
-`StartupCoordinator.start` is once per process. For a role with `FORWARDER_VPN` it first installs
-`ForwarderBackhaulRegistry.backhaul = ForwarderBackhaul { DaemonRegistry.isConnected() }`; the
-registry's default backhaul returns false, and the install happens before the VPN service can start,
-so a system-started companion service sees the same provider. It arms `ActivationController.start()`
-for `ACTIVATION`, then waits for the first unlock (`UnlockState.runWhenUnlocked`); after the unlock
-it calls `ActivationController.autoActivate()` for `ACTIVATION` and starts the role's watch.
-Repeated boot/activity/accessibility entry points are no-ops.
-
-`CORE_VPN` watch (`watchCoreVpn`): every 5 s (200 ms while `configLoaded` is false) it checks the
-Primary VPN intent and prerequisites, then calls `VpnController.start`:
-
-1. `configLoaded` and `vpnWanted` must be true;
-2. a `Running`/`Starting` service resets the failure backoff;
-3. a start attempt inside its backoff window is skipped;
-4. `VpnController.consentIntent` must be null;
-5. the mihomo profile must read and validate through `MihomoCore.validate`;
-6. it arms the next backoff and starts the service.
-
-The backoff starts at 5 s and doubles to 60 s; it resets when a service reaches
-`Running`/`Starting`. The watch reads `AppState.vpnWanted`; a system revocation does not clear that
-intent.
-
-`FORWARDER_VPN` watch (`watchForwarder`): every 5 s it reads the main user's
-`Settings.Secure.always_on_vpn_app`, the daemon backhaul and the service state, and applies
-`VpnStartupPolicy.followForwarder(appPackage, alwaysOnPackage, consentPending, state,
-daemonAvailable)`: while the daemon is unavailable it returns `STOP` for a live service and `NONE`
-otherwise (never `START`); while the daemon is available it returns `START` when the App is
-selected, consent is not pending and the service is not live, `STOP` when another package or none
-is selected and the service is live, and `NONE` otherwise. The daemon is the backhaul that carries
-the forwarder TUN to the managed core; without it no main-user TUN is established or kept. The
-forwarder has no local profile or VPN intent decision. `VpnStartupPolicy.isLive` is `Running` or
-`Starting`.
-
-`BootReceiver` handles `ACTION_BOOT_COMPLETED` by calling `StartupCoordinator.start`; the App process
-start already does this and the call is idempotent. The accessibility service triggers automatic
-activation on connect and on `ACTION_USER_PRESENT` through `ActivationController`; the daemon-death
-listener and the Companion launcher tap trigger it as well. There is no explicit cross-user boot
-order: the Primary's boot arms only `CORE_VPN` and starts no daemon, policy push or main ensure; the
-Companion's boot reads the mirror, marker and suppression after unlock; the daemon's bridge attach
-can bring either App process up through `BridgeProvider`. The App declares no package-replaced
-receiver; only `BOOT_COMPLETED` is declared.
-
-## Activation
-
-`ActivationController` is the Companion-side entry for automatic daemon activation through the
-engineering-mode page. It exposes no listener or progress query; the Managed Primary's manual entry
-is the Status page command.
-
-- `autoActivate()`: requires `EngineerModeActivationService.current()`, role `COMPANION`, no
-  connected daemon, unlocked screen, no `ActivationAttempts` mark for the current period, a
-  managed-profile marker target from `CompanionTarget`, and no boot suppression. It reads the
-  `AUTO_ACTIVATION_ENABLED_KEY` mirror; only `"1"` enables, and `"0"`, a missing value or any other
-  value is disabled. The `AppConfig.autoActivation` default of true is the product intent the daemon
-  mirrors; the Companion reads only the mirror written by the daemon's main ensure. It confirms no
-  daemon is present for 3 s (no registry connection/attaching and `DaemonPresence.probe() == ABSENT`),
-  then starts the activation service on the main thread. The conditions are rechecked before
-  starting.
-- `onUserPresent()` posts `autoActivate` at 0, 500 and 2000 ms.
-- `start()` registers a daemon death listener that calls `autoActivate` when the daemon goes away.
-  Accessibility service connect, `ACTION_USER_PRESENT`, daemon death, boot/unlock startup and the
-  Companion launcher tap are the automatic triggers; `MainActivity` calls `autoActivate()` before it
-  starts the `DockActivity` trampoline.
-- `started()` and `finished(message)` log the service's progress and outcome; no activation progress
-  or result is exposed to UI.
-- Activation attempts are stored in device-protected SharedPreferences (`activation` /
-  `attemptedPeriod`) keyed by `"<boot count>:<package lastUpdateTime>"`; the mark is written
-  synchronously by `EngineerModeActivationService.startActivation` for an automatic activation only.
-  The manual command and the removal operations do not write it. The mark is a separate file from
-  `app-state.json`.
-- Boot suppression compares `Settings.Global.BOOT_COUNT` with
-  `tekit_auto_activation_suppressed_boot`; a missing, malformed or different value does not suppress.
-  The target marker is parsed as a user id in `1..99999`; a missing or invalid marker means no target.
-
-The Managed Primary's manual entry is the Status page action: it shows
-`DaemonCommand.command(installedSourceDir, currentUserId())`, copies it to the clipboard and opens
-the vendor engineering-mode page. It writes no script and no attempt mark and is not gated by the
-marker; it is the only manual entry and there is no separate accessibility settings link.
-
-`EngineerModeActivationService` (accessibility service) is the Companion's execution side:
-
-- on connect, only the `COMPANION` role becomes the current service; the service remains otherwise
-  inert;
-- `startActivation` requires role `COMPANION`, no running/finishing automation, no connected daemon,
-  unlocked screen and a management target; it marks the attempt, reads the installed App's
-  `sourceDir`, builds `DaemonCommand.command(sourceDir, target)`, starts a full-screen white
-  accessibility overlay, launches the vendor engineering-mode activity and drives
-  `EngineerModeAutomator` every 400 ms;
-- the automation success signal is the daemon connecting through `DaemonRegistry`, not the page
-  text; a 60 s timeout ends the attempt. Ten taps on the overlay or `onInterrupt` are manual exits;
-- the overlay is removed after the vendor page leaves the foreground (up to 5 s, then one more Home
-  press), except the manual escape, which removes it at once;
-- `finishActivation` calls `ActivationController.finished(message)`, which logs it, removes the
-  daemon listener, and leaves the page when it is in front.
-
-`DaemonPresence.probe` connects to the instance lock socket without writing: connection refused is
-`ABSENT`, permission denied is `PRESENT` (the holder exists but the App cannot connect), and any
-other failure is `UNKNOWN`.
-
-## Logs
-
-Log product state is separate from `AppState`:
-
-- shared storage file `/sdcard/tekit/logbuffer` (`DaemonCommand.LOG_BUFFER_PATH`); the buffer size is
-  `config.logCollect.bufferMegabytes` MiB (64 default);
-- the buffer opens after the first unlock (`ACTION_USER_UNLOCKED` or
-  `UserManager.isUserUnlocked`), waiting up to 30 s for shared storage to mount;
-- `ProductRuntime` owns `LogBuffer`, `LogSession`, `LogCollector`, `LogLines` and `LogViewBuilder`.
-  `logs: StateFlow<LogsState>` carries `revision`, `collecting` and `lastError`, refreshed at most
-  every 250 ms while capture is active.
-
-`LogCollector` holds one daemon logcat pipe while enabled. It starts with a backlog read that ends at
-the marker line or the first line newer than the open time; it runs a worker that persists stored
-lines, reads dmesg snapshots while an event is open, and fetches whole-logcat and dmesg snapshots for
-open events. The collector restarts a stream with a backoff of 1 s doubling to 32 s while the daemon
-stays attached; a daemon attach restarts capture, and a daemon detach cancels it. Capture stops on
-`LogCollectConfig.enabled = false`.
-
-`LogSession` stores lines and events through `LogBuffer`; `LogViewBuilder` builds a filtered
-`LogView` with the full timeline anchors. `LogContentProvider` (`app.tekit.logs`, not exported,
-`text/plain`) serves one event's saved-filter lines through a proxy file descriptor; the UI opens it
-with `ACTION_VIEW` and a read grant. The log page's filter is persisted in `AppState.logFilter`; log
-collection configuration and triggers are in `AppConfig.logCollect`.
-
-## Upgrade notes
-
-- A protocol/bridge change requires the App and daemon in the same APK release; the handshake
-  rejects a version mismatch and never starts a restart from it.
-- The role is derived from the user and the profile list; do not persist it. The `VpnProcessMode`
-  flag is set before any service is started. The Companion keeps no product file; a new Companion
-  feature that needs persisted state must use a device-backed setting with an explicit owner.
-- The handshake's policy push and permission read happen only for `PRIMARY`. A new session step
-  must preserve the attach-race retry and the `UNKNOWN_METHOD` tolerance used by the handshake.
-- The setup intent is product state with its own schema field: a fresh record is seeded `PENDING`,
-  an existing record without the field upgrades to `DONE`, and the constructor default is `DONE`.
-  The one-shot trigger is process-local and cleared by the explicit retry; the recorded intent is the
-  cross-process fact. `removeCompanion` writes `REMOVED` before its daemon call and never reverts it
-  on failure; `updateSelf` leaves the intent unchanged. The explicit Maintenance retry exists for
-  every recorded intent (`PENDING` retry, `REMOVED` restore, `DONE` repair); it records `PENDING`,
-  waits for an active handshake and runs one when needed, and setup is requested only after that
-  handshake's policy push and permission read succeed. It is the only path that creates the main
-  Companion again after a removal.
-- `DaemonRegistry` reports attach/death once and keeps a superseded attachment for handoff; consumers
-  must observe the registry rather than bind the daemon.
-- `StartupCoordinator` is once per process; the `BootReceiver` call is idempotent. For
-  `FORWARDER_VPN` it installs the daemon backhaul before the service can start, and the forwarder
-  watch stops a live service and never starts one while the daemon is unavailable. The core watch
-  retries while `vpnWanted` is true. A daemon available again resumes the forwarder follow of the
-  main-user always-on selection.
-- The Managed Primary's launcher opens the settings page; the Companion launcher calls
-  `autoActivate()` and then starts its `DockActivity` trampoline; an Unsupported user opens nothing.
-  The real dock UI exists only in the Managed Primary's `DockActivity`.
-- The log buffer path, size and collectors share storage with the bootstrap; changes to the path or
-  the file format require a migration and a matching bootstrap/release update.
-- `ActivationAttempts` is keyed by boot count and package update time; the mark is written
-  synchronously before the automation starts and only by an automatic activation. The manual
-  Status command writes no script and no mark; the removal and setup operations do not write the
-  mark either. `system.stop` writes boot suppression. There is no package-replaced product receiver;
-  only `BOOT_COMPLETED` is declared.
-
-## Code paths
-
-| Path | Role |
-| --- | --- |
-| `app/.../TekitApplication.kt`, `RuntimeRole.kt` | Process entry, role resolution, runtime wiring |
-| `app/.../ProductRuntime.kt` | Snapshot, state, setup intent/removal/retry, handshake, feature entry points |
-| `app/.../MainActivity.kt`, `DockActivity.kt` | Launcher role table and the Companion dock trampoline / managed real dock |
-| `app/.../DaemonClient.kt`, `DaemonRegistry.kt`, `DaemonPresence.kt` | Daemon transport and presence |
-| `app/.../HandshakeSteps.kt`, `DaemonVersionCheck.kt` | Handshake decisions |
-| `app/.../StartupCoordinator.kt`, `StartupTracks.kt`, `VpnStartupPolicy.kt`, `BootReceiver.kt` | Startup tracks and forwarder follow/backhaul |
-| `app/.../ActivationController.kt`, `EngineerModeActivationService.kt` | Automatic activation and mirror read |
-| `app/.../ActivationAttempts.kt`, `CompanionSuppression.kt`, `CompanionTarget.kt` | Activation state |
-| `app/.../DaemonCommand.kt`, `protocol/.../DaemonLaunch.kt` | Direct daemon command |
-| `app/.../logs/*` | Buffer, session, collector, view, content provider |
-| `app/.../state/*` | Product state (see [state.md](state.md)) |
+`LogCollector` 启用后管理一条 Daemon logcat 流，先处理标记或时间边界内的积压，事件期间可读取 dmesg 和 logcat 快照。Daemon 连接时重启采集，断开时取消。连接期间流失败时，按 1 到 32 秒退避重开。`LogSession` 写入 `LogBuffer`，`LogViewBuilder` 按持久化的 `AppState.logFilter` 生成带事件锚点的视图。`LogContentProvider` (`app.tekit.logs`) 是私有 provider，向获得读授权的 `ACTION_VIEW` 提供单个事件的 `text/plain` 内容。缓冲路径和格式的升级需同步 Bootstrap 与发布产物。代码见 [日志目录](../../app/src/main/kotlin/app/tekit/logs)。

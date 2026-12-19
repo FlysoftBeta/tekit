@@ -1,76 +1,36 @@
 # tekit
 
-tekit is one App installation, `app.tekit`, with two per-user placements: the Managed Primary in the
-managed profile owns the product UI, product record, setup intent and VPN core; the Companion in the
-main user provides the main-user session, forwarder, automatic daemon activation and Assistant entry
-and keeps no product file. One uid-1000 `app_process` daemon per instance serves the managed target
-and the fixed main-user scope. A managed-only host bootstrap creates or adopts the managed profile,
-installs the managed App and starts the daemon.
+`app.tekit` 使用同一份 APK，在两个 Android 用户中承担不同职责。Managed Profile 中的 **Primary** 保存产品配置，提供 Dock、设置页和 VPN 核心。Main User 中的 **Companion** 负责系统入口、自动激活和 VPN 转发。Daemon 按用户范围提供系统操作。
 
-This directory is a self-contained Gradle project; the build, signing and release inputs live below it.
+从[术语表](docs/glossary.md)和[架构](docs/architecture/README.md)了解角色及状态归属。按任务查阅[文档地图](docs/README.md)、[平台接口与资产](docs/primitives/README.md)、[实现索引](docs/implementation/README.md)。协作规则见 [AGENTS.md](AGENTS.md)。
 
-## Documentation
+## 部署边界
 
-- [Architecture](docs/architecture/README.md) — the single architecture entry: roles, scopes,
-  ownership, primitive composition, business paths and failure boundaries.
-- [Documentation map](docs/README.md) — the Primitive/Idea/Architecture/Implementation layers,
-  product dimensions and shortest reading paths.
-- [Primitives](docs/primitives/README.md) — Android/OEM capabilities, constraints and response
-  assets behind the daemon, bootstrap and rewriter.
-- [boot/README.md](boot/README.md) — the package-local host installer/rewriter runbook.
-- [Release](docs/implementation/release.md) — signing inputs, packaging and upload.
-- [AGENTS.md](AGENTS.md) — working rules for agents in this repository.
+3.0.0 面向全新部署。跨主版本的资料、应用安装位置、设备策略与运行状态不提供自动迁移。配置记录按独立的格式版本校验，详见[状态与配置](docs/implementation/state.md)。[应用更新](docs/idea/update.md)适用于相同部署结构内的包替换。
 
-## Build and test
+Host 使用 Node.js 20 或更高版本执行 [Bootstrap](docs/idea/first-install.md)。在项目根目录准备本地配置，将 `apk` 设置为构建出的 APK 路径。已有配置时直接核对其内容。
 
-`JAVA_HOME` must point at the Android Studio JDK. Gradle reads the SDK from the gitignored
-`local.properties` (`sdk.dir=%LOCALAPPDATA%/Android/Sdk`). From the project root:
+```powershell
+New-Item -ItemType Directory boot/config -Force | Out-Null
+Copy-Item boot/config.example/installer.json boot/config/installer.json -Confirm
+```
+
+配置完成后运行 `node boot/installer/index.js`。Host 验证 Managed Profile 标记、资料内的应用和 Daemon 进程。[Companion 设置](docs/idea/companion.md)负责 Main User 的安装与配置。参数和排错见 [Host 使用说明](boot/README.md)与[设备端部署](docs/implementation/bootstrap-helper.md)。
+
+## 开发验证
+
+在 `local.properties` 设置 Android SDK 路径 `sdk.dir`。JDK、Go、NDK、模块依赖和完整测试命令见[构建](docs/implementation/build.md)。
 
 ```powershell
 $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
 .\gradlew.bat :app:assembleDebug
-
 .\gradlew.bat :protocol:test :activation:testDebugUnitTest :adb:testDebugUnitTest `
   :daemon:testDebugUnitTest :app:testDebugUnitTest :vpn:testDebugUnitTest `
   :rewriter:test :okhttp:jvmTest
 ```
 
-Debug APKs ship `x86_64`; release APKs ship `arm64-v8a`. The mihomo native library is built with Go
-(`C:/Program Files/Go/bin/go.exe` or `GO`) and NDK `30.0.16248370`; Node.js 20+ runs the host tools.
-The module graph and toolchain details are in [build](docs/implementation/build.md).
+Debug APK 面向 `x86_64`，Release APK 面向 `arm64-v8a`。设备管理身份、OEM 权限和跨用户行为需要在目标设备上单独验证。
 
-## Release
+## 交付
 
-`node tools/release/package.js` builds and signs `:app:assembleRelease` and writes the composite
-package `develop/release/out/tekit-<versionName>-<versionCode>.tar.zst` with its checksum file and
-Gitee volumes; it never uploads. Signing inputs, package contents, version files and upload steps
-are in [release](docs/implementation/release.md).
-
-## Boot install
-
-The host installer is pure JavaScript (Node.js 20+). It pushes a signed APK and the optional opaque
-`appConfig` over adb, then runs the shell-side `tekit-adb` helper for the managed-only bootstrap:
-the helper ensures the install whitelist, creates or adopts the managed profile through the uid-1000
-helper from the pushed APK, installs `app.tekit` into that profile, grants its storage permissions
-and VPN app op, starts the managed Primary with the config, and starts `tekit-daemon` for the
-managed target. The host verifies the managed profile marker and the managed App and waits for the
-daemon. The main Companion and main-user configuration belong to the App's Companion setup, not to
-the host bootstrap.
-
-From the project root:
-
-```powershell
-New-Item -ItemType Directory boot/config -Force | Out-Null
-Copy-Item boot/config.example/installer.json boot/config/installer.json
-# source tree: edit boot/config/installer.json and set "apk" to the built APK
-node boot/installer/index.js
-```
-
-The architecture boundary is in [Bootstrap](docs/architecture/README.md#bootstrap); the device helper
-path is in [bootstrap-helper](docs/implementation/bootstrap-helper.md); the full host runbook is
-[boot/README.md](boot/README.md).
-
-## Versions
-
-AGP 9.5.3, Kotlin 2.5.0, Gradle 9.9.3; `compileSdk 37` (minor 2), `targetSdk 37`, build-tools 37.0.0,
-`minSdk 28`, Java 17.
+`node tools/release/package.js` 构建并签名 Release APK，将归档、校验文件和分卷写入 `develop/release/out/`。签名输入、包结构与独立的上传步骤见[发布](docs/implementation/release.md)。

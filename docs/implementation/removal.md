@@ -1,254 +1,51 @@
-# removal
+# Companion 移除与 Managed Profile 删除
 
-Implementation contract for the two removal operations: `companion.remove` (main-user Companion and
-main-user state) and `managedProfile.delete` (the daemon's managed profile). Their wire shapes and
-exclusive classification are in [protocol.md](protocol.md); `companion.remove` shares the main-scope
-restore items with [vpn-runtime.md](vpn-runtime.md); `managedProfile.delete` uses the profile
-bindings in [bootstrap-helper.md](bootstrap-helper.md). Platform constraints are in
-[`primitives/05-state.md`](../primitives/05-state.md),
-[`primitives/07-hidden-api.md`](../primitives/07-hidden-api.md) and
-[`primitives/10-bridge.md`](../primitives/10-bridge.md).
+`companion.remove` 清理 Companion (Main User) 及其 Main User 注册与设置。`managedProfile.delete` 删除 Daemon 服务的 Managed Profile，系统随资料删除 Primary (Managed Profile) 及其数据。两项操作分别处理各自的状态，依赖 Primary 会话、有效的 Daemon 目标和独占 RPC 调度。
 
-Device-only verification boundaries are in
-[architecture/README.md § Failure boundaries and limits](../architecture/README.md#failure-boundaries-and-limits).
+| RPC | 返回类型 | 空失败列表的含义 |
+| --- | --- | --- |
+| `companion.remove` | `CompanionRemoveResult(failures)` | 已完成回复前清理，Companion 卸载已调度 |
+| `managedProfile.delete` | `ManagedProfileDeleteResult(failures)` | 资料删除已调度，或目标已缺位且清理成功 |
 
-Code: [`CompanionRemoveHandlers.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionRemoveHandlers.kt),
-[`CompanionRemoveScope.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionRemoveScope.kt),
-[`ManagedProfileDeleteHandlers.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ManagedProfileDeleteHandlers.kt),
-[`ManagedProfileDelete.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ManagedProfileDelete.kt),
-[`ManagedProfileDeleteRules.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ManagedProfileDeleteRules.kt),
-[`ProfileDevices.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ProfileDevices.kt),
-[`ProductRuntime.kt`](../../app/src/main/kotlin/app/tekit/ProductRuntime.kt),
-[`Uninstall.kt`](../../app/src/main/kotlin/app/tekit/ui/Uninstall.kt),
-[`MaintenanceScreen.kt`](../../app/src/main/kotlin/app/tekit/ui/MaintenanceScreen.kt),
-[`TekitUiState.kt`](../../app/src/main/kotlin/app/tekit/ui/TekitUiState.kt).
-
-Both methods are called by the primary session, hold the exclusive gate, and return a failure list of
-`{error: RpcError}`. Neither has a step list, a plan parameter or an offline path. The two methods
-have separate handlers, failure types and result types.
+失败项形如 `{error: RpcError}`。两项操作均由 Daemon 决定内部顺序，调用端消费对应结果。独占规则和 DTO 见 [protocol.md](protocol.md)，VPN 恢复见 [vpn-runtime.md](vpn-runtime.md)，资料标记来源见 [bootstrap-helper.md](bootstrap-helper.md)。
 
 ## `companion.remove`
 
-The operation acts only on the main user through `MainScope`; the managed target's services are not
-read or written. It requires a valid managed daemon target and an attached primary session (the
-handler returns `BAD_REQUEST`/`UNAVAILABLE` otherwise). The run order:
+操作使用固定的 `MainScope`。有效 Daemon 目标检查失败为 `BAD_REQUEST`，Primary 会话缺失为 `UNAVAILABLE`。
 
-1. `mainScope.ensureEngine?.stop()` — stop the main Ensure loop so a pass cannot write the restored
-   values back.
-2. Probe whether `com.iflytek.mdmservice` is installed in the main user. A missing package skips the
-   MDM helper-policy/self-row work; an unreadable package service records a failure and treats MDM as
-   absent.
-3. `restoreSystem`, best effort for every item, in this order:
-   - remove `accessibility` from the main accessibility-services list; when the remaining list is
-     empty and `accessibility_enabled` is not `0`, set it to `0`;
-   - run `VpnRestore` in the main scope (always-on VPN selection when tekit owns it, App/mdmservice
-     `activate_vpn` app ops to default, VPN confirm dialog to default). When the main App is absent,
-     the App's own app-op failure (`restore the App's activate_vpn app op:`) is skipped and logged;
-   - remove `vpn` from the main `icon_blacklist`;
-   - clear `assistant` when it is tekit's `DockActivity` component;
-   - clear the main `tekit_auto_activation_enabled` mirror when present;
-   - restore `com.android.documentsui` to default enabled state;
-   - remove tekit's, the engineering mode's and the current policy's `alwaysRunApps` entries from
-     the main persistent-app list;
-   - cancel the main display density trial (`mainScope.display.cancel()`).
-4. `restoreHelperPolicy`, when mdmservice is installed: remove the two helper-policy rows
-   (`USB_ADB_DEVICE`, `BLUETOOTH_DEVICE`), then send the MDM refresh.
-5. If no failure is recorded, `removeSelfRegistration` (when mdmservice is installed): remove
-   `app.tekit` from the main install whitelist first; if that succeeds, delete tekit's main MDM row;
-   if that succeeds, send the MDM refresh. A failed whitelist removal leaves the row in place. An
-   absent mdmservice makes this step a no-op.
-6. If any failure is recorded at any point, `recoverAfterFailure` and return the failure list
-   without scheduling the App removal: when a main companion session is attached, re-assert tekit's
-   main self row and add `app.tekit` back to the install whitelist; then restart the main Ensure
-   engine. The main App is not removed.
-7. Resolve the main installer; a missing installer records one failure, runs the recovery and
-   returns the list.
-8. Schedule the main-user App removal 1 s after the reply. A successful removal or a `NOT_FOUND`
-   outcome counts as removed. A failed removal logs, records `companion.remove could not remove the
-   main-user app.tekit` in `system.status` and re-asserts the self row and whitelist when a main
-   companion session is attached; a missing session leaves the registration unchanged.
+1. 停止 Main User 的 Ensure 循环，探测 Main User 的 `com.iflytek.mdmservice`。软件包服务读取失败记入失败列表，按 MDM 服务缺位处理。
+2. 逐项恢复 Main User 状态。移除 tekit 无障碍组件，服务列表为空时将无障碍开关设为 0。通过 `VpnRestore` 恢复 tekit 持有的始终开启 VPN、相关 AppOps 和确认对话框，Companion 缺位时跳过其 AppOp 对应的失败。随后清理 VPN 图标黑名单及 tekit 的助手组件，清除 `tekit_auto_activation_enabled` 镜像，将 DocumentsUI 恢复到默认启用状态，清理 tekit 持久运行条目并取消显示密度试用。每项恢复独立记录失败。
+3. MDM 服务已安装时，移除两条 tekit helper-policy 记录并刷新目录。前序步骤均成功时，清理 tekit 的安装白名单条目和 self row，再刷新目录。安装条目清理失败时保留 self row。MDM 服务缺位时，跳过本步骤的目录、策略及白名单工作。
+4. 有失败或缺少 Main User 安装器时，运行恢复并返回对应失败项。恢复使用调用开始捕获的 Companion 会话尝试重建注册，随后重启 Main User Ensure 循环。
+5. 清理成功时安排在回复后 1 秒卸载 Companion。`NOT_FOUND` 视为已卸载。回复后的卸载失败写入日志及 `system.status` 的 `lastError`，并在有捕获会话时尝试恢复注册。
 
-The main App's row and whitelist are removed before the App removal, so a failed App removal
-re-adds them. On the success path the main Ensure engine stays stopped; on every failure before the
-reply it is restarted. The daemon stays serving in all cases: its target is the managed profile, not
-the removed main App.
+Daemon 继续服务其 Managed Profile。已捕获 Companion 会话时，回复前失败中的恢复错误也加入失败列表。原有 RPC 错误码保留，其他异常包装为 `INTERNAL`。
 
-Scope of changes:
-
-- main-user Companion `app.tekit` (after the reply), its MDM `APP_INFO` row and its
-  `install_whitelist` entry (the row/whitelist step runs only when mdmservice is installed);
-- main-user settings tekit set: accessibility component/flag, always-on VPN and app ops and VPN
-  confirm dialog (through `VpnRestore`), VPN icon blacklist, assistant, auto-activation mirror,
-  DocumentsUi enabled state, persistent-app entries, open display trial;
-- the two helper-policy rows and the MDM refresh.
-
-Not changed: the managed profile, managed applications and their catalogue rows, any other main-user
-application or its row, the main profile marker, and the activation-suppression key. The operation
-checks no profile owner.
-
-Result: `CompanionRemoveResult(failures)`. An empty list means the cleanup completed and the main
-App removal was scheduled after the reply; a non-empty list means the main App was not scheduled and
-the cleanup was reverted as far as the recovery path allows. A post-reply App removal failure is
-recorded in `system.status`, not returned. The failure message names the operation that failed (for
-example `remove tekit's accessibility service from the main user: ...`); an `RpcException` keeps its
-code, other exceptions become `INTERNAL`.
-
-The App entry point is `ProductRuntime.removeCompanion`: it requires a connected daemon, writes
-`CompanionSetupIntent.REMOVED` and persists it before the daemon call, then calls `companion.remove`
-and publishes the progress/result message. When the intent write fails, the daemon call is not
-started. The intent stays `REMOVED` for every outcome (success, returned failures, an exception or
-an uncertain reply), so a later process does not create the main Companion automatically; the user
-retries the removal or uses the explicit Maintenance setup retry. The daemon handler neither reads
-nor writes the setup intent. The Maintenance action is enabled only with a connected daemon and no
-other page operation; it has its own confirmation dialog. A non-empty failure list opens the failure
-dialog. A failed RPC rethrows for the UI.
+`ProductRuntime.removeCompanion` 在 RPC 前持久化 `CompanionSetupIntent.REMOVED`。写入失败则停止请求，RPC 的所有结果都保留该意图。Maintenance 页面可重试移除，或显式重试 Companion 设置。该意图归 Primary 持有。
 
 ## `managedProfile.delete`
 
-The operation deletes the daemon's managed profile and clears the main-user values that name it or
-mirror its App. The handler requires an attached primary session and a valid managed daemon target
-(`UNAVAILABLE`/`BAD_REQUEST` otherwise). It constructs the operation with:
+Daemon 先读取 Main User 的资料列表和 `Settings.Global.tekit_managed_profile_user`。读取失败直接返回对应错误。资料目标来自 Daemon 的启动目标，按下表决定动作。Profile Owner 不参与判断。
 
-- `ProfileDevices(system)` (profiles of user 0, `supportsDelete`, `deleteProfile`);
-- marker read/write `Settings.Global.tekit_managed_profile_user` through the main-user settings
-  provider;
-- auto-activation mirror read/write `Settings.Global.tekit_auto_activation_enabled` through the
-  main-user settings provider;
-- `stopMainEnsure = mainScope.ensureEngine?.stop()`;
-- `scheduleAfterReply` with a 1 s delay on the daemon scope;
-- `shutdown = runtime.shutdown()`, `recordError = runtime.recordError`, `log = Log.i`;
-- confirmation recheck interval 200 ms, `PROFILE_DELETE_CONFIRM_CHECKS = 10`.
-
-Decision (`ManagedProfileDeleteRules.decide(target, profiles of user 0, marker)`):
-
-| Condition | Action |
+| 目标 | 决策 |
 | --- | --- |
-| target outside `1..99999` | `REFUSE` with `BAD_REQUEST` |
-| no profile entry for target | `ALREADY_ABSENT`; clear marker only when it names target |
-| target entry is not managed | `REFUSE` with `BAD_REQUEST` |
-| target entry is managed | `DELETE` the target; clear marker only when it names target |
+| ID 不在 `1..99999` | `REFUSE`，返回 `BAD_REQUEST` |
+| 列表中没有该 ID | `ALREADY_ABSENT` |
+| 该 ID 对应普通用户 | `REFUSE`，返回 `BAD_REQUEST` |
+| 该 ID 对应 Managed Profile | `DELETE` |
 
-`markerNames(marker, target)` parses the marker as an integer in `1..99999` and compares it with the
-target. A null, malformed or different marker is not cleared.
+`ALREADY_ABSENT` 在回复前停止 Main User Ensure 循环，清除匹配该目标的资料标记与自动激活镜像，返回清理失败并安排回复后关闭 Daemon。标记比较使用 `1..99999` 内整数值。标记缺失、无效或命名其他用户时直接跳过该字段。
 
-Sequence:
+`DELETE` 先探测平台删除能力，不可用时在回复中返回预检失败。可用时在回复后 1 秒发起删除。删除调用后读取资料列表，如目标仍存在，以 200 毫秒间隔最多追加 10 次确认。只要读回目标缺位即接受成功，即使平台删除调用报告失败。列表无法读取时采用已报告成功的删除结果。删除未确认时写入 `system.status`，Daemon 保持服务并保留清理状态。
 
-1. Read the profile list of user 0; unreadable → return one failure
-   `read the profiles of user 0: ...`.
-2. Read the marker; unreadable → return one failure `read tekit_managed_profile_user: ...`.
-3. Decide. A refusal returns one `BAD_REQUEST` failure; the daemon stays serving.
-4. `ALREADY_ABSENT`: stop the main Ensure engine; clear the marker when it names target; clear the
-   auto-activation mirror; schedule shutdown after the reply; return the cleanup failure list. A
-   marker/mirror cleanup failure is returned here.
-5. `DELETE`: check `supportsDelete` (the hidden `removeUserEvenWhenDisallowed(int)` is exposed);
-   an unsupported deletion method or an unreadable check returns one `UNAVAILABLE` failure and the
-   daemon stays serving. Otherwise schedule `deleteNow` after the reply and return an empty failure
-   list.
-6. `deleteNow`: call `deleteProfile(target)`; recheck the profile list up to the confirm window. A
-   profile that disappears confirms success and proceeds even when the call reported a failure; a
-   profile that remains present after the window records the reported failure (or the literal
-   message `managed profile <id> is still present after deletion`) in `system.status` and leaves the
-   daemon serving with no cleanup. An unreadable profile list during the rechecks trusts a successful
-   delete and treats a failed delete as unconfirmed.
-7. On confirmed absence: stop the main Ensure engine; clear the marker only when it names the
-   deleted profile (a read/write failure records `system.status`); clear the auto-activation mirror
-   (a failure records `system.status`); log and shut the daemon down. The shutdown is the exit after
-   the system has removed the managed Primary App with the profile.
+确认删除后，停止 Main User Ensure 循环，尝试删除指向该资料的标记和 `tekit_auto_activation_enabled` 镜像，随后关闭 Daemon。回复后清理失败记入 `system.status`。Companion 留在 Main User，其 VPN 转发器随 Daemon 链路消失停用，见 [vpn-runtime.md](vpn-runtime.md)。需执行两项操作时，先移除 Companion，再删除资料。资料删除后，Companion 由平台卸载入口处理。
 
-Scope of changes: the target managed profile (the system removes its managed Primary, settings and
-data with it), the `tekit_managed_profile_user` marker only when it names that target, and the
-`tekit_auto_activation_enabled` mirror. The main Companion App, tekit's main-user MDM row and install
-whitelist, other catalogue rows and other main-user settings are untouched. The operation sends no
-MDM refresh, checks no profile owner and does not touch `install_whitelist`.
+`ProductRuntime.deleteManagedProfile` 要求 Daemon 已连接，调用前停止日志收集器。RPC 返回空列表时维持页面忙碌状态，等待资料删除结束 Primary 进程。
 
-The main Companion stays installed after the profile deletion and has no daemon to serve it: the
-Companion forwarder requires the daemon backhaul for its main-user TUN, so it establishes no TUN and
-stops a live one when the daemon is gone (see [vpn-runtime.md](vpn-runtime.md)). If the user also
-wants the main Companion removed, `companion.remove` runs before `managedProfile.delete`; after the
-deletion the Managed Primary and its Maintenance action are gone and the platform uninstall is the
-remaining path. The two operations are independent and do not cascade.
+## 页面与升级约定
 
-Result: `ManagedProfileDeleteResult(failures)`. An empty list means the deletion was scheduled (or
-the profile was already absent with cleanup succeeding); preflight failures are returned and the
-daemon stays serving; already-absent cleanup failures are returned; deletion/cleanup failures after
-the reply are recorded in `system.status` and are not in the result. The operation is idempotent: an
-absent profile returns success after the marker/mirror cleanup, and a successful delete whose
-profile is reported by the list converges through the bounded rechecks. There is no offline
-fallback; the App method requires a live daemon.
-
-The App entry point is `ProductRuntime.deleteManagedProfile`: it requires a connected daemon, stops
-the log collector, calls `managedProfile.delete`, and publishes the progress/result message. The
-Maintenance action is a separate destructive action with its own confirmation dialog; both
-Maintenance actions are available only with a connected daemon and no other page operation. A
-non-empty failure list opens the failure dialog; a successful result keeps the UI busy because the
-profile deletion removes the App after the reply (the App process may die). The operation does not
-change `CompanionSetupIntent`; the retained main Companion is inert until a daemon is available
-again or the platform uninstall removes it.
-
-## App entry and UI facts
-
-- Two `RemovalAction` values: `REMOVE_COMPANION` and `DELETE_MANAGED_PROFILE`. Each has its own
-  title, summary, warning, running message and confirm label; each is confirmed in its own dialog
-  and shown one at a time.
-- `RemovalAction.available(daemonConnected, busy) = daemonConnected && !busy`. When no daemon is
-  connected, both rows are disabled and the Maintenance page shows a hint to use the platform
-  settings to uninstall the main Companion; no product removal call starts.
-- The warning for `REMOVE_COMPANION` states that the main Companion, main-user settings and MDM row/
-  whitelist are cleaned and the managed profile and its apps are not removed; the warning for
-  `DELETE_MANAGED_PROFILE` states the profile, managed Primary, settings, data and current App are
-  deleted and the main user side is kept.
-- The failure dialog lists the returned `RpcError` messages, one per failed item; the success
-  message comes from the published runtime message.
-- The App's removal RPC wrappers do not write `ActivationAttempts`; the manual Status command does
-  not either, and the only activation-attempt mark is written by
-  `EngineerModeActivationService.startActivation` for an automatic activation. Neither removal
-  operation writes the boot-suppression key (`system.stop` is the only writer).
-
-## Upgrade notes
-
-- The two operations have separate types, handlers and UI actions. Do not merge their results or
-  reintroduce a shared step/plan contract; a change to one operation's scope is independent of the
-  other.
-- `companion.remove` must keep the main Ensure engine stopped while it restores main-user settings;
-  on any failure before the reply it restarts the engine and re-asserts the self row/whitelist when a
-  main companion session is attached. A new cleanup item belongs in the `restoreSystem` order and
-  must be idempotent. The App writes `CompanionSetupIntent.REMOVED` before the call; the daemon
-  handler does not own or write that intent.
-- `companion.remove` removes the main Companion, its main-user settings, its self MDM row and the
-  `app.tekit` install-whitelist entry; the managed profile, managed apps and the daemon stay.
-  `managedProfile.delete` deletes the target profile and its app while keeping the main Companion.
-  If both are wanted, the main-side removal runs first; after profile deletion only the platform
-  uninstall removes the main Companion. The retained main Companion's forwarder has no daemon
-  backhaul and therefore no TUN.
-- `companion.remove` removes the whitelist before the self row and schedules the App removal after
-  the reply. A new post-reply step must keep the reply free of the App removal and record its
-  failure through `lastError`.
-- `managedProfile.delete` clears the marker only when it names the target; it clears the mirror and
-  stops the main Ensure engine before that cleanup. A new main-user mirror belongs in both cleanup
-  paths and in the `ALREADY_ABSENT` continuation.
-- The delete confirmation window (10 rechecks, 200 ms) and the 1 s reply delay are part of the
-  operation. A longer system deletion must change the constants and the result semantics together;
-  a profile remaining at the end of the window is not treated as removed.
-- `managedProfile.delete` does not check the profile owner, does not send an MDM refresh and does not
-  touch the main Companion's registration, row or whitelist. A new check or refresh belongs to design
-  and must be added deliberately. The main Companion is designed to remain installed and inert until
-  a daemon is available or the platform uninstall removes it; the forwarder's daemon dependency is
-  the mechanism, not a removal of the main App.
-- The operation relies on the system removing the managed App with the profile. A target daemon
-  that exits after the confirmation must not be restarted from the deleted profile.
-- `companion.remove` does not clear `tekit_managed_profile_user`; `managedProfile.delete` clears it
-  only when it names the deleted target. A new main-user cleanup item must not touch that marker.
-
-## Code paths
-
-| Path | Role |
-| --- | --- |
-| `daemon/.../companion/CompanionRemoveHandlers.kt` | `companion.remove` run, cleanup, recovery, post-reply removal |
-| `daemon/.../companion/CompanionRemoveScope.kt` | Targets, failure conversion |
-| `daemon/.../profile/ManagedProfileDeleteHandlers.kt` | `managedProfile.delete` wiring |
-| `daemon/.../profile/ManagedProfileDelete.kt` | Decision execution, confirmation, cleanup, shutdown |
-| `daemon/.../profile/ManagedProfileDeleteRules.kt` | Profile rule decision and marker parse |
-| `daemon/.../profile/ProfileDevices.kt` | Profile list, supports-delete, remove-user call |
-| `daemon/.../system/VpnRestore.kt` | Main-scope VPN restore used by `companion.remove` |
-| `app/.../ProductRuntime.kt` | Removal RPC wrappers and messages |
-| `app/.../ui/Uninstall.kt`, `MaintenanceScreen.kt`, `TekitUiState.kt` | Two actions, dialogs, busy state |
+- `REMOVE_COMPANION` 和 `DELETE_MANAGED_PROFILE` 各有确认对话框、运行提示和失败项列表。两项都要求 Daemon 已连接且页面空闲。Daemon 离线时页面提示从平台设置卸载 Companion。
+- Main User Ensure 循环在设置清理前停止。Companion 移除的回复前错误恢复循环，Managed Profile 删除在确认目标缺位后清理标记和镜像。
+- 资料确认窗口和 1 秒回复延时是操作时序的一部分。调整窗口时需同步删除确认语义。回复前错误由各自结果类型传递，回复后错误由 `system.status` 反馈。
+- Daemon 入口见 [CompanionRemoveHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionRemoveHandlers.kt)、[ManagedProfileDeleteHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ManagedProfileDeleteHandlers.kt)、[ManagedProfileDelete.kt](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ManagedProfileDelete.kt) 和 [ManagedProfileDeleteRules.kt](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ManagedProfileDeleteRules.kt)。
+- Primary 入口和页面状态见 [ProductRuntime.kt](../../app/src/main/kotlin/app/tekit/ProductRuntime.kt)、[Uninstall.kt](../../app/src/main/kotlin/app/tekit/ui/Uninstall.kt)、[MaintenanceScreen.kt](../../app/src/main/kotlin/app/tekit/ui/MaintenanceScreen.kt) 和 [TekitUiState.kt](../../app/src/main/kotlin/app/tekit/ui/TekitUiState.kt)。

@@ -1,15 +1,24 @@
 # 3. 包安装与卸载
 
-以 system uid（1000）运行的进程持 `INSTALL_PACKAGES`；shell uid（2000）创建 session 时走
-`INSTALL_FROM_ADB`。OEM 框架只在两个条件同时成立时才免确认：
+Android 的公开 `PackageInstaller` 接口为 APK 创建安装会话。调用者写入 APK 后通过
+`Session.commit(IntentSender)` 提交，系统异步返回 `EXTRA_STATUS`。提交返回表示系统收到请求。
+`STATUS_PENDING_USER_ACTION` 表示系统要求用户操作，普通安装可使用回执 `Intent.EXTRA_INTENT`
+中的系统界面继续。`STATUS_SUCCESS` 表示安装成功。其他终态结合 `EXTRA_STATUS_MESSAGE` 处理。
+[Android PackageInstaller 状态](https://developer.android.com/reference/android/content/pm/PackageInstaller#STATUS_PENDING_USER_ACTION)
 
-1. 目标包在 `Settings.Global` 的 `install_whitelist` 里（分号包起来：`;a;b;`）；
-2. session 的 installer 是它信任的 `com.android.packageinstaller`。
+Android Enterprise 为具备相应管理身份的安装器提供免交互能力。全托管设备上的 Device Owner 在
+Android 6.0（API 23）起受支持。全托管设备上已关联的次用户或工作资料的 Profile Owner 在 Android 9
+（API 28）起受支持。普通工作资料的 Profile Owner 身份本身不满足 affiliated profile owner 条件。
+[Android Enterprise 应用安装](https://developer.android.com/work/dpc/dedicated-devices/cookbook#install_app_packages)
+
+OEM 兼容接口涉及 `Settings.Global.install_whitelist` 和会话的安装器包名
+`com.android.packageinstaller`。字段格式见 §3.4，身份和会话归属见 §3.8。设备是否要求用户确认，
+以 `PackageInstaller` 的状态回执为准。
 
 ## 3.1 APK 元数据与签名
 
-写 `APP_INFO` 行要的 `packageName` / `versionCode` / `versionName` / `appSignature` / `md5` 从 APK 读。
-读 APK 元数据用 shell 的 `PackageManager` 或发起安装的进程的 `PackageManager`，再把字段传给安装方。
+`getPackageArchiveInfo` 接收 APK 路径和查询 flags，返回 `PackageInfo` 或 `null`。可用返回值和
+归档文件填充 `APP_INFO` 的包名、版本和摘要字段。
 
 ```kotlin
 // Android 9 只靠 GET_SIGNATURES 收集归档签名
@@ -29,20 +38,21 @@ info.applicationInfo?.apply {          // 读名字/图标前必须先设源目�
 
 | 字段 | 取法 |
 | --- | --- |
-| `versionCode` | `info.longVersionCode` |
-| `versionName` | `info.versionName`，空时用 `versionCode.toString()` |
-| `appSignature` | `signingInfo.apkContentsSigners.firstOrNull() ?: signingInfo.signingCertificateHistory.firstOrNull() ?: info.signatures?.firstOrNull()`，对 signer DER 取小写 hex MD5 |
+| `packageName` | `info.packageName` |
+| `versionCode` | `info.longVersionCode`，目录和示例的会话元数据以 `Int` 传递 |
+| `versionName` | `info.versionName`，空白时用 `versionCode.toString()` |
+| `appSignature` | 有 `signingInfo` 时先取 `apkContentsSigners` 首项，再取 `signingCertificateHistory` 首项。无 `signingInfo` 时取 `info.signatures` 首项。对证书 DER 取小写十六进制 MD5 |
 | `md5` | base APK 文件的小写 hex MD5 |
 | 名称 | `getApplicationLabel(applicationInfo)`（先设上面两个 sourceDir） |
 
-坑：**Android 9 只靠 `GET_SIGNATURES` 收集归档签名**，flags 里少了它 `signingInfo` 为 null；
-13+ 用 `PackageInfoFlags.of(...)`，SDK < 33 用 int。archive 元数据里的 `applicationInfo` 只有设了
-`sourceDir`/`publicSourceDir` 才能读 label/icon。
+Android 9 查询归档签名时需带 `GET_SIGNATURES`，只传 `GET_SIGNING_CERTIFICATES` 时归档可能返回空
+`signingInfo`。API 33 起可传 `PackageInfoFlags`，API 32 及以下传 `Int`。读取归档名称或图标前，
+给 `applicationInfo.sourceDir` 和 `publicSourceDir` 设置 APK 路径。
 
 ## 3.2 base 与 split
 
-- `getPackageArchiveInfo` 拒绝 split APK，分片的 `package` / `split` 属性要直接解析二进制
-  `AndroidManifest.xml`；没有 `split` 属性的是 base。
+- `getPackageArchiveInfo` 读取 base APK。识别 split APK 时读取二进制 `AndroidManifest.xml` 的
+  `package` 和 `split` 属性。无 `split` 属性的归档为 base。
 - 配置分片名是 `config.<限定符>` 或 `<feature>.config.<限定符>`，限定符为 ABI（`arm64_v8a`）、密度
   （`xhdpi`）或语言（`zh`）。
 - 密度分片可能带着图标位图：读归档图标时除了 `sourceDir`，还要设 `splitSourceDirs` /
@@ -51,11 +61,18 @@ info.applicationInfo?.apply {          // 读名字/图标前必须先设源目�
 
 ## 3.3 MDM 对已安装包的目录校验
 
-主用户的 MDM 在 `PACKAGE_ADDED` 时会按应用目录校验：没有对应行、或行里的 `versionCode` 与已装版本
-不符，包会被静默卸载。所以行里的 `versionCode` / `versionName` / `md5` / `appSignature` 必须是这次要装的
-那个 APK 的（怎么从 APK 读，见 3.1）。
+OEM 主用户的 MDM 可在 `PACKAGE_ADDED` 后按应用目录核对包名和 `versionCode`。缺少目录行或版本
+不匹配时，MDM 可能卸载该包。目录的 `versionCode` / `versionName` / `md5` / `appSignature` 应描述
+实际安装的 APK。会话回执与 MDM 后续处理是两个结果，目标用户中的包查询反映当前安装状态。
 
 ## 3.4 安装白名单
+
+`install_whitelist` 是 OEM 在 `Settings.Global` 中使用的键，值为 `;a;b;` 形式的包名列表，
+空串表示空列表。Global 由设备上的用户共享，`_user` 是 Provider 调用的目标用户参数。
+写入由 Settings Provider 检查调用身份和 `WRITE_SECURE_SETTINGS` 等相应权限。Profile Owner
+身份本身不授予对该键的任意写权限。
+[Settings.Global](https://developer.android.com/reference/android/provider/Settings.Global)
+[WRITE_SECURE_SETTINGS](https://developer.android.com/reference/android/Manifest.permission#WRITE_SECURE_SETTINGS)
 
 ```kotlin
 const val INSTALL_WHITELIST_KEY = "install_whitelist"   // Settings.Global，值形如 ";a;b;"
@@ -83,14 +100,16 @@ fun removeInstallWhitelisted(pkgs: Collection<String>) = synchronized(lock) {
 }
 ```
 
-`SettingsSecure` 指 [01](01-provider.md) 的 settings provider 封装：calling package 随进程，uid 1000 用
-`android`，uid 2000 用 `com.android.shell`。写列表都要串行读改写。
+`SettingsSecure` 指 [外部 ContentProvider](01-provider.md) 中封装的 `GET_global` / `PUT_global` 调用。
+同一锁只串行化使用该锁的读、改、写。Settings Provider 没有给该列表提供原子合并接口，其他进程或
+其他写入者可在读写之间改变同一值，跨进程协作需由写入方统一协调。
 
 ## 3.5 一个 session 装 base + split
 
-base 在前、split 在后；每个描述符带 `size` 与 `md5`，`size` 为 0 表示未知（只校验 `md5`）。
-描述符是管道时没有长度：`openWrite` 的长度用 `size`，未知时传 -1。读完后调 `fd.checkError()`，
-可靠管道的写端用 `closeWithError` 关闭时这里会抛错；字节数或 `md5` 不符时 `abandon`，不 commit。
+全量会话接收一个 base APK 和零个或多个 split APK。描述符按 base、split 的顺序传入，每个描述符
+对应一条 `size` / `md5` 记录，`size = 0` 表示长度未知。管道长度由记录提供，未知时给 `openWrite`
+传 `-1`。读到流末尾后调用 `fd.checkError()`，识别可靠管道写端的 `closeWithError`。字节数、摘要
+或管道校验失败时丢弃会话。所有写入流关闭后才能提交。
 
 ```kotlin
 // installer：调用方交来的 IPackageInstaller；自己的 SELinux 域取不到 package service 时用它
@@ -142,10 +161,10 @@ fun installFromFds(
         throw failure
     }
     receiver.awaitSuccess(metadata.packageName, timeoutMs)
-    confirmInstalled(metadata.packageName, metadata.versionCode)   // commit 成功 ≠ 已生效
+    confirmInstalled(metadata.packageName, metadata.versionCode)
 }
 
-/** 让同版本覆盖写、回滚版本也能装。 */
+/** 请求同版本替换或降级，由系统决定是否接受。 */
 fun allowReplaceAndDowngrade(params: PackageInstaller.SessionParams) {
     runCatching {
         val field = PackageInstaller.SessionParams::class.java.getField("installFlags")
@@ -166,9 +185,10 @@ fun wrapSession(raw: IPackageInstallerSession): PackageInstaller.Session {
 }
 ```
 
-（“provided-fd 的 `write`”是 reverse 模式，只有 shell uid 能用，system uid 只能流式写。）
+带输入文件描述符的隐藏 `write` 属于 reverse 模式，AOSP 9 仅接受 shell 和 root UID。
+系统 UID 写入时使用流式 `openWrite`。[AOSP PackageInstallerSession.java](https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/android-9.0.0_r61/services/core/java/com/android/server/pm/PackageInstallerSession.java#L652-L659)
 
-版本回读：
+收到成功回执后，可在目标用户中查询包版本。下例接受 `installed >= expected`，用来核对最低版本。
 
 ```kotlin
 fun confirmInstalled(pkg: String, expected: Int) {
@@ -186,8 +206,8 @@ fun confirmInstalled(pkg: String, expected: Int) {
 
 ## 3.6 接收 commit 回执（没有 ProcessRecord 也能收）
 
-以 system uid 跑在 `app_process` 里的进程不是注册在 ActivityManager 中的 App，收不到广播；自建一个
-`IIntentSender.Stub`，`send` 的参数表必须是设备上的 API 28 形状。
+缺少 ActivityManager `ProcessRecord` 的 `app_process` 进程使用 `IIntentSender.Stub` 直接接收状态。
+`send` 方法签名需匹配设备的 Binder 接口。下例使用 API 28 的参数形状，等待成功、报告需确认或失败。
 
 ```kotlin
 class LocalIntentReceiver {
@@ -227,12 +247,10 @@ class LocalIntentReceiver {
 
 ## 3.7 卸载
 
-卸载不走 `PackageInstaller` session。`IPackageManager.deletePackageVersioned(VersionedPackage, observer,
-userId, flags)` 的目标用户是显式参数，与提供 `IPackageManager` binder 的 App 所在用户无关；App 交来的
-`IPackageManager` 是 system_server 服务的 binder，不是 App 自己的 provider，可以在其他进程中继续使用。
-
-调用者 uid 1000 持 `DELETE_PACKAGES`，system uid 在 AOSP 权限检查中直接放行；OEM 仍可能返回用户确认
-（`onUserActionRequired`）。
+`IPackageManager.deletePackageVersioned(VersionedPackage, observer, userId, flags)` 提交指定用户的
+卸载。`VersionedPackage` 可传 `VERSION_CODE_HIGHEST` 选中已安装版本，observer 接收卸载结果。
+`IPackageManager` 句柄指向 `system_server`，服务根据显式 `userId` 和当前 Binder 调用者判断作用域及权限。
+服务检查 `DELETE_PACKAGES` 等卸载权限，设备也可通过 `onUserActionRequired` 反馈需要用户确认。
 
 ```kotlin
 const val DELETE_SUCCEEDED = 1
@@ -260,15 +278,13 @@ fun uninstall(packageManager: IPackageManager, pkg: String, userId: Int) {
 }
 ```
 
-在 managed 用户中运行的进程，可以用主用户 App 交来的 `IPackageManager` 调
-`deletePackageVersioned(..., userId = 0, ...)` 卸载主用户的包；managed 用户自己的卸载仍按上面的
-observer/返回码处理。
+主用户的 `userId` 为 `0`。管理资料使用自己的 `userId`。两者使用相同的 observer 回执接口，跨用户调用
+还受系统的跨用户权限与设备策略约束。
 
 ## 3.8 谁在装：身份与 session 归属
 
-Binder 只把**当前调用进程**的 uid 带给服务端，不会保留“最初拿到 binder 的进程”。
-`Binder.getCallingUid()` 的语义就是“发送当前事务的进程的 uid”（[Binder.java](https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/android-9.0.0_r61/core/java/android/os/Binder.java)）。
-所以把 `IPackageInstaller` 交给 uid 1000 的进程后，服务端取到的 `callingUid` 就是 1000，不是 App。
+`Binder.getCallingUid()` 返回发起当前 Binder 事务的进程 UID。转交 `IPackageInstaller` 服务句柄后，
+后续事务按实际发送进程鉴权。[AOSP Binder.java](https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/android-9.0.0_r61/core/java/android/os/Binder.java)
 
 `PackageInstallerService.createSessionInternal`（[源码](https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/android-9.0.0_r61/services/core/java/com/android/server/pm/PackageInstallerService.java)）：
 
@@ -285,21 +301,10 @@ if (callingUid == Process.SHELL_UID || callingUid == Process.ROOT_UID) {
 new PackageInstallerSession(..., installerPackageName, callingUid, ...);
 ```
 
-- session 的 `installerUid` 就是创建者 uid；
-- `openSession` / `openWrite` / `commit` 都检查 `callingUid == ROOT || callingUid == mInstallerUid`，否则 `SecurityException`
-  （`PackageInstallerSession.assertCallerIsOwnerOrRootLocked`）。
-
-→ **App 只能把 `IPackageManager` / `IPackageInstaller` 服务句柄交出去；session 必须由真正执行安装的进程自己建、自己写、自己 commit。**
-把 App 建好的 session 转手没有用。
-
-- uid 2000 创建的 session 归 shell uid，`INSTALL_FROM_ADB` 分支生效；安装目标用户由 `createSession` 的
-  `userId` 指定。
-- uid 1000：`Context.checkCallingOrSelfPermission` 最终走
-  `ActivityManager.checkComponentPermission`，AOSP 9 对 `uid == 0 || uid == SYSTEM_UID` 直接返回
-  `PERMISSION_GRANTED`（[ActivityManager.java](http://androidxref.com/9.0.0_r3/xref/frameworks/base/core/java/android/app/ActivityManager.java#2254)）。
-  因此 `createSession` 的 `INSTALL_PACKAGES` 检查直接通过、`mAppOps.checkPackage` 被跳过（installer 可以写
-  `com.android.packageinstaller`），后续 `isInstallerSystem` 也免掉权限确认；`DELETE_PACKAGES`、
-  `WRITE_SECURE_SETTINGS` 这类走 `Context` 的检查同理。
-
-例外：设备改掉 system-uid 特判或进程被降权时，会退回 `checkPackage(1000, installer)` 而失败；以
-`logcat` / `dmesg` 为准。
+- 上述 AOSP 9 接口将创建者的 UID 记录为 `installerUid`。`openSession` / `openWrite` / `commit` 检查
+  会话持有者身份，服务允许 root 通过相应检查。转交会话句柄时，权限检查继续使用实际 Binder 调用者。
+- UID 2000 的会话归 shell，进入 `INSTALL_FROM_ADB` 分支。安装目标用户由 `createSession` 明确指定。
+- AOSP 9 的 `ActivityManager.checkComponentPermission` 对 system UID 和 root UID 返回
+  `PERMISSION_GRANTED`，这影响使用该检查的 `INSTALL_PACKAGES`、`DELETE_PACKAGES` 和
+  `WRITE_SECURE_SETTINGS`。设备可另行限制服务可达性、安装器身份和实际安装。
+  [AOSP ActivityManager.java](https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/android-9.0.0_r61/core/java/android/app/ActivityManager.java)

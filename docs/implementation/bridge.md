@@ -1,304 +1,111 @@
-# bridge
+# Bridge 实现
 
-Implementation contract for the App ↔ `tekit-daemon` bridge: the App's exported ContentProvider, the
-daemon's binder, the attach/session handshake, the AIDL surface, descriptor ownership, the companion
-TUN channel and the connection-owner lookup. Provider/binder/uid/SELinux constraints are in
-[`primitives/10-bridge.md`](../primitives/10-bridge.md) and
-[`primitives/01-provider.md`](../primitives/01-provider.md). Cross-user transport verification
-boundaries are in
-[architecture/README.md § Failure boundaries and limits](../architecture/README.md#failure-boundaries-and-limits).
+Daemon 通过 App 的 ContentProvider 交付服务 Binder。App 通过该 Binder 发起通用 RPC 或调用类型化接口。通用方法、JSON 和错误码见 [protocol.md](protocol.md)，平台约束见 [Bridge primitive](../primitives/10-bridge.md) 和 [Provider primitive](../primitives/01-provider.md)。
 
-Code: [`BridgeProvider.kt`](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt),
-[`AppBridge.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/AppBridge.kt),
-[`AppSession.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/AppSession.kt),
-[`AppBridgeTargets.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/AppBridgeTargets.kt),
-[`DaemonServer.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonServer.kt),
-[`SessionAccess.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/SessionAccess.kt),
-[`DaemonClient.kt`](../../app/src/main/kotlin/app/tekit/DaemonClient.kt),
-[`DaemonRegistry.kt`](../../app/src/main/kotlin/app/tekit/DaemonRegistry.kt),
-[`IDaemonService.aidl`](../../bridge/src/main/aidl/app/tekit/bridge/IDaemonService.aidl),
-[`IDaemonCallback.aidl`](../../bridge/src/main/aidl/app/tekit/bridge/IDaemonCallback.aidl). Endpoint
-names and values are in [protocol.md#endpoints](protocol.md#endpoints).
+## 连接方向与会话
 
-## Direction and bridges
+Daemon 通过 `IActivityManager.getContentProviderExternal` 打开目标用户的 `BRIDGE_AUTHORITY`。两条连接各自维护 Provider Binder 的死亡监听。
 
-The daemon attaches to the App; the App never binds the daemon. The App exposes a ContentProvider at
-`BRIDGE_AUTHORITY`. The daemon opens it through `IActivityManager.getContentProviderExternal` in the
-user whose App is to be attached.
-
-A daemon instance has one target user (a managed profile) and owns two bridge loops:
-
-| Bridge | Provider user | Expected reply user | Sessions published |
-| --- | --- | --- | --- |
-| Primary | daemon target | daemon target | `session` (the managed-target App) |
-| Companion | user 0 | user 0 | `companionSession` (the main-user App) |
-
-The companion bridge starts only after the primary session is published. The primary session is the
-only session that can publish the package service, installer, Ensure engine and first-session
-completion. The companion session does not replace or clear the primary session.
-
-`AppBridge` opens the provider, calls `attach`, keeps the provider binder linked for death
-notification, and retries the attach every 1 s while no reply arrives. After a successful attach it
-waits for either binder death or a reattach request. `DaemonRegistry` records the daemon binder in
-the App and publishes exactly one ordered change per attach/death; a replaced attachment is kept in
-a superseded list so an overlapping handoff in either order leaves a live daemon current.
-
-## Attach request
-
-Request key/value types (`Bundle` extras):
-
-| Key | Type | Value |
+| 连接 | Provider 所在用户与应答用户 | Daemon 发布的会话 |
 | --- | --- | --- |
-| `BRIDGE_EXTRA_DAEMON` | `Binder` | `IDaemonService` binder |
-| `BRIDGE_EXTRA_PROTOCOL` | `Int` | `Endpoints.PROTOCOL_VERSION` |
-| `BRIDGE_EXTRA_PID` | `Int` | `Process.myPid()` |
-| `BRIDGE_EXTRA_UID` | `Int` | `Process.myUid()` |
+| Primary (Managed Profile) | Daemon 的 managed target | `session` |
+| Companion (Main User) | 用户 0 | `companionSession` |
 
-`BridgeProvider.call` checks `Binder.getCallingUid() == SYSTEM_UID` for every bridge method. The
-attach method then:
+Daemon 在发布 Primary 会话、完成 `firstSession` 并建立包服务、安装器和 Ensure 资源后启动 Companion 连接。Daemon 在未收到有效应答时每 1 秒重试，连接后等待 Provider Binder 死亡或重连请求。App 侧 `DaemonRegistry` 记录当前 Daemon Binder 并按顺序通知变更。交接期间，Registry 保留被替换的存活绑定，供当前绑定死亡时选用。
 
-1. requires a non-null extras bundle and daemon binder;
-2. requires `protocolVersion == PROTOCOL_VERSION` (`IllegalStateException` otherwise);
-3. requires `pid > 0`;
-4. requires `uid == Binder.getCallingUid()` (`SecurityException` otherwise);
-5. obtains the `IDaemonService` stub, records the attachment in `DaemonRegistry`, and returns the
-   reply bundle built in the same `attaching` scope.
+## Attach 请求
 
-`DaemonRegistry.attaching` increments a counter the App uses as `isAttaching()`; the first attach
-hashes the whole APK, so the App waits longer for a running attach.
+Provider 对 `attach` 和 `resolveOwner` 均检查 Binder 调用 UID 为 `SYSTEM_UID`。它只支持这两个方法。
 
-## Attach reply
-
-Reply keys:
-
-| Key | Type | Value |
+| Bundle 字段 | 类型 | 含义 |
 | --- | --- | --- |
-| `BRIDGE_REPLY_PACKAGE_MANAGER` | `Binder` | `IPackageManager` from `ActivityThread.getPackageManager()` |
-| `BRIDGE_REPLY_PACKAGE_INSTALLER` | `Binder` | `IPackageManager.getPackageInstaller()` binder |
-| `BRIDGE_REPLY_WINDOW_MANAGER` | `Binder` | `window` service binder |
-| `BRIDGE_REPLY_ACTIVITY_TASK_MANAGER` | `Binder` | `activity_task` service binder; absent on Android 9 |
-| `BRIDGE_REPLY_USAGE_STATS_MANAGER` | `Binder` | `usagestats` service binder |
-| `BRIDGE_REPLY_NATIVE_LIBRARY_DIR` | `String` | empty string |
-| `BRIDGE_REPLY_PRIMARY_ABI` | `String` | empty string |
-| `BRIDGE_REPLY_APP_UID` | `Int` | App uid |
-| `BRIDGE_REPLY_APP_USER_ID` | `Int` | App user id |
-| `BRIDGE_REPLY_PACKAGE` | `String` | App package name |
-| `BRIDGE_REPLY_SOURCE_DIR` | `String` | installed APK source directory |
-| `BRIDGE_REPLY_PROCESS_SOURCE_DIR` | `String` | APK directory of the running App process, captured at provider `onCreate` |
-| `BRIDGE_REPLY_VERSION_CODE` | `Int` | App version code |
-| `BRIDGE_REPLY_VERSION_NAME` | `String` | App version name |
-| `BRIDGE_REPLY_SIGNATURE` | `String` | MD5 of the signing certificate bytes |
-| `BRIDGE_REPLY_MD5` | `String` | MD5 of the installed APK file |
-| `BRIDGE_REPLY_SIZE` | `Long` | APK file size |
-| `BRIDGE_REPLY_SESSION` | `Long` | random positive session id per App process |
-| `BRIDGE_EXTRA_PROTOCOL` | `Int` | protocol version (also returned in the reply) |
+| `daemon` | Binder | `IDaemonService` |
+| `protocolVersion` | Int | 必须等于 `Endpoints.PROTOCOL_VERSION` |
+| `pid` | Int | Daemon 进程 ID，必须大于 0 |
+| `uid` | Int | Daemon UID，必须等于 Binder 调用 UID |
 
-The two empty library keys satisfy a daemon that requires both keys to attach. The daemon's
-`AppBridge.sessionFrom` reads neither `session` nor the reply `protocolVersion`; the checked protocol
-version is the attach request's `BRIDGE_EXTRA_PROTOCOL`. `BridgeProvider`
-computes the APK digest once per process per `sourceDir` and size. The package binders and service
-binders are obtained by reflection. The provider supports only `attach` and `resolveOwner`; other
-methods throw `UnsupportedOperationException`, and the cursor/write methods throw.
+Provider 校验 Bundle 和 Binder 后，在 `DaemonRegistry.attaching` 作用域内登记绑定并生成回复。App 通过 `isAttaching()` 跟踪正在进行的连接。首轮回复需要计算 APK 摘要，App 会延长等待。
 
-Daemon-side reply validation (`AppBridge.sessionFrom`):
+## Attach 回复
 
-- requires `packageManager`, `packageInstaller`, `windowManager`, `usageStatsManager`, `packageName`,
-  `sourceDir`, `versionCode`, `versionName`, `signature`, `md5`; `appUid >= 0`;
-- requires `BRIDGE_REPLY_APP_USER_ID`; a missing user key or a user other than the bridge's expected
-  user is `PROTOCOL`;
-- `processSourceDir` may be absent (null);
-- `activityTaskManager` may be absent;
-- a reply whose `processSourceDir != sourceDir` is a process running a replaced APK
-  (`AppProcessAnswer.REPLACED`);
-- a `PROTOCOL` failure is retried by the attach loop; a malformed reply is not published.
+| Bundle 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `packageManager` | Binder | `IPackageManager` |
+| `packageInstaller` | Binder | `IPackageInstaller` |
+| `windowManager` | Binder | `window` 服务 |
+| `activityTaskManager` | Binder? | `activity_task` 服务，Android 9 可缺省 |
+| `usageStatsManager` | Binder | `usagestats` 服务 |
+| `nativeLibraryDir`、`primaryAbi` | String | 兼容连接的空字符串 |
+| `appUid`、`userId` | Int | App UID 和所属用户 |
+| `packageName` | String | App 包名 |
+| `sourceDir` | String | 已安装 APK 路径 |
+| `processSourceDir` | String? | Provider 创建时捕获的运行中 APK 路径，可缺省 |
+| `versionCode`、`versionName` | Int、String | 已安装 App 版本 |
+| `signature`、`md5` | String | 签名证书字节的 MD5 与已安装 APK 的 MD5 |
+| `size` | Long | 已安装 APK 字节数 |
+| `session` | Long | 每个 App 进程的正数会话标识 |
+| `protocolVersion` | Int | 协议版本 |
 
-`AppSession` fields: `appUid`, `userId`, `packageName`, `sourceDir`, `processSourceDir?`,
-`versionCode`, `versionName`, `signature`, `md5`, `size`, `packageManager`, `packageInstaller`,
-`windowManager`, `activityTaskManager?`, `usageStatsManager`.
+Provider 按 APK 路径和大小在进程内复用文件摘要。Daemon 从回复建立 `AppSession`。其中 `packageManager`、`packageInstaller`、`windowManager`、`usageStatsManager`、`packageName`、`sourceDir`、`versionCode`、`versionName`、`signature`、`md5` 和 `size` 为必填项，`appUid` 需大于等于 0，`userId` 须等于预期用户。`activityTaskManager` 和 `processSourceDir` 可缺省。回复中的 `session`、`protocolVersion` 和兼容空字符串由 Provider 提供，版本检查使用 attach 请求中的字段。缺少必填项或用户不匹配时，Daemon 按 `PROTOCOL` 处理并继续重试。
 
-`AppBridge.announce(timeoutMs)` pushes the binder once before the instance lock and returns
-`ANSWERED`, `PERSISTENT` (the App process is persistent and runs a replaced APK) or `NO_ANSWER`. An
-App process that outlived its package replacement is ended once when it is not persistent; a
-persistent process is rebuilt through the OEM persistent-app list by the runtime. The announce
-retries every 200 ms up to 30 s.
+交接时，`AppBridge.announce` 在取得实例锁前向 Primary 交付 Binder，间隔 200 毫秒重试，调用窗口为 30 秒。它返回 `ANSWERED`、`PERSISTENT` 或 `NO_ANSWER`。若回复显示运行中 APK 已被替换，普通进程最多结束一次后重试，persistent 进程由 Daemon 取得锁后重建。只有正式连接循环发布会话。交接流程见 [daemon.md](daemon.md)。
 
-## App-side daemon client
+## 通用调用与权限
 
-`DaemonClient` is the App's only RPC path to the daemon. It offers `call`, `callWithFile`,
-`callWithFiles`, the log stream starters and the synchronous task-snapshot / TUN / owner methods.
+Daemon 以 Binder UID 匹配已发布会话。只匹配 Primary 得到 `PRIMARY`，只匹配 Companion 得到 `COMPANION`，同时匹配或均未匹配得到 `PERMISSION_DENIED`。Primary 可调用全部通用方法，`dock.open` 专属于 Companion。Companion 的通用调用仅限 `system.hello`、`system.status`、`dock.open`，文件调用返回 `PERMISSION_DENIED`。
 
-| Parameter | Value |
-| --- | --- |
-| Default generic RPC deadline | 30 s (`TIMEOUT_MS`) |
-| Snapshot call deadline | 3 s on a single dedicated thread; a timeout disables snapshot reads for the process |
-| Companion TUN take deadline | 3 s on a dedicated thread; a timeout disables later takes with `TIMEOUT` |
-| Owner lookup deadline | 5 s on a dedicated thread; a timeout disables later lookups to `null` |
-| Log stream call | oneway; the App closes its sink after the binder call |
-| Failure mapping | dead binder `DISCONNECTED` (`mayHaveExecuted`), no reply `TIMEOUT`, a failure frame keeps its code |
-| Binder death during a call | `DISCONNECTED` |
+`DaemonServer` 先等待首个 Primary 会话，最长 20 秒，再校验调用角色、方法名、方法权限和文件描述符。需要独占的方法最多等待 5 秒，未取得独占时返回 `UNAVAILABLE`。之后解析参数、调用处理器，关闭通用调用接收的描述符，再发送回调。Companion 的 Dock 跳转只在限定窗口重试 `UNAVAILABLE`、`DISCONNECTED` 和 `PERMISSION_DENIED`。每次 `dock.open` 仍需满足调用角色和固定目标校验。
 
-Every generic call encodes params with `WireJson`, waits for one `IDaemonCallback.onFrame` frame,
-and decodes the result with the method's serializer. One-shot callbacks deliver at most once.
+`DaemonClient` 使用 `WireJson` 编码参数和解码结果。回调最多交付一次结果。通用调用默认等待 30 秒，Binder 死亡返回 `DISCONNECTED`，未收到回复返回 `TIMEOUT`，错误帧保留原始错误码。发送端在调用结束后关闭自己的文件描述符副本。
 
-## Session authorization
+## AIDL 接口
 
-The daemon resolves a caller UID against the two App UIDs:
+`IDaemonService` 按以下顺序声明事务。类型化接口各自校验调用角色，与通用 `Handlers` 的方法表及独占机制分别执行。
 
-| Caller UID | Role |
-| --- | --- |
-| primary App UID | `PRIMARY` |
-| main-user companion App UID | `COMPANION` |
-| neither | none → `PERMISSION_DENIED` |
-| both | none → `PERMISSION_DENIED` |
-
-Primary may call every generic method except companion-only operations: a primary call to
-`dock.open` is `PERMISSION_DENIED` before dispatch. Companion may call only `system.hello`,
-`system.status` and `dock.open`; any other generic method, including any file method, is
-`PERMISSION_DENIED` before dispatch. The companion allowlist and the companion-only set are the two
-sets in `CompanionMethods`; `SessionAccess` applies both and typed AIDL methods check their roles
-separately.
-
-`companion.setup` is a primary-session generic call: the primary session dispatches it like any other
-exclusive primary method, and its handler requires the attached primary session and holds the
-exclusive gate for the whole run. A companion call to `companion.setup` is refused by the allowlist.
-
-Dispatch order in `DaemonServer.dispatch`:
-
-1. wait up to 20 s for the first primary session (`firstSession`);
-2. resolve role; refuse unknown/no session;
-3. require a non-blank method name;
-4. apply the session allowlist (including the primary's refusal of companion-only methods);
-5. refuse a companion file call;
-6. require at least one descriptor for a file method;
-7. take the exclusive gate for a `MutatingMethods` entry (5 s wait, `UNAVAILABLE` on timeout or a
-   non-serving instance);
-8. decode params and run the handler;
-9. close the received descriptors after the handler;
-10. send the frame through the one-shot callback.
-
-The companion session exists only after the primary session is published and its bridge attaches;
-before that, a companion App call has no matching session role and is refused. The Companion's dock
-trampoline waits and retries only the attach-race failures (`UNAVAILABLE`, `DISCONNECTED`,
-`PERMISSION_DENIED`) within its bounded window; the daemon ACL itself stays strict and the handler
-rechecks the companion session and the managed target on every `dock.open` call. `dock.open` is not
-exclusive and carries no target or component: it always serves the daemon's fixed managed target
-through its fixed component.
-
-A descriptor passed to `callWithFile`/`callWithFiles` is duplicated by the binder transaction. The
-App closes its copy in `DaemonClient` after the call regardless of outcome. The daemon closes every
-received descriptor in a `finally` after the handler and before the reply. Two descriptors outlive
-the call: a log stream sink belongs to `LogStreams` until the stream ends, and an accepted companion
-TUN belongs to `CompanionTun` under its token.
-
-## AIDL surface
-
-`IDaemonService` is the daemon binder. Its transaction order is frozen and append-only:
-
-| # | Method | Direction / result | Authorization |
+| 顺序 | 方法 | 回复 | 授权 |
 | --- | --- | --- | --- |
-| 1 | `oneway call(method, paramsJson, callback)` | one-shot `IDaemonCallback` frame | per `SessionAccess` and `CompanionMethods`: primary except companion-only, companion allowlist |
-| 2 | `oneway callWithFile(method, paramsJson, in fd, callback)` | one-shot frame | primary only |
-| 3 | `oneway callWithFiles(method, paramsJson, in fd[], callback)` | one-shot frame | primary only |
-| 4 | `String openTaskSnapshot(taskId, out fd[1])` | encoded frame; descriptor in the array | primary only |
-| 5 | `oneway startLogStream(fd sink, callback)` | stream end frame | primary only |
-| 6 | `oneway startDmesgStream(fd sink, callback)` | stream end frame | primary only |
-| 7 | `oneway startLogcatDump(fd sink, callback)` | stream end frame | primary only |
-| 8 | `oneway offerCompanionTun(token, in fd, callback)` | frame | companion only |
-| 9 | `String takeCompanionTun(out fd[1])` | frame whose result is `CompanionTunTake(token)` | primary only |
-| 10 | `oneway withdrawCompanionTun(callback)` | frame | primary or companion |
-| 11 | `String resolveCompanionOwner(protocol, sourceIp, sourcePort, targetIp, targetPort)` | owner package or `null` | primary, while a companion session is attached |
+| 1 | `oneway call(method, paramsJson, callback)` | 一次回调帧 | 按通用方法权限 |
+| 2 | `oneway callWithFile(method, paramsJson, in fd, callback)` | 一次回调帧 | Primary |
+| 3 | `oneway callWithFiles(method, paramsJson, in fd[], callback)` | 一次回调帧 | Primary |
+| 4 | `String openTaskSnapshot(taskId, out fd[1])` | 编码帧和数组中的描述符 | Primary |
+| 5 | `oneway startLogStream(in fd, callback)` | 流结束帧 | Primary |
+| 6 | `oneway startDmesgStream(in fd, callback)` | 流结束帧 | Primary |
+| 7 | `oneway startLogcatDump(in fd, callback)` | 流结束帧 | Primary |
+| 8 | `oneway offerCompanionTun(token, in fd, callback)` | 一次回调帧 | Companion |
+| 9 | `String takeCompanionTun(out fd[1])` | `CompanionTunTake(token)` 结果帧和描述符 | Primary |
+| 10 | `oneway withdrawCompanionTun(callback)` | 一次回调帧 | Primary 或 Companion |
+| 11 | `String resolveCompanionOwner(protocol, sourceIp, sourcePort, targetIp, targetPort)` | 包名或 `null` | Primary，且 Companion 已连接 |
 
-`IDaemonCallback.onFrame(frame)` is `oneway` and carries one encoded `response` or `failure` frame.
-A null callback makes the daemon drop the call; the received descriptors are closed. A new AIDL
-method is appended at the end; existing transaction order does not change.
+`IDaemonCallback.onFrame(frame)` 是 `oneway`，携带编码后的 `response` 或 `failure`。缺少回调时 Daemon 丢弃请求并关闭已接收的描述符。同步返回描述符的事务要求长度为 1 的输出数组，接收方关闭返回的描述符。
 
-Typed methods bypass `Handlers`, the exclusive gate and the session allowlist. `openTaskSnapshot`
-and `takeCompanionTun` are synchronous because their descriptor travels in the transaction, not in a
-reply frame; the caller passes a one-element array. A task without a snapshot, or a daemon with no
-held TUN, answers a failure frame with `NOT_FOUND`.
+任务快照成功帧的 `id` 为 0、结果为空。工作线程将质量 85 的 JPEG 写入管道。快照缺失返回 `NOT_FOUND`。客户端在专用线程等待 3 秒，超时后停止该进程后续的快照读取。
 
-### Task snapshot and log streams
+日志事务对应持续 logcat、一次 dmesg 和一次 logcat dump。收到有效调用后，`LogStreams` 接管 Daemon 端 sink，复制输出、关闭描述符并等待子进程结束，最后交付一帧。App 在 Binder 调用返回后关闭该 sink 的 App 端副本。
 
-`openTaskSnapshot` encodes a frame with `id` 0 and an empty result; the caller closes the returned
-descriptor. `SystemTasks.openSnapshot` writes JPEG (quality 85) into the pipe on a worker thread.
-`LogStreams` starts `/system/bin/logcat -b all -v threadtime` for `startLogStream`,
-`/system/bin/dmesg -r` for `startDmesgStream`, and `/system/bin/logcat -b all -v threadtime -d` for
-`startLogcatDump`; each worker copies into the sink, closes it once, waits for the child to end and
-delivers one end frame (`response` or `failure`).
+## Companion TUN
 
-## Companion TUN channel
+`CompanionTun` 最多持有一个描述符及其 token。首次 offer 保存描述符和 token。同 token 的 offer 关闭收到的副本并沿用所持描述符，不同 token 的 offer 替换描述符并关闭被替换项。take 返回所持描述符的新副本及 token，保留 Daemon 的描述符供后续调用。withdraw 和 close 关闭并清空所持描述符，多次调用结果一致。
 
-`CompanionTun<ParcelFileDescriptor>` holds at most one descriptor and its token.
+空 token 的 offer 返回 `BAD_REQUEST`。没有所持 TUN 时 take 返回 `NOT_FOUND`，非法 token 或畸形结果按 `PROTOCOL` 处理。客户端通过专用线程等待 take，3 秒超时后该进程后续 take 返回 `TIMEOUT`。Companion 的转发服务每 5 秒重新 offer，停止时 withdraw。Primary 的 VPN 核心在启动前获取租约，运行时每 2 秒轮询并按 token 决定保留、挂载、替换或卸载。见 [vpn-runtime.md](vpn-runtime.md)。
 
-| Operation | Rule |
+## 连接归属查询
+
+Primary 的 mihomo 核心对 `companion-tun` 入站使用 `DaemonCompanionOwnerBridge`。Daemon 校验角色与 Companion 会话后，向用户 0 的 Provider 调用 `resolveOwner`，传入协议、源地址和端口、目标地址和端口。Companion 通过自己的 `ConnectionOwners` 解析，已知时以 `owner` 字段返回非空包名。
+
+无效参数、权限拒绝、Companion 不可用、查询失败和未知归属统一表现为未知，查询范围固定为用户 0。Provider 在进程内复用 `ConnectionOwners`，包变更会清空其 UID 到包名缓存。客户端在专用线程等待 5 秒，超时后的查询返回 `null`。
+
+## 升级与代码入口
+
+- AIDL 新事务追加到接口末尾。同步描述符调用保留长度为 1 的数组。
+- Attach Bundle 与 RPC 版本变化需要协调发布。新增必填键需要双方同时支持。
+- 新通用方法需要匹配的 `Methods`、序列化器和处理器。需要独占时更新 `MutatingMethods`。Companion 方法白名单、专属方法集和类型化角色矩阵分别维护。
+- 通用文件调用由双方各自关闭收到或持有的副本。跨调用存活的描述符在返回前交给 `LogStreams` 或 `CompanionTun`。
+
+| 路径 | 职责 |
 | --- | --- |
-| `offer(tun, token)` | No held TUN: store both. Same token: keep the held descriptor and close the offered duplicate. Another token: replace the held descriptor and close the replaced one. The daemon owns the offered descriptor after acceptance. |
-| `take()` | Returns a new duplicate and the held token; the held descriptor stays for later takes. |
-| `withdraw()` / `close()` | Closes and clears the held descriptor and token; idempotent. |
-
-The daemon server authorizes offer from the companion role, take from the primary role and withdraw
-from either. `takeCompanionTun` rejects a missing descriptor with `NOT_FOUND`; a bad token or
-malformed result is `PROTOCOL`. A TUN offer with a blank token is `BAD_REQUEST`. The App side
-(`CompanionTunChannelRegistry`) is installed in `TekitApplication` over `DaemonClient`; the forwarder
-service offers its TUN and token with a fixed 5 s re-offer interval and withdraws when it stops. The
-primary core takes a lease before start and polls every 2 s while running; the token is used to
-decide keep/attach/replace/detach (see [vpn-runtime.md](vpn-runtime.md)).
-
-## Connection-owner lookup
-
-The managed core runs the App-installed `CompanionOwnerBridge`. For mihomo's `companion-tun` inbound
-the bridge is `DaemonCompanionOwnerBridge`, which calls the daemon's typed `resolveCompanionOwner`.
-The daemon accepts the call only from the primary session and only while a companion session is
-attached. It opens `BRIDGE_AUTHORITY` in user 0 and calls `resolveOwner` with the owner extras. The
-companion App's provider resolves the owner through its `ConnectionOwners` in the main user and
-returns `BRIDGE_REPLY_OWNER` when a package is known.
-
-- `resolveCompanionOwner` returns `null` for an invalid address or port, an unavailable companion, a
-  provider failure or an unknown owner. It never falls back to the managed user's resolution.
-- `BridgeProvider.resolveOwner` returns an empty bundle for a missing/malformed extra, an invalid
-  address or a failed lookup; the owner key is present only for a non-blank package.
-- A missing bridge, an unknown package, a refusal, a missing companion session, a failure or a
-  timeout is unknown.
-- The App's `DaemonClient` bounds the synchronous call to 5 s; a timeout disables later lookups for
-  the process.
-
-The provider's `ConnectionOwners` is lazily created once per provider process and used for every
-lookup; package changes drop its uid-name cache. The daemon does not cache the answer.
-
-## Upgrade notes
-
-- AIDL transaction order is append-only. Add a method at the end; do not reuse or renumber an
-  existing transaction.
-- Bridge attach keys and reply keys are a frozen set verified by both sides. Adding a required key
-  requires the App and daemon in the same release; a missing required key fails the attach with
-  `PROTOCOL` or `SecurityException`.
-- The bridge attach's `protocolVersion` and `system.hello`'s `protocolVersion` compare with
-  `Endpoints.PROTOCOL_VERSION`; keep them in step with the protocol table.
-- `openTaskSnapshot`/`takeCompanionTun` carry descriptors in the transaction, so their array has
-  exactly one element. Changing this breaks the remote side.
-- The daemon closes received descriptors after the handler; the App closes its own copy. A method
-  that retains a descriptor must hand it to a long-lived owner (`LogStreams`, `CompanionTun`) before
-  returning.
-- A new generic method must be registered on the daemon, added to `Methods`, given an App
-  serializer, and classified in `MutatingMethods` when it writes state. A fixed-target companion
-  method must also be added to the companion-only set so the primary is refused; a typed method
-  needs a role check on both ends.
-- The companion allowlist, the companion-only set and the typed-method role matrix are security
-  boundaries; widening either changes the trust model of the companion session. The fixed
-  `dock.open` call is companion-only and non-exclusive; `system.startActivity` is the primary's
-  generic exclusive action.
-
-## Code paths
-
-| Path | Role |
-| --- | --- |
-| `app/.../BridgeProvider.kt` | Exported provider, attach reply, owner resolution |
-| `app/.../DaemonRegistry.kt` | Current daemon binder, death handling, listeners |
-| `app/.../DaemonClient.kt` | RPC calls, timeouts, descriptor close, TUN/owner/snapshot calls |
-| `app/.../DaemonCompanionTunChannel.kt`, `DaemonCompanionOwnerBridge.kt` | Channel implementations |
-| `daemon/.../AppBridge.kt` | Attach loop, announce, reply validation |
-| `daemon/.../AppBridgeTargets.kt` | Primary/companion provider and expected users |
-| `daemon/.../DaemonServer.kt` | Dispatch, gate, typed methods, descriptor close |
-| `daemon/.../SessionAccess.kt`, `CompanionMethods.kt` | Role resolution and allowlist |
-| `daemon/.../CompanionTun.kt`, `CompanionOwnerLookup.kt` | TUN store, owner lookup |
-| `bridge/.../IDaemonService.aidl`, `IDaemonCallback.aidl` | Binder contract |
+| [BridgeProvider.kt](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt)、[DaemonRegistry.kt](../../app/src/main/kotlin/app/tekit/DaemonRegistry.kt) | App 端接入、回复、Binder 和归属查询 |
+| [DaemonClient.kt](../../app/src/main/kotlin/app/tekit/DaemonClient.kt) | App 端 RPC、超时和描述符生命周期 |
+| [AppBridge.kt](../../daemon/src/main/kotlin/app/tekit/daemon/AppBridge.kt)、[AppBridgeTargets.kt](../../daemon/src/main/kotlin/app/tekit/daemon/AppBridgeTargets.kt)、[AppSession.kt](../../daemon/src/main/kotlin/app/tekit/daemon/AppSession.kt) | Daemon 端连接、预期用户、回复校验及会话 |
+| [DaemonServer.kt](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonServer.kt)、[SessionAccess.kt](../../daemon/src/main/kotlin/app/tekit/daemon/SessionAccess.kt) | 调度、独占、权限与类型化接口 |
+| [CompanionTun.kt](../../daemon/src/main/kotlin/app/tekit/daemon/CompanionTun.kt)、[CompanionOwnerLookup.kt](../../daemon/src/main/kotlin/app/tekit/daemon/CompanionOwnerLookup.kt) | TUN 持有和归属查询 |
+| [IDaemonService.aidl](../../bridge/src/main/aidl/app/tekit/bridge/IDaemonService.aidl)、[IDaemonCallback.aidl](../../bridge/src/main/aidl/app/tekit/bridge/IDaemonCallback.aidl) | Binder 事务 |

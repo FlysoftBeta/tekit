@@ -1,67 +1,27 @@
-# tekit documentation
+# tekit 文档
 
-tekit is one App installation that runs as a Managed Primary in a managed profile, with a Companion
-process in the main user, one uid-1000 daemon serving that managed profile and the fixed main-user
-scope, and a host-driven first install. The root [README](../README.md) is the project entry.
+先查[术语表](glossary.md)，再按问题选择入口。定位一次操作时，分别确认发起者、执行者、目标用户和状态所有者。例如，Primary 发起的应用目录安装请求由 Daemon 执行，目标是 Main User。Primary 自身所在的 Managed Profile 是另一个安装范围。
 
-Documentation is split by what a page is allowed to answer. A page links to the layer that owns a
-fact instead of restating it.
+## 四层各回答什么
 
-| Layer | Answers | Writes | Does not write |
+| 层次 | 要回答的问题 | 入口 |
+| --- | --- | --- |
+| Primitive | 平台允许哪个身份做什么？输入、响应和 OEM 限制是什么？ | [平台接口与配套资产](primitives/README.md) |
+| Idea | 用户要达到什么效果？哪些能力需要组合起来？ | 下表的构想列 |
+| Architecture | 谁拥有状态？连接断开时哪些功能受影响？ | [角色、依赖与生命周期](architecture/README.md) |
+| Implementation | 入口在哪里？参数、错误和升级条件是什么？ | [按实现边界查找](implementation/README.md) |
+
+## 按业务查阅
+
+| 问题 | 构想 | 实现 | 相关 Primitive |
 | --- | --- | --- | --- |
-| [Primitive](primitives/README.md) | What the platform and OEM allow, require and do | APIs, permissions, provider columns, formats, fixed response assets, OEM pitfalls | Product roles, ownership, lifecycle, plans, wire methods, UI |
-| Idea | What the product is for and how it is roughly assembled | Intent, the smallest set of moves, staged paths, success and failure signals | Method tables, DTOs, internal order, code paths, scripts |
-| Architecture | What exists together, who owns it and where its boundaries are | Roles, scopes, ownership, lifecycle, invariants, failure boundaries | DTO fields, method tables, handler order, class or file names |
-| [Implementation](implementation/protocol.md) | What the code and contracts are now | Endpoints, DTOs, method tables, frames, code paths, commands, scripts, UI structure | Product intent, ownership arguments, platform API copies |
+| 首次安装如何识别目标资料？ | [首次安装](idea/first-install.md) · [资料归属](idea/profile.md) | [设备端部署](implementation/bootstrap-helper.md) | [用户与系统接口](primitives/07-hidden-api.md) |
+| Primary 和 Companion 分别提供什么？ | [Companion 配置](idea/companion.md) | [App 入口](implementation/app.md) · [UX](implementation/ui.md) | [设备设置](primitives/05-state.md) |
+| 自动激活如何读取设置？ | [激活](idea/activation.md) | [状态](implementation/state.md) · [进程连接](implementation/bridge.md) | [Binder](primitives/10-bridge.md) |
+| 安装应用后如何核对目录？ | [应用管理](idea/mdm.md) | [安装](implementation/installation.md) · [目录](implementation/mdm.md) | [安装接口](primitives/03-install.md) · [数据提供方](primitives/01-provider.md) |
+| 两个用户如何共用一个 VPN 核心？ | [VPN](idea/vpn.md) | [VPN 运行时](implementation/vpn-runtime.md) · [Rewriter](implementation/rewriter-runtime.md) | [响应资产](primitives/08-rules.md) · [传输](primitives/11-rewriter.md) |
+| 更新如何影响运行中的进程？ | [更新](idea/update.md) | [安装与更新](implementation/installation.md) · [通信协议](implementation/protocol.md) | [服务连接](primitives/10-bridge.md) |
+| 移除操作会影响哪些数据？ | [移除](idea/removal.md) | [删除范围与结果](implementation/removal.md) | [用户接口](primitives/07-hidden-api.md) |
+| 怎样生成交付包？ | [发布](idea/release.md) | [构建](implementation/build.md) · [打包与上传](implementation/release.md) | — |
 
-A concept has one idea home and one architecture entry; implementation holds its exact contract.
-Primitive files stay self-contained for the platform capabilities they describe. A page in one layer
-links the others; it does not copy their content. The single architecture page is
-[architecture/README.md](architecture/README.md): it carries the roles, scopes, ownership, state
-model, primitive composition, business paths, failure boundaries and limits.
-
-## Map
-
-| Dimension | Idea | Architecture | Implementation |
-| --- | --- | --- | --- |
-| Installation, roles and ownership | [activation](idea/activation.md), [profile](idea/profile.md), [update](idea/update.md) | [installation and roles](architecture/README.md#installation-and-roles), [ownership](architecture/README.md#ownership) | [daemon](implementation/daemon.md), [app](implementation/app.md), [state](implementation/state.md), [bridge](implementation/bridge.md) |
-| Managed profile and first install | [profile](idea/profile.md), [first install](idea/first-install.md) | [bootstrap](architecture/README.md#bootstrap) | [bootstrap-helper](implementation/bootstrap-helper.md), [installation](implementation/installation.md) |
-| Companion setup and setup intent | [first install](idea/first-install.md), [update](idea/update.md) | [setup intent](architecture/README.md#companion-setup-intent), [Companion setup](architecture/README.md#companion-setup) | [installation](implementation/installation.md), [app](implementation/app.md), [protocol](implementation/protocol.md) |
-| Activation and system entry | [activation](idea/activation.md) | [activation](architecture/README.md#activation), [system entry](architecture/README.md#system-entry) | [app](implementation/app.md), [ui](implementation/ui.md), [daemon](implementation/daemon.md) |
-| Main ensure and device policy | [activation](idea/activation.md), [mdm](idea/mdm.md) | [Device policy and main ensure](architecture/README.md#device-policy-and-main-ensure) | [daemon](implementation/daemon.md) |
-| VPN and rewriter | [vpn](idea/vpn.md) | [VPN](architecture/README.md#vpn), [primitive composition](architecture/README.md#primitive-composition) | [vpn-runtime](implementation/vpn-runtime.md), [bridge](implementation/bridge.md), [rewriter-runtime](implementation/rewriter-runtime.md) |
-| OEM catalogue and application list | [mdm](idea/mdm.md) | [OEM catalogue](architecture/README.md#oem-catalogue-and-application-list), [own row and refresh](architecture/README.md#own-row-install-whitelist-and-catalogue-refresh) | [mdm](implementation/mdm.md), [protocol](implementation/protocol.md) |
-| Main-side removal and profile deletion | [removal](idea/removal.md) | [main-side removal](architecture/README.md#main-side-removal), [managed-profile deletion](architecture/README.md#managed-profile-deletion) | [removal](implementation/removal.md), [ui](implementation/ui.md), [protocol](implementation/protocol.md) |
-| Installation update | [update](idea/update.md) | [installation update](architecture/README.md#installation-update) | [installation](implementation/installation.md), [app](implementation/app.md), [protocol](implementation/protocol.md) |
-| Display | — | [display](architecture/README.md#display) | [daemon](implementation/daemon.md), [ui](implementation/ui.md) |
-| Forced-offline recovery | — | [forced-offline recovery](architecture/README.md#forced-offline-recovery) | [daemon](implementation/daemon.md) |
-| Failure boundaries and limits | — | [failure boundaries and limits](architecture/README.md#failure-boundaries-and-limits) | — |
-| Release | [release](idea/release.md) | — | [release](implementation/release.md), [build](implementation/build.md) |
-
-## Shortest reading path
-
-1. Read [architecture/README.md](architecture/README.md) once: what runs, which users are targets
-   and scopes, who owns each state, how the platform primitives are composed, the setup intent
-   model, and the business paths with their failure boundaries.
-2. Pick the dimension in the map above; read its idea for intent, its architecture section for
-   boundaries, and its implementation page for exact contracts.
-3. Read [failure boundaries and limits](architecture/README.md#failure-boundaries-and-limits) after
-   the dimension you are working on.
-
-For first install, start at [first install](idea/first-install.md), use
-[bootstrap-helper](implementation/bootstrap-helper.md) for the device path and
-[boot/README.md](../boot/README.md) for the host runbook. For a release, start at
-[release](idea/release.md).
-
-## Primitive and host references
-
-- Platform and OEM capabilities: [primitives](primitives/README.md), including
-  [provider](primitives/01-provider.md), [mdmservice](primitives/02-mdmservice.md),
-  [install](primitives/03-install.md), [OEM API](primitives/04-api-server.md),
-  [device state](primitives/05-state.md), [engineering mode](primitives/06-engineer-mode.md),
-  [hidden APIs](primitives/07-hidden-api.md), [OEM MDM routes and response assets](primitives/08-rules.md),
-  [system Context](primitives/09-system-context.md), [bridge](primitives/10-bridge.md),
-  [rewriter and transport](primitives/11-rewriter.md) and [ACL](primitives/12-acl.md).
-- Node.js host tooling (installer, rewriter and release packaging) and its package-local runbook:
-  [boot/README.md](../boot/README.md).
-- Release inputs, commands and uploads: [implementation/release.md](implementation/release.md).
+Host 端安装器和 Rewriter 的配置随交付包提供，见 [boot 使用说明](../boot/README.md)。

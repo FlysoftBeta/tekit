@@ -1,7 +1,7 @@
 # 9. system Context（无 ProcessRecord）
 
-以 system uid（1000）跑在 `app_process` 里的进程没有 ActivityThread，也没有 ActivityManager 的
-ProcessRecord，`Context` 得自己从 `ActivityThread` 造：
+以 system uid（1000）运行的独立 `app_process` 进程启动时没有 ActivityThread，也没有 ActivityManager
+登记的 ProcessRecord。反射 `ActivityThread.systemMain()` 与 `getSystemContext()` 可取得 system Context。
 
 ```kotlin
 fun createSystemContext(): Context {
@@ -12,36 +12,32 @@ fun createSystemContext(): Context {
 }
 ```
 
-前提与失败形态：
-
-- 先 `Looper.prepareMainLooper()`（没有 ActivityThread 替你准备），之后才建 Context；进程最后
-  `Looper.loop()`。
-- 反射失败表现为 `InvocationTargetException` / `ReflectiveOperationException` / `LinkageError`，
-  三种都要接；unwrap 后 `SecurityException` 是权限错误，其余按运行时错误处理，消息带上失败的 step。
-- 拿不到 system Context 是致命错误，没有可回退的普通 App Context。
+- 构造 Context 前准备主 Looper（`Looper.prepareMainLooper()`），再由进程进入 `Looper.loop()`。
+- 失败可能是 `InvocationTargetException`、`ReflectiveOperationException` 或 `LinkageError`。
+  解包得到的 `SecurityException` 表示权限错误，其余按运行时错误处理，并指出失败的调用。
+- Context 构造失败时，依赖它的进程启动失败。
 
 ## 9.1 这个 Context 能做什么
 
 | 能力 | 用法 | 注意 |
 | --- | --- | --- |
-| AppOps | `getSystemService(AppOpsManager).checkOpNoThrow(op, uid, pkg)` | 写 mode 要反射隐藏的 `setMode`：新版本是 String op，旧版本先 `strOpToOp` 再用 int op（[05](05-state.md)） |
-| 写设置 | 不能走 `contentResolver`，走 settings provider（[01](01-provider.md)） | `PUT_secure` / `PUT_global`；uid 1000 用 `android` 作 calling package |
-| 发广播 | `sendBroadcast(intent)` | 只发不收：没有 ProcessRecord 时 `registerReceiver` 直接抛 |
-| 起 Activity | `/system/bin/am start -W -n <组件> --user <userId>`（`ProcessBuilder`） | `userId` 是目标用户；不能用 `Context.startActivity`；见 [9.2](#92-拿它起-activity) |
-| 重启 | `getSystemService(PowerManager).reboot(null)` | system uid 持有 `REBOOT`；进程随系统一起结束，调用可能收不到返回 |
-| 进程 UID | `Process.myUid()` | 不是 1000 时部分 API 会被拒 |
-| 包服务 | `sprd_engineermode_app` 域不能 find `package`，也不能用这个 Context 的 `PackageManager` | 用能访问 package 的进程交来的 binder（[10](10-bridge.md)）；shell 域可以用系统 `PackageManager` 读 APK 元数据、枚举系统包 |
-| window / usagestats / 任务 | 不能自己 find `window`、`usagestats`、`activity_task` | 用调用方交来的 binder；uid 1000 调 `IUsageStatsManager.queryEventsForUser` 不需要 `PACKAGE_USAGE_STATS`；Android 9 的任务列表在 `activity` 上（[07](07-hidden-api.md#73-按-sdk-选签名)） |
+| AppOps | `getSystemService(AppOpsManager).checkOpNoThrow(op, uid, pkg)` | 写入使用隐藏的 `setMode`。按设备签名传 String op，或用 `strOpToOp` 转成 int op。见 [状态读写](05-state.md)。 |
+| 写设置 | settings provider 的 `PUT_secure` 和 `PUT_global` | uid 1000 对应的 calling package 为 `android`。见 [Provider](01-provider.md)。 |
+| 发广播 | `sendBroadcast(intent)` | 缺少 ProcessRecord 时，`registerReceiver` 会抛异常。 |
+| 启动 Activity | `/system/bin/am start -W -n <组件> --user <userId>` | `userId` 指定目标用户。见 [§9.2](#92-拿它起-activity)。 |
+| 重启 | `getSystemService(PowerManager).reboot(null)` | system uid 持有 `REBOOT`。进程随系统退出，调用可能没有返回。 |
+| 进程 UID | `Process.myUid()` | 要求 system uid 的 API 会校验实际调用者。 |
+| 包服务 | 系统 `PackageManager` | shell 域可用它读 APK 元数据和枚举系统包。工程模式域缺少对应服务查找权限。见 [Binder 桥](10-bridge.md)。 |
+| 显示、使用情况和任务 | `window`、`usagestats`、`activity_task` | 工程模式域缺少相应的服务查找权限。uid 1000 调 `IUsageStatsManager.queryEventsForUser` 无需 `PACKAGE_USAGE_STATS`。Android 9 的任务接口见 [隐藏 API](07-hidden-api.md#73-按-sdk-选签名)。 |
 
-system Context 的 package name 是 `android`，它属于 uid 1000；这是 uid 1000 访问 settings/OEM
-provider 时的 calling package。uid 2000（shell）不能把它当 settings/AppOps 的 calling package，必须用
-`com.android.shell` 的 package Context；system Context 仍可用于其 `PackageManager` 读 APK 元数据、
-枚举系统包。
+system Context 的包名是 `android`，对应 uid 1000，可作为该 uid 访问 settings 及 OEM provider 的
+calling package。uid 2000 对 settings 与 AppOps 使用 `com.android.shell` 的 package Context，
+系统 `PackageManager` 可用于只读包查询。
 
 ## 9.2 拿它起 Activity
 
-`am` 的退出码和输出都要看：`-W` 返回后 Activity 才在前台，失败原因在合并后的输出里
-（`Error: Activity class ... does not exist`、安全异常等）。
+`-W` 等待系统返回启动结果。读取退出码和合并输出，失败信息可能包含
+`Error: Activity class ... does not exist` 或权限错误。
 
 ```kotlin
 val process = ProcessBuilder(
@@ -59,15 +55,12 @@ if (process.exitValue() != 0) {
 }
 ```
 
-组件名只接受恰好一个 `/` 分隔的 `package/activity`，两段非空且不含空白：`am` 只拿到一个 argv 元素，
-不能把用户输入拼进命令行。
+组件名形如 `package/activity`，恰好一个 `/`，两段非空且不含空白。组件名整体作为一个 argv 元素传递。
 
 ## 9.3 坑
 
-- `context.contentResolver` 被拒，所有 provider 访问走 [01](01-provider.md)。
-- `registerReceiver` 抛异常，状态变化只能轮询（见 [05](05-state.md)）。
-- 它是“system uid 的 Context”，不是 system_server：部分写入仍要 MDM 放行。
-- 必须在 `app_process` 里跑；普通 App 进程拿不到 `ActivityThread.systemMain`。
-- `getSystemService` 返回的 Manager 内部同样走 `ServiceManager`，受 SELinux `find` 约束：
-  `sprd_engineermode_app` 域缺 `package_service`、`window_service` 等时，对应 Manager 不可用，只能用
-  调用方交来的 binder。
+- `contentResolver`、`Context.startActivity` 和 `registerReceiver` 依赖 ActivityManager 的进程登记。
+  对应的接口边界见 [Provider](01-provider.md)、[§9.2](#92-拿它起-activity)和 [状态轮询](05-state.md)。
+- `ActivityThread.systemMain()` 的调用形状适用于独立 `app_process`。普通 App 由框架建立 ActivityThread。
+- system uid 的 MDM 与 SELinux 约束适用于这个 Context。`getSystemService` 得到的 Manager 也依赖
+  `ServiceManager` 查找权限，缺少 `package_service`、`window_service` 等授权时，对应 Manager 不可用。

@@ -1,187 +1,85 @@
-# rewriter-runtime
+# Rewriter 运行时
 
-Implementation contract for the device-side rewriter used by the VPN core: TLS termination, route
-matching and the JSON rewrites, the local-admin window, policy snapshots and the boundary with the
-host boot rewriter.
+Primary (Managed Profile) 的 VPN Core 启动一个设备侧 Rewriter，按 OEM API 的 host 和 path 选择本地响应、源站转发或响应改写。TLS 与响应格式的参考材料见 [Rewriter Primitive](../primitives/11-rewriter.md)，VPN 侧入口见 [VPN 运行时](vpn-runtime.md)。
 
-Code: [`RewriterServer.kt`](../../rewriter/src/main/kotlin/app/tekit/rewriter/RewriterServer.kt),
-[`RewriterPolicy.kt`](../../rewriter/src/main/kotlin/app/tekit/rewriter/RewriterPolicy.kt),
-[`Tls.kt`](../../rewriter/src/main/kotlin/app/tekit/rewriter/Tls.kt),
-[`Relay.kt`](../../rewriter/src/main/kotlin/app/tekit/rewriter/Relay.kt),
-[`Http.kt`](../../rewriter/src/main/kotlin/app/tekit/rewriter/Http.kt),
-[`rules/Rules.kt`](../../rewriter/src/main/kotlin/app/tekit/rewriter/rules/Rules.kt),
-[`rules/RuleTable.kt`](../../rewriter/src/main/kotlin/app/tekit/rewriter/rules/RuleTable.kt),
-[`rules/HidingRewrite.kt`](../../rewriter/src/main/kotlin/app/tekit/rewriter/rules/HidingRewrite.kt),
-[`rules/LoginWayRewrite.kt`](../../rewriter/src/main/kotlin/app/tekit/rewriter/rules/LoginWayRewrite.kt),
-[`rules/JsonBodyRewrite.kt`](../../rewriter/src/main/kotlin/app/tekit/rewriter/rules/JsonBodyRewrite.kt),
-[`rules/MockAssets.kt`](../../rewriter/src/main/kotlin/app/tekit/rewriter/rules/MockAssets.kt),
-[`vpn/.../TekitVpnService.kt`](../../vpn/src/main/kotlin/app/tekit/vpn/TekitVpnService.kt),
-[`vpn/.../AndroidMockAssets.kt`](../../vpn/src/main/kotlin/app/tekit/vpn/AndroidMockAssets.kt),
-[`vpn/.../LocalAdminController.kt`](../../vpn/src/main/kotlin/app/tekit/vpn/LocalAdminController.kt).
-Platform constraints for TLS, sockets and certificates are in
-[`primitives/11-rewriter.md`](../primitives/11-rewriter.md); the host tool's own reference is
-[boot/README.md](../../boot/README.md).
+## 设备侧监听与路由
 
-## Device server
+`TekitVpnService` 为每次 Core 启动创建规则表和 `RewriterServer`。设备侧选择 `RewriterMode.CONNECT`，使用 APK 内编译的 `BuildConfig.DEFAULT_REWRITER_PEM` 和默认上游客户端。服务先在 IPv4 loopback 申请临时端口，再尝试在 `::1` 监听同一端口，IPv6 绑定失败时可使用 IPv4。服务结束时关闭监听和客户端连接。
 
-`TekitVpnService` constructs one `RewriterServer` for a core start with the rules table, one
-`Certificates` entry (the combined PEM for the route hosts), `RewriterMode.CONNECT` and the default
-upstream client. It binds an ephemeral IPv4 loopback port, then tries the same port on `::1`
-(optional; IPv4-only if unavailable), and returns the port to the VPN core. The CONNECT authority is
-the destination. `RewriterMode.TRANSPARENT` is implemented by the server (destination from the
-ClientHello SNI or the Host header) and is not selected by the VPN core.
+CONNECT 使用请求中的 authority 作为目标。Server 还提供 `RewriterMode.TRANSPARENT`，按 ClientHello SNI 或 HTTP Host 获取目标。TLS 连接由服务端模式的 `SSLSocket` 接入，按 SNI 选择首个匹配的证书，无匹配时选择默认条目，平台支持时通过 ALPN 声明 `http/1.1`。同一监听也处理明文 HTTP。
 
-The VPN core takes the `Rules.hostPatterns` list, renders each pattern to a mihomo rule
-(`DOMAIN`, `DOMAIN-SUFFIX` for `*.name`, or `DOMAIN-WILDCARD`), appends the `tekit-rewriter` target
-in the native merge and sends the rules in `CoreOverrides.rewriterRules`. The host patterns are
-fixed by the route table at core start; a policy switch changes the response, not the host set. The
-rewriter's port, certificate, secret and controller point are published in
-`VpnState.Running` for the local panel.
+`MihomoRules.render` 读取 `Rules.hostPatterns`，生成 `DOMAIN`、`DOMAIN-SUFFIX` 或 `DOMAIN-WILDCARD` 规则，由原生配置合并追加目标 `tekit-rewriter`。服务启动时将端口和规则传入 `CoreOverrides`。`VpnState.Running` 发布控制器地址、控制器密钥和 Rewriter 端口。
 
-Requests are answered in order:
+`RuleTable.match(host, target)` 依表中顺序选择首条启用的匹配项。Host glob 忽略大小写，path glob 区分大小写，匹配时去掉查询部分。没有匹配项时流式转发给源站。
 
-1. HTTP CONNECT or a transparent connection is parsed; a malformed request/response is an HTTP
-   error on the client socket.
-2. TLS (0x16 first byte) is terminated by a server-mode `SSLSocket`; the certificate is chosen by
-   SNI with the first matching host pattern, else the default. The server advertises `http/1.1` with
-   ALPN when `SSLParameters.applicationProtocols` exists. Plain HTTP is handled on the same
-   connection.
-3. `RuleTable.match(host, target)` checks enabled routes in table order: host glob is
-   case-insensitive, path glob is case-sensitive, the query string is ignored for matching.
-4. `RouteAction` answers local (`Mock`), rejects (`403`), streams upstream (`Passthrough`), runs a
-   code handler (`Handler`; null means passthrough), or buffers the origin answer for a rewrite
-   (`Rewrite`; null keeps the origin answer).
-5. `Upgrade` requests are refused with `502`; hop-by-hop headers are stripped for upstream;
-   `421`/`503` origin answers become `500` in the upstream network interceptor. Redirects, proxies
-   and connection retries are disabled. Origin failures answer `502`.
-
-Body limits: a rewrite buffers an origin body only up to `HttpLimits.MAX_REWRITE_BODY_BYTES`
-(4 MiB); a larger body streams unchanged with the already-read prefix replayed first. JSON rewrites
-accept only a non-empty POST answer with HTTP 200, an identity or gzip `Content-Encoding`, a decoded
-body within 4 MiB, and a JSON object; a 200 body that is not the expected JSON raises
-`UnexpectedOriginResponse` and the origin answer passes through. A body over the limit passes
-through. JSON responses from local routes set `application/json;charset=utf-8`.
-
-## Route table
-
-`Rules.create(policy, assets, onCheckServed)` builds the device routes. The policy is read at match
-time (each route has an `enabled` closure); the hiding set adds `app.tekit` to the policy's
-`hiddenPackages` at request time. The whole table:
-
-| Host | Path | Action | Gate |
-| --- | --- | --- | --- |
-| `api.changyan.com` | `/mdm/teaManage/getTeaManageData` | Handler: asset `teamanage.json` | `useLocalPolicy` and `localPolicy.teaManage` |
-| `api.changyan.com` | `/mdm/getUserStrategyListV4` | Handler: asset `user.json` | `useLocalPolicy` and `localPolicy.userStrategy` |
-| `api.changyan.com` | `/mdm/getDevStrategyListV4` | Handler: asset `dev.json` | `useLocalPolicy` and `localPolicy.devStrategy` |
-| `api.changyan.com` | `/mdm/site/getLatestWOBSiteListV6` | Handler: asset `wob.json` | `useLocalPolicy` and `localPolicy.wobSite` |
-| `api.changyan.com` | `/mdm/site/getAppSiteV1` | Handler: asset `appsite.json` | `useLocalPolicy` and `localPolicy.appSite` |
-| `api.changyan.com` | `/mdm/checkCodeV3` | Handler: MDM success JSON; calls `onCheckServed` | `localAdmin` |
-| `api.changyan.com` | `/mdm/sendMessageV3` | Mock: MDM success JSON | `localAdmin` |
-| `api.changyan.com` | `/mdm/dev/insertViolationRecord` | Mock: MDM success JSON | `blockTelemetry` |
-| `api.changyan.com` | `/mdm/uploadViolationV4` | Mock: MDM success JSON | `blockTelemetry` |
-| `dcp.changyan.com` | `/dcp-upload/upload` | Mock: `{"code":200,"message":"","data":""}` | `blockTelemetry` |
-| `csmp.changyan.cn` | `/admin/v3/log/upload` | Mock: `{"code":0,"message":"success","traceId":"TRACE_ID","data":""}` | `blockTelemetry` |
-| `api.changyan.com` | `/mdm/dev/queryApplicationByConditionV7` | Reject: `403 Forbidden` | always |
-| `api.changyan.com` | `/mdm/loginWayV3` | Rewrite: force `data.isMessageLogin=1` | always |
-| `api.changyan.com` | `/mdm/getHidingApps` | Rewrite: hide set, `HidingStyle.API` | always |
-| `xktptapi.changyan.com` | `/mdm/getHidingApps` | Rewrite: hide set, `HidingStyle.XKTPTAPI` | always |
-| `xktptapi.changyan.com` | `/smdm/getHidingApps` | Rewrite: hide set, `HidingStyle.XKTPTAPI` | always |
-
-Unmatched requests are passthrough. The MDM success body is
-`{"message":"","class":"com.iflytek.edu.mdm.model.ResultModel","status":"200"}`. The five
-local-policy asset names are `teamanage.json`, `user.json`, `dev.json`, `wob.json` and `appsite.json`;
-the APK reads them from `mock/` through `AndroidMockAssets`. Missing assets make `AndroidMockAssets`
-throw at construction, so a missing packaged body fails the core start. The reference policy bodies
-are under [`docs/primitives/rules/`](../primitives/rules) (`teamanage.json`, `user.json`, `dev.json`,
-`wob.json`, `appsite.json`); the fixed MDM/DCP/CSMP success bodies are in `Rules.kt`.
-
-The local-admin window (`LocalAdminController`, 5 minutes) is activated before the App opens the OEM
-MDM admin login. The `checkCodeV3` handler calls `onCheckServed`, closing the window; the `sendMessageV3`
-route is guarded by the same flag. The VPN service closes the window at stop and adds the flag to
-each policy snapshot.
-
-### Hiding rewrite
-
-`HidingRewrite.rewrite` handles a POST 200 JSON object with a `data` array (the payload `status`
-must be `"200"` when present). It finds the group with the highest numeric `level` and merges the
-hide set (`app.tekit` plus the policy's hidden packages) into its `appHide` array: an existing
-entry for a package has `hidingFlag` set to `1`; a missing package is added with `appName:""`,
-`hidingFlag:1`, `packageName` and, for `HidingStyle.API`, `class:
-com.iflytek.edu.mdm.model.AppHide`. An empty `data` becomes one group at level `0` with the class
-`com.iflytek.edu.mdm.model.AppHideModel` for the API style; the xktptapi style omits `class`.
-Entries without a numeric level are skipped; no numeric group or no change yields no rewrite. The
-hide set is trimmed, blanks dropped and de-duplicated. Other origin JSON shapes raise
-`UnexpectedOriginResponse` and pass through.
-
-### Login-way rewrite
-
-`LoginWayRewrite` sets `data.isMessageLogin = 1`. A missing or null `data` becomes
-`{"isMessageLogin":1}`; an object `data` is copied with the field set; any other `data` type leaves
-the answer unchanged. The payload `status` is not consulted.
-
-## Policy snapshot and assets
-
-`RewriterPolicy` fields: `blockTelemetry`, `useLocalPolicy`, `localPolicy: LocalPolicy`,
-`hiddenPackages: List<String>`, `localAdmin: Boolean`. `LocalPolicy` has the five switches
-(`teaManage`, `userStrategy`, `devStrategy`, `wobSite`, `appSite`). The VPN service builds the policy
-per request from `VpnStateSource.current()?.toPolicy()` plus the current `localAdmin` flag. The App
-publishes `VpnConfig` from `AppState` and process-local pending installs; the rewriter never reads
-App state or files.
-
-The rewriter's host patterns are also the mihomo interception set. The pure renderer is
-`MihomoRules.render`; the native merge appends `,tekit-rewriter`. `findProcess` is a mihomo switch,
-not a rewriter route.
-
-## Host rewriter boundary
-
-The host boot rewriter is a separate Node.js process in `boot/rewriter/`; its config, listeners,
-route toggles, private status/passthrough API and tests are documented in
-[boot/README.md](../../boot/README.md). The device rewriter and the host rewriter share the
-`api.changyan.com` TLS identity through the same combined PEM and the same path definitions in
-`Endpoints`; the host serves the private port and the V7 passthrough that the device App uses. The
-device rewriter does not serve the private boot paths.
-
-`BootNetworkProbe` reads the host's private status URL over TLS with the combined PEM pinned;
-`BootNetworkRelay` sends the App's signed V7 request to the host's private passthrough. `ApiClient`
-uses the relay when the probe is available and falls back to direct HTTPS when the status probe is
-absent; a public-listener `403` from the other path triggers a relay attempt with a separate
-timeout. A failed passthrough is not retried through the public route. The App's response is bounded
-(4 MiB compressed, 16 MiB decompressed; the relay frame is 32 MiB); the signed request uses the
-App's MDM credentials from `BuildConfig` (see [release.md](release.md)).
-
-## Upgrade notes
-
-- The rewriter route table is code. Adding a route adds a host to `Rules.hostPatterns`; the VPN core
-  must start (or reload) with the new rule set to intercept that host. The `Rules` object and the
-  host boot route table are separate implementations and are changed together when the OEM API
-  contract changes.
-- The TLS certificate and key come from the compiled `DEFAULT_REWRITER_PEM`; neither the device
-  server nor the host can serve HTTPS without it. `release.md` stages the same PEM into the package.
-- Rewrite handlers accept only POST 200 identity/gzip bodies up to 4 MiB and JSON object roots; a
-  larger or different answer passes through unchanged. A rewrite handler that returns null means
-  passthrough, and a thrown handler failure is logged while the origin answer passes through.
-- The hiding rewrite chooses the highest numeric `level`; a new group or level schema needs the
-  helper updated. The class names `AppHide`/`AppHideModel` and the API/xktptapi difference are part
-  of the OEM contract.
-- Local-policy asset names are the filenames in the APK's `mock/` assets and must match
-  `Rules.assetNames`; the host rewriter embeds its own generated mock bodies. The reference policy
-  bodies live under `primitives/rules/`.
-- The local-admin window is process state, not persisted; a new login flow must activate it before
-  opening the OEM page and the check-code callback ends it.
-- Regenerating the mihomo host rules is only done at core start/reload. A route-table change without
-  a service restart leaves the interception set from the core start in the native kernel.
-
-## Code paths
-
-| Path | Role |
+| 操作 | 响应 |
 | --- | --- |
-| `rewriter/.../RewriterServer.kt` | CONNECT/transparent HTTP server, TLS layer, upstream, limits |
-| `rewriter/.../Tls.kt` | PEM certificate parsing, SNI selection, TLS layering, ALPN |
-| `rewriter/.../Relay.kt`, `Http.kt`, `Glob.kt` | Request conversion, parsing, limits, globs |
-| `rewriter/.../RewriterPolicy.kt` | Policy snapshot DTO |
-| `rewriter/.../rules/Rules.kt`, `RuleTable.kt` | Route table and matching |
-| `rewriter/.../rules/HidingRewrite.kt`, `LoginWayRewrite.kt`, `JsonBodyRewrite.kt` | JSON rewrites |
-| `rewriter/.../rules/MockAssets.kt` | Asset interface |
-| `vpn/.../AndroidMockAssets.kt`, `vpn/.../LocalAdminController.kt`, `vpn/.../MihomoRules.kt` | Device wiring |
-| `app/.../BootNetworkProbe.kt`, `BootNetworkRelay.kt`, `ApiClient.kt`, `MdmApi.kt` | Boot-network client and OEM API |
-| `boot/rewriter/*` | Host rewriter (see `boot/README.md`) |
+| `Mock` | 返回规则提供的固定状态、类型与响应体 |
+| `Reject` | 返回 `403 Forbidden` |
+| `Handler` | 返回处理器生成的响应，返回空值时转发，抛出异常时记录日志并返回 `500` |
+| `Rewrite` | 读取源站响应并尝试改写，处理器返回空值或抛出异常时保留源站响应 |
+| `Passthrough` | 流式转发源站响应 |
+
+带 `Upgrade` 的请求返回 `502`。上游客户端移除逐跳头，禁用重定向、代理和连接重试，网络拦截器将源站的 `421`、`503` 映射为 `500`。建立或执行上游请求出错时返回 `502`。
+
+## 策略与接口
+
+`RewriterPolicy` 由 `blockTelemetry`、`useLocalPolicy`、`localPolicy`、`hiddenPackages` 和 `localAdmin` 组成。VPN 服务在请求处理中从 `VpnStateSource.current()` 读取 App 发布的 `VpnConfig`，再合入当前窗口状态。规则表在匹配时读取开关，隐藏集合在处理响应时读取。`findProcess` 由 mihomo 使用。
+
+| Host | Path | 响应与条件 |
+| --- | --- | --- |
+| `api.changyan.com` | `/mdm/teaManage/getTeaManageData` | `useLocalPolicy` 与 `localPolicy.teaManage` 启用时返回 `teamanage.json` |
+| `api.changyan.com` | `/mdm/getUserStrategyListV4` | `useLocalPolicy` 与 `localPolicy.userStrategy` 启用时返回 `user.json` |
+| `api.changyan.com` | `/mdm/getDevStrategyListV4` | `useLocalPolicy` 与 `localPolicy.devStrategy` 启用时返回 `dev.json` |
+| `api.changyan.com` | `/mdm/site/getLatestWOBSiteListV6` | `useLocalPolicy` 与 `localPolicy.wobSite` 启用时返回 `wob.json` |
+| `api.changyan.com` | `/mdm/site/getAppSiteV1` | `useLocalPolicy` 与 `localPolicy.appSite` 启用时返回 `appsite.json` |
+| `api.changyan.com` | `/mdm/checkCodeV3`、`/mdm/sendMessageV3` | `localAdmin` 窗口内返回 MDM 成功响应，`checkCodeV3` 调用 `onCheckServed` |
+| `api.changyan.com` | `/mdm/dev/insertViolationRecord`、`/mdm/uploadViolationV4` | `blockTelemetry` 启用时返回 MDM 成功响应 |
+| `dcp.changyan.com` | `/dcp-upload/upload` | `blockTelemetry` 启用时返回 DCP 成功响应 |
+| `csmp.changyan.cn` | `/admin/v3/log/upload` | `blockTelemetry` 启用时返回 CSMP 成功响应 |
+| `api.changyan.com` | `/mdm/dev/queryApplicationByConditionV7` | 固定返回 `403 Forbidden` |
+| `api.changyan.com` | `/mdm/loginWayV3` | 响应满足改写条件时设置 `data.isMessageLogin = 1` |
+| `api.changyan.com` | `/mdm/getHidingApps` | 响应满足改写条件时合并包名，使用 `HidingStyle.API` |
+| `xktptapi.changyan.com` | `/mdm/getHidingApps`、`/smdm/getHidingApps` | 响应满足改写条件时合并包名，使用 `HidingStyle.XKTPTAPI` |
+
+设备侧 `AndroidMockAssets` 在构造时从 APK 的 `mock/` 读取 `Rules.assetNames` 所列资源，缺失时 Core 启动失败。规则的固定响应在 [Rules.kt](../../rewriter/src/main/kotlin/app/tekit/rewriter/rules/Rules.kt) 定义，平台参考数据见 [Rewriter Primitive](../primitives/11-rewriter.md) 和 [策略资源](../primitives/rules)。
+
+本地管理员窗口属于进程状态，时长 5 分钟。Primary 的设备页在通过 Daemon 的 `system.startActivity` 打开 OEM 管理员登录页前激活窗口。`checkCodeV3` 处理器调用 `onCheckServed` 时终止窗口并取消计时。服务停止也会关闭窗口。再次激活或关闭窗口会使较早的定时回调失效。
+
+## 响应改写边界
+
+服务端最多缓冲 4 MiB 源站响应以尝试改写。超过上限时，先写出已读取的前缀，再继续流式输出。JSON 改写要求 POST 请求的源站响应为 HTTP 200，响应体非空，编码为 identity 或 gzip，且解码后不超过 4 MiB、JSON 根为对象。已改写响应会移除原先的 `Content-Encoding` 和 `Content-Length`，缺少内容类型时补入 `application/json;charset=utf-8`。内容条件不满足时保留源站响应，解析错误记录为 `UnexpectedOriginResponse`。
+
+### 应用隐藏列表
+
+`HidingRewrite` 读取 `data` 数组。存在 `status` 时要求值为 `"200"`。它选择数值 `level` 最高的一组，将当前包名集合合入该组的 `appHide`。该集合包含 `app.tekit` 和策略中的包名，去掉前后空白、空项及重复项。已有包名对应的 `hidingFlag` 被设为 `1`。新条目使用 `packageName`、空的 `appName` 和 `hidingFlag: 1`。空 `data` 数组生成 `level` 为 `0` 的一组。
+
+`HidingStyle.API` 为新增条目写入 `com.iflytek.edu.mdm.model.AppHide`，为新组写入 `com.iflytek.edu.mdm.model.AppHideModel`。在 `HidingStyle.XKTPTAPI` 中，这两个新增对象省略 `class` 字段。没有可选数值级别或合并结果无变化时保留源站响应。
+
+### 登录方式响应
+
+`LoginWayRewrite` 按 `data` 的类型处理响应。缺失或为空值时创建带 `isMessageLogin: 1` 的对象，已有对象时保留其余字段并设置该字段，其他类型保留源站响应。判定使用 HTTP 状态与 `data` 结构。
+
+## 主机侧 Boot 网络
+
+主机 Boot Rewriter 是独立的 Node.js 进程，配置、监听器及私有协议见 [Boot README](../../boot/README.md)。它与设备侧部署使用同一打包 PEM，App 和主机通过共享的端点约定访问 Boot 网络的私有状态及 V7 passthrough。设备侧监听器处理前述 OEM API 路由，私有 Boot API 由主机侧监听器处理。
+
+`BootNetworkProbe` 通过固定 PEM 的 TLS 连接读取主机的私有状态。探测可用时，`ApiClient` 经 `BootNetworkRelay` 发送 App 的已签名 V7 请求。探测不可用时直接请求源站，若返回符合 Boot 拒绝判定的 `403 Forbidden`，则以独立的超时预算尝试一次 relay。私有转发失败会报告错误。直接响应读取上限为 4 MiB，解压上限为 16 MiB。Relay 帧上限为 32 MiB，解压上限为 16 MiB。打包时注入的凭据和 PEM 见 [发布](release.md)。
+
+## 升级注意事项
+
+- 已有路由的策略开关按请求生效。新增 host 要随 Core 重新启动生成域名规则。手动重载 profile 和第二路 TUN 变更沿用服务启动时的 `rewriterRules`。
+- OEM 接口变化时分别核对设备和主机端规则表。设备的资源名以 `Rules.assetNames` 为准，主机使用自身生成的响应体。
+- 隐藏列表升级须核对 `level` 的数值格式、`appHide` 的合并语义，以及两个 API 风格的新增对象结构。
+- 调整响应改写时须维持压缩体与解压体的上限及超限后的流式响应。新增本地登录入口须让窗口在 OEM Activity 启动时生效，并在最后一次窗口内请求后结束。
+
+## 代码路径
+
+| 路径 | 职责 |
+| --- | --- |
+| [RewriterServer.kt](../../rewriter/src/main/kotlin/app/tekit/rewriter/RewriterServer.kt)、[Tls.kt](../../rewriter/src/main/kotlin/app/tekit/rewriter/Tls.kt) | CONNECT、透明接入、TLS 和上游生命周期 |
+| [Relay.kt](../../rewriter/src/main/kotlin/app/tekit/rewriter/Relay.kt)、[Http.kt](../../rewriter/src/main/kotlin/app/tekit/rewriter/Http.kt)、[Glob.kt](../../rewriter/src/main/kotlin/app/tekit/rewriter/Glob.kt) | 请求转换、HTTP 边界、glob 匹配 |
+| [Rules.kt](../../rewriter/src/main/kotlin/app/tekit/rewriter/rules/Rules.kt)、[RuleTable.kt](../../rewriter/src/main/kotlin/app/tekit/rewriter/rules/RuleTable.kt)、[RewriterPolicy.kt](../../rewriter/src/main/kotlin/app/tekit/rewriter/RewriterPolicy.kt) | 规则、匹配与策略 |
+| [JsonBodyRewrite.kt](../../rewriter/src/main/kotlin/app/tekit/rewriter/rules/JsonBodyRewrite.kt)、[HidingRewrite.kt](../../rewriter/src/main/kotlin/app/tekit/rewriter/rules/HidingRewrite.kt)、[LoginWayRewrite.kt](../../rewriter/src/main/kotlin/app/tekit/rewriter/rules/LoginWayRewrite.kt) | 响应解码与改写 |
+| [AndroidMockAssets.kt](../../vpn/src/main/kotlin/app/tekit/vpn/AndroidMockAssets.kt)、[MihomoRules.kt](../../vpn/src/main/kotlin/app/tekit/vpn/MihomoRules.kt)、[LocalAdminController.kt](../../vpn/src/main/kotlin/app/tekit/vpn/LocalAdminController.kt) | APK 资源、域名规则和本地窗口 |
+| [BootNetworkProbe.kt](../../app/src/main/kotlin/app/tekit/BootNetworkProbe.kt)、[BootNetworkRelay.kt](../../app/src/main/kotlin/app/tekit/BootNetworkRelay.kt)、[ApiClient.kt](../../app/src/main/kotlin/app/tekit/ApiClient.kt) | Boot 网络状态、转发和 OEM 请求客户端 |

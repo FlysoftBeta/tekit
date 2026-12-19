@@ -1,9 +1,8 @@
 # 10. Binder 桥与跨进程调用
 
-`app_process` 里的进程没有 ActivityManager ProcessRecord，不能作为客户端去 bind App 的 service。
-方向反过来做：App 暴露一个**导出**的 ContentProvider，另一端用
-`IActivityManager.getContentProviderExternal` 取得 `IContentProvider` 再调用，服务端用
-`Binder.getCallingUid()` 校验调用者。
+独立 `app_process` 进程缺少 ActivityManager 的 ProcessRecord，无法绑定 App service。
+导出的 ContentProvider 提供另一类 IPC 入口。客户端用 `IActivityManager.getContentProviderExternal`
+取得 `IContentProvider`，服务端用 `Binder.getCallingUid()` 校验调用者身份。
 
 ## 10.1 导出 provider
 
@@ -36,12 +35,13 @@ class ExampleProvider : ContentProvider() {
 }
 ```
 
-- 导出但不声明权限，靠 `getCallingUid()` 挡：只有 uid 1000 能调。
-- int extra 用 `containsKey` 判存在；`getInt` 对缺失的 key 返回 0，不能当作“没传”。
-- reply 里可以带调用方自己域访问不到的系统服务 binder（见 [07 §7.2](07-hidden-api.md#72-拿服务)）。
-- `provider.asBinder()` 可以 `linkToDeath`；provider 进程结束或重装时收到 death 通知。
-- `applicationInfo.sourceDir` 会在包被替换而进程未结束时原地更新；要知道进程启动时的 APK，只能在
-  `onCreate` 里记下。
+- 示例的访问检查位于 `call` 入口，只接受 uid 1000。导出属性控制入口的可见性。
+- `Bundle.getInt` 对缺失的字段返回 0。需要区分字段缺失和字段值为 0 时，先调用 `containsKey`。
+- `Bundle` 能传递 Binder 引用。调用返回的接口时，目标服务按实际调用者执行权限检查。
+  服务查找边界见 [隐藏 API](07-hidden-api.md#72-拿服务)。
+- 可对 `provider.asBinder()` 设置 `linkToDeath`。销毁 provider 所在进程会触发 Binder death 通知。
+- 包替换期间，存活进程里的 `applicationInfo.sourceDir` 可能随包信息更新。进程启动时的 APK 路径需要在
+  `onCreate` 读取并记录。
 
 ## 10.2 打开与释放
 
@@ -74,33 +74,24 @@ fun attach(authority: String, userId: Int, service: IBinder): Attachment {
 }
 ```
 
-- 释放用打开时的同一个 `userId`；provider 死亡时释放会抛 `RemoteException`，本地没有资源要清，直接吞掉。
-- provider 在目标用户里打开；该用户已安装 App 且 running/unlocked 时，打开 provider 会由系统按需启动
-  该用户的 App 进程并提供 provider，不需要用 `am` 启动 App；未安装或用户不可用时 `holder` / `provider`
-  为 null，只能轮询重试。
-- provider 打开与 `call` 都是同步的；调用者 uid 仍是当前调用进程的 uid（例如 1000），provider 代码运行
-  在目标用户 App 进程的 uid 下。
-- provider 里抛出的 `SecurityException` / `IllegalStateException` 会原样跨进程回到调用方。
-- `IContentProvider.call` 的重载随版本变化（[01](01-provider.md)、[07](07-hidden-api.md)）。
-- 调用者的 SELinux 域可能找不到 `package`、`window`、`activity_task`、`usagestats`、`device_policy`
-  等服务，这些服务只能用 reply 里的 binder（[07 §7.2](07-hidden-api.md#72-拿服务)）。
+- 打开和释放使用相同的 token 及目标用户。provider 已死亡时，释放可能收到 `RemoteException`。
+- 打开 provider 可由系统按需启动目标用户的 App 进程。目标用户需已安装对应 App 且处于运行和解锁状态。
+  不可用时可能取得空的 holder 或 provider，调用方的重试需要有截止时间。
+- 打开与 `call` 都是同步操作。调用者 uid 是发起 IPC 的进程 uid，provider 在目标用户对应的 App uid 下运行。
+- provider 抛出的 `SecurityException` 或 `IllegalStateException` 可经 Binder 返回到调用方。
+- `IContentProvider.call` 按设备版本选择重载。见 [Provider](01-provider.md)和 [隐藏 API](07-hidden-api.md)。
 
 ## 10.3 AIDL 与 fd 传输
 
-- 事务码就是 AIDL 声明顺序，跨版本只能追加方法。
-- 大块数据（APK、应用列表、快照、日志）用 `ParcelFileDescriptor` 传，不塞进 binder 事务；描述符
-  不跨调用共享，也不靠文件路径传递。
-- `oneway` 方法立即返回，结果走 callback；需要随事务带回 fd 的只能是同步方法（`out
-  ParcelFileDescriptor[]`）。
-- binder 事务会 dup 描述符；发送方在调用返回后关闭自己那一份，接收方关闭自己的副本。两侧各自只关闭
-  自己的副本。
+- AIDL 根据声明顺序分配事务码。兼容演进时，在接口末尾追加方法可保留已有事务码。
+- APK、应用列表、快照和日志等大块数据用 `ParcelFileDescriptor` 传递，各次调用独立交付描述符。
+- `oneway` 调用异步执行，结果走 callback。随事务返回 fd 时使用同步方法，例如
+  `out ParcelFileDescriptor[]`。
+- Binder 为接收方复制描述符。发送方和接收方分别负责关闭自己的副本。
 
 ## 10.4 跨用户与 fd 生命周期约束
 
-- 跨用户 provider open/call 是同步的；每次查询都是一次 provider open/call，不是快照。
-- 连接 owner 查询受创建该连接所属 VPN 的调用者限制，必须在拥有该 VPN 的进程/UID 里执行
-  （[11](11-rewriter.md)）。
-- Binder 只复制 fd，不复制设备或网络生命周期。跨用户传递的 TUN fd 是同一个 TUN 设备的副本；该 VPN
-  网络与 TUN 设备的生命周期属于创建它的 `VpnService` 及其用户。创建它的 `VpnService` 停止、系统
-  撤销 VPN 或用户切换后，其他进程持有的 fd 副本能否继续读写需要在真机上确认；跨用户 TUN fd 的存活
-  验证不随 Binder 复制自动成立。
+- 每次跨用户查询独立执行同步的 provider open/call，取得调用时的返回值。
+- 连接 owner 的查询由拥有 VPN 的进程在其 UID 下执行。见 [连接归属](11-rewriter.md)。
+- 跨用户的 TUN fd 副本指向同一个 TUN 设备。VPN 网络与 TUN 设备由创建它们的 `VpnService` 及其用户
+  管理。服务停止、系统撤销 VPN 或切换用户后，副本能否继续读写取决于设备和系统行为，需在目标设备验证。

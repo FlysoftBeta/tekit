@@ -1,35 +1,26 @@
 # 6. SPRD 工程模式
 
-`com.sprd.engineermode/.EngineerModeActivity` 的 Adb shell 页面能执行命令，但页面是 **argv runner**，
-不是 shell。普通 App 不能直接起这个页面。
+`com.sprd.engineermode/.EngineerModeActivity` 的 `Adb shell` 页面接收空白分隔的 argv。打开该页面受
+Activity 启动权限限制，普通 App 无直接启动权限。
 
 ## 6.1 页面结构与节点
 
-- tab：`HorizontalScrollView(id/tab_layout)` 下若干 `class=android.support.v7.app.ActionBar$Tab`，
-  容器 `clickable=true`，文案在子 `TextView`；数量随 ROM 变，不要按位置索引。
-  **不要用 `selected` 判断是否到位**：点已选中的 tab 是空操作；用“`Adb shell` 行是否可见”判断页面。
-- 列表：`ViewPager(id/view_pager)` → `ListView(android:id/list)`；`Adb shell` 行是
-  `LinearLayout(id/linearLayout, clickable=true)`，子树里 `LinearLayout(id/relativeLayout)` →
-  `TextView(id/text_layout, "Adb shell")`；右侧 `ImageButton(id/help_button)` 是它的直接子节点。
-  这个 `linearLayout` 被多行共用（`Adb shell`、`AI IP` 等），靠文案区分。
-- 命令页：`id/adb_shell_cmd1`（EditText）、`id/start_btn1`（START，运行中变 END）。
-- 只有两处用固定文案：tab（无 id）、`Adb shell` 行（`id/linearLayout` 被多行共用）。
-- 目标容器都是 `clickable=true`；行不一定接受 `ACTION_CLICK`，点击返回 false 时按节点中心注入一次 tap。
+| 区域 | 可识别的节点 | OEM 差异 |
+| --- | --- | --- |
+| Tab | `id/tab_layout` 下的 `ActionBar$Tab`，靠子 `TextView` 的文案区分 | Tab 数量随 ROM 变化。已选中的 tab 点击可能是空操作。当前页以 `Adb shell` 行可见为准。 |
+| 列表 | `id/view_pager` → `android:id/list` → `id/linearLayout` → `id/relativeLayout` → `id/text_layout` | `id/linearLayout` 由多行共用。通过标题 `Adb shell` 确定目标行。右侧 `id/help_button` 是行容器的子节点。 |
+| 命令页 | 输入框 `id/adb_shell_cmd1`，按钮 `id/start_btn1` | 按钮空闲时显示 `START`，运行时显示 `END`。 |
 
-**定位一律用 viewId。** `resource-id` 由客户端的
-`AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS` 决定：`uiautomator dump` 打开了，裸 `UiAutomation`
-默认没开（`getViewIdResourceName()` 全 null）。App 侧在 accessibility-service 配置里写
-`flagReportViewIds`；shell 侧反射 `getServiceInfo/setServiceInfo` 打开，读回确认没开就失败。
-开不上 viewId 时不要退化成按坐标点。
+节点定位依赖客户端开启 `AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS`。无障碍服务通过
+`flagReportViewIds` 配置，`UiAutomation` 连接后通过 service info 配置并读回验证。
+未开启时 `getViewIdResourceName()` 返回 null，依赖 view ID 的操作不可用。
+目标行声明 `clickable=true` 也可能拒绝 `ACTION_CLICK`。此时可用已识别节点的边界计算中心点。
 
 ## 6.2 页面是 argv runner，不是 shell
 
-- 页面把输入按空白拆成 argv，**不做变量展开**；`$VAR`、`$(...)`、引号、反引号都按字面字符传；
-- `;` 不是命令分隔符，`if ...; then ...; fi` 不会被当成一条 shell 命令；
-- 页面把输出显示在 `Command result:` 区域，但这不是可靠的结果通道；
-- 页面可能在上一条命令运行时把 `start_btn1` 显示成 `END`；`END` 只表示按钮状态，不是完成回执；
-- 页面上的 `CLEAR DATA` 不是结束命令，也不是页面重置；不要把它当完成信号。
-- 工程模式进程读不到 `/data/local/tmp`，也不能执行那里的自备文件。
+页面按空白切分单行输入。`$VAR`、`$(...)`、引号、反引号和分号都按字面字符传递。需要多个
+argv 元素时直接用空白分隔，元素本身不能包含空白。工程模式进程对 `/data/local/tmp` 中的文件没有
+读取和执行权限。
 
 页面只提交由空白分隔的 argv，不经过 shell。需要 shell 语法时，把命令放进脚本（放在工程模式进程
 可读的位置），再把脚本路径作为 argv 提交：
@@ -59,7 +50,8 @@ echo "rc=$rc" > /sdcard/example.status
 
 ## 6.3 遮罩
 
-全屏白遮罩挡住被驱动的界面；起 activity 放在遮罩首帧之后，用户看不到闪一下。
+`TYPE_ACCESSIBILITY_OVERLAY` 是无障碍服务的窗口类型，对应服务需要声明
+`BIND_ACCESSIBILITY_SERVICE`。遮罩窗口只影响显示和触摸分发。
 
 ```xml
 <service android:name=".AccessibilityService" android:exported="true"
@@ -97,28 +89,21 @@ service.getSystemService(WindowManager::class.java).addView(view, params)
 view.post { service.startActivity(intent) }                  // 首帧之后再起 activity
 ```
 
-遮罩只做视觉遮挡。App 侧要注入 tap 时先给遮罩加 `FLAG_NOT_TOUCHABLE`，手势完成/超时后恢复，
-否则 tap 会被遮罩自己吃掉。
-
-解锁前不启动自动化：操作屏幕前锁屏必须已划开。`isUserUnlocked` 只说明凭据存储可用：没有锁屏密码的
-设备开机后、锁屏还在时它就是 `true`，要再查 `KeyguardManager.isKeyguardLocked`。
+带触摸能力的遮罩会接收手势事件。`FLAG_NOT_TOUCHABLE` 允许事件传给遮罩下方的窗口。
+`isUserUnlocked` 表示凭据存储可用，无锁屏密码的设备也可能在它返回 `true` 时显示锁屏。
+操作屏幕前通过 `KeyguardManager.isKeyguardLocked` 确认锁屏状态。
 
 ## 6.4 完成信号
 
-- 自动化里的 `DONE` 只表示：命令文本已经写入、`start_btn1` 已点、已按 Home。它**不表示命令执行完成**。
-- 页面从不被当成结果来源：不回读 `start_btn1` 文案判断成功，不解析 `Command result:`。
-- 外部完成信号由脚本或调用方自己产生：脚本写状态文件，调用方读文件；守护进程类命令轮询 `pidof`；
-  所有等待都要有界。`end`/`start` 文案不是完成回执，`CLEAR DATA` 不是结束命令。
-- 如果进入输入页时 `start_btn1` 显示 `END`，说明上一条命令还在跑：点一次结束它，再重新输入。
-  不要用 `CLEAR DATA` 结束命令，也不要用 `END`/`START` 的切换推断结果。
-- 每一步都重新读树纠偏：点击返回 true 不代表页面变了。
+- 界面自动化的 `DONE` 表示已写入命令文本、点击提交按钮并执行 Home 操作。
+- `END` 表示有运行中的命令，点击它可请求停止。`START` 表示可提交。`CLEAR DATA` 与命令停止、页面重置及完成信号无关。
+- 命令执行结果需要从外部获取。脚本可写状态文件，守护进程类命令可用 `pidof` 查询进程，两种等待均需超时。
+- `Command result:` 区域只供页面显示。按钮文案变化只表示按钮状态变化。页面跳转以重新读取的节点树为准。
 
 ## 6.5 节点查找与文本输入
 
-- 节点遍历要有界（最大节点数与深度），共享 parent、深列表不能让调用方挂住。
-- `Adb shell` 行：固定文案节点向上找到 `id/linearLayout` 容器（该 id 被多行共用）。
-- tab 没有 viewId，只能按 class + 子节点文案定位。
-- 输入要回读；有的 OEM EditText 一次 `ACTION_SET_TEXT` 只落一部分：
+节点遍历同时限制节点数和深度，避免深列表及共享 parent 耗尽调用时间。部分 OEM 的 EditText 会截断
+一次 `ACTION_SET_TEXT` 写入的文本，需要刷新节点后核对字段内容。
 
 ```kotlin
 fun setTextVerified(node: AccessibilityNodeInfo, value: String): Boolean {
@@ -130,7 +115,7 @@ fun setTextVerified(node: AccessibilityNodeInfo, value: String): Boolean {
 }
 
 private fun setTextExact(node: AccessibilityNodeInfo, value: String): Boolean {
-    if (!node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) return false
+    node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
     if (!node.performAction(
             AccessibilityNodeInfo.ACTION_SET_TEXT,
             Bundle().apply {
@@ -144,8 +129,7 @@ private fun setTextExact(node: AccessibilityNodeInfo, value: String): Boolean {
 
 ## 6.6 节点适配与 UiAutomation
 
-两边拿到的都是 `AccessibilityNodeInfo`，适配器只写一次；必须区分 `getViewIdResourceName()` 在未打开
-`FLAG_REPORT_VIEW_IDS` 时为 null。
+`AccessibilityService` 与 `UiAutomation` 都返回 `AccessibilityNodeInfo`。
 
 ```kotlin
 class AccessibilityNode(private val node: AccessibilityNodeInfo) {
@@ -196,7 +180,9 @@ fun enableViewIds(automation: UiAutomation): Boolean = runCatching {
     val flags = info.javaClass.getField("flags")
     flags.setInt(info, flags.getInt(info) or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS)
     UiAutomation::class.java.getMethod("setServiceInfo", info.javaClass).invoke(automation, info)
-    true
+    val applied = UiAutomation::class.java.getMethod("getServiceInfo").invoke(automation)
+        ?: return@runCatching false
+    flags.getInt(applied) and AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS != 0
 }.getOrDefault(false)
 ```
 
@@ -206,7 +192,6 @@ finally。`app_process` 里还要先 `Looper.prepareMainLooper()`（没有 Activ
 
 ## 6.7 工程模式 task 与 cgroup
 
-不要 force-stop（会连带杀别的进程）。移除 task 会杀掉它所在 cgroup 里的进程，所以只在任务所在
-cgroup 已脱离启动器（`pid_<pid>` cgroup 不属于启动器）时才做；否则保留卡片。调用方不可达时
-保持原样。Android 9 的 task 操作在 `IActivityManager`，10+ 在 `IActivityTaskManager`（见
-[07 §7.3](07-hidden-api.md#73-按-sdk-选签名)）。
+强制停止可能终止同包的其他进程，移除 task 也可能终止该 task 所在 cgroup 的进程。当
+`pid_<pid>` cgroup 已与启动器分离时才可移除 task。cgroup 无法核实时保留任务卡片。
+Android 9 和 Android 10+ 的 task 接口分属两个 Binder 服务，见 [隐藏 API](07-hidden-api.md#73-按-sdk-选签名)。

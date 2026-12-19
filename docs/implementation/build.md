@@ -1,149 +1,63 @@
-# build
+# 编译与测试
 
-Implementation contract for the Gradle project, module graph, toolchain, R8 rules, version sources
-and test commands. The release archive, signing inputs, upload commands and version bump procedure
-are in [release.md](release.md); the host boot suite's own build and tests are in
-[boot/README.md](../../boot/README.md).
+本页用于配置 Windows 构建环境、编译 Android APK 和运行本地测试。完整归档、签名输入和分发命令见[发布](release.md)。主机端的运行与配置见 [boot/README.md](../../boot/README.md)。
 
-Code: [`settings.gradle.kts`](../../settings.gradle.kts), [`build.gradle.kts`](../../build.gradle.kts),
-[`app/build.gradle.kts`](../../app/build.gradle.kts),
-[`daemon/build.gradle.kts`](../../daemon/build.gradle.kts),
-[`vpn/build.gradle.kts`](../../vpn/build.gradle.kts),
-[`proxy/build.gradle.kts`](../../proxy/build.gradle.kts),
-[`rewriter/build.gradle.kts`](../../rewriter/build.gradle.kts),
-[`adb/build.gradle.kts`](../../adb/build.gradle.kts),
-[`bridge/build.gradle.kts`](../../bridge/build.gradle.kts),
-[`protocol/build.gradle.kts`](../../protocol/build.gradle.kts),
-[`activation/build.gradle.kts`](../../activation/build.gradle.kts),
-[`hidden-api/build.gradle.kts`](../../hidden-api/build.gradle.kts),
-[`app/proguard-rules.pro`](../../app/proguard-rules.pro),
-[`gradle/wrapper/gradle-wrapper.properties`](../../gradle/wrapper/gradle-wrapper.properties),
-[`tools/release/package.js`](../../tools/release/package.js).
+## 配置构建环境
 
-## Modules
+在项目根目录的本地 `local.properties` 中设置 `sdk.dir`，将下例路径替换为本机 Android SDK 目录。
 
-Root project `tekit`; settings includes `:protocol`, `:hidden-api`, `:bridge`, `:activation`,
-`:daemon`, `:adb`, `:okhttp`, `:proxy`, `:rewriter`, `:vpn`, `:app` and
-`:okhttp-idna-mapping-table` (the `okhttp/idna` directory).
+```properties
+sdk.dir=C:/dev/Android/Sdk
+```
 
-| Module | Type | Dependencies (project) | Contents |
-| --- | --- | --- | --- |
-| `:protocol` | Kotlin/JVM | none | `Endpoints`, `Methods`, DTOs, frames/errors/dispatch, `DaemonLaunch` |
-| `:hidden-api` | Android library | none | Compile-only hidden framework stubs (`IActivityManager`, `IPackageManager`, `IPackageInstaller*`, `IContentProvider`, `UiAutomation`, `ServiceManager`, etc.) |
-| `:bridge` | Android library, AIDL | none | `IDaemonService`, `IDaemonCallback` |
-| `:activation` | Android library | none | Engineer-mode accessibility automation (`EngineerModeAutomator`, `UiAutomationSource`, node/step types) |
-| `:daemon` | Android library | `:protocol`, `:bridge`; `:hidden-api` compileOnly | Daemon entry, runtime, handlers, profile setup, system wrappers |
-| `:adb` | Android library | `:activation`, `:protocol`; `:hidden-api` compileOnly | Bootstrap helper and shell APIs |
-| `:okhttp` | Kotlin Multiplatform (JVM + Android) | `:okhttp-idna-mapping-table` for generation | OkHttp/Okio fork used by the device rewriter |
-| `:proxy` | Android library | none (native Go) | mihomo Go kernel and Kotlin JNI boundary |
-| `:rewriter` | Kotlin/JVM | `:okhttp` (api), `:protocol` | Device rewriter server, rules, TLS, relay |
-| `:vpn` | Android library | `:rewriter` (api), `:proxy`, `:protocol` | VPN service, profile/config store, owner/TUN channels, local admin |
-| `:app` | Android application | `:protocol`, `:bridge`, `:daemon`, `:activation`, `:adb`, `:vpn`, `:proxy` | Compose UI, ProductRuntime, state, bridge provider, logs, update, activation |
+以 Android Studio 自带的 JDK 启动 Gradle Wrapper。Gradle 守护进程的 JVM 版本与产物的字节码目标分别由各自的配置确定。
 
-`app` depends on `daemon` and `adb` so the Application APK contains the daemon and bootstrap classes
-(`app_process` launches them from the installed App path). `:vpn` carries `DEFAULT_REWRITER_PEM`
-from `develop/release/cert/iflytek.pem` and adds `mock/` as an asset source. `:rewriter` exposes
-OkHttp types through its public `RewriterServer` upstream client.
-
-The `mihomo` native library is built by `:proxy` tasks `buildMihomoArm64` and `buildMihomoX86_64`
-using `go build -buildmode=c-shared -tags=with_gvisor,cmfa` with the NDK clang wrappers; the output
-is `libmihomo.so` for `arm64-v8a` and `x86_64` under `build/generated/mihomo/jniLibs`. The Go
-module is `tekit/mihomo` with `github.com/metacubex/mihomo v1.19.34` and Go 1.27.0.
-
-## Toolchain
-
-| Tool | Version / setting |
-| --- | --- |
-| Gradle | 9.9.3 (wrapper distribution) |
-| Android Gradle Plugin | 9.5.3 |
-| Kotlin | 2.5.0 (JVM/`plugin.compose`/`plugin.serialization`) |
-| Java | 17 source/target (`JAVA_HOME` at the Android Studio JDK for builds) |
-| compileSdk | 37, minor 2 |
-| targetSdk | 37 |
-| minSdk | 28 |
-| Build tools | 37.0.0 |
-| NDK | 30.0.16248370 |
-| Go | from `GO` when set, else `C:/Program Files/Go/bin/go.exe`; `go.mod` declares 1.27.0 |
-| Node.js | 20 or newer for `boot/` and `tools/release/package.js` |
-| Kotlin/OkHttp | OkHttp fork 5.5.1, Okio 3.18.2 |
-| Compose | BOM `2026.12.00`; activity-compose `1.13.0`; lifecycle `2.11.1`; core-ktx `1.19.1` |
-| Coroutines / serialization | `1.11.0` / `1.13.0` (kotlinx-serialization-json) |
-| GeckoView | `161.0.20261130185826`; debug `x86_64`, release `arm64-v8a` |
-| Other App libraries | material-color-utilities `6.1.0`, zstd-jni `1.6.0-1`, commons-compress `1.28.0` |
-
-`local.properties` holds `sdk.dir` and is gitignored. Gradle repositories are `google()`,
-`mavenCentral()`, `gradlePluginPortal()` and `maven("https://maven.mozilla.org/maven2/")`; a
-`okhttpLibs` version catalog reads `okhttp/gradle/libs.versions.toml`.
-
-DEBUG builds filter ABIs to `x86_64`; release builds filter to `arm64-v8a`. `compileSdkMinor = 2`
-and `buildToolsVersion = "37.0.0"` are set in every Android module.
-
-## R8 and release variant
-
-`app` release sets `isMinifyEnabled = true` and `isShrinkResources = false`, with
-`proguard-android-optimize.txt` and `app/proguard-rules.pro`.
-
-The rules:
-
-- keep whole classes under `app.tekit.daemon`, `app.tekit.adb`, `app.tekit.protocol`,
-  `app.tekit.activation` and `app.tekit.bridge` (cross-process entrypoints started by class name);
-- `-keepnames class app.tekit.** { *; }` and keep `SourceFile`/`LineNumberTable`, so stack traces
-  retain source names; the release mapping file retraces line numbers;
-- keep the manifest-instantiated components (`TekitApplication`, `MainActivity`, `SettingsActivity`,
-  `DockActivity`, `InstallActivity`, `BootReceiver`, `EngineerModeActivationService`, `BridgeProvider`,
-  `LogContentProvider`, `TekitVpnService`);
-- keep serialization annotations/companions and the generated `$$serializer` classes;
-- keep the whole `app.tekit.mihomo.MihomoCore` class for the native owner callback and native
-  entrypoints;
-- `-dontwarn` every hidden-api stub class listed in `hidden-api`; keep that list equal to the stub
-  files.
-
-The release build requires `develop/release/keystore.properties`; a Gradle task graph that contains a
-release task of `:app` fails before running when that file is absent. Debug builds do not require
-it. A signed release APK and the complete package are produced by
-[`tools/release/package.js`](../../tools/release/package.js); see [release.md](release.md).
-
-## Version sources
-
-| Value | File | Consumers |
+| 项目 | 当前配置 | 配置来源 |
 | --- | --- | --- |
-| App `versionCode` / `versionName` | `app/build.gradle.kts` `defaultConfig` | App build, `DaemonVersionCheck.appCode`, `UpdateInstallParams`, release archive name |
-| Daemon `VERSION_CODE` / `VERSION_NAME` | `daemon/build.gradle.kts` `buildConfigField` | `DaemonVersion`; `system.hello`/`system.status` |
-| `PROTOCOL_VERSION` | `protocol/.../Endpoints.kt` | Bridge attach, handshake |
-| Rewriter certificate | `develop/release/cert/iflytek.pem` → `BuildConfig.DEFAULT_REWRITER_PEM` in `:vpn` | Device rewriter, boot-network pinning, host package staging |
-| OEM MDM SDK credentials | `develop/release/mdm-sdk.properties` → `BuildConfig.MDM_SDK_*` | `MdmApi` |
-| mihomo version | `proxy/src/main/go/go.mod` | Native build `-ldflags` and version string |
-| OkHttp version | `okhttp/gradle/libs.versions.toml` | Fork build and version source |
+| Gradle | Wrapper 9.9.3 | [gradle-wrapper.properties](../../gradle/wrapper/gradle-wrapper.properties) |
+| Gradle 守护进程 | JVM 25 | [gradle-daemon-jvm.properties](../../gradle/gradle-daemon-jvm.properties) |
+| 插件与编译目标 | Android Gradle Plugin 9.5.3，Kotlin 2.5.0，Java/Kotlin 字节码目标 17 | [build.gradle.kts](../../build.gradle.kts)、[gradle/libs.versions.toml](../../gradle/libs.versions.toml)、各模块构建文件 |
+| App 的 Android SDK | `compileSdk = 37`、`compileSdkMinor = 2`、`targetSdk = 37`、`minSdk = 28`、Build Tools 37.0.0 | [app/build.gradle.kts](../../app/build.gradle.kts) |
+| 原生内核 | NDK 30.0.16248370、Go 1.27.0。Windows 下通过环境变量 `GO` 指定 Go 可执行文件，默认使用 `C:/Program Files/Go/bin/go.exe` | [proxy/build.gradle.kts](../../proxy/build.gradle.kts)、[go.mod](../../proxy/src/main/go/go.mod) |
+| 主机工具 | Node.js 20 或更新版本，用于主机端和发布打包 | [boot/package.json](../../boot/package.json)、[发布](release.md#build-and-package) |
 
-The App and daemon version fields are bumped together (see [release.md](release.md)); the daemon
-reports the version compiled into the APK it was started from. `PROTOCOL_VERSION` is a wire constant,
-not a release version.
+[settings.gradle.kts](../../settings.gradle.kts) 注册模块和依赖仓库。插件从 Google、Maven Central 和 Gradle Plugin Portal 解析；项目依赖还可从 Mozilla Maven 仓库解析。`okhttpLibs` 版本目录取自 [okhttp/gradle/libs.versions.toml](../../okhttp/gradle/libs.versions.toml)。
 
-## Build and test commands
+| 依赖 | 版本 | 配置来源 |
+| --- | --- | --- |
+| OkHttp 分支、Okio | 5.5.1、3.18.2 | [okhttp/gradle/libs.versions.toml](../../okhttp/gradle/libs.versions.toml) |
+| Compose BOM、activity-compose、Lifecycle、core-ktx | 2026.12.00、1.13.0、2.11.1、1.19.1 | [app/build.gradle.kts](../../app/build.gradle.kts) |
+| Coroutines、kotlinx-serialization-json | 1.11.0、1.13.0 | [protocol/build.gradle.kts](../../protocol/build.gradle.kts) |
+| GeckoView | 161.0.20261130185826，按 App 构建变体选取 ABI | [app/build.gradle.kts](../../app/build.gradle.kts) |
+| material-color-utilities、zstd-jni、commons-compress | 6.1.0、1.6.0-1、1.28.0 | [app/build.gradle.kts](../../app/build.gradle.kts) |
 
-From the project root with the Android Studio JDK in `JAVA_HOME`:
+## 选择构建产物
+
+在项目根目录运行。Debug APK 面向 `x86_64`，包含该 ABI 的 GeckoView。
 
 ```powershell
 $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
 .\gradlew.bat :app:assembleDebug
 ```
 
-For a release APK only (the private signing inputs must exist):
+单独编译签名 APK 时选用 Release。该变体面向 `arm64-v8a`，包含对应的 GeckoView。配置 [release 签名输入](release.md#签名与私有构建输入)后运行。
 
 ```powershell
 .\gradlew.bat :app:assembleRelease
 ```
 
-The complete signed package (build, verify, stage, archive, volumes) is:
+Gradle 将 APK 与 `output-metadata.json` 写入 `app/build/outputs/apk/<variant>/`。当任务图包含 `:app` 的 Release 任务时，Gradle 在执行任务前检查 `develop/release/keystore.properties` 是否存在。
+
+组合发布包由下列命令生成，包含签名 APK、主机端组件、归档校验和 Gitee 分卷。复用已编译的 Release APK 时传入 `--skip-build`。参见[构建与打包](release.md#build-and-package)。
 
 ```powershell
 node tools/release/package.js
+node tools/release/package.js --skip-build
 ```
 
-`--skip-build` repackages an existing release APK. The script never uploads; upload is a separate
-explicit step in [release.md](release.md).
+## 运行本地测试
 
-Unit tests:
+从项目根目录串行执行 Gradle。Android 模块的 `testDebugUnitTest` 是本地 JVM 单测，设备侧运行需在匹配 ABI 的真机或模拟器验证。Kotlin/JVM 模块用 `test`，OkHttp 多平台模块的 JVM 目标用 `jvmTest`。
 
 ```powershell
 .\gradlew.bat :protocol:test :activation:testDebugUnitTest :adb:testDebugUnitTest `
@@ -151,7 +65,7 @@ Unit tests:
   :proxy:testDebugUnitTest :rewriter:test :okhttp:jvmTest
 ```
 
-Host suite tests:
+主机端测试覆盖 installer 和 rewriter。先用 `boot/scripts/build-mocks.js` 从 `mock/*.json` 生成 `boot/rewriter/mock.data.js`，再运行 Node.js 测试。Rewriter 测试使用端口 `0` 获取临时端口。`npm test` 在 `boot/` 下执行相同流程。
 
 ```powershell
 Set-Location boot
@@ -159,44 +73,50 @@ node scripts/build-mocks.js
 node --test
 ```
 
-`node scripts/build-mocks.js` regenerates `boot/rewriter/mock.data.js` from `mock/*.json`;
-`node --test` runs the installer and rewriter tests (the rewriter tests bind port 0 only). The
-`tools/release/package.js` run invokes the mock builder and the APK distribution checks.
+## 确定模块边界
 
-Debug and release ABIs: debug `x86_64`, release `arm64-v8a`. The VPN native library is built for
-`arm64-v8a` and `x86_64`; the release APK carries the `arm64-v8a` device library.
+Gradle 根项目名为 `tekit`。下表列出直接项目依赖，`api` 表示依赖类型也进入调用方的编译类路径。
 
-## Upgrade notes
+| 模块 | 类型和职责 | 直接项目依赖 |
+| --- | --- | --- |
+| [`:protocol`](../../protocol/build.gradle.kts) | Kotlin/JVM，端点、方法、DTO、帧、错误、分发和 `DaemonLaunch` | 无 |
+| [`:hidden-api`](../../hidden-api/build.gradle.kts) | Android 库，供编译使用的隐藏框架接口桩 | 无 |
+| [`:bridge`](../../bridge/build.gradle.kts) | Android 库和 AIDL，`IDaemonService`、`IDaemonCallback` | 无 |
+| [`:activation`](../../activation/build.gradle.kts) | Android 库，工程模式页面自动化及其节点、步骤类型 | 无 |
+| [`:daemon`](../../daemon/build.gradle.kts) | Android 库，daemon 入口、请求处理、受管资料配置和系统接口 | `:protocol`、`:bridge`、`:hidden-api`（`compileOnly`） |
+| [`:adb`](../../adb/build.gradle.kts) | Android 库，设备侧 bootstrap 和 shell 接口 | `:activation`、`:protocol`、`:hidden-api`（`compileOnly`） |
+| [`:okhttp-idna-mapping-table`](../../okhttp/idna/build.gradle.kts) | Kotlin/JVM，生成 OkHttp IDNA 映射表，目录为 `okhttp/idna/` | 无 |
+| [`:okhttp`](../../okhttp/build.gradle.kts) | Kotlin Multiplatform（JVM、Android），供设备 rewriter 使用的 OkHttp 分支 | `:okhttp-idna-mapping-table`（生成任务） |
+| [`:rewriter`](../../rewriter/build.gradle.kts) | Kotlin/JVM，设备侧 rewriter 服务端、规则、TLS 和转发 | `:okhttp`（`api`）、`:protocol` |
+| [`:proxy`](../../proxy/build.gradle.kts) | Android 库，mihomo Go 内核及 Kotlin JNI 接口 | 无 |
+| [`:vpn`](../../vpn/build.gradle.kts) | Android 库，VPN 服务、配置存储、owner/TUN 通道和本地管理 | `:rewriter`（`api`）、`:proxy`、`:protocol` |
+| [`:app`](../../app/build.gradle.kts) | Android App，Compose 界面、产品运行时、状态、桥接、日志、更新和激活 | `:protocol`、`:bridge`、`:daemon`、`:activation`、`:adb`、`:vpn`、`:proxy` |
 
-- A new module is added to `settings.gradle.kts` and `build.gradle.kts` as needed; the App's
-  `app_process` entrypoints depend on `:daemon` and `:adb` being implementation dependencies of
-  `:app`. A new cross-process class must be kept in the R8 rules by name.
-- A version bump changes `app/build.gradle.kts` and `daemon/build.gradle.kts` together; the daemon
-  version is compiled into the daemon APK and compared by the App handshake. Do not bump only one.
-- `hidden-api` is compile-only in the daemon and bootstrap modules; a new hidden stub needs its
-  matching `-dontwarn` rule and the real framework signature must match the target Android releases
-  (minSdk 28).
-- The Go kernel build relies on the NDK clang wrappers, Go 1.27.0 and `go.mod` mihomo version; a Go
-  or NDK change also changes the `libmihomo.so` build. The JNI callback `resolvePackage` must stay
-  kept by R8.
-- The release certificate exists only in the private `develop/release/cert` directory and is
-  compiled into the VPN BuildConfig; a build without it has an empty `DEFAULT_REWRITER_PEM` and a
-  core VPN start fails. `release.md` verifies the APK embeds the private key.
-- The unit-test task names differ by module type: `:protocol:test`, `:rewriter:test`,
-  `:okhttp:jvmTest` for JVM modules; `testDebugUnitTest` for Android library/app modules. The
-  `:app` unit tests run on the JVM (JUnit) and do not exercise Android runtime paths.
-- Build outputs (`build/`, `develop/release/out/`, `develop/tmp/`) are not committed. The version
-  and release package rules are in [release.md](release.md).
+`:app` 通过实现依赖打包 `:daemon` 和 `:adb` 的类，供 `app_process` 从 APK 按类名加载。`:rewriter` 的 `RewriterServer` 客户端接口引用 OkHttp 类型。`:vpn` 将根目录的 `mock/` 加入 Android 的 `assets` 源目录，并从[私有构建输入](release.md#签名与私有构建输入)生成 `BuildConfig.DEFAULT_REWRITER_PEM`。
 
-## Code paths
+## 维护原生内核和 R8 规则
 
-| Path | Role |
-| --- | --- |
-| `settings.gradle.kts`, `build.gradle.kts` | Module list, plugins, repositories |
-| `*/build.gradle.kts` | Module configuration and dependencies |
-| `gradle/wrapper/gradle-wrapper.properties` | Gradle distribution |
-| `gradle/libs.versions.toml`, `okhttp/gradle/libs.versions.toml` | Version catalogs |
-| `app/proguard-rules.pro` | R8 keep rules |
-| `proxy/src/main/go/*`, `proxy/build.gradle.kts` | Native kernel build |
-| `tools/release/package.js` | Release packaging (see [release.md](release.md)) |
-| `boot/package.json`, `boot/scripts/build-mocks.js`, `boot/**/test` | Host suite build and tests |
+`:proxy` 的 `buildMihomoArm64` 与 `buildMihomoX86_64` 使用 Windows NDK 的 Android API 31 clang 包装器，以 `go build -buildmode=c-shared -tags=with_gvisor,cmfa` 生成 `libmihomo.so`。`generateMihomoJniLibs` 汇集 `arm64-v8a` 和 `x86_64` 到 `proxy/build/generated/mihomo/jniLibs/`，作为各变体的 JNI 源目录。Go 模块为 `tekit/mihomo`，上游内核版本由 [go.mod](../../proxy/src/main/go/go.mod) 中的 `github.com/metacubex/mihomo v1.19.34` 决定，并通过链接参数写入内核版本字符串。
+
+Release 启用 R8 收缩和优化，`isMinifyEnabled = true`、`isShrinkResources = false`，规则来自 `proguard-android-optimize.txt` 和 [app/proguard-rules.pro](../../app/proguard-rules.pro)。
+
+- `app.tekit.daemon`、`app.tekit.adb`、`app.tekit.protocol`、`app.tekit.activation`、`app.tekit.bridge` 的类和成员整体保留。新增按类名加载的跨进程入口时同步核对 APK 依赖和保留规则。
+- Manifest 中由 Android 实例化的组件按名保留，包括应用与活动类、`BootReceiver`、`EngineerModeActivationService`、`BridgeProvider`、`LogContentProvider` 和 `TekitVpnService`。
+- 序列化注解、`Companion`、`serializer` 查找入口以及生成的 `$$serializer` 类有专门的保留规则。
+- `app.tekit.mihomo.MihomoCore` 整体保留。变更 JNI 接口时，同步核对原生入口与 `resolvePackage` 回调的名称及签名。
+- 隐藏 API 桩通过 `compileOnly` 供 daemon 和 bootstrap 编译。添加桩时同步维护对应 `-dontwarn`，并核对目标 Android 系统提供的框架签名。
+- `-keepnames class app.tekit.** { *; }` 保留可读名称，`SourceFile` 和 `LineNumberTable` 保留定位信息。用同一次 Release 的 R8 mapping 文件还原堆栈行号。
+
+新增模块时在 `settings.gradle.kts` 注册，并按需维护根插件与依赖配置。升级 Go 或 NDK 时验证两种 ABI 的 `libmihomo.so` 及对应的 App 变体。
+
+## 核对构建输入与版本来源
+
+| 值 | 来源 | 用途 |
+| --- | --- | --- |
+| App 版本 | [app/build.gradle.kts](../../app/build.gradle.kts) 的 `versionCode`、`versionName` | APK 元数据、App 握手、`UpdateInstallParams`、归档命名 |
+| Daemon 版本 | [daemon/build.gradle.kts](../../daemon/build.gradle.kts) 的 `VERSION_CODE`、`VERSION_NAME` | `DaemonVersion` 在 `system.hello` 和 `system.status` 报告实际运行的构建身份 |
+| 协议版本 | [Endpoints.kt](../../protocol/src/main/kotlin/app/tekit/protocol/Endpoints.kt) 的 `PROTOCOL_VERSION` | Bridge attach、握手的线协议版本 |
+| Rewriter PEM | `develop/release/cert/iflytek.pem` | `:vpn` 的 `BuildConfig.DEFAULT_REWRITER_PEM`、主机侧 TLS 和 Boot Network 证书校验 |
+| OEM MDM SDK 字段 | `develop/release/mdm-sdk.properties` | `:app` 的 `BuildConfig.MDM_SDK_*`，由 `MdmApi` 使用 |
+
+App 和 daemon 的发布版本需要同步调整，见[同步版本与准备发布](release.md#同步版本与准备发布)。本地缺少 Rewriter PEM 时，Gradle 为 `DEFAULT_REWRITER_PEM` 生成空字符串，核心 VPN 启动需要有效的 PEM。构建输出、`develop/release/out/` 与 `develop/tmp/` 均为本地目录。

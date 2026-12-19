@@ -1,72 +1,67 @@
-# release
+# 发布
 
-Implementation contract for building, signing, packaging and uploading a tekit release: private
-inputs, the package script, the artifacts, the version bump and the GitHub/Gitee commands. Module
-toolchain and test commands are in [build.md](build.md); the host suite's own reference is
-[boot/README.md](../../boot/README.md).
+本页给出组合发布包的私有输入、构建命令、产物和分发步骤。编译和测试任务见[编译与测试](build.md)，主机端配置与运行见 [boot/README.md](../../boot/README.md)。
 
-Code: [`tools/release/package.js`](../../tools/release/package.js),
-[`app/build.gradle.kts`](../../app/build.gradle.kts),
-[`daemon/build.gradle.kts`](../../daemon/build.gradle.kts),
-[`vpn/build.gradle.kts`](../../vpn/build.gradle.kts),
-[`boot/package.json`](../../boot/package.json).
+## 签名与私有构建输入
 
-## Private inputs
+下列路径以项目根目录为基准，文件由本地构建环境提供。
 
-These paths are gitignored and are never committed. Paths resolve from the project root
-(`rootProject.file(...)` in Gradle).
+| 路径 | 内容和用途 |
+| --- | --- |
+| `develop/release/keystore.properties` | Java properties 文件，包含 `storeFile`、`storePassword`、`keyAlias` 和 `keyPassword`。Gradle 与打包脚本均相对项目根目录解析 `storeFile`。 |
+| `develop/release/keystore/tekit-release.jks` | 项目的 Android Release 签名库。实际路径由 `storeFile` 指定。 |
+| `develop/release/mdm-sdk.properties` | Java properties 文件，包含 OEM MDM SDK 的 `appId`、`appSecret` 和 `groupId`。对应的 `BuildConfig.MDM_SDK_*` 在属性缺省时为空字符串。 |
+| `develop/release/cert/iflytek.pem` | 包含私钥与证书链的 Rewriter PEM。`:vpn` 将其编译到 `BuildConfig.DEFAULT_REWRITER_PEM`，组合包将同一输入复制到 `tekit/cert/iflytek.pem`。 |
 
-```text
-develop/release/
-  cert/iflytek.pem            combined PEM: rewriter private key and certificate chain
-  keystore/tekit-release.jks  Android signing keystore
-  keystore.properties         storeFile, storePassword, keyAlias, keyPassword
-  mdm-sdk.properties          appId, appSecret, groupId for the OEM MDM SDK
-  out/                        build output; not tracked
+签名和 SDK 属性由 [app/build.gradle.kts](../../app/build.gradle.kts) 读取，Rewriter PEM 由 [vpn/build.gradle.kts](../../vpn/build.gradle.kts) 读取。私有输入、`develop/tmp/` 和输出目录均在版本控制之外。
+
+`keystore.properties` 使用以下字段。将尖括号中的占位值换成签名库对应的值。使用正斜杠书写路径，打包脚本按行读取 `key=value`。
+
+```properties
+storeFile=develop/release/keystore/tekit-release.jks
+storePassword=<store-password>
+keyAlias=<key-alias>
+keyPassword=<key-password>
 ```
 
-- `cert/iflytek.pem` is compiled into `BuildConfig.DEFAULT_REWRITER_PEM` in `:vpn` for the device
-  rewriter and is staged into the package as `tekit/cert/iflytek.pem` for the host rewriter. It
-  contains a private key and is part of the release package by design.
-- `keystore.properties` and the keystore sign the APK. `package.js` rejects an APK signed by any other
-  key.
-- `mdm-sdk.properties` loads into `BuildConfig.MDM_SDK_*`; a missing file leaves the fields empty.
-- `develop/tmp/` is gitignored and never enters a release package.
+`mdm-sdk.properties` 由 OEM MDM SDK 的配置填充。
+
+```properties
+appId=<app-id>
+appSecret=<app-secret>
+groupId=<group-id>
+```
 
 ## Build and package
 
-Prerequisites: `JAVA_HOME` at `C:\Program Files\Android\Android Studio\jbr`, Android SDK platform
-37.2 and build-tools 37.0.0, NDK 30.0.16248370, Go (`C:\Program Files\Go`), Node.js 20 or newer, and
-`local.properties` with `sdk.dir`.
+准备[构建环境](build.md#配置构建环境)和上述私有输入。打包需要 Windows 上的 Node.js 20 或更新版本、可用的 JDK、包含 `apksigner.bat` 的 Android Build Tools 37.0.0，以及支持 zstd 的 `tar`。脚本优先使用系统的 `tar.exe`，也可从 `PATH` 解析 `tar`。
 
-From the project root:
+在项目根目录构建并验证完整组合包。
 
 ```powershell
 $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
 node tools/release/package.js
 ```
 
-`--skip-build` packages an existing release APK without running Gradle. The script:
+已有签名 Release APK 和对应的 `output-metadata.json` 时，可复用该构建。签名验证、暂存和归档校验照常执行。
 
-1. runs `gradlew.bat :app:assembleRelease` (unless `--skip-build`);
-2. reads `app/build/outputs/apk/release/output-metadata.json`, verifies the APK with build-tools
-   37.0.0 `apksigner`, requires exactly one signer, and compares its certificate SHA-256 with the
-   `keytool` fingerprint of the configured keystore alias;
-3. regenerates `boot/rewriter/mock.data.js` from `mock/*.json` and checks that the release APK's
-   dex contains the rewriter private-key block;
-4. stages `tekit/boot/` (installer, rewriter, scripts, `package.json`, `config.example`), the APK as
-   `tekit/update/tekit.apk`, the combined PEM as `tekit/cert/iflytek.pem`, `tekit/README.txt` and
-   `tekit/SHA256SUMS`, rewriting the example certificate path to the package-local
-   `../../cert/iflytek.pem`;
-5. verifies the staged installer resolves `update/tekit.apk`, the staged rewriter config resolves
-   `cert/iflytek.pem`, no staged file references `develop/tmp`, and exactly one `config.example`
-   exists under `boot/`;
-6. writes the archive `tekit-<versionName>-<versionCode>.tar.zst`, writes the outer `SHA256SUMS`,
-   extracts and verifies the archive, and splits it into Gitee volumes.
+```powershell
+node tools/release/package.js --skip-build
+```
 
-The script never uploads and never reads credentials from the environment.
+[tools/release/package.js](../../tools/release/package.js) 依次执行以下工作。
 
-Output under `develop/release/out/`:
+1. 默认运行 `gradlew.bat :app:assembleRelease`，读取 `app/build/outputs/apk/release/output-metadata.json` 中的 APK 文件名、应用 ID 和版本。归档名取自这个 APK 的 `versionName` 和 `versionCode`。文件名字段 `versionName` 不能包含 `\ / : * ? " < > |`。
+2. 使用 `apksigner` 校验 APK，要求恰好一个签名者。用 `keytool` 读取配置的签名库别名，核对签名者证书的 SHA-256 指纹。
+3. 调用 [boot/scripts/build-mocks.js](../../boot/scripts/build-mocks.js) 更新主机 rewriter 的内置响应数据，并检查 Release APK 的 DEX 中含有 PEM 私钥块的标记。
+4. 暂存 APK、主机组件和 PEM。将暂存的 [boot/config.example/rewriter.json](../../boot/config.example/rewriter.json) 和 [boot/rewriter/config.js](../../boot/rewriter/config.js) 中的证书路径切换到包内的 `../../cert/iflytek.pem`。脚本用暂存代码核对 installer 默认解析到 `update/tekit.apk`，rewriter 的示例配置与默认路径都解析到 `cert/iflytek.pem`，并拒绝暂存树中指向 `develop/tmp` 的引用。
+5. 写入包内校验清单和说明，创建归档，检查必需条目及唯一的 `boot/config.example/`。解压归档并验证包内清单，随后生成归档 SHA-256 和 Gitee 分卷及其校验清单。
+
+脚本的操作范围是本地构建和打包。上传由[分发](#分发)命令执行。脚本从本地属性文件读取签名凭据，`JAVA_HOME` 和 Android SDK 等环境变量用于解析工具路径。
+
+## 检查产物
+
+打包输出位于 `develop/release/out/`。
 
 ```text
 tekit-<versionName>-<versionCode>.tar.zst
@@ -74,45 +69,38 @@ SHA256SUMS
 volumes/
   tekit-<versionName>-<versionCode>.tar.zst.00
   tekit-<versionName>-<versionCode>.tar.zst.01
+  ...
   SHA256SUMS
   README.txt
 ```
 
-The archive root is `tekit/`:
+归档的根目录为 `tekit/`。
 
 ```text
 tekit/
-  boot/                 installer/, rewriter/, scripts/, package.json, config.example/
-  cert/iflytek.pem      combined PEM (private key and chain) for both rewriters
-  update/tekit.apk      signed release APK
-  README.txt
+  boot/                 installer/、rewriter/、scripts/、package.json、config.example/、README.md
+  cert/iflytek.pem      主机 Rewriter PEM
+  update/tekit.apk      已签名的 Release APK
+  README.txt           使用命令、APK 与签名证书的 SHA-256
   SHA256SUMS
 ```
 
-The inner `SHA256SUMS` lists `update/tekit.apk`, `cert/iflytek.pem` and every file under `boot/` in
-`sha256  path` form. The outer `SHA256SUMS` hashes the archive. The staged `boot/` excludes tests,
-`node_modules`, a local `boot/config/`, and build/coverage directories; the staged
-`boot/rewriter/package.json` is omitted and the staged `boot/config.example/rewriter.json` plus
-`boot/rewriter/config.js` point at `../../cert/iflytek.pem`. Each volume is at most 90 MiB;
-`volumes/SHA256SUMS` hashes the parts and `volumes/README.txt` records the concatenation commands and
-the archive SHA-256.
+包内 `SHA256SUMS` 为 `update/tekit.apk`、`cert/iflytek.pem` 和 `boot/` 下的每个文件写入 `sha256  path`。外层 `SHA256SUMS` 校验完整归档。分卷按 `.00`、`.01` 等编号，每卷最多 90 MiB，`volumes/SHA256SUMS` 校验各卷，`volumes/README.txt` 记录拼接命令和完整归档的哈希。
 
-The archive name uses `versionName` and `versionCode` from the APK metadata; a `versionName`
-containing any of `\ / : * ? " < > |` fails packaging.
+暂存的 `boot/` 只复制运行所用的目录、示例和说明，排除 `test/`、`node_modules/`、本地 `config/`、构建与覆盖率目录，以及 `boot/rewriter/package.json`。包内证书路径适用于暂存树，源树的配置和默认值指向项目中的私有输入。
 
-## Version bump
+每次打包重建暂存目录、解包验证目录和 `volumes/`。输出目录中的匹配产物（`tekit*.zip`、`tekit*.apk`、`tekit*.tar.zst` 和数字后缀的同名分卷）会清理，外层 `SHA256SUMS` 会重新生成。要调整包内说明、模板或校验范围，请修改其生成逻辑或源文件。
 
-The version lives in two files. A version change is its own commit, separate from code changes:
+## 同步版本与准备发布
 
-- `app/build.gradle.kts`: `versionCode` and `versionName`;
-- `daemon/build.gradle.kts`: `buildConfigField("int", "VERSION_CODE", ...)` and
-  `buildConfigField("String", "VERSION_NAME", ...)`.
+版本变更获得明确要求后，使用独立的 `version:` 提交同步更新两个版本来源。
 
-The daemon reports its compiled `VERSION_CODE` in `system.hello`/`system.status`; the App handshake
-compares it with its own build. Build again after the bump, then commit, then push to `origin v2`
-before creating a release.
+- App 的 [app/build.gradle.kts](../../app/build.gradle.kts) 使用 `versionCode` 和 `versionName`。
+- Daemon 的 [daemon/build.gradle.kts](../../daemon/build.gradle.kts) 使用 `buildConfigField` 中的 `VERSION_CODE` 和 `VERSION_NAME`。
 
-The upload commands below read the version from the App's build file:
+Daemon 在 `system.hello` 和 `system.status` 报告自己运行的 APK 所编译的版本。App 握手比较双方的版本代码，要求两处一致。版本更新后重新打包，提交并推送到 `origin v2`，然后执行获授权的分发步骤。
+
+在项目根目录读取发布命令所需变量。上传的归档应与这一版本的构建元数据一致。
 
 ```powershell
 $gradle = Get-Content app/build.gradle.kts -Raw
@@ -124,10 +112,13 @@ $notes = "tekit $name (versionCode $code)"
 $archive = "develop/release/out/tekit-$name-$code.tar.zst"
 ```
 
-## GitHub
+## 分发
 
-Repository `FlysoftBeta/tekit`, target `v2`. GitHub carries the whole archive and the outer
-`SHA256SUMS`.
+收到明确的发布或上传请求后执行。覆盖已有 release 需明确授权。
+
+### GitHub
+
+向 `FlysoftBeta/tekit` 的 `v2` 发布完整归档与外层 `SHA256SUMS`。GitHub 保留各版本的 release。
 
 ```powershell
 git push origin v2
@@ -135,16 +126,17 @@ gh release create $tag -R FlysoftBeta/tekit --target v2 --title $title --notes $
   $archive develop/release/out/SHA256SUMS
 ```
 
-Overwrite an existing release only when the user asks:
-`gh release upload $tag -R FlysoftBeta/tekit --clobber <assets...>`.
+获得覆盖授权后，传入本次需要覆盖的资产。以下命令上传完整归档与外层清单，并替换已有的同名资产。
 
-## Gitee
+```powershell
+gh release upload $tag -R FlysoftBeta/tekit --clobber $archive develop/release/out/SHA256SUMS
+```
 
-Repository `hi-flysoft/study`, branch `master`. Gitee rejects attachments above 100 MB, so it receives
-the contents of `volumes/` (the parts, `SHA256SUMS` and `README.txt`), never the whole archive.
-GitHub releases are kept; Gitee keeps only the current version.
+### Gitee
 
-One-time setup:
+向 `hi-flysoft/study` 的 `master` 发布 `volumes/` 中的所有文件。每个附件的上限为 100 MB，分卷大小为 90 MiB。Gitee 只保留当前版本的 release。
+
+首次配置命令行工具时运行。
 
 ```powershell
 npm install -g @gitee/gitee-cli
@@ -152,92 +144,51 @@ gitee auth login
 gitee config set default_repo hi-flysoft/study
 ```
 
-Before creating a release, delete every Gitee release whose tag is not the current one. This is the
-normal release step; do not skip it and do not ask per release:
+创建 release 前清理其他 tag 对应的 Gitee release。删除成功的 HTTP 状态码为 `204`。
 
 ```powershell
 $token = gitee auth token
 $base = "https://gitee.com/api/v5/repos/hi-flysoft/study/releases"
-foreach ($r in (curl.exe -sS "${base}?per_page=100&access_token=$token" | ConvertFrom-Json)) {
+foreach ($r in (curl.exe -fsS "${base}?per_page=100&access_token=$token" | ConvertFrom-Json)) {
   if ($r.tag_name -ne $tag) {
-    curl.exe -sS -o NUL -w "$($r.tag_name): %{http_code}`n" -X DELETE "$base/$($r.id)?access_token=$token"
+    curl.exe -fsS -o NUL -w "$($r.tag_name): %{http_code}`n" -X DELETE "$base/$($r.id)?access_token=$token"
   }
 }
 ```
 
-Then create the release and upload every file in `volumes/`:
+创建当前 release、查询其 ID 并上传分卷及其清单和说明。
 
 ```powershell
 gitee release create -R hi-flysoft/study --tag $tag --target master -n $title -b $notes
 $id = (gitee release view $tag -R hi-flysoft/study --json=id | ConvertFrom-Json).id
 $token = gitee auth token
-foreach ($f in Get-ChildItem develop/release/out/volumes) {
-  curl.exe -sSf --form-string "access_token=$token" -F "file=@$($f.FullName)" `
+foreach ($f in Get-ChildItem develop/release/out/volumes -File) {
+  curl.exe -fsS --form-string "access_token=$token" -F "file=@$($f.FullName)" `
     "https://gitee.com/api/v5/repos/hi-flysoft/study/releases/$id/attach_files"
 }
 ```
 
-A deletion returns 204. When retrying, first delete same-name attachments of the current release:
+获得覆盖授权后重试已有 release 时，用 `gitee release view` 获取已有 release 的 ID，先列出附件，再将与本次上传文件同名的附件按 ID 删除。完成后运行上传循环。
 
 ```powershell
 gitee api /repos/hi-flysoft/study/releases/$id/attach_files
-gitee api /repos/hi-flysoft/study/releases/$id/attach_files/<attachment-id> -X DELETE
+$attachmentId = Read-Host "Attachment ID"
+gitee api "/repos/hi-flysoft/study/releases/$id/attach_files/$attachmentId" -X DELETE
 ```
 
-## Reassembling Gitee volumes
+## 校验并拼接 Gitee 分卷
 
-`volumes/README.txt` has the exact commands for a POSIX shell and for Windows and the SHA-256 of the
-reassembled archive. In PowerShell use its byte copy, because `cat` is a text alias:
+先用 `sha256sum -c SHA256SUMS` 或 PowerShell 的 `Get-FileHash` 核对每个分卷。按 `volumes/README.txt` 中列出的文件名顺序执行字节拼接，然后用该文件记载的完整归档 SHA-256 核对产物。
+
+当产物恰有两卷时，Windows 拼接命令的形状如下。将示例中的版本占位符换成实际名称。
 
 ```powershell
 cmd /c copy /b tekit-<name>-<code>.tar.zst.00+tekit-<name>-<code>.tar.zst.01 tekit-<name>-<code>.tar.zst
 ```
 
-Verify each part with `sha256sum -c SHA256SUMS` (or `Get-FileHash`), then compare the reassembled
-archive with the hash in `volumes/README.txt`.
+## 维护打包契约
 
-## Rules
-
-- Upload only on an explicit user request; a successful build is not permission to upload. Building
-  does not change the version, create a GitHub/Gitee release or upload assets.
-- Upload only the enumerated assets: the whole archive and `SHA256SUMS` on GitHub; the files under
-  `volumes/` on Gitee.
-- Never upload the keystore, `keystore.properties`, `mdm-sdk.properties` or `develop/tmp/`.
-- Delete Gitee releases whose tag is not the current one as part of every release; never delete
-  GitHub releases.
-- Do not force-push, and do not mix a version bump into a feature commit.
-- The package README and `SHA256SUMS` are generated artifacts; do not edit the staged package by
-  hand and expect later runs to retain the change.
-
-## Upgrade notes
-
-- The version bump touches both version sources; the App's `DaemonVersionCheck` compares the compiled
-  daemon code with the App code. A release with only one bumped source produces a handshake mismatch.
-- `package.js` rejects a release APK without the private rewriter key in its dex, a signer that does
-  not match `keystore.properties`, an archive without the required entries, a duplicate
-  `config.example`, and any staged reference to `develop/tmp`. A packaging change must keep those
-  checks.
-- The Gitee split is 90 MiB per volume and the naming is `*.tar.zst.<NN>`. The archive and volume
-  names use the App's version fields; the inner checksum file and README stay in the package root.
-- The host rewriter config's certificate path is source-tree relative in the source and package
-  relative in the package. The script rewrites and proves both; do not commit a package-local path
-  into `boot/config.example/rewriter.json`.
-- `develop/release/cert/iflytek.pem` is both the device rewriter's compiled certificate and the host
-  rewriter's listener certificate. The release must ship the same PEM once at the package root.
-- The script writes `develop/release/out/tekit-*.tar.zst`, the outer checksum and the volumes and
-  cleans matching prior outputs; unrelated files in `out/` are left. `--skip-build` requires an
-  existing release APK and metadata.
-- The GitHub and Gitee commands are operator steps; the script never reads credentials and never
-  uploads. A Gitee release deletion list is part of the normal release procedure.
-
-## Code paths
-
-| Path | Role |
-| --- | --- |
-| `tools/release/package.js` | Build, signature checks, staging, checksums, archive, volumes |
-| `app/build.gradle.kts` | App version and signing/keystore configuration |
-| `daemon/build.gradle.kts` | Daemon compiled version fields |
-| `vpn/build.gradle.kts` | Rewriter PEM compiled into the VPN module |
-| `boot/config.example/*`, `boot/rewriter/config.js` | Source and staged host config |
-| `boot/scripts/build-mocks.js` | Mock body generation for the host suite |
-| `develop/release/out/` | Generated archive, checksums and volumes (not tracked) |
+- 修改 APK 元数据或签名配置时，核对打包脚本的版本解析、单签名者校验和签名库证书比对。复用编译产物时，APK 和元数据应来自同一次 Release 构建。
+- 调整包布局时，保持 APK 与 PEM 的稳定路径、单个 `boot/config.example/`、运行时路径解析和归档解包验证。包内校验清单和说明存放在 `tekit/`。
+- 源树和包内各自的证书相对路径由 [tools/release/package.js](../../tools/release/package.js) 协调。调整证书输入时同步核对 VPN 构建配置、主机示例和主机默认值。
+- 签名库、签名属性、MDM SDK 属性和 `develop/tmp/` 均留在本地。分发渠道分别使用完整归档与分卷，上传前核对清单与文件名。

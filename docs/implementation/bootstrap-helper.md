@@ -1,257 +1,47 @@
-# bootstrap-helper
+# Bootstrap 实现
 
-Implementation contract for the device bootstrap helper (`tekit-adb`), the uid-1000 profile helper,
-their scripts and shared-storage channel, and the managed-user first-install/profile setup sequence.
-Platform constraints are in [`primitives/03-install.md`](../primitives/03-install.md),
-[`primitives/06-engineer-mode.md`](../primitives/06-engineer-mode.md),
-[`primitives/07-hidden-api.md`](../primitives/07-hidden-api.md),
-[`primitives/12-acl.md`](../primitives/12-acl.md). The host-side installer that invokes this helper
-is documented in [boot/README.md](../../boot/README.md); the shipped release package is in
-[release.md](release.md); the daemon it starts is in [daemon.md](daemon.md).
+Bootstrap 负责首次部署 Primary (Managed Profile) 并启动面向该资料的 Daemon。主机安装器验证资料及其标记、Primary 安装和 Daemon 进程。Companion (Main User) 的安装和主用户配置由 `companion.setup` 负责。主机入口见 [boot/README.md](../../boot/README.md)，构建与发布包见 [release.md](release.md)，Daemon 的附着与会话见 [daemon.md](daemon.md)。
 
-Device-only verification boundaries are in
-[architecture/README.md § Failure boundaries and limits](../architecture/README.md#failure-boundaries-and-limits).
+## 输入与安装结果
 
-Code: [`BootstrapMain.kt`](../../adb/src/main/kotlin/app/tekit/adb/BootstrapMain.kt),
-[`BootstrapScripts.kt`](../../adb/src/main/kotlin/app/tekit/adb/BootstrapScripts.kt),
-[`ShellInstaller.kt`](../../adb/src/main/kotlin/app/tekit/adb/ShellInstaller.kt),
-[`ShellSettings.kt`](../../adb/src/main/kotlin/app/tekit/adb/ShellSettings.kt),
-[`ShellAppOps.kt`](../../adb/src/main/kotlin/app/tekit/adb/ShellAppOps.kt),
-[`ShellPermissions.kt`](../../adb/src/main/kotlin/app/tekit/adb/ShellPermissions.kt),
-[`ShellCommands.kt`](../../adb/src/main/kotlin/app/tekit/adb/ShellCommands.kt),
-[`ShellContext.kt`](../../adb/src/main/kotlin/app/tekit/adb/ShellContext.kt),
-[`SystemPackageFilter.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/profile/SystemPackageFilter.kt),
-[`ProfileSetup.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ProfileSetup.kt),
-[`ProfileSetupRules.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ProfileSetupRules.kt),
-[`ProfileDevices.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ProfileDevices.kt),
-[`ProfileSetupMain.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/ProfileSetupMain.kt),
-[`DaemonLaunch.kt`](../../protocol/src/main/kotlin/app/tekit/protocol/DaemonLaunch.kt).
+设备端入口 `BootstrapMain <apk> [--app-config <path>]` 接收一个包名为 `app.tekit` 的基准 APK。省略 APK 参数时，从 `CLASSPATH` 取路径。多余的 APK 参数、未知参数、重复或空白的 `--app-config` 均使入口退出 1，成功退出 0。
 
-## `BootstrapMain` entry
+`--app-config` 是可选的原始字节文件，最大 64 KiB。文件缺失、读取失败或超限时，部署在资料准备前失败。Bootstrap 用无折行 Base64 将内容传给 `app.tekit.installer.APP_CONFIG`。Primary 在首次安装时验证并应用有效配置。配置格式与应用时机见 [state.md](state.md)。
 
-`BootstrapMain.main(args)` runs as uid 2000 (`tekit-adb`) and accepts:
+部署依次确认 APK 元数据、准备目标资料、安装 Primary、配置目标权限、启动 Primary 与 Daemon，并重新确认目标安装。Daemon 的进程可见性等待窗口为 60 秒，RPC 可用性由 Primary 与 Daemon 的会话建立决定。VPN 授权由 Primary 调用 `VpnService.prepare`。Bootstrap 的目标权限配置与该授权分别完成。Bootstrap 对单个基准 APK 创建安装会话，应用安装的拆分 APK 契约见 [installation.md](installation.md)。
 
-```text
-BootstrapMain <apk> [--app-config <path>]
-```
+## 资料归属与重试
 
-The APK argument may be omitted when `CLASSPATH` names the pushed APK. A second APK argument, an
-unknown option, or a duplicate/blank `--app-config` fails. `--app-config` is read as raw bytes and
-Base64-encoded with `NO_WRAP`; a missing, unreadable or larger-than-64 KiB file fails the bootstrap
-before the engineering mode opens. The bootstrap never decodes the payload. Invalid options exit 1;
-a successful run exits 0.
+`ProfileSetup` 负责资料创建、标记及就绪确认。`Settings.Global.tekit_managed_profile_user` 由 Main User 的设置服务持有，值为十进制资料用户 ID，范围为 `1..99999`。创建后立即写入标记，随后以 500 毫秒间隔检查就绪，最长 60 秒。就绪要求资料运行且解锁。初始化标志可读时还要求已初始化。资料生命周期无 Profile Owner。
 
-Process setup: main looper, process name `tekit-adb`, `ShellContext.systemContext()` for the package
-manager, and `ShellContext.shellContext(system)` (the `com.android.shell` package context) for
-settings and AppOps. Settings/AppOps calls are attributed to `com.android.shell`; the system Context
-is used for PackageManager metadata and verification.
-
-## `Bootstrap.run`
-
-The ordered device steps:
-
-1. Read the pushed APK's `ApkMetadata` with the system Context and require its package name to be
-   `app.tekit`; log version, size, MD5 and signer.
-2. Ensure the main-user `Settings.Global.install_whitelist` contains `app.tekit` in the wrapped
-   `;a;b;` shape.
-3. Prepare `/sdcard/tekit` and run the profile setup script through the vendor engineering-mode page:
-   write `profile.sh` from the pushed APK and open the page with `am start -W -n
-   com.sprd.engineermode/com.sprd.engineermode.EngineerModeActivity`; the automation enters
-   `/system/bin/sh /sdcard/tekit/profile.sh`, presses `start_btn1`, leaves the page and reports
-   `DONE`. Completion is read from the status/result files, never from page text.
-4. The profile script runs `app.tekit.daemon.ProfileSetupMain --result
-   /sdcard/tekit/profile.result` as uid 1000 from the pushed APK. The bootstrap waits for
-   `profile.status` and requires `rc=0 timeout=no`, then reads `profile.result` and requires a valid
-   `userId=<id>` (1..99999). The helper owns the managed profile, its marker and its readiness wait.
-5. Install the same pushed APK into the managed user with a shell-owned `PackageInstaller` session
-   (`ShellInstaller.install(apk, app.tekit, managedUserId)`), then read the managed installation's
-   source directory through the hidden user-scoped package service and log it.
-6. Grant the managed placement both storage permissions (`ShellPermissions.grantStorage(managedUserId)`)
-   and set its `android:activate_vpn` AppOp (`ShellAppOps.allowVpn(shellContext, app.tekit,
-   managedUserId)`). The App obtains its own `VpnService.prepare` consent separately.
-7. Start the managed Primary with `am start -W -n app.tekit/.SettingsActivity --user <managedUserId>`
-   and, when present, `--es app.tekit.installer.APP_CONFIG <base64>`; a nonzero exit or an `Error:`
-   line fails.
-8. Build `DaemonLaunch.command(managedSourceDir, managedUserId)` and submit that command on the
-   engineering-mode page; no script or command containing the APK path is staged under `/sdcard`.
-   Wait up to 60 s for `pidof tekit-daemon` to report a process.
-9. Verify the managed installation again and delete the pushed APK when it is under
-   `/data/local/tmp`; scripts and logs under `/sdcard/tekit` remain for diagnostics.
-
-The bootstrap is **managed-only**: it installs, configures and verifies only the managed placement
-and starts the managed Primary and daemon. It installs no main Companion, writes no main-user MDM
-row, configures no main-user setting or accessibility component, and runs no boot-network check. The
-main Companion and main-user configuration belong to `companion.setup`. The host installer verifies
-the managed profile and its marker, the managed App and the daemon process; it verifies no main
-placement. The storage grant and VPN app op go to the managed placement; the main Companion
-receives no storage grant and no current Companion path consumes shared storage. The bootstrap has
-no partial rollback: a failure leaves the profile, marker, managed install and daemon in place, and
-a rerun reuses them. No profile owner is set or queried.
-
-The bootstrap's shell installation writes one base APK. The daemon's framework install primitive
-accepts base plus splits; there is no host split configuration.
-
-### Shared-storage channel
-
-`BootstrapChannel.DIR = /sdcard/tekit`. The helper writes scripts and reads results; the engineering
-mode page is a command launcher.
-
-| Path | Content |
-| --- | --- |
-| `profile.sh` | The profile setup script submitted on the page |
-| `profile.started` | Written first by the script |
-| `profile.log` | stdout/stderr of the script and helper |
-| `profile.status` | `rc=<n> timeout=yes|no`, written last |
-| `profile.result` | `userId=<id>` or `error=<reason>` |
-
-The one page command is `/system/bin/sh /sdcard/tekit/profile.sh`. A run removes the stale
-status/started/log/result files before writing the script. A missing `started` marker means the page
-did not run the script; a missing status marker means it started but did not finish. The helper
-waits for the status file and carries the tail of the log in a failure. The page splits on
-whitespace, so the pushed APK path must be one token and no quoting is available.
-
-The engineering-mode automation (`EngineerModeAutomator` + `UiAutomationSource`) opens the vendor
-activity, enters the command, presses `start_btn1`, leaves the page and reports `DONE`; completion is
-read from the files, never from page text.
-
-### Whitelist and install
-
-`ensureInstallWhitelist` reads `Settings.Global.install_whitelist`, splits on `;`, drops empty
-entries and, when `app.tekit` is absent, writes the entries plus `app.tekit` in the wrapped `;a;b;`
-shape.
-
-`ShellInstaller.install(apk, app.tekit, userId)` requires the target user explicitly, creates a
-PackageInstaller session as the shell uid with `MODE_FULL_INSTALL`, package name, size,
-replace/downgrade flags, installer name `com.android.packageinstaller` and that target user. It
-writes the single `base.apk`, commits with a local `IIntentSender` and waits up to 120 s.
-`STATUS_PENDING_USER_ACTION` is a failure naming the whitelist/installer; other non-success
-statuses fail. The session owner is the shell uid, not the daemon's uid 1000.
-
-`ShellPermissions.grantStorage(userId)` grants `READ_EXTERNAL_STORAGE` and
-`WRITE_EXTERNAL_STORAGE` through `IPackageManager.grantRuntimePermission` to `app.tekit` in the
-target user. `ShellAppOps.allowVpn(shellContext, app.tekit, userId)` sets `android:activate_vpn` to
-`MODE_ALLOWED`: it reads the package UID for that user through the package service and calls the
-hidden `AppOpsManager.setMode` (string or int overload) reflectively on the shell Context's manager.
-A refusal is a failure; no `appops` CLI fallback exists. Both primitives require the target user
-explicitly; the bootstrap passes only the managed profile.
-
-### Managed Primary and daemon launch
-
-The managed Primary is started with the installer appConfig extra as described above.
-`SettingsActivity` applies a valid appConfig only on a fresh install (see [state.md](state.md)).
-
-The daemon command is built by `DaemonLaunch.command(managedSourceDir, managedUserId)`:
-
-```text
-/system/bin/env CLASSPATH=<sourceDir> /system/bin/app_process /system/bin \
-  --nice-name=tekit-daemon app.tekit.daemon.DaemonMain boot <userId>
-```
-
-The source directory must be non-blank and whitespace-free; the user id must be in `1..99999`. The
-command is submitted on the engineering-mode page and is not stored under `/sdcard`. The helper
-waits for a `pidof tekit-daemon` result within 60 s. The daemon validates the target as a managed
-profile of user 0 and attaches to the managed App; the App's manual activation uses the same
-`DaemonLaunch` command (`DaemonCommand`) with the installed source directory and the App's own
-target user. The manual path writes no script and no attempt mark.
-
-## Profile setup helper
-
-`ProfileSetupMain` is the uid-1000 one-shot helper started from the pushed APK. It accepts
-`--result <path>` only: exactly two arguments with the flag once and a non-blank path. A malformed
-invocation tries to write the failure to the result path when a `--result` value can be found. The
-helper requires `Process.myUid() == 1000`; it uses the system Context, `ProviderClient` and the
-main-user `SettingsStore`, and never uses the App session or bridge.
-
-The helper reads the main user's installed package facts itself with
-`packageManager.getInstalledPackages(0)`; an empty list fails. It maps each package to
-`ProfilePackageFact(name, flags)` and applies the App's packaged package policy:
-`ProfileSetupPackages.disallowedPackages` filters to `SystemPackageFilter.FLAG_SYSTEM` packages,
-removes the retained 14 and sorts/deduplicates the result. `FLAG_UPDATED_SYSTEM_APP` does not remove
-`FLAG_SYSTEM`, so an updated system app stays subject to the filter. The retained 14 are `android`,
-`android.auto_generated_rro__`, `android.ext.shared`, `android.ext.services`,
-`com.android.providers.settings`, `com.android.packageinstaller`, `com.android.webview`,
-`com.android.providers.media`, `com.android.documentsui`, `com.android.externalstorage`,
-`com.android.providers.downloads`, `com.android.settings`, `com.android.keychain` and
-`com.sprd.engineermode`. The helper takes the package facts directly from the main user's
-installed packages; the bootstrap has one shared-storage script and one result file.
-
-`ProfileSetup` decision (`ProfileSetupRules.decide(parentUserId = 0, users = profiles(0), marker)`):
-
-| Marker | Profiles of user 0 | Action |
+| 标记 | Main User 下的 Managed Profile | 决策 |
 | --- | --- | --- |
-| absent | no managed profile | `CREATE` |
-| absent | at least one managed profile | conflict `existing_without_marker` |
-| invalid marker | any | conflict `marker_invalid` |
-| valid marker | no managed profile | conflict `profile_missing` |
-| valid marker | more than one managed profile | conflict `multiple` |
-| valid marker | sole managed profile has another id | conflict `profile_mismatch` |
-| valid marker | sole managed profile disabled/quiet | conflict `disabled`/`quiet` |
-| valid marker | sole managed profile matches, enabled, not quiet | `ADOPT` |
+| 缺失 | 无 | `CREATE` |
+| 缺失 | 一个或多个 | `existing_without_marker` |
+| 无效 | 任意 | `marker_invalid` |
+| 有效 | 无 | `profile_missing` |
+| 有效 | 多个 | `multiple` |
+| 有效 | 唯一资料的 ID 不符 | `profile_mismatch` |
+| 有效 | 匹配但处于停用或安静模式 | `disabled` 或 `quiet` |
+| 有效 | 匹配、已启用且未处于安静模式 | `ADOPT` |
 
-`CREATE` calls the hidden `createProfileForUserEvenWhenDisallowed(name = "tekit", flags =
-FLAG_MANAGED_PROFILE, parent = 0, disallowedPackages)`, validates the returned user id, writes the
-marker immediately, then starts the user if not running (`startUserInBackground`) and polls up to
-60 s (500 ms interval) until running, unlocked and initialized. An unreadable initialization flag
-does not block a running, unlocked profile. The helper leaves a created profile and marker in place
-on failure; it never enables or un-quiets a profile and never replaces an existing marker. It sets
-and checks no profile owner. No profile owner is set or queried on adopt either.
+失败保留已完成的资料、标记、安装和进程状态，重试按同一决策表处理。资料冲突需要先核对标记与设备资料列表。标记也用于 Companion 的自动激活目标，并由 `managedProfile.delete` 在匹配时清除。资料移除的规则见 [removal.md](removal.md)。
 
-`profile.sh` removes the result and status files, writes `profile.started`, launches the helper in
-the background and waits up to 120 s, writing `rc=<n> timeout=no` when the helper exits or
-`rc=124 timeout=yes` and killing it on timeout. A zero helper exit without a non-empty result is
-reported as `rc=1`. On success the result file contains `userId=<id>`; on failure it contains
-`error=<single-line reason>`. The bootstrap requires `rc=0 timeout=no` and a valid `userId` in
-`1..99999`.
+## 进度与诊断
 
-The helper uses `SettingsStore` (main user) for the marker:
-`Settings.Global.tekit_managed_profile_user`, written as the decimal user id immediately after
-creation and read before the decision. The marker is also read by the daemon's
-`managedProfile.delete` and the Companion's automatic activation target. `ProfileDevices` reads
-`getProfiles`, checks managed-profile capacity (`canAddMoreManagedProfiles` with
-`FEATURE_MANAGED_USERS`), creates with `createProfileForUserEvenWhenDisallowed`, starts with
-`startUserInBackground`, reads `isUserRunning`/`isUserUnlocked`, and deletes with
-`removeUserEvenWhenDisallowed` for the deletion operation.
+在 `/sdcard/tekit` 读取本次结果，启动时清理前次诊断标记。缺少 `profile.started` 表示资料任务未启动，存在启动标记且缺少 `profile.status` 表示任务未结束。资料任务执行窗口为 120 秒，Bootstrap 读取结果的窗口为 150 秒。任务超时记录 `rc=124 timeout=yes`。
 
-## Upgrade notes
-
-- The shared-storage path, the script/status/result formats (`rc=`, `timeout=`, `userId=`,
-  `error=`) and the 120 s script/60 s profile-ready waits are a contract between the device helper,
-  the engineering-mode automation, the profile helper and the host installer. A format change
-  requires all of them in one release.
-- The profile marker is the decimal managed user id in
-  `Settings.Global.tekit_managed_profile_user`. The helper writes it on creation; the daemon reads it
-  through the main-user settings provider, and `managedProfile.delete` clears it only when it names
-  the deleted target.
-- The profile decision is pure and fail-closed: a marker is required to adopt, a managed profile
-  without a marker is not adopted, and a valid marker must name the sole managed profile enabled and
-  not quiet. `ProfileSetupRules` conflict names are part of the diagnostic output.
-- `disallowedPackages` is the `FLAG_SYSTEM` set minus the retained 14. A new retained package or a
-  changed package filter changes the created profile's package set and belongs in
-  `SystemPackageFilter`.
-- The bootstrap installs one base APK with the shell uid (2000) and package-installer name into the
-  managed user; the daemon's framework install primitive accepts base plus splits with uid 1000 and
-  the same package-installer name. Both rely on `install_whitelist` and the session installer
-  identity. The bootstrap ensures `app.tekit`'s whitelist entry; `companion.remove` removes it as the
-  main-side destruction and a later install/update re-ensures it through the install primitive.
-- `android:activate_vpn` is granted through AppOps for the managed user; the App obtains
-  `VpnService.prepare` consent itself. The bootstrap does not grant or bypass consent and configures
-  no main-user AppOp or accessibility component.
-- The appConfig extra is opaque to the bootstrap and installer, Base64-encoded by the helper, and
-  validated/applied only by the Primary's `ProductRuntime.applyInstallerConfig` on a fresh record.
-  The payload limit is 64 KiB before Base64.
-- The helper sets no profile owner, does not query one, and does not send an MDM refresh for the
-  profile. A new profile lifecycle step belongs in `ProfileSetup`/`ProfileSetupMain` and its scripts.
-- The profile helper runs from the pushed APK, not from an installed main-user App; it reads the
-  main user's system-package facts itself through the packaged `SystemPackageFilter` policy.
-
-## Code paths
-
-| Path | Role |
+| 文件 | 内容 |
 | --- | --- |
-| `adb/.../BootstrapMain.kt` | Entry, ordered managed-only bootstrap, appConfig, channel writes |
-| `adb/.../BootstrapScripts.kt` | Channel paths, profile script/command, status parsing |
-| `adb/.../ShellInstaller.kt` | Shell-owned single-base PackageInstaller session |
-| `adb/.../ShellSettings.kt`, `ShellAppOps.kt`, `ShellPermissions.kt`, `ShellCommands.kt`, `ShellContext.kt` | Settings, AppOps, permissions, CLI, Contexts with explicit target user |
-| `daemon/.../ProfileSetupMain.kt`, `profile/ProfileSetup*.kt`, `profile/ProfileDevices.kt`, `profile/SystemPackageFilter.kt` | Profile helper, rules, package policy and markers |
-| `protocol/.../DaemonLaunch.kt` | Direct daemon command and `LOG_BUFFER_PATH` |
-| `boot/installer/*` | Host installer phases and managed-only verification (see `boot/README.md`) |
+| `profile.started` | 资料任务已启动 |
+| `profile.log` | 资料任务的标准输出和错误输出，失败时返回日志尾部 |
+| `profile.status` | 完成状态 `rc=<n> timeout=<yes或no>` |
+| `profile.result` | 成功为 `userId=<id>`，失败为单行 `error=<reason>` |
+
+只有 `rc=0 timeout=no` 加上有效的 `userId` 才确认资料阶段成功。零退出码而结果为空转为失败。设备端部署成功后清理位于 `/data/local/tmp` 的输入 APK，保留诊断文件。
+
+## 升级与代码位置
+
+- 主机安装器、Bootstrap 与资料准备任务共用状态文件字段、资料用户 ID 的范围及超时语义，格式变更需同步发布。
+- 新建资料的系统软件包集合由随 APK 分发的策略计算，输入来自 Main User 的已安装包。系统包过滤和保留规则集中在 [SystemPackageFilter.kt](../../daemon/src/main/kotlin/app/tekit/daemon/profile/SystemPackageFilter.kt)。
+- 参数、退出和部署阶段见 [BootstrapMain.kt](../../adb/src/main/kotlin/app/tekit/adb/BootstrapMain.kt)，诊断格式见 [BootstrapScripts.kt](../../adb/src/main/kotlin/app/tekit/adb/BootstrapScripts.kt)，资料创建与就绪见 [ProfileSetup.kt](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ProfileSetup.kt)，资料判定见 [ProfileSetupRules.kt](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ProfileSetupRules.kt)。

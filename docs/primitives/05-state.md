@@ -1,31 +1,32 @@
 # 5. 设备状态
 
-这些状态会被 MDM 重置或被系统改回；写入后要读回确认，每次操作都幂等。
+设备状态分布在 Settings Provider、AppOps、PackageManager 和 OEM MDM 中。状态读取使用对应接口，
+MDM 或系统策略可以异步写入同一状态。
 
 ## 5.1 状态与键
 
-| 状态 | 机制 | 值/格式 |
+| 状态 | 接口 | 作用域与值 |
 | --- | --- | --- |
-| 无障碍服务 | `Settings.Secure.enabled_accessibility_services` + `accessibility_enabled` | 组件用 `:` 连接；后者 `1` |
-| ACTIVATE_VPN | AppOps `android:activate_vpn` | per-UID AppOp；`MODE_ALLOWED` / `MODE_IGNORED` / `MODE_DEFAULT` |
-| Always-on VPN | `Settings.Secure.always_on_vpn_app` / `always_on_vpn_lockdown` | 包名 / `1` 或 `0` |
-| 状态栏 VPN 图标 | `Settings.Secure.icon_blacklist` | 逗号列表；默认 `rotate,headset`；写入替换默认值 |
-| 助手 | `Settings.Secure.assistant` | 组件名 |
-| 应用/组件开关 | `IPackageManager.setApplicationEnabledSetting` / `setComponentEnabledSetting` | `DISABLED` / `DEFAULT` / `ENABLED` |
-| VPN 确认框 | `IPackageManager.setComponentEnabledSetting(com.android.vpndialogs/.ConfirmDialog)` | 停用组件可跳过确认框 |
-| ADB | `Settings.Global.adb_enabled` + helper 策略（[02](02-mdmservice.md)） | `1` / `0` |
-| 蓝牙 | helper 策略（[02](02-mdmservice.md)） | 见 [02](02-mdmservice.md) |
-| 常驻应用 | `Settings.Global.persistent_app_white_list` | 逗号列表 |
-| 安装白名单 | `Settings.Global.install_whitelist` | 分号包起来，`;a;b;`（[03](03-install.md)） |
-| boot count | `Settings.Global.boot_count`（`BOOT_COUNT`） | 系统维护的 boot 计数 |
+| 无障碍服务 | `Settings.Secure.enabled_accessibility_services` + `accessibility_enabled` | 每用户的冒号分隔组件列表与 `1` / `0` 开关 |
+| VPN AppOp | AppOps `android:activate_vpn` | 目标应用 UID 对应的 `MODE_ALLOWED` / `MODE_IGNORED` / `MODE_DEFAULT` |
+| Always-on VPN | `Settings.Secure.always_on_vpn_app` / `always_on_vpn_lockdown` | 每用户的包名及 `1` / `0` 锁定开关 |
+| 状态栏 VPN 图标 | `Settings.Secure.icon_blacklist` | 每用户的逗号分隔列表，未设置时使用默认值 `rotate,headset` |
+| 助手 | `Settings.Secure.assistant` | 每用户的组件名 |
+| 应用或组件开关 | `IPackageManager.setApplicationEnabledSetting` / `setComponentEnabledSetting` | 每用户的 `DISABLED` / `DEFAULT` / `ENABLED` |
+| VPN 确认组件 | `com.android.vpndialogs/.ConfirmDialog` | OEM 设备上的组件启用状态，VPN 授权状态见 §5.3 |
+| ADB | `Settings.Global.adb_enabled` 与 [helper 策略](02-mdmservice.md) | 设备级 `1` / `0` 和 MDM 策略 |
+| 蓝牙 | [helper 策略](02-mdmservice.md) | MDM 设备策略 |
+| 常驻应用 | `Settings.Global.persistent_app_white_list` | 设备级逗号分隔包名列表 |
+| 安装白名单 | `Settings.Global.install_whitelist` | 设备级列表，形如 `;a;b;`。见 [安装白名单](03-install.md#34-安装白名单) |
+| 启动计数 | `Settings.Global.boot_count`（`BOOT_COUNT`） | 系统维护的设备启动次数 |
 
-Settings 的读写走 [01](01-provider.md) 的 settings provider；`Settings.Secure` 是每用户设置，
-`Settings.Global` 设备级。Secure 键按目标用户的 `_user` 读写；Global 键也通过 provider 的调用形状
-访问。写 `null` 即“未设置”。
+Settings Provider 的 `_user` 指向 `Settings.Secure` 的目标用户。`Settings.Global` 设备共享，使用同形的
+Provider 调用参数。写 `null` 表示未设置。[外部 ContentProvider](01-provider.md)
 
 ## 5.2 多值 Secure 设置
 
-无障碍是冒号分隔的列表，只能读-改-写，不能覆盖别人的条目。列表要 trim、丢掉空项，值不变时不写：
+无障碍列表使用 `:` 分隔组件名。新增组件时保留已存条目，解析时去除条目首尾空白和空项。
+组件已存在时，本示例返回 `null`，表示无需写入列表。
 
 ```kotlin
 fun addComponent(value: String?, component: String, separator: Char): String? {
@@ -35,9 +36,8 @@ fun addComponent(value: String?, component: String, separator: Char): String? {
 }
 ```
 
-`accessibility_enabled` 为 `0`、但 `enabled_accessibility_services` 里已有组件时，仍需补写 `1`。
-`icon_blacklist` 同样是逗号列表：未设置时按系统默认 `rotate,headset` 起算；写这个键会整体替换系统
-默认值，所以读-改-写前先把默认值算进去。
+`accessibility_enabled` 是独立开关。组件列表包含目标服务且开关为 `0` 时，开关值仍决定总体启用状态。
+`icon_blacklist` 使用 `,` 分隔条目。写入会替换整个有效列表，未设置时以 `rotate,headset` 为读改写基线。
 
 ## 5.3 AppOps：隐藏的 `setMode` 与 VPN 预授权
 
@@ -70,53 +70,43 @@ if (stringOverload != null) {
 }
 ```
 
-读用公开的 `checkOpNoThrow(operation, uid, pkg) == MODE_ALLOWED`。uid 1000 的 manager 来自 system
-Context；uid 2000 的 manager 必须来自 `com.android.shell` 的 package Context，不能用 `android` 的
-Context 写 AppOps。
+公开接口 `checkOpNoThrow(operation, uid, pkg)` 返回当前模式。上述 `setMode` 需要具备
+相应权限和正确归因的 `AppOpsManager`。UID 1000 使用 system Context，UID 2000 的归因包为
+`com.android.shell`。
 
-`android:activate_vpn` 是 per-UID AppOp。`VpnService.prepare` 的预授权判断用
-`Binder.getCallingUid()` 调 `AppOpsManager.noteOpNoThrow(OP_ACTIVATE_VPN, uid, packageName)`：只有
-`MODE_ALLOWED` 才视为已预授权。预授权通过且 always-on/当前 prepared 包等其他条件也通过时，
-`prepare` 返回 `null`；否则返回确认 Intent。always-on 包被设置时系统会先对当前包执行
-`prepareInternal`，之后的 `prepare` 仍依赖这个 AppOp。
-
-因此，shell 通过 `com.android.shell` 的 package Context 调 hidden
-`AppOpsManager.setMode("android:activate_vpn", uid, pkg, MODE_ALLOWED)` 可让 App 的
-`VpnService.prepare` 静默通过；前提是 `uid` 必须是目标用户里的那个 App UID
-（`userId * 100000 + appId`），不能把主用户 UID 写到 managed 用户。shell 只写 AppOp 不等于调用
-hidden 的 `setVpnPackageAuthorization`；平台实际判断依据是 AppOp。App 仍要在启动 VPN 前检查
-`VpnService.prepare` 的结果。
+`android:activate_vpn` 的目标 UID 取自应用所在用户，Android 的编码为 `userId * 100000 + appId`。
+平台检查 VPN 预授权时使用 `Binder.getCallingUid()` 和包名调用 `noteOpNoThrow(OP_ACTIVATE_VPN, uid,
+packageName)`，`MODE_ALLOWED` 对应该项预授权。Always-on 配置与当前准备状态也参与平台判断。
+应用以 `VpnService.prepare` 的返回值判断下一步。返回 `null` 表示已准备，返回 `Intent` 时交互由系统界面处理。
 
 ## 5.4 组件 / 应用开关
 
-`DISABLED` 停用、`DEFAULT` 还原成清单默认值（不是 `ENABLED`，别把本来停用的组件打开）。
+`DISABLED` 停用应用或组件，`DEFAULT` 恢复清单默认值，`ENABLED` 显式启用。
 
 `IPackageManager` 的应用级与组件级签名及 SDK 切换见 [07 §7.3](07-hidden-api.md#73-按-sdk-选签名)。
 应用级 enabled 设置在设备上只有 5 参形式（末位 `callingPackage`）；组件级在 Android 13 及以前是
 4 参，Android 14 起多出 `callingPackage`。包不存在时 binder 抛 `IllegalArgumentException`。
 
-`sprd_engineermode_app` 域的进程没有 `package_service` 的 `service_manager find`，
-`Context.getPackageManager()` 与 `ServiceManager.getService("package")` 都不可用；包查询和开关要由
-能访问 package 的进程交来 binder。
+`sprd_engineermode_app` 域缺少 `package_service` 的 `service_manager find`，直接通过
+`Context.getPackageManager()` 或 `ServiceManager.getService("package")` 无法获取服务。若使用接收的
+`IPackageManager` Binder，调用仍受服务端的身份与权限检查。
 
 ## 5.5 常驻应用
 
-`persistent_app_white_list` 是 `Settings.Global` 的逗号列表。名单里的应用由 AMS 当作 persistent
-进程：进程退出后立即重启，`force-stop` 和安装替换都不会结束它。
+OEM 的 `persistent_app_white_list` 为 `Settings.Global` 中的逗号分隔包名列表。AMS 创建进程记录时
+按名单设置 persistent 标记，现有记录保留其标记。退出后 AMS 可按该记录重启进程，常规 force-stop
+或安装替换无法可靠回收 persistent 记录。
 
-- 标记在创建进程记录时确定。改名单不影响运行中的进程；进程崩溃后重启，标记仍在。
-- 替换 APK 后，AMS 用原来的 `ApplicationInfo` 重启进程，旧 APK 路径已删除，进程会反复崩溃重启，
-  直到设备重启。会自更新的应用不要放进名单。
-- 不重启设备去掉标记：先移出名单，再用 `IActivityManager.killUid(appId, userId, reason)` 丢弃记录；
-  新记录按当前名单判断，但 APK 路径仍是原来的，所以应在替换 APK 之前做。
-- 查询：`getRunningAppProcesses` 返回的隐藏字段 `flags` 含 `FLAG_PERSISTENT`（`1 shl 1`）。
-
-列表读-改-写要串行（并发安装会互相覆盖）；值没有变化时不要写空串。
+- `getRunningAppProcesses` 的隐藏 `flags` 字段包含 `FLAG_PERSISTENT`（`1 shl 1`）。
+- `IActivityManager.killUid(appId, userId, reason)` 可丢弃该用户下对应 appId 的进程记录。重建记录
+  重新读取名单。APK 替换后用缓存的 `ApplicationInfo` 重启，可能因归档路径失效而进入崩溃重启循环。
+- 对名单的写入替换整个值。使用同一锁可以协调进程内的读改写，多进程写入需要另外协调。列表不变时
+  保留存储值。
 
 ## 5.6 异步生效
 
-写 helper 策略后 MDM 是异步重算的，期间 `SettingsProvider` 仍拒绝 `adb_enabled=1`。
-要“写 → 读回 → 读回不匹配就重试”，不要写一次就当成功：
+Helper 策略由 MDM 异步重新计算。Settings Provider 在策略生效前可能拒绝 `adb_enabled=1`。
+下例在有限期限内写入并读回该键，直到读回值相符。调用结束时可通过读回区分已生效与等待超时。
 
 ```kotlin
 fun setSettingVerified(global: (String) -> String?, putGlobal: (String, String) -> Unit, value: String) {
@@ -130,4 +120,4 @@ fun setSettingVerified(global: (String) -> String?, putGlobal: (String, String) 
 }
 ```
 
-单次调用只做到有界等待；读回失败不回滚 helper 行。
+等待只涉及设置键，helper 策略行有独立的生命周期。

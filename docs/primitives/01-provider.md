@@ -1,11 +1,11 @@
 # 1. 外部 ContentProvider
 
-`ActivityThread.systemMain()` 拿到的 system Context 没有 ActivityManager 的 ProcessRecord，
-`context.contentResolver` 会被拒。跨进程访问用 `IActivityManager.getContentProviderExternal`
-取 `IContentProvider`：调用以 provider 宿主进程的 UID 执行，而且不需要 Context。
+`IActivityManager.getContentProviderExternal` 接收 authority、目标用户和引用 token，返回包含
+`IContentProvider` Binder 的句柄。它适用于通过 `ActivityThread.systemMain()` 取得 system Context 的
+进程。这类进程缺少 ActivityManager 的 `ProcessRecord`，无法按普通应用的 `ContentResolver` 路径取得句柄。
 
-calling package 随调用者 uid：uid 1000 用框架包 `android`，uid 2000 必须用
-`com.android.shell`；settings provider 会按调用者 uid 校验包名，`android` 属于 uid 1000。
+Provider 在宿主进程中处理请求，权限和归因检查依据 Binder 调用者身份。Settings Provider 校验调用包名与
+UID 的对应关系。UID 1000 的调用使用 `android`，UID 2000 的调用使用 `com.android.shell`。
 
 ## 1.1 取句柄（带重试）
 
@@ -38,12 +38,10 @@ fun openProvider(authority: String, userId: Int): ProviderHandle {
 }
 ```
 
-`userId` 是本次打开的目标用户，句柄携带并在释放时使用同一个值。
-
-`ProviderHandle.close()` 用打开它的 binder 释放：API 29+ 调
-`removeContentProviderExternalAsUser(authority, token, userId)`，SDK < 29 调
-`removeContentProviderExternal(authority, token)`。释放可重复调用（`closed` 标记）。provider
-死亡时释放会抛 `RemoteException`，本地没有资源要清，直接吞掉。
+`userId` 指明目标用户。释放引用使用打开时的 authority 和 token。API 29 起调用
+`removeContentProviderExternalAsUser(authority, token, userId)`，并传入原目标用户。API 28 使用
+`removeContentProviderExternal(authority, token)`。示例使用 `closed` 标记实现幂等关闭，释放时的
+`RemoteException` 表示远端已不可达。
 
 ```kotlin
 fun <T> withProvider(authority: String, userId: Int, block: (IContentProvider) -> T): T {
@@ -58,8 +56,8 @@ fun <T> withProvider(authority: String, userId: Int, block: (IContentProvider) -
 
 ## 1.2 call()：Settings 这类 Binder 服务态 provider
 
-9/10 上 `call(callingPackage, method, arg, extras)`、`call(callingPackage, authority, method, arg, extras)`；
-12+ 首参是 `AttributionSource`。
+API 31 起使用 `call(attributionSource, authority, method, arg, extras)`。使用包名归因的设备有四参数
+`call(callingPackage, method, arg, extras)` 和带 authority 的五参数形式。调用返回可空的 `Bundle`。
 
 ```kotlin
 fun call(provider: IContentProvider, authority: String, method: String, arg: String?, extras: Bundle?): Bundle? {
@@ -87,11 +85,12 @@ fun attributionSource(pkg: String): Any {
 }
 ```
 
-Settings provider：authority 固定 `settings`，方法 `GET_secure / PUT_secure / GET_global / PUT_global`，
-参数只有 `_user` 与 `value` 两个键。写 `null` 表示“未设置”。
+Settings Provider 的 authority 为 `settings`。设置名通过 `arg` 传递，`extras` 中的 `_user` 为
+`Int`，指向目标用户。GET 从返回 `Bundle` 的 `value` 读取字符串，PUT 在 `extras` 中传 `value`，
+可传 `null` 表示未设置。
 
-settings provider 的句柄与 `_user` 传本次目标用户；`Settings.Secure` 是每用户设置，
-`Settings.Global` 设备级。`_user` 是目标用户参数，与调用者 uid 无关。
+`GET_secure` / `PUT_secure` 访问每用户的 `Settings.Secure`。`GET_global` / `PUT_global` 访问
+设备共享的 `Settings.Global`。Provider 句柄和 `_user` 使用同一目标用户，Binder UID 由调用进程决定。
 
 ```kotlin
 fun getGlobal(key: String, userId: Int): String? = withProvider("settings", userId) { p ->
@@ -108,8 +107,9 @@ fun putGlobal(key: String, value: String?, userId: Int) = withProvider("settings
 
 ## 1.3 CRUD：按参数类型选重载
 
-query/insert/update/delete 在 9/11/12 上的参数个数与类型都不同（selection 从 String 进 Bundle，
-12 首参换成 AttributionSource）。按类型填充比按 SDK 判断稳：OEM 会回移或漏掉个别重载。
+Android 9、11、12 的 `query` / `insert` / `update` / `delete` 存在不同的参数个数和类型。筛选条件可
+作为独立的 `String` 与 `String[]` 参数，或放入 `Bundle`。Android 12 起首参使用 `AttributionSource`。
+OEM 可回移或省略重载，按设备暴露的实际签名填充参数。
 
 ```kotlin
 class Args(
@@ -172,14 +172,14 @@ private fun supported(types: Array<Class<*>>): Boolean = types.all {
 }
 ```
 
-返回值：`query` → `Cursor`，`insert` → `Uri`，`update` / `delete` → `Int`（`as? Int ?: 0`）。
-
-`insert` 返回的 `Uri` 末段是 provider 自己的 `_id`，不要拿它当业务 id；单行 URI 的
-update/delete 也按业务列匹配。
+`query` 返回 `Cursor`，读取完毕后关闭。`insert` 返回 `Uri`。`update` / `delete` 返回命中行数
+`Int`，示例可用 `as? Int ?: 0` 处理空结果。MDM Provider 的 `insert` 返回 URI 以数据库 `_id`
+结尾，业务行按 [MDM 接口](02-mdmservice.md) 指定的列匹配。
 
 ## 1.4 读 provider 里的文件
 
-`openAssetFile` 4 参，首参 9/10 是 callingPackage、12+ 是 `AttributionSource`。
+四参数 `openAssetFile` 接收调用归因、文件 URI、打开模式和取消信号。Android 9/10 的归因为包名，
+Android 12 起为 `AttributionSource`。`"r"` 请求只读描述符，取消信号可传 `null`。
 
 ```kotlin
 fun openAsset(provider: IContentProvider, uri: Uri): AssetFileDescriptor {
@@ -198,8 +198,8 @@ fun openAsset(provider: IContentProvider, uri: Uri): AssetFileDescriptor {
 }
 ```
 
-读到的字节按 OEM 外部输入处理：有大小上界，结构不符按协议错误返回，不要当成“空/未登录”。
-路径与字段见 [04 §4.3](04-api-server.md#43-登录态参数来源)。
+读取结束后关闭描述符。调用者按协议限制输入大小并校验结构，区分数据缺失和格式错误。
+文件路径和结构见 [登录态参数来源](04-api-server.md#43-登录态参数来源)。
 
 ## 1.5 平台异常
 
@@ -213,5 +213,4 @@ fun openAsset(provider: IContentProvider, uri: Uri): AssetFileDescriptor {
 | `ReflectiveOperationException` / `LinkageError` | 反射失败、桩签名与设备不符 |
 | `RuntimeException` | provider 或调用层其他错误 |
 
-provider 启动慢用重试覆盖；重试时间与间隔按 provider 启动时间调整。
-provider 里抛出的异常经 binder 回到调用方，调用方按平台异常类型处理。
+启动中的 Provider 可能暂时返回空句柄，可在期限内重试。权限拒绝与 Binder 失败直接按异常类型处理。

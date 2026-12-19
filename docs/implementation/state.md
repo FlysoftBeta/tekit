@@ -1,261 +1,73 @@
-# state
+# 状态与持久化
 
-Implementation contract for the App's persisted product state, its codec and store, and the state
-the daemon keeps only in memory. The state owner is `AppState`; the daemon never reads the file.
-`AppState` is the Primary's product record and is not a protocol DTO: no RPC accepts or returns it
-([protocol.md](protocol.md)). Platform state formats and asynchronous effects are in
-[`primitives/05-state.md`](../primitives/05-state.md).
+Primary (Managed Profile) 的 [`AppState`](../../app/src/main/kotlin/app/tekit/state/AppState.kt) 是产品记录。`ProductRuntime` 串行修改记录，并通过 `Snapshot` 发布最新值。跨进程使用 [协议 DTO](protocol.md)。Daemon 根据会话和 `system.policy` 重建设备策略，Companion (Main User) 读取它需要的系统设置镜像。
 
-Code: [`AppState.kt`](../../app/src/main/kotlin/app/tekit/state/AppState.kt),
-[`AppStateCodec.kt`](../../app/src/main/kotlin/app/tekit/state/AppStateCodec.kt),
-[`AppStateStore.kt`](../../app/src/main/kotlin/app/tekit/state/AppStateStore.kt),
-[`InstallerAppConfig.kt`](../../app/src/main/kotlin/app/tekit/state/InstallerAppConfig.kt),
-[`ProductRuntime.kt`](../../app/src/main/kotlin/app/tekit/ProductRuntime.kt),
-[`DaemonRuntime.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt),
-[`MainScope.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/MainScope.kt),
-[`companion/CompanionSetupRecovery.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionSetupRecovery.kt).
-Wire DTO shapes are in [protocol.md](protocol.md); the install/update records are used by
-[installation.md](installation.md).
+## 记录与恢复
 
-## File and writers
+`app-state.json` 位于 Primary 的 device-protected `files/`，备份在同目录下的 `backup/`。仅 `app.tekit` 主进程启动运行时，Companion 和 `UNSUPPORTED` 仅持有内存状态。Primary 在加载前读取 `exists()` 判定安装器配置能否应用。首次创建记录时，`loadOrSeed` 在发布快照前持久化 `PENDING`。已存在的记录按版本解码。完整进程入口见 [App 实现](app.md)。
 
-- Path: device-protected `files/app-state.json` (`createDeviceProtectedStorageContext().filesDir`).
-  Backups are in `files/backup/`.
-- Only the App's main process (`Application.getProcessName() == packageName`) constructs and starts
-  the runtime. Child processes return from `TekitApplication.onCreate` before the runtime is built.
-- The Primary opens the store once at `ProductRuntime.start`, captures `exists()` before the first
-  load, loads or seeds the record, publishes an immutable snapshot, and persists every state
-  change. `loadOrSeed` writes the fresh `PENDING` record when the file is missing, before the
-  initial snapshot and before the installer appConfig can write the record; an existing record is
-  loaded unchanged.
-- A non-owning role (`COMPANION`, `UNSUPPORTED`) builds `AppState()` in memory, publishes it, and
-  writes no product file. It does not read `app-state.json`; its `Snapshot.state` starts at the
-  defaults and changes only through its own runtime updates.
-- The daemon keeps no product state file. Its in-memory derived state and its bounded operation
-  journal are described below.
-- The installer `appConfig` is decoded by the App; the bootstrap helper passes the payload through
-  unchanged.
+[`AppStateStore`](../../app/src/main/kotlin/app/tekit/state/AppStateStore.kt) 的每个实例有一把锁，串行执行 `load`、`save` 和读改写的 `update`。`load()` 在文件缺失时返回默认值。读取失败向上抛出。解码失败的文件移到 `backup/app-state.json.corrupt-<epochMs>`，重名时追加 `-<n>`。`loadOrSeed` 随后写入解码失败时得到的默认记录（`DONE`），防止下次启动把隔离后的缺失视为首次安装。迁移原件移到 `backup/app-state.json.v<sourceVersion>`。保存先写 `<file>.tmp` 并 `fsync`，再用 `ATOMIC_MOVE` 和 `REPLACE_EXISTING` 替换目标，失败清理临时文件。
 
-## Schema: `AppState`, version 3
+## 产品记录 schema 3
 
-`AppStateCodec.CURRENT_VERSION = 3`. The default record is the value of the default constructor:
-
-| Field | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `version` | `Int` | `3` | Codec version; must equal `CURRENT_VERSION` to encode |
-| `config` | `AppConfig` | defaults | User intent; `toDevicePolicy` derives the daemon policy |
-| `companionSetupIntent` | `CompanionSetupIntent` | `DONE` | Whether the main Companion setup is owed; a fresh record is seeded `PENDING` |
-| `vpnWanted` | `Boolean` | `true` | Primary VPN master intent; only the Network page switch outranks it |
-| `managedApps` | `List<String>` | `[]` | Packages installed through the managed install path |
-| `mdmScope` | `List<String>` | `[]` | Packages tekit has written a catalogue row for |
-| `installClaims` | `List<InstallClaim>` | `[]` | Installs whose result is unknown |
-| `appListBlocklist` | `List<String>` | `[]` | Packages held out of application-list changes |
-| `display` | `DisplayState` | defaults | Density baseline, target and open trial |
-| `update` | `UpdateState` | defaults | Self-update crash-recovery record |
-| `logFilter` | `LogFilter` | defaults | Last log-page filter |
-
-`CompanionSetupIntent` is `PENDING`, `DONE` or `REMOVED`. `PENDING` records that a main Companion
-setup is owed; the Primary requests `companion.setup` once per process after a successful handshake
-([app.md](app.md)). `DONE` records a completed setup; an external removal is not re-created
-automatically. `REMOVED` records a user-removed main side and is written before `companion.remove`
-is called. The explicit Maintenance retry works from every recorded intent (PENDING retry, REMOVED
-restore, DONE repair) and records `PENDING`; it then goes through the handshake's policy and
-permission precondition, and setup is requested only by that handshake. `update.install` does not
-change the intent.
-
-`AppConfig`:
-
-| Field | Type | Default |
+| 字段 | 类型 | 默认值与业务含义 |
 | --- | --- | --- |
-| `blockTelemetry` | `Boolean` | `true` |
-| `useLocalPolicy` | `Boolean` | `true` |
-| `localPolicy` | `LocalPolicyConfig` | all five switches `true` |
-| `usbDebugging` | `Boolean` | `false` |
-| `allowDocumentsUi` | `Boolean` | `false` |
-| `allowBluetooth` | `Boolean` | `false` |
-| `alwaysRunApps` | `List<String>` | `[]` |
-| `autoActivation` | `Boolean` | `true` |
-| `findProcess` | `Boolean` | `false` |
-| `logCollect` | `LogCollectConfig` | below |
+| `version` | `Int` | `3`，编码时与 `CURRENT_VERSION` 一致 |
+| `config` | `AppConfig` | 用户配置，派生 `DevicePolicy` |
+| `companionSetupIntent` | `CompanionSetupIntent` | `DONE`，首次创建记录时写 `PENDING` |
+| `vpnWanted` | `Boolean` | `true`，Primary 的 VPN 开关意图 |
+| `managedApps` | `List<String>` | `[]`，经受管安装路径安装的包 |
+| `mdmScope` | `List<String>` | `[]`，tekit 写过目录行的包 |
+| `installClaims` | `List<InstallClaim>` | `[]`，安装结果待确认的包 |
+| `appListBlocklist` | `List<String>` | `[]`，应用列表变更的排除项 |
+| `display` | `DisplayState` | 基准、目标和试调均为空 |
+| `update` | `UpdateState` | `IDLE`，目标版本与起始时间为 `0`，目标 MD5 为 `""`，`detail` 为 `null` |
+| `logFilter` | `LogFilter` | 来源为 `LOGCAT` 和 `DMESG`，级别集合和关键字列表为空 |
 
-`autoActivation` defaults to `true` and is the product intent owned by the Primary's configuration;
-the Status page edits it through `updateConfig` only with a connected daemon. The daemon's main
-ensure writes the main-user `Settings.Global` mirror from the derived policy, and the Companion
-reads only that mirror. The mirror is a delivery of product state, not product state: a missing,
-`0` or unrecognised value is disabled, and only `1` enables automatic activation.
+`AppConfig` 的默认值如下。
 
-`LocalPolicyConfig` fields: `teaManage`, `userStrategy`, `devStrategy`, `wobSite`, `appSite` (all
-`Boolean`, default `true`). `LogCollectConfig`: `enabled = false`, `bootTrigger = false`,
-`keywords = []`, `presets = []`, `windows = {}`, `bufferMegabytes = 64`. `LogWindow`: `before: Int? =
-1000`, `after = 500`; `MAX_BEFORE = 10000`; map keys are trigger names, a trigger without an entry
-uses the default. `LogFilter`: `sources: Set<LogSource> = {LOGCAT, DMESG}`, `levels: Set<LogLevel> =
-{}`, `keywords: List<String> = []`; `LogSource` is `LOGCAT`/`DMESG`; `LogLevel` is `VERBOSE`,
-`DEBUG`, `INFO`, `WARN`, `ERROR`, `FATAL`; empty levels/keywords place no condition.
-
-`InstallClaim(packageName, versionCode, claimedAt: Long)` records an install intent.
-`DisplayState(baseDensity: Int? = null, targetDensity: Int? = null, trial: DisplayTrialState? =
-null)` and `DisplayTrialState(density: Int, startedAt: Long)` record the density surface.
-`UpdateState(phase: UpdatePhase = IDLE, targetVersionCode = 0, targetMd5 = "", startedAt = 0,
-detail: String? = null)` is the update recovery record.
-
-`AppConfig.toDevicePolicy(vpnEnabled)` maps `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`,
-`autoActivation`, `alwaysRunApps` and the supplied `vpnEnabled` into `DevicePolicy`. Telemetry, local
-policy, process lookup and log collection stay in the App. The daemon receives the policy only
-through `system.policy`; a restart relies on the App's attach/policy push.
-
-## Codec
-
-`AppStateCodec` uses a strict Kotlin JSON configuration: `encodeDefaults = true`, `explicitNulls =
-true`, `ignoreUnknownKeys = false`, `isLenient = false`.
-
-- `decode(text)` reads the envelope version, runs the upgrade chain one version at a time, then
-  strictly decodes `AppState`. Malformed JSON, a non-object record, a missing/non-integer version, a
-  version newer than `CURRENT_VERSION`, an upgrade gap, or an upgrade step that produces the wrong
-  version is `IllegalArgumentException`.
-- Absent fields with a declared default take the default; required fields must be present. A
-  version 3 record without `companionSetupIntent` therefore decodes as `DONE`.
-- `encode(state)` refuses a record whose `version` differs from `CURRENT_VERSION`.
-- The upgrades are `1 -> 2` and `2 -> 3`. `1 -> 2` removes
-  `logCollect.postTriggerSeconds` and `logCollect.retentionDays` from the config and writes
-  `version` `2`; `2 -> 3` injects `companionSetupIntent: DONE` and writes `version` `3`. A version
-  1 record runs both steps and ends `DONE`.
-- `versionOf(text)` reads only the envelope version and is used by the store to name the backup of
-  an upgraded record.
-
-`InstallerAppConfig.decode(encoded)` decodes standard (not URL-safe) Base64 with `NO_WRAP`, then
-strictly decodes `AppConfig` JSON. The version 1 log-duration fields are accepted and dropped, so an
-installer payload written for that shape applies. A malformed payload is `IllegalArgumentException`
-and is logged and ignored by the caller. `shouldApply(stateExistedAtStart, alreadyApplied)` is
-`!stateExistedAtStart && !alreadyApplied`: the Primary applies the payload only when the record did
-not exist at process start and at most once per process; a non-owning runtime updates only its
-runtime state. The payload replaces the whole `config` object; absent `AppConfig` fields take
-defaults.
-
-## Store
-
-`AppStateStore` owns one file with `java.io`/`java.nio.file` only. One lock per instance serializes
-`load`, `save` and `update` (read-modify-write).
-
-- `exists()` is called before the first load to distinguish a fresh install from an existing record.
-- `load()`: a missing file returns `AppState()`; a record with a bad/absent envelope or a failed
-  decode is moved to `backup/app-state.json.corrupt-<epochMs>` (with an `-<n>` suffix on a name
-  clash) and defaults are returned; a file read failure throws. A record older than
-  `CURRENT_VERSION` is upgraded, its original is moved to
-  `backup/app-state.json.v<sourceVersion>`, and the upgraded record is saved. A record newer than
-  the codec is rejected as unreadable and quarantined.
-- `loadOrSeed(initial)`: when the file is missing, writes and returns `initial`; otherwise loads the
-  record. When the existing file was quarantined as unreadable, its decoded default (`AppState()`,
-  with `DONE`) is written back so a later start does not read the missing file as a fresh install.
-  The Primary start uses this with the fresh `PENDING` record.
-- `save(state)` writes `<file>.tmp`, `fsync`s it, and atomically renames it over the record
-  (`ATOMIC_MOVE`, `REPLACE_EXISTING`); a failed write removes the temp file.
-- `update(block)` loads, applies `block`, saves, and returns the saved record.
-- `ProductRuntime` wraps every state change in a state lock, publishes a new `Snapshot`, refreshes
-  the VPN config snapshot, and pushes the derived policy to the attached daemon when the actor can
-  push policy.
-
-## Primary product runtime
-
-`ProductRuntime` owns `stores`, `Snapshot`, `snapshotFlow`, `logs` and the daemon session. Its
-published snapshot carries `state`, `daemonConnected`, `daemonStatus`, `permissions`, `statusText`,
-`lastError`, and the last messages for install, update, companion removal, managed-profile deletion
-and application-list sync.
-
-- `start()` for the Primary captures `exists()`, loads or seeds off the main thread through
-  `CompanionSetupTrigger.loadOrSeedFreshInstall` (a missing file is written as `PENDING` before the
-  initial snapshot), sets `vpnWanted` from the record, publishes the initial snapshot and `VpnConfig`,
-  marks `configLoaded`, registers the daemon listener, recovers an open update record and waits for
-  log storage.
-- `companionSetupIntent` transitions: a fresh seed is `PENDING`; an empty `companion.setup` failure
-  list changes `PENDING` to `DONE`; a failed or uncertain call leaves `PENDING`; `removeCompanion`
-  writes `REMOVED` before the daemon call and keeps it for every outcome; the explicit
-  `retryCompanionSetup` writes `PENDING` and clears the process one-shot from any intent, then joins
-  an active handshake and runs one when needed; setup is requested only after the handshake's policy
-  push and permission read succeed; `updateSelf` leaves the intent unchanged. The setup trigger is
-  `PRIMARY` + `PENDING` + a successful handshake + no request yet in this process.
-- The Primary persists state before or around each product action and publishes an immutable
-  snapshot after each write; UI reads `snapshotFlow`.
-- A non-owning role's `start()` publishes the runtime default `AppState` and registers the daemon
-  listener. It creates no log buffer and runs no update recovery. It constructs `AppStateStore`,
-  `DaemonClient`, the companion TUN/owner channels and the startup tracks; the store file is not
-  read or written.
-- `vpnWanted` changes only through the Primary's Network switch path (`startVpn`/`disableVpn`),
-  which persists it after the daemon accepts the policy and the one-shot restore result. The core
-  startup watch reads the in-memory value; the Companion reads the main user's
-  `always_on_vpn_app` instead.
-- `display` transitions are `trialStarted(base, target, startedAt)` (written before `display.try`),
-  `trialConfirmed(target)` and `trialCleared()`. The daemon owns the ten-second timer and exit-hook
-  rollback; the App persists the trial record and has no automatic startup recovery pass.
-- `update` is written before `update.install` and settled by `UpdateRecovery` from the managed
-  installed version; `INSTALLED` becomes `COMPLETE`, a success that lands after `FAILED` turns it back
-  to `COMPLETE`, and an `INSTALLING` record stays open for `SelfUpdate.TOTAL_TIMEOUT_MS + 60 s`.
-- `installClaims` are written before the catalogue row and cleared on a definite result; a possibly
-  executed failure keeps the claim and `mdmScope`. `mdmScope` stays on an install failure because the
-  row was written. The application-list keep set is `managedApps + mdmScope + installClaims`.
-- `logFilter` is persisted by the log page; the log buffer itself is a separate shared-storage file.
-- `appListBlocklist` is normalized (trimmed, non-empty, distinct, sorted) before persistence.
-
-## Daemon in-memory state
-
-The daemon is a live process with no product file. Its state is reconstructed from the process
-arguments, the attached sessions, provider objects and Ensure passes:
-
-| State | Source / lifetime |
+| 字段 | 默认值 |
 | --- | --- |
-| `targetUserId`, `mode` | `DaemonMain boot <userId>` or `DaemonMain daemon <userId>`; target validated as a managed profile. Fixed for the instance. |
-| `session`, `companionSession` | Bridge attach replies; each cleared on its bridge death. Companion session does not replace the primary. |
-| `packages`, `installer` | Bound to the primary `AppSession` for the daemon target; cleared with that session. |
-| `mainScope` | Fixed user-0 resources created at start: `SettingsStore`, `DisplayDensity(user 0)`, `AppOps`, `HelperPolicyStore`; `packages`/`installer` are published from the primary session; `ensureEngine` exists after the primary attaches; `baseline` is measured once. |
-| `mainScope.ensureEngine.policy` | Last `system.policy` payload; no default policy is applied before the first push. Passes are in memory. The engine's gate is the main `app.tekit` package; no pass writes while it is absent. |
-| `mainScope.baseline` | Display density measured once at companion attach or on the first `display.baseline(measure=true)`. |
-| `cgroupDetached` | Best-effort result of the cgroup move at start; reported by `system.status`. |
-| `lastError` | Most recent unexpected handler failure, startup-step failure, restart failure or removal cleanup failure; reported by `system.status`. |
-| `companionTun` | One held TUN descriptor and token from the companion; replaced/withdrawn/closed as in [bridge.md](bridge.md). |
-| `CompanionSetup` / `CompanionRemove` / `ManagedProfileDelete` reports | Built per call; failure lists returned in the result; post-reply failures go to `lastError`. |
-| Setup operation journal | `Settings.Global.tekit_companion_setup_journal` in the main-user settings scope; written before the setup protection/DNS window and cleared after its restores succeed. Transient operation recovery, not product state. |
+| `blockTelemetry`、`useLocalPolicy`、`autoActivation` | `true` |
+| `usbDebugging`、`allowDocumentsUi`、`allowBluetooth`、`findProcess` | `false` |
+| `alwaysRunApps` | `[]` |
+| `localPolicy` | `teaManage`、`userStrategy`、`devStrategy`、`wobSite`、`appSite` 均为 `true` |
+| `logCollect` | `enabled=false`、`bootTrigger=false`、`keywords=[]`、`presets=[]`、`windows={}`、`bufferMegabytes=64` |
 
-A daemon restart loses `EnsureEngine.policy`, `baseline`, `lastError`, the TUN and both sessions; the
-App's next handshake pushes the policy and permissions again. A daemon instance does not persist its
-Ensure policy, display baseline or sessions. The setup operation journal is the one persisted
-operation record: it lives in the main-user system settings, is recovered by the next
-`companion.setup` before a new capture, and is not read at daemon start. The daemon still keeps no
-product file.
+`logCollect.windows` 按触发器名称保存 `LogWindow`。默认窗口为 `before=1000`、`after=500`，`before=null` 表示整个系统缓冲区，有限的 `before` 上限为 `10000`。`LogFilter.levels` 支持 `VERBOSE`、`DEBUG`、`INFO`、`WARN`、`ERROR`、`FATAL`，空级别集合和空关键字列表分别表示不施加该项筛选。
 
-## Upgrade notes
+`AppConfig.toDevicePolicy(vpnEnabled)` 映射 `usbDebugging`、`allowDocumentsUi`、`allowBluetooth`、`autoActivation`、`alwaysRunApps` 和调用方传入的 `vpnEnabled`。遥测、本地策略、进程查询和日志采集配置由 App 使用。主用户的 `Settings.Global` 自动激活镜像由 Daemon 的主用户 Ensure 从策略写入。Companion 只在镜像值为 `1` 时启用自动激活。
 
-- Any `AppState` shape change bumps `AppStateCodec.CURRENT_VERSION` and adds an upgrade step for the
-  immediately preceding version; `encode` refuses a mismatched version, and a new step must produce
-  exactly the next version. There is no compatibility default for a removed field.
-- A new field is required unless it declares a Kotlin default. Records without a default fail
-  decoding and are quarantined as corrupt; add the upgrade step in the same change.
-- `AppStateStore` moves upgrade originals to `backup/app-state.json.v<sourceVersion>` and records
-  the codec cannot read to `backup/app-state.json.corrupt-<epochMs>`; do not change these names
-  without a migration step for the backup consumers (the backup directory is diagnostic only).
-- The daemon's in-memory state is rebuilt from the App and system services. A new daemon-side value
-  that must survive a daemon restart belongs in the App's state and must be pushed or read through an
-  explicit contract, not written by the daemon. The setup journal is operation recovery for the
-  main-user window and stays a daemon-written main-settings record; it is not product state.
-- The setup intent has a safe default: the constructor default and the version 2 upgrade inject
-  `DONE`, while a missing file is seeded `PENDING` by the Primary start. A new intent value must
-  update the version 3 codec/upgrade defaults, the Maintenance retry table and the App trigger.
-- `InstallerAppConfig` accepts the version 1 log-duration keys; keep that filter when changing
-  `LogCollectConfig` so installer payloads of either shape apply.
-- The Companion and Unsupported never persist product state. `Settings.Global` mirrors written by the main-scope
-  Ensure engine are device state, not product state; the auto-activation mirror is the main-user
-  delivery of the Primary's `autoActivation` intent and only `1` enables. Mirrors are read by
-  activation and removed by the two removal operations (see [removal.md](removal.md)).
+## 业务写入边界
 
-## Code paths
+- **Companion 设置**。`PENDING` 等待 Primary 握手发起设置，空失败列表将它写为 `DONE`，失败或结果不明保留 `PENDING`。用户移除时先写 `REMOVED` 再请求 Daemon。维护页显式重试接受每个枚举值并写回 `PENDING`。`DONE` 对应操作已完成，外部移除后的恢复由维护入口显式发起。自更新保留意图，握手细节见 [App 实现](app.md)。
+- **VPN**。Primary 网络开关路径更新 `vpnWanted`。启动先请求启用策略再写记录，关闭在策略与 `vpn.restore` 成功后写记录并停止服务。Companion 跟随主用户系统设置 `always_on_vpn_app`。参见 [VPN 运行时](vpn-runtime.md)。
+- **显示密度**。`DisplayState(baseDensity, targetDensity, trial)` 存储 `DisplayTrialState(density, startedAt)`。Primary 在 `display.try` 前保存试调，确认更新目标密度，成功取消后清除试调。Daemon 管理十秒计时和退出回滚，App 启动时无独立恢复任务。
+- **安装与目录**。`InstallClaim(packageName, versionCode, claimedAt)` 在写目录行前建立，结果明确时清除。可能执行过的失败保留 claim 和 `mdmScope`。已写的目录行在后续安装失败时依然属于 `mdmScope`。目录保留集合来自 `managedApps + mdmScope + installClaims`。应用列表排除项入库前去空白、去空项、去重并排序。
+- **更新**。`UpdateState(phase, targetVersionCode, targetMd5, startedAt, detail)` 在 `update.install` 前写入。`UpdateRecovery` 按 Primary 的已安装版本结算，已生效时将 `INSTALLED` 或 `FAILED` 结算为 `COMPLETE`。`INSTALLING` 的结算宽限期是 `SelfUpdate.TOTAL_TIMEOUT_MS + 60 s`。参见 [安装更新](installation.md)。
+- **日志**。日志页保存 `logFilter`，日志内容在单独的共享缓冲。参见 [App 日志](app.md)。
 
-| Path | Role |
+## 编解码与升级
+
+[`AppStateCodec`](../../app/src/main/kotlin/app/tekit/state/AppStateCodec.kt) 使用严格 JSON，`encodeDefaults=true`、`explicitNulls=true`、`ignoreUnknownKeys=false`、`isLenient=false`。输入必须是含数值型整型 `version` 的对象。格式错误、未知字段、高于当前版本、迁移缺档、迁移结果版本错误以及缺少必需字段时抛出 `IllegalArgumentException`。带 Kotlin 默认值的缺省字段取默认值。编码只接受 `CURRENT_VERSION`。
+
+- 当前接受 schema `3`，迁移表为空。迁移表按源版本索引，每步生成下一个相邻版本，直到达到 `CURRENT_VERSION`。
+- 调整记录形状时递增 `CURRENT_VERSION`，同时增加相邻版本迁移。变更枚举时同步更新创建记录的初始值、迁移默认值、运行时触发规则和维护页文案。
+
+[`InstallerAppConfig`](../../app/src/main/kotlin/app/tekit/state/InstallerAppConfig.kt) 解码标准 Base64 (`NO_WRAP`) 和严格 `AppConfig` JSON。Bootstrap 原样传递该负载。Primary 仅在进程启动时记录缺失且本进程尚未应用的条件下替换整个 `config`，记录中的其他字段由原状态保留。缺省配置字段取默认值，无效负载记日志。Activity 传递时机见 [UX](ui.md)。
+
+## Daemon 派生状态
+
+| 状态 | 生命周期 |
 | --- | --- |
-| `app/.../state/AppState.kt` | Schema and defaults; `toDevicePolicy` |
-| `app/.../state/AppStateCodec.kt` | Strict codec, version checks, upgrade map |
-| `app/.../state/AppStateStore.kt` | File I/O, backups, atomic save, update lock |
-| `app/.../state/InstallerAppConfig.kt` | Base64/config decode and apply gate |
-| `app/.../ProductRuntime.kt` | Snapshot, state changes, logs, handshake, per-feature state |
-| `app/.../DisplayTrial.kt` | Display trial transitions and recovery decisions |
-| `app/.../SelfUpdate.kt` | Update state transitions and recovery |
-| `app/.../logs/LogText.kt`, `logs/LogBlock.kt` | `LogFilter`, `LogSource`, `LogLevel` |
-| `daemon/.../DaemonRuntime.kt`, `MainScope.kt` | Daemon memory state; main-scope resources and the setup gate |
-| `daemon/.../companion/CompanionSetupRecovery.kt` | Setup operation journal key and codec (not product state) |
+| `targetUserId`、`mode` | 启动参数确定，目标校验为 Managed Profile，实例期间固定 |
+| `session`、`companionSession` | 来自各自的 Bridge attach，由对应 Binder 死亡清除 |
+| `packages`、`installer` | 绑定 Primary 会话，随该会话清除 |
+| `mainScope` | 固定主用户资源，Primary attach 后建立 Ensure 引擎 |
+| `mainScope.ensureEngine.policy` | 最近一次 `system.policy` 的设备策略。收到策略且主用户 `app.tekit` 存在时允许 Ensure 写入 |
+| `mainScope.baseline` | Companion attach 或首次 `display.baseline(measure=true)` 时测量 |
+| `cgroupDetached`、`lastError` | 启动时的进程组操作结果与最近的异常失败，经 `system.status` 发布 |
+| `companionTun` | 一个 TUN 描述符及其令牌，生命周期见 [Bridge](bridge.md) |
+| 设置 Companion、移除 Companion、删除 Managed Profile 的报告 | 每次调用各自生成，回复后的失败进入 `lastError` |
+
+Daemon 重启重新建立会话、策略和显示基准。需要跨重启保留的产品意图由 Primary 存档并经显式接口传递。`Settings.Global.tekit_companion_setup_journal` 是独立的主用户操作恢复记录，由下一次 `companion.setup` 在开始新操作前恢复。对应实现见 [`DaemonRuntime.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonRuntime.kt)、[`MainScope.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/MainScope.kt)、[`CompanionSetupRecovery.kt`](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionSetupRecovery.kt)。

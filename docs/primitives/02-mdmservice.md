@@ -1,24 +1,25 @@
 # 2. iflytek mdmservice
 
-OEM 的 MDM 服务进程（`com.iflytek.mdmservice`）把配置放在自己的库里，对外只开 ContentProvider。
-通过 [01-provider](01-provider.md) 打开，写入即以 mdmservice 的 UID 落地，并触发它的观察者。
+`com.iflytek.mdmservice` 通过两个 ContentProvider 访问其数据库。应用目录描述应用及版本信息，
+helper 策略记录设备策略覆盖项。Provider 在 MDM 服务的进程中写入数据，服务异步处理变更通知。
 
 | 用途 | authority | URI |
 | --- | --- | --- |
-| 应用目录 `APP_INFO` | `com.iflytek.mdmservice.provider.AppInfoProvider` | `content://…/policy` |
-| helper 策略 `HELPER_POLICY` | `com.iflytek.mdmservice.provider.PolicyHelperProvider` | `content://…/policy` |
+| 应用目录 `APP_INFO` | `com.iflytek.mdmservice.provider.AppInfoProvider` | `content://com.iflytek.mdmservice.provider.AppInfoProvider/policy` |
+| helper 策略 `HELPER_POLICY` | `com.iflytek.mdmservice.provider.PolicyHelperProvider` | `content://com.iflytek.mdmservice.provider.PolicyHelperProvider/policy` |
 
-uid 1000 用 calling package `android` 访问这两个 provider；uid 2000 的调用会被 provider 拒绝。
+这组 OEM 接口使用主用户的 Provider。UID 1000 以 `android` 归因访问，UID 2000 会遇到权限拒绝。
+句柄取得方式见 [外部 ContentProvider](01-provider.md)。
 
 ## 2.1 应用目录的列
 
-写入用 DaoImpl 认的 camelCase key，读和 selection 用表列名（大写）。
+`ContentValues` 使用 `DaoImpl` 接受的驼峰键。`Cursor` 和 `selection` 使用大写列名。
 
 | 写 key | 读列 | 说明 |
 | --- | --- | --- |
 | `appId` | `APP_ID` | 服务端的应用 id；与 `_id` 无关 |
 | `name` | `NAME` | |
-| `icon` | `ICON` | URL；空串写 null |
+| `icon` | `ICON` | URL，空白值写 `NULL` |
 | `packageName` | `PACKAGE_NAME` | 行的匹配键 |
 | `downloadUrl` | `DOWNLOAD_URL` | |
 | `type` | `TYPE` | OEM 列表的 `type`（`source` 落在这里） |
@@ -26,20 +27,16 @@ uid 1000 用 calling package `android` 访问这两个 provider；uid 2000 的�
 | `versionCode` | `VERSION_CODE` | |
 | `versionName` | `VERSION_NAME` | |
 | `isLimitVersion` | `IS_LIMIT_VERSION` | 写 NULL |
-| `appSignature` | `APP_SIGNATURE` | signer DER 的小写 hex MD5 |
-| `md5` | `MD5` | base APK 文件的小写 hex MD5 |
-| `rating` | `RATING` | 必须 Float |
+| `appSignature` | `APP_SIGNATURE` | 签名证书 DER 的小写十六进制 MD5，空白值写 `NULL` |
+| `md5` | `MD5` | base APK 文件的小写十六进制 MD5，空白值写 `NULL` |
+| `rating` | `RATING` | `Float` |
 
-其他要点：
+- `insert` 返回的 URI 以自增 `_id` 结尾。`appId` 是服务端应用标识，目录按 `PACKAGE_NAME=?` 匹配。
+- Provider 忽略 `projection` 和 `sortOrder`。更新时保留 `INSTALL_TIME` / `UNINSTALL_TIME`。
+  `SOURCE` / `APP_TYPE` / `SHOW_HIDING` 没有可写键。
+- 刷新请求由服务异步处理，广播没有完成回执。通过 Provider 回读可核对目录行是否写入。
 
-- `insert` 返回的 `Uri` 末段是自增 `_id`，与 `appId` 无关；update/delete 按
-  `PACKAGE_NAME=?` 匹配，不用返回的 URI。
-- `projection` 与 `sortOrder` 会被 provider 丢弃；selection 用列名，如 `PACKAGE_NAME=?`。
-- `INSTALL_TIME` / `UNINSTALL_TIME` 不写（保留原值）；`SOURCE` / `APP_TYPE` / `SHOW_HIDING` 没有可写 key。
-- 更新 0 行命中就改走 insert，重试幂等。
-- provider 是权威；写入后由 MDM 异步刷新，没有完成信号，读回决定结果。
-
-refresh 广播形状：
+目录刷新使用显式广播，action、组件和 extras 形状如下。
 
 ```kotlin
 context.sendBroadcast(Intent("com.iflytek.mdm.intent.ACTION_REFRESH_SERVICE_DATA")
@@ -65,12 +62,20 @@ withProvider(authority, userId) { provider ->               // 01 的句柄，�
     )) as Cursor
     val row = cursor.use { c -> if (c.moveToNext()) c.columns() else null }
 
-    // 写：key 用 camelCase
+    // 写入使用驼峰键
     val values = ContentValues().apply {
-        put("appId", appId); put("name", name); putNull("icon"); put("packageName", pkg)
-        put("downloadUrl", url); put("type", type); put("size", size)
-        put("versionCode", versionCode); put("versionName", versionName)
-        putNull("isLimitVersion"); put("appSignature", signature); put("md5", md5)
+        put("appId", appId)
+        put("name", name)
+        putNull("icon")
+        put("packageName", pkg)
+        put("downloadUrl", url)
+        put("type", type)
+        put("size", size)
+        put("versionCode", versionCode)
+        put("versionName", versionName)
+        putNull("isLimitVersion")
+        put("appSignature", signature.takeIf { it.isNotBlank() })
+        put("md5", md5.takeIf { it.isNotBlank() })
         put("rating", rating.toFloat())
     }
     invoke(provider, uri, "insert", Args(values = values))
@@ -99,8 +104,9 @@ fun Cursor.columns(): Map<String, Any?> = buildMap {
 
 ## 2.3 helper 策略行
 
-一行 = 一条 device policy 覆盖。`DEVICE` 列是 payload，`type` 是策略类型（`1` = USB enable，只有 > 0 才被读）。
-值语义：`0` 禁用 / `1` 允许 / `2` 未设置。只按自己识别的 `DEVICE` 行读改写，其他行不动。
+每行表示一条设备策略覆盖。`DEVICE` 保存策略内容，其完整字符串也是行匹配键。`type` 为策略类型，
+`1` 对应 `HELPER_POLICY_USB_ENABLE`。策略内容中的值 `0` 表示禁用，`1` 表示允许，`2` 表示未设置。
+更新和删除使用 `DEVICE=?` 精确匹配目标行。
 
 | 用途 | key / 列 | 值 |
 | --- | --- | --- |
@@ -133,8 +139,8 @@ withProvider(authority, userId) { provider ->
 
 ## 2.4 应用列表写入形状
 
-- 行按 `PACKAGE_NAME` 匹配；已有行原地 update（保留 `_id`），没有行 insert。
-- UPDATE 写整行新值，包括 `APP_INFO` 里的其它列。
-- 批量写入不是事务，逐包执行；update 命中 0 行改走 insert，重复 apply 幂等。
-- 行里的 `versionCode` / `versionName` / `md5` / `appSignature` 必须描述实际要装的那个 APK
-  （安装后的目录校验见 [03](03-install.md#33-mdm-对已安装包的目录校验)）。
+- 先按 `PACKAGE_NAME` 更新整组可写字段，保留匹配行的 `_id`。`update` 返回 `0` 时插入。
+- 每个 Provider 调用独立执行。批量更新可能部分完成，串行重试可按包名更新已写入的行。同包并发写入时，
+  `update` 返回 `0` 到 `insert` 之间没有事务保护。
+- `versionCode` / `versionName` / `md5` / `appSignature` 描述实际安装的 APK。
+  [MDM 对已安装包的目录校验](03-install.md#33-mdm-对已安装包的目录校验)

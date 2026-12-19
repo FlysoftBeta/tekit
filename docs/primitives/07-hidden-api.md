@@ -1,9 +1,8 @@
 # 7. hidden API
 
-`android.jar` 里没有的类/方法（system API、@hide binder 接口）只能通过反射或自建编译桩访问。
-编译桩只声明签名，方法体与显式构造器抛 `RuntimeException("Stub!")`；运行期 bootclasspath 上的
-真实类优先，桩不会被加载。参数表必须与设备上的 binder 完全一致（类型、顺序、个数），否则运行时
-`NoSuchMethodError`。纯反射调用不需要建桩。
+公开 `android.jar` 未声明的 system API 与 `@hide` Binder 接口可用编译桩声明，也可按运行时签名反射。
+编译桩的方法体与显式构造器抛 `RuntimeException("Stub!")`，设备在运行时提供 bootclasspath
+上的实际类型。直接调用要求参数类型、顺序和数量与设备一致，签名不匹配可引发 `NoSuchMethodError`。
 
 ## 7.1 桩清单
 
@@ -26,9 +25,9 @@
 | `android.app.usage.IUsageStatsManager` | `queryEventsForUser(beginTime, endTime, userId, callingPackage)` + `Stub` |
 | `android.app.UiAutomation` | `getRootInActiveWindow`、`performGlobalAction` |
 
-`Stub` 写成 `abstract class Stub extends Binder implements X`，构造器、`asInterface`（以及需要时的
-`asBinder`）都抛 `Stub!`：编译期只需要它能被继承和调用，运行时用的是真类。进程自己实现的回调
-（`IIntentSender.Stub`、`IPackageDeleteObserver2.Stub`）继承的也是运行时的真 Stub。
+`Stub` 的声明形状是 `abstract class Stub extends Binder implements X`。构造器、`asInterface`
+以及桩中声明的 `asBinder` 都抛 `Stub!`。回调类型 `IIntentSender.Stub` 和
+`IPackageDeleteObserver2.Stub` 在设备上由实际框架类提供。
 
 桩里没有的隐藏方法直接反射：`getTaskSnapshot(int, boolean)`、`AppOpsManager.setMode`、
 `UiAutomation.connect/getServiceInfo/setServiceInfo/injectInputEvent`、`DevicePolicyManager.getProfileOwnerAsUser(int)`、
@@ -50,16 +49,16 @@ fun packageManager(): IPackageManager =
 val windowManager = IWindowManager.Stub.asInterface(reply.getBinder("windowManager"))
 ```
 
-`ServiceManager.getService` 受调用进程 SELinux 域的 `service_manager find` 约束：
-`sprd_engineermode_app` 域找不到 `package`、`window`、`activity_task`、`usagestats`，这些 binder 只能
-由能访问的进程交来（[10](10-bridge.md)）；`device_policy` 也不在 `sprd_engineermode_app` 域的 find
-名单里，profile owner 查询走能访问该服务的进程（[7.7](#77-用户与-managed-profile)）；`activity`、
-settings provider 与 system Context 的 `UserManager` 可以自己用。shell 域可以直接取 `package` 和 `activity`。
+`ServiceManager.getService` 按调用进程的 SELinux 域检查 `service_manager find`。
+参考策略中 `sprd_engineermode_app` 能查找 `activity`，可用 settings provider 及 system Context 的
+`UserManager`，但无法查找 `package`、`window`、`activity_task`、`usagestats` 和 `device_policy`。
+`shell` 可直接查找 `package` 和 `activity`。查找服务与通过 Binder 引用调用服务各有权限检查，见
+[Binder 桥](10-bridge.md)和 [ACL](12-acl.md)。
 
 ## 7.3 按 SDK 选签名
 
-同一个 binder 方法在不同版本上参数不同，桩里两版都声明，调用处切换。片段里的 `userId` 是本次
-调用的目标用户参数，与调用者 uid 独立。
+同一 Binder 方法可随 Android 版本更换签名。桩可声明多个重载，调用处按设备 SDK 选择。
+`userId` 指定目标用户，与调用者 uid 独立。
 
 ```kotlin
 val uid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -87,8 +86,8 @@ if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
 }
 ```
 
-应用级 enabled 设置没有版本分支：设备上只有 5 参形式（末位 `callingPackage`），4 参形式是 Android 13
-及以下的**组件**签名，不能用在应用级；组件签名从 Android 14 起多出 `callingPackage`：
+应用级 enabled 设置始终使用末位为 `callingPackage` 的五参签名。组件级设置在 Android 13 及以下
+使用四参签名，在 Android 14 起使用五参签名。
 
 ```kotlin
 packageManager.setApplicationEnabledSetting(pkg, state, 0, userId, "android")
@@ -102,7 +101,7 @@ packageManager.setApplicationEnabledSetting(pkg, state, 0, userId, "android")
 
 ## 7.4 隐藏构造 / 隐藏字段（反射）
 
-公开类型的隐藏构造是常见需求：包一层 binder，行为才符合当前版本。
+公开 SDK 类型可能以隐藏构造器封装 Binder 接口。构造器的参数类型以设备上的实际签名为准。
 
 ```kotlin
 // PackageInstaller.Session(IPackageInstallerSession)
@@ -132,7 +131,7 @@ val builder = Class.forName("android.content.AttributionSource\$Builder")
 
 ## 7.5 显示密度
 
-`IWindowManager` 上就是 `wm density` 那几个调用：
+`IWindowManager` 提供显示密度的初始值、当前值、指定用户的覆盖值设置与清除操作。
 
 ```kotlin
 val initial = wm.getInitialDisplayDensity(Display.DEFAULT_DISPLAY)   // 面板值；部分 OEM 会抛
@@ -142,33 +141,27 @@ wm.setForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, density, userId)
 wm.clearForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, userId)   // 回到“无 override”
 ```
 
-- `setForcedDisplayDensityForUser` / `clearForcedDisplayDensityForUser` 要求
-  `android.permission.WRITE_SECURE_SETTINGS`；uid 1000 的 system appId 在 AOSP 权限检查中放行，
-  OEM 仍可能追加校验。只接受 `Display.DEFAULT_DISPLAY`，其他 display 抛 `IllegalArgumentException`。
-- 立即生效要求目标 `userId` 等于当前前台用户：相等时修改当前 display 的 forced density；不相等时
-  只写该用户的 `Settings.Secure.display_density_forced`，等该用户成为当前用户才应用。`clear` 同理，
-  只有当前用户才会立即恢复初始密度。因此调用成功不等于显示已改变，要看目标用户是否为当前用户。
-- `getInitialDisplayDensity` / `getBaseDisplayDensity` 通过 `displayContent.hasAccess(callingUid)` 读取；
-  默认 display 的 access 通常对普通调用放开，但部分 OEM 的 `getInitialDisplayDensity` 会抛错或返回
-  非正值，所以回退到 `getBaseDisplayDensity`。
-- 目标等于面板值时用 `clear…` 而不是 `setForced…(initial)`，设备才回到无 override 的状态。
-- OEM 是否追加权限/SELinux 检查、显示是否回滚需真机确认。
+- 修改和清除覆盖值要求 `android.permission.WRITE_SECURE_SETTINGS`。AOSP 权限检查允许 system appId
+  调用，OEM 可能追加检查。两个接口仅接受 `Display.DEFAULT_DISPLAY`，其他显示 ID 引发
+  `IllegalArgumentException`。
+- 设置覆盖值时，前台用户的当前显示密度立即更新，后台用户只更新自己的
+  `Settings.Secure.display_density_forced`，切到该用户后才应用。清除遵循相同的用户边界。
+- 读取初始和当前密度通过 `displayContent.hasAccess(callingUid)` 检查。部分 OEM 的
+  `getInitialDisplayDensity` 会抛异常或返回非正值，此时可读取 `getBaseDisplayDensity`。
+- 清除接口恢复无覆盖值状态，设置接口始终写入密度覆盖值，即使参数等于面板值。
+- 设备实际的 OEM 权限、SELinux 检查和密度恢复行为需分别验证。
 
 ## 7.6 反射约定
 
-- 能直接按桩签名调用的，不用反射；需要按运行时类型选重载、或桩里没有的隐藏成员，才用反射。
-  公开成员按签名 `getMethod` / `getConstructor` 取；隐藏成员用 `getDeclared…` 后设
-  `isAccessible = true`。
-- `InvocationTargetException` 必须 unwrap（`targetException`），否则真正的 `SecurityException` 会被
-  包装成普通异常。
-- `ReflectiveOperationException` 与 `LinkageError`（含 `NoSuchMethodError`）分开捕获：桩签名与设备
-  不符时表现为后者，它是 `Error` 不是 `Exception`。
-- 反射结果强转前判 null，`as? Type ?: throw`。
+- Java 可见性为 public 的成员用 `getMethod` 或 `getConstructor`。需要访问类内声明的非公开成员时，
+  用 `getDeclared…` 获取并设置 `isAccessible = true`。
+- 从 `InvocationTargetException.targetException` 取得设备 API 实际抛出的异常，包括 `SecurityException`。
+- 反射异常是 `ReflectiveOperationException`，签名链接失败可表现为 `LinkageError`，例如 `NoSuchMethodError`。
+- 反射返回值按预期类型做可空转换，例如 `as? Type ?: throw`。
 
 ## 7.7 用户与 managed profile
 
-profile 管理用 system Context 的 `UserManager`；Android 9 的 profile 方法不在公开 SDK，按运行时
-签名反射：
+在 Android 9 上，system Context 的 `UserManager` 提供隐藏的 profile 方法，按设备上的签名反射调用。
 
 ```kotlin
 // Android 9 的隐藏方法
@@ -198,7 +191,7 @@ val remove = manager.javaClass.getMethod(
 val removed = remove.invoke(manager, userId) as Boolean
 ```
 
-- 有的构建只有一参 `getProfiles(int)`；它同样返回启用和禁用的 profile。
+- 部分构建提供一参 `getProfiles(int)`，返回启用及禁用的 profile。
 - `createProfileForUserEvenWhenDisallowed(name, flags, parentUserId, disallowedPackages)` 返回
   `UserInfo` 或 null（没有失败原因）；`FLAG_MANAGED_PROFILE = 0x20`。它不设 profile owner，也不启动
   新 profile。
@@ -210,12 +203,12 @@ val removed = remove.invoke(manager, userId) as Boolean
   完成后才 `finishRemoveUser`/`removeUserState`；调用后立即 `getProfiles` 可能仍看到这个禁用用户，
   调用方要等待用户列表变化。OEM 可能不暴露该方法：反射 `getMethod("removeUserEvenWhenDisallowed", int)`
   缺失时按“不可用”处理，不要假成功。真机时序与 OEM 可用性未验证。
-- `UserInfo` 是隐藏类，按公开字段 `id`、`flags` 反射读取。`flags` 里：`FLAG_INITIALIZED = 0x10`、
-  `FLAG_MANAGED_PROFILE = 0x20`、`FLAG_DISABLED = 0x40`、`FLAG_QUIET_MODE = 0x80`；`enabled` 是
-  `FLAG_DISABLED` 为 0。
-- 启动用户走隐藏的 `IActivityManager.startUserInBackground(int)`，返回 boolean；managed profile
-  只在后台启动，不切到前台。`isUserRunning(UserHandle)`、`isUserUnlocked(UserHandle)` 是公开方法，但
-  `UserHandle.of(int)` 是隐藏的，用 `UserHandle.getUserHandleForUid(userId * 100000)` 取句柄。
+- 隐藏类 `UserInfo` 的 `id` 和 `flags` 是可反射读取的公开字段。`FLAG_INITIALIZED = 0x10`、
+  `FLAG_MANAGED_PROFILE = 0x20`、`FLAG_DISABLED = 0x40`、`FLAG_QUIET_MODE = 0x80`。
+  `FLAG_DISABLED` 位未设置时表示已启用。
+- `IActivityManager.startUserInBackground(int)` 启动后台用户并返回 boolean。公开的
+  `isUserRunning(UserHandle)` 和 `isUserUnlocked(UserHandle)` 可查询启动与解锁状态。
+  可通过 `UserHandle.getUserHandleForUid(userId * 100000)` 得到用户句柄，`UserHandle.of(int)` 属于隐藏 API。
 - 包的枚举和 `FEATURE_MANAGED_USERS` 查询走 `IPackageManager`：Android 9 的
   `getInstalledPackages(int flags, int userId)` 返回 `ParceledListSlice`，flag 可用
   `MATCH_ANY_USER = 0x00400000`、`MATCH_UNINSTALLED_PACKAGES = 0x00002000`；`hasSystemFeature(name, version)`

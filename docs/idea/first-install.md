@@ -1,78 +1,28 @@
-# First install
+# 首次安装
 
-**Intent.** An unprovisioned device gets a managed profile, the managed App and a running managed
-daemon without root, driven from the host. The main Companion is assembled separately by the
-App-side Companion setup after the managed Primary starts. First install has no in-app onboarding,
-no main-user data import, no boot-network check and no automatic rollback of a partial install.
+首次安装通过主机发起 Bootstrap，为未配置的设备建立可运行的 Managed Profile、Primary 和 Daemon。
 
 ```mermaid
 flowchart LR
-  host["host installer"] -->|"push APK and optional appConfig"| shell["device helper (uid 2000)"]
-  shell -->|"ensure the installation's<br/>install whitelist entry"| whitelist["install whitelist entry"]
-  shell -->|"engineering page: profile helper (uid 1000)<br/>from the pushed APK, App package policy"| profile["managed profile created or adopted<br/>marker written"]
-  shell -->|"install the base APK"| primary["managed-profile App"]
-  shell -->|"storage permissions and VPN AppOp"| primary
-  shell -->|"start with appConfig"| primary
-  shell -->|"engineering page: daemon command"| daemon["daemon for the managed target"]
-  host -->|"verify managed profile/marker, managed App and daemon"| done["first install complete"]
-  primary -.->|"App-side Companion setup<br/>after the daemon attaches"| companion["main Companion in the main user"]
+  host["主机提供签名 APK 与可选配置"] --> profile["准备 Managed Profile"]
+  profile --> primary["安装并启动 Primary"]
+  primary --> daemon["直接启动 Daemon"]
+  daemon --> proof["主机检查资料、标记、安装与进程"]
+  primary -.-> setup["Daemon 接入后由 Primary 发起 Companion 设置"]
 ```
 
-> 构想 → Intent：one host-driven run provisions the managed profile, the managed App and the
-> managed daemon; the main Companion belongs to the App-side Companion setup.
+> 构想 → Intent：一次 Bootstrap 建立可运行的 Managed Profile，Main User 中的 Companion 由独立的设置流程装配。
 
-## Rough assembly
+## 配置链
 
-The host pushes the signed App APK with an optional opaque installer configuration. The device
-helper runs as the shell user, reads the APK metadata and ensures the installation's install
-whitelist entry. It uses the shell package context for settings and AppOps attribution.
+1. 主机提交已签名的 APK 和可选安装配置。设备侧准备安装条件，再由 APK 内的资料辅助程序根据应用随包携带的策略创建或接管 Managed Profile。
+2. 设备侧在就绪的 Managed Profile 中安装并启动 Primary。安装配置由 Primary 校验，只有新建的产品记录接收该配置。无效配置会被记录并忽略。
+3. Bootstrap 针对已确认的 Managed Profile 直接启动 Daemon。主机确认资料及标记一致、Primary 已安装、对应的 Daemon 进程存在。Primary 与 Daemon 的实际连接是后续产品流程的前提。
 
-The profile helper runs as uid 1000 from the pushed APK with the App's packaged managed-profile
-package policy. It creates or adopts the managed profile, writes the marker, waits for the profile
-to be ready and reports the managed user id. The marker and the profile lifecycle belong to the
-helper. The profile exists before the managed App install.
+Bootstrap 的验证范围止于 Managed Profile。Profile Owner 不参与该流程，也没有启动网络检查。Main User 中的 Companion 和主侧策略由 [Companion 设置](companion.md) 处理。
 
-The managed App is installed from one base APK into that profile with a shell-owned session, then
-granted its storage permissions and VPN AppOp. The managed Primary starts with the optional
-installer configuration; the App validates and applies that configuration only to a fresh product
-record, and the shell helper decodes no part of it.
+## 中途失败
 
-The daemon starts for the managed target made by the profile helper, and the host waits for the
-process. The daemon is started directly; this path writes no deliberate-stop suppression and
-records no automatic-activation attempt. The host verifies the managed profile/marker, the managed
-App and the daemon process only. The bootstrap installs no main Companion, writes no main-user MDM row, configures no
-main-user policy setting and runs no boot-network check. The installation's install whitelist entry
-is ensured as an install-primitive step of this path.
+资料冲突保留现场，供操作者核对系统资料与标记。安装或启动中途失败时，已经建立的资料、标记和安装仍可供重跑复用。Bootstrap 通过重跑恢复，资料与安装不会自动回退。
 
-The main Companion is not a first-install step. After the managed Primary starts and its daemon
-attaches, the Primary's recorded Companion setup intent drives the App-side Companion setup, which
-creates or registers the main Companion and applies the main-user policy. That path is in
-[Companion setup](../architecture/README.md#companion-setup) and its intent model is in
-[Companion setup intent](../architecture/README.md#companion-setup-intent).
-
-## Staged path
-
-| Phase | Move | Success signal | Failure boundary |
-| --- | --- | --- | --- |
-| Provision | Read the pushed APK, ensure the install whitelist entry, run the profile helper from that APK | The managed profile is ready and the marker names it | A conflict changes nothing; a failure leaves the created profile and marker for diagnosis; rerun after fixing the state |
-| Managed install | Install the base APK into the profile and grant storage permissions and the VPN AppOp | The managed App is installed in the profile | The profile stays; a later install or rerun retries |
-| Primary start | Start the managed Primary with the optional installer configuration | The managed Primary runs; a fresh record receives the configuration | An invalid configuration is logged and ignored; the install is not undone |
-| Daemon start | Start the daemon for the managed target and wait for the process | The daemon process exists for that target | A missing daemon fails the run; rerun after checking the marker, the managed user and the daemon log |
-| Verify | The host checks the managed profile/marker, the managed App and the daemon process | The managed provision is complete | A rerun reuses the completed profile, marker, install and daemon |
-
-## Failure boundaries
-
-- There is no automatic uninstall, profile deletion, profile repair or partial-install rollback.
-  A rerun is the retry path and reuses the completed steps.
-- A profile conflict leaves the state for diagnosis; an unmarked profile is not adopted
-  automatically.
-- A main Companion setup failure belongs to the Companion setup path and leaves the App setup
-  intent `PENDING`; the main ensure loop converges and an explicit retry is available.
-- No step checks a profile owner, and the host verifies no main-user placement.
-
-The installation and role model is in
-[installation and roles](../architecture/README.md#installation-and-roles); the bootstrap
-boundary is in [Bootstrap](../architecture/README.md#bootstrap). The device path is in
-[bootstrap-helper](../implementation/bootstrap-helper.md) and the package-install contract is in
-[installation](../implementation/installation.md). The profile intent is in [profile](profile.md);
-the later installation update is in [update](update.md).
+资料生命周期见 [Managed Profile](profile.md)。主机所用产物见 [发布](release.md)，设备端约定见 [Bootstrap 实现](../implementation/bootstrap-helper.md)。
