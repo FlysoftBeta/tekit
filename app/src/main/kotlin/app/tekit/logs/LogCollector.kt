@@ -3,8 +3,8 @@ package app.tekit.logs
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
-import app.tekit.DaemonClient
-import app.tekit.DaemonRegistry.Attachment
+import app.tekit.ipc.DaemonClient
+import app.tekit.ipc.DaemonRegistry.Attachment
 import app.tekit.protocol.describe
 import app.tekit.state.LogCollectConfig
 import java.io.IOException

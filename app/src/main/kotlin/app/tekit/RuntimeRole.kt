@@ -19,3 +19,11 @@ internal object RoleResolver {
         else -> RuntimeRole.UNSUPPORTED
     }
 }
+
+internal inline fun verifyManagementAuthority(verify: () -> Boolean): Boolean =
+    try {
+        verify()
+    } catch (_: RuntimeException) {
+        // An unavailable Android query cannot grant access.
+        false
+    }

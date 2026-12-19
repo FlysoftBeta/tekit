@@ -1,6 +1,6 @@
 package app.tekit.primary
 
-import app.tekit.PendingInstalls
+import app.tekit.primary.apps.PendingInstalls
 import app.tekit.protocol.describe
 import app.tekit.state.AppState
 import app.tekit.vpn.CrossProfileVpnSession
@@ -8,7 +8,6 @@ import app.tekit.vpn.VpnConfig
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
 import app.tekit.vpn.VpnStateSource
-import app.tekit.vpnConfigOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow

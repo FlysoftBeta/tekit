@@ -7,7 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import app.tekit.ProductRuntime
+import app.tekit.primary.ProductRuntime
 import app.tekit.R
 import app.tekit.state.CompanionSetupIntent
 

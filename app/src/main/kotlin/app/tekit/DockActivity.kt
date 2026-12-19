@@ -9,10 +9,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import app.tekit.dock.DockCard
 import app.tekit.dock.DockController
+import app.tekit.dock.DockWindowGate
 import app.tekit.dock.launchPackage
 import app.tekit.ui.DockActions
 import app.tekit.ui.DockScreen
 import app.tekit.ui.LauncherApp
+import app.tekit.ui.ManagementGatedActivity
+import app.tekit.ui.ProductUiEntry
 import app.tekit.ui.TekitTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -111,25 +114,4 @@ class DockActivity : ManagementGatedActivity() {
         finish()
         overridePendingTransition(0, 0)
     }
-}
-
-/**
- * Whether a new ASSIST that reaches an existing assistant activity starts a new board.
- *
- * The activity owns the gate: [onResumed] and [onPaused] follow the window, and [resetOnNewIntent]
- * is asked before the board is replaced. While the window is resumed the dock is already showing
- * the current board, so the request is ignored; on the way back it is reset.
- */
-internal class DockWindowGate {
-    private var resumed = false
-
-    fun onResumed() {
-        resumed = true
-    }
-
-    fun onPaused() {
-        resumed = false
-    }
-
-    fun resetOnNewIntent(): Boolean = !resumed
 }

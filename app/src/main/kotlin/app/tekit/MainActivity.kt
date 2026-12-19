@@ -3,6 +3,7 @@ package app.tekit
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import app.tekit.companion.activation.ActivationController
 
 /**
  * The launcher entry. It has no window: the managed Primary opens [SettingsActivity], the

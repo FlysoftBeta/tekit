@@ -19,9 +19,9 @@ import android.util.Log
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.ContextCompat
-import app.tekit.DaemonClient
+import app.tekit.ipc.DaemonClient
 import app.tekit.SettingsActivity
-import app.tekit.ProductRuntime
+import app.tekit.primary.ProductRuntime
 import app.tekit.R
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode

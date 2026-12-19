@@ -63,7 +63,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.tekit.ProductRuntime
+import app.tekit.primary.ProductRuntime
 import app.tekit.R
 import app.tekit.logs.LogEvent
 import app.tekit.logs.LogFilter

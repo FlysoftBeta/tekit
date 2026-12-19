@@ -8,10 +8,15 @@ import android.os.UserHandle
 import android.os.UserManager
 import app.tekit.companion.CompanionRuntime
 import app.tekit.companion.CompanionVpnStartup
+import app.tekit.companion.activation.ActivationController
 import app.tekit.dock.DockController
+import app.tekit.ipc.DaemonCommand
 import app.tekit.primary.PrimaryVpnStartup
+import app.tekit.primary.ProductRuntime
+import app.tekit.primary.StaleCaches
 import app.tekit.protocol.Endpoints
 import app.tekit.state.AppStateStore
+import app.tekit.ui.ManagementUiAuthority
 import app.tekit.vpn.CrossProfileVpnRole
 import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.ForwarderBackhaul

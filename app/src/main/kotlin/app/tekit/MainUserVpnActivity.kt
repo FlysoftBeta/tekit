@@ -15,7 +15,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.companion.CompanionVpnStartup
 import app.tekit.protocol.describe
 import app.tekit.ui.LinkItem
+import app.tekit.ui.ManagementGatedActivity
 import app.tekit.ui.PageContent
+import app.tekit.ui.ProductUiEntry
 import app.tekit.ui.ProfilePairingStatus
 import app.tekit.ui.SettingsItem
 import app.tekit.ui.SettingsSection
@@ -25,7 +27,9 @@ import app.tekit.ui.localVpnReadiness
 import app.tekit.ui.vpnStateLabel
 import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.CrossProfileVpnState
+import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.vpn.VpnController
+import app.tekit.vpn.VpnStartupPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch

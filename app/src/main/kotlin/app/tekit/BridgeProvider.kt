@@ -12,6 +12,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import app.tekit.bridge.IDaemonService
+import app.tekit.ipc.DaemonRegistry
+import app.tekit.ipc.DaemonVersionCheck
 import app.tekit.protocol.Endpoints
 import java.io.File
 import java.security.MessageDigest

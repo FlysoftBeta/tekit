@@ -17,11 +17,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.tekit.BootNetworkProbe
-import app.tekit.BootNetworkState
+import app.tekit.primary.mdm.BootNetworkProbe
+import app.tekit.primary.mdm.BootNetworkState
 import app.tekit.R
-import app.tekit.ProfileVpnPolicy
-import app.tekit.ProfileVpnReadiness
+import app.tekit.vpn.ProfileVpnPolicy
+import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.state.AppConfig
 import app.tekit.state.LocalPolicyConfig
 import app.tekit.vpn.CrossProfileVpnSession

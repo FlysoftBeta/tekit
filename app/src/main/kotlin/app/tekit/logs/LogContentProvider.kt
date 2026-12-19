@@ -13,7 +13,7 @@ import android.os.storage.StorageManager
 import android.provider.OpenableColumns
 import android.system.ErrnoException
 import android.system.OsConstants
-import app.tekit.ManagementUiAuthority
+import app.tekit.ui.ManagementUiAuthority
 import app.tekit.RuntimeRole
 import app.tekit.TekitApplication
 import java.io.FileNotFoundException

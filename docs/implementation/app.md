@@ -14,15 +14,17 @@ Primary 在 Managed Profile 中持有产品状态并提供主要界面。Compani
 
 角色在进程启动时确定，在下一次进程启动时重新解析。Primary 使用 device-protected Context 清理缓存、加载产品记录并恢复自更新，在解锁后初始化日志。[`CompanionRuntime`](../../app/src/main/kotlin/app/tekit/companion/CompanionRuntime.kt) 使用 `DaemonRegistry` 和 `DaemonClient` 请求打开固定目标的 Primary Dock。[`BridgeProvider`](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt) 提供 Daemon Binder 的附着入口。Primary 会话与 Companion 的自动激活各自观察 Binder 接入。
 
+Primary 的产品操作位于 [应用管理](../../app/src/main/kotlin/app/tekit/primary/apps)、[MDM 目录与网络](../../app/src/main/kotlin/app/tekit/primary/mdm)和[自更新](../../app/src/main/kotlin/app/tekit/primary/update)。Companion 持有[自动激活](../../app/src/main/kotlin/app/tekit/companion/activation)。两侧使用 [IPC 客户端](../../app/src/main/kotlin/app/tekit/ipc)和[本地 VPN 策略](../../app/src/main/kotlin/app/tekit/vpn)。
+
 ### 管理组件声明
 
 [Manifest](../../app/src/main/AndroidManifest.xml) 声明 `app.tekit.primary.PrimaryAdminReceiver` 为需要 `android.permission.BIND_DEVICE_ADMIN` 的 Device Admin receiver，并绑定到 `:primary_admin` 独立进程。该组件使用 [空的管理策略列表](../../app/src/main/res/xml/primary_admin.xml)。接收器进程在主进程检查处返回。Android 部署时的管理员注册见 [Bootstrap Helper](bootstrap-helper.md)。
 
-[`ManagementUiAuthority`](../../app/src/main/kotlin/app/tekit/ManagementUiAccess.kt) 的工作资料检查要求 tekit 是 Managed Profile 的 Profile Owner、指定接收器处于激活状态，且该接收器可读取本侧 Always-on VPN 策略。`mainUserVpnAllowed` 要求 tekit 是本侧的 Device Owner 或 Profile Owner，并满足相同的接收器与策略读取条件。Android 10 及更新版本也检查 Lockdown 策略是否可读。VPN 尚未配置时也可通过检查。进程启动时使用工作资料检查决定 Primary 角色，使用主用户检查决定 Companion 的 VPN 装配。产品入口在窗口使用期间检查本侧权限。跨资料授权在获取持久 URI 读权限和提交资料记录前分别检查本侧权限。授权操作未提交时，释放该次操作新取得的持久 URI 读权限。
+[`ManagementUiAuthority`](../../app/src/main/kotlin/app/tekit/ui/ManagementUiAccess.kt) 的工作资料检查要求 tekit 是 Managed Profile 的 Profile Owner、指定接收器处于激活状态，且该接收器可读取本侧 Always-on VPN 策略。`mainUserVpnAllowed` 要求 tekit 是本侧的 Device Owner 或 Profile Owner，并满足相同的接收器与策略读取条件。Android 10 及更新版本也检查 Lockdown 策略是否可读。VPN 尚未配置时也可通过检查。进程启动时使用工作资料检查决定 Primary 角色，使用主用户检查决定 Companion 的 VPN 装配。产品入口在窗口使用期间检查本侧权限。跨资料授权在获取持久 URI 读权限和提交资料记录前分别检查本侧权限。授权操作未提交时，释放该次操作新取得的持久 URI 读权限。
 
 ## 产品运行时与业务操作
 
-[`ProductRuntime`](../../app/src/main/kotlin/app/tekit/ProductRuntime.kt) 装配 Primary 的产品服务并接收业务操作。`snapshotFlow` 与监听器发布同一 `Snapshot`，包含产品记录、Daemon 接入代次和就绪状态、权限、错误及业务操作结果。
+[`ProductRuntime`](../../app/src/main/kotlin/app/tekit/primary/ProductRuntime.kt) 装配 Primary 的产品服务并接收业务操作。`snapshotFlow` 与监听器发布同一 `Snapshot`，包含产品记录、Daemon 接入代次和就绪状态、权限、错误及业务操作结果。
 
 - [`PrimaryState`](../../app/src/main/kotlin/app/tekit/primary/PrimaryState.kt) 串行加载、持久化和发布产品记录。启动时创建缺失的记录，设置 `companionSetupIntent = PENDING`。只有启动时缺少记录的进程才能在首次发布后应用一份有效的安装器 `appConfig`。
 - `updateState` 和 `updateConfig` 由 Primary 持久化。`persistState` 用于必须先写入记录的操作。`updateConfig` 更新日志配置，Primary 将派生设备策略推送给 Daemon。写入失败发布 `lastError`。
@@ -32,7 +34,7 @@ Primary 在 Managed Profile 中持有产品状态并提供主要界面。Compani
 
 ## Daemon 握手与 Companion 设置
 
-1. [`DaemonRegistry`](../../app/src/main/kotlin/app/tekit/DaemonRegistry.kt) 管理 Binder 接入及死亡监听。[`PrimaryDaemonSession`](../../app/src/main/kotlin/app/tekit/PrimaryDaemonSession.kt) 在当前接入上执行握手。接入替换时取消该轮握手，状态页刷新可发起握手或等待进行中的握手。
+1. [`DaemonRegistry`](../../app/src/main/kotlin/app/tekit/ipc/DaemonRegistry.kt) 管理 Binder 接入及死亡监听。[`PrimaryDaemonSession`](../../app/src/main/kotlin/app/tekit/primary/PrimaryDaemonSession.kt) 在当前接入上执行握手。接入替换时取消该轮握手，状态页刷新可发起握手或等待进行中的握手。
 2. 握手读取 `system.hello` 和 `system.status`，分别将构建版本码与 App 版本比较。版本不符报告 `PROTOCOL`。接入竞争中的 `PERMISSION_DENIED` 或 `UNAVAILABLE` 按 200 ms 间隔最多重试三次。
 3. Primary 在同次接入上用已持久化配置推送 `system.policy` 并读取 `system.permissions`。策略写入和握手的策略阶段串行执行，各次写入持锁后读取最新记录。只有四步均成功且该接入有效，Primary 才开放业务 RPC。
 
@@ -48,9 +50,9 @@ Primary 在 Managed Profile 中持有产品状态并提供主要界面。Compani
 - Core 等待配置加载，保存的 `vpnWanted` 为真时协调本侧 VPN 策略，并在策略就绪、mihomo 配置通过验证且服务未运行时启动。配置加载期间每 200 ms 检查，加载后每 5 秒或由意图变更唤醒。
 - Forwarder 每 5 秒或由会话状态及意图变更唤醒。跨资料会话确认开启意图后协调 Main User 的 VPN 策略。服务使用跨资料会话向 Core 提供 TUN。断线时停止服务，收到已确认的关闭意图时还撤销本侧 tekit 的策略。两侧启动失败退避从 5 秒倍增至 60 秒，`Running` 和 `Starting` 均视为存活。
 
-[`ProfileVpnPolicy`](../../app/src/main/kotlin/app/tekit/ProfileVpnPolicy.kt) 在各自的 Android 用户中通过管理权限配置 Always-on VPN 和 Lockdown，由 Android 授予 VPN 权限。策略检查分别报告其他 VPN 包占用、管理员权限不足、需要配置或授权等状态。关闭时仅尝试撤销本侧的 tekit 策略。跨资料配对、两侧授权条件和服务收尾见 [VPN 运行时](vpn-runtime.md)。
+[`ProfileVpnPolicy`](../../app/src/main/kotlin/app/tekit/vpn/ProfileVpnPolicy.kt) 在各自的 Android 用户中通过管理权限配置 Always-on VPN 和 Lockdown，由 Android 授予 VPN 权限。策略检查分别报告其他 VPN 包占用、管理员权限不足、需要配置或授权等状态。关闭时仅尝试撤销本侧的 tekit 策略。跨资料配对、两侧授权条件和服务收尾见 [VPN 运行时](vpn-runtime.md)。
 
-Companion 的 [`ActivationController`](../../app/src/main/kotlin/app/tekit/ActivationController.kt) 接收解锁、无障碍服务连接、Daemon 死亡和启动器入口的自动激活请求。它要求服务可用、屏幕解锁、自动激活镜像值为 `1`、存在有效目标且本次开机未抑制。确认 Daemon 持续缺席 3 秒后再次检查条件。探测结果不明时不启动。自动尝试使用 device-protected SharedPreferences `activation/attemptedPeriod`，周期由开机计数和 APK 更新时间组成。状态页有独立的手动入口，手动入口不写尝试标记。激活结果由连接事件和日志反映。
+Companion 的 [`ActivationController`](../../app/src/main/kotlin/app/tekit/companion/activation/ActivationController.kt) 接收解锁、无障碍服务连接、Daemon 死亡和启动器入口的自动激活请求。它要求服务可用、屏幕解锁、自动激活镜像值为 `1`、存在有效目标且本次开机未抑制。确认 Daemon 持续缺席 3 秒后再次检查条件。探测结果不明时不启动。自动尝试使用 device-protected SharedPreferences `activation/attemptedPeriod`，周期由开机计数和 APK 更新时间组成。状态页有独立的手动入口，手动入口不写尝试标记。激活结果由连接事件和日志反映。
 
 ## 日志采集与读取
 

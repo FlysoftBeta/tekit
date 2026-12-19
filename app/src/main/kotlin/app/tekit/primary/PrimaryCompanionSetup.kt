@@ -1,9 +1,7 @@
 package app.tekit.primary
 
 import android.util.Log
-import app.tekit.DaemonRegistry.Attachment
-import app.tekit.PrimaryDaemonSession
-import app.tekit.ProductRuntime
+import app.tekit.ipc.DaemonRegistry.Attachment
 import app.tekit.protocol.CompanionRemoveResult
 import app.tekit.protocol.CompanionSetupResult
 import app.tekit.protocol.ErrorCode

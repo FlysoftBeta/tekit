@@ -24,6 +24,13 @@ import app.tekit.activation.EngineerModeAutomator
 import app.tekit.activation.Step
 import app.tekit.activation.UiNode
 import app.tekit.activation.WindowSource
+import app.tekit.companion.activation.ActivationAttempts
+import app.tekit.companion.activation.ActivationController
+import app.tekit.companion.activation.CompanionTarget
+import app.tekit.companion.activation.engineerModeIntent
+import app.tekit.companion.activation.engineeringModeInForeground
+import app.tekit.ipc.DaemonCommand
+import app.tekit.ipc.DaemonRegistry
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
 

@@ -1,0 +1,121 @@
+package app.tekit.primary.apps
+
+import android.content.pm.PackageInstaller
+import app.tekit.ipc.DaemonStreamWriteException
+import app.tekit.ipc.StreamedFile
+import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.MdmApp
+import app.tekit.protocol.MdmApps
+import app.tekit.protocol.RpcException
+import app.tekit.state.AppState
+import app.tekit.state.InstallClaim
+import java.io.File
+import java.io.IOException
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AppDomainsTest {
+    @Test
+    fun outsideInstallationUsesTheObservedVersion() {
+        val observed = MdmApp(row("example"), installedVersionCode = 13, installedVersionName = "1.3")
+        val catalogue = MdmApps(listOf(observed), truncated = false)
+        val state = AppState(mdmScope = listOf("example"))
+
+        val app = outsideAppsOf(catalogue, state).single()
+        assertEquals(13, app.catalogue?.installedVersionCode)
+        assertEquals(true, app.hasRegistration)
+        assertEquals(false, app.trackedInstall)
+        assertEquals(emptyList<SystemApp>(), systemAppsOf(catalogue, state))
+    }
+
+    @Test
+    fun outsideMembershipDoesNotSupplyAnInstalledVersion() {
+        val state = AppState(managedApps = listOf("installed"), installClaims = listOf(InstallClaim("pending", 3, 1)))
+        val catalogue = MdmApps(emptyList(), truncated = false)
+        val apps = outsideAppsOf(catalogue, state)
+        assertEquals(listOf("installed", "pending"), apps.map(OutsideApp::packageName))
+        apps.forEach { app ->
+            assertEquals(true, app.trackedInstall)
+            assertEquals(false, app.hasRegistration)
+            assertNull(app.catalogue)
+        }
+        assertFalse(apps[0].installPending)
+        assertTrue(apps[1].installPending)
+        assertNull(outsideAppsOf(null, state).first().hasRegistration)
+        assertNull(outsideAppsOf(catalogue.copy(truncated = true), state).first().hasRegistration)
+    }
+
+    @Test
+    fun registrationRemainsVisibleAfterTheRemotePackageIsAbsent() {
+        val observed = MdmApp(row("example"), installedVersionCode = null, installedVersionName = null)
+        val state = AppState(mdmScope = listOf("example"))
+        val app = outsideAppsOf(MdmApps(listOf(observed), truncated = false), state).single()
+        assertEquals(true, app.hasRegistration)
+        assertEquals(observed, app.catalogue)
+        assertNull(app.catalogue?.installedVersionCode)
+    }
+
+    @Test
+    fun profileInstallerDistinguishesSystemConfirmationAndFinalResults() {
+        assertEquals(ProfileInstallOutcome.CONFIRM, profileInstallOutcome(PackageInstaller.STATUS_PENDING_USER_ACTION))
+        assertEquals(ProfileInstallOutcome.SUCCESS, profileInstallOutcome(PackageInstaller.STATUS_SUCCESS))
+        assertEquals(ProfileInstallOutcome.CANCELLED, profileInstallOutcome(PackageInstaller.STATUS_FAILURE_ABORTED))
+        assertEquals(ProfileInstallOutcome.BLOCKED, profileInstallOutcome(PackageInstaller.STATUS_FAILURE_BLOCKED))
+        assertEquals(ProfileInstallOutcome.FAILED, profileInstallOutcome(PackageInstaller.STATUS_FAILURE_CONFLICT))
+    }
+
+    @Test
+    fun aFreshCatalogueObservationControlsRegistration() {
+        val row = row("example")
+        val absent = MdmApps(listOf(MdmApp(row))).observeOutsideInstall("example")
+        val matching = MdmApps(listOf(MdmApp(row, 7))).observeOutsideInstall("example")
+        val conflicting = MdmApps(listOf(MdmApp(row, 6))).observeOutsideInstall("example")
+        val unknown = MdmApps(emptyList()).observeOutsideInstall("example")
+
+        requireOutsideRegistrationVersion(absent, 7, acceptUnknownVersion = false)
+        requireOutsideRegistrationVersion(matching, 7, acceptUnknownVersion = false)
+        assertThrows(InstallPackageException::class.java) {
+            requireOutsideRegistrationVersion(conflicting, 7, acceptUnknownVersion = true)
+        }
+        assertThrows(ConfirmUnknownOutsideVersion::class.java) {
+            requireOutsideRegistrationVersion(unknown, 7, acceptUnknownVersion = false)
+        }
+        requireOutsideRegistrationVersion(unknown, 7, acceptUnknownVersion = true)
+    }
+
+    @Test
+    fun packagesWithExpansionFilesAreUnavailableForOutsideRegistrationAndInstall() {
+        val apk = LocalApk("example", 7, "1.7", "signature", "digest", 1L, "Example")
+        val baseFile = StreamedFile(apk.size, apk.md5) { error("unopened APK") }
+        val emptyObb = Expansions(File("example.xapk"), listOf("main.7.example.obb"), 0L)
+        val packageWithObb = PreparedInstall(apk, SplitPlan.NONE, baseFile, emptyMap(), emptyObb, {
+            error("unloaded icon")
+        }, null)
+        val packageWithoutObb = PreparedInstall(apk, SplitPlan.NONE, baseFile, emptyMap(), null, {
+            error("unloaded icon")
+        }, null)
+
+        assertThrows(InstallPackageException::class.java) { packageWithObb.requireOutsideCompatible() }
+        packageWithoutObb.requireOutsideCompatible()
+    }
+
+    @Test
+    fun outsideInstallClaimsOnlySurviveAnUnconfirmedRequest() {
+        val source = IOException("could not read APK")
+        val timeout = RpcException(ErrorCode.TIMEOUT, "no reply")
+        val noRequest = RpcException(ErrorCode.UNAVAILABLE, "pipe setup failed")
+
+        assertFalse(InstallClaimPolicy.survives(noRequest))
+        assertFalse(InstallClaimPolicy.survives(DaemonStreamWriteException(source, inputRejected = true, timeout)))
+        assertFalse(InstallClaimPolicy.survives(DaemonStreamWriteException(source, inputRejected = false, noRequest)))
+        assertTrue(InstallClaimPolicy.survives(DaemonStreamWriteException(source, inputRejected = false, timeout)))
+        assertTrue(InstallClaimPolicy.survives(timeout))
+    }
+
+    private fun row(packageName: String): app.tekit.protocol.MdmRow =
+        ManagedApps.toMdmRow(LocalApk(packageName, 7, "1.7", "signature", "digest", 1L, packageName))
+}

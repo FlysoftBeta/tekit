@@ -16,9 +16,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import app.tekit.DaemonCommand
+import app.tekit.ipc.DaemonCommand
 import app.tekit.currentUserId
-import app.tekit.ProductRuntime
+import app.tekit.primary.ProductRuntime
 import app.tekit.R
 import app.tekit.protocol.describe
 import app.tekit.state.AppConfig

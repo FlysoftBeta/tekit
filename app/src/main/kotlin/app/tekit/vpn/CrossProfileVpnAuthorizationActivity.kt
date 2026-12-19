@@ -5,10 +5,10 @@ import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
-import app.tekit.ManagementGatedActivity
-import app.tekit.ManagementUiAccess
-import app.tekit.ManagementUiAuthority
-import app.tekit.ProductUiEntry
+import app.tekit.ui.ManagementGatedActivity
+import app.tekit.ui.ManagementUiAccess
+import app.tekit.ui.ManagementUiAuthority
+import app.tekit.ui.ProductUiEntry
 import app.tekit.R
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Job

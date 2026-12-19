@@ -4,8 +4,7 @@ import android.content.Context
 import android.os.Environment
 import android.os.UserManager
 import android.util.Log
-import app.tekit.PrimaryDaemonSession
-import app.tekit.ProductRuntime.LogsState
+import app.tekit.primary.ProductRuntime.LogsState
 import app.tekit.UnlockState
 import app.tekit.logs.LogBuffer
 import app.tekit.logs.LogCollector

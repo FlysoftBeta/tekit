@@ -2,8 +2,8 @@ package app.tekit.companion
 
 import android.os.SystemClock
 import android.util.Log
-import app.tekit.DaemonClient
-import app.tekit.DaemonRegistry
+import app.tekit.ipc.DaemonClient
+import app.tekit.ipc.DaemonRegistry
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException

@@ -2,14 +2,13 @@ package app.tekit.primary
 
 import android.content.Context
 import android.util.Log
-import app.tekit.ProductRuntime
-import app.tekit.ProfileVpnPolicy
-import app.tekit.ProfileVpnReadiness
+import app.tekit.vpn.ProfileVpnPolicy
+import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.UnlockState
-import app.tekit.VPN_RETRY_MS
-import app.tekit.VpnStartBackoff
-import app.tekit.VpnStartupPolicy
-import app.tekit.applyDisabledVpnPolicy
+import app.tekit.vpn.VPN_RETRY_MS
+import app.tekit.vpn.VpnStartBackoff
+import app.tekit.vpn.VpnStartupPolicy
+import app.tekit.vpn.applyDisabledVpnPolicy
 import app.tekit.mihomo.MihomoCore
 import app.tekit.protocol.describe
 import app.tekit.vpn.ProfileStore

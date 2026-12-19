@@ -99,8 +99,8 @@ Companion 的 VPN 服务拥有原始 TUN，Companion 会话持有一个发布副
 
 | 路径 | 职责 |
 | --- | --- |
-| [BridgeProvider.kt](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt)、[DaemonRegistry.kt](../../app/src/main/kotlin/app/tekit/DaemonRegistry.kt) | App 端接入、回复及 Binder 登记 |
-| [DaemonClient.kt](../../app/src/main/kotlin/app/tekit/DaemonClient.kt) | App 端 RPC、超时和描述符生命周期 |
+| [BridgeProvider.kt](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt)、[DaemonRegistry.kt](../../app/src/main/kotlin/app/tekit/ipc/DaemonRegistry.kt) | App 端接入、回复及 Binder 登记 |
+| [DaemonClient.kt](../../app/src/main/kotlin/app/tekit/ipc/DaemonClient.kt) | App 端 RPC、超时和描述符生命周期 |
 | [AppBridge.kt](../../daemon/src/main/kotlin/app/tekit/daemon/AppBridge.kt)、[AppBridgeTargets.kt](../../daemon/src/main/kotlin/app/tekit/daemon/AppBridgeTargets.kt)、[AppSession.kt](../../daemon/src/main/kotlin/app/tekit/daemon/AppSession.kt) | Daemon 端连接、预期用户、回复校验及会话 |
 | [DaemonServer.kt](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonServer.kt)、[SessionAccess.kt](../../daemon/src/main/kotlin/app/tekit/daemon/SessionAccess.kt) | 调度、独占、权限与类型化接口 |
 | [CrossProfileVpnSession.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CrossProfileVpnSession.kt)、[IPrimaryVpnEndpoint.aidl](../../vpn/src/main/aidl/app/tekit/vpn/IPrimaryVpnEndpoint.aidl)、[ICompanionVpnEndpoint.aidl](../../vpn/src/main/aidl/app/tekit/vpn/ICompanionVpnEndpoint.aidl) | 跨资料 VPN 会话与事务 |

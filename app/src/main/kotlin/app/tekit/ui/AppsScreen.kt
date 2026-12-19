@@ -38,17 +38,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import app.tekit.OutsideApp
-import app.tekit.ProfileApp
-import app.tekit.ProfileApps
-import app.tekit.ProductRuntime
-import app.tekit.outsideAppsOf
+import app.tekit.primary.apps.OutsideApp
+import app.tekit.primary.apps.ProfileApp
+import app.tekit.primary.apps.ProfileApps
+import app.tekit.primary.ProductRuntime
+import app.tekit.primary.apps.outsideAppsOf
 import app.tekit.protocol.MdmApps
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import app.tekit.R
-import app.tekit.SystemApp
+import app.tekit.primary.apps.SystemApp
 import app.tekit.state.AppConfig
 
 @Composable

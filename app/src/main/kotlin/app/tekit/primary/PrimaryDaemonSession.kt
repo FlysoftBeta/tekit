@@ -1,0 +1,201 @@
+package app.tekit.primary
+
+import app.tekit.BuildConfig
+import app.tekit.ipc.DaemonClient
+import app.tekit.ipc.DaemonRegistry
+import app.tekit.ipc.DaemonRegistry.Attachment
+import app.tekit.bridge.IDaemonCallback
+import app.tekit.ipc.DaemonVersionCheck
+import app.tekit.ipc.daemonCallback
+import app.tekit.protocol.DaemonStatus
+import app.tekit.protocol.DevicePolicy
+import app.tekit.protocol.ErrorCode
+import app.tekit.protocol.Methods
+import app.tekit.protocol.PermissionSnapshot
+import app.tekit.protocol.RpcException
+import app.tekit.protocol.describe
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** Owns readiness for the Primary's current daemon attachment. */
+internal class PrimaryDaemonSession(
+    private val scope: CoroutineScope,
+    private val readPolicy: () -> DevicePolicy?,
+    private val onReady: (Attachment) -> Unit,
+    private val attachments: StateFlow<Attachment?> = DaemonRegistry.attachments,
+    private val createCallback: ((String?) -> Unit) -> IDaemonCallback = ::daemonCallback,
+) {
+    sealed class State(val attachment: Attachment?) {
+        data object Disconnected : State(null)
+        class Connecting(attachment: Attachment) : State(attachment)
+        class Failed(attachment: Attachment, val error: String) : State(attachment)
+        class Stopping(attachment: Attachment) : State(attachment)
+        data class Ready(
+            val session: Attachment,
+            val status: DaemonStatus,
+            val permissions: PermissionSnapshot,
+        ) : State(session)
+
+        val statusText: String
+            get() = when (this) {
+                Disconnected -> "daemon 未连接"
+                is Stopping -> "daemon 正在停止…"
+                is Connecting -> "正在连接 daemon…"
+                is Failed -> "daemon 握手失败"
+                is Ready -> "daemon 已就绪（${status.state}，pid ${status.pid}）"
+            }
+    }
+
+    private val lock = Any()
+    private val policyLock = Mutex()
+    private val mutableState = MutableStateFlow<State>(State.Disconnected)
+    val state = mutableState.asStateFlow()
+    private var handshakeJob: Job? = null
+    private var started = false
+
+    val current: State
+        get() = state.value.takeIf { it.attachment === attachments.value } ?: State.Disconnected
+
+    val attached: Boolean get() = attachments.value != null
+
+    fun readyAttachment(): Attachment? = (current as? State.Ready)?.session
+
+    val client = DaemonClient(::readyAttachment, ::readyAttachment, createCallback)
+
+    /** Pins a deferred or multi-call operation to the session in which it started. */
+    fun clientFor(attachment: Attachment): DaemonClient =
+        DaemonClient({ attachment }, ::readyAttachment, createCallback)
+
+    fun start(): Job {
+        synchronized(lock) { started = true }
+        return scope.launch {
+            attachments.collect {
+                synchronized(lock) {
+                    val attachment = attachments.value
+                    if (mutableState.value.attachment !== attachment) beginHandshake(attachment)
+                }
+            }
+        }
+    }
+
+    /** Starts a handshake, or lets the caller await the current attempt. */
+    fun retry(): Job? = synchronized(lock) {
+        if (!started) return@synchronized null
+        val attachment = attachments.value
+        if (mutableState.value.attachment === attachment) {
+            if (mutableState.value is State.Stopping) return@synchronized null
+            handshakeJob?.takeUnless { it.isCompleted }?.let { return@synchronized it }
+        }
+        beginHandshake(attachment)
+    }
+
+    fun markStopping(attachment: Attachment) {
+        synchronized(lock) {
+            if (attachments.value !== attachment) return
+            handshakeJob?.cancel()
+            mutableState.value = State.Stopping(attachment)
+        }
+    }
+
+    fun updatePermissions(attachment: Attachment, permissions: PermissionSnapshot) {
+        synchronized(lock) {
+            val ready = current as? State.Ready ?: return
+            if (ready.session === attachment) mutableState.value = ready.copy(permissions = permissions)
+        }
+    }
+
+    /** A queued writer reads the latest persisted policy when it reaches the wire. */
+    suspend fun pushPolicy() {
+        policyLock.withLock {
+            val attachment = readyAttachment() ?: return@withLock
+            val policy = readPolicy() ?: return@withLock
+            try {
+                clientFor(attachment).call(Methods.SystemPolicy, policy)
+            } catch (failure: RpcException) {
+                if (readyAttachment() === attachment) throw failure
+            }
+        }
+    }
+
+    private fun beginHandshake(attachment: Attachment?): Job? {
+        handshakeJob?.cancel()
+        if (attachment == null) {
+            mutableState.value = State.Disconnected
+            handshakeJob = null
+            return null
+        }
+        val attempt = State.Connecting(attachment)
+        mutableState.value = attempt
+        val job = scope.launch(start = CoroutineStart.LAZY) { handshake(attachment, attempt) }
+        handshakeJob = job
+        job.start()
+        return job
+    }
+
+    private suspend fun handshake(attachment: Attachment, attempt: State.Connecting) {
+        val rpc = DaemonClient({ attachment }, { attachments.value }, createCallback)
+        var stage = "连接 daemon 失败"
+        try {
+            val status = readStatus(rpc)
+            policyLock.withLock {
+                if (current !== attempt) return@withLock
+                stage = "推送策略失败"
+                val policy = readPolicy()
+                    ?: throw RpcException(ErrorCode.UNAVAILABLE, "产品记录未就绪")
+                rpc.call(Methods.SystemPolicy, policy)
+                stage = "读取权限状态失败"
+                val permissions = rpc.call(Methods.SystemPermissions, Unit)
+                if (finish(attempt, State.Ready(attachment, status, permissions))) onReady(attachment)
+            }
+        } catch (failure: RpcException) {
+            finish(attempt, State.Failed(attachment, "$stage：${failure.describe()}"))
+        }
+    }
+
+    private fun finish(attempt: State.Connecting, result: State): Boolean = synchronized(lock) {
+        if (current !== attempt) return@synchronized false
+        mutableState.value = result
+        true
+    }
+
+    /** The daemon can publish its App session only after the Provider replies to attach. */
+    private suspend fun readStatus(rpc: DaemonClient): DaemonStatus {
+        repeat(HANDSHAKE_ATTEMPTS) { attempt ->
+            try {
+                val hello = rpc.call(Methods.SystemHello, Unit)
+                requireVersion(hello.daemonVersionCode)
+                val status = rpc.call(Methods.SystemStatus, Unit)
+                requireVersion(status.daemonVersionCode)
+                return status
+            } catch (failure: RpcException) {
+                if (attempt == HANDSHAKE_ATTEMPTS - 1 ||
+                    (failure.code != ErrorCode.PERMISSION_DENIED && failure.code != ErrorCode.UNAVAILABLE)
+                ) throw failure
+                delay(HANDSHAKE_RETRY_DELAY_MS)
+            }
+        }
+        error("the handshake requires at least one attempt")
+    }
+
+    private fun requireVersion(versionCode: Int) {
+        if (!DaemonVersionCheck.matches(versionCode)) {
+            throw RpcException(
+                ErrorCode.PROTOCOL,
+                "daemon versionCode $versionCode does not match ${BuildConfig.VERSION_CODE}",
+            )
+        }
+    }
+
+    private companion object {
+        const val HANDSHAKE_ATTEMPTS = 4
+        const val HANDSHAKE_RETRY_DELAY_MS = 200L
+    }
+}
