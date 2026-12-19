@@ -159,6 +159,19 @@
         </service>
 
         <receiver
+            android:name=".primary.PrimaryAdminReceiver"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN"
+            android:process=":primary_admin">
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/primary_admin" />
+        </receiver>
+
+        <receiver
             android:name=".BootReceiver"
             android:directBootAware="true"
             android:exported="false">
