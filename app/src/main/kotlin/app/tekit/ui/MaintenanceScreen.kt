@@ -26,7 +26,7 @@ internal fun MaintenanceScreen(
     onDeleteManagedProfile: () -> Unit,
 ) {
     val context = LocalContext.current
-    val connected = snapshot.daemonConnected
+    val connected = snapshot.daemonReady
     val setupIntent = snapshot.state.companionSetupIntent
     var pendingRemoval by remember { mutableStateOf<RemovalAction?>(null) }
     PageContent(
@@ -60,7 +60,7 @@ internal fun MaintenanceScreen(
                         CompanionSetupIntent.DONE -> "主侧 Companion 被外部移除或需要重新配置时使用；不会自动重建"
                     },
                     icon = TekitIcons.Update,
-                    enabled = connected && !busy,
+                    enabled = snapshot.daemonAttached && !busy,
                     onClick = onRetryCompanionSetup,
                 )
             }

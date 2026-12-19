@@ -61,7 +61,7 @@ internal fun statusIssue(
 ): StatusIssue? {
     val vpnEnabled = snapshot.state.vpnWanted
     return when {
-        !snapshot.daemonConnected -> StatusIssue.Daemon
+        !snapshot.daemonReady -> StatusIssue.Daemon
         vpnEnabled && vpnState !is VpnState.Running && vpnState !is VpnState.Starting ->
             StatusIssue.Vpn
         snapshot.permissions?.accessibility == false -> StatusIssue.Permissions

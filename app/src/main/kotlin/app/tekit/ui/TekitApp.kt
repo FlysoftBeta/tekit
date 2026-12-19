@@ -92,8 +92,8 @@ internal fun TekitApp(runtime: ProductRuntime) {
         }
     }
 
-    LaunchedEffect(snapshot.daemonConnected) {
-        ui.onDaemonConnectionChanged(snapshot.daemonConnected)
+    LaunchedEffect(snapshot.daemonGeneration) {
+        ui.onDaemonSessionChanged(snapshot.daemonReady)
     }
 
     // The package dialogs run the App's own browser; the system document picker does not work on the
@@ -198,12 +198,12 @@ internal fun TekitApp(runtime: ProductRuntime) {
                         )
                         AppsTab.OUTSIDE -> InstallAction(
                             label = R.string.apps_outside_choose_package,
-                            enabled = snapshot.daemonConnected && ui.systemBusy.isEmpty(),
+                            enabled = snapshot.daemonReady && ui.systemBusy.isEmpty(),
                             busy = ui.busy,
                             onInstall = { filePickerTarget = FilePickerTarget.OutsideInstall },
                         )
                         AppsTab.SYSTEM -> UpdateAppListAction(
-                            enabled = snapshot.daemonConnected &&
+                            enabled = snapshot.daemonReady &&
                                 !ui.busy &&
                                 ui.systemBusy.isEmpty() &&
                                 ui.appListUpdate !is AppListUpdateState.Review,
@@ -257,7 +257,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
             Destination.Device -> PageFrame(title = destination.label) {
                 DeviceScreen(
                     config = config,
-                    connected = snapshot.daemonConnected,
+                    connected = snapshot.daemonReady,
                     busy = ui.busy,
                     densityPercent = ui.densityPercent,
                     densityUnavailable = ui.densityUnavailable,

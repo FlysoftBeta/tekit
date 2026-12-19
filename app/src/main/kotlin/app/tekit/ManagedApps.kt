@@ -88,10 +88,11 @@ object ManagedApps {
         runtime: ProductRuntime,
         prepared: PreparedInstall,
         acceptUnknownVersion: Boolean,
+        daemon: DaemonClient,
     ) = PackageOperations.withLock {
         prepared.requireOutsideCompatible()
         val row = toMdmRow(prepared.base)
-        val catalogue = runtime.daemonClient.call(Methods.MdmApps, Unit)
+        val catalogue = daemon.call(Methods.MdmApps, Unit)
         requireOutsideRegistrationVersion(
             catalogue.observeOutsideInstall(row.packageName),
             row.versionCode,
@@ -102,7 +103,7 @@ object ManagedApps {
             state.copy(mdmScope = state.mdmScope.withPackage(row.packageName))
         }
         try {
-            runtime.daemonClient.call(Methods.MdmRowWrite, row)
+            daemon.call(Methods.MdmRowWrite, row)
         } catch (failure: RpcException) {
             if (!wasScoped && !failure.code.mayHaveExecuted) {
                 runtime.updateState { state -> state.copy(mdmScope = state.mdmScope - row.packageName) }
@@ -111,9 +112,9 @@ object ManagedApps {
         }
     }
 
-    internal suspend fun deleteRegistration(runtime: ProductRuntime, packageName: String) =
+    internal suspend fun deleteRegistration(runtime: ProductRuntime, packageName: String, daemon: DaemonClient) =
         PackageOperations.withLock {
-            runtime.daemonClient.call(Methods.MdmRowDelete, PackageParams(packageName))
+            daemon.call(Methods.MdmRowDelete, PackageParams(packageName))
             runtime.updateState { state -> state.copy(mdmScope = state.mdmScope - packageName) }
         }
 
@@ -121,6 +122,7 @@ object ManagedApps {
         runtime: ProductRuntime,
         prepared: PreparedInstall,
         selected: Set<String>,
+        daemon: DaemonClient,
         timeoutMs: Long = DEFAULT_INSTALL_TIMEOUT_MS,
     ): MdmInstalled = PackageOperations.withLock {
         prepared.requireOutsideCompatible()
@@ -136,7 +138,7 @@ object ManagedApps {
         runtime.refreshVpnConfig()
         try {
             val result = DaemonStreams.stream(apks.map { apk -> apk::writeTo }) { descriptors ->
-                runtime.daemonClient.callWithFiles(
+                daemon.callWithFiles(
                     Methods.MdmInstall,
                     MdmInstallParams(
                         packageName = base.packageName,
@@ -171,11 +173,11 @@ object ManagedApps {
         }
     }
 
-    suspend fun uninstall(runtime: ProductRuntime, packageName: String) {
+    internal suspend fun uninstall(runtime: ProductRuntime, packageName: String, daemon: DaemonClient) {
         require(packageName.isNotBlank())
         PackageOperations.withLock {
             try {
-                runtime.daemonClient.call(Methods.MdmUninstall, PackageParams(packageName))
+                daemon.call(Methods.MdmUninstall, PackageParams(packageName))
             } catch (failure: RpcException) {
                 if (failure.code != ErrorCode.NOT_FOUND) throw failure
             }

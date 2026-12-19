@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.tekit.DensityPercent
+import app.tekit.DaemonClient
 import app.tekit.ProductRuntime
 import app.tekit.R
 import app.tekit.SystemApp
@@ -48,6 +49,7 @@ internal data class DensityTrial(
     val targetDensity: Int,
     val percent: Int,
     val previousDensity: Int,
+    val daemon: DaemonClient,
 )
 
 internal enum class AppsTab { MINE, OUTSIDE, SYSTEM }
@@ -138,25 +140,22 @@ internal class TekitUiState(
     /** Invalidates a system-app read whose reply arrives after a newer one or a disconnect. */
     private var systemLoadGeneration = 0
 
-    fun onDaemonConnectionChanged(connected: Boolean) {
-        if (!connected) {
-            densityBaseline = null
-            densityPercent = null
-            densityUnavailable = false
-            densityLoading = false
-            // The persisted trial stays in the state file; the next explicit density operation
-            // owns its confirm or cancel record.
-            trial = null
-            systemLoadGeneration++
-            systemApps = emptyList()
-            outsideCatalogue = null
-            systemLoading = false
-            systemError = null
-            systemBusy = emptySet()
-        } else {
-            if (densityBaseline == null && !densityLoading) {
-                loadDensityBaseline()
-            }
+    fun onDaemonSessionChanged(ready: Boolean) {
+        densityBaseline = null
+        densityPercent = null
+        densityUnavailable = false
+        densityLoading = false
+        // The persisted trial stays in the state file; the next explicit density operation
+        // owns its confirm or cancel record.
+        trial = null
+        systemLoadGeneration++
+        systemApps = emptyList()
+        outsideCatalogue = null
+        systemLoading = false
+        systemError = null
+        systemBusy = emptySet()
+        if (ready) {
+            loadDensityBaseline()
             loadSystemApps()
         }
     }
@@ -190,7 +189,7 @@ internal class TekitUiState(
             showMessage(context.getString(R.string.device_local_admin_vpn_off))
             return
         }
-        if (!runtime.daemonConnected) {
+        if (!runtime.daemonReady) {
             showMessage(context.getString(R.string.device_local_admin_needs_daemon))
             return
         }
@@ -273,7 +272,8 @@ internal class TekitUiState(
     }
 
     fun applyDensity() {
-        if (busy || trial != null || !runtime.daemonConnected) return
+        if (busy || trial != null) return
+        val daemon = readyDaemonOrNull() ?: return
         busy = true
         scope.launch {
             var error: String? = null
@@ -282,7 +282,7 @@ internal class TekitUiState(
             var begun = false
             try {
                 val baseline = persistedBaseline() ?: withContext(Dispatchers.IO) {
-                    runtime.displayBaseline()
+                    runtime.displayBaseline(daemon)
                 }
                 measured = baseline
                 if (baseline == null) {
@@ -299,14 +299,14 @@ internal class TekitUiState(
                         runtime.beginDisplayTrial(baseline, target, System.currentTimeMillis())
                     }
                     begun = true
-                    val previous = withContext(Dispatchers.IO) { runtime.displayTry(target) }
-                    next = DensityTrial(target, percent, previous)
+                    val previous = withContext(Dispatchers.IO) { runtime.displayTry(target, daemon) }
+                    next = DensityTrial(target, percent, previous, daemon)
                 }
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
                 var message = failure.message ?: context.getString(R.string.msg_density_failed)
-                if (begun) {
+                if (begun && (failure !is RpcException || !failure.code.mayHaveExecuted)) {
                     clearTrialRecord()?.let {
                         message = context.getString(R.string.msg_density_clear_failed, message, it)
                     }
@@ -314,6 +314,10 @@ internal class TekitUiState(
                 error = message
             } finally {
                 busy = false
+            }
+            if (!daemon.isAvailable()) {
+                error?.let(::showMessage)
+                return@launch
             }
             if (measured != null) {
                 densityBaseline = measured
@@ -334,7 +338,7 @@ internal class TekitUiState(
         this.trial = null
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { runtime.displayConfirm() }
+                withContext(Dispatchers.IO) { runtime.displayConfirm(trial.daemon) }
                 withContext(Dispatchers.IO) { runtime.confirmDisplayTrial(trial.targetDensity) }
                 densityPercent = trial.percent
                 showMessage(context.getString(R.string.msg_density_confirmed))
@@ -353,7 +357,7 @@ internal class TekitUiState(
         this.trial = null
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { runtime.displayCancel() }
+                withContext(Dispatchers.IO) { runtime.displayCancel(trial.daemon) }
                 withContext(Dispatchers.IO) { runtime.clearDisplayTrial() }
             } catch (failure: CancellationException) {
                 throw failure
@@ -368,9 +372,9 @@ internal class TekitUiState(
 
     /** Called when the activity is destroyed with a trial still open. */
     fun cancelTrialOnExit() {
-        if (trial == null) return
+        val current = trial ?: return
         trial = null
-        runtime.cancelDisplayTrial()
+        runtime.cancelDisplayTrial(current.daemon)
     }
 
     fun updateConfig(block: (AppConfig) -> AppConfig) {
@@ -458,7 +462,8 @@ internal class TekitUiState(
      */
     fun loadSystemApps() {
         val generation = ++systemLoadGeneration
-        if (!runtime.daemonConnected) {
+        val daemon = readyDaemonOrNull()
+        if (daemon == null) {
             systemApps = emptyList()
             outsideCatalogue = null
             systemLoading = false
@@ -469,8 +474,8 @@ internal class TekitUiState(
         systemError = null
         scope.launch {
             try {
-                val catalogue = withContext(Dispatchers.IO) { runtime.daemonClient.call(Methods.MdmApps, Unit) }
-                if (generation != systemLoadGeneration) return@launch
+                val catalogue = withContext(Dispatchers.IO) { daemon.call(Methods.MdmApps, Unit) }
+                if (generation != systemLoadGeneration || !daemon.isAvailable()) return@launch
                 outsideCatalogue = catalogue
                 systemApps = systemAppsOf(catalogue, runtime.state)
             } catch (failure: CancellationException) {
@@ -497,7 +502,7 @@ internal class TekitUiState(
     /** Downloads, validates and installs one system app; [successRes] says install or update. */
     private fun runSystemAppInstall(app: SystemApp, @StringRes successRes: Int) {
         val packageName = app.row.packageName
-        if (!runtime.daemonConnected) {
+        if (!runtime.daemonReady) {
             showMessage(ProductRuntime.NEEDS_DAEMON)
             return
         }
@@ -529,7 +534,7 @@ internal class TekitUiState(
     /** Removes the package but keeps the catalogue row, so the app stays listed as not installed. */
     fun uninstallSystemApp(app: SystemApp) {
         val packageName = app.row.packageName
-        if (!runtime.daemonConnected) {
+        if (!runtime.daemonReady) {
             showMessage(ProductRuntime.NEEDS_DAEMON)
             return
         }
@@ -561,7 +566,7 @@ internal class TekitUiState(
     /** Fetches the OEM list and either opens the review or applies an empty plan at once. */
     fun startAppListUpdate() {
         if (busy) return
-        if (!runtime.daemonConnected) {
+        if (!runtime.daemonReady) {
             appListUpdate = AppListUpdateState.Failed(
                 context.getString(R.string.apps_update_list_daemon_required),
             )
@@ -661,7 +666,7 @@ internal class TekitUiState(
      */
     fun updatePackage(file: File) {
         if (busy) return
-        if (!runtime.daemonConnected) {
+        if (!runtime.daemonReady) {
             showMessage(ProductRuntime.NEEDS_DAEMON)
             return
         }
@@ -756,7 +761,7 @@ internal class TekitUiState(
     /** Removes the main-user Companion; the managed profile stays. */
     fun removeCompanion() {
         if (busy) return
-        if (!runtime.daemonConnected) {
+        if (!runtime.daemonReady) {
             showMessage(context.getString(R.string.msg_daemon_not_connected))
             return
         }
@@ -786,7 +791,7 @@ internal class TekitUiState(
      */
     fun retryCompanionSetup() {
         if (busy) return
-        if (!runtime.daemonConnected) {
+        if (!runtime.daemonAttached) {
             showMessage(context.getString(R.string.msg_daemon_not_connected))
             return
         }
@@ -814,7 +819,7 @@ internal class TekitUiState(
     /** Deletes the current managed profile, which also removes this App. */
     fun deleteManagedProfile() {
         if (busy) return
-        if (!runtime.daemonConnected) {
+        if (!runtime.daemonReady) {
             showMessage(context.getString(R.string.msg_daemon_not_connected))
             return
         }
@@ -861,16 +866,25 @@ internal class TekitUiState(
             failure.describe()
         }
 
+    private fun readyDaemonOrNull(): DaemonClient? =
+        try {
+            runtime.readyDaemonClient()
+        } catch (_: RpcException) {
+            null
+        }
+
     private fun loadDensityBaseline() {
+        val daemon = readyDaemonOrNull() ?: return
         densityLoading = true
         scope.launch {
             val baseline = persistedBaseline() ?: try {
-                withContext(Dispatchers.IO) { runtime.displayBaseline() }
+                withContext(Dispatchers.IO) { runtime.displayBaseline(daemon) }
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
                 null
             }
+            if (!daemon.isAvailable()) return@launch
             densityLoading = false
             if (baseline == null) {
                 densityUnavailable = true

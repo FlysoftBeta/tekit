@@ -78,7 +78,7 @@ open class InstallActivity : ManagementGatedActivity() {
             InstallScreen(
                 state = state,
                 selected = selected,
-                connected = !outside || snapshot.daemonConnected,
+                connected = !outside || snapshot.daemonReady,
                 outside = outside,
                 onToggleSplit = model::toggleSplit,
                 onResetSplits = model::resetSplits,

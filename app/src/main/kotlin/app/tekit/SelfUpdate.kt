@@ -177,11 +177,12 @@ object SelfUpdate {
      * records `FAILED` and is rethrown. The persisted record is the recovery point when the managed
      * App replacement kills this process.
      */
-    suspend fun installPackage(
+    internal suspend fun installPackage(
         context: Context,
         runtime: ProductRuntime,
         packageFile: File,
         nextVolume: suspend (number: Int) -> File,
+        daemon: DaemonClient,
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
     ): UpdateStatus =
         operationLock.withLock {
@@ -215,7 +216,7 @@ object SelfUpdate {
                         ),
                 )
             }
-            val status = callInstall(runtime, apk, timeoutMs) { sink ->
+            val status = callInstall(runtime, daemon, apk, timeoutMs) { sink ->
                 UpdatePackage.readApk(
                     packageFile,
                     nextVolume = { number ->
@@ -253,13 +254,14 @@ object SelfUpdate {
 
     private suspend fun callInstall(
         runtime: ProductRuntime,
+        daemon: DaemonClient,
         apk: SelfApk,
         timeoutMs: Long,
         write: (OutputStream) -> Unit,
     ): UpdateStatus =
         try {
             DaemonStreams.stream(listOf(write)) { descriptors ->
-                runtime.daemonClient.callWithFile(
+                daemon.callWithFile(
                     Methods.UpdateInstall,
                     UpdateInstallParams(
                         packageName = apk.packageName,

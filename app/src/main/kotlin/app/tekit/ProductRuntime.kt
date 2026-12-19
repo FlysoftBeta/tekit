@@ -9,7 +9,7 @@ import android.os.UserManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import app.tekit.primary.PrimaryVpnStartup
-import app.tekit.bridge.IDaemonService
+import app.tekit.DaemonRegistry.Attachment
 import app.tekit.logs.LogBuffer
 import app.tekit.logs.LogCollector
 import app.tekit.logs.LogDocument
@@ -25,11 +25,9 @@ import app.tekit.protocol.AppListSyncResult
 import app.tekit.protocol.CompanionRemoveResult
 import app.tekit.protocol.CompanionSetupResult
 import app.tekit.protocol.DaemonStatus
-import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.DisplayBaselineParams
 import app.tekit.protocol.DisplayDensityParams
 import app.tekit.protocol.ErrorCode
-import app.tekit.protocol.IflyLoginState
 import app.tekit.protocol.ManagedProfileDeleteResult
 import app.tekit.protocol.MdmInstalled
 import app.tekit.protocol.Method
@@ -45,7 +43,6 @@ import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
 import app.tekit.state.InstallerAppConfig
-import app.tekit.state.LogCollectConfig
 import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnConfig
@@ -56,7 +53,6 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CopyOnWriteArraySet
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -95,7 +91,7 @@ internal object CompanionSetupTrigger {
      * An existing record is loaded and returned unchanged.
      */
     fun loadOrSeedFreshInstall(store: AppStateStore): AppState =
-        store.loadOrSeed(freshInstallState())
+        store.loadOrSeed(freshInstallState(), requireValid = true)
 
     fun shouldRequest(
         intent: CompanionSetupIntent,
@@ -164,9 +160,7 @@ internal object CompanionRemoval {
 }
 
 /**
- * The Primary's owner of product state and daemon commands. Loads the persisted record and
- * publishes immutable snapshots. The daemon handshake verifies the build, pushes the current
- * device policy, reads permissions and can request pending Companion setup.
+ * Owns the Primary product record and publishes it together with the current daemon readiness.
  */
 class ProductRuntime internal constructor(
     private val store: AppStateStore,
@@ -175,7 +169,8 @@ class ProductRuntime internal constructor(
 ) {
     data class Snapshot(
         val state: AppState,
-        val daemonConnected: Boolean,
+        val daemonGeneration: Long?,
+        val daemonAttached: Boolean,
         val daemonStatus: DaemonStatus?,
         val permissions: PermissionSnapshot?,
         val statusText: String,
@@ -185,7 +180,9 @@ class ProductRuntime internal constructor(
         val lastCompanionRemoveMessage: String? = null,
         val lastManagedProfileDeleteMessage: String? = null,
         val lastAppListMessage: String? = null,
-    )
+    ) {
+        val daemonReady: Boolean get() = daemonGeneration != null
+    }
 
     /** The live capture state shown by the log screen. */
     data class LogsState(
@@ -210,27 +207,24 @@ class ProductRuntime internal constructor(
         fun onRuntimeChanged(snapshot: Snapshot)
     }
 
-    /** The daemon RPC client; the dock reads recents, task control and snapshots through it too. */
-    internal val daemonClient = DaemonClient()
     private val appListSync = AppListSync()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutableVpnConfig = MutableStateFlow<VpnConfig?>(null)
     private val mutableLogs = MutableStateFlow(LogsState())
     private val listeners = CopyOnWriteArraySet<Listener>()
-    private val daemonListener = DaemonRegistry.Listener { daemon -> onDaemonChanged(daemon) }
-    private var handshakeJob: Job? = null
+    private val daemonSession = PrimaryDaemonSession(
+        scope = scope,
+        readPolicy = { if (stateLoaded) snapshot.state.config.toDevicePolicy() else null },
+        onReady = ::requestCompanionSetup,
+    )
+    internal val daemonClient: DaemonClient get() = daemonSession.client
+
+    internal fun readyDaemonClient(): DaemonClient = daemonSession.clientFor(requireDaemon())
     private var updateSettleJob: Job? = null
     private var started = false
 
-    /**
-     * Whether this process already requested `companion.setup`. Process-local so a failed request
-     * is not retried automatically in the same process; the recorded [CompanionSetupIntent] is the
-     * cross-process fact, and the explicit retry clears this flag.
-     */
-    private val companionSetupRequested = AtomicBoolean(false)
-
-    /** The running setup request, if any; the explicit retry does not start a second one. */
-    @Volatile
+    private val companionSetupLock = Any()
+    private var companionSetupRequested = false
     private var companionSetupJob: Job? = null
 
     /**
@@ -253,8 +247,6 @@ class ProductRuntime internal constructor(
     @Volatile
     private var stateLoaded = false
 
-    /** Serializes daemon device policy writes with the handshake. */
-    private val vpnPolicyLock = Mutex()
     private val profileVpnLock = Mutex()
 
     /** Guards every read-modify-write of [snapshot] and the publication that follows it. */
@@ -286,7 +278,8 @@ class ProductRuntime internal constructor(
     @Volatile
     var snapshot: Snapshot = Snapshot(
         state = AppState(),
-        daemonConnected = false,
+        daemonGeneration = null,
+        daemonAttached = false,
         daemonStatus = null,
         permissions = null,
         statusText = STATUS_DISCONNECTED,
@@ -307,8 +300,8 @@ class ProductRuntime internal constructor(
 
     val state: AppState get() = snapshot.state
     val currentState: AppState get() = snapshot.state
-    val daemonConnected: Boolean get() = snapshot.daemonConnected
-    val daemonStatus: DaemonStatus? get() = snapshot.daemonStatus
+    val daemonReady: Boolean get() = daemonSession.readyAttachment() != null
+    val daemonAttached: Boolean get() = daemonSession.attached
     val lastError: String? get() = snapshot.lastError
     val lastInstallMessage: String? get() = snapshot.lastInstallMessage
     val lastUpdateMessage: String? get() = snapshot.lastUpdateMessage
@@ -331,38 +324,29 @@ class ProductRuntime internal constructor(
         // the loaded defaults look like.
         stateExistedAtStart = store.exists()
         scope.launch {
-            var loadError: String? = null
-            val loaded: AppState = try {
-                // A missing record is seeded PENDING here, before this task publishes the initial
-                // state that [applyInstallerConfig] waits for before writing its config.
+            val loaded = try {
                 CompanionSetupTrigger.loadOrSeedFreshInstall(store)
             } catch (failure: RuntimeException) {
-                loadError = "读取或初始化 app-state.json 失败：${failure.describe()}"
-                AppState()
+                reportError("读取或初始化 app-state.json 失败：${failure.describe()}")
+                null
             }
             try {
-                synchronized(publishLock) {
-                    snapshot = Snapshot(
-                        state = loaded,
-                        daemonConnected = false,
-                        daemonStatus = null,
-                        permissions = null,
-                        statusText = STATUS_DISCONNECTED,
-                        lastError = loadError,
-                    )
-                    mutableSnapshot.value = snapshot
-                    publishVpnConfig(loaded)
+                if (loaded != null) {
+                    synchronized(stateLock) {
+                        stateLoaded = true
+                        publish { it.copy(state = loaded) }
+                    }
+                    CrossProfileVpnSession.setVpnWanted(loaded.vpnWanted)
                 }
-                CrossProfileVpnSession.setVpnWanted(loaded.vpnWanted)
-                stateLoaded = true
             } finally {
-                // Also reached on a failed publication, so a waiting [applyInstallerConfig] never
-                // blocks the Activity forever.
                 initialStateLoaded.complete(Unit)
             }
-            observeVpnStops()
-            DaemonRegistry.addListener(daemonListener)
-            recoverUpdate()
+            if (loaded != null) {
+                observeVpnStops()
+                recoverUpdate()
+            }
+            observeDaemonSession()
+            daemonSession.start()
             waitForLogStorage()
         }
     }
@@ -394,6 +378,7 @@ class ProductRuntime internal constructor(
         // The initial load publishes asynchronously; waiting for it keeps that older snapshot from
         // overwriting the applied config.
         runBlocking { initialStateLoaded.await() }
+        if (!stateLoaded) return
         synchronized(installerConfigLock) {
             if (!InstallerAppConfig.shouldApply(stateExistedAtStart, installerConfigApplied)) {
                 Log.i(TAG, "installer appConfig already applied")
@@ -403,6 +388,7 @@ class ProductRuntime internal constructor(
         }
         Log.i(TAG, "applying the installer appConfig")
         updateState { state -> state.copy(config = config) }
+        scope.launch { applyLogConfig() }
     }
 
     fun addListener(listener: Listener) {
@@ -419,13 +405,13 @@ class ProductRuntime internal constructor(
      * Persists a state change, publishes it and pushes the derived policy to a live daemon.
      */
     fun updateState(block: (AppState) -> AppState) {
-        val next = try {
+        try {
             persistState(block)
         } catch (failure: RuntimeException) {
             reportError("保存状态失败：${failure.describe()}")
             return
         }
-        pushCurrentPolicySoon(next.config)
+        scope.launch { pushCurrentPolicy() }
     }
 
     /**
@@ -436,18 +422,13 @@ class ProductRuntime internal constructor(
      */
     internal fun persistState(block: (AppState) -> AppState): AppState =
         synchronized(stateLock) {
-            val next = store.update(block)
+            check(stateLoaded) { "产品记录未就绪" }
+            val next = store.update(requireValid = true, block = block)
             publish { it.copy(state = next) }
             next
         }
 
-    /**
-     * Applies a config change, publishes it and, when the Primary has an attached daemon, pushes
-     * the derived [DevicePolicy] with `system.policy`.
-     *
-     * The Primary persists the config whether or not a daemon is connected; the next handshake
-     * pushes it. A daemon without `system.policy` reports [NEEDS_DAEMON]. Run off the main thread.
-     */
+    /** Persists the config and reconciles device policy when the Primary session is ready. */
     suspend fun updateConfig(block: (AppConfig) -> AppConfig): AppState {
         val next = try {
             persistState { state -> state.copy(config = block(state.config)) }
@@ -456,18 +437,15 @@ class ProductRuntime internal constructor(
             reportError(message)
             throw IllegalStateException(message, failure)
         }
-        vpnPolicyLock.withLock {
-            pushCurrentPolicy(next.config.toDevicePolicy())
-        }
-        applyLogConfig(next.config.logCollect)
+        scope.launch {
+            pushCurrentPolicy()
+            applyLogConfig()
+        }.join()
         return next
     }
 
-    /** Runs one daemon method and reports an unavailable connection to the caller. */
+    /** Runs one business RPC through the ready Primary session. */
     suspend fun <P, R> daemonCall(method: Method<P, R>, params: P): R {
-        if (!DaemonRegistry.isConnected()) {
-            throw RpcException(ErrorCode.UNAVAILABLE, NEEDS_DAEMON)
-        }
         try {
             return daemonClient.call(method, params)
         } catch (failure: RpcException) {
@@ -478,28 +456,15 @@ class ProductRuntime internal constructor(
         }
     }
 
-    /**
-     * Stops tekit-daemon with `system.stop` and publishes the disconnected state. The daemon writes
-     * the deliberate-stop suppression; the main-user Companion owns activation attempts.
-     */
+    /** Requests a deliberate daemon stop on the current Primary session. */
     suspend fun stopDaemon() {
-        val daemon = DaemonRegistry.daemon()
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "daemon 未连接，无法停止")
+        val attachment = requireDaemon()
         try {
-            daemonCall(Methods.SystemStop, Unit)
+            daemonSession.clientFor(attachment).call(Methods.SystemStop, Unit)
+            daemonSession.markStopping(attachment)
         } catch (failure: RpcException) {
             reportError("停止 daemon 失败：${failure.describe()}")
             throw failure
-        }
-        handshakeJob?.cancel()
-        handshakeJob = null
-        publish(currentDaemon = daemon) {
-            it.copy(
-                daemonConnected = false,
-                daemonStatus = null,
-                permissions = null,
-                statusText = STATUS_DISCONNECTED,
-            )
         }
     }
 
@@ -510,13 +475,9 @@ class ProductRuntime internal constructor(
      * the reason is published as [Snapshot.lastError], with [NEEDS_DAEMON] for the unavailable
      * cases.
      */
-    suspend fun displayBaseline(): Int? {
-        if (!DaemonRegistry.isConnected()) {
-            reportError(NEEDS_DAEMON)
-            return null
-        }
+    internal suspend fun displayBaseline(daemon: DaemonClient): Int? {
         val density = try {
-            daemonCall(Methods.DisplayBaseline, DisplayBaselineParams(measure = true)).density
+            daemon.call(Methods.DisplayBaseline, DisplayBaselineParams(measure = true)).density
         } catch (failure: RpcException) {
             reportError("读取显示基准失败：${failure.describe()}")
             return null
@@ -529,9 +490,9 @@ class ProductRuntime internal constructor(
     }
 
     /** Applies a temporary density and returns the density the daemon will restore. */
-    suspend fun displayTry(density: Int): Int {
+    internal suspend fun displayTry(density: Int, daemon: DaemonClient): Int {
         val trial = try {
-            daemonCall(Methods.DisplayTry, DisplayDensityParams(density))
+            daemon.call(Methods.DisplayTry, DisplayDensityParams(density))
         } catch (failure: RpcException) {
             reportError("调整显示密度失败：${failure.describe()}")
             throw failure
@@ -540,9 +501,9 @@ class ProductRuntime internal constructor(
     }
 
     /** Keeps the density of the open trial. */
-    suspend fun displayConfirm() {
+    internal suspend fun displayConfirm(daemon: DaemonClient) {
         try {
-            daemonCall(Methods.DisplayConfirm, Unit)
+            daemon.call(Methods.DisplayConfirm, Unit)
         } catch (failure: RpcException) {
             reportError("确认显示密度失败：${failure.describe()}")
             throw failure
@@ -550,9 +511,9 @@ class ProductRuntime internal constructor(
     }
 
     /** Restores the density from before the open trial. */
-    suspend fun displayCancel() {
+    internal suspend fun displayCancel(daemon: DaemonClient) {
         try {
-            daemonCall(Methods.DisplayCancel, Unit)
+            daemon.call(Methods.DisplayCancel, Unit)
         } catch (failure: RpcException) {
             reportError("取消显示密度调整失败：${failure.describe()}")
             throw failure
@@ -592,15 +553,15 @@ class ProductRuntime internal constructor(
      * failed call keeps the record. Nothing is reported to the user: the Activity that owned the
      * trial no longer exists.
      */
-    fun cancelDisplayTrial() {
-        if (!DaemonRegistry.isConnected()) return
+    internal fun cancelDisplayTrial(daemon: DaemonClient) {
         scope.launch {
             try {
-                daemonClient.call(Methods.DisplayCancel, Unit)
+                daemon.call(Methods.DisplayCancel, Unit)
             } catch (failure: RpcException) {
                 Log.w(TAG, "could not cancel the display trial: ${failure.describe()}")
                 return@launch
             }
+            if (!daemon.isAvailable()) return@launch
             try {
                 persistState { state -> state.copy(display = state.display.trialCleared()) }
             } catch (failure: RuntimeException) {
@@ -612,32 +573,9 @@ class ProductRuntime internal constructor(
         }
     }
 
-    /**
-     * Repeats the handshake for a user who asks to connect while a daemon is attached but not
-     * usable; a handshake that is still running is left alone.
-     */
-    fun retryHandshake() {
-        if (handshakeJob?.isActive != true) refresh()
-    }
-
-    /** Re-runs the handshake; with no daemon it only re-publishes the disconnected state. */
+    /** Runs a handshake or refreshes a ready daemon session. */
     fun refresh() {
-        val daemon = DaemonRegistry.daemon()
-        if (daemon == null) {
-            handshakeJob?.cancel()
-            handshakeJob = null
-            publish {
-                it.copy(
-                    daemonConnected = false,
-                    daemonStatus = null,
-                    permissions = null,
-                    statusText = STATUS_DISCONNECTED,
-                )
-            }
-            return
-        }
-        handshakeJob?.cancel()
-        handshakeJob = scope.launch { handshake(daemon) }
+        daemonSession.retry()
     }
 
     fun startVpn() = setVpnWanted(true)
@@ -648,7 +586,7 @@ class ProductRuntime internal constructor(
         scope.launch {
             initialStateLoaded.await()
             profileVpnLock.withLock {
-                if (snapshot.state.vpnWanted != wanted && !persistVpnWantedNow(wanted)) return@withLock
+                if (!stateLoaded || (snapshot.state.vpnWanted != wanted && !persistVpnWantedNow(wanted))) return@withLock
                 CrossProfileVpnSession.setVpnWanted(wanted)
             }
             PrimaryVpnStartup.onVpnIntentChanged()
@@ -711,9 +649,10 @@ class ProductRuntime internal constructor(
         persistState { it.copy(logFilter = filter) }
     }
 
-    /** Starts or stops capture for [config]; nothing starts before the log buffer is open. */
-    private fun applyLogConfig(config: LogCollectConfig) {
-        openLogs?.collector?.start(config)
+    private fun applyLogConfig() {
+        synchronized(logsLock) {
+            openLogs?.collector?.start(snapshot.state.config.logCollect)
+        }
     }
 
     private fun requireLogs(): Logs = openLogs ?: throw IllegalStateException("日志缓冲尚未就绪")
@@ -793,7 +732,8 @@ class ProductRuntime internal constructor(
         val session = LogSession(buffer)
         val collector = LogCollector(
             session = session,
-            daemon = daemonClient,
+            readyAttachment = daemonSession::readyAttachment,
+            clientFor = daemonSession::clientFor,
             scope = scope,
             listener = object : LogCollector.Listener {
                 override fun onCollectorChanged() {
@@ -809,7 +749,7 @@ class ProductRuntime internal constructor(
             openLogs = Logs(buffer, session, collector)
             logsPreparing = false
         }
-        applyLogConfig(snapshot.state.config.logCollect)
+        applyLogConfig()
     }
 
     /**
@@ -817,35 +757,30 @@ class ProductRuntime internal constructor(
      * writes during an install, so the install path calls this after updating that set.
      */
     internal fun refreshVpnConfig() {
-        synchronized(publishLock) { publishVpnConfig(snapshot.state) }
+        synchronized(publishLock) {
+            if (stateLoaded) publishVpnConfig(snapshot.state)
+        }
     }
 
     /** Runs `system.repair`; returns false without starting when no daemon session exists. */
     fun repairPermissions(): Boolean {
-        val daemon = DaemonRegistry.daemon() ?: run {
-            reportError("daemon 未连接，无法修复权限")
+        val attachment = daemonSession.readyAttachment() ?: run {
+            reportError("daemon 未就绪，无法修复权限")
             return false
         }
         scope.launch {
             try {
-                val repaired = daemonClient.call(Methods.SystemRepair, Unit)
-                publish(currentDaemon = daemon) {
-                    it.copy(permissions = repaired, lastError = null)
+                val repaired = daemonSession.clientFor(attachment).call(Methods.SystemRepair, Unit)
+                daemonSession.updatePermissions(attachment, repaired)
+                publish {
+                    if (daemonSession.readyAttachment() === attachment) it.copy(lastError = null) else it
                 }
             } catch (failure: RpcException) {
-                if (isCurrent(daemon)) {
-                    reportError("修复权限失败：${failure.describe()}")
-                }
+                reportError("修复权限失败：${failure.describe()}", attachment)
             }
         }
         return true
     }
-
-    /**
-     * Reads the OEM login state through `ifly.login`; the daemon re-reads `cylogin.json` on every
-     * call and never caches it.
-     */
-    suspend fun iflyLogin(): IflyLoginState = daemonCall(Methods.IflyLogin, Unit)
 
     /**
      * Opens [component] through the daemon, which starts it as uid 1000 with `am start -W`. A
@@ -930,23 +865,21 @@ class ProductRuntime internal constructor(
     }
 
     internal suspend fun registerOutsidePackage(prepared: PreparedInstall, acceptUnknownVersion: Boolean) {
-        requireDaemon()
-        ManagedApps.register(this, prepared, acceptUnknownVersion)
+        ManagedApps.register(this, prepared, acceptUnknownVersion, readyDaemonClient())
     }
 
     internal suspend fun deleteOutsideRegistration(packageName: String) {
-        requireDaemon()
-        ManagedApps.deleteRegistration(this, packageName)
+        ManagedApps.deleteRegistration(this, packageName, readyDaemonClient())
     }
 
     internal suspend fun installOutsidePackage(
         prepared: PreparedInstall,
         selected: Set<String>,
     ): MdmInstalled {
-        requireDaemon()
+        val daemon = readyDaemonClient()
         setInstallMessage("正在域外安装 ${prepared.base.label}…")
         return try {
-            val installed = ManagedApps.install(this, prepared, selected)
+            val installed = ManagedApps.install(this, prepared, selected, daemon)
             setInstallMessage("已在域外安装 ${prepared.base.label}（${installed.packageName}）")
             installed
         } catch (failure: CancellationException) {
@@ -963,8 +896,7 @@ class ProductRuntime internal constructor(
     }
 
     internal suspend fun uninstallOutsidePackage(packageName: String) {
-        requireDaemon()
-        ManagedApps.uninstall(this, packageName)
+        ManagedApps.uninstall(this, packageName, readyDaemonClient())
     }
 
     /**
@@ -981,10 +913,10 @@ class ProductRuntime internal constructor(
         file: File,
         nextVolume: suspend (number: Int) -> File,
     ): UpdateStatus {
-        requireDaemon()
+        val daemon = readyDaemonClient()
         setUpdateMessage("正在安装主侧与当前 App 的更新…")
         return try {
-            val status = SelfUpdate.installPackage(appContext, this, file, nextVolume)
+            val status = SelfUpdate.installPackage(appContext, this, file, nextVolume, daemon)
             setUpdateMessage(updateStatusMessage(status))
             status
         } catch (failure: CancellationException) {
@@ -1007,17 +939,17 @@ class ProductRuntime internal constructor(
     suspend fun removeCompanion(): CompanionRemoveResult {
         setCompanionRemoveMessage("正在移除主侧 Companion…")
         return try {
-            requireDaemon()
+            val rpc = readyDaemonClient()
             val result = CompanionRemoval.afterDisablingAutomaticSetup(
                 disableAutomaticSetup = { persistState(CompanionRemoval::manualSetupOnly) },
                 call = {
-                    if (companionSetupJob?.isActive == true) {
+                    if (synchronized(companionSetupLock) { companionSetupJob?.isActive == true }) {
                         throw RpcException(
                             ErrorCode.UNAVAILABLE,
                             "主侧 Companion 正在设置，请在设置结束后重试移除",
                         )
                     }
-                    daemonClient.call(Methods.CompanionRemove, Unit, COMPANION_REMOVE_TIMEOUT_MS)
+                    rpc.call(Methods.CompanionRemove, Unit, COMPANION_REMOVE_TIMEOUT_MS)
                 },
             )
             setCompanionRemoveMessage(companionRemoveMessage(result))
@@ -1035,44 +967,35 @@ class ProductRuntime internal constructor(
         }
     }
 
-    /**
-     * Explicitly records [CompanionSetupIntent.PENDING] and drives the setup through a handshake.
-     * The Maintenance page uses this to retry an incomplete setup, restore a removed main
-     * Companion, or repair a done placement removed outside the product.
-     *
-     * After the record and the process one-shot are reset, an active handshake is awaited; when it
-     * did not request the setup, one handshake runs. The setup is requested only by the handshake's
-     * successful `system.policy` push and `system.permissions` read, never directly here. Returns
-     * true only when the setup was requested. A missing daemon, a setup already in flight, a state
-     * write failure or a failed handshake/policy/permission step returns false and publishes
-     * [Snapshot.lastError].
-     */
+    /** Persists the setup intent and drives it through a successful Primary handshake. */
     suspend fun retryCompanionSetup(): Boolean {
-        if (DaemonRegistry.daemon() == null) {
+        if (!daemonAttached) {
             reportError("daemon 未连接，无法重试主侧 Companion 设置")
             return false
         }
-        if (companionSetupJob?.isActive == true) {
-            reportError("主侧 Companion 设置正在进行")
-            return false
-        }
-        try {
-            persistState { CompanionSetupTrigger.retry(it) }
-        } catch (failure: RuntimeException) {
-            reportError("保存状态失败：${failure.describe()}")
-            return false
-        }
-        companionSetupRequested.set(false)
-        handshakeJob?.takeIf { it.isActive }?.join()
-        if (CompanionSetupTrigger.retryNeedsHandshake(companionSetupRequested.get())) {
-            val daemon = DaemonRegistry.daemon()
-            if (daemon == null) {
-                reportError("daemon 未连接，无法重试主侧 Companion 设置")
-                return false
+        synchronized(stateLock) {
+            synchronized(companionSetupLock) {
+                if (companionSetupJob?.isActive == true) {
+                    reportError("主侧 Companion 设置正在进行")
+                    return false
+                }
+                try {
+                    persistState { CompanionSetupTrigger.retry(it) }
+                } catch (failure: RuntimeException) {
+                    reportError("保存状态失败：${failure.describe()}")
+                    return false
+                }
+                companionSetupRequested = false
             }
-            handshake(daemon)
         }
-        return companionSetupRequested.get()
+        val attempt = daemonSession.retry()
+        attempt?.join()
+        fun setupRequested() = synchronized(companionSetupLock) { companionSetupRequested }
+        // A retry can join an attempt that already checked the setup intent.
+        if (attempt != null && daemonReady && CompanionSetupTrigger.retryNeedsHandshake(setupRequested())) {
+            daemonSession.retry()?.join()
+        }
+        return setupRequested()
     }
 
     /**
@@ -1103,10 +1026,8 @@ class ProductRuntime internal constructor(
      *
      * Only the installed managed App version proves a completed installation update; an
      * `INSTALLING` record stays open for [UpdateRecovery.SETTLE_GRACE_MS], which covers the
-     * daemon's install budget for the main Companion and the managed App, so a daemon that is
-     * still installing is never reported as failed. The check runs after the state load, on every
-     * daemon attach and once the grace deadline passes; a success that lands later still turns a
-     * premature `FAILED` back into `COMPLETE`.
+     * daemon's install budget for the main Companion and the managed App. The check runs after
+     * the state load, on daemon attach and once the grace deadline passes.
      */
     private fun recoverUpdate() {
         val settled =
@@ -1155,228 +1076,96 @@ class ProductRuntime internal constructor(
         }
     }
 
-    private fun onDaemonChanged(daemon: IDaemonService?) {
-        openLogs?.collector?.onDaemonChanged(daemon != null)
-        handshakeJob?.cancel()
-        handshakeJob = null
-        if (daemon == null) {
-            publish {
-                it.copy(
-                    daemonConnected = false,
-                    daemonStatus = null,
-                    permissions = null,
-                    statusText = STATUS_DISCONNECTED,
-                    lastError = if (it.daemonConnected) null else it.lastError,
-                )
-            }
-            return
-        }
-        publish(currentDaemon = daemon) {
-            it.copy(
-                daemonConnected = true,
-                daemonStatus = null,
-                permissions = null,
-                statusText = STATUS_CONNECTING,
-            )
-        }
-        scope.launch { recoverUpdate() }
-        handshakeJob = scope.launch { handshake(daemon) }
-    }
-
-    /**
-     * Runs the hello/status pair of the initial handshake. The daemon publishes its App session only
-     * after `BridgeProvider.attach()` returns, so a handshake started from inside that provider call
-     * can see PERMISSION_DENIED or UNAVAILABLE for a few milliseconds. Both methods are idempotent;
-     * retry only those two codes, up to [MAX_HANDSHAKE_RETRIES] times, 200 ms apart.
-     */
-    private suspend fun handshakeStatus(): DaemonStatus {
-        var lastFailure: RpcException? = null
-        for (attempt in 0..MAX_HANDSHAKE_RETRIES) {
-            try {
-                val hello = daemonClient.call(Methods.SystemHello, Unit)
-                requireDaemonVersion(hello.daemonVersionCode)
-                val status = daemonClient.call(Methods.SystemStatus, Unit)
-                requireDaemonVersion(status.daemonVersionCode)
-                return status
-            } catch (failure: RpcException) {
-                if (!failure.code.isAttachRace()) throw failure
-                lastFailure = failure
-                if (attempt < MAX_HANDSHAKE_RETRIES) {
-                    delay(HANDSHAKE_RETRY_DELAY_MS)
+    private fun observeDaemonSession() {
+        scope.launch {
+            var previousReady: Attachment? = null
+            var previousAttachment: Attachment? = null
+            daemonSession.state.collect {
+                publish { snapshot ->
+                    val session = daemonSession.current
+                    val ready = session as? PrimaryDaemonSession.State.Ready
+                    val generation = ready?.session?.generation
+                    val lastError = when {
+                        session is PrimaryDaemonSession.State.Failed ->
+                            if (stateLoaded) session.error else snapshot.lastError ?: session.error
+                        ready != null && generation != snapshot.daemonGeneration -> ready.status.lastError
+                        else -> snapshot.lastError
+                    }
+                    snapshot.copy(
+                        daemonGeneration = generation,
+                        daemonAttached = session.attachment != null,
+                        daemonStatus = ready?.status,
+                        permissions = ready?.permissions,
+                        statusText = session.statusText,
+                        lastError = lastError,
+                    )
+                }
+                val session = daemonSession.current
+                val ready = session as? PrimaryDaemonSession.State.Ready
+                if (ready?.session !== previousReady) {
+                    openLogs?.collector?.onDaemonChanged()
+                    previousReady = ready?.session
+                }
+                if (session.attachment !== previousAttachment) {
+                    previousAttachment = session.attachment
+                    if (previousAttachment != null && stateLoaded) recoverUpdate()
                 }
             }
         }
-        throw lastFailure ?: RpcException(ErrorCode.INTERNAL, "the daemon handshake made no attempt")
     }
 
-    private suspend fun handshake(daemon: IDaemonService) {
-        val status = try {
-            handshakeStatus()
-        } catch (failure: RpcException) {
-            publish(currentDaemon = daemon) {
-                it.copy(
-                    daemonConnected = true,
-                    daemonStatus = null,
-                    permissions = null,
-                    statusText = STATUS_HANDSHAKE_FAILED,
-                    lastError = "连接 daemon 失败：${failure.describe()}",
-                )
-            }
-            return
-        }
-        runHandshakeSteps(daemon, status)
-    }
-
-    private fun requireDaemonVersion(versionCode: Int) {
-        if (!DaemonVersionCheck.matches(versionCode)) {
-            throw RpcException(
-                ErrorCode.PROTOCOL,
-                "daemon versionCode $versionCode does not match ${BuildConfig.VERSION_CODE}",
-            )
-        }
-    }
-
-    /**
-     * Publishes the connected state for a handshake with a matching daemon build.
-     *
-     * A Primary session pushes the current DevicePolicy and reads the permission snapshot first,
-     * under [vpnPolicyLock] so the handshake and an explicit device policy write stay ordered.
-     */
-    private suspend fun runHandshakeSteps(daemon: IDaemonService, status: DaemonStatus) {
-        var permissions: PermissionSnapshot? = null
-        var failure: String? = null
-        vpnPolicyLock.withLock {
-            if (!isCurrent(daemon)) return@withLock
-            try {
-                daemonClient.call(
-                    Methods.SystemPolicy,
-                    snapshot.state.config.toDevicePolicy(),
-                )
-            } catch (error: RpcException) {
-                failure = "推送策略失败：${error.describe()}"
-            }
-            if (!isCurrent(daemon)) return@withLock
-            try {
-                permissions = daemonClient.call(Methods.SystemPermissions, Unit)
-            } catch (error: RpcException) {
-                failure = "读取权限状态失败：${error.describe()}"
+    /** Requests pending Companion setup once per process, on the verified attachment. */
+    private fun requestCompanionSetup(attachment: Attachment) {
+        synchronized(stateLock) {
+            synchronized(companionSetupLock) {
+                if (daemonSession.readyAttachment() !== attachment || companionSetupJob?.isActive == true) return
+                if (!CompanionSetupTrigger.shouldRequest(snapshot.state.companionSetupIntent, companionSetupRequested)) {
+                    return
+                }
+                companionSetupRequested = true
+                companionSetupJob = scope.launch { runCompanionSetup(attachment) }
             }
         }
-        if (!isCurrent(daemon)) return
-        publish(currentDaemon = daemon) {
-            it.copy(
-                daemonConnected = true,
-                daemonStatus = status,
-                permissions = permissions,
-                statusText = "daemon 已连接（${status.state}，pid ${status.pid}）",
-                lastError = failure ?: status.lastError,
-            )
-        }
-        if (failure == null) requestCompanionSetup(daemon)
     }
 
-    /**
-     * Starts the one-shot `companion.setup` after the handshake published the connected state with
-     * `system.policy` pushed and the permissions read.
-     *
-     * The request needs a Primary session, the recorded intent [CompanionSetupIntent.PENDING] and no
-     * request made yet in this process. A handshake whose policy push or permission read reported a
-     * failure does not request the setup, so the daemon never starts the main side without the
-     * Primary's policy; a later successful handshake can still request it. The call runs on [scope]
-     * so neither the handshake nor the UI waits for the long daemon operation. A failure publishes
-     * [Snapshot.lastError] and the log and is not retried automatically in this process.
-     */
-    private fun requestCompanionSetup(daemon: IDaemonService) = synchronized(publishLock) {
-        if (!isCurrent(daemon)) return@synchronized
-        if (companionSetupJob?.isActive == true) return@synchronized
-        if (
-            !CompanionSetupTrigger.shouldRequest(
-                intent = snapshot.state.companionSetupIntent,
-                alreadyRequested = companionSetupRequested.get(),
-            )
-        ) {
-            return@synchronized
-        }
-        if (!companionSetupRequested.compareAndSet(false, true)) return@synchronized
-        companionSetupJob = scope.launch { runCompanionSetup() }
-    }
-
-    /** Runs `companion.setup` with no parameters and publishes its failure information. */
-    private suspend fun runCompanionSetup() {
+    private suspend fun runCompanionSetup(attachment: Attachment) {
         val result = try {
-            daemonClient.call(
-                Methods.CompanionSetup,
-                Unit,
-                COMPANION_SETUP_TIMEOUT_MS,
-            )
+            daemonSession.clientFor(attachment).call(Methods.CompanionSetup, Unit, COMPANION_SETUP_TIMEOUT_MS)
         } catch (failure: CancellationException) {
             throw failure
-        } catch (failure: RpcException) {
-            Log.w(TAG, "companion setup failed: ${failure.describe()}")
-            reportError("主侧 Companion 设置失败：${failure.describe()}")
-            return
-        } catch (failure: RuntimeException) {
+        } catch (failure: Exception) {
             Log.w(TAG, "companion setup failed: ${failure.describe()}", failure)
-            reportError("主侧 Companion 设置失败：${failure.describe()}")
+            reportError("主侧 Companion 设置失败：${failure.describe()}", attachment)
             return
         }
         val message = CompanionSetupTrigger.resultMessage(result)
         if (message == null) {
-            Log.i(TAG, "companion setup completed")
-            recordCompanionSetupDone(result)
+            synchronized(stateLock) {
+                if (daemonSession.readyAttachment() !== attachment) return
+                try {
+                    persistState { state -> CompanionSetupTrigger.afterResult(state, result) }
+                } catch (failure: RuntimeException) {
+                    reportError("保存状态失败：${failure.describe()}", attachment)
+                }
+            }
         } else {
             Log.w(TAG, "companion setup incomplete: $message")
-            reportError(message)
+            reportError(message, attachment)
         }
     }
 
-    /** Records DONE only for an active PENDING setup intent. */
-    private fun recordCompanionSetupDone(result: CompanionSetupResult) {
-        val current = snapshot.state.companionSetupIntent
-        if (CompanionSetupTrigger.afterResult(current, result) != CompanionSetupIntent.DONE) {
-            return
-        }
+    private suspend fun pushCurrentPolicy() {
         try {
-            persistState { state -> CompanionSetupTrigger.afterResult(state, result) }
-        } catch (failure: RuntimeException) {
-            reportError("保存状态失败：${failure.describe()}")
-        }
-    }
-
-    /**
-     * Pushes the device policy off the main thread.
-     */
-    private fun pushCurrentPolicySoon(config: AppConfig) {
-        scope.launch {
-            vpnPolicyLock.withLock {
-                pushCurrentPolicy(config.toDevicePolicy())
+            daemonSession.pushPolicy()
+        } catch (failure: RpcException) {
+            if (failure.code != ErrorCode.DISCONNECTED) {
+                reportError("推送策略失败：${failure.describe()}")
             }
         }
     }
 
-    /** Pushes [policy] before [updateConfig] returns; the config itself is already persisted. */
-    private suspend fun pushCurrentPolicy(policy: DevicePolicy) {
-        if (!DaemonRegistry.isConnected()) return
-        try {
-            daemonClient.call(Methods.SystemPolicy, policy)
-        } catch (failure: RpcException) {
-            reportError(
-                when (failure.code) {
-                    ErrorCode.UNAVAILABLE -> "策略未推送：$NEEDS_DAEMON"
-                    else -> "推送策略失败：${failure.describe()}"
-                },
-            )
-        }
-    }
-
-    private fun isCurrent(daemon: IDaemonService): Boolean =
-        DaemonRegistry.daemon()?.asBinder() === daemon.asBinder()
-
-    private fun requireDaemon() {
-        if (DaemonRegistry.daemon() == null) {
-            throw RpcException(ErrorCode.UNAVAILABLE, "tekit-daemon is not connected")
-        }
-    }
+    private fun requireDaemon(): Attachment =
+        daemonSession.readyAttachment() ?: throw RpcException(ErrorCode.UNAVAILABLE, NEEDS_DAEMON)
 
     private fun setInstallMessage(message: String) {
         publish { it.copy(lastInstallMessage = message) }
@@ -1432,8 +1221,14 @@ class ProductRuntime internal constructor(
             else -> "managed profile 删除未完成，${result.failures.size} 项失败"
         }
 
-    private fun reportError(message: String) {
-        publish { it.copy(lastError = message) }
+    private fun reportError(message: String, attachment: Attachment? = null) {
+        publish {
+            if (attachment == null || daemonSession.readyAttachment() === attachment) {
+                it.copy(lastError = message)
+            } else {
+                it
+            }
+        }
     }
 
     private fun publishVpnConfig(state: AppState) {
@@ -1442,25 +1237,16 @@ class ProductRuntime internal constructor(
         VpnStateSource.publish(config.takeIf { state.vpnWanted })
     }
 
-    /**
-     * Publishes one snapshot change.
-     *
-     * The read-modify-write runs under [publishLock], so concurrent publishers from binder, IO and
-     * UI threads cannot overwrite a newer field with a value computed from an older snapshot; a
-     * handshake result that would revive `daemonConnected` after the daemon died is dropped because
-     * [currentDaemon] is re-checked inside the same lock. The VPN config and the listeners are
-     * notified under that lock, so they observe the same order as [snapshotFlow].
-     */
-    private fun publish(
-        currentDaemon: IDaemonService? = null,
-        transform: (Snapshot) -> Snapshot,
-    ) {
+    /** Serializes concurrent snapshot changes and listener delivery. */
+    private fun publish(transform: (Snapshot) -> Snapshot) {
         synchronized(publishLock) {
-            if (currentDaemon != null && !isCurrent(currentDaemon)) return
-            val next = transform(snapshot)
+            val previous = snapshot
+            val next = transform(previous)
             snapshot = next
             mutableSnapshot.value = next
-            publishVpnConfig(next.state)
+            if (stateLoaded && (previous.state != next.state || mutableVpnConfig.value == null)) {
+                publishVpnConfig(next.state)
+            }
             listeners.forEach { listener ->
                 try {
                     listener.onRuntimeChanged(next)
@@ -1502,10 +1288,6 @@ class ProductRuntime internal constructor(
 
         private const val TAG = "ProductRuntime"
         private const val STATUS_DISCONNECTED = "daemon 未连接"
-        private const val STATUS_CONNECTING = "正在连接 daemon…"
-        private const val STATUS_HANDSHAKE_FAILED = "daemon 已连接（握手失败）"
-        private const val MAX_HANDSHAKE_RETRIES = 3
-        private const val HANDSHAKE_RETRY_DELAY_MS = 200L
 
         /** Covers the daemon's main Companion install and its post-install ensure pass. */
         private const val COMPANION_SETUP_TIMEOUT_MS = 600_000L
@@ -1519,9 +1301,6 @@ class ProductRuntime internal constructor(
         private const val STORAGE_MOUNT_POLL_MS = 200L
     }
 }
-
-private fun ErrorCode.isAttachRace(): Boolean =
-    this == ErrorCode.PERMISSION_DENIED || this == ErrorCode.UNAVAILABLE
 
 private fun Exception.isMaintenanceOutcomeUnknown(): Boolean =
     this is RpcException && (code.mayHaveExecuted || code == ErrorCode.PROTOCOL)

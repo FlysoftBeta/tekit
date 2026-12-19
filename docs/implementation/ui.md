@@ -37,9 +37,9 @@ Primary 的 `SettingsActivity` 处理 `density|screenSize|smallestScreenSize|scr
 
 ### 概览与状态
 
-[`OverviewScreen`](../../app/src/main/kotlin/app/tekit/ui/OverviewScreen.kt) 按 Daemon 未连接、VPN 意图已开启但服务未启动、权限不完整的顺序显示首个问题。对应的操作可启动 VPN、修复权限或进入状态页。存在 Daemon 或运行时错误时显示错误信息。
+[`OverviewScreen`](../../app/src/main/kotlin/app/tekit/ui/OverviewScreen.kt) 按 Daemon 未就绪、VPN 意图已开启但服务未启动、权限不完整的顺序显示首个问题。对应的操作可启动 VPN、修复权限或进入状态页。存在 Daemon 或运行时错误时显示错误信息。
 
-[`StatusScreen`](../../app/src/main/kotlin/app/tekit/ui/StatusScreen.kt) 显示 Daemon 会话、无障碍权限和工作资料的 VPN 状态。Android VPN 策略从当前资料读取，服务状态从 `VpnController` 读取，Daemon 离线时仍可查看并进入网络页。自动激活开关 `activation_auto` 读取 `snapshot.state.config.autoActivation`，仅在 Daemon 已连接且页面空闲时可用，通过 `updateConfig` 保存，由 Daemon 将派生配置投递至主用户镜像。状态页提供手动激活入口，停止 Daemon 则经单独确认后调用 `system.stop`。
+[`StatusScreen`](../../app/src/main/kotlin/app/tekit/ui/StatusScreen.kt) 显示 Daemon 等待握手、就绪或握手失败的状态，以及无障碍权限和工作资料的 VPN 状态。Android VPN 策略从当前资料读取，服务状态从 `VpnController` 读取，Daemon 离线时仍可查看并进入网络页。自动激活开关 `activation_auto` 读取 `snapshot.state.config.autoActivation`，仅在 Primary 会话就绪且页面空闲时可用，通过 `updateConfig` 保存，由 Daemon 将派生配置投递至主用户镜像。状态页提供手动激活入口，停止 Daemon 则经单独确认后调用 `system.stop`。
 
 ### 应用页
 
@@ -47,7 +47,7 @@ Primary 的 `SettingsActivity` 处理 `density|screenSize|smallestScreenSize|scr
 
 - “我的应用”列出当前工作资料中 `app.tekit` 以外的非系统应用。选择安装包、打开具有启动入口的应用、请求系统卸载均可在 Daemon 离线时操作。
 - “域外应用”结合产品记录和域外目录回读，分别显示包安装、目录登记和安装结果待确认的状态。文件入口分别提供目录登记与安装。列表分别提供域外卸载和删除目录，两个动作各自确认。删除目录的确认提示目录刷新可能触发 OEM 移除。安装、卸载和目录操作需要 Daemon。常驻标记在此页编辑。
-- “系统应用”使用 `mdm.apps` 目录，排除 `app.tekit` 和 [域外应用范围](mdm.md)。每行按版本和状态提供安装、更新或确认卸载。无效行和本地版本较新的行不可操作。Daemon 已连接、没有进行中的行操作或审阅时可请求应用列表更新。审阅仅应用用户选中的 `(package, change)`，排除清单中的包默认不选且置后，清单可直接编辑保存。Daemon attach、安装、卸载和应用目录变更后刷新，代次号丢弃过期回复。代码见 [`SystemAppsScreen.kt`](../../app/src/main/kotlin/app/tekit/ui/SystemAppsScreen.kt) 和 [`AppListReviewDialog.kt`](../../app/src/main/kotlin/app/tekit/ui/AppListReviewDialog.kt)。
+- “系统应用”使用 `mdm.apps` 目录，排除 `app.tekit` 和 [域外应用范围](mdm.md)。每行按版本和状态提供安装、更新或确认卸载。无效行和本地版本较新的行不可操作。Primary 会话就绪、没有进行中的行操作或审阅时可请求应用列表更新。审阅仅应用用户选中的 `(package, change)`，排除清单中的包默认不选且置后，清单可直接编辑保存。每次 Primary 会话就绪以及安装、卸载和应用目录变更后刷新，接入和读取代次共同限定有效回复。代码见 [`SystemAppsScreen.kt`](../../app/src/main/kotlin/app/tekit/ui/SystemAppsScreen.kt) 和 [`AppListReviewDialog.kt`](../../app/src/main/kotlin/app/tekit/ui/AppListReviewDialog.kt)。
 
 ### 网络、代理面板与配置
 
@@ -65,9 +65,9 @@ Primary 的 `SettingsActivity` 处理 `density|screenSize|smallestScreenSize|scr
 
 [`MaintenanceScreen`](../../app/src/main/kotlin/app/tekit/ui/MaintenanceScreen.kt) 显示版本、更新结果、Companion 设置、移除操作和诊断入口。更新选择器接受完整 `*.tar.zst` 或首卷，运行时请求下一卷时打开对应选择器。
 
-Companion 设置行始终可见，Daemon 已连接且操作空闲时可用。`PENDING` 使用“重试主侧 Companion 设置”，`MANUAL_ONLY` 和 `DONE` 使用“重新设置主侧 Companion”。`MANUAL_ONLY` 的摘要说明自动设置已停用。三个值都走 `retryCompanionSetup`，先保存 `PENDING`，再由握手触发设置请求。
+Companion 设置行始终可见，Binder 已接入且操作空闲时可用，包括握手失败后的重试。`PENDING` 使用“重试主侧 Companion 设置”，`MANUAL_ONLY` 和 `DONE` 使用“重新设置主侧 Companion”。`MANUAL_ONLY` 的摘要说明自动设置已停用。三个值都走 `retryCompanionSetup`，先保存 `PENDING`，再由握手触发设置请求。
 
-[`RemovalAction`](../../app/src/main/kotlin/app/tekit/ui/Uninstall.kt) 分别处理 `REMOVE_COMPANION` 和 `DELETE_MANAGED_PROFILE`，各自拥有摘要、确认文案、RPC 结果和失败列表。Daemon 未连接时两项禁用，并提示可在系统设置卸载 Companion。回复丢失或结果未确认时，页面释放操作锁并提示核对 Android 状态。Android 删除 Managed Profile 时可在回复前结束当前 App。参见 [移除](removal.md)。
+[`RemovalAction`](../../app/src/main/kotlin/app/tekit/ui/Uninstall.kt) 分别处理 `REMOVE_COMPANION` 和 `DELETE_MANAGED_PROFILE`，各自拥有摘要、确认文案、RPC 结果和失败列表。Primary 会话未就绪时两项禁用，并提示可在系统设置卸载 Companion。回复丢失或结果未确认时，页面释放操作锁并提示核对 Android 状态。Android 删除 Managed Profile 时可在回复前结束当前 App。参见 [移除](removal.md)。
 
 ### 日志
 

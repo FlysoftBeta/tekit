@@ -26,7 +26,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -43,8 +46,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  * binder transaction duplicates it for the daemon, so this side closes it after the call whatever
  * the outcome.
  */
-class DaemonClient(
-    private val daemon: () -> IDaemonService? = DaemonRegistry::daemon,
+internal class DaemonClient(
+    private val attachment: () -> DaemonRegistry.Attachment? = DaemonRegistry::attachment,
+    private val currentAttachment: () -> DaemonRegistry.Attachment? = DaemonRegistry::attachment,
+    private val createCallback: ((String?) -> Unit) -> IDaemonCallback = ::daemonCallback,
 ) {
     /** One thread for the synchronous snapshot call, so a wedged daemon cannot park an IO pool. */
     private val snapshotExecutor by lazy {
@@ -55,6 +60,14 @@ class DaemonClient(
 
     @Volatile
     private var snapshotStuck = false
+    private val noopCallback by lazy { createCallback {} }
+
+    fun isAvailable(): Boolean = activeAttachment() != null
+
+    fun generation(): Long? = activeAttachment()?.generation
+
+    private fun activeAttachment(): DaemonRegistry.Attachment? =
+        attachment()?.takeIf { it === currentAttachment() }
 
     suspend fun <P, R> call(method: Method<P, R>, params: P, timeoutMs: Long = TIMEOUT_MS): R =
         exchange(method, params, timeoutMs) { service, paramsJson, callback ->
@@ -117,10 +130,11 @@ class DaemonClient(
         send: (IDaemonService, IDaemonCallback) -> Unit,
     ) {
         try {
-            val service = daemon()
-                ?: throw RpcException(ErrorCode.UNAVAILABLE, "tekit-daemon is not connected")
+            val session = requireAttachment()
             try {
-                send(service, callback ?: NOOP_CALLBACK)
+                requireCurrent(session, ErrorCode.UNAVAILABLE)
+                send(session.daemon, callback ?: noopCallback)
+                requireCurrent(session, ErrorCode.DISCONNECTED)
             } catch (failure: RemoteException) {
                 throw RpcException(
                     ErrorCode.DISCONNECTED,
@@ -162,17 +176,24 @@ class DaemonClient(
      * daemon as wedged and disables snapshot reads for the rest of the process instead of stacking
      * blocked IO threads behind it; the dock then keeps its icon placeholders.
      */
-    fun openTaskSnapshot(taskId: Int): ParcelFileDescriptor? {
+    fun openTaskSnapshot(taskId: Int, generation: Long): ParcelFileDescriptor? {
         if (snapshotStuck) return null
-        val service = daemon() ?: return null
+        val session = activeAttachment()?.takeIf { it.generation == generation } ?: return null
         val call = try {
-            snapshotExecutor.submit(Callable { openSnapshot(service, taskId) })
+            snapshotExecutor.submit(Callable {
+                if (session !== currentAttachment()) return@Callable null
+                openSnapshot(session.daemon, taskId)
+            })
         } catch (failure: RejectedExecutionException) {
             Log.w(TAG, "could not queue the snapshot call of task $taskId: ${failure.describe()}")
             return null
         }
         return try {
-            call.get(SNAPSHOT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            val snapshot = call.get(SNAPSHOT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            if (session === currentAttachment()) snapshot else {
+                snapshot?.let(::close)
+                null
+            }
         } catch (failure: TimeoutException) {
             snapshotStuck = true
             Log.w(
@@ -232,41 +253,50 @@ class DaemonClient(
         timeoutMs: Long,
         send: (IDaemonService, String, IDaemonCallback) -> Unit,
     ): R {
-        val service = daemon()
-            ?: throw RpcException(ErrorCode.UNAVAILABLE, "tekit-daemon is not connected")
+        val session = requireAttachment()
         val paramsJson = encodeJson(method.params, params).toString()
-        val frame = awaitFrame(service, method.name, timeoutMs) { target, callback ->
+        val frame = awaitFrame(session, method.name, timeoutMs) { target, callback ->
             send(target, paramsJson, callback)
         }
-        return when (frame) {
+        val result = when (frame) {
             is Frame.Response -> method.decodeResult(frame.result)
             is Frame.Failure -> throw RpcException(frame.error.code, frame.error.message)
         }
+        requireCurrent(session, ErrorCode.DISCONNECTED)
+        return result
     }
 
-    /** Waits for the one-shot callback frame of one oneway call on [service]. */
+    private fun requireAttachment(): DaemonRegistry.Attachment =
+        activeAttachment() ?: throw RpcException(ErrorCode.UNAVAILABLE, "tekit-daemon is not ready")
+
+    private fun requireCurrent(session: DaemonRegistry.Attachment, code: ErrorCode) {
+        if (session !== currentAttachment()) {
+            throw RpcException(code, "the daemon attachment has changed")
+        }
+    }
+
+    /** Waits for the one-shot callback frame on the attachment selected for this call. */
     private suspend fun awaitFrame(
-        service: IDaemonService,
+        session: DaemonRegistry.Attachment,
         name: String,
         timeoutMs: Long,
         send: (IDaemonService, IDaemonCallback) -> Unit,
     ): Frame {
         val reply = CompletableDeferred<Frame>()
-        val callback = object : IDaemonCallback.Stub() {
-            override fun onFrame(frame: String?) {
-                if (frame == null) {
-                    reply.completeExceptionally(
-                        RpcException(ErrorCode.PROTOCOL, "tekit-daemon sent a null frame"),
-                    )
-                    return
-                }
-                try {
-                    reply.complete(FrameCodec.decode(frame))
-                } catch (failure: Exception) {
-                    reply.completeExceptionally(failure)
-                }
+        val callback = createCallback { frame ->
+            if (frame == null) {
+                reply.completeExceptionally(
+                    RpcException(ErrorCode.PROTOCOL, "tekit-daemon sent a null frame"),
+                )
+                return@createCallback
+            }
+            try {
+                reply.complete(FrameCodec.decode(frame))
+            } catch (failure: Exception) {
+                reply.completeExceptionally(failure)
             }
         }
+        val service = session.daemon
         val binder = service.asBinder()
         val death = IBinder.DeathRecipient {
             reply.completeExceptionally(
@@ -283,6 +313,8 @@ class DaemonClient(
             )
         }
         return try {
+            currentCoroutineContext().ensureActive()
+            requireCurrent(session, ErrorCode.UNAVAILABLE)
             try {
                 send(service, callback)
             } catch (failure: RemoteException) {
@@ -298,11 +330,20 @@ class DaemonClient(
                     failure,
                 )
             }
-            withTimeoutOrNull(timeoutMs) { reply.await() }
-                ?: throw RpcException(
-                    ErrorCode.TIMEOUT,
-                    "tekit-daemon did not answer $name within $timeoutMs ms",
-                )
+            val frame = try {
+                withTimeoutOrNull(timeoutMs) { reply.await() }
+                    ?: throw RpcException(
+                        ErrorCode.TIMEOUT,
+                        "tekit-daemon did not answer $name within $timeoutMs ms",
+                    )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                requireCurrent(session, ErrorCode.DISCONNECTED)
+                throw failure
+            }
+            requireCurrent(session, ErrorCode.DISCONNECTED)
+            frame
         } finally {
             binder.unlinkToDeath(death, 0)
         }
@@ -322,10 +363,10 @@ class DaemonClient(
 
         /** The snapshot call returns a descriptor, not its bytes; a healthy daemon answers in ms. */
         const val SNAPSHOT_TIMEOUT_MS = 3_000L
-
-        /** A stream start always needs a callback; the collector learns about the end from EOF. */
-        val NOOP_CALLBACK: IDaemonCallback = object : IDaemonCallback.Stub() {
-            override fun onFrame(frame: String?) = Unit
-        }
     }
 }
+
+internal fun daemonCallback(receive: (String?) -> Unit): IDaemonCallback =
+    object : IDaemonCallback.Stub() {
+        override fun onFrame(frame: String?) = receive(frame)
+    }

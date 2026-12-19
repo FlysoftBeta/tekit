@@ -16,7 +16,7 @@
 
 工作资料管理检查要求 tekit 是本侧 Profile Owner、指定管理员组件已激活且可读本侧 VPN 策略。主侧管理检查接受本侧 Device Owner 或 Profile Owner，并要求同样的管理员组件和策略访问。主侧检查失败时，Companion 的应用入口只显示只读重装状态。安装过程、Daemon 会话和跨资料 VPN 授权各自提供独立的系统事实。角色和 VPN 装配在每次进程启动时确定，产品入口检查当前权限。条件和代码入口见 [App 实现](../implementation/app.md#进程与角色)。
 
-Daemon 是由启动入口拉起的 UID 1000 进程，拥有一个 Managed Profile 目标和固定的 Main User 作用域。会话分别向两个 App 进程建立，并按角色授权。系统入口跳转经 Daemon 中转，VPN 另有用户授权的跨资料会话。Android 的用户边界称为 Managed Profile 和 Main User。界面里的「域内」指当前 Managed Profile，「域外」指 Main User 的应用与 VPN 操作。
+Daemon 是由启动入口拉起的 UID 1000 进程，拥有一个 Managed Profile 目标和固定的 Main User 作用域。会话分别向两个 App 进程建立，并按角色授权。Primary 只在同一次 Binder 接入完成版本核对、策略提交和权限读取后开放设备操作。Companion 自己的接入负责 Dock 跳转与 Daemon 激活观察。系统入口跳转经 Daemon 中转，VPN 另有用户授权的跨资料会话。Android 的用户边界称为 Managed Profile 和 Main User。界面里的「域内」指当前 Managed Profile，「域外」指 Main User 的应用与 VPN 操作。
 
 ```mermaid
 flowchart LR
@@ -67,6 +67,7 @@ flowchart LR
 | VPN | Primary 拥有开启意图、核心和规则配置，Android 管理各用户的 VPN 策略与授权。Companion 创建 Main User TUN，跨资料会话管理租约和描述符交付。 |
 | 激活辅助状态 | Companion 在设备保护存储中记录本次开机与当前安装周期的自动尝试。Daemon 显式停止时写入开机抑制，Companion 读取。 |
 | 设置恢复日志 | Daemon 写入 Main User 系统设置，在后续设置请求中恢复设备值。 |
+| Primary 的 Daemon 就绪状态 | App 的 Binder 注册表管理代次与死亡，Primary 会话管理同次接入的握手与可用性。 |
 | Daemon 运行时 | 目标、会话、已接收的设备策略、策略收敛循环和日志流由 Daemon 持有。进程退出后，连接与策略需要重新建立。 |
 
 固定 Main User 作用域包含系统设置、包和安装服务、显示、策略收敛循环、OEM 目录、安装白名单以及 helper 策略行。Primary 是产品记录的唯一读写方。系统输出和运行时状态各自由实际所有者提供。[状态实现](../implementation/state.md) · [Daemon](../implementation/daemon.md) · [桥接](../implementation/bridge.md)

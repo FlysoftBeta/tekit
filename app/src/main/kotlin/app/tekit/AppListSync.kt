@@ -57,13 +57,16 @@ internal class AppListSync(
     private val client: ApiClient = ApiClient(),
 ) {
     private val mutex = Mutex()
-    private var plannedEntries: List<AppListEntry>? = null
+    private data class PendingPlan(val entries: List<AppListEntry>, val daemon: DaemonClient)
+
+    private var pendingPlan: PendingPlan? = null
 
     /** Fetches the OEM list and returns what it would change; nothing is written. */
     suspend fun plan(runtime: ProductRuntime): AppListPlan = mutex.withLock {
         withContext(Dispatchers.IO) {
-            plannedEntries = null
-            val login = runtime.iflyLogin()
+            pendingPlan = null
+            val daemon = runtime.readyDaemonClient()
+            val login = daemon.call(Methods.IflyLogin, Unit)
             if (!login.loggedIn) {
                 throw RpcException(ErrorCode.NOT_FOUND, "OEM 账号未登录，无法读取应用列表")
             }
@@ -79,17 +82,17 @@ internal class AppListSync(
             val payload = appListPayload(runtime.state, decoded.entries)
             try {
                 val plan = withPayloadFile(payload) { descriptor ->
-                    runtime.daemonClient.callWithFile(
+                    daemon.callWithFile(
                         Methods.SystemdAppListPlan,
                         Unit,
                         descriptor,
                         PLAN_TIMEOUT_MS,
                     )
                 }
-                plannedEntries = decoded.entries
+                pendingPlan = PendingPlan(decoded.entries, daemon)
                 plan
             } catch (failure: Throwable) {
-                plannedEntries = null
+                pendingPlan = null
                 throw failure
             }
         }
@@ -112,15 +115,16 @@ internal class AppListSync(
         plan: AppListPlan,
         selected: List<AppListChangeKey>,
     ): AppListSyncResult = withContext(Dispatchers.IO) {
-        val entries = plannedEntries
+        val pending = pendingPlan
             ?: throw RpcException(ErrorCode.BAD_REQUEST, "没有待应用的应用列表，请重新获取")
-        if (entries.size != plan.synced) {
+        val entries = pending.entries
+        if (!pending.daemon.isAvailable() || entries.size != plan.synced) {
             throw RpcException(ErrorCode.BAD_REQUEST, "应用列表计划已过期，请重新获取")
         }
         val payload = appListPayload(runtime.state, entries)
         try {
             withPayloadFile(payload) { descriptor ->
-                runtime.daemonClient.callWithFile(
+                pending.daemon.callWithFile(
                     Methods.SystemdAppListApply,
                     AppListApply(selected.distinct()),
                     descriptor,
@@ -128,7 +132,7 @@ internal class AppListSync(
                 )
             }
         } finally {
-            plannedEntries = null
+            pendingPlan = null
         }
     }
 

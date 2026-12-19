@@ -36,7 +36,7 @@ internal fun StatusScreen(
     onStopDaemon: () -> Unit,
     onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
 ) {
-    val connected = snapshot.daemonConnected
+    val connected = snapshot.daemonReady
     var confirmStop by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val manualCommand = remember(context) {
@@ -196,7 +196,7 @@ private fun PermissionsSection(snapshot: ProductRuntime.Snapshot, onRepair: () -
             title = stringResource(R.string.permissions_repair),
             summary = stringResource(R.string.permissions_repair_summary),
             icon = TekitIcons.Repair,
-            enabled = snapshot.daemonConnected,
+            enabled = snapshot.daemonReady,
             onClick = onRepair,
         )
     }

@@ -11,7 +11,7 @@ Daemon 通过 `IActivityManager.getContentProviderExternal` 打开目标用户�
 | Primary (Managed Profile) | Daemon 的 managed target | `session` |
 | Companion (Main User) | 用户 0 | `companionSession` |
 
-Daemon 在发布 Primary 会话、完成 `firstSession` 并建立包服务、安装器和 Ensure 资源后启动 Companion 连接。Daemon 在未收到有效应答时每 1 秒重试，连接后等待 Provider Binder 死亡或重连请求。App 侧 `DaemonRegistry` 记录当前 Daemon Binder 并按顺序通知变更。交接期间，Registry 保留被替换的存活绑定，供当前绑定死亡时选用。
+Daemon 在发布 Primary 会话、完成 `firstSession` 并建立包服务、安装器和 Ensure 资源后启动 Companion 连接。Daemon 在未收到有效应答时每 1 秒重试，连接后等待 Provider Binder 死亡或重连请求。App 侧 `DaemonRegistry` 跟踪当前 Binder 和接入代次。重复附着以及交接中的存活 Binder 恢复为当前绑定时，都会取得新的代次。Primary 在本次接入完成 [握手](app.md#daemon-握手与-companion-设置) 后才开放业务 RPC。Companion 使用本侧会话打开固定的 Dock 入口。
 
 ## Attach 请求
 
@@ -53,7 +53,7 @@ Daemon 以 Binder UID 匹配已发布会话。只匹配 Primary 得到 `PRIMARY`
 
 `DaemonServer` 先等待首个 Primary 会话，最长 20 秒，再校验调用角色、方法名、方法权限和文件描述符。需要独占的方法最多等待 5 秒，未取得独占时返回 `UNAVAILABLE`。之后解析参数、调用处理器，关闭通用调用接收的描述符，再发送回调。Companion 的 Dock 跳转只在限定窗口重试 `UNAVAILABLE`、`DISCONNECTED` 和 `PERMISSION_DENIED`。每次 `dock.open` 仍需满足调用角色和固定目标校验。
 
-`DaemonClient` 使用 `WireJson` 编码参数和解码结果。回调最多交付一次结果。通用调用默认等待 30 秒，Binder 死亡返回 `DISCONNECTED`，未收到回复返回 `TIMEOUT`，错误帧保留原始错误码。发送端在调用结束后关闭自己的文件描述符副本。
+`DaemonClient` 使用 `WireJson` 编码参数和解码结果。每次调用固定选中的接入，并在发送前和接收结果时核对代次。过期接入的回调按 `DISCONNECTED` 处理，已发送的操作可能已经执行。回调最多交付一次结果。通用调用默认等待 30 秒，Binder 死亡返回 `DISCONNECTED`，未收到回复返回 `TIMEOUT`，错误帧保留原始错误码。发送端在调用结束后关闭自己的文件描述符副本。
 
 ## AIDL 接口
 

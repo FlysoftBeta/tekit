@@ -73,16 +73,17 @@ internal object SystemApps {
                     "系统应用 ${row.packageName} 的已安装版本高于目录版本 ${row.versionCode}",
                 )
         }
+        val daemon = runtime.readyDaemonClient()
         return PackageOperations.withLock {
             requireNotManaged(runtime, row.packageName)
             installCatalogueRow(
                 row = row,
                 writeRow = { written ->
-                    runtime.daemonClient.call(Methods.MdmRowWrite, written)
+                    daemon.call(Methods.MdmRowWrite, written)
                 },
                 install = {
                     DaemonStreams.stream(listOf { sink -> download(api, row, sink) }) { descriptors ->
-                        runtime.daemonClient.callWithFiles(
+                        daemon.callWithFiles(
                             Methods.MdmInstall,
                             MdmInstallParams(
                                 packageName = row.packageName,

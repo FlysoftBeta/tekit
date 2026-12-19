@@ -9,64 +9,63 @@ import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
-/**
- * The one place that holds the daemon binder pushed by [BridgeProvider] and watches its death.
- *
- * The App never binds the daemon; the daemon connects to the App through the exported provider.
- * Every consumer (the runtime, the activation service) only observes this registry, so an attach
- * and its death are delivered exactly once and in order.
- */
+/** Tracks the Binder delivered by [BridgeProvider] and its death. */
 object DaemonRegistry {
     fun interface Listener {
         fun onDaemonChanged(daemon: IDaemonService?)
     }
 
-    private class Attachment(
+    /** One turn as the active attachment, including when a surviving Binder becomes active again. */
+    internal class Attachment(val daemon: IDaemonService, val generation: Long)
+
+    private class LinkedDaemon(
         val daemon: IDaemonService,
         val binder: IBinder,
     ) : IBinder.DeathRecipient {
+        var dead = false
+
         override fun binderDied() {
-            val cleared = synchronized(lock) {
-                if (current === this) {
-                    current = superseded.lastOrNull()?.also(superseded::remove)
-                    true
-                } else {
-                    superseded.remove(this)
-                    false
-                }
+            val changed = synchronized(lock) {
+                dead = true
+                superseded.remove(this)
+                if (current !== this) return@synchronized false
+                select(superseded.removeLastOrNull())
+                true
             }
-            if (cleared) {
-                notifyListeners(daemon())
+            if (changed) notifyListeners()
+        }
+
+        fun unlink() {
+            try {
+                binder.unlinkToDeath(this, 0)
+            } catch (failure: RuntimeException) {
+                Log.w(TAG, "could not unlink the daemon death recipient: ${failure.describe()}")
             }
         }
     }
 
     private val lock = Any()
-
-    @Volatile
-    private var current: Attachment? = null
-
-    /**
-     * Live attachments that a different daemon replaced, oldest first. Two daemons overlap while
-     * one hands over to the other and may attach in either order; when the current one exits, the
-     * survivor is current again, because it does not attach a second time by itself.
-     */
-    private val superseded = ArrayList<Attachment>()
+    private var current: LinkedDaemon? = null
+    private var generation = 0L
+    private val superseded = ArrayList<LinkedDaemon>()
+    private val mutableAttachment = MutableStateFlow<Attachment?>(null)
+    internal val attachments = mutableAttachment.asStateFlow()
 
     private val attachesInFlight = AtomicInteger()
-
     private val listeners = CopyOnWriteArraySet<Listener>()
 
-    /** The attached daemon, or null while no daemon holds the App's bridge. */
-    fun daemon(): IDaemonService? = current?.daemon
+    internal fun attachment(): Attachment? = attachments.value
 
-    fun isConnected(): Boolean = current != null
+    fun daemon(): IDaemonService? = attachment()?.daemon
+
+    fun isConnected(): Boolean = attachment() != null
 
     /** Whether a daemon is inside its attach call; the first one hashes the whole APK. */
     fun isAttaching(): Boolean = attachesInFlight.get() > 0
 
-    /** Runs the body of one attach call, reported by [isAttaching]. */
     internal fun <T> attaching(block: () -> T): T {
         attachesInFlight.incrementAndGet()
         try {
@@ -76,27 +75,28 @@ object DaemonRegistry {
         }
     }
 
-    /**
-     * Stores [daemon], links its death and notifies every listener. A repeated attach of the same
-     * binder replaces the death recipient and notifies again, so the runtime can redo its
-     * handshake; a different binder supersedes the previous attachment. A dead binder is
-     * rejected with DISCONNECTED.
-     */
     fun attach(daemon: IDaemonService) {
-        val binder = daemon.asBinder()
-        val next = Attachment(daemon, binder)
-        try {
-            binder.linkToDeath(next, 0)
-        } catch (failure: RemoteException) {
-            throw RpcException(ErrorCode.DISCONNECTED, "the daemon died while attaching", failure)
-        }
+        val next = LinkedDaemon(daemon, daemon.asBinder())
         val stale = synchronized(lock) {
+            try {
+                next.binder.linkToDeath(next, 0)
+            } catch (failure: RemoteException) {
+                throw RpcException(ErrorCode.DISCONNECTED, "the daemon died while attaching", failure)
+            }
+            if (next.dead) throw RpcException(ErrorCode.DISCONNECTED, "the daemon died while attaching")
             current?.let(superseded::add)
-            current = next
-            superseded.filter { it.binder === binder }.also(superseded::removeAll)
+            val replaced = superseded.filter { it.binder === next.binder }
+            superseded.removeAll(replaced)
+            select(next)
+            replaced
         }
-        stale.forEach(::unlink)
-        notifyListeners(daemon)
+        stale.forEach(LinkedDaemon::unlink)
+        notifyListeners()
+    }
+
+    private fun select(next: LinkedDaemon?) {
+        current = next
+        mutableAttachment.value = next?.let { Attachment(it.daemon, ++generation) }
     }
 
     fun addListener(listener: Listener) {
@@ -108,18 +108,10 @@ object DaemonRegistry {
         listeners.remove(listener)
     }
 
-    private fun unlink(attachment: Attachment) {
-        try {
-            attachment.binder.unlinkToDeath(attachment, 0)
-        } catch (failure: RuntimeException) {
-            Log.w(TAG, "could not unlink the daemon death recipient: ${failure.describe()}")
-        }
-    }
-
-    private fun notifyListeners(daemon: IDaemonService?) {
+    private fun notifyListeners() {
         listeners.forEach { listener ->
             try {
-                listener.onDaemonChanged(daemon)
+                listener.onDaemonChanged(daemon())
             } catch (failure: RuntimeException) {
                 Log.w(TAG, "a daemon registry listener failed: ${failure.describe()}")
             }

@@ -48,10 +48,12 @@ class DaemonRegistryTest {
         val old = FakeDaemon()
         val new = FakeDaemon()
         DaemonRegistry.attach(new.service)
+        val firstAttachment = requireNotNull(DaemonRegistry.attachment())
         DaemonRegistry.attach(old.service)
 
         old.die()
         assertSame(new.service, DaemonRegistry.daemon())
+        assertTrue(requireNotNull(DaemonRegistry.attachment()).generation > firstAttachment.generation)
 
         new.die()
         assertNull(DaemonRegistry.daemon())
@@ -75,9 +77,11 @@ class DaemonRegistryTest {
     fun attachingTheSameDaemonAgainKeepsOneDeathLink() {
         val daemon = FakeDaemon()
         DaemonRegistry.attach(daemon.service)
+        val firstAttachment = requireNotNull(DaemonRegistry.attachment())
         DaemonRegistry.attach(daemon.service)
 
         assertTrue(daemon.links == 1)
+        assertTrue(requireNotNull(DaemonRegistry.attachment()).generation > firstAttachment.generation)
         daemon.die()
         assertNull(DaemonRegistry.daemon())
     }

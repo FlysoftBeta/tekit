@@ -4,7 +4,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import app.tekit.DaemonClient
-import app.tekit.DaemonRegistry
+import app.tekit.DaemonRegistry.Attachment
 import app.tekit.protocol.describe
 import app.tekit.state.LogCollectConfig
 import java.io.IOException
@@ -16,6 +16,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -35,7 +36,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 internal class LogCollector(
     private val session: LogSession,
-    private val daemon: DaemonClient,
+    private val readyAttachment: () -> Attachment?,
+    private val clientFor: (Attachment) -> DaemonClient,
     private val scope: CoroutineScope,
     private val listener: Listener,
 ) {
@@ -85,9 +87,10 @@ internal class LogCollector(
         cancelCapture()
     }
 
-    /** A new daemon starts a stream that the previous one cannot provide; a dead one ends the pipe. */
-    fun onDaemonChanged(connected: Boolean) {
-        if (connected) ensureCapture(resetBackoff = true) else cancelCapture()
+    /** Reopens capture for the current ready attachment. */
+    fun onDaemonChanged() {
+        cancelCapture()
+        ensureCapture(resetBackoff = true)
     }
 
     /** Triggers an event now. Throws when capture is not running or has not delivered a line yet. */
@@ -98,11 +101,13 @@ internal class LogCollector(
     }
 
     private fun ensureCapture(resetBackoff: Boolean = false) {
-        if (!DaemonRegistry.isConnected()) return
+        val attachment = readyAttachment() ?: return
         synchronized(lock) {
             if (!wanted || captureJob?.isActive == true) return
             if (resetBackoff) restartAttempts = 0
-            captureJob = scope.launch(Dispatchers.IO) { streamLock.withLock { runCapture() } }
+            captureJob = scope.launch(Dispatchers.IO) {
+                streamLock.withLock { runCapture(attachment) }
+            }
         }
     }
 
@@ -116,8 +121,8 @@ internal class LogCollector(
             readEnd = null
             restartJob?.cancel()
             restartJob = null
+            job?.cancel()
         }
-        job?.cancel()
         read?.let(::closeQuietly)
         // A reader blocked on a quiet pipe only notices the close with the next line.
         if (job != null) Log.i(TAG, "log stream closed")
@@ -139,12 +144,17 @@ internal class LogCollector(
         }
     }
 
-    private suspend fun runCapture() {
+    private suspend fun runCapture(attachment: Attachment) {
+        val daemon = clientFor(attachment)
+        val context = currentCoroutineContext()
         var failure: String? = null
         try {
-            val pipe = ParcelFileDescriptor.createPipe()
+            val pipe = synchronized(lock) {
+                context.ensureActive()
+                if (!daemon.isAvailable()) return
+                ParcelFileDescriptor.createPipe().also { readEnd = it[0] }
+            }
             val read = pipe[0]
-            synchronized(lock) { readEnd = read }
             try {
                 daemon.startLogcatStream(pipe[1])
             } catch (error: Exception) {
@@ -152,9 +162,9 @@ internal class LogCollector(
                 throw error
             }
             coroutineScope {
-                val worker = launch { runWorker() }
+                val worker = launch { runWorker(daemon) }
                 try {
-                    read(read)
+                    read(read, daemon)
                 } finally {
                     worker.cancel()
                 }
@@ -175,10 +185,11 @@ internal class LogCollector(
         }
         if (failure == null || !wanted) return
         synchronized(lock) {
+            if (captureJob !== context[Job]) return
             captureJob = null
             readEnd = null
         }
-        if (DaemonRegistry.isConnected()) {
+        if (readyAttachment() != null) {
             Log.w(TAG, "$failure; restarting the log stream")
             scheduleRestart()
         } else {
@@ -187,7 +198,7 @@ internal class LogCollector(
     }
 
     /** Feeds the session: first everything the system buffer held, then line by line. */
-    private suspend fun read(read: ParcelFileDescriptor) {
+    private suspend fun read(read: ParcelFileDescriptor, daemon: DaemonClient) {
         val openedAt = System.currentTimeMillis()
         val bootTime = openedAt - SystemClock.elapsedRealtime()
         // The marker ends the backlog even when the wall clock is set back or nothing else logs.
@@ -196,8 +207,9 @@ internal class LogCollector(
         val parser = LogcatParser()
         var backlog: ArrayList<LogRecord>? = ArrayList()
         ParcelFileDescriptor.AutoCloseInputStream(read).bufferedReader().use { reader ->
-            while (currentCoroutineContext().isActive) {
+            while (currentCoroutineContext().isActive && daemon.isAvailable()) {
                 val record = parser.parse(reader.readLine() ?: break) ?: continue
+                if (!daemon.isAvailable()) break
                 val pending = backlog
                 if (pending == null) {
                     if (session.onLine(record)) {
@@ -220,7 +232,7 @@ internal class LogCollector(
         }
     }
 
-    private suspend fun runWorker() {
+    private suspend fun runWorker(daemon: DaemonClient) {
         var kernelReadAt = 0L
         while (currentCoroutineContext().isActive) {
             val wait = if (session.isRecording) PERSIST_MS else IDLE_MS
@@ -230,6 +242,7 @@ internal class LogCollector(
                 for (request in session.takeDumpRequests()) {
                     val parser = LogcatParser()
                     val dump = snapshot(daemon::startLogcatDump) { it.mapNotNull(parser::parse).toList() }
+                    if (!daemon.isAvailable()) return
                     session.extend(request, dump)
                 }
                 val now = SystemClock.uptimeMillis()
@@ -238,6 +251,7 @@ internal class LogCollector(
                     val ranges = session.takeKernelRanges()
                     if (ranges.isNotEmpty()) {
                         val lines = snapshot(daemon::startDmesgStream, KernelLines::parse)
+                        if (!daemon.isAvailable()) return
                         session.onKernelLines(ranges, clock.convert(lines))
                     }
                 }

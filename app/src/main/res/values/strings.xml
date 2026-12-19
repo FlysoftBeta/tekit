@@ -524,8 +524,8 @@
     <string name="status_summary">Daemon、激活、VPN 与系统权限</string>
     <string name="status_ok">正常</string>
     <string name="status_problem">需要处理</string>
-    <string name="status_daemon_ok">Daemon 已连接</string>
-    <string name="status_daemon_off">Daemon 未连接</string>
+    <string name="status_daemon_ok">Daemon 已就绪</string>
+    <string name="status_daemon_off">Daemon 未就绪</string>
     <string name="vpn_connection">VPN 连接</string>
     <string name="permissions_repair_summary">由 daemon 重新授予以上权限</string>
 </resources>

@@ -90,7 +90,7 @@ internal fun AppsScreen(
                     onOpenStatus = onOpenStatus,
                 )
                 AppsTab.SYSTEM -> SystemAppsScreen(
-                    connected = snapshot.daemonConnected,
+                    connected = snapshot.daemonReady,
                     apps = systemApps,
                     loading = systemLoading,
                     error = systemError,
@@ -232,9 +232,9 @@ private fun OutsideAppsScreen(
     val alwaysRun = snapshot.state.config.alwaysRunApps
     var confirmUninstall by remember { mutableStateOf<OutsideApp?>(null) }
     var confirmDelete by remember { mutableStateOf<OutsideApp?>(null) }
-    val enabled = snapshot.daemonConnected && !busy
+    val enabled = snapshot.daemonReady && !busy
     PageContent {
-        DaemonNotice(snapshot.daemonConnected, onOpenStatus)
+        DaemonNotice(snapshot.daemonReady, onOpenStatus)
         if (loading) Hint(stringResource(R.string.apps_reading))
         if (error != null) {
             Hint(stringResource(R.string.apps_outside_load_failed, error))

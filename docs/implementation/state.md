@@ -6,7 +6,7 @@ Primary (Managed Profile) 的 [`AppState`](../../app/src/main/kotlin/app/tekit/s
 
 `app-state.json` 位于 Primary 的 device-protected `files/`，备份在同目录下的 `backup/`。产品运行时和记录存储由通过角色检查的 Primary 主进程创建。Primary 在加载前读取 `exists()` 判定安装器配置能否应用。首次创建记录时，`loadOrSeed` 在发布快照前持久化 `PENDING`。已存在的记录按版本解码。完整进程入口见 [App 实现](app.md)。
 
-[`AppStateStore`](../../app/src/main/kotlin/app/tekit/state/AppStateStore.kt) 的每个实例有一把锁，串行执行 `load`、`save` 和读改写的 `update`。`load()` 在文件缺失时返回默认值。读取失败向上抛出。解码失败的文件移到 `backup/app-state.json.corrupt-<epochMs>`，重名时追加 `-<n>`。`loadOrSeed` 随后写入解码失败时得到的默认记录（`DONE`），防止下次启动把隔离后的缺失视为首次安装。迁移原件移到 `backup/app-state.json.v<sourceVersion>`。保存先写 `<file>.tmp` 并 `fsync`，再用 `ATOMIC_MOVE` 和 `REPLACE_EXISTING` 替换目标，失败清理临时文件。
+[`AppStateStore`](../../app/src/main/kotlin/app/tekit/state/AppStateStore.kt) 串行读取、创建和修改记录。Primary 以严格模式加载和更新记录，遇到读取或解码错误时报告失败并保留源文件。产品写入、本地 VPN 意图发布和 Daemon 策略推送均要求进程启动时成功加载记录。迁移原件保存到 `backup/app-state.json.v<sourceVersion>`。保存先写 `<file>.tmp` 并 `fsync`，再用 `ATOMIC_MOVE` 和 `REPLACE_EXISTING` 替换目标，失败清理临时文件。
 
 ## 产品记录 schema 3
 
@@ -36,7 +36,7 @@ Primary (Managed Profile) 的 [`AppState`](../../app/src/main/kotlin/app/tekit/s
 
 `logCollect.windows` 按触发器名称保存 `LogWindow`。默认窗口为 `before=1000`、`after=500`，`before=null` 表示整个系统缓冲区，有限的 `before` 上限为 `10000`。`LogFilter.levels` 支持 `VERBOSE`、`DEBUG`、`INFO`、`WARN`、`ERROR`、`FATAL`，空级别集合和空关键字列表分别表示不施加该项筛选。
 
-`AppConfig.toDevicePolicy()` 映射 `usbDebugging`、`allowDocumentsUi`、`allowBluetooth`、`autoActivation` 和 `alwaysRunApps`。遥测、本地策略、进程查询和日志采集配置由 App 使用。Main User 的 `Settings.Global` 自动激活镜像由 Daemon 的 Main User Ensure 从策略写入。Companion 只在镜像值为 `1` 时启用自动激活。
+会话握手与配置提交串行推送最新已保存的策略。`AppConfig.toDevicePolicy()` 映射 `usbDebugging`、`allowDocumentsUi`、`allowBluetooth`、`autoActivation` 和 `alwaysRunApps`。遥测、本地策略、进程查询和日志采集配置由 App 使用。Main User 的 `Settings.Global` 自动激活镜像由 Daemon 的 Main User Ensure 从策略写入。Companion 只在镜像值为 `1` 时启用自动激活。
 
 ## 业务写入边界
 

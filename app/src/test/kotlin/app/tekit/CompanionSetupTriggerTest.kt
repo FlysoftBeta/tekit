@@ -12,6 +12,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -84,6 +85,21 @@ class CompanionSetupTriggerTest {
             CompanionSetupIntent.MANUAL_ONLY,
             AppStateStore(file).load().companionSetupIntent,
         )
+    }
+
+    @Test
+    fun `an unreadable record cannot supply a fresh install policy`() {
+        val file = File(temp.root, "app-state.json")
+        val corrupt = "{"
+        file.writeText(corrupt)
+        val store = AppStateStore(file)
+
+        assertThrows(IllegalStateException::class.java) { CompanionSetupTrigger.loadOrSeedFreshInstall(store) }
+        assertEquals(corrupt, file.readText())
+        assertThrows(IllegalStateException::class.java) {
+            store.update(requireValid = true) { AppState(companionSetupIntent = CompanionSetupIntent.PENDING) }
+        }
+        assertEquals(corrupt, file.readText())
     }
 
     @Test

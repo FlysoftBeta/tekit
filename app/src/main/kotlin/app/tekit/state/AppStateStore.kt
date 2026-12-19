@@ -47,16 +47,16 @@ class AppStateStore(
      *
      * The owner starts with this so a fresh install record is persisted before any later write such
      * as the installer appConfig creates it. An existing record is loaded and returned unchanged; a
-     * record that cannot be decoded is quarantined and its decoded default is written, so a later
-     * start does not read the missing file as a fresh install.
+     * record that cannot be decoded fails in strict mode. The fallback mode quarantines it and
+     * writes a default record so that the next start recognizes an existing installation.
      */
-    fun loadOrSeed(initial: AppState): AppState =
+    fun loadOrSeed(initial: AppState, requireValid: Boolean = false): AppState =
         synchronized(lock) {
             if (!file.exists()) {
                 saveLocked(initial)
                 initial
             } else {
-                val state = loadLocked()
+                val state = loadLocked(requireValid)
                 if (!file.exists()) saveLocked(state)
                 state
             }
@@ -72,14 +72,18 @@ class AppStateStore(
 
     /** Read-modify-write under the store lock; returns the state that was persisted. */
     fun update(block: (AppState) -> AppState): AppState =
+        update(requireValid = false, block = block)
+
+    internal fun update(requireValid: Boolean, block: (AppState) -> AppState): AppState =
         synchronized(lock) {
-            val next = block(loadLocked())
+            val next = block(loadLocked(requireValid))
             saveLocked(next)
             next
         }
 
-    private fun loadLocked(): AppState {
+    private fun loadLocked(requireValid: Boolean = false): AppState {
         if (!file.exists()) {
+            check(!requireValid) { "missing app state $file" }
             return AppState()
         }
         val text =
@@ -91,20 +95,31 @@ class AppStateStore(
         val oldVersion =
             try {
                 AppStateCodec.versionOf(text)
-            } catch (_: IllegalArgumentException) {
-                return quarantine()
+            } catch (failure: IllegalArgumentException) {
+                return unreadable(requireValid, failure)
             }
         val state =
             try {
                 AppStateCodec.decode(text)
-            } catch (_: IllegalArgumentException) {
-                return quarantine()
+            } catch (failure: IllegalArgumentException) {
+                return unreadable(requireValid, failure)
             }
         if (oldVersion < AppStateCodec.CURRENT_VERSION) {
-            moveToBackup(File(backupDir, "app-state.json.v$oldVersion"))
+            val target = File(backupDir, "app-state.json.v$oldVersion")
+            prepareBackupDirectory()
+            try {
+                Files.copy(file.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            } catch (e: IOException) {
+                throw IllegalStateException("cannot back up app state $file to $target", e)
+            }
             saveLocked(state)
         }
         return state
+    }
+
+    private fun unreadable(requireValid: Boolean, cause: IllegalArgumentException): AppState {
+        if (requireValid) throw IllegalStateException("cannot decode app state $file", cause)
+        return quarantine()
     }
 
     private fun saveLocked(state: AppState) {
@@ -139,13 +154,17 @@ class AppStateStore(
     }
 
     private fun moveToBackup(target: File) {
-        if (!backupDir.isDirectory && !backupDir.mkdirs()) {
-            throw IllegalStateException("cannot create app state backup directory $backupDir")
-        }
+        prepareBackupDirectory()
         try {
             Files.move(file.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
         } catch (e: IOException) {
             throw IllegalStateException("cannot move app state $file to $target", e)
+        }
+    }
+
+    private fun prepareBackupDirectory() {
+        if (!backupDir.isDirectory && !backupDir.mkdirs()) {
+            throw IllegalStateException("cannot create app state backup directory $backupDir")
         }
     }
 
