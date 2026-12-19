@@ -205,13 +205,6 @@ internal class DockHistoryStore(context: Context) {
     /** The cache root beside the history; [DockCache] owns its contents. */
     val cacheRoot: File get() = directory.resolve(CACHE_DIRECTORY)
 
-    /** Removes the per-package screens kept before the card cache existed. */
-    fun deleteLegacyThumbnails() {
-        val legacy = directory.resolve(LEGACY_THUMBNAIL_DIRECTORY)
-        legacy.listFiles()?.forEach { it.delete() }
-        legacy.delete()
-    }
-
     private fun readLocked(): DockHistory {
         if (!file.isFile) return DockHistory()
         val text = try {
@@ -265,7 +258,6 @@ internal class DockHistoryStore(context: Context) {
         const val FILE = "history.json"
         const val BACKUP_DIRECTORY = "backup"
         const val CACHE_DIRECTORY = "cache"
-        const val LEGACY_THUMBNAIL_DIRECTORY = "thumbs"
         val LOCK = Any()
     }
 }

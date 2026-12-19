@@ -289,13 +289,6 @@ internal object DockController {
         }
         store = opened
         cache = DockCache(opened.cacheRoot)
-        withContext(Dispatchers.IO) {
-            try {
-                opened.deleteLegacyThumbnails()
-            } catch (failure: RuntimeException) {
-                Log.w(TAG, "could not remove the old dock thumbnails", failure)
-            }
-        }
         mutableState.update { it.copy(canPin = true) }
         // Before unlock the package manager hides the apps that are not direct-boot aware.
         reloadPackages()

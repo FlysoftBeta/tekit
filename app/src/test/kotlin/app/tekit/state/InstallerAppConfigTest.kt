@@ -30,10 +30,12 @@ class InstallerAppConfigTest {
     }
 
     @Test
-    fun versionOneLogFieldsAreIgnored() {
+    fun logDurationFieldsAreRejected() {
         val raw = """{"logCollect":{"enabled":true,"postTriggerSeconds":30,"retentionDays":7}}"""
 
-        assertEquals(AppConfig(logCollect = LogCollectConfig(enabled = true)), decode(encodeRaw(raw)))
+        val error = assertThrows(IllegalArgumentException::class.java) { decode(encodeRaw(raw)) }
+
+        assertTrue(error.message!!.contains("postTriggerSeconds"))
     }
 
     @Test

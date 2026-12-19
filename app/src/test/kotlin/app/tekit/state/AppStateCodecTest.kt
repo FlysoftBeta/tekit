@@ -115,38 +115,21 @@ class AppStateCodecTest {
     }
 
     @Test
-    fun versionOneIsUpgraded() {
-        val state = AppStateCodec.decode(
-            """{"version":1,"vpnWanted":false,"config":{"usbDebugging":true,"logCollect":{"enabled":true,
-            "keywords":["key"],"presets":["CRASH"],"postTriggerSeconds":30,"retentionDays":7}}}""",
-        )
+    fun versionOneWithoutUpgradeIsRejected() {
+        val text = """{"version":1,"config":{"logCollect":{"postTriggerSeconds":30,"retentionDays":7}}}"""
 
-        assertEquals(
-            AppState(
-                vpnWanted = false,
-                config = AppConfig(
-                    usbDebugging = true,
-                    logCollect = LogCollectConfig(
-                        enabled = true,
-                        keywords = listOf("key"),
-                        presets = listOf("CRASH"),
-                    ),
-                ),
-            ),
-            state,
-        )
+        val error = assertThrows(IllegalArgumentException::class.java) { AppStateCodec.decode(text) }
+
+        assertTrue(error.message!!.contains("no upgrade from version 1"))
     }
 
     @Test
-    fun versionTwoIsUpgradedWithDoneIntent() {
-        val state = AppStateCodec.decode(
-            """{"version":2,"vpnWanted":false,"config":{"usbDebugging":true}}""",
-        )
+    fun versionTwoWithoutUpgradeIsRejected() {
+        val text = """{"version":2,"vpnWanted":false,"config":{"usbDebugging":true}}"""
 
-        assertEquals(CompanionSetupIntent.DONE, state.companionSetupIntent)
-        assertEquals(3, state.version)
-        assertEquals(false, state.vpnWanted)
-        assertEquals(true, state.config.usbDebugging)
+        val error = assertThrows(IllegalArgumentException::class.java) { AppStateCodec.decode(text) }
+
+        assertTrue(error.message!!.contains("no upgrade from version 2"))
     }
 
     @Test
@@ -164,7 +147,7 @@ class AppStateCodecTest {
     fun malformedJsonIsRejected() {
         val error =
             assertThrows(IllegalArgumentException::class.java) {
-                AppStateCodec.decode("""{"version":1,"config":""")
+                AppStateCodec.decode("""{"version":3,"config":""")
             }
 
         assertTrue(error.message!!.contains("malformed app state JSON"))

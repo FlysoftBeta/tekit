@@ -2,7 +2,6 @@ package app.tekit.state
 
 import android.util.Base64
 import kotlinx.serialization.SerializationException
-import kotlinx.serialization.json.JsonObject
 
 /**
  * Decodes the opaque installer `appConfig` extra.
@@ -38,18 +37,13 @@ object InstallerAppConfig {
 
     /**
      * Strictly decodes [raw] as [AppConfig]: malformed JSON and unknown fields are errors, while an
-     * absent field keeps its default. The log fields of a version 1 state record are accepted and
-     * ignored, so an installer config written for that shape still applies.
+     * absent field keeps its default.
      *
      * @throws IllegalArgumentException when [raw] is not a valid [AppConfig] document.
      */
     internal fun decodeJson(raw: String): AppConfig =
         try {
-            val document = AppStateCodec.json.parseToJsonElement(raw)
-            AppStateCodec.json.decodeFromJsonElement(
-                AppConfig.serializer(),
-                if (document is JsonObject) AppStateCodec.withoutLogDurations(document) else document,
-            )
+            AppStateCodec.json.decodeFromString(AppConfig.serializer(), raw)
         } catch (failure: SerializationException) {
             throw IllegalArgumentException(
                 "invalid installer appConfig JSON: ${failure.message}",

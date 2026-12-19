@@ -64,18 +64,18 @@ class AppStateStoreTest {
     }
 
     @Test
-    fun versionTwoRecordIsUpgradedToVersionThreeAndBackedUp() {
+    fun recordWithoutUpgradeIsQuarantinedAndSeededWithDefaults() {
         val file = stateFile()
         val original = """{"version":2,"vpnWanted":false}"""
         file.writeText(original)
+        val initial = AppState(companionSetupIntent = CompanionSetupIntent.PENDING)
 
-        val state = AppStateStore(file).load()
+        val state = AppStateStore(file).loadOrSeed(initial)
 
-        assertEquals(CompanionSetupIntent.DONE, state.companionSetupIntent)
-        assertFalse(state.vpnWanted)
-        assertEquals(3, AppStateCodec.versionOf(file.readText()))
+        assertEquals(AppState(), state)
+        assertEquals(state, AppStateCodec.decode(file.readText()))
         val backup = backupFiles().single()
-        assertEquals("app-state.json.v2", backup.name)
+        assertTrue(backup.name.startsWith("app-state.json.corrupt-"))
         assertEquals(original, backup.readText())
     }
 
