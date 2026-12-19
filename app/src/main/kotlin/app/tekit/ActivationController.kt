@@ -1,5 +1,6 @@
 package app.tekit
 
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -20,9 +21,6 @@ import kotlin.concurrent.thread
  * deliberate stop set the mark, so a failed or stopped daemon is not started again before the next
  * boot or update. A call that finds one condition missing does nothing.
  *
- * Only [RuntimeRole.COMPANION] may drive the engineering-mode page; every other role returns
- * without starting anything.
- *
  * [started] and [finished] record the activation service's progress and outcome.
  */
 object ActivationController {
@@ -32,15 +30,15 @@ object ActivationController {
     @Volatile
     private var inProgress = false
 
-    /** Arms the automatic path for a daemon that dies. */
-    fun start() {
+    /** Arms the automatic path after unlock and when the daemon dies. */
+    fun start(context: Context) {
         DaemonRegistry.addListener { daemon -> if (daemon == null) autoActivate() }
+        UnlockState.runWhenUnlocked(context) { autoActivate() }
     }
 
     /** Makes the automatic attempt when every condition of the class comment holds. */
     fun autoActivate() {
         val service = EngineerModeActivationService.current() ?: return
-        if (roleOf(service) != RuntimeRole.COMPANION) return
         if (!mayAutoActivate(service) || !begin()) return
         thread(isDaemon = true, name = "tekit-auto-activation") {
             try {
@@ -60,22 +58,17 @@ object ActivationController {
      * shortly after.
      */
     fun onUserPresent() {
-        val service = EngineerModeActivationService.current() ?: return
-        if (roleOf(service) != RuntimeRole.COMPANION) return
+        if (EngineerModeActivationService.current() == null) return
         USER_PRESENT_CHECKS_MS.forEach { delayMs -> main.postDelayed(::autoActivate, delayMs) }
     }
 
     /** The conditions that can be read at once; they are checked before and after the probe. */
     private fun mayAutoActivate(service: EngineerModeActivationService): Boolean =
-        roleOf(service) == RuntimeRole.COMPANION &&
-            !DaemonRegistry.isConnected() &&
+        !DaemonRegistry.isConnected() &&
             UnlockState.isScreenUnlocked(service) &&
             !ActivationAttempts.attempted(service) &&
             CompanionTarget.managedUserId(service) != null &&
             !CompanionSuppression.suppressedForBoot(service)
-
-    private fun roleOf(service: EngineerModeActivationService): RuntimeRole =
-        (service.application as TekitApplication).role
 
     /** Reads the main-user auto-activation mirror written by the daemon's main-scope ensure. */
     private fun autoActivationEnabled(service: EngineerModeActivationService): Boolean {
@@ -111,7 +104,6 @@ object ActivationController {
 
     private fun startAutoActivation() {
         val service = EngineerModeActivationService.current() ?: return
-        if (roleOf(service) != RuntimeRole.COMPANION) return
         if (!mayAutoActivate(service)) return
         Log.i(TAG, "starting the automatic activation")
         service.startActivation()

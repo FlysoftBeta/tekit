@@ -23,7 +23,6 @@ class CompanionSetupTriggerTest {
     fun `a pending intent requests the setup`() {
         assertTrue(
             CompanionSetupTrigger.shouldRequest(
-                role = RuntimeRole.PRIMARY,
                 intent = CompanionSetupIntent.PENDING,
                 alreadyRequested = false,
             ),
@@ -36,7 +35,6 @@ class CompanionSetupTriggerTest {
             assertFalse(
                 intent.name,
                 CompanionSetupTrigger.shouldRequest(
-                    role = RuntimeRole.PRIMARY,
                     intent = intent,
                     alreadyRequested = false,
                 ),
@@ -48,25 +46,10 @@ class CompanionSetupTriggerTest {
     fun `the request is made once per process`() {
         assertFalse(
             CompanionSetupTrigger.shouldRequest(
-                role = RuntimeRole.PRIMARY,
                 intent = CompanionSetupIntent.PENDING,
                 alreadyRequested = true,
             ),
         )
-    }
-
-    @Test
-    fun `companion and unsupported never request the setup`() {
-        for (role in listOf(RuntimeRole.COMPANION, RuntimeRole.UNSUPPORTED)) {
-            assertFalse(
-                role.name,
-                CompanionSetupTrigger.shouldRequest(
-                    role = role,
-                    intent = CompanionSetupIntent.PENDING,
-                    alreadyRequested = false,
-                ),
-            )
-        }
     }
 
     @Test
@@ -156,7 +139,6 @@ class CompanionSetupTriggerTest {
         assertEquals(CompanionSetupIntent.PENDING, retried.companionSetupIntent)
         assertTrue(
             CompanionSetupTrigger.shouldRequest(
-                role = RuntimeRole.PRIMARY,
                 intent = retried.companionSetupIntent,
                 alreadyRequested = false,
             ),

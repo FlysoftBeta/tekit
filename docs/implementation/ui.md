@@ -6,16 +6,16 @@ Primary 在 Managed Profile 中提供设置、安装和 Dock 界面。应用页�
 
 | 组件 | 入口与角色行为 |
 | --- | --- |
-| [`MainActivity`](../../app/src/main/kotlin/app/tekit/MainActivity.kt) | 无窗口的启动器入口。Primary 打开 `SettingsActivity`。Companion 请求自动激活，再用 `ACTION_ASSIST` 和 `FLAG_ACTIVITY_NEW_TASK` 打开本侧的 `DockActivity`。不支持的角色打开重装状态页。 |
+| [`MainActivity`](../../app/src/main/kotlin/app/tekit/MainActivity.kt) | 无窗口的启动器入口。Primary 打开 `SettingsActivity`。Companion 请求自动激活，再用 `ACTION_ASSIST` 和 `FLAG_ACTIVITY_NEW_TASK` 打开本侧的 `DockActivity`，由该入口检查主侧管理权限。`UNSUPPORTED` 打开工作资料重装状态页。 |
 | [`SettingsActivity`](../../app/src/main/kotlin/app/tekit/SettingsActivity.kt) | 导出的 Primary 设置入口。启用 edge-to-edge，读取 `app.tekit.installer.APP_CONFIG` 后调用 `applyInstallerConfig`，再组合 `TekitTheme { TekitApp(runtime) }`。 |
 | [`InstallActivity` 和 `OutsideInstallActivity`](../../app/src/main/kotlin/app/tekit/InstallActivity.kt) | Primary 的安装入口。前者可从外部打开 APK、APKS、APKM、XAPK 并进行域内安装，后者由应用页进入，办理域外目录登记和安装。 |
-| [`DockActivity`](../../app/src/main/kotlin/app/tekit/DockActivity.kt) | 导出的 `ASSIST` 入口。Primary 在前台应用上方展示 `DockScreen`，Companion 转发 `dock.open` 后结束。 |
-| [`MainUserVpnActivity`](../../app/src/main/kotlin/app/tekit/MainUserVpnActivity.kt) | 由 Companion 进程启用的独立启动器入口，显示主用户的 VPN 策略、服务、配对状态和收到的 VPN 意图。 |
+| [`DockActivity`](../../app/src/main/kotlin/app/tekit/DockActivity.kt) | 导出的 `ASSIST` 入口。Primary 在前台应用上方展示 `DockScreen`，Companion 通过 `CompanionRuntime` 转发 `dock.open` 后结束。 |
+| [`MainUserVpnActivity`](../../app/src/main/kotlin/app/tekit/MainUserVpnActivity.kt) | 仅在 Main User 启用的独立启动器入口。Companion 显示本侧 VPN 策略、服务、配对状态和收到的 VPN 意图。入口检查失败时显示本侧重装状态页。 |
 | [`CrossProfileVpnAuthorizationActivity`](../../app/src/main/kotlin/app/tekit/vpn/CrossProfileVpnAuthorizationActivity.kt) | Companion 的跨资料 VPN 确认入口。收到授权 Intent 后检查主用户管理权限和授权数据。用户确认后，在持久化授权前再次检查管理权限。 |
 
 Primary 的 `SettingsActivity` 处理 `density|screenSize|smallestScreenSize|screenLayout|orientation`，软键盘使用 `adjustResize`。入口和导出配置见 [`AndroidManifest.xml`](../../app/src/main/AndroidManifest.xml)。
 
-[`ManagementGatedActivity`](../../app/src/main/kotlin/app/tekit/ManagementGatedActivity.kt) 在创建、进入前台、收到新 Intent、获取焦点及收到 Owner 变化广播时检查入口权限。Primary 的设置、安装和 Dock 使用工作资料管理检查，Companion 的主用户 VPN 页与跨资料 VPN 确认入口使用本侧管理检查。Companion 的 Assistant 跳板可转发至 Primary，由 Primary 的 Dock 检查权限。角色适用但权限缺失，以及角色不受支持时，[重装状态页](../../app/src/main/kotlin/app/tekit/ManagementStatusActivity.kt) 只显示对应的重装提示。失去权限的产品窗口被隐藏并结束，跨资料确认入口同时关闭对话框并取消本次授权操作。管理权限条件见 [App 运行时](app.md#管理组件声明)。
+[`ManagementGatedActivity`](../../app/src/main/kotlin/app/tekit/ManagementGatedActivity.kt) 在创建、进入前台、收到新 Intent、获取焦点及收到 Owner 变化广播时检查入口与本侧管理权限。Primary 的设置、安装和 Dock 使用工作资料管理检查。Companion 的 Assistant 跳板、主用户 VPN 页与跨资料 VPN 确认入口使用主侧管理检查。由跳板打开的 Primary Dock 复查目标资料权限。权限检查失败时隐藏并结束产品窗口，显示与落点对应的[只读重装状态页](../../app/src/main/kotlin/app/tekit/ManagementStatusActivity.kt)。跨资料确认入口也关闭对话框并取消本次授权操作。管理权限条件见 [App 运行时](app.md#管理组件声明)。
 
 ### Dock 与安装窗口
 

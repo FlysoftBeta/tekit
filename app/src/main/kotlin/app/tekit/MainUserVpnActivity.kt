@@ -12,6 +12,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.tekit.companion.CompanionVpnStartup
 import app.tekit.protocol.describe
 import app.tekit.ui.LinkItem
 import app.tekit.ui.PageContent
@@ -82,7 +83,7 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                                             scope.launch {
                                                 try {
                                                     withContext(Dispatchers.IO) {
-                                                        StartupCoordinator.retryForwarder(this@MainUserVpnActivity)
+                                                        CompanionVpnStartup.retryForwarder(this@MainUserVpnActivity)
                                                     }
                                                 } catch (failure: CancellationException) {
                                                     throw failure

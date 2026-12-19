@@ -65,6 +65,10 @@ class TekitVpnService : VpnService() {
     private var companionPollJob: Job? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (VpnProcessMode.current == VpnProcessMode.DISABLED) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         // START_STICKY can restart the service before the user unlocks the device. The profile is in
         // device-protected storage, but the App state is not, so the service declines and the App
         // starts it again after the unlock.
@@ -101,7 +105,7 @@ class TekitVpnService : VpnService() {
 
     override fun onRevoke() {
         scope.launch {
-            tearDown()
+            if (VpnProcessMode.current != VpnProcessMode.DISABLED) tearDown()
             stopSelf()
         }
     }
@@ -109,7 +113,9 @@ class TekitVpnService : VpnService() {
     override fun onDestroy() {
         scope.launch {
             try {
-                tearDown(VpnController.state.value as? VpnState.Failed)
+                if (VpnProcessMode.current != VpnProcessMode.DISABLED) {
+                    tearDown(VpnController.state.value as? VpnState.Failed)
+                }
             } finally {
                 scope.cancel()
             }
@@ -122,7 +128,7 @@ class TekitVpnService : VpnService() {
             if (foregroundError != null) throw foregroundError
             if (VpnController.state.value is VpnState.Running) return
             VpnController.starting()
-            if (VpnProcessMode.forwarder) {
+            if (VpnProcessMode.current == VpnProcessMode.FORWARDER) {
                 if (!ForwarderBackhaulRegistry.backhaul.isAvailable()) {
                     Log.i(TAG, "not starting the forwarder without a Companion VPN session")
                     declineForwarderStart()
@@ -228,7 +234,7 @@ class TekitVpnService : VpnService() {
      * goes down and the controller endpoint survives a reload.
      */
     private suspend fun reloadKernel() {
-        if (VpnProcessMode.forwarder) {
+        if (VpnProcessMode.current == VpnProcessMode.FORWARDER) {
             VpnController.dismissKernelReload()
             return
         }
@@ -518,7 +524,7 @@ class TekitVpnService : VpnService() {
     }
 
     private suspend fun tearDown(failure: VpnState.Failed? = null) {
-        if (VpnProcessMode.forwarder) {
+        if (VpnProcessMode.current == VpnProcessMode.FORWARDER) {
             tearDownForwarder(failure)
             return
         }

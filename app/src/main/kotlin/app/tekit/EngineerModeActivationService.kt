@@ -73,22 +73,19 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
         }
     }
 
-    override fun onCreate() {
-        super.onCreate()
-        // SystemUI sends this broadcast, and before Android 13 a not-exported receiver only hears
-        // the system UID and tekit itself. The action is protected, so no other app can send it.
-        ContextCompat.registerReceiver(
-            this,
-            userPresent,
-            IntentFilter(Intent.ACTION_USER_PRESENT),
-            ContextCompat.RECEIVER_EXPORTED,
-        )
-    }
-
     override fun onServiceConnected() {
         super.onServiceConnected()
-        if (runtimeRole() != RuntimeRole.COMPANION) return
-        instance = this
+        if ((application as TekitApplication).companionRuntime == null) return
+        if (instance !== this) {
+            // SystemUI sends this protected broadcast.
+            ContextCompat.registerReceiver(
+                this,
+                userPresent,
+                IntentFilter(Intent.ACTION_USER_PRESENT),
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+            instance = this
+        }
         val info = serviceInfo
         if (info != null && info.flags and AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS == 0) {
             info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
@@ -110,17 +107,16 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
             finishActivation("无障碍服务已断开")
         }
         main.removeCallbacks(waitForExit)
-        unregisterReceiver(userPresent)
+        if (instance === this) {
+            unregisterReceiver(userPresent)
+            instance = null
+        }
         removeOverlay()
-        instance = null
         super.onDestroy()
     }
 
     /** Starts one activation; called from [ActivationController] on the main thread. */
     internal fun startActivation() {
-        if (runtimeRole() != RuntimeRole.COMPANION) {
-            return
-        }
         if (running || finishing || DaemonRegistry.isConnected()) {
             return
         }
@@ -156,8 +152,6 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
             finishActivation("无法显示激活遮罩")
         }
     }
-
-    private fun runtimeRole(): RuntimeRole = (application as TekitApplication).role
 
     override fun window(): UiNode? = rootInActiveWindow?.let(::AccessibilityNode)
 

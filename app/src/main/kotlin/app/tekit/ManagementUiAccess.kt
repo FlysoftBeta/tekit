@@ -21,21 +21,17 @@ internal enum class ProductUiEntry {
     fun access(
         role: RuntimeRole,
         primaryAllowed: () -> Boolean,
-        companionVpnAllowed: () -> Boolean,
+        mainUserVpnAllowed: () -> Boolean,
     ): ManagementUiAccess = when (role) {
         RuntimeRole.PRIMARY -> when {
             !primaryAllowed() -> ManagementUiAccess.REINSTALL_PRIMARY
             this == COMPANION_VPN -> ManagementUiAccess.CLOSE
             else -> ManagementUiAccess.ALLOWED
         }
-        RuntimeRole.COMPANION -> when (this) {
-            PRIMARY -> ManagementUiAccess.CLOSE
-            DOCK -> ManagementUiAccess.ALLOWED
-            COMPANION_VPN -> if (companionVpnAllowed()) {
-                ManagementUiAccess.ALLOWED
-            } else {
-                ManagementUiAccess.REINSTALL_COMPANION
-            }
+        RuntimeRole.COMPANION -> when {
+            !mainUserVpnAllowed() -> ManagementUiAccess.REINSTALL_COMPANION
+            this == PRIMARY -> ManagementUiAccess.CLOSE
+            else -> ManagementUiAccess.ALLOWED
         }
         RuntimeRole.UNSUPPORTED -> ManagementUiAccess.REINSTALL_PRIMARY
     }
@@ -52,7 +48,7 @@ internal class ManagementUiAuthority(private val context: Context) {
             canReadOwnVpnPolicy(manager)
     }
 
-    fun companionVpnAllowed(): Boolean = verifyManagementAuthority {
+    fun mainUserVpnAllowed(): Boolean = verifyManagementAuthority {
         val manager = checkNotNull(context.getSystemService(DevicePolicyManager::class.java))
         (manager.isDeviceOwnerApp(context.packageName) || manager.isProfileOwnerApp(context.packageName)) &&
             manager.isAdminActive(admin) &&
@@ -71,6 +67,6 @@ internal inline fun verifyManagementAuthority(verify: () -> Boolean): Boolean =
     try {
         verify()
     } catch (_: RuntimeException) {
-        // A successful Android policy query is required before showing product UI.
+        // An unavailable Android query cannot grant access.
         false
     }

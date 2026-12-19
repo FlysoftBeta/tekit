@@ -1,48 +1,13 @@
 package app.tekit
 
+import app.tekit.companion.DockCompanionWait
 import app.tekit.protocol.ErrorCode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class DockEntryPolicyTest {
-    @Test
-    fun primaryShowsTheActualDock() {
-        assertEquals(
-            DockEntryAction.SHOW_DOCK,
-            DockEntryPolicy.action(RuntimeRole.PRIMARY, daemonConnected = false),
-        )
-        assertEquals(
-            DockEntryAction.SHOW_DOCK,
-            DockEntryPolicy.action(RuntimeRole.PRIMARY, daemonConnected = true),
-        )
-    }
-
-    @Test
-    fun companionForwardsWithTheDaemonAndWaitsWithoutIt() {
-        assertEquals(
-            DockEntryAction.FORWARD_TO_PRIMARY,
-            DockEntryPolicy.action(RuntimeRole.COMPANION, daemonConnected = true),
-        )
-        assertEquals(
-            DockEntryAction.WAIT_FOR_DAEMON,
-            DockEntryPolicy.action(RuntimeRole.COMPANION, daemonConnected = false),
-        )
-    }
-
-    @Test
-    fun unsupportedAndUnknownRolesFinish() {
-        assertEquals(
-            DockEntryAction.FINISH,
-            DockEntryPolicy.action(RuntimeRole.UNSUPPORTED, daemonConnected = true),
-        )
-        assertEquals(
-            DockEntryAction.FINISH,
-            DockEntryPolicy.action(null, daemonConnected = true),
-        )
-    }
-
+class DockCompanionWaitTest {
     @Test
     fun companionDockWaitIsBounded() {
         assertTrue(DockCompanionWait.hasTimeLeft(0L, attaching = false))

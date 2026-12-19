@@ -4,30 +4,38 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class RoleResolverTest {
-    private data class Case(
-        val name: String,
-        val userId: Int,
-        val profileCount: Int?,
-        val expected: RuntimeRole,
-    )
+    @Test
+    fun `Main User is Companion without a profile or owner query`() {
+        val role = RoleResolver.resolve(0, ::unexpectedQuery, ::unexpectedQuery)
+
+        assertEquals(RuntimeRole.COMPANION, role)
+    }
 
     @Test
-    fun `roles follow the profile table`() {
-        val cases = listOf(
-            Case("user0 without profile query", 0, null, RuntimeRole.COMPANION),
-            Case("user0 with only the main profile", 0, 1, RuntimeRole.COMPANION),
-            Case("user0 with a managed profile", 0, 2, RuntimeRole.COMPANION),
-            Case("user10 without profile query", 10, null, RuntimeRole.PRIMARY),
-            Case("user10 with only its own profile", 10, 1, RuntimeRole.UNSUPPORTED),
-            Case("user10 with a managed profile", 10, 2, RuntimeRole.PRIMARY),
-        )
+    fun `a work profile in the main group with local management authority is Primary`() {
+        assertEquals(RuntimeRole.PRIMARY, RoleResolver.resolve(10, { true }, { true }))
+    }
 
-        for (case in cases) {
-            assertEquals(
-                case.name,
-                case.expected,
-                RoleResolver.resolve(case.userId, case.profileCount),
-            )
+    @Test
+    fun `an unrelated profile or a failed profile query cannot be Primary`() {
+        val profileChecks = listOf<() -> Boolean>(
+            { false },
+            { throw SecurityException("profile query denied") },
+            { throw IllegalStateException("user service unavailable") },
+        )
+        for (profileCheck in profileChecks) {
+            val role = RoleResolver.resolve(10, profileCheck, ::unexpectedQuery)
+            assertEquals(RuntimeRole.UNSUPPORTED, role)
         }
     }
+
+    @Test
+    fun `denied or unavailable work profile authority cannot be Primary`() {
+        assertEquals(RuntimeRole.UNSUPPORTED, RoleResolver.resolve(10, { true }, { false }))
+        assertEquals(RuntimeRole.UNSUPPORTED, RoleResolver.resolve(10, { true }) {
+            throw SecurityException("profile owner denied")
+        })
+    }
+
+    private fun unexpectedQuery(): Boolean = throw AssertionError("must not check an unrelated authority")
 }

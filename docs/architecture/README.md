@@ -6,13 +6,15 @@
 
 ## 安装身份与运行角色
 
-`app.tekit` 以同一包名和签名标识整套安装。Android 分别记录 Main User 与 Managed Profile 的安装状态，应用代码和构建版本由设备共享。两个落点都使用该包，进程在启动时按所在用户和公开资料列表判断角色。
+`app.tekit` 以同一包名和签名标识整套安装。Android 分别记录 Main User 与 Managed Profile 的安装状态，应用代码和构建版本由设备共享。进程启动时按 Android 用户识别 Main User，在其他用户核验资料归属和工作资料管理权限。
 
-| Android 用户 | tekit 角色 | 职责 |
+| Android 落点与管理条件 | tekit 角色 | 职责 |
 | --- | --- | --- |
-| Managed Profile | Primary（`PRIMARY`） | 提供产品 UX、域内包操作，保存 Product State，运行 VPN 核心，发出设置、更新和移除请求 |
-| Main User | Companion（`COMPANION`） | 提供 Main User 会话、VPN 转发、自动激活和系统入口 |
-| 仅能看到自身的其他非主用户 | `UNSUPPORTED` | 启动器显示只读安装状态 |
+| Main User 的 Managed Profile，通过工作资料管理检查 | Primary（`PRIMARY`） | 提供产品 UX、域内包操作，保存 Product State，运行 VPN 核心，发出设置、更新和移除请求 |
+| Main User | Companion（`COMPANION`） | 接入 Daemon 并负责自动激活。通过主侧管理检查后提供产品入口和 VPN 转发能力 |
+| 其他用户、资料归属未知，或工作资料管理检查失败 | `UNSUPPORTED` | 启动器显示工作资料的只读重装状态 |
+
+工作资料管理检查要求 tekit 是本侧 Profile Owner、指定管理员组件已激活且可读本侧 VPN 策略。主侧管理检查接受本侧 Device Owner 或 Profile Owner，并要求同样的管理员组件和策略访问。主侧检查失败时，Companion 的应用入口只显示只读重装状态。安装过程、Daemon 会话和跨资料 VPN 授权各自提供独立的系统事实。角色和 VPN 装配在每次进程启动时确定，产品入口检查当前权限。条件和代码入口见 [App 实现](../implementation/app.md#进程与角色)。
 
 Daemon 是由启动入口拉起的 UID 1000 进程，拥有一个 Managed Profile 目标和固定的 Main User 作用域。会话分别向两个 App 进程建立，并按角色授权。系统入口跳转经 Daemon 中转，VPN 另有用户授权的跨资料会话。Android 的用户边界称为 Managed Profile 和 Main User。界面里的「域内」指当前 Managed Profile，「域外」指 Main User 的应用与 VPN 操作。
 
@@ -47,7 +49,7 @@ flowchart LR
 | 域外 VPN 配置、启停、转发和连接归属 | 否 | Main User 需要安装 Companion、本侧有效的管理身份、tekit 的 Always-on VPN、Lockdown 与授权。转发需要用户确认的跨资料会话、已确认的开启意图和就绪的 Primary 核心。 |
 | 打开本地管理员登录窗口 | 是 | 需要 VPN 已运行，打开系统登录界面由 Daemon 执行。 |
 | Companion 安装与设置、主侧设备策略、显示试调 | 是 | Primary 提交意图，Daemon 应用并读回 Main User 设备状态。Companion 的安装配置与 Android 管理身份、VPN 配对各有独立前提。 |
-| Main User 启动器或 Assistant 跳转 Primary dock | 是 | Companion 通过自己的 Daemon 会话发起固定目标跳转。 |
+| Main User 启动器或 Assistant 跳转 Primary dock | 是 | Companion 通过主侧管理检查后，经自己的 Daemon 会话发起固定目标跳转。 |
 | tekit 安装更新、Companion 移除、Managed Profile 删除 | 是 | Daemon 执行产品内的维护操作。 |
 | 首次部署与手动或自动激活 | 无需已在线 | 正式部署先由 Android 托管注册，Bootstrap 接续并启动 Daemon。激活负责启动 Daemon，用回连确认结果。 |
 
@@ -136,7 +138,7 @@ Private DNS 和 OEM 服务的恢复结果计入设置结果。临时窗口的前
 
 ## 激活、策略与入口
 
-Activation 的结果由 Daemon 回连确认。自动路径由 Companion 执行，依赖 Main User 自动激活镜像明确启用、可用的 Managed Profile 标记、已连接的无障碍服务、解锁、无运行或已连接的 Daemon，并且本次开机未被抑制、当前开机及安装周期未尝试。产品意图默认启用，镜像缺失或无法识别时，Companion 视为停用。标记必须指向有效资料。自动尝试的标记先于实际尝试写入。
+Activation 的结果由 Daemon 回连确认。自动路径由 Companion 执行，依赖明确启用的自动激活镜像、可用的 Managed Profile 标记、Android 已连接的无障碍服务、解锁和 Daemon 缺席。还要求本次开机未被抑制、当前开机及安装周期未尝试。产品意图默认启用，镜像缺失或无法识别时，Companion 视为停用。标记必须指向有效资料。自动尝试的标记先于实际尝试写入。
 
 开机和首次解锁、无障碍服务连接、用户解锁返回、Daemon 断开和 Companion 启动器入口均能触发条件检查。Primary 的开机路径只监视 VPN 核心。Daemon 可通过桥接提供者唤起任一落点，启动时两个 Android 用户之间无保证顺序。显式停止 Daemon 会尝试写入当次开机抑制，写入失败也会继续停止。热重启、更新和两种移除操作独立于开机抑制。
 
@@ -156,7 +158,7 @@ Companion 设置的临时窗口是一次性操作。常规策略收敛可因策�
 
 Main User 的 Assistant 入口指向 Companion。Companion 的启动器入口先检查自动激活，再走同一个跳转入口。该入口在有限时间内等待 Daemon 和 Companion 会话，请求 Daemon 打开固定 Managed Profile 中的 Primary dock。缺少 Daemon、会话或目标时跳转终止。Primary 启动器打开设置页。
 
-Primary 产品页面的管理权限不变量由 Android 判定。tekit 必须是当前 Managed Profile 的 Profile Owner，指定管理员组件已激活，且能读取本侧 VPN 管理策略，VPN 尚未配置时也允许读取。页面在进入、返回前台、收到新请求、重新获得窗口焦点及收到所有者变化事件时重查。检查失败会关闭产品页面，只展示带重装指引的只读状态页，手动激活入口也随产品页面关闭。Main User VPN 页面独立检查本用户的 tekit Device Owner 或 Profile Owner、已激活的管理员组件与 VPN 策略读权限，失败时显示本侧重装指引。Companion 的 dock 跳转入口委托 Primary 检查目标页面权限。Daemon 在线状态与系统管理身份分别显示和校验。
+产品入口在进入、返回前台、收到新请求、重新获得窗口焦点及收到所有者变化事件时复查本侧管理权限。检查失败会关闭产品页面并展示相应的只读重装状态页。Companion 的 dock 跳转入口检查主侧权限，目标 Dock 独立检查 Primary 的资料权限。Daemon 在线状态与系统管理身份分别显示和校验。
 
 固定 dock 跳转仅允许 Companion 会话，目标组件由 Daemon 持有，走非独占的导航路径。Primary 的通用活动启动是另一项独占设备操作，组件由调用方提供，目标用户同样由 Daemon 固定。[界面实现](../implementation/ui.md) · [桥接实现](../implementation/bridge.md)
 
@@ -166,7 +168,7 @@ Primary 产品页面的管理权限不变量由 Android 判定。tekit 必须是
 
 Primary 拥有唯一的 VPN 产品开关、配置、规则、重写器与核心。两个 App 进程分别通过本用户的 Android 管理身份读取、配置和撤销 tekit 的 Always-on VPN 与 Lockdown，并检查 Android VPN 授权。系统已选择其他 Always-on 包时，保留该选择并显示状态。Primary 在本地条件满足时运行 Managed Profile 的 TUN 与核心，流量应用该核心的重写和代理规则。
 
-Main User 的 DPM 权限取决于该用户中的 Android 管理身份。安装 Companion、工作资料的 Profile Owner 注册和跨资料 VPN 授权分别提供应用落点、资料管理身份与会话访问。
+Main User 的 DPM 权限取决于该用户中的 Android 管理身份。Companion 设置建立 Main User 应用落点并配置主侧入口。Android 分别授予每侧的管理身份，跨资料 VPN 授权提供会话访问。
 
 Primary 发起跨资料授权，用户在 Main User 确认连接。Companion 通过该会话获得已确认的开启意图与核心就绪状态，创建 Main User TUN 并交付描述符副本，由核心确认挂载。域外连接归属在 Main User 查询。会话失效时 Companion 停止转发，核心移除第二入站。关闭产品 VPN 时，Primary 保存并发布关闭意图，两侧各自尝试撤销 VPN 策略并停止服务。Main User 仅在会话确认关闭意图时撤销策略。会话断开或策略撤销失败时，剩余的 Lockdown 仍可能限制网络。[VPN 构想](../idea/vpn.md) · [VPN 实现](../implementation/vpn-runtime.md) · [重写实现](../implementation/rewriter-runtime.md)
 

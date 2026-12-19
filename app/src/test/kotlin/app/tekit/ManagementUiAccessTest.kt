@@ -21,37 +21,48 @@ class ManagementUiAccessTest {
         val access = ProductUiEntry.PRIMARY.access(
             RuntimeRole.PRIMARY,
             primaryAllowed = { verifyManagementAuthority { throw SecurityException("owner rejected") } },
-            companionVpnAllowed = ::unexpectedQuery,
+            mainUserVpnAllowed = ::unexpectedQuery,
         )
         assertEquals(ManagementUiAccess.REINSTALL_PRIMARY, access)
     }
 
     @Test
-    fun `Companion uses only its local policy authority for VPN UI`() {
-        val entry = ProductUiEntry.COMPANION_VPN
-        assertEquals(
-            ManagementUiAccess.REINSTALL_COMPANION,
-            entry.access(RuntimeRole.COMPANION, ::unexpectedQuery) { false },
-        )
-        assertEquals(
-            ManagementUiAccess.ALLOWED,
-            entry.access(RuntimeRole.COMPANION, ::unexpectedQuery) { true },
-        )
+    fun `Companion product entry moves to reinstall status when local authority is lost`() {
+        for (entry in listOf(ProductUiEntry.DOCK, ProductUiEntry.COMPANION_VPN)) {
+            assertEquals(
+                ManagementUiAccess.REINSTALL_COMPANION,
+                entry.access(RuntimeRole.COMPANION, ::unexpectedQuery, { false }),
+            )
+            assertEquals(
+                ManagementUiAccess.ALLOWED,
+                entry.access(RuntimeRole.COMPANION, ::unexpectedQuery, { true }),
+            )
+        }
     }
 
     @Test
-    fun `the Companion Dock trampoline does not require profile ownership`() {
-        assertEquals(
-            ManagementUiAccess.ALLOWED,
-            ProductUiEntry.DOCK.access(RuntimeRole.COMPANION, ::unexpectedQuery, ::unexpectedQuery),
-        )
+    fun `Main User resolves to Companion and all product entries require local management authority`() {
+        val role = RoleResolver.resolve(0, ::unexpectedQuery, ::unexpectedQuery)
+        assertEquals(RuntimeRole.COMPANION, role)
+        for (entry in ProductUiEntry.entries) {
+            assertEquals(
+                ManagementUiAccess.REINSTALL_COMPANION,
+                entry.access(role, ::unexpectedQuery, { false }),
+            )
+            assertEquals(
+                ManagementUiAccess.REINSTALL_COMPANION,
+                entry.access(role, ::unexpectedQuery) {
+                    verifyManagementAuthority { throw SecurityException("owner query denied") }
+                },
+            )
+        }
     }
 
     @Test
     fun `the console and Companion VPN are limited to their own roles`() {
         assertEquals(
             ManagementUiAccess.CLOSE,
-            ProductUiEntry.PRIMARY.access(RuntimeRole.COMPANION, ::unexpectedQuery, ::unexpectedQuery),
+            ProductUiEntry.PRIMARY.access(RuntimeRole.COMPANION, ::unexpectedQuery, { true }),
         )
         assertEquals(
             ManagementUiAccess.CLOSE,

@@ -1,6 +1,6 @@
 # Companion 设置
 
-Primary 可以为 Main User 建置 Companion，让启动入口、Activation 和 VPN 转发获得所需的主侧配置。建立 Companion 需要已连接的 Daemon 和已记录的 Primary 设备策略。
+Primary 请求 Daemon 安装 Main User 落点并配置主侧启动入口和 Activation。设置操作需要已连接的 Daemon 和已记录的 Primary 设备策略。Main User 中的 Companion 提供 Daemon 会话入口和 Activation。主侧 Android 管理检查通过后可使用 Assistant 跳转和 VPN 转发，检查失败时应用入口显示只读重装状态。
 
 ```mermaid
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
 
 ## 如何完成
 
-Daemon 在一次临时保护窗口内登记 tekit 自身的目录记录、安装缺失的 Companion 或确认已有安装，并应用 Primary 策略。关键核验包括软件包、无障碍服务、Assistant 入口和 Activation 镜像。安装窗口的恢复范围是 Private DNS 与相关服务状态。域外 VPN 的 Always-on、Lockdown 和授权由 Android 管理，转发连接由用户在 Main User 确认。
+Daemon 在一次临时保护窗口内登记 tekit 自身的目录记录、补齐 Main User 安装并应用 Primary 策略。关键核验包括软件包、无障碍服务、Assistant 入口和 Activation 镜像。Android 管理员身份、Main User 应用安装和跨资料 VPN 配对各有独立的建立流程。域外 VPN 的 Always-on、Lockdown 和授权由 Android 管理，转发连接由用户在 Main User 确认。
 
 临时修改前，Daemon 记录恢复所需的设备值。开启新窗口前必须完成现有操作日志的恢复。操作结束时，Daemon 负责恢复临时设置并重新启动适用的主侧策略维护。恢复失败时保留日志供重试，已完成的安装和目录登记保留。设置失败使 Primary 的意图保持 `PENDING`。
 

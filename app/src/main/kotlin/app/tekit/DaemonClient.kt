@@ -47,8 +47,10 @@ class DaemonClient(
     private val daemon: () -> IDaemonService? = DaemonRegistry::daemon,
 ) {
     /** One thread for the synchronous snapshot call, so a wedged daemon cannot park an IO pool. */
-    private val snapshotExecutor = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "tekit-snapshot").apply { isDaemon = true }
+    private val snapshotExecutor by lazy {
+        Executors.newSingleThreadExecutor { task ->
+            Thread(task, "tekit-snapshot").apply { isDaemon = true }
+        }
     }
 
     @Volatile

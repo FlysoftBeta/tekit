@@ -18,7 +18,7 @@ class SettingsActivity : ManagementGatedActivity() {
     override fun onProductCreate(savedInstanceState: Bundle?) {
         val tekit = application as TekitApplication
         enableEdgeToEdge()
-        val runtime = tekit.runtime
+        val runtime = tekit.primaryRuntime
         // The installer hands the opaque appConfig over as an intent extra. Applying it here, before
         // the content is composed, lets the first frame use the new config; a missing extra or an
         // already applied one is a no-op.

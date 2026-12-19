@@ -4,7 +4,7 @@ Primary (Managed Profile) 的 VPN 服务运行 mihomo 和 [Rewriter](rewriter-ru
 
 ## 服务入口和状态
 
-`TekitApplication` 在服务启动前写入进程级 `VpnProcessMode.forwarder`。角色 `COMPANION` 对应 forwarder，其他角色使用 core 模式。应用入口由 [App](app.md) 的启动协调器管理。
+`TekitApplication` 在装配运行时为 Primary 选择 `VpnProcessMode.CORE`。Companion 通过主用户管理检查时装配跨资料 VPN 会话和 `FORWARDER` 模式。默认模式 `DISABLED` 对应未装配 VPN 的进程。Android 启动处于 `DISABLED` 的服务时，`TekitVpnService` 结束本次启动。角色条件见 [App 实现](app.md#进程与角色)。
 
 `VpnController` 通过 `VpnService.prepare(context)` 获取授权 Intent，向服务发送 `ACTION_START`、`ACTION_STOP` 和 `ACTION_RELOAD`，并发布 `VpnState`。
 
@@ -36,7 +36,7 @@ Core 先启动自身 TUN 并报告就绪，随后轮询 Companion 租约。服�
 
 ## Companion 转发和第二路入站
 
-`CrossProfileVpnSession` 在各自进程安装通道。Companion 的回程状态要求会话有效、Primary 的 VPN 意图已确认开启、Core 已就绪且当前未处于重试等待。Forwarder 在建立 TUN 前后检查回程，失去回程时停止并释放接口。初次发布后由 Primary 回报所挂载的 token。连续 10 秒未确认时 Companion 撤回租约、停止服务，并设置 15 秒的回程重试等待。
+`CrossProfileVpnSession` 在各自进程安装通道。Companion 的回程状态要求主用户管理权限当前有效、会话有效、Primary 的 VPN 意图已确认开启、Core 已就绪且当前未处于重试等待。Forwarder 在建立 TUN 前后检查回程，失去回程时停止并释放接口。初次发布后由 Primary 回报所挂载的 token。连续 10 秒未确认时 Companion 撤回租约、停止服务，并设置 15 秒的回程重试等待。
 
 Primary 运行后每 2 秒检查 Companion 通道。尚未挂载且通道不可用时逐步退避至最多 60 秒。同步的 `take` 在 IO dispatcher 执行，采样等待上限为 2 秒。服务在 VPN worker 应用结果，关闭超时后返回或取消时未交付的副本。
 
@@ -62,7 +62,7 @@ Primary 运行后每 2 秒检查 Companion 通道。尚未挂载且通道不可�
 
 ## 每用户策略与关闭流程
 
-Primary 持久化 `AppState.vpnWanted`，在进程内通知启动协调器，并通过跨资料会话向 Main User 发布该意图。两侧在各自 Android 用户内检查 Always-on 选择、Lockdown 和 `VpnService.prepare` 授权。启用需要 tekit 的管理员组件已激活且本包具有该侧的 Profile Owner 或 Device Owner 身份。启动协调器调用 DPM 配置 tekit 为 Always-on VPN 并开启 Lockdown，由 Android 授予 VPN 权限。平台 API 与兼容条件见 [状态 Primitive](../primitives/05-state.md#57-devicepolicymanager-vpn-策略)。
+Primary 持久化 `AppState.vpnWanted`，在进程内通知 `PrimaryVpnStartup`，并通过跨资料会话向 Main User 发布该意图。`CompanionVpnStartup` 监视会话和收到的意图。两侧通过 `ProfileVpnPolicy` 在各自 Android 用户内检查 Always-on 选择、Lockdown 和 `VpnService.prepare` 授权，通过 DPM 配置 tekit 为 Always-on VPN 并开启 Lockdown，由 Android 授予 VPN 权限。平台 API 与兼容条件见 [状态 Primitive](../primitives/05-state.md#57-devicepolicymanager-vpn-策略)。
 
 Managed Profile 的 Core 可独立于 Companion 会话运行。Main User 在已认证会话报告开启且本地策略就绪时跟随。已有其他 Always-on 包、管理员权限不足或读回失败时，本地状态反映该条件。仅安装 Companion 和完成跨资料配对均不会赋予 Main User 的管理员身份。系统触发的服务入口也会检查用户解锁，Forwarder 还会检查回程状态。
 
@@ -82,7 +82,8 @@ Android 撤销 VPN 授权或服务销毁时也进入服务清理。Core 关闭�
 | 路径 | 职责 |
 | --- | --- |
 | [TekitVpnService.kt](../../vpn/src/main/kotlin/app/tekit/vpn/TekitVpnService.kt)、[VpnController.kt](../../vpn/src/main/kotlin/app/tekit/vpn/VpnController.kt)、[VpnState.kt](../../vpn/src/main/kotlin/app/tekit/vpn/VpnState.kt) | 服务、状态和应用动作 |
-| [TekitApplication.kt](../../app/src/main/kotlin/app/tekit/TekitApplication.kt)、[StartupCoordinator.kt](../../app/src/main/kotlin/app/tekit/StartupCoordinator.kt)、[ForwarderBackhaul.kt](../../vpn/src/main/kotlin/app/tekit/vpn/ForwarderBackhaul.kt) | 角色选择、启动协调和回程 |
+| [TekitApplication.kt](../../app/src/main/kotlin/app/tekit/TekitApplication.kt)、[VpnProcessMode.kt](../../vpn/src/main/kotlin/app/tekit/vpn/VpnProcessMode.kt) | 按角色选择 VPN 模式 |
+| [PrimaryVpnStartup.kt](../../app/src/main/kotlin/app/tekit/primary/PrimaryVpnStartup.kt)、[CompanionVpnStartup.kt](../../app/src/main/kotlin/app/tekit/companion/CompanionVpnStartup.kt)、[ForwarderBackhaul.kt](../../vpn/src/main/kotlin/app/tekit/vpn/ForwarderBackhaul.kt) | 两侧 VPN 策略收敛、服务启动和回程 |
 | [CompanionTunChannel.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CompanionTunChannel.kt)、[CompanionTunPolicy.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CompanionTunPolicy.kt)、[CrossProfileVpnSession.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CrossProfileVpnSession.kt) | 租约接口、采样决策和跨资料会话 |
 | [ConnectionOwners.kt](../../vpn/src/main/kotlin/app/tekit/vpn/ConnectionOwners.kt)、[ProcNetSockets.kt](../../vpn/src/main/kotlin/app/tekit/vpn/ProcNetSockets.kt)、[CompanionOwnerBridge.kt](../../vpn/src/main/kotlin/app/tekit/vpn/CompanionOwnerBridge.kt) | 连接归属识别 |
 | [VpnConfigMapping.kt](../../app/src/main/kotlin/app/tekit/VpnConfigMapping.kt)、[VpnStateSource.kt](../../vpn/src/main/kotlin/app/tekit/vpn/VpnStateSource.kt)、[LocalAdminController.kt](../../vpn/src/main/kotlin/app/tekit/vpn/LocalAdminController.kt) | 策略快照与窗口 |

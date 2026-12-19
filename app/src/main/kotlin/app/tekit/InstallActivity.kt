@@ -70,7 +70,7 @@ open class InstallActivity : ManagementGatedActivity() {
                 }
             }
         }
-        val runtime = tekit.runtime
+        val runtime = tekit.primaryRuntime
         setContent {
             val state by model.state.collectAsStateWithLifecycle()
             val selected by model.selected.collectAsStateWithLifecycle()
@@ -184,7 +184,7 @@ internal class InstallConfirmation(val intent: Intent) {
 
 /** Owns the prepared files, so an Activity recreation neither repeats nor interrupts the work. */
 internal class InstallViewModel(application: Application) : AndroidViewModel(application) {
-    private val runtime = (application as TekitApplication).runtime
+    private val runtime = (application as TekitApplication).primaryRuntime
     private val packageManager = application.packageManager
     private val mutableState = MutableStateFlow<InstallUiState>(InstallUiState.Preparing)
     val state: StateFlow<InstallUiState> = mutableState.asStateFlow()

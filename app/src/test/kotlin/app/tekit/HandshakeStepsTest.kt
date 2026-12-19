@@ -3,19 +3,10 @@ package app.tekit
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HandshakeStepsTest {
-    @Test
-    fun `only the primary session pushes policy and reads permissions`() {
-        assertTrue(HandshakeSteps.pushesPolicyAndPermissions(RuntimeRole.PRIMARY))
-        assertFalse(HandshakeSteps.pushesPolicyAndPermissions(RuntimeRole.COMPANION))
-        assertFalse(HandshakeSteps.pushesPolicyAndPermissions(RuntimeRole.UNSUPPORTED))
-    }
-
     @Test
     fun `an unknown method is tolerated`() {
         assertNull(

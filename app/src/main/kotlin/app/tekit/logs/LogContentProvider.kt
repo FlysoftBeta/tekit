@@ -13,6 +13,8 @@ import android.os.storage.StorageManager
 import android.provider.OpenableColumns
 import android.system.ErrnoException
 import android.system.OsConstants
+import app.tekit.ManagementUiAuthority
+import app.tekit.RuntimeRole
 import app.tekit.TekitApplication
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -102,7 +104,11 @@ class LogContentProvider : ContentProvider() {
     ): Int = throw UnsupportedOperationException("log text is read-only")
 
     private fun document(uri: Uri): LogDocument {
-        val runtime = (requireNotNull(context).applicationContext as TekitApplication).runtime
+        val app = requireNotNull(context).applicationContext as TekitApplication
+        if (app.role != RuntimeRole.PRIMARY || !ManagementUiAuthority(app).primaryAllowed()) {
+            throw FileNotFoundException("product logs are unavailable")
+        }
+        val runtime = app.primaryRuntime
         val eventId = uri.pathSegments.firstOrNull()?.toLongOrNull()
             ?: throw FileNotFoundException("the URI names no event")
         return try {

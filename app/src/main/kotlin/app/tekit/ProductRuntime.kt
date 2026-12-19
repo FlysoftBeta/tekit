@@ -8,6 +8,7 @@ import android.os.Environment
 import android.os.UserManager
 import android.util.Log
 import androidx.core.content.ContextCompat
+import app.tekit.primary.PrimaryVpnStartup
 import app.tekit.bridge.IDaemonService
 import app.tekit.logs.LogBuffer
 import app.tekit.logs.LogCollector
@@ -78,24 +79,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * The product-state work of one [RuntimeRole].
- *
- * The Companion publishes a runtime default state and registers the daemon listener so the
- * session bridges and activation tracks see attaches; it reads and writes no product file and
- * schedules no log or update track. Primary and Unsupported keep the product state file and its
- * tracks.
- */
-internal object ProductRuntimeMode {
-    /** Only the managed Primary App owns the product state file. */
-    fun ownsProductState(role: RuntimeRole): Boolean = role == RuntimeRole.PRIMARY
-
-    fun registersDaemonListener(role: RuntimeRole): Boolean =
-        when (role) {
-            RuntimeRole.PRIMARY, RuntimeRole.COMPANION, RuntimeRole.UNSUPPORTED -> true
-        }
-}
-
-/**
  * Gating and state transitions of the Primary's `companion.setup` intent.
  *
  * [CompanionSetupIntent.PENDING] records that the main Companion setup is owed. The Primary
@@ -117,13 +100,10 @@ internal object CompanionSetupTrigger {
         store.loadOrSeed(freshInstallState())
 
     fun shouldRequest(
-        role: RuntimeRole,
         intent: CompanionSetupIntent,
         alreadyRequested: Boolean,
     ): Boolean =
-        role == RuntimeRole.PRIMARY &&
-            intent == CompanionSetupIntent.PENDING &&
-            !alreadyRequested
+        intent == CompanionSetupIntent.PENDING && !alreadyRequested
 
     /** The record after an explicit retry: the setup is owed again. */
     fun retry(state: AppState): AppState =
@@ -189,33 +169,14 @@ internal object CompanionRemoval {
 }
 
 /**
- * The App-side owner of product state and of the daemon session.
- *
- * The app.tekit process constructs it. A [RuntimeRole.PRIMARY] loads `app-state.json` once,
- * publishes an immutable [Snapshot] after every change, and drives the session handshake whenever
- * [DaemonRegistry] gains a daemon: the handshake reads `system.hello` and `system.status`; a
- * Primary session also pushes the current DevicePolicy with `system.policy` and reads the
- * permission snapshot with `system.permissions` before publishing the session state, while a
- * [RuntimeRole.COMPANION] session publishes only its connection state. A fresh Primary install
- * seeds the record with [CompanionSetupIntent.PENDING] before the installer appConfig can write it.
- * A Primary session requests `companion.setup` once per process after a handshake with no policy or
- * permission failure while the recorded intent is PENDING; an empty failure list records DONE, and
- * a failed or uncertain reply keeps PENDING, publishes [Snapshot.lastError] and is not retried
- * automatically in that process. The Maintenance page can retry explicitly: it records PENDING
- * again, waits for an in-flight handshake and runs one handshake itself when that wait did not
- * request the setup. A Companion publishes a runtime default [AppState] and registers
- * the daemon listener without reading or writing a product file. Other policy, permission, MDM,
- * display and engineer-mode operations happen only through explicit UI actions on a live daemon
- * session.
- *
- * Managed APK install and uninstall run through [installPackage] and [uninstall]; their progress and
- * result are published as [Snapshot.lastInstallMessage].
+ * The Primary's owner of product state and daemon commands. Loads the persisted record and
+ * publishes immutable snapshots. The daemon handshake verifies the build, pushes the current
+ * device policy, reads permissions and can request pending Companion setup.
  */
-class ProductRuntime(
+class ProductRuntime internal constructor(
     private val store: AppStateStore,
     private val appContext: Context,
     private val logBufferFile: File,
-    val role: RuntimeRole,
 ) {
     data class Snapshot(
         val state: AppState,
@@ -280,14 +241,10 @@ class ProductRuntime(
     @Volatile
     private var companionSetupJob: Job? = null
 
-    /** Whether this role owns `app-state.json` and its background product tracks. */
-    private val ownsProductState = ProductRuntimeMode.ownsProductState(role)
-
     /**
      * Whether the Primary found `app-state.json` when [start] began. It gates only the installer
      * appConfig: a missing record is a fresh install whose appConfig applies, while an existing
-     * record is the user's state. The setup trigger reads the recorded intent. The Companion has no
-     * product file and keeps this false.
+     * record is the user's state. The setup trigger reads the recorded intent.
      */
     @Volatile
     private var stateExistedAtStart = false
@@ -374,21 +331,10 @@ class ProductRuntime(
     val vpnState: StateFlow<VpnState> get() = VpnController.state
     val kernelReload: StateFlow<KernelReloadState> get() = VpnController.kernelReload
 
-    /**
-     * Publishes the initial state and arms the daemon and log tracks.
-     *
-     * The Application calls this from `onCreate`. The Primary loads the persisted state and the log
-     * storage off the main thread and registers the daemon listener after the load; the Companion
-     * publishes the runtime default state and registers the listener directly. [configLoaded] turns
-     * true only after the initial snapshot is published.
-     */
+    /** Loads the initial snapshot and arms the daemon, update and log tracks. */
     fun start() {
         if (started) return
         started = true
-        if (!ownsProductState) {
-            startCompanion()
-            return
-        }
         // Captured before the first load or write: a missing record is a fresh install, whatever
         // the loaded defaults look like.
         stateExistedAtStart = store.exists()
@@ -430,30 +376,6 @@ class ProductRuntime(
     }
 
     /**
-     * Publishes the Companion's runtime default state and registers the daemon listener. No product
-     * file, log storage or update recovery is touched.
-     */
-    private fun startCompanion() {
-        synchronized(publishLock) {
-            snapshot = Snapshot(
-                state = AppState(),
-                daemonConnected = false,
-                daemonStatus = null,
-                permissions = null,
-                statusText = STATUS_DISCONNECTED,
-                lastError = null,
-            )
-            mutableSnapshot.value = snapshot
-            publishVpnConfig(snapshot.state)
-        }
-        stateLoaded = true
-        initialStateLoaded.complete(Unit)
-        if (ProductRuntimeMode.registersDaemonListener(role)) {
-            DaemonRegistry.addListener(daemonListener)
-        }
-    }
-
-    /**
      * Applies the installer's opaque appConfig to a fresh install.
      *
      * [SettingsActivity] calls this before the first frame. The payload is decoded strictly and
@@ -461,8 +383,7 @@ class ProductRuntime(
      * `app-state.json` at start, so it never overwrites existing user state. The fresh record has
      * already been seeded with [CompanionSetupIntent.PENDING] at start, and this config write
      * preserves that intent. A malformed payload is logged and ignored, so the installer itself
-     * never fails. The Primary writes the resulting state to `app-state.json`; the Companion updates
-     * only its runtime state. Blocking I/O: it waits for the initial state publication.
+     * never fails. The write to `app-state.json` waits for the initial state publication.
      */
     fun applyInstallerConfig(encoded: String) {
         if (encoded.isEmpty()) return
@@ -503,9 +424,7 @@ class ProductRuntime(
     }
 
     /**
-     * Applies a state change, publishes it and pushes the derived policy to a live daemon. The
-     * Primary writes the product file; the Companion keeps the change in its runtime state. Blocking
-     * I/O on the Primary.
+     * Persists a state change, publishes it and pushes the derived policy to a live daemon.
      */
     fun updateState(block: (AppState) -> AppState) {
         val next = try {
@@ -521,16 +440,11 @@ class ProductRuntime(
      * Applies a state change and publishes it, throwing when the Primary's store write fails.
      *
      * A caller that must not continue without the record (a self update) uses this instead of
-     * [updateState], which only reports the failure. The Companion applies the change to its
-     * runtime state without a file. Blocking I/O on the Primary.
+     * [updateState], which only reports the failure. Performs blocking I/O.
      */
     internal fun persistState(block: (AppState) -> AppState): AppState =
         synchronized(stateLock) {
-            val next = if (ownsProductState) {
-                store.update(block)
-            } else {
-                block(snapshot.state)
-            }
+            val next = store.update(block)
             publish { it.copy(state = next) }
             next
         }
@@ -540,10 +454,7 @@ class ProductRuntime(
      * the derived [DevicePolicy] with `system.policy`.
      *
      * The Primary persists the config whether or not a daemon is connected; the next handshake
-     * pushes it. The Companion applies the change to its runtime state without a file and pushes
-     * nothing. A daemon that does not know `system.policy` reports [NEEDS_DAEMON] instead of
-     * failing the change. The write is blocking I/O on the Primary, so callers run this off the
-     * main thread.
+     * pushes it. A daemon without `system.policy` reports [NEEDS_DAEMON]. Run off the main thread.
      */
     suspend fun updateConfig(block: (AppConfig) -> AppConfig): AppState {
         val next = try {
@@ -745,14 +656,13 @@ class ProductRuntime(
     fun disableVpn() = setVpnWanted(false)
 
     private fun setVpnWanted(wanted: Boolean) {
-        if (role != RuntimeRole.PRIMARY) return
         scope.launch {
             initialStateLoaded.await()
             profileVpnLock.withLock {
                 if (snapshot.state.vpnWanted != wanted && !persistVpnWantedNow(wanted)) return@withLock
                 CrossProfileVpnSession.setVpnWanted(wanted)
             }
-            StartupCoordinator.onVpnIntentChanged()
+            PrimaryVpnStartup.onVpnIntentChanged()
         }
     }
 
@@ -1143,7 +1053,6 @@ class ProductRuntime(
      * [Snapshot.lastError].
      */
     suspend fun retryCompanionSetup(): Boolean {
-        if (role != RuntimeRole.PRIMARY) return false
         if (DaemonRegistry.daemon() == null) {
             reportError("daemon 未连接，无法重试主侧 Companion 设置")
             return false
@@ -1274,9 +1183,7 @@ class ProductRuntime(
                 statusText = STATUS_CONNECTING,
             )
         }
-        if (ownsProductState) {
-            scope.launch { recoverUpdate() }
-        }
+        scope.launch { recoverUpdate() }
         handshakeJob = scope.launch { handshake(daemon) }
     }
 
@@ -1368,22 +1275,9 @@ class ProductRuntime(
      * Publishes the connected state for a handshake with a matching daemon build.
      *
      * A Primary session pushes the current DevicePolicy and reads the permission snapshot first,
-     * under [vpnPolicyLock] so the handshake and an explicit device policy write stay ordered. A daemon that does not implement either method stays connected. The Companion session
-     * publishes only its connection state.
+     * under [vpnPolicyLock] so the handshake and an explicit device policy write stay ordered.
      */
     private suspend fun runHandshakeSteps(daemon: IDaemonService, status: DaemonStatus) {
-        if (!HandshakeSteps.pushesPolicyAndPermissions(role)) {
-            publish(currentDaemon = daemon) {
-                it.copy(
-                    daemonConnected = true,
-                    daemonStatus = status,
-                    permissions = null,
-                    statusText = "daemon 已连接（${status.state}，pid ${status.pid}）",
-                    lastError = status.lastError,
-                )
-            }
-            return
-        }
         var permissions: PermissionSnapshot? = null
         var failure: String? = null
         vpnPolicyLock.withLock {
@@ -1432,7 +1326,6 @@ class ProductRuntime(
         if (companionSetupJob?.isActive == true) return
         if (
             !CompanionSetupTrigger.shouldRequest(
-                role = role,
                 intent = snapshot.state.companionSetupIntent,
                 alreadyRequested = companionSetupRequested.get(),
             )
@@ -1486,10 +1379,9 @@ class ProductRuntime(
     }
 
     /**
-     * Pushes the Primary's device policy off the main thread. The Companion pushes no policy.
+     * Pushes the device policy off the main thread.
      */
     private fun pushCurrentPolicySoon(config: AppConfig) {
-        if (role != RuntimeRole.PRIMARY) return
         scope.launch {
             vpnPolicyLock.withLock {
                 pushCurrentPolicy(config.toDevicePolicy())
@@ -1499,7 +1391,6 @@ class ProductRuntime(
 
     /** Pushes [policy] before [updateConfig] returns; the config itself is already persisted. */
     private suspend fun pushCurrentPolicy(policy: DevicePolicy) {
-        if (role != RuntimeRole.PRIMARY) return
         if (!DaemonRegistry.isConnected()) return
         try {
             daemonClient.call(Methods.SystemPolicy, policy)
@@ -1581,7 +1472,7 @@ class ProductRuntime(
     private fun publishVpnConfig(state: AppState) {
         val config = vpnConfigOf(state, PendingInstalls.snapshot())
         mutableVpnConfig.value = config
-        VpnStateSource.publish(config.takeIf { role == RuntimeRole.PRIMARY && state.vpnWanted })
+        VpnStateSource.publish(config.takeIf { state.vpnWanted })
     }
 
     /**
@@ -1624,7 +1515,6 @@ class ProductRuntime(
 
     /** Reports a work-profile VPN disconnected by Android while its local intent is enabled. */
     private fun observeVpnStops() {
-        if (role != RuntimeRole.PRIMARY) return
         scope.launch {
             var previous = VpnController.state.value
             VpnController.state.collect { state ->

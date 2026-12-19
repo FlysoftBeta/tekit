@@ -4,7 +4,7 @@ Primary (Managed Profile) 的 [`AppState`](../../app/src/main/kotlin/app/tekit/s
 
 ## 记录与恢复
 
-`app-state.json` 位于 Primary 的 device-protected `files/`，备份在同目录下的 `backup/`。仅 `app.tekit` 主进程启动运行时，Companion 和 `UNSUPPORTED` 仅持有内存状态。Primary 在加载前读取 `exists()` 判定安装器配置能否应用。首次创建记录时，`loadOrSeed` 在发布快照前持久化 `PENDING`。已存在的记录按版本解码。完整进程入口见 [App 实现](app.md)。
+`app-state.json` 位于 Primary 的 device-protected `files/`，备份在同目录下的 `backup/`。产品运行时和记录存储由通过角色检查的 Primary 主进程创建。Primary 在加载前读取 `exists()` 判定安装器配置能否应用。首次创建记录时，`loadOrSeed` 在发布快照前持久化 `PENDING`。已存在的记录按版本解码。完整进程入口见 [App 实现](app.md)。
 
 [`AppStateStore`](../../app/src/main/kotlin/app/tekit/state/AppStateStore.kt) 的每个实例有一把锁，串行执行 `load`、`save` 和读改写的 `update`。`load()` 在文件缺失时返回默认值。读取失败向上抛出。解码失败的文件移到 `backup/app-state.json.corrupt-<epochMs>`，重名时追加 `-<n>`。`loadOrSeed` 随后写入解码失败时得到的默认记录（`DONE`），防止下次启动把隔离后的缺失视为首次安装。迁移原件移到 `backup/app-state.json.v<sourceVersion>`。保存先写 `<file>.tmp` 并 `fsync`，再用 `ATOMIC_MOVE` 和 `REPLACE_EXISTING` 替换目标，失败清理临时文件。
 
@@ -41,7 +41,7 @@ Primary (Managed Profile) 的 [`AppState`](../../app/src/main/kotlin/app/tekit/s
 ## 业务写入边界
 
 - **Companion 设置**。`PENDING` 等待 Primary 握手发起设置，空失败列表将它写为 `DONE`，失败或结果不明保留 `PENDING`。用户移除时先写 `REMOVED` 再请求 Daemon。维护页显式重试接受每个枚举值并写回 `PENDING`。`DONE` 对应操作已完成，外部移除后的恢复由维护入口显式发起。自更新保留意图，握手细节见 [App 实现](app.md)。
-- **VPN**。Primary 加载记录时发布 `vpnWanted`，网络开关保存成功后更新发布值，并触发本地 VPN 策略收敛。该意图由 `CrossProfileVpnSession` 直接传给已连接的 Companion。Companion 结合直连会话状态和 Main User 的 Android VPN 策略决定本地转发服务是否运行。参见 [VPN 运行时](vpn-runtime.md)。
+- **VPN**。Primary 加载记录时发布 `vpnWanted`，网络开关保存成功后更新发布值，并触发本地 VPN 策略收敛。通过主用户管理检查的 Companion 装配 `CrossProfileVpnSession`，会话连接后直接接收 Primary 的意图。Companion 结合直连会话状态和 Main User 的 Android VPN 策略决定本地转发服务是否运行。参见 [VPN 运行时](vpn-runtime.md)。
 - **显示密度**。`DisplayState(baseDensity, targetDensity, trial)` 存储 `DisplayTrialState(density, startedAt)`。Primary 在 `display.try` 前保存试调，确认更新目标密度，成功取消后清除试调。Daemon 管理十秒计时和退出回滚，App 启动时无独立恢复任务。
 - **安装与目录**。域外登记写入 `mdmScope`，删除目录成功后移出范围。域外文件安装请求发送前保存 `InstallClaim(packageName, versionCode, claimedAt)`。安装成功写入 `managedApps` 并清除该包的申请，明确未执行时恢复请求前的申请，可能已执行时保留待确认记录。域外卸载完成后清除该包的安装记录和申请。域外列表及清单同步的保留集合使用这三项记录中的包名，安装事实由 Main User 回读。应用列表排除项入库前去空白、去空项、去重并排序。
 - **更新**。`UpdateState(phase, targetVersionCode, targetMd5, startedAt, detail)` 在 `update.install` 前写入。`UpdateRecovery` 按 Primary 的已安装版本结算，已生效时将 `INSTALLED` 或 `FAILED` 结算为 `COMPLETE`。`INSTALLING` 的结算宽限期是 `SelfUpdate.TOTAL_TIMEOUT_MS + 60 s`。参见 [安装更新](installation.md)。
