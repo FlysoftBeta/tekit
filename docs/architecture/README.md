@@ -14,7 +14,7 @@
 | Main User | Companion（`COMPANION`） | 接入 Daemon 并负责自动激活。通过主侧管理检查后提供产品入口和 VPN 转发能力 |
 | 其他用户、资料归属未知，或工作资料管理检查失败 | `UNSUPPORTED` | 启动器显示工作资料的只读重装状态 |
 
-工作资料管理检查要求 tekit 是本侧 Profile Owner、指定管理员组件已激活且可读本侧 VPN 策略。主侧管理检查接受本侧 Device Owner 或 Profile Owner，并要求同样的管理员组件和策略访问。主侧检查失败时，Companion 的应用入口只显示只读重装状态。安装过程、Daemon 会话和跨资料 VPN 授权各自提供独立的系统事实。角色和 VPN 装配在每次进程启动时确定，产品入口检查当前权限。条件和代码入口见 [App 实现](../implementation/app.md#进程与角色)。
+工作资料管理检查要求 tekit 是本侧 Profile Owner、指定管理员组件已激活且可读本侧 VPN 策略。主侧管理检查接受本侧 Device Owner 或 Profile Owner，并要求同样的管理员组件和策略访问。主侧检查失败时，Companion 的受限入口显示只读权限状态。安装过程、Daemon 会话和跨资料 VPN 授权各自提供独立的系统事实。角色和 VPN 装配在每次进程启动时确定，产品入口检查当前权限。条件和代码入口见 [App 实现](../implementation/app.md#进程与角色)。
 
 Daemon 是由启动入口拉起的 UID 1000 进程，拥有一个 Managed Profile 目标和固定的 Main User 作用域。会话分别向两个 App 进程建立，并按角色授权。Primary 只在同一次 Binder 接入完成版本核对、策略提交和权限读取后开放设备操作。Companion 自己的接入负责 Dock 跳转与 Daemon 激活观察。系统入口跳转经 Daemon 中转，VPN 另有用户授权的跨资料会话。Android 的用户边界称为 Managed Profile 和 Main User。界面里的「域内」指当前 Managed Profile，「域外」指 Main User 的应用与 VPN 操作。
 
@@ -159,7 +159,7 @@ Companion 设置的临时窗口是一次性操作。常规策略收敛可因策�
 
 Main User 的 Assistant 入口指向 Companion。Companion 的启动器入口先检查自动激活，再走同一个跳转入口。该入口在有限时间内等待 Daemon 和 Companion 会话，请求 Daemon 打开固定 Managed Profile 中的 Primary dock。缺少 Daemon、会话或目标时跳转终止。Primary 启动器打开设置页。
 
-产品入口在进入、返回前台、收到新请求、重新获得窗口焦点及收到所有者变化事件时复查本侧管理权限。检查失败会关闭产品页面并展示相应的只读重装状态页。Companion 的 dock 跳转入口检查主侧权限，目标 Dock 独立检查 Primary 的资料权限。Daemon 在线状态与系统管理身份分别显示和校验。
+产品入口在进入、返回前台、收到新请求、重新获得窗口焦点及收到所有者变化事件时复查本侧管理权限。检查失败会关闭产品页面并展示相应的只读状态页。Companion 的 Dock 跳转入口检查主侧权限，目标 Dock 独立检查 Primary 的资料权限。Daemon 在线状态与系统管理身份分别显示和校验。
 
 固定 dock 跳转仅允许 Companion 会话，目标组件由 Daemon 持有，走非独占的导航路径。Primary 的通用活动启动是另一项独占设备操作，组件由调用方提供，目标用户同样由 Daemon 固定。[界面实现](../implementation/ui.md) · [桥接实现](../implementation/bridge.md)
 

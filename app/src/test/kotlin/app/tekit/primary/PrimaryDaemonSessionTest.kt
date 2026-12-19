@@ -23,6 +23,7 @@ import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
 import java.lang.reflect.Proxy
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -60,7 +61,7 @@ class PrimaryDaemonSessionTest {
         assertFalse(fixture.session.client.isAvailable())
         assertTrue(fixture.ready.isEmpty())
 
-        val retry = fixture.session.retry()
+        val retry = fixture.session.refresh()
         daemon.completeHandshake()
         retry?.join()
         assertSame(attachment, fixture.session.readyAttachment())
@@ -144,6 +145,73 @@ class PrimaryDaemonSessionTest {
     }
 
     @Test
+    fun refreshingReadySessionKeepsAnInFlightCompanionSetupValid() = withSession { fixture ->
+        val store = AppStateStore(temp.root.resolve("app-state.json"))
+        val setupSettled = CompletableDeferred<Unit>()
+        val record = fixture.startRecord(store) { state ->
+            if (state.companionSetupIntent == CompanionSetupIntent.DONE) setupSettled.complete(Unit)
+        }
+        val setup = PrimaryCompanionSetup(fixture.scope, record, fixture.session) { message, _ -> error(message) }
+        fixture.onReady = setup::onDaemonReady
+        val daemon = FakeDaemon()
+        val attachment = fixture.attach(daemon, 1)
+        daemon.completeHandshake()
+        val setupCall = daemon.next(Methods.CompanionSetup)
+
+        val refresh = checkNotNull(fixture.session.refresh())
+        val statusCall = daemon.next(Methods.SystemStatus)
+        assertSame(attachment, fixture.session.readyAttachment())
+        assertSame(refresh, fixture.session.refresh())
+        setupCall.success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+        setupSettled.await()
+        assertEquals(CompanionSetupIntent.DONE, store.load().companionSetupIntent)
+
+        val status = DaemonStatus(321, 1000, DaemonState.SERVING, BuildConfig.VERSION_CODE, 1010001, true, true, null)
+        val permissions = PermissionSnapshot(false, true, false, true)
+        statusCall.success(Methods.SystemStatus, status)
+        daemon.next(Methods.SystemPermissions).success(Methods.SystemPermissions, permissions)
+        refresh.join()
+        val ready = fixture.session.current as PrimaryDaemonSession.State.Ready
+        assertSame(attachment, ready.session)
+        assertEquals(status, ready.status)
+        assertEquals(permissions, ready.permissions)
+        assertEquals(listOf(attachment), fixture.ready)
+        assertTrue(daemon.calls.tryReceive().isFailure)
+    }
+
+    @Test
+    fun refreshFailureKeepsReadinessAndLateRefreshCannotReplaceNewStatus() = withSession { fixture ->
+        val daemon = FakeDaemon()
+        val first = fixture.attach(daemon, 1)
+        daemon.completeHandshake()
+        fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first()
+
+        val failed = checkNotNull(fixture.session.refresh())
+        daemon.next(Methods.SystemStatus).fail(ErrorCode.INTERNAL)
+        failed.join()
+        val readyAfterFailure = fixture.session.current as PrimaryDaemonSession.State.Ready
+        assertSame(first, readyAfterFailure.session)
+        assertTrue(readyAfterFailure.refreshError?.contains("INTERNAL") == true)
+
+        val stale = checkNotNull(fixture.session.refresh())
+        val staleStatus = DaemonStatus(
+            321, 1000, DaemonState.SERVING, BuildConfig.VERSION_CODE, 1010001, true, true, null,
+        )
+        daemon.next(Methods.SystemStatus).success(Methods.SystemStatus, staleStatus)
+        val late = daemon.next(Methods.SystemPermissions)
+        val nextDaemon = FakeDaemon()
+        val next = fixture.attach(nextDaemon, 2)
+        nextDaemon.completeHandshake()
+        val ready = fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>()
+            .first { it.session === next }
+        late.success(Methods.SystemPermissions, PermissionSnapshot(false, false, false, false))
+        stale.join()
+        assertSame(ready, fixture.session.current)
+        assertEquals(123, ready.status.pid)
+        assertEquals(PermissionSnapshot(true, true, true, true), ready.permissions)
+    }
+
+    @Test
     fun removalIntentSurvivesASuccessfulSetupAlreadyInFlight() = withSession { fixture ->
         val store = AppStateStore(temp.root.resolve("app-state.json"))
         val record = fixture.startRecord(store)
@@ -204,9 +272,12 @@ class PrimaryDaemonSessionTest {
         fun attach(daemon: FakeDaemon, generation: Long): Attachment =
             Attachment(daemon.service, generation).also { attachments.value = it }
 
-        suspend fun startRecord(store: AppStateStore): PrimaryState {
+        suspend fun startRecord(store: AppStateStore, onPublish: (AppState) -> Unit = {}): PrimaryState {
             var state = AppState()
-            val record = PrimaryState(store, scope, { state }, { next, _ -> state = next }) { error(it) }
+            val record = PrimaryState(store, scope, { state }, { next, _ ->
+                state = next
+                onPublish(next)
+            }) { error(it) }
             record.start { loaded -> check(loaded) }
             record.awaitLoad()
             return record

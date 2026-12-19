@@ -309,10 +309,10 @@
     <string name="vpn_policy_title">Android VPN 策略</string>
     <string name="vpn_policy_ready">Tekit 已获授权，始终开启和锁定流量已启用</string>
     <string name="vpn_policy_other_package">当前用户的始终开启 VPN 由其他应用占用</string>
-    <string name="vpn_policy_needs_admin">当前用户缺少 Tekit 管理权限，需要按安装流程重新安装</string>
+    <string name="vpn_policy_needs_admin">请联系设备管理员核对当前用户的 Tekit 管理权限</string>
     <string name="vpn_policy_needs_configuration">当前用户可配置始终开启的 Tekit VPN 和流量锁定</string>
     <string name="vpn_policy_needs_authorization">Android 尚未授予 Tekit 在此用户运行 VPN 的权限</string>
-    <string name="vpn_policy_needs_admin_to_disable">当前用户缺少 Tekit 管理权限，无法撤回本侧 VPN 策略，需要按安装流程重新安装</string>
+    <string name="vpn_policy_needs_admin_to_disable">当前用户缺少撤回本侧 VPN 策略的权限。请联系设备管理员核对 Tekit 管理权限。</string>
     <string name="vpn_policy_needs_clear">Android 仍保留 Tekit VPN 策略，等待撤回</string>
     <string name="vpn_policy_inactive">Tekit 始终开启 VPN 已解除</string>
     <string name="vpn_policy_unavailable">当前无法读取 Android VPN 策略</string>
@@ -516,7 +516,8 @@
     <string name="status_title">运行状态</string>
     <string name="management_reinstall_title">需要重新安装 Tekit</string>
     <string name="management_reinstall_primary">缺少域内管理权限。请联系管理员重新安装 Tekit，并确认已将其设为工作资料所有者。</string>
-    <string name="management_reinstall_companion">缺少域外 VPN 管理权限。请联系管理员重新安装 Tekit 并授予域外管理权限。</string>
+    <string name="management_companion_authority_title">需要重新安装域外 Tekit</string>
+    <string name="management_companion_authority_message">无法确认域外管理权限。Assistant 跳转和 VPN 转发需要单独的域外授权。请联系设备管理员重新安装域外 Tekit 并核对授权。仅重装域内应用无法恢复这些功能。</string>
     <string name="vpn_grant_title">连接域外 VPN</string>
     <string name="vpn_grant_message">允许域内的 Tekit 处理域外 VPN 流量，并查询连接所属的应用。</string>
     <string name="vpn_grant_continue">继续</string>

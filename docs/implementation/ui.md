@@ -10,16 +10,16 @@ Primary 在 Managed Profile 中提供设置、安装和 Dock 界面。应用页�
 | [`SettingsActivity`](../../app/src/main/kotlin/app/tekit/SettingsActivity.kt) | 导出的 Primary 设置入口。启用 edge-to-edge，读取 `app.tekit.installer.APP_CONFIG` 后调用 `applyInstallerConfig`，再组合 `TekitTheme { TekitApp(runtime) }`。 |
 | [`InstallActivity` 和 `OutsideInstallActivity`](../../app/src/main/kotlin/app/tekit/InstallActivity.kt) | Primary 的安装入口。前者可从外部打开 APK、APKS、APKM、XAPK 并进行域内安装，后者由应用页进入，办理域外目录登记和安装。 |
 | [`DockActivity`](../../app/src/main/kotlin/app/tekit/DockActivity.kt) | 导出的 `ASSIST` 入口。Primary 在前台应用上方展示 `DockScreen`，Companion 通过 `CompanionRuntime` 转发 `dock.open` 后结束。 |
-| [`MainUserVpnActivity`](../../app/src/main/kotlin/app/tekit/MainUserVpnActivity.kt) | 仅在 Main User 启用的独立启动器入口。Companion 显示本侧 VPN 策略、服务、配对状态和收到的 VPN 意图。入口检查失败时显示本侧重装状态页。 |
+| [`MainUserVpnActivity`](../../app/src/main/kotlin/app/tekit/MainUserVpnActivity.kt) | 仅在 Main User 启用的独立启动器入口。Companion 显示本侧 VPN 策略、服务、配对状态和收到的 VPN 意图。入口检查失败时显示本侧权限状态页。 |
 | [`CrossProfileVpnAuthorizationActivity`](../../app/src/main/kotlin/app/tekit/vpn/CrossProfileVpnAuthorizationActivity.kt) | Companion 的跨资料 VPN 确认入口。收到授权 Intent 后检查主用户管理权限和授权数据。用户确认后，在持久化授权前再次检查管理权限。 |
 
 Primary 的 `SettingsActivity` 处理 `density|screenSize|smallestScreenSize|screenLayout|orientation`，软键盘使用 `adjustResize`。入口和导出配置见 [`AndroidManifest.xml`](../../app/src/main/AndroidManifest.xml)。
 
-[`ManagementGatedActivity`](../../app/src/main/kotlin/app/tekit/ui/ManagementGatedActivity.kt) 在创建、进入前台、收到新 Intent、获取焦点及收到 Owner 变化广播时检查入口与本侧管理权限。Primary 的设置、安装和 Dock 使用工作资料管理检查。Companion 的 Assistant 跳板、主用户 VPN 页与跨资料 VPN 确认入口使用主侧管理检查。由跳板打开的 Primary Dock 复查目标资料权限。权限检查失败时隐藏并结束产品窗口，显示与落点对应的[只读重装状态页](../../app/src/main/kotlin/app/tekit/ManagementStatusActivity.kt)。跨资料确认入口也关闭对话框并取消本次授权操作。管理权限条件见 [App 运行时](app.md#管理组件声明)。
+[`ManagementGatedActivity`](../../app/src/main/kotlin/app/tekit/ui/ManagementGatedActivity.kt) 在创建、进入前台、收到新 Intent、获取焦点及收到 Owner 变化广播时检查入口与本侧管理权限。Primary 的设置、安装和 Dock 使用工作资料管理检查。Companion 的 Assistant 跳板、主用户 VPN 页与跨资料 VPN 确认入口使用主侧管理检查。由跳板打开的 Primary Dock 复查目标资料权限。权限检查失败时隐藏并结束产品窗口，显示与落点对应的[只读状态页](../../app/src/main/kotlin/app/tekit/ManagementStatusActivity.kt)。跨资料确认入口也关闭对话框并取消本次授权操作。管理权限条件见 [App 运行时](app.md#管理组件声明)。
 
 ### Dock 与安装窗口
 
-`DockController` 在 Primary 进程启动时预加载网格、图标和历史。Dock 通过 `DockCache` 缓存图标和缩略图，并按当前任务与历史条目修剪缓存。Dock 恢复前台时刷新数据，已在前台的 `singleTop` 窗口接受新的 `ASSIST` 时保留当前面板，被覆盖或暂停的窗口重新开始打开流程。Companion 等待 Daemon 连接与 Companion 会话通常最多 5 秒，正在 attach 时采用 60 秒上限，每 100 ms 检查，`dock.open` 只对 `UNAVAILABLE`、`DISCONNECTED`、`PERMISSION_DENIED` 在等待窗口内重试。超时或失败时转发窗口结束。修改 Assistant 入口组件时需同步 Daemon 的主用户设置目标 `app.tekit/app.tekit.DockActivity`。代码见 [Dock 目录](../../app/src/main/kotlin/app/tekit/dock) 和 [`DockScreen.kt`](../../app/src/main/kotlin/app/tekit/ui/DockScreen.kt)。
+`DockController` 在 Primary 进程启动时预加载网格、图标和历史。Dock 通过 `DockCache` 缓存图标和缩略图，并按当前任务与历史条目修剪缓存。Dock 恢复前台时刷新数据，已在前台的 `singleTop` 窗口接受新的 `ASSIST` 时保留当前面板，被覆盖或暂停的窗口重新开始打开流程。Daemon 会话断开时，任务区显示不可用，本地应用网格可继续使用。任务结果仅用于发起请求的接入代次。Companion 等待 Daemon 连接与 Companion 会话通常最多 5 秒，正在 attach 时采用 60 秒上限，每 100 ms 检查，`dock.open` 只对 `UNAVAILABLE`、`DISCONNECTED`、`PERMISSION_DENIED` 在等待窗口内重试。超时或失败时转发窗口结束。修改 Assistant 入口组件时需同步 Daemon 的主用户设置目标 `app.tekit/app.tekit.DockActivity`。代码见 [Dock 目录](../../app/src/main/kotlin/app/tekit/dock) 和 [`DockScreen.kt`](../../app/src/main/kotlin/app/tekit/ui/DockScreen.kt)。
 
 安装窗口使用 [`InstallViewModel`](../../app/src/main/kotlin/app/tekit/ui/InstallViewModel.kt) 跨 Activity 重建保留准备的文件。`InstallPackages.prepare` 检查源文件，分包选择可以切换和重置。域内安装在 Android 要求时打开系统确认窗口，完成后可打开已安装应用。域外窗口分别显示登记确认、登记结果和安装结果。登记遇到域外安装版本未知时另行确认，观测到版本冲突时拒绝登记。域外安装替换已知版本且应用列入 `alwaysRunApps` 时，完成页提示重启设备。两侧版本信息分别显示，并提示 Android 可能在用户之间共享同包名应用的版本。代码见 [`InstallScreen.kt`](../../app/src/main/kotlin/app/tekit/ui/InstallScreen.kt)，操作契约见 [安装更新](installation.md)。
 

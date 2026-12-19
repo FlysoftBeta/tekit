@@ -31,9 +31,12 @@ class ManagementStatusActivity : ComponentActivity() {
                         PageContent {
                             HeroCard(
                                 icon = if (companion) TekitIcons.Vpn else TekitIcons.Daemon,
-                                title = stringResource(R.string.management_reinstall_title),
+                                title = stringResource(
+                                    if (companion) R.string.management_companion_authority_title
+                                    else R.string.management_reinstall_title,
+                                ),
                                 summary = stringResource(
-                                    if (companion) R.string.management_reinstall_companion
+                                    if (companion) R.string.management_companion_authority_message
                                     else R.string.management_reinstall_primary,
                                 ),
                                 tone = HeroTone.Problem,

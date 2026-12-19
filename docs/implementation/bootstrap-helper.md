@@ -28,7 +28,7 @@ Main User 的「tekit 管理员部署」入口实现在 [ProfileProvisioningActi
 
 ## 管理入口权限
 
-Primary 的受限入口验证当前工作资料中的 Profile Owner 身份和活动管理员组件，并确认该组件有权读取本资料的常开 VPN 策略。Companion 的主用户 VPN 入口独立验证 Main User 的 Device Owner 或 Profile Owner 身份、活动管理员组件及本用户的 VPN 策略读取权限。受限入口查询失败或权限不足时转入只读状态页，显示相应的重新安装指引。校验实现见 [ManagementUiAccess.kt](../../app/src/main/kotlin/app/tekit/ui/ManagementUiAccess.kt)。
+Primary 的受限入口验证当前工作资料中的 Profile Owner 身份和活动管理员组件，并确认该组件有权读取本资料的常开 VPN 策略。Companion 的 Assistant 跳转和 VPN 入口独立验证 Main User 的 Device Owner 或 Profile Owner 身份、活动管理员组件及本用户的 VPN 策略读取权限。受限入口查询失败或权限不足时转入只读状态页。主侧页面提示由设备管理员重新安装域外应用并核对 Main User 授权。校验实现见 [ManagementUiAccess.kt](../../app/src/main/kotlin/app/tekit/ui/ManagementUiAccess.kt)。
 
 ## 诊断与代码位置
 

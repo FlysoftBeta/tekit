@@ -34,9 +34,11 @@ Primary 的产品操作位于 [应用管理](../../app/src/main/kotlin/app/tekit
 
 ## Daemon 握手与 Companion 设置
 
-1. [`DaemonRegistry`](../../app/src/main/kotlin/app/tekit/ipc/DaemonRegistry.kt) 管理 Binder 接入及死亡监听。[`PrimaryDaemonSession`](../../app/src/main/kotlin/app/tekit/primary/PrimaryDaemonSession.kt) 在当前接入上执行握手。接入替换时取消该轮握手，状态页刷新可发起握手或等待进行中的握手。
+1. [`DaemonRegistry`](../../app/src/main/kotlin/app/tekit/ipc/DaemonRegistry.kt) 管理 Binder 接入及死亡监听。[`PrimaryDaemonSession`](../../app/src/main/kotlin/app/tekit/primary/PrimaryDaemonSession.kt) 在当前接入上执行握手。接入替换时取消该轮握手及同代的状态刷新。
 2. 握手读取 `system.hello` 和 `system.status`，分别将构建版本码与 App 版本比较。版本不符报告 `PROTOCOL`。接入竞争中的 `PERMISSION_DENIED` 或 `UNAVAILABLE` 按 200 ms 间隔最多重试三次。
 3. Primary 在同次接入上用已持久化配置推送 `system.policy` 并读取 `system.permissions`。策略写入和握手的策略阶段串行执行，各次写入持锁后读取最新记录。只有四步均成功且该接入有效，Primary 才开放业务 RPC。
+
+概览刷新在当前接入已就绪时调用 `system.status` 和 `system.permissions`，业务 RPC 继续使用同次接入。刷新结果仅用于对应的接入代次，读取失败时报告错误并保持该接入的就绪状态。接入正在连接或握手失败时，刷新等待或发起该次接入的握手。
 
 握手就绪后，[`PrimaryCompanionSetup`](../../app/src/main/kotlin/app/tekit/primary/PrimaryCompanionSetup.kt) 在 `companionSetupIntent == PENDING` 且本进程尚未发起设置的条件下，异步在同次接入上请求 `companion.setup`。空失败列表仅在接入有效且记录为 `PENDING` 时写为 `DONE`。失败、回复不确定或进程结束保留 `PENDING`。移除入口先持久化 `MANUAL_ONLY`，再在设置任务空闲时发送 RPC。自更新保留该字段。
 

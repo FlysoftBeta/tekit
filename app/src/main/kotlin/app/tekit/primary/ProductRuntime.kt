@@ -360,7 +360,7 @@ class ProductRuntime internal constructor(
 
     /** Runs a handshake or refreshes a ready daemon session. */
     fun refresh() {
-        daemonSession.retry()
+        daemonSession.refresh()
     }
 
     fun startVpn() = vpn.setWanted(true)
@@ -670,34 +670,39 @@ class ProductRuntime internal constructor(
 
     private fun observeDaemonSession() {
         scope.launch {
-            var previousReady: Attachment? = null
+            var previousReady: PrimaryDaemonSession.State.Ready? = null
             var previousAttachment: Attachment? = null
             daemonSession.state.collect {
-                publish { snapshot ->
-                    val session = daemonSession.current
-                    val ready = session as? PrimaryDaemonSession.State.Ready
+                val session = synchronized(publishLock) {
+                    val current = daemonSession.current
+                    val ready = current as? PrimaryDaemonSession.State.Ready
                     val generation = ready?.session?.generation
                     val lastError = when {
-                        session is PrimaryDaemonSession.State.Failed ->
-                            if (record.loaded) session.error else snapshot.lastError ?: session.error
-                        ready != null && generation != snapshot.daemonGeneration -> ready.status.lastError
+                        current is PrimaryDaemonSession.State.Failed ->
+                            if (record.loaded) current.error else snapshot.lastError ?: current.error
+                        ready != null && (
+                            generation != snapshot.daemonGeneration || ready.status != snapshot.daemonStatus ||
+                                ready.refreshError != previousReady?.refreshError
+                            ) -> ready.refreshError ?: ready.status.lastError
                         else -> snapshot.lastError
                     }
-                    snapshot.copy(
+                    val next = snapshot.copy(
                         daemonGeneration = generation,
-                        daemonAttached = session.attachment != null,
+                        daemonAttached = current.attachment != null,
                         daemonStatus = ready?.status,
                         permissions = ready?.permissions,
-                        statusText = session.statusText,
+                        statusText = current.statusText,
                         lastError = lastError,
                     )
+                    updateSnapshot(next)
+                    notifyListeners(next)
+                    current
                 }
-                val session = daemonSession.current
                 val ready = session as? PrimaryDaemonSession.State.Ready
-                if (ready?.session !== previousReady) {
+                if (ready?.session !== previousReady?.session) {
                     logCapture.onDaemonChanged()
-                    previousReady = ready?.session
                 }
+                previousReady = ready
                 if (session.attachment !== previousAttachment) {
                     previousAttachment = session.attachment
                     if (previousAttachment != null && record.loaded) recoverUpdate()

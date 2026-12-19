@@ -19,7 +19,7 @@ Copy-Item boot/config.example/installer.json boot/config/installer.json -Confirm
 
 配置完成后运行 `node boot/installer/index.js`。设备端验证资料的 Profile Owner 和就绪状态，Host 检查资料标记、资料内的应用和 Daemon 进程。[Companion 设置](docs/idea/companion.md)负责 Main User 的安装与配置。参数和排错见 [Host 使用说明](boot/README.md)与[设备端部署](docs/implementation/bootstrap-helper.md)。
 
-Primary 操作页面要求工作资料的 Profile Owner 权限。Companion 的 VPN 管理入口要求 Main User 自己的 Device Owner 或 Profile Owner 权限。对应权限校验失败时，受限页面只显示状态与重新安装指引。
+工作资料注册授予该资料的 Profile Owner 权限，可以验收资料内的 Primary。Companion 设置完成后，可以按触发条件验收自动激活。Main User 的启动器和 Assistant 跳转、VPN 管理和转发，需要 tekit 另行取得 Main User 的 Device Owner 或 Profile Owner 权限，且指定管理员组件已激活并可读取本侧 VPN 策略。缺少主侧授权时，对应页面显示只读权限状态。
 
 ## 开发验证
 

@@ -21,7 +21,7 @@ flowchart LR
 2. 管理员完成系统配置，确认工作资料已启用并解锁后，主机用同一签名 APK 和可选配置运行 Bootstrap。Bootstrap 验证 Main User 下唯一的 Managed Profile 及其 tekit Profile Owner 和就绪状态，再安装并启动 Primary。安装配置由 Primary 校验，只有新建的产品记录接收有效配置。
 3. Bootstrap 针对已确认的 Managed Profile 直接启动 Daemon。主机确认资料及标记一致、Primary 已安装、对应的 Daemon 进程存在。Primary 与 Daemon 的实际连接是后续产品流程的前提。
 
-Bootstrap 验证 Managed Profile 的注册与进程，Primary 和 Daemon 的会话负责后续产品流程。Main User 中的 Companion 和主侧策略由 [Companion 设置](companion.md) 处理。工作资料的 Profile Owner 权限属于该资料，Main User 的 VPN 管理入口需要主用户自己的管理授权。受限入口校验失败时显示只读状态页和重新安装指引。
+Bootstrap 验证 Managed Profile 的注册与进程，Primary 和 Daemon 的会话负责后续产品流程。Main User 中的 Companion 和主侧策略由 [Companion 设置](companion.md) 处理。工作资料的 Profile Owner 权限属于该资料，Main User 的 Assistant 跳转和 VPN 转发需要主用户自己的管理授权。主侧权限校验失败时，对应入口显示只读权限状态。
 
 ## 中途失败
 

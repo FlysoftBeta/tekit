@@ -78,7 +78,20 @@ internal data class DockUiState(
     val thumbnails: Map<String, DockThumbnail> = emptyMap(),
     /** Pins live in the history, which is readable only after unlock. */
     val canPin: Boolean = false,
-)
+    val daemonGeneration: Long? = null,
+) {
+    fun forDaemon(generation: Long?, unavailable: String): DockUiState = copy(
+        daemonGeneration = generation,
+        tasks = if (generation == null) DockTasks.Unavailable(unavailable) else DockTasks.Loading,
+        thumbnails = emptyMap(),
+    )
+
+    fun withTaskBoard(generation: Long, board: DockBoard): DockUiState {
+        if (generation != daemonGeneration || (tasks as? DockTasks.Ready)?.board == board) return this
+        val keys = board.cards.map { it.key }.toSet()
+        return copy(tasks = DockTasks.Ready(board), thumbnails = thumbnails.filterKeys { it in keys })
+    }
+}
 
 /**
  * The dock's state, owned by the process rather than by the dock's window: tekit stays resident,
@@ -171,23 +184,19 @@ internal object DockController {
         reloadPackages()
         runWhenUnlocked(app) { scope.launch { openHistory() } }
         scope.launch {
-            var previousGeneration: Long? = null
             runtime.snapshotFlow
                 .map { it.daemonGeneration }
                 .distinctUntilChanged()
                 .collect { generation ->
-                    if (generation != previousGeneration) {
-                        tasks = emptyList()
-                        taskDaemon = null
-                        thumbnailJob?.cancel()
-                        previousGeneration = generation
+                    refreshJob?.cancel()
+                    thumbnailJob?.cancel()
+                    tasks = emptyList()
+                    taskDaemon = null
+                    thumbnailTimes.clear()
+                    mutableState.update {
+                        it.forDaemon(generation, app.getString(R.string.dock_unavailable))
                     }
-                    if (generation != null) {
-                        mutableState.update { it.copy(tasks = DockTasks.Loading) }
-                        refresh()
-                    } else {
-                        refreshJob?.cancel()
-                    }
+                    if (generation != null) refresh()
                 }
         }
         scope.launch {
@@ -201,30 +210,43 @@ internal object DockController {
     /** A new window must not offer the board of the last opening: the covered app has changed. */
     fun beginOpening() {
         refreshJob?.cancel()
-        mutableState.update { it.copy(tasks = DockTasks.Loading) }
+        mutableState.update {
+            if (runtime.daemonReady) it.copy(tasks = DockTasks.Loading)
+            else it.forDaemon(null, app.getString(R.string.dock_unavailable))
+        }
     }
 
     fun refresh() {
         refreshJob?.cancel()
+        val generation = runtime.daemonClient.generation()
         refreshJob = scope.launch {
             try {
                 coroutineScope {
                     val daemon = runtime.readyDaemonClient()
+                    if (daemon.generation() != generation) return@coroutineScope
                     val now = System.currentTimeMillis()
                     val switches = async { store?.let { foregroundSwitches(now, daemon) } }
                     val recent = daemon.recentTasks().tasks
                     val foreground = switches.await()
                     if (!daemon.isAvailable()) return@coroutineScope
+                    ingest(recent, foreground, now, daemon)
+                    if (!daemon.isAvailable()) return@coroutineScope
                     tasks = recent
                     taskDaemon = daemon
-                    ingest(foreground, now)
+                    presentApps()
+                    present()
                 }
             } catch (failure: RpcException) {
-                mutableState.update { it.copy(tasks = DockTasks.Unavailable(unavailableMessage(failure))) }
-                return@launch
+                if (generation == runtime.daemonClient.generation()) {
+                    mutableState.update {
+                        if (it.daemonGeneration == generation) {
+                            it.copy(tasks = DockTasks.Unavailable(unavailableMessage(failure)))
+                        } else {
+                            it
+                        }
+                    }
+                }
             }
-            presentApps()
-            present()
         }
     }
 
@@ -385,10 +407,16 @@ internal object DockController {
         null
     }
 
-    private suspend fun ingest(switches: ForegroundSwitches?, now: Long) {
-        val roots = tasks.map { it.packageName }.toSet()
+    private suspend fun ingest(
+        recent: List<RecentTask>,
+        switches: ForegroundSwitches?,
+        now: Long,
+        daemon: DaemonClient,
+    ) {
+        val roots = recent.map { it.packageName }.toSet()
         val known = history.packages.map { it.packageName } + history.pinned + roots
         val installed = withContext(Dispatchers.IO) { known.filter(::isInstalled).toSet() }
+        if (!daemon.isAvailable()) return
         updateHistory { history ->
             val ingested = if (switches == null) {
                 history
@@ -400,6 +428,8 @@ internal object DockController {
     }
 
     private suspend fun present() {
+        val daemon = taskDaemon ?: return
+        val generation = daemon.generation() ?: return
         val input = DockInput(
             tasks = tasks,
             history = history,
@@ -410,18 +440,14 @@ internal object DockController {
             installed = ::isInstalled,
         )
         val board = withContext(Dispatchers.IO) { DockPresenter.present(input) }
-        val keys = board.cards.map { it.key }.toSet()
-        thumbnailTimes.keys.retainAll(keys)
-        // A quiet refresh produces an equal board; keeping the instance avoids a recomposition and
-        // leaves the tiles in the layout they were already placed in.
-        if ((mutableState.value.tasks as? DockTasks.Ready)?.board != board) {
-            mutableState.update { state ->
-                state.copy(tasks = DockTasks.Ready(board), thumbnails = state.thumbnails.filterKeys { it in keys })
-            }
-        }
+        if (taskDaemon !== daemon || !daemon.isAvailable() || tasks !== input.tasks) return
+        val state = mutableState.value.withTaskBoard(generation, board)
+        if (state.daemonGeneration != generation) return
+        mutableState.value = state
+        thumbnailTimes.keys.retainAll(state.thumbnails.keys)
         loadThumbnails(board.cards)
         loadIcons(board.cards)
-        pruneCache(board.cards)
+        if (daemon.isAvailable()) pruneCache(board.cards)
     }
 
     /**

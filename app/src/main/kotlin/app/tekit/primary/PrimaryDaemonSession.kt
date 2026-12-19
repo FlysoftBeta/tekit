@@ -42,6 +42,7 @@ internal class PrimaryDaemonSession(
             val session: Attachment,
             val status: DaemonStatus,
             val permissions: PermissionSnapshot,
+            val refreshError: String? = null,
         ) : State(session)
 
         val statusText: String
@@ -59,6 +60,7 @@ internal class PrimaryDaemonSession(
     private val mutableState = MutableStateFlow<State>(State.Disconnected)
     val state = mutableState.asStateFlow()
     private var handshakeJob: Job? = null
+    private var refreshJob: Job? = null
     private var started = false
 
     val current: State
@@ -97,18 +99,44 @@ internal class PrimaryDaemonSession(
         beginHandshake(attachment)
     }
 
+    /** Reads status and permissions on a ready attachment, or waits for its handshake. */
+    fun refresh(): Job? = synchronized(lock) {
+        val attachment = readyAttachment() ?: return@synchronized retry()
+        refreshJob?.takeUnless { it.isCompleted }?.let { return@synchronized it }
+        val job = scope.launch(start = CoroutineStart.LAZY) { refreshReady(attachment) }
+        refreshJob = job
+        job.start()
+        job
+    }
+
     fun markStopping(attachment: Attachment) {
         synchronized(lock) {
             if (attachments.value !== attachment) return
             handshakeJob?.cancel()
+            refreshJob?.cancel()
             mutableState.value = State.Stopping(attachment)
         }
     }
 
-    fun updatePermissions(attachment: Attachment, permissions: PermissionSnapshot) {
+    fun updatePermissions(attachment: Attachment, permissions: PermissionSnapshot) =
+        updateReady(attachment) { it.copy(permissions = permissions) }
+
+    private suspend fun refreshReady(attachment: Attachment) {
+        val rpc = clientFor(attachment)
+        try {
+            val status = rpc.call(Methods.SystemStatus, Unit)
+            requireVersion(status.daemonVersionCode)
+            val permissions = rpc.call(Methods.SystemPermissions, Unit)
+            updateReady(attachment) { it.copy(status = status, permissions = permissions, refreshError = null) }
+        } catch (failure: RpcException) {
+            updateReady(attachment) { it.copy(refreshError = "刷新 daemon 状态失败：${failure.describe()}") }
+        }
+    }
+
+    private fun updateReady(attachment: Attachment, transform: (State.Ready) -> State.Ready) {
         synchronized(lock) {
             val ready = current as? State.Ready ?: return
-            if (ready.session === attachment) mutableState.value = ready.copy(permissions = permissions)
+            if (ready.session === attachment) mutableState.value = transform(ready)
         }
     }
 
@@ -127,6 +155,8 @@ internal class PrimaryDaemonSession(
 
     private fun beginHandshake(attachment: Attachment?): Job? {
         handshakeJob?.cancel()
+        refreshJob?.cancel()
+        refreshJob = null
         if (attachment == null) {
             mutableState.value = State.Disconnected
             handshakeJob = null
