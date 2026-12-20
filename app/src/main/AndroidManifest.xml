@@ -37,6 +37,7 @@
         <activity
             android:name=".SettingsActivity"
             android:label="@string/dock_console"
+            android:permission="android.permission.DUMP"
             android:configChanges="density|screenSize|smallestScreenSize|screenLayout|orientation"
             android:exported="true"
             android:windowSoftInputMode="adjustResize" />

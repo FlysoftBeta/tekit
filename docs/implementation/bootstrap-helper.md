@@ -22,6 +22,8 @@ Bootstrap 是 tekit 工作资料的建置入口。它通过 Android 9 的平台�
 
 ## Primary 就绪
 
+接收安装配置的 `SettingsActivity` 要求外部调用方持有 `android.permission.DUMP`。ADB shell 可携带安装参数直接启动该页面。普通启动器通过 `MainActivity` 打开应用，Primary 使用新的显式 Intent 进入设置页。
+
 Bootstrap 为本次启动生成绑定资料用户与 APK 版本的请求，随 `SettingsActivity` 的 Intent 传入，并在目标资料中最多等待 30 秒的匹配回执。设置页处理可选安装配置后，在生命周期达到 `RESUMED`、窗口有焦点、产品记录已加载且当前资料已解锁时，再核对管理权限并发布内存回执。回执的读取权限、格式及有效期见 [Bootstrap 回执](protocol.md#bootstrap-回执)。
 
 Bootstrap 读取匹配回执后输出 `primary-ready`。主机核对回执、资料指针和安装结果。回执超时或不匹配属于正式部署失败。安装配置的接受条件见 [状态与配置](state.md)。
