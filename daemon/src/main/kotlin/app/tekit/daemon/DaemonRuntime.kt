@@ -243,7 +243,7 @@ internal class DaemonRuntime {
         bridge.start()
         Log.i(
             TAG,
-            "tekit-daemon ${DaemonVersion.name} (${DaemonVersion.code}) " +
+            "tekit-daemon ${DaemonVersion.productVersion} (versionCode ${DaemonVersion.code}) " +
                 "is serving as uid ${Process.myUid()} for user $targetUserId",
         )
     }
@@ -340,7 +340,7 @@ internal class DaemonRuntime {
         companionBridge.start()
         Log.i(
             TAG,
-            "App ${session.packageName} ${session.versionName} (${session.versionCode}) " +
+            "Primary ${session.packageName} ${DaemonVersion.productVersion} (versionCode ${session.versionCode}) " +
                 "attached as uid ${session.appUid}",
         )
     }
@@ -364,8 +364,8 @@ internal class DaemonRuntime {
         companionSession = session
         Log.i(
             TAG,
-            "main-user companion App ${session.packageName} ${session.versionName} " +
-                "(${session.versionCode}) attached as uid ${session.appUid}",
+            "Companion ${session.packageName} ${DaemonVersion.productVersion} " +
+                "(versionCode ${session.versionCode}) attached as uid ${session.appUid}",
         )
         bootCoordinator.onCompanionAttached()
     }
