@@ -15,8 +15,8 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import app.tekit.sharing.CompanionProfileBridge
-import app.tekit.sharing.livePrimaryPreferences
-import app.tekit.sharing.readSharedPrimaryPreferences
+import app.tekit.sharing.primaryPreferenceSync
+import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.VpnProcessMode
 import kotlinx.coroutines.Dispatchers
@@ -45,14 +45,18 @@ internal class CompanionRuntime(
     }
 
     suspend fun openPrimaryDock() {
+        val connection = primaryPreferenceSync.liveConnection() ?: return
         val startedAt = SystemClock.elapsedRealtime()
         do {
-            if (livePrimaryPreferences.value == null) return
+            if (!connection.isLive()) return
             if (DaemonRegistry.isConnected()) {
-                // A disconnect can precede the next scheduled sync.
-                if (withContext(Dispatchers.IO) { readSharedPrimaryPreferences(application) } == null) return
                 try {
-                    daemonClient.call(Methods.DockOpen, Unit)
+                    dispatchDockIfPrimaryLive(
+                        readPreferences = { withContext(Dispatchers.IO) { connection.readPreferences() } },
+                        primaryIsLive = connection::isLive,
+                    ) {
+                        daemonClient.call(Methods.DockOpen, Unit)
+                    }
                     return
                 } catch (failure: RpcException) {
                     if (!DockCompanionWait.isRetryable(failure.code)) {
@@ -71,6 +75,15 @@ internal class CompanionRuntime(
     private companion object {
         const val TAG = "CompanionRuntime"
     }
+}
+
+/** Rechecks the gesture's Primary connection on return from the worker's fresh read. */
+internal suspend fun dispatchDockIfPrimaryLive(
+    readPreferences: suspend () -> SharedPrimaryPreferences?,
+    primaryIsLive: () -> Boolean,
+    dispatch: suspend () -> Unit,
+) {
+    if (readPreferences() != null && primaryIsLive()) dispatch()
 }
 
 /**

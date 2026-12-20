@@ -150,7 +150,9 @@ In the default scenario, stopping the Managed Profile makes its preferences unav
 
 Both scenarios disconnect from Companion and from Primary. Disconnect clears the persisted URI permission and live snapshot, and reads through the old Binder fail with `SecurityException`. Connecting again issues a fresh URI and Binder.
 
-The runner requires passing instrumentation and `tekitStatusNotification=passed`, `tekitStatusReader=passed`, `tekitVpnPointer=passed` and `tekitConnectCompanion=passed` in both scenarios. The default scenario also requires `tekitProfileAvailabilitySmoke=passed` and `tekitPrimaryPointer=passed`.
+An instrumentation-only Daemon stub records the requests sent by `CompanionRuntime.openPrimaryDock()`. The test requires one `dock.open` while connected and no further request after Primary disconnects. It keeps the same stub attached across both calls and releases it before reporting success. The test covers request dispatch. Opening a real Dock window requires a running Daemon.
+
+The runner requires passing instrumentation and `tekitStatusNotification=passed`, `tekitStatusReader=passed`, `tekitVpnPointer=passed`, `tekitConnectCompanion=passed` and `tekitDockForwarding=passed` in both scenarios. The default scenario also requires `tekitProfileAvailabilitySmoke=passed` and `tekitPrimaryPointer=passed`.
 
 <a id="android-9-双侧-vpn-策略与-tun-交接"></a>
 

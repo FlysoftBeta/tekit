@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.os.SystemClock
@@ -29,8 +30,15 @@ import app.tekit.R
 import app.tekit.RuntimeRole
 import app.tekit.SettingsActivity
 import app.tekit.TekitApplication
+import app.tekit.bridge.IDaemonCallback
+import app.tekit.bridge.IDaemonService
 import app.tekit.currentUserId
+import app.tekit.ipc.DaemonRegistry
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.Frame
+import app.tekit.protocol.FrameCodec
+import app.tekit.protocol.Methods
+import app.tekit.protocol.encodeJson
 import app.tekit.sharing.testfixture.StatusSharingPreferenceReceiver
 import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.vpn.CrossProfileVpnSession
@@ -38,16 +46,19 @@ import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnProcessMode
 import app.tekit.vpn.VpnState
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeNotNull
@@ -110,7 +121,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertEquals(Endpoints.USER_ID, currentUserId())
         val application = app.applicationContext as TekitApplication
         assertEquals(RuntimeRole.COMPANION, application.role)
-        assertNotNull(application.companionRuntime)
+        val companion = checkNotNull(application.companionRuntime)
         assertEquals(VpnProcessMode.FORWARDER, VpnProcessMode.current)
         assertTrue(profileUser in 1..Endpoints.MAX_USER_ID)
         val profile = UserHandle.getUserHandleForUid(profileUser * Endpoints.USER_ID_RANGE)
@@ -228,12 +239,33 @@ class CrossProfileStatusSharingInstrumentedTest {
 
         openPrimaryStatusSharing(profileUser)
         findText(R.string.status_sharing_shared)
-        click(R.string.status_sharing_revoke)
-        findText(R.string.status_sharing_unpaired)
-        openCompanionStatusSharing()
-        assertStatusSharingCleared(profileUser, firstUri, secondUri)
-        assertBridgeDenied(secondBridge)
-        assertVpnDisconnected()
+        assertFalse("Dock forwarding smoke requires an idle Daemon registry",
+            DaemonRegistry.isConnected() || DaemonRegistry.isAttaching())
+        val daemon = RecordingDockDaemon()
+        val expectedDockCalls = listOf("dock.open")
+        try {
+            DaemonRegistry.attach(daemon)
+            assertSame(daemon, DaemonRegistry.daemon())
+            assertEquals(secondBridge.asBinder(), primaryPreferenceSync.liveConnection()?.binder)
+            runBlocking { withTimeout(UI_TIMEOUT_MS) { companion.openPrimaryDock() } }
+            assertEquals(expectedDockCalls, daemon.calls.toList())
+
+            click(R.string.status_sharing_revoke)
+            findText(R.string.status_sharing_unpaired)
+            openCompanionStatusSharing()
+            assertStatusSharingCleared(profileUser, firstUri, secondUri)
+            assertBridgeDenied(secondBridge)
+            assertVpnDisconnected()
+
+            assertNull(primaryPreferenceSync.liveConnection())
+            assertSame(daemon, DaemonRegistry.daemon())
+            runBlocking { withTimeout(UI_TIMEOUT_MS) { companion.openPrimaryDock() } }
+            assertEquals(expectedDockCalls, daemon.calls.toList())
+        } finally {
+            daemon.close()
+        }
+        assertFalse(DaemonRegistry.isConnected())
+        instrumentation.sendStatus(2, Bundle().apply { putString("tekitDockForwarding", "passed") })
 
         if (profileAvailabilitySmokeEnabled || vpnSmokeEnabled) {
             instrumentation.sendStatus(2, Bundle().apply { putString("tekitVpnPointer", "passed") })
@@ -553,7 +585,9 @@ class CrossProfileStatusSharingInstrumentedTest {
             assertEquals(expected, decodeStatusValues(cursor.getLong(0), cursor.getLong(1)))
             val binder = checkNotNull(cursor.extras.getBinder(STATUS_READER)) { "Provider did not return the Primary bridge" }
             assertEquals(IPrimaryBridge.DESCRIPTOR, binder.interfaceDescriptor)
-            assertEquals(binder, primaryPreferenceSync.liveConnection(uri.toString())?.binder)
+            val connection = primaryPreferenceSync.liveConnection()
+            assertEquals(binder, connection?.binder)
+            assertEquals(uri.toString(), connection?.uri)
             checkNotNull(IPrimaryBridge.Stub.asInterface(binder))
         }
 
@@ -681,5 +715,33 @@ class CrossProfileStatusSharingInstrumentedTest {
     private companion object {
         val USER_LIST_ENTRY = Regex("""UserInfo\{(\d+):[^{}]+:[\da-fA-F]+\}(?: running)?""")
         const val UI_TIMEOUT_MS = 10_000L
+    }
+}
+
+/** Records local RPCs and releases the registry attachment through its Binder death recipient. */
+private class RecordingDockDaemon : IDaemonService.Default(), AutoCloseable {
+    val calls = CopyOnWriteArrayList<String>()
+    private val recipients = mutableSetOf<IBinder.DeathRecipient>()
+    private val binder = object : Binder() {
+        override fun linkToDeath(recipient: IBinder.DeathRecipient, flags: Int) {
+            synchronized(recipients) { recipients.add(recipient) }
+        }
+
+        override fun unlinkToDeath(recipient: IBinder.DeathRecipient, flags: Int): Boolean =
+            synchronized(recipients) { recipients.remove(recipient) }
+    }
+
+    override fun asBinder(): IBinder = binder
+
+    override fun call(method: String, paramsJson: String, callback: IDaemonCallback) {
+        calls += method
+        assertEquals(Methods.DockOpen.name, method)
+        assertEquals(encodeJson(Methods.DockOpen.params, Unit).toString(), paramsJson)
+        callback.onFrame(FrameCodec.encode(Frame.Response(0, encodeJson(Methods.DockOpen.result, Unit))))
+    }
+
+    override fun close() {
+        val linked = synchronized(recipients) { recipients.toList().also { recipients.clear() } }
+        linked.forEach { it.binderDied() }
     }
 }

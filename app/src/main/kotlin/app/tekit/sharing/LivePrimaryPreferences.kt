@@ -25,9 +25,7 @@ internal class PrimaryPreferenceSync {
         }
 
     @Synchronized
-    fun liveConnection(uri: String): Connection? = current?.takeIf {
-        it.uri == uri && mutablePreferences.value != null
-    }
+    fun liveConnection(): Connection? = current?.takeIf { mutablePreferences.value != null && it.binder.isBinderAlive }
 
     @Synchronized
     fun revoke(uri: String) {
@@ -67,7 +65,7 @@ internal class PrimaryPreferenceSync {
 
         private fun isCurrent(): Boolean = synchronized(this@PrimaryPreferenceSync) { current === this }
 
-        private fun isLive(): Boolean = binder.isBinderAlive && liveConnection(uri) === this
+        fun isLive(): Boolean = liveConnection() === this
 
         fun publish(preferences: SharedPrimaryPreferences): Boolean = synchronized(this@PrimaryPreferenceSync) {
             if (current !== this) return@synchronized false

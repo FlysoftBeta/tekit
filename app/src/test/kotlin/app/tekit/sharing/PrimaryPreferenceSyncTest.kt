@@ -12,6 +12,20 @@ import org.junit.Test
 
 class PrimaryPreferenceSyncTest {
     @Test
+    fun `a dead Binder blocks dispatch even before the death callback clears its snapshot`() {
+        val live = PrimaryPreferenceSync()
+        var alive = true
+        val connection = live.open("grant", bridge(isAlive = { alive })) { true }
+        assertTrue(connection.publish(SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)))
+        assertTrue(connection.isLive())
+
+        alive = false
+        assertNull(live.liveConnection())
+        assertFalse(connection.isLive())
+        assertNull(connection.readPreferences())
+    }
+
+    @Test
     fun `connection loss clears preferences and rejects a late sync reply`() {
         val live = PrimaryPreferenceSync()
         val connection = live.open("grant", bridge()) { true }
@@ -68,11 +82,11 @@ class PrimaryPreferenceSyncTest {
         }) { true }
         val published = SharedPrimaryPreferences(autoActivation = true, vpnWanted = false)
 
-        assertNull(live.liveConnection("grant"))
+        assertNull(live.liveConnection())
         assertNull(connection.readPreferences())
         assertEquals(0, reads)
         assertTrue(connection.publish(published))
-        assertEquals(SharedPrimaryPreferences(false, true), live.liveConnection("grant")?.readPreferences())
+        assertEquals(SharedPrimaryPreferences(false, true), live.liveConnection()?.readPreferences())
         assertEquals(1, reads)
         assertEquals(published, live.preferences.value)
 
@@ -114,10 +128,13 @@ class PrimaryPreferenceSyncTest {
         assertEquals(2, reads)
     }
 
-    private fun bridge(read: () -> LongArray? = { error("Unexpected preference read") }): IPrimaryBridge {
+    private fun bridge(
+        isAlive: () -> Boolean = { true },
+        read: () -> LongArray? = { error("Unexpected preference read") },
+    ): IPrimaryBridge {
         val binder = Proxy.newProxyInstance(IBinder::class.java.classLoader, arrayOf(IBinder::class.java)) { _, method, _ ->
             check(method.name == "isBinderAlive")
-            true
+            isAlive()
         } as IBinder
         return object : IPrimaryBridge {
             override fun asBinder(): IBinder = binder

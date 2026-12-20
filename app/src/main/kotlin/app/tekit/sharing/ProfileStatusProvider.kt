@@ -2,7 +2,6 @@ package app.tekit.sharing
 
 import android.content.ContentProvider
 import android.content.ContentValues
-import android.content.Context
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
@@ -10,12 +9,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.IBinder
-import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.vpn.CrossProfileVpnSession
-
-/** Reads fresh preferences through Companion's live connection. Call from a worker thread. */
-internal fun readSharedPrimaryPreferences(context: Context): SharedPrimaryPreferences? =
-    CompanionStatusSharing(context).readLivePreferences()
 
 class ProfileStatusProvider : ContentProvider() {
     private val sharing by lazy { PrimaryStatusSharing(checkNotNull(context)) }

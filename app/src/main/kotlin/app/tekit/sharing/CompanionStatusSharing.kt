@@ -89,11 +89,6 @@ internal class CompanionStatusSharing(private val context: Context) {
         }
     }
 
-    fun readLivePreferences(): SharedPrimaryPreferences? = companionStatusOperation(null) {
-        val uri = synchronized(grantLock) { access.recordedUri(GRANT) } ?: return@companionStatusOperation null
-        primaryPreferenceSync.liveConnection(uri.toString())?.readPreferences()
-    }
-
     fun liveView(preferences: SharedPrimaryPreferences?): CompanionStatusView =
         companionStatusOperation(CompanionStatusView.Unavailable) { viewWithPreferences(preferences) }
 

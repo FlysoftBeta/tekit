@@ -1,6 +1,13 @@
 package app.tekit.companion
 
+import android.os.Bundle
+import android.os.IBinder
 import app.tekit.protocol.ErrorCode
+import app.tekit.sharing.IPrimaryBridge
+import app.tekit.sharing.PrimaryPreferenceSync
+import app.tekit.state.SharedPrimaryPreferences
+import java.lang.reflect.Proxy
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -30,5 +37,39 @@ class DockCompanionWaitTest {
         assertFalse(DockCompanionWait.isRetryable(ErrorCode.BAD_REQUEST))
         assertFalse(DockCompanionWait.isRetryable(ErrorCode.INTERNAL))
         assertFalse(DockCompanionWait.isRetryable(ErrorCode.TIMEOUT))
+    }
+
+    @Test
+    fun replacementWithIdenticalPreferencesCannotDispatchThePreviousGesture() = runBlocking {
+        val sync = PrimaryPreferenceSync()
+        val preferences = SharedPrimaryPreferences(autoActivation = true, vpnWanted = false)
+        val connection = sync.open("grant", bridge()) { true }
+        assertTrue(connection.publish(preferences))
+        var dispatched = false
+
+        dispatchDockIfPrimaryLive(
+            readPreferences = {
+                connection.readPreferences().also { fresh ->
+                    assertEquals(preferences, fresh)
+                    assertTrue(sync.open("grant", bridge()) { true }.publish(preferences))
+                }
+            },
+            primaryIsLive = connection::isLive,
+        ) { dispatched = true }
+
+        assertEquals(preferences, sync.preferences.value)
+        assertFalse(dispatched)
+    }
+
+    private fun bridge(): IPrimaryBridge {
+        val binder = Proxy.newProxyInstance(IBinder::class.java.classLoader, arrayOf(IBinder::class.java)) { _, method, _ ->
+            check(method.name == "isBinderAlive")
+            true
+        } as IBinder
+        return object : IPrimaryBridge {
+            override fun asBinder(): IBinder = binder
+            override fun readPreferences(): LongArray = longArrayOf(1, 0)
+            override fun sync(nonce: String?, companion: IBinder?): Bundle? = error("Unexpected bridge sync")
+        }
     }
 }

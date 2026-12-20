@@ -1,9 +1,16 @@
 package app.tekit.companion.activation
 
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QueuedAutomaticActivationTest {
+    @Test
+    fun lossOfOriginalConnectionCancelsQueuedActivationWithEnabledPreferences() {
+        assertTrue(authorized())
+        assertFalse(authorized(primaryConnectionIsLive = false))
+    }
+
     @Test
     fun lostOrDisabledPrimaryPreferenceCancelsQueuedActivation() {
         assertFalse(authorized(primaryAutoActivation = null))
@@ -32,11 +39,13 @@ class QueuedAutomaticActivationTest {
         selectedProfile: Int? = 10,
         mirror: String? = "1",
         primaryAutoActivation: Boolean? = true,
+        primaryConnectionIsLive: Boolean = true,
     ): Boolean = queuedActivationStillAuthorized(
         companionAllowed = companionAllowed,
         requestedProfile = 10,
         selectedProfile = selectedProfile,
         mirror = mirror,
         primaryAutoActivation = primaryAutoActivation,
+        primaryConnectionIsLive = primaryConnectionIsLive,
     )
 }
