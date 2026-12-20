@@ -86,10 +86,10 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
     val logs by logService.state.collectAsStateWithLifecycle()
 
     DisposableEffect(ui) {
-        onDispose { ui.cancelTrialOnExit() }
+        onDispose { ui.display.cancelPendingOrOpenTrial() }
     }
 
-    LaunchedEffect(snapshot.daemonGeneration) {
+    LaunchedEffect(ui, snapshot.daemonGeneration) {
         ui.onDaemonSessionChanged(snapshot.daemonGeneration)
     }
 
@@ -156,7 +156,7 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
             Destination.Overview -> PageFrame(
                 title = destination.label,
                 actions = {
-                    IconButton(onClick = ui::refresh) {
+                    IconButton(onClick = runtime::refresh) {
                         Icon(
                             imageVector = TekitIcons.Refresh,
                             contentDescription = stringResource(R.string.action_refresh),
@@ -235,10 +235,10 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     config = config,
                     connected = snapshot.daemonReady,
                     busy = ui.busy,
-                    densityPercent = ui.densityPercent,
-                    densityUnavailable = ui.densityUnavailable,
-                    onDensityAdjust = ui::adjustDensity,
-                    onDensityApply = ui::applyDensity,
+                    densityPercent = ui.display.densityPercent,
+                    densityUnavailable = ui.display.densityUnavailable,
+                    onDensityAdjust = ui.display::adjustDensity,
+                    onDensityApply = ui.display::applyDensity,
                     onUpdateConfig = ui::updateConfig,
                     onLocalAdmin = { ui.startLocalAdmin(vpnState is VpnState.Running) },
                     onOpenStatus = openStatus,
@@ -253,9 +253,9 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     onOpenStatus = openStatus,
                     onOpenLogs = { navigator.open(Route.Logs) },
                     onPickUpdate = { filePickerTarget = FilePickerTarget.Update },
-                    onRemoveCompanion = ui::removeCompanion,
-                    onRetryCompanionSetup = ui::retryCompanionSetup,
-                    onDeleteManagedProfile = ui::deleteManagedProfile,
+                    onRemoveCompanion = ui.maintenance::removeCompanion,
+                    onRetryCompanionSetup = ui.maintenance::retryCompanionSetup,
+                    onDeleteManagedProfile = ui.maintenance::deleteManagedProfile,
                 )
             }
         }
@@ -365,28 +365,28 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     FilePickerTarget.OutsideInstall -> context.startActivity(
                         Intent(Intent.ACTION_VIEW, Uri.fromFile(file), context, OutsideInstallActivity::class.java),
                     )
-                    FilePickerTarget.Update -> ui.updatePackage(file)
+                    FilePickerTarget.Update -> ui.maintenance.updatePackage(file)
                 }
             },
         )
     }
-    ui.volumeRequest?.let { request ->
-        // Keyed by volume so each request opens a fresh picker in the first file's folder.
-        key(request.number) {
+    ui.maintenance.volumeRequest?.let { request ->
+        // Each volume gets a fresh picker in the previously selected file's folder.
+        key(request) {
             FilePickerDialog(
                 title = stringResource(R.string.update_volume_pick, request.number),
                 accept = UpdatePackage::isPackageFile,
-                onDismiss = { ui.provideVolume(null) },
-                onPick = { ui.provideVolume(it) },
+                onDismiss = request::dismiss,
+                onPick = request::select,
                 initialDirectory = request.directory,
             )
         }
     }
-    ui.trial?.let { trial ->
+    ui.display.trial?.let { trial ->
         DensityTrialDialog(
             trial = trial,
-            onConfirm = { ui.confirmTrial(trial) },
-            onCancel = { ui.cancelTrial(trial) },
+            onConfirm = { ui.display.confirmTrial(trial) },
+            onCancel = { ui.display.cancelTrial(trial) },
         )
     }
     val review = ui.appListReview.status as? AppListUpdateState.Review
@@ -402,13 +402,13 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
             )
         }
     }
-    ui.removalFailure?.let { failure ->
+    ui.maintenance.removalFailure?.let { failure ->
         AlertDialog(
-            onDismissRequest = ui::dismissRemovalFailure,
+            onDismissRequest = ui.maintenance::dismissRemovalFailure,
             title = { Text(failure.title) },
             text = { Text(failure.dialogText()) },
             confirmButton = {
-                TextButton(onClick = ui::dismissRemovalFailure) {
+                TextButton(onClick = ui.maintenance::dismissRemovalFailure) {
                     Text(stringResource(R.string.got_it))
                 }
             },

@@ -47,12 +47,6 @@ data class SelfApk(
     val size: Long,
 )
 
-/**
- * The next volume the user must pick: [number] is 1-based (2 is `.01`); [directory] is the folder
- * of the first selected file.
- */
-internal data class VolumeRequest(val number: Int, val directory: File?)
-
 /** The installed `app.tekit` facts an installation-update candidate must match. */
 internal data class InstalledSelf(
     val versionCode: Int,
