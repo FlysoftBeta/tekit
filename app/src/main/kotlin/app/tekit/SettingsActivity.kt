@@ -50,15 +50,11 @@ class SettingsActivity : ManagementGatedActivity() {
     }
 
     private fun acceptInstallerIntent(intent: Intent?, runtime: ProductRuntime) {
-        // The installer hands the opaque appConfig over as an intent extra. Applying it here, before
-        // the content is composed, lets the first frame use the new config; a missing extra or an
-        // already applied one is a no-op.
+        // Process the optional appConfig before composition and accept this request only when it succeeds.
         val installerConfig = intent?.getStringExtra(Endpoints.EXTRA_INSTALLER_APP_CONFIG)
-        if (!installerConfig.isNullOrEmpty()) {
-            runtime.applyInstallerConfig(installerConfig)
-        }
+        val configProcessed = runtime.applyInstallerConfig(installerConfig)
         startupRequest = intent?.getStringExtra(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST)?.takeIf {
-            PrimaryStartupReceipt.matches(it, currentUserId(), BuildConfig.VERSION_CODE)
+            configProcessed && PrimaryStartupReceipt.matches(it, currentUserId(), BuildConfig.VERSION_CODE)
         }
     }
 

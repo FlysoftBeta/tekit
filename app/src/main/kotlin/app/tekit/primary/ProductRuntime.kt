@@ -35,6 +35,7 @@ import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
+import app.tekit.state.InstallerAppConfig
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnConfig
 import app.tekit.vpn.VpnController
@@ -142,7 +143,6 @@ class ProductRuntime internal constructor(
     val configLoaded: Boolean get() = record.loaded
 
     val state: AppState get() = snapshot.state
-    val currentState: AppState get() = snapshot.state
     val daemonReady: Boolean get() = daemonSession.readyAttachment() != null
     val daemonAttached: Boolean get() = daemonSession.attached
     val lastError: String? get() = snapshot.lastError
@@ -171,13 +171,28 @@ class ProductRuntime internal constructor(
         }
     }
 
-    /** Applies the installer's opaque appConfig to a fresh install. */
-    fun applyInstallerConfig(encoded: String) {
-        if (encoded.isEmpty()) return
-        start()
-        val config = record.takeInstallerConfig(encoded) ?: return
-        updateState { it.copy(config = config) }
-        scope.launch { logCapture.applyConfig() }
+    /** Processes the optional installer appConfig. Returns false if an applicable config cannot be saved. */
+    internal fun applyInstallerConfig(encoded: String?): Boolean {
+        if (encoded.isNullOrEmpty()) return true
+        val applied = try {
+            record.saveInstallerConfigIfEligible {
+                try {
+                    InstallerAppConfig.decode(encoded)
+                } catch (_: IllegalArgumentException) {
+                    Log.e(TAG, "invalid installer appConfig")
+                    null
+                }
+            }
+        } catch (failure: RuntimeException) {
+            reportError("保存安装配置失败：${failure.describe()}")
+            return false
+        }
+        if (applied) {
+            Log.i(TAG, "applied the installer appConfig")
+            scope.launch { pushCurrentPolicy() }
+            scope.launch { logCapture.applyConfig() }
+        }
+        return true
     }
 
     fun addListener(listener: Listener) {

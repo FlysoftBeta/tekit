@@ -13,6 +13,7 @@ import android.os.ServiceManager
 import android.os.SystemProperties
 import app.tekit.protocol.Endpoints
 import java.io.File
+import java.util.Base64
 import kotlin.system.exitProcess
 
 /** Shell entry for the disposable Android 9 managed profile test. */
@@ -116,7 +117,13 @@ object ManagedProfileSmokeMain {
         val activity = if (statusSharing) ".sharing.testfixture.StatusSharingPrimaryLauncherActivity" else ".SettingsActivity"
         val result = ShellCommands.startApp(
             "${Endpoints.APP_PACKAGE}/$activity",
-            extras = listOf(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST to startup.request),
+            extras = buildList {
+                add(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST to startup.request)
+                if (!statusSharing) {
+                    val config = """{"autoActivation":false}""".toByteArray()
+                    add(Endpoints.EXTRA_INSTALLER_APP_CONFIG to Base64.getEncoder().encodeToString(config))
+                }
+            },
             userId = userId,
         )
         val output = result.output

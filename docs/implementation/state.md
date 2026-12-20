@@ -62,7 +62,9 @@ Primary 的状态共享 Provider 通过 `AppStateStore.readSharedPreferences()` 
 - 当前接受 schema `3`，迁移表为空。迁移表按源版本索引，每步生成下一个相邻版本，直到达到 `CURRENT_VERSION`。
 - 枚举只接受当前定义的值，未知值触发解码错误。
 
-[`InstallerAppConfig`](../../app/src/main/kotlin/app/tekit/state/InstallerAppConfig.kt) 解码标准 Base64 (`NO_WRAP`) 和严格 `AppConfig` JSON。Bootstrap 原样传递该负载。Primary 仅在进程启动时记录缺失且本进程尚未应用的条件下替换整个 `config`，记录中的其他字段由原状态保留。缺省配置字段取默认值，无效负载记日志。Activity 传递时机见 [UX](ui.md)。
+[`InstallerAppConfig`](../../app/src/main/kotlin/app/tekit/state/InstallerAppConfig.kt) 解码标准 Base64 (`NO_WRAP`) 和严格 `AppConfig` JSON。Bootstrap 原样传递该负载。Primary 仅在进程启动时记录缺失且本进程尚未应用的条件下替换整个 `config`，记录中的其他字段由原状态保留。缺省配置字段取默认值，无效负载记日志并忽略。
+
+Primary 成功保存并发布配置后才标记为已应用，并触发策略推送和日志配置刷新。保存失败时保留已发布的记录，当前请求无法取得[启动回执](bootstrap-helper.md#primary-就绪)。同一进程可接收新请求重试。Activity 传递时机见 [UX](ui.md)。
 
 ## Daemon 派生状态
 

@@ -1,6 +1,5 @@
 package app.tekit.primary
 
-import android.util.Log
 import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
@@ -67,30 +66,18 @@ internal class PrimaryState(
         initialLoad.await()
     }
 
-    /** Claims one valid installer config after the fresh record has been published. */
-    fun takeInstallerConfig(encoded: String): AppConfig? {
-        if (synchronized(startupLock) { stateExistedAtStart }) {
-            Log.i(TAG, "ignoring installer appConfig: existing state")
-            return null
-        }
-        val config =
-            try {
-                InstallerAppConfig.decode(encoded)
-            } catch (failure: IllegalArgumentException) {
-                Log.e(TAG, "invalid installer appConfig: ${failure.describe()}", failure)
-                return null
-            }
+    /** Returns true when a valid installer config was saved and published for a fresh install. */
+    fun saveInstallerConfigIfEligible(decode: () -> AppConfig?): Boolean {
+        val existingState = synchronized(startupLock) { stateExistedAtStart }
+        if (existingState) return false
+        val config = decode() ?: return false
         runBlocking { awaitLoad() }
-        if (!loaded) return null
-        synchronized(startupLock) {
-            if (!InstallerAppConfig.shouldApply(stateExistedAtStart, installerConfigApplied)) {
-                Log.i(TAG, "installer appConfig already applied")
-                return null
-            }
+        return synchronized(stateLock) {
+            if (!loaded || !InstallerAppConfig.shouldApply(existingState, installerConfigApplied)) return false
+            persist { it.copy(config = config) }
             installerConfigApplied = true
+            true
         }
-        Log.i(TAG, "applying the installer appConfig")
-        return config
     }
 
     /** Serializes setup scheduling with intent updates. The action cannot suspend. */
@@ -104,8 +91,4 @@ internal class PrimaryState(
             publish(next, false)
             next
         }
-
-    private companion object {
-        const val TAG = "PrimaryState"
-    }
 }
