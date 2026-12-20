@@ -7,7 +7,8 @@ import app.tekit.RuntimeRole
 import app.tekit.dock.DockController
 import app.tekit.ipc.DaemonCommand
 import app.tekit.ipc.DaemonRegistry.Attachment
-import app.tekit.primary.apps.ManagedApps
+import app.tekit.primary.apps.MainUserApps
+import app.tekit.primary.mdm.PrimaryCatalogue
 import app.tekit.primary.mdm.PrimaryAppList
 import app.tekit.primary.update.SelfUpdate
 import app.tekit.protocol.ErrorCode
@@ -85,7 +86,8 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
         requestReload = { VpnController.reload(appContext) },
         reportError = { reportError(it) },
     )
-    val apps = ManagedApps(record, daemonSession, ::refreshVpnConfig)
+    val mainUserApps = MainUserApps(record, daemonSession, ::refreshVpnConfig)
+    val catalogue = PrimaryCatalogue(record, daemonSession)
     val logs = PrimaryLogs(
         appContext = appContext,
         logBufferFile = File(DaemonCommand.LOG_BUFFER_PATH),

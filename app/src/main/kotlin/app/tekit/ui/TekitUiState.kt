@@ -37,7 +37,8 @@ internal class TekitUiState(
         private set
 
     val apps = AppsUiState(
-        apps = runtime.apps,
+        mainUserApps = runtime.mainUserApps,
+        primaryCatalogue = runtime.catalogue,
         readyDaemonGeneration = runtime::daemonGeneration,
         context = context,
         scope = scope,

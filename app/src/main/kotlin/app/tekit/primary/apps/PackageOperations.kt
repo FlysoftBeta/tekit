@@ -1,17 +1,27 @@
 package app.tekit.primary.apps
 
+import app.tekit.primary.PrimaryState
+import app.tekit.protocol.describe
+import app.tekit.state.AppState
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
- * The process-wide lock of package changes.
- *
- * Managed installs/uninstalls and system-app installs/uninstalls share it, so two operations never
- * interleave their catalogue and package writes. There is no background worker: the caller waits for
- * the operation to finish.
+ * Serializes Main User package operations, catalogue mutations, and install claim settlement.
  */
 internal object PackageOperations {
     private val mutex = Mutex()
 
     suspend fun <T> withLock(block: suspend () -> T): T = mutex.withLock { block() }
 }
+
+internal fun PrimaryState.persistPackageChange(message: String, update: (AppState) -> AppState) {
+    try {
+        persist(update)
+    } catch (failure: RuntimeException) {
+        throw InstallPackageException("$message：${failure.describe()}", failure)
+    }
+}
+
+internal fun List<String>.withPackage(packageName: String): List<String> =
+    if (packageName in this) this else this + packageName

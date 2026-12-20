@@ -11,8 +11,9 @@ import app.tekit.R
 import app.tekit.ipc.DaemonStreamWriteException
 import app.tekit.primary.NEEDS_DAEMON
 import app.tekit.primary.apps.InstallPackageException
-import app.tekit.primary.apps.ManagedApps
+import app.tekit.primary.apps.MainUserApps
 import app.tekit.primary.apps.SystemApp
+import app.tekit.primary.mdm.PrimaryCatalogue
 import app.tekit.protocol.MdmApps
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
@@ -64,7 +65,8 @@ internal enum class SystemAppOperation(
  */
 @Stable
 internal class AppsUiState(
-    private val apps: ManagedApps,
+    private val mainUserApps: MainUserApps,
+    private val primaryCatalogue: PrimaryCatalogue,
     private val readyDaemonGeneration: () -> Long?,
     private val context: Context,
     private val scope: CoroutineScope,
@@ -107,14 +109,14 @@ internal class AppsUiState(
         success = R.string.msg_outside_uninstall_done,
         failureMessage = R.string.msg_outside_uninstall_failed,
         uncertain = R.string.msg_outside_uninstall_unknown,
-    ) { apps.uninstallOutside(packageName) }
+    ) { mainUserApps.uninstallOutside(packageName) }
 
     fun deleteOutsideRegistration(packageName: String) = runOutsideOperation(
         packageName,
         success = R.string.msg_outside_delete_done,
         failureMessage = R.string.msg_outside_delete_failed,
         uncertain = R.string.msg_outside_delete_unknown,
-    ) { apps.deleteOutsideRegistration(packageName) }
+    ) { primaryCatalogue.deleteOutsideRegistration(packageName) }
 
     private fun runOutsideOperation(
         packageName: String,
@@ -166,7 +168,7 @@ internal class AppsUiState(
         // Start on the caller so the refresh pins the ready session for this request.
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                val loaded = apps.refreshCatalogue() ?: return@launch
+                val loaded = mainUserApps.refreshCatalogue() ?: return@launch
                 if (generation == loadGeneration) catalogue = loaded
             } catch (failure: CancellationException) {
                 throw failure
@@ -181,15 +183,15 @@ internal class AppsUiState(
     }
 
     fun installSystemApp(app: SystemApp) = runSystemAppOperation(app, SystemAppOperation.INSTALL) {
-        apps.installSystemApp(app)
+        mainUserApps.installSystemApp(app)
     }
 
     fun updateSystemApp(app: SystemApp) = runSystemAppOperation(app, SystemAppOperation.UPDATE) {
-        apps.installSystemApp(app)
+        mainUserApps.installSystemApp(app)
     }
 
     fun uninstallSystemApp(app: SystemApp) = runSystemAppOperation(app, SystemAppOperation.UNINSTALL) {
-        apps.uninstallSystemApp(app.row.packageName)
+        mainUserApps.uninstallSystemApp(app.row.packageName)
     }
 
     private fun runSystemAppOperation(

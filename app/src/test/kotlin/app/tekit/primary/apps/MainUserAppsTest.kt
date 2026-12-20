@@ -7,7 +7,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class ManagedAppsTest {
+class MainUserAppsTest {
     @Test
     fun toMdmRowMapsTheLocalApk() {
         val local =

@@ -16,7 +16,6 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.PackageParams
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
-import app.tekit.state.AppState
 import app.tekit.state.InstallClaim
 import java.io.IOException
 import java.util.concurrent.CancellationException
@@ -28,8 +27,8 @@ import kotlinx.coroutines.withContext
 internal class OutsideInstallRecordException(cause: RuntimeException) :
     IOException("无法保存域外安装结果：${cause.describe()}", cause)
 
-/** Owns the Primary's catalogue and package operations for Main User applications. */
-internal class ManagedApps(
+/** Runs Main User package operations and settles install claims from installed-version observations. */
+internal class MainUserApps(
     private val record: PrimaryState,
     private val daemonSession: PrimaryDaemonSession,
     private val onPendingInstallsChanged: () -> Unit,
@@ -41,44 +40,6 @@ internal class ManagedApps(
         } catch (_: RpcException) {
             OutsideInstallObservation.Unknown
         }
-
-    suspend fun registerOutside(prepared: PreparedInstall, acceptUnknownVersion: Boolean) {
-        val daemon = daemonSession.requireReadyClient()
-        PackageOperations.withLock {
-            prepared.requireOutsideCompatible()
-            val row = prepared.base.toMdmRow()
-            val catalogue = daemon.call(Methods.MdmApps, Unit)
-            requireOutsideRegistrationVersion(
-                catalogue.observeOutsideInstall(row.packageName),
-                row.versionCode,
-                acceptUnknownVersion,
-            )
-            val wasScoped = row.packageName in record.state.mdmScope
-            persist("无法保存域外目录登记范围") { state ->
-                state.copy(mdmScope = state.mdmScope.withPackage(row.packageName))
-            }
-            try {
-                daemon.call(Methods.MdmRowWrite, row)
-            } catch (failure: RpcException) {
-                if (!wasScoped && !failure.code.mayHaveExecuted) {
-                    persist("域外目录登记失败（${failure.describe()}），无法撤销本地登记范围") { state ->
-                        state.copy(mdmScope = state.mdmScope - row.packageName)
-                    }
-                }
-                throw failure
-            }
-        }
-    }
-
-    suspend fun deleteOutsideRegistration(packageName: String) {
-        val daemon = daemonSession.requireReadyClient()
-        PackageOperations.withLock {
-            daemon.call(Methods.MdmRowDelete, PackageParams(packageName))
-            persist("域外目录已删除，但无法清除本地登记范围") { state ->
-                state.copy(mdmScope = state.mdmScope - packageName)
-            }
-        }
-    }
 
     suspend fun installOutside(
         prepared: PreparedInstall,
@@ -106,7 +67,7 @@ internal class ManagedApps(
         val claim = InstallClaim(base.packageName, base.versionCode, System.currentTimeMillis())
         val previousClaims = record.state.installClaims.filter { it.matches(claim) }
         val wasPending = PendingInstalls.contains(base.packageName)
-        persist("无法保存域外安装记录") { state ->
+        record.persistPackageChange("无法保存域外安装记录") { state ->
             state.copy(installClaims = state.installClaims - previousClaims.toSet() + claim)
         }
         PendingInstalls.add(base.packageName)
@@ -135,7 +96,7 @@ internal class ManagedApps(
             if (!unconfirmed) {
                 if (!wasPending) PendingInstalls.remove(base.packageName)
                 onPendingInstallsChanged()
-                persist("域外安装未执行（${failure.describe()}），无法恢复本地安装记录") { state ->
+                record.persistPackageChange("域外安装未执行（${failure.describe()}），无法恢复本地安装记录") { state ->
                     state.copy(installClaims = state.installClaims - claim + previousClaims)
                 }
             }
@@ -166,7 +127,7 @@ internal class ManagedApps(
             } catch (failure: RpcException) {
                 if (failure.code != ErrorCode.NOT_FOUND) throw failure
             }
-            persist("域外应用已卸载，但无法清除本地安装记录") { state ->
+            record.persistPackageChange("域外应用已卸载，但无法清除本地安装记录") { state ->
                 state.copy(
                     managedApps = state.managedApps - packageName,
                     installClaims = state.installClaims.filterNot { it.packageName == packageName },
@@ -191,7 +152,7 @@ internal class ManagedApps(
             val confirmed = catalogue.confirmedClaims(record.state.installClaims)
             if (confirmed.isNotEmpty()) {
                 val confirmedPackages = confirmed.map { it.packageName }
-                persist("已读到域外安装版本，但无法保存本地安装结果") { state ->
+                record.persistPackageChange("已读到域外安装版本，但无法保存本地安装结果") { state ->
                     state.copy(
                         managedApps = (state.managedApps + confirmedPackages).distinct(),
                         installClaims = state.installClaims - confirmed,
@@ -270,19 +231,8 @@ internal class ManagedApps(
         }
     }
 
-    private fun persist(message: String, update: (AppState) -> AppState) {
-        try {
-            record.persist(update)
-        } catch (failure: RuntimeException) {
-            throw InstallPackageException("$message：${failure.describe()}", failure)
-        }
-    }
-
     private fun InstallClaim.matches(other: InstallClaim): Boolean =
         packageName == other.packageName && versionCode == other.versionCode
-
-    private fun List<String>.withPackage(packageName: String): List<String> =
-        if (packageName in this) this else this + packageName
 }
 
 /** A catalogue row for this APK; the App has no server app id or download URL yet. */

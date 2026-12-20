@@ -5,7 +5,8 @@ import app.tekit.ipc.DaemonRegistry.Attachment
 import app.tekit.primary.PrimaryDaemonFixture.FakeDaemon
 import app.tekit.primary.PrimaryDaemonFixture.FakeDaemon.Companion.hello
 import app.tekit.primary.apps.LocalApk
-import app.tekit.primary.apps.ManagedApps
+import app.tekit.primary.apps.MainUserApps
+import app.tekit.primary.mdm.PrimaryCatalogue
 import app.tekit.primary.apps.toMdmRow
 import app.tekit.protocol.CompanionSetupFailure
 import app.tekit.protocol.CompanionSetupResult
@@ -519,7 +520,7 @@ class PrimaryDaemonSessionTest {
         val saved = store.loadOrSeed(AppState(mdmScope = listOf(packageName), installClaims = listOf(claim)))
         val record = fixture.startRecord(store)
         var vpnRefreshes = 0
-        val apps = ManagedApps(record, fixture.session) { vpnRefreshes++ }
+        val apps = MainUserApps(record, fixture.session) { vpnRefreshes++ }
         assertNull(apps.refreshCatalogue())
 
         val apk = LocalApk(packageName, 7L, "1.7", "signature", "digest", 1L, "Example")
@@ -566,7 +567,8 @@ class PrimaryDaemonSessionTest {
             ),
         )
         val record = fixture.startRecord(store)
-        val apps = ManagedApps(record, fixture.session) {}
+        val apps = MainUserApps(record, fixture.session) {}
+        val catalogue = PrimaryCatalogue(record, fixture.session)
         val daemon = FakeDaemon()
         fixture.attach(daemon, 1)
         daemon.completeHandshake()
@@ -579,7 +581,7 @@ class PrimaryDaemonSessionTest {
             val uninstalled = saved.copy(managedApps = listOf(deletePackage), installClaims = listOf(remainingClaim))
             assertEquals(uninstalled, record.state)
 
-            val delete = async(start = CoroutineStart.UNDISPATCHED) { apps.deleteOutsideRegistration(deletePackage) }
+            val delete = async(start = CoroutineStart.UNDISPATCHED) { catalogue.deleteOutsideRegistration(deletePackage) }
             daemon.next(Methods.MdmRowDelete).success(Methods.MdmRowDelete, Unit)
             delete.await()
             assertEquals(uninstalled.copy(mdmScope = listOf(uninstallPackage)), record.state)
