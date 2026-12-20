@@ -5,7 +5,8 @@ const test = require('node:test');
 const {
     adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
     prepareProfileSystemInstaller, profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
-    requireCrossProfileInstrumentationSuccess, requireLockedPreflightSuccess, requireManagedProfileSuccess,
+    requireCrossProfileInstrumentationSuccess, requireHostInstallPointerRejection, requireHostInstallPreflight,
+    requireHostInstallSuccess, requireLockedPreflightSuccess, requireManagedProfileSuccess,
     requireNoMainUserTestPackages, requireOnlyMainUser, standaloneInstrumentationCount, waitForBoot,
 } = require('./run');
 
@@ -139,6 +140,96 @@ test('rejects combining the blocked and confirmed install checks', () => {
     assert.throws(() => parseOptions([
         ...api28, ...managed, ...appTestApk, '--blocked-install-apk', 'fixture.apk', '--confirmed-install-apk', 'fixture.apk',
     ]), /--confirmed-install-apk cannot be combined with --blocked-install-apk/);
+});
+
+test('opts into host installation only for the blocked-install smoke with both app APKs', () => {
+    const flag = '--host-install';
+    const fixture = ['--blocked-install-apk', 'fixture.apk'];
+    for (const avd of [aosp28, api28]) {
+        const blocked = [...avd, ...managed, ...appTestApk, ...fixture];
+        assert.equal(parseOptions(blocked).hostInstall, false);
+        assert.equal(parseOptions([...blocked, flag]).hostInstall, true);
+        assert.throws(() => parseOptions([...blocked, flag, '--vpn-smoke']), /cannot be combined/);
+    }
+    for (const args of [
+        [...aosp28, ...instrumentation, ...fixture],
+        [...aosp28, '--managed-profile-smoke', ...appTestApk, ...fixture],
+        [...aosp28, ...managed, ...fixture],
+        [...aosp28, ...managed, ...appTestApk, '--confirmed-install-apk', 'fixture.apk'],
+    ]) {
+        assert.throws(() => parseOptions([...args, flag]), /--host-install requires/);
+    }
+    assert.throws(() => parseOptions(['--avd', 'tekit36', ...managed, ...appTestApk, ...fixture, flag]),
+        /requires tekit28_test or tekit28_aosp/);
+});
+
+test('checks shell identity and the stock emulator package inventory for host installation', async () => {
+    const shellUid = 'shell id -u';
+    const qemu = 'shell getprop ro.kernel.qemu';
+    const packages = 'shell pm list packages -u --user 0';
+    const systemPackages = 'package:android\r\r\npackage:com.android.settings';
+    const preflight = (overrides = {}) => {
+        const results = { [shellUid]: '2000', [qemu]: '1', [packages]: systemPackages, ...overrides };
+        return requireHostInstallPreflight(async (args) => {
+            const command = args.join(' ');
+            assert.ok(Object.hasOwn(results, command), `Unexpected preflight probe ${command}`);
+            return results[command];
+        });
+    };
+    await preflight();
+    await assert.rejects(preflight({ [shellUid]: '0' }), /ADB shell UID/);
+    await assert.rejects(preflight({ [qemu]: '' }), /requires an emulator/);
+    await assert.rejects(preflight({ [packages]: `${systemPackages}\npackage:com.sprd.engineermode` }),
+        /without com\.sprd\.engineermode/);
+    await assert.rejects(preflight({ [packages]: `${systemPackages}\npackage:app.tekit` }), /installed for Main User/);
+});
+
+test('requires the exact Bootstrap rejection for the stale pointer and rejects readiness or deployment evidence', () => {
+    const reason = 'User 10 is not an enabled work profile of Main User';
+    const stderr = [
+        '', 'installer: failed at bootstrap', 'the bootstrap helper failed (exit 1). Helper output:',
+        `tekit-adb: bootstrap failed: ${reason}`, 'installer: helper output:', 'exit: 1', '',
+        '--- stderr ---', `tekit-adb: bootstrap failed: ${reason}`, '',
+    ].join('\r\r\n');
+    const rejection = { code: 1, stdout: '[installer] bootstrap: start\n', stderr };
+    assert.doesNotThrow(() => requireHostInstallPointerRejection(rejection));
+    for (const wrong of [
+        { stderr: stderr.replace('failed at bootstrap', 'failed at unlock') },
+        { stderr: stderr.replace('User 10', 'User 11') },
+        { stderr: stderr.replace(reason, `${reason} extra`) },
+        { stderr: '' },
+        { code: null },
+    ]) {
+        assert.throws(() => requireHostInstallPointerRejection({ ...rejection, ...wrong }), /Expected Bootstrap to reject/);
+    }
+    assert.throws(() => requireHostInstallPointerRejection({ ...rejection, code: 0 }), /reported Primary readiness or deployment/);
+    for (const marker of [primaryReady, 'installer: Primary deployed on emulator-5562']) {
+        for (const stream of ['stdout', 'stderr']) {
+            assert.throws(() => requireHostInstallPointerRejection({
+                ...rejection, [stream]: `${rejection[stream]}${marker}\n`,
+            }), /reported Primary readiness or deployment/);
+        }
+    }
+});
+
+test('requires a successful host installer result for the reserved serial with optional assistance failed', () => {
+    const serial = 'emulator-5562';
+    const deployed = `installer: Primary deployed on ${serial}`;
+    const user = '  managed profile user 10';
+    const assistance = '  daemon assistance failed; daemon session status unknown';
+    const stdout = ['[installer] done: verified managed Primary deployment', '', deployed,
+        '  app.tekit 3.0.0 (versionCode 110)', user, assistance, ''].join('\r\n');
+    const verify = (output, code = 0) => requireHostInstallSuccess({ code, stdout: output }, serial);
+    assert.equal(verify(stdout), '10');
+    assert.throws(() => verify(stdout, 1), /Host installer exited with 1/);
+    assert.throws(() => verify(stdout.replace(serial, 'emulator-5554')), /verified Primary deployment/);
+    assert.throws(() => verify(`${stdout}${deployed}\n`), /verified Primary deployment/);
+    for (const invalid of ['', '0', '01', '-1', '100000', '10 extra']) {
+        assert.throws(() => verify(stdout.replace(user, `  managed profile user ${invalid}`)), /valid managed profile user/);
+    }
+    assert.throws(() => verify(`${stdout}${user}\n`), /valid managed profile user/);
+    assert.throws(() => verify(stdout.replace(assistance, '')), /optional Daemon assistance failure/);
+    assert.throws(() => verify(stdout.replace('assistance failed', 'assistance timed-out')), /optional Daemon assistance failure/);
 });
 
 test('passes only the selected smoke check to cross-profile instrumentation', () => {

@@ -73,7 +73,7 @@ node tools/emulator/run.js --avd tekit28_aosp --managed-profile-smoke `
 
 The fixture invokes the shared Bootstrap deployment code. It exercises the deployment lock and WakeLock, Main User checks, profile creation, APK installation, Profile Owner registration, deployment grants and the Primary readiness receipt. It compares the profile's system packages with the image inventory and the 14-entry work profile system package keep list. It also checks that the profile's install restriction and installation-source AppOp stay the same across the grants. OEM reinstall preparation is a no-op. The fixture checks that deployment calls it once for a reinstall on the same profile and skips it for a new profile. The run ends without starting Daemon. [Bootstrap implementation](bootstrap-helper.md)
 
-The deployment-only and in-profile install scenarios check three launches in the same profile.
+The Debug fixture checks three launches in the same profile for deployment-only and in-profile install scenarios.
 
 1. Install with the Base64-encoded config `{"autoActivation":false}` and wait for Settings readiness.
 2. Relaunch Settings while it is in the foreground and wait for the new request's receipt.
@@ -106,9 +106,17 @@ node tools/emulator/run.js --avd tekit28_aosp --managed-profile-smoke `
   --blocked-install-apk tools/emulator/install-fixture/build/outputs/apk/debug/install-fixture-debug.apk
 ```
 
-The runner stages the fixture and runs the [install test](../../app/src/androidTest/kotlin/app/tekit/primary/apps/ProfileInstallInstrumentedTest.kt) inside the Managed Profile. Primary is an unaffiliated Profile Owner with Daemon disconnected. The test reads back the automatic Activation preference after reinstall and requires the saved off value. The profile must have `DISALLOW_INSTALL_UNKNOWN_SOURCES` and tekit must lack installation-source authorization. The install request must fail at that restriction before the confirmation callback, and the fixture must be absent from Android's package service and My Apps.
+The runner stages the fixture and runs the [install test](../../app/src/androidTest/kotlin/app/tekit/primary/apps/ProfileInstallInstrumentedTest.kt) inside the Managed Profile. Primary is an unaffiliated Profile Owner with Daemon disconnected. The test reads Primary's product record and requires the saved automatic Activation preference to be off. The profile must have `DISALLOW_INSTALL_UNKNOWN_SOURCES` and tekit must lack installation-source authorization. The install request must fail at that restriction before the confirmation callback, and the fixture must be absent from Android's package service and My Apps.
 
 The same test checks offline app management and Dock. My Apps offers package selection and uninstall, Outside Apps and System Apps show the Daemon notice and disable their actions, and Dock reports unavailable recent tasks while offering the local app grid. The runner requires passing instrumentation, `tekitProfileInstall=blockedByPolicy` and `tekitOfflineUi=passed`. It also checks that Main User has neither tekit nor the fixture.
+
+### Host installer and Bootstrap
+
+Add `--host-install` to the blocked-install command to exercise the [Node installer](../../boot/installer/index.js) and [BootstrapMain](../../bootstrap/src/main/kotlin/app/tekit/adb/BootstrapMain.kt) on a fresh Android 9 `x86_64` emulator. The runner binds the installer to its reserved serial and requires shell UID 2000, an empty deployment pointer and an image without the OEM engineering package.
+
+1. The runner points `tekit_managed_profile_user` at a missing user. Bootstrap must reject that target without emitting a readiness receipt, changing the pointer, creating a user or installing tekit.
+2. The runner removes the test pointer and runs the installer with `appConfig` set to `{"autoActivation":false}`. The installer stages the APK and JSON file, launches Bootstrap and checks the installed APK digest against its local file. The runner requires deployment on the reserved serial, a valid Managed Profile user ID and the expected failure of optional Daemon assistance.
+3. The in-profile test verifies the saved preference, policy rejection and offline UI on that first deployment.
 
 <a id="android-9-域内安装确认"></a>
 

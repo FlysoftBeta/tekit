@@ -3,7 +3,7 @@
 
 const { spawn } = require('node:child_process');
 const { randomInt } = require('node:crypto');
-const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } = require('node:fs');
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
@@ -27,12 +27,16 @@ const profileInstallFixture = '/data/local/tmp/tekit-install-fixture.apk';
 const profileInstallFixturePackage = 'app.tekit.fixture';
 const managedProfileEntry = 'app.tekit.adb.ManagedProfileSmokeMain';
 const appInstrumentationRunner = 'app.tekit.test/androidx.test.runner.AndroidJUnitRunner';
+const listUsers = ['shell', 'pm', 'list', 'users'];
+const listMainUserPackageInventory = ['shell', 'pm', 'list', 'packages', '-u', '--user', '0'];
+const managedProfilePointer = 'tekit_managed_profile_user';
+const nonexistentProfileUser = '10';
 
 const usage = `Usage:
   node tools/emulator/run.js --avd <tekit28_test|tekit28_aosp|tekit36> --smoke
   node tools/emulator/run.js --avd <tekit28_aosp|tekit28_test> --daemon-lock-smoke --test-apk <daemon-debug-androidTest.apk>
   node tools/emulator/run.js --avd <tekit28_test|tekit28_aosp|tekit36> --test-apk <file> --runner <package/runner> [--target-apk <file>]
-  node tools/emulator/run.js --avd <tekit28_test|tekit28_aosp> --managed-profile-smoke --target-apk <app-debug.apk> [--locked-preflight | --test-apk <app-debug-androidTest.apk> [--vpn-smoke | --blocked-install-apk <file> | --confirmed-install-apk <file>]]
+  node tools/emulator/run.js --avd <tekit28_test|tekit28_aosp> --managed-profile-smoke --target-apk <app-debug.apk> [--locked-preflight | --test-apk <app-debug-androidTest.apk> [--vpn-smoke | --blocked-install-apk <file> [--host-install] | --confirmed-install-apk <file>]]
 
 Options:
   --sdk <dir>              Android SDK directory
@@ -41,6 +45,7 @@ Options:
   --locked-preflight       Check deployment rejection on the lock screen before normal deployment
   --vpn-smoke              Enable VPN checks in the managed profile test with both APKs
   --blocked-install-apk    Stage an app.tekit.fixture APK to test work profile install policy rejection
+  --host-install           Deploy through the host installer for the blocked-install smoke
   --confirmed-install-apk  Stage an app.tekit.fixture APK to test work profile install confirmation`;
 
 function seconds(value, option) {
@@ -63,6 +68,7 @@ function parseOptions(args) {
             'locked-preflight': { type: 'boolean' },
             'vpn-smoke': { type: 'boolean' },
             'blocked-install-apk': { type: 'string' },
+            'host-install': { type: 'boolean' },
             'confirmed-install-apk': { type: 'string' },
             'test-apk': { type: 'string' },
             'target-apk': { type: 'string' },
@@ -86,6 +92,10 @@ function parseOptions(args) {
     const vpnSmoke = Boolean(values['vpn-smoke']);
     const blockedInstallApk = values['blocked-install-apk'];
     const confirmedInstallApk = values['confirmed-install-apk'];
+    const hostInstall = Boolean(values['host-install']);
+    if (hostInstall && (!managedProfileSmoke || !blockedInstallApk || !values['target-apk'] || !values['test-apk'])) {
+        throw new Error('--host-install requires --managed-profile-smoke with --blocked-install-apk, --target-apk and --test-apk');
+    }
     const [check, conflictingCheck] = ['locked-preflight', 'confirmed-install-apk', 'blocked-install-apk', 'vpn-smoke']
         .filter((option) => values[option]);
     if (check && !lockedPreflight && (!managedProfileSmoke || !values['test-apk'])) {
@@ -129,6 +139,7 @@ function parseOptions(args) {
         lockedPreflight,
         vpnSmoke,
         blockedInstallApk,
+        hostInstall,
         confirmedInstallApk,
         sdk: values.sdk,
         testApk: values['test-apk'],
@@ -536,11 +547,98 @@ function requireNoMainUserTestPackages(output) {
     for (const name of ['app.tekit', profileInstallFixturePackage]) {
         if (packages.has(`package:${name}`)) throw new Error(`${name} is installed for Main User`);
     }
+    return packages;
+}
+
+async function requireHostInstallPreflight(requireAdb) {
+    if (await requireAdb(['shell', 'id', '-u']) !== '2000') {
+        throw new Error('Host installer smoke requires the ADB shell UID (2000)');
+    }
+    if (await requireAdb(['shell', 'getprop', 'ro.kernel.qemu']) !== '1') {
+        throw new Error('Host installer smoke requires an emulator');
+    }
+    const packages = requireNoMainUserTestPackages(await requireAdb(listMainUserPackageInventory));
+    if (packages.has('package:com.sprd.engineermode')) {
+        throw new Error('Host installer smoke requires an image without com.sprd.engineermode');
+    }
+    return packages;
+}
+
+function requireHostInstallPointerRejection({ code, stdout, stderr }) {
+    const failure = adbLines(stderr);
+    const lines = [...adbLines(stdout), ...failure];
+    if (code === 0 || lines.some((line) => isPrimaryReceiptLine(line) ||
+        line.startsWith('installer: Primary deployed on '))) {
+        throw new Error('Host installer reported Primary readiness or deployment with a stale work profile pointer');
+    }
+    const helperOutput = failure.indexOf('installer: helper output:');
+    const detail = failure.slice(0, helperOutput);
+    const reason = `User ${nonexistentProfileUser} is not an enabled work profile of Main User`;
+    if (code !== 1 || helperOutput === -1 || !detail.includes('installer: failed at bootstrap') ||
+        !detail.includes('the bootstrap helper failed (exit 1). Helper output:') ||
+        !detail.includes(`tekit-adb: bootstrap failed: ${reason}`)) {
+        throw new Error(`Expected Bootstrap to reject the stale work profile pointer: ${reason}`);
+    }
+}
+
+function requireHostInstallSuccess({ code, stdout }, serial) {
+    if (code !== 0) throw new Error(`Host installer exited with ${code}`);
+    const lines = adbLines(stdout);
+    const deployments = lines.filter((line) => line.startsWith('installer: Primary deployed on '));
+    if (deployments.length !== 1 || deployments[0] !== `installer: Primary deployed on ${serial}`) {
+        throw new Error(`Host installer did not report verified Primary deployment on ${serial}`);
+    }
+    const profiles = lines.filter((line) => line.startsWith('  managed profile user '));
+    const user = profiles.length === 1 && /^  managed profile user ([1-9]\d{0,4})$/.exec(profiles[0]);
+    if (!user) throw new Error('Host installer did not report a valid managed profile user');
+    if (!lines.includes('  daemon assistance failed; daemon session status unknown')) {
+        throw new Error('Host installer did not report the expected optional Daemon assistance failure');
+    }
+    return user[1];
+}
+
+async function runHostInstall(requireAdb, target, testTimeout, { serial, userdataDirectory, signal, env }) {
+    const initialPackages = await requireHostInstallPreflight(requireAdb);
+    const config = path.join(userdataDirectory, 'installer.json');
+    writeFileSync(config, JSON.stringify({ apk: target, serial, appConfig: { autoActivation: false } }), 'utf8');
+    const installer = path.join(__dirname, '../../boot/installer/index.js');
+    // Keep even unbound ADB diagnostics on the reserved emulator before the CLI selects its device.
+    const invokeInstaller = () => command(process.execPath, [installer, '--config', config], testTimeout,
+        signal, { ...env, ANDROID_SERIAL: serial });
+    const readPointer = async () => adbLines(await requireAdb(['shell', 'settings', 'list', 'global']))
+        .find((line) => line.startsWith(`${managedProfilePointer}=`));
+    if (await readPointer() !== undefined) {
+        throw new Error(`Expected no ${managedProfilePointer} before host installer smoke`);
+    }
+    await requireAdb(['shell', 'settings', 'put', 'global', managedProfilePointer, nonexistentProfileUser]);
+    const rejected = await invokeInstaller();
+    try {
+        requireHostInstallPointerRejection(rejected);
+    } catch (error) {
+        process.stdout.write(rejected.stdout);
+        process.stderr.write(rejected.stderr);
+        throw error;
+    }
+    if (await readPointer() !== `${managedProfilePointer}=${nonexistentProfileUser}`) {
+        throw new Error(`Host installer changed the stale ${managedProfilePointer}`);
+    }
+    requireOnlyMainUser(await requireAdb(listUsers));
+    const packages = requireNoMainUserTestPackages(await requireAdb(listMainUserPackageInventory));
+    const added = [...packages].filter((name) => !initialPackages.has(name));
+    if (added.length) throw new Error(`Host installer added packages after pointer rejection: ${added.join(', ')}`);
+    await requireAdb(['shell', 'settings', 'delete', 'global', managedProfilePointer]);
+    if (await readPointer() !== undefined) throw new Error(`Could not clear test setting ${managedProfilePointer}`);
+    console.log(`Host installer rejected work profile user ${nonexistentProfileUser} and preserved the pointer and inventory`);
+
+    const result = await invokeInstaller();
+    process.stdout.write(result.stdout);
+    process.stderr.write(result.stderr);
+    return requireHostInstallSuccess(result, serial);
 }
 
 async function runManagedProfileSmoke(adb, target, testApk, {
-    testTimeout, lockedPreflight, vpnSmoke, installFixture, confirmedInstall, systemInstaller, restoreInstaller,
-}) {
+    testTimeout, lockedPreflight, vpnSmoke, installFixture, confirmedInstall, systemInstaller, restoreInstaller, hostInstall,
+}, installerContext) {
     const requireAdb = async (args, deadline) => {
         const result = await adb(args, deadline);
         if (result.code !== 0) throw new Error(`${args.join(' ')} failed\n${result.stdout}${result.stderr}`);
@@ -556,22 +654,29 @@ async function runManagedProfileSmoke(adb, target, testApk, {
         if (result.code !== 0) throw new Error(`${label} exited with ${result.code}`);
         return result;
     };
-    const listUsers = ['shell', 'pm', 'list', 'users'];
     requireOnlyMainUser(await requireAdb(listUsers));
-    const targetSha256 = await apkSha256(target);
-    await requireAdb(['push', target, managedProfileFixture], installTimeout);
-    if (lockedPreflight) {
-        await requireAdb(['shell', 'locksettings', 'set-disabled', 'false']);
-        await requireAdb(['shell', 'input', 'keyevent', 'KEYCODE_SLEEP']);
-        const result = await runFixture('Managed profile locked preflight', '--locked-preflight');
-        requireLockedPreflightSuccess(result.stdout, result.stderr);
-        requireOnlyMainUser(await requireAdb(listUsers));
+    let targetSha256;
+    if (!hostInstall) {
+        targetSha256 = await apkSha256(target);
+        await requireAdb(['push', target, managedProfileFixture], installTimeout);
+        if (lockedPreflight) {
+            await requireAdb(['shell', 'locksettings', 'set-disabled', 'false']);
+            await requireAdb(['shell', 'input', 'keyevent', 'KEYCODE_SLEEP']);
+            const result = await runFixture('Managed profile locked preflight', '--locked-preflight');
+            requireLockedPreflightSuccess(result.stdout, result.stderr);
+            requireOnlyMainUser(await requireAdb(listUsers));
+        }
     }
     await requireAdb(['shell', 'input', 'keyevent', 'KEYCODE_WAKEUP']);
     await requireAdb(['shell', 'input', 'keyevent', 'KEYCODE_MENU']);
     const statusSharing = Boolean(testApk && !installFixture);
-    const result = await runFixture('Managed profile test', ...(statusSharing ? ['--status-sharing'] : []));
-    const profileUser = requireManagedProfileSuccess(result.stdout, targetSha256, !statusSharing);
+    let profileUser;
+    if (hostInstall) {
+        profileUser = await runHostInstall(requireAdb, target, testTimeout, installerContext);
+    } else {
+        const result = await runFixture('Managed profile test', ...(statusSharing ? ['--status-sharing'] : []));
+        profileUser = requireManagedProfileSuccess(result.stdout, targetSha256, !statusSharing);
+    }
     if (!testApk) return;
 
     if (installFixture) {
@@ -667,14 +772,19 @@ async function run(options, controller) {
             await runDaemonLockSmoke(adb, testApk);
             outcome = `Daemon lock handoff passed on ${serial} (UID 1000)`;
         } else if (options.managedProfileSmoke) {
-            await runManagedProfileSmoke(adb, target, testApk, { ...options, installFixture, confirmedInstall });
+            if (options.hostInstall && image.abi !== 'x86_64') {
+                throw new Error('Host installer smoke requires x86_64');
+            }
+            await runManagedProfileSmoke(adb, target, testApk, { ...options, installFixture, confirmedInstall },
+                { serial, userdataDirectory, signal: controller.signal, env });
             let checks = '';
             if (confirmedInstall) checks = ' and install confirmation';
             else if (installFixture) checks = ', install policy rejection and offline Apps and Dock';
             else if (options.vpnSmoke) checks = ', status sharing and VPN';
             else if (testApk) checks = ' and status sharing';
             else if (options.lockedPreflight) checks = ' and locked deployment rejection';
-            outcome = `Managed profile${checks} smoke passed on ${serial}`;
+            const deployment = options.hostInstall ? 'Host installer and managed profile' : 'Managed profile';
+            outcome = `${deployment}${checks} smoke passed on ${serial}`;
         } else if (testApk) {
             for (const [apk, flags] of [[target, []], [testApk, ['-t']]]) {
                 if (!apk) continue;
@@ -736,7 +846,8 @@ async function main() {
 module.exports = {
     adbLines, crossProfileInstrumentationArguments, emulatorArguments, instrumentationCount, parseOptions,
     prepareProfileSystemInstaller, profileInstallInstrumentationArguments, requireProfileInstallInstrumentationSuccess,
-    requireCrossProfileInstrumentationSuccess, requireLockedPreflightSuccess, requireManagedProfileSuccess,
+    requireCrossProfileInstrumentationSuccess, requireHostInstallPointerRejection, requireHostInstallPreflight,
+    requireHostInstallSuccess, requireLockedPreflightSuccess, requireManagedProfileSuccess,
     requireNoMainUserTestPackages, requireOnlyMainUser, standaloneInstrumentationCount, waitForBoot,
 };
 
