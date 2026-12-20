@@ -111,7 +111,7 @@ node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke `
 
 The Debug launcher seeds the new profile with automatic activation enabled and VPN disabled. After Primary reports that Settings is ready, the test checks the initial state in Companion. It then starts sharing from Primary and reads the result in Companion.
 
-One tap on 开始共享 must open the saved preferences in Companion. The test checks the displayed preferences, the production Provider response and the single persistent read grant. One tap on 连接域外 VPN must establish the VPN Binder session. Neither path interacts with a tekit confirmation dialog.
+One tap on “开始共享” must open the saved preferences in Companion. The test checks the displayed preferences, the production Provider response and the single persistent read grant. One tap on “连接域外 VPN” must establish the VPN Binder session with the VPN switch off. Primary must show “已连接” and hide the connection action. Both handoffs complete without a second tap in tekit.
 
 The test takes a read-only Binder from the first query, closes the cursor and registers an observer on the exact granted URI. With Companion visible, a Debug request asks Primary to save the automatic activation preference as off. Both scenarios require the Android change notification (`tekitStatusNotification=passed`). The test also checks that the page, the same Binder and the Provider report the new value while the URI, grant flags and persistence time stay unchanged. The VPN channel is disconnected at this point.
 

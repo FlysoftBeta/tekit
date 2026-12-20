@@ -93,13 +93,16 @@ internal fun NetworkScreen(
             onRequestDisable = { showDisable = true },
         )
         SettingsSection(stringResource(R.string.vpn_main_title)) {
-            ProfilePairingStatus()
-            LinkItem(
-                title = stringResource(R.string.vpn_pair_action),
-                summary = stringResource(R.string.vpn_pair_summary),
-                icon = TekitIcons.Vpn,
-                onClick = onPairVpn,
-            )
+            val session by CrossProfileVpnSession.state.collectAsStateWithLifecycle()
+            ProfileVpnSessionStatus(session)
+            if (session == CrossProfileVpnState.Disconnected) {
+                LinkItem(
+                    title = stringResource(R.string.vpn_pair_action),
+                    summary = stringResource(R.string.vpn_pair_summary),
+                    icon = TekitIcons.Vpn,
+                    onClick = onPairVpn,
+                )
+            }
         }
         SettingsSection(stringResource(R.string.network_kernel_title)) {
             LinkItem(
@@ -216,12 +219,11 @@ internal fun localVpnReadiness(wanted: Boolean?): ProfileVpnReadiness {
 }
 
 @Composable
-internal fun ProfilePairingStatus() {
-    val pairing by CrossProfileVpnSession.state.collectAsStateWithLifecycle()
+internal fun ProfileVpnSessionStatus(session: CrossProfileVpnState) {
     SettingsItem(
         title = stringResource(R.string.vpn_pair_status),
         summary = stringResource(
-            when (pairing) {
+            when (session) {
                 CrossProfileVpnState.Disconnected -> R.string.vpn_pair_disconnected
                 CrossProfileVpnState.Connecting -> R.string.vpn_pair_connecting
                 CrossProfileVpnState.Connected -> R.string.vpn_pair_connected

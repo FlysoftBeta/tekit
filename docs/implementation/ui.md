@@ -77,7 +77,7 @@ The user can fetch a system app list when the session is ready and no row operat
 
 [`NetworkScreen`](../../app/src/main/kotlin/app/tekit/ui/NetworkScreen.kt) shows the Managed Profile's Android VPN policy, saved VPN switch and service state. Status, enable, retry and disable are available while Daemon is offline. The disable confirmation requires the ten-second countdown to finish and the boot network probe to report a connection. Each side uses its own management authority to configure Always-on VPN and Lockdown, and Android grants VPN permission.
 
-The Main User section on Primary's Network page shows the session state and offers “连接域外 VPN”. The tap starts Android's cross-profile handoff. If Android presents a chooser, continue there. Companion validates and accepts the grant when it arrives. The Main User VPN page shows local VPN state and the switch value from Primary. It offers a retry when the session is connected, the switch is on and local state permits startup. [VPN runtime](vpn-runtime.md)
+Primary's Network page shows “连接域外 VPN” only while the cross-profile VPN session is disconnected. Tapping it starts Android's cross-profile handoff. Android may show a chooser. Companion verifies the grant and connects automatically. Both pages show the session state, even when the VPN switch is off. The Main User VPN page shows connection instructions only while disconnected. It offers a startup retry when the session is connected, the switch is on and local policy permits startup. [VPN runtime](vpn-runtime.md)
 
 过滤区提供遥测开关和本地策略页，Core 运行时显示控制器地址与密钥。内核区提供代理面板、mihomo 编辑器、进程查找开关和重载。进程查找变更会保存，运行中会请求重载。重载入口在 `Running` 且未重载时可用。
 

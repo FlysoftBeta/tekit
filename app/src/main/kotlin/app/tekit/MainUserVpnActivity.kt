@@ -19,7 +19,7 @@ import app.tekit.ui.LinkItem
 import app.tekit.ui.ManagementGatedActivity
 import app.tekit.ui.PageContent
 import app.tekit.ui.ProductUiEntry
-import app.tekit.ui.ProfilePairingStatus
+import app.tekit.ui.ProfileVpnSessionStatus
 import app.tekit.ui.SettingsItem
 import app.tekit.ui.SettingsSection
 import app.tekit.ui.TekitIcons
@@ -36,7 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Shows actual Main User VPN and pairing status from the Main User process. */
+/** Shows Main User VPN state and the cross-profile session. */
 class MainUserVpnActivity : ManagementGatedActivity() {
     override val productEntry get() = ProductUiEntry.COMPANION_VPN
 
@@ -47,7 +47,7 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                 Scaffold { insets ->
                     Box(Modifier.padding(insets)) {
                         val state by VpnController.state.collectAsStateWithLifecycle()
-                        val pairing by CrossProfileVpnSession.state.collectAsStateWithLifecycle()
+                        val session by CrossProfileVpnSession.state.collectAsStateWithLifecycle()
                         val wanted by CrossProfileVpnSession.vpnWanted.collectAsStateWithLifecycle()
                         val readiness = localVpnReadiness(wanted)
                         val scope = rememberCoroutineScope()
@@ -61,7 +61,7 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                                     title = stringResource(R.string.network_vpn_state),
                                     summary = vpnStateLabel(this@MainUserVpnActivity, state),
                                 )
-                                ProfilePairingStatus()
+                                ProfileVpnSessionStatus(session)
                                 SettingsItem(
                                     title = stringResource(R.string.vpn_intent_title),
                                     summary = stringResource(
@@ -72,12 +72,13 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                                         },
                                     ),
                                 )
-                                if (pairing != CrossProfileVpnState.Connected) {
+                                if (session == CrossProfileVpnState.Disconnected) {
                                     SettingsItem(
                                         title = stringResource(R.string.vpn_pair_action),
                                         summary = stringResource(R.string.vpn_pair_main_instructions),
                                     )
-                                } else if (wanted == true && !VpnStartupPolicy.isLive(state) &&
+                                } else if (session == CrossProfileVpnState.Connected &&
+                                    wanted == true && !VpnStartupPolicy.isLive(state) &&
                                     readiness in retryablePolicyStates
                                 ) {
                                     LinkItem(

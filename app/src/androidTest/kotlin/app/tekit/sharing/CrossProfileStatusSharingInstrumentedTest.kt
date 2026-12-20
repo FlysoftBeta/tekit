@@ -562,6 +562,8 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertVpnUnpairedAndOff(profileUser)
         clickPageLink(R.string.vpn_pair_action)
         awaitVpnOffSession(CrossProfileVpnState.Connected, wanted = false)
+        findText(R.string.vpn_pair_connected)
+        assertFalse(device.hasObject(exactText(R.string.vpn_pair_action)))
     }
 
     private fun shell(command: String): String =
