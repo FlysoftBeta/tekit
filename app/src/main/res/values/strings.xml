@@ -516,7 +516,7 @@
     <string name="management_reinstall_title">需要重新安装 Tekit</string>
     <string name="management_reinstall_primary">缺少域内管理权限。请联系管理员重新安装 Tekit，并确认已将其设为工作资料所有者。</string>
     <string name="management_companion_authority_title">需要重新安装域外 Tekit</string>
-    <string name="management_companion_authority_message">无法确认域外管理权限。Assistant 跳转和 VPN 转发需要单独的域外授权。请联系设备管理员重新安装域外 Tekit 并核对授权。仅重装域内应用无法恢复这些功能。</string>
+    <string name="management_companion_authority_message">无法确认域外管理权限。请联系管理员重新安装域外 Tekit，并确认它是域外的设备所有者或资料所有者，且管理员组件已启用。</string>
     <string name="vpn_grant_failed">无法连接域内 VPN</string>
     <string name="status_sharing_title">状态共享</string>
     <string name="status_sharing_outgoing">向域外共享状态</string>
