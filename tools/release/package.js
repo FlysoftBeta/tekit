@@ -205,11 +205,11 @@ function buildMocks() {
     }
 }
 
-function bootReadme(versionName) {
+function bootReadme(productVersion) {
     return [
         '# tekit boot suite',
         '',
-        `Pure Node.js host suite bundled with tekit ${versionName}. CommonJS, Node.js >= 20, no`,
+        `Pure Node.js host suite bundled with tekit ${productVersion}. CommonJS, Node.js >= 20, no`,
         'third-party dependencies. Both tools run on the host, not on the device.',
         '',
         '## installer/',
@@ -233,7 +233,7 @@ function bootReadme(versionName) {
     ].join('\n');
 }
 
-function stageBootSuite(versionName) {
+function stageBootSuite(productVersion) {
     const bootStage = path.join(packageRoot, 'boot');
     fs.mkdirSync(bootStage, { recursive: true });
     for (const top of BOOT_DIRECTORIES) {
@@ -275,7 +275,7 @@ function stageBootSuite(versionName) {
     if (fs.existsSync(sourceReadme)) {
         copyFile(sourceReadme, path.join(bootStage, 'README.md'));
     } else {
-        fs.writeFileSync(path.join(bootStage, 'README.md'), bootReadme(versionName));
+        fs.writeFileSync(path.join(bootStage, 'README.md'), bootReadme(productVersion));
     }
 }
 
@@ -397,8 +397,8 @@ function stageRewriterCertificate() {
     return stagedCert;
 }
 
-/** The signed APK embeds the same PEM for the device rewriter; the release must keep it. */
-function verifyApkEmbedsRewriterCertificate(apk) {
+/** Reads the signed APK's product version and checks its embedded device Rewriter PEM. */
+function inspectReleaseApk(apk) {
     const jar = path.join(javaHome, 'bin', 'jar.exe');
     if (!fs.existsSync(jar)) {
         fail(`cannot find jar.exe in JAVA_HOME: ${jar}`);
@@ -411,16 +411,19 @@ function verifyApkEmbedsRewriterCertificate(apk) {
         process.stderr.write(listed.stderr ?? '');
         fail(`jar tf ${apk} exited with ${listed.status}`);
     }
-    const dexEntries = listed.stdout
-        .split(/\r?\n/)
-        .filter((entry) => /^classes\d*\.dex$/.test(entry));
+    const entries = listed.stdout.split(/\r?\n/);
+    const versionEntry = 'assets/tekit-version.properties';
+    if (entries.filter((entry) => entry === versionEntry).length !== 1) {
+        fail(`the release APK must contain exactly one ${versionEntry}: ${apk}`);
+    }
+    const dexEntries = entries.filter((entry) => /^classes\d*\.dex$/.test(entry));
     if (dexEntries.length === 0) {
         fail(`the release APK has no classes*.dex entries: ${apk}`);
     }
-    const dexDir = path.join(projectRoot, 'build', 'release-apk-dex');
-    fs.rmSync(dexDir, { recursive: true, force: true });
-    fs.mkdirSync(dexDir, { recursive: true });
-    const extracted = spawnSync(jar, ['xf', apk, ...dexEntries], { cwd: dexDir });
+    const inspectionDir = path.join(projectRoot, 'build', 'release-apk-dex');
+    fs.rmSync(inspectionDir, { recursive: true, force: true });
+    fs.mkdirSync(inspectionDir, { recursive: true });
+    const extracted = spawnSync(jar, ['xf', apk, versionEntry, ...dexEntries], { cwd: inspectionDir });
     if (extracted.error) {
         fail(`cannot extract ${apk} with jar: ${extracted.error.message}`);
     }
@@ -428,13 +431,17 @@ function verifyApkEmbedsRewriterCertificate(apk) {
         process.stderr.write(extracted.stderr ?? '');
         fail(`jar xf ${apk} exited with ${extracted.status}`);
     }
-    const marker = Buffer.from('BEGIN PRIVATE KEY', 'ascii');
-    for (const entry of dexEntries) {
-        if (fs.readFileSync(path.join(dexDir, entry)).includes(marker)) {
-            return;
-        }
+    const properties = fs.readFileSync(path.join(inspectionDir, versionEntry), 'utf8');
+    const productVersion = /^productVersion=((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2})\r?\n?$/.exec(properties)?.[1];
+    if (!productVersion) {
+        fail(`invalid productVersion in ${versionEntry}: ${apk}`);
     }
-    fail(`the release APK does not embed the rewriter private key: ${apk}`);
+
+    const marker = Buffer.from('BEGIN PRIVATE KEY', 'ascii');
+    if (!dexEntries.some((entry) => fs.readFileSync(path.join(inspectionDir, entry)).includes(marker))) {
+        fail(`the release APK does not embed the rewriter private key: ${apk}`);
+    }
+    return productVersion;
 }
 
 /** Release paths must never point at the developer's private scratch directory. */
@@ -608,9 +615,9 @@ function writeVolumes(archivePath, archiveName, archiveSha256) {
     return { names, sumsFile };
 }
 
-function readmeText({ versionName, versionCode, applicationId, apkSha256, certificateSha256 }) {
+function readmeText({ productVersion, versionCode, applicationId, apkSha256, certificateSha256 }) {
     return [
-        `tekit ${versionName} (versionCode ${versionCode})`,
+        `tekit ${productVersion} (versionCode ${versionCode})`,
         `applicationId: ${applicationId}`,
         `APK SHA-256: ${apkSha256}`,
         `signing certificate SHA-256: ${certificateSha256}`,
@@ -686,12 +693,12 @@ const versionCode = element?.versionCode;
 const versionName = element?.versionName;
 const applicationId = metadata.applicationId;
 const outputFile = element?.outputFile;
-if (!Number.isInteger(versionCode) || typeof versionName !== 'string' ||
-    !applicationId || !outputFile) {
-    fail(`cannot read versionCode, versionName or applicationId from ${metadataFile}`);
+if (typeof applicationId !== 'string' || applicationId === '' ||
+    typeof outputFile !== 'string' || !outputFile.endsWith('.apk') || path.basename(outputFile) !== outputFile) {
+    fail(`cannot read the release APK filename or application ID from ${metadataFile}`);
 }
-if (/[\\/:*?"<>|]/.test(versionName)) {
-    fail(`versionName cannot be used in a file name: ${versionName}`);
+if (versionCode !== 110 || versionName !== 'tekit') {
+    fail(`expected Android versionCode 110 and versionName tekit in ${metadataFile}`);
 }
 const apkFile = path.join(releaseDir, outputFile);
 if (!fs.existsSync(apkFile)) {
@@ -712,10 +719,18 @@ if (!fs.existsSync(storeFile)) {
     fail(`signing keystore is missing: ${storeFile}`);
 }
 
+fs.rmSync(stagingDir, { recursive: true, force: true });
+const stagedApk = path.join(packageRoot, 'update', 'tekit.apk');
+copyFile(apkFile, stagedApk);
+const apkSha256 = sha256File(stagedApk);
+if (apkSha256 !== sha256File(apkFile)) {
+    fail('the staged APK does not match the built release APK');
+}
+
 const apksigner = findApksigner();
-console.log(`verifying ${apkFile} with build-tools ${buildToolsVersion} apksigner`);
+console.log(`verifying ${stagedApk} with build-tools ${buildToolsVersion} apksigner`);
 const verified = capture(
-    `${quote(apksigner)} verify --print-certs --verbose ${quote(apkFile)}`,
+    `${quote(apksigner)} verify --print-certs --verbose ${quote(stagedApk)}`,
     'apksigner',
 );
 if (verified.status !== 0) {
@@ -755,20 +770,9 @@ if (expectedSha256 !== certificateSha256) {
     );
 }
 
+const productVersion = inspectReleaseApk(stagedApk);
 buildMocks();
-verifyApkEmbedsRewriterCertificate(apkFile);
-
-fs.rmSync(stagingDir, { recursive: true, force: true });
-fs.mkdirSync(packageRoot, { recursive: true });
-const stagedApk = path.join(packageRoot, 'update', 'tekit.apk');
-fs.mkdirSync(path.dirname(stagedApk), { recursive: true });
-fs.copyFileSync(apkFile, stagedApk);
-const apkSha256 = sha256File(stagedApk);
-if (apkSha256 !== sha256File(apkFile)) {
-    fail('the staged APK does not match the built release APK');
-}
-
-stageBootSuite(versionName);
+stageBootSuite(productVersion);
 stageRewriterCertificate();
 rewriteStagedCertPaths();
 verifyStagedRewriterConfig();
@@ -779,11 +783,11 @@ const innerChecksums = writePackageChecksums();
 const stagedReadme = path.join(packageRoot, 'README.txt');
 fs.writeFileSync(
     stagedReadme,
-    readmeText({ versionName, versionCode, applicationId, apkSha256, certificateSha256 }),
+    readmeText({ productVersion, versionCode, applicationId, apkSha256, certificateSha256 }),
 );
 
 const tar = findTar();
-const archiveName = `tekit-${versionName}-${versionCode}.tar.zst`;
+const archiveName = `tekit-${productVersion}-${versionCode}.tar.zst`;
 cleanStaleOutputs();
 const archivePath = path.join(outDir, archiveName);
 packArchive(tar, archivePath);
@@ -841,7 +845,7 @@ const archiveSize = fs.statSync(archivePath).size;
 const volumes = writeVolumes(archivePath, archiveName, archiveSha256);
 
 console.log('');
-console.log(`release version: ${versionName} (versionCode ${versionCode})`);
+console.log(`release version: ${productVersion} (versionCode ${versionCode})`);
 console.log(`applicationId: ${applicationId}`);
 console.log(`signed APK: ${apkFile}`);
 console.log(`APK SHA-256: ${apkSha256}`);

@@ -5,6 +5,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
+import app.tekit.BuildConfig
 import app.tekit.ipc.DaemonClient
 import app.tekit.ipc.DaemonStreams
 import app.tekit.primary.PrimaryState
@@ -23,6 +24,7 @@ import app.tekit.state.UpdateState
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
+import java.math.BigInteger
 import java.security.MessageDigest
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -32,16 +34,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/**
- * The facts of one candidate installation-update APK, read from the release package.
- *
- * [md5] and [size] describe exactly the APK's bytes; the daemon writes them into tekit's main-user
- * catalogue row and installs the streamed APK only when its bytes match them.
- */
-data class SelfApk(
+/** The candidate's metadata and the fingerprint of its exact bytes. */
+internal data class SelfApk(
     val packageName: String,
     val versionCode: Int,
     val versionName: String,
+    val productVersion: String,
     val signature: String,
     val md5: String,
     val size: Long,
@@ -49,18 +47,12 @@ data class SelfApk(
 
 /** The installed `app.tekit` facts an installation-update candidate must match. */
 internal data class InstalledSelf(
-    val versionCode: Int,
+    val versionCode: Long,
+    val productVersion: String,
     val signature: String,
 )
 
-/**
- * The package, version and signing checks of one installation-update candidate.
- *
- * A candidate may replace the installation only when it is the same package, does not downgrade the
- * installed managed App and is signed with the same certificate: the daemon installs it as
- * `app.tekit` in both users, so a wrong APK would replace an installed App with another build
- * instead of failing loudly.
- */
+/** Checks the package, Android version code, product version and signer against Primary. */
 internal object SelfUpdatePolicy {
     fun validate(candidate: SelfApk, installed: InstalledSelf) {
         if (candidate.packageName != Endpoints.APP_PACKAGE) {
@@ -70,9 +62,12 @@ internal object SelfUpdatePolicy {
         }
         if (candidate.versionCode < installed.versionCode) {
             throw IllegalArgumentException(
-                "update version ${candidate.versionCode} is lower than the installed " +
+                "update Android version code ${candidate.versionCode} is lower than the installed " +
                     "${installed.versionCode}",
             )
+        }
+        require(candidate.versionCode == BuildConfig.VERSION_CODE && candidate.versionName == BuildConfig.VERSION_NAME) {
+            "update requires Android versionCode ${BuildConfig.VERSION_CODE} and versionName ${BuildConfig.VERSION_NAME}"
         }
         if (!candidate.signature.equals(installed.signature, ignoreCase = true)) {
             throw IllegalArgumentException(
@@ -80,25 +75,44 @@ internal object SelfUpdatePolicy {
                     "${installed.signature}",
             )
         }
+        val candidateVersion = parseProductVersion(candidate.productVersion)
+        val installedVersion = parseProductVersion(installed.productVersion)
+        if (candidateVersion < installedVersion) {
+            throw IllegalArgumentException(
+                "update product version ${candidate.productVersion} is lower than the installed " +
+                    "${installed.productVersion}",
+            )
+        }
     }
+
+    private fun parseProductVersion(value: String): ProductVersion {
+        val match = requireNotNull(STABLE_PRODUCT_VERSION.matchEntire(value)) {
+            "invalid Tekit product version $value; expected major.minor.patch"
+        }
+        val (major, minor, patch) = match.destructured
+        return ProductVersion(major.toBigInteger(), minor.toBigInteger(), patch.toBigInteger())
+    }
+
+    private data class ProductVersion(val major: BigInteger, val minor: BigInteger, val patch: BigInteger) :
+        Comparable<ProductVersion> {
+        override fun compareTo(other: ProductVersion): Int =
+            compareValuesBy(this, other, { it.major }, { it.minor }, { it.patch })
+    }
+
+    private val STABLE_PRODUCT_VERSION = Regex("""(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)""")
 }
 
 /**
- * Updates the Primary and any installed Companion through one `update.install` call.
- *
- * With an installed Companion, the daemon updates it from the request stream and uses its
- * installed APK to update the Primary. Otherwise it updates the Primary from the stream. A
- * successful update schedules a daemon restart from the Primary's installed APK.
+ * Updates the existing Primary through one `update.install` call.
+ * A successful update schedules a daemon restart from Primary's installed APK.
  * Primary records `INSTALLING` before the binder call, so the replacement of its own process still
- * leaves a recovery point: Primary checks the installed version and, at the target version, the
- * installed base APK digest. A failure whose request may have executed keeps `INSTALLING` for
- * that recovery; only a definite failure is recorded as `FAILED`.
+ * leaves a recovery point. Primary confirms the target by reading the installed base APK digest.
+ * A request that may have executed keeps `INSTALLING` for that recovery.
  *
  * The candidate comes from the composite release package, and no APK is written to a file.
  * [installPackage] reads `tekit/update/tekit.apk` from the whole `tar.zst` or its user-selected
- * volumes twice: the first pass reads the APK's package, version, signer, MD5 and size and checks
- * them against the installed managed App; the second pass streams the same entry through one pipe
- * to the daemon, which checks the bytes against that MD5 and size.
+ * volumes twice. The first pass checks the APK's package, versions and signer against Primary.
+ * The second pass streams the same entry to the daemon, which checks its MD5 and size.
  */
 internal class SelfUpdate(
     private val context: Context,
@@ -128,9 +142,7 @@ internal class SelfUpdate(
         val daemon = readyDaemonClient()
         publish("正在安装 Tekit 更新…")
         try {
-            val status = installPackage(file, nextVolume, daemon)
-            publish(updateStatusMessage(status))
-            status
+            installPackage(file, nextVolume, daemon)
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: RpcException) {
@@ -145,19 +157,15 @@ internal class SelfUpdate(
     }
 
     /**
-     * Installs the APK of [packageFile] at the existing installation locations and returns the
-     * daemon's status.
+     * Installs the APK of [packageFile] for Primary and returns the daemon's status.
      *
      * [packageFile] is the whole `*.tar.zst` or its first volume (`.00`). When the zstd stream
      * crosses a volume boundary, [nextVolume] is called with the 1-based number of the volume to
      * read next (2 is `.01`) and must return the file the user picked for it; the second pass reads
      * the same picked files again without asking.
      *
-     * [timeoutMs] is the daemon's install timeout for each APK; the reply deadline covers both
-     * installs. `INSTALLING` is persisted before the daemon is called; the daemon reply moves it to
-     * `INSTALLED`. A request that may have executed keeps `INSTALLING`, and a definite failure
-     * records `FAILED` and is rethrown. The persisted record is the recovery point when the managed
-     * App replacement kills this process.
+     * [timeoutMs] is the daemon's single install timeout. The record is saved before dispatch.
+     * A successful receipt moves it from `INSTALLING` to `INSTALLED` until readback confirms it.
      */
     private suspend fun installPackage(
         packageFile: File,
@@ -174,7 +182,7 @@ internal class SelfUpdate(
                 },
             ) { input ->
                 try {
-                    ApkStream.read(input, maxBytes = UpdatePackage.MAX_APK_BYTES)
+                    ApkStream.read(input, maxBytes = UpdatePackage.MAX_APK_BYTES, readTekitVersion = true)
                 } catch (failure: MalformedApkException) {
                     throw IllegalArgumentException(
                         "${UpdatePackage.APK_ENTRY} is not a readable APK: ${failure.message}",
@@ -184,18 +192,14 @@ internal class SelfUpdate(
             }
             candidate(streamed).also { SelfUpdatePolicy.validate(it, installedSelf(context)) }
         }
-        record.persist { state ->
-            state.copy(
-                update =
-                    UpdateState(
-                        phase = UpdatePhase.INSTALLING,
-                        targetVersionCode = apk.versionCode,
-                        targetMd5 = apk.md5,
-                        startedAt = System.currentTimeMillis(),
-                    ),
-            )
-        }
-        val status = callInstall(daemon, apk, timeoutMs) { sink ->
+        val pending = UpdateState(
+            phase = UpdatePhase.INSTALLING,
+            targetVersionCode = apk.versionCode,
+            targetMd5 = apk.md5,
+            startedAt = System.currentTimeMillis(),
+        )
+        record.persist { it.copy(update = pending) }
+        val status = callInstall(daemon, apk, pending, timeoutMs) { sink ->
             UpdatePackage.readApk(
                 packageFile,
                 nextVolume = { number ->
@@ -204,7 +208,13 @@ internal class SelfUpdate(
                 },
             ) { input -> input.copyTo(sink) }
         }
-        persistInstalled()
+        record.withStateLock {
+            if (record.state.update == pending) {
+                saveOutcome(pending.copy(phase = UpdatePhase.INSTALLED))
+                publish(updateStatusMessage(status, apk.productVersion))
+            }
+        }
+        recover()
         return status
     }
 
@@ -215,12 +225,16 @@ internal class SelfUpdate(
             throw IllegalArgumentException("${UpdatePackage.APK_ENTRY} is the split ${manifest.split}")
         }
         val code = manifest.versionCode
-            ?: throw IllegalArgumentException("${UpdatePackage.APK_ENTRY} has no versionCode")
-        val versionCode = code.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        require(code != null && code in 1L..Int.MAX_VALUE.toLong()) {
+            "${UpdatePackage.APK_ENTRY} has no valid Android versionCode"
+        }
         return SelfApk(
             packageName = manifest.packageName,
-            versionCode = versionCode,
-            versionName = manifest.versionName ?: versionCode.toString(),
+            versionCode = code.toInt(),
+            versionName = manifest.versionName ?: code.toString(),
+            productVersion = requireNotNull(streamed.productVersion) {
+                "${UpdatePackage.APK_ENTRY} has no Tekit product version"
+            },
             signature = streamed.signature
                 ?: throw IllegalArgumentException("${UpdatePackage.APK_ENTRY} has no signing certificate"),
             md5 = streamed.md5,
@@ -228,12 +242,10 @@ internal class SelfUpdate(
         )
     }
 
-    private fun totalInstallTimeout(timeoutMs: Long): Long =
-        timeoutMs.coerceAtMost(Long.MAX_VALUE / INSTALL_COUNT) * INSTALL_COUNT
-
     private suspend fun callInstall(
         daemon: DaemonClient,
         apk: SelfApk,
+        pending: UpdateState,
         timeoutMs: Long,
         write: (OutputStream) -> Unit,
     ): UpdateStatus =
@@ -251,57 +263,49 @@ internal class SelfUpdate(
                         timeoutMs = timeoutMs,
                     ),
                     descriptors.single(),
-                    installRpcTimeout(totalInstallTimeout(timeoutMs)),
+                    installRpcTimeout(timeoutMs),
                 )
             }
         } catch (failure: RpcException) {
             if (!failure.code.mayHaveExecuted) {
-                markFailed(failure.describe())
+                markFailed(pending, failure.describe())
             }
             throw failure
         } catch (failure: CancellationException) {
             // The daemon may still be installing; recovery checks the installed APK.
+            recover()
             throw failure
         } catch (failure: Exception) {
-            markFailed(failure.describe())
+            markFailed(pending, failure.describe())
             throw failure
         }
 
-    private fun persistInstalled() {
-        try {
-            record.persist { state ->
-                state.copy(
-                    update = state.update.copy(phase = UpdatePhase.INSTALLED, detail = null),
-                )
+    private fun markFailed(pending: UpdateState, detail: String) {
+        record.withStateLock {
+            if (record.state.update == pending) {
+                saveOutcome(pending.copy(phase = UpdatePhase.FAILED, detail = detail))
             }
-        } catch (failure: RuntimeException) {
-            // The daemon already reported success; recovery checks the installed APK.
-            Log.w(TAG, "could not persist the installed update state: ${failure.describe()}")
         }
     }
 
-    private fun markFailed(detail: String) {
+    private fun saveOutcome(update: UpdateState) {
         try {
-            record.persist { state ->
-                state.copy(
-                    update = state.update.copy(phase = UpdatePhase.FAILED, detail = detail),
-                )
-            }
+            record.persist { it.copy(update = update) }
         } catch (failure: RuntimeException) {
-            Log.e(TAG, "could not persist the failed update state: ${failure.describe()}", failure)
+            Log.e(TAG, "could not persist update phase ${update.phase}: ${failure.describe()}", failure)
         }
     }
 
-    private fun updateStatusMessage(status: UpdateStatus): String {
+    private fun updateStatusMessage(status: UpdateStatus, productVersion: String): String {
         val phase =
             when (status.phase) {
                 UpdatePhase.IDLE -> "Tekit 更新空闲"
                 UpdatePhase.INSTALLING ->
-                    "正在安装 Tekit 更新（目标版本 ${status.targetVersionCode}）"
+                    "正在安装 Tekit 更新（目标版本 $productVersion）"
                 UpdatePhase.INSTALLED ->
-                    "已安装 Tekit 更新（目标版本 ${status.targetVersionCode}），等待 Daemon 重启"
+                    "正在确认 Tekit 更新（目标版本 $productVersion）"
                 UpdatePhase.COMPLETE -> "Tekit 更新已完成"
-                UpdatePhase.FAILED -> "Tekit 更新失败（目标版本 ${status.targetVersionCode}）"
+                UpdatePhase.FAILED -> "Tekit 更新失败（目标版本 $productVersion）"
             }
         val detail = status.detail?.takeIf { it.isNotBlank() }
         return if (detail == null) phase else "$phase：$detail"
@@ -311,7 +315,7 @@ internal class SelfUpdate(
     private fun installedApk(): UpdateRecovery.InstalledApk? =
         installedPackageInfo(context, flags = 0)?.let { info ->
             val base = info.applicationInfo?.sourceDir?.takeIf { it.isNotBlank() }?.let(::File)
-            UpdateRecovery.InstalledApk(versionCodeOf(info), base)
+            UpdateRecovery.InstalledApk(info.longVersionCode, base)
         }
 
     @Suppress("DEPRECATION")
@@ -320,7 +324,8 @@ internal class SelfUpdate(
         val info = installedPackageInfo(context, flags)
             ?: throw IllegalStateException("cannot read the installed ${Endpoints.APP_PACKAGE}")
         return InstalledSelf(
-            versionCode = versionCodeOf(info),
+            versionCode = info.longVersionCode,
+            productVersion = BuildConfig.PRODUCT_VERSION,
             signature =
                 signatureMd5(info)
                     ?: throw IllegalStateException(
@@ -328,9 +333,6 @@ internal class SelfUpdate(
                     ),
         )
     }
-
-    private fun versionCodeOf(info: PackageInfo): Int =
-        info.longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
     @Suppress("DEPRECATION")
     private fun installedPackageInfo(context: Context, flags: Int): PackageInfo? {
@@ -362,14 +364,8 @@ internal class SelfUpdate(
     private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
     companion object {
-        /** The daemon's install timeout for each of the main Companion and managed App installs. */
+        /** The daemon's install budget for the Primary APK. */
         const val DEFAULT_TIMEOUT_MS = 600_000L
-
-        /** One update installs the main Companion and the managed App from the same APK. */
-        const val INSTALL_COUNT = 2
-
-        /** The daemon's total install budget for one update. */
-        const val TOTAL_TIMEOUT_MS = DEFAULT_TIMEOUT_MS * INSTALL_COUNT
 
         private const val TAG = "SelfUpdate"
     }

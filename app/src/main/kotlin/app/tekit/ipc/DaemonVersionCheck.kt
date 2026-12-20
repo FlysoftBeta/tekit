@@ -2,8 +2,8 @@ package app.tekit.ipc
 
 import app.tekit.BuildConfig
 
-/** The build identity required for both directions of the daemon handshake. */
+/** The product identity required from the daemon at attach and over RPC. */
 internal object DaemonVersionCheck {
-    fun matches(daemonVersionCode: Int, appVersionCode: Int = BuildConfig.VERSION_CODE): Boolean =
-        daemonVersionCode > 0 && daemonVersionCode == appVersionCode
+    fun matches(daemonVersion: String?): Boolean =
+        !daemonVersion.isNullOrBlank() && daemonVersion == BuildConfig.PRODUCT_VERSION
 }

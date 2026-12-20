@@ -71,7 +71,7 @@ class DaemonRegistryInstrumentedTest {
                 val original = checkNotNull(DaemonRegistry.attachment())
                 assertSame(survivor, original.daemon)
                 val initial = awaitReady(session, original)
-                assertEquals(BuildConfig.VERSION_CODE, initial.status.daemonVersionCode)
+                assertEquals(BuildConfig.PRODUCT_VERSION, initial.status.daemonVersion)
                 assertEquals(DaemonState.SERVING, initial.status.state)
                 assertEquals(Process.myUid(), initial.status.uid)
                 assertEquals(Process.myUid(), initial.status.appUid)
@@ -88,8 +88,8 @@ class DaemonRegistryInstrumentedTest {
 
                     val failed = awaitHandshake(session, latest) as? State.Failed
                     checkNotNull(failed) { "The mismatched fixture reached Ready" }
-                    val mismatch = "daemon versionCode ${RegistryHandshakeFixture.mismatchedVersionCode} " +
-                        "does not match ${BuildConfig.VERSION_CODE}"
+                    val mismatch = "daemon product version '${RegistryHandshakeFixture.mismatchedVersion}' " +
+                        "does not match '${BuildConfig.PRODUCT_VERSION}'"
                     assertTrue(failed.error, failed.error.contains(mismatch))
                     assertFalse(session.client.isAvailable())
                     assertFalse(originalClient.isAvailable())

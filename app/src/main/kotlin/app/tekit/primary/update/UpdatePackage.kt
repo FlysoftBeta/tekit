@@ -9,7 +9,7 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 /**
  * Reads the `app.tekit` APK from the composite release package.
  *
- * The package is `tekit-<versionName>-<versionCode>.tar.zst`: a `tekit/` tar root with `boot/`,
+ * The package is `tekit-<productVersion>-110.tar.zst`: a `tekit/` tar root with `boot/`,
  * `cert/iflytek.pem`, `update/tekit.apk`, `README.txt` and `SHA256SUMS`. A split package is the
  * same zstd byte stream cut into `*.tar.zst.00`, `.01`, ... volumes. The user picks the whole
  * archive or the first volume; when a volume ends inside a zstd frame, [readApk] asks for the next

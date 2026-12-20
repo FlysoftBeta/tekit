@@ -96,7 +96,7 @@ class ModelsTest {
             pid = 2,
             uid = 3,
             state = DaemonState.SERVING,
-            daemonVersionCode = 4,
+            daemonVersion = "3.0.0",
             appUid = 5,
             appConnected = true,
             cgroupDetached = false,

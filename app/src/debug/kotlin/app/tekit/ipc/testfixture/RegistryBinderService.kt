@@ -41,14 +41,14 @@ internal object RegistryHandshakeFixture {
     val permissions = PermissionSnapshot(accessibility = false)
     // The trace read uses the same ordered oneway Binder channel as the handshake.
     val calls = Method("fixture.calls", Unit.serializer(), ListSerializer(String.serializer()))
-    val mismatchedVersionCode = BuildConfig.VERSION_CODE + 1
+    val mismatchedVersion = "${BuildConfig.PRODUCT_VERSION}-fixture"
 }
 
 abstract class RegistryBinderService(
     private val processSuffix: String,
-    private val statusVersionCode: Int,
+    private val statusVersion: String,
 ) : Service() {
-    override fun onBind(intent: Intent): IBinder = HandshakeBinder(statusVersionCode)
+    override fun onBind(intent: Intent): IBinder = HandshakeBinder(statusVersion)
 
     override fun onUnbind(intent: Intent): Boolean {
         // End the fixture process so the remote token reports real Binder death.
@@ -58,20 +58,20 @@ abstract class RegistryBinderService(
         return false
     }
 
-    private class HandshakeBinder(statusVersionCode: Int) : IDaemonService.Stub() {
+    private class HandshakeBinder(statusVersion: String) : IDaemonService.Stub() {
         private val calls = mutableListOf<String>()
         private val handlers = Handlers { method, failure ->
             Log.e("RegistryBinderService", "Fixture call failed for $method", failure)
         }.apply {
             on(Methods.SystemHello) {
-                HelloResult(BuildConfig.VERSION_CODE, Process.myPid(), Process.myUid(), DaemonState.SERVING)
+                HelloResult(BuildConfig.PRODUCT_VERSION, Process.myPid(), Process.myUid(), DaemonState.SERVING)
             }
             on(Methods.SystemStatus) {
                 DaemonStatus(
                     pid = Process.myPid(),
                     uid = Process.myUid(),
                     state = DaemonState.SERVING,
-                    daemonVersionCode = statusVersionCode,
+                    daemonVersion = statusVersion,
                     appUid = Binder.getCallingUid(),
                     appConnected = true,
                     cgroupDetached = false,
@@ -126,7 +126,7 @@ abstract class RegistryBinderService(
     }
 }
 
-class FirstRegistryBinderService : RegistryBinderService(":registry_binder_first", BuildConfig.VERSION_CODE)
+class FirstRegistryBinderService : RegistryBinderService(":registry_binder_first", BuildConfig.PRODUCT_VERSION)
 
 class SecondRegistryBinderService :
-    RegistryBinderService(":registry_binder_second", RegistryHandshakeFixture.mismatchedVersionCode)
+    RegistryBinderService(":registry_binder_second", RegistryHandshakeFixture.mismatchedVersion)

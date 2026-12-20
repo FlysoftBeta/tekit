@@ -22,7 +22,7 @@ import java.security.MessageDigest
 /**
  * The App's exported bridge: tekit-daemon attaches here and receives everything it needs to operate.
  *
- * Only UID 1000 may call `attach`. Both processes verify the build version before publishing
+ * Only UID 1000 may call `attach`. Both processes verify the product version before publishing
  * either side of the session. The reply carries the system service binders and installed APK
  * metadata from [PackageManager].
  */
@@ -74,10 +74,9 @@ class BridgeProvider : ContentProvider() {
         if (processSourceDir != sourceDir || info.longVersionCode != BuildConfig.VERSION_CODE.toLong()) {
             throw IllegalStateException("the App process runs $processSourceDir, installed APK is $sourceDir")
         }
-        val versionCode = data.getInt(Endpoints.BRIDGE_EXTRA_VERSION_CODE)
-        if (!DaemonVersionCheck.matches(versionCode)) {
+        if (!DaemonVersionCheck.matches(data.getString(Endpoints.BRIDGE_EXTRA_PRODUCT_VERSION))) {
             return Bundle().apply {
-                putInt(Endpoints.BRIDGE_REPLY_VERSION_CODE, BuildConfig.VERSION_CODE)
+                putString(Endpoints.BRIDGE_REPLY_PRODUCT_VERSION, BuildConfig.PRODUCT_VERSION)
             }
         }
         requireAttachTarget(appContext)
@@ -155,6 +154,7 @@ class BridgeProvider : ContentProvider() {
             putString(Endpoints.BRIDGE_REPLY_SOURCE_DIR, sourceDir)
             putString(Endpoints.BRIDGE_REPLY_PROCESS_SOURCE_DIR, processSourceDir)
             putInt(Endpoints.BRIDGE_REPLY_VERSION_CODE, BuildConfig.VERSION_CODE)
+            putString(Endpoints.BRIDGE_REPLY_PRODUCT_VERSION, BuildConfig.PRODUCT_VERSION)
             putString(Endpoints.BRIDGE_REPLY_VERSION_NAME, info.versionName ?: "")
             putString(Endpoints.BRIDGE_REPLY_SIGNATURE, signingCertificateMd5(info))
             putString(Endpoints.BRIDGE_REPLY_MD5, digest.md5)

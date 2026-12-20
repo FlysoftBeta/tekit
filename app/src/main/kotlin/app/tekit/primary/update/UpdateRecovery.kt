@@ -14,7 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Settles a persisted update from the installed Primary APK or the daemon's success receipt. */
+/** Settles a persisted update by reading back the installed Primary APK. */
 internal class UpdateRecovery(
     private val record: PrimaryState,
     private val scope: CoroutineScope,
@@ -22,7 +22,7 @@ internal class UpdateRecovery(
     private val publish: (String) -> Unit,
     private val reportError: (String) -> Unit,
 ) {
-    data class InstalledApk(val versionCode: Int, val baseApk: File?)
+    data class InstalledApk(val versionCode: Long, val baseApk: File?)
 
     private var settleJob: Job? = null
 
@@ -34,14 +34,14 @@ internal class UpdateRecovery(
 
     private fun recover(current: UpdateState) {
         if (record.state.update != current) return
-        val issue = if (current.phase == UpdatePhase.INSTALLED) null else readbackIssue(current)
+        val issue = readbackIssue(current)
 
         record.withStateLock {
             if (record.state.update != current) return@withStateLock
             val settled = if (issue == null) {
                 current.copy(phase = UpdatePhase.COMPLETE, detail = null)
             } else {
-                if (current.phase != UpdatePhase.INSTALLING || current.startedAt <= 0) {
+                if (current.phase == UpdatePhase.FAILED || current.startedAt <= 0) {
                     return@withStateLock
                 }
                 val remaining = SETTLE_GRACE_MS - (System.currentTimeMillis() - current.startedAt)
@@ -63,19 +63,15 @@ internal class UpdateRecovery(
             }
             settleJob?.cancel()
             settleJob = null
-            val message = when {
-                settled.detail != null -> "Tekit ${settled.detail}"
-                current.phase == UpdatePhase.INSTALLED -> "Tekit 更新已完成"
-                else -> "已确认域内 Tekit 更新完成"
-            }
-            publish(message)
+            publish(settled.detail?.let { "Tekit $it" } ?: "已确认域内 Tekit 更新完成")
         }
     }
 
-    /** Returns null when the installed version and, at equality, the base APK confirm an update. */
+    /** Requires an exact Android version code and base APK digest match. */
     private fun readbackIssue(current: UpdateState): String? {
         val target = current.targetVersionCode
         if (target <= 0) return "更新的目标版本无效"
+        if (!APK_MD5.matches(current.targetMd5)) return "更新记录缺少有效的 APK 校验值"
         val installed = try {
             installedApk()
         } catch (failure: CancellationException) {
@@ -88,11 +84,8 @@ internal class UpdateRecovery(
             return message
         } ?: return "无法读取域内 Tekit 的安装信息"
 
-        when {
-            installed.versionCode > target -> return null
-            installed.versionCode < target ->
-                return "域内 Tekit 的已安装版本 ${installed.versionCode} 低于目标版本 $target"
-            !APK_MD5.matches(current.targetMd5) -> return "更新记录缺少有效的 APK 校验值"
+        if (installed.versionCode != target.toLong()) {
+            return "域内 Tekit 的已安装 Android 版本代码 ${installed.versionCode} 与目标 $target 不一致"
         }
         val md5 = try {
             installed.baseApk?.let(::md5Hex)
@@ -110,8 +103,8 @@ internal class UpdateRecovery(
     }
 
     companion object {
-        /** The daemon's install budget for both APKs plus a reply grace period. */
-        const val SETTLE_GRACE_MS: Long = SelfUpdate.TOTAL_TIMEOUT_MS + 60_000L
+        /** The daemon's install budget plus time for the reply and installed APK readback. */
+        const val SETTLE_GRACE_MS: Long = SelfUpdate.DEFAULT_TIMEOUT_MS + 60_000L
 
         private val APK_MD5 = Regex("[0-9a-fA-F]{32}")
     }

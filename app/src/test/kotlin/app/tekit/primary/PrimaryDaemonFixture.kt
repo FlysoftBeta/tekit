@@ -96,7 +96,7 @@ internal class PrimaryDaemonFixture(val scope: CoroutineScope) {
             next(Methods.SystemHello).success(Methods.SystemHello, hello())
             next(Methods.SystemStatus).success(
                 Methods.SystemStatus,
-                DaemonStatus(123, 1000, DaemonState.SERVING, BuildConfig.VERSION_CODE, 1010001, true, true, null),
+                DaemonStatus(123, 1000, DaemonState.SERVING, BuildConfig.PRODUCT_VERSION, 1010001, true, true, null),
             )
         }
 
@@ -107,7 +107,8 @@ internal class PrimaryDaemonFixture(val scope: CoroutineScope) {
         }
 
         companion object {
-            fun hello(version: Int = BuildConfig.VERSION_CODE) = HelloResult(version, 123, 1000, DaemonState.SERVING)
+            fun hello(version: String = BuildConfig.PRODUCT_VERSION) =
+                HelloResult(version, 123, 1000, DaemonState.SERVING)
         }
     }
 

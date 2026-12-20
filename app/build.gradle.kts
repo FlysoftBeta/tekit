@@ -1,5 +1,11 @@
 import java.util.Properties
+import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.TaskAction
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -29,6 +35,27 @@ val keystoreProperties = Properties().apply {
 fun buildConfigString(value: String): String =
     "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
+val tekitProductVersion = libs.versions.tekitProductVersion.get()
+
+abstract class GenerateTekitVersionAsset : DefaultTask() {
+    @get:Input
+    abstract val productVersion: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val version = productVersion.get()
+        require(version.matches(Regex("""(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"""))) {
+            "Invalid tekit product version: $version"
+        }
+        val output = outputDirectory.file("tekit-version.properties").get().asFile
+        output.parentFile.mkdirs()
+        output.writeText("productVersion=$version\n")
+    }
+}
+
 android {
     namespace = "app.tekit"
     compileSdk = 37
@@ -39,10 +66,11 @@ android {
         applicationId = "app.tekit"
         minSdk = 28
         targetSdk = 37
-        versionCode = libs.versions.tekitCode.get().toInt()
-        versionName = libs.versions.tekitName.get()
+        versionCode = libs.versions.tekitAndroidCode.get().toInt()
+        versionName = libs.versions.tekitAndroidName.get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+        buildConfigField("String", "PRODUCT_VERSION", buildConfigString(tekitProductVersion))
         buildConfigField(
             "String",
             "MDM_SDK_APP_ID",
@@ -109,6 +137,21 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val variantName = variant.name.replaceFirstChar { it.uppercaseChar() }
+        val generateVersionAsset =
+            tasks.register<GenerateTekitVersionAsset>("generate${variantName}TekitVersionAsset") {
+                productVersion.set(tekitProductVersion)
+                outputDirectory.set(layout.buildDirectory.dir("generated/assets/tekitVersion/${variant.name}"))
+            }
+        variant.sources.assets?.addGeneratedSourceDirectory(
+            generateVersionAsset,
+            GenerateTekitVersionAsset::outputDirectory,
+        )
     }
 }
 

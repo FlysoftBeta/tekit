@@ -173,7 +173,7 @@ private fun SessionSection(snapshot: PrimarySnapshot) {
         } else {
             DetailRow(
                 label = stringResource(R.string.session_daemon_version),
-                value = status.daemonVersionCode.toString(),
+                value = status.daemonVersion,
             )
             DetailRow(label = stringResource(R.string.session_state), value = status.state.name)
             DetailRow(label = stringResource(R.string.session_pid), value = status.pid.toString())

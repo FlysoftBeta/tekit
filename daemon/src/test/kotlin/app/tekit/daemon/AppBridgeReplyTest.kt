@@ -28,15 +28,27 @@ class AppBridgeReplyTest {
 
     @Test
     fun `a reply from the same build is accepted`() {
-        assertEquals(110, bridgeSessionVersionCode(110, 110))
+        val code = DaemonVersion.code
+        assertEquals(code, bridgeSessionVersionCode(DaemonVersion.productVersion, code))
     }
 
     @Test
-    fun `missing lower and higher build versions are rejected`() {
-        assertProtocol { bridgeSessionVersionCode(null, 110) }
-        assertProtocol { bridgeSessionVersionCode(0, 110) }
-        assertProtocol { bridgeSessionVersionCode(109, 110) }
-        assertProtocol { bridgeSessionVersionCode(111, 110) }
+    fun `a matching Android package code requires an exact product version`() {
+        val code = DaemonVersion.code
+        val productVersion = DaemonVersion.productVersion
+        assertProtocol { bridgeSessionVersionCode(null, code) }
+        assertProtocol { bridgeSessionVersionCode(" ", code) }
+        assertProtocol { bridgeSessionVersionCode("$productVersion-preview", code) }
+        assertProtocol { bridgeSessionVersionCode("$productVersion ", code) }
+    }
+
+    @Test
+    fun `a matching product version requires a valid Android package code`() {
+        val productVersion = DaemonVersion.productVersion
+        assertProtocol { bridgeSessionVersionCode(productVersion, null) }
+        assertProtocol { bridgeSessionVersionCode(productVersion, 0) }
+        assertProtocol { bridgeSessionVersionCode(productVersion, DaemonVersion.code - 1) }
+        assertProtocol { bridgeSessionVersionCode(productVersion, DaemonVersion.code + 1) }
     }
 
     private fun assertProtocol(block: () -> Int) {

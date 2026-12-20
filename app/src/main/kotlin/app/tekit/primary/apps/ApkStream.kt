@@ -10,6 +10,7 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
+import java.util.Properties
 import java.util.zip.DataFormatException
 import java.util.zip.Inflater
 
@@ -19,21 +20,23 @@ internal class MalformedApkException(message: String, cause: Throwable? = null) 
 /**
  * What one pass over an APK byte stream yields: the manifest identity, the first signer's
  * certificate as a lowercase hex MD5 of its DER encoding (null when the APK carries none), and the
- * MD5 and length of every byte read.
+ * MD5 and length of every byte read. Self-update can also request the Tekit product version.
  */
 internal data class StreamedApk(
     val manifest: ApkManifest,
     val signature: String?,
     val md5: String,
     val size: Long,
+    val productVersion: String? = null,
 )
 
 /**
  * Reads an APK from a stream in one forward pass, without a file.
  *
  * The local zip entries are walked in order: `AndroidManifest.xml` and the v1 signature blocks
- * (the `.RSA`, `.DSA` and `.EC` files directly in `META-INF`) are kept in memory and every other
- * entry is skipped. What follows the last local entry (the APK Signing Block, the central directory and its end record) is
+ * (the `.RSA`, `.DSA` and `.EC` files directly in `META-INF`) are kept in memory. Self-update can
+ * also read the product version asset. What follows the last local entry (the APK Signing Block,
+ * the central directory and its end record) is
  * kept and parsed at the end. The signer comes from the v3 block, else the v2 block, else the v1
  * PKCS#7 block; it is read, not verified: PackageManager verifies the signature when it installs
  * the APK, and the daemon only installs the exact bytes whose MD5 this pass returns.
@@ -52,15 +55,23 @@ internal object ApkStream {
     private const val METHOD_DEFLATED = 8
     private const val ZIP64_EXTRA = 0x0001
     private const val MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+    private const val TEKIT_VERSION_ENTRY = "assets/tekit-version.properties"
+    private const val MAX_TEKIT_VERSION_BYTES = 1024
     private const val MAX_SIGNATURE_FILE_BYTES = 1024 * 1024
     private const val MAX_TAIL_BYTES = 64 * 1024 * 1024
     private const val SIGNING_BLOCK_MAGIC = "APK Sig Block 42"
     private const val V2_BLOCK_ID = 0x7109871a
     private const val V3_BLOCK_ID = 0xf05368c0.toInt()
 
-    fun read(input: InputStream, sink: OutputStream? = null, maxBytes: Long = MAX_APK_BYTES): StreamedApk {
+    fun read(
+        input: InputStream,
+        sink: OutputStream? = null,
+        maxBytes: Long = MAX_APK_BYTES,
+        readTekitVersion: Boolean = false,
+    ): StreamedApk {
         val source = Source(input, sink, maxBytes)
         var manifest: ApkManifest? = null
+        var tekitVersionProperties: ByteArray? = null
         val v1Blocks = mutableListOf<ByteArray>()
         var tailStart: Long
         while (true) {
@@ -83,6 +94,12 @@ internal object ApkStream {
                 }
                 isV1SignatureBlock(entry.name) ->
                     v1Blocks += readEntry(source, entry, MAX_SIGNATURE_FILE_BYTES)!!
+                readTekitVersion && entry.name == TEKIT_VERSION_ENTRY -> {
+                    if (tekitVersionProperties != null) {
+                        throw MalformedApkException("the APK has more than one $TEKIT_VERSION_ENTRY")
+                    }
+                    tekitVersionProperties = readEntry(source, entry, MAX_TEKIT_VERSION_BYTES)!!
+                }
                 else -> readEntry(source, entry, null)
             }
         }
@@ -94,7 +111,18 @@ internal object ApkStream {
             signature = signer?.let { md5Hex(it) },
             md5 = source.md5(),
             size = source.position,
+            productVersion = tekitVersionProperties?.let(::readProductVersion),
         )
+    }
+
+    private fun readProductVersion(bytes: ByteArray): String? {
+        val properties = Properties()
+        try {
+            properties.load(bytes.inputStream())
+        } catch (failure: IllegalArgumentException) {
+            throw MalformedApkException("$TEKIT_VERSION_ENTRY is malformed", failure)
+        }
+        return properties.getProperty("productVersion")
     }
 
     private class LocalEntry(

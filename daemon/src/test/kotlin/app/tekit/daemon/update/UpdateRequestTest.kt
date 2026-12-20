@@ -13,8 +13,8 @@ class UpdateRequestTest {
     fun acceptsTheSelfUpdate() {
         val request = UpdateRequest.validate(params(), fileCount = 1)
 
-        assertEquals(55, request.versionCode)
-        assertEquals("1.6.0", request.versionName)
+        assertEquals(110, request.versionCode)
+        assertEquals("tekit", request.versionName)
         assertEquals(SIGNATURE, request.signature)
         assertEquals(MD5, request.md5)
         assertEquals(12_345_678L, request.size)
@@ -22,10 +22,9 @@ class UpdateRequestTest {
     }
 
     @Test
-    fun acceptsAnEmptyVersionName() {
-        val request = UpdateRequest.validate(params(versionName = ""), fileCount = 1)
-
-        assertEquals("", request.versionName)
+    fun rejectsOtherVersionNames() {
+        assertEquals(ErrorCode.BAD_REQUEST, failureOf(params(versionName = "")).code)
+        assertEquals(ErrorCode.BAD_REQUEST, failureOf(params(versionName = "1.6.0")).code)
     }
 
     @Test
@@ -37,13 +36,10 @@ class UpdateRequestTest {
     }
 
     @Test
-    fun rejectsAZeroVersionCode() {
+    fun rejectsOtherVersionCodes() {
         assertEquals(ErrorCode.BAD_REQUEST, failureOf(params(versionCode = 0)).code)
-    }
-
-    @Test
-    fun rejectsANegativeVersionCode() {
-        assertEquals(ErrorCode.BAD_REQUEST, failureOf(params(versionCode = -1)).code)
+        assertEquals(ErrorCode.BAD_REQUEST, failureOf(params(versionCode = 109)).code)
+        assertEquals(ErrorCode.BAD_REQUEST, failureOf(params(versionCode = 111)).code)
     }
 
     @Test
@@ -89,7 +85,7 @@ class UpdateRequestTest {
     }
 
     @Test
-    fun doesNotWriteAnythingForARejectedRequest() {
+    fun describesAnInvalidDigest() {
         val failure = failureOf(params(md5 = "zz"))
 
         assertEquals("md5 zz is not 32 lowercase hex characters", failure.message)
@@ -104,8 +100,8 @@ class UpdateRequestTest {
 
     private fun params(
         packageName: String = Endpoints.APP_PACKAGE,
-        versionCode: Int = 55,
-        versionName: String = "1.6.0",
+        versionCode: Int = 110,
+        versionName: String = "tekit",
         signature: String = SIGNATURE,
         md5: String = MD5,
         size: Long = 12_345_678L,

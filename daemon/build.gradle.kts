@@ -14,8 +14,9 @@ android {
         minSdk = 28
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // An existing Daemon reports the version of the APK it started from.
-        buildConfigField("int", "VERSION_CODE", libs.versions.tekitCode.get())
-        buildConfigField("String", "VERSION_NAME", "\"${libs.versions.tekitName.get()}\"")
+        buildConfigField("int", "VERSION_CODE", libs.versions.tekitAndroidCode.get())
+        buildConfigField("String", "VERSION_NAME", "\"${libs.versions.tekitAndroidName.get()}\"")
+        buildConfigField("String", "PRODUCT_VERSION", "\"${libs.versions.tekitProductVersion.get()}\"")
     }
 
     buildFeatures {

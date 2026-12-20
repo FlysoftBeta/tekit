@@ -18,7 +18,7 @@ import org.junit.rules.TemporaryFolder
 class UpdateRecoveryTest {
     @get:Rule val temp = TemporaryFolder()
 
-    private val target = UpdateState(UpdatePhase.INSTALLING, 56, "900150983cd24fb0d6963f7d28e17f72", 1_000L)
+    private val target = UpdateState(UpdatePhase.INSTALLING, 110, "900150983cd24fb0d6963f7d28e17f72", 1_000L)
 
     @Test
     fun theInstalledTargetCompletesAnOpenInstall() {
@@ -44,31 +44,34 @@ class UpdateRecoveryTest {
     }
 
     @Test
-    fun differentBytesAtTheTargetVersionKeepAYoungInstallOpen() {
+    fun differentBytesAtTheTargetVersionKeepAYoungInstallOpenEvenAfterTheDaemonReceipt() {
         val installed = installedApk("def")
-        val current = target.copy(startedAt = System.currentTimeMillis())
 
-        assertEquals(current, recover(current) { installed })
+        for (phase in listOf(UpdatePhase.INSTALLING, UpdatePhase.INSTALLED)) {
+            val current = target.copy(phase = phase, startedAt = System.currentTimeMillis())
+            assertEquals(current, recover(current) { installed })
+        }
     }
 
     @Test
     fun theDeadlineReportsDifferentBytesAtTheTargetVersion() {
         val installed = installedApk("def")
 
-        val settled = recover(target) { installed }
-
-        assertEquals(UpdatePhase.FAILED, settled.phase)
-        assertEquals("更新超时：域内 Tekit 版本 56 的 APK 与更新包不一致", settled.detail)
+        for (phase in listOf(UpdatePhase.INSTALLING, UpdatePhase.INSTALLED)) {
+            val settled = recover(target.copy(phase = phase)) { installed }
+            assertEquals(UpdatePhase.FAILED, settled.phase)
+            assertEquals("更新超时：域内 Tekit 版本 110 的 APK 与更新包不一致", settled.detail)
+        }
     }
 
     @Test
     fun theDeadlineReportsAnUnreadableBaseApkAtTheTargetVersion() {
-        val installed = UpdateRecovery.InstalledApk(target.targetVersionCode, temp.root.resolve("missing.apk"))
+        val installed = UpdateRecovery.InstalledApk(target.targetVersionCode.toLong(), temp.root.resolve("missing.apk"))
 
         val settled = recover(target) { installed }
 
         assertEquals(UpdatePhase.FAILED, settled.phase)
-        assertEquals("更新超时：无法读取域内 Tekit 版本 56 的 APK", settled.detail)
+        assertEquals("更新超时：无法读取域内 Tekit 版本 110 的 APK", settled.detail)
     }
 
     @Test
@@ -84,30 +87,29 @@ class UpdateRecoveryTest {
     }
 
     @Test
-    fun aLowerInstalledVersionStaysOpenUntilTheDeadline() {
-        val installed = UpdateRecovery.InstalledApk(55, null)
+    fun differentInstalledVersionsStayOpenUntilTheDeadline() {
+        val file = installedApk("abc").baseApk
         val current = target.copy(startedAt = System.currentTimeMillis())
 
-        assertEquals(current, recover(current) { installed })
-        val settled = recover(target) { installed }
-        assertEquals(UpdatePhase.FAILED, settled.phase)
-        assertEquals("更新超时：域内 Tekit 的已安装版本 55 低于目标版本 56", settled.detail)
+        for (code in listOf(109L, 111L)) {
+            val installed = UpdateRecovery.InstalledApk(code, file)
+            assertEquals(current, recover(current) { installed })
+            val settled = recover(target) { installed }
+            assertEquals(UpdatePhase.FAILED, settled.phase)
+            assertEquals("更新超时：域内 Tekit 的已安装 Android 版本代码 $code 与目标 110 不一致", settled.detail)
+        }
     }
 
     @Test
     fun theGraceCoversTheDaemonInstallTimeout() {
-        assertTrue(UpdateRecovery.SETTLE_GRACE_MS >= SelfUpdate.TOTAL_TIMEOUT_MS)
-        assertTrue(
-            SelfUpdate.TOTAL_TIMEOUT_MS >=
-                SelfUpdate.DEFAULT_TIMEOUT_MS * SelfUpdate.INSTALL_COUNT,
-        )
+        assertTrue(UpdateRecovery.SETTLE_GRACE_MS > SelfUpdate.DEFAULT_TIMEOUT_MS)
     }
 
     @Test
-    fun theDaemonReceiptCompletesWithoutReadingTheInstalledApk() {
-        val settled = recover(target.copy(phase = UpdatePhase.INSTALLED)) {
-            throw AssertionError("unexpected APK readback")
-        }
+    fun theDaemonReceiptCompletesWhenReadbackMatchesTheTarget() {
+        val installed = installedApk("abc")
+
+        val settled = recover(target.copy(phase = UpdatePhase.INSTALLED)) { installed }
 
         assertEquals(UpdatePhase.COMPLETE, settled.phase)
         assertNull(settled.detail)
@@ -128,16 +130,6 @@ class UpdateRecoveryTest {
     }
 
     @Test
-    fun aHigherInstalledVersionCompletesWithoutAnApkDigest() {
-        val installed = UpdateRecovery.InstalledApk(57, null)
-
-        val settled = recover(target.copy(targetMd5 = "")) { installed }
-
-        assertEquals(UpdatePhase.COMPLETE, settled.phase)
-        assertNull(settled.detail)
-    }
-
-    @Test
     fun idleAndCompleteRecordsSkipReadback() {
         for (current in listOf(UpdateState(), target.copy(phase = UpdatePhase.COMPLETE))) {
             val settled = recover(current) { throw AssertionError("unexpected APK readback") }
@@ -148,7 +140,7 @@ class UpdateRecoveryTest {
 
     private fun installedApk(bytes: String): UpdateRecovery.InstalledApk {
         val file = temp.newFile("base.apk").apply { writeText(bytes) }
-        return UpdateRecovery.InstalledApk(target.targetVersionCode, file)
+        return UpdateRecovery.InstalledApk(target.targetVersionCode.toLong(), file)
     }
 
     private fun recover(

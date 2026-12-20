@@ -76,7 +76,10 @@ class PrimaryDaemonSessionTest {
     fun versionMismatchAndUnreadableStateNeverSendPolicy() = withSession { fixture ->
         val daemon = FakeDaemon()
         fixture.attach(daemon, 1)
-        daemon.next(Methods.SystemHello).success(Methods.SystemHello, hello(version = 0))
+        daemon.next(Methods.SystemHello).success(
+            Methods.SystemHello,
+            hello(version = "${BuildConfig.PRODUCT_VERSION}-stale"),
+        )
         fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Failed>().first()
         assertTrue(daemon.calls.tryReceive().isFailure)
 
@@ -84,7 +87,7 @@ class PrimaryDaemonSessionTest {
         daemon.next(Methods.SystemHello).success(Methods.SystemHello, hello())
         daemon.next(Methods.SystemStatus).success(
             Methods.SystemStatus,
-            DaemonStatus(123, 1000, DaemonState.SERVING, 0, 1010001, true, true, null),
+            DaemonStatus(123, 1000, DaemonState.SERVING, "", 1010001, true, true, null),
         )
         badStatus?.join()
         assertTrue(daemon.calls.tryReceive().isFailure)
@@ -265,7 +268,7 @@ class PrimaryDaemonSessionTest {
         setupSettled.await()
         assertEquals(CompanionSetupIntent.DONE, AppStateCodec.decode(file.readText()).companionSetupIntent)
 
-        val status = DaemonStatus(321, 1000, DaemonState.SERVING, BuildConfig.VERSION_CODE, 1010001, true, true, null)
+        val status = DaemonStatus(321, 1000, DaemonState.SERVING, BuildConfig.PRODUCT_VERSION, 1010001, true, true, null)
         val permissions = PermissionSnapshot(accessibility = false)
         statusCall.success(Methods.SystemStatus, status)
         daemon.next(Methods.SystemPermissions).success(Methods.SystemPermissions, permissions)
@@ -275,6 +278,30 @@ class PrimaryDaemonSessionTest {
         assertEquals(status, ready.status)
         assertEquals(permissions, ready.permissions)
         assertEquals(listOf(attachment), fixture.ready)
+        assertTrue(daemon.calls.tryReceive().isFailure)
+    }
+
+    @Test
+    fun changedProductVersionOnRefreshRevokesReadiness() = withSession { fixture ->
+        val daemon = FakeDaemon()
+        val attachment = fixture.attach(daemon, 1)
+        daemon.completeHandshake()
+        val ready = fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first()
+        val pinnedClient = fixture.session.requireReadyClient()
+
+        val refresh = checkNotNull(fixture.session.refresh())
+        val staleVersion = "${BuildConfig.PRODUCT_VERSION}-stale"
+        daemon.next(Methods.SystemStatus).success(
+            Methods.SystemStatus,
+            ready.status.copy(daemonVersion = staleVersion),
+        )
+        refresh.join()
+
+        val failed = fixture.session.current as PrimaryDaemonSession.State.Failed
+        assertSame(attachment, failed.attachment)
+        assertTrue(failed.error.contains(staleVersion))
+        assertFalse(fixture.session.client.isAvailable())
+        assertFalse(pinnedClient.isAvailable())
         assertTrue(daemon.calls.tryReceive().isFailure)
     }
 
@@ -294,7 +321,7 @@ class PrimaryDaemonSessionTest {
 
         val stale = checkNotNull(fixture.session.refresh())
         val staleStatus = DaemonStatus(
-            321, 1000, DaemonState.SERVING, BuildConfig.VERSION_CODE, 1010001, true, true, null,
+            321, 1000, DaemonState.SERVING, BuildConfig.PRODUCT_VERSION, 1010001, true, true, null,
         )
         daemon.next(Methods.SystemStatus).success(Methods.SystemStatus, staleStatus)
         val late = daemon.next(Methods.SystemPermissions)
@@ -320,7 +347,7 @@ class PrimaryDaemonSessionTest {
 
         val refresh = checkNotNull(fixture.session.refresh())
         val status = DaemonStatus(
-            321, 1000, DaemonState.SERVING, BuildConfig.VERSION_CODE, 1010001, true, true, "status error",
+            321, 1000, DaemonState.SERVING, BuildConfig.PRODUCT_VERSION, 1010001, true, true, "status error",
         )
         daemon.next(Methods.SystemStatus).success(Methods.SystemStatus, status)
         val refreshReply = daemon.next(Methods.SystemPermissions)

@@ -12,6 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import app.tekit.BuildConfig
 import app.tekit.primary.PrimarySnapshot
 import app.tekit.R
 import app.tekit.primary.apps.SystemApp
@@ -101,16 +102,13 @@ internal fun managedProfileDeleteFailuresText(result: ManagedProfileDeleteResult
 
 private fun failureText(error: RpcError): String = "${error.code.name}：${error.message}"
 
-/** The installed App version shown on the status screen. */
-internal fun appVersion(context: Context): String {
-    val info = installedPackageInfo(context.packageManager, context.packageName)
-        ?: return "?"
-    return context.getString(
+/** The running App's product version and Android version code. */
+internal fun appVersion(context: Context): String =
+    context.getString(
         R.string.app_version,
-        info.versionName ?: "?",
-        info.longVersionCode,
+        BuildConfig.PRODUCT_VERSION,
+        BuildConfig.VERSION_CODE,
     )
-}
 
 /** What the App can show about one managed package; [installed] is false when it is gone. */
 internal data class InstalledAppFacts(

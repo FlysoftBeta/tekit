@@ -20,7 +20,7 @@ internal class CoreHandlers(private val runtime: DaemonRuntime) {
     fun register(handlers: Handlers) = with(handlers) {
         on(Methods.SystemHello) {
             HelloResult(
-                daemonVersionCode = DaemonVersion.code,
+                daemonVersion = DaemonVersion.productVersion,
                 pid = Process.myPid(),
                 uid = Process.myUid(),
                 state = runtime.lifecycle.state,
@@ -32,7 +32,7 @@ internal class CoreHandlers(private val runtime: DaemonRuntime) {
                 pid = Process.myPid(),
                 uid = Process.myUid(),
                 state = runtime.lifecycle.state,
-                daemonVersionCode = DaemonVersion.code,
+                daemonVersion = DaemonVersion.productVersion,
                 appUid = session?.appUid ?: -1,
                 appConnected = session != null,
                 cgroupDetached = runtime.cgroupDetached,

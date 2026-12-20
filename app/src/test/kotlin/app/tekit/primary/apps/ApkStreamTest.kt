@@ -51,6 +51,31 @@ class ApkStreamTest {
     }
 
     @Test
+    fun readsTheProductVersionAssetOnlyWhenRequested() {
+        val apk = zip(deflatedManifest = true, versionProperties = "productVersion=3.0.0\n".toByteArray())
+
+        assertEquals("3.0.0", ApkStream.read(apk.inputStream(), readTekitVersion = true).productVersion)
+        assertNull(ApkStream.read(apk.inputStream()).productVersion)
+    }
+
+    @Test
+    fun limitsTheSizeOfTheProductVersionAsset() {
+        val apk = zip(deflatedManifest = true, versionProperties = ByteArray(2048))
+
+        assertThrows(MalformedApkException::class.java) {
+            ApkStream.read(apk.inputStream(), readTekitVersion = true)
+        }
+        assertNull(ApkStream.read(apk.inputStream()).productVersion)
+    }
+
+    @Test
+    fun returnsNoProductVersionWhenTheAssetIsMissing() {
+        val apk = zip(deflatedManifest = false)
+
+        assertNull(ApkStream.read(apk.inputStream(), readTekitVersion = true).productVersion)
+    }
+
+    @Test
     fun readsInOddChunks() {
         val apk = withSigningBlock(zip(deflatedManifest = true), CERTIFICATE)
         val trickle = object : java.io.InputStream() {
@@ -103,7 +128,7 @@ class ApkStreamTest {
     }
 
     /** A zip with a manifest, a deflated entry with a data descriptor and a stored entry. */
-    private fun zip(deflatedManifest: Boolean): ByteArray {
+    private fun zip(deflatedManifest: Boolean, versionProperties: ByteArray? = null): ByteArray {
         val output = ByteArrayOutputStream()
         ZipOutputStream(output).use { zip ->
             zip.putNextEntry(ZipEntry("classes.dex"))
@@ -117,6 +142,11 @@ class ApkStreamTest {
             )
             zip.write(manifest)
             zip.closeEntry()
+            if (versionProperties != null) {
+                zip.putNextEntry(ZipEntry("assets/tekit-version.properties"))
+                zip.write(versionProperties)
+                zip.closeEntry()
+            }
             val library = ByteArray(70_000) { (it * 7).toByte() }
             zip.putNextEntry(ZipEntry("lib/arm64-v8a/libexample.so").apply { stored(library) })
             zip.write(library)

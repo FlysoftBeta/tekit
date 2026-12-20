@@ -29,7 +29,7 @@ class BridgeProviderInstrumentedTest {
             putBinder(Endpoints.BRIDGE_EXTRA_DAEMON, Binder())
             putInt(Endpoints.BRIDGE_EXTRA_PID, Process.myPid())
             putInt(Endpoints.BRIDGE_EXTRA_UID, Endpoints.SYSTEM_UID)
-            putInt(Endpoints.BRIDGE_EXTRA_VERSION_CODE, BuildConfig.VERSION_CODE)
+            putString(Endpoints.BRIDGE_EXTRA_PRODUCT_VERSION, BuildConfig.PRODUCT_VERSION)
         }
 
         assertThrows(SecurityException::class.java) {

@@ -176,7 +176,7 @@ internal class AppBridge(
                 val provider = handle.provider
                 val extras = Bundle().apply {
                     putBinder(Endpoints.BRIDGE_EXTRA_DAEMON, daemon)
-                    putInt(Endpoints.BRIDGE_EXTRA_VERSION_CODE, DaemonVersion.code)
+                    putString(Endpoints.BRIDGE_EXTRA_PRODUCT_VERSION, DaemonVersion.productVersion)
                     putInt(Endpoints.BRIDGE_EXTRA_PID, Process.myPid())
                     putInt(Endpoints.BRIDGE_EXTRA_UID, Process.myUid())
                 }
@@ -206,8 +206,8 @@ internal class AppBridge(
 
     private fun sessionFrom(reply: Bundle): AppSession = try {
         val versionCode = bridgeSessionVersionCode(
-            optionalInt(reply, Endpoints.BRIDGE_REPLY_VERSION_CODE),
-            DaemonVersion.code,
+            replyProductVersion = reply.getString(Endpoints.BRIDGE_REPLY_PRODUCT_VERSION),
+            replyVersionCode = optionalInt(reply, Endpoints.BRIDGE_REPLY_VERSION_CODE),
         )
         val appUid = requiredInt(reply, Endpoints.BRIDGE_REPLY_APP_UID)
         if (appUid < 0) {
@@ -371,15 +371,24 @@ internal fun bridgeSessionUserId(replyUserId: Int?, expectedUserId: Int): Int {
     return expectedUserId
 }
 
-/** Checks the App build before the daemon accepts any session data. */
-internal fun bridgeSessionVersionCode(replyVersionCode: Int?, daemonVersionCode: Int): Int {
+/** Checks the App's product version and Android package code before accepting session data. */
+internal fun bridgeSessionVersionCode(replyProductVersion: String?, replyVersionCode: Int?): Int {
+    if (replyProductVersion.isNullOrBlank()) {
+        throw RpcException(ErrorCode.PROTOCOL, "the App bridge reply has no productVersion")
+    }
+    if (replyProductVersion != DaemonVersion.productVersion) {
+        throw RpcException(
+            ErrorCode.PROTOCOL,
+            "the App productVersion $replyProductVersion does not match ${DaemonVersion.productVersion}",
+        )
+    }
     if (replyVersionCode == null) {
         throw RpcException(ErrorCode.PROTOCOL, "the App bridge reply has no versionCode")
     }
-    if (replyVersionCode <= 0 || replyVersionCode != daemonVersionCode) {
+    if (replyVersionCode <= 0 || replyVersionCode != DaemonVersion.code) {
         throw RpcException(
             ErrorCode.PROTOCOL,
-            "the App versionCode $replyVersionCode does not match $daemonVersionCode",
+            "the App versionCode $replyVersionCode does not match ${DaemonVersion.code}",
         )
     }
     return replyVersionCode

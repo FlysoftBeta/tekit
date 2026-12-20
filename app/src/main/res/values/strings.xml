@@ -473,7 +473,7 @@
     <string name="maintenance_update">更新</string>
     <string name="maintenance_version">当前版本</string>
     <string name="maintenance_update_pick">安装更新包</string>
-    <string name="maintenance_update_hint">选择完整的 tar.zst 更新包或首个分卷。Daemon 会更新域内 Primary 和已安装的域外 Companion。</string>
+    <string name="maintenance_update_hint">选择完整的 tar.zst 更新包或首个分卷。更新域内 Primary 后，Daemon 会从新安装的 APK 重启。</string>
     <string name="maintenance_remove">移除</string>
     <string name="uninstall_manual_running">等待确认卸载 %1$s…</string>
     <string name="uninstall_manual_stopped">tekit 没有被卸载</string>

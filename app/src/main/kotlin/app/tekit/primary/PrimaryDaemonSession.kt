@@ -167,15 +167,25 @@ internal class PrimaryDaemonSession(
 
     private suspend fun refreshReady(ready: State.Ready) = ready.readbackLock.withLock {
         val rpc = readbackClient(ready)
+        val status = try {
+            readVersionedStatus(rpc)
+        } catch (failure: RpcException) {
+            failRefresh(ready, failure, invalidStatus = failure.code == ErrorCode.PROTOCOL)
+            return@withLock
+        }
         try {
-            val status = rpc.call(Methods.SystemStatus, Unit)
-            requireVersion(status.daemonVersionCode)
             val permissions = rpc.call(Methods.SystemPermissions, Unit)
             updateReady(ready) { it.copy(status = status, readback = Readback(permissions, status.lastError)) }
         } catch (failure: RpcException) {
-            updateReady(ready) {
-                it.copy(readback = Readback(it.permissions, "刷新 daemon 状态失败：${failure.describe()}"))
-            }
+            failRefresh(ready, failure)
+        }
+    }
+
+    private fun failRefresh(ready: State.Ready, failure: RpcException, invalidStatus: Boolean = false) {
+        val error = "刷新 daemon 状态失败：${failure.describe()}"
+        updateReady(ready) {
+            if (invalidStatus) State.Failed(it.session, error)
+            else it.copy(readback = Readback(it.permissions, error))
         }
     }
 
@@ -185,7 +195,7 @@ internal class PrimaryDaemonSession(
     private fun currentReadbackSession(ready: State.Ready): State.Ready? =
         (current as? State.Ready)?.takeIf { it.readbackLock === ready.readbackLock }
 
-    private fun updateReady(session: State.Ready, transform: (State.Ready) -> State.Ready) {
+    private fun updateReady(session: State.Ready, transform: (State.Ready) -> State) {
         synchronized(lock) {
             val ready = currentReadbackSession(session) ?: return
             mutableState.value = transform(ready)
@@ -255,10 +265,8 @@ internal class PrimaryDaemonSession(
         repeat(HANDSHAKE_ATTEMPTS) { attempt ->
             try {
                 val hello = rpc.call(Methods.SystemHello, Unit)
-                requireVersion(hello.daemonVersionCode)
-                val status = rpc.call(Methods.SystemStatus, Unit)
-                requireVersion(status.daemonVersionCode)
-                return status
+                requireVersion(hello.daemonVersion)
+                return readVersionedStatus(rpc)
             } catch (failure: RpcException) {
                 if (attempt == HANDSHAKE_ATTEMPTS - 1 ||
                     (failure.code != ErrorCode.PERMISSION_DENIED && failure.code != ErrorCode.UNAVAILABLE)
@@ -269,11 +277,14 @@ internal class PrimaryDaemonSession(
         error("the handshake requires at least one attempt")
     }
 
-    private fun requireVersion(versionCode: Int) {
-        if (!DaemonVersionCheck.matches(versionCode)) {
+    private suspend fun readVersionedStatus(rpc: DaemonClient): DaemonStatus =
+        rpc.call(Methods.SystemStatus, Unit).also { requireVersion(it.daemonVersion) }
+
+    private fun requireVersion(version: String) {
+        if (!DaemonVersionCheck.matches(version)) {
             throw RpcException(
                 ErrorCode.PROTOCOL,
-                "daemon versionCode $versionCode does not match ${BuildConfig.VERSION_CODE}",
+                "daemon product version '$version' does not match '${BuildConfig.PRODUCT_VERSION}'",
             )
         }
     }
