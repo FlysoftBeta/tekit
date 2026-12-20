@@ -47,7 +47,20 @@ node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke `
 
 测试从空指针创建工作资料、写入指针、安装 Primary、注册 Profile Owner 并等待设置页就绪回执。第二次选择目标时检查是否复用了指针指向的资料。系统包集合按镜像提供的包和 14 项保留清单核对。测试范围不含重装 APK、存储及 VPN 授权、OEM 接口或 Daemon 辅助启动。
 
-## Primary 就绪回执与状态共享
+## Android 9 双用户状态共享
+
+在工作资料建置测试中附加 App 测试 APK。运行器先确认 tekit 仅安装在工作资料中，随后在本次临时镜像的 Main User 中启用同一 Debug APK，登记测试用 Profile Owner 并运行跨资料用例。
+
+```powershell
+.\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
+node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke `
+  --target-apk app/build/outputs/apk/debug/app-debug.apk `
+  --test-apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+```
+
+Debug 启动器在新资料的产品记录中准备自动激活偏好开、VPN 开关偏好关，等 Primary 返回就绪回执后直接打开状态共享页。用例通过两侧的确认界面建立授权，检查 Companion 显示的偏好、正式 Provider 的返回值和单条 URI 的持久读权限，再由 Companion 撤销并核验同一 URI 的查询被拒绝。该测试覆盖共享页内的操作，范围不含从设置首页进入共享页的导航、自动激活执行或 VPN 运行。
+
+## 单用户回执与 URI 授权边界
 
 App 测试需要同时安装 Debug APK 和测试 APK。将 `--avd` 设为 `tekit28_test` 或 `tekit36`，逐台运行。
 
@@ -61,4 +74,4 @@ node tools/emulator/run.js --avd tekit28_test `
 
 启动回执测试在 Main User 验证普通应用调用被拒绝、shell 可查询、资料用户不匹配时读不到回执。匹配的资料用户由内存记录模拟。
 
-状态共享测试启动独立 UID 的测试 Activity。它向正式 Provider 查询，验证拿到 Android URI 读授权的异包调用方也会被拒绝。Debug 专用 Provider 提供固定的偏好数据，用于验证读授权的精确路径、持久化、游标内容和撤销。两个 APK 位于同一 Android 用户。实际跨资料转发、两侧管理员身份以及读取真实产品记录需要在配置了对应角色的两个用户间验证。
+状态共享测试启动独立 UID 的测试 Activity。它向正式 Provider 查询，验证拿到 Android URI 读授权的异包调用方也会被拒绝。Debug 专用 Provider 提供固定的偏好数据，用于验证读授权的精确路径、持久化、游标内容和撤销。两个 APK 位于同一 Android 用户，跨资料用例在缺少工作资料参数时跳过。

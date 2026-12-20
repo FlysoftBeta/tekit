@@ -40,11 +40,13 @@ test('requires the Android 9 test AVD and a dedicated APK for the managed profil
     const options = parseOptions([...api28, ...managed]);
     assert.equal(options.managedProfileSmoke, true);
     assert.equal(options.targetApk, 'app-debug.apk');
+    const sharing = parseOptions([...api28, ...managed, '--test-apk', 'app-debug-androidTest.apk']);
+    assert.equal(sharing.testApk, 'app-debug-androidTest.apk');
     assert.equal(parseOptions([...api28, '--smoke']).managedProfileSmoke, false);
     assert.throws(() => parseOptions(['--avd', 'tekit36', ...managed]), /requires tekit28_test/);
     assert.throws(() => parseOptions([...api28, '--managed-profile-smoke']), /requires --target-apk/);
     assert.throws(() => parseOptions([...api28, ...managed, '--smoke']), /cannot be combined/);
-    assert.throws(() => parseOptions([...api28, ...managed, ...instrumentation]), /instrumentation options/);
+    assert.throws(() => parseOptions([...api28, ...managed, ...instrumentation]), /own instrumentation runner/);
 });
 
 test('requires the fresh emulator user inventory to contain only user 0', () => {
@@ -57,7 +59,7 @@ test('requires the fresh emulator user inventory to contain only user 0', () => 
 
 test('requires one verified managed profile and Primary version from the device', () => {
     const report = 'MANAGED_PROFILE_SMOKE_OK user=10 retained=11 primaryVersionCode=110';
-    assert.doesNotThrow(() => requireManagedProfileSuccess(`${report}\r\r\n`));
+    assert.equal(requireManagedProfileSuccess(`${report}\r\r\n`), '10');
     assert.throws(() => requireManagedProfileSuccess(''), /verified profile/);
     assert.throws(() => requireManagedProfileSuccess(`${report}\n${report}\n`), /verified profile/);
     assert.throws(() => requireManagedProfileSuccess(report.replace('user=10', 'user=0')), /verified profile/);

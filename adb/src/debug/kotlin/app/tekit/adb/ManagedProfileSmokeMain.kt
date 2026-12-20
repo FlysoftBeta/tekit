@@ -20,13 +20,16 @@ object ManagedProfileSmokeMain {
     @Suppress("DEPRECATION")
     fun main(args: Array<String>) {
         try {
-            check(args.size == 1 && args[0] == FIXTURE_PATH) { "Use the emulator test runner" }
+            val statusSharing = args.getOrNull(1) == "--status-sharing"
+            check(args.firstOrNull() == FIXTURE_PATH && args.size == (if (statusSharing) 2 else 1)) {
+                "Use the emulator test runner"
+            }
             check(Process.myUid() == Endpoints.SHELL_UID) { "The test requires the ADB shell UID" }
             check(Build.VERSION.SDK_INT == 28 && Build.SUPPORTED_ABIS.firstOrNull() == "x86_64" &&
                 SystemProperties.get("ro.kernel.qemu") == "1"
             ) { "The test requires an Android 9 x86_64 emulator" }
             if (Looper.getMainLooper() == null) Looper.prepareMainLooper()
-            run(File(args[0]))
+            run(File(args[0]), statusSharing)
         } catch (failure: Throwable) {
             System.err.println("Managed profile smoke failed")
             failure.printStackTrace(System.err)
@@ -35,7 +38,7 @@ object ManagedProfileSmokeMain {
         exitProcess(0)
     }
 
-    private fun run(apk: File) {
+    private fun run(apk: File, statusSharing: Boolean) {
         val system = ShellContext.systemContext()
         val shell = ShellContext.shellContext(system)
         val platform = AndroidProfilePlatform(shell)
@@ -75,7 +78,7 @@ object ManagedProfileSmokeMain {
                 installedSourceDir(packages, fixture, userId)
             }
             requireWakeLock()
-            awaitPrimaryStartup(created.userId, versionCode)
+            awaitPrimaryStartup(created.userId, versionCode, statusSharing)
 
             val reused = profiles.installPrimary(requireWakeLock) { _, freshProfile ->
                 check(!freshProfile) { "The deployment pointer did not select the existing profile" }
@@ -93,11 +96,11 @@ object ManagedProfileSmokeMain {
         )
     }
 
-    private fun awaitPrimaryStartup(userId: Int, versionCode: Int) {
+    private fun awaitPrimaryStartup(userId: Int, versionCode: Int, statusSharing: Boolean) {
         val startup = PrimaryStartup(userId, versionCode)
-        val component = "${Endpoints.APP_PACKAGE}/.SettingsActivity"
+        val activity = if (statusSharing) ".sharing.testfixture.StatusSharingPrimaryLauncherActivity" else ".SettingsActivity"
         val result = ShellCommands.startApp(
-            component,
+            "${Endpoints.APP_PACKAGE}/$activity",
             extras = listOf(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST to startup.request),
             userId = userId,
         )

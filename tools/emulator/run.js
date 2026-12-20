@@ -23,7 +23,7 @@ const managedProfileEntry = 'app.tekit.adb.ManagedProfileSmokeMain';
 const usage = `Usage:
   node tools/emulator/run.js --avd <tekit28_test|tekit36> --smoke
   node tools/emulator/run.js --avd <tekit28_test|tekit36> --test-apk <file> --runner <package/runner> [--target-apk <file>]
-  node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke --target-apk <app-debug.apk>
+  node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke --target-apk <app-debug.apk> [--test-apk <app-debug-androidTest.apk>]
 
 Options:
   --sdk <dir>              Android SDK directory
@@ -67,8 +67,8 @@ function parseOptions(args) {
         }
     } else if (values['managed-profile-smoke']) {
         if (values.avd !== 'tekit28_test') throw new Error('--managed-profile-smoke requires tekit28_test');
-        if (!values['target-apk'] || values['test-apk'] || values.runner) {
-            throw new Error('--managed-profile-smoke requires --target-apk and cannot use instrumentation options');
+        if (!values['target-apk'] || values.runner) {
+            throw new Error('--managed-profile-smoke requires --target-apk and selects its own instrumentation runner');
         }
     } else if (!values['test-apk'] || !values.runner) {
         throw new Error('instrumentation requires --test-apk and --runner');
@@ -355,13 +355,14 @@ function requireOnlyMainUser(output) {
 function requireManagedProfileSuccess(output) {
     const reports = adbLines(output).filter((line) => line.startsWith('MANAGED_PROFILE_SMOKE_OK'));
     const report = reports.length === 1 &&
-        /^MANAGED_PROFILE_SMOKE_OK user=[1-9]\d{0,4} retained=(?:[1-9]|1[0-4]) primaryVersionCode=([1-9]\d{0,9})$/.exec(reports[0]);
-    if (!report || Number(report[1]) > 2_147_483_647) {
+        /^MANAGED_PROFILE_SMOKE_OK user=([1-9]\d{0,4}) retained=(?:[1-9]|1[0-4]) primaryVersionCode=([1-9]\d{0,9})$/.exec(reports[0]);
+    if (!report || Number(report[2]) > 2_147_483_647) {
         throw new Error('The managed profile test did not report a verified profile and a ready Primary version');
     }
+    return report[1];
 }
 
-async function runManagedProfileSmoke(adb, target, timeout) {
+async function runManagedProfileSmoke(adb, target, testApk, timeout) {
     const requireAdb = async (args, deadline) => {
         const result = await adb(args, deadline);
         if (result.code !== 0) throw new Error(`${args.join(' ')} failed\n${result.stdout}${result.stderr}`);
@@ -374,11 +375,36 @@ async function runManagedProfileSmoke(adb, target, timeout) {
     const result = await adb([
         'shell', 'env', `CLASSPATH=${managedProfileFixture}`, '/system/bin/app_process', '/system/bin',
         managedProfileEntry, managedProfileFixture,
+        ...(testApk ? ['--status-sharing'] : []),
     ], timeout);
     process.stdout.write(result.stdout);
     process.stderr.write(result.stderr);
     if (result.code !== 0) throw new Error(`Managed profile test exited with ${result.code}`);
-    requireManagedProfileSuccess(result.stdout);
+    const profileUser = requireManagedProfileSuccess(result.stdout);
+    if (!testApk) return;
+
+    await requireAdb(['shell', 'pm', 'install-existing', '--user', '0', 'app.tekit'], installTimeout);
+    const owner = await requireAdb([
+        'shell', 'dpm', 'set-profile-owner', '--user', '0', 'app.tekit/.primary.PrimaryAdminReceiver',
+    ]);
+    if (!/^Success\b/m.test(owner)) throw new Error(`Could not register the Companion test Profile Owner\n${owner}`);
+    const testInstall = await requireAdb(['install', '--user', '0', '-t', testApk], installTimeout);
+    if (!/^Success\s*$/m.test(testInstall)) throw new Error(`Could not install the status sharing test APK\n${testInstall}`);
+    const launch = await requireAdb([
+        'shell', 'am', 'start', '-W', '--user', profileUser, '-a', 'app.tekit.test.OPEN_STATUS_SHARING',
+        '-n', 'app.tekit/.sharing.testfixture.StatusSharingPrimaryLauncherActivity',
+    ], timeout);
+    if (/Error:|Status: timeout/.test(launch)) throw new Error(`Could not open Primary status sharing\n${launch}`);
+
+    const test = await adb([
+        'shell', 'am', 'instrument', '--user', '0', '-w', '-r', '-e', 'managedProfileUser', profileUser,
+        '-e', 'class', 'app.tekit.sharing.CrossProfileStatusSharingInstrumentedTest',
+        'app.tekit.test/androidx.test.runner.AndroidJUnitRunner',
+    ], timeout);
+    process.stdout.write(test.stdout);
+    process.stderr.write(test.stderr);
+    if (test.code !== 0) throw new Error(`Status sharing instrumentation exited with ${test.code}`);
+    instrumentationCount(test.stdout);
 }
 
 async function run(options, controller) {
@@ -426,8 +452,8 @@ async function run(options, controller) {
         console.log(`Starting ${options.avd} on ${serial}`);
         await waitForBoot(adb, report, options, controller.signal);
         if (options.managedProfileSmoke) {
-            await runManagedProfileSmoke(adb, target, options.testTimeout);
-            outcome = `Managed profile smoke passed on ${serial}`;
+            await runManagedProfileSmoke(adb, target, testApk, options.testTimeout);
+            outcome = `Managed profile${testApk ? ' and status sharing' : ''} smoke passed on ${serial}`;
         } else if (testApk) {
             for (const [apk, flags] of [[target, []], [testApk, ['-t']]]) {
                 if (!apk) continue;
