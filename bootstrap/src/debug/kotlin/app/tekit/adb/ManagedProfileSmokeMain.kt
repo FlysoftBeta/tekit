@@ -68,7 +68,12 @@ object ManagedProfileSmokeMain {
             "The fixture must have a valid Primary version code"
         }
 
-        val deployment = PrimaryDeployment(apk, system, shell)
+        var reinstallPreparations = 0
+        val deployment = PrimaryDeployment(
+            apk, system, shell,
+            ensureOemReinstallWhitelist = { reinstallPreparations++ },
+            applyPrimaryPermissions = { context, primary -> applyAndCheckPermissions(context, packages, primary) },
+        )
         if (scenario == LOCKED_PREFLIGHT) {
             checkLockedPreflight(shell, keyguard, deployment)
             checkNoDeployment(platform, packages)
@@ -84,15 +89,11 @@ object ManagedProfileSmokeMain {
         }
 
         val statusSharing = scenario == STATUS_SHARING
-        val observePermissions = { userId: Int -> checkPermissionChanges(shell, packages, userId) }
         val created = deployment.deploy(
             appConfigBase64 = if (statusSharing) null else encodeConfig("""{"autoActivation":false}"""),
             page = if (statusSharing) StatusSharingPage else PrimaryPage.Settings,
-            beforeInstall = { _, freshProfile ->
-                check(freshProfile) { "The first deployment must create the profile" }
-            },
-            observePermissions = observePermissions,
         )
+        check(reinstallPreparations == 0) { "The first deployment must create the profile" }
         val targetUserId = if (statusSharing) {
             ProvisionedProfile(platform).requireExistingProfile().also { userId ->
                 check(userId == created.userId) { "The deployment pointer selected a different profile" }
@@ -100,15 +101,13 @@ object ManagedProfileSmokeMain {
         } else {
             PrimaryStartup(created.userId, deployment.versionCode).open(PrimaryPage.Settings)
             println("MANAGED_PROFILE_RELAUNCH_OK user=${created.userId}")
-            deployment.deploy(
+            val reinstalled = deployment.deploy(
                 // Applying the default config on reinstall would turn autoActivation back on.
                 appConfigBase64 = encodeConfig("{}"),
-                beforeInstall = { userId, freshProfile ->
-                    check(!freshProfile) { "The deployment pointer did not select the existing profile" }
-                    check(userId == created.userId) { "The deployment pointer selected a different profile" }
-                },
-                observePermissions = observePermissions,
-            ).userId
+            )
+            check(reinstallPreparations == 1) { "Expected one reinstall preparation for the existing profile" }
+            check(reinstalled.userId == created.userId) { "The deployment pointer selected a different profile" }
+            reinstalled.userId
         }
         checkInstalledSystemPackages(packages, targetUserId, retained, expected)
         check(packages.getPackageInfo(Endpoints.APP_PACKAGE, 0, Endpoints.USER_ID) == null) {
@@ -159,7 +158,8 @@ object ManagedProfileSmokeMain {
 
     private fun encodeConfig(config: String): String = Base64.getEncoder().encodeToString(config.toByteArray())
 
-    private fun checkPermissionChanges(shell: Context, packages: IPackageManager, userId: Int): () -> Unit {
+    private fun applyAndCheckPermissions(shell: Context, packages: IPackageManager, primary: InstalledPrimary) {
+        val userId = primary.userId
         val uid = packages.getPackageUid(Endpoints.APP_PACKAGE, 0, userId)
         check(uid > 0) { "tekit is missing for work profile user $userId" }
         val user = UserHandle.getUserHandleForUid(uid)
@@ -172,13 +172,13 @@ object ManagedProfileSmokeMain {
         }
         val modeBefore = appOps.checkOpNoThrow(installSource, uid, Endpoints.APP_PACKAGE)
 
-        return {
-            check(users.getUserRestrictions(user).getBoolean(restriction)) {
-                "The work profile external app installation restriction changed"
-            }
-            check(appOps.checkOpNoThrow(installSource, uid, Endpoints.APP_PACKAGE) == modeBefore) {
-                "The restricted work profile's installation source AppOp changed"
-            }
+        ShellPermissions.applyToPrimary(shell, primary)
+
+        check(users.getUserRestrictions(user).getBoolean(restriction)) {
+            "The work profile external app installation restriction changed"
+        }
+        check(appOps.checkOpNoThrow(installSource, uid, Endpoints.APP_PACKAGE) == modeBefore) {
+            "The restricted work profile's installation source AppOp changed"
         }
     }
 

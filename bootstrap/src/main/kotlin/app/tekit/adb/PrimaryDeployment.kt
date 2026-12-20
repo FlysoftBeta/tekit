@@ -17,6 +17,8 @@ internal class PrimaryDeployment(
     private val apk: File,
     systemContext: Context,
     private val shellContext: Context,
+    private val ensureOemReinstallWhitelist: () -> Unit,
+    private val applyPrimaryPermissions: (Context, InstalledPrimary) -> Unit = ShellPermissions::applyToPrimary,
 ) {
     val versionCode: Int
 
@@ -34,32 +36,27 @@ internal class PrimaryDeployment(
         )
     }
 
-    /** [observePermissions] captures the initial state and returns a check to run after the grants. */
     fun deploy(
         appConfigBase64: String? = null,
         page: PrimaryPage = PrimaryPage.Settings,
-        beforeInstall: ((userId: Int, freshProfile: Boolean) -> Unit)? = null,
-        observePermissions: ((userId: Int) -> (() -> Unit))? = null,
     ): InstalledPrimary {
         val installed = deploymentLock().use {
             holdDeploymentWakeLock(shellContext, warn = ::warnWakeLock) { requireWakeLock ->
                 requireMainUserUnlocked(shellContext)
                 val profiles = ProvisionedProfile(AndroidProfilePlatform(shellContext))
                 val primary = profiles.installPrimary(requireWakeLock) { userId, freshProfile ->
-                    beforeInstall?.invoke(userId, freshProfile)
                     if (freshProfile) {
                         ShellInstaller.installForNewProfile(
                             apk, Endpoints.APP_PACKAGE, userId, shellContext.packageName,
                         )
                     } else {
+                        ensureOemReinstallWhitelist()
                         ShellInstaller.install(apk, Endpoints.APP_PACKAGE, userId)
                     }
                     verifyInstalledPrimary(userId)
                 }
                 requireWakeLock()
-                val verifyPermissions = observePermissions?.invoke(primary.userId)
-                ShellPermissions.applyToPrimary(shellContext, primary)
-                verifyPermissions?.invoke()
+                applyPrimaryPermissions(shellContext, primary)
                 requireMainUserUnlocked(shellContext)
                 requireWakeLock()
                 appConfigBase64?.let {

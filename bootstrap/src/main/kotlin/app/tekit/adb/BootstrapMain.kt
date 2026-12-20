@@ -175,13 +175,11 @@ private object Bootstrap {
         }
         val systemContext = ShellContext.systemContext()
         val shellContext = ShellContext.shellContext(systemContext)
-        val deployment = PrimaryDeployment(File(apkPath), systemContext, shellContext)
-        val (managedUserId, managedSourceDir) = deployment.deploy(
-            appConfigBase64 = appConfigBase64,
-            beforeInstall = { _, freshProfile ->
-                if (!freshProfile) ensureInstallWhitelist()
-            },
+        val deployment = PrimaryDeployment(
+            File(apkPath), systemContext, shellContext,
+            ensureOemReinstallWhitelist = ::ensureInstallWhitelist,
         )
+        val (managedUserId, managedSourceDir) = deployment.deploy(appConfigBase64)
         reportDaemonAssistance { startManagedDaemon(managedSourceDir, managedUserId) }
     }
 
