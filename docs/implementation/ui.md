@@ -57,13 +57,19 @@ Companion 从主用户 VPN 页的“状态共享”区打开“查看域内状�
 
 状态共享页回到前台时立即查询，之后每次读取完成再等 1 秒刷新。Companion 在本次前台刷新期间复用只读 Binder。成功读到的偏好最多显示 2 秒，由后续有效读数续期。离开前台、开始配对或撤销、失去入口管理权限时清空显示并停止刷新。配对或撤销失败通过 Toast 报告。授权与读取见[跨资料状态共享](bridge.md#profile-status-sharing)。
 
-### 应用页
+<a id="应用页"></a>
 
-[`AppsScreen`](../../app/src/main/kotlin/app/tekit/ui/AppsScreen.kt) 提供三个标签，并按当前标签显示工具栏操作。
+### Apps
 
-- “我的应用”列出当前工作资料中 `app.tekit` 以外的非系统应用。选择安装包、打开具有启动入口的应用、请求系统卸载均可在 Daemon 离线时操作。系统确认卸载后按重新查询的包列表判定结果。查询失败时隐藏列表并提供重试。
-- “域外应用”和“系统应用”共用一次目录回读。重新加载时清空旧目录，读取失败时显示错误并停用行操作。“域外应用”结合产品记录和域外目录回读，分别显示包安装、目录登记和安装结果待确认的状态。文件入口分别提供目录登记与安装。列表分别提供域外卸载和删除目录，两个动作各自确认。删除目录的确认提示目录刷新可能触发 OEM 移除。安装、卸载和目录操作需要 Daemon。常驻标记在此页编辑。
-- “系统应用”使用 `mdm.apps` 目录，排除 `app.tekit` 和 [域外应用范围](mdm.md)。每行按版本和状态提供安装、更新或确认卸载。无效行和本地版本较新的行不可操作。Primary 会话就绪、没有进行中的行操作或审阅时可请求应用列表更新。审阅仅应用用户选中的 `(package, change)`，排除清单中的包默认不选且置后，清单可直接编辑保存。每次 Primary 会话就绪以及安装、卸载和应用目录变更后刷新，接入和读取代次共同限定有效回复。代码见 [`SystemAppsScreen.kt`](../../app/src/main/kotlin/app/tekit/ui/SystemAppsScreen.kt) 和 [`AppListReviewDialog.kt`](../../app/src/main/kotlin/app/tekit/ui/AppListReviewDialog.kt)。
+[`AppsScreen`](../../app/src/main/kotlin/app/tekit/ui/AppsScreen.kt) changes the toolbar actions with the selected tab.
+
+- **My Apps (我的应用)** lists non-system packages in the Managed Profile except `app.tekit`. Primary can open a package file, launch an app or request an uninstall while Daemon is offline. After Android confirms an uninstall, [`ProfileUninstall`](../../app/src/main/kotlin/app/tekit/ui/ProfileUninstall.kt) checks the target package against the first successful list read. A failed read hides the list and offers a retry. Later refreshes preserve the outcome of that uninstall.
+- **Outside Apps (域外应用)** shows the Main User installation, MDM registration and any unconfirmed install separately. File actions let the user register an entry or install a package. Uninstalling a package and deleting an entry have separate confirmations. The latter warns that an OEM catalogue refresh can remove the package. This tab also manages the always-run setting.
+- **System Apps (系统应用)** lists `mdm.apps` entries outside the [managed package set](mdm.md) and excludes `app.tekit`. [SystemAppsScreen](../../app/src/main/kotlin/app/tekit/ui/SystemAppsScreen.kt) offers install, update or uninstall based on the installed version. Invalid rows and packages ahead of the catalogue version have no actions. If an RPC may have taken effect, the message says the outcome is unconfirmed. The refreshed catalogue shows the observed package state.
+
+Outside Apps and System Apps require Daemon and share one catalogue read. Primary refreshes it when the session becomes ready and after package or catalogue operations. Refreshing clears the previous list. A failed read shows the error and disables row actions. Only the latest read from the current session can populate the list.
+
+The user can fetch a system app list when the session is ready and no row operation or review is active. [AppListReviewDialog](../../app/src/main/kotlin/app/tekit/ui/AppListReviewDialog.kt) puts blocked packages last and leaves them unchecked. The user can edit the blocklist and apply selected `(package, change)` pairs. A disconnect or session replacement cancels a pending fetch, closes an open review and prompts the user to fetch a new plan. An apply request already sent keeps its own result.
 
 ### 网络、代理面板与配置
 

@@ -40,7 +40,7 @@ Primary 写入基准 APK 与用户选定的拆分时校验文件摘要，逐个�
 
 系统报告成功后，如果读回失败、包缺失或版本不符，安装页提示无法确认结果，释放源文件并只提供关闭操作。系统失败文案可附带回执的 `EXTRA_STATUS_MESSAGE`。安装成功后写入当前资料共享存储的 `Android/obb/<package>`，写入遇到 I/O 或权限错误时，安装页在成功结果中显示 OBB 警告。查询应用启动入口失败时保留安装成功结果，隐藏“打开”按钮。
 
-“我的应用”通过系统卸载界面提出请求，在回到前台后通过当前资料的 `PackageManager` 查询应用列表。收到 `RESULT_OK` 时按本次请求的包名判断，列表中缺少该包才显示已卸载，列表中仍有该包则显示应用仍在域内。目标包名缺失或查询失败时显示结果无法确认，查询失败时提供重试。系统取消、拒绝和其他失败按回执提示。
+In **My Apps (我的应用)**, Android handles uninstall confirmation. On `RESULT_OK`, Primary checks the requested package against the first successful `PackageManager` list read in the Managed Profile. Absence confirms removal. If the package is present, the page reports that it remains installed. A missing target or a failed read leaves the result unconfirmed. A failed read can be retried. After a successful read, reinstalling the same package updates the list without changing the earlier uninstall result. Cancellation, refusal and other errors use the system result code.
 
 ## 域外文件登记与安装
 

@@ -150,7 +150,8 @@ class ProductRuntime internal constructor(
     val configLoaded: Boolean get() = record.loaded
 
     val state: AppState get() = snapshot.state
-    val daemonReady: Boolean get() = daemonSession.readyAttachment() != null
+    internal val daemonGeneration: Long? get() = daemonSession.readyAttachment()?.generation
+    val daemonReady: Boolean get() = daemonGeneration != null
     val daemonAttached: Boolean get() = daemonSession.attached
     val lastError: String? get() = snapshot.lastError
     val lastUpdateMessage: String? get() = snapshot.lastUpdateMessage

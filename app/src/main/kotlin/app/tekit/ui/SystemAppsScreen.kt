@@ -86,7 +86,13 @@ internal fun SystemAppsScreen(
                 item(key = "daemon") {
                     DaemonNotice(connected = false, onOpenStatus = onOpenStatus)
                 }
-            } else {
+            }
+            if (update == AppListUpdateState.PlanExpired) {
+                item(key = "expired-plan") {
+                    AppListOutcome(stringResource(R.string.apps_update_list_plan_expired), failed = true)
+                }
+            }
+            if (connected) {
                 appListOutcome(update)?.let { (message, failed) ->
                     item(key = "update") { AppListOutcome(message = message, failed = failed) }
                 }

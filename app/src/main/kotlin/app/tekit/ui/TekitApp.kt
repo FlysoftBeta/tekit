@@ -403,15 +403,18 @@ internal fun TekitApp(runtime: ProductRuntime) {
             onCancel = { ui.cancelTrial(trial) },
         )
     }
-    (ui.appListUpdate as? AppListUpdateState.Review)?.let { review ->
-        AppListReviewDialog(
-            plan = review.plan,
-            blocklist = snapshot.state.appListBlocklist,
-            blocklistError = review.blocklistError,
-            onSaveBlocklist = ui::saveAppListBlocklist,
-            onApply = ui::applyAppList,
-            onDismiss = ui::dismissAppListUpdate,
-        )
+    val review = ui.appListUpdate as? AppListUpdateState.Review
+    if (review != null && review.request.generation == snapshot.daemonGeneration) {
+        key(review.request) {
+            AppListReviewDialog(
+                plan = review.plan,
+                blocklist = snapshot.state.appListBlocklist,
+                blocklistError = review.blocklistError,
+                onSaveBlocklist = { ui.saveAppListBlocklist(review.request, it) },
+                onApply = { ui.applyAppList(review.request, it) },
+                onDismiss = { ui.dismissAppListUpdate(review.request) },
+            )
+        }
     }
     ui.removalFailure?.let { failure ->
         AlertDialog(

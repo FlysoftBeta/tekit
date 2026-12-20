@@ -73,9 +73,11 @@ node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke `
 
 Primary 通过 `InstallPackages.prepare` 和 `ProfileApps.install` 提交安装请求。用例要求返回安装来源受限错误、未调用确认回调，且 `PackageManager` 与域内应用列表均查不到样本。运行器检查 `tekitProfileInstall=blockedByPolicy`、instrumentation 成功结果和 Main User 中 tekit 与样本均未安装。
 
-## Android 9 域内安装确认
+<a id="android-9-域内安装确认"></a>
 
-使用与受限用例相同的三个 Debug APK，在独立的临时工作资料中运行。
+## Android 9 install, uninstall and reinstall in My Apps
+
+Run the three Debug APKs from the restricted install test in a fresh, disposable Managed Profile.
 
 ```powershell
 node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke `
@@ -84,11 +86,17 @@ node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke `
   --confirmed-install-apk tools/emulator/install-fixture/build/outputs/apk/debug/install-fixture-debug.apk
 ```
 
-Google APIs 镜像的安装确认界面由 `com.google.android.packageinstaller` 提供。运行器在完成系统包保留清单检查后，单独为测试资料启用该系统包。样本由 Primary 的安装会话提交。资料中的 tekit 是未关联的 Profile Owner，测试期间 Daemon 未连接。
+The Google APIs image uses `com.google.android.packageinstaller` for system confirmation. After checking the profile’s retained system packages, the runner enables that installer in the test profile. Primary runs as an unaffiliated Profile Owner, with Daemon disconnected.
 
-测试检查样本的调试签名、包名、版本和标签，并要求样本没有代码、权限或组件。测试管理员只调整自己在临时工作资料中设置的[安装来源限制](../primitives/03-install.md#工作资料的安装策略)，在用例退出时恢复。其他来源的限制生效时，用例失败。
+[ProfileInstallInstrumentedTest](../../app/src/androidTest/kotlin/app/tekit/primary/apps/ProfileInstallInstrumentedTest.kt) checks the fixture’s debug signature, package name, version and label. It requires an APK with no code, permissions or components. The test administrator temporarily changes only its own [install-source restriction](../primitives/03-install.md#工作资料的安装策略) and restores it on exit. Restrictions from another authority fail the test.
 
-用例依赖镜像的英文界面。UI Automator 在 Android 设置中选择 tekit 作为安装来源，核对系统安装界面的宿主和样本标签后点击“Install”。测试要求收到系统确认请求和成功结果，并核对 `PackageManager` 与域内应用列表中的版本。运行器检查 `tekitProfileInstall=confirmedByUser`、instrumentation 成功结果和工作资料中的样本安装记录，并核对 Main User 中没有 tekit 和样本。
+The test uses the English system UI. UI Automator selects tekit as an installation source in Android Settings and verifies the installer package and fixture label before confirming installation.
+
+1. Check the installed version in `PackageManager` and the profile app list.
+2. Open **My Apps (我的应用)**, locate the fixture by label, package and version, and confirm removal in the system dialog. Check the result on the page and verify that the package is absent.
+3. Reinstall the fixture while the original settings task is in the background. Bring that task forward and check that the same activity lists the fixture without reporting the earlier uninstall as unsuccessful.
+
+The runner requires `tekitProfileInstall=confirmedByUser`, `tekitProfileUninstall=passed` and a passing instrumentation result. It checks that the fixture is installed in the Managed Profile and that Main User has neither tekit nor the fixture.
 
 ## Android 9 双用户状态共享与 VPN 配对
 

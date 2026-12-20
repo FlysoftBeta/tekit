@@ -1,6 +1,5 @@
 package app.tekit.ui
 
-import android.app.Activity
 import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,12 +28,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -72,11 +74,14 @@ internal fun AppsScreen(
     onUninstallSystemApp: (SystemApp) -> Unit,
     onOpenStatus: () -> Unit,
 ) {
+    val tabStates = rememberSaveableStateHolder()
     Column(Modifier.fillMaxSize()) {
         AppsTabRow(tab = tab, onSelect = onSelectTab)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
-                AppsTab.MINE -> ProfileAppsScreen()
+                AppsTab.MINE -> tabStates.SaveableStateProvider(AppsTab.MINE.name) {
+                    ProfileAppsScreen()
+                }
                 AppsTab.OUTSIDE -> OutsideAppsScreen(
                     snapshot = snapshot,
                     catalogue = catalogue,
@@ -145,11 +150,12 @@ private fun ProfileAppsScreen() {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var readback by remember { mutableStateOf<Result<List<ProfileApp>>?>(null) }
     var actionError by remember { mutableStateOf<Int?>(null) }
-    var uninstallPackage by rememberSaveable { mutableStateOf<String?>(null) }
-    var uninstallResult by rememberSaveable { mutableStateOf<Int?>(null) }
+    var uninstallState by rememberSaveable(stateSaver = ProfileUninstall.Saver) {
+        mutableStateOf(ProfileUninstall.Idle)
+    }
     var refresh by remember { mutableStateOf(0) }
     val uninstall = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        uninstallResult = result.resultCode
+        uninstallState = uninstallState.receiveActivityResult(result.resultCode)
         readback = null
         refresh++
     }
@@ -164,11 +170,14 @@ private fun ProfileAppsScreen() {
             } catch (failure: Exception) {
                 Result.failure(failure)
             }
-            if (refresh == request) readback = result
+            if (refresh == request) {
+                readback = result
+                uninstallState = uninstallState.readback(result)
+            }
         }
     }
     val observedApps = readback
-    val message = actionError ?: profileUninstallMessage(uninstallResult, uninstallPackage, observedApps)
+    val message = actionError ?: uninstallState.message
     PageContent {
         Hint(stringResource(R.string.apps_inside_title))
         message?.let { Hint(stringResource(it)) }
@@ -202,25 +211,26 @@ private fun ProfileAppsScreen() {
                                         }
                                     }) { Text(stringResource(R.string.install_open_app)) }
                                 }
+                                val uninstallLabel = stringResource(
+                                    R.string.apps_inside_uninstall_action, app.label, app.packageName,
+                                )
                                 IconButton(
-                                    enabled = uninstallPackage == null || uninstallResult != null,
+                                    modifier = Modifier.semantics { contentDescription = uninstallLabel },
+                                    enabled = !uninstallState.awaitingActivityResult,
                                     onClick = {
-                                        if (uninstallPackage != null && uninstallResult == null) return@IconButton
-                                        uninstallPackage = app.packageName
-                                        uninstallResult = null
+                                        if (uninstallState.awaitingActivityResult) return@IconButton
+                                        uninstallState = ProfileUninstall.start(app.packageName)
                                         actionError = null
                                         try {
                                             uninstall.launch(ProfileApps.uninstallIntent(app.packageName))
                                         } catch (_: ActivityNotFoundException) {
-                                            uninstallPackage = null
-                                            actionError = R.string.apps_inside_uninstall_failed
+                                            uninstallState = ProfileUninstall.Failed
                                         } catch (_: SecurityException) {
-                                            uninstallPackage = null
-                                            actionError = R.string.apps_inside_uninstall_failed
+                                            uninstallState = ProfileUninstall.Failed
                                         }
                                     },
                                 ) {
-                                    Icon(TekitIcons.Delete, stringResource(R.string.apps_uninstall))
+                                    Icon(TekitIcons.Delete, contentDescription = null)
                                 }
                             }
                         },
@@ -229,22 +239,6 @@ private fun ProfileAppsScreen() {
             }
         }
     }
-}
-
-internal fun profileUninstallMessage(
-    resultCode: Int?,
-    packageName: String?,
-    readback: Result<List<ProfileApp>>?,
-): Int? = when (resultCode) {
-    null -> null
-    Activity.RESULT_CANCELED -> R.string.apps_inside_uninstall_cancelled
-    Activity.RESULT_OK -> when {
-        packageName == null || readback?.isFailure == true -> R.string.apps_inside_uninstall_unknown
-        readback == null -> null
-        readback.getOrThrow().any { it.packageName == packageName } -> R.string.apps_inside_uninstall_present
-        else -> R.string.apps_inside_uninstall_done
-    }
-    else -> R.string.apps_inside_uninstall_failed
 }
 
 @Composable
@@ -396,7 +390,7 @@ internal fun UpdateAppListAction(
     update: AppListUpdateState,
     onStart: () -> Unit,
 ) {
-    if (update == AppListUpdateState.Planning || update == AppListUpdateState.Applying) {
+    if (update is AppListUpdateState.Planning || update == AppListUpdateState.Applying) {
         CircularProgressIndicator(Modifier.size(Spacing.Large), strokeWidth = 2.dp)
     } else {
         Button(onClick = onStart, enabled = enabled) {

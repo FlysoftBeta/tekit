@@ -411,17 +411,21 @@ function crossProfileInstrumentationArguments(profileUser, vpnSmoke) {
     ];
 }
 
-function requireCrossProfileInstrumentationSuccess(output, vpnSmoke) {
+function requireInstrumentationReports(output, scenario, reports) {
     instrumentationCount(output);
     const lines = adbLines(output);
+    for (const report of reports) {
+        if (!lines.includes(`INSTRUMENTATION_STATUS: ${report}`)) {
+            throw new Error(`${scenario} instrumentation did not report ${report}`);
+        }
+    }
+}
+
+function requireCrossProfileInstrumentationSuccess(output, vpnSmoke) {
     const required = vpnSmoke
         ? ['tekitVpnSmoke=passed']
         : ['tekitProfileAvailabilitySmoke=passed', 'tekitPrimaryPointer=passed'];
-    for (const report of [...required, 'tekitStatusReader=passed']) {
-        if (!lines.includes(`INSTRUMENTATION_STATUS: ${report}`)) {
-            throw new Error(`Cross-profile smoke instrumentation did not report ${report}`);
-        }
-    }
+    requireInstrumentationReports(output, 'Cross-profile smoke', [...required, 'tekitStatusReader=passed']);
 }
 
 function profileInstallInstrumentationArguments(profileUser, confirmedInstall) {
@@ -434,11 +438,9 @@ function profileInstallInstrumentationArguments(profileUser, confirmedInstall) {
 }
 
 function requireProfileInstallInstrumentationSuccess(output, confirmedInstall) {
-    instrumentationCount(output);
-    const report = `tekitProfileInstall=${confirmedInstall ? 'confirmedByUser' : 'blockedByPolicy'}`;
-    if (!adbLines(output).includes(`INSTRUMENTATION_STATUS: ${report}`)) {
-        throw new Error(`Profile install instrumentation did not report ${report}`);
-    }
+    requireInstrumentationReports(output, 'Profile install', confirmedInstall
+        ? ['tekitProfileInstall=confirmedByUser', 'tekitProfileUninstall=passed']
+        : ['tekitProfileInstall=blockedByPolicy']);
 }
 
 function requireNoMainUserTestPackages(output) {

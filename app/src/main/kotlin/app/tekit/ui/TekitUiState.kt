@@ -9,6 +9,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import app.tekit.ipc.DaemonStreamWriteException
 import app.tekit.primary.AppliedDisplayTrial
 import app.tekit.primary.DisplayBaseline
 import app.tekit.primary.DisplayTrialCleanupException
@@ -59,10 +60,18 @@ internal sealed interface AppListUpdateState {
     data object Idle : AppListUpdateState
 
     /** Fetching the OEM list and asking the daemon for a plan. */
-    data object Planning : AppListUpdateState
+    class Planning(val generation: Long) : AppListUpdateState {
+        var fetchJob: Job? = null
+    }
 
     /** The planned changes wait for the user; [blocklistError] is the last blocklist save failure. */
-    data class Review(val plan: AppListPlan, val blocklistError: String? = null) : AppListUpdateState
+    data class Review(
+        val plan: AppListPlan,
+        val request: Planning,
+        val blocklistError: String? = null,
+    ) : AppListUpdateState
+
+    data object PlanExpired : AppListUpdateState
 
     /** Writing the selected changes; nothing is left to review. */
     data object Applying : AppListUpdateState
@@ -70,6 +79,54 @@ internal sealed interface AppListUpdateState {
     data class Done(val message: String) : AppListUpdateState
 
     data class Failed(val message: String) : AppListUpdateState
+
+    val requestInProgress: Planning?
+        get() = when (this) {
+            is Planning -> this
+            is Review -> request
+            else -> null
+        }
+
+    fun expirePlan(generation: Long?): AppListUpdateState {
+        val request = requestInProgress ?: return this
+        return if (request.generation == generation) this else PlanExpired
+    }
+
+    fun acceptsPlan(request: Planning, generation: Long?): Boolean =
+        requestInProgress === request && request.generation == generation
+}
+
+internal enum class SystemAppOperation(
+    @StringRes val success: Int,
+    @StringRes private val failed: Int,
+    @StringRes private val unconfirmed: Int,
+) {
+    INSTALL(
+        R.string.msg_system_app_installed,
+        R.string.msg_system_app_install_failed,
+        R.string.msg_system_app_install_unconfirmed,
+    ),
+    UPDATE(
+        R.string.msg_system_app_updated,
+        R.string.msg_system_app_update_failed,
+        R.string.msg_system_app_update_unconfirmed,
+    ),
+    UNINSTALL(
+        R.string.msg_system_app_uninstalled,
+        R.string.msg_system_app_uninstall_failed,
+        R.string.msg_system_app_uninstall_unconfirmed,
+    );
+
+    @StringRes
+    fun failureMessage(failure: Exception): Int {
+        val rpc = when (failure) {
+            is RpcException -> failure
+            is DaemonStreamWriteException ->
+                if (failure.inputRejected) null else failure.callFailure as? RpcException
+            else -> null
+        }
+        return if (rpc?.code?.mayHaveExecuted == true) unconfirmed else failed
+    }
 }
 
 /**
@@ -135,6 +192,7 @@ internal class TekitUiState(
     private var systemLoadGeneration = 0
 
     fun onDaemonSessionChanged(generation: Long?) {
+        expireAppListPlan(runtime.daemonGeneration)
         densityGeneration = generation
         densityBaseline = null
         densityPercent = null
@@ -440,16 +498,23 @@ internal class TekitUiState(
         }
     }
 
-    fun installSystemApp(app: SystemApp) {
-        runSystemAppInstall(app, R.string.msg_system_app_installed)
+    fun installSystemApp(app: SystemApp) = runSystemAppOperation(app, SystemAppOperation.INSTALL) {
+        SystemApps.install(runtime, app)
     }
 
-    fun updateSystemApp(app: SystemApp) {
-        runSystemAppInstall(app, R.string.msg_system_app_updated)
+    fun updateSystemApp(app: SystemApp) = runSystemAppOperation(app, SystemAppOperation.UPDATE) {
+        SystemApps.install(runtime, app)
     }
 
-    /** Downloads, validates and installs one system app; [successRes] says install or update. */
-    private fun runSystemAppInstall(app: SystemApp, @StringRes successRes: Int) {
+    fun uninstallSystemApp(app: SystemApp) = runSystemAppOperation(app, SystemAppOperation.UNINSTALL) {
+        SystemApps.uninstall(runtime, app.row.packageName)
+    }
+
+    private fun runSystemAppOperation(
+        app: SystemApp,
+        operation: SystemAppOperation,
+        run: suspend () -> Unit,
+    ) {
         val packageName = app.row.packageName
         if (!runtime.daemonReady) {
             showMessage(ProductRuntime.NEEDS_DAEMON)
@@ -460,46 +525,14 @@ internal class TekitUiState(
         systemBusy = systemBusy + packageName
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { SystemApps.install(runtime, app) }
-                showMessage(context.getString(successRes, app.displayName()))
+                withContext(Dispatchers.IO) { run() }
+                showMessage(context.getString(operation.success, app.displayName()))
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
                 showMessage(
                     context.getString(
-                        R.string.msg_system_app_install_failed,
-                        app.displayName(),
-                        failure.describe(),
-                    ),
-                )
-            } finally {
-                systemBusy = systemBusy - packageName
-                busy = false
-            }
-            loadSystemApps()
-        }
-    }
-
-    /** Removes the package but keeps the catalogue row, so the app stays listed as not installed. */
-    fun uninstallSystemApp(app: SystemApp) {
-        val packageName = app.row.packageName
-        if (!runtime.daemonReady) {
-            showMessage(ProductRuntime.NEEDS_DAEMON)
-            return
-        }
-        if (appsCatalogue == null || busy || packageName in systemBusy) return
-        busy = true
-        systemBusy = systemBusy + packageName
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) { SystemApps.uninstall(runtime, packageName) }
-                showMessage(context.getString(R.string.msg_system_app_uninstalled, app.displayName()))
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (failure: Exception) {
-                showMessage(
-                    context.getString(
-                        R.string.msg_system_app_uninstall_failed,
+                        operation.failureMessage(failure),
                         app.displayName(),
                         failure.describe(),
                     ),
@@ -515,40 +548,66 @@ internal class TekitUiState(
     /** Fetches the OEM list and either opens the review or applies an empty plan at once. */
     fun startAppListUpdate() {
         if (busy) return
-        if (!runtime.daemonReady) {
+        val generation = runtime.daemonGeneration
+        expireAppListPlan(generation)
+        if (generation == null) {
+            if (appListUpdate == AppListUpdateState.PlanExpired) return
             appListUpdate = AppListUpdateState.Failed(
                 context.getString(R.string.apps_update_list_daemon_required),
             )
             return
         }
         if (appListUpdate is AppListUpdateState.Review ||
-            appListUpdate == AppListUpdateState.Planning ||
+            appListUpdate is AppListUpdateState.Planning ||
             appListUpdate == AppListUpdateState.Applying
         ) {
             return
         }
-        appListUpdate = AppListUpdateState.Planning
-        scope.launch {
+        val request = AppListUpdateState.Planning(generation)
+        appListUpdate = request
+        val fetch = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val plan = withContext(Dispatchers.IO) { runtime.appListPlan() }
+                if (!acceptsAppListPlan(request)) return@launch
                 if (plan.entries.isEmpty()) {
                     applyAppListPlan(plan, emptyList())
                 } else {
-                    appListUpdate = AppListUpdateState.Review(plan)
+                    appListUpdate = AppListUpdateState.Review(plan, request)
                 }
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                appListUpdate = AppListUpdateState.Failed(
-                    context.getString(R.string.apps_update_list_failed, failure.describe()),
-                )
+                if (acceptsAppListPlan(request)) {
+                    appListUpdate = AppListUpdateState.Failed(
+                        context.getString(R.string.apps_update_list_failed, failure.describe()),
+                    )
+                }
+            } finally {
+                request.fetchJob = null
             }
+        }
+        request.fetchJob = fetch
+        fetch.start()
+    }
+
+    private fun expireAppListPlan(generation: Long?) {
+        val previous = appListUpdate
+        val current = previous.expirePlan(generation)
+        if (current !== previous) {
+            appListUpdate = current
+            previous.requestInProgress?.fetchJob?.cancel()
         }
     }
 
+    private fun acceptsAppListPlan(request: AppListUpdateState.Planning): Boolean {
+        val generation = runtime.daemonGeneration
+        expireAppListPlan(generation)
+        return appListUpdate.acceptsPlan(request, generation)
+    }
+
     /** Saves [packages] as the blocklist; a failure stays inside the open review. */
-    fun saveAppListBlocklist(packages: Set<String>) {
-        if (appListUpdate !is AppListUpdateState.Review) return
+    fun saveAppListBlocklist(request: AppListUpdateState.Planning, packages: Set<String>) {
+        if (!acceptsAppListPlan(request)) return
         scope.launch {
             val error = try {
                 withContext(Dispatchers.IO) { runtime.updateAppListBlocklist(packages) }
@@ -558,12 +617,14 @@ internal class TekitUiState(
             } catch (failure: Exception) {
                 context.getString(R.string.apps_update_list_blocklist_failed, failure.describe())
             }
+            if (!acceptsAppListPlan(request)) return@launch
             val review = appListUpdate as? AppListUpdateState.Review ?: return@launch
             appListUpdate = review.copy(blocklistError = error)
         }
     }
 
-    fun applyAppList(selected: Set<AppListChangeKey>) {
+    fun applyAppList(request: AppListUpdateState.Planning, selected: Set<AppListChangeKey>) {
+        if (!acceptsAppListPlan(request)) return
         val review = appListUpdate as? AppListUpdateState.Review ?: return
         applyAppListPlan(review.plan, selected.toList())
     }
@@ -601,7 +662,8 @@ internal class TekitUiState(
         }
     }
 
-    fun dismissAppListUpdate() {
+    fun dismissAppListUpdate(request: AppListUpdateState.Planning) {
+        if (!acceptsAppListPlan(request)) return
         if (appListUpdate !is AppListUpdateState.Review) return
         appListUpdate = AppListUpdateState.Done(
             context.getString(R.string.apps_update_list_cancelled),

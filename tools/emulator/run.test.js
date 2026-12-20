@@ -237,7 +237,14 @@ test('requires the selected install report and a passing test', () => {
         assert.throws(() => requireProfileInstallInstrumentationSuccess(ordinaryOutput, confirmed), new RegExp(expected));
         assert.throws(() => requireProfileInstallInstrumentationSuccess(`${otherReport}\r\n${ordinaryOutput}`, confirmed),
             new RegExp(expected));
-        assert.doesNotThrow(() => requireProfileInstallInstrumentationSuccess(`${report}\r\r\n${ordinaryOutput}`, confirmed));
+        const installOnly = `${report}\r\r\n${ordinaryOutput}`;
+        if (confirmed) {
+            assert.throws(() => requireProfileInstallInstrumentationSuccess(installOnly, true), /tekitProfileUninstall=passed/);
+            assert.doesNotThrow(() => requireProfileInstallInstrumentationSuccess(
+                `INSTRUMENTATION_STATUS: tekitProfileUninstall=passed\r\n${installOnly}`, true));
+        } else {
+            assert.doesNotThrow(() => requireProfileInstallInstrumentationSuccess(installOnly, false));
+        }
         assert.throws(() => requireProfileInstallInstrumentationSuccess(`${report}\r\n${summary}`, confirmed), /at least one/);
     }
 });

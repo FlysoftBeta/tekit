@@ -1,8 +1,10 @@
 package app.tekit.primary.apps
 
 import android.Manifest
+import android.app.ActivityManager
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -14,6 +16,7 @@ import android.os.SystemClock
 import android.os.UserManager
 import android.provider.Settings
 import android.widget.Button
+import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
@@ -22,10 +25,12 @@ import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import app.tekit.R
 import app.tekit.RuntimeRole
+import app.tekit.SettingsActivity
 import app.tekit.TekitApplication
 import app.tekit.currentUserId
 import app.tekit.ipc.DaemonRegistry
 import app.tekit.primary.PrimaryAdminReceiver
+import app.tekit.protocol.Endpoints
 import app.tekit.state.AppStateStore
 import java.io.File
 import java.util.regex.Pattern
@@ -44,7 +49,7 @@ import org.junit.rules.Timeout
 
 class ProfileInstallInstrumentedTest {
     @get:Rule
-    val timeout: Timeout = Timeout.seconds(60)
+    val timeout: Timeout = Timeout.seconds(120)
 
     @Test
     @Suppress("DEPRECATION")
@@ -154,7 +159,10 @@ class ProfileInstallInstrumentedTest {
             }
 
             assertFalse("The profile install smoke finished with a Daemon connection", DaemonRegistry.isConnected())
-            instrumentation.sendStatus(2, Bundle().apply { putString("tekitProfileInstall", receipt) })
+            instrumentation.sendStatus(2, Bundle().apply {
+                putString("tekitProfileInstall", receipt)
+                if (mode == "confirmed") putString("tekitProfileUninstall", "passed")
+            })
         } finally {
             apk.delete()
         }
@@ -218,42 +226,10 @@ class ProfileInstallInstrumentedTest {
             assertFalse("Another policy source controls $restriction", users.hasUserRestriction(restriction))
             assertFalse("The confirmation test requires a fresh installation-source choice", packages.canRequestPackageInstalls())
             allowInstallSource(app, device)
-
-            var confirmationShown = false
-            val warning = try {
-                runBlocking {
-                    withTimeout(30_000) {
-                        ProfileApps.install(app, prepared, prepared.plan.defaults) { intent ->
-                            assertFalse("The session requested confirmation twice", confirmationShown)
-                            openSystemActivity(app, intent, INSTALLER_PACKAGE)
-                            requireObject(device, By.pkg(INSTALLER_PACKAGE).text(FIXTURE_LABEL), "fixture label")
-                            val install = requireObject(
-                                device,
-                                By.pkg(INSTALLER_PACKAGE).clazz(Button::class.java)
-                                    .text(Pattern.compile("Install", Pattern.CASE_INSENSITIVE)).clickable(true).enabled(true),
-                                "installer confirmation button",
-                            )
-                            assertEquals("The system installer must be in the foreground", INSTALLER_PACKAGE, device.currentPackageName)
-                            install.click()
-                            confirmationShown = true
-                        }
-                    }
-                }
-            } catch (failure: ProfileInstallException) {
-                throw AssertionError("${app.getString(failure.messageId)} (${failure.detail})", failure)
-            } catch (failure: TimeoutCancellationException) {
-                throw AssertionError("No final install result (confirmation tapped: $confirmationShown)", failure)
-            }
-            assertTrue("The install session must request system confirmation", confirmationShown)
-            assertNull("Fixture installation returned a warning", warning)
-            val installed = packages.getPackageInfo(FIXTURE_PACKAGE, 0)
-            assertEquals(FIXTURE_VERSION_CODE.toLong(), installed.longVersionCode)
-            assertEquals(FIXTURE_VERSION_NAME, installed.versionName)
-            val listed = checkNotNull(ProfileApps.list(app).singleOrNull { it.packageName == FIXTURE_PACKAGE }) {
-                "ProfileApps did not list one installed $FIXTURE_PACKAGE"
-            }
-            assertEquals(FIXTURE_LABEL, listed.label)
-            assertEquals(FIXTURE_VERSION_NAME, listed.version)
+            installFixtureWithConfirmation(app, prepared, device, "Install")
+            assertFixtureInstalled(app)
+            assertUninstallAndReinstallInMyApps(app, prepared, device)
+            assertFixtureInstalled(app)
         } finally {
             policy.addUserRestriction(admin, restriction)
         }
@@ -261,10 +237,157 @@ class ProfileInstallInstrumentedTest {
         assertTrue("The restored restriction must apply to the test profile", users.hasUserRestriction(restriction))
     }
 
+    private fun installFixtureWithConfirmation(
+        app: TekitApplication,
+        prepared: PreparedInstall,
+        device: UiDevice,
+        operation: String,
+    ) {
+        var confirmationShown = false
+        val warning = try {
+            runBlocking {
+                withTimeout(30_000) {
+                    ProfileApps.install(app, prepared, prepared.plan.defaults) { intent ->
+                        assertFalse("$operation requested confirmation twice", confirmationShown)
+                        app.startActivity(systemActivityIntent(app, intent, INSTALLER_PACKAGE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        requireObject(device, By.pkg(INSTALLER_PACKAGE).text(FIXTURE_LABEL), "$operation fixture label")
+                        val install = requireObject(
+                            device,
+                            By.pkg(INSTALLER_PACKAGE).clazz(Button::class.java)
+                                .text(Pattern.compile("Install", Pattern.CASE_INSENSITIVE)).clickable(true).enabled(true),
+                            "$operation confirmation button",
+                        )
+                        assertEquals("The system installer must be in the foreground", INSTALLER_PACKAGE, device.currentPackageName)
+                        install.click()
+                        confirmationShown = true
+                    }
+                }
+            }
+        } catch (failure: ProfileInstallException) {
+            throw AssertionError("$operation failed: ${app.getString(failure.messageId)} (${failure.detail})", failure)
+        } catch (failure: TimeoutCancellationException) {
+            throw AssertionError("No final result for $operation (confirmation tapped: $confirmationShown)", failure)
+        }
+        assertTrue("$operation must request system confirmation", confirmationShown)
+        assertNull("$operation returned a warning", warning)
+    }
+
+    private fun assertFixtureInstalled(app: TekitApplication) {
+        val installed = app.packageManager.getPackageInfo(FIXTURE_PACKAGE, 0)
+        assertEquals(FIXTURE_VERSION_CODE.toLong(), installed.longVersionCode)
+        assertEquals(FIXTURE_VERSION_NAME, installed.versionName)
+        val listed = checkNotNull(ProfileApps.list(app).singleOrNull { it.packageName == FIXTURE_PACKAGE }) {
+            "ProfileApps did not list one installed $FIXTURE_PACKAGE"
+        }
+        assertEquals(FIXTURE_LABEL, listed.label)
+        assertEquals(FIXTURE_VERSION_NAME, listed.version)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun assertUninstallAndReinstallInMyApps(
+        app: TekitApplication,
+        prepared: PreparedInstall,
+        device: UiDevice,
+    ) {
+        systemActivityIntent(app, ProfileApps.uninstallIntent(FIXTURE_PACKAGE), INSTALLER_PACKAGE)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val settings = instrumentation.startActivitySync(
+            Intent(app, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as SettingsActivity
+        try {
+            val apps = By.pkg(app.packageName).text(app.getString(R.string.tab_apps))
+            requireObject(device, apps, "Primary Apps destination").click()
+            val mine = By.pkg(app.packageName).text(app.getString(R.string.apps_tab_mine))
+            requireObject(device, mine, "My Apps tab").click()
+            val myApps = By.pkg(app.packageName).text(app.getString(R.string.apps_inside_title))
+            requireObject(device, myApps, "My Apps page")
+
+            val summary = app.getString(R.string.apps_package_version, FIXTURE_PACKAGE, FIXTURE_VERSION_NAME)
+            val combined = "$FIXTURE_LABEL, $summary"
+            val fixturePackage = By.pkg(app.packageName).text(exactText(summary, combined))
+            val fixtureLabel = By.pkg(app.packageName).text(exactText(FIXTURE_LABEL, combined))
+            requireObject(device, fixturePackage, "My Apps fixture package and version")
+            requireObject(device, fixtureLabel, "My Apps fixture label")
+            val action = app.getString(R.string.apps_inside_uninstall_action, FIXTURE_LABEL, FIXTURE_PACKAGE)
+            val uninstall = requireObject(
+                device, By.pkg(app.packageName).desc(action).clickable(true).enabled(true), "fixture uninstall button",
+            )
+            assertEquals("Primary must be in the foreground", app.packageName, device.currentPackageName)
+            uninstall.click()
+
+            requireObject(device, By.pkg(INSTALLER_PACKAGE).text(FIXTURE_LABEL), "system uninstall fixture label")
+            val confirmUninstall = requireObject(
+                device,
+                By.pkg(INSTALLER_PACKAGE).res("android", "button1").clazz(Button::class.java)
+                    .text(Pattern.compile("OK|Uninstall", Pattern.CASE_INSENSITIVE)).clickable(true).enabled(true),
+                "system uninstall confirmation button",
+            )
+            assertEquals("The system uninstaller must be in the foreground", INSTALLER_PACKAGE, device.currentPackageName)
+            confirmUninstall.click()
+
+            val uninstallDone = app.getString(R.string.apps_inside_uninstall_done)
+            val uninstallPresent = app.getString(R.string.apps_inside_uninstall_present)
+            val outcome = requireObject(
+                device,
+                By.pkg(app.packageName).text(exactText(
+                    uninstallDone,
+                    uninstallPresent,
+                    app.getString(R.string.apps_inside_uninstall_unknown),
+                    app.getString(R.string.apps_inside_uninstall_cancelled),
+                    app.getString(R.string.apps_inside_uninstall_failed),
+                )),
+                "My Apps uninstall outcome for $FIXTURE_PACKAGE",
+            )
+            assertEquals("My Apps must confirm uninstall of $FIXTURE_PACKAGE", uninstallDone, outcome.text)
+            assertTrue(
+                "My Apps still displays $FIXTURE_PACKAGE after uninstall",
+                device.wait(Until.gone(fixturePackage), 8_000) == true,
+            )
+            assertThrows(
+                "PackageManager still finds $FIXTURE_PACKAGE after uninstall",
+                PackageManager.NameNotFoundException::class.java,
+            ) {
+                app.packageManager.getPackageInfo(FIXTURE_PACKAGE, 0)
+            }
+            assertTrue(
+                "ProfileApps still lists $FIXTURE_PACKAGE after uninstall",
+                ProfileApps.list(app).none { it.packageName == FIXTURE_PACKAGE },
+            )
+
+            val tasks = checkNotNull(app.getSystemService(ActivityManager::class.java))
+            val settingsTask = checkNotNull(tasks.appTasks.singleOrNull { it.taskInfo?.id == settings.taskId }) {
+                "Cannot find the original Primary SettingsActivity task"
+            }
+            // Keep My Apps in the background until the installer reports a completed session.
+            var movedToBack = false
+            instrumentation.runOnMainSync { movedToBack = settings.moveTaskToBack(true) }
+            assertTrue("Cannot background the original My Apps page for reinstall", movedToBack)
+            installFixtureWithConfirmation(app, prepared, device, "Reinstall")
+            settingsTask.moveToFront()
+            requireObject(device, myApps, "My Apps page after reinstall")
+            requireObject(device, fixturePackage, "reinstalled fixture package and version on My Apps")
+            requireObject(device, fixtureLabel, "reinstalled fixture label on My Apps")
+            var originalSettingsResumed = false
+            instrumentation.runOnMainSync {
+                originalSettingsResumed = settings.lifecycle.currentState == Lifecycle.State.RESUMED && settings.hasWindowFocus()
+            }
+            assertTrue("The original Primary SettingsActivity must be resumed and focused after reinstall", originalSettingsResumed)
+            requireObject(device, By.pkg(app.packageName).text(uninstallDone), "the completed uninstall result")
+            assertFalse(
+                "An earlier successful uninstall was reported as still installed after reinstall",
+                device.hasObject(By.pkg(app.packageName).text(uninstallPresent)),
+            )
+        } finally {
+            instrumentation.runOnMainSync { settings.finish() }
+        }
+    }
+
+    private fun exactText(vararg texts: String): Pattern = Pattern.compile(texts.joinToString("|") { Pattern.quote(it) })
+
     private fun allowInstallSource(app: TekitApplication, device: UiDevice) {
         val packages = app.packageManager
         val settings = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", app.packageName, null))
-        openSystemActivity(app, settings, SETTINGS_PACKAGE)
+        app.startActivity(systemActivityIntent(app, settings, SETTINGS_PACKAGE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         try {
             val primaryLabel = packages.getApplicationLabel(app.applicationInfo).toString()
             requireObject(device, By.pkg(SETTINGS_PACKAGE).text(primaryLabel), "installation-source app label")
@@ -294,19 +417,23 @@ class ProfileInstallInstrumentedTest {
         }
     }
 
-    private fun openSystemActivity(app: TekitApplication, intent: Intent, host: String) {
-        val resolved = checkNotNull(app.packageManager.resolveActivity(intent, 0)?.activityInfo) {
+    private fun systemActivityIntent(context: Context, intent: Intent, host: String): Intent {
+        val resolved = checkNotNull(context.packageManager.resolveActivity(intent, 0)?.activityInfo) {
             "No system activity resolved ${intent.action}; expected $host"
         }
         check(resolved.packageName == host && resolved.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM != 0) {
             "Expected ${intent.action} to resolve to system package $host, got ${resolved.packageName}"
         }
-        app.startActivity(Intent(intent).setComponent(ComponentName(host, resolved.name)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return Intent(intent).setComponent(ComponentName(host, resolved.name))
     }
 
     private fun requireObject(device: UiDevice, selector: BySelector, description: String): UiObject2 =
         checkNotNull(device.wait(Until.findObject(selector), 8_000)) {
-            "Android did not show $description ($selector); foreground package: ${device.currentPackageName}"
+            val host = device.currentPackageName
+            val visible = if (host == INSTALLER_PACKAGE || host == Endpoints.APP_PACKAGE) {
+                device.findObjects(By.pkg(host)).mapNotNull { it.text ?: it.contentDescription }.take(20)
+            } else emptyList()
+            "Android did not show $description ($selector); foreground package: $host, labels: $visible"
         }
 
     private companion object {
