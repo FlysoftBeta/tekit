@@ -1,53 +1,44 @@
-# Companion 移除与 Managed Profile 删除
+# Companion removal and Managed Profile deletion
 
-`companion.remove` 清理 Companion (Main User) 及其 Main User 注册与设置。`managedProfile.delete` 删除 Daemon 服务的 Managed Profile，系统随资料删除 Primary (Managed Profile) 及其数据。两项操作分别处理各自的状态，依赖 Primary 会话、有效的 Daemon 目标和独占 RPC 调度。
+Primary's Maintenance page offers two operations. **Remove Companion** clears tekit's Main User settings and registration, then uninstalls Companion. Primary continues operating in the Managed Profile and Daemon continues serving it. **Delete work profile** asks Android to delete the Managed Profile, including Primary, its data and the other apps in the profile. An installed Companion keeps its Main User package and registration. Ordinary apps have their own uninstall flows in My Apps, Outside Apps and System Apps. [Install and uninstall flows](installation.md)
 
-| RPC | 返回类型 | 空失败列表的含义 |
+## Confirmation and results
+
+Each action has its own warning, confirmation and result. Maintenance enables the actions when Primary has a ready Daemon session and the page is idle. A change in the session generation dismisses an open confirmation. When Primary starts an action, it binds the request to the current ready attachment. Daemon requires a Primary session and a target user ID in `1..99999`, with `UNAVAILABLE` for an absent session and `BAD_REQUEST` for an invalid target. The two RPCs take no arguments, and Daemon runs the checks, mutations, readback and any recovery within the exclusive call. [RPC contract](protocol.md)
+
+| RPC | Result | What an empty `failures` list confirms |
 | --- | --- | --- |
-| `companion.remove` | `CompanionRemoveResult(failures)` | Main User 清理成功，包管理器确认 Companion 缺位 |
-| `managedProfile.delete` | `ManagedProfileDeleteResult(failures)` | 用户服务确认目标缺位，Main User 标记和镜像清理成功 |
+| `companion.remove` | `CompanionRemoveResult` | Main User cleanup completed and the package manager confirmed Companion's absence. |
+| `managedProfile.delete` | `ManagedProfileDeleteResult` | Android confirmed the target profile's absence and Daemon completed Main User cleanup. |
 
-失败项形如 `{error: RpcError}`。两项操作均由 Daemon 决定内部顺序，调用端消费对应结果。独占规则和 DTO 见 [protocol.md](protocol.md)，VPN 策略见 [vpn-runtime.md](vpn-runtime.md)，资料标记来源见 [bootstrap-helper.md](bootstrap-helper.md)。
+Each failure entry carries an `error` with a code and message. Maintenance uses the reply from the call to show success or operation-specific failure details and releases its busy flag when the call ends. A `TIMEOUT` in the failure list makes the result unconfirmed. The UI also treats RPC exceptions marked `mayHaveExecuted` and `PROTOCOL` exceptions as unconfirmed. In these cases it asks the user to check Android settings before retrying. Android can stop Primary during profile deletion before a reply reaches it. [Maintenance screen](../../app/src/main/kotlin/app/tekit/ui/MaintenanceScreen.kt) · [Confirmation and failure messages](../../app/src/main/kotlin/app/tekit/ui/Uninstall.kt) · [UI state](../../app/src/main/kotlin/app/tekit/ui/TekitUiState.kt)
+
+To perform both operations from Maintenance, remove Companion first. When Daemon is unavailable or the work profile has been deleted, Android settings provide the Main User uninstall entry point for Companion.
 
 ## `companion.remove`
 
-操作使用固定的 `MainScope`。有效 Daemon 目标检查失败为 `BAD_REQUEST`，Primary 会话缺失为 `UNAVAILABLE`。
+Primary owns the saved Companion setup intent. After confirmation, `PrimaryRuntime.companionSetup.remove()` selects the ready attachment and persists `CompanionSetupIntent.MANUAL_ONLY` before sending the RPC. This prevents automatic Companion setup and records the user's preference independently of the package's installation state. A save failure prevents dispatch. If a setup job is active, Primary saves the preference and asks the user to retry removal after setup ends. A failed or unconfirmed removal leaves the saved preference at manual only. The user can explicitly request Companion setup in Maintenance. [Primary Companion setup](../../app/src/main/kotlin/app/tekit/primary/PrimaryCompanionSetup.kt)
 
-1. 预检 Main User 的 Always-on 提供者及 Main User 安装器和包服务。tekit 被选为 Always-on 时返回失败，用户通过 Android 清除对应策略后再重试。通过预检后停止 Main User 的 Ensure 循环，探测 Main User 的 `com.iflytek.mdmservice`。软件包服务读取失败记入失败列表。
-2. 逐项恢复 Main User 状态。移除 tekit 无障碍组件，服务列表为空时将无障碍开关设为 0。随后清理 tekit 的助手组件，清除 `tekit_auto_activation_enabled` 镜像，将 DocumentsUI 恢复到默认启用状态，清理 tekit 持久运行条目并取消显示密度试用。每项恢复独立记录失败。
-3. MDM 服务已安装时，移除两条 tekit helper-policy 记录并刷新目录。前序步骤均成功时，读取并清理 tekit 的安装白名单条目和 self row，再刷新目录。安装条目清理失败时保留 self row。MDM 服务缺位时，跳过本步骤的目录、策略及白名单工作。
-4. 清理成功时再次检查 Always-on 提供者，再卸载 Main User 的 Companion。保留 Android 的 VPN 策略和锁定设置。包管理器卸载观察器等待最多 60 秒，随后查询 Main User 的安装标记，含被隐藏的包。尚未确认缺位时以 200 毫秒间隔最多追加 10 次检查。包查询确认缺位时即接受已经缺位、卸载回调超时等情形。
-5. 清理或卸载阶段失败时，在独占调用内尝试恢复。包未确认缺位时恢复捕获的 tekit 自身目录行和白名单条目，再按安装状态恢复 Main User Ensure 循环。恢复错误随结果返回，失败写入日志和 `system.status.lastError`。
+Daemon performs removal in its fixed Main User scope.
 
-Daemon 继续服务其 Managed Profile。卸载回报成功却无法确认包缺位，或回读失败时，结果包含 `TIMEOUT`。系统拒绝卸载且包继续存在时，返回平台错误。
+1. Check the Main User Always-on VPN provider and require the Main User package service and installer. If tekit is the provider, the user must change that policy through Android settings before retrying. Daemon stops the Main User Ensure loop after preflight and checks whether the OEM MDM service (`com.iflytek.mdmservice`) is installed. An unreadable package state adds a failure to the result.
+2. Restore the Main User settings. Daemon removes tekit's accessibility service and disables accessibility if the service list is empty, clears the assistant selection if it names tekit, clears the automatic Activation mirror `tekit_auto_activation_enabled`, restores DocumentsUI to its default enabled state, removes the persistent-app entries managed by tekit and cancels the display density trial. It records these failures independently.
+3. If the MDM service is installed, remove tekit's two helper-policy rows and refresh the catalogue. Once the preceding work succeeds, capture tekit's own catalogue row and allowlist membership, remove its install allowlist entry, then delete the row and refresh the catalogue. Failure to remove the allowlist entry blocks deletion of the row. Devices without the MDM service skip its policy, catalogue and allowlist cleanup.
+4. Once cleanup succeeds, check the Always-on VPN provider again and uninstall Companion through the Main User package manager. Android owns the VPN policy and Lockdown settings throughout. Daemon waits up to 60 seconds for the uninstall observer, then reads the Main User installed bit, which accounts for hidden packages. It makes up to 10 additional checks at 200 ms intervals. A read confirming absence also settles an already absent package or a lost uninstall acknowledgement. If the final read fails, or it shows Companion installed after the uninstall call returned successfully, Daemon returns `TIMEOUT`. If the final read shows Companion installed after an uninstall error, Daemon returns that error.
 
-Maintenance calls `PrimaryCompanionSetup.remove` through `PrimaryRuntime.companionSetup`. Before the RPC, Primary persists `CompanionSetupIntent.MANUAL_ONLY` to disable automatic setup. This records the setup preference independently of the installed package state. A failed write or a setup job in progress blocks the removal request. Primary waits up to 90 seconds for a reply. On timeout, disconnect or an unreadable reply, the UI asks the user to verify the result in Android settings. Maintenance offers a removal retry and an explicit Companion setup action.
+If cleanup or uninstall fails after the Ensure loop stops, Daemon attempts recovery within the same call. If it captured registration and cannot establish that Companion is absent, it attempts to restore the captured catalogue row and allowlist entry. It attempts to restart the Main User Ensure loop for an installed Companion. Recovery errors join the result, and Daemon logs failures from this path and records them in `system.status.lastError`. Primary allows 90 seconds for the reply to cover exclusive scheduling, the uninstall observer and package readback. [Daemon removal handler](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionRemoveHandlers.kt) · [Package readback and result](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionRemoveScope.kt) · [VPN runtime](vpn-runtime.md)
 
 ## `managedProfile.delete`
 
-Daemon 先读取 Main User 的资料列表和 `Settings.Global.tekit_managed_profile_user`。读取失败直接返回对应错误。资料目标来自 Daemon 的启动目标，按下表决定动作。Profile Owner 不参与判断。
+Daemon uses the target ID selected at launch. It reads the Main User's profile list and the [work profile pointer](protocol.md#工作资料指针) (`Settings.Global.tekit_managed_profile_user`), which Bootstrap writes. A read failure ends the request with a failure result. A malformed pointer or a pointer naming another profile yields `BAD_REQUEST`. Android's profile type and the pointer determine eligibility. Android applies its user restrictions when handling the deletion request. [Bootstrap profile selection](bootstrap-helper.md)
 
-| 目标 | 决策 |
+| Target in the Main User's profile list | Daemon action |
 | --- | --- |
-| ID 不在 `1..99999` | `REFUSE`，返回 `BAD_REQUEST` |
-| 列表中没有该 ID | `CHECK_ABSENCE`，直接按 ID 确认是否缺位 |
-| 该 ID 对应普通用户 | `REFUSE`，返回 `BAD_REQUEST` |
-| 该 ID 对应 Managed Profile | `DELETE` |
+| Managed Profile with a matching pointer | Check whether the user still exists. If it does, check platform support and request deletion through Android's user service. |
+| Managed Profile with an absent pointer | Return `BAD_REQUEST`. |
+| ID absent from the list | Check the exact user ID for absence. This path accepts either a matching pointer or an absent pointer. |
+| User without the Managed Profile type | Return `BAD_REQUEST`. |
 
-删除目标必须与 `tekit_managed_profile_user` 指针一致。指针指向其他资料时，Daemon 拒绝请求并保留主用户设置。指针缺失时仅允许确认资料已不存在。
+The profile list can omit a user whose deletion is in progress. Daemon checks the exact user ID after requesting deletion and when the target is missing from the list. If the user is present or the read fails, it makes up to 40 additional checks at 500 ms intervals. A read confirming absence settles the operation even if Android declined the request or returned an error. When absence is unconfirmed after those checks, Daemon records the failure in `system.status.lastError` and continues serving. It defers Main User cleanup until it confirms absence. Daemon returns `TIMEOUT` unless the final read shows the user still present and the deletion call supplied a specific RPC error.
 
-`DELETE` 按 ID 确认用户存在并探测平台删除能力，随后在原独占调用内请求 Android 删除目标。Android 的用户删除限制参与该操作。平台接受删除请求后，目标仍可能处于删除过程中。
-
-两个分支按 ID 查询用户。资料列表可能省略删除中的用户，按 ID 查询能区分该状态和缺位。目标存在或者读失败时，以 500 毫秒为间隔最多追加 40 次确认。无法确认时返回错误并写入 `system.status.lastError`，Daemon 继续服务并保留资料标记与激活镜像。
-
-确认缺位后，停止 Main User Ensure 循环，清除匹配的[工作资料指针](protocol.md#工作资料指针)和 `tekit_auto_activation_enabled` 镜像。随后 Daemon 在独占调用内进入停止状态，回复宽限期后退出。清理失败随结果返回并写入日志。Companion 留在 Main User，其 VPN 转发器随跨资料会话失效停用，见 [VPN 运行时](vpn-runtime.md)。需执行两项操作时，先移除 Companion，再删除资料。资料删除后，Companion 由平台卸载入口处理。
-
-Android 删除资料时可直接结束 Primary，因而回复可能无法送达。Primary 存活时根据 RPC 结果或通信异常报告状态，并释放界面的操作锁。删除结果不明时提示到 Android 设置核对。
-
-## 页面与升级约定
-
-- `REMOVE_COMPANION` and `DELETE_MANAGED_PROFILE` each have their own warning, confirmation and failure details. Both require a ready Daemon session and an idle page. The confirmation belongs to the session generation that opened it. The page also explains how to uninstall Companion through Android settings if Daemon is offline.
-- Main User Ensure 循环在设置清理前停止。Companion 移除失败时尝试恢复循环，Managed Profile 删除在确认目标缺位后清理标记和镜像。
-- Each command uses the ready Daemon connection selected for that request. The UI takes its result directly from the call. Only an empty failure list confirms success. When the operation may have run but the reply cannot be verified, the UI asks the user to check Android settings before retrying. The UI releases its busy flag when the call ends. Keep the Primary deadline aligned with the uninstall observer and readback windows.
-- Daemon 入口见 [CompanionRemoveHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionRemoveHandlers.kt)、[ManagedProfileDeleteHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ManagedProfileDeleteHandlers.kt)、[ManagedProfileDelete.kt](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ManagedProfileDelete.kt) 和 [ManagedProfileDeleteRules.kt](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ManagedProfileDeleteRules.kt)。
-- Primary and UI entry points are [PrimaryRuntime.kt](../../app/src/main/kotlin/app/tekit/primary/PrimaryRuntime.kt), [Uninstall.kt](../../app/src/main/kotlin/app/tekit/ui/Uninstall.kt), [MaintenanceScreen.kt](../../app/src/main/kotlin/app/tekit/ui/MaintenanceScreen.kt) and [TekitUiState.kt](../../app/src/main/kotlin/app/tekit/ui/TekitUiState.kt).
+Once Android confirms absence, Daemon stops the Main User Ensure loop, re-reads and clears the pointer if it still matches the deleted profile, and clears the automatic Activation mirror. A cleanup failure reports that the profile is absent and names the failed cleanup. Daemon records those failures and schedules shutdown even if cleanup fails. It enters the stopping state during the exclusive call and allows a reply grace period before exiting. Companion's VPN forwarding stops when the cross-profile session ends. [Primary deletion entry point](../../app/src/main/kotlin/app/tekit/primary/PrimaryRuntime.kt) · [Daemon deletion handler](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ManagedProfileDeleteHandlers.kt) · [Target rules](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ManagedProfileDeleteRules.kt) · [Deletion and cleanup](../../daemon/src/main/kotlin/app/tekit/daemon/profile/ManagedProfileDelete.kt) · [VPN runtime](vpn-runtime.md)
