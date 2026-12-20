@@ -78,8 +78,6 @@ internal class PrimaryDaemonSession(
     val current: State
         get() = state.value.takeIf { it.attachment === attachments.value } ?: State.Disconnected
 
-    val attached: Boolean get() = attachments.value != null
-
     fun readyAttachment(): Attachment? = (current as? State.Ready)?.session
 
     fun requireReadyAttachment(): Attachment =

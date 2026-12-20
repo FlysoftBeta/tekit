@@ -8,7 +8,6 @@ import app.tekit.state.AppState
 internal data class PrimarySnapshot(
     val state: AppState,
     val daemonGeneration: Long?,
-    val daemonAttached: Boolean,
     val daemonStatus: DaemonStatus?,
     val permissions: PermissionSnapshot?,
     val statusText: String,

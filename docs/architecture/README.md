@@ -181,8 +181,8 @@ receive installer configuration. Records with the field absent are read as `DONE
 | `DONE` | Setup is complete. If Companion is removed externally, a user can request setup again. |
 | `MANUAL_ONLY` | Setup requires an explicit user request. Primary persists this intent before requesting Companion removal, independently of the package's actual installation state. |
 
-An explicit retry from Maintenance saves `PENDING` and schedules setup after a successful
-handshake. Companion setup is the operation that creates a missing Main User installation.
+An explicit retry from Maintenance saves `PENDING` and runs setup on the ready session.
+The page waits for the result. Companion setup creates a missing Main User installation.
 [Companion idea](../idea/companion.md) · [App implementation](../implementation/app.md) · [State implementation](../implementation/state.md)
 
 <a id="companion-setup"></a>
@@ -209,7 +209,8 @@ Daemon checks the Main User package and version, the tekit catalogue row, access
 the Assistant entry point and the automatic Activation mirror. Regular policy reconciliation
 handles the USB debugging and Bluetooth helper policy rows, DocumentsUI and persistent app
 entries. Completed package installs and row writes persist on setup failure. A user can retry
-setup once Daemon is connected, including after manual Activation or another Bootstrap run.
+setup once the Primary session is ready. Companion verifies local management authority when
+connecting. Its Main User owner and active admin are prerequisites for that connection.
 [Daemon implementation](../implementation/daemon.md) · [Installation implementation](../implementation/installation.md)
 
 <a id="forced-offline-recovery"></a>

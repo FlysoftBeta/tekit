@@ -58,7 +58,6 @@ internal class PrimaryRuntime(
         PrimarySnapshot(
             state = AppState(),
             daemonGeneration = null,
-            daemonAttached = false,
             daemonStatus = null,
             permissions = null,
             statusText = STATUS_DISCONNECTED,
@@ -116,7 +115,6 @@ internal class PrimaryRuntime(
     val state: AppState get() = snapshot.state
     internal val daemonGeneration: Long? get() = daemonSession.readyAttachment()?.generation
     val daemonReady: Boolean get() = daemonGeneration != null
-    val daemonAttached: Boolean get() = daemonSession.attached
     val lastError: String? get() = snapshot.lastError
 
     /** Starts the Primary's product record, VPN and Dock. */
@@ -250,7 +248,6 @@ internal class PrimaryRuntime(
                     }
                     mutableSnapshot.value = snapshot.copy(
                         daemonGeneration = generation,
-                        daemonAttached = current.attachment != null,
                         daemonStatus = ready?.status,
                         permissions = ready?.permissions,
                         statusText = current.statusText,

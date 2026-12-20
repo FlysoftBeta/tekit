@@ -61,7 +61,7 @@ internal fun MaintenanceScreen(
                         CompanionSetupIntent.DONE -> "域外 Companion 被外部移除或需要重新配置时使用；不会自动重建"
                     },
                     icon = TekitIcons.Update,
-                    enabled = snapshot.daemonAttached && !busy,
+                    enabled = connected && !busy,
                     onClick = onRetryCompanionSetup,
                 )
             }

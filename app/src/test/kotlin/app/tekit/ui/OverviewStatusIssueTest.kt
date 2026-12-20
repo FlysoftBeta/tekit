@@ -10,7 +10,6 @@ class OverviewStatusIssueTest {
     private val offline = PrimarySnapshot(
         state = AppState(vpnWanted = true),
         daemonGeneration = null,
-        daemonAttached = false,
         daemonStatus = null,
         permissions = null,
         statusText = "Daemon is disconnected",

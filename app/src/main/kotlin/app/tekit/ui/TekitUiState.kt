@@ -433,24 +433,18 @@ internal class TekitUiState(
         }
     }
 
-    /** Reports whether a daemon handshake scheduled Companion setup. */
+    /** Shows the outcome of the requested Companion installation and configuration. */
     fun retryCompanionSetup() {
         if (busy) return
-        if (!runtime.daemonAttached) {
+        if (!runtime.daemonReady) {
             showMessage(context.getString(R.string.msg_daemon_not_connected))
             return
         }
         busy = true
         scope.launch {
             try {
-                val started = withContext(Dispatchers.IO) { runtime.companionSetup.retry() }
-                showMessage(
-                    if (started) {
-                        "已发起域外 Companion 设置"
-                    } else {
-                        runtime.lastError ?: "无法发起域外 Companion 设置"
-                    },
-                )
+                val error = withContext(Dispatchers.IO) { runtime.companionSetup.retry() }
+                showMessage(error ?: "域外 Companion 安装与配置已完成")
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {

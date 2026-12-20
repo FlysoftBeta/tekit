@@ -13,7 +13,9 @@ import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 /** Schedules Main User Companion setup on a verified Daemon session and handles removal. */
@@ -27,43 +29,47 @@ internal class PrimaryCompanionSetup(
     private var requested = false
     private var setupJob: Job? = null
 
-    fun onDaemonReady(attachment: Attachment) = record.withStateLock {
-        if (daemonSession.readyAttachment() !== attachment || setupJob?.isActive == true) return@withStateLock
-        if (!CompanionSetupTrigger.shouldRequest(record.state.companionSetupIntent, requested)) return@withStateLock
-        requested = true
-        setupJob = scope.launch { runSetup(attachment) }
+    fun onDaemonReady(attachment: Attachment) {
+        val operation = record.withStateLock {
+            if (daemonSession.readyAttachment() !== attachment || setupJob?.isCompleted == false) {
+                return@withStateLock null
+            }
+            if (!CompanionSetupTrigger.shouldRequest(record.state.companionSetupIntent, requested)) {
+                return@withStateLock null
+            }
+            requested = true
+            scope.launch(start = CoroutineStart.LAZY) {
+                runSetup(attachment)?.let { message ->
+                    Log.w(TAG, message)
+                    reportError(message, attachment)
+                }
+            }.also { setupJob = it }
+        }
+        operation?.start()
     }
 
-    /** Saves the setup intent and returns whether a successful handshake scheduled setup. */
-    suspend fun retry(): Boolean {
-        if (!daemonSession.attached) {
-            reportError("daemon 未连接，无法重试域外 Companion 设置", null)
-            return false
-        }
-        val intentSaved = record.withStateLock {
-            if (setupJob?.isActive == true) {
-                reportError("域外 Companion 设置正在进行", null)
-                return@withStateLock false
+    /** Saves the setup intent and returns a failure message, or null after setup completes. */
+    suspend fun retry(): String? {
+        val operation = try {
+            record.withStateLock {
+                val attachment = daemonSession.requireReadyAttachment()
+                if (setupJob?.isCompleted == false) {
+                    throw RpcException(ErrorCode.UNAVAILABLE, "域外 Companion 设置正在进行")
+                }
+                try {
+                    record.persist(CompanionSetupTrigger::retry)
+                } catch (failure: RuntimeException) {
+                    throw RpcException(ErrorCode.IO_ERROR, "保存状态失败", failure)
+                }
+                requested = true
+                scope.async(start = CoroutineStart.LAZY) { runSetup(attachment) }.also { setupJob = it }
             }
-            try {
-                record.persist(CompanionSetupTrigger::retry)
-            } catch (failure: RuntimeException) {
-                reportError("保存状态失败：${failure.describe()}", null)
-                return@withStateLock false
-            }
-            requested = false
-            true
+        } catch (failure: RpcException) {
+            return failure.describe()
         }
-        if (!intentSaved) return false
-        val attempt = daemonSession.retry()
-        attempt?.join()
-        // The retry can join a handshake that already checked the setup intent.
-        if (attempt != null && daemonSession.readyAttachment() != null &&
-            CompanionSetupTrigger.retryNeedsHandshake(setupRequested())
-        ) {
-            daemonSession.retry()?.join()
-        }
-        return setupRequested()
+        // The accepted operation belongs to the App even if the UI stops waiting.
+        operation.start()
+        return operation.await()
     }
 
     /** Saves manual-only setup before requesting removal on the selected attachment. */
@@ -72,7 +78,7 @@ internal class PrimaryCompanionSetup(
         return CompanionRemoval.afterDisablingAutomaticSetup(
             disableAutomaticSetup = { record.persist(CompanionRemoval::manualSetupOnly) },
             call = {
-                if (record.withStateLock { setupJob?.isActive == true }) {
+                if (record.withStateLock { setupJob?.isCompleted == false }) {
                     throw RpcException(
                         ErrorCode.UNAVAILABLE,
                         "域外 Companion 正在设置，请在设置结束后重试移除",
@@ -83,30 +89,24 @@ internal class PrimaryCompanionSetup(
         )
     }
 
-    private fun setupRequested(): Boolean = record.withStateLock { requested }
-
-    private suspend fun runSetup(attachment: Attachment) {
+    private suspend fun runSetup(attachment: Attachment): String? {
         val result = try {
             daemonSession.clientFor(attachment).call(Methods.CompanionSetup, Unit, COMPANION_SETUP_TIMEOUT_MS)
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: Exception) {
-            Log.w(TAG, "companion setup failed: ${failure.describe()}", failure)
-            reportError("域外 Companion 设置失败：${failure.describe()}", attachment)
-            return
+            return "域外 Companion 设置失败：${failure.describe()}"
         }
-        val message = CompanionSetupTrigger.resultMessage(result)
-        if (message != null) {
-            Log.w(TAG, "companion setup incomplete: $message")
-            reportError(message, attachment)
-            return
-        }
-        record.withStateLock {
-            if (daemonSession.readyAttachment() !== attachment) return@withStateLock
+        CompanionSetupTrigger.resultMessage(result)?.let { return it }
+        return record.withStateLock {
+            if (daemonSession.readyAttachment() !== attachment) {
+                return@withStateLock "daemon 连接已变化，无法确认域外 Companion 设置"
+            }
             try {
                 record.persist { CompanionSetupTrigger.afterResult(it, result) }
+                null
             } catch (failure: RuntimeException) {
-                reportError("保存状态失败：${failure.describe()}", attachment)
+                "保存状态失败：${failure.describe()}"
             }
         }
     }
@@ -124,10 +124,10 @@ internal class PrimaryCompanionSetup(
  * Gating and state transitions of the Primary's `companion.setup` intent.
  *
  * [CompanionSetupIntent.PENDING] records that the main Companion setup is owed. The Primary
- * requests the operation once per process after a successful handshake while the intent is
- * PENDING; an empty failure list records DONE, while a failed or uncertain reply keeps PENDING and
- * is not retried automatically in the same process. A fresh install is seeded PENDING. The
- * current schema supplies DONE when the field is absent.
+ * can request setup automatically after a successful handshake if this process has yet to request
+ * setup. An empty failure list records DONE, while a failed or uncertain reply keeps PENDING for
+ * the next process or an explicit retry. A fresh install is seeded PENDING. The current schema
+ * supplies DONE when the field is absent.
  */
 internal object CompanionSetupTrigger {
     /** Loads the Primary's record, seeding PENDING on first install before installer appConfig. */
@@ -143,13 +143,6 @@ internal object CompanionSetupTrigger {
     /** The record after an explicit retry: the setup is owed again. */
     fun retry(state: AppState): AppState =
         state.copy(companionSetupIntent = CompanionSetupIntent.PENDING)
-
-    /**
-     * Whether an explicit retry still needs a handshake. The setup is requested only by a
-     * handshake whose policy push and permission read succeeded, so a retry that waited for an
-     * existing handshake runs one itself when that handshake did not request the setup.
-     */
-    fun retryNeedsHandshake(setupRequested: Boolean): Boolean = !setupRequested
 
     /**
      * The intent after a setup reply. An empty failure list records DONE from PENDING; a failed or

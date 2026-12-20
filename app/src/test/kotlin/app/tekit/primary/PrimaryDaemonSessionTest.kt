@@ -8,6 +8,7 @@ import app.tekit.bridge.IDaemonService
 import app.tekit.primary.apps.LocalApk
 import app.tekit.primary.apps.ManagedApps
 import app.tekit.primary.apps.toMdmRow
+import app.tekit.protocol.CompanionSetupFailure
 import app.tekit.protocol.CompanionSetupResult
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.DaemonStatus
@@ -401,6 +402,98 @@ class PrimaryDaemonSessionTest {
     }
 
     @Test
+    fun explicitSetupRequiresReadinessAndReturnsItsOwnOutcome() = withSession { fixture ->
+        val file = temp.root.resolve(AppStateStore.FILE_NAME)
+        val store = AppStateStore(file)
+        store.loadOrSeed(AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY))
+        val record = fixture.startRecord(store)
+        val setup = PrimaryCompanionSetup(fixture.scope, record, fixture.session) { message, _ -> error(message) }
+        fixture.onReady = setup::onDaemonReady
+        val daemon = FakeDaemon()
+        fixture.attach(daemon, 1)
+        daemon.answerIdentity()
+        val policy = daemon.next(Methods.SystemPolicy)
+        assertEquals(NEEDS_DAEMON, setup.retry())
+        assertEquals(CompanionSetupIntent.MANUAL_ONLY, record.state.companionSetupIntent)
+        policy.success(Methods.SystemPolicy, Unit)
+        daemon.next(Methods.SystemPermissions).success(Methods.SystemPermissions, PermissionSnapshot(true, true, true, true))
+        fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first()
+
+        coroutineScope {
+            val failed = async(start = CoroutineStart.UNDISPATCHED) { setup.retry() }
+            val firstCall = daemon.next(Methods.CompanionSetup)
+            assertFalse(failed.isCompleted)
+            assertEquals(CompanionSetupIntent.PENDING, AppStateCodec.decode(file.readText()).companionSetupIntent)
+            val missingManagement = RpcError(ErrorCode.UNAVAILABLE, "management is unavailable")
+            firstCall.success(
+                Methods.CompanionSetup,
+                CompanionSetupResult(listOf(CompanionSetupFailure(missingManagement))),
+            )
+            assertEquals("域外 Companion 设置未完成，1 项失败：UNAVAILABLE：management is unavailable", failed.await())
+            assertEquals(CompanionSetupIntent.PENDING, record.state.companionSetupIntent)
+
+            val replacement = FakeDaemon()
+            val attachment = fixture.attach(replacement, 2)
+            replacement.completeHandshake()
+            fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first { it.session === attachment }
+            assertTrue(replacement.calls.tryReceive().isFailure)
+
+            val completed = async(start = CoroutineStart.UNDISPATCHED) { setup.retry() }
+            replacement.next(Methods.CompanionSetup).success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+            assertNull(completed.await())
+            assertEquals(CompanionSetupIntent.DONE, AppStateCodec.decode(file.readText()).companionSetupIntent)
+            assertTrue(replacement.calls.tryReceive().isFailure)
+        }
+    }
+
+    @Test
+    fun explicitSetupKeepsPendingWhenTheReplyBelongsToAReplacedAttachment() = withSession { fixture ->
+        val file = temp.root.resolve(AppStateStore.FILE_NAME)
+        val store = AppStateStore(file)
+        store.loadOrSeed(AppState(companionSetupIntent = CompanionSetupIntent.DONE))
+        val record = fixture.startRecord(store)
+        val setup = PrimaryCompanionSetup(fixture.scope, record, fixture.session) { message, _ -> error(message) }
+        val daemon = FakeDaemon()
+        fixture.attach(daemon, 1)
+        daemon.completeHandshake()
+        fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first()
+
+        coroutineScope {
+            val waiting = async(start = CoroutineStart.UNDISPATCHED) { setup.retry() }
+            val late = daemon.next(Methods.CompanionSetup)
+            val replacement = FakeDaemon()
+            val attachment = fixture.attach(replacement, 2)
+            replacement.completeHandshake()
+            fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first { it.session === attachment }
+            late.success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+            assertTrue(waiting.await()?.contains("the daemon attachment has changed") == true)
+            assertEquals(CompanionSetupIntent.PENDING, AppStateCodec.decode(file.readText()).companionSetupIntent)
+        }
+    }
+
+    @Test
+    fun explicitSetupReportsFailureToSaveDone() = withSession { fixture ->
+        val file = temp.root.resolve(AppStateStore.FILE_NAME)
+        val store = AppStateStore(file)
+        store.loadOrSeed(AppState(companionSetupIntent = CompanionSetupIntent.DONE))
+        val record = fixture.startRecord(store)
+        val setup = PrimaryCompanionSetup(fixture.scope, record, fixture.session) { message, _ -> error(message) }
+        val daemon = FakeDaemon()
+        fixture.attach(daemon, 1)
+        daemon.completeHandshake()
+        fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first()
+
+        coroutineScope {
+            val waiting = async(start = CoroutineStart.UNDISPATCHED) { setup.retry() }
+            val call = daemon.next(Methods.CompanionSetup)
+            temp.newFolder("${file.name}.tmp")
+            call.success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
+            assertTrue(waiting.await()?.startsWith("保存状态失败：") == true)
+            assertEquals(CompanionSetupIntent.PENDING, AppStateCodec.decode(file.readText()).companionSetupIntent)
+        }
+    }
+
+    @Test
     fun removalIntentSurvivesASuccessfulSetupAlreadyInFlight() = withSession { fixture ->
         val file = temp.root.resolve(AppStateStore.FILE_NAME)
         val record = fixture.startRecord(AppStateStore(file))
@@ -415,6 +508,7 @@ class PrimaryDaemonSessionTest {
         permissions.success(Methods.SystemPermissions, PermissionSnapshot(true, true, true, true))
         val setupCall = daemon.next(Methods.CompanionSetup)
 
+        assertEquals("域外 Companion 设置正在进行", setup.retry())
         val failure = runCatching { setup.remove() }.exceptionOrNull() as RpcException
         assertEquals(ErrorCode.UNAVAILABLE, failure.code)
         assertEquals(CompanionSetupIntent.MANUAL_ONLY, AppStateCodec.decode(file.readText()).companionSetupIntent)

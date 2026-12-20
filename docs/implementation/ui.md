@@ -106,7 +106,7 @@ A density trial uses 70–150% of the baseline dpi supplied by Primary. The cont
 
 [`MaintenanceScreen`](../../app/src/main/kotlin/app/tekit/ui/MaintenanceScreen.kt) shows the installed version and update result. 安装更新包 requires a ready Daemon and opens a picker for a complete `*.tar.zst` or first volume. The UI opens a new picker when the update reader asks for the next volume. [Self-update contract](installation.md#tekit-安装更新)
 
-When a Binder is attached and the page is idle, the Companion setup action is available even after a failed handshake. `PENDING` shows 重试域外 Companion 设置. `MANUAL_ONLY` and `DONE` show 重新设置域外 Companion. The action saves `PENDING` and requests setup through Primary's handshake. [Companion setup](app.md#daemon-attachment-and-companion-setup)
+The Companion setup action requires a ready Primary session and an idle page. `PENDING` shows 重试域外 Companion 设置. `MANUAL_ONLY` and `DONE` show 重新设置域外 Companion. The page waits for Primary to save `PENDING`, run setup and record the result. It reports installation and configuration separately from the live connection shown on the Network page. [Companion setup](app.md#daemon-attachment-and-companion-setup)
 
 移除域外 Companion and 删除工作资料 require a ready Primary session and have separate confirmations and results. A change in the session generation dismisses a pending confirmation. An unconfirmed result asks the user to check Android Settings before retrying. Android can stop Primary during profile deletion before the reply arrives. [`RemovalAction`](../../app/src/main/kotlin/app/tekit/ui/Uninstall.kt) · [Removal operations](removal.md)
 
