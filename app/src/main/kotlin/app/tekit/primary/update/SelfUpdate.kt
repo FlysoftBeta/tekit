@@ -7,7 +7,7 @@ import android.os.Build
 import android.util.Log
 import app.tekit.ipc.DaemonClient
 import app.tekit.ipc.DaemonStreams
-import app.tekit.primary.ProductRuntime
+import app.tekit.primary.PrimaryState
 import app.tekit.primary.apps.ApkStream
 import app.tekit.primary.apps.MalformedApkException
 import app.tekit.primary.apps.StreamedApk
@@ -25,6 +25,7 @@ import java.io.IOException
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.concurrent.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -89,56 +90,11 @@ internal object SelfUpdatePolicy {
 }
 
 /**
- * The state a persisted update settles into.
+ * Updates the Primary and any installed Companion through one `update.install` call.
  *
- * Only the installed managed App version proves a completed installation update; a lost reply does
- * not. An `INSTALLING` record stays open for [SETTLE_GRACE_MS] because a live daemon may still be
- * installing both APKs (its install timeout is [SelfUpdate.DEFAULT_TIMEOUT_MS] for each of
- * [SelfUpdate.INSTALL_COUNT] installs); only after that deadline is it recorded as failed. A
- * success that lands later still turns a premature `FAILED` back into `COMPLETE`, so the record
- * never claims a permanently failed update that actually installed.
- */
-internal object UpdateRecovery {
-    /** The daemon's install budget for both APKs plus a reply grace period. */
-    const val SETTLE_GRACE_MS: Long = SelfUpdate.TOTAL_TIMEOUT_MS + 60_000L
-
-    fun settle(
-        current: UpdateState,
-        installedVersionCode: Int,
-        now: Long,
-    ): UpdateState? =
-        when (current.phase) {
-            UpdatePhase.INSTALLING -> when {
-                current.targetVersionCode > 0 &&
-                    installedVersionCode >= current.targetVersionCode ->
-                    current.copy(phase = UpdatePhase.COMPLETE, detail = null)
-                current.startedAt > 0 && now - current.startedAt >= SETTLE_GRACE_MS ->
-                    current.copy(
-                        phase = UpdatePhase.FAILED,
-                        detail =
-                            "更新超时：已安装版本 $installedVersionCode，" +
-                                "低于更新目标 ${current.targetVersionCode}",
-                    )
-                else -> null
-            }
-            UpdatePhase.INSTALLED -> current.copy(phase = UpdatePhase.COMPLETE)
-            // The daemon may have finished the install after the deadline; never keep a stale failure.
-            UpdatePhase.FAILED -> when {
-                current.targetVersionCode > 0 &&
-                    installedVersionCode >= current.targetVersionCode ->
-                    current.copy(phase = UpdatePhase.COMPLETE, detail = null)
-                else -> null
-            }
-            UpdatePhase.IDLE, UpdatePhase.COMPLETE -> null
-        }
-}
-
-/**
- * Installation update is the managed App replacing `app.tekit` in both the main user and the
- * managed user through one `update.install` call.
- *
- * The daemon installs the main Companion first from the request stream, then the managed App from
- * the main Companion's installed APK, and restarts tekit-daemon from the managed installed path.
+ * With an installed Companion, the daemon updates it from the request stream and uses its
+ * installed APK to update the Primary. Otherwise it updates the Primary from the stream. A
+ * successful update schedules a daemon restart from the Primary's installed APK.
  * The App records `INSTALLING` before the binder call, so the replacement of its own process still
  * leaves a recovery point: the next start compares the target version with the installed managed
  * App. A failure whose request may have executed keeps `INSTALLING` for that recovery; only a
@@ -148,29 +104,47 @@ internal object UpdateRecovery {
  * [installPackage] reads `tekit/update/tekit.apk` from the whole `tar.zst` or its user-selected
  * volumes twice: the first pass reads the APK's package, version, signer, MD5 and size and checks
  * them against the installed managed App; the second pass streams the same entry through one pipe
- * to the daemon, which installs both APKs only when the bytes match that MD5 and size.
+ * to the daemon, which checks the bytes against that MD5 and size.
  */
-object SelfUpdate {
-    /** The daemon's install timeout for each of the main Companion and managed App installs. */
-    const val DEFAULT_TIMEOUT_MS = 600_000L
-
-    /** One update installs the main Companion and the managed App from the same APK. */
-    const val INSTALL_COUNT = 2
-
-    /** The daemon's total install budget for one update. */
-    const val TOTAL_TIMEOUT_MS = DEFAULT_TIMEOUT_MS * INSTALL_COUNT
-
-    private const val TAG = "SelfUpdate"
-
+internal class SelfUpdate(
+    private val context: Context,
+    private val record: PrimaryState,
+    scope: CoroutineScope,
+    private val readyDaemonClient: () -> DaemonClient,
+    private val publish: (String) -> Unit,
+    reportError: (String) -> Unit,
+) {
     /** Serializes updates: the persisted phase belongs to one run. */
     private val operationLock = Mutex()
+    private val recovery = UpdateRecovery(record, scope, ::installedVersionCode, publish, reportError)
 
-    /** The installed `app.tekit` version code, or 0 when PackageManager cannot read it. */
-    fun installedVersionCode(context: Context): Int =
-        installedPackageInfo(context, Endpoints.APP_PACKAGE)?.let(::versionCodeOf) ?: 0
+    fun recover() = recovery.recover()
+
+    suspend fun update(
+        file: File,
+        nextVolume: suspend (number: Int) -> File,
+    ): UpdateStatus = operationLock.withLock {
+        val daemon = readyDaemonClient()
+        publish("正在安装主侧与当前 App 的更新…")
+        try {
+            val status = installPackage(file, nextVolume, daemon)
+            publish(updateStatusMessage(status))
+            status
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: RpcException) {
+            val prefix = if (failure.code.mayHaveExecuted) "更新结果未知" else "更新失败"
+            publish("$prefix：${failure.describe()}")
+            if (failure.code.mayHaveExecuted) recover()
+            throw failure
+        } catch (failure: Exception) {
+            publish("更新失败：${failure.describe()}")
+            throw failure
+        }
+    }
 
     /**
-     * Installs the APK of [packageFile] as the main Companion and the managed App and returns the
+     * Installs the APK of [packageFile] at the existing installation locations and returns the
      * daemon's status.
      *
      * [packageFile] is the whole `*.tar.zst` or its first volume (`.00`). When the zstd stream
@@ -184,57 +158,54 @@ object SelfUpdate {
      * records `FAILED` and is rethrown. The persisted record is the recovery point when the managed
      * App replacement kills this process.
      */
-    internal suspend fun installPackage(
-        context: Context,
-        runtime: ProductRuntime,
+    private suspend fun installPackage(
         packageFile: File,
         nextVolume: suspend (number: Int) -> File,
         daemon: DaemonClient,
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
-    ): UpdateStatus =
-        operationLock.withLock {
-            val volumes = mutableListOf<File>()
-            val apk = withContext(Dispatchers.IO) {
-                val streamed = UpdatePackage.readApk(
-                    packageFile,
-                    nextVolume = { number ->
-                        runBlocking { nextVolume(number) }.also { volumes += it }
-                    },
-                ) { input ->
-                    try {
-                        ApkStream.read(input, maxBytes = UpdatePackage.MAX_APK_BYTES)
-                    } catch (failure: MalformedApkException) {
-                        throw IllegalArgumentException(
-                            "${UpdatePackage.APK_ENTRY} is not a readable APK: ${failure.message}",
-                            failure,
-                        )
-                    }
+    ): UpdateStatus {
+        val volumes = mutableListOf<File>()
+        val apk = withContext(Dispatchers.IO) {
+            val streamed = UpdatePackage.readApk(
+                packageFile,
+                nextVolume = { number ->
+                    runBlocking { nextVolume(number) }.also { volumes += it }
+                },
+            ) { input ->
+                try {
+                    ApkStream.read(input, maxBytes = UpdatePackage.MAX_APK_BYTES)
+                } catch (failure: MalformedApkException) {
+                    throw IllegalArgumentException(
+                        "${UpdatePackage.APK_ENTRY} is not a readable APK: ${failure.message}",
+                        failure,
+                    )
                 }
-                candidate(streamed).also { SelfUpdatePolicy.validate(it, installedSelf(context)) }
             }
-            runtime.persistState { state ->
-                state.copy(
-                    update =
-                        UpdateState(
-                            phase = UpdatePhase.INSTALLING,
-                            targetVersionCode = apk.versionCode,
-                            targetMd5 = apk.md5,
-                            startedAt = System.currentTimeMillis(),
-                        ),
-                )
-            }
-            val status = callInstall(runtime, daemon, apk, timeoutMs) { sink ->
-                UpdatePackage.readApk(
-                    packageFile,
-                    nextVolume = { number ->
-                        volumes.getOrNull(number - 2)
-                            ?: throw IOException("volume $number was not picked in the first pass")
-                    },
-                ) { input -> input.copyTo(sink) }
-            }
-            persistInstalled(runtime)
-            status
+            candidate(streamed).also { SelfUpdatePolicy.validate(it, installedSelf(context)) }
         }
+        record.persist { state ->
+            state.copy(
+                update =
+                    UpdateState(
+                        phase = UpdatePhase.INSTALLING,
+                        targetVersionCode = apk.versionCode,
+                        targetMd5 = apk.md5,
+                        startedAt = System.currentTimeMillis(),
+                    ),
+            )
+        }
+        val status = callInstall(daemon, apk, timeoutMs) { sink ->
+            UpdatePackage.readApk(
+                packageFile,
+                nextVolume = { number ->
+                    volumes.getOrNull(number - 2)
+                        ?: throw IOException("volume $number was not picked in the first pass")
+                },
+            ) { input -> input.copyTo(sink) }
+        }
+        persistInstalled()
+        return status
+    }
 
     /** The facts of the APK read from the package; any missing one refuses the candidate. */
     private fun candidate(streamed: StreamedApk): SelfApk {
@@ -260,7 +231,6 @@ object SelfUpdate {
         timeoutMs.coerceAtMost(Long.MAX_VALUE / INSTALL_COUNT) * INSTALL_COUNT
 
     private suspend fun callInstall(
-        runtime: ProductRuntime,
         daemon: DaemonClient,
         apk: SelfApk,
         timeoutMs: Long,
@@ -285,20 +255,20 @@ object SelfUpdate {
             }
         } catch (failure: RpcException) {
             if (!failure.code.mayHaveExecuted) {
-                markFailed(runtime, failure.describe())
+                markFailed(failure.describe())
             }
             throw failure
         } catch (failure: CancellationException) {
             // The daemon may still be installing; INSTALLING is settled from the installed version.
             throw failure
         } catch (failure: Exception) {
-            markFailed(runtime, failure.describe())
+            markFailed(failure.describe())
             throw failure
         }
 
-    private fun persistInstalled(runtime: ProductRuntime) {
+    private fun persistInstalled() {
         try {
-            runtime.persistState { state ->
+            record.persist { state ->
                 state.copy(
                     update = state.update.copy(phase = UpdatePhase.INSTALLED, detail = null),
                 )
@@ -309,9 +279,9 @@ object SelfUpdate {
         }
     }
 
-    private fun markFailed(runtime: ProductRuntime, detail: String) {
+    private fun markFailed(detail: String) {
         try {
-            runtime.persistState { state ->
+            record.persist { state ->
                 state.copy(
                     update = state.update.copy(phase = UpdatePhase.FAILED, detail = detail),
                 )
@@ -320,6 +290,26 @@ object SelfUpdate {
             Log.e(TAG, "could not persist the failed update state: ${failure.describe()}", failure)
         }
     }
+
+    private fun updateStatusMessage(status: UpdateStatus): String {
+        val phase =
+            when (status.phase) {
+                UpdatePhase.IDLE -> "更新空闲"
+                UpdatePhase.INSTALLING ->
+                    "正在安装主侧与当前 App（目标版本 ${status.targetVersionCode}）"
+                UpdatePhase.INSTALLED ->
+                    "已安装主侧与当前 App（目标版本 ${status.targetVersionCode}），等待 daemon 重启"
+                UpdatePhase.COMPLETE ->
+                    "主侧与当前 App 更新已完成（版本 ${status.targetVersionCode}）"
+                UpdatePhase.FAILED -> "更新失败（目标版本 ${status.targetVersionCode}）"
+            }
+        val detail = status.detail?.takeIf { it.isNotBlank() }
+        return if (detail == null) phase else "$phase：$detail"
+    }
+
+    /** The installed `app.tekit` version code, or 0 when PackageManager cannot read it. */
+    private fun installedVersionCode(): Int =
+        installedPackageInfo(context, Endpoints.APP_PACKAGE)?.let(::versionCodeOf) ?: 0
 
     private fun installedSelf(context: Context): InstalledSelf {
         val info = installedPackageInfo(context, Endpoints.APP_PACKAGE)
@@ -366,4 +356,17 @@ object SelfUpdate {
         MessageDigest.getInstance("MD5").digest(bytes).toHex()
 
     private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+    companion object {
+        /** The daemon's install timeout for each of the main Companion and managed App installs. */
+        const val DEFAULT_TIMEOUT_MS = 600_000L
+
+        /** One update installs the main Companion and the managed App from the same APK. */
+        const val INSTALL_COUNT = 2
+
+        /** The daemon's total install budget for one update. */
+        const val TOTAL_TIMEOUT_MS = DEFAULT_TIMEOUT_MS * INSTALL_COUNT
+
+        private const val TAG = "SelfUpdate"
+    }
 }

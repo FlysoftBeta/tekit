@@ -73,7 +73,15 @@ Daemon 为每批 APK 创建一个 Main User 软件包安装会话，以 `base.ap
 
 App 从完整的 `tekit-<versionName>-<versionCode>.tar.zst` 或首卷 `*.tar.zst.00` 读取 `tekit/update/tekit.apk`。候选流读取两次，分别用于检查和传输。更新包拒绝不安全路径、缺失或重复 APK、空内容、超过 512 MiB 的条目和卷顺序错误。续卷按 `nextVolume(n)` 由用户选择，编号从 1 开始，第 2 卷对应 `.01`。App 拒绝拆分 APK、包名不符、缺少版本号或签名、签名不符及低于当前 Primary 的版本。
 
-`SelfUpdate` 串行处理更新并先写入 `UpdateState(INSTALLING, targetVersionCode, targetMd5, startedAt)`，再通过 `callWithFile(update.install)` 传送一个描述符。RPC 超时为两个默认安装窗口（每个 600 秒）加回复宽限。成功回复推进到 `INSTALLED`，明确失败写入 `FAILED`，取消或可能已执行的 RPC 错误保留 `INSTALLING`。Primary 启动、Daemon 附着及宽限期结束时，`UpdateRecovery.settle` 按观测版本结算。达到目标版本即推进到 `COMPLETE`，超过总安装窗口加 60 秒而版本未达到目标则记录 `FAILED`。成功回复的 `INSTALLED` 状态可结算为 `COMPLETE`，已失败的记录也可根据后续观测版本转为完成。
+`SelfUpdate` 串行处理更新并先写入 `UpdateState(INSTALLING, targetVersionCode, targetMd5, startedAt)`，再通过 `callWithFile(update.install)` 传送一个描述符。RPC 超时为两个默认安装窗口（每个 600 秒）加回复宽限。成功回复推进到 `INSTALLED`，明确失败写入 `FAILED`，取消或可能已执行的 RPC 错误保留 `INSTALLING`。
+
+Primary 启动、Daemon 附着及宽限期结束时，[`UpdateRecovery`](../../app/src/main/kotlin/app/tekit/primary/update/UpdateRecovery.kt) 读取本机版本，再持有 `PrimaryState` 的写锁核对更新记录。读取版本期间，若更新记录发生变化，恢复任务会丢弃本次读数。
+
+| 记录阶段 | 结算条件与结果 |
+| --- | --- |
+| `INSTALLING` | 本机版本达到目标时记为 `COMPLETE`。超过总安装窗口加 60 秒且版本低于目标时记为 `FAILED`。 |
+| `INSTALLED` | 已收到安装成功回复，结算为 `COMPLETE`。 |
+| `FAILED` | 后续读到本机版本达到目标时记为 `COMPLETE`。 |
 
 ### Daemon 安装顺序与异常
 

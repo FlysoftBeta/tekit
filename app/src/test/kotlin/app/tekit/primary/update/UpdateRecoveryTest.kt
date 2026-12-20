@@ -1,13 +1,21 @@
 package app.tekit.primary.update
 
+import app.tekit.primary.PrimaryState
 import app.tekit.protocol.UpdatePhase
+import app.tekit.state.AppState
+import app.tekit.state.AppStateStore
 import app.tekit.state.UpdateState
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class UpdateRecoveryTest {
+    @get:Rule val temp = TemporaryFolder()
+
     private val startedAt = 1_000L
 
     @Test
@@ -21,6 +29,39 @@ class UpdateRecoveryTest {
 
         assertEquals(UpdatePhase.COMPLETE, settled?.phase)
         assertNull(settled?.detail)
+    }
+
+    @Test
+    fun aRetrySavedDuringTheVersionReadKeepsItsOwnRecord() = runBlocking {
+        val first = UpdateState(UpdatePhase.INSTALLING, 56, "abc", startedAt)
+        val retry = first.copy(startedAt = startedAt + 1)
+        val store = AppStateStore(temp.root.resolve(AppStateStore.FILE_NAME))
+        store.loadOrSeed(AppState(update = first))
+        var published = AppState()
+        val record = PrimaryState(
+            store = store,
+            scope = this,
+            readPublished = { published },
+            publish = { next, _ -> published = next },
+            reportError = { error(it) },
+        )
+        record.start { assertTrue(it) }
+        record.awaitLoad()
+
+        val recovery = UpdateRecovery(
+            record = record,
+            scope = this,
+            installedVersionCode = {
+                record.persist { it.copy(update = retry) }
+                first.targetVersionCode
+            },
+            publish = { error("unexpected recovery result: $it") },
+            reportError = { error(it) },
+        )
+        recovery.recover()
+
+        assertEquals(retry, published.update)
+        assertEquals(retry, store.loadOrSeed(AppState()).update)
     }
 
     @Test

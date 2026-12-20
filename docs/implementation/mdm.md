@@ -67,7 +67,11 @@ self row 展示字段由 `SelfRegistration` 计算，安装事实、行写入及
 
 计划按包名排序，`synced` 为 `dataList.size`。Plan 只读。Apply 用互斥锁串行执行读取、重新计算和写入，按当前计划匹配 `params.selected` 的 `(packageName, change)`。提交后按 Companion 安装状态维护 self row，随后刷新并返回 `synced, inserted, updated, deleted, rows`。`rows` 源于最后一次 provider 回读。
 
-Primary 登录校验要求非空且非 `"0"` 的 `userId`，并具备学校与班级信息。OEM V7 请求配置由构建提供，签名请求配置缺失时返回 `INTERNAL`，见 [release.md](release.md)。响应解析接受顶层或 `data` 内的 `list`、`dataList`，按机型和授权类型筛选并统计不可用和重复条目。`AppListSync` 在计划和提交之间保留同批条目，保留集合为 `managedApps`、`mdmScope` 和 `installClaims` 中的包名。提交时通过 `PackageOperations.withLock` 与域外安装和目录操作串行，使用当前产品记录重建保留集合。提交返回的 `synced` 须匹配该批输入条目数。
+Primary 登录校验要求非空且非 `"0"` 的 `userId`，并具备学校与班级信息。OEM V7 请求配置由构建提供，签名请求配置缺失时返回 `INTERNAL`，见 [release.md](release.md)。响应解析接受顶层或 `data` 内的 `list`、`dataList`，按机型和授权类型筛选并统计不可用和重复条目。
+
+`PrimaryAppList` 保存最近一次取得的计划、该批条目和当次 Daemon 会话。提交时检查审核页持有的是同一个计划对象、输入条数与 `synced` 一致且会话可用。重新获取列表会使上一份计划失效，即使两次返回的变更相同。屏蔽项由 `PrimaryState` 在本地保存。
+
+保留集合为 `managedApps`、`mdmScope` 和 `installClaims` 中的包名。提交时通过 `PackageOperations.withLock` 与域外安装和目录操作串行，使用当前产品记录重建保留集合。提交返回的 `synced` 须匹配该批输入条目数。
 
 App 网络客户端要求 HTTPS 和非环回目标，最多跟随三次 HTTPS 跳转。响应限制为压缩 4 MiB、解压 16 MiB，错误摘要上限为 4 KiB。
 
@@ -76,6 +80,6 @@ App 网络客户端要求 HTTPS 和非环回目标，最多跟随三次 HTTPS �
 - `/policy` 和字段大小写由 OEM provider 决定。增加字段时核对读列、写入键和缺省语义。新增目录修改路径需确定刷新时机及失败后的回读与重试行为。
 - 压缩边界、名称检查和严格 JSON 是 RPC 输入契约，变更列表 DTO 时 Primary 编码和 Daemon 解码需同步升级。
 - 目录与 RPC 见 [MdmCatalog.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/MdmCatalog.kt)、[MdmAppHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/MdmAppHandlers.kt)、[MdmHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/MdmHandlers.kt) 和 [SelfRegistration.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/SelfRegistration.kt)。
-- 列表同步见 [AppListHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/AppListHandlers.kt)、[AppListCodec.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/AppListCodec.kt)、[AppListValidation.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/AppListValidation.kt)、[AppListPlan.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/AppListPlan.kt) 和 [AppListSync.kt](../../app/src/main/kotlin/app/tekit/primary/mdm/AppListSync.kt)。
+- 列表同步见 [AppListHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/AppListHandlers.kt)、[AppListCodec.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/AppListCodec.kt)、[AppListValidation.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/AppListValidation.kt)、[AppListPlan.kt](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/AppListPlan.kt) 和 [PrimaryAppList.kt](../../app/src/main/kotlin/app/tekit/primary/mdm/PrimaryAppList.kt)。
 - OEM API 与网络请求见 [MdmApi.kt](../../app/src/main/kotlin/app/tekit/primary/mdm/MdmApi.kt)、[ApiClient.kt](../../app/src/main/kotlin/app/tekit/primary/mdm/ApiClient.kt) 和 [AppListDecoder.kt](../../app/src/main/kotlin/app/tekit/primary/mdm/AppListDecoder.kt)。
 - 应用列表数据见 [ProfileApps.kt](../../app/src/main/kotlin/app/tekit/primary/apps/ProfileApps.kt)、[OutsideApps.kt](../../app/src/main/kotlin/app/tekit/primary/apps/OutsideApps.kt) 和 [SystemApps.kt](../../app/src/main/kotlin/app/tekit/primary/apps/SystemApps.kt)。

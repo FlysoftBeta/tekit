@@ -16,9 +16,8 @@ import app.tekit.primary.apps.PendingInstalls
 import app.tekit.primary.apps.PreparedInstall
 import app.tekit.primary.apps.installOutsideFile
 import app.tekit.primary.apps.observeOutsideInstall
-import app.tekit.primary.mdm.AppListSync
+import app.tekit.primary.mdm.PrimaryAppList
 import app.tekit.primary.update.SelfUpdate
-import app.tekit.primary.update.UpdateRecovery
 import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListPlan
 import app.tekit.protocol.AppListSyncResult
@@ -34,7 +33,6 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.StartActivityParams
-import app.tekit.protocol.UpdatePhase
 import app.tekit.protocol.UpdateStatus
 import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
@@ -50,10 +48,8 @@ import java.io.File
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -92,13 +88,10 @@ class ProductRuntime internal constructor(
         val lastError: String? = null,
     )
 
-    private val appListSync = AppListSync()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** Guards every read-modify-write of [snapshot] and the publication that follows it. */
     private val publishLock = Any()
-
-    private var updateSettleJob: Job? = null
 
     private val mutableSnapshot = MutableStateFlow(
         Snapshot(
@@ -134,6 +127,17 @@ class ProductRuntime internal constructor(
     )
     private val vpn = PrimaryVpn(scope, record) { reportError(it) }
     private val logCapture = PrimaryLogs(appContext, logBufferFile, scope, daemonSession) { state }
+    private val appList = PrimaryAppList(record, ::readyDaemonClient) { message, error ->
+        publish { it.copy(lastAppListMessage = message, lastError = error) }
+    }
+    private val selfUpdate = SelfUpdate(
+        context = appContext,
+        record = record,
+        scope = scope,
+        readyDaemonClient = ::readyDaemonClient,
+        publish = { message -> publish { it.copy(lastUpdateMessage = message) } },
+        reportError = { reportError(it) },
+    )
 
     internal val daemonClient: DaemonClient get() = daemonSession.client
 
@@ -166,7 +170,7 @@ class ProductRuntime internal constructor(
         record.start { loaded ->
             if (loaded) {
                 vpn.observeStops()
-                recoverUpdate()
+                selfUpdate.recover()
             }
             observeDaemonSession()
             daemonSession.start()
@@ -378,26 +382,7 @@ class ProductRuntime internal constructor(
      * the changes it would make. Nothing is written; the outcome is published as
      * [Snapshot.lastAppListMessage] and a failure is rethrown for the UI.
      */
-    suspend fun appListPlan(): AppListPlan =
-        try {
-            val plan = appListSync.plan(this)
-            publish {
-                it.copy(
-                    lastError = null,
-                    lastAppListMessage = "应用列表：${plan.synced} 条，待变更 ${plan.entries.size} 项",
-                )
-            }
-            plan
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (failure: RpcException) {
-            failAppList("读取应用列表失败", failure)
-            throw failure
-        } catch (failure: Exception) {
-            val error = RpcException(ErrorCode.INTERNAL, failure.describe(), failure)
-            failAppList("读取应用列表失败", error)
-            throw error
-        }
+    suspend fun appListPlan(): AppListPlan = appList.plan()
 
     /**
      * Applies the selected changes of [plan] with `mdm.appListApply`; the list is uploaded again
@@ -407,28 +392,7 @@ class ProductRuntime internal constructor(
     suspend fun appListApply(
         plan: AppListPlan,
         selected: List<AppListChangeKey>,
-    ): AppListSyncResult =
-        try {
-            val result = appListSync.apply(this, plan, selected)
-            publish {
-                it.copy(
-                    lastError = null,
-                    lastAppListMessage =
-                        "应用列表已更新：新增 ${result.inserted}、更新 ${result.updated}、" +
-                            "删除 ${result.deleted}，目录共 ${result.rows} 行",
-                )
-            }
-            result
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (failure: RpcException) {
-            failAppList("更新系统应用失败", failure)
-            throw failure
-        } catch (failure: Exception) {
-            val error = RpcException(ErrorCode.INTERNAL, failure.describe(), failure)
-            failAppList("更新系统应用失败", error)
-            throw error
-        }
+    ): AppListSyncResult = appList.apply(plan, selected)
 
     /**
      * Replaces the persisted application-list blocklist.
@@ -436,14 +400,7 @@ class ProductRuntime internal constructor(
      * The packages are trimmed, blank entries are dropped, duplicates removed and the result sorted,
      * so the stored list is stable. Blocking I/O: the caller runs this off the main thread.
      */
-    suspend fun updateAppListBlocklist(packages: Set<String>) {
-        val normalized = packages
-            .map(String::trim)
-            .filter(String::isNotEmpty)
-            .distinct()
-            .sorted()
-        persistState { state -> state.copy(appListBlocklist = normalized) }
-    }
+    suspend fun updateAppListBlocklist(packages: Set<String>): Unit = appList.updateBlocklist(packages)
 
     /** Reads the Main User version for an install preview. */
     internal suspend fun observeOutsideInstall(packageName: String): OutsideInstallObservation =
@@ -486,9 +443,9 @@ class ProductRuntime internal constructor(
     }
 
     /**
-     * Replaces the main Companion and the managed App with the APK in [file] through
-     * `update.install`. The caller waits; the result is published as
-     * [Snapshot.lastUpdateMessage] and a failure is rethrown for the UI.
+     * Updates the Primary and any installed Companion with the APK in [file] through
+     * `update.install`. The caller waits for the result, which is published as
+     * [Snapshot.lastUpdateMessage]. Failures propagate to the UI.
      *
      * [file] is the composite update package or its first volume. [nextVolume] is asked for each
      * following volume the zstd stream needs and returns the file the user picked. The persisted
@@ -498,28 +455,7 @@ class ProductRuntime internal constructor(
     suspend fun updateSelf(
         file: File,
         nextVolume: suspend (number: Int) -> File,
-    ): UpdateStatus {
-        val daemon = readyDaemonClient()
-        setUpdateMessage("正在安装主侧与当前 App 的更新…")
-        return try {
-            val status = SelfUpdate.installPackage(appContext, this, file, nextVolume, daemon)
-            setUpdateMessage(updateStatusMessage(status))
-            status
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (failure: RpcException) {
-            // An executed request keeps INSTALLING; the message must not claim it definitely failed.
-            val prefix = if (failure.code.mayHaveExecuted) "更新结果未知" else "更新失败"
-            setUpdateMessage("$prefix：${failure.describe()}")
-            if (failure.code.mayHaveExecuted) {
-                recoverUpdate()
-            }
-            throw failure
-        } catch (failure: Exception) {
-            setUpdateMessage("更新失败：${failure.describe()}")
-            throw failure
-        }
-    }
+    ): UpdateStatus = selfUpdate.update(file, nextVolume)
 
     /** Saves manual-only setup and asks the daemon to remove and confirm the Main User Companion. */
     suspend fun removeCompanion(): CompanionRemoveResult {
@@ -567,61 +503,6 @@ class ProductRuntime internal constructor(
         }
     }
 
-    /**
-     * Settles an update record left open by a previous process.
-     *
-     * Only the installed managed App version proves a completed installation update; an
-     * `INSTALLING` record stays open for [UpdateRecovery.SETTLE_GRACE_MS], which covers the
-     * daemon's install budget for the main Companion and the managed App. The check runs after
-     * the state load, on daemon attach and once the grace deadline passes.
-     */
-    private fun recoverUpdate() {
-        val settled =
-            try {
-                UpdateRecovery.settle(
-                    current = snapshot.state.update,
-                    installedVersionCode = SelfUpdate.installedVersionCode(appContext),
-                    now = System.currentTimeMillis(),
-                )
-            } catch (failure: RuntimeException) {
-                reportError("读取更新状态失败：${failure.describe()}")
-                return
-            }
-        if (settled == null) {
-            scheduleUpdateSettle()
-            return
-        }
-        val persisted =
-            try {
-                persistState { state -> state.copy(update = settled) }
-            } catch (failure: RuntimeException) {
-                reportError("保存更新状态失败：${failure.describe()}")
-                return
-            }
-        when (persisted.update.phase) {
-            UpdatePhase.COMPLETE ->
-                setUpdateMessage(
-                    "主侧与当前 App 更新已完成（版本 ${persisted.update.targetVersionCode}）",
-                )
-            UpdatePhase.FAILED ->
-                setUpdateMessage("更新失败：${persisted.update.detail ?: "更新未生效"}")
-            else -> scheduleUpdateSettle()
-        }
-    }
-
-    /** Wakes [recoverUpdate] when an open install's grace deadline passes. */
-    private fun scheduleUpdateSettle() {
-        val update = snapshot.state.update
-        if (update.phase != UpdatePhase.INSTALLING || update.startedAt <= 0) return
-        val remaining = update.startedAt + UpdateRecovery.SETTLE_GRACE_MS - System.currentTimeMillis()
-        if (remaining <= 0) return
-        updateSettleJob?.cancel()
-        updateSettleJob = scope.launch {
-            delay(remaining)
-            recoverUpdate()
-        }
-    }
-
     private fun observeDaemonSession() {
         scope.launch {
             var previousReady: PrimaryDaemonSession.State.Ready? = null
@@ -657,7 +538,7 @@ class ProductRuntime internal constructor(
                 previousReady = ready
                 if (session.attachment !== previousAttachment) {
                     previousAttachment = session.attachment
-                    if (previousAttachment != null && record.loaded) recoverUpdate()
+                    if (previousAttachment != null && record.loaded) selfUpdate.recover()
                 }
             }
         }
@@ -676,38 +557,12 @@ class ProductRuntime internal constructor(
     private fun requireDaemon(): Attachment =
         daemonSession.readyAttachment() ?: throw RpcException(ErrorCode.UNAVAILABLE, NEEDS_DAEMON)
 
-    private fun setUpdateMessage(message: String) {
-        publish { it.copy(lastUpdateMessage = message) }
-    }
-
     private fun setCompanionRemoveMessage(message: String) {
         publish { it.copy(lastCompanionRemoveMessage = message) }
     }
 
     private fun setManagedProfileDeleteMessage(message: String) {
         publish { it.copy(lastManagedProfileDeleteMessage = message) }
-    }
-
-    /** Publishes one application-list failure as both the status message and the last error. */
-    private fun failAppList(prefix: String, failure: Throwable) {
-        val message = "$prefix：${failure.describe()}"
-        publish { it.copy(lastError = message, lastAppListMessage = message) }
-    }
-
-    private fun updateStatusMessage(status: UpdateStatus): String {
-        val phase =
-            when (status.phase) {
-                UpdatePhase.IDLE -> "更新空闲"
-                UpdatePhase.INSTALLING ->
-                    "正在安装主侧与当前 App（目标版本 ${status.targetVersionCode}）"
-                UpdatePhase.INSTALLED ->
-                    "已安装主侧与当前 App（目标版本 ${status.targetVersionCode}），等待 daemon 重启"
-                UpdatePhase.COMPLETE ->
-                    "主侧与当前 App 更新已完成（版本 ${status.targetVersionCode}）"
-                UpdatePhase.FAILED -> "更新失败（目标版本 ${status.targetVersionCode}）"
-            }
-        val detail = status.detail?.takeIf { it.isNotBlank() }
-        return if (detail == null) phase else "$phase：$detail"
     }
 
     private fun companionRemoveMessage(result: CompanionRemoveResult): String =
