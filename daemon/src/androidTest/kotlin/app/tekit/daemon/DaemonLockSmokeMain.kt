@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.system.exitProcess
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -32,7 +33,7 @@ object DaemonLockSmokeMain {
                 "successor" -> runSuccessor()
                 "update-holder" -> {
                     reportVersion()
-                    runHolder(UPDATE_HOLDER_TIMEOUT_SECONDS)
+                    runHolder(update = true)
                 }
                 "update-successor" -> {
                     reportVersion()
@@ -53,7 +54,7 @@ object DaemonLockSmokeMain {
         println("DAEMON_LOCK_VERSION productVersion=$productVersion name=$name code=$code")
     }
 
-    private fun runHolder(timeoutSeconds: Long = HOLDER_TIMEOUT_SECONDS) {
+    private fun runHolder(update: Boolean = false) {
         val lock = checkNotNull(DaemonLock.acquire()) { "The instance lock is already held" }
         val attachment = Any()
         val session = AtomicReference<Any?>()
@@ -64,6 +65,8 @@ object DaemonLockSmokeMain {
         val cleanupRuns = AtomicInteger()
         val exitCalls = AtomicInteger()
         val exitCode = CompletableFuture<Int>()
+        val handoffAcceptedAt = AtomicReference<Long?>()
+        val replyGraceNanos = TimeUnit.MILLISECONDS.toNanos(REPLY_GRACE_MS)
         val bridge = AppBridgeConnection<Any>(
             scope = CoroutineScope(Dispatchers.Default),
             publishSession = { session.set(it) },
@@ -88,6 +91,12 @@ object DaemonLockSmokeMain {
         val lifecycle = Lifecycle(
             exit = { code ->
                 check(exitCalls.incrementAndGet() == 1) { "Lifecycle requested exit more than once" }
+                if (update) {
+                    val acceptedAt = checkNotNull(handoffAcceptedAt.get()) { "Lifecycle exited before a successful handoff" }
+                    check(System.nanoTime() - acceptedAt >= replyGraceNanos) {
+                        "Lifecycle exited before the handoff reply grace period ended"
+                    }
+                }
                 verifyCleanup()
                 throw HolderExit(code)
             },
@@ -117,8 +126,11 @@ object DaemonLockSmokeMain {
         val handoff = Handoff()
         lock.serve {
             try {
-                handoff.onYieldRequested(lifecycle::stop)
-                error("The unsolicited yield returned without an exit request")
+                handoff.onYieldRequested {
+                    check(!update) { "The replacement requested yield without a pending restart" }
+                    lifecycle.stop()
+                }
+                check(update) { "The unsolicited yield returned without an exit request" }
             } catch (exit: HolderExit) {
                 exitCode.complete(exit.code)
             } catch (failure: Throwable) {
@@ -126,8 +138,39 @@ object DaemonLockSmokeMain {
             }
         }
 
-        println("DAEMON_LOCK_READY")
-        System.out.flush()
+        if (update) {
+            val restartScope = CoroutineScope(Dispatchers.Default + CoroutineExceptionHandler { _, failure ->
+                if (failure is HolderExit) {
+                    exitCode.complete(failure.code)
+                } else {
+                    exitCode.completeExceptionally(failure)
+                }
+            })
+            val scheduledAt = System.nanoTime()
+            lifecycle.restartAfterReply(restartScope, REPLY_GRACE_MS) {
+                check(System.nanoTime() - scheduledAt >= replyGraceNanos) {
+                    "The restart started before the reply grace period ended"
+                }
+                check(lifecycle.state == DaemonState.EXCLUSIVE) { "The holder stopped before the replacement started" }
+                val yielded = handoff.run(
+                    timeoutMs = UPDATE_HANDOFF_TIMEOUT_MS,
+                    start = ::reportReady,
+                    isAlive = { true },
+                )
+                if (yielded) {
+                    check(lifecycle.state == DaemonState.EXCLUSIVE && cleanupRuns.get() == 0) {
+                        "The pending handoff stopped the holder before the restart decision"
+                    }
+                    handoffAcceptedAt.set(System.nanoTime())
+                } else {
+                    exitCode.completeExceptionally(IllegalStateException("The replacement did not request yield"))
+                }
+                yielded
+            }
+        } else {
+            reportReady()
+        }
+        val timeoutSeconds = if (update) UPDATE_HOLDER_TIMEOUT_SECONDS else HOLDER_TIMEOUT_SECONDS
         check(exitCode.get(timeoutSeconds, TimeUnit.SECONDS) == 0) {
             "Lifecycle requested an unsuccessful exit"
         }
@@ -139,10 +182,15 @@ object DaemonLockSmokeMain {
         check(failure is RpcException && failure.code == ErrorCode.UNAVAILABLE) {
             "The holder accepted an exclusive operation after yield"
         }
-        lifecycle.stop()
+        if (!update) lifecycle.stop()
         verifyCleanup()
         println("DAEMON_LOCK_CLEANUP")
         println("DAEMON_LOCK_YIELDED")
+    }
+
+    private fun reportReady() {
+        println("DAEMON_LOCK_READY")
+        System.out.flush()
     }
 
     private fun runSuccessor() {
@@ -156,5 +204,7 @@ object DaemonLockSmokeMain {
     private const val BRIDGE_TIMEOUT_MS = 2_000L
     private const val HOLDER_TIMEOUT_SECONDS = 20L
     private const val UPDATE_HOLDER_TIMEOUT_SECONDS = 65L
+    private const val UPDATE_HANDOFF_TIMEOUT_MS = 60_000L
+    private const val REPLY_GRACE_MS = 500L
     private const val TAKE_OVER_TIMEOUT_MS = 5_000L
 }

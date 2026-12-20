@@ -9,10 +9,14 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -185,6 +189,95 @@ class LifecycleTest {
 
         assertEquals(1, hookRuns.get())
         assertEquals(1, exitCalls.get())
+    }
+
+    @Test
+    fun successfulRestartWaitsForBothReplyWindowsAndCleansUpOnce() = runBlocking {
+        val lifecycle = lifecycle()
+        val hookRuns = AtomicInteger()
+        var restartedAt = 0L
+        var cleanupAt = 0L
+        lifecycle.onExit("cleanup") {
+            cleanupAt = System.nanoTime()
+            hookRuns.incrementAndGet()
+        }
+        lifecycle.startServing()
+
+        val graceMs = 50L
+        val scheduledAt = System.nanoTime()
+        val exit = try {
+            withTimeout(5_000L) {
+                lifecycle.restartAfterReply(this, graceMs) {
+                    assertEquals(DaemonState.SERVING, lifecycle.state)
+                    restartedAt = System.nanoTime()
+                    true
+                }
+            }
+            throw AssertionError("successful restart did not stop the instance")
+        } catch (failure: ExitCalled) {
+            failure
+        }
+
+        assertEquals(0, exit.code)
+        assertEquals(DaemonState.STOPPING, lifecycle.state)
+        val restartDelayMs = TimeUnit.NANOSECONDS.toMillis(restartedAt - scheduledAt)
+        val cleanupDelayMs = TimeUnit.NANOSECONDS.toMillis(cleanupAt - restartedAt)
+        assertTrue("restart started after ${restartDelayMs}ms", restartDelayMs >= graceMs)
+        assertTrue("cleanup started after ${cleanupDelayMs}ms", cleanupDelayMs >= graceMs)
+        lifecycle.stop()
+        assertEquals(1, hookRuns.get())
+    }
+
+    @Test
+    fun failedRestartLeavesTheExclusiveGateOpen() = runBlocking {
+        val lifecycle = lifecycle()
+        lifecycle.startServing()
+        var attempts = 0
+
+        withTimeout(5_000L) {
+            lifecycle.restartAfterReply(this, graceMs = 0L) {
+                attempts++
+                false
+            }
+        }
+
+        assertEquals(1, attempts)
+        assertEquals(DaemonState.SERVING, lifecycle.state)
+        lifecycle.exclusive("update", 0).close()
+    }
+
+    @Test
+    fun cancellingTheReplyWindowDoesNotRestart() = runBlocking {
+        val lifecycle = lifecycle()
+        lifecycle.startServing()
+        val pending = launch(start = CoroutineStart.UNDISPATCHED) {
+            lifecycle.restartAfterReply(this, graceMs = Long.MAX_VALUE) {
+                throw AssertionError("cancelled restart ran")
+            }
+        }
+        yield()
+        pending.cancelAndJoin()
+
+        assertEquals(DaemonState.SERVING, lifecycle.state)
+    }
+
+    @Test
+    fun scheduledRestartDoesNotRunWhenTheInstanceIsStopping() = runBlocking {
+        val lifecycle = lifecycle()
+        lifecycle.startServing()
+
+        withTimeout(5_000L) {
+            lifecycle.restartAfterReply(this, graceMs = 0L) {
+                throw AssertionError("stopping instance restarted")
+            }
+            try {
+                lifecycle.stop()
+            } catch (failure: ExitCalled) {
+                assertEquals(0, failure.code)
+            }
+        }
+
+        assertEquals(DaemonState.STOPPING, lifecycle.state)
     }
 
     private fun lifecycle(

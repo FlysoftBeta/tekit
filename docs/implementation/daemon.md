@@ -108,6 +108,8 @@ Daemon then verifies the catalogue self row's version and digest. A failed stage
 
 `update.install` uses the Primary session's installer and package service with the install allowlist. Daemon validates the candidate against Primary's signer and the fixed Android package metadata. It confirms the installed version code, version name, signer, size and digest before scheduling a restart from the installed APK. If an install or scheduling error occurs, Daemon schedules recovery from that path only when the same exact APK can be confirmed by readback. The RPC reports the original failure. [Primary update](installation.md#tekit-self-update)
 
+[`Lifecycle.restartAfterReply`](../../daemon/src/main/kotlin/app/tekit/daemon/Lifecycle.kt) waits 500 milliseconds for the update reply and skips the restart if the holder is stopping. A failed handoff leaves the holder serving. On success, `stopAfterReply` closes the exclusive gate and allows a concurrent `system.restart` caller another 500 milliseconds to receive its reply before cleanup.
+
 `ProviderClient` opens external Providers under the Daemon's system identity, retries unavailable Providers for up to 2 seconds, and maps failures to `RpcException`. `SettingsStore` uses the settings Provider for Secure and Global reads and writes, supplies `_user` for user-scoped calls, and serializes list updates. Global settings are device-wide. `IflyLogin` reads the OEM login Provider with a 1 MiB response limit. Missing user, school, or class data reports a signed-out state, and malformed data returns `PROTOCOL`. [Provider primitive](../primitives/01-provider.md)
 
 ## Upgrade contracts and code entry points

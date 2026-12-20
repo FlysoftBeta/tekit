@@ -173,6 +173,16 @@ internal class Lifecycle(
         }
     }
 
+    /** Gives the reply time to leave, then shuts down after a successful restart handoff. */
+    fun restartAfterReply(scope: CoroutineScope, graceMs: Long, restart: () -> Boolean) {
+        scope.launch {
+            delay(graceMs)
+            if (state != DaemonState.STOPPING && restart()) {
+                stopAfterReply(scope, graceMs)
+            }
+        }
+    }
+
     private fun beginStopping(): Boolean {
         lock.withLock {
             if (phase == Phase.Stopping) {

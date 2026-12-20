@@ -38,8 +38,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
  * Everything the daemon instance owns: the instance lock, the system Context, the provider and
@@ -268,12 +266,7 @@ internal class DaemonRuntime {
      * `system.restart` that joined the same handoff still gets its reply before the exit.
      */
     fun scheduleRestartFrom(sourceDir: String) {
-        scope.launch {
-            delay(REPLY_GRACE_MS)
-            if (restartFrom(sourceDir)) {
-                scheduleShutdown()
-            }
-        }
+        lifecycle.restartAfterReply(scope, REPLY_GRACE_MS) { restartFrom(sourceDir) }
     }
 
     /**
