@@ -203,11 +203,22 @@ class DaemonRegistryInstrumentedTest {
                     assertTrue(repaired.permissions.accessibility)
                     checkNotNull(session.refresh()).join()
                     assertEquals(initial.permissions, awaitReady(session, restored).permissions)
+                    val refreshed = handshakeCalls + handshakeCalls + listOf(
+                        Methods.SystemRepair.name, Methods.SystemStatus.name, Methods.SystemPermissions.name,
+                    )
+                    val client = session.requireReadyClient()
+                    assertEquals(refreshed, client.call(RegistryHandshakeFixture.calls, Unit, WAIT_MS))
+
+                    client.call(RegistryHandshakeFixture.detachPrimary, Unit, WAIT_MS)
+                    withTimeout(WAIT_MS) { checkNotNull(session.refresh()).join() }
+                    assertSame(restored, DaemonRegistry.attachment())
+                    assertTrue(survivor.asBinder().isBinderAlive)
+                    assertTrue(session.current is State.Failed)
+                    assertFalse(client.isAvailable())
+                    assertNull(session.readyDockTasks())
                     assertEquals(
-                        handshakeCalls + handshakeCalls + listOf(
-                            Methods.SystemRepair.name, Methods.SystemStatus.name, Methods.SystemPermissions.name,
-                        ),
-                        session.requireReadyClient().call(RegistryHandshakeFixture.calls, Unit, WAIT_MS),
+                        refreshed + RegistryHandshakeFixture.detachPrimary.name + Methods.SystemStatus.name,
+                        DaemonClient().call(RegistryHandshakeFixture.calls, Unit, WAIT_MS),
                     )
                 }
             }

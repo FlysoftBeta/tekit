@@ -26,6 +26,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
 
+private const val PRIMARY_UID = 1010001
+
 internal class PrimaryDaemonFixture(val scope: CoroutineScope) {
     private val attachments = MutableStateFlow<Attachment?>(null)
     val ready = mutableListOf<Attachment>()
@@ -44,6 +46,7 @@ internal class PrimaryDaemonFixture(val scope: CoroutineScope) {
                 override fun onFrame(frame: String?) = receive(frame)
             }
         },
+        appUid = PRIMARY_UID,
     )
     val observer = session.start()
 
@@ -92,16 +95,13 @@ internal class PrimaryDaemonFixture(val scope: CoroutineScope) {
         suspend fun next(method: Method<*, *>): Call =
             calls.receive().also { assertEquals(method.name, it.name) }
 
-        suspend fun answerIdentity() {
+        suspend fun answerIdentity(daemonStatus: DaemonStatus = status()) {
             next(Methods.SystemHello).success(Methods.SystemHello, hello())
-            next(Methods.SystemStatus).success(
-                Methods.SystemStatus,
-                DaemonStatus(123, 1000, DaemonState.SERVING, BuildConfig.PRODUCT_VERSION, 1010001, true, true, null),
-            )
+            next(Methods.SystemStatus).success(Methods.SystemStatus, daemonStatus)
         }
 
-        suspend fun completeHandshake() {
-            answerIdentity()
+        suspend fun completeHandshake(daemonStatus: DaemonStatus = status()) {
+            answerIdentity(daemonStatus)
             next(Methods.SystemPolicy).success(Methods.SystemPolicy, Unit)
             next(Methods.SystemPermissions).success(Methods.SystemPermissions, PermissionSnapshot(accessibility = true))
         }
@@ -109,6 +109,17 @@ internal class PrimaryDaemonFixture(val scope: CoroutineScope) {
         companion object {
             fun hello(version: String = BuildConfig.PRODUCT_VERSION) =
                 HelloResult(version, 123, 1000, DaemonState.SERVING)
+
+            fun status() = DaemonStatus(
+                pid = 123,
+                uid = 1000,
+                state = DaemonState.SERVING,
+                daemonVersion = BuildConfig.PRODUCT_VERSION,
+                appUid = PRIMARY_UID,
+                appConnected = true,
+                cgroupDetached = true,
+                lastError = null,
+            )
         }
     }
 

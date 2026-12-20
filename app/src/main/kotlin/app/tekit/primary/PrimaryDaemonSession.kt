@@ -1,5 +1,6 @@
 package app.tekit.primary
 
+import android.os.Process
 import app.tekit.BuildConfig
 import app.tekit.ipc.DaemonClient
 import app.tekit.ipc.DaemonRegistry
@@ -7,6 +8,7 @@ import app.tekit.ipc.DaemonRegistry.Attachment
 import app.tekit.bridge.IDaemonCallback
 import app.tekit.ipc.DaemonVersionCheck
 import app.tekit.ipc.daemonCallback
+import app.tekit.protocol.DaemonState
 import app.tekit.protocol.DaemonStatus
 import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.ErrorCode
@@ -37,6 +39,7 @@ internal class PrimaryDaemonSession(
     private val onReady: (Attachment) -> Unit,
     private val attachments: StateFlow<Attachment?> = DaemonRegistry.attachments,
     private val createCallback: ((String?) -> Unit) -> IDaemonCallback = ::daemonCallback,
+    private val appUid: Int = Process.myUid(),
 ) {
     sealed class State(val attachment: Attachment?) {
         data object Disconnected : State(null)
@@ -168,7 +171,7 @@ internal class PrimaryDaemonSession(
     private suspend fun refreshReady(ready: State.Ready) = ready.readbackLock.withLock {
         val rpc = readbackClient(ready)
         val status = try {
-            readVersionedStatus(rpc)
+            readReadyStatus(rpc, ready.status.pid, ready.status.uid)
         } catch (failure: RpcException) {
             failRefresh(ready, failure, invalidStatus = failure.code == ErrorCode.PROTOCOL)
             return@withLock
@@ -236,7 +239,7 @@ internal class PrimaryDaemonSession(
         val rpc = DaemonClient({ attachment }, { attachments.value }, createCallback)
         var stage = "连接 daemon 失败"
         try {
-            val status = readStatus(rpc)
+            val status = readHandshakeStatus(rpc)
             policyLock.withLock {
                 if (current !== attempt) return@withLock
                 stage = "推送策略失败"
@@ -261,12 +264,15 @@ internal class PrimaryDaemonSession(
     }
 
     /** The daemon can publish its App session only after the Provider replies to attach. */
-    private suspend fun readStatus(rpc: DaemonClient): DaemonStatus {
+    private suspend fun readHandshakeStatus(rpc: DaemonClient): DaemonStatus {
         repeat(HANDSHAKE_ATTEMPTS) { attempt ->
             try {
                 val hello = rpc.call(Methods.SystemHello, Unit)
                 requireVersion(hello.daemonVersion)
-                return readVersionedStatus(rpc)
+                if (hello.pid <= 0) {
+                    throw RpcException(ErrorCode.PROTOCOL, "invalid daemon PID ${hello.pid} in system.hello")
+                }
+                return readReadyStatus(rpc, hello.pid, hello.uid)
             } catch (failure: RpcException) {
                 if (attempt == HANDSHAKE_ATTEMPTS - 1 ||
                     (failure.code != ErrorCode.PERMISSION_DENIED && failure.code != ErrorCode.UNAVAILABLE)
@@ -277,8 +283,28 @@ internal class PrimaryDaemonSession(
         error("the handshake requires at least one attempt")
     }
 
-    private suspend fun readVersionedStatus(rpc: DaemonClient): DaemonStatus =
-        rpc.call(Methods.SystemStatus, Unit).also { requireVersion(it.daemonVersion) }
+    private suspend fun readReadyStatus(rpc: DaemonClient, expectedPid: Int, expectedUid: Int): DaemonStatus {
+        val status = rpc.call(Methods.SystemStatus, Unit)
+        requireVersion(status.daemonVersion)
+        if (status.pid != expectedPid || status.uid != expectedUid) {
+            throw RpcException(
+                ErrorCode.PROTOCOL,
+                "daemon status reports PID ${status.pid} and UID ${status.uid}, " +
+                    "expected PID $expectedPid and UID $expectedUid",
+            )
+        }
+        if (!status.appConnected || status.appUid != appUid) {
+            throw RpcException(
+                ErrorCode.PROTOCOL,
+                "daemon status reports appConnected=${status.appConnected} and appUid=${status.appUid}, " +
+                    "expected a connection to Primary UID $appUid",
+            )
+        }
+        if (status.state != DaemonState.SERVING && status.state != DaemonState.EXCLUSIVE) {
+            throw RpcException(ErrorCode.PROTOCOL, "daemon status reports ${status.state}")
+        }
+        return status
+    }
 
     private fun requireVersion(version: String) {
         if (!DaemonVersionCheck.matches(version)) {

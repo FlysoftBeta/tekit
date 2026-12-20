@@ -52,8 +52,10 @@ role intact. Primary keeps its local functions and Companion discards its live p
 Product windows recheck authority on entry, foreground return, new requests, window focus and
 Android owner changes. Visible Primary windows also observe the work profile pointer. A pointer
 mismatch or loss of authority closes the affected window and opens the corresponding read-only
-status page. Primary enables device operations only after the build checks, policy submission and
-permission reads succeed on the same Binder attachment.
+status page. Primary enables device operations after the identity checks, policy submission and
+permission reads succeed on the same Binder attachment. If a status refresh reports a different
+Daemon process or loses the Primary attachment, Primary withdraws access to Daemon operations
+and Dock tasks even while the Binder is alive.
 [App implementation](../implementation/app.md#进程与角色)
 
 ### Companion connection

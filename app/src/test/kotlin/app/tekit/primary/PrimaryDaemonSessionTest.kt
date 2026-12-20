@@ -4,6 +4,7 @@ import app.tekit.BuildConfig
 import app.tekit.ipc.DaemonRegistry.Attachment
 import app.tekit.primary.PrimaryDaemonFixture.FakeDaemon
 import app.tekit.primary.PrimaryDaemonFixture.FakeDaemon.Companion.hello
+import app.tekit.primary.PrimaryDaemonFixture.FakeDaemon.Companion.status
 import app.tekit.primary.apps.LocalApk
 import app.tekit.primary.apps.MainUserApps
 import app.tekit.primary.mdm.PrimaryCatalogue
@@ -88,7 +89,7 @@ class PrimaryDaemonSessionTest {
         daemon.next(Methods.SystemHello).success(Methods.SystemHello, hello())
         daemon.next(Methods.SystemStatus).success(
             Methods.SystemStatus,
-            DaemonStatus(123, 1000, DaemonState.SERVING, "", 1010001, true, true, null),
+            status().copy(daemonVersion = ""),
         )
         badStatus?.join()
         assertTrue(daemon.calls.tryReceive().isFailure)
@@ -101,6 +102,56 @@ class PrimaryDaemonSessionTest {
         assertTrue(daemon.calls.tryReceive().isFailure)
         assertTrue(fixture.ready.isEmpty())
         assertFalse(fixture.session.client.isAvailable())
+    }
+
+    @Test
+    fun invalidHelloPidStopsHandshakeBeforeStatus() = withSession { fixture ->
+        val daemon = FakeDaemon()
+        val attachment = fixture.attach(daemon, 1)
+        daemon.next(Methods.SystemHello).success(Methods.SystemHello, hello().copy(pid = 0))
+
+        val failed = fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Failed>().first()
+        assertSame(attachment, failed.attachment)
+        assertTrue(failed.error.contains("invalid daemon PID 0"))
+        assertFalse(fixture.session.client.isAvailable())
+        assertTrue(fixture.ready.isEmpty())
+        assertTrue(daemon.calls.tryReceive().isFailure)
+    }
+
+    @Test
+    fun inconsistentStatusStopsHandshakeBeforePolicyOrPermissionRead() = withSession { fixture ->
+        val daemon = FakeDaemon()
+        val attachment = fixture.attach(daemon, 1)
+        for (invalid in inconsistentStatusReplies(status())) {
+            daemon.answerIdentity(invalid)
+            val failed = fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Failed>().first()
+            assertSame(invalid.toString(), attachment, failed.attachment)
+            assertFalse(fixture.session.client.isAvailable())
+            assertTrue(fixture.ready.isEmpty())
+            assertTrue(daemon.calls.tryReceive().isFailure)
+            checkNotNull(fixture.session.retry())
+        }
+
+        val accepted = status().copy(state = DaemonState.EXCLUSIVE)
+        daemon.completeHandshake(accepted)
+        val ready = fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first()
+        assertSame(attachment, ready.session)
+        assertEquals(accepted, ready.status)
+        assertEquals(listOf(attachment), fixture.ready)
+    }
+
+    @Test
+    fun handshakeRetriesTransientRpcFailuresBeforePrimaryConnects() = withSession { fixture ->
+        val daemon = FakeDaemon()
+        val attachment = fixture.attach(daemon, 1)
+        daemon.next(Methods.SystemHello).fail(ErrorCode.UNAVAILABLE)
+        daemon.next(Methods.SystemHello).success(Methods.SystemHello, hello())
+        daemon.next(Methods.SystemStatus).fail(ErrorCode.PERMISSION_DENIED)
+        daemon.completeHandshake()
+
+        val ready = fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first()
+        assertSame(attachment, ready.session)
+        assertEquals(listOf(attachment), fixture.ready)
     }
 
     @Test
@@ -269,7 +320,7 @@ class PrimaryDaemonSessionTest {
         setupSettled.await()
         assertEquals(CompanionSetupIntent.DONE, AppStateCodec.decode(file.readText()).companionSetupIntent)
 
-        val status = DaemonStatus(321, 1000, DaemonState.SERVING, BuildConfig.PRODUCT_VERSION, 1010001, true, true, null)
+        val status = status().copy(state = DaemonState.EXCLUSIVE)
         val permissions = PermissionSnapshot(accessibility = false)
         statusCall.success(Methods.SystemStatus, status)
         daemon.next(Methods.SystemPermissions).success(Methods.SystemPermissions, permissions)
@@ -280,6 +331,33 @@ class PrimaryDaemonSessionTest {
         assertEquals(permissions, ready.permissions)
         assertEquals(listOf(attachment), fixture.ready)
         assertTrue(daemon.calls.tryReceive().isFailure)
+    }
+
+    @Test
+    fun inconsistentStatusOnRefreshWithdrawsReadinessBeforePermissionRead() = withSession { fixture ->
+        val daemon = FakeDaemon()
+        val attachment = fixture.attach(daemon, 1)
+        daemon.completeHandshake()
+        fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first()
+
+        for ((index, invalid) in inconsistentStatusReplies(status()).withIndex()) {
+            val pinnedClient = fixture.session.requireReadyClient()
+            val refresh = checkNotNull(fixture.session.refresh())
+            daemon.next(Methods.SystemStatus).success(Methods.SystemStatus, invalid)
+            refresh.join()
+
+            val failed = fixture.session.current as PrimaryDaemonSession.State.Failed
+            assertSame(invalid.toString(), attachment, failed.attachment)
+            assertFalse(fixture.session.client.isAvailable())
+            assertFalse(pinnedClient.isAvailable())
+            assertEquals(index + 1, fixture.ready.size)
+            assertTrue(daemon.calls.tryReceive().isFailure)
+
+            val retry = checkNotNull(fixture.session.refresh())
+            daemon.completeHandshake()
+            retry.join()
+            assertSame(attachment, fixture.session.readyAttachment())
+        }
     }
 
     @Test
@@ -321,9 +399,7 @@ class PrimaryDaemonSessionTest {
         assertTrue(readyAfterFailure.readback.error?.contains("INTERNAL") == true)
 
         val stale = checkNotNull(fixture.session.refresh())
-        val staleStatus = DaemonStatus(
-            321, 1000, DaemonState.SERVING, BuildConfig.PRODUCT_VERSION, 1010001, true, true, null,
-        )
+        val staleStatus = readyAfterFailure.status.copy(cgroupDetached = false)
         daemon.next(Methods.SystemStatus).success(Methods.SystemStatus, staleStatus)
         val late = daemon.next(Methods.SystemPermissions)
         val nextDaemon = FakeDaemon()
@@ -334,7 +410,7 @@ class PrimaryDaemonSessionTest {
         late.success(Methods.SystemPermissions, PermissionSnapshot(accessibility = false))
         stale.join()
         assertSame(ready, fixture.session.current)
-        assertEquals(123, ready.status.pid)
+        assertTrue(ready.status.cgroupDetached)
         assertEquals(PermissionSnapshot(accessibility = true), ready.permissions)
     }
 
@@ -347,9 +423,7 @@ class PrimaryDaemonSessionTest {
         fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first()
 
         val refresh = checkNotNull(fixture.session.refresh())
-        val status = DaemonStatus(
-            321, 1000, DaemonState.SERVING, BuildConfig.PRODUCT_VERSION, 1010001, true, true, "status error",
-        )
+        val status = status().copy(lastError = "status error")
         daemon.next(Methods.SystemStatus).success(Methods.SystemStatus, status)
         val refreshReply = daemon.next(Methods.SystemPermissions)
         val repair = checkNotNull(fixture.session.repairPermissions())
@@ -618,6 +692,15 @@ class PrimaryDaemonSessionTest {
 
     private fun PrimaryDaemonFixture.createCompanionSetup(record: PrimaryState): PrimaryCompanionSetup =
         PrimaryCompanionSetup(scope, record, session, MutableStateFlow(null)) { message, _ -> error(message) }
+
+    private fun inconsistentStatusReplies(status: DaemonStatus) = listOf(
+        status.copy(pid = status.pid + 1),
+        status.copy(uid = status.uid + 1),
+        status.copy(appConnected = false),
+        status.copy(appUid = status.appUid + 1),
+        status.copy(state = DaemonState.STARTING),
+        status.copy(state = DaemonState.STOPPING),
+    )
 
     private fun withSession(test: suspend (PrimaryDaemonFixture) -> Unit) = runBlocking {
         withTimeout(5_000) {

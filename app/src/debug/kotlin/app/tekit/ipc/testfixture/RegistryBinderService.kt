@@ -45,6 +45,7 @@ internal object RegistryHandshakeFixture {
     val permissions = PermissionSnapshot(accessibility = false)
     // The trace read uses the same ordered oneway Binder channel as the fixture calls.
     val calls = Method("fixture.calls", Unit.serializer(), ListSerializer(String.serializer()))
+    val detachPrimary = Method("fixture.detachPrimary", Unit.serializer(), Unit.serializer())
     val mismatchedVersion = "${BuildConfig.PRODUCT_VERSION}-fixture"
 }
 
@@ -68,6 +69,7 @@ abstract class RegistryBinderService(
 
     private class FixtureBinder(statusVersion: String, simulateCompanionSetup: Boolean) : IDaemonService.Stub() {
         private val calls = mutableListOf<String>()
+        @Volatile private var primaryConnected = true
         private val handlers = Handlers { method, failure ->
             Log.e("RegistryBinderService", "Fixture call failed for $method", failure)
         }.apply {
@@ -75,13 +77,14 @@ abstract class RegistryBinderService(
                 HelloResult(BuildConfig.PRODUCT_VERSION, Process.myPid(), Process.myUid(), DaemonState.SERVING)
             }
             on(Methods.SystemStatus) {
+                val connected = primaryConnected
                 DaemonStatus(
                     pid = Process.myPid(),
                     uid = Process.myUid(),
                     state = DaemonState.SERVING,
                     daemonVersion = statusVersion,
-                    appUid = Process.myUid(),
-                    appConnected = true,
+                    appUid = if (connected) Process.myUid() else -1,
+                    appConnected = connected,
                     cgroupDetached = false,
                     lastError = null,
                 )
@@ -108,6 +111,7 @@ abstract class RegistryBinderService(
                 }
             }
             on(RegistryHandshakeFixture.calls) { synchronized(calls) { calls.toList() } }
+            on(RegistryHandshakeFixture.detachPrimary) { primaryConnected = false }
         }
         private val dispatcher = RegistryFixtureDispatcher(handlers)
 
