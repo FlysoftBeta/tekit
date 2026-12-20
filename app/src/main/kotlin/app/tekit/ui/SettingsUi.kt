@@ -315,8 +315,8 @@ internal fun ValueText(text: String) {
 @Composable
 internal fun StatusValue(
     ok: Boolean?,
-    okText: String = stringResource(R.string.permissions_granted),
-    problemText: String = stringResource(R.string.permissions_missing),
+    okText: String = stringResource(R.string.status_enabled),
+    problemText: String = stringResource(R.string.status_disabled),
     unknownText: String = stringResource(R.string.permissions_unknown),
 ) {
     Text(

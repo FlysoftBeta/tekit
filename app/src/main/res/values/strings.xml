@@ -247,12 +247,12 @@
     <string name="state_off">已关闭</string>
     <string name="daemon_notice">Daemon 未连接，部分操作暂不可用。点此激活</string>
 
-    <string name="overview_ok">一切正常</string>
-    <string name="overview_ok_summary">Daemon、VPN 与无障碍均已就绪</string>
+    <string name="overview_ok">Daemon 已连接</string>
+    <string name="overview_ok_summary">VPN 已开启</string>
     <string name="overview_daemon_summary">连接后可管理域外应用、调整设备设置和更新 tekit</string>
     <string name="overview_vpn">VPN 未运行</string>
     <string name="overview_vpn_summary">启动后应用工作资料的网络策略</string>
-    <string name="overview_accessibility">无障碍权限未授予</string>
+    <string name="overview_accessibility">域外无障碍服务未启用</string>
     <string name="overview_last_error">最近的错误</string>
 
     <string name="daemon_stop_section">停止</string>
@@ -284,13 +284,13 @@
     <string name="session_uid">UID</string>
 
     <string name="permissions_title">系统权限</string>
-    <string name="permissions_granted">已授予</string>
-    <string name="permissions_missing">未授予</string>
+    <string name="status_enabled">已启用</string>
+    <string name="status_disabled">未启用</string>
     <string name="permissions_unknown">未知</string>
-    <string name="permission_accessibility">无障碍</string>
-    <string name="permission_accessibility_summary">激活服务操作工程模式所需</string>
-    <string name="permission_accessibility_repair">修复无障碍权限</string>
-    <string name="permission_accessibility_repair_summary">由 Daemon 重新授予无障碍权限</string>
+    <string name="permission_accessibility">域外无障碍设置</string>
+    <string name="permission_accessibility_summary">在域外 Tekit 查看服务是否已连接</string>
+    <string name="permission_accessibility_repair">修复无障碍设置</string>
+    <string name="permission_accessibility_repair_summary">由 Daemon 检查并启用域外 Tekit 无障碍服务</string>
 
     <string name="vpn_title">VPN</string>
     <string name="vpn_summary">代理与网络策略的运行基础</string>
@@ -327,7 +327,7 @@
     <string name="vpn_state_disabled">已禁用</string>
     <string name="vpn_state_disabling">正在禁用…</string>
     <string name="network_vpn_boot_reminder">关闭 VPN 时，请勿离开 Boot Network。</string>
-    <string name="overview_ok_summary_vpn_off">Daemon 与无障碍均已就绪，VPN 已禁用</string>
+    <string name="overview_ok_summary_vpn_off">VPN 已关闭</string>
 
     <string name="proxy_panel_summary">查看节点、连接与规则</string>
     <string name="config_summary">管理内核的配置文件</string>
