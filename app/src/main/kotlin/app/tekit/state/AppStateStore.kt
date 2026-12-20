@@ -16,16 +16,6 @@ class AppStateStore(
     /** The Primary checks for an installed record at startup to gate the installer appConfig. */
     fun exists(): Boolean = synchronized(lock) { file.exists() }
 
-    internal fun readSharedPreferences(): SharedPrimaryPreferences? = synchronized(lock) {
-        try {
-            AppStateCodec.decodeSharedPreferences(file.readText())
-        } catch (_: IOException) {
-            null
-        } catch (_: IllegalArgumentException) {
-            null
-        }
-    }
-
     /** Loads the record or persists [initial] when the file is missing. Read failures preserve the file. */
     fun loadOrSeed(initial: AppState): AppState =
         synchronized(lock) { loadLocked() ?: initial.also(::saveLocked) }

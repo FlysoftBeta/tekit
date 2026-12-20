@@ -49,8 +49,7 @@ object AppStateCodec {
         val config = record["config"] as? JsonObject ?: throw IllegalArgumentException("missing config")
         requireExplicitBoolean(config["autoActivation"] as? JsonPrimitive)
         requireExplicitBoolean(record["vpnWanted"] as? JsonPrimitive)
-        val state = decodeState(record)
-        return SharedPrimaryPreferences(state.config.autoActivation, state.vpnWanted)
+        return decodeState(record).toSharedPrimaryPreferences()
     }
 
     private fun requireExplicitBoolean(value: JsonPrimitive?) {

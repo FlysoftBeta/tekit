@@ -24,6 +24,7 @@ import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
 import app.tekit.state.InstallerAppConfig
+import app.tekit.state.toSharedPrimaryPreferences
 import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.CrossProfileVpnState
 import app.tekit.vpn.KernelReloadState
@@ -364,9 +365,7 @@ internal class PrimaryRuntime(
             val previous = snapshot.state
             mutableSnapshot.value = snapshot.copy(state = state)
             vpn.onStatePublished(previous, state, initial)
-            !initial && (
-                previous.config.autoActivation != state.config.autoActivation || previous.vpnWanted != state.vpnWanted
-            )
+            !initial && previous.toSharedPrimaryPreferences() != state.toSharedPrimaryPreferences()
         }
         if (sharedPreferencesChanged) scope.launch { statusAccess.notifyPreferencesChanged() }
     }

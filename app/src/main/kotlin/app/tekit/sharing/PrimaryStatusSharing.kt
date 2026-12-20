@@ -13,6 +13,7 @@ import app.tekit.primary.PrimaryAdminReceiver
 import app.tekit.protocol.Endpoints
 import app.tekit.state.AppStateStore
 import app.tekit.state.SharedPrimaryPreferences
+import app.tekit.state.readSavedPrimaryPreferences
 import java.io.File
 import java.util.UUID
 
@@ -109,7 +110,7 @@ internal class PrimaryStatusSharing(private val context: Context) {
 
     fun queryFrom(uri: Uri, callerPackage: String?, uid: Int, pid: Int): SharedPrimaryPreferences? {
         synchronized(grantLock) { requireAuthorization(uri, callerPackage, uid, pid) }
-        val preferences = AppStateStore(File(access.storage.filesDir, AppStateStore.FILE_NAME)).readSharedPreferences()
+        val preferences = readSavedPrimaryPreferences(File(access.storage.filesDir, AppStateStore.FILE_NAME))
         synchronized(grantLock) {
             val outgoing = requireAuthorization(uri, callerPackage, uid, pid)
             if (!outgoing.confirmed && !settings.edit().putBoolean(CONFIRMED, true).commit()) {
