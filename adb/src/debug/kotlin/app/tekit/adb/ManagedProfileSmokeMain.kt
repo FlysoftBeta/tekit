@@ -1,5 +1,6 @@
 package app.tekit.adb
 
+import android.Manifest
 import android.app.KeyguardManager
 import android.content.pm.ApplicationInfo
 import android.content.pm.IPackageManager
@@ -78,6 +79,8 @@ object ManagedProfileSmokeMain {
                 installedSourceDir(packages, fixture, userId)
             }
             requireWakeLock()
+            ShellPermissions.grantStorage(created.userId)
+            checkStoragePermissions(packages, created.userId)
             awaitPrimaryStartup(created.userId, versionCode, statusSharing)
 
             val reused = profiles.installPrimary(requireWakeLock) { _, freshProfile ->
@@ -110,6 +113,24 @@ object ManagedProfileSmokeMain {
                 "(exit=${result.exitCode}, timedOut=${result.timedOut})\n$output"
         }
         startup.awaitReceipt()
+    }
+
+    private fun checkStoragePermissions(packages: IPackageManager, userId: Int) {
+        val installed = checkNotNull(
+            packages.getPackageInfo(Endpoints.APP_PACKAGE, PackageManager.GET_PERMISSIONS, userId),
+        ) { "tekit is missing for work profile user $userId" }
+        val requestedPermissions = checkNotNull(installed.requestedPermissions) {
+            "tekit has no requested permissions for work profile user $userId"
+        }
+        val permissionFlags = checkNotNull(installed.requestedPermissionsFlags) {
+            "tekit has no permission flags for work profile user $userId"
+        }
+        for (permission in listOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
+            val index = requestedPermissions.indexOf(permission)
+            check(index >= 0 && (permissionFlags[index] and PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0) {
+                "tekit was not granted $permission for work profile user $userId"
+            }
+        }
     }
 
     private fun installedSourceDir(packages: IPackageManager, fixture: PackageInfo, userId: Int): String {
