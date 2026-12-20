@@ -43,13 +43,15 @@
 # not silently drop it from the release APK.
 -keep class app.tekit.mihomo.MihomoCore { *; }
 
-# The daemon compiles against the :hidden-api compile-only stubs; the real classes exist only in
+# Bootstrap and Daemon compile against the :hidden-api stubs. The real classes exist only in
 # the device framework. Keep this list equal to the files in hidden-api.
 -dontwarn android.app.ContentProviderHolder
 -dontwarn android.app.IActivityManager
 -dontwarn android.app.IActivityManager$*
 -dontwarn android.app.IActivityTaskManager
 -dontwarn android.app.IActivityTaskManager$*
+-dontwarn android.app.admin.IDevicePolicyManager
+-dontwarn android.app.admin.IDevicePolicyManager$Stub
 -dontwarn android.app.usage.IUsageStatsManager
 -dontwarn android.app.usage.IUsageStatsManager$*
 -dontwarn android.app.UiAutomation
