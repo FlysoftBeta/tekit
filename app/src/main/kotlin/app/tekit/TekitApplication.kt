@@ -3,9 +3,6 @@ package app.tekit
 import android.app.Application
 import android.content.ComponentName
 import android.content.pm.PackageManager
-import android.os.Process
-import android.os.UserHandle
-import android.os.UserManager
 import app.tekit.companion.CompanionRuntime
 import app.tekit.companion.CompanionVpnStartup
 import app.tekit.companion.activation.ActivationController
@@ -14,7 +11,6 @@ import app.tekit.ipc.DaemonCommand
 import app.tekit.primary.PrimaryVpnStartup
 import app.tekit.primary.ProductRuntime
 import app.tekit.primary.StaleCaches
-import app.tekit.protocol.Endpoints
 import app.tekit.state.AppStateStore
 import app.tekit.ui.ManagementUiAuthority
 import app.tekit.vpn.CrossProfileVpnRole
@@ -41,7 +37,7 @@ class TekitApplication : Application() {
         if (Application.getProcessName() != packageName) return
 
         val authority = ManagementUiAuthority(this)
-        role = RoleResolver.resolve(currentUserId(), ::sharesMainUserProfileGroup, authority::primaryAllowed)
+        role = RoleResolver.resolve(this, authority::primaryAllowed)
         updateMainUserVpnEntry()
         when (role) {
             RuntimeRole.PRIMARY -> {
@@ -74,13 +70,6 @@ class TekitApplication : Application() {
             }
             RuntimeRole.UNSUPPORTED -> Unit
         }
-    }
-
-    /** A failed or incomplete profile query cannot admit a non-main user. */
-    private fun sharesMainUserProfileGroup(): Boolean {
-        val profiles = getSystemService(UserManager::class.java)?.userProfiles ?: return false
-        val mainUser = UserHandle.getUserHandleForUid(Endpoints.USER_ID * Endpoints.USER_ID_RANGE)
-        return Process.myUserHandle() in profiles && mainUser in profiles
     }
 
     private fun updateMainUserVpnEntry() {

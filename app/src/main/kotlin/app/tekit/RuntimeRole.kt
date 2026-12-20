@@ -1,5 +1,9 @@
 package app.tekit
 
+import android.content.Context
+import android.os.Process
+import android.os.UserHandle
+import android.os.UserManager
 import app.tekit.protocol.Endpoints
 
 enum class RuntimeRole {
@@ -9,6 +13,9 @@ enum class RuntimeRole {
 }
 
 internal object RoleResolver {
+    fun resolve(context: Context, primaryAllowed: () -> Boolean): RuntimeRole =
+        resolve(currentUserId(), { sharesMainUserProfileGroup(context) }, primaryAllowed)
+
     fun resolve(
         currentUserId: Int,
         sharesMainUserProfileGroup: () -> Boolean,
@@ -17,6 +24,12 @@ internal object RoleResolver {
         currentUserId == Endpoints.USER_ID -> RuntimeRole.COMPANION
         verifyManagementAuthority { sharesMainUserProfileGroup() && primaryAllowed() } -> RuntimeRole.PRIMARY
         else -> RuntimeRole.UNSUPPORTED
+    }
+
+    private fun sharesMainUserProfileGroup(context: Context): Boolean {
+        val profiles = context.getSystemService(UserManager::class.java)?.userProfiles ?: return false
+        val mainUser = UserHandle.getUserHandleForUid(Endpoints.USER_ID * Endpoints.USER_ID_RANGE)
+        return Process.myUserHandle() in profiles && mainUser in profiles
     }
 }
 
