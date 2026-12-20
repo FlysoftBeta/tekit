@@ -1,38 +1,16 @@
 package app.tekit.sharing
 
-import app.tekit.state.SharedPrimaryPreferences
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal class CompanionStatusReadSession : AutoCloseable {
-    private var reader: Pair<String, () -> LongArray?>? = null
+    val reader = CompanionStatusReader()
     private var observation: Pair<String, AutoCloseable>? = null
     private val invalidations = Channel<Unit>(Channel.CONFLATED)
 
-    fun refresh(view: () -> CompanionStatusView): CompanionStatusView {
-        var result: CompanionStatusView? = null
-        try {
-            return view().also { result = it }
-        } finally {
-            if (result !is CompanionStatusView.Ready) reader = null
-        }
-    }
-
-    fun read(uri: String, query: () -> PrimaryStatusSnapshot?): SharedPrimaryPreferences? {
-        val connected = reader?.takeIf { it.first == uri }?.second
-        if (connected != null) {
-            val values = connected() ?: return null
-            return decodeStatusValues(values)
-        }
-
-        val snapshot = query() ?: return null
-        reader = uri to snapshot.readPreferences
-        return snapshot.preferences
-    }
-
     /** Updates the foreground observer on the UI thread after each refresh. */
     fun updateObservation(register: (String, () -> Unit) -> AutoCloseable?) {
-        val uri = reader?.first
+        val uri = reader.uri
         if (uri == observation?.first) return
         observation?.second?.close()
         observation = uri?.let { observedUri ->
@@ -50,8 +28,3 @@ internal class CompanionStatusReadSession : AutoCloseable {
         observation = null
     }
 }
-
-internal data class PrimaryStatusSnapshot(
-    val preferences: SharedPrimaryPreferences?,
-    val readPreferences: () -> LongArray?,
-)

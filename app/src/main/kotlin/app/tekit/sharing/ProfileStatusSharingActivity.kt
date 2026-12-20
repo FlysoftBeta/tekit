@@ -47,7 +47,7 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
     private val primary = currentUserId() != Endpoints.USER_ID
     private val connectCompanion get() = intent.getBooleanExtra(EXTRA_CONNECT_COMPANION, false)
     private var refresh: Job? = null
-    private var companionReader: CompanionStatusReadSession? = null
+    private var companionSession: CompanionStatusReadSession? = null
     private var expiry: Job? = null
     private var revocation: Job? = null
     private var companionStatus by mutableStateOf<CompanionStatusView>(CompanionStatusView.Unavailable)
@@ -137,8 +137,8 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
     private fun stopRefresh() {
         refresh?.cancel()
         refresh = null
-        companionReader?.close()
-        companionReader = null
+        companionSession?.close()
+        companionSession = null
         expiry?.cancel()
         expiry = null
         companionStatus = CompanionStatusView.Unavailable
@@ -148,32 +148,32 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
     private fun startRefresh() {
         stopRefresh()
         if (!foreground || mutating || !checkManagementAccess()) return
-        val reader = if (primary) null else CompanionStatusReadSession()
-        companionReader = reader
+        val session = if (primary) null else CompanionStatusReadSession()
+        companionSession = session
         refresh = lifecycleScope.launch {
             try {
                 while (foreground && checkManagementAccess()) {
-                    if (reader == null) {
+                    if (session == null) {
                         val next = withContext(Dispatchers.IO) { primarySharing.view() }
                         if (!checkManagementAccess()) break
                         primaryStatus = next
                         if (next == PrimarySharingView.Inactive) pairingReceipt = null
                         delay(REFRESH_MS)
                     } else {
-                        val next = withContext(Dispatchers.IO) { companionSharing.view(reader) }
+                        val next = withContext(Dispatchers.IO) { companionSharing.view(session.reader) }
                         if (!checkManagementAccess()) break
-                        reader.updateObservation(companionSharing::observe)
+                        session.updateObservation(companionSharing::observe)
                         companionStatus = next
                         expiry?.cancel()
                         expiry = if (next is CompanionStatusView.Ready) launch {
                             delay(DISPLAY_LIFETIME_MS)
                             companionStatus = CompanionStatusView.Unavailable
                         } else null
-                        reader.awaitRefresh(REFRESH_MS)
+                        session.awaitRefresh(REFRESH_MS)
                     }
                 }
             } finally {
-                reader?.close()
+                session?.close()
             }
         }
     }

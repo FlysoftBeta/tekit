@@ -85,26 +85,27 @@ internal class CompanionStatusSharing(private val context: Context) {
         }
     }
 
-    fun view(session: CompanionStatusReadSession): CompanionStatusView = session.refresh {
-        companionStatusOperation(CompanionStatusView.Unavailable) {
-            if (!access.companionAllowed()) return@companionStatusOperation CompanionStatusView.Unavailable
-            val (uri, grant) = synchronized(grantLock) {
-                if (approval != null || settings.contains(REVOKING)) return@companionStatusOperation CompanionStatusView.Unavailable
-                val uri = access.recordedUri(GRANT) ?: return@companionStatusOperation CompanionStatusView.Unpaired
-                val grant = access.parseQualifiedUri(uri) ?: return@companionStatusOperation CompanionStatusView.Unpaired
-                if (!isPersisted(uri)) return@companionStatusOperation CompanionStatusView.Unpaired
-                uri to grant
-            }
-            if (!isReadable(uri, grant)) return@companionStatusOperation CompanionStatusView.Unavailable
-            val preferences = session.read(uri.toString()) { queryReader(uri) }
-                ?: return@companionStatusOperation CompanionStatusView.Unavailable
-            synchronized(grantLock) {
-                if (access.recordedUri(GRANT) == uri && access.companionAllowed() && isReadable(uri, grant) && isPersisted(uri)) {
-                    CompanionStatusView.Ready(preferences)
-                } else CompanionStatusView.Unavailable
-            }
+    fun view(reader: CompanionStatusReader): CompanionStatusView = reader.refresh {
+        if (!access.companionAllowed()) return@refresh CompanionStatusView.Unavailable
+        val uri = synchronized(grantLock) {
+            if (grantChangeInProgress()) return@refresh CompanionStatusView.Unavailable
+            access.recordedUri(GRANT)
+        } ?: return@refresh CompanionStatusView.Unpaired
+        val grant = access.parseQualifiedUri(uri) ?: return@refresh CompanionStatusView.Unpaired
+        if (!isPersisted(uri)) return@refresh CompanionStatusView.Unpaired
+        if (!isReadable(uri, grant)) return@refresh CompanionStatusView.Unavailable
+        val preferences = reader.read(uri.toString()) { queryReader(uri) }
+            ?: return@refresh CompanionStatusView.Unavailable
+        if (!access.companionAllowed() || !isReadable(uri, grant) || !isPersisted(uri)) {
+            return@refresh CompanionStatusView.Unavailable
+        }
+        synchronized(grantLock) {
+            if (grantChangeInProgress() || access.recordedUri(GRANT) != uri) CompanionStatusView.Unavailable
+            else CompanionStatusView.Ready(preferences)
         }
     }
+
+    private fun grantChangeInProgress(): Boolean = approval != null || settings.contains(REVOKING)
 
     fun observe(uri: String, invalidated: () -> Unit): AutoCloseable? = companionStatusOperation(null) {
         val observer = object : ContentObserver(null) {
@@ -178,7 +179,7 @@ internal class CompanionStatusSharing(private val context: Context) {
 
 internal enum class StatusGrantAcceptance { Accepted, Rejected, Failed }
 
-private inline fun <T> companionStatusOperation(fallback: T, action: () -> T): T = try {
+internal inline fun <T> companionStatusOperation(fallback: T, action: () -> T): T = try {
     action()
 } catch (failure: CancellationException) {
     throw failure

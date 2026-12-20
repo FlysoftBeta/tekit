@@ -28,6 +28,7 @@ internal fun readSharedPrimaryPreferences(context: Context): SharedPrimaryPrefer
 class ProfileStatusProvider : ContentProvider() {
     private val sharing by lazy { PrimaryStatusSharing(checkNotNull(context)) }
     private val companionSharing by lazy { CompanionStatusSharing(checkNotNull(context)) }
+    private val companionReader = CompanionStatusReader()
 
     override fun onCreate(): Boolean = true
 
@@ -46,9 +47,8 @@ class ProfileStatusProvider : ContentProvider() {
 
         val identity = Binder.clearCallingIdentity()
         try {
-            val preferences = CompanionStatusReadSession().use { session ->
-                (companionSharing.view(session) as? CompanionStatusView.Ready)?.preferences
-            } ?: return@statusOperation null
+            val preferences = (companionSharing.view(companionReader) as? CompanionStatusView.Ready)?.preferences
+                ?: return@statusOperation null
             Bundle().apply { putLongArray(SHARED_PRIMARY_PREFERENCES, preferences.encodeStatusValues()) }
         } finally {
             Binder.restoreCallingIdentity(identity)
