@@ -92,9 +92,11 @@ Gradle 根项目名为 `tekit`。下表列出直接项目依赖，`api` 表示�
 | [`:rewriter`](../../rewriter/build.gradle.kts) | Kotlin/JVM，设备侧 rewriter 服务端、规则、TLS 和转发 | `:okhttp`（`api`）、`:protocol` |
 | [`:mihomo`](../../mihomo/build.gradle.kts) | Android 库，mihomo Go 内核及 Kotlin JNI 接口 | 无 |
 | [`:vpn`](../../vpn/build.gradle.kts) | Android 库，VPN 服务、配置存储、owner/TUN 通道和本地管理 | `:rewriter`（`api`）、`:mihomo`、`:protocol` |
-| [`:app`](../../app/build.gradle.kts) | Android App，Compose 界面、产品运行时、状态、桥接、日志、更新和激活 | `:protocol`、`:bridge`、`:daemon`、`:activation`、`:bootstrap`、`:vpn`、`:mihomo` |
+| [`:app`](../../app/build.gradle.kts) | Android application with Primary, Companion and the Compose UX | `:protocol`, `:bridge`, `:activation`, `:vpn`, `:mihomo`, plus `:bootstrap` and `:daemon` at runtime |
 
-`:app` 通过实现依赖打包 `:daemon` 和 `:bootstrap` 的类，供 `app_process` 从 APK 按类名加载。`:rewriter` 的 `RewriterServer` 客户端接口引用 OkHttp 类型。`:vpn` 将根目录的 `mock/` 加入 Android 的 `assets` 源目录，并从[私有构建输入](release.md#签名与私有构建输入)生成 `BuildConfig.DEFAULT_REWRITER_PEM`。
+`:app` declares `:bootstrap` and `:daemon` as `runtimeOnly`. Gradle packages their entry points in the APK for `app_process` and keeps both implementations off the App compile classpath. The App uses `:protocol` for message types and `:bridge` for Daemon Binder interfaces. [R8 rules](../../app/proguard-rules.pro) preserve the entry points in release builds.
+
+The `RewriterServer` client API exposes OkHttp types. `:vpn` includes the root `mock/` directory in Android assets and generates `BuildConfig.DEFAULT_REWRITER_PEM` from the [private build inputs](release.md#签名与私有构建输入).
 
 ## 维护原生内核和 R8 规则
 

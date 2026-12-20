@@ -135,9 +135,10 @@ kotlin.compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
 dependencies {
     implementation(project(":protocol"))
     implementation(project(":bridge"))
-    implementation(project(":daemon"))
     implementation(project(":activation"))
-    implementation(project(":bootstrap"))
+    // app_process loads these entry points from the APK. App code uses :bridge and :protocol.
+    runtimeOnly(project(":bootstrap"))
+    runtimeOnly(project(":daemon"))
     implementation(project(":vpn"))
     // The config editor validates profiles through MihomoCore; :vpn keeps :mihomo internal.
     implementation(project(":mihomo"))
