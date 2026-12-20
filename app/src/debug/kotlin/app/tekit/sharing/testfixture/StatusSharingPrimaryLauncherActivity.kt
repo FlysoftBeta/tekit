@@ -26,7 +26,7 @@ class StatusSharingPrimaryLauncherActivity : Activity() {
         val request = checkNotNull(intent.getStringExtra(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST))
         val storage = createDeviceProtectedStorageContext()
         val store = AppStateStore(File(storage.filesDir, AppStateStore.FILE_NAME))
-        val saved = store.loadOrSeed(AppState(vpnWanted = false), requireValid = true)
+        val saved = store.loadOrSeed(AppState(vpnWanted = false))
         check(saved.config.autoActivation && !saved.vpnWanted) { "Expected the saved status sharing test preferences" }
         startActivity(Intent(this, SettingsActivity::class.java)
             .putExtra(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST, request))

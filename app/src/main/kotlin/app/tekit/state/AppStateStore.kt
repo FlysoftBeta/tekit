@@ -4,43 +4,17 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption
 
-/**
- * Owns one `app-state.json` file with pure `java.io.File` (no Android imports), so the App can point
- * it at `context.createDeviceProtectedStorageContext().getFilesDir()`.
- *
- * Reads and writes are serialized by one lock per store instance. [update] is the normal
- * read-modify-write entry point; [load] and [save] are exposed for the owner that keeps its own
- * snapshot.
- */
+/** Serializes initialization, reads and updates of the Primary's `app-state.json`. */
 class AppStateStore(
     private val file: File,
-    private val backupDir: File = File(file.parentFile, "backup"),
 ) {
     private val lock = Any()
 
-    /**
-     * Whether the record exists now.
-     *
-     * The owner calls this once before its first load for the installer appConfig gate; a missing
-     * file is a fresh install, not an empty state.
-     */
+    /** The Primary checks for an installed record at startup to gate the installer appConfig. */
     fun exists(): Boolean = synchronized(lock) { file.exists() }
-
-    /**
-     * Loads the stored state.
-     *
-     * Only two failures fall back to [AppState]: a missing file and a record this build cannot read.
-     * The second case moves the original to `backupDir/app-state.json.corrupt-<epochMs>` first, so
-     * defaults never overwrite data in place. A newer version is handled the same way: this App is
-     * the only writer of the file, so a newer record means a downgrade and its shape must not be
-     * guessed.
-     *
-     * A record older than [AppStateCodec.CURRENT_VERSION] is upgraded by the codec; its original is
-     * preserved as `backupDir/app-state.json.v<old>` before the upgraded record is written.
-     */
-    fun load(): AppState = synchronized(lock) { loadLocked() }
 
     internal fun readSharedPreferences(): SharedPrimaryPreferences? = synchronized(lock) {
         try {
@@ -52,71 +26,42 @@ class AppStateStore(
         }
     }
 
-    /**
-     * Loads the record, or writes [initial] and returns it when no record exists.
-     *
-     * The owner starts with this so a fresh install record is persisted before any later write such
-     * as the installer appConfig creates it. An existing record is loaded and returned unchanged; a
-     * record that cannot be decoded fails in strict mode. The fallback mode quarantines it and
-     * writes a default record so that the next start recognizes an existing installation.
-     */
-    fun loadOrSeed(initial: AppState, requireValid: Boolean = false): AppState =
-        synchronized(lock) {
-            if (!file.exists()) {
-                saveLocked(initial)
-                initial
-            } else {
-                val state = loadLocked(requireValid)
-                if (!file.exists()) saveLocked(state)
-                state
-            }
-        }
+    /** Loads the record or persists [initial] when the file is missing. Read failures preserve the file. */
+    fun loadOrSeed(initial: AppState): AppState =
+        synchronized(lock) { loadLocked() ?: initial.also(::saveLocked) }
 
-    /**
-     * Writes [state] atomically: a sibling temp file is written and fsynced, then renamed over the
-     * record. A failed write removes the temp file.
-     */
-    fun save(state: AppState) {
-        synchronized(lock) { saveLocked(state) }
-    }
-
-    /** Read-modify-write under the store lock; returns the state that was persisted. */
+    /** Updates an existing readable record and returns the new persisted state. */
     fun update(block: (AppState) -> AppState): AppState =
-        update(requireValid = false, block = block)
-
-    internal fun update(requireValid: Boolean, block: (AppState) -> AppState): AppState =
         synchronized(lock) {
-            val next = block(loadLocked(requireValid))
+            val current = checkNotNull(loadLocked()) { "missing app state $file" }
+            val next = block(current)
             saveLocked(next)
             next
         }
 
-    private fun loadLocked(requireValid: Boolean = false): AppState {
-        if (!file.exists()) {
-            check(!requireValid) { "missing app state $file" }
-            return AppState()
-        }
+    private fun loadLocked(): AppState? {
         val text =
             try {
-                file.readText()
+                Files.readAllBytes(file.toPath()).toString(Charsets.UTF_8)
+            } catch (_: NoSuchFileException) {
+                return null
             } catch (e: IOException) {
                 throw IllegalStateException("cannot read app state $file", e)
             }
-        val oldVersion =
-            try {
-                AppStateCodec.versionOf(text)
-            } catch (failure: IllegalArgumentException) {
-                return unreadable(requireValid, failure)
-            }
+        val sourceVersion: Int
         val state =
             try {
+                sourceVersion = AppStateCodec.versionOf(text)
                 AppStateCodec.decode(text)
             } catch (failure: IllegalArgumentException) {
-                return unreadable(requireValid, failure)
+                throw IllegalStateException("cannot decode app state $file", failure)
             }
-        if (oldVersion < AppStateCodec.CURRENT_VERSION) {
-            val target = File(backupDir, "app-state.json.v$oldVersion")
-            prepareBackupDirectory()
+        if (sourceVersion < AppStateCodec.CURRENT_VERSION) {
+            val backupDir = File(file.parentFile, "backup")
+            val target = File(backupDir, "$FILE_NAME.v$sourceVersion")
+            if (!backupDir.isDirectory && !backupDir.mkdirs()) {
+                throw IllegalStateException("cannot create app state backup directory $backupDir")
+            }
             try {
                 Files.copy(file.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
             } catch (e: IOException) {
@@ -127,11 +72,7 @@ class AppStateStore(
         return state
     }
 
-    private fun unreadable(requireValid: Boolean, cause: IllegalArgumentException): AppState {
-        if (requireValid) throw IllegalStateException("cannot decode app state $file", cause)
-        return quarantine()
-    }
-
+    /** Writes and fsyncs a sibling temp file before atomically replacing the record. */
     private fun saveLocked(state: AppState) {
         val text = AppStateCodec.encode(state)
         val directory =
@@ -156,36 +97,6 @@ class AppStateStore(
             temp.delete()
             throw IllegalStateException("cannot write app state $file", e)
         }
-    }
-
-    private fun quarantine(): AppState {
-        moveToBackup(uniqueBackupFile("app-state.json.corrupt-${System.currentTimeMillis()}"))
-        return AppState()
-    }
-
-    private fun moveToBackup(target: File) {
-        prepareBackupDirectory()
-        try {
-            Files.move(file.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        } catch (e: IOException) {
-            throw IllegalStateException("cannot move app state $file to $target", e)
-        }
-    }
-
-    private fun prepareBackupDirectory() {
-        if (!backupDir.isDirectory && !backupDir.mkdirs()) {
-            throw IllegalStateException("cannot create app state backup directory $backupDir")
-        }
-    }
-
-    private fun uniqueBackupFile(name: String): File {
-        var candidate = File(backupDir, name)
-        var index = 1
-        while (candidate.exists()) {
-            candidate = File(backupDir, "$name-$index")
-            index += 1
-        }
-        return candidate
     }
 
     internal companion object {

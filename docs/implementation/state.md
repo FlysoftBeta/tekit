@@ -6,7 +6,7 @@ Primary (Managed Profile) 的 [`AppState`](../../app/src/main/kotlin/app/tekit/s
 
 `app-state.json` 位于 Primary 的 device-protected `files/`，备份在同目录下的 `backup/`。产品运行时和记录存储由通过角色检查的 Primary 主进程创建。Primary 在加载前读取 `exists()` 判定安装器配置能否应用。首次创建记录时，`loadOrSeed` 在发布快照前持久化 `PENDING`。已存在的记录按版本解码。完整进程入口见 [App 实现](app.md)。
 
-[`AppStateStore`](../../app/src/main/kotlin/app/tekit/state/AppStateStore.kt) 串行读取、创建和修改记录。Primary 以严格模式加载和更新记录，遇到读取或解码错误时报告失败并保留源文件。产品写入、本地 VPN 意图发布和 Daemon 策略推送均要求进程启动时成功加载记录。迁移原件保存到 `backup/app-state.json.v<sourceVersion>`。保存先写 `<file>.tmp` 并 `fsync`，再用 `ATOMIC_MOVE` 和 `REPLACE_EXISTING` 替换目标，失败清理临时文件。
+[`AppStateStore`](../../app/src/main/kotlin/app/tekit/state/AppStateStore.kt) 串行读取、创建和修改记录。`loadOrSeed` 仅在记录文件缺失时写入初始值。更新要求现有记录可读取和解码。读取或解码失败时报告错误并保留源文件。产品写入、本地 VPN 意图发布和 Daemon 策略推送均要求进程启动时成功加载记录。有完整迁移链的记录在替换前保存原件到 `backup/app-state.json.v<sourceVersion>`。保存先写 `<file>.tmp` 并 `fsync`，再用 `ATOMIC_MOVE` 和 `REPLACE_EXISTING` 替换目标，失败清理临时文件。
 
 ## 产品记录 schema 3
 
@@ -60,7 +60,7 @@ Primary 的状态共享 Provider 通过 `AppStateStore.readSharedPreferences()` 
 [`AppStateCodec`](../../app/src/main/kotlin/app/tekit/state/AppStateCodec.kt) 使用严格 JSON，`encodeDefaults=true`、`explicitNulls=true`、`ignoreUnknownKeys=false`、`isLenient=false`。输入必须是含数值型整型 `version` 的对象。格式错误、未知字段、高于当前版本、迁移缺档、迁移结果版本错误以及缺少必需字段时抛出 `IllegalArgumentException`。带 Kotlin 默认值的缺省字段取默认值。编码只接受 `CURRENT_VERSION`。
 
 - 当前接受 schema `3`，迁移表为空。迁移表按源版本索引，每步生成下一个相邻版本，直到达到 `CURRENT_VERSION`。
-- 枚举只接受当前定义的值，未知值按解码失败隔离，使用默认记录。
+- 枚举只接受当前定义的值，未知值触发解码错误。
 
 [`InstallerAppConfig`](../../app/src/main/kotlin/app/tekit/state/InstallerAppConfig.kt) 解码标准 Base64 (`NO_WRAP`) 和严格 `AppConfig` JSON。Bootstrap 原样传递该负载。Primary 仅在进程启动时记录缺失且本进程尚未应用的条件下替换整个 `config`，记录中的其他字段由原状态保留。缺省配置字段取默认值，无效负载记日志。Activity 传递时机见 [UX](ui.md)。
 

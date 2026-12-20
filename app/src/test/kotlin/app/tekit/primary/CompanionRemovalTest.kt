@@ -4,9 +4,9 @@ import app.tekit.protocol.CompanionRemoveResult
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
 import app.tekit.state.AppState
+import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
-import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,28 +21,30 @@ class CompanionRemovalTest {
 
     @Test
     fun `manual-only setup is persisted before the daemon call`() = runBlocking {
-        val store = AppStateStore(File(temp.root, "app-state.json"))
-        store.save(AppState(companionSetupIntent = CompanionSetupIntent.PENDING))
+        val file = temp.root.resolve(AppStateStore.FILE_NAME)
+        val store = AppStateStore(file)
+        store.loadOrSeed(AppState(companionSetupIntent = CompanionSetupIntent.PENDING))
         var observedBeforeCall: CompanionSetupIntent? = null
 
         val result =
             CompanionRemoval.afterDisablingAutomaticSetup(
                 disableAutomaticSetup = { store.update(CompanionRemoval::manualSetupOnly) },
                 call = {
-                    observedBeforeCall = store.load().companionSetupIntent
+                    observedBeforeCall = AppStateCodec.decode(file.readText()).companionSetupIntent
                     CompanionRemoveResult(emptyList())
                 },
             )
 
         assertTrue(result.failures.isEmpty())
         assertEquals(CompanionSetupIntent.MANUAL_ONLY, observedBeforeCall)
-        assertEquals(CompanionSetupIntent.MANUAL_ONLY, store.load().companionSetupIntent)
+        assertEquals(CompanionSetupIntent.MANUAL_ONLY, AppStateCodec.decode(file.readText()).companionSetupIntent)
     }
 
     @Test
     fun `a lost daemon reply keeps manual-only setup`() = runBlocking {
-        val store = AppStateStore(File(temp.root, "app-state.json"))
-        store.save(AppState(companionSetupIntent = CompanionSetupIntent.DONE))
+        val file = temp.root.resolve(AppStateStore.FILE_NAME)
+        val store = AppStateStore(file)
+        store.loadOrSeed(AppState(companionSetupIntent = CompanionSetupIntent.DONE))
         var observedBeforeCall: CompanionSetupIntent? = null
         var failure: RpcException? = null
 
@@ -50,7 +52,7 @@ class CompanionRemovalTest {
             CompanionRemoval.afterDisablingAutomaticSetup(
                 disableAutomaticSetup = { store.update(CompanionRemoval::manualSetupOnly) },
                 call = {
-                    observedBeforeCall = store.load().companionSetupIntent
+                    observedBeforeCall = AppStateCodec.decode(file.readText()).companionSetupIntent
                     throw RpcException(ErrorCode.DISCONNECTED, "reply lost")
                 },
             )
@@ -60,7 +62,7 @@ class CompanionRemovalTest {
 
         assertNotNull(failure)
         assertEquals(CompanionSetupIntent.MANUAL_ONLY, observedBeforeCall)
-        assertEquals(CompanionSetupIntent.MANUAL_ONLY, store.load().companionSetupIntent)
+        assertEquals(CompanionSetupIntent.MANUAL_ONLY, AppStateCodec.decode(file.readText()).companionSetupIntent)
     }
 
     @Test

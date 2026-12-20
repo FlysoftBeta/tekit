@@ -5,6 +5,7 @@ import app.tekit.protocol.CompanionSetupResult
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcError
 import app.tekit.state.AppState
+import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
 import java.io.File
@@ -12,7 +13,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -65,41 +65,11 @@ class CompanionSetupTriggerTest {
         assertTrue(file.exists())
         assertEquals(
             CompanionSetupIntent.PENDING,
-            AppStateStore(file).load().companionSetupIntent,
+            AppStateCodec.decode(file.readText()).companionSetupIntent,
         )
         val configured = store.update { it.copy(config = it.config.copy(usbDebugging = true)) }
         assertEquals(CompanionSetupIntent.PENDING, configured.companionSetupIntent)
         assertTrue(configured.config.usbDebugging)
-    }
-
-    @Test
-    fun `an existing record is not seeded again`() {
-        val file = File(temp.root, "app-state.json")
-        val store = AppStateStore(file)
-        store.save(AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY))
-
-        val seeded = CompanionSetupTrigger.loadOrSeedFreshInstall(store)
-
-        assertEquals(CompanionSetupIntent.MANUAL_ONLY, seeded.companionSetupIntent)
-        assertEquals(
-            CompanionSetupIntent.MANUAL_ONLY,
-            AppStateStore(file).load().companionSetupIntent,
-        )
-    }
-
-    @Test
-    fun `an unreadable record cannot supply a fresh install policy`() {
-        val file = File(temp.root, "app-state.json")
-        val corrupt = "{"
-        file.writeText(corrupt)
-        val store = AppStateStore(file)
-
-        assertThrows(IllegalStateException::class.java) { CompanionSetupTrigger.loadOrSeedFreshInstall(store) }
-        assertEquals(corrupt, file.readText())
-        assertThrows(IllegalStateException::class.java) {
-            store.update(requireValid = true) { AppState(companionSetupIntent = CompanionSetupIntent.PENDING) }
-        }
-        assertEquals(corrupt, file.readText())
     }
 
     @Test

@@ -128,20 +128,13 @@ internal class PrimaryCompanionSetup(
  * [CompanionSetupIntent.PENDING] records that the main Companion setup is owed. The Primary
  * requests the operation once per process after a successful handshake while the intent is
  * PENDING; an empty failure list records DONE, while a failed or uncertain reply keeps PENDING and
- * is not retried automatically in the same process. A fresh install is seeded PENDING; records
- * from an earlier schema and records without the field decode as DONE.
+ * is not retried automatically in the same process. A fresh install is seeded PENDING. The
+ * current schema supplies DONE when the field is absent.
  */
 internal object CompanionSetupTrigger {
-    /** The record of a fresh install, seeded before the installer appConfig can write the file. */
-    fun freshInstallState(): AppState =
-        AppState().copy(companionSetupIntent = CompanionSetupIntent.PENDING)
-
-    /**
-     * Loads the Primary's record, or writes and returns the fresh-install one when it is missing.
-     * An existing record is loaded and returned unchanged.
-     */
+    /** Loads the Primary's record, seeding PENDING on first install before installer appConfig. */
     fun loadOrSeedFreshInstall(store: AppStateStore): AppState =
-        store.loadOrSeed(freshInstallState(), requireValid = true)
+        store.loadOrSeed(AppState(companionSetupIntent = CompanionSetupIntent.PENDING))
 
     fun shouldRequest(
         intent: CompanionSetupIntent,

@@ -20,6 +20,7 @@ import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.encodeJson
 import app.tekit.state.AppState
+import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
 import java.lang.reflect.Proxy
@@ -146,9 +147,9 @@ class PrimaryDaemonSessionTest {
 
     @Test
     fun refreshingReadySessionKeepsAnInFlightCompanionSetupValid() = withSession { fixture ->
-        val store = AppStateStore(temp.root.resolve("app-state.json"))
+        val file = temp.root.resolve(AppStateStore.FILE_NAME)
         val setupSettled = CompletableDeferred<Unit>()
-        val record = fixture.startRecord(store) { state ->
+        val record = fixture.startRecord(AppStateStore(file)) { state ->
             if (state.companionSetupIntent == CompanionSetupIntent.DONE) setupSettled.complete(Unit)
         }
         val setup = PrimaryCompanionSetup(fixture.scope, record, fixture.session) { message, _ -> error(message) }
@@ -164,7 +165,7 @@ class PrimaryDaemonSessionTest {
         assertSame(refresh, fixture.session.refresh())
         setupCall.success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
         setupSettled.await()
-        assertEquals(CompanionSetupIntent.DONE, store.load().companionSetupIntent)
+        assertEquals(CompanionSetupIntent.DONE, AppStateCodec.decode(file.readText()).companionSetupIntent)
 
         val status = DaemonStatus(321, 1000, DaemonState.SERVING, BuildConfig.VERSION_CODE, 1010001, true, true, null)
         val permissions = PermissionSnapshot(false, true, false, true)
@@ -213,8 +214,8 @@ class PrimaryDaemonSessionTest {
 
     @Test
     fun removalIntentSurvivesASuccessfulSetupAlreadyInFlight() = withSession { fixture ->
-        val store = AppStateStore(temp.root.resolve("app-state.json"))
-        val record = fixture.startRecord(store)
+        val file = temp.root.resolve(AppStateStore.FILE_NAME)
+        val record = fixture.startRecord(AppStateStore(file))
         val setup = PrimaryCompanionSetup(fixture.scope, record, fixture.session) { message, _ -> error(message) }
         fixture.onReady = setup::onDaemonReady
         val daemon = FakeDaemon()
@@ -228,13 +229,13 @@ class PrimaryDaemonSessionTest {
 
         val failure = runCatching { setup.remove() }.exceptionOrNull() as RpcException
         assertEquals(ErrorCode.UNAVAILABLE, failure.code)
-        assertEquals(CompanionSetupIntent.MANUAL_ONLY, store.load().companionSetupIntent)
+        assertEquals(CompanionSetupIntent.MANUAL_ONLY, AppStateCodec.decode(file.readText()).companionSetupIntent)
         assertTrue(daemon.calls.tryReceive().isFailure)
 
         setupCall.success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
         // The fixture scope runs on one event loop. Yield to the awakened setup after its reply.
         yield()
-        assertEquals(CompanionSetupIntent.MANUAL_ONLY, store.load().companionSetupIntent)
+        assertEquals(CompanionSetupIntent.MANUAL_ONLY, AppStateCodec.decode(file.readText()).companionSetupIntent)
     }
 
     private fun withSession(test: suspend (Fixture) -> Unit) = runBlocking {

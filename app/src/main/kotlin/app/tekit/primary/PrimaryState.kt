@@ -100,7 +100,7 @@ internal class PrimaryState(
     fun persist(block: (AppState) -> AppState): AppState =
         synchronized(stateLock) {
             check(loaded) { "产品记录未就绪" }
-            val next = store.update(requireValid = true, block = block)
+            val next = store.update(block)
             publish(next, false)
             next
         }

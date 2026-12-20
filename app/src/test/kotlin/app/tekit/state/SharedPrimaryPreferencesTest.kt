@@ -14,9 +14,9 @@ class SharedPrimaryPreferencesTest {
     @Test
     fun `sharing reads both values from the persisted record`() {
         val store = AppStateStore(File(temp.root, "app-state.json"))
-        store.save(AppState(config = AppConfig(autoActivation = false), vpnWanted = true))
+        store.loadOrSeed(AppState(config = AppConfig(autoActivation = false), vpnWanted = true))
         assertEquals(SharedPrimaryPreferences(false, true), store.readSharedPreferences())
-        store.save(AppState(config = AppConfig(autoActivation = true), vpnWanted = false))
+        store.update { it.copy(config = it.config.copy(autoActivation = true), vpnWanted = false) }
         assertEquals(SharedPrimaryPreferences(true, false), store.readSharedPreferences())
     }
 
