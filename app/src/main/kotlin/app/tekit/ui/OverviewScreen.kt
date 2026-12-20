@@ -1,5 +1,6 @@
 package app.tekit.ui
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -10,6 +11,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import app.tekit.primary.ProductRuntime
 import app.tekit.R
+import app.tekit.vpn.VpnStartupPolicy
 import app.tekit.vpn.VpnState
 
 /** The overall state with its one next step; an open [issue] adds the way to the status page. */
@@ -31,7 +33,17 @@ internal fun OverviewScreen(
             onRepair = onRepair,
         )
         if (issue != null) {
-            SettingsSection(title = null) { StatusLink(issue, onOpenStatus) }
+            SettingsSection(title = null) {
+                StatusLink(
+                    issue = issue,
+                    onClick = onOpenStatus,
+                    summary = if (issue == StatusIssue.Vpn && !snapshot.daemonReady) {
+                        R.string.status_daemon_off
+                    } else {
+                        R.string.status_summary
+                    },
+                )
+            }
         }
         val errors = listOfNotNull(snapshot.lastError, snapshot.daemonStatus?.lastError).distinct()
         if (errors.isNotEmpty()) {
@@ -52,18 +64,16 @@ internal fun OverviewScreen(
     }
 }
 
-/** The first thing that keeps tekit from working, in the order the user has to fix it. */
-internal enum class StatusIssue { Daemon, Vpn, Permissions }
+/** The issue shown in the overview hero. */
+internal enum class StatusIssue { Vpn, Daemon, Permissions }
 
 internal fun statusIssue(
     snapshot: ProductRuntime.Snapshot,
     vpnState: VpnState,
 ): StatusIssue? {
-    val vpnEnabled = snapshot.state.vpnWanted
     return when {
+        snapshot.state.vpnWanted && !VpnStartupPolicy.isLive(vpnState) -> StatusIssue.Vpn
         !snapshot.daemonReady -> StatusIssue.Daemon
-        vpnEnabled && vpnState !is VpnState.Running && vpnState !is VpnState.Starting ->
-            StatusIssue.Vpn
         snapshot.permissions?.accessibility == false -> StatusIssue.Permissions
         else -> null
     }
@@ -93,7 +103,7 @@ private fun OverviewHero(
         )
         StatusIssue.Daemon -> HeroCard(
             icon = TekitIcons.Warning,
-            title = stringResource(R.string.overview_daemon),
+            title = stringResource(R.string.status_daemon_off),
             summary = stringResource(R.string.overview_daemon_summary),
             tone = HeroTone.Problem,
         )
@@ -107,7 +117,15 @@ private fun OverviewHero(
             },
             tone = HeroTone.Problem,
         ) {
-            HeroAction(R.string.network_start_vpn, TekitIcons.Play, onStartVpn)
+            HeroAction(
+                label = if (vpnState is VpnState.Failed) {
+                    R.string.network_vpn_retry
+                } else {
+                    R.string.network_start_vpn
+                },
+                icon = TekitIcons.Play,
+                onClick = onStartVpn,
+            )
         }
         StatusIssue.Permissions -> HeroCard(
             icon = TekitIcons.Warning,
@@ -134,10 +152,14 @@ private fun HeroAction(
 
 /** The entry to the status page with the overall verdict. */
 @Composable
-internal fun StatusLink(issue: StatusIssue?, onClick: () -> Unit) {
+internal fun StatusLink(
+    issue: StatusIssue?,
+    onClick: () -> Unit,
+    @StringRes summary: Int = R.string.status_summary,
+) {
     LinkItem(
         title = stringResource(R.string.status_title),
-        summary = stringResource(R.string.status_summary),
+        summary = stringResource(summary),
         icon = TekitIcons.Daemon,
         onClick = onClick,
         value = {

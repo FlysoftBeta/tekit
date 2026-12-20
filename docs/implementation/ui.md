@@ -39,7 +39,7 @@ Primary 的 `SettingsActivity` 处理 `density|screenSize|smallestScreenSize|scr
 
 ### 概览与状态
 
-[`OverviewScreen`](../../app/src/main/kotlin/app/tekit/ui/OverviewScreen.kt) 按 Daemon 未就绪、VPN 意图已开启但服务未启动、权限不完整的顺序显示首个问题。对应的操作可启动 VPN、修复权限或进入状态页。存在 Daemon 或运行时错误时显示错误信息。
+VPN 开关已开启且服务已停止或启动失败时，[`OverviewScreen`](../../app/src/main/kotlin/app/tekit/ui/OverviewScreen.kt) 优先显示 VPN 问题，提供启动或重试操作，并显示启动失败的原因。Daemon 未就绪时在主卡片或状态页入口标明，入口可用于激活。Daemon 就绪且无待处理的 VPN 问题时，缺少无障碍权限会显示修复操作。存在 Daemon 或运行时错误时显示错误信息。
 
 [`StatusScreen`](../../app/src/main/kotlin/app/tekit/ui/StatusScreen.kt) 显示 Daemon 等待握手、就绪或握手失败的状态，以及无障碍权限和工作资料的 VPN 状态。Android VPN 策略从当前资料读取，服务状态从 `VpnController` 读取，Daemon 离线时仍可查看并进入网络页。自动激活开关 `activation_auto` 读取 `snapshot.state.config.autoActivation`，仅在 Primary 会话就绪且页面空闲时可用，通过 `updateConfig` 保存，由 Daemon 将派生配置投递至主用户镜像。状态页提供手动激活入口，停止 Daemon 则经单独确认后调用 `system.stop`。
 

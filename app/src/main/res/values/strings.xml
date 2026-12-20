@@ -248,10 +248,9 @@
 
     <string name="overview_ok">一切正常</string>
     <string name="overview_ok_summary">Daemon、VPN 与系统权限均已就绪</string>
-    <string name="overview_daemon">Daemon 未连接</string>
-    <string name="overview_daemon_summary">激活后才能安装应用、调整设备与更新 tekit</string>
+    <string name="overview_daemon_summary">连接后可管理域外应用、调整设备设置和更新 tekit</string>
     <string name="overview_vpn">VPN 未运行</string>
-    <string name="overview_vpn_summary">启动后网络策略才会生效；首次启动会请求系统授权</string>
+    <string name="overview_vpn_summary">启动后应用工作资料的网络策略</string>
     <string name="overview_permissions">系统权限不完整</string>
     <string name="overview_permissions_summary">部分权限被系统收回，可由 daemon 重新授予</string>
     <string name="overview_last_error">最近的错误</string>
