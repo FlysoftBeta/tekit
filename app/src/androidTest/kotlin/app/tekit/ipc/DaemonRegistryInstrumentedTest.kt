@@ -263,7 +263,7 @@ class DaemonRegistryInstrumentedTest {
             lateinit var setup: PrimaryCompanionSetup
             val session = PrimaryDaemonSession(scope, { record.state.toDevicePolicy() }, { setup.onDaemonReady(it) })
             val setupError = CompletableDeferred<Pair<String, DaemonRegistry.Attachment?>>()
-            setup = PrimaryCompanionSetup(scope, record, session, MutableStateFlow<Long?>(null)) { message, attachment ->
+            setup = PrimaryCompanionSetup(scope, record, session, MutableStateFlow(null)) { message, attachment ->
                 setupError.complete(message to attachment)
             }
             setup.observeConnection()

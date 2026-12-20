@@ -40,4 +40,4 @@ Open the preference view from Companion's Main User VPN page to read Primary's s
 
 Before an automatic Activation attempt, Companion checks the Main User mirror and the live automatic Activation preference from Primary. This check also runs with the page closed. [Preference view](../implementation/ui.md#profile-status-sharing-ui) · [Activation](activation.md)
 
-Companion's local status shows whether Android has configured and bound its accessibility service, even when Daemon is offline.
+Companion's local status shows whether Android has configured and bound its accessibility service. Primary can see the binding through the same connection even when Daemon is offline. If the connection drops, Primary shows the binding as unknown and keeps its installation record.

@@ -6,6 +6,7 @@ import app.tekit.protocol.CompanionSetupResult
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
+import app.tekit.sharing.CompanionSession
 import app.tekit.state.AppState
 import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
@@ -121,13 +122,13 @@ class CompanionOperationTest {
 
     @Test
     fun `confirmed removal preserves Overlay and ignores the pending confirmation of the removed peer`() {
-        val sessionId = MutableStateFlow<Long?>(null)
-        withController(AppState(companionInstalled = true, dockOpenMode = DockOpenMode.OVERLAY), sessionId) { fixture, controller ->
+        val sessions = MutableStateFlow<CompanionSession?>(null)
+        withController(AppState(companionInstalled = true, dockOpenMode = DockOpenMode.OVERLAY), sessions) { fixture, controller ->
             controller.observeConnection()
             val daemon = fixture.attachReady(1)
             val removal = async(start = CoroutineStart.UNDISPATCHED) { controller.remove() }
             daemon.next(Methods.CompanionRemove).success(Methods.CompanionRemove, CompanionRemoveResult(emptyList()))
-            sessionId.value = 1L
+            sessions.value = CompanionSession(1L, false)
             assertTrue(removal.await().failures.isEmpty())
             yield()
             assertFalse(savedState().companionInstalled)
@@ -137,12 +138,12 @@ class CompanionOperationTest {
 
     @Test
     fun `a fast reconnect after confirmed removal reconfirms installation and keeps Home off`() {
-        val sessionId = MutableStateFlow<Long?>(1L)
+        val sessions = MutableStateFlow<CompanionSession?>(CompanionSession(1L, false))
         val reconfirmed = CompletableDeferred<Unit>()
         val initial = AppState(companionInstalled = true, dockOpenMode = DockOpenMode.HOME)
         withController(
             initial,
-            sessionId,
+            sessions,
             onPublish = { if (it.companionInstalled && it.dockOpenMode == DockOpenMode.OFF) reconfirmed.complete(Unit) },
         ) { fixture, controller ->
             controller.observeConnection()
@@ -152,8 +153,8 @@ class CompanionOperationTest {
             assertFalse(savedState().companionInstalled)
             assertEquals(DockOpenMode.OFF, savedState().dockOpenMode)
 
-            sessionId.value = null
-            sessionId.value = 2L
+            sessions.value = null
+            sessions.value = CompanionSession(2L, false)
             reconfirmed.await()
             assertTrue(savedState().companionInstalled)
             assertEquals(DockOpenMode.OFF, savedState().dockOpenMode)
@@ -162,12 +163,12 @@ class CompanionOperationTest {
 
     @Test
     fun `live Companion confirms installation without changing setup intent and disconnect keeps the record`() {
-        val sessionId = MutableStateFlow<Long?>(1L)
+        val sessions = MutableStateFlow<CompanionSession?>(CompanionSession(1L, false))
         val installed = CompletableDeferred<Unit>()
         val initial = AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY)
         withController(
             initial,
-            sessionId,
+            sessions,
             onPublish = { if (it.companionInstalled) installed.complete(Unit) },
         ) { _, controller ->
             controller.observeConnection()
@@ -175,7 +176,7 @@ class CompanionOperationTest {
             assertEquals(CompanionSetupIntent.MANUAL_ONLY, savedIntent())
             assertTrue(savedState().companionInstalled)
 
-            sessionId.value = null
+            sessions.value = null
             yield()
             assertTrue(savedState().companionInstalled)
         }
@@ -183,7 +184,7 @@ class CompanionOperationTest {
 
     @Test
     fun `the same live Companion confirms installation when record writes recover`() {
-        val sessionId = MutableStateFlow<Long?>(1L)
+        val sessions = MutableStateFlow<CompanionSession?>(CompanionSession(1L, false))
         val errors = mutableListOf<String>()
         val published = mutableListOf<AppState>()
         val initial = AppState(
@@ -192,7 +193,7 @@ class CompanionOperationTest {
         )
         withController(
             initial,
-            sessionId,
+            sessions,
             onPublish = { published += it },
             onError = { errors += it },
         ) { _, controller ->
@@ -201,6 +202,11 @@ class CompanionOperationTest {
             runCurrent()
             assertEquals(initial, savedState())
             assertTrue(errors.single().startsWith("保存域外 Companion 安装状态失败："))
+
+            // A binding change on the same peer must leave the scheduled write retry intact.
+            sessions.value = CompanionSession(1L, true)
+            runCurrent()
+            assertEquals(1, errors.size)
 
             // The empty temp directory blocks the next write, then the store can remove it.
             val tempDirectory = checkNotNull(blocker.parentFile)
@@ -225,16 +231,16 @@ class CompanionOperationTest {
 
     @Test
     fun `disconnect cancels a pending installation record retry`() {
-        val sessionId = MutableStateFlow<Long?>(1L)
+        val sessions = MutableStateFlow<CompanionSession?>(CompanionSession(1L, false))
         val errors = mutableListOf<String>()
-        withController(sessionId = sessionId, onError = { errors += it }) { _, controller ->
+        withController(sessions = sessions, onError = { errors += it }) { _, controller ->
             val blocker = blockRecordWrites()
             controller.observeConnection()
             runCurrent()
             assertEquals(1, errors.size)
 
             val disconnectedAt = currentTime
-            sessionId.value = null
+            sessions.value = null
             unblockRecordWrites(blocker)
             advanceUntilIdle()
             assertEquals(disconnectedAt, currentTime)
@@ -245,9 +251,9 @@ class CompanionOperationTest {
 
     @Test
     fun `confirmed removal invalidates a pending retry from the removed Companion`() {
-        val sessionId = MutableStateFlow<Long?>(1L)
+        val sessions = MutableStateFlow<CompanionSession?>(CompanionSession(1L, false))
         val errors = mutableListOf<String>()
-        withController(sessionId = sessionId, onError = { errors += it }) { fixture, controller ->
+        withController(sessions = sessions, onError = { errors += it }) { fixture, controller ->
             val daemon = fixture.attachReady(1)
             val blocker = blockRecordWrites()
             controller.observeConnection()
@@ -349,7 +355,7 @@ class CompanionOperationTest {
 
     private fun withController(
         initial: AppState = AppState(),
-        sessionId: MutableStateFlow<Long?> = MutableStateFlow(null),
+        sessions: MutableStateFlow<CompanionSession?> = MutableStateFlow(null),
         onPublish: (AppState) -> Unit = {},
         onError: (String) -> Unit = { error(it) },
         test: suspend TestScope.(PrimaryDaemonFixture, PrimaryCompanionSetup) -> Unit,
@@ -360,7 +366,7 @@ class CompanionOperationTest {
             val store = AppStateStore(stateFile)
             store.loadOrSeed(initial)
             val record = fixture.startRecord(store, onPublish)
-            val controller = PrimaryCompanionSetup(appScope, record, fixture.session, sessionId) { message, _ ->
+            val controller = PrimaryCompanionSetup(appScope, record, fixture.session, sessions) { message, _ ->
                 onError(message)
             }
             fixture.onReady = controller::onDaemonReady

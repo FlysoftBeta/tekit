@@ -8,6 +8,7 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
+import app.tekit.sharing.CompanionSession
 import app.tekit.state.AppState
 import app.tekit.state.CompanionSetupIntent
 import app.tekit.state.DockOpenMode
@@ -22,6 +23,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 internal enum class CompanionOperation { SETUP, REMOVE }
@@ -34,7 +37,7 @@ internal class PrimaryCompanionSetup(
     private val scope: CoroutineScope,
     private val record: PrimaryState,
     private val daemonSession: PrimaryDaemonSession,
-    private val companionSessionId: StateFlow<Long?>,
+    private val companionSession: StateFlow<CompanionSession?>,
     private val reportError: (String, Attachment?) -> Unit,
 ) {
     // The record lock covers operation admission and connection observations.
@@ -46,7 +49,7 @@ internal class PrimaryCompanionSetup(
     /** Called after Primary publishes its settled configuration. */
     fun observeConnection() {
         scope.launch {
-            companionSessionId.collectLatest { sessionId ->
+            companionSession.map { it?.id }.distinctUntilChanged().collectLatest { sessionId ->
                 if (sessionId != null) confirmInstallation(sessionId)
             }
         }
@@ -58,7 +61,7 @@ internal class PrimaryCompanionSetup(
             try {
                 record.withStateLock {
                     // A session can change while the observer is waiting for the record lock.
-                    if (companionSessionId.value == sessionId && sessionId != removedCompanionSessionId &&
+                    if (companionSession.value?.id == sessionId && sessionId != removedCompanionSessionId &&
                         !record.state.companionInstalled
                     ) {
                         record.persist { it.copy(companionInstalled = true) }
@@ -160,7 +163,7 @@ internal class PrimaryCompanionSetup(
         if (result.failures.isEmpty()) {
             record.withStateLock {
                 // Binder death may arrive after the package manager confirms removal.
-                removedCompanionSessionId = companionSessionId.value
+                removedCompanionSessionId = companionSession.value?.id
                 try {
                     record.persist {
                         val modeAfterRemoval = if (it.dockOpenMode == DockOpenMode.HOME) DockOpenMode.OFF else it.dockOpenMode

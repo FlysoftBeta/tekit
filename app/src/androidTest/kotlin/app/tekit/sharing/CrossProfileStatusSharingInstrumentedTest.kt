@@ -33,6 +33,7 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import app.tekit.DockActivity
+import app.tekit.EngineerModeActivationService
 import app.tekit.MainActivity
 import app.tekit.MainUserVpnActivity
 import app.tekit.ManagedProfilePointer
@@ -213,6 +214,8 @@ class CrossProfileStatusSharingInstrumentedTest {
         }
 
         var activeBridge = if (profileAvailabilitySmokeEnabled) {
+            verifyLiveAccessibilityBinding(profileUser)
+            openCompanionStatusSharing(connected = true)
             val restartedBridge = verifyStatusSharingAcrossProfileRestart(
                 profileUser, profile, firstPermission, firstUri, firstBridge, vpnWanted = false,
                 whileStopped = { assertVpnDisconnected() },
@@ -306,7 +309,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         launchPrimarySettings(profileUser)
         openStatusFromPrimarySettings()
         awaitPageText(R.string.permission_accessibility)
-        awaitPageText(R.string.permission_accessibility_repair)
+        awaitPageText(R.string.permissions_unknown, absent = listOf(R.string.permission_accessibility_repair))
         openNetworkFromPrimaryStatus()
         assertPrimaryCompanionSetupOffered(installationConfirmed = true)
         assertTrue(
@@ -957,7 +960,7 @@ class CrossProfileStatusSharingInstrumentedTest {
     private fun assertBridgeDenied(bridge: IPrimaryBridge, nonce: String) {
         assertThrows(SecurityException::class.java) { bridge.readPreferences(nonce) }
         val endpoint = ICompanionEndpoint.Stub.asInterface(Binder())
-        assertThrows(SecurityException::class.java) { bridge.sync(nonce, endpoint) }
+        assertThrows(SecurityException::class.java) { bridge.sync(nonce, endpoint, true) }
     }
 
     private fun assertBridgePreferences(bridge: IPrimaryBridge, expected: SharedPrimaryPreferences) {
@@ -1024,9 +1027,40 @@ class CrossProfileStatusSharingInstrumentedTest {
             override fun take(token: Array<String?>): ParcelFileDescriptor? = null
             override fun resolve(protocol: Int, source: ByteArray, sourcePort: Int, target: ByteArray, targetPort: Int): String? = null
         }
-        val reply = checkNotNull(bridge.sync(nonce, endpoint)) { "Sync failed during the Primary save" }
+        val reply = checkNotNull(bridge.sync(nonce, endpoint, false)) { "Sync failed during the Primary save" }
         assertArrayEquals(longArrayOf(0, 0), reply.getLongArray(SYNC_PREFERENCES))
         instrumentation.sendStatus(2, Bundle().apply { putString("tekitSaveDuringSync", "passed") })
+    }
+
+    private fun verifyLiveAccessibilityBinding(profileUser: Int) {
+        val original = checkNotNull(companionRuntime.liveConnection())
+        launchPrimarySettings(profileUser)
+        openStatusFromPrimarySettings()
+        awaitPageText(R.string.permission_accessibility)
+        awaitPageText(R.string.state_disconnected)
+
+        // Simulate a binding in this process without starting the system service or changing settings.
+        assertFalse(EngineerModeActivationService.isConnected())
+        val service = EngineerModeActivationService()
+        val initialize = service.javaClass.getDeclaredMethod("initializeConnection", Function0::class.java)
+            .apply { isAccessible = true }
+        val initialized: () -> Unit = {}
+        try {
+            assertEquals(true, initialize.invoke(service, initialized))
+            findText(R.string.state_connected)
+            assertSame(original, companionRuntime.liveConnection())
+            original.close()
+            runBlocking {
+                withTimeout(UI_TIMEOUT_MS) { companionRuntime.livePrimaryPreferences.first { it != null } }
+            }
+            assertNotEquals(original.nonce, checkNotNull(companionRuntime.liveConnection()).nonce)
+            findText(R.string.state_connected)
+        } finally {
+            service.onUnbind(Intent())
+        }
+        assertFalse(EngineerModeActivationService.isConnected())
+        findText(R.string.state_disconnected)
+        instrumentation.sendStatus(2, Bundle().apply { putString("tekitLiveAccessibilityBinding", "passed") })
     }
 
     private fun saveTestPreference(profileUser: Int, action: String) {

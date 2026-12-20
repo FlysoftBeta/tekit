@@ -85,7 +85,7 @@ Companion waits for the initial Provider query only until that deadline. If the 
 
 The page, receiver, Provider and live connection run in each user's main App process. Companion queries the exact granted URI with a null projection and no selection. The unexported `ProfileStatusProvider` returns `IPrimaryBridge` in cursor extras under `app.tekit.status.reader`. Companion closes the cursor and uses the Binder for subsequent exchanges. Primary binds the endpoint to the original URI and caller UID and validates the Main User package and app ID, selected profile, local authority, unlock state, and exact persisted read grant. Companion checks its own authority, selected source and permission before it uses the connection. [Provider](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusProvider.kt) · [IPrimaryBridge](../../app/src/main/aidl/app/tekit/sharing/IPrimaryBridge.aidl) · [Profile access](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusAccess.kt)
 
-The cursor has no data rows. `sync(nonce, companion)` carries a two-element `long[]` from Primary's published product record in its `preferences` field. `IPrimaryBridge.readPreferences(nonce)` reads the same values for the current live Companion endpoint. A missing or stale nonce or an unavailable record returns an empty array. A rejected caller or URI grant can raise `SecurityException`. [Preference record](state.md#shared-preference-record) · [Preference encoding](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusContract.kt)
+The cursor has no data rows. `sync(nonce, companion, accessibilityConnected)` carries a two-element `long[]` from Primary's published product record in its `preferences` field. `IPrimaryBridge.readPreferences(nonce)` reads the same values for the current live Companion endpoint. A missing or stale nonce or an unavailable record returns an empty array. A rejected caller or URI grant can raise `SecurityException`. [Preference record](state.md#shared-preference-record) · [Preference encoding](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusContract.kt)
 
 | Array index | Value | Saved source |
 | --- | --- | --- |
@@ -124,7 +124,9 @@ While the profile is locked, paused, or no longer selected, Companion treats its
 
 ### Endpoint exchange
 
-Companion calls `IPrimaryBridge.sync(nonce, companion)` with a session UUID and its reverse `ICompanionEndpoint` Binder. Primary checks the caller and grant, then calls the reverse endpoint's `isActive(nonce)` outside the grant lock. After the callback, Primary checks that the same URI is still confirmed and reads the latest published preferences for the reply. A save during the callback takes effect in that reply. If the grant or preferences are unavailable, the exchange fails. [Provider](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusProvider.kt) · [Primary grant](../../app/src/main/kotlin/app/tekit/sharing/PrimaryStatusSharing.kt)
+Companion calls `IPrimaryBridge.sync(nonce, companion, accessibilityConnected)` with a session UUID, its reverse `ICompanionEndpoint` Binder and the current binding state of its accessibility service. Primary checks the caller and grant, then calls the reverse endpoint's `isActive(nonce)` outside the grant lock. After the callback, Primary checks that the same URI is still confirmed and reads the latest published preferences for the reply. A save during the callback takes effect in that reply. If the grant or preferences are unavailable, the exchange fails. [Provider](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusProvider.kt) · [Primary grant](../../app/src/main/kotlin/app/tekit/sharing/PrimaryStatusSharing.kt)
+
+Primary keeps the binding observation in memory with the live peer. A refresh can update the observation without changing the peer ID. Disconnecting clears both values together. A missing session leaves the binding unknown. The setting saved in Android and the binding reported by Companion can differ.
 
 A successful exchange establishes the live connection even with the saved VPN switch off. The reply is a `Bundle` with the preference snapshot and core TUN status. Each side validates its peer user and app ID, local authority and grant before serving endpoint calls. Both monitor Binder death. [Primary endpoint](../../app/src/main/kotlin/app/tekit/sharing/PrimaryProfileConnection.kt) · [Companion endpoint](../../app/src/main/kotlin/app/tekit/sharing/CompanionProfileConnection.kt) · [Reverse interface](../../app/src/main/aidl/app/tekit/sharing/ICompanionEndpoint.aidl)
 
@@ -136,7 +138,7 @@ Each attempt to open the Provider has a six-second deadline. Companion checks th
 
 | Endpoint and method | Result |
 | --- | --- |
-| `IPrimaryBridge.sync(nonce, companion)` | `preferences` contains the same two-element `long[]` as `readPreferences(nonce)`. `coreTun` is `stopped`, `ready` or the current session's mounted token. |
+| `IPrimaryBridge.sync(nonce, companion, accessibilityConnected)` | `preferences` contains the same two-element `long[]` as `readPreferences(nonce)`. `coreTun` is `stopped`, `ready` or the current session's mounted token. |
 | `ICompanionEndpoint.isActive(nonce)` | Whether the reverse endpoint is active for the session nonce. |
 | `ICompanionEndpoint.take(out String[] token)` | A TUN descriptor copy and its token in a one-element array. |
 | `ICompanionEndpoint.resolve(protocol, source, sourcePort, target, targetPort)` | Main User package name or `null` for a TCP or UDP connection with IPv4 or IPv6 address bytes. |

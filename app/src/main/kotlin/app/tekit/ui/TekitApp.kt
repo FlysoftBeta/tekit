@@ -79,7 +79,7 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
     val vpn = runtime.vpn
     val vpnState by vpn.state.collectAsStateWithLifecycle()
     val kernelReload by vpn.kernelReload.collectAsStateWithLifecycle()
-    val companionSessionId by runtime.companionSessionId.collectAsStateWithLifecycle()
+    val companionSession by runtime.companionSession.collectAsStateWithLifecycle()
 
     val config = snapshot.state.config
     val navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() }
@@ -146,7 +146,8 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
         }
     }
 
-    val issue = statusIssue(snapshot, vpnState)
+    val accessibilityConnected = companionSession?.accessibilityConnected
+    val issue = statusIssue(snapshot, vpnState, accessibilityConnected)
 
     // The panel and the editor install their own handlers, which run before this one.
     BackHandler(enabled = navigator.canGoBack, onBack = navigator::back)
@@ -227,7 +228,7 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     vpnState = vpnState,
                     kernelReload = kernelReload,
                     statusSharing = runtime.statusSharing,
-                    companionConnected = companionSessionId != null,
+                    companionConnected = companionSession != null,
                     companionInstalled = snapshot.state.companionInstalled,
                     companionOperation = companionOperation,
                     daemonReady = snapshot.daemonReady,
@@ -290,6 +291,7 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     snapshot = snapshot,
                     busy = ui.busy,
                     vpnState = vpnState,
+                    accessibilityConnected = accessibilityConnected,
                     onOpenEngineerMode = openEngineerMode,
                     onOpenNetwork = openNetwork,
                     onRepair = ui::repairPermissions,

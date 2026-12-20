@@ -253,6 +253,8 @@
     <string name="overview_vpn">VPN 未运行</string>
     <string name="overview_vpn_summary">启动后应用工作资料的网络策略</string>
     <string name="overview_accessibility">域外无障碍服务未启用</string>
+    <string name="overview_accessibility_unbound">域外无障碍服务未连接</string>
+    <string name="overview_accessibility_unbound_summary">请在域外 Tekit 检查无障碍服务状态</string>
     <string name="overview_last_error">最近的错误</string>
 
     <string name="daemon_stop_section">停止</string>
@@ -287,8 +289,8 @@
     <string name="status_enabled">已启用</string>
     <string name="status_disabled">未启用</string>
     <string name="permissions_unknown">未知</string>
-    <string name="permission_accessibility">域外无障碍设置</string>
-    <string name="permission_accessibility_summary">在域外 Tekit 查看服务是否已连接</string>
+    <string name="permission_accessibility">域外无障碍服务</string>
+    <string name="permission_accessibility_configuration">Android 设置：%1$s</string>
     <string name="permission_accessibility_repair">修复无障碍设置</string>
     <string name="permission_accessibility_repair_summary">由 Daemon 检查并启用域外 Tekit 无障碍服务</string>
 

@@ -113,7 +113,7 @@ internal fun readVpnPolicySmokeState(context: Context, wanted: Boolean?): VpnPol
             is VpnState.Failed -> "Failed"
         },
         connected = if (VpnProcessMode.current == VpnProcessMode.CORE) {
-            (context.applicationContext as TekitApplication).primaryRuntime.companionSessionId.value != null
+            (context.applicationContext as TekitApplication).primaryRuntime.companionSession.value != null
         } else {
             wanted != null
         },

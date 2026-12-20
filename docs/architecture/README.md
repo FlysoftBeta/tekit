@@ -65,8 +65,9 @@ Android's parent-profile forwarder. Companion verifies the package and selected 
 persists URI read access and establishes the connection without another tekit prompt. Both
 sides check their management authority and the work profile pointer.
 
-`IPrimaryBridge.sync(nonce, companion)` registers the reverse endpoint for Main User TUN
-delivery and owner lookups and returns Primary's saved preferences with core TUN status.
+On each sync, Companion reports whether its accessibility service is connected and supplies
+the reverse endpoint for Main User TUN delivery and owner lookups. Primary returns its saved
+preferences and core TUN status. It discards the service observation when the session ends.
 Fresh reads through `readPreferences(nonce)` require that same live Companion session.
 Companion uses one nullable
 `livePrimaryPreferences` snapshot for display, Dock navigation, automatic Activation and VPN.
@@ -112,7 +113,7 @@ flowchart LR
 | Install and set up Companion | Yes | Primary requests setup. Daemon installs and configures Companion in Main User, then verifies Device State and a matching Companion session. The session requires local management authority. |
 | Connect Companion | No | Primary starts one handoff to Companion in Main User. Both sides must pass their management and profile checks. Android manages the URI read access used to open the bridge. |
 | Apply Main User device policy or run display density trials | Yes | Primary supplies the intent. Daemon applies and reads back Device State in Main User. Ongoing policy application follows actual Companion installation state. |
-| Diagnose accessibility from Companion | No | Companion reads its local configured service and live binding state. Primary's Main User accessibility snapshot and repair use Daemon. |
+| Check the Main User accessibility service binding | No | Companion checks its own process and reports the binding to Primary over the live connection. Primary uses Daemon to read and repair Android's Main User configuration. |
 | Open Primary Dock from the Main User launcher or Assistant | No | Companion checks local authority and requests Dock on its live Primary connection. Primary requires Home mode and confirmed Companion installation before opening Dock. |
 | Update tekit | Yes | Daemon installs the selected signed APK in Primary's Managed Profile and confirms the exact installed APK before requesting a restart. |
 | Remove Companion | Yes | Daemon handles Main User cleanup and verifies Companion's absence. The requesting UI receives the removal result directly. |
@@ -304,8 +305,9 @@ Bootstrap configures deployment grants at initial installation and reinstall in 
 Reinstallation also restores grants such as storage and install-source authorization when Android
 allows them. Daemon maintains Main User permissions and settings within its scope. For example,
 Android can remove Companion's accessibility service from the enabled list after a force stop.
-Primary shows Main User configuration and can request repair from Daemon. Companion's local
-diagnostics distinguish a connected service from one configured in Android but awaiting a binding.
+Primary can request configuration repair from Daemon. The connection to Companion reports
+whether the service is bound. A configured service can lose its binding while Android's settings
+stay intact.
 [Deployment grants](../implementation/bootstrap-helper.md#部署授权) · [Permission maintenance](../implementation/app.md#运行时权限维护) · [VPN policy](#vpn)
 
 <a id="system-entry"></a>

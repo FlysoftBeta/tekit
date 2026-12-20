@@ -11,7 +11,7 @@ import org.junit.Test
 class StatusSnapshotTest {
     private val bridge = object : IPrimaryBridge.Stub() {
         override fun readPreferences(nonce: String?): LongArray = error("Unexpected preference read")
-        override fun sync(nonce: String?, companion: ICompanionEndpoint?): Bundle? = null
+        override fun sync(nonce: String?, companion: ICompanionEndpoint?, accessibilityConnected: Boolean): Bundle? = null
         override fun openDock(nonce: String?): Boolean = false
     }
 

@@ -725,10 +725,14 @@ test('requires the shared Companion connection, live preferences and Dock dispat
     const profileSession = [profileReport, pointerReport].join('\r\n');
     const duringSync = 'INSTRUMENTATION_STATUS: tekitSaveDuringSync=passed';
     const homeGesture = 'INSTRUMENTATION_STATUS: tekitHomeGesture=passed';
+    const binding = 'INSTRUMENTATION_STATUS: tekitLiveAccessibilityBinding=passed';
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
         `${profileSession}\r\n${commonReports}\r\n${ordinaryOutput}`, false), /tekitSaveDuringSync=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
         `${profileSession}\r\n${duringSync}\r\n${commonReports}\r\n${ordinaryOutput}`, false), /tekitHomeGesture=passed/);
+    assert.throws(() => requireCrossProfileInstrumentationSuccess(
+        [profileSession, duringSync, homeGesture, commonReports, ordinaryOutput].join('\r\n'), false),
+        /tekitLiveAccessibilityBinding=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
         `${vpnReport}\r\n${commonReports}\r\n${ordinaryOutput}`, true), /tekitLiveProfileRestart=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
@@ -744,7 +748,7 @@ test('requires the shared Companion connection, live preferences and Dock dispat
         `${vpnSession}\r\n${vpnTraffic}\r\n${lifetime}\r\n${commonReports}\r\n${ordinaryOutput}`, true),
         /tekitCompanionRestartPrepared=passed/);
     for (const [vpn, scenario] of [
-        [false, `${profileSession}\r\n${duringSync}\r\n${homeGesture}`],
+        [false, [profileSession, duringSync, homeGesture, binding].join('\r\n')],
         [true, vpnChecks],
     ]) {
         assert.throws(() => requireCrossProfileInstrumentationSuccess(`${scenario}\r\n${vpnPointer}\r\n${ordinaryOutput}`, vpn),
@@ -785,7 +789,8 @@ test('restarts only Main User Companion after Primary turns off the disconnected
         'CompanionInstallRecord'];
     const vpnReports = ['VpnSmoke', 'LiveProfileRestart', 'VpnOwners', 'VpnTraffic', 'CompanionSessionLifetime',
         'CompanionRestartPrepared'];
-    const profileReports = ['ProfileAvailabilitySmoke', 'PrimaryPointer', 'SaveDuringSync', 'HomeGesture'];
+    const profileReports = ['ProfileAvailabilitySmoke', 'PrimaryPointer', 'SaveDuringSync', 'HomeGesture',
+        'LiveAccessibilityBinding'];
     const passingRestart = `${report('CompanionRestart')}\r\n${passingTest}`;
     const stop = ['shell', 'am', 'force-stop', '--user', '0', 'app.tekit'];
     const broadcast = (action) => [

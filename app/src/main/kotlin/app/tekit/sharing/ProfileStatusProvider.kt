@@ -83,10 +83,11 @@ class ProfileStatusProvider : ContentProvider() {
             }
         }
 
-        override fun sync(nonce: String?, companion: ICompanionEndpoint?): Bundle? {
+        override fun sync(nonce: String?, companion: ICompanionEndpoint?, accessibilityConnected: Boolean): Bundle? {
             val connectionId = authorizedConnectionId() ?: return null
             if (nonce == null || companion == null) return null
-            val coreTun = runtime.profileConnection.syncCompanion(connectionId, nonce, companion) ?: return null
+            val coreTun = runtime.profileConnection.syncCompanion(connectionId, nonce, companion, accessibilityConnected)
+                ?: return null
             val preferences = withLocalStatusIdentity { runtime.statusSharing.readSyncPreferences(uri) } ?: return null
             return Bundle().apply {
                 putLongArray(SYNC_PREFERENCES, preferences.encodeStatusValues())

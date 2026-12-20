@@ -34,34 +34,71 @@ class OverviewStatusIssueTest {
         permissions = PermissionSnapshot(accessibility = false),
         statusText = "Daemon is ready",
     )
+    private val installed = ready.copy(state = ready.state.copy(companionInstalled = true))
+    private val configured = installed.copy(permissions = PermissionSnapshot(accessibility = true))
     private val runningVpn = VpnState.Running("core", "", 0)
 
     @Test
     fun `wanted stopped or failed VPN takes precedence over offline daemon`() {
-        assertEquals(StatusIssue.Vpn, statusIssue(offline, VpnState.Stopped))
-        assertEquals(StatusIssue.Vpn, statusIssue(offline, VpnState.Failed("VPN startup failed")))
+        assertEquals(StatusIssue.Vpn, statusIssue(offline, VpnState.Stopped, accessibilityConnected = null))
+        assertEquals(
+            StatusIssue.Vpn,
+            statusIssue(offline, VpnState.Failed("VPN startup failed"), accessibilityConnected = null),
+        )
     }
 
     @Test
     fun `offline daemon is the primary issue while VPN starts runs or is switched off`() {
-        val disabled = offline.copy(state = offline.state.copy(vpnWanted = false))
+        val offlineWithCompanion = offline.copy(state = installed.state)
+        val disabled = offlineWithCompanion.copy(state = installed.state.copy(vpnWanted = false))
 
-        assertEquals(StatusIssue.Daemon, statusIssue(offline, VpnState.Starting))
-        assertEquals(StatusIssue.Daemon, statusIssue(offline, runningVpn))
-        assertEquals(StatusIssue.Daemon, statusIssue(disabled, VpnState.Stopped))
+        assertEquals(
+            StatusIssue.Daemon,
+            statusIssue(offlineWithCompanion, VpnState.Starting, accessibilityConnected = false),
+        )
+        assertEquals(
+            StatusIssue.Daemon,
+            statusIssue(offlineWithCompanion, runningVpn, accessibilityConnected = false),
+        )
+        assertEquals(StatusIssue.Daemon, statusIssue(disabled, VpnState.Stopped, accessibilityConnected = false))
     }
 
     @Test
-    fun `disabled accessibility is not an issue without a confirmed Companion`() {
-        assertNull(statusIssue(ready, runningVpn))
+    fun `accessibility issues require a confirmed Companion installation`() {
+        assertNull(statusIssue(ready, runningVpn, accessibilityConnected = null))
+        assertNull(statusIssue(ready, runningVpn, accessibilityConnected = false))
     }
 
     @Test
-    fun `disabled accessibility is actionable for a confirmed Companion after VPN is ready`() {
-        val installed = ready.copy(state = ready.state.copy(companionInstalled = true))
+    fun `accessibility configuration is actionable when settings report disabled and there is no binding`() {
+        assertEquals(
+            StatusIssue.AccessibilityConfiguration,
+            statusIssue(installed, runningVpn, accessibilityConnected = null),
+        )
+        assertEquals(
+            StatusIssue.AccessibilityConfiguration,
+            statusIssue(installed, runningVpn, accessibilityConnected = false),
+        )
+    }
 
-        assertEquals(StatusIssue.Vpn, statusIssue(installed, VpnState.Stopped))
-        assertEquals(StatusIssue.Accessibility, statusIssue(installed, runningVpn))
-        assertNull(statusIssue(installed.copy(permissions = PermissionSnapshot(accessibility = true)), runningVpn))
+    @Test
+    fun `live accessibility binding takes precedence over disabled settings`() {
+        assertNull(statusIssue(installed, runningVpn, accessibilityConnected = true))
+    }
+
+    @Test
+    fun `enabled settings need a live observation to report a binding issue`() {
+        assertEquals(
+            StatusIssue.AccessibilityBinding,
+            statusIssue(configured, runningVpn, accessibilityConnected = false),
+        )
+        assertNull(statusIssue(configured, runningVpn, accessibilityConnected = true))
+        assertNull(statusIssue(configured, runningVpn, accessibilityConnected = null))
+    }
+
+    @Test
+    fun `wanted stopped VPN takes precedence over accessibility issues`() {
+        assertEquals(StatusIssue.Vpn, statusIssue(installed, VpnState.Stopped, accessibilityConnected = false))
+        assertEquals(StatusIssue.Vpn, statusIssue(configured, VpnState.Stopped, accessibilityConnected = false))
     }
 }

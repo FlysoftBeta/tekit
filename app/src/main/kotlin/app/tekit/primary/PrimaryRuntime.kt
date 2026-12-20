@@ -86,8 +86,8 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
     )
     val statusSharing = PrimaryStatusSharing(application) { sharedPrimaryPreferences }
     val profileConnection = PrimaryProfileConnection(statusSharing)
-    val companionSessionId: StateFlow<Long?> get() = profileConnection.companionSessionId
-    val companionSetup = PrimaryCompanionSetup(scope, record, daemonSession, companionSessionId, ::reportError)
+    val companionSession = profileConnection.companionSession
+    val companionSetup = PrimaryCompanionSetup(scope, record, daemonSession, companionSession, ::reportError)
     val display = PrimaryDisplay(scope, record, daemonSession, ::reportError)
     val vpn = PrimaryVpn(
         scope = scope,

@@ -67,16 +67,19 @@ internal fun OverviewScreen(
 }
 
 /** The issue shown in the overview hero. */
-internal enum class StatusIssue { Vpn, Daemon, Accessibility }
+internal enum class StatusIssue { Vpn, Daemon, AccessibilityConfiguration, AccessibilityBinding }
 
 internal fun statusIssue(
     snapshot: PrimarySnapshot,
     vpnState: VpnState,
+    accessibilityConnected: Boolean?,
 ): StatusIssue? {
     return when {
         snapshot.state.vpnWanted && !VpnStartupPolicy.isLive(vpnState) -> StatusIssue.Vpn
         !snapshot.daemonReady -> StatusIssue.Daemon
-        snapshot.state.companionInstalled && snapshot.permissions?.accessibility == false -> StatusIssue.Accessibility
+        !snapshot.state.companionInstalled || accessibilityConnected == true -> null
+        snapshot.permissions?.accessibility == false -> StatusIssue.AccessibilityConfiguration
+        accessibilityConnected == false -> StatusIssue.AccessibilityBinding
         else -> null
     }
 }
@@ -138,7 +141,7 @@ private fun OverviewHero(
                 }
             }
         }
-        StatusIssue.Accessibility -> HeroCard(
+        StatusIssue.AccessibilityConfiguration -> HeroCard(
             icon = TekitIcons.Warning,
             title = stringResource(R.string.overview_accessibility),
             summary = stringResource(R.string.permission_accessibility_repair_summary),
@@ -146,6 +149,12 @@ private fun OverviewHero(
         ) {
             HeroAction(R.string.permission_accessibility_repair, TekitIcons.Repair, onRepair)
         }
+        StatusIssue.AccessibilityBinding -> HeroCard(
+            icon = TekitIcons.Warning,
+            title = stringResource(R.string.overview_accessibility_unbound),
+            summary = stringResource(R.string.overview_accessibility_unbound_summary),
+            tone = HeroTone.Problem,
+        )
     }
 }
 

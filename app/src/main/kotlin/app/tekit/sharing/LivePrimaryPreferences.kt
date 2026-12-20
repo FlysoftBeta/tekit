@@ -1,6 +1,7 @@
 package app.tekit.sharing
 
 import android.os.IBinder
+import app.tekit.EngineerModeActivationService
 import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.vpn.ForwarderBackhaul
 import java.io.Closeable
@@ -103,7 +104,8 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
 
         fun sync(): PrimarySyncReply? = companionStatusOperation(null) {
             if (!isOpen()) return@companionStatusOperation null
-            val reply = bridge.sync(nonce, endpoint.callback) ?: return@companionStatusOperation null
+            val reply = bridge.sync(nonce, endpoint.callback, EngineerModeActivationService.isConnected())
+                ?: return@companionStatusOperation null
             val preferences = reply.getLongArray(SYNC_PREFERENCES)?.let(::decodeStatusValues)
                 ?: return@companionStatusOperation null
             val coreTun = reply.getString(SYNC_CORE_TUN) ?: return@companionStatusOperation null

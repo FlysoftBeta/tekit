@@ -733,7 +733,8 @@ class PrimaryPreferenceSyncTest {
         return object : IPrimaryBridge {
             override fun asBinder(): IBinder = binder
             override fun readPreferences(nonce: String?): LongArray? = read(nonce)
-            override fun sync(nonce: String?, companion: ICompanionEndpoint?): Bundle? = error("Unexpected bridge sync")
+            override fun sync(nonce: String?, companion: ICompanionEndpoint?, accessibilityConnected: Boolean): Bundle? =
+                error("Unexpected bridge sync")
             override fun openDock(nonce: String?): Boolean = openDock.invoke(nonce)
         }
     }

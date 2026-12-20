@@ -31,6 +31,7 @@ internal fun StatusScreen(
     snapshot: PrimarySnapshot,
     busy: Boolean,
     vpnState: VpnState,
+    accessibilityConnected: Boolean?,
     onOpenEngineerMode: () -> Unit,
     onOpenNetwork: () -> Unit,
     onRepair: () -> Unit,
@@ -72,7 +73,9 @@ internal fun StatusScreen(
                     value = { VpnStateValue(vpnState, snapshot.state.vpnWanted) },
                 )
             }
-            if (snapshot.state.companionInstalled) PermissionsSection(snapshot, onRepair)
+            if (snapshot.state.companionInstalled) {
+                PermissionsSection(snapshot, accessibilityConnected, onRepair)
+            }
             SettingsSection(stringResource(R.string.status_sharing_title)) {
                 LinkItem(
                     title = stringResource(R.string.status_sharing_outgoing),
@@ -183,21 +186,43 @@ private fun SessionSection(snapshot: PrimarySnapshot) {
 }
 
 @Composable
-private fun PermissionsSection(snapshot: PrimarySnapshot, onRepair: () -> Unit) {
+private fun PermissionsSection(
+    snapshot: PrimarySnapshot,
+    accessibilityConnected: Boolean?,
+    onRepair: () -> Unit,
+) {
+    val configured = snapshot.permissions?.accessibility
     SettingsSection(stringResource(R.string.permissions_title)) {
         SettingsItem(
             title = stringResource(R.string.permission_accessibility),
-            summary = stringResource(R.string.permission_accessibility_summary),
+            summary = stringResource(
+                R.string.permission_accessibility_configuration,
+                stringResource(
+                    when (configured) {
+                        true -> R.string.status_enabled
+                        false -> R.string.status_disabled
+                        null -> R.string.permissions_unknown
+                    },
+                ),
+            ),
             icon = TekitIcons.Accessibility,
-            trailing = { StatusValue(snapshot.permissions?.accessibility) },
+            trailing = {
+                StatusValue(
+                    ok = accessibilityConnected,
+                    okText = stringResource(R.string.state_connected),
+                    problemText = stringResource(R.string.state_disconnected),
+                )
+            },
         )
-        SettingsItem(
-            title = stringResource(R.string.permission_accessibility_repair),
-            summary = stringResource(R.string.permission_accessibility_repair_summary),
-            icon = TekitIcons.Repair,
-            enabled = snapshot.daemonReady,
-            onClick = onRepair,
-        )
+        if (configured == false && accessibilityConnected != true) {
+            SettingsItem(
+                title = stringResource(R.string.permission_accessibility_repair),
+                summary = stringResource(R.string.permission_accessibility_repair_summary),
+                icon = TekitIcons.Repair,
+                enabled = snapshot.daemonReady,
+                onClick = onRepair,
+            )
+        }
     }
 }
 
