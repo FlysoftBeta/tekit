@@ -56,7 +56,7 @@ Primary 运行后每 2 秒检查 Companion 通道。尚未挂载且通道不可�
 
 ## 策略、连接归属与重载
 
-`PrimaryVpn` publishes an immutable `VpnConfig` through `PrimaryRuntime` and supplies the active configuration to the service through `VpnStateSource`. `findProcess`, `blockTelemetry`, `useLocalPolicy` and `localPolicy` come from `AppConfig`. Packages come from `AppState.managedApps` and the in-process `PendingInstalls` set. `VpnConfig.toPolicy()` combines the three package inputs, drops blanks and removes duplicates. Rewriter reads the policy for each request. The device installation rules also include `app.tekit`. The VPN service reads the current local administrator window from `LocalAdminController` for each request.
+`PrimaryVpn` publishes the active `VpnConfig` to the service through `VpnStateSource` when the saved VPN switch is on. It publishes `null` when the switch is off. `findProcess`, `blockTelemetry`, `useLocalPolicy` and `localPolicy` come from `AppConfig`. Packages come from `AppState.managedApps` and the in-process `PendingInstalls` set. `VpnConfig.toPolicy()` combines the three package inputs, drops blanks and removes duplicates. Rewriter reads the policy for each request. The device installation rules also include `app.tekit`. The VPN service reads the current local administrator window from `LocalAdminController` for each request.
 
 `findProcess` 在启动和手动重载时应用。启用时，`ConnectionOwners` 注册为 `MihomoCore.ownerResolver`。Android 10 起查询 `ConnectivityManager.getConnectionOwnerUid`，较低版本通过 `ProcNetSockets` 查询。查询结果按 app id 映射为包名，多包共享 UID 时使用 `sharedUserId`。包变更广播使映射失效，关闭解析器时注销广播接收器。
 

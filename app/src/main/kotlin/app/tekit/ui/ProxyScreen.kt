@@ -17,37 +17,38 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.R
 import app.tekit.vpn.KernelReloadState
-import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
 import kotlinx.coroutines.delay
 
 /** The metacubexd panel for the running kernel, with the kernel reload state overlaid. */
 @Composable
-internal fun ProxyScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
-    val vpnState by VpnController.state.collectAsStateWithLifecycle()
-    val reload by VpnController.kernelReload.collectAsStateWithLifecycle()
-    LaunchedEffect(reload) {
-        if (reload is KernelReloadState.Succeeded) {
+internal fun ProxyScreen(
+    vpnState: VpnState,
+    kernelReload: KernelReloadState,
+    onDismissReload: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LaunchedEffect(kernelReload) {
+        if (kernelReload is KernelReloadState.Succeeded) {
             delay(3_000)
-            VpnController.dismissKernelReload()
+            onDismissReload()
         }
     }
     BackHandler(onBack = onBack)
     Column(modifier.fillMaxSize()) {
         PageTopBar(title = R.string.proxy_panel, onBack = onBack)
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            when (val state = vpnState) {
+            when (vpnState) {
                 is VpnState.Running -> DashboardView(
-                    controller = state.controller,
-                    secret = state.secret,
+                    controller = vpnState.controller,
+                    secret = vpnState.secret,
                     modifier = Modifier.fillMaxSize(),
                 )
                 VpnState.Starting -> ProxyStatus(
@@ -56,13 +57,14 @@ internal fun ProxyScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                 )
                 VpnState.Stopped -> ProxyStatus(text = stringResource(R.string.proxy_vpn_stopped))
                 is VpnState.Failed -> ProxyStatus(
-                    text = stringResource(R.string.proxy_vpn_failed, state.message),
+                    text = stringResource(R.string.proxy_vpn_failed, vpnState.message),
                     error = true,
                 )
             }
-            if (reload !is KernelReloadState.Idle) {
+            if (kernelReload !is KernelReloadState.Idle) {
                 ReloadBanner(
-                    state = reload,
+                    state = kernelReload,
+                    onDismiss = onDismissReload,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
@@ -102,7 +104,7 @@ private fun ProxyStatus(text: String, progress: Boolean = false, error: Boolean 
 }
 
 @Composable
-private fun ReloadBanner(state: KernelReloadState, modifier: Modifier = Modifier) {
+private fun ReloadBanner(state: KernelReloadState, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
     val error = state is KernelReloadState.Failed
     val container = if (error) {
         MaterialTheme.colorScheme.errorContainer
@@ -144,7 +146,7 @@ private fun ReloadBanner(state: KernelReloadState, modifier: Modifier = Modifier
                 KernelReloadState.Idle -> Unit
             }
             if (state !is KernelReloadState.Running) {
-                TextButton(onClick = VpnController::dismissKernelReload) {
+                TextButton(onClick = onDismiss) {
                     Text(stringResource(R.string.proxy_dismiss))
                 }
             }

@@ -28,21 +28,19 @@ class PrimaryVpnTest {
             val pendingPackage = "sample.pending.install"
             try {
                 vpn.onStatePublished(initial, initial, initial = true)
-                val initialConfig = checkNotNull(vpn.config.value)
-                assertEquals(initialConfig, VpnStateSource.config.value)
+                val initialConfig = checkNotNull(VpnStateSource.config.value)
 
                 PendingInstalls.add(pendingPackage)
                 val densityChanged = initial.copy(display = DisplayState(targetDensity = 160))
                 vpn.onStatePublished(initial, densityChanged, initial = false)
-                assertSame(initialConfig, vpn.config.value)
+                assertSame(initialConfig, VpnStateSource.config.value)
 
                 vpn.refreshConfig(densityChanged)
-                assertEquals(setOf(pendingPackage), vpn.config.value?.pendingInstalls)
+                assertEquals(setOf(pendingPackage), VpnStateSource.config.value?.pendingInstalls)
 
                 val disabled = densityChanged.copy(vpnWanted = false)
                 vpn.onStatePublished(densityChanged, disabled, initial = false)
                 assertNull(VpnStateSource.config.value)
-                assertEquals(setOf(pendingPackage), vpn.config.value?.pendingInstalls)
             } finally {
                 PendingInstalls.remove(pendingPackage)
                 VpnStateSource.publish(previousConfig)

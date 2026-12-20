@@ -16,7 +16,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.primary.mdm.BootNetworkProbe
 import app.tekit.primary.mdm.BootNetworkState
 import app.tekit.R
@@ -24,7 +23,6 @@ import app.tekit.vpn.ProfileVpnPolicy
 import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.state.AppConfig
 import app.tekit.state.LocalPolicyConfig
-import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.CrossProfileVpnState
 import app.tekit.vpn.KernelReloadState
 import app.tekit.vpn.VpnState
@@ -39,6 +37,7 @@ internal fun NetworkScreen(
     vpnEnabled: Boolean,
     vpnState: VpnState,
     kernelReload: KernelReloadState,
+    vpnSession: CrossProfileVpnState,
     onEnableVpn: () -> Unit,
     onDisableVpn: () -> Unit,
     connectingCompanion: Boolean,
@@ -94,9 +93,8 @@ internal fun NetworkScreen(
             onRequestDisable = { showDisable = true },
         )
         SettingsSection(stringResource(R.string.vpn_main_title)) {
-            val session by CrossProfileVpnSession.state.collectAsStateWithLifecycle()
-            ProfileVpnSessionStatus(session)
-            if (session == CrossProfileVpnState.Disconnected) {
+            ProfileVpnSessionStatus(vpnSession)
+            if (vpnSession == CrossProfileVpnState.Disconnected) {
                 LinkItem(
                     title = stringResource(R.string.connect_companion_action),
                     summary = stringResource(R.string.connect_companion_summary),

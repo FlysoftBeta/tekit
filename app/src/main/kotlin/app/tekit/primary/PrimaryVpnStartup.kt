@@ -35,9 +35,9 @@ internal object PrimaryVpnStartup {
     private var lastProfile: String? = null
     private var lastProfileValid = false
 
-    fun start(context: Context, runtime: PrimaryRuntime) {
+    fun start(context: Context, record: PrimaryState, vpn: PrimaryVpn) {
         UnlockState.runWhenUnlocked(context.applicationContext) { unlocked ->
-            scope.launch { watchCoreVpn(unlocked, runtime) }
+            scope.launch { watchCoreVpn(unlocked, record, vpn) }
         }
     }
 
@@ -45,11 +45,11 @@ internal object PrimaryVpnStartup {
         vpnChanges.trySend(Unit)
     }
 
-    private suspend fun watchCoreVpn(context: Context, runtime: PrimaryRuntime) {
+    private suspend fun watchCoreVpn(context: Context, record: PrimaryState, vpn: PrimaryVpn) {
         val policy = ProfileVpnPolicy(context)
         while (true) {
             try {
-                runtime.withVpnIntent { wanted -> reconcileCore(context, policy, wanted) }
+                vpn.withIntent { wanted -> reconcileCore(context, policy, wanted) }
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
@@ -57,7 +57,7 @@ internal object PrimaryVpnStartup {
             } catch (failure: LinkageError) {
                 Log.e(TAG, "could not load the VPN kernel while checking", failure)
             }
-            val wait = if (runtime.configLoaded) VPN_RETRY_MS else CONFIG_WAIT_MS
+            val wait = if (record.loaded) VPN_RETRY_MS else CONFIG_WAIT_MS
             if (withTimeoutOrNull(wait) { vpnChanges.receive() } != null) backoff.reset()
         }
     }

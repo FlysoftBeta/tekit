@@ -44,12 +44,11 @@ import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
 import app.tekit.state.InstallerAppConfig
 import app.tekit.vpn.CrossProfileVpnSession
+import app.tekit.vpn.CrossProfileVpnState
 import app.tekit.vpn.KernelReloadState
-import app.tekit.vpn.VpnConfig
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnProcessMode
 import app.tekit.vpn.VpnState
-import app.tekit.vpn.VpnStateSource
 import java.io.File
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -149,12 +148,10 @@ internal class PrimaryRuntime(
     val lastUpdateMessage: String? get() = snapshot.lastUpdateMessage
     val lastAppListMessage: String? get() = snapshot.lastAppListMessage
 
-    /** The VPN snapshot most recently published to [VpnStateSource]. */
-    val vpnConfig: StateFlow<VpnConfig?> = vpn.config
-
-    /** The VPN service's state; the service owns it and the App only observes it. */
+    /** The live VPN service and cross-profile session state observed by settings. */
     val vpnState: StateFlow<VpnState> get() = VpnController.state
     val kernelReload: StateFlow<KernelReloadState> get() = VpnController.kernelReload
+    val vpnSession: StateFlow<CrossProfileVpnState> get() = CrossProfileVpnSession.state
 
     /** Starts the Primary's product record, VPN and Dock. */
     override fun start() {
@@ -173,7 +170,7 @@ internal class PrimaryRuntime(
             daemonSession.start()
             logCapture.start()
         }
-        PrimaryVpnStartup.start(application, this)
+        PrimaryVpnStartup.start(application, record, vpn)
         DockController.start(
             application = application,
             taskSessions = daemonSession.dockTaskSessions,
@@ -317,10 +314,18 @@ internal class PrimaryRuntime(
 
     fun disableVpn() = vpn.setWanted(false)
 
-    internal suspend fun withVpnIntent(action: (Boolean) -> Unit) = vpn.withIntent(action)
-
     fun reloadVpn() {
         VpnController.reload(appContext)
+    }
+
+    fun dismissKernelReload() {
+        VpnController.dismissKernelReload()
+    }
+
+    /** Saves process lookup and applies it to the running kernel. */
+    suspend fun setFindProcess(enabled: Boolean) {
+        withContext(Dispatchers.IO) { updateConfig { it.copy(findProcess = enabled) } }
+        if (vpnState.value is VpnState.Running) reloadVpn()
     }
 
     fun captureLogNow() = logCapture.captureLogNow()

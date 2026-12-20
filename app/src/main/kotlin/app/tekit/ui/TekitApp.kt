@@ -61,10 +61,8 @@ import app.tekit.primary.update.UpdatePackage
 import app.tekit.companion.activation.engineerModeIntent
 import app.tekit.protocol.describe
 import app.tekit.sharing.ProfileStatusSharingActivity
-import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.CrossProfileVpnState
 import app.tekit.vpn.companionVpnAuthorizationIntent
-import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -83,8 +81,9 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
         TekitUiState(runtime, context, scope, snackbarHostState)
     }
     val snapshot by runtime.snapshotFlow.collectAsStateWithLifecycle()
-    val vpnState by VpnController.state.collectAsStateWithLifecycle()
-    val kernelReload by VpnController.kernelReload.collectAsStateWithLifecycle()
+    val vpnState by runtime.vpnState.collectAsStateWithLifecycle()
+    val kernelReload by runtime.kernelReload.collectAsStateWithLifecycle()
+    val vpnSession by runtime.vpnSession.collectAsStateWithLifecycle()
 
     val config = snapshot.state.config
     val navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() }
@@ -103,7 +102,6 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
     // target ROM. The target is cleared when the dialog closes or a file is picked.
     var filePickerTarget by remember { mutableStateOf<FilePickerTarget?>(null) }
 
-    val startVpn = runtime::startVpn
     var connectingCompanion by rememberSaveable { mutableStateOf(false) }
     fun showConnectionFailure(failure: RuntimeException) {
         scope.launch {
@@ -114,7 +112,7 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
     val companionConnection = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         connectingCompanion = false
         if (result.resultCode != Activity.RESULT_OK ||
-            CrossProfileVpnSession.state.value != CrossProfileVpnState.Disconnected ||
+            runtime.vpnSession.value != CrossProfileVpnState.Disconnected ||
             !ManagementAuthority(context).primaryAllowed()
         ) return@rememberLauncherForActivityResult
         try {
@@ -202,7 +200,7 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     snapshot = snapshot,
                     issue = issue,
                     vpnState = vpnState,
-                    onStartVpn = startVpn,
+                    onStartVpn = runtime::startVpn,
                     onRepair = ui::repairPermissions,
                     onOpenStatus = openStatus,
                 )
@@ -251,11 +249,12 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     vpnEnabled = snapshot.state.vpnWanted,
                     vpnState = vpnState,
                     kernelReload = kernelReload,
-                    onEnableVpn = startVpn,
-                    onDisableVpn = ui::disableVpn,
+                    vpnSession = vpnSession,
+                    onEnableVpn = runtime::startVpn,
+                    onDisableVpn = runtime::disableVpn,
                     connectingCompanion = connectingCompanion,
                     onConnectCompanion = connectCompanion,
-                    onReload = ui::reloadVpn,
+                    onReload = runtime::reloadVpn,
                     onOpenPanel = { navigator.open(Route.Proxy) },
                     onEditConfig = { navigator.open(Route.Config) },
                     onOpenLocalPolicy = { navigator.open(Route.LocalPolicy) },
@@ -333,7 +332,12 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     onClear = ui::clearLogs,
                 )
             }
-            Route.Proxy -> ProxyScreen(onBack = back)
+            Route.Proxy -> ProxyScreen(
+                vpnState = vpnState,
+                kernelReload = kernelReload,
+                onDismissReload = runtime::dismissKernelReload,
+                onBack = back,
+            )
             Route.Config -> ConfigEditorScreen(onBack = back)
         }
     }

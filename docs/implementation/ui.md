@@ -35,7 +35,7 @@ Companion requests the fixed Primary Dock through `dock.open`. It checks every 1
 
 ## Compose 导航与操作状态
 
-[`TekitApp`](../../app/src/main/kotlin/app/tekit/ui/TekitApp.kt) 收集 `snapshotFlow`、`VpnController.state` 和 `kernelReload`。它持有安装和更新文件选择器、多卷选择器，以及密度试调、应用列表审阅、移除失败的对话框和共用 Snackbar。网络页直接提交 VPN 意图，页面销毁时触发密度试调取消。
+[`TekitApp`](../../app/src/main/kotlin/app/tekit/ui/TekitApp.kt) observes the product snapshot, VPN service, kernel reload and cross-profile session through `PrimaryRuntime`. It supplies the current values to Network and the proxy panel and sends VPN commands to Primary. It also hosts the file pickers, volume selector, display trial, app list review, removal errors and shared snackbar. Leaving the UI cancels an outstanding display trial.
 
 [`FilePickerDialog`](../../app/src/main/kotlin/app/tekit/ui/FilePicker.kt) 在缺少读取共享存储的部署授权时，显示可关闭的 Bootstrap 重装提示。
 

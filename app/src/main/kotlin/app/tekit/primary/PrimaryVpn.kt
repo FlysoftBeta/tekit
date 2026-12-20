@@ -4,13 +4,10 @@ import app.tekit.primary.apps.PendingInstalls
 import app.tekit.protocol.describe
 import app.tekit.state.AppState
 import app.tekit.vpn.CrossProfileVpnSession
-import app.tekit.vpn.VpnConfig
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
 import app.tekit.vpn.VpnStateSource
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -22,8 +19,6 @@ internal class PrimaryVpn(
     private val reportError: (String) -> Unit,
 ) {
     private val intentLock = Mutex()
-    private val mutableConfig = MutableStateFlow<VpnConfig?>(null)
-    val config = mutableConfig.asStateFlow()
 
     fun setWanted(wanted: Boolean) {
         scope.launch {
@@ -55,9 +50,7 @@ internal class PrimaryVpn(
 
     /** Called under the same lock after a pending install changes outside the record. */
     fun refreshConfig(state: AppState) {
-        val config = vpnConfigOf(state, PendingInstalls.snapshot())
-        mutableConfig.value = config
-        VpnStateSource.publish(config.takeIf { state.vpnWanted })
+        VpnStateSource.publish(if (state.vpnWanted) vpnConfigOf(state, PendingInstalls.snapshot()) else null)
     }
 
     fun observeStops() {

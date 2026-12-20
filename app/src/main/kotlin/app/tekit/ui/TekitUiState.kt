@@ -25,8 +25,6 @@ import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
 import app.tekit.vpn.LocalAdminController
-import app.tekit.vpn.VpnController
-import app.tekit.vpn.VpnState
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -103,14 +101,6 @@ internal class TekitUiState(
         if (!runtime.repairPermissions()) {
             showMessage(context.getString(R.string.msg_daemon_not_connected))
         }
-    }
-
-    fun disableVpn() {
-        runtime.disableVpn()
-    }
-
-    fun reloadVpn() {
-        runtime.reloadVpn()
     }
 
     /**
@@ -289,15 +279,10 @@ internal class TekitUiState(
         }
     }
 
-    /**
-     * Saves the process-lookup switch and, while the VPN runs, reloads the kernel so the owner
-     * resolver takes effect. The rewriter reads the other network switches per request.
-     */
     fun setFindProcess(enabled: Boolean) {
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { runtime.updateConfig { it.copy(findProcess = enabled) } }
-                if (VpnController.state.value is VpnState.Running) VpnController.reload(context)
+                runtime.setFindProcess(enabled)
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
