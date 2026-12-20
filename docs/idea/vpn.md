@@ -4,20 +4,20 @@ Primary 持有 VPN 开关、配置、规则、重写器和核心。Companion 在
 
 ```mermaid
 flowchart LR
-  intent["Primary 的 VPN 开关"] --> inner["域内 Always-on VPN 与 Lockdown"]
-  intent --> session["用户授权的跨资料会话"]
-  session --> outer["域外 Always-on VPN 与 Lockdown"]
-  inner --> core["Primary 核心"]
-  outer --> forwarder["Companion 转发入口"]
-  forwarder -->|TUN 租约| core
-  core -->|查询域外连接归属| forwarder
+  intent["Primary VPN switch"] --> inner["Managed Profile Always-on VPN and Lockdown"]
+  intent --> session["VPN channel of the cross-profile bridge"]
+  session --> outer["Main User Always-on VPN and Lockdown"]
+  inner --> core["Primary core"]
+  outer --> forwarder["Companion forwarding"]
+  forwarder -->|TUN lease| core
+  core -->|Main User connection owner lookup| forwarder
 ```
 
-> 构想 → Intent：统一管理两侧 VPN，将 Companion 的流量交给同一核心，并按用户查询连接归属。
+> **Intent** Manage VPN for both Android users with one switch, process Companion traffic in the same core and look up each connection's owner in its own user.
 
 ## 开启与连接
 
-开启意图由 Primary 保存。两侧满足 Android 管理员条件后，由对应管理员为 tekit 启用 Always-on VPN 和 Lockdown，Android 同时授予 VPN 授权。产品展示本地策略与运行状态。已有其他 Always-on VPN 时，该侧保留平台选择。域外转发需要用户在 Main User 确认跨资料连接。Managed Profile 的核心可独立处理域内流量。
+Primary saves the VPN switch. Each side uses its own Android management authority to configure Always-on VPN and Lockdown, and Android grants VPN permission. If Android already uses another Always-on VPN package, that choice takes precedence. The user connects Main User forwarding by tapping “连接域外 VPN” on Primary's Network page. The Managed Profile core can process its own traffic independently.
 
 Companion 为 Main User 建立 TUN 并经跨资料会话交付描述符副本，由核心确认挂载。域外连接归属在 Main User 查询，缺少有效会话或查询不到时显示未知。
 

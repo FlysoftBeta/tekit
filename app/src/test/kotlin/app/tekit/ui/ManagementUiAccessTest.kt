@@ -52,7 +52,7 @@ class ManagementUiAccessTest {
 
         assertEquals(ManagementUiAccess.ALLOWED, access(ProductUiEntry.STATUS_SHARING))
         assertEquals(1, ownerQueries)
-        assertEquals(ManagementUiAccess.CLOSE, access(ProductUiEntry.STATUS_SHARING_CONSENT))
+        assertEquals(ManagementUiAccess.CLOSE, access(ProductUiEntry.STATUS_SHARING_RECEIVER))
         assertEquals(2, ownerQueries)
         authorized = false
         assertEquals(ManagementUiAccess.REINSTALL_PRIMARY, access(ProductUiEntry.STATUS_SHARING))
@@ -86,7 +86,7 @@ class ManagementUiAccessTest {
     @Test
     fun `Companion sharing checks Main User management authority`() {
         val sharingRole = RoleResolver.resolve(0, ::unexpectedQuery, ::unexpectedQuery)
-        for (entry in listOf(ProductUiEntry.STATUS_SHARING, ProductUiEntry.STATUS_SHARING_CONSENT)) {
+        for (entry in listOf(ProductUiEntry.STATUS_SHARING, ProductUiEntry.STATUS_SHARING_RECEIVER)) {
             assertEquals(ManagementUiAccess.REINSTALL_COMPANION, entry.sharingAccess(sharingRole) { false })
             assertEquals(ManagementUiAccess.ALLOWED, entry.sharingAccess(sharingRole) { true })
         }

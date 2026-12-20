@@ -33,13 +33,14 @@ class TekitApplication : Application() {
         if (Application.getProcessName() != packageName) return
 
         val authority = ManagementAuthority(this)
+        val managedProfileUser = { ManagedProfilePointer.read(this) }
         role = RoleResolver.resolve(this, authority::primaryAllowed)
         updateMainUserVpnEntry()
         when (role) {
             RuntimeRole.PRIMARY -> {
                 val deviceProtected = createDeviceProtectedStorageContext()
                 StaleCaches.start(this, deviceProtected)
-                CrossProfileVpnSession.install(this, VpnProcessMode.CORE)
+                CrossProfileVpnSession.install(this, VpnProcessMode.CORE, managedProfileUser)
                 val runtime = ProductRuntime(
                     store = AppStateStore(File(deviceProtected.filesDir, AppStateStore.FILE_NAME)),
                     appContext = deviceProtected,
@@ -57,6 +58,7 @@ class TekitApplication : Application() {
                     CrossProfileVpnSession.install(
                         this,
                         VpnProcessMode.FORWARDER,
+                        managedProfileUser,
                         hasForwarderAuthority = authority::mainUserVpnAllowed,
                     )
                     CompanionVpnStartup.start(this)

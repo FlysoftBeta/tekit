@@ -106,20 +106,16 @@ class CrossProfileStatusSharingInstrumentedTest {
         val profile = UserHandle.getUserHandleForUid(profileUser * Endpoints.USER_ID_RANGE)
         assertTrue(profile in checkNotNull(app.getSystemService(UserManager::class.java)).userProfiles)
         assertFalse(vpnSmokeEnabled && profileAvailabilitySmokeEnabled)
+        if (profileAvailabilitySmokeEnabled || vpnSmokeEnabled) {
+            assertIsolatedProfileSmoke(profileUser, profile)
+        }
 
-        openPrimaryStatusSharing(profileUser)
-        requestStatusSharing(profileUser)
-        val cancel = By.pkg(app.packageName).res("android", "button2")
-        checkNotNull(device.wait(Until.findObject(cancel), UI_TIMEOUT_MS)) {
-            "Companion did not offer cancellation"
-        }.click()
-        findText(R.string.status_sharing_unpaired)
         openCompanionStatusSharing()
         assertStatusSharingCleared(profileUser)
         assertVpnUnpairedAndOff(profileUser)
 
         openPrimaryStatusSharing(profileUser)
-        confirmStatusSharing(profileUser)
+        startStatusSharing(profileUser)
         assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_on)
         assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
         val firstPermission = singleStatusReadGrant(profileUser)
@@ -156,12 +152,23 @@ class CrossProfileStatusSharingInstrumentedTest {
 
         pairVpn(profileUser)
         assertTrue(hasVpnGrant(profileUser))
+        val vpnGrant = vpnGrants(profileUser).single()
+        if (profileAvailabilitySmokeEnabled) {
+            verifyVpnOffAcrossProfilePointerChange(profileUser, vpnGrant)
+        }
 
         val vpnSmoke = if (vpnSmokeEnabled) VpnPolicySmoke(app, profileUser, ::shell) else null
         openCompanionStatusSharing()
         findText(R.string.status_sharing_auto_activation)
         assertStatusReadGrantUnchanged(profileUser, firstPermission)
-        vpnSmoke?.verify { wanted ->
+        vpnSmoke?.verify(whileRunning = {
+            withTemporaryProfilePointer(null) {
+                awaitProfilePointerLoss()
+                assertVpnGrantUnchanged(profileUser, vpnGrant)
+            }
+            awaitProfilePointerRecovery()
+            assertVpnGrantUnchanged(profileUser, vpnGrant)
+        }) { wanted ->
             val value = if (wanted) R.string.status_sharing_preference_on else R.string.status_sharing_preference_off
             assertShownPreference(R.string.status_sharing_vpn_switch, value)
             assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
@@ -177,7 +184,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertVpnPairedAndOff()
 
         openPrimaryStatusSharing(profileUser)
-        confirmStatusSharing(profileUser)
+        startStatusSharing(profileUser)
         assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
         assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
         val secondUri = qualifiedStatusUri(singleStatusReadGrant(profileUser).uri, profileUser)
@@ -202,6 +209,9 @@ class CrossProfileStatusSharingInstrumentedTest {
             assertTrue(hasVpnGrant(profileUser))
             assertTrue(statusGrants(profileUser).isEmpty())
             instrumentation.sendStatus(2, Bundle().apply { putString("tekitVpnSmoke", "passed") })
+        }
+        if (profileAvailabilitySmokeEnabled || vpnSmokeEnabled) {
+            instrumentation.sendStatus(2, Bundle().apply { putString("tekitVpnPointer", "passed") })
         }
         instrumentation.sendStatus(2, Bundle().apply { putString("tekitStatusReader", "passed") })
     }
@@ -229,17 +239,10 @@ class CrossProfileStatusSharingInstrumentedTest {
         clickPageLink(R.string.status_sharing_receive)
     }
 
-    private fun confirmStatusSharing(profileUser: Int) {
-        requestStatusSharing(profileUser)
-        click(R.string.status_sharing_receive_action, dialogButton = true)
-    }
-
-    private fun requestStatusSharing(profileUser: Int) {
+    private fun startStatusSharing(profileUser: Int) {
         findText(R.string.status_sharing_unpaired)
-        click(R.string.status_sharing_pair_action)
-        click(R.string.status_sharing_pair_action, dialogButton = true)
-        findText(R.string.status_sharing_receive_explanation)
         assertTrue(statusGrants(profileUser).isEmpty())
+        click(R.string.status_sharing_pair_action)
     }
 
     private fun singleStatusReadGrant(profileUser: Int): UriPermission = statusGrants(profileUser).single().also {
@@ -268,16 +271,10 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertFalse(device.hasObject(exactText(R.string.status_sharing_vpn_switch)))
     }
 
-    private fun verifyStatusSharingAcrossProfileRestart(
-        profileUser: Int,
-        profile: UserHandle,
-        permission: UriPermission,
-        uri: Uri,
-        reader: IPrimaryStatusReader,
-    ): IPrimaryStatusReader {
+    private fun assertIsolatedProfileSmoke(profileUser: Int, profile: UserHandle) {
         val users = checkNotNull(app.getSystemService(UserManager::class.java))
         val mainUser = UserHandle.getUserHandleForUid(0)
-        assertTrue("Profile restart requires an Android 9 x86_64 emulator", Build.VERSION.SDK_INT == 28 &&
+        assertTrue("Profile smoke requires an Android 9 x86_64 emulator", Build.VERSION.SDK_INT == 28 &&
             Build.SUPPORTED_ABIS.firstOrNull() == "x86_64" && shell("getprop ro.kernel.qemu").trim() == "1")
         assertEquals("Main User must be in the foreground", "0", shell("am get-current-user").trim())
         assertEquals(profileUser, ManagedProfilePointer.read(app))
@@ -286,6 +283,18 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertEquals("Users:", listedUsers.firstOrNull())
         assertEquals("Only the Main User and the test profile may be present", setOf(0, profileUser),
             listedUsers.drop(1).map { USER_LIST_ENTRY.matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() }.toSet())
+        assertEquals("The test app requires its existing WRITE_SECURE_SETTINGS permission to write the profile pointer",
+            PackageManager.PERMISSION_GRANTED, app.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS))
+    }
+
+    private fun verifyStatusSharingAcrossProfileRestart(
+        profileUser: Int,
+        profile: UserHandle,
+        permission: UriPermission,
+        uri: Uri,
+        reader: IPrimaryStatusReader,
+    ): IPrimaryStatusReader {
+        val users = checkNotNull(app.getSystemService(UserManager::class.java))
         assertTrue("The test profile must be unlocked before stopping it", users.isUserUnlocked(profile))
 
         // Keep this Activity in a Main User task while Android stops the profile's tasks.
@@ -337,9 +346,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         uri: Uri,
         reader: IPrimaryStatusReader,
     ) {
-        assertEquals("The test app requires its existing WRITE_SECURE_SETTINGS permission to write the profile pointer",
-            PackageManager.PERMISSION_GRANTED, app.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS))
-        val missingProfile = if (profileUser < Endpoints.MAX_USER_ID) profileUser + 1 else profileUser - 1
+        val missingProfile = unusedProfileId(profileUser)
         withTemporaryProfilePointer(missingProfile) {
             assertStatusReaderDenied(reader)
             assertStatusReadDenied(uri)
@@ -398,11 +405,14 @@ class CrossProfileStatusSharingInstrumentedTest {
         return checkNotNull(pid) { "Could not identify the main Primary process" }
     }
 
-    private fun withTemporaryProfilePointer(profileUser: Int, verify: () -> Unit) {
+    private fun unusedProfileId(profileUser: Int): Int =
+        if (profileUser < Endpoints.MAX_USER_ID) profileUser + 1 else profileUser - 1
+
+    private fun withTemporaryProfilePointer(profileUser: Int?, verify: () -> Unit) {
         val original = checkNotNull(Settings.Global.getString(resolver, Endpoints.MANAGED_PROFILE_USER_KEY))
         var failure: Throwable? = null
         try {
-            writeProfilePointer(profileUser.toString())
+            writeProfilePointer(profileUser?.toString())
             assertEquals(profileUser, ManagedProfilePointer.read(app))
             verify()
         } catch (error: Throwable) {
@@ -430,7 +440,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertVpnUnpairedAndOff(profileUser)
     }
 
-    private fun writeProfilePointer(value: String) {
+    private fun writeProfilePointer(value: String?) {
         val key = Endpoints.MANAGED_PROFILE_USER_KEY
         val written = try {
             Settings.Global.putString(resolver, key, value)
@@ -492,16 +502,12 @@ class CrossProfileStatusSharingInstrumentedTest {
     }
 
     private fun pairVpn(profileUser: Int) {
-        val component = "${app.packageName}/.sharing.testfixture.PrimaryVpnPairingLauncherActivity"
-        val output = shell("am start -W --user $profileUser -n $component")
-        assertTrue(output, !output.contains("Error:") && !output.contains("Status: timeout"))
-        findText(R.string.vpn_grant_message)
-        click(R.string.vpn_grant_continue, dialogButton = true)
-        val paired = runBlocking {
-            withTimeoutOrNull(UI_TIMEOUT_MS) { CrossProfileVpnSession.state.first { it == CrossProfileVpnState.Connected } }
-        }
-        assertEquals("Companion did not establish the VPN Binder session", CrossProfileVpnState.Connected, paired)
-        assertVpnPairedAndOff()
+        launchPrimarySettings(profileUser)
+        click(R.string.tab_network)
+        findText(R.string.vpn_work_title)
+        assertVpnUnpairedAndOff(profileUser)
+        clickPageLink(R.string.vpn_pair_action)
+        awaitVpnOffSession(CrossProfileVpnState.Connected, wanted = false)
     }
 
     private fun shell(command: String): String =
@@ -521,18 +527,45 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertCompanionVpnStopped()
     }
 
+    private fun verifyVpnOffAcrossProfilePointerChange(profileUser: Int, grant: UriPermission) {
+        withTemporaryProfilePointer(unusedProfileId(profileUser)) {
+            awaitVpnOffSession(CrossProfileVpnState.Disconnected, wanted = null)
+            assertVpnGrantUnchanged(profileUser, grant)
+        }
+        awaitVpnOffSession(CrossProfileVpnState.Connected, wanted = false)
+        assertVpnGrantUnchanged(profileUser, grant)
+    }
+
+    private fun awaitVpnOffSession(expected: CrossProfileVpnState, wanted: Boolean?) {
+        val state = runBlocking {
+            withTimeoutOrNull(UI_TIMEOUT_MS) { CrossProfileVpnSession.state.first { it == expected } }
+        }
+        assertEquals("Companion VPN session did not reach $expected", expected, state)
+        assertEquals("Companion VPN intent while $expected", wanted, CrossProfileVpnSession.vpnWanted.value)
+        assertCompanionVpnStopped()
+    }
+
     private fun assertCompanionVpnStopped() {
         val state = VpnController.state.value
         assertTrue("Companion (user ${currentUserId()}) VPN service is ${state.javaClass.simpleName}",
             state == VpnState.Stopped)
     }
 
-    private fun hasVpnGrant(profileUser: Int): Boolean {
+    private fun hasVpnGrant(profileUser: Int): Boolean =
+        vpnGrants(profileUser).any { it.isReadPermission && !it.isWritePermission }
+
+    private fun assertVpnGrantUnchanged(profileUser: Int, original: UriPermission) {
+        val current = vpnGrants(profileUser).single()
+        assertTrue(current.isReadPermission)
+        assertFalse(current.isWritePermission)
+        assertEquals(original.uri, current.uri)
+        assertEquals(original.persistedTime, current.persistedTime)
+    }
+
+    private fun vpnGrants(profileUser: Int): List<UriPermission> {
         val local = Uri.parse("content://${app.packageName}.vpn-session/connect/$profileUser")
         val qualified = local.buildUpon().encodedAuthority("$profileUser@${app.packageName}.vpn-session").build()
-        return resolver.persistedUriPermissions.any {
-            it.isReadPermission && !it.isWritePermission && (it.uri == qualified || it.uri == local)
-        }
+        return resolver.persistedUriPermissions.filter { it.uri == qualified || it.uri == local }
     }
 
     private fun statusGrants(profileUser: Int) = resolver.persistedUriPermissions.filter {
@@ -563,10 +596,8 @@ class CrossProfileStatusSharingInstrumentedTest {
         throw AssertionError("Tekit did not offer ${app.getString(label)}")
     }
 
-    private fun click(label: Int, dialogButton: Boolean = false) {
-        val button = exactText(label)
-        if (dialogButton) button.res("android", "button1")
-        checkNotNull(device.wait(Until.findObject(button), UI_TIMEOUT_MS)) {
+    private fun click(label: Int) {
+        checkNotNull(device.wait(Until.findObject(exactText(label)), UI_TIMEOUT_MS)) {
             "Tekit did not offer ${app.getString(label)}"
         }.click()
     }

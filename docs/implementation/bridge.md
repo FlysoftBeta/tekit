@@ -77,7 +77,11 @@ Daemon 以 Binder UID 匹配已发布会话。只匹配 Primary 得到 `PRIMARY`
 
 ## 跨资料 VPN 会话
 
-Primary 的 Profile Owner 向 Android 登记 Managed Profile 到 Main User 的 Intent 过滤器。入口 `app.tekit.vpn.AUTHORIZE_COMPANION` 带单条 `content://<profileUser>@app.tekit.vpn-session/connect/<profileUser>` URI 的可持久化读授权。Main User 用户确认后，Companion 持久化该 URI 授权及来源用户。跨资料 VPN Provider 标记为未导出，仅为匹配的路径授予 URI 访问权限。
+The cross-profile bridge has two channels. The VPN channel passes live Binder endpoints for TUN handoff and connection owner lookups. [Status sharing](#profile-status-sharing) gives Companion read-only access to saved preferences. Each channel uses its own URI grant. Both receiving Activities require the signature permission `app.tekit.permission.CROSS_PROFILE_BRIDGE`. One action in Primary starts the requested handoff. Companion validates it and accepts it directly. Android handles Intent routing. Neither grant configures Android VPN policy or requires Daemon.
+
+Primary registers a Managed Profile to Main User Intent filter as Profile Owner. The `app.tekit.vpn.AUTHORIZE_COMPANION` Intent carries a persistable read grant for exactly `content://<profileUser>@app.tekit.vpn-session/connect/<profileUser>`. The VPN provider is unexported. Companion checks the incoming grant, persists it and records the source user.
+
+Both sides check the [work profile pointer](protocol.md#工作资料指针) when establishing and using the session. If the selected profile changes or becomes unavailable, the session closes. Companion can reconnect with the same grant when its source profile becomes available and matches the pointer again.
 
 Companion 以 `connect-vpn-session` 调用 Provider，参数为本次会话的 UUID nonce，`endpoint` 携带 Companion Binder。Primary 核对来源包、Binder UID、对应用户和持久化授权，并以 `authenticate(nonce, primary)` 回调交换端点，核验 `isActive(nonce)` 后应答 `proof`。Companion 核对 nonce 和 Primary 状态后发布连接成功。双方按对端用户和 app ID 校验 Binder 调用身份，并复查资料与 URI 授权。会话端点监视 Binder 死亡。Companion 每 2 秒检查或刷新状态，距最后有效回应 6 秒时会话过期。主动断开时，Primary 撤销 URI 授权，或由 Companion 释放其持久化读授权并清理已保存的来源用户。
 
@@ -96,15 +100,15 @@ Companion 的 VPN 服务拥有原始 TUN，Companion 会话持有一个发布副
 
 两端使用 Bootstrap 写入的[工作资料指针](protocol.md#工作资料指针)选择共享来源。Primary 仅能为指针指定的本资料发起授权并提供数据。Companion 仅接受和读取来自该资料的授权。指针无法读取、格式错误或指向其他资料时，已授权的页面隐藏偏好，两侧均可撤销原授权。指针恢复后，仍有效的只读授权可继续使用。
 
-Primary 通过 Android 的 Managed Profile 到父用户 Intent 转发发起 `app.tekit.status.AUTHORIZE_COMPANION`。发起方要求系统解析得到唯一的 Android 父用户转发组件。Intent 携带 `content://<profileUser>@app.tekit.status-sharing/preferences/<profileUser>/<uuid>` 单条 URI 的可持久化读授权。确认 Activity 要求签名权限 `app.tekit.permission.CONFIRM_STATUS_SHARING`，并核对发起组件、来源资料、当前角色、授权标志和 URI。用户在 Companion 确认后，Companion 持久化该 URI 与 Android 读授权并发起首次查询。Primary 在有效授权下完成首次查询时确认配对，空游标也可完成确认。未确认的申请在两分钟后失效，页面收到本次 Activity 结果时清理对应的未确认申请。
+Primary sends `app.tekit.status.AUTHORIZE_COMPANION` through the Android parent-profile forwarder. It requires exactly one system forwarder and includes a persistable read grant for `content://<profileUser>@app.tekit.status-sharing/preferences/<profileUser>/<uuid>`. Companion checks the calling component, source profile, local role, grant flags and URI before persisting the grant and querying Primary.
 
-用户选择「允许查看」后，Companion 在确认窗口的 `ViewModel` 中保留本次操作。屏幕旋转时，新窗口接收同一次操作的结果。失去管理权限或关闭确认窗口会取消进行中的操作。进程重建后，尚未完成的确认需要用户重新批准。
+The first authorized query completes the handoff even if Primary returns an empty cursor. An outstanding request expires after two minutes. When the Activity result arrives, Primary clears any pending request for that attempt. Companion retains the in-flight operation in a ViewModel across rotation and cancels it if management access is lost.
 
 ### 取得只读 Binder
 
 Companion 用 `ContentResolver.query` 查询 Primary 的 `ProfileStatusProvider`。Provider 未导出，要求资料解锁，URI 读授权限定在对应路径。游标提供初始偏好，`Cursor.extras` 的 `app.tekit.status.reader` 键携带 [`IPrimaryStatusReader`](../../app/src/main/aidl/app/tekit/sharing/IPrimaryStatusReader.aidl)。Companion 取得引用后关闭游标，在本次前台刷新期间通过 `readPreferences()` 读取最新保存值。状态共享独立于 Daemon 和跨资料 VPN 会话。
 
-端点绑定首次查询的 URI 和调用 UID。每次 Binder 调用都核对实际调用者。读取产品记录前后，Primary 核对 Main User 中同包同 app ID 的调用方、当前资料归属及管理权限、解锁状态、匹配的配对 URI 和 Android 读授权。Companion 在显示结果前复查授权与资料可用性。原授权失效后，旧端点拒绝读取。
+The endpoint binds the first query's URI and caller UID. Each Binder call checks the actual caller. Before and after reading the preferences, Primary verifies the Main User package and app ID, profile selection, management authority, unlock state, URI and Android read grant. Companion checks the grant and profile before displaying the values. Revocation also invalidates existing Binder references.
 
 首次查询使用空 projection 与查询条件。游标列和 Binder 返回的 `long[]` 使用相同的字段顺序。
 
@@ -113,13 +117,13 @@ Companion 用 `ContentResolver.query` 查询 Primary 的 `ProfileStatusProvider`
 | `auto_activation_preference` | 整数 `0` 或 `1` | `config.autoActivation` |
 | `vpn_switch_preference` | 整数 `0` 或 `1` | `vpnWanted` |
 
-有效响应为一行两列或两个数组元素。产品记录暂不可用时，首次查询返回带端点的空游标，Binder 读取返回空数组。资料暂停、锁定、连接中断、缺少端点或响应格式不符时，Companion 显示暂时无法读取偏好。授权有效且资料恢复可用后，页面可通过原 URI 重新取得端点。缺少授权 URI 或持久化授权已经消失时，Companion 显示配对指引。保存值的读取和校验见[已共享偏好的读取](state.md#shared-preference-record)。
+A valid response contains a single row with two columns or an array of two elements. If the record is temporarily unavailable, the initial query returns an empty cursor carrying the endpoint, and the Binder returns an empty array. Companion reports temporary unavailability for a paused or locked profile, lost connection, missing endpoint or malformed response. It can acquire another endpoint using the same URI after recovery. If the URI or the persisted grant is missing, Companion shows setup instructions. See [shared preference records](state.md#shared-preference-record).
 
 ### 撤销
 
 两侧各自在设备保护存储的 `status-sharing` SharedPreferences 中保存授权记录。撤销时先禁止本侧使用授权，再释放 Android 权限。Primary 清除确认标志和申请期限，使 Provider 拒绝该 URI 的查询，随后调用 `revokeUriPermission`。Companion 把 URI 移入待释放记录，停止显示偏好，再释放持久读授权。未完成的接收申请也按此顺序清理。
 
-释放成功后清除对应 URI。释放失败时保留 URI 供重试。对端在下次刷新时核对授权。状态共享的撤销独立于 VPN 配对。
+Each side clears the URI after a successful release and keeps it for retry if release fails. The peer rechecks the grant on its next refresh. Revoking status sharing leaves the VPN channel connected.
 
 ## 升级与代码入口
 

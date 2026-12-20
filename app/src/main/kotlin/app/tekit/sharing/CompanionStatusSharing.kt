@@ -17,10 +17,6 @@ internal class CompanionStatusSharing(private val context: Context) {
     private val settings get() = access.settings
     private val resolver get() = context.contentResolver
 
-    fun canReceive(intent: Intent, caller: ComponentName?): Boolean = companionStatusOperation(false) {
-        incomingGrant(intent, caller) != null
-    }
-
     private fun incomingGrant(intent: Intent, caller: ComponentName?): StatusGrant? {
         if (caller != ComponentName(context, ProfileStatusSharingActivity::class.java) || !access.companionAllowed() ||
             intent.action != STATUS_AUTHORIZATION_ACTION || intent.flags and STATUS_GRANT_FLAGS != STATUS_GRANT_FLAGS ||
@@ -30,21 +26,24 @@ internal class CompanionStatusSharing(private val context: Context) {
         return access.parseQualifiedUri(uri)?.takeIf { isReadable(uri, it) }
     }
 
-    fun acceptGrant(intent: Intent, caller: ComponentName?, stillApproving: () -> Boolean): Boolean = companionStatusOperation(false) {
-        val grant = incomingGrant(intent, caller) ?: return@companionStatusOperation false
-        val uri = access.qualifiedUri(grant)
-        val attempt = IncomingStatusApproval(uri.toString())
-        var accepted = false
-        // Android 9 verifies the monitor regions in the individual grant operations.
-        try {
-            if (!reserveGrant(uri, grant, attempt, stillApproving) || grant.userId != access.managedProfileUser) {
-                return@companionStatusOperation false
+    fun acceptGrant(intent: Intent, caller: ComponentName?, stillAccepting: () -> Boolean): StatusGrantAcceptance {
+        val grant = companionStatusOperation(null) { incomingGrant(intent, caller) }
+            ?: return StatusGrantAcceptance.Rejected
+        return companionStatusOperation(StatusGrantAcceptance.Failed) {
+            val uri = access.qualifiedUri(grant)
+            val attempt = IncomingStatusApproval(uri.toString())
+            var accepted = false
+            // Android 9 verifies the monitor regions in the individual grant operations.
+            try {
+                if (!reserveGrant(uri, grant, attempt, stillAccepting) || grant.userId != access.managedProfileUser) {
+                    return@companionStatusOperation StatusGrantAcceptance.Failed
+                }
+                if (queryReader(uri) == null) return@companionStatusOperation StatusGrantAcceptance.Failed
+                accepted = canCompleteGrant(uri, grant, attempt, stillAccepting)
+                if (accepted) StatusGrantAcceptance.Accepted else StatusGrantAcceptance.Failed
+            } finally {
+                finishGrant(uri, attempt, accepted)
             }
-            if (queryReader(uri) == null) return@companionStatusOperation false
-            accepted = canCompleteGrant(uri, grant, attempt, stillApproving)
-            accepted
-        } finally {
-            finishGrant(uri, attempt, accepted)
         }
     }
 
@@ -52,9 +51,9 @@ internal class CompanionStatusSharing(private val context: Context) {
         uri: Uri,
         grant: StatusGrant,
         attempt: IncomingStatusApproval,
-        stillApproving: () -> Boolean,
+        stillAccepting: () -> Boolean,
     ): Boolean = synchronized(grantLock) {
-        if (approval != null || !stillApproving() || !access.companionAllowed() || settings.contains(REVOKING)) {
+        if (approval != null || !stillAccepting() || !access.companionAllowed() || settings.contains(REVOKING)) {
             return@synchronized false
         }
         val previous = access.recordedUri(GRANT)
@@ -70,9 +69,9 @@ internal class CompanionStatusSharing(private val context: Context) {
         uri: Uri,
         grant: StatusGrant,
         attempt: IncomingStatusApproval,
-        stillApproving: () -> Boolean,
+        stillAccepting: () -> Boolean,
     ): Boolean = synchronized(grantLock) {
-        attempt.canComplete(approval, settings.getString(GRANT, null)) && stillApproving() && access.companionAllowed() &&
+        attempt.canComplete(approval, settings.getString(GRANT, null)) && stillAccepting() && access.companionAllowed() &&
             isReadable(uri, grant) && isPersisted(uri)
     }
 
@@ -167,6 +166,8 @@ internal class CompanionStatusSharing(private val context: Context) {
         var approval: IncomingStatusApproval? = null
     }
 }
+
+internal enum class StatusGrantAcceptance { Accepted, Rejected, Failed }
 
 private inline fun <T> companionStatusOperation(fallback: T, action: () -> T): T = try {
     action()

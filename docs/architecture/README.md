@@ -14,27 +14,29 @@
 | Main User | Companion（`COMPANION`） | 接入 Daemon 并负责自动激活。通过主侧管理检查后提供产品入口和 VPN 转发能力 |
 | 非 Main User 且资料指针不匹配、归属未知或工作资料管理检查失败 | `UNSUPPORTED` | 启动器显示工作资料的只读重装状态 |
 
-Primary 主进程核对[工作资料指针](../implementation/protocol.md#工作资料指针)与当前用户 ID，并要求 tekit 是本侧 Profile Owner、指定管理员组件已激活且可读本侧 VPN 策略。主侧 VPN 管理检查接受本侧 Device Owner 或 Profile Owner，并要求同样的管理员组件和策略访问。主侧检查失败时，Companion 的受限入口显示只读权限状态。状态共享使用各自当前的 Android 管理身份和独立的 URI 读授权。主进程角色和 VPN 装配在每次进程启动时确定，产品入口检查当前权限。条件和代码入口见 [App 实现](../implementation/app.md#进程与角色)。
+The Primary main process checks the current user against the work profile pointer. It requires tekit to be Profile Owner, the designated admin component to be active and local VPN policy to be readable. The Main User VPN check accepts Device Owner or Profile Owner and requires the same admin component and policy access. If the Main User check fails, Companion's restricted entry points show the read-only management status page. Role selection and VPN setup run at process startup. Product entry points check current authority. [App implementation](../implementation/app.md#进程与角色)
 
-Daemon 是由启动入口拉起的 UID 1000 进程，拥有一个 Managed Profile 目标和固定的 Main User 作用域。会话分别向两个 App 进程建立，并按角色授权。Primary 只在同一次 Binder 接入完成版本核对、策略提交和权限读取后开放设备操作。Companion 自己的接入负责 Dock 跳转与 Daemon 激活观察。系统入口跳转经 Daemon 中转，VPN 转发和状态共享各由用户授权。Android 的用户边界称为 Managed Profile 和 Main User。界面里的「域内」指当前 Managed Profile，「域外」指 Main User 的作用域。
+Daemon runs as UID 1000 with one Managed Profile target and a fixed Main User scope. It establishes a role-scoped session with each app process. Primary enables device operations after version checks, policy submission and permission reads succeed on the same Binder attachment. Companion uses its session for Dock navigation and Daemon activation observation. The UI uses “域内” for the Managed Profile and “域外” for Main User.
+
+The cross-profile bridge connects the same tekit package in the two users independently of Daemon. Primary starts each channel from its own action. Android forwards a separate URI read grant for each channel, and Companion accepts it on arrival after checking its local management authority. Both channels verify that the peer is the same app in the expected user and use the work profile pointer to select the source. Revoking one grant leaves the other channel available. [Bridge implementation](../implementation/bridge.md#跨资料-vpn-会话)
 
 ```mermaid
 flowchart LR
   subgraph Managed["Managed Profile"]
-    Primary["Primary｜产品 UX、产品状态、VPN 核心"]
+    Primary["Primary · Product UI, state and VPN core"]
   end
   subgraph Main["Main User"]
-    Companion["Companion｜激活、转发、系统入口"]
-    Outputs["Main User 设置与系统服务"]
+    Companion["Companion · Activation, forwarding and system entry points"]
+    Outputs["Main User settings and system services"]
   end
-  Primary <-->|"用户授权的 VPN 会话"| Companion
-  Companion -->|"单条 URI 读授权与只读 Binder"| Primary
-  Primary ---|"Primary 会话"| Daemon["Daemon｜固定资料目标"]
-  Companion ---|"Companion 会话"| Daemon
-  Daemon -->|"固定 Main User 作用域"| Outputs
+  Primary <-->|"VPN channel"| Companion
+  Companion -->|"Status sharing channel"| Primary
+  Primary ---|"Primary session"| Daemon["Daemon · Fixed profile target"]
+  Companion ---|"Companion session"| Daemon
+  Daemon -->|"Fixed Main User scope"| Outputs
 ```
 
-> **思路** 两个 Android 用户分别拥有自己的包和 VPN 状态，设备管理、VPN 转发和偏好查询各有独立的跨用户入口。
+> The two app instances use Daemon for device operations and a direct bridge for VPN forwarding and preference reads.
 
 <a id="daemon-dependencies"></a>
 
@@ -48,15 +50,15 @@ flowchart LR
 | 域外包状态、安装和卸载 | 是 | Daemon 使用 Main User 的包服务。域外安装要求 OEM 目录有匹配的包名和版本。 |
 | OEM MDM 数据库读取、登记、删除、审核应用和刷新 | 是 | Daemon 在 Main User 调用 OEM Provider 及目录刷新接口。 |
 | 域内 VPN 配置、启停和核心运行 | 否 | Primary 保存开启意图和核心配置，管理本用户 VPN。运行需要已解锁的资料、本侧有效的管理身份、tekit 的 Always-on VPN、Lockdown 与授权。核心可单独运行。 |
-| 域外 VPN 配置、启停、转发和连接归属 | 否 | Main User 需要安装 Companion、本侧有效的管理身份、tekit 的 Always-on VPN、Lockdown 与授权。转发需要用户确认的跨资料会话、已确认的开启意图和就绪的 Primary 核心。 |
+| Main User VPN configuration, service, forwarding and connection owner lookups | No | Companion uses local management authority to configure its VPN. Forwarding requires tekit's Always-on VPN, Lockdown and Android VPN permission, plus a live VPN channel with the switch on and the Primary core ready. |
 | 打开本地管理员登录窗口 | 是 | 需要 VPN 已运行，打开系统登录界面由 Daemon 执行。 |
-| Companion 安装与设置、主侧设备策略、显示试调 | 是 | Primary 提交意图，Daemon 应用并读回 Main User 设备状态。Companion 的安装配置与 Android 管理身份、VPN 配对各有独立前提。 |
+| Companion installation and setup, Main User device policy and display trials | Yes | Primary submits the intent. Daemon applies and reads back Main User device state. Main User management authority and the VPN channel grant have separate prerequisites from Companion setup. |
 | Main User 启动器或 Assistant 跳转 Primary dock | 是 | Companion 通过主侧管理检查后，经自己的 Daemon 会话发起固定目标跳转。 |
 | tekit 安装更新、Companion 移除、Managed Profile 删除 | 是 | Daemon 执行产品内的维护操作。 |
 | 首次部署与手动或自动激活 | 无需已在线 | Bootstrap 在指针指定的资料中部署 Primary，以页面回执确认就绪并单独报告 Daemon 辅助启动。激活负责启动 Daemon，用回连确认结果。 |
 | 更改自动激活设置 | 是 | Primary 在状态页显示保存值。Daemon 就绪时允许修改，域外设置由 Daemon 写入。保存与域外写入分开完成。 |
 | 判断是否启用自动激活 | 否 | Companion 读取上次成功写入的 Main User 镜像。缺失或无效时禁止自动尝试。 |
-| 在 Companion 查看 Primary 保存的自动激活和 VPN 开关偏好 | 否 | 用户确认状态共享后，Companion 通过独立的 Android URI 读授权查询。两端须与[工作资料指针](../implementation/protocol.md#工作资料指针)指定的来源一致，资料须可用且已解锁。 |
+| View Primary's saved automatic Activation and VPN preferences in Companion | No | Companion reads through the status sharing channel using its own URI grant. The source must match the work profile pointer and be available and unlocked. |
 
 <a id="ownership"></a>
 
@@ -65,7 +67,7 @@ flowchart LR
 | 状态 | 权威来源与写入边界 |
 | --- | --- |
 | Product State | Primary 的持久化记录。包括配置、Companion 设置意图、VPN 意图、托管应用与安装认领、MDM 范围、应用列表屏蔽项、显示试调记录、更新记录和日志过滤。 |
-| 状态共享 | Primary 保存发出的授权并提供两项已保存偏好的查询。Companion 保存授权 URI，前台显示查询结果。Android 管理 URI 访问权限，任一侧可撤销共享。 |
+| Status sharing | Primary records the outgoing grant and serves the saved preferences. Companion records the granted URI and displays results in the foreground. Android manages URI access, and either side can revoke sharing. |
 | Main User 的设备策略输出 | Primary 保存意图并推送策略，由 Daemon 在固定作用域写入系统设置。Companion 读取自动激活镜像、跟随系统 VPN 选择。 |
 | Android 用户与安装状态 | Android 用户、设备策略和包服务管理资料、Profile Owner 与安装状态。Bootstrap 读写 tekit 工作资料指针，Daemon 执行资料删除并清理匹配的指针。 |
 | MDM 目录 | OEM mdmservice Provider 拥有目录行。Primary 决定管理范围和批准的变更，Daemon 执行读写。 |
@@ -88,8 +90,8 @@ flowchart LR
 | 应用目录 | OEM Provider 读写与目录刷新。同步仅应用经过审核的选择 | [MDM Provider](../primitives/02-mdmservice.md) · [OEM API](../primitives/04-api-server.md) |
 | 设备策略 | Primary 提交意图，Daemon 按实际 Main User 安装状态收敛 | [系统状态](../primitives/05-state.md) |
 | VPN 重写 | 产品配置由 Primary 发布，核心按请求组织规则与本地策略 | [规则](../primitives/08-rules.md) · [重写](../primitives/11-rewriter.md) |
-| 资料与跨用户会话 | Bootstrap 请求 Android 创建资料并保存用户 ID，或使用指针指定的资料。Daemon 建立角色会话。VPN 使用 Android 转交的用户授权建立跨资料会话 | [平台 API](../primitives/07-hidden-api.md) · [跨用户桥接](../primitives/10-bridge.md) · [ACL](../primitives/12-acl.md) |
-| 状态共享 | Android 转交单条 URI 的读授权。Primary 的 Provider 提供初始偏好和只读 Binder，Companion 在共享页前台通过 Binder 刷新 | [跨资料 Intent 与 URI 读授权](../primitives/10-bridge.md#105-跨资料-intent-与-uri-读授权) |
+| Profile selection and Daemon sessions | Bootstrap uses the profile selected by the pointer or asks Android to create one and saves its user ID. Daemon establishes a session for each role. | [Platform APIs](../primitives/07-hidden-api.md) · [Cross-user bridge](../primitives/10-bridge.md) · [ACL](../primitives/12-acl.md) |
+| Cross-profile bridge | Android forwards a single-URI read grant for each channel. The VPN Provider establishes a Binder session for TUN handoff and connection owner lookups. The status sharing Provider supplies the saved preferences and a read-only Binder for foreground refreshes. | [Cross-profile Intent and URI read grant](../primitives/10-bridge.md#105-跨资料-intent-与-uri-读授权) |
 
 <a id="business-paths"></a>
 <a id="first-install"></a>
@@ -167,7 +169,7 @@ Companion 设置的临时窗口是一次性操作。常规策略收敛可因策�
 - **部署授权**由 Bootstrap 使用经设备使用者授权的 ADB 连接，在目标 Managed Profile 初装和重装时一次性配置。运行时恢复由具备相应管理能力的 ensurer 处理。缺少对应修复路径时，重新运行 Bootstrap。授权范围见 [Bootstrap 实现](../implementation/bootstrap-helper.md#部署授权)。
 - **运行时权限维护**覆盖 OEM 设备在使用中可能静默撤销的项目。权限区显示 Main User 的无障碍状态，Daemon 的无障碍 ensurer 负责恢复。例如，Android 强制停止 Companion 后，其无障碍服务可能从启用列表中移除。修复条件见 [App 实现](../implementation/app.md#运行时权限维护)。
 - **管理权限**由 Android 以落点为单位授予和校验。产品入口无法确认管理权限时，只显示相应落点的只读重装状态页。
-- **VPN 状态**由各侧 App 按本用户的 Android VPN 策略独立处理。工作资料发起的跨资料配对由用户在 Main User 确认。见 [VPN 与重写](#vpn)。
+- **VPN state** follows the Android policy in each app's own user. Primary owns the switch and starts the separate grant for the VPN channel. [VPN and rewriting](#vpn)
 
 <a id="system-entry"></a>
 
@@ -187,7 +189,7 @@ Primary 拥有唯一的 VPN 产品开关、配置、规则、重写器与核心�
 
 Main User 的 DPM 权限取决于该用户中的 Android 管理身份。Companion 设置建立 Main User 应用落点并配置主侧入口。Android 分别授予每侧的管理身份，跨资料 VPN 授权提供会话访问。
 
-Primary 发起跨资料授权，用户在 Main User 确认连接。Companion 通过该会话获得已确认的开启意图与核心就绪状态，创建 Main User TUN 并交付描述符副本，由核心确认挂载。域外连接归属在 Main User 查询。会话失效时 Companion 停止转发，核心移除第二入站。关闭产品 VPN 时，Primary 保存并发布关闭意图，两侧各自尝试撤销 VPN 策略并停止服务。Main User 仅在会话确认关闭意图时撤销策略。会话断开或策略撤销失败时，剩余的 Lockdown 仍可能限制网络。[VPN 构想](../idea/vpn.md) · [VPN 实现](../implementation/vpn-runtime.md) · [重写实现](../implementation/rewriter-runtime.md)
+The user starts the VPN channel from Primary's Network page. Companion uses the live session to read the VPN switch and core readiness. When the switch is on and the core is ready, Companion creates the Main User TUN and hands over a file descriptor copy. The core acknowledges the mount. Companion handles Main User connection owner lookups. When the session ends, Companion stops forwarding and the core removes its second inbound. When the user turns off VPN, Primary saves and publishes the off value. Each side stops its service and attempts to withdraw its local VPN policy. Companion withdraws policy only after it receives an off value through the authenticated session. Lockdown can limit Main User networking when the session is down or policy withdrawal fails. [VPN idea](../idea/vpn.md) · [VPN implementation](../implementation/vpn-runtime.md) · [Rewriter implementation](../implementation/rewriter-runtime.md)
 
 <a id="oem-catalogue-and-application-list"></a>
 

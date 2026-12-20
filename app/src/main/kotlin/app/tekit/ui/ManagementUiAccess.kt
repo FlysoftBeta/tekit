@@ -14,9 +14,9 @@ internal enum class ProductUiEntry {
     DOCK,
     COMPANION_VPN,
     STATUS_SHARING,
-    STATUS_SHARING_CONSENT;
+    STATUS_SHARING_RECEIVER;
 
-    val checksSharingAuthority: Boolean get() = this == STATUS_SHARING || this == STATUS_SHARING_CONSENT
+    val checksSharingAuthority: Boolean get() = this == STATUS_SHARING || this == STATUS_SHARING_RECEIVER
 
     fun access(
         role: RuntimeRole,
@@ -25,7 +25,7 @@ internal enum class ProductUiEntry {
     ): ManagementUiAccess = when (role) {
         RuntimeRole.PRIMARY -> when {
             !primaryAllowed() -> ManagementUiAccess.REINSTALL_PRIMARY
-            this == COMPANION_VPN || this == STATUS_SHARING_CONSENT -> ManagementUiAccess.CLOSE
+            this == COMPANION_VPN || this == STATUS_SHARING_RECEIVER -> ManagementUiAccess.CLOSE
             else -> ManagementUiAccess.ALLOWED
         }
         RuntimeRole.COMPANION -> when {

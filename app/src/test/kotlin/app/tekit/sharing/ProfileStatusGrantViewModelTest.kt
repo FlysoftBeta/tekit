@@ -8,62 +8,61 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class ProfileStatusApprovalViewModelTest {
+class ProfileStatusGrantViewModelTest {
     @Test
-    fun `a replacement observer receives the existing approval result`() = runBlocking {
-        val model = ProfileStatusApprovalViewModel()
+    fun `a replacement observer receives the existing grant result`() = runBlocking {
+        val model = ProfileStatusGrantViewModel()
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)
         try {
-            val approval = model.approve { stillApproving ->
+            val acceptance = model.accept {
                 started.countDown()
                 check(release.await(5, TimeUnit.SECONDS))
-                stillApproving()
+                StatusGrantAcceptance.Accepted
             }
-            val originalObserver = async(start = CoroutineStart.UNDISPATCHED) { approval.await() }
+            val originalObserver = async(start = CoroutineStart.UNDISPATCHED) { acceptance.await() }
             assertTrue(started.await(5, TimeUnit.SECONDS))
             originalObserver.cancelAndJoin()
 
-            val retainedApproval = checkNotNull(model.approval)
-            assertSame(approval, retainedApproval)
-            assertSame(approval, model.approve { error("Approval already underway") })
+            val retainedAcceptance = model.accept { error("Grant acceptance already underway") }
+            assertSame(acceptance, retainedAcceptance)
             release.countDown()
 
-            assertTrue(withTimeout(5_000) { retainedApproval.await() })
-            assertSame(approval, model.approval)
+            assertEquals(StatusGrantAcceptance.Accepted, withTimeout(5_000) { retainedAcceptance.await() })
         } finally {
-            model.cancelApproval()
+            model.cancelAcceptance()
             release.countDown()
         }
     }
 
     @Test
-    fun `cancelling approval prevents an in flight operation from completing`() = runBlocking {
-        val model = ProfileStatusApprovalViewModel()
+    fun `cancelling acceptance prevents an in flight operation from completing`() = runBlocking {
+        val model = ProfileStatusGrantViewModel()
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)
         val allowedToComplete = CompletableDeferred<Boolean>()
         try {
-            val approval = model.approve { stillApproving ->
+            val acceptance = model.accept { stillAccepting ->
                 started.countDown()
                 check(release.await(5, TimeUnit.SECONDS))
-                val allowed = stillApproving()
+                val allowed = stillAccepting()
                 allowedToComplete.complete(allowed)
-                allowed
+                if (allowed) StatusGrantAcceptance.Accepted else StatusGrantAcceptance.Failed
             }
             assertTrue(started.await(5, TimeUnit.SECONDS))
-            model.cancelApproval()
+            model.cancelAcceptance()
             release.countDown()
 
             assertFalse(withTimeout(5_000) { allowedToComplete.await() })
-            assertTrue(approval.isCancelled)
+            assertTrue(acceptance.isCancelled)
         } finally {
-            model.cancelApproval()
+            model.cancelAcceptance()
             release.countDown()
         }
     }

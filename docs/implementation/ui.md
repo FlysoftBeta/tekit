@@ -10,14 +10,14 @@ Primary 在 Managed Profile 中提供设置、安装和 Dock 界面。应用页�
 | [`SettingsActivity`](../../app/src/main/kotlin/app/tekit/SettingsActivity.kt) | Primary 设置入口。外部调用需要 `android.permission.DUMP`，应用内可直接打开。首次进入时显示加载进度，`prepareSettings` 等待产品记录并处理 `app.tekit.installer.APP_CONFIG`。成功后显示设置，失败时显示错误。 |
 | [`InstallActivity` 和 `OutsideInstallActivity`](../../app/src/main/kotlin/app/tekit/InstallActivity.kt) | Primary 的安装入口。前者可从外部打开 APK、APKS、APKM、XAPK 并进行域内安装，后者由应用页进入，办理域外目录登记和安装。 |
 | [`DockActivity`](../../app/src/main/kotlin/app/tekit/DockActivity.kt) | 导出的 `ASSIST` 入口。Primary 在前台应用上方展示 `DockScreen`，Companion 通过 `CompanionRuntime` 转发 `dock.open` 后结束。 |
-| [`MainUserVpnActivity`](../../app/src/main/kotlin/app/tekit/MainUserVpnActivity.kt) | 仅在 Main User 启用的独立启动器入口。Companion 显示本侧 VPN 策略、服务、配对状态和收到的 VPN 意图。入口检查失败时显示本侧权限状态页。 |
-| [`CrossProfileVpnAuthorizationActivity`](../../app/src/main/kotlin/app/tekit/vpn/CrossProfileVpnAuthorizationActivity.kt) | Companion 的跨资料 VPN 确认入口。收到授权 Intent 后检查主用户管理权限和授权数据。用户确认后，在持久化授权前再次检查管理权限。 |
-| [`ProfileStatusSharingActivity`](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusSharingActivity.kt) | 状态共享页。Primary 发起共享，Companion 查看已保存的偏好，两侧均可撤销。 |
-| [`ProfileStatusAuthorizationActivity`](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusAuthorizationActivity.kt) | Companion 的状态共享确认入口。核对传入的单条 URI 读授权和当前管理权限，用户选择“允许查看”后接收授权。 |
+| [`MainUserVpnActivity`](../../app/src/main/kotlin/app/tekit/MainUserVpnActivity.kt) | Main User launcher entry. Shows local VPN policy, service state, session state and the switch value received from Primary. If the management check fails, it opens the Main User management status page. |
+| [`CrossProfileVpnAuthorizationActivity`](../../app/src/main/kotlin/app/tekit/vpn/CrossProfileVpnAuthorizationActivity.kt) | Companion's VPN grant receiver. Checks the forwarded Intent and management authority, then accepts the grant and attempts to establish the session. |
+| [`ProfileStatusSharingActivity`](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusSharingActivity.kt) | Status sharing page. Primary starts sharing and Companion views saved preferences. Either side can revoke sharing. |
+| [`ProfileStatusAuthorizationActivity`](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusAuthorizationActivity.kt) | Companion's status sharing grant receiver. Checks the incoming single-URI read grant and current management authority before accepting it. |
 
 Primary 的 `SettingsActivity` 处理 `density|screenSize|smallestScreenSize|screenLayout|orientation`，软键盘使用 `adjustResize`。入口和导出配置见 [`AndroidManifest.xml`](../../app/src/main/AndroidManifest.xml)。
 
-[`ManagementGatedActivity`](../../app/src/main/kotlin/app/tekit/ui/ManagementGatedActivity.kt) 在创建、进入前台、收到新 Intent、获取焦点及收到 Owner 变化广播时检查入口与本侧管理权限。Primary 的设置、安装和 Dock 核对当前用户是否与 tekit 工作资料指针一致，并检查工作资料管理权限。Companion 的 Assistant 跳板、主用户 VPN 页与跨资料 VPN 确认入口使用主侧管理检查。由跳板打开的 Primary Dock 复查目标资料权限。权限检查失败时隐藏并结束产品窗口，只显示与落点对应的[只读重装状态页](../../app/src/main/kotlin/app/tekit/ManagementStatusActivity.kt)。跨资料确认入口也关闭对话框并取消本次授权操作。管理权限条件见 [App 运行时](app.md#管理组件声明)。
+[`ManagementGatedActivity`](../../app/src/main/kotlin/app/tekit/ui/ManagementGatedActivity.kt) checks the entry point and local management authority at creation, start and resume, on a new Intent or window focus, and on owner-change broadcasts. Primary settings, install and Dock check the work profile pointer and profile management authority. Companion's Assistant entry, Main User VPN page and VPN grant receiver use the Main User management check. The Primary Dock opened by the Assistant path rechecks management authority in the target profile. On a management check failure, the activity closes and opens the [read-only management status page](../../app/src/main/kotlin/app/tekit/ManagementStatusActivity.kt) for that user. Grant receivers cancel in-flight acceptance when access is lost. [Management requirements](app.md#管理组件声明)
 
 ### Dock 与安装窗口
 
@@ -49,13 +49,13 @@ VPN 开关已开启且服务已停止或启动失败时，[`OverviewScreen`](../
 
 <a id="profile-status-sharing-ui"></a>
 
-### 状态共享
+### Status sharing
 
-Primary 在状态页的“状态共享”区打开“向域外共享状态”。在未共享时选择并确认“配对域外状态共享”，随后在 Companion 的确认框选择“允许查看”。Primary 区分未共享、等待 Companion 确认、已授权和暂时无法读取共享授权。等待、已授权或授权状态不可读时提供“撤销状态共享”。
+On Primary's status page, open “向域外共享状态” under “状态共享”. Tap “开始共享” to hand the grant to Android for forwarding to Companion. Companion validates and accepts the forwarded grant when it arrives. Primary shows whether sharing is inactive, pending, active or temporarily unavailable. While a grant is pending, active or temporarily unavailable, Primary offers “撤销状态共享”.
 
-Companion 从主用户 VPN 页的“状态共享”区打开“查看域内状态”，也可在确认成功且确认窗口位于前台时直接进入。授权可用且读取成功时，“域内保存的偏好”区显示“自动激活偏好”和“VPN 开关偏好”，每项显示“设为开启”或“设为关闭”。缺少配对时显示域内配对指引。有授权但暂时无法查询时显示“暂时无法读取域内偏好”。成功读取和暂时不可用时均提供“撤销状态共享”。实际 VPN 状态在 VPN 页查看，自动激活由 Main User 镜像和启动条件决定。
+After accepting the grant, Companion opens the status sharing page when the receiver is in the foreground. The same page is available through “查看域内状态” under “状态共享” on the Main User VPN page. A successful read shows “自动激活偏好” and “VPN 开关偏好” under “域内保存的偏好”. Each value reads “设为开启” or “设为关闭”. Without a grant, the page explains how to start sharing from Primary. When a granted read fails, it shows “暂时无法读取域内偏好”. Companion offers “撤销状态共享” when preferences are available or temporarily unreadable. The Main User VPN page shows actual VPN operation. Automatic Activation follows the Main User mirror and its startup conditions.
 
-状态共享页回到前台时立即查询，之后每次读取完成再等 1 秒刷新。Companion 在本次前台刷新期间复用只读 Binder。成功读到的偏好最多显示 2 秒，由后续有效读数续期。离开前台、开始配对或撤销、失去入口管理权限时清空显示并停止刷新。配对或撤销失败通过 Toast 报告。授权与读取见[跨资料状态共享](bridge.md#profile-status-sharing)。
+The status sharing page reads immediately on resume and waits one second after each read before refreshing. Companion reuses the read-only Binder while the page is in the foreground. A successful read keeps the preferences visible for up to two seconds, and each successful refresh extends that time. The page clears displayed values and stops refreshing when it leaves the foreground, starts or revokes sharing, or loses management access. A Toast reports grant or revocation failures. [Status sharing channel](bridge.md#profile-status-sharing)
 
 <a id="应用页"></a>
 
@@ -73,7 +73,9 @@ The user can fetch a system app list when the session is ready and no row operat
 
 ### 网络、代理面板与配置
 
-[`NetworkScreen`](../../app/src/main/kotlin/app/tekit/ui/NetworkScreen.kt) 分别显示工作资料的 Android VPN 策略、持久化总开关和服务状态。Daemon 离线时也能查看状态、开启或重试 VPN，以及发起关闭操作。关闭确认须等待 10 秒倒计时结束，并要求启动网络探测为已连接。有管理权限时，两侧各自在所属用户配置 Always-on VPN 和 Lockdown，由 Android 自动授权。主用户区显示跨资料配对状态并提供配对入口。主用户 VPN 页显示本侧实际状态、收到的开关意图，并在已配对、收到开启意图且条件允许时提供启动重试。总开关由工作资料持有。参见 [VPN 运行时](vpn-runtime.md)。
+[`NetworkScreen`](../../app/src/main/kotlin/app/tekit/ui/NetworkScreen.kt) shows the Managed Profile's Android VPN policy, saved VPN switch and service state. Status, enable, retry and disable are available while Daemon is offline. The disable confirmation requires the ten-second countdown to finish and the boot network probe to report a connection. Each side uses its own management authority to configure Always-on VPN and Lockdown, and Android grants VPN permission.
+
+The Main User section on Primary's Network page shows the session state and offers “连接域外 VPN”. The tap starts Android's cross-profile handoff. If Android presents a chooser, continue there. Companion validates and accepts the grant when it arrives. The Main User VPN page shows local VPN state and the switch value from Primary. It offers a retry when the session is connected, the switch is on and local state permits startup. [VPN runtime](vpn-runtime.md)
 
 过滤区提供遥测开关和本地策略页，Core 运行时显示控制器地址与密钥。内核区提供代理面板、mihomo 编辑器、进程查找开关和重载。进程查找变更会保存，运行中会请求重载。重载入口在 `Running` 且未重载时可用。
 

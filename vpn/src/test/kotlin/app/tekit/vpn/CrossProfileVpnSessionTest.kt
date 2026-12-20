@@ -31,6 +31,36 @@ class CrossProfileVpnSessionTest {
     }
 
     @Test
+    fun requiresAValidManagedSourceUserSelectedByThePointer() {
+        assertTrue(matchesVpnSource(10, { 10 }) { true })
+        assertFalse(matchesVpnSource(10, { null }) { true })
+        assertFalse(matchesVpnSource(10, { 0 }) { true })
+        assertFalse(matchesVpnSource(10, { 11 }) { true })
+        assertFalse(matchesVpnSource(0, { 0 }) { true })
+        assertFalse(matchesVpnSource(-1, { -1 }) { true })
+        assertFalse(matchesVpnSource(Int.MAX_VALUE, { Int.MAX_VALUE }) { true })
+    }
+
+    @Test
+    fun reevaluatesTheSourcePointerAndAvailabilityForAnExistingGrant() {
+        var pointer: Int? = 10
+        var sourceAvailable = true
+        fun canUseGrant() = matchesVpnSource(10, { pointer }) { sourceAvailable }
+
+        assertTrue(canUseGrant())
+        pointer = null
+        assertFalse(canUseGrant())
+        pointer = 11
+        assertFalse(canUseGrant())
+        pointer = 10
+        assertTrue(canUseGrant())
+        sourceAvailable = false
+        assertFalse(canUseGrant())
+        sourceAvailable = true
+        assertTrue(canUseGrant())
+    }
+
+    @Test
     fun primaryIntentRoundTripsAcrossTheWireAsThreeDistinctValues() {
         assertEquals(listOf(null, false, true), listOf(null, false, true).map {
             decodeVpnWanted(encodeVpnWanted(it))

@@ -1,6 +1,5 @@
 package app.tekit.sharing
 
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -53,7 +52,6 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
     private var foreground = false
     private var pairingReceipt by mutableStateOf<StatusPairingReceipt?>(null)
     private var lastRequestCode = 0
-    private var pairingDialog: AlertDialog? = null
     private var pairingPreparation: Job? = null
 
     override fun onProductCreate(savedInstanceState: Bundle?) {
@@ -107,7 +105,6 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
         foreground = false
         stopRefresh()
         revocation?.cancel()
-        pairingDialog?.dismiss()
         pairingPreparation?.cancel()
         pairingReceipt?.token?.let(::finishPairing)
         pairingReceipt = null
@@ -164,7 +161,7 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
                 PrimarySharingView.Inactive -> LinkItem(
                     title = stringResource(R.string.status_sharing_pair_action),
                     enabled = !mutating && pairingReceipt == null,
-                    onClick = ::confirmPairing,
+                    onClick = ::beginPairing,
                 )
                 PrimarySharingView.Pending, PrimarySharingView.Shared, PrimarySharingView.Unavailable -> {
                     RevokeAction { revoke(primarySharing::revoke) }
@@ -207,18 +204,6 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
             destructive = true,
             onClick = onClick,
         )
-    }
-
-    private fun confirmPairing() {
-        if (mutating || pairingReceipt != null || !checkManagementAccess()) return
-        pairingDialog = AlertDialog.Builder(this)
-            .setTitle(R.string.status_sharing_outgoing)
-            .setMessage(R.string.status_sharing_explanation)
-            .setPositiveButton(R.string.status_sharing_pair_action) { _, _ ->
-                beginPairing()
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
     }
 
     private fun beginPairing() {

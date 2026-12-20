@@ -98,7 +98,7 @@ The test uses the English system UI. UI Automator selects tekit as an installati
 
 The runner requires `tekitProfileInstall=confirmedByUser`, `tekitProfileUninstall=passed` and a passing instrumentation result. It checks that the fixture is installed in the Managed Profile and that Main User has neither tekit nor the fixture.
 
-## Android 9 双用户状态共享与 VPN 配对
+## Android 9 cross-profile bridge
 
 在工作资料建置测试中附加 App 测试 APK。运行器先确认 tekit 仅安装在工作资料中，随后在本次临时镜像的 Main User 中启用同一 Debug APK，登记测试用 Profile Owner 并运行跨资料用例。
 
@@ -109,25 +109,25 @@ node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke `
   --test-apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 ```
 
-Debug 启动器在新资料中将自动激活偏好设为开、VPN 偏好设为关，并将启动请求交给正式设置页。Primary 返回就绪回执后，用例从设置的「维护 → 运行状态 → 向域外共享状态」发起配对，从 Companion 的「域外 VPN → 查看域内状态」查看结果。
+The Debug launcher seeds the new profile with automatic activation enabled and VPN disabled. After Primary reports that Settings is ready, the test checks the initial state in Companion. It then starts sharing from Primary and reads the result in Companion.
 
-用例第一次在 Companion 取消确认，检查 Primary 显示未共享、Companion 显示配对指引、持久读授权为空且 VPN 未配对。再次发起并在双方确认后，用例核对 Companion 显示的偏好、正式 Provider 的返回值和单条 URI 的持久读权限。
+One tap on 开始共享 must open the saved preferences in Companion. The test checks the displayed preferences, the production Provider response and the single persistent read grant. One tap on 连接域外 VPN must establish the VPN Binder session. Neither path interacts with a tekit confirmation dialog.
 
-Companion 保持共享页在前台。测试从首次查询的游标中取得只读 Binder，关闭游标，向 Primary 主进程的 Debug 接收器发送固定请求，由 Primary 保存关闭自动激活的偏好。用例核对同一页面自动刷新后的两项偏好、同一 Binder 的读数和 Provider 返回值，并检查授权 URI、读写权限和持久化时间保持一致。此时 VPN 尚未配对。
+The test obtains a read-only Binder from the first query and closes the cursor. A Debug request asks Primary to save the automatic activation preference as off. With the Companion page open, the test verifies that its display, the same Binder and the Provider all report the new value while the URI, grant flags and persistence time stay unchanged. The VPN channel is disconnected at this point.
 
-默认用例在 VPN 配对前检查两种暂时不可用的情况。
+The default scenario checks two cases of temporary unavailability before opening the VPN channel.
 
 - 工作资料停止时，Companion 前台页面隐藏两项偏好，原 Binder 调用抛出 `RemoteException`。资料重新启动并解锁后，页面自动显示保存值，测试通过原 URI 取得新的只读 Binder。
 - 测试将 tekit 工作资料指针临时指向另一个用户 ID，检查 Primary 拒绝原 URI 的查询和已取得的 Binder 调用，Companion 隐藏两项偏好并保留撤销入口。恢复指针后，同一 Binder 可读取保存值。
 
 每次恢复后，测试核对 Provider 返回值及原只读授权的 URI 和持久化时间。用例还在已运行的 Primary 中检查指针错配时的设置入口。界面只能显示工作资料重装指引，恢复指针后可重新打开设置。运行器要求 `tekitProfileAvailabilitySmoke=passed`、`tekitPrimaryPointer=passed` 和 instrumentation 成功结果。`--vpn-smoke` 在工作资料持续运行时检查两侧 VPN。
 
-两种用例随后通过 VPN 确认页配对，核对 Companion 经 Binder 收到 `vpnWanted=false`，且 VPN 服务处于停止状态。测试分别从两侧撤销状态共享。
+Both scenarios open the VPN channel of the cross-profile bridge, check that Companion receives `vpnWanted=false` over Binder and verify that the service is stopped. In the default scenario, changing the profile pointer to an unused user ID must disconnect the channel and set the switch to unknown. Restoring the pointer must reconnect with the saved off value. Both scenarios also test revocation of the separate status grant.
 
-1. Companion 撤销后，双方再次在界面确认。新授权只允许读取新的状态 URI，首次授权的 URI 应拒绝查询。
-2. Primary 撤销后，Companion 回到配对指引，两次授权的 URI 均应拒绝查询。
+1. After Companion revokes access, Primary starts sharing again. Only the new status URI can be read.
+2. After Primary revokes access, Companion shows the setup instructions. Both status URIs must reject queries.
 
-每次撤销后，测试检查已取得的状态 Binder 抛出 `SecurityException`，Companion 的持久状态授权和偏好显示已清空，VPN 的读授权和 Binder 会话继续有效，VPN 服务保持停止。两种模式都要求收到 `tekitStatusReader=passed`。自动激活只验证偏好读写。
+After each revocation, the existing status Binder must throw `SecurityException`. Companion must clear its persisted status grant and hide the preferences. The VPN grant and session must remain valid with the service stopped. Both scenarios require `tekitStatusReader=passed` and `tekitVpnPointer=passed`. The automatic activation check covers only reading and writing the preference.
 
 ## Android 9 双侧 VPN 策略与 TUN 交接
 
@@ -139,9 +139,11 @@ node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke --vpn-smok
   --test-apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 ```
 
-Primary 在 VPN 配对后和状态共享撤销后各开关一次 VPN。第一轮检查 Companion 前台页面与 Provider 返回的 VPN 偏好都随开关变化，自动激活保持关闭，状态 URI、只读权限和持久化时间保持不变。第二轮检查 VPN 独立运行，状态共享授权保持为空。
+Primary cycles the VPN twice. The first cycle verifies that Companion and the Provider reflect the saved VPN switch while automatic activation stays off and the status grant stays unchanged. The second cycle runs after revocation and verifies that the VPN can run while status sharing is disabled.
 
-每轮启动时，两侧分别读取本用户的 Always-on VPN 包名、Lockdown 和 VPN 授权，并检查服务运行状态。Companion 等待 Primary 确认已接管本次转发 TUN。关闭开关后，两侧检查服务停止和策略撤回。测试通过需要收到 `tekitVpnSmoke=passed` 和 instrumentation 成功结果。该用例不发送业务请求，TUN 交接确认仅证明描述符已交付并挂载。
+Each cycle checks the Always-on VPN package, Lockdown, Android VPN authorization and service state on both sides. Companion waits for Primary to acknowledge the Main User TUN. With the VPN running, the test removes the profile pointer and checks that Companion stops forwarding and reports an unknown switch value while retaining Always-on VPN and Lockdown. Restoring the pointer must restore forwarding and TUN acknowledgment. Both scenarios check that the URI and persistence time of the original VPN grant are unchanged.
+
+Switching the VPN off must stop both services and withdraw both policies. The runner requires `tekitVpnSmoke=passed` and a successful instrumentation result. The test verifies TUN handoff without sending application traffic.
 
 ## 单用户管理权限、启动回执与 URI 授权
 

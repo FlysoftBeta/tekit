@@ -38,7 +38,9 @@ Core 先启动自身 TUN 并报告就绪，随后轮询 Companion 租约。服�
 
 ## Companion 转发和第二路入站
 
-`CrossProfileVpnSession` 在各自进程安装通道。Companion 的回程状态要求主用户管理权限当前有效、会话有效、Primary 的 VPN 意图已确认开启、Core 已就绪且当前未处于重试等待。Forwarder 在建立 TUN 前后检查回程，失去回程时停止并释放接口。初次发布后由 Primary 回报所挂载的 token。连续 10 秒未确认时 Companion 撤回租约、停止服务，并设置 15 秒的回程重试等待。
+The [VPN channel of the cross-profile bridge](bridge.md#跨资料-vpn-会话) supplies the current switch value and core readiness. Companion checks both, its local management authority, the session and the retry deadline before and after creating the Main User TUN. Primary acknowledges the mounted token. After 10 seconds without acknowledgment, Companion withdraws the lease, stops the service and waits 15 seconds before retrying.
+
+If the work profile pointer is missing or selects another profile, Companion loses the session and clears the published TUN lease. An unknown switch value stops forwarding while leaving Always-on VPN and Lockdown in place. Lockdown can block Main User network access until the session recovers. A confirmed off value tells Companion to withdraw the policy.
 
 Primary 运行后每 2 秒检查 Companion 通道。尚未挂载且通道不可用时逐步退避至最多 60 秒。同步的 `take` 在 IO dispatcher 执行，采样等待上限为 2 秒。服务在 VPN worker 应用结果，关闭超时后返回或取消时未交付的副本。
 
@@ -66,7 +68,7 @@ Primary 运行后每 2 秒检查 Companion 通道。尚未挂载且通道不可�
 
 Primary 持久化 `AppState.vpnWanted`，在进程内通知 `PrimaryVpnStartup`，并通过跨资料会话向 Main User 发布该意图。`CompanionVpnStartup` 监视会话和收到的意图。两侧通过 `ProfileVpnPolicy` 在各自 Android 用户内检查 Always-on 选择、Lockdown 和 `VpnService.prepare` 授权，通过 DPM 配置 tekit 为 Always-on VPN 并开启 Lockdown，由 Android 授予 VPN 权限。平台 API 与兼容条件见 [状态 Primitive](../primitives/05-state.md#57-devicepolicymanager-vpn-策略)。
 
-Managed Profile 的 Core 可独立于 Companion 会话运行。Main User 在已认证会话报告开启且本地策略就绪时跟随。已有其他 Always-on 包、管理员权限不足或读回失败时，本地状态反映该条件。仅安装 Companion 和完成跨资料配对均不会赋予 Main User 的管理员身份。系统触发的服务入口也会检查用户解锁，Forwarder 还会检查回程状态。
+The Managed Profile core can run without a Companion session. Main User follows the switch when the VPN channel reports an authenticated on value and local policy is ready. The session starts from “连接域外 VPN” on Primary's Network page and uses its own URI grant. Android management authority in Main User is a separate prerequisite. The local status reflects an existing Always-on provider, insufficient administrator authority or a failed policy read. System-initiated service starts also check that the user is unlocked. The forwarder checks that the session and core are ready to receive its TUN. [VPN channel](bridge.md#跨资料-vpn-会话)
 
 关闭时 Primary 先保存关闭意图。两侧在各自用户内尝试撤销 tekit 的 DPM 策略并收尾本地服务。Main User 只对会话确认的关闭意图执行策略撤销，断开或意图未知时仅停止转发。DPM 拒绝或配置仍存在时，策略与运行状态可以不同，Lockdown 也可能继续限制网络。Companion 设置和移除是独立的维护操作，见 [Daemon](daemon.md) 和 [移除](removal.md)。
 

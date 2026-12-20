@@ -12,7 +12,10 @@ import app.tekit.sharing.testfixture.hasVpnSmokeProfileOwner
 import app.tekit.sharing.testfixture.isVpnPolicySmokeEmulator
 import app.tekit.sharing.testfixture.readVpnPolicySmokeState
 import app.tekit.vpn.CrossProfileVpnSession
+import app.tekit.vpn.CrossProfileVpnState
+import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.vpn.isForwarderTunAttachedForSmoke
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 
 /** Checks both users' policy and the production TUN handoff without sending test traffic. */
@@ -25,7 +28,7 @@ internal class VpnPolicySmoke(
     private val primarySide = "Primary (user $profileUser)"
     private val companionSide = "Companion (user ${currentUserId()})"
 
-    fun verify(assertSavedPreference: (Boolean) -> Unit = {}) {
+    fun verify(whileRunning: VpnPolicySmoke.() -> Unit = {}, assertSavedPreference: (Boolean) -> Unit = {}) {
         assertTrue("VPN smoke requires an Android 9 x86_64 emulator", isVpnPolicySmokeEmulator())
         assertTrue("$companionSide requires its test Profile Owner", hasVpnSmokeProfileOwner(app) &&
             ManagementAuthority(app).mainUserVpnAllowed())
@@ -37,6 +40,7 @@ internal class VpnPolicySmoke(
             requestPrimary(VpnPolicySmokeReceiver.START)
             awaitBoth(wanted = true, phase = "after start")
             assertSavedPreference(true)
+            whileRunning()
         } catch (error: Throwable) {
             failure = error
             throw error
@@ -52,26 +56,52 @@ internal class VpnPolicySmoke(
         assertSavedPreference(false)
     }
 
+    fun awaitProfilePointerLoss() {
+        val expected = VpnPolicySmokeState(
+            wanted = null,
+            readiness = ProfileVpnReadiness.READY,
+            service = "Stopped",
+            session = CrossProfileVpnState.Disconnected,
+        )
+        awaitState("without a profile pointer", expected, expectedAttached = false)
+    }
+
+    fun awaitProfilePointerRecovery() = awaitBoth(wanted = true, phase = "after restoring the profile pointer")
+
     private fun awaitBoth(wanted: Boolean, phase: String) {
         val expected = VpnPolicySmokeState.expected(wanted)
-        val primaryExpected = expected.report()
+        awaitState(phase, expected, expectedAttached = wanted, primaryExpected = expected.report())
+    }
+
+    private fun awaitState(
+        phase: String,
+        expected: VpnPolicySmokeState,
+        expectedAttached: Boolean,
+        primaryExpected: String? = null,
+    ) {
         val deadline = SystemClock.elapsedRealtime() + SETTLE_TIMEOUT_MS
-        var primary: String
+        var primary: String? = null
         var companion: VpnPolicySmokeState
         var attached: Boolean
         do {
-            primary = checkNotNull(requestPrimary(VpnPolicySmokeReceiver.READ)) {
-                "$primarySide did not report VPN policy and service categories"
+            if (primaryExpected != null) {
+                primary = checkNotNull(requestPrimary(VpnPolicySmokeReceiver.READ)) {
+                    "$primarySide did not report VPN policy and service categories"
+                }
             }
             companion = readVpnPolicySmokeState(app, CrossProfileVpnSession.vpnWanted.value)
             attached = isForwarderTunAttachedForSmoke()
-            if (primary == primaryExpected && companion == expected && attached == wanted) return
+            if (expected.wanted == null) {
+                assertNotEquals("Losing the profile pointer must not publish a disable intent", false, companion.wanted)
+            }
+            if (primary == primaryExpected && companion == expected && attached == expectedAttached) return
             Thread.sleep(POLL_INTERVAL_MS)
         } while (SystemClock.elapsedRealtime() < deadline)
 
         throw AssertionError(
-            "VPN $phase expected $primaryExpected and TUN attached=$wanted. " +
-                "$primarySide $primary. $companionSide ${companion.report()} attached=$attached.",
+            "VPN $phase expected ${expected.report()} and TUN attached=$expectedAttached. " +
+                (if (primary != null) "$primarySide $primary. " else "") +
+                "$companionSide ${companion.report()} attached=$attached.",
         )
     }
 

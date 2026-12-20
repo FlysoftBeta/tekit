@@ -204,7 +204,7 @@ function status(code, name = 'executes') {
 
 const summary = 'INSTRUMENTATION_RESULT: stream=\r\n\r\nTime: 0.02\r\n\r\nOK (1 test)\r\n\r\nINSTRUMENTATION_CODE: -1';
 
-test('requires the status reader and the selected scenario in addition to a passing test', () => {
+test('requires VPN profile checks and the status reader in both cross-profile scenarios', () => {
     const ordinaryOutput = `${status(0)}\r\n${summary}`;
     const vpnReport = 'INSTRUMENTATION_STATUS: tekitVpnSmoke=passed';
     const profileReport = 'INSTRUMENTATION_STATUS: tekitProfileAvailabilitySmoke=passed';
@@ -212,13 +212,16 @@ test('requires the status reader and the selected scenario in addition to a pass
     assert.throws(() => requireCrossProfileInstrumentationSuccess(ordinaryOutput, false), /tekitProfileAvailabilitySmoke=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(ordinaryOutput, true), /tekitVpnSmoke=passed/);
     const reader = 'INSTRUMENTATION_STATUS: tekitStatusReader=passed';
+    const vpnPointer = 'INSTRUMENTATION_STATUS: tekitVpnPointer=passed';
     assert.throws(() => requireCrossProfileInstrumentationSuccess(
         `${profileReport}\r\n${reader}\r\n${ordinaryOutput}`, false), /tekitPrimaryPointer=passed/);
     for (const [vpn, scenario] of [[false, `${profileReport}\r\n${pointerReport}`], [true, vpnReport]]) {
-        assert.throws(() => requireCrossProfileInstrumentationSuccess(`${scenario}\r\n${ordinaryOutput}`, vpn),
+        assert.throws(() => requireCrossProfileInstrumentationSuccess(`${scenario}\r\n${vpnPointer}\r\n${ordinaryOutput}`, vpn),
             /tekitStatusReader=passed/);
+        assert.throws(() => requireCrossProfileInstrumentationSuccess(`${scenario}\r\n${reader}\r\n${ordinaryOutput}`, vpn),
+            /tekitVpnPointer=passed/);
         assert.doesNotThrow(() => requireCrossProfileInstrumentationSuccess(
-            `${scenario}\r\r\n${reader}\r\n${ordinaryOutput}`, vpn));
+            `${scenario}\r\r\n${reader}\r\n${vpnPointer}\r\n${ordinaryOutput}`, vpn));
     }
     assert.throws(() => requireCrossProfileInstrumentationSuccess(`${vpnReport}\r\r\n${ordinaryOutput}`, false),
         /tekitProfileAvailabilitySmoke=passed/);

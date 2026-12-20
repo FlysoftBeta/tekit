@@ -22,7 +22,7 @@ Primary 的产品操作位于 [应用管理](../../app/src/main/kotlin/app/tekit
 
 [`ManagementAuthority`](../../app/src/main/kotlin/app/tekit/ManagementAuthority.kt) 的 `primaryAllowed` 核对工作资料指针和当前用户，并要求 tekit 是 Managed Profile 的 Profile Owner、指定接收器处于激活状态且可读取本侧 Always-on VPN 策略。`mainUserVpnAllowed` 要求 tekit 是本侧的 Device Owner 或 Profile Owner，并满足相同的接收器与策略读取条件。Android 10 及更新版本也检查 Lockdown 策略是否可读。VPN 尚未配置时也可通过检查。进程启动时使用工作资料检查决定 Primary 角色，使用主用户检查决定 Companion 的 VPN 装配。产品入口在窗口使用期间检查本侧权限。跨资料 VPN 授权在获取持久 URI 读权限和提交资料记录前分别检查本侧权限。授权操作未提交时，释放该次操作新取得的持久 URI 读权限。
 
-状态共享页面、确认入口与 Provider 使用 `:status_sharing` 进程。该进程在 `TekitApplication.onCreate` 的主进程检查处返回。状态共享入口和读取路径单独核验当前角色和管理身份。工作资料入口在每次检查时根据当前资料归属与管理身份解析角色，并用该结果判定窗口访问。Primary 需要归属 Main User 的 Managed Profile、Profile Owner 身份和激活的指定管理员。Companion 需要在用户 0 持有 Device Owner 或 Profile Owner 身份且激活指定管理员。状态共享业务路径还核对本侧 App UID 只关联 tekit 包。授权条件见[跨资料状态共享](bridge.md#profile-status-sharing)。
+The status sharing page, status grant receiver and Provider run in `:status_sharing`. This process returns at the main-process check in `TekitApplication.onCreate`. The sharing entry points and read path check the current role and management authority. The work profile entry resolves the role using current profile membership and management authority on every access check. Primary requires a Managed Profile belonging to Main User, Profile Owner authority and the active tekit admin component. Companion requires Device Owner or Profile Owner authority and the active admin component in user 0. The status sharing data path also checks that the local UID belongs only to tekit. [Status sharing authorization](bridge.md#profile-status-sharing)
 
 ## 产品运行时与业务操作
 
@@ -62,7 +62,7 @@ Primary 的产品操作位于 [应用管理](../../app/src/main/kotlin/app/tekit
 - Core 等待配置加载，保存的 `vpnWanted` 为真时协调本侧 VPN 策略，并在策略就绪、mihomo 配置通过验证且服务未运行时启动。配置加载期间每 200 ms 检查，加载后每 5 秒或由意图变更唤醒。
 - Forwarder 每 5 秒或由会话状态及意图变更唤醒。跨资料会话确认开启意图后协调 Main User 的 VPN 策略。服务使用跨资料会话向 Core 提供 TUN。断线时停止服务，收到已确认的关闭意图时还撤销本侧 tekit 的策略。两侧启动失败退避从 5 秒倍增至 60 秒，`Running` 和 `Starting` 均视为存活。
 
-[`ProfileVpnPolicy`](../../app/src/main/kotlin/app/tekit/vpn/ProfileVpnPolicy.kt) 在各自的 Android 用户中通过管理权限配置 Always-on VPN 和 Lockdown，由 Android 授予 VPN 权限。策略检查分别报告其他 VPN 包占用、管理员权限不足、需要配置或授权等状态。关闭时仅尝试撤销本侧的 tekit 策略。跨资料配对、两侧授权条件和服务收尾见 [VPN 运行时](vpn-runtime.md)。
+[`ProfileVpnPolicy`](../../app/src/main/kotlin/app/tekit/vpn/ProfileVpnPolicy.kt) uses management authority to configure Always-on VPN and Lockdown in the local Android user. Android grants VPN permission. The policy check distinguishes an existing Always-on VPN package, missing management authority, missing configuration and missing Android VPN permission. Disabling VPN attempts to withdraw only the local tekit policy. [VPN runtime](vpn-runtime.md) · [VPN channel authorization](bridge.md#跨资料-vpn-会话)
 
 Companion 的 [`ActivationController`](../../app/src/main/kotlin/app/tekit/companion/activation/ActivationController.kt) 接收解锁、无障碍服务连接、Daemon 死亡和启动器入口的自动激活请求。它要求服务可用、屏幕解锁、自动激活镜像值为 `1`、存在有效目标且本次开机未抑制。确认 Daemon 持续缺席 3 秒后再次检查条件。探测结果不明时不启动。自动尝试使用 device-protected SharedPreferences `activation/attemptedPeriod`，周期由开机计数和 APK 更新时间组成。状态页有独立的手动入口，手动入口不写尝试标记。激活结果由连接事件和日志反映。
 
