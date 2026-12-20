@@ -172,6 +172,8 @@ The [instance lock test](../../tools/emulator/daemon-lock.js) loads Daemon code 
 
 ## Android 9 cross-profile bridge
 
+Before connecting, the test launches Companion from its Main User launcher entry. It checks that the connection page is in the foreground, preferences are hidden and the VPN is disconnected.
+
 Attach the App test APK to the managed profile run. Bootstrap opens Primary Settings and waits for the startup receipt. The runner checks that Main User has no tekit installation, makes the same Debug APK available there, registers its test Profile Owner and runs the cross-profile instrumentation. The test requires an active `COMPANION` runtime in `FORWARDER` mode. After verifying the isolated profile, it uses the Debug fixture to turn off the VPN and checks that it has stopped before connecting Companion. Automatic Activation starts on with the default deployment and off with the [host installer](#host-installer-and-bootstrap).
 
 ```powershell

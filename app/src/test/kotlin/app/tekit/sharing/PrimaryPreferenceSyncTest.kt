@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -67,6 +68,67 @@ class PrimaryPreferenceSyncTest {
         assertNull(live.preferences.value)
         assertFalse(connection.isLive())
         assertNull(connection.readPreferences())
+    }
+
+    @Test
+    fun `a snapshot read cannot use a replacement even when its preferences are equal`() {
+        val live = PrimaryPreferenceSync { 0L }
+        val preferences = SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)
+        val grant = StatusGrant(10, "grant")
+        val remote = bridge()
+        lateinit var replacement: PrimaryPreferenceSync.Connection
+        val previous = live.connect("grant", grant, remote) {
+            replacement = live.connect("grant", grant, remote) { true }
+            assertTrue(replacement.accept(preferences.copy()))
+            true
+        }
+        assertTrue(previous.accept(preferences))
+
+        assertNull(previous.synchronizedPreferences())
+        assertEquals(preferences, replacement.synchronizedPreferences())
+        assertSame(replacement, live.liveConnection())
+        assertEquals(preferences, live.preferences.value)
+        assertNotEquals(
+            CompanionStatusView.Ready(previous, preferences),
+            CompanionStatusView.Ready(replacement, preferences.copy()),
+        )
+    }
+
+    @Test
+    fun `the page reads the reply accepted while checking the displayed connection's grant`() {
+        val live = PrimaryPreferenceSync { 0L }
+        val earlier = SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)
+        val latest = earlier.copy(autoActivation = true)
+        lateinit var connection: PrimaryPreferenceSync.Connection
+        connection = live.connect("grant", StatusGrant(10, "grant"), bridge()) {
+            assertTrue(connection.accept(latest))
+            true
+        }
+        assertTrue(connection.accept(earlier))
+
+        assertEquals(latest, connection.synchronizedPreferences())
+    }
+
+    @Test
+    fun `a lost grant hides synchronized preferences until the authorized replacement syncs`() {
+        var grantAvailable = true
+        val live = PrimaryPreferenceSync { 0L }
+        val preferences = SharedPrimaryPreferences(autoActivation = true, vpnWanted = false)
+        val grant = StatusGrant(10, "grant")
+        val connection = live.connect("grant", grant, bridge()) { grantAvailable }
+        assertTrue(connection.accept(preferences))
+        assertEquals(preferences, connection.synchronizedPreferences())
+
+        grantAvailable = false
+        assertNull(connection.synchronizedPreferences())
+        assertNull(live.preferences.value)
+
+        grantAvailable = true
+        val recovered = live.connect("grant", grant, bridge()) { grantAvailable }
+        assertNull(recovered.synchronizedPreferences())
+        assertTrue(recovered.accept(preferences))
+        assertNull(connection.synchronizedPreferences())
+        assertEquals(preferences, recovered.synchronizedPreferences())
     }
 
     @Test

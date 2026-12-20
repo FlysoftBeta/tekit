@@ -114,20 +114,23 @@ internal class CompanionStatusSharing(
         }
     }
 
-    fun liveView(preferences: SharedPrimaryPreferences?): CompanionStatusView =
-        companionStatusOperation(CompanionStatusView.Unavailable) { viewWithPreferences(preferences) }
+    fun liveView(): CompanionStatusView = companionStatusOperation(CompanionStatusView.Unavailable) {
+        val connection = preferenceSync.liveConnection()
+        val preferences = connection?.synchronizedPreferences()
+        if (connection != null && preferences != null) {
+            CompanionStatusView.Ready(connection, preferences)
+        } else {
+            disconnectedView()
+        }
+    }
 
-    private fun viewWithPreferences(preferences: SharedPrimaryPreferences?): CompanionStatusView {
+    private fun disconnectedView(): CompanionStatusView {
         if (!access.companionAllowed()) return CompanionStatusView.Unavailable
-        val recorded = synchronized(grantLock) {
+        val (uri) = synchronized(grantLock) {
             if (grantChangeInProgress()) return CompanionStatusView.Unavailable
             recordedGrant()
-        }
-        val persisted = recorded?.takeIf { (uri) -> isPersisted(uri) }
-        val visible = persisted?.let { (uri, grant) ->
-            preferences?.takeIf { isActive(uri, grant) }
-        }
-        return companionStatusView(persisted != null, visible)
+        } ?: return CompanionStatusView.Unpaired
+        return if (isPersisted(uri)) CompanionStatusView.Unavailable else CompanionStatusView.Unpaired
     }
 
     fun savedGrantPresence(): Flow<Boolean> = incomingGrantPresence(settings)
@@ -297,14 +300,8 @@ internal inline fun <T> companionStatusOperation(fallback: T, action: () -> T): 
 internal sealed interface CompanionStatusView {
     data object Unpaired : CompanionStatusView
     data object Unavailable : CompanionStatusView
-    data class Ready(val preferences: SharedPrimaryPreferences) : CompanionStatusView
-}
-
-internal fun companionStatusView(
-    hasPersistedGrant: Boolean,
-    preferences: SharedPrimaryPreferences?,
-): CompanionStatusView = when {
-    !hasPersistedGrant -> CompanionStatusView.Unpaired
-    preferences == null -> CompanionStatusView.Unavailable
-    else -> CompanionStatusView.Ready(preferences)
+    data class Ready(
+        val connection: PrimaryPreferenceSync.Connection,
+        val preferences: SharedPrimaryPreferences,
+    ) : CompanionStatusView
 }

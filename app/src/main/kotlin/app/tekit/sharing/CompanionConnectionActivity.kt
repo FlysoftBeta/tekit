@@ -10,12 +10,9 @@ import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.repeatOnLifecycle
 import app.tekit.R
 import app.tekit.RuntimeRole
 import app.tekit.TekitApplication
@@ -41,6 +38,7 @@ class CompanionConnectionActivity : ManagementGatedActivity() {
     private var refresh: Job? = null
     private var revocation: Job? = null
     private var status by mutableStateOf<CompanionStatusView>(CompanionStatusView.Unavailable)
+    private var accessibilityHealth by mutableStateOf(AccessibilityHealth.UNAVAILABLE)
     private var mutating by mutableStateOf(false)
     private var foreground = false
 
@@ -70,6 +68,7 @@ class CompanionConnectionActivity : ManagementGatedActivity() {
         refresh?.cancel()
         refresh = null
         status = CompanionStatusView.Unavailable
+        accessibilityHealth = AccessibilityHealth.UNAVAILABLE
     }
 
     private fun startRefresh() {
@@ -77,15 +76,28 @@ class CompanionConnectionActivity : ManagementGatedActivity() {
         if (!foreground || mutating || !checkManagementAccess()) return
         refresh = lifecycleScope.launch {
             runtime.livePrimaryPreferences.collectLatest { preferences ->
+                // The values wake the page. The view comes from the authorized connection.
                 if (preferences == null && status is CompanionStatusView.Ready) {
                     status = CompanionStatusView.Unavailable
                 }
                 while (foreground) {
-                    val next = withContext(Dispatchers.IO) { runtime.statusSharing.liveView(preferences) }
+                    val (next, health) = withContext(Dispatchers.IO) {
+                        val next = runtime.statusSharing.liveView()
+                        val health = if (next is CompanionStatusView.Ready) {
+                            readAccessibilityHealth(applicationContext)
+                        } else {
+                            AccessibilityHealth.UNAVAILABLE
+                        }
+                        next to health
+                    }
                     if (!checkManagementAccess()) break
-                    status = next
-                    // Local profile availability can change while the synchronized values stay the same.
-                    if (next != CompanionStatusView.Unavailable) break
+                    status = if (next is CompanionStatusView.Ready && !next.connection.isLive()) {
+                        CompanionStatusView.Unavailable
+                    } else {
+                        next
+                    }
+                    accessibilityHealth = health
+                    // Local grant and service availability can change between sync replies.
                     delay(REFRESH_MS)
                 }
             }
@@ -120,30 +132,21 @@ class CompanionConnectionActivity : ManagementGatedActivity() {
             }
         }
         if (current is CompanionStatusView.Ready) {
-            // Android can drop the local service binding without a Primary preference change.
-            val health by produceState(AccessibilityHealth.UNAVAILABLE) {
-                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                    while (true) {
-                        value = withContext(Dispatchers.IO) { readAccessibilityHealth(applicationContext) }
-                        delay(REFRESH_MS)
-                    }
-                }
-            }
             SettingsSection(stringResource(R.string.accessibility_health_section)) {
-                DetailRow(stringResource(R.string.accessibility_health_service), stringResource(health.label))
-                if (health != AccessibilityHealth.CONNECTED) {
+                DetailRow(stringResource(R.string.accessibility_health_service), stringResource(accessibilityHealth.label))
+                if (accessibilityHealth != AccessibilityHealth.CONNECTED) {
                     LinkItem(
                         title = stringResource(R.string.accessibility_health_open_settings),
-                        onClick = ::openAccessibilitySettings,
+                        onClick = { openAccessibilitySettings(current) },
                     )
                 }
             }
         }
     }
 
-    private fun openAccessibilitySettings() {
-        val visible = status as? CompanionStatusView.Ready ?: return
-        val connection = runtime.liveConnection() ?: return
+    private fun openAccessibilitySettings(visible: CompanionStatusView.Ready) {
+        if (!foreground || status !== visible) return
+        val connection = visible.connection
         lifecycleScope.launch {
             if (!withContext(Dispatchers.IO) { connection.hasCurrentGrant() }) return@launch
             if (!foreground || status !== visible || !connection.isLive() || !checkManagementAccess()) return@launch

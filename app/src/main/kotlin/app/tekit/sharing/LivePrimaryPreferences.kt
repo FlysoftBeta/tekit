@@ -118,6 +118,11 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
 
         fun hasOpenGrant(): Boolean = checkWithGrant(::isOpen)
 
+        fun synchronizedPreferences(): SharedPrimaryPreferences? {
+            if (!hasCurrentGrant()) return null
+            return withOpen { mutablePreferences.value }
+        }
+
         fun readPreferences(): SharedPrimaryPreferences? {
             if (!hasCurrentGrant()) return null
             val preferences = companionStatusOperation(null) {

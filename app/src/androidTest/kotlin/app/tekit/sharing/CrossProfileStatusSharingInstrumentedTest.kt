@@ -29,6 +29,7 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import app.tekit.DockActivity
+import app.tekit.MainActivity
 import app.tekit.MainUserVpnActivity
 import app.tekit.ManagedProfilePointer
 import app.tekit.R
@@ -139,6 +140,15 @@ class CrossProfileStatusSharingInstrumentedTest {
         } else {
             null
         }
+
+        app.startActivity(
+            Intent.makeMainActivity(ComponentName(app, MainActivity::class.java))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK),
+        )
+        assertStatusSharingCleared(profileUser)
+        resumedActivity(Endpoints.USER_ID, CompanionConnectionActivity::class.java)
+        assertNull(companion.liveConnection())
+        assertVpnDisconnected()
 
         openCompanionStatusSharing(connected = false)
         assertStatusSharingCleared(profileUser)

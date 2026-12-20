@@ -23,7 +23,7 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
 
-        <!-- The launcher entry has no window: the managed Primary opens its settings page, the main-user Companion opens the Dock trampoline, and both finish. -->
+        <!-- The windowless launcher opens Primary Settings, Companion connection status or Dock. -->
         <activity
             android:name=".MainActivity"
             android:excludeFromRecents="true"
