@@ -79,7 +79,9 @@ Daemon 以 Binder UID 匹配已发布会话。只匹配 Primary 得到 `PRIMARY`
 
 `IDaemonCallback.onFrame(frame)` 是 `oneway`，携带编码后的 `response` 或 `failure`。缺少回调时 Daemon 丢弃请求并关闭已接收的描述符。同步返回描述符的事务要求长度为 1 的输出数组，接收方关闭返回的描述符。
 
-任务快照成功帧的 `id` 为 0、结果为空。工作线程将质量 85 的 JPEG 写入管道。快照缺失返回 `NOT_FOUND`。客户端在专用线程等待 3 秒，超时后停止该进程后续的快照读取。
+For a task snapshot, Daemon returns a success frame with ID 0 and an empty result. A worker writes a JPEG at quality 85 to the pipe. Missing snapshots return `NOT_FOUND`. Primary shares one snapshot worker across Dock sessions. If a call times out after three seconds, Primary disables further snapshot reads in that process.
+
+Dock takes ownership of a returned descriptor only for a successful reply from the current attachment. The client closes descriptors from missing, malformed or failed replies, superseded attachments and late replies after timeout or interruption. The [Android descriptor tests](../../app/src/androidTest/kotlin/app/tekit/ipc/TaskSnapshotInstrumentedTest.kt) use real pipes and synthetic task replies.
 
 日志事务对应持续 logcat、一次 dmesg 和一次 logcat dump。收到有效调用后，`LogStreams` 接管 Daemon 端 sink，复制输出、关闭描述符并等待子进程结束，最后交付一帧。App 在 Binder 调用返回后关闭该 sink 的 App 端副本。
 

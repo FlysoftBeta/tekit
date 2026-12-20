@@ -34,6 +34,7 @@ class DockPresenterTest {
     ) = DockPresenter.present(
         DockInput(
             tasks = tasks,
+            generation = 1L,
             history = history,
             now = now,
             hiddenActivities = setOf("app.tekit/app.tekit.DockActivity", "app.tekit/app.tekit.MainActivity"),
@@ -151,6 +152,7 @@ class DockPresenterTest {
                     task(1, "com.sprd.engineermode", at = now - 1000),
                     task(2, "com.a", at = now - 2000),
                 ),
+                generation = 1L,
                 history = DockHistory(
                     packages = listOf(
                         use("com.sprd.engineermode", 9.0, fromDrawer = true),
@@ -254,6 +256,7 @@ class DockPresenterTest {
         fun boardAt(at: Long) = DockPresenter.present(
             DockInput(
                 tasks = listOf(task(1, "com.a", at = now - 1000)),
+                generation = 1L,
                 history = DockHistory(packages = listOf(use("com.a", 3.0))),
                 now = at,
                 hiddenActivities = setOf("app.tekit/app.tekit.DockActivity", "app.tekit/app.tekit.MainActivity"),

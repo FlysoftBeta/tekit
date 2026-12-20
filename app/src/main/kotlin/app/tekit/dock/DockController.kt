@@ -19,10 +19,9 @@ import android.util.Log
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.ContextCompat
-import app.tekit.ipc.DaemonClient
-import app.tekit.SettingsActivity
-import app.tekit.primary.ProductRuntime
 import app.tekit.R
+import app.tekit.SettingsActivity
+import app.tekit.primary.PrimaryDockTasks
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ForegroundSwitches
@@ -42,11 +41,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -91,6 +89,9 @@ internal data class DockUiState(
         val keys = board.cards.map { it.key }.toSet()
         return copy(tasks = DockTasks.Ready(board), thumbnails = thumbnails.filterKeys { it in keys })
     }
+
+    fun withTaskFailure(generation: Long, message: String): DockUiState =
+        if (daemonGeneration == generation) copy(tasks = DockTasks.Unavailable(message)) else this
 }
 
 /**
@@ -134,7 +135,7 @@ internal object DockController {
     private val saves = Dispatchers.IO.limitedParallelism(1)
 
     private lateinit var app: Application
-    private lateinit var runtime: ProductRuntime
+    private lateinit var readyTasks: () -> PrimaryDockTasks?
     private var started = false
     private val mutableState = MutableStateFlow(DockUiState())
     val state: StateFlow<DockUiState> = mutableState.asStateFlow()
@@ -145,9 +146,9 @@ internal object DockController {
     private var history = DockHistory()
 
     /** The last recents list; closing cards re-presents it at once. */
-    private var tasks: List<RecentTask> = emptyList()
-    private var taskDaemon: DaemonClient? = null
+    private var tasks: List<RecentTask>? = null
     private var launcherApps: List<LauncherApp>? = null
+    private var bluetoothAllowed = false
     private val labels = ConcurrentHashMap<String, PackageLabel>()
 
     /** `lastUpdateTime` by package; a package broadcast clears the table. */
@@ -163,11 +164,17 @@ internal object DockController {
     /** [label] is null for a package that is not installed. */
     private data class PackageLabel(val label: String?)
 
-    fun start(application: Application, productRuntime: ProductRuntime) {
+    /** [readyTasks] checks live readiness even when a [taskSessions] update is queued on Main. */
+    fun start(
+        application: Application,
+        taskSessions: Flow<PrimaryDockTasks?>,
+        readyTasks: () -> PrimaryDockTasks?,
+        allowBluetooth: Flow<Boolean>,
+    ) {
         if (started) return
         started = true
         app = application
-        runtime = productRuntime
+        this.readyTasks = readyTasks
         val changes = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) = reloadPackages()
         }
@@ -184,87 +191,88 @@ internal object DockController {
         reloadPackages()
         runWhenUnlocked(app) { scope.launch { openHistory() } }
         scope.launch {
-            runtime.snapshotFlow
-                .map { it.daemonGeneration }
-                .distinctUntilChanged()
-                .collect { generation ->
-                    refreshJob?.cancel()
-                    thumbnailJob?.cancel()
-                    tasks = emptyList()
-                    taskDaemon = null
-                    thumbnailTimes.clear()
-                    mutableState.update {
-                        it.forDaemon(generation, app.getString(R.string.dock_unavailable))
-                    }
-                    if (generation != null) refresh()
+            taskSessions.collect { session ->
+                refreshJob?.cancel()
+                thumbnailJob?.cancel()
+                tasks = null
+                thumbnailTimes.clear()
+                mutableState.update {
+                    it.forDaemon(session?.generation, app.getString(R.string.dock_unavailable))
                 }
+                if (session != null) refresh()
+            }
         }
         scope.launch {
-            runtime.snapshotFlow
-                .map { it.state.config.allowBluetooth }
-                .distinctUntilChanged()
-                .collect { presentApps() }
+            allowBluetooth.collect {
+                bluetoothAllowed = it
+                presentApps()
+            }
         }
     }
 
     /** A new window must not offer the board of the last opening: the covered app has changed. */
     fun beginOpening() {
         refreshJob?.cancel()
+        val session = taskSession()
         mutableState.update {
-            if (runtime.daemonReady) it.copy(tasks = DockTasks.Loading)
+            if (session != null) it.copy(tasks = DockTasks.Loading)
             else it.forDaemon(null, app.getString(R.string.dock_unavailable))
         }
     }
 
     fun refresh() {
         refreshJob?.cancel()
-        val generation = runtime.daemonClient.generation()
+        val session = taskSession() ?: return
         refreshJob = scope.launch {
             try {
                 coroutineScope {
-                    val daemon = runtime.readyDaemonClient()
-                    if (daemon.generation() != generation) return@coroutineScope
                     val now = System.currentTimeMillis()
-                    val switches = async { store?.let { foregroundSwitches(now, daemon) } }
-                    val recent = daemon.recentTasks().tasks
+                    val switches = async { store?.let { foregroundSwitches(now, session) } }
+                    val recent = session.recentTasks()
                     val foreground = switches.await()
-                    if (!daemon.isAvailable()) return@coroutineScope
-                    ingest(recent, foreground, now, daemon)
-                    if (!daemon.isAvailable()) return@coroutineScope
+                    if (!isCurrent(session)) return@coroutineScope
+                    ingest(recent, foreground, now, session)
+                    if (!isCurrent(session)) return@coroutineScope
                     tasks = recent
-                    taskDaemon = daemon
                     presentApps()
-                    present()
+                    present(session)
                 }
             } catch (failure: RpcException) {
-                if (generation == runtime.daemonClient.generation()) {
+                if (isCurrent(session)) {
                     mutableState.update {
-                        if (it.daemonGeneration == generation) {
-                            it.copy(tasks = DockTasks.Unavailable(unavailableMessage(failure)))
-                        } else {
-                            it
-                        }
+                        it.withTaskFailure(session.generation, unavailableMessage(failure))
                     }
                 }
             }
         }
     }
 
+    private fun taskSession(generation: Long? = mutableState.value.daemonGeneration): PrimaryDockTasks? {
+        if (generation != mutableState.value.daemonGeneration) return null
+        return readyTasks()?.takeIf { it.generation == generation }
+    }
+
+    private fun isCurrent(session: PrimaryDockTasks): Boolean = taskSession() === session
+
     /** Brings a task card to the front or launches a recent app's card again. */
     fun open(card: DockCard, onDone: () -> Unit) {
-        val daemon = taskDaemon
         scope.launch {
             when (val state = card.state) {
-                is DockCardState.Task -> try {
-                    if (daemon == null) return@launch
-                    daemon.taskStart(state.taskIds.first())
-                } catch (failure: RpcException) {
-                    if (failure.code != ErrorCode.NOT_FOUND) {
-                        Log.w(TAG, "could not bring task ${state.taskIds.first()} to the front", failure)
-                        refresh()
-                        return@launch
+                is DockCardState.Task -> {
+                    val session = taskSession(state.generation) ?: return@launch
+                    val taskId = state.taskIds.first()
+                    try {
+                        session.startTask(taskId)
+                    } catch (failure: RpcException) {
+                        if (!isCurrent(session)) return@launch
+                        if (failure.code != ErrorCode.NOT_FOUND) {
+                            Log.w(TAG, "could not bring task $taskId to the front", failure)
+                            refresh()
+                            return@launch
+                        }
+                        app.launchPackage(card.packageName)
                     }
-                    app.launchPackage(card.packageName)
+                    if (!isCurrent(session)) return@launch
                 }
                 DockCardState.Recent -> app.launchPackage(card.packageName)
             }
@@ -287,21 +295,25 @@ internal object DockController {
      */
     fun close(card: DockCard) {
         when (val state = card.state) {
-            is DockCardState.Task -> removeTasks(state.taskIds)
+            is DockCardState.Task -> taskSession(state.generation)?.let { removeTasks(it, state.taskIds) }
             DockCardState.Recent -> forget(card.packageName)
         }
     }
 
     /** Closes the card's tasks and forgets the app, so it leaves the dock entirely. */
     fun forgetCard(card: DockCard) {
-        (card.state as? DockCardState.Task)?.let { removeTasks(it.taskIds) }
+        (card.state as? DockCardState.Task)?.let { task ->
+            val session = taskSession(task.generation) ?: return
+            removeTasks(session, task.taskIds)
+        }
         forget(card.packageName)
     }
 
     /** Closes every task the dock shows; recent cards and the app behind the dock stay. */
     fun closeAll() {
         val board = (mutableState.value.tasks as? DockTasks.Ready)?.board ?: return
-        removeTasks(board.cards.mapNotNull { it.state as? DockCardState.Task }.flatMap { it.taskIds })
+        val session = taskSession() ?: return
+        removeTasks(session, board.cards.mapNotNull { it.state as? DockCardState.Task }.flatMap { it.taskIds })
     }
 
     fun setPinned(packageName: String, pinned: Boolean) {
@@ -318,7 +330,7 @@ internal object DockController {
     private fun forget(packageName: String) {
         updateHistory { Frecency.forget(it, packageName) }
         presentApps()
-        scope.launch { present() }
+        taskSession()?.let { session -> scope.launch { present(session) } }
     }
 
     private suspend fun openHistory() {
@@ -334,7 +346,7 @@ internal object DockController {
         mutableState.update { it.copy(canPin = true) }
         // Before unlock the package manager hides the apps that are not direct-boot aware.
         reloadPackages()
-        if (runtime.daemonReady) refresh()
+        refresh()
     }
 
     private fun updateHistory(transform: (DockHistory) -> DockHistory) {
@@ -361,35 +373,34 @@ internal object DockController {
             fingerprints.clear()
             mutableState.update { it.copy(icons = emptyMap()) }
             presentApps()
-            if (mutableState.value.tasks is DockTasks.Ready) present()
+            if (mutableState.value.tasks is DockTasks.Ready) taskSession()?.let { present(it) }
         }
     }
 
     private fun presentApps() {
         val loaded = launcherApps ?: return
-        val bluetooth = runtime.state.config.allowBluetooth
-        val apps = loaded.filter { bluetooth || it.packageName != BLUETOOTH_SHORTCUT }
+        val apps = loaded.filter { bluetoothAllowed || it.packageName != BLUETOOTH_SHORTCUT }
         mutableState.update { it.copy(apps = AppGrid.arrange(apps, history, System.currentTimeMillis())) }
     }
 
     /** Drops the tasks from the dock at once and removes them; the list is re-read if one fails. */
-    private fun removeTasks(taskIds: List<Int>) {
-        val daemon = taskDaemon?.takeIf { it.isAvailable() } ?: return
+    private fun removeTasks(session: PrimaryDockTasks, taskIds: List<Int>) {
         val ids = taskIds.toSet()
-        tasks = tasks.filterNot { it.taskId in ids }
+        tasks = tasks?.filterNot { it.taskId in ids }
         scope.launch {
-            present()
+            present(session)
             var failed = false
             for (taskId in taskIds) {
+                if (!isCurrent(session)) return@launch
                 try {
-                    daemon.taskRemove(taskId)
+                    session.removeTask(taskId)
                 } catch (failure: RpcException) {
+                    if (!isCurrent(session)) return@launch
                     Log.w(TAG, "could not remove task $taskId", failure)
                     failed = true
-                    if (!daemon.isAvailable()) break
                 }
             }
-            if (failed) refresh()
+            if (failed && isCurrent(session)) refresh()
         }
     }
 
@@ -397,13 +408,13 @@ internal object DockController {
      * The foreground switches since the last read. Without them the dock still works on the stored
      * history, so a failed read is logged and the cursor stays put.
      */
-    private suspend fun foregroundSwitches(now: Long, daemon: DaemonClient): ForegroundSwitches? = try {
-        daemon.foregroundSwitches(
+    private suspend fun foregroundSwitches(now: Long, session: PrimaryDockTasks): ForegroundSwitches? = try {
+        session.foregroundSwitches(
             since = history.usageUntil ?: (now - Frecency.FORGET_AFTER_MS),
             ignoredActivities = HIDDEN_ACTIVITIES.toList(),
         )
     } catch (failure: RpcException) {
-        Log.w(TAG, "could not read foreground switches", failure)
+        if (isCurrent(session)) Log.w(TAG, "could not read foreground switches", failure)
         null
     }
 
@@ -411,12 +422,12 @@ internal object DockController {
         recent: List<RecentTask>,
         switches: ForegroundSwitches?,
         now: Long,
-        daemon: DaemonClient,
+        session: PrimaryDockTasks,
     ) {
         val roots = recent.map { it.packageName }.toSet()
         val known = history.packages.map { it.packageName } + history.pinned + roots
         val installed = withContext(Dispatchers.IO) { known.filter(::isInstalled).toSet() }
-        if (!daemon.isAvailable()) return
+        if (!isCurrent(session)) return
         updateHistory { history ->
             val ingested = if (switches == null) {
                 history
@@ -427,11 +438,11 @@ internal object DockController {
         }
     }
 
-    private suspend fun present() {
-        val daemon = taskDaemon ?: return
-        val generation = daemon.generation() ?: return
+    private suspend fun present(session: PrimaryDockTasks) {
+        if (!isCurrent(session)) return
         val input = DockInput(
-            tasks = tasks,
+            tasks = tasks ?: return,
+            generation = session.generation,
             history = history,
             now = System.currentTimeMillis(),
             hiddenActivities = HIDDEN_ACTIVITIES,
@@ -440,14 +451,13 @@ internal object DockController {
             installed = ::isInstalled,
         )
         val board = withContext(Dispatchers.IO) { DockPresenter.present(input) }
-        if (taskDaemon !== daemon || !daemon.isAvailable() || tasks !== input.tasks) return
-        val state = mutableState.value.withTaskBoard(generation, board)
-        if (state.daemonGeneration != generation) return
+        if (!isCurrent(session) || tasks !== input.tasks) return
+        val state = mutableState.value.withTaskBoard(session.generation, board)
         mutableState.value = state
         thumbnailTimes.keys.retainAll(state.thumbnails.keys)
-        loadThumbnails(board.cards)
+        loadThumbnails(session, input.tasks, board.cards)
         loadIcons(board.cards)
-        if (daemon.isAvailable()) pruneCache(board.cards)
+        if (isCurrent(session) && tasks === input.tasks) pruneCache(board.cards)
     }
 
     /**
@@ -455,12 +465,11 @@ internal object DockController {
      * loaded, the previous task's first. Every live screen refreshes the card cache; the latest
      * snapshot of an offered app is mirrored for its future recent card.
      */
-    private fun loadThumbnails(cards: List<DockCard>) {
+    private fun loadThumbnails(session: PrimaryDockTasks, recent: List<RecentTask>, cards: List<DockCard>) {
         val cache = cache
-        val daemon = taskDaemon
         thumbnailJob?.cancel()
         thumbnailJob = scope.launch {
-            val newestTask = tasks.groupBy { it.packageName }.mapValues { (_, group) ->
+            val newestTask = recent.groupBy { it.packageName }.mapValues { (_, group) ->
                 group.maxBy { it.lastActiveAt }.taskId
             }
             val readers = Semaphore(SNAPSHOT_READERS)
@@ -468,13 +477,13 @@ internal object DockController {
             for (card in cards) {
                 launch {
                     if (cache != null) {
-                        cacheReaders.withPermit { loadCachedThumbnail(cache, card) }
+                        cacheReaders.withPermit { loadCachedThumbnail(session, cache, card) }
                     }
                     readers.withPermit {
                         val state = card.state
-                        if (state is DockCardState.Task && daemon != null) {
+                        if (state is DockCardState.Task) {
                             val taskId = state.taskIds.first()
-                            loadSnapshot(card, taskId, keep = newestTask[card.packageName] == taskId, daemon = daemon)
+                            loadSnapshot(session, card, taskId, keep = newestTask[card.packageName] == taskId)
                         }
                     }
                 }
@@ -483,20 +492,19 @@ internal object DockController {
     }
 
     /** A cached screen is shown until the live snapshot proves it stale. */
-    private suspend fun loadCachedThumbnail(cache: DockCache, card: DockCard) {
+    private suspend fun loadCachedThumbnail(session: PrimaryDockTasks, cache: DockCache, card: DockCard) {
         // The process already decoded this card; only a cold state or a rebuilt key needs the file.
         if (mutableState.value.thumbnails.containsKey(card.key)) return
         val cached = withContext(Dispatchers.IO) { cache.thumbnail(card.key) } ?: return
-        publishThumbnail(card, cached.time, DockThumbnail(cached.image, cached.tint))
+        if (isCurrent(session)) publishThumbnail(card, cached.time, DockThumbnail(cached.image, cached.tint))
     }
 
     /** An app without a snapshot (or with a stale one) keeps the icon placeholder. */
-    private suspend fun loadSnapshot(card: DockCard, taskId: Int, keep: Boolean, daemon: DaemonClient) {
+    private suspend fun loadSnapshot(session: PrimaryDockTasks, card: DockCard, taskId: Int, keep: Boolean) {
         val loaded = thumbnailTimes[card.key]
-        val generation = daemon.generation() ?: return
         val read = try {
             withContext(Dispatchers.IO) {
-                val descriptor = runtime.daemonClient.openTaskSnapshot(taskId, generation) ?: return@withContext null
+                val descriptor = session.openTaskSnapshot(taskId) ?: return@withContext null
                 readSnapshot(descriptor, loaded)
             }
         } catch (failure: IOException) {
@@ -505,9 +513,9 @@ internal object DockController {
         }
         val (time, jpeg) = read ?: return
         val thumbnail = withContext(Dispatchers.Default) { decodeThumbnail(jpeg) } ?: return
-        if (!daemon.isAvailable()) return
+        if (!isCurrent(session)) return
         if (!publishThumbnail(card, time, thumbnail)) return
-        keepThumbnail(card, time, thumbnail.image, thumbnail.tint, keep)
+        keepThumbnail(session, card, time, thumbnail.image, thumbnail.tint, keep)
     }
 
     /** The snapshot and its file time, or null when that is still the [loaded] one. */
@@ -553,6 +561,7 @@ internal object DockController {
 
     /** Writes the card's screen, and the offered app's mirror for a recent card, in save order. */
     private suspend fun keepThumbnail(
+        session: PrimaryDockTasks,
         card: DockCard,
         time: Long,
         image: ImageBitmap,
@@ -560,11 +569,13 @@ internal object DockController {
         keepForRecent: Boolean,
     ) {
         val cache = cache ?: return
+        val mirror = keepForRecent && history.packages.any { it.packageName == card.packageName && history.offers(it) }
         withContext(saves) {
             try {
                 val bytes = cache.thumbnailBytes(image) ?: return@withContext
+                if (readyTasks() !== session) return@withContext
                 cache.keepThumbnail(card.key, bytes, time, tint)
-                if (keepForRecent && history.packages.any { it.packageName == card.packageName && history.offers(it) }) {
+                if (mirror) {
                     cache.keepThumbnail(recentKey(card.packageName), bytes, time, tint)
                 }
             } catch (failure: IOException) {

@@ -7,20 +7,15 @@ import android.util.Log
 import app.tekit.bridge.IDaemonCallback
 import app.tekit.bridge.IDaemonService
 import app.tekit.protocol.ErrorCode
-import app.tekit.protocol.ForegroundSwitches
-import app.tekit.protocol.ForegroundSwitchesParams
 import app.tekit.protocol.Frame
 import app.tekit.protocol.FrameCodec
 import app.tekit.protocol.Method
-import app.tekit.protocol.Methods
-import app.tekit.protocol.RecentTasks
 import app.tekit.protocol.RpcException
-import app.tekit.protocol.TaskParams
 import app.tekit.protocol.decodeResult
 import app.tekit.protocol.describe
 import app.tekit.protocol.encodeJson
 import java.io.IOException
-import java.util.concurrent.Callable
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -63,8 +58,6 @@ internal class DaemonClient(
     private val noopCallback by lazy { createCallback {} }
 
     fun isAvailable(): Boolean = activeAttachment() != null
-
-    fun generation(): Long? = activeAttachment()?.generation
 
     private fun activeAttachment(): DaemonRegistry.Attachment? =
         attachment()?.takeIf { it === currentAttachment() }
@@ -153,19 +146,6 @@ internal class DaemonClient(
         }
     }
 
-    /** The system's recent tasks of user 0, most recent first. */
-    suspend fun recentTasks(): RecentTasks = call(Methods.TasksRecent, Unit)
-
-    /** Brings a recent task to the front the way the system recents screen does. */
-    suspend fun taskStart(taskId: Int) = call(Methods.TasksStart, TaskParams(taskId))
-
-    /** Removes a recent task (and finishes its activities) like swiping its card away; idempotent. */
-    suspend fun taskRemove(taskId: Int) = call(Methods.TasksRemove, TaskParams(taskId))
-
-    /** The foreground switches of user 0 from [since] on, skipping [ignoredActivities]. */
-    suspend fun foregroundSwitches(since: Long, ignoredActivities: List<String>): ForegroundSwitches =
-        call(Methods.UsageForeground, ForegroundSwitchesParams(since, ignoredActivities))
-
     /**
      * Opens the system's persisted snapshot of task [taskId], or null when there is none.
      *
@@ -179,23 +159,33 @@ internal class DaemonClient(
     fun openTaskSnapshot(taskId: Int, generation: Long): ParcelFileDescriptor? {
         if (snapshotStuck) return null
         val session = activeAttachment()?.takeIf { it.generation == generation } ?: return null
-        val call = try {
-            snapshotExecutor.submit(Callable {
-                if (session !== currentAttachment()) return@Callable null
-                openSnapshot(session.daemon, taskId)
-            })
+        val reply = CompletableFuture<ParcelFileDescriptor?>()
+        try {
+            snapshotExecutor.execute {
+                try {
+                    val snapshot = if (!reply.isDone && !snapshotStuck && session === currentAttachment()) {
+                        openSnapshot(session.daemon, taskId)
+                    } else {
+                        null
+                    }
+                    if (!reply.complete(snapshot)) snapshot?.let(::close)
+                } catch (failure: RuntimeException) {
+                    reply.completeExceptionally(failure)
+                }
+            }
         } catch (failure: RejectedExecutionException) {
             Log.w(TAG, "could not queue the snapshot call of task $taskId: ${failure.describe()}")
             return null
         }
         return try {
-            val snapshot = call.get(SNAPSHOT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            val snapshot = reply.get(SNAPSHOT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             if (session === currentAttachment()) snapshot else {
                 snapshot?.let(::close)
                 null
             }
         } catch (failure: TimeoutException) {
             snapshotStuck = true
+            discardSnapshot(reply)
             Log.w(
                 TAG,
                 "the snapshot call of task $taskId did not return within $SNAPSHOT_TIMEOUT_MS ms; " +
@@ -203,6 +193,7 @@ internal class DaemonClient(
             )
             null
         } catch (failure: InterruptedException) {
+            discardSnapshot(reply)
             Thread.currentThread().interrupt()
             null
         } catch (failure: ExecutionException) {
@@ -211,12 +202,38 @@ internal class DaemonClient(
         }
     }
 
+    /** Cancels a queued read and closes a descriptor that arrived as the caller stopped waiting. */
+    private fun discardSnapshot(reply: CompletableFuture<ParcelFileDescriptor?>) {
+        if (!reply.complete(null)) reply.thenAccept { it?.let(::close) }
+    }
+
     /** The synchronous body; runs on the dedicated snapshot thread, never on a caller thread. */
     private fun openSnapshot(
         service: IDaemonService,
         taskId: Int,
     ): ParcelFileDescriptor? {
         val snapshot = arrayOfNulls<ParcelFileDescriptor>(1)
+        try {
+            val frame = readSnapshotFrame(service, taskId, snapshot) ?: return null
+            return when (frame) {
+                is Frame.Response -> snapshot[0].also { snapshot[0] = null }
+                is Frame.Failure -> {
+                    if (frame.error.code != ErrorCode.NOT_FOUND) {
+                        Log.w(TAG, "task $taskId has no snapshot: ${frame.error.code} ${frame.error.message}")
+                    }
+                    null
+                }
+            }
+        } finally {
+            snapshot[0]?.let(::close)
+        }
+    }
+
+    private fun readSnapshotFrame(
+        service: IDaemonService,
+        taskId: Int,
+        snapshot: Array<ParcelFileDescriptor?>,
+    ): Frame? {
         val reply = try {
             service.openTaskSnapshot(taskId, snapshot)
         } catch (failure: RemoteException) {
@@ -230,20 +247,11 @@ internal class DaemonClient(
             Log.w(TAG, "tekit-daemon sent a null snapshot frame for task $taskId")
             return null
         }
-        val frame = try {
+        return try {
             FrameCodec.decode(reply)
         } catch (failure: RpcException) {
             Log.w(TAG, "could not decode the snapshot frame of task $taskId: ${failure.describe()}")
-            return null
-        }
-        return when (frame) {
-            is Frame.Response -> snapshot[0]
-            is Frame.Failure -> {
-                if (frame.error.code != ErrorCode.NOT_FOUND) {
-                    Log.w(TAG, "task $taskId has no snapshot: ${frame.error.code} ${frame.error.message}")
-                }
-                null
-            }
+            null
         }
     }
 

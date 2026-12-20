@@ -61,6 +61,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -196,7 +198,12 @@ internal class ProductRuntime(
             logCapture.start()
         }
         PrimaryVpnStartup.start(application, this)
-        DockController.start(application, this)
+        DockController.start(
+            application = application,
+            taskSessions = daemonSession.dockTaskSessions,
+            readyTasks = daemonSession::readyDockTasks,
+            allowBluetooth = snapshotFlow.map { it.state.config.allowBluetooth }.distinctUntilChanged(),
+        )
     }
 
     /** Loads the record and processes the optional installer appConfig before displaying settings. */

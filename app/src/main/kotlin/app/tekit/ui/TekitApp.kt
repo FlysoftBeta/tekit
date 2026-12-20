@@ -185,7 +185,7 @@ internal fun TekitApp(runtime: ProductRuntime) {
             Destination.Apps -> PageFrame(
                 title = destination.label,
                 actions = {
-                    when (ui.appsTab) {
+                    when (ui.apps.tab) {
                         AppsTab.MINE -> InstallAction(
                             label = R.string.action_install_package,
                             enabled = true,
@@ -194,41 +194,29 @@ internal fun TekitApp(runtime: ProductRuntime) {
                         )
                         AppsTab.OUTSIDE -> InstallAction(
                             label = R.string.apps_outside_choose_package,
-                            enabled = snapshot.daemonReady && ui.systemBusy.isEmpty(),
+                            enabled = snapshot.daemonReady && ui.apps.busySystemPackages.isEmpty(),
                             busy = ui.busy,
                             onInstall = { filePickerTarget = FilePickerTarget.OutsideInstall },
                         )
                         AppsTab.SYSTEM -> UpdateAppListAction(
                             enabled = snapshot.daemonReady &&
                                 !ui.busy &&
-                                ui.systemBusy.isEmpty() &&
-                                ui.appListUpdate !is AppListUpdateState.Review,
-                            update = ui.appListUpdate,
-                            onStart = ui::startAppListUpdate,
+                                ui.apps.busySystemPackages.isEmpty() &&
+                                ui.appListReview.status !is AppListUpdateState.Review,
+                            update = ui.appListReview.status,
+                            onStart = ui.appListReview::start,
                         )
                     }
                 },
             ) {
                 LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-                    if (ui.appsTab == AppsTab.OUTSIDE) ui.loadSystemApps()
+                    if (ui.apps.tab == AppsTab.OUTSIDE) ui.apps.loadCatalogue()
                 }
                 AppsScreen(
                     snapshot = snapshot,
-                    tab = ui.appsTab,
-                    catalogue = ui.appsCatalogue,
-                    systemLoading = ui.systemLoading,
-                    systemError = ui.systemError,
-                    systemBusy = ui.systemBusy,
-                    appListUpdate = ui.appListUpdate,
-                    busy = ui.busy,
-                    onSelectTab = ui::selectAppsTab,
-                    onReloadSystemApps = ui::loadSystemApps,
-                    onUninstallOutside = ui::uninstallOutside,
-                    onDeleteOutsideRegistration = ui::deleteOutsideRegistration,
+                    apps = ui.apps,
+                    appListUpdate = ui.appListReview.status,
                     onUpdateConfig = ui::updateConfig,
-                    onInstallSystemApp = ui::installSystemApp,
-                    onUpdateSystemApp = ui::updateSystemApp,
-                    onUninstallSystemApp = ui::uninstallSystemApp,
                     onOpenStatus = openStatus,
                 )
             }
@@ -403,16 +391,16 @@ internal fun TekitApp(runtime: ProductRuntime) {
             onCancel = { ui.cancelTrial(trial) },
         )
     }
-    val review = ui.appListUpdate as? AppListUpdateState.Review
+    val review = ui.appListReview.status as? AppListUpdateState.Review
     if (review != null && review.request.generation == snapshot.daemonGeneration) {
         key(review.request) {
             AppListReviewDialog(
                 plan = review.plan,
                 blocklist = snapshot.state.appListBlocklist,
                 blocklistError = review.blocklistError,
-                onSaveBlocklist = { ui.saveAppListBlocklist(review.request, it) },
-                onApply = { ui.applyAppList(review.request, it) },
-                onDismiss = { ui.dismissAppListUpdate(review.request) },
+                onSaveBlocklist = { ui.appListReview.saveBlocklist(review.request, it) },
+                onApply = { ui.appListReview.apply(review.request, it) },
+                onDismiss = { ui.appListReview.dismiss(review.request) },
             )
         }
     }

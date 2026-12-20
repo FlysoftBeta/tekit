@@ -23,7 +23,11 @@ Companion checks its own management authority for the Assistant entry, Main User
 
 ### Dock 与安装窗口
 
-`DockController` 在 Primary 进程启动时预加载网格、图标和历史。Dock 通过 `DockCache` 缓存图标和缩略图，并按当前任务与历史条目修剪缓存。Dock 恢复前台时刷新数据，已在前台的 `singleTop` 窗口接受新的 `ASSIST` 时保留当前面板，被覆盖或暂停的窗口重新开始打开流程。Daemon 会话断开时，任务区显示不可用，本地应用网格可继续使用。任务结果仅用于发起请求的接入代次。Companion 等待 Daemon 连接与 Companion 会话通常最多 5 秒，正在 attach 时采用 60 秒上限，每 100 ms 检查，`dock.open` 只对 `UNAVAILABLE`、`DISCONNECTED`、`PERMISSION_DENIED` 在等待窗口内重试。超时或失败时转发窗口结束。修改 Assistant 入口组件时需同步 Daemon 的主用户设置目标 `app.tekit/app.tekit.DockActivity`。代码见 [Dock 目录](../../app/src/main/kotlin/app/tekit/dock) 和 [`DockScreen.kt`](../../app/src/main/kotlin/app/tekit/ui/DockScreen.kt)。
+[`DockController`](../../app/src/main/kotlin/app/tekit/dock/DockController.kt) loads the local app grid, icons and history when Primary starts. It builds the board for [`DockScreen`](../../app/src/main/kotlin/app/tekit/ui/DockScreen.kt) and trims the icon and thumbnail cache against current tasks and history. Resuming Dock refreshes its data. A new `ASSIST` intent leaves an already visible `singleTop` panel in place. If the window was covered or paused, it starts a fresh opening.
+
+Primary supplies Dock with [task operations](../../app/src/main/kotlin/app/tekit/primary/PrimaryDockTasks.kt) bound to a ready Daemon session. Task cards, usage history and snapshots use that session. Losing the connection makes recent tasks unavailable. The local app grid stays usable.
+
+Companion requests the fixed Primary Dock through `dock.open`. It checks every 100 ms for up to 5 seconds, or 60 seconds during a Daemon attachment. Only `UNAVAILABLE`, `DISCONNECTED` and `PERMISSION_DENIED` are retryable within that window. The forwarding window closes on failure or timeout. The Main User Assistant component configured by Daemon must match `app.tekit/app.tekit.DockActivity`.
 
 安装窗口使用 [`InstallViewModel`](../../app/src/main/kotlin/app/tekit/ui/InstallViewModel.kt) 跨 Activity 重建保留准备的文件。`InstallPackages.prepare` 检查源文件，分包选择可以切换和重置。域内安装在 Android 要求时打开系统确认窗口，完成后可打开已安装应用。域外窗口分别显示登记确认、登记结果和安装结果。登记遇到域外安装版本未知时另行确认，观测到版本冲突时拒绝登记。域外安装替换已知版本且应用列入 `alwaysRunApps` 时，完成页提示重启设备。两侧版本信息分别显示，并提示 Android 可能在用户之间共享同包名应用的版本。代码见 [`InstallScreen.kt`](../../app/src/main/kotlin/app/tekit/ui/InstallScreen.kt)，操作契约见 [安装更新](installation.md)。
 
@@ -37,7 +41,9 @@ Companion checks its own management authority for the Assistant entry, Main User
 
 - 一级目的地按 `Overview`、`Apps`、`Network`、`Device`、`Maintenance` 排列。小于 600 dp 时用底部导航，否则用侧边导航。常规页面宽度上限为 720 dp，有副栏的页面从 760 dp 起可双栏，上限为 1200 dp。
 - [`Navigator`](../../app/src/main/kotlin/app/tekit/ui/Navigation.kt) 保存一个目的地和路由栈。`Status`、`LocalPolicy`、`Logs`、`LogSettings` 使用常规页面，`Proxy`、`Config` 全屏并隐藏导航。选择目的地清空栈，返回弹出栈顶或返回 `Overview`。`rememberSaveableStateHolder` 按目的地或路由保存页面状态，移出栈的页面释放自身保存状态。
-- [`TekitUiState`](../../app/src/main/kotlin/app/tekit/ui/TekitUiState.kt) 管理 `busy`、应用页标签、目录加载与单包操作、审阅计划、密度界面状态、移除失败和分卷请求。阻塞操作运行在 `Dispatchers.IO`，页面结果发布在 Main。增加跨进程保留的用户意图时，写入带版本的 `AppState` 或采用有明确所有者的系统设置。
+- [`TekitUiState`](../../app/src/main/kotlin/app/tekit/ui/TekitUiState.kt) owns the shared settings busy flag, display trials, removal errors and requests for update volumes. Blocking work runs on `Dispatchers.IO`. UI results return to the main thread.
+- [`AppsUiState`](../../app/src/main/kotlin/app/tekit/ui/AppsUiState.kt) owns tab selection, the displayed catalogue and row actions. A session change clears the catalogue and invalidates pending reads. My Apps reads the Managed Profile directly.
+- [`AppListReviewState`](../../app/src/main/kotlin/app/tekit/ui/AppListReviewState.kt) owns the pending MDM list request and review dialog. It checks the request identity and Daemon generation before accepting a plan. Applying changes refreshes the catalogue. Both Apps owners use the same settings busy flag.
 
 页面共用 [`SettingsUi.kt`](../../app/src/main/kotlin/app/tekit/ui/SettingsUi.kt) 和 [`Design.kt`](../../app/src/main/kotlin/app/tekit/ui/Design.kt) 的布局、行与对话框组件。
 

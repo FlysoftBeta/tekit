@@ -35,8 +35,10 @@ internal sealed interface DockCardState {
     /**
      * Recent tasks: tapping brings the first of [taskIds] to the front, closing removes all of
      * them. The default presentation has one task per card; app adaptations may fold several.
+     * [generation] identifies the daemon attachment that supplied the task IDs.
      */
     data class Task(
+        val generation: Long,
         val taskIds: List<Int>,
         /** The task has a live process; false for tasks restored from disk. */
         val running: Boolean,
@@ -49,6 +51,7 @@ internal sealed interface DockCardState {
 /** Everything one presentation of the dock is built from. */
 internal data class DockInput(
     val tasks: List<RecentTask>,
+    val generation: Long,
     val history: DockHistory,
     val now: Long,
     /** Flattened components whose tasks are never shown: the dock itself. */
@@ -79,7 +82,9 @@ internal object DockPresenter {
         }
         val byRecency = visible
             .groupBy { it.packageName }
-            .flatMap { (packageName, group) -> presentPackage(group, input.appLabel(packageName), scores[packageName] ?: 0.0) }
+            .flatMap { (packageName, group) ->
+                presentPackage(group, input.generation, input.appLabel(packageName), scores[packageName] ?: 0.0)
+            }
             .sortedByDescending { it.lastActiveAt }
         val first = byRecency.firstOrNull()
         // The foreground package is whoever resumed last, which may be another app's activity
@@ -122,6 +127,7 @@ internal object DockPresenter {
     /** Default presentation: every task is its own card. */
     private fun presentPackage(
         tasks: List<RecentTask>,
+        generation: Long,
         appLabel: String,
         score: Double,
     ): List<DockCard> = tasks.map { task ->
@@ -134,7 +140,7 @@ internal object DockPresenter {
             subtitle = appLabel.takeIf { it != title },
             lastActiveAt = task.lastActiveAt,
             score = score,
-            state = DockCardState.Task(listOf(task.taskId), running = task.running),
+            state = DockCardState.Task(generation, listOf(task.taskId), running = task.running),
         )
     }
 }

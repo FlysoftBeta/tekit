@@ -51,46 +51,34 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import app.tekit.R
-import app.tekit.primary.apps.SystemApp
 import app.tekit.state.AppConfig
 
 @Composable
 internal fun AppsScreen(
     snapshot: ProductRuntime.Snapshot,
-    tab: AppsTab,
-    catalogue: MdmApps?,
-    systemLoading: Boolean,
-    systemError: String?,
-    systemBusy: Set<String>,
+    apps: AppsUiState,
     appListUpdate: AppListUpdateState,
-    busy: Boolean,
-    onSelectTab: (AppsTab) -> Unit,
-    onReloadSystemApps: () -> Unit,
-    onUninstallOutside: (String) -> Unit,
-    onDeleteOutsideRegistration: (String) -> Unit,
     onUpdateConfig: ((AppConfig) -> AppConfig) -> Unit,
-    onInstallSystemApp: (SystemApp) -> Unit,
-    onUpdateSystemApp: (SystemApp) -> Unit,
-    onUninstallSystemApp: (SystemApp) -> Unit,
     onOpenStatus: () -> Unit,
 ) {
     val tabStates = rememberSaveableStateHolder()
+    val catalogue = apps.catalogue
     Column(Modifier.fillMaxSize()) {
-        AppsTabRow(tab = tab, onSelect = onSelectTab)
+        AppsTabRow(tab = apps.tab, onSelect = apps::selectTab)
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            when (tab) {
+            when (apps.tab) {
                 AppsTab.MINE -> tabStates.SaveableStateProvider(AppsTab.MINE.name) {
                     ProfileAppsScreen()
                 }
                 AppsTab.OUTSIDE -> OutsideAppsScreen(
                     snapshot = snapshot,
                     catalogue = catalogue,
-                    loading = systemLoading,
-                    error = systemError,
-                    busy = busy || systemBusy.isNotEmpty(),
-                    onReload = onReloadSystemApps,
-                    onUninstall = onUninstallOutside,
-                    onDeleteRegistration = onDeleteOutsideRegistration,
+                    loading = apps.loading,
+                    error = apps.loadError,
+                    busy = apps.busy || apps.busySystemPackages.isNotEmpty(),
+                    onReload = apps::loadCatalogue,
+                    onUninstall = apps::uninstallOutside,
+                    onDeleteRegistration = apps::deleteOutsideRegistration,
                     onUpdateConfig = onUpdateConfig,
                     onOpenStatus = onOpenStatus,
                 )
@@ -99,16 +87,16 @@ internal fun AppsScreen(
                     apps = remember(catalogue, snapshot.state) {
                         catalogue?.let { systemAppsOf(it, snapshot.state) }.orEmpty()
                     },
-                    loading = systemLoading,
-                    error = systemError,
-                    busyPackages = systemBusy,
-                    pageBusy = busy,
+                    loading = apps.loading,
+                    error = apps.loadError,
+                    busyPackages = apps.busySystemPackages,
+                    pageBusy = apps.busy,
                     update = appListUpdate,
-                    onReload = onReloadSystemApps,
+                    onReload = apps::loadCatalogue,
                     onOpenStatus = onOpenStatus,
-                    onInstall = onInstallSystemApp,
-                    onUpdate = onUpdateSystemApp,
-                    onUninstall = onUninstallSystemApp,
+                    onInstall = apps::installSystemApp,
+                    onUpdate = apps::updateSystemApp,
+                    onUninstall = apps::uninstallSystemApp,
                 )
             }
         }

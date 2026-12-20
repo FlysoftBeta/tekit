@@ -16,8 +16,10 @@ import app.tekit.protocol.HelloResult
 import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PermissionSnapshot
+import app.tekit.protocol.RecentTasks
 import app.tekit.protocol.RpcError
 import app.tekit.protocol.RpcException
+import app.tekit.protocol.TaskParams
 import app.tekit.protocol.encodeJson
 import app.tekit.state.AppState
 import app.tekit.state.AppStateCodec
@@ -38,6 +40,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -54,6 +57,7 @@ class PrimaryDaemonSessionTest {
         daemon.answerIdentity()
         val policy = daemon.next(Methods.SystemPolicy)
         assertFalse(fixture.session.client.isAvailable())
+        assertNull(fixture.session.readyDockTasks())
         policy.success(Methods.SystemPolicy, Unit)
         val permissions = daemon.next(Methods.SystemPermissions)
         assertFalse(fixture.session.client.isAvailable())
@@ -66,6 +70,7 @@ class PrimaryDaemonSessionTest {
         daemon.completeHandshake()
         retry?.join()
         assertSame(attachment, fixture.session.readyAttachment())
+        assertEquals(attachment.generation, fixture.session.readyDockTasks()?.generation)
         assertEquals(listOf(attachment), fixture.ready)
     }
 
@@ -121,6 +126,45 @@ class PrimaryDaemonSessionTest {
             assertSame(newA, ready.session)
             assertFalse(fixture.ready.contains(b))
             assertTrue(daemonB.calls.tryReceive().isFailure)
+        }
+    }
+
+    @Test
+    fun dockTaskOperationsAndRepliesStayOnTheirOriginalAttachment() = withSession { fixture ->
+        val daemon = FakeDaemon()
+        fixture.attach(daemon, 1)
+        daemon.completeHandshake()
+        fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first()
+        val oldTasks = checkNotNull(fixture.session.readyDockTasks())
+
+        coroutineScope {
+            val recents = async(start = CoroutineStart.UNDISPATCHED) { runCatching { oldTasks.recentTasks() } }
+            val oldRecents = daemon.next(Methods.TasksRecent)
+            val start = async(start = CoroutineStart.UNDISPATCHED) { runCatching { oldTasks.startTask(43) } }
+            val oldStart = daemon.next(Methods.TasksStart)
+
+            // Attaching the same Binder again gives it a new generation.
+            val replacement = fixture.attach(daemon, 2)
+            assertNull(fixture.session.readyDockTasks())
+            daemon.completeHandshake()
+            fixture.session.state.filterIsInstance<PrimaryDaemonSession.State.Ready>().first { it.session === replacement }
+            val newTasks = checkNotNull(fixture.session.readyDockTasks())
+
+            oldRecents.success(Methods.TasksRecent, RecentTasks(emptyList()))
+            oldStart.fail(ErrorCode.NOT_FOUND)
+            assertEquals(ErrorCode.DISCONNECTED, (recents.await().exceptionOrNull() as RpcException).code)
+            assertEquals(ErrorCode.DISCONNECTED, (start.await().exceptionOrNull() as RpcException).code)
+
+            val remove = runCatching { oldTasks.removeTask(43) }
+            assertEquals(ErrorCode.UNAVAILABLE, (remove.exceptionOrNull() as RpcException).code)
+            assertNull(oldTasks.openTaskSnapshot(43))
+            assertTrue(daemon.calls.tryReceive().isFailure)
+
+            val removeCurrent = async(start = CoroutineStart.UNDISPATCHED) { newTasks.removeTask(43) }
+            val removal = daemon.next(Methods.TasksRemove)
+            assertEquals(encodeJson(Methods.TasksRemove.params, TaskParams(43)).toString(), removal.params)
+            removal.success(Methods.TasksRemove, Unit)
+            removeCurrent.await()
         }
     }
 

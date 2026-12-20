@@ -21,6 +21,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -42,6 +44,7 @@ internal class PrimaryDaemonSession(
             val session: Attachment,
             val status: DaemonStatus,
             val permissions: PermissionSnapshot,
+            val dockTasks: PrimaryDockTasks,
             val refreshError: String? = null,
         ) : State(session)
 
@@ -69,6 +72,10 @@ internal class PrimaryDaemonSession(
     val attached: Boolean get() = attachments.value != null
 
     fun readyAttachment(): Attachment? = (current as? State.Ready)?.session
+
+    fun readyDockTasks(): PrimaryDockTasks? = (current as? State.Ready)?.dockTasks
+
+    val dockTaskSessions = state.map { readyDockTasks() }.distinctUntilChanged()
 
     val client = DaemonClient(::readyAttachment, ::readyAttachment, createCallback)
 
@@ -183,7 +190,8 @@ internal class PrimaryDaemonSession(
                 rpc.call(Methods.SystemPolicy, policy)
                 stage = "读取权限状态失败"
                 val permissions = rpc.call(Methods.SystemPermissions, Unit)
-                if (finish(attempt, State.Ready(attachment, status, permissions))) onReady(attachment)
+                val dockTasks = PrimaryDockTasks(attachment.generation, clientFor(attachment), client)
+                if (finish(attempt, State.Ready(attachment, status, permissions, dockTasks))) onReady(attachment)
             }
         } catch (failure: RpcException) {
             finish(attempt, State.Failed(attachment, "$stage：${failure.describe()}"))

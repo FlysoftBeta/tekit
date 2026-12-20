@@ -389,7 +389,7 @@ private fun TileBoard(layout: DockLayout, state: DockUiState, now: Long, actions
     ) {
         Box(Modifier.size(layout.width.coerceAtLeast(0.dp), blockSpan(grid.rows * 2))) {
             layout.previous?.let { previous ->
-                key(previous.key) {
+                key(previous.key, state.daemonGeneration) {
                     val width by animateDpAsState(layout.previousWidth, label = "previous-width")
                     TaskTile(
                         card = previous,
@@ -404,7 +404,7 @@ private fun TileBoard(layout: DockLayout, state: DockUiState, now: Long, actions
                 }
             }
             for (tile in grid.tiles) {
-                key(tile.card.key) {
+                key(tile.card.key, state.daemonGeneration) {
                     val x by animateDpAsState(layout.gridStart + HALF_STEP * tile.column, label = "tile-x")
                     val y by animateDpAsState(HALF_STEP * tile.row, label = "tile-y")
                     val width by animateDpAsState(blockSpan(tile.size.columns), label = "tile-width")
@@ -470,7 +470,7 @@ private fun TaskTile(
                 translationY = offset.value
                 alpha = 1f + (offset.value / (dismissDistance * 2)).coerceIn(-0.9f, 0f)
             }
-            .pointerInput(card.key) {
+            .pointerInput(card.key, card.state) {
                 detectVerticalDragGestures(
                     onDragEnd = {
                         scope.launch {
