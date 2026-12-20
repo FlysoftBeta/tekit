@@ -11,7 +11,6 @@ import app.tekit.daemon.ensure.stopEnsureEngines
 import app.tekit.daemon.install.InstallHandlers
 import app.tekit.daemon.install.UninstallHandlers
 import app.tekit.daemon.mdm.AppListHandlers
-import app.tekit.daemon.mdm.BootCoordinator
 import app.tekit.daemon.mdm.HelperPolicyStore
 import app.tekit.daemon.mdm.MdmAppHandlers
 import app.tekit.daemon.mdm.MdmCatalog
@@ -32,10 +31,12 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
 import java.io.IOException
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * Everything the daemon instance owns: the instance lock, the system Context, the provider and
@@ -138,8 +139,6 @@ internal class DaemonRuntime {
     /** Completed when the first [session] is published. */
     private val firstSession = Job()
 
-    private lateinit var bootCoordinator: BootCoordinator
-
     /** Verifies the target, claims the instance and starts serving. */
     fun start(targetUserId: Int) {
         this.targetUserId = DaemonTarget.requireValid(targetUserId)
@@ -155,12 +154,13 @@ internal class DaemonRuntime {
         settings = SettingsStore(providers, targetUserId)
         mdmCatalog = MdmCatalog(providers)
         helperPolicy = HelperPolicyStore(providers)
+        val display = DisplayDensity(
+            { (companionSession ?: session)?.windowManager },
+            Endpoints.USER_ID,
+        )
         mainScope = MainScope(
             settings = mainSettings,
-            display = DisplayDensity(
-                { (companionSession ?: session)?.windowManager },
-                Endpoints.USER_ID,
-            ),
+            display = DisplayRouter(display),
             helperPolicy = helperPolicy,
             companionAttached = { companionSession != null },
             primaryBinding = { primaryBinding },
@@ -198,7 +198,6 @@ internal class DaemonRuntime {
         ManagedProfileDeleteHandlers(this).register(handlers)
         DisplayHandlers(this).register(handlers)
         TaskHandlers(this).register(handlers)
-        bootCoordinator = BootCoordinator(this)
         val bridgeTargets = daemonBridgeTargets(targetUserId)
         bridge = AppBridge(
             providers = providers,
@@ -229,7 +228,7 @@ internal class DaemonRuntime {
         CoreHandlers(this).register(handlers)
         SystemHandlers(this).register(handlers)
         // Restoring an open trial needs the window manager from a live App session.
-        lifecycle.onExit("main display density") { mainScope.display.close() }
+        lifecycle.onExit("main display density", display::close)
         lifecycle.onExit("App bridge") { bridge.stop() }
         lifecycle.onExit("Companion App bridge") { companionBridge.stop() }
         lifecycle.onExit("ensure engine") { stopEnsureEngines(mainScope.ensureEngine) }
@@ -325,7 +324,7 @@ internal class DaemonRuntime {
         return false
     }
 
-    /** Records a startup-step failure so `system.status` reports it like a handler failure. */
+    /** Records an operation failure for `system.status`. */
     fun recordError(message: String) {
         lastError = message
     }
@@ -353,11 +352,7 @@ internal class DaemonRuntime {
         }
     }
 
-    /**
-     * Publishes the main-user companion session. The companion neither replaces the primary
-     * session nor publishes packages, the installer, Ensure or the first-session completion. Its
-     * attach only measures the main display baseline; the self MDM row is not tied to it.
-     */
+    /** Publishes the Main User Companion session and requests a display baseline measurement. */
     private fun onCompanionAttached(session: AppSession) {
         companionSession = session
         Log.i(
@@ -365,7 +360,17 @@ internal class DaemonRuntime {
             "Companion ${session.packageName} ${DaemonVersion.productVersion} " +
                 "(versionCode ${session.versionCode}) attached as uid ${session.appUid}",
         )
-        bootCoordinator.onCompanionAttached()
+        scope.launch {
+            try {
+                mainScope.display.baseline(measure = true)
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Throwable) {
+                val detail = failure.describe()
+                recordError("display baseline: $detail")
+                Log.e(TAG, "could not measure the display baseline: $detail", failure)
+            }
+        }
     }
 
     private fun onCompanionDetached() {

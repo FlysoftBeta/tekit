@@ -59,6 +59,8 @@ node tools/emulator/run.js --avd tekit28_aosp `
 
 The app list tests use Android pipes for GZIP decoding, upload limits and file descriptor lifecycle. The catalogue tests use Android `ContentValues`, `MatrixCursor` and an in-memory Provider test double to cover sync planning, writes, retention of tekit's own entry, failure retries and cursor fields. The test double keeps OEM operations local to the test.
 
+The [density trial tests](../../daemon/src/androidTest/kotlin/app/tekit/daemon/system/DisplayDensityTest.kt) use an in-memory display with the production 10-second timer. They check rollback after a failed replacement or cancellation, retry after a failed timed restore and baseline measurement during a trial. The test supplies density readings and records writes locally. It leaves the emulator's display density unchanged.
+
 On Android 9, the [instance lock test](../../daemon/src/androidTest/kotlin/app/tekit/daemon/DaemonLockInstrumentedTest.kt) binds the Daemon lock socket from an ordinary test UID. It checks that a probe produces only EOF, a handoff sends `0x59` once, and takeover times out while the holder keeps the lock. Binding failure fails the test. This case covers contention and timeout. A successful handoff requires a peer with the system UID.
 
 <a id="android-9-工作资料建置"></a>

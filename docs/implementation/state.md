@@ -101,7 +101,7 @@ Primary's product record is the only source of these preferences. Companion expo
 | `packages`, `installer` | Built from the Primary session's package service references and cleared when that session detaches. |
 | `mainScope` | Holds Main User resources. The first Primary attachment creates the Ensure engine for the instance. |
 | `mainScope.ensureEngine.policy` | The last `system.policy` payload. The Ensure engine can apply it when Main User has `app.tekit` installed. |
-| `mainScope.baseline` | The first successful baseline measurement, triggered by Companion attachment or a `display.baseline(measure=true)` request. |
+| `mainScope.display` | Companion attachment and `display.baseline(measure=true)` use the same display router. It retains the first successful measurement for the lifetime of the Daemon instance. |
 | `cgroupDetached`, `lastError` | The cgroup detach result and most recent recorded failure, reported by `system.status`. |
 
 After a restart, Daemon rebuilds its sessions, policy, and display baseline from attachments, policy submissions, and measurements. Companion setup, Companion removal, and Managed Profile deletion each produce their own result. Removal and deletion confirmation failures can also update `lastError`. The separate `Settings.Global.tekit_companion_setup_journal` records temporary Main User changes for recovery by the next `companion.setup` before it starts new work. [Daemon state and recovery](daemon.md#companion-setup-and-recovery)

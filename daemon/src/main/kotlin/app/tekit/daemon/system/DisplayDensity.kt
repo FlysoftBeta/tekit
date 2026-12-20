@@ -1,8 +1,6 @@
 package app.tekit.daemon.system
 
-import android.os.RemoteException
 import android.util.Log
-import android.view.Display
 import android.view.IWindowManager
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
@@ -14,17 +12,16 @@ import java.util.concurrent.TimeUnit
 /**
  * The default display's density override, driven the way `wm density` does it.
  *
- * The window manager binder is supplied by the attached App: the daemon's vendor domain cannot look
- * up `window_service`, so it uses the same bridge-binder pattern as the package services.
- *
  * A change made by [tryDensity] is a trial: the class owns a ten-second timer that restores the
  * previous density unless [confirm] is called. [cancel] and [close] restore immediately. The class
  * is the owner of its timer, so no external scope can drop the rollback.
  */
 internal class DisplayDensity(
-    private val windowManager: () -> IWindowManager?,
-    private val userId: Int,
+    private val display: DisplayDensityAccess,
 ) : AutoCloseable, DisplayControl {
+    constructor(windowManager: () -> IWindowManager?, userId: Int) :
+        this(WindowManagerDisplayDensity(windowManager, userId))
+
     private val lock = Any()
     private val scheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "tekit-daemon-display").apply { isDaemon = true }
@@ -37,20 +34,11 @@ internal class DisplayDensity(
     private var trial: Trial? = null
     private var closed = false
 
-    /** Prefers the panel's initial density, falling back to the current base density. */
+    /** Prefers the panel's initial density, followed by the trial's restore density or base density. */
     override fun baseline(): Int {
         synchronized(lock) {
             checkOpen()
-            val initial = try {
-                call { getInitialDisplayDensity(Display.DEFAULT_DISPLAY) }
-            } catch (failure: RpcException) {
-                // Some OEM window managers do not expose the initial density; use the base one.
-                null
-            }
-            if (initial != null && initial > 0) {
-                return initial
-            }
-            return currentDensity()
+            return initialDensity() ?: trial?.restore ?: currentDensity()
         }
     }
 
@@ -63,17 +51,16 @@ internal class DisplayDensity(
             checkOpen()
             requirePositiveDensity(density)
             val open = trial
-            open?.timer?.cancel(false)
-            val restore = open?.restore ?: currentDensity()
+            val next = Trial(open?.restore ?: currentDensity())
             apply(density)
-            val next = Trial(restore)
-            trial = next
             next.timer = scheduler.schedule(
                 { revert(next) },
                 TRIAL_TIMEOUT_MS,
                 TimeUnit.MILLISECONDS,
             )
-            return restore
+            open?.timer?.cancel(false)
+            trial = next
+            return next.restore
         }
     }
 
@@ -90,8 +77,8 @@ internal class DisplayDensity(
     override fun cancel() {
         synchronized(lock) {
             val open = trial ?: return
-            open.timer?.cancel(false)
             apply(open.restore)
+            open.timer?.cancel(false)
             trial = null
         }
     }
@@ -133,9 +120,9 @@ internal class DisplayDensity(
             if (trial !== expected) {
                 return
             }
-            trial = null
             try {
                 apply(expected.restore)
+                trial = null
                 Log.i(TAG, "density trial expired; restored ${expected.restore}")
             } catch (failure: RpcException) {
                 Log.e(TAG, "could not restore density ${expected.restore}: ${failure.describe()}", failure)
@@ -144,63 +131,34 @@ internal class DisplayDensity(
     }
 
     private fun currentDensity(): Int {
-        val density = call { getBaseDisplayDensity(Display.DEFAULT_DISPLAY) }
+        val density = display.readBaseDensity()
         if (density <= 0) {
             throw RpcException(ErrorCode.UNAVAILABLE, "window manager reported density $density")
         }
         return density
     }
 
+    private fun initialDensity(): Int? {
+        return try {
+            display.readInitialDensity().takeIf { it > 0 }
+        } catch (_: RpcException) {
+            // Some OEM window managers do not expose the initial density.
+            null
+        }
+    }
+
     /** The device's own density is expressed as no override. */
     private fun apply(density: Int) {
-        val initial = try {
-            call { getInitialDisplayDensity(Display.DEFAULT_DISPLAY) }
-        } catch (failure: RpcException) {
-            0
-        }
-        if (initial > 0 && density == initial) {
-            call { clearForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, userId) }
+        if (density == initialDensity()) {
+            display.clearForcedDensity()
         } else {
-            call { setForcedDisplayDensityForUser(Display.DEFAULT_DISPLAY, density, userId) }
+            display.setForcedDensity(density)
         }
     }
 
     private fun checkOpen() {
         if (closed) {
             throw RpcException(ErrorCode.UNAVAILABLE, "the display density owner is closed")
-        }
-    }
-
-    private inline fun <T> call(block: IWindowManager.() -> T): T {
-        val manager = windowManager()
-            ?: throw RpcException(
-                ErrorCode.UNAVAILABLE,
-                "the App is not attached; the window manager is unavailable",
-            )
-        return try {
-            manager.block()
-        } catch (failure: RemoteException) {
-            throw RpcException(
-                ErrorCode.DISCONNECTED,
-                "the window manager call failed: ${failure.describe()}",
-                failure,
-            )
-        } catch (failure: SecurityException) {
-            throw RpcException(
-                ErrorCode.PERMISSION_DENIED,
-                "the window manager refused: ${failure.describe()}",
-                failure,
-            )
-        } catch (failure: IllegalArgumentException) {
-            throw RpcException(ErrorCode.BAD_REQUEST, "bad window manager arguments: ${failure.describe()}", failure)
-        } catch (failure: LinkageError) {
-            throw RpcException(
-                ErrorCode.INTERNAL,
-                "the window manager binder changed shape: ${failure.describe()}",
-                failure,
-            )
-        } catch (failure: RuntimeException) {
-            throw RpcException(ErrorCode.INTERNAL, "the window manager call failed: ${failure.describe()}", failure)
         }
     }
 

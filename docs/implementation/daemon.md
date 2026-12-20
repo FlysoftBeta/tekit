@@ -56,17 +56,16 @@ The Primary bridge opens the Provider in the target Managed Profile and expects 
 
 Package operations capture one binding for installation, removal and readback. A replacement during preparation fails the attachment check with `UNAVAILABLE`. Updating Primary can itself disconnect the session, so confirmation after dispatch reads the installed APK through the captured package service.
 
-Companion checks its local management authority in the Provider in user 0 before accepting its own attachment. A missing owner or inactive admin prevents this attachment. Primary's session stays available independently. Companion attach triggers display baseline measurement through `BootCoordinator`. Measurement failures set `lastError` and leave the session usable. [Bridge roles and authentication](bridge.md)
+Companion checks its local management authority in the Provider in user 0 before accepting its own attachment. A missing owner or inactive admin prevents this attachment. Primary's session stays available independently. When Companion attaches, Daemon requests the Main User display baseline asynchronously. A failed measurement sets `lastError` and leaves the session usable. A later attachment or explicit measurement can retry. [Bridge roles and authentication](bridge.md)
 
 | `MainScope` resource | Lifetime and source |
 | --- | --- |
 | `settings` | A user 0 `SettingsStore` for the life of the instance. |
-| `display` | A user 0 display owner for the life of the instance. It takes the window manager from Companion when attached and otherwise from Primary. |
+| `display` | One `DisplayRouter` serializes measurements and retains the first successful baseline for this Daemon instance. `DisplayDensity` takes the window manager from Companion when attached and otherwise from Primary. |
 | `packages` | User 0 package service from the current Primary binding. Unavailable while Primary is detached. |
 | `ensureEngine` | Created on the first Primary attach and retained for the life of the instance. |
 | Companion presence for permission reads | An attached Companion session establishes presence. Otherwise Daemon checks the Main User package service. An absent package reports accessibility disabled. |
 | `mainCompanionInstalled` | A live lookup in the user 0 package service. An absent package or unavailable lookup reads as false. |
-| `baseline` | The first successful measurement, triggered by Companion attach or an explicit request. |
 
 ## Main User policy reconciliation
 
@@ -102,7 +101,8 @@ Cleanup uses the captured services to restore the resources changed during the a
 
 ## Display, tasks, and device operations
 
-- `display.baseline` returns the Main User's recorded density. When the baseline is missing, `measure=true` requests a measurement. Otherwise the result is `NOT_FOUND`. `display.try` requires a Primary session and a positive density. A trial starts a 10-second restoration timer and repeated trials preserve the original restore value. `display.confirm` clears the timer and keeps the trial density. `display.cancel` and display owner shutdown restore an open trial. Display calls require an attached Primary. A missing window manager returns `UNAVAILABLE`, a disconnected one returns `DISCONNECTED`, and a security rejection returns `PERMISSION_DENIED`.
+- `display.baseline` returns the Main User's recorded density. If the baseline is missing, `measure=true` requests a measurement and `measure=false` returns `NOT_FOUND`. The measurement uses the panel's initial density when available. Its fallback is the pre-trial density during a trial and the current base density otherwise.
+- `display.try` requires a positive density. The first trial saves the current density. Each successful trial starts a 10-second restoration timer and preserves the original restore value. A failed replacement or cancellation leaves the existing timer armed. `display.confirm` clears the timer and keeps the trial density. If the timed restore fails, `display.cancel` or Daemon shutdown can retry the restore. Display calls require an attached Primary. A missing window manager returns `UNAVAILABLE`, a disconnected one returns `DISCONNECTED`, and a security rejection returns `PERMISSION_DENIED`. [DisplayDensity](../../daemon/src/main/kotlin/app/tekit/daemon/system/DisplayDensity.kt)
 - `system.startActivity` is an exclusive Primary call that takes a flattened `package/activity` component and targets the Managed Profile. It waits up to 30 seconds. A timeout returns `TIMEOUT` and a nonzero exit returns `INTERNAL`. [Activity start constraints](../primitives/09-system-context.md)
 - `system.reboot` delegates to Android's `PowerManager`. A security rejection returns `PERMISSION_DENIED` and an unsupported operation returns `INTERNAL`. A reboot can interrupt the reply.
 - `SystemTasks` reads up to 32 recent tasks in the target Managed Profile. It uses `IActivityTaskManager` on Android 10 and later, and `IActivityManager` on Android 9. It filters by installation state when the package service is available and converts task times to wall-clock time. Task snapshots are returned on a JPEG pipe.
@@ -135,4 +135,4 @@ Register generic and file methods with `Handlers` or `FileHandlers`, and methods
 | [CompanionSetupHandlers](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionSetupHandlers.kt), [CompanionSetupFlow](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionSetupFlow.kt), [CompanionSetupRecovery](../../daemon/src/main/kotlin/app/tekit/daemon/companion/CompanionSetupRecovery.kt) | Setup, verification, and recovery |
 | [FrameworkInstall](../../daemon/src/main/kotlin/app/tekit/daemon/install/FrameworkInstall.kt), [UpdateFlow](../../daemon/src/main/kotlin/app/tekit/daemon/update/UpdateFlow.kt) | Package installation and Primary update readback |
 | [DisplayRouting](../../daemon/src/main/kotlin/app/tekit/daemon/DisplayRouting.kt), [SystemHandlers](../../daemon/src/main/kotlin/app/tekit/daemon/SystemHandlers.kt), [CoreHandlers](../../daemon/src/main/kotlin/app/tekit/daemon/CoreHandlers.kt) | Display and system operations |
-| [BootCoordinator](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/BootCoordinator.kt), [SelfRegistration](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/SelfRegistration.kt) | Display baseline and catalogue self row |
+| [SelfRegistration](../../daemon/src/main/kotlin/app/tekit/daemon/mdm/SelfRegistration.kt) | Catalogue self row |

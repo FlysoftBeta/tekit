@@ -14,50 +14,37 @@ import app.tekit.protocol.RpcException
  * The density surface the App drives: measure the device baseline once, try a density with a
  * ten-second rollback, then confirm or cancel that trial.
  *
- * [app.tekit.daemon.system.DisplayDensity] owns the override and its timer. This class only enforces
- * the App-facing rules: the App must be attached, the measured baseline is recorded so later calls
- * return it instead of measuring again, and a trial density must be positive.
- *
- * [DisplayRouter] addresses the main-user display, the fixed secondary scope of every daemon.
+ * All calls require an attached Primary. [DisplayRouter] owns the measured Main User baseline.
+ * [app.tekit.daemon.system.DisplayDensity] owns the override and its timer.
  */
 internal class DisplayHandlers(private val runtime: DaemonRuntime) {
-    private val displays = DisplayRouter(
-        display = runtime.mainScope.display,
-        recordedBaseline = { runtime.mainScope.baseline },
-        recordBaseline = runtime.mainScope::recordBaseline,
-    )
+    private val display = runtime.mainScope.display
 
     fun register(handlers: Handlers) = with(handlers) {
         on(Methods.DisplayBaseline) { params -> baseline(params) }
         on(Methods.DisplayTry) { params -> trial(params) }
         on(Methods.DisplayConfirm) {
             requireAttached()
-            displays.confirm()
+            display.confirm()
         }
         on(Methods.DisplayCancel) {
             requireAttached()
-            displays.cancel()
+            display.cancel()
         }
     }
 
-    /**
-     * Returns the density measured at startup. When the startup path could not measure it,
-     * [DisplayBaselineParams.measure] lets the App request a measurement now; it is recorded, so no
-     * later call measures the device again.
-     */
     private fun baseline(params: DisplayBaselineParams): DisplayBaseline {
         requireAttached()
-        return DisplayBaseline(displays.baseline(params.measure))
+        return DisplayBaseline(display.baseline(params.measure))
     }
 
     /** Starts a trial and returns the density the ten-second timer restores if it is not confirmed. */
     private fun trial(params: DisplayDensityParams): DisplayTrial {
         requireAttached()
         requirePositiveDensity(params.density)
-        return DisplayTrial(displays.tryDensity(params.density))
+        return DisplayTrial(display.tryDensity(params.density))
     }
 
-    /** The display service does not need the App, but this API is App-facing. */
     private fun requireAttached() {
         if (runtime.session == null) {
             throw RpcException(ErrorCode.UNAVAILABLE, "the App is not attached")
