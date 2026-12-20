@@ -4,8 +4,11 @@ import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.os.SystemClock
-import app.tekit.currentUserId
 import app.tekit.ManagementAuthority
+import app.tekit.currentUserId
+import app.tekit.sharing.testfixture.VPN_OWNER_SMOKE_ADDRESS
+import app.tekit.sharing.testfixture.VPN_OWNER_SMOKE_TIMEOUT_MS
+import app.tekit.sharing.testfixture.VpnOwnerSmokeResult
 import app.tekit.sharing.testfixture.VpnPolicySmokeReceiver
 import app.tekit.sharing.testfixture.VpnPolicySmokeState
 import app.tekit.sharing.testfixture.hasVpnSmokeProfileOwner
@@ -16,13 +19,15 @@ import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
 import app.tekit.vpn.isForwarderTunAttachedForSmoke
+import java.net.InetSocketAddress
+import java.net.Socket
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 
-/** Checks both users' policy and the production TUN handoff without sending test traffic. */
+/** Checks both users' policy, the production TUN handoff and socket owner routing. */
 internal class VpnPolicySmoke(
     private val app: Context,
     private val profileUser: Int,
@@ -117,6 +122,18 @@ internal class VpnPolicySmoke(
         // The debug READ broadcast can bring Primary up. Require a live TUN before using it.
         awaitState(phase, VpnPolicySmokeState.expected(true), expectedAttached = true)
         awaitBoth(wanted = true, phase = phase)
+    }
+
+    fun verifyOwners(phase: String) {
+        assertTrue("$companionSide expected TUN acknowledgment $phase", isForwarderTunAttachedForSmoke())
+        val port = requestPrimary(VpnPolicySmokeReceiver.CHECK_OWNERS)?.toIntOrNull()
+        check(port != null && port in 1..65535) { "$primarySide did not return a probe port $phase" }
+        val result = Socket().use { socket ->
+            socket.soTimeout = VPN_OWNER_SMOKE_TIMEOUT_MS
+            socket.connect(InetSocketAddress(VPN_OWNER_SMOKE_ADDRESS, port), VPN_OWNER_SMOKE_TIMEOUT_MS)
+            VpnOwnerSmokeResult.entries.getOrNull(socket.getInputStream().read())
+        }
+        assertEquals("VPN owner routing $phase", VpnOwnerSmokeResult.PASSED, result)
     }
 
     private fun awaitBoth(wanted: Boolean, phase: String) {

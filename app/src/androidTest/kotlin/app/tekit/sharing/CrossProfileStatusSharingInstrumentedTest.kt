@@ -198,12 +198,15 @@ class CrossProfileStatusSharingInstrumentedTest {
             }
             awaitProfilePointerRecovery()
             assertStatusReadGrantUnchanged(profileUser, firstPermission)
+            verifyOwners("before stopping the profile")
 
             activeBridge = verifyStatusSharingAcrossProfileRestart(
                 profileUser, profile, firstPermission, firstUri, activeBridge, vpnWanted = true,
                 whileStopped = { awaitProfileUnavailable("while the profile is stopped") },
                 afterUnlock = { awaitProfileRestartRecovery() },
             )
+            verifyOwners("after restarting the profile")
+            instrumentation.sendStatus(2, Bundle().apply { putString("tekitVpnOwners", "passed") })
             instrumentation.sendStatus(2, Bundle().apply { putString("tekitLiveProfileRestart", "passed") })
         }) { wanted ->
             val value = if (wanted) R.string.status_sharing_preference_on else R.string.status_sharing_preference_off

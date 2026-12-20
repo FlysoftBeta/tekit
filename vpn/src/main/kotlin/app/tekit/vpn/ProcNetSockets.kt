@@ -11,39 +11,48 @@ import java.net.InetSocketAddress
  */
 internal object ProcNetSockets {
     private const val IPPROTO_TCP = 6
+    private const val WILDCARD_MATCH = 1
+    private const val EXACT_MATCH = 2
     private val whitespace = Regex("\\s+")
 
-    /** The uid of the socket bound to [local], or null when no table row matches. */
+    /** The uid of the best match for [local], or null if it is missing or ambiguous. */
     fun ownerUid(protocol: Int, local: InetSocketAddress): Int? {
         val name = if (protocol == IPPROTO_TCP) "tcp" else "udp"
         // An IPv4 connection on a dual-stack socket is listed in the v6 table as ::ffff:a.b.c.d.
         val tables = if (local.address is Inet4Address) listOf(name, name + "6") else listOf(name + "6")
-        for (table in tables) {
-            val rows = runCatching { File("/proc/net/$table").readLines() }.getOrNull() ?: continue
-            findUid(rows, local)?.let { return it }
+        val rows = tables.mapNotNull { table ->
+            runCatching { File("/proc/net/$table").readLines() }.getOrNull()
         }
-        return null
+        return findUid(rows, local)
     }
 
     /**
-     * Picks the row whose local port matches [local]; an exact address wins over a wildcard bind,
-     * which unconnected UDP sockets use.
+     * An exact address wins over a wildcard bind, which unconnected UDP sockets use. The best
+     * matches across the applicable tables must agree on one uid.
      */
-    fun findUid(rows: List<String>, local: InetSocketAddress): Int? {
-        var wildcard: Int? = null
-        for (row in rows.drop(1)) {
+    fun findUid(tables: List<List<String>>, local: InetSocketAddress): Int? {
+        var bestRank = 0
+        var bestUid: Int? = null
+        for (row in tables.asSequence().flatMap { it.asSequence().drop(1) }) {
             val columns = row.trim().split(whitespace)
             if (columns.size < 8) continue
             val (addressHex, portHex) = columns[1].split(':').takeIf { it.size == 2 } ?: continue
             if (portHex.toIntOrNull(16) != local.port) continue
             val uid = columns[7].toIntOrNull() ?: continue
             val address = decodeAddress(addressHex) ?: continue
-            when {
-                address == local.address -> return uid
-                address.isAnyLocalAddress && wildcard == null -> wildcard = uid
+            val rank = when {
+                address == local.address -> EXACT_MATCH
+                address.isAnyLocalAddress -> WILDCARD_MATCH
+                else -> continue
+            }
+            if (rank > bestRank) {
+                bestRank = rank
+                bestUid = uid
+            } else if (rank == bestRank && uid != bestUid) {
+                bestUid = null
             }
         }
-        return wildcard
+        return bestUid
     }
 
     /**

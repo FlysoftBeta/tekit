@@ -4,7 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageInfo
 import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Process
@@ -14,8 +13,9 @@ import java.net.InetSocketAddress
 
 /**
  * Resolves the app behind a VPN connection for mihomo's PROCESS-NAME rules: Android 9 reads the
- * owner uid from `/proc/net`, later releases ask ConnectivityManager. The uid is then named after
- * its package, or after its `sharedUserId` when several packages share it.
+ * owner uid from `/proc/net`, later releases ask ConnectivityManager. The full uid must match an
+ * installed package in the current user. When several packages share that uid, use their
+ * `sharedUserId`.
  *
  * mihomo serves two TUN inbounds: `DEFAULT-TUN` for the Managed user and [COMPANION_TUN_INBOUND] for
  * the Companion main user. A connection on `DEFAULT-TUN` or any other inbound resolves its owner in
@@ -27,7 +27,7 @@ import java.net.InetSocketAddress
  */
 class ConnectionOwners(private val context: Context) : ConnectionOwnerResolver {
     private val lock = Any()
-    private var names: Map<Int, String>? = null
+    private var names: ConnectionOwnerNames? = null
     private var registered = false
     private val routing = ConnectionOwnerRouting(
         local = { protocol, source, target -> resolveInUser(protocol, source, target) },
@@ -95,32 +95,37 @@ class ConnectionOwners(private val context: Context) : ConnectionOwnerResolver {
 
     private fun nameOf(uid: Int): String? {
         val table = synchronized(lock) { names ?: loadNames().also { names = it } }
-        return table[uid % PER_USER_RANGE]
+        return table[uid]
     }
 
-    /** Keyed by app id, so a package resolves the same way in every user. */
-    private fun loadNames(): Map<Int, String> {
+    private fun loadNames(): ConnectionOwnerNames {
         val started = System.nanoTime()
-        val table = context.packageManager.getInstalledPackages(0)
-            .filter { it.applicationInfo != null }
-            .groupBy { it.uidOwner() }
-            .map { (owner, packages) ->
-                val info = packages.first()
-                val name = if (packages.size == 1) info.packageName else owner
-                info.applicationInfo!!.uid % PER_USER_RANGE to name
-            }
-            .toMap()
+        val packages = context.packageManager.getInstalledPackages(0).mapNotNull { info ->
+            val app = info.applicationInfo ?: return@mapNotNull null
+            ConnectionOwnerNames.InstalledPackage(app.uid, info.packageName, info.sharedUserId)
+        }
+        val table = ConnectionOwnerNames(packages)
         Log.i(TAG, "Mapped ${table.size} uids in ${(System.nanoTime() - started) / 1_000_000} ms")
         return table
     }
 
-    private fun PackageInfo.uidOwner(): String =
-        sharedUserId?.takeIf { it.isNotBlank() } ?: packageName
-
     private companion object {
         const val TAG = "tekit-vpn"
-        const val PER_USER_RANGE = 100_000
     }
+}
+
+internal class ConnectionOwnerNames(packages: List<InstalledPackage>) {
+    data class InstalledPackage(val uid: Int, val packageName: String, val sharedUserId: String?)
+
+    private val names = packages.groupBy { it.uid }.mapValues { (_, packagesAtUid) ->
+        val app = packagesAtUid.first()
+        val sharedUserId = app.sharedUserId?.takeIf { it.isNotBlank() }
+        if (packagesAtUid.size > 1 && sharedUserId != null) sharedUserId else app.packageName
+    }
+
+    val size: Int get() = names.size
+
+    operator fun get(uid: Int): String? = names[uid]
 }
 
 /**

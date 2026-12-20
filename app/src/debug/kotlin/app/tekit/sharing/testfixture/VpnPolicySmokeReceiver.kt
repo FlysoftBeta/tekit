@@ -21,13 +21,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.net.ServerSocket
 
-/** Drives the real Primary VPN switch and reports policy and service categories for the smoke test. */
+/** Drives the Primary VPN switch and runs bounded checks against the live VPN. */
 class VpnPolicySmokeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
         if (!isOrderedBroadcast || intent.data != null || intent.extras != null) return
-        if (action != START && action != DISABLE && action != READ) return
+        if (action != START && action != DISABLE && action != READ && action != CHECK_OWNERS) return
 
         val pending = goAsync()
         scope.launch {
@@ -56,6 +57,15 @@ class VpnPolicySmokeReceiver : BroadcastReceiver() {
                 runtime.vpn.setWanted(true)
             }
             DISABLE -> runtime.vpn.setWanted(false)
+            CHECK_OWNERS -> {
+                val state = readVpnPolicySmokeState(app, runtime.state.vpnWanted)
+                if (state != VpnPolicySmokeState.expected(true)) return result.reject(state.report())
+                val listener = ServerSocket(0, 1, VPN_OWNER_SMOKE_ADDRESS)
+                result.resultData = listener.localPort.toString()
+                result.resultCode = Activity.RESULT_OK
+                scope.launch { serveVpnOwnerSmoke(app, listener) }
+                return
+            }
         }
 
         if (action != READ) {
@@ -79,6 +89,7 @@ class VpnPolicySmokeReceiver : BroadcastReceiver() {
         const val START = "app.tekit.test.START_VPN_SMOKE"
         const val DISABLE = "app.tekit.test.DISABLE_VPN_SMOKE"
         const val READ = "app.tekit.test.READ_VPN_SMOKE"
+        const val CHECK_OWNERS = "app.tekit.test.CHECK_VPN_SMOKE_OWNERS"
         private const val INTENT_TIMEOUT_MS = 5_000L
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }

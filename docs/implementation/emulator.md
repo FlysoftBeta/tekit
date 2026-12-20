@@ -180,7 +180,9 @@ The first cycle turns the VPN on and off while Companion is connected. It checks
 
 While the VPN runs, the test removes the pointer and checks that Companion stops forwarding, reports an unknown switch value and retains Always-on VPN and Lockdown. The test also stops the Managed Profile and checks that the Primary bridge Binder dies and the live snapshot clears. Restoring the pointer or unlocking the profile must restore forwarding and TUN acknowledgment. After unlock, acknowledgment must arrive before any diagnostic broadcast to Primary. The single persisted grant keeps its URI and persistence time across profile restart.
 
-The runner requires `tekitLiveProfileRestart=passed` and `tekitVpnSmoke=passed` in addition to the shared cross-profile markers. The test checks TUN handoff without sending application traffic.
+Before and after the profile restart, the owner check opens a loopback TCP connection from Companion to Primary. Primary looks up both ends locally and through the live Companion endpoint. Each side must recognize its own tekit socket and return no owner for the other user's socket. The test exercises owner resolution and TUN handoff. It sends no traffic through the TUNs.
+
+The runner requires `tekitLiveProfileRestart=passed`, `tekitVpnSmoke=passed` and `tekitVpnOwners=passed` in addition to the shared cross-profile markers.
 
 <a id="单用户管理权限启动回执与-uri-授权"></a>
 
