@@ -3,7 +3,16 @@ package app.tekit.daemon
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.RpcException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -89,23 +98,6 @@ class LifecycleTest {
     }
 
     @Test
-    fun stopIsIdempotent() {
-        val lifecycle = lifecycle()
-        lifecycle.startServing()
-        val runs = AtomicInteger()
-        lifecycle.onExit("once") { runs.incrementAndGet() }
-
-        try {
-            lifecycle.stop()
-        } catch (failure: ExitCalled) {
-            // Expected: the injected exit throws so the test can observe it.
-        }
-        lifecycle.stop()
-
-        assertEquals(1, runs.get())
-    }
-
-    @Test
     fun failingHookIsLoggedAndDoesNotSkipLaterHooks() {
         val logger = RecordingLogger()
         val lifecycle = lifecycle(logger)
@@ -144,50 +136,55 @@ class LifecycleTest {
     }
 
     @Test
-    fun stopWinsWhileExclusiveIsHeld() {
-        val lifecycle = lifecycle()
-        lifecycle.startServing()
-        lifecycle.exclusive("install", 0)
-
-        try {
-            lifecycle.stop()
-        } catch (failure: ExitCalled) {
-            // The waiter is not part of this test; stop's state transition is.
-        }
-
-        assertEquals(DaemonState.STOPPING, lifecycle.state)
-    }
-
-    @Test
-    fun beginStoppingRefusesNewWritesWithoutExiting() {
-        val lifecycle = lifecycle()
-        lifecycle.startServing()
-
-        lifecycle.beginStopping()
-
-        assertEquals(DaemonState.STOPPING, lifecycle.state)
-        val failure = expectRpc { lifecycle.exclusive("install", 0) }
-        assertEquals(ErrorCode.UNAVAILABLE, failure.code)
-    }
-
-    @Test
-    fun finishStopRunsTheHooksOnceAfterBeginStopping() {
-        val lifecycle = lifecycle()
-        lifecycle.startServing()
-        val runs = AtomicInteger()
-        lifecycle.onExit("once") { runs.incrementAndGet() }
-        lifecycle.beginStopping()
-
-        for (attempt in 1..2) {
-            try {
-                lifecycle.stop()
-            } catch (failure: ExitCalled) {
-                assertEquals(1, attempt)
+    fun delayedStopClosesTheExclusiveGateAndCleansUpOnce() = runBlocking {
+        val lifecycle = lifecycle(hookTimeoutMs = 5_000L)
+        val hookRuns = AtomicInteger()
+        val hookStarted = CompletableDeferred<Long>()
+        val releaseHook = CountDownLatch(1)
+        val exitCode = CompletableDeferred<Int>()
+        val exitCalls = AtomicInteger()
+        val exitHandler = CoroutineExceptionHandler { _, failure ->
+            if (failure is ExitCalled) {
+                exitCalls.incrementAndGet()
+                exitCode.complete(failure.code)
+            } else {
+                exitCode.completeExceptionally(failure)
             }
         }
+        lifecycle.onExit("cleanup") {
+            hookRuns.incrementAndGet()
+            hookStarted.complete(System.nanoTime())
+            releaseHook.await(5, TimeUnit.SECONDS)
+        }
+        lifecycle.startServing()
+        val active = lifecycle.exclusive("install", 0)
 
-        assertEquals(1, runs.get())
-        assertEquals(DaemonState.STOPPING, lifecycle.state)
+        supervisorScope {
+            val scope = CoroutineScope(coroutineContext + Dispatchers.Default + exitHandler)
+            val graceMs = 50L
+            val scheduledAt = System.nanoTime()
+            lifecycle.stopAfterReply(scope, graceMs)
+            lifecycle.stopAfterReply(scope, graceMs)
+            try {
+                assertEquals(DaemonState.STOPPING, lifecycle.state)
+                val denied = expectRpc { lifecycle.exclusive("update", 0) }
+                assertEquals(ErrorCode.UNAVAILABLE, denied.code)
+
+                val startedAt = withTimeout(5_000L) { hookStarted.await() }
+                val elapsedMs = TimeUnit.NANOSECONDS.toMillis(startedAt - scheduledAt)
+                assertTrue("cleanup started after ${elapsedMs}ms", elapsedMs >= graceMs)
+
+                lifecycle.stop()
+                active.close()
+                assertEquals(DaemonState.STOPPING, lifecycle.state)
+            } finally {
+                releaseHook.countDown()
+            }
+            assertEquals(0, withTimeout(5_000L) { exitCode.await() })
+        }
+
+        assertEquals(1, hookRuns.get())
+        assertEquals(1, exitCalls.get())
     }
 
     private fun lifecycle(

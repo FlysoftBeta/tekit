@@ -60,7 +60,7 @@ internal class CoreHandlers(private val runtime: DaemonRuntime) {
                     runtime.lastError ?: "the daemon restart failed",
                 )
             }
-            runtime.scheduleExitAfterReply()
+            runtime.scheduleShutdown()
         }
     }
 

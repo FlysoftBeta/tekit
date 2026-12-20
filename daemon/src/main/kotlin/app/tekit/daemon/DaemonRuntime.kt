@@ -42,7 +42,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.system.exitProcess
 
 /**
  * Everything the daemon instance owns: the instance lock, the system Context, the provider and
@@ -266,20 +265,8 @@ internal class DaemonRuntime {
         }
     }
 
-    /**
-     * Schedules the normal shutdown after the current RPC reply has had time to reach the App.
-     *
-     * `system.stop` runs under the dispatcher's exclusive gate; this method moves the instance to
-     * `STOPPING` immediately, so no further write can start during the reply grace, and exits after
-     * it. The gate's close cannot move a stopping instance back to serving.
-     */
-    fun scheduleShutdown() {
-        lifecycle.beginStopping()
-        scope.launch {
-            delay(REPLY_GRACE_MS)
-            shutdown()
-        }
-    }
+    /** Closes the exclusive gate now and gives the current RPC reply time to reach the App. */
+    fun scheduleShutdown() = lifecycle.stopAfterReply(scope, REPLY_GRACE_MS)
 
     /**
      * Schedules a restart from [sourceDir] after the reply has had time to be sent. Used by
@@ -291,54 +278,8 @@ internal class DaemonRuntime {
         scope.launch {
             delay(REPLY_GRACE_MS)
             if (restartFrom(sourceDir)) {
-                scheduleExitAfterReply()
+                scheduleShutdown()
             }
-        }
-    }
-
-    /**
-     * Moves the instance to `STOPPING` now and exits after the reply had time to leave. Used after
-     * a handoff succeeded: the new instance waits for this exit to free the lock, and no write may
-     * start on this one during the grace.
-     */
-    fun scheduleExitAfterReply() {
-        lifecycle.beginStopping()
-        scope.launch {
-            delay(REPLY_GRACE_MS)
-            lifecycle.stop()
-        }
-    }
-
-    /**
-     * Stops the bridge, then the lifecycle; the lifecycle runs the exit hooks and exits the process.
-     * The removal handlers call this from the daemon scope after their reply; [Lifecycle.stop] moves
-     * the instance to `STOPPING` without waiting for a held exclusive, so neither side blocks the
-     * other.
-     */
-    fun shutdown() {
-        Log.i(TAG, "shutting down")
-        if (this::bridge.isInitialized) {
-            bridge.stop()
-        }
-        if (this::companionBridge.isInitialized) {
-            companionBridge.stop()
-        }
-        if (this::mainScope.isInitialized) {
-            stopEnsureEngines(mainScope.ensureEngine)
-            closeDisplay("main display density", mainScope.display)
-        }
-        if (this::lifecycle.isInitialized) {
-            lifecycle.stop()
-        }
-        exitProcess(0)
-    }
-
-    /** Closes one display density owner, recording a failed trial restore without stopping the exit. */
-    private fun closeDisplay(label: String, owner: DisplayDensity) {
-        try {
-            owner.close()
-        } catch (failure: Throwable) {
-            Log.e(TAG, "could not close the $label: ${failure.describe()}", failure)
         }
     }
 

@@ -44,7 +44,7 @@ For a restart that Daemon starts itself, `Handoff` coordinates one replacement p
 - `scheduleRestartFrom` begins the replacement after a 500-millisecond reply window. Success schedules the holder's exit. Failure keeps the current instance serving.
 - `system.stop` records the current boot count through `MainScope` in `Settings.Global.tekit_auto_activation_suppressed_boot`. A missing boot count or write failure is logged. The instance enters `STOPPING` and shuts down after 500 milliseconds. This operation owns the suppression write.
 
-`Lifecycle.stop()` runs exit hooks once and exits with code 0. Each hook runs in its own thread, with a wait of up to 10 seconds. A timed-out hook is interrupted and logged. Cleanup stops both App bridges and the Ensure loop, and closes the display density owner.
+`Lifecycle` owns final cleanup. Stop, confirmed profile deletion and successful restart handoff use `stopAfterReply` to enter `STOPPING` immediately and share a 500-millisecond reply window. An incoming yield request without a pending restart calls `stop()` directly. Both paths run the same hooks once, even when they overlap. Cleanup stops both App bridges and the Ensure loop, then closes the display density owner. Each hook runs in its own thread, with a wait of up to 10 seconds. A timed-out hook is interrupted and logged. The process exits with code 0 after the hooks finish or time out.
 
 ## App sessions and Main User scope
 

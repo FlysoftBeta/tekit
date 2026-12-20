@@ -10,6 +10,9 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
 import kotlin.concurrent.withLock
 import kotlin.system.exitProcess
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Where lifecycle diagnostics go; a test substitutes a recorder instead of Android's log. */
 internal interface LifecycleLogger {
@@ -67,7 +70,7 @@ internal class Lifecycle(
     val state: DaemonState
         get() = lock.withLock { phase.toState() }
 
-    /** Registers a cleanup hook that runs in [stop] before the process exits. */
+    /** Registers an instance cleanup hook that runs before the process exits. */
     fun onExit(name: String, hook: () -> Unit) {
         lock.withLock {
             if (phase == Phase.Stopping) {
@@ -149,9 +152,8 @@ internal class Lifecycle(
     }
 
     /**
-     * The only normal exit. The first caller stops the instance, runs every hook (each bounded by
-     * [hookTimeoutMs] and isolated from the others), then exits with code 0. Later callers return
-     * without running anything again.
+     * Stops the instance immediately for a yield without a pending restart. Cleanup runs once
+     * even if a delayed stop has been scheduled.
      */
     fun stop() {
         beginStopping()
@@ -159,22 +161,31 @@ internal class Lifecycle(
     }
 
     /**
-     * Moves the instance to [DaemonState.STOPPING] without exiting, so the reply that is being
-     * built can still leave the process. New exclusive operations are refused from now on; a
-     * holder's [Exclusive.close] cannot move the instance back to serving.
+     * Closes the exclusive gate immediately and schedules cleanup in the instance [scope] after
+     * the reply grace period. Repeated requests share the first schedule.
      */
-    fun beginStopping() {
+    fun stopAfterReply(scope: CoroutineScope, graceMs: Long) {
+        if (beginStopping()) {
+            scope.launch {
+                delay(graceMs)
+                finishStop()
+            }
+        }
+    }
+
+    private fun beginStopping(): Boolean {
         lock.withLock {
             if (phase == Phase.Stopping) {
-                return
+                return false
             }
             phase = Phase.Stopping
             changed.signalAll()
         }
         logger.info("stopping tekit-daemon")
+        return true
     }
 
-    /** Runs the exit hooks once after [beginStopping] and exits with code 0. */
+    /** Runs every hook once, with its own [hookTimeoutMs] deadline, and exits with code 0. */
     private fun finishStop() {
         if (!finishing.compareAndSet(false, true)) {
             return
