@@ -4,13 +4,13 @@ Primary 在 Managed Profile 中持有产品状态并提供主要界面。Compani
 
 ## 进程与角色
 
-[`TekitApplication.onCreate`](../../app/src/main/kotlin/app/tekit/TekitApplication.kt) 仅在进程名等于 `packageName` 时装配 App 运行时。[`RoleResolver`](../../app/src/main/kotlin/app/tekit/RuntimeRole.kt) 根据当前 Android 用户解析角色。用户 0 直接进入 Companion。非零用户须有同时包含当前用户和用户 0 的公开资料列表，并通过工作资料管理检查，才能进入 Primary。
+[`TekitApplication.onCreate`](../../app/src/main/kotlin/app/tekit/TekitApplication.kt) 仅在进程名等于 `packageName` 时装配 App 运行时。[`RoleResolver`](../../app/src/main/kotlin/app/tekit/RuntimeRole.kt) 根据当前 Android 用户解析角色。用户 0 直接进入 Companion。非零用户须与[工作资料指针](protocol.md#工作资料指针)匹配，公开资料列表须同时包含当前用户和用户 0，并通过工作资料管理检查，才能进入 Primary。
 
 | 落点与管理检查 | 角色 | 进程装配 |
 | --- | --- | --- |
-| Main User 的工作资料，且管理检查通过 | Primary (`PRIMARY`) | `ProductRuntime`、`PrimaryVpnStartup`、`DockController`、跨资料 VPN 会话、`CORE` 模式 |
+| 指针指定的 Main User 工作资料，且管理检查通过 | Primary (`PRIMARY`) | `ProductRuntime`、`PrimaryVpnStartup`、`DockController`、跨资料 VPN 会话、`CORE` 模式 |
 | Main User | Companion (`COMPANION`) | `CompanionRuntime` 和自动激活。主用户管理检查通过时装配跨资料 VPN 会话、`FORWARDER` 模式及 `CompanionVpnStartup` |
-| 非 Main User 且资料归属或管理检查失败 | `UNSUPPORTED` | VPN 为 `DISABLED`，启动器提供只读重装状态页 |
+| 非 Main User 且指针、资料归属或管理检查失败 | `UNSUPPORTED` | VPN 为 `DISABLED`，启动器提供只读重装状态页 |
 
 角色在进程启动时确定，在下一次进程启动时重新解析。Primary 使用 device-protected Context 清理缓存、加载产品记录并恢复自更新，在解锁后初始化日志。[`CompanionRuntime`](../../app/src/main/kotlin/app/tekit/companion/CompanionRuntime.kt) 使用 `DaemonRegistry` 和 `DaemonClient` 请求打开固定目标的 Primary Dock。[`BridgeProvider`](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt) 提供 Daemon Binder 的附着入口。Primary 会话与 Companion 的自动激活各自观察 Binder 接入。
 
@@ -20,7 +20,7 @@ Primary 的产品操作位于 [应用管理](../../app/src/main/kotlin/app/tekit
 
 [Manifest](../../app/src/main/AndroidManifest.xml) 声明 `app.tekit.primary.PrimaryAdminReceiver` 为需要 `android.permission.BIND_DEVICE_ADMIN` 的 Device Admin receiver，并绑定到 `:primary_admin` 独立进程。该组件使用 [空的管理策略列表](../../app/src/main/res/xml/primary_admin.xml)。接收器进程在主进程检查处返回。Android 部署时的管理员注册见 [Bootstrap Helper](bootstrap-helper.md)。
 
-[`ManagementAuthority`](../../app/src/main/kotlin/app/tekit/ManagementAuthority.kt) 的工作资料检查要求 tekit 是 Managed Profile 的 Profile Owner、指定接收器处于激活状态，且该接收器可读取本侧 Always-on VPN 策略。`mainUserVpnAllowed` 要求 tekit 是本侧的 Device Owner 或 Profile Owner，并满足相同的接收器与策略读取条件。Android 10 及更新版本也检查 Lockdown 策略是否可读。VPN 尚未配置时也可通过检查。进程启动时使用工作资料检查决定 Primary 角色，使用主用户检查决定 Companion 的 VPN 装配。产品入口在窗口使用期间检查本侧权限。跨资料 VPN 授权在获取持久 URI 读权限和提交资料记录前分别检查本侧权限。授权操作未提交时，释放该次操作新取得的持久 URI 读权限。
+[`ManagementAuthority`](../../app/src/main/kotlin/app/tekit/ManagementAuthority.kt) 的 `primaryAllowed` 核对工作资料指针和当前用户，并要求 tekit 是 Managed Profile 的 Profile Owner、指定接收器处于激活状态且可读取本侧 Always-on VPN 策略。`mainUserVpnAllowed` 要求 tekit 是本侧的 Device Owner 或 Profile Owner，并满足相同的接收器与策略读取条件。Android 10 及更新版本也检查 Lockdown 策略是否可读。VPN 尚未配置时也可通过检查。进程启动时使用工作资料检查决定 Primary 角色，使用主用户检查决定 Companion 的 VPN 装配。产品入口在窗口使用期间检查本侧权限。跨资料 VPN 授权在获取持久 URI 读权限和提交资料记录前分别检查本侧权限。授权操作未提交时，释放该次操作新取得的持久 URI 读权限。
 
 状态共享页面、确认入口与 Provider 使用 `:status_sharing` 进程。该进程在 `TekitApplication.onCreate` 的主进程检查处返回。状态共享入口和读取路径单独核验当前角色和管理身份。工作资料入口在每次检查时根据当前资料归属与管理身份解析角色，并用该结果判定窗口访问。Primary 需要归属 Main User 的 Managed Profile、Profile Owner 身份和激活的指定管理员。Companion 需要在用户 0 持有 Device Owner 或 Profile Owner 身份且激活指定管理员。状态共享业务路径还核对本侧 App UID 只关联 tekit 包。授权条件见[跨资料状态共享](bridge.md#profile-status-sharing)。
 

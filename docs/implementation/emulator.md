@@ -47,7 +47,7 @@ node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke `
   --target-apk app/build/outputs/apk/debug/app-debug.apk
 ```
 
-测试从空指针创建工作资料、写入指针、安装 Primary 并注册 Profile Owner。测试复用 Bootstrap 的[部署授权](bootstrap-helper.md#部署授权)步骤，核对包权限和 AppOps 后，由 ADB shell 启动设置页并等待就绪回执。系统包集合按镜像提供的包和 14 项保留清单核对。建置用例不调用 OEM 接口或 Daemon 辅助启动，双侧 VPN 运行状态由独立用例验证。
+[设备测试入口](../../bootstrap/src/debug/kotlin/app/tekit/adb/ManagedProfileSmokeMain.kt) 与 Bootstrap 共用 [`PrimaryDeployment`](../../bootstrap/src/main/kotlin/app/tekit/adb/PrimaryDeployment.kt)。用例从空指针开始，经过部署锁和 WakeLock、解锁检查、资料创建、APK 安装、Profile Owner 登记、[部署授权](bootstrap-helper.md#部署授权)和设置页就绪回执。系统包集合按镜像提供的包和 14 项保留清单核对。测试在授权前后核对工作资料的安装限制和安装来源 AppOp。OEM 重装前置操作和 Daemon 辅助启动仅由正式入口执行。
 
 只提供 Debug APK 或运行域内安装用例时，测试覆盖同一工作资料中的三次启动。
 
@@ -55,7 +55,7 @@ node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke `
 2. 设置页处于前台时，发送独立的启动请求，收到本次请求的回执后输出 `MANAGED_PROFILE_RELAUNCH_OK`。
 3. 重新读取工作资料指针，核对用户 ID 后通过 `PackageInstaller` 重装同一个 APK。测试复核版本和部署授权，传入默认配置 `{}`，等待新的回执后输出 `MANAGED_PROFILE_REINSTALL_OK`。
 
-运行器按顺序核对两条标记与最终报告中的用户 ID。双用户用例使用同一启动接口打开 Debug 偏好初始化入口并转到设置页，第二次选择目标时只核对资料复用。
+运行器依次检查初装的 `primary-ready`、热启动标记、重装的 `primary-ready` 和重装完成标记，并核对每次部署的用户 ID 和版本与最终报告一致。双用户用例通过 Debug 偏好初始化入口转到设置页，仅部署一次，随后按原指针复查资料归属、管理身份和可用性。
 
 ## Android 9 域内安装受限
 
@@ -112,7 +112,7 @@ Companion 保持共享页在前台。测试从首次查询的游标中取得只�
 - 工作资料停止时，Companion 前台页面隐藏两项偏好，原 Binder 调用抛出 `RemoteException`。资料重新启动并解锁后，页面自动显示保存值，测试通过原 URI 取得新的只读 Binder。
 - 测试将 tekit 工作资料指针临时指向另一个用户 ID，检查 Primary 拒绝原 URI 的查询和已取得的 Binder 调用，Companion 隐藏两项偏好并保留撤销入口。恢复指针后，同一 Binder 可读取保存值。
 
-每次恢复后，测试核对 Provider 返回值及原只读授权的 URI 和持久化时间。运行器要求 `tekitProfileAvailabilitySmoke=passed` 和 instrumentation 成功结果。`--vpn-smoke` 在工作资料持续运行时检查两侧 VPN。
+每次恢复后，测试核对 Provider 返回值及原只读授权的 URI 和持久化时间。用例还在已运行的 Primary 中检查指针错配时的设置入口。界面只能显示工作资料重装指引，恢复指针后可重新打开设置。运行器要求 `tekitProfileAvailabilitySmoke=passed`、`tekitPrimaryPointer=passed` 和 instrumentation 成功结果。`--vpn-smoke` 在工作资料持续运行时检查两侧 VPN。
 
 两种用例随后通过 VPN 确认页配对，核对 Companion 经 Binder 收到 `vpnWanted=false`，且 VPN 服务处于停止状态。测试分别从两侧撤销状态共享。
 

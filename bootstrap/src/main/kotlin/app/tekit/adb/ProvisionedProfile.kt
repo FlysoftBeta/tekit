@@ -33,16 +33,7 @@ internal class ProvisionedProfile(private val platform: ProfilePlatform) {
     ): InstalledPrimary {
         val pointer = readPointer()
         if (pointer != null) {
-            val userId = Endpoints.parseManagedProfileUserId(pointer)
-                ?: throw BootstrapFailure("Invalid ${Endpoints.MANAGED_PROFILE_USER_KEY} deployment pointer")
-            val profile = requireWorkProfile(userId)
-            requireTekitOwner(userId)
-            if (!profile.initialized || !platformStep("read work profile user $userId availability") {
-                    platform.isRunningAndUnlocked(userId)
-                }
-            ) {
-                throw BootstrapFailure("Work profile user $userId must be initialized, running and unlocked")
-            }
+            val userId = requireExistingProfile(pointer)
             requireWakeLock()
             return InstalledPrimary(userId, install(userId, false))
         }
@@ -77,6 +68,26 @@ internal class ProvisionedProfile(private val platform: ProfilePlatform) {
             throw BootstrapFailure("Android did not start and unlock work profile user $userId")
         }
         return InstalledPrimary(userId, sourceDir)
+    }
+
+    fun requireExistingProfile(): Int {
+        val pointer = readPointer()
+            ?: throw BootstrapFailure("Missing ${Endpoints.MANAGED_PROFILE_USER_KEY} deployment pointer")
+        return requireExistingProfile(pointer)
+    }
+
+    private fun requireExistingProfile(pointer: String): Int {
+        val userId = Endpoints.parseManagedProfileUserId(pointer)
+            ?: throw BootstrapFailure("Invalid ${Endpoints.MANAGED_PROFILE_USER_KEY} deployment pointer")
+        val profile = requireWorkProfile(userId)
+        requireTekitOwner(userId)
+        if (!profile.initialized || !platformStep("read work profile user $userId availability") {
+                platform.isRunningAndUnlocked(userId)
+            }
+        ) {
+            throw BootstrapFailure("Work profile user $userId must be initialized, running and unlocked")
+        }
+        return userId
     }
 
     private fun readPointer(): String? =

@@ -60,6 +60,21 @@ class ProvisionedProfileTest {
     }
 
     @Test
+    fun rechecksTheExistingProfileWithoutRunningProvisioning() {
+        val android = readyAndroid()
+        val profiles = ProvisionedProfile(android)
+        assertEquals(10, profiles.requireExistingProfile())
+
+        android.runningAndUnlocked = false
+        assertThrows(BootstrapFailure::class.java) { profiles.requireExistingProfile() }
+        android.pointer = null
+        assertThrows(BootstrapFailure::class.java) { profiles.requireExistingProfile() }
+
+        assertEquals(emptyList<String>(), android.operations)
+        assertEquals(0, android.policyQueries)
+    }
+
+    @Test
     fun creationPolicyDenialAndInaccessibleServicesDoNotWriteAnything() {
         listOf<FakeAndroid.() -> Unit>(
             { allowCreation = false },

@@ -18,7 +18,7 @@ flowchart LR
 
 Bootstrap 复用指针指定的用户。没有指针时，Android 按系统策略创建工作资料，Bootstrap 立即保存用户 ID，再安装 Primary 并登记 Profile Owner。
 
-Daemon 验证目标属于 Main User 下的 Managed Profile。Primary 的产品记录保存于该资料，操作页要求当前 Android 管理权限。校验失败时显示只读状态页和重装指引。Main User 是 Daemon 执行主侧操作的固定范围。安装更新处理已有的安装位置。
+Daemon 验证目标属于 Main User 下的 Managed Profile。Primary 的产品记录保存于该资料。设置、安装和 Dock 入口要求当前用户与资料指针一致，并具有本侧 Android 管理权限。校验失败时显示只读状态页和重装指引。Main User 是 Daemon 执行主侧操作的固定范围。安装更新处理已有的安装位置。
 
 删除资料成功后，Primary 和产品记录随资料一起删除。Daemon 清理与该目标匹配的标记和 Activation 镜像，再退出。若要在维护页执行两项移除操作，先移除主侧 Companion，再删除 Managed Profile。删除资料后，Main User 可通过系统设置卸载 Companion。
 

@@ -140,21 +140,28 @@ test('checks the Main User inventory for exact Primary and fixture package names
 });
 
 test('requires the same Primary user for the warm launch and the reinstall before completion', () => {
+    const ready = 'tekit-adb: primary-ready user=10 versionCode=110';
     const launch = 'MANAGED_PROFILE_RELAUNCH_OK user=10';
     const reinstall = 'MANAGED_PROFILE_REINSTALL_OK user=10';
     const report = 'MANAGED_PROFILE_SMOKE_OK user=10 retained=8 primaryVersionCode=110';
     const verify = (...lines) => requireManagedProfileSuccess(lines.join('\r\r\n'), true);
-    assert.equal(verify(launch, reinstall, report), '10');
-    assert.throws(() => verify(reinstall, report), /relaunch and reinstall/);
-    assert.throws(() => verify(launch, report), /relaunch and reinstall/);
-    assert.throws(() => verify(launch.replace('=10', '=11'), reinstall, report), /relaunch and reinstall/);
-    assert.throws(() => verify(reinstall, launch, report), /relaunch and reinstall/);
-    assert.throws(() => verify(launch, report, reinstall), /relaunch and reinstall/);
+    assert.equal(verify(ready, launch, ready, reinstall, report), '10');
+    assert.throws(() => verify(ready, launch, reinstall, report), /deployment receipts/);
+    assert.throws(() => verify(ready, launch, ready.replace('=110', '=111'), reinstall, report), /deployment receipts/);
+    assert.throws(() => verify(ready, ready, reinstall, report), /relaunch and reinstall/);
+    assert.throws(() => verify(ready, launch, ready, report), /relaunch and reinstall/);
+    assert.throws(() => verify(ready, launch.replace('=10', '=11'), ready, reinstall, report), /relaunch and reinstall/);
+    assert.throws(() => verify(ready, ready, launch, reinstall, report), /relaunch and reinstall/);
+    assert.throws(() => verify(ready, launch, ready, report, reinstall), /relaunch and reinstall/);
 });
 
 test('requires one verified managed profile and Primary version from the device', () => {
     const report = 'MANAGED_PROFILE_SMOKE_OK user=10 retained=11 primaryVersionCode=110';
-    assert.equal(requireManagedProfileSuccess(`${report}\r\r\n`), '10');
+    const ready = 'tekit-adb: primary-ready user=10 versionCode=110';
+    assert.equal(requireManagedProfileSuccess(`${ready}\r\r\n${report}\r\r\n`), '10');
+    assert.throws(() => requireManagedProfileSuccess(report), /deployment receipts/);
+    assert.throws(() => requireManagedProfileSuccess(`${report}\n${ready}`), /deployment receipts/);
+    assert.throws(() => requireManagedProfileSuccess(`${ready.replace('user=10', 'user=11')}\n${report}`), /deployment receipts/);
     assert.throws(() => requireManagedProfileSuccess(''), /verified profile/);
     assert.throws(() => requireManagedProfileSuccess(`${report}\n${report}\n`), /verified profile/);
     assert.throws(() => requireManagedProfileSuccess(report.replace('user=10', 'user=0')), /verified profile/);
@@ -201,10 +208,13 @@ test('requires the status reader and the selected scenario in addition to a pass
     const ordinaryOutput = `${status(0)}\r\n${summary}`;
     const vpnReport = 'INSTRUMENTATION_STATUS: tekitVpnSmoke=passed';
     const profileReport = 'INSTRUMENTATION_STATUS: tekitProfileAvailabilitySmoke=passed';
+    const pointerReport = 'INSTRUMENTATION_STATUS: tekitPrimaryPointer=passed';
     assert.throws(() => requireCrossProfileInstrumentationSuccess(ordinaryOutput, false), /tekitProfileAvailabilitySmoke=passed/);
     assert.throws(() => requireCrossProfileInstrumentationSuccess(ordinaryOutput, true), /tekitVpnSmoke=passed/);
     const reader = 'INSTRUMENTATION_STATUS: tekitStatusReader=passed';
-    for (const [vpn, scenario] of [[false, profileReport], [true, vpnReport]]) {
+    assert.throws(() => requireCrossProfileInstrumentationSuccess(
+        `${profileReport}\r\n${reader}\r\n${ordinaryOutput}`, false), /tekitPrimaryPointer=passed/);
+    for (const [vpn, scenario] of [[false, `${profileReport}\r\n${pointerReport}`], [true, vpnReport]]) {
         assert.throws(() => requireCrossProfileInstrumentationSuccess(`${scenario}\r\n${ordinaryOutput}`, vpn),
             /tekitStatusReader=passed/);
         assert.doesNotThrow(() => requireCrossProfileInstrumentationSuccess(

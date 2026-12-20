@@ -10,11 +10,11 @@
 
 | Android 落点与管理条件 | tekit 角色 | 职责 |
 | --- | --- | --- |
-| Main User 的 Managed Profile，通过工作资料管理检查 | Primary（`PRIMARY`） | 提供产品 UX、域内包操作，保存 Product State，运行 VPN 核心，发出设置、更新和移除请求 |
+| Main User 下由 tekit 指针指定的 Managed Profile，管理检查通过 | Primary（`PRIMARY`） | 提供产品 UX、域内包操作，保存 Product State，运行 VPN 核心，发出设置、更新和移除请求 |
 | Main User | Companion（`COMPANION`） | 接入 Daemon 并负责自动激活。通过主侧管理检查后提供产品入口和 VPN 转发能力 |
-| 其他用户、资料归属未知，或工作资料管理检查失败 | `UNSUPPORTED` | 启动器显示工作资料的只读重装状态 |
+| 非 Main User 且资料指针不匹配、归属未知或工作资料管理检查失败 | `UNSUPPORTED` | 启动器显示工作资料的只读重装状态 |
 
-主进程用于确定 Primary 角色的工作资料管理检查要求 tekit 是本侧 Profile Owner、指定管理员组件已激活且可读本侧 VPN 策略。主侧 VPN 管理检查接受本侧 Device Owner 或 Profile Owner，并要求同样的管理员组件和策略访问。主侧检查失败时，Companion 的受限入口显示只读权限状态。状态共享使用各自当前的 Android 管理身份和独立的 URI 读授权。主进程角色和 VPN 装配在每次进程启动时确定，产品入口检查当前权限。条件和代码入口见 [App 实现](../implementation/app.md#进程与角色)。
+Primary 主进程核对[工作资料指针](../implementation/protocol.md#工作资料指针)与当前用户 ID，并要求 tekit 是本侧 Profile Owner、指定管理员组件已激活且可读本侧 VPN 策略。主侧 VPN 管理检查接受本侧 Device Owner 或 Profile Owner，并要求同样的管理员组件和策略访问。主侧检查失败时，Companion 的受限入口显示只读权限状态。状态共享使用各自当前的 Android 管理身份和独立的 URI 读授权。主进程角色和 VPN 装配在每次进程启动时确定，产品入口检查当前权限。条件和代码入口见 [App 实现](../implementation/app.md#进程与角色)。
 
 Daemon 是由启动入口拉起的 UID 1000 进程，拥有一个 Managed Profile 目标和固定的 Main User 作用域。会话分别向两个 App 进程建立，并按角色授权。Primary 只在同一次 Binder 接入完成版本核对、策略提交和权限读取后开放设备操作。Companion 自己的接入负责 Dock 跳转与 Daemon 激活观察。系统入口跳转经 Daemon 中转，VPN 转发和状态共享各由用户授权。Android 的用户边界称为 Managed Profile 和 Main User。界面里的「域内」指当前 Managed Profile，「域外」指 Main User 的作用域。
 

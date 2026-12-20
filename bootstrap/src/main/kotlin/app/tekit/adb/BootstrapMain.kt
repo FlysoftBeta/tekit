@@ -1,13 +1,8 @@
 package app.tekit.adb
 
 import android.content.ComponentName
-import android.content.pm.IPackageManager
-import android.content.pm.PackageInfo
-import android.net.LocalServerSocket
 import android.os.Looper
 import android.os.Process
-import android.os.RemoteException
-import android.os.ServiceManager
 import android.util.Base64
 import android.util.Log
 import app.tekit.activation.EngineerModeAutomator
@@ -173,71 +168,23 @@ object BootstrapMain {
     }
 }
 
-/** The ordered bootstrap steps; each one either finishes or throws [BootstrapFailure]. */
+/** Runs Primary deployment and reports the separate Daemon assistance outcome. */
 private object Bootstrap {
     fun run(apkPath: String, appConfigBase64: String?) {
         if (Process.myUid() != Endpoints.SHELL_UID) {
             throw BootstrapFailure("Bootstrap requires the Android ADB shell identity")
         }
         val systemContext = ShellContext.systemContext()
-        // The system Context reports `android` (uid 1000); settings and AppOps must be attributed
-        // to com.android.shell (uid 2000), so they use its package Context.
         val shellContext = ShellContext.shellContext(systemContext)
-        val metadata = ApkMetadata.read(systemContext.packageManager, apkPath)
-        if (metadata.packageName != Endpoints.APP_PACKAGE) {
-            throw BootstrapFailure(
-                "the pushed APK installs ${metadata.packageName}, not ${Endpoints.APP_PACKAGE}",
-            )
-        }
-        Log.i(
-            TAG,
-            "APK ${metadata.packageName} versionCode=${metadata.versionCode} " +
-                "versionName=${metadata.versionName} size=${metadata.size} md5=${metadata.md5} " +
-                "signature=${metadata.signature}",
+        val deployment = PrimaryDeployment(File(apkPath), systemContext, shellContext)
+        val (managedUserId, managedSourceDir) = deployment.deploy(
+            appConfigBase64 = appConfigBase64,
+            beforeInstall = { _, freshProfile ->
+                if (!freshProfile) ensureInstallWhitelist()
+            },
         )
-
-        val deployment = deploymentLock().use {
-            holdDeploymentWakeLock(shellContext, warn = ::warnWakeLock) { requireWakeLock ->
-                requireMainUserUnlocked(shellContext)
-                val profiles = ProvisionedProfile(AndroidProfilePlatform(shellContext))
-                val installed = profiles.installPrimary(requireWakeLock) { userId, freshProfile ->
-                    if (freshProfile) {
-                        ShellInstaller.installForNewProfile(
-                            File(apkPath), Endpoints.APP_PACKAGE, userId, shellContext.packageName,
-                        )
-                    } else {
-                        ensureInstallWhitelist()
-                        installApk(apkPath, userId)
-                    }
-                    verifyManagedInstalled(userId, metadata.versionCode)
-                }
-                requireWakeLock()
-                ShellPermissions.applyToPrimary(shellContext, installed)
-                requireMainUserUnlocked(shellContext)
-                requireWakeLock()
-                appConfigBase64?.let {
-                    Log.i(TAG, "passing the installer appConfig extra (${it.length} base64 chars)")
-                }
-                PrimaryStartup(installed.userId, metadata.versionCode).open(PrimaryPage.Settings, appConfigBase64)
-                installed
-            }
-        }
-        val (managedUserId, managedSourceDir) = deployment
-        System.out.println("$TAG: primary-ready user=$managedUserId versionCode=${metadata.versionCode}")
-        System.out.flush()
         reportDaemonAssistance { startManagedDaemon(managedSourceDir, managedUserId) }
         removePushedApk(apkPath)
-    }
-
-    private fun deploymentLock(): LocalServerSocket = try {
-        LocalServerSocket("${Endpoints.APP_PACKAGE}.primary-deployment")
-    } catch (failure: IOException) {
-        throw BootstrapFailure("Could not reserve the device's Primary deployment lock (${failure.describe()})", failure)
-    }
-
-    private fun warnWakeLock(message: String) {
-        Log.w(TAG, message)
-        System.err.println("$TAG: $message")
     }
 
     private fun reportDaemonAssistance(start: () -> Unit) {
@@ -340,77 +287,6 @@ private object Bootstrap {
             .joinToString(";", prefix = ";", postfix = ";")
         ShellSettings.putGlobal(Endpoints.INSTALL_WHITELIST_KEY, merged)
         Log.i(TAG, "wrote ${Endpoints.INSTALL_WHITELIST_KEY}=$merged")
-    }
-
-    /** Installs the pushed APK with a shell-owned PackageInstaller session for [userId]. */
-    private fun installApk(apkPath: String, userId: Int) {
-        ShellInstaller.install(File(apkPath), Endpoints.APP_PACKAGE, userId)
-    }
-
-    /**
-     * The App's installed information in [userId] through the hidden package manager. The managed
-     * user has its own package view; the bootstrap never installs or verifies the App for the main
-     * user.
-     */
-    private fun managedPackageInfo(userId: Int): PackageInfo {
-        requireValidUserId(userId)
-        val packageManager = try {
-            IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
-        } catch (failure: RuntimeException) {
-            throw BootstrapFailure(
-                "could not get the package service: ${failure.describe()}",
-                failure,
-            )
-        } ?: throw BootstrapFailure("the package service is unavailable")
-        val info: PackageInfo? = try {
-            packageManager.getPackageInfo(Endpoints.APP_PACKAGE, 0, userId)
-        } catch (failure: RemoteException) {
-            throw BootstrapFailure(
-                "the package service failed while looking up ${Endpoints.APP_PACKAGE} in " +
-                    "user $userId: ${failure.describe()}",
-                failure,
-            )
-        } catch (failure: SecurityException) {
-            throw BootstrapFailure(
-                "the shell uid is not allowed to look up ${Endpoints.APP_PACKAGE} in user " +
-                    "$userId: ${failure.describe()}",
-                failure,
-            )
-        } catch (failure: RuntimeException) {
-            throw BootstrapFailure(
-                "could not look up ${Endpoints.APP_PACKAGE} in user $userId: ${failure.describe()}",
-                failure,
-            )
-        }
-        return info ?: throw BootstrapFailure(
-            "${Endpoints.APP_PACKAGE} is not installed for user $userId",
-        )
-    }
-
-    private fun verifyManagedInstalled(userId: Int, expectedVersionCode: Int): String {
-        val info = managedPackageInfo(userId)
-        if (info.longVersionCode != expectedVersionCode.toLong()) {
-            throw BootstrapFailure(
-                "installed APK in user $userId has versionCode ${info.longVersionCode}; expected $expectedVersionCode",
-            )
-        }
-        val sourceDir = sourceDirOf(info, userId)
-        Log.i(
-            TAG,
-            "installed ${Endpoints.APP_PACKAGE} in user $userId " +
-                "versionCode=${info.longVersionCode} at $sourceDir",
-        )
-        return sourceDir
-    }
-
-    private fun sourceDirOf(info: PackageInfo, userId: Int): String {
-        val sourceDir = info.applicationInfo?.sourceDir
-        if (sourceDir.isNullOrBlank()) {
-            throw BootstrapFailure(
-                "${Endpoints.APP_PACKAGE} in user $userId has no APK source directory",
-            )
-        }
-        return sourceDir
     }
 
     /**

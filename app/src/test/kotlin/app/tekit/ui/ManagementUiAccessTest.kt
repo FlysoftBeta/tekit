@@ -1,5 +1,6 @@
 package app.tekit.ui
 
+import app.tekit.ManagementAuthority
 import app.tekit.RoleResolver
 import app.tekit.RuntimeRole
 import app.tekit.verifyManagementAuthority
@@ -15,6 +16,24 @@ class ManagementUiAccessTest {
 
             assertEquals(ManagementUiAccess.ALLOWED, access())
             authorized = false
+            assertEquals(ManagementUiAccess.REINSTALL_PRIMARY, access())
+        }
+    }
+
+    @Test
+    fun `the console and Primary Dock recheck the configured profile`() {
+        for (entry in listOf(ProductUiEntry.PRIMARY, ProductUiEntry.DOCK)) {
+            var managedProfileUser: Int? = 10
+            fun access() = entry.access(
+                RuntimeRole.PRIMARY,
+                primaryAllowed = { ManagementAuthority.primaryAllowed(10, { managedProfileUser }, { true }) },
+                mainUserAllowed = ::unexpectedQuery,
+            )
+
+            assertEquals(ManagementUiAccess.ALLOWED, access())
+            managedProfileUser = 11
+            assertEquals(ManagementUiAccess.REINSTALL_PRIMARY, access())
+            managedProfileUser = null
             assertEquals(ManagementUiAccess.REINSTALL_PRIMARY, access())
         }
     }

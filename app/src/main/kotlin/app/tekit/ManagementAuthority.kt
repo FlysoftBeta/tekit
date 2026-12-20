@@ -5,12 +5,15 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.Build
 import app.tekit.primary.PrimaryAdminReceiver
+import app.tekit.protocol.Endpoints
 
 internal class ManagementAuthority(private val context: Context) {
     private val admin = ComponentName(context, PrimaryAdminReceiver::class.java)
 
-    fun primaryAllowed(): Boolean = verifyPolicyAuthority { manager ->
-        hasManagedProfileAuthority(manager) && canReadOwnVpnPolicy(manager)
+    fun primaryAllowed(): Boolean = primaryAllowed(currentUserId(), { ManagedProfilePointer.read(context) }) {
+        verifyPolicyAuthority { manager ->
+            hasManagedProfileAuthority(manager) && canReadOwnVpnPolicy(manager)
+        }
     }
 
     fun mainUserVpnAllowed(): Boolean = verifyPolicyAuthority { manager ->
@@ -43,5 +46,14 @@ internal class ManagementAuthority(private val context: Context) {
         manager.getAlwaysOnVpnPackage(admin)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) manager.isAlwaysOnVpnLockdownEnabled(admin)
         return true
+    }
+
+    companion object {
+        fun primaryAllowed(
+            userId: Int,
+            readManagedProfileUser: () -> Int?,
+            hasPolicyAuthority: () -> Boolean,
+        ): Boolean = userId != Endpoints.USER_ID &&
+            readManagedProfileUser() == userId && hasPolicyAuthority()
     }
 }

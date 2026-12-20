@@ -67,6 +67,8 @@ class CrossProfileStatusSharingInstrumentedTest {
                 val labels = listOf(
                     R.string.maintenance_diagnostics,
                     R.string.status_title,
+                    R.string.management_reinstall_title,
+                    R.string.management_reinstall_primary,
                     R.string.activation_title,
                     R.string.vpn_connection,
                     R.string.permissions_title,
@@ -143,7 +145,10 @@ class CrossProfileStatusSharingInstrumentedTest {
                 profileUser, profile, firstPermission, firstUri, firstReader,
             )
             verifyStatusSharingAcrossProfilePointerChange(profileUser, firstPermission, firstUri, restartedReader)
-            instrumentation.sendStatus(2, Bundle().apply { putString("tekitProfileAvailabilitySmoke", "passed") })
+            instrumentation.sendStatus(2, Bundle().apply {
+                putString("tekitProfileAvailabilitySmoke", "passed")
+                putString("tekitPrimaryPointer", "passed")
+            })
             restartedReader
         } else {
             firstReader
@@ -201,11 +206,15 @@ class CrossProfileStatusSharingInstrumentedTest {
         instrumentation.sendStatus(2, Bundle().apply { putString("tekitStatusReader", "passed") })
     }
 
-    private fun openPrimaryStatusSharing(profileUser: Int) {
+    private fun launchPrimarySettings(profileUser: Int) {
         val component = ComponentName(app, SettingsActivity::class.java).flattenToShortString()
         val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
         val output = shell("am start -W --user $profileUser -f $flags -n $component")
         assertTrue(output, !output.contains("Error:") && !output.contains("Status: timeout"))
+    }
+
+    private fun openPrimaryStatusSharing(profileUser: Int) {
+        launchPrimarySettings(profileUser)
         click(R.string.tab_maintenance)
         findText(R.string.maintenance_diagnostics)
         clickPageLink(R.string.status_title)
@@ -330,12 +339,8 @@ class CrossProfileStatusSharingInstrumentedTest {
     ) {
         assertEquals("The test app requires its existing WRITE_SECURE_SETTINGS permission to write the profile pointer",
             PackageManager.PERMISSION_GRANTED, app.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS))
-        val original = checkNotNull(Settings.Global.getString(resolver, Endpoints.MANAGED_PROFILE_USER_KEY))
         val missingProfile = if (profileUser < Endpoints.MAX_USER_ID) profileUser + 1 else profileUser - 1
-        var failure: Throwable? = null
-        try {
-            writeProfilePointer(missingProfile.toString())
-            assertEquals(missingProfile, ManagedProfilePointer.read(app))
+        withTemporaryProfilePointer(missingProfile) {
             assertStatusReaderDenied(reader)
             assertStatusReadDenied(uri)
             findText(R.string.status_sharing_unavailable)
@@ -344,6 +349,62 @@ class CrossProfileStatusSharingInstrumentedTest {
             val revokeAction = generateSequence(revokeLabel) { it.parent }.firstOrNull { it.isClickable }
             assertTrue("Companion must be able to revoke the unavailable share", revokeAction?.isEnabled == true)
             assertStatusReadGrantUnchanged(profileUser, permission)
+        }
+
+        assertEquals(profileUser, ManagedProfilePointer.read(app))
+        assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
+        assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
+        assertRetainedStatusSharing(profileUser, permission, uri, reader)
+
+        // Companion stays in the foreground for its recovery check. Primary gets a separate pointer change.
+        launchPrimarySettings(profileUser)
+        assertPrimarySettingsVisible()
+        val primaryPid = primaryProcessId(profileUser)
+        withTemporaryProfilePointer(missingProfile) {
+            launchPrimarySettings(profileUser)
+            findText(R.string.status_title)
+            findText(R.string.management_reinstall_title)
+            findText(R.string.management_reinstall_primary)
+            val productControls = listOf(
+                R.string.tab_overview, R.string.tab_apps, R.string.tab_network,
+                R.string.tab_device, R.string.tab_maintenance, R.string.activation_title,
+                R.string.status_sharing_outgoing,
+            )
+            for (label in productControls) {
+                assertFalse("Read-only Primary status exposed ${app.getString(label)}", device.hasObject(exactText(label)))
+            }
+            assertEquals("The Primary must check access in its existing process", primaryPid, primaryProcessId(profileUser))
+        }
+
+        assertEquals(profileUser, ManagedProfilePointer.read(app))
+        launchPrimarySettings(profileUser)
+        assertPrimarySettingsVisible()
+        assertRetainedStatusSharing(profileUser, permission, uri, reader)
+    }
+
+    private fun assertPrimarySettingsVisible() {
+        assertTrue("Primary did not show its Settings navigation",
+            device.wait(Until.hasObject(exactText(R.string.tab_maintenance)), UI_TIMEOUT_MS) == true)
+        assertFalse(device.hasObject(exactText(R.string.management_reinstall_title)))
+    }
+
+    private fun primaryProcessId(profileUser: Int): Int {
+        val separator = Regex("\\s+")
+        val pid = shell("ps -A -o UID:10,PID,NAME").lineSequence().mapNotNull { line ->
+            val columns = line.trim().split(separator, limit = 3)
+            val userId = columns[0].toIntOrNull()?.div(Endpoints.USER_ID_RANGE)
+            if (userId == profileUser && columns.getOrNull(2) == app.packageName) columns[1].toIntOrNull() else null
+        }.singleOrNull()
+        return checkNotNull(pid) { "Could not identify the main Primary process" }
+    }
+
+    private fun withTemporaryProfilePointer(profileUser: Int, verify: () -> Unit) {
+        val original = checkNotNull(Settings.Global.getString(resolver, Endpoints.MANAGED_PROFILE_USER_KEY))
+        var failure: Throwable? = null
+        try {
+            writeProfilePointer(profileUser.toString())
+            assertEquals(profileUser, ManagedProfilePointer.read(app))
+            verify()
         } catch (error: Throwable) {
             failure = error
             throw error
@@ -355,10 +416,14 @@ class CrossProfileStatusSharingInstrumentedTest {
                 failure.addSuppressed(cleanupFailure)
             }
         }
+    }
 
-        assertEquals(profileUser, ManagedProfilePointer.read(app))
-        assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
-        assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
+    private fun assertRetainedStatusSharing(
+        profileUser: Int,
+        permission: UriPermission,
+        uri: Uri,
+        reader: IPrimaryStatusReader,
+    ) {
         assertStatusReadGrantUnchanged(profileUser, permission)
         assertReaderPreferences(reader, SharedPrimaryPreferences(false, false))
         assertProviderPreferences(uri, SharedPrimaryPreferences(false, false))

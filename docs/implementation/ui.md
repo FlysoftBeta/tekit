@@ -17,7 +17,7 @@ Primary 在 Managed Profile 中提供设置、安装和 Dock 界面。应用页�
 
 Primary 的 `SettingsActivity` 处理 `density|screenSize|smallestScreenSize|screenLayout|orientation`，软键盘使用 `adjustResize`。入口和导出配置见 [`AndroidManifest.xml`](../../app/src/main/AndroidManifest.xml)。
 
-[`ManagementGatedActivity`](../../app/src/main/kotlin/app/tekit/ui/ManagementGatedActivity.kt) 在创建、进入前台、收到新 Intent、获取焦点及收到 Owner 变化广播时检查入口与本侧管理权限。Primary 的设置、安装和 Dock 使用工作资料管理检查。Companion 的 Assistant 跳板、主用户 VPN 页与跨资料 VPN 确认入口使用主侧管理检查。由跳板打开的 Primary Dock 复查目标资料权限。权限检查失败时隐藏并结束产品窗口，只显示与落点对应的[只读重装状态页](../../app/src/main/kotlin/app/tekit/ManagementStatusActivity.kt)。跨资料确认入口也关闭对话框并取消本次授权操作。管理权限条件见 [App 运行时](app.md#管理组件声明)。
+[`ManagementGatedActivity`](../../app/src/main/kotlin/app/tekit/ui/ManagementGatedActivity.kt) 在创建、进入前台、收到新 Intent、获取焦点及收到 Owner 变化广播时检查入口与本侧管理权限。Primary 的设置、安装和 Dock 核对当前用户是否与 tekit 工作资料指针一致，并检查工作资料管理权限。Companion 的 Assistant 跳板、主用户 VPN 页与跨资料 VPN 确认入口使用主侧管理检查。由跳板打开的 Primary Dock 复查目标资料权限。权限检查失败时隐藏并结束产品窗口，只显示与落点对应的[只读重装状态页](../../app/src/main/kotlin/app/tekit/ManagementStatusActivity.kt)。跨资料确认入口也关闭对话框并取消本次授权操作。管理权限条件见 [App 运行时](app.md#管理组件声明)。
 
 ### Dock 与安装窗口
 

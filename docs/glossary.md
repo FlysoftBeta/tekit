@@ -6,9 +6,9 @@
 | Main User（主用户） | tekit 的 Main User 作用域对应 Android 用户 0。Companion 安装在该用户下，主侧设备策略、OEM 应用目录和域外包操作以该用户为作用域。 |
 | Managed Profile（工作资料） | Android 的工作资料。Primary 安装于其中，tekit 通过资料指针定位该用户。 |
 | 域内 / 域外 | 产品界面中的操作范围。域内对应 Primary 所在的 Managed Profile，域外对应 Main User。两个范围各自拥有 Android 包安装状态和 VPN 配置。 |
-| Primary | 通过工作资料管理检查的 `PRIMARY` 运行角色，负责产品 UX、Product State 和 VPN 核心。 |
+| Primary | 位于 tekit 资料指针指定的 Managed Profile 且通过管理检查的 `PRIMARY` 运行角色，负责产品 UX、Product State 和 VPN 核心。 |
 | Companion | Main User 的 `COMPANION` 运行角色，接入 Daemon 并负责自动激活。产品入口和 VPN 转发需要主侧管理权限。 |
-| Unsupported | 非 Main User 进程无法确认工作资料归属或本侧管理权限时的 `UNSUPPORTED` 运行角色。启动器显示工作资料的只读重装状态。 |
+| Unsupported | 非 Main User 主进程无法确认资料指针、工作资料归属或本侧管理权限时的 `UNSUPPORTED` 运行角色。启动器显示工作资料的只读重装状态。 |
 | UX（用户体验） | Primary 提供设置、应用管理、Dock 和状态页。Companion 提供域外 VPN 页面、状态共享确认和已授权偏好的只读视图。 |
 | Bootstrap（首次安装引导） | 由主机发起的 tekit 工作资料建置入口。按资料指针部署 Primary，指针缺失时请求 Android 创建并记录资料。单独报告 Daemon 辅助启动结果。 |
 | Activation（激活） | 启动面向指定 Managed Profile 的 Daemon，并用 Daemon 回连确认可用的过程。 |

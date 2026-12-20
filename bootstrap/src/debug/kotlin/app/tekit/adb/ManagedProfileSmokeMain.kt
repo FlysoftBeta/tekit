@@ -51,7 +51,6 @@ object ManagedProfileSmokeMain {
         check(!checkNotNull(shell.getSystemService(KeyguardManager::class.java)).isDeviceSecure) {
             "The test requires an emulator without a lock-screen credential"
         }
-        requireMainUserUnlocked(shell)
         check(platform.readPointer() == null) { "The emulator has a deployment pointer" }
         check(
             packages.getPackageInfo(
@@ -65,8 +64,9 @@ object ManagedProfileSmokeMain {
         check(fixture.packageName == Endpoints.APP_PACKAGE &&
             checkNotNull(fixture.applicationInfo).flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         ) { "The fixture must be the tekit debug APK" }
-        val versionCode = Math.toIntExact(fixture.longVersionCode)
-        check(versionCode > 0) { "The fixture must have a valid Primary version code" }
+        check(fixture.longVersionCode in 1L..Int.MAX_VALUE.toLong()) {
+            "The fixture must have a valid Primary version code"
+        }
 
         val retained = ManagedProfilePackagePolicy.RETAINED.toSet()
         val mainSystemPackages = installedSystemPackages(packages, Endpoints.USER_ID)
@@ -75,48 +75,41 @@ object ManagedProfileSmokeMain {
             "The system package inventory does not exercise retention and exclusion"
         }
 
-        val profiles = ProvisionedProfile(platform)
-        val target = holdDeploymentWakeLock(shell, warn = System.err::println) { requireWakeLock ->
-            val created = profiles.installPrimary(requireWakeLock) { userId, freshProfile ->
+        val deployment = PrimaryDeployment(apk, system, shell)
+        val observePermissions = { userId: Int -> checkPermissionChanges(shell, packages, userId) }
+        val created = deployment.deploy(
+            appConfigBase64 = if (statusSharing) null else encodeConfig("""{"autoActivation":false}"""),
+            page = if (statusSharing) StatusSharingPage else PrimaryPage.Settings,
+            beforeInstall = { _, freshProfile ->
                 check(freshProfile) { "The first deployment must create the profile" }
-                ShellInstaller.installForNewProfile(apk, Endpoints.APP_PACKAGE, userId, shell.packageName)
-                installedSourceDir(packages, fixture, userId)
-            }
-            requireWakeLock()
-            applyPrimaryPermissions(shell, packages, created)
-            val initialConfig = if (statusSharing) null else """{"autoActivation":false}"""
-            awaitPrimaryStartup(created.userId, versionCode, statusSharing, initialConfig)
-            if (!statusSharing) {
-                requireWakeLock()
-                PrimaryStartup(created.userId, versionCode).open(PrimaryPage.Settings)
-                println("MANAGED_PROFILE_RELAUNCH_OK user=${created.userId}")
-            }
-
-            val reused = profiles.installPrimary(requireWakeLock) { userId, freshProfile ->
-                check(!freshProfile) { "The deployment pointer did not select the existing profile" }
+            },
+            observePermissions = observePermissions,
+        )
+        val targetUserId = if (statusSharing) {
+            ProvisionedProfile(platform).requireExistingProfile().also { userId ->
                 check(userId == created.userId) { "The deployment pointer selected a different profile" }
-                if (statusSharing) {
-                    created.sourceDir
-                } else {
-                    ShellInstaller.install(apk, Endpoints.APP_PACKAGE, userId)
-                    installedSourceDir(packages, fixture, userId)
-                }
             }
-            if (!statusSharing) {
-                requireWakeLock()
-                applyPrimaryPermissions(shell, packages, reused)
-                // The default config would turn autoActivation back on if applied on reinstall.
-                awaitPrimaryStartup(reused.userId, versionCode, statusSharing = false, appConfig = "{}")
-            }
-            checkInstalledSystemPackages(packages, reused.userId, retained, expected)
-            check(packages.getPackageInfo(Endpoints.APP_PACKAGE, 0, Endpoints.USER_ID) == null) {
-                "tekit is unexpectedly installed for Main User"
-            }
-            reused
+        } else {
+            PrimaryStartup(created.userId, deployment.versionCode).open(PrimaryPage.Settings)
+            println("MANAGED_PROFILE_RELAUNCH_OK user=${created.userId}")
+            deployment.deploy(
+                // Applying the default config on reinstall would turn autoActivation back on.
+                appConfigBase64 = encodeConfig("{}"),
+                beforeInstall = { userId, freshProfile ->
+                    check(!freshProfile) { "The deployment pointer did not select the existing profile" }
+                    check(userId == created.userId) { "The deployment pointer selected a different profile" }
+                },
+                observePermissions = observePermissions,
+            ).userId
         }
-        if (!statusSharing) println("MANAGED_PROFILE_REINSTALL_OK user=${target.userId}")
+        checkInstalledSystemPackages(packages, targetUserId, retained, expected)
+        check(packages.getPackageInfo(Endpoints.APP_PACKAGE, 0, Endpoints.USER_ID) == null) {
+            "tekit is unexpectedly installed for Main User"
+        }
+        if (!statusSharing) println("MANAGED_PROFILE_REINSTALL_OK user=$targetUserId")
         println(
-            "MANAGED_PROFILE_SMOKE_OK user=${target.userId} retained=${expected.size} primaryVersionCode=$versionCode",
+            "MANAGED_PROFILE_SMOKE_OK user=$targetUserId retained=${expected.size} " +
+                "primaryVersionCode=${deployment.versionCode}",
         )
     }
 
@@ -124,14 +117,11 @@ object ManagedProfileSmokeMain {
         "${Endpoints.APP_PACKAGE}.sharing.testfixture.StatusSharingPrimaryLauncherActivity",
     )
 
-    private fun awaitPrimaryStartup(userId: Int, versionCode: Int, statusSharing: Boolean, appConfig: String?) {
-        val page = if (statusSharing) StatusSharingPage else PrimaryPage.Settings
-        PrimaryStartup(userId, versionCode).open(page, appConfig?.let { Base64.getEncoder().encodeToString(it.toByteArray()) })
-    }
+    private fun encodeConfig(config: String): String = Base64.getEncoder().encodeToString(config.toByteArray())
 
-    private fun applyPrimaryPermissions(shell: Context, packages: IPackageManager, installed: InstalledPrimary) {
-        val uid = packages.getPackageUid(Endpoints.APP_PACKAGE, 0, installed.userId)
-        check(uid > 0) { "tekit is missing for work profile user ${installed.userId}" }
+    private fun checkPermissionChanges(shell: Context, packages: IPackageManager, userId: Int): () -> Unit {
+        val uid = packages.getPackageUid(Endpoints.APP_PACKAGE, 0, userId)
+        check(uid > 0) { "tekit is missing for work profile user $userId" }
         val user = UserHandle.getUserHandleForUid(uid)
         val users = checkNotNull(shell.getSystemService(UserManager::class.java))
         val appOps = checkNotNull(shell.getSystemService(AppOpsManager::class.java))
@@ -142,25 +132,14 @@ object ManagedProfileSmokeMain {
         }
         val modeBefore = appOps.checkOpNoThrow(installSource, uid, Endpoints.APP_PACKAGE)
 
-        ShellPermissions.applyToPrimary(shell, installed)
-
-        check(users.getUserRestrictions(user).getBoolean(restriction)) {
-            "The work profile external app installation restriction changed"
+        return {
+            check(users.getUserRestrictions(user).getBoolean(restriction)) {
+                "The work profile external app installation restriction changed"
+            }
+            check(appOps.checkOpNoThrow(installSource, uid, Endpoints.APP_PACKAGE) == modeBefore) {
+                "The restricted work profile's installation source AppOp changed"
+            }
         }
-        check(appOps.checkOpNoThrow(installSource, uid, Endpoints.APP_PACKAGE) == modeBefore) {
-            "The restricted work profile's installation source AppOp changed"
-        }
-    }
-
-    private fun installedSourceDir(packages: IPackageManager, fixture: PackageInfo, userId: Int): String {
-        val installed = checkNotNull(packages.getPackageInfo(Endpoints.APP_PACKAGE, 0, userId)) {
-            "tekit is missing for work profile user $userId"
-        }
-        val application = checkNotNull(installed.applicationInfo)
-        check(installed.longVersionCode == fixture.longVersionCode && application.enabled) {
-            "The installed APK for work profile user $userId does not match the enabled fixture"
-        }
-        return checkNotNull(application.sourceDir)
     }
 
     private fun installedSystemPackages(packages: IPackageManager, userId: Int): Set<String> =

@@ -8,6 +8,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.SystemClock
 import app.tekit.BuildConfig
+import app.tekit.ManagementAuthority
 import app.tekit.currentUserId
 import app.tekit.protocol.Endpoints
 
@@ -20,13 +21,20 @@ class PrimaryStartupProvider : ContentProvider() {
             throw SecurityException("Primary startup receipts require the shell UID")
         }
         if (method != Endpoints.PRIMARY_STARTUP_METHOD) throw UnsupportedOperationException()
-        val receipt = PrimaryStartupReceipt.read(
-            arg,
-            currentUserId(),
-            BuildConfig.VERSION_CODE,
-            SystemClock.elapsedRealtime(),
-        )
-        return receipt?.let { Bundle().apply { putString(Endpoints.PRIMARY_STARTUP_RECEIPT, it) } }
+
+        val identity = Binder.clearCallingIdentity()
+        return try {
+            if (!ManagementAuthority(requireNotNull(context)).primaryAllowed()) return null
+            val receipt = PrimaryStartupReceipt.read(
+                arg,
+                currentUserId(),
+                BuildConfig.VERSION_CODE,
+                SystemClock.elapsedRealtime(),
+            )
+            receipt?.let { Bundle().apply { putString(Endpoints.PRIMARY_STARTUP_RECEIPT, it) } }
+        } finally {
+            Binder.restoreCallingIdentity(identity)
+        }
     }
 
     override fun query(

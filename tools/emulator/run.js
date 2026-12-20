@@ -385,10 +385,17 @@ function requireManagedProfileSuccess(output, verifyRelaunch = false) {
         throw new Error('The managed profile test did not report a verified profile and a ready Primary version');
     }
     const user = report[1];
+    const receipt = `tekit-adb: primary-ready user=${user} versionCode=${report[2]}`;
+    const ready = lines.filter((line) => line.startsWith('tekit-adb: primary-ready'));
+    if (ready.length !== (verifyRelaunch ? 2 : 1) || ready.some((line) => line !== receipt) ||
+        lines.lastIndexOf(receipt) >= lines.indexOf(reports[0])) {
+        throw new Error(`Expected matching Primary deployment receipts for work profile user ${user}`);
+    }
     if (verifyRelaunch) {
         const relaunch = lines.indexOf(`MANAGED_PROFILE_RELAUNCH_OK user=${user}`);
         const reinstall = lines.indexOf(`MANAGED_PROFILE_REINSTALL_OK user=${user}`);
-        if (relaunch < 0 || reinstall <= relaunch || reinstall >= lines.indexOf(reports[0])) {
+        if (lines.indexOf(receipt) >= relaunch || relaunch >= lines.lastIndexOf(receipt) ||
+            lines.lastIndexOf(receipt) >= reinstall || reinstall >= lines.indexOf(reports[0])) {
             throw new Error(`Expected a Primary relaunch and reinstall for work profile user ${user}`);
         }
     }
@@ -407,8 +414,10 @@ function crossProfileInstrumentationArguments(profileUser, vpnSmoke) {
 function requireCrossProfileInstrumentationSuccess(output, vpnSmoke) {
     instrumentationCount(output);
     const lines = adbLines(output);
-    const scenario = vpnSmoke ? 'tekitVpnSmoke=passed' : 'tekitProfileAvailabilitySmoke=passed';
-    for (const report of [scenario, 'tekitStatusReader=passed']) {
+    const required = vpnSmoke
+        ? ['tekitVpnSmoke=passed']
+        : ['tekitProfileAvailabilitySmoke=passed', 'tekitPrimaryPointer=passed'];
+    for (const report of [...required, 'tekitStatusReader=passed']) {
         if (!lines.includes(`INSTRUMENTATION_STATUS: ${report}`)) {
             throw new Error(`Cross-profile smoke instrumentation did not report ${report}`);
         }

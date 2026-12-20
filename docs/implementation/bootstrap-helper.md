@@ -6,7 +6,7 @@ Bootstrap 是 tekit 工作资料的建置入口。它通过 Android 9 的平台�
 
 设备使用者解锁 Main User、关闭锁屏并授权 ADB 连接。设备端要求 Android ADB shell 身份，以及 Main User 在前台、已运行且解锁，锁屏已关闭。
 
-正式部署持有设备级独占锁及最长 180 秒的部分 WakeLock。获取失败或 WakeLock 超时会终止正式部署。
+[`PrimaryDeployment`](../../bootstrap/src/main/kotlin/app/tekit/adb/PrimaryDeployment.kt) 负责从 APK 核对到 Primary 就绪回执的部署流程。安装期间持有设备级独占锁及最长 180 秒的部分 WakeLock。获取失败或 WakeLock 超时会终止正式部署。
 
 ## 输入与安装结果
 
@@ -22,7 +22,7 @@ Bootstrap 是 tekit 工作资料的建置入口。它通过 Android 9 的平台�
 
 ## 部署授权
 
-初装和重跑 Bootstrap 使用同一个授权步骤。安装并核对 Primary、登记或确认 Profile Owner 后，Bootstrap 以已获用户授权的 ADB shell 身份调用 Android 服务。必需授权写入失败或读回不符时，部署报错并在启动 Primary 前结束。
+初装和重跑都要核对工作资料中的 Primary 已启用、版本与输入 APK 一致且安装路径非空。登记或确认 Profile Owner 后，Bootstrap 以已获用户授权的 ADB shell 身份调用 Android 服务。必需授权写入失败或读回不符时，部署报错并在启动 Primary 前结束。
 
 | Android 9 授权项 | 接口与作用域 |
 | --- | --- |
@@ -41,7 +41,7 @@ Bootstrap 以 ADB shell 身份调用 [Android 9 的 `IActivityManager.startActiv
 
 启动调用和等待匹配回执共用 30 秒期限。系统报告启动成功、任务移到前台、请求交给栈顶实例或暂缓切换应用时，Bootstrap 继续等待回执。其他返回码使部署失败，错误包含目标组件、资料用户和系统返回码。
 
-设置页处理安装配置后，在生命周期达到 `RESUMED`、窗口有焦点、产品记录已加载且当前资料已解锁时，再核对管理权限并发布内存回执。回执的读取权限、格式及有效期见 [Bootstrap 回执](protocol.md#bootstrap-回执)。
+设置页处理安装配置后，在生命周期达到 `RESUMED`、窗口有焦点、产品记录已加载且当前资料已解锁时，核对资料指针与管理权限后发布内存回执。读取时，Provider 先验证调用者是 ADB shell，再以本侧身份复查资料指针与管理权限。回执的读取权限、格式及有效期见 [Bootstrap 回执](protocol.md#bootstrap-回执)。
 
 首次安装时，有效的安装配置须保存并发布后才允许返回本次回执。保存失败时，Primary 显示错误，Bootstrap 等待回执超时。已有产品记录和无效配置的处理见[状态与配置](state.md)。
 
@@ -55,7 +55,7 @@ Bootstrap 输出 `primary-ready` 后，使用工程模式尝试启动面向该�
 
 ## 管理入口权限
 
-Primary 的受限入口验证当前工作资料中的 Profile Owner 身份和活动管理员组件，并确认该组件有权读取本资料的常开 VPN 策略。Companion 的 Assistant 跳转和 VPN 入口独立验证 Main User 的 Device Owner 或 Profile Owner 身份、活动管理员组件及本用户的 VPN 策略读取权限。受限入口查询失败或权限不足时转入只读状态页。主侧页面提示由设备管理员重新安装域外应用并核对 Main User 授权。身份校验见 [ManagementAuthority.kt](../../app/src/main/kotlin/app/tekit/ManagementAuthority.kt)，窗口访问规则见 [ManagementUiAccess.kt](../../app/src/main/kotlin/app/tekit/ui/ManagementUiAccess.kt)。
+Primary 的设置、安装和 Dock 要求当前用户与工作资料指针一致。入口验证当前工作资料中的 Profile Owner 身份和活动管理员组件，并确认该组件有权读取本资料的常开 VPN 策略。Companion 的 Assistant 跳转和 VPN 入口独立验证 Main User 的 Device Owner 或 Profile Owner 身份、活动管理员组件及本用户的 VPN 策略读取权限。受限入口查询失败或权限不足时转入只读状态页。主侧页面提示由设备管理员重新安装域外应用并核对 Main User 授权。身份校验见 [ManagementAuthority.kt](../../app/src/main/kotlin/app/tekit/ManagementAuthority.kt)，窗口访问规则见 [ManagementUiAccess.kt](../../app/src/main/kotlin/app/tekit/ui/ManagementUiAccess.kt)。
 
 ## 诊断与代码位置
 

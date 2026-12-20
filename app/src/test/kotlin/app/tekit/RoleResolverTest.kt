@@ -1,6 +1,8 @@
 package app.tekit
 
+import app.tekit.protocol.Endpoints
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class RoleResolverTest {
@@ -12,8 +14,35 @@ class RoleResolverTest {
     }
 
     @Test
-    fun `a work profile in the main group with local management authority is Primary`() {
-        assertEquals(RuntimeRole.PRIMARY, RoleResolver.resolve(10, { true }, { true }))
+    fun `the configured work profile in the main group with local management authority is Primary`() {
+        val role = RoleResolver.resolve(10, { true }) {
+            ManagementAuthority.primaryAllowed(10, { 10 }, { true })
+        }
+        assertEquals(RuntimeRole.PRIMARY, role)
+    }
+
+    @Test
+    fun `an unavailable invalid or different profile pointer cannot grant Primary`() {
+        for (pointer in listOf(null, "010", "11")) {
+            val role = RoleResolver.resolve(10, { true }) {
+                ManagementAuthority.primaryAllowed(
+                    10,
+                    { Endpoints.parseManagedProfileUserId(pointer) },
+                    ::unexpectedQuery,
+                )
+            }
+            assertEquals("pointer = $pointer", RuntimeRole.UNSUPPORTED, role)
+        }
+    }
+
+    @Test
+    fun `Main User cannot pass Primary authority checks`() {
+        val allowed = ManagementAuthority.primaryAllowed(
+            0,
+            { throw AssertionError("must not read pointer") },
+            ::unexpectedQuery,
+        )
+        assertFalse(allowed)
     }
 
     @Test
@@ -31,7 +60,10 @@ class RoleResolverTest {
 
     @Test
     fun `denied or unavailable work profile authority cannot be Primary`() {
-        assertEquals(RuntimeRole.UNSUPPORTED, RoleResolver.resolve(10, { true }, { false }))
+        val noAuthority = RoleResolver.resolve(10, { true }) {
+            ManagementAuthority.primaryAllowed(10, { 10 }, { false })
+        }
+        assertEquals(RuntimeRole.UNSUPPORTED, noAuthority)
         assertEquals(RuntimeRole.UNSUPPORTED, RoleResolver.resolve(10, { true }) {
             throw SecurityException("profile owner denied")
         })
