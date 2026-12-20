@@ -3,6 +3,7 @@ package app.tekit.sharing
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.database.Cursor
 import android.net.Uri
 import android.os.Process
@@ -11,6 +12,14 @@ import android.os.UserHandle
 import app.tekit.protocol.Endpoints
 import app.tekit.state.SharedPrimaryPreferences
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
+private const val GRANT = "incoming"
 
 internal class CompanionStatusSharing(private val context: Context) {
     private val access = ProfileStatusAccess(context)
@@ -107,8 +116,10 @@ internal class CompanionStatusSharing(private val context: Context) {
     /** Checks the local grant records and Android permission without contacting Primary. */
     fun connectionId(): String? = companionStatusOperation(null) { activeGrant()?.second?.token }
 
+    fun savedGrantPresence(): Flow<Boolean> = incomingGrantPresence(settings)
+
     fun primaryConnection(): PrimaryPreferenceSync.Connection? = companionStatusOperation(null) {
-        val (uri, grant) = activeGrant() ?: return@companionStatusOperation null
+        val (uri, grant) = activeGrant(clearRevoked = true) ?: return@companionStatusOperation null
         val bridge = queryPrimary(uri) ?: return@companionStatusOperation null
         withActiveGrant(uri, grant) {
             primaryPreferenceSync.open(uri.toString(), grant, bridge) {
@@ -117,12 +128,23 @@ internal class CompanionStatusSharing(private val context: Context) {
         }
     }
 
-    private fun activeGrant(): Pair<Uri, StatusGrant>? {
+    private fun activeGrant(clearRevoked: Boolean = false): Pair<Uri, StatusGrant>? {
         val recorded = synchronized(grantLock) {
             if (grantChangeInProgress()) return null
             recordedGrant()
         } ?: return null
-        return recorded.takeIf { (uri, grant) -> isActive(uri, grant) }
+        val (uri, grant) = recorded
+        if (isActive(uri, grant)) return recorded
+        if (clearRevoked) clearRevokedGrant(uri, grant)
+        return null
+    }
+
+    private fun clearRevokedGrant(uri: Uri, grant: StatusGrant) {
+        synchronized(grantLock) {
+            if (grantChangeInProgress() || access.recordedUri(GRANT) != uri) return
+            if (!access.companionAllowed() || !profileAvailable(grant) || isPersisted(uri)) return
+            check(settings.edit().remove(GRANT).commit()) { "Could not clear the revoked Companion grant" }
+        }
     }
 
     private fun recordedGrant(): Pair<Uri, StatusGrant>? {
@@ -145,13 +167,15 @@ internal class CompanionStatusSharing(private val context: Context) {
     private fun queryPrimary(uri: Uri): IPrimaryBridge? =
         resolver.query(uri, null, null, null, null)?.use(::readPrimaryBridge)
 
-    private fun isReadable(uri: Uri, grant: StatusGrant): Boolean {
+    private fun isReadable(uri: Uri, grant: StatusGrant): Boolean =
+        profileAvailable(grant) && access.hasReadGrant(uri, Process.myPid(), access.uid)
+
+    private fun profileAvailable(grant: StatusGrant): Boolean {
         if (grant.userId != access.managedProfileUser) return false
         val profile = UserHandle.getUserHandleForUid(grant.userId * Endpoints.USER_ID_RANGE)
         val users = access.users
         return users.isUserUnlocked && profile in users.userProfiles && !users.isQuietModeEnabled(profile) &&
-            users.isUserUnlocked(profile) &&
-            access.hasReadGrant(uri, Process.myPid(), access.uid)
+            users.isUserUnlocked(profile)
     }
 
     fun revoke(): Boolean = companionStatusOperation(false) {
@@ -186,12 +210,21 @@ internal class CompanionStatusSharing(private val context: Context) {
 
     private companion object {
         const val FORBIDDEN_FLAGS = Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-        const val GRANT = "incoming"
         const val REVOKING = "incoming_revoking"
         val grantLock = Any()
         var approval: IncomingStatusApproval? = null
     }
 }
+
+/** The saved URI wakes the reconnect loop. Each attempt independently checks the actual grant. */
+internal fun incomingGrantPresence(settings: SharedPreferences): Flow<Boolean> = callbackFlow {
+    val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key == GRANT) trySend(Unit)
+    }
+    settings.registerOnSharedPreferenceChangeListener(listener)
+    trySend(Unit)
+    awaitClose { settings.unregisterOnSharedPreferenceChangeListener(listener) }
+}.conflate().map { settings.contains(GRANT) }.distinctUntilChanged()
 
 internal fun readPrimaryBridge(cursor: Cursor): IPrimaryBridge? {
     if (cursor.columnCount != 0 || cursor.count != 0) return null

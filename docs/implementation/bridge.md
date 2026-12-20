@@ -98,7 +98,7 @@ Companion uses the current connection with a live preference snapshot and checks
 
 Each side keeps its grant record in device-protected `status-sharing` SharedPreferences. Primary clears confirmation and the request deadline before revoking the URI permission. Companion moves the URI to a pending release record before releasing the persisted permission. Either side can retry the release using the retained record. Disconnect ends preference access and the VPN exchange and invalidates existing Binder references to that grant.
 
-The persisted URI can open the bridge again after process death or when the selected profile and management authority return. To resume using Primary's preferences, Companion must sync successfully on the new connection. While the profile is locked, paused, or no longer selected, Companion treats its preferences as unavailable. Companion can release its saved grant while the source profile is unavailable. [Work profile pointer](protocol.md#工作资料指针)
+The persisted URI can open the bridge again after process death or when the selected profile and management authority return. To resume using Primary's preferences, Companion must sync successfully on the new connection. While the profile is locked, paused, or no longer selected, Companion treats its preferences as unavailable. Companion can release its saved grant while the source profile is unavailable. If Primary revokes access, Companion clears its saved URI once both users are available and Android confirms the persisted read permission is gone. While the connection page is visible and waiting for a snapshot, it checks the local permission once per second until a snapshot arrives or Android reports that access has ended. [Work profile pointer](protocol.md#工作资料指针)
 
 <a id="跨资料-vpn-会话"></a>
 
@@ -108,14 +108,14 @@ The persisted URI can open the bridge again after process death or when the sele
 
 ### Endpoint exchange
 
-Companion calls `IPrimaryBridge.sync(nonce, companion)` with a session UUID and its reverse `ICompanionVpnEndpoint` Binder. Primary checks the grant and the reverse endpoint's `isActive(nonce)`, then returns a `Bundle` containing the saved preference snapshot and core TUN status. A successful exchange establishes the live connection even with the saved VPN switch off. Each side validates its peer user and app ID, local authority and grant before serving endpoint calls. Both monitor Binder death. The App checks or refreshes the endpoint every two seconds. Dock, automatic Activation and forwarding share the same connection and its six-second lifetime. The first sync must succeed within six seconds of opening the connection. Each subsequent valid sync resets the six-second deadline. Only the current, unexpired connection can accept a sync reply and publish preferences. [Profile connection](../../app/src/main/kotlin/app/tekit/sharing/ProfileConnection.kt) · [Reverse endpoint](../../app/src/main/aidl/app/tekit/sharing/ICompanionVpnEndpoint.aidl)
+Companion calls `IPrimaryBridge.sync(nonce, companion)` with a session UUID and its reverse `ICompanionEndpoint` Binder. Primary checks the grant and the reverse endpoint's `isActive(nonce)`, then returns a `Bundle` containing the saved preference snapshot and core TUN status. A successful exchange establishes the live connection even with the saved VPN switch off. Each side validates its peer user and app ID, local authority and grant before serving endpoint calls. Both monitor Binder death. Companion waits for a saved URI before starting the two-second refresh loop. It retries while the profile is temporarily unavailable and stops when the URI is cleared. Primary checks its peer every two seconds. Dock, automatic Activation and forwarding share the same connection and its six-second lifetime. The first sync must succeed within six seconds of opening the connection. Each subsequent valid sync resets the six-second deadline. Only the current, unexpired connection can accept a sync reply and publish preferences. [Profile connection](../../app/src/main/kotlin/app/tekit/sharing/ProfileConnection.kt) · [Reverse endpoint](../../app/src/main/aidl/app/tekit/sharing/ICompanionEndpoint.aidl)
 
 | Endpoint and method | Result |
 | --- | --- |
 | `IPrimaryBridge.sync(nonce, companion)` | `preferences` contains the same two-element `long[]` as `readPreferences()`. `coreTun` is `stopped`, `ready` or the current session's mounted token. |
-| `ICompanionVpnEndpoint.isActive(nonce)` | Whether the reverse endpoint is active for the session nonce. |
-| `ICompanionVpnEndpoint.take(out String[] token)` | A TUN descriptor copy and its token in a one-element array. |
-| `ICompanionVpnEndpoint.resolve(protocol, source, sourcePort, target, targetPort)` | Main User package name or `null` for a TCP or UDP connection with IPv4 or IPv6 address bytes. |
+| `ICompanionEndpoint.isActive(nonce)` | Whether the reverse endpoint is active for the session nonce. |
+| `ICompanionEndpoint.take(out String[] token)` | A TUN descriptor copy and its token in a one-element array. |
+| `ICompanionEndpoint.resolve(protocol, source, sourcePort, target, targetPort)` | Main User package name or `null` for a TCP or UDP connection with IPv4 or IPv6 address bytes. |
 
 ### Descriptor ownership and disconnection
 

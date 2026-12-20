@@ -263,10 +263,16 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertEquals(primaryForeground, resumedActivity(profileUser, ProfileStatusSharingActivity::class.java))
         assertSame(dockConnection, primaryPreferenceSync.liveConnection())
 
+        val companionSharing = CompanionStatusSharing(app)
+        assertTrue(runBlocking { companionSharing.savedGrantPresence().first() })
         click(R.string.status_sharing_revoke)
         findText(R.string.status_sharing_unpaired)
         openCompanionStatusSharing(connected = false)
         assertStatusSharingCleared(profileUser, firstUri, secondUri)
+        val savedGrant = runBlocking {
+            withTimeoutOrNull(UI_TIMEOUT_MS) { companionSharing.savedGrantPresence().first { !it } }
+        }
+        assertEquals("Companion retained the incoming URI after Primary revoked its grant", false, savedGrant)
         assertBridgeDenied(secondBridge)
         assertVpnDisconnected()
 
@@ -616,7 +622,8 @@ class CrossProfileStatusSharingInstrumentedTest {
 
     private fun assertBridgeDenied(bridge: IPrimaryBridge) {
         assertThrows(SecurityException::class.java) { bridge.readPreferences() }
-        assertThrows(SecurityException::class.java) { bridge.sync(UUID.randomUUID().toString(), Binder()) }
+        val endpoint = ICompanionEndpoint.Stub.asInterface(Binder())
+        assertThrows(SecurityException::class.java) { bridge.sync(UUID.randomUUID().toString(), endpoint) }
     }
 
     private fun assertBridgePreferences(bridge: IPrimaryBridge, expected: SharedPrimaryPreferences) {

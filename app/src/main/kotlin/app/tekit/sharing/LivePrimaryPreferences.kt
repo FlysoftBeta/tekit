@@ -55,7 +55,7 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
         /** Checks the local grant as well as the intent for Companion policy and startup. */
         fun canApplyVpnIntent(wanted: Boolean): Boolean = checkWithGrant { matchesVpnIntent(wanted) }
 
-        fun sync(companion: IBinder): PrimarySyncReply? = companionStatusOperation(null) {
+        fun sync(companion: ICompanionEndpoint): PrimarySyncReply? = companionStatusOperation(null) {
             if (!isOpen()) return@companionStatusOperation null
             val reply = bridge.sync(nonce, companion) ?: return@companionStatusOperation null
             val preferences = reply.getLongArray(SYNC_PREFERENCES)?.let(::decodeStatusValues)

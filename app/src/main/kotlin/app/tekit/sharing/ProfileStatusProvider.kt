@@ -9,7 +9,6 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
 import android.os.CancellationSignal
-import android.os.IBinder
 import app.tekit.DockActivity
 
 class ProfileStatusProvider : ContentProvider() {
@@ -56,7 +55,7 @@ class ProfileStatusProvider : ContentProvider() {
             }
         }
 
-        override fun sync(nonce: String?, companion: IBinder?): Bundle? {
+        override fun sync(nonce: String?, companion: ICompanionEndpoint?): Bundle? {
             val uid = requireCaller()
             val pid = Binder.getCallingPid()
             val (preferences, connectionId) = withLocalStatusIdentity {

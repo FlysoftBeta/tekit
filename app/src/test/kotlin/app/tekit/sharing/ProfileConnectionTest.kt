@@ -5,6 +5,7 @@ import java.io.Closeable
 import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -63,7 +64,7 @@ class ProfileConnectionTest {
 
     @Test
     fun duplicateIsIndependentWhenPublicationDisconnects() {
-        val published = PublishedTun<Descriptor>()
+        val published = PublishedTun<Descriptor, Descriptor>(::Descriptor, Descriptor::close)
         val sessionCopy = Descriptor()
         val readerCopy = Descriptor()
         published.publish("session/offer") { sessionCopy }
@@ -79,28 +80,55 @@ class ProfileConnectionTest {
         assertEquals(1, sessionCopy.closes)
         assertEquals(0, reader.descriptor.closes)
         assertNull(published.copy { error("No disconnected lease should be copied") })
+        assertNull(published.ownerLookup())
         reader.descriptor.close()
         assertEquals(1, readerCopy.closes)
     }
 
     @Test
-    fun replacementClosesTheOldPublicationAndFailedDupPreservesIt() {
-        val published = PublishedTun<Descriptor>()
+    fun replacementClosesTheOldLookupAndFailedDupPreservesIt() {
+        val published = PublishedTun<Descriptor, Descriptor>(::Descriptor, Descriptor::close)
         val first = Descriptor()
         val second = Descriptor()
         published.publish("first") { first }
+        val firstLookup = checkNotNull(published.ownerLookup())
         published.publish("first") { error("Same token must retain ownership") }
         assertThrows(IOException::class.java) {
             published.publish("second") { throw IOException("dup failed") }
         }
         assertEquals(0, first.closes)
+        assertEquals(0, firstLookup.closes)
+        assertSame(firstLookup, published.ownerLookup())
 
         published.publish("second") { second }
 
         assertEquals(1, first.closes)
+        assertEquals(1, firstLookup.closes)
+        assertFalse(published.ownsLookup(firstLookup))
         assertEquals("second", published.copy { Descriptor() }?.token)
+        val secondLookup = checkNotNull(published.ownerLookup())
+        assertTrue(published.ownsLookup(secondLookup))
+        published.clear()
         published.clear()
         assertEquals(1, second.closes)
+        assertEquals(1, secondLookup.closes)
+        assertFalse(published.ownsLookup(secondLookup))
+
+        published.publish("second", ::Descriptor)
+        val resumedLookup = checkNotNull(published.ownerLookup())
+        assertNotSame(secondLookup, resumedLookup)
+        assertFalse(published.ownsLookup(secondLookup))
+        published.clear()
+    }
+
+    @Test
+    fun withdrawingAnUnusedPublicationDoesNotOpenAnOwnerLookup() {
+        val published = PublishedTun<Descriptor, Descriptor>(
+            openOwnerLookup = { error("Owner lookup requires a request") },
+            closeOwnerLookup = { error("No lookup was opened") },
+        )
+        published.publish("offer", ::Descriptor)
+        published.clear()
     }
 
     private class Descriptor : Closeable {

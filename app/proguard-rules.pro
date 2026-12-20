@@ -11,8 +11,8 @@
 -keep class app.tekit.bridge.** { *; }
 -keep interface app.tekit.sharing.IPrimaryBridge { *; }
 -keep class app.tekit.sharing.IPrimaryBridge$* { *; }
--keep interface app.tekit.sharing.ICompanionVpnEndpoint { *; }
--keep class app.tekit.sharing.ICompanionVpnEndpoint$* { *; }
+-keep interface app.tekit.sharing.ICompanionEndpoint { *; }
+-keep class app.tekit.sharing.ICompanionEndpoint$* { *; }
 
 # Every tekit class and member keeps its name, so crash traces show the source names. Shrinking
 # and optimization still run; the rules above keep the cross-process entrypoints whole. The source

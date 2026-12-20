@@ -158,8 +158,14 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
                     if (preferences == null && companionStatus is CompanionStatusView.Ready) {
                         companionStatus = CompanionStatusView.Unavailable
                     }
-                    val next = withContext(Dispatchers.IO) { companionSharing.liveView(preferences) }
-                    if (checkManagementAccess()) companionStatus = next
+                    while (foreground) {
+                        val next = withContext(Dispatchers.IO) { companionSharing.liveView(preferences) }
+                        if (!checkManagementAccess()) break
+                        companionStatus = next
+                        // Revoking the grant can leave the live preferences at null without a new emission.
+                        if (preferences != null || next != CompanionStatusView.Unavailable) break
+                        delay(REFRESH_MS)
+                    }
                 }
             }
         }

@@ -8,6 +8,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.os.UserHandle
 import android.os.UserManager
+import android.util.Log
 import app.tekit.RuntimeRole
 import app.tekit.protocol.Endpoints
 import app.tekit.vpn.CompanionTunLease
@@ -25,6 +26,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /** Process-local entry point for the live Primary and Companion connection. */
@@ -47,7 +49,7 @@ internal object ProfileConnection {
     }
 
     /** Serves an authorized Primary bridge call under the Companion's original Binder identity. */
-    fun coreTunStatus(connectionId: String, nonce: String, companion: IBinder): String? =
+    fun coreTunStatus(connectionId: String, nonce: String, companion: ICompanionEndpoint): String? =
         session?.takeIf { it.role == RuntimeRole.PRIMARY }?.coreTunStatus(connectionId, nonce, companion)
 
     fun hasActiveCompanion(connectionId: String, nonce: String): Boolean =
@@ -66,8 +68,15 @@ private class ProfileSession(
 
     private val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
-    private val lease = PublishedTun<ParcelFileDescriptor>()
-    private val owners by lazy { ConnectionOwners(context) }
+    private val lease = PublishedTun<ParcelFileDescriptor, ConnectionOwners>(
+        openOwnerLookup = { ConnectionOwners(context) },
+        closeOwnerLookup = { lookup ->
+            withLocalStatusIdentity {
+                runCatching { lookup.close() }
+                    .onFailure { Log.w(TAG, "Could not unregister the Main User package observer", it) }
+            }
+        },
+    )
     private var primaryPeer: PrimaryPeer? = null
     private var companionPeer: CompanionEndpoint? = null
     private var primaryAttempt = 0L
@@ -95,18 +104,26 @@ private class ProfileSession(
 
     fun monitor() {
         worker.launch {
-            var refresh: Job? = null
-            while (true) {
-                if (role == RuntimeRole.PRIMARY) {
+            if (role == RuntimeRole.PRIMARY) {
+                while (true) {
                     val peer = currentPrimaryPeer()
                     if (peer != null && !peer.companionIsActive()) dropPrimaryPeer(peer)
-                } else {
+                    delay(REFRESH_INTERVAL_MS)
+                }
+            } else {
+                // A blocked Binder refresh must not stop the monitor from expiring its peer.
+                var refresh: Job? = null
+                companionSharing.savedGrantPresence().collectLatest { present ->
                     currentCompanionPeer()
-                    if (refresh?.isActive != true) {
-                        refresh = worker.launch { refreshCompanion() }
+                    if (!present) return@collectLatest
+                    while (true) {
+                        if (refresh?.isActive != true) {
+                            refresh = worker.launch { refreshCompanion() }
+                        }
+                        delay(REFRESH_INTERVAL_MS)
+                        currentCompanionPeer()
                     }
                 }
-                delay(REFRESH_INTERVAL_MS)
             }
         }
     }
@@ -125,13 +142,7 @@ private class ProfileSession(
     }
 
     private fun openCompanionPeer(): CompanionEndpoint? {
-        val user = access.managedProfileUser ?: return null
-        if (user == Endpoints.USER_ID || !validStatusUser(user)) return null
         val remote = companionSharing.primaryConnection() ?: return null
-        if (remote.grant.userId != user) {
-            remote.close()
-            return null
-        }
         val peer = CompanionEndpoint(remote)
         if (!runCatching { remote.binder.linkToDeath(peer, 0) }.isSuccess) {
             remote.close()
@@ -156,18 +167,19 @@ private class ProfileSession(
         }
     }
 
-    fun coreTunStatus(connectionId: String, nonce: String, remote: IBinder): String? {
+    fun coreTunStatus(connectionId: String, nonce: String, companion: ICompanionEndpoint): String? {
         if (!matchesStatusPeer(access.uid, Binder.getCallingUid(), Endpoints.USER_ID) ||
             !validNonce(nonce) || !isConnectionActive(connectionId)
         ) return null
 
+        val binder = companion.asBinder()
         val (existing, attempt) = synchronized(lock) {
             val matching = primaryPeer?.takeIf {
-                it.connectionId == connectionId && it.nonce == nonce && it.binder === remote
+                it.connectionId == connectionId && it.nonce == nonce && it.binder === binder
             }
             matching to if (matching == null) ++primaryAttempt else primaryAttempt
         }
-        val peer = existing ?: bindPrimaryPeer(connectionId, nonce, remote, attempt) ?: return null
+        val peer = existing ?: bindPrimaryPeer(connectionId, nonce, companion, attempt) ?: return null
         if (existing != null && !peer.companionIsActive()) {
             dropPrimaryPeer(peer)
             return null
@@ -187,15 +199,19 @@ private class ProfileSession(
         return currentPrimaryPeer() === peer
     }
 
-    private fun bindPrimaryPeer(connectionId: String, nonce: String, remote: IBinder, attempt: Long): PrimaryPeer? {
-        val endpoint = ICompanionVpnEndpoint.Stub.asInterface(remote) ?: return null
-        val peer = PrimaryPeer(endpoint, connectionId, nonce)
+    private fun bindPrimaryPeer(
+        connectionId: String,
+        nonce: String,
+        companion: ICompanionEndpoint,
+        attempt: Long,
+    ): PrimaryPeer? {
+        val peer = PrimaryPeer(companion, connectionId, nonce)
         val started = SystemClock.elapsedRealtime()
-        if (!peer.companionIsActive() || !runCatching { remote.linkToDeath(peer, 0) }.isSuccess) return null
+        if (!peer.companionIsActive() || !runCatching { peer.binder.linkToDeath(peer, 0) }.isSuccess) return null
         val active = isConnectionActive(connectionId)
         var previous: PrimaryPeer? = null
         val installed = synchronized(lock) {
-            if (!active || attempt != primaryAttempt || !remote.isBinderAlive ||
+            if (!active || attempt != primaryAttempt || !peer.binder.isBinderAlive ||
                 !profileResponseFresh(started, SystemClock.elapsedRealtime())
             ) return@synchronized false
             previous = primaryPeer
@@ -321,7 +337,7 @@ private class ProfileSession(
     }
 
     private inner class PrimaryPeer(
-        val endpoint: ICompanionVpnEndpoint,
+        val endpoint: ICompanionEndpoint,
         val connectionId: String,
         val nonce: String,
     ) : IBinder.DeathRecipient {
@@ -335,7 +351,7 @@ private class ProfileSession(
 
     private inner class CompanionEndpoint(
         val remote: PrimaryPreferenceSync.Connection,
-    ) : ICompanionVpnEndpoint.Stub(), IBinder.DeathRecipient {
+    ) : ICompanionEndpoint.Stub(), IBinder.DeathRecipient {
         val connectionId: String get() = remote.grant.token
         val nonce: String get() = remote.nonce
 
@@ -378,20 +394,27 @@ private class ProfileSession(
                 sourcePort !in 0..65535 || targetPort !in 0..65535 ||
                 source.size !in ADDRESS_SIZES || target.size !in ADDRESS_SIZES
             ) return null
-            val published = synchronized(lock) {
-                companionPeer === this && hasBackhaul(SystemClock.elapsedRealtime()) && lease.isPublished
-            }
-            if (!published) return null
-            val answer = withLocalStatusIdentity {
-                runCatching {
-                    owners.resolve(
+            return withLocalStatusIdentity {
+                val lookup = synchronized(lock) {
+                    if (companionPeer !== this || !hasBackhaul(SystemClock.elapsedRealtime())) {
+                        return@synchronized null
+                    }
+                    runCatching { lease.ownerLookup() }.getOrNull()
+                } ?: return@withLocalStatusIdentity null
+                val answer = runCatching {
+                    lookup.resolve(
                         protocol,
                         InetSocketAddress(InetAddress.getByAddress(source), sourcePort),
                         InetSocketAddress(InetAddress.getByAddress(target), targetPort),
                     )
                 }.getOrNull()
+                answer?.takeIf {
+                    currentCompanionPeer() === this && synchronized(lock) {
+                        companionPeer === this && lease.ownsLookup(lookup) &&
+                            hasBackhaul(SystemClock.elapsedRealtime())
+                    }
+                }
             }
-            return answer?.takeIf { currentCompanionPeer() === this }
         }
 
         private fun authorizedCaller(): Boolean {
@@ -413,27 +436,38 @@ internal inline fun profileConnectionActive(
     authorizedConnectionId: () -> String?,
 ): Boolean = runCatching { authorizedConnectionId() == connectionId }.getOrDefault(false)
 
-/** Each publication owns one duplicate. Every reader owns its own copy. */
-internal class PublishedTun<T : Closeable> {
+/** Each publication owns its descriptor and optional owner lookup. Lock access at the call site. */
+internal class PublishedTun<T : Closeable, L : Any>(
+    private val openOwnerLookup: () -> L,
+    private val closeOwnerLookup: (L) -> Unit,
+) {
     data class Offer<T>(val descriptor: T, val token: String)
 
-    private var current: Offer<T>? = null
-    val isPublished get() = current != null
-    val token get() = current?.token
+    private class Publication<T, L>(val offer: Offer<T>, val lookup: Lazy<L>)
+
+    private var current: Publication<T, L>? = null
+    val token get() = current?.offer?.token
 
     fun publish(token: String, duplicate: () -> T) {
-        if (current?.token == token) return
-        val next = Offer(duplicate(), token)
+        if (this.token == token) return
+        val next = Publication(Offer(duplicate(), token), lazy(LazyThreadSafetyMode.NONE, openOwnerLookup))
         clear()
         current = next
     }
 
     fun copy(duplicate: (T) -> T): Offer<T>? =
-        current?.let { Offer(duplicate(it.descriptor), it.token) }
+        current?.offer?.let { Offer(duplicate(it.descriptor), it.token) }
+
+    fun ownerLookup(): L? = current?.lookup?.value
+
+    fun ownsLookup(lookup: L): Boolean =
+        current?.lookup?.let { it.isInitialized() && it.value === lookup } == true
 
     fun clear() {
-        current?.descriptor?.let(::closeTunDescriptor)
+        val publication = current ?: return
         current = null
+        closeTunDescriptor(publication.offer.descriptor)
+        if (publication.lookup.isInitialized()) closeOwnerLookup(publication.lookup.value)
     }
 }
 
@@ -446,6 +480,7 @@ internal fun profileResponseFresh(lastResponseAt: Long, now: Long): Boolean =
 
 internal const val CORE_STOPPED = "stopped"
 internal const val CORE_READY = "ready"
+private const val TAG = "ProfileConnection"
 private const val REFRESH_INTERVAL_MS = 2_000L
 private const val SESSION_TIMEOUT_MS = 6_000L
 private const val FORWARDER_RETRY_MS = 15_000L
