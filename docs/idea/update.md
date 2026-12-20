@@ -29,6 +29,6 @@ When Companion is installed, Daemon updates it and its catalogue registration, t
 
 ## Confirm the result
 
-Primary keeps a record of the requested update. If it loses the reply during replacement, it checks the installed version to resolve the result. An installed Companion update stays in place if a later step fails. A subsequent eligible update can bring both installations to the same version. If the Daemon replacement fails, the existing instance keeps running.
+Primary keeps a record of the requested update. If it loses the reply during replacement, Primary checks its installed version. At the requested version, it also checks that the installed APK matches the selected update. A newer installed version satisfies the request. An installed Companion update stays in place if a later step fails. A subsequent eligible update can bring both installations to the same version. If the Daemon replacement fails, the existing instance keeps running.
 
 [Release archive](release.md) · [Update implementation](../implementation/installation.md#tekit-self-update) · [Daemon Activation](activation.md)

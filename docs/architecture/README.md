@@ -390,9 +390,9 @@ and schedules a replacement Daemon from the installed Primary APK for the same t
 
 Preflight rejection leaves the device as it was. A partial update keeps any installed versions,
 and a later update can complete the operation. Recovery of the Main User catalogue row depends
-on the failed stage and whether the original session remains valid. Primary installation
-readback establishes completion. Primary can settle the saved update record from its installed
-version when the request's reply is lost.
+on the failed stage and whether the original session remains valid. If the reply is lost, Primary checks
+its installed APK. A newer version confirms completion. At the requested version, the installed
+base APK must also match the recorded digest.
 [Update idea](../idea/update.md) · [Installation implementation](../implementation/installation.md)
 
 <a id="main-side-removal"></a>

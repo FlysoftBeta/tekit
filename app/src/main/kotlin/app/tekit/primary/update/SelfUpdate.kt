@@ -89,10 +89,10 @@ internal object SelfUpdatePolicy {
  * With an installed Companion, the daemon updates it from the request stream and uses its
  * installed APK to update the Primary. Otherwise it updates the Primary from the stream. A
  * successful update schedules a daemon restart from the Primary's installed APK.
- * The App records `INSTALLING` before the binder call, so the replacement of its own process still
- * leaves a recovery point: the next start compares the target version with the installed managed
- * App. A failure whose request may have executed keeps `INSTALLING` for that recovery; only a
- * definite failure is recorded as `FAILED`.
+ * Primary records `INSTALLING` before the binder call, so the replacement of its own process still
+ * leaves a recovery point: Primary checks the installed version and, at the target version, the
+ * installed base APK digest. A failure whose request may have executed keeps `INSTALLING` for
+ * that recovery; only a definite failure is recorded as `FAILED`.
  *
  * The candidate comes from the composite release package, and no APK is written to a file.
  * [installPackage] reads `tekit/update/tekit.apk` from the whole `tar.zst` or its user-selected
@@ -110,9 +110,11 @@ internal class SelfUpdate(
 ) {
     /** Serializes updates: the persisted phase belongs to one run. */
     private val operationLock = Mutex()
-    private val recovery = UpdateRecovery(record, scope, ::installedVersionCode, publish, reportError)
+    private val recovery = UpdateRecovery(record, scope, ::installedApk, publish, reportError)
 
-    fun recover() = recovery.recover()
+    fun recover() {
+        recovery.recover()
+    }
 
     /**
      * Installs [file], the composite update package or its first volume, and returns the Daemon's
@@ -124,7 +126,7 @@ internal class SelfUpdate(
         nextVolume: suspend (number: Int) -> File,
     ): UpdateStatus = operationLock.withLock {
         val daemon = readyDaemonClient()
-        publish("正在安装主侧与当前 App 的更新…")
+        publish("正在安装 Tekit 更新…")
         try {
             val status = installPackage(file, nextVolume, daemon)
             publish(updateStatusMessage(status))
@@ -132,12 +134,12 @@ internal class SelfUpdate(
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: RpcException) {
-            val prefix = if (failure.code.mayHaveExecuted) "更新结果未知" else "更新失败"
+            val prefix = if (failure.code.mayHaveExecuted) "Tekit 更新结果未知" else "Tekit 更新失败"
             publish("$prefix：${failure.describe()}")
             if (failure.code.mayHaveExecuted) recover()
             throw failure
         } catch (failure: Exception) {
-            publish("更新失败：${failure.describe()}")
+            publish("Tekit 更新失败：${failure.describe()}")
             throw failure
         }
     }
@@ -258,7 +260,7 @@ internal class SelfUpdate(
             }
             throw failure
         } catch (failure: CancellationException) {
-            // The daemon may still be installing; INSTALLING is settled from the installed version.
+            // The daemon may still be installing; recovery checks the installed APK.
             throw failure
         } catch (failure: Exception) {
             markFailed(failure.describe())
@@ -273,7 +275,7 @@ internal class SelfUpdate(
                 )
             }
         } catch (failure: RuntimeException) {
-            // The daemon already reported success; the open INSTALLING record settles by version.
+            // The daemon already reported success; recovery checks the installed APK.
             Log.w(TAG, "could not persist the installed update state: ${failure.describe()}")
         }
     }
@@ -293,25 +295,29 @@ internal class SelfUpdate(
     private fun updateStatusMessage(status: UpdateStatus): String {
         val phase =
             when (status.phase) {
-                UpdatePhase.IDLE -> "更新空闲"
+                UpdatePhase.IDLE -> "Tekit 更新空闲"
                 UpdatePhase.INSTALLING ->
-                    "正在安装主侧与当前 App（目标版本 ${status.targetVersionCode}）"
+                    "正在安装 Tekit 更新（目标版本 ${status.targetVersionCode}）"
                 UpdatePhase.INSTALLED ->
-                    "已安装主侧与当前 App（目标版本 ${status.targetVersionCode}），等待 daemon 重启"
-                UpdatePhase.COMPLETE ->
-                    "主侧与当前 App 更新已完成（版本 ${status.targetVersionCode}）"
-                UpdatePhase.FAILED -> "更新失败（目标版本 ${status.targetVersionCode}）"
+                    "已安装 Tekit 更新（目标版本 ${status.targetVersionCode}），等待 Daemon 重启"
+                UpdatePhase.COMPLETE -> "Tekit 更新已完成"
+                UpdatePhase.FAILED -> "Tekit 更新失败（目标版本 ${status.targetVersionCode}）"
             }
         val detail = status.detail?.takeIf { it.isNotBlank() }
         return if (detail == null) phase else "$phase：$detail"
     }
 
-    /** The installed `app.tekit` version code, or 0 when PackageManager cannot read it. */
-    private fun installedVersionCode(): Int =
-        installedPackageInfo(context, Endpoints.APP_PACKAGE)?.let(::versionCodeOf) ?: 0
+    /** Reads the version and base APK path from the current package manager record. */
+    private fun installedApk(): UpdateRecovery.InstalledApk? =
+        installedPackageInfo(context, flags = 0)?.let { info ->
+            val base = info.applicationInfo?.sourceDir?.takeIf { it.isNotBlank() }?.let(::File)
+            UpdateRecovery.InstalledApk(versionCodeOf(info), base)
+        }
 
+    @Suppress("DEPRECATION")
     private fun installedSelf(context: Context): InstalledSelf {
-        val info = installedPackageInfo(context, Endpoints.APP_PACKAGE)
+        val flags = PackageManager.GET_SIGNATURES or PackageManager.GET_SIGNING_CERTIFICATES
+        val info = installedPackageInfo(context, flags)
             ?: throw IllegalStateException("cannot read the installed ${Endpoints.APP_PACKAGE}")
         return InstalledSelf(
             versionCode = versionCodeOf(info),
@@ -327,16 +333,15 @@ internal class SelfUpdate(
         info.longVersionCode.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
     @Suppress("DEPRECATION")
-    private fun installedPackageInfo(context: Context, packageName: String): PackageInfo? {
-        val flags = PackageManager.GET_SIGNATURES or PackageManager.GET_SIGNING_CERTIFICATES
+    private fun installedPackageInfo(context: Context, flags: Int): PackageInfo? {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 context.packageManager.getPackageInfo(
-                    packageName,
+                    Endpoints.APP_PACKAGE,
                     PackageManager.PackageInfoFlags.of(flags.toLong()),
                 )
             } else {
-                context.packageManager.getPackageInfo(packageName, flags)
+                context.packageManager.getPackageInfo(Endpoints.APP_PACKAGE, flags)
             }
         } catch (failure: PackageManager.NameNotFoundException) {
             null

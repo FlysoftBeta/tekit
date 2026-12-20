@@ -5,6 +5,8 @@ import app.tekit.protocol.UpdatePhase
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
 import app.tekit.state.UpdateState
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -16,78 +18,80 @@ import org.junit.rules.TemporaryFolder
 class UpdateRecoveryTest {
     @get:Rule val temp = TemporaryFolder()
 
-    private val startedAt = 1_000L
+    private val target = UpdateState(UpdatePhase.INSTALLING, 56, "900150983cd24fb0d6963f7d28e17f72", 1_000L)
 
     @Test
     fun theInstalledTargetCompletesAnOpenInstall() {
-        val settled =
-            UpdateRecovery.settle(
-                current = UpdateState(UpdatePhase.INSTALLING, 56, "abc", startedAt),
-                installedVersionCode = 56,
-                now = startedAt + 1,
-            )
+        val installed = installedApk("abc")
 
-        assertEquals(UpdatePhase.COMPLETE, settled?.phase)
-        assertNull(settled?.detail)
+        val settled = recover(target) { installed }
+
+        assertEquals(UpdatePhase.COMPLETE, settled.phase)
+        assertNull(settled.detail)
     }
 
     @Test
-    fun aRetrySavedDuringTheVersionReadKeepsItsOwnRecord() = runBlocking {
-        val first = UpdateState(UpdatePhase.INSTALLING, 56, "abc", startedAt)
-        val retry = first.copy(startedAt = startedAt + 1)
-        val store = AppStateStore(temp.root.resolve(AppStateStore.FILE_NAME))
-        store.loadOrSeed(AppState(update = first))
-        var published = AppState()
-        val record = PrimaryState(
-            store = store,
-            scope = this,
-            readPublished = { published },
-            publish = { next, _ -> published = next },
-            reportError = { error(it) },
-        )
-        record.start {}
-        assertNull(record.awaitLoad())
+    fun aRetrySavedDuringReadbackKeepsItsOwnRecord() {
+        val installed = installedApk("abc")
+        val retry = target.copy(startedAt = target.startedAt + 1)
 
-        val recovery = UpdateRecovery(
-            record = record,
-            scope = this,
-            installedVersionCode = {
-                record.persist { it.copy(update = retry) }
-                first.targetVersionCode
-            },
-            publish = { error("unexpected recovery result: $it") },
-            reportError = { error(it) },
-        )
-        recovery.recover()
+        val settled = recover(target, publish = { error("unexpected recovery result: $it") }) { record ->
+            record.persist { it.copy(update = retry) }
+            installed
+        }
 
-        assertEquals(retry, published.update)
-        assertEquals(retry, store.loadOrSeed(AppState()).state.update)
+        assertEquals(retry, settled)
     }
 
     @Test
-    fun aYoungOpenInstallStaysOpen() {
-        assertNull(
-            UpdateRecovery.settle(
-                current = UpdateState(UpdatePhase.INSTALLING, 56, "abc", startedAt),
-                installedVersionCode = 55,
-                now = startedAt + 1,
-            ),
-        )
+    fun differentBytesAtTheTargetVersionKeepAYoungInstallOpen() {
+        val installed = installedApk("def")
+        val current = target.copy(startedAt = System.currentTimeMillis())
+
+        assertEquals(current, recover(current) { installed })
     }
 
     @Test
-    fun anOpenInstallPastTheGraceDeadlineFailsWithAReason() {
-        val settled =
-            UpdateRecovery.settle(
-                current = UpdateState(UpdatePhase.INSTALLING, 56, "abc", startedAt),
-                installedVersionCode = 55,
-                now = startedAt + UpdateRecovery.SETTLE_GRACE_MS,
-            )
+    fun theDeadlineReportsDifferentBytesAtTheTargetVersion() {
+        val installed = installedApk("def")
 
-        assertEquals(UpdatePhase.FAILED, settled?.phase)
-        val detail = requireNotNull(settled).detail
-        assertTrue(detail != null && detail.contains("55"))
-        assertTrue(detail != null && detail.contains("56"))
+        val settled = recover(target) { installed }
+
+        assertEquals(UpdatePhase.FAILED, settled.phase)
+        assertEquals("更新超时：域内 Tekit 版本 56 的 APK 与更新包不一致", settled.detail)
+    }
+
+    @Test
+    fun theDeadlineReportsAnUnreadableBaseApkAtTheTargetVersion() {
+        val installed = UpdateRecovery.InstalledApk(target.targetVersionCode, temp.root.resolve("missing.apk"))
+
+        val settled = recover(target) { installed }
+
+        assertEquals(UpdatePhase.FAILED, settled.phase)
+        assertEquals("更新超时：无法读取域内 Tekit 版本 56 的 APK", settled.detail)
+    }
+
+    @Test
+    fun aMissingOrMalformedDigestCannotConfirmAnEqualVersion() {
+        val installed = installedApk("abc")
+
+        for (digest in listOf("", "abc")) {
+            val settled = recover(target.copy(targetMd5 = digest)) { installed }
+
+            assertEquals(UpdatePhase.FAILED, settled.phase)
+            assertEquals("更新超时：更新记录缺少有效的 APK 校验值", settled.detail)
+        }
+    }
+
+    @Test
+    fun aLowerInstalledVersionStaysOpenUntilTheDeadline() {
+        val installed = UpdateRecovery.InstalledApk(55, null)
+        val current = target.copy(startedAt = System.currentTimeMillis())
+
+        assertEquals(current, recover(current) { installed })
+        val settled = recover(target) { installed }
+        assertEquals(UpdatePhase.FAILED, settled.phase)
+        assertEquals("更新超时：域内 Tekit 的已安装版本 55 低于目标版本 56", settled.detail)
     }
 
     @Test
@@ -100,68 +104,79 @@ class UpdateRecoveryTest {
     }
 
     @Test
-    fun aMainOnlyUpdateStaysOpenUntilTheManagedAppReportsTheTarget() {
-        val current = UpdateState(UpdatePhase.INSTALLING, 56, "abc", startedAt)
+    fun theDaemonReceiptCompletesWithoutReadingTheInstalledApk() {
+        val settled = recover(target.copy(phase = UpdatePhase.INSTALLED)) {
+            throw AssertionError("unexpected APK readback")
+        }
 
-        assertNull(
-            UpdateRecovery.settle(
-                current = current,
-                installedVersionCode = 55,
-                now = startedAt + UpdateRecovery.SETTLE_GRACE_MS - 1,
-            ),
-        )
-        val settled =
-            UpdateRecovery.settle(
-                current = current,
-                installedVersionCode = 55,
-                now = startedAt + UpdateRecovery.SETTLE_GRACE_MS,
-            )
-        assertEquals(UpdatePhase.FAILED, settled?.phase)
+        assertEquals(UpdatePhase.COMPLETE, settled.phase)
+        assertNull(settled.detail)
     }
 
     @Test
-    fun anInstalledRecordCompletes() {
-        val settled =
-            UpdateRecovery.settle(
-                current = UpdateState(UpdatePhase.INSTALLED, 56, "abc", startedAt),
-                installedVersionCode = 56,
-                now = startedAt,
-            )
+    fun aLateReadbackClearsFailureWhenTheTargetBytesAreInstalled() {
+        val installed = installedApk("def")
+        val failed = target.copy(phase = UpdatePhase.FAILED, detail = "timeout")
 
-        assertEquals(UpdatePhase.COMPLETE, settled?.phase)
+        assertEquals(failed, recover(failed) { installed })
+
+        requireNotNull(installed.baseApk).writeText("abc")
+        val settled = recover(failed) { installed }
+
+        assertEquals(UpdatePhase.COMPLETE, settled.phase)
+        assertNull(settled.detail)
     }
 
     @Test
-    fun aLateSuccessCorrectsAPrematureFailure() {
-        val settled =
-            UpdateRecovery.settle(
-                current = UpdateState(UpdatePhase.FAILED, 56, "abc", startedAt, "timeout"),
-                installedVersionCode = 56,
-                now = startedAt + 1,
-            )
+    fun aHigherInstalledVersionCompletesWithoutAnApkDigest() {
+        val installed = UpdateRecovery.InstalledApk(57, null)
 
-        assertEquals(UpdatePhase.COMPLETE, settled?.phase)
-        assertNull(settled?.detail)
+        val settled = recover(target.copy(targetMd5 = "")) { installed }
+
+        assertEquals(UpdatePhase.COMPLETE, settled.phase)
+        assertNull(settled.detail)
     }
 
     @Test
-    fun settledRecordsStayAsTheyAre() {
-        assertNull(
-            UpdateRecovery.settle(UpdateState(), installedVersionCode = 55, now = startedAt),
+    fun idleAndCompleteRecordsSkipReadback() {
+        for (current in listOf(UpdateState(), target.copy(phase = UpdatePhase.COMPLETE))) {
+            val settled = recover(current) { throw AssertionError("unexpected APK readback") }
+
+            assertEquals(current, settled)
+        }
+    }
+
+    private fun installedApk(bytes: String): UpdateRecovery.InstalledApk {
+        val file = temp.newFile("base.apk").apply { writeText(bytes) }
+        return UpdateRecovery.InstalledApk(target.targetVersionCode, file)
+    }
+
+    private fun recover(
+        current: UpdateState,
+        publish: (String) -> Unit = {},
+        installedApk: (PrimaryState) -> UpdateRecovery.InstalledApk?,
+    ): UpdateState = runBlocking {
+        val store = AppStateStore(temp.newFolder().resolve(AppStateStore.FILE_NAME))
+        store.loadOrSeed(AppState(update = current))
+        val published = AtomicReference(AppState())
+        val record = PrimaryState(
+            store = store,
+            scope = this,
+            readPublished = published::get,
+            publish = { next, _ -> published.set(next) },
+            reportError = { error(it) },
         )
-        assertNull(
-            UpdateRecovery.settle(
-                UpdateState(UpdatePhase.COMPLETE, 56, "abc", startedAt),
-                installedVersionCode = 55,
-                now = startedAt,
-            ),
-        )
-        assertNull(
-            UpdateRecovery.settle(
-                UpdateState(UpdatePhase.FAILED, 56, "abc", startedAt, "timeout"),
-                installedVersionCode = 55,
-                now = startedAt,
-            ),
-        )
+        record.start {}
+        assertNull(record.awaitLoad())
+
+        val recovery = UpdateRecovery(record, this, { installedApk(record) }, publish) { error(it) }
+        try {
+            recovery.recover()?.join()
+            val update = published.get().update
+            assertEquals(update, store.loadOrSeed(AppState()).state.update)
+            update
+        } finally {
+            coroutineContext.cancelChildren()
+        }
     }
 }

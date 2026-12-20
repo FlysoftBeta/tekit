@@ -118,7 +118,7 @@ private fun validate(local: LocalApk) {
     }
 }
 
-private fun md5Hex(file: File): String {
+internal fun md5Hex(file: File): String {
     val digest = MessageDigest.getInstance("MD5")
     file.inputStream().use { input ->
         val buffer = ByteArray(64 * 1024)

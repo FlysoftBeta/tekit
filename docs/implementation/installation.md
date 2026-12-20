@@ -94,13 +94,13 @@ Daemon captures the target installations and required services at call start. It
 
 Daemon verifies Primary's signer, minimum target version and installed APK path. Success returns `UpdateStatus(INSTALLED, targetVersionCode)` and schedules a Daemon restart from that path. A restart failure leaves the existing instance running and records `lastError`. If Companion installation fails after the target row is written, Daemon restores the row when the Companion session captured at call start is still attached. Otherwise the target row stays and Daemon records the failure. A Companion readback or row update failure stops before Primary is updated. When Primary may have been replaced despite an error, Daemon checks the installed build and uses its path for restart if it meets the update criteria. [UpdateHandlers.kt](../../daemon/src/main/kotlin/app/tekit/daemon/update/UpdateHandlers.kt) · [UpdateFlow.kt](../../daemon/src/main/kotlin/app/tekit/daemon/update/UpdateFlow.kt)
 
-`UpdateRecovery` reads the installed Primary version after startup, at Daemon attachment and at the recovery deadline. It discards readback if the update record changed during the read. Recovery settles the current record as follows. [UpdateRecovery.kt](../../app/src/main/kotlin/app/tekit/primary/update/UpdateRecovery.kt)
+`UpdateRecovery` checks pending results after startup, at Daemon attachment and at the recovery deadline. For `INSTALLING` and `FAILED`, it reads Primary’s installed package metadata. A newer version satisfies the request. At the target version, Primary reads the installed base APK from `ApplicationInfo.sourceDir` and compares its MD5 with `UpdateState.targetMd5`. A missing or invalid digest, unreadable APK or mismatch leaves the target unconfirmed. These reads run on an I/O worker outside the record lock. Primary discards results if a new update replaced the record during the read. [UpdateRecovery.kt](../../app/src/main/kotlin/app/tekit/primary/update/UpdateRecovery.kt)
 
 | Saved phase | Settlement |
 | --- | --- |
-| `INSTALLING` | Reaching the target version records `COMPLETE`. If the version is below target at the end of the two installation windows plus 60 seconds from the recorded start, recovery records `FAILED`. |
+| `INSTALLING` | A confirmed target records `COMPLETE`. An unconfirmed target stays pending until the two installation windows plus 60 seconds have elapsed from the recorded start. Recovery then records `FAILED` with the readback issue. |
 | `INSTALLED` | The success receipt settles to `COMPLETE`. |
-| `FAILED` | A later read reaching the target version settles to `COMPLETE`. |
+| `FAILED` | A later read confirming the target settles to `COMPLETE`. |
 
 <a id="升级与代码位置"></a>
 
