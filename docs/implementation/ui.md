@@ -47,7 +47,9 @@ Companion checks its own management authority for the Assistant entry, Main User
 
 VPN 开关已开启且服务已停止或启动失败时，[`OverviewScreen`](../../app/src/main/kotlin/app/tekit/ui/OverviewScreen.kt) 优先显示 VPN 问题，提供启动或重试操作，并显示启动失败的原因。Daemon 未就绪时在主卡片或状态页入口标明，入口可用于激活。Daemon 就绪且无待处理的 VPN 问题时，缺少无障碍权限会显示修复操作。存在 Daemon 或运行时错误时显示错误信息。
 
-[`StatusScreen`](../../app/src/main/kotlin/app/tekit/ui/StatusScreen.kt) 显示 Daemon 等待握手、就绪或握手失败的状态。权限区仅显示 Main User 的无障碍状态及修复入口，修复需要 Daemon 会话就绪。VPN 区从 `VpnController` 读取本侧服务状态并提供网络页入口，Daemon 离线时也可使用。自动激活开关 `activation_auto` 读取 `snapshot.state.config.autoActivation`，仅在 Primary 会话就绪且页面空闲时可用，通过 `updateConfig` 保存，由 Daemon 将派生配置投递至主用户镜像。状态页提供手动激活入口，停止 Daemon 则经单独确认后调用 `system.stop`。
+[`StatusScreen`](../../app/src/main/kotlin/app/tekit/ui/StatusScreen.kt) shows whether Daemon is awaiting handshake, ready or failed to complete the handshake. The permissions section shows Main User accessibility status and offers repair when the Daemon session is ready. The VPN section reads local service status from `VpnController` and opens the Network page even while Daemon is offline.
+
+The automatic Activation switch, `activation_auto`, displays `snapshot.state.config.autoActivation`. When the page is idle, users can turn it off even while Daemon is unavailable. Turning it on requires a ready Primary session. Primary saves the preference in its product record, and Daemon applies the Main User mirror separately. The status page also offers a separate manual Activation entry and calls `system.stop` after confirmation.
 
 <a id="profile-status-sharing-ui"></a>
 
@@ -55,7 +57,7 @@ VPN 开关已开启且服务已停止或启动失败时，[`OverviewScreen`](../
 
 On Primary's status page, open “向域外共享状态” under “状态共享”. Tap “开始共享” to hand the grant to Android for forwarding to Companion. Companion validates and accepts the forwarded grant when it arrives. Primary shows whether sharing is inactive, pending, active or temporarily unavailable. While a grant is pending, active or temporarily unavailable, Primary offers “撤销状态共享”.
 
-After accepting the grant, Companion opens the status sharing page when the receiver is in the foreground. The same page is available through “查看域内状态” under “状态共享” on the Main User VPN page. A successful read shows “自动激活偏好” and “VPN 开关偏好” under “域内保存的偏好”. Each value reads “设为开启” or “设为关闭”. Without a grant, the page explains how to start sharing from Primary. When a granted read fails, it shows “暂时无法读取域内偏好”. Companion offers “撤销状态共享” when preferences are available or temporarily unreadable. The Main User VPN page shows actual VPN operation. Automatic Activation follows the Main User mirror and its startup conditions.
+After accepting the grant, Companion opens the status sharing page when the receiver is in the foreground. The same page is available through “查看域内状态” under “状态共享” on the Main User VPN page. A successful read shows “自动激活偏好” and “VPN 开关偏好” under “域内保存的偏好”. Each value reads “设为开启” or “设为关闭”. Without a grant, the page explains how to start sharing from Primary. When a granted read fails, it shows “暂时无法读取域内偏好”. Companion offers “撤销状态共享” when preferences are available or temporarily unreadable. The Main User VPN page shows actual VPN operation. Automatic Activation requires the enabled Main User mirror, a fresh authorized read of the saved preference set to on and the other startup conditions. The read uses the existing grant and works with the page closed.
 
 The status sharing page reads immediately on resume. While visible, Companion reuses the read-only Binder and refreshes on a preference change notification or after one second. The two-second display timeout hides values if a read stalls. Pausing the page, changing the grant or losing management access clears the displayed values and stops the current refresh session. A toast reports grant or revocation failures. [Status sharing channel](bridge.md#profile-status-sharing)
 

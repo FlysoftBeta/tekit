@@ -16,10 +16,12 @@ internal const val STATUS_AUTHORIZATION_ACTION = "app.tekit.status.AUTHORIZE_COM
 internal const val STATUS_READ = Intent.FLAG_GRANT_READ_URI_PERMISSION
 internal const val STATUS_GRANT_FLAGS = STATUS_READ or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
 
+internal fun profileStatusAuthority(packageName: String): String = "$packageName.status-sharing"
+
 internal class ProfileStatusAccess(private val context: Context) {
     val uid = Process.myUid()
     val userId = uid / Endpoints.USER_ID_RANGE
-    val authority = "${context.packageName}.status-sharing"
+    val authority = profileStatusAuthority(context.packageName)
     val users get() = checkNotNull(context.getSystemService(UserManager::class.java))
     val managedProfileUser get() = ManagedProfilePointer.read(context)
     val storage by lazy { context.createDeviceProtectedStorageContext() }

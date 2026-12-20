@@ -106,6 +106,12 @@ Primary sends `app.tekit.status.AUTHORIZE_COMPANION` through the Android parent-
 
 The first authorized query completes the handoff even if Primary returns an empty cursor. An outstanding request expires after two minutes. When the Activity result arrives, Primary clears any pending request for that attempt. Companion retains the in-flight operation in a ViewModel across rotation and cancels it if management access is lost.
 
+### Automatic Activation preference read
+
+After confirming Daemon absence, Companion's worker calls `readSharedPrimaryPreferences(context)` in Main User. The local `ProfileStatusProvider` in `:status_sharing` accepts this call only from the local app's UID and package. For each call it uses the recorded status sharing URI to query Primary in the selected profile, applying the same profile, management authority and grant checks as foreground status sharing.
+
+An automatic attempt requires an explicit on value from that fresh read. An absent, expired or revoked grant, an unavailable profile or an unreadable preference blocks the attempt. Companion uses the existing grant and performs the read without opening a page or asking for a separate grant. Daemon and the VPN channel can both be offline.
+
 ### Read-only Binder
 
 Companion queries Primary's unexported `ProfileStatusProvider` through the exact URI grant. The cursor contains the first saved values. Its extras carry [`IPrimaryStatusReader`](../../app/src/main/aidl/app/tekit/sharing/IPrimaryStatusReader.aidl) under `app.tekit.status.reader`. Companion closes the cursor and uses `readPreferences()` while the page is in the foreground. Daemon and the VPN session can both be offline.

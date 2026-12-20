@@ -22,7 +22,7 @@ internal class CompanionStatusReadSession : AutoCloseable {
         val connected = reader?.takeIf { it.first == uri }?.second
         if (connected != null) {
             val values = connected() ?: return null
-            return if (values.size == 2) decodeStatusValues(values[0], values[1]) else null
+            return decodeStatusValues(values)
         }
 
         val snapshot = query() ?: return null

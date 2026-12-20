@@ -110,6 +110,15 @@ class ProfileStatusContractTest {
     }
 
     @Test
+    fun `the local companion call requires the exact Main User UID`() {
+        assertTrue(matchesLocalCompanionStatusCaller(10_123, 10_123))
+        assertFalse(matchesLocalCompanionStatusCaller(10_123, 1_010_123))
+        assertFalse(matchesLocalCompanionStatusCaller(10_123, 10_124))
+        assertFalse(matchesLocalCompanionStatusCaller(1_010_123, 1_010_123))
+        assertFalse(matchesLocalCompanionStatusCaller(-1, -1))
+    }
+
+    @Test
     fun `preferences path identifies exactly one managed user and grant`() {
         val token = "c9c4806a-0cea-4070-b79f-e7beced9d577"
         assertEquals(StatusGrant(10, token), parseStatusGrantPath("/preferences/10/$token"))
@@ -129,5 +138,16 @@ class ProfileStatusContractTest {
         assertNull(decodeStatusValues(-1, 1))
         assertNull(decodeStatusValues(0, 2))
         assertNull(decodeStatusValues(0, 4_294_967_297L))
+    }
+
+    @Test
+    fun `status array preserves both fields and rejects incomplete or malformed replies`() {
+        val preferences = SharedPrimaryPreferences(true, false)
+        assertEquals(preferences, decodeStatusValues(preferences.encodeStatusValues()))
+        assertEquals(SharedPrimaryPreferences(false, true), decodeStatusValues(longArrayOf(0, 1)))
+        assertNull(decodeStatusValues(longArrayOf()))
+        assertNull(decodeStatusValues(longArrayOf(0)))
+        assertNull(decodeStatusValues(longArrayOf(0, 1, 0)))
+        assertNull(decodeStatusValues(longArrayOf(0, 2)))
     }
 }

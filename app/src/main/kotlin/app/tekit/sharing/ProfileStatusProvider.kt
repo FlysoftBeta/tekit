@@ -2,18 +2,58 @@ package app.tekit.sharing
 
 import android.content.ContentProvider
 import android.content.ContentValues
+import android.content.Context
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
 import android.os.CancellationSignal
+import android.os.Process
+import app.tekit.currentUserId
+import app.tekit.protocol.Endpoints
 import app.tekit.state.SharedPrimaryPreferences
+
+private const val READ_SHARED_PRIMARY_PREFERENCES = "readSharedPrimaryPreferences"
+private const val SHARED_PRIMARY_PREFERENCES = "preferences"
+
+/** Reads through the local status sharing process. Call from a worker thread. */
+internal fun readSharedPrimaryPreferences(context: Context): SharedPrimaryPreferences? = statusOperation(null) {
+    if (currentUserId() != Endpoints.USER_ID) return@statusOperation null
+    val uri = Uri.Builder().scheme("content").authority(profileStatusAuthority(context.packageName)).build()
+    context.contentResolver.call(uri, READ_SHARED_PRIMARY_PREFERENCES, null, null)
+        ?.getLongArray(SHARED_PRIMARY_PREFERENCES)?.let(::decodeStatusValues)
+}
 
 class ProfileStatusProvider : ContentProvider() {
     private val sharing by lazy { PrimaryStatusSharing(checkNotNull(context)) }
+    private val companionSharing by lazy { CompanionStatusSharing(checkNotNull(context)) }
 
     override fun onCreate(): Boolean = true
+
+    override fun call(authority: String, method: String, arg: String?, extras: Bundle?): Bundle? {
+        val providerContext = context ?: return null
+        if (authority != profileStatusAuthority(providerContext.packageName)) return null
+        return call(method, arg, extras)
+    }
+
+    // Android 9 selects this Provider by its sole authority before dispatching call.
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle? = statusOperation(null) {
+        if (method != READ_SHARED_PRIMARY_PREFERENCES || arg != null || extras != null ||
+            !matchesLocalCompanionStatusCaller(Process.myUid(), Binder.getCallingUid()) ||
+            callingPackage != checkNotNull(context).packageName
+        ) return@statusOperation null
+
+        val identity = Binder.clearCallingIdentity()
+        try {
+            val preferences = CompanionStatusReadSession().use { session ->
+                (companionSharing.view(session) as? CompanionStatusView.Ready)?.preferences
+            } ?: return@statusOperation null
+            Bundle().apply { putLongArray(SHARED_PRIMARY_PREFERENCES, preferences.encodeStatusValues()) }
+        } finally {
+            Binder.restoreCallingIdentity(identity)
+        }
+    }
 
     override fun query(
         uri: Uri,
@@ -43,11 +83,7 @@ class ProfileStatusProvider : ContentProvider() {
                 val uid = Binder.getCallingUid()
                 if (uid != authorizedUid) throw SecurityException("Status sharing grant required")
                 val pid = Binder.getCallingPid()
-                val preferences = readForCaller(uri, caller, uid, pid) ?: return longArrayOf()
-                return longArrayOf(
-                    if (preferences.autoActivation) 1L else 0L,
-                    if (preferences.vpnWanted) 1L else 0L,
-                )
+                return readForCaller(uri, caller, uid, pid)?.encodeStatusValues() ?: longArrayOf()
             }
         }
 

@@ -50,6 +50,15 @@ internal fun matchesStatusPeer(localUid: Int, callerUid: Int, expectedUser: Int)
         callerUid / Endpoints.USER_ID_RANGE == expectedUser &&
         callerUid % Endpoints.USER_ID_RANGE == localUid % Endpoints.USER_ID_RANGE
 
+internal fun matchesLocalCompanionStatusCaller(localUid: Int, callerUid: Int): Boolean =
+    localUid >= 0 && callerUid == localUid && localUid / Endpoints.USER_ID_RANGE == Endpoints.USER_ID
+
+internal fun SharedPrimaryPreferences.encodeStatusValues(): LongArray =
+    longArrayOf(if (autoActivation) 1L else 0L, if (vpnWanted) 1L else 0L)
+
+internal fun decodeStatusValues(values: LongArray): SharedPrimaryPreferences? =
+    if (values.size == 2) decodeStatusValues(values[0], values[1]) else null
+
 internal fun decodeStatusValues(autoActivation: Long, vpnWanted: Long): SharedPrimaryPreferences? {
     if (autoActivation !in 0L..1L || vpnWanted !in 0L..1L) return null
     return SharedPrimaryPreferences(autoActivation == 1L, vpnWanted == 1L)

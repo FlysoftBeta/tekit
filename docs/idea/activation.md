@@ -4,24 +4,25 @@ Activation 启动服务指定 Managed Profile 的 Daemon。设备重启或 Daemo
 
 ```mermaid
 flowchart LR
-  primary["Primary 的自动 Activation 意图"] --> policy["Daemon 接收设备策略"]
-  policy --> mirror["已安装 Companion 时写入 Main User 镜像"]
-  mirror --> auto["Companion 检查目标与启动条件"]
-  marker["Managed Profile 标记"] --> auto
-  auto --> daemon["为 Managed Profile 启动 Daemon"]
-  manual["Primary 状态页手动 Activation"] --> daemon
-  first["Bootstrap 直接启动"] --> daemon
-  update["安装更新直接替换"] --> daemon
-  daemon --> attached["Daemon 接入 Primary"]
+  primary["Primary's saved automatic Activation preference"] --> policy["Daemon receives device policy"]
+  policy --> mirror["Main User mirror for installed Companion"]
+  primary -->|"Fresh authorized read through status sharing"| auto["Companion requires both values on"]
+  mirror --> auto
+  marker["Selected Managed Profile"] --> auto
+  auto --> daemon["Daemon for the selected Managed Profile"]
+  manual["Manual Activation in Primary"] --> daemon
+  first["Bootstrap"] --> daemon
+  update["Update"] --> daemon
+  daemon --> attached["Daemon connects to Primary"]
 ```
 
-> 构想 → Intent 让自动和手动 Activation 服务同一个 Managed Profile，以 Daemon 接入确认设备管理恢复。
+> **Intent** Let Primary's saved preference control automatic Activation even when Daemon is unavailable. Daemon connects back to confirm readiness for the selected Managed Profile.
 
 ## 自动与手动入口
 
-Primary 的状态页显示产品记录中的保存值。Daemon 就绪后才允许修改开关。Companion 使用 Main User 上一次成功同步的值，缺失或无法识别时按关闭处理。若保存后连接中断，或域外写入失败，两侧的值可能不同。状态页上的开关不能用来确认域外已生效。
+Primary's status page shows the saved automatic Activation preference. Users can turn it off while Daemon is unavailable. Turning it on requires Daemon to be ready. Daemon updates the Main User mirror separately.
 
-[状态共享](companion.md#查看域内保存的偏好)让用户在 Companion 查看 Primary 保存的自动激活偏好。自动启动判断使用 Main User 镜像和本次尝试的条件，实际激活结果以 Daemon 回连为准。
+Companion requires the Main User mirror to be on and uses [status sharing](companion.md#查看域内保存的偏好) to confirm that Primary's saved preference is on before each automatic attempt. If either value is off, either read is unavailable or the sharing grant is absent or revoked, Companion skips the attempt. A saved off value blocks the next check even while the mirror remains on.
 
 Companion 在屏幕解锁、Android 已连接无障碍服务且目标标记可用时检查 Daemon。当前目标已有 Daemon、当前开机与软件包周期已尝试或本次开机已受主动停止抑制时，自动路径结束检查。无障碍服务接入、解锁、Daemon 断开和点击 Companion 入口可以触发检查。自动路径只面向标记所指的 Managed Profile。每个开机与软件包周期最多发起一次自动尝试，软件包替换开启新周期。
 

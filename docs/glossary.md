@@ -7,7 +7,7 @@
 | App | The `app.tekit` application. The Managed Profile and Main User share the package identity and code, and Android tracks installation state per user. |
 | UX | Primary provides settings, app management, Dock and status pages. Companion provides the Assistant entry point, the Main User VPN page and a read-only view of shared preferences. |
 | Bootstrap (首次安装引导) | The host-initiated deployment entry point. It installs Primary in the selected work profile. If the pointer is absent, Bootstrap asks Android to create a profile and saves its ID before installing Primary. Bootstrap reports the Daemon startup attempt separately. |
-| Activation (激活) | Starts Daemon for the selected work profile and uses its connection back to the app to confirm readiness. Companion's automatic path reads the Main User mirror of the “自动激活” preference. |
+| Activation (激活) | Starts Daemon for the selected work profile and uses its connection back to the app to confirm readiness. Companion's automatic path requires an enabled Main User mirror and a fresh authorized read of Primary's “自动激活” preference set to on. |
 
 ## Android users and management identities
 
@@ -40,7 +40,7 @@ At startup, the app's main process assembles the runtime for Primary or Companio
 | --- | --- |
 | Cross-profile bridge | Direct same-package communication between Primary and Companion. Each channel starts with its own action in Primary. Android forwards a separate URI read grant, Companion validates and accepts it on arrival, and the channel uses a content provider to establish Binder access. Both channels use the work profile pointer and operate independently of Daemon. Either grant can be revoked independently. |
 | Cross-profile VPN session | The channel started by “连接域外 VPN” in Primary. Primary publishes the VPN switch and core readiness. Companion supplies a copy of the Main User TUN file descriptor and resolves Main User connection owners. [VPN channel](implementation/bridge.md#跨资料-vpn-会话) |
-| Status sharing (状态共享) | The read-only channel started by “开始共享” in Primary. Companion reads the saved automatic Activation and VPN preferences. [Status sharing channel](implementation/bridge.md#profile-status-sharing) |
+| Status sharing (状态共享) | The read-only channel started by “开始共享” in Primary. Companion reads Primary's saved automatic Activation and VPN preferences for display and uses the same grant to check the automatic Activation preference before an automatic attempt. [Status sharing channel](implementation/bridge.md#profile-status-sharing) |
 
 ## State and operations
 

@@ -6,24 +6,24 @@ import org.junit.Test
 
 class ActivationMirrorTest {
     @Test
-    fun aMissingMirrorDisablesAutomaticActivation() {
-        assertFalse(autoActivationFromMirror(null))
+    fun anEnabledMirrorCannotOverrideAPrimaryOptOut() {
+        assertFalse(automaticActivationAllowedByPreferences("1", false))
     }
 
     @Test
-    fun zeroDisablesAutomaticActivation() {
-        assertFalse(autoActivationFromMirror("0"))
+    fun anEnabledMirrorCannotSubstituteForUnavailablePreferences() {
+        assertFalse(automaticActivationAllowedByPreferences("1", null))
     }
 
     @Test
-    fun oneEnablesAutomaticActivation() {
-        assertTrue(autoActivationFromMirror("1"))
+    fun bothValuesMustBeExplicitlyEnabled() {
+        assertTrue(automaticActivationAllowedByPreferences("1", true))
     }
 
     @Test
-    fun anUnknownMirrorDisablesAutomaticActivation() {
-        assertFalse(autoActivationFromMirror(""))
-        assertFalse(autoActivationFromMirror("true"))
-        assertFalse(autoActivationFromMirror("2"))
+    fun aSavedPreferenceCannotOverrideAMissingDisabledOrInvalidMirror() {
+        for (mirror in listOf(null, "0", "", "true", "2")) {
+            assertFalse(automaticActivationAllowedByPreferences(mirror, true))
+        }
     }
 }

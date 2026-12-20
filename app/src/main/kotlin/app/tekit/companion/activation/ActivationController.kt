@@ -13,18 +13,15 @@ import app.tekit.ipc.DaemonPresence
 import app.tekit.ipc.DaemonRegistry
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
+import app.tekit.sharing.readSharedPrimaryPreferences
 import kotlin.concurrent.thread
 
 /**
  * Entry point for starting tekit-daemon through automatic activation.
  *
- * The automatic path ([autoActivate]) starts the engineering-mode page when the main-user
- * auto-activation mirror in `Settings.Global` is `1`, the managed-profile marker names a target
- * user, the current boot is not suppressed by a deliberate daemon stop, the accessibility service
- * is connected, the lock screen is dismissed, no daemon exists and [ActivationAttempts] has no
- * mark. The daemon is started for the marked user, never for the main user. Every activation and a
- * deliberate stop set the mark, so a failed or stopped daemon is not started again before the next
- * boot or update. A call that finds one condition missing does nothing.
+ * Automatic activation requires an enabled Main User mirror and a fresh, authorized read
+ * of Primary's enabled preference. The same work profile must remain selected through the
+ * absence check. An unreadable preference or a changed profile cancels the attempt.
  *
  * [started] and [finished] record the activation service's progress and outcome.
  */
@@ -44,11 +41,14 @@ object ActivationController {
     /** Makes the automatic attempt when every condition of the class comment holds. */
     fun autoActivate() {
         val service = EngineerModeActivationService.current() ?: return
+        val profile = ManagedProfilePointer.read(service) ?: return
         if (!mayAutoActivate(service) || !begin()) return
         thread(isDaemon = true, name = "tekit-auto-activation") {
             try {
-                if (autoActivationEnabled(service) && confirmAbsent()) {
-                    main.post(::startAutoActivation)
+                if (readMirror(service) != "1" || !confirmAbsent()) return@thread
+                val saved = readSharedPrimaryPreferences(service)?.autoActivation
+                if (automaticActivationAllowedByPreferences(readMirror(service), saved)) {
+                    main.post { startAutoActivation(profile) }
                 }
             } catch (failure: RuntimeException) {
                 Log.w(TAG, "the automatic activation failed: ${failure.describe()}", failure)
@@ -72,12 +72,11 @@ object ActivationController {
         !DaemonRegistry.isConnected() &&
             UnlockState.isScreenUnlocked(service) &&
             !ActivationAttempts.attempted(service) &&
-            ManagedProfilePointer.read(service) != null &&
             !CompanionSuppression.suppressedForBoot(service)
 
     /** Reads the main-user auto-activation mirror written by the daemon's main-scope ensure. */
-    private fun autoActivationEnabled(service: EngineerModeActivationService): Boolean {
-        val value = try {
+    private fun readMirror(service: EngineerModeActivationService): String? =
+        try {
             Settings.Global.getString(
                 service.contentResolver,
                 Endpoints.AUTO_ACTIVATION_ENABLED_KEY,
@@ -86,8 +85,6 @@ object ActivationController {
             Log.w(TAG, "could not read the auto activation setting: ${failure.describe()}", failure)
             null
         }
-        return autoActivationFromMirror(value)
-    }
 
     /**
      * Whether no daemon exists for [ABSENT_CONFIRM_MS] on end. One look is not enough: the lock is
@@ -107,9 +104,9 @@ object ActivationController {
         }
     }
 
-    private fun startAutoActivation() {
+    private fun startAutoActivation(profile: Int) {
         val service = EngineerModeActivationService.current() ?: return
-        if (!mayAutoActivate(service)) return
+        if (!mayAutoActivate(service) || ManagedProfilePointer.read(service) != profile) return
         Log.i(TAG, "starting the automatic activation")
         service.startActivation()
     }
@@ -138,10 +135,5 @@ object ActivationController {
     private val USER_PRESENT_CHECKS_MS = longArrayOf(0L, 500L, 2_000L)
 }
 
-/**
- * Whether the main-user auto-activation mirror enables automatic activation. The daemon's main
- * ensure writes `1` for enabled and `0` for disabled; a missing or unrecognised value is disabled.
- * The AppConfig default of enabled is the product intent the daemon mirrors; the Companion follows
- * only the mirror value written back.
- */
-internal fun autoActivationFromMirror(value: String?): Boolean = value == "1"
+internal fun automaticActivationAllowedByPreferences(mirror: String?, saved: Boolean?): Boolean =
+    mirror == "1" && saved == true

@@ -114,7 +114,7 @@ internal fun StatusScreen(
                 ),
                 icon = TekitIcons.Bolt,
                 checked = snapshot.state.config.autoActivation,
-                enabled = connected && !busy,
+                enabled = !busy && (connected || snapshot.state.config.autoActivation),
                 onCheckedChange = { checked ->
                     onUpdateConfig { it.copy(autoActivation = checked) }
                 },

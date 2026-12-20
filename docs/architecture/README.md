@@ -72,8 +72,9 @@ flowchart LR
 | Remove Companion | Yes | Daemon handles cleanup and verifies Companion's absence in Main User. The requesting UI receives the removal result directly. |
 | Delete the Managed Profile | Yes | Daemon asks Android to delete its fixed profile target and verifies absence. The requesting UI receives the deletion result if Primary survives long enough to receive it. |
 | Deploy Primary and activate Daemon manually or automatically | No | Bootstrap verifies deployment through the Primary page receipt and reports Daemon assistance separately. Activation starts Daemon and uses its connection back to the App to confirm success. |
-| Change the automatic activation setting | Yes | Primary's status page displays the saved preference and enables edits when Daemon is ready. Primary saves the preference and Daemon applies the Main User mirror separately. |
-| Determine whether automatic activation is enabled | No | Companion reads the last successfully written Main User mirror. Only an explicit enabled value permits automatic activation. |
+| Turn automatic Activation off | No | Primary saves the preference. Companion can read the off value directly even if Daemon has yet to update the Main User mirror. |
+| Turn automatic Activation on | Yes | Primary saves the preference when its Daemon session is ready. Daemon applies the Main User mirror separately. |
+| Check whether automatic Activation is permitted | No | Companion requires an enabled Main User mirror and a fresh authorized read of the selected Primary's saved preference set to on. |
 | View Primary's saved automatic activation and VPN preferences from Companion | No | Companion reads through the Status sharing grant. The source must match the work profile pointer and be available and unlocked. |
 
 <a id="ownership"></a>
@@ -83,7 +84,7 @@ flowchart LR
 | State | Authority and write boundary |
 | --- | --- |
 | Product State | Primary is the only writer. It saves configuration, Companion setup and VPN intent, managed apps and outstanding install claims, catalogue scope, app-list exclusions, display trials, update records and log filters. |
-| Status sharing | Primary records the outgoing grant and serves saved preferences. Companion records its authorized URI and displays results in the foreground. Android controls URI access and either side can revoke sharing. |
+| Status sharing | Primary records the outgoing grant and serves saved preferences. Companion records its authorized URI and uses it for foreground display and the automatic Activation check. Android controls URI access and either side can revoke sharing. |
 | Main User device policy outputs | Primary supplies policy from its saved intent. Daemon writes outputs in the fixed Main User scope. Companion reads the automatic activation mirror and follows Android's VPN selection in its own user. |
 | Android users, owner authority and package installation | Android's user, device policy and package services own these facts. Bootstrap reads and writes the tekit work profile pointer. Daemon carries out profile deletion and clears the matching pointer. |
 | MDM catalogue | The OEM `mdmservice` Provider owns the rows. Primary decides the scope and approves changes. Daemon performs reads and writes. |
@@ -107,7 +108,7 @@ The fixed Main User scope includes system settings, package and installer servic
 | 设备策略 | Primary 提交意图，Daemon 按实际 Main User 安装状态收敛 | [系统状态](../primitives/05-state.md) |
 | VPN 重写 | 产品配置由 Primary 发布，核心按请求组织规则与本地策略 | [规则](../primitives/08-rules.md) · [重写](../primitives/11-rewriter.md) |
 | Profile selection and Daemon sessions | Bootstrap uses the profile selected by the pointer or asks Android to create one and saves its user ID. Daemon establishes a session for each role. | [Platform APIs](../primitives/07-hidden-api.md) · [Cross-user bridge](../primitives/10-bridge.md) · [ACL](../primitives/12-acl.md) |
-| Cross-profile bridge | Android forwards a single-URI read grant for each channel. The VPN Provider establishes a Binder session for TUN handoff and connection owner lookups. The status sharing Provider supplies the saved preferences and a read-only Binder for foreground refreshes. | [Cross-profile Intent and URI read grant](../primitives/10-bridge.md#105-跨资料-intent-与-uri-读授权) |
+| Cross-profile bridge | Android forwards a single-URI read grant for each channel. The VPN Provider establishes a Binder session for TUN handoff and connection owner lookups. The status sharing Provider serves a direct preference read for automatic Activation and a read-only Binder for foreground refreshes. | [Cross-profile Intent and URI read grant](../primitives/10-bridge.md#105-跨资料-intent-与-uri-读授权) |
 
 <a id="business-paths"></a>
 <a id="first-install"></a>
@@ -164,7 +165,7 @@ Private DNS 和 OEM 服务的恢复结果计入设置结果。临时窗口的前
 
 ## 激活、策略与入口
 
-Activation 的结果由 Daemon 回连确认。自动路径由 Companion 执行，依赖明确启用的自动激活镜像、可用的 Managed Profile 标记、Android 已连接的无障碍服务、解锁和 Daemon 缺席。还要求本次开机未被抑制、当前开机及安装周期未尝试。产品意图默认启用，镜像缺失或无法识别时，Companion 视为停用。标记必须指向有效资料。自动尝试的标记先于实际尝试写入。
+Daemon confirms Activation by connecting back. Companion checks for an enabled Main User mirror, a valid selected Managed Profile, a connected accessibility service, an unlocked screen and confirmed Daemon absence. The current boot must be unsuppressed, and Companion must have made no attempt in the current boot and installation period. Before recording an attempt, Companion also requires a fresh authorized read of Primary's saved automatic Activation preference set to on. An off or unreadable value or an unavailable status sharing grant blocks the attempt even when the mirror is enabled.
 
 开机和首次解锁、无障碍服务连接、用户解锁返回、Daemon 断开和 Companion 启动器入口均能触发条件检查。Primary 的开机路径只监视 VPN 核心。Daemon 可通过桥接提供者唤起任一落点，启动时两个 Android 用户之间无保证顺序。显式停止 Daemon 会尝试写入当次开机抑制，写入失败也会继续停止。热重启、更新和两种移除操作独立于开机抑制。
 

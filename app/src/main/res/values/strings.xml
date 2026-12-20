@@ -263,8 +263,8 @@
 
     <string name="activation_title">激活</string>
     <string name="activation_auto">自动激活</string>
-    <string name="activation_auto_summary">开关显示域内保存值。每次开机或更新后，域外按已同步的设置最多尝试一次。同步失败时两侧可能不一致。</string>
-    <string name="activation_auto_offline">开关显示域内保存值。需要 Daemon 就绪才能修改，域外沿用上次同步的设置。</string>
+    <string name="activation_auto_summary">开启后，域外需要同步设置并通过状态共享读取此开关。每次开机或更新后最多尝试一次。</string>
+    <string name="activation_auto_offline">Daemon 未就绪时可以关闭自动激活。重新开启需要 Daemon 就绪。域外无法读取共享偏好时不会尝试激活。</string>
     <string name="activation_manual">手动激活</string>
     <string name="activation_manual_summary">打开工程模式，在 Adb shell 中粘贴并执行以下命令；打开时会复制该命令</string>
     <string name="activation_command_copied">已复制激活命令，请粘贴到 Adb shell</string>
@@ -523,7 +523,7 @@
     <string name="status_sharing_title">状态共享</string>
     <string name="status_sharing_outgoing">向域外共享状态</string>
     <string name="status_sharing_incoming">域内保存的偏好</string>
-    <string name="status_sharing_explanation">域外的 Tekit 可以只读查看域内保存的自动激活偏好和 VPN 开关。可在任一端撤销共享。</string>
+    <string name="status_sharing_explanation">域外的 Tekit 可以读取域内保存的自动激活偏好和 VPN 开关。任一端撤销共享后，域外将停止自动激活，VPN 连接不受影响。</string>
     <string name="status_sharing_saved_explanation">以下是域内已保存的偏好。实际生效状态请查看相应功能。</string>
     <string name="status_sharing_pair_action">开始共享</string>
     <string name="status_sharing_receive">查看域内状态</string>

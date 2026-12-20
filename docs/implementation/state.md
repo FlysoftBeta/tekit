@@ -1,6 +1,6 @@
 # 状态与持久化
 
-Primary (Managed Profile) 的 [`AppState`](../../app/src/main/kotlin/app/tekit/state/AppState.kt) 是产品记录。`ProductRuntime` 串行修改记录，并通过 `Snapshot` 发布最新值。Daemon 根据会话和 `system.policy` 重建设备策略。Companion (Main User) 从系统设置读取激活镜像，并在[状态共享](bridge.md#profile-status-sharing)授权下直接查询 Primary 保存的两项偏好。
+Primary owns the product record, [`AppState`](../../app/src/main/kotlin/app/tekit/state/AppState.kt), in the Managed Profile. `ProductRuntime` serializes writes and publishes the latest value through `Snapshot`. Daemon rebuilds device policy from its session and `system.policy`. Companion reads the Main User Activation mirror from system settings and Primary's two saved preferences through [status sharing](bridge.md#profile-status-sharing).
 
 ## 记录与恢复
 
@@ -36,15 +36,15 @@ Primary (Managed Profile) 的 [`AppState`](../../app/src/main/kotlin/app/tekit/s
 
 `logCollect.windows` 按触发器名称保存 `LogWindow`。默认窗口为 `before=1000`、`after=500`，`before=null` 表示整个系统缓冲区，有限的 `before` 上限为 `10000`。`LogFilter.levels` 支持 `VERBOSE`、`DEBUG`、`INFO`、`WARN`、`ERROR`、`FATAL`，空级别集合和空关键字列表分别表示不施加该项筛选。
 
-会话握手与配置提交串行推送最新已保存的策略。`AppConfig.toDevicePolicy()` 映射 `usbDebugging`、`allowDocumentsUi`、`allowBluetooth`、`autoActivation` 和 `alwaysRunApps`。遥测、本地策略、进程查询和日志采集配置由 App 使用。Main User 的 `Settings.Global` 自动激活镜像由 Daemon 的 Main User Ensure 从策略写入。Companion 只在镜像值为 `1` 时启用自动激活。
+Session handshake and configuration updates serialize submission of the latest saved policy. `AppConfig.toDevicePolicy()` maps `usbDebugging`, `allowDocumentsUi`, `allowBluetooth`, `autoActivation` and `alwaysRunApps`. The app uses the telemetry, local policy, process lookup and log collection settings. Daemon's Main User Ensure writes the automatic Activation mirror in `Settings.Global`. Companion requires both a mirror value of `1` and a fresh authorized read of `config.autoActivation` equal to `true`.
 
 <a id="shared-preference-record"></a>
 
 ## 已共享偏好的读取
 
-Primary 的状态共享 Provider 和只读 Binder 都通过 `AppStateStore.readSharedPreferences()` 读取 `app-state.json`，提取 `config.autoActivation` 和 `vpnWanted`。每次从同一个已持久化记录解码两项。`AppStateCodec.decodeSharedPreferences()` 要求当前 schema、可成功解码的产品记录和两项显式的 JSON 布尔值。
+Primary's status sharing Provider and its read-only Binder use `AppStateStore.readSharedPreferences()` to read `config.autoActivation` and `vpnWanted` from the same persisted `app-state.json` on each read. `AppStateCodec.decodeSharedPreferences()` requires the current schema, a decodable product record and two explicit JSON booleans.
 
-文件缺失、读取失败、格式或版本不符、任一偏好缺失或类型无效时，已授权查询返回空结果。读取路径只打开产品记录的正式文件，初始化、迁移与写入归 Primary 主进程的产品运行时。Companion 持久化授权 URI，页面使用前台刷新得到的值。自动激活使用 Main User 镜像，VPN 转发使用跨资料 VPN 会话接收的意图。
+A missing or unreadable file, an invalid record format or version or a missing or invalid preference yields an empty result. The reader opens only the committed product record. Initialization, migration and writes belong to the product runtime in Primary's main process. Companion persists the authorized URI and reads through it for foreground display and automatic Activation. If the fresh read returns no preferences, Companion skips the automatic attempt. VPN forwarding uses the intent from the separate cross-profile VPN session.
 
 ## 业务写入边界
 

@@ -36,4 +36,4 @@ During a temporary protection window, Daemon registers tekit in the catalogue, i
 
 The user starts sharing from Primary's status page. Companion reads both preferences directly through the status sharing channel of the cross-profile bridge. Either side can revoke this grant. When the work profile is unavailable, Companion shows that it cannot read the preferences.
 
-Primary owns both preferences. Automatic Activation follows the Main User mirror and its startup conditions. VPN operation depends on Android policy, both VPN services and the separate VPN channel grant. [Status sharing UI](../implementation/ui.md#profile-status-sharing-ui)
+Primary owns both preferences. An automatic Activation attempt requires an enabled Main User mirror and a fresh authorized read of the saved automatic Activation preference set to on. Companion uses the same status sharing grant even when the page is closed. Revoking status sharing blocks automatic attempts. VPN operation depends on Android policy, both VPN services and the separate VPN channel grant. [Status sharing UI](../implementation/ui.md#profile-status-sharing-ui)

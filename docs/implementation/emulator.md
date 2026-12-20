@@ -113,7 +113,9 @@ The Debug launcher seeds the new profile with automatic activation enabled and V
 
 One tap on “开始共享” must open the saved preferences in Companion. The test checks the displayed preferences, the production Provider response and the single persistent read grant. One tap on “连接域外 VPN” must establish the VPN Binder session with the VPN switch off. Primary must show “已连接” and hide the connection action. Both handoffs complete without a second tap in tekit.
 
-The test takes a read-only Binder from the first query, closes the cursor and registers an observer on the exact granted URI. With Companion visible, a Debug request asks Primary to save the automatic activation preference as off. Both scenarios require the Android change notification (`tekitStatusNotification=passed`). The test also checks that the page, the same Binder and the Provider report the new value while the URI, grant flags and persistence time stay unchanged. The VPN channel is disconnected at this point.
+The test takes a read-only Binder from the first query, closes the cursor and observes the exact granted URI. The default scenario uses a Debug request to save automatic Activation as off while Companion is visible. With `--vpn-smoke`, the test turns it off on Primary's status page while Daemon is offline. Both paths require the change notification (`tekitStatusNotification=passed`). The page, original Binder and Provider must report the new value with the same URI, grant flags and persistence time. The VPN channel is disconnected during this check.
+
+Companion's main process also calls `readSharedPrimaryPreferences` with the sharing page in the background. It must read the saved values while Primary's Network page is visible. It must get no values before sharing, after either side revokes access, during profile downtime or when the selected profile changes. The test checks that valid reads resume after recovery.
 
 The default scenario checks two cases of temporary unavailability before opening the VPN channel.
 

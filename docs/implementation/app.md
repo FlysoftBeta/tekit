@@ -66,7 +66,9 @@ The status sharing page, receiver and Provider run in `:status_sharing`. Primary
 
 [`ProfileVpnPolicy`](../../app/src/main/kotlin/app/tekit/vpn/ProfileVpnPolicy.kt) uses management authority to configure Always-on VPN and Lockdown in the local Android user. Android grants VPN permission. The policy check distinguishes an existing Always-on VPN package, missing management authority, missing configuration and missing Android VPN permission. Disabling VPN attempts to withdraw only the local tekit policy. [VPN runtime](vpn-runtime.md) · [VPN channel authorization](bridge.md#跨资料-vpn-会话)
 
-Companion 的 [`ActivationController`](../../app/src/main/kotlin/app/tekit/companion/activation/ActivationController.kt) 接收解锁、无障碍服务连接、Daemon 死亡和启动器入口的自动激活请求。它要求服务可用、屏幕解锁、自动激活镜像值为 `1`、存在有效目标且本次开机未抑制。确认 Daemon 持续缺席 3 秒后再次检查条件。探测结果不明时不启动。自动尝试使用 device-protected SharedPreferences `activation/attemptedPeriod`，周期由开机计数和 APK 更新时间组成。状态页有独立的手动入口，手动入口不写尝试标记。激活结果由连接事件和日志反映。
+Companion's [`ActivationController`](../../app/src/main/kotlin/app/tekit/companion/activation/ActivationController.kt) checks automatic Activation on unlock, accessibility service connection, Daemon disconnect and launcher entry. It requires the service to be connected, the screen to be unlocked, a valid target, no boot suppression and a Main User mirror value of `1`. After confirming three seconds of continuous Daemon absence, the worker reads Primary's saved preference for the selected profile through [status sharing](bridge.md#profile-status-sharing). Companion skips the attempt if Daemon presence is uncertain, the read fails or `autoActivation` is off.
+
+Companion records automatic attempts in device-protected SharedPreferences under `activation/attemptedPeriod`, using the boot count and APK update time as the period. The status page's manual entry is independent of the automatic preference checks and attempt marker. Connection events and logs report the result.
 
 ## 日志采集与读取
 
