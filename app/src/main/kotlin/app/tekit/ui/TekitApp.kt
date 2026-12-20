@@ -208,7 +208,7 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                 },
             ) {
                 LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-                    if (ui.apps.tab == AppsTab.OUTSIDE) ui.apps.loadCatalogue()
+                    if (ui.apps.tab != AppsTab.MINE) ui.apps.loadCatalogue()
                 }
                 AppsScreen(
                     snapshot = snapshot,
