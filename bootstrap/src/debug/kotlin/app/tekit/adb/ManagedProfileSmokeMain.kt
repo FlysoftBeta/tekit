@@ -127,11 +127,25 @@ object ManagedProfileSmokeMain {
         check(packages.getPackageInfo(Endpoints.APP_PACKAGE, 0, Endpoints.USER_ID) == null) {
             "tekit is unexpectedly installed for Main User"
         }
+        checkProfileOnlyApk(apk)
         if (!statusSharing) println("MANAGED_PROFILE_REINSTALL_OK user=$targetUserId")
         println(
             "MANAGED_PROFILE_SMOKE_OK user=$targetUserId retained=${expected.size} " +
                 "primaryVersionCode=${deployment.versionCode}",
         )
+    }
+
+    /** The Main User preflight must see shared code even when only Primary is installed. */
+    private fun checkProfileOnlyApk(apk: File) {
+        val digest = apkSha256(apk)
+        ShellInstaller.preflightNewProfile(Endpoints.APP_PACKAGE, digest)
+        val different = (if (digest.first() == '0') "1" else "0") + digest.drop(1)
+        try {
+            ShellInstaller.preflightNewProfile(Endpoints.APP_PACKAGE, different)
+            error("Package preflight missed the APK installed only in the work profile")
+        } catch (failure: BootstrapFailure) {
+            if (failure.message?.startsWith("The device already has a different APK for ") != true) throw failure
+        }
     }
 
     private fun checkNoDeployment(platform: AndroidProfilePlatform, packages: IPackageManager) {

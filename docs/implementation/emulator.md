@@ -73,6 +73,8 @@ node tools/emulator/run.js --avd tekit28_aosp --managed-profile-smoke `
 
 The fixture invokes the shared Bootstrap deployment code. It exercises the deployment lock and WakeLock, Main User checks, profile creation, APK installation, Profile Owner registration, deployment grants and the Primary readiness receipt. It compares the profile's system packages with the image inventory and the 14-entry work profile system package keep list. It also checks that the profile's install restriction and installation-source AppOp stay the same across the grants. OEM reinstall preparation is a no-op. The fixture checks that deployment calls it once for a reinstall on the same profile and skips it for a new profile. The run ends without starting Daemon. [Bootstrap implementation](bootstrap-helper.md)
 
+With tekit installed only in the Managed Profile, the fixture runs Bootstrap's package preflight from Main User. It requires the shared base APK to pass with its actual SHA-256 and fail with one changed digit. This checks package visibility across users even when Android reports no local installation.
+
 The Debug fixture checks three launches in the same profile for deployment-only and in-profile install scenarios.
 
 1. Install with the Base64-encoded config `{"autoActivation":false}` and wait for Settings readiness.
