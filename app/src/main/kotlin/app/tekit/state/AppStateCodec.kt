@@ -1,7 +1,9 @@
 package app.tekit.state
 
+import java.nio.charset.CharacterCodingException
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
@@ -9,10 +11,8 @@ import kotlinx.serialization.json.intOrNull
 /**
  * Versioned codec for `app-state.json`.
  *
- * Records are strictly decoded: malformed JSON, unknown fields, a missing envelope version and a
- * newer version are all errors, never silently patched. The single compatibility path is
- * [upgrades], which moves an older record one version at a time; a version without an upgrade step
- * is rejected instead of guessed.
+ * The current schema requires explicit JSON booleans for `config.autoActivation` and `vpnWanted`.
+ * [upgrades] moves an older record one version at a time.
  */
 object AppStateCodec {
     const val CURRENT_VERSION: Int = 3
@@ -30,33 +30,48 @@ object AppStateCodec {
      */
     val upgrades: Map<Int, (JsonObject) -> JsonObject> = emptyMap()
 
+    internal data class DecodedRecord(val sourceVersion: Int, val state: AppState)
+
     /**
      * Decodes one record, upgrading older versions to [CURRENT_VERSION].
      *
-     * @throws IllegalArgumentException for malformed JSON, unknown fields, a missing version, a
-     *   version that [upgrades] cannot reach, or a version newer than [CURRENT_VERSION].
+     * @throws IllegalArgumentException for invalid records and unsupported versions.
      */
-    fun decode(text: String): AppState {
-        val record = decodeRecord(text)
+    fun decode(text: String): AppState = decodeVersionedRecord(text).state
+
+    internal fun decodeVersionedRecord(bytes: ByteArray): DecodedRecord =
+        decodeVersionedRecord(decodeUtf8(bytes))
+
+    private fun decodeVersionedRecord(text: String): DecodedRecord {
+        val record = parseRecord(text)
+        val sourceVersion = versionOf(record)
+        return DecodedRecord(sourceVersion, decodeCurrentState(upgrade(record, sourceVersion)))
+    }
+
+    internal fun decodeCurrentRecord(bytes: ByteArray): AppState {
+        val record = parseRecord(decodeUtf8(bytes))
         val version = versionOf(record)
-        val upgraded = upgrade(record, version)
-        return decodeState(upgraded)
+        require(version == CURRENT_VERSION) { "app state version $version must be $CURRENT_VERSION" }
+        return decodeCurrentState(record)
     }
 
-    internal fun decodeSharedPreferences(text: String): SharedPrimaryPreferences {
-        val record = decodeRecord(text)
-        require(versionOf(record) == CURRENT_VERSION)
-        val config = record["config"] as? JsonObject ?: throw IllegalArgumentException("missing config")
-        requireExplicitBoolean(config["autoActivation"] as? JsonPrimitive)
-        requireExplicitBoolean(record["vpnWanted"] as? JsonPrimitive)
-        return decodeState(record).toSharedPrimaryPreferences()
+    private fun decodeUtf8(bytes: ByteArray): String =
+        try {
+            bytes.decodeToString(throwOnInvalidSequence = true)
+        } catch (e: CharacterCodingException) {
+            throw IllegalArgumentException("app state is not valid UTF-8", e)
+        }
+
+    private fun requireExplicitBoolean(value: JsonElement?, field: String) {
+        require(value is JsonPrimitive && !value.isString && (value.content == "true" || value.content == "false")) {
+            "app state $field must be a JSON boolean"
+        }
     }
 
-    private fun requireExplicitBoolean(value: JsonPrimitive?) {
-        require(value != null && !value.isString && (value.content == "true" || value.content == "false"))
-    }
-
-    private fun decodeState(record: JsonObject): AppState {
+    private fun decodeCurrentState(record: JsonObject): AppState {
+        val config = record["config"] as? JsonObject
+        requireExplicitBoolean(config?.get("autoActivation"), "config.autoActivation")
+        requireExplicitBoolean(record["vpnWanted"], "vpnWanted")
         return try {
             json.decodeFromJsonElement(AppState.serializer(), record)
         } catch (e: SerializationException) {
@@ -71,15 +86,6 @@ object AppStateCodec {
         }
         return json.encodeToString(AppState.serializer(), state)
     }
-
-    /**
-     * Reads only the envelope version. The store uses it to name the backup of a record that is
-     * about to be upgraded.
-     *
-     * @throws IllegalArgumentException when the record is not a JSON object or has no integer
-     *   version.
-     */
-    fun versionOf(text: String): Int = versionOf(decodeRecord(text))
 
     private fun versionOf(record: JsonObject): Int {
         val element = record["version"] ?: throw IllegalArgumentException("app state has no version")
@@ -117,7 +123,7 @@ object AppStateCodec {
         return current
     }
 
-    private fun decodeRecord(text: String): JsonObject {
+    private fun parseRecord(text: String): JsonObject {
         val element =
             try {
                 json.parseToJsonElement(text)

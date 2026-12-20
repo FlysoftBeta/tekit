@@ -19,9 +19,9 @@ Successful initial loading enables product writes, publication of the saved VPN 
 | Field | Type | Default and meaning |
 | --- | --- | --- |
 | `version` | `Int` | Required JSON integer. The current value is `3`. |
-| `config` | `AppConfig` | User settings with the defaults in [Configuration](#configuration). |
+| `config` | `AppConfig` | Required object. A saved record must contain `autoActivation`. See [Configuration](#configuration) for fresh-install defaults. |
 | `companionSetupIntent` | `CompanionSetupIntent` | `DONE` on decode if omitted. A new record is seeded with `PENDING`. The other value is `MANUAL_ONLY`. |
-| `vpnWanted` | `Boolean` | `true`. The saved intent behind Primary's Network switch. |
+| `vpnWanted` | `Boolean` | Required. A fresh install saves `true` for Primary's Network switch. |
 | `managedApps` | `List<String>` | `[]`. Package names for confirmed Main User file installs. |
 | `mdmScope` | `List<String>` | `[]`. Package names tracked by Main User catalogue registration. |
 | `installClaims` | `List<InstallClaim>` | `[]`. An unresolved Main User file install records `packageName: String`, `versionCode: Int`, and `claimedAt: Long`. |
@@ -34,7 +34,7 @@ The update phases are `IDLE`, `INSTALLING`, `INSTALLED`, `COMPLETE`, and `FAILED
 
 ## Codec and upgrades
 
-[`AppStateCodec`](../../app/src/main/kotlin/app/tekit/state/AppStateCodec.kt) uses strict JSON with `encodeDefaults=true`, `explicitNulls=true`, `ignoreUnknownKeys=false`, and `isLenient=false`. The root must be an object with a numeric integer `version`. Missing fields with Kotlin defaults take those defaults. Malformed JSON, unknown fields or enum values, missing required fields, newer versions, missing upgrade steps, and steps that produce the wrong version cause `IllegalArgumentException`. Encoding requires `CURRENT_VERSION`.
+[`AppStateCodec`](../../app/src/main/kotlin/app/tekit/state/AppStateCodec.kt) uses strict JSON with `encodeDefaults=true`, `explicitNulls=true`, `ignoreUnknownKeys=false`, and `isLenient=false`. Both the Primary store and the status sharing process require valid UTF-8 and a root object with an integer `version`. Schema 3 requires explicit JSON booleans for `config.autoActivation` and `vpnWanted`. Missing, quoted, numeric or null switch values invalidate the record. Other optional fields use their Kotlin defaults. Malformed JSON, unknown fields or enum values, missing required fields, newer versions, missing upgrade steps, and steps that produce the wrong version cause `IllegalArgumentException`. Encoding requires `CURRENT_VERSION`.
 
 Schema `3` is the supported version and the upgrade table is empty. The upgrade infrastructure looks up each step by source version and requires it to produce exactly the next version. When a complete chain decodes successfully, the store copies the source to `files/backup/app-state.json.v<sourceVersion>` before replacing the record. A backup failure aborts the replacement.
 
@@ -58,7 +58,7 @@ Schema `3` is the supported version and the upgrade table is empty. The upgrade 
 
 Bootstrap transports the installer payload in the `app.tekit.installer.APP_CONFIG` extra as unwrapped standard Base64. [`SettingsActivity`](../../app/src/main/kotlin/app/tekit/SettingsActivity.kt) reads the extra only when the [startup request](protocol.md#bootstrap-回执) matches its Android user ID and installed version code. Primary waits for initial loading. It considers the payload only when this process created the record and has yet to save an installer configuration or user configuration edit. An existing record with the default values counts as an existing installation.
 
-[`InstallerAppConfig`](../../app/src/main/kotlin/app/tekit/state/InstallerAppConfig.kt) validates the Base64, UTF-8, and strict `AppConfig` JSON. An absent or empty payload leaves the current configuration in use. Primary logs invalid input and ignores the whole payload. A valid payload replaces `config` in the current record, with default values for omitted fields.
+[`InstallerAppConfig`](../../app/src/main/kotlin/app/tekit/state/InstallerAppConfig.kt) validates the Base64, UTF-8, and strict `AppConfig` JSON. An absent or empty payload leaves the current configuration in use. Primary logs invalid input and ignores the whole payload. A valid payload replaces `config` in the current record. Primary fills in omitted installer fields from `AppConfig` defaults before writing the complete record.
 
 Primary marks the installer configuration as applied after the save and publication succeed. Installer settings use the same [configuration](#configuration) change checks as edits in Settings. If the record fails to load or the configuration fails to save, Primary reports a preparation error and withholds the [startup receipt](bootstrap-helper.md#primary-就绪) for that request. A save failure leaves the published record in use. A new request can retry the save in the same process while the configuration remains eligible.
 
@@ -67,7 +67,7 @@ Primary marks the installer configuration as applied after the save and publicat
 
 ## Shared preferences
 
-[`SharedPrimaryPreferences`](../../app/src/main/kotlin/app/tekit/state/SharedPrimaryPreferences.kt) is the projection of `config.autoActivation` and `vpnWanted`. On every authorized Provider query or Binder read, `PrimaryStatusSharing` calls `readSavedPrimaryPreferences(file)` on the committed `app-state.json`. This read-only function opens the record directly. The codec requires the current schema, a decodable product record, and explicit JSON booleans for both fields. Missing or unreadable files, invalid records or versions, and missing or invalid shared fields return no preferences.
+[`SharedPrimaryPreferences`](../../app/src/main/kotlin/app/tekit/state/SharedPrimaryPreferences.kt) is the projection of `config.autoActivation` and `vpnWanted`. On every authorized Provider query or Binder read, `PrimaryStatusSharing` calls `readSavedPrimaryPreferences(file)` on the committed `app-state.json`. This read-only function opens the record directly. It checks the current schema and uses the same validation as the Primary store. It returns no preferences for a missing, unreadable, invalid or unsupported record. Only the store can seed or upgrade a record.
 
 After a non-initial save and publication, Primary compares the previous and current projections. A change to either preference schedules a content notification on the profile's status URI. The notification prompts a fresh read. Companion persists the authorized URI and uses it for foreground display and automatic Activation. Each automatic attempt requires both `Settings.Global.tekit_auto_activation_enabled=1`, written by Daemon's Main User Ensure engine, and a fresh authorized read with `autoActivation=true`. A read that yields no preferences skips the attempt. The separate cross-profile VPN session supplies the live intent for forwarding. [Status sharing and authorization](bridge.md#profile-status-sharing) · [VPN runtime](vpn-runtime.md)
 

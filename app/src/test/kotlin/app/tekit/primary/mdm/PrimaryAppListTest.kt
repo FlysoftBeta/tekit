@@ -58,8 +58,8 @@ class PrimaryAppListTest {
         val store = AppStateStore(temp.root.resolve(AppStateStore.FILE_NAME))
         store.loadOrSeed(initial)
         val record = record(this, store)
-        record.start { check(it) }
-        record.awaitLoad()
+        record.start {}
+        check(record.awaitLoad() == null)
         val appList = PrimaryAppList(
             record = record,
             readyDaemonClient = { error("blocklist settings are local") },

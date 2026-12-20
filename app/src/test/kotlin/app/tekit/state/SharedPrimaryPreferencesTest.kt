@@ -29,24 +29,10 @@ class SharedPrimaryPreferencesTest {
     }
 
     @Test
-    fun `missing malformed and incomplete records produce no shared preferences`() {
+    fun `missing record produces no shared preferences and stays absent`() {
         val file = temp.root.resolve(AppStateStore.FILE_NAME)
         assertNull(readSavedPrimaryPreferences(file))
         assertFalse(file.exists())
-
-        for (text in listOf(
-            "{",
-            """{"version":3,"config":{},"vpnWanted":true}""",
-            """{"version":3,"config":{"autoActivation":false}}""",
-            """{"version":3,"config":{"autoActivation":"false"},"vpnWanted":true}""",
-            """{"version":3,"config":{"autoActivation":false},"vpnWanted":null}""",
-            """{"version":3,"config":{"autoActivation":false},"vpnWanted":true,"unknown":true}""",
-            """{"version":4,"config":{"autoActivation":false},"vpnWanted":true}""",
-        )) {
-            file.writeText(text)
-            assertNull(readSavedPrimaryPreferences(file))
-            assertEquals(text, file.readText())
-        }
     }
 
     @Test

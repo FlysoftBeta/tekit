@@ -78,7 +78,7 @@ internal class PrimaryRuntime(
     )
     private val daemonSession: PrimaryDaemonSession = PrimaryDaemonSession(
         scope = scope,
-        readPolicy = { if (record.loaded) state.config.toDevicePolicy() else null },
+        readPolicy = { state.config.toDevicePolicy() },
         onReady = { attachment -> companionSetup.onDaemonReady(attachment) },
     )
     val companionSetup = PrimaryCompanionSetup(scope, record, daemonSession, ::reportError)
@@ -127,16 +127,14 @@ internal class PrimaryRuntime(
             managedProfileUser = { ManagedProfilePointer.read(application) },
             hasLocalAuthority = authority::primaryAllowed,
         )
-        record.start { loaded ->
-            if (loaded) {
-                vpn.observeStops()
-                selfUpdate.recover()
-            }
+        record.start {
+            vpn.observeStops()
+            selfUpdate.recover()
             observeDaemonSession()
             daemonSession.start()
             logs.start()
+            PrimaryVpnStartup.start(application, vpn)
         }
-        PrimaryVpnStartup.start(application, record, vpn)
         DockController.start(
             application = application,
             taskSessions = daemonSession.dockTaskSessions,
@@ -148,6 +146,7 @@ internal class PrimaryRuntime(
     /** Loads the record and processes the optional installer appConfig before displaying settings. */
     internal suspend fun prepareSettings(encoded: String?): String? =
         withContext(Dispatchers.IO) {
+            record.awaitLoad()?.let { return@withContext it }
             val applied = try {
                 record.saveInstallerConfigIfEligible {
                     if (encoded.isNullOrEmpty()) return@saveInstallerConfigIfEligible null
@@ -165,7 +164,6 @@ internal class PrimaryRuntime(
                 reportError(message)
                 return@withContext message
             }
-            if (!record.loaded) return@withContext snapshot.lastError ?: "产品记录未就绪"
             if (applied) Log.i(TAG, "applied the installer appConfig")
             null
         }
@@ -233,8 +231,7 @@ internal class PrimaryRuntime(
                     val ready = current as? PrimaryDaemonSession.State.Ready
                     val generation = ready?.session?.generation
                     val lastError = when {
-                        current is PrimaryDaemonSession.State.Failed ->
-                            if (record.loaded) current.error else snapshot.lastError ?: current.error
+                        current is PrimaryDaemonSession.State.Failed -> current.error
                         ready != null && ready.readback !== previousReady?.readback -> ready.readback.error
                         else -> snapshot.lastError
                     }
@@ -254,7 +251,7 @@ internal class PrimaryRuntime(
                 previousReady = ready
                 if (session.attachment !== previousAttachment) {
                     previousAttachment = session.attachment
-                    if (previousAttachment != null && record.loaded) selfUpdate.recover()
+                    if (previousAttachment != null) selfUpdate.recover()
                 }
             }
         }

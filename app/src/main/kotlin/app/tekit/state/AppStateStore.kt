@@ -36,19 +36,17 @@ class AppStateStore(
         }
 
     private fun loadLocked(): AppState? {
-        val text =
+        val bytes =
             try {
-                Files.readAllBytes(file.toPath()).toString(Charsets.UTF_8)
+                Files.readAllBytes(file.toPath())
             } catch (_: NoSuchFileException) {
                 return null
             } catch (e: IOException) {
                 throw IllegalStateException("cannot read app state $file", e)
             }
-        val sourceVersion: Int
-        val state =
+        val (sourceVersion, state) =
             try {
-                sourceVersion = AppStateCodec.versionOf(text)
-                AppStateCodec.decode(text)
+                AppStateCodec.decodeVersionedRecord(bytes)
             } catch (failure: IllegalArgumentException) {
                 throw IllegalStateException("cannot decode app state $file", failure)
             }

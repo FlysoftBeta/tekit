@@ -45,8 +45,8 @@ class UpdateRecoveryTest {
             publish = { next, _ -> published = next },
             reportError = { error(it) },
         )
-        record.start { assertTrue(it) }
-        record.awaitLoad()
+        record.start {}
+        assertNull(record.awaitLoad())
 
         val recovery = UpdateRecovery(
             record = record,

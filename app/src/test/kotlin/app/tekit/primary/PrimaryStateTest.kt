@@ -6,11 +6,13 @@ import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
 import app.tekit.state.LogCollectConfig
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -19,12 +21,12 @@ import org.junit.rules.TemporaryFolder
 class PrimaryStateTest {
     @get:Rule val temp = TemporaryFolder()
 
-    @Test
+    @Test(timeout = 5_000)
     fun startupPreservesSavedStateMatchingFreshDefaultsAndIgnoresInstallerConfig() {
         assertExistingRecordPreserved(AppState(companionSetupIntent = CompanionSetupIntent.PENDING))
     }
 
-    @Test
+    @Test(timeout = 5_000)
     fun reinstallPreservesUserPreferencesAndManualSetup() {
         assertExistingRecordPreserved(
             AppState(
@@ -52,8 +54,16 @@ class PrimaryStateTest {
                 reportError = { error(it) },
             )
 
-            record.start { assertTrue(it) }
-            record.awaitLoad()
+            val ready = CompletableDeferred<Unit>()
+            record.start {
+                assertTrue(record.loaded)
+                assertEquals(saved, record.state)
+                ready.complete(Unit)
+            }
+            record.start { error("started again while loading") }
+            assertNull(record.awaitLoad())
+            ready.await()
+            record.start { error("started again after loading") }
 
             assertTrue(record.loaded)
             assertEquals(saved, record.state)
@@ -62,10 +72,23 @@ class PrimaryStateTest {
         }
     }
 
-    @Test
-    fun startupReportsAnUnreadableRecordWithoutPublishing() = runBlocking {
+    @Test(timeout = 5_000)
+    fun startupReportsMalformedJsonWithoutPublishingOrApplyingInstallerConfig() {
+        assertStartupFailed("{")
+    }
+
+    @Test(timeout = 5_000)
+    fun startupRequiresAnExplicitSavedVpnSwitch() {
+        assertStartupFailed("""{"version":3,"config":{"autoActivation":false}}""")
+    }
+
+    @Test(timeout = 5_000)
+    fun startupRequiresAnExplicitSavedAutoActivationSwitch() {
+        assertStartupFailed("""{"version":3,"config":{},"vpnWanted":false}""")
+    }
+
+    private fun assertStartupFailed(original: String) = runBlocking {
         val file = temp.root.resolve(AppStateStore.FILE_NAME)
-        val original = "{"
         file.writeText(original)
         val errors = mutableListOf<String>()
         val record = PrimaryState(
@@ -76,11 +99,12 @@ class PrimaryStateTest {
             reportError = { errors.add(it) },
         )
 
-        record.start { assertFalse(it) }
-        record.awaitLoad()
+        record.start { error("unreadable state scheduled startup") }
+        val failure = record.awaitLoad()
 
         assertFalse(record.loaded)
         assertFalse(record.saveInstallerConfigIfEligible { error("unreadable state accepts no installer config") })
+        assertEquals(errors.single(), failure)
         assertTrue(errors.single().contains("app-state.json"))
         assertEquals(original, file.readText())
     }
@@ -101,7 +125,7 @@ class PrimaryStateTest {
             },
             reportError = { error(it) },
         )
-        record.start { assertTrue(it) }
+        record.start {}
         val cancelled = async(start = CoroutineStart.UNDISPATCHED) {
             record.saveInstallerConfigIfEligible { error("cancelled request reached config decoding") }
         }
@@ -146,8 +170,8 @@ class PrimaryStateTest {
             },
             reportError = { error(it) },
         )
-        record.start { assertTrue(it) }
-        record.awaitLoad()
+        record.start {}
+        assertNull(record.awaitLoad())
         assertEquals(PrimaryStateChanges(), changes)
 
         record.persist { it.copy(vpnWanted = false) }
@@ -185,8 +209,8 @@ class PrimaryStateTest {
             publish = { next, _ -> published = next },
             reportError = { error(it) },
         )
-        record.start { assertTrue(it) }
-        record.awaitLoad()
+        record.start {}
+        assertNull(record.awaitLoad())
         val edited = record.persistConfig { it.copy(allowBluetooth = true) }
 
         assertFalse(record.saveInstallerConfigIfEligible { error("user config accepts no installer config") })
@@ -210,8 +234,8 @@ class PrimaryStateTest {
             },
             reportError = { error(it) },
         )
-        record.start { assertTrue(it) }
-        record.awaitLoad()
+        record.start {}
+        assertNull(record.awaitLoad())
         val initial = published.single()
         val original = file.readText()
         val config = AppConfig(usbDebugging = true, logCollect = LogCollectConfig(enabled = true))

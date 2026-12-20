@@ -25,7 +25,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 /** Reconciles the Primary's persisted VPN intent and local VPN policy. */
 internal object PrimaryVpnStartup {
     private const val TAG = "PrimaryVpnStartup"
-    private const val CONFIG_WAIT_MS = 200L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val vpnChanges = Channel<Unit>(Channel.CONFLATED)
@@ -35,9 +34,9 @@ internal object PrimaryVpnStartup {
     private var lastProfile: String? = null
     private var lastProfileValid = false
 
-    fun start(context: Context, record: PrimaryState, vpn: PrimaryVpn) {
+    fun start(context: Context, vpn: PrimaryVpn) {
         UnlockState.runWhenUnlocked(context.applicationContext) { unlocked ->
-            scope.launch { watchCoreVpn(unlocked, record, vpn) }
+            scope.launch { watchCoreVpn(unlocked, vpn) }
         }
     }
 
@@ -45,7 +44,7 @@ internal object PrimaryVpnStartup {
         vpnChanges.trySend(Unit)
     }
 
-    private suspend fun watchCoreVpn(context: Context, record: PrimaryState, vpn: PrimaryVpn) {
+    private suspend fun watchCoreVpn(context: Context, vpn: PrimaryVpn) {
         val policy = ProfileVpnPolicy(context)
         while (true) {
             try {
@@ -57,8 +56,7 @@ internal object PrimaryVpnStartup {
             } catch (failure: LinkageError) {
                 Log.e(TAG, "could not load the VPN kernel while checking", failure)
             }
-            val wait = if (record.loaded) VPN_RETRY_MS else CONFIG_WAIT_MS
-            if (withTimeoutOrNull(wait) { vpnChanges.receive() } != null) backoff.reset()
+            if (withTimeoutOrNull(VPN_RETRY_MS) { vpnChanges.receive() } != null) backoff.reset()
         }
     }
 

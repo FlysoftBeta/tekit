@@ -64,8 +64,8 @@ internal class PrimaryDaemonFixture(val scope: CoroutineScope) {
             state = next
             onPublish(next)
         }) { error(it) }
-        record.start { loaded -> check(loaded) }
-        record.awaitLoad()
+        record.start {}
+        check(record.awaitLoad() == null)
         return record
     }
 

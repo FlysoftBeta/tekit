@@ -25,7 +25,7 @@ internal class PrimaryState(
     private var started = false
     private var stateExistedAtStart = false
     private var configSaved = false
-    private val initialLoad = CompletableDeferred<Unit>()
+    private val initialLoad = CompletableDeferred<String?>()
 
     /** Whether the initial record has been loaded and published. */
     @Volatile
@@ -34,46 +34,43 @@ internal class PrimaryState(
 
     val state: AppState get() = readPublished()
 
-    fun start(afterLoad: (Boolean) -> Unit) {
+    /** Starts one initial load and calls [onReady] after successful publication. */
+    fun start(onReady: () -> Unit) {
         synchronized(startupLock) {
             if (started) return
             started = true
         }
-        scope.launch {
-            try {
-                val initial = loadOrReportError()
-                if (initial != null) {
-                    synchronized(stateLock) {
-                        stateExistedAtStart = !initial.created
-                        publish(initial.state, true)
-                        loaded = true
-                    }
-                }
-            } finally {
-                initialLoad.complete(Unit)
+        val job = scope.launch {
+            val initial = try {
+                store.loadOrSeed(AppState(companionSetupIntent = CompanionSetupIntent.PENDING))
+            } catch (failure: RuntimeException) {
+                val message = "读取或初始化 app-state.json 失败：${failure.describe()}"
+                reportError(message)
+                initialLoad.complete(message)
+                return@launch
             }
-            afterLoad(loaded)
+            synchronized(stateLock) {
+                stateExistedAtStart = !initial.created
+                publish(initial.state, true)
+                loaded = true
+            }
+            initialLoad.complete(null)
+            onReady()
+        }
+        job.invokeOnCompletion { cause ->
+            if (cause != null) initialLoad.completeExceptionally(cause)
         }
     }
 
-    private fun loadOrReportError(): AppStateStore.InitialRecord? =
-        try {
-            store.loadOrSeed(AppState(companionSetupIntent = CompanionSetupIntent.PENDING))
-        } catch (failure: RuntimeException) {
-            reportError("读取或初始化 app-state.json 失败：${failure.describe()}")
-            null
-        }
-
-    suspend fun awaitLoad() {
-        initialLoad.await()
-    }
+    /** Returns the load error, if any, after the initial load finishes. */
+    suspend fun awaitLoad(): String? = initialLoad.await()
 
     /** Waits for initial loading, then saves and publishes an eligible config on the caller's I/O context. */
     suspend fun saveInstallerConfigIfEligible(decode: () -> AppConfig?): Boolean {
-        awaitLoad()
+        if (awaitLoad() != null) return false
         val context = coroutineContext
         return synchronized(stateLock) {
-            if (!loaded || !InstallerAppConfig.shouldApply(stateExistedAtStart, configSaved)) return false
+            if (!InstallerAppConfig.shouldApply(stateExistedAtStart, configSaved)) return false
             val config = decode() ?: return false
             context.ensureActive()
             persistConfig { config }

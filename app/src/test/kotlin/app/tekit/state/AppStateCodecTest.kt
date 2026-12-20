@@ -28,6 +28,7 @@ class AppStateCodecTest {
             AppState(
                 config =
                     AppConfig(
+                        autoActivation = false,
                         logCollect =
                             LogCollectConfig(
                                 enabled = true,
@@ -62,6 +63,7 @@ class AppStateCodecTest {
         assertTrue(text.contains("\"version\":3"))
         assertTrue(text.contains("\"companionSetupIntent\":\"DONE\""))
         assertTrue(text.contains("\"vpnWanted\":true"))
+        assertTrue(text.contains("\"autoActivation\":true"))
         assertTrue(text.contains("\"blockTelemetry\":true"))
         assertTrue(text.contains("\"trial\":null"))
         assertTrue(text.contains("\"phase\":\"IDLE\""))

@@ -31,9 +31,9 @@ internal class PrimaryVpn(
 
     fun setWanted(wanted: Boolean) {
         scope.launch {
-            record.awaitLoad()
+            if (record.awaitLoad() != null) return@launch
             intentLock.withLock {
-                if (!record.loaded || (record.state.vpnWanted != wanted && !persistWanted(wanted))) return@withLock
+                if (record.state.vpnWanted != wanted && !persistWanted(wanted)) return@withLock
                 CrossProfileVpnSession.setVpnWanted(wanted)
             }
             PrimaryVpnStartup.onVpnIntentChanged()
@@ -50,10 +50,10 @@ internal class PrimaryVpn(
         if (state.value is VpnState.Running) reload()
     }
 
-    /** Serializes local policy reconciliation with changes to the saved intent. */
+    /** Serializes local policy reconciliation after load with changes to the saved intent. */
     suspend fun withIntent(action: (Boolean) -> Unit) {
         intentLock.withLock {
-            if (record.loaded) action(record.state.vpnWanted)
+            action(record.state.vpnWanted)
         }
     }
 
