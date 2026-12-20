@@ -1,5 +1,6 @@
 package app.tekit.state
 
+import app.tekit.state.InstallerAppConfig.decode
 import java.util.Base64
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -16,7 +17,7 @@ class InstallerAppConfigTest {
                 usbDebugging = true,
                 allowBluetooth = true,
                 alwaysRunApps = listOf("com.example.managed"),
-                logCollect = LogCollectConfig(enabled = true, keywords = listOf("keyword")),
+                logCollect = LogCollectConfig(enabled = true, keywords = listOf("keyword", "域内应用")),
             )
 
         assertEquals(config, decode(encode(config)))
@@ -59,10 +60,30 @@ class InstallerAppConfigTest {
     @Test
     fun invalidBase64IsRejected() {
         val error = assertThrows(IllegalArgumentException::class.java) {
-            InstallerAppConfig.decode("not base64!!") { Base64.getDecoder().decode(it) }
+            decode("not base64!!")
         }
 
         assertTrue(error.message!!.contains("Base64"))
+    }
+
+    @Test
+    fun invalidCharactersInAnOtherwiseValidPayloadAreRejected() {
+        val valid = encodeRaw("""{"autoActivation":false}""")
+        for (invalid in listOf("!", " ", "\n", "_")) {
+            val payload = valid.take(4) + invalid + valid.drop(4)
+            val error = assertThrows(IllegalArgumentException::class.java) { decode(payload) }
+            assertTrue(error.message!!.contains("Base64"))
+        }
+    }
+
+    @Test
+    fun malformedUtf8InsideAJsonStringIsRejected() {
+        val raw = """{"logCollect":{"keywords":["value"]}}""".toByteArray()
+        raw[raw.indexOf('v'.code.toByte())] = 0xff.toByte()
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            decode(Base64.getEncoder().encodeToString(raw))
+        }
+        assertTrue(error.message!!.contains("UTF-8"))
     }
 
     @Test
@@ -91,9 +112,6 @@ class InstallerAppConfigTest {
         assertFalse(InstallerAppConfig.shouldApply(stateExistedAtStart = false, alreadyApplied = true))
         assertFalse(InstallerAppConfig.shouldApply(stateExistedAtStart = true, alreadyApplied = true))
     }
-
-    private fun decode(encoded: String): AppConfig =
-        InstallerAppConfig.decode(encoded) { Base64.getDecoder().decode(it) }
 
     private fun encode(config: AppConfig): String =
         encodeRaw(AppStateCodec.json.encodeToString(AppConfig.serializer(), config))

@@ -62,7 +62,7 @@ A missing or unreadable file, an invalid record format or version or a missing o
 - 当前接受 schema `3`，迁移表为空。迁移表按源版本索引，每步生成下一个相邻版本，直到达到 `CURRENT_VERSION`。
 - 枚举只接受当前定义的值，未知值触发解码错误。
 
-[`InstallerAppConfig`](../../app/src/main/kotlin/app/tekit/state/InstallerAppConfig.kt) 解码标准 Base64 (`NO_WRAP`) 和严格 `AppConfig` JSON。Bootstrap 原样传递该负载。Primary 在 I/O 协程中等候产品记录加载完成。只有启动时没有产品记录，且本进程尚未保存安装配置或用户编辑的配置时，才允许安装器替换整个 `config`。其他字段保持原值。缺省配置字段取默认值，无效负载记日志并忽略。
+Bootstrap passes the installer payload to Primary as unwrapped standard Base64. [`InstallerAppConfig`](../../app/src/main/kotlin/app/tekit/state/InstallerAppConfig.kt) decodes the bytes as UTF-8 and validates the JSON against `AppConfig`. Primary logs and ignores invalid input. After the initial load, Primary accepts the payload only if the process started without a product record and has saved neither installer settings nor user edits. A valid payload replaces the entire `config` object. Omitted fields take their defaults and the rest of the product record stays intact.
 
 Primary 成功保存并发布配置后才标记为已应用，并触发策略推送和日志配置刷新。保存失败时保留已发布的记录，当前请求无法取得[启动回执](bootstrap-helper.md#primary-就绪)。同一进程可接收新请求重试。Activity 传递时机见 [UX](ui.md)。
 
