@@ -11,7 +11,6 @@ import app.tekit.dock.DockCard
 import app.tekit.dock.DockController
 import app.tekit.dock.DockWindowGate
 import app.tekit.dock.launchPackage
-import app.tekit.sharing.livePrimaryPreferences
 import app.tekit.ui.DockActions
 import app.tekit.ui.DockScreen
 import app.tekit.ui.LauncherApp
@@ -57,10 +56,6 @@ class DockActivity : ManagementGatedActivity() {
         when (app.role) {
             RuntimeRole.PRIMARY -> showDock()
             RuntimeRole.COMPANION -> {
-                if (livePrimaryPreferences.value == null) {
-                    finish()
-                    return
-                }
                 val companion = checkNotNull(app.companionRuntime)
                 forwarding = lifecycleScope.launch {
                     try {

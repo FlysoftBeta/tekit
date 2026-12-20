@@ -136,9 +136,7 @@ private class ProfileSession(
         }
         val active = peer.isActive()
         val installed = synchronized(lock) {
-            if (!active || !remote.isOpen() || !remote.binder.isBinderAlive || !peer.fresh(SystemClock.elapsedRealtime())) {
-                return@synchronized false
-            }
+            if (!active || !remote.isOpen()) return@synchronized false
             companionPeer = peer
             true
         }
@@ -252,7 +250,7 @@ private class ProfileSession(
     }
 
     private fun CompanionEndpoint.hasBackhaul(now: Long): Boolean =
-        remoteCoreTun != CORE_STOPPED && remote.matchesVpnIntent(true) && fresh(now) &&
+        remoteCoreTun != CORE_STOPPED && remote.matchesVpnIntent(true) &&
             backhaulRetry?.let { it.connectionId == connectionId && now < it.deadline } != true
 
     override fun forwarderAttached(): Boolean {
@@ -330,22 +328,16 @@ private class ProfileSession(
 
         var remoteCoreTun = CORE_STOPPED
             private set
-        @Volatile
-        private var lastResponseAt = SystemClock.elapsedRealtime()
 
         override fun binderDied() = dropCompanionPeer(this)
         fun unlink() { remote.binder.unlinkToDeath(this, 0) }
 
-        fun fresh(now: Long): Boolean = profileResponseFresh(lastResponseAt, now)
-
         fun isActive(): Boolean =
-            remote.isOpen() && remote.binder.isBinderAlive && fresh(SystemClock.elapsedRealtime()) &&
-                isConnectionActive(connectionId)
+            remote.isOpen() && isConnectionActive(connectionId)
 
         fun accept(reply: PrimarySyncReply): Boolean =
-            remote.acceptSync(reply, lastResponseAt, SystemClock::elapsedRealtime) { acceptedAt ->
+            remote.acceptSync(reply) {
                 remoteCoreTun = reply.coreTun
-                lastResponseAt = acceptedAt
                 if (reply.coreTun == CORE_STOPPED || !reply.preferences.vpnWanted) lease.clear()
             }
 

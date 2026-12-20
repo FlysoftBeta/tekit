@@ -80,13 +80,13 @@ The cursor has no data rows. `IPrimaryBridge.readPreferences()` returns a two-el
 | 0 | `0` or `1` | `config.autoActivation` |
 | 1 | `0` or `1` | `vpnWanted` |
 
-Companion publishes the authenticated sync reply through `livePrimaryPreferences`, a `StateFlow<SharedPrimaryPreferences?>` that supplies its preference display, automatic Activation, forwarding and Dock eligibility. Only the current connection can publish or clear its snapshot. Loss of that connection clears the snapshot. [Live preferences](../../app/src/main/kotlin/app/tekit/sharing/LivePrimaryPreferences.kt) · [VPN behavior on connection loss](vpn-runtime.md#switch-and-per-user-policy)
+Companion publishes the authenticated sync reply through `livePrimaryPreferences`, a `StateFlow<SharedPrimaryPreferences?>` shared by its preference display, automatic Activation, forwarding and Dock eligibility. The snapshot is available only while its connection is live. Connection loss clears the snapshot, makes the preferences unavailable and stops forwarding. [Live preferences](../../app/src/main/kotlin/app/tekit/sharing/LivePrimaryPreferences.kt) · [VPN behavior on connection loss](vpn-runtime.md#switch-and-per-user-policy)
 
 <a id="automatic-activation-preference-read"></a>
 
-### Automatic Activation preference read
+### Fresh preference reads for automatic Activation and Dock
 
-Companion requires `autoActivation=true` in the live snapshot before checking for Daemon absence. After confirming absence, it asks the live bridge for a fresh `readPreferences()` and requires that reply to confirm the enabled value. It checks the live snapshot, the Main User mirror and the current activation prerequisites at dispatch. [Automatic Activation](app.md#automatic-activation)
+Companion requires `autoActivation=true` in the live snapshot before checking for Daemon absence. After confirming absence, it asks the same connection for a fresh `readPreferences()` and requires that reply to confirm the enabled value. It checks the connection, the live snapshot, the Main User mirror and the current activation prerequisites at dispatch. Dock also requires a fresh `readPreferences()` on the connection that received the gesture. A failed, denied, empty or malformed read ends the action. If the connection that issued the read is still current, Companion closes it and clears its snapshot. [Automatic Activation](app.md#automatic-activation) · [Dock entry](app.md#daemon-握手与-companion-设置)
 
 <a id="revocation"></a>
 
@@ -94,7 +94,7 @@ Companion requires `autoActivation=true` in the live snapshot before checking fo
 
 Each side keeps its grant record in device-protected `status-sharing` SharedPreferences. Primary clears confirmation and the request deadline before revoking the URI permission. Companion moves the URI to a pending release record before releasing the persisted permission. Either side can retry the release using the retained record. Disconnect ends preference access and the VPN exchange and invalidates existing Binder references to that grant.
 
-The same persisted URI can open a fresh Binder after process death, or restore the connection when the selected profile and management authority return. While the profile is locked, paused, or no longer selected, Companion treats its preferences as unavailable. Companion can release its saved grant while the source profile is unavailable. [Work profile pointer](protocol.md#工作资料指针)
+The persisted URI can open the bridge again after process death or when the selected profile and management authority return. To resume using Primary's preferences, Companion must sync successfully on the new connection. While the profile is locked, paused, or no longer selected, Companion treats its preferences as unavailable. Companion can release its saved grant while the source profile is unavailable. [Work profile pointer](protocol.md#工作资料指针)
 
 <a id="跨资料-vpn-会话"></a>
 
@@ -104,7 +104,7 @@ The same persisted URI can open a fresh Binder after process death, or restore t
 
 ### Endpoint exchange
 
-Companion calls `IPrimaryBridge.sync(nonce, companion)` with a session UUID and its reverse `ICompanionVpnEndpoint` Binder. Primary checks the grant and the reverse endpoint's `isActive(nonce)`, then returns a `Bundle` containing the saved preference snapshot and core TUN status. A successful exchange establishes the live connection even with the saved VPN switch off. Each side validates its peer user and app ID, local authority and grant before serving endpoint calls. Both monitor Binder death. The App checks or refreshes the endpoint every two seconds. Companion expires it six seconds after its last valid response. Only a reply for the current, unexpired connection can publish preferences. [Profile connection](../../app/src/main/kotlin/app/tekit/sharing/ProfileConnection.kt) · [Reverse endpoint](../../app/src/main/aidl/app/tekit/sharing/ICompanionVpnEndpoint.aidl)
+Companion calls `IPrimaryBridge.sync(nonce, companion)` with a session UUID and its reverse `ICompanionVpnEndpoint` Binder. Primary checks the grant and the reverse endpoint's `isActive(nonce)`, then returns a `Bundle` containing the saved preference snapshot and core TUN status. A successful exchange establishes the live connection even with the saved VPN switch off. Each side validates its peer user and app ID, local authority and grant before serving endpoint calls. Both monitor Binder death. The App checks or refreshes the endpoint every two seconds. Dock, automatic Activation and forwarding share the same connection and its six-second lifetime. The first sync must succeed within six seconds of opening the connection. Each subsequent valid sync resets the six-second deadline. Only the current, unexpired connection can accept a sync reply and publish preferences. [Profile connection](../../app/src/main/kotlin/app/tekit/sharing/ProfileConnection.kt) · [Reverse endpoint](../../app/src/main/aidl/app/tekit/sharing/ICompanionVpnEndpoint.aidl)
 
 | Endpoint and method | Result |
 | --- | --- |

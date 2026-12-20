@@ -44,10 +44,10 @@ class DockCompanionWaitTest {
 
     @Test
     fun replacementWithIdenticalPreferencesCannotDispatchThePreviousGesture() = runBlocking {
-        val sync = PrimaryPreferenceSync()
+        val sync = PrimaryPreferenceSync { 0L }
         val preferences = SharedPrimaryPreferences(autoActivation = true, vpnWanted = false)
         fun connect() = sync.open("grant", StatusGrant(10, "grant"), bridge()) { true }.also {
-            assertTrue(it.acceptSync(PrimarySyncReply(preferences, CORE_READY), 0, { 1 }) {})
+            assertTrue(it.acceptSync(PrimarySyncReply(preferences, CORE_READY)) {})
         }
         val connection = connect()
         var dispatched = false

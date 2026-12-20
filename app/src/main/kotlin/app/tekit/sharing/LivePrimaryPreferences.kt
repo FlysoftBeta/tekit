@@ -1,16 +1,17 @@
 package app.tekit.sharing
 
 import android.os.IBinder
+import android.os.SystemClock
 import app.tekit.state.SharedPrimaryPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal val primaryPreferenceSync = PrimaryPreferenceSync()
+internal val primaryPreferenceSync = PrimaryPreferenceSync(SystemClock::elapsedRealtime)
 internal val livePrimaryPreferences: StateFlow<SharedPrimaryPreferences?> = primaryPreferenceSync.preferences
 
 /** Owns Companion's current Primary Binder and its synchronized preferences. */
-internal class PrimaryPreferenceSync {
+internal class PrimaryPreferenceSync(private val now: () -> Long) {
     private val mutablePreferences = MutableStateFlow<SharedPrimaryPreferences?>(null)
     val preferences = mutablePreferences.asStateFlow()
     private var current: Connection? = null
@@ -23,7 +24,7 @@ internal class PrimaryPreferenceSync {
         }
 
     @Synchronized
-    fun liveConnection(): Connection? = current?.takeIf { mutablePreferences.value != null && it.binder.isBinderAlive }
+    fun liveConnection(): Connection? = current?.takeIf { it.isLive() }
 
     @Synchronized
     fun revoke(uri: String) {
@@ -42,9 +43,10 @@ internal class PrimaryPreferenceSync {
         private val isGrantActive: () -> Boolean,
     ) {
         val binder: IBinder get() = bridge.asBinder()
+        private var lastResponseAt = now()
 
         fun matchesVpnIntent(wanted: Boolean): Boolean = synchronized(this@PrimaryPreferenceSync) {
-            current === this && mutablePreferences.value?.vpnWanted == wanted && binder.isBinderAlive
+            isOpenAt(now()) && mutablePreferences.value?.vpnWanted == wanted
         }
 
         fun sync(nonce: String, companion: IBinder): PrimarySyncReply? = companionStatusOperation(null) {
@@ -59,26 +61,40 @@ internal class PrimaryPreferenceSync {
             PrimarySyncReply(preferences, coreTun)
         }
 
-        fun readPreferences(): SharedPrimaryPreferences? = companionStatusOperation(null) {
-            if (!isGrantActive() || !isLive()) return@companionStatusOperation null
-            bridge.readPreferences()?.let(::decodeStatusValues)?.takeIf { isGrantActive() && isLive() }
+        fun readPreferences(): SharedPrimaryPreferences? {
+            if (!isLive()) return null
+            val preferences = companionStatusOperation(null) {
+                if (!isGrantActive() || !isLive()) return@companionStatusOperation null
+                val decoded = bridge.readPreferences()?.let(::decodeStatusValues)
+                    ?: return@companionStatusOperation null
+                decoded.takeIf { isGrantActive() && isLive() }
+            }
+            if (preferences == null) close()
+            return preferences
         }
 
-        fun isLive(): Boolean = liveConnection() === this
+        fun isLive(): Boolean = synchronized(this@PrimaryPreferenceSync) {
+            isOpenAt(now()) && mutablePreferences.value != null
+        }
 
-        fun isOpen(): Boolean = synchronized(this@PrimaryPreferenceSync) { current === this }
+        fun isOpen(): Boolean = synchronized(this@PrimaryPreferenceSync) { isOpenAt(now()) }
+
+        private fun isOpenAt(time: Long): Boolean {
+            if (current !== this) return false
+            if (binder.isBinderAlive && profileResponseFresh(lastResponseAt, time)) return true
+            clear()
+            return false
+        }
 
         /** The selected peer applies its TUN status before publishing preferences. */
         fun acceptSync(
             reply: PrimarySyncReply,
-            lastResponseAt: Long,
-            now: () -> Long,
-            applyCoreTun: (Long) -> Unit,
+            applyCoreTun: () -> Unit,
         ): Boolean = synchronized(this@PrimaryPreferenceSync) {
-            if (current !== this || !binder.isBinderAlive) return@synchronized false
             val acceptedAt = now()
-            if (!profileResponseFresh(lastResponseAt, acceptedAt)) return@synchronized false
-            applyCoreTun(acceptedAt)
+            if (!isOpenAt(acceptedAt)) return@synchronized false
+            applyCoreTun()
+            lastResponseAt = acceptedAt
             mutablePreferences.value = reply.preferences
             true
         }

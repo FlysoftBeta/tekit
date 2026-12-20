@@ -13,8 +13,13 @@ import app.tekit.sharing.testfixture.isVpnPolicySmokeEmulator
 import app.tekit.sharing.testfixture.readVpnPolicySmokeState
 import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.vpn.ProfileVpnReadiness
+import app.tekit.vpn.VpnController
+import app.tekit.vpn.VpnState
 import app.tekit.vpn.isForwarderTunAttachedForSmoke
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 
 /** Checks both users' policy and the production TUN handoff without sending test traffic. */
@@ -34,8 +39,11 @@ internal class VpnPolicySmoke(
             before.startsWith("wanted=true "),
         )
         requestPrimary(VpnPolicySmokeReceiver.DISABLE)
+        awaitPrimaryDisconnected(wanted = false)
+    }
 
-        val expected = VpnPolicySmokeState.expected(false).copy(connected = false).report()
+    private fun awaitPrimaryDisconnected(wanted: Boolean) {
+        val expected = VpnPolicySmokeState.expected(wanted).copy(connected = false).report()
         val deadline = SystemClock.elapsedRealtime() + SETTLE_TIMEOUT_MS
         var actual: String
         do {
@@ -53,25 +61,43 @@ internal class VpnPolicySmoke(
         awaitBoth(wanted = false, phase = "before start")
         assertSavedPreference(false)
 
-        var failure: Throwable? = null
-        try {
+        withVpnDisable {
             requestPrimary(VpnPolicySmokeReceiver.START)
             awaitBoth(wanted = true, phase = "after start")
             assertSavedPreference(true)
             whileRunning()
+        }
+        assertSavedPreference(false)
+    }
+
+    fun <T> verifyDisconnectedStart(enable: () -> Unit, reconnect: () -> T): T {
+        awaitPrimaryDisconnected(wanted = false)
+        return withVpnDisable {
+            enable()
+            awaitPrimaryDisconnected(wanted = true)
+            assertNull("$companionSide received preferences before reconnecting", livePrimaryPreferences.value)
+            assertEquals("$companionSide started before reconnecting", VpnState.Stopped, VpnController.state.value)
+            assertFalse("$companionSide attached a TUN before reconnecting", isForwarderTunAttachedForSmoke())
+            reconnect().also { awaitBoth(wanted = true, phase = "after reconnecting") }
+        }
+    }
+
+    private inline fun <T> withVpnDisable(verify: () -> T): T {
+        var failure: Throwable? = null
+        try {
+            return verify()
         } catch (error: Throwable) {
             failure = error
             throw error
         } finally {
             try {
                 requestPrimary(VpnPolicySmokeReceiver.DISABLE)
-                awaitBoth(wanted = false, phase = "after disable")
+                if (failure == null) awaitBoth(wanted = false, phase = "after disable")
             } catch (cleanupFailure: Throwable) {
                 if (failure == null) throw cleanupFailure
                 failure.addSuppressed(cleanupFailure)
             }
         }
-        assertSavedPreference(false)
     }
 
     fun awaitProfileUnavailable(phase: String) {

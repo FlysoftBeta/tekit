@@ -220,7 +220,14 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertBridgeDenied(activeBridge)
         assertVpnDisconnected()
 
-        val secondPermission = connectCompanion(profileUser, savedPreferences)
+        val secondPermission = if (vpnSmoke == null) {
+            connectCompanion(profileUser, savedPreferences)
+        } else {
+            vpnSmoke.verifyDisconnectedStart(
+                enable = { enablePrimaryVpn(profileUser) },
+                reconnect = { connectCompanion(profileUser, savedPreferences.copy(vpnWanted = true)) },
+            )
+        }
         val secondUri = qualifiedStatusUri(secondPermission.uri, profileUser)
         assertNotEquals(firstUri, secondUri)
         val secondBridge = assertProviderBridge(secondUri)
@@ -230,7 +237,6 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertBridgeDenied(activeBridge)
 
         if (vpnSmoke != null) {
-            vpnSmoke.verify()
             assertStatusReadGrantUnchanged(profileUser, secondPermission)
             instrumentation.sendStatus(2, Bundle().apply { putString("tekitVpnSmoke", "passed") })
         }
@@ -613,15 +619,28 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertTrue(output, output.lineSequence().any { it.trim() == "Broadcast completed: result=${Activity.RESULT_OK}" })
     }
 
+    private fun openPrimaryNetwork(profileUser: Int) {
+        launchPrimarySettings(profileUser)
+        click(R.string.tab_network)
+        findText(R.string.vpn_work_title)
+    }
+
+    private fun enablePrimaryVpn(profileUser: Int) {
+        openPrimaryNetwork(profileUser)
+        findText(R.string.network_vpn_disabled_summary).click()
+    }
+
     private fun connectCompanion(profileUser: Int, expected: SharedPrimaryPreferences): UriPermission {
         val existingUris = resolver.persistedUriPermissions.map { it.uri }.toSet()
         assertTrue(statusGrants(profileUser).isEmpty())
         assertVpnDisconnected()
-        launchPrimarySettings(profileUser)
-        click(R.string.tab_network)
-        findText(R.string.vpn_work_title)
+        openPrimaryNetwork(profileUser)
         clickPageLink(R.string.connect_companion_action)
-        awaitStoppedWithPreferences(expected)
+        if (expected.vpnWanted) {
+            runBlocking { withTimeout(UI_TIMEOUT_MS) { livePrimaryPreferences.first { it == expected } } }
+        } else {
+            awaitStoppedWithPreferences(expected)
+        }
         findText(R.string.companion_connection_connected)
         findText(R.string.tab_network)
         assertTrue(device.wait(Until.gone(exactText(R.string.connect_companion_action)), UI_TIMEOUT_MS) == true)
