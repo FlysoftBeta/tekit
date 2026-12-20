@@ -4,8 +4,6 @@ import android.app.Application
 import android.os.SystemClock
 import android.util.Log
 import app.tekit.MainProcessRuntime
-import app.tekit.ManagedProfilePointer
-import app.tekit.ManagementAuthority
 import app.tekit.RuntimeRole
 import app.tekit.companion.activation.ActivationController
 import app.tekit.ipc.DaemonClient
@@ -14,31 +12,20 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
-import app.tekit.sharing.ProfileConnection
 import app.tekit.sharing.primaryPreferenceSync
 import app.tekit.state.SharedPrimaryPreferences
-import app.tekit.vpn.VpnProcessMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /** Starts Companion services and opens the fixed Primary Dock through the daemon. */
-internal class CompanionRuntime(
-    private val application: Application,
-    private val authority: ManagementAuthority,
-) : MainProcessRuntime {
+internal class CompanionRuntime(private val application: Application) : MainProcessRuntime {
     override val role: RuntimeRole get() = RuntimeRole.COMPANION
 
     private val daemonClient = DaemonClient()
 
     override fun start() {
         ActivationController.start(application)
-        ProfileConnection.install(
-            application,
-            VpnProcessMode.FORWARDER,
-            managedProfileUser = { ManagedProfilePointer.read(application) },
-            hasLocalAuthority = authority::companionAllowed,
-        )
         CompanionVpnStartup.start(application)
     }
 

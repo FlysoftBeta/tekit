@@ -8,11 +8,11 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.os.UserHandle
 import android.os.UserManager
+import app.tekit.RuntimeRole
 import app.tekit.protocol.Endpoints
 import app.tekit.vpn.CompanionTunLease
 import app.tekit.vpn.ConnectionOwners
 import app.tekit.vpn.VpnBackhaul
-import app.tekit.vpn.VpnProcessMode
 import java.io.Closeable
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -36,34 +36,25 @@ internal object ProfileConnection {
     val companionConnected: StateFlow<Boolean> = connected.asStateFlow()
 
     @Synchronized
-    fun install(
-        context: Context,
-        mode: VpnProcessMode,
-        managedProfileUser: () -> Int?,
-        hasLocalAuthority: () -> Boolean,
-    ) {
-        require(mode != VpnProcessMode.DISABLED)
+    fun install(context: Context, role: RuntimeRole): VpnBackhaul? {
+        if (role == RuntimeRole.UNSUPPORTED) return null
         check(session == null)
-        val current = ProfileSession(
-            context.applicationContext, mode, connected, managedProfileUser, hasLocalAuthority,
-        )
-        if (!current.validLocalProfile()) return
-        VpnProcessMode.install(mode, current)
+        val current = ProfileSession(context.applicationContext, role, connected)
+        if (!current.validLocalProfile()) return null
         session = current
         current.monitor()
+        return current
     }
 
     /** Serves an authorized Primary bridge call under the Companion's original Binder identity. */
     fun coreTunStatus(connectionId: String, nonce: String, companion: IBinder): String? =
-        session?.takeIf { it.mode == VpnProcessMode.CORE }?.coreTunStatus(connectionId, nonce, companion)
+        session?.takeIf { it.role == RuntimeRole.PRIMARY }?.coreTunStatus(connectionId, nonce, companion)
 }
 
 private class ProfileSession(
     private val context: Context,
-    val mode: VpnProcessMode,
+    val role: RuntimeRole,
     private val companionConnected: MutableStateFlow<Boolean>,
-    private val managedProfileUser: () -> Int?,
-    private val hasLocalAuthority: () -> Boolean,
 ) : VpnBackhaul {
     private val userManager = context.getSystemService(UserManager::class.java)
     private val access = ProfileStatusAccess(context)
@@ -89,13 +80,13 @@ private class ProfileSession(
     fun validLocalProfile(): Boolean = runCatching {
         val manager = userManager ?: return false
         if (!access.ownsAppUid()) return false
-        when (mode) {
-            VpnProcessMode.CORE -> access.userId != Endpoints.USER_ID &&
+        when (role) {
+            RuntimeRole.PRIMARY -> access.userId != Endpoints.USER_ID &&
                 UserHandle.getUserHandleForUid(Endpoints.USER_ID * Endpoints.USER_ID_RANGE) in manager.userProfiles &&
                 (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || manager.isManagedProfile)
-            VpnProcessMode.FORWARDER ->
+            RuntimeRole.COMPANION ->
                 access.userId == Endpoints.USER_ID && (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !manager.isManagedProfile)
-            VpnProcessMode.DISABLED -> false
+            RuntimeRole.UNSUPPORTED -> false
         }
     }.getOrDefault(false)
 
@@ -103,7 +94,7 @@ private class ProfileSession(
         worker.launch {
             var refresh: Job? = null
             while (true) {
-                if (mode == VpnProcessMode.CORE) {
+                if (role == RuntimeRole.PRIMARY) {
                     val peer = currentPrimaryPeer()
                     if (peer != null && !peer.companionIsActive()) dropPrimaryPeer(peer)
                 } else {
@@ -131,7 +122,7 @@ private class ProfileSession(
     }
 
     private fun openCompanionPeer(): CompanionEndpoint? {
-        val user = runCatching { managedProfileUser() }.getOrNull() ?: return null
+        val user = access.managedProfileUser ?: return null
         if (user == Endpoints.USER_ID || !validStatusUser(user)) return null
         val remote = companionSharing.primaryConnection() ?: return null
         if (remote.grant.userId != user) {
@@ -159,8 +150,8 @@ private class ProfileSession(
     }
 
     private fun isConnectionActive(connectionId: String): Boolean = withLocalStatusIdentity {
-        profileConnectionActive(connectionId, hasLocalAuthority) {
-            if (mode == VpnProcessMode.CORE) primarySharing.connectionId() else companionSharing.connectionId()
+        profileConnectionActive(connectionId) {
+            if (role == RuntimeRole.PRIMARY) primarySharing.connectionId() else companionSharing.connectionId()
         }
     }
 
@@ -414,9 +405,8 @@ private fun validNonce(value: String): Boolean =
 
 internal inline fun profileConnectionActive(
     connectionId: String,
-    hasLocalAuthority: () -> Boolean,
-    activeConnectionId: () -> String?,
-): Boolean = runCatching { hasLocalAuthority() && activeConnectionId() == connectionId }.getOrDefault(false)
+    authorizedConnectionId: () -> String?,
+): Boolean = runCatching { authorizedConnectionId() == connectionId }.getOrDefault(false)
 
 /** Each publication owns one duplicate. Every reader owns its own copy. */
 internal class PublishedTun<T : Closeable> {

@@ -3,8 +3,6 @@ package app.tekit.primary
 import android.app.Application
 import android.util.Log
 import app.tekit.MainProcessRuntime
-import app.tekit.ManagedProfilePointer
-import app.tekit.ManagementAuthority
 import app.tekit.RuntimeRole
 import app.tekit.dock.DockController
 import app.tekit.ipc.DaemonCommand
@@ -18,7 +16,6 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.StartActivityParams
 import app.tekit.protocol.describe
-import app.tekit.sharing.ProfileConnection
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
@@ -26,7 +23,6 @@ import app.tekit.state.InstallerAppConfig
 import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.state.toSharedPrimaryPreferences
 import app.tekit.vpn.VpnController
-import app.tekit.vpn.VpnProcessMode
 import java.io.File
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -43,10 +39,7 @@ import kotlinx.coroutines.withContext
 /**
  * Assembles Primary services and publishes the product record and daemon session state.
  */
-internal class PrimaryRuntime(
-    private val application: Application,
-    private val authority: ManagementAuthority,
-) : MainProcessRuntime {
+internal class PrimaryRuntime(private val application: Application) : MainProcessRuntime {
     override val role: RuntimeRole get() = RuntimeRole.PRIMARY
 
     private val appContext = application.createDeviceProtectedStorageContext()
@@ -122,12 +115,6 @@ internal class PrimaryRuntime(
 
     /** Starts the Primary's product record, VPN and Dock. */
     override fun start() {
-        ProfileConnection.install(
-            application,
-            VpnProcessMode.CORE,
-            managedProfileUser = { ManagedProfilePointer.read(application) },
-            hasLocalAuthority = authority::primaryAllowed,
-        )
         record.start {
             vpn.observeStops()
             selfUpdate.recover()

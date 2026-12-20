@@ -34,7 +34,7 @@ class ProfileConnectionTest {
     @Test
     fun disconnectAndReconnectRequireTheCurrentBridgeConnectionForAnExistingPeer() {
         var activeConnection: String? = "first"
-        fun canUsePeer(connectionId: String) = profileConnectionActive(connectionId, { true }) { activeConnection }
+        fun canUsePeer(connectionId: String) = profileConnectionActive(connectionId) { activeConnection }
 
         assertTrue(canUsePeer("first"))
         activeConnection = null
@@ -47,7 +47,7 @@ class ProfileConnectionTest {
     @Test
     fun reevaluatesLocalAuthorityForAnExistingPeer() {
         var allowed = true
-        fun canUsePeer() = profileConnectionActive("connection", { allowed }) { "connection" }
+        fun canUsePeer() = profileConnectionActive("connection") { "connection".takeIf { allowed } }
 
         assertTrue(canUsePeer())
         allowed = false
@@ -57,11 +57,8 @@ class ProfileConnectionTest {
     }
 
     @Test
-    fun failureCheckingAuthorityOrBridgeAccessDeniesThePeer() {
-        assertFalse(profileConnectionActive("connection", { throw SecurityException("Authority unavailable") }) {
-            "connection"
-        })
-        assertFalse(profileConnectionActive("connection", { true }) { throw SecurityException("Bridge unavailable") })
+    fun failureCheckingTheAuthorizedConnectionDeniesThePeer() {
+        assertFalse(profileConnectionActive("connection") { throw SecurityException("Authority unavailable") })
     }
 
     @Test

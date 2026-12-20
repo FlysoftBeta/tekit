@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import app.tekit.companion.CompanionRuntime
 import app.tekit.primary.PrimaryRuntime
 import app.tekit.protocol.Endpoints
+import app.tekit.sharing.ProfileConnection
+import app.tekit.vpn.VpnProcessMode
 
 internal interface MainProcessRuntime {
     val role: RuntimeRole
@@ -31,13 +33,14 @@ class TekitApplication : Application() {
         if (Application.getProcessName() != packageName) return
 
         updateMainUserVpnEntry()
-        val authority = ManagementAuthority(this)
-        val assembled: MainProcessRuntime = when (authority.resolveRole()) {
-            RuntimeRole.PRIMARY -> PrimaryRuntime(this, authority)
-            RuntimeRole.COMPANION -> CompanionRuntime(this, authority)
+        val selectedRole = ManagementAuthority(this).resolveRole()
+        val (assembled, vpnMode) = when (selectedRole) {
+            RuntimeRole.PRIMARY -> PrimaryRuntime(this) to VpnProcessMode.CORE
+            RuntimeRole.COMPANION -> CompanionRuntime(this) to VpnProcessMode.FORWARDER
             RuntimeRole.UNSUPPORTED -> return
         }
         runtime = assembled
+        ProfileConnection.install(this, selectedRole)?.let { VpnProcessMode.install(vpnMode, it) }
         assembled.start()
     }
 
