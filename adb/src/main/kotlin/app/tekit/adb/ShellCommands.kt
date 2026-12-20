@@ -6,7 +6,7 @@ import java.io.InputStream
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-/** One finished `am` invocation, with both streams and the exit code. */
+/** One finished command, with both streams and the exit code. */
 internal data class ShellResult(
     val argv: List<String>,
     val stdout: String,
@@ -45,8 +45,7 @@ internal data class ShellResult(
 }
 
 /**
- * Runs the `/system/bin` CLIs the bootstrap needs: `am start -W`, `pidof` and a generic shell
- * command.
+ * Runs `am start -W` and `pidof` with separate arguments.
  *
  * Activity launch is the only step without a shell-usable Android API: an `app_process` started by
  * adb has no ActivityManager ProcessRecord, so neither `Context.startActivity` nor
@@ -57,7 +56,6 @@ internal data class ShellResult(
  */
 internal object ShellCommands {
     const val AM = "/system/bin/am"
-    const val SH = "/system/bin/sh"
     const val PIDOF = "/system/bin/pidof"
     const val TIMEOUT_MS = 30_000L
 
@@ -91,16 +89,6 @@ internal object ShellCommands {
         }
         return args
     }
-
-    /** Runs [command] through the system shell; the caller supplies the complete command text. */
-    fun shell(command: String, timeoutMs: Long = TIMEOUT_MS): ShellResult {
-        if (command.isBlank()) {
-            throw BootstrapFailure("cannot run a blank shell command")
-        }
-        return run(shellArgs(command), timeoutMs)
-    }
-
-    internal fun shellArgs(command: String): List<String> = listOf(SH, "-c", command)
 
     /** Looks up the running process ids of [name]. */
     fun pidof(name: String, timeoutMs: Long = TIMEOUT_MS): ShellResult {

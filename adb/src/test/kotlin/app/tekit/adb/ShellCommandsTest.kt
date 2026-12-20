@@ -77,14 +77,6 @@ class ShellCommandsTest {
     }
 
     @Test
-    fun buildsTheSystemShellInvocationAsOneArgument() {
-        assertEquals(
-            listOf("/system/bin/sh", "-c", "pidof tekit-daemon"),
-            ShellCommands.shellArgs("pidof tekit-daemon"),
-        )
-    }
-
-    @Test
     fun looksUpAProcessByExactName() {
         assertEquals(
             listOf("/system/bin/pidof", "tekit-daemon"),
