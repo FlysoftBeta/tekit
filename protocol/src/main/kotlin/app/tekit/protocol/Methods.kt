@@ -78,13 +78,6 @@ object Methods {
     val ManagedProfileDelete =
         Method("managedProfile.delete", Unit.serializer(), ManagedProfileDeleteResult.serializer())
 
-    /**
-     * Opens the actual DockActivity in the daemon's managed target. The main-user Companion's
-     * Assistant entry calls this narrow bridge; it carries no product data and starts only the
-     * target's fixed Dock component.
-     */
-    val DockOpen = Method("dock.open", Unit.serializer(), Unit.serializer())
-
     /** The system's recent tasks of the daemon's target user, most recent first; raw, the App decides what to show. */
     val TasksRecent = Method("tasks.recent", Unit.serializer(), RecentTasks.serializer())
 

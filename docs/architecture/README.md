@@ -77,7 +77,7 @@ flowchart LR
     Companion["Companion · Activation, forwarding and system entry points"]
     Outputs["Main User settings and system services"]
   end
-  Primary <-->|"Companion connection · Preferences, VPN status and TUN"| Companion
+  Primary <-->|"Companion connection · Preferences, Dock and VPN"| Companion
   Primary ---|"Primary session"| Daemon["Daemon · Fixed profile target"]
   Companion ---|"Companion session"| Daemon
   Daemon -->|"Fixed Main User scope"| Outputs
@@ -104,7 +104,7 @@ flowchart LR
 | Install and set up Companion | Yes | Primary requests setup. Daemon installs and configures Companion in Main User, then verifies Device State and a matching Companion session. The session requires local management authority. |
 | Connect Companion | No | Primary starts one handoff to Companion in Main User. Both sides must pass their management and profile checks. Android manages the URI read access used to open the bridge. |
 | Apply Main User device policy or run display density trials | Yes | Primary supplies the intent. Daemon applies and reads back Device State in Main User. Ongoing policy application follows actual Companion installation state. |
-| Open Primary Dock from the Main User launcher or Assistant | Yes | Companion checks local authority and live Primary preferences before it uses its own session to open the fixed Primary Dock. The target checks its own authority. |
+| Open Primary Dock from the Main User launcher or Assistant | No | Companion checks local authority and requests Dock on its live Primary connection. Primary validates the request and opens its local Dock. |
 | Update tekit | Yes | Daemon updates existing installations. If Companion is absent, the update targets Primary alone. |
 | Remove Companion | Yes | Daemon handles Main User cleanup and verifies Companion's absence. The requesting UI receives the removal result directly. |
 | Delete the Managed Profile | Yes | Daemon asks Android to delete its fixed profile target and verifies absence. The requesting UI receives the deletion result if the Primary process survives long enough. |
@@ -297,15 +297,12 @@ Primary shows the Main User reading, and Daemon's accessibility ensurer can rest
 ### System entry points
 
 Primary's launcher opens Settings. Main User's launcher and Assistant both enter Companion,
-which checks local authority and live Primary preferences before automatic Activation or Dock
-navigation. For Dock, Companion waits for its Daemon session within a bounded window and
-requests the fixed Primary Dock while the preferences are live. A missing Daemon, session or
-target ends the navigation. The Dock checks Primary's authority on arrival. The UX displays
-Daemon connection and Android management authority independently.
-
-Opening the fixed Dock is a nonexclusive navigation request restricted to the Companion
-session. Primary's generic activity launch is a separate exclusive device operation. Primary
-supplies the component for that operation and Daemon supplies the fixed target user.
+which checks local authority and live Primary preferences before requesting Dock. Companion sends
+one command through the active connection. Primary checks its authority, the caller, the grant
+and the connection, then starts the fixed Dock window in its own Managed Profile. The Dock's
+app grid works with Daemon offline. The launcher also requests automatic Activation, which has
+its own eligibility checks. The UX displays Daemon connection and Android management authority
+independently.
 [UX implementation](../implementation/ui.md) · [Bridge implementation](../implementation/bridge.md)
 
 <a id="vpn"></a>

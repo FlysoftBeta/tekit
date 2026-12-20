@@ -23,11 +23,9 @@ import kotlinx.coroutines.launch
 /**
  * The dock entry for the system assistant gesture.
  *
- * In the managed Primary it is the real dock over whatever app is in front: the Companion's
- * Assistant entry forwards here through the daemon's fixed `dock.open`. In the main-user Companion
- * it is a trampoline. With a live Primary connection, it waits for the daemon within a bounded
- * window and asks it to open Primary's dock. The management gate sends an unsupported placement
- * to the read-only status page.
+ * Primary shows Dock over the foreground app. Companion forwards the Assistant request over its
+ * live Primary connection and finishes. The management gate sends an unsupported placement to
+ * the read-only status page.
  */
 class DockActivity : ManagementGatedActivity() {
     override val productEntry get() = ProductUiEntry.DOCK

@@ -165,7 +165,6 @@ class AppListTest {
             Methods.CompanionSetup,
             Methods.CompanionRemove,
             Methods.ManagedProfileDelete,
-            Methods.DockOpen,
         ).map { it.name }
 
         assertEquals(
@@ -195,7 +194,6 @@ class AppListTest {
                 "companion.setup",
                 "companion.remove",
                 "managedProfile.delete",
-                "dock.open",
             ),
             names,
         )

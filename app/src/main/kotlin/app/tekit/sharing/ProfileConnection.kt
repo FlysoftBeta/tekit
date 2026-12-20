@@ -49,6 +49,9 @@ internal object ProfileConnection {
     /** Serves an authorized Primary bridge call under the Companion's original Binder identity. */
     fun coreTunStatus(connectionId: String, nonce: String, companion: IBinder): String? =
         session?.takeIf { it.role == RuntimeRole.PRIMARY }?.coreTunStatus(connectionId, nonce, companion)
+
+    fun hasActiveCompanion(connectionId: String, nonce: String): Boolean =
+        session?.takeIf { it.role == RuntimeRole.PRIMARY }?.hasActiveCompanion(connectionId, nonce) == true
 }
 
 private class ProfileSession(
@@ -110,7 +113,7 @@ private class ProfileSession(
 
     private fun refreshCompanion() {
         val peer = currentCompanionPeer() ?: openCompanionPeer() ?: return
-        val reply = peer.remote.sync(peer.nonce, peer)
+        val reply = peer.remote.sync(peer)
         if (reply == null || !peer.isActive()) {
             dropCompanionPeer(peer)
             return
@@ -172,6 +175,16 @@ private class ProfileSession(
         if (currentPrimaryPeer() !== peer) return null
         val tun = coreTun
         return if (tun == CORE_STOPPED || tun.startsWith("$nonce/")) tun else CORE_READY
+    }
+
+    fun hasActiveCompanion(connectionId: String, nonce: String): Boolean {
+        val peer = currentPrimaryPeer()?.takeIf { it.connectionId == connectionId && it.nonce == nonce }
+            ?: return false
+        if (!peer.companionIsActive()) {
+            dropPrimaryPeer(peer)
+            return false
+        }
+        return currentPrimaryPeer() === peer
     }
 
     private fun bindPrimaryPeer(connectionId: String, nonce: String, remote: IBinder, attempt: Long): PrimaryPeer? {
@@ -324,7 +337,7 @@ private class ProfileSession(
         val remote: PrimaryPreferenceSync.Connection,
     ) : ICompanionVpnEndpoint.Stub(), IBinder.DeathRecipient {
         val connectionId: String get() = remote.grant.token
-        val nonce: String = UUID.randomUUID().toString()
+        val nonce: String get() = remote.nonce
 
         var remoteCoreTun = CORE_STOPPED
             private set

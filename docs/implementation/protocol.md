@@ -191,7 +191,6 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 | `companion.setup` | `Unit` | `CompanionSetupResult` | `call` | Main User | Yes | Primary |
 | `companion.remove` | `Unit` | `CompanionRemoveResult` | `call` | Main User | Yes | Primary |
 | `managedProfile.delete` | `Unit` | `ManagedProfileDeleteResult` | `call` | Managed Profile and Main User settings | Yes | Primary |
-| `dock.open` | `Unit` | `Unit` | `call` | Managed Profile | No | Companion |
 | `tasks.recent` | `Unit` | `RecentTasks` | `call` | Managed Profile | No | Primary |
 | `tasks.start` | `TaskParams` | `Unit` | `call` | Managed Profile | No | Primary |
 | `tasks.remove` | `TaskParams` | `Unit` | `call` | Managed Profile | No | Primary |
@@ -204,7 +203,7 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 - `update.install` always installs or updates Primary and updates Companion if it is installed when the call begins. The request version must meet or exceed the version at each installed location. Daemon owns package installs, catalogue refresh and the restart from the updated Primary APK. When Companion is present this also includes its own catalogue row. Success returns `UpdateStatus` with `phase = INSTALLED`. [Update order and recovery](installation.md#installation-order-and-recovery)
 - Daemon owns `companion.setup` through installation, configuration and verification of the Main User Companion session. Empty `failures` means setup completed. Completed install and catalogue changes can be retained on failure. [Companion setup and recovery](daemon.md#companion-setup-and-recovery)
 - `companion.remove` and `managedProfile.delete` return separate result types. Empty `failures` confirms target absence and completion of that operation's cleanup. Android can stop Primary during profile deletion before the reply arrives. [Companion removal and Managed Profile deletion](removal.md)
-- `dock.open` takes no component parameter and opens `app.tekit/app.tekit.DockActivity` in the Managed Profile. Primary supplies a component to `system.startActivity`, which also targets the Managed Profile. [Display, tasks and device operations](daemon.md#display-tasks-and-device-operations)
+- Primary supplies a component to `system.startActivity`, which targets the Managed Profile. [Display, tasks and device operations](daemon.md#display-tasks-and-device-operations)
 
 <a id="数据结构"></a>
 
@@ -237,7 +236,7 @@ Primary owns the persistent `AppState`. RPC carries `DevicePolicy` and individua
 
 Daemon waits up to 20 seconds for the first Primary session before authorizing generic calls. Companion attachment starts after Primary's session is published. Daemon matches the actual Binder caller UID to exactly one published session. A UID matching both or neither receives `PERMISSION_DENIED`. An authorized caller sending a blank method name receives `BAD_REQUEST`. An authorized method name with valid parameters and no registration for the chosen transport receives `UNKNOWN_METHOD`.
 
-Primary can use all generic methods except `dock.open`. Companion can use `system.hello`, `system.status` and `dock.open` via `call`. Companion file calls return `PERMISSION_DENIED`. Typed Binder calls check their required role directly. `DaemonClient` reports `DISCONNECTED` for Binder death or replacement after dispatch and `TIMEOUT` when the reply deadline passes. The default generic RPC deadline is 30 seconds. [Bridge authorization and client behavior](bridge.md#rpc-and-descriptor-ownership)
+Primary can use all registered generic methods. Companion can use only `system.hello` and `system.status` via `call`. Companion file calls return `PERMISSION_DENIED`. Typed Binder calls check their required role directly. `DaemonClient` reports `DISCONNECTED` for Binder death or replacement after dispatch and `TIMEOUT` when the reply deadline passes. The default generic RPC deadline is 30 seconds. [Bridge authorization and client behavior](bridge.md#rpc-and-descriptor-ownership)
 
 | Version or asset | Source | Use |
 | --- | --- | --- |

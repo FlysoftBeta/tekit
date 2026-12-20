@@ -160,7 +160,7 @@ In the default scenario, stopping the Managed Profile makes its preferences unav
 
 Both scenarios disconnect from Companion and from Primary. Disconnect clears the persisted URI permission and live snapshot, and reads through the old Binder fail with `SecurityException`. Connecting again issues a fresh URI and Binder.
 
-An instrumentation-only Daemon stub records the requests sent by `CompanionRuntime.openPrimaryDock()`. The test requires one `dock.open` while connected and no further request after Primary disconnects. It keeps the same stub attached across both calls and releases it before reporting success. The test covers request dispatch. Opening a real Dock window requires a running Daemon.
+With Daemon offline, the default cross-profile scenario and `--vpn-smoke` both start the Main User Assistant entry and require a visible Dock window in the Managed Profile. The window offers the local app grid and reports that recent tasks are unavailable. After Primary disconnects, a call on the old Binder with its session nonce must be denied, and another Main User Assistant request must leave Dock closed.
 
 The runner requires passing instrumentation and `tekitLivePreferenceSync=passed`, `tekitStatusReader=passed`, `tekitVpnPointer=passed`, `tekitConnectCompanion=passed` and `tekitDockForwarding=passed` in both scenarios. The default scenario also requires `tekitProfileAvailabilitySmoke=passed` and `tekitPrimaryPointer=passed`.
 

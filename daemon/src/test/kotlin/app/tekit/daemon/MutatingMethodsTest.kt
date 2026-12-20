@@ -34,7 +34,6 @@ class MutatingMethodsTest {
             Methods.CompanionSetup.name to true,
             Methods.CompanionRemove.name to true,
             Methods.ManagedProfileDelete.name to true,
-            Methods.DockOpen.name to false,
             Methods.TasksRecent.name to false,
             Methods.TasksStart.name to false,
             Methods.TasksRemove.name to false,

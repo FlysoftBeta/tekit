@@ -2,7 +2,7 @@ package app.tekit.daemon
 
 /** The attached App session a daemon call belongs to. */
 internal enum class CallerRole {
-    /** The App in the daemon target user; it keeps every method. */
+    /** The App in the daemon target user; it can call every registered generic method. */
     PRIMARY,
 
     /** The main-user App attached as the companion; it may call only [CompanionMethods]. */
@@ -14,8 +14,8 @@ internal enum class CallerRole {
  * call a generic method.
  *
  * A UID that matches neither attached session, or matches both, has no role and is refused. The
- * companion is restricted by [CompanionMethods]; the primary keeps every generic method except the
- * companion-only operations. Typed Binder methods check their roles directly.
+ * Companion is restricted by [CompanionMethods]. The dispatcher looks up the method for each
+ * authorized call. Typed Binder methods check their roles directly.
  */
 internal object SessionAccess {
     fun role(callerUid: Int, primaryAppUid: Int?, companionAppUid: Int?): CallerRole? {
@@ -29,8 +29,6 @@ internal object SessionAccess {
         }
     }
 
-    fun allows(role: CallerRole, method: String): Boolean = when (role) {
-        CallerRole.PRIMARY -> !CompanionMethods.isCompanionOnly(method)
-        CallerRole.COMPANION -> CompanionMethods.allows(method)
-    }
+    fun allows(role: CallerRole, method: String): Boolean =
+        role == CallerRole.PRIMARY || CompanionMethods.allows(method)
 }

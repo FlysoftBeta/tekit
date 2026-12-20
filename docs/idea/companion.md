@@ -28,7 +28,7 @@ Companion requires an active tekit Device Owner or Profile Owner in Main User wi
 
 On Primary's Network page, tap **Connect Companion** (连接 Companion). Android opens Companion in Main User to establish the direct connection. Companion accepts it without another tekit prompt. You can retry from Primary if the handoff fails.
 
-The connection works while Daemon is offline. Opening Dock from the launcher or Assistant also requires a ready Daemon session. Main User forwarding follows Primary's saved VPN switch and requires a ready Primary core and local Android VPN policy and permission. Either side can disconnect. When live preferences are unavailable, Companion stays idle and stops any active forwarding. [Network UI](../implementation/ui.md#network-ui) · [VPN](vpn.md)
+The live connection lets the Main User launcher or Assistant open Primary's Dock while Daemon is offline. The local app grid is available offline. Recent tasks, usage history, snapshots and task actions require Daemon. Main User forwarding follows Primary's saved VPN switch and requires a ready Primary core and local Android VPN policy and permission. Either side can disconnect. When live preferences are unavailable, Companion stays idle and stops any active forwarding. [Dock](../implementation/ui.md#open-dock-from-assistant) · [Network UI](../implementation/ui.md#network-ui) · [VPN](vpn.md)
 
 <a id="查看域内保存的偏好"></a>
 

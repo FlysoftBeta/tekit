@@ -342,11 +342,73 @@ class PrimaryPreferenceSyncTest {
         assertFalse(connection.isLive())
     }
 
+    @Test
+    fun `Dock requires a synchronized connection and sends its nonce even with VPN off`() {
+        val live = PrimaryPreferenceSync { 0L }
+        val requests = mutableListOf<String?>()
+        val connection = live.open("grant", StatusGrant(10, "grant"), bridge(openDock = {
+            requests += it
+            true
+        })) { true }
+
+        assertNull(live.liveConnection())
+        assertFalse(connection.openDock())
+        assertTrue(requests.isEmpty())
+
+        val preferences = SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)
+        assertTrue(connection.acceptSync(PrimarySyncReply(preferences, CORE_STOPPED)) {})
+        assertTrue(connection.openDock())
+        assertEquals(listOf(connection.nonce), requests)
+    }
+
+    @Test
+    fun `Dock rejects a revoked grant or a connection that expires during grant verification`() {
+        for (grantRevoked in listOf(false, true)) {
+            var now = 0L
+            val live = PrimaryPreferenceSync { now }
+            val connection = live.open("grant", StatusGrant(10, "grant"), bridge()) {
+                if (!grantRevoked) now = 6_000L
+                !grantRevoked
+            }
+            assertTrue(connection.accept(SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)))
+
+            assertFalse(connection.openDock())
+            assertNull(live.liveConnection())
+        }
+    }
+
+    @Test
+    fun `a same-grant replacement cannot dispatch a pending Dock request from the old connection`() {
+        val live = PrimaryPreferenceSync { 0L }
+        val grant = StatusGrant(10, "grant")
+        val preferences = SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)
+        val requests = mutableListOf<String?>()
+        val sharedBridge = bridge(openDock = {
+            requests += it
+            true
+        })
+        lateinit var replacement: PrimaryPreferenceSync.Connection
+        val previous = live.open("grant", grant, sharedBridge) {
+            replacement = live.open("grant", grant, sharedBridge) { true }
+            assertTrue(replacement.accept(preferences))
+            true
+        }
+        assertTrue(previous.accept(preferences))
+
+        assertFalse(previous.openDock())
+        assertTrue(requests.isEmpty())
+        assertSame(replacement, live.liveConnection())
+        assertFalse(previous.nonce == replacement.nonce)
+        assertTrue(replacement.openDock())
+        assertEquals(listOf(replacement.nonce), requests)
+    }
+
     private fun PrimaryPreferenceSync.Connection.accept(preferences: SharedPrimaryPreferences): Boolean =
         acceptSync(PrimarySyncReply(preferences, CORE_READY)) {}
 
     private fun bridge(
         isAlive: () -> Boolean = { true },
+        openDock: (String?) -> Boolean = { throw AssertionError("Unexpected Dock request") },
         read: () -> LongArray? = { error("Unexpected preference read") },
     ): IPrimaryBridge {
         val binder = Proxy.newProxyInstance(IBinder::class.java.classLoader, arrayOf(IBinder::class.java)) { _, method, _ ->
@@ -357,6 +419,7 @@ class PrimaryPreferenceSyncTest {
             override fun asBinder(): IBinder = binder
             override fun readPreferences(): LongArray? = read()
             override fun sync(nonce: String?, companion: IBinder?): Bundle? = error("Unexpected bridge sync")
+            override fun openDock(nonce: String?): Boolean = openDock.invoke(nonce)
         }
     }
 }

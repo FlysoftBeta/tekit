@@ -2,6 +2,7 @@ package app.tekit.sharing
 
 import android.content.ContentProvider
 import android.content.ContentValues
+import android.content.Intent
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
@@ -9,6 +10,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.IBinder
+import app.tekit.DockActivity
 
 class ProfileStatusProvider : ContentProvider() {
     private val sharing by lazy { PrimaryStatusSharing(checkNotNull(context)) }
@@ -67,6 +69,28 @@ class ProfileStatusProvider : ContentProvider() {
             return Bundle().apply {
                 putLongArray(SYNC_PREFERENCES, preferences.encodeStatusValues())
                 putString(SYNC_CORE_TUN, coreTun)
+            }
+        }
+
+        override fun openDock(nonce: String?): Boolean {
+            val uid = requireCaller()
+            val pid = Binder.getCallingPid()
+            if (nonce == null) return false
+            val connectionId = withLocalStatusIdentity {
+                sharing.readForCaller(uri, caller, uid, pid, allowPending = false) { preferences, token ->
+                    token.takeIf { preferences != null }
+                }
+            } ?: return false
+            if (!ProfileConnection.hasActiveCompanion(connectionId, nonce)) return false
+            return withLocalStatusIdentity {
+                statusOperation(false) {
+                    val primary = checkNotNull(context)
+                    val intent = Intent(primary, DockActivity::class.java)
+                        .setAction(Intent.ACTION_ASSIST)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    primary.startActivity(intent)
+                    true
+                }
             }
         }
 

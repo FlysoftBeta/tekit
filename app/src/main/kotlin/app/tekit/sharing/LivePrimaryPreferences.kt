@@ -3,6 +3,7 @@ package app.tekit.sharing
 import android.os.IBinder
 import android.os.SystemClock
 import app.tekit.state.SharedPrimaryPreferences
+import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,6 +44,7 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
         private val isGrantActive: () -> Boolean,
     ) {
         val binder: IBinder get() = bridge.asBinder()
+        val nonce: String = UUID.randomUUID().toString()
         private var lastResponseAt = now()
 
         /** Checks the Binder lifetime and synchronized intent. */
@@ -53,7 +55,7 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
         /** Checks the local grant as well as the intent for Companion policy and startup. */
         fun canApplyVpnIntent(wanted: Boolean): Boolean = checkWithGrant { matchesVpnIntent(wanted) }
 
-        fun sync(nonce: String, companion: IBinder): PrimarySyncReply? = companionStatusOperation(null) {
+        fun sync(companion: IBinder): PrimarySyncReply? = companionStatusOperation(null) {
             if (!isOpen()) return@companionStatusOperation null
             val reply = bridge.sync(nonce, companion) ?: return@companionStatusOperation null
             val preferences = reply.getLongArray(SYNC_PREFERENCES)?.let(::decodeStatusValues)
@@ -72,6 +74,11 @@ internal class PrimaryPreferenceSync(private val now: () -> Long) {
             }
             if (preferences == null) close()
             return preferences?.takeIf { checkWithGrant(::isLive) }
+        }
+
+        fun openDock(): Boolean {
+            if (!checkWithGrant(::isLive)) return false
+            return companionStatusOperation(false) { bridge.openDock(nonce) }
         }
 
         private inline fun checkWithGrant(stillCurrent: () -> Boolean): Boolean {

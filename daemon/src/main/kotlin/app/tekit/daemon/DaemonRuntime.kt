@@ -6,7 +6,6 @@ import android.os.SystemClock
 import android.util.Log
 import app.tekit.daemon.companion.CompanionRemoveHandlers
 import app.tekit.daemon.companion.CompanionSetupHandlers
-import app.tekit.daemon.companion.DockHandlers
 import app.tekit.daemon.ensure.EnsureHandlers
 import app.tekit.daemon.ensure.stopEnsureEngines
 import app.tekit.daemon.install.InstallHandlers
@@ -198,7 +197,6 @@ internal class DaemonRuntime {
         EnsureHandlers(this).register(handlers)
         CompanionSetupHandlers(this).register(handlers)
         CompanionRemoveHandlers(this).register(handlers)
-        DockHandlers(this).register(handlers)
         ManagedProfileDeleteHandlers(this).register(handlers)
         DisplayHandlers(this).register(handlers)
         TaskHandlers(this).register(handlers)

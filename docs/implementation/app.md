@@ -56,7 +56,7 @@ Writes publish after persistence succeeds. Write errors propagate to the caller.
 
 ## Daemon attachment and Companion setup
 
-[`BridgeProvider`](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt) accepts Daemon's Binder connection. [`DaemonRegistry`](../../app/src/main/kotlin/app/tekit/ipc/DaemonRegistry.kt) tracks the current attachment and its generation and listens for Binder death. The Assistant entry in Main User requires a live Primary preference snapshot. Before sending `dock.open` over its Daemon attachment, Companion reads preferences through the Primary connection that received the gesture. A failed read or a replacement connection ends the gesture. [Bridge attachment and sessions](bridge.md)
+[`BridgeProvider`](../../app/src/main/kotlin/app/tekit/BridgeProvider.kt) accepts Daemon's Binder connection. [`DaemonRegistry`](../../app/src/main/kotlin/app/tekit/ipc/DaemonRegistry.kt) tracks the current attachment and its generation and listens for Binder death. [Bridge attachment and sessions](bridge.md)
 
 [`PrimaryDaemonSession`](../../app/src/main/kotlin/app/tekit/primary/PrimaryDaemonSession.kt) marks an attachment ready after validating the Daemon build, pushing policy and reading permissions.
 

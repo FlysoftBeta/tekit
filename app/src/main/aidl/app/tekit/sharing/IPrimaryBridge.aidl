@@ -7,4 +7,6 @@ interface IPrimaryBridge {
     long[] readPreferences();
 
     @nullable Bundle sync(String nonce, IBinder companion);
+
+    boolean openDock(String nonce);
 }

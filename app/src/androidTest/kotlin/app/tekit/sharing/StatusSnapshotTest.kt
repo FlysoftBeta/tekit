@@ -13,6 +13,7 @@ class StatusSnapshotTest {
     private val bridge = object : IPrimaryBridge.Stub() {
         override fun readPreferences(): LongArray = longArrayOf(0, 1)
         override fun sync(nonce: String?, companion: IBinder?): Bundle? = null
+        override fun openDock(nonce: String?): Boolean = false
     }
 
     @Test

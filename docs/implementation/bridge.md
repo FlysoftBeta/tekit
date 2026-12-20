@@ -1,6 +1,6 @@
 # Bridge implementation
 
-Daemon attaches separately to Primary and Companion to serve App RPC. Companion uses Android's persisted URI permission to obtain a Binder from Primary. That connection carries saved preferences, live core status, a TUN descriptor and connection owner lookups. The Companion connection operates independently of Daemon. [Glossary](../glossary.md) · [Bridge primitive](../primitives/10-bridge.md)
+Daemon attaches separately to Primary and Companion to serve App RPC. Companion uses Android's persisted URI permission to obtain a Binder from Primary. That connection carries saved preferences, the Dock command, live core status, a TUN descriptor and connection owner lookups. The Companion connection operates independently of Daemon. [Glossary](../glossary.md) · [Bridge primitive](../primitives/10-bridge.md)
 
 ## App–Daemon attachment
 
@@ -25,11 +25,11 @@ During instance handoff, `AppBridge.announce` offers the Binder to Primary befor
 
 ### App-side Binder replacement
 
-`DaemonRegistry` selects the most recently attached Binder and falls back to the most recent surviving Binder if it dies. Each selection gets a new generation, including duplicate attaches and restoration of a previously selected Binder. Death of a superseded Binder leaves the current selection in place. Death of the last Binder reports disconnection. Primary opens business RPC after completing its handshake for the selected attachment. With a live Companion connection, Companion uses its own Daemon attachment for the fixed Primary Dock entry. [DaemonRegistry](../../app/src/main/kotlin/app/tekit/ipc/DaemonRegistry.kt) · [Primary handshake](app.md#daemon-握手与-companion-设置)
+`DaemonRegistry` selects the most recently attached Binder and falls back to the most recent surviving Binder if it dies. Each selection gets a new generation, including duplicate attaches and restoration of a previously selected Binder. Death of a superseded Binder leaves the current selection in place. Death of the last Binder reports disconnection. Primary opens business RPC after completing its handshake for the selected attachment. [DaemonRegistry](../../app/src/main/kotlin/app/tekit/ipc/DaemonRegistry.kt) · [Primary handshake](app.md#daemon-握手与-companion-设置)
 
 ### RPC and descriptor ownership
 
-Daemon assigns the caller role by matching the actual Binder UID to exactly one published session. A UID matching both or neither receives `PERMISSION_DENIED`. Primary can call every generic method except the Companion-only `dock.open`. Companion can call `system.hello`, `system.status` and `dock.open`, and file calls require Primary. Companion retries `dock.open` within a bounded window for `UNAVAILABLE`, `DISCONNECTED` or `PERMISSION_DENIED`. Each attempt must pass the same role and fixed target checks. [SessionAccess](../../daemon/src/main/kotlin/app/tekit/daemon/SessionAccess.kt) · [RPC methods and frames](protocol.md)
+Daemon assigns the caller role by matching the actual Binder UID to exactly one published session. A UID matching both or neither receives `PERMISSION_DENIED`. Primary can call every registered generic method. Companion can call only `system.hello` and `system.status` through `call`. File calls require Primary. [SessionAccess](../../daemon/src/main/kotlin/app/tekit/daemon/SessionAccess.kt) · [RPC methods and frames](protocol.md)
 
 The generic dispatcher waits up to 20 seconds for the first Primary session, validates the role, method and descriptors, and waits up to five seconds for exclusivity when required. Failure to acquire exclusivity returns `UNAVAILABLE`. The dispatcher parses parameters, runs the handler, closes the received descriptors and sends the callback. The App closes its own copies when the call ends. [DaemonServer](../../daemon/src/main/kotlin/app/tekit/daemon/DaemonServer.kt)
 
@@ -84,9 +84,13 @@ Companion publishes the authenticated sync reply through `livePrimaryPreferences
 
 <a id="automatic-activation-preference-read"></a>
 
-### Fresh preference reads for automatic Activation and Dock
+### Fresh preference reads for automatic Activation
 
-Companion requires `autoActivation=true` in the live snapshot before checking for Daemon absence. After confirming absence, it asks the same connection for a fresh `readPreferences()` and requires that reply to confirm the enabled value. It checks the connection, the live snapshot, the Main User mirror and the current activation prerequisites at dispatch. Dock also requires a fresh `readPreferences()` on the connection that received the gesture. A failed, denied, empty or malformed read ends the action. If the connection that issued the read is still current, Companion closes it and clears its snapshot. [Automatic Activation](app.md#automatic-activation) · [Dock entry](app.md#daemon-握手与-companion-设置)
+Companion requires `autoActivation=true` in the live snapshot before checking for Daemon absence. After confirming absence, it asks the same connection for a fresh `readPreferences()` and requires that reply to confirm the enabled value. It checks the connection, the live snapshot, the Main User mirror and the current activation prerequisites at dispatch. A failed, denied, empty or malformed read ends the action. If the connection that issued the read is still current, Companion closes it and clears its snapshot. [Automatic Activation](app.md#automatic-activation)
+
+### Dock command
+
+Companion uses the current connection with a live preference snapshot and checks local management access and the grant before sending one `IPrimaryBridge.openDock(String nonce)` call. Primary checks the authorized caller, selected profile, management access, confirmed URI grant and availability of its saved preferences. The nonce must match the live Companion endpoint for that grant. Primary then uses its own context to start the fixed local `DockActivity` with `ACTION_ASSIST`. A `true` result means the activity start was dispatched. A missing live endpoint, unavailable preferences or a failed start returns `false`. Caller or grant rejection can raise `SecurityException`. [ProfileStatusProvider](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusProvider.kt) · [Live preferences](../../app/src/main/kotlin/app/tekit/sharing/LivePrimaryPreferences.kt) · [Dock entry](ui.md#open-dock-from-assistant)
 
 <a id="revocation"></a>
 
