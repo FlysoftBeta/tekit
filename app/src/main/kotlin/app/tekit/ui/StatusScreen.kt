@@ -72,7 +72,7 @@ internal fun StatusScreen(
                     value = { VpnStateValue(vpnState, snapshot.state.vpnWanted) },
                 )
             }
-            PermissionsSection(snapshot, onRepair)
+            if (snapshot.state.companionInstalled) PermissionsSection(snapshot, onRepair)
             SettingsSection(stringResource(R.string.status_sharing_title)) {
                 LinkItem(
                     title = stringResource(R.string.status_sharing_outgoing),

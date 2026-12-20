@@ -74,7 +74,7 @@ internal fun statusIssue(
     return when {
         snapshot.state.vpnWanted && !VpnStartupPolicy.isLive(vpnState) -> StatusIssue.Vpn
         !snapshot.daemonReady -> StatusIssue.Daemon
-        snapshot.permissions?.accessibility == false -> StatusIssue.Accessibility
+        snapshot.state.companionInstalled && snapshot.permissions?.accessibility == false -> StatusIssue.Accessibility
         else -> null
     }
 }
