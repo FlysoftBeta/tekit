@@ -52,7 +52,7 @@ Primary checks authority again and shows Dock over the foreground app. A repeate
 
 ## Inspect status, activate Daemon, or repair accessibility
 
-[`OverviewScreen`](../../app/src/main/kotlin/app/tekit/ui/OverviewScreen.kt) prioritizes a stopped or failed VPN when the saved switch is on, followed by Daemon readiness and disabled Main User accessibility settings. It offers VPN startup or retry for the first issue and 修复无障碍设置 for the accessibility issue. The normal summary shows the Daemon connection and VPN switch. Runtime and Daemon errors appear as details.
+[`OverviewScreen`](../../app/src/main/kotlin/app/tekit/ui/OverviewScreen.kt) prioritizes a stopped or failed VPN when the saved switch is on, followed by Daemon readiness and disabled Main User accessibility settings. It offers VPN startup or retry when Android policy is ready. Otherwise the VPN warning shows the policy status and links to 网络 for recovery. The accessibility warning offers 修复无障碍设置. The normal summary shows the Daemon connection and VPN switch. Runtime and Daemon errors appear as details.
 
 Primary shows the accessibility warning and the Status permission section only when its saved record confirms Companion installation. A lost connection preserves that record. Confirmed removal clears it. This distinction matters because Daemon reports `accessibility=false` both for a missing Companion and for disabled settings.
 
@@ -100,7 +100,7 @@ When the session is ready and settings are idle, 更新应用列表 fetches a pl
 
 ## Control VPN and connect Companion
 
-Primary's 网络 page shows the Managed Profile's Android VPN policy and service state. 高级 contains the saved VPN switch and a reminder to stay on Boot Network while VPN is off. The reminder also appears on 网络 when the switch is off. `PrimaryVpn` saves and publishes switch changes and signals policy reconciliation. 网络 offers startup or retry when the saved switch is on and the service is stopped or failed. These controls work while Daemon is offline. [NetworkScreen.kt](../../app/src/main/kotlin/app/tekit/ui/NetworkScreen.kt) · [NetworkAdvancedScreen.kt](../../app/src/main/kotlin/app/tekit/ui/NetworkAdvancedScreen.kt) · [PrimaryVpn.kt](../../app/src/main/kotlin/app/tekit/primary/PrimaryVpn.kt)
+Primary's 网络 page shows the Managed Profile's Android VPN policy and service state. 高级 contains the saved VPN switch and a reminder to stay on Boot Network while VPN is off. The reminder also appears on 网络 when the switch is off. `PrimaryVpn` saves and publishes switch changes and signals policy reconciliation. Overview and 网络 offer startup or retry when the saved switch is on, policy is ready and the service is stopped or failed. Both actions wake the watcher and leave the saved switch unchanged. These controls work while Daemon is offline. [NetworkScreen.kt](../../app/src/main/kotlin/app/tekit/ui/NetworkScreen.kt) · [NetworkAdvancedScreen.kt](../../app/src/main/kotlin/app/tekit/ui/NetworkAdvancedScreen.kt) · [PrimaryVpn.kt](../../app/src/main/kotlin/app/tekit/primary/PrimaryVpn.kt)
 
 Each role uses `ProfileVpnPolicy` within its Android user to configure Always-on VPN and Lockdown. Android grants service authorization. The policy row reports when configuration or authorization is needed, another app owns Always-on VPN, or policy cannot be read. [ProfileVpnPolicy.kt](../../app/src/main/kotlin/app/tekit/vpn/ProfileVpnPolicy.kt) · [VPN runtime](vpn-runtime.md)
 

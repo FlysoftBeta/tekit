@@ -20,7 +20,8 @@ internal fun OverviewScreen(
     snapshot: PrimarySnapshot,
     issue: StatusIssue?,
     vpnState: VpnState,
-    onStartVpn: () -> Unit,
+    onRetryVpn: () -> Unit,
+    onOpenNetwork: () -> Unit,
     onRepair: () -> Unit,
     onOpenStatus: () -> Unit,
 ) {
@@ -29,7 +30,8 @@ internal fun OverviewScreen(
             issue = issue,
             vpnEnabled = snapshot.state.vpnWanted,
             vpnState = vpnState,
-            onStartVpn = onStartVpn,
+            onRetryVpn = onRetryVpn,
+            onOpenNetwork = onOpenNetwork,
             onRepair = onRepair,
         )
         if (issue != null) {
@@ -84,7 +86,8 @@ private fun OverviewHero(
     issue: StatusIssue?,
     vpnEnabled: Boolean,
     vpnState: VpnState,
-    onStartVpn: () -> Unit,
+    onRetryVpn: () -> Unit,
+    onOpenNetwork: () -> Unit,
     onRepair: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -107,25 +110,33 @@ private fun OverviewHero(
             summary = stringResource(R.string.overview_daemon_summary),
             tone = HeroTone.Problem,
         )
-        StatusIssue.Vpn -> HeroCard(
-            icon = TekitIcons.Warning,
-            title = stringResource(R.string.overview_vpn),
-            summary = if (vpnState is VpnState.Failed) {
-                vpnStateLabel(context, vpnState)
-            } else {
-                stringResource(R.string.overview_vpn_summary)
-            },
-            tone = HeroTone.Problem,
-        ) {
-            HeroAction(
-                label = if (vpnState is VpnState.Failed) {
-                    R.string.network_vpn_retry
-                } else {
-                    R.string.network_start_vpn
+        StatusIssue.Vpn -> {
+            val readiness = localVpnReadiness(vpnEnabled)
+            val canRetry = canRetryPrimaryVpn(vpnEnabled, readiness, vpnState)
+            HeroCard(
+                icon = TekitIcons.Warning,
+                title = stringResource(R.string.overview_vpn),
+                summary = when {
+                    !canRetry -> stringResource(readiness.label)
+                    vpnState is VpnState.Failed -> vpnStateLabel(context, vpnState)
+                    else -> stringResource(R.string.overview_vpn_summary)
                 },
-                icon = TekitIcons.Play,
-                onClick = onStartVpn,
-            )
+                tone = HeroTone.Problem,
+            ) {
+                if (canRetry) {
+                    HeroAction(
+                        label = if (vpnState is VpnState.Failed) {
+                            R.string.network_vpn_retry
+                        } else {
+                            R.string.network_start_vpn
+                        },
+                        icon = TekitIcons.Play,
+                        onClick = onRetryVpn,
+                    )
+                } else {
+                    HeroAction(R.string.vpn_connection, TekitIcons.Vpn, onOpenNetwork)
+                }
+            }
         }
         StatusIssue.Accessibility -> HeroCard(
             icon = TekitIcons.Warning,

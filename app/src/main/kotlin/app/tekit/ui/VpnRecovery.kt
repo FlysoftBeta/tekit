@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -25,6 +26,30 @@ import app.tekit.TekitApplication
 import app.tekit.vpn.ProfileVpnPolicy
 import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.vpn.VpnController
+import app.tekit.vpn.VpnStartupPolicy
+import app.tekit.vpn.VpnState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+@Composable
+internal fun localVpnReadiness(wanted: Boolean?): ProfileVpnReadiness {
+    val context = LocalContext.current
+    val readiness by produceState(ProfileVpnReadiness.UNAVAILABLE, context, wanted) {
+        val policy = ProfileVpnPolicy(context)
+        while (true) {
+            value = withContext(Dispatchers.IO) { policy.readiness(wanted) }
+            delay(2_000)
+        }
+    }
+    return readiness
+}
+
+internal fun canRetryPrimaryVpn(
+    wanted: Boolean,
+    readiness: ProfileVpnReadiness,
+    state: VpnState,
+): Boolean = wanted && readiness == ProfileVpnReadiness.READY && !VpnStartupPolicy.isLive(state)
 
 /** Offers Android recovery actions for the local VPN while the current intent is on. */
 @Composable

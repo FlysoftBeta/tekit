@@ -18,8 +18,6 @@ import app.tekit.sharing.PrimaryStatusSharing
 import app.tekit.state.AppConfig
 import app.tekit.state.LocalPolicyConfig
 import app.tekit.vpn.KernelReloadState
-import app.tekit.vpn.ProfileVpnPolicy
-import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.vpn.VpnState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -39,7 +37,7 @@ internal fun NetworkScreen(
     daemonReady: Boolean,
     settingsBusy: Boolean,
     onSetupCompanion: () -> Unit,
-    onEnableVpn: () -> Unit,
+    onRetryVpn: () -> Unit,
     onOpenAdvanced: () -> Unit,
     connectingCompanion: Boolean,
     onConnectCompanion: (PrimarySharingView) -> Unit,
@@ -79,7 +77,7 @@ internal fun NetworkScreen(
         VpnSection(
             vpnEnabled = vpnEnabled,
             vpnState = vpnState,
-            onEnableVpn = onEnableVpn,
+            onRetryVpn = onRetryVpn,
             onOpenAdvanced = onOpenAdvanced,
         )
         CompanionConnectionSection(
@@ -188,7 +186,7 @@ private fun CompanionConnectionSection(
 private fun VpnSection(
     vpnEnabled: Boolean,
     vpnState: VpnState,
-    onEnableVpn: () -> Unit,
+    onRetryVpn: () -> Unit,
     onOpenAdvanced: () -> Unit,
 ) {
     val readiness = localVpnReadiness(vpnEnabled)
@@ -202,12 +200,12 @@ private fun VpnSection(
             summary = if (vpnEnabled) null else stringResource(R.string.network_vpn_boot_reminder),
             trailing = { ValueText(vpnStatusText(vpnEnabled, vpnState)) },
         )
-        VpnRecovery(vpnEnabled, readiness, onEnableVpn)
-        if (vpnEnabled && vpnState !is VpnState.Starting && vpnState !is VpnState.Running) {
+        VpnRecovery(vpnEnabled, readiness, onRetryVpn)
+        if (canRetryPrimaryVpn(vpnEnabled, readiness, vpnState)) {
             SettingsItem(
                 title = stringResource(R.string.network_vpn_start),
                 trailing = {
-                    TextButton(onClick = onEnableVpn) {
+                    TextButton(onClick = onRetryVpn) {
                         Text(
                             stringResource(
                                 if (vpnState is VpnState.Failed) {
@@ -227,19 +225,6 @@ private fun VpnSection(
             onClick = onOpenAdvanced,
         )
     }
-}
-
-@Composable
-internal fun localVpnReadiness(wanted: Boolean?): ProfileVpnReadiness {
-    val context = LocalContext.current
-    val readiness by produceState(ProfileVpnReadiness.UNAVAILABLE, context, wanted) {
-        val policy = ProfileVpnPolicy(context)
-        while (true) {
-            value = withContext(Dispatchers.IO) { policy.readiness(wanted) }
-            delay(2_000)
-        }
-    }
-    return readiness
 }
 
 @Composable

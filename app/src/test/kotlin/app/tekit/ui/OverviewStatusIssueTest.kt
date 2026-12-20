@@ -37,7 +37,7 @@ class OverviewStatusIssueTest {
     private val runningVpn = VpnState.Running("core", "", 0)
 
     @Test
-    fun `offline daemon leaves wanted VPN start and retry actionable`() {
+    fun `wanted stopped or failed VPN takes precedence over offline daemon`() {
         assertEquals(StatusIssue.Vpn, statusIssue(offline, VpnState.Stopped))
         assertEquals(StatusIssue.Vpn, statusIssue(offline, VpnState.Failed("VPN startup failed")))
     }

@@ -84,6 +84,7 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
     val config = snapshot.state.config
     val navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() }
     val openStatus: () -> Unit = { navigator.open(Route.Status) }
+    val openNetwork: () -> Unit = { navigator.select(Destination.Network) }
     val logService = runtime.logs
     val logs by logService.state.collectAsStateWithLifecycle()
 
@@ -175,7 +176,8 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     snapshot = snapshot,
                     issue = issue,
                     vpnState = vpnState,
-                    onStartVpn = { vpn.setWanted(true) },
+                    onRetryVpn = PrimaryVpnStartup::onVpnIntentChanged,
+                    onOpenNetwork = openNetwork,
                     onRepair = ui::repairPermissions,
                     onOpenStatus = openStatus,
                 )
@@ -231,7 +233,7 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     daemonReady = snapshot.daemonReady,
                     settingsBusy = ui.busy,
                     onSetupCompanion = ui.maintenance::retryCompanionSetup,
-                    onEnableVpn = PrimaryVpnStartup::onVpnIntentChanged,
+                    onRetryVpn = PrimaryVpnStartup::onVpnIntentChanged,
                     onOpenAdvanced = { navigator.open(Route.NetworkAdvanced) },
                     connectingCompanion = connectingCompanion,
                     onConnectCompanion = connectCompanion,
@@ -289,7 +291,7 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                     busy = ui.busy,
                     vpnState = vpnState,
                     onOpenEngineerMode = openEngineerMode,
-                    onOpenNetwork = { navigator.select(Destination.Network) },
+                    onOpenNetwork = openNetwork,
                     onRepair = ui::repairPermissions,
                     onStopDaemon = ui::stopDaemon,
                     onUpdateConfig = ui::updateConfig,
