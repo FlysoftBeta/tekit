@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import app.tekit.EngineerModeActivationService
+import app.tekit.ManagedProfilePointer
 import app.tekit.UnlockState
 import app.tekit.ipc.DaemonPresence
 import app.tekit.ipc.DaemonRegistry
@@ -71,7 +72,7 @@ object ActivationController {
         !DaemonRegistry.isConnected() &&
             UnlockState.isScreenUnlocked(service) &&
             !ActivationAttempts.attempted(service) &&
-            CompanionTarget.managedUserId(service) != null &&
+            ManagedProfilePointer.read(service) != null &&
             !CompanionSuppression.suppressedForBoot(service)
 
     /** Reads the main-user auto-activation mirror written by the daemon's main-scope ensure. */

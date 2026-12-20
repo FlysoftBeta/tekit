@@ -94,6 +94,8 @@ Companion 的 VPN 服务拥有原始 TUN，Companion 会话持有一个发布副
 
 ## 跨资料状态共享
 
+两端使用 Bootstrap 写入的[工作资料指针](protocol.md#工作资料指针)选择共享来源。Primary 仅能为指针指定的本资料发起授权并提供数据。Companion 仅接受和读取来自该资料的授权。指针无法读取、格式错误或指向其他资料时，已授权的页面隐藏偏好，两侧均可撤销原授权。指针恢复后，仍有效的只读授权可继续使用。
+
 Primary 通过 Android 的 Managed Profile 到父用户 Intent 转发发起 `app.tekit.status.AUTHORIZE_COMPANION`。发起方要求系统解析得到唯一的 Android 父用户转发组件。Intent 携带 `content://<profileUser>@app.tekit.status-sharing/preferences/<profileUser>/<uuid>` 单条 URI 的可持久化读授权。确认 Activity 要求签名权限 `app.tekit.permission.CONFIRM_STATUS_SHARING`，并核对发起组件、来源资料、当前角色、授权标志和 URI。用户在 Companion 确认后，Companion 持久化该 URI 与 Android 读授权并发起首次查询。Primary 在有效授权下完成首次查询时确认配对，空游标也可完成确认。未确认的申请在两分钟后失效，页面收到本次 Activity 结果时清理对应的未确认申请。
 
 用户选择「允许查看」后，Companion 在确认窗口的 `ViewModel` 中保留本次操作。屏幕旋转时，新窗口接收同一次操作的结果。失去管理权限或关闭确认窗口会取消进行中的操作。进程重建后，尚未完成的确认需要用户重新批准。

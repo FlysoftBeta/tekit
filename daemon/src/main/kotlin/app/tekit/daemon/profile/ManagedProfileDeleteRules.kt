@@ -1,6 +1,7 @@
 package app.tekit.daemon.profile
 
 import app.tekit.daemon.DaemonTarget
+import app.tekit.protocol.Endpoints
 
 /** What `managedProfile.delete` should do with the target profile. */
 internal enum class ManagedProfileDeleteAction {
@@ -50,7 +51,7 @@ internal object ManagedProfileDeleteRules {
         )
     }
 
-    /** Matches the stored numeric marker to the valid profile selected for removal. */
+    /** Matches the canonical marker to the profile selected for removal. */
     fun markerNames(marker: String?, targetUserId: Int): Boolean =
-        DaemonTarget.isValid(targetUserId) && marker?.toIntOrNull() == targetUserId
+        Endpoints.parseManagedProfileUserId(marker) == targetUserId
 }

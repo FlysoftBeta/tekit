@@ -78,6 +78,15 @@
 | `AUTO_ACTIVATION_SUPPRESSION_KEY` | `tekit_auto_activation_suppressed_boot` |
 | `AUTO_ACTIVATION_ENABLED_KEY` | `tekit_auto_activation_enabled` |
 
+### 工作资料指针
+
+`Settings.Global.tekit_managed_profile_user` 保存 Bootstrap 选定的工作资料用户 ID。值为 `1..99999` 范围内的 ASCII 十进制数字串，首位为 `1..9`，不含符号或空白。Android 端使用 `Endpoints.parseManagedProfileUserId` 解析。主机在 [部署复核](../../boot/README.md) 时按相同格式核对设备输出。
+
+| 读取位置 | 缺失或格式无效时的行为 |
+| --- | --- |
+| [Bootstrap](bootstrap-helper.md#资料指针) | 缺失时创建资料。已写入但格式无效时停止部署。 |
+| [App](bridge.md#profile-status-sharing) | [ManagedProfilePointer](../../app/src/main/kotlin/app/tekit/ManagedProfilePointer.kt) 返回空值。共享偏好不可读，Companion 没有可用的激活目标。 |
+| [资料删除](removal.md) | 格式无效时拒绝删除。缺失时只允许确认资料已经不存在。 |
 
 ### Boot 网络标识
 

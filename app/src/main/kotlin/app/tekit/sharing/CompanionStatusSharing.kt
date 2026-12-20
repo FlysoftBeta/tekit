@@ -35,7 +35,9 @@ internal class CompanionStatusSharing(private val context: Context) {
         var accepted = false
         // Android 9 verifies the monitor regions in the individual grant operations.
         try {
-            if (!reserveGrant(uri, attempt, stillApproving)) return@statusOperation false
+            if (!reserveGrant(uri, grant, attempt, stillApproving) || grant.userId != access.managedProfileUser) {
+                return@statusOperation false
+            }
             // An authorized provider can return an empty cursor while the record is unavailable.
             checkNotNull(resolver.query(uri, null, null, null, null)).close()
             accepted = canCompleteGrant(uri, grant, attempt, stillApproving)
@@ -45,20 +47,23 @@ internal class CompanionStatusSharing(private val context: Context) {
         }
     }
 
-    private fun reserveGrant(uri: Uri, attempt: IncomingStatusApproval, stillApproving: () -> Boolean): Boolean =
-        synchronized(grantLock) {
-            if (approval != null || !stillApproving() || !access.companionAllowed() || settings.contains(REVOKING)) {
-                return@synchronized false
-            }
-            val previous = access.recordedUri(GRANT)
-            if (previous != null && access.parseQualifiedUri(previous) != null && isPersisted(previous)) {
-                return@synchronized false
-            }
-            approval = attempt
-            check(settings.edit().putString(GRANT, uri.toString()).commit())
-            resolver.takePersistableUriPermission(uri, STATUS_READ)
-            true
+    private fun reserveGrant(
+        uri: Uri,
+        grant: StatusGrant,
+        attempt: IncomingStatusApproval,
+        stillApproving: () -> Boolean,
+    ): Boolean = synchronized(grantLock) {
+        if (approval != null || !stillApproving() || !access.companionAllowed() || settings.contains(REVOKING)) {
+            return@synchronized false
         }
+        val previous = access.recordedUri(GRANT)
+        if (previous != null && access.parseQualifiedUri(previous) != null && isPersisted(previous)) return@synchronized false
+        if (grant.userId != access.managedProfileUser) return@synchronized false
+        approval = attempt
+        check(settings.edit().putString(GRANT, uri.toString()).commit())
+        resolver.takePersistableUriPermission(uri, STATUS_READ)
+        true
+    }
 
     private fun canCompleteGrant(
         uri: Uri,
@@ -103,6 +108,7 @@ internal class CompanionStatusSharing(private val context: Context) {
     }
 
     private fun isReadable(uri: Uri, grant: StatusGrant): Boolean {
+        if (grant.userId != access.managedProfileUser) return false
         val profile = UserHandle.getUserHandleForUid(grant.userId * Endpoints.USER_ID_RANGE)
         val users = access.users
         return profile in users.userProfiles && !users.isQuietModeEnabled(profile) && users.isUserUnlocked(profile) &&

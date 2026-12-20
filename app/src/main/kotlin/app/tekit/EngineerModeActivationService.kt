@@ -26,7 +26,6 @@ import app.tekit.activation.UiNode
 import app.tekit.activation.WindowSource
 import app.tekit.companion.activation.ActivationAttempts
 import app.tekit.companion.activation.ActivationController
-import app.tekit.companion.activation.CompanionTarget
 import app.tekit.companion.activation.engineerModeIntent
 import app.tekit.companion.activation.engineeringModeInForeground
 import app.tekit.ipc.DaemonCommand
@@ -131,7 +130,7 @@ class EngineerModeActivationService : AccessibilityService(), WindowSource {
             ActivationController.finished(MSG_LOCKED)
             return
         }
-        val target = CompanionTarget.managedUserId(this)
+        val target = ManagedProfilePointer.read(this)
         if (target == null) {
             ActivationController.finished(getString(R.string.activation_target_missing))
             return

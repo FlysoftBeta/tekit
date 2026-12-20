@@ -540,7 +540,7 @@ function readProfileUserId(run) {
             describeResult(result),
         );
     }
-    const text = result.stdout.trim();
+    const text = result.stdout.replace(/\r?\n$/, '');
     const profileUserId = Number(text);
     if (!/^[1-9]\d*$/.test(text) ||
         !Number.isSafeInteger(profileUserId) || profileUserId > MAX_PROFILE_USER_ID) {

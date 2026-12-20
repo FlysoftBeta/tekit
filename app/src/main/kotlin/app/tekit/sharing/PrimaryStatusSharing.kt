@@ -27,6 +27,7 @@ internal class PrimaryStatusSharing(private val context: Context) {
             val grant = StatusGrant(access.userId, UUID.randomUUID().toString())
             val uri = access.qualifiedUri(grant)
             val intent = authorizationIntent(uri) ?: return@synchronized null
+            if (access.managedProfileUser != access.userId) return@synchronized null
             try {
                 check(settings.edit()
                     .putString(GRANT, uri.toString())
@@ -81,6 +82,7 @@ internal class PrimaryStatusSharing(private val context: Context) {
     }
 
     private fun readSharingState(): PrimarySharingView {
+        if (access.managedProfileUser != access.userId) return PrimarySharingView.Unavailable
         val uri = access.recordedUri(GRANT) ?: return PrimarySharingView.Inactive
         val outgoing = access.parseQualifiedUri(uri)?.let(::outgoingGrant)
         val hasGrant = outgoing?.confirmed == true && access.isPersisted(uri, resolver.outgoingPersistedUriPermissions)
@@ -120,7 +122,7 @@ internal class PrimaryStatusSharing(private val context: Context) {
 
     private fun requireAuthorization(uri: Uri, callerPackage: String?, uid: Int, pid: Int): OutgoingStatusGrant {
         if (callerPackage != context.packageName || !matchesStatusPeer(access.uid, uid, Endpoints.USER_ID) ||
-            !access.primaryAllowed() || !access.users.isUserUnlocked
+            !access.primaryAllowed() || !access.users.isUserUnlocked || access.managedProfileUser != access.userId
         ) throw SecurityException("Status sharing grant required")
         val recorded = access.recordedUri(GRANT) ?: throw SecurityException("Status sharing grant required")
         val grant = access.parseQualifiedUri(recorded)?.takeIf { it.userId == access.userId }

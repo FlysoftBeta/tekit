@@ -24,14 +24,13 @@ class ManagedProfileDeleteRulesTest {
     @Test
     fun onlyValidMarkersForTheTargetMatch() {
         assertTrue(ManagedProfileDeleteRules.markerNames("10", 10))
-        assertTrue(ManagedProfileDeleteRules.markerNames("010", 10))
         val maxUserId = Endpoints.MAX_USER_ID
         assertTrue(ManagedProfileDeleteRules.markerNames(maxUserId.toString(), maxUserId))
         assertFalse(ManagedProfileDeleteRules.markerNames("0", 0))
         val outOfRange = maxUserId + 1
         assertFalse(ManagedProfileDeleteRules.markerNames(outOfRange.toString(), outOfRange))
-        for (marker in listOf("11", "not-a-user", " 10", "", null)) {
-            assertFalse(ManagedProfileDeleteRules.markerNames(marker, 10))
+        for (marker in listOf("11", "010", "+10", "\u0661\u0660", "not-a-user", " 10", "10\n", "", null)) {
+            assertFalse("marker ${marker?.toList()}", ManagedProfileDeleteRules.markerNames(marker, 10))
         }
     }
 

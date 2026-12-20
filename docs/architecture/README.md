@@ -56,7 +56,7 @@ flowchart LR
 | 首次部署与手动或自动激活 | 无需已在线 | Bootstrap 在指针指定的资料中部署 Primary，以页面回执确认就绪并单独报告 Daemon 辅助启动。激活负责启动 Daemon，用回连确认结果。 |
 | 更改自动激活设置 | 是 | Primary 在状态页显示保存值。Daemon 就绪时允许修改，域外设置由 Daemon 写入。保存与域外写入分开完成。 |
 | 判断是否启用自动激活 | 否 | Companion 读取上次成功写入的 Main User 镜像。缺失或无效时禁止自动尝试。 |
-| 在 Companion 查看 Primary 保存的自动激活和 VPN 开关偏好 | 否 | 用户确认状态共享后，Companion 向已解锁且可用的 Primary 查询。该查询使用独立的 Android URI 读授权。 |
+| 在 Companion 查看 Primary 保存的自动激活和 VPN 开关偏好 | 否 | 用户确认状态共享后，Companion 通过独立的 Android URI 读授权查询。两端须与[工作资料指针](../implementation/protocol.md#工作资料指针)指定的来源一致，资料须可用且已解锁。 |
 
 <a id="ownership"></a>
 

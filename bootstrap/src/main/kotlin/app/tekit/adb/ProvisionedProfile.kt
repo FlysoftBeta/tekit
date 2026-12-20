@@ -33,10 +33,8 @@ internal class ProvisionedProfile(private val platform: ProfilePlatform) {
     ): InstalledPrimary {
         val pointer = readPointer()
         if (pointer != null) {
-            val userId = pointer.toIntOrNull()
-            if (userId == null || userId !in 1..Endpoints.MAX_USER_ID || pointer != userId.toString()) {
-                throw BootstrapFailure("Invalid ${Endpoints.MANAGED_PROFILE_USER_KEY} deployment pointer")
-            }
+            val userId = Endpoints.parseManagedProfileUserId(pointer)
+                ?: throw BootstrapFailure("Invalid ${Endpoints.MANAGED_PROFILE_USER_KEY} deployment pointer")
             val profile = requireWorkProfile(userId)
             requireTekitOwner(userId)
             if (!profile.initialized || !platformStep("read work profile user $userId availability") {

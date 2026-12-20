@@ -1,9 +1,11 @@
 package app.tekit.sharing
 
+import android.Manifest
 import android.app.Activity
 import android.content.ComponentName
 import android.content.Intent
 import android.content.UriPermission
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -11,6 +13,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.os.UserHandle
 import android.os.UserManager
+import android.provider.Settings
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.Direction
@@ -18,9 +21,9 @@ import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import app.tekit.MainUserVpnActivity
+import app.tekit.ManagedProfilePointer
 import app.tekit.R
 import app.tekit.SettingsActivity
-import app.tekit.companion.activation.CompanionTarget
 import app.tekit.currentUserId
 import app.tekit.protocol.Endpoints
 import app.tekit.sharing.testfixture.StatusSharingPreferenceReceiver
@@ -134,6 +137,7 @@ class CrossProfileStatusSharingInstrumentedTest {
 
         if (profileAvailabilitySmokeEnabled) {
             verifyStatusSharingAcrossProfileRestart(profileUser, profile, firstPermission, firstUri)
+            verifyStatusSharingAcrossProfilePointerChange(profileUser, firstPermission, firstUri)
             instrumentation.sendStatus(2, Bundle().apply { putString("tekitProfileAvailabilitySmoke", "passed") })
         }
 
@@ -251,7 +255,7 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertTrue("Profile restart requires an Android 9 x86_64 emulator", Build.VERSION.SDK_INT == 28 &&
             Build.SUPPORTED_ABIS.firstOrNull() == "x86_64" && shell("getprop ro.kernel.qemu").trim() == "1")
         assertEquals("Main User must be in the foreground", "0", shell("am get-current-user").trim())
-        assertEquals(profileUser, CompanionTarget.managedUserId(app))
+        assertEquals(profileUser, ManagedProfilePointer.read(app))
         assertEquals(setOf(mainUser, profile), users.userProfiles.toSet())
         val listedUsers = shell("pm list users").trim().lineSequence().map(String::trim).toList()
         assertEquals("Users:", listedUsers.firstOrNull())
@@ -296,6 +300,53 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertStatusReadGrantUnchanged(profileUser, permission)
         assertProviderPreferences(uri, SharedPrimaryPreferences(false, false))
         assertVpnUnpairedAndOff(profileUser)
+    }
+
+    private fun verifyStatusSharingAcrossProfilePointerChange(profileUser: Int, permission: UriPermission, uri: Uri) {
+        assertEquals("The test app requires its existing WRITE_SECURE_SETTINGS permission to write the profile pointer",
+            PackageManager.PERMISSION_GRANTED, app.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS))
+        val original = checkNotNull(Settings.Global.getString(resolver, Endpoints.MANAGED_PROFILE_USER_KEY))
+        val missingProfile = if (profileUser < Endpoints.MAX_USER_ID) profileUser + 1 else profileUser - 1
+        var failure: Throwable? = null
+        try {
+            writeProfilePointer(missingProfile.toString())
+            assertEquals(missingProfile, ManagedProfilePointer.read(app))
+            assertStatusReadDenied(uri)
+            findText(R.string.status_sharing_unavailable)
+            assertPreferencesHidden()
+            val revokeLabel = findText(R.string.status_sharing_revoke)
+            val revokeAction = generateSequence(revokeLabel) { it.parent }.firstOrNull { it.isClickable }
+            assertTrue("Companion must be able to revoke the unavailable share", revokeAction?.isEnabled == true)
+            assertStatusReadGrantUnchanged(profileUser, permission)
+        } catch (error: Throwable) {
+            failure = error
+            throw error
+        } finally {
+            try {
+                writeProfilePointer(original)
+            } catch (cleanupFailure: Throwable) {
+                if (failure == null) throw cleanupFailure
+                failure.addSuppressed(cleanupFailure)
+            }
+        }
+
+        assertEquals(profileUser, ManagedProfilePointer.read(app))
+        assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
+        assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
+        assertStatusReadGrantUnchanged(profileUser, permission)
+        assertProviderPreferences(uri, SharedPrimaryPreferences(false, false))
+        assertVpnUnpairedAndOff(profileUser)
+    }
+
+    private fun writeProfilePointer(value: String) {
+        val key = Endpoints.MANAGED_PROFILE_USER_KEY
+        val written = try {
+            Settings.Global.putString(resolver, key, value)
+        } catch (denied: SecurityException) {
+            throw AssertionError("The test app cannot write the managed profile pointer through Settings.Global", denied)
+        }
+        assertTrue("Settings.Global rejected the managed profile pointer write", written)
+        assertEquals(value, Settings.Global.getString(resolver, key))
     }
 
     private fun assertStatusReadDenied(uri: Uri) {

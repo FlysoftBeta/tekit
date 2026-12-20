@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Process
 import android.os.UserManager
+import app.tekit.ManagedProfilePointer
 import app.tekit.ManagementAuthority
 import app.tekit.RuntimeRole
 import app.tekit.protocol.Endpoints
@@ -20,6 +21,7 @@ internal class ProfileStatusAccess(private val context: Context) {
     val userId = uid / Endpoints.USER_ID_RANGE
     val authority = "${context.packageName}.status-sharing"
     val users get() = checkNotNull(context.getSystemService(UserManager::class.java))
+    val managedProfileUser get() = ManagedProfilePointer.read(context)
     val storage by lazy { context.createDeviceProtectedStorageContext() }
     val settings by lazy { storage.getSharedPreferences("status-sharing", Context.MODE_PRIVATE) }
     private val management = ManagementAuthority(context)

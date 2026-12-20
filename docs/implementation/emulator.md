@@ -101,7 +101,12 @@ Debug 启动器在新资料中将自动激活偏好设为开、VPN 偏好设为�
 
 Companion 保持共享页在前台。测试向 Primary 主进程的 Debug 接收器发送固定请求，由 Primary 保存关闭自动激活的偏好。用例核对同一页面自动刷新后的两项偏好和 Provider 返回值，并检查授权 URI、读写权限和持久化时间保持一致。此时 VPN 尚未配对。
 
-默认用例在 VPN 配对前停止本次创建的测试工作资料，检查 Companion 前台页面隐藏两项偏好并提示暂时不可用。资料重新启动并解锁后，页面自动显示保存值。测试核对 Provider 返回值及原只读授权的 URI 和持久化时间。运行器要求 `tekitProfileAvailabilitySmoke=passed` 和 instrumentation 成功结果。`--vpn-smoke` 在工作资料持续运行时检查两侧 VPN。
+默认用例在 VPN 配对前检查两种暂时不可用的情况。
+
+- 测试工作资料停止时，Companion 前台页面隐藏两项偏好。资料重新启动并解锁后，页面自动显示保存值。
+- 测试将 tekit 工作资料指针临时指向另一个用户 ID，检查 Primary 拒绝原 URI 的查询、Companion 隐藏两项偏好并保留撤销入口。测试在退出该场景时恢复原始指针。
+
+每次恢复后，测试核对 Provider 返回值及原只读授权的 URI 和持久化时间。运行器要求 `tekitProfileAvailabilitySmoke=passed` 和 instrumentation 成功结果。`--vpn-smoke` 在工作资料持续运行时检查两侧 VPN。
 
 两种用例随后通过 VPN 确认页配对，核对 Companion 经 Binder 收到 `vpnWanted=false`，且 VPN 服务处于停止状态。测试分别从两侧撤销状态共享。
 

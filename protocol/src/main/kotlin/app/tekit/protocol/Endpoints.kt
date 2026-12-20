@@ -54,10 +54,14 @@ object Endpoints {
     const val INSTALL_WHITELIST_KEY = "install_whitelist"
 
     /**
-     * `Settings.Global` key that records the managed profile user id provisioned by the uid 1000
-     * bootstrap helper. Device-global; the helper writes it and the host and App read it.
+     * `Settings.Global` key where Bootstrap, running as the ADB shell user, records the provisioned
+     * work profile user ID.
      */
     const val MANAGED_PROFILE_USER_KEY = "tekit_managed_profile_user"
+
+    /** Parses a profile user ID in `1..MAX_USER_ID` written as a canonical ASCII decimal string. */
+    fun parseManagedProfileUserId(raw: String?): Int? =
+        raw?.toIntOrNull()?.takeIf { it in 1..MAX_USER_ID && raw == it.toString() }
 
     /**
      * `Settings.Global` key holding the `BOOT_COUNT` string observed when the user stopped the
@@ -69,7 +73,7 @@ object Endpoints {
     /**
      * `Settings.Global` key of the main user that mirrors `DevicePolicy.autoActivation` from the
      * managed App's policy. The main-scope ensure pass writes `1` or `0`; the Companion automatic
-     * activation reads it. A missing value means enabled, matching the AppConfig default.
+     * activation reads it. A missing value means disabled.
      */
     const val AUTO_ACTIVATION_ENABLED_KEY = "tekit_auto_activation_enabled"
     const val SELF_APP_ID = 1922656L

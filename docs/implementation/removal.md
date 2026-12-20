@@ -40,7 +40,7 @@ Daemon 先读取 Main User 的资料列表和 `Settings.Global.tekit_managed_pro
 
 两个分支按 ID 查询用户。资料列表可能省略删除中的用户，按 ID 查询能区分该状态和缺位。目标存在或者读失败时，以 500 毫秒为间隔最多追加 40 次确认。无法确认时返回错误并写入 `system.status.lastError`，Daemon 继续服务并保留资料标记与激活镜像。
 
-确认缺位后，停止 Main User Ensure 循环，清除匹配的资料标记和 `tekit_auto_activation_enabled` 镜像。标记比较使用 `1..99999` 内整数值。随后 Daemon 在独占调用内进入停止状态，回复宽限期后退出。清理失败随结果返回并写入日志。Companion 留在 Main User，其 VPN 转发器随跨资料会话失效停用，见 [vpn-runtime.md](vpn-runtime.md)。需执行两项操作时，先移除 Companion，再删除资料。资料删除后，Companion 由平台卸载入口处理。
+确认缺位后，停止 Main User Ensure 循环，清除匹配的[工作资料指针](protocol.md#工作资料指针)和 `tekit_auto_activation_enabled` 镜像。随后 Daemon 在独占调用内进入停止状态，回复宽限期后退出。清理失败随结果返回并写入日志。Companion 留在 Main User，其 VPN 转发器随跨资料会话失效停用，见 [VPN 运行时](vpn-runtime.md)。需执行两项操作时，先移除 Companion，再删除资料。资料删除后，Companion 由平台卸载入口处理。
 
 Android 删除资料时可直接结束 Primary，因而回复可能无法送达。Primary 存活时根据 RPC 结果或通信异常报告状态，并释放界面的操作锁。删除结果不明时提示到 Android 设置核对。
 

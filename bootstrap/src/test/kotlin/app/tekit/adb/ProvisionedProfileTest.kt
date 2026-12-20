@@ -31,7 +31,8 @@ class ProvisionedProfileTest {
 
     @Test
     fun corruptOrMissingTargetsKeepThePointerAndDoNotAdoptAnUnrelatedProfile() {
-        listOf("", "0", "+10", "010", "junk", "12", "100000").forEach { pointer ->
+        val pointers = listOf("", "0", "+10", "010", " 10", "10\n", "\u0661\u0660", "junk", "12", "100000")
+        for (pointer in pointers) {
             val android = readyAndroid().apply { this.pointer = pointer }
             refusesInstall(android)
             assertEquals(pointer, android.pointer)

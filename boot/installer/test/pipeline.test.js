@@ -69,6 +69,7 @@ function createFakeAdb(options = {}) {
         bootstrap: options.bootstrap ?? 'ok',
         daemonAssist: options.daemonAssist ?? 'process-observed',
         profileUser: options.profileUser ?? '10',
+        profileMarkerLineEnding: options.profileMarkerLineEnding ?? '\n',
         managedInstall: options.managedInstall ?? 'ok',
         installedVersion: options.installedVersion ?? 55,
         deviceOutput: options.deviceOutput ??
@@ -131,7 +132,7 @@ function createFakeAdb(options = {}) {
                 if (state.profileUser === 'command-fail') {
                     return failure({ stderr: 'settings exploded' });
                 }
-                return ok({ stdout: `${state.profileUser}\n` });
+                return ok({ stdout: `${state.profileUser}${state.profileMarkerLineEnding}` });
             }
             if (command.startsWith('pm list packages --user ')) {
                 if (state.managedInstall === 'command-fail') {
@@ -316,7 +317,7 @@ test('writes the appConfig source text without normalizing it', async (t) => {
 
 test('verifies only the managed profile and App, with no main-user package check', async (t) => {
     const { apk } = fixture(t);
-    const adb = createFakeAdb({ profileUser: '10' });
+    const adb = createFakeAdb({ profileUser: '10', profileMarkerLineEnding: '\r\n' });
     const run = await runInstaller({
         config: { apk, serial: 'SER1', timeouts: TIMEOUTS },
         adb,
@@ -342,7 +343,11 @@ test('verifies only the managed profile and App, with no main-user package check
 });
 
 test('fails install when the bootstrap marker is missing or invalid', async (t) => {
-    for (const value of ['null', '', 'abc', '0', '-1', '1.5', '010', '100000']) {
+    const invalidMarkers = [
+        'null', '', 'abc', '0', '-1', '+10', '1.5', '010', ' 10', '10\t', '10\n', '\n10',
+        '\u0661\u0660', '100000',
+    ];
+    for (const value of invalidMarkers) {
         const { apk } = fixture(t);
         const adb = createFakeAdb({ profileUser: value });
         const error = await failWith({
