@@ -88,7 +88,8 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
     val config = snapshot.state.config
     val navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() }
     val openStatus: () -> Unit = { navigator.open(Route.Status) }
-    val logs by runtime.logs.collectAsStateWithLifecycle()
+    val logService = runtime.logs
+    val logs by logService.state.collectAsStateWithLifecycle()
 
     DisposableEffect(ui) {
         onDispose { ui.cancelTrialOnExit() }
@@ -321,8 +322,8 @@ internal fun TekitApp(runtime: PrimaryRuntime) {
                 onCaptureNow = ui::captureLogNow,
                 onOpenSettings = { navigator.open(Route.LogSettings) },
                 onOpenExternal = ui::openLogExternally,
-                loadView = ui::logView,
-                lines = ui::logLines,
+                loadView = logService::logView,
+                lines = logService::logLines,
             )
             Route.LogSettings -> PageFrame(title = R.string.log_settings_title, onBack = back) {
                 LogSettingsScreen(

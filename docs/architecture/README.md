@@ -23,7 +23,7 @@ The `:app` APK packages `:bootstrap` and `:daemon` for their device-side entry p
 
 `TekitApplication` assembles the runtime in the app's main process. The assembled runtime supplies its role. Android user 0 gets Companion (`COMPANION`). Primary (`PRIMARY`) requires the current user to match the work profile pointer and share Main User's profile group, and tekit to be Profile Owner of that Managed Profile with its designated admin component active and local VPN policy readable. With no assembled runtime the app reports `UNSUPPORTED`. An unsupported installation in another user opens the read-only work profile reinstall page from the launcher. [App implementation](../implementation/app.md#进程与角色)
 
-Companion starts its activation controller in Main User. It sets up VPN forwarding only when local management checks pass. Main User VPN and Dock navigation require tekit to be Device Owner or Profile Owner, with its designated admin component active and local VPN policy readable. The status sharing process checks local owner authority and the active admin component independently. On Primary it also checks the profile group and work profile pointer.
+Companion starts its activation controller in Main User. It sets up VPN forwarding only when local management checks pass. The Main User launcher, VPN and Dock require tekit to be Device Owner or Profile Owner, with its designated admin component active and local VPN policy readable. The launcher checks this before requesting automatic Activation or opening Dock. The status sharing process checks local owner authority and the active admin component independently. On Primary it also checks the profile group and work profile pointer.
 
 Product windows recheck access on entry, when returning to the foreground, when receiving a new request, on window focus and when Android reports an owner change. A visible Primary window also observes the work profile pointer. A pointer mismatch or loss of authority closes that window and opens the read-only work profile status page. A failed Main User authority check sends the affected entry to the read-only Main User management status page.
 
@@ -82,10 +82,12 @@ flowchart LR
 
 ### State ownership
 
+Primary's runtime assembles services and publishes a snapshot for the UX. Each service owns its commands. For example, registering a package in the MDM catalogue changes its scope, installing the package creates a claim, and refreshing the catalogue can settle that claim against Android's installed version. The apps service coordinates those operations through one ready Daemon attachment per request. All product record writes go through `PrimaryState`. [Primary commands](../implementation/app.md#primary-commands)
+
 | State | Authority and write boundary |
 | --- | --- |
 | Product State | Primary is the only writer. It saves configuration, Companion setup and VPN intent, managed apps and outstanding install claims, catalogue scope, app-list exclusions, display trials, update records and log filters. |
-| Status sharing | Primary records the outgoing grant and serves saved preferences. Companion records its authorized URI and uses it for foreground display and the automatic Activation check. Android controls URI access and either side can revoke sharing. |
+| Status sharing | Primary records the outgoing grant and serves saved preferences. Companion records the authorized URI and keeps a read-only Binder for each reader. The status page and automatic Activation check fetch current values from Primary. Android controls URI access and either side can revoke sharing. |
 | Main User device policy outputs | Primary supplies policy from its saved intent. Daemon writes outputs in the fixed Main User scope. Companion reads the automatic activation mirror and follows Android's VPN selection in its own user. |
 | Android users, owner authority and package installation | Android's user, device policy and package services own these facts. Bootstrap reads and writes the tekit work profile pointer. Daemon carries out profile deletion and clears the matching pointer. |
 | MDM catalogue | The OEM `mdmservice` Provider owns the rows. Primary decides the scope and approves changes. Daemon performs reads and writes. |

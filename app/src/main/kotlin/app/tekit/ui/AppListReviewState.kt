@@ -7,7 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.tekit.R
-import app.tekit.primary.PrimaryRuntime
+import app.tekit.primary.mdm.PrimaryAppList
 import app.tekit.protocol.AppListChangeKey
 import app.tekit.protocol.AppListPlan
 import app.tekit.protocol.describe
@@ -62,7 +62,8 @@ internal sealed interface AppListUpdateState {
 
 @Stable
 internal class AppListReviewState(
-    private val runtime: PrimaryRuntime,
+    private val appList: PrimaryAppList,
+    private val readyDaemonGeneration: () -> Long?,
     private val context: Context,
     private val scope: CoroutineScope,
     settingsBusy: MutableState<Boolean>,
@@ -74,13 +75,13 @@ internal class AppListReviewState(
         private set
 
     fun onDaemonSessionChanged() {
-        expireAppListPlan(runtime.daemonGeneration)
+        expireAppListPlan(readyDaemonGeneration())
     }
 
     /** Fetches the OEM list and either opens the review or applies an empty plan at once. */
     fun start() {
         if (busy) return
-        val generation = runtime.daemonGeneration
+        val generation = readyDaemonGeneration()
         expireAppListPlan(generation)
         if (generation == null) {
             if (status == AppListUpdateState.PlanExpired) return
@@ -99,7 +100,7 @@ internal class AppListReviewState(
         status = request
         val fetch = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                val plan = withContext(Dispatchers.IO) { runtime.appListPlan() }
+                val plan = withContext(Dispatchers.IO) { appList.plan() }
                 if (!acceptsAppListPlan(request)) return@launch
                 if (plan.entries.isEmpty()) {
                     applyAppListPlan(plan, emptyList())
@@ -132,7 +133,7 @@ internal class AppListReviewState(
     }
 
     private fun acceptsAppListPlan(request: AppListUpdateState.Planning): Boolean {
-        val generation = runtime.daemonGeneration
+        val generation = readyDaemonGeneration()
         expireAppListPlan(generation)
         return status.acceptsPlan(request, generation)
     }
@@ -142,7 +143,7 @@ internal class AppListReviewState(
         if (!acceptsAppListPlan(request)) return
         scope.launch {
             val error = try {
-                withContext(Dispatchers.IO) { runtime.updateAppListBlocklist(packages) }
+                withContext(Dispatchers.IO) { appList.updateBlocklist(packages) }
                 null
             } catch (failure: CancellationException) {
                 throw failure
@@ -172,7 +173,7 @@ internal class AppListReviewState(
         status = AppListUpdateState.Applying
         scope.launch {
             try {
-                val result = withContext(Dispatchers.IO) { runtime.appListApply(plan, selected) }
+                val result = withContext(Dispatchers.IO) { appList.apply(plan, selected) }
                 status = AppListUpdateState.Done(
                     context.getString(
                         R.string.apps_update_list_synced,

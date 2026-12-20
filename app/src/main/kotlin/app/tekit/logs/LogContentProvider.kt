@@ -108,11 +108,11 @@ class LogContentProvider : ContentProvider() {
         if (app.role != RuntimeRole.PRIMARY || !ManagementAuthority(app).primaryAllowed()) {
             throw FileNotFoundException("product logs are unavailable")
         }
-        val runtime = app.primaryRuntime
+        val logs = app.primaryRuntime.logs
         val eventId = uri.pathSegments.firstOrNull()?.toLongOrNull()
             ?: throw FileNotFoundException("the URI names no event")
         return try {
-            runtime.logDocument(eventId)
+            logs.logDocument(eventId)
         } catch (failure: IOException) {
             throw FileNotFoundException("could not read the log buffer: ${failure.message}")
         } ?: throw FileNotFoundException("the event has no lines left")

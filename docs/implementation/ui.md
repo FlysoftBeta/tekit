@@ -42,8 +42,8 @@ Companion requests the fixed Primary Dock through `dock.open`. It checks every 1
 - 一级目的地按 `Overview`、`Apps`、`Network`、`Device`、`Maintenance` 排列。小于 600 dp 时用底部导航，否则用侧边导航。常规页面宽度上限为 720 dp，有副栏的页面从 760 dp 起可双栏，上限为 1200 dp。
 - [`Navigator`](../../app/src/main/kotlin/app/tekit/ui/Navigation.kt) 保存一个目的地和路由栈。`Status`、`LocalPolicy`、`Logs`、`LogSettings` 使用常规页面，`Proxy`、`Config` 全屏并隐藏导航。选择目的地清空栈，返回弹出栈顶或返回 `Overview`。`rememberSaveableStateHolder` 按目的地或路由保存页面状态，移出栈的页面释放自身保存状态。
 - [`TekitUiState`](../../app/src/main/kotlin/app/tekit/ui/TekitUiState.kt) owns the shared settings busy flag, display trials, removal errors and requests for update volumes. Blocking work runs on `Dispatchers.IO`. UI results return to the main thread.
-- [`AppsUiState`](../../app/src/main/kotlin/app/tekit/ui/AppsUiState.kt) owns tab selection, the displayed catalogue and row actions. A session change clears the catalogue and invalidates pending reads. My Apps reads the Managed Profile directly.
-- [`AppListReviewState`](../../app/src/main/kotlin/app/tekit/ui/AppListReviewState.kt) owns the pending MDM list request and review dialog. It checks the request identity and Daemon generation before accepting a plan. Applying changes refreshes the catalogue. Both Apps owners use the same settings busy flag.
+- [`AppsUiState`](../../app/src/main/kotlin/app/tekit/ui/AppsUiState.kt) owns tab selection, the displayed catalogue and row actions. It calls `ManagedApps` for Main User operations. A session change clears the catalogue and invalidates pending reads. My Apps reads the Managed Profile directly.
+- [`AppListReviewState`](../../app/src/main/kotlin/app/tekit/ui/AppListReviewState.kt) owns the pending MDM list request and review dialog. It calls `PrimaryAppList` to plan and apply changes. It checks the request identity and live Daemon generation before accepting a plan. Applying changes refreshes the catalogue. Both Apps owners use the same settings busy flag.
 
 页面共用 [`SettingsUi.kt`](../../app/src/main/kotlin/app/tekit/ui/SettingsUi.kt) 和 [`Design.kt`](../../app/src/main/kotlin/app/tekit/ui/Design.kt) 的布局、行与对话框组件。
 

@@ -8,16 +8,9 @@ import app.tekit.RuntimeRole
 import app.tekit.dock.DockController
 import app.tekit.ipc.DaemonCommand
 import app.tekit.ipc.DaemonRegistry.Attachment
-import app.tekit.logs.LogDocument
-import app.tekit.logs.LogFilter
-import app.tekit.logs.LogLines
-import app.tekit.logs.LogView
 import app.tekit.primary.apps.ManagedApps
 import app.tekit.primary.mdm.PrimaryAppList
 import app.tekit.primary.update.SelfUpdate
-import app.tekit.protocol.AppListChangeKey
-import app.tekit.protocol.AppListPlan
-import app.tekit.protocol.AppListSyncResult
 import app.tekit.protocol.CompanionRemoveResult
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ManagedProfileDeleteResult
@@ -96,13 +89,14 @@ internal class PrimaryRuntime(
     private val vpn = PrimaryVpn(scope, record) { reportError(it) }
     val apps = ManagedApps(record, daemonSession, ::refreshVpnConfig)
     private val statusAccess = ProfileStatusAccess(appContext)
-    private val logCapture = PrimaryLogs(
-        appContext,
-        File(DaemonCommand.LOG_BUFFER_PATH),
-        scope,
-        daemonSession,
-    ) { state }
-    private val appList = PrimaryAppList(record, daemonSession::requireReadyClient) { message, error ->
+    val logs = PrimaryLogs(
+        appContext = appContext,
+        logBufferFile = File(DaemonCommand.LOG_BUFFER_PATH),
+        scope = scope,
+        daemonSession = daemonSession,
+        record = record,
+    )
+    val appList = PrimaryAppList(record, daemonSession::requireReadyClient) { message, error ->
         publish { it.copy(lastAppListMessage = message, lastError = error) }
     }
     private val selfUpdate = SelfUpdate(
@@ -114,9 +108,6 @@ internal class PrimaryRuntime(
         reportError = { reportError(it) },
     )
 
-    /** The capture state observed by the log screen. */
-    val logs: StateFlow<LogCaptureState> get() = logCapture.state
-
     /** True once the product record is loaded. */
     val configLoaded: Boolean get() = record.loaded
 
@@ -126,7 +117,6 @@ internal class PrimaryRuntime(
     val daemonAttached: Boolean get() = daemonSession.attached
     val lastError: String? get() = snapshot.lastError
     val lastUpdateMessage: String? get() = snapshot.lastUpdateMessage
-    val lastAppListMessage: String? get() = snapshot.lastAppListMessage
 
     /** The live VPN service and cross-profile session state observed by settings. */
     val vpnState: StateFlow<VpnState> get() = VpnController.state
@@ -148,7 +138,7 @@ internal class PrimaryRuntime(
             }
             observeDaemonSession()
             daemonSession.start()
-            logCapture.start()
+            logs.start()
         }
         PrimaryVpnStartup.start(application, record, vpn)
         DockController.start(
@@ -183,13 +173,10 @@ internal class PrimaryRuntime(
             if (applied) {
                 Log.i(TAG, "applied the installer appConfig")
                 scope.launch { pushCurrentPolicy() }
-                scope.launch { logCapture.applyConfig() }
+                scope.launch { logs.applyConfig() }
             }
             null
         }
-
-    /** Persists and publishes a product record on the caller's I/O thread. Write errors propagate. */
-    internal fun persistState(block: (AppState) -> AppState): AppState = record.persist(block)
 
     /** Persists the config and reconciles device policy when the Primary session is ready. */
     suspend fun updateConfig(block: (AppConfig) -> AppConfig): AppState {
@@ -202,7 +189,7 @@ internal class PrimaryRuntime(
         }
         scope.launch {
             pushCurrentPolicy()
-            logCapture.applyConfig()
+            logs.applyConfig()
         }.join()
         return next
     }
@@ -240,20 +227,6 @@ internal class PrimaryRuntime(
     suspend fun setFindProcess(enabled: Boolean) {
         withContext(Dispatchers.IO) { updateConfig { it.copy(findProcess = enabled) } }
         if (vpnState.value is VpnState.Running) reloadVpn()
-    }
-
-    fun captureLogNow() = logCapture.captureLogNow()
-
-    fun clearLogs() = logCapture.clearLogs()
-
-    suspend fun logView(filter: LogFilter): LogView = logCapture.logView(filter)
-
-    val logLines: LogLines get() = logCapture.logLines
-
-    internal fun logDocument(eventId: Long): LogDocument? = logCapture.logDocument(eventId)
-
-    fun setLogFilter(filter: LogFilter) {
-        persistState { it.copy(logFilter = filter) }
     }
 
     /** Republishes the VPN configuration after the process-local pending install set changes. */
@@ -299,31 +272,6 @@ internal class PrimaryRuntime(
             throw failure
         }
     }
-
-    /**
-     * Fetches the OEM application list, uploads its gzip payload for `mdm.appListPlan` and returns
-     * the changes it would make. Nothing is written; the outcome is published as
-     * [PrimarySnapshot.lastAppListMessage] and a failure is rethrown for the UI.
-     */
-    suspend fun appListPlan(): AppListPlan = appList.plan()
-
-    /**
-     * Applies the selected changes of [plan] with `mdm.appListApply`; the list is uploaded again
-     * with the keep set of the current state. The result is published as
-     * [PrimarySnapshot.lastAppListMessage] and a failure is rethrown for the UI.
-     */
-    suspend fun appListApply(
-        plan: AppListPlan,
-        selected: List<AppListChangeKey>,
-    ): AppListSyncResult = appList.apply(plan, selected)
-
-    /**
-     * Replaces the persisted application-list blocklist.
-     *
-     * The packages are trimmed, blank entries are dropped, duplicates removed and the result sorted,
-     * so the stored list is stable. Blocking I/O: the caller runs this off the main thread.
-     */
-    suspend fun updateAppListBlocklist(packages: Set<String>): Unit = appList.updateBlocklist(packages)
 
     /**
      * Updates the Primary and any installed Companion with the APK in [file] through
@@ -380,7 +328,7 @@ internal class PrimaryRuntime(
                 }
                 val ready = session as? PrimaryDaemonSession.State.Ready
                 if (ready?.session !== previousReady?.session) {
-                    logCapture.onDaemonChanged()
+                    logs.onDaemonChanged()
                 }
                 previousReady = ready
                 if (session.attachment !== previousAttachment) {

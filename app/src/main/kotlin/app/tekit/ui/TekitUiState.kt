@@ -19,8 +19,6 @@ import app.tekit.primary.update.VolumeRequest
 import app.tekit.logs.LogContentProvider
 import app.tekit.logs.LogEvent
 import app.tekit.logs.LogFilter
-import app.tekit.logs.LogLines
-import app.tekit.logs.LogView
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
@@ -59,8 +57,23 @@ internal class TekitUiState(
     var busy by settingsBusy
         private set
 
-    val apps = AppsUiState(runtime, context, scope, settingsBusy, ::showMessage)
-    val appListReview = AppListReviewState(runtime, context, scope, settingsBusy, apps::loadCatalogue)
+    val apps = AppsUiState(
+        apps = runtime.apps,
+        readyDaemonGeneration = runtime::daemonGeneration,
+        context = context,
+        scope = scope,
+        settingsBusy = settingsBusy,
+        showMessage = ::showMessage,
+    )
+    val appListReview = AppListReviewState(
+        appList = runtime.appList,
+        readyDaemonGeneration = runtime::daemonGeneration,
+        context = context,
+        scope = scope,
+        settingsBusy = settingsBusy,
+        onApplied = apps::loadCatalogue,
+    )
+    private val logs = runtime.logs
 
     var densityPercent by mutableStateOf<Int?>(null)
         private set
@@ -136,7 +149,7 @@ internal class TekitUiState(
     fun captureLogNow() {
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { runtime.captureLogNow() }
+                withContext(Dispatchers.IO) { logs.captureLogNow() }
                 showMessage(context.getString(R.string.msg_log_saved))
             } catch (failure: CancellationException) {
                 throw failure
@@ -149,7 +162,7 @@ internal class TekitUiState(
     fun clearLogs() {
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { runtime.clearLogs() }
+                withContext(Dispatchers.IO) { logs.clearLogs() }
                 showMessage(context.getString(R.string.msg_log_cleared))
             } catch (failure: CancellationException) {
                 throw failure
@@ -159,14 +172,10 @@ internal class TekitUiState(
         }
     }
 
-    suspend fun logView(filter: LogFilter): LogView = runtime.logView(filter)
-
-    fun logLines(): LogLines = runtime.logLines
-
     fun setLogFilter(filter: LogFilter) {
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { runtime.setLogFilter(filter) }
+                withContext(Dispatchers.IO) { logs.setLogFilter(filter) }
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {

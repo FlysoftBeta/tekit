@@ -14,7 +14,6 @@ import app.tekit.logs.LogSession
 import app.tekit.logs.LogView
 import app.tekit.logs.LogViewBuilder
 import app.tekit.protocol.describe
-import app.tekit.state.AppState
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
@@ -39,13 +38,13 @@ internal data class LogCaptureState(
     val lastError: String? = null,
 )
 
-/** Owns the Primary's log storage, capture and read views. */
+/** Owns the Primary's log storage, capture, read views and saved filter. */
 internal class PrimaryLogs(
     private val appContext: Context,
     private val logBufferFile: File,
     private val scope: CoroutineScope,
     private val daemonSession: PrimaryDaemonSession,
-    private val readState: () -> AppState,
+    private val record: PrimaryState,
 ) {
     /** The open log buffer with everything that reads or writes it. */
     private class Logs(
@@ -119,18 +118,23 @@ internal class PrimaryLogs(
     /** Reads the text of the rows of a [LogView]. */
     val logLines: LogLines get() = requireLogs().lines
 
+    /** Saves the filter shared by the log screen and exported log text on the caller's I/O thread. */
+    fun setLogFilter(filter: LogFilter) {
+        record.persist { it.copy(logFilter = filter) }
+    }
+
     /** The text of one event under the saved filter; null when none of its lines are left. */
     fun logDocument(eventId: Long): LogDocument? {
         val logs = openLogs ?: return null
         val event = logs.session.events().firstOrNull { it.id == eventId } ?: return null
-        val view = LogViewBuilder(logs.buffer).build(readState().logFilter, listOf(event), only = event)
+        val view = LogViewBuilder(logs.buffer).build(record.state.logFilter, listOf(event), only = event)
         val range = view.events.firstOrNull() ?: return null
         return LogDocument(view, view.rowsBetween(range.start, range.end), LogLines(logs.buffer))
     }
 
     fun applyConfig() {
         synchronized(logsLock) {
-            openLogs?.collector?.start(readState().config.logCollect)
+            openLogs?.collector?.start(record.state.config.logCollect)
         }
     }
 
@@ -153,7 +157,7 @@ internal class PrimaryLogs(
             }
         }
         if (mounted == null) Log.w(TAG, "shared storage is not mounted; logs cannot be saved")
-        val config = readState().config.logCollect
+        val config = record.state.config.logCollect
         val buffer = try {
             LogBuffer.open(logBufferFile, config.bufferMegabytes * BYTES_PER_MEGABYTE)
         } catch (failure: IOException) {

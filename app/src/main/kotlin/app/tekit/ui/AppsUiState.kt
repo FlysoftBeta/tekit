@@ -10,8 +10,8 @@ import androidx.compose.runtime.setValue
 import app.tekit.R
 import app.tekit.ipc.DaemonStreamWriteException
 import app.tekit.primary.NEEDS_DAEMON
-import app.tekit.primary.PrimaryRuntime
 import app.tekit.primary.apps.InstallPackageException
+import app.tekit.primary.apps.ManagedApps
 import app.tekit.primary.apps.SystemApp
 import app.tekit.protocol.MdmApps
 import app.tekit.protocol.RpcException
@@ -64,7 +64,8 @@ internal enum class SystemAppOperation(
  */
 @Stable
 internal class AppsUiState(
-    private val runtime: PrimaryRuntime,
+    private val apps: ManagedApps,
+    private val readyDaemonGeneration: () -> Long?,
     private val context: Context,
     private val scope: CoroutineScope,
     settingsBusy: MutableState<Boolean>,
@@ -106,14 +107,14 @@ internal class AppsUiState(
         success = R.string.msg_outside_uninstall_done,
         failureMessage = R.string.msg_outside_uninstall_failed,
         uncertain = R.string.msg_outside_uninstall_unknown,
-    ) { runtime.apps.uninstallOutside(packageName) }
+    ) { apps.uninstallOutside(packageName) }
 
     fun deleteOutsideRegistration(packageName: String) = runOutsideOperation(
         packageName,
         success = R.string.msg_outside_delete_done,
         failureMessage = R.string.msg_outside_delete_failed,
         uncertain = R.string.msg_outside_delete_unknown,
-    ) { runtime.apps.deleteOutsideRegistration(packageName) }
+    ) { apps.deleteOutsideRegistration(packageName) }
 
     private fun runOutsideOperation(
         packageName: String,
@@ -165,7 +166,7 @@ internal class AppsUiState(
         // Start on the caller so the refresh pins the ready session for this request.
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                val loaded = runtime.apps.refreshCatalogue() ?: return@launch
+                val loaded = apps.refreshCatalogue() ?: return@launch
                 if (generation == loadGeneration) catalogue = loaded
             } catch (failure: CancellationException) {
                 throw failure
@@ -180,15 +181,15 @@ internal class AppsUiState(
     }
 
     fun installSystemApp(app: SystemApp) = runSystemAppOperation(app, SystemAppOperation.INSTALL) {
-        runtime.apps.installSystemApp(app)
+        apps.installSystemApp(app)
     }
 
     fun updateSystemApp(app: SystemApp) = runSystemAppOperation(app, SystemAppOperation.UPDATE) {
-        runtime.apps.installSystemApp(app)
+        apps.installSystemApp(app)
     }
 
     fun uninstallSystemApp(app: SystemApp) = runSystemAppOperation(app, SystemAppOperation.UNINSTALL) {
-        runtime.apps.uninstallSystemApp(app.row.packageName)
+        apps.uninstallSystemApp(app.row.packageName)
     }
 
     private fun runSystemAppOperation(
@@ -197,7 +198,7 @@ internal class AppsUiState(
         run: suspend () -> Unit,
     ) {
         val packageName = app.row.packageName
-        if (!runtime.daemonReady) {
+        if (readyDaemonGeneration() == null) {
             showMessage(NEEDS_DAEMON)
             return
         }

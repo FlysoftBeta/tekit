@@ -163,7 +163,7 @@ internal class PrimaryAppList(
         }
     }
 
-    /** Replaces the persisted blocklist on the caller's I/O thread. */
+    /** Saves the trimmed, sorted set of nonempty blocklist packages on the caller's I/O thread. */
     suspend fun updateBlocklist(packages: Set<String>) {
         val normalized = packages
             .map(String::trim)
