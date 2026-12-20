@@ -1,10 +1,9 @@
 package app.tekit.primary
 
-import android.os.IBinder
 import app.tekit.BuildConfig
 import app.tekit.ipc.DaemonRegistry.Attachment
-import app.tekit.bridge.IDaemonCallback
-import app.tekit.bridge.IDaemonService
+import app.tekit.primary.PrimaryDaemonFixture.FakeDaemon
+import app.tekit.primary.PrimaryDaemonFixture.FakeDaemon.Companion.hello
 import app.tekit.primary.apps.LocalApk
 import app.tekit.primary.apps.ManagedApps
 import app.tekit.primary.apps.toMdmRow
@@ -12,14 +11,9 @@ import app.tekit.protocol.CompanionSetupFailure
 import app.tekit.protocol.CompanionSetupResult
 import app.tekit.protocol.DaemonState
 import app.tekit.protocol.DaemonStatus
-import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.ErrorCode
-import app.tekit.protocol.Frame
-import app.tekit.protocol.FrameCodec
-import app.tekit.protocol.HelloResult
 import app.tekit.protocol.MdmApp
 import app.tekit.protocol.MdmApps
-import app.tekit.protocol.Method
 import app.tekit.protocol.Methods
 import app.tekit.protocol.PermissionSnapshot
 import app.tekit.protocol.RecentTasks
@@ -32,14 +26,10 @@ import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
 import app.tekit.state.InstallClaim
-import java.lang.reflect.Proxy
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -241,7 +231,7 @@ class PrimaryDaemonSessionTest {
             val first = async(start = CoroutineStart.UNDISPATCHED) { fixture.session.pushPolicy() }
             val blocked = daemon.next(Methods.SystemPolicy)
             val pending = async(start = CoroutineStart.UNDISPATCHED) { fixture.session.pushPolicy() }
-            val latest = POLICY.copy(usbDebugging = true, allowBluetooth = true)
+            val latest = checkNotNull(fixture.policy).copy(usbDebugging = true, allowBluetooth = true)
             fixture.policy = latest
             blocked.success(Methods.SystemPolicy, Unit)
             val next = daemon.next(Methods.SystemPolicy)
@@ -596,110 +586,14 @@ class PrimaryDaemonSessionTest {
         }
     }
 
-    private fun withSession(test: suspend (Fixture) -> Unit) = runBlocking {
+    private fun withSession(test: suspend (PrimaryDaemonFixture) -> Unit) = runBlocking {
         withTimeout(5_000) {
-            val fixture = Fixture(this)
+            val fixture = PrimaryDaemonFixture(this)
             try {
                 test(fixture)
             } finally {
                 fixture.observer.cancel()
             }
         }
-    }
-
-    private class Fixture(val scope: CoroutineScope) {
-        private val attachments = MutableStateFlow<Attachment?>(null)
-        val ready = mutableListOf<Attachment>()
-        var policy: DevicePolicy? = POLICY
-        var onReady: (Attachment) -> Unit = {}
-        val session = PrimaryDaemonSession(
-            scope,
-            { policy },
-            {
-                ready += it
-                onReady(it)
-            },
-            attachments,
-            { receive ->
-                object : IDaemonCallback.Default() {
-                    override fun onFrame(frame: String?) = receive(frame)
-                }
-            },
-        )
-        val observer = session.start()
-
-        fun attach(daemon: FakeDaemon, generation: Long): Attachment =
-            Attachment(daemon.service, generation).also { attachments.value = it }
-
-        suspend fun startRecord(store: AppStateStore, onPublish: (AppState) -> Unit = {}): PrimaryState {
-            var state = AppState()
-            val record = PrimaryState(store, scope, { state }, { next, _ ->
-                state = next
-                onPublish(next)
-            }) { error(it) }
-            record.start { loaded -> check(loaded) }
-            record.awaitLoad()
-            return record
-        }
-    }
-
-    private class FakeDaemon {
-        val calls = Channel<Call>(Channel.UNLIMITED)
-        private val binder = Proxy.newProxyInstance(
-            javaClass.classLoader,
-            arrayOf(IBinder::class.java),
-        ) { _, method, _ ->
-            when (method.name) {
-                "linkToDeath" -> null
-                "unlinkToDeath" -> true
-                else -> error(method.name)
-            }
-        } as IBinder
-        val service = Proxy.newProxyInstance(
-            javaClass.classLoader,
-            arrayOf(IDaemonService::class.java),
-        ) { _, method, args ->
-            when (method.name) {
-                "asBinder" -> binder
-                "call" -> {
-                    calls.trySend(Call(args[0] as String, args[1] as String, args[2] as IDaemonCallback))
-                    null
-                }
-                else -> error(method.name)
-            }
-        } as IDaemonService
-
-        suspend fun next(method: Method<*, *>): Call =
-            calls.receive().also { assertEquals(method.name, it.name) }
-
-        suspend fun answerIdentity() {
-            next(Methods.SystemHello).success(Methods.SystemHello, hello())
-            next(Methods.SystemStatus).success(
-                Methods.SystemStatus,
-                DaemonStatus(123, 1000, DaemonState.SERVING, BuildConfig.VERSION_CODE, 1010001, true, true, null),
-            )
-        }
-
-        suspend fun completeHandshake() {
-            answerIdentity()
-            next(Methods.SystemPolicy).success(Methods.SystemPolicy, Unit)
-            next(Methods.SystemPermissions).success(Methods.SystemPermissions, PermissionSnapshot(true, true, true, true))
-        }
-    }
-
-    private class Call(val name: String, val params: String, private val callback: IDaemonCallback) {
-        fun <R> success(method: Method<*, R>, value: R) {
-            callback.onFrame(FrameCodec.encode(Frame.Response(1, encodeJson(method.result, value))))
-        }
-
-        fun fail(code: ErrorCode) {
-            callback.onFrame(FrameCodec.encode(Frame.Failure(1, RpcError(code, code.name))))
-        }
-    }
-
-    private companion object {
-        val POLICY = DevicePolicy(false, false, false, false, emptyList())
-
-        fun hello(version: Int = BuildConfig.VERSION_CODE) = HelloResult(version, 123, 1000, DaemonState.SERVING)
     }
 }
