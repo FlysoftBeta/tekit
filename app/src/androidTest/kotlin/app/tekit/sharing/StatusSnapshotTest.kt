@@ -11,12 +11,13 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class StatusSnapshotTest {
-    private val reader = object : IPrimaryStatusReader.Stub() {
+    private val bridge = object : IPrimaryBridge.Stub() {
         override fun readPreferences(): LongArray = longArrayOf(0, 1)
+        override fun sync(nonce: String?, companion: IBinder?): Bundle? = null
     }
 
     @Test
-    fun emptyCursorWithReaderIsUnavailable() {
+    fun emptyCursorWithBridgeIsUnavailable() {
         cursor().use { assertNull(decodePrimaryStatusSnapshot(it)) }
     }
 
@@ -31,16 +32,17 @@ class StatusSnapshotTest {
     }
 
     @Test
-    fun snapshotRequiresPrimaryReader() {
+    fun snapshotRequiresPrimaryBridge() {
         cursor(arrayOf(1, 0), binder = null).use { assertNull(decodePrimaryStatusSnapshot(it)) }
         cursor(arrayOf(1, 0), binder = Binder()).use { assertNull(decodePrimaryStatusSnapshot(it)) }
     }
 
     @Test
-    fun validRowsSupplyPreferencesAndReader() {
+    fun validRowsSupplyPreferencesAndBridge() {
         val snapshot = checkNotNull(cursor(arrayOf(0, 0)).use(::decodePrimaryStatusSnapshot))
         assertEquals(SharedPrimaryPreferences(false, false), snapshot.preferences)
-        assertArrayEquals(longArrayOf(0, 1), snapshot.readPreferences())
+        assertEquals(bridge, snapshot.bridge)
+        assertArrayEquals(longArrayOf(0, 1), snapshot.bridge.readPreferences())
         cursor(arrayOf(1, 0)).use {
             assertEquals(SharedPrimaryPreferences(true, false), decodePrimaryStatusSnapshot(it)?.preferences)
         }
@@ -49,7 +51,7 @@ class StatusSnapshotTest {
     private fun cursor(
         vararg rows: Array<out Any?>,
         columns: Array<String> = STATUS_COLUMNS,
-        binder: IBinder? = reader,
+        binder: IBinder? = bridge,
     ): MatrixCursor = MatrixCursor(columns).apply {
         rows.forEach { addRow(it) }
         setExtras(Bundle().apply { putBinder(STATUS_READER, binder) })

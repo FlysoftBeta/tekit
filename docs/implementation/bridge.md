@@ -1,6 +1,6 @@
 # Bridge implementation
 
-Daemon attaches separately to Primary and Companion to serve App RPC. Primary and Companion communicate directly through two Android URI grants. Status sharing reads Primary's saved preferences. The VPN session carries live core status, a TUN descriptor and connection owner lookups. Each grant has its own lifetime and both channels work without Daemon. [Glossary](../glossary.md) · [Bridge primitive](../primitives/10-bridge.md)
+Daemon attaches separately to Primary and Companion to serve App RPC. Primary and Companion use one direct Android URI grant for saved preferences, live core status, a TUN descriptor and connection owner lookups. The Companion connection operates independently of Daemon. [Glossary](../glossary.md) · [Bridge primitive](../primitives/10-bridge.md)
 
 ## App–Daemon attachment
 
@@ -25,7 +25,7 @@ During instance handoff, `AppBridge.announce` offers the Binder to Primary befor
 
 ### App-side Binder replacement
 
-`DaemonRegistry` selects the most recently attached Binder and falls back to the most recent surviving Binder if it dies. Each selection gets a new generation, including duplicate attaches and restoration of a previously selected Binder. Death of a superseded Binder leaves the current selection in place. Death of the last Binder reports disconnection. Primary opens business RPC after completing its handshake for the selected attachment. Companion uses its own attachment for the fixed Primary Dock entry. [DaemonRegistry](../../app/src/main/kotlin/app/tekit/ipc/DaemonRegistry.kt) · [Primary handshake](app.md#daemon-握手与-companion-设置)
+`DaemonRegistry` selects the most recently attached Binder and falls back to the most recent surviving Binder if it dies. Each selection gets a new generation, including duplicate attaches and restoration of a previously selected Binder. Death of a superseded Binder leaves the current selection in place. Death of the last Binder reports disconnection. Primary opens business RPC after completing its handshake for the selected attachment. With a live Companion connection, Companion uses its own Daemon attachment for the fixed Primary Dock entry. [DaemonRegistry](../../app/src/main/kotlin/app/tekit/ipc/DaemonRegistry.kt) · [Primary handshake](app.md#daemon-握手与-companion-设置)
 
 ### RPC and descriptor ownership
 
@@ -57,64 +57,62 @@ Append new Daemon transactions to the end of the AIDL interface and keep the one
 
 ## Cross-profile handoff
 
-The **Connect Companion** (连接 Companion) action on Primary's Network page first establishes status sharing or reuses an active status grant. `PrimaryCompanionConnection` checks the selected work profile, Primary management authority and a disconnected VPN session before each handoff. `ProfileStatusSharingActivity` checks the grant in `:status_sharing` and reports success for a new grant only after matching the Android result to the outstanding request and verifying persisted read access. The Settings launcher waits for its window to resume before requesting VPN authorization. It keeps the action busy until the VPN receiver returns, and the live VPN session supplies connection status. Canceling status sharing ends the action. A VPN handoff failure leaves an accepted status grant available for the next attempt. [PrimaryCompanionConnection](../../app/src/main/kotlin/app/tekit/primary/PrimaryCompanionConnection.kt) · [ProfileStatusSharingActivity](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusSharingActivity.kt) · [Settings launcher](../../app/src/main/kotlin/app/tekit/ui/CompanionConnectionLauncher.kt)
+**Connect Companion** (连接 Companion) on Primary's Network page launches `ProfileStatusSharingActivity`. It checks Primary's management access and prepares one grant when the selected work profile has no active connection. `CompanionGrantIntent` disables the local receiver in the Managed Profile and requires exactly one match for the Intent, Android's system parent-profile forwarder. The forwarded action is `app.tekit.status.AUTHORIZE_COMPANION`, and its data grants persistable read access to exactly `content://<profileUser>@app.tekit.status-sharing/preferences/<profileUser>/<uuid>`. [Network UI](ui.md#network-ui) · [Grant launcher](../../app/src/main/kotlin/app/tekit/primary/CompanionGrantIntent.kt) · [Primary entry point](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusSharingActivity.kt)
 
-Each channel has its own Managed Profile to Main User Intent filter, receiving Activity and persistable read grant. [Primary’s grant launcher](../../app/src/main/kotlin/app/tekit/primary/CompanionGrantIntent.kt) disables the local receiver in the Managed Profile and checks that only Android’s system parent-profile forwarder matches the Intent. Missing, ambiguous or unexpected matches stop the handoff. Both receivers require the signature permission `app.tekit.permission.CROSS_PROFILE_BRIDGE` and reject extra ClipData or an Intent selector. Companion validates and accepts each grant on arrival. The combined action returns to Primary's Network page. The separate **Start sharing** (开始共享) action opens the status sharing page in Companion on success. VPN startup follows the saved switch and Android's local policy. [Receiver declarations](../../app/src/main/AndroidManifest.xml) · [Network UI](ui.md#network-ui) · [Status sharing UI](ui.md#profile-status-sharing-ui)
+<a id="grant-and-authorization"></a>
+
+Companion receives the Intent in `ProfileStatusAuthorizationActivity`, protected by the signature permission `app.tekit.permission.CROSS_PROFILE_BRIDGE`. It checks the calling component, source profile, local management authority, URI and flags. It rejects write and prefix grants, extra ClipData and Intent selectors. Companion persists the permission and queries Primary. Primary confirms the pending grant only after successfully reading its saved preferences. Companion requires one valid preference row and the expected bridge Binder to accept the grant. Both preferences can be off. [Receiver declaration](../../app/src/main/AndroidManifest.xml) · [Grant receiver](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusAuthorizationActivity.kt) · [Primary grant](../../app/src/main/kotlin/app/tekit/sharing/PrimaryStatusSharing.kt) · [Companion grant](../../app/src/main/kotlin/app/tekit/sharing/CompanionStatusSharing.kt)
+
+The receiver retains acceptance across rotation in a ViewModel and cancels it when management access is lost. Primary matches the Activity result to the outstanding request and checks the persisted grant before returning success. A pending request expires after two minutes. Failed or canceled acceptance releases the new grant, and Primary discards an unconfirmed request when its matching Activity result arrives.
 
 <a id="profile-status-sharing"></a>
+<a id="status-sharing"></a>
+<a id="read-only-binder"></a>
 
-## Status sharing
+## Primary bridge and shared preferences
 
-### Grant and authorization
+The page, receiver, Provider and live connection run in each user's main App process. Companion queries the exact granted URI with a null projection and no selection. The unexported `ProfileStatusProvider` returns `IPrimaryBridge` in cursor extras under `app.tekit.status.reader`. Companion closes the cursor and uses the Binder for subsequent exchanges. Primary binds the endpoint to the original URI and caller UID and validates the Main User package and app ID, selected profile, local authority, unlock state, and exact persisted read grant. Companion checks its own authority, selected source and permission before it uses the connection. [Provider](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusProvider.kt) · [IPrimaryBridge](../../app/src/main/aidl/app/tekit/sharing/IPrimaryBridge.aidl) · [Profile access](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusAccess.kt)
 
-Primary sends `app.tekit.status.AUTHORIZE_COMPANION` with a read grant for exactly `content://<profileUser>@app.tekit.status-sharing/preferences/<profileUser>/<uuid>`. Companion checks the calling component, source profile, local management authority, grant flags and URI before persisting the grant and querying Primary. Primary confirms a new grant only after reading the saved preferences. Companion requires one valid preference row and the matching reader Binder before it accepts the grant. Both switches may be off. Companion checks cancellation when it finishes validating the persisted grant. Cancellation during validation or an empty or malformed reply ends the handoff and Companion releases the new grant. A temporary read failure on an established grant leaves that grant available for retry. An outstanding request expires after two minutes. Primary cleans up an unconfirmed request when its matching Activity result arrives. Companion retains acceptance across rotation in a ViewModel and cancels it if management access is lost. [PrimaryStatusSharing](../../app/src/main/kotlin/app/tekit/sharing/PrimaryStatusSharing.kt) · [CompanionStatusSharing](../../app/src/main/kotlin/app/tekit/sharing/CompanionStatusSharing.kt) · [Status grant receiver](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusAuthorizationActivity.kt)
-
-Primary shares and serves preferences only for the selected work profile. Companion accepts and reads only from that profile. An unreadable, malformed or changed pointer closes the Primary page and hides Companion's values. Companion can revoke a grant while the source profile is unavailable. Restoring the selection lets both sides reuse a valid grant. [Work profile pointer](protocol.md#工作资料指针) · [ProfileStatusAccess](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusAccess.kt)
-
-### Read-only Binder
-
-Companion's first query to Primary's unexported `ProfileStatusProvider` uses the exact granted URI, a null projection and no selection. The cursor extras carry `IPrimaryStatusReader` under `app.tekit.status.reader`. Companion closes the cursor and uses `readPreferences()` for subsequent reads. The endpoint binds the original URI and caller UID. Primary checks the actual caller and verifies the Main User package and app ID, profile selection, management authority, unlock state and exact Android URI grant before and after reading the saved values. Companion rechecks its own authority, profile and persisted grant around the read. [ProfileStatusProvider](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusProvider.kt) · [IPrimaryStatusReader](../../app/src/main/aidl/app/tekit/sharing/IPrimaryStatusReader.aidl)
-
-The cursor contains one row and the Binder reply contains a `long[]` of two elements in the same order. Temporary record unavailability produces an empty cursor with the endpoint or an empty array from the Binder. [Preference record](state.md#shared-preference-record) · [ProfileStatusContract](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusContract.kt)
+The initial cursor and `IPrimaryBridge.readPreferences()` represent the same projection of Primary's published product record. The cursor contains one row. The Binder read returns a two-element `long[]` in column order. An unavailable preference record yields an empty cursor or array. [Preference record](state.md#shared-preference-record) · [Preference encoding](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusContract.kt)
 
 | Field | Value | Saved source |
 | --- | --- | --- |
 | `auto_activation_preference` | `0` or `1` | `config.autoActivation` |
 | `vpn_switch_preference` | `0` or `1` | `vpnWanted` |
 
-The foreground page and local Provider keep separate readers. Both fetch fresh values on each request and discard their cached Binder when a read fails. A `DeadObjectException` triggers one new query to the same authorized URI during that read. The foreground page observes the full grant URI. Primary notifies the parent path `content://app.tekit.status-sharing/preferences/<profileUser>` on either preference change. If a notification arrives during a foreground read, Companion discards the outdated reply, hides the values and reads again immediately. Periodic checks cover missed notifications and grant revocation. A paused or locked profile, lost endpoint or invalid reply makes the preferences unavailable. A missing URI or persisted grant calls for setup. [CompanionStatusReader](../../app/src/main/kotlin/app/tekit/sharing/CompanionStatusReader.kt) · [CompanionStatusReadSession](../../app/src/main/kotlin/app/tekit/sharing/CompanionStatusReadSession.kt)
+The live exchange uses the same preference projection. Companion publishes the authenticated values through `livePrimaryPreferences`, a `StateFlow<SharedPrimaryPreferences?>` that supplies its preference display, automatic Activation, forwarding and Dock eligibility. Only the current connection can publish or clear its snapshot. Loss of that connection clears the snapshot. [Live preferences](../../app/src/main/kotlin/app/tekit/sharing/LivePrimaryPreferences.kt) · [VPN behavior on connection loss](vpn-runtime.md#switch-and-per-user-policy)
 
 <a id="automatic-activation-preference-read"></a>
 
 ### Automatic Activation preference read
 
-Once Companion confirms Daemon absence, its activation worker calls `readSharedPrimaryPreferences(context)`. The local `ProfileStatusProvider` in `:status_sharing` accepts the call only from Companion's own UID and package and serializes background reads through its reader. An automatic attempt requires an explicit enabled value from the fresh, authorized read. This uses the existing status grant without opening the foreground page. [Automatic Activation](app.md#automatic-activation) · [ProfileStatusProvider](../../app/src/main/kotlin/app/tekit/sharing/ProfileStatusProvider.kt)
+Companion requires `autoActivation=true` in the live snapshot before checking for Daemon absence. After confirming absence, it asks the live bridge for a fresh `readPreferences()` and requires that reply to confirm the enabled value. It checks the live snapshot, the Main User mirror and the current activation prerequisites at dispatch. [Automatic Activation](app.md#automatic-activation)
 
-### Revocation
+<a id="revocation"></a>
 
-Each side keeps its grant record in device-protected `status-sharing` SharedPreferences. Primary clears confirmation and the request deadline before revoking the Android URI permission. Companion moves the URI to a pending release record before releasing the persisted read permission. Each side can retry permission release using the retained record if it fails. Revocation blocks reads through existing Binder references and applies independently of the VPN session. [PrimaryStatusSharing](../../app/src/main/kotlin/app/tekit/sharing/PrimaryStatusSharing.kt) · [CompanionStatusSharing](../../app/src/main/kotlin/app/tekit/sharing/CompanionStatusSharing.kt)
+### Revocation and recovery
+
+Each side keeps its grant record in device-protected `status-sharing` SharedPreferences. Primary clears confirmation and the request deadline before revoking the URI permission. Companion moves the URI to a pending release record before releasing the persisted permission. Either side can retry the release using the retained record. Disconnect ends preference access and the VPN exchange and invalidates existing Binder references to that grant.
+
+The same persisted URI can open a fresh Binder after process death, or restore the connection when the selected profile and management authority return. While the profile is locked, paused, or no longer selected, Companion treats its preferences as unavailable. Companion can release its saved grant while the source profile is unavailable. [Work profile pointer](protocol.md#工作资料指针)
 
 <a id="跨资料-vpn-会话"></a>
 
 ## Cross-profile VPN session
 
-### Grant and endpoint exchange
+<a id="grant-and-endpoint-exchange"></a>
 
-The [VPN session](../../vpn/src/main/kotlin/app/tekit/vpn/CrossProfileVpnSession.kt) supplies the qualified URI when the selected profile and Main User are available. Primary sends `app.tekit.vpn.AUTHORIZE_COMPANION` with a read grant for exactly `content://<profileUser>@app.tekit.vpn-session/connect/<profileUser>`. Companion checks the Intent and source profile, verifies its local management authority before taking the grant and again before saving the source user, and releases a newly acquired grant if it cannot save the record. The receiving Activity has up to 10 seconds to persist the grant and confirm the live session. Both sides use the current work profile pointer and check profile availability. If the selected profile changes or becomes unavailable, the session closes. Companion can reconnect with the same valid grant when the source profile becomes available and selected again. [VPN authorization](../../app/src/main/kotlin/app/tekit/vpn/CompanionVpnAuthorization.kt) · [VPN grant receiver](../../app/src/main/kotlin/app/tekit/vpn/CrossProfileVpnAuthorizationActivity.kt)
+### Endpoint exchange
 
-Companion calls `connect-vpn-session` on the granted URI's unexported Provider with a UUID nonce and its Binder in `endpoint`. Primary checks the caller package, Binder UID, user and persisted read grant. It exchanges endpoints with `authenticate(nonce, primary)`, checks `isActive(nonce)` and returns the nonce in `proof`. Companion checks the proof and reads authenticated Primary status before publishing `Connected`. Each side checks its own management authority along with the peer user, app ID and grant before serving endpoint calls. A failed authority check denies access and the session drops the peer. The persisted grant remains available for reconnection after authority returns. Both sides monitor Binder death. They check or refresh the session every two seconds, and Companion expires it six seconds after its last valid response. [CrossProfileVpnProvider](../../vpn/src/main/kotlin/app/tekit/vpn/CrossProfileVpnProvider.kt) · [CrossProfileVpnSession](../../vpn/src/main/kotlin/app/tekit/vpn/CrossProfileVpnSession.kt)
+Companion calls `IPrimaryBridge.sync(nonce, companion)` with a session UUID and its reverse `ICompanionVpnEndpoint` Binder. Primary checks the grant and the reverse endpoint's `isActive(nonce)`, then returns a `Bundle` containing the saved preference snapshot and core TUN status. A successful exchange establishes the live connection even with the saved VPN switch off. Each side validates its peer user and app ID, local authority and grant before serving endpoint calls. Both monitor Binder death. The session checks or refreshes the endpoint every two seconds, and Companion expires it six seconds after its last valid response. [Session implementation](../../vpn/src/main/kotlin/app/tekit/vpn/CrossProfileVpnSession.kt) · [Reverse endpoint](../../vpn/src/main/aidl/app/tekit/vpn/ICompanionVpnEndpoint.aidl)
 
 | Endpoint and method | Result |
 | --- | --- |
-| `IPrimaryVpnEndpoint.status(nonce)` | `coreTun` is `stopped`, `ready` or the current session's mounted token. `vpnWanted` is `1`, `0` or `-1` for unknown. |
-| `ICompanionVpnEndpoint.authenticate(nonce, primary)` and `isActive(nonce)` | Endpoint exchange and liveness for the nonce |
-| `ICompanionVpnEndpoint.take(out String[] token)` | A TUN descriptor copy and its token in a one-element array |
-| `ICompanionVpnEndpoint.resolve(protocol, source, sourcePort, target, targetPort)` | Main User package name or `null` for a TCP or UDP connection with IPv4 or IPv6 address bytes |
-
-[IPrimaryVpnEndpoint](../../vpn/src/main/aidl/app/tekit/vpn/IPrimaryVpnEndpoint.aidl) · [ICompanionVpnEndpoint](../../vpn/src/main/aidl/app/tekit/vpn/ICompanionVpnEndpoint.aidl)
+| `IPrimaryBridge.sync(nonce, companion)` | `preferences` contains the same two-element `long[]` as `readPreferences()`. `coreTun` is `stopped`, `ready` or the current session's mounted token. |
+| `ICompanionVpnEndpoint.isActive(nonce)` | Whether the reverse endpoint is active for the session nonce. |
+| `ICompanionVpnEndpoint.take(out String[] token)` | A TUN descriptor copy and its token in a one-element array. |
+| `ICompanionVpnEndpoint.resolve(protocol, source, sourcePort, target, targetPort)` | Main User package name or `null` for a TCP or UDP connection with IPv4 or IPv6 address bytes. |
 
 ### Descriptor ownership and disconnection
 
-Companion's VPN service owns the original TUN. The session owns a published copy identified by a token formed from the session nonce and TUN UUID. Publishing the same token reuses the retained copy. Replacing or withdrawing the token closes that copy. Session loss, a stopped core or an inactive VPN switch clears the publication. Primary's service closes any received copy it has yet to mount. The native listener owns the descriptor after transfer. Main User owner lookups require a published TUN lease for the current session. [VPN runtime](vpn-runtime.md)
-
-Primary disconnects by revoking the VPN URI grant. Companion disconnects by releasing its persisted read permission and clearing the saved source user. Either action closes the VPN session independently of status sharing. [CrossProfileVpnSession](../../vpn/src/main/kotlin/app/tekit/vpn/CrossProfileVpnSession.kt)
+Companion's VPN service owns the original TUN. The session owns a published copy identified by a token formed from the session nonce and TUN UUID. Publishing the same token reuses the retained copy. Replacing or withdrawing the token closes that copy. Connection loss, a stopped core or a saved off value clears the publication. Primary's service owns any received copy it has yet to mount. The native listener owns the descriptor after transfer. Main User owner lookups require a published TUN lease for the current session. [VPN runtime](vpn-runtime.md)

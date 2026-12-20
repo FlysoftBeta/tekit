@@ -80,7 +80,7 @@ class ManagementStatusInstrumentedTest {
             Intent(app, MainUserVpnActivity::class.java),
             R.string.vpn_main_title,
             R.string.vpn_policy_title,
-            R.string.vpn_pair_status,
+            R.string.companion_connection_status,
             R.string.connect_companion_action,
             R.string.network_vpn_start,
             R.string.status_sharing_receive,

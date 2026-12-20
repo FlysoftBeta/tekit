@@ -32,11 +32,13 @@ import app.tekit.ui.ProductUiEntry
 import app.tekit.ui.SectionRow
 import app.tekit.ui.SettingsSection
 import app.tekit.ui.TekitTheme
+import app.tekit.ui.connectionStatusLabel
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -47,8 +49,6 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
     private val primary = currentUserId() != Endpoints.USER_ID
     private val connectCompanion get() = intent.getBooleanExtra(EXTRA_CONNECT_COMPANION, false)
     private var refresh: Job? = null
-    private var companionSession: CompanionStatusReadSession? = null
-    private var expiry: Job? = null
     private var revocation: Job? = null
     private var companionStatus by mutableStateOf<CompanionStatusView>(CompanionStatusView.Unavailable)
     private var primaryStatus by mutableStateOf(PrimarySharingView.Unavailable)
@@ -88,7 +88,7 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
     override fun onProductResume() {
         foreground = true
         if (connectCompanion) {
-            if (pairingPreparation == null && pairingReceipt == null) beginPairing()
+            if (pairingPreparation == null && pairingReceipt == null) beginConnection()
         } else {
             startRefresh()
         }
@@ -137,10 +137,6 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
     private fun stopRefresh() {
         refresh?.cancel()
         refresh = null
-        companionSession?.close()
-        companionSession = null
-        expiry?.cancel()
-        expiry = null
         companionStatus = CompanionStatusView.Unavailable
         primaryStatus = PrimarySharingView.Unavailable
     }
@@ -148,33 +144,23 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
     private fun startRefresh() {
         stopRefresh()
         if (!foreground || mutating || !checkManagementAccess()) return
-        val session = if (primary) null else CompanionStatusReadSession()
-        companionSession = session
         refresh = lifecycleScope.launch {
-            try {
+            if (primary) {
                 while (foreground && checkManagementAccess()) {
-                    if (session == null) {
-                        val next = withContext(Dispatchers.IO) { primarySharing.view() }
-                        if (!checkManagementAccess()) break
-                        primaryStatus = next
-                        if (next == PrimarySharingView.Inactive) pairingReceipt = null
-                        delay(REFRESH_MS)
-                    } else {
-                        val next = withContext(Dispatchers.IO) { companionSharing.view(session.reader) }
-                        if (!checkManagementAccess()) break
-                        session.updateObservation(companionSharing::observe)
-                        val current = session.takeDisplayableView(next)
-                        companionStatus = current ?: CompanionStatusView.Unavailable
-                        expiry?.cancel()
-                        expiry = if (current is CompanionStatusView.Ready) launch {
-                            delay(DISPLAY_LIFETIME_MS)
-                            companionStatus = CompanionStatusView.Unavailable
-                        } else null
-                        if (current != null) session.awaitRefresh(REFRESH_MS)
-                    }
+                    val next = withContext(Dispatchers.IO) { primarySharing.view() }
+                    if (!checkManagementAccess()) break
+                    primaryStatus = next
+                    if (next == PrimarySharingView.Inactive) pairingReceipt = null
+                    delay(REFRESH_MS)
                 }
-            } finally {
-                session?.close()
+            } else {
+                livePrimaryPreferences.collectLatest { preferences ->
+                    if (preferences == null && companionStatus is CompanionStatusView.Ready) {
+                        companionStatus = CompanionStatusView.Unavailable
+                    }
+                    val next = withContext(Dispatchers.IO) { companionSharing.liveView(preferences) }
+                    if (checkManagementAccess()) companionStatus = next
+                }
             }
         }
     }
@@ -183,22 +169,15 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
     private fun SharingControls() {
         SettingsSection(stringResource(R.string.status_sharing_outgoing)) {
             SectionRow { Hint(stringResource(R.string.status_sharing_explanation)) }
-            SectionRow {
-                Hint(stringResource(when (primaryStatus) {
-                    PrimarySharingView.Unavailable -> R.string.status_sharing_authorization_unavailable
-                    PrimarySharingView.Inactive -> R.string.status_sharing_unpaired
-                    PrimarySharingView.Pending -> R.string.status_sharing_waiting
-                    PrimarySharingView.Shared -> R.string.status_sharing_shared
-                }))
-            }
+            SectionRow { Hint(stringResource(primaryStatus.connectionStatusLabel)) }
             when (primaryStatus) {
                 PrimarySharingView.Inactive -> LinkItem(
                     title = stringResource(R.string.status_sharing_pair_action),
                     enabled = !mutating && pairingReceipt == null,
-                    onClick = ::beginPairing,
+                    onClick = ::beginConnection,
                 )
                 PrimarySharingView.Pending, PrimarySharingView.Shared, PrimarySharingView.Unavailable -> {
-                    RevokeAction { revoke(primarySharing::revoke) }
+                    DisconnectAction { disconnect(primarySharing::revoke) }
                 }
             }
         }
@@ -221,7 +200,7 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
                     DetailRow(stringResource(R.string.status_sharing_vpn_switch), preferenceLabel(status.preferences.vpnWanted))
                 }
             }
-            if (status != CompanionStatusView.Unpaired) RevokeAction { revoke(companionSharing::revoke) }
+            if (status != CompanionStatusView.Unpaired) DisconnectAction { disconnect(companionSharing::revoke) }
         }
     }
 
@@ -231,7 +210,7 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
     )
 
     @Composable
-    private fun RevokeAction(onClick: () -> Unit) {
+    private fun DisconnectAction(onClick: () -> Unit) {
         LinkItem(
             title = stringResource(R.string.status_sharing_revoke),
             enabled = !mutating,
@@ -240,7 +219,7 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
         )
     }
 
-    private fun beginPairing() {
+    private fun beginConnection() {
         if (!foreground || mutating || pairingReceipt != null || !checkManagementAccess()) return
         mutating = true
         stopRefresh()
@@ -266,17 +245,15 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
                     lastRequestCode = lastRequestCode % 0xffff + 1
                     pairingReceipt = StatusPairingReceipt(lastRequestCode, pairing.token)
                     try {
-                        val authorization = pairing.intent
-                        if (connectCompanion) authorization.putExtra(EXTRA_CONNECT_COMPANION, true)
                         @Suppress("DEPRECATION")
-                        startActivityForResult(authorization, lastRequestCode)
+                        startActivityForResult(pairing.intent, lastRequestCode)
                         launched = true
                     } catch (_: RuntimeException) {
                         pairingReceipt = null
                     }
                 }
                 if (!launched) {
-                    if (connectCompanion) finishConnection(shared = false) else showPairingFailure()
+                    if (connectCompanion) finishConnection(shared = false) else showConnectionFailure()
                 }
             } finally {
                 if (!launched) prepared?.let { pairing ->
@@ -290,11 +267,11 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
 
     private fun finishConnection(shared: Boolean) {
         if (!checkManagementAccess()) return
-        if (shared) setResult(Activity.RESULT_OK) else showPairingFailure()
+        if (shared) setResult(Activity.RESULT_OK) else showConnectionFailure()
         finish()
     }
 
-    private fun showPairingFailure() {
+    private fun showConnectionFailure() {
         Toast.makeText(this, R.string.status_sharing_pair_failed, Toast.LENGTH_LONG).show()
     }
 
@@ -304,7 +281,7 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
         }
     }
 
-    private fun revoke(revokeGrant: () -> Boolean) {
+    private fun disconnect(revokeGrant: () -> Boolean) {
         if (mutating || !checkManagementAccess()) return
         mutating = true
         stopRefresh()
@@ -322,7 +299,6 @@ class ProfileStatusSharingActivity : ManagementGatedActivity() {
         private const val PAIRING_REQUEST_CODE = "statusSharingRequestCode"
         private const val PAIRING_TOKEN = "statusSharingPairingToken"
         private const val REFRESH_MS = 1_000L
-        private const val DISPLAY_LIFETIME_MS = 2_000L
 
         internal fun intent(context: Context): Intent = Intent(context, ProfileStatusSharingActivity::class.java)
 

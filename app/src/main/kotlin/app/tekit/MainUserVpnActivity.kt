@@ -15,11 +15,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tekit.companion.CompanionVpnStartup
 import app.tekit.protocol.describe
 import app.tekit.sharing.ProfileStatusSharingActivity
+import app.tekit.sharing.livePrimaryPreferences
 import app.tekit.ui.LinkItem
 import app.tekit.ui.ManagementGatedActivity
 import app.tekit.ui.PageContent
 import app.tekit.ui.ProductUiEntry
-import app.tekit.ui.ProfileVpnSessionStatus
+import app.tekit.ui.CompanionConnectionStatus
 import app.tekit.ui.SettingsItem
 import app.tekit.ui.SettingsSection
 import app.tekit.ui.TekitIcons
@@ -27,7 +28,6 @@ import app.tekit.ui.TekitTheme
 import app.tekit.ui.localVpnReadiness
 import app.tekit.ui.vpnStateLabel
 import app.tekit.vpn.CrossProfileVpnSession
-import app.tekit.vpn.CrossProfileVpnState
 import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnStartupPolicy
@@ -48,8 +48,13 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                     Box(Modifier.padding(insets)) {
                         val state by VpnController.state.collectAsStateWithLifecycle()
                         val session by CrossProfileVpnSession.state.collectAsStateWithLifecycle()
-                        val wanted by CrossProfileVpnSession.vpnWanted.collectAsStateWithLifecycle()
-                        val readiness = localVpnReadiness(wanted)
+                        val preferences by livePrimaryPreferences.collectAsStateWithLifecycle()
+                        val wanted = preferences?.vpnWanted
+                        val readiness = if (wanted == null) {
+                            ProfileVpnReadiness.UNAVAILABLE
+                        } else {
+                            localVpnReadiness(wanted)
+                        }
                         val scope = rememberCoroutineScope()
                         PageContent {
                             SettingsSection(stringResource(R.string.vpn_main_title)) {
@@ -61,7 +66,7 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                                     title = stringResource(R.string.network_vpn_state),
                                     summary = vpnStateLabel(this@MainUserVpnActivity, state),
                                 )
-                                ProfileVpnSessionStatus(session)
+                                CompanionConnectionStatus(session)
                                 SettingsItem(
                                     title = stringResource(R.string.vpn_intent_title),
                                     summary = stringResource(
@@ -72,13 +77,7 @@ class MainUserVpnActivity : ManagementGatedActivity() {
                                         },
                                     ),
                                 )
-                                if (session == CrossProfileVpnState.Disconnected) {
-                                    SettingsItem(
-                                        title = stringResource(R.string.connect_companion_action),
-                                        summary = stringResource(R.string.vpn_pair_main_instructions),
-                                    )
-                                } else if (session == CrossProfileVpnState.Connected &&
-                                    wanted == true && !VpnStartupPolicy.isLive(state) &&
+                                if (wanted == true && !VpnStartupPolicy.isLive(state) &&
                                     readiness in retryablePolicyStates
                                 ) {
                                     LinkItem(

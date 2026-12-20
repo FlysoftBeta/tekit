@@ -16,9 +16,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import app.tekit.primary.mdm.BootNetworkProbe
 import app.tekit.primary.mdm.BootNetworkState
 import app.tekit.R
+import app.tekit.sharing.PrimarySharingView
+import app.tekit.sharing.PrimaryStatusSharing
+import app.tekit.sharing.ProfileStatusSharingActivity
 import app.tekit.vpn.ProfileVpnPolicy
 import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.state.AppConfig
@@ -41,7 +47,7 @@ internal fun NetworkScreen(
     onEnableVpn: () -> Unit,
     onDisableVpn: () -> Unit,
     connectingCompanion: Boolean,
-    onConnectCompanion: () -> Unit,
+    onConnectCompanion: (PrimarySharingView) -> Unit,
     onReload: () -> Unit,
     onOpenPanel: () -> Unit,
     onEditConfig: () -> Unit,
@@ -92,18 +98,7 @@ internal fun NetworkScreen(
             onEnableVpn = onEnableVpn,
             onRequestDisable = { showDisable = true },
         )
-        SettingsSection(stringResource(R.string.vpn_main_title)) {
-            ProfileVpnSessionStatus(vpnSession)
-            if (vpnSession == CrossProfileVpnState.Disconnected) {
-                LinkItem(
-                    title = stringResource(R.string.connect_companion_action),
-                    summary = stringResource(R.string.connect_companion_summary),
-                    icon = TekitIcons.Vpn,
-                    enabled = !connectingCompanion,
-                    onClick = onConnectCompanion,
-                )
-            }
-        }
+        CompanionConnectionSection(vpnSession, connectingCompanion, onConnectCompanion)
         SettingsSection(stringResource(R.string.network_kernel_title)) {
             LinkItem(
                 title = stringResource(R.string.proxy_panel),
@@ -149,6 +144,43 @@ internal fun NetworkScreen(
             },
             onDismiss = { showDisable = false },
         )
+    }
+}
+
+@Composable
+private fun CompanionConnectionSection(
+    vpnSession: CrossProfileVpnState,
+    connecting: Boolean,
+    onConnect: (PrimarySharingView) -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val sharing by produceState(PrimarySharingView.Unavailable, context, lifecycle) {
+        val connection = PrimaryStatusSharing(context.applicationContext)
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                value = withContext(Dispatchers.IO) { connection.view() }
+                delay(1_000L)
+            }
+        }
+    }
+    SettingsSection(stringResource(R.string.status_sharing_title)) {
+        CompanionConnectionStatus(vpnSession)
+        if (sharing == PrimarySharingView.Inactive) {
+            LinkItem(
+                title = stringResource(R.string.connect_companion_action),
+                summary = stringResource(R.string.connect_companion_summary),
+                enabled = !connecting,
+                onClick = { onConnect(sharing) },
+            )
+        } else {
+            LinkItem(
+                title = stringResource(R.string.status_sharing_outgoing),
+                summary = stringResource(sharing.connectionStatusLabel),
+                enabled = !connecting,
+                onClick = { context.startActivity(ProfileStatusSharingActivity.intent(context)) },
+            )
+        }
     }
 }
 
@@ -219,14 +251,14 @@ internal fun localVpnReadiness(wanted: Boolean?): ProfileVpnReadiness {
 }
 
 @Composable
-internal fun ProfileVpnSessionStatus(session: CrossProfileVpnState) {
+internal fun CompanionConnectionStatus(session: CrossProfileVpnState) {
     SettingsItem(
-        title = stringResource(R.string.vpn_pair_status),
+        title = stringResource(R.string.companion_connection_status),
         summary = stringResource(
             when (session) {
-                CrossProfileVpnState.Disconnected -> R.string.vpn_pair_disconnected
-                CrossProfileVpnState.Connecting -> R.string.vpn_pair_connecting
-                CrossProfileVpnState.Connected -> R.string.vpn_pair_connected
+                CrossProfileVpnState.Disconnected -> R.string.companion_connection_disconnected
+                CrossProfileVpnState.Connecting -> R.string.companion_connection_connecting
+                CrossProfileVpnState.Connected -> R.string.companion_connection_connected
             },
         ),
     )

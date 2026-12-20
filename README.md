@@ -19,9 +19,9 @@ Copy-Item boot/config.example/installer.json boot/config/installer.json -Confirm
 
 配置完成后运行 `node boot/installer/index.js`。设备端验证资料的 Profile Owner 和就绪状态，并等待 Primary 页面回执。Host 核对回执中的资料和版本、资料标记及安装结果，另外报告 Daemon 辅助启动的观测结果。Daemon 会话由 Primary 与 Daemon 建立。[Companion 设置](docs/idea/companion.md)负责 Main User 的安装与配置。参数和排错见 [Host 使用说明](boot/README.md)与[设备端部署](docs/implementation/bootstrap-helper.md)。
 
-工作资料注册授予该资料的 Profile Owner 权限，可以验收资料内的 Primary。Companion 设置完成后，可以按触发条件验收自动激活。Main User 的启动器和 Assistant 跳转、VPN 管理和转发，需要 tekit 另行取得 Main User 的 Device Owner 或 Profile Owner 权限，且指定管理员组件已激活并可读取本侧 VPN 策略。缺少主侧授权时，对应页面显示只读权限状态。
+Work profile registration grants Primary Profile Owner authority. In Main User, the launcher, Assistant and VPN require tekit as Device Owner or Profile Owner, with an active admin component and access to local VPN policy. When that authority is missing, these entry points show read-only guidance.
 
-On Primary's Network page, tap “连接 Companion” to share the saved automatic Activation and VPN preferences and connect Main User VPN forwarding and connection owner lookup. The saved VPN switch keeps its current value. For status sharing on its own, tap “开始共享” on Primary's status sharing page. Each channel uses an independently revocable Android URI grant. [Network UI](docs/implementation/ui.md#network-ui) · [Status sharing](docs/implementation/ui.md#profile-status-sharing-ui)
+On Primary's Network page, tap **Connect Companion** (连接 Companion). Companion requires live preferences from Primary to open Dock, attempt automatic Activation or use Main User VPN forwarding. Primary's saved VPN switch controls whether the VPN runs. Disconnecting from either side clears access to those preferences and stops Main User forwarding. [Companion connection](docs/idea/companion.md#connect-companion) · [Network UI](docs/implementation/ui.md#network-ui)
 
 ## 开发验证
 

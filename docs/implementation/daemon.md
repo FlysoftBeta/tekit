@@ -68,7 +68,7 @@ Primary sends `DevicePolicy` through `system.policy`. The Ensure engine stores t
 
 With Companion installed, `system.policy` applies the policy and starts the loop, and `system.repair` applies the current policy and returns a snapshot. When Companion is absent, policy calls only record the policy and repair calls only return a snapshot. `system.permissions` reads the snapshot. All three methods return `UNAVAILABLE` before the engine exists.
 
-The permission snapshot reports whether Android has enabled accessibility and listed tekit's service in Main User (`accessibility`). Each app checks VPN authorization, Always-on VPN and Lockdown in its own Android user. Ensure mirrors `DevicePolicy.autoActivation` to the Main User `AUTO_ACTIVATION_ENABLED_KEY` as `1` or `0` for Companion to read. [VPN runtime](vpn-runtime.md) · [Automatic Activation preference](bridge.md#automatic-activation-preference-read)
+The permission snapshot reports whether Android has enabled accessibility and listed tekit's service in Main User (`accessibility`). Each app checks VPN authorization, Always-on VPN and Lockdown in its own Android user. Ensure mirrors `DevicePolicy.autoActivation` to the Main User `AUTO_ACTIVATION_ENABLED_KEY` as `1` or `0`. Companion uses that mirror together with the live preference snapshot to decide whether to attempt automatic Activation. [VPN runtime](vpn-runtime.md) · [Automatic Activation preference](bridge.md#automatic-activation-preference-read)
 
 ## Companion setup and recovery
 

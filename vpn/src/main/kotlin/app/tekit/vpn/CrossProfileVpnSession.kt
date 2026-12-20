@@ -1,12 +1,8 @@
 package app.tekit.vpn
 
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Binder
 import android.os.Build
-import android.os.Bundle
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
@@ -17,31 +13,19 @@ import java.io.Closeable
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 enum class CrossProfileVpnState { Disconnected, Connecting, Connected }
 
 /** Process-local entry points for the Primary core and the Main User VPN. */
 object CrossProfileVpnSession {
-    const val AUTHORIZATION_ACTION = "app.tekit.vpn.AUTHORIZE_COMPANION"
-
     @Volatile
     private var installation: Installation? = null
     internal val processMode: VpnProcessMode
@@ -57,54 +41,31 @@ object CrossProfileVpnSession {
     internal val companionOwnerBridge: CompanionOwnerBridge?
         get() = coreSession
     private val mutableState = MutableStateFlow(CrossProfileVpnState.Disconnected)
+    /** Technical availability of the cross-profile TUN endpoint. */
     val state = mutableState.asStateFlow()
-    private val mutableVpnWanted = MutableStateFlow<Boolean?>(null)
-    /** The current authenticated Primary intent as observed by the Companion. */
-    val vpnWanted: StateFlow<Boolean?> = mutableVpnWanted.asStateFlow()
 
-    /** Installs the process mode and a live management authority check for the local role. */
+    /** Installs the process mode, local authority check and common profile connection. */
     @Synchronized
     fun install(
         context: Context,
         mode: VpnProcessMode,
         managedProfileUser: () -> Int?,
         hasLocalAuthority: () -> Boolean,
+        bridge: ProfileBridge,
     ) {
         require(mode != VpnProcessMode.DISABLED)
         check(installation == null)
 
         val current = VpnProfileSession(
-            context.applicationContext, mutableState, mutableVpnWanted, managedProfileUser, hasLocalAuthority,
+            context.applicationContext, mutableState, managedProfileUser, hasLocalAuthority, bridge,
         ).takeIf { it.validLocalProfile(mode) }
         installation = Installation(mode, current)
-        current?.monitor()
+        current?.monitor(mode)
     }
 
-    /** Publishes the Primary's VPN intent independently of whether its core is running. */
-    fun setVpnWanted(wanted: Boolean) {
-        coreSession?.setVpnWanted(wanted)
-    }
-
-    /** The session URI that Primary can share while both users are available. */
-    fun authorizationUri(context: Context): Uri? {
-        val current = coreSession ?: return null
-        if (context.packageName != current.context.packageName || !current.primarySourceAvailable()) return null
-        return current.qualifiedUri(current.userId)
-    }
-
-    /** Releases the Companion's persisted grant or revokes the Primary's outgoing grant. */
-    suspend fun disconnect() {
-        session?.disconnect()
-    }
-
-    fun incomingGrant(intent: Intent): Uri? {
-        if (intent.action != AUTHORIZATION_ACTION || intent.clipData != null || intent.selector != null) return null
-        return forwarderSession?.incomingGrant(intent.data, intent.flags)
-    }
-
-    /** Rechecks authorization inside the serialized write, immediately before storing the grant. */
-    suspend fun acceptGrant(uri: Uri, canPersist: () -> Boolean): Boolean =
-        session?.acceptGrant(uri, canPersist) == true
+    /** Serves an authorized Primary bridge call under the Companion's original Binder identity. */
+    fun coreTunStatus(connectionId: String, nonce: String, companion: IBinder): String? =
+        coreSession?.coreTunStatus(connectionId, nonce, companion)
 
     internal fun reportCoreTun(ready: Boolean, token: String? = null) {
         coreSession?.reportCoreTun(ready, token)
@@ -114,56 +75,42 @@ object CrossProfileVpnSession {
 
     internal fun handlesForwarderAcknowledgment(): Boolean = forwarderSession != null
 
-    internal fun forwarderAttached(): Boolean = session?.forwarderAttached() == true
+    internal fun forwarderAttached(): Boolean = forwarderSession?.forwarderAttached() == true
 
     internal fun forwarderAttachFailed() {
-        session?.forwarderAttachFailed()
+        forwarderSession?.forwarderAttachFailed()
     }
-
-    internal fun connect(callerPackage: String?, nonce: String, endpoint: IBinder): String? =
-        coreSession?.connect(callerPackage, nonce, endpoint)
 
     private class Installation(val mode: VpnProcessMode, val session: VpnProfileSession?)
 }
 
 private class VpnProfileSession(
-    val context: Context,
+    private val context: Context,
     private val state: MutableStateFlow<CrossProfileVpnState>,
-    private val vpnWanted: MutableStateFlow<Boolean?>,
     private val managedProfileUser: () -> Int?,
     private val hasLocalAuthority: () -> Boolean,
+    private val bridge: ProfileBridge,
 ) : CompanionTunChannel, CompanionOwnerBridge {
     private val userManager = context.getSystemService(UserManager::class.java)
     private val ownUid = Process.myUid()
-    val userId = ownUid / UID_RANGE
-    private val store by lazy { context.getSharedPreferences("vpn-profile-session", Context.MODE_PRIVATE) }
+    private val userId = ownUid / UID_RANGE
     private val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val companionUpdates = Mutex()
     private val lock = Any()
     private val lease = PublishedTun<ParcelFileDescriptor>()
     private val owners by lazy { ConnectionOwners(context) }
     private var primaryPeer: PrimaryPeer? = null
     private var companionPeer: CompanionEndpoint? = null
-    private var grantRevision = 0L
-    private var companionDisconnecting = false
     private var primaryAttempt = 0L
-    private var retryAfter = 0L
+    private var backhaulRetry: BackhaulRetry? = null
 
     @Volatile
-    private var coreTunStatus = CORE_STOPPED
-
-    @Volatile
-    private var primaryVpnWanted: Boolean? = null
-
-    fun setVpnWanted(wanted: Boolean) {
-        primaryVpnWanted = wanted
-    }
+    private var coreTun = CORE_STOPPED
 
     fun reportCoreTun(ready: Boolean, token: String?) {
-        coreTunStatus = if (ready) token ?: CORE_READY else CORE_STOPPED
+        coreTun = if (ready) token ?: CORE_READY else CORE_STOPPED
     }
 
-    fun validLocalProfile(mode: VpnProcessMode = VpnProcessMode.current): Boolean = runCatching {
+    fun validLocalProfile(mode: VpnProcessMode): Boolean = runCatching {
         val manager = userManager ?: return false
         val ownPackage = context.packageManager.getPackagesForUid(ownUid)?.singleOrNull()
         if (ownPackage != context.packageName) return false
@@ -176,269 +123,117 @@ private class VpnProfileSession(
         }
     }.getOrDefault(false)
 
-    fun primarySourceAvailable(): Boolean = runCatching {
-        matchesVpnSource(userId, managedProfileUser) {
-            val manager = userManager ?: return@matchesVpnSource false
-            validLocalProfile(VpnProcessMode.CORE) && manager.isUserUnlocked &&
-                manager.isUserUnlocked(profileHandle(MAIN_USER))
-        }
-    }.getOrDefault(false)
-
-    private fun companionSourceAvailable(peerUser: Int): Boolean = runCatching {
-        matchesVpnSource(peerUser, managedProfileUser) {
-            val manager = userManager ?: return@matchesVpnSource false
-            val profile = profileHandle(peerUser)
-            manager.isUserUnlocked && profile in manager.userProfiles &&
-                !manager.isQuietModeEnabled(profile) && manager.isUserUnlocked(profile)
-        }
-    }.getOrDefault(false)
-
-    private fun localUri(sourceUser: Int): Uri =
-        Uri.parse("content://${context.packageName}.vpn-session/connect/$sourceUser")
-
-    fun qualifiedUri(sourceUser: Int): Uri =
-        localUri(sourceUser).buildUpon()
-            .encodedAuthority("$sourceUser@${context.packageName}.vpn-session")
-            .build()
-
-    fun incomingGrant(uri: Uri?, flags: Int): Uri? {
-        val required = READ or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-        val forbidden = Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-        if ((flags and required) != required || (flags and forbidden) != 0) return null
-        val peerUser = uri?.userInfo?.toIntOrNull() ?: return null
-        return uri.takeIf { it == qualifiedUri(peerUser) && companionSourceAvailable(peerUser) }
-    }
-
-    suspend fun acceptGrant(uri: Uri, canPersist: () -> Boolean): Boolean {
-        val acceptedRevision = AtomicReference<Long?>(null)
-        val result = CompletableDeferred<Long?>()
-        val persist = worker.launch {
-            val revision = companionUpdates.withLock { persistGrant(uri, canPersist) }
-            acceptedRevision.set(revision)
-            if (!result.complete(revision) && revision != null) abandonGrantAttempt(revision)
-        }
-        var connected = false
-        try {
-            connected = withTimeoutOrNull(AUTHORIZATION_TIMEOUT_MS) {
-                val accepted = result.await() ?: return@withTimeoutOrNull false
-                state.first {
-                    synchronized(lock) {
-                        grantRevision != accepted ||
-                            (companionPeer?.revision == accepted && it == CrossProfileVpnState.Connected)
-                    }
-                }
-                synchronized(lock) {
-                    companionPeer?.revision == accepted && state.value == CrossProfileVpnState.Connected
-                }
-            } ?: false
-            return connected
-        } finally {
-            if (!connected) {
-                result.cancel()
-                persist.cancel()
-                acceptedRevision.get()?.let(::abandonGrantAttempt)
-            }
-        }
-    }
-
-    private fun abandonGrantAttempt(revision: Long) {
-        synchronized(lock) {
-            if (revision == grantRevision) resetCompanionGrant()
-        }
-    }
-
-    private suspend fun persistGrant(uri: Uri, canPersist: () -> Boolean): Long? {
-        try {
-            val peerUser = uri.userInfo?.toIntOrNull() ?: return null
-            if (VpnProcessMode.current != VpnProcessMode.FORWARDER || !validLocalProfile() ||
-                uri != qualifiedUri(peerUser)
-            ) return null
-            val previousUser = store.getInt(PEER_USER, -1)
-            val local = localUri(peerUser)
-            val hadPersistedGrant = context.contentResolver.persistedUriPermissions.any {
-                it.isReadPermission && (it.uri == uri || it.uri == local)
-            }
-            currentCoroutineContext().ensureActive()
-            if (!canPersist() || !companionSourceAvailable(peerUser)) return null
-            context.contentResolver.takePersistableUriPermission(uri, READ)
-            var committed = false
-            try {
-                currentCoroutineContext().ensureActive()
-                if (!canPersist() || !companionSourceAvailable(peerUser)) return null
-                if (!store.edit().putInt(PEER_USER, peerUser).commit()) return null
-                committed = true
-                val revision = synchronized(lock) { resetCompanionGrant() }
-                if (previousUser >= 0 && previousUser != peerUser) {
-                    runCatching {
-                        context.contentResolver.releasePersistableUriPermission(qualifiedUri(previousUser), READ)
-                    }
-                }
-                return revision
-            } finally {
-                if (!committed && !hadPersistedGrant) {
-                    runCatching { context.contentResolver.releasePersistableUriPermission(uri, READ) }
-                }
-            }
-        } catch (canceled: kotlinx.coroutines.CancellationException) {
-            throw canceled
-        } catch (_: RuntimeException) {
-            return null
-        }
-    }
-
-    fun monitor() {
+    fun monitor(mode: VpnProcessMode) {
         worker.launch {
             var refresh: Job? = null
             while (true) {
-                if (VpnProcessMode.current == VpnProcessMode.CORE) {
-                    val peer = synchronized(lock) { primaryPeer }
-                    if (peer != null && (!primaryAuthorized(peer.uid, peer.pid) || !peer.companionIsActive())) {
-                        dropPrimaryPeer(peer)
-                    }
+                if (mode == VpnProcessMode.CORE) {
+                    val peer = currentPrimaryPeer()
+                    if (peer != null && !peer.companionIsActive()) dropPrimaryPeer(peer)
                 } else {
-                    val peer = synchronized(lock) { companionPeer }
-                    if (peer != null &&
-                        (!peer.fresh(SystemClock.elapsedRealtime()) || !companionAuthorized(peer.user))
-                    ) {
-                        dropCompanionPeer(peer)
-                    }
-                    if (refresh?.isActive != true && userManager?.isUserUnlocked == true) {
-                        val revision = synchronized(lock) { grantRevision }
-                        refresh = worker.launch { runCatching { refreshCompanion(revision) } }
+                    currentCompanionPeer()
+                    if (refresh?.isActive != true) {
+                        refresh = worker.launch { refreshCompanion() }
                     }
                 }
-                delay(2_000)
+                delay(REFRESH_INTERVAL_MS)
             }
         }
     }
 
-    private fun refreshCompanion(revision: Long) {
-        val peerUser = store.getInt(PEER_USER, -1)
-        val existing = synchronized(lock) {
-            if (companionDisconnecting || revision != grantRevision) return
-            companionPeer
-        }
-        if (existing != null && existing.user == peerUser) {
-            if (companionAuthorized(peerUser)) {
-                val status = existing.readPrimaryStatus()
-                if (status != null && companionAuthorized(peerUser)) {
-                    synchronized(lock) {
-                        if (companionPeer === existing && existing.remote?.isBinderAlive == true &&
-                            existing.fresh(SystemClock.elapsedRealtime())
-                        ) {
-                            updateCompanionStatus(existing, status)
-                        }
-                    }
-                    return
-                }
-            }
-            dropCompanionPeer(existing)
-        }
-        if (!companionAuthorized(peerUser)) return
-
-        val endpoint = CompanionEndpoint(peerUser, revision, UUID.randomUUID().toString())
-        synchronized(lock) {
-            if (companionDisconnecting || revision != grantRevision) return
-            companionPeer = endpoint
-            state.value = CrossProfileVpnState.Connecting
-        }
-        val reply = runCatching {
-            context.contentResolver.acquireUnstableContentProviderClient(qualifiedUri(peerUser))?.use { provider ->
-                provider.call(CONNECT, endpoint.nonce, Bundle().apply { putBinder(ENDPOINT, endpoint) })
-                    ?.getString(PROOF)
-            }
-        }.getOrNull()
-        val status = if (reply == endpoint.nonce && companionAuthorized(peerUser)) {
-            endpoint.readPrimaryStatus()
-        } else {
-            null
-        }
-        if (status == null || !companionAuthorized(peerUser)) {
-            dropCompanionPeer(endpoint)
+    private fun refreshCompanion() {
+        val peer = currentCompanionPeer() ?: openCompanionPeer() ?: return
+        val status = peer.sync()
+        if (status == null || !peer.isActive()) {
+            dropCompanionPeer(peer)
             return
         }
-        val connected = synchronized(lock) {
-            if (companionPeer === endpoint && endpoint.remote?.isBinderAlive == true &&
-                endpoint.fresh(SystemClock.elapsedRealtime())
-            ) {
-                updateCompanionStatus(endpoint, status)
-                state.value = CrossProfileVpnState.Connected
-                true
-            } else {
-                false
+        val applied = synchronized(lock) {
+            if (companionPeer !== peer || !peer.fresh(SystemClock.elapsedRealtime())) return@synchronized false
+            peer.updateStatus(status)
+            if (status.coreTun == CORE_STOPPED || !status.vpnWanted) lease.clear()
+            state.value = CrossProfileVpnState.Connected
+            true
+        }
+        if (!applied) dropCompanionPeer(peer)
+    }
+
+    private fun openCompanionPeer(): CompanionEndpoint? {
+        val connectionId = runCatching { bridge.connectionId() }.getOrNull() ?: return null
+        val user = runCatching { managedProfileUser() }.getOrNull() ?: return null
+        if (user !in 1..(Int.MAX_VALUE / UID_RANGE)) return null
+        val remote = runCatching { bridge.primary() }.getOrNull() ?: return null
+        val peer = CompanionEndpoint(user, connectionId, remote)
+        if (!runCatching { remote.binder.linkToDeath(peer, 0) }.isSuccess) {
+            remote.close()
+            return null
+        }
+        val active = peer.isActive()
+        val installed = synchronized(lock) {
+            if (!active || !remote.binder.isBinderAlive) return@synchronized false
+            companionPeer = peer
+            state.value = CrossProfileVpnState.Connecting
+            true
+        }
+        if (!installed) peer.close()
+        return peer.takeIf { installed }
+    }
+
+    private fun isConnectionActive(connectionId: String): Boolean = localIdentity {
+        vpnConnectionActive(connectionId, hasLocalAuthority, bridge::connectionId)
+    }
+
+    fun coreTunStatus(connectionId: String, nonce: String, remote: IBinder): String? {
+        if (!matchesVpnProfilePeer(ownUid, Binder.getCallingUid(), MAIN_USER) ||
+            !validNonce(nonce) || !isConnectionActive(connectionId)
+        ) return null
+
+        val (existing, attempt) = synchronized(lock) {
+            val matching = primaryPeer?.takeIf {
+                it.connectionId == connectionId && it.nonce == nonce && it.binder === remote
             }
+            matching to if (matching == null) ++primaryAttempt else primaryAttempt
         }
-        if (!connected) dropCompanionPeer(endpoint)
-    }
-
-    private fun updateCompanionStatus(endpoint: CompanionEndpoint, status: PrimaryVpnStatus) {
-        endpoint.updateStatus(status.coreTun)
-        vpnWanted.value = status.wanted
-        if (status.coreTun == CORE_STOPPED || status.wanted != true) lease.clear()
-    }
-
-    private fun companionAuthorized(peerUser: Int): Boolean = localIdentity {
-        vpnSessionAuthorized(hasLocalAuthority) {
-            if (!companionSourceAvailable(peerUser)) return@vpnSessionAuthorized false
-            val uri = qualifiedUri(peerUser)
-            context.checkUriPermission(uri, Process.myPid(), ownUid, READ) == PackageManager.PERMISSION_GRANTED &&
-                context.contentResolver.persistedUriPermissions.any {
-                    it.isReadPermission && (it.uri == uri || it.uri == localUri(peerUser))
-                }
+        val peer = existing ?: bindPrimaryPeer(connectionId, nonce, remote, attempt) ?: return null
+        if (existing != null && !peer.companionIsActive()) {
+            dropPrimaryPeer(peer)
+            return null
         }
+        if (currentPrimaryPeer() !== peer) return null
+        val tun = coreTun
+        return if (tun == CORE_STOPPED || tun.startsWith("$nonce/")) tun else CORE_READY
     }
 
-    private fun primaryAuthorized(uid: Int, pid: Int): Boolean {
-        if (!matchesVpnProfilePeer(ownUid, uid, MAIN_USER)) return false
-        return localIdentity {
-            vpnSessionAuthorized(hasLocalAuthority) {
-                if (!primarySourceAvailable()) return@vpnSessionAuthorized false
-                val uri = localUri(userId)
-                context.checkUriPermission(uri, pid, uid, READ) == PackageManager.PERMISSION_GRANTED &&
-                    context.contentResolver.outgoingPersistedUriPermissions.any {
-                        it.isReadPermission && (it.uri == uri || it.uri == qualifiedUri(userId))
-                    }
-            }
-        }
-    }
-
-    fun connect(callerPackage: String?, nonce: String, endpointBinder: IBinder): String? {
-        val uid = Binder.getCallingUid()
-        val pid = Binder.getCallingPid()
-        if (callerPackage != context.packageName || !primaryAuthorized(uid, pid) || !validNonce(nonce)) return null
-        val endpoint = ICompanionVpnEndpoint.Stub.asInterface(endpointBinder) ?: return null
-        val attempt = synchronized(lock) { ++primaryAttempt }
+    private fun bindPrimaryPeer(connectionId: String, nonce: String, remote: IBinder, attempt: Long): PrimaryPeer? {
+        val endpoint = ICompanionVpnEndpoint.Stub.asInterface(remote) ?: return null
+        val peer = PrimaryPeer(endpoint, connectionId, nonce)
         val started = SystemClock.elapsedRealtime()
-        val peer = PrimaryPeer(endpoint, uid, pid, nonce)
-        val accepted = runCatching {
-            localIdentity { endpoint.authenticate(nonce, peer) } == nonce && localIdentity { endpoint.isActive(nonce) }
-        }.getOrDefault(false)
-        if (!accepted) return null
-        if (!runCatching { endpointBinder.linkToDeath(peer, 0) }.isSuccess) return null
-        if (!primaryAuthorized(uid, pid)) {
+        if (!peer.companionIsActive() || !runCatching { remote.linkToDeath(peer, 0) }.isSuccess) return null
+        val active = isConnectionActive(connectionId)
+        var previous: PrimaryPeer? = null
+        val installed = synchronized(lock) {
+            if (!active || attempt != primaryAttempt || !remote.isBinderAlive ||
+                SystemClock.elapsedRealtime() - started >= SESSION_TIMEOUT_MS
+            ) return@synchronized false
+            previous = primaryPeer
+            primaryPeer = peer
+            state.value = CrossProfileVpnState.Connected
+            true
+        }
+        if (!installed) {
             peer.unlink()
             return null
         }
-        synchronized(lock) {
-            if (attempt != primaryAttempt || !endpointBinder.isBinderAlive ||
-                SystemClock.elapsedRealtime() - started >= SESSION_TIMEOUT_MS
-            ) {
-                endpointBinder.unlinkToDeath(peer, 0)
-                return null
-            }
-            primaryPeer?.unlink()
-            primaryPeer = peer
-            state.value = CrossProfileVpnState.Connected
-        }
-        return nonce
+        previous?.unlink()
+        return peer
     }
 
     override suspend fun offer(tun: ParcelFileDescriptor, token: String) {
         val peer = checkNotNull(availableCompanionPeer()) { "Companion VPN session is disconnected" }
         synchronized(lock) {
-            check(companionPeer === peer) { "Companion VPN session is disconnected" }
-            check(peer.status != CORE_STOPPED && state.value == CrossProfileVpnState.Connected &&
-                vpnWanted.value == true && peer.remote?.isBinderAlive == true)
+            check(companionPeer === peer && peer.hasBackhaul(SystemClock.elapsedRealtime())) {
+                "Companion VPN backhaul is unavailable"
+            }
             lease.publish("${peer.nonce}/$token") { ParcelFileDescriptor.dup(tun.fileDescriptor) }
         }
     }
@@ -451,7 +246,7 @@ private class VpnProfileSession(
             return null
         } ?: return null
         val tag = token[0]
-        if (tag.isNullOrBlank() || currentPrimaryPeer() !== peer) {
+        if (tag == null || !tag.startsWith("${peer.nonce}/") || currentPrimaryPeer() !== peer) {
             closeTunDescriptor(fd)
             return null
         }
@@ -478,179 +273,123 @@ private class VpnProfileSession(
     fun hasBackhaul(): Boolean = availableCompanionPeer() != null
 
     private fun availableCompanionPeer(): CompanionEndpoint? {
-        val active = synchronized(lock) {
-            companionPeer?.takeIf { state.value == CrossProfileVpnState.Connected }
-        } ?: return null
-        val now = SystemClock.elapsedRealtime()
-        if (active.remote?.isBinderAlive != true || !active.fresh(now) || !companionAuthorized(active.user)) {
-            dropCompanionPeer(active)
-            return null
-        }
+        val peer = currentCompanionPeer() ?: return null
         return synchronized(lock) {
-            val checkedAt = SystemClock.elapsedRealtime()
-            active.takeIf {
-                companionPeer === active && active.status != CORE_STOPPED &&
-                    vpnWanted.value == true && active.fresh(checkedAt) && checkedAt >= retryAfter
-            }
+            peer.takeIf { companionPeer === peer && peer.hasBackhaul(SystemClock.elapsedRealtime()) }
         }
+    }
+
+    private fun CompanionEndpoint.hasBackhaul(now: Long): Boolean {
+        val primary = status ?: return false
+        return primary.coreTun != CORE_STOPPED && primary.vpnWanted && fresh(now) &&
+            backhaulRetry?.let { it.connectionId == connectionId && now < it.deadline } != true
     }
 
     fun forwarderAttached(): Boolean {
         val peer = availableCompanionPeer() ?: return false
         return synchronized(lock) {
             val offered = lease.token ?: return@synchronized false
-            companionPeer === peer && peer.fresh(SystemClock.elapsedRealtime()) && peer.status == offered
+            companionPeer === peer && peer.hasBackhaul(SystemClock.elapsedRealtime()) && peer.status?.coreTun == offered
         }
     }
 
     fun forwarderAttachFailed() = synchronized(lock) {
         lease.clear()
-        retryAfter = SystemClock.elapsedRealtime() + FORWARDER_RETRY_MS
-    }
-
-    suspend fun disconnect() = withContext(Dispatchers.IO) {
-        if (VpnProcessMode.current == VpnProcessMode.CORE) {
-            synchronized(lock) {
-                primaryAttempt++
-                primaryPeer?.let(::dropPrimaryPeer)
-            }
-            try {
-                context.revokeUriPermission(localUri(userId), READ)
-            } finally {
-                synchronized(lock) {
-                    primaryAttempt++
-                    primaryPeer?.let(::dropPrimaryPeer)
-                }
-            }
-        } else {
-            companionUpdates.withLock {
-                synchronized(lock) {
-                    companionDisconnecting = true
-                    resetCompanionGrant()
-                }
-                try {
-                    val peerUser = store.getInt(PEER_USER, -1)
-                    if (peerUser >= 0) {
-                        runCatching {
-                            context.contentResolver.releasePersistableUriPermission(qualifiedUri(peerUser), READ)
-                        }
-                    }
-                    check(store.edit().remove(PEER_USER).commit()) { "Could not clear VPN session grant" }
-                } finally {
-                    synchronized(lock) {
-                        companionDisconnecting = false
-                        resetCompanionGrant()
-                    }
-                }
-            }
+        companionPeer?.let {
+            backhaulRetry = BackhaulRetry(it.connectionId, SystemClock.elapsedRealtime() + FORWARDER_RETRY_MS)
         }
     }
 
     private fun currentPrimaryPeer(): PrimaryPeer? {
         val peer = synchronized(lock) { primaryPeer } ?: return null
-        if (!peer.endpoint.asBinder().isBinderAlive || !primaryAuthorized(peer.uid, peer.pid)) {
+        if (!peer.binder.isBinderAlive || !isConnectionActive(peer.connectionId)) {
             dropPrimaryPeer(peer)
             return null
         }
         return synchronized(lock) { peer.takeIf { primaryPeer === it } }
     }
 
-    private fun dropPrimaryPeer(peer: PrimaryPeer) = synchronized(lock) {
-        if (primaryPeer !== peer) return@synchronized
-        primaryPeer = null
+    private fun currentCompanionPeer(): CompanionEndpoint? {
+        val peer = synchronized(lock) { companionPeer } ?: return null
+        if (!peer.isActive()) {
+            dropCompanionPeer(peer)
+            return null
+        }
+        return synchronized(lock) { peer.takeIf { companionPeer === it } }
+    }
+
+    private fun dropPrimaryPeer(peer: PrimaryPeer) {
+        synchronized(lock) {
+            if (primaryPeer !== peer) return
+            primaryPeer = null
+            state.value = CrossProfileVpnState.Disconnected
+        }
         peer.unlink()
-        state.value = CrossProfileVpnState.Disconnected
     }
 
-    private fun dropCompanionPeer(peer: CompanionEndpoint) = synchronized(lock) {
-        if (companionPeer !== peer) return@synchronized
-        companionPeer = null
-        peer.remote?.unlinkToDeath(peer, 0)
-        lease.clear()
-        vpnWanted.value = null
-        state.value = CrossProfileVpnState.Disconnected
-    }
-
-    /** Invalidates candidates associated with the previous grant selection. */
-    private fun resetCompanionGrant(): Long {
-        companionPeer?.let(::dropCompanionPeer)
-        retryAfter = 0
-        return ++grantRevision
+    private fun dropCompanionPeer(peer: CompanionEndpoint) {
+        synchronized(lock) {
+            if (companionPeer !== peer) return
+            companionPeer = null
+            lease.clear()
+            state.value = CrossProfileVpnState.Disconnected
+        }
+        peer.close()
     }
 
     private inner class PrimaryPeer(
         val endpoint: ICompanionVpnEndpoint,
-        val uid: Int,
-        val pid: Int,
+        val connectionId: String,
         val nonce: String,
-    ) : IPrimaryVpnEndpoint.Stub(), IBinder.DeathRecipient {
+    ) : IBinder.DeathRecipient {
+        val binder: IBinder get() = endpoint.asBinder()
         override fun binderDied() = dropPrimaryPeer(this)
-        fun unlink() { endpoint.asBinder().unlinkToDeath(this, 0) }
-
-        override fun status(challenge: String): Bundle? =
-            if (Binder.getCallingUid() == uid && nonce == challenge && currentPrimaryPeer() === this) {
-                val coreTun = coreTunStatus
-                val visibleTun = if (coreTun == CORE_STOPPED || coreTun.startsWith("$nonce/")) {
-                    coreTun
-                } else {
-                    CORE_READY
-                }
-                Bundle().apply {
-                    putString(CORE_TUN_STATUS, visibleTun)
-                    putInt(VPN_WANTED, encodeVpnWanted(primaryVpnWanted))
-                }
-            } else {
-                null
-            }
+        fun unlink() { binder.unlinkToDeath(this, 0) }
 
         fun companionIsActive(): Boolean =
-            runCatching { endpoint.isActive(nonce) }.getOrDefault(false)
+            runCatching { localIdentity { endpoint.isActive(nonce) } }.getOrDefault(false)
     }
 
-    private inner class CompanionEndpoint(val user: Int, val revision: Long, val nonce: String) :
-        ICompanionVpnEndpoint.Stub(), IBinder.DeathRecipient {
-        @Volatile
-        var remote: IBinder? = null
-            private set
-        @Volatile
-        var status = CORE_STOPPED
+    private inner class CompanionEndpoint(
+        val user: Int,
+        val connectionId: String,
+        private val remote: PrimaryConnection,
+    ) : ICompanionVpnEndpoint.Stub(), IBinder.DeathRecipient {
+        val nonce: String = UUID.randomUUID().toString()
+
+        var status: PrimaryStatus? = null
             private set
         @Volatile
         private var lastResponseAt = SystemClock.elapsedRealtime()
 
         override fun binderDied() = dropCompanionPeer(this)
+        fun close() {
+            try {
+                remote.binder.unlinkToDeath(this, 0)
+            } finally {
+                remote.close()
+            }
+        }
 
-        fun readPrimaryStatus(): PrimaryVpnStatus? = runCatching {
-            val status = IPrimaryVpnEndpoint.Stub.asInterface(remote)?.status(nonce) ?: return null
-            val coreTun = status.getString(CORE_TUN_STATUS) ?: return null
-            PrimaryVpnStatus(coreTun, decodeVpnWanted(status.getInt(VPN_WANTED, VPN_WANTED_UNKNOWN)))
-        }.getOrNull()
+        fun sync(): PrimaryStatus? = runCatching { remote.sync(nonce, this) }.getOrNull()
 
         fun fresh(now: Long): Boolean = now - lastResponseAt < SESSION_TIMEOUT_MS
 
-        fun updateStatus(status: String) {
+        fun isActive(): Boolean =
+            remote.binder.isBinderAlive && fresh(SystemClock.elapsedRealtime()) && isConnectionActive(connectionId)
+
+        fun updateStatus(status: PrimaryStatus) {
             this.status = status
             lastResponseAt = SystemClock.elapsedRealtime()
         }
 
-        override fun authenticate(challenge: String, primary: IBinder): String? {
-            if (challenge != nonce || !authorizedCaller()) return null
-            return synchronized(lock) {
-                if (companionPeer !== this || remote != null) return@synchronized null
-                primary.linkToDeath(this, 0)
-                remote = primary
-                challenge
-            }
-        }
-
         override fun isActive(challenge: String): Boolean =
-            challenge == nonce && authorizedCaller() &&
-                synchronized(lock) { companionPeer === this && remote?.isBinderAlive == true }
+            challenge == nonce && authorizedCaller() && synchronized(lock) { companionPeer === this }
 
         override fun take(token: Array<String?>): ParcelFileDescriptor? {
             if (token.size != 1 || !authorizedCaller()) return null
             return synchronized(lock) {
-                if (companionPeer !== this || state.value != CrossProfileVpnState.Connected) return@synchronized null
+                if (companionPeer !== this || !hasBackhaul(SystemClock.elapsedRealtime())) return@synchronized null
                 val copy = lease.copy { ParcelFileDescriptor.dup(it.fileDescriptor) } ?: return@synchronized null
                 token[0] = copy.token
                 copy.descriptor
@@ -669,10 +408,10 @@ private class VpnProfileSession(
                 source.size !in ADDRESS_SIZES || target.size !in ADDRESS_SIZES
             ) return null
             val published = synchronized(lock) {
-                companionPeer === this && state.value == CrossProfileVpnState.Connected && lease.isPublished
+                companionPeer === this && hasBackhaul(SystemClock.elapsedRealtime()) && lease.isPublished
             }
             if (!published) return null
-            return localIdentity {
+            val answer = localIdentity {
                 runCatching {
                     owners.resolve(
                         protocol,
@@ -681,29 +420,18 @@ private class VpnProfileSession(
                     )
                 }.getOrNull()
             }
+            return answer?.takeIf { currentCompanionPeer() === this }
         }
 
         private fun authorizedCaller(): Boolean {
             if (!matchesVpnProfilePeer(ownUid, Binder.getCallingUid(), user)) return false
-            if (companionAuthorized(user)) return true
+            if (isActive()) return true
             dropCompanionPeer(this)
             return false
         }
     }
-}
 
-private data class PrimaryVpnStatus(val coreTun: String, val wanted: Boolean?)
-
-internal fun encodeVpnWanted(wanted: Boolean?): Int = when (wanted) {
-    true -> 1
-    false -> 0
-    null -> VPN_WANTED_UNKNOWN
-}
-
-internal fun decodeVpnWanted(encoded: Int): Boolean? = when (encoded) {
-    1 -> true
-    0 -> false
-    else -> null
+    private data class BackhaulRetry(val connectionId: String, val deadline: Long)
 }
 
 private inline fun <T> localIdentity(block: () -> T): T {
@@ -720,20 +448,15 @@ private fun validNonce(value: String): Boolean =
 
 private fun profileHandle(userId: Int): UserHandle = UserHandle.getUserHandleForUid(userId * UID_RANGE)
 
-internal inline fun matchesVpnSource(
-    sourceUser: Int,
-    managedProfileUser: () -> Int?,
-    isAvailable: () -> Boolean,
-): Boolean = sourceUser in 1..(Int.MAX_VALUE / UID_RANGE) && managedProfileUser() == sourceUser && isAvailable()
-
 internal fun matchesVpnProfilePeer(localUid: Int, callerUid: Int, expectedUser: Int): Boolean =
     callerUid >= 0 && localUid >= 0 && localUid / UID_RANGE != expectedUser &&
         callerUid / UID_RANGE == expectedUser && callerUid % UID_RANGE == localUid % UID_RANGE
 
-internal inline fun vpnSessionAuthorized(
+internal inline fun vpnConnectionActive(
+    connectionId: String,
     hasLocalAuthority: () -> Boolean,
-    hasPeerAccess: () -> Boolean,
-): Boolean = runCatching { hasLocalAuthority() && hasPeerAccess() }.getOrDefault(false)
+    activeConnectionId: () -> String?,
+): Boolean = runCatching { hasLocalAuthority() && activeConnectionId() == connectionId }.getOrDefault(false)
 
 /** Each publication owns one duplicate. Every reader owns its own copy. */
 internal class PublishedTun<T : Closeable> {
@@ -763,19 +486,11 @@ private fun closeTunDescriptor(descriptor: Closeable) {
     runCatching { descriptor.close() }
 }
 
-internal const val CONNECT = "connect-vpn-session"
-internal const val ENDPOINT = "endpoint"
-internal const val PROOF = "proof"
-private const val READ = Intent.FLAG_GRANT_READ_URI_PERMISSION
 private const val MAIN_USER = 0
 private const val UID_RANGE = 100_000
-private const val PEER_USER = "primary-user"
 private const val CORE_STOPPED = "stopped"
 private const val CORE_READY = "ready"
-private const val CORE_TUN_STATUS = "coreTun"
-private const val VPN_WANTED = "vpnWanted"
-private const val VPN_WANTED_UNKNOWN = -1
-private const val AUTHORIZATION_TIMEOUT_MS = 10_000L
+private const val REFRESH_INTERVAL_MS = 2_000L
 private const val SESSION_TIMEOUT_MS = 6_000L
 private const val FORWARDER_RETRY_MS = 15_000L
 private val SUPPORTED_PROTOCOLS = setOf(6, 17)

@@ -11,6 +11,7 @@ import app.tekit.dock.DockCard
 import app.tekit.dock.DockController
 import app.tekit.dock.DockWindowGate
 import app.tekit.dock.launchPackage
+import app.tekit.sharing.livePrimaryPreferences
 import app.tekit.ui.DockActions
 import app.tekit.ui.DockScreen
 import app.tekit.ui.LauncherApp
@@ -25,9 +26,9 @@ import kotlinx.coroutines.launch
  *
  * In the managed Primary it is the real dock over whatever app is in front: the Companion's
  * Assistant entry forwards here through the daemon's fixed `dock.open`. In the main-user Companion
- * it is only a trampoline that waits boundedly for the daemon and its companion session, asks the
- * daemon to open the managed Primary's dock and finishes; it composes no UI and holds no product
- * state. The management gate sends an unsupported placement to the read-only status page.
+ * it is a trampoline. With a live Primary connection, it waits for the daemon within a bounded
+ * window and asks it to open Primary's dock. The management gate sends an unsupported placement
+ * to the read-only status page.
  */
 class DockActivity : ManagementGatedActivity() {
     override val productEntry get() = ProductUiEntry.DOCK
@@ -56,6 +57,10 @@ class DockActivity : ManagementGatedActivity() {
         when (app.role) {
             RuntimeRole.PRIMARY -> showDock()
             RuntimeRole.COMPANION -> {
+                if (livePrimaryPreferences.value == null) {
+                    finish()
+                    return
+                }
                 val companion = checkNotNull(app.companionRuntime)
                 forwarding = lifecycleScope.launch {
                     try {

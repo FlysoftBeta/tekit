@@ -11,7 +11,7 @@ import app.tekit.sharing.testfixture.VpnPolicySmokeState
 import app.tekit.sharing.testfixture.hasVpnSmokeProfileOwner
 import app.tekit.sharing.testfixture.isVpnPolicySmokeEmulator
 import app.tekit.sharing.testfixture.readVpnPolicySmokeState
-import app.tekit.vpn.CrossProfileVpnSession
+import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.vpn.CrossProfileVpnState
 import app.tekit.vpn.ProfileVpnReadiness
 import app.tekit.vpn.isForwarderTunAttachedForSmoke
@@ -28,7 +28,7 @@ internal class VpnPolicySmoke(
     private val primarySide = "Primary (user $profileUser)"
     private val companionSide = "Companion (user ${currentUserId()})"
 
-    fun disableBeforeSharing() {
+    fun disableBeforeConnecting() {
         val before = readPrimaryState()
         assertTrue(
             "$primarySide expected the default VPN intent to be on. Reported $before",
@@ -44,7 +44,7 @@ internal class VpnPolicySmoke(
             if (actual == expected) return
             Thread.sleep(POLL_INTERVAL_MS)
         } while (SystemClock.elapsedRealtime() < deadline)
-        throw AssertionError("$primarySide expected $expected before sharing. Reported $actual")
+        throw AssertionError("$primarySide expected $expected before connecting. Reported $actual")
     }
 
     fun verify(whileRunning: VpnPolicySmoke.() -> Unit = {}, assertSavedPreference: (Boolean) -> Unit = {}) {
@@ -105,27 +105,35 @@ internal class VpnPolicySmoke(
         expectedAttached: Boolean,
         primaryExpected: String? = null,
     ) {
+        val expectedPreferences = expected.wanted?.let { wanted ->
+            SharedPrimaryPreferences(autoActivation = false, vpnWanted = wanted)
+        }
         val deadline = SystemClock.elapsedRealtime() + SETTLE_TIMEOUT_MS
         var primary: String? = null
         var companion: VpnPolicySmokeState
+        var preferences: SharedPrimaryPreferences?
         var attached: Boolean
         do {
             if (primaryExpected != null) {
                 primary = readPrimaryState()
             }
-            companion = readVpnPolicySmokeState(app, CrossProfileVpnSession.vpnWanted.value)
+            preferences = livePrimaryPreferences.value
+            companion = readVpnPolicySmokeState(app, preferences?.vpnWanted)
             attached = isForwarderTunAttachedForSmoke()
             if (expected.wanted == null) {
                 assertNotEquals("VPN $phase published a disable intent", false, companion.wanted)
             }
-            if (primary == primaryExpected && companion == expected && attached == expectedAttached) return
+            if (primary == primaryExpected && companion == expected && attached == expectedAttached &&
+                preferences == expectedPreferences
+            ) return
             Thread.sleep(POLL_INTERVAL_MS)
         } while (SystemClock.elapsedRealtime() < deadline)
 
         throw AssertionError(
-            "VPN $phase expected ${expected.report()} and TUN attached=$expectedAttached. " +
+            "VPN $phase expected ${expected.report()}, preferences=$expectedPreferences " +
+                "and TUN attached=$expectedAttached. " +
                 (if (primary != null) "$primarySide $primary. " else "") +
-                "$companionSide ${companion.report()} attached=$attached.",
+                "$companionSide ${companion.report()} preferences=$preferences attached=$attached.",
         )
     }
 

@@ -102,10 +102,7 @@ abstract class ManagementGatedActivity : ComponentActivity() {
         val entry = productEntry
         val access = entry.access(currentUserId()) {
             val role = authority.resolveRole()
-            role != RuntimeRole.UNSUPPORTED && when (entry) {
-                ProductUiEntry.STATUS_SHARING, ProductUiEntry.STATUS_SHARING_RECEIVER -> true
-                else -> (application as TekitApplication).role == role
-            }
+            role != RuntimeRole.UNSUPPORTED && (application as TekitApplication).role == role
         }
         if (access == ManagementUiAccess.ALLOWED) return true
         closeForManagementAccess(access)

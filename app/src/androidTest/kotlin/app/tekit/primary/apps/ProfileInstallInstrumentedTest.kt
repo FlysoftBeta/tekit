@@ -33,8 +33,8 @@ import app.tekit.currentUserId
 import app.tekit.ipc.DaemonRegistry
 import app.tekit.primary.PrimaryAdminReceiver
 import app.tekit.protocol.Endpoints
+import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
-import app.tekit.state.readSavedPrimaryPreferences
 import java.io.File
 import java.util.regex.Pattern
 import kotlinx.coroutines.TimeoutCancellationException
@@ -91,8 +91,8 @@ class ProfileInstallInstrumentedTest {
         assertFalse("The profile install smoke requires no Daemon connection", DaemonRegistry.isConnected())
 
         val storage = app.createDeviceProtectedStorageContext()
-        val saved = readSavedPrimaryPreferences(File(storage.filesDir, AppStateStore.FILE_NAME))
-        assertEquals("The original Bootstrap preference must survive reinstall", false, saved?.autoActivation)
+        val saved = AppStateCodec.decodeCurrentRecord(File(storage.filesDir, AppStateStore.FILE_NAME).readBytes())
+        assertEquals("The original Bootstrap preference must survive reinstall", false, saved.config.autoActivation)
 
         val packages = app.packageManager
         val users = checkNotNull(app.getSystemService(UserManager::class.java))

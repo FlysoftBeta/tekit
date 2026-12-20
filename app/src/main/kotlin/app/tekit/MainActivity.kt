@@ -3,6 +3,7 @@ package app.tekit
 import android.content.Intent
 import android.os.Bundle
 import app.tekit.companion.activation.ActivationController
+import app.tekit.sharing.livePrimaryPreferences
 import app.tekit.ui.ManagementGatedActivity
 import app.tekit.ui.ProductUiEntry
 
@@ -15,7 +16,7 @@ class MainActivity : ManagementGatedActivity() {
         when (app.role) {
             RuntimeRole.PRIMARY ->
                 startActivity(Intent(this, SettingsActivity::class.java))
-            RuntimeRole.COMPANION -> {
+            RuntimeRole.COMPANION -> if (livePrimaryPreferences.value != null) {
                 ActivationController.autoActivate()
                 startActivity(
                     Intent(this, DockActivity::class.java)

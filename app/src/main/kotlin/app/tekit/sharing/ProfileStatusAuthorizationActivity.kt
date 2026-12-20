@@ -17,7 +17,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-/** Lets the Companion accept the read grant carried by Android's profile forwarder. */
+/** Accepts the Companion connection grant Android forwards from Primary. */
 class ProfileStatusAuthorizationActivity : ManagementGatedActivity() {
     override val productEntry get() = ProductUiEntry.STATUS_SHARING_RECEIVER
     private val grantModel: ProfileStatusGrantViewModel by viewModels()
@@ -38,12 +38,7 @@ class ProfileStatusAuthorizationActivity : ManagementGatedActivity() {
     private fun showGrantResult(result: StatusGrantAcceptance) {
         if (isChangingConfigurations || !checkManagementAccess()) return
         when (result) {
-            StatusGrantAcceptance.Accepted -> {
-                setResult(Activity.RESULT_OK)
-                if (!intent.getBooleanExtra(EXTRA_CONNECT_COMPANION, false)) {
-                    startActivity(ProfileStatusSharingActivity.intent(this))
-                }
-            }
+            StatusGrantAcceptance.Accepted -> setResult(Activity.RESULT_OK)
             StatusGrantAcceptance.Failed -> {
                 Toast.makeText(this, R.string.status_sharing_pair_failed, Toast.LENGTH_LONG).show()
             }

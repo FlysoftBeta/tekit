@@ -33,8 +33,7 @@ internal class PrimaryVpn(
         scope.launch {
             if (record.awaitLoad() != null) return@launch
             intentLock.withLock {
-                if (record.state.vpnWanted != wanted && !persistWanted(wanted)) return@withLock
-                CrossProfileVpnSession.setVpnWanted(wanted)
+                if (record.state.vpnWanted != wanted) persistWanted(wanted)
             }
             PrimaryVpnStartup.onVpnIntentChanged()
         }
@@ -64,7 +63,6 @@ internal class PrimaryVpn(
         ) {
             refreshConfig(next)
         }
-        if (initial) CrossProfileVpnSession.setVpnWanted(next.vpnWanted)
     }
 
     /** Called under the same lock after a pending install changes outside the record. */
@@ -84,14 +82,13 @@ internal class PrimaryVpn(
         }
     }
 
-    private fun persistWanted(wanted: Boolean): Boolean =
+    private fun persistWanted(wanted: Boolean) {
         try {
             record.persist { it.copy(vpnWanted = wanted) }
-            true
         } catch (failure: RuntimeException) {
             reportError("保存 VPN 状态失败：${failure.describe()}")
-            false
         }
+    }
 
     private fun VpnState.wasLive(): Boolean =
         this is VpnState.Starting || this is VpnState.Running || this is VpnState.Failed

@@ -3,7 +3,6 @@ package app.tekit.sharing
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.database.ContentObserver
 import android.database.Cursor
 import android.net.Uri
 import android.os.Process
@@ -11,6 +10,7 @@ import android.os.RemoteException
 import android.os.UserHandle
 import app.tekit.protocol.Endpoints
 import app.tekit.state.SharedPrimaryPreferences
+import app.tekit.vpn.PrimaryConnection
 import kotlinx.coroutines.CancellationException
 
 internal class CompanionStatusSharing(private val context: Context) {
@@ -36,8 +36,11 @@ internal class CompanionStatusSharing(private val context: Context) {
             // Android 9 verifies the monitor regions in the individual grant operations.
             acceptStatusGrant(
                 tryAccept = {
-                    reserveGrant(uri, grant, attempt, stillAccepting) && grant.userId == access.managedProfileUser &&
-                        queryReader(uri) != null && completeGrant(uri, grant, attempt, stillAccepting)
+                    if (!reserveGrant(uri, grant, attempt, stillAccepting) || grant.userId != access.managedProfileUser) {
+                        return@acceptStatusGrant false
+                    }
+                    if (queryPrimary(uri) == null) return@acceptStatusGrant false
+                    completeGrant(uri, grant, attempt, stillAccepting)
                 },
                 discard = { discardUnfinishedGrant(uri, attempt) },
             )
@@ -86,44 +89,74 @@ internal class CompanionStatusSharing(private val context: Context) {
         }
     }
 
-    fun view(reader: CompanionStatusReader): CompanionStatusView = reader.refresh {
-        if (!access.companionAllowed()) return@refresh CompanionStatusView.Unavailable
-        val uri = synchronized(grantLock) {
-            if (grantChangeInProgress()) return@refresh CompanionStatusView.Unavailable
-            access.recordedUri(GRANT)
-        } ?: return@refresh CompanionStatusView.Unpaired
-        val grant = access.parseQualifiedUri(uri) ?: return@refresh CompanionStatusView.Unpaired
-        if (!isPersisted(uri)) return@refresh CompanionStatusView.Unpaired
-        if (!isReadable(uri, grant)) return@refresh CompanionStatusView.Unavailable
-        val preferences = reader.read(uri.toString()) { queryReader(uri) }
-            ?: return@refresh CompanionStatusView.Unavailable
-        if (!access.companionAllowed() || !isReadable(uri, grant) || !isPersisted(uri)) {
-            return@refresh CompanionStatusView.Unavailable
+    fun readLivePreferences(): SharedPrimaryPreferences? = companionStatusOperation(null) {
+        val uri = synchronized(grantLock) { access.recordedUri(GRANT) } ?: return@companionStatusOperation null
+        primaryPreferenceSync.liveConnection(uri.toString())?.readPreferences()
+    }
+
+    fun liveView(preferences: SharedPrimaryPreferences?): CompanionStatusView =
+        companionStatusOperation(CompanionStatusView.Unavailable) { viewWithPreferences(preferences) }
+
+    private fun viewWithPreferences(preferences: SharedPrimaryPreferences?): CompanionStatusView {
+        if (!access.companionAllowed()) return CompanionStatusView.Unavailable
+        val recorded = synchronized(grantLock) {
+            if (grantChangeInProgress()) return CompanionStatusView.Unavailable
+            recordedGrant()
         }
-        synchronized(grantLock) {
-            if (grantChangeInProgress() || access.recordedUri(GRANT) != uri) CompanionStatusView.Unavailable
-            else CompanionStatusView.Ready(preferences)
+        val persisted = recorded?.takeIf { (uri) -> isPersisted(uri) }
+        val visible = persisted?.let { (uri, grant) ->
+            preferences?.takeIf { isActive(uri, grant) }
+        }
+        return companionStatusView(persisted != null, visible)
+    }
+
+    /** Checks the local grant records and Android permission without contacting Primary. */
+    fun connectionId(): String? = companionStatusOperation(null) { activeGrant()?.second?.token }
+
+    fun primaryConnection(): PrimaryConnection? = companionStatusOperation(null) {
+        val (uri, grant) = activeGrant() ?: return@companionStatusOperation null
+        val snapshot = queryPrimary(uri) ?: return@companionStatusOperation null
+        withActiveGrant(uri, grant) {
+            primaryPreferenceSync.open(uri.toString(), snapshot.bridge) {
+                withLocalStatusIdentity { isActive(uri, grant) }
+            }
+        }
+    }
+
+    private fun activeGrant(): Pair<Uri, StatusGrant>? {
+        val recorded = synchronized(grantLock) {
+            if (grantChangeInProgress()) return null
+            recordedGrant()
+        } ?: return null
+        return recorded.takeIf { (uri, grant) -> isActive(uri, grant) }
+    }
+
+    private fun recordedGrant(): Pair<Uri, StatusGrant>? {
+        val uri = access.recordedUri(GRANT) ?: return null
+        val grant = access.parseQualifiedUri(uri) ?: return null
+        return uri to grant
+    }
+
+    private fun isActive(uri: Uri, grant: StatusGrant): Boolean = withActiveGrant(uri, grant) { true } == true
+
+    private fun <T> withActiveGrant(uri: Uri, grant: StatusGrant, action: () -> T): T? {
+        if (!access.companionAllowed() || !isReadable(uri, grant) || !isPersisted(uri)) return null
+        return synchronized(grantLock) {
+            if (grantChangeInProgress() || access.recordedUri(GRANT) != uri) null else action()
         }
     }
 
     private fun grantChangeInProgress(): Boolean = approval != null || settings.contains(REVOKING)
 
-    fun observe(uri: String, invalidated: () -> Unit): AutoCloseable? = companionStatusOperation(null) {
-        val observer = object : ContentObserver(null) {
-            override fun onChange(selfChange: Boolean) = invalidated()
-        }
-        resolver.registerContentObserver(Uri.parse(uri), false, observer)
-        AutoCloseable { companionStatusOperation(Unit) { resolver.unregisterContentObserver(observer) } }
-    }
-
-    private fun queryReader(uri: Uri): PrimaryStatusSnapshot? =
+    private fun queryPrimary(uri: Uri): PrimaryStatusSnapshot? =
         resolver.query(uri, null, null, null, null)?.use(::decodePrimaryStatusSnapshot)
 
     private fun isReadable(uri: Uri, grant: StatusGrant): Boolean {
         if (grant.userId != access.managedProfileUser) return false
         val profile = UserHandle.getUserHandleForUid(grant.userId * Endpoints.USER_ID_RANGE)
         val users = access.users
-        return profile in users.userProfiles && !users.isQuietModeEnabled(profile) && users.isUserUnlocked(profile) &&
+        return users.isUserUnlocked && profile in users.userProfiles && !users.isQuietModeEnabled(profile) &&
+            users.isUserUnlocked(profile) &&
             access.hasReadGrant(uri, Process.myPid(), access.uid)
     }
 
@@ -137,7 +170,11 @@ internal class CompanionStatusSharing(private val context: Context) {
     }
 
     private fun revokeRecordedGrant(uri: Uri): Boolean = revokeStatusGrant(
-        blockReads = { settings.edit().putString(REVOKING, uri.toString()).remove(GRANT).commit() },
+        blockReads = {
+            settings.edit().putString(REVOKING, uri.toString()).remove(GRANT).commit().also { blocked ->
+                if (blocked) primaryPreferenceSync.revoke(uri.toString())
+            }
+        },
         release = { releaseGrant(uri) },
         clearRecord = { settings.edit().remove(REVOKING).commit() },
     )
@@ -167,10 +204,14 @@ internal fun decodePrimaryStatusSnapshot(cursor: Cursor): PrimaryStatusSnapshot?
     if (cursor.getType(0) != Cursor.FIELD_TYPE_INTEGER || cursor.getType(1) != Cursor.FIELD_TYPE_INTEGER) return null
     val preferences = decodeStatusValues(cursor.getLong(0), cursor.getLong(1)) ?: return null
     val binder = cursor.extras.getBinder(STATUS_READER) ?: return null
-    if (binder.interfaceDescriptor != IPrimaryStatusReader.DESCRIPTOR) return null
-    val reader = IPrimaryStatusReader.Stub.asInterface(binder)
-    return PrimaryStatusSnapshot(preferences, reader::readPreferences)
+    if (binder.interfaceDescriptor != IPrimaryBridge.DESCRIPTOR) return null
+    return PrimaryStatusSnapshot(preferences, IPrimaryBridge.Stub.asInterface(binder))
 }
+
+internal data class PrimaryStatusSnapshot(
+    val preferences: SharedPrimaryPreferences,
+    val bridge: IPrimaryBridge,
+)
 
 internal enum class StatusGrantAcceptance { Accepted, Rejected, Failed }
 
@@ -188,4 +229,13 @@ internal sealed interface CompanionStatusView {
     data object Unpaired : CompanionStatusView
     data object Unavailable : CompanionStatusView
     data class Ready(val preferences: SharedPrimaryPreferences) : CompanionStatusView
+}
+
+internal fun companionStatusView(
+    hasPersistedGrant: Boolean,
+    preferences: SharedPrimaryPreferences?,
+): CompanionStatusView = when {
+    !hasPersistedGrant -> CompanionStatusView.Unpaired
+    preferences == null -> CompanionStatusView.Unavailable
+    else -> CompanionStatusView.Ready(preferences)
 }

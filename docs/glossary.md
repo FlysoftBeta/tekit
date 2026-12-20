@@ -5,9 +5,9 @@
 | Term | Meaning |
 | --- | --- |
 | App | The `app.tekit` application. The Managed Profile and Main User share the package identity and code, and Android tracks installation state per user. |
-| UX | Primary provides settings, app management, Dock and status pages. Companion provides the Assistant entry point, the Main User VPN page and a read-only view of shared preferences. |
+| UX | Primary provides settings, app management, Dock and status pages. Companion provides the Assistant entry point, the Main User VPN page and a read-only view of Primary's saved preferences. |
 | Bootstrap (首次安装引导) | The host-initiated deployment entry point. It installs Primary in the selected work profile. If the pointer is absent, Bootstrap asks Android to create a profile and saves its ID before installing Primary. Bootstrap reports the Daemon startup attempt separately. |
-| Activation (激活) | Starts Daemon for the selected work profile and uses its connection back to the app to confirm readiness. Companion's automatic path requires an enabled Main User mirror and a fresh authorized read of Primary's “自动激活” preference set to on. |
+| Activation (激活) | Starts Daemon for the selected work profile and uses its connection back to the app to confirm readiness. Companion's automatic path requires an enabled Main User mirror and a live snapshot with Primary's “自动激活” preference set to on. |
 
 ## Android users and management identities
 
@@ -22,12 +22,12 @@
 
 ## App roles, VPN modes and Daemon
 
-At startup, the app's main process assembles the runtime for Primary or Companion when the role checks pass. The status sharing process checks the current profile and management authority independently. If the pointer changes away from the current profile, open Primary product windows close and show the read-only reinstall page. [Architecture](architecture/README.md)
+At startup, the app's main process assembles the runtime for Primary or Companion when the role checks pass. If the pointer changes away from the current profile, open Primary product windows close and show the read-only reinstall page. [Architecture](architecture/README.md)
 
 | Term | Meaning |
 | --- | --- |
 | Primary | The `PRIMARY` runtime role in the Managed Profile selected by the pointer. It requires Profile Owner, the active tekit admin component and local VPN policy access. Primary owns product state and runs the VPN core. |
-| Companion | The `COMPANION` runtime role in Main User. It requires Device Owner or Profile Owner in that user, the active tekit admin component and local VPN policy access. It handles automatic Activation and VPN forwarding. |
+| Companion | The `COMPANION` runtime role in Main User. It requires Device Owner or Profile Owner in that user, the active tekit admin component and local VPN policy access. Live preferences from Primary enable Dock navigation, automatic Activation and Main User VPN operation. |
 | Unsupported | The `UNSUPPORTED` value reported by an app process without a runtime. If the main process fails its startup checks, the launcher shows the read-only reinstall page for that user. |
 | VPN process mode | `VpnProcessMode` identifies the process's VPN responsibility. Primary uses `CORE`. Companion with Main User VPN authority uses `FORWARDER`. A process without VPN setup uses `DISABLED`. [VPN runtime](implementation/vpn-runtime.md) |
 | Daemon | The `tekit-daemon` process serves one Managed Profile and performs system operations in its fixed Main User scope. |
@@ -38,10 +38,10 @@ At startup, the app's main process assembles the runtime for Primary or Companio
 
 | Term | Meaning |
 | --- | --- |
-| Cross-profile bridge | Direct same-package communication between Primary and Companion. Android forwards a separately revocable URI read grant for each channel, and Companion validates and accepts it on arrival. Both channels use the work profile pointer and operate independently of Daemon. |
-| Connect Companion (连接 Companion) | The action on Primary's Network page that shares saved preferences and connects the cross-profile VPN session. [Network UI](implementation/ui.md#network-ui) |
-| Cross-profile VPN session | The channel through which Primary publishes the VPN switch and core readiness. Companion supplies a copy of the Main User TUN file descriptor and resolves Main User connection owners. [VPN channel](implementation/bridge.md#跨资料-vpn-会话) |
-| Status sharing (状态共享) | The read-only channel through which Companion reads Primary's saved automatic Activation and VPN preferences for display and checks the automatic Activation preference before each automatic attempt. Primary starts it through “连接 Companion” or the separate “开始共享” action. [Status sharing channel](implementation/bridge.md#profile-status-sharing) |
+| Cross-profile bridge | Direct same-package communication between Primary and Companion. Android forwards a URI with read access, which Companion persists to open the bridge Binder. The connection uses the work profile pointer and operates independently of Daemon. [Cross-profile handoff](implementation/bridge.md#cross-profile-handoff) |
+| Connect Companion (连接 Companion) | The action on Primary's Network page that opens the connection Companion needs for product operation. Disconnecting from either side invalidates that connection. [Network UI](implementation/ui.md#network-ui) |
+| Cross-profile VPN session | The VPN exchange over the Companion connection. Primary sends the live preferences and core readiness. Companion supplies a copy of the Main User TUN file descriptor and resolves Main User connection owners. [VPN session](implementation/bridge.md#cross-profile-vpn-session) |
+| Live Primary preferences | Companion's current snapshot of Primary's saved automatic Activation and VPN switch values. Companion clears the snapshot when it cannot read from Primary and stays idle while the snapshot is absent. [Preference reads](implementation/bridge.md#profile-status-sharing) |
 
 ## State and operations
 

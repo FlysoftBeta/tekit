@@ -5,6 +5,8 @@ import app.tekit.state.SharedPrimaryPreferences
 
 internal const val PATH_PREFIX = "/preferences/"
 internal const val STATUS_READER = "app.tekit.status.reader"
+internal const val SYNC_PREFERENCES = "preferences"
+internal const val SYNC_CORE_TUN = "coreTun"
 internal const val EXTRA_CONNECT_COMPANION = "app.tekit.status.connect_companion"
 internal val STATUS_COLUMNS = arrayOf("auto_activation_preference", "vpn_switch_preference")
 
@@ -64,9 +66,6 @@ internal fun matchesStatusPeer(localUid: Int, callerUid: Int, expectedUser: Int)
     localUid >= 0 && callerUid >= 0 && localUid / Endpoints.USER_ID_RANGE != expectedUser &&
         callerUid / Endpoints.USER_ID_RANGE == expectedUser &&
         callerUid % Endpoints.USER_ID_RANGE == localUid % Endpoints.USER_ID_RANGE
-
-internal fun matchesLocalCompanionStatusCaller(localUid: Int, callerUid: Int): Boolean =
-    localUid >= 0 && callerUid == localUid && localUid / Endpoints.USER_ID_RANGE == Endpoints.USER_ID
 
 internal fun SharedPrimaryPreferences.encodeStatusValues(): LongArray =
     longArrayOf(if (autoActivation) 1L else 0L, if (vpnWanted) 1L else 0L)

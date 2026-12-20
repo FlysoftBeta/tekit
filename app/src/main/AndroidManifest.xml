@@ -52,15 +52,13 @@
         <activity
             android:name=".sharing.ProfileStatusSharingActivity"
             android:exported="false"
-            android:label="@string/status_sharing_title"
-            android:process=":status_sharing" />
+            android:label="@string/status_sharing_title" />
 
         <activity
             android:name=".sharing.ProfileStatusAuthorizationActivity"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:permission="${applicationId}.permission.CROSS_PROFILE_BRIDGE"
-            android:process=":status_sharing">
+            android:permission="${applicationId}.permission.CROSS_PROFILE_BRIDGE">
             <intent-filter>
                 <action android:name="app.tekit.status.AUTHORIZE_COMPANION" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -68,21 +66,6 @@
                     android:scheme="content"
                     android:host="${applicationId}.status-sharing"
                     android:pathPrefix="/preferences/" />
-            </intent-filter>
-        </activity>
-
-        <activity
-            android:name="app.tekit.vpn.CrossProfileVpnAuthorizationActivity"
-            android:excludeFromRecents="true"
-            android:exported="true"
-            android:permission="${applicationId}.permission.CROSS_PROFILE_BRIDGE">
-            <intent-filter>
-                <action android:name="app.tekit.vpn.AUTHORIZE_COMPANION" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data
-                    android:scheme="content"
-                    android:host="${applicationId}.vpn-session"
-                    android:pathPrefix="/connect/" />
             </intent-filter>
         </activity>
 
@@ -272,8 +255,7 @@
             android:name=".sharing.ProfileStatusProvider"
             android:authorities="${applicationId}.status-sharing"
             android:directBootAware="false"
-            android:exported="false"
-            android:process=":status_sharing">
+            android:exported="false">
             <grant-uri-permission android:pathPrefix="/preferences/" />
         </provider>
 

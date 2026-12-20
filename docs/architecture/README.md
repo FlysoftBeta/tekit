@@ -2,8 +2,9 @@
 
 Android tracks `app.tekit` installation separately in Main User and the Managed Profile. The
 same signed APK supplies both roles. Primary owns Product State, the main UX and the VPN core
-in the selected Managed Profile. Companion handles Main User entry points, automatic Activation
-and VPN forwarding. Daemon performs device operations for one fixed Managed Profile and Main User.
+in the selected Managed Profile. Companion uses the connection to Primary for Main User Dock
+navigation, automatic Activation and VPN forwarding. Daemon performs device operations for
+one fixed Managed Profile and Main User.
 
 [Product ideas](../idea/first-install.md) · [Platform primitives](../primitives/README.md) · [Implementation](../implementation/README.md) · [Glossary](../glossary.md)
 
@@ -17,7 +18,7 @@ and VPN forwarding. Daemon performs device operations for one fixed Managed Prof
 | `BootstrapMain` | `:bootstrap`, Android ADB shell | Selects or creates the Managed Profile, deploys Primary and confirms readiness through the Primary Settings receipt. [Bootstrap implementation](../implementation/bootstrap-helper.md) |
 | `DaemonMain` | `:daemon`, Android system UID 1000 | Serves the fixed Managed Profile and applies device policy and package operations in Main User. Establishes a separate session for each app instance. [Daemon implementation](../implementation/daemon.md) |
 | `PrimaryRuntime` | `app.tekit.primary` in `:app`, Managed Profile | Hosts Settings, status, app management and Dock. Manages the profile's apps locally and requests device operations through its Daemon session. |
-| `CompanionRuntime` | `app.tekit.companion` in `:app`, Main User | Observes Daemon, handles automatic Activation and hosts Main User navigation, the VPN page and the read-only view of shared preferences. Local management authority gates system entry points and VPN forwarding. |
+| `CompanionRuntime` | `app.tekit.companion` in `:app`, Main User | Maintains the direct connection to Primary and observes Daemon. Uses live Primary preferences to gate Dock navigation, automatic Activation and Main User VPN. |
 | Host Rewriter | Node.js in `boot/` | Serves OEM routes and the Boot Network's private API independently of the host installer and the device VPN. [Host suite](../../boot/README.md#rewriter) |
 
 The `:app` APK includes `:bootstrap` and `:daemon` through `runtimeOnly` dependencies. Android runs
@@ -36,11 +37,10 @@ process. Both roles require the designated admin to be active and local VPN poli
 - **Primary** requires the Managed Profile selected by the work profile pointer, membership in
   Main User's profile group and tekit as Profile Owner.
 - **Companion** requires Main User (Android user 0) and tekit as Device Owner or Profile Owner
-  there. Only an authorized Companion starts its Activation controller and VPN forwarder.
+  there. Its product functions also require live preferences from Primary.
 
 A main process that fails these checks has no runtime and reports `UNSUPPORTED`. The launcher
-shows read-only reinstall guidance for that Android user. The status sharing process checks
-management authority independently and verifies the source profile for preference reads.
+shows read-only reinstall guidance for that Android user.
 
 Product windows recheck authority on entry, foreground return, new requests, window focus and
 Android owner changes. Visible Primary windows also observe the work profile pointer. A pointer
@@ -49,14 +49,20 @@ status page. Primary enables device operations only after the build checks, poli
 permission reads succeed on the same Binder attachment.
 [App implementation](../implementation/app.md#进程与角色)
 
-### Cross-profile channels
+### Companion connection
 
-**Connect Companion** on Primary's Network page establishes Status sharing or reuses its active
-grant before requesting the VPN handoff. **Start sharing** opens only Status sharing. Primary uses the same Android
-parent-profile forwarder check for both channels. Each has a separate URI read grant. Companion validates the grant on arrival, and
-both channels verify the app and user identities against the work profile pointer. Cancellation of
-Status sharing ends the combined action. If the VPN handoff fails, the Status sharing grant remains
-available for the next attempt. Each grant can be revoked independently.
+**Connect Companion** on Primary's Network page sends one implicit activity intent through
+Android's parent-profile forwarder. Companion verifies the package and selected profile,
+persists URI read access and establishes the connection without another tekit prompt. Both
+sides check their management authority and the work profile pointer.
+
+Primary's app process serves saved preferences through `IPrimaryBridge.readPreferences()`.
+`sync(nonce, companion)` returns the same preferences with core TUN status and registers the
+reverse endpoint for Main User TUN delivery and owner lookups. Companion uses one nullable
+`livePrimaryPreferences` snapshot for display, Dock navigation, automatic Activation and VPN.
+Companion holds this snapshot in memory for the lifetime of the connection. On connection loss,
+it discards the snapshot and stops forwarding. It can reconnect while Android retains URI access. Companion writes Android VPN policy
+only with a live snapshot. Either side can disconnect. The bridge operates with Daemon offline.
 [Cross-profile handoff](../implementation/bridge.md#cross-profile-handoff)
 
 ```mermaid
@@ -68,14 +74,13 @@ flowchart LR
     Companion["Companion · Activation, forwarding and system entry points"]
     Outputs["Main User settings and system services"]
   end
-  Primary <-->|"VPN session · TUN and owner lookups"| Companion
-  Primary -->|"Status sharing · Saved preferences"| Companion
+  Primary <-->|"Companion connection · Preferences, VPN status and TUN"| Companion
   Primary ---|"Primary session"| Daemon["Daemon · Fixed profile target"]
   Companion ---|"Companion session"| Daemon
   Daemon -->|"Fixed Main User scope"| Outputs
 ```
 
-> Primary and Companion use separate Daemon sessions for device operations and communicate directly for VPN forwarding and preference reads.
+> Companion's live preferences come from one direct connection to Primary and gate its product functions.
 
 <a id="daemon-dependencies"></a>
 
@@ -91,20 +96,20 @@ flowchart LR
 | Read installed package status, install or uninstall an app in Main User | Yes | Daemon uses Main User package services. Installation requires an OEM catalogue row matching package name and version. The installed version comes from package service readback. |
 | Read, register or delete OEM MDM catalogue rows, apply reviewed changes and refresh the catalogue | Yes | Daemon uses the Main User OEM Provider and refresh interface. Registration writes catalogue metadata. Primary owns the scope and approves changes. |
 | Configure and run the Managed Profile VPN | No | Primary owns the switch and core configuration. The profile must be unlocked and have local management authority, tekit Always-on VPN, Lockdown and Android VPN permission. |
-| Configure and run the Main User VPN, forward traffic and resolve connection owners | No | Companion uses local management authority. Forwarding requires Main User's tekit Always-on VPN, Lockdown and Android VPN permission, plus a live VPN channel with the switch on and the Primary core ready. |
+| Configure and run the Main User VPN, forward traffic and resolve connection owners | No | Companion needs local management authority and live Primary preferences to configure VPN policy. Forwarding requires the switch on, the Primary core ready, and Main User's tekit Always-on VPN, Lockdown and Android VPN permission. |
 | Open the local administrator login window | Yes | The VPN must be running. Daemon opens the system login UI. |
 | Install and set up Companion | Yes | Primary requests setup. Daemon installs and configures Companion in Main User, then verifies Device State and a matching Companion session. The session requires local management authority. |
-| Connect Companion | No | Primary starts the handoffs. Companion must be installed in Main User and pass each channel's management checks. Android manages each URI read grant. |
+| Connect Companion | No | Primary starts one handoff to Companion in Main User. Both sides must pass their management and profile checks. Android manages the URI read access used to open the bridge. |
 | Apply Main User device policy or run display density trials | Yes | Primary supplies the intent. Daemon applies and reads back Device State in Main User. Ongoing policy application follows actual Companion installation state. |
-| Open Primary Dock from the Main User launcher or Assistant | Yes | Companion checks local authority and uses its own session to open the fixed Primary Dock. The target checks its own authority. |
+| Open Primary Dock from the Main User launcher or Assistant | Yes | Companion checks local authority and live Primary preferences before it uses its own session to open the fixed Primary Dock. The target checks its own authority. |
 | Update tekit | Yes | Daemon updates existing installations. If Companion is absent, the update targets Primary alone. |
 | Remove Companion | Yes | Daemon handles Main User cleanup and verifies Companion's absence. The requesting UI receives the removal result directly. |
 | Delete the Managed Profile | Yes | Daemon asks Android to delete its fixed profile target and verifies absence. The requesting UI receives the deletion result if the Primary process survives long enough. |
 | Deploy Primary or activate Daemon manually or automatically | No | Bootstrap verifies deployment through the Primary Settings receipt and reports Daemon assistance separately. Activation starts Daemon and confirms success through its connection back to the App. |
 | Turn automatic Activation off | No | Primary saves the preference. Companion can read the off value before Daemon updates the Main User mirror. |
 | Turn automatic Activation on | Yes | Primary saves the preference when its Daemon session is ready. Daemon applies the Main User mirror separately. |
-| Check whether automatic Activation is permitted | No | Companion requires an enabled Main User mirror and a fresh authorized read of the selected Primary's saved preference set to on. |
-| View Primary's saved automatic Activation and VPN preferences from Companion | No | Companion reads through the Status sharing grant. The source must match the work profile pointer and be available and unlocked. |
+| Check whether automatic Activation is permitted | No | Companion requires an enabled Main User mirror and a live snapshot with the selected Primary's saved preference set to on. |
+| View Primary's saved automatic Activation and VPN preferences from Companion | No | Companion reads through the same bridge. The source must match the work profile pointer and be available and unlocked. |
 
 <a id="ownership"></a>
 
@@ -119,7 +124,7 @@ Catalogue refresh can settle a claim against Android's installed version.
 | State | Authority and write boundary |
 | --- | --- |
 | Product State | Primary is the only writer. It saves configuration, Companion setup and VPN intent, managed apps and outstanding install claims, catalogue scope, the app list blocklist, display trials, update records and log filters. |
-| Status sharing | Primary records the outgoing grant and serves saved preferences. Companion records the authorized URI and keeps a read-only Binder for each reader. The status page and the automatic Activation check fetch current values from Primary. Android controls URI access and either side can revoke sharing. |
+| Companion connection | Primary owns the outgoing connection and supplies saved preferences and core TUN status. Companion holds the accepted URI, opens the Binder using Android's persisted read access, and owns the nullable live preference snapshot derived from Primary's replies. Either app can disconnect. |
 | Main User device policy outputs | Primary derives policy from saved intent. Daemon writes outputs in the fixed Main User scope. Companion reads the automatic Activation mirror and follows Android's VPN selection in Main User. |
 | Android users, owner authority and package installation | Android user, device policy and package services own these facts. Bootstrap reads and writes the tekit work profile pointer. Daemon handles profile deletion and clears the matching pointer. |
 | MDM catalogue | The OEM `mdmservice` Provider owns the rows. Primary chooses the scope and approves changes. Daemon performs reads and writes. |
@@ -146,7 +151,7 @@ policy reconciliation, the OEM catalogue, the install allowlist and helper polic
 | Device policy | Primary supplies intent. Daemon reconciles policy against actual Main User installation state. | [System state](../primitives/05-state.md) |
 | VPN rewriting | Primary publishes configuration. The device core applies rules and local policy to requests. | [Rules](../primitives/08-rules.md) · [Rewriter](../primitives/11-rewriter.md) |
 | Profile selection and Daemon sessions | Bootstrap selects the work profile. Daemon verifies the target and establishes a session for each role. | [Platform APIs](../primitives/07-hidden-api.md) · [Cross-user bridge](../primitives/10-bridge.md) · [ACL](../primitives/12-acl.md) |
-| Cross-profile bridge | Android forwards separate URI grants. The VPN Provider opens a Binder session for TUN delivery and owner lookups. The Status sharing Provider serves a fresh preference read for automatic Activation and a read-only Binder for foreground refreshes. | [Cross-profile Intent and URI read grant](../primitives/10-bridge.md#105-跨资料-intent-与-uri-读授权) |
+| Cross-profile bridge | Android forwards an implicit activity intent with URI read access. The Provider returns one Primary Binder for saved preference reads and the VPN exchange. | [Cross-profile Intent and URI read grant](../primitives/10-bridge.md#105-跨资料-intent-与-uri-读授权) |
 
 <a id="business-paths"></a>
 <a id="first-install"></a>
@@ -242,9 +247,9 @@ Daemon confirms Activation by connecting back to the App. Companion checks for a
 Main User mirror, a valid selected Managed Profile, a connected accessibility service, an
 unlocked screen and confirmed Daemon absence. The current boot must be unsuppressed, and
 Companion must have made no attempt in the current boot and installation period. Before
-recording an attempt, Companion requires a fresh authorized read of Primary's saved automatic
-Activation preference set to on. An off or unreadable preference or an unavailable Status
-sharing grant blocks the attempt even when the Main User mirror is enabled.
+recording an attempt, Companion checks that its live snapshot says automatic Activation is on.
+It skips the attempt if the preference is off or the snapshot is absent, even when the Main User
+mirror is enabled.
 
 Boot and unlock, accessibility connection, Daemon disconnect and the Companion launcher can
 trigger these checks. Primary's boot path watches the VPN core. Daemon can wake either app
@@ -288,12 +293,12 @@ Primary shows the Main User reading, and Daemon's accessibility ensurer can rest
 
 ### System entry points
 
-Primary's launcher opens Settings. Main User's Assistant targets Companion, whose launcher
-checks automatic Activation before using the same navigation entry. Companion waits for Daemon
-and its own session within a bounded window, then requests the fixed Primary Dock. A missing
-Daemon, session or target ends the navigation. Companion checks local authority, and the Dock
-checks Primary's authority on arrival. The UX displays Daemon connection and Android
-management authority independently.
+Primary's launcher opens Settings. Main User's launcher and Assistant both enter Companion,
+which checks local authority and live Primary preferences before automatic Activation or Dock
+navigation. For Dock, Companion waits for its Daemon session within a bounded window and
+requests the fixed Primary Dock while the preferences are live. A missing Daemon, session or
+target ends the navigation. The Dock checks Primary's authority on arrival. The UX displays
+Daemon connection and Android management authority independently.
 
 Opening the fixed Dock is a nonexclusive navigation request restricted to the Companion
 session. Primary's generic activity launch is a separate exclusive device operation. Primary
@@ -311,14 +316,14 @@ local VPN permission. If Android has selected another Always-on package, the App
 selection and shows its status. Primary can run its own TUN and core after unlock and local
 authorization. The core applies the rewrite and proxy rules to traffic.
 
-Companion reads the switch and the core's readiness through the live VPN session. With the
-switch on and core ready, Companion creates the Main User TUN and delivers a copy of its file
-descriptor. The core acknowledges the mount of its second inbound, and Companion answers
-Main User connection owner lookups. Session loss stops forwarding and removes the second
+Companion reads the switch from its live Primary preferences and receives core readiness through
+the same connection. With the switch on and core ready, Companion creates the Main User TUN
+and delivers a copy of its file descriptor. The core acknowledges the mount of its second
+inbound, and Companion answers Main User connection owner lookups. Session loss removes the second
 inbound. When the switch goes off, Primary saves and publishes that value, stops its local
-service and attempts to withdraw its local VPN policy. Companion stops forwarding on
-disconnect and withdraws its policy only after an authenticated off value. Lockdown can limit
-Main User networking while the session is down or policy withdrawal fails.
+service and attempts to withdraw its local VPN policy. Companion withdraws its policy when
+live preferences report off. When those preferences are absent, Companion stops forwarding
+and Android's configured Lockdown can limit Main User networking.
 [VPN idea](../idea/vpn.md) · [VPN implementation](../implementation/vpn-runtime.md) · [Rewriter implementation](../implementation/rewriter-runtime.md)
 
 <a id="oem-catalogue-and-application-list"></a>
@@ -425,8 +430,8 @@ already absent target takes the same cleanup and shutdown path when allowed by t
 Failed preflight or an unconfirmed deletion leaves Daemon serving. Android can end Primary with
 the profile before the reply arrives.
 
-Companion, its catalogue row and its install allowlist entry remain. The loss of Primary closes
-the VPN forwarding session. To remove both installations through the product, remove Companion
+Companion, its catalogue row and its install allowlist entry remain. The loss of Primary puts
+Companion in its idle state. To remove both installations through the product, remove Companion
 first. If profile deletion happens first, Android settings supplies Companion's uninstall entry.
 Both product operations require a ready Daemon session.
 [Removal idea](../idea/removal.md) · [Removal implementation](../implementation/removal.md)
@@ -437,7 +442,7 @@ Both product operations require a ready Daemon session.
 ## Failure boundaries and platform verification
 
 - **Android 9 AOSP (API 28) is the first smoke matrix.** It covers deployment and the real
-  Settings receipt, management gates, local install outcomes, the cross-profile channels,
+  Settings receipt, management gates, local install outcomes, the Companion connection,
   VPN policy and TUN handoff. The deployment fixture leaves OEM reinstall preparation as a no-op.
   The isolated Daemon lock test runs as UID 1000 and checks the production lock without starting
   Daemon services. [Emulator implementation](../implementation/emulator.md)

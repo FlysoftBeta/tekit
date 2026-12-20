@@ -18,11 +18,13 @@ import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.StartActivityParams
 import app.tekit.protocol.describe
+import app.tekit.sharing.PrimaryProfileBridge
 import app.tekit.sharing.ProfileStatusAccess
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
 import app.tekit.state.InstallerAppConfig
+import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.state.toSharedPrimaryPreferences
 import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.VpnController
@@ -115,6 +117,8 @@ internal class PrimaryRuntime(
     val configLoaded: Boolean get() = record.loaded
 
     val state: AppState get() = snapshot.state
+    val sharedPrimaryPreferences: SharedPrimaryPreferences?
+        get() = if (record.loaded) state.toSharedPrimaryPreferences() else null
     internal val daemonGeneration: Long? get() = daemonSession.readyAttachment()?.generation
     val daemonReady: Boolean get() = daemonGeneration != null
     val lastError: String? get() = snapshot.lastError
@@ -126,6 +130,7 @@ internal class PrimaryRuntime(
             VpnProcessMode.CORE,
             managedProfileUser = { ManagedProfilePointer.read(application) },
             hasLocalAuthority = authority::primaryAllowed,
+            bridge = PrimaryProfileBridge(application),
         )
         record.start {
             vpn.observeStops()

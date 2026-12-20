@@ -117,15 +117,6 @@ class ProfileStatusContractTest {
     }
 
     @Test
-    fun `the local companion call requires the exact Main User UID`() {
-        assertTrue(matchesLocalCompanionStatusCaller(10_123, 10_123))
-        assertFalse(matchesLocalCompanionStatusCaller(10_123, 1_010_123))
-        assertFalse(matchesLocalCompanionStatusCaller(10_123, 10_124))
-        assertFalse(matchesLocalCompanionStatusCaller(1_010_123, 1_010_123))
-        assertFalse(matchesLocalCompanionStatusCaller(-1, -1))
-    }
-
-    @Test
     fun `preferences path identifies exactly one managed user and grant`() {
         val token = "c9c4806a-0cea-4070-b79f-e7beced9d577"
         assertEquals(StatusGrant(10, token), parseStatusGrantPath("/preferences/10/$token"))

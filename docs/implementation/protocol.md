@@ -99,8 +99,7 @@ Bootstrap records the selected Managed Profile's user ID in `Settings.Global.tek
 | [Bootstrap](bootstrap-helper.md#work-profile-pointer-and-installation) | An absent pointer allows profile creation. A malformed value or an unusable target stops deployment. |
 | [Primary](app.md#runtime-selection-and-authority) | `ManagedProfilePointer` returns null for a missing, unreadable or malformed pointer. Startup requires a valid selection of the current user to assemble Primary and publish a startup receipt. An open Primary window shows the reinstall page if the pointer becomes unavailable or selects another user. |
 | [Daemon startup](daemon.md#process-startup-and-target-validation) | A missing, unreadable or malformed pointer stops startup before the instance lock. The target must match the pointer and be a Managed Profile of Main User. |
-| [Status sharing](bridge.md#profile-status-sharing) and Companion | Shared preferences become unavailable. Companion can revoke the existing grant. Automatic Activation requires a valid target. |
-| [Cross-profile VPN session](bridge.md#cross-profile-vpn-session) | The live session ends. Companion treats `vpnWanted` as unknown and retains the persisted grant. |
+| [Companion connection](bridge.md#profile-status-sharing) | The live connection ends, saved preferences become unavailable and VPN forwarding stops. Companion retains the grant and can release it while the source is unavailable. |
 | [Managed Profile deletion](removal.md) | A malformed value blocks deletion. With an absent pointer Daemon can only confirm that the target profile is already absent. |
 
 <a id="boot-网络标识"></a>
@@ -226,7 +225,7 @@ The catalogue is the OEM `APP_INFO` Provider. `MainScope` provides the fixed Mai
 | `ManagedProfileDeleteResult` | `failures: List<ManagedProfileDeleteFailure>` |
 | `CompanionSetupFailure`, `CompanionRemoveFailure`, `ManagedProfileDeleteFailure` | Each carries `error: RpcError` for its own operation. |
 
-Primary owns the persistent `AppState`. RPC carries `DevicePolicy` and individual operation DTOs. Ensure mirrors `DevicePolicy.autoActivation` to Main User's `Settings.Global.tekit_auto_activation_enabled` as `1` or `0` for Companion to read. Primary saves VPN intent in `AppState.vpnWanted` and publishes it through the cross-profile VPN session. [Product state](state.md) · [Cross-profile VPN session](bridge.md#cross-profile-vpn-session)
+Primary owns the persistent `AppState`. RPC carries `DevicePolicy` and individual operation DTOs. Ensure mirrors `DevicePolicy.autoActivation` to Main User's `Settings.Global.tekit_auto_activation_enabled` as `1` or `0` for Companion to read. Primary saves VPN intent in `AppState.vpnWanted`. Companion gets it with the automatic Activation preference through the cross-profile bridge. [Product state](state.md) · [Cross-profile VPN session](bridge.md#cross-profile-vpn-session)
 
 `MdmRow` has `appId: Long`, `name`, `iconUrl: String? = null`, `packageName`, `downloadUrl`, `type: Int`, `size: Long`, `versionCode: Int`, `versionName`, `signature`, `md5` and `rating: Float`. Fields without an explicit type in this list are strings. [Catalogue and application list](mdm.md) · [Main User install result](installation.md#main-user-install-result)
 

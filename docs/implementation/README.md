@@ -4,7 +4,7 @@ Start with the [Daemon dependency table](../architecture/README.md#daemon-depend
 
 ## Entry points
 
-[`TekitApplication`](../../app/src/main/kotlin/app/tekit/TekitApplication.kt) selects the runtime for the current Android user. The UX uses that runtime. [Role and management checks](app.md#进程与角色) cover the main app process and the separate status sharing process.
+[`TekitApplication`](../../app/src/main/kotlin/app/tekit/TekitApplication.kt) selects the runtime for the current Android user. The UX uses that runtime. [Role and management checks](app.md#进程与角色) cover the main App process in each Android user.
 
 | Entry point | Code | Contracts |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ Start with the [Daemon dependency table](../architecture/README.md#daemon-depend
 ## Follow an operation
 
 - **Deploy Primary.** Match the [startup request](protocol.md#bootstrap-回执) with the [Settings receipt](bootstrap-helper.md#primary-就绪) and check [installer configuration eligibility](state.md#installer-configuration).
-- **Connect Companion.** Follow the [two handoffs](bridge.md#cross-profile-handoff). For saved values, trace the [committed record](state.md#shared-preference-record), [authorized read](bridge.md#profile-status-sharing) and [status page](ui.md#profile-status-sharing-ui). For live traffic, trace the [TUN and owner lookups](vpn-runtime.md) and the [Rewriter](rewriter-runtime.md).
+- **Connect Companion.** Follow the [Android URI grant](bridge.md#cross-profile-handoff). For saved values, trace the [committed record](state.md#shared-preference-record), [authorized read](bridge.md#profile-status-sharing) and [Companion preferences page](ui.md#profile-status-sharing-ui). For live traffic, trace the [TUN and owner lookups](vpn-runtime.md) and the [Rewriter](rewriter-runtime.md).
 - **Manage apps.** Check the target Android user and [package result](installation.md). The [OEM catalogue](mdm.md) reports registration separately from installation.
 - **Remove an installation.** Check the [scope, cleanup and completion conditions](removal.md) for removing Companion or deleting the Managed Profile.
 - **Build and test.** See [local builds](build.md), [Android 9 emulator tests](emulator.md) and [packaging and publishing](release.md).

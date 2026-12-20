@@ -13,6 +13,7 @@ import org.junit.Test
 class CrossProfileVpnSessionTest {
     @Test
     fun uninstalledSessionHasNoCompanionTunChannelOrBackhaul() {
+        assertEquals(CrossProfileVpnState.Disconnected, CrossProfileVpnSession.state.value)
         assertNull(CrossProfileVpnSession.companionTunChannel)
         assertFalse(CrossProfileVpnSession.isForwarderBackhaulAvailable())
     }
@@ -31,72 +32,36 @@ class CrossProfileVpnSessionTest {
     }
 
     @Test
-    fun requiresAValidManagedSourceUserSelectedByThePointer() {
-        assertTrue(matchesVpnSource(10, { 10 }) { true })
-        assertFalse(matchesVpnSource(10, { null }) { true })
-        assertFalse(matchesVpnSource(10, { 0 }) { true })
-        assertFalse(matchesVpnSource(10, { 11 }) { true })
-        assertFalse(matchesVpnSource(0, { 0 }) { true })
-        assertFalse(matchesVpnSource(-1, { -1 }) { true })
-        assertFalse(matchesVpnSource(Int.MAX_VALUE, { Int.MAX_VALUE }) { true })
+    fun disconnectAndReconnectRequireTheCurrentBridgeConnectionForAnExistingPeer() {
+        var activeConnection: String? = "first"
+        fun canUsePeer(connectionId: String) = vpnConnectionActive(connectionId, { true }) { activeConnection }
+
+        assertTrue(canUsePeer("first"))
+        activeConnection = null
+        assertFalse(canUsePeer("first"))
+        activeConnection = "second"
+        assertFalse(canUsePeer("first"))
+        assertTrue(canUsePeer("second"))
     }
 
     @Test
-    fun reevaluatesTheSourcePointerAndAvailabilityForAnExistingGrant() {
-        var pointer: Int? = 10
-        var sourceAvailable = true
-        fun canUseGrant() = matchesVpnSource(10, { pointer }) { sourceAvailable }
+    fun reevaluatesLocalAuthorityForAnExistingPeer() {
+        var allowed = true
+        fun canUsePeer() = vpnConnectionActive("connection", { allowed }) { "connection" }
 
-        assertTrue(canUseGrant())
-        pointer = null
-        assertFalse(canUseGrant())
-        pointer = 11
-        assertFalse(canUseGrant())
-        pointer = 10
-        assertTrue(canUseGrant())
-        sourceAvailable = false
-        assertFalse(canUseGrant())
-        sourceAvailable = true
-        assertTrue(canUseGrant())
+        assertTrue(canUsePeer())
+        allowed = false
+        assertFalse(canUsePeer())
+        allowed = true
+        assertTrue(canUsePeer())
     }
 
     @Test
-    fun eitherSideCanLoseAndRecoverLocalAuthorityWithTheSameGrant() {
-        var primaryAllowed = true
-        var companionAllowed = true
-        fun primaryAuthorized() = vpnSessionAuthorized({ primaryAllowed }) { true }
-        fun companionAuthorized() = vpnSessionAuthorized({ companionAllowed }) { true }
-
-        assertTrue(primaryAuthorized() && companionAuthorized())
-        primaryAllowed = false
-        assertFalse(primaryAuthorized())
-        assertTrue(companionAuthorized())
-        primaryAllowed = true
-        companionAllowed = false
-        assertTrue(primaryAuthorized())
-        assertFalse(companionAuthorized())
-        companionAllowed = true
-        assertTrue(primaryAuthorized() && companionAuthorized())
-    }
-
-    @Test
-    fun authorityFailureAndMissingPeerAccessBothDenySessionAuthorization() {
-        assertFalse(vpnSessionAuthorized({ throw SecurityException("Management authority unavailable") }) { true })
-        assertFalse(vpnSessionAuthorized({ true }) { false })
-    }
-
-    @Test
-    fun primaryIntentRoundTripsAcrossTheWireAsThreeDistinctValues() {
-        assertEquals(listOf(null, false, true), listOf(null, false, true).map {
-            decodeVpnWanted(encodeVpnWanted(it))
+    fun failureCheckingAuthorityOrBridgeAccessDeniesThePeer() {
+        assertFalse(vpnConnectionActive("connection", { throw SecurityException("Authority unavailable") }) {
+            "connection"
         })
-        assertEquals(3, listOf(null, false, true).map(::encodeVpnWanted).toSet().size)
-    }
-
-    @Test
-    fun anUnrecognizedPrimaryIntentStaysUnknown() {
-        assertNull(decodeVpnWanted(-2))
-        assertNull(decodeVpnWanted(2))
+        assertFalse(vpnConnectionActive("connection", { true }) { throw SecurityException("Bridge unavailable") })
     }
 
     @Test

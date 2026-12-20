@@ -1,7 +1,7 @@
 package app.tekit.primary
 
 import app.tekit.ManagementAuthority
-import app.tekit.vpn.CrossProfileVpnState
+import app.tekit.sharing.PrimarySharingView
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -13,7 +13,7 @@ class PrimaryCompanionConnectionTest {
         var hasPolicyAuthority = true
         fun canConnect() = PrimaryCompanionConnection.canConnect(
             primaryAllowed = { ManagementAuthority.primaryAllowed(10, { selectedProfile }, { hasPolicyAuthority }) },
-            vpnSession = { CrossProfileVpnState.Disconnected },
+            sharing = PrimarySharingView.Inactive,
         )
 
         assertTrue(canConnect())
@@ -25,14 +25,15 @@ class PrimaryCompanionConnectionTest {
     }
 
     @Test
-    fun `an active or pending VPN session blocks another Companion handoff`() {
-        var session = CrossProfileVpnState.Disconnected
-        fun canConnect() = PrimaryCompanionConnection.canConnect(primaryAllowed = { true }, vpnSession = { session })
+    fun `only an inactive connection allows a new Companion handoff`() {
+        fun canConnect(sharing: PrimarySharingView) = PrimaryCompanionConnection.canConnect(
+            primaryAllowed = { true },
+            sharing = sharing,
+        )
 
-        assertTrue(canConnect())
-        session = CrossProfileVpnState.Connecting
-        assertFalse(canConnect())
-        session = CrossProfileVpnState.Connected
-        assertFalse(canConnect())
+        assertTrue(canConnect(PrimarySharingView.Inactive))
+        assertFalse(canConnect(PrimarySharingView.Pending))
+        assertFalse(canConnect(PrimarySharingView.Shared))
+        assertFalse(canConnect(PrimarySharingView.Unavailable))
     }
 }

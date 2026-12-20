@@ -4,11 +4,10 @@ Primary owns the saved VPN switch, configuration and core. Companion can forward
 
 ```mermaid
 flowchart LR
-  connect["Connect Companion in Primary"] --> sharing["Status sharing grant for saved preferences"]
-  connect --> session["Separate grant for the cross-profile VPN session"]
+  connect["Connect Companion in Primary"] --> bridge["Companion connection"]
   switch["Primary's saved VPN switch"] --> inner["Managed Profile VPN"]
-  switch --> session
-  session --> outer["Main User VPN"]
+  switch --> outer["Main User VPN"]
+  bridge -->|"Live preferences and core readiness"| outer
   inner --> core["Primary VPN core"]
   outer --> forwarder["Companion forwarder"]
   forwarder -->|"Main User traffic"| core
@@ -23,12 +22,12 @@ flowchart LR
 
 Primary can run VPN for the Managed Profile on its own. Each side uses its local Android management authority to configure Always-on VPN and Lockdown and requires Android VPN authorization. If Android has another Always-on VPN provider selected, that choice takes precedence.
 
-On Primary's Network page, tap **Connect Companion** (连接 Companion) to share Primary's saved preferences and connect the cross-profile VPN session. Each grant can be revoked independently. The action preserves the saved switch. Main User forwarding requires a ready Primary core, a live VPN session and management authority on both sides. When connection owner lookup is enabled, Companion resolves Main User connection owners and Primary resolves Managed Profile connection owners. Unavailable lookups leave the owner unknown.
+On Primary's Network page, tap **Connect Companion** (连接 Companion) and use Primary's VPN switch to turn VPN on or off. Main User forwarding requires live Primary preferences with the switch on, a ready Primary core and management authority on both sides. When connection owner lookup is enabled, Companion resolves Main User connection owners and Primary resolves Managed Profile connection owners. Unavailable lookups leave the owner unknown.
 
 <a id="关闭与断开"></a>
 
 ## Turn off the VPN or disconnect
 
-When the switch is off, Primary tries to clear tekit's VPN policy in the Managed Profile and stops the service. Companion does the same in Main User after receiving the off value through the live session. If the session ends, Companion stops forwarding and Primary drops the Main User traffic path. Android retains Main User's configured policy, so Lockdown may block network access while forwarding is unavailable.
+When the switch is off, Primary tries to clear tekit's VPN policy in the Managed Profile and stops the service. Companion does the same in Main User when its live preferences report off. When those preferences are unavailable, Companion stops forwarding. Companion writes VPN policy only with live preferences, so configured Lockdown may block network access while the connection is down.
 
 [Companion connection](companion.md#connect-companion) · [VPN runtime](../implementation/vpn-runtime.md) · [Cross-profile bridge](../implementation/bridge.md#cross-profile-vpn-session)

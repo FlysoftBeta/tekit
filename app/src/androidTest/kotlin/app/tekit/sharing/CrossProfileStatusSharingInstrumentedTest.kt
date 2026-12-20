@@ -2,13 +2,13 @@ package app.tekit.sharing
 
 import android.Manifest
 import android.app.Activity
-import android.content.ClipData
 import android.content.ComponentName
 import android.content.Intent
 import android.content.UriPermission
 import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.net.Uri
+import android.os.Binder
 import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
@@ -34,11 +34,12 @@ import app.tekit.protocol.Endpoints
 import app.tekit.sharing.testfixture.StatusSharingPreferenceReceiver
 import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.vpn.CrossProfileVpnSession
-import app.tekit.vpn.CrossProfileVpnState
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnProcessMode
 import app.tekit.vpn.VpnState
+import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -47,7 +48,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeNotNull
@@ -103,7 +103,7 @@ class CrossProfileStatusSharingInstrumentedTest {
     private val device by lazy { UiDevice.getInstance(instrumentation) }
 
     @Test
-    fun connectsCompanionAndRevokesStatusSharingIndependentlyOfVpn() {
+    fun oneCompanionConnectionSharesPreferencesAndVpnUntilEitherSideDisconnects() {
         val profileArgument = InstrumentationRegistry.getArguments().getString("managedProfileUser")
         assumeNotNull(profileArgument)
         val profileUser = checkNotNull(profileArgument).toInt()
@@ -125,19 +125,17 @@ class CrossProfileStatusSharingInstrumentedTest {
 
         openCompanionStatusSharing()
         assertStatusSharingCleared(profileUser)
-        assertVpnUnpairedAndOff(profileUser)
-        profileSmoke?.disableBeforeSharing()
+        assertVpnDisconnected()
+        profileSmoke?.disableBeforeConnecting()
 
-        openPrimaryStatusSharing(profileUser)
-        startStatusSharing(profileUser)
+        val initialPreferences = SharedPrimaryPreferences(true, false)
+        val firstPermission = connectCompanion(profileUser, initialPreferences)
+        val firstUri = qualifiedStatusUri(firstPermission.uri, profileUser)
+        val firstBridge = assertProviderPreferences(firstUri, initialPreferences)
+        assertBridgePreferences(firstBridge, initialPreferences)
+        openCompanionStatusSharing()
         assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_on)
         assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
-        val firstPermission = singleStatusReadGrant(profileUser)
-        val firstUri = qualifiedStatusUri(firstPermission.uri, profileUser)
-        val firstReader = assertProviderPreferences(firstUri, SharedPrimaryPreferences(true, false))
-        assertReaderPreferences(firstReader, SharedPrimaryPreferences(true, false))
-        assertEquals(SharedPrimaryPreferences(true, false), readSharedPrimaryPreferences(app))
-        assertVpnUnpairedAndOff(profileUser)
 
         if (vpnSmokeEnabled) {
             launchPrimarySettings(profileUser)
@@ -151,7 +149,8 @@ class CrossProfileStatusSharingInstrumentedTest {
                 saveAutoActivationOff(profileUser)
             }
         }
-        assertEquals(SharedPrimaryPreferences(false, false), readSharedPrimaryPreferences(app))
+        val savedPreferences = SharedPrimaryPreferences(false, false)
+        awaitStoppedWithPreferences(savedPreferences)
         if (vpnSmokeEnabled) openCompanionStatusSharing()
         assertTrue("Companion did not refresh the visible preferences", device.wait(
             Until.gone(exactText(R.string.status_sharing_preference_on)),
@@ -160,60 +159,41 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
         assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
         assertStatusReadGrantUnchanged(profileUser, firstPermission)
-        assertReaderPreferences(firstReader, SharedPrimaryPreferences(false, false))
-        assertProviderPreferences(firstUri, SharedPrimaryPreferences(false, false))
-        assertVpnUnpairedAndOff(profileUser)
+        assertBridgePreferences(firstBridge, savedPreferences)
+        assertProviderPreferences(firstUri, savedPreferences)
         instrumentation.sendStatus(2, Bundle().apply { putString("tekitStatusNotification", "passed") })
 
-        var activeReader = if (profileAvailabilitySmokeEnabled) {
-            // Keep the sharing page in a Main User task while Android stops the profile's tasks.
-            openCompanionStatusSharing()
-            val restartedReader = verifyStatusSharingAcrossProfileRestart(
-                profileUser, profile, firstPermission, firstUri, firstReader, vpnWanted = false,
+        var activeBridge = if (profileAvailabilitySmokeEnabled) {
+            val restartedBridge = verifyStatusSharingAcrossProfileRestart(
+                profileUser, profile, firstPermission, firstUri, firstBridge, vpnWanted = false,
+                whileStopped = { assertVpnDisconnected() },
+                afterUnlock = { awaitStoppedWithPreferences(savedPreferences) },
             )
-            assertVpnUnpairedAndOff(profileUser)
-            verifyStatusSharingAcrossProfilePointerChange(profileUser, firstPermission, firstUri, restartedReader)
+            verifyStatusSharingAcrossProfilePointerChange(profileUser, firstPermission, firstUri, restartedBridge)
             instrumentation.sendStatus(2, Bundle().apply {
                 putString("tekitProfileAvailabilitySmoke", "passed")
                 putString("tekitPrimaryPointer", "passed")
             })
-            restartedReader
+            openCompanionStatusSharing()
+            restartedBridge
         } else {
-            firstReader
-        }
-
-        val vpnGrant = connectCompanion(profileUser)
-        assertSingleVpnGrantIntent(profileUser)
-        assertEquals("Live read while Primary's VPN page is visible",
-            SharedPrimaryPreferences(false, false), readSharedPrimaryPreferences(app))
-        assertStatusReadGrantUnchanged(profileUser, firstPermission)
-        if (profileAvailabilitySmokeEnabled) {
-            verifyVpnOffAcrossProfilePointerChange(profileUser, vpnGrant)
+            firstBridge
         }
 
         val vpnSmoke = profileSmoke.takeIf { vpnSmokeEnabled }
-        openCompanionStatusSharing()
-        findText(R.string.status_sharing_auto_activation)
         vpnSmoke?.verify(whileRunning = {
             withTemporaryProfilePointer(null) {
-                assertNull(readSharedPrimaryPreferences(app))
+                assertBridgeDenied(activeBridge)
                 awaitProfileUnavailable("without a profile pointer")
-                assertVpnGrantUnchanged(profileUser, vpnGrant)
+                assertStatusReadGrantUnchanged(profileUser, firstPermission)
             }
             awaitProfilePointerRecovery()
-            assertEquals(SharedPrimaryPreferences(false, true), readSharedPrimaryPreferences(app))
-            assertVpnGrantUnchanged(profileUser, vpnGrant)
+            assertStatusReadGrantUnchanged(profileUser, firstPermission)
 
-            activeReader = verifyStatusSharingAcrossProfileRestart(
-                profileUser, profile, firstPermission, firstUri, activeReader, vpnWanted = true,
-                whileStopped = {
-                    awaitProfileUnavailable("while the profile is stopped")
-                    assertVpnGrantUnchanged(profileUser, vpnGrant)
-                },
-                afterUnlock = {
-                    awaitProfileRestartRecovery()
-                    assertVpnGrantUnchanged(profileUser, vpnGrant)
-                },
+            activeBridge = verifyStatusSharingAcrossProfileRestart(
+                profileUser, profile, firstPermission, firstUri, activeBridge, vpnWanted = true,
+                whileStopped = { awaitProfileUnavailable("while the profile is stopped") },
+                afterUnlock = { awaitProfileRestartRecovery() },
             )
             instrumentation.sendStatus(2, Bundle().apply { putString("tekitLiveProfileRestart", "passed") })
         }) { wanted ->
@@ -221,28 +201,30 @@ class CrossProfileStatusSharingInstrumentedTest {
             assertShownPreference(R.string.status_sharing_vpn_switch, value)
             assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
             val expected = SharedPrimaryPreferences(autoActivation = false, vpnWanted = wanted)
-            assertReaderPreferences(activeReader, expected)
+            assertBridgePreferences(activeBridge, expected)
             assertProviderPreferences(firstUri, expected)
-            assertEquals(expected, readSharedPrimaryPreferences(app))
+            assertEquals(expected, livePrimaryPreferences.value)
             assertStatusReadGrantUnchanged(profileUser, firstPermission)
         }
         click(R.string.status_sharing_revoke)
         assertStatusSharingCleared(profileUser, firstUri)
-        assertStatusReaderDenied(activeReader)
-        assertVpnGrantUnchanged(profileUser, vpnGrant)
-        assertVpnPairedAndOff()
+        assertBridgeDenied(activeBridge)
+        assertVpnDisconnected()
 
-        openPrimaryStatusSharing(profileUser)
-        startStatusSharing(profileUser)
-        assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
-        assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
-        val secondUri = qualifiedStatusUri(singleStatusReadGrant(profileUser).uri, profileUser)
+        val secondPermission = connectCompanion(profileUser, savedPreferences)
+        val secondUri = qualifiedStatusUri(secondPermission.uri, profileUser)
         assertNotEquals(firstUri, secondUri)
-        val secondReader = assertProviderPreferences(secondUri, SharedPrimaryPreferences(false, false))
-        assertReaderPreferences(secondReader, SharedPrimaryPreferences(false, false))
-        assertEquals(SharedPrimaryPreferences(false, false), readSharedPrimaryPreferences(app))
+        val secondBridge = assertProviderPreferences(secondUri, savedPreferences)
+        assertNotEquals(activeBridge.asBinder(), secondBridge.asBinder())
+        assertBridgePreferences(secondBridge, savedPreferences)
         assertStatusReadDenied(firstUri)
-        assertStatusReaderDenied(activeReader)
+        assertBridgeDenied(activeBridge)
+
+        if (vpnSmoke != null) {
+            vpnSmoke.verify()
+            assertStatusReadGrantUnchanged(profileUser, secondPermission)
+            instrumentation.sendStatus(2, Bundle().apply { putString("tekitVpnSmoke", "passed") })
+        }
 
         openPrimaryStatusSharing(profileUser)
         findText(R.string.status_sharing_shared)
@@ -250,23 +232,16 @@ class CrossProfileStatusSharingInstrumentedTest {
         findText(R.string.status_sharing_unpaired)
         openCompanionStatusSharing()
         assertStatusSharingCleared(profileUser, firstUri, secondUri)
-        assertStatusReaderDenied(secondReader)
-        assertVpnGrantUnchanged(profileUser, vpnGrant)
-        assertVpnPairedAndOff()
+        assertBridgeDenied(secondBridge)
+        assertVpnDisconnected()
 
-        if (vpnSmoke != null) {
-            vpnSmoke.verify()
-            assertVpnGrantUnchanged(profileUser, vpnGrant)
-            assertTrue(statusGrants(profileUser).isEmpty())
-            instrumentation.sendStatus(2, Bundle().apply { putString("tekitVpnSmoke", "passed") })
-        }
         if (profileAvailabilitySmokeEnabled || vpnSmokeEnabled) {
             instrumentation.sendStatus(2, Bundle().apply { putString("tekitVpnPointer", "passed") })
         }
-        instrumentation.sendStatus(2, Bundle().apply { putString("tekitStatusReader", "passed") })
-
-        verifyFreshCompanionConnection(profileUser)
-        instrumentation.sendStatus(2, Bundle().apply { putString("tekitConnectCompanion", "passed") })
+        instrumentation.sendStatus(2, Bundle().apply {
+            putString("tekitStatusReader", "passed")
+            putString("tekitConnectCompanion", "passed")
+        })
     }
 
     private fun launchPrimarySettings(profileUser: Int) {
@@ -300,12 +275,6 @@ class CrossProfileStatusSharingInstrumentedTest {
         clickPageLink(R.string.status_sharing_receive)
     }
 
-    private fun startStatusSharing(profileUser: Int) {
-        findText(R.string.status_sharing_unpaired)
-        assertTrue(statusGrants(profileUser).isEmpty())
-        click(R.string.status_sharing_pair_action)
-    }
-
     private fun singleStatusReadGrant(profileUser: Int): UriPermission = statusGrants(profileUser).single().also {
         assertTrue(it.isReadPermission)
         assertFalse(it.isWritePermission)
@@ -324,7 +293,6 @@ class CrossProfileStatusSharingInstrumentedTest {
         findText(R.string.status_sharing_pair_instructions)
         assertPreferencesHidden()
         assertTrue(statusGrants(profileUser).isEmpty())
-        assertNull(readSharedPrimaryPreferences(app))
         revokedUris.forEach(::assertStatusReadDenied)
     }
 
@@ -354,11 +322,11 @@ class CrossProfileStatusSharingInstrumentedTest {
         profile: UserHandle,
         permission: UriPermission,
         uri: Uri,
-        reader: IPrimaryStatusReader,
+        bridge: IPrimaryBridge,
         vpnWanted: Boolean,
         whileStopped: () -> Unit = {},
         afterUnlock: () -> Unit = {},
-    ): IPrimaryStatusReader {
+    ): IPrimaryBridge {
         val vpnPreference = if (vpnWanted) {
             R.string.status_sharing_preference_on
         } else {
@@ -371,9 +339,8 @@ class CrossProfileStatusSharingInstrumentedTest {
         withStoppedProfile(profileUser, profile) {
             findText(R.string.status_sharing_unavailable)
             assertPreferencesHidden()
-            assertNull(readSharedPrimaryPreferences(app))
             assertStatusReadGrantUnchanged(profileUser, permission)
-            assertThrows(RemoteException::class.java) { reader.readPreferences() }
+            assertThrows(RemoteException::class.java) { bridge.readPreferences() }
             whileStopped()
         }
 
@@ -381,11 +348,11 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
         assertShownPreference(R.string.status_sharing_vpn_switch, vpnPreference)
         assertStatusReadGrantUnchanged(profileUser, permission)
-        val restoredReader = assertProviderPreferences(uri, expected)
-        assertNotEquals(reader.asBinder(), restoredReader.asBinder())
-        assertReaderPreferences(restoredReader, expected)
-        assertEquals(expected, readSharedPrimaryPreferences(app))
-        return restoredReader
+        val restoredBridge = assertProviderPreferences(uri, expected)
+        assertNotEquals(bridge.asBinder(), restoredBridge.asBinder())
+        assertBridgePreferences(restoredBridge, expected)
+        assertEquals(expected, livePrimaryPreferences.value)
+        return restoredBridge
     }
 
     private fun withStoppedProfile(profileUser: Int, profile: UserHandle, verify: () -> Unit) {
@@ -422,26 +389,25 @@ class CrossProfileStatusSharingInstrumentedTest {
         profileUser: Int,
         permission: UriPermission,
         uri: Uri,
-        reader: IPrimaryStatusReader,
+        bridge: IPrimaryBridge,
     ) {
         val missingProfile = unusedProfileId(profileUser)
         withTemporaryProfilePointer(missingProfile) {
-            assertNull(readSharedPrimaryPreferences(app))
-            assertStatusReaderDenied(reader)
+            assertBridgeDenied(bridge)
             assertStatusReadDenied(uri)
+            assertVpnDisconnected()
             findText(R.string.status_sharing_unavailable)
             assertPreferencesHidden()
             val revokeLabel = findText(R.string.status_sharing_revoke)
             val revokeAction = generateSequence(revokeLabel) { it.parent }.firstOrNull { it.isClickable }
-            assertTrue("Companion must be able to revoke the unavailable share", revokeAction?.isEnabled == true)
+            assertTrue("Companion must be able to disconnect while Primary is unavailable", revokeAction?.isEnabled == true)
             assertStatusReadGrantUnchanged(profileUser, permission)
         }
 
         assertEquals(profileUser, ManagedProfilePointer.read(app))
         assertShownPreference(R.string.status_sharing_auto_activation, R.string.status_sharing_preference_off)
         assertShownPreference(R.string.status_sharing_vpn_switch, R.string.status_sharing_preference_off)
-        assertEquals(SharedPrimaryPreferences(false, false), readSharedPrimaryPreferences(app))
-        assertRetainedStatusSharing(profileUser, permission, uri, reader)
+        assertRetainedStatusSharing(profileUser, permission, uri, bridge)
 
         launchPrimarySettings(profileUser)
         assertPrimarySettingsVisible()
@@ -450,9 +416,10 @@ class CrossProfileStatusSharingInstrumentedTest {
             assertPrimaryReinstallStatus()
             assertEquals("The open Settings screen must check access in its existing process",
                 primaryPid, primaryProcessId(profileUser))
-            assertStatusReaderDenied(reader)
+            assertBridgeDenied(bridge)
             assertStatusReadDenied(uri)
             assertStatusReadGrantUnchanged(profileUser, permission)
+            assertVpnDisconnected()
 
             assertTrue(device.pressBack())
             assertTrue("The active Settings denial must be dismissed before launching a new Settings screen",
@@ -465,22 +432,23 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertEquals(profileUser, ManagedProfilePointer.read(app))
         launchPrimarySettings(profileUser)
         assertPrimarySettingsVisible()
-        assertRetainedStatusSharing(profileUser, permission, uri, reader)
+        assertRetainedStatusSharing(profileUser, permission, uri, bridge)
 
         openStatusSharingFromPrimarySettings()
         findText(R.string.status_sharing_shared)
         findText(R.string.status_sharing_revoke)
         withTemporaryProfilePointer(missingProfile) {
             assertPrimaryReinstallStatus()
-            assertStatusReaderDenied(reader)
+            assertBridgeDenied(bridge)
             assertStatusReadDenied(uri)
             assertStatusReadGrantUnchanged(profileUser, permission)
+            assertVpnDisconnected()
         }
 
         assertEquals(profileUser, ManagedProfilePointer.read(app))
         openPrimaryStatusSharing(profileUser)
         findText(R.string.status_sharing_shared)
-        assertRetainedStatusSharing(profileUser, permission, uri, reader)
+        assertRetainedStatusSharing(profileUser, permission, uri, bridge)
     }
 
     private fun assertPrimaryReinstallStatus() {
@@ -491,7 +459,7 @@ class CrossProfileStatusSharingInstrumentedTest {
             R.string.tab_overview, R.string.tab_apps, R.string.tab_network,
             R.string.tab_device, R.string.tab_maintenance, R.string.activation_title,
             R.string.status_sharing_outgoing, R.string.status_sharing_shared,
-            R.string.status_sharing_pair_action, R.string.status_sharing_revoke,
+            R.string.connect_companion_action, R.string.status_sharing_revoke,
         )
         for (label in productControls) {
             assertFalse("Read-only Primary status exposed ${app.getString(label)}", device.hasObject(exactText(label)))
@@ -541,12 +509,13 @@ class CrossProfileStatusSharingInstrumentedTest {
         profileUser: Int,
         permission: UriPermission,
         uri: Uri,
-        reader: IPrimaryStatusReader,
+        bridge: IPrimaryBridge,
     ) {
         assertStatusReadGrantUnchanged(profileUser, permission)
-        assertReaderPreferences(reader, SharedPrimaryPreferences(false, false))
-        assertProviderPreferences(uri, SharedPrimaryPreferences(false, false))
-        assertVpnUnpairedAndOff(profileUser)
+        val expected = SharedPrimaryPreferences(false, false)
+        awaitStoppedWithPreferences(expected)
+        assertBridgePreferences(bridge, expected)
+        assertProviderPreferences(uri, expected)
     }
 
     private fun writeProfilePointer(value: String?) {
@@ -564,25 +533,28 @@ class CrossProfileStatusSharingInstrumentedTest {
         assertThrows(SecurityException::class.java) { resolver.query(uri, null, null, null, null)?.close() }
     }
 
-    private fun assertStatusReaderDenied(reader: IPrimaryStatusReader) {
-        assertThrows(SecurityException::class.java) { reader.readPreferences() }
+    private fun assertBridgeDenied(bridge: IPrimaryBridge) {
+        assertThrows(SecurityException::class.java) { bridge.readPreferences() }
+        assertThrows(SecurityException::class.java) { bridge.sync(UUID.randomUUID().toString(), Binder()) }
     }
 
-    private fun assertReaderPreferences(reader: IPrimaryStatusReader, expected: SharedPrimaryPreferences) {
+    private fun assertBridgePreferences(bridge: IPrimaryBridge, expected: SharedPrimaryPreferences) {
         assertArrayEquals(
             longArrayOf(if (expected.autoActivation) 1L else 0L, if (expected.vpnWanted) 1L else 0L),
-            reader.readPreferences(),
+            bridge.readPreferences(),
         )
     }
 
-    private fun assertProviderPreferences(uri: Uri, expected: SharedPrimaryPreferences): IPrimaryStatusReader =
+    private fun assertProviderPreferences(uri: Uri, expected: SharedPrimaryPreferences): IPrimaryBridge =
         checkNotNull(resolver.query(uri, null, null, null, null)).use { cursor ->
             assertArrayEquals(STATUS_COLUMNS, cursor.columnNames)
             assertEquals(1, cursor.count)
             assertTrue(cursor.moveToFirst())
             assertEquals(expected, decodeStatusValues(cursor.getLong(0), cursor.getLong(1)))
-            val binder = checkNotNull(cursor.extras.getBinder(STATUS_READER)) { "Provider did not return a status reader" }
-            checkNotNull(IPrimaryStatusReader.Stub.asInterface(binder))
+            val binder = checkNotNull(cursor.extras.getBinder(STATUS_READER)) { "Provider did not return the Primary bridge" }
+            assertEquals(IPrimaryBridge.DESCRIPTOR, binder.interfaceDescriptor)
+            assertEquals(binder, primaryPreferenceSync.liveConnection(uri.toString())?.binder)
+            checkNotNull(IPrimaryBridge.Stub.asInterface(binder))
         }
 
     private fun assertShownPreference(label: Int, value: Int) {
@@ -631,108 +603,43 @@ class CrossProfileStatusSharingInstrumentedTest {
         }
     }
 
-    private fun connectCompanion(profileUser: Int): UriPermission {
+    private fun connectCompanion(profileUser: Int, expected: SharedPrimaryPreferences): UriPermission {
+        val existingUris = resolver.persistedUriPermissions.map { it.uri }.toSet()
+        assertTrue(statusGrants(profileUser).isEmpty())
+        assertVpnDisconnected()
         launchPrimarySettings(profileUser)
         click(R.string.tab_network)
         findText(R.string.vpn_work_title)
-        assertVpnUnpairedAndOff(profileUser)
         clickPageLink(R.string.connect_companion_action)
-        awaitVpnOffSession(CrossProfileVpnState.Connected, wanted = false)
-        findText(R.string.vpn_pair_connected)
+        awaitStoppedWithPreferences(expected)
+        findText(R.string.companion_connection_connected)
         findText(R.string.tab_network)
-        assertFalse(device.hasObject(exactText(R.string.connect_companion_action)))
-        return vpnGrants(profileUser).single().also {
-            assertTrue(it.isReadPermission)
-            assertFalse(it.isWritePermission)
+        assertTrue(device.wait(Until.gone(exactText(R.string.connect_companion_action)), UI_TIMEOUT_MS) == true)
+        return singleStatusReadGrant(profileUser).also { grant ->
+            assertEquals(existingUris + grant.uri, resolver.persistedUriPermissions.map { it.uri }.toSet())
         }
-    }
-
-    private fun assertSingleVpnGrantIntent(profileUser: Int) {
-        val uri = Uri.parse("content://$profileUser@${app.packageName}.vpn-session/connect/$profileUser")
-        val grant = Intent(CrossProfileVpnSession.AUTHORIZATION_ACTION, uri)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-        assertEquals(uri, CrossProfileVpnSession.incomingGrant(grant))
-        assertNull(CrossProfileVpnSession.incomingGrant(Intent(grant).apply {
-            clipData = ClipData.newRawUri("", uri)
-        }))
-        assertNull(CrossProfileVpnSession.incomingGrant(Intent(grant).apply {
-            selector = Intent(Intent.ACTION_VIEW)
-        }))
-    }
-
-    private fun verifyFreshCompanionConnection(profileUser: Int) {
-        runBlocking { CrossProfileVpnSession.disconnect() }
-        assertTrue(statusGrants(profileUser).isEmpty())
-        assertNull(readSharedPrimaryPreferences(app))
-
-        connectCompanion(profileUser)
-        val permission = singleStatusReadGrant(profileUser)
-        val uri = qualifiedStatusUri(permission.uri, profileUser)
-        val expected = SharedPrimaryPreferences(autoActivation = false, vpnWanted = false)
-        val reader = assertProviderPreferences(uri, expected)
-        assertReaderPreferences(reader, expected)
-        assertEquals(expected, readSharedPrimaryPreferences(app))
-
-        runBlocking { CrossProfileVpnSession.disconnect() }
-        assertVpnUnpairedAndOff(profileUser)
-        assertStatusReadGrantUnchanged(profileUser, permission)
-        assertReaderPreferences(reader, expected)
-        assertEquals(expected, readSharedPrimaryPreferences(app))
     }
 
     private fun shell(command: String): String =
         ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
             .bufferedReader().use { it.readText() }
 
-    private fun assertVpnUnpairedAndOff(profileUser: Int) {
-        assertTrue(vpnGrants(profileUser).isEmpty())
-        assertEquals(CrossProfileVpnState.Disconnected, CrossProfileVpnSession.state.value)
-        assertNull(CrossProfileVpnSession.vpnWanted.value)
-        assertCompanionVpnStopped()
-    }
+    private fun assertVpnDisconnected() = awaitStoppedWithPreferences(null)
 
-    private fun assertVpnPairedAndOff() {
-        assertEquals(CrossProfileVpnState.Connected, CrossProfileVpnSession.state.value)
-        assertEquals(false, CrossProfileVpnSession.vpnWanted.value)
-        assertCompanionVpnStopped()
-    }
-
-    private fun verifyVpnOffAcrossProfilePointerChange(profileUser: Int, grant: UriPermission) {
-        withTemporaryProfilePointer(unusedProfileId(profileUser)) {
-            awaitVpnOffSession(CrossProfileVpnState.Disconnected, wanted = null)
-            assertVpnGrantUnchanged(profileUser, grant)
+    private fun awaitStoppedWithPreferences(expected: SharedPrimaryPreferences?) {
+        val reached = runBlocking {
+            withTimeoutOrNull(UI_TIMEOUT_MS) {
+                combine(livePrimaryPreferences, VpnController.state) { preferences, service ->
+                    preferences == expected && service == VpnState.Stopped
+                }.first { it }
+            }
         }
-        awaitVpnOffSession(CrossProfileVpnState.Connected, wanted = false)
-        assertVpnGrantUnchanged(profileUser, grant)
-    }
-
-    private fun awaitVpnOffSession(expected: CrossProfileVpnState, wanted: Boolean?) {
-        val state = runBlocking {
-            withTimeoutOrNull(UI_TIMEOUT_MS) { CrossProfileVpnSession.state.first { it == expected } }
-        }
-        assertEquals("Companion VPN session did not reach $expected", expected, state)
-        assertEquals("Companion VPN intent while $expected", wanted, CrossProfileVpnSession.vpnWanted.value)
-        assertCompanionVpnStopped()
-    }
-
-    private fun assertCompanionVpnStopped() {
-        val state = VpnController.state.value
-        assertTrue("Companion (user ${currentUserId()}) VPN service is ${state.javaClass.simpleName}",
-            state == VpnState.Stopped)
-    }
-
-    private fun assertVpnGrantUnchanged(profileUser: Int, original: UriPermission) {
-        val current = vpnGrants(profileUser).single()
-        assertTrue(current.isReadPermission)
-        assertFalse(current.isWritePermission)
-        assertEquals(original.uri, current.uri)
-        assertEquals(original.persistedTime, current.persistedTime)
-    }
-
-    private fun vpnGrants(profileUser: Int): List<UriPermission> {
-        val local = Uri.parse("content://${app.packageName}.vpn-session/connect/$profileUser")
-        val qualified = local.buildUpon().encodedAuthority("$profileUser@${app.packageName}.vpn-session").build()
-        return resolver.persistedUriPermissions.filter { it.uri == qualified || it.uri == local }
+        assertTrue(
+            "Companion expected preferences=$expected and a stopped VPN service. " +
+                "Reported session=${CrossProfileVpnSession.state.value}, " +
+                "preferences=${livePrimaryPreferences.value} and service=${VpnController.state.value}.",
+            reached == true,
+        )
     }
 
     private fun statusGrants(profileUser: Int) = resolver.persistedUriPermissions.filter {

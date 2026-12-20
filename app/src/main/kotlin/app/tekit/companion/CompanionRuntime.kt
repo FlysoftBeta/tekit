@@ -14,9 +14,14 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
+import app.tekit.sharing.CompanionProfileBridge
+import app.tekit.sharing.livePrimaryPreferences
+import app.tekit.sharing.readSharedPrimaryPreferences
 import app.tekit.vpn.CrossProfileVpnSession
 import app.tekit.vpn.VpnProcessMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /** Starts Companion services and opens the fixed Primary Dock through the daemon. */
 internal class CompanionRuntime(
@@ -34,6 +39,7 @@ internal class CompanionRuntime(
             VpnProcessMode.FORWARDER,
             managedProfileUser = { ManagedProfilePointer.read(application) },
             hasLocalAuthority = authority::companionAllowed,
+            bridge = CompanionProfileBridge(application),
         )
         CompanionVpnStartup.start(application)
     }
@@ -41,7 +47,10 @@ internal class CompanionRuntime(
     suspend fun openPrimaryDock() {
         val startedAt = SystemClock.elapsedRealtime()
         do {
+            if (livePrimaryPreferences.value == null) return
             if (DaemonRegistry.isConnected()) {
+                // A disconnect can precede the next scheduled sync.
+                if (withContext(Dispatchers.IO) { readSharedPrimaryPreferences(application) } == null) return
                 try {
                     daemonClient.call(Methods.DockOpen, Unit)
                     return
@@ -65,7 +74,8 @@ internal class CompanionRuntime(
 }
 
 /**
- * The bounded wait of the Companion trampoline for the daemon and its companion session.
+ * The bounded wait of the Companion trampoline for the daemon and its companion session while
+ * the Primary connection is active.
  *
  * The daemon's companion session becomes visible only after its bridge attaches, so a connected
  * registry can still answer `dock.open` with an attach-race failure for a moment. The trampoline

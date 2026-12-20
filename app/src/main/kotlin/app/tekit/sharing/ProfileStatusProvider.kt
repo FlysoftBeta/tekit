@@ -9,51 +9,19 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
 import android.os.CancellationSignal
-import android.os.Process
-import app.tekit.currentUserId
-import app.tekit.protocol.Endpoints
+import android.os.IBinder
 import app.tekit.state.SharedPrimaryPreferences
+import app.tekit.vpn.CrossProfileVpnSession
 
-private const val READ_SHARED_PRIMARY_PREFERENCES = "readSharedPrimaryPreferences"
-private const val SHARED_PRIMARY_PREFERENCES = "preferences"
-
-/** Reads through the local status sharing process. Call from a worker thread. */
-internal fun readSharedPrimaryPreferences(context: Context): SharedPrimaryPreferences? = statusOperation(null) {
-    if (currentUserId() != Endpoints.USER_ID) return@statusOperation null
-    val uri = Uri.Builder().scheme("content").authority(profileStatusAuthority(context.packageName)).build()
-    context.contentResolver.call(uri, READ_SHARED_PRIMARY_PREFERENCES, null, null)
-        ?.getLongArray(SHARED_PRIMARY_PREFERENCES)?.let(::decodeStatusValues)
-}
+/** Reads fresh preferences through Companion's live connection. Call from a worker thread. */
+internal fun readSharedPrimaryPreferences(context: Context): SharedPrimaryPreferences? =
+    CompanionStatusSharing(context).readLivePreferences()
 
 class ProfileStatusProvider : ContentProvider() {
     private val sharing by lazy { PrimaryStatusSharing(checkNotNull(context)) }
-    private val companionSharing by lazy { CompanionStatusSharing(checkNotNull(context)) }
-    private val companionReader = CompanionStatusReader()
+    private var bridge: PrimaryBridge? = null
 
     override fun onCreate(): Boolean = true
-
-    override fun call(authority: String, method: String, arg: String?, extras: Bundle?): Bundle? {
-        val providerContext = context ?: return null
-        if (authority != profileStatusAuthority(providerContext.packageName)) return null
-        return call(method, arg, extras)
-    }
-
-    // Android 9 selects this Provider by its sole authority before dispatching call.
-    override fun call(method: String, arg: String?, extras: Bundle?): Bundle? = statusOperation(null) {
-        if (method != READ_SHARED_PRIMARY_PREFERENCES || arg != null || extras != null ||
-            !matchesLocalCompanionStatusCaller(Process.myUid(), Binder.getCallingUid()) ||
-            callingPackage != checkNotNull(context).packageName
-        ) return@statusOperation null
-
-        val identity = Binder.clearCallingIdentity()
-        try {
-            val preferences = (companionSharing.view(companionReader) as? CompanionStatusView.Ready)?.preferences
-                ?: return@statusOperation null
-            Bundle().apply { putLongArray(SHARED_PRIMARY_PREFERENCES, preferences.encodeStatusValues()) }
-        } finally {
-            Binder.restoreCallingIdentity(identity)
-        }
-    }
 
     override fun query(
         uri: Uri,
@@ -66,33 +34,55 @@ class ProfileStatusProvider : ContentProvider() {
         val uid = Binder.getCallingUid()
         val pid = Binder.getCallingPid()
         val caller = callingPackage
-        val preferences = readForCaller(uri, caller, uid, pid)
+        val (preferences, primary) = withLocalStatusIdentity {
+            sharing.readForCaller(uri, caller, uid, pid, allowPending = true) { preferences, _ ->
+                preferences to primaryBridge(uri, caller, uid)
+            }
+        }
         cancellationSignal?.throwIfCanceled()
         return MatrixCursor(STATUS_COLUMNS, 1).apply {
             if (preferences != null) addRow(arrayOf(
                 if (preferences.autoActivation) 1 else 0,
                 if (preferences.vpnWanted) 1 else 0,
             ))
-            setExtras(Bundle().apply { putBinder(STATUS_READER, statusReader(uri, caller, uid)) })
+            setExtras(Bundle().apply { putBinder(STATUS_READER, primary) })
         }
     }
 
-    private fun statusReader(uri: Uri, caller: String?, authorizedUid: Int): IPrimaryStatusReader.Stub =
-        object : IPrimaryStatusReader.Stub() {
-            override fun readPreferences(): LongArray {
-                val uid = Binder.getCallingUid()
-                if (uid != authorizedUid) throw SecurityException("Status sharing grant required")
-                val pid = Binder.getCallingPid()
-                return readForCaller(uri, caller, uid, pid)?.encodeStatusValues() ?: longArrayOf()
+    // Called under PrimaryStatusSharing's grant lock after rechecking the query URI.
+    private fun primaryBridge(uri: Uri, caller: String?, uid: Int): PrimaryBridge =
+        bridge?.takeIf { it.uri == uri && it.authorizedUid == uid }
+            ?: PrimaryBridge(uri, caller, uid).also { bridge = it }
+
+    private inner class PrimaryBridge(val uri: Uri, val caller: String?, val authorizedUid: Int) : IPrimaryBridge.Stub() {
+        override fun readPreferences(): LongArray {
+            val uid = requireCaller()
+            val pid = Binder.getCallingPid()
+            return withLocalStatusIdentity {
+                sharing.readForCaller(uri, caller, uid, pid, allowPending = false) { preferences, _ ->
+                    preferences?.encodeStatusValues() ?: longArrayOf()
+                }
             }
         }
 
-    private fun readForCaller(uri: Uri, caller: String?, uid: Int, pid: Int): SharedPrimaryPreferences? {
-        val identity = Binder.clearCallingIdentity()
-        return try {
-            sharing.queryFrom(uri, caller, uid, pid)
-        } finally {
-            Binder.restoreCallingIdentity(identity)
+        override fun sync(nonce: String?, companion: IBinder?): Bundle? {
+            val uid = requireCaller()
+            val pid = Binder.getCallingPid()
+            val (preferences, connectionId) = withLocalStatusIdentity {
+                sharing.readForCaller(uri, caller, uid, pid, allowPending = false) { preferences, token ->
+                    preferences to token
+                }
+            }
+            if (preferences == null || nonce == null || companion == null) return null
+            val coreTun = CrossProfileVpnSession.coreTunStatus(connectionId, nonce, companion) ?: return null
+            return Bundle().apply {
+                putLongArray(SYNC_PREFERENCES, preferences.encodeStatusValues())
+                putString(SYNC_CORE_TUN, coreTun)
+            }
+        }
+
+        private fun requireCaller(): Int = Binder.getCallingUid().also {
+            if (it != authorizedUid) throw SecurityException("Status sharing grant required")
         }
     }
 
@@ -114,4 +104,13 @@ class ProfileStatusProvider : ContentProvider() {
 
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int =
         throw UnsupportedOperationException()
+}
+
+internal inline fun <T> withLocalStatusIdentity(action: () -> T): T {
+    val identity = Binder.clearCallingIdentity()
+    return try {
+        action()
+    } finally {
+        Binder.restoreCallingIdentity(identity)
+    }
 }

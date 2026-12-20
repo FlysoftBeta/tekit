@@ -25,7 +25,7 @@ Success requires cleanup and a package manager check confirming that Companion i
 
 ## Delete the work profile
 
-Daemon checks the target and requests deletion under Android's user restrictions. Once Android confirms absence, Daemon clears the matching profile pointer and activation mirror and exits. Android removes Primary and its data. Companion, its own catalogue entry and its installation whitelist entry remain in Main User. VPN forwarding stops when the cross-profile session ends.
+Daemon checks the target and requests deletion under Android's user restrictions. Once Android confirms absence, Daemon clears the matching profile pointer and activation mirror and exits. Android removes Primary and its data. Companion, its own catalogue entry and its installation whitelist entry remain in Main User. Loss of the connection to Primary puts Companion in its idle state and stops VPN forwarding.
 
 Android can stop Primary before it receives the result. If a reply is lost or the outcome cannot be verified, check Android settings before retrying. To perform both actions from Maintenance, remove Companion first. If Daemon is unavailable, Android settings can uninstall Companion in Main User.
 

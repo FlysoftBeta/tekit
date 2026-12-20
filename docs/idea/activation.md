@@ -5,7 +5,7 @@ Activation starts Daemon for the selected Managed Profile. Companion can do this
 ```mermaid
 flowchart LR
   primary["Primary saves the automatic Activation preference"] --> mirror["Daemon updates the Main User mirror"]
-  primary -->|"Fresh read through status sharing"| auto["Companion checks that both values are on"]
+  primary -->|"Live preferences through the Companion connection"| auto["Companion checks that both values are on"]
   mirror --> auto
   auto --> daemon["Start Daemon for the selected Managed Profile"]
   manual["Manual Activation in Primary"] --> daemon
@@ -22,7 +22,7 @@ flowchart LR
 
 Primary owns the **Automatic Activation** (自动激活) setting. You can turn it off while Daemon is offline. Turning it on requires a ready Daemon. Daemon updates the Main User mirror alongside its other device policy.
 
-Before each automatic attempt, Companion requires an enabled Main User mirror and a fresh, authorized [status sharing](companion.md#view-saved-preferences-from-main-user) read confirming that Primary's saved preference is on. If either value is off or unavailable, Companion skips the attempt. Revoking the sharing grant blocks future attempts. Turning the setting off in Primary blocks the next check even if the mirror is on.
+Before each automatic attempt, Companion requires an enabled Main User mirror and a live snapshot with Primary's automatic Activation preference set to on. Companion skips the attempt if either value is off or unavailable. [Saved preferences](companion.md#view-saved-preferences-from-main-user)
 
 Companion can check after unlock, when Android connects its accessibility service, when Daemon disconnects or when the user opens Companion. Automatic Activation requires an unlocked screen, a connected accessibility service, a selected Managed Profile and confirmation that Daemon is absent. A reboot or app replacement starts a new cycle with at most one automatic attempt.
 

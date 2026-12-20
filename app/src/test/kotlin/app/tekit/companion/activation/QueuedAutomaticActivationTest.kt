@@ -5,6 +5,12 @@ import org.junit.Test
 
 class QueuedAutomaticActivationTest {
     @Test
+    fun lostOrDisabledPrimaryPreferenceCancelsQueuedActivation() {
+        assertFalse(authorized(primaryAutoActivation = null))
+        assertFalse(authorized(primaryAutoActivation = false))
+    }
+
+    @Test
     fun lostCompanionAuthorityCancelsQueuedActivation() {
         assertFalse(authorized(companionAllowed = false))
     }
@@ -25,10 +31,12 @@ class QueuedAutomaticActivationTest {
         companionAllowed: Boolean = true,
         selectedProfile: Int? = 10,
         mirror: String? = "1",
+        primaryAutoActivation: Boolean? = true,
     ): Boolean = queuedActivationStillAuthorized(
         companionAllowed = companionAllowed,
         requestedProfile = 10,
         selectedProfile = selectedProfile,
         mirror = mirror,
+        primaryAutoActivation = primaryAutoActivation,
     )
 }

@@ -4,7 +4,6 @@ import java.io.File
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -64,7 +63,7 @@ class AppStateStoreTest {
     }
 
     @Test
-    fun invalidRecordsFailToLoadUpdateOrShareAndRemainInPlace() {
+    fun invalidRecordsFailToLoadOrUpdateAndRemainInPlace() {
         val invalidRecords = mapOf(
             "malformed JSON" to "{",
             "missing upgrade" to """{"version":2,"config":{"autoActivation":false},"vpnWanted":true}""",
@@ -87,7 +86,7 @@ class AppStateStoreTest {
     }
 
     @Test
-    fun malformedUtf8FailsToLoadUpdateOrShareAndRemainsInPlace() {
+    fun malformedUtf8FailsToLoadOrUpdateAndRemainsInPlace() {
         val text = """{"version":3,"config":{"autoActivation":false},"vpnWanted":true,"logFilter":{"keywords":["?"]}}"""
         val original = text.encodeToByteArray()
         original[original.indexOf('?'.code.toByte())] = 0x80.toByte()
@@ -114,8 +113,6 @@ class AppStateStoreTest {
         assertThrows(reason, IllegalStateException::class.java) {
             store.update { throw AssertionError("update block called for $reason") }
         }
-        assertArrayEquals(reason, original, file.readBytes())
-        assertNull(reason, readSavedPrimaryPreferences(file))
         assertArrayEquals(reason, original, file.readBytes())
         assertEquals(reason, listOf(file.name), temp.root.list()?.toList())
     }

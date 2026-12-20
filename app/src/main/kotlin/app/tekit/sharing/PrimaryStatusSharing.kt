@@ -3,12 +3,11 @@ package app.tekit.sharing
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import app.tekit.RuntimeRole
+import app.tekit.TekitApplication
 import app.tekit.primary.prepareCompanionGrantIntent
 import app.tekit.protocol.Endpoints
-import app.tekit.state.AppStateStore
 import app.tekit.state.SharedPrimaryPreferences
-import app.tekit.state.readSavedPrimaryPreferences
-import java.io.File
 import java.util.UUID
 
 internal class PrimaryStatusSharing(private val context: Context) {
@@ -80,32 +79,58 @@ internal class PrimaryStatusSharing(private val context: Context) {
         clearRecord = { settings.edit().remove(GRANT).commit() },
     )
 
-    fun queryFrom(uri: Uri, callerPackage: String?, uid: Int, pid: Int): SharedPrimaryPreferences? {
-        synchronized(grantLock) { requireAuthorization(uri, callerPackage, uid, pid) }
-        val preferences = readSavedPrimaryPreferences(File(access.storage.filesDir, AppStateStore.FILE_NAME))
-        synchronized(grantLock) {
-            val outgoing = requireAuthorization(uri, callerPackage, uid, pid)
-            if (preferences != null && !outgoing.confirmed && !settings.edit().putBoolean(CONFIRMED, true).commit()) {
-                revokeRecordedGrant(uri)
-                throw IllegalStateException("Cannot confirm status sharing")
-            }
+    fun <T> readForCaller(
+        uri: Uri,
+        callerPackage: String?,
+        uid: Int,
+        pid: Int,
+        allowPending: Boolean,
+        result: (SharedPrimaryPreferences?, String) -> T,
+    ): T = synchronized(grantLock) {
+        val outgoing = requireAuthorization(uri, callerPackage, uid, pid, allowPending)
+        val primary = (context.applicationContext as? TekitApplication)
+            ?.takeIf { it.role == RuntimeRole.PRIMARY }
+            ?.primaryRuntime
+        val preferences = primary?.sharedPrimaryPreferences
+        if (preferences != null && !outgoing.confirmed && !settings.edit().putBoolean(CONFIRMED, true).commit()) {
+            revokeRecordedGrant(uri)
+            throw IllegalStateException("Cannot confirm status sharing")
         }
-        return preferences
+        result(preferences, outgoing.token)
     }
 
-    private fun requireAuthorization(uri: Uri, callerPackage: String?, uid: Int, pid: Int): OutgoingStatusGrant =
-        statusOperation(null) {
-            if (callerPackage != context.packageName || !matchesStatusPeer(access.uid, uid, Endpoints.USER_ID) ||
-                !access.primaryAllowed() || !access.users.isUserUnlocked || access.managedProfileUser != access.userId
-            ) return@statusOperation null
-            val recorded = access.recordedUri(GRANT) ?: return@statusOperation null
-            val grant = access.parseQualifiedUri(recorded)?.takeIf { it.userId == access.userId }
-                ?: return@statusOperation null
-            outgoingGrant(grant).takeIf {
-                it.acceptsQuery(System.currentTimeMillis()) && uri == access.localUri(recorded) &&
-                    access.hasReadGrant(uri, pid, uid) && access.isPersisted(recorded, resolver.outgoingPersistedUriPermissions)
-            }
-        } ?: throw SecurityException("Status sharing grant required")
+    /** Reads the local grant state without contacting Companion. */
+    fun connectionId(): String? = statusOperation(null) {
+        synchronized(grantLock) {
+            val companionUid = Endpoints.USER_ID * Endpoints.USER_ID_RANGE + access.uid % Endpoints.USER_ID_RANGE
+            authorizedGrant(companionUid, -1, allowPending = false)?.token
+        }
+    }
+
+    private fun requireAuthorization(
+        uri: Uri,
+        callerPackage: String?,
+        uid: Int,
+        pid: Int,
+        allowPending: Boolean,
+    ): OutgoingStatusGrant = statusOperation(null) {
+        if (callerPackage != context.packageName) return@statusOperation null
+        authorizedGrant(uid, pid, allowPending, uri)
+    } ?: throw SecurityException("Status sharing grant required")
+
+    private fun authorizedGrant(uid: Int, pid: Int, allowPending: Boolean, requestedUri: Uri? = null): OutgoingStatusGrant? {
+        if (!matchesStatusPeer(access.uid, uid, Endpoints.USER_ID) || !access.primaryAllowed() ||
+            !access.users.isUserUnlocked
+        ) return null
+        val recorded = access.recordedUri(GRANT) ?: return null
+        val localUri = access.localUri(recorded)
+        if (requestedUri != null && requestedUri != localUri) return null
+        val grant = access.parseQualifiedUri(recorded)?.takeIf { it.userId == access.userId } ?: return null
+        return outgoingGrant(grant).takeIf {
+            (it.confirmed || allowPending && it.acceptsQuery(System.currentTimeMillis())) &&
+                access.hasReadGrant(localUri, pid, uid) && access.isPersisted(recorded, resolver.outgoingPersistedUriPermissions)
+        }
+    }
 
     private fun outgoingGrant(grant: StatusGrant): OutgoingStatusGrant = OutgoingStatusGrant(
         grant.token, settings.getLong(DEADLINE, Long.MIN_VALUE), settings.getBoolean(CONFIRMED, false),
