@@ -11,14 +11,17 @@ import app.tekit.protocol.describe
 import app.tekit.state.AppState
 import app.tekit.state.CompanionSetupIntent
 import app.tekit.state.DockOpenMode
+import java.io.IOException
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 internal enum class CompanionOperation { SETUP, REMOVE }
@@ -43,20 +46,35 @@ internal class PrimaryCompanionSetup(
     /** Called after Primary publishes its settled configuration. */
     fun observeConnection() {
         scope.launch {
-            companionSessionId.collect {
-                try {
-                    record.withStateLock {
-                        // Read the live value under the record lock since a queued emission can be stale.
-                        val sessionId = companionSessionId.value ?: return@withStateLock
-                        if (sessionId == removedCompanionSessionId || record.state.companionInstalled) return@withStateLock
+            companionSessionId.collectLatest { sessionId ->
+                if (sessionId != null) confirmInstallation(sessionId)
+            }
+        }
+    }
+
+    private suspend fun confirmInstallation(sessionId: Long) {
+        var reportedFailure = false
+        while (true) {
+            try {
+                record.withStateLock {
+                    // A session can change while the observer is waiting for the record lock.
+                    if (companionSessionId.value == sessionId && sessionId != removedCompanionSessionId &&
+                        !record.state.companionInstalled
+                    ) {
                         record.persist { it.copy(companionInstalled = true) }
                     }
-                } catch (failure: CancellationException) {
-                    throw failure
-                } catch (failure: RuntimeException) {
-                    reportError("保存域外 Companion 安装状态失败：${failure.describe()}", null)
                 }
+                return
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: RuntimeException) {
+                if (!reportedFailure) {
+                    reportError("保存域外 Companion 安装状态失败：${failure.describe()}", null)
+                    reportedFailure = true
+                }
+                if (failure.cause !is IOException) return
             }
+            delay(INSTALLATION_OBSERVATION_RETRY_MS)
         }
     }
 
@@ -183,6 +201,7 @@ internal class PrimaryCompanionSetup(
 
     private companion object {
         const val TAG = "PrimaryCompanionSetup"
+        const val INSTALLATION_OBSERVATION_RETRY_MS = 5_000L
         // Covers the daemon's main Companion install and its post-install ensure pass.
         const val COMPANION_SETUP_TIMEOUT_MS = 600_000L
         // Covers the exclusive wait, the uninstall observer and the package readback.

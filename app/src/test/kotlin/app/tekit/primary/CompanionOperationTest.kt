@@ -11,11 +11,15 @@ import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
 import app.tekit.state.DockOpenMode
+import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -24,8 +28,12 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,6 +43,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class CompanionOperationTest {
     @get:Rule val temp = TemporaryFolder()
     private val stateFile get() = temp.root.resolve(AppStateStore.FILE_NAME)
@@ -129,7 +138,13 @@ class CompanionOperationTest {
     @Test
     fun `a fast reconnect after confirmed removal reconfirms installation and keeps Home off`() {
         val sessionId = MutableStateFlow<Long?>(1L)
-        withController(AppState(companionInstalled = true, dockOpenMode = DockOpenMode.HOME), sessionId) { fixture, controller ->
+        val reconfirmed = CompletableDeferred<Unit>()
+        val initial = AppState(companionInstalled = true, dockOpenMode = DockOpenMode.HOME)
+        withController(
+            initial,
+            sessionId,
+            onPublish = { if (it.companionInstalled && it.dockOpenMode == DockOpenMode.OFF) reconfirmed.complete(Unit) },
+        ) { fixture, controller ->
             controller.observeConnection()
             yield()
             val daemon = fixture.attachReady(1)
@@ -139,7 +154,7 @@ class CompanionOperationTest {
 
             sessionId.value = null
             sessionId.value = 2L
-            yield()
+            reconfirmed.await()
             assertTrue(savedState().companionInstalled)
             assertEquals(DockOpenMode.OFF, savedState().dockOpenMode)
         }
@@ -148,15 +163,104 @@ class CompanionOperationTest {
     @Test
     fun `live Companion confirms installation without changing setup intent and disconnect keeps the record`() {
         val sessionId = MutableStateFlow<Long?>(1L)
-        withController(AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY), sessionId) { _, controller ->
+        val installed = CompletableDeferred<Unit>()
+        val initial = AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY)
+        withController(
+            initial,
+            sessionId,
+            onPublish = { if (it.companionInstalled) installed.complete(Unit) },
+        ) { _, controller ->
             controller.observeConnection()
-            yield()
+            installed.await()
             assertEquals(CompanionSetupIntent.MANUAL_ONLY, savedIntent())
             assertTrue(savedState().companionInstalled)
 
             sessionId.value = null
             yield()
             assertTrue(savedState().companionInstalled)
+        }
+    }
+
+    @Test
+    fun `the same live Companion confirms installation when record writes recover`() {
+        val sessionId = MutableStateFlow<Long?>(1L)
+        val errors = mutableListOf<String>()
+        val published = mutableListOf<AppState>()
+        val initial = AppState(
+            companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY,
+            dockOpenMode = DockOpenMode.OVERLAY,
+        )
+        withController(
+            initial,
+            sessionId,
+            onPublish = { published += it },
+            onError = { errors += it },
+        ) { _, controller ->
+            val blocker = blockRecordWrites()
+            controller.observeConnection()
+            runCurrent()
+            assertEquals(initial, savedState())
+            assertTrue(errors.single().startsWith("保存域外 Companion 安装状态失败："))
+
+            // The empty temp directory blocks the next write, then the store can remove it.
+            val tempDirectory = checkNotNull(blocker.parentFile)
+            Files.delete(blocker.toPath())
+            advanceTimeBy(4_999)
+            runCurrent()
+            assertTrue(tempDirectory.isDirectory)
+            advanceTimeBy(1)
+            runCurrent()
+            assertFalse(tempDirectory.exists())
+            assertEquals(initial, savedState())
+            assertEquals(listOf(initial), published)
+
+            advanceTimeBy(5_000)
+            runCurrent()
+            val confirmed = initial.copy(companionInstalled = true)
+            assertEquals(confirmed, savedState())
+            assertEquals(listOf(initial, confirmed), published)
+            assertEquals(1, errors.size)
+        }
+    }
+
+    @Test
+    fun `disconnect cancels a pending installation record retry`() {
+        val sessionId = MutableStateFlow<Long?>(1L)
+        val errors = mutableListOf<String>()
+        withController(sessionId = sessionId, onError = { errors += it }) { _, controller ->
+            val blocker = blockRecordWrites()
+            controller.observeConnection()
+            runCurrent()
+            assertEquals(1, errors.size)
+
+            val disconnectedAt = currentTime
+            sessionId.value = null
+            unblockRecordWrites(blocker)
+            advanceUntilIdle()
+            assertEquals(disconnectedAt, currentTime)
+            assertFalse(savedState().companionInstalled)
+            assertEquals(1, errors.size)
+        }
+    }
+
+    @Test
+    fun `confirmed removal invalidates a pending retry from the removed Companion`() {
+        val sessionId = MutableStateFlow<Long?>(1L)
+        val errors = mutableListOf<String>()
+        withController(sessionId = sessionId, onError = { errors += it }) { fixture, controller ->
+            val daemon = fixture.attachReady(1)
+            val blocker = blockRecordWrites()
+            controller.observeConnection()
+            runCurrent()
+            assertEquals(1, errors.size)
+            unblockRecordWrites(blocker)
+
+            controller.completeRemoval(daemon)
+            advanceTimeBy(5_000)
+            runCurrent()
+            assertFalse(savedState().companionInstalled)
+            assertEquals(1, errors.size)
+            assertTrue(daemon.calls.tryReceive().isFailure)
         }
     }
 
@@ -247,24 +351,31 @@ class CompanionOperationTest {
         initial: AppState = AppState(),
         sessionId: MutableStateFlow<Long?> = MutableStateFlow(null),
         onPublish: (AppState) -> Unit = {},
-        test: suspend CoroutineScope.(PrimaryDaemonFixture, PrimaryCompanionSetup) -> Unit,
-    ) = runBlocking {
-        withTimeout(5_000) {
-            val appScope = CoroutineScope(coroutineContext + SupervisorJob(coroutineContext.job))
-            try {
-                val fixture = PrimaryDaemonFixture(appScope)
-                val store = AppStateStore(stateFile)
-                store.loadOrSeed(initial)
-                val record = fixture.startRecord(store, onPublish)
-                val controller = PrimaryCompanionSetup(appScope, record, fixture.session, sessionId) { message, _ ->
-                    error(message)
-                }
-                fixture.onReady = controller::onDaemonReady
-                test(fixture, controller)
-            } finally {
-                appScope.cancel()
+        onError: (String) -> Unit = { error(it) },
+        test: suspend TestScope.(PrimaryDaemonFixture, PrimaryCompanionSetup) -> Unit,
+    ) = runTest(timeout = 5.seconds) {
+        val appScope = CoroutineScope(coroutineContext + SupervisorJob(coroutineContext.job))
+        try {
+            val fixture = PrimaryDaemonFixture(appScope)
+            val store = AppStateStore(stateFile)
+            store.loadOrSeed(initial)
+            val record = fixture.startRecord(store, onPublish)
+            val controller = PrimaryCompanionSetup(appScope, record, fixture.session, sessionId) { message, _ ->
+                onError(message)
             }
+            fixture.onReady = controller::onDaemonReady
+            test(fixture, controller)
+        } finally {
+            appScope.cancel()
         }
+    }
+
+    private fun blockRecordWrites(): File =
+        temp.newFolder("${AppStateStore.FILE_NAME}.tmp").resolve("blocker").apply { writeText("blocked") }
+
+    private fun unblockRecordWrites(blocker: File) {
+        Files.delete(blocker.toPath())
+        Files.delete(checkNotNull(blocker.parentFile).toPath())
     }
 
     private fun savedState(): AppState = AppStateCodec.decode(stateFile.readText())
