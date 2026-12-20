@@ -1,35 +1,39 @@
 # Daemon Activation
 
-Activation 启动服务指定 Managed Profile 的 Daemon。设备重启或 Daemon 缺席时可由 Companion 自动发起，具备当前 Android 管理权限的 Primary 可从状态页手动发起。主动停止会抑制本次开机内的自动启动。
+Activation starts Daemon for the selected Managed Profile. Companion can do this automatically from Main User. Primary offers manual Activation from its Status page. Daemon confirms readiness by connecting to Primary.
 
 ```mermaid
 flowchart LR
-  primary["Primary's saved automatic Activation preference"] --> policy["Daemon receives device policy"]
-  policy --> mirror["Main User mirror for installed Companion"]
-  primary -->|"Fresh authorized read through status sharing"| auto["Companion requires both values on"]
+  primary["Primary saves the automatic Activation preference"] --> mirror["Daemon updates the Main User mirror"]
+  primary -->|"Fresh read through status sharing"| auto["Companion checks that both values are on"]
   mirror --> auto
-  marker["Selected Managed Profile"] --> auto
-  auto --> daemon["Daemon for the selected Managed Profile"]
+  auto --> daemon["Start Daemon for the selected Managed Profile"]
   manual["Manual Activation in Primary"] --> daemon
   first["Bootstrap"] --> daemon
-  update["Update"] --> daemon
-  daemon --> attached["Daemon connects to Primary"]
+  update["Install an update"] --> daemon
+  daemon --> ready["Daemon connects to Primary"]
 ```
 
-> **Intent** Let Primary's saved preference control automatic Activation even when Daemon is unavailable. Daemon connects back to confirm readiness for the selected Managed Profile.
+> **Intent** Let the user control automatic Activation from Primary, even while Daemon is offline, and see when Daemon is ready.
 
-## 自动与手动入口
+<a id="自动与手动入口"></a>
 
-Primary's status page shows the saved automatic Activation preference. Users can turn it off while Daemon is unavailable. Turning it on requires Daemon to be ready. Daemon updates the Main User mirror separately.
+## Automatic and manual Activation
 
-Companion requires the Main User mirror to be on and uses [status sharing](companion.md#查看域内保存的偏好) to confirm that Primary's saved preference is on before each automatic attempt. If either value is off, either read is unavailable or the sharing grant is absent or revoked, Companion skips the attempt. A saved off value blocks the next check even while the mirror remains on.
+Primary owns the **Automatic Activation** (自动激活) setting. You can turn it off while Daemon is offline. Turning it on requires a ready Daemon. Daemon updates the Main User mirror alongside its other device policy.
 
-Companion 在屏幕解锁、Android 已连接无障碍服务且目标标记可用时检查 Daemon。当前目标已有 Daemon、当前开机与软件包周期已尝试或本次开机已受主动停止抑制时，自动路径结束检查。无障碍服务接入、解锁、Daemon 断开和点击 Companion 入口可以触发检查。自动路径只面向标记所指的 Managed Profile。每个开机与软件包周期最多发起一次自动尝试，软件包替换开启新周期。
+Before each automatic attempt, Companion requires an enabled Main User mirror and a fresh, authorized [status sharing](companion.md#view-saved-preferences-from-main-user) read confirming that Primary's saved preference is on. If either value is off or unavailable, Companion skips the attempt. Revoking the sharing grant blocks future attempts. Turning the setting off in Primary blocks the next check even if the mirror is on.
 
-通过 Android 管理权限检查的 Primary 状态页提供手动入口，目标是 Primary 所在的 Managed Profile。手动入口独立于自动标记和自动触发条件，接入结果由 Daemon 确认。失去管理权限时打开的是只读重装指引页。Primary 开机路径协调本资料的 VPN，自动 Activation 由 Companion 负责。
+Companion can check after unlock, when Android connects its accessibility service, when Daemon disconnects or when the user opens Companion. Automatic Activation requires an unlocked screen, a connected accessibility service, a selected Managed Profile and confirmation that Daemon is absent. A reboot or app replacement starts a new cycle with at most one automatic attempt.
 
-## 启动和停止的边界
+Primary offers **Manual Activation** (手动激活) while it has Android management authority. The action targets Primary's Managed Profile and works regardless of the automatic setting. If Primary loses management authority, its entry point shows read-only reinstall guidance.
 
-Bootstrap 收到 Primary 就绪回执后尝试启动 Daemon，安装更新安排同一目标的 Daemon 替换。主动停止由 Daemon 尝试写入当前开机的抑制值，即使写入失败也会继续停止。域内包操作和两侧 VPN 可独立运行，在线依赖见[架构](../architecture/README.md#daemon-dependencies)。
+<a id="启动和停止的边界"></a>
 
-Main User 尚未安装 Companion 时，可以从 [首次安装](first-install.md) 恢复 Bootstrap，也可在 Daemon 接入后通过 [Companion 设置](companion.md) 安装它。直接替换见 [安装更新](update.md)，删除范围见 [移除](removal.md)。
+## Start and stop
+
+Bootstrap attempts to start Daemon after Primary confirms readiness. Installing an update requests a replacement Daemon for the same Managed Profile. When the user stops Daemon, Daemon attempts to suppress automatic Activation until the next boot. Stopping continues if saving that setting fails.
+
+Managed Profile app operations and VPN can work with Daemon offline.
+
+[Daemon dependencies](../architecture/README.md#daemon-dependencies) · [First install](first-install.md) · [Companion setup](companion.md) · [Installing an update](update.md) · [Removal](removal.md)

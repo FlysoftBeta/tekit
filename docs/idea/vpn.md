@@ -1,30 +1,34 @@
 # VPN
 
-Primary 持有 VPN 开关、配置、规则、重写器和核心。Companion 在 Main User 建立转发入口，让同一个核心处理域内和域外流量。两侧分别由 Android 管理自己的 VPN 保护。
+Primary owns the saved VPN switch, configuration and core. Companion can forward Main User traffic to the same core, so both Android users use Primary's configuration and rules. Android manages Always-on VPN and Lockdown separately in Main User and the Managed Profile.
 
 ```mermaid
 flowchart LR
-  connect["Connect Companion in Primary"] --> session
-  connect --> sharing["Share saved automatic Activation and VPN preferences"]
-  intent["Primary VPN switch"] --> inner["Managed Profile Always-on VPN and Lockdown"]
-  intent --> session["VPN channel of the cross-profile bridge"]
-  session --> outer["Main User Always-on VPN and Lockdown"]
-  inner --> core["Primary core"]
-  outer --> forwarder["Companion forwarding"]
-  forwarder -->|TUN lease| core
-  core -->|Main User connection owner lookup| forwarder
+  connect["Connect Companion in Primary"] --> sharing["Status sharing grant for saved preferences"]
+  connect --> session["Separate grant for the cross-profile VPN session"]
+  switch["Primary's saved VPN switch"] --> inner["Managed Profile VPN"]
+  switch --> session
+  session --> outer["Main User VPN"]
+  inner --> core["Primary VPN core"]
+  outer --> forwarder["Companion forwarder"]
+  forwarder -->|"Main User traffic"| core
+  core -->|"Main User connection owner lookup"| forwarder
 ```
 
-> **Intent** Connect Companion for preference reads and VPN forwarding in one action. Manage both Android users' VPNs with one switch, process their traffic in Primary's core and look up each connection's owner in its own user.
+> **Intent** Use one switch and one traffic-processing core for both users, with Android enforcing VPN policy in each user.
 
-## 开启与连接
+<a id="开启与连接"></a>
 
-Primary saves the VPN switch. Each side uses its own Android management authority to configure Always-on VPN and Lockdown, and Android grants VPN permission. If Android already uses another Always-on VPN package, that choice takes precedence. Tap “连接 Companion” on Primary's Network page to connect Main User forwarding and connection owner lookup and to share the saved automatic Activation and VPN preferences. The saved switch controls VPN startup. The Managed Profile core can process its own traffic independently. [Companion connection](companion.md#connect-companion)
+## Turn on the VPN and connect Companion
 
-Companion 为 Main User 建立 TUN 并经跨资料会话交付描述符副本，由核心确认挂载。域外连接归属在 Main User 查询，缺少有效会话或查询不到时显示未知。
+Primary can run VPN for the Managed Profile on its own. Each side uses its local Android management authority to configure Always-on VPN and Lockdown and requires Android VPN authorization. If Android has another Always-on VPN provider selected, that choice takes precedence.
 
-## 关闭与断开
+On Primary's Network page, tap **Connect Companion** (连接 Companion) to share Primary's saved preferences and connect the cross-profile VPN session. Each grant can be revoked independently. The action preserves the saved switch. Main User forwarding requires a ready Primary core, a live VPN session and management authority on both sides. When connection owner lookup is enabled, Companion resolves Main User connection owners and Primary resolves Managed Profile connection owners. Unavailable lookups leave the owner unknown.
 
-关闭开关后，两侧按所获知的关闭意图清理各自的 tekit VPN 策略和服务。跨资料会话失效时，域外转发停止，域内核心卸下第二路入口。域外的已配置策略由 Android 管理，会话断开时 Lockdown 可能继续限制网络。
+<a id="关闭与断开"></a>
 
-Companion 的安装与登记见 [Companion 设置](companion.md)。运行与通道约定见 [VPN 运行时](../implementation/vpn-runtime.md) 和 [桥接实现](../implementation/bridge.md)。
+## Turn off the VPN or disconnect
+
+When the switch is off, Primary tries to clear tekit's VPN policy in the Managed Profile and stops the service. Companion does the same in Main User after receiving the off value through the live session. If the session ends, Companion stops forwarding and Primary drops the Main User traffic path. Android retains Main User's configured policy, so Lockdown may block network access while forwarding is unavailable.
+
+[Companion connection](companion.md#connect-companion) · [VPN runtime](../implementation/vpn-runtime.md) · [Cross-profile bridge](../implementation/bridge.md#cross-profile-vpn-session)
