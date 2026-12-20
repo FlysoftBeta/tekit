@@ -120,10 +120,10 @@ In the selected profile, Bootstrap calls `receipt` on `app.tekit.primary-startup
 After verifying the selected profile and installed package, Bootstrap writes one deployment receipt to standard output.
 
 ```text
-tekit-adb: primary-ready user=<userId> versionCode=<versionCode> sha256=<digest> [versionName=<name>] productVersion=<productVersion>
+tekit-adb: primary-ready user=<userId> versionCode=110 sha256=<digest> versionName=tekit productVersion=<productVersion>
 ```
 
-The user ID and version code follow the startup request rules. The digest is the installed base APK's SHA-256 as 64 lowercase hexadecimal characters. Bootstrap includes the optional Android package version name only when it matches `[A-Za-z0-9._+-]{1,128}`. The required `productVersion` is Bootstrap's `BuildConfig.PRODUCT_VERSION`. It has three dot-separated decimal components, each written as `0` or as a positive integer without leading zeros. The [host parser](../../boot/installer/primary-receipt.js) and Android test runner read the same format. The host requires exactly one receipt and a digest matching its local APK.
+The user ID follows the startup request rules. The digest is the installed base APK's SHA-256 as 64 lowercase hexadecimal characters. The Android package identity requires `versionCode=110` and `versionName=tekit`. The independent `productVersion` comes from Bootstrap's `BuildConfig.PRODUCT_VERSION`. It has three dot-separated decimal components, each written as `0` or as a positive integer without leading zeros. The [host parser](../../boot/installer/primary-receipt.js) and Android test runner read the same format. The host requires exactly one receipt and a digest matching its local APK.
 
 Bootstrap reports Daemon assistance separately as `tekit-adb: daemon-assist <outcome>`, with `outcome` either `process-observed` or `failed`. `process-observed` means Bootstrap saw a process with the expected name. Bridge manages Daemon session readiness. [Deployment and Daemon assistance results](bootstrap-helper.md#deployment-and-daemon-assistance-results)
 

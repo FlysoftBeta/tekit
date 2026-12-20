@@ -26,9 +26,8 @@ const TIMEOUTS = {
 
 const APK_BYTES = 'APK-BYTES';
 const APK_SHA256 = createHash('sha256').update(APK_BYTES).digest('hex');
-const READY_PREFIX = `tekit-adb: primary-ready user=10 versionCode=110 sha256=${APK_SHA256}`;
-const PRODUCT_VERSION_FIELD = 'productVersion=3.0.0';
-const READY_LINE = `${READY_PREFIX} ${PRODUCT_VERSION_FIELD}`;
+const READY_PREFIX = `tekit-adb: primary-ready user=10 versionCode=110 sha256=${APK_SHA256} versionName=tekit`;
+const READY_LINE = `${READY_PREFIX} productVersion=3.0.0`;
 
 const PROPS = {
     'ro.product.model': 'Pixel',
@@ -73,7 +72,7 @@ function createFakeAdb(options = {}) {
         daemon: options.daemon ?? 'running',
         bootstrap: options.bootstrap ?? 'ok',
         daemonAssist: options.daemonAssist ?? 'process-observed',
-        receipt: options.receipt ?? `${READY_PREFIX} versionName=tekit ${PRODUCT_VERSION_FIELD}`,
+        receipt: options.receipt ?? READY_LINE,
         deviceOutput: options.deviceOutput ??
             'List of devices attached\nSER1\tdevice product:foo model:Pixel\n',
         logcat: options.logcat ?? LOGCAT,
@@ -155,7 +154,7 @@ function createFakeAdb(options = {}) {
                     return ok({ stdout: 'tekit-adb: primary-launched user=10\n' });
                 }
                 if (state.bootstrap === 'legacy-receipt') {
-                    return ok({ stdout: `${READY_PREFIX} versionName=tekit\n` });
+                    return ok({ stdout: `${READY_PREFIX}\n` });
                 }
                 if (state.bootstrap === 'stderr-receipt') {
                     return ok({ stderr: `${receipt}\n` });
@@ -404,7 +403,7 @@ test('verifies the deployment from the receipt without shell settings or package
 
     assert.equal(run.profileUserId, 10);
     assert.equal(run.versionCode, 110);
-    assert.equal(run.versionName, null);
+    assert.equal(run.versionName, 'tekit');
     assert.equal(run.productVersion, '3.0.0');
     const commands = adb.calls.shell.map((call) => call.args.join(' '));
     assert.equal(commands.some((command) => /^(settings |pm |dumpsys package\b)/.test(command)), false);

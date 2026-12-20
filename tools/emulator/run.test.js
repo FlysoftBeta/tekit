@@ -31,7 +31,7 @@ const updateArgs = [
     '--update-product-version', '3.0.0',
 ];
 const targetSha256 = 'a'.repeat(64);
-const primaryReady = `tekit-adb: primary-ready user=10 versionCode=110 sha256=${targetSha256} productVersion=3.0.0`;
+const primaryReady = `tekit-adb: primary-ready user=10 versionCode=110 sha256=${targetSha256} versionName=tekit productVersion=3.0.0`;
 
 test('requires an explicitly selected test AVD and mode', () => {
     assert.throws(() => parseOptions(['--smoke']), /--avd/);
@@ -404,7 +404,8 @@ test('requires ordered Primary deployment receipts and the same APK on reinstall
     const reinstall = 'MANAGED_PROFILE_REINSTALL_OK user=10';
     const report = 'MANAGED_PROFILE_SMOKE_OK user=10 retained=8 primaryVersionCode=110';
     const verify = (...lines) => requireManagedProfileSuccess(lines.join('\r\r\n'), targetSha256, true);
-    assert.equal(verify(ready, launch, ready.replace(' productVersion=', ' versionName=tekit productVersion='), reinstall, report), '10');
+    assert.equal(verify(ready, launch, ready, reinstall, report), '10');
+    assert.throws(() => verify(ready, launch, ready.replace(' versionName=tekit', ''), reinstall, report), /deployment receipts/);
     assert.throws(() => verify(ready, launch, ready.replace('3.0.0', '3.0.1'), reinstall, report), /deployment receipts/);
     assert.throws(() => verify(ready, launch, reinstall, report), /deployment receipts/);
     assert.throws(() => verify(ready, launch, ready.replace('=110', '=111'), reinstall, report), /deployment receipts/);
@@ -428,6 +429,8 @@ test('requires one verified managed profile, Primary version and APK digest from
     assert.throws(() => verify(ready.replace('user=10', 'user=11'), report), /deployment receipts/);
     assert.throws(() => verify(ready.replace(targetSha256, 'b'.repeat(64)), report), /Primary APK SHA-256/);
     for (const malformed of [
+        ready.replace(' versionName=tekit', ''),
+        ready.replace('versionName=tekit', 'versionName=3.0.0'),
         ready.replace(` sha256=${targetSha256}`, ''),
         ready.replace(targetSha256, targetSha256.slice(1)),
         ready.replace(targetSha256, targetSha256.toUpperCase()),
@@ -612,9 +615,11 @@ test('stages and verifies the pinned Primary update around a profile-scoped repl
     }
 
     await exercise();
-    for (const deployment of [baseline.replaceAll('0.0.1', '3.0.0'), baseline.replaceAll('tekit product', 'debug product'),
+    await exercise({ deployment: baseline.replaceAll('0.0.1', '3.0.0'),
+        failure: /Expected baseline Primary/, stoppedAt: 'deploy baseline' });
+    for (const deployment of [baseline.replaceAll('tekit product', 'debug product'),
         baseline.replaceAll('=110', '=111')]) {
-        await exercise({ deployment, failure: /Expected baseline Primary/, stoppedAt: 'deploy baseline' });
+        await exercise({ deployment, failure: /deployment receipts/, stoppedAt: 'deploy baseline' });
     }
     await exercise({ staged: passingTest, failure: /tekitPrimaryUpdate=staged/, stoppedAt: 'stage' });
     await exercise({ oldPath: `package:${beforePath}\npackage:/data/app/split.apk`,

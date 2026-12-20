@@ -12,6 +12,8 @@ android {
 
     defaultConfig {
         minSdk = 28
+        buildConfigField("int", "VERSION_CODE", libs.versions.tekitAndroidCode.get())
+        buildConfigField("String", "VERSION_NAME", "\"${libs.versions.tekitAndroidName.get()}\"")
         buildConfigField("String", "PRODUCT_VERSION", "\"${libs.versions.tekitProductVersion.get()}\"")
     }
 

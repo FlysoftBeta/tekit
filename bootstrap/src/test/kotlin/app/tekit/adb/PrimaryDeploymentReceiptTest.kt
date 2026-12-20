@@ -30,28 +30,20 @@ class PrimaryDeploymentReceiptTest {
     @Test
     fun reportsTheInstalledDigestAndBothVersions() {
         val base = files.newFile("base.apk").apply { writeText("abc") }
-        val name = "v3.0+build_1-beta"
-        assertEquals("$RECEIPT versionName=$name$PRODUCT_VERSION_FIELD", receipt(base, name))
-
-        val longestName = "a".repeat(128)
-        assertEquals("$RECEIPT versionName=$longestName$PRODUCT_VERSION_FIELD", receipt(base, longestName))
-    }
-
-    @Test
-    fun omitsMissingOrUnsafeVersionNames() {
-        val base = files.newFile("base.apk").apply { writeText("abc") }
-        for (name in listOf(null, "", "3.0 beta", "v3\n", "é", "a".repeat(129))) {
-            assertEquals("$RECEIPT$PRODUCT_VERSION_FIELD", receipt(base, name))
-        }
+        assertEquals(
+            "tekit-adb: primary-ready user=10 versionCode=110 sha256=$EXPECTED_SHA256 " +
+                "versionName=tekit productVersion=${BuildConfig.PRODUCT_VERSION}",
+            receipt(base),
+        )
     }
 
     @Test
     fun rejectsChangedSourceEvenWithTheSameBytes() {
         val base = files.newFile("base.apk").apply { writeText("abc") }
         val replacement = files.newFile("replacement.apk").also { base.copyTo(it, overwrite = true) }
-        val apk = InstalledPrimaryApk(replacement.path, "3.0", hasSplitApks = false)
+        val apk = InstalledPrimaryApk(replacement.path, hasSplitApks = false)
         val failure = assertThrows(BootstrapFailure::class.java) {
-            apk.deploymentReceipt(InstalledPrimary(10, base.path), 123, EXPECTED_SHA256)
+            apk.deploymentReceipt(InstalledPrimary(10, base.path), EXPECTED_SHA256)
         }
         assertTrue(failure.message.orEmpty().contains("source directory changed"))
     }
@@ -59,7 +51,7 @@ class PrimaryDeploymentReceiptTest {
     @Test
     fun rejectsDifferentBytesWithTheExpectedVersionCode() {
         val base = files.newFile("base.apk").apply { writeText("differs from staged bytes") }
-        val failure = assertThrows(BootstrapFailure::class.java) { receipt(base, "3.0") }
+        val failure = assertThrows(BootstrapFailure::class.java) { receipt(base) }
         assertTrue(failure.message.orEmpty().contains("does not match the staged APK"))
     }
 
@@ -67,8 +59,8 @@ class PrimaryDeploymentReceiptTest {
     fun rejectsSplitsEvenWhenTheBaseBytesMatch() {
         val base = files.newFile("base.apk").apply { writeText("abc") }
         val failure = assertThrows(BootstrapFailure::class.java) {
-            val apk = InstalledPrimaryApk(base.path, "3.0", hasSplitApks = true)
-            apk.deploymentReceipt(InstalledPrimary(10, base.path), 123, EXPECTED_SHA256)
+            val apk = InstalledPrimaryApk(base.path, hasSplitApks = true)
+            apk.deploymentReceipt(InstalledPrimary(10, base.path), EXPECTED_SHA256)
         }
         assertTrue(failure.message.orEmpty().contains("single base APK"))
     }
@@ -76,17 +68,15 @@ class PrimaryDeploymentReceiptTest {
     @Test
     fun rejectsUnreadableSource() {
         val missing = File(files.root, "base.apk")
-        val failure = assertThrows(BootstrapFailure::class.java) { receipt(missing, "3.0") }
+        val failure = assertThrows(BootstrapFailure::class.java) { receipt(missing) }
         assertTrue(failure.cause is IOException)
     }
 
-    private fun receipt(base: File, name: String?): String =
-        InstalledPrimaryApk(base.path, name, hasSplitApks = false)
-            .deploymentReceipt(InstalledPrimary(10, base.path), 123, EXPECTED_SHA256)
+    private fun receipt(base: File): String =
+        InstalledPrimaryApk(base.path, hasSplitApks = false)
+            .deploymentReceipt(InstalledPrimary(10, base.path), EXPECTED_SHA256)
 
     private companion object {
         const val EXPECTED_SHA256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        const val RECEIPT = "tekit-adb: primary-ready user=10 versionCode=123 sha256=$EXPECTED_SHA256"
-        const val PRODUCT_VERSION_FIELD = " productVersion=${BuildConfig.PRODUCT_VERSION}"
     }
 }

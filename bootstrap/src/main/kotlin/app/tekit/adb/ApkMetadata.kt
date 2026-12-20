@@ -12,8 +12,6 @@ import java.security.MessageDigest
 /** The subset of APK metadata the bootstrap reads from the pushed APK for validation and logging. */
 internal data class ApkMetadata(
     val packageName: String,
-    val versionCode: Int,
-    val versionName: String,
     val sha256: String,
     val size: Long,
 ) {
@@ -54,16 +52,12 @@ internal data class ApkMetadata(
             if (packageName.isBlank()) {
                 throw BootstrapFailure("the APK $apkPath has no package name")
             }
-            val versionCode = requireApkVersionCode(apkPath, info.longVersionCode)
-            val versionName = info.versionName?.takeIf { it.isNotBlank() }
-                ?: versionCode.toString()
+            requireTekitAndroidVersion("the APK $apkPath", info.longVersionCode, info.versionName)
             if (signerOf(info) == null) {
                 throw BootstrapFailure("the APK $apkPath has no signature")
             }
             return ApkMetadata(
                 packageName = packageName,
-                versionCode = versionCode,
-                versionName = versionName,
                 sha256 = apkSha256(apk),
                 size = apk.length(),
             )
@@ -114,9 +108,11 @@ private fun ByteArray.lowercaseHex(): String = buildString(size * 2) {
 private const val BUFFER_SIZE = 64 * 1024
 private const val HEX = "0123456789abcdef"
 
-internal fun requireApkVersionCode(apkPath: String, versionCode: Long): Int {
-    if (versionCode !in 1L..Int.MAX_VALUE.toLong()) {
-        throw BootstrapFailure("the APK $apkPath has an invalid versionCode: $versionCode")
+internal fun requireTekitAndroidVersion(apk: String, versionCode: Long, versionName: String?) {
+    if (versionCode != BuildConfig.VERSION_CODE.toLong()) {
+        throw BootstrapFailure("$apk has versionCode $versionCode (expected ${BuildConfig.VERSION_CODE})")
     }
-    return versionCode.toInt()
+    if (versionName != BuildConfig.VERSION_NAME) {
+        throw BootstrapFailure("$apk must have versionName ${BuildConfig.VERSION_NAME}")
+    }
 }

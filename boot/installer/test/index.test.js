@@ -79,10 +79,10 @@ test('prints the success summary without a diagnostics path', () => {
     assert.doesNotMatch(text, /summary|diagnostics/);
 });
 
-test('prints the product version and daemon assistance failure when the Android package version name is absent', () => {
+test('prints the deployed product version and daemon assistance failure', () => {
     const run = {
         serial: 'SER1',
-        versionName: null,
+        versionName: 'tekit',
         versionCode: 110,
         productVersion: '3.1.4',
         profileUserId: 10,

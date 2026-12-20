@@ -20,7 +20,7 @@ internal class PrimaryDeployment(
     private val ensureOemReinstallWhitelist: () -> Unit,
     private val applyPrimaryPermissions: (Context, InstalledPrimary) -> Unit = ShellPermissions::applyToPrimary,
 ) {
-    val versionCode: Int
+    val versionCode: Int = BuildConfig.VERSION_CODE
     private val stagedApkSha256: String
 
     init {
@@ -28,12 +28,11 @@ internal class PrimaryDeployment(
         if (metadata.packageName != Endpoints.APP_PACKAGE) {
             throw BootstrapFailure("Expected an ${Endpoints.APP_PACKAGE} APK, got ${metadata.packageName}")
         }
-        versionCode = metadata.versionCode
         stagedApkSha256 = metadata.sha256
         Log.i(
             TAG,
             "APK ${metadata.packageName} versionCode=$versionCode " +
-                "versionName=${metadata.versionName} size=${metadata.size}",
+                "versionName=${BuildConfig.VERSION_NAME} size=${metadata.size}",
         )
     }
 
@@ -75,7 +74,7 @@ internal class PrimaryDeployment(
                 PrimaryStartup(primary.userId, versionCode).open(appConfigBase64)
                 requireWakeLock()
                 val installedApk = verifyInstalledPrimary(primary.userId)
-                val receipt = installedApk.deploymentReceipt(primary, versionCode, stagedApkSha256)
+                val receipt = installedApk.deploymentReceipt(primary, stagedApkSha256)
                 ShellPermissions.verifyPrimary(shellContext, primary)
                 requireMainUserUnlocked(shellContext)
                 profiles.requireSelectedProfileReady(primary.userId)
@@ -133,11 +132,7 @@ internal class PrimaryDeployment(
 
     private fun verifyInstalledPrimary(userId: Int): InstalledPrimaryApk {
         val info = installedPackageInfo(userId)
-        if (info.longVersionCode != versionCode.toLong()) {
-            throw BootstrapFailure(
-                "installed APK in user $userId has versionCode ${info.longVersionCode}; expected $versionCode",
-            )
-        }
+        requireTekitAndroidVersion("installed APK in user $userId", info.longVersionCode, info.versionName)
         val application = info.applicationInfo
             ?: throw BootstrapFailure("${Endpoints.APP_PACKAGE} has no application info for user $userId")
         if (!application.enabled) {
@@ -147,7 +142,7 @@ internal class PrimaryDeployment(
         if (sourceDir.isNullOrBlank()) {
             throw BootstrapFailure("${Endpoints.APP_PACKAGE} in user $userId has no APK source directory")
         }
-        return InstalledPrimaryApk(sourceDir, info.versionName, info.hasSplitApks)
+        return InstalledPrimaryApk(sourceDir, info.hasSplitApks)
     }
 
     private companion object {
