@@ -1,6 +1,5 @@
 package app.tekit.daemon.companion
 
-import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.os.SystemClock
 import android.util.Log
@@ -118,15 +117,10 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
         report: CompanionRemoveReport,
     ) {
         attempt(report, "clear tekit's main-user assistant") {
-            if (isTekitAssistant(scope.settings.secure(EnsureTargets.ASSISTANT))) {
+            if (EnsureTargets.isDockAssistant(scope.settings.secure(EnsureTargets.ASSISTANT))) {
                 scope.settings.putSecure(EnsureTargets.ASSISTANT, null)
             }
         }
-    }
-
-    private fun isTekitAssistant(value: String?): Boolean {
-        val component = value?.let(ComponentName::unflattenFromString) ?: return false
-        return component == ASSISTANT_TARGET
     }
 
     private fun clearAutoActivation(
@@ -312,9 +306,5 @@ internal class CompanionRemoveHandlers(private val runtime: DaemonRuntime) {
 
     private companion object {
         const val TAG = "tekit-daemon-companion-remove"
-
-        val ASSISTANT_TARGET: ComponentName =
-            ComponentName.unflattenFromString(EnsureTargets.ASSISTANT_COMPONENT)
-                ?: throw IllegalStateException("the ensure assistant component is malformed")
     }
 }

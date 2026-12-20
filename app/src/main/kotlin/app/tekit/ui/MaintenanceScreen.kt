@@ -15,7 +15,6 @@ import app.tekit.primary.CompanionOperation
 import app.tekit.primary.LogCaptureState
 import app.tekit.primary.PrimarySnapshot
 import app.tekit.R
-import app.tekit.state.CompanionSetupIntent
 
 /** tekit itself: its services, diagnostics, updates, setup retry and removal. */
 @Composable
@@ -35,7 +34,6 @@ internal fun MaintenanceScreen(
     val context = LocalContext.current
     val connected = snapshot.daemonReady
     val actionsBusy = busy || companionOperation != null
-    val setupIntent = snapshot.state.companionSetupIntent
     var pendingRemoval by remember(snapshot.daemonGeneration, companionOperation) {
         mutableStateOf<RemovalAction?>(null)
     }
@@ -57,34 +55,15 @@ internal fun MaintenanceScreen(
                 )
                 SectionRow { Hint(updateSummary(context, snapshot)) }
             }
-            SettingsSection("域外 Companion") {
-                if (companionOperation == null) {
-                    LinkItem(
-                        title = when (setupIntent) {
-                            CompanionSetupIntent.MANUAL_ONLY -> "重新设置域外 Companion"
-                            CompanionSetupIntent.PENDING -> "重试域外 Companion 设置"
-                            CompanionSetupIntent.DONE -> "重新设置域外 Companion"
-                        },
-                        summary = when (setupIntent) {
-                            CompanionSetupIntent.MANUAL_ONLY -> "自动设置已停用；可手动安装或配置域外 Companion"
-                            CompanionSetupIntent.PENDING -> "域外 Companion 设置未完成；重新发起设置"
-                            CompanionSetupIntent.DONE -> "域外 Companion 被外部移除或需要重新配置时使用；不会自动重建"
-                        },
-                        icon = TekitIcons.Update,
-                        enabled = connected && !actionsBusy,
-                        onClick = onRetryCompanionSetup,
-                    )
-                } else {
-                    SettingsItem(
-                        title = when (companionOperation) {
-                            CompanionOperation.SETUP -> "正在设置域外 Companion"
-                            CompanionOperation.REMOVE -> "正在移除域外 Companion"
-                        },
-                        trailing = {
-                            CircularProgressIndicator(Modifier.size(Spacing.Large), strokeWidth = 2.dp)
-                        },
-                    )
-                }
+            SettingsSection(stringResource(R.string.companion_setup_section)) {
+                CompanionInstallationStatus(snapshot.state.companionInstalled)
+                CompanionSetupItem(
+                    installed = snapshot.state.companionInstalled,
+                    operation = companionOperation,
+                    daemonReady = connected,
+                    busy = busy,
+                    onSetup = onRetryCompanionSetup,
+                )
             }
             SettingsSection(stringResource(R.string.maintenance_remove)) {
                 RemovalAction.entries.forEach { action ->
@@ -129,6 +108,53 @@ internal fun MaintenanceScreen(
                 }
             },
             onDismiss = { pendingRemoval = null },
+        )
+    }
+}
+
+@Composable
+internal fun CompanionInstallationStatus(installed: Boolean) {
+    SettingsItem(
+        title = stringResource(R.string.companion_installation_status),
+        summary = stringResource(
+            if (installed) R.string.companion_installation_confirmed else R.string.companion_installation_unconfirmed,
+        ),
+    )
+}
+
+@Composable
+internal fun CompanionSetupItem(
+    installed: Boolean,
+    operation: CompanionOperation?,
+    daemonReady: Boolean,
+    busy: Boolean,
+    onSetup: () -> Unit,
+) {
+    if (operation == null) {
+        LinkItem(
+            title = stringResource(
+                if (installed) R.string.companion_reinstall_action else R.string.companion_install_action,
+            ),
+            summary = when {
+                !daemonReady -> stringResource(R.string.msg_daemon_not_connected)
+                installed -> stringResource(R.string.companion_reinstall_summary)
+                else -> null
+            },
+            icon = TekitIcons.Update,
+            enabled = daemonReady && !busy,
+            onClick = onSetup,
+        )
+    } else {
+        SettingsItem(
+            title = stringResource(
+                when (operation) {
+                    CompanionOperation.SETUP -> R.string.companion_installing
+                    CompanionOperation.REMOVE -> R.string.companion_removing
+                },
+            ),
+            trailing = {
+                CircularProgressIndicator(Modifier.size(Spacing.Large), strokeWidth = 2.dp)
+            },
         )
     }
 }

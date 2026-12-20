@@ -247,11 +247,15 @@ class CrossProfileStatusSharingInstrumentedTest {
         val dockConnection = checkNotNull(primaryPreferenceSync.liveConnection())
         assertEquals(secondBridge.asBinder(), dockConnection.binder)
         val dockNonce = dockConnection.nonce
+        assertFalse("Home must be off by default", secondBridge.openDock(dockNonce))
+        saveTestPreference(profileUser, StatusSharingPreferenceReceiver.SELECT_DOCK_HOME)
         val primaryForeground = resumedActivity(profileUser, ProfileStatusSharingActivity::class.java)
 
         startAssistantDock()
         findText(R.string.dock_all_apps)
-        findText(R.string.dock_unavailable)
+        findText(R.string.dock_console)
+        assertFalse(device.hasObject(exactText(R.string.dock_unavailable)))
+        assertFalse(device.hasObject(exactText(R.string.dock_close_all)))
         resumedActivity(profileUser, DockActivity::class.java)
 
         assertTrue(device.pressBack())
@@ -662,9 +666,11 @@ class CrossProfileStatusSharingInstrumentedTest {
         throw AssertionError("Tekit did not show ${app.getString(value)} for ${app.getString(label)}")
     }
 
-    private fun saveAutoActivationOff(profileUser: Int) {
+    private fun saveAutoActivationOff(profileUser: Int) =
+        saveTestPreference(profileUser, StatusSharingPreferenceReceiver.SAVE_AUTO_ACTIVATION_OFF)
+
+    private fun saveTestPreference(profileUser: Int, action: String) {
         val component = ComponentName(app, StatusSharingPreferenceReceiver::class.java).flattenToShortString()
-        val action = StatusSharingPreferenceReceiver.SAVE_AUTO_ACTIVATION_OFF
         val output = shell("am broadcast --user $profileUser -a $action -n $component")
         assertTrue(output, output.lineSequence().any { it.trim() == "Broadcast completed: result=${Activity.RESULT_OK}" })
     }

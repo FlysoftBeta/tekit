@@ -9,6 +9,7 @@
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <!-- Android 9 needs both for the shared log buffer and selected install sources; the bootstrap grants them at install. -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />

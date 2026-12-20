@@ -18,6 +18,13 @@ enum class CompanionSetupIntent {
     MANUAL_ONLY,
 }
 
+@Serializable
+enum class DockOpenMode {
+    OFF,
+    HOME,
+    OVERLAY,
+}
+
 /**
  * Primary owns the product record. Daemon receives [DevicePolicy] and an authorized
  * Companion can query [SharedPrimaryPreferences].
@@ -44,9 +51,27 @@ data class AppState(
     val logFilter: LogFilter = LogFilter(),
     /** A fresh Primary record awaits its first Settings preparation or explicit config save. */
     val installerConfigPending: Boolean = false,
-)
+    /** Whether Primary last confirmed the Main User Companion was installed. */
+    val companionInstalled: Boolean = false,
+    val dockOpenMode: DockOpenMode = DockOpenMode.OFF,
+) {
+    /**
+     * Primary submits these settings to Daemon for Main User policy reconciliation.
+     * VPN intent travels through the cross-profile session. Primary handles telemetry,
+     * local policy, process lookup configuration and log collection locally.
+     */
+    fun toDevicePolicy(): DevicePolicy =
+        DevicePolicy(
+            usbDebugging = config.usbDebugging,
+            allowDocumentsUi = config.allowDocumentsUi,
+            allowBluetooth = config.allowBluetooth,
+            autoActivation = config.autoActivation,
+            alwaysRunApps = config.alwaysRunApps,
+            dockAssistant = dockOpenMode == DockOpenMode.HOME && companionInstalled,
+        )
+}
 
-/** User intent. The daemon only receives [toDevicePolicy]; the remaining fields stay in the App. */
+/** User intent. Daemon receives the subset in [AppState.toDevicePolicy]. */
 @Serializable
 data class AppConfig(
     val blockTelemetry: Boolean = true,
@@ -59,21 +84,7 @@ data class AppConfig(
     val autoActivation: Boolean = true,
     val findProcess: Boolean = false,
     val logCollect: LogCollectConfig = LogCollectConfig(),
-) {
-    /**
-     * Primary submits these settings to Daemon for Main User policy reconciliation.
-     * VPN intent travels through the cross-profile session. Primary handles telemetry,
-     * local policy, process lookup configuration and log collection locally.
-     */
-    fun toDevicePolicy(): DevicePolicy =
-        DevicePolicy(
-            usbDebugging = usbDebugging,
-            allowDocumentsUi = allowDocumentsUi,
-            allowBluetooth = allowBluetooth,
-            autoActivation = autoActivation,
-            alwaysRunApps = alwaysRunApps,
-        )
-}
+)
 
 @Serializable
 data class LocalPolicyConfig(

@@ -2,6 +2,8 @@ package app.tekit.state
 
 import app.tekit.protocol.DevicePolicy
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppStateTest {
@@ -10,11 +12,21 @@ class AppStateTest {
         val state = AppState()
 
         assertEquals(CompanionSetupIntent.DONE, state.companionSetupIntent)
+        assertFalse(state.companionInstalled)
+        assertEquals(DockOpenMode.OFF, state.dockOpenMode)
         assertEquals(3, state.version)
     }
 
     @Test
-    fun defaultConfigMapsToDefaultPolicy() {
+    fun recordsWithoutDockAndCompanionFieldsUseDefaultValues() {
+        val state = AppStateCodec.decode("""{"version":3,"config":{"autoActivation":true},"vpnWanted":true}""")
+
+        assertFalse(state.companionInstalled)
+        assertEquals(DockOpenMode.OFF, state.dockOpenMode)
+    }
+
+    @Test
+    fun defaultStateMapsToDefaultPolicy() {
         val expected =
             DevicePolicy(
                 usbDebugging = false,
@@ -24,7 +36,7 @@ class AppStateTest {
                 alwaysRunApps = emptyList(),
             )
 
-        assertEquals(expected, AppConfig().toDevicePolicy())
+        assertEquals(expected, AppState().toDevicePolicy())
     }
 
     @Test
@@ -66,18 +78,30 @@ class AppStateTest {
                 alwaysRunApps = listOf("com.example.one", "com.example.two"),
             )
 
-        assertEquals(expected, config.toDevicePolicy())
+        assertEquals(expected, AppState(config = config).toDevicePolicy())
     }
 
     @Test
     fun autoActivationFollowsTheConfig() {
         assertEquals(
             true,
-            AppConfig(autoActivation = true).toDevicePolicy().autoActivation,
+            AppState(config = AppConfig(autoActivation = true)).toDevicePolicy().autoActivation,
         )
         assertEquals(
             false,
-            AppConfig(autoActivation = false).toDevicePolicy().autoActivation,
+            AppState(config = AppConfig(autoActivation = false)).toDevicePolicy().autoActivation,
         )
+    }
+
+    @Test
+    fun dockAssistantRequiresHomeModeAndConfirmedCompanion() {
+        val state = AppState(dockOpenMode = DockOpenMode.HOME)
+        assertFalse(state.toDevicePolicy().dockAssistant)
+
+        val installed = state.copy(companionInstalled = true)
+        assertTrue(installed.toDevicePolicy().dockAssistant)
+        for (mode in listOf(DockOpenMode.OFF, DockOpenMode.OVERLAY)) {
+            assertFalse(installed.copy(dockOpenMode = mode).toDevicePolicy().dockAssistant)
+        }
     }
 }

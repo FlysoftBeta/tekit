@@ -15,6 +15,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import app.tekit.R
 import app.tekit.state.AppConfig
+import app.tekit.state.DockOpenMode
 
 /** What tekit changes on the tablet itself: the display, the OEM restrictions and its admin. */
 @Composable
@@ -22,6 +23,11 @@ internal fun DeviceScreen(
     config: AppConfig,
     connected: Boolean,
     busy: Boolean,
+    dockOpenMode: DockOpenMode,
+    companionInstalled: Boolean,
+    companionBusy: Boolean,
+    onDockOpenModeChange: (DockOpenMode) -> Unit,
+    onOpenOverlaySettings: () -> Unit,
     densityPercent: Int?,
     densityUnavailable: Boolean,
     onDensityAdjust: (Int) -> Unit,
@@ -60,6 +66,15 @@ internal fun DeviceScreen(
             }
         },
     ) {
+        DockOpenSettings(
+            mode = dockOpenMode,
+            companionInstalled = companionInstalled,
+            daemonReady = connected,
+            companionBusy = companionBusy,
+            busy = busy,
+            onSelect = onDockOpenModeChange,
+            onOpenOverlaySettings = onOpenOverlaySettings,
+        )
         SettingsSection(stringResource(R.string.device_restrictions)) {
             SwitchItem(
                 title = stringResource(R.string.device_usb),

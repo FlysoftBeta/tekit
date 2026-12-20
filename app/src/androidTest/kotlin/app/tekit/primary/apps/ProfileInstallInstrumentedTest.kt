@@ -31,6 +31,8 @@ import app.tekit.RuntimeRole
 import app.tekit.SettingsActivity
 import app.tekit.TekitApplication
 import app.tekit.currentUserId
+import app.tekit.dock.assertFloatingDock
+import app.tekit.dock.files.assertDockOpensFromFiles
 import app.tekit.ipc.DaemonRegistry
 import app.tekit.primary.PrimaryAdminReceiver
 import app.tekit.primary.bootstrap.UnreadablePrimaryFixture
@@ -185,7 +187,7 @@ class ProfileInstallInstrumentedTest {
                 prepared.close()
             }
 
-            if (mode == "true") assertOfflineUi(app, UiDevice.getInstance(instrumentation))
+            val filesDockSource = if (mode == "true") assertOfflineUi(app, UiDevice.getInstance(instrumentation)) else null
 
             assertFalse("The profile install smoke finished with a Daemon connection", DaemonRegistry.isConnected())
             if (stageUnreadablePrimary) UnreadablePrimaryFixture(app).stage()
@@ -195,6 +197,9 @@ class ProfileInstallInstrumentedTest {
                     putString("tekitProfileUninstall", "passed")
                 } else {
                     putString("tekitOfflineUi", "passed")
+                    putString("tekitFilesDock", "passed")
+                    putString("tekitFilesDockSource", checkNotNull(filesDockSource))
+                    putString("tekitFloatingDock", "passed")
                 }
                 if (stageUnreadablePrimary) putString(UnreadablePrimaryFixture.STATUS, "staged")
             })
@@ -217,7 +222,7 @@ class ProfileInstallInstrumentedTest {
         assertFixtureAbsent(app, "the blocked install")
     }
 
-    private fun assertOfflineUi(app: TekitApplication, device: UiDevice) {
+    private fun assertOfflineUi(app: TekitApplication, device: UiDevice): String {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         fun label(id: Int): BySelector = By.pkg(app.packageName).text(app.getString(id))
         fun shown(id: Int): UiObject2 = requireObject(device, label(id), app.getString(id))
@@ -229,6 +234,11 @@ class ProfileInstallInstrumentedTest {
                 "${it.className} clickable=${it.isClickable} enabled=${it.isEnabled}"
             }
             assertEquals("${app.getString(id)} ($description)", enabled, control?.isEnabled)
+        }
+        fun assertOfflineDock() {
+            checkAction(R.string.dock_console, enabled = true)
+            assertFalse(device.hasObject(label(R.string.dock_unavailable)))
+            assertFalse(device.hasObject(label(R.string.dock_close_all)))
         }
 
         val settings = instrumentation.startActivitySync(
@@ -271,12 +281,19 @@ class ProfileInstallInstrumentedTest {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             ) as DockActivity
             try {
-                shown(R.string.dock_unavailable)
-                shown(R.string.dock_all_apps).click()
-                checkAction(R.string.dock_console, enabled = true)
+                assertOfflineDock()
             } finally {
                 instrumentation.runOnMainSync { dock.finish() }
             }
+            shown(R.string.apps_inside_title)
+            val filesDockSource = assertDockOpensFromFiles(settings, device) {
+                assertOfflineDock()
+                assertFalse("Dock from Files requires no Daemon connection", DaemonRegistry.isConnected())
+            }
+            shown(R.string.apps_inside_title)
+            assertFloatingDock(app, device, ::assertOfflineDock)
+            shown(R.string.apps_inside_title)
+            return filesDockSource
         } finally {
             instrumentation.runOnMainSync { settings.finish() }
         }

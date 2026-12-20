@@ -63,6 +63,8 @@ data class DevicePolicy(
     /** The managed App's automatic activation intent, mirrored to the main user by the daemon. */
     val autoActivation: Boolean,
     val alwaysRunApps: List<String>,
+    /** Whether the user selected Companion as the Home long-press handler. */
+    val dockAssistant: Boolean = false,
 )
 
 @Serializable

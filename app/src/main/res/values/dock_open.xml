@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dock_open_title">Dock 打开方式</string>
+    <string name="dock_open_home">长按主屏幕键</string>
+    <string name="dock_open_overlay">悬浮窗</string>
+    <string name="dock_open_off">关闭</string>
+    <string name="dock_open_home_needs_companion">请先在“网络”中安装域外 Companion。</string>
+    <string name="dock_open_home_needs_daemon">需要连接 Daemon。</string>
+    <string name="dock_open_home_companion_busy">请等待域外 Companion 操作完成。</string>
+    <string name="dock_open_overlay_settings">打开悬浮窗权限设置</string>
+    <string name="dock_open_overlay_permission">在系统设置中允许 tekit 显示在其他应用上层，即可使用 Dock 悬浮窗。</string>
+    <string name="dock_open_overlay_settings_failed">无法打开悬浮窗权限设置：%1$s</string>
+    <string name="dock_open_save_failed">无法保存 Dock 打开方式：%1$s</string>
+
+    <string name="companion_setup_section">域外 Companion</string>
+    <string name="companion_installation_status">安装记录</string>
+    <string name="companion_installation_confirmed">已确认安装</string>
+    <string name="companion_installation_unconfirmed">尚未确认安装</string>
+    <string name="companion_install_action">安装域外 Companion</string>
+    <string name="companion_reinstall_action">重新安装域外 Companion</string>
+    <string name="companion_reinstall_summary">如果域外 Companion 已被移除或需要重新配置，请重新安装。</string>
+    <string name="companion_installing">正在安装与配置域外 Companion</string>
+    <string name="companion_removing">正在移除域外 Companion</string>
+</resources>

@@ -1,6 +1,7 @@
 package app.tekit.daemon.companion
 
 import app.tekit.daemon.ensure.EnsureTargets
+import app.tekit.protocol.DevicePolicy
 import app.tekit.protocol.Endpoints
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -10,9 +11,9 @@ class CompanionSetupPostInstallTest {
     @Test
     fun everyRequiredGateSatisfiedLeavesNoProblems() {
         val problems = postInstallProblems(
-            autoActivation = true,
+            policy = DOCK_ASSISTANT_POLICY,
             expectedCompanion = EXPECTED_COMPANION,
-            readings = complete(),
+            readings = complete().copy(assistant = EnsureTargets.ASSISTANT_COMPONENT),
         )
 
         assertTrue(problems.isEmpty())
@@ -21,12 +22,12 @@ class CompanionSetupPostInstallTest {
     @Test
     fun theMainCompanionMustBeInstalledAtTheExpectedVersion() {
         val missing = postInstallProblems(
-            autoActivation = true,
+            policy = POLICY,
             expectedCompanion = EXPECTED_COMPANION,
             readings = complete().copy(installedVersion = null),
         )
         val outdated = postInstallProblems(
-            autoActivation = true,
+            policy = POLICY,
             expectedCompanion = EXPECTED_COMPANION,
             readings = complete().copy(installedVersion = EXPECTED_VERSION - 1),
         )
@@ -56,7 +57,7 @@ class CompanionSetupPostInstallTest {
 
         for (session in unavailable) {
             val problems = postInstallProblems(
-                autoActivation = true,
+                policy = POLICY,
                 expectedCompanion = EXPECTED_COMPANION,
                 readings = complete().copy(companionSession = session),
             )
@@ -69,9 +70,9 @@ class CompanionSetupPostInstallTest {
     }
 
     @Test
-    fun accessibilityAndAssistantAreAlwaysRequired() {
+    fun accessibilityAndAnExplicitlySelectedDockAssistantAreRequired() {
         val problems = postInstallProblems(
-            autoActivation = true,
+            policy = DOCK_ASSISTANT_POLICY,
             expectedCompanion = EXPECTED_COMPANION,
             readings = complete().copy(
                 accessibility = false,
@@ -90,14 +91,41 @@ class CompanionSetupPostInstallTest {
     }
 
     @Test
+    fun aDisabledDockPreferenceAllowsAnUnsetOrUnrelatedAssistant() {
+        for (assistant in listOf(null, "com.example.other/.Assistant")) {
+            val problems = postInstallProblems(
+                policy = POLICY,
+                expectedCompanion = EXPECTED_COMPANION,
+                readings = complete().copy(assistant = assistant),
+            )
+
+            assertTrue(problems.isEmpty())
+        }
+    }
+
+    @Test
+    fun aDisabledDockPreferenceRequiresTheDockAssignmentToBeCleared() {
+        val problems = postInstallProblems(
+            policy = POLICY,
+            expectedCompanion = EXPECTED_COMPANION,
+            readings = complete().copy(assistant = "${Endpoints.APP_PACKAGE}/.DockActivity"),
+        )
+
+        assertEquals(
+            listOf("tekit's Dock is selected as the main user's assistant while the preference is off"),
+            problems,
+        )
+    }
+
+    @Test
     fun anEnabledPolicyRequiresTheMirrorToBeOne() {
         val satisfied = postInstallProblems(
-            autoActivation = true,
+            policy = POLICY,
             expectedCompanion = EXPECTED_COMPANION,
             readings = complete().copy(autoActivation = "1"),
         )
         val mismatched = postInstallProblems(
-            autoActivation = true,
+            policy = POLICY,
             expectedCompanion = EXPECTED_COMPANION,
             readings = complete().copy(autoActivation = "0"),
         )
@@ -112,12 +140,12 @@ class CompanionSetupPostInstallTest {
     @Test
     fun aDisabledPolicyRequiresTheMirrorToBeZero() {
         val satisfied = postInstallProblems(
-            autoActivation = false,
+            policy = POLICY.copy(autoActivation = false),
             expectedCompanion = EXPECTED_COMPANION,
             readings = complete().copy(autoActivation = "0"),
         )
         val mismatched = postInstallProblems(
-            autoActivation = false,
+            policy = POLICY.copy(autoActivation = false),
             expectedCompanion = EXPECTED_COMPANION,
             readings = complete().copy(autoActivation = "1"),
         )
@@ -132,12 +160,12 @@ class CompanionSetupPostInstallTest {
     @Test
     fun aMissingAutoActivationMirrorIsAProblemForEitherPolicy() {
         val forEnabled = postInstallProblems(
-            autoActivation = true,
+            policy = POLICY,
             expectedCompanion = EXPECTED_COMPANION,
             readings = complete().copy(autoActivation = null),
         )
         val forDisabled = postInstallProblems(
-            autoActivation = false,
+            policy = POLICY.copy(autoActivation = false),
             expectedCompanion = EXPECTED_COMPANION,
             readings = complete().copy(autoActivation = null),
         )
@@ -154,7 +182,7 @@ class CompanionSetupPostInstallTest {
 
     @Test
     fun theReadBackRetriesUntilAnAsynchronousWriteIsVisible() {
-        val sequence = listOf(complete().copy(assistant = null), complete())
+        val sequence = listOf(complete(), complete().copy(assistant = EnsureTargets.ASSISTANT_COMPONENT))
         val sleeps = mutableListOf<Long>()
         var reads = 0
 
@@ -166,7 +194,7 @@ class CompanionSetupPostInstallTest {
                 reads += 1
                 sequence[reads - 1]
             },
-            problems = { postInstallProblems(true, EXPECTED_COMPANION, it) },
+            problems = { postInstallProblems(DOCK_ASSISTANT_POLICY, EXPECTED_COMPANION, it) },
         )
 
         assertTrue(problems.isEmpty())
@@ -190,7 +218,7 @@ class CompanionSetupPostInstallTest {
             },
             problems = {
                 postInstallProblems(
-                    autoActivation = true,
+                    policy = POLICY,
                     expectedCompanion = EXPECTED_COMPANION,
                     readings = it,
                 )
@@ -217,7 +245,7 @@ class CompanionSetupPostInstallTest {
             },
             problems = {
                 postInstallProblems(
-                    autoActivation = true,
+                    policy = POLICY,
                     expectedCompanion = EXPECTED_COMPANION,
                     readings = it,
                 )
@@ -244,9 +272,9 @@ class CompanionSetupPostInstallTest {
             sleep = { sleeps += it },
             read = {
                 reads += 1
-                complete().copy(assistant = null)
+                complete()
             },
-            problems = { postInstallProblems(true, EXPECTED_COMPANION, it) },
+            problems = { postInstallProblems(DOCK_ASSISTANT_POLICY, EXPECTED_COMPANION, it) },
         )
 
         assertEquals(1, problems.size)
@@ -271,7 +299,7 @@ class CompanionSetupPostInstallTest {
             pollMs = 200,
             sleep = { sleeps += it },
             read = sequence::next,
-            problems = { postInstallProblems(true, EXPECTED_COMPANION, it) },
+            problems = { postInstallProblems(POLICY, EXPECTED_COMPANION, it) },
         )
 
         assertTrue(problems.isEmpty())
@@ -291,7 +319,7 @@ class CompanionSetupPostInstallTest {
                 reads += 1
                 complete().copy(companionSession = null)
             },
-            problems = { postInstallProblems(true, EXPECTED_COMPANION, it) },
+            problems = { postInstallProblems(POLICY, EXPECTED_COMPANION, it) },
         )
 
         assertEquals(listOf(ATTACHMENT_UNAVAILABLE), problems)
@@ -312,7 +340,7 @@ class CompanionSetupPostInstallTest {
                 reads += 1
                 complete()
             },
-            problems = { postInstallProblems(true, EXPECTED_COMPANION, it) },
+            problems = { postInstallProblems(POLICY, EXPECTED_COMPANION, it) },
         )
 
         assertTrue(problems.isEmpty())
@@ -323,7 +351,7 @@ class CompanionSetupPostInstallTest {
     private fun complete(): PostInstallReadings = PostInstallReadings(
         installedVersion = EXPECTED_VERSION,
         accessibility = true,
-        assistant = EnsureTargets.ASSISTANT_COMPONENT,
+        assistant = null,
         autoActivation = "1",
         companionSession = EXPECTED_COMPANION,
     )
@@ -331,6 +359,14 @@ class CompanionSetupPostInstallTest {
     private companion object {
         const val EXPECTED_VERSION = 42
         const val ATTACHMENT_UNAVAILABLE = "the expected Main User Companion attachment is unavailable"
+        val POLICY = DevicePolicy(
+            usbDebugging = false,
+            allowDocumentsUi = false,
+            allowBluetooth = false,
+            autoActivation = true,
+            alwaysRunApps = emptyList(),
+        )
+        val DOCK_ASSISTANT_POLICY = POLICY.copy(dockAssistant = true)
         val EXPECTED_COMPANION = CompanionSessionIdentity(
             packageName = Endpoints.APP_PACKAGE,
             userId = Endpoints.USER_ID,

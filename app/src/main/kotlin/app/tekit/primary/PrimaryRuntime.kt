@@ -5,11 +5,12 @@ import android.util.Log
 import app.tekit.MainProcessRuntime
 import app.tekit.RuntimeRole
 import app.tekit.dock.DockController
+import app.tekit.dock.FloatingDock
 import app.tekit.ipc.DaemonCommand
 import app.tekit.ipc.DaemonRegistry.Attachment
 import app.tekit.primary.apps.MainUserApps
-import app.tekit.primary.mdm.PrimaryCatalogue
 import app.tekit.primary.mdm.PrimaryAppList
+import app.tekit.primary.mdm.PrimaryCatalogue
 import app.tekit.primary.update.SelfUpdate
 import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.ManagedProfileDeleteResult
@@ -20,6 +21,7 @@ import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
 import app.tekit.state.AppState
 import app.tekit.state.AppStateStore
+import app.tekit.state.DockOpenMode
 import app.tekit.state.InstallerAppConfig
 import app.tekit.state.SharedPrimaryPreferences
 import app.tekit.state.toSharedPrimaryPreferences
@@ -74,10 +76,10 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
     )
     private val daemonSession: PrimaryDaemonSession = PrimaryDaemonSession(
         scope = scope,
-        readPolicy = { state.config.toDevicePolicy() },
+        readPolicy = { state.toDevicePolicy() },
         onReady = { attachment -> companionSetup.onDaemonReady(attachment) },
     )
-    val companionSetup = PrimaryCompanionSetup(scope, record, daemonSession, ::reportError)
+    val companionSetup = PrimaryCompanionSetup(scope, record, daemonSession, reportError = ::reportError)
     val display = PrimaryDisplay(scope, record, daemonSession, ::reportError)
     val vpn = PrimaryVpn(
         scope = scope,
@@ -120,6 +122,8 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
     /** Loads the product record and starts Dock. Configuration-dependent services wait for settlement. */
     override fun start() {
         record.startWhenConfigured(snapshotFlow.map { it.state }) {
+            companionSetup.observeConnection()
+            FloatingDock.start(application, snapshotFlow.map { it.state })
             vpn.observeStops()
             selfUpdate.recover()
             observeDaemonSession()
@@ -169,6 +173,19 @@ internal class PrimaryRuntime(private val application: Application) : MainProces
             reportError(message)
             throw IllegalStateException(message, failure)
         }
+
+    /** Saves the selected Dock opening mode against the current installation record. */
+    suspend fun setDockOpenMode(mode: DockOpenMode) {
+        withContext(Dispatchers.IO) {
+            record.awaitLoad()?.let { throw RpcException(ErrorCode.IO_ERROR, it) }
+            record.persist {
+                if (mode == DockOpenMode.HOME && !it.companionInstalled) {
+                    throw RpcException(ErrorCode.UNAVAILABLE, "域外 Companion 尚未确认安装")
+                }
+                it.copy(dockOpenMode = mode)
+            }
+        }
+    }
 
     /** Requests a deliberate daemon stop on the current Primary session. */
     suspend fun stopDaemon() = daemonSession.stop(::reportError)
@@ -309,7 +326,7 @@ internal data class PrimaryStateChanges(
 internal fun primaryStateChanges(previous: AppState, next: AppState, initial: Boolean): PrimaryStateChanges {
     if (initial || previous.installerConfigPending || next.installerConfigPending) return PrimaryStateChanges()
     return PrimaryStateChanges(
-        devicePolicy = previous.config.toDevicePolicy() != next.config.toDevicePolicy(),
+        devicePolicy = previous.toDevicePolicy() != next.toDevicePolicy(),
         logCollection = previous.config.logCollect != next.config.logCollect,
     )
 }

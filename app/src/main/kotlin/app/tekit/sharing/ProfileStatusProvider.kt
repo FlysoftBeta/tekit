@@ -10,6 +10,8 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.CancellationSignal
 import app.tekit.DockActivity
+import app.tekit.TekitApplication
+import app.tekit.state.DockOpenMode
 
 class ProfileStatusProvider : ContentProvider() {
     private val sharing by lazy { PrimaryStatusSharing(checkNotNull(context)) }
@@ -84,6 +86,10 @@ class ProfileStatusProvider : ContentProvider() {
             return withLocalStatusIdentity {
                 statusOperation(false) {
                     val primary = checkNotNull(context)
+                    val state = (primary.applicationContext as TekitApplication).primaryRuntime.state
+                    if (!state.companionInstalled || state.dockOpenMode != DockOpenMode.HOME) {
+                        return@statusOperation false
+                    }
                     val intent = Intent(primary, DockActivity::class.java)
                         .setAction(Intent.ACTION_ASSIST)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

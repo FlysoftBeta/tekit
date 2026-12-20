@@ -3,6 +3,8 @@ package app.tekit.ui
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -16,6 +18,7 @@ import app.tekit.primary.PrimaryRuntime
 import app.tekit.protocol.Endpoints
 import app.tekit.protocol.describe
 import app.tekit.state.AppConfig
+import app.tekit.state.DockOpenMode
 import app.tekit.vpn.LocalAdminController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -186,6 +189,41 @@ internal class TekitUiState(
             } catch (failure: Exception) {
                 showMessage(failure.message ?: context.getString(R.string.msg_config_save_failed))
             }
+        }
+    }
+
+    fun setDockOpenMode(mode: DockOpenMode) {
+        if (busy) return
+        if (mode == DockOpenMode.HOME) {
+            if (runtime.companionSetup.operation.value != null) return
+            if (!runtime.daemonReady) {
+                showMessage(context.getString(R.string.msg_daemon_not_connected))
+                return
+            }
+        }
+        busy = true
+        scope.launch {
+            try {
+                runtime.setDockOpenMode(mode)
+                if (mode == DockOpenMode.OVERLAY && !Settings.canDrawOverlays(context)) {
+                    openDockOverlaySettings()
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                showMessage(context.getString(R.string.dock_open_save_failed, failure.describe()))
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun openDockOverlaySettings() {
+        val target = Uri.fromParts("package", context.packageName, null)
+        try {
+            context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, target))
+        } catch (failure: RuntimeException) {
+            showMessage(context.getString(R.string.dock_open_overlay_settings_failed, failure.describe()))
         }
     }
 

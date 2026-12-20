@@ -52,7 +52,7 @@ internal data class PostInstallReadings(
 
 /** The required installation, policy and attachment checks that [readings] do not satisfy. */
 internal fun postInstallProblems(
-    autoActivation: Boolean,
+    policy: DevicePolicy,
     expectedCompanion: CompanionSessionIdentity,
     readings: PostInstallReadings,
 ): List<String> = buildList {
@@ -66,13 +66,16 @@ internal fun postInstallProblems(
     if (!readings.accessibility) {
         add("the accessibility service is not enabled")
     }
-    if (readings.assistant != EnsureTargets.ASSISTANT_COMPONENT) {
+    val isDockAssistant = EnsureTargets.isDockAssistant(readings.assistant)
+    if (policy.dockAssistant && !isDockAssistant) {
         add(
             "the main user's assistant is ${readings.assistant ?: "unset"}, " +
                 "expected ${EnsureTargets.ASSISTANT_COMPONENT}",
         )
+    } else if (!policy.dockAssistant && isDockAssistant) {
+        add("tekit's Dock is selected as the main user's assistant while the preference is off")
     }
-    val expectedAutoActivation = autoActivationMirrorValue(autoActivation)
+    val expectedAutoActivation = autoActivationMirrorValue(policy.autoActivation)
     if (readings.autoActivation != expectedAutoActivation) {
         add(
             "the main user's auto activation mirror is " +
@@ -270,13 +273,7 @@ internal class CompanionSetupHandlers(private val runtime: DaemonRuntime) {
                 pollMs = POST_INSTALL_VERIFY_POLL_MS,
                 sleep = { SystemClock.sleep(it) },
                 read = { readPostInstall() },
-                problems = {
-                    postInstallProblems(
-                        policy.autoActivation,
-                        expectedCompanion,
-                        it,
-                    )
-                },
+                problems = { postInstallProblems(policy, expectedCompanion, it) },
             )
             if (problems.isNotEmpty()) {
                 throw RpcException(

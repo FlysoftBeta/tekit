@@ -7,6 +7,7 @@ import android.content.Intent
 import app.tekit.ManagementAuthority
 import app.tekit.RuntimeRole
 import app.tekit.TekitApplication
+import app.tekit.state.DockOpenMode
 import app.tekit.vpn.VpnController
 import app.tekit.vpn.VpnState
 import kotlinx.coroutines.CancellationException
@@ -18,15 +19,17 @@ import kotlinx.coroutines.launch
 /** Saves the fixture preference while the Companion's sharing page stays in the foreground. */
 class StatusSharingPreferenceReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != SAVE_AUTO_ACTIVATION_OFF) return
+        if (intent.action != SAVE_AUTO_ACTIVATION_OFF && intent.action != SELECT_DOCK_HOME) return
         val tekit = context.applicationContext as TekitApplication
         val result = goAsync()
         scope.launch {
             try {
                 check(tekit.role == RuntimeRole.PRIMARY && ManagementAuthority(tekit).primaryAllowed())
-                check(VpnController.state.value == VpnState.Stopped)
                 val runtime = tekit.primaryRuntime
-                runtime.updateConfig { config ->
+                if (intent.action == SELECT_DOCK_HOME) {
+                    runtime.setDockOpenMode(DockOpenMode.HOME)
+                } else runtime.updateConfig { config ->
+                    check(VpnController.state.value == VpnState.Stopped)
                     check(config.autoActivation && !runtime.state.vpnWanted) {
                         "Expected auto activation enabled and VPN disabled in the saved test preferences"
                     }
@@ -46,6 +49,7 @@ class StatusSharingPreferenceReceiver : BroadcastReceiver() {
 
     internal companion object {
         const val SAVE_AUTO_ACTIVATION_OFF = "app.tekit.test.SAVE_AUTO_ACTIVATION_OFF"
+        const val SELECT_DOCK_HOME = "app.tekit.test.SELECT_DOCK_HOME"
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }

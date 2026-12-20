@@ -1,6 +1,7 @@
 package app.tekit.daemon.ensure
 
 import app.tekit.protocol.DevicePolicy
+import app.tekit.protocol.Endpoints
 import app.tekit.protocol.PermissionSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +74,57 @@ class EnsureGateTest {
         engine.repair()
 
         assertEquals(1, ensurer.policies.size)
+    }
+
+    @Test
+    fun aDockOptInAssignsTheAssistantOnceCompanionIsInstalled() {
+        var installed = false
+        var assistant: String? = "com.example.other/.Assistant"
+        val writes = mutableListOf<String?>()
+        val ensurer = AssistantEnsurer(
+            read = { assistant },
+            write = { value ->
+                writes += value
+                assistant = value
+            },
+        )
+        val engine = engine(ensurer, installed = { installed })
+
+        engine.apply(policy(autoActivation = false).copy(dockAssistant = true))
+        assertTrue(writes.isEmpty())
+
+        installed = true
+        engine.reconcile()
+        engine.reconcile()
+
+        assertEquals(listOf<String?>(EnsureTargets.ASSISTANT_COMPONENT), writes)
+    }
+
+    @Test
+    fun theDefaultDockPreferenceClearsTekitAssignments() {
+        for (assistant in listOf(
+            EnsureTargets.ASSISTANT_COMPONENT,
+            "${Endpoints.APP_PACKAGE}/.DockActivity",
+        )) {
+            val writes = mutableListOf<String?>()
+            val ensurer = AssistantEnsurer(read = { assistant }, write = { writes += it })
+
+            engine(ensurer, installed = { true }).apply(policy(autoActivation = false))
+
+            assertEquals(listOf<String?>(null), writes)
+        }
+    }
+
+    @Test
+    fun theDefaultDockPreferencePreservesOtherAssistantSelections() {
+        for (assistant in listOf(null, "com.example.other/.Assistant", "${Endpoints.APP_PACKAGE}/.Other")) {
+            val writes = mutableListOf<String?>()
+            val ensurer = AssistantEnsurer(read = { assistant }, write = { writes += it })
+
+            engine(ensurer, installed = { true }).apply(policy(autoActivation = false))
+
+            assertTrue("Unexpected write for assistant $assistant", writes.isEmpty())
+        }
     }
 
     @Test

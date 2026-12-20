@@ -10,6 +10,7 @@ import app.tekit.state.AppState
 import app.tekit.state.AppStateCodec
 import app.tekit.state.AppStateStore
 import app.tekit.state.CompanionSetupIntent
+import app.tekit.state.DockOpenMode
 import java.nio.file.Files
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -19,11 +20,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -36,7 +40,7 @@ class CompanionOperationTest {
 
     @Test
     fun `automatic setup stays visible until the daemon result is saved`() =
-        withController(CompanionSetupIntent.PENDING) { fixture, controller ->
+        withController(AppState(companionSetupIntent = CompanionSetupIntent.PENDING)) { fixture, controller ->
             assertNull(controller.operation.value)
             val daemon = fixture.attachReady(1)
             val setup = daemon.next(Methods.CompanionSetup)
@@ -46,6 +50,7 @@ class CompanionOperationTest {
             setup.success(Methods.CompanionSetup, CompanionSetupResult(emptyList()))
             controller.operation.first { it == null }
             assertEquals(CompanionSetupIntent.DONE, savedIntent())
+            assertTrue(savedState().companionInstalled)
         }
 
     @Test
@@ -59,6 +64,7 @@ class CompanionOperationTest {
         assertTrue(setup.await()?.startsWith("域外 Companion 设置失败：") == true)
         assertNull(controller.operation.value)
         assertEquals(CompanionSetupIntent.PENDING, savedIntent())
+        assertFalse(savedState().companionInstalled)
     }
 
     @Test
@@ -87,16 +93,72 @@ class CompanionOperationTest {
     }
 
     @Test
-    fun `failed removal keeps manual setup and allows a later explicit removal`() = withController { fixture, controller ->
-        val daemon = fixture.attachReady(1)
-        val failure = async(start = CoroutineStart.UNDISPATCHED) { runCatching { controller.remove() } }
-        daemon.next(Methods.CompanionRemove).fail(ErrorCode.INTERNAL)
-        assertEquals(ErrorCode.INTERNAL, (failure.await().exceptionOrNull() as RpcException).code)
-        assertNull(controller.operation.value)
-        assertEquals(CompanionSetupIntent.MANUAL_ONLY, savedIntent())
+    fun `failed removal preserves Home and allows a later confirmed removal`() =
+        withController(AppState(companionInstalled = true, dockOpenMode = DockOpenMode.HOME)) { fixture, controller ->
+            val daemon = fixture.attachReady(1)
+            val failure = async(start = CoroutineStart.UNDISPATCHED) { runCatching { controller.remove() } }
+            daemon.next(Methods.CompanionRemove).fail(ErrorCode.INTERNAL)
+            assertEquals(ErrorCode.INTERNAL, (failure.await().exceptionOrNull() as RpcException).code)
+            assertNull(controller.operation.value)
+            assertEquals(CompanionSetupIntent.MANUAL_ONLY, savedIntent())
+            assertTrue(savedState().companionInstalled)
+            assertEquals(DockOpenMode.HOME, savedState().dockOpenMode)
 
-        controller.completeRemoval(daemon)
+            controller.completeRemoval(daemon)
+            assertFalse(savedState().companionInstalled)
+            assertEquals(DockOpenMode.OFF, savedState().dockOpenMode)
+        }
+
+    @Test
+    fun `confirmed removal preserves Overlay and ignores the pending confirmation of the removed peer`() {
+        val connected = MutableStateFlow(false)
+        withController(AppState(companionInstalled = true, dockOpenMode = DockOpenMode.OVERLAY), connected) { fixture, controller ->
+            controller.observeConnection()
+            val daemon = fixture.attachReady(1)
+            val removal = async(start = CoroutineStart.UNDISPATCHED) { controller.remove() }
+            daemon.next(Methods.CompanionRemove).success(Methods.CompanionRemove, CompanionRemoveResult(emptyList()))
+            connected.value = true
+            assertTrue(removal.await().failures.isEmpty())
+            yield()
+            assertFalse(savedState().companionInstalled)
+            assertEquals(DockOpenMode.OVERLAY, savedState().dockOpenMode)
+
+            connected.value = false
+            yield()
+            connected.value = true
+            yield()
+            assertTrue(savedState().companionInstalled)
+        }
     }
+
+    @Test
+    fun `live Companion confirms installation without changing setup intent and disconnect keeps the record`() {
+        val connected = MutableStateFlow(true)
+        withController(AppState(companionSetupIntent = CompanionSetupIntent.MANUAL_ONLY), connected) { _, controller ->
+            controller.observeConnection()
+            yield()
+            assertEquals(CompanionSetupIntent.MANUAL_ONLY, savedIntent())
+            assertTrue(savedState().companionInstalled)
+
+            connected.value = false
+            yield()
+            assertTrue(savedState().companionInstalled)
+        }
+    }
+
+    @Test
+    fun `confirmed removal reports a record write failure`() =
+        withController(AppState(companionInstalled = true, dockOpenMode = DockOpenMode.HOME)) { fixture, controller ->
+            val daemon = fixture.attachReady(1)
+            val removal = async(start = CoroutineStart.UNDISPATCHED) { runCatching { controller.remove() } }
+            val call = daemon.next(Methods.CompanionRemove)
+            temp.newFolder("${AppStateStore.FILE_NAME}.tmp")
+            call.success(Methods.CompanionRemove, CompanionRemoveResult(emptyList()))
+
+            assertEquals(ErrorCode.IO_ERROR, (removal.await().exceptionOrNull() as RpcException).code)
+            assertTrue(savedState().companionInstalled)
+            assertEquals(DockOpenMode.HOME, savedState().dockOpenMode)
+        }
 
     @Test
     fun `session replacement keeps the original removal reserved until its reply settles`() =
@@ -161,7 +223,8 @@ class CompanionOperationTest {
     }
 
     private fun withController(
-        intent: CompanionSetupIntent = CompanionSetupIntent.DONE,
+        initial: AppState = AppState(),
+        connected: MutableStateFlow<Boolean> = MutableStateFlow(false),
         test: suspend CoroutineScope.(PrimaryDaemonFixture, PrimaryCompanionSetup) -> Unit,
     ) = runBlocking {
         withTimeout(5_000) {
@@ -169,9 +232,11 @@ class CompanionOperationTest {
             try {
                 val fixture = PrimaryDaemonFixture(appScope)
                 val store = AppStateStore(stateFile)
-                store.loadOrSeed(AppState(companionSetupIntent = intent))
+                store.loadOrSeed(initial)
                 val record = fixture.startRecord(store)
-                val controller = PrimaryCompanionSetup(appScope, record, fixture.session) { message, _ -> error(message) }
+                val controller = PrimaryCompanionSetup(appScope, record, fixture.session, connected) { message, _ ->
+                    error(message)
+                }
                 fixture.onReady = controller::onDaemonReady
                 test(fixture, controller)
             } finally {
@@ -180,7 +245,9 @@ class CompanionOperationTest {
         }
     }
 
-    private fun savedIntent(): CompanionSetupIntent = AppStateCodec.decode(stateFile.readText()).companionSetupIntent
+    private fun savedState(): AppState = AppStateCodec.decode(stateFile.readText())
+
+    private fun savedIntent(): CompanionSetupIntent = savedState().companionSetupIntent
 
     private suspend fun PrimaryCompanionSetup.completeRemoval(daemon: FakeDaemon) = coroutineScope {
         val removal = async(start = CoroutineStart.UNDISPATCHED) { remove() }

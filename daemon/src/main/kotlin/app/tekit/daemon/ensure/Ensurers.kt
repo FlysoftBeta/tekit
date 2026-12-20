@@ -25,12 +25,12 @@ internal object EnsureTargets {
     const val PERSISTENT_APPS = "persistent_app_white_list"
     const val DOCUMENTS_UI_PACKAGE = "com.android.documentsui"
 
+    private const val DOCK_ACTIVITY = ".DockActivity"
+    const val ASSISTANT_COMPONENT = Endpoints.APP_PACKAGE + "/" + Endpoints.APP_PACKAGE + DOCK_ACTIVITY
+    private const val SHORT_ASSISTANT_COMPONENT = Endpoints.APP_PACKAGE + "/" + DOCK_ACTIVITY
 
-    /**
-     * The assistant is the dock: long-pressing Home opens `DockActivity` over the app in
-     * front. The constant moves together with the App manifest.
-     */
-    const val ASSISTANT_COMPONENT = Endpoints.APP_PACKAGE + "/app.tekit.DockActivity"
+    fun isDockAssistant(value: String?): Boolean =
+        value == ASSISTANT_COMPONENT || value == SHORT_ASSISTANT_COMPONENT
 }
 
 /**
@@ -52,15 +52,23 @@ internal class AccessibilityEnsurer(private val settings: SettingsStore) : Guard
     }
 }
 
-/** Keeps `Settings.Secure.assistant` on the App's component. */
-internal class AssistantEnsurer(private val settings: SettingsStore) : GuardedEnsurer() {
+/** Assigns the Companion's Dock entry when requested and clears its assignment when disabled. */
+internal class AssistantEnsurer(
+    private val read: () -> String?,
+    private val write: (String?) -> Unit,
+) : GuardedEnsurer() {
     override val id = "assistant"
 
     override fun ensure(policy: DevicePolicy) {
-        if (settings.secure(EnsureTargets.ASSISTANT) != EnsureTargets.ASSISTANT_COMPONENT) {
-            settings.putSecure(EnsureTargets.ASSISTANT, EnsureTargets.ASSISTANT_COMPONENT)
+        if (EnsureTargets.isDockAssistant(read()) != policy.dockAssistant) {
+            write(if (policy.dockAssistant) EnsureTargets.ASSISTANT_COMPONENT else null)
         }
     }
+
+    constructor(settings: SettingsStore) : this(
+        read = { settings.secure(EnsureTargets.ASSISTANT) },
+        write = { value -> settings.putSecure(EnsureTargets.ASSISTANT, value) },
+    )
 }
 
 /**

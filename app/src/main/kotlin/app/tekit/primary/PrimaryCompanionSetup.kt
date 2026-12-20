@@ -8,8 +8,10 @@ import app.tekit.protocol.ErrorCode
 import app.tekit.protocol.Methods
 import app.tekit.protocol.RpcException
 import app.tekit.protocol.describe
+import app.tekit.sharing.ProfileConnection
 import app.tekit.state.AppState
 import app.tekit.state.CompanionSetupIntent
+import app.tekit.state.DockOpenMode
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -22,17 +24,42 @@ import kotlinx.coroutines.launch
 
 internal enum class CompanionOperation { SETUP, REMOVE }
 
-/** Owns Main User Companion setup and removal on verified Daemon sessions. */
+/** Owns Main User Companion setup, removal and the installation record. */
 internal class PrimaryCompanionSetup(
     private val scope: CoroutineScope,
     private val record: PrimaryState,
     private val daemonSession: PrimaryDaemonSession,
+    private val companionConnected: StateFlow<Boolean> = ProfileConnection.companionConnected,
     private val reportError: (String, Attachment?) -> Unit,
 ) {
-    // The record lock covers admission and release together with the persisted setup intent.
+    // The record lock covers operation admission and connection observations.
     private var requested = false
+    private var waitForDisconnect = false
     private val mutableOperation = MutableStateFlow<CompanionOperation?>(null)
     val operation: StateFlow<CompanionOperation?> = mutableOperation.asStateFlow()
+
+    /** Called after Primary publishes its settled configuration. */
+    fun observeConnection() {
+        scope.launch {
+            companionConnected.collect {
+                try {
+                    record.withStateLock {
+                        // Read the live value under the record lock since a queued emission can be stale.
+                        if (!companionConnected.value) {
+                            waitForDisconnect = false
+                            return@withStateLock
+                        }
+                        if (waitForDisconnect || record.state.companionInstalled) return@withStateLock
+                        record.persist { it.copy(companionInstalled = true) }
+                    }
+                } catch (failure: CancellationException) {
+                    throw failure
+                } catch (failure: RuntimeException) {
+                    reportError("保存域外 Companion 安装状态失败：${failure.describe()}", null)
+                }
+            }
+        }
+    }
 
     /** Reserves the operation under the record lock before the lazy job can start. */
     private fun <T : Job> T.reserve(kind: CompanionOperation): T = apply {
@@ -91,7 +118,7 @@ internal class PrimaryCompanionSetup(
         return setup.await()
     }
 
-    /** Saves manual-only setup before requesting removal on the selected attachment. */
+    /** Saves manual-only setup before dispatch and records confirmed removal before returning. */
     suspend fun remove(): CompanionRemoveResult {
         val removal = record.withStateLock {
             val attachment = daemonSession.requireReadyAttachment()
@@ -104,11 +131,33 @@ internal class PrimaryCompanionSetup(
                 throw RpcException(ErrorCode.UNAVAILABLE, "域外 Companion 正在设置，请在设置结束后重试移除")
             }
             scope.async(start = CoroutineStart.LAZY) {
-                daemonSession.clientFor(attachment).call(Methods.CompanionRemove, Unit, COMPANION_REMOVE_TIMEOUT_MS)
+                runRemoval(attachment)
             }.reserve(CompanionOperation.REMOVE)
         }
         removal.start()
         return removal.await()
+    }
+
+    private suspend fun runRemoval(attachment: Attachment): CompanionRemoveResult {
+        val result = daemonSession.clientFor(attachment).call(Methods.CompanionRemove, Unit, COMPANION_REMOVE_TIMEOUT_MS)
+        if (result.failures.isEmpty()) {
+            record.withStateLock {
+                // Binder death may arrive after the package manager confirms removal.
+                waitForDisconnect = companionConnected.value
+                try {
+                    record.persist {
+                        val modeAfterRemoval = if (it.dockOpenMode == DockOpenMode.HOME) DockOpenMode.OFF else it.dockOpenMode
+                        it.copy(
+                            companionInstalled = false,
+                            dockOpenMode = modeAfterRemoval,
+                        )
+                    }
+                } catch (failure: RuntimeException) {
+                    throw RpcException(ErrorCode.IO_ERROR, "无法保存域外 Companion 移除结果", failure)
+                }
+            }
+        }
+        return result
     }
 
     private suspend fun runSetup(attachment: Attachment): String? {
@@ -177,7 +226,14 @@ internal object CompanionSetupTrigger {
 
     /** The record after a setup reply; see [afterResult]. */
     fun afterResult(state: AppState, result: CompanionSetupResult?): AppState =
-        state.copy(companionSetupIntent = afterResult(state.companionSetupIntent, result))
+        if (result != null && result.failures.isEmpty()) {
+            state.copy(
+                companionSetupIntent = afterResult(state.companionSetupIntent, result),
+                companionInstalled = true,
+            )
+        } else {
+            state
+        }
 
     /** The message for a result with failed items, or null when the operation succeeded. */
     fun resultMessage(result: CompanionSetupResult): String? =
