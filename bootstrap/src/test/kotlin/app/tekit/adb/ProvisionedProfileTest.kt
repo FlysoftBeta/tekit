@@ -18,8 +18,10 @@ class ProvisionedProfileTest {
         assertEquals("10", android.pointer)
         assertEquals(2, android.pointerReads)
         assertEquals(1, android.policyQueries)
+        assertEquals(1, android.preflightChecks)
 
         android.allowCreation = false
+        android.preflightFailure = BootstrapFailure("The device already has a different APK")
         android.operations.clear()
         android.owners[11] = EXPECTED_PROFILE_OWNER
         android.users[11] = ProfileUser(11, enabledWorkProfileOfMain = true, initialized = true)
@@ -27,6 +29,7 @@ class ProvisionedProfileTest {
         assertEquals(listOf("install:10:false"), android.operations)
         assertEquals(3, android.pointerReads)
         assertEquals(1, android.policyQueries)
+        assertEquals(1, android.preflightChecks)
     }
 
     @Test
@@ -126,6 +129,33 @@ class ProvisionedProfileTest {
     }
 
     @Test
+    fun incompatibleApkLeavesNoProfileOrPointerAndRetryCanUseMatchingApk() {
+        val mismatch = BootstrapFailure("The device already has a different APK")
+        val android = FakeAndroid().apply { preflightFailure = mismatch }
+
+        assertEquals(mismatch, assertThrows(BootstrapFailure::class.java) { install(android) })
+        assertEquals(emptyList<String>(), android.operations)
+        assertNull(android.pointer)
+
+        android.preflightFailure = null
+        assertEquals(10, install(android).userId)
+        assertEquals("10", android.pointer)
+        assertEquals(listOf("create", "pointer:10", "install:10:true", "register:10", "start:10"), android.operations)
+        assertEquals(2, android.preflightChecks)
+    }
+
+    @Test
+    fun packagePreflightFailureStopsBeforeCreatingAProfileOrWritingThePointer() {
+        val readFailure = BootstrapFailure("Could not read the device's installed code for app.tekit")
+        val android = FakeAndroid().apply { preflightFailure = readFailure }
+
+        assertEquals(readFailure, assertThrows(BootstrapFailure::class.java) { install(android) })
+        assertEquals(1, android.preflightChecks)
+        assertEquals(emptyList<String>(), android.operations)
+        assertNull(android.pointer)
+    }
+
+    @Test
     fun platformRefusalToCreateLeavesAnUnpointedProfileAlone() {
         val android = readyAndroid().apply {
             pointer = null
@@ -169,9 +199,10 @@ class ProvisionedProfileTest {
         val android = FakeAndroid()
         val lost = BootstrapFailure("WakeLock expired")
         val failure = assertThrows(BootstrapFailure::class.java) {
-            ProvisionedProfile(android).installPrimary(requireWakeLock = {
-                if ("create" in android.operations) throw lost
-            }) { _, _ -> error("Unexpected install") }
+            ProvisionedProfile(android).installPrimary(
+                requireWakeLock = { if ("create" in android.operations) throw lost },
+                preflightNewProfile = android::preflightNewProfile,
+            ) { _, _ -> error("Unexpected install") }
         }
         assertEquals("Created work profile user 10 but did not record the pointer: WakeLock expired", failure.message)
         assertEquals(lost, failure.cause)
@@ -208,7 +239,10 @@ class ProvisionedProfileTest {
     }
 
     private fun install(android: FakeAndroid): InstalledPrimary =
-        ProvisionedProfile(android).installPrimary(requireWakeLock = {}) { userId, fresh ->
+        ProvisionedProfile(android).installPrimary(
+            requireWakeLock = {},
+            preflightNewProfile = android::preflightNewProfile,
+        ) { userId, fresh ->
             android.operations += "install:$userId:$fresh"
             android.installFailure?.let { throw it }
             "/data/app/app.tekit/base.apk"
@@ -222,6 +256,7 @@ class ProvisionedProfileTest {
         var pointer: String? = null
         var policyQueries = 0
         var pointerReads = 0
+        var preflightChecks = 0
         var allowCreation = true
         var refuseCreation = false
         var rejectPointerWrite = false
@@ -230,8 +265,14 @@ class ProvisionedProfileTest {
         var registeredOwner = EXPECTED_PROFILE_OWNER
         var policyFailure: Exception? = null
         var pointerFailure: Exception? = null
+        var preflightFailure: BootstrapFailure? = null
         var ownerRegistrationFailure: SecurityException? = null
         var installFailure: BootstrapFailure? = null
+
+        fun preflightNewProfile() {
+            preflightChecks++
+            preflightFailure?.let { throw it }
+        }
 
         override fun readPointer(): String? {
             pointerReads++

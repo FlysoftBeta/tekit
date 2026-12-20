@@ -42,7 +42,12 @@ internal class PrimaryDeployment(
             val (installed, receipt) = holdDeploymentWakeLock(shellContext, warn = ::warnWakeLock) { requireWakeLock ->
                 requireMainUserUnlocked(shellContext)
                 val profiles = ProvisionedProfile(AndroidProfilePlatform(shellContext))
-                val primary = profiles.installPrimary(requireWakeLock) { userId, freshProfile ->
+                val primary = profiles.installPrimary(
+                    requireWakeLock = requireWakeLock,
+                    preflightNewProfile = {
+                        ShellInstaller.preflightNewProfile(Endpoints.APP_PACKAGE, stagedApkSha256)
+                    },
+                ) { userId, freshProfile ->
                     if (freshProfile) {
                         ShellInstaller.installForNewProfile(
                             apk, Endpoints.APP_PACKAGE, userId, shellContext.packageName,

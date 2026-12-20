@@ -14,6 +14,20 @@ class PrimaryDeploymentReceiptTest {
     val files = TemporaryFolder()
 
     @Test
+    fun deploymentUsesTheApkThatSuppliesTheProductVersion() {
+        val base = files.newFile("base.apk")
+        val alias = File(files.root, "./base.apk")
+        assertEquals(base.absolutePath, BootstrapMain.resolveApkPath(null, base.path))
+        assertEquals(base.absolutePath, BootstrapMain.resolveApkPath(alias.path, base.path))
+
+        val other = files.newFile("other.apk")
+        assertThrows(BootstrapFailure::class.java) { BootstrapMain.resolveApkPath(other.path, base.path) }
+        for (path in listOf(null, "", base.path + File.pathSeparator + other.path)) {
+            assertThrows(BootstrapFailure::class.java) { BootstrapMain.resolveApkPath(base.path, path) }
+        }
+    }
+
+    @Test
     fun reportsTheInstalledDigestAndBothVersions() {
         val base = files.newFile("base.apk").apply { writeText("abc") }
         val name = "v3.0+build_1-beta"

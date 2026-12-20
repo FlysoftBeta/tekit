@@ -98,16 +98,20 @@ object BootstrapMain {
         return BootstrapOptions(resolveApkPath(apkArgument), appConfigPath)
     }
 
-    /** The APK is the first argument or, when absent, the APK that `CLASSPATH` loaded. */
-    private fun resolveApkPath(configured: String?): String {
-        val value = configured?.takeIf { it.isNotBlank() }
-            ?: System.getProperty("java.class.path")?.takeIf { it.isNotBlank() }
-            ?: throw BootstrapFailure(
-                "no APK path: pass it as the first argument or set CLASSPATH to the pushed APK",
-            )
-        val apk = File(value)
+    /** The product version on the deployment receipt comes from this APK's Bootstrap code. */
+    internal fun resolveApkPath(
+        configured: String?,
+        classPath: String? = System.getenv("CLASSPATH") ?: System.getProperty("java.class.path"),
+    ): String {
+        if (classPath.isNullOrBlank() || File.pathSeparatorChar in classPath) {
+            throw BootstrapFailure("set CLASSPATH to the single tekit APK to deploy")
+        }
+        val apk = File(classPath)
         if (!apk.isFile) {
             throw BootstrapFailure("the bootstrap APK does not exist: ${apk.absolutePath}")
+        }
+        if (!configured.isNullOrBlank() && File(configured).canonicalFile != apk.canonicalFile) {
+            throw BootstrapFailure("the APK argument must select the tekit APK on CLASSPATH")
         }
         return apk.absolutePath
     }

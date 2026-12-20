@@ -46,6 +46,11 @@ internal object ShellInstaller {
         installSession(apk, packageName, userId, Endpoints.PACKAGE_INSTALLER_PACKAGE, replace = true)
     }
 
+    /** Checks the device's shared package code before creating a work profile. */
+    fun preflightNewProfile(packageName: String, expectedSha256: String) {
+        readMatchingExistingApk(packageService(), packageName, Endpoints.USER_ID, expectedSha256)
+    }
+
     /** Installs only for a newly created profile, using the shell package as the installer. */
     fun installForNewProfile(
         apk: File,
@@ -55,20 +60,11 @@ internal object ShellInstaller {
         expectedSha256: String,
     ) {
         requireValidUserId(userId)
-        val packageManager = IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
-            ?: throw BootstrapFailure("the package service is unavailable")
-        val existing = mapped("read the device's installed code for $packageName") {
-            packageManager.getPackageInfo(
-                packageName,
-                MATCH_ANY_USER or PackageManager.MATCH_UNINSTALLED_PACKAGES,
-                userId,
-            )
-        }
-        if (existing == null) {
+        val packageManager = packageService()
+        if (readMatchingExistingApk(packageManager, packageName, userId, expectedSha256) == null) {
             installSession(apk, packageName, userId, shellPackage, replace = false)
             return
         }
-        requireMatchingApk(existing, packageName, expectedSha256)
         val status = mapped("install the existing $packageName for work profile user $userId") {
             packageManager.installExistingPackageAsUser(packageName, userId, 0, PackageManager.INSTALL_REASON_USER)
         }
@@ -83,8 +79,7 @@ internal object ShellInstaller {
 
     private fun installSession(apk: File, packageName: String, userId: Int, installerPackage: String, replace: Boolean) {
         requireValidUserId(userId)
-        val packageManager = IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
-            ?: throw BootstrapFailure("the package service is unavailable")
+        val packageManager = packageService()
         val installer = mapped("get the package installer") { packageManager.packageInstaller }
             ?: throw BootstrapFailure("the package installer is unavailable")
 
@@ -129,6 +124,23 @@ internal object ShellInstaller {
             "installed $packageName for user $userId from ${apk.absolutePath} in session $sessionId",
         )
     }
+
+    private fun packageService(): IPackageManager =
+        IPackageManager.Stub.asInterface(ServiceManager.getService("package"))
+            ?: throw BootstrapFailure("the package service is unavailable")
+
+    private fun readMatchingExistingApk(
+        packageManager: IPackageManager,
+        packageName: String,
+        userId: Int,
+        expectedSha256: String,
+    ): PackageInfo? = mapped("read the device's installed code for $packageName") {
+        packageManager.getPackageInfo(
+            packageName,
+            MATCH_ANY_USER or PackageManager.MATCH_UNINSTALLED_PACKAGES,
+            userId,
+        )
+    }?.also { requireMatchingApk(it, packageName, expectedSha256) }
 
     private fun requireMatchingApk(info: PackageInfo, packageName: String, expectedSha256: String) {
         val sourceDir = info.applicationInfo?.sourceDir?.takeIf { it.isNotBlank() }

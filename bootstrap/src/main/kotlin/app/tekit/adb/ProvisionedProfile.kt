@@ -29,6 +29,7 @@ internal data class InstalledPrimary(val userId: Int, val sourceDir: String)
 internal class ProvisionedProfile(private val platform: ProfilePlatform) {
     fun installPrimary(
         requireWakeLock: () -> Unit,
+        preflightNewProfile: () -> Unit,
         install: (userId: Int, freshProfile: Boolean) -> String,
     ): InstalledPrimary {
         val pointer = readPointer()
@@ -41,6 +42,8 @@ internal class ProvisionedProfile(private val platform: ProfilePlatform) {
         if (!platformStep("check Android work profile provisioning policy", platform::isProvisioningAllowed)) {
             throw BootstrapFailure("Android does not allow work profile provisioning")
         }
+        requireWakeLock()
+        preflightNewProfile()
         requireWakeLock()
         val userId = platformStep("create an Android work profile", platform::createProfile)
             ?: throw BootstrapFailure("Android refused to create the work profile")
