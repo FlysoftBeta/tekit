@@ -141,10 +141,7 @@ class CrossProfileStatusSharingInstrumentedTest {
             null
         }
 
-        app.startActivity(
-            Intent.makeMainActivity(ComponentName(app, MainActivity::class.java))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK),
-        )
+        startLauncher()
         assertStatusSharingCleared(profileUser)
         resumedActivity(Endpoints.USER_ID, CompanionConnectionActivity::class.java)
         assertNull(companion.liveConnection())
@@ -322,6 +319,16 @@ class CrossProfileStatusSharingInstrumentedTest {
             assertThrows(DeadObjectException::class.java) { activeBridge.readPreferences() }
             assertFalse(activeBridge.asBinder().isBinderAlive)
         }
+
+        val dockConnection = checkNotNull(companion.liveConnection())
+        assertEquals(secondBridge.asBinder(), dockConnection.binder)
+        val dockNonce = dockConnection.nonce
+        assertFalse("Home must be off by default", secondBridge.openDock(dockNonce))
+        resumedActivity(profileUser, SettingsActivity::class.java)
+        startLauncher()
+        assertShownPreferences(savedPreferences)
+        resumedActivity(Endpoints.USER_ID, CompanionConnectionActivity::class.java)
+
         if (hostVpnSmokeEnabled) {
             openCompanionStatusSharing(connected = true)
             assertShownPreferences(savedPreferences)
@@ -337,10 +344,6 @@ class CrossProfileStatusSharingInstrumentedTest {
         findText(R.string.status_sharing_shared)
         assertFalse("Dock forwarding smoke requires Daemon to be offline",
             DaemonRegistry.isConnected() || DaemonRegistry.isAttaching())
-        val dockConnection = checkNotNull(companion.liveConnection())
-        assertEquals(secondBridge.asBinder(), dockConnection.binder)
-        val dockNonce = dockConnection.nonce
-        assertFalse("Home must be off by default", secondBridge.openDock(dockNonce))
         saveTestPreference(profileUser, StatusSharingPreferenceReceiver.SELECT_DOCK_HOME)
 
         if (profileAvailabilitySmokeEnabled) {
@@ -478,6 +481,13 @@ class CrossProfileStatusSharingInstrumentedTest {
         return "foreground package=${device.currentPackageName}, resumed=${resumed ?: "unknown"}, " +
             "Home key policy=$keyPolicy, navigation bar reported=$navigationBarReported, " +
             "device_provisioned=$provisioned, user_setup_complete=$userSetup"
+    }
+
+    private fun startLauncher() {
+        app.startActivity(
+            Intent.makeMainActivity(ComponentName(app, MainActivity::class.java))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK),
+        )
     }
 
     private fun startAssistantDock() {

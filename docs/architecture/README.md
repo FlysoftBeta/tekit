@@ -309,9 +309,10 @@ diagnostics distinguish a connected service from one configured in Android but a
 
 ### System entry points
 
-Primary's launcher opens Settings. A disconnected Companion opens connection status on a
-launcher tap. In Home mode, Main User's launcher and Assistant can open
-Primary's Dock through Companion. Companion checks local authority and live Primary preferences
+Primary's launcher opens Settings. In Home mode, Main User's launcher and Assistant can open
+Primary's Dock through Companion. A launcher tap opens connection status if the connection
+is unavailable or Primary declines the request. An unsuccessful Assistant request closes quietly.
+Companion checks local authority and live Primary preferences
 and sends one command. Primary checks its authority, the caller, the grant, the connection and
 its saved Dock mode and installation record before starting Dock in its Managed Profile. The
 Main User launcher also requests automatic Activation under its own eligibility checks.

@@ -21,7 +21,7 @@ class MainActivity : ManagementGatedActivity() {
                 ActivationController.autoActivate()
                 startActivity(
                     Intent(this, DockActivity::class.java)
-                        .setAction(Intent.ACTION_ASSIST)
+                        .setAction(Intent.ACTION_MAIN)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
             }

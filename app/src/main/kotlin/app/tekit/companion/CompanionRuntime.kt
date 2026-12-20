@@ -33,8 +33,8 @@ internal class CompanionRuntime(private val application: Application) : MainProc
 
     fun liveConnection() = preferenceSync.liveConnection()
 
-    suspend fun openPrimaryDock() {
-        val primary = liveConnection() ?: return
-        withContext(Dispatchers.IO) { primary.openDock() }
+    suspend fun openPrimaryDock(): Boolean {
+        val primary = liveConnection() ?: return false
+        return withContext(Dispatchers.IO) { primary.openDock() }
     }
 }

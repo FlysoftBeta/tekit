@@ -11,6 +11,7 @@ import app.tekit.dock.DockCard
 import app.tekit.dock.DockController
 import app.tekit.dock.DockWindowGate
 import app.tekit.dock.launchPackage
+import app.tekit.sharing.CompanionConnectionActivity
 import app.tekit.ui.DockActions
 import app.tekit.ui.DockScreen
 import app.tekit.ui.LauncherApp
@@ -20,11 +21,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
- * The dock entry for the system assistant gesture.
+ * The Dock entry for Assistant and launcher requests.
  *
- * Primary shows Dock over the foreground app. Companion forwards the Assistant request over its
- * live Primary connection and finishes. The management gate sends an unsupported placement to
- * the read-only status page.
+ * Primary shows Dock over the foreground app. Companion forwards the request over its live
+ * Primary connection and opens connection status when a launcher request is declined.
  */
 class DockActivity : ManagementGatedActivity() {
     override val requiredRole: RuntimeRole? get() = null
@@ -54,9 +54,16 @@ class DockActivity : ManagementGatedActivity() {
             RuntimeRole.PRIMARY -> showDock()
             RuntimeRole.COMPANION -> {
                 val companion = checkNotNull(app.companionRuntime)
+                val fromLauncher = intent.action == Intent.ACTION_MAIN
                 forwarding = lifecycleScope.launch {
                     try {
-                        companion.openPrimaryDock()
+                        val opened = companion.openPrimaryDock()
+                        if (fromLauncher && !opened && checkManagementAccess()) {
+                            startActivity(
+                                CompanionConnectionActivity.intent(this@DockActivity)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
                     } finally {
                         finish()
                     }
