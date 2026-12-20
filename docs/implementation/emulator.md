@@ -47,7 +47,7 @@ node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke `
 
 测试从空指针创建工作资料、写入指针、安装 Primary、注册 Profile Owner 并等待设置页就绪回执。第二次选择目标时检查是否复用了指针指向的资料。系统包集合按镜像提供的包和 14 项保留清单核对。测试范围不含重装 APK、存储及 VPN 授权、OEM 接口或 Daemon 辅助启动。
 
-## Android 9 双用户状态共享
+## Android 9 双用户状态共享与 VPN 配对
 
 在工作资料建置测试中附加 App 测试 APK。运行器先确认 tekit 仅安装在工作资料中，随后在本次临时镜像的 Main User 中启用同一 Debug APK，登记测试用 Profile Owner 并运行跨资料用例。
 
@@ -58,7 +58,9 @@ node tools/emulator/run.js --avd tekit28_test --managed-profile-smoke `
   --test-apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 ```
 
-Debug 启动器在新资料的产品记录中准备自动激活偏好开、VPN 开关偏好关，等 Primary 返回就绪回执后直接打开状态共享页。用例通过两侧的确认界面建立授权，检查 Companion 显示的偏好、正式 Provider 的返回值和单条 URI 的持久读权限，再由 Companion 撤销并核验同一 URI 的查询被拒绝。该测试覆盖共享页内的操作，范围不含从设置首页进入共享页的导航、自动激活执行或 VPN 运行。
+Debug 启动器在新资料中将自动激活偏好设为开、VPN 偏好设为关。Primary 返回就绪回执后，启动器直接打开状态共享页。用例通过两侧的确认界面建立授权，检查 Companion 显示的偏好、正式 Provider 的返回值和单条 URI 的持久读权限。
+
+用例随后通过 VPN 确认页配对，核对 Companion 经 Binder 收到 `vpnWanted=false`，且 VPN 服务处于停止状态。Companion 撤销状态共享后，原状态 URI 应拒绝查询，VPN 的读授权和 Binder 会话应继续有效。测试范围不含从设置首页进入共享页的导航、自动激活执行、Always-on 与 Lockdown 策略生效或 TUN 转发。
 
 ## 单用户回执与 URI 授权边界
 

@@ -1,5 +1,8 @@
 package app.tekit.sharing
 
+import android.content.Intent
+import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.os.UserHandle
 import android.os.UserManager
 import androidx.test.platform.app.InstrumentationRegistry
@@ -10,9 +13,17 @@ import app.tekit.R
 import app.tekit.currentUserId
 import app.tekit.protocol.Endpoints
 import app.tekit.state.SharedPrimaryPreferences
+import app.tekit.vpn.CrossProfileVpnSession
+import app.tekit.vpn.CrossProfileVpnState
+import app.tekit.vpn.VpnController
+import app.tekit.vpn.VpnState
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeNotNull
@@ -47,7 +58,7 @@ class CrossProfileStatusSharingInstrumentedTest {
     private val device by lazy { UiDevice.getInstance(instrumentation) }
 
     @Test
-    fun confirmsAndRevokesReadAccessAcrossProfiles() {
+    fun confirmsStatusSharingAndRevokesItIndependentlyOfVpnPairing() {
         val profileArgument = InstrumentationRegistry.getArguments().getString("managedProfileUser")
         assumeNotNull(profileArgument)
         val profileUser = checkNotNull(profileArgument).toInt()
@@ -78,10 +89,49 @@ class CrossProfileStatusSharingInstrumentedTest {
             assertEquals(SharedPrimaryPreferences(true, false), decodeStatusValues(cursor.getLong(0), cursor.getLong(1)))
         }
 
+        assertFalse(hasVpnGrant(profileUser))
+        assertEquals(CrossProfileVpnState.Disconnected, CrossProfileVpnSession.state.value)
+        assertNull(CrossProfileVpnSession.vpnWanted.value)
+        pairVpn(profileUser)
+        assertTrue(hasVpnGrant(profileUser))
+
+        app.startActivity(ProfileStatusSharingActivity.intent(app).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        findText(R.string.status_sharing_auto_activation)
         click(R.string.status_sharing_revoke)
         findText(R.string.status_sharing_pair_instructions)
         assertTrue(statusGrants(profileUser).isEmpty())
         assertThrows(SecurityException::class.java) { resolver.query(uri, null, null, null, null)?.close() }
+        assertTrue(hasVpnGrant(profileUser))
+        assertVpnPairedAndOff()
+    }
+
+    private fun pairVpn(profileUser: Int) {
+        val component = "${app.packageName}/.sharing.testfixture.PrimaryVpnPairingLauncherActivity"
+        val command = "am start -W --user $profileUser -n $component"
+        val output = ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+            .bufferedReader().use { it.readText() }
+        assertTrue(output, !output.contains("Error:") && !output.contains("Status: timeout"))
+        findText(R.string.vpn_grant_message)
+        click(R.string.vpn_grant_continue, dialogButton = true)
+        val paired = runBlocking {
+            withTimeoutOrNull(UI_TIMEOUT_MS) { CrossProfileVpnSession.state.first { it == CrossProfileVpnState.Connected } }
+        }
+        assertEquals("Companion did not establish the VPN Binder session", CrossProfileVpnState.Connected, paired)
+        assertVpnPairedAndOff()
+    }
+
+    private fun assertVpnPairedAndOff() {
+        assertEquals(CrossProfileVpnState.Connected, CrossProfileVpnSession.state.value)
+        assertEquals(false, CrossProfileVpnSession.vpnWanted.value)
+        assertEquals(VpnState.Stopped, VpnController.state.value)
+    }
+
+    private fun hasVpnGrant(profileUser: Int): Boolean {
+        val local = Uri.parse("content://${app.packageName}.vpn-session/connect/$profileUser")
+        val qualified = local.buildUpon().encodedAuthority("$profileUser@${app.packageName}.vpn-session").build()
+        return resolver.persistedUriPermissions.any {
+            it.isReadPermission && !it.isWritePermission && (it.uri == qualified || it.uri == local)
+        }
     }
 
     private fun statusGrants(profileUser: Int) = resolver.persistedUriPermissions.filter {

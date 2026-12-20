@@ -13,6 +13,13 @@
             android:name=".sharing.testfixture.StatusGrantLauncherActivity"
             android:excludeFromRecents="true"
             android:exported="false" />
+        <activity
+            android:name=".sharing.testfixture.PrimaryVpnPairingLauncherActivity"
+            android:directBootAware="false"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:theme="@android:style/Theme.NoDisplay" />
         <provider
             android:name=".sharing.testfixture.StatusFixtureProvider"
             android:authorities="${applicationId}.status-sharing-fixture"
