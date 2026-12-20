@@ -153,7 +153,8 @@ to the managed Primary's `SettingsActivity` in the `app.tekit.installer.APP_CONF
 configuration is handled by Companion setup. A missing, unreadable or larger-than-64 KiB `appConfig`
 file fails Bootstrap during input validation.
 
-In Primary, `SettingsActivity` passes the extra to `PrimaryRuntime.prepareSettings`.
+In Primary, `SettingsActivity` passes the extra to `PrimaryRuntime.prepareSettings` only when
+the startup request matches the current work profile and app version.
 `PrimaryState` accepts installer configuration only when `app-state.json` was absent at process
 startup and no configuration has been saved during this process. `InstallerAppConfig.decode`
 requires unwrapped standard Base64, valid UTF-8 and strict JSON with known fields. Primary logs and ignores an invalid

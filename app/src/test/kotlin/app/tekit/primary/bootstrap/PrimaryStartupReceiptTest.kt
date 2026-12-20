@@ -1,14 +1,14 @@
 package app.tekit.primary.bootstrap
 
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.PrimaryStartupRequest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class PrimaryStartupReceiptTest {
-    private val request = "4e910e7a-b88e-46ba-abe6-ac40ac362567:10:110"
-    private val otherRequest = "0d301e81-3bc0-4ac9-9a0b-ae829e457293:10:110"
+    private val request = PrimaryStartupRequest.newToken(10, 110)
+    private val otherRequest = PrimaryStartupRequest.newToken(10, 110)
 
     @Test
     fun returnsOnlyTheMatchingUnexpiredRequestInItsTargetUserAndVersion() {
@@ -23,9 +23,10 @@ class PrimaryStartupReceiptTest {
 
     @Test
     fun rejectsMalformedStartupRequests() {
-        assertFalse(PrimaryStartupReceipt.matches("arbitrary:10:110", 10, 110))
-        assertFalse(PrimaryStartupReceipt.matches("$request:extra", 10, 110))
-        assertFalse(PrimaryStartupReceipt.matches(request.replace(":10:", ":010:"), 10, 110))
+        for (invalid in listOf("arbitrary:10:110", "$request:extra", request.replace(":10:", ":010:"))) {
+            PrimaryStartupReceipt.publish(invalid, 100)
+            assertNull(PrimaryStartupReceipt.read(invalid, 10, 110, 101))
+        }
     }
 
     @Test

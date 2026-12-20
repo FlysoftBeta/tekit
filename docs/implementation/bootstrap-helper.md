@@ -12,7 +12,7 @@ An exclusive device lock serializes Primary deployments. A partial WakeLock has 
 
 ## Work profile pointer and installation
 
-`BootstrapMain` supplies the APK and the OEM reinstall operation to [PrimaryDeployment](../../bootstrap/src/main/kotlin/app/tekit/adb/PrimaryDeployment.kt). The caller requests a destination page and can include an installer configuration. Deployment selects the installation path, applies the grants and waits for the matching startup receipt. It invokes the OEM operation only for a reinstall.
+`BootstrapMain` supplies the APK and the OEM reinstall operation to [PrimaryDeployment](../../bootstrap/src/main/kotlin/app/tekit/adb/PrimaryDeployment.kt). Deployment selects the installation path, applies the grants, opens Primary Settings with the optional installer configuration and waits for the matching startup receipt. It invokes the OEM operation only for a reinstall.
 
 `Settings.Global.tekit_managed_profile_user` is the sole work profile pointer. Android owns the user and its management state. Bootstrap owns initial selection and records the user ID. It creates a profile only if the pointer is absent. A malformed value or an unusable target makes deployment fail. [Pointer format](protocol.md#工作资料指针)
 

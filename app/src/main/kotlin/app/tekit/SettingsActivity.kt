@@ -25,6 +25,7 @@ import androidx.lifecycle.lifecycleScope
 import app.tekit.primary.PrimaryRuntime
 import app.tekit.primary.bootstrap.PrimaryStartupReceipt
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.PrimaryStartupRequest
 import app.tekit.ui.ManagementGatedActivity
 import app.tekit.ui.TekitApp
 import app.tekit.ui.TekitTheme
@@ -100,9 +101,8 @@ class SettingsActivity : ManagementGatedActivity() {
         preparation?.cancel()
         readyRequest = null
         preparationError = null
-        val installerConfig = intent?.getStringExtra(Endpoints.EXTRA_INSTALLER_APP_CONFIG)
         val request = intent?.getStringExtra(Endpoints.EXTRA_PRIMARY_STARTUP_REQUEST)?.takeIf {
-            PrimaryStartupReceipt.matches(it, currentUserId(), BuildConfig.VERSION_CODE)
+            PrimaryStartupRequest.matches(it, currentUserId(), BuildConfig.VERSION_CODE)
         }?.let { token ->
             val deadline = if (saved != null && saved.getString(STATE_STARTUP_TOKEN) == token) {
                 saved.getLong(STATE_STARTUP_DEADLINE)
@@ -112,6 +112,7 @@ class SettingsActivity : ManagementGatedActivity() {
             StartupRequest(token, deadline)
         }
         startupRequest = request
+        val installerConfig = request?.let { intent?.getStringExtra(Endpoints.EXTRA_INSTALLER_APP_CONFIG) }
         preparation = lifecycleScope.launch {
             val error = runtime.prepareSettings(installerConfig)
             if (error != null) {

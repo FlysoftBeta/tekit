@@ -28,6 +28,25 @@ internal class VpnPolicySmoke(
     private val primarySide = "Primary (user $profileUser)"
     private val companionSide = "Companion (user ${currentUserId()})"
 
+    fun disableBeforeSharing() {
+        val before = readPrimaryState()
+        assertTrue(
+            "$primarySide expected the default VPN intent to be on. Reported $before",
+            before.startsWith("wanted=true "),
+        )
+        requestPrimary(VpnPolicySmokeReceiver.DISABLE)
+
+        val expected = VpnPolicySmokeState.expected(false).copy(session = CrossProfileVpnState.Disconnected).report()
+        val deadline = SystemClock.elapsedRealtime() + SETTLE_TIMEOUT_MS
+        var actual: String
+        do {
+            actual = readPrimaryState()
+            if (actual == expected) return
+            Thread.sleep(POLL_INTERVAL_MS)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        throw AssertionError("$primarySide expected $expected before sharing. Reported $actual")
+    }
+
     fun verify(whileRunning: VpnPolicySmoke.() -> Unit = {}, assertSavedPreference: (Boolean) -> Unit = {}) {
         assertTrue("VPN smoke requires an Android 9 x86_64 emulator", isVpnPolicySmokeEmulator())
         assertTrue("$companionSide requires its test Profile Owner", hasVpnSmokeProfileOwner(app) &&
@@ -92,9 +111,7 @@ internal class VpnPolicySmoke(
         var attached: Boolean
         do {
             if (primaryExpected != null) {
-                primary = checkNotNull(requestPrimary(VpnPolicySmokeReceiver.READ)) {
-                    "$primarySide did not report VPN policy and service categories"
-                }
+                primary = readPrimaryState()
             }
             companion = readVpnPolicySmokeState(app, CrossProfileVpnSession.vpnWanted.value)
             attached = isForwarderTunAttachedForSmoke()
@@ -110,6 +127,10 @@ internal class VpnPolicySmoke(
                 (if (primary != null) "$primarySide $primary. " else "") +
                 "$companionSide ${companion.report()} attached=$attached.",
         )
+    }
+
+    private fun readPrimaryState(): String = checkNotNull(requestPrimary(VpnPolicySmokeReceiver.READ)) {
+        "$primarySide did not report VPN policy and service categories"
     }
 
     private fun requestPrimary(action: String): String? {

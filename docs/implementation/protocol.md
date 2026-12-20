@@ -97,7 +97,7 @@
 
 ## Bootstrap 回执
 
-Bootstrap 以 `<UUID v4>:<userId>:<versionCode>` 作为本次启动的请求，写入 `EXTRA_PRIMARY_STARTUP_REQUEST`。资料用户 ID 的范围为 `1..99999`，`versionCode` 为正的 32 位整数。Primary 在设置页就绪后发布匹配当前用户和版本的内存回执，发布时间起 30 秒内有效。配置、页面及权限条件见 [Bootstrap 实现](bootstrap-helper.md#primary-就绪)。
+Bootstrap creates a fresh [PrimaryStartupRequest](../../protocol/src/main/kotlin/app/tekit/protocol/PrimaryStartupRequest.kt) for each Settings launch. `EXTRA_PRIMARY_STARTUP_REQUEST` carries `<UUID v4>:<userId>:<versionCode>` with a canonical lowercase UUID, a work profile user ID in `1..99999` and a positive 32-bit version code. Settings considers the installer configuration only when the request matches its user and version. The in-memory receipt is valid for 30 seconds after publication. [Primary readiness](bootstrap-helper.md#primary-就绪)
 
 请求方在目标资料向 `app.tekit.primary-startup` 调用 `receipt`，参数为原请求字符串。Provider 在用户解锁后可用，声明 `android.permission.DUMP` 并检查 Binder 调用 UID 为 `SHELL_UID`。当前资料与指针一致且请求匹配时返回 `Bundle`，其 `receipt` 值为原请求字符串。尚无匹配的有效回执时返回 `null`。Bootstrap 从提交启动任务到收到完整匹配的回执，期限为 30 秒。
 

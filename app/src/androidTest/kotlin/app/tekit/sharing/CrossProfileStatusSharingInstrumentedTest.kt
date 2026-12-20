@@ -109,13 +109,17 @@ class CrossProfileStatusSharingInstrumentedTest {
         val profile = UserHandle.getUserHandleForUid(profileUser * Endpoints.USER_ID_RANGE)
         assertTrue(profile in checkNotNull(app.getSystemService(UserManager::class.java)).userProfiles)
         assertFalse(vpnSmokeEnabled && profileAvailabilitySmokeEnabled)
-        if (profileAvailabilitySmokeEnabled || vpnSmokeEnabled) {
+        val profileSmoke = if (profileAvailabilitySmokeEnabled || vpnSmokeEnabled) {
             assertIsolatedProfileSmoke(profileUser, profile)
+            VpnPolicySmoke(app, profileUser, ::shell)
+        } else {
+            null
         }
 
         openCompanionStatusSharing()
         assertStatusSharingCleared(profileUser)
         assertVpnUnpairedAndOff(profileUser)
+        profileSmoke?.disableBeforeSharing()
 
         openPrimaryStatusSharing(profileUser)
         startStatusSharing(profileUser)
@@ -179,7 +183,7 @@ class CrossProfileStatusSharingInstrumentedTest {
             verifyVpnOffAcrossProfilePointerChange(profileUser, vpnGrant)
         }
 
-        val vpnSmoke = if (vpnSmokeEnabled) VpnPolicySmoke(app, profileUser, ::shell) else null
+        val vpnSmoke = profileSmoke.takeIf { vpnSmokeEnabled }
         openCompanionStatusSharing()
         findText(R.string.status_sharing_auto_activation)
         vpnSmoke?.verify(whileRunning = {

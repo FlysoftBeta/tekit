@@ -6,28 +6,18 @@ import android.content.Intent
 import android.os.ServiceManager
 import android.os.SystemClock
 import app.tekit.protocol.Endpoints
+import app.tekit.protocol.PrimaryStartupRequest
 import app.tekit.protocol.describe
-import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
-internal sealed class PrimaryPage(val activity: String) {
-    object Settings : PrimaryPage("${Endpoints.APP_PACKAGE}.SettingsActivity")
-}
-
-/** Starts tekit's Primary in the work profile and awaits the matching page receipt. */
-internal class PrimaryStartup(private val userId: Int, versionCode: Int) {
-    init {
-        require(userId in 1..Endpoints.MAX_USER_ID) { "invalid Primary work profile user ID $userId" }
-        require(versionCode > 0) { "invalid Primary version code $versionCode" }
-    }
-
-    internal val request = "${UUID.randomUUID()}:$userId:$versionCode"
-
-    fun open(page: PrimaryPage, appConfigBase64: String? = null) {
+/** Starts Primary Settings in the work profile and awaits this launch's receipt. */
+internal class PrimaryStartup(private val userId: Int, private val versionCode: Int) {
+    fun open(appConfigBase64: String? = null) {
+        val request = PrimaryStartupRequest.newToken(userId, versionCode)
         val provider = ShellProvider(Endpoints.PRIMARY_STARTUP_AUTHORITY, userId)
         val worker = Executors.newSingleThreadExecutor { task ->
             Thread(task, "primary-startup").apply { isDaemon = true }
@@ -40,7 +30,7 @@ internal class PrimaryStartup(private val userId: Int, versionCode: Int) {
                 val activityManager = IActivityManager.Stub.asInterface(ServiceManager.getService("activity"))
                     ?: throw BootstrapFailure("the activity manager is unavailable")
                 if (SystemClock.elapsedRealtime() >= deadline) throw BootstrapFailure(timeoutMessage)
-                startActivity(activityManager, page, appConfigBase64)
+                startActivity(activityManager, request, appConfigBase64)
                 while (SystemClock.elapsedRealtime() < deadline) {
                     val reply = provider.call(Endpoints.PRIMARY_STARTUP_METHOD, request)
                     if (reply != null) {
@@ -68,8 +58,8 @@ internal class PrimaryStartup(private val userId: Int, versionCode: Int) {
         }
     }
 
-    private fun startActivity(activityManager: IActivityManager, page: PrimaryPage, appConfigBase64: String?) {
-        val component = ComponentName(Endpoints.APP_PACKAGE, page.activity)
+    private fun startActivity(activityManager: IActivityManager, request: String, appConfigBase64: String?) {
+        val component = ComponentName(Endpoints.APP_PACKAGE, "${Endpoints.APP_PACKAGE}.SettingsActivity")
         val intent = Intent().apply {
             setComponent(component)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP

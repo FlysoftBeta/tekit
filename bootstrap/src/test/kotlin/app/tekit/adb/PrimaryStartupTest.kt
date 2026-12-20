@@ -1,9 +1,7 @@
 package app.tekit.adb
 
 import app.tekit.protocol.Endpoints
-import java.util.UUID
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
@@ -32,29 +30,13 @@ class PrimaryStartupTest {
     }
 
     @Test
-    fun acceptsProfileUserAndVersionBoundaries() {
-        for ((user, version) in listOf(1 to 1, Endpoints.MAX_USER_ID to Int.MAX_VALUE)) {
-            val (token, requestUser, requestVersion) = PrimaryStartup(user, version).request.split(':')
-            assertEquals(4, UUID.fromString(token).version())
-            assertEquals(2, UUID.fromString(token).variant())
-            assertEquals(user.toString(), requestUser)
-            assertEquals(version.toString(), requestVersion)
-        }
-    }
-
-    @Test
     fun rejectsInvalidProfileUserIdsAndVersions() {
         for (user in listOf(-1, Endpoints.USER_ID, Endpoints.MAX_USER_ID + 1)) {
-            assertThrows(IllegalArgumentException::class.java) { PrimaryStartup(user, 1) }
+            assertThrows(IllegalArgumentException::class.java) { PrimaryStartup(user, 1).open() }
         }
         for (version in listOf(-1, 0)) {
-            assertThrows(IllegalArgumentException::class.java) { PrimaryStartup(userId, version) }
+            assertThrows(IllegalArgumentException::class.java) { PrimaryStartup(userId, version).open() }
         }
-    }
-
-    @Test
-    fun createsANewRequestForTheSameProfileAndVersion() {
-        assertNotEquals(PrimaryStartup(userId, 110).request, PrimaryStartup(userId, 110).request)
     }
 
     @Test

@@ -91,7 +91,6 @@ object ManagedProfileSmokeMain {
         val statusSharing = scenario == STATUS_SHARING
         val created = deployment.deploy(
             appConfigBase64 = if (statusSharing) null else encodeConfig("""{"autoActivation":false}"""),
-            page = if (statusSharing) StatusSharingPage else PrimaryPage.Settings,
         )
         check(reinstallPreparations == 0) { "The first deployment must create the profile" }
         val targetUserId = if (statusSharing) {
@@ -99,7 +98,7 @@ object ManagedProfileSmokeMain {
                 check(userId == created.userId) { "The deployment pointer selected a different profile" }
             }
         } else {
-            PrimaryStartup(created.userId, deployment.versionCode).open(PrimaryPage.Settings)
+            PrimaryStartup(created.userId, deployment.versionCode).open()
             println("MANAGED_PROFILE_RELAUNCH_OK user=${created.userId}")
             val reinstalled = deployment.deploy(
                 // Applying the default config on reinstall would turn autoActivation back on.
@@ -151,10 +150,6 @@ object ManagedProfileSmokeMain {
             }
         }
     }
-
-    private object StatusSharingPage : PrimaryPage(
-        "${Endpoints.APP_PACKAGE}.sharing.testfixture.StatusSharingPrimaryLauncherActivity",
-    )
 
     private fun encodeConfig(config: String): String = Base64.getEncoder().encodeToString(config.toByteArray())
 

@@ -36,10 +36,7 @@ internal class PrimaryDeployment(
         )
     }
 
-    fun deploy(
-        appConfigBase64: String? = null,
-        page: PrimaryPage = PrimaryPage.Settings,
-    ): InstalledPrimary {
+    fun deploy(appConfigBase64: String? = null): InstalledPrimary {
         val installed = deploymentLock().use {
             holdDeploymentWakeLock(shellContext, warn = ::warnWakeLock) { requireWakeLock ->
                 requireMainUserUnlocked(shellContext)
@@ -62,7 +59,7 @@ internal class PrimaryDeployment(
                 appConfigBase64?.let {
                     Log.i(TAG, "passing the installer appConfig extra (${it.length} base64 chars)")
                 }
-                PrimaryStartup(primary.userId, versionCode).open(page, appConfigBase64)
+                PrimaryStartup(primary.userId, versionCode).open(appConfigBase64)
                 primary
             }
         }

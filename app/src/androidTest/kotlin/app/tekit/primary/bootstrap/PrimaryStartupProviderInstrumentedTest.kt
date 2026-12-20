@@ -7,7 +7,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.tekit.BuildConfig
 import app.tekit.currentUserId
 import app.tekit.protocol.Endpoints
-import java.util.UUID
+import app.tekit.protocol.PrimaryStartupRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Rule
@@ -35,7 +35,7 @@ class PrimaryStartupProviderInstrumentedTest {
         assertEquals(0, currentUserId())
         val primaryUser = 10
         val version = BuildConfig.VERSION_CODE
-        val request = "${UUID.randomUUID()}:$primaryUser:$version"
+        val request = PrimaryStartupRequest.newToken(primaryUser, version)
         val command = "content call --uri $provider --method ${Endpoints.PRIMARY_STARTUP_METHOD} --arg $request"
 
         assertEquals("Result: null", shell(command))

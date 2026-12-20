@@ -131,7 +131,7 @@ The test then removes the fixture from My Apps and verifies that the package is 
 
 ## Android 9 cross-profile bridge
 
-Attach the App test APK to the managed profile run. After deployment, the runner makes the same Debug APK available in Main User, registers its test Profile Owner and runs the cross-profile instrumentation there. The Debug launcher seeds Primary with automatic Activation on and VPN off before reporting Settings ready.
+Attach the App test APK to the managed profile run. Bootstrap opens Primary Settings and waits for the startup receipt. Primary creates its product record with the fresh-install defaults. The runner makes the same Debug APK available in Main User, registers its test Profile Owner and runs the cross-profile instrumentation there. After verifying the isolated profile, the test turns off the VPN through Primary's switch and checks that it has stopped before sharing preferences. Automatic Activation keeps its default on value.
 
 ```powershell
 .\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
